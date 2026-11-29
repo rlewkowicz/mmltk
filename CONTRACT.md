@@ -97,7 +97,9 @@ image/video processing and output policy; native media facilities preserve sourc
 timing, audio, and interrupted output. Display filtering preserves inference,
 evaluation, and annotation meaning.
 Annotation owns atomic import, ordered editing, undo/redo, and explicit saving.
-Upscale consumes the selected native source; Live owns capture and processing.
+Upscale consumes the selected native source. Live captures a selected monitor or video
+device. Editing a monitor region previews the whole screen and pauses analysis.
+Applying or cancelling resumes crop-local products on the same capture session.
 
 Rust/Iced provides responsive themed workflows, retained interaction state, and
 operation-local progress. A bounded history in frontend memory retains warnings

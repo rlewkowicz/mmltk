@@ -62,6 +62,20 @@ TEST_CASE("Unproved source retirement closes the stream without requeueing the h
  REQUIRE(fixture.wait_for_retirement(fd));
  REQUIRE(fixture.submissions(fd)==count);
 }
+TEST_CASE("Monitor loss remains available while its last physical read settles") {
+ ScreenCaptureFixture fixture;
+ ObservedScreen monitor(fixture);
+ auto issued = monitor.frame();
+ fixture.remove_source();
+ monitor.wait([&]{return monitor.source.stopping();});
+ const auto operation = monitor.source.operation_status();
+ REQUIRE(operation.code == StatusCode::kStreamError);
+ REQUIRE_FALSE(monitor.source.terminal());
+ auto backing = std::move(issued).quarantine({StatusCode::kCudaError,"unproved final screen read"});
+ REQUIRE(backing);
+ CHECK(monitor.terminal().message == "unproved final screen read");
+ CHECK(monitor.source.operation_status().message == operation.message);
+}
 TEST_CASE("Portal closed before the first stream preserves the distinct terminal") {
  ScreenCaptureFixture fixture({.delay=PortalStep::Start});
  ObservedScreen monitor(fixture);

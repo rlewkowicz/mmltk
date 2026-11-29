@@ -39,11 +39,11 @@ LiveCompositor::LiveCompositor(LiveFrameFanout& fanout, LiveAnalyzerWorker* anal
    CompositeSlot& slot = slots_[index];
    slot.owner = this;
    slot.index = index;
-   if (scope.Record(cudaStreamCreateWithFlags(&slot.stream, cudaStreamNonBlocking)) != cudaSuccess) throw std::runtime_error("create Live compositor stream");
-   if (scope.Record(cudaEventCreateWithFlags(&slot.ready, cudaEventDisableTiming)) != cudaSuccess) throw std::runtime_error("create Live compositor event");
-   if (scope.Record(cudaMallocPitch(reinterpret_cast<void**>(&slot.rgba), &slot.rgba_pitch, static_cast<std::size_t>(width) * 4U, height)) != cudaSuccess)
+   if (scope.Allocation(cudaStreamCreateWithFlags(&slot.stream, cudaStreamNonBlocking)) != cudaSuccess) throw std::runtime_error("create Live compositor stream");
+   if (scope.Allocation(cudaEventCreateWithFlags(&slot.ready, cudaEventDisableTiming)) != cudaSuccess) throw std::runtime_error("create Live compositor event");
+   if (scope.Allocation(cudaMallocPitch(reinterpret_cast<void**>(&slot.rgba), &slot.rgba_pitch, static_cast<std::size_t>(width) * 4U, height)) != cudaSuccess)
     throw std::runtime_error("allocate Live composite slot");
-   if (scope.Record(cudaMallocPitch(reinterpret_cast<void**>(&slot.overlay), &slot.overlay_pitch, static_cast<std::size_t>(width) * 4U, height)) != cudaSuccess)
+   if (scope.Allocation(cudaMallocPitch(reinterpret_cast<void**>(&slot.overlay), &slot.overlay_pitch, static_cast<std::size_t>(width) * 4U, height)) != cudaSuccess)
     // CLEANUP-IGNORE: This compositor retains disjoint physical slots and owns its own admission and
     // teardown lifecycle.
     throw std::runtime_error("allocate Live overlay slot");
@@ -70,6 +70,7 @@ void LiveCompositor::publish_slot(CompositeSlot& slot, const SlotState published
 }
 void LiveCompositor::stop() noexcept {
  close_admission();
+ first_output_ = nullptr;
  if (slots_ == nullptr) return;
  auto scope = cuda_.scope();
  if (scope) static_cast<void>(drain_completions());
@@ -77,20 +78,27 @@ void LiveCompositor::stop() noexcept {
   CompositeSlot& slot = slots_[index];
   bool synchronized = static_cast<bool>(scope);
   if (scope && slot.stream != nullptr) synchronized = scope.Record(cudaStreamSynchronize(slot.stream)) == cudaSuccess;
-  if (synchronized) slot.analysis.SettleDeviceCopy();
+  if (synchronized && slot.producer_complete.exchange(false)) complete(slot);
   const SlotState current = static_cast<SlotState>(slot.state.load(std::memory_order_acquire));
-  if (current == SlotState::Acquired || current == SlotState::Free || current == SlotState::Terminal) continue;
-  const bool owned = current == SlotState::Completing || claim_live_slot(slot.state, current);
-  if (owned) publish_slot(slot, synchronized ? SlotState::Free : SlotState::Terminal);
+  // Acquired and Completing belong to the returning reader, including its scrub.
+  if (current != SlotState::Uploading && current != SlotState::Published) continue;
+  if (claim_live_slot(slot.state, current)) {
+   if (synchronized) slot.analysis.SettleDeviceCopy();
+   publish_slot(slot, synchronized ? SlotState::Free : SlotState::Terminal);
+  }
  }
  publication_.clear();
 }
 LiveCompositor::CompositeSlot* LiveCompositor::reserve() noexcept { return reserve_live_slot(slots_.get(), slot_count_).slot; }
+bool LiveCompositor::reserve_first_output() noexcept {
+ if (!first_output_) first_output_ = reserve();
+ return first_output_ != nullptr;
+}
 bool LiveCompositor::process_latest() {
  if (!running_.load(std::memory_order_acquire)) return false;
  DeviceFrameView source{};
  if (!fanout_.try_acquire_composite(&source)) return false;
- CompositeSlot* slot = reserve();
+ CompositeSlot* slot = first_output_ ? std::exchange(first_output_, nullptr) : reserve();
  if (slot == nullptr) {
   fanout_.release_composite(source.slot, source.ready, source.stream);
   if (analyzer_ != nullptr) static_cast<void>(analyzer_->discard(source.frame));
@@ -239,7 +247,8 @@ void LiveCompositor::complete(CompositeSlot& slot) noexcept {
   return;
  }
  slot.metadata.ready_ns = system::steady_clock_now_ns();
- slot.revision = revision_.fetch_add(1U, std::memory_order_acq_rel) + 1U;
+ slot.revision = publication_.next_revision();
+ revision_.store(slot.revision);
  publish_live_slot_state(slot.state, SlotState::Published);
  publication_.publish(PhysicalFrameRevision{slot.revision, slot.metadata.frame, slot.index, reinterpret_cast<std::uintptr_t>(slot.ready)});
  frames_.fetch_add(1U, std::memory_order_relaxed);
@@ -264,7 +273,8 @@ bool LiveCompositor::try_acquire(const PhysicalFrameRevision revision, LiveCompo
    .width = view.width,
    .height = view.height,
    .ready_event = reinterpret_cast<std::uintptr_t>(view.ready),
-   .analysis = &slot.analysis},
+   .capture = view.capture,
+   .analysis = view.capture.preview ? nullptr : &slot.analysis},
   revision);
  return true;
 }
@@ -279,17 +289,16 @@ void LiveCompositor::finish_output(const PhysicalFrameRevision frame_revision, c
   return;
  }
  CompositeSlot& slot = slots_[frame_revision.slot];
- const bool identity_matches = slot.revision == frame_revision.revision && slot.metadata.frame == frame_revision.frame && reinterpret_cast<std::uintptr_t>(slot.ready) == frame_revision.ready_event;
- if (!identity_matches) {
-  cuda_.Record(cudaErrorInvalidResourceHandle);
-  close_admission();
-  completion_signal_.notify();
-  if (claim_live_slot(slot.state, SlotState::Acquired)) publish_slot(slot, SlotState::Terminal);
-  return;
- }
  if (!claim_live_slot(slot.state, SlotState::Acquired)) {
   cuda_.Record(cudaErrorInvalidResourceHandle);
   close_admission();
+  completion_signal_.notify();
+  return;
+ }
+ if (slot.revision != frame_revision.revision || slot.metadata.frame != frame_revision.frame || reinterpret_cast<std::uintptr_t>(slot.ready) != frame_revision.ready_event) {
+  cuda_.Record(cudaErrorInvalidResourceHandle);
+  close_admission();
+  publish_slot(slot, SlotState::Terminal);
   completion_signal_.notify();
   return;
  }

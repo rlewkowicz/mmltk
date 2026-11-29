@@ -5,8 +5,10 @@
 #include "src/controller/presentation/visual_source_projection.h"
 #include "src/controller/presentation/visual_document.h"
 #include <chrono>
+#include "src/backend/media/live/live_capture.h"
 #include "src/backend/media/capture/capture_session.h"
 #include <memory>
+#include <optional>
 #include <stop_token>
 #include <string>
 #include <variant>
@@ -21,11 +23,20 @@ namespace mmltk::controller {
 class SettingsSystem;
 class ModelSystem;
 struct LiveAnalysisConfiguration;
+using backend::media::live::LiveSource;
+using backend::media::live::LiveCaptureFacts;
+using backend::media::live::LiveCrop;
+using backend::media::live::LiveCropCommand;
+using backend::media::live::LiveFrameGeometry;
+using backend::media::live::LiveOutputGeometry;
+using backend::media::live::LiveCaptureMode;
 struct LiveStart final {
+ LiveSource source = LiveSource::Screen;
  VisualExtent extent{};
  std::uint32_t frames_per_second = 30U;
 };
 struct LiveNativeConfiguration final {
+ std::string screen_bus_address;
  std::string capture_device{"/dev/video0"};
  mmltk::backend::media::capture::CaptureDeviceApi capture_api{};
  std::shared_ptr<void> capture_custody;
@@ -40,17 +51,23 @@ struct LiveNativeConfiguration final {
  std::uint32_t manual_overlay_slots = 2U;
  std::uint32_t maximum_manual_instances = 256U;
 };
+struct LiveStopResult final {
+ backend::media::capture::Status operation{};
+ backend::media::capture::Status retirement{};
+};
 class LiveAlgorithm : public mmltk::frameworks::gpu::SystemImageModel {
 public:
  ~LiveAlgorithm() override = default;
  virtual void Start(const LiveStart&, std::shared_ptr<const LiveAnalysisConfiguration>, std::stop_token) = 0;
  virtual void SetOutputAvailableSink(std::function<void()>) = 0;
- [[nodiscard]] virtual bool AcquireOutput() = 0;
+ [[nodiscard]] virtual std::optional<LiveCaptureFacts> CaptureFacts() const = 0;
+ [[nodiscard]] virtual bool Edit(LiveCropCommand) = 0;
+ [[nodiscard]] virtual std::optional<LiveOutputGeometry> AcquireOutput() = 0;
  // Success replaces all active pixels and analysis, and settles receiver reads before returning.
  [[nodiscard]] virtual bool Capture(
   mmltk::frameworks::gpu::ImagePlaneView target, mmltk::frameworks::gpu::ImagePlaneView semantic, std::uintptr_t stream, mmltk::backend::media::live::LiveAnalysisProduct&, std::stop_token) = 0;
  virtual void RenderAnalysis(mmltk::frameworks::gpu::ImagePlaneView, std::uintptr_t, const mmltk::backend::media::live::LiveAnalysisProduct&) {}
- [[nodiscard]] virtual mmltk::backend::media::capture::Status Stop() noexcept = 0;
+ [[nodiscard]] virtual LiveStopResult Stop() noexcept = 0;
 };
 // A read retains the exact image allocation and its immutable native meaning.
 // The product cannot escape separately and cannot be recycled while this read lives.
@@ -75,6 +92,8 @@ struct LiveSnapshot final {
  std::uint64_t revision = 0U;
  bool running = false;
  bool cancellation_requested = false;
+ LiveCaptureFacts capture{};
+ bool crop_pending = false;
  std::uint64_t completed_frames = 0U;
  // CLEANUP-IGNORE: Live's frame and typed events are independent declarations, not shared execution.
  VisualFrame frame{};
@@ -82,6 +101,7 @@ struct LiveSnapshot final {
  // CLEANUP-IGNORE: LiveSnapshot is a distinct reflected snapshot even where its closing shape matches peers.
 };
 struct LiveImageMetadata final {
+ LiveFrameGeometry capture{};
  VisualFrame frame{};
  VisualDocumentFacts document{};
  bool analyzed = false;
@@ -111,6 +131,9 @@ public:
  LiveSystem(VisualDeviceSettings, VisualRuntimeFactory, SystemEventSink<event_type> = {}, VisualDiagnosticSink = {}, SettingsSystem* = nullptr, ModelSystem* = nullptr);
  ~LiveSystem();
  [[= contracts::reflection::direct::IntentEndpoint{}]] [[nodiscard]] LiveSnapshot Start(LiveStart);
+ [[= contracts::reflection::direct::IntentEndpoint{}]] [[nodiscard]] LiveSnapshot BeginCropEdit();
+ [[= contracts::reflection::direct::IntentEndpoint{}]] [[nodiscard]] LiveSnapshot ApplyCrop(LiveCrop);
+ [[= contracts::reflection::direct::IntentEndpoint{}]] [[nodiscard]] LiveSnapshot CancelCropEdit();
  // CLEANUP-IGNORE: Live Stop is a distinct reflected endpoint with Live-specific cancellation semantics.
  [[= contracts::reflection::direct::IntentEndpoint{}]] [[nodiscard]] LiveSnapshot Stop() noexcept;
  void Shutdown() noexcept;

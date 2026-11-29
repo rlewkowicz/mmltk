@@ -18,13 +18,22 @@ namespace mmltk::controller::visual_test_support {
 using mmltk::frameworks::gpu::test_support::FakeImageBackend;
 using mmltk::frameworks::gpu::test_support::RuntimeFactory;
 using namespace std::chrono_literals;
-class TestLiveAlgorithm final : public LiveAlgorithm {
+class CameraTestAlgorithm : public LiveAlgorithm {
+public:
+ void Start(const LiveStart& request, std::shared_ptr<const LiveAnalysisConfiguration>, std::stop_token) override { extent_ = request.extent; }
+ std::optional<LiveCaptureFacts> CaptureFacts() const override { return LiveCaptureFacts{.source = LiveSource::VideoDevice, .mode = LiveCaptureMode::Processing}; }
+ bool Edit(LiveCropCommand) override { return false; }
+ std::optional<LiveOutputGeometry> AcquireOutput() override {
+  return LiveOutputGeometry{extent_, {LiveSource::VideoDevice, {1, 1}, extent_, {0, 0, extent_.width, extent_.height}, false}};
+ }
+private:
+ VisualExtent extent_{};
+};
+class TestLiveAlgorithm final : public CameraTestAlgorithm {
 public:
  explicit TestLiveAlgorithm(std::shared_ptr<std::atomic<std::uint64_t>> captures, std::shared_ptr<std::atomic_bool> token_changed = {})
      : captures_(std::move(captures)), token_changed_(std::move(token_changed)) {}
- void Start(const LiveStart&, std::shared_ptr<const LiveAnalysisConfiguration>, std::stop_token) override {}
  void SetOutputAvailableSink(std::function<void()>) override {}
- bool AcquireOutput() override { return true; }
  bool Capture(const mmltk::frameworks::gpu::ImagePlaneView target, mmltk::frameworks::gpu::ImagePlaneView semantic, std::uintptr_t, mmltk::backend::media::live::LiveAnalysisProduct& analysis,
   const std::stop_token stop) override {
   if (!first_stop_)
@@ -38,7 +47,7 @@ public:
   analysis.Reset({1U, value});
   return true;
  }
- mmltk::backend::media::capture::Status Stop() noexcept override { return mmltk::backend::media::capture::Status::Ok(); }
+ LiveStopResult Stop() noexcept override { return {}; }
 
 private:
  std::shared_ptr<std::atomic<std::uint64_t>> captures_;

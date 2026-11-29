@@ -6,6 +6,8 @@
 #include "src/backend/media/capture/status.h"
 #include "src/frameworks/gpu/cuda/resource_owner_command_authority.h"
 #include "live_analyzer_worker.h"
+#include "live_screen_region.h"
+#include <functional>
 #include "live_device_types.h"
 #include "live_frame_fanout.h"
 #include "live_manual_overlay_worker.h"
@@ -21,7 +23,9 @@
 #include <optional>
 #include <thread>
 #include <utility>
+#include <vector>
 #include "live_compositor_owner.h"
+#include "src/frameworks/gpu/cuda/terminal_cuda_retirement_owner.h"
 #include "live_output_callback_lifetime.h"
 #include "live_physical_retirement.h"
 namespace mmltk::backend::media::live {
@@ -30,7 +34,9 @@ public:
  explicit Impl(LiveDataPlaneConfig config);
  ~Impl();
  // CLEANUP-IGNORE: The private implementation repeats the sealed module facade exactly at its single pimpl boundary.
- [[nodiscard]] mmltk::backend::media::capture::CaptureSessionStartResult start(LiveAnalysisProviderFactory provider_factory);
+ [[nodiscard]] mmltk::backend::media::capture::CaptureSessionStartResult start(LiveAnalysisProviderFactory provider_factory, std::stop_token);
+ [[nodiscard]] LiveCaptureFacts capture_facts() const;
+ [[nodiscard]] bool edit(LiveCropCommand);
  // CLEANUP-IGNORE: The private implementation mirrors the public stop-through-observer facade at this pimpl
  // boundary.
  [[nodiscard]] mmltk::backend::media::capture::Status stop() noexcept;
@@ -58,35 +64,52 @@ private:
   LiveRawFrameReadbackResult result{};
   [[nodiscard]] inline bool valid() const noexcept { return request.valid() && result.valid() && request.frame == result.frame; }
  };
- struct PhysicalResources final {
-  PhysicalResources(Impl& owner, const LiveDataPlaneConfig& config);
-  ~PhysicalResources();
-  PhysicalResources(const PhysicalResources&) = delete;
-  PhysicalResources& operator=(const PhysicalResources&) = delete;
-  [[nodiscard]] mmltk::backend::media::capture::CaptureSessionStartResult start(LiveAnalysisProviderFactory provider_factory);
-  void close_admission() noexcept;
+ struct Processing final {
+  Processing(Impl&, LivePhysicalCudaContext, capture::CaptureSession*, VisualExtent, bool preview, const std::shared_ptr<backend::ml::runtime::AnalysisProvider>&);
+  void start();
   void settle() noexcept;
-  [[nodiscard]] bool drain();
-  [[nodiscard]] bool settled() const noexcept;
+  bool drain();
+  void finish_output(PhysicalFrameRevision, bool completed) noexcept;
+  std::size_t readers{}; // Protected by the run lifecycle mutex.
   Impl& owner;
-  mmltk::frameworks::gpu::ResourceOwnerCommandAuthority commands;
+  const VisualExtent capacity;
   LivePhysicalCudaContext cuda;
   LiveVideoIngress ingress;
   LiveFrameFanout fanout;
-  LiveAnalyzerWorker analyzer;
-  LiveManualOverlayWorker manual_overlay;
+  std::unique_ptr<LiveAnalyzerWorker> analyzer;
+  std::unique_ptr<LiveManualOverlayWorker> manual_overlay;
   LiveCompositor compositor;
-  cudaStream_t analysis_stream = nullptr;
-  bool started = false;
-  bool resources_settled = false;
+ };
+ struct PhysicalResources final {
+  PhysicalResources(Impl&, const LiveDataPlaneConfig&);
+  ~PhysicalResources();
+  capture::CaptureSessionStartResult start(LiveAnalysisProviderFactory);
+  void close_admission() noexcept;
+  void deactivate() noexcept;
+  void collect_retired();
+  void close_transfer() noexcept;
+  bool activate(LiveOutputGeometry, bool permit_capacity_refusal = false);
+  void screen_step();
+  void drain();
+  Impl& owner;
+  gpu::ResourceOwnerCommandAuthority commands;
+  LivePhysicalCudaContext cuda;
+  cudaStream_t analysis_stream{};
+  std::shared_ptr<backend::ml::runtime::AnalysisProvider> provider;
+  std::unique_ptr<capture::CaptureSession> camera;
+  gpu::TerminalCudaRetirementOwner retirement{1};
+  std::unique_ptr<ScreenFrameTransfer> transfer;
+  std::unique_ptr<capture::ScreenCaptureSession> screen;
+  LiveScreenRegion region;
+  std::unique_ptr<Processing> preview, cropped;
+  std::vector<std::unique_ptr<Processing>> retired;
+  Processing* current{};
+  std::uint64_t last_input{}, next_frame{};
+  capture::CaptureSessionIdentity identity{};
  };
  static LiveDataPlaneConfig Validate(LiveDataPlaneConfig config);
  static void RecordCudaFailure(void* context, cudaError_t failure) noexcept;
- static void CompleteOutput(void* context, PhysicalFrameRevision revision) noexcept;
- static void AbandonOutput(void* context, PhysicalFrameRevision revision) noexcept;
  static void WakeOutputCallback(void* context) noexcept;
- void complete_output(PhysicalFrameRevision revision) noexcept;
- void abandon_output(PhysicalFrameRevision revision) noexcept;
  void record_cuda_failure(cudaError_t failure) noexcept;
  void record_failure(mmltk::backend::media::capture::Status failure) noexcept;
  void record_failure_locked(mmltk::backend::media::capture::Status failure) noexcept;
@@ -107,6 +130,7 @@ private:
  ManualOverlayDocument manual_document_;
  std::optional<PhysicalResources> resources_;
  std::jthread ingestion_thread_;
+ std::optional<std::stop_callback<std::function<void()>>> cancellation_;
  LiveAnalysisProviderFactory pending_provider_factory_{};
  mmltk::backend::media::capture::CaptureSessionStartResult start_result_{};
  std::optional<LivePhysicalTerminal> terminal_;
@@ -122,5 +146,11 @@ private:
  bool close_issued_ = false;
  bool failure_reported_ = false;
  RawReadbackState raw_readback_{};
+ Processing* published_processing_{};
+ LiveCaptureFacts facts_{};
+ std::optional<LiveCropCommand> pending_edit_;
+ bool edit_accepted_{};
+ capture::Status transfer_cleanup_{};
+ void stop_admission() noexcept;
 };
 }  // namespace mmltk::backend::media::live

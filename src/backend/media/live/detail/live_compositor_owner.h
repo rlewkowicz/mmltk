@@ -37,6 +37,7 @@ public:
  void start() noexcept;
  void close_admission() noexcept;
  void stop() noexcept;
+ [[nodiscard]] bool reserve_first_output() noexcept;
  [[nodiscard]] bool process_latest();
  [[nodiscard]] bool drain_completions();
  [[nodiscard]] bool settled() const noexcept;
@@ -82,6 +83,7 @@ private:
  LiveCompletedFramePublication& publication_;
  LivePhysicalCudaContext cuda_{};
  std::unique_ptr<CompositeSlot[]> slots_;
+ CompositeSlot* first_output_{}; // Ingestion worker only, until the first compositor submission.
  std::uint32_t slot_count_ = 0U;
  std::uint32_t width_ = 0U;
  std::uint32_t height_ = 0U;

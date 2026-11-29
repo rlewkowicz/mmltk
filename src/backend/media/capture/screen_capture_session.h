@@ -91,6 +91,9 @@ public:
  std::optional<ScreenGeometry> geometry() const;
  ScreenFrameLease acquire(std::uint64_t after_sequence = 0) const;
  bool stopping() const noexcept;
+ // First source operation failure, visible while physical readers are settling.
+ // A locally requested cancellation has no source failure.
+ [[nodiscard]] Status operation_status() const;
  void request_stop() noexcept;
  // Available after the last acquired lease has been released and sharing has closed.
  std::optional<Status> terminal() const;

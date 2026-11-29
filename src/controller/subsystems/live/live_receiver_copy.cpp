@@ -37,7 +37,9 @@ cudaError_t copy_live_receiver_frame(const mmltk::frameworks::gpu::ImagePlaneVie
  if (settled != cudaSuccess) return settled;
  if (status == cudaSuccess) {
   try {
-   if (source.analysis)
+   if (source.capture.preview)
+    analysis.Reset();
+   else if (source.analysis)
     analysis.CopyFrom(*source.analysis);
    else
     analysis.Reset(lease.frame_revision().frame);

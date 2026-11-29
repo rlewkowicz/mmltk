@@ -119,6 +119,7 @@ public:
        diagnostics_(diagnostics),
        worker_(std::move(factory), [this](const std::exception_ptr failure) {
         pending_output_ = {};
+        retained_crop_ = {};
         const auto reported = mmltk::frameworks::gpu::combine_image_failures(failure, worker_.FinishDeferredRetirement());
         auto detail = visual_failure_detail(reported, "Live GPU worker failed");
         LiveSnapshot settled;
@@ -128,6 +129,9 @@ public:
          state_.running = false;
          state_.cancellation_requested = false;
          state_.frame = {};
+         state_.document = {};
+         state_.crop_pending = false;
+         edit_.reset();
          if (const auto next = contracts::next_compute_generation(state_.revision)) state_.revision = *next;
          settled = state_;
         }
@@ -152,7 +156,7 @@ public:
     analysis = std::make_shared<const LiveAnalysisConfiguration>(std::move(*selected), settings.workflows.predict.show_keypoints, settings.workflows.predict.show_uncertainty);
    }
   }
-  if (!request.extent.valid() || request.extent.width > settings_.maximum_width || request.extent.height > settings_.maximum_height || request.frames_per_second == 0U ||
+  if ((request.source == LiveSource::VideoDevice && (!request.extent.valid() || request.extent.width > settings_.maximum_width || request.extent.height > settings_.maximum_height)) || request.frames_per_second == 0U ||
       request.frames_per_second > 240U)
    throw contracts::InvalidIntentError("Live capture settings are invalid");
   const auto cadence = std::chrono::microseconds{1'000'000U / request.frames_per_second};
@@ -174,30 +178,48 @@ public:
     static_cast<void>(algorithm->Stop());
     // A refused provider start has not replaced the receiver's completed image.
     // Settle this admitted run while keeping its runtime and retained product.
-    return [this, failure = stop.stop_requested() ? std::exception_ptr{} : failure] { Settle(nullptr, failure); };
+    return [this, failure = stop.stop_requested() ? std::exception_ptr{} : failure] { Settle(failure); };
    } catch (...) {
     static_cast<void>(algorithm->Stop());
     throw;
    }
-   if (stop.stop_requested()) {
-    const auto stopped = algorithm->Stop();
-    if (!stopped.ok()) throw std::runtime_error("Live stop failed: " + stopped.message);
-    return [this] { Settle(nullptr); };
-   }
-   request_ = request;
+   if (stop.stop_requested()) return FinishCapture(runtime, *algorithm, FinishReason::Stop);
+
    cadence_ = cadence;
    next_capture_ = {};
    static_cast<void>(worker_.NotifyContinuation());
    return {};
   },
-       [this] { Settle(nullptr); })) {
+       [this] { Settle(); })) {
    throw contracts::BusyError("Live is already running");
   }
   state_.running = true;
+  state_.capture = {.source = request.source, .mode = request.source == LiveSource::Screen ? LiveCaptureMode::Selecting : LiveCaptureMode::Processing};
+  state_.crop_pending = false;
+  edit_.reset();
   run_stop_ = std::move(next_stop);
   state_.cancellation_requested = false;
   state_.revision = *admitted_revision;
   return state_;
+ }
+ LiveSnapshot Edit(LiveCropCommand command) {
+  std::scoped_lock lock(mutex_);
+  if (!state_.running || state_.cancellation_requested || state_.capture.source != LiveSource::Screen)
+   throw contracts::UnavailableError("Live screen capture is unavailable");
+  const bool cancel = std::holds_alternative<backend::media::live::CancelLiveCrop>(command);
+  if (!cancel && state_.crop_pending) throw contracts::BusyError("Live crop change is pending");
+  if (const auto* apply = std::get_if<LiveCrop>(&command); apply && !state_.capture.admits(*apply))
+   throw contracts::InvalidIntentError("Live crop is stale or outside the admitted bounds");
+  if (std::holds_alternative<backend::media::live::BeginLiveCrop>(command) && state_.capture.mode != LiveCaptureMode::Processing)
+   throw contracts::UnavailableError("Live crop editor cannot open in the current capture state");
+  QueueEdit(std::move(command));
+  return state_;
+ }
+ void QueueEdit(LiveCropCommand command) {
+  edit_ = std::move(command);
+  state_.crop_pending = true;
+  AdvanceRevision();
+  static_cast<void>(worker_.NotifyContinuation());
  }
  LiveSnapshot Stop() noexcept {
   bool request_stop = false;
@@ -234,14 +256,15 @@ public:
  }
  void Publish(event_type event) noexcept { publish_visual_event_noexcept(events_, std::move(event)); }
  void PublishFrame() noexcept { Publish(event_type{LiveFrameCompleted{snapshot()}}); }
- void Settle(LiveAlgorithm* algorithm, std::exception_ptr failure = {}) noexcept {
+ void Settle(std::exception_ptr failure = {}) noexcept {
   pending_output_ = {};
-  if (algorithm != nullptr) static_cast<void>(algorithm->Stop());
   LiveSnapshot settled;
   {
    std::scoped_lock lock(mutex_);
    if (!state_.running) return;
    state_.running = false;
+   state_.crop_pending = false;
+   edit_.reset();
    state_.cancellation_requested = false;
    if (const auto next = contracts::next_compute_generation(state_.revision)) state_.revision = *next;
    settled = state_;
@@ -262,6 +285,44 @@ public:
 
 private:
  friend class LiveSystem;
+ void RestoreCrop(mmltk::frameworks::gpu::SystemImageRuntime& runtime) {
+  if (!retained_crop_.valid()) return;
+  runtime.SelectOutput(retained_crop_);
+  {
+   std::scoped_lock lock(mutex_);
+   state_.frame = committed_metadata_.frame;
+   state_.document = committed_metadata_.document;
+   preview_metadata_.reset();
+  }
+  retained_crop_ = {};
+ }
+ enum class FinishReason { Stop, SourceEnded, MetadataRefusal };
+ detail::VisualRuntimeOwner::Notification FinishCapture(mmltk::frameworks::gpu::SystemImageRuntime& runtime, LiveAlgorithm& algorithm, FinishReason reason) {
+  worker_.SetOutputRetry(false);
+  const auto stopped = algorithm.Stop();
+  LiveSource source;
+  {
+   std::scoped_lock lock(mutex_);
+   source = state_.capture.source;
+  }
+  std::string detail = stopped.operation.message;
+  if (!stopped.retirement.ok() && stopped.retirement.message != detail) {
+   if (!detail.empty()) detail += "; ";
+   detail += stopped.retirement.message;
+  }
+  if (detail.empty() && reason == FinishReason::SourceEnded) detail = "Live capture ended";
+  if (!stopped.retirement.ok() || (source == LiveSource::VideoDevice && (!stopped.operation.ok() || reason == FinishReason::SourceEnded))) {
+   if (reason == FinishReason::MetadataRefusal) detail = "Live metadata refusal cleanup failed: " + detail;
+   if (reason == FinishReason::Stop) detail = "Live stop failed: " + detail;
+   throw std::runtime_error(detail);
+  }
+  RestoreCrop(runtime);
+  std::exception_ptr failure;
+  if (!stopped.operation.ok() || reason == FinishReason::SourceEnded) failure = std::make_exception_ptr(std::runtime_error(detail));
+  else if (reason == FinishReason::MetadataRefusal)
+   failure = std::make_exception_ptr(contracts::InvalidIntentError("Live image metadata exceeds the aggregate publication capacity"));
+  return [this, failure] { Settle(failure); };
+ }
  detail::VisualRuntimeOwner::Notification Capture(mmltk::frameworks::gpu::SystemImageRuntime& runtime, const std::stop_token worker_stop) {
   auto* const algorithm = dynamic_cast<LiveAlgorithm*>(runtime.model());
   if (!algorithm) throw std::runtime_error("Live capture data plane is unavailable");
@@ -274,21 +335,48 @@ private:
    stop_source = run_stop_;
   }
   std::stop_callback stopping(worker_stop, [stop_source]() mutable { static_cast<void>(stop_source.request_stop()); });
-  if (run_stop.stop_requested()) {
-   worker_.SetOutputRetry(false);
-   const auto stopped = algorithm->Stop();
-   if (!stopped.ok()) throw std::runtime_error("Live stop failed: " + stopped.message);
-   return [this] { Settle(nullptr); };
+  if (run_stop.stop_requested()) return FinishCapture(runtime, *algorithm, FinishReason::Stop);
+  std::optional<LiveCropCommand> command;
+  {
+   std::scoped_lock lock(mutex_);
+   command = std::exchange(edit_, {});
+  }
+  const bool refused = command && !algorithm->Edit(std::move(*command));
+  const auto capture = algorithm->CaptureFacts();
+  if (!capture) return FinishCapture(runtime, *algorithm, FinishReason::SourceEnded);
+  const auto& facts = *capture;
+  if (run_stop.stop_requested()) { static_cast<void>(worker_.NotifyContinuation()); return {}; }
+  {
+   std::scoped_lock lock(mutex_);
+   if (state_.capture != facts || command) {
+    state_.capture = facts;
+    state_.crop_pending = edit_.has_value();
+    AdvanceRevision();
+    auto updated = state_;
+    static_cast<void>(worker_.NotifyContinuation());
+    return [this, updated, refused] {
+     if (refused) Publish(event_type{LiveFailed{updated,"Live crop no longer matches its source"}});
+     else Publish(event_type{LiveChanged{updated}});
+    };
+   }
   }
   const auto now = std::chrono::steady_clock::now();
   if (now < next_capture_) {
    worker_.NotifyContinuationAt(next_capture_);
    return {};
   }
+  if (facts.source == LiveSource::Screen && facts.mode != LiveCaptureMode::Processing && !retained_crop_.valid()) {
+   std::scoped_lock lock(mutex_);
+   if (!preview_metadata_ && committed_metadata_.frame.valid()) retained_crop_ = runtime.Completed();
+  }
   if (!pending_output_.valid()) pending_output_ = runtime.Completed();
   auto candidate = worker_.TryAcquireOutput(runtime, pending_output_);
   if (!candidate.valid()) return {};
-  if (!algorithm->AcquireOutput()) return {};
+  const auto output = algorithm->AcquireOutput();
+  if (!output) return {};
+  const auto extent = output->extent;
+  if (!extent.valid() || extent.width>settings_.maximum_width || extent.height>settings_.maximum_height)
+   throw std::runtime_error("Live output exceeds receiver capacity");
   // Every retained semantic read holds an image slot. Thus this reusable pool
   // grows only with the image slots actually owned by this runtime and readers,
   // plus the unpublished replacement; it never accumulates per-frame products.
@@ -300,31 +388,28 @@ private:
   auto analysis = *available;
   analysis->Reset();
   bool captured = false;
-  runtime.PublishRetained(candidate, request_.extent.width, request_.extent.height, [&](const auto target, const auto semantic, const auto stream) {
+  runtime.PublishRetained(candidate, extent.width, extent.height, [&](const auto target, const auto semantic, const auto stream) {
    captured = algorithm->Capture(target, semantic, stream, *analysis, run_stop);
-   if (captured) algorithm->RenderAnalysis(semantic, stream, *analysis);
+   if (captured && !output->capture.preview) algorithm->RenderAnalysis(semantic, stream, *analysis);
   });
   if (!captured || run_stop.stop_requested()) {
    static_cast<void>(worker_.NotifyContinuation());
    return {};
   }
-  if (!analysis->ready()) throw std::runtime_error("Live capture did not complete its semantic product");
-  auto frame = visual_frame({PresentationSourceKind::Live, 1U}, request_.extent, candidate.revision());
-  frame.content = {0U, 0U, request_.extent.width, request_.extent.height};
-  auto metadata = project_live_metadata(frame, *analysis);
+  if (!output->capture.preview && !analysis->ready()) throw std::runtime_error("Live capture did not complete its semantic product");
+  auto frame = visual_frame({PresentationSourceKind::Live, 1U}, extent, candidate.revision());
+  frame.content = {0U, 0U, extent.width, extent.height};
+  auto metadata = output->capture.preview ? std::optional{LiveImageMetadata{.frame = frame}} : project_live_metadata(frame, *analysis);
+  if (metadata) metadata->capture = output->capture;
   std::shared_ptr<const VisualDocument> document;
-  if (metadata) {
+  if (metadata && !output->capture.preview) {
    document = live_document(frame, analysis, *metadata);
    metadata->document = document->facts();
   }
   if (!metadata || !visual_metadata_admitted(*metadata)) {
    // PublishRetained has settled both receiver planes; the selected product has
    // not changed. Stop this run, but retain its healthy receiver runtime.
-   worker_.SetOutputRetry(false);
-   const auto stopped = algorithm->Stop();
-   if (!stopped.ok()) throw std::runtime_error("Live metadata refusal cleanup failed: " + stopped.message);
-   const auto failure = std::make_exception_ptr(contracts::InvalidIntentError("Live image metadata exceeds the aggregate publication capacity"));
-   return [this, failure] { Settle(nullptr, failure); };
+   return FinishCapture(runtime, *algorithm, FinishReason::MetadataRefusal);
   }
   static_cast<void>(runtime.CommitOutput(std::move(candidate)));
   {
@@ -334,9 +419,14 @@ private:
    AdvanceRevision();
    state_.frame = frame;
    state_.document = metadata->document;
-   committed_metadata_ = std::move(*metadata);
-   committed_document_ = std::move(document);
-   committed_analysis_ = std::move(analysis);
+   if (output->capture.preview) preview_metadata_ = std::move(*metadata);
+   else {
+    preview_metadata_.reset();
+    retained_crop_ = {};
+    committed_metadata_ = std::move(*metadata);
+    committed_document_ = std::move(document);
+    committed_analysis_ = std::move(analysis);
+   }
   }
   next_capture_ = std::chrono::steady_clock::now() + cadence_;
   worker_.NotifyContinuationAt(next_capture_);
@@ -371,7 +461,10 @@ private:
  LiveSnapshot state_;
  std::condition_variable settled_;
  std::stop_source run_stop_;
- LiveStart request_{};
+ std::uint64_t peer_{};
+ std::optional<LiveCropCommand> edit_;
+ std::optional<LiveImageMetadata> preview_metadata_;
+ mmltk::frameworks::gpu::SystemImageRuntime::CompletedOutput retained_crop_;
  std::chrono::microseconds cadence_{};
  std::chrono::steady_clock::time_point next_capture_{};
  mmltk::frameworks::gpu::SystemImageRuntime::CompletedOutput pending_output_;
@@ -385,6 +478,9 @@ LiveSnapshot LiveSystem::Start(const LiveStart request) {
  // CLEANUP-IGNORE: Live facade forwarding preserves its domain-specific Start endpoint.
  return impl_->Start(request);
 }
+LiveSnapshot LiveSystem::BeginCropEdit() { return impl_->Edit(backend::media::live::BeginLiveCrop{}); }
+LiveSnapshot LiveSystem::ApplyCrop(LiveCrop crop) { return impl_->Edit(crop); }
+LiveSnapshot LiveSystem::CancelCropEdit() { return impl_->Edit(backend::media::live::CancelLiveCrop{}); }
 LiveSnapshot LiveSystem::Stop() noexcept {
  // CLEANUP-IGNORE: Live facade forwarding preserves its domain-specific Stop result.
  return impl_->Stop();
@@ -394,11 +490,12 @@ bool LiveSystem::stopped() const noexcept { return impl_->stopped(); }
 LiveSnapshot LiveSystem::snapshot() const { return impl_->snapshot(); }
 // CLEANUP-IGNORE: Live forwards its sealed source API to its own owner and the existing shared renderer.
 std::optional<LiveImageMetadata> LiveSystem::ImageSnapshot(const VisualFrame& frame) const {
- const auto read = ReadAnalysis(frame);
- if (!read.valid()) return {};
+ if (!frame.valid() || !borrow_matching_visual_product(frame, impl_->worker_).valid()) return {};
  std::scoped_lock lock(impl_->mutex_);
- if (impl_->committed_metadata_.frame != frame) return {};
- return impl_->committed_metadata_;
+ if (impl_->state_.frame != frame) return {};
+ if (impl_->preview_metadata_ && impl_->preview_metadata_->frame == frame) return impl_->preview_metadata_;
+ if (impl_->committed_metadata_.frame == frame) return impl_->committed_metadata_;
+ return {};
 }
 VisualDocumentRead LiveSystem::BorrowDocument(const VisualFrame& frame) const {
  auto read = ReadAnalysis(frame);
@@ -421,7 +518,7 @@ LiveAnalysisRead LiveSystem::ReadAnalysis(const VisualFrame& frame) const {
  std::shared_ptr<const mmltk::backend::media::live::LiveAnalysisProduct> analysis;
  {
   std::scoped_lock lock(impl_->mutex_);
-  if (!frame.valid() || impl_->state_.frame != frame || !impl_->committed_analysis_) return {};
+  if (!frame.valid() || impl_->state_.frame != frame || impl_->committed_metadata_.frame != frame || !impl_->committed_analysis_ || (impl_->state_.running && impl_->state_.capture.mode == LiveCaptureMode::Editing)) return {};
   analysis = impl_->committed_analysis_;
  }
  auto image = borrow_matching_visual_product(frame, impl_->worker_);
@@ -440,6 +537,9 @@ void LiveSystem::Input(WorkspaceMouse mouse) {
 }
 void LiveSystem::SetInputPeer(std::uint64_t epoch) {
  std::scoped_lock lock(impl_->mutex_);
+ const auto previous = std::exchange(impl_->peer_, epoch);
  impl_->input_.SetPeer(epoch);
+ if (previous && previous != epoch && impl_->state_.running && !impl_->state_.cancellation_requested && impl_->state_.capture.source == LiveSource::Screen)
+  impl_->QueueEdit(backend::media::live::CancelLiveCrop{});
 }
 }  // namespace mmltk::controller

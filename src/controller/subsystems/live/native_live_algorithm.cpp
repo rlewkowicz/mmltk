@@ -33,6 +33,9 @@ public:
  void Start(const LiveStart& request, std::shared_ptr<const LiveAnalysisConfiguration> analysis, std::stop_token stop) override {
   if (plane_) throw std::logic_error("Live data plane is already active");
   media::LiveDataPlaneConfig config{};
+  config.source = request.source;
+  config.screen_bus_address = configuration_.screen_bus_address;
+  config.output_capacity = {settings_.maximum_width, settings_.maximum_height};
   config.capture.device_path = configuration_.capture_device;
   config.capture.device_api = configuration_.capture_api;
   config.capture.cuda_device_index = settings_.device;
@@ -46,6 +49,8 @@ public:
   config.fanout_slots = configuration_.fanout_slots;
   config.analysis_slots = configuration_.analysis_slots;
   config.composite_slots = configuration_.composite_slots;
+  config.manual_overlay_slots = configuration_.manual_overlay_slots;
+  config.maximum_manual_instances = configuration_.maximum_manual_instances;
   plane_ = std::make_unique<media::LiveMediaDataPlane>(config);
   failed_.store(false, std::memory_order_release);
   provider_admission_refused_ = false;
@@ -85,10 +90,10 @@ public:
     }
    }};
   try {
-   const auto started = plane_->start(factory);
+   const auto started = plane_->start(factory, stop);
    if (!started.running()) {
     const auto failure = "Live capture session failed to start: " + started.status.message;
-    if (started.valid() && !started.has_custody() && provider_admission_refused_) {
+    if (started.valid() && !started.has_custody() && (provider_admission_refused_ || stop.stop_requested())) {
      // NoCustody is published after PhysicalResources destruction. Joining also
      // settles callbacks. The media owner independently records every CUDA
      // cleanup failure; the first operation cause is never its safety proof.
@@ -109,28 +114,34 @@ public:
   }
  }
  void SetOutputAvailableSink(std::function<void()> sink) override { ready_ = std::move(sink); }
- bool AcquireOutput() override {
-  if (failed_.load(std::memory_order_acquire) || !plane_) throw std::runtime_error("Live media data plane failed");
-  if (lease_) return true;
-  const auto observed = plane_->newest_revision();
-  if (!observed || observed->revision <= last_revision_) return false;
-  if (!media::try_acquire_live_output(plane_.get(), *observed, &NativeLiveAlgorithm::AcquireMediaOutput, &lease_)) {
-   if (failed_.load(std::memory_order_acquire)) throw std::runtime_error("Live media data plane failed");
-   return false;
+ std::optional<LiveCaptureFacts> CaptureFacts() const override {
+  if (!plane_) throw std::logic_error("Live capture is unavailable");
+  if (failed_.load(std::memory_order_acquire)) return std::nullopt;
+  return plane_->capture_facts();
+ }
+ bool Edit(LiveCropCommand command) override { return plane_ && plane_->edit(std::move(command)); }
+ std::optional<LiveOutputGeometry> AcquireOutput() override {
+  if (!lease_) {
+   const auto observed = plane_->newest_revision();
+   if (!observed || observed->revision <= last_revision_) return {};
+   if (!media::try_acquire_live_output(plane_.get(), *observed, &NativeLiveAlgorithm::AcquireMediaOutput, &lease_)) return {};
+   last_revision_ = observed->revision;
   }
-  last_revision_ = observed->revision;
-  return true;
+  const auto& output = lease_.view();
+  return LiveOutputGeometry{{output.width, output.height}, output.capture};
  }
  bool Capture(const mmltk::frameworks::gpu::ImagePlaneView target, mmltk::frameworks::gpu::ImagePlaneView semantic, const std::uintptr_t stream_value, media::LiveAnalysisProduct& analysis,
   const std::stop_token stop) override {
   if (stop.stop_requested()) {
-   lease_ = {};
+   std::move(lease_).Complete();
    return false;
   }
   if (!lease_) throw std::logic_error("Live capture has no acquired output");
   const auto source = lease_.view();
   if (source.width != target.descriptor.width || source.height != target.descriptor.height) throw std::runtime_error("Live composite extent changed unexpectedly");
+  receiver_read_started_ = true;
   const cudaError_t status = detail::copy_live_receiver_frame(target, semantic, lease_, analysis, stream_value, detail::native_live_receiver_copy_operations());
+  receiver_read_started_ = static_cast<bool>(lease_);
   if (status != cudaSuccess) throw std::runtime_error("Live composite receiver copy failed");
   return true;
  }
@@ -185,14 +196,18 @@ public:
   if (!device.released() || host != CUDA_SUCCESS) return {.all_released = false, .failure = release_failure_};
   return {};
  }
- capture::Status Stop() noexcept override {
-  if (!plane_) return capture::Status::Ok();
-  lease_ = {};
-  const auto status = plane_->stop();
+ LiveStopResult Stop() noexcept override {
+  if (!plane_) return {};
+  if (receiver_read_started_) lease_ = {};
+  else std::move(lease_).Complete();
+  receiver_read_started_ = false;
+  LiveStopResult stopped{.operation = plane_->stop()};
+  const auto terminal = plane_->admitted_run_terminal();
+  stopped.retirement = terminal ? terminal->cleanup_status() : plane_->no_custody_start_settlement();
   plane_.reset();
   analysis_.reset();
   failed_.store(true, std::memory_order_release);
-  return status;
+  return stopped;
  }
 
 private:
@@ -226,6 +241,7 @@ private:
  std::shared_ptr<const LiveAnalysisConfiguration> analysis_;
  std::stop_token stop_;
  media::LiveCompositeOutputLease lease_;
+ bool receiver_read_started_{};
  std::uint64_t last_revision_ = 0U;
  std::atomic_bool failed_{false};
  bool provider_admission_refused_ = false;
@@ -245,7 +261,7 @@ VisualRuntimeFactory make_native_live_runtime_factory(const VisualDeviceSettings
    .device = settings.device,
    .model = std::make_unique<NativeLiveAlgorithm>(settings, configuration, execution),
    .output_layout = gpu::ImageProductLayout::CleanAndSemantic,
-   .output_buffer_count = 2U,
+   .output_buffer_count = 3U,
    .numa_node = settings.numa_node,
    .execution = execution,
    .product_revisions = std::move(revisions),

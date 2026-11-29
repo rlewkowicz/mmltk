@@ -3,7 +3,7 @@ add_library(mmltk_backend_imaging_resample STATIC)
 add_library(mmltk::backend::imaging::resample ALIAS mmltk_backend_imaging_resample)
 mmltk_configure_component(mmltk_backend_imaging_resample PUBLIC_DECLARATIONS)
 mmltk_register_public_headers(mmltk_backend_imaging_resample
-    BASE_DIRS ${CMAKE_SOURCE_DIR} FILES image_resize.h image_resize_cuda.h)
+    BASE_DIRS ${CMAKE_SOURCE_DIR} FILES visual_geometry.h image_resize.h image_resize_cuda.h)
 mmltk_register_private_headers(mmltk_backend_imaging_resample
     detail/torch_resize.h
     detail/perceptual_downscale.h detail/perceptual_downscale_views.h

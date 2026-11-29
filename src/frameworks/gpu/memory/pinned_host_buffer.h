@@ -26,12 +26,16 @@ public:
  PinnedHostBuffer(const PinnedHostBuffer&) = delete;
  PinnedHostBuffer& operator=(const PinnedHostBuffer&) = delete;
  void ensure_bytes(std::size_t);
+ // A transactional reservation can decline host capacity once its context is restored.
+ [[nodiscard]] bool try_ensure_bytes(std::size_t);
+ [[nodiscard]] CUresult Release() noexcept;
  [[nodiscard]] CUresult ReleaseSettled() noexcept;
  [[nodiscard]] void* data() const noexcept;
  [[nodiscard]] std::size_t capacity_bytes() const noexcept;
  [[nodiscard]] int node() const noexcept;
 
 private:
+ bool Grow(std::size_t, bool permit_refusal);
  void Retain() noexcept;
  [[nodiscard]] CUresult Release(bool synchronize) noexcept;
  Operations operations_;

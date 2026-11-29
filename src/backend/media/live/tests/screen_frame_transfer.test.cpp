@@ -18,7 +18,7 @@
 #include <vector>
 
 namespace {
-enum class TransferFault { None, Completion, Release, Framebuffer };
+enum class TransferFault { None, Completion, Release, Framebuffer, Authority };
 thread_local TransferFault fault=TransferFault::None;
 bool consume_fault(TransferFault operation) {
  if (fault!=operation) return false;
@@ -147,7 +147,7 @@ TEST_CASE("Header GAP and empty chunks publish black crop and preview over a non
 TEST_CASE("Screen destination and issuing stream survive the caller through physical retirement") {
  if (!testsupport::checked_cuda_device_count()) SKIP("CUDA device unavailable for screen transfer retirement");
  REQUIRE(cudaSetDevice(0)==cudaSuccess);
- const auto operation=GENERATE(TransferFault::None,TransferFault::Completion,TransferFault::Release);
+ const auto operation=GENERATE(TransferFault::None,TransferFault::Completion,TransferFault::Release,TransferFault::Authority);
  const testsupport::ScopedTestCleanup reset_fault([] { fault=TransferFault::None; });
  frameworks::gpu::TerminalCudaRetirementOwner retirement(1);
  const MonitorPattern pattern{.width=112,.height=63};
@@ -171,9 +171,9 @@ TEST_CASE("Screen destination and issuing stream survive the caller through phys
   REQUIRE_FALSE(slot);
   REQUIRE_FALSE(issued.expired());
   source.source.request_stop();
-  fault=operation;
-  const auto settled=transfer.settle();
-  CHECK(settled.ok()==(operation!=TransferFault::Completion));
+  if (operation!=TransferFault::Authority) fault=operation;
+  const auto settled=operation==TransferFault::Authority ? transfer.lose_authority(cudaErrorNotPermitted) : transfer.settle();
+  CHECK(settled.ok()==(operation!=TransferFault::Completion && operation!=TransferFault::Authority));
   CHECK(issued.expired()==settled.ok());
   // SHM sampling is complete even with no proof of the destination write.
   REQUIRE(source.terminal().ok());
@@ -187,9 +187,9 @@ TEST_CASE("Screen destination and issuing stream survive the caller through phys
   if (operation==TransferFault::Completion) CHECK(closed.message==settled.message);
   if (operation==TransferFault::Release) CHECK(closed.message.find("release screen completion event")!=std::string::npos);
  }
- CHECK(issued.expired()==(operation!=TransferFault::Completion));
+ CHECK(issued.expired()==(operation!=TransferFault::Completion && operation!=TransferFault::Authority));
  CHECK(retirement.fact().occupancy==(operation==TransferFault::None ? 0U : 1U));
- const auto cause=operation==TransferFault::Completion ? cudaErrorUnknown : operation==TransferFault::Release ? cudaErrorInvalidResourceHandle : cudaSuccess;
+ const auto cause=operation==TransferFault::Completion ? cudaErrorUnknown : operation==TransferFault::Release ? cudaErrorInvalidResourceHandle : operation==TransferFault::Authority ? cudaErrorNotPermitted : cudaSuccess;
  CHECK(retirement.fact().first_failure==cause);
 }
 TEST_CASE("Device-compatible linear DMA-BUF traverses EGL and CUDA then renegotiates SHM on its existing remote") {
@@ -222,6 +222,18 @@ TEST_CASE("Device-compatible linear DMA-BUF traverses EGL and CUDA then renegoti
   CHECK(retirement.fact().occupancy==1);
   CHECK_FALSE(issued.expired());
   REQUIRE(source.terminal().ok());
+ }
+ SECTION("Lost retirement authority retains the DMA read and its exact destination") {
+  std::weak_ptr<const ScreenCopyTarget::Allocation> issued=slot;
+  REQUIRE(transfer.submit(std::move(first),{1,2,7,6},{std::move(slot),7,6}).ok());
+  source.source.request_stop();
+  const auto failed=transfer.lose_authority(cudaErrorNotPermitted);
+  CHECK(failed.code==capture::StatusCode::kCudaError);
+  CHECK(transfer.close().message==failed.message);
+  CHECK(retirement.fact().occupancy==1);
+  CHECK(retirement.fact().first_failure==cudaErrorNotPermitted);
+  CHECK_FALSE(issued.expired());
+  CHECK(source.terminal().message==failed.message);
  }
  SECTION("A failed output framebuffer preserves the negotiated input offer") {
   const testsupport::ScopedTestCleanup reset_fault([] { fault=TransferFault::None; });

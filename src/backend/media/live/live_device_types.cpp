@@ -1,4 +1,5 @@
 #include "detail/live_device_types.h"
+#include "src/frameworks/gpu/memory/pinned_host_buffer.h"
 namespace mmltk::backend::media::live {
 thread_local detail::ActiveLiveCudaContext detail::active_live_cuda_context{};
 LivePhysicalCudaContext::LivePhysicalCudaContext(gpu::ResourceOwnerCommandBinding command, gpu::CudaDeviceOwner device, gpu::CudaDeviceApi api) noexcept
@@ -42,6 +43,15 @@ cudaError_t LiveCudaCommandScope::Record(const cudaError_t status) noexcept {
  return status;
 }
 cudaError_t LiveCudaCommandScope::Record(const std::int32_t status) noexcept { return Record(static_cast<cudaError_t>(status)); }
+cudaError_t LiveCudaCommandScope::Allocation(const cudaError_t status) {
+ if (context_->permit_capacity_refusal_ && status == cudaErrorMemoryAllocation) throw std::bad_alloc{};
+ return Record(status);
+}
+void LiveCudaCommandScope::PreparePinned(gpu::PinnedHostBuffer& buffer, std::size_t bytes) {
+ if (context_->permit_capacity_refusal_) {
+  if (!buffer.try_ensure_bytes(bytes)) throw std::bad_alloc{};
+ } else buffer.ensure_bytes(bytes);
+}
 cudaError_t copy_device_frame(LiveCudaCommandScope& scope, const DeviceFrameView& source, const DeviceFrameCopyTarget target) noexcept {
  cudaError_t status = scope.Record(cudaStreamWaitEvent(target.stream, source.ready, 0U));
  if (status == cudaSuccess)

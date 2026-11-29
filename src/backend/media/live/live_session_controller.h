@@ -3,6 +3,8 @@
 #include <cstdint>
 #include <memory>
 #include <optional>
+#include <string>
+#include <stop_token>
 #include <utility>
 #include "src/backend/ml/runtime/analysis_provider.h"
 #include "src/backend/ml/runtime/backend_factory.h"
@@ -16,6 +18,9 @@
 #include "src/backend/media/capture/status.h"
 namespace mmltk::backend::media::live {
 struct LiveDataPlaneConfig final {
+ LiveSource source = LiveSource::Screen;
+ VisualExtent output_capacity{};
+ std::string screen_bus_address;
  mmltk::backend::media::capture::CaptureConfig capture{};
  mmltk::frameworks::gpu::ResourceOwnerWorkerCapability resource_worker{};
  mmltk::frameworks::gpu::CudaDeviceApi device_api = mmltk::frameworks::gpu::cuda_runtime_device_api();
@@ -38,16 +43,17 @@ struct LiveRevisionListener final {
 };
 class LivePhysicalTerminal final {
 public:
- LivePhysicalTerminal(std::shared_ptr<const mmltk::backend::media::capture::CaptureStopTerminal> capture, mmltk::backend::media::capture::Status status) noexcept
-     : capture_(std::move(capture)), status_(std::move(status)) {}
+ LivePhysicalTerminal(std::shared_ptr<const mmltk::backend::media::capture::CaptureStopTerminal> capture, mmltk::backend::media::capture::Status status, mmltk::backend::media::capture::Status cleanup = {}) noexcept
+     : capture_(std::move(capture)), status_(std::move(status)), cleanup_(std::move(cleanup)) {}
  [[nodiscard]] bool valid() const noexcept { return capture_ != nullptr && capture_->identity.valid(); }
- [[nodiscard]] bool fully_settled() const noexcept { return valid() && status_.ok(); }
+ [[nodiscard]] const capture::Status& cleanup_status() const noexcept { return cleanup_; }
+ [[nodiscard]] bool fully_settled() const noexcept { return valid() && status_.ok() && cleanup_.ok(); }
  [[nodiscard]] const mmltk::backend::media::capture::CaptureStopTerminal& capture_terminal() const noexcept { return *capture_; }
  [[nodiscard]] const mmltk::backend::media::capture::Status& status() const noexcept { return status_; }
 
 private:
  const std::shared_ptr<const mmltk::backend::media::capture::CaptureStopTerminal> capture_;
- const mmltk::backend::media::capture::Status status_;
+ const mmltk::backend::media::capture::Status status_, cleanup_;
 };
 // Only a run that acquired capture custody can publish this asynchronous
 // terminal. A no-custody start failure is returned synchronously by start().
@@ -75,7 +81,9 @@ public:
  ~LiveMediaDataPlane();
  LiveMediaDataPlane(const LiveMediaDataPlane&) = delete;
  LiveMediaDataPlane& operator=(const LiveMediaDataPlane&) = delete;
- [[nodiscard]] mmltk::backend::media::capture::CaptureSessionStartResult start(LiveAnalysisProviderFactory provider_factory = {});
+ [[nodiscard]] mmltk::backend::media::capture::CaptureSessionStartResult start(LiveAnalysisProviderFactory provider_factory = {}, std::stop_token = {});
+ [[nodiscard]] LiveCaptureFacts capture_facts() const;
+ [[nodiscard]] bool edit(LiveCropCommand);
  [[nodiscard]] mmltk::backend::media::capture::Status stop() noexcept;
  [[nodiscard]] std::shared_ptr<const LivePhysicalTerminal> admitted_run_terminal() const noexcept;
  [[nodiscard]] mmltk::backend::media::capture::Status first_failure() const;

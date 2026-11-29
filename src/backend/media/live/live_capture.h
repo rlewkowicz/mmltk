@@ -1,0 +1,49 @@
+#pragma once
+#include "src/backend/imaging/resample/visual_geometry.h"
+#include "src/frameworks/reflection/reflected_declarations.h"
+#include <cstdint>
+#include <variant>
+namespace mmltk::backend::media::live {
+using imaging::VisualExtent;
+using imaging::VisualRegion;
+enum class LiveSource : std::uint8_t { Screen, VideoDevice };
+enum class LiveCaptureMode : std::uint8_t { Selecting, Editing, Processing };
+struct LiveGeometryIdentity final {
+ std::uint64_t session{}, generation{};
+ bool operator == (const LiveGeometryIdentity&) const = default;
+};
+struct LiveCrop final {
+ LiveGeometryIdentity identity{};
+ VisualRegion region{};
+};
+struct LiveCaptureFacts final {
+ LiveSource source = LiveSource::Screen;
+ LiveCaptureMode mode = LiveCaptureMode::Selecting;
+ LiveGeometryIdentity identity{};
+ VisualExtent source_extent{}, maximum_crop{};
+ VisualRegion committed{}, default_crop{};
+ bool operator == (const LiveCaptureFacts&) const = default;
+ bool admits(const LiveCrop&) const noexcept;
+};
+struct LiveFrameGeometry final {
+ LiveSource source = LiveSource::VideoDevice;
+ LiveGeometryIdentity identity{};
+ VisualExtent source_extent{};
+ VisualRegion sampled{};
+ bool preview = false;
+ bool operator == (const LiveFrameGeometry&) const = default;
+};
+struct LiveOutputGeometry final {
+ VisualExtent extent{};
+ LiveFrameGeometry capture{};
+};
+struct BeginLiveCrop {};
+struct CancelLiveCrop {};
+using LiveCropCommand = std::variant<BeginLiveCrop, LiveCrop, CancelLiveCrop>;
+MMLTK_REFLECT_ENUM(LiveSource)
+MMLTK_REFLECT_ENUM(LiveCaptureMode)
+MMLTK_REFLECT_FIELDS(LiveGeometryIdentity)
+MMLTK_REFLECT_FIELDS(LiveCrop)
+MMLTK_REFLECT_FIELDS(LiveCaptureFacts)
+MMLTK_REFLECT_FIELDS(LiveFrameGeometry)
+}

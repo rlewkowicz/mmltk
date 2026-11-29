@@ -37,6 +37,8 @@ public:
  // Final physical release in the same Live CUDA scope. Repeated close returns
  // the original retirement result, including any installed terminal custody.
  [[nodiscard]] capture::Status close();
+ // Command entry failed. Transfer custody without touching driver or graphics state.
+ [[nodiscard]] capture::Status lose_authority(cudaError_t failure);
 private:
  struct Impl;
  frameworks::gpu::TerminalCudaRetirementLease retirement_;

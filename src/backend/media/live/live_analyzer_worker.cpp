@@ -30,7 +30,7 @@ LiveAnalyzerWorker::LiveAnalyzerWorker(
    slot.owner = this;
    slot.annotations = std::make_unique<runtime::AnalysisAnnotationStorage[]>(regions);
    slot.allocations = std::make_unique<CUdeviceptr[]>(regions * 7U);
-   if (scope.Record(cudaStreamCreateWithFlags(&slot.settlement_stream, cudaStreamNonBlocking)) != cudaSuccess) throw std::runtime_error("create Live analysis settlement stream");
+   if (scope.Allocation(cudaStreamCreateWithFlags(&slot.settlement_stream, cudaStreamNonBlocking)) != cudaSuccess) throw std::runtime_error("create Live analysis settlement stream");
    for (std::uint32_t region = 0; region < regions; ++region) {
     auto& annotation = slot.annotations[region];
     annotation.value_capacity = runtime::kMaximumAnalysisRegions;
@@ -40,7 +40,7 @@ LiveAnalyzerWorker::LiveAnalyzerWorker(
     };
     for (std::size_t plane = 0; plane < 5U; ++plane) {
      void* allocation = nullptr;
-     if (scope.Record(cudaMalloc(&allocation, sizes[plane])) != cudaSuccess) throw std::runtime_error("allocate Live annotation storage");
+     if (scope.Allocation(cudaMalloc(&allocation, sizes[plane])) != cudaSuccess) throw std::runtime_error("allocate Live annotation storage");
      slot.allocations[region * 7U + plane] = reinterpret_cast<CUdeviceptr>(allocation);
     }
     annotation.boxes_xyxy = {static_cast<std::uintptr_t>(slot.allocations[region * 7U]), sizes[0], {2U, {static_cast<std::uint32_t>(values), 4U}}, runtime::AnalysisElementType::Float32};
@@ -83,7 +83,7 @@ void LiveAnalyzerWorker::set_provider(std::shared_ptr<runtime::AnalysisProvider>
     const std::array sizes{annotation.value_capacity * joints * sizeof(runtime::AnalysisKeypoint), annotation.value_capacity * sizeof(std::int32_t)};
     for (std::size_t plane = 0; plane < allocation.size(); ++plane) {
      void* address = nullptr;
-     if (scope.Record(cudaMalloc(&address, sizes[plane])) != cudaSuccess) throw std::runtime_error("allocate Live joint storage");
+     if (scope.Allocation(cudaMalloc(&address, sizes[plane])) != cudaSuccess) throw std::runtime_error("allocate Live joint storage");
      allocation[plane] = reinterpret_cast<CUdeviceptr>(address);
     }
    }
@@ -150,12 +150,7 @@ void LiveAnalyzerWorker::stop() noexcept {
   }
   const bool owned = claim_live_slot_retirement(slot.state);
   if (!owned) continue;
-  if (slot.frame.has_value()) {
-   auto result = std::move(*slot.frame).release_result();
-   slot.frame.reset();
-   settled = scope && provider_ != nullptr && provider_->ReleaseAfterCompletion(std::move(result)) && settled;
-  }
-  publish_slot(slot, settled ? SlotState::Free : SlotState::Terminal);
+  release_slot(slot, settled);
  }
  std::lock_guard lock(status_mutex_);
  status_.running = false;
@@ -300,9 +295,9 @@ void LiveAnalyzerWorker::terminalize(const std::uint32_t index) noexcept {
  if (!claim_acquired_live_slot(slot == nullptr ? nullptr : &slot->state, cuda_)) return;
  publish_slot(*slot, SlotState::Terminal);
 }
-void LiveAnalyzerWorker::release_slot(AnalysisSlot& slot) noexcept {
+void LiveAnalyzerWorker::release_slot(AnalysisSlot& slot, bool settled) noexcept {
  if (!slot.frame.has_value()) {
-  publish_slot(slot, SlotState::Free);
+  publish_slot(slot, settled ? SlotState::Free : SlotState::Terminal);
   return;
  }
  auto scope = cuda_.scope();
@@ -310,7 +305,7 @@ void LiveAnalyzerWorker::release_slot(AnalysisSlot& slot) noexcept {
  slot.frame.reset();
  const bool released = scope && provider_ != nullptr && provider_->ReleaseAfterCompletion(std::move(result));
  if (!released) cuda_.Record(cudaErrorUnknown);
- publish_slot(slot, released ? SlotState::Free : SlotState::Terminal);
+ publish_slot(slot, settled && released ? SlotState::Free : SlotState::Terminal);
 }
 void LiveAnalyzerWorker::set_ready_listener(std::function<void()> listener) { ready_.set_listener(std::move(listener)); }
 LiveAnalyzerWorker::Status LiveAnalyzerWorker::status() const {

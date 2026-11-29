@@ -77,7 +77,7 @@ struct ScreenProducer::Impl {
  std::vector<Buffer*> buffers;
  std::map<std::pair<dev_t,ino_t>,std::uint64_t> retired;
  NeutralSignal neutral{};
- bool started{}, retiring{};
+ bool started{}, retiring{}, stationary_frame_sent{};
  std::atomic_bool dma{};
  explicit Impl(MonitorPattern value) : pattern(std::move(value)) {}
  void fail(std::string reason) {
@@ -131,6 +131,7 @@ struct ScreenProducer::Impl {
   return pw_stream_update_params(stream,params,count);
  }
  void configure(const spa_pod* param) {
+  stationary_frame_sent = false;
   dma = spa_pod_find_prop(param,nullptr,SPA_FORMAT_VIDEO_modifier)!=nullptr;
   alignas(8) std::array<std::uint8_t,1024> storage{};
   spa_pod_builder b=SPA_POD_BUILDER_INIT(storage.data(),storage.size());
@@ -190,6 +191,7 @@ struct ScreenProducer::Impl {
   handle->user_data=b.release();
  }
  void produce() {
+  if (pattern.stationary && stationary_frame_sent) return;
   pw_buffer* handle=pw_stream_dequeue_buffer(stream);
   if (!handle) return;
   auto* storage=static_cast<Buffer*>(handle->user_data);
@@ -220,6 +222,7 @@ struct ScreenProducer::Impl {
   }
   check(pw_stream_queue_buffer(stream,handle)>=0,"publish fixture frame");
   ++storage->submissions; ++published;
+  stationary_frame_sent = true;
  }
  void link_consumer() {
   if (!stream || link || !targeted || input_port==PW_ID_ANY) return;

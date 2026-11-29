@@ -9,6 +9,7 @@ namespace mmltk::backend::media::live {
 // compositor's move-only output lease.
 class LiveCompletedFramePublication final {
 public:
+ std::uint64_t next_revision() noexcept { return issued_.fetch_add(1U) + 1U; }
  void publish(PhysicalFrameRevision revision) noexcept;
  [[nodiscard]] PhysicalFrameRevision snapshot() const noexcept;
  void clear() noexcept;
@@ -21,6 +22,7 @@ private:
  static_assert(std::atomic<std::uintptr_t>::is_always_lock_free);
  // CLEANUP-IGNORE: Frame publication identity is production signal state, not fake-backend transfer telemetry.
  std::atomic<std::uint64_t> sequence_{0U};
+ std::atomic<std::uint64_t> issued_{};
  std::atomic<std::uint64_t> revision_{0U};
  std::atomic<std::uint64_t> frame_session_{0U};
  std::atomic<std::uint64_t> frame_sequence_{0U};

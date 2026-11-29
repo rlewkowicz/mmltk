@@ -53,9 +53,9 @@ LiveManualOverlayWorker::LiveManualOverlayWorker(ManualOverlayDocument& document
    slot.index = index;
    slot.owner = this;
    slot.packed = std::make_unique<PackedInstance[]>(maximum_instances);
-   if (scope.Record(cudaStreamCreateWithFlags(&slot.stream, cudaStreamNonBlocking)) != cudaSuccess) throw std::runtime_error("create Live manual-overlay stream");
-   if (scope.Record(cudaEventCreateWithFlags(&slot.ready, cudaEventDisableTiming)) != cudaSuccess) throw std::runtime_error("create Live manual-overlay event");
-   if (scope.Record(cudaMallocPitch(reinterpret_cast<void**>(&slot.rgba), &slot.pitch, static_cast<std::size_t>(width) * 4U, height)) != cudaSuccess)
+   if (scope.Allocation(cudaStreamCreateWithFlags(&slot.stream, cudaStreamNonBlocking)) != cudaSuccess) throw std::runtime_error("create Live manual-overlay stream");
+   if (scope.Allocation(cudaEventCreateWithFlags(&slot.ready, cudaEventDisableTiming)) != cudaSuccess) throw std::runtime_error("create Live manual-overlay event");
+   if (scope.Allocation(cudaMallocPitch(reinterpret_cast<void**>(&slot.rgba), &slot.pitch, static_cast<std::size_t>(width) * 4U, height)) != cudaSuccess)
     throw std::runtime_error("allocate Live manual-overlay slot");
    allocate_upload(slot.masks, upload_limits.mask_bytes, scope);
    allocate_upload(slot.runs, upload_limits.run_values * sizeof(std::uint32_t), scope);
@@ -85,23 +85,18 @@ void LiveManualOverlayWorker::stop() noexcept {
  if (slots_ == nullptr) return;
  latest_.store(-1, std::memory_order_release);
  published_generation_.store(0U, std::memory_order_release);
+ consumed_generation_ = 0;
  auto scope = cuda_.scope();
  retire_live_slots(scope, slots_.get(), slot_count_, [this](Slot& slot, const SlotState published) noexcept { publish_slot(slot, published); });
 }
 LiveManualOverlayWorker::SlotReservation LiveManualOverlayWorker::reserve() noexcept { return {reserve_live_slot(slots_.get(), slot_count_).slot}; }
 void LiveManualOverlayWorker::allocate_upload(UploadStorage& storage, const std::size_t bytes, LiveCudaCommandScope& scope) {
  if (bytes == 0U) throw std::invalid_argument("Live manual-overlay upload storage cannot be empty");
- auto host = mmltk::frameworks::gpu::PinnedHostBuffer::ForCurrentDevice();
- host->ensure_bytes(bytes);
- void* device = nullptr;
- cudaError_t status = scope.Record(cudaMalloc(&device, bytes));
- if (status != cudaSuccess) {
-  if (device != nullptr) static_cast<void>(scope.Record(cudaFree(device)));
+ storage.storage = mmltk::frameworks::gpu::PinnedHostBuffer::ForCurrentDevice();
+ scope.PreparePinned(*storage.storage, bytes);
+ storage.host = storage.storage->data();
+ if (scope.Allocation(cudaMalloc(reinterpret_cast<void**>(&storage.device), bytes)) != cudaSuccess)
   throw std::runtime_error("allocate Live manual-overlay upload storage");
- }
- storage.host = host->data();
- storage.storage = std::move(host);
- storage.device = reinterpret_cast<CUdeviceptr>(device);
 }
 LiveManualOverlayWorker::PrepareResult LiveManualOverlayWorker::prepare_uploads(const ManualOverlayDocumentSnapshot& snapshot, Slot& slot, std::size_t* instance_count_out) {
  if (instance_count_out == nullptr || snapshot.interaction_instances.size() > std::numeric_limits<std::size_t>::max() - snapshot.instances.size()) return PrepareResult::Refused;
@@ -418,7 +413,8 @@ void LiveManualOverlayWorker::terminalize(const std::uint32_t index) noexcept {
 void LiveManualOverlayWorker::set_ready_listener(std::function<void()> listener) { ready_.set_listener(std::move(listener)); }
 void LiveManualOverlayWorker::release_upload(UploadStorage& storage) noexcept {
  auto scope = cuda_.scope();
- if (storage.host != nullptr) {
+ if (storage.storage) {
+  cuda_.Record(static_cast<cudaError_t>(storage.storage->Release()));
   storage.storage.reset();
   storage.host = nullptr;
  }

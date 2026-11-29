@@ -1,4 +1,5 @@
 #pragma once
+#include "src/backend/media/live/live_capture.h"
 #include <cstddef>
 #include <cstdint>
 #include <condition_variable>
@@ -34,6 +35,7 @@ struct LiveOutputFrame final {
  std::uint32_t width = 0U;
  std::uint32_t height = 0U;
  std::uintptr_t ready_event = 0U;
+ LiveFrameGeometry capture{};
  // Borrowed until the output lease completes; its frame equals the lease revision.
  const LiveAnalysisProduct* analysis = nullptr;
  [[nodiscard]] bool valid() const noexcept {

@@ -1,5 +1,10 @@
 #include "src/backend/media/live/live_types.h"
+#include "src/backend/media/live/detail/live_analyzer_worker.h"
+#include "src/backend/media/capture/tests/support/observed_screen.h"
+#include "src/frameworks/gpu/cuda/terminal_cuda_retirement_owner.h"
+#include "src/backend/media/live/detail/live_screen_region.h"
 #include "src/backend/media/live/tests/support/live_capture_fixture.h"
+#include "src/backend/media/capture/tests/support/screen_capture_fixture.h"
 #include "src/test_support/filesystem_test_utils.hpp"
 #include "src/test_support/cuda_test_utils.hpp"
 #include <condition_variable>
@@ -35,6 +40,14 @@
 #include "src/frameworks/gpu/cuda/device_execution.h"
 #include "src/frameworks/gpu/cuda/resource_owner_command_authority.h"
 import mmltk.backend.imaging.raster;
+namespace {
+std::atomic_bool refuse_registration{};
+}
+extern "C" CUresult __real_cuMemHostRegister_v2(void*, std::size_t, unsigned);
+extern "C" CUresult __wrap_cuMemHostRegister_v2(void* address, std::size_t bytes, unsigned flags) {
+ if (refuse_registration.exchange(false)) return CUDA_ERROR_OUT_OF_MEMORY;
+ return __real_cuMemHostRegister_v2(address, bytes, flags);
+}
 namespace mmltk::backend::media::live {
 namespace {
 using test_support::LiveAnalysisFixture;
@@ -214,6 +227,7 @@ struct StartupOwner final {
  std::atomic_bool failed{false};
  [[nodiscard]] LiveDataPlaneConfig Configuration() {
   LiveDataPlaneConfig config;
+  config.source = LiveSource::VideoDevice;
   config.resource_worker = mmltk::frameworks::gpu::ResourceOwnerWorkerCapability{this, 1, [](const void*, std::uintptr_t) noexcept { return true; }, [](const void* context, std::uintptr_t) noexcept {
    static_cast<StartupOwner*>(const_cast<void*>(context))->failed = true;
    return true;
@@ -288,6 +302,8 @@ class PlaneTestProvider final : public mmltk::backend::ml::runtime::AnalysisProv
  cudaStream_t stream_;
  cudaEvent_t event_ = nullptr;
  bool empty_;
+ bool fail_release_;
+ std::atomic_uint* calls_;
  const std::array<float, 4> box_{4, 4, 26, 26};
  const std::array<std::uint8_t, 3> color_{255, 0, 0};
  const int category_ = 0;
@@ -295,7 +311,7 @@ class PlaneTestProvider final : public mmltk::backend::ml::runtime::AnalysisProv
  std::shared_ptr<const mmltk::backend::data::catalog::ClassCatalog> catalog_ = std::make_shared<const mmltk::backend::data::catalog::ClassCatalog>(std::vector<std::string>{"object"});
 
 public:
- PlaneTestProvider(std::uintptr_t stream, bool empty) : stream_(reinterpret_cast<cudaStream_t>(stream)), empty_(empty) {
+ PlaneTestProvider(std::uintptr_t stream, bool empty, std::atomic_uint* calls = nullptr, bool fail_release = false) : stream_(reinterpret_cast<cudaStream_t>(stream)), empty_(empty), fail_release_(fail_release), calls_(calls) {
   if (cudaEventCreateWithFlags(&event_, cudaEventDisableTiming) != cudaSuccess) throw std::runtime_error("fixture event");
  }
  ~PlaneTestProvider() override {
@@ -303,6 +319,7 @@ public:
  }
  ProviderWorkResult DoAnalyze(const Runtime& request) noexcept override {
   using namespace mmltk::backend::ml::runtime;
+  if (calls_) ++*calls_;
   auto status = cudaStreamWaitEvent(stream_, reinterpret_cast<cudaEvent_t>(request.source_ready.event), 0);
   for (auto& output : request.annotations) {
    const auto copy = [&](std::uintptr_t destination, const void* source, std::size_t bytes) {
@@ -328,10 +345,227 @@ public:
    .completion = {request.source.device, reinterpret_cast<std::uintptr_t>(event_), reinterpret_cast<std::uintptr_t>(stream_)}
   };
  }
- bool ObserveCompletion(const mmltk::backend::ml::runtime::AnalysisCompletion&) noexcept override { return cudaEventSynchronize(event_) == cudaSuccess; }
+ bool ObserveCompletion(const mmltk::backend::ml::runtime::AnalysisCompletion&) noexcept override { return cudaEventSynchronize(event_) == cudaSuccess && !fail_release_; }
  void RetireIssuedWork(const ProviderWorkResult&) noexcept override { static_cast<void>(cudaStreamSynchronize(stream_)); }
  void DoShutdown() noexcept override {}
 };
+TEST_CASE("Live analyzer retirement reports an unconfirmed provider release", "[live][screen][cuda]") {
+ if (!testsupport::checked_cuda_device_count()) SKIP("CUDA unavailable for Live analysis retirement");
+ REQUIRE(cudaSetDevice(0) == cudaSuccess);
+ StartupOwner worker;
+ gpu::ResourceOwnerCommandAuthority commands(worker.Configuration().resource_worker);
+ cudaError_t physical = cudaSuccess;
+ LivePhysicalCudaContext cuda(commands.binding(), {.device=0,.context=&physical,.record_failure=[](void* context, cudaError_t failure) noexcept {
+  auto& first = *static_cast<cudaError_t*>(context);
+  if (first == cudaSuccess) first = failure;
+ }}, gpu::cuda_runtime_device_api());
+ testsupport::ScopedTestStream provider_stream;
+ auto provider = std::make_shared<PlaneTestProvider>(reinterpret_cast<std::uintptr_t>(provider_stream.get()), true, nullptr, true);
+ capture::test_support::ScreenCaptureFixture desktop({.pattern={.width=32,.height=32,.stationary=true}});
+ capture::test_support::ObservedScreen screen(desktop);
+ gpu::TerminalCudaRetirementOwner retirement(1);
+ ScreenFrameTransfer transfer(0,retirement);
+ LiveVideoIngress ingress(nullptr,{32,32},1,cuda);
+ LiveFrameFanout fanout(ingress,1,32,32,cuda,true,false);
+ LiveAnalyzerWorker analyzer(fanout,1,1,32,32,cuda);
+ std::promise<void> uploaded;
+ std::once_flag once;
+ ingress.set_ready_listener([&]{std::call_once(once,[&]{uploaded.set_value();});});
+ ingress.start();
+ fanout.start();
+ analyzer.set_provider(provider);
+ analyzer.start();
+ const auto session=screen.source.identity().session;
+ REQUIRE(ingress.ingest_screen(screen.frame(),transfer,{{32,32},{LiveSource::Screen,{session,1},{32,32},{0,0,32,32},false}},{session,1}));
+ testsupport::await_test_promise(uploaded,"screen ingress completion");
+ REQUIRE(fanout.process_latest());
+ REQUIRE(analyzer.process_latest());
+ CHECK(physical == cudaSuccess);
+ analyzer.stop();
+ CHECK(physical == cudaErrorUnknown);
+ fanout.stop();
+ ingress.settle();
+ REQUIRE(transfer.close().ok());
+}
+TEST_CASE("Monitor coordinate identity follows the selected source and its oriented pixels") {
+ LiveScreenRegion region({800, 700});
+ capture::ScreenGeometry source{{17, 1}, 1920, 1080, {0, 0, 1920, 1080}, 0};
+ REQUIRE(region.observe(source));
+ CHECK(region.facts().default_crop == VisualRegion{640, 220, 640, 640});
+ CHECK(region.output().extent == VisualExtent{800, 450});
+ auto first = region.facts().identity;
+ CHECK_FALSE(region.edit(LiveCrop{first, {UINT32_MAX, 0, 2, 2}}));
+ CHECK_FALSE(region.edit(LiveCrop{first, {0, 0, 801, 1}}));
+ REQUIRE(region.edit(LiveCrop{first, {1400, 800, 500, 200}}));
+ REQUIRE(region.edit(BeginLiveCrop{}));
+ source.identity.generation++;
+ CHECK_FALSE(region.observe(source));
+ CHECK(region.facts().identity == first);
+ CHECK(region.facts().committed == VisualRegion{1400, 800, 500, 200});
+ source.visible = {0, 0, 300, 400};
+ source.transform = 1;
+ REQUIRE(region.observe(source));
+ CHECK(region.facts().identity != first);
+ CHECK(region.facts().committed == VisualRegion{0, 100, 400, 200});
+ CHECK(region.facts().default_crop == VisualRegion{0, 0, 400, 300});
+ CHECK_FALSE(region.edit(LiveCrop{first, {0, 0, 2, 2}}));
+ auto previous = region.facts().identity;
+ source.identity = {18, 1};
+ REQUIRE(region.observe(source));
+ CHECK(region.facts().committed == region.facts().default_crop);
+ CHECK_FALSE(region.edit(LiveCrop{previous, {0, 0, 2, 2}}));
+}
+TEST_CASE("Live screen leases preserve one permission and exact preview and crop-local analysis", "[live][cuda][screen]") {
+ if (!testsupport::checked_cuda_device_count()) SKIP("CUDA unavailable for Live screen processing");
+ namespace fixture = capture::test_support;
+ fixture::ScreenCaptureFixture desktop({.pattern = {.width = 83, .height = 71, .stationary = true}});
+ StartupOwner owner;
+ auto config = owner.Configuration();
+ config.source = LiveSource::Screen;
+ config.composite_slots = 1;
+ config.output_capacity = {64, 48};
+ config.screen_bus_address = desktop.bus_address();
+ struct Signals {
+  std::mutex mutex;
+  std::condition_variable changed;
+  std::atomic_uint analysis{}, admissions{};
+  static void Ready(void* context) noexcept {
+   auto& self = *static_cast<Signals*>(context);
+   std::lock_guard lock(self.mutex);
+   self.changed.notify_all();
+  }
+ } signals;
+ LiveMediaDataPlane plane(config);
+ plane.set_revision_listener({&signals, &Signals::Ready});
+ REQUIRE(plane.start({&signals, [](const void* context, backend::ml::runtime::BorrowedCommandStream stream)->std::shared_ptr<backend::ml::runtime::AnalysisProvider> {
+  auto& signals = *const_cast<Signals*>(static_cast<const Signals*>(context));
+  ++signals.admissions;
+  return std::make_shared<PlaneTestProvider>(stream.native_handle, false, &signals.analysis);
+ }}).running());
+ const testsupport::ScopedTestCleanup stop([&] { static_cast<void>(plane.stop()); });
+ std::uint64_t previous = 0;
+ auto output = [&] {
+  LiveCompositeOutputLease lease;
+  std::unique_lock lock(signals.mutex);
+  REQUIRE(signals.changed.wait_for(lock, std::chrono::seconds(12), [&]{
+   const auto revision = plane.newest_revision();
+   return revision && revision->revision>previous && plane.try_acquire_output(*revision, &lease);
+  }));
+  previous = lease.frame_revision().revision;
+  return lease;
+ };
+ auto preview = output();
+ auto facts = plane.capture_facts();
+ REQUIRE(facts.mode == LiveCaptureMode::Editing);
+ CHECK(facts.default_crop == VisualRegion{9, 11, 64, 48});
+ CHECK(preview.view().capture.identity == facts.identity);
+ CHECK(preview.view().capture.preview);
+ CHECK(preview.view().analysis == nullptr);
+ CHECK(preview.view().capture.sampled == VisualRegion{0, 0, 83, 71});
+ CHECK(preview.view().width == 56);
+ CHECK(preview.view().height == 48);
+ CHECK(signals.analysis == 0);
+ SECTION("Pinned capacity refusal keeps the preview and admits a smaller crop") {
+  const testsupport::ScopedTestCleanup disarm([]{refuse_registration=false;});
+  refuse_registration = true;
+  CHECK_FALSE(plane.edit(LiveCrop{facts.identity, facts.default_crop}));
+  REQUIRE_FALSE(refuse_registration.load());
+  CHECK(plane.capture_facts() == facts);
+  CHECK(plane.first_failure().ok());
+  const auto retained = plane.newest_revision();
+  REQUIRE(retained);
+  CHECK(retained->revision == preview.frame_revision().revision);
+  std::move(preview).Complete();
+  const VisualRegion smaller{2,3,32,32};
+  REQUIRE(plane.edit(LiveCrop{facts.identity, smaller}));
+  auto resized = output();
+  CHECK(resized.view().capture.sampled == smaller);
+  CHECK(resized.view().analysis->analyzed());
+  CHECK(signals.admissions == 1);
+  CHECK(desktop.observations().published == 1);
+  CHECK(desktop.observations().monitor_selections == 1);
+  std::move(resized).Complete();
+  REQUIRE(plane.stop().ok());
+  return;
+ }
+ SECTION("Held slots across transitions and source loss") {
+ REQUIRE(plane.edit(CancelLiveCrop{}));
+ // The single run-wide lease can still read the old preview during processing.
+ std::array<std::uint8_t, 4> origin{};
+ REQUIRE(cudaMemcpy(origin.data(), reinterpret_cast<void*>(preview.view().clean), 4, cudaMemcpyDeviceToHost) == cudaSuccess);
+ CHECK(origin == std::array<std::uint8_t, 4>{0, 0, 0, 255});
+ std::move(preview).Complete();
+ auto cropped = output();
+ CHECK_FALSE(cropped.view().capture.preview);
+ CHECK(cropped.view().capture.sampled == facts.default_crop);
+ CHECK(cropped.view().analysis->analyzed());
+ const auto initial_calls = signals.analysis.load();
+ REQUIRE(plane.edit(BeginLiveCrop{}));
+ REQUIRE(plane.edit(CancelLiveCrop{}));
+ // A second command crosses the worker after it has attempted crop reentry.
+ CHECK_FALSE(plane.edit(LiveCrop{facts.identity, facts.default_crop}));
+ CHECK_FALSE(plane.newest_revision());
+ CHECK(signals.analysis == initial_calls);
+ std::move(cropped).Complete();
+ auto resumed = output();
+ CHECK(resumed.view().capture.sampled == facts.default_crop);
+ CHECK_FALSE(resumed.view().capture.preview);
+ REQUIRE(cudaMemcpy(origin.data(), reinterpret_cast<void*>(resumed.view().clean), 4, cudaMemcpyDeviceToHost) == cudaSuccess);
+ const auto bgr = fixture::MonitorPattern::bgr(facts.default_crop.x, facts.default_crop.y);
+ CHECK(origin == std::array<std::uint8_t, 4>{bgr[2], bgr[1], bgr[0], 255});
+ CHECK(signals.analysis == initial_calls + 1);
+ std::move(resumed).Complete();
+ for (const unsigned offset : {2U, 7U}) {
+  REQUIRE(plane.edit(BeginLiveCrop{}));
+  const auto paused = signals.analysis.load();
+  auto editing = output();
+  REQUIRE(editing.view().capture.preview);
+  std::move(editing).Complete();
+  CHECK(signals.analysis == paused);
+  CHECK_FALSE(plane.edit(LiveCrop{{facts.identity.session+1, 1}, {0, 0, 32, 32}}));
+  CHECK(plane.capture_facts().mode == LiveCaptureMode::Editing);
+  const VisualRegion region{offset, 5, 32, 32};
+  REQUIRE(plane.edit(LiveCrop{facts.identity, region}));
+  auto held = output();
+  const auto& view = held.view();
+  REQUIRE(view.capture.sampled == region);
+  REQUIRE(view.width == 32);
+  REQUIRE(view.height == 32);
+  REQUIRE(view.analysis->analyzed());
+  const auto semantic = view.analysis->regions().front();
+  CHECK(semantic.source_region.x == 0);
+  CHECK(semantic.source_region.y == 0);
+  CHECK(semantic.source_region.width == 32);
+  CHECK(semantic.source_region.height == 32);
+  std::array<std::uint8_t, 4> first{};
+  REQUIRE(cudaMemcpy(first.data(), reinterpret_cast<void*>(view.clean), 4, cudaMemcpyDeviceToHost) == cudaSuccess);
+  const auto bgr = fixture::MonitorPattern::bgr(offset, 5);
+  CHECK(first == std::array<std::uint8_t, 4>{bgr[2], bgr[1], bgr[0], 255});
+  std::move(held).Complete();
+ }
+ CHECK(signals.admissions == 1);
+ CHECK(desktop.observations().monitor_selections == 1);
+ CHECK(desktop.observations().published == 1);
+ REQUIRE(plane.edit(BeginLiveCrop{}));
+ auto last = output();
+ desktop.remove_source();
+ {
+  std::unique_lock lock(signals.mutex);
+  REQUIRE(signals.changed.wait_for(lock, std::chrono::seconds(5), [&]{return !plane.newest_revision();}));
+ }
+ auto edit = std::async(std::launch::async, [&]{return plane.edit(CancelLiveCrop{});});
+ const testsupport::ScopedTestCleanup complete([&]{if (last) std::move(last).Complete();});
+ CHECK_FALSE(testsupport::await_test_future(edit, "edit during source retirement"));
+ CHECK_FALSE(plane.admitted_run_terminal());
+ CHECK(desktop.observations().session_closes == 0);
+ REQUIRE(cudaMemcpy(origin.data(), reinterpret_cast<void*>(last.view().clean), 4, cudaMemcpyDeviceToHost) == cudaSuccess);
+ std::move(last).Complete();
+ CHECK_FALSE(plane.stop().ok());
+ REQUIRE(plane.admitted_run_terminal());
+ CHECK(plane.admitted_run_terminal()->cleanup_status().ok());
+ REQUIRE(desktop.wait_for_close());
+ }
+}
 TEST_CASE("Live media leases keep capture clean beside masks boxes and manual alpha", "[live][cuda][planes]") {
  const int mode = GENERATE(0, 1, 2);  // Capture only, completed zero, completed mask/box.
  mmltk::testsupport::ScopedTempDir directory("live-media-planes");
@@ -494,6 +728,7 @@ TEST_CASE("Live capture custody and pending physical release cannot prove no-cus
 TEST_CASE("Live rejects placement belonging to a different capture receiver before allocating resources", "[live][numa]") {
  int owner = 0;
  LiveDataPlaneConfig config;
+  config.source = LiveSource::VideoDevice;
  config.resource_worker =
   mmltk::frameworks::gpu::ResourceOwnerWorkerCapability{&owner, 1, [](const void*, std::uintptr_t) noexcept { return true; }, [](const void*, std::uintptr_t) noexcept { return true; }};
  config.capture.cuda_device_index = 0;

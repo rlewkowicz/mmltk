@@ -9,11 +9,11 @@
 #include <stdexcept>
 #include <utility>
 namespace mmltk::backend::media::live {
-LiveFrameFanout::LiveFrameFanout(LiveVideoIngress& ingress, const std::uint32_t count, const std::uint32_t width, const std::uint32_t height, LivePhysicalCudaContext cuda)
+LiveFrameFanout::LiveFrameFanout(LiveVideoIngress& ingress, const std::uint32_t count, const std::uint32_t width, const std::uint32_t height, LivePhysicalCudaContext cuda, const bool analyze, const bool raw)
     : ingress_(ingress),
       cuda_(std::move(cuda)),
-      raw_cache_(count, width, height, cuda_),
-      analysis_(count == 0U ? nullptr : std::make_unique<FanoutSlot[]>(count)),
+      raw_cache_(raw ? std::make_unique<LiveRawFrameCache>(count, width, height, cuda_) : nullptr),
+      analysis_(!analyze || count == 0U ? nullptr : std::make_unique<FanoutSlot[]>(count)),
       composite_(count == 0U ? nullptr : std::make_unique<FanoutSlot[]>(count)),
       releases_(std::make_unique<SourceRelease[]>(ingress.slot_count())),
       slot_count_(count),
@@ -27,15 +27,15 @@ LiveFrameFanout::LiveFrameFanout(LiveVideoIngress& ingress, const std::uint32_t 
    for (std::uint32_t index = 0; index < count; ++index) {
     FanoutSlot& slot = slots[index];
     slot.index = index;
-    if (scope.Record(cudaStreamCreateWithFlags(&slot.stream, cudaStreamNonBlocking)) != cudaSuccess) throw std::runtime_error("create Live fanout stream");
-    if (scope.Record(cudaEventCreateWithFlags(&slot.ready, cudaEventDisableTiming)) != cudaSuccess) throw std::runtime_error("create Live fanout event");
-    if (scope.Record(cudaMallocPitch(reinterpret_cast<void**>(&slot.pixels), &slot.pitch, static_cast<std::size_t>(width) * 3U, height)) != cudaSuccess)
+    if (scope.Allocation(cudaStreamCreateWithFlags(&slot.stream, cudaStreamNonBlocking)) != cudaSuccess) throw std::runtime_error("create Live fanout stream");
+    if (scope.Allocation(cudaEventCreateWithFlags(&slot.ready, cudaEventDisableTiming)) != cudaSuccess) throw std::runtime_error("create Live fanout event");
+    if (scope.Allocation(cudaMallocPitch(reinterpret_cast<void**>(&slot.pixels), &slot.pitch, static_cast<std::size_t>(width) * 3U, height)) != cudaSuccess)
      throw std::runtime_error("allocate Live fanout slot");
    }
   };
-  initialize(analysis_.get());
+  if (analysis_) initialize(analysis_.get());
   initialize(composite_.get());
-  if (scope.Record(cudaStreamCreateWithFlags(&release_stream_, cudaStreamNonBlocking)) != cudaSuccess) throw std::runtime_error("create Live fanout release stream");
+  if (scope.Allocation(cudaStreamCreateWithFlags(&release_stream_, cudaStreamNonBlocking)) != cudaSuccess) throw std::runtime_error("create Live fanout release stream");
  } catch (...) {
   destroy();
   throw;
@@ -66,9 +66,9 @@ void LiveFrameFanout::stop() noexcept {
  latest_composite_.store(-1, std::memory_order_release);
  auto scope = cuda_.scope();
  if (scope && release_stream_ != nullptr) static_cast<void>(scope.Record(cudaStreamSynchronize(release_stream_)));
- settle_slots(analysis_.get());
+ if (analysis_) settle_slots(analysis_.get());
  settle_slots(composite_.get());
- raw_cache_.clear();
+ if (raw_cache_) raw_cache_->clear();
 }
 LiveFrameFanout::FanoutSlot* LiveFrameFanout::reserve(FanoutSlot* slots, std::atomic<int>& latest) noexcept {
  const auto reservation = reserve_live_slot(slots, slot_count_, &latest);
@@ -79,7 +79,7 @@ bool LiveFrameFanout::process_latest() {
  if (!running_.load(std::memory_order_acquire)) return false;
  DeviceFrameView source{};
  if (!ingress_.try_acquire_latest(&source)) return false;
- FanoutSlot* analysis = reserve(analysis_.get(), latest_analysis_);
+ FanoutSlot* analysis = analysis_ ? reserve(analysis_.get(), latest_analysis_) : nullptr;
  FanoutSlot* composite = reserve(composite_.get(), latest_composite_);
  // Analysis has no consumer without the exact matching composite branch.
  // Return that unstarted reservation immediately instead of retaining a
@@ -95,7 +95,7 @@ bool LiveFrameFanout::process_latest() {
   ingress_.release(source.slot);
   return false;
  }
- const cudaEvent_t raw_ready = raw_cache_.store(source);
+ const cudaEvent_t raw_ready = raw_cache_ ? raw_cache_->store(source) : nullptr;
  if (analysis == nullptr && composite == nullptr && raw_ready == nullptr) {
   dropped_.fetch_add(1U, std::memory_order_relaxed);
   ingress_.release(source.slot);
@@ -188,10 +188,10 @@ bool LiveFrameFanout::settle_source_reads(FanoutSlot* const analysis, FanoutSlot
  if (release_stream_ != nullptr) settled = scope.Record(cudaStreamSynchronize(release_stream_)) == cudaSuccess && settled;
  return settled;
 }
-bool LiveFrameFanout::begin_raw_readback(LiveRawFrameReadbackWork work) { return raw_cache_.begin_readback(work); }
-std::optional<LiveRawFrameReadbackResult> LiveFrameFanout::take_raw_readback_result() noexcept { return raw_cache_.take_readback_result(); }
-std::optional<LiveRawFrameReadbackResult> LiveFrameFanout::settle_raw_readback() noexcept { return raw_cache_.settle_readback(); }
-void LiveFrameFanout::set_raw_readback_listener(std::function<void()> listener) { raw_cache_.set_ready_listener(std::move(listener)); }
+bool LiveFrameFanout::begin_raw_readback(LiveRawFrameReadbackWork work) { return raw_cache_ && raw_cache_->begin_readback(work); }
+std::optional<LiveRawFrameReadbackResult> LiveFrameFanout::take_raw_readback_result() noexcept { return raw_cache_ ? raw_cache_->take_readback_result() : std::nullopt; }
+std::optional<LiveRawFrameReadbackResult> LiveFrameFanout::settle_raw_readback() noexcept { return raw_cache_ ? raw_cache_->settle_readback() : std::nullopt; }
+void LiveFrameFanout::set_raw_readback_listener(std::function<void()> listener) { if (raw_cache_) raw_cache_->set_ready_listener(std::move(listener)); }
 void LiveFrameFanout::set_ready_listener(std::function<void()> listener) { ready_.set_listener(std::move(listener)); }
 LiveFrameFanout::Status LiveFrameFanout::status() const noexcept {
  return {running_.load(std::memory_order_acquire), fanned_.load(std::memory_order_relaxed), dropped_.load(std::memory_order_relaxed), replaced_.load(std::memory_order_relaxed)};

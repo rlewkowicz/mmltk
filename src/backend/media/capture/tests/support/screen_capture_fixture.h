@@ -16,6 +16,7 @@ enum class InvalidLayout { None, ShortChunk, ExcessOffset, ShortStride, ExcessCr
 struct MonitorPattern final {
  unsigned width=1024, height=768, transform=0;
  bool rgb=false, bottom_up=false;
+ bool stationary = false;
  unsigned inset=0;
  InvalidLayout invalid=InvalidLayout::None;
  FixtureFormats offers=FixtureFormats::Packed;

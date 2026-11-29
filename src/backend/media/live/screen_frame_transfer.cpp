@@ -418,6 +418,15 @@ void ScreenFrameTransfer::quarantine(Status failure) {
 ScreenFrameTransfer::~ScreenFrameTransfer() {
  if (impl_) static_cast<void>(close());
 }
+capture::Status ScreenFrameTransfer::lose_authority(cudaError_t failure) {
+ if (impl_) {
+  impl_->last_error = failure;
+  // CPU sampling and neutral fills have no outstanding source read.
+  if (!impl_->drew) impl_->held = {};
+  quarantine({StatusCode::kCudaError, "cannot enter screen transfer retirement scope: " + std::to_string(static_cast<int>(failure))});
+ }
+ return failure_;
+}
 capture::Status ScreenFrameTransfer::close() {
  if (!impl_) return failure_;
  impl_->last_error=cudaSuccess;

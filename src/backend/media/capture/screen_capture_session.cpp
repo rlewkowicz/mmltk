@@ -17,6 +17,7 @@ struct ScreenCaptureSession::Impl {
  std::mutex mutex;
  std::atomic_bool stopping{};
  Status first_failure;
+ bool local_cancellation{};
  std::optional<Status> finished;
  detail::PipeWireStream stream;
  std::stop_callback<std::function<void()>> cancellation;
@@ -37,12 +38,16 @@ struct ScreenCaptureSession::Impl {
  void fail(Status status) {
   {
    std::lock_guard lock(mutex);
-   if (first_failure.ok()) first_failure = std::move(status);
+   if (first_failure.ok()) {
+    local_cancellation = stopping.load() && status.code == StatusCode::kPermissionCancelled;
+    first_failure = std::move(status);
+   }
   }
   stop();
  }
  void run() {
   g_main_context_push_thread_default(context);
+  Status retirement;
   {
    detail::ScreenCastPortal portal(context, cancel, [this](Status status) { fail(std::move(status)); });
    try {
@@ -55,16 +60,12 @@ struct ScreenCaptureSession::Impl {
      if (!g_cancellable_is_cancelled(cancel)) g_main_context_iteration(context, TRUE);
     }
    } catch (const std::exception& e) { fail({StatusCode::kInternalError, std::string("ScreenCast owner: ") + e.what()}); }
-   auto retirement=stream.close();
-   if (!retirement.ok()) {
-    std::lock_guard lock(mutex);
-    first_failure=std::move(retirement);
-   }
+   retirement=stream.close();
   }
   g_main_context_pop_thread_default(context);
   {
    std::lock_guard lock(mutex);
-   finished = first_failure;
+   finished = retirement.ok() ? first_failure : std::move(retirement);
   }
   if (options.changed) options.changed();
  }
@@ -75,6 +76,10 @@ CaptureSessionIdentity ScreenCaptureSession::identity() const noexcept { return 
 std::optional<ScreenGeometry> ScreenCaptureSession::geometry() const { return impl_->stream.geometry(); }
 ScreenFrameLease ScreenCaptureSession::acquire(std::uint64_t after) const { return stopping() ? ScreenFrameLease{} : impl_->stream.acquire(after); }
 bool ScreenCaptureSession::stopping() const noexcept { return impl_->stopping.load(); }
+Status ScreenCaptureSession::operation_status() const {
+ std::lock_guard lock(impl_->mutex);
+ return impl_->local_cancellation ? Status::Ok() : impl_->first_failure;
+}
 void ScreenCaptureSession::request_stop() noexcept { impl_->stop(); }
 std::optional<Status> ScreenCaptureSession::terminal() const {
  std::lock_guard lock(impl_->mutex);

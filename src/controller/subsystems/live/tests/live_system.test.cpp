@@ -9,6 +9,8 @@
 #include "src/test_support/async_test_utils.hpp"
 #include "src/frameworks/gpu/tests/fake_image_backend.h"
 #include "src/frameworks/gpu/image/image_buffer.h"
+#include "src/backend/media/capture/tests/support/screen_capture_fixture.h"
+#include "src/test_support/cuda_test_utils.hpp"
 #include <atomic>
 #include <condition_variable>
 #include "src/controller/subsystems/live/live_analysis_configuration.h"
@@ -187,21 +189,22 @@ struct ControlledLiveCapture final {
   if (notify) notify();
  }
 };
-class ControlledLiveAlgorithm final : public LiveAlgorithm {
+class ControlledLiveAlgorithm : public CameraTestAlgorithm {
 public:
  explicit ControlledLiveAlgorithm(std::shared_ptr<ControlledLiveCapture> state) : state_(std::move(state)) {}
- void Start(const LiveStart&, std::shared_ptr<const LiveAnalysisConfiguration> configuration, std::stop_token stop) override {
+ void Start(const LiveStart& request, std::shared_ptr<const LiveAnalysisConfiguration> configuration, std::stop_token stop) override {
+  CameraTestAlgorithm::Start(request, configuration, stop);
   if (state_->on_start) state_->on_start(std::move(configuration), stop);
  }
  void SetOutputAvailableSink(std::function<void()> wake) override {
   std::scoped_lock lock(state_->mutex);
   state_->wake = std::move(wake);
  }
- bool AcquireOutput() override {
+ std::optional<LiveOutputGeometry> AcquireOutput() override {
   ++state_->acquisitions;
   const bool ready = state_->available.exchange(false, std::memory_order_acq_rel);
   state_->changed.Advance();
-  return ready;
+  return ready ? CameraTestAlgorithm::AcquireOutput() : std::nullopt;
  }
  bool Capture(mmltk::frameworks::gpu::ImagePlaneView target, mmltk::frameworks::gpu::ImagePlaneView semantic, std::uintptr_t, mmltk::backend::media::live::LiveAnalysisProduct& analysis,
   std::stop_token) override {
@@ -225,9 +228,9 @@ public:
   if (after) after();
   return result;
  }
- mmltk::backend::media::capture::Status Stop() noexcept override {
+ LiveStopResult Stop() noexcept override {
   ++state_->stops;
-  return state_->stop_status;
+  return {.retirement = state_->stop_status};
  }
 
 private:
@@ -286,7 +289,7 @@ TEST_CASE("Live captures immutable prepared Predict settings and cancels partial
  const auto start = [&] {
   entered = false;
   state->Offer();
-  static_cast<void>(live.Start({.extent = {7, 3}, .frames_per_second = 240}));
+  static_cast<void>(live.Start({.source = LiveSource::VideoDevice, .extent = {7, 3}, .frames_per_second = 240}));
   REQUIRE(events.Wait([&] { return entered.load(); }));
  };
  const auto stop = [&] {
@@ -359,7 +362,7 @@ TEST_CASE("Live captures immutable prepared Predict settings and cancels partial
  const auto before_refusal = live.snapshot();
  entered = false;
  edit("workflows.predict.request.onnx_path", mmltk::frameworks::serialization::wire::FlatValue::text("/tmp/unprepared.onnx", mmltk::frameworks::reflection::kMaximumPathBytes).value());
- CHECK_THROWS_AS(live.Start({.extent = {7, 3}, .frames_per_second = 240}), contracts::InvalidIntentError);
+ CHECK_THROWS_AS(live.Start({.source = LiveSource::VideoDevice, .extent = {7, 3}, .frames_per_second = 240}), contracts::InvalidIntentError);
  CHECK_FALSE(entered.load());
  CHECK(live.snapshot().revision == before_refusal.revision);
  CHECK(live.snapshot().frame == before_refusal.frame);
@@ -381,7 +384,7 @@ TEST_CASE("Live complete frames alternate native output slots without preparatio
    for (std::uint32_t x = 0U; x != plane.descriptor.row_bytes(); ++x)
     CHECK(*(reinterpret_cast<const std::uint8_t*>(plane.data) + y * plane.descriptor.pitch_bytes + x) == static_cast<std::uint8_t>(value * 31U + y * 7U + x));
  };
- static_cast<void>(live.Start({.extent = {7U, 3U}, .frames_per_second = 240U}));
+ static_cast<void>(live.Start({.source = LiveSource::VideoDevice, .extent = {7U, 3U}, .frames_per_second = 240U}));
  REQUIRE(state->changed.Wait([&] { return state->acquisitions.load() != 0U; }));
  CHECK(state->captures == 0U);
  CHECK(live.snapshot().completed_frames == 0U);
@@ -408,7 +411,7 @@ TEST_CASE("Live complete frames alternate native output slots without preparatio
  third = {};
  stop_and_wait(live, events);
  state->Offer();
- static_cast<void>(live.Start({.extent = {3U, 5U}, .frames_per_second = 240U}));
+ static_cast<void>(live.Start({.source = LiveSource::VideoDevice, .extent = {3U, 5U}, .frames_per_second = 240U}));
  REQUIRE(events.Wait([&] { return live.snapshot().completed_frames == 4U; }));
  auto resized = live.BorrowFrame();
  check(resized, 4U);
@@ -431,7 +434,7 @@ TEST_CASE("Live rejected or stopped complete captures never report frame progres
  };
  if (stop_after_capture) state->after_capture = [&] { static_cast<void>(live.Stop()); };
  state->Offer();
- static_cast<void>(live.Start({.extent = {7U, 3U}, .frames_per_second = 240U}));
+ static_cast<void>(live.Start({.source = LiveSource::VideoDevice, .extent = {7U, 3U}, .frames_per_second = 240U}));
  if (stop_after_capture)
   REQUIRE(events.Wait([&] { return !live.snapshot().running; }));
  else {
@@ -458,7 +461,7 @@ TEST_CASE("Live receiver publication failure does not commit a captured candidat
  }
  };
  state->Offer();
- static_cast<void>(live.Start({.extent = {7U, 3U}, .frames_per_second = 240U}));
+ static_cast<void>(live.Start({.source = LiveSource::VideoDevice, .extent = {7U, 3U}, .frames_per_second = 240U}));
  REQUIRE(events.Wait([&] { return failed.load(); }));
  CHECK(state->captures == 1U);
  CHECK(live.snapshot().completed_frames == 0U);
@@ -483,7 +486,7 @@ TEST_CASE("Live exact-frame analysis reads retain image and schema across reuse 
  const auto await_frame = [&](std::uint64_t count) { REQUIRE(events.Wait([&] { return live.snapshot().completed_frames == count; })); };
  const auto stop = [&] { stop_and_wait(live, events); };
  state->Offer();
- static_cast<void>(live.Start({.extent = {7, 3}, .frames_per_second = 240}));
+ static_cast<void>(live.Start({.source = LiveSource::VideoDevice, .extent = {7, 3}, .frames_per_second = 240}));
  await_frame(1);
  const auto first_frame = live.snapshot().frame;
  auto first = live.ReadAnalysis(first_frame);
@@ -516,7 +519,7 @@ TEST_CASE("Live exact-frame analysis reads retain image and schema across reuse 
  CHECK(third.analysis().regions()[0].keypoints[0].x == 3.F);
  CHECK(live.ReadAnalysis(third.frame()).valid());
  state->Offer();
- static_cast<void>(live.Start({.extent = {3, 5}, .frames_per_second = 240}));
+ static_cast<void>(live.Start({.source = LiveSource::VideoDevice, .extent = {3, 5}, .frames_per_second = 240}));
  await_frame(4);
  auto resized = live.ReadAnalysis(live.snapshot().frame);
  REQUIRE(resized.valid());
@@ -546,7 +549,7 @@ TEST_CASE("Live failed and cancelled replacements preserve a retained completed 
  }
  };
  state->Offer();
- static_cast<void>(live.Start({.extent = {7, 3}, .frames_per_second = 240}));
+ static_cast<void>(live.Start({.source = LiveSource::VideoDevice, .extent = {7, 3}, .frames_per_second = 240}));
  REQUIRE(events.Wait([&] { return live.snapshot().completed_frames == 1; }));
  auto retained = live.ReadAnalysis(live.snapshot().frame);
  REQUIRE(retained.valid());
@@ -601,7 +604,7 @@ TEST_CASE("Live metadata capacity refuses only the replacement and stops with us
  };
  const auto start = [&] {
   state->Offer();
-  static_cast<void>(live.Start({.extent = {4, 4}, .frames_per_second = 240}));
+  static_cast<void>(live.Start({.source = LiveSource::VideoDevice, .extent = {4, 4}, .frames_per_second = 240}));
  };
  start();
  REQUIRE(events.Wait([&] { return live.snapshot().completed_frames == 1; }));
@@ -640,15 +643,192 @@ TEST_CASE("Live metadata capacity refuses only the replacement and stops with us
  held = {};
  live.Shutdown();
 }
-class FailingLiveAlgorithm final : public LiveAlgorithm {
+TEST_CASE("Live joins source loss during Stop before selecting the retained crop") {
+ using backend::media::capture::StatusCode;
+ const bool unsafe = GENERATE(false, true);
+ struct Loss {
+  testsupport::TestGate joining{"Live source retirement"};
+  LiveStopResult result{};
+ } loss;
+ class Screen final : public ControlledLiveAlgorithm {
+ public:
+  Screen(std::shared_ptr<ControlledLiveCapture> capture, Loss& loss) : ControlledLiveAlgorithm(std::move(capture)), loss_(loss) {}
+  std::optional<LiveCaptureFacts> CaptureFacts() const override { return facts_; }
+  bool Edit(LiveCropCommand command) override {
+   if (!std::holds_alternative<media::BeginLiveCrop>(command)) return false;
+   facts_.mode = LiveCaptureMode::Editing;
+   return true;
+  }
+  std::optional<LiveOutputGeometry> AcquireOutput() override {
+   if (!ControlledLiveAlgorithm::AcquireOutput()) return {};
+   const bool preview = facts_.mode == LiveCaptureMode::Editing;
+   const VisualRegion sampled = preview ? VisualRegion{0,0,8,8} : facts_.committed;
+   return LiveOutputGeometry{{sampled.width,sampled.height},{LiveSource::Screen,facts_.identity,facts_.source_extent,sampled,preview}};
+  }
+  LiveStopResult Stop() noexcept override {
+   loss_.joining.receipt().ArriveAndWait();
+   return loss_.result;
+  }
+ private:
+  Loss& loss_;
+  LiveCaptureFacts facts_{LiveSource::Screen,LiveCaptureMode::Processing,{1,1},{8,8},{8,8},{2,2,4,4},{2,2,4,4}};
+ };
+ auto backend = std::make_shared<FakeImageBackend>();
+ auto capture = std::make_shared<ControlledLiveCapture>();
+ EventGate events;
+ std::promise<LiveFailed> failed;
+ LiveSystem live{kDevice, RuntimeFactory(0, backend, mmltk::frameworks::gpu::ImageProductLayout::CleanAndSemantic,
+    [capture,&loss]{return std::make_unique<Screen>(capture,loss);}, 3), [&](auto event) {
+  if (const auto* failure = std::get_if<LiveFailed>(&event)) failed.set_value(*failure);
+  events.Advance();
+ }};
+ const testsupport::ScopedTestCleanup cleanup([&]{loss.joining.Release();live.Shutdown();});
+ capture->Offer();
+ static_cast<void>(live.Start({.source=LiveSource::Screen,.frames_per_second=240}));
+ REQUIRE(events.Wait([&]{return live.snapshot().completed_frames == 1;}));
+ const auto crop = live.snapshot();
+ auto original = live.BorrowDocument(crop.frame);
+ REQUIRE(original.valid());
+ REQUIRE(live.BeginCropEdit().crop_pending);
+ REQUIRE(events.Wait([&]{return live.snapshot().capture.mode == LiveCaptureMode::Editing;}));
+ capture->Offer();
+ REQUIRE(events.Wait([&]{return live.snapshot().completed_frames == 2;}));
+ const auto preview = live.snapshot().frame;
+ const auto preview_metadata = live.ImageSnapshot(preview);
+ REQUIRE(preview_metadata);
+ REQUIRE(preview_metadata->capture.preview);
+ REQUIRE(live.Stop().cancellation_requested);
+ REQUIRE(loss.joining.WaitEntered(2s));
+ loss.result.operation = {StatusCode::kStreamError,"selected monitor disconnected"};
+ if (unsafe) loss.result.retirement = {StatusCode::kCudaError,"monitor transfer cleanup failed"};
+ loss.joining.Release();
+ const auto result = testsupport::await_test_promise(failed, "joined Live source terminal");
+ CHECK_FALSE(result.snapshot.running);
+ CHECK_FALSE(result.snapshot.cancellation_requested);
+ CHECK_FALSE(result.snapshot.crop_pending);
+ CHECK(result.detail.find(loss.result.operation.message) != std::string::npos);
+ CHECK_FALSE(live.ImageSnapshot(preview));
+ REQUIRE(original.valid());
+ CHECK(*reinterpret_cast<const std::uint8_t*>(original.pixels.plane(0).plane().data) == 31);
+ if (unsafe) {
+  CHECK(result.detail.find(loss.result.retirement.message) != std::string::npos);
+  CHECK_FALSE(result.snapshot.frame.valid());
+  CHECK_FALSE(live.BorrowDocument(crop.frame).valid());
+ } else {
+  CHECK(result.snapshot.frame == crop.frame);
+  CHECK(result.snapshot.document == crop.document);
+  auto selected = live.BorrowFrame();
+  REQUIRE(selected.valid());
+  CHECK(selected.plane(0).revision() == crop.frame.revision);
+  auto metadata = live.ImageSnapshot(crop.frame);
+  REQUIRE(metadata);
+  CHECK_FALSE(metadata->capture.preview);
+  CHECK(metadata->capture.sampled == crop.capture.committed);
+  auto fresh = live.BorrowDocument(crop.frame);
+  REQUIRE(fresh.valid());
+  CHECK(fresh.document->facts() == original.document->facts());
+  CHECK(fresh.pixels.plane(0).plane().data == original.pixels.plane(0).plane().data);
+ }
+}
+TEST_CASE("Live monitor selection responds to Stop, navigation and replacement before the first image", "[live][screen][cuda]") {
+ if (!testsupport::checked_cuda_device_count()) SKIP("CUDA unavailable for native screen publication");
+ namespace fixture = backend::media::capture::test_support;
+ enum class Departure { Stop, Navigate, Replace, Stay, Denied };
+ const auto departure = GENERATE(Departure::Stop, Departure::Navigate, Departure::Replace, Departure::Stay, Departure::Denied);
+ const bool denied = departure == Departure::Denied;
+ fixture::ScreenCaptureFixture desktop({.pattern = {.width = 83, .height = 71, .stationary = true}, .delay = fixture::PortalStep::Start,
+   .refuse = denied ? std::optional{fixture::PortalStep::Start} : std::nullopt});
+ const VisualDeviceSettings device{.device = 0, .maximum_width = 64, .maximum_height = 48};
+ EventGate events;
+ std::string failure;
+ std::mutex failures;
+ LiveSystem live(device, make_native_live_runtime_factory(device, {.screen_bus_address = desktop.bus_address()}), [&](auto event) {
+  if (const auto* failed = std::get_if<LiveFailed>(&event)) {
+   std::scoped_lock lock(failures);
+   failure = failed->detail;
+  }
+  events.Advance();
+ });
+ const testsupport::ScopedTestCleanup shutdown([&] { live.Shutdown(); });
+ live.SetInputPeer(1);
+ const auto selecting = live.Start({});
+ REQUIRE(selecting.running);
+ CHECK(selecting.capture.mode == LiveCaptureMode::Selecting);
+ REQUIRE(desktop.wait_for(fixture::PortalStep::Start, 12s));
+ if (departure == Departure::Stop) {
+  CHECK(live.Stop().cancellation_requested);
+  REQUIRE(events.Wait([&] { return !live.snapshot().running; }, 12s));
+  CHECK(live.snapshot().completed_frames == 0);
+  CHECK(desktop.wait_for_close());
+  return;
+ }
+ if (departure == Departure::Navigate) CHECK(live.CancelCropEdit().crop_pending);
+ if (departure == Departure::Replace) {live.SetInputPeer(0);live.SetInputPeer(2); }
+ desktop.resume();
+ if (denied) {
+  REQUIRE(events.Wait([&] { return !live.snapshot().running; }, 12s));
+  std::scoped_lock lock(failures);
+  CHECK(failure.find("ScreenCast Start response") != std::string::npos);
+  return;
+ }
+ auto wait_image = [&](bool preview) {
+  LiveSnapshot snapshot;
+  REQUIRE(events.Wait([&]{
+   snapshot = live.snapshot();
+   if (!snapshot.frame.valid() || snapshot.crop_pending || (snapshot.capture.mode == LiveCaptureMode::Editing) != preview) return false;
+   auto metadata = live.ImageSnapshot(snapshot.frame);
+   return metadata && metadata->capture.identity == snapshot.capture.identity && metadata->capture.preview == preview;
+  }, 12s));
+  return snapshot;
+ };
+ if (departure == Departure::Stay) {
+  const auto preview = wait_image(true);
+  CHECK(preview.frame.extent == VisualExtent{56, 48});
+  CHECK_FALSE(live.BorrowDocument(preview.frame).valid());
+  CHECK_FALSE(live.ReadAnalysis(preview.frame).valid());
+  CHECK_THROWS_AS(live.ApplyCrop({preview.capture.identity, {UINT32_MAX, 0, 1, 1}}), contracts::InvalidIntentError);
+  CHECK(live.snapshot().capture == preview.capture);
+  REQUIRE(live.CancelCropEdit().crop_pending);
+ }
+ auto first = wait_image(false);
+ auto healthy = live.BorrowDocument(first.frame);
+ REQUIRE(healthy.valid());
+ REQUIRE(live.BeginCropEdit().crop_pending);
+ auto preview = wait_image(true);
+ REQUIRE(live.ImageSnapshot(preview.frame)->capture.sampled == VisualRegion{0, 0, 83, 71});
+ CHECK(healthy.valid());
+ live.SetInputPeer(3);
+ auto resumed = wait_image(false);
+ CHECK(resumed.frame.revision>preview.frame.revision);
+ CHECK(resumed.capture.committed == first.capture.committed);
+ REQUIRE(live.BeginCropEdit().crop_pending);
+ auto second = wait_image(true);
+ const VisualRegion crop{23, 11, 28, 32};
+ REQUIRE(live.ApplyCrop({second.capture.identity, crop}).crop_pending);
+ auto applied = wait_image(false);
+ CHECK(applied.frame.extent == VisualExtent{28, 32});
+ CHECK(applied.frame.content == VisualRegion{0, 0, 28, 32});
+ REQUIRE(live.ImageSnapshot(applied.frame)->capture.sampled == crop);
+ CHECK(desktop.observations().monitor_selections == 1);
+ CHECK(desktop.observations().published == 1);
+ auto last = live.BorrowDocument(applied.frame);
+ REQUIRE(last.valid());
+ desktop.remove_source();
+ REQUIRE(events.Wait([&] { return !live.snapshot().running; }, 12s));
+ CHECK(last.valid());
+ CHECK(live.BorrowDocument(applied.frame).valid());
+ {
+  std::scoped_lock lock(failures);
+  CHECK_FALSE(failure.empty());
+ }
+}
+class FailingLiveAlgorithm final : public CameraTestAlgorithm {
 public:
- void Start(const LiveStart&, std::shared_ptr<const LiveAnalysisConfiguration>, std::stop_token) override {}
  void SetOutputAvailableSink(std::function<void()>) override {}
- bool AcquireOutput() override { return true; }
  bool Capture(mmltk::frameworks::gpu::ImagePlaneView, mmltk::frameworks::gpu::ImagePlaneView, std::uintptr_t, mmltk::backend::media::live::LiveAnalysisProduct&, std::stop_token) override {
   throw std::runtime_error("deterministic Live capture failure");
  }
- mmltk::backend::media::capture::Status Stop() noexcept override { return mmltk::backend::media::capture::Status::Ok(); }
+ LiveStopResult Stop() noexcept override { return {}; }
 };
 TEST_CASE("Live queued discrete cancellation settles without running obsolete work") {
  // CLEANUP-IGNORE: Independent visual scenarios use the same backend, counter, and promise primitives; ordering and cancellation stay with their different runtime owners.
@@ -691,7 +871,7 @@ TEST_CASE("Live failure publishes its newer settled snapshot") {
   if (auto* failed = std::get_if<LiveFailed>(&event)) failure.set_value(std::move(*failed));
  }
  };
- const auto admitted = live.Start({.extent = {80U, 45U}, .frames_per_second = 120U});
+ const auto admitted = live.Start({.source = LiveSource::VideoDevice, .extent = {80U, 45U}, .frames_per_second = 120U});
  const auto failed = failure.get_future().get();
  CHECK_FALSE(failed.snapshot.running);
  CHECK_FALSE(failed.snapshot.cancellation_requested);

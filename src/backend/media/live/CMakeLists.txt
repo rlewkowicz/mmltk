@@ -8,15 +8,15 @@ mmltk_configure_component(mmltk_backend_media_live PUBLIC_DECLARATIONS)
 
 mmltk_register_public_headers(mmltk_backend_media_live
     BASE_DIRS ${CMAKE_SOURCE_DIR}
-    FILES live_frame_id.h live_types.h live_analysis_product.h manual_overlay_document.h live_session_controller.h)
+    FILES live_capture.h live_frame_id.h live_types.h live_analysis_product.h manual_overlay_document.h live_session_controller.h)
 mmltk_register_ordinary_sources(
     mmltk_backend_media_live
+    live_capture.cpp
     live_types.cpp
     live_analysis_product.cpp
     live_device_types.cpp
     live_state_signal.cpp
     workspace_frame_signal.cpp
-    live_session_controller.cpp
     manual_overlay_document.cpp
     live_analyzer_worker.cpp
     live_frame_fanout.cpp
@@ -26,7 +26,7 @@ mmltk_register_ordinary_sources(
     live_video_ingress.cpp
 )
 mmltk_register_retained_module_importers(mmltk_backend_media_live
-    live_compositor.cpp live_manual_overlay_worker.cpp)
+    live_compositor.cpp live_manual_overlay_worker.cpp live_processing.cpp live_session_controller.cpp)
 mmltk_register_private_headers(
     mmltk_backend_media_live
     detail/live_analyzer_worker.h
@@ -38,6 +38,7 @@ mmltk_register_private_headers(
     detail/live_output_callback_lifetime.h
     detail/live_physical_retirement.h
     detail/live_state_signal.h
+    detail/live_screen_region.h
     detail/live_session_owner.h
     detail/live_slot_state.h
     detail/screen_frame_transfer.h
@@ -49,6 +50,7 @@ target_include_directories(mmltk_backend_media_live PRIVATE ${CMAKE_CURRENT_SOUR
 target_link_libraries(mmltk_backend_media_live
     PUBLIC
         mmltk::backend::imaging::annotation
+        mmltk::backend::imaging::resample
         mmltk::backend::media::capture
         mmltk::backend::ml::runtime
         mmltk::frameworks::gpu
@@ -57,6 +59,7 @@ target_link_libraries(mmltk_backend_media_live
         CUDA::cudart
         Threads::Threads
         mmltk::backend::imaging::raster
+        mmltk::common::logging
         mmltk::common::system
         mmltk::common::types
 )
@@ -103,7 +106,7 @@ function(mmltk_add_backend_media_live_tests)
         CUDA::cudart)
     target_link_options(mmltk_backend_media_live_tests PRIVATE
         "LINKER:--wrap=cudaEventSynchronize" "LINKER:--wrap=cudaEventDestroy"
-        "LINKER:--wrap=glCheckFramebufferStatus")
+        "LINKER:--wrap=glCheckFramebufferStatus" "LINKER:--wrap=cuMemHostRegister_v2")
     catch_discover_tests(
         mmltk_backend_media_live_tests
         TEST_PREFIX "backend::media::live::"

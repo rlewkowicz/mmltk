@@ -83,7 +83,7 @@ public:
   std::uint64_t unstarted_replaced = 0U;
  };
  // CLEANUP-IGNORE: LiveFrameFanout owns frame-distribution slots rather than compositor or overlay-worker resources.
- LiveFrameFanout(LiveVideoIngress& ingress, std::uint32_t slot_count, std::uint32_t width, std::uint32_t height, LivePhysicalCudaContext cuda);
+ LiveFrameFanout(LiveVideoIngress& ingress, std::uint32_t slot_count, std::uint32_t width, std::uint32_t height, LivePhysicalCudaContext cuda, bool analyze, bool raw);
  ~LiveFrameFanout();
  LiveFrameFanout(const LiveFrameFanout&) = delete;
  LiveFrameFanout& operator=(const LiveFrameFanout&) = delete;
@@ -128,7 +128,7 @@ private:
  void destroy() noexcept;
  LiveVideoIngress& ingress_;
  LivePhysicalCudaContext cuda_{};
- LiveRawFrameCache raw_cache_;
+ std::unique_ptr<LiveRawFrameCache> raw_cache_;
  std::unique_ptr<FanoutSlot[]> analysis_;
  std::unique_ptr<FanoutSlot[]> composite_;
  std::unique_ptr<SourceRelease[]> releases_;

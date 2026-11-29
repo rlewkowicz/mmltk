@@ -14,7 +14,7 @@ LiveCompositeOutputLease::LiveCompositeOutputLease(
 LiveCompositeOutputLease LiveCompositeOutputLease::Create(
  void* owner, const CompleteCallback complete, const AbandonCallback abandon, LiveOutputFrame view, const PhysicalFrameRevision frame_revision) noexcept {
  if (!view.valid() || !frame_revision.valid() || view.ready_event != frame_revision.ready_event) return {};
- if (view.analysis && (!view.analysis->ready() || view.analysis->frame() != frame_revision.frame)) return {};
+ if (view.analysis && (view.capture.preview || !view.analysis->ready() || view.analysis->frame() != frame_revision.frame)) return {};
  return LiveCompositeOutputLease{owner, complete, abandon, view, frame_revision};
 }
 LiveCompositeOutputLease::~LiveCompositeOutputLease() noexcept { Abandon(); }

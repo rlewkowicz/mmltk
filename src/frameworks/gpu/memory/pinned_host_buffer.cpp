@@ -1,5 +1,6 @@
 #include "src/frameworks/gpu/memory/pinned_host_buffer.h"
 #include <stdexcept>
+#include <system_error>
 #include <utility>
 #include <cstdio>
 #include <cstdint>
@@ -59,22 +60,34 @@ std::unique_ptr<PinnedHostBuffer> PinnedHostBuffer::ForCurrentDevice(bool portab
  const auto execution = resolve_device_execution(device, mmltk::common::system::NumaTopology::Capture(), node);
  return std::make_unique<PinnedHostBuffer>(context, execution.placement, portable, &cuMemHostRegister, std::move(retirement), operations);
 }
-void PinnedHostBuffer::ensure_bytes(std::size_t bytes) {
+void PinnedHostBuffer::ensure_bytes(std::size_t bytes) { static_cast<void>(Grow(bytes, false)); }
+bool PinnedHostBuffer::try_ensure_bytes(std::size_t bytes) { return Grow(bytes, true); }
+bool PinnedHostBuffer::Grow(std::size_t bytes, bool permit_refusal) {
  if (state_->unsafe || !retention_->terminal->admission_open()) throw std::runtime_error("pinned host custody is unproved");
- if (bytes <= capacity_bytes()) return;
+ if (bytes <= capacity_bytes()) return true;
  // The candidate owns its own physical retirement lease before registration.
  // Failure at any subsequent boundary leaves both allocations under RAII custody.
  PinnedHostBuffer replacement(state_->context, placement_, state_->portable, registration_, retention_->terminal, operations_);
- replacement.state_->memory.ensure_bytes(bytes);
+ try {
+  replacement.state_->memory.ensure_bytes(bytes);
+ } catch (const std::system_error& error) {
+  if (permit_refusal && error.code() == std::errc::not_enough_memory) return false;
+  throw;
+ }
+ CUresult registered = CUDA_SUCCESS;
  CudaContextScope scope({&replacement, [](void* owner) noexcept { static_cast<PinnedHostBuffer*>(owner)->Retain(); }}, operations_.context);
  scope.Run([&] {
   scope.Select(state_->context);
-  check(registration_(replacement.data(), replacement.capacity_bytes(), state_->portable ? CU_MEMHOSTREGISTER_PORTABLE : 0), "register strictly local host pages");
+  registered = registration_(replacement.data(), replacement.capacity_bytes(), state_->portable ? CU_MEMHOSTREGISTER_PORTABLE : 0);
+  if (permit_refusal && registered == CUDA_ERROR_OUT_OF_MEMORY) return;
+  check(registered, "register strictly local host pages");
   replacement.state_->registered = true;
   replacement.log("registered", bytes);
  });
+ if (registered == CUDA_ERROR_OUT_OF_MEMORY) return false;
  check(Release(true), "release pinned host growth");
  state_.swap(replacement.state_);
+ return true;
 }
 void PinnedHostBuffer::log(const char* event, std::size_t active_bytes) const noexcept {
  if (retention_->trace.get() < 0) return;
@@ -88,6 +101,10 @@ void PinnedHostBuffer::log(const char* event, std::size_t active_bytes) const no
   const auto written = ::write(retention_->trace.get(), record, static_cast<std::size_t>(size));
   (void)written;
  }
+}
+CUresult PinnedHostBuffer::Release() noexcept {
+ const auto released = Release(true);
+ return released == CUDA_SUCCESS && !retention_->terminal->admission_open() ? CUDA_ERROR_UNKNOWN : released;
 }
 CUresult PinnedHostBuffer::ReleaseSettled() noexcept { return Release(false); }
 CUresult PinnedHostBuffer::Release(bool synchronize) noexcept {

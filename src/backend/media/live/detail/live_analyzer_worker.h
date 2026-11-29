@@ -58,7 +58,7 @@ private:
  void publish_slot(AnalysisSlot& slot, SlotState published) noexcept;
  [[nodiscard]] AnalysisSlot* reserve() noexcept;
  [[nodiscard]] bool schedule_release(AnalysisSlot& slot) noexcept;
- void release_slot(AnalysisSlot& slot) noexcept;
+ void release_slot(AnalysisSlot& slot, bool settled = true) noexcept;
  void release_storage() noexcept;
  LiveFrameFanout& fanout_;
  LivePhysicalCudaContext cuda_{};

@@ -21,15 +21,15 @@ LiveRawFrameCache::LiveRawFrameCache(const std::uint32_t count, const std::uint3
   auto scope = cuda_.scope();
   if (!scope) throw std::runtime_error("enter Live raw-cache CUDA scope");
   pinned_storage_ = mmltk::frameworks::gpu::PinnedHostBuffer::ForCurrentDevice();
-  pinned_storage_->ensure_bytes(pinned_bytes_);
+  scope.PreparePinned(*pinned_storage_, pinned_bytes_);
   pinned_ = static_cast<std::uint8_t*>(pinned_storage_->data());
-  if (scope.Record(cudaStreamCreateWithFlags(&store_stream_, cudaStreamNonBlocking)) != cudaSuccess || scope.Record(cudaStreamCreateWithFlags(&readback_stream_, cudaStreamNonBlocking)) != cudaSuccess)
+  if (scope.Allocation(cudaStreamCreateWithFlags(&store_stream_, cudaStreamNonBlocking)) != cudaSuccess || scope.Allocation(cudaStreamCreateWithFlags(&readback_stream_, cudaStreamNonBlocking)) != cudaSuccess)
    throw std::runtime_error("create Live raw-cache streams");
   for (std::uint32_t index = 0; index < count; ++index) {
    slots_[index].index = index;
-   if (scope.Record(cudaMallocPitch(reinterpret_cast<void**>(&slots_[index].pixels), &slots_[index].pitch, static_cast<std::size_t>(width) * 3U, height)) != cudaSuccess)
+   if (scope.Allocation(cudaMallocPitch(reinterpret_cast<void**>(&slots_[index].pixels), &slots_[index].pitch, static_cast<std::size_t>(width) * 3U, height)) != cudaSuccess)
     throw std::runtime_error("allocate Live raw-cache slot");
-   if (scope.Record(cudaEventCreateWithFlags(&slots_[index].ready, cudaEventDisableTiming)) != cudaSuccess) throw std::runtime_error("create Live raw-cache event");
+   if (scope.Allocation(cudaEventCreateWithFlags(&slots_[index].ready, cudaEventDisableTiming)) != cudaSuccess) throw std::runtime_error("create Live raw-cache event");
   }
  } catch (...) {
   destroy();
@@ -167,7 +167,8 @@ void LiveRawFrameCache::destroy() noexcept {
   destroy_live_cuda_stream(scope, readback_stream_);
   destroy_live_cuda_stream(scope, store_stream_);
  }
- if (pinned_ != nullptr) {
+ if (pinned_storage_) {
+  cuda_.Record(static_cast<cudaError_t>(pinned_storage_->Release()));
   pinned_storage_.reset();
   pinned_ = nullptr;
  }

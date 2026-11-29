@@ -3,15 +3,18 @@
 #include "src/backend/media/live/live_frame_id.h"
 #include "src/frameworks/gpu/cuda/cuda_device_scope.h"
 #include "src/frameworks/gpu/cuda/resource_owner_command_authority.h"
+#include "src/backend/media/live/live_capture.h"
 #include <cuda.h>
 #include <cuda_runtime_api.h>
 #include <atomic>
 #include <cstddef>
 #include <cstdint>
 #include <optional>
+#include <new>
 #include <span>
 #include <utility>
 #include "live_slot_state.h"
+namespace mmltk::frameworks::gpu { class PinnedHostBuffer; }
 namespace mmltk::backend::media::live {
 namespace capture = mmltk::backend::media::capture;
 namespace gpu = mmltk::frameworks::gpu;
@@ -37,6 +40,11 @@ public:
  [[nodiscard]] explicit operator bool() const noexcept;
  [[nodiscard]] cudaError_t Record(cudaError_t status) noexcept;
  [[nodiscard]] cudaError_t Record(std::int32_t status) noexcept;
+ // A refused allocation owns no device work. Other errors retain their ordinary
+ // terminal meaning, including failures while unwinding prepared allocations.
+ [[nodiscard]] cudaError_t Allocation(cudaError_t status);
+ void PreparePinned(gpu::PinnedHostBuffer&, std::size_t bytes);
+ [[nodiscard]] cudaError_t status() const noexcept { return first_status_; }
 
 private:
  explicit LiveCudaCommandScope(const LivePhysicalCudaContext& context) noexcept;
@@ -55,6 +63,11 @@ public:
  [[nodiscard]] bool valid() const noexcept;
  [[nodiscard]] int device() const noexcept;
  [[nodiscard]] LiveCudaCommandScope scope() const noexcept;
+ [[nodiscard]] LivePhysicalCudaContext for_crop_preparation() const noexcept {
+  auto preparation = *this;
+  preparation.permit_capacity_refusal_ = true;
+  return preparation;
+ }
  void Record(cudaError_t status) const noexcept;
 
 private:
@@ -62,6 +75,7 @@ private:
  gpu::ResourceOwnerCommandBinding command_{};
  gpu::CudaDeviceOwner device_{};
  gpu::CudaDeviceApi api_{};
+ bool permit_capacity_refusal_ = false;
  friend class LiveCudaCommandScope;
 };
 [[nodiscard]] inline std::optional<SlotState> retire_live_slot(LiveCudaCommandScope& scope, std::atomic<std::uint32_t>& state, const cudaStream_t stream) noexcept {
@@ -93,6 +107,7 @@ struct DeviceFrameMetadata {
  std::uint32_t capture_slot = 0U;
  std::uint32_t pixel_format = 0U;
  capture::CaptureRegion region{};
+ LiveFrameGeometry capture{};
  std::uint64_t captured_ns = 0U;
  std::uint64_t ready_ns = 0U;
  bool short_frame = false;

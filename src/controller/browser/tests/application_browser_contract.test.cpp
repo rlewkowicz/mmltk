@@ -1593,7 +1593,7 @@ TEST_CASE("native image and Annotation measurements agree with emitted complete 
  prediction.frame = visual_frame({PresentationSourceKind::Predict, 1U}, {64U, 64U}, 1U);
  prediction.labels = {label, VisualObjectLabel{.skeleton = small}, VisualObjectLabel{}};
  prediction.preview = {.labels = true, .boxes = true, .masks = false, .keypoints = true, .uncertainty = true, .confidence_threshold = .5F};
- LiveImageMetadata live{.frame = visual_frame({PresentationSourceKind::Live, 1U}, {64U, 64U}, 2U), .analyzed = true, .labels = prediction.labels};
+ LiveImageMetadata live{.capture = {LiveSource::Screen, {17, 2}, {1920, 1080}, {390, 211, 64, 64}, false}, .frame = visual_frame({PresentationSourceKind::Live, 1U}, {64U, 64U}, 2U), .analyzed = true, .labels = prediction.labels};
  ValidationImageMetadata validation;
  validation.frame = visual_frame({PresentationSourceKind::Validation, 1U}, {128U, 64U}, 3U);
  validation.content_identity = 1U;
@@ -1623,6 +1623,8 @@ TEST_CASE("native image and Annotation measurements agree with emitted complete 
  for (const bool transport : {false, true}) {
   REQUIRE(compare(prediction, transport));
   REQUIRE(compare(live, transport));
+  const LiveImageMetadata preview{.capture = {LiveSource::Screen, {17, 2}, {1920, 1080}, {0, 0, 1920, 1080}, true}, .frame = live.frame};
+  REQUIRE(compare(preview, transport));
   REQUIRE(compare(validation, transport));
   REQUIRE(compare(annotation, transport));
  }

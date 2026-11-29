@@ -18,7 +18,7 @@ SHELL ["/bin/bash", "-o", "pipefail", "-c"]
 ARG MMLTK_ARROW_VERSION=25.0.1
 ARG MMLTK_ARROW_SHA512=e75d384b4fdbdee29eb8ad29800c731843e7c43d90a43995dcc77390008723537791e212333178625345c718bdab15e0f3d8c12aa86b336918598c7d3fefc6e5
 RUN set -eux; \
-    curl -fsSL "https://downloads.apache.org/arrow/arrow-${MMLTK_ARROW_VERSION}/apache-arrow-${MMLTK_ARROW_VERSION}.tar.gz" -o /tmp/arrow.tar.gz; \
+    curl -fsSL "https://archive.apache.org/dist/arrow/arrow-${MMLTK_ARROW_VERSION}/apache-arrow-${MMLTK_ARROW_VERSION}.tar.gz" -o /tmp/arrow.tar.gz; \
     echo "${MMLTK_ARROW_SHA512}  /tmp/arrow.tar.gz" | sha512sum -c -; \
     mkdir /tmp/arrow-src; \
     tar -xzf /tmp/arrow.tar.gz --strip-components=1 -C /tmp/arrow-src; \
