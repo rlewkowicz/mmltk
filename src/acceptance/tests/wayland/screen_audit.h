@@ -6,11 +6,10 @@
 #include <utility>
 #include <vector>
 #include <nlohmann/json.hpp>
-
 namespace mmltk::backend::media::capture::test_support {
 struct MonitorPattern;
 struct ScreenFixtureObservations;
-}
+}  // namespace mmltk::backend::media::capture::test_support
 namespace mmltk::acceptance::wayland {
 struct SurfaceAudit;
 class ScreenAudit final {
@@ -21,9 +20,8 @@ public:
  void read_application(const std::filesystem::path& path);
  [[nodiscard]] nlohmann::json portal_evidence(bool consented) const;
  [[nodiscard]] std::string_view join_failure(const SurfaceAudit& surfaces, bool analysis) const;
- void check(std::string_view profile, const std::filesystem::path& evidence, const SurfaceAudit& surfaces,
-            const backend::media::capture::test_support::MonitorPattern& monitor,
-            const backend::media::capture::test_support::ScreenFixtureObservations& fixture) const;
+ void check(std::string_view profile, const std::filesystem::path& evidence, const SurfaceAudit& surfaces, const backend::media::capture::test_support::MonitorPattern& monitor,
+  const backend::media::capture::test_support::ScreenFixtureObservations& fixture) const;
 
 private:
  using PhysicalFrame = std::pair<std::uint64_t, std::uint64_t>;

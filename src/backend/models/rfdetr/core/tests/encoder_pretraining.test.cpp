@@ -132,8 +132,8 @@ const Json& encoder_reference_policy() {
   {"execution_policy", {{"sdpa_backend", "math"}, {"cublas_tf32_override", "0"}, {"fp32_precision", "ieee"}, {"cuda_matmul_precision", "ieee"}, {"cudnn_precision", "ieee"},
                         {"cudnn_conv_precision", "ieee"}, {"cudnn_rnn_precision", "ieee"}, {"cpu_matmul_precision", "ieee"}, {"cpu_conv_precision", "ieee"}, {"cpu_rnn_precision", "ieee"},
                         {"flash_sdp", false}, {"math_sdp", true}, {"memory_efficient_sdp", false}, {"cudnn_sdp", false}, {"grad_enabled", false}}},
-  {"numerical_policy",
-   {{"patch_atol", 3.e-5}, {"patch_rtol", 3.e-4}, {"feature_atol", 5.e-4}, {"pe_feature_atol", 2.e-3}, {"feature_rtol", 5.e-4}, {"controls", "CPU FP32 vs FP64 pinv; independent upstream CPU vs CUDA FP32 math SDPA"}}}
+  {"numerical_policy", {{"patch_atol", 3.e-5}, {"patch_rtol", 3.e-4}, {"feature_atol", 5.e-4}, {"pe_feature_atol", 2.e-3}, {"feature_rtol", 5.e-4},
+                        {"controls", "CPU FP32 vs FP64 pinv; independent upstream CPU vs CUDA FP32 math SDPA"}}}
  };
  return policy;
 }
@@ -451,12 +451,12 @@ TEST_CASE("Encoder manifest admission binds provenance and controlled policy bef
   {"/environment/cuda", "0.0"}, {"/environment/distributions/torch", "0.0"}, {"/environment/torchvision", "contradiction"}, {"/environment/dependency_closure/transformers", "0.0"},
   {"/environment/dependency_closure/timm", "0.0"}, {"/transformations/patch", "bilinear"}, {"/transformations/positions", "prefix interpolated"},
   {"/transformations/intermediate_dtype", "torch.float64"}, {"/transformations/pinv_atol", 0.0}, {"/transformations/pinv_rtol", 1.e-5}, {"/transformations/runtime_grid", "different"},
-  {"/execution_policy/sdpa_backend", "default"}, {"/execution_policy/cublas_tf32_override", "1"}, {"/execution_policy/fp32_precision", "tf32"},
-  {"/execution_policy/cuda_matmul_precision", "tf32"}, {"/execution_policy/cudnn_precision", "tf32"}, {"/execution_policy/cudnn_conv_precision", "tf32"}, {"/execution_policy/cudnn_rnn_precision", "tf32"},
-  {"/execution_policy/cpu_matmul_precision", "tf32"}, {"/execution_policy/cpu_conv_precision", "tf32"}, {"/execution_policy/cpu_rnn_precision", "tf32"},
-  {"/execution_policy/flash_sdp", true}, {"/execution_policy/math_sdp", false}, {"/execution_policy/memory_efficient_sdp", true}, {"/execution_policy/cudnn_sdp", true},
-  {"/execution_policy/grad_enabled", true}, {"/numerical_policy/patch_atol", 1.e-3}, {"/numerical_policy/patch_rtol", 1.e-3}, {"/numerical_policy/feature_atol", 1.e-2},
-  {"/numerical_policy/pe_feature_atol", 2.e-2}, {"/numerical_policy/feature_rtol", 1.e-2}
+  {"/execution_policy/sdpa_backend", "default"}, {"/execution_policy/cublas_tf32_override", "1"}, {"/execution_policy/fp32_precision", "tf32"}, {"/execution_policy/cuda_matmul_precision", "tf32"},
+  {"/execution_policy/cudnn_precision", "tf32"}, {"/execution_policy/cudnn_conv_precision", "tf32"}, {"/execution_policy/cudnn_rnn_precision", "tf32"},
+  {"/execution_policy/cpu_matmul_precision", "tf32"}, {"/execution_policy/cpu_conv_precision", "tf32"}, {"/execution_policy/cpu_rnn_precision", "tf32"}, {"/execution_policy/flash_sdp", true},
+  {"/execution_policy/math_sdp", false}, {"/execution_policy/memory_efficient_sdp", true}, {"/execution_policy/cudnn_sdp", true}, {"/execution_policy/grad_enabled", true},
+  {"/numerical_policy/patch_atol", 1.e-3}, {"/numerical_policy/patch_rtol", 1.e-3}, {"/numerical_policy/feature_atol", 1.e-2}, {"/numerical_policy/pe_feature_atol", 2.e-2},
+  {"/numerical_policy/feature_rtol", 1.e-2}
  };
  for (const auto& [pointer, value] : incompatible) {
   INFO(pointer);

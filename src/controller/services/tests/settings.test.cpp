@@ -1768,7 +1768,6 @@ TEST_CASE("validation lane count survives flat and nested settings persistence",
  apply_gui_settings(snapshot_gui_settings(state), restored);
  CHECK(restored.workflows.validate.request.lanes == 7);
 }
-
 TEST_CASE("Workflow precision persists explicit choices and migrates prior AMP flags", "[settings][precision]") {
  namespace rf = mmltk::backend::models::rfdetr;
  for (const auto precision : {rf::ComputePrecision::Float32, rf::ComputePrecision::Float16, rf::ComputePrecision::BFloat16}) {

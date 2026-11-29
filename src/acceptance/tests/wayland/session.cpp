@@ -178,7 +178,6 @@ public:
   ScopedFd control_write{control_pipe[1]};
   const int child_control_fd = control_read.get();
   const int parent_control_fd = control_write.get();
-
   // The private monitor can already have PipeWire and GLib threads running.
   // Own all launch strings and finalize their pointers before forking.
   std::vector<std::string> environment;
@@ -193,8 +192,10 @@ public:
    }
    const auto existing = std::ranges::find_if(environment, matches);
    entry += value;
-   if (existing == environment.end()) environment.push_back(std::move(entry));
-   else *existing = std::move(entry);
+   if (existing == environment.end())
+    environment.push_back(std::move(entry));
+   else
+    *existing = std::move(entry);
   };
   if (!private_bus.empty()) configure("DBUS_SESSION_BUS_ADDRESS", private_bus.c_str());
   configure("MMLTK_RUN_WORKSPACE_WAYLAND_MODEL_PIXELS", private_bus.empty() ? "0" : "1");
@@ -210,7 +211,8 @@ public:
   configure("MMLTK_GUI_TRACE_FILE", logging ? diagnostics.c_str() : nullptr);
   configure("MMLTK_FIREFOX_LOG_FILE", logging ? firefox_log.c_str() : nullptr);
   configure("MOZ_LOG", logging ? "WebGPU:5,Widget:5,WidgetVSync:5,WidgetWayland:5,Dmabuf:5,WidgetCompositor:5,"
-                                 "nsRefreshDriver:5,PresShell:5,Clipboard:5,WidgetClipboard:5,rotate:16" : nullptr);
+                                 "nsRefreshDriver:5,PresShell:5,Clipboard:5,WidgetClipboard:5,rotate:16"
+                               : nullptr);
   configure("MOZ_LOG_FILE", logging ? artifact_sibling(diagnostics, "-mozilla%PID.log").c_str() : nullptr);
   configure("RUST_BACKTRACE", logging ? "full" : nullptr);
   configure("MMLTK_RUN_WORKSPACE_WAYLAND_INTEGRATION", "1");
@@ -229,7 +231,6 @@ public:
   configure("MMLTK_RUN_WORKSPACE_WAYLAND_RESOLUTION", std::to_string(viewer_scenario == "square" ? 384 : kCompiledResolution).c_str());
   configure("MMLTK_RUN_WORKSPACE_WAYLAND_EXPLORE_CONTROL_FD", std::to_string(child_control_fd).c_str());
   if (termination == TerminationMode::WindowClose) configure("MMLTK_RUN_WORKSPACE_WAYLAND_WINDOW_CLOSE", "1");
-
   std::vector<std::string> arguments{executable.string()};
   if (!h2d) arguments.emplace_back("--gdrcopy");
   const mmltk::frameworks::process::ArgvBuffer argument_storage{std::move(arguments)};
@@ -614,9 +615,9 @@ WaylandSession::WaylandSession(std::shared_ptr<PreparedWaylandInputs> inputs, co
  initial_settings.workflows.train.request.h2d_dataloader = h2d;
  if (profile_ == "workflows" || profile_ == "workflows-oom" || profile_ == "keypoints") inputs_->workflows(profile_ == "keypoints").Configure(initial_settings, working.path());
  if (profile_ == "live-screen") {
-  const auto& inputs = inputs_->workflows(true);
-  inputs.Configure(initial_settings, working.path());
-  initial_settings.workflows.predict.request.onnx_path = inputs.alternate_model();
+  const auto& screen_inputs = inputs_->workflows(true);
+  screen_inputs.Configure(initial_settings, working.path());
+  initial_settings.workflows.predict.request.onnx_path = screen_inputs.alternate_model();
  }
  if (profile_.starts_with("live-screen") && profile_ != "live-screen-host") {
   namespace fixture = backend::media::capture::test_support;
@@ -630,14 +631,15 @@ WaylandSession::WaylandSession(std::shared_ptr<PreparedWaylandInputs> inputs, co
    REQUIRE(cuDeviceGetPCIBusId(pci, sizeof(pci), device) == CUDA_SUCCESS);
    monitor_.render_node = fixture::monitor_render_node(pci);
    if (monitor_.render_node.empty()) {
-    append_acceptance_record(acceptance_log, {{"event","acceptance.screen.capability"},{"pci",pci},{"reason","no matching DRM render node"}});
+    append_acceptance_record(acceptance_log, {{"event", "acceptance.screen.capability"}, {"pci", pci}, {"reason", "no matching DRM render node"}});
     SKIP("CUDA device has no matching DRM render node for the DMA-BUF producer");
    }
   }
   options.pattern = monitor_;
-  try { screen_ = std::make_unique<fixture::ScreenCaptureFixture>(std::move(options)); }
-  catch (const fixture::FixtureDmaUnavailable& unavailable) {
-   append_acceptance_record(acceptance_log, {{"event","acceptance.screen.capability"},{"render_node",monitor_.render_node},{"reason",unavailable.what()}});
+  try {
+   screen_ = std::make_unique<fixture::ScreenCaptureFixture>(std::move(options));
+  } catch (const fixture::FixtureDmaUnavailable& unavailable) {
+   append_acceptance_record(acceptance_log, {{"event", "acceptance.screen.capability"}, {"render_node", monitor_.render_node}, {"reason", unavailable.what()}});
    SKIP(unavailable.what());
   }
  }
@@ -822,7 +824,7 @@ void WaylandSession::RunWorkflows() {
   if (screen_) {
    REQUIRE(screen_->wait_for_close());
    const auto facts = screen_->observations();
-   REQUIRE(facts.calls == std::array<unsigned,4>{1,1,1,profile_ == "live-screen-permission" ? 0U : 1U});
+   REQUIRE(facts.calls == std::array<unsigned, 4>{1, 1, 1, profile_ == "live-screen-permission" ? 0U : 1U});
    REQUIRE(facts.monitor_selections == 1);
    REQUIRE(facts.session_closes == 1);
    if (profile_ == "live-screen-permission") {
@@ -838,8 +840,8 @@ void WaylandSession::RunWorkflows() {
    stop.read_application(artifact_sibling(diagnostics, "-application.log"));
    auto evidence = stop.portal_evidence(true);
    REQUIRE(process.pidfd() >= 0);
-   std::array<pollfd,1> child{{{.fd=process.pidfd(), .events=POLLIN, .revents=0}}};
-   REQUIRE(mmltk::common::io::poll_descriptors(child,0) == 0);
+   std::array<pollfd, 1> child{{{.fd = process.pidfd(), .events = POLLIN, .revents = 0}}};
+   REQUIRE(mmltk::common::io::poll_descriptors(child, 0) == 0);
    evidence["event"] = "acceptance.screen.stop_released";
    evidence["child_alive"] = true;
    append_acceptance_record(acceptance_log, std::move(evidence));

@@ -503,7 +503,14 @@ impl Requests {
                     && match receipt {
                         // An owned completion must retire its request even when its
                         // physical receipt changed while the browser was sampling.
-                        Some(_) if matches!(message, Message::WorkspaceFpsPixels(_) | Message::ScreenPixels(..)) => true,
+                        Some(_)
+                            if matches!(
+                                message,
+                                Message::WorkspaceFpsPixels(_) | Message::ScreenPixels(..)
+                            ) =>
+                        {
+                            true
+                        }
                         Some(receipt) => current_receipt(receipt.control).as_ref() == Some(receipt),
                         #[cfg(any(target_arch = "wasm32", test))]
                         None if matches!(message, Message::ConfidenceInputDelivered(..)) => true,

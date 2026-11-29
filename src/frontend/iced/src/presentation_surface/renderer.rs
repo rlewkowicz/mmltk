@@ -268,7 +268,10 @@ struct LastDraw {
     detail: Option<(Surface, [u32; 4])>,
     // Fitted interaction can span many physical publications of one monitor.
     // The encoded geometry owns no pixels, read, or positional metadata.
-    preview: Option<(crate::generated::LiveFrameGeometry, crate::generated::VisualExtent)>,
+    preview: Option<(
+        crate::generated::LiveFrameGeometry,
+        crate::generated::VisualExtent,
+    )>,
 }
 thread_local! {
     static LAST_DRAW: std::cell::RefCell<LastDraw> = const { std::cell::RefCell::new(LastDraw { detail: None, preview: None }) };
@@ -589,8 +592,13 @@ pub(crate) fn clear_drawn_preview() {
     LAST_DRAW.with_borrow_mut(|drawn| drawn.preview = None);
 }
 
-pub(crate) fn matches_drawn_preview(surface: Surface, image: &crate::generated::LiveImageMetadata) -> bool {
-    let Some(frame) = surface.frame else { return false };
+pub(crate) fn matches_drawn_preview(
+    surface: Surface,
+    image: &crate::generated::LiveImageMetadata,
+) -> bool {
+    let Some(frame) = surface.frame else {
+        return false;
+    };
     frame.matches_content(&image.frame)
         && frame.belongs_to(surface)
         && surface.content_region() == [0, 0, frame.content_width, frame.content_height]
@@ -602,12 +610,22 @@ pub(crate) fn matches_drawn_preview(surface: Surface, image: &crate::generated::
         && has_live_read(frame)
 }
 
-fn record_drawn_image(surface: Surface, crop: [u32; 4], placement: Placement, viewer_workspace: bool) {
+fn record_drawn_image(
+    surface: Surface,
+    crop: [u32; 4],
+    placement: Placement,
+    viewer_workspace: bool,
+) {
     let Some(frame) = surface.frame else { return };
     let prediction = metadata::prediction(frame);
-    let preview = prediction.as_ref().and_then(|objects| objects.live_metadata())
-        .filter(|image| placement == Placement::Fitted && image.capture.preview
-            && crop == [0, 0, frame.content_width, frame.content_height])
+    let preview = prediction
+        .as_ref()
+        .and_then(|objects| objects.live_metadata())
+        .filter(|image| {
+            placement == Placement::Fitted
+                && image.capture.preview
+                && crop == [0, 0, frame.content_width, frame.content_height]
+        })
         .map(|image| (image.capture.clone(), image.frame.extent.clone()));
     let changed = LAST_DRAW.with_borrow_mut(|drawn| {
         let mut changed = drawn.preview != preview;
@@ -617,7 +635,9 @@ fn record_drawn_image(surface: Surface, crop: [u32; 4], placement: Placement, vi
         }
         changed
     });
-    if changed { notify_surface(Notification::Drawn); }
+    if changed {
+        notify_surface(Notification::Drawn);
+    }
 }
 
 #[cfg(test)]
@@ -648,7 +668,9 @@ fn drawn_viewer() -> Option<(Surface, crate::generated::VisualFrame, metadata::C
     }
     let matches = if let Some(objects) = paired.content.prediction() {
         objects.frame() == &product
-            && objects.live_metadata().is_none_or(|image| !image.capture.preview)
+            && objects
+                .live_metadata()
+                .is_none_or(|image| !image.capture.preview)
             && surface.viewer_identity == Some(objects.identity())
     } else if let Some(validation) = paired.content.validation() {
         validation.frame() == &product
@@ -664,13 +686,17 @@ fn drawn_viewer() -> Option<(Surface, crate::generated::VisualFrame, metadata::C
     matches.then_some((surface, product, paired.content))
 }
 
-pub(crate) fn drawn_live() -> Option<(Surface, crate::generated::VisualFrame, std::sync::Arc<crate::generated::LiveImageMetadata>)> {
+pub(crate) fn drawn_live() -> Option<(
+    Surface,
+    crate::generated::VisualFrame,
+    std::sync::Arc<crate::generated::LiveImageMetadata>,
+)> {
     let (surface, product, content) = drawn_viewer()?;
     let objects = content.prediction()?;
     let input = objects.live_metadata()?;
     (objects.input_frame().source.kind == crate::generated::PresentationSourceKind::Live
         && has_live_read(surface.frame?))
-        .then(|| (surface, product, input.clone()))
+    .then(|| (surface, product, input.clone()))
 }
 
 pub(crate) fn viewer_annotation_request() -> Option<crate::generated::AnnotationOpen> {
@@ -687,8 +713,11 @@ pub(crate) fn same_mailbox_slot(left: FrameReady, right: FrameReady) -> bool {
 
 pub(crate) fn invalidate_drawn_slot(frame: FrameReady) {
     LAST_DRAW.with_borrow_mut(|drawn| {
-        if drawn.detail.and_then(|(surface, _)| surface.frame)
-            .is_some_and(|previous| same_mailbox_slot(previous, frame) && previous != frame) {
+        if drawn
+            .detail
+            .and_then(|(surface, _)| surface.frame)
+            .is_some_and(|previous| same_mailbox_slot(previous, frame) && previous != frame)
+        {
             drawn.detail = None;
         }
     });
@@ -2250,10 +2279,14 @@ impl SurfaceRenderer {
             frame.content_sequence,
             frame.presentation_revision,
         );
-        record_drawn_image(draw.surface, draw.surface.content_region(), draw.placement,
+        record_drawn_image(
+            draw.surface,
+            draw.surface.content_region(),
+            draw.placement,
             control_id == crate::view::workspace::STABLE_ID
                 || control_id == crate::view::explore::DETAIL_WORKSPACE_ID
-                || control_id == "validate.detail.image");
+                || control_id == "validate.detail.image",
+        );
         if crate::integration_control::reporting_enabled() {
             crate::integration_control::record_probe_draw(
                 control_id,

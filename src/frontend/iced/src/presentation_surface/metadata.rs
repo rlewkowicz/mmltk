@@ -97,7 +97,10 @@ pub(super) fn valid_content(frame: &generated::VisualFrame) -> bool {
     frame.source.instance != 0 && frame.revision != 0 && valid_region(&frame.content, &frame.extent)
 }
 
-pub(crate) fn valid_region(region: &generated::VisualRegion, extent: &generated::VisualExtent) -> bool {
+pub(crate) fn valid_region(
+    region: &generated::VisualRegion,
+    extent: &generated::VisualExtent,
+) -> bool {
     region.width != 0
         && region.height != 0
         && region
@@ -247,7 +250,9 @@ pub(crate) fn install(
                             .with_upscale(snapshot.clone()),
                     ))
                 }
-                Some(WorkspaceImageProduct::Live(source)) if source.frame == snapshot.input && !source.capture.preview => {
+                Some(WorkspaceImageProduct::Live(source))
+                    if source.frame == snapshot.input && !source.capture.preview =>
+                {
                     Prepared::Prediction(Arc::new(
                         super::labels::PredictionContent::from_live(source.clone())
                             .with_upscale(snapshot.clone()),
@@ -276,12 +281,20 @@ pub(crate) fn install(
             )))
         }
         WorkspaceImageProduct::Live(snapshot)
-            if snapshot.frame == metadata.frame && valid_content(&snapshot.frame)
-                && (!snapshot.capture.preview || (snapshot.capture.source == generated::LiveSource::Screen
-                    && snapshot.capture.sampled.x == 0 && snapshot.capture.sampled.y == 0
-                    && snapshot.capture.sampled.width == snapshot.capture.sourceextent.width
-                    && snapshot.capture.sampled.height == snapshot.capture.sourceextent.height
-                    && valid_region(&snapshot.capture.sampled, &snapshot.capture.sourceextent))) =>
+            if snapshot.frame == metadata.frame
+                && valid_content(&snapshot.frame)
+                && (!snapshot.capture.preview
+                    || (snapshot.capture.source == generated::LiveSource::Screen
+                        && snapshot.capture.sampled.x == 0
+                        && snapshot.capture.sampled.y == 0
+                        && snapshot.capture.sampled.width
+                            == snapshot.capture.sourceextent.width
+                        && snapshot.capture.sampled.height
+                            == snapshot.capture.sourceextent.height
+                        && valid_region(
+                            &snapshot.capture.sampled,
+                            &snapshot.capture.sourceextent,
+                        ))) =>
         {
             Prepared::Prediction(Arc::new(super::labels::PredictionContent::from_live(
                 snapshot.clone(),

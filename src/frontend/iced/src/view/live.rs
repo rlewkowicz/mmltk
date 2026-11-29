@@ -49,7 +49,8 @@ pub struct Component {
 impl Default for Component {
     fn default() -> Self {
         Self {
-            source: crate::generated::default_request_liveStartsource().expect("generated Live source default"),
+            source: crate::generated::default_request_liveStartsource()
+                .expect("generated Live source default"),
             editor: None,
             input: Default::default(),
             model_card: crate::view::workflow::model_card::Component::new(
@@ -60,16 +61,29 @@ impl Default for Component {
 }
 // CLEANUP-IGNORE: Live owns its direct page view, input binding and Predict-bound model-card state.
 impl Component {
-    pub(crate) fn source(&self) -> LiveSource { self.source }
+    pub(crate) fn source(&self) -> LiveSource {
+        self.source
+    }
 
-    pub(crate) fn discard_crop(&mut self) { self.editor = None; }
+    pub(crate) fn discard_crop(&mut self) {
+        self.editor = None;
+    }
 
     pub(crate) fn sync(&mut self, model: &ApplicationModel) {
-        let capture = model.live_snapshot.as_ref().filter(|snapshot| snapshot.running).map(|snapshot| &snapshot.capture);
-        if let Some(capture) = capture { self.source = capture.source; }
-        crop_editor::Editor::sync(&mut self.editor, capture.filter(|capture| {
-            capture.source == LiveSource::Screen && capture.mode == LiveCaptureMode::Editing
-        }));
+        let capture = model
+            .live_snapshot
+            .as_ref()
+            .filter(|snapshot| snapshot.running)
+            .map(|snapshot| &snapshot.capture);
+        if let Some(capture) = capture {
+            self.source = capture.source;
+        }
+        crop_editor::Editor::sync(
+            &mut self.editor,
+            capture.filter(|capture| {
+                capture.source == LiveSource::Screen && capture.mode == LiveCaptureMode::Editing
+            }),
+        );
     }
 
     pub fn view<'a>(
@@ -97,8 +111,14 @@ impl Component {
             None => "Waiting for native Live state",
             _ if model.has_pending(ApplicationIntentEndpoint::LiveStop) => "Stopping capture",
             Some(state) if state.cancellationrequested => "Stopping capture",
-            _ if model.has_pending(ApplicationIntentEndpoint::LiveStart) && self.source == LiveSource::Screen => "Selecting monitor…",
-            _ if model.has_pending(ApplicationIntentEndpoint::LiveStart) => "Starting video device…",
+            _ if model.has_pending(ApplicationIntentEndpoint::LiveStart)
+                && self.source == LiveSource::Screen =>
+            {
+                "Selecting monitor…"
+            }
+            _ if model.has_pending(ApplicationIntentEndpoint::LiveStart) => {
+                "Starting video device…"
+            }
             Some(state) if !state.running => "Stopped",
             _ if model.live_crop_changing() => "Updating capture region…",
             Some(state) => match state.capture.mode {
@@ -107,15 +127,30 @@ impl Component {
                 LiveCaptureMode::Processing => "Running",
             },
         };
-        let source_choices = crate::generated::LIVE_SOURCE_VALUES.iter().copied().fold(row![].spacing(6), |choices, source| {
-            let (id, label) = match source {
-                LiveSource::Screen => ("live.source.screen", "Screen"),
-                LiveSource::VideoDevice => (VIDEO_DEVICE_ID, "Video device"),
-            };
-            choices.push(container(button(label)
-                .style(if source == self.source { crate::fluent_theme::button_primary } else { crate::fluent_theme::button_secondary })
-                .on_press_maybe((!active && model.live_snapshot.is_some()).then_some(Message::Source(source)))).id(id))
-        });
+        let source_choices = crate::generated::LIVE_SOURCE_VALUES.iter().copied().fold(
+            row![].spacing(6),
+            |choices, source| {
+                let (id, label) = match source {
+                    LiveSource::Screen => ("live.source.screen", "Screen"),
+                    LiveSource::VideoDevice => (VIDEO_DEVICE_ID, "Video device"),
+                };
+                choices.push(
+                    container(
+                        button(label)
+                            .style(if source == self.source {
+                                crate::fluent_theme::button_primary
+                            } else {
+                                crate::fluent_theme::button_secondary
+                            })
+                            .on_press_maybe(
+                                (!active && model.live_snapshot.is_some())
+                                    .then_some(Message::Source(source)),
+                            ),
+                    )
+                    .id(id),
+                )
+            },
+        );
         let requested_fps = crate::generated::default_request_liveStartframespersecond()
             .map_or_else(|_| "unavailable".to_owned(), |value| value.to_string());
         let setup: Element<'a, Message> = column![
@@ -160,54 +195,110 @@ impl Component {
         let paired = surface.and_then(presentation_surface::drawable_prediction);
         let surface = paired.as_ref().map(|(surface, _)| *surface).or(surface);
         let crop_pending = model.live_crop_changing();
-        let capture = model.live_snapshot.as_ref().filter(|snapshot| snapshot.running).map(|state| &state.capture);
+        let capture = model
+            .live_snapshot
+            .as_ref()
+            .filter(|snapshot| snapshot.running)
+            .map(|state| &state.capture);
         let preview = paired.as_ref().and_then(|(surface, content)| {
             let image = content.live_metadata()?;
             let capture = capture?;
-            model.live_preview_for(*surface, image).then_some((*surface, capture))
+            model
+                .live_preview_for(*surface, image)
+                .then_some((*surface, capture))
         });
-        let picker = preview.and_then(|(surface, capture)| Some((surface, capture, self.editor.as_ref()?)));
+        let picker =
+            preview.and_then(|(surface, capture)| Some((surface, capture, self.editor.as_ref()?)));
         let picker_workspace = model.live_picker_workspace(self.source);
         let workspace = if picker_workspace {
-            let aspect = settings.draft.as_ref().map_or(crate::generated::WorkspaceAspectRatio::Widescreen,
-                |draft| draft.ui.workspaceaspectratio);
-            let center = crate::view::workflow::Composition::new(crate::generated::FeatureId::Live, width).center_width();
+            let aspect = settings.draft.as_ref().map_or(
+                crate::generated::WorkspaceAspectRatio::Widescreen,
+                |draft| draft.ui.workspaceaspectratio,
+            );
+            let center =
+                crate::view::workflow::Composition::new(crate::generated::FeatureId::Live, width)
+                    .center_width();
             let (width, height) = crate::view::workspace::surface_extent(center, aspect);
-            let image = presentation_surface::labels::view(presentation_surface::Program {
-                surface: surface.unwrap_or_else(Surface::empty), show_fps: crate::workspace_fps::enabled(settings),
-                input: None, local: None, publish: None,
-                placement: presentation_surface::Placement::Fitted, control_id: crop_editor::PREVIEW_ID,
-            }, presentation_surface::labels::Source::Hidden);
+            let image = presentation_surface::labels::view(
+                presentation_surface::Program {
+                    surface: surface.unwrap_or_else(Surface::empty),
+                    show_fps: crate::workspace_fps::enabled(settings),
+                    input: None,
+                    local: None,
+                    publish: None,
+                    placement: presentation_surface::Placement::Fitted,
+                    control_id: crop_editor::PREVIEW_ID,
+                },
+                presentation_surface::labels::Source::Hidden,
+            );
             let content = match picker {
-                Some((surface, capture, editor)) => {
-                    iced::widget::stack![image, editor.overlay(capture, surface, model.live_crop_available(LiveCaptureMode::Editing))].into()
-                }
+                Some((surface, capture, editor)) => iced::widget::stack![
+                    image,
+                    editor.overlay(
+                        capture,
+                        surface,
+                        model.live_crop_available(LiveCaptureMode::Editing)
+                    )
+                ]
+                .into(),
                 None => image,
             };
-            container(content).id(crop_editor::PREVIEW_ID).width(width).height(height)
-                .style(crate::fluent_theme::container_workspace).into()
+            container(content)
+                .id(crop_editor::PREVIEW_ID)
+                .width(width)
+                .height(height)
+                .style(crate::fluent_theme::container_workspace)
+                .into()
         } else {
-            let labels = paired.map_or(presentation_surface::labels::Source::Hidden,
-                |(_, objects)| presentation_surface::labels::Source::Prediction(objects));
+            let labels = paired.map_or(
+                presentation_surface::labels::Source::Hidden,
+                |(_, objects)| presentation_surface::labels::Source::Prediction(objects),
+            );
             crate::view::workflow::workspace(
-                surface, labels, settings, settings_edit_available, crate::generated::FeatureId::Live, width, Message::Workspace,
-                self.input.for_source(crate::generated::PresentationSourceKind::Live, 0, None),
+                surface,
+                labels,
+                settings,
+                settings_edit_available,
+                crate::generated::FeatureId::Live,
+                width,
+                Message::Workspace,
+                self.input
+                    .for_source(crate::generated::PresentationSourceKind::Live, 0, None),
             )
         };
         let mut workspace = column![workspace].spacing(8);
         if let Some((_, capture, editor)) = picker {
-            workspace = workspace.push(editor.controls(capture, model.live_crop_available(LiveCaptureMode::Editing)));
+            workspace = workspace.push(
+                editor.controls(capture, model.live_crop_available(LiveCaptureMode::Editing)),
+            );
         }
-        if let Some(capture) = capture && capture.source == LiveSource::Screen
-            && capture.mode == LiveCaptureMode::Processing && !crop_pending {
-            workspace = workspace.push(container(button("Edit region").on_press_maybe(
-                model.live_crop_available(LiveCaptureMode::Processing).then_some(Message::BeginCrop)
-            )).id("live.crop.begin"));
+        if let Some(capture) = capture
+            && capture.source == LiveSource::Screen
+            && capture.mode == LiveCaptureMode::Processing
+            && !crop_pending
+        {
+            workspace = workspace.push(
+                container(
+                    button("Edit region").on_press_maybe(
+                        model
+                            .live_crop_available(LiveCaptureMode::Processing)
+                            .then_some(Message::BeginCrop),
+                    ),
+                )
+                .id("live.crop.begin"),
+            );
         }
         if model.live_cancel_available(self.source) || crop_pending {
-            workspace = workspace.push(container(button("Cancel").on_press_maybe(
-                model.live_cancel_available(self.source).then_some(Message::CancelCrop)
-            )).id("live.crop.cancel"));
+            workspace = workspace.push(
+                container(
+                    button("Cancel").on_press_maybe(
+                        model
+                            .live_cancel_available(self.source)
+                            .then_some(Message::CancelCrop),
+                    ),
+                )
+                .id("live.crop.cancel"),
+            );
         }
         if !picker_workspace {
             let actions = crate::view::image_viewer::product_actions(
@@ -250,7 +341,9 @@ impl Component {
     ) -> Result<Option<Outcome>, String> {
         let outcome = match message {
             Message::Source(source) => {
-                if !model.primary_action_active(crate::generated::FeatureId::Live) && model.live_snapshot.is_some() {
+                if !model.primary_action_active(crate::generated::FeatureId::Live)
+                    && model.live_snapshot.is_some()
+                {
                     self.source = source;
                 }
                 return Ok(None);
@@ -258,15 +351,27 @@ impl Component {
             Message::BeginCrop => Outcome::BeginCrop,
             Message::CancelCrop => Outcome::CancelCrop,
             Message::Crop(identity, edit) => {
-                let Some((editor, state)) = self.editor.as_mut().zip(model.live_snapshot.as_ref()) else { return Ok(None); };
-                if !model.live_preview_matches() || !model.live_crop_available(LiveCaptureMode::Editing) { return Ok(None); }
-                let Some(crop) = editor.edit(&identity, edit, &state.capture) else { return Ok(None); };
+                let Some((editor, state)) = self.editor.as_mut().zip(model.live_snapshot.as_ref())
+                else {
+                    return Ok(None);
+                };
+                if !model.live_preview_matches()
+                    || !model.live_crop_available(LiveCaptureMode::Editing)
+                {
+                    return Ok(None);
+                }
+                let Some(crop) = editor.edit(&identity, edit, &state.capture) else {
+                    return Ok(None);
+                };
                 Outcome::Apply(crop)
             }
 
             Message::Product(action) => Outcome::Product(action),
             Message::Model(message) => {
-                let Some(outcome) = self.model_card.update(message, model.file_dialog.as_ref(), settings)? else {
+                let Some(outcome) =
+                    self.model_card
+                        .update(message, model.file_dialog.as_ref(), settings)?
+                else {
                     return Ok(None);
                 };
                 Outcome::Model(outcome)
@@ -312,7 +417,9 @@ mod tests {
     }
 
     impl widget::Operation for LiveControls {
-        fn traverse(&mut self, operate: &mut dyn FnMut(&mut dyn widget::Operation)) { operate(self); }
+        fn traverse(&mut self, operate: &mut dyn FnMut(&mut dyn widget::Operation)) {
+            operate(self);
+        }
 
         fn container(&mut self, id: Option<&widget::Id>, _: iced::Rectangle) {
             self.workspace |= id == Some(&widget::Id::from(crate::view::workspace::STABLE_ID));
@@ -321,9 +428,16 @@ mod tests {
             self.rectangle |= id == Some(&widget::Id::from("live.crop.rectangle"));
         }
 
-        fn focusable(&mut self, id: Option<&widget::Id>, _: iced::Rectangle, state: &mut dyn widget::operation::Focusable) {
+        fn focusable(
+            &mut self,
+            id: Option<&widget::Id>,
+            _: iced::Rectangle,
+            state: &mut dyn widget::operation::Focusable,
+        ) {
             if id == Some(&widget::Id::from("live.crop.width")) {
-                if self.focus_width { state.focus(); }
+                if self.focus_width {
+                    state.focus();
+                }
                 self.focused = state.is_focused();
             }
         }
@@ -337,17 +451,32 @@ mod tests {
     impl LiveTree {
         fn new() -> Self {
             Self {
-                renderer: iced::futures::executor::block_on(<iced::Renderer as Headless>::new(Default::default(), Some("wgpu"))).unwrap(),
+                renderer: iced::futures::executor::block_on(<iced::Renderer as Headless>::new(
+                    Default::default(),
+                    Some("wgpu"),
+                ))
+                .unwrap(),
                 tree: widget::Tree::empty(),
             }
         }
 
         fn visit(&mut self, mut page: Element<'_, Message>, focus_width: bool) -> LiveControls {
             self.tree.diff(&mut page);
-            let node = page.as_widget_mut().layout(&mut self.tree, &self.renderer,
-                &layout::Limits::new(iced::Size::ZERO, iced::Size::new(1280.0, 1500.0)));
-            let mut controls = LiveControls { focus_width, ..Default::default() };
-            page.as_widget_mut().operate(&mut self.tree, Layout::new(&node), &self.renderer, &mut controls);
+            let node = page.as_widget_mut().layout(
+                &mut self.tree,
+                &self.renderer,
+                &layout::Limits::new(iced::Size::ZERO, iced::Size::new(1280.0, 1500.0)),
+            );
+            let mut controls = LiveControls {
+                focus_width,
+                ..Default::default()
+            };
+            page.as_widget_mut().operate(
+                &mut self.tree,
+                Layout::new(&node),
+                &self.renderer,
+                &mut controls,
+            );
             controls
         }
 
@@ -370,20 +499,33 @@ mod tests {
         let mut component = Component::default();
         let mut model = crate::view_model::test_support::bootstrapped();
         let mut settings = crate::view::settings::SettingsModel::default();
-        assert_eq!(component.source(), crate::generated::default_request_liveStartsource().unwrap());
+        assert_eq!(
+            component.source(),
+            crate::generated::default_request_liveStartsource().unwrap()
+        );
         assert!(model.live_start_available(LiveSource::Screen));
         assert!(!model.live_start_available(LiveSource::VideoDevice));
-        component.update(&model, &mut settings, Message::Source(LiveSource::VideoDevice)).unwrap();
+        component
+            .update(
+                &model,
+                &mut settings,
+                Message::Source(LiveSource::VideoDevice),
+            )
+            .unwrap();
         assert_eq!(component.source(), LiveSource::VideoDevice);
         model.live_snapshot.as_mut().unwrap().running = true;
-        component.update(&model, &mut settings, Message::Source(LiveSource::Screen)).unwrap();
+        component
+            .update(&model, &mut settings, Message::Source(LiveSource::Screen))
+            .unwrap();
         assert_eq!(component.source(), LiveSource::VideoDevice);
     }
 
     #[test]
     fn camera_start_and_processing_slot_reuse_keep_the_workspace_and_aspect_controls() {
-        use crate::view_model::test_support::{bootstrapped, live_image, live_surface, screen_editing};
         use crate::presentation_surface::Placement;
+        use crate::view_model::test_support::{
+            bootstrapped, live_image, live_surface, screen_editing,
+        };
 
         presentation_surface::reset_test_releases();
         let mut model = bootstrapped();
@@ -392,11 +534,21 @@ mod tests {
         let mut settings = crate::view::settings::SettingsModel::default();
         let mut tree = LiveTree::new();
         for source in crate::generated::LIVE_SOURCE_VALUES.iter().copied() {
-            component.update(&model, &mut settings, Message::Source(source)).unwrap();
-            let pending = model.begin_intent(ApplicationIntentEndpoint::LiveStart).unwrap();
-            tree.assert_workspace(component.view(&model, &settings, None, 1280.0), source == LiveSource::Screen);
+            component
+                .update(&model, &mut settings, Message::Source(source))
+                .unwrap();
+            let pending = model
+                .begin_intent(ApplicationIntentEndpoint::LiveStart)
+                .unwrap();
+            tree.assert_workspace(
+                component.view(&model, &settings, None, 1280.0),
+                source == LiveSource::Screen,
+            );
             let stopped = model.live_snapshot.clone().unwrap();
-            model.reduce_reply(pending, Ok(crate::generated::ApplicationReply::LiveStart(stopped)));
+            model.reduce_reply(
+                pending,
+                Ok(crate::generated::ApplicationReply::LiveStart(stopped)),
+            );
         }
 
         let mut state = screen_editing();
@@ -409,7 +561,10 @@ mod tests {
         model.set_drawable_live(Some(preview));
         model.live_snapshot = Some(state.clone());
         component.sync(&model);
-        tree.assert_workspace(component.view(&model, &settings, Some(preview), 1280.0), true);
+        tree.assert_workspace(
+            component.view(&model, &settings, Some(preview), 1280.0),
+            true,
+        );
 
         let preview_read = presentation_surface::test_sample_read(frame);
         presentation_surface::record_workspace_draw(preview, Placement::Fitted);
@@ -420,7 +575,10 @@ mod tests {
         for changed in [new_monitor, new_geometry] {
             model.live_snapshot = Some(changed);
             component.sync(&model);
-            tree.assert_workspace(component.view(&model, &settings, Some(preview), 1280.0), false);
+            tree.assert_workspace(
+                component.view(&model, &settings, Some(preview), 1280.0),
+                false,
+            );
         }
         drop(preview_read);
 
@@ -429,25 +587,37 @@ mod tests {
         model.live_snapshot = Some(state.clone());
         component.sync(&model);
         let previous = live_surface(&crop, 2);
-        assert!(presentation_surface::accept_publication(previous.frame.unwrap()));
+        assert!(presentation_surface::accept_publication(
+            previous.frame.unwrap()
+        ));
         let read = presentation_surface::test_sample_read(previous.frame.unwrap());
         model.set_drawable_live(Some(previous));
         presentation_surface::record_workspace_draw(previous, Placement::Contain);
-        tree.assert_workspace(component.view(&model, &settings, Some(previous), 1280.0), false);
+        tree.assert_workspace(
+            component.view(&model, &settings, Some(previous), 1280.0),
+            false,
+        );
         let replacement = live_surface(&live_image(&state, 9, false), 4);
         drop(read);
-        assert!(presentation_surface::accept_publication(replacement.frame.unwrap()));
+        assert!(presentation_surface::accept_publication(
+            replacement.frame.unwrap()
+        ));
         presentation_surface::invalidate_drawn_slot(replacement.frame.unwrap());
         model.set_drawable_live(Some(replacement));
         assert!(model.viewer_base_source().is_none());
-        tree.assert_workspace(component.view(&model, &settings, Some(replacement), 1280.0), false);
+        tree.assert_workspace(
+            component.view(&model, &settings, Some(replacement), 1280.0),
+            false,
+        );
         presentation_surface::reset_test_releases();
     }
 
     #[test]
     fn recoverable_apply_preserves_draft_through_frame_and_graphics_changes() {
         use crate::generated::{ApplicationEvent, ApplicationReply, LiveChanged, LiveFailed};
-        use crate::view_model::test_support::{bootstrapped, live_image, live_surface, screen_editing};
+        use crate::view_model::test_support::{
+            bootstrapped, live_image, live_surface, screen_editing,
+        };
         presentation_surface::reset_test_releases();
         let mut model = bootstrapped();
         let mut capture = screen_editing();
@@ -458,36 +628,77 @@ mod tests {
         component.sync(&model);
         let preview = live_image(&capture, 3, true);
         let candidate = live_surface(&preview, 3);
-        assert!(presentation_surface::accept_publication(candidate.frame.unwrap()));
+        assert!(presentation_surface::accept_publication(
+            candidate.frame.unwrap()
+        ));
         model.set_drawable_live(Some(candidate));
         let apply = || message(CropEdit::Apply);
 
         // Initial offer mounts the shader. Missing, cropped and foreign draws
         // must all leave the draft and native command path untouched.
-        assert!(component.update(&model, &mut settings, apply()).unwrap().is_none());
+        assert!(
+            component
+                .update(&model, &mut settings, apply())
+                .unwrap()
+                .is_none()
+        );
         let first_read = presentation_surface::test_sample_read(candidate.frame.unwrap());
         let mut foreign = live_image(&capture, 2, true);
         foreign.capture.identity.session += 1;
         for (image, transfer) in [(live_image(&capture, 1, false), 2), (foreign, 4)] {
             let other = live_surface(&image, transfer);
-            assert!(presentation_surface::accept_publication(other.frame.unwrap()));
+            assert!(presentation_surface::accept_publication(
+                other.frame.unwrap()
+            ));
             let _other_read = presentation_surface::test_sample_read(other.frame.unwrap());
-            presentation_surface::record_workspace_draw(other, presentation_surface::Placement::Fitted);
-            assert!(component.update(&model, &mut settings, apply()).unwrap().is_none());
+            presentation_surface::record_workspace_draw(
+                other,
+                presentation_surface::Placement::Fitted,
+            );
+            assert!(
+                component
+                    .update(&model, &mut settings, apply())
+                    .unwrap()
+                    .is_none()
+            );
         }
-        component.update(&model, &mut settings, message(CropEdit::Width("299".into()))).unwrap();
+        component
+            .update(
+                &model,
+                &mut settings,
+                message(CropEdit::Width("299".into())),
+            )
+            .unwrap();
 
-        presentation_surface::record_workspace_draw(candidate, presentation_surface::Placement::Fitted);
-        let Some(Outcome::Apply(initial)) = component.update(&model, &mut settings, apply()).unwrap() else { panic!("missing first draw"); };
+        presentation_surface::record_workspace_draw(
+            candidate,
+            presentation_surface::Placement::Fitted,
+        );
+        let Some(Outcome::Apply(initial)) =
+            component.update(&model, &mut settings, apply()).unwrap()
+        else {
+            panic!("missing first draw");
+        };
         assert_eq!(initial.region, capture.capture.committed);
-        component.update(&model, &mut settings, message(CropEdit::Width("317".into()))).unwrap();
+        component
+            .update(
+                &model,
+                &mut settings,
+                message(CropEdit::Width("317".into())),
+            )
+            .unwrap();
         let next_image = live_image(&capture, 4, true);
         let next = live_surface(&next_image, 6);
         let next_read;
         {
             let mut tree = LiveTree::new();
-            tree.assert_focused_picker(component.view(&model, &settings, Some(candidate), 1280.0), true);
-            assert!(presentation_surface::accept_publication(next.frame.unwrap()));
+            tree.assert_focused_picker(
+                component.view(&model, &settings, Some(candidate), 1280.0),
+                true,
+            );
+            assert!(presentation_surface::accept_publication(
+                next.frame.unwrap()
+            ));
             // A mere offer cannot borrow the previous draw's admission.
             assert!(!model.live_preview_for(next, &next_image));
             next_read = presentation_surface::test_sample_read(next.frame.unwrap());
@@ -496,32 +707,70 @@ mod tests {
             assert!(presentation_surface::drawn_live().is_none());
             model.set_drawable_live(Some(next));
             assert!(model.live_preview_matches());
-            tree.assert_focused_picker(component.view(&model, &settings, Some(next), 1280.0), false);
-            component.update(&model, &mut settings, message(CropEdit::Width("319".into()))).unwrap();
-            presentation_surface::record_workspace_draw(next, presentation_surface::Placement::Fitted);
-            tree.assert_focused_picker(component.view(&model, &settings, Some(next), 1280.0), false);
+            tree.assert_focused_picker(
+                component.view(&model, &settings, Some(next), 1280.0),
+                false,
+            );
+            component
+                .update(
+                    &model,
+                    &mut settings,
+                    message(CropEdit::Width("319".into())),
+                )
+                .unwrap();
+            presentation_surface::record_workspace_draw(
+                next,
+                presentation_surface::Placement::Fitted,
+            );
+            tree.assert_focused_picker(
+                component.view(&model, &settings, Some(next), 1280.0),
+                false,
+            );
         }
         model.set_drawable_live(None);
         capture.revision += 1;
-        model.reduce_event(ApplicationEvent::LiveLiveChanged(LiveChanged { snapshot: capture.clone() }));
+        model.reduce_event(ApplicationEvent::LiveLiveChanged(LiveChanged {
+            snapshot: capture.clone(),
+        }));
         component.sync(&model);
-        assert!(component.update(&model, &mut settings, apply()).unwrap().is_none());
+        assert!(
+            component
+                .update(&model, &mut settings, apply())
+                .unwrap()
+                .is_none()
+        );
 
         model.set_drawable_live(Some(next));
-        let Some(Outcome::Apply(draft)) = component.update(&model, &mut settings, apply()).unwrap() else { panic!("same geometry lost draft"); };
+        let Some(Outcome::Apply(draft)) = component.update(&model, &mut settings, apply()).unwrap()
+        else {
+            panic!("same geometry lost draft");
+        };
         assert_eq!(draft.region.width, 319);
-        let apply = model.begin_intent(ApplicationIntentEndpoint::LiveApplyCrop).unwrap();
+        let apply = model
+            .begin_intent(ApplicationIntentEndpoint::LiveApplyCrop)
+            .unwrap();
         let mut admitted = capture.clone();
         admitted.revision += 1;
         admitted.croppending = true;
         let mut refused = admitted.clone();
         refused.revision += 1;
         refused.croppending = false;
-        model.reduce_event(ApplicationEvent::LiveLiveFailed(LiveFailed { snapshot: refused, detail: "capture storage refused".into() }));
+        model.reduce_event(ApplicationEvent::LiveLiveFailed(LiveFailed {
+            snapshot: refused,
+            detail: "capture storage refused".into(),
+        }));
         model.reduce_reply(apply, Ok(ApplicationReply::LiveApplyCrop(admitted)));
         component.sync(&model);
-        assert_eq!(model.notices.latest().unwrap().error.detail, "capture storage refused");
-        let Some(Outcome::Apply(crop)) = component.update(&model, &mut settings, message(crop_editor::Edit::Apply)).unwrap() else { panic!("missing retry"); };
+        assert_eq!(
+            model.notices.latest().unwrap().error.detail,
+            "capture storage refused"
+        );
+        let Some(Outcome::Apply(crop)) = component
+            .update(&model, &mut settings, message(crop_editor::Edit::Apply))
+            .unwrap()
+        else {
+            panic!("missing retry");
+        };
         assert_eq!(crop.region.width, 319);
         assert_eq!(crop.identity, capture.capture.identity);
         drop(next_read);

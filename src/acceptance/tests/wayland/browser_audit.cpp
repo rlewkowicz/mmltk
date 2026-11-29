@@ -2427,7 +2427,8 @@ bool BrowserAudit::workflow_gpus_complete() const {
    if (name != "export") {
     const auto selected_precision = workflow_precision_selected.find(name);
     if (selected_precision == workflow_precision_selected.end() ||
-        (selected_precision->second != std::set<std::string>{"fp32", "fp16", "bf16"} && selected_precision->second != std::set<std::string>{"artifact"})) return false;
+        (selected_precision->second != std::set<std::string>{"fp32", "fp16", "bf16"} && selected_precision->second != std::set<std::string>{"artifact"}))
+     return false;
     double previous_bottom = b.y;
     for (const auto* precision : {"fp32", "fp16", "bf16"}) {
      const auto control = workflow_gpu_layout.find({stage, name + ".precision." + precision});

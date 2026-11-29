@@ -970,8 +970,9 @@ TEST_CASE("screen samples join the physical submission, Live input and all provi
  auto graphics = browser_record("", fault == "foreign-surface" ? 13U : 12U);
  if (fault == "foreign-source") graphics["source"] = browser_record("", 13U).at("source");
  if (fault == "slot") graphics["slot"] = 1U;
- screen.browser({{"event", "integration.screen.draw"}, {"stage", "Applied"}, {"control", control}, {"input", revision},
-                 {"product", fault == "foreign-product" ? revision - 1U : revision}, {"session", 41U}, {"presentation", 1U}, {"graphics", graphics}}, surfaces);
+ screen.browser({{"event", "integration.screen.draw"}, {"stage", "Applied"}, {"control", control}, {"input", revision}, {"product", fault == "foreign-product" ? revision - 1U : revision},
+                 {"session", 41U}, {"presentation", 1U}, {"graphics", graphics}},
+  surfaces);
  if (fault != "unsettled-redraw") surfaces.browser(browser_record("iced.frame.draw_settled", 12U));
  for (const auto arena : {12U, 13U}) {
   for (std::size_t i = 0; i < 15U; ++i) {
@@ -984,15 +985,10 @@ TEST_CASE("screen samples join the physical submission, Live input and all provi
  INFO(surfaces.failure);
  REQUIRE(surfaces.failure.empty());
  screen.native({{"owner", "live"}, {"event", "frame.completed"}, {"sequence", revision}, {"detail", 41U}, {"value", 7U}});
-
  mmltk::testsupport::ScopedTempDir logs{"mmltk-screen-audit"};
  const auto path = logs.path() / "application.log";
- const auto input = [](unsigned frame, bool preview) {
-  return nlohmann::json{{"event", "live.screen.input"}, {"session", 41U}, {"frame", frame}, {"preview", preview}};
- };
- const auto provider = [](unsigned frame, unsigned terminal) {
-  return nlohmann::json{{"event", "live.screen.model_input"}, {"session", 41U}, {"frame", frame}, {"terminal", terminal}};
- };
+ const auto input = [](unsigned frame, bool preview) { return nlohmann::json{{"event", "live.screen.input"}, {"session", 41U}, {"frame", frame}, {"preview", preview}}; };
+ const auto provider = [](unsigned frame, unsigned terminal) { return nlohmann::json{{"event", "live.screen.model_input"}, {"session", 41U}, {"frame", frame}, {"terminal", terminal}}; };
  // The old rotation includes an unadmitted attempt. The newer input owns
  // this frame, and an independent older undrawn preview remains auditable.
  std::ofstream{logs.path() / "application.12.log"} << input(7, true) << '\n' << input(9, true) << '\n';

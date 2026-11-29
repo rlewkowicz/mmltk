@@ -206,7 +206,9 @@ impl PredictionContent {
             ObjectMetadata::Live(_) => None,
         }
     }
-    pub(crate) fn live_metadata(&self) -> Option<&std::sync::Arc<crate::generated::LiveImageMetadata>> {
+    pub(crate) fn live_metadata(
+        &self,
+    ) -> Option<&std::sync::Arc<crate::generated::LiveImageMetadata>> {
         match &self.metadata {
             ObjectMetadata::Live(value) => Some(value),
             ObjectMetadata::Prediction(_) => None,

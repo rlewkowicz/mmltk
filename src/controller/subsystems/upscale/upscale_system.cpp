@@ -25,8 +25,7 @@ VisualExtent restored_upscale_input_extent(const VisualFrame& frame) {
  const auto extent = frame.extent;
  if (!extent.valid()) throw contracts::InvalidIntentError("Upscale input extent is invalid");
  const VisualRegion full{0U, 0U, extent.width, extent.height};
- if (frame.content.valid() && !frame.content.fits_within(extent))
-  throw contracts::InvalidIntentError("Upscale content is outside the input extent");
+ if (frame.content.valid() && !frame.content.fits_within(extent)) throw contracts::InvalidIntentError("Upscale content is outside the input extent");
  if (frame.resize_mode != mmltk::backend::imaging::resample::ImageResizeMode::Stretch || !frame.source_extent.valid() || (frame.content.valid() && frame.content != full)) return extent;
  const auto wide = static_cast<std::uint64_t>(extent.width) * frame.source_extent.height;
  const auto tall = static_cast<std::uint64_t>(extent.height) * frame.source_extent.width;

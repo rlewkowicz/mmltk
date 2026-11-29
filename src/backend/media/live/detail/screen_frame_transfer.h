@@ -9,7 +9,6 @@
 #include <memory>
 #include <stop_token>
 #include <vector>
-
 namespace mmltk::backend::media::live {
 struct ScreenCopyTarget final {
  // Alias the slot allocation's immutable view once. Its control block owns
@@ -44,6 +43,7 @@ public:
  [[nodiscard]] capture::Status close();
  // Command entry failed. Transfer custody without touching driver or graphics state.
  [[nodiscard]] capture::Status lose_authority(cudaError_t failure);
+
 private:
  struct Impl;
  frameworks::gpu::TerminalCudaRetirementLease retirement_;

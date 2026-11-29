@@ -90,7 +90,7 @@ private:
  std::filesystem::path firefox_log;
  std::filesystem::path acceptance_log;
  std::unique_ptr<ArtifactNotifications> notifications_;
- backend::media::capture::test_support::MonitorPattern monitor_{.stationary=true, .tiled=true};
+ backend::media::capture::test_support::MonitorPattern monitor_{.stationary = true, .tiled = true};
  std::unique_ptr<backend::media::capture::test_support::ScreenCaptureFixture> screen_;
  std::unique_ptr<BrowserHostProcess> process_;
  std::unique_ptr<mmltk::testsupport::WorkflowScratchInputs> scratch_;

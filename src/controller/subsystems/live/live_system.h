@@ -29,24 +29,24 @@ namespace mmltk::controller {
 class SettingsSystem;
 class ModelSystem;
 struct LiveAnalysisConfiguration;
-using backend::media::live::LiveFrameId;
-using backend::media::live::LiveSource;
 using backend::media::live::LiveCaptureFacts;
+using backend::media::live::LiveCaptureMode;
 using backend::media::live::LiveCrop;
 using backend::media::live::LiveCropCommand;
 using backend::media::live::LiveFrameGeometry;
+using backend::media::live::LiveFrameId;
 using backend::media::live::LiveOutputGeometry;
-using backend::media::live::LiveCaptureMode;
+using backend::media::live::LiveSource;
 struct LiveStart final {
  LiveSource source = LiveSource::Screen;
  VisualExtent extent{};
  std::uint32_t frames_per_second = 30U;
 };
 struct LiveNativeConfiguration final {
- std::string screen_bus_address;
+ std::string screen_bus_address{};
  std::string capture_device{"/dev/video0"};
  mmltk::backend::media::capture::CaptureDeviceApi capture_api{};
- std::shared_ptr<void> capture_custody;
+ std::shared_ptr<void> capture_custody{};
  std::uint32_t capture_width = 1920U;
  std::uint32_t capture_height = 1080U;
  std::uint32_t capture_fps = 120U;

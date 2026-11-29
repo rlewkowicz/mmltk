@@ -793,8 +793,13 @@ impl State {
                 driver,
                 crate::view::navigation::stable_id(FeatureId::Live),
             ),
-            Stage::VideoDevice(_) if active == FeatureId::Live => control(widgets, driver, crate::view::live::VIDEO_DEVICE_ID),
-            Stage::StartLive(_) if active == FeatureId::Live && model.live_start_available(crate::generated::LiveSource::VideoDevice) => {
+            Stage::VideoDevice(_) if active == FeatureId::Live => {
+                control(widgets, driver, crate::view::live::VIDEO_DEVICE_ID)
+            }
+            Stage::StartLive(_)
+                if active == FeatureId::Live
+                    && model.live_start_available(crate::generated::LiveSource::VideoDevice) =>
+            {
                 self.live_revision = live.map_or(0, |value| value.revision);
                 self.live_completed_frames = live.map_or(0, |value| value.completedframes);
                 control(widgets, driver, primary(FeatureId::Live))
@@ -907,7 +912,9 @@ impl State {
             Stage::MutationReady(1) => phase(driver, Stage::Mutate(2)),
             Stage::MutationReady(2) => phase(driver, Stage::LivePage(3)),
             Stage::FailedStart
-                if active == FeatureId::Live && settled && model.live_start_available(crate::generated::LiveSource::VideoDevice) =>
+                if active == FeatureId::Live
+                    && settled
+                    && model.live_start_available(crate::generated::LiveSource::VideoDevice) =>
             {
                 self.live_revision = live.map_or(0, |value| value.revision);
                 control(widgets, driver, primary(FeatureId::Live))

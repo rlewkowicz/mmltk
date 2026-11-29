@@ -1277,8 +1277,14 @@ impl App {
     }
 
     pub(super) fn cancel_live_crop(&mut self) {
-        if self.model.live_cancel_available(self.workspace.live_source()) {
-            self.submit_intent(ApplicationIntentEndpoint::LiveCancelCropEdit, crate::generated::encode_live_CancelCropEdit);
+        if self
+            .model
+            .live_cancel_available(self.workspace.live_source())
+        {
+            self.submit_intent(
+                ApplicationIntentEndpoint::LiveCancelCropEdit,
+                crate::generated::encode_live_CancelCropEdit,
+            );
         }
     }
 
@@ -1304,8 +1310,14 @@ impl App {
                     return Task::none();
                 }
                 let extent = match source {
-                    crate::generated::LiveSource::VideoDevice => VisualExtent { width: self.model.window_width, height: self.model.window_height },
-                    crate::generated::LiveSource::Screen => crate::generated::default_request_liveStartextent().expect("generated screen request extent"),
+                    crate::generated::LiveSource::VideoDevice => VisualExtent {
+                        width: self.model.window_width,
+                        height: self.model.window_height,
+                    },
+                    crate::generated::LiveSource::Screen => {
+                        crate::generated::default_request_liveStartextent()
+                            .expect("generated screen request extent")
+                    }
                 };
                 let Ok(frames_per_second) =
                     crate::generated::default_request_liveStartframespersecond()
@@ -1316,33 +1328,50 @@ impl App {
                     );
                     return Task::none();
                 };
-                let started = self.submit_intent(ApplicationIntentEndpoint::LiveStart, move |correlation| {
-                    crate::generated::encode_live_Start(
-                        correlation,
-                        LiveStart {
-                            source,
-                            extent,
-                            framespersecond: frames_per_second,
-                        },
-                    )
-                });
+                let started =
+                    self.submit_intent(ApplicationIntentEndpoint::LiveStart, move |correlation| {
+                        crate::generated::encode_live_Start(
+                            correlation,
+                            LiveStart {
+                                source,
+                                extent,
+                                framespersecond: frames_per_second,
+                            },
+                        )
+                    });
                 if started && source == crate::generated::LiveSource::Screen {
                     self.reconcile_presentation(false);
                 }
             }
             crate::view::live::Outcome::BeginCrop => {
-                if self.model.live_crop_available(crate::generated::LiveCaptureMode::Processing)
-                    && self.submit_intent(ApplicationIntentEndpoint::LiveBeginCropEdit, crate::generated::encode_live_BeginCropEdit)
+                if self
+                    .model
+                    .live_crop_available(crate::generated::LiveCaptureMode::Processing)
+                    && self.submit_intent(
+                        ApplicationIntentEndpoint::LiveBeginCropEdit,
+                        crate::generated::encode_live_BeginCropEdit,
+                    )
                 {
                     self.reconcile_presentation(false);
                 }
             }
             crate::view::live::Outcome::Apply(crop) => {
-                if self.model.live_crop_available(crate::generated::LiveCaptureMode::Editing)
+                if self
+                    .model
+                    .live_crop_available(crate::generated::LiveCaptureMode::Editing)
                     && self.model.live_preview_matches()
-                    && self.model.live_snapshot.as_ref().is_some_and(|state| state.capture.identity == crop.identity)
+                    && self
+                        .model
+                        .live_snapshot
+                        .as_ref()
+                        .is_some_and(|state| state.capture.identity == crop.identity)
                 {
-                    self.submit_intent(ApplicationIntentEndpoint::LiveApplyCrop, move |correlation| crate::generated::encode_live_ApplyCrop(correlation, crop));
+                    self.submit_intent(
+                        ApplicationIntentEndpoint::LiveApplyCrop,
+                        move |correlation| {
+                            crate::generated::encode_live_ApplyCrop(correlation, crop)
+                        },
+                    );
                 }
             }
             crate::view::live::Outcome::CancelCrop => self.cancel_live_crop(),
@@ -1608,7 +1637,9 @@ mod tests {
 
     #[test]
     fn live_source_choice_encodes_camera_viewport_or_screen_default() {
-        use crate::generated::{LiveSource, default_request_liveStartextent, default_request_liveStartframespersecond};
+        use crate::generated::{
+            LiveSource, default_request_liveStartextent, default_request_liveStartframespersecond,
+        };
         for source in crate::generated::LIVE_SOURCE_VALUES.iter().copied() {
             let (mut app, mut capture) = start_app();
             app.workspace.select(FeatureId::Live);
@@ -1618,20 +1649,35 @@ mod tests {
                 LiveSource::VideoDevice => {
                     app.model.window_width = 704;
                     app.model.window_height = 519;
-                    VisualExtent { width: 704, height: 519 }
+                    VisualExtent {
+                        width: 704,
+                        height: 519,
+                    }
                 }
             };
             drop(app.on_workspace(handled(crate::view::live::Message::Source(source))));
             drop(app.on_workspace(handled(crate::view::live::Message::StartRequested)));
             let intent = next_intent(&mut capture, ApplicationIntentEndpoint::LiveStart);
-            assert_eq!(intent, crate::generated::encode_live_Start(intent.correlation, LiveStart {
-                source, extent, framespersecond: default_request_liveStartframespersecond().unwrap(),
-            }).record);
+            assert_eq!(
+                intent,
+                crate::generated::encode_live_Start(
+                    intent.correlation,
+                    LiveStart {
+                        source,
+                        extent,
+                        framespersecond: default_request_liveStartframespersecond().unwrap(),
+                    }
+                )
+                .record
+            );
             assert!(app.model.live_stop_available());
             drop(app.on_workspace(handled(crate::view::live::Message::StopRequested)));
             next_intent(&mut capture, ApplicationIntentEndpoint::LiveStop);
             app.rebase_page(FeatureId::Train);
-            assert!(!app.model.has_pending(ApplicationIntentEndpoint::LiveCancelCropEdit));
+            assert!(
+                !app.model
+                    .has_pending(ApplicationIntentEndpoint::LiveCancelCropEdit)
+            );
         }
     }
 
@@ -1639,18 +1685,26 @@ mod tests {
         drop(app.on_transport(TransportEvent::SystemEvent(SystemEvent {
             state_revision: state.revision,
             delivery: crate::generated::EventDelivery::Critical,
-            event: crate::generated::ApplicationEvent::LiveLiveChanged(crate::generated::LiveChanged {
-                snapshot: state.clone(),
-            }),
+            event: crate::generated::ApplicationEvent::LiveLiveChanged(
+                crate::generated::LiveChanged {
+                    snapshot: state.clone(),
+                },
+            ),
         })));
     }
 
-    fn encode_live_draw(app: &mut App, surface: Surface, placement: crate::presentation_surface::Placement) -> impl Drop + use<> {
+    fn encode_live_draw(
+        app: &mut App,
+        surface: Surface,
+        placement: crate::presentation_surface::Placement,
+    ) -> impl Drop + use<> {
         let read = crate::presentation_surface::test_sample_read(surface.frame.unwrap());
         crate::presentation_surface::record_workspace_draw(surface, placement);
-        drop(app.on_presentation(crate::app::presentation::Message::Surface(
-            crate::presentation_surface::Notification::Drawn,
-        )));
+        drop(
+            app.on_presentation(crate::app::presentation::Message::Surface(
+                crate::presentation_surface::Notification::Drawn,
+            )),
+        );
         read
     }
 
@@ -1660,21 +1714,44 @@ mod tests {
         )));
     }
 
-    fn assert_live_upscale(app: &mut App, capture: &mut Capture, source: VisualFrame, document: crate::generated::VisualDocumentFacts) {
+    fn assert_live_upscale(
+        app: &mut App,
+        capture: &mut Capture,
+        source: VisualFrame,
+        document: crate::generated::VisualDocumentFacts,
+    ) {
         let kernel = crate::generated::UpscaleKernel::ShiftLut;
-        let expected = crate::generated::UpscaleRequest { source, document, kernel };
+        let expected = crate::generated::UpscaleRequest {
+            source,
+            document,
+            kernel,
+        };
         assert!(app.model.upscale_start_available());
-        assert_eq!(app.model.viewer_upscale_request(kernel).as_ref(), Some(&expected));
-        live_product(app, crate::view::image_viewer::ProductAction::Upscale(kernel));
+        assert_eq!(
+            app.model.viewer_upscale_request(kernel).as_ref(),
+            Some(&expected)
+        );
+        live_product(
+            app,
+            crate::view::image_viewer::ProductAction::Upscale(kernel),
+        );
         let intent = next_intent(capture, ApplicationIntentEndpoint::UpscaleStart);
-        assert_eq!(intent, crate::generated::encode_upscale_Start(intent.correlation, expected).record);
+        assert_eq!(
+            intent,
+            crate::generated::encode_upscale_Start(intent.correlation, expected).record
+        );
     }
 
     #[test]
     fn running_camera_receivers_handle_a_late_predict_draw_and_an_older_screen_product() {
-        use crate::generated::{ApplicationSystem, LiveCaptureMode, LiveSource, PredictImageMetadata, PresentationSourceKind};
+        use crate::generated::{
+            ApplicationSystem, LiveCaptureMode, LiveSource, PredictImageMetadata,
+            PresentationSourceKind,
+        };
         use crate::presentation_surface::{self as surface, Placement, metadata};
-        use crate::view_model::test_support::{live_image, live_surface, product_surface, screen_editing, visual_frame};
+        use crate::view_model::test_support::{
+            live_image, live_surface, product_surface, screen_editing, visual_frame,
+        };
 
         for origin in [FeatureId::Predict, FeatureId::Live] {
             surface::reset_test_releases();
@@ -1687,7 +1764,12 @@ mod tests {
                 predict.frame = visual_frame(PresentationSourceKind::Predict, 10);
                 predict.contentidentity = 73;
                 let image = PredictImageMetadata::from(&*predict);
-                product_surface(&image.frame, metadata::encode_product(ApplicationSystem::Predict, image.clone()), None, 1)
+                product_surface(
+                    &image.frame,
+                    metadata::encode_product(ApplicationSystem::Predict, image.clone()),
+                    None,
+                    1,
+                )
             } else {
                 let screen = live_image(&state, 11, false);
                 state.frame = screen.frame.clone();
@@ -1706,14 +1788,27 @@ mod tests {
 
             // An admitted old encoder may still publish its draw after navigation.
             surface::record_workspace_draw(previous, Placement::Contain);
-            drop(app.on_presentation(crate::app::presentation::Message::Surface(surface::Notification::Drawn)));
+            drop(
+                app.on_presentation(crate::app::presentation::Message::Surface(
+                    surface::Notification::Drawn,
+                )),
+            );
             assert!(surface::viewer_annotation_request().is_some());
-            assert!(app.model.viewer_annotation_request(FeatureId::Live).is_none());
+            assert!(
+                app.model
+                    .viewer_annotation_request(FeatureId::Live)
+                    .is_none()
+            );
             while capture.try_recv().is_ok() {} // Foreground selection.
             live_product(&mut app, crate::view::image_viewer::ProductAction::Annotate);
             assert_eq!(app.workspace.active(), FeatureId::Live);
             assert!(capture.try_recv().is_err());
-            assert_live_upscale(&mut app, &mut capture, state.frame.clone(), state.document.clone());
+            assert_live_upscale(
+                &mut app,
+                &mut capture,
+                state.frame.clone(),
+                state.document.clone(),
+            );
             let camera = live_image(&state, 12, false);
             let current = live_surface(&camera, 2);
             app.present_native_frame(current.frame.unwrap());
@@ -1721,7 +1816,10 @@ mod tests {
             let expected = current.annotation_request(&camera.frame);
             live_product(&mut app, crate::view::image_viewer::ProductAction::Annotate);
             let open = next_intent(&mut capture, ApplicationIntentEndpoint::AnnotationOpen);
-            assert_eq!(open, crate::generated::encode_annotation_Open(open.correlation, expected).record);
+            assert_eq!(
+                open,
+                crate::generated::encode_annotation_Open(open.correlation, expected).record
+            );
             drop(old_read);
         }
         surface::reset_test_releases();
@@ -1729,9 +1827,14 @@ mod tests {
 
     #[test]
     fn live_upscale_uses_the_drawable_input_and_annotation_uses_the_encoded_output() {
-        use crate::generated::{AnnotationOpen, ApplicationSystem, LiveCaptureMode, PresentationSourceKind, UpscaleImageMetadata, VisualRegion};
+        use crate::generated::{
+            AnnotationOpen, ApplicationSystem, LiveCaptureMode, PresentationSourceKind,
+            UpscaleImageMetadata, VisualRegion,
+        };
         use crate::presentation_surface::{self as surface, Placement, metadata};
-        use crate::view_model::test_support::{live_image, live_surface, product_surface, screen_editing};
+        use crate::view_model::test_support::{
+            live_image, live_surface, product_surface, screen_editing,
+        };
 
         for derived in [false, true] {
             for replace_before_draw in [false, true] {
@@ -1748,8 +1851,16 @@ mod tests {
                     let mut output = input.frame.clone();
                     output.source.kind = PresentationSourceKind::Upscale;
                     output.revision = 19;
-                    output.extent = input.frame.extent.checked_scale(UpscaleImageMetadata::OUTPUT_SCALE).unwrap();
-                    output.content = input.frame.content.checked_scale(UpscaleImageMetadata::OUTPUT_SCALE).unwrap();
+                    output.extent = input
+                        .frame
+                        .extent
+                        .checked_scale(UpscaleImageMetadata::OUTPUT_SCALE)
+                        .unwrap();
+                    output.content = input
+                        .frame
+                        .content
+                        .checked_scale(UpscaleImageMetadata::OUTPUT_SCALE)
+                        .unwrap();
                     let image = UpscaleImageMetadata {
                         frame: output.clone(),
                         input: input.frame.clone(),
@@ -1757,8 +1868,15 @@ mod tests {
                         preparedcontent: input.frame.content.clone(),
                         scene: app.model.upscale_snapshot.as_ref().unwrap().scene.clone(),
                     };
-                    let display = product_surface(&output, metadata::encode_product(ApplicationSystem::Upscale, image),
-                        Some(metadata::encode_product(ApplicationSystem::Live, input.clone())), 1);
+                    let display = product_surface(
+                        &output,
+                        metadata::encode_product(ApplicationSystem::Upscale, image),
+                        Some(metadata::encode_product(
+                            ApplicationSystem::Live,
+                            input.clone(),
+                        )),
+                        1,
+                    );
                     (output, display)
                 } else {
                     (input.frame.clone(), live_surface(&input, 1))
@@ -1782,15 +1900,31 @@ mod tests {
                 };
                 let expected = AnnotationOpen {
                     source: displayed,
-                    crop: VisualRegion { x: 3, y: 5, width: 173, height: 109 },
-                    target: VisualExtent { width: 173, height: 109 },
+                    crop: VisualRegion {
+                        x: 3,
+                        y: 5,
+                        width: 173,
+                        height: 109,
+                    },
+                    target: VisualExtent {
+                        width: 173,
+                        height: 109,
+                    },
                 };
-                assert_eq!(app.model.viewer_annotation_request(FeatureId::Live).as_ref(), Some(&expected));
+                assert_eq!(
+                    app.model
+                        .viewer_annotation_request(FeatureId::Live)
+                        .as_ref(),
+                    Some(&expected)
+                );
                 while capture.try_recv().is_ok() {} // Foreground selection.
                 assert_live_upscale(&mut app, &mut capture, current.frame, current.document);
                 live_product(&mut app, crate::view::image_viewer::ProductAction::Annotate);
                 let open = next_intent(&mut capture, ApplicationIntentEndpoint::AnnotationOpen);
-                assert_eq!(open, crate::generated::encode_annotation_Open(open.correlation, expected).record);
+                assert_eq!(
+                    open,
+                    crate::generated::encode_annotation_Open(open.correlation, expected).record
+                );
                 assert_eq!(app.workspace.active(), FeatureId::Annotate);
             }
         }
@@ -1804,7 +1938,11 @@ mod tests {
         use crate::view::live::{CropEdit, Message as LiveMessage};
         use crate::view_model::test_support::{live_image, live_surface, screen_editing};
         let route = crate::view::router::Message::Live;
-        for pending in [ApplicationIntentEndpoint::LiveStart, ApplicationIntentEndpoint::LiveBeginCropEdit, ApplicationIntentEndpoint::LiveApplyCrop] {
+        for pending in [
+            ApplicationIntentEndpoint::LiveStart,
+            ApplicationIntentEndpoint::LiveBeginCropEdit,
+            ApplicationIntentEndpoint::LiveApplyCrop,
+        ] {
             for rebase in [true, false] {
                 crate::presentation_surface::reset_test_releases();
                 let (mut app, mut capture) = start_app();
@@ -1822,9 +1960,11 @@ mod tests {
                         receive_live_state(&mut app, &state);
                         app.model.requested_upscale = Some(crate::generated::UpscaleRequest {
                             kernel: crate::generated::UpscaleKernel::Default,
-                            source: state.frame.clone(), document: state.document.clone(),
+                            source: state.frame.clone(),
+                            document: state.document.clone(),
                         });
-                        app.model.set_foreground_visual(Some(PresentationSourceKind::Upscale));
+                        app.model
+                            .set_foreground_visual(Some(PresentationSourceKind::Upscale));
                         LiveMessage::BeginCrop
                     }
                     ApplicationIntentEndpoint::LiveApplyCrop => {
@@ -1833,8 +1973,15 @@ mod tests {
                         receive_live_state(&mut app, &state);
                         let surface = live_surface(&image, 1);
                         app.present_native_frame(surface.frame.unwrap());
-                        _read = encode_live_draw(&mut app, surface, crate::presentation_surface::Placement::Fitted);
-                        drop(app.on_workspace(route(LiveMessage::Crop(state.capture.identity.clone(), CropEdit::Reset))));
+                        _read = encode_live_draw(
+                            &mut app,
+                            surface,
+                            crate::presentation_surface::Placement::Fitted,
+                        );
+                        drop(app.on_workspace(route(LiveMessage::Crop(
+                            state.capture.identity.clone(),
+                            CropEdit::Reset,
+                        ))));
                         LiveMessage::Crop(state.capture.identity.clone(), CropEdit::Apply)
                     }
                     _ => unreachable!(),
@@ -1843,24 +1990,41 @@ mod tests {
                 drop(app.on_workspace(route(message.clone())));
                 let intent = next_intent(&mut capture, pending);
                 if pending == ApplicationIntentEndpoint::LiveApplyCrop {
-                    let crop = LiveCrop { identity: state.capture.identity.clone(), region: state.capture.defaultcrop.clone() };
-                    assert_eq!(intent, crate::generated::encode_live_ApplyCrop(intent.correlation, crop).record);
+                    let crop = LiveCrop {
+                        identity: state.capture.identity.clone(),
+                        region: state.capture.defaultcrop.clone(),
+                    };
+                    assert_eq!(
+                        intent,
+                        crate::generated::encode_live_ApplyCrop(intent.correlation, crop).record
+                    );
                 }
                 if pending == ApplicationIntentEndpoint::LiveBeginCropEdit {
-                    assert_eq!(app.model.foreground_visual(), Some(PresentationSourceKind::Live));
+                    assert_eq!(
+                        app.model.foreground_visual(),
+                        Some(PresentationSourceKind::Live)
+                    );
                     assert!(app.model.requested_upscale.is_none());
                 }
                 while capture.try_recv().is_ok() {} // Begin can retire the derived view.
                 drop(app.on_workspace(route(message)));
                 assert!(capture.try_recv().is_err());
                 assert!(app.model.live_stop_available());
-                if rebase { app.rebase_page(FeatureId::Train); } else { drop(app.transition_page(FeatureId::Train)); }
-                let cancel = next_intent(&mut capture, ApplicationIntentEndpoint::LiveCancelCropEdit);
+                if rebase {
+                    app.rebase_page(FeatureId::Train);
+                } else {
+                    drop(app.transition_page(FeatureId::Train));
+                }
+                let cancel =
+                    next_intent(&mut capture, ApplicationIntentEndpoint::LiveCancelCropEdit);
                 while capture.try_recv().is_ok() {} // Local navigation persists the route.
                 app.rebase_page(FeatureId::Live);
                 drop(app.on_workspace(route(LiveMessage::StopRequested)));
                 let stop = next_intent(&mut capture, ApplicationIntentEndpoint::LiveStop);
-                assert!(intent.correlation < cancel.correlation && cancel.correlation < stop.correlation);
+                assert!(
+                    intent.correlation < cancel.correlation
+                        && cancel.correlation < stop.correlation
+                );
 
                 // Replies may follow the newer terminal event. Each correlation
                 // settles independently without resurrecting an earlier edit/run.
@@ -1881,10 +2045,17 @@ mod tests {
                 receive_live_state(&mut app, &state);
                 for (command, reply, endpoint) in [
                     (stop, stopping, ApplicationIntentEndpoint::LiveStop),
-                    (cancel, withdrawing, ApplicationIntentEndpoint::LiveCancelCropEdit),
+                    (
+                        cancel,
+                        withdrawing,
+                        ApplicationIntentEndpoint::LiveCancelCropEdit,
+                    ),
                     (intent, initial, pending),
                 ] {
-                    assert_eq!(app.model.pending_intent(command.correlation), Some(endpoint));
+                    assert_eq!(
+                        app.model.pending_intent(command.correlation),
+                        Some(endpoint)
+                    );
                     drop(app.on_transport(TransportEvent::IntentReply(IntentReply {
                         correlation: command.correlation,
                         result: Ok(reply.into_application_transport_value()),
@@ -1912,38 +2083,58 @@ mod tests {
         receive_live_state(&mut app, &state);
         let first_surface = live_surface(&preview, 1);
         app.present_native_frame(first_surface.frame.unwrap());
-        let first_read = encode_live_draw(&mut app, first_surface, crate::presentation_surface::Placement::Fitted);
+        let first_read = encode_live_draw(
+            &mut app,
+            first_surface,
+            crate::presentation_surface::Placement::Fitted,
+        );
         let identity = state.capture.identity.clone();
-        let crop_message = |edit| crate::view::router::Message::Live(LiveMessage::Crop(identity.clone(), edit));
+        let crop_message =
+            |edit| crate::view::router::Message::Live(LiveMessage::Crop(identity.clone(), edit));
         while old_capture.try_recv().is_ok() {}
         drop(app.on_workspace(crop_message(CropEdit::Width("311".into()))));
         drop(app.on_workspace(crop_message(CropEdit::Apply)));
         let old = next_intent(&mut old_capture, ApplicationIntentEndpoint::LiveApplyCrop);
         let mut draft = state.capture.committed.clone();
         draft.width = 311;
-        assert_eq!(old, crate::generated::encode_live_ApplyCrop(old.correlation, LiveCrop {
-            identity: identity.clone(), region: draft,
-        }).record);
+        assert_eq!(
+            old,
+            crate::generated::encode_live_ApplyCrop(
+                old.correlation,
+                LiveCrop {
+                    identity: identity.clone(),
+                    region: draft,
+                }
+            )
+            .record
+        );
 
         drop(app.on_transport(TransportEvent::Disconnected("peer replaced".into())));
         assert_eq!(app.model.pending_intent(old.correlation), None);
-        assert!(!crate::presentation_surface::matches_drawn_preview(first_surface, &preview));
+        assert!(!crate::presentation_surface::matches_drawn_preview(
+            first_surface,
+            &preview
+        ));
         drop(first_read);
         let (outbound, _receiver) = futures_channel::mpsc::channel(8);
         let replacement = Connection::new(outbound);
         drop(app.on_transport(TransportEvent::Connected(replacement.clone())));
-        let snapshots = crate::generated::application_snapshot_defaults().unwrap().into_iter().map(|fact| {
-            match fact.value {
+        let snapshots = crate::generated::application_snapshot_defaults()
+            .unwrap()
+            .into_iter()
+            .map(|fact| match fact.value {
                 ApplicationSnapshot::Live(_) => ApplicationSnapshot::Live(state.clone()),
                 ApplicationSnapshot::Settings(mut settings) => {
                     settings.settingsstate.currentview = FeatureId::Live;
                     ApplicationSnapshot::Settings(settings)
                 }
                 other => other,
-            }
-        }).collect();
+            })
+            .collect();
         drop(app.on_transport(TransportEvent::Bootstrap(Bootstrap {
-            schema_fingerprint: crate::generated::SCHEMA_FINGERPRINT, input_epoch: 2, snapshots,
+            schema_fingerprint: crate::generated::SCHEMA_FINGERPRINT,
+            input_epoch: 2,
+            snapshots,
         })));
         assert_eq!(app.workspace.active(), FeatureId::Live);
         assert_eq!(app.model.pending_intent(old.correlation), None);
@@ -1951,19 +2142,48 @@ mod tests {
         let returned = live_surface(&preview, 2);
         app.present_native_frame(returned.frame.unwrap());
         drop(app.on_workspace(crop_message(CropEdit::Apply)));
-        assert!(!app.model.has_pending(ApplicationIntentEndpoint::LiveApplyCrop));
-        let returned_read = encode_live_draw(&mut app, returned, crate::presentation_surface::Placement::Fitted);
+        assert!(
+            !app.model
+                .has_pending(ApplicationIntentEndpoint::LiveApplyCrop)
+        );
+        let returned_read = encode_live_draw(
+            &mut app,
+            returned,
+            crate::presentation_surface::Placement::Fitted,
+        );
         replacement.flush(|_| Ok(())).unwrap();
         drop(app.on_workspace(crop_message(CropEdit::Apply)));
-        assert!(app.model.has_pending(ApplicationIntentEndpoint::LiveApplyCrop));
+        assert!(
+            app.model
+                .has_pending(ApplicationIntentEndpoint::LiveApplyCrop)
+        );
         let mut sent = Vec::new();
-        replacement.flush(|bytes| { sent.push(bytes.to_vec()); Ok(()) }).unwrap();
+        replacement
+            .flush(|bytes| {
+                sent.push(bytes.to_vec());
+                Ok(())
+            })
+            .unwrap();
         assert_eq!(sent.len(), 1);
         let envelope = crate::protocol::decode_envelope(&sent[0]).unwrap();
-        let correlation = envelope.payload.field("correlation").unwrap().integer_u64().unwrap();
+        let correlation = envelope
+            .payload
+            .field("correlation")
+            .unwrap()
+            .integer_u64()
+            .unwrap();
         assert_ne!(correlation, old.correlation);
-        let committed = LiveCrop { identity, region: state.capture.committed };
-        assert_eq!(sent[0], crate::generated::encode_live_ApplyCrop(correlation, committed).record.encode().unwrap());
+        let committed = LiveCrop {
+            identity,
+            region: state.capture.committed,
+        };
+        assert_eq!(
+            sent[0],
+            crate::generated::encode_live_ApplyCrop(correlation, committed)
+                .record
+                .encode()
+                .unwrap()
+        );
         drop(returned_read);
         crate::presentation_surface::reset_test_releases();
     }

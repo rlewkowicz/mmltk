@@ -52,7 +52,6 @@ LiveVideoIngress::LiveVideoIngress(capture::CaptureSession* camera, VisualExtent
   release_resources();
   throw;
  }
-
 }
 LiveVideoIngress::~LiveVideoIngress() { release_resources(); }
 void LiveVideoIngress::ScrubProduct(DeviceSlot& slot) noexcept {
@@ -88,7 +87,7 @@ bool LiveVideoIngress::ingest_camera() {
  if (region.width > capacity_.width || region.height > capacity_.height) {
   const auto returned = camera_->return_after_h2d(std::move(lease));
   publish_slot(*slot, SlotState::Free);
-  publish_failure(returned.ok() ? capture::Status{capture::StatusCode::kUnsupported,"Live camera negotiated an extent larger than its receiver"} : returned);
+  publish_failure(returned.ok() ? capture::Status{capture::StatusCode::kUnsupported, "Live camera negotiated an extent larger than its receiver"} : returned);
   return false;
  }
  slot->metadata = DeviceFrameMetadata::Captured(lease);
@@ -134,7 +133,8 @@ bool LiveVideoIngress::ingest_screen(capture::ScreenFrameLease lease, ScreenFram
  }
  if (scope.Record(cudaEventRecord(slot->ready, slot->stream)) != cudaSuccess || scope.Record(cudaLaunchHostFunc(slot->stream, CompleteSlot, slot)) != cudaSuccess) {
   publish_slot(*slot, SlotState::Terminal);
- } else screen_slot_ = slot;
+ } else
+  screen_slot_ = slot;
  return true;
 }
 void LiveVideoIngress::complete_screen(ScreenFrameTransfer& transfer) {

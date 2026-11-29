@@ -26,6 +26,7 @@ public:
  std::optional<LiveOutputGeometry> AcquireOutput(LiveFrameId*) override {
   return LiveOutputGeometry{extent_, {LiveSource::VideoDevice, {1, 1}, extent_, {0, 0, extent_.width, extent_.height}, false}};
  }
+
 private:
  VisualExtent extent_{};
 };

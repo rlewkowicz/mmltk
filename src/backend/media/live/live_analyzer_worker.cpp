@@ -206,28 +206,29 @@ bool LiveAnalyzerWorker::process_latest() {
  };
  runtime::AnalysisResult result = provider_->Analyze(request);
  const auto completion = result.completion();
- if (source.capture.source == LiveSource::Screen) common::logging::log_if_enabled("live", spdlog::level::trace, [&](auto& log) {
-  const char* probe = std::getenv("MMLTK_RUN_WORKSPACE_WAYLAND_MODEL_PIXELS");
-  if (!probe || std::string_view{probe} != "1") return;
-  const auto terminal = std::to_underlying(result.terminal());
-  if (result.terminal() != runtime::AnalysisTerminal::Completed) {
-   log.trace(R"({{"event":"live.screen.model_input","session":{},"frame":{},"terminal":{}}})", request.identity.source, request.identity.operation, terminal);
-   return;
-  }
-  // Analyze validated this image and region. The fanout slot still owns both
-  // the pitched source and its ready event until the release below.
-  const auto& image = request.source;
-  const auto& roi = request.regions.front();
-  const bool ready = cudaEventSynchronize(reinterpret_cast<cudaEvent_t>(request.source_ready.event)) == cudaSuccess;
-  const auto read = [&](std::uint32_t x, std::uint32_t y) -> int {
-   std::array<std::uint8_t, 3> bgr{};
-   const auto offset = (roi.y + y) * image.pitch_bytes + static_cast<std::size_t>(roi.x + x) * image.channels;
-   if (!ready || cudaMemcpy(bgr.data(), reinterpret_cast<const void*>(image.pixels.address + offset), bgr.size(), cudaMemcpyDeviceToHost) != cudaSuccess) return -1;
-   return (bgr[2] << 16) | (bgr[1] << 8) | bgr[0];
-  };
-  log.trace(R"({{"event":"live.screen.model_input","session":{},"frame":{},"terminal":{},"size":[{},{}],"rgb":[{},{},{}]}})",
-    request.identity.source, request.identity.operation, terminal, roi.width, roi.height, read(0, 0), read(roi.width / 2, roi.height / 2), read(roi.width - 1, roi.height - 1));
- });
+ if (source.capture.source == LiveSource::Screen)
+  common::logging::log_if_enabled("live", spdlog::level::trace, [&](auto& log) {
+   const char* probe = std::getenv("MMLTK_RUN_WORKSPACE_WAYLAND_MODEL_PIXELS");
+   if (!probe || std::string_view{probe} != "1") return;
+   const auto terminal = std::to_underlying(result.terminal());
+   if (result.terminal() != runtime::AnalysisTerminal::Completed) {
+    log.trace(R"({{"event":"live.screen.model_input","session":{},"frame":{},"terminal":{}}})", request.identity.source, request.identity.operation, terminal);
+    return;
+   }
+   // Analyze validated this image and region. The fanout slot still owns both
+   // the pitched source and its ready event until the release below.
+   const auto& image = request.source;
+   const auto& roi = request.regions.front();
+   const bool ready = cudaEventSynchronize(reinterpret_cast<cudaEvent_t>(request.source_ready.event)) == cudaSuccess;
+   const auto read = [&](std::uint32_t x, std::uint32_t y) -> int {
+    std::array<std::uint8_t, 3> bgr{};
+    const auto offset = (roi.y + y) * image.pitch_bytes + static_cast<std::size_t>(roi.x + x) * image.channels;
+    if (!ready || cudaMemcpy(bgr.data(), reinterpret_cast<const void*>(image.pixels.address + offset), bgr.size(), cudaMemcpyDeviceToHost) != cudaSuccess) return -1;
+    return (bgr[2] << 16) | (bgr[1] << 8) | bgr[0];
+   };
+   log.trace(R"({{"event":"live.screen.model_input","session":{},"frame":{},"terminal":{},"size":[{},{}],"rgb":[{},{},{}]}})", request.identity.source, request.identity.operation, terminal, roi.width,
+    roi.height, read(0, 0), read(roi.width / 2, roi.height / 2), read(roi.width - 1, roi.height - 1));
+  });
  fanout_.release_analysis(
   source.slot, completion.valid() ? reinterpret_cast<cudaEvent_t>(completion.event) : source.ready, completion.valid() ? reinterpret_cast<cudaStream_t>(completion.producer_stream) : source.stream);
  if (result.terminal() != runtime::AnalysisTerminal::Completed) {

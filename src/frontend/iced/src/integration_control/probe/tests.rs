@@ -68,19 +68,82 @@ fn validation_draw_changes_wake_the_scenario_once_with_current_receipt_custody()
         "validate.detail.image",
     ] {
         let bounds = fixture.bounds;
-        record_probe_draw(control, fixture.surface, fixture.surface, bounds, bounds, bounds, 1.0);
+        record_probe_draw(
+            control,
+            fixture.surface,
+            fixture.surface,
+            bounds,
+            bounds,
+            bounds,
+            1.0,
+        );
         let first = fixture.receiver.try_recv().unwrap();
         assert!(fixture.controller.accepts_message(&first));
-        record_probe_draw(control, fixture.surface, fixture.surface, bounds, bounds, bounds, 1.0);
+        record_probe_draw(
+            control,
+            fixture.surface,
+            fixture.surface,
+            bounds,
+            bounds,
+            bounds,
+            1.0,
+        );
         assert!(fixture.receiver.try_recv().is_err());
         let moved = Rectangle { x: 1.0, ..bounds };
-        record_probe_draw(control, fixture.surface, fixture.surface, bounds, moved, bounds, 1.0);
+        record_probe_draw(
+            control,
+            fixture.surface,
+            fixture.surface,
+            bounds,
+            moved,
+            bounds,
+            1.0,
+        );
         assert!(!fixture.controller.accepts_message(&first));
+        // A screen sample must deliver its invalidation to the waiting stage
+        // even after the renderer replaces the physical receipt.
+        let Message::Scoped {
+            generation,
+            receipt,
+            ..
+        } = first.clone()
+        else {
+            panic!("draw notification must retain scenario and receipt custody");
+        };
+        let mut completion = Message::Scoped {
+            generation,
+            receipt,
+            message: Box::new(Message::ScreenPixels(
+                crate::integration_control::workflows::live_screen::Check::Initial,
+                ProbeOutcome::Invalidated,
+            )),
+        };
+        assert!(fixture.controller.accepts_message(&completion));
+        if let Message::Scoped { generation, .. } = &mut completion {
+            *generation += 1;
+        }
+        assert!(!fixture.controller.accepts_message(&completion));
         let replacement = fixture.receiver.try_recv().unwrap();
         assert!(fixture.controller.accepts_message(&replacement));
-        record_probe_draw(control, fixture.surface, fixture.surface, bounds, moved, bounds, 1.0);
+        record_probe_draw(
+            control,
+            fixture.surface,
+            fixture.surface,
+            bounds,
+            moved,
+            bounds,
+            1.0,
+        );
         assert!(fixture.receiver.try_recv().is_err());
-        record_probe_draw(control, fixture.surface, fixture.surface, bounds, moved, bounds, 2.0);
+        record_probe_draw(
+            control,
+            fixture.surface,
+            fixture.surface,
+            bounds,
+            moved,
+            bounds,
+            2.0,
+        );
         assert!(!fixture.controller.accepts_message(&replacement));
         let rescaled = fixture.receiver.try_recv().unwrap();
         assert!(fixture.controller.accepts_message(&rescaled));
@@ -106,14 +169,19 @@ fn validation_draw_changes_wake_the_scenario_once_with_current_receipt_custody()
         record_probe_draw(control, selected, pending, bounds, moved, bounds, 2.0);
         assert!(fixture.receiver.try_recv().is_err());
         assert!(fixture.controller.accepts_message(&redirected));
-        assert_eq!(retained.draw_key(), current_receipt(control).unwrap().draw_key());
+        assert_eq!(
+            retained.draw_key(),
+            current_receipt(control).unwrap().draw_key()
+        );
 
         // Reporting an earlier observation uses its captured request, even
         // though the presentation model and current draw now request another arena.
-        let arenas = |requested: crate::presentation_surface::Surface| format!(
-            "\"surface\":\"{:016x}{:016x}\",\"requested_surface\":\"{:016x}{:016x}\"",
-            selected.high, selected.low, requested.high, requested.low,
-        );
+        let arenas = |requested: crate::presentation_surface::Surface| {
+            format!(
+                "\"surface\":\"{:016x}{:016x}\",\"requested_surface\":\"{:016x}{:016x}\"",
+                selected.high, selected.low, requested.high, requested.low,
+            )
+        };
         assert!(original.graphics_fields().contains(&arenas(selected)));
         assert!(retained.graphics_fields().contains(&arenas(pending)));
     }
@@ -316,7 +384,15 @@ fn quiet_driver_and_disabled_frontend_collect_no_probe_state() {
             .map(|image| (snapshot.dataset.identity, u64::from(image)))
     });
     let bounds = Rectangle::new(iced::Point::ORIGIN, iced::Size::new(640.0, 480.0));
-    record_probe_draw(EXPLORE_GALLERY, surface, surface, bounds, bounds, bounds, 1.0);
+    record_probe_draw(
+        EXPLORE_GALLERY,
+        surface,
+        surface,
+        bounds,
+        bounds,
+        bounds,
+        1.0,
+    );
     SURFACE_DRAW_OBSERVER.with(|observer| {
         let observer = observer.borrow();
         assert!(observer.receipts.is_empty());
@@ -442,7 +518,15 @@ fn scenario_reset_isolates_queued_messages_geometry_and_obsolete_subscription_te
     let (_, frame) = crate::view_model::test_support::explore_presentation();
     let surface = crate::view_model::test_support::physical_surface(frame);
     let bounds = Rectangle::new(iced::Point::ORIGIN, iced::Size::new(640.0, 480.0));
-    record_probe_draw(EXPLORE_GALLERY, surface, surface, bounds, bounds, bounds, 1.0);
+    record_probe_draw(
+        EXPLORE_GALLERY,
+        surface,
+        surface,
+        bounds,
+        bounds,
+        bounds,
+        1.0,
+    );
     let old_receipt = current_receipt(EXPLORE_GALLERY).unwrap();
     old_output
         .try_send(Message::Located {

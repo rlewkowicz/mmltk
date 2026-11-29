@@ -156,8 +156,8 @@ public:
     analysis = std::make_shared<const LiveAnalysisConfiguration>(std::move(*selected), settings.workflows.predict.show_keypoints, settings.workflows.predict.show_uncertainty);
    }
   }
-  if ((request.source == LiveSource::VideoDevice && (!request.extent.valid() || request.extent.width > settings_.maximum_width || request.extent.height > settings_.maximum_height)) || request.frames_per_second == 0U ||
-      request.frames_per_second > 240U)
+  if ((request.source == LiveSource::VideoDevice && (!request.extent.valid() || request.extent.width > settings_.maximum_width || request.extent.height > settings_.maximum_height)) ||
+      request.frames_per_second == 0U || request.frames_per_second > 240U)
    throw contracts::InvalidIntentError("Live capture settings are invalid");
   const auto initial_capture = LiveCaptureFacts::initial(request.source);
   const auto cadence = std::chrono::microseconds{1'000'000U / request.frames_per_second};
@@ -185,7 +185,6 @@ public:
     throw;
    }
    if (stop.stop_requested()) return FinishCapture(runtime, *algorithm, FinishReason::Stop);
-
    cadence_ = cadence;
    next_capture_ = {};
    static_cast<void>(worker_.NotifyContinuation());
@@ -205,8 +204,7 @@ public:
  }
  LiveSnapshot Edit(LiveCropCommand command) {
   std::scoped_lock lock(mutex_);
-  if (!state_.running || state_.cancellation_requested || state_.capture.source != LiveSource::Screen)
-   throw contracts::UnavailableError("Live screen capture is unavailable");
+  if (!state_.running || state_.cancellation_requested || state_.capture.source != LiveSource::Screen) throw contracts::UnavailableError("Live screen capture is unavailable");
   const bool cancel = std::holds_alternative<backend::media::live::CancelLiveCrop>(command);
   if (!cancel && state_.crop_pending) throw contracts::BusyError("Live crop change is pending");
   if (auto status = state_.capture.check(command); !status.ok()) {
@@ -322,7 +320,8 @@ private:
   }
   RestoreCrop(runtime);
   std::exception_ptr failure;
-  if (!stopped.operation.ok() || reason == FinishReason::SourceEnded) failure = std::make_exception_ptr(std::runtime_error(detail));
+  if (!stopped.operation.ok() || reason == FinishReason::SourceEnded)
+   failure = std::make_exception_ptr(std::runtime_error(detail));
   else if (reason == FinishReason::MetadataRefusal)
    failure = std::make_exception_ptr(contracts::InvalidIntentError("Live image metadata exceeds the aggregate publication capacity"));
   return [this, failure] { Settle(failure); };
@@ -349,13 +348,16 @@ private:
   }
   backend::media::capture::Status status;
   if (command) {
-   std::stop_callback stop_edit(run_stop, [&editing]{ static_cast<void>(editing.request_stop()); });
+   std::stop_callback stop_edit(run_stop, [&editing] { static_cast<void>(editing.request_stop()); });
    status = algorithm->Edit(std::move(*command), editing.get_token());
   }
   const auto capture = algorithm->CaptureFacts();
   if (!capture) return FinishCapture(runtime, *algorithm, FinishReason::SourceEnded);
   const auto& facts = *capture;
-  if (run_stop.stop_requested()) { static_cast<void>(worker_.NotifyContinuation()); return {}; }
+  if (run_stop.stop_requested()) {
+   static_cast<void>(worker_.NotifyContinuation());
+   return {};
+  }
   {
    std::scoped_lock lock(mutex_);
    if (editing.stop_requested()) {
@@ -370,8 +372,10 @@ private:
     static_cast<void>(worker_.NotifyContinuation());
     return [this, updated, status = std::move(status), withdrawn = editing.get_token()] {
      if (withdrawn.stop_requested()) return;
-     if (!status.ok()) Publish(event_type{LiveFailed{updated, visual_failure_detail({}, status.message)}});
-     else Publish(event_type{LiveChanged{updated}});
+     if (!status.ok())
+      Publish(event_type{LiveFailed{updated, visual_failure_detail({}, status.message)}});
+     else
+      Publish(event_type{LiveChanged{updated}});
     };
    }
   }
@@ -391,8 +395,7 @@ private:
   const auto output = algorithm->AcquireOutput(facts.source == LiveSource::Screen && diagnostics_.valid() ? &observed_screen_frame : nullptr);
   if (!output) return {};
   const auto extent = output->extent;
-  if (!extent.valid() || extent.width>settings_.maximum_width || extent.height>settings_.maximum_height)
-   throw std::runtime_error("Live output exceeds receiver capacity");
+  if (!extent.valid() || extent.width > settings_.maximum_width || extent.height > settings_.maximum_height) throw std::runtime_error("Live output exceeds receiver capacity");
   // Every retained semantic read holds an image slot. Thus this reusable pool
   // grows only with the image slots actually owned by this runtime and readers,
   // plus the unpublished replacement; it never accumulates per-frame products.
@@ -435,7 +438,8 @@ private:
    AdvanceRevision();
    state_.frame = frame;
    state_.document = metadata->document;
-   if (output->capture.preview) preview_metadata_ = std::move(*metadata);
+   if (output->capture.preview)
+    preview_metadata_ = std::move(*metadata);
    else {
     preview_metadata_.reset();
     retained_crop_ = {};
@@ -448,8 +452,12 @@ private:
   worker_.NotifyContinuationAt(next_capture_);
   diagnostics_.Emit([&] {
    return VisualDiagnosticFact{
-    .system = contracts::DiagnosticOwner::Live, .operation = VisualDiagnosticOperation::FrameCompleted, .device = settings_.device, .generation = runtime.OutputFacts().revision,
-    .value = observed_screen_frame.sequence, .detail = observed_screen_frame.session
+    .system = contracts::DiagnosticOwner::Live,
+    .operation = VisualDiagnosticOperation::FrameCompleted,
+    .device = settings_.device,
+    .generation = runtime.OutputFacts().revision,
+    .value = observed_screen_frame.sequence,
+    .detail = observed_screen_frame.session
    };
   });
   return [this] { PublishFrame(); };
@@ -536,7 +544,9 @@ LiveAnalysisRead LiveSystem::ReadAnalysis(const VisualFrame& frame) const {
  std::shared_ptr<const mmltk::backend::media::live::LiveAnalysisProduct> analysis;
  {
   std::scoped_lock lock(impl_->mutex_);
-  if (!frame.valid() || impl_->state_.frame != frame || impl_->committed_metadata_.frame != frame || !impl_->committed_analysis_ || (impl_->state_.running && impl_->state_.capture.mode == LiveCaptureMode::Editing)) return {};
+  if (!frame.valid() || impl_->state_.frame != frame || impl_->committed_metadata_.frame != frame || !impl_->committed_analysis_ ||
+      (impl_->state_.running && impl_->state_.capture.mode == LiveCaptureMode::Editing))
+   return {};
   analysis = impl_->committed_analysis_;
  }
  auto image = borrow_matching_visual_product(frame, impl_->worker_);

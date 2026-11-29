@@ -73,7 +73,7 @@ private:
   void settle() noexcept;
   bool drain();
   void finish_output(PhysicalFrameRevision, bool completed) noexcept;
-  std::size_t readers{}; // Protected by the run lifecycle mutex.
+  std::size_t readers{};  // Protected by the run lifecycle mutex.
   Impl& owner;
   const VisualExtent capacity;
   LivePhysicalCudaContext cuda;
@@ -156,7 +156,7 @@ private:
   std::stop_token withdrawn;
   capture::Status result;
  };
- PendingEdit* pending_edit_{}; // Borrowed under lifecycle_ until its waiting caller returns.
+ PendingEdit* pending_edit_{};  // Borrowed under lifecycle_ until its waiting caller returns.
  capture::Status transfer_cleanup_{};
  void stop_admission() noexcept;
 };

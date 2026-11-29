@@ -238,7 +238,8 @@ impl Component {
                 crate::generated::FeatureId::Predict,
                 model,
                 model.annotation_import_available(),
-            ).map(Message::Product)
+            )
+            .map(Message::Product)
         ]
         .spacing(8)
         .into();

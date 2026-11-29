@@ -1,5 +1,4 @@
 #pragma once
-
 #include <array>
 #include <cstddef>
 #include <cstdint>
@@ -11,12 +10,11 @@
 #include <vector>
 #include "src/backend/media/capture/capture_types.h"
 #include "src/backend/media/capture/status.h"
-
 namespace mmltk::backend::media::capture {
 namespace detail {
 struct ScreenBuffer;
 class PipeWireStream;
-}
+}  // namespace detail
 struct ScreenDmaFormat final {
  std::uint32_t fourcc{};
  std::uint64_t modifier{};
@@ -65,7 +63,8 @@ public:
  bool reject_dma(Status import_failure) const;
  // On unproved device retirement the source closes without ever requeuing the
  // buffer. The terminal GPU owner retains the backing descriptors and mapping.
- std::shared_ptr<const void> quarantine(Status)&&;
+ std::shared_ptr<const void> quarantine(Status) &&;
+
 private:
  explicit ScreenFrameLease(std::shared_ptr<detail::ScreenBuffer>);
  std::shared_ptr<detail::ScreenBuffer> buffer_;
@@ -97,6 +96,7 @@ public:
  void request_stop() noexcept;
  // Available after the last acquired lease has been released and sharing has closed.
  std::optional<Status> terminal() const;
+
 private:
  struct Impl;
  std::unique_ptr<Impl> impl_;

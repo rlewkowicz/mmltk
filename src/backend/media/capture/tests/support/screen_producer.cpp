@@ -24,11 +24,12 @@
 #include <system_error>
 #include <utility>
 #include <vector>
-
 namespace mmltk::backend::media::capture::test_support {
 namespace {
 using common::io::ScopedFd;
-void check(bool success, const char* operation) { if (!success) throw std::runtime_error(std::string("screen fixture: ") + operation); }
+void check(bool success, const char* operation) {
+ if (!success) throw std::runtime_error(std::string("screen fixture: ") + operation);
+}
 struct LoopLock {
  pw_thread_loop* loop;
  explicit LoopLock(pw_thread_loop* l) : loop(l) { pw_thread_loop_lock(loop); }
@@ -45,11 +46,13 @@ struct Buffer {
  ino_t inode{};
  dev_t device{};
  ~Buffer() {
-  if (bo) gbm_bo_destroy(bo);
-  else if (bytes) munmap(bytes,size);
+  if (bo)
+   gbm_bo_destroy(bo);
+  else if (bytes)
+   munmap(bytes, size);
  }
 };
-}
+}  // namespace
 struct ScreenProducer::Impl {
  MonitorPattern pattern;
  std::filesystem::path socket;
@@ -60,14 +63,14 @@ struct ScreenProducer::Impl {
  pw_stream* stream{};
  pw_proxy* link{};
  pw_node* consumer{};
- unsigned consumer_id=PW_ID_ANY, input_port=PW_ID_ANY;
+ unsigned consumer_id = PW_ID_ANY, input_port = PW_ID_ANY;
  bool targeted{};
  std::atomic_bool serial_route{}, registered{};
  spa_source* cadence{};
  spa_hook registry_hook{}, stream_hook{}, core_hook{}, link_hook{}, consumer_hook{};
  std::mutex mutex;
  std::condition_variable ready;
- unsigned id=PW_ID_ANY;
+ unsigned id = PW_ID_ANY;
  std::uint64_t object_serial{};
  std::string error;
  std::atomic_uint64_t published{}, recycled{};
@@ -75,290 +78,355 @@ struct ScreenProducer::Impl {
  gbm_device* gbm{};
  std::unique_ptr<Buffer> first_dma;
  std::vector<Buffer*> buffers;
- std::map<std::pair<dev_t,ino_t>,std::uint64_t> retired;
+ std::map<std::pair<dev_t, ino_t>, std::uint64_t> retired;
  NeutralSignal neutral{};
  bool started{}, retiring{}, stationary_frame_sent{};
  std::atomic_bool dma{};
  explicit Impl(MonitorPattern value) : pattern(std::move(value)) {}
  void fail(std::string reason) {
   std::lock_guard lock(mutex);
-  if (error.empty()) error=std::move(reason);
+  if (error.empty()) error = std::move(reason);
   ready.notify_all();
  }
- template<class F> static void handle(void* data,F operation) noexcept {
-  auto& self=*static_cast<Impl*>(data);
-  try { operation(self); } catch (const std::exception& e) { self.fail(e.what()); }
+ template <class F>
+ static void handle(void* data, F operation) noexcept {
+  auto& self = *static_cast<Impl*>(data);
+  try {
+   operation(self);
+  } catch (const std::exception& e) { self.fail(e.what()); }
  }
  ScopedFd connect() const {
   sockaddr_un addr{};
-  addr.sun_family=AF_UNIX;
-  check(socket.string().size()<sizeof(addr.sun_path),"socket path too long");
-  std::strcpy(addr.sun_path,socket.c_str());
-  ScopedFd fd(::socket(AF_UNIX,SOCK_STREAM|SOCK_CLOEXEC,0));
-  check(fd.get()>=0 && ::connect(fd.get(),reinterpret_cast<sockaddr*>(&addr),sizeof(addr))==0,"connect private PipeWire socket");
+  addr.sun_family = AF_UNIX;
+  check(socket.string().size() < sizeof(addr.sun_path), "socket path too long");
+  std::strcpy(addr.sun_path, socket.c_str());
+  ScopedFd fd(::socket(AF_UNIX, SOCK_STREAM | SOCK_CLOEXEC, 0));
+  check(fd.get() >= 0 && ::connect(fd.get(), reinterpret_cast<sockaddr*>(&addr), sizeof(addr)) == 0, "connect private PipeWire socket");
   return fd;
  }
  const spa_pod* format(spa_pod_builder& b, bool with_modifier, spa_video_format packed) {
   spa_pod_frame frame{};
-  spa_pod_builder_push_object(&b,&frame,SPA_TYPE_OBJECT_Format,SPA_PARAM_EnumFormat);
-  const spa_rectangle size{pattern.width,pattern.height};
-  const spa_fraction rate{30,1};
-  spa_pod_builder_add(&b, SPA_FORMAT_mediaType,SPA_POD_Id(SPA_MEDIA_TYPE_video),SPA_FORMAT_mediaSubtype,SPA_POD_Id(SPA_MEDIA_SUBTYPE_raw),
-   SPA_FORMAT_VIDEO_format,SPA_POD_Id(packed),
-   SPA_FORMAT_VIDEO_size,SPA_POD_Rectangle(&size), SPA_FORMAT_VIDEO_framerate,SPA_POD_Fraction(&rate),0);
+  spa_pod_builder_push_object(&b, &frame, SPA_TYPE_OBJECT_Format, SPA_PARAM_EnumFormat);
+  const spa_rectangle size{pattern.width, pattern.height};
+  const spa_fraction rate{30, 1};
+  spa_pod_builder_add(&b, SPA_FORMAT_mediaType, SPA_POD_Id(SPA_MEDIA_TYPE_video), SPA_FORMAT_mediaSubtype, SPA_POD_Id(SPA_MEDIA_SUBTYPE_raw), SPA_FORMAT_VIDEO_format, SPA_POD_Id(packed),
+   SPA_FORMAT_VIDEO_size, SPA_POD_Rectangle(&size), SPA_FORMAT_VIDEO_framerate, SPA_POD_Fraction(&rate), 0);
   if (with_modifier) {
-   spa_pod_builder_prop(&b,SPA_FORMAT_VIDEO_modifier,SPA_POD_PROP_FLAG_MANDATORY);
-   spa_pod_builder_long(&b,DRM_FORMAT_MOD_LINEAR);
+   spa_pod_builder_prop(&b, SPA_FORMAT_VIDEO_modifier, SPA_POD_PROP_FLAG_MANDATORY);
+   spa_pod_builder_long(&b, DRM_FORMAT_MOD_LINEAR);
   }
-  return static_cast<const spa_pod*>(spa_pod_builder_pop(&b,&frame));
+  return static_cast<const spa_pod*>(spa_pod_builder_pop(&b, &frame));
  }
  int offer(bool initial) {
-  alignas(8) std::array<std::uint8_t,1024> bytes{};
-  spa_pod_builder b=SPA_POD_BUILDER_INIT(bytes.data(),bytes.size());
+  alignas(8) std::array<std::uint8_t, 1024> bytes{};
+  spa_pod_builder b = SPA_POD_BUILDER_INIT(bytes.data(), bytes.size());
   const spa_pod* params[2]{};
   unsigned count{};
-  auto packed=pattern.rgb ? SPA_VIDEO_FORMAT_RGBx : SPA_VIDEO_FORMAT_BGRx;
-  if (pattern.offers==FixtureFormats::NegotiationOnly) {
+  auto packed = pattern.rgb ? SPA_VIDEO_FORMAT_RGBx : SPA_VIDEO_FORMAT_BGRx;
+  if (pattern.offers == FixtureFormats::NegotiationOnly) {
    // Only the native negotiation tests request these offers. They exercise
    // descriptor and rejection sequencing without reading or importing pixels.
-   params[count++]=format(b,true,SPA_VIDEO_FORMAT_BGRx);
-   params[count++]=format(b,true,SPA_VIDEO_FORMAT_RGBx);
+   params[count++] = format(b, true, SPA_VIDEO_FORMAT_BGRx);
+   params[count++] = format(b, true, SPA_VIDEO_FORMAT_RGBx);
   } else {
-   if (gbm) params[count++]=format(b,true,packed);
-   params[count++]=format(b,false,pattern.offers==FixtureFormats::Incompatible ? SPA_VIDEO_FORMAT_YUY2 : packed);
+   if (gbm) params[count++] = format(b, true, packed);
+   params[count++] = format(b, false, pattern.offers == FixtureFormats::Incompatible ? SPA_VIDEO_FORMAT_YUY2 : packed);
   }
-  if (initial) return pw_stream_connect(stream,PW_DIRECTION_OUTPUT,PW_ID_ANY,static_cast<pw_stream_flags>(PW_STREAM_FLAG_DRIVER|PW_STREAM_FLAG_ALLOC_BUFFERS),params,count);
-  return pw_stream_update_params(stream,params,count);
+  if (initial) return pw_stream_connect(stream, PW_DIRECTION_OUTPUT, PW_ID_ANY, static_cast<pw_stream_flags>(PW_STREAM_FLAG_DRIVER | PW_STREAM_FLAG_ALLOC_BUFFERS), params, count);
+  return pw_stream_update_params(stream, params, count);
  }
  void configure(const spa_pod* param) {
   stationary_frame_sent = false;
-  dma = spa_pod_find_prop(param,nullptr,SPA_FORMAT_VIDEO_modifier)!=nullptr;
-  alignas(8) std::array<std::uint8_t,1024> storage{};
-  spa_pod_builder b=SPA_POD_BUILDER_INIT(storage.data(),storage.size());
-  const unsigned stride=pattern.width*4+16;
-  auto* buffers=static_cast<spa_pod*>(spa_pod_builder_add_object(&b,SPA_TYPE_OBJECT_ParamBuffers,SPA_PARAM_Buffers,
-   SPA_PARAM_BUFFERS_buffers,SPA_POD_CHOICE_RANGE_Int(4,3,8),SPA_PARAM_BUFFERS_blocks,SPA_POD_Int(1),
-   SPA_PARAM_BUFFERS_size,SPA_POD_Int(stride*pattern.height+16),SPA_PARAM_BUFFERS_stride,SPA_POD_Int(stride),
-   SPA_PARAM_BUFFERS_dataType,SPA_POD_CHOICE_FLAGS_Int(1<<(dma ? SPA_DATA_DmaBuf : SPA_DATA_MemFd))));
-  auto meta=[&](unsigned type,int size) { return static_cast<const spa_pod*>(spa_pod_builder_add_object(&b,SPA_TYPE_OBJECT_ParamMeta,SPA_PARAM_Meta,
-   SPA_PARAM_META_type,SPA_POD_Id(type),SPA_PARAM_META_size,SPA_POD_Int(size))); };
-  const spa_pod* params[]{buffers,meta(SPA_META_VideoCrop,sizeof(spa_meta_region)),meta(SPA_META_VideoTransform,sizeof(spa_meta_videotransform)),meta(SPA_META_Header,sizeof(spa_meta_header))};
-  check(pw_stream_update_params(stream,params,std::size(params))>=0,"configure producer buffers");
+  dma = spa_pod_find_prop(param, nullptr, SPA_FORMAT_VIDEO_modifier) != nullptr;
+  alignas(8) std::array<std::uint8_t, 1024> storage{};
+  spa_pod_builder b = SPA_POD_BUILDER_INIT(storage.data(), storage.size());
+  const unsigned stride = pattern.width * 4 + 16;
+  auto* buffer_parameters = static_cast<spa_pod*>(spa_pod_builder_add_object(&b, SPA_TYPE_OBJECT_ParamBuffers, SPA_PARAM_Buffers, SPA_PARAM_BUFFERS_buffers, SPA_POD_CHOICE_RANGE_Int(4, 3, 8),
+   SPA_PARAM_BUFFERS_blocks, SPA_POD_Int(1), SPA_PARAM_BUFFERS_size, SPA_POD_Int(stride * pattern.height + 16), SPA_PARAM_BUFFERS_stride, SPA_POD_Int(stride), SPA_PARAM_BUFFERS_dataType,
+   SPA_POD_CHOICE_FLAGS_Int(1 << (dma ? SPA_DATA_DmaBuf : SPA_DATA_MemFd))));
+  auto meta = [&](unsigned type, int size) {
+   return static_cast<const spa_pod*>(spa_pod_builder_add_object(&b, SPA_TYPE_OBJECT_ParamMeta, SPA_PARAM_Meta, SPA_PARAM_META_type, SPA_POD_Id(type), SPA_PARAM_META_size, SPA_POD_Int(size)));
+  };
+  const spa_pod* params[]{
+   buffer_parameters, meta(SPA_META_VideoCrop, sizeof(spa_meta_region)), meta(SPA_META_VideoTransform, sizeof(spa_meta_videotransform)), meta(SPA_META_Header, sizeof(spa_meta_header))
+  };
+  check(pw_stream_update_params(stream, params, std::size(params)) >= 0, "configure producer buffers");
  }
  std::unique_ptr<Buffer> allocate_storage(bool use_dma) {
-  auto b=std::make_unique<Buffer>();
-  b->pattern=pattern;
+  auto b = std::make_unique<Buffer>();
+  b->pattern = pattern;
   std::uint8_t* pixels{};
   unsigned stride{};
   void* map{};
   if (use_dma) {
-   const std::uint64_t linear=DRM_FORMAT_MOD_LINEAR;
-   b->bo=gbm_bo_create_with_modifiers2(gbm,pattern.width,pattern.height,GBM_FORMAT_XRGB8888,&linear,1,GBM_BO_USE_RENDERING|GBM_BO_USE_LINEAR);
-   if (!b->bo || gbm_bo_get_plane_count(b->bo)!=1 || gbm_bo_get_modifier(b->bo)!=linear) throw FixtureDmaUnavailable("GBM cannot allocate single-plane linear XRGB8888 on "+pattern.render_node);
+   const std::uint64_t linear = DRM_FORMAT_MOD_LINEAR;
+   b->bo = gbm_bo_create_with_modifiers2(gbm, pattern.width, pattern.height, GBM_FORMAT_XRGB8888, &linear, 1, GBM_BO_USE_RENDERING | GBM_BO_USE_LINEAR);
+   if (!b->bo || gbm_bo_get_plane_count(b->bo) != 1 || gbm_bo_get_modifier(b->bo) != linear) throw FixtureDmaUnavailable("GBM cannot allocate single-plane linear XRGB8888 on " + pattern.render_node);
    b->fd.reset(gbm_bo_get_fd(b->bo));
-   b->pitch=gbm_bo_get_stride(b->bo); b->size=b->pitch*pattern.height;
-   pixels=static_cast<std::uint8_t*>(gbm_bo_map(b->bo,0,0,pattern.width,pattern.height,GBM_BO_TRANSFER_WRITE,&stride,&map));
-   if (!pixels || pixels==MAP_FAILED) throw FixtureDmaUnavailable("GBM cannot write known pixels into the linear producer allocation on "+pattern.render_node);
+   b->pitch = gbm_bo_get_stride(b->bo);
+   b->size = b->pitch * pattern.height;
+   pixels = static_cast<std::uint8_t*>(gbm_bo_map(b->bo, 0, 0, pattern.width, pattern.height, GBM_BO_TRANSFER_WRITE, &stride, &map));
+   if (!pixels || pixels == MAP_FAILED) throw FixtureDmaUnavailable("GBM cannot write known pixels into the linear producer allocation on " + pattern.render_node);
   } else {
-   b->pitch=pattern.width*4+16; b->size=16+static_cast<std::size_t>(b->pitch)*pattern.height;
-   b->fd.reset(memfd_create("screen-fixture",MFD_CLOEXEC));
-   check(b->fd.get()>=0 && ftruncate(b->fd.get(),b->size)==0,"allocate fixture SHM");
-   void* p=mmap(nullptr,b->size,PROT_READ|PROT_WRITE,MAP_SHARED,b->fd.get(),0);
-   check(p!=MAP_FAILED,"map fixture SHM");
-   b->bytes=static_cast<std::uint8_t*>(p); pixels=b->bytes+16; stride=b->pitch;
+   b->pitch = pattern.width * 4 + 16;
+   b->size = 16 + static_cast<std::size_t>(b->pitch) * pattern.height;
+   b->fd.reset(memfd_create("screen-fixture", MFD_CLOEXEC));
+   check(b->fd.get() >= 0 && ftruncate(b->fd.get(), b->size) == 0, "allocate fixture SHM");
+   void* p = mmap(nullptr, b->size, PROT_READ | PROT_WRITE, MAP_SHARED, b->fd.get(), 0);
+   check(p != MAP_FAILED, "map fixture SHM");
+   b->bytes = static_cast<std::uint8_t*>(p);
+   pixels = b->bytes + 16;
+   stride = b->pitch;
   }
-  for (unsigned y=0;y<pattern.height;++y) {
-   auto* row=pixels+static_cast<std::size_t>(pattern.bottom_up ? pattern.height-1-y : y)*stride;
-   for (unsigned x=0;x<pattern.width;++x) {
-    const auto color=pattern.pixel(x,y);
-    row[x*4]=color[pattern.rgb?2:0]; row[x*4+1]=color[1]; row[x*4+2]=color[pattern.rgb?0:2]; row[x*4+3]=255;
+  for (unsigned y = 0; y < pattern.height; ++y) {
+   auto* row = pixels + static_cast<std::size_t>(pattern.bottom_up ? pattern.height - 1 - y : y) * stride;
+   for (unsigned x = 0; x < pattern.width; ++x) {
+    const auto color = pattern.pixel(x, y);
+    row[x * 4] = color[pattern.rgb ? 2 : 0];
+    row[x * 4 + 1] = color[1];
+    row[x * 4 + 2] = color[pattern.rgb ? 0 : 2];
+    row[x * 4 + 3] = 255;
    }
   }
-  if (use_dma) gbm_bo_unmap(b->bo,map);
+  if (use_dma) gbm_bo_unmap(b->bo, map);
   return b;
  }
  void allocate(pw_buffer* handle) {
   // The negotiation fixture passes FD-backed stand-ins only to source/lease
   // tests. The GPU path exclusively uses an actual GBM DMA-BUF allocation.
-  auto b=dma && first_dma ? std::move(first_dma) : allocate_storage(dma && pattern.offers!=FixtureFormats::NegotiationOnly);
-  auto& d=handle->buffer->datas[0];
-  d.type=dma ? SPA_DATA_DmaBuf : SPA_DATA_MemFd;
-  d.fd=b->fd.get(); d.mapoffset=0; d.maxsize=b->size; d.data=b->bytes; d.flags=SPA_DATA_FLAG_READABLE;
+  auto b = dma && first_dma ? std::move(first_dma) : allocate_storage(dma && pattern.offers != FixtureFormats::NegotiationOnly);
+  auto& d = handle->buffer->datas[0];
+  d.type = dma ? SPA_DATA_DmaBuf : SPA_DATA_MemFd;
+  d.fd = b->fd.get();
+  d.mapoffset = 0;
+  check(b->size <= UINT32_MAX, "fixture buffer exceeds PipeWire size limit");
+  d.maxsize = static_cast<std::uint32_t>(b->size);
+  d.data = b->bytes;
+  d.flags = SPA_DATA_FLAG_READABLE;
   struct stat identity{};
-  check(fstat(b->fd.get(),&identity)==0,"identify published fixture buffer");
-  b->inode=identity.st_ino; b->device=identity.st_dev;
+  check(fstat(b->fd.get(), &identity) == 0, "identify published fixture buffer");
+  b->inode = identity.st_ino;
+  b->device = identity.st_dev;
   buffers.push_back(b.get());
-  handle->user_data=b.release();
+  handle->user_data = b.release();
  }
  void produce() {
   if (pattern.stationary && stationary_frame_sent) return;
-  pw_buffer* handle=pw_stream_dequeue_buffer(stream);
+  pw_buffer* handle = pw_stream_dequeue_buffer(stream);
   if (!handle) return;
-  auto* storage=static_cast<Buffer*>(handle->user_data);
-  if (!storage) { pw_stream_queue_buffer(stream,handle); return; }
-  if (storage->submissions) { std::lock_guard lock(mutex); ++recycled; ready.notify_all(); }
-  auto& spa=*handle->buffer;
-  auto& chunk=*spa.datas[0].chunk;
-  chunk.offset=storage->bo ? 0 : 16;
-  chunk.size=storage->bo ? 0 : storage->size-chunk.offset;
-  chunk.stride=storage->pattern.bottom_up ? -static_cast<int>(storage->pitch) : static_cast<int>(storage->pitch);
-  chunk.flags=neutral==NeutralSignal::EmptyChunk ? SPA_CHUNK_FLAG_EMPTY : 0;
-  if (auto* header=static_cast<spa_meta_header*>(spa_buffer_find_meta_data(&spa,SPA_META_Header,sizeof(spa_meta_header)))) {
-   header->flags=neutral==NeutralSignal::HeaderGap ? SPA_META_HEADER_FLAG_GAP : 0; header->seq=published; header->pts=std::chrono::duration_cast<std::chrono::nanoseconds>(std::chrono::steady_clock::now().time_since_epoch()).count();
+  auto* storage = static_cast<Buffer*>(handle->user_data);
+  if (!storage) {
+   pw_stream_queue_buffer(stream, handle);
+   return;
   }
-  if (auto* crop=static_cast<spa_meta_region*>(spa_buffer_find_meta_data(&spa,SPA_META_VideoCrop,sizeof(spa_meta_region)))) {
-   const auto& p=storage->pattern;
-   crop->region={{static_cast<int>(p.inset),static_cast<int>(p.inset)},{p.width-2*p.inset,p.height-2*p.inset}};
+  if (storage->submissions) {
+   std::lock_guard lock(mutex);
+   ++recycled;
+   ready.notify_all();
   }
-  if (auto* t=static_cast<spa_meta_videotransform*>(spa_buffer_find_meta_data(&spa,SPA_META_VideoTransform,sizeof(spa_meta_videotransform)))) t->transform=storage->pattern.transform;
+  auto& spa = *handle->buffer;
+  auto& chunk = *spa.datas[0].chunk;
+  chunk.offset = storage->bo ? 0 : 16;
+  chunk.size = storage->bo ? 0 : static_cast<std::uint32_t>(storage->size - chunk.offset);
+  chunk.stride = storage->pattern.bottom_up ? -static_cast<int>(storage->pitch) : static_cast<int>(storage->pitch);
+  chunk.flags = neutral == NeutralSignal::EmptyChunk ? SPA_CHUNK_FLAG_EMPTY : 0;
+  if (auto* header = static_cast<spa_meta_header*>(spa_buffer_find_meta_data(&spa, SPA_META_Header, sizeof(spa_meta_header)))) {
+   header->flags = neutral == NeutralSignal::HeaderGap ? SPA_META_HEADER_FLAG_GAP : 0;
+   header->seq = published;
+   header->pts = std::chrono::duration_cast<std::chrono::nanoseconds>(std::chrono::steady_clock::now().time_since_epoch()).count();
+  }
+  if (auto* crop = static_cast<spa_meta_region*>(spa_buffer_find_meta_data(&spa, SPA_META_VideoCrop, sizeof(spa_meta_region)))) {
+   const auto& p = storage->pattern;
+   crop->region = {{static_cast<int>(p.inset), static_cast<int>(p.inset)}, {p.width - 2 * p.inset, p.height - 2 * p.inset}};
+  }
+  if (auto* t = static_cast<spa_meta_videotransform*>(spa_buffer_find_meta_data(&spa, SPA_META_VideoTransform, sizeof(spa_meta_videotransform)))) t->transform = storage->pattern.transform;
   switch (storage->pattern.invalid) {
    case InvalidLayout::None: break;
-   case InvalidLayout::ShortChunk: chunk.size=1; break;
-   case InvalidLayout::ExcessOffset: chunk.offset=spa.datas[0].maxsize-1; break;
-   case InvalidLayout::ShortStride: chunk.stride=1; break;
+   case InvalidLayout::ShortChunk: chunk.size = 1; break;
+   case InvalidLayout::ExcessOffset: chunk.offset = spa.datas[0].maxsize - 1; break;
+   case InvalidLayout::ShortStride: chunk.stride = 1; break;
    case InvalidLayout::ExcessCrop:
-    if (auto* crop=static_cast<spa_meta_region*>(spa_buffer_find_meta_data(&spa,SPA_META_VideoCrop,sizeof(spa_meta_region)))) crop->region.size.width=storage->pattern.width+1;
+    if (auto* crop = static_cast<spa_meta_region*>(spa_buffer_find_meta_data(&spa, SPA_META_VideoCrop, sizeof(spa_meta_region)))) crop->region.size.width = storage->pattern.width + 1;
     break;
   }
-  check(pw_stream_queue_buffer(stream,handle)>=0,"publish fixture frame");
-  ++storage->submissions; ++published;
+  check(pw_stream_queue_buffer(stream, handle) >= 0, "publish fixture frame");
+  ++storage->submissions;
+  ++published;
   stationary_frame_sent = true;
  }
  void link_consumer() {
-  if (!stream || link || !targeted || input_port==PW_ID_ANY) return;
-  pw_properties* route=pw_properties_new(nullptr,nullptr);
-  pw_properties_setf(route,PW_KEY_LINK_INPUT_NODE,"%u",consumer_id);
-  pw_properties_setf(route,PW_KEY_LINK_INPUT_PORT,"%u",input_port);
-  pw_properties_setf(route,PW_KEY_LINK_OUTPUT_NODE,"%u",id);
-  link=static_cast<pw_proxy*>(pw_core_create_object(core,"link-factory",PW_TYPE_INTERFACE_Link,PW_VERSION_LINK,&route->dict,0));
+  if (!stream || link || !targeted || input_port == PW_ID_ANY) return;
+  pw_properties* route = pw_properties_new(nullptr, nullptr);
+  pw_properties_setf(route, PW_KEY_LINK_INPUT_NODE, "%u", consumer_id);
+  pw_properties_setf(route, PW_KEY_LINK_INPUT_PORT, "%u", input_port);
+  pw_properties_setf(route, PW_KEY_LINK_OUTPUT_NODE, "%u", id);
+  link = static_cast<pw_proxy*>(pw_core_create_object(core, "link-factory", PW_TYPE_INTERFACE_Link, PW_VERSION_LINK, &route->dict, 0));
   pw_properties_free(route);
-  check(link!=nullptr,"link private source to consumer");
-  static const pw_proxy_events events{.version=PW_VERSION_PROXY_EVENTS,
-   .removed=[](void* data){
-    auto& s=*static_cast<Impl*>(data);
-    if (s.link) pw_proxy_destroy(std::exchange(s.link,nullptr));
-   }};
-  pw_proxy_add_listener(link,&link_hook,&events,this);
+  check(link != nullptr, "link private source to consumer");
+  static const auto events = [] {
+   pw_proxy_events callbacks{};
+   callbacks.version = PW_VERSION_PROXY_EVENTS;
+   callbacks.removed = [](void* data) {
+    auto& s = *static_cast<Impl*>(data);
+    if (s.link) pw_proxy_destroy(std::exchange(s.link, nullptr));
+   };
+   return callbacks;
+  }();
+  pw_proxy_add_listener(link, &link_hook, &events, this);
  }
- void global(unsigned global,const char* type,const spa_dict* props) {
+ void global(unsigned global, const char* type, const spa_dict* props) {
   if (!props) return;
-  if (std::strcmp(type,PW_TYPE_INTERFACE_Node)==0) {
-   const char* name=spa_dict_lookup(props,PW_KEY_NODE_NAME);
-   const char* serial=spa_dict_lookup(props,PW_KEY_OBJECT_SERIAL);
-   if (name && serial && std::strcmp(name,"mmltk-test-monitor")==0) {
+  if (std::strcmp(type, PW_TYPE_INTERFACE_Node) == 0) {
+   const char* name = spa_dict_lookup(props, PW_KEY_NODE_NAME);
+   const char* serial = spa_dict_lookup(props, PW_KEY_OBJECT_SERIAL);
+   if (name && serial && std::strcmp(name, "mmltk-test-monitor") == 0) {
     std::lock_guard lock(mutex);
-    id=global; object_serial=std::stoull(serial); registered=true; ready.notify_all();
+    id = global;
+    object_serial = std::stoull(serial);
+    registered = true;
+    ready.notify_all();
    }
-   const char* category=spa_dict_lookup(props,PW_KEY_MEDIA_CATEGORY);
-   if (!category || std::strcmp(category,"Capture")!=0 || consumer) return;
-   consumer=static_cast<pw_node*>(pw_registry_bind(registry,global,PW_TYPE_INTERFACE_Node,PW_VERSION_NODE,0));
-   check(consumer!=nullptr,"inspect requested monitor route");
-   consumer_id=global;
-   static const pw_node_events events{.version=PW_VERSION_NODE_EVENTS,.info=[](void* data,const pw_node_info* info) {
-    handle(data,[&](Impl& s){
-     if (!info->props) return;
-     const char* target=spa_dict_lookup(info->props,PW_KEY_TARGET_OBJECT);
-     const char* legacy=spa_dict_lookup(info->props,PW_KEY_NODE_TARGET);
-     s.serial_route=target && target==std::to_string(s.object_serial);
-     s.targeted=target ? s.serial_route.load() : legacy && legacy==std::to_string(s.id);
-     s.link_consumer();
-    });
-   }};
-   pw_node_add_listener(consumer,&consumer_hook,&events,this);
-  } else if (std::strcmp(type,PW_TYPE_INTERFACE_Port)==0) {
-   const char* direction=spa_dict_lookup(props,PW_KEY_PORT_DIRECTION);
-   const char* node=spa_dict_lookup(props,PW_KEY_NODE_ID);
-   if (direction && node && std::strcmp(direction,"in")==0 && node==std::to_string(consumer_id)) {
-    input_port=global; link_consumer();
+   const char* category = spa_dict_lookup(props, PW_KEY_MEDIA_CATEGORY);
+   if (!category || std::strcmp(category, "Capture") != 0 || consumer) return;
+   consumer = static_cast<pw_node*>(pw_registry_bind(registry, global, PW_TYPE_INTERFACE_Node, PW_VERSION_NODE, 0));
+   check(consumer != nullptr, "inspect requested monitor route");
+   consumer_id = global;
+   static const auto events = [] {
+    pw_node_events callbacks{};
+    callbacks.version = PW_VERSION_NODE_EVENTS;
+    callbacks.info = [](void* data, const pw_node_info* info) {
+     handle(data, [&](Impl& s) {
+      if (!info->props) return;
+      const char* target = spa_dict_lookup(info->props, PW_KEY_TARGET_OBJECT);
+      const char* legacy = spa_dict_lookup(info->props, PW_KEY_NODE_TARGET);
+      s.serial_route = target && target == std::to_string(s.object_serial);
+      s.targeted = target ? s.serial_route.load() : legacy && legacy == std::to_string(s.id);
+      s.link_consumer();
+     });
+    };
+    return callbacks;
+   }();
+   pw_node_add_listener(consumer, &consumer_hook, &events, this);
+  } else if (std::strcmp(type, PW_TYPE_INTERFACE_Port) == 0) {
+   const char* direction = spa_dict_lookup(props, PW_KEY_PORT_DIRECTION);
+   const char* node = spa_dict_lookup(props, PW_KEY_NODE_ID);
+   if (direction && node && std::strcmp(direction, "in") == 0 && node == std::to_string(consumer_id)) {
+    input_port = global;
+    link_consumer();
    }
   }
  }
  void remove_consumer() {
-  if (link) pw_proxy_destroy(std::exchange(link,nullptr));
-  if (consumer) pw_proxy_destroy(reinterpret_cast<pw_proxy*>(std::exchange(consumer,nullptr)));
-  consumer_id=input_port=PW_ID_ANY; targeted=false;
+  if (link) pw_proxy_destroy(std::exchange(link, nullptr));
+  if (consumer) pw_proxy_destroy(reinterpret_cast<pw_proxy*>(std::exchange(consumer, nullptr)));
+  consumer_id = input_port = PW_ID_ANY;
+  targeted = false;
  }
  void start(const std::filesystem::path& dir) {
-  check(pattern.width && pattern.height && pattern.width<=8192 && pattern.height<=8192 &&
-        pattern.inset<=(std::min(pattern.width,pattern.height)-1)/2 && pattern.transform<8,"invalid producer geometry");
-  pw_init(nullptr,nullptr);
-  socket=dir/"pipewire";
-  const auto config=dir/"daemon.conf";
+  check(pattern.width && pattern.height && pattern.width <= 8192 && pattern.height <= 8192 && pattern.inset <= (std::min(pattern.width, pattern.height) - 1) / 2 && pattern.transform < 8,
+   "invalid producer geometry");
+  pw_init(nullptr, nullptr);
+  socket = dir / "pipewire";
+  const auto config = dir / "daemon.conf";
   {
    std::ofstream f(config);
-   f<<"context.properties = { core.daemon = true }\n"
-      "context.spa-libs = { support.* = support/libspa-support }\n"
-      "context.modules = [ { name = libpipewire-module-protocol-native args = { sockets = [ { name = \""<<socket.string()<<"\" } ] } } "
-      "{ name = libpipewire-module-client-node } { name = libpipewire-module-link-factory } { name = libpipewire-module-access args = { access.legacy = true } } ]\n";
-   check(static_cast<bool>(f),"write private daemon configuration");
+   f << "context.properties = { core.daemon = true }\n"
+        "context.spa-libs = { support.* = support/libspa-support }\n"
+        "context.modules = [ { name = libpipewire-module-protocol-native args = { sockets = [ { name = \""
+     << socket.string()
+     << "\" } ] } } "
+        "{ name = libpipewire-module-client-node } { name = libpipewire-module-link-factory } { name = libpipewire-module-access args = { access.legacy = true } } ]\n";
+   check(static_cast<bool>(f), "write private daemon configuration");
   }
   if (!pattern.render_node.empty()) {
-   render.reset(::open(pattern.render_node.c_str(),O_RDWR|O_CLOEXEC));
-   if (render.get()<0) throw FixtureDmaUnavailable("cannot open fixture DRM node "+pattern.render_node);
-   gbm=gbm_create_device(render.get());
-   if (!gbm) throw FixtureDmaUnavailable("cannot create GBM fixture device on "+pattern.render_node);
-   first_dma=allocate_storage(true);
+   render.reset(::open(pattern.render_node.c_str(), O_RDWR | O_CLOEXEC));
+   if (render.get() < 0) throw FixtureDmaUnavailable("cannot open fixture DRM node " + pattern.render_node);
+   gbm = gbm_create_device(render.get());
+   if (!gbm) throw FixtureDmaUnavailable("cannot create GBM fixture device on " + pattern.render_node);
+   first_dma = allocate_storage(true);
   }
-  loop=pw_thread_loop_new("screen-test",nullptr);
-  check(loop!=nullptr,"create producer loop");
-  auto* pw=pw_thread_loop_get_loop(loop);
-  context=pw_context_new(pw,pw_properties_new(PW_KEY_CONFIG_NAME,config.c_str(),nullptr),0);
-  check(context!=nullptr,"start private PipeWire server");
-  core=pw_context_connect_self(context,nullptr,0);
-  check(core!=nullptr,"attach fixture producer");
-  static const pw_core_events core_events{.version=PW_VERSION_CORE_EVENTS,.error=[](void* data,unsigned,int,int res,const char* why){
-   handle(data,[&](Impl& s){ if (!s.retiring) s.fail(std::string(why ? why : "producer core error")+": "+spa_strerror(res)); });
-  }};
-  pw_core_add_listener(core,&core_hook,&core_events,this);
-  registry=pw_core_get_registry(core,PW_VERSION_REGISTRY,0);
-  check(registry!=nullptr,"open fixture registry");
-  static const pw_registry_events registry_events{.version=PW_VERSION_REGISTRY_EVENTS,
-   .global=[](void* data,unsigned id,unsigned,const char* type,unsigned,const spa_dict* props){ handle(data,[&](Impl& s){ s.global(id,type,props); }); },
-   .global_remove=[](void* data,unsigned id){ auto& s=*static_cast<Impl*>(data); if (id==s.id) s.registered=false; if (id==s.consumer_id) s.remove_consumer(); }};
-  pw_registry_add_listener(registry,&registry_hook,&registry_events,this);
-  cadence=pw_loop_add_timer(pw,+[](void* data,std::uint64_t){ auto& s=*static_cast<Impl*>(data); if (s.stream) pw_stream_trigger_process(s.stream); },this);
-  check(cadence!=nullptr,"create fixture frame clock");
-  stream=pw_stream_new(core,"Fixture monitor",pw_properties_new(PW_KEY_NODE_NAME,"mmltk-test-monitor",PW_KEY_MEDIA_CLASS,"Video/Source",nullptr));
-  check(stream!=nullptr,"create fixture monitor");
-  static const pw_stream_events events{.version=PW_VERSION_STREAM_EVENTS,
-   .state_changed=[](void* data,pw_stream_state,pw_stream_state state,const char* error){
-    handle(data,[&](Impl& s){
-     if (state==PW_STREAM_STATE_ERROR && !s.retiring) s.fail(error ? error : "producer failed");
-     const timespec start{0,1}, interval{0,33333333};
-     bool running=state==PW_STREAM_STATE_STREAMING;
-     pw_loop_update_timer(pw_thread_loop_get_loop(s.loop),s.cadence,running ? const_cast<timespec*>(&start):nullptr,running ? const_cast<timespec*>(&interval):nullptr,false);
+  loop = pw_thread_loop_new("screen-test", nullptr);
+  check(loop != nullptr, "create producer loop");
+  auto* pw = pw_thread_loop_get_loop(loop);
+  context = pw_context_new(pw, pw_properties_new(PW_KEY_CONFIG_NAME, config.c_str(), nullptr), 0);
+  check(context != nullptr, "start private PipeWire server");
+  core = pw_context_connect_self(context, nullptr, 0);
+  check(core != nullptr, "attach fixture producer");
+  static const auto core_events = [] {
+   pw_core_events callbacks{};
+   callbacks.version = PW_VERSION_CORE_EVENTS;
+   callbacks.error = [](void* data, unsigned, int, int res, const char* why) {
+    handle(data, [&](Impl& s) {
+     if (!s.retiring) s.fail(std::string(why ? why : "producer core error") + ": " + spa_strerror(res));
     });
-   },.param_changed=[](void* data,unsigned id,const spa_pod* param){ if (id==SPA_PARAM_Format && param) handle(data,[&](Impl& s){ s.configure(param); }); },
-   .add_buffer=[](void* data,pw_buffer* b){ handle(data,[&](Impl& s){ s.allocate(b); }); },
-   .remove_buffer=[](void* data,pw_buffer* b){
-    auto* buffer=static_cast<Buffer*>(std::exchange(b->user_data,nullptr));
+   };
+   return callbacks;
+  }();
+  pw_core_add_listener(core, &core_hook, &core_events, this);
+  registry = pw_core_get_registry(core, PW_VERSION_REGISTRY, 0);
+  check(registry != nullptr, "open fixture registry");
+  static const pw_registry_events registry_events{.version = PW_VERSION_REGISTRY_EVENTS, .global = [](void* data, unsigned global_id, unsigned, const char* type, unsigned, const spa_dict* props) {
+   handle(data, [&](Impl& s) { s.global(global_id, type, props); });
+  }, .global_remove = [](void* data, unsigned removed_id) {
+   auto& s = *static_cast<Impl*>(data);
+   if (removed_id == s.id) s.registered = false;
+   if (removed_id == s.consumer_id) s.remove_consumer();
+  }};
+  pw_registry_add_listener(registry, &registry_hook, &registry_events, this);
+  cadence = pw_loop_add_timer(pw, +[](void* data, std::uint64_t) {
+   auto& s = *static_cast<Impl*>(data);
+   if (s.stream) pw_stream_trigger_process(s.stream);
+  }, this);
+  check(cadence != nullptr, "create fixture frame clock");
+  stream = pw_stream_new(core, "Fixture monitor", pw_properties_new(PW_KEY_NODE_NAME, "mmltk-test-monitor", PW_KEY_MEDIA_CLASS, "Video/Source", nullptr));
+  check(stream != nullptr, "create fixture monitor");
+  static const auto events = [] {
+   pw_stream_events callbacks{};
+   callbacks.version = PW_VERSION_STREAM_EVENTS;
+   callbacks.state_changed = [](void* data, pw_stream_state, pw_stream_state state, const char* stream_error) {
+    handle(data, [&](Impl& s) {
+     if (state == PW_STREAM_STATE_ERROR && !s.retiring) s.fail(stream_error ? stream_error : "producer failed");
+     const timespec start{0, 1}, interval{0, 33333333};
+     bool running = state == PW_STREAM_STATE_STREAMING;
+     pw_loop_update_timer(pw_thread_loop_get_loop(s.loop), s.cadence, running ? const_cast<timespec*>(&start) : nullptr, running ? const_cast<timespec*>(&interval) : nullptr, false);
+    });
+   };
+   callbacks.param_changed = [](void* data, unsigned parameter_id, const spa_pod* param) {
+    if (parameter_id == SPA_PARAM_Format && param) handle(data, [&](Impl& s) { s.configure(param); });
+   };
+   callbacks.add_buffer = [](void* data, pw_buffer* b) { handle(data, [&](Impl& s) { s.allocate(b); }); };
+   callbacks.remove_buffer = [](void* data, pw_buffer* b) {
+    auto* buffer = static_cast<Buffer*>(std::exchange(b->user_data, nullptr));
     if (!buffer) return;
-    auto& s=*static_cast<Impl*>(data);
-    std::erase(s.buffers,buffer);
+    auto& s = *static_cast<Impl*>(data);
+    std::erase(s.buffers, buffer);
     {
      std::lock_guard lock(s.mutex);
-     s.retired[{buffer->device,buffer->inode}]=buffer->submissions;
+     s.retired[{buffer->device, buffer->inode}] = buffer->submissions;
      s.ready.notify_all();
     }
     delete buffer;
-   },
-   .process=[](void* data){ handle(data,[](Impl& s){ s.produce(); }); }};
-  pw_stream_add_listener(stream,&stream_hook,&events,this);
-  check(offer(true)>=0,"connect producer node");
-  check(pw_thread_loop_start(loop)>=0,"start private monitor loop"); started=true;
+   };
+   callbacks.process = [](void* data) { handle(data, [](Impl& s) { s.produce(); }); };
+   return callbacks;
+  }();
+  pw_stream_add_listener(stream, &stream_hook, &events, this);
+  check(offer(true) >= 0, "connect producer node");
+  check(pw_thread_loop_start(loop) >= 0, "start private monitor loop");
+  started = true;
   std::unique_lock lock(mutex);
-  check(ready.wait_for(lock,std::chrono::seconds(5),[&]{return object_serial || !error.empty();}),"private source registration timeout");
+  check(ready.wait_for(lock, std::chrono::seconds(5), [&] { return object_serial || !error.empty(); }), "private source registration timeout");
   if (!error.empty()) throw std::runtime_error(error);
  }
  void remove() {
-  retiring=true;
+  retiring = true;
   remove_consumer();
-  if (stream) pw_stream_destroy(std::exchange(stream,nullptr));
+  if (stream) pw_stream_destroy(std::exchange(stream, nullptr));
  }
  ~Impl() {
   if (started) pw_thread_loop_stop(loop);
   remove();
-  if (cadence) pw_loop_destroy_source(pw_thread_loop_get_loop(loop),cadence);
+  if (cadence) pw_loop_destroy_source(pw_thread_loop_get_loop(loop), cadence);
   if (registry) pw_proxy_destroy(reinterpret_cast<pw_proxy*>(registry));
   if (core) pw_core_disconnect(core);
   if (context) pw_context_destroy(context);
@@ -367,39 +435,57 @@ struct ScreenProducer::Impl {
   if (gbm) gbm_device_destroy(gbm);
  }
 };
-ScreenProducer::ScreenProducer(const std::filesystem::path& dir,MonitorPattern p) : impl_(std::make_unique<Impl>(std::move(p))) { impl_->start(dir); }
-ScreenProducer::~ScreenProducer()=default;
+ScreenProducer::ScreenProducer(const std::filesystem::path& dir, MonitorPattern p) : impl_(std::make_unique<Impl>(std::move(p))) { impl_->start(dir); }
+ScreenProducer::~ScreenProducer() = default;
 ScopedFd ScreenProducer::connect() const { return impl_->connect(); }
-unsigned ScreenProducer::node() const { std::lock_guard lock(impl_->mutex); return impl_->id; }
-std::uint64_t ScreenProducer::serial() const { std::lock_guard lock(impl_->mutex); return impl_->object_serial; }
-void ScreenProducer::observe(ScreenFixtureObservations& out) const { out.published=impl_->published; out.recycled=impl_->recycled; out.dma=impl_->dma; out.targeted_by_serial=impl_->serial_route; out.producer_registered=impl_->registered; }
+unsigned ScreenProducer::node() const {
+ std::lock_guard lock(impl_->mutex);
+ return impl_->id;
+}
+std::uint64_t ScreenProducer::serial() const {
+ std::lock_guard lock(impl_->mutex);
+ return impl_->object_serial;
+}
+void ScreenProducer::observe(ScreenFixtureObservations& out) const {
+ out.published = impl_->published;
+ out.recycled = impl_->recycled;
+ out.dma = impl_->dma;
+ out.targeted_by_serial = impl_->serial_route;
+ out.producer_registered = impl_->registered;
+}
 std::uint64_t ScreenProducer::submissions(int fd) const {
  struct stat identity{};
- check(fstat(fd,&identity)==0,"identify borrowed fixture FD");
+ check(fstat(fd, &identity) == 0, "identify borrowed fixture FD");
  LoopLock lock(impl_->loop);
- for (const auto* b:impl_->buffers)
-  if (b->device==identity.st_dev && b->inode==identity.st_ino) return b->submissions;
+ for (const auto* b : impl_->buffers)
+  if (b->device == identity.st_dev && b->inode == identity.st_ino) return b->submissions;
  std::lock_guard observed(impl_->mutex);
- return impl_->retired.at({identity.st_dev,identity.st_ino});
+ return impl_->retired.at({identity.st_dev, identity.st_ino});
 }
 bool ScreenProducer::wait_for_recycle(std::chrono::milliseconds timeout) const {
  std::unique_lock lock(impl_->mutex);
- const auto before=impl_->recycled.load();
- return impl_->ready.wait_for(lock,timeout,[&]{return impl_->recycled.load()>before;});
+ const auto before = impl_->recycled.load();
+ return impl_->ready.wait_for(lock, timeout, [&] { return impl_->recycled.load() > before; });
 }
-void ScreenProducer::set_neutral(NeutralSignal signal) { LoopLock lock(impl_->loop); impl_->neutral=signal; }
-bool ScreenProducer::wait_for_retirement(int fd,std::chrono::milliseconds timeout) const {
- struct stat identity{};
- check(fstat(fd,&identity)==0,"identify retiring fixture buffer");
- std::unique_lock lock(impl_->mutex);
- return impl_->ready.wait_for(lock,timeout,[&]{return impl_->retired.contains({identity.st_dev,identity.st_ino});});
-}
-void ScreenProducer::remove() { LoopLock lock(impl_->loop); impl_->remove(); }
-void ScreenProducer::change(MonitorPattern p) {
- check(p.width && p.height && p.width<=8192 && p.height<=8192 && 2*p.inset<std::min(p.width,p.height),"invalid fixture geometry");
+void ScreenProducer::set_neutral(NeutralSignal signal) {
  LoopLock lock(impl_->loop);
- check(impl_->stream!=nullptr && p.render_node==impl_->pattern.render_node,"invalid fixture stream change");
- impl_->pattern=std::move(p);
- check(impl_->offer(false)>=0,"change fixture monitor format");
+ impl_->neutral = signal;
+}
+bool ScreenProducer::wait_for_retirement(int fd, std::chrono::milliseconds timeout) const {
+ struct stat identity{};
+ check(fstat(fd, &identity) == 0, "identify retiring fixture buffer");
+ std::unique_lock lock(impl_->mutex);
+ return impl_->ready.wait_for(lock, timeout, [&] { return impl_->retired.contains({identity.st_dev, identity.st_ino}); });
+}
+void ScreenProducer::remove() {
+ LoopLock lock(impl_->loop);
+ impl_->remove();
+}
+void ScreenProducer::change(MonitorPattern p) {
+ check(p.width && p.height && p.width <= 8192 && p.height <= 8192 && 2 * p.inset < std::min(p.width, p.height), "invalid fixture geometry");
+ LoopLock lock(impl_->loop);
+ check(impl_->stream != nullptr && p.render_node == impl_->pattern.render_node, "invalid fixture stream change");
+ impl_->pattern = std::move(p);
+ check(impl_->offer(false) >= 0, "change fixture monitor format");
 }
 }  // namespace mmltk::backend::media::capture::test_support

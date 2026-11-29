@@ -1,5 +1,4 @@
 #pragma once
-
 #include <gio/gio.h>
 #include <cstdint>
 #include <functional>
@@ -7,7 +6,6 @@
 #include <string>
 #include "src/backend/media/capture/status.h"
 #include "src/common/io/scoped_fd.h"
-
 namespace mmltk::backend::media::capture::detail {
 struct AuthorizedMonitor final {
  common::io::ScopedFd remote;
@@ -21,6 +19,7 @@ public:
  ScreenCastPortal(const ScreenCastPortal&) = delete;
  ScreenCastPortal& operator=(const ScreenCastPortal&) = delete;
  Status open(const std::string& address, AuthorizedMonitor&);
+
 private:
  Status request(const char* method, GVariantBuilder& options, GVariant** results);
  Status error(const char* operation, GError*);

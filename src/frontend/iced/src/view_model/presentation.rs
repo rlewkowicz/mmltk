@@ -1,5 +1,7 @@
 use super::*;
-use crate::generated::{LiveCaptureFacts, LiveCaptureMode, LiveFrameGeometry, LiveImageMetadata, LiveSource};
+use crate::generated::{
+    LiveCaptureFacts, LiveCaptureMode, LiveFrameGeometry, LiveImageMetadata, LiveSource,
+};
 use crate::presentation_surface::{self, Surface};
 
 #[derive(Debug, Clone, Copy, Default)]
@@ -94,19 +96,26 @@ impl ApplicationModel {
     }
 
     pub(crate) fn set_drawable_live(&mut self, surface: Option<Surface>) {
-        self.presentation_model.drawable_live = surface.and_then(presentation_surface::drawable_prediction)
+        self.presentation_model.drawable_live = surface
+            .and_then(presentation_surface::drawable_prediction)
             .and_then(|(surface, objects)| {
                 let input = objects.live_metadata()?;
-                (objects.input_frame().source.kind == PresentationSourceKind::Live).then(|| (surface, input.clone()))
+                (objects.input_frame().source.kind == PresentationSourceKind::Live)
+                    .then(|| (surface, input.clone()))
             });
     }
 
     pub(crate) fn live_preview_matches(&self) -> bool {
-        self.presentation_model.drawable_live.as_ref().is_some_and(|(surface, image)| self.live_preview_for(*surface, image))
+        self.presentation_model
+            .drawable_live
+            .as_ref()
+            .is_some_and(|(surface, image)| self.live_preview_for(*surface, image))
     }
 
     pub(crate) fn live_preview_for(&self, surface: Surface, candidate: &LiveImageMetadata) -> bool {
-        let Some(snapshot) = self.live_snapshot.as_ref() else { return false };
+        let Some(snapshot) = self.live_snapshot.as_ref() else {
+            return false;
+        };
         snapshot.running
             && snapshot.capture.mode == LiveCaptureMode::Editing
             && matching_screen_preview(&snapshot.capture, &candidate.capture)
@@ -118,12 +127,18 @@ impl ApplicationModel {
             return selected == LiveSource::Screen;
         }
         self.live_snapshot.as_ref().is_some_and(|state| {
-            state.running && state.capture.source == LiveSource::Screen
+            state.running
+                && state.capture.source == LiveSource::Screen
                 && (state.capture.mode != LiveCaptureMode::Processing
                     || self.has_pending(ApplicationIntentEndpoint::LiveBeginCropEdit)
                     || state.croppending
-                    || self.presentation_model.drawable_live.as_ref()
-                        .is_some_and(|(_, image)| matching_screen_preview(&state.capture, &image.capture)))
+                    || self
+                        .presentation_model
+                        .drawable_live
+                        .as_ref()
+                        .is_some_and(|(_, image)| {
+                            matching_screen_preview(&state.capture, &image.capture)
+                        }))
         })
     }
 
@@ -135,10 +150,7 @@ impl ApplicationModel {
         })
     }
 
-    fn live_drawn_product(
-        &self,
-        state: &LiveSnapshot,
-    ) -> Option<(Surface, VisualFrame)> {
+    fn live_drawn_product(&self, state: &LiveSnapshot) -> Option<(Surface, VisualFrame)> {
         let (surface, drawn, input) = presentation_surface::drawn_live()?;
         if state.running && state.capture.source == LiveSource::VideoDevice {
             return (input.capture.source == LiveSource::VideoDevice
@@ -164,7 +176,10 @@ impl ApplicationModel {
             .then_some((surface, drawn))
     }
 
-    pub(crate) fn viewer_annotation_request(&self, page: FeatureId) -> Option<crate::generated::AnnotationOpen> {
+    pub(crate) fn viewer_annotation_request(
+        &self,
+        page: FeatureId,
+    ) -> Option<crate::generated::AnnotationOpen> {
         if page == FeatureId::Live {
             let (surface, drawn) = self.live_drawn_product(self.live_receiver_snapshot()?)?;
             return Some(surface.annotation_request(&drawn));
@@ -192,7 +207,7 @@ impl ApplicationModel {
             if state.running && state.capture.source == LiveSource::VideoDevice {
                 return (state.frame.source.kind == PresentationSourceKind::Live
                     && Self::valid_visual_source(&state.frame).is_some())
-                    .then_some((&state.frame, &state.document));
+                .then_some((&state.frame, &state.document));
             }
             self.live_drawn_product(state)?;
             let (_, image) = self.presentation_model.drawable_live.as_ref()?;
@@ -530,7 +545,13 @@ mod tests {
             state.frame = crop.frame.clone();
             model.live_snapshot = Some(state);
             assert_eq!(model.viewer_base_source().unwrap().0, &crop.frame);
-            assert_eq!(model.viewer_annotation_request(FeatureId::Live).unwrap().source, crop.frame);
+            assert_eq!(
+                model
+                    .viewer_annotation_request(FeatureId::Live)
+                    .unwrap()
+                    .source,
+                crop.frame
+            );
             drop(current_read);
             assert!(model.viewer_base_source().is_none());
             assert!(model.viewer_annotation_request(FeatureId::Live).is_none());
@@ -1269,10 +1290,16 @@ mod tests {
                     let image = live_image(snapshot, source.revision, false);
                     let document = snapshot.document.clone();
                     let surface = live_surface(&image, 1);
-                    assert!(crate::presentation_surface::accept_publication(surface.frame.unwrap()));
-                    _camera_read = crate::presentation_surface::test_sample_read(surface.frame.unwrap());
+                    assert!(crate::presentation_surface::accept_publication(
+                        surface.frame.unwrap()
+                    ));
+                    _camera_read =
+                        crate::presentation_surface::test_sample_read(surface.frame.unwrap());
                     model.set_drawable_live(Some(surface));
-                    presentation_surface::record_workspace_draw(surface, presentation_surface::Placement::Contain);
+                    presentation_surface::record_workspace_draw(
+                        surface,
+                        presentation_surface::Placement::Contain,
+                    );
                     document
                 }
                 _ => unreachable!(),

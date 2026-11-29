@@ -187,9 +187,8 @@ pub fn product_actions<'a>(
         .spacing(7),
         container(
             button("Open in Annotation").on_press_maybe(
-                (annotation_available
-                    && model.viewer_annotation_request(page).is_some())
-                .then_some(ProductAction::Annotate)
+                (annotation_available && model.viewer_annotation_request(page).is_some())
+                    .then_some(ProductAction::Annotate)
             )
         )
         .id(annotate),

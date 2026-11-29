@@ -142,7 +142,8 @@ impl App {
 
     pub(super) fn copy_viewer_to_annotation(&mut self) -> bool {
         self.submit_annotation_open(
-            self.model.viewer_annotation_request(self.workspace.active()),
+            self.model
+                .viewer_annotation_request(self.workspace.active()),
             self.model.annotation_import_available(),
         )
     }

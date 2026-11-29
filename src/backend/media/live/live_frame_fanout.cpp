@@ -9,7 +9,8 @@
 #include <stdexcept>
 #include <utility>
 namespace mmltk::backend::media::live {
-LiveFrameFanout::LiveFrameFanout(LiveVideoIngress& ingress, const std::uint32_t count, const std::uint32_t width, const std::uint32_t height, LivePhysicalCudaContext cuda, const bool analyze, const bool raw)
+LiveFrameFanout::LiveFrameFanout(
+ LiveVideoIngress& ingress, const std::uint32_t count, const std::uint32_t width, const std::uint32_t height, LivePhysicalCudaContext cuda, const bool analyze, const bool raw)
     : ingress_(ingress),
       cuda_(std::move(cuda)),
       raw_cache_(raw ? std::make_unique<LiveRawFrameCache>(count, width, height, cuda_) : nullptr),
@@ -191,7 +192,9 @@ bool LiveFrameFanout::settle_source_reads(FanoutSlot* const analysis, FanoutSlot
 bool LiveFrameFanout::begin_raw_readback(LiveRawFrameReadbackWork work) { return raw_cache_ && raw_cache_->begin_readback(work); }
 std::optional<LiveRawFrameReadbackResult> LiveFrameFanout::take_raw_readback_result() noexcept { return raw_cache_ ? raw_cache_->take_readback_result() : std::nullopt; }
 std::optional<LiveRawFrameReadbackResult> LiveFrameFanout::settle_raw_readback() noexcept { return raw_cache_ ? raw_cache_->settle_readback() : std::nullopt; }
-void LiveFrameFanout::set_raw_readback_listener(std::function<void()> listener) { if (raw_cache_) raw_cache_->set_ready_listener(std::move(listener)); }
+void LiveFrameFanout::set_raw_readback_listener(std::function<void()> listener) {
+ if (raw_cache_) raw_cache_->set_ready_listener(std::move(listener));
+}
 void LiveFrameFanout::set_ready_listener(std::function<void()> listener) { ready_.set_listener(std::move(listener)); }
 LiveFrameFanout::Status LiveFrameFanout::status() const noexcept {
  return {running_.load(std::memory_order_acquire), fanned_.load(std::memory_order_relaxed), dropped_.load(std::memory_order_relaxed), replaced_.load(std::memory_order_relaxed)};

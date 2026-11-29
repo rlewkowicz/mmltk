@@ -19,34 +19,57 @@
 #include <utility>
 #include <spdlog/spdlog.h>
 import mmltk.common.logging.mmltk_logging;
-
 namespace mmltk::backend::media::live {
 namespace {
 using capture::ScreenFrame;
 using capture::Status;
 using capture::StatusCode;
-template<class Function> Function egl_function(const char* name) { return reinterpret_cast<Function>(eglGetProcAddress(name)); }
+template <class Function>
+Function egl_function(const char* name) {
+ return reinterpret_cast<Function>(eglGetProcAddress(name));
+}
 Status cuda_status(cudaError_t result, const char* action) {
- return result == cudaSuccess ? Status::Ok() : Status{StatusCode::kCudaError, std::string(action) + ": " + cudaGetErrorString(result) + " (CUDA status " + std::to_string(static_cast<int>(result)) + ")"};
+ return result == cudaSuccess ? Status::Ok()
+                              : Status{StatusCode::kCudaError, std::string(action) + ": " + cudaGetErrorString(result) + " (CUDA status " + std::to_string(static_cast<int>(result)) + ")"};
 }
-Status graphics_error(const char* action, unsigned error, StatusCode code=StatusCode::kCudaError) {
- return {code, std::string(action) + ": " + std::to_string(error)};
-}
+Status graphics_error(const char* action, unsigned error, StatusCode code = StatusCode::kCudaError) { return {code, std::string(action) + ": " + std::to_string(error)}; }
 Status withdrawn_crop() { return {StatusCode::kNotReady, "Live crop change was superseded"}; }
-struct Point { int x, y; };
+struct Point {
+ int x, y;
+};
 struct Sampling {
  Point origin, dx, dy;
  Sampling(const capture::ScreenGeometry& g, imaging::VisualRegion crop) {
   const int w = static_cast<int>(g.visible.width), h = static_cast<int>(g.visible.height);
   switch (g.transform % 4U) {
-   case 0: origin={0,0}; dx={1,0}; dy={0,1}; break;
-   case 1: origin={w-1,0}; dx={0,1}; dy={-1,0}; break;
-   case 2: origin={w-1,h-1}; dx={-1,0}; dy={0,-1}; break;
-   default: origin={0,h-1}; dx={0,-1}; dy={1,0}; break;
+   case 0:
+    origin = {0, 0};
+    dx = {1, 0};
+    dy = {0, 1};
+    break;
+   case 1:
+    origin = {w - 1, 0};
+    dx = {0, 1};
+    dy = {-1, 0};
+    break;
+   case 2:
+    origin = {w - 1, h - 1};
+    dx = {-1, 0};
+    dy = {0, -1};
+    break;
+   default:
+    origin = {0, h - 1};
+    dx = {0, -1};
+    dy = {1, 0};
+    break;
   }
-  if (g.transform & 4U) { origin.x=w-1-origin.x; dx.x=-dx.x; dy.x=-dy.x; }
-  origin.x += static_cast<int>(g.visible.x) + dx.x*static_cast<int>(crop.x) + dy.x*static_cast<int>(crop.y);
-  origin.y += static_cast<int>(g.visible.y) + dx.y*static_cast<int>(crop.x) + dy.y*static_cast<int>(crop.y);
+  if (g.transform & 4U) {
+   origin.x = w - 1 - origin.x;
+   dx.x = -dx.x;
+   dy.x = -dy.x;
+  }
+  origin.x += static_cast<int>(g.visible.x) + dx.x * static_cast<int>(crop.x) + dy.x * static_cast<int>(crop.y);
+  origin.y += static_cast<int>(g.visible.y) + dx.y * static_cast<int>(crop.x) + dy.y * static_cast<int>(crop.y);
  }
 };
 constexpr char vertex[] = R"(#version 330 core
@@ -68,7 +91,10 @@ GLuint shader(GLenum type, const char* text) {
  glCompileShader(result);
  GLint ok{};
  glGetShaderiv(result, GL_COMPILE_STATUS, &ok);
- if (!ok) { glDeleteShader(result); return 0; }
+ if (!ok) {
+  glDeleteShader(result);
+  return 0;
+ }
  return result;
 }
 struct Current {
@@ -77,21 +103,19 @@ struct Current {
  EGLContext previous = eglGetCurrentContext();
  EGLSurface draw = eglGetCurrentSurface(EGL_DRAW), read = eglGetCurrentSurface(EGL_READ);
  bool bound{};
-
  Status bind(EGLContext context) {
   bound = eglMakeCurrent(display, EGL_NO_SURFACE, EGL_NO_SURFACE, context);
   return bound ? Status{} : graphics_error("bind screen GL context", eglGetError());
  }
  Status restore() const {
   Status failure;
-  if (bound && !eglMakeCurrent(display, EGL_NO_SURFACE, EGL_NO_SURFACE, EGL_NO_CONTEXT))
-   failure = graphics_error("unbind screen GL context", eglGetError());
+  if (bound && !eglMakeCurrent(display, EGL_NO_SURFACE, EGL_NO_SURFACE, EGL_NO_CONTEXT)) failure = graphics_error("unbind screen GL context", eglGetError());
   if (!eglBindAPI(api)) return graphics_error("restore previous EGL API", eglGetError());
-  if (previous != EGL_NO_CONTEXT && !eglMakeCurrent(previous_display, draw, read, previous))
-   return graphics_error("restore previous EGL context and surfaces", eglGetError());
+  if (previous != EGL_NO_CONTEXT && !eglMakeCurrent(previous_display, draw, read, previous)) return graphics_error("restore previous EGL context and surfaces", eglGetError());
   return failure;
  }
- template<class Operation> Status run(bool& unsafe, Operation operation) {
+ template <class Operation>
+ Status run(bool& unsafe, Operation operation) {
   if (!eglBindAPI(EGL_OPENGL_API)) return graphics_error("select screen EGL API", eglGetError());
   Status result;
   try {
@@ -109,7 +133,7 @@ struct Current {
   return restored;
  }
 };
-}
+}  // namespace
 struct ScreenFrameTransfer::Impl {
  int device;
  EGLDisplay display = EGL_NO_DISPLAY;
@@ -132,13 +156,12 @@ struct ScreenFrameTransfer::Impl {
  bool release_failed{};
  capture::ScreenFrameLease held;
  std::shared_ptr<const void> unsafe_source;
- cudaError_t last_error=cudaSuccess;
+ cudaError_t last_error = cudaSuccess;
  std::unique_ptr<frameworks::gpu::PinnedHostBuffer> pinned;
  std::vector<capture::ScreenDmaFormat> formats;
-
- Status checked(cudaError_t value,const char* action) {
-  if (value!=cudaSuccess) last_error=value;
-  return cuda_status(value,action);
+ Status checked(cudaError_t value, const char* action) {
+  if (value != cudaSuccess) last_error = value;
+  return cuda_status(value, action);
  }
  explicit Impl(int selected) : device(selected) {
   int active{};
@@ -146,7 +169,8 @@ struct ScreenFrameTransfer::Impl {
   const auto status = cudaEventCreateWithFlags(&done, cudaEventDisableTiming);
   if (status != cudaSuccess) throw std::runtime_error(cuda_status(status, "create screen completion event").message);
  }
- template<class Operation> Status with_context(Operation operation) {
+ template <class Operation>
+ Status with_context(Operation operation) {
   Current current{display};
   return current.run(release_failed, [&]() -> Status {
    if (auto bound = current.bind(context); !bound.ok()) return bound;
@@ -169,49 +193,59 @@ struct ScreenFrameTransfer::Impl {
   if (!devices(count, inventory.data(), &count)) return {};
   for (auto d : inventory) {
    EGLAttrib index{};
-   if (attribute(d, EGL_CUDA_DEVICE_NV, &index) && index == device) { display = platform(EGL_PLATFORM_DEVICE_EXT, d, nullptr); break; }
+   if (attribute(d, EGL_CUDA_DEVICE_NV, &index) && index == device) {
+    display = platform(EGL_PLATFORM_DEVICE_EXT, d, nullptr);
+    break;
+   }
   }
   if (display == EGL_NO_DISPLAY || !eglInitialize(display, nullptr, nullptr)) return {};
-  initialized=true;
+  initialized = true;
   Current current{display};
   return current.run(release_failed, [&]() -> Status {
    EGLConfig config{};
-   const EGLint config_attributes[]{EGL_RENDERABLE_TYPE,EGL_OPENGL_BIT,EGL_SURFACE_TYPE,EGL_PBUFFER_BIT,EGL_NONE};
+   const EGLint config_attributes[]{EGL_RENDERABLE_TYPE, EGL_OPENGL_BIT, EGL_SURFACE_TYPE, EGL_PBUFFER_BIT, EGL_NONE};
    if (!eglChooseConfig(display, config_attributes, &config, 1, &count) || !count) return {};
-   const EGLint attributes[]{EGL_CONTEXT_MAJOR_VERSION,3,EGL_CONTEXT_MINOR_VERSION,3,EGL_CONTEXT_OPENGL_PROFILE_MASK,EGL_CONTEXT_OPENGL_CORE_PROFILE_BIT,EGL_NONE};
+   const EGLint attributes[]{EGL_CONTEXT_MAJOR_VERSION, 3, EGL_CONTEXT_MINOR_VERSION, 3, EGL_CONTEXT_OPENGL_PROFILE_MASK, EGL_CONTEXT_OPENGL_CORE_PROFILE_BIT, EGL_NONE};
    context = eglCreateContext(display, config, EGL_NO_CONTEXT, attributes);
    if (context == EGL_NO_CONTEXT || !current.bind(context).ok()) return {};
-   std::array<int,16> linked{};
+   std::array<int, 16> linked{};
    unsigned linked_count{};
    if (cudaGLGetDevices(&linked_count, linked.data(), linked.size(), cudaGLDeviceListAll) != cudaSuccess ||
-       std::find(linked.begin(), linked.begin()+linked_count, device) == linked.begin()+linked_count) return {};
-   GLuint vs = shader(GL_VERTEX_SHADER,vertex), fs = shader(GL_FRAGMENT_SHADER,fragment);
+       std::find(linked.begin(), linked.begin() + linked_count, device) == linked.begin() + linked_count)
+    return {};
+   GLuint vs = shader(GL_VERTEX_SHADER, vertex), fs = shader(GL_FRAGMENT_SHADER, fragment);
    if (vs && fs) {
     program = glCreateProgram();
-    glAttachShader(program,vs); glAttachShader(program,fs); glLinkProgram(program);
+    glAttachShader(program, vs);
+    glAttachShader(program, fs);
+    glLinkProgram(program);
    }
-   glDeleteShader(vs); glDeleteShader(fs);
+   glDeleteShader(vs);
+   glDeleteShader(fs);
    GLint linked_program{};
-   if (program) glGetProgramiv(program,GL_LINK_STATUS,&linked_program);
+   if (program) glGetProgramiv(program, GL_LINK_STATUS, &linked_program);
    if (!linked_program) return {};
-   origin_uniform = glGetUniformLocation(program,"origin");
-   dx_uniform = glGetUniformLocation(program,"dx");
-   dy_uniform = glGetUniformLocation(program,"dy");
-   region_uniform = glGetUniformLocation(program,"region");
-   extent_uniform = glGetUniformLocation(program,"extent");
-   glGenVertexArrays(1,&vao); glGenFramebuffers(1,&framebuffer); glGenTextures(1,&input);
+   origin_uniform = glGetUniformLocation(program, "origin");
+   dx_uniform = glGetUniformLocation(program, "dx");
+   dy_uniform = glGetUniformLocation(program, "dy");
+   region_uniform = glGetUniformLocation(program, "region");
+   extent_uniform = glGetUniformLocation(program, "extent");
+   glGenVertexArrays(1, &vao);
+   glGenFramebuffers(1, &framebuffer);
+   glGenTextures(1, &input);
    // Check actual registration before advertising any producer-side allocation.
-   if (auto status = resize(1,1,{}); !status.ok()) return release_failed ? status : Status{};
-   if (!query_formats(display,0,nullptr,&count) || count <= 0) return {};
+   if (auto status = resize(1, 1, {}); !status.ok()) return release_failed ? status : Status{};
+   if (!query_formats(display, 0, nullptr, &count) || count <= 0) return {};
    std::vector<EGLint> fourcc(count);
-   if (!query_formats(display,count,fourcc.data(),&count)) return {};
+   if (!query_formats(display, count, fourcc.data(), &count)) return {};
    for (const EGLint format : fourcc) {
     EGLint n{};
-    if (!query_modifiers(display,format,0,nullptr,nullptr,&n) || n <= 0) continue;
+    if (!query_modifiers(display, format, 0, nullptr, nullptr, &n) || n <= 0) continue;
     std::vector<EGLuint64KHR> values(n);
     std::vector<EGLBoolean> external(n);
-    if (!query_modifiers(display,format,n,values.data(),external.data(),&n)) continue;
-    for (int i=0;i<n;++i) if (!external[i]) formats.push_back({static_cast<unsigned>(format),values[i]});
+    if (!query_modifiers(display, format, n, values.data(), external.data(), &n)) continue;
+    for (int i = 0; i < n; ++i)
+     if (!external[i]) formats.push_back({static_cast<unsigned>(format), values[i]});
    }
    return {};
   });
@@ -232,8 +266,10 @@ struct ScreenFrameTransfer::Impl {
   } else {
    const auto result = cudaGraphicsGLRegisterImage(&candidate_registration, candidate_texture, GL_TEXTURE_2D, cudaGraphicsRegisterFlagsReadOnly);
    status = cuda_status(result, "register screen GL output with CUDA");
-   if (result == cudaErrorMemoryAllocation) status.code = StatusCode::kCapacityRefused;
-   else if (result != cudaSuccess) last_error = result;
+   if (result == cudaErrorMemoryAllocation)
+    status.code = StatusCode::kCapacityRefused;
+   else if (result != cudaSuccess)
+    last_error = result;
   }
   if (status.ok() && withdrawn.stop_requested()) {
    status = checked(cudaGraphicsUnregisterResource(candidate_registration), "retire superseded screen GL registration");
@@ -255,7 +291,7 @@ struct ScreenFrameTransfer::Impl {
     release_failed = true;
     auto rollback = graphics_error("restore screen output after allocation failure", error != GL_NO_ERROR ? error : restored);
     rollback.message += " (" + status.message + ")";
-    last_error = cudaSuccess; // This physical failure was reported by GL.
+    last_error = cudaSuccess;  // This physical failure was reported by GL.
     return rollback;
    }
    candidate_texture = 0;
@@ -264,7 +300,7 @@ struct ScreenFrameTransfer::Impl {
   if (graphics) {
    status = checked(cudaGraphicsUnregisterResource(graphics), "retire prior registered screen GL output");
    if (!status.ok()) {
-    release_failed = true; // Both registrations and their textures remain owned.
+    release_failed = true;  // Both registrations and their textures remain owned.
     return status;
    }
    graphics = nullptr;
@@ -281,15 +317,14 @@ struct ScreenFrameTransfer::Impl {
   return {};
  }
  Status prepare_pages(std::size_t required, std::stop_token withdrawn) {
-  if (pinned && pinned->capacity_bytes()>=required) return {};
+  if (pinned && pinned->capacity_bytes() >= required) return {};
   // The registered-pages owner reserves for both registration and context
   // restoration. Observe a failure there even during partial construction.
   std::shared_ptr<frameworks::gpu::TerminalCudaRetirementOwner> registration;
   try {
-   registration=std::make_shared<frameworks::gpu::TerminalCudaRetirementOwner>(2U);
-   auto candidate=frameworks::gpu::PinnedHostBuffer::ForCurrentDevice(false,registration);
-   if (!candidate->try_ensure_bytes(required))
-    return {StatusCode::kCapacityRefused, "Insufficient memory to register screen transfer pages for " + std::to_string(required) + " bytes"};
+   registration = std::make_shared<frameworks::gpu::TerminalCudaRetirementOwner>(2U);
+   auto candidate = frameworks::gpu::PinnedHostBuffer::ForCurrentDevice(false, registration);
+   if (!candidate->try_ensure_bytes(required)) return {StatusCode::kCapacityRefused, "Insufficient memory to register screen transfer pages for " + std::to_string(required) + " bytes"};
    if (withdrawn.stop_requested()) {
     const auto rollback = checked(static_cast<cudaError_t>(candidate->ReleaseSettled()), "retire superseded registered screen pages");
     if (rollback.ok()) return withdrawn_crop();
@@ -297,145 +332,163 @@ struct ScreenFrameTransfer::Impl {
     return rollback;
    }
    if (pinned) {
-    auto result=checked(static_cast<cudaError_t>(pinned->ReleaseSettled()),"retire settled screen pages");
+    auto result = checked(static_cast<cudaError_t>(pinned->ReleaseSettled()), "retire settled screen pages");
     if (!result.ok()) {
-     release_failed=true;
-     const auto rollback=candidate->ReleaseSettled();
-     if (rollback!=CUDA_SUCCESS) result.message+=" (unused screen pages also failed to retire with CUDA status "+std::to_string(rollback)+")";
+     release_failed = true;
+     const auto rollback = candidate->ReleaseSettled();
+     if (rollback != CUDA_SUCCESS) result.message += " (unused screen pages also failed to retire with CUDA status " + std::to_string(rollback) + ")";
      return result;
     }
    }
-   pinned=std::move(candidate);
+   pinned = std::move(candidate);
   } catch (const std::bad_alloc&) {
    if (release_failed) return cuda_status(last_error, "retire screen page allocation");
-   if (!registration || registration->admission_open())
-    return {StatusCode::kCapacityRefused, "Insufficient memory for screen transfer pages"};
+   if (!registration || registration->admission_open()) return {StatusCode::kCapacityRefused, "Insufficient memory for screen transfer pages"};
    release_failed = true;
    last_error = registration->fact().first_failure;
    return cuda_status(last_error, "restore screen page allocation");
   } catch (const std::exception& error) {
    if (registration && !registration->admission_open()) {
-    release_failed=true;
-    last_error=registration->fact().first_failure;
+    release_failed = true;
+    last_error = registration->fact().first_failure;
    }
-   return {StatusCode::kCudaError,std::string("prepare device-local registered screen pages: ")+error.what()};
+   return {StatusCode::kCudaError, std::string("prepare device-local registered screen pages: ") + error.what()};
   }
   return {};
  }
  Status shm(const ScreenFrame& frame, imaging::VisualRegion crop, const Sampling& map) {
-  const auto& dst=*target.allocation;
-  const std::size_t row = static_cast<std::size_t>(target.width)*3;
-  auto* const staging=static_cast<std::uint8_t*>(pinned->data());
+  const auto& dst = *target.allocation;
+  const std::size_t row = static_cast<std::size_t>(target.width) * 3;
+  auto* const staging = static_cast<std::uint8_t*>(pinned->data());
   const auto& plane = frame.planes[0];
-  const auto step = [&](Point p) -> std::ptrdiff_t { return static_cast<std::ptrdiff_t>(p.y)*plane.stride + static_cast<std::ptrdiff_t>(p.x)*frame.bytes_per_pixel; };
+  const auto step = [&](Point p) -> std::ptrdiff_t { return static_cast<std::ptrdiff_t>(p.y) * plane.stride + static_cast<std::ptrdiff_t>(p.x) * frame.bytes_per_pixel; };
   const auto dx = step(map.dx), dy = step(map.dy);
   const auto* origin = plane.first_row + step(map.origin);
-  for (unsigned y=0;y<target.height;++y) {
-   const auto* line = origin + dy * static_cast<std::ptrdiff_t>(y*crop.height/target.height);
-   auto* output = staging + y*row;
-   if (dx == 3 && frame.bgr && crop.width == target.width) { std::memcpy(output,line,row); continue; }
-   for (unsigned x=0;x<target.width;++x) {
-    const auto* pixel = line + dx*static_cast<std::ptrdiff_t>(x*crop.width/target.width);
-    output[3*x] = pixel[frame.bgr ? 0 : 2];
-    output[3*x+1] = pixel[1];
-    output[3*x+2] = pixel[frame.bgr ? 2 : 0];
+  for (unsigned y = 0; y < target.height; ++y) {
+   const auto* line = origin + dy * static_cast<std::ptrdiff_t>(y * crop.height / target.height);
+   auto* output = staging + y * row;
+   if (dx == 3 && frame.bgr && crop.width == target.width) {
+    std::memcpy(output, line, row);
+    continue;
+   }
+   for (unsigned x = 0; x < target.width; ++x) {
+    const auto* pixel = line + dx * static_cast<std::ptrdiff_t>(x * crop.width / target.width);
+    output[3 * x] = pixel[frame.bgr ? 0 : 2];
+    output[3 * x + 1] = pixel[1];
+    output[3 * x + 2] = pixel[frame.bgr ? 2 : 0];
    }
   }
   pending = true;
-  return checked(cudaMemcpy2DAsync(dst.bgr,dst.pitch,staging,row,row,target.height,cudaMemcpyHostToDevice,dst.stream),"upload sampled screen");
+  return checked(cudaMemcpy2DAsync(dst.bgr, dst.pitch, staging, row, row, target.height, cudaMemcpyHostToDevice, dst.stream), "upload sampled screen");
  }
  Status draw(const ScreenFrame& frame, imaging::VisualRegion crop, const Sampling& map) {
-  const auto& dst=*target.allocation;
-  constexpr std::array fd{EGL_DMA_BUF_PLANE0_FD_EXT,EGL_DMA_BUF_PLANE1_FD_EXT,EGL_DMA_BUF_PLANE2_FD_EXT,EGL_DMA_BUF_PLANE3_FD_EXT};
-  constexpr std::array offset{EGL_DMA_BUF_PLANE0_OFFSET_EXT,EGL_DMA_BUF_PLANE1_OFFSET_EXT,EGL_DMA_BUF_PLANE2_OFFSET_EXT,EGL_DMA_BUF_PLANE3_OFFSET_EXT};
-  constexpr std::array pitch{EGL_DMA_BUF_PLANE0_PITCH_EXT,EGL_DMA_BUF_PLANE1_PITCH_EXT,EGL_DMA_BUF_PLANE2_PITCH_EXT,EGL_DMA_BUF_PLANE3_PITCH_EXT};
-  constexpr std::array low{EGL_DMA_BUF_PLANE0_MODIFIER_LO_EXT,EGL_DMA_BUF_PLANE1_MODIFIER_LO_EXT,EGL_DMA_BUF_PLANE2_MODIFIER_LO_EXT,EGL_DMA_BUF_PLANE3_MODIFIER_LO_EXT};
-  constexpr std::array high{EGL_DMA_BUF_PLANE0_MODIFIER_HI_EXT,EGL_DMA_BUF_PLANE1_MODIFIER_HI_EXT,EGL_DMA_BUF_PLANE2_MODIFIER_HI_EXT,EGL_DMA_BUF_PLANE3_MODIFIER_HI_EXT};
-  std::array<EGLint,48> attributes{};
+  const auto& dst = *target.allocation;
+  constexpr std::array fd{EGL_DMA_BUF_PLANE0_FD_EXT, EGL_DMA_BUF_PLANE1_FD_EXT, EGL_DMA_BUF_PLANE2_FD_EXT, EGL_DMA_BUF_PLANE3_FD_EXT};
+  constexpr std::array offset{EGL_DMA_BUF_PLANE0_OFFSET_EXT, EGL_DMA_BUF_PLANE1_OFFSET_EXT, EGL_DMA_BUF_PLANE2_OFFSET_EXT, EGL_DMA_BUF_PLANE3_OFFSET_EXT};
+  constexpr std::array pitch{EGL_DMA_BUF_PLANE0_PITCH_EXT, EGL_DMA_BUF_PLANE1_PITCH_EXT, EGL_DMA_BUF_PLANE2_PITCH_EXT, EGL_DMA_BUF_PLANE3_PITCH_EXT};
+  constexpr std::array low{EGL_DMA_BUF_PLANE0_MODIFIER_LO_EXT, EGL_DMA_BUF_PLANE1_MODIFIER_LO_EXT, EGL_DMA_BUF_PLANE2_MODIFIER_LO_EXT, EGL_DMA_BUF_PLANE3_MODIFIER_LO_EXT};
+  constexpr std::array high{EGL_DMA_BUF_PLANE0_MODIFIER_HI_EXT, EGL_DMA_BUF_PLANE1_MODIFIER_HI_EXT, EGL_DMA_BUF_PLANE2_MODIFIER_HI_EXT, EGL_DMA_BUF_PLANE3_MODIFIER_HI_EXT};
+  std::array<EGLint, 48> attributes{};
   std::size_t n{};
-  auto add = [&](int key,int value){ attributes[n++]=key; attributes[n++]=value; };
-  add(EGL_WIDTH,frame.geometry.buffer_width); add(EGL_HEIGHT,frame.geometry.buffer_height); add(EGL_LINUX_DRM_FOURCC_EXT,frame.format.fourcc);
-  for (unsigned i=0;i<frame.plane_count;++i) {
+  auto add = [&](int key, int value) {
+   attributes[n++] = key;
+   attributes[n++] = value;
+  };
+  add(EGL_WIDTH, frame.geometry.buffer_width);
+  add(EGL_HEIGHT, frame.geometry.buffer_height);
+  add(EGL_LINUX_DRM_FOURCC_EXT, frame.format.fourcc);
+  for (unsigned i = 0; i < frame.plane_count; ++i) {
    const auto& p = frame.planes[i];
-   add(fd[i],p.fd); add(offset[i],p.offset); add(pitch[i],p.stride);
-   if (frame.format.modifier != DRM_FORMAT_MOD_INVALID) { add(low[i],static_cast<int>(frame.format.modifier)); add(high[i],static_cast<int>(frame.format.modifier >> 32)); }
+   add(fd[i], p.fd);
+   add(offset[i], p.offset);
+   add(pitch[i], p.stride);
+   if (frame.format.modifier != DRM_FORMAT_MOD_INVALID) {
+    add(low[i], static_cast<int>(frame.format.modifier));
+    add(high[i], static_cast<int>(frame.format.modifier >> 32));
+   }
   }
-  attributes[n]=EGL_NONE;
-  glBindTexture(GL_TEXTURE_2D,input);
-  glTexParameteri(GL_TEXTURE_2D,GL_TEXTURE_MIN_FILTER,GL_NEAREST);
-  glTexParameteri(GL_TEXTURE_2D,GL_TEXTURE_MAG_FILTER,GL_NEAREST);
-  if (auto error=glGetError(); error!=GL_NO_ERROR) return graphics_error("prepare screen input texture",error);
-  imported = create_image(display,EGL_NO_CONTEXT,EGL_LINUX_DMA_BUF_EXT,nullptr,attributes.data());
+  attributes[n] = EGL_NONE;
+  glBindTexture(GL_TEXTURE_2D, input);
+  glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MIN_FILTER, GL_NEAREST);
+  glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MAG_FILTER, GL_NEAREST);
+  if (auto error = glGetError(); error != GL_NO_ERROR) return graphics_error("prepare screen input texture", error);
+  imported = create_image(display, EGL_NO_CONTEXT, EGL_LINUX_DMA_BUF_EXT, nullptr, attributes.data());
   if (imported == EGL_NO_IMAGE_KHR) {
-   const auto error=eglGetError();
-   const bool incompatible=error==EGL_BAD_MATCH || error==EGL_BAD_ATTRIBUTE || error==EGL_BAD_PARAMETER || error==EGL_BAD_ACCESS;
-   return graphics_error("import screen DMA-BUF",error,incompatible ? StatusCode::kUnsupported : StatusCode::kCudaError);
+   const auto error = eglGetError();
+   const bool incompatible = error == EGL_BAD_MATCH || error == EGL_BAD_ATTRIBUTE || error == EGL_BAD_PARAMETER || error == EGL_BAD_ACCESS;
+   return graphics_error("import screen DMA-BUF", error, incompatible ? StatusCode::kUnsupported : StatusCode::kCudaError);
   }
-  bind_image(GL_TEXTURE_2D,imported);
-  const auto binding=glGetError();
-  if (!destroy_image(display,imported)) {
-   release_failed=true;
-   return graphics_error("release imported screen EGL image",eglGetError());
+  bind_image(GL_TEXTURE_2D, imported);
+  const auto binding = glGetError();
+  if (!destroy_image(display, imported)) {
+   release_failed = true;
+   return graphics_error("release imported screen EGL image", eglGetError());
   }
-  imported=EGL_NO_IMAGE_KHR;
-  if (binding!=GL_NO_ERROR) return graphics_error("bind screen DMA-BUF to 2D texture",binding,binding==GL_INVALID_OPERATION ? StatusCode::kUnsupported : StatusCode::kCudaError);
-  glBindFramebuffer(GL_FRAMEBUFFER,framebuffer);
+  imported = EGL_NO_IMAGE_KHR;
+  if (binding != GL_NO_ERROR) return graphics_error("bind screen DMA-BUF to 2D texture", binding, binding == GL_INVALID_OPERATION ? StatusCode::kUnsupported : StatusCode::kCudaError);
+  glBindFramebuffer(GL_FRAMEBUFFER, framebuffer);
   glDisable(GL_DITHER);
-  glViewport(0,0,target.width,target.height);
+  glViewport(0, 0, target.width, target.height);
   glUseProgram(program);
-  glUniform2i(origin_uniform,map.origin.x,map.origin.y); glUniform2i(dx_uniform,map.dx.x,map.dx.y); glUniform2i(dy_uniform,map.dy.x,map.dy.y);
-  glUniform2i(region_uniform,crop.width,crop.height); glUniform2i(extent_uniform,target.width,target.height);
-  glBindVertexArray(vao); glDrawArrays(GL_TRIANGLES,0,3);
+  glUniform2i(origin_uniform, map.origin.x, map.origin.y);
+  glUniform2i(dx_uniform, map.dx.x, map.dx.y);
+  glUniform2i(dy_uniform, map.dy.x, map.dy.y);
+  glUniform2i(region_uniform, crop.width, crop.height);
+  glUniform2i(extent_uniform, target.width, target.height);
+  glBindVertexArray(vao);
+  glDrawArrays(GL_TRIANGLES, 0, 3);
   drew = true;
-  if (auto error=glGetError(); error!=GL_NO_ERROR) return graphics_error("draw sampled screen to output framebuffer",error);
+  if (auto error = glGetError(); error != GL_NO_ERROR) return graphics_error("draw sampled screen to output framebuffer", error);
   // The producer and EGL use implicit DMA-BUF fences. CUDA mapping orders the
   // consuming stream after the GL draw. No explicit-sync metadata is negotiated.
   pending = true;
-  auto s = checked(cudaGraphicsMapResources(1,&graphics,dst.stream),"map screen GL storage");
+  auto s = checked(cudaGraphicsMapResources(1, &graphics, dst.stream), "map screen GL storage");
   if (!s.ok()) return s;
   mapped = true;
   cudaArray_t array{};
-  s = checked(cudaGraphicsSubResourceGetMappedArray(&array,graphics,0,0),"access screen array");
+  s = checked(cudaGraphicsSubResourceGetMappedArray(&array, graphics, 0, 0), "access screen array");
   if (!s.ok()) return s;
   cudaResourceDesc resource{};
-  resource.resType=cudaResourceTypeArray; resource.res.array.array=array;
-  cudaTextureDesc sampling{}; sampling.readMode=cudaReadModeElementType;
-  s=checked(cudaCreateTextureObject(&reader,&resource,&sampling,nullptr),"create screen texel reader");
+  resource.resType = cudaResourceTypeArray;
+  resource.res.array.array = array;
+  cudaTextureDesc sampling{};
+  sampling.readMode = cudaReadModeElementType;
+  s = checked(cudaCreateTextureObject(&reader, &resource, &sampling, nullptr), "create screen texel reader");
   if (!s.ok()) return s;
-  s=checked(pack_screen_bgr(reader,dst.bgr,dst.pitch,target.width,target.height,dst.stream),"pack screen BGR");
+  s = checked(pack_screen_bgr(reader, dst.bgr, dst.pitch, target.width, target.height, dst.stream), "pack screen BGR");
   if (!s.ok()) return s;
-  s=checked(cudaGraphicsUnmapResources(1,&graphics,dst.stream),"unmap screen GL storage");
+  s = checked(cudaGraphicsUnmapResources(1, &graphics, dst.stream), "unmap screen GL storage");
   mapped = !s.ok();
   return s;
  }
- Status settle(Status* rejected=nullptr) {
+ Status settle(Status* rejected = nullptr) {
   Status status{};
-  if (pending) status=checked(recorded ? cudaEventSynchronize(done) : cudaStreamSynchronize(target.allocation->stream),"settle screen transfer");
+  if (pending) status = checked(recorded ? cudaEventSynchronize(done) : cudaStreamSynchronize(target.allocation->stream), "settle screen transfer");
   // A remaining unmap uses the issuing stream. Otherwise the destination is
   // independent of all later GL/source or local-handle retirement.
-  if (status.ok() && !mapped) target={};
+  if (status.ok() && !mapped) target = {};
   if (drew && (!recorded || !status.ok())) {
    const auto source_read = with_context([&]() -> Status {
     glFinish();
-    if (auto error=glGetError(); error!=GL_NO_ERROR) return graphics_error("settle screen GL source read",error);
+    if (auto error = glGetError(); error != GL_NO_ERROR) return graphics_error("settle screen GL source read", error);
     return {};
    });
    if (!source_read.ok()) {
     if (status.ok()) return source_read;
-    status.message+=" ("+source_read.message+")";
+    status.message += " (" + source_read.message + ")";
     return status;
    }
   }
   // GL has finished with the producer here, even if retirement of a CUDA
   // destination handle subsequently fails. Only an unproved source read above
   // leaves held installed for terminal quarantine.
-  auto completed=std::move(held);
-  drew=false;
+  auto completed = std::move(held);
+  drew = false;
   if (!status.ok()) return status;
   if (reader) {
-   status=checked(cudaDestroyTextureObject(reader),"release screen texel reader");
+   status = checked(cudaDestroyTextureObject(reader), "release screen texel reader");
    if (!status.ok()) return status;
-   reader=0;
+   reader = 0;
   }
   if (mapped) {
    status = with_context([&]() -> Status {
@@ -446,49 +499,50 @@ struct ScreenFrameTransfer::Impl {
     return checked(cudaStreamSynchronize(stream), "settle screen unmap");
    });
    if (!status.ok()) return status;
-   target={};
+   target = {};
   }
   if (rejected) {
-   if (!completed.reject_dma(*rejected)) *rejected={StatusCode::kNotRunning,"screen source closed during input rejection: "+rejected->message};
-  } else if (recorded) completed.confirm_transfer();
-  pending=false; recorded=false;
+   if (!completed.reject_dma(*rejected)) *rejected = {StatusCode::kNotRunning, "screen source closed during input rejection: " + rejected->message};
+  } else if (recorded)
+   completed.confirm_transfer();
+  pending = false;
+  recorded = false;
   return {};
  }
  Status close() {
-  auto status=settle();
+  auto status = settle();
   if (!status.ok()) return status;
   if (graphics) {
    status = with_context([&] { return checked(cudaGraphicsUnregisterResource(graphics), "retire registered screen storage"); });
    if (!status.ok()) return status;
-   graphics=nullptr;
+   graphics = nullptr;
   }
   // This private, unshared context owns every GL object, including objects
   // from an incomplete interop probe. CUDA registration is retired first.
-  if (context!=EGL_NO_CONTEXT) {
-   if (eglGetCurrentContext()==context && !eglMakeCurrent(display,EGL_NO_SURFACE,EGL_NO_SURFACE,EGL_NO_CONTEXT))
-    return graphics_error("unbind screen GL context",eglGetError());
-   if (!eglDestroyContext(display,context)) return graphics_error("destroy screen GL context",eglGetError());
-   context=EGL_NO_CONTEXT;
+  if (context != EGL_NO_CONTEXT) {
+   if (eglGetCurrentContext() == context && !eglMakeCurrent(display, EGL_NO_SURFACE, EGL_NO_SURFACE, EGL_NO_CONTEXT)) return graphics_error("unbind screen GL context", eglGetError());
+   if (!eglDestroyContext(display, context)) return graphics_error("destroy screen GL context", eglGetError());
+   context = EGL_NO_CONTEXT;
   }
   if (initialized) {
-   if (!eglTerminate(display)) return graphics_error("release screen EGL display",eglGetError());
-   initialized=false;
+   if (!eglTerminate(display)) return graphics_error("release screen EGL display", eglGetError());
+   initialized = false;
   }
   if (pinned) {
-   status=checked(static_cast<cudaError_t>(pinned->ReleaseSettled()),"release settled screen pages");
+   status = checked(static_cast<cudaError_t>(pinned->ReleaseSettled()), "release settled screen pages");
    if (!status.ok()) return status;
    pinned.reset();
   }
   if (done) {
-   status=checked(cudaEventDestroy(done),"release screen completion event");
+   status = checked(cudaEventDestroy(done), "release screen completion event");
    if (!status.ok()) return status;
-   done=nullptr;
+   done = nullptr;
   }
   return {};
  }
 };
-ScreenFrameTransfer::ScreenFrameTransfer(int device,frameworks::gpu::TerminalCudaRetirementAuthority& retirement)
- : retirement_(frameworks::gpu::ReserveTerminalCudaLease(retirement)), impl_(std::make_shared<Impl>(device)) {
+ScreenFrameTransfer::ScreenFrameTransfer(int device, frameworks::gpu::TerminalCudaRetirementAuthority& retirement)
+    : retirement_(frameworks::gpu::ReserveTerminalCudaLease(retirement)), impl_(std::make_shared<Impl>(device)) {
  try {
   const auto status = impl_->probe();
   if (impl_->release_failed) {
@@ -496,18 +550,17 @@ ScreenFrameTransfer::ScreenFrameTransfer(int device,frameworks::gpu::TerminalCud
    throw std::runtime_error(status.message);
   }
   impl_->last_error = cudaSuccess;
- }
- catch (...) {
+ } catch (...) {
   static_cast<void>(close());
   throw;
  }
 }
 void ScreenFrameTransfer::quarantine(Status failure) {
- failure_=std::move(failure);
- if (impl_->held) impl_->unsafe_source=std::move(impl_->held).quarantine(failure_);
- auto cause=impl_->last_error==cudaSuccess ? cudaErrorUnknown : impl_->last_error;
- std::fprintf(stderr,"Live screen transfer retirement failed: %s\n",failure_.message.c_str());
- std::move(retirement_).Install(frameworks::gpu::TerminalCudaCustody::Share(std::move(impl_)),cause);
+ failure_ = std::move(failure);
+ if (impl_->held) impl_->unsafe_source = std::move(impl_->held).quarantine(failure_);
+ auto cause = impl_->last_error == cudaSuccess ? cudaErrorUnknown : impl_->last_error;
+ std::fprintf(stderr, "Live screen transfer retirement failed: %s\n", failure_.message.c_str());
+ std::move(retirement_).Install(frameworks::gpu::TerminalCudaCustody::Share(std::move(impl_)), cause);
 }
 ScreenFrameTransfer::~ScreenFrameTransfer() {
  if (impl_) static_cast<void>(close());
@@ -523,19 +576,23 @@ capture::Status ScreenFrameTransfer::lose_authority(cudaError_t failure) {
 }
 capture::Status ScreenFrameTransfer::close() {
  if (!impl_) return failure_;
- impl_->last_error=cudaSuccess;
- auto status=impl_->close();
- if (!status.ok()) quarantine(status);
+ impl_->last_error = cudaSuccess;
+ auto status = impl_->close();
+ if (!status.ok())
+  quarantine(status);
  else {
   impl_.reset();
-  retirement_={};
+  retirement_ = {};
  }
  return status;
 }
-const std::vector<capture::ScreenDmaFormat>& ScreenFrameTransfer::dma_formats() const { static const std::vector<capture::ScreenDmaFormat> empty; return impl_ ? impl_->formats : empty; }
+const std::vector<capture::ScreenDmaFormat>& ScreenFrameTransfer::dma_formats() const {
+ static const std::vector<capture::ScreenDmaFormat> empty;
+ return impl_ ? impl_->formats : empty;
+}
 capture::Status ScreenFrameTransfer::settle() {
  if (!impl_) return failure_;
- auto status=impl_->settle();
+ auto status = impl_->settle();
  if (!status.ok()) quarantine(status);
  return status;
 }
@@ -559,43 +616,44 @@ capture::Status ScreenFrameTransfer::reserve(capture::ScreenStorage storage, ima
 }
 capture::Status ScreenFrameTransfer::submit(capture::ScreenFrameLease lease, imaging::VisualRegion crop, ScreenCopyTarget dst) {
  if (auto status = settle(); !status.ok()) return status;
- if (!impl_) return {StatusCode::kNotRunning,"screen transfer is closed"};
- if (!lease || !dst.allocation || !dst.allocation->bgr || !dst.allocation->stream || !dst.width || !dst.height ||
-     dst.width>32768 || dst.height>32768 || dst.width>dst.allocation->width || dst.height>dst.allocation->height ||
-     dst.allocation->pitch<static_cast<std::size_t>(dst.width)*3 || dst.allocation->pitch>std::numeric_limits<std::size_t>::max()/dst.height)
-  return {StatusCode::kInvalidArgument,"invalid screen transfer destination"};
- const auto& frame=lease.frame();
- const auto& geometry=frame.geometry;
- if (!crop.fits_within({geometry.width(), geometry.height()}))
-  return {StatusCode::kInvalidArgument,"screen crop exceeds source geometry"};
+ if (!impl_) return {StatusCode::kNotRunning, "screen transfer is closed"};
+ if (!lease || !dst.allocation || !dst.allocation->bgr || !dst.allocation->stream || !dst.width || !dst.height || dst.width > 32768 || dst.height > 32768 || dst.width > dst.allocation->width ||
+     dst.height > dst.allocation->height || dst.allocation->pitch < static_cast<std::size_t>(dst.width) * 3 || dst.allocation->pitch > std::numeric_limits<std::size_t>::max() / dst.height)
+  return {StatusCode::kInvalidArgument, "invalid screen transfer destination"};
+ const auto& frame = lease.frame();
+ const auto& geometry = frame.geometry;
+ if (!crop.fits_within({geometry.width(), geometry.height()})) return {StatusCode::kInvalidArgument, "screen crop exceeds source geometry"};
  if (auto status = reserve(frame.storage, {dst.width, dst.height}, {}); !status.ok()) return status;
- Sampling mapping(geometry,crop);
- impl_->target=std::move(dst);
- const auto& target=impl_->target;
- const auto& storage=*target.allocation;
- impl_->last_error=cudaSuccess;
+ Sampling mapping(geometry, crop);
+ impl_->target = std::move(dst);
+ const auto& target = impl_->target;
+ const auto& storage = *target.allocation;
+ impl_->last_error = cudaSuccess;
  Status status;
- impl_->held=std::move(lease);
+ impl_->held = std::move(lease);
  if (frame.neutral) {
-  impl_->pending=true;
-  status=impl_->checked(cudaMemset2DAsync(storage.bgr,storage.pitch,0,static_cast<std::size_t>(target.width)*3,target.height,storage.stream),"publish neutral screen");
- } else if (frame.storage==capture::ScreenStorage::SharedMemory) status=impl_->shm(frame,crop,mapping);
- else status=impl_->with_context([&]{ return impl_->draw(frame,crop,mapping); });
+  impl_->pending = true;
+  status = impl_->checked(cudaMemset2DAsync(storage.bgr, storage.pitch, 0, static_cast<std::size_t>(target.width) * 3, target.height, storage.stream), "publish neutral screen");
+ } else if (frame.storage == capture::ScreenStorage::SharedMemory)
+  status = impl_->shm(frame, crop, mapping);
+ else
+  status = impl_->with_context([&] { return impl_->draw(frame, crop, mapping); });
  if (status.ok()) {
-  status=impl_->checked(cudaEventRecord(impl_->done,storage.stream),"record screen completion");
-  impl_->recorded=status.ok();
+  status = impl_->checked(cudaEventRecord(impl_->done, storage.stream), "record screen completion");
+  impl_->recorded = status.ok();
  }
  if (!status.ok()) {
   // Keep the issuing lease until the last device read settles. Only then
   // remove its failed combination from the source's future offers.
-  if (status.code == StatusCode::kUnsupported) common::logging::log_if_enabled("live", spdlog::level::debug, [&](auto& log) {
-   log.debug(R"({{"event":"live.screen.dma_rejected","fourcc":{},"modifier":{},"reason":"{}"}})", frame.format.fourcc, frame.format.modifier, status.message);
-  });
-  auto settlement=impl_->settle(status.code==StatusCode::kUnsupported ? &status : nullptr);
+  if (status.code == StatusCode::kUnsupported)
+   common::logging::log_if_enabled("live", spdlog::level::debug,
+    [&](auto& log) { log.debug(R"({{"event":"live.screen.dma_rejected","fourcc":{},"modifier":{},"reason":"{}"}})", frame.format.fourcc, frame.format.modifier, status.message); });
+  auto settlement = impl_->settle(status.code == StatusCode::kUnsupported ? &status : nullptr);
   if (!settlement.ok()) {
    quarantine(settlement);
    return settlement;
-  } else if (impl_->release_failed) quarantine(status);
+  } else if (impl_->release_failed)
+   quarantine(status);
  }
  return status;
 }

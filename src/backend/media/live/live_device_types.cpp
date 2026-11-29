@@ -50,7 +50,8 @@ cudaError_t LiveCudaCommandScope::Allocation(const cudaError_t status) {
 void LiveCudaCommandScope::PreparePinned(gpu::PinnedHostBuffer& buffer, std::size_t bytes) {
  if (context_->permit_capacity_refusal_) {
   if (!buffer.try_ensure_bytes(bytes)) throw std::bad_alloc{};
- } else buffer.ensure_bytes(bytes);
+ } else
+  buffer.ensure_bytes(bytes);
 }
 cudaError_t copy_device_frame(LiveCudaCommandScope& scope, const DeviceFrameView& source, const DeviceFrameCopyTarget target) noexcept {
  cudaError_t status = scope.Record(cudaStreamWaitEvent(target.stream, source.ready, 0U));

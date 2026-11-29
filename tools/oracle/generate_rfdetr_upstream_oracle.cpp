@@ -1321,6 +1321,7 @@ class EncoderControlFailure final : public std::runtime_error {
 public:
  explicit EncoderControlFailure(Json detail) : std::runtime_error("encoder independent numerical control exceeds the fixed FP32 bound: " + detail.dump()), detail_(std::move(detail)) {}
  [[nodiscard]] const Json& detail() const noexcept { return detail_; }
+
 private:
  Json detail_;
 };
@@ -1351,14 +1352,15 @@ void install_source_paths(const fs::path& core, const fs::path& plus) {
 Json encoder_execution_policy() {
  const auto torch = module("torch");
  const auto backends = torch.attr("backends"), cuda_matmul = backends.attr("cuda").attr("matmul"), cudnn = backends.attr("cudnn"), mkldnn = backends.attr("mkldnn");
- return {{"sdpa_backend", "math"}, {"cublas_tf32_override", support::env("TORCH_ALLOW_TF32_CUBLAS_OVERRIDE")}, {"fp32_precision", string(backends.attr("fp32_precision"))},
-         {"cuda_matmul_precision", string(cuda_matmul.attr("fp32_precision"))}, {"cudnn_precision", string(cudnn.attr("fp32_precision"))},
-         {"cudnn_conv_precision", string(cudnn.attr("conv").attr("fp32_precision"))}, {"cudnn_rnn_precision", string(cudnn.attr("rnn").attr("fp32_precision"))},
-         {"cpu_matmul_precision", string(mkldnn.attr("matmul").attr("fp32_precision"))}, {"cpu_conv_precision", string(mkldnn.attr("conv").attr("fp32_precision"))},
-         {"cpu_rnn_precision", string(mkldnn.attr("rnn").attr("fp32_precision"))},
-         {"flash_sdp", truth(torch.attr("backends").attr("cuda").attr("flash_sdp_enabled")())}, {"math_sdp", truth(torch.attr("backends").attr("cuda").attr("math_sdp_enabled")())},
-         {"memory_efficient_sdp", truth(torch.attr("backends").attr("cuda").attr("mem_efficient_sdp_enabled")())},
-         {"cudnn_sdp", truth(torch.attr("backends").attr("cuda").attr("cudnn_sdp_enabled")())}, {"grad_enabled", truth(torch.attr("is_grad_enabled")())}};
+ return {
+  {"sdpa_backend", "math"}, {"cublas_tf32_override", support::env("TORCH_ALLOW_TF32_CUBLAS_OVERRIDE")}, {"fp32_precision", string(backends.attr("fp32_precision"))},
+  {"cuda_matmul_precision", string(cuda_matmul.attr("fp32_precision"))}, {"cudnn_precision", string(cudnn.attr("fp32_precision"))},
+  {"cudnn_conv_precision", string(cudnn.attr("conv").attr("fp32_precision"))}, {"cudnn_rnn_precision", string(cudnn.attr("rnn").attr("fp32_precision"))},
+  {"cpu_matmul_precision", string(mkldnn.attr("matmul").attr("fp32_precision"))}, {"cpu_conv_precision", string(mkldnn.attr("conv").attr("fp32_precision"))},
+  {"cpu_rnn_precision", string(mkldnn.attr("rnn").attr("fp32_precision"))}, {"flash_sdp", truth(torch.attr("backends").attr("cuda").attr("flash_sdp_enabled")())},
+  {"math_sdp", truth(torch.attr("backends").attr("cuda").attr("math_sdp_enabled")())}, {"memory_efficient_sdp", truth(torch.attr("backends").attr("cuda").attr("mem_efficient_sdp_enabled")())},
+  {"cudnn_sdp", truth(torch.attr("backends").attr("cuda").attr("cudnn_sdp_enabled")())}, {"grad_enabled", truth(torch.attr("is_grad_enabled")())}
+ };
 }
 void generate_encoder_pretraining(const Arguments& args) {
  if (support::env("TORCH_ALLOW_TF32_CUBLAS_OVERRIDE") != "0") throw std::runtime_error("encoder FP32 controls require TORCH_ALLOW_TF32_CUBLAS_OVERRIDE=0");
@@ -1394,11 +1396,10 @@ void generate_encoder_pretraining(const Arguments& args) {
   {"format", "mmltk.rfdetr.encoder-pretraining.v1"}, {"mode", "encoder-pretraining"}, {"sources", source_pins()}, {"native_catalog", native},
   {"source_hashes", {{"core", core_hashes}, {"plus", plus_hashes}}}, {"environment", environment}, {"fingerprint", args.fingerprint}, {"producer_sha256", digest(support::executable_path())},
   {"dependency_sha256", digest(OracleRoot / "requirements.txt")}, {"source_manifest_sha256", digest(OracleRoot / "sources.json")},
-  {"operator_sources", {{"patch_embed", digest(string(patch_ops.attr("__file__")))}, {"pos_embed", digest(string(position_ops.attr("__file__")))}}},
-  {"execution_policy", encoder_execution_policy()},
+  {"operator_sources", {{"patch_embed", digest(string(patch_ops.attr("__file__")))}, {"pos_embed", digest(string(position_ops.attr("__file__")))}}}, {"execution_policy", encoder_execution_policy()},
   {"precision_capability", precision_capability()}, {"assets", Json::array()}, {"cases", Json::array()},
-  {"numerical_policy", {{"patch_atol", EncoderPatchAtol}, {"patch_rtol", EncoderPatchRtol}, {"feature_atol", EncoderFeatureAtol}, {"pe_feature_atol", EncoderPeFeatureAtol}, {"feature_rtol", EncoderFeatureRtol},
-                        {"controls", "CPU FP32 vs FP64 pinv; independent upstream CPU vs CUDA FP32 math SDPA"}}},
+  {"numerical_policy", {{"patch_atol", EncoderPatchAtol}, {"patch_rtol", EncoderPatchRtol}, {"feature_atol", EncoderFeatureAtol}, {"pe_feature_atol", EncoderPeFeatureAtol},
+                        {"feature_rtol", EncoderFeatureRtol}, {"controls", "CPU FP32 vs FP64 pinv; independent upstream CPU vs CUDA FP32 math SDPA"}}},
   {"transformations", {{"patch", "timm.layers.patch_embed.resample_patch_embed"}, {"positions", "bicubic antialias align_corners=false; prefix preserved"}, {"intermediate_dtype", "torch.float32"},
                        {"pinv_atol", nullptr}, {"pinv_rtol", nullptr}, {"runtime_grid", "4*num_windows; stored grid follows native preset"}}}
  };
@@ -1444,7 +1445,7 @@ void generate_encoder_pretraining(const Arguments& args) {
    py::object encoder;
    if (pe)
     encoder = pe_core.attr("PECoreEncoder")("out_feature_indexes"_a = config.at("backbone").at("features").get<std::vector<int>>(), "shape"_a = py::make_tuple(side, side), "patch_size"_a = patch,
-                "num_windows"_a = windows, "positional_encoding_size"_a = grid, "load_pretrained_weights"_a = false);
+     "num_windows"_a = windows, "positional_encoding_size"_a = grid, "load_pretrained_weights"_a = false);
    else
     encoder = dino.attr("DinoV2")("shape"_a = py::make_tuple(side, side), "out_feature_indexes"_a = config.at("backbone").at("features").get<std::vector<int>>(),
      "size"_a = (kind == "DinoV2Small" ? "small" : "base"), "use_registers"_a = false, "load_dinov2_weights"_a = false, "patch_size"_a = patch, "num_windows"_a = windows,
@@ -1562,9 +1563,10 @@ void generate_encoder_pretraining(const Arguments& args) {
   throw std::runtime_error("encoder evidence coverage or source identity changed");
  Json control_cases = Json::array();
  for (const auto& row : manifest.at("cases")) control_cases.push_back({{"preset", row.at("preset")}, {"backbone", row.at("backbone")}, {"controls", row.at("controls")}});
- json_write(output / "encoder-control-calibration.json", {{"execution_policy", manifest.at("execution_policy")}, {"numerical_policy", manifest.at("numerical_policy")},
-                                                       {"cases", control_cases}, {"failures", feature_control_failures}});
- if (!feature_control_failures.empty()) throw std::runtime_error("encoder independent feature controls failed; see encoder-control-calibration.json (" + std::to_string(feature_control_failures.size()) + " controls)");
+ json_write(output / "encoder-control-calibration.json",
+  {{"execution_policy", manifest.at("execution_policy")}, {"numerical_policy", manifest.at("numerical_policy")}, {"cases", control_cases}, {"failures", feature_control_failures}});
+ if (!feature_control_failures.empty())
+  throw std::runtime_error("encoder independent feature controls failed; see encoder-control-calibration.json (" + std::to_string(feature_control_failures.size()) + " controls)");
  manifest["status"] = "encoder_references_complete_native_comparison_pending";
  json_write(output / "manifest.json", manifest);
 }

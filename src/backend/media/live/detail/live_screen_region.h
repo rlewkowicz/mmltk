@@ -13,10 +13,11 @@ public:
  capture::Status edit(const LiveCropCommand&);
  const LiveCaptureFacts& facts() const noexcept { return facts_; }
  LiveOutputGeometry output() const noexcept;
+
 private:
  VisualExtent capacity_{};
  std::optional<capture::ScreenGeometry> mapping_;
  LiveCaptureFacts facts_{};
  bool initial_edit_ = true;
 };
-}
+}  // namespace mmltk::backend::media::live

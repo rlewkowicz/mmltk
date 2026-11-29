@@ -773,13 +773,12 @@ auto SurfaceAudit::settled_image(const nlohmann::json& graphics) const -> bool {
  if (draw == state.draw_indices.end() || receipt == state.receipts.end() || product == state.publications.end() || sample == state.samples.end()) return false;
  const auto& selected = draws.at(draw->second);
  const auto& received = receipt->second;
- return selected.publication == publication && selected.requested == textual(graphics, "requested_surface") && settled_draw(selected) &&
-        received.stage >= 2U && !received.release_only && received.source == textual(graphics, "source") &&
-        received.frame == product->second && received.frame == sample->second && received.frame == scalar(graphics, "frame_revision") &&
-        received.session == scalar(graphics, "content_session") && graphics.contains("layer") && graphics.at("layer") == received.layer &&
-        graphics.contains("slot") && graphics.at("slot") == received.slot && graphics.contains("direct_sampling") && graphics.at("direct_sampling") == received.direct_sampling &&
-        received.width == scalar(graphics, "content_width") && received.height == scalar(graphics, "content_height") &&
-        state.width == scalar(graphics, "width") && state.height == scalar(graphics, "height");
+ return selected.publication == publication && selected.requested == textual(graphics, "requested_surface") && settled_draw(selected) && received.stage >= 2U && !received.release_only &&
+        received.source == textual(graphics, "source") && received.frame == product->second && received.frame == sample->second && received.frame == scalar(graphics, "frame_revision") &&
+        received.session == scalar(graphics, "content_session") && graphics.contains("layer") && graphics.at("layer") == received.layer && graphics.contains("slot") &&
+        graphics.at("slot") == received.slot && graphics.contains("direct_sampling") && graphics.at("direct_sampling") == received.direct_sampling &&
+        received.width == scalar(graphics, "content_width") && received.height == scalar(graphics, "content_height") && state.width == scalar(graphics, "width") &&
+        state.height == scalar(graphics, "height");
 }
 auto SurfaceAudit::settled_draw(const Draw& draw) const -> const SampleCustody* {
  const auto& surface = surfaces.at(draw.selected);

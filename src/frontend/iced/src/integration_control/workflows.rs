@@ -2642,7 +2642,9 @@ impl State {
         router: &crate::view::router::Router,
     ) -> Task<RootMessage> {
         if let Step::Screen(stage) = step {
-            return self.screen.advance(widgets, driver, stage, model, settings, active, surface);
+            return self
+                .screen
+                .advance(widgets, driver, stage, model, settings, active, surface);
         }
         if let Step::Scratch(stage) = step {
             return self

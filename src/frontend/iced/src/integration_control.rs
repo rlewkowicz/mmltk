@@ -429,9 +429,27 @@ extern "C" {
         completed: &wasm_bindgen::JsValue,
     );
     #[wasm_bindgen::prelude::wasm_bindgen(js_name = mmltkIntegrationReport)]
-    fn screen_completed_js(event: &str, control: &str, detail: &str, a: u64, b: u64, c: u32, d: u32);
+    fn screen_completed_js(
+        event: &str,
+        control: &str,
+        detail: &str,
+        a: u64,
+        b: u64,
+        c: u32,
+        d: u32,
+    );
     #[wasm_bindgen::prelude::wasm_bindgen(js_name = mmltkIntegrationScreenPixels)]
-    fn screen_pixels_js(receipt: &wasm_bindgen::JsValue, key: &str, stage: &str, fields: &str, facts: &[f64], image: &[f32], crop: &[f32], host: bool, completed: &wasm_bindgen::JsValue);
+    fn screen_pixels_js(
+        receipt: &wasm_bindgen::JsValue,
+        key: &str,
+        stage: &str,
+        fields: &str,
+        facts: &[f64],
+        image: &[f32],
+        crop: &[f32],
+        host: bool,
+        completed: &wasm_bindgen::JsValue,
+    );
     #[wasm_bindgen::prelude::wasm_bindgen(js_name = mmltkIntegrationScratchPixels)]
     fn scratch_pixels_js(
         control: &str,
@@ -1456,9 +1474,14 @@ impl Controller {
                 return Err("invalid capacity control identity");
             }
             if receipt.kind == Kind::ArtifactMutationReady {
-                if let Phase::Workflows(workflows::Step::Screen(workflows::live_screen::Stage::AwaitFixture)) = self.driver.phase
-                    && receipt.compiledindex == 0 {
-                    self.driver.phase = Phase::Workflows(workflows::Step::Screen(workflows::live_screen::Stage::FixtureReady));
+                if let Phase::Workflows(workflows::Step::Screen(
+                    workflows::live_screen::Stage::AwaitFixture,
+                )) = self.driver.phase
+                    && receipt.compiledindex == 0
+                {
+                    self.driver.phase = Phase::Workflows(workflows::Step::Screen(
+                        workflows::live_screen::Stage::FixtureReady,
+                    ));
                     return Ok(());
                 }
                 if self.driver.phase
@@ -1556,11 +1579,15 @@ impl Controller {
         document_epoch: u64,
     ) {
         if self.driver.running() {
-            if matches!(self.driver.phase, Phase::Workflows(workflows::Step::Screen(_))) {
+            if matches!(
+                self.driver.phase,
+                Phase::Workflows(workflows::Step::Screen(_))
+            ) {
                 reporting::screen_annotation_open(&request);
                 self.workflows.screen.annotation_open = Some((request.clone(), document_epoch));
             }
-            self.annotation_scenario.observe_open(request, document_epoch);
+            self.annotation_scenario
+                .observe_open(request, document_epoch);
         }
     }
 
@@ -1595,7 +1622,9 @@ impl Controller {
         use crate::generated::IntegrationControlKind as Kind;
         let kind = match self.driver.phase {
             Phase::Disabled => return,
-            Phase::Workflows(workflows::Step::Screen(workflows::live_screen::Stage::AwaitFixture)) => Kind::ArtifactMutationRequested,
+            Phase::Workflows(workflows::Step::Screen(
+                workflows::live_screen::Stage::AwaitFixture,
+            )) => Kind::ArtifactMutationRequested,
             Phase::Workflows(workflows::Step::Scratch(
                 workflows::scratch::Stage::AwaitMutation,
             )) => Kind::ArtifactMutationRequested,
@@ -1959,7 +1988,9 @@ impl Controller {
                 return None;
             }
             Message::ScreenPixels(check, outcome) => {
-                self.workflows.screen.pixels(&mut self.driver, check, outcome);
+                self.workflows
+                    .screen
+                    .pixels(&mut self.driver, check, outcome);
                 return None;
             }
             Message::ScratchPixels {
@@ -2542,8 +2573,16 @@ impl Driver {
                         workflows::scratch::Stage::Page,
                     )));
                 }
-                if matches!(self.viewer_scenario.as_str(), "live-screen" | "live-screen-host" | "live-screen-dma" | "live-screen-permission") {
-                    return self.advance_to(Phase::Workflows(workflows::Step::Screen(workflows::live_screen::Stage::Page)));
+                if matches!(
+                    self.viewer_scenario.as_str(),
+                    "live-screen"
+                        | "live-screen-host"
+                        | "live-screen-dma"
+                        | "live-screen-permission"
+                ) {
+                    return self.advance_to(Phase::Workflows(workflows::Step::Screen(
+                        workflows::live_screen::Stage::Page,
+                    )));
                 }
                 if self.viewer_scenario == "keypoints" {
                     return self.advance_to(Phase::Workflows(workflows::Step::Keypoints(

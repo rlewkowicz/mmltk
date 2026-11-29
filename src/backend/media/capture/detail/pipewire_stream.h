@@ -3,7 +3,6 @@
 #include "src/backend/media/capture/screen_capture_session.h"
 #include <functional>
 #include <memory>
-
 namespace mmltk::backend::media::capture::detail {
 class PipeWireStream final {
 public:
@@ -15,6 +14,7 @@ public:
  CaptureSessionIdentity identity() const noexcept;
  std::optional<ScreenGeometry> geometry() const;
  ScreenFrameLease acquire(std::uint64_t after) const;
+
 private:
  struct Impl;
  std::unique_ptr<Impl> impl_;

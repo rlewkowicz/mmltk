@@ -419,8 +419,12 @@ pub(super) fn screen_annotation_open(request: &crate::generated::AnnotationOpen)
         let kind = format!("{:?}", request.source.source.kind);
         let revision = request.source.revision.to_string();
         let crop = &request.crop;
-        sink.record("integration.screen.annotation_open", &kind, &revision,
-            [crop.x, crop.y, crop.width, crop.height].map(f64::from));
+        sink.record(
+            "integration.screen.annotation_open",
+            &kind,
+            &revision,
+            [crop.x, crop.y, crop.width, crop.height].map(f64::from),
+        );
     });
 }
 

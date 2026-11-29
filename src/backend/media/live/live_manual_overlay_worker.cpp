@@ -95,8 +95,7 @@ void LiveManualOverlayWorker::allocate_upload(UploadStorage& storage, const std:
  storage.storage = mmltk::frameworks::gpu::PinnedHostBuffer::ForCurrentDevice();
  scope.PreparePinned(*storage.storage, bytes);
  storage.host = storage.storage->data();
- if (scope.Allocation(cudaMalloc(reinterpret_cast<void**>(&storage.device), bytes)) != cudaSuccess)
-  throw std::runtime_error("allocate Live manual-overlay upload storage");
+ if (scope.Allocation(cudaMalloc(reinterpret_cast<void**>(&storage.device), bytes)) != cudaSuccess) throw std::runtime_error("allocate Live manual-overlay upload storage");
 }
 LiveManualOverlayWorker::PrepareResult LiveManualOverlayWorker::prepare_uploads(const ManualOverlayDocumentSnapshot& snapshot, Slot& slot, std::size_t* instance_count_out) {
  if (instance_count_out == nullptr || snapshot.interaction_instances.size() > std::numeric_limits<std::size_t>::max() - snapshot.instances.size()) return PrepareResult::Refused;

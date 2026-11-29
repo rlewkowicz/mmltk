@@ -483,33 +483,86 @@ pub(crate) fn dataset_progress(
 }
 
 pub(crate) fn screen_editing() -> crate::generated::LiveSnapshot {
-    use crate::generated::{LiveCaptureMode, LiveGeometryIdentity, LiveSource, VisualExtent, VisualRegion};
+    use crate::generated::{
+        LiveCaptureMode, LiveGeometryIdentity, LiveSource, VisualExtent, VisualRegion,
+    };
     let mut state = bootstrapped().live_snapshot.unwrap();
     state.revision += 1;
     state.running = true;
     let facts = &mut state.capture;
     facts.source = LiveSource::Screen;
     facts.mode = LiveCaptureMode::Editing;
-    facts.identity = LiveGeometryIdentity { session: 31, generation: 2 };
-    facts.sourceextent = VisualExtent { width: 1931, height: 1083 };
-    facts.maximumcrop = VisualExtent { width: 1024, height: 900 };
-    facts.defaultcrop = VisualRegion { x: 777, y: 428, width: 377, height: 227 };
-    facts.committed = VisualRegion { x: 80, y: 100, width: 352, height: 241 };
+    facts.identity = LiveGeometryIdentity {
+        session: 31,
+        generation: 2,
+    };
+    facts.sourceextent = VisualExtent {
+        width: 1931,
+        height: 1083,
+    };
+    facts.maximumcrop = VisualExtent {
+        width: 1024,
+        height: 900,
+    };
+    facts.defaultcrop = VisualRegion {
+        x: 777,
+        y: 428,
+        width: 377,
+        height: 227,
+    };
+    facts.committed = VisualRegion {
+        x: 80,
+        y: 100,
+        width: 352,
+        height: 241,
+    };
     state
 }
 
-pub(crate) fn live_image(state: &crate::generated::LiveSnapshot, revision: u64, preview: bool) -> crate::generated::LiveImageMetadata {
+pub(crate) fn live_image(
+    state: &crate::generated::LiveSnapshot,
+    revision: u64,
+    preview: bool,
+) -> crate::generated::LiveImageMetadata {
     use crate::generated::{LiveFrameGeometry, LiveImageMetadata, VisualExtent, VisualRegion};
     let capture = &state.capture;
     let sampled = if preview {
-        VisualRegion { x: 0, y: 0, width: capture.sourceextent.width, height: capture.sourceextent.height }
-    } else { capture.committed.clone() };
+        VisualRegion {
+            x: 0,
+            y: 0,
+            width: capture.sourceextent.width,
+            height: capture.sourceextent.height,
+        }
+    } else {
+        capture.committed.clone()
+    };
     let mut frame = visual_frame(PresentationSourceKind::Live, revision);
-    frame.extent = if preview { VisualExtent { width: 931, height: 522 } } else { VisualExtent { width: sampled.width, height: sampled.height } };
+    frame.extent = if preview {
+        VisualExtent {
+            width: 931,
+            height: 522,
+        }
+    } else {
+        VisualExtent {
+            width: sampled.width,
+            height: sampled.height,
+        }
+    };
     frame.sourceextent = frame.extent.clone();
-    frame.content = VisualRegion { x: 0, y: 0, width: frame.extent.width, height: frame.extent.height };
+    frame.content = VisualRegion {
+        x: 0,
+        y: 0,
+        width: frame.extent.width,
+        height: frame.extent.height,
+    };
     LiveImageMetadata {
-        capture: LiveFrameGeometry { source: capture.source, identity: capture.identity.clone(), sourceextent: capture.sourceextent.clone(), sampled, preview },
+        capture: LiveFrameGeometry {
+            source: capture.source,
+            identity: capture.identity.clone(),
+            sourceextent: capture.sourceextent.clone(),
+            sampled,
+            preview,
+        },
         frame,
         document: state.document.clone(),
         analyzed: false,
@@ -525,7 +578,10 @@ pub(crate) fn live_surface(
 ) -> crate::presentation_surface::Surface {
     product_surface(
         &image.frame,
-        crate::presentation_surface::metadata::encode_product(crate::generated::ApplicationSystem::Live, image.clone()),
+        crate::presentation_surface::metadata::encode_product(
+            crate::generated::ApplicationSystem::Live,
+            image.clone(),
+        ),
         None,
         transfer,
     )
@@ -547,6 +603,13 @@ pub(crate) fn product_surface(
     );
     frame.slot = (transfer % 2) as u32;
     let bytes = metadata::encode(product.clone(), encoded, source);
-    metadata::install(frame, frame.content_width, frame.content_height, transfer, &bytes).unwrap();
+    metadata::install(
+        frame,
+        frame.content_width,
+        frame.content_height,
+        transfer,
+        &bytes,
+    )
+    .unwrap();
     metadata::surface(frame).unwrap()
 }

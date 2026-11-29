@@ -6,14 +6,13 @@
 #include <atomic>
 #include <thread>
 #include <utility>
-
 namespace mmltk::backend::media::capture {
 struct ScreenCaptureSession::Impl {
  ScreenCaptureOptions options;
- std::unique_ptr<GMainContext, decltype(&g_main_context_unref)> owned_context{g_main_context_new(),g_main_context_unref};
- std::unique_ptr<GCancellable, decltype(&g_object_unref)> owned_cancel{g_cancellable_new(),g_object_unref};
- GMainContext* context=owned_context.get();
- GCancellable* cancel=owned_cancel.get();
+ std::unique_ptr<GMainContext, decltype(&g_main_context_unref)> owned_context{g_main_context_new(), g_main_context_unref};
+ std::unique_ptr<GCancellable, decltype(&g_object_unref)> owned_cancel{g_cancellable_new(), g_object_unref};
+ GMainContext* context = owned_context.get();
+ GCancellable* cancel = owned_cancel.get();
  std::mutex mutex;
  std::atomic_bool stopping{};
  Status first_failure;
@@ -23,8 +22,7 @@ struct ScreenCaptureSession::Impl {
  std::stop_callback<std::function<void()>> cancellation;
  std::jthread worker;
  Impl(ScreenCaptureOptions config, std::stop_token token)
-  : options(std::move(config)), stream(context, options, [this](Status status) { fail(std::move(status)); }),
-    cancellation(token, [this] { stop(); }), worker([this] { run(); }) {}
+     : options(std::move(config)), stream(context, options, [this](Status status) { fail(std::move(status)); }), cancellation(token, [this] { stop(); }), worker([this] { run(); }) {}
  ~Impl() {
   stop();
   worker.join();
@@ -60,7 +58,7 @@ struct ScreenCaptureSession::Impl {
      if (!g_cancellable_is_cancelled(cancel)) g_main_context_iteration(context, TRUE);
     }
    } catch (const std::exception& e) { fail({StatusCode::kInternalError, std::string("ScreenCast owner: ") + e.what()}); }
-   retirement=stream.close();
+   retirement = stream.close();
   }
   g_main_context_pop_thread_default(context);
   {

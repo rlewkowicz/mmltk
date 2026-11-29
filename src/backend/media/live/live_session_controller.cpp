@@ -62,10 +62,9 @@ LiveCaptureFacts LiveMediaDataPlane::Impl::capture_facts() const {
 }
 capture::Status LiveMediaDataPlane::Impl::edit(LiveCropCommand command, std::stop_token withdrawn) {
  // Construct before taking lifecycle_: an already withdrawn token calls back inline.
- std::stop_callback cancellation(withdrawn, [this]{ wake(); });
+ std::stop_callback cancellation(withdrawn, [this] { wake(); });
  std::unique_lock lock(lifecycle_);
- if (config_.source != LiveSource::Screen || phase_ != PhysicalPhase::Running || stop_requested_)
-  return {capture::StatusCode::kNotRunning, "Live screen capture is unavailable"};
+ if (config_.source != LiveSource::Screen || phase_ != PhysicalPhase::Running || stop_requested_) return {capture::StatusCode::kNotRunning, "Live screen capture is unavailable"};
  if (pending_edit_) return {capture::StatusCode::kNotReady, "Live crop change is pending"};
  PendingEdit pending{std::move(command), withdrawn, {}};
  pending_edit_ = &pending;
@@ -73,8 +72,7 @@ capture::Status LiveMediaDataPlane::Impl::edit(LiveCropCommand command, std::sto
  wake_condition_.notify_all();
  wake_condition_.wait(lock, [this, &pending] { return pending_edit_ != &pending || phase_ != PhysicalPhase::Running || stop_requested_; });
  if (pending_edit_ == &pending) pending_edit_ = nullptr;
- if (phase_ != PhysicalPhase::Running || stop_requested_)
-  return first_failure_.ok() ? capture::Status{capture::StatusCode::kNotRunning, "Live screen capture stopped"} : first_failure_;
+ if (phase_ != PhysicalPhase::Running || stop_requested_) return first_failure_.ok() ? capture::Status{capture::StatusCode::kNotRunning, "Live screen capture stopped"} : first_failure_;
  return std::move(pending.result);
 }
 capture::CaptureSessionStartResult LiveMediaDataPlane::Impl::start(const LiveAnalysisProviderFactory provider_factory, std::stop_token stop) {
@@ -99,7 +97,7 @@ capture::CaptureSessionStartResult LiveMediaDataPlane::Impl::start(const LiveAna
  close_issued_ = false;
  failure_reported_ = false;
  raw_readback_ = {};
- ingestion_thread_ = std::jthread([this](const std::stop_token stop) { run(stop); });
+ ingestion_thread_ = std::jthread([this](const std::stop_token worker_stop) { run(worker_stop); });
  lock.unlock();
  cancellation_.emplace(stop, [this] { stop_admission(); });
  lock.lock();
@@ -171,9 +169,8 @@ bool LiveMediaDataPlane::Impl::try_acquire_output(const PhysicalFrameRevision re
  std::unique_lock lock(lifecycle_);
  if (phase_ != PhysicalPhase::Running || !published_processing_ || !output_callbacks_.acquire()) return false;
  auto& issuing = *published_processing_;
- if (issuing.compositor.try_acquire(revision, output, &issuing,
-  [](void* context, PhysicalFrameRevision frame) noexcept { static_cast<Processing*>(context)->finish_output(frame, true); },
-  [](void* context, PhysicalFrameRevision frame) noexcept { static_cast<Processing*>(context)->finish_output(frame, false); })) {
+ if (issuing.compositor.try_acquire(revision, output, &issuing, [](void* context, PhysicalFrameRevision frame) noexcept { static_cast<Processing*>(context)->finish_output(frame, true); },
+      [](void* context, PhysicalFrameRevision frame) noexcept { static_cast<Processing*>(context)->finish_output(frame, false); })) {
   ++issuing.readers;
   return true;
  }
@@ -214,8 +211,10 @@ void LiveMediaDataPlane::Impl::RecordCudaFailure(void* context, const cudaError_
  if (context != nullptr) static_cast<Impl*>(context)->record_cuda_failure(failure);
 }
 void LiveMediaDataPlane::Impl::Processing::finish_output(PhysicalFrameRevision revision, bool completed) noexcept {
- if (completed) compositor.complete_output(revision);
- else compositor.abandon_output(revision);
+ if (completed)
+  compositor.complete_output(revision);
+ else
+  compositor.abandon_output(revision);
  std::lock_guard lock(owner.lifecycle_);
  LiveOutputCallbackGuard callback(owner.output_callbacks_);
  --readers;
@@ -323,8 +322,9 @@ void LiveMediaDataPlane::Impl::publish_terminal(std::shared_ptr<const capture::C
  {
   std::lock_guard lock(lifecycle_);
   auto cleanup = transfer_cleanup_;
-  if (cleanup.ok() && cleanup_cuda_failure_ != cudaSuccess) cleanup = {capture::StatusCode::kCudaError,"Live CUDA retirement failed: "+std::to_string(static_cast<int>(cleanup_cuda_failure_))};
-  common::logging::log_if_enabled("live", spdlog::level::debug, [&](auto& log) {log.debug("Live source retired session={} first_failure={} cleanup={}", capture_terminal->identity.session, first_failure_.message, cleanup.message); });
+  if (cleanup.ok() && cleanup_cuda_failure_ != cudaSuccess) cleanup = {capture::StatusCode::kCudaError, "Live CUDA retirement failed: " + std::to_string(static_cast<int>(cleanup_cuda_failure_))};
+  common::logging::log_if_enabled("live", spdlog::level::debug,
+   [&](auto& log) { log.debug("Live source retired session={} first_failure={} cleanup={}", capture_terminal->identity.session, first_failure_.message, cleanup.message); });
   terminal_.emplace(std::move(capture_terminal), std::move(first_failure_), std::move(cleanup));
   phase_ = PhysicalPhase::Terminal;
   listener = admitted_run_terminal_listener_;
@@ -343,7 +343,10 @@ void LiveMediaDataPlane::Impl::finish_admitted_run(const std::stop_token stop, c
    {
     std::lock_guard lock(lifecycle_);
     close = stop_requested_ || stop.stop_requested() || !first_failure_.ok() || admission_closing;
-    if (!first_failure_.ok() && !failure_reported_) {failure = first_failure_; failure_reported_ = true; }
+    if (!first_failure_.ok() && !failure_reported_) {
+     failure = first_failure_;
+     failure_reported_ = true;
+    }
    }
    if (close && !close_issued_) {
     if (r.camera) {
@@ -361,9 +364,11 @@ void LiveMediaDataPlane::Impl::finish_admitted_run(const std::stop_token stop, c
     if (auto status = r.screen->terminal()) {
      const auto operation = r.screen->operation_status();
      if (!operation.ok() || status->code == capture::StatusCode::kPermissionCancelled) *status = operation;
-     terminal = std::make_shared<capture::CaptureStopTerminal>(capture::CaptureStopTerminal{.identity = r.identity, .kind = status->ok()?capture::CaptureStopKind::kRequested:capture::CaptureStopKind::kOwnerFailure, .status = *status});
+     terminal = std::make_shared<capture::CaptureStopTerminal>(
+      capture::CaptureStopTerminal{.identity = r.identity, .kind = status->ok() ? capture::CaptureStopKind::kRequested : capture::CaptureStopKind::kOwnerFailure, .status = *status});
     }
-   } else terminal = r.camera->try_take_stop_terminal();
+   } else
+    terminal = r.camera->try_take_stop_terminal();
    if (terminal) {
     {
      std::lock_guard lock(lifecycle_);
@@ -375,8 +380,9 @@ void LiveMediaDataPlane::Impl::finish_admitted_run(const std::stop_token stop, c
     if (r.camera) record_failure(r.camera->finalize_stop(terminal));
     break;
    }
-  } catch (const std::exception& error) { record_failure({capture::StatusCode::kInternalError, error.what()}); }
-    catch (...) { record_failure({capture::StatusCode::kInternalError,"Live admitted operation failed"}); }
+  } catch (const std::exception& error) { record_failure({capture::StatusCode::kInternalError, error.what()}); } catch (...) {
+   record_failure({capture::StatusCode::kInternalError, "Live admitted operation failed"});
+  }
   std::unique_lock lock(lifecycle_);
   wake_condition_.wait(lock, [this] { return wake_pending_; });
   wake_pending_ = false;

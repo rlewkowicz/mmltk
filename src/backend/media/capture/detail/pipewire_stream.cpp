@@ -26,7 +26,6 @@
 #include <string_view>
 #include <utility>
 #include <vector>
-
 namespace mmltk::backend::media::capture::detail {
 namespace {
 using common::io::ScopedFd;
@@ -37,9 +36,12 @@ struct PackedFormat {
  bool bgr;
 };
 constexpr PackedFormat formats[] = {
- {SPA_VIDEO_FORMAT_BGRx, DRM_FORMAT_XRGB8888, 4, true}, {SPA_VIDEO_FORMAT_BGRA, DRM_FORMAT_ARGB8888, 4, true},
- {SPA_VIDEO_FORMAT_RGBx, DRM_FORMAT_XBGR8888, 4, false}, {SPA_VIDEO_FORMAT_RGBA, DRM_FORMAT_ABGR8888, 4, false},
- {SPA_VIDEO_FORMAT_BGR, DRM_FORMAT_RGB888, 3, true}, {SPA_VIDEO_FORMAT_RGB, DRM_FORMAT_BGR888, 3, false},
+ {SPA_VIDEO_FORMAT_BGRx, DRM_FORMAT_XRGB8888, 4, true},
+ {SPA_VIDEO_FORMAT_BGRA, DRM_FORMAT_ARGB8888, 4, true},
+ {SPA_VIDEO_FORMAT_RGBx, DRM_FORMAT_XBGR8888, 4, false},
+ {SPA_VIDEO_FORMAT_RGBA, DRM_FORMAT_ABGR8888, 4, false},
+ {SPA_VIDEO_FORMAT_BGR, DRM_FORMAT_RGB888, 3, true},
+ {SPA_VIDEO_FORMAT_RGB, DRM_FORMAT_BGR888, 3, false},
 };
 Status stream_error(std::string message) { return {StatusCode::kStreamError, "PipeWire: " + std::move(message)}; }
 constexpr unsigned max_buffers = 8;
@@ -60,37 +62,36 @@ struct ReaderState {
  std::vector<Candidate> offered;
  std::uint64_t rejected_through{}, confirmed_epoch{}, shm_completed_epoch{};
  bool reopened{}, offers_changed{}, closed{};
-
- bool offers(ScreenDmaFormat format) const { return std::ranges::find(offered,format,&Candidate::format)!=offered.end(); }
+ bool offers(ScreenDmaFormat format) const { return std::ranges::find(offered, format, &Candidate::format) != offered.end(); }
  // Order physical outcomes by the configuration that issued the input. A
  // rejected pair permanently leaves the offers; only completed, still usable
  // inputs newer than every unsuccessful candidate can resolve the chain.
  bool reject(std::uint64_t issued, ScreenDmaFormat format, Status failure) {
   std::lock_guard lock(mutex);
   if (closed) return false;
-  const auto removed=std::erase_if(offered,[&](const Candidate& candidate){ return candidate.format==format; });
+  const auto removed = std::erase_if(offered, [&](const Candidate& candidate) { return candidate.format == format; });
   if (removed) {
-   offers_changed=true;
-   confirmed_epoch=shm_completed_epoch;
-   for (const auto& candidate : offered) confirmed_epoch=std::max(confirmed_epoch,candidate.completed_epoch);
+   offers_changed = true;
+   confirmed_epoch = shm_completed_epoch;
+   for (const auto& candidate : offered) confirmed_epoch = std::max(confirmed_epoch, candidate.completed_epoch);
   }
-  rejected_through=std::max(rejected_through,issued);
-  if (confirmed_epoch<=rejected_through && import_error.ok()) import_error=std::move(failure);
+  rejected_through = std::max(rejected_through, issued);
+  if (confirmed_epoch <= rejected_through && import_error.ok()) import_error = std::move(failure);
   g_main_context_wakeup(context);
   return true;
  }
  void confirm(std::uint64_t issued, const ScreenFrame& input) {
   std::lock_guard lock(mutex);
-  if (issued==confirmed_epoch || issued<=rejected_through || input.neutral) return;
-  if (input.storage==ScreenStorage::DmaBuf) {
-   auto candidate=std::ranges::find(offered,input.format,&Candidate::format);
-   if (candidate==offered.end()) return;
-   candidate->completed_epoch=std::max(candidate->completed_epoch,issued);
+  if (issued == confirmed_epoch || issued <= rejected_through || input.neutral) return;
+  if (input.storage == ScreenStorage::DmaBuf) {
+   auto candidate = std::ranges::find(offered, input.format, &Candidate::format);
+   if (candidate == offered.end()) return;
+   candidate->completed_epoch = std::max(candidate->completed_epoch, issued);
   } else {
-   shm_completed_epoch=std::max(shm_completed_epoch,issued);
+   shm_completed_epoch = std::max(shm_completed_epoch, issued);
   }
-  confirmed_epoch=std::max(confirmed_epoch,issued);
-  import_error={};
+  confirmed_epoch = std::max(confirmed_epoch, issued);
+  import_error = {};
  }
 };
 struct Backing {
@@ -99,9 +100,11 @@ struct Backing {
  void* mapping = MAP_FAILED;
  std::size_t mapped{};
  const std::uint8_t* bytes{};
- ~Backing() { if (mapping != MAP_FAILED) munmap(mapping, mapped); }
+ ~Backing() {
+  if (mapping != MAP_FAILED) munmap(mapping, mapped);
+ }
 };
-}
+}  // namespace
 struct ScreenBuffer : std::enable_shared_from_this<ScreenBuffer> {
  ScreenFrame frame{};
  std::array<Backing, 4> backing{};
@@ -111,7 +114,7 @@ struct ScreenBuffer : std::enable_shared_from_this<ScreenBuffer> {
  std::uint64_t format_epoch{};
  bool dequeued{}, discarded{};
 };
-}
+}  // namespace mmltk::backend::media::capture::detail
 namespace mmltk::backend::media::capture {
 ScreenFrameLease::ScreenFrameLease(std::shared_ptr<detail::ScreenBuffer> buffer) : buffer_(std::move(buffer)) {}
 ScreenFrameLease::ScreenFrameLease(ScreenFrameLease&&) noexcept = default;
@@ -125,31 +128,31 @@ ScreenFrameLease::~ScreenFrameLease() {
  auto& state = *buffer_->readers;
  std::lock_guard lock(state.mutex);
  --buffer_->borrows;
- if (state.active==detail::max_buffers) state.reopened=true;
+ if (state.active == detail::max_buffers) state.reopened = true;
  --state.active;
  g_main_context_wakeup(state.context);
  if (state.active == 0) state.settled.notify_one();
 }
-std::shared_ptr<const void> ScreenFrameLease::quarantine(Status failure)&& {
+std::shared_ptr<const void> ScreenFrameLease::quarantine(Status failure) && {
  if (!buffer_) return {};
- auto backing=buffer_;
+ auto backing = buffer_;
  {
   std::lock_guard lock(backing->readers->mutex);
-  backing->discarded=true;
-  if (backing->readers->unsafe.ok()) backing->readers->unsafe=std::move(failure);
+  backing->discarded = true;
+  if (backing->readers->unsafe.ok()) backing->readers->unsafe = std::move(failure);
  }
- *this={};
+ *this = {};
  return backing;
 }
 void ScreenFrameLease::confirm_transfer() const noexcept {
- if (buffer_) buffer_->readers->confirm(buffer_->format_epoch,buffer_->frame);
+ if (buffer_) buffer_->readers->confirm(buffer_->format_epoch, buffer_->frame);
 }
 bool ScreenFrameLease::reject_dma(Status failure) const {
- return buffer_ && buffer_->frame.storage==ScreenStorage::DmaBuf && failure.code==StatusCode::kUnsupported &&
-  buffer_->readers->reject(buffer_->format_epoch,buffer_->frame.format,std::move(failure));
+ return buffer_ && buffer_->frame.storage == ScreenStorage::DmaBuf && failure.code == StatusCode::kUnsupported &&
+        buffer_->readers->reject(buffer_->format_epoch, buffer_->frame.format, std::move(failure));
 }
 const ScreenFrame& ScreenFrameLease::frame() const noexcept { return buffer_->frame; }
-}
+}  // namespace mmltk::backend::media::capture
 namespace mmltk::backend::media::capture::detail {
 struct PipeWireStream::Impl {
  GMainContext* main;
@@ -161,12 +164,15 @@ struct PipeWireStream::Impl {
  bool stopping{};
  pw_node* monitor{};
  pw_link* connection{};
- std::uint32_t connection_id=PW_ID_ANY;
+ std::uint32_t connection_id = PW_ID_ANY;
  spa_hook connection_hook{};
  spa_hook monitor_hook{};
  bool readable_formats{}, compatible{};
- int format_sync=-1;
- struct FormatQuery { int sequence; bool dma; };
+ int format_sync = -1;
+ struct FormatQuery {
+  int sequence;
+  bool dma;
+ };
  std::vector<FormatQuery> format_queries;
  pw_loop* loop{};
  pw_context* context{};
@@ -177,7 +183,7 @@ struct PipeWireStream::Impl {
  GSource* watch{};
  std::optional<std::uint64_t> serial;
  std::uint32_t node{};
- int registry_sync=-1;
+ int registry_sync = -1;
  bool target_seen{};
  spa_video_info_raw raw{};
  const PackedFormat* packed{};
@@ -188,28 +194,34 @@ struct PipeWireStream::Impl {
  std::vector<std::shared_ptr<ScreenBuffer>> buffers;
  std::shared_ptr<ScreenBuffer> latest;
  Impl(GMainContext* main_context, const ScreenCaptureOptions& options, std::function<void(Status)> failure)
-  : main(main_context), readers(std::make_shared<ReaderState>(main,options.dma_formats)), failed(std::move(failure)), changed(options.changed), fps(options.fps) {}
+     : main(main_context), readers(std::make_shared<ReaderState>(main, options.dma_formats)), failed(std::move(failure)), changed(options.changed), fps(options.fps) {}
  void fail(Status status) {
   if (stopping) return;
   stopping = true;
   {
    std::lock_guard lock(readers->mutex);
-   if (!readers->unsafe.ok()) status=readers->unsafe;
-   else if (!readers->import_error.ok()) status=readers->import_error;
+   if (!readers->unsafe.ok())
+    status = readers->unsafe;
+   else if (!readers->import_error.ok())
+    status = readers->import_error;
   }
   failed(std::move(status));
  }
  void unsupported_layout(const char* reason) {
-  if (dma && packed) readers->reject(format_epoch,{packed->fourcc,raw.modifier},{StatusCode::kUnsupported,reason});
-  else fail(stream_error(reason));
+  if (dma && packed)
+   readers->reject(format_epoch, {packed->fourcc, raw.modifier}, {StatusCode::kUnsupported, reason});
+  else
+   fail(stream_error(reason));
  }
  void check(int result, const char* operation) {
   if (result < 0) fail(stream_error(std::string(operation) + ": " + spa_strerror(result)));
  }
- template<class F> static void callback(void* data, F action) noexcept {
+ template <class F>
+ static void callback(void* data, F action) noexcept {
   auto& self = *static_cast<Impl*>(data);
-  try { action(self); }
-  catch (const std::exception& e) { self.fail(stream_error(e.what())); }
+  try {
+   action(self);
+  } catch (const std::exception& e) { self.fail(stream_error(e.what())); }
  }
  enum class Offer { Connect, Update, Inspect };
  int enumerate(Offer purpose) {
@@ -221,10 +233,10 @@ struct PipeWireStream::Impl {
   }
   std::vector<std::uint64_t> words(512 + offered.size() * 2);
   spa_pod_builder b = SPA_POD_BUILDER_INIT(words.data(), static_cast<std::uint32_t>(words.size() * sizeof(words.front())));
-  std::array<const spa_pod*, std::size(formats)*2> params{};
-  std::size_t count{};
-  const spa_rectangle preferred{1920,1080}, small{1,1}, large{32768,32768};
-  const spa_fraction rate{fps,1}, low{0,1};
+  std::array<const spa_pod*, std::size(formats) * 2> params{};
+  std::uint32_t count{};
+  const spa_rectangle preferred{1920, 1080}, small{1, 1}, large{32768, 32768};
+  const spa_fraction rate{fps, 1}, low{0, 1};
   for (bool modifiers : {true, false}) {
    for (const auto& format : formats) {
     auto matching = [&](const ScreenDmaFormat& f) { return f.fourcc == format.fourcc; };
@@ -232,41 +244,40 @@ struct PipeWireStream::Impl {
     if (modifiers && first == offered.end()) continue;
     spa_pod_frame object{};
     spa_pod_builder_push_object(&b, &object, SPA_TYPE_OBJECT_Format, SPA_PARAM_EnumFormat);
-    spa_pod_builder_add(&b, SPA_FORMAT_mediaType, SPA_POD_Id(SPA_MEDIA_TYPE_video), SPA_FORMAT_mediaSubtype, SPA_POD_Id(SPA_MEDIA_SUBTYPE_raw),
-     SPA_FORMAT_VIDEO_format, SPA_POD_Id(format.spa), SPA_FORMAT_VIDEO_size, SPA_POD_CHOICE_RANGE_Rectangle(&preferred, &small, &large),
-     SPA_FORMAT_VIDEO_framerate, SPA_POD_CHOICE_RANGE_Fraction(&rate, &low, &rate), 0);
+    spa_pod_builder_add(&b, SPA_FORMAT_mediaType, SPA_POD_Id(SPA_MEDIA_TYPE_video), SPA_FORMAT_mediaSubtype, SPA_POD_Id(SPA_MEDIA_SUBTYPE_raw), SPA_FORMAT_VIDEO_format, SPA_POD_Id(format.spa),
+     SPA_FORMAT_VIDEO_size, SPA_POD_CHOICE_RANGE_Rectangle(&preferred, &small, &large), SPA_FORMAT_VIDEO_framerate, SPA_POD_CHOICE_RANGE_Fraction(&rate, &low, &rate), 0);
     if (modifiers) {
      spa_pod_frame choice{};
      spa_pod_builder_prop(&b, SPA_FORMAT_VIDEO_modifier, SPA_POD_PROP_FLAG_MANDATORY | SPA_POD_PROP_FLAG_DONT_FIXATE);
      spa_pod_builder_push_choice(&b, &choice, SPA_CHOICE_Enum, 0);
      spa_pod_builder_long(&b, static_cast<std::int64_t>(first->modifier));
-     for (const auto& pair : offered) if (matching(pair)) spa_pod_builder_long(&b, static_cast<std::int64_t>(pair.modifier));
+     for (const auto& pair : offered)
+      if (matching(pair)) spa_pod_builder_long(&b, static_cast<std::int64_t>(pair.modifier));
      spa_pod_builder_pop(&b, &choice);
     }
     params[count] = static_cast<const spa_pod*>(spa_pod_builder_pop(&b, &object));
     if (!params[count++]) return -ENOSPC;
    }
   }
-  if (purpose==Offer::Inspect) {
+  if (purpose == Offer::Inspect) {
    if (!monitor || !readable_formats) return 0;
    format_queries.clear();
-   compatible=false;
-   for (std::size_t i=0; i<count; ++i) {
-    const int seq=pw_node_enum_params(monitor,0,SPA_PARAM_EnumFormat,0,UINT32_MAX,params[i]);
-    if (seq<0) return seq;
-    format_queries.push_back({seq,spa_pod_find_prop(params[i],nullptr,SPA_FORMAT_VIDEO_modifier)!=nullptr});
+   compatible = false;
+   for (std::size_t i = 0; i < count; ++i) {
+    const int seq = pw_node_enum_params(monitor, 0, SPA_PARAM_EnumFormat, 0, UINT32_MAX, params[i]);
+    if (seq < 0) return seq;
+    format_queries.push_back({seq, spa_pod_find_prop(params[i], nullptr, SPA_FORMAT_VIDEO_modifier) != nullptr});
    }
    // A sync reply follows all enumeration results on this authorized connection.
    // Absence of matching declarations proves exhaustion independently of pixels.
-   format_sync=pw_core_sync(core,PW_ID_CORE,0);
-   return format_sync<0 ? format_sync : 0;
+   format_sync = pw_core_sync(core, PW_ID_CORE, 0);
+   return format_sync < 0 ? format_sync : 0;
   }
-  if (purpose==Offer::Update) {
-   int result=pw_stream_update_params(stream,params.data(),count);
-   return result<0 ? result : enumerate(Offer::Inspect);
+  if (purpose == Offer::Update) {
+   int result = pw_stream_update_params(stream, params.data(), count);
+   return result < 0 ? result : enumerate(Offer::Inspect);
   }
-  return pw_stream_connect(stream, PW_DIRECTION_INPUT, serial ? PW_ID_ANY : node,
-    static_cast<pw_stream_flags>(PW_STREAM_FLAG_AUTOCONNECT | PW_STREAM_FLAG_DONT_RECONNECT), params.data(), count);
+  return pw_stream_connect(stream, PW_DIRECTION_INPUT, serial ? PW_ID_ANY : node, static_cast<pw_stream_flags>(PW_STREAM_FLAG_AUTOCONNECT | PW_STREAM_FLAG_DONT_RECONNECT), params.data(), count);
  }
  void configure(const spa_pod* param) {
   {
@@ -276,34 +287,37 @@ struct PipeWireStream::Impl {
    latest.reset();
   }
   packed = nullptr;
-  if (!param) { if (changed) changed(); return; }
+  if (!param) {
+   if (changed) changed();
+   return;
+  }
   raw = {};
   if (spa_format_video_raw_parse(param, &raw) < 0 || raw.size.width == 0 || raw.size.height == 0 || raw.size.width > 32768 || raw.size.height > 32768)
    return fail(stream_error("invalid packed-video format or dimensions"));
   const auto* found = std::ranges::find(formats, raw.format, &PackedFormat::spa);
   if (found == std::end(formats) || raw.color_range == SPA_VIDEO_COLOR_RANGE_16_235 ||
       (raw.color_primaries != SPA_VIDEO_COLOR_PRIMARIES_UNKNOWN && raw.color_primaries != SPA_VIDEO_COLOR_PRIMARIES_BT709) ||
-      (raw.transfer_function != SPA_VIDEO_TRANSFER_UNKNOWN && raw.transfer_function != SPA_VIDEO_TRANSFER_SRGB && raw.transfer_function != SPA_VIDEO_TRANSFER_BT709 && raw.transfer_function != SPA_VIDEO_TRANSFER_GAMMA22))
+      (raw.transfer_function != SPA_VIDEO_TRANSFER_UNKNOWN && raw.transfer_function != SPA_VIDEO_TRANSFER_SRGB && raw.transfer_function != SPA_VIDEO_TRANSFER_BT709 &&
+       raw.transfer_function != SPA_VIDEO_TRANSFER_GAMMA22))
    return fail(stream_error("unsupported negotiated SDR pixel format"));
   packed = found;
   dma = spa_pod_find_prop(param, nullptr, SPA_FORMAT_VIDEO_modifier) != nullptr;
   if (dma) {
    std::lock_guard lock(readers->mutex);
-   if (!readers->offers({packed->fourcc, raw.modifier})) packed=nullptr;
+   if (!readers->offers({packed->fourcc, raw.modifier})) packed = nullptr;
   }
   if (!packed) {
    check(enumerate(Offer::Update), "renegotiate unsupported modifier");
    return;
   }
-  alignas(8) std::array<std::uint8_t,1024> bytes{};
+  alignas(8) std::array<std::uint8_t, 1024> bytes{};
   spa_pod_builder b = SPA_POD_BUILDER_INIT(bytes.data(), bytes.size());
   const spa_pod* params[4]{};
   auto meta = [&](unsigned type, int size) {
-   return static_cast<const spa_pod*>(spa_pod_builder_add_object(&b, SPA_TYPE_OBJECT_ParamMeta, SPA_PARAM_Meta,
-     SPA_PARAM_META_type, SPA_POD_Id(type), SPA_PARAM_META_size, SPA_POD_Int(size)));
+   return static_cast<const spa_pod*>(spa_pod_builder_add_object(&b, SPA_TYPE_OBJECT_ParamMeta, SPA_PARAM_Meta, SPA_PARAM_META_type, SPA_POD_Id(type), SPA_PARAM_META_size, SPA_POD_Int(size)));
   };
-  params[0] = static_cast<const spa_pod*>(spa_pod_builder_add_object(&b, SPA_TYPE_OBJECT_ParamBuffers, SPA_PARAM_Buffers,
-    SPA_PARAM_BUFFERS_buffers, SPA_POD_CHOICE_RANGE_Int(4, 3, max_buffers), SPA_PARAM_BUFFERS_dataType, SPA_POD_CHOICE_FLAGS_Int(1 << (dma ? SPA_DATA_DmaBuf : SPA_DATA_MemFd))));
+  params[0] = static_cast<const spa_pod*>(spa_pod_builder_add_object(&b, SPA_TYPE_OBJECT_ParamBuffers, SPA_PARAM_Buffers, SPA_PARAM_BUFFERS_buffers, SPA_POD_CHOICE_RANGE_Int(4, 3, max_buffers),
+   SPA_PARAM_BUFFERS_dataType, SPA_POD_CHOICE_FLAGS_Int(1 << (dma ? SPA_DATA_DmaBuf : SPA_DATA_MemFd))));
   params[1] = meta(SPA_META_Header, sizeof(spa_meta_header));
   params[2] = meta(SPA_META_VideoTransform, sizeof(spa_meta_videotransform));
   params[3] = meta(SPA_META_VideoCrop, sizeof(spa_meta_region));
@@ -311,14 +325,14 @@ struct PipeWireStream::Impl {
   if (changed) changed();
  }
  void add(pw_buffer* handle) {
-  if (buffers.size()>=max_buffers) return fail(stream_error("excess negotiated buffers"));
+  if (buffers.size() >= max_buffers) return fail(stream_error("excess negotiated buffers"));
   auto buffer = std::make_shared<ScreenBuffer>();
   buffer->handle = handle;
   buffer->readers = readers;
   const spa_buffer& spa = *handle->buffer;
-  buffer->planes=spa.n_datas;
+  buffer->planes = spa.n_datas;
   if (spa.n_datas > buffer->backing.size()) return unsupported_layout("unsupported PipeWire plane or synchronization layout");
-  for (unsigned i=0; i<spa.n_datas; ++i) {
+  for (unsigned i = 0; i < spa.n_datas; ++i) {
    const auto& data = spa.datas[i];
    auto& backing = buffer->backing[i];
    if (data.fd < 0 || data.fd > std::numeric_limits<int>::max() || (data.type != SPA_DATA_DmaBuf && data.type != SPA_DATA_MemFd)) return fail(stream_error("invalid negotiated plane descriptor"));
@@ -335,7 +349,7 @@ struct PipeWireStream::Impl {
     const auto page = static_cast<std::uint32_t>(sysconf(_SC_PAGESIZE));
     const auto delta = data.mapoffset % page;
     backing.mapped = static_cast<std::size_t>(delta) + data.maxsize;
-    backing.mapping = mmap(nullptr, backing.mapped, PROT_READ, MAP_SHARED, backing.fd.get(), data.mapoffset-delta);
+    backing.mapping = mmap(nullptr, backing.mapped, PROT_READ, MAP_SHARED, backing.fd.get(), data.mapoffset - delta);
     if (backing.mapping == MAP_FAILED) return fail(stream_error("map SHM: " + std::string(std::strerror(errno))));
     backing.bytes = static_cast<const std::uint8_t*>(backing.mapping) + delta;
    }
@@ -352,12 +366,15 @@ struct PipeWireStream::Impl {
  }
  bool describe(ScreenBuffer& record, ScreenFrame& frame) {
   const auto& spa = *record.handle->buffer;
-  if (spa.n_datas!=record.planes) { unsupported_layout("PipeWire plane count changed without buffer replacement"); return false; }
+  if (spa.n_datas != record.planes) {
+   unsupported_layout("PipeWire plane count changed without buffer replacement");
+   return false;
+  }
   const auto* header = static_cast<const spa_meta_header*>(spa_buffer_find_meta_data(&spa, SPA_META_Header, sizeof(spa_meta_header)));
   if (header && (header->flags & SPA_META_HEADER_FLAG_CORRUPTED)) return false;
-  frame.neutral=header && (header->flags&SPA_META_HEADER_FLAG_GAP);
+  frame.neutral = header && (header->flags & SPA_META_HEADER_FLAG_GAP);
   if (header && header->pts > 0) frame.capture_ns = static_cast<std::uint64_t>(header->pts);
-  if (!frame.capture_ns) frame.capture_ns=std::chrono::duration_cast<std::chrono::nanoseconds>(std::chrono::steady_clock::now().time_since_epoch()).count();
+  if (!frame.capture_ns) frame.capture_ns = std::chrono::duration_cast<std::chrono::nanoseconds>(std::chrono::steady_clock::now().time_since_epoch()).count();
   auto& g = frame.geometry;
   g.buffer_width = raw.size.width;
   g.buffer_height = raw.size.height;
@@ -365,46 +382,57 @@ struct PipeWireStream::Impl {
   const auto* crop = static_cast<const spa_meta_region*>(spa_buffer_find_meta_data(&spa, SPA_META_VideoCrop, sizeof(spa_meta_region)));
   if (crop && spa_meta_region_is_valid(crop)) {
    const auto& r = crop->region;
-   if (r.position.x < 0 || r.position.y < 0 || static_cast<std::uint64_t>(r.position.x) + r.size.width > g.buffer_width ||
-       static_cast<std::uint64_t>(r.position.y) + r.size.height > g.buffer_height) { fail(stream_error("visible region exceeds source")); return false; }
+   if (r.position.x < 0 || r.position.y < 0 || static_cast<std::uint64_t>(r.position.x) + r.size.width > g.buffer_width || static_cast<std::uint64_t>(r.position.y) + r.size.height > g.buffer_height) {
+    fail(stream_error("visible region exceeds source"));
+    return false;
+   }
    g.visible = {static_cast<unsigned>(r.position.x), static_cast<unsigned>(r.position.y), r.size.width, r.size.height};
   }
   const auto* transform = static_cast<const spa_meta_videotransform*>(spa_buffer_find_meta_data(&spa, SPA_META_VideoTransform, sizeof(spa_meta_videotransform)));
   g.transform = transform ? transform->transform : 0;
-  if (g.transform > 7) { fail(stream_error("invalid orientation")); return false; }
+  if (g.transform > 7) {
+   fail(stream_error("invalid orientation"));
+   return false;
+  }
   frame.storage = dma ? ScreenStorage::DmaBuf : ScreenStorage::SharedMemory;
   frame.format = {packed->fourcc, dma ? raw.modifier : DRM_FORMAT_MOD_INVALID};
   frame.bytes_per_pixel = packed->bytes;
   frame.bgr = packed->bgr;
-  for (unsigned i=0;i<spa.n_datas;++i) {
-   const auto* chunk=spa.datas[i].chunk;
-   if (!chunk || (chunk->flags&SPA_CHUNK_FLAG_CORRUPTED)) return false;
-   frame.neutral|=(chunk->flags&SPA_CHUNK_FLAG_EMPTY)!=0;
+  for (unsigned i = 0; i < spa.n_datas; ++i) {
+   const auto* chunk = spa.datas[i].chunk;
+   if (!chunk || (chunk->flags & SPA_CHUNK_FLAG_CORRUPTED)) return false;
+   frame.neutral |= (chunk->flags & SPA_CHUNK_FLAG_EMPTY) != 0;
   }
   if (frame.neutral) return true;
-  if (!spa.n_datas) { fail(stream_error("non-neutral screen frame has no pixel planes")); return false; }
+  if (!spa.n_datas) {
+   fail(stream_error("non-neutral screen frame has no pixel planes"));
+   return false;
+  }
   frame.plane_count = spa.n_datas;
-  for (unsigned i=0; i<spa.n_datas; ++i) {
+  for (unsigned i = 0; i < spa.n_datas; ++i) {
    const auto& data = spa.datas[i];
    const auto& backing = record.backing[i];
    const auto& c = *data.chunk;
    if (!dma && !c.size) return false;
-   if (dma!=(data.type==SPA_DATA_DmaBuf) || (!dma && (!backing.bytes || !backing.size))) {
-    unsupported_layout("PipeWire plane no longer matches negotiated memory"); return false;
+   if (dma != (data.type == SPA_DATA_DmaBuf) || (!dma && (!backing.bytes || !backing.size))) {
+    unsupported_layout("PipeWire plane no longer matches negotiated memory");
+    return false;
    }
-   const auto start=dma ? c.offset : c.offset % backing.size;
+   const auto start = dma ? c.offset : c.offset % backing.size;
    const std::uint64_t offset = std::uint64_t(backing.offset) + start;
    if (offset > INT32_MAX || !c.stride || (dma && c.stride < 0)) {
-    unsupported_layout("unsupported PipeWire plane offset, type or stride"); return false;
+    unsupported_layout("unsupported PipeWire plane offset, type or stride");
+    return false;
    }
    auto& plane = frame.planes[i];
    plane = {backing.fd.get(), static_cast<unsigned>(offset), c.stride, nullptr};
    if (!dma) {
     const auto stride = static_cast<std::uint64_t>(std::abs(static_cast<std::int64_t>(c.stride)));
-    const auto row = static_cast<std::uint64_t>(g.buffer_width)*packed->bytes;
-    const auto last = (g.buffer_height-1)*stride;
-    if (stride < row || last+row > c.size || static_cast<std::uint64_t>(start)+c.size > backing.size) {
-     fail(stream_error("packed SHM rows exceed valid chunk")); return false;
+    const auto row = static_cast<std::uint64_t>(g.buffer_width) * packed->bytes;
+    const auto last = (g.buffer_height - 1) * stride;
+    if (stride < row || last + row > c.size || static_cast<std::uint64_t>(start) + c.size > backing.size) {
+     fail(stream_error("packed SHM rows exceed valid chunk"));
+     return false;
     }
     plane.first_row = backing.bytes + start + (c.stride < 0 ? last : 0);
    }
@@ -417,7 +445,10 @@ struct PipeWireStream::Impl {
   if (!handle) return;
   auto* buffer = static_cast<ScreenBuffer*>(handle->user_data);
   ScreenFrame frame{};
-  if (!buffer || !packed || !describe(*buffer, frame)) { check(pw_stream_queue_buffer(stream, handle), "return skipped buffer"); return; }
+  if (!buffer || !packed || !describe(*buffer, frame)) {
+   check(pw_stream_queue_buffer(stream, handle), "return skipped buffer");
+   return;
+  }
   {
    std::lock_guard lock(readers->mutex);
    auto& g = frame.geometry;
@@ -425,7 +456,7 @@ struct PipeWireStream::Impl {
    g.identity = {session, generation};
    geometry = g;
    frame.sequence = ++sequence;
-   buffer->format_epoch=format_epoch;
+   buffer->format_epoch = format_epoch;
    buffer->frame = frame;
    buffer->dequeued = true;
    latest = buffer->shared_from_this();
@@ -433,16 +464,16 @@ struct PipeWireStream::Impl {
   if (changed) changed();
  }
  void service() {
-  bool update = false, wake_consumer=false;
+  bool update = false, wake_consumer = false;
   Status unsafe;
   {
    std::lock_guard lock(readers->mutex);
-   unsafe=readers->unsafe;
-   wake_consumer=std::exchange(readers->reopened,false);
-   update=std::exchange(readers->offers_changed,false);
+   unsafe = readers->unsafe;
+   wake_consumer = std::exchange(readers->reopened, false);
+   update = std::exchange(readers->offers_changed, false);
    if (update) {
-    if (packed && dma && !readers->offers({packed->fourcc,raw.modifier})) packed=nullptr;
-    if (latest && latest->frame.storage==ScreenStorage::DmaBuf && !readers->offers(latest->frame.format)) latest.reset();
+    if (packed && dma && !readers->offers({packed->fourcc, raw.modifier})) packed = nullptr;
+    if (latest && latest->frame.storage == ScreenStorage::DmaBuf && !readers->offers(latest->frame.format)) latest.reset();
    }
   }
   if (!unsafe.ok()) return fail(std::move(unsafe));
@@ -459,123 +490,152 @@ struct PipeWireStream::Impl {
   }
   if (update) check(enumerate(Offer::Update), "renegotiate rejected DMA-BUF");
  }
- void inspect_link(std::uint32_t id,std::uint32_t version,const spa_dict& props) {
+ void inspect_link(std::uint32_t id, std::uint32_t version, const spa_dict& props) {
   if (!stream || !target_seen || connection) return;
-  const auto input=pw_stream_get_node_id(stream);
-  if (input==PW_ID_ANY) return;
-  const char* from=spa_dict_lookup(&props,PW_KEY_LINK_OUTPUT_NODE);
-  const char* to=spa_dict_lookup(&props,PW_KEY_LINK_INPUT_NODE);
-  if (!from || !to || from!=std::to_string(node) || to!=std::to_string(input)) return;
-  connection=static_cast<pw_link*>(pw_registry_bind(registry,id,PW_TYPE_INTERFACE_Link,std::min(version,static_cast<unsigned>(PW_VERSION_LINK)),0));
+  const auto input = pw_stream_get_node_id(stream);
+  if (input == PW_ID_ANY) return;
+  const char* from = spa_dict_lookup(&props, PW_KEY_LINK_OUTPUT_NODE);
+  const char* to = spa_dict_lookup(&props, PW_KEY_LINK_INPUT_NODE);
+  if (!from || !to || from != std::to_string(node) || to != std::to_string(input)) return;
+  connection = static_cast<pw_link*>(pw_registry_bind(registry, id, PW_TYPE_INTERFACE_Link, std::min(version, static_cast<unsigned>(PW_VERSION_LINK)), 0));
   if (!connection) return;
-  connection_id=id;
-  static const pw_link_events events{.version=PW_VERSION_LINK_EVENTS,.info=[](void* data,const pw_link_info* info){
-   if (info->state==PW_LINK_STATE_ERROR) callback(data,[&](Impl& s){s.fail(stream_error(info->error ? info->error : "authorized monitor link failed"));});
+  connection_id = id;
+  static const pw_link_events events{.version = PW_VERSION_LINK_EVENTS, .info = [](void* data, const pw_link_info* info) {
+   if (info->state == PW_LINK_STATE_ERROR) callback(data, [&](Impl& s) { s.fail(stream_error(info->error ? info->error : "authorized monitor link failed")); });
   }};
-  pw_link_add_listener(connection,&connection_hook,&events,this);
+  pw_link_add_listener(connection, &connection_hook, &events, this);
  }
  void forget_link() {
-  if (connection) pw_proxy_destroy(reinterpret_cast<pw_proxy*>(std::exchange(connection,nullptr)));
-  connection_id=PW_ID_ANY;
+  if (connection) pw_proxy_destroy(reinterpret_cast<pw_proxy*>(std::exchange(connection, nullptr)));
+  connection_id = PW_ID_ANY;
  }
- void inspect_node(std::uint32_t id,std::uint32_t version,std::uint32_t permissions) {
-  target_seen=true;
-  node=id;
-  if (!(permissions&PW_PERM_X)) return;
-  monitor=static_cast<pw_node*>(pw_registry_bind(registry,id,PW_TYPE_INTERFACE_Node,std::min(version,static_cast<unsigned>(PW_VERSION_NODE)),0));
+ void inspect_node(std::uint32_t id, std::uint32_t version, std::uint32_t permissions) {
+  target_seen = true;
+  node = id;
+  if (!(permissions & PW_PERM_X)) return;
+  monitor = static_cast<pw_node*>(pw_registry_bind(registry, id, PW_TYPE_INTERFACE_Node, std::min(version, static_cast<unsigned>(PW_VERSION_NODE)), 0));
   if (!monitor) return;
-  static const pw_node_events events{.version=PW_VERSION_NODE_EVENTS,
-   .info=[](void* data,const pw_node_info* info){
-    if (!(info->change_mask&PW_NODE_CHANGE_MASK_PARAMS)) return;
-    callback(data,[&](Impl& s){
-     for (unsigned i=0;i<info->n_params;++i) {
-      if (info->params[i].id!=SPA_PARAM_EnumFormat) continue;
-      s.readable_formats=(info->params[i].flags&SPA_PARAM_INFO_READ)!=0;
-      if (s.readable_formats) s.check(s.enumerate(Offer::Inspect),"inspect monitor formats");
-      else s.format_sync=-1;
-      break;
-     }
-    });
-   },.param=[](void* data,int seq,unsigned id,unsigned,unsigned,const spa_pod* param){
-    auto& s=*static_cast<Impl*>(data);
-    if (s.compatible || id!=SPA_PARAM_EnumFormat || !param) return;
-    const auto it=std::ranges::find(s.format_queries,seq,&FormatQuery::sequence);
-    if (it!=s.format_queries.end() && it->dma==(spa_pod_find_prop(param,nullptr,SPA_FORMAT_VIDEO_modifier)!=nullptr)) s.compatible=true;
-   }};
-  pw_node_add_listener(monitor,&monitor_hook,&events,this);
+  static const pw_node_events events{.version = PW_VERSION_NODE_EVENTS, .info = [](void* data, const pw_node_info* info) {
+   if (!(info->change_mask & PW_NODE_CHANGE_MASK_PARAMS)) return;
+   callback(data, [&](Impl& s) {
+    for (unsigned i = 0; i < info->n_params; ++i) {
+     if (info->params[i].id != SPA_PARAM_EnumFormat) continue;
+     s.readable_formats = (info->params[i].flags & SPA_PARAM_INFO_READ) != 0;
+     if (s.readable_formats)
+      s.check(s.enumerate(Offer::Inspect), "inspect monitor formats");
+     else
+      s.format_sync = -1;
+     break;
+    }
+   });
+  }, .param = [](void* data, int seq, unsigned parameter_id, unsigned, unsigned, const spa_pod* param) {
+   auto& s = *static_cast<Impl*>(data);
+   if (s.compatible || parameter_id != SPA_PARAM_EnumFormat || !param) return;
+   const auto it = std::ranges::find(s.format_queries, seq, &FormatQuery::sequence);
+   if (it != s.format_queries.end() && it->dma == (spa_pod_find_prop(param, nullptr, SPA_FORMAT_VIDEO_modifier) != nullptr)) s.compatible = true;
+  }};
+  pw_node_add_listener(monitor, &monitor_hook, &events, this);
  }
- Status open(AuthorizedMonitor monitor) {
-  if (!session) return {StatusCode::kUnsupported,"capture session identity space exhausted"};
+ Status open(AuthorizedMonitor authorized) {
+  if (!session) return {StatusCode::kUnsupported, "capture session identity space exhausted"};
   static std::once_flag initialized;
   std::call_once(initialized, [] { pw_init(nullptr, nullptr); });
-  serial = monitor.serial;
-  node = serial ? PW_ID_ANY : monitor.node;
+  serial = authorized.serial;
+  node = serial ? PW_ID_ANY : authorized.node;
   loop = pw_loop_new(nullptr);
   if (!loop) return stream_error("create loop");
   pw_loop_enter(loop);
   context = pw_context_new(loop, nullptr, 0);
   if (!context) return stream_error("create context");
-  core = pw_context_connect_fd(context, monitor.remote.release(), nullptr, 0);
+  core = pw_context_connect_fd(context, authorized.remote.release(), nullptr, 0);
   if (!core) return stream_error("connect authorized remote: " + std::string(std::strerror(errno)));
-  static const pw_core_events core_events{.version = PW_VERSION_CORE_EVENTS,
-   .done=[](void* data,unsigned id,int sequence) {
-    callback(data,[&](Impl& s){
-     if (id!=PW_ID_CORE) return;
-     if (sequence==s.registry_sync && !s.target_seen) s.fail(stream_error("authorized monitor missing from remote"));
-     if (sequence==s.format_sync && !s.compatible) s.fail(stream_error("authorized monitor offers no compatible video format"));
+  static const auto core_events = [] {
+   pw_core_events callbacks{};
+   callbacks.version = PW_VERSION_CORE_EVENTS;
+   callbacks.done = [](void* data, unsigned id, int reply_sequence) {
+    callback(data, [&](Impl& s) {
+     if (id != PW_ID_CORE) return;
+     if (reply_sequence == s.registry_sync && !s.target_seen) s.fail(stream_error("authorized monitor missing from remote"));
+     if (reply_sequence == s.format_sync && !s.compatible) s.fail(stream_error("authorized monitor offers no compatible video format"));
     });
-   }, .error = [](void* data, std::uint32_t id, int, int result, const char* message) {
-   callback(data, [&](Impl& s) {
-    if (s.monitor && id==pw_proxy_get_id(reinterpret_cast<pw_proxy*>(s.monitor)) && (result==-EACCES || result==-ENOTSUP)) {
-     s.readable_formats=false; s.format_sync=-1; return;
-    }
-    s.fail(stream_error(std::string(message ? message : "core error") + " (" + std::to_string(result) + ")")); });
-  }};
+   };
+   callbacks.error = [](void* data, std::uint32_t id, int, int result, const char* message) {
+    callback(data, [&](Impl& s) {
+     if (s.monitor && id == pw_proxy_get_id(reinterpret_cast<pw_proxy*>(s.monitor)) && (result == -EACCES || result == -ENOTSUP)) {
+      s.readable_formats = false;
+      s.format_sync = -1;
+      return;
+     }
+     s.fail(stream_error(std::string(message ? message : "core error") + " (" + std::to_string(result) + ")"));
+    });
+   };
+   return callbacks;
+  }();
   pw_core_add_listener(core, &core_hook, &core_events, this);
   registry = pw_core_get_registry(core, PW_VERSION_REGISTRY, 0);
   if (!registry) return stream_error("open remote registry");
-  static const pw_registry_events registry_events{.version = PW_VERSION_REGISTRY_EVENTS,
-   .global = [](void* data, std::uint32_t id, std::uint32_t permissions, const char* type, std::uint32_t version, const spa_dict* props) {
-    auto& s = *static_cast<Impl*>(data);
-    if (!props) return;
-    if (std::strcmp(type,PW_TYPE_INTERFACE_Link)==0) {
-     callback(data,[&](Impl& owner){ owner.inspect_link(id,version,*props); }); return;
-    }
-    if (std::strcmp(type,PW_TYPE_INTERFACE_Node)!=0) return;
-    if (!s.serial) { if (id==s.node) s.inspect_node(id,version,permissions); return; }
-    const char* value = spa_dict_lookup(props, PW_KEY_OBJECT_SERIAL);
-    if (!value) return;
-    std::uint64_t parsed{};
-    if (std::from_chars(value, value+std::strlen(value), parsed).ec == std::errc{} && parsed == *s.serial) { s.inspect_node(id,version,permissions); }
-   }, .global_remove = [](void* data, std::uint32_t id) {
-    callback(data, [&](Impl& s) { if (id==s.connection_id) s.forget_link();
-     if (id == s.node) s.fail(stream_error("authorized monitor node removed")); });
-   }};
+  static const pw_registry_events registry_events{
+   .version = PW_VERSION_REGISTRY_EVENTS, .global = [](void* data, std::uint32_t id, std::uint32_t permissions, const char* type, std::uint32_t version, const spa_dict* props) {
+   auto& s = *static_cast<Impl*>(data);
+   if (!props) return;
+   if (std::strcmp(type, PW_TYPE_INTERFACE_Link) == 0) {
+    callback(data, [&](Impl& owner) { owner.inspect_link(id, version, *props); });
+    return;
+   }
+   if (std::strcmp(type, PW_TYPE_INTERFACE_Node) != 0) return;
+   if (!s.serial) {
+    if (id == s.node) s.inspect_node(id, version, permissions);
+    return;
+   }
+   const char* value = spa_dict_lookup(props, PW_KEY_OBJECT_SERIAL);
+   if (!value) return;
+   std::uint64_t parsed{};
+   if (std::from_chars(value, value + std::strlen(value), parsed).ec == std::errc{} && parsed == *s.serial) { s.inspect_node(id, version, permissions); }
+  }, .global_remove = [](void* data, std::uint32_t id) {
+   callback(data, [&](Impl& s) {
+    if (id == s.connection_id) s.forget_link();
+    if (id == s.node) s.fail(stream_error("authorized monitor node removed"));
+   });
+  }
+  };
   pw_registry_add_listener(registry, &registry_hook, &registry_events, this);
-  registry_sync=pw_core_sync(core,PW_ID_CORE,0);
+  registry_sync = pw_core_sync(core, PW_ID_CORE, 0);
   pw_properties* props = pw_properties_new(PW_KEY_MEDIA_TYPE, "Video", PW_KEY_MEDIA_CATEGORY, "Capture", PW_KEY_MEDIA_ROLE, "Screen", nullptr);
   if (serial) pw_properties_setf(props, PW_KEY_TARGET_OBJECT, "%" PRIu64, *serial);
   stream = pw_stream_new(core, "Live monitor", props);
   if (!stream) return stream_error("create monitor stream");
-  static const pw_stream_events events{.version = PW_VERSION_STREAM_EVENTS,
-   .state_changed = [](void* data, pw_stream_state old, pw_stream_state state, const char* error) {
-    callback(data, [&](Impl& s) { if (state == PW_STREAM_STATE_ERROR || (state == PW_STREAM_STATE_UNCONNECTED && old != PW_STREAM_STATE_UNCONNECTED))
-      s.fail(stream_error(error ? error : "monitor disconnected")); });
-   }, .param_changed = [](void* data, std::uint32_t id, const spa_pod* param) { if (id == SPA_PARAM_Format) callback(data, [&](Impl& s) { s.configure(param); }); },
-   .add_buffer = [](void* data, pw_buffer* b) { callback(data, [b](Impl& s) { s.add(b); }); },
-   .remove_buffer = [](void* data, pw_buffer* b) { callback(data, [b](Impl& s) { s.remove(b); }); },
-   .process = [](void* data) { callback(data, [](Impl& s) { s.process(); }); }};
+  static const auto events = [] {
+   pw_stream_events callbacks{};
+   callbacks.version = PW_VERSION_STREAM_EVENTS;
+   callbacks.state_changed = [](void* data, pw_stream_state old, pw_stream_state state, const char* error) {
+    callback(data, [&](Impl& s) {
+     if (state == PW_STREAM_STATE_ERROR || (state == PW_STREAM_STATE_UNCONNECTED && old != PW_STREAM_STATE_UNCONNECTED)) s.fail(stream_error(error ? error : "monitor disconnected"));
+    });
+   };
+   callbacks.param_changed = [](void* data, std::uint32_t id, const spa_pod* param) {
+    if (id == SPA_PARAM_Format) callback(data, [&](Impl& s) { s.configure(param); });
+   };
+   callbacks.add_buffer = [](void* data, pw_buffer* b) { callback(data, [b](Impl& s) { s.add(b); }); };
+   callbacks.remove_buffer = [](void* data, pw_buffer* b) { callback(data, [b](Impl& s) { s.remove(b); }); };
+   callbacks.process = [](void* data) { callback(data, [](Impl& s) { s.process(); }); };
+   return callbacks;
+  }();
   pw_stream_add_listener(stream, &stream_hook, &events, this);
   const auto result = enumerate(Offer::Connect);
   if (result < 0) return stream_error("connect stream: " + std::string(spa_strerror(result)));
-  watch = g_unix_fd_source_new(pw_loop_get_fd(loop), static_cast<GIOCondition>(G_IO_IN|G_IO_ERR|G_IO_HUP));
+  watch = g_unix_fd_source_new(pw_loop_get_fd(loop), static_cast<GIOCondition>(G_IO_IN | G_IO_ERR | G_IO_HUP));
   g_source_set_callback(watch, G_SOURCE_FUNC(+[](int, GIOCondition condition, gpointer data) -> gboolean {
    callback(data, [&](Impl& s) {
-    if (condition & (G_IO_ERR|G_IO_HUP)) s.fail(stream_error("authorized remote closed"));
-    else { const int r = pw_loop_iterate(s.loop, 0); if (r != -EINTR) s.check(r, "dispatch remote"); }
+    if (condition & (G_IO_ERR | G_IO_HUP))
+     s.fail(stream_error("authorized remote closed"));
+    else {
+     const int r = pw_loop_iterate(s.loop, 0);
+     if (r != -EINTR) s.check(r, "dispatch remote");
+    }
    });
    return G_SOURCE_CONTINUE;
-  }), this, nullptr);
+  }),
+   this, nullptr);
   g_source_attach(watch, main);
   return {};
  }
@@ -588,16 +648,22 @@ struct PipeWireStream::Impl {
    latest.reset();
    geometry.reset();
    readers->settled.wait(lock, [this] { return !readers->active; });
-   unsafe=readers->unsafe;
+   unsafe = readers->unsafe;
   }
-  if (watch) { g_source_destroy(watch); g_source_unref(watch); }
+  if (watch) {
+   g_source_destroy(watch);
+   g_source_unref(watch);
+  }
   if (stream) pw_stream_destroy(stream);
   forget_link();
   if (monitor) pw_proxy_destroy(reinterpret_cast<pw_proxy*>(monitor));
   if (registry) pw_proxy_destroy(reinterpret_cast<pw_proxy*>(registry));
   if (core) pw_core_disconnect(core);
   if (context) pw_context_destroy(context);
-  if (loop) { pw_loop_leave(loop); pw_loop_destroy(loop); }
+  if (loop) {
+   pw_loop_leave(loop);
+   pw_loop_destroy(loop);
+  }
   return unsafe;
  }
 };
@@ -606,7 +672,7 @@ PipeWireStream::~PipeWireStream() = default;
 Status PipeWireStream::open(AuthorizedMonitor monitor) { return impl_->open(std::move(monitor)); }
 void PipeWireStream::service() { impl_->service(); }
 Status PipeWireStream::close() { return impl_->close(); }
-CaptureSessionIdentity PipeWireStream::identity() const noexcept { return {impl_->session,1}; }
+CaptureSessionIdentity PipeWireStream::identity() const noexcept { return {impl_->session, 1}; }
 std::optional<ScreenGeometry> PipeWireStream::geometry() const {
  std::lock_guard lock(impl_->readers->mutex);
  return impl_->geometry;
@@ -614,8 +680,8 @@ std::optional<ScreenGeometry> PipeWireStream::geometry() const {
 ScreenFrameLease PipeWireStream::acquire(std::uint64_t after) const {
  std::lock_guard lock(impl_->readers->mutex);
  auto& b = impl_->latest;
- if (!b || b->discarded || impl_->readers->active>=max_buffers || b->frame.sequence <= after) return {};
- if (impl_->readers->offers_changed && b->frame.storage==ScreenStorage::DmaBuf && !impl_->readers->offers(b->frame.format)) return {};
+ if (!b || b->discarded || impl_->readers->active >= max_buffers || b->frame.sequence <= after) return {};
+ if (impl_->readers->offers_changed && b->frame.storage == ScreenStorage::DmaBuf && !impl_->readers->offers(b->frame.format)) return {};
  ++b->borrows;
  ++impl_->readers->active;
  return ScreenFrameLease(b);

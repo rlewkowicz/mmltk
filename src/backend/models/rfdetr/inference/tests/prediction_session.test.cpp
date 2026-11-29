@@ -2126,8 +2126,7 @@ TEST_CASE("Native prediction consumes shared compilation policy with full batche
   CAPTURE(precision);
   request.precision = precision;
   std::size_t delivered = 0;
-  const auto result = session.Run(request, {reinterpret_cast<std::uintptr_t>(stream.get()), true},
-   {.encoded_masks = false, .completed = [&](const auto& record, const auto&, const auto&) {
+  const auto result = session.Run(request, {reinterpret_cast<std::uintptr_t>(stream.get()), true}, {.encoded_masks = false, .completed = [&](const auto& record, const auto&, const auto&) {
    ++delivered;
    for (const auto& detection : record.detections) {
     CHECK(std::isfinite(detection.score));

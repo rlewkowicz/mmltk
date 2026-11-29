@@ -6,42 +6,41 @@
 #include <optional>
 #include <string>
 #include <stdexcept>
-
 namespace mmltk::backend::media::capture::test_support {
 enum class PortalStep : unsigned { Create, Select, Start, Remote };
-class FixtureDmaUnavailable final : public std::runtime_error { using std::runtime_error::runtime_error; };
+class FixtureDmaUnavailable final : public std::runtime_error {
+ using std::runtime_error::runtime_error;
+};
 enum class NeutralSignal { None, HeaderGap, EmptyChunk };
 enum class FixtureFormats { Packed, Incompatible, NegotiationOnly };
 enum class InvalidLayout { None, ShortChunk, ExcessOffset, ShortStride, ExcessCrop };
 struct MonitorPattern final {
- unsigned width=1024, height=768, transform=0;
- bool rgb=false, bottom_up=false;
+ unsigned width = 1024, height = 768, transform = 0;
+ bool rgb = false, bottom_up = false;
  bool stationary = false;
- unsigned inset=0;
- InvalidLayout invalid=InvalidLayout::None;
- FixtureFormats offers=FixtureFormats::Packed;
+ unsigned inset = 0;
+ InvalidLayout invalid = InvalidLayout::None;
+ FixtureFormats offers = FixtureFormats::Packed;
  // An absolute DRM render node requests an actual linear XRGB8888 DMA-BUF.
- std::string render_node;
+ std::string render_node{};
  // Large uniform cells survive preview fitting and GPU texture filtering.
  bool tiled = false;
- std::array<std::uint8_t,3> pixel(unsigned x, unsigned y) const {
-  return tiled ? bgr(17*(x/32)+5, 13*(y/32)+7) : bgr(x,y);
- }
- static std::array<std::uint8_t,3> bgr(unsigned x, unsigned y) {
-  return {static_cast<std::uint8_t>((3*x+y)%251),static_cast<std::uint8_t>((x+5*y)%241),static_cast<std::uint8_t>((7*x+3*y)%239)};
+ std::array<std::uint8_t, 3> pixel(unsigned x, unsigned y) const { return tiled ? bgr(17 * (x / 32) + 5, 13 * (y / 32) + 7) : bgr(x, y); }
+ static std::array<std::uint8_t, 3> bgr(unsigned x, unsigned y) {
+  return {static_cast<std::uint8_t>((3 * x + y) % 251), static_cast<std::uint8_t>((x + 5 * y) % 241), static_cast<std::uint8_t>((7 * x + 3 * y) % 239)};
  }
 };
 struct ScreenFixtureOptions final {
  MonitorPattern pattern{};
- std::optional<PortalStep> delay;
- std::optional<PortalStep> refuse;
- unsigned response=2;
- bool use_serial=true;
- std::string remote_error;
- bool invalid_fd_index=false;
+ std::optional<PortalStep> delay{};
+ std::optional<PortalStep> refuse{};
+ unsigned response = 2;
+ bool use_serial = true;
+ std::string remote_error{};
+ bool invalid_fd_index = false;
 };
 struct ScreenFixtureObservations final {
- std::array<unsigned,4> calls{};
+ std::array<unsigned, 4> calls{};
  unsigned request_closes{}, session_closes{}, monitor_selections{};
  std::uint64_t published{}, recycled{};
  bool dma{}, targeted_by_serial{}, producer_registered{};
@@ -63,8 +62,9 @@ public:
  void change(MonitorPattern);
  void remove_source();
  void set_neutral(NeutralSignal);
- bool wait_for_retirement(int fd, std::chrono::milliseconds timeout=std::chrono::seconds(5)) const;
+ bool wait_for_retirement(int fd, std::chrono::milliseconds timeout = std::chrono::seconds(5)) const;
  void close_portal_session();
+
 private:
  struct Impl;
  std::unique_ptr<Impl> impl_;

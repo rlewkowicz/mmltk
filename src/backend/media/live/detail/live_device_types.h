@@ -14,7 +14,9 @@
 #include <span>
 #include <utility>
 #include "live_slot_state.h"
-namespace mmltk::frameworks::gpu { class PinnedHostBuffer; }
+namespace mmltk::frameworks::gpu {
+class PinnedHostBuffer;
+}
 namespace mmltk::backend::media::live {
 namespace capture = mmltk::backend::media::capture;
 namespace gpu = mmltk::frameworks::gpu;

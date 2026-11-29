@@ -11,7 +11,7 @@ enum class LiveSource : std::uint8_t { Screen, VideoDevice };
 enum class LiveCaptureMode : std::uint8_t { Selecting, Editing, Processing };
 struct LiveGeometryIdentity final {
  std::uint64_t session{}, generation{};
- bool operator == (const LiveGeometryIdentity&) const = default;
+ bool operator==(const LiveGeometryIdentity&) const = default;
 };
 struct LiveCrop final {
  LiveGeometryIdentity identity{};
@@ -26,7 +26,7 @@ struct LiveCaptureFacts final {
  LiveGeometryIdentity identity{};
  VisualExtent source_extent{}, maximum_crop{};
  VisualRegion committed{}, default_crop{};
- bool operator == (const LiveCaptureFacts&) const = default;
+ bool operator==(const LiveCaptureFacts&) const = default;
  static LiveCaptureFacts initial(LiveSource);
  [[nodiscard]] capture::Status check(const LiveCropCommand&) const;
 };
@@ -36,7 +36,7 @@ struct LiveFrameGeometry final {
  VisualExtent source_extent{};
  VisualRegion sampled{};
  bool preview = false;
- bool operator == (const LiveFrameGeometry&) const = default;
+ bool operator==(const LiveFrameGeometry&) const = default;
 };
 struct LiveOutputGeometry final {
  VisualExtent extent{};
@@ -48,4 +48,4 @@ MMLTK_REFLECT_FIELDS(LiveGeometryIdentity)
 MMLTK_REFLECT_FIELDS(LiveCrop)
 MMLTK_REFLECT_FIELDS(LiveCaptureFacts)
 MMLTK_REFLECT_FIELDS(LiveFrameGeometry)
-}
+}  // namespace mmltk::backend::media::live

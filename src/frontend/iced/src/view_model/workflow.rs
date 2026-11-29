@@ -989,7 +989,10 @@ impl crate::generated::LiveApplicationProjection<UiError> for ApplicationModel {
             Err(error) => self.report_error(crate::view_model::notices::Origin::Protocol, error),
             Ok(_) if cancelling => {
                 // The event confirming withdrawal can arrive before this reply.
-                self.workflow.cancelling_live_crop = self.live_snapshot.as_ref().is_some_and(|state| state.croppending);
+                self.workflow.cancelling_live_crop = self
+                    .live_snapshot
+                    .as_ref()
+                    .is_some_and(|state| state.croppending);
             }
             Ok(_) => {}
         }

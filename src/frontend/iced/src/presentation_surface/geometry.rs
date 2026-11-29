@@ -363,7 +363,9 @@ pub(super) fn placement_geometry(
     };
     let (zoom, pan_x, pan_y) = match placement {
         Placement::Contain => (transform.zoom, transform.pan_x, transform.pan_y),
-        Placement::Fitted | Placement::GalleryGrid { .. } | Placement::FixedGrid { .. } => (1.0, 0.0, 0.0),
+        Placement::Fitted | Placement::GalleryGrid { .. } | Placement::FixedGrid { .. } => {
+            (1.0, 0.0, 0.0)
+        }
     };
     let width = base_width * zoom;
     let height = base_height * zoom;

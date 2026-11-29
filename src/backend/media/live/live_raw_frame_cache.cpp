@@ -23,7 +23,8 @@ LiveRawFrameCache::LiveRawFrameCache(const std::uint32_t count, const std::uint3
   pinned_storage_ = mmltk::frameworks::gpu::PinnedHostBuffer::ForCurrentDevice();
   scope.PreparePinned(*pinned_storage_, pinned_bytes_);
   pinned_ = static_cast<std::uint8_t*>(pinned_storage_->data());
-  if (scope.Allocation(cudaStreamCreateWithFlags(&store_stream_, cudaStreamNonBlocking)) != cudaSuccess || scope.Allocation(cudaStreamCreateWithFlags(&readback_stream_, cudaStreamNonBlocking)) != cudaSuccess)
+  if (scope.Allocation(cudaStreamCreateWithFlags(&store_stream_, cudaStreamNonBlocking)) != cudaSuccess ||
+      scope.Allocation(cudaStreamCreateWithFlags(&readback_stream_, cudaStreamNonBlocking)) != cudaSuccess)
    throw std::runtime_error("create Live raw-cache streams");
   for (std::uint32_t index = 0; index < count; ++index) {
    slots_[index].index = index;

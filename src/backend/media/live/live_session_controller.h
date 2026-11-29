@@ -44,7 +44,8 @@ struct LiveRevisionListener final {
 };
 class LivePhysicalTerminal final {
 public:
- LivePhysicalTerminal(std::shared_ptr<const mmltk::backend::media::capture::CaptureStopTerminal> capture, mmltk::backend::media::capture::Status status, mmltk::backend::media::capture::Status cleanup = {}) noexcept
+ LivePhysicalTerminal(
+  std::shared_ptr<const mmltk::backend::media::capture::CaptureStopTerminal> capture, mmltk::backend::media::capture::Status status, mmltk::backend::media::capture::Status cleanup = {}) noexcept
      : capture_(std::move(capture)), status_(std::move(status)), cleanup_(std::move(cleanup)) {}
  [[nodiscard]] bool valid() const noexcept { return capture_ != nullptr && capture_->identity.valid(); }
  [[nodiscard]] const capture::Status& cleanup_status() const noexcept { return cleanup_; }

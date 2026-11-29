@@ -73,7 +73,9 @@ impl Router {
     }
 
     pub fn select(&mut self, feature: FeatureId) {
-        if self.active == FeatureId::Live && feature != self.active { self.live.discard_crop(); }
+        if self.active == FeatureId::Live && feature != self.active {
+            self.live.discard_crop();
+        }
         self.active = feature;
     }
 
@@ -89,10 +91,14 @@ impl Router {
     ) -> Option<crate::view::metrics::ChartView> {
         self.train.chart_view(chart)
     }
-    pub(crate) fn live_source(&self) -> crate::generated::LiveSource { self.live.source() }
+    pub(crate) fn live_source(&self) -> crate::generated::LiveSource {
+        self.live.source()
+    }
 
     pub fn sync_workflows(&mut self, model: &mut ApplicationModel) {
-        if self.active == FeatureId::Live { self.live.sync(model); }
+        if self.active == FeatureId::Live {
+            self.live.sync(model);
+        }
         self.train
             .sync_metrics(model, self.active == FeatureId::Train);
     }
@@ -261,11 +267,10 @@ impl Router {
                 Outcome::Predict(outcome)
             }
             Message::Live(message) => {
-                if self.active != FeatureId::Live { return Ok(None); }
-                let Some(outcome) =
-                    self.live
-                        .update(model, settings.state_mut(), message)?
-                else {
+                if self.active != FeatureId::Live {
+                    return Ok(None);
+                }
+                let Some(outcome) = self.live.update(model, settings.state_mut(), message)? else {
                     return Ok(None);
                 };
                 Outcome::Live(outcome)

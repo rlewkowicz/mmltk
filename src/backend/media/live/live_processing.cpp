@@ -12,19 +12,23 @@
 #include <stdexcept>
 #include <utility>
 import mmltk.common.logging.mmltk_logging;
-
 namespace mmltk::backend::media::live {
 namespace runtime = mmltk::backend::ml::runtime;
-LiveMediaDataPlane::Impl::Processing::Processing(Impl& run, LivePhysicalCudaContext context, capture::CaptureSession* camera, VisualExtent size, bool editing,
- const std::shared_ptr<runtime::AnalysisProvider>& provider)
- : owner(run), capacity(size), cuda(context), ingress(camera, size, run.config_.ingress_slots, cuda),
-   fanout(ingress, run.config_.fanout_slots, size.width, size.height, cuda, !editing && bool(provider), !editing),
-   analyzer(!editing && provider ? std::make_unique<LiveAnalyzerWorker>(fanout, run.config_.analysis_slots, run.config_.analysis_regions, size.width, size.height, cuda) : nullptr),
-   manual_overlay(!editing ? std::make_unique<LiveManualOverlayWorker>(run.manual_document_, run.config_.manual_overlay_slots, size.width, size.height, run.config_.maximum_manual_instances, run.config_.manual_overlay_uploads, cuda) : nullptr),
-   compositor(fanout, analyzer.get(), manual_overlay.get(), run.completed_frames_, run.config_.composite_slots, size.width, size.height, cuda) {
+LiveMediaDataPlane::Impl::Processing::Processing(
+ Impl& run, LivePhysicalCudaContext context, capture::CaptureSession* camera, VisualExtent size, bool editing, const std::shared_ptr<runtime::AnalysisProvider>& provider)
+    : owner(run),
+      capacity(size),
+      cuda(context),
+      ingress(camera, size, run.config_.ingress_slots, cuda),
+      fanout(ingress, run.config_.fanout_slots, size.width, size.height, cuda, !editing && bool(provider), !editing),
+      analyzer(!editing && provider ? std::make_unique<LiveAnalyzerWorker>(fanout, run.config_.analysis_slots, run.config_.analysis_regions, size.width, size.height, cuda) : nullptr),
+      manual_overlay(!editing ? std::make_unique<LiveManualOverlayWorker>(
+                                 run.manual_document_, run.config_.manual_overlay_slots, size.width, size.height, run.config_.maximum_manual_instances, run.config_.manual_overlay_uploads, cuda)
+                              : nullptr),
+      compositor(fanout, analyzer.get(), manual_overlay.get(), run.completed_frames_, run.config_.composite_slots, size.width, size.height, cuda) {
  auto wake = [this] { owner.wake(); };
  ingress.set_ready_listener(wake);
- ingress.set_failure_listener([this](capture::Status status) {owner.record_failure(std::move(status)); });
+ ingress.set_failure_listener([this](capture::Status status) { owner.record_failure(std::move(status)); });
  fanout.set_ready_listener(wake);
  fanout.set_raw_readback_listener(wake);
  if (analyzer) {
@@ -43,8 +47,10 @@ void LiveMediaDataPlane::Impl::Processing::start() {
  compositor.start();
 }
 LiveMediaDataPlane::Impl::PhysicalResources::PhysicalResources(Impl& run, const LiveDataPlaneConfig& config)
- : owner(run), commands(config.resource_worker), cuda(commands.binding(), {.device = config.capture.cuda_device_index, .context = &run, .record_failure = &Impl::RecordCudaFailure}, config.device_api),
-   region(config.output_capacity) {
+    : owner(run),
+      commands(config.resource_worker),
+      cuda(commands.binding(), {.device = config.capture.cuda_device_index, .context = &run, .record_failure = &Impl::RecordCudaFailure}, config.device_api),
+      region(config.output_capacity) {
  retired.reserve(config.composite_slots);
  auto scope = cuda.scope();
  if (!scope || scope.Record(cudaStreamCreateWithFlags(&analysis_stream, cudaStreamNonBlocking)) != cudaSuccess) throw std::runtime_error("create Live canonical analysis command stream");
@@ -78,10 +84,11 @@ capture::CaptureSessionStartResult LiveMediaDataPlane::Impl::PhysicalResources::
   if (!provider) throw std::runtime_error("Live analysis provider construction failed");
   if (provider->keypoint_capacity() > backend::data::catalog::kKeypointsPerClassCapacity) throw std::invalid_argument("Live provider joint capacity exceeds catalog bounds");
  }
- common::logging::log_if_enabled("live", spdlog::level::debug, [&](auto& log) {log.debug("Live source={} analysis_admitted={} device={}", static_cast<unsigned>(config.source), bool(provider), cuda.device()); });
+ common::logging::log_if_enabled(
+  "live", spdlog::level::debug, [&](auto& log) { log.debug("Live source={} analysis_admitted={} device={}", static_cast<unsigned>(config.source), bool(provider), cuda.device()); });
  {
   std::lock_guard lock(owner.lifecycle_);
-  if (owner.stop_requested_) return {capture::CaptureSessionStartPhase::NoCustody, {capture::StatusCode::kPermissionCancelled,"Live start cancelled"}, {}};
+  if (owner.stop_requested_) return {capture::CaptureSessionStartPhase::NoCustody, {capture::StatusCode::kPermissionCancelled, "Live start cancelled"}, {}};
  }
  if (config.source == LiveSource::Screen) {
   auto scope = cuda.scope();
@@ -90,17 +97,17 @@ capture::CaptureSessionStartResult LiveMediaDataPlane::Impl::PhysicalResources::
   common::logging::log_if_enabled("live", spdlog::level::debug, [&](auto& log) {
    const auto& formats = transfer->dma_formats();
    log.debug(R"({{"event":"live.screen.dma_formats","device":{},"linear_xrgb":{},"pairs":{}}})", cuda.device(),
-    std::ranges::find(formats, capture::ScreenDmaFormat{DRM_FORMAT_XRGB8888,DRM_FORMAT_MOD_LINEAR}) != formats.end(), formats.size());
+    std::ranges::find(formats, capture::ScreenDmaFormat{DRM_FORMAT_XRGB8888, DRM_FORMAT_MOD_LINEAR}) != formats.end(), formats.size());
   });
-  screen = std::make_unique<capture::ScreenCaptureSession>(capture::ScreenCaptureOptions{.fps = config.capture.fps, .dma_formats = transfer->dma_formats(), .changed = [this] { owner.wake(); }, .bus_address = config.screen_bus_address});
+  screen = std::make_unique<capture::ScreenCaptureSession>(
+   capture::ScreenCaptureOptions{.fps = config.capture.fps, .dma_formats = transfer->dma_formats(), .changed = [this] { owner.wake(); }, .bus_address = config.screen_bus_address});
   identity = screen->identity();
   return {capture::CaptureSessionStartPhase::Running, {}, identity};
  }
  camera = std::make_unique<capture::CaptureSession>(config.capture);
  camera->set_state_listener([this] { owner.wake(); });
  camera->set_filled_frame_listener([this] { owner.wake(); });
- if (auto status = activate({{config.capture.width, config.capture.height}, {}}); !status.ok())
-  return {capture::CaptureSessionStartPhase::NoCustody, std::move(status), {}};
+ if (auto status = activate({{config.capture.width, config.capture.height}, {}}); !status.ok()) return {capture::CaptureSessionStartPhase::NoCustody, std::move(status), {}};
  auto result = camera->start();
  identity = result.identity;
  return result;
@@ -143,8 +150,8 @@ capture::Status LiveMediaDataPlane::Impl::PhysicalResources::activate(LiveOutput
   auto scope = cuda.scope();
   const auto status = scope ? transfer->prepare(frame->storage, output.extent, withdrawn) : transfer->lose_authority(scope.status());
   if (!status.ok()) {
-   if (!(withdrawn.stop_requested() && status.code == capture::StatusCode::kNotReady) &&
-       !(permit_capacity_refusal && status.code == capture::StatusCode::kCapacityRefused)) owner.record_failure(status);
+   if (!(withdrawn.stop_requested() && status.code == capture::StatusCode::kNotReady) && !(permit_capacity_refusal && status.code == capture::StatusCode::kCapacityRefused))
+    owner.record_failure(status);
    return status;
   }
  }
@@ -229,7 +236,6 @@ void LiveMediaDataPlane::Impl::Processing::settle() noexcept {
  }
  if (raw_result.has_value()) raw_delivery = owner.finish_raw_readback(std::move(*raw_result));
  owner.deliver(std::move(raw_delivery));
-
 }
 bool LiveMediaDataPlane::Impl::Processing::drain() {
  bool progressed = false;
@@ -314,8 +320,8 @@ void LiveMediaDataPlane::Impl::PhysicalResources::screen_step() {
  if (geometry_changed || command) {
   common::logging::log_if_enabled("live", spdlog::level::debug, [&](auto& log) {
    const auto& f = region.facts();
-   log.debug("Live screen session={} coordinates={} editing={} source={}x{} crop=({},{}) {}x{} command_accepted={}", f.identity.session, f.identity.generation,
-     f.mode == LiveCaptureMode::Editing, f.source_extent.width, f.source_extent.height, f.committed.x, f.committed.y, f.committed.width, f.committed.height, command && status.ok());
+   log.debug("Live screen session={} coordinates={} editing={} source={}x{} crop=({},{}) {}x{} command_accepted={}", f.identity.session, f.identity.generation, f.mode == LiveCaptureMode::Editing,
+    f.source_extent.width, f.source_extent.height, f.committed.x, f.committed.y, f.committed.width, f.committed.height, command && status.ok());
   });
   {
    std::lock_guard lock(owner.lifecycle_);
@@ -342,10 +348,10 @@ void LiveMediaDataPlane::Impl::PhysicalResources::screen_step() {
   const auto& f = lease.frame();
   const auto output = region.output();
   const auto& area = output.capture.sampled;
-  log.trace(R"({{"event":"live.screen.input","session":{},"frame":{},"sequence":{},"coordinates":{},"physical_generation":{},"transport":"{}","fourcc":{},"modifier":{},"transform":{},"neutral":{},"preview":{},"extent":[{},{}],"sampled":[{},{},{},{}]}})",
-    identity.session, frame, f.sequence, output.capture.identity.generation, f.geometry.identity.generation,
-    f.storage == capture::ScreenStorage::DmaBuf ? "dma-buf" : "shm", f.format.fourcc, f.format.modifier, f.geometry.transform, f.neutral,
-    output.capture.preview, output.capture.source_extent.width, output.capture.source_extent.height, area.x, area.y, area.width, area.height);
+  log.trace(
+   R"({{"event":"live.screen.input","session":{},"frame":{},"sequence":{},"coordinates":{},"physical_generation":{},"transport":"{}","fourcc":{},"modifier":{},"transform":{},"neutral":{},"preview":{},"extent":[{},{}],"sampled":[{},{},{},{}]}})",
+   identity.session, frame, f.sequence, output.capture.identity.generation, f.geometry.identity.generation, f.storage == capture::ScreenStorage::DmaBuf ? "dma-buf" : "shm", f.format.fourcc,
+   f.format.modifier, f.geometry.transform, f.neutral, output.capture.preview, output.capture.source_extent.width, output.capture.source_extent.height, area.x, area.y, area.width, area.height);
  });
  const auto sequence = lease.frame().sequence;
  if (current->ingress.ingest_screen(std::move(lease), *transfer, region.output(), {identity.session, frame})) {

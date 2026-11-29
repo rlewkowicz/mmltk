@@ -202,8 +202,10 @@ public:
  }
  LiveStopResult Stop() noexcept override {
   if (!plane_) return {};
-  if (receiver_read_started_) lease_ = {};
-  else std::move(lease_).Complete();
+  if (receiver_read_started_)
+   lease_ = {};
+  else
+   std::move(lease_).Complete();
   receiver_read_started_ = false;
   LiveStopResult stopped{.operation = plane_->stop()};
   const auto terminal = plane_->admitted_run_terminal();

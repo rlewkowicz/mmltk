@@ -5,7 +5,6 @@
 #include <utility>
 #include <spdlog/spdlog.h>
 import mmltk.common.logging.mmltk_logging;
-
 namespace mmltk::backend::media::capture::detail {
 namespace {
 constexpr char service[] = "org.freedesktop.portal.Desktop";
@@ -14,9 +13,8 @@ constexpr char cast[] = "org.freedesktop.portal.ScreenCast";
 constexpr char request_interface[] = "org.freedesktop.portal.Request";
 constexpr char session_interface[] = "org.freedesktop.portal.Session";
 Status cancelled() { return {StatusCode::kPermissionCancelled, "ScreenCast selection cancelled"}; }
-}
-ScreenCastPortal::ScreenCastPortal(GMainContext* context, GCancellable* cancel, std::function<void(Status)> fail)
- : context_(context), cancel_(cancel), fail_(std::move(fail)) {}
+}  // namespace
+ScreenCastPortal::ScreenCastPortal(GMainContext* context, GCancellable* cancel, std::function<void(Status)> fail) : context_(context), cancel_(cancel), fail_(std::move(fail)) {}
 void ScreenCastPortal::close_object(const std::string& path, const char* interface) {
  if (!path.empty()) g_dbus_connection_call(bus_, service, path.c_str(), interface, "Close", nullptr, nullptr, G_DBUS_CALL_FLAGS_NONE, -1, nullptr, nullptr, nullptr);
 }
@@ -41,25 +39,30 @@ ScreenCastPortal::~ScreenCastPortal() {
 Status ScreenCastPortal::error(const char* operation, GError* cause) {
  if (g_cancellable_is_cancelled(cancel_)) return cancelled();
  g_autofree char* remote = cause ? g_dbus_error_get_remote_error(cause) : nullptr;
- StatusCode code=StatusCode::kPortalError;
+ StatusCode code = StatusCode::kPortalError;
  if (cause) {
-  if (g_strcmp0(remote,"org.freedesktop.portal.Error.Cancelled")==0 || g_error_matches(cause,G_IO_ERROR,G_IO_ERROR_CANCELLED)) code=StatusCode::kPermissionCancelled;
-  else if (g_strcmp0(remote,"org.freedesktop.portal.Error.NotAllowed")==0 || g_error_matches(cause,G_DBUS_ERROR,G_DBUS_ERROR_ACCESS_DENIED) ||
-           g_error_matches(cause,G_IO_ERROR,G_IO_ERROR_PERMISSION_DENIED)) code=StatusCode::kPermissionDenied;
-  else if (g_error_matches(cause,G_IO_ERROR,G_IO_ERROR_CLOSED) || g_error_matches(cause,G_IO_ERROR,G_IO_ERROR_CONNECTION_CLOSED) ||
-           g_error_matches(cause,G_DBUS_ERROR,G_DBUS_ERROR_DISCONNECTED) || g_error_matches(cause,G_DBUS_ERROR,G_DBUS_ERROR_NAME_HAS_NO_OWNER) ||
-           (bus_ && g_dbus_connection_is_closed(bus_))) code=StatusCode::kPortalClosed;
+  if (g_strcmp0(remote, "org.freedesktop.portal.Error.Cancelled") == 0 || g_error_matches(cause, G_IO_ERROR, G_IO_ERROR_CANCELLED))
+   code = StatusCode::kPermissionCancelled;
+  else if (g_strcmp0(remote, "org.freedesktop.portal.Error.NotAllowed") == 0 || g_error_matches(cause, G_DBUS_ERROR, G_DBUS_ERROR_ACCESS_DENIED) ||
+           g_error_matches(cause, G_IO_ERROR, G_IO_ERROR_PERMISSION_DENIED))
+   code = StatusCode::kPermissionDenied;
+  else if (g_error_matches(cause, G_IO_ERROR, G_IO_ERROR_CLOSED) || g_error_matches(cause, G_IO_ERROR, G_IO_ERROR_CONNECTION_CLOSED) ||
+           g_error_matches(cause, G_DBUS_ERROR, G_DBUS_ERROR_DISCONNECTED) || g_error_matches(cause, G_DBUS_ERROR, G_DBUS_ERROR_NAME_HAS_NO_OWNER) || (bus_ && g_dbus_connection_is_closed(bus_)))
+   code = StatusCode::kPortalClosed;
  }
- return {code,std::string("ScreenCast ")+operation+": "+(cause ? cause->message : "invalid portal reply")};
+ return {code, std::string("ScreenCast ") + operation + ": " + (cause ? cause->message : "invalid portal reply")};
 }
 Status ScreenCastPortal::request(const char* method, GVariantBuilder& options, GVariant** results) {
  std::string token = "mmltk" + std::to_string(++token_);
  pending_ = std::string(desktop) + "/request/" + prefix_ + "/" + token;
  g_variant_builder_add(&options, "{sv}", "handle_token", g_variant_new_string(token.c_str()));
  GVariant* arguments{};
- if (std::strcmp(method, "CreateSession") == 0) arguments = g_variant_new("(a{sv})", &options);
- else if (std::strcmp(method, "SelectSources") == 0) arguments = g_variant_new("(oa{sv})", session_.c_str(), &options);
- else arguments = g_variant_new("(osa{sv})", session_.c_str(), "", &options);
+ if (std::strcmp(method, "CreateSession") == 0)
+  arguments = g_variant_new("(a{sv})", &options);
+ else if (std::strcmp(method, "SelectSources") == 0)
+  arguments = g_variant_new("(oa{sv})", session_.c_str(), &options);
+ else
+  arguments = g_variant_new("(osa{sv})", session_.c_str(), "", &options);
  g_autoptr(GError) cause = nullptr;
  g_autoptr(GVariant) reply = g_dbus_connection_call_sync(bus_, service, desktop, cast, method, arguments, G_VARIANT_TYPE("(o)"), G_DBUS_CALL_FLAGS_NONE, -1, cancel_, &cause);
  if (!reply) return error(method, cause);
@@ -70,7 +73,7 @@ Status ScreenCastPortal::request(const char* method, GVariantBuilder& options, G
  if (!response_) return cancelled();
  g_autoptr(GVariant) response = std::exchange(response_, nullptr);
  pending_.clear();
- if (!g_variant_is_of_type(response,G_VARIANT_TYPE("(ua{sv})"))) return error(method,nullptr);
+ if (!g_variant_is_of_type(response, G_VARIANT_TYPE("(ua{sv})"))) return error(method, nullptr);
  guint32 status{};
  g_variant_get(response, "(u@a{sv})", &status, results);
  if (status == 0) return {};
@@ -80,7 +83,8 @@ Status ScreenCastPortal::open(const std::string& address, AuthorizedMonitor& mon
  g_autoptr(GError) cause = nullptr;
  g_autofree char* desktop_address = address.empty() ? g_dbus_address_get_for_bus_sync(G_BUS_TYPE_SESSION, cancel_, &cause) : g_strdup(address.c_str());
  if (!desktop_address) return error("session bus", cause);
- bus_ = g_dbus_connection_new_for_address_sync(desktop_address, static_cast<GDBusConnectionFlags>(G_DBUS_CONNECTION_FLAGS_AUTHENTICATION_CLIENT | G_DBUS_CONNECTION_FLAGS_MESSAGE_BUS_CONNECTION), nullptr, cancel_, &cause);
+ bus_ = g_dbus_connection_new_for_address_sync(
+  desktop_address, static_cast<GDBusConnectionFlags>(G_DBUS_CONNECTION_FLAGS_AUTHENTICATION_CLIENT | G_DBUS_CONNECTION_FLAGS_MESSAGE_BUS_CONNECTION), nullptr, cancel_, &cause);
  if (!bus_) return error("connect", cause);
  g_dbus_connection_set_exit_on_close(bus_, FALSE);
  prefix_ = g_dbus_connection_get_unique_name(bus_) + 1;
@@ -88,25 +92,23 @@ Status ScreenCastPortal::open(const std::string& address, AuthorizedMonitor& mon
  session_ = std::string(desktop) + "/session/" + prefix_ + "/monitor";
  responses_ = g_dbus_connection_signal_subscribe(bus_, service, request_interface, "Response", nullptr, nullptr, G_DBUS_SIGNAL_FLAGS_NONE,
   [](GDBusConnection*, const char*, const char* path, const char*, const char*, GVariant* value, gpointer data) {
-   auto& self = *static_cast<ScreenCastPortal*>(data);
-   if (self.pending_!=path || self.response_) return;
-   self.response_=g_variant_ref(value);
-  }, this, nullptr);
- closures_ = g_dbus_connection_signal_subscribe(bus_, service, session_interface, "Closed", nullptr, nullptr, G_DBUS_SIGNAL_FLAGS_NONE,
-  [](GDBusConnection*, const char*, const char* path, const char*, const char*, GVariant*, gpointer data) {
-   auto& self = *static_cast<ScreenCastPortal*>(data);
-   if (self.session_ == path) self.fail_({StatusCode::kPortalClosed, "ScreenCast session closed by desktop"});
-  }, this, nullptr);
+  auto& self = *static_cast<ScreenCastPortal*>(data);
+  if (self.pending_ != path || self.response_) return;
+  self.response_ = g_variant_ref(value);
+ }, this, nullptr);
+ closures_ = g_dbus_connection_signal_subscribe(
+  bus_, service, session_interface, "Closed", nullptr, nullptr, G_DBUS_SIGNAL_FLAGS_NONE, [](GDBusConnection*, const char*, const char* path, const char*, const char*, GVariant*, gpointer data) {
+  auto& self = *static_cast<ScreenCastPortal*>(data);
+  if (self.session_ == path) self.fail_({StatusCode::kPortalClosed, "ScreenCast session closed by desktop"});
+ }, this, nullptr);
  owners_ = g_dbus_connection_signal_subscribe(bus_, "org.freedesktop.DBus", "org.freedesktop.DBus", "NameOwnerChanged", "/org/freedesktop/DBus", service, G_DBUS_SIGNAL_FLAGS_NONE,
   [](GDBusConnection*, const char*, const char*, const char*, const char*, GVariant* value, gpointer data) {
-   const char *name{}, *before{}, *after{};
-   g_variant_get(value, "(&s&s&s)", &name, &before, &after);
-   if (*before && std::strcmp(before, after) != 0) static_cast<ScreenCastPortal*>(data)->fail_({StatusCode::kPortalClosed, "ScreenCast portal owner disappeared"});
-  }, this, nullptr);
- bus_closed_ = g_signal_connect(bus_, "closed", G_CALLBACK(+[](GDBusConnection*, gboolean, GError*, gpointer data) {
-  static_cast<ScreenCastPortal*>(data)->fail_({StatusCode::kPortalClosed, "ScreenCast session bus closed"});
- }), this);
-
+  const char *name{}, *before{}, *after{};
+  g_variant_get(value, "(&s&s&s)", &name, &before, &after);
+  if (*before && std::strcmp(before, after) != 0) static_cast<ScreenCastPortal*>(data)->fail_({StatusCode::kPortalClosed, "ScreenCast portal owner disappeared"});
+ }, this, nullptr);
+ bus_closed_ = g_signal_connect(bus_, "closed",
+  G_CALLBACK(+[](GDBusConnection*, gboolean, GError*, gpointer data) { static_cast<ScreenCastPortal*>(data)->fail_({StatusCode::kPortalClosed, "ScreenCast session bus closed"}); }), this);
  GVariantBuilder options;
  g_variant_builder_init(&options, G_VARIANT_TYPE_VARDICT);
  g_variant_builder_add(&options, "{sv}", "session_handle_token", g_variant_new_string("monitor"));
@@ -134,12 +136,12 @@ Status ScreenCastPortal::open(const std::string& address, AuthorizedMonitor& mon
  guint64 serial{};
  if (g_variant_lookup(properties, "pipewire-serial", "t", &serial)) monitor.serial = serial;
  g_autoptr(GUnixFDList) descriptors = nullptr;
- g_autoptr(GVariant) remote = g_dbus_connection_call_with_unix_fd_list_sync(bus_, service, desktop, cast, "OpenPipeWireRemote", g_variant_new("(oa{sv})", session_.c_str(), nullptr),
-  G_VARIANT_TYPE("(h)"), G_DBUS_CALL_FLAGS_NONE, -1, nullptr, &descriptors, cancel_, &cause);
+ g_autoptr(GVariant) remote = g_dbus_connection_call_with_unix_fd_list_sync(
+  bus_, service, desktop, cast, "OpenPipeWireRemote", g_variant_new("(oa{sv})", session_.c_str(), nullptr), G_VARIANT_TYPE("(h)"), G_DBUS_CALL_FLAGS_NONE, -1, nullptr, &descriptors, cancel_, &cause);
  if (!remote || !descriptors) return error("OpenPipeWireRemote", cause);
  gint32 index{};
  g_variant_get(remote, "(h)", &index);
- if (index<0 || index>=g_unix_fd_list_get_length(descriptors)) return {StatusCode::kPortalError,"ScreenCast OpenPipeWireRemote invalid FD-list index "+std::to_string(index)};
+ if (index < 0 || index >= g_unix_fd_list_get_length(descriptors)) return {StatusCode::kPortalError, "ScreenCast OpenPipeWireRemote invalid FD-list index " + std::to_string(index)};
  monitor.remote.reset(g_unix_fd_list_get(descriptors, index, &cause));
  if (monitor.remote.get() < 0) return error("OpenPipeWireRemote descriptor", cause);
  common::logging::log_if_enabled("capture", spdlog::level::debug, [&](auto& log) {
