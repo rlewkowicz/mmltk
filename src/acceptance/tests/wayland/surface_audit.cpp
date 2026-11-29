@@ -536,7 +536,7 @@ auto SurfaceAudit::browser(const nlohmann::json& record) -> void {
     reject("Iced draw identity inventory exhausted");
     return;
    }
-   draws.push_back({id, record.value("requested_surface", ""), publication, browser_ordinal});
+   draws.push_back({.selected = id, .requested = record.value("requested_surface", ""), .publication = publication, .ordinal = browser_ordinal, .control = record.value("control", "")});
   }
  } else if (event == "iced.surface.pending_discarded") {
   if (state.created == 0U || state.discarded != 0U) reject("Iced pending discard does not name a unique live import");
@@ -753,6 +753,33 @@ auto SurfaceAudit::SettleScenario() -> void {
  for (auto& [_, state] : surfaces) state.draw_indices.clear();
  for (std::size_t index = 0U; index != draws.size(); ++index)
   if (draws[index].identity != 0U) surfaces.at(draws[index].selected).draw_indices.emplace(draws[index].identity, index);
+}
+auto SurfaceAudit::submitted_draw_identity(const std::string_view control) const -> std::uint64_t {
+ // A screen observation shares the browser stream with the GPU submissions.
+ // Capture its latest encoding for this widget even when a prior redraw of
+ // the same image has already settled. Later callbacks settle this exact ID.
+ const auto found = std::find_if(draws.rbegin(), draws.rend(), [&](const Draw& draw) { return draw.control == control; });
+ return found != draws.rend() && found->submitted != 0U ? found->identity : 0U;
+}
+auto SurfaceAudit::settled_image(const nlohmann::json& graphics) const -> bool {
+ const auto arena = surfaces.find(textual(graphics, "surface"));
+ if (arena == surfaces.end()) return false;
+ const auto& state = arena->second;
+ const auto publication = scalar(graphics, "presentation_revision");
+ const auto draw = state.draw_indices.find(scalar(graphics, "draw_identity"));
+ const auto receipt = state.receipts.find(publication);
+ const auto product = state.publications.find(publication);
+ const auto sample = state.samples.find(publication);
+ if (draw == state.draw_indices.end() || receipt == state.receipts.end() || product == state.publications.end() || sample == state.samples.end()) return false;
+ const auto& selected = draws.at(draw->second);
+ const auto& received = receipt->second;
+ return selected.publication == publication && selected.requested == textual(graphics, "requested_surface") && settled_draw(selected) &&
+        received.stage >= 2U && !received.release_only && received.source == textual(graphics, "source") &&
+        received.frame == product->second && received.frame == sample->second && received.frame == scalar(graphics, "frame_revision") &&
+        received.session == scalar(graphics, "content_session") && graphics.contains("layer") && graphics.at("layer") == received.layer &&
+        graphics.contains("slot") && graphics.at("slot") == received.slot && graphics.contains("direct_sampling") && graphics.at("direct_sampling") == received.direct_sampling &&
+        received.width == scalar(graphics, "content_width") && received.height == scalar(graphics, "content_height") &&
+        state.width == scalar(graphics, "width") && state.height == scalar(graphics, "height");
 }
 auto SurfaceAudit::settled_draw(const Draw& draw) const -> const SampleCustody* {
  const auto& surface = surfaces.at(draw.selected);

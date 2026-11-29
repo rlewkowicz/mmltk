@@ -5,8 +5,6 @@
 #include <exception>
 #include <filesystem>
 #include <memory>
-#include <map>
-#include <utility>
 #include <set>
 #include <span>
 #include <string>
@@ -19,6 +17,7 @@
 #include "src/backend/media/capture/tests/support/screen_capture_fixture.h"
 #include "artifact_cursor.h"
 #include "surface_audit.h"
+#include "screen_audit.h"
 #include "pixel_audit.h"
 #include "native_audit.h"
 #include "browser_audit.h"
@@ -72,10 +71,6 @@ private:
  void AdvanceScenario();
  void ConsumeRecords(bool final = false);
  void RunWorkflows();
- void CheckScreenEvidence();
- using PhysicalFrame = std::pair<std::uint64_t,std::uint64_t>;
- struct ScreenMediaEvidence;
- std::map<std::uint64_t,PhysicalFrame> screen_publications_;
  int PollEvents(std::array<pollfd, 4U>& events) const;
  std::shared_ptr<PreparedWaylandInputs> inputs_;
  const mmltk::backend::data::testsupport::FixtureSpec& ordinary_fixture_;
@@ -103,6 +98,7 @@ private:
  NativeAudit native;
  BrowserAudit browser;
  SurfaceAudit surface_audit;
+ ScreenAudit screen_audit_;
  PixelBoundaryAudit pixel_audit;
  std::unique_ptr<JsonLineCursor> native_cursor_;
  std::unique_ptr<JsonLineCursor> browser_cursor_;

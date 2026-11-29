@@ -1,5 +1,7 @@
 #include "src/backend/models/rfdetr/contract/preset_catalog.h"
 #include "audit_facts.h"
+#include "screen_audit.h"
+#include "src/controller/contracts/visual_source.h"
 #include "src/acceptance/tests/workflow_wayland_inputs.h"
 #include "src/backend/data/compiler/dataset_compile_progress.h"
 #include <nlohmann/json.hpp>
@@ -943,6 +945,68 @@ TEST_CASE("draw submission requires exact encoded identity and live custody", "[
  audit.browser(submitted);
  if (fault == "duplicate") audit.browser(submitted);
  CHECK(audit.failure.empty() == (fault == "complete"));
+}
+TEST_CASE("screen samples join the physical submission, Live input and all provider calls", "[workspace][audit]") {
+ const std::string fault = GENERATE("complete", "foreign-surface", "foreign-product", "foreign-source", "slot", "unsettled-redraw", "undrawn-preview-call", "undrawn-refusal");
+ CAPTURE(fault);
+ SurfaceAudit surfaces;
+ ScreenAudit screen;
+ const auto session = controller::presentation_source_session(controller::PresentationSourceKind::Live);
+ constexpr std::uint64_t revision = (1ULL << 53U) + 1U;
+ const auto other_revision = fault == "foreign-surface" ? revision : revision - 1U;
+ constexpr auto control = "workflow.visual.workspace";
+ const auto browser_record = [&](const char* event, std::uint64_t arena) {
+  auto record = browser_surface_record(event, arena);
+  record["control"] = arena == 12U ? control : "other.widget";
+  record["frame_revision"] = record["content_sequence"] = arena == 12U ? revision : other_revision;
+  record["content_session"] = session;
+  return record;
+ };
+ // Admit both GPU images in the independent browser stream first. Use a
+ // repeated draw of the same image so an older settlement cannot satisfy it.
+ for (const auto arena : {12U, 13U})
+  for (std::size_t stage = 0; stage < browser_live_stages; ++stage) surfaces.browser(browser_record(browser_surface_events[stage], arena));
+ for (const auto* event : {"iced.surface.sample_draw_selected", "iced.surface.draw_encoded", "iced.surface.draw_submitted"}) surfaces.browser(browser_record(event, 12U));
+ auto graphics = browser_record("", fault == "foreign-surface" ? 13U : 12U);
+ if (fault == "foreign-source") graphics["source"] = browser_record("", 13U).at("source");
+ if (fault == "slot") graphics["slot"] = 1U;
+ screen.browser({{"event", "integration.screen.draw"}, {"stage", "Applied"}, {"control", control}, {"input", revision},
+                 {"product", fault == "foreign-product" ? revision - 1U : revision}, {"session", 41U}, {"presentation", 1U}, {"graphics", graphics}}, surfaces);
+ if (fault != "unsettled-redraw") surfaces.browser(browser_record("iced.frame.draw_settled", 12U));
+ for (const auto arena : {12U, 13U}) {
+  for (std::size_t i = 0; i < 15U; ++i) {
+   auto native = native_surface_record(native_surface_events[i], arena);
+   native["source_session"] = session;
+   native["source_revision"] = native["frame_revision"] = arena == 12U ? revision : other_revision;
+   surfaces.native(native);
+  }
+ }
+ INFO(surfaces.failure);
+ REQUIRE(surfaces.failure.empty());
+ screen.native({{"owner", "live"}, {"event", "frame.completed"}, {"sequence", revision}, {"detail", 41U}, {"value", 7U}});
+
+ mmltk::testsupport::ScopedTempDir logs{"mmltk-screen-audit"};
+ const auto path = logs.path() / "application.log";
+ const auto input = [](unsigned frame, bool preview) {
+  return nlohmann::json{{"event", "live.screen.input"}, {"session", 41U}, {"frame", frame}, {"preview", preview}};
+ };
+ const auto provider = [](unsigned frame, unsigned terminal) {
+  return nlohmann::json{{"event", "live.screen.model_input"}, {"session", 41U}, {"frame", frame}, {"terminal", terminal}};
+ };
+ // The old rotation includes an unadmitted attempt. The newer input owns
+ // this frame, and an independent older undrawn preview remains auditable.
+ std::ofstream{logs.path() / "application.12.log"} << input(7, true) << '\n' << input(9, true) << '\n';
+ std::ofstream{logs.path() / "application.7.log"} << input(7, false) << '\n';
+ std::ofstream{logs.path() / "application.previous.log"} << provider(9, 0) << '\n';
+ {
+  std::ofstream output{path};
+  output << provider(7, 0) << '\n';
+  if (fault == "undrawn-preview-call" || fault == "undrawn-refusal") output << provider(9, fault == "undrawn-refusal" ? 1 : 0) << '\n';
+ }
+ screen.read_application(path);
+ const auto failure = screen.join_failure(surfaces, true);
+ INFO(failure);
+ CHECK(failure.empty() == (fault == "complete"));
 }
 TEST_CASE("Image metadata acceptance validates payload and physical transfer identity", "[workspace][audit]") {
  const std::string fault = GENERATE("bytes", "fingerprint", "empty", "malformed", "source", "transfer");

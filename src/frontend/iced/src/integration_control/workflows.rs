@@ -1491,6 +1491,7 @@ mod tests {
         let receipt = super::super::probe::ProbeReceipt {
             generation: 1,
             control: crate::view::validate::samples::ATLAS_ID,
+            requested_arena: (0, 0),
             surface: crate::presentation_surface::Surface {
                 width: 512,
                 height: 576,

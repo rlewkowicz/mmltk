@@ -85,7 +85,6 @@ struct AtlasDrawAudit final {
  void consume(const nlohmann::json& record);
 };
 struct BrowserAudit final {
- std::vector<nlohmann::json> screen_draws, screen_annotation_opens;
  std::vector<std::array<double, 4>> training_sources;
  std::vector<std::array<double, 4>> training_source_runs;
  [[nodiscard]] bool training_sources_complete() const;

@@ -87,11 +87,23 @@ pub struct ProbeReceipt {
     pub(super) generation: u64,
     pub(super) control: &'static str,
     pub(super) surface: crate::presentation_surface::Surface,
+    pub(super) requested_arena: (u64, u64),
     pub(super) bounds: Rectangle,
     pub(super) image: Rectangle,
     pub(super) clip: Rectangle,
     // Bounds, image, and clip are already in backing pixels at this viewport scale.
     pub(super) scale: f32,
+}
+
+#[cfg(any(target_arch = "wasm32", test))]
+impl ProbeReceipt {
+    pub(super) fn graphics_fields(&self) -> String {
+        crate::presentation_surface::surface_trace_fields(self.surface, self.requested_arena)
+    }
+
+    pub(super) fn draw_key(&self) -> String {
+        format!("{self:?}")
+    }
 }
 
 #[derive(Clone)]
@@ -335,6 +347,7 @@ pub(super) fn same_probe(
 pub(crate) fn record_probe_draw(
     control: &'static str,
     surface: crate::presentation_surface::Surface,
+    requested: crate::presentation_surface::Surface,
     bounds: Rectangle,
     image: Rectangle,
     clip: Rectangle,
@@ -349,6 +362,7 @@ pub(crate) fn record_probe_draw(
             generation: observer.generation,
             control,
             surface,
+            requested_arena: requested.into(),
             bounds,
             image,
             clip,
@@ -358,7 +372,7 @@ pub(crate) fn record_probe_draw(
         if let Some(frame) = surface.frame {
             receipt_js(
                 control,
-                &format!("{receipt:?}"),
+                &receipt.draw_key(),
                 frame.content_sequence as f64,
                 frame.presentation_revision as f64,
             );
@@ -489,7 +503,7 @@ impl Requests {
                     && match receipt {
                         // An owned completion must retire its request even when its
                         // physical receipt changed while the browser was sampling.
-                        Some(_) if matches!(message, Message::WorkspaceFpsPixels(_)) => true,
+                        Some(_) if matches!(message, Message::WorkspaceFpsPixels(_) | Message::ScreenPixels(..)) => true,
                         Some(receipt) => current_receipt(receipt.control).as_ref() == Some(receipt),
                         #[cfg(any(target_arch = "wasm32", test))]
                         None if matches!(message, Message::ConfidenceInputDelivered(..)) => true,

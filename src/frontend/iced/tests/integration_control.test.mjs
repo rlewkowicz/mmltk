@@ -1751,28 +1751,57 @@ for (const revision of [2, 3]) test(`active compile resize presents current nati
 test('screen canvas evidence retains source coordinates and expires with its GPU draw', t => {
   const f = canvasFixture(t, true);
   const control = 'live.crop.preview', image = [20,30,128,96], crop = [50,45,80,64];
-  const facts = [7,7,11,2,0,1024,768,0,0,1024,768,1,1,160,96];
-  const probe = (host,done) => browser.mmltkIntegrationScreenPixels(browser.mmltkIntegrationProbe(control),
-    'Initial','41',facts,image,crop,host,(...outcome) => done.push(outcome));
-  browser.mmltkIntegrationReceipt(control,'draw1',7,11);
+  const facts = [0,1024,768,0,0,1024,768,1,1,160,96];
+  const revision = 2n ** 53n + 1n, previous = revision - 1n;
+  const key = `selected draw ${revision}`;
+  const fields = `{"session":${revision+1n},"input":${previous},"product":${revision},"presentation":${revision+2n},"coordinates":${revision+3n},"graphics":{"frame_revision":${revision}}}`;
   const outcomes = [];
-  probe(false,outcomes);
-  browser.mmltkIntegrationReceipt(control,'draw2',8,12);
+  const probe = host => browser.mmltkIntegrationScreenPixels(browser.mmltkIntegrationProbe(control),
+    key,'Initial',fields,facts,image,crop,host,(...outcome) => outcomes.push(outcome));
+  const draw = selected => browser.mmltkIntegrationReceipt(control, selected, Number(revision), 11);
+  draw(key);
+  probe(false);
+  draw(`selected draw ${previous}`);
   f.flushFrames();
   assert.equal(outcomes.pop()[0],'invalidated');
+  probe(false); // The replacement was already mounted when this stale request arrived.
+  assert.equal(outcomes.pop()[0],'invalidated');
   assert.equal(f.allocations.copies,0);
-  browser.mmltkIntegrationReceipt(control,'draw3',7,11);
-  probe(false,outcomes);
+
+  draw(key);
+  probe(false);
+  const originalQuery = document.querySelector;
+  document.querySelector = () => ({...f.canvas});
+  f.flushFrames();
+  assert.equal(outcomes.pop()[0],'invalidated');
+  assert.equal(f.allocations.reads,0);
+  document.querySelector = originalQuery;
+
+  draw(key);
+  probe(false);
+  draw(key); // Another redraw of the same receipt and geometry remains observable.
   f.flushFrames();
   assert.equal(outcomes.pop()[0],'observed');
   const record = f.reports.find(r => r.event === 'integration.screen.draw');
-  assert.deepEqual([record.session,record.input,record.product,record.presentation],['41',7,7,11]);
+  assert.ok(f.lines.at(-1).includes(fields.slice(1,-1)));
   assert.equal(f.allocations.copies,1);
   assert.deepEqual(new Set(record.samples.map(p => p[2])),new Set(['clean','shaded','handle']));
   for (const [x,y] of record.samples) assert.ok(x>=0 && y>=0 && x<1024 && y<768);
-  probe(true,outcomes);
+
+  const reported = f.reports.length;
+  f.sampling.pixel = () => {
+    document.querySelector = () => ({...f.canvas});
+    return [64,64,64,255];
+  };
+  probe(false);
+  f.flushFrames();
+  assert.equal(outcomes.pop()[0],'invalidated');
+  assert.equal(f.reports.length,reported);
+  document.querySelector = originalQuery;
+  const prior = {...f.allocations};
+  probe(true);
   f.flushFrames();
   assert.equal(outcomes.pop()[0],'observed');
   assert.deepEqual(f.reports.at(-1).samples,[]);
-  assert.equal(f.allocations.copies,1);
+  for (const allocation of ['copies','reads','scratch']) assert.equal(f.allocations[allocation],prior[allocation]);
 });

@@ -1,6 +1,6 @@
 //! Packaged screen acceptance. Pointer coordinates come from the mounted Iced
 //! widgets; capture identity and pixel receipts come from the submitted GPU draw.
-use super::{Step, completed, control, primary};
+use super::{Step, control, primary};
 use crate::generated::*;
 use crate::integration_control::{Driver, Phase, ProbeOutcome, probe, widget_ops};
 use crate::message::Message as RootMessage;
@@ -91,8 +91,9 @@ impl State {
                 let Some(receipt) = probe::current_receipt(id) else {return Task::none()};
                 let Some(draw) = receipt.surface.frame else {return Task::none()};
                 let Some(state) = live else {return Task::none()};
+                let Some(requested) = requested else {return Task::none()};
                 let (input, product, analyzed) = if check.annotation() {
-                    let Some((drawn, image)) = requested.and_then(surface::drawable_annotation) else {return Task::none()};
+                    let Some((drawn, image)) = surface::drawable_annotation(requested) else {return Task::none()};
                     let Some((open, baseline)) = self.annotation_open.as_ref() else {return Task::none()};
                     let Some(snapshot) = model.annotation.snapshot.as_ref() else {return Task::none()};
                     if snapshot.inputdocumentepoch <= *baseline || snapshot.frame != image.metadata.frame || drawn.frame != Some(draw) {return Task::none();}
@@ -102,7 +103,7 @@ impl State {
                     }
                     (self.live_frame.as_ref().unwrap().revision, snapshot.frame.revision, analysis)
                 } else {
-                    let Some((drawn, content)) = requested.and_then(surface::drawable_prediction) else {return Task::none()};
+                    let Some((drawn, content)) = surface::drawable_prediction(requested) else {return Task::none()};
                     let Some(image) = content.live_metadata() else {return Task::none()};
                     let capture = &image.capture;
                     if drawn.frame != Some(draw) || content.frame().revision != draw.content_sequence || capture.preview != check.preview() ||
@@ -158,7 +159,7 @@ impl State {
                 };
                 if product != draw.content_sequence {return Task::none();}
                 let monitor = if check.preview() {[0,0,self.extent[0],self.extent[1]]} else {self.sampled};
-                let facts = [input as f64, product as f64, draw.presentation_revision as f64, self.coordinates as f64, analyzed as u8 as f64,
+                let facts = [analyzed as u8 as f64,
                     self.extent[0] as f64,self.extent[1] as f64, monitor[0] as f64,monitor[1] as f64,monitor[2] as f64,monitor[3] as f64,
                     receipt.scale as f64,check.preview() as u8 as f64, receipt.bounds.width as f64,receipt.bounds.height as f64];
                 let rect = surface::physical_bounds(self.rect, receipt.scale);
@@ -171,12 +172,18 @@ impl State {
                 {
                     let Some(mut output) = probe::scenario_output() else {driver.fail("Screen observer unavailable"); return Task::none()};
                     output.probe = None;
-                    output.receipt = None;
+                    let key = receipt.draw_key();
+                    let fields = format!(
+                        "{{\"session\":{},\"input\":{input},\"product\":{product},\"presentation\":{},\"coordinates\":{},\"graphics\":{{{}}}}}",
+                        self.session, draw.presentation_revision, self.coordinates,
+                        receipt.graphics_fields()
+                    );
+                    output.receipt = Some(receipt);
                     let callback = crate::integration_control::pixel_checks::pixel_result_callback(move |result| output.send(crate::integration_control::Message::ScreenPixels(check,result)));
                     let physical = crate::integration_control::capture_probe_js(id);
-                    crate::integration_control::screen_pixels_js(&physical,&format!("{check:?}"),&self.session.to_string(),&facts,&bounds(image),&bounds(rect),host,&callback);
+                    crate::integration_control::screen_pixels_js(&physical,&key,&format!("{check:?}"),&fields,&facts,&bounds(image),&bounds(rect),host,&callback);
                 }
-                #[cfg(not(target_arch = "wasm32"))] let _ = (facts,rect);
+                #[cfg(not(target_arch = "wasm32"))] let _ = (input,facts,rect);
                 Task::none()
             }
             Stage::Begin(_) if model.live_crop_available(LiveCaptureMode::Processing) => control(widgets,driver,"live.crop.begin"),
@@ -188,7 +195,8 @@ impl State {
             Stage::Leave if model.live_preview_matches() => control(widgets,driver,nav(FeatureId::Predict)),
             Stage::Stop if model.live_stop_available() => control(widgets,driver,primary(FeatureId::Live)),
             Stage::Stopped if live.is_some_and(|s| !s.running && !s.cancellationrequested) && !model.has_pending(ApplicationIntentEndpoint::LiveStop) && !model.has_pending(ApplicationIntentEndpoint::LiveStart) => {
-                completed("screen-stopped",[self.session as f64,self.coordinates as f64,0.0,0.0]);
+                #[cfg(target_arch = "wasm32")]
+                crate::integration_control::screen_completed_js("integration.workflow.completed", "", "screen-stopped", self.session, self.coordinates, 0, 0);
                 if analysis {next(driver,Stage::Reveal(Check::Retained))} else {driver.advance_to(Phase::Complete)}
             }
             Stage::Receiver(check) if active == FeatureId::Live => {

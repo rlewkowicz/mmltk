@@ -428,8 +428,10 @@ extern "C" {
         oks: &[f64],
         completed: &wasm_bindgen::JsValue,
     );
+    #[wasm_bindgen::prelude::wasm_bindgen(js_name = mmltkIntegrationReport)]
+    fn screen_completed_js(event: &str, control: &str, detail: &str, a: u64, b: u64, c: u32, d: u32);
     #[wasm_bindgen::prelude::wasm_bindgen(js_name = mmltkIntegrationScreenPixels)]
-    fn screen_pixels_js(receipt: &wasm_bindgen::JsValue, stage: &str, session: &str, facts: &[f64], image: &[f32], crop: &[f32], host: bool, completed: &wasm_bindgen::JsValue);
+    fn screen_pixels_js(receipt: &wasm_bindgen::JsValue, key: &str, stage: &str, fields: &str, facts: &[f64], image: &[f32], crop: &[f32], host: bool, completed: &wasm_bindgen::JsValue);
     #[wasm_bindgen::prelude::wasm_bindgen(js_name = mmltkIntegrationScratchPixels)]
     fn scratch_pixels_js(
         control: &str,

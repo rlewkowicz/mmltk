@@ -57,7 +57,7 @@ pub(crate) fn trace_frame(event: &str, frame: FrameReady) {
 
 // One projection of the physical native receipt. Sample notifications carry
 // the receipt by value, including when the requested surface has since changed.
-#[cfg(target_arch = "wasm32")]
+#[cfg(any(target_arch = "wasm32", test))]
 fn frame_trace_fields(frame: Option<FrameReady>) -> String {
     format!(
         ",\"frame_revision\":{},\"presentation_revision\":{},\"content_session\":{},\"layer\":{},\"slot\":{},\"content_width\":{},\"content_height\":{},\"source\":\"{:016x}{:016x}\",\"direct_sampling\":{}",
@@ -74,14 +74,15 @@ fn frame_trace_fields(frame: Option<FrameReady>) -> String {
     )
 }
 
-#[cfg(target_arch = "wasm32")]
-pub(crate) fn surface_trace_fields(surface: Surface, requested: Surface) -> String {
+#[cfg(any(target_arch = "wasm32", test))]
+pub(crate) fn surface_trace_fields(surface: Surface, requested: impl Into<(u64, u64)>) -> String {
+    let (requested_high, requested_low) = requested.into();
     format!(
         "\"surface\":\"{:016x}{:016x}\",\"requested_surface\":\"{:016x}{:016x}\",\"width\":{},\"height\":{}{}",
         surface.high,
         surface.low,
-        requested.high,
-        requested.low,
+        requested_high,
+        requested_low,
         surface.width,
         surface.height,
         frame_trace_fields(surface.frame),
@@ -2257,6 +2258,7 @@ impl SurfaceRenderer {
             crate::integration_control::record_probe_draw(
                 control_id,
                 draw.surface,
+                draw.requested,
                 bounds,
                 image,
                 clip,

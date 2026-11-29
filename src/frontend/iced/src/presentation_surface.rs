@@ -34,9 +34,9 @@ pub(crate) use renderer::{
     TestRendererCleanup, record_drawn_detail, record_workspace_draw, reset_test_releases, test_releases, test_sample_read,
 };
 #[cfg(target_arch = "wasm32")]
-pub(crate) use renderer::{
-    emit_surface_trace, gallery_trace_fields, surface_trace_enabled, surface_trace_fields,
-};
+pub(crate) use renderer::{emit_surface_trace, gallery_trace_fields, surface_trace_enabled};
+#[cfg(any(target_arch = "wasm32", test))]
+pub(crate) use renderer::surface_trace_fields;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct Surface {
@@ -51,6 +51,13 @@ pub struct Surface {
     pub display_extent: Option<(u32, u32)>,
     pub viewer_identity: Option<(u64, u64)>,
     pub fit_revision: u64,
+}
+
+// A presentation arena is identified independently of its current frame and placement.
+impl From<Surface> for (u64, u64) {
+    fn from(surface: Surface) -> Self {
+        (surface.high, surface.low)
+    }
 }
 
 impl Surface {

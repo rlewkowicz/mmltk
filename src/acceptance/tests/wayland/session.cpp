@@ -197,7 +197,7 @@ public:
    else *existing = std::move(entry);
   };
   if (!private_bus.empty()) configure("DBUS_SESSION_BUS_ADDRESS", private_bus.c_str());
-  configure("MMLTK_RUN_WORKSPACE_WAYLAND_MODEL_PIXELS", viewer_scenario == "live-screen" ? "1" : "0");
+  configure("MMLTK_RUN_WORKSPACE_WAYLAND_MODEL_PIXELS", private_bus.empty() ? "0" : "1");
   if (viewer_scenario == "scratch") {
    const char* inherited_path = std::getenv("PATH");
    const std::string scratch_path = (working_directory / "fixture-bin").string() + ":" + (inherited_path ? inherited_path : "/usr/bin:/bin");
@@ -662,10 +662,7 @@ WaylandSession::WaylandSession(std::shared_ptr<PreparedWaylandInputs> inputs, co
 void WaylandSession::ConsumeRecords(const bool final) {
  native_cursor_->consume(native, [&](const auto& record) {
   browser.consume_native_gpu(record);
-  if (profile_.starts_with("live-screen") && record.value("owner","") == "live" && record.value("event","") == "frame.completed") {
-   REQUIRE(screen_publications_.size() < kAcceptanceRecordLimit);
-   REQUIRE(screen_publications_.emplace(scalar(record,"sequence"),PhysicalFrame{scalar(record,"detail"),scalar(record,"value")}).second);
-  }
+  if (profile_.starts_with("live-screen")) screen_audit_.native(record);
   surface_audit.native(record);
   pixel_audit.consume(record);
   report_consumed_record(record, "native");
@@ -673,6 +670,7 @@ void WaylandSession::ConsumeRecords(const bool final) {
  if (native.firefox_pid > 0) process_->retain_peer(native.firefox_pid);
  browser_cursor_->consume(browser, [&](const auto& record) {
   surface_audit.browser(record);
+  if (profile_.starts_with("live-screen")) screen_audit_.browser(record, surface_audit);
   pixel_audit.consume(record);
   browser.atlas_draws.failure.report(acceptance_log, "acceptance.atlas_draw.failed", firefox_log, browser_cursor_->line());
   browser.owned_atlas_failure.report(acceptance_log, "acceptance.owned_atlas.failed", firefox_log, browser_cursor_->line());
@@ -712,42 +710,6 @@ int WaylandSession::PollEvents(std::array<pollfd, 4U>& events) const {
  const int ready = mmltk::common::io::poll_descriptors(events);
  return ready;
 }
-struct WaylandSession::ScreenMediaEvidence {
- using Json = nlohmann::json;
- explicit ScreenMediaEvidence(const std::filesystem::path& diagnostics, std::set<PhysicalFrame> required = {})
-     : required_(std::move(required)) {
-  // Consume this application lifetime, oldest rotation first. Each cursor
-  // reads only the bounded file extent captured when the pass starts.
-  const auto application = artifact_sibling(diagnostics,"-application.log");
-  for (int index=5; index>=0; --index) {
-   const auto path = index ? application.parent_path() / (application.stem().string()+"."+std::to_string(index)+".log") : application;
-   if (!std::filesystem::is_regular_file(path)) continue;
-   JsonLineCursor cursor(path,0,JsonLineCursor::Format::FirefoxText);
-   cursor.consume(*this,[](const auto&){},true);
-  }
- }
- void consume(const Json& record) {
-  const auto event = record.value("event","");
-  if (event == "live.screen.input" || event == "live.screen.model_input") {
-   const PhysicalFrame key{scalar(record,"session"), scalar(record,"frame")};
-   if (required_.contains(key)) (event == "live.screen.input" ? inputs : models)[key] = record;
-  } else if (event == "live.screen.portal_authorized") authorized.push_back(record);
-  else if (event == "live.screen.portal_closed") closed.push_back(record);
-  else if (event == "live.screen.dma_formats") formats = record;
-  else if (event == "live.screen.dma_rejected") rejected = record;
- }
- void RequirePortalClosed(bool consented) const {
-  REQUIRE(closed.size() == 1);
-  REQUIRE(closed.front().at("connection_closed") == true);
-  REQUIRE(authorized.size() == (consented ? 1U : 0U));
-  if (consented) REQUIRE(authorized.front().at("session_path") == closed.front().at("session_path"));
- }
- std::map<PhysicalFrame,Json> inputs, models;
- std::vector<Json> authorized, closed;
- Json formats, rejected;
-private:
- std::set<PhysicalFrame> required_;
-};
 void WaylandSession::RunWorkflows() {
  if (profile_ == "keypoints") surface_audit.draw_limit = kAcceptanceRecordLimit * mmltk::backend::models::rfdetr::kPresetCatalog.size();
  std::unique_ptr<mmltk::testsupport::WorkflowArtifactMutation> artifacts;
@@ -872,12 +834,15 @@ void WaylandSession::RunWorkflows() {
    }
   } else {
    REQUIRE(profile_ == "live-screen-host");
-   const ScreenMediaEvidence stop{diagnostics};
-   stop.RequirePortalClosed(true);
+   ScreenAudit stop;
+   stop.read_application(artifact_sibling(diagnostics, "-application.log"));
+   auto evidence = stop.portal_evidence(true);
    REQUIRE(process.pidfd() >= 0);
    std::array<pollfd,1> child{{{.fd=process.pidfd(), .events=POLLIN, .revents=0}}};
    REQUIRE(mmltk::common::io::poll_descriptors(child,0) == 0);
-   append_acceptance_record(acceptance_log,{{"event","acceptance.screen.stop_released"},{"portal",stop.authorized.front()},{"closed",stop.closed.front()},{"child_alive",true}});
+   evidence["event"] = "acceptance.screen.stop_released";
+   evidence["child_alive"] = true;
+   append_acceptance_record(acceptance_log, std::move(evidence));
   }
  } else if (profile_ == "workflows-oom") {
   REQUIRE(canvas_allocation_failed_);
@@ -990,127 +955,10 @@ void WaylandSession::RunWorkflows() {
  CHECK_FALSE(native.shutdown_incomplete);
  CHECK_FALSE(native.worker_failed);
  CHECK_FALSE(browser_failed_);
- if (profile_.starts_with("live-screen")) CheckScreenEvidence();
-}
-void WaylandSession::CheckScreenEvidence() {
- using Json = nlohmann::json;
- const bool host = profile_ == "live-screen-host", permission = profile_ == "live-screen-permission", analysis = profile_ == "live-screen";
- std::set<PhysicalFrame> required;
- for (const auto& draw : browser.screen_draws) {
-  const auto input = scalar(draw,"input");
-  REQUIRE(screen_publications_.contains(input));
-  required.insert(screen_publications_.at(input));
+ if (profile_.starts_with("live-screen")) {
+  screen_audit_.read_application(artifact_sibling(diagnostics, "-application.log"));
+  screen_audit_.check(profile_, acceptance_log, surface_audit, monitor_, screen_ ? screen_->observations() : backend::media::capture::test_support::ScreenFixtureObservations{});
  }
- const ScreenMediaEvidence media{diagnostics, std::move(required)};
- media.RequirePortalClosed(!permission);
- if (permission) {
-  REQUIRE(browser.screen_draws.empty());
-  append_acceptance_record(acceptance_log,{{"event","acceptance.screen.permission_cancelled"},{"closed",media.closed.front()}});
-  return;
- }
- REQUIRE_FALSE(media.formats.is_null());
- const auto fixture = screen_ ? screen_->observations() : backend::media::capture::test_support::ScreenFixtureObservations{};
- std::set<std::string> stages, transports;
- for (const auto& draw : browser.screen_draws) {
-  const auto stage = draw.at("stage").get<std::string>();
-  INFO(stage);
-  stages.insert(stage);
-  const auto input = scalar(draw,"input");
-  const auto physical = screen_publications_.at(input);
-  REQUIRE(media.inputs.contains(physical));
-  const auto& source = media.inputs.at(physical);
-  const auto transport = source.at("transport").get<std::string>();
-  transports.insert(transport);
-  REQUIRE(source.at("session") == scalar(draw,"session"));
-  for (const char* field : {"coordinates","extent","sampled","preview"}) REQUIRE(source.at(field) == draw.at(field));
-  REQUIRE(draw.at("host") == host);
-  REQUIRE(scalar(draw,"product") > 0);
-  REQUIRE(scalar(draw,"presentation") > 0);
-  REQUIRE_FALSE(source.at("neutral").get<bool>());
-  const bool preview = draw.at("preview").get<bool>();
-  REQUIRE(draw.at("analyzed") == (analysis && !preview));
-  if (analysis) {
-   REQUIRE(draw.at("dpr").get<double>() > 1.0);
-   if (stage == "Initial") {
-    const auto& image = draw.at("image");
-    const auto& bounds = draw.at("bounds");
-    REQUIRE((bounds[0].get<double>()-image[2].get<double>() > 2 || bounds[1].get<double>()-image[3].get<double>() > 2));
-   }
-  }
-  if (stage == "Upscale" || stage == "RawAnnotation" || stage == "DerivedAnnotation") REQUIRE_FALSE(preview);
-  const auto sampled = source.at("sampled").get<std::array<unsigned,4>>();
-  if (!host) {
-   REQUIRE(transport == (fixture.dma ? "dma-buf" : "shm"));
-   const auto& pixels = draw.at("samples");
-   REQUIRE(pixels.size() >= 4);
-   std::map<std::string,unsigned> counts;
-   for (const auto& sample : pixels) {
-    REQUIRE(sample.size() == 7);
-    const auto x=sample[0].get<unsigned>(), y=sample[1].get<unsigned>();
-    REQUIRE(x >= sampled[0]); REQUIRE(x < sampled[0]+sampled[2]);
-    REQUIRE(y >= sampled[1]); REQUIRE(y < sampled[1]+sampled[3]);
-    const auto kind = sample[2].get<std::string>();
-    ++counts[kind];
-    const auto bgr = monitor_.pixel(x,y);
-    REQUIRE(sample[6] == 255);
-    for (unsigned channel=0; channel<3; ++channel) {
-     const auto actual = sample[3+channel].get<int>();
-     const int expected = bgr[2-channel];
-     CAPTURE(x,y,kind,channel,expected,actual);
-     if (kind == "handle") REQUIRE(actual >= 245);
-     else if (kind == "shaded") {
-      const double srgb = expected/255.;
-      const double linear = srgb <= .04045 ? srgb/12.92 : std::pow((srgb+.055)/1.055,2.4);
-      const double shaded = linear*.44;
-      const auto encoded = 255*(shaded <= .0031308 ? 12.92*shaded : 1.055*std::pow(shaded,1/2.4)-.055);
-      REQUIRE(std::min(std::abs(actual-expected*.44),std::abs(actual-encoded)) <= 4);
-     } else {
-      REQUIRE((kind == "edge" || kind == "clean"));
-      REQUIRE(std::abs(actual-expected) <= 4);
-     }
-    }
-   }
-   REQUIRE(counts["clean"] > 0);
-   if (preview) { REQUIRE(counts["handle"] == 2); REQUIRE(counts["shaded"] > 0); }
-   else REQUIRE(counts["edge"] == 2);
-  } else REQUIRE(draw.at("samples").empty());
-  REQUIRE(media.models.contains(physical) == (analysis && !preview));
-  if (media.models.contains(physical)) {
-   const auto& model = media.models.at(physical);
-   REQUIRE(model.at("size") == std::array<unsigned,2>{sampled[2],sampled[3]});
-   const std::array xs{0U,sampled[2]/2,sampled[2]-1}, ys{0U,sampled[3]/2,sampled[3]-1};
-   for (unsigned i=0;i<xs.size();++i) {
-    const auto bgr=monitor_.pixel(sampled[0]+xs[i],sampled[1]+ys[i]);
-    REQUIRE(model.at("rgb")[i] == ((bgr[2]<<16)|(bgr[1]<<8)|bgr[0]));
-   }
-  }
-  append_acceptance_record(acceptance_log,{{"event","acceptance.screen.frame"},{"profile",profile_},{"stage",stage},{"input",input},{"product",draw.at("product")},
-    {"presentation",draw.at("presentation")},{"source",source},{"analyzed",draw.at("analyzed")},{"canvas_samples",draw.at("samples").size()}});
- }
- std::set<std::string> expected{"Initial","Center","Reopened","Applied"};
- if (analysis) expected.insert({"Moved","Edge","Corner","Width","Typed","Reset","EditingApplied","Resized","ChangedDraft","Cancelled","Leaving","Navigated","Retained","RawAnnotation","Upscale","DerivedAnnotation"});
- REQUIRE(stages == expected);
- if (analysis) {
-  REQUIRE(browser.screen_annotation_opens.size() == 2);
-  for (const auto& open : browser.screen_annotation_opens) {
-   const bool raw = open.at("control") == "Live";
-   REQUIRE((raw || open.at("control") == "Upscale"));
-   const auto owner = std::ranges::find_if(browser.screen_draws,[&](const auto& draw) { return draw.at("stage") == (raw ? "Retained" : "Upscale"); });
-   REQUIRE(owner != browser.screen_draws.end());
-   REQUIRE(scalar(open,"detail") == scalar(*owner,"product"));
-   REQUIRE(scalar(open,"a") == 0); REQUIRE(scalar(open,"b") == 0);
-   REQUIRE(scalar(open,"c") > 0); REQUIRE(scalar(open,"d") > 0);
-  }
- }
- const auto* desktop = std::getenv("WAYLAND_DISPLAY");
- append_acceptance_record(acceptance_log,{{"event","acceptance.screen.session"},{"profile",profile_},{"wayland_display",desktop ? desktop : ""},
-   {"portal",media.authorized.front()},{"closed",media.closed.front()},{"transports",transports},{"render_node",monitor_.render_node},
-   {"formats",media.formats},{"rejected",media.rejected},{"producer_frames",fixture.published},{"private_monitor_selections",host ? Json(nullptr) : Json(fixture.monitor_selections)}});
- if (profile_ == "live-screen-dma" && !transports.contains("dma-buf")) {
-  REQUIRE((!media.formats.at("linear_xrgb").get<bool>() || !media.rejected.is_null()));
-  SKIP("No compatible linear XRGB8888 EGL/CUDA transfer. The session evidence records the advertised formats, import refusal and actual transport.");
- }
- if (analysis) REQUIRE(transports == std::set<std::string>{"shm"});
 }
 void WaylandSession::RunScenario(const std::string& viewer_scenario, const bool last, const bool dark, const bool pending_reconstruction) {
  if (viewer_scenario.starts_with("live-screen") || viewer_scenario == "workflows" || viewer_scenario == "keypoints" || viewer_scenario == "scratch") {

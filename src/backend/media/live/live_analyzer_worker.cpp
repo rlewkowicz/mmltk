@@ -206,20 +206,27 @@ bool LiveAnalyzerWorker::process_latest() {
  };
  runtime::AnalysisResult result = provider_->Analyze(request);
  const auto completion = result.completion();
- if (result.terminal() == runtime::AnalysisTerminal::Completed && source.capture.source == LiveSource::Screen) common::logging::log_if_enabled("live", spdlog::level::trace, [&](auto& log) {
+ if (source.capture.source == LiveSource::Screen) common::logging::log_if_enabled("live", spdlog::level::trace, [&](auto& log) {
   const char* probe = std::getenv("MMLTK_RUN_WORKSPACE_WAYLAND_MODEL_PIXELS");
   if (!probe || std::string_view{probe} != "1") return;
-  // Provider submission has established its own readiness dependency. This read observes the still-held input.
-  const auto read = [&](unsigned x, unsigned y) -> int {
+  const auto terminal = std::to_underlying(result.terminal());
+  if (result.terminal() != runtime::AnalysisTerminal::Completed) {
+   log.trace(R"({{"event":"live.screen.model_input","session":{},"frame":{},"terminal":{}}})", request.identity.source, request.identity.operation, terminal);
+   return;
+  }
+  // Analyze validated this image and region. The fanout slot still owns both
+  // the pitched source and its ready event until the release below.
+  const auto& image = request.source;
+  const auto& roi = request.regions.front();
+  const bool ready = cudaEventSynchronize(reinterpret_cast<cudaEvent_t>(request.source_ready.event)) == cudaSuccess;
+  const auto read = [&](std::uint32_t x, std::uint32_t y) -> int {
    std::array<std::uint8_t, 3> bgr{};
-   const auto address = source.pixels + y * source.pitch_bytes + 3U * x;
-   if (cudaMemcpy(bgr.data(), reinterpret_cast<const void*>(address), bgr.size(), cudaMemcpyDeviceToHost) != cudaSuccess) return -1;
+   const auto offset = (roi.y + y) * image.pitch_bytes + static_cast<std::size_t>(roi.x + x) * image.channels;
+   if (!ready || cudaMemcpy(bgr.data(), reinterpret_cast<const void*>(image.pixels.address + offset), bgr.size(), cudaMemcpyDeviceToHost) != cudaSuccess) return -1;
    return (bgr[2] << 16) | (bgr[1] << 8) | bgr[0];
   };
-  const bool ready = cudaEventSynchronize(source.ready) == cudaSuccess;
-  log.trace(R"({{"event":"live.screen.model_input","session":{},"frame":{},"size":[{},{}],"rgb":[{},{},{}]}})",
-    source.frame.session, source.frame.sequence, region.width, region.height, ready ? read(0,0) : -1,
-    ready ? read(region.width/2,region.height/2) : -1, ready ? read(region.width-1,region.height-1) : -1);
+  log.trace(R"({{"event":"live.screen.model_input","session":{},"frame":{},"terminal":{},"size":[{},{}],"rgb":[{},{},{}]}})",
+    request.identity.source, request.identity.operation, terminal, roi.width, roi.height, read(0, 0), read(roi.width / 2, roi.height / 2), read(roi.width - 1, roi.height - 1));
  });
  fanout_.release_analysis(
   source.slot, completion.valid() ? reinterpret_cast<cudaEvent_t>(completion.event) : source.ready, completion.valid() ? reinterpret_cast<cudaStream_t>(completion.producer_stream) : source.stream);

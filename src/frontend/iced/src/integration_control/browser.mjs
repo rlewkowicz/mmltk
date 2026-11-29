@@ -2334,14 +2334,13 @@ export function mmltkIntegrationKeypointPixels(receipt, source, presentation, pa
 
 // Coordinates are backing pixels of the actual GPU draw. The parent owns the
 // producer's independently known colors. Host observation records no RGB data.
-export function mmltkIntegrationScreenPixels(receipt, stage, session, facts, image, crop, host, completed) {
+export function mmltkIntegrationScreenPixels(receipt, key, stage, fields, facts, image, crop, host, completed) {
   completed = integrationCompletion(completed);
   facts = Array.from(facts);
   image = Array.from(image);
   crop = Array.from(crop);
-  const [input,product,presentation,coordinates,analyzed,sw,sh,ox,oy,w,h,scale,preview,bw,bh] = facts;
-  const current = () => probeCurrent(receipt) && receipt.drawn.sourceRevision === product &&
-    receipt.drawn.presentationRevision === presentation;
+  const [analyzed,sw,sh,ox,oy,w,h,scale,preview,bw,bh] = facts;
+  const current = () => probeCurrent(receipt) && receipt.drawn.key === key;
   if (!current()) { completed('invalidated'); return; }
   const sample = () => {
     if (!current()) { completed('invalidated'); return; }
@@ -2387,11 +2386,12 @@ export function mmltkIntegrationScreenPixels(receipt, stage, session, facts, ima
         if (!samples.length) throw new Error('screen canvas produced no samples');
       }
       if (!current()) { completed('invalidated'); return; }
-      report({event:'integration.screen.draw',stage,control:receipt.control,session,input,product,presentation,coordinates,
+      report({event:'integration.screen.draw',stage,control:receipt.control,
         analyzed:!!analyzed,extent:[sw,sh],sampled:[ox,oy,w,h],image,crop,preview:!!preview,
-        bounds:[bw,bh],scale,dpr:window.devicePixelRatio,host,samples});
+        bounds:[bw,bh],scale,dpr:window.devicePixelRatio,host,samples}, fields);
       completed('observed',1,1);
     } catch (error) {
+      if (!current()) { completed('invalidated'); return; }
       report({event:'integration.screen.probe_error',stage,error:String(error)});
       completed('failed',0,0);
     }

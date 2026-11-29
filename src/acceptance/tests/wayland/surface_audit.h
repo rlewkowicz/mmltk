@@ -170,6 +170,7 @@ struct SurfaceAudit final {
   std::uint64_t identity = 0U;
   std::size_t settled = 0U;
   bool abandoned = false;
+  std::string control;
  };
  std::map<std::string, SurfaceState, std::less<>> surfaces;
  std::vector<Draw> draws;
@@ -194,6 +195,8 @@ struct SurfaceAudit final {
  [[nodiscard]] std::string joined_surface_failure(const std::string& id, const SurfaceState& state) const;
  [[nodiscard]] bool evidence_settled(std::string* blocker = nullptr) const;
  void SettleScenario();
+ [[nodiscard]] std::uint64_t submitted_draw_identity(std::string_view control) const;
+ [[nodiscard]] bool settled_image(const nlohmann::json& graphics) const;
  [[nodiscard]] const SampleCustody* settled_draw(const Draw& draw) const;
  [[nodiscard]] const Draw* pending_fallback(const std::string& candidate) const;
  [[nodiscard]] bool pending_supersession_completed() const;
