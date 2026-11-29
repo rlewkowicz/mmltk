@@ -37,6 +37,7 @@ void test_current_training_history_pages_and_attempt_configuration() {
  TrainRunStore store;
  const auto opened = store.Open(temp.path());
  REQUIRE(opened.run.has_value());
+ CHECK(opened.checkpoint_path == std::filesystem::canonical(temp.path()) / "session.json");
  const auto& manifest = *opened.run;
  REQUIRE(manifest.configuration == run.configuration);
  REQUIRE(manifest.attempt_id == writer.attempt_id());

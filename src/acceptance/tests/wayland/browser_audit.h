@@ -89,6 +89,7 @@ struct BrowserAudit final {
  std::vector<std::array<double, 4>> training_source_runs;
  [[nodiscard]] bool training_sources_complete() const;
  std::map<std::pair<std::string, std::string>, std::array<double, 4>> workflow_gpu_layout;
+ std::map<std::string, std::set<std::string>> workflow_precision_selected;
  std::map<std::string, std::array<double, 4>> workflow_gpu_selected;
  std::map<std::pair<std::string, std::uint64_t>, std::vector<std::int64_t>> workflow_gpu_runs;
  std::map<std::string, std::set<std::uint64_t>> workflow_gpu_operations, workflow_gpu_admissions;

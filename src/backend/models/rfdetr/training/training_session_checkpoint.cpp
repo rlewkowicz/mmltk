@@ -76,7 +76,7 @@ detail::TrainingContinuation admit_model(
   throw std::runtime_error("session continuation identity differs");
  const auto& values = continuation->values;
  if (static_cast<std::uint64_t>(values.grad_scaler_growth_tracker) > values.schedule.consumed_attempts || values.grad_scaler_growth_tracker >= GradScaler::kGrowthInterval ||
-     (manifest.precision != TrainingPrecisionKind::Float16 && (values.grad_scaler_scale != GradScaler::kInitialScale || values.grad_scaler_growth_tracker != 0)))
+     (manifest.precision != ComputePrecision::Float16 && (values.grad_scaler_scale != GradScaler::kInitialScale || values.grad_scaler_growth_tracker != 0)))
   throw std::runtime_error("session gradient scaler state differs from admitted precision or age");
  if (manifest.request.use_ema && static_cast<std::uint64_t>(values.ema_completed_updates) != values.schedule.consumed_attempts)
   throw std::runtime_error("session EMA age differs from model attempt count");

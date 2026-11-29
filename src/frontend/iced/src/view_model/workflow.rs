@@ -215,6 +215,7 @@ pub struct SavedTrainingOutput {
     pub run: Option<crate::generated::TrainingOpenedRun>,
     pub page: Option<crate::generated::TrainingHistoryPage>,
     pub load: HistoryLoad,
+    pub continuation_selected: bool,
 }
 #[derive(Debug, Clone, Default)]
 pub enum TrainingOutputSource {
@@ -255,6 +256,7 @@ impl TrainingOutput {
             run: None,
             page: None,
             load: HistoryLoad::Idle,
+            continuation_selected: false,
         });
     }
     pub fn live(&mut self) {
@@ -1366,6 +1368,7 @@ mod training_history_tests {
             status: TrainingInspectionStatus::Ready,
             error: String::new(),
             checkpoint: Some(crate::generated::TrainingCheckpointCapability {
+                resumeerror: String::new(),
                 encoderpretraining: None,
                 path: path.into(),
                 resumable,
@@ -1391,7 +1394,10 @@ mod training_history_tests {
                 train.request.weightspath = "/run/checkpoint.pt".into();
                 model.workflow.train_continuation.select(&train);
                 model.workflow.train_continuation.begin(1);
-                let ready = inspect(&train.request.weightspath, 9, resumable);
+                let mut ready = inspect(&train.request.weightspath, 9, resumable);
+                if resumable {
+                    ready.checkpoint.as_mut().unwrap().path = "/run/session.json".into();
+                }
                 let mut running = ready.clone();
                 running.status = TrainingInspectionStatus::Running;
                 running.checkpoint = None;
@@ -1534,6 +1540,7 @@ mod training_history_tests {
         model.project_training_reply(
             2,
             ApplicationReply::TrainingOpenRun(crate::generated::TrainingOpenedRun {
+                checkpointpath: None,
                 selected: None,
                 generation: 7,
                 directory: "/saved".into(),

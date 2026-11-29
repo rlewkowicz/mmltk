@@ -72,7 +72,7 @@ public:
                                                                         .command_stream = stream,
                                                                         .static_resolution = static_cast<std::uint32_t>(analysis_request.resolution),
                                                                         .maximum_detections = analysis_request.max_dets_per_image,
-                                                                        .allow_fp16 = analysis_request.allow_fp16,
+                                                                        .allow_fp16 = analysis_request.precision == mmltk::backend::models::rfdetr::ComputePrecision::Float16,
                                                                         .stop = owner.stop_},
       analysis_request.threshold);
     } catch (const mmltk::backend::models::rfdetr::RfdetrArtifactAdmissionCancelled&) {

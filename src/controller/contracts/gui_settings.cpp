@@ -27,6 +27,12 @@ template <typename T>
 void get_optional(const nlohmann::json& j, const char* key, T& out) {
  if (j.contains(key)) { mmltk::frameworks::serialization::decode_json_value_exact(j.at(key), out); }
 }
+void migrate_gui_precision_record(nlohmann::json& record, const char* old_field) {
+ if (auto legacy = record.find(old_field); legacy != record.end()) {
+  if (!record.contains("precision")) record["precision"] = static_cast<int>(legacy->get<bool>() ? rfdetr::ComputePrecision::Float16 : rfdetr::ComputePrecision::Float32);
+  record.erase(old_field);
+ }
+}
 template <typename T>
 T get_value_or(const nlohmann::json& j, const char* key, T fallback) {
  const auto it = j.find(key);
@@ -354,7 +360,7 @@ constexpr auto train_training_fields = [](auto& state, const auto& visit) {
  visit("use_ema", request.use_ema);
  visit("validation_loss", request.validation_loss);
  visit("validation_profile", request.validation_profile);
- visit("amp", request.amp);
+ visit("precision", request.precision);
  visit("freeze_encoder", request.freeze_encoder);
  visit("fused_optimizer", request.fused_optimizer);
  visit("distributed_store_path", request.distributed_store_path);
@@ -526,7 +532,7 @@ constexpr auto predict_flat_fields = [](auto& state, const auto& visit) {
  visit("device_id", state.device_id);
  visit("workers", state.workers);
  visit("lanes", state.lanes);
- visit("allow_fp16", state.allow_fp16);
+ visit("precision", state.precision);
  visit("progress_bar", state.progress_bar);
  visit("compile_mode", state.compilation_mode);
  predict_fields(state, visit);
@@ -616,7 +622,18 @@ nlohmann::json normalize_gui_settings_document_impl(const nlohmann::json& j) {
  if (schema_it == j.end()) { throw std::runtime_error("GUI settings schema_version is missing"); }
  if (!schema_it->is_number_integer() && !schema_it->is_number_unsigned()) { throw std::runtime_error("GUI settings schema_version must be an integer"); }
  if (mmltk::frameworks::serialization::decode_json_integer_exact<std::uint32_t>(*schema_it) != kGuiSettingsSchemaVersion) { throw std::runtime_error("unsupported GUI settings schema_version"); }
- return j;
+ auto normalized = j;
+ if (auto workflows = normalized.find("workflows"); workflows != normalized.end() && workflows->is_object()) {
+  for (const auto* workflow : {"train", "validate", "predict"}) {
+   auto selected = workflows->find(workflow);
+   if (selected == workflows->end() || !selected->is_object()) continue;
+   const bool training = std::string_view(workflow) == "train";
+   auto section = selected->find(training ? kTrainingKey : kExecutionKey);
+   if (section == selected->end() || !section->is_object()) continue;
+   migrate_gui_precision_record(*section, training ? "amp" : "allow_fp16");
+  }
+ }
+ return normalized;
 }
 }  // namespace
 namespace settings_json_detail {
@@ -643,7 +660,8 @@ void convert(JsonWrite<TrainViewState> value) {
  add_workflow_selection_json(j, s);
 }
 void convert(JsonRead<TrainViewState> value) {
- const auto& j = value.json;
+ auto j = value.json;
+ migrate_gui_precision_record(j, "amp");
  auto& s = value.state;
  ModelArtifactSelectionState artifact_state = model_artifacts(s);
  const JsonFieldReader read{j};
@@ -687,7 +705,8 @@ void convert(JsonWrite<ValidateViewState> value) {
  add_workflow_selection_json(j, s);
 }
 void convert(JsonRead<ValidateViewState> value) {
- const auto& j = value.json;
+ auto j = value.json;
+ migrate_gui_precision_record(j, "allow_fp16");
  auto& s = value.state;
  validate_flat_fields(s.request, JsonFieldReader{j});
  JsonFieldReader{j}.nested("display", s.display, validation_display_fields);
@@ -706,7 +725,8 @@ void convert(JsonWrite<PredictViewState> value) {
  add_workflow_selection_json(j, s);
 }
 void convert(JsonRead<PredictViewState> value) {
- const auto& j = value.json;
+ auto j = value.json;
+ migrate_gui_precision_record(j, "allow_fp16");
  auto& s = value.state;
  predict_flat_fields(s.request, JsonFieldReader{j});
  s.request.batch_size = 1U;

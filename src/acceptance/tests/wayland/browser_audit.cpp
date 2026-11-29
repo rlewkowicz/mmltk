@@ -842,6 +842,8 @@ auto BrowserAudit::consume(const nlohmann::json& record) -> void {
   validation_saved_samples.push_back(record);
  } else if (event == "integration.workflow_gpu_layout") {
   workflow_gpu_layout[{record.value("detail", ""), record.value("control", "")}] = {numeric(record, "a"), numeric(record, "b"), numeric(record, "c"), numeric(record, "d")};
+ } else if (event == "integration.workflow_precision_selected") {
+  if (numeric(record, "a") > 0 && numeric(record, "b") == 1) workflow_precision_selected[record.value("control", "")].insert(record.value("detail", ""));
  } else if (event == "integration.workflow_gpu_selected") {
   workflow_gpu_selected[record.value("control", "")] = {numeric(record, "a"), numeric(record, "b"), numeric(record, "c"), numeric(record, "d")};
  } else if (event == "integration.validation_layout") {
@@ -2422,6 +2424,19 @@ bool BrowserAudit::workflow_gpus_complete() const {
    const auto bounds = [](const auto& values) { return Bounds{values[0], values[1], values[2], values[3]}; };
    const auto a = bounds(output->second), b = bounds(gpu->second);
    if (!a.valid() || !b.valid() || std::abs(a.x - b.x) > 1 || std::abs(a.width - b.width) > 1 || std::abs(b.y - a.y - a.height - 10) > 1) return false;
+   if (name != "export") {
+    const auto selected_precision = workflow_precision_selected.find(name);
+    if (selected_precision == workflow_precision_selected.end() ||
+        (selected_precision->second != std::set<std::string>{"fp32", "fp16", "bf16"} && selected_precision->second != std::set<std::string>{"artifact"})) return false;
+    double previous_bottom = b.y;
+    for (const auto* precision : {"fp32", "fp16", "bf16"}) {
+     const auto control = workflow_gpu_layout.find({stage, name + ".precision." + precision});
+     if (control == workflow_gpu_layout.end()) return false;
+     const auto radio = bounds(control->second);
+     if (!radio.valid() || !b.contains_horizontally(radio) || radio.y < previous_bottom || radio.y + radio.height > b.y + b.height) return false;
+     previous_bottom = radio.y + radio.height;
+    }
+   }
   }
  }
  return true;
@@ -2485,7 +2500,7 @@ bool BrowserAudit::scratch_complete() const {
    const auto found = scratch_pixels.find({stage, index});
    if (found == scratch_pixels.end()) return false;
    const auto& value = found->second;
-   const bool disabled = index == 1 ? stage == 1 : index == 2 && stage != 3;
+   const bool disabled = index == 2 && stage < 2;
    const bool colored = index == 0 ? stage == 1 : !disabled;
    if (value.value("control", "") != control_names[index] || !value.value("matched", false) || value.value("sampled", 0U) < 64 || value.value("checked", false) != (index == 0 && stage == 1) ||
        value.value("disabled", false) != disabled || (colored ? value.value("blue", 0U) < 8 : value.value("blue", 1U) != 0) ||

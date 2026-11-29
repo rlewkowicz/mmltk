@@ -258,8 +258,34 @@ TEST_CASE("immutable session generations retain complete previous files through 
   CHECK(std::filesystem::exists(temp.path() / previous.models.front().path));
   CHECK(surviving.model_count() == 3);
   CHECK(r::inspect_training_checkpoint(fixture.checkpoint.path()).checkpoint().resumable);
-  CHECK_FALSE(r::inspect_training_checkpoint(temp.path() / previous.models.front().path).checkpoint().resumable);
+  CHECK(r::inspect_training_checkpoint(temp.path() / previous.models.front().path).checkpoint().resumable);
  }
+}
+TEST_CASE("run directories and weights resolve complete sessions while standalone weights retain Transfer", "[model][rfdetr][training][checkpoint]") {
+ mmltk::testsupport::ScopedTempDir temp("session-selection");
+ SessionFixture fixture(temp.path());
+ fixture.publish();
+ const auto weights = fixture.candidate(temp.path()).path;
+ const auto session = std::filesystem::canonical(fixture.checkpoint.path());
+ for (const auto& path : {temp.path(), weights, temp.path() / fixture.manifest.models.front().path}) {
+  const auto admission = r::inspect_training_checkpoint(path);
+  CHECK(admission.checkpoint().resumable);
+  CHECK(admission.checkpoint().path == session);
+  CHECK(admission.checkpoint().configuration == fixture.request);
+  CHECK_NOTHROW(admission.RequireUnchanged());
+ }
+ const auto admission = r::inspect_training_checkpoint(weights);
+ std::ofstream(weights, std::ios::app) << "changed";
+ CHECK_THROWS(admission.RequireUnchanged());
+ const auto standalone = fixture.candidate(temp.path()).path;
+ std::filesystem::remove(session);
+ const auto transfer = r::inspect_training_checkpoint(standalone);
+ CHECK_FALSE(transfer.checkpoint().resumable);
+ CHECK_FALSE(transfer.checkpoint().resume_error.empty());
+ CHECK(transfer.checkpoint().path == std::filesystem::canonical(standalone));
+ std::ofstream(session) << "{}";
+ CHECK_FALSE(r::inspect_training_checkpoint(standalone).checkpoint().resumable);
+ CHECK_THROWS(r::inspect_training_checkpoint(temp.path()));
 }
 TEST_CASE("session leases retain old generations and reject missing replaced or mixed sets", "[model][rfdetr][training][checkpoint]") {
  mmltk::testsupport::ScopedTempDir temp("session-leases");

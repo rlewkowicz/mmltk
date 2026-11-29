@@ -1,5 +1,6 @@
 #pragma once
 #include "src/backend/models/rfdetr/core/model_fwd.h"
+#include "src/backend/models/rfdetr/contract/precision.h"
 #include <chrono>
 #include <cstddef>
 #include <cstdint>
@@ -105,7 +106,7 @@ struct TrainingPrecision final {
  at::ScalarType autocast_dtype = at::kFloat;
  bool fused_optimizer = false;
 };
-[[nodiscard]] TrainingPrecision agree_training_precision(const DistributedContext&, int device, bool amp, bool fused);
+[[nodiscard]] TrainingPrecision agree_training_precision(const DistributedContext&, int device, ComputePrecision precision, bool fused);
 void agree_training_topology(const DistributedContext&, int device);
 void agree_model_inventory(const DistributedContext&, const NativeRfDetrModel&, std::string_view turn);
 // Uses c10d's dtype/device-aware buckets, bounded application-owned flattened

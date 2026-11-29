@@ -141,31 +141,7 @@ impl Component {
                 {
                     return Err("The custom model selection is stale.".to_owned());
                 }
-                let row = artifact_row(workflow, &path)?;
-                let dialog = dialog_for_row(row)?;
-                let schedule = settings.edit_fields(
-                    EditCadence::Immediate,
-                    [
-                        (
-                            dialog.key_fields.source,
-                            crate::generated::SettingsFieldValue::ModelSelectionSource(
-                                ModelSelectionSource::Custom,
-                            ),
-                        ),
-                        (
-                            dialog.key_fields.input,
-                            crate::generated::SettingsFieldValue::ModelArtifactInputKind(row.input),
-                        ),
-                        (
-                            dialog.stable_field_id,
-                            crate::generated::SettingsFieldValue::String(path),
-                        ),
-                        (
-                            dialog.key_fields.classlayoutpath,
-                            crate::generated::SettingsFieldValue::String(String::new()),
-                        ),
-                    ],
-                )?;
+                let schedule = select_artifact(settings, workflow, path)?;
                 self.applied_dialog_generation = generation;
                 Outcome::ArtifactSelected(schedule)
             }
@@ -201,7 +177,6 @@ pub struct State<'a> {
     pub workflow: FeatureId,
     pub preset: Option<String>,
     pub source: ModelSelectionSource,
-    pub from_scratch: bool,
     pub artifact: String,
     pub model: Option<&'a ModelUiState>,
     pub settings_enabled: bool,
@@ -235,15 +210,11 @@ impl<'a> State<'a> {
                     .as_ref()
                     .is_some_and(|projection| projection.matches(&model.selection))
         });
-        let from_scratch = projection
-            .as_ref()
-            .is_some_and(|value| value.selection.key.fromscratch);
         let artifact = projection.map_or_else(String::new, |value| value.selection.artifact);
         Self {
             workflow,
             preset,
             source,
-            from_scratch,
             artifact,
             model,
             settings_enabled,
@@ -286,9 +257,6 @@ fn compatible_input(
 fn custom_compatible_row(
     projection: &crate::view_model::ModelSettingsProjection,
 ) -> Result<&'static crate::generated::ModelSelectionCompatibility, String> {
-    if projection.selection.key.fromscratch {
-        return Err("Custom detector weights are unavailable in From scratch mode.".to_owned());
-    }
     let workflow = projection.fields.target.workflow;
     compatibility(workflow)
         .find(|row| row.input == projection.selection.key.input && row.customallowed)
@@ -296,6 +264,58 @@ fn custom_compatible_row(
         .ok_or_else(|| {
             "Generated catalog has no custom row for the current model input.".to_owned()
         })
+}
+
+pub(crate) fn select_artifact(
+    settings: &mut crate::view::settings::SettingsModel,
+    workflow: FeatureId,
+    path: String,
+) -> Result<crate::view::settings::EditSchedule, String> {
+    use crate::generated::SettingsFieldValue as Value;
+    let row = artifact_row(workflow, &path)?;
+    let dialog = dialog_for_row(row)?;
+    let fields = [
+        (
+            dialog.key_fields.source,
+            Value::ModelSelectionSource(ModelSelectionSource::Custom),
+        ),
+        (
+            dialog.key_fields.input,
+            Value::ModelArtifactInputKind(row.input),
+        ),
+        (dialog.stable_field_id, Value::String(path)),
+        (
+            dialog.key_fields.classlayoutpath,
+            Value::String(String::new()),
+        ),
+    ];
+    if workflow == FeatureId::Train {
+        let [source, input, artifact, class_layout] = fields;
+        settings.edit_fields(
+            crate::view::settings::EditCadence::Immediate,
+            [
+                source,
+                input,
+                artifact,
+                class_layout,
+                (
+                    crate::generated::constraint_workflowstrainrequestfromscratch().stable_field_id,
+                    Value::Bool(false),
+                ),
+                (
+                    crate::generated::constraint_workflowstrainrequestencoderweightspath()
+                        .stable_field_id,
+                    Value::String(String::new()),
+                ),
+                (
+                    crate::generated::constraint_workflowstrainrequestresumepath().stable_field_id,
+                    Value::String(String::new()),
+                ),
+            ],
+        )
+    } else {
+        settings.edit_fields(crate::view::settings::EditCadence::Immediate, fields)
+    }
 }
 
 const fn supported_workflow(workflow: FeatureId) -> bool {
@@ -689,11 +709,7 @@ fn view_with<'a, M: Clone + 'a>(
     };
     let title = card_title(state.workflow);
     let body = if supported_workflow(state.workflow) {
-        let weights_selector = shared_selector(
-            state.workflow,
-            presets,
-            state.settings_enabled && !state.from_scratch,
-        );
+        let weights_selector = shared_selector(state.workflow, presets, state.settings_enabled);
         column![
             weights_selector,
             status_text(
@@ -1100,6 +1116,22 @@ mod tests {
     fn train_custom_weights_uses_the_existing_typed_dialog_for_atomic_selection() {
         for path in ["/tmp/custom.pth", "/tmp/run/session.json"] {
             let mut settings = installed_settings_model();
+            settings
+                .draft
+                .as_mut()
+                .unwrap()
+                .workflows
+                .train
+                .request
+                .fromscratch = true;
+            settings
+                .draft
+                .as_mut()
+                .unwrap()
+                .workflows
+                .train
+                .request
+                .encoderweightspath = "/encoder.pt".into();
             let mut component = Component::new(FeatureId::Train);
             let browse = component
                 .update(Message::BrowseRequested, None, &mut settings)
@@ -1132,6 +1164,10 @@ mod tests {
                 ModelArtifactInputKind::Weights
             );
             assert_eq!(selected.selection.artifact, path);
+            let request = &settings.draft.as_ref().unwrap().workflows.train.request;
+            assert!(!request.fromscratch);
+            assert!(request.encoderweightspath.is_empty());
+            assert!(request.resumepath.is_empty());
         }
     }
 

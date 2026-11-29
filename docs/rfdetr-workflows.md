@@ -166,7 +166,8 @@ classifies extensions; normal artifact/class admission still applies. These
 cards have no separate backend-kind/Class layout controls. A new custom
 selection clears an unrelated descriptor; CLI/native descriptor routes remain.
 Only Train exposes From scratch and Transfer/Resume. From scratch keeps canonical
-preset selection and disables Custom Weights and both continuation radios.
+preset selection; selecting a custom artifact turns scratch off and uses
+[checkpoint continuation](#checkpoints-and-continuation).
 Choosing a custom file applies it immediately, without a confirmation dialog.
 Selection and preparation are shared behavior with independent workflow widget
 identities.
@@ -214,7 +215,7 @@ starting at `run-0001` and expanding beyond four digits, without overwriting:
 | Export | `./output/export` | Requested `model.onnx`/`model.engine` and class companions |
 
 **Browse Output** selects manual output. New/empty directories are used directly;
-occupied directories receive a numbered child. An exclusive `.mmltk-run-claim`
+fresh runs in occupied directories receive a numbered child. An exclusive `.mmltk-run-claim`
 reserves every run, even with saving disabled. Input preparation never reserves;
 reservation follows native admission, and filesystem errors refuse execution.
 [Run reservation](../src/controller/services/training/run_output.cpp) owns the
@@ -253,8 +254,9 @@ to disable. A selected test must be readable and share the ordered catalog/joint
 schema; absent test does not block training. [Materialization](../src/controller/subsystems/system/compute_intent_materializer.cpp)
 and native Dataset inspection own admission.
 
-Train's Browse Output additionally loads supported saved charts without starting
-or changing weights/Transfer/Resume. Empty/unrelated folders clear charts;
+Train's Browse Output additionally loads supported saved charts and selects
+[saved-session continuation](#checkpoints-and-continuation) without starting work.
+Empty/unrelated folders clear charts;
 either `run.json` or `metrics.jsonl` claims history and requires both current
 artifacts. Auto clears manual selection; Start selects live charts.
 Transfer uses absent/empty manual output directly, populated output gets a child.
@@ -310,12 +312,18 @@ trajectories and frozen final selection/test. These are not accuracy guarantees.
 [Whole-session Resume](model-merging.md#whole-session-resume) requires
 `session.json` and the complete immutable generation, even for one model.
 Individual archives/candidates/soups are Transfer/deployment inputs.
-Train's Transfer/Resume radios never start work. With From scratch off,
-catalog/weights-only inputs use Transfer; admitted resumable custom input defaults
-to Resume. Select `session.json` in Custom Weights; successful native
-inspection enables Resume.
-Browse Output selects history only. Saved custom paths use the same inspection/
-Prepare Resume path; CLI accepts `--resume`.
+Train's Transfer/Resume radios never start work. Catalog and standalone weights
+use Transfer. Browse Output loads history and, when the directory has a saved
+session, selects it for Resume after native inspection. Custom Weights accepts
+`session.json` directly. A native checkpoint selected from a run directory (or
+its `generations/<generation>` directory) offers Transfer from the exact selected
+weights or Resume from that run's latest complete session. The UI shows the
+resolved Resume path. Selecting a saved artifact turns From scratch off.
+An absent, incompatible or damaged companion session leaves valid weights
+available for Transfer and reports why Resume is unavailable.
+Selecting saved training history with a missing or damaged session reports an
+inspection failure; choose valid weights for Transfer or another output directory.
+Saved custom paths use the same inspection/Prepare Resume path; CLI accepts `--resume`.
 
 Inspection is worker-owned/cancellable and checks archive, continuation,
 optimizer/EMA inventory, immutable evidence and physical generation lease.

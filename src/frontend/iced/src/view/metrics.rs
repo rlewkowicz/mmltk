@@ -2239,6 +2239,7 @@ pub(crate) mod tests {
                 .select_saved(format!("replacement-{empty_open}"));
             if empty_open {
                 model.workflow.output.saved_mut().unwrap().run = Some(TrainingOpenedRun {
+                    checkpointpath: None,
                     directory: "replacement-true".into(),
                     generation: 5,
                     run: None,

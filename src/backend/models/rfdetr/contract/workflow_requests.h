@@ -1,4 +1,5 @@
 #pragma once
+#include "src/backend/models/rfdetr/contract/precision.h"
 #include <nlohmann/json.hpp>
 #include "src/frameworks/reflection/reflected_declarations.h"
 #include "src/backend/imaging/resample/image_resize.h"
@@ -41,7 +42,7 @@ struct InferenceExecutionConfig : DeviceExecutionConfig, mmltk::backend::data::D
  CompilationMode compilation_mode = CompilationMode::kSelective;
  MMLTK_MAX_NAME_BYTES std::string cpu_affinity;
  MMLTK_MINIMUM(int, 0) int workers = 0;
- bool allow_fp16 = true;
+ ComputePrecision precision = ComputePrecision::Float16;
 };
 struct ModelArtifactOutputRequest : ModelArtifactRequest, DeviceExecutionConfig {
  MMLTK_MAX_PATH_BYTES std::filesystem::path output_path;
@@ -198,7 +199,7 @@ inline constexpr void apply_preset_training_defaults(TrainRequest& request, cons
 }
 [[nodiscard]] std::string encode_train_request_json(const TrainRequest&);
 [[nodiscard]] TrainRequest decode_train_request_json(std::string_view);
-// Only the two additive initialization fields migrate at owned persistence boundaries.
+// Migrate prior request fields at owned persistence boundaries.
 void migrate_train_request_record(nlohmann::json&);
 [[nodiscard]] TrainRequest reusable_train_request(TrainRequest, const TrainRequest* original = nullptr);
 void normalize_train_resume_request(TrainRequest&, const std::filesystem::path&);

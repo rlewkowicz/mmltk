@@ -132,6 +132,14 @@ impl ApplicationModel {
         }
         match page {
             FeatureId::Train => {
+                if self
+                    .workflow
+                    .output
+                    .saved()
+                    .is_some_and(|saved| !saved.continuation_selected)
+                {
+                    return false;
+                }
                 let continuation = &self.workflow.train_continuation;
                 let inspected = settings.workflows.train.modelsource
                     != crate::generated::ModelSelectionSource::Custom

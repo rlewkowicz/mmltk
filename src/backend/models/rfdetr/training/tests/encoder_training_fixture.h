@@ -57,7 +57,8 @@ inline void require_reusable_encoder_request(const TrainRequest& request) {
  request.workers = 4;
  request.epochs = 1;
  request.compilation_mode = CompilationMode::kNone;
- request.amp = request.fused_optimizer = request.progress_bar = false;
+ request.precision = mmltk::backend::models::rfdetr::ComputePrecision::Float32;
+ request.fused_optimizer = request.progress_bar = false;
  request.use_ema = true;
  request.validation_loss = true;
  request.freeze_encoder = true;

@@ -485,7 +485,7 @@ TEST_CASE("prediction delivers bounded ordered images masks and receiver-owned p
  request.onnx_path = root / "rf-detr-nano.onnx";
  request.output_path = root / "completed.json";
  request.resolution = 8;
- request.allow_fp16 = false;
+ request.precision = mmltk::backend::models::rfdetr::ComputePrecision::Float32;
  request.include_masks = true;
  request.max_dets_per_image = 2;
  request.limit_images = 2;
@@ -828,7 +828,7 @@ TEST_CASE("full HD prediction materializes masks only for threshold survivors", 
  request.preset_name = "rf-detr-nano";
  request.output_path = root / "result.json";
  request.resolution = 8;
- request.allow_fp16 = false;
+ request.precision = mmltk::backend::models::rfdetr::ComputePrecision::Float32;
  request.max_dets_per_image = 500;
  request.threshold = .5F;
  rfdetr::PredictionSession session;
@@ -1346,7 +1346,7 @@ TEST_CASE("ONNX metadata survives simplification and same-path prediction rebind
  request.onnx_path = model;
  request.output_path = root / "predictions.json";
  request.resolution = 8;
- request.allow_fp16 = false;
+ request.precision = mmltk::backend::models::rfdetr::ComputePrecision::Float32;
  request.include_masks = true;
  request.max_dets_per_image = 2;
  request.image_inputs = {{image, "frame", 7}};
@@ -1494,7 +1494,7 @@ TEST_CASE("Validation binds a consumed ONNX descriptor before TensorRT-only mate
  request.resolution = 8;
  request.candidate_count = request.eval_max_dets = 2;
  request.limit_images = 1;
- request.allow_fp16 = false;
+ request.precision = mmltk::backend::models::rfdetr::ComputePrecision::Float32;
  request.write_report_json = false;
  request.log_mode = rfdetr::ValidationLogMode::Quiet;
  request.h2d_dataloader = true;
@@ -1993,7 +1993,7 @@ TEST_CASE("prediction mask packing retains exact odd-stride bytes through device
  CHECK(host.ReleaseSettled() == CUDA_SUCCESS);
  CHECK(host.capacity_bytes() == 0U);
 }
-TEST_CASE("Native prediction consumes shared compilation policy with full batches and source tails", "[model][rfdetr][prediction][compilation][gpu]") {
+TEST_CASE("Native prediction consumes shared compilation policy with full batches and source tails", "[model][rfdetr][prediction][compilation][precision][gpu]") {
  if (!mmltk::testsupport::checked_cuda_device_count()) SKIP("CUDA unavailable; native prediction compilation remains unverified");
  const mmltk::testsupport::ScopedTempDir root("native-selective-prediction");
  const mmltk::backend::data::testsupport::FixtureSpec dataset{.root_dir = (root.path() / "dataset").string(), .width = 64, .height = 64, .num_images = 7, .background_images = 1};
@@ -2025,7 +2025,7 @@ TEST_CASE("Native prediction consumes shared compilation policy with full batche
  request.source_kind = rfdetr::PredictSourceKind::ImageFiles;
  request.batch_size = 2;
  request.lanes = GENERATE(1, 4);
- request.allow_fp16 = false;
+ request.precision = mmltk::backend::models::rfdetr::ComputePrecision::Float32;
  request.include_masks = false;
  request.max_dets_per_image = 3;
  request.progress_bar = false;
@@ -2106,7 +2106,7 @@ TEST_CASE("Native prediction consumes shared compilation policy with full batche
   rfdetr::EvaluateRequest evaluation;
   static_cast<rfdetr::ModelArtifactRequest&>(evaluation) = request;
   evaluation.compilation_mode = mode;
-  evaluation.allow_fp16 = false;
+  evaluation.precision = rfdetr::ComputePrecision::Float32;
   evaluation.compiled_path = request.compiled_path;
   evaluation.batch_size = 2;
   evaluation.lanes = request.lanes;
@@ -2118,6 +2118,34 @@ TEST_CASE("Native prediction consumes shared compilation policy with full batche
    reference_ap = result.result.summary.bbox.ap;
   else
    CHECK(result.result.summary.bbox.ap == *reference_ap);
+ }
+ request.compilation_mode = rfdetr::CompilationMode::kNone;
+ rfdetr::PredictionSession session;
+ for (const auto precision : {rfdetr::ComputePrecision::Float32, rfdetr::ComputePrecision::Float16, rfdetr::ComputePrecision::BFloat16, rfdetr::ComputePrecision::Float32}) {
+  if (!rfdetr::precision_supported(precision, at::cuda::getDeviceProperties(0)->major)) continue;
+  CAPTURE(precision);
+  request.precision = precision;
+  std::size_t delivered = 0;
+  const auto result = session.Run(request, {reinterpret_cast<std::uintptr_t>(stream.get()), true},
+   {.encoded_masks = false, .completed = [&](const auto& record, const auto&, const auto&) {
+   ++delivered;
+   for (const auto& detection : record.detections) {
+    CHECK(std::isfinite(detection.score));
+    for (const auto coordinate : detection.bbox_xyxy) CHECK(std::isfinite(coordinate));
+   }
+  }});
+  CHECK(result.processed_images == 7);
+  CHECK(delivered == 7);
+  rfdetr::EvaluateRequest evaluation;
+  static_cast<rfdetr::ModelArtifactRequest&>(evaluation) = request;
+  static_cast<rfdetr::InferenceExecutionConfig&>(evaluation) = request;
+  evaluation.compiled_path = request.compiled_path;
+  evaluation.batch_size = request.batch_size;
+  evaluation.progress_bar = false;
+  const auto evaluated = rfdetr::run_evaluation(evaluation);
+  CHECK(evaluated.image_count == 7);
+  CHECK(evaluated.result.summary.bbox.available);
+  CHECK(std::isfinite(evaluated.result.summary.bbox.ap));
  }
 }
 TEST_CASE("Frozen selected native soups preserve ONNX logits boxes masks and evaluation", "[model][rfdetr][prediction][selection][gpu]") {
@@ -2157,7 +2185,7 @@ TEST_CASE("Frozen selected native soups preserve ONNX logits boxes masks and eva
    request.backend = "weights";
    request.batch_size = 1;
    request.progress_bar = false;
-   request.allow_fp16 = false;
+   request.precision = mmltk::backend::models::rfdetr::ComputePrecision::Float32;
    request.compilation_mode = rfdetr::CompilationMode::kNone;
    return rfdetr::run_evaluation(request).result.summary;
   };
@@ -2249,7 +2277,7 @@ TEST_CASE("Frozen selected native soups preserve ONNX logits boxes masks and eva
   onnx.preset_name = config.preset_name;
   onnx.resolution = config.resolution;
   onnx.batch_size = 1;
-  onnx.allow_fp16 = false;
+  onnx.precision = mmltk::backend::models::rfdetr::ComputePrecision::Float32;
   onnx.progress_bar = false;
   onnx.compilation_mode = rfdetr::CompilationMode::kNone;
   const auto actual = rfdetr::run_evaluation(onnx).result.summary;
@@ -2411,7 +2439,7 @@ TEST_CASE("Native keypoint validation maps classes and named joints in both metr
  predict.source_kind = rfdetr::PredictSourceKind::CompiledDataset;
  predict.compiled_path = data::testsupport::compiled_bin_path(fixture);
  predict.backend = "weights";
- predict.allow_fp16 = false;
+ predict.precision = mmltk::backend::models::rfdetr::ComputePrecision::Float32;
  predict.compilation_mode = rfdetr::CompilationMode::kNone;
  predict.include_masks = false;
  predict.max_dets_per_image = 1;
@@ -2642,7 +2670,7 @@ TEST_CASE("scratch training products predict and validate without their encoder 
  predict.compiled_path = training.train_compiled_path;
  predict.source_kind = rfdetr::PredictSourceKind::CompiledDataset;
  predict.backend = "weights";
- predict.allow_fp16 = false;
+ predict.precision = mmltk::backend::models::rfdetr::ComputePrecision::Float32;
  predict.compilation_mode = rfdetr::CompilationMode::kNone;
  predict.progress_bar = false;
  rfdetr::PredictionSession prediction;
@@ -2653,7 +2681,7 @@ TEST_CASE("scratch training products predict and validate without their encoder 
  validate.resolution = predict.resolution;
  validate.compiled_path = predict.compiled_path;
  validate.eval_order = "weights";
- validate.allow_fp16 = false;
+ validate.precision = mmltk::backend::models::rfdetr::ComputePrecision::Float32;
  validate.compilation_mode = rfdetr::CompilationMode::kNone;
  validate.write_report_json = false;
  validate.log_mode = rfdetr::ValidationLogMode::Quiet;

@@ -103,6 +103,8 @@ pub(super) enum Step {
     Scratch(scratch::Stage),
     GpuSelect(FeatureId, i32),
     GpuReady(FeatureId),
+    PrecisionSelect(FeatureId, u8),
+    PrecisionReady(FeatureId, u8),
     Train,
     StartTrain,
     TrainingFixtureSelector,
@@ -238,6 +240,7 @@ pub(super) struct State {
     gpu_admitted: [u64; 4],
     gpu_return: Option<Step>,
     gpu_target: i32,
+    precision_original: Option<crate::generated::ComputePrecision>,
     gpu_revision: u64,
     chart_bounds: Rectangle,
     chart_view: Option<crate::view::metrics::ChartView>,
@@ -424,6 +427,7 @@ impl TrainingFixture {
         }
         let state = model.workflow.training.as_ref()?;
         let saved_run = TrainingOpenedRun {
+            checkpointpath: None,
             generation: 51,
             directory: "fixture-saved-output".into(),
             selected: None,
@@ -2534,6 +2538,7 @@ impl State {
         }
         driver.phase = Phase::Workflows(match step {
             Step::GpuSelect(feature, _) => Step::GpuReady(feature),
+            Step::PrecisionSelect(feature, stage) => Step::PrecisionReady(feature, stage),
             Step::ExpandChart => Step::ExpandedBounds,
             Step::BackToCharts => Step::ChartSettle(Retention::Back),
             Step::ChartSelector => Step::ChartHide,
@@ -2732,6 +2737,36 @@ impl State {
                     ],
                 )
             });
+            let native_precision = match feature {
+                FeatureId::Train => true,
+                FeatureId::Validate => {
+                    snapshot.settingsstate.workflows.validate.modelinput
+                        == crate::generated::ModelArtifactInputKind::Weights
+                }
+                FeatureId::Predict => {
+                    snapshot.settingsstate.workflows.predict.modelinput
+                        == crate::generated::ModelArtifactInputKind::Weights
+                }
+                _ => false,
+            };
+            if feature != FeatureId::Export && !native_precision {
+                reporting::emit(|sink| {
+                    sink.record(
+                        "integration.workflow_precision_selected",
+                        gpu_name(feature),
+                        "artifact",
+                        [snapshot.revision as f64, 1.0, 0.0, 0.0],
+                    )
+                });
+            }
+            if native_precision {
+                self.precision_original =
+                    Some(workflow_precision(feature, &snapshot.settingsstate));
+                return Task::batch([
+                    self.workflow_step(driver, Step::PrecisionReady(feature, 0)),
+                    iced::advanced::widget::operate(GpuLayout::new(feature, "light")),
+                ]);
+            }
             let Some(next) = self.gpu_return.take() else {
                 driver.fail("Missing GPU selection continuation");
                 return Task::none();
@@ -2750,6 +2785,65 @@ impl State {
                 widgets,
                 driver,
                 format!("{}.gpu.device.{device}", gpu_name(feature)),
+            );
+        }
+        if let Step::PrecisionReady(feature, stage) = step {
+            if !settled {
+                return Task::none();
+            }
+            let Some(snapshot) = model.settings_snapshot.as_ref() else {
+                return Task::none();
+            };
+            let Some(original) = self.precision_original else {
+                driver.fail("Missing precision selection continuation");
+                return Task::none();
+            };
+            let target = [
+                crate::generated::ComputePrecision::Float32,
+                crate::generated::ComputePrecision::Float16,
+                crate::generated::ComputePrecision::BFloat16,
+                original,
+            ][usize::from(stage)];
+            if workflow_precision(feature, &snapshot.settingsstate) != target {
+                return self.workflow_step(driver, Step::PrecisionSelect(feature, stage));
+            }
+            reporting::emit(|sink| {
+                sink.record(
+                    "integration.workflow_precision_selected",
+                    gpu_name(feature),
+                    precision_suffix(target),
+                    [snapshot.revision as f64, 1.0, 0.0, 0.0],
+                )
+            });
+            if stage < 3 {
+                return self.workflow_step(driver, Step::PrecisionReady(feature, stage + 1));
+            }
+            self.precision_original = None;
+            let Some(next) = self.gpu_return.take() else {
+                driver.fail("Missing precision selection return");
+                return Task::none();
+            };
+            return self.workflow_step(driver, next);
+        }
+        if let Step::PrecisionSelect(feature, stage) = step {
+            let Some(original) = self.precision_original else {
+                driver.fail("Missing precision selection start");
+                return Task::none();
+            };
+            let precision = [
+                crate::generated::ComputePrecision::Float32,
+                crate::generated::ComputePrecision::Float16,
+                crate::generated::ComputePrecision::BFloat16,
+                original,
+            ][usize::from(stage)];
+            return self.workflow_control(
+                widgets,
+                driver,
+                format!(
+                    "{}.precision.{}",
+                    gpu_name(feature),
+                    precision_suffix(precision)
+                ),
             );
         }
         let train = model.workflow.training.as_ref();
@@ -4435,6 +4529,24 @@ fn gpu_name(feature: FeatureId) -> &'static str {
         _ => unreachable!(),
     }
 }
+fn workflow_precision(
+    feature: FeatureId,
+    settings: &crate::generated::GuiSettingsState,
+) -> crate::generated::ComputePrecision {
+    match feature {
+        FeatureId::Train => settings.workflows.train.request.precision,
+        FeatureId::Validate => settings.workflows.validate.request.precision,
+        FeatureId::Predict => settings.workflows.predict.request.precision,
+        _ => unreachable!(),
+    }
+}
+fn precision_suffix(precision: crate::generated::ComputePrecision) -> &'static str {
+    match precision {
+        crate::generated::ComputePrecision::Float32 => "fp32",
+        crate::generated::ComputePrecision::Float16 => "fp16",
+        crate::generated::ComputePrecision::BFloat16 => "bf16",
+    }
+}
 struct GpuLayout {
     feature: FeatureId,
     stage: &'static str,
@@ -4457,8 +4569,14 @@ impl iced::advanced::widget::Operation<RootMessage> for GpuLayout {
         operate(self);
     }
     fn container(&mut self, id: Option<&iced::advanced::widget::Id>, bounds: Rectangle) {
-        for card in ["output", "gpu"] {
-            let control = format!("{}.card.{card}", gpu_name(self.feature));
+        for suffix in [
+            "card.output",
+            "card.gpu",
+            "precision.fp32",
+            "precision.fp16",
+            "precision.bf16",
+        ] {
+            let control = format!("{}.{suffix}", gpu_name(self.feature));
             if id == Some(&iced::advanced::widget::Id::from(control.clone())) {
                 self.bounds.insert(control, bounds);
             }

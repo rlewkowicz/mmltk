@@ -122,9 +122,13 @@ Resume requires `session.json`, including one-model sessions:
 This assumes matching default policy/recipe. Scalar CLI does not reconstruct
 the full request: inputs/settings must satisfy admission; use train help or the
 [canonical JSON request](commands.md#training-request-selection) for complete
-model recipes/policies. Individual `.pt`/candidates/soups remain Transfer inputs,
-even if containing continuation fields. [GUI Resume](rfdetr-workflows.md#checkpoints-and-continuation)
-uses Custom Weights, native inspection and Prepare Resume; Browse Output is history.
+model recipes/policies. Individual `.pt`/candidates/soups supply Transfer weights.
+Selecting one in the GUI also inspects its containing run's `session.json` for
+Resume; it restores the latest complete session, rather than reconstructing
+optimizer state from deployment weights. Model topology and class meaning must
+agree, and admission retains both selected-file evidence and the session
+generation lease. [GUI continuation](rfdetr-workflows.md#checkpoints-and-continuation)
+unifies Custom Weights and Browse Output through native inspection and Prepare Resume.
 
 [Admission](../src/backend/models/rfdetr/training/detail/training_session_checkpoint.h)
 validates manifest, all models, plan, checksums and continuation before mutation:

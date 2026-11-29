@@ -432,8 +432,8 @@ public:
   detection_limit_ = resolve_dataset_limit(loader_->max_instances_per_image(), resolve_evaluation_max_dets(options.eval_max_dets));
   detection_limit_.automatic = options.eval_max_dets == 0;
   torch_cuda::TorchCudaDeviceGuard device_guard(torch_cuda::checked_device_index(options.device_id));
-  amp_enabled_ = options.amp;
-  inference_dtype_ = amp_enabled_ ? resolve_cuda_autocast_dtype() : at::kFloat;
+  inference_dtype_ = resolve_cuda_precision(options.precision, options.device_id);
+  amp_enabled_ = inference_dtype_ != at::kFloat;
   const auto batch_capacity = static_cast<int64_t>(batch_size_);
   const auto population_capacity = std::max<std::size_t>(1, (loader_->num_images() + batch_size_ - 1) / batch_size_);
   const auto capacity = std::min({population_capacity, static_cast<std::size_t>(runtime_.split().lane_threads), mmltk::backend::ml::cuda::CudaEventPool::max_capacity - 1});

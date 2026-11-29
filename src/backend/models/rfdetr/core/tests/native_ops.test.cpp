@@ -1,6 +1,7 @@
 #include "src/backend/ml/torch/tests/catch_support.h"
 #include "src/common/system/tests/numa_topology_test_support.h"
 #include <torch/utils.h>
+#include "src/backend/models/rfdetr/core/execution_precision.h"
 #include <torch/nn/functional/vision.h>
 #include <ATen/cuda/CUDAContext.h>
 #include <ATen/CPUGeneratorImpl.h>
@@ -64,6 +65,20 @@ template <typename T>
 [[nodiscard]] T& require_optional_ref(std::optional<T>& value, const std::string_view message) {
  if (!value.has_value()) throw std::runtime_error(std::string(message));
  return *value;
+}
+TEST_CASE("Explicit RF-DETR precision preserves the requested CUDA type", "[rfdetr][precision][gpu]") {
+ if (!mmltk::testsupport::checked_cuda_device_count()) SKIP("CUDA unavailable");
+ namespace rf = mmltk::backend::models::rfdetr;
+ const auto major = at::cuda::getDeviceProperties(0)->major;
+ for (const auto precision : {rf::ComputePrecision::Float32, rf::ComputePrecision::Float16, rf::ComputePrecision::BFloat16}) {
+  if (!rf::precision_supported(precision, major)) {
+   CHECK_THROWS(rf::resolve_cuda_precision(precision, 0));
+   continue;
+  }
+  const auto expected = precision == rf::ComputePrecision::Float32 ? at::kFloat : precision == rf::ComputePrecision::Float16 ? at::kHalf : at::kBFloat16;
+  CHECK(rf::resolve_cuda_precision(precision, 0) == expected);
+ }
+ CHECK_THROWS(rf::resolve_cuda_precision(static_cast<rf::ComputePrecision>(255), 0));
 }
 TEST_CASE("Cardinality measures computed sigmoid confidence and actual target counts", "[model][rfdetr][criterion]") {
  using mmltk::backend::models::rfdetr::cardinality_error;

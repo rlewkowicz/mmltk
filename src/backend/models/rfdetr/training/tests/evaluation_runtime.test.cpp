@@ -1,3 +1,6 @@
+#include <ATen/cuda/CUDAContext.h>
+#include <catch2/generators/catch_generators.hpp>
+#include "src/backend/models/rfdetr/training/detail/training_distributed.h"
 #include "src/backend/ml/torch/tests/catch_support.h"
 #include "src/backend/models/rfdetr/contract/preset_catalog.h"
 #include <catch2/matchers/catch_matchers.hpp>
@@ -35,7 +38,7 @@ TEST_CASE("Training loader configuration preserves granted readers and schedulin
    CHECK(config.drop_last);
   }
 }
-TEST_CASE("Training validation owns independent capacity and versioned immutable lane weights", "[rfdetr][evaluation][gpu]") {
+TEST_CASE("Training validation owns independent capacity and versioned immutable lane weights", "[rfdetr][evaluation][precision][gpu]") {
  namespace data = mmltk::backend::data;
  const mmltk::testsupport::ScopedTempDir root("validation-forward-lanes");
  const data::testsupport::FixtureSpec fixture{.root_dir = root.path().string(), .width = 64, .height = 64, .num_images = 7, .background_images = 1};
@@ -46,7 +49,9 @@ TEST_CASE("Training validation owns independent capacity and versioned immutable
  request.batch_size = request.val_batch_size = 1;
  request.lanes = 1;
  request.validation_lanes = 4;
- request.amp = false;
+ request.precision = GENERATE(ComputePrecision::Float32, ComputePrecision::Float16, ComputePrecision::BFloat16);
+ if (!precision_supported(request.precision, at::cuda::getDeviceProperties(0)->major)) SKIP("Requested precision unavailable on this GPU");
+ const auto selected_precision = agree_training_precision(DistributedContext{}, 0, request.precision, false);
  request.progress_bar = false;
  request.compilation_mode = CompilationMode::kNone;
  auto runtime_config = resolve_runtime_config(12, 1, 2, {}, 0);
@@ -56,6 +61,8 @@ TEST_CASE("Training validation owns independent capacity and versioned immutable
  loader_config.loading = data::data_loading_options(true);
  loader_config.drop_last = false;
  TrainingValidationRuntime validation(request, training, std::make_unique<data::DatasetLoader>(loader_config), 1, true, EvaluationMetricSet::BBox, 3, "validation", false);
+ CHECK(validation.inference_dtype() == selected_precision.autocast_dtype);
+ CHECK(validation.amp_enabled() == (request.precision != ComputePrecision::Float32));
  REQUIRE(training.split().lane_threads == 1);
  REQUIRE(validation.lane_capacity() == 4);
  CHECK(validation.execution_facts().configured_capacity == 4);

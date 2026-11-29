@@ -1583,7 +1583,7 @@ void test_all_supervision_routes_execute_fixture_backed_training() {
    request.workers = 4;
    request.lanes = lanes;
    request.compilation_mode = lanes == 2 ? rfdetr::CompilationMode::kSelective : rfdetr::CompilationMode::kNone;
-   request.amp = false;
+   request.precision = mmltk::backend::models::rfdetr::ComputePrecision::Float32;
    request.progress_bar = false;
    request.validation_loss = true;
    request.recipe.optimizer = route_index == 0 && lanes == 1 ? rfdetr::TrainOptimizerKind::Muon : rfdetr::TrainOptimizerKind::AdamW;
@@ -1648,7 +1648,9 @@ void test_all_supervision_routes_execute_fixture_backed_training() {
    REQUIRE(std::isfinite(result.history.front().train_loss));
    REQUIRE(result.history.front().val_loss.has_value());
    REQUIRE(result.selected.has_value());
-   REQUIRE_FALSE(rfdetr::inspect_training_checkpoint(result.selected->artifact.path).checkpoint().resumable);
+   const auto selected_inspection = rfdetr::inspect_training_checkpoint(result.selected->artifact.path).checkpoint();
+   REQUIRE(selected_inspection.resumable);
+   REQUIRE(selected_inspection.path == std::filesystem::canonical(result.checkpoint_path));
    auto deployment_config = result.artifacts.config;
    deployment_config.training_supervision = {};
    rfdetr::NativeRfDetrModel deployment_model(deployment_config, rfdetr::testsupport::synthetic_training_layout(deployment_config.num_classes - 1));
@@ -1773,7 +1775,7 @@ void test_all_supervision_routes_execute_fixture_backed_training() {
   mixed.lanes = 5;
   mixed.workers = 4;
   mixed.use_ema = mode == rfdetr::TrainLaneMode::PeriodicAveraging;
-  mixed.amp = false;
+  mixed.precision = mmltk::backend::models::rfdetr::ComputePrecision::Float32;
   mixed.progress_bar = false;
   mixed.compilation_mode = rfdetr::CompilationMode::kNone;
   mixed.lane_configuration.mode = mode;
@@ -1883,7 +1885,7 @@ void test_all_supervision_routes_execute_fixture_backed_training() {
      request.workers = 2;
      request.lanes = 2;
      request.compilation_mode = rfdetr::CompilationMode::kSelective;
-     request.amp = false;
+     request.precision = mmltk::backend::models::rfdetr::ComputePrecision::Float32;
      request.progress_bar = false;
      request.validation_loss = true;
      request.training_supervision = distributed_route;

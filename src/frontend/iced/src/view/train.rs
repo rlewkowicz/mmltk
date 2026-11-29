@@ -16,6 +16,7 @@ use crate::view_model::ContinuationMode;
 pub const FROM_SCRATCH_ID: &str = "train.model.from_scratch";
 pub const CONTINUATION_ID: &str = "train.model.continuation";
 pub const RESUME_ID: &str = "train.model.resume";
+pub const TRANSFER_ID: &str = "train.model.transfer";
 
 pub const DATASET_CARD_ID: &str = "train.card.dataset";
 pub const COMPILE_DATASET_ID: &str = "train.compile_dataset";
@@ -141,7 +142,7 @@ fn continuation_controls<'a>(
         )
     };
     let mut controls = column![
-        radio("Transfer", ContinuationMode::Transfer, enabled),
+        container(radio("Transfer", ContinuationMode::Transfer, enabled)).id(TRANSFER_ID),
         container(radio(
             "Resume",
             ContinuationMode::Resume,
@@ -163,11 +164,22 @@ fn continuation_controls<'a>(
             }
             crate::view_model::CheckpointCapability::Ready(checkpoint) if !checkpoint.resumable => {
                 controls = controls.push(
-                    status_text(
-                        "For Resume, select the saved run's session.json in Custom Weights.",
-                    )
+                    status_text(if checkpoint.resumeerror.is_empty() {
+                        "No complete saved session is available for these weights. Use Transfer."
+                    } else {
+                        checkpoint.resumeerror.as_str()
+                    })
                     .size(12),
                 )
+            }
+            crate::view_model::CheckpointCapability::Ready(checkpoint) => {
+                controls = controls.push(
+                    status_text(format!(
+                        "Resume uses the latest saved session: {}",
+                        checkpoint.path
+                    ))
+                    .size(12),
+                );
             }
             _ => {}
         }
@@ -201,6 +213,7 @@ impl Component {
         message: Message,
     ) -> Result<Option<Outcome>, String> {
         let outcome = match message {
+            Message::Gpu(crate::view::workflow::gpu::Message::Ignore) => return Ok(None),
             Message::Gpu(message) => Outcome::SettingsEdited(crate::view::workflow::gpu::update(
                 crate::generated::FeatureId::Train,
                 model,

@@ -280,6 +280,32 @@ impl App {
         ) {
             self.workspace.sync_workflows(&mut self.model);
         }
+        if !self.model.primary_action_active(FeatureId::Train)
+            && let Some(saved) = self.model.workflow.output.saved_mut()
+            && !saved.continuation_selected
+            && let Some(opened) = &saved.run
+        {
+            let checkpoint = opened.checkpointpath.clone();
+            saved.continuation_selected = true;
+            if let Some(path) = checkpoint {
+                match crate::view::workflow::model_card::select_artifact(
+                    self.settings.state_mut(),
+                    FeatureId::Train,
+                    path,
+                ) {
+                    Ok(schedule) => {
+                        self.model.workflow.train_continuation.refresh_requested = true;
+                        let _ = self.handle_settings_schedule(schedule);
+                    }
+                    Err(detail) => self.model.report_error(
+                        crate::view_model::notices::Origin::Editor(FeatureId::Train),
+                        UiError::invalid(detail),
+                    ),
+                }
+                return;
+            }
+        }
+        let train = &self.settings.draft().unwrap().workflows.train;
         // A deliberate selection waits for admitted restoration/model replies
         // to settle before replacing the continuation selection.
         if self.model.workflow.train_continuation.refresh_requested
@@ -822,6 +848,9 @@ impl App {
                     .notices
                     .clear_condition(crate::view_model::notices::Origin::Editor(workflow));
                 if workflow == FeatureId::Train {
+                    if let Some(saved) = self.model.workflow.output.saved_mut() {
+                        saved.continuation_selected = true;
+                    }
                     if self
                         .model
                         .workflow
@@ -1785,6 +1814,7 @@ mod tests {
             opened.correlation,
             Ok(crate::generated::ApplicationReply::TrainingOpenRun(
                 crate::generated::TrainingOpenedRun {
+                    checkpointpath: None,
                     selected: None,
                     generation: 1,
                     directory: "/saved/one".into(),
@@ -1796,6 +1826,91 @@ mod tests {
         app.advance_start();
         next_intent(&mut capture, ApplicationIntentEndpoint::TrainingOpenRun);
         assert!(app.model.workflow.pending_start.is_none());
+    }
+
+    #[test]
+    fn existing_output_selects_its_session_and_inspects_before_explicit_resume_start() {
+        let (mut app, mut capture) = start_app();
+        let mut settings = app.model.settings_snapshot.clone().unwrap();
+        settings.revision += 1;
+        let train = &mut settings.settingsstate.workflows.train;
+        train.output.automatic = false;
+        train.output.directory = "/saved/run".into();
+        train.request.fromscratch = true;
+        app.model
+            .project_settings_snapshot(settings.clone())
+            .unwrap();
+        app.settings.install(&settings);
+        app.advance_start();
+        let open = next_intent(&mut capture, ApplicationIntentEndpoint::TrainingOpenRun);
+        app.model.reduce_reply(
+            open.correlation,
+            Ok(crate::generated::ApplicationReply::TrainingOpenRun(
+                crate::generated::TrainingOpenedRun {
+                    generation: 1,
+                    directory: "/saved/run".into(),
+                    run: None,
+                    selected: None,
+                    checkpointpath: Some("/saved/run/session.json".into()),
+                },
+            )),
+        );
+        app.advance_start();
+        let update = next_intent(&mut capture, ApplicationIntentEndpoint::SettingsUpdate);
+        let train = &app.settings.draft().unwrap().workflows.train;
+        assert_eq!(train.request.weightspath, "/saved/run/session.json");
+        assert!(!train.request.fromscratch);
+        assert_eq!(
+            train.modelsource,
+            crate::generated::ModelSelectionSource::Custom
+        );
+        assert!(app.model.workflow.pending_start.is_none());
+        let mut settled = settings;
+        settled.revision += 1;
+        settled.settingsstate = app.settings.draft().unwrap().clone();
+        app.model.reduce_reply(
+            update.correlation,
+            Ok(crate::generated::ApplicationReply::SettingsUpdate(
+                settled.clone(),
+            )),
+        );
+        app.settings.settle_success(&settled);
+        app.advance_start();
+        let inspection = next_intent(
+            &mut capture,
+            ApplicationIntentEndpoint::TrainingInspectCheckpoint,
+        );
+        let mut fact = app
+            .model
+            .workflow
+            .training
+            .as_ref()
+            .unwrap()
+            .inspection
+            .clone();
+        fact.generation += 1;
+        fact.path = "/saved/run/session.json".into();
+        fact.status = crate::generated::TrainingInspectionStatus::Ready;
+        fact.checkpoint = Some(crate::generated::TrainingCheckpointCapability {
+            path: fact.path.clone(),
+            resumable: true,
+            encoderpretraining: None,
+            resumeerror: String::new(),
+        });
+        app.model.reduce_reply(
+            inspection.correlation,
+            Ok(crate::generated::ApplicationReply::TrainingInspectCheckpoint(fact)),
+        );
+        assert_eq!(
+            app.model.workflow.train_continuation.mode,
+            crate::view_model::ContinuationMode::Resume
+        );
+        assert!(app.model.workflow.pending_start.is_none());
+        app.request_start(FeatureId::Train);
+        next_intent(
+            &mut capture,
+            ApplicationIntentEndpoint::TrainingPrepareResume,
+        );
     }
 
     #[test]
@@ -1816,34 +1931,42 @@ mod tests {
                 app.settings.install(&settings);
                 app.advance_start();
                 let opened = next_intent(&mut capture, ApplicationIntentEndpoint::TrainingOpenRun);
-                let pending = if history {
-                    app.model.reduce_reply(
-                        opened.correlation,
-                        Ok(crate::generated::ApplicationReply::TrainingOpenRun(
-                            crate::view_model::test_support::saved_training_run(
-                                settings.settingsstate.workflows.train.request.clone(),
-                            ),
-                        )),
-                    );
-                    app.advance_start();
-                    let first =
-                        next_intent(&mut capture, ApplicationIntentEndpoint::TrainingHistory);
-                    app.model.reduce_reply(
-                        first.correlation,
-                        Ok(crate::generated::ApplicationReply::TrainingHistory(
-                            crate::generated::TrainingHistoryPage {
-                                generation: 3,
-                                nextcursor: 100,
-                                more: true,
-                                records: vec![],
-                            },
-                        )),
-                    );
-                    app.advance_start();
-                    next_intent(&mut capture, ApplicationIntentEndpoint::TrainingHistory)
-                } else {
-                    opened
-                };
+                let pending =
+                    if history {
+                        app.model.reduce_reply(
+                            opened.correlation,
+                            Ok(crate::generated::ApplicationReply::TrainingOpenRun(
+                                crate::view_model::test_support::saved_training_run(
+                                    settings.settingsstate.workflows.train.request.clone(),
+                                ),
+                            )),
+                        );
+                        app.advance_start();
+                        let first =
+                            next_intent(&mut capture, ApplicationIntentEndpoint::TrainingHistory);
+                        app.model.reduce_reply(
+                            first.correlation,
+                            Ok(crate::generated::ApplicationReply::TrainingHistory(
+                                crate::generated::TrainingHistoryPage {
+                                    generation: 3,
+                                    nextcursor: 100,
+                                    more: true,
+                                    records: vec![],
+                                },
+                            )),
+                        );
+                        app.advance_start();
+                        next_intent(&mut capture, ApplicationIntentEndpoint::TrainingHistory)
+                    } else {
+                        assert!(!app.model.compute_start_available(
+                            app.settings.draft().unwrap(),
+                            FeatureId::Train
+                        ));
+                        app.request_start(FeatureId::Train);
+                        assert!(app.model.workflow.pending_start.is_none());
+                        assert!(capture.try_recv().is_err());
+                        continue;
+                    };
                 assert!(
                     app.model
                         .compute_start_available(app.settings.draft().unwrap(), FeatureId::Train)
@@ -2114,6 +2237,7 @@ mod tests {
             71,
             crate::generated::ApplicationReply::TrainingPrepareResume(
                 crate::generated::TrainingCheckpointCapability {
+                    resumeerror: String::new(),
                     encoderpretraining: None,
                     path: "/saved/full.pt".into(),
                     resumable: true,
@@ -2132,6 +2256,7 @@ mod tests {
         train.modelsource = crate::generated::ModelSelectionSource::Custom;
         train.request.weightspath = "/saved/session.json".into();
         let checkpoint = crate::generated::TrainingCheckpointCapability {
+            resumeerror: String::new(),
             encoderpretraining: None,
             path: train.request.weightspath.clone(),
             resumable: true,

@@ -17,7 +17,6 @@ pub enum Message {
     Epochs(i32),
     GradientAccumulation(i32),
     Recipe(TrainRecipeSettingsEdit),
-    Amp(bool),
     Ema(bool),
     Augmentation(bool),
     PerceptualDownscale(bool),
@@ -73,9 +72,6 @@ pub fn update(model: &mut SettingsModel, message: Message) -> Result<Option<Edit
             crate::generated::edit_workflowstrainrequestgradaccumsteps(draft, value)
         }),
         Message::Recipe(edit) => model.edit_recipe(edit),
-        Message::Amp(value) => model.edit(cadence, |draft| {
-            crate::generated::edit_workflowstrainrequestamp(draft, value)
-        }),
         Message::Augmentation(value) => model.edit(cadence, |draft| {
             crate::generated::edit_workflowstrainrequestgpuaugmentationenabled(draft, value)
         }),
@@ -364,12 +360,6 @@ pub fn view<'a>(
             ].spacing(crate::view::workflow::FIELD_SPACING)),
             divider(),
             card_section("Precision and encoder", CardHeading::H2, column![
-            fields::toggle(
-                "Automatic mixed precision",
-                request.amp,
-                enabled,
-                Message::Amp
-            ),
             fields::toggle(
                 "Exponential moving average",
                 request.useema,

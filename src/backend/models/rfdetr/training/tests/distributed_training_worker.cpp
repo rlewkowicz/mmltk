@@ -33,7 +33,7 @@ int main(int argc, char** argv) {
   }
   group = make_distributed_context(argv[1], rank, 2, device, std::chrono::seconds(45));
   agree_training_topology(group, device);
-  const auto precision = agree_training_precision(group, device, true, true);
+  const auto precision = agree_training_precision(group, device, mmltk::backend::models::rfdetr::ComputePrecision::Float16, true);
   const std::array<std::uint8_t, 2> precision_signature{static_cast<std::uint8_t>(precision.autocast_dtype), static_cast<std::uint8_t>(precision.fused_optimizer)};
   distributed_agree(group, "precision", precision_signature);
   const std::array<std::uint8_t, 3> signature{3, 2, 1};

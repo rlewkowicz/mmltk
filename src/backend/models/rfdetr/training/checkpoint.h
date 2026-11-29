@@ -22,13 +22,14 @@ class TrainingCheckpointAdmission final {
 public:
  TrainingCheckpointAdmission(TrainingCheckpoint, std::shared_ptr<const ClassArtifactAdmission>);
  TrainingCheckpointAdmission(TrainingCheckpoint, mmltk::common::io::FileSnapshot);
- TrainingCheckpointAdmission(TrainingCheckpoint, std::shared_ptr<const TrainingSessionAdmission>);
+ TrainingCheckpointAdmission(TrainingCheckpoint, std::shared_ptr<const TrainingSessionAdmission>, std::shared_ptr<const ClassArtifactAdmission> selected_artifact = {});
  [[nodiscard]] const TrainingCheckpoint& checkpoint() const noexcept { return checkpoint_; }
  void RequireUnchanged(std::stop_token stop = {}) const;
 
 private:
  TrainingCheckpoint checkpoint_;
  std::variant<std::shared_ptr<const ClassArtifactAdmission>, mmltk::common::io::FileSnapshot, std::shared_ptr<const TrainingSessionAdmission>> evidence_;
+ std::shared_ptr<const ClassArtifactAdmission> selected_artifact_;
 };
 // CPU archive admission only: no model, zero-state allocation, or CUDA initialization.
 [[nodiscard]] TrainingCheckpointAdmission inspect_training_checkpoint(const std::filesystem::path&, std::stop_token stop = {});

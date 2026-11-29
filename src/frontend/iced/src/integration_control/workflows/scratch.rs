@@ -23,8 +23,12 @@ pub(crate) enum Stage {
     Stopped,
     AwaitMutation,
     SourceRemoved,
+    BrowseOutput,
+    InspectOutput,
     Browse,
     Inspect,
+    Transfer,
+    Transferred,
     Resume,
     StartResume,
     Resuming,
@@ -176,14 +180,19 @@ impl State {
                 completed("scratch-stopped", [self.generation as f64, 0.0, 0.0, 0.0]);
                 phase(driver, Stage::AwaitMutation)
             }
-            Stage::SourceRemoved => phase(driver, Stage::Toggle(2)),
+            Stage::SourceRemoved => phase(driver, Stage::BrowseOutput),
+            Stage::BrowseOutput if settled && model.settings_edit_available() => {
+                control(widgets, driver, "train.output.browse")
+            }
             Stage::Browse if settled && model.settings_edit_available() => control(
                 widgets,
                 driver,
                 crate::view::workflow::model_card::TRAIN_CUSTOM_ID,
             ),
-            Stage::Inspect
+            Stage::Inspect | Stage::InspectOutput
                 if settled
+                    && (stage != Stage::Inspect
+                        || train.request.weightspath != self.checkpoint)
                     && model.workflow.train_continuation.matches(train)
                     && model
                         .workflow
@@ -195,11 +204,24 @@ impl State {
                 if train.request.fromscratch
                     || checkpoint.path != self.checkpoint
                     || checkpoint.encoderpretraining.is_none()
+                    || model.workflow.train_continuation.mode
+                        != crate::view_model::ContinuationMode::Resume
+                    || (stage == Stage::Inspect && train.request.weightspath == checkpoint.path)
                 {
                     driver.fail("Scratch-origin Resume lost its saved source or lineage");
                     return Task::none();
                 }
-                phase(driver, Stage::Pixels(3, 0))
+                phase(
+                    driver,
+                    Stage::Pixels(if stage == Stage::InspectOutput { 2 } else { 3 }, 0),
+                )
+            }
+            Stage::Transfer => control(widgets, driver, crate::view::train::TRANSFER_ID),
+            Stage::Transferred
+                if model.workflow.train_continuation.mode
+                    == crate::view_model::ContinuationMode::Transfer =>
+            {
+                phase(driver, Stage::Resume)
             }
             Stage::Resume => control(widgets, driver, crate::view::train::RESUME_ID),
             Stage::Resuming
@@ -299,7 +321,12 @@ impl State {
             Stage::Prepare => Stage::Prepared,
             Stage::Start => Stage::Training,
             Stage::Stop => Stage::Stopped,
+            Stage::BrowseOutput => Stage::InspectOutput,
             Stage::Browse => Stage::Inspect,
+            Stage::Transfer => {
+                input.width = input.height;
+                Stage::Transferred
+            }
             Stage::Resume => {
                 input.width = input.height;
                 Stage::StartResume
@@ -338,7 +365,7 @@ impl State {
                 0 => Stage::Toggle(1),
                 1 => Stage::Prepare,
                 2 => Stage::Browse,
-                _ => Stage::Resume,
+                _ => Stage::Transfer,
             }
         }));
     }

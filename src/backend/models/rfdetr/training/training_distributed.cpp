@@ -370,13 +370,15 @@ void agree_model_inventory(const DistributedContext& distributed, const NativeRf
  const auto bytes = signature.str();
  distributed_agree(distributed, turn, {reinterpret_cast<const std::uint8_t*>(bytes.data()), bytes.size()});
 }
-TrainingPrecision agree_training_precision(const DistributedContext& distributed, int device, bool amp, bool fused) {
+TrainingPrecision agree_training_precision(const DistributedContext& distributed, int device, ComputePrecision precision, bool fused) {
  const auto* properties = at::cuda::getDeviceProperties(tc::checked_device_index(device));
  auto capabilities = torch::tensor({properties->major >= 8 ? 1 : 0, properties->major >= 7 ? 1 : 0}, torch::TensorOptions().dtype(torch::kInt32).device(tc::cuda_device(device)));
  distributed_all_reduce_tensor(distributed, capabilities);
  const auto common = capabilities.to(torch::kCPU);
  const auto* caps = common.const_data_ptr<std::int32_t>();
- const auto dtype = !amp ? at::kFloat : caps[0] == distributed.world_size ? at::kBFloat16 : caps[1] == distributed.world_size ? at::kHalf : at::kFloat;
+ if (!precision_supported(precision, caps[0] == distributed.world_size ? 8 : caps[1] == distributed.world_size ? 7 : 0))
+  throw std::invalid_argument("Selected training precision is unsupported by one or more selected CUDA devices");
+ const auto dtype = precision == ComputePrecision::Float32 ? at::kFloat : precision == ComputePrecision::Float16 ? at::kHalf : at::kBFloat16;
  return {dtype, fused && caps[0] == distributed.world_size};
 }
 void agree_training_topology(const DistributedContext& distributed, int device) {

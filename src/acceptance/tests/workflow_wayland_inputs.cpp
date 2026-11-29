@@ -187,7 +187,7 @@ void WorkflowWaylandInputs::Configure(contracts::GuiSettingsState& settings, con
  validate.request.resolution = 64;
  validate.request.batch_size = 2;
  // Match the calibrated native fixture's proposal selection and coordinates.
- validate.request.allow_fp16 = false;
+ validate.request.precision = mmltk::backend::models::rfdetr::ComputePrecision::Float32;
  validate.request.h2d_dataloader = true;
  validate.output = {.automatic = false, .directory = (output / "validation").string()};
  auto& export_state = settings.workflows.export_state;
@@ -218,7 +218,7 @@ void WorkflowWaylandInputs::Configure(contracts::GuiSettingsState& settings, con
   predict.model_input = contracts::ModelArtifactInputKind::Onnx;
   predict.request.weights_path.clear();
   predict.request.onnx_path = output / "export" / "model.onnx";
-  predict.request.allow_fp16 = false;
+  predict.request.precision = mmltk::backend::models::rfdetr::ComputePrecision::Float32;
  }
 }
 void WorkflowWaylandInputs::VerifyCatalogTraining(
@@ -283,11 +283,11 @@ WorkflowScratchInputs::WorkflowScratchInputs(const std::filesystem::path& root)
  source_ = root_ / ".cache/mmltk/weights/encoders" / identity / asset.filename;
  std::filesystem::create_directories(source_.parent_path());
  std::filesystem::create_symlink(*evidence / "assets" / (std::string(mmltk::frameworks::reflection::enum_name(asset.backbone)) + ".safetensors"), source_);
- // The real file-dialog transport still owns the custom-file selection. Its
- // executable seam returns only the session admitted below by the parent.
+ // The real file-dialog transport selects the admitted run directory and a
+ // checkpoint within it through the same helper executable seam.
  std::filesystem::create_directories(root_ / "fixture-bin");
  std::ofstream chooser(root_ / "fixture-bin/zenity");
- chooser << "#!/bin/sh\nexec cat ./resume-source\n";
+ chooser << "#!/bin/sh\nfor arg do\n if [ \"$arg\" = --directory ]; then exec cat ./resume-directory; fi\ndone\nexec cat ./resume-source\n";
  chooser.close();
  std::filesystem::permissions(root_ / "fixture-bin/zenity", std::filesystem::perms::owner_all);
 }
@@ -309,7 +309,8 @@ void WorkflowScratchInputs::Configure(contracts::GuiSettingsState& settings) {
  train.request.workers = 4;
  train.request.lanes = 2;
  train.request.freeze_encoder = true;
- train.request.amp = train.request.fused_optimizer = train.request.progress_bar = false;
+ train.request.precision = mmltk::backend::models::rfdetr::ComputePrecision::Float32;
+ train.request.fused_optimizer = train.request.progress_bar = false;
  train.request.gpu_augmentation.enabled = false;
  train.request.compilation_mode = rfdetr::CompilationMode::kNone;
  train.output = {.automatic = false, .directory = (root_ / "training").string()};
@@ -364,7 +365,8 @@ void WorkflowScratchInputs::PrepareResume(const std::filesystem::path& encoder, 
  REQUIRE(persisted.workflows.train.request.resume_path.empty());
  REQUIRE(std::filesystem::remove(source_));
  REQUIRE_FALSE(std::filesystem::exists(source_));
- std::ofstream(root_ / "resume-source") << checkpoint_.string() << '\n';
+ std::ofstream(root_ / "resume-source") << (*checked_output / manifest.models.front().path).string() << '\n';
+ std::ofstream(root_ / "resume-directory") << checked_output->string() << '\n';
 }
 void WorkflowScratchInputs::VerifyResume(const std::filesystem::path& checkpoint, const std::filesystem::path& output) const {
  REQUIRE_FALSE(std::filesystem::exists(source_));

@@ -1481,7 +1481,8 @@ void exercise_prepared_training(const DistributedContext& distributed, int devic
   request.epochs = 1;
   request.lanes = request.grad_accum_steps = 1;
   request.compilation_mode = CompilationMode::kNone;
-  request.amp = request.fused_optimizer = request.use_ema = false;
+  request.precision = mmltk::backend::models::rfdetr::ComputePrecision::Float32;
+  request.fused_optimizer = request.use_ema = false;
   request.freeze_encoder = true;
   request.recipe.optimizer = TrainOptimizerKind::SGD;
   request.recipe.lr = 1e-4;

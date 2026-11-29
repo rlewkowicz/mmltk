@@ -231,10 +231,10 @@ TEST_CASE("checkpoint capability projects native path resumability and initializ
  std::size_t fields = 0;
  reflection::visit_materialized_members<r::TrainingCheckpointCapability>([&]<class Field>(const auto&) {
   constexpr auto name = reflection::materialized_member_name<Field::pointer>();
-  STATIC_REQUIRE((name == "path" || name == "resumable" || name == "encoder_pretraining"));
+  STATIC_REQUIRE((name == "path" || name == "resumable" || name == "encoder_pretraining" || name == "resume_error"));
   ++fields;
  });
- CHECK(fields == 3);
+ CHECK(fields == 4);
 }
 TEST_CASE("Resume reuses exact admitted checkpoint evidence across preparation and launch", "[controller][systems][training][local]") {
  namespace r = mmltk::backend::models::rfdetr;

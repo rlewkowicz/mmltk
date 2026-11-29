@@ -137,7 +137,7 @@ inline constexpr std::array kEvaluateOptions{
  MMLTK_CLI_OPTION(Evaluate, limit_images, "Image limit", "Execution"), MMLTK_CLI_OPTION(Evaluate, eval_max_dets, "Detection cap", "Execution"),
  MMLTK_CLI_OPTION(Evaluate, workers, "Dataset worker count", "Execution"), MMLTK_CLI_OPTION(Evaluate, lanes, "Parallel backend lanes", "Execution"),
  MMLTK_CLI_OPTION(Evaluate, cpu_affinity, "Linux CPU list", "Execution"), MMLTK_CLI_OPTION(Evaluate, backend, "Backend preference", "Execution"),
- MMLTK_CLI_NAMED(Evaluate, allow_fp16, "--fp16", "Enable FP16", "Execution", {}, "--no-fp16"),
+ MMLTK_CLI_OPTION(Evaluate, precision, "Compute precision: Float32, Float16 or BFloat16", "Execution"),
  MMLTK_CLI_NAMED(Evaluate, progress_bar, "--progress", "Render progress", "Execution", {}, "--no-progress"),
  MMLTK_CLI_NAMED(Evaluate, compilation_mode, "--compile-mode", "Native compilation mode", "Execution")
 };
@@ -154,7 +154,7 @@ inline constexpr std::array kPredictOptions{
  MMLTK_CLI_OPTION(Predict, device_id, "CUDA device id", "Execution", "--gpu"), MMLTK_CLI_OPTION(Predict, threshold, "Minimum score threshold", "Execution"),
  MMLTK_CLI_OPTION(Predict, workers, "Dataset worker count", "Execution"), MMLTK_CLI_OPTION(Predict, lanes, "Parallel backend lane count", "Execution"),
  MMLTK_CLI_OPTION(Predict, cpu_affinity, "Linux CPU list", "Execution"), MMLTK_CLI_OPTION(Predict, backend, "Backend preference", "Execution"),
- MMLTK_CLI_NAMED(Predict, allow_fp16, "--fp16", "Enable FP16", "Execution", {}, "--no-fp16"),
+ MMLTK_CLI_OPTION(Predict, precision, "Compute precision: Float32, Float16 or BFloat16", "Execution"),
  MMLTK_CLI_NAMED(Predict, progress_bar, "--progress", "Render interactive progress", "Execution", {}, "--no-progress"),
  MMLTK_CLI_NAMED(Predict, compilation_mode, "--compile-mode", "Native compilation mode", "Execution")
 };
@@ -177,7 +177,7 @@ inline constexpr std::array kValidateOptions{
  MMLTK_CLI_OPTION(Validate, alignment_images, "Backend alignment sample count", "Execution"), MMLTK_CLI_OPTION(Validate, prefetch_factor, "Dataset prefetch factor", "Execution"),
  MMLTK_CLI_OPTION(Validate, device_id, "CUDA device id", "Execution", "--gpu"), MMLTK_CLI_OPTION(Validate, workers, "Dataset worker count", "Execution"),
  MMLTK_CLI_OPTION(Validate, lanes, "Parallel backend lanes", "Execution"), MMLTK_CLI_OPTION(Validate, cpu_affinity, "Linux CPU list", "Execution"),
- MMLTK_CLI_NAMED(Validate, allow_fp16, "--fp16", "Enable FP16", "Execution", {}, "--no-fp16"), MMLTK_CLI_OPTION(Validate, log_mode, "Validation logging mode", "Execution"),
+ MMLTK_CLI_OPTION(Validate, precision, "Compute precision: Float32, Float16 or BFloat16", "Execution"), MMLTK_CLI_OPTION(Validate, log_mode, "Validation logging mode", "Execution"),
  MMLTK_CLI_OPTION(Validate, profile, "Collect validation profile", "Execution"), MMLTK_CLI_OPTION(Validate, write_report_json, "Write validation report", "Output", {}, "--no-write-report-json")
 };
 template <auto Member, bool Unique>
@@ -263,7 +263,7 @@ inline constexpr std::array kTrainOptions{
  MMLTK_CLI_OPTION(Train, unfreeze_encoder_last_epochs, "Unfreeze the encoder for the final epochs", "Optimization"),
  MMLTK_CLI_OPTION(Train, disable_augmentation_last_epochs, "Disable augmentation for the final epochs", "Optimization"), MMLTK_CLI_OPTION(Train, cpu_affinity, "Linux CPU list", "Execution"),
  MMLTK_CLI_OPTION(Train, prefetch_factor, "Prefetch factor", "Execution"), MMLTK_CLI_OPTION(Train, print_freq, "Logging frequency", "Execution"),
- MMLTK_CLI_OPTION(Train, seed, "Random seed", "Execution"), MMLTK_CLI_OPTION(Train, amp, "Automatic mixed precision", "Execution", {}, "--no-amp"),
+ MMLTK_CLI_OPTION(Train, seed, "Random seed", "Execution"), MMLTK_CLI_OPTION(Train, precision, "Compute precision: Float32, Float16 or BFloat16", "Execution"),
  MMLTK_CLI_NAMED(Train, progress_bar, "--progress", "Render progress", "Execution", {}, "--no-progress"),
  MMLTK_CLI_NAMED(Train, compilation_mode, "--compile-mode", "Native compilation mode", "Execution"),
  MMLTK_CLI_NAMED(Train, distributed_worker, "--dist-worker", "Internal distributed worker", "Distributed (internal)"),

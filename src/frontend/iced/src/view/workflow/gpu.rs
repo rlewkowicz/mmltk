@@ -6,13 +6,35 @@ use crate::view_model::selected_gpu_ordinals;
 use iced::widget::{checkbox, column, container, text};
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub struct Message(pub i32);
+pub enum Message {
+    Device(i32),
+    Precision(generated::ComputePrecision),
+    Ignore,
+}
 
 pub fn update(
     feature: FeatureId,
     settings: &mut SettingsModel,
-    Message(device): Message,
+    message: Message,
 ) -> Result<EditSchedule, String> {
+    let device = match message {
+        Message::Device(device) => device,
+        Message::Precision(precision) => {
+            return settings.edit(EditCadence::Immediate, |draft| match feature {
+                FeatureId::Train => {
+                    generated::edit_workflowstrainrequestprecision(draft, precision)
+                }
+                FeatureId::Validate => {
+                    generated::edit_workflowsvalidaterequestprecision(draft, precision)
+                }
+                FeatureId::Predict => {
+                    generated::edit_workflowspredictrequestprecision(draft, precision)
+                }
+                _ => unreachable!(),
+            });
+        }
+        Message::Ignore => unreachable!("disabled GPU controls are ignored by the workflow"),
+    };
     if device < 0 {
         return Err("CUDA device ID must be nonnegative".into());
     }
@@ -108,7 +130,7 @@ pub fn view<'a>(
             container(
                 checkbox(chosen)
                     .label(label)
-                    .on_toggle_maybe(editable.then_some(move |_| Message(device.ordinal))),
+                    .on_toggle_maybe(editable.then_some(move |_| Message::Device(device.ordinal))),
             )
             .id(format!("{name}.gpu.device.{}", device.ordinal)),
         );
@@ -122,7 +144,7 @@ pub fn view<'a>(
                         .label(format!("GPU {ordinal} · unavailable"))
                         .on_toggle_maybe(
                             (enabled && feature == FeatureId::Train && selection.len() > 1)
-                                .then_some(move |_| Message(ordinal)),
+                                .then_some(move |_| Message::Device(ordinal)),
                         ),
                 )
                 .id(format!("{name}.gpu.device.{ordinal}")),
@@ -142,6 +164,56 @@ pub fn view<'a>(
             .size(12),
         );
     }
+    if let Some(draft) = settings.draft.as_ref() {
+        let (selected, native) = match feature {
+            FeatureId::Train => (Some(draft.workflows.train.request.precision), true),
+            FeatureId::Validate => (
+                Some(draft.workflows.validate.request.precision),
+                draft.workflows.validate.modelinput == generated::ModelArtifactInputKind::Weights,
+            ),
+            FeatureId::Predict => (
+                Some(draft.workflows.predict.request.precision),
+                draft.workflows.predict.modelinput == generated::ModelArtifactInputKind::Weights,
+            ),
+            _ => (None, false),
+        };
+        if let Some(selected) = selected {
+            content = content.push(text("Precision").size(14));
+            let editable = enabled && native;
+            for precision in generated::COMPUTE_PRECISION_VALUES.iter().copied() {
+                let (suffix, label) = match precision {
+                    generated::ComputePrecision::Float32 => ("fp32", "FP32"),
+                    generated::ComputePrecision::Float16 => ("fp16", "AMP FP16"),
+                    generated::ComputePrecision::BFloat16 => ("bf16", "AMP BF16"),
+                };
+                content = content.push(
+                    container(
+                        iced::widget::radio(label, precision, Some(selected), move |value| {
+                            if editable {
+                                Message::Precision(value)
+                            } else {
+                                Message::Ignore
+                            }
+                        })
+                        .style(move |theme, status| {
+                            if editable {
+                                iced_fluent_theme::radio::default(theme, status)
+                            } else {
+                                iced_fluent_theme::radio::disabled(theme, status)
+                            }
+                        }),
+                    )
+                    .id(format!("{name}.precision.{suffix}")),
+                );
+            }
+            if !native {
+                content = content.push(text("ONNX and TensorRT use the precision stored in the model. These choices apply to native weights.").size(12));
+            } else if feature == FeatureId::Train {
+                content =
+                    content.push(text("Training validation uses the same precision.").size(12));
+            }
+        }
+    }
     container(crate::view::shared::card("GPU", "", content))
         .id(format!("{name}.card.gpu"))
         .width(iced::Fill)
@@ -151,6 +223,25 @@ pub fn view<'a>(
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn precision_edits_follow_the_workflow_and_preserve_device_selection() {
+        let mut settings = crate::view::settings::installed_settings_model();
+        for feature in [FeatureId::Train, FeatureId::Validate, FeatureId::Predict] {
+            let devices = selected_gpu_ordinals(feature, settings.draft.as_ref().unwrap()).to_vec();
+            for precision in generated::COMPUTE_PRECISION_VALUES.iter().copied() {
+                update(feature, &mut settings, Message::Precision(precision)).unwrap();
+                let draft = settings.draft.as_ref().unwrap();
+                let selected = match feature {
+                    FeatureId::Train => draft.workflows.train.request.precision,
+                    FeatureId::Validate => draft.workflows.validate.request.precision,
+                    FeatureId::Predict => draft.workflows.predict.request.precision,
+                    _ => unreachable!(),
+                };
+                assert_eq!(selected, precision);
+                assert_eq!(selected_gpu_ordinals(feature, draft), devices);
+            }
+        }
+    }
     #[test]
     fn selections_preserve_drafts_rank_order_and_locality() {
         let mut settings = crate::view::settings::installed_settings_model();
@@ -162,23 +253,23 @@ mod tests {
         let train = &mut settings.draft.as_mut().unwrap().workflows.train.request;
         train.deviceids = vec![3];
         train.numanode = 2;
-        update(FeatureId::Train, &mut settings, Message(7)).unwrap();
-        update(FeatureId::Train, &mut settings, Message(1)).unwrap();
-        update(FeatureId::Train, &mut settings, Message(7)).unwrap();
+        update(FeatureId::Train, &mut settings, Message::Device(7)).unwrap();
+        update(FeatureId::Train, &mut settings, Message::Device(1)).unwrap();
+        update(FeatureId::Train, &mut settings, Message::Device(7)).unwrap();
         let train = &settings.draft.as_ref().unwrap().workflows.train.request;
         assert_eq!(train.deviceids, vec![3, 1]);
         assert_eq!(train.numanodes, vec![2, -1]);
         assert_eq!(train.numanode, -1);
         assert_eq!(train.batchsize, 2);
         for feature in [FeatureId::Validate, FeatureId::Predict, FeatureId::Export] {
-            update(feature, &mut settings, Message(5)).unwrap();
+            update(feature, &mut settings, Message::Device(5)).unwrap();
             assert_eq!(
                 selected_gpu_ordinals(feature, settings.draft.as_ref().unwrap()),
                 vec![5]
             );
         }
-        update(FeatureId::Train, &mut settings, Message(1)).unwrap();
-        assert!(update(FeatureId::Train, &mut settings, Message(3)).is_err());
+        update(FeatureId::Train, &mut settings, Message::Device(1)).unwrap();
+        assert!(update(FeatureId::Train, &mut settings, Message::Device(3)).is_err());
         assert_eq!(
             settings
                 .draft
@@ -297,7 +388,14 @@ mod tests {
                             &viewport,
                         );
                     }
-                    assert_eq!(messages, if active { vec![] } else { vec![Message(1)] });
+                    assert_eq!(
+                        messages,
+                        if active {
+                            vec![]
+                        } else {
+                            vec![Message::Device(1)]
+                        }
+                    );
                 }
             }
         }

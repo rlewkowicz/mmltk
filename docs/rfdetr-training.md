@@ -26,6 +26,18 @@ or bitwise agreement under default kernels. Independent trajectories retain
 measured differences. [Device selection](gpu-execution.md#workflow-device-selection)
 and [failure handling](rfdetr-workflows.md#local-training-failures) are separate.
 
+## Execution precision
+
+The canonical [compute precision](../src/backend/models/rfdetr/contract/precision.h)
+is Float32, Float16, or BFloat16. Train, Evaluate/Validate, and Predict accept
+`--precision Float32|Float16|BFloat16`; the default is Float16. Native FP16 and
+BF16 use AMP with FP32 model weights. FP16 training enables gradient scaling;
+BF16 and FP32 do not. All training ranks must support the explicitly selected
+format, and training validation uses that same format. Unsupported formats fail
+admission without changing precision. Saved session manifests retain the resolved
+precision for Resume. Earlier persisted AMP booleans migrate to Float16/Float32;
+old session manifests restore their recorded resolved precision.
+
 ## Stock objective and mask mathematics
 
 [Configuration](../src/backend/models/rfdetr/contract/model_config.h) and the

@@ -423,6 +423,7 @@ pub(crate) fn saved_training_run(
         limitation: ExecutionLimitation::None,
     };
     TrainingOpenedRun {
+        checkpointpath: None,
         selected: None,
         generation: 3,
         directory: "saved-output".into(),

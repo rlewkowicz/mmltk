@@ -212,6 +212,7 @@ struct TrainingOpenedRun final {
  MMLTK_MAX_PATH_BYTES std::filesystem::path directory;
  std::optional<TrainingRun> run;
  std::optional<TrainingSelection> selected;
+ MMLTK_MAX_PATH_BYTES std::optional<std::filesystem::path> checkpoint_path;
 };
 MMLTK_REFLECT_FIELDS(TrainingOpenedRun)
 struct TrainingPersistence final {
@@ -230,6 +231,7 @@ struct TrainingCheckpoint final {
  std::optional<EncoderPretrainingProvenance> encoder_pretraining;
  MMLTK_MAX_PATH_BYTES std::filesystem::path original_class_descriptor;
  bool resumable = false;
+ MMLTK_MAX_BYTES(1024) std::string resume_error;
  int epoch = -1;
  std::optional<TrainRequest> configuration;
  std::optional<ModelClassLayout> class_layout;
@@ -241,6 +243,7 @@ struct TrainingCheckpointCapability final {
  bool operator==(const TrainingCheckpointCapability&) const = default;
  MMLTK_MAX_PATH_BYTES std::filesystem::path path;
  bool resumable = false;
+ MMLTK_MAX_BYTES(1024) std::string resume_error;
 };
 MMLTK_REFLECT_FIELDS(TrainingCheckpointCapability)
 enum class TrainingInspectionStatus : std::uint8_t { Idle, Running, Ready, Failed, Cancelled };

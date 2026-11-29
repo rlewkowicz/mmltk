@@ -2880,6 +2880,14 @@ TEST_CASE("workflow GPU evidence requires ordered cards and selected native runs
   for (const std::string stage : {"light", "dark", "narrow"}) {
    audit.workflow_gpu_layout[{stage, name + ".card.output"}] = {100, 100, 200, 70};
    audit.workflow_gpu_layout[{stage, name + ".card.gpu"}] = {100, 180, 200, 120};
+   if (name != "export") {
+    double y = 190;
+    for (const auto* precision : {"fp32", "fp16", "bf16"}) {
+     audit.workflow_gpu_layout[{stage, name + ".precision." + precision}] = {112, y, 176, 24};
+     y += 30;
+     audit.consume({{"event", "integration.workflow_precision_selected"}, {"control", name}, {"detail", precision}, {"a", 3U}, {"b", 1U}});
+    }
+   }
   }
  }
  REQUIRE(audit.workflow_gpus_complete());
@@ -2910,6 +2918,8 @@ TEST_CASE("workflow GPU evidence requires ordered cards and selected native runs
  SECTION("missing native rank") { audit.workflow_gpu_runs[{"train", 1U}] = {1, -1}; }
  SECTION("card above output") { audit.workflow_gpu_layout[{"light", "validate.card.gpu"}][1] = 0; }
  SECTION("narrow missing") { audit.workflow_gpu_layout.erase({"narrow", "train.card.gpu"}); }
+ SECTION("precision radio missing") { audit.workflow_gpu_layout.erase({"light", "validate.precision.bf16"}); }
+ SECTION("precision selection unsettled") { audit.workflow_precision_selected["predict"].erase("fp16"); }
  SECTION("multi GPU falls back to zero") {
   audit.workflow_gpu_selected["export"][0] = 0;
   audit.workflow_gpu_runs[{"export", 1U}][0] = 0;

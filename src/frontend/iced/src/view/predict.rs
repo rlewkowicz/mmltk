@@ -396,6 +396,7 @@ impl Component {
                     crate::generated::edit_workflowspredictrequestresizemethod(draft, value)
                 })?,
             ),
+            Message::Gpu(crate::view::workflow::gpu::Message::Ignore) => return Ok(None),
             Message::Gpu(message) => Outcome::SettingsEdited(crate::view::workflow::gpu::update(
                 crate::generated::FeatureId::Predict,
                 settings,

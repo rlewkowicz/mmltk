@@ -258,7 +258,7 @@ TEST_CASE("Native prediction and evaluation retain compilation CLI spellings", "
 TEST_CASE("Training JSON is mutually exclusive bounded and shares scalar recipe admission", "[rfdetr][cli][training]") {
  for (const auto options :
   {std::initializer_list<const char*>{"--request-json", "{}", "--epochs", "4"}, std::initializer_list<const char*>{"--optimizer", "sgd", "--request-json", "{}"},
-   std::initializer_list<const char*>{"--request-json", "{}", "--no-amp"}, std::initializer_list<const char*>{"--request-json", "{}", "--epochs", "1"},
+   std::initializer_list<const char*>{"--request-json", "{}", "--precision", "Float32"}, std::initializer_list<const char*>{"--request-json", "{}", "--epochs", "1"},
    std::initializer_list<const char*>{"--request-json", "{}", "--nesterov=false"}}) {
   const auto result = run_train_options(options);
   CHECK(result.exit_code == 1);

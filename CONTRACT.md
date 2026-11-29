@@ -152,6 +152,9 @@ Retained model candidates → native selection / weight averaging
 Resume restores the complete session independently of its initialization source;
 Transfer maps deployment weights by class meaning. Final test consumes the frozen
 selection. Metrics and persistence progress independently of browser rendering.
+Selecting an existing training output selects its saved session for Resume.
+Weights selected from a saved run offer Transfer from those weights or Resume
+from that run's latest complete session, with the continuation source visible.
 
 Inference workflows own bounded parallel lanes with ordered delivery. Immutable
 weights may be shared; each lane retains its mutable execution and storage.

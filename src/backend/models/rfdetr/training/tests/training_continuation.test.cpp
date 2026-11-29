@@ -925,7 +925,8 @@ TEST_CASE("PE Base and keypoint sessions retain shared independent and averaged 
      request.batch_size = 1;
      request.val_batch_size = 3;
      request.compilation_mode = r::CompilationMode::kNone;
-     request.amp = request.fused_optimizer = request.progress_bar = false;
+     request.precision = mmltk::backend::models::rfdetr::ComputePrecision::Float32;
+     request.fused_optimizer = request.progress_bar = false;
      request.use_ema = true;
      request.validation_loss = true;
      request.freeze_encoder = true;

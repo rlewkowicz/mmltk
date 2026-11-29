@@ -143,7 +143,7 @@ TrainRun run_train_iteration(const Options& options, const std::string& compiled
  train_options.training_supervision.denoising.enabled = options.denoising;
  train_options.print_freq = 1;
  train_options.progress_bar = false;
- train_options.amp = true;
+ train_options.precision = mmltk::backend::models::rfdetr::ComputePrecision::Float16;
  train_options.validation_loss = false;
  train_options.validation_profile = true;
  const auto started = std::chrono::steady_clock::now();

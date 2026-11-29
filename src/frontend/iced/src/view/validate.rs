@@ -304,6 +304,7 @@ impl Component {
         message: Message,
     ) -> Result<Option<Outcome>, String> {
         let outcome = match message {
+            Message::Gpu(crate::view::workflow::gpu::Message::Ignore) => return Ok(None),
             Message::Gpu(message) => Outcome::SettingsEdited(crate::view::workflow::gpu::update(
                 crate::generated::FeatureId::Validate,
                 settings,

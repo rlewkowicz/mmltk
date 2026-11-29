@@ -1,6 +1,7 @@
 #pragma once
 #include <cstddef>
 #include "src/backend/models/rfdetr/contract/train_recipe.h"
+#include "src/backend/models/rfdetr/contract/precision.h"
 #include "src/frameworks/reflection/reflected_declarations.h"
 namespace mmltk::backend::models::rfdetr {
 // Shared by executable requests and the model catalog, preserving flat request identities.
@@ -16,7 +17,7 @@ struct TrainHyperparameters {
  MMLTK_MINIMUM(double, 0.0) MMLTK_FINITE MMLTK_PRESENTATION(mmltk::frameworks::reflection::PresentationKind::Norm) double clip_max_norm = 0.1;
  MMLTK_MINIMUM(double, 0.0) MMLTK_MAXIMUM(double, 1.0) MMLTK_FINITE MMLTK_PRESENTATION(mmltk::frameworks::reflection::PresentationKind::Decay) double ema_decay = 0.993;
  bool use_ema = false;
- bool amp = true;
+ ComputePrecision precision = ComputePrecision::Float16;
  bool freeze_encoder = false;
  bool fused_optimizer = true;
 };

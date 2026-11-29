@@ -1,4 +1,5 @@
 #pragma once
+#include "src/backend/models/rfdetr/contract/precision.h"
 #include "src/frameworks/reflection/reflected_declarations.h"
 #include <cstdint>
 #include <filesystem>
@@ -14,7 +15,6 @@ inline constexpr std::uint32_t kTrainingSelectionFormat = 1;
 inline constexpr std::size_t kTrainingSelectionBytes = 64U * 1024U;
 enum class EvaluatedWeights : std::uint8_t { Ordinary, Ema, Soup };
 enum class TrainingRecordScope : std::uint8_t { Model, SynchronizedSession, SelectedOutput, Session };
-enum class TrainingPrecisionKind : std::uint8_t { Float32, Float16, BFloat16 };
 enum class TrainingMergeBoundary : std::uint8_t { Rounds, Epoch, Terminal };
 struct TrainingArtifact final {
  MMLTK_MAX_BYTES(64) std::string session_id;
@@ -72,7 +72,7 @@ struct TrainingSessionManifest final {
  std::uint64_t round = 0;
  std::uint64_t merge = 0;
  std::uint64_t interval_rounds = 0;
- TrainingPrecisionKind precision = TrainingPrecisionKind::Float32;
+ ComputePrecision precision = ComputePrecision::Float32;
  TrainRequest request;
  MMLTK_MAX_ITEMS(kMaximumTrainingModels) std::vector<TrainingModelFile> models;
  bool operator==(const TrainingSessionManifest&) const = default;
@@ -90,7 +90,6 @@ void validate_training_session_manifest(const TrainingSessionManifest&);
 MMLTK_REFLECT_ENUM(EvaluatedWeights)
 MMLTK_REFLECT_ENUM(TrainingRecordScope)
 MMLTK_REFLECT_ENUM(TrainingMergeBoundary)
-MMLTK_REFLECT_ENUM(TrainingPrecisionKind)
 MMLTK_REFLECT_FIELDS(TrainingArtifact)
 MMLTK_REFLECT_FIELDS(TrainingIngredient)
 MMLTK_REFLECT_FIELDS(TrainingSelection)

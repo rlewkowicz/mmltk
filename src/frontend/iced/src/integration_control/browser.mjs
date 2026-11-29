@@ -746,7 +746,7 @@ export function mmltkIntegrationScratchPixels(control, cssBounds, stage, index, 
         if (Math.max(r,g,b)-Math.min(r,g,b) < 6 && g >= 180 && g <= 232) ++disabledInk;
       }
       const checked = stage === 1;
-      const disabled = index === 1 ? checked : index === 2 && stage !== 3;
+      const disabled = index === 2 && stage < 2;
       const colored = index === 0 ? checked : !disabled;
       const matched = maximum-minimum > 8 && (colored ? blue >= 8 : blue === 0)
         && (!disabled || (disabledInk >= 8 && dark === 0));

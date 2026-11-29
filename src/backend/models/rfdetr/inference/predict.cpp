@@ -54,6 +54,7 @@ module;
 #include "src/backend/models/rfdetr/core/model_state.h"
 #include "stb_image.h"
 #include "src/backend/models/rfdetr/core/gpu_batch_preprocessor.h"
+#include "src/backend/models/rfdetr/core/execution_precision.h"
 #include "prediction_capacity.h"
 #include "keypoint_delivery.h"
 #include "prediction_count.h"
@@ -209,13 +210,13 @@ public:
     technical_model.eval();
     technical_model.freeze_inference_weights();
     technical_model.optimize_for_inference(mmltk::common::math::checked_cast<int>(options.batch_size, "native inference batch exceeds supported compilation range"), false, options.compilation_mode);
-    native_precision_ = options.allow_fp16 ? torch_cuda::preferred_torch_cuda_precision(device_) : torch_cuda::TorchCudaPrecision::Float32;
-    switch (native_precision_) {
-     case torch_cuda::TorchCudaPrecision::Float32: native_input_type_ = at::kFloat; break;
-     case torch_cuda::TorchCudaPrecision::Float16: native_input_type_ = at::kHalf; break;
-     case torch_cuda::TorchCudaPrecision::BFloat16: native_input_type_ = torch::kBFloat16; break;
+    native_input_type_ = resolve_cuda_precision(options.precision, device_);
+    switch (options.precision) {
+     case ComputePrecision::Float32: native_precision_ = torch_cuda::TorchCudaPrecision::Float32; break;
+     case ComputePrecision::Float16: native_precision_ = torch_cuda::TorchCudaPrecision::Float16; break;
+     case ComputePrecision::BFloat16: native_precision_ = torch_cuda::TorchCudaPrecision::BFloat16; break;
     }
-    native_autocast_enabled_ = options.allow_fp16;
+    native_autocast_enabled_ = native_input_type_ != at::kFloat;
     resolution_ = static_cast<std::uint32_t>(artifacts_.config.resolution);
     return;
    }
@@ -233,7 +234,7 @@ public:
    .static_resolution = options.resolution > 0 ? static_cast<std::uint32_t>(options.resolution) : 0U,
    .maximum_detections = maximum_detections_,
    .save_compiled_model_path = {},
-   .allow_fp16 = options.allow_fp16,
+   .allow_fp16 = options.precision == ComputePrecision::Float16,
    .admission = artifact_.admission,
    .stop = stop,
    .retirement = retirement_,
@@ -872,7 +873,8 @@ struct PredictionSession::State final : std::enable_shared_from_this<PredictionS
  int device = -1, readback_node = -1;
  std::uintptr_t command_stream = 0U;
  CompilationMode compilation_mode = CompilationMode::kNone;
- bool allow_fp16 = false, poisoned = false, authority_adopted = false;
+ ComputePrecision precision = ComputePrecision::Float16;
+ bool poisoned = false, authority_adopted = false;
  mmltk::frameworks::gpu::PinnedHostBuffer::Operations operations;
  [[nodiscard]] runtime::RuntimeStatus Close() noexcept;
  [[nodiscard]] runtime::RuntimeStatus Fail(runtime::RuntimeStatus status) noexcept {
@@ -888,7 +890,7 @@ struct PredictionSession::State final : std::enable_shared_from_this<PredictionS
   const auto requested_resolution = options.resolution > 0 ? static_cast<std::uint32_t>(options.resolution) : 0U;
   const bool reuse = !lanes.empty() && lanes.front()->backend && lanes.front()->backend->class_artifact()->Matches(selected.path, options.class_layout_path) && artifact.kind == selected.kind &&
                      artifact.backend_name == selected.backend_name && artifact.path == selected.path && preset_name == options.preset_name && resolution == requested_resolution &&
-                     maximum_detections == options.max_dets_per_image && device == options.device_id && command_stream == stream.native_handle && allow_fp16 == options.allow_fp16 &&
+                     maximum_detections == options.max_dets_per_image && device == options.device_id && command_stream == stream.native_handle && precision == options.precision &&
                      readback_node == node && compilation_mode == options.compilation_mode && requested_batch == options.batch_size &&
                      lanes.size() == inference_source_capacity(static_cast<std::size_t>(options.lanes), population, lanes.front()->backend->batch_size());
   if (reuse) {
@@ -927,7 +929,7 @@ struct PredictionSession::State final : std::enable_shared_from_this<PredictionS
   preset_name = options.preset_name;
   resolution = requested_resolution;
   maximum_detections = options.max_dets_per_image;
-  allow_fp16 = options.allow_fp16;
+  precision = options.precision;
   readback_node = node;
   compilation_mode = options.compilation_mode;
   requested_batch = options.batch_size;

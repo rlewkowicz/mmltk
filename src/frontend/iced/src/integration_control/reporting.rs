@@ -577,12 +577,12 @@ impl State {
             }
             _ => None,
         };
-        if let Some((feature, message)) = gpu {
+        if let Some((feature, crate::view::workflow::gpu::Message::Device(device))) = gpu {
             SINK.record(
                 "integration.workflow_gpu_edit",
                 crate::view::navigation::label(feature),
                 "received",
-                [f64::from(message.0), 0.0, 0.0, 0.0],
+                [f64::from(*device), 0.0, 0.0, 0.0],
             );
         }
     }

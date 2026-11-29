@@ -456,7 +456,7 @@ TrainRunResult TrainingRuntimeOwner::Impl::run() {
   }
   preparation.Stage(TrainingPreparationStage::Synchronization);
   broadcast_training_model(distributed, *common);
-  const auto precision = agree_training_precision(distributed, options.device_id, options.amp, options.fused_optimizer);
+  const auto precision = agree_training_precision(distributed, options.device_id, options.precision, options.fused_optimizer);
   if (main_process)
    mmltk::common::logging::info([&](auto& logger) {
     logger.info(
@@ -468,9 +468,9 @@ TrainRunResult TrainingRuntimeOwner::Impl::run() {
      execution_facts.aggregate_round_images, dataset_limits.train_max_instances, dataset_limits.val_max_instances, dataset_limits.test_max_instances.value_or(0U), dataset_limits.query_source,
      dataset_limits.resolved_num_queries, dataset_limits.automatic_num_queries_cap, dataset_limits.requested_override ? "true" : "false");
    });
-  const auto precision_kind = precision.autocast_dtype == torch::kFloat16    ? TrainingPrecisionKind::Float16
-                              : precision.autocast_dtype == torch::kBFloat16 ? TrainingPrecisionKind::BFloat16
-                                                                             : TrainingPrecisionKind::Float32;
+  const auto precision_kind = precision.autocast_dtype == torch::kFloat16    ? ComputePrecision::Float16
+                              : precision.autocast_dtype == torch::kBFloat16 ? ComputePrecision::BFloat16
+                                                                             : ComputePrecision::Float32;
   if (resumed && resumed->manifest().precision != precision_kind) throw std::runtime_error("Resume precision is incompatible with saved optimizer/scaler state");
   const auto share_identity = [&](std::string value, std::size_t bytes) {
    if (!main_process) value.assign(bytes, '0');

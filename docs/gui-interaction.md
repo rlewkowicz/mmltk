@@ -65,7 +65,8 @@ same revision-aware reduction as events and cannot overwrite newer source facts.
 
 Train's **From scratch** checkbox defaults off. When checked, its description is
 **Pretrained base encoder; new RF-DETR detector weights.** Canonical presets stay
-available; Custom Weights and Transfer/Resume remain visible but disabled.
+available; Custom Weights remains available to select saved artifacts.
+Transfer/Resume remain visible but disabled until a saved artifact is selected.
 The checkbox itself disables while settings or the primary action are busy.
 
 Toggling either way submits one settings edit: select canonical weights, preserve
@@ -76,8 +77,10 @@ includes scratch mode, so changing it invalidates stale preparation, continuatio
 inspection and queued starts. Other workflows retain their existing selection.
 
 Prepared encoder and admitted checkpoint details can show optional source
-provenance. For scratch-origin Resume, turn scratch off and select the saved
-session through Custom Weights; the ordinary inspection/Resume flow restores it.
+provenance. Selecting an existing Output directory chooses its saved session for
+Resume. Custom Weights turns scratch off on selection and offers continuation
+from the containing run when available; the ordinary inspection/Resume flow
+restores scratch-origin sessions without their original encoder file.
 Native [initialization](rfdetr-workflows.md#training-initialization) and
 [continuation](model-merging.md#encoder-provenance) own semantics; Iced owns labels,
 checkbox/radio presentation, availability and interaction state.
@@ -120,6 +123,17 @@ owns resolution. Encoder-unfreeze and augmentation-disable final-epoch counts
 are independent, zero-disabled edits, never implicit starts. Inference lanes are
 separate for Validate/Predict/training validation; native admission may reduce
 physical capacity, and single-image prediction admits one.
+
+### Precision selection
+
+Train, Validate, and Predict show **FP32**, **AMP FP16**, and **AMP BF16** radios
+in the GPU card. AMP keeps operations requiring full precision in FP32 while
+using the selected lower-precision format for eligible operations. AMP FP16 is
+the default; selecting it never chooses BF16 implicitly. Training validation
+uses the training choice. Controls disable during active/pending starts and
+settings settlement. Native admission rejects unsupported device precision.
+For ONNX/TensorRT inputs the radios disable with an explanation that the artifact
+owns execution precision; the native-weight choice remains saved.
 
 ### GPU selection
 

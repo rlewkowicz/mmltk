@@ -119,6 +119,7 @@ void write_training_manifest(const std::filesystem::path& path, const TrainingSe
 }
 TrainingSessionManifest read_training_manifest(const std::filesystem::path& path) {
  auto document = serial::parse_bounded_json(read_file(path, kTrainingManifestBytes), manifest_limits);
+ if (document.at("request").contains("amp") && document.at("request").at("amp").get<bool>()) document["request"]["precision"] = document.at("precision");
  migrate_train_request_record(document.at("request"));
  if (!document.contains("identity_schema")) document["identity_schema"] = 1;
  auto value = serial::decode_reflected_json<TrainingSessionManifest>(document.dump(), manifest_limits);

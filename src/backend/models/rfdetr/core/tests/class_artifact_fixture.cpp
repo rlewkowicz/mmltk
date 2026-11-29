@@ -18,7 +18,7 @@ PredictRequest prediction_image_fixture(const std::filesystem::path& directory) 
  request.source_kind = PredictSourceKind::ImageFiles;
  request.image_inputs.push_back({image, "sample", 1});
  request.resolution = 8;
- request.allow_fp16 = false;
+ request.precision = ComputePrecision::Float32;
  request.max_dets_per_image = 2;
  return request;
 }

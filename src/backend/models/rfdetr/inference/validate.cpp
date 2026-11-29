@@ -395,7 +395,8 @@ ValidationRunResult ValidationSession::State::Run(ValidateRequest& options, cons
   build.tensorrt_path.clear();
   build.output_path = options.save_engine_path;
   build.device_id = options.device_id;
-  build.allow_fp16 = options.allow_fp16;
+  if (options.precision == ComputePrecision::BFloat16) throw std::invalid_argument("BF16 validation requires native weights; TensorRT engine preparation supports FP32 or FP16");
+  build.allow_fp16 = options.precision == ComputePrecision::Float16;
   if (selected_descriptor && !source_descriptor_matches) build.class_layout_path.clear();
   admit(*consumed_source);
   if (build.preset_name.empty()) {

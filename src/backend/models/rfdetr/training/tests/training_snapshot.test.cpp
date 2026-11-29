@@ -527,7 +527,7 @@ TEST_CASE("publication scope releases serializer failures and preserves the comp
  manifest.initialization = std::string(64, '1');
  manifest.configuration = std::string(64, '2');
  manifest.validation = std::string(64, '3');
- manifest.precision = r::TrainingPrecisionKind::Float16;
+ manifest.precision = r::ComputePrecision::Float16;
  manifest.request = fixture.request;
  manifest.models.push_back({0, {}, {}, 0, {}});
  const r::TrainingPlanState plan{1, {{0, 42, {0}, {1}, {}}}};

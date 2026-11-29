@@ -43,7 +43,8 @@ r::TrainingOpenedRun TrainRunStore::Open(const std::filesystem::path& directory)
  run_.reset();
  metrics_ = {};
  directory_ = canonical;
- if (!std::filesystem::exists(canonical / "run.json") && !std::filesystem::exists(canonical / "metrics.jsonl")) return {generation_, directory_, std::nullopt, std::nullopt};
+ const auto checkpoint = std::filesystem::is_regular_file(canonical / "session.json") ? std::optional{canonical / "session.json"} : std::nullopt;
+ if (!std::filesystem::exists(canonical / "run.json") && !std::filesystem::exists(canonical / "metrics.jsonl")) return {generation_, directory_, std::nullopt, std::nullopt, checkpoint};
  auto run = ReadRun(canonical);
  std::optional<r::TrainingSelection> selected;
  if (std::filesystem::exists(canonical / "selected.json")) {
@@ -63,7 +64,9 @@ r::TrainingOpenedRun TrainRunStore::Open(const std::filesystem::path& directory)
  metrics_ = std::move(stream);
  line_.clear();
  line_.reserve(line_bytes);
- return {generation_, directory_, std::move(run), std::move(selected)};
+ // Selecting claimed training history always requests continuation inspection;
+ // a missing session must report unavailable Resume instead of starting afresh.
+ return {generation_, directory_, std::move(run), std::move(selected), directory_ / "session.json"};
 }
 r::TrainingHistoryPage TrainRunStore::Read(const r::TrainingHistoryQuery& query) {
  if (!run_ || query.generation != generation_) throw std::runtime_error("training history query refers to a stale directory");

@@ -10,8 +10,9 @@ TrainingCheckpointAdmission::TrainingCheckpointAdmission(TrainingCheckpoint chec
  if (!std::get<0>(evidence_)) throw std::invalid_argument("missing checkpoint artifact evidence");
 }
 TrainingCheckpointAdmission::TrainingCheckpointAdmission(TrainingCheckpoint checkpoint, mmltk::common::io::FileSnapshot evidence) : checkpoint_(std::move(checkpoint)), evidence_(evidence) {}
-TrainingCheckpointAdmission::TrainingCheckpointAdmission(TrainingCheckpoint checkpoint, std::shared_ptr<const TrainingSessionAdmission> evidence)
-    : checkpoint_(std::move(checkpoint)), evidence_(std::move(evidence)) {}
+TrainingCheckpointAdmission::TrainingCheckpointAdmission(
+ TrainingCheckpoint checkpoint, std::shared_ptr<const TrainingSessionAdmission> evidence, std::shared_ptr<const ClassArtifactAdmission> selected_artifact)
+    : checkpoint_(std::move(checkpoint)), evidence_(std::move(evidence)), selected_artifact_(std::move(selected_artifact)) {}
 void TrainingCheckpointAdmission::RequireUnchanged(std::stop_token stop) const {
  if (stop.stop_requested()) throw ArtifactPublicationCancelled{};
  if (const auto* native = std::get_if<0>(&evidence_)) {
@@ -25,28 +26,38 @@ void TrainingCheckpointAdmission::RequireUnchanged(std::stop_token stop) const {
   std::get<2>(evidence_)->require_unchanged();
  }
  if (stop.stop_requested()) throw ArtifactPublicationCancelled{};
+ if (selected_artifact_) selected_artifact_->RequireUnchanged(stop);
 }
-TrainingCheckpointAdmission inspect_training_checkpoint(const std::filesystem::path& path, std::stop_token stop) {
- if (is_training_session_manifest(path)) {
-  auto admission = std::make_shared<TrainingSessionAdmission>(path, stop);
-  TrainingCheckpoint result;
-  result.path = std::filesystem::canonical(path);
-  result.session_id = admission->manifest().session_id;
-  result.attempt_id = admission->manifest().attempt_id;
-  result.configuration = admission->manifest().request;
-  result.class_layout = admission->model(0).metadata.class_layout;
-  result.original_weights = admission->model(0).metadata.source_path;
-  result.encoder_pretraining = admission->model(0).metadata.encoder_pretraining;
-  result.original_class_descriptor = admission->continuation(0).values.training_original_descriptor;
-  result.epoch = mmltk::common::math::checked_cast<int>(admission->continuation(0).values.epoch, "checkpoint epoch exceeds request range");
-  result.evaluated_weights = result.configuration->use_ema ? EvaluatedWeights::Ema : EvaluatedWeights::Ordinary;
-  result.resumable = true;
-  admission->require_unchanged();
-  if (stop.stop_requested()) throw ArtifactPublicationCancelled{};
-  admission->release_decoded_state();
-  return {std::move(result), std::move(admission)};
+namespace {
+TrainingCheckpointAdmission inspect_session(
+ const std::filesystem::path& path, std::stop_token stop, const NativeCheckpointMetadata* selected = nullptr, std::shared_ptr<const ClassArtifactAdmission> selected_artifact = {}) {
+ auto admission = std::make_shared<TrainingSessionAdmission>(path, stop);
+ if (selected) {
+  if (selected->class_layout != admission->model(0).metadata.class_layout) throw std::invalid_argument("saved session does not match the selected weights' classes");
+  require_checkpoint_model_topology(checkpoint_configuration(admission->model(0).metadata), *selected);
  }
+ TrainingCheckpoint result;
+ result.path = std::filesystem::canonical(path);
+ result.session_id = admission->manifest().session_id;
+ result.attempt_id = admission->manifest().attempt_id;
+ result.configuration = admission->manifest().request;
+ result.class_layout = admission->model(0).metadata.class_layout;
+ result.original_weights = admission->model(0).metadata.source_path;
+ result.encoder_pretraining = admission->model(0).metadata.encoder_pretraining;
+ result.original_class_descriptor = admission->continuation(0).values.training_original_descriptor;
+ result.epoch = mmltk::common::math::checked_cast<int>(admission->continuation(0).values.epoch, "checkpoint epoch exceeds request range");
+ result.evaluated_weights = result.configuration->use_ema ? EvaluatedWeights::Ema : EvaluatedWeights::Ordinary;
+ result.resumable = true;
+ admission->require_unchanged();
  if (stop.stop_requested()) throw ArtifactPublicationCancelled{};
+ admission->release_decoded_state();
+ return {std::move(result), std::move(admission), std::move(selected_artifact)};
+}
+}  // namespace
+TrainingCheckpointAdmission inspect_training_checkpoint(const std::filesystem::path& path, std::stop_token stop) {
+ if (stop.stop_requested()) throw ArtifactPublicationCancelled{};
+ if (std::filesystem::is_directory(path)) return inspect_session(path / "session.json", stop);
+ if (is_training_session_manifest(path)) return inspect_session(path, stop);
  const auto identity = mmltk::common::io::FileSnapshot::Read(path);
  const auto container = identify_model_state_container(path);
  if (container == ModelStateContainer::Unknown) throw std::invalid_argument("unsupported training weights container");
@@ -58,15 +69,31 @@ TrainingCheckpointAdmission inspect_training_checkpoint(const std::filesystem::p
   if (stop.stop_requested()) throw ArtifactPublicationCancelled{};
   return {std::move(result), identity};
  }
- auto decoded = decode_native_model_state(path, stop);
- auto inspected = detail::inspect_training_model_checkpoint(decoded, path, stop);
- // A native deployment/individual archive supports Transfer; optimizer Resume
- // requires the complete immutable session set even when it has only one model.
- auto result = std::move(inspected);
+ TrainingCheckpoint result;
+ NativeCheckpointMetadata metadata;
+ std::shared_ptr<const ClassArtifactAdmission> evidence;
+ {
+  auto decoded = decode_native_model_state(path, stop);
+  result = detail::inspect_training_model_checkpoint(decoded, path, stop);
+  metadata = std::move(decoded.metadata);
+  evidence = std::move(decoded.class_artifact);
+ }
+ // Transfer retains the selected weights. Resume resolves the containing run's
+ // complete session, including when an immutable generation model was selected.
  result.resumable = false;
  result.configuration.reset();
- decoded.class_artifact->RequireUnchanged(stop);
+ auto directory = result.path.parent_path();
+ if (directory.parent_path().filename() == "generations") directory = directory.parent_path().parent_path();
+ const auto session = directory / "session.json";
+ try {
+  if (std::filesystem::exists(session)) return inspect_session(session, stop, &metadata, evidence);
+  result.resume_error = "This directory has no saved training session. Transfer is available.";
+ } catch (const std::exception& error) {
+  if (stop.stop_requested()) throw ArtifactPublicationCancelled{};
+  result.resume_error = std::string_view{error.what()}.substr(0, 1024);
+ }
+ evidence->RequireUnchanged(stop);
  identity.RequireUnchanged(path);
- return {std::move(result), decoded.class_artifact};
+ return {std::move(result), std::move(evidence)};
 }
 }  // namespace mmltk::backend::models::rfdetr
