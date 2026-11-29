@@ -18,7 +18,7 @@
 | [Source ownership](architecture.md) | Systems, components, dependencies, and source locations |
 | [Reflection](reflection.md) | Canonical declarations, schema authoring, and native projections |
 | [Application wire](application-wire.md) | Generated Rust, protocol records, validation, and transport |
-| [GUI interaction](gui-interaction.md) | Iced state, controls, Live analysis, viewer behavior, rendering, and graphics custody |
+| [GUI interaction](gui-interaction.md) | Iced state, controls, Live monitor selection and crop editing, viewer behavior, rendering, and graphics custody |
 
 ## Data and backend systems
 
@@ -29,14 +29,14 @@
 | [Compilation execution](compile-execution.md) | Scheduling, pinned storage, cancellation, and file settlement |
 | [Benchmark datasets](benchmark-datasets.md) | Recipe selection, mask recovery, progress, cache formats, repair, and compiler internals |
 | [Benchmark performance](benchmark-performance.md) | Current measurement methods and interpretation |
-| [GPU execution](gpu-execution.md) | Devices, transfers, inference lanes, readbacks, and Wayland/Vulkan/CUDA handoffs |
+| [GPU execution](gpu-execution.md) | Devices, Live screen transfers, inference lanes, readbacks, and Wayland/Vulkan/CUDA handoffs |
 
 ## Validation and operations
 
 | Guide | Use it for |
 | --- | --- |
 | [Validation](validation.md) | Focused tests, tidy, deduplication, upstream/encoder evidence, numerical gates, profiles, and acceptance |
-| [Headless Wayland](headless-wayland.md) | Private NVIDIA Weston setup, input, readiness, deadlines, and shutdown |
+| [Headless Wayland](headless-wayland.md) | Private NVIDIA Weston setup, screen capture fixtures, host monitor consent, readiness, and shutdown |
 | [Logging](logging.md) | Transcripts, opt-in diagnostics, fatal reports, log queries, and artifact custody |
 
 `CONTRACT.md` owns architectural outcomes. These guides own current commands,

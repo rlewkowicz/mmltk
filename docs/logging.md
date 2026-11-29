@@ -725,6 +725,32 @@ waits for paired zero-match atlas draw before consuming notice. [FPS](gui-intera
 is a separate opt-in product meter; its submissions do not replace custody or
 the separately activated async canvas probe.
 
+## Live screen capture evidence
+
+Find the relevant packaged session in the rotated Wayland families, then use
+its run ID to inspect the joined frame records.
+
+```bash
+./mmltk --logs --family latest-wayland-test --history \
+  -q '@event=acceptance.screen.session OR @event=acceptance.screen.capability OR @event=acceptance.screen.permission_cancelled' --format jsonl
+./mmltk --logs --family latest-wayland-test --run ARCHIVE_ID \
+  -q '@event=acceptance.screen.frame' --format jsonl --limit 24
+```
+
+| Record | Interpretation |
+| --- | --- |
+| `live.screen.portal_authorized`, `.portal_closed` | Capture logger records the authorized session path, node and optional serial, then closure of its dedicated bus connection. |
+| `live.screen.dma_formats`, `.dma_rejected` | Live logger records the device ordinal, count of offered pairs and linear XRGB capability, or the specific rejected fourcc/modifier and reason. |
+| `live.screen.input` | Trace of an ingress attempt with session/frame, PipeWire sequence, physical and coordinate generations, actual transport, format, transform, preview/neutral flags, oriented extent and sampled rectangle. A retry can use the same candidate frame ID. |
+| `live.screen.model_input` | The private model-pixel probe records each provider outcome keyed by session/frame. Completed calls include the actual region dimensions and three RGB samples from the provider input. |
+| `acceptance.screen.frame` | The harness joins the browser stage, product and presentation revisions, exact settled graphics draw, Live input and applicable provider record. Private cases also count independently checked canvas samples. |
+| `acceptance.screen.session`, `.capability`, `.permission_cancelled`, `.stop_released` | Actual session/transport or a capability-skip reason, closed pending private permission, or host Stop with its child still alive. |
+
+Use the transport in the joined session/frame to identify a successful DMA-BUF
+or shared-memory transfer. `linear_xrgb` reports a capability offer. The
+interactive host case records geometry and release without sampling desktop
+content. [Acceptance audit](../src/acceptance/tests/wayland/screen_audit.cpp) · [Scenario selection](validation.md#live-screen-capture)
+
 ## Workflow GPU evidence
 
 Enabled native `workflow.gpu_execution` records describe the actual

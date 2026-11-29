@@ -49,6 +49,12 @@ packages the CLI, browser host, Firefox runtime, and Iced WebAssembly interface.
 See [build and cache details](docs/build.md) for prerequisites, tool ownership,
 generated bindings, and reusable state.
 
+To capture your screen, open **Live**, click **Start Live** and choose a monitor
+in the desktop prompt. Drag the crop to the part you want and click **Apply**.
+Choose **Video device** before starting to use a camera. The
+[Live guide](docs/gui-interaction.md#live-capture-and-analysis) covers exact crop
+sizes, analysis and opening the result in Annotate.
+
 ## Training, validation, and prediction
 
 The RF-DETR catalog includes detection, segmentation, and keypoint models.
@@ -61,8 +67,8 @@ Train requires training and validation data; final-test data is optional.
 **From scratch** uses a pretrained base encoder with new RF-DETR detector weights
 for any catalog preset. Transfer and Resume prepare detector weights or a complete
 session before Start. Training supports shared gradients, independent models,
-periodic averaging, per-model recipes, and final model selection. EMA is optional
-and off by default; independent/periodic modes and model soups are experimental.
+periodic averaging, per-model recipes, and final model selection. GUI presets
+enable EMA. Independent/periodic modes and model soups are experimental.
 
 Validate presents metrics and retained samples in the shared viewer. Predict
 accepts compiled data, an image, or local video; video supports Pause/Resume/Stop,

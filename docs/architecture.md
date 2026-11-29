@@ -137,12 +137,27 @@ accumulation. [Input and selection](rfdetr-workflows.md#model-input-and-detectio
 distinguishes model candidate defaults from evaluation limits. Immutable class
 and joint meaning comes from the [data catalog](../src/backend/data/catalog/class_catalog.h).
 
-[CaptureSession](../src/backend/media/capture/capture_session.h) depends on the
-GPU framework. [LiveMediaDataPlane](../src/backend/media/live/live_session_controller.h)
-connects capture, analysis, overlays, fanout and compositing through private
-`media/live/detail/` owners. `LiveSystem` captures Predict's prepared model and
-settings at Start; its native adapter supplies a model-neutral analysis factory
-on the media owner's stream. Raster composition remains private.
+### Live capture
+
+At Start, the Live system admits the input and optional prepared Predict model.
+Its native adapter supplies a model-neutral provider on the media owner's CUDA
+stream. The media data plane owns capture, ingress, analysis, overlays, fanout
+and composition. [Live system](../src/controller/subsystems/live/live_system.cpp) · [Native adapter](../src/controller/subsystems/live/native_live_algorithm.cpp) · [Media data plane](../src/backend/media/live/live_session_controller.h)
+
+Video device uses a V4L2 session. Screen has a separate capture session with
+a dedicated thread and cancellable desktop request. The portal client obtains
+the authorized monitor node and PipeWire remote FD. The stream lends the latest
+buffer with its backing and negotiated geometry. Stop can interrupt any portal
+stage. Closure, denial, and stream loss retain their cause while outstanding
+reads settle. [V4L2 session](../src/backend/media/capture/capture_session.h) · [Screen session](../src/backend/media/capture/screen_capture_session.cpp) · [Portal client](../src/backend/media/capture/detail/screencast_portal.cpp) · [PipeWire stream](../src/backend/media/capture/detail/pipewire_stream.cpp)
+
+The media worker keeps the monitor and admitted provider across edits. It
+prepares processing storage before installing a new region. The fitted
+full-monitor preview bypasses the analyzer and manual overlay workers.
+Processing uses the committed crop for both pixels and analysis. The worker
+can resample the retained buffer on a stationary monitor. Superseded allocations
+survive their own outstanding reads. If a committed product exists, Stop can
+restore it from behind a preview. [Live processing](../src/backend/media/live/live_processing.cpp) · [Transfer and retirement](gpu-execution.md#live-screen-input) · [Frame and crop facts](application-wire.md#live-capture-and-frame-geometry)
 
 ## Workflow output and media handoffs
 

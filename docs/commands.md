@@ -344,6 +344,14 @@ runtime/session paths. `XDG_RUNTIME_DIR`, `WAYLAND_DISPLAY`, and, when needed,
 It runs display clients as the resolved host UID/GID; missing Wayland state
 fails launch.
 
+Live Screen also needs that desktop user's session bus, ScreenCast portal and
+PipeWire service. The wrapper discovers `DBUS_SESSION_BUS_ADDRESS`, including
+the usual socket at `$XDG_RUNTIME_DIR/bus`. For a visible run it mounts a
+filesystem bus socket and rewrites its `unix:path=` address, or forwards a
+`unix:abstract=` address on the host network. Desktop consent supplies the
+authorized PipeWire FD. Choose Screen or Video device on the
+[Live page](gui-interaction.md#live-capture-and-analysis).
+
 An ordinary launch leaves diagnostics and probes inactive. Use the explicit
 environment settings in [logging](logging.md) to capture native or Firefox
 output. GUI logging is environment-configured; the desktop execution parser

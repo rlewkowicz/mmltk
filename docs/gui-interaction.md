@@ -185,19 +185,48 @@ through the shared transition. Late progress cannot revive work or undo cancella
 
 ## Live capture and analysis
 
-[Live](../src/frontend/iced/src/view/live.rs) defaults to capture-only operation.
-**Analyze captured frames** enables the shared Predict model and settings;
-the model card, Skeletons and Joint uncertainty controls edit that shared state.
-For analysis, prepare an ONNX or TensorRT artifact on the capture device before Start. Native
-weights and mismatched compute devices are refused. Start captures the current
-configuration; changing it for another run requires Stop and an explicit restart.
+Live defaults to **Screen** with analysis off. **Start Live** opens the desktop
+monitor chooser and requests one monitor at 30 fps with its cursor hidden. The
+full monitor appears in the Live workspace. For a V4L2 camera, select **Video
+device** before Start. It uses the requested viewport dimensions and opens
+directly in the processing view. Stop Live before changing inputs.
 
-Completed frames retain clean pixels and paired analysis, including a valid
-analyzed frame with zero detections. Upscale and Open in Annotation use the
-selected native product and preserve its named joint meaning. A provider-start
-failure whose cleanup settles preserves the last completed image and permits a
-later Start; Status retains the cause. Physical capture, model and receiver
-retirement remain with the [native owners](architecture.md#model-and-media-owners).
+1. The initial screen crop is centered and measures 640 × 640 pixels. Each dimension
+   clamps to the monitor and the capture capacity. Drag the interior to move
+   the rectangle. Drag an edge or corner to resize it.
+2. Enter whole pixels in **Width (px)** and **Height (px)** for an exact size.
+   The rectangle stays inside the image. **Apply** requires two valid
+   dimensions. **Reset** restores the centered default in the draft.
+3. **Apply** processes the selected region. **Cancel** processes the previously
+   committed region, initially the centered default. **Edit region** shows the
+   full monitor again and pauses analysis. These actions keep the same capture
+   session. **Stop Live** ends sharing and can also withdraw a pending chooser.
+
+The picker measures oriented monitor pixels. Window size, display scale and
+letterboxing affect where the rectangle is drawn. The handles become active
+when the preview on screen matches the current monitor geometry. A geometry
+change clamps the committed region and starts a fresh draft. Leaving the
+picker for another page discards the draft. A new sharing session starts
+with its own centered crop. Iced draws the shade, border and handles over
+the preview, keeping captured pixels and model input clean.
+[Live page](../src/frontend/iced/src/view/live.rs) · [Crop editor](../src/frontend/iced/src/view/live/crop_editor.rs)
+
+**Analyze captured frames**, **Skeletons** and **Joint uncertainty** use
+Predict's model and settings. Prepare an ONNX or TensorRT artifact on the
+capture device before Start. The run keeps that configuration when region
+editing pauses and resumes analysis. Stop and restart to use new model
+settings. A completed crop keeps clean pixels and paired analysis, including
+a valid result with zero detections. A provider
+startup failure with settled resources leaves the previous completed image
+available for another Start and reports the cause in Status.
+
+**Upscale** takes the selected Live input. **Open in Annotation** imports
+the drawn raw or upscaled image with its crop-local objects, masks and named
+joints. After Stop, both actions can use the last processed crop. An accepted
+Upscale result stays selected while the matching Live frame and document are
+retained, including between browser draws.
+[Product selection](../src/frontend/iced/src/view_model/presentation.rs)
+· [Native capture ownership](architecture.md#live-capture)
 
 ## Session Status
 

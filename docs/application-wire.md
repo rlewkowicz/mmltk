@@ -149,6 +149,31 @@ source/peer/document identity. Replaceable interaction scheduling is local
 queue policy, not an extra wire bit. The [GUI input reference](gui-interaction.md#shared-immediate-workspace-input)
 owns ordering and retained component behavior.
 
+## Live capture and frame geometry
+
+`LiveStart` projects a source choice, requested extent and frame rate. `Screen`
+gets its dimensions from the authorized stream. `VideoDevice` requires a valid
+requested extent. The logical `LiveSnapshot` includes the source, mode
+(Selecting, Editing or Processing), capture session and coordinate generation,
+oriented source extent, maximum crop size, default and committed rectangles,
+and pending-edit state. `BeginCropEdit`, `ApplyCrop` and `CancelCropEdit` are
+ordinary intents. Apply carries the rectangle and its session/generation.
+A stale identity or out-of-bounds rectangle preserves the committed crop.
+[Live endpoints and snapshots](../src/controller/subsystems/live/live_system.h) · [Capture declarations](../src/backend/media/live/live_capture.h)
+
+The graphics channel pairs each completed image with `LiveImageMetadata`.
+Its `capture` member records which source, session, coordinate generation and
+oriented monitor rectangle supplied those pixels. A preview samples the full
+monitor and can fit it into a smaller output. A processed screen frame has
+crop-sized `VisualFrame.extent` and zero-origin content. Labels, masks,
+keypoints and receiver geometry use those local coordinates. The monitor origin
+stays in `capture.sampled`. The native and generated Rust extent/region types
+derive checked scaling from the same reflected imaging declarations. Upscale
+carries the original Live metadata alongside its own output metadata. Iced
+matches the drawable image with these facts before accepting picker gestures
+or imports.
+[Pixel geometry](../src/backend/imaging/visual_geometry.h) · [Image metadata decoder](../src/frontend/iced/src/presentation_surface/metadata.rs)
+
 ## Dataset operation snapshots
 
 [artifact.h](../src/controller/contracts/artifact.h) declares

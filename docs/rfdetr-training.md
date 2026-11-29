@@ -429,8 +429,10 @@ while retaining optimizer, scaler, scheduler, EMA and augmentation storage.
 
 ### EMA
 
-[EMA](../src/backend/models/rfdetr/training/model_ema.cpp) is off by default.
-First update copies current parameters; later decay is
+GUI training starts with EMA enabled by the [catalog defaults](#recipes-and-schedules).
+A plain CLI training request defaults to EMA off. The first
+[EMA update](../src/backend/models/rfdetr/training/model_ema.cpp) copies current
+parameters. Later decay is
 `decay × (1−exp(−completed_updates/tau))` for positive tau, otherwise configured
 decay. Recoverable finite-loss FP16 overflow leaves parameters/moments unchanged
 and backs off the scaler, but the completed attempt still advances EMA over

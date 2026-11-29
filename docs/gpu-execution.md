@@ -167,6 +167,29 @@ preserves receiver allocation/source. Frames expose actual receiver device.
 analysis-mask writers backward to the last matching writer; blended masks and
 Validation additive GT/Det preserve forward composition.
 
+## Live screen input
+
+PipeWire negotiates packed BGR/RGB input with an optional alpha or padding
+byte. It offers DMA-BUF format/modifier pairs supported by the selected Live
+device, followed by shared memory. Both paths apply the buffer's visible
+rectangle and orientation before sampling the requested output. Gap or empty
+frames produce black pixels. [Stream negotiation and leases](../src/backend/media/capture/detail/pipewire_stream.cpp)
+
+| Source storage | Transfer into Live's pitched BGR image |
+| --- | --- |
+| DMA-BUF | A private EGL/OpenGL context on the selected CUDA device imports the producer's planes with their offsets, strides, modifier and implicit DMA-BUF synchronization. GL draws the crop or fitted preview into a reusable CUDA-registered texture. Mapping the texture orders the CUDA read after the draw. CUDA packs BGR into the ingress slot and unmaps on that slot's stream. |
+| Shared memory (MemFd) | The transfer reads the requested samples into reusable pinned host pages using Live's NUMA placement. Contiguous BGR rows use a row copy. Other layouts sample with the negotiated pitch and channel order. One asynchronous 2D upload fills the ingress slot. |
+
+An import failure can remove the rejected pair and renegotiate on the same
+authorized remote. A completed non-neutral transfer from a usable replacement
+resolves that failure. Preparing a larger crop reserves the required transfer
+storage before committing the edit. Source buffers return after their physical
+reads complete. The destination allocation and issuing stream stay alive
+through their last use. If completion cannot be established, terminal custody
+retains the affected resources. Screen input then feeds the ordinary
+[GPU presentation path](#shared-workspace-interoperability).
+[Screen transfer](../src/backend/media/live/screen_frame_transfer.cpp) · [CUDA packing](../src/backend/media/live/screen_frame_transfer.cu)
+
 ## Checkpoint and export readbacks
 
 [TensorReadbackBuffers](../src/backend/ml/cuda/tensor_readback.h) reserves a complete
@@ -332,11 +355,10 @@ stream order protects repeated fixed-buffer use.
 
 ## Model backend precision
 
-Tensor dtype, autocast, multiplication precision, and compiler options differ.
-Native RF-DETR disables cuBLAS/cuDNN TF32; FP16 permission may choose capable
-hardware's BF16, so evidence records actual precision. Default SDPA remains
-accelerated; [selective compilation](rfdetr-training.md#native-selective-compilation)
-owns explicit local math/replay guards.
+Native RF-DETR disables cuBLAS/cuDNN TF32. Native-weight runs use the explicitly
+selected compute precision. CUDA admission requires compute capability 7 or
+later for FP16 and 8 or later for BF16. Default SDPA remains accelerated.
+[Precision admission](../src/backend/models/rfdetr/contract/precision.h) · [Execution precision](rfdetr-training.md#execution-precision) · [Selective compilation](rfdetr-training.md#native-selective-compilation)
 
 [RuntimeBackendOptions](../src/backend/ml/runtime/backend_factory.h)
 defaults `allow_fp16=true`, `allow_tf32=true`. [ONNX CUDA](../src/backend/ml/runtime/backend_onnx.cpp)

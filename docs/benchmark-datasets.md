@@ -251,8 +251,12 @@ place without reconverting pixels. Selection verifies occupying claims; survivin
 canonical claims can replay after preferred withdrawal. Validation can finish
 while train prepares. Seal admits eligible slots, compacts, syncs, and checks
 persisted header/layout through its descriptor. Holes retain physical IDs.
-Failure/cancellation joins borrowed jobs before retirement; compile-local seal
-is not an on-disk trust flag.
+Group admission failures withdraw group-dependent jobs and preserve independent
+work. The [pipeline](../src/backend/data/benchmark/benchmark_pipeline.cpp) waits
+for every valid group member before reporting the first failure, even when
+another slot is invalid. Failure or cancellation settles borrowed jobs before
+writer retirement. Sealing is local to the writer. Readers use the persisted
+header and index.
 
 ### Archive and parser continuation
 

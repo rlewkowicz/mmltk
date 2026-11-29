@@ -798,16 +798,17 @@ standalone evidence-audit cases also live in this executable.
 | --- | --- |
 | `workspace_wayland_retained` | One H2D: Dataset disclosures/input, real Cancel/restart, capacity growth, integer typing/paste, cached/held-miss gallery/detail returns, Detail-open resize both orientations, augmentation retention, fractional/wrapped/partial rows, wide/tall layouts, native labels/semantics, light/dark copy, Annotate layout/long lists, FPS, rapid changes, SIGINT |
 | `workspace_wayland_sparse` | One H2D: physical compiled slot IDs across holes, exact range editing, gallery/detail selection |
-| `workspace_wayland_workflows` | Three ordinary H2D: Train/Validate/Predict/Export (including video Pause/Resume/EOF/Stop and export cancellation), resized-canvas allocation failure with manual recovery and completed training, and keypoint/catalog/Live. One additional scratch/Resume lifetime when explicit encoder evidence is supplied; each ends with SIGINT |
+| `workspace_wayland_workflows` | Five ordinary H2D lifetimes cover Train/Validate/Predict/Export with video Pause/Resume/EOF/Stop and export cancellation, resized-canvas failure with manual recovery and completed training, keypoints with video-device Live, private screen capture and pending-permission Stop. Screen DMA-BUF depends on hardware and scratch/Resume requires explicit encoder evidence. Each lifetime ends with SIGINT. |
 | `workspace_wayland_dpi` | One H2D, scale 1.5: Dataset fixtures, theme/copy, rapid changes |
 | `workspace_wayland_terminal` | Two H2D: real window close and abrupt peer loss after Annotation edit, completed draw, independent redraw |
 | `workspace_wayland_probe_recovery` | Four H2D: startup-latched allocation/reset/begin/end probe failures, exact-content recovery, final pixels/semantics |
 | `workspace_wayland_quiet` | Three H2D: blocked reads, completed gesture, and an injected Firefox SIGSEGV followed by rendered interaction in its replacement; diagnostics/reporting/probes inactive |
 | `workspace_wayland_gdr` | One optional GDR lifetime; absent hardware explicitly skips |
+| `workspace_wayland_screen_portal` | Hidden interactive case for a [visible desktop and real monitor consent](headless-wayland.md#live-monitor-consent) |
 
-Fifteen H2D host lifetimes run ordinarily; explicit encoder evidence adds one
-scratch/Resume lifetime. GDR is independent. Compatible scenarios
-reuse browsers; startup-latched settings/destructive exits require isolation.
+The ordinary profiles use 17 host lifetimes with the H2D data loader.
+Compatible scenarios reuse browsers. Startup-latched settings and destructive
+exits require separate lifetimes.
 Window-close uses lifecycle diagnostics without probes. Quiet scenarios retain
 real input pressure, typed control, settlement, and drawn readiness.
 Reopening waits for its submitted Open to settle and publish a new gallery frame
@@ -836,6 +837,7 @@ workflow models keep default Stretch. Geometry evidence is specific to that choi
 | [browser_audit.cpp](../src/acceptance/tests/wayland/browser_audit.cpp) | Interaction, displayed geometry, rendered UI |
 | [surface_audit.cpp](../src/acceptance/tests/wayland/surface_audit.cpp) | Allocation/acquisition/draw/settlement ledger |
 | [pixel_audit.cpp](../src/acceptance/tests/wayland/pixel_audit.cpp) | Independent native/browser pixel joins |
+| [screen_audit.cpp](../src/acceptance/tests/wayland/screen_audit.cpp) | Portal closure, actual capture transport, processing input and provider calls joined to exact settled GPU draws |
 
 [audit](../src/acceptance/tests/wayland/audits.test.cpp) and [cursor](../src/acceptance/tests/wayland/artifact_cursor.test.cpp)
 cases exercise these owners. Malformed native JSON, overflow, truncation, or
@@ -867,7 +869,8 @@ ordinary actions/viewers, sibling CLI, and product systems:
 
 The [keypoint driver](../src/frontend/iced/src/integration_control/workflows/keypoints.rs)
 also exercises dataset compilation, named-joint Explore/Annotate edits and saved
-imports, training/validation OKS, ONNX export, Predict, and Upscale. Live covers
+imports, training/validation OKS, ONNX export, Predict, and Upscale. It selects
+**Video device** explicitly for Live and covers
 capture-only and analyzed frames, valid zero detections, failed provider startup
 with retained output, model replacement/restart, incompatible-model refusal,
 clean imports, and derived products. Pixel checks require the current drawn
@@ -909,6 +912,39 @@ custody. Window-close and intentional loss have distinct terminals; exit alone
 proves neither balanced destruction nor GPU completion. [Headless operation](headless-wayland.md)
 owns compositor limits; [logging](logging.md#delivery-and-acceptance-ownership)
 owns delivery/artifact families. Query one captured lifetime at a time.
+
+### Live screen capture
+
+The `workspace_wayland_workflows` case runs the packaged production client
+against a private session bus, ScreenCast service and PipeWire monitor. The
+fixture supplies known pixels and can hold permission or change the monitor
+format while the browser is running.
+[Capture fixture](../src/backend/media/capture/tests/support/screen_capture_fixture.cpp) · [Rendered workflow](../src/frontend/iced/src/integration_control/workflows/live_screen.rs)
+
+| Profile | What the harness verifies |
+| --- | --- |
+| `live-screen` | Shared-memory capture at high DPI, fitted preview and picker pixels, move/edge/corner drags, exact dimensions, Reset, Apply, Cancel, source resize, navigation and Stop. Crop-sized ONNX provider requests and raw/derived Annotation and Upscale draws use the selected input. |
+| `live-screen-permission` | Stop while the desktop holds its Start response closes the pending request and session before a frame is published. |
+| `live-screen-dma` | A GBM producer on the CUDA device's DRM render node supplies linear single-plane XRGB8888 where supported. A missing node, unavailable allocation, or incompatible EGL/CUDA import records the capability or negotiated transport and skips DMA-BUF coverage. |
+
+The screen audit checks one monitor selection per private session, joins sampled
+draws to settled graphics submissions and native Live inputs, and checks every
+recorded provider call against a processing frame. A completed provider call
+also supplies three input samples for comparison with the monitor pattern.
+The hidden [desktop consent case](headless-wayland.md#live-monitor-consent) owns
+evidence for a real chooser and desktop-selected transport.
+[Screen evidence records](logging.md#live-screen-capture-evidence)
+
+The focused native suite covers portal cancellation, denial and loss,
+renegotiation, malformed buffers, rotation/flip and negative stride,
+stationary-monitor edits, refused storage growth and outstanding GPU reads.
+The controller suite covers edit admission, Stop, peer changes and retained
+products. Run them independently of packaged rendering.
+
+```bash
+./mmltk --test application-systems --executable mmltk_backend_media_live_tests
+./mmltk --test application-systems --executable mmltk_controller_live_tests
+```
 
 ### Dataset presentation and lifecycle
 
@@ -976,7 +1012,8 @@ sessions retain ordinary clipboard permissions.
 | `mmltk_frameworks_transport_tests` | Peer replacement, reconnect, output continuity, ring wrap, and transport custody |
 | `mmltk_controller_explore_tests` | Explore domain admission, settings/filter persistence, thumbnail identity, viewport priority, augmentation refresh, staged replacement, cancellation, and failure |
 | `mmltk_controller_upscale_tests` | Exact receiver copies, complete retained writes, semantic-only clean preservation, checked output geometry, paired source extent, retained derived results, once-only warm admission, provider readiness/fallback, activation, cancellation, and resource retirement |
-| `mmltk_controller_live_tests` | Complete retained capture writes, receiver completion/failure, held readers, queued cancellation, and settled snapshots |
+| `mmltk_controller_live_tests` | Complete retained capture writes, receiver completion/failure, held readers, queued cancellation, settled snapshots and [screen edit and Stop admission](#live-screen-capture) |
+| `mmltk_backend_media_live_tests` | [Screen capture, transfer and processing](#live-screen-capture), analysis products, composite leases and physical retirement |
 | `mmltk_controller_visual_systems_tests` | Shared visual runtime, presentation protocol/custody, native gallery cache/priority/atlas integration, acceptance gates, and cross-system workspace behavior |
 | `mmltk_frameworks_gpu_tests` | Independent raw-product/display storage, late workspace admission and availability wakes, Vulkan-owned CUDA import and backing lifetime, complete receiver/device transfers, sparse display coverage/coarsening/history recovery and scratch custody, acquisition/release/settlement, pressure, failure, and retirement |
 | `mmltk_acceptance` | Compiled-dataset Explore integration, retained residency, projection, control-reader settlement, independent prepared/released artifacts, and bounded fatal reporting with disabled/uninitialized/failed sinks and broken pipes |

@@ -301,8 +301,8 @@ settled D2H for assignment. Padded-shape overflow admission and full-domain
 nonfinite sanitization still apply. Deformable forward uses overwrite-only
 output; backward accumulation requires zeros.
 
-EMA is off by default; GUI **Exponential moving average** or `--use-ema` enables
-shadow weights, `--no-ema` disables all shadow/update work. Evaluation selects
+The GUI **Exponential moving average** control and CLI `--use-ema` / `--no-ema`
+set whether the run maintains shadow weights. Evaluation selects
 EMA temporarily then restores working weights/mode. [Training](rfdetr-training.md#ema)
 defines updates, including AMP skips; [merging](model-merging.md) defines source
 trajectories and frozen final selection/test. These are not accuracy guarantees.

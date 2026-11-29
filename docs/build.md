@@ -324,6 +324,23 @@ software fallback. A built runtime therefore carries the software encoder as
 well as the GPU-dependent path; [workflow behavior](rfdetr-workflows.md#prediction-samples-and-full-video)
 owns selection and settlement.
 
+### Live screen capture dependencies
+
+The capture target uses GIO Unix for the session bus and FD passing, and
+PipeWire 0.3, SPA 0.2 and libdrm for the authorized stream. Live links EGL,
+OpenGL, libdrm and CUDA for device-compatible DMA-BUF import. GBM supplies
+the DMA-BUF producer in the private capture fixture. Package checks and link
+visibility belong to the [capture](../src/backend/media/capture/CMakeLists.txt)
+and [Live](../src/backend/media/live/CMakeLists.txt) targets.
+
+The [development image](../docker/Dockerfile.core) installs the headers. Both
+it and the independent [runtime base](../docker/Dockerfile.runtime-base)
+include the D-Bus daemon, PipeWire binaries, modules and data needed to run
+the private fixture. An ordinary Screen session uses the desktop's portal and
+the PipeWire remote returned by that portal. The wrapper's
+[desktop environment](commands.md#desktop-options-and-environment) describes
+how the visible session reaches them.
+
 ## Target declarations and precompiled headers
 
 Component CMake registers sources, ordinary headers, retained modules, and
