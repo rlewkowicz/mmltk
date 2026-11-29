@@ -44,6 +44,17 @@ using media::test_support::LiveAnalysisFixture;
 using mmltk::frameworks::gpu::test_support::FakeImageBackend;
 using mmltk::frameworks::gpu::test_support::RuntimeFactory;
 using namespace std::chrono_literals;
+auto await_document(LiveSystem& live, EventGate& events, std::uint64_t completed) {
+ REQUIRE(events.Wait([&] { return live.snapshot().completed_frames == completed; }));
+ const auto snapshot = live.snapshot();
+ auto read = live.BorrowDocument(snapshot.frame);
+ REQUIRE(read.valid());
+ return std::pair{snapshot, std::move(read)};
+}
+void check_retained_raw_pixel(const VisualDocumentRead& read) {
+ REQUIRE(read.valid());
+ CHECK(*reinterpret_cast<const std::uint8_t*>(read.pixels.plane(0).plane().data) == 31);
+}
 void stop_and_wait(LiveSystem& live, EventGate& events) {
  static_cast<void>(live.Stop());
  REQUIRE(events.Wait([&] { return !live.snapshot().running; }));
@@ -189,6 +200,10 @@ struct ControlledLiveCapture final {
   if (notify) notify();
  }
 };
+void start_camera_frame(LiveSystem& live, ControlledLiveCapture& state, VisualExtent extent) {
+ state.Offer();
+ static_cast<void>(live.Start({.source = LiveSource::VideoDevice, .extent = extent, .frames_per_second = 240}));
+}
 class ControlledLiveAlgorithm : public CameraTestAlgorithm {
 public:
  explicit ControlledLiveAlgorithm(std::shared_ptr<ControlledLiveCapture> state) : state_(std::move(state)) {}
@@ -288,8 +303,7 @@ TEST_CASE("Live captures immutable prepared Predict settings and cancels partial
  };
  const auto start = [&] {
   entered = false;
-  state->Offer();
-  static_cast<void>(live.Start({.source = LiveSource::VideoDevice, .extent = {7, 3}, .frames_per_second = 240}));
+  start_camera_frame(live, *state, {7, 3});
   REQUIRE(events.Wait([&] { return entered.load(); }));
  };
  const auto stop = [&] {
@@ -485,8 +499,7 @@ TEST_CASE("Live exact-frame analysis reads retain image and schema across reuse 
  };
  const auto await_frame = [&](std::uint64_t count) { REQUIRE(events.Wait([&] { return live.snapshot().completed_frames == count; })); };
  const auto stop = [&] { stop_and_wait(live, events); };
- state->Offer();
- static_cast<void>(live.Start({.source = LiveSource::VideoDevice, .extent = {7, 3}, .frames_per_second = 240}));
+ start_camera_frame(live, *state, {7, 3});
  await_frame(1);
  const auto first_frame = live.snapshot().frame;
  auto first = live.ReadAnalysis(first_frame);
@@ -518,8 +531,7 @@ TEST_CASE("Live exact-frame analysis reads retain image and schema across reuse 
  CHECK(third.valid());
  CHECK(third.analysis().regions()[0].keypoints[0].x == 3.F);
  CHECK(live.ReadAnalysis(third.frame()).valid());
- state->Offer();
- static_cast<void>(live.Start({.source = LiveSource::VideoDevice, .extent = {3, 5}, .frames_per_second = 240}));
+ start_camera_frame(live, *state, {3, 5});
  await_frame(4);
  auto resized = live.ReadAnalysis(live.snapshot().frame);
  REQUIRE(resized.valid());
@@ -548,8 +560,7 @@ TEST_CASE("Live failed and cancelled replacements preserve a retained completed 
   events.Advance();
  }
  };
- state->Offer();
- static_cast<void>(live.Start({.source = LiveSource::VideoDevice, .extent = {7, 3}, .frames_per_second = 240}));
+ start_camera_frame(live, *state, {7, 3});
  REQUIRE(events.Wait([&] { return live.snapshot().completed_frames == 1; }));
  auto retained = live.ReadAnalysis(live.snapshot().frame);
  REQUIRE(retained.valid());
@@ -602,18 +613,11 @@ TEST_CASE("Live metadata capacity refuses only the replacement and stops with us
   events.Advance();
  }
  };
- const auto start = [&] {
-  state->Offer();
-  static_cast<void>(live.Start({.source = LiveSource::VideoDevice, .extent = {4, 4}, .frames_per_second = 240}));
- };
+ const auto start = [&] { start_camera_frame(live, *state, {4, 4}); };
  start();
- REQUIRE(events.Wait([&] { return live.snapshot().completed_frames == 1; }));
- const auto first = live.snapshot();
- auto held = live.BorrowDocument(first.frame);
- REQUIRE(held.valid());
+ auto [first, held] = await_document(live, events, 1);
  const auto check = [](const auto& read) {
-  REQUIRE(read.valid());
-  CHECK(*reinterpret_cast<const std::uint8_t*>(read.pixels.plane(0).plane().data) == 31);
+  check_retained_raw_pixel(read);
   CHECK(*reinterpret_cast<const std::uint8_t*>(read.pixels.plane(1).plane().data) == 101);
  };
  check(held);
@@ -690,10 +694,7 @@ TEST_CASE("Live joins source loss during Stop before selecting the retained crop
  });
  capture->Offer();
  static_cast<void>(live.Start({.source = LiveSource::Screen, .frames_per_second = 240}));
- REQUIRE(events.Wait([&] { return live.snapshot().completed_frames == 1; }));
- const auto crop = live.snapshot();
- auto original = live.BorrowDocument(crop.frame);
- REQUIRE(original.valid());
+ auto [crop, original] = await_document(live, events, 1);
  REQUIRE(live.BeginCropEdit().crop_pending);
  REQUIRE(events.Wait([&] { return live.snapshot().capture.mode == LiveCaptureMode::Editing; }));
  capture->Offer();
@@ -723,8 +724,7 @@ TEST_CASE("Live joins source loss during Stop before selecting the retained crop
  CHECK_FALSE(result.snapshot.crop_pending);
  CHECK(result.detail.find(loss.result.operation.message) != std::string::npos);
  CHECK_FALSE(live.ImageSnapshot(preview));
- REQUIRE(original.valid());
- CHECK(*reinterpret_cast<const std::uint8_t*>(original.pixels.plane(0).plane().data) == 31);
+ check_retained_raw_pixel(original);
  if (unsafe) {
   CHECK(result.detail.find(loss.result.retirement.message) != std::string::npos);
   CHECK_FALSE(result.snapshot.frame.valid());

@@ -356,72 +356,64 @@ public:
  void RetireIssuedWork(const ProviderWorkResult&) noexcept override { static_cast<void>(cudaStreamSynchronize(stream_)); }
  void DoShutdown() noexcept override {}
 };
+struct ScreenIngressFixture final {
+ StartupOwner worker;
+ gpu::ResourceOwnerCommandAuthority commands{worker.Configuration().resource_worker};
+ cudaError_t physical = cudaSuccess;
+ LivePhysicalCudaContext cuda;
+ capture::test_support::ScreenCaptureFixture desktop;
+ capture::test_support::ObservedScreen screen{desktop};
+ gpu::TerminalCudaRetirementOwner retirement{1};
+ ScreenFrameTransfer transfer{0, retirement};
+ LiveVideoIngress ingress{nullptr, {32, 32}, 1, cuda};
+ ScreenIngressFixture(bool stationary, void (*record_failure)(void*, cudaError_t) noexcept)
+     : cuda(commands.binding(), {.device = 0, .context = &physical, .record_failure = record_failure}, gpu::cuda_runtime_device_api()),
+       desktop({.pattern = {.width = 32, .height = 32, .stationary = stationary}}) {}
+};
 TEST_CASE("Live analyzer retirement reports an unconfirmed provider release", "[live][screen][cuda]") {
  if (!testsupport::checked_cuda_device_count()) SKIP("CUDA unavailable for Live analysis retirement");
  REQUIRE(cudaSetDevice(0) == cudaSuccess);
- StartupOwner worker;
- gpu::ResourceOwnerCommandAuthority commands(worker.Configuration().resource_worker);
- cudaError_t physical = cudaSuccess;
- LivePhysicalCudaContext cuda(commands.binding(),
-  {.device = 0,
-   .context = &physical,
-   .record_failure =
-    [](void* context, cudaError_t failure) noexcept {
-  auto& first = *static_cast<cudaError_t*>(context);
-  if (first == cudaSuccess) first = failure;
- }},
-  gpu::cuda_runtime_device_api());
  testsupport::ScopedTestStream provider_stream;
  auto provider = std::make_shared<PlaneTestProvider>(reinterpret_cast<std::uintptr_t>(provider_stream.get()), true, nullptr, true);
- capture::test_support::ScreenCaptureFixture desktop({.pattern = {.width = 32, .height = 32, .stationary = true}});
- capture::test_support::ObservedScreen screen(desktop);
- gpu::TerminalCudaRetirementOwner retirement(1);
- ScreenFrameTransfer transfer(0, retirement);
- LiveVideoIngress ingress(nullptr, {32, 32}, 1, cuda);
- LiveFrameFanout fanout(ingress, 1, 32, 32, cuda, true, false);
- LiveAnalyzerWorker analyzer(fanout, 1, 1, 32, 32, cuda);
+ ScreenIngressFixture fixture(true, [](void* context, cudaError_t failure) noexcept {
+  auto& first = *static_cast<cudaError_t*>(context);
+  if (first == cudaSuccess) first = failure;
+ });
+ LiveFrameFanout fanout(fixture.ingress, 1, 32, 32, fixture.cuda, true, false);
+ LiveAnalyzerWorker analyzer(fanout, 1, 1, 32, 32, fixture.cuda);
  std::promise<void> uploaded;
  std::once_flag once;
- ingress.set_ready_listener([&] { std::call_once(once, [&] { uploaded.set_value(); }); });
- ingress.start();
+ fixture.ingress.set_ready_listener([&] { std::call_once(once, [&] { uploaded.set_value(); }); });
+ fixture.ingress.start();
  fanout.start();
  analyzer.set_provider(provider);
  analyzer.start();
- const auto session = screen.source.identity().session;
- REQUIRE(ingress.ingest_screen(screen.frame(), transfer, {{32, 32}, {LiveSource::Screen, {session, 1}, {32, 32}, {0, 0, 32, 32}, false}}, {session, 1}));
+ const auto session = fixture.screen.source.identity().session;
+ REQUIRE(fixture.ingress.ingest_screen(fixture.screen.frame(), fixture.transfer, {{32, 32}, {LiveSource::Screen, {session, 1}, {32, 32}, {0, 0, 32, 32}, false}}, {session, 1}));
  testsupport::await_test_promise(uploaded, "screen ingress completion");
- ingress.complete_screen(transfer);
+ fixture.ingress.complete_screen(fixture.transfer);
  REQUIRE(fanout.process_latest());
  REQUIRE(analyzer.process_latest());
- CHECK(physical == cudaSuccess);
+ CHECK(fixture.physical == cudaSuccess);
  analyzer.stop();
- CHECK(physical == cudaErrorUnknown);
+ CHECK(fixture.physical == cudaErrorUnknown);
  fanout.stop();
- ingress.settle();
- REQUIRE(transfer.close().ok());
+ fixture.ingress.settle();
+ REQUIRE(fixture.transfer.close().ok());
 }
 TEST_CASE("A completed single screen ingress slot reaches fanout with newer input already waiting", "[live][screen][cuda]") {
  if (!testsupport::checked_cuda_device_count()) SKIP("CUDA unavailable for Live screen fanout");
  REQUIRE(cudaSetDevice(0) == cudaSuccess);
- StartupOwner worker;
- gpu::ResourceOwnerCommandAuthority commands(worker.Configuration().resource_worker);
- cudaError_t physical = cudaSuccess;
- LivePhysicalCudaContext cuda(commands.binding(), {.device = 0, .context = &physical, .record_failure = [](void* state, cudaError_t error) noexcept { *static_cast<cudaError_t*>(state) = error; }},
-  gpu::cuda_runtime_device_api());
- capture::test_support::ScreenCaptureFixture desktop({.pattern = {.width = 32, .height = 32}});
- capture::test_support::ObservedScreen screen(desktop);
- gpu::TerminalCudaRetirementOwner retirement(1);
- ScreenFrameTransfer transfer(0, retirement);
- LiveVideoIngress ingress(nullptr, {32, 32}, 1, cuda);
- LiveFrameFanout fanout(ingress, 1, 32, 32, cuda, false, false);
+ ScreenIngressFixture fixture(false, [](void* state, cudaError_t error) noexcept { *static_cast<cudaError_t*>(state) = error; });
+ LiveFrameFanout fanout(fixture.ingress, 1, 32, 32, fixture.cuda, false, false);
  auto next_signal = [&] {
   auto signal = std::make_shared<std::promise<void>>();
-  ingress.set_ready_listener([signal] { testsupport::release_test_promise(*signal); });
+  fixture.ingress.set_ready_listener([signal] { testsupport::release_test_promise(*signal); });
   return signal->get_future();
  };
- ingress.start();
+ fixture.ingress.start();
  fanout.start();
- auto input = screen.frame();
+ auto input = fixture.screen.frame();
  const auto session = input.frame().geometry.identity.session;
  const LiveOutputGeometry output{{32, 32}, {LiveSource::Screen, {session, 1}, {32, 32}, {0, 0, 32, 32}, true}};
  for (std::uint64_t number = 1; number <= 4; ++number) {
@@ -429,16 +421,16 @@ TEST_CASE("A completed single screen ingress slot reaches fanout with newer inpu
   const auto captured = input.frame().capture_ns;
   const LiveFrameId issued{session, number};
   auto uploaded = next_signal();
-  REQUIRE(ingress.ingest_screen(std::move(input), transfer, output, issued));
+  REQUIRE(fixture.ingress.ingest_screen(std::move(input), fixture.transfer, output, issued));
   capture::ScreenFrameLease newer;
   if (number < 4)
-   screen.wait([&] {
-    newer = screen.source.acquire(sequence);
+   fixture.screen.wait([&] {
+    newer = fixture.screen.source.acquire(sequence);
     return bool(newer);
    });
   testsupport::await_test_future(uploaded, "issued screen transfer completed");
-  ingress.complete_screen(transfer);
-  if (newer) CHECK_FALSE(ingress.ingest_screen(std::move(newer), transfer, output, {session, number + 1}));
+  fixture.ingress.complete_screen(fixture.transfer);
+  if (newer) CHECK_FALSE(fixture.ingress.ingest_screen(std::move(newer), fixture.transfer, output, {session, number + 1}));
   auto released = next_signal();
   REQUIRE(fanout.process_latest());
   DeviceFrameView frame;
@@ -449,15 +441,15 @@ TEST_CASE("A completed single screen ingress slot reaches fanout with newer inpu
   fanout.release_composite(frame.slot, nullptr, nullptr);
   testsupport::await_test_future(released, "fanout returned the screen ingress slot");
   if (number < 4) {
-   input = screen.source.acquire(sequence);
+   input = fixture.screen.source.acquire(sequence);
    REQUIRE(input);
   }
  }
  CHECK(fanout.status().frames_fanned_out == 4);
  fanout.stop();
- ingress.settle();
- REQUIRE(transfer.close().ok());
- CHECK(physical == cudaSuccess);
+ fixture.ingress.settle();
+ REQUIRE(fixture.transfer.close().ok());
+ CHECK(fixture.physical == cudaSuccess);
 }
 TEST_CASE("Monitor coordinate identity follows the selected source and its oriented pixels") {
  LiveScreenRegion region({800, 700});
@@ -498,17 +490,11 @@ TEST_CASE("Live screen leases preserve one permission and exact preview and crop
  config.output_capacity = {64, 48};
  config.screen_bus_address = desktop.bus_address();
  struct Signals {
-  std::mutex mutex;
-  std::condition_variable changed;
+  testsupport::TestNotification changed;
   std::atomic_uint analysis{}, admissions{};
-  static void Ready(void* context) noexcept {
-   auto& self = *static_cast<Signals*>(context);
-   std::lock_guard lock(self.mutex);
-   self.changed.notify_all();
-  }
  } signals;
  LiveMediaDataPlane plane(config);
- plane.set_revision_listener({&signals, &Signals::Ready});
+ plane.set_revision_listener({&signals.changed, &testsupport::TestNotification::Notify});
  REQUIRE(plane
    .start(
     {&signals,
@@ -522,11 +508,10 @@ TEST_CASE("Live screen leases preserve one permission and exact preview and crop
  std::uint64_t previous = 0;
  auto output = [&] {
   LiveCompositeOutputLease lease;
-  std::unique_lock lock(signals.mutex);
-  REQUIRE(signals.changed.wait_for(lock, std::chrono::seconds(12), [&] {
+  REQUIRE(signals.changed.Wait([&] {
    const auto revision = plane.newest_revision();
    return revision && revision->revision > previous && plane.try_acquire_output(*revision, &lease);
-  }));
+  }, std::chrono::seconds(12)));
   previous = lease.frame_revision().revision;
   return lease;
  };
@@ -541,6 +526,7 @@ TEST_CASE("Live screen leases preserve one permission and exact preview and crop
  CHECK(preview.view().width == 56);
  CHECK(preview.view().height == 48);
  CHECK(signals.analysis == 0);
+ LiveCompositeOutputLease final_output;
  SECTION("Withdrawing Apply during transfer preparation retains the crop across a same-coordinate replacement") {
   testsupport::TestGate preparing{"reserve larger transfer pages"};
   registering_transfer = &preparing;
@@ -567,9 +553,7 @@ TEST_CASE("Live screen leases preserve one permission and exact preview and crop
   REQUIRE(plane.edit(CancelLiveCrop{}).ok());
   auto resumed = output();
   CHECK(resumed.view().capture.sampled == facts.committed);
-  CHECK(desktop.observations().monitor_selections == 1);
-  std::move(resumed).Complete();
-  REQUIRE(plane.stop().ok());
+  final_output = std::move(resumed);
  }
  SECTION("Pinned capacity refusal keeps the preview and admits a smaller crop") {
   const auto allocation = GENERATE(RefuseRegistration::Graph, RefuseRegistration::Transfer);
@@ -589,8 +573,7 @@ TEST_CASE("Live screen leases preserve one permission and exact preview and crop
   CHECK(preview.view().capture.identity == facts.identity);
   std::array<std::uint8_t, 4> preview_pixel{};
   REQUIRE(cudaMemcpy(preview_pixel.data(), reinterpret_cast<const void*>(preview.view().clean + 4 * 17), 4, cudaMemcpyDeviceToHost) == cudaSuccess);
-  const auto expected = fixture::MonitorPattern::bgr(17 * 83 / 56, 0);
-  CHECK(preview_pixel == std::array<std::uint8_t, 4>{expected[2], expected[1], expected[0], 255});
+  CHECK(preview_pixel == fixture::MonitorPattern::rgba(17 * 83 / 56, 0));
   std::move(preview).Complete();
   const VisualRegion smaller{2, 3, 32, 32};
   REQUIRE(plane.edit(LiveCrop{facts.identity, smaller}));
@@ -599,9 +582,7 @@ TEST_CASE("Live screen leases preserve one permission and exact preview and crop
   CHECK(resized.view().analysis->analyzed());
   CHECK(signals.admissions == 1);
   CHECK(desktop.observations().published == 1);
-  CHECK(desktop.observations().monitor_selections == 1);
-  std::move(resized).Complete();
-  REQUIRE(plane.stop().ok());
+  final_output = std::move(resized);
  }
  SECTION("Held slots across transitions and source loss") {
   REQUIRE(plane.edit(CancelLiveCrop{}));
@@ -626,8 +607,7 @@ TEST_CASE("Live screen leases preserve one permission and exact preview and crop
   CHECK(resumed.view().capture.sampled == facts.default_crop);
   CHECK_FALSE(resumed.view().capture.preview);
   REQUIRE(cudaMemcpy(origin.data(), reinterpret_cast<void*>(resumed.view().clean), 4, cudaMemcpyDeviceToHost) == cudaSuccess);
-  const auto bgr = fixture::MonitorPattern::bgr(facts.default_crop.x, facts.default_crop.y);
-  CHECK(origin == std::array<std::uint8_t, 4>{bgr[2], bgr[1], bgr[0], 255});
+  CHECK(origin == fixture::MonitorPattern::rgba(facts.default_crop.x, facts.default_crop.y));
   CHECK(signals.analysis == initial_calls + 1);
   std::move(resumed).Complete();
   for (const unsigned offset : {2U, 7U}) {
@@ -654,8 +634,7 @@ TEST_CASE("Live screen leases preserve one permission and exact preview and crop
    CHECK(semantic.source_region.height == 32);
    std::array<std::uint8_t, 4> first{};
    REQUIRE(cudaMemcpy(first.data(), reinterpret_cast<void*>(view.clean), 4, cudaMemcpyDeviceToHost) == cudaSuccess);
-   const auto cropped_bgr = fixture::MonitorPattern::bgr(offset, 5);
-   CHECK(first == std::array<std::uint8_t, 4>{cropped_bgr[2], cropped_bgr[1], cropped_bgr[0], 255});
+   CHECK(first == fixture::MonitorPattern::rgba(offset, 5));
    std::move(held).Complete();
   }
   CHECK(signals.admissions == 1);
@@ -665,8 +644,7 @@ TEST_CASE("Live screen leases preserve one permission and exact preview and crop
   auto last = output();
   desktop.remove_source();
   {
-   std::unique_lock lock(signals.mutex);
-   REQUIRE(signals.changed.wait_for(lock, std::chrono::seconds(5), [&] { return !plane.newest_revision(); }));
+   REQUIRE(signals.changed.Wait([&] { return !plane.newest_revision(); }, std::chrono::seconds(5)));
   }
   auto edit = std::async(std::launch::async, [&] { return plane.edit(CancelLiveCrop{}); });
   const testsupport::ScopedTestCleanup complete([&] {
@@ -681,6 +659,11 @@ TEST_CASE("Live screen leases preserve one permission and exact preview and crop
   REQUIRE(plane.admitted_run_terminal());
   CHECK(plane.admitted_run_terminal()->cleanup_status().ok());
   REQUIRE(desktop.wait_for_close());
+ }
+ if (final_output) {
+  CHECK(desktop.observations().monitor_selections == 1);
+  std::move(final_output).Complete();
+  REQUIRE(plane.stop().ok());
  }
 }
 TEST_CASE("Live media leases keep capture clean beside masks boxes and manual alpha", "[live][cuda][planes]") {

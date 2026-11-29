@@ -3,6 +3,13 @@ find_package(PkgConfig REQUIRED)
 pkg_check_modules(MMLTK_SCREEN_BUS REQUIRED IMPORTED_TARGET GLOBAL gio-unix-2.0)
 pkg_check_modules(MMLTK_SCREEN_PW REQUIRED IMPORTED_TARGET GLOBAL libpipewire-0.3 libspa-0.2 libdrm)
 pkg_check_modules(MMLTK_SCREEN_GBM REQUIRED IMPORTED_TARGET GLOBAL gbm)
+# Keep imported system-header classification when header isolation projects the
+# owner's usage requirements without linking back to the capture target.
+foreach(_mmltk_screen_dependency IN ITEMS MMLTK_SCREEN_BUS MMLTK_SCREEN_PW MMLTK_SCREEN_GBM)
+    set_property(TARGET PkgConfig::${_mmltk_screen_dependency} PROPERTY
+        INTERFACE_SYSTEM_INCLUDE_DIRECTORIES
+        "$<TARGET_PROPERTY:PkgConfig::${_mmltk_screen_dependency},INTERFACE_INCLUDE_DIRECTORIES>")
+endforeach()
 
 add_library(mmltk_backend_media_capture STATIC)
 add_library(
@@ -27,7 +34,7 @@ mmltk_register_ordinary_sources(
 )
 mmltk_register_retained_module_importers(mmltk_backend_media_capture detail/screencast_portal.cpp)
 mmltk_register_private_headers(mmltk_backend_media_capture
-    detail/capture_session_impl.hpp detail/pipewire_stream.h detail/screencast_portal.h)
+    detail/capture_session_impl.hpp detail/pipewire_support.h detail/pipewire_stream.h detail/screencast_portal.h)
 target_include_directories(mmltk_backend_media_capture PRIVATE
     ${CMAKE_CURRENT_SOURCE_DIR}
 )

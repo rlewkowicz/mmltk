@@ -72,8 +72,7 @@ impl Component {
         width: f32,
     ) -> Element<'a, Message> {
         let settings_edit_available = settings.draft.is_some()
-            && model.settings_edit_available()
-            && !model.primary_action_active(crate::generated::FeatureId::Predict);
+            && model.workflow_settings_edit_available(crate::generated::FeatureId::Predict);
         let settings_settled = !settings.has_local_edits();
         let draft = settings
             .draft

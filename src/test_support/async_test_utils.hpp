@@ -47,6 +47,25 @@ public:
 private:
  Cleanup cleanup_;
 };
+// Recheck an owner's predicate after callbacks, without missing a notification
+// between observing that predicate and entering the blocking wait.
+class TestNotification final {
+public:
+ static void Notify(void* context) noexcept {
+  auto& self = *static_cast<TestNotification*>(context);
+  std::lock_guard lock(self.mutex_);
+  self.changed_.notify_all();
+ }
+ template <class Predicate>
+ bool Wait(Predicate predicate, std::chrono::milliseconds timeout) {
+  std::unique_lock lock(mutex_);
+  return changed_.wait_for(lock, timeout, std::move(predicate));
+ }
+
+private:
+ std::mutex mutex_;
+ std::condition_variable changed_;
+};
 // Stop-aware, reusable admission gate; TestGate instead models one engagement.
 class StopGate final {
 public:

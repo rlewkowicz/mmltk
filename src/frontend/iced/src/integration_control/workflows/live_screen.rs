@@ -112,6 +112,7 @@ fn region(r: &VisualRegion) -> [u32; 4] {
 fn bounds(r: Rectangle) -> [f32; 4] {
     [r.x, r.y, r.width, r.height]
 }
+// CLEANUP-OFF: Scenario entry-point signature; the state machine body is specific to Live screen capture.
 impl State {
     pub(super) fn advance(
         &mut self,
@@ -123,6 +124,7 @@ impl State {
         active: FeatureId,
         requested: Option<Surface>,
     ) -> Task<RootMessage> {
+        // CLEANUP-ON
         let analysis = driver.viewer_scenario == "live-screen";
         let host = driver.viewer_scenario == "live-screen-host";
         let permission = driver.viewer_scenario == "live-screen-permission";

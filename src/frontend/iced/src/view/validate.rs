@@ -71,8 +71,7 @@ impl Component {
         width: f32,
     ) -> Element<'a, Message> {
         let settings_edit_available = settings.draft.is_some()
-            && model.settings_edit_available()
-            && !model.primary_action_active(crate::generated::FeatureId::Validate);
+            && model.workflow_settings_edit_available(crate::generated::FeatureId::Validate);
         let settings_settled = !settings.has_local_edits();
         let draft = settings
             .draft
@@ -297,6 +296,7 @@ impl Component {
         .render(width)
     }
 
+    // CLEANUP-OFF: Page-local message dispatch uses distinct types and feature identity; GPU editing already belongs to the shared gpu component.
     pub fn update(
         &mut self,
         settings: &mut crate::view::settings::SettingsModel,
@@ -310,6 +310,7 @@ impl Component {
                 settings,
                 message,
             )?),
+            // CLEANUP-ON
             Message::Output(crate::view::workflow::output::Message::Browse(id)) => {
                 Outcome::DialogRequested(id)
             }

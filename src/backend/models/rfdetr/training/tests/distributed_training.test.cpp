@@ -45,6 +45,20 @@ auto start_distributed_workers(const std::filesystem::path& store, const std::ar
   });
  return children;
 }
+template <class Visit>
+void visit_distributed_results(std::array<std::future<process::CapturedChildProcessResult>, 2>& children, Visit visit) {
+ for (std::size_t rank = 0; rank < children.size(); ++rank) {
+  CAPTURE(rank);
+  process::CapturedChildProcessResult result;
+  try {
+   result = children[rank].get();
+  } catch (const std::exception& error) {
+   FAIL_CHECK(error.what());
+   continue;
+  }
+  visit(rank, result);
+ }
+}
 }  // namespace
 TEST_CASE("Two selected GPUs retain the global training objective and early NCCL overlap", "[rfdetr][training][distributed][nccl]") {
  const auto count = mmltk::testsupport::checked_cuda_device_count();
@@ -65,15 +79,7 @@ TEST_CASE("Two selected GPUs retain the global training objective and early NCCL
  SECTION("cancellation retains real in-flight coalesced broadcasts") { scenario = "cancel-broadcast"; }
  CAPTURE(scenario);
  auto children = start_distributed_workers(store, devices, scenario);
- for (std::size_t rank = 0; rank < children.size(); ++rank) {
-  CAPTURE(rank);
-  process::CapturedChildProcessResult result;
-  try {
-   result = children[rank].get();
-  } catch (const std::exception& error) {
-   FAIL_CHECK(error.what());
-   continue;
-  }
+ visit_distributed_results(children, [&](std::size_t rank, process::CapturedChildProcessResult& result) {
   INFO(result.output);
   CHECK_FALSE(result.setup_failure.has_value());
   if (scenario == "trajectory" || scenario.starts_with("family-")) {
@@ -93,7 +99,7 @@ TEST_CASE("Two selected GPUs retain the global training objective and early NCCL
    CHECK(((WIFEXITED(result.status) && WEXITSTATUS(result.status) != 0) || WIFSIGNALED(result.status)));
    CHECK(result.output.find("cancelled peer unexpectedly completed") == std::string::npos);
   }
- }
+ });
  std::filesystem::remove(store);
 }
 TEST_CASE("distributed scratch workers share admitted initialization and retire a rank zero import failure", "[rfdetr][training][distributed][encoder_pretraining][nccl]") {
@@ -114,21 +120,13 @@ TEST_CASE("distributed scratch workers share admitted initialization and retire 
   }
   auto children = start_distributed_workers(store, devices, "scratch-run");
   std::array<std::string, 2> output;
-  for (std::size_t rank = 0; rank < children.size(); ++rank) {
-   CAPTURE(rank);
-   process::CapturedChildProcessResult result;
-   try {
-    result = children[rank].get();
-   } catch (const std::exception& error) {
-    FAIL_CHECK(error.what());
-    continue;
-   }
+  visit_distributed_results(children, [&](std::size_t rank, process::CapturedChildProcessResult& result) {
    output[rank] = std::move(result.output);
    INFO(output[rank]);
    CHECK_FALSE(result.setup_failure);
    CHECK(WIFEXITED(result.status));
    if (WIFEXITED(result.status)) CHECK((WEXITSTATUS(result.status) == 0) == success);
-  }
+  });
   return output;
  };
  run(true);

@@ -238,23 +238,15 @@ TEST_CASE("Device-compatible linear DMA-BUF traverses EGL and CUDA then renegoti
  auto& fixture = *producer;
  SECTION("A drawable stationary fallback confirms its input before the monitor disappears") {
   REQUIRE(transfer.close().ok());
-  struct Wake {
-   std::mutex mutex;
-   std::condition_variable changed;
-   static void notify(void* context) noexcept {
-    auto& self = *static_cast<Wake*>(context);
-    std::lock_guard lock(self.mutex);
-    self.changed.notify_all();
-   }
-  } wake;
+  testsupport::TestNotification wake;
   LiveDataPlaneConfig config;
   config.capture.cuda_device_index = 0;
   config.output_capacity = {32, 32};
   config.screen_bus_address = fixture.bus_address();
   config.resource_worker = {&wake, 1, [](const void*, std::uintptr_t) noexcept { return true; }, [](const void*, std::uintptr_t) noexcept { return true; }};
   LiveMediaDataPlane plane(config);
-  plane.set_revision_listener({&wake, &Wake::notify});
-  plane.set_admitted_run_terminal_listener({&wake, [](void* state, const LivePhysicalTerminal&) noexcept { Wake::notify(state); }});
+  plane.set_revision_listener({&wake, &testsupport::TestNotification::Notify});
+  plane.set_admitted_run_terminal_listener({&wake, [](void* state, const LivePhysicalTerminal&) noexcept { testsupport::TestNotification::Notify(state); }});
   incompatible_next_import = true;
   const testsupport::ScopedTestCleanup stop([&] {
    incompatible_next_import = false;
@@ -263,24 +255,22 @@ TEST_CASE("Device-compatible linear DMA-BUF traverses EGL and CUDA then renegoti
   REQUIRE(plane.start().running());
   LiveCompositeOutputLease output;
   {
-   std::unique_lock lock(wake.mutex);
-   REQUIRE(wake.changed.wait_for(lock, std::chrono::seconds(12), [&] {
+   REQUIRE(wake.Wait([&] {
     const auto revision = plane.newest_revision();
     return revision && plane.try_acquire_output(*revision, &output);
-   }));
+   }, std::chrono::seconds(12)));
   }
   REQUIRE_FALSE(incompatible_next_import.load());
   CHECK_FALSE(fixture.observations().dma);
   REQUIRE(output.view().capture.preview);
   std::array<std::uint8_t, 4> pixel{};
   REQUIRE(cudaMemcpy(pixel.data(), reinterpret_cast<const void*>(output.view().clean + 4), 4, cudaMemcpyDeviceToHost) == cudaSuccess);
-  const auto color = MonitorPattern::bgr(0, 1);  // Transform 5 transposes the monitor axes.
-  CHECK(pixel == std::array<std::uint8_t, 4>{color[2], color[1], color[0], 255});
+  // Transform 5 transposes the monitor axes.
+  CHECK(pixel == MonitorPattern::rgba(0, 1));
   std::move(output).Complete();
   fixture.remove_source();
   {
-   std::unique_lock lock(wake.mutex);
-   REQUIRE(wake.changed.wait_for(lock, std::chrono::seconds(8), [&] { return bool(plane.admitted_run_terminal()); }));
+   REQUIRE(wake.Wait([&] { return bool(plane.admitted_run_terminal()); }, std::chrono::seconds(8)));
   }
   const auto terminal = plane.admitted_run_terminal();
   CHECK(terminal->status().code == capture::StatusCode::kStreamError);
@@ -311,6 +301,11 @@ TEST_CASE("Device-compatible linear DMA-BUF traverses EGL and CUDA then renegoti
    REQUIRE(transfer.close().ok());
    CHECK(fixture.observations().monitor_selections == 1);
   }
+  const auto check_quarantine = [&](const capture::Status& failure) {
+   REQUIRE(failure.code == capture::StatusCode::kCudaError);
+   CHECK(transfer.close().message == failure.message);
+   CHECK(retirement.fact().occupancy == 1);
+  };
   SECTION("Unsafe registration retirement or EGL restoration retains physical custody") {
    const auto operation = GENERATE(TransferFault::Unregister, TransferFault::RegistrationAndRestore);
    const testsupport::ScopedTestCleanup reset_fault([] { fault = TransferFault::None; });
@@ -318,9 +313,7 @@ TEST_CASE("Device-compatible linear DMA-BUF traverses EGL and CUDA then renegoti
    fault = operation;
    const auto failed = transfer.prepare(capture::ScreenStorage::DmaBuf, {8, 7});
    REQUIRE(fault == TransferFault::None);
-   REQUIRE(failed.code == capture::StatusCode::kCudaError);
-   CHECK(transfer.close().message == failed.message);
-   CHECK(retirement.fact().occupancy == 1);
+   check_quarantine(failed);
    if (operation == TransferFault::Unregister) {
     CHECK(failed.message.find(cudaGetErrorString(cudaErrorInvalidResourceHandle)) != std::string::npos);
     CHECK(retirement.fact().first_failure == cudaErrorInvalidResourceHandle);
@@ -333,30 +326,28 @@ TEST_CASE("Device-compatible linear DMA-BUF traverses EGL and CUDA then renegoti
    source.source.request_stop();
    REQUIRE(source.terminal().ok());
   }
-  SECTION("Settled GL input can stop while the CUDA destination remains in terminal custody") {
+  SECTION("DMA destination custody survives completion or retirement-authority failure") {
+   const auto operation = GENERATE(TransferFault::Completion, TransferFault::Authority);
+   CAPTURE(operation);
    const testsupport::ScopedTestCleanup reset_fault([] { fault = TransferFault::None; });
    std::weak_ptr<const ScreenCopyTarget::Allocation> issued = slot;
    REQUIRE(transfer.submit(std::move(first), {1, 2, 7, 6}, {std::move(slot), 7, 6}).ok());
    source.source.request_stop();
-   fault = TransferFault::Completion;
-   const auto closed = transfer.close();
-   REQUIRE(closed.code == capture::StatusCode::kCudaError);
-   CHECK(transfer.close().message == closed.message);
-   CHECK(retirement.fact().occupancy == 1);
+   capture::Status failed;
+   if (operation == TransferFault::Completion) {
+    fault = operation;
+    failed = transfer.close();
+   } else {
+    failed = transfer.lose_authority(cudaErrorNotPermitted);
+   }
+   check_quarantine(failed);
    CHECK_FALSE(issued.expired());
-   REQUIRE(source.terminal().ok());
-  }
-  SECTION("Lost retirement authority retains the DMA read and its exact destination") {
-   std::weak_ptr<const ScreenCopyTarget::Allocation> issued = slot;
-   REQUIRE(transfer.submit(std::move(first), {1, 2, 7, 6}, {std::move(slot), 7, 6}).ok());
-   source.source.request_stop();
-   const auto failed = transfer.lose_authority(cudaErrorNotPermitted);
-   CHECK(failed.code == capture::StatusCode::kCudaError);
-   CHECK(transfer.close().message == failed.message);
-   CHECK(retirement.fact().occupancy == 1);
-   CHECK(retirement.fact().first_failure == cudaErrorNotPermitted);
-   CHECK_FALSE(issued.expired());
-   CHECK(source.terminal().message == failed.message);
+   if (operation == TransferFault::Completion) {
+    REQUIRE(source.terminal().ok());
+   } else {
+    CHECK(retirement.fact().first_failure == cudaErrorNotPermitted);
+    CHECK(source.terminal().message == failed.message);
+   }
   }
   SECTION("A failed output framebuffer preserves the negotiated input offer") {
    const testsupport::ScopedTestCleanup reset_fault([] { fault = TransferFault::None; });

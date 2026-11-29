@@ -1468,6 +1468,26 @@ mod tests {
         intent
     }
 
+    fn advance_inspection(
+        app: &mut App,
+        capture: &mut Capture,
+    ) -> (Intent, crate::generated::TrainingCheckpointInspection) {
+        app.advance_start();
+        let inspection = next_intent(
+            capture,
+            ApplicationIntentEndpoint::TrainingInspectCheckpoint,
+        );
+        let fact = app
+            .model
+            .workflow
+            .training
+            .as_ref()
+            .unwrap()
+            .inspection
+            .clone();
+        (inspection, fact)
+    }
+
     #[test]
     fn custom_file_results_apply_once_without_another_user_action() {
         use crate::application_codec::IntoApplicationValue;
@@ -2488,19 +2508,7 @@ mod tests {
             )),
         );
         app.settings.settle_success(&settled);
-        app.advance_start();
-        let inspection = next_intent(
-            &mut capture,
-            ApplicationIntentEndpoint::TrainingInspectCheckpoint,
-        );
-        let mut fact = app
-            .model
-            .workflow
-            .training
-            .as_ref()
-            .unwrap()
-            .inspection
-            .clone();
+        let (inspection, mut fact) = advance_inspection(&mut app, &mut capture);
         fact.generation += 1;
         fact.path = "/saved/run/session.json".into();
         fact.status = crate::generated::TrainingInspectionStatus::Ready;
@@ -2892,19 +2900,7 @@ mod tests {
         checkpoint.resumable = false;
         app.model.workflow.train_continuation.capability =
             crate::view_model::CheckpointCapability::Idle;
-        app.advance_start();
-        let inspection = next_intent(
-            &mut capture,
-            ApplicationIntentEndpoint::TrainingInspectCheckpoint,
-        );
-        let mut fact = app
-            .model
-            .workflow
-            .training
-            .as_ref()
-            .unwrap()
-            .inspection
-            .clone();
+        let (inspection, mut fact) = advance_inspection(&mut app, &mut capture);
         fact.path = checkpoint.path.clone();
         fact.generation = 1;
         fact.status = crate::generated::TrainingInspectionStatus::Running;

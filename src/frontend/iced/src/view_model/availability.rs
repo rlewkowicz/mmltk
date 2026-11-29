@@ -21,6 +21,10 @@ impl ApplicationModel {
             && !self.has_pending(ApplicationIntentEndpoint::SettingsReset)
     }
 
+    pub fn workflow_settings_edit_available(&self, feature: FeatureId) -> bool {
+        self.settings_edit_available() && !self.primary_action_active(feature)
+    }
+
     pub fn settings_reset_available(&self) -> bool {
         self.settings_edit_available() && !self.native_settings_unsettled()
     }

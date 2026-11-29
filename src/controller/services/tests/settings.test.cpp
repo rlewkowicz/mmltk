@@ -1770,15 +1770,18 @@ TEST_CASE("validation lane count survives flat and nested settings persistence",
 }
 TEST_CASE("Workflow precision persists explicit choices and migrates prior AMP flags", "[settings][precision]") {
  namespace rf = mmltk::backend::models::rfdetr;
+ const auto check_precision = [](const auto& restored, rf::ComputePrecision expected) {
+  CHECK(restored.workflows.train.request.precision == expected);
+  CHECK(restored.workflows.validate.request.precision == expected);
+  CHECK(restored.workflows.predict.request.precision == expected);
+ };
  for (const auto precision : {rf::ComputePrecision::Float32, rf::ComputePrecision::Float16, rf::ComputePrecision::BFloat16}) {
   auto state = default_gui_settings_state();
   state.workflows.train.request.precision = state.workflows.validate.request.precision = state.workflows.predict.request.precision = precision;
   const auto json = snapshot_gui_settings(state);
   auto restored = default_gui_settings_state();
   apply_gui_settings(json, restored);
-  CHECK(restored.workflows.train.request.precision == precision);
-  CHECK(restored.workflows.validate.request.precision == precision);
-  CHECK(restored.workflows.predict.request.precision == precision);
+  check_precision(restored, precision);
  }
  for (const bool enabled : {false, true}) {
   auto json = snapshot_gui_settings(default_gui_settings_state());
@@ -1791,8 +1794,6 @@ TEST_CASE("Workflow precision persists explicit choices and migrates prior AMP f
   auto restored = default_gui_settings_state();
   apply_gui_settings(json, restored);
   const auto expected = enabled ? rf::ComputePrecision::Float16 : rf::ComputePrecision::Float32;
-  CHECK(restored.workflows.train.request.precision == expected);
-  CHECK(restored.workflows.validate.request.precision == expected);
-  CHECK(restored.workflows.predict.request.precision == expected);
+  check_precision(restored, expected);
  }
 }

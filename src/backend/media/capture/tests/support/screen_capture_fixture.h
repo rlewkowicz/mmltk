@@ -26,6 +26,10 @@ struct MonitorPattern final {
  // Large uniform cells survive preview fitting and GPU texture filtering.
  bool tiled = false;
  std::array<std::uint8_t, 3> pixel(unsigned x, unsigned y) const { return tiled ? bgr(17 * (x / 32) + 5, 13 * (y / 32) + 7) : bgr(x, y); }
+ static std::array<std::uint8_t, 4> rgba(unsigned x, unsigned y) {
+  const auto color = bgr(x, y);
+  return {color[2], color[1], color[0], 255};
+ }
  static std::array<std::uint8_t, 3> bgr(unsigned x, unsigned y) {
   return {static_cast<std::uint8_t>((3 * x + y) % 251), static_cast<std::uint8_t>((x + 5 * y) % 241), static_cast<std::uint8_t>((7 * x + 3 * y) % 239)};
  }

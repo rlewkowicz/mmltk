@@ -1,3 +1,4 @@
+#include "src/backend/media/capture/detail/pipewire_support.h"
 #include "src/backend/media/capture/tests/support/screen_producer.h"
 #include <pipewire/pipewire.h>
 #include <spa/param/video/format-utils.h>
@@ -144,11 +145,9 @@ struct ScreenProducer::Impl {
   auto* buffer_parameters = static_cast<spa_pod*>(spa_pod_builder_add_object(&b, SPA_TYPE_OBJECT_ParamBuffers, SPA_PARAM_Buffers, SPA_PARAM_BUFFERS_buffers, SPA_POD_CHOICE_RANGE_Int(4, 3, 8),
    SPA_PARAM_BUFFERS_blocks, SPA_POD_Int(1), SPA_PARAM_BUFFERS_size, SPA_POD_Int(stride * pattern.height + 16), SPA_PARAM_BUFFERS_stride, SPA_POD_Int(stride), SPA_PARAM_BUFFERS_dataType,
    SPA_POD_CHOICE_FLAGS_Int(1 << (dma ? SPA_DATA_DmaBuf : SPA_DATA_MemFd))));
-  auto meta = [&](unsigned type, int size) {
-   return static_cast<const spa_pod*>(spa_pod_builder_add_object(&b, SPA_TYPE_OBJECT_ParamMeta, SPA_PARAM_Meta, SPA_PARAM_META_type, SPA_POD_Id(type), SPA_PARAM_META_size, SPA_POD_Int(size)));
-  };
   const spa_pod* params[]{
-   buffer_parameters, meta(SPA_META_VideoCrop, sizeof(spa_meta_region)), meta(SPA_META_VideoTransform, sizeof(spa_meta_videotransform)), meta(SPA_META_Header, sizeof(spa_meta_header))
+   buffer_parameters, detail::metadata_parameter(b, SPA_META_VideoCrop, sizeof(spa_meta_region)), detail::metadata_parameter(b, SPA_META_VideoTransform, sizeof(spa_meta_videotransform)),
+   detail::metadata_parameter(b, SPA_META_Header, sizeof(spa_meta_header))
   };
   check(pw_stream_update_params(stream, params, std::size(params)) >= 0, "configure producer buffers");
  }
@@ -362,8 +361,10 @@ struct ScreenProducer::Impl {
    };
    return callbacks;
   }();
+  // CLEANUP-OFF: These independent C listener registrations bind different callback tables and loop owners.
   pw_core_add_listener(core, &core_hook, &core_events, this);
   registry = pw_core_get_registry(core, PW_VERSION_REGISTRY, 0);
+  // CLEANUP-ON
   check(registry != nullptr, "open fixture registry");
   static const pw_registry_events registry_events{.version = PW_VERSION_REGISTRY_EVENTS, .global = [](void* data, unsigned global_id, unsigned, const char* type, unsigned, const spa_dict* props) {
    handle(data, [&](Impl& s) { s.global(global_id, type, props); });
@@ -427,9 +428,7 @@ struct ScreenProducer::Impl {
   if (started) pw_thread_loop_stop(loop);
   remove();
   if (cadence) pw_loop_destroy_source(pw_thread_loop_get_loop(loop), cadence);
-  if (registry) pw_proxy_destroy(reinterpret_cast<pw_proxy*>(registry));
-  if (core) pw_core_disconnect(core);
-  if (context) pw_context_destroy(context);
+  detail::disconnect_pipewire(registry, core, context);
   if (loop) pw_thread_loop_destroy(loop);
   first_dma.reset();
   if (gbm) gbm_device_destroy(gbm);

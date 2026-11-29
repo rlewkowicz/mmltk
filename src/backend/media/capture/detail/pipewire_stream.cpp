@@ -1,3 +1,4 @@
+#include "src/backend/media/capture/detail/pipewire_support.h"
 #include "src/backend/media/capture/detail/pipewire_stream.h"
 #include "src/common/io/scoped_fd.h"
 #include <pipewire/pipewire.h>
@@ -313,14 +314,11 @@ struct PipeWireStream::Impl {
   alignas(8) std::array<std::uint8_t, 1024> bytes{};
   spa_pod_builder b = SPA_POD_BUILDER_INIT(bytes.data(), bytes.size());
   const spa_pod* params[4]{};
-  auto meta = [&](unsigned type, int size) {
-   return static_cast<const spa_pod*>(spa_pod_builder_add_object(&b, SPA_TYPE_OBJECT_ParamMeta, SPA_PARAM_Meta, SPA_PARAM_META_type, SPA_POD_Id(type), SPA_PARAM_META_size, SPA_POD_Int(size)));
-  };
   params[0] = static_cast<const spa_pod*>(spa_pod_builder_add_object(&b, SPA_TYPE_OBJECT_ParamBuffers, SPA_PARAM_Buffers, SPA_PARAM_BUFFERS_buffers, SPA_POD_CHOICE_RANGE_Int(4, 3, max_buffers),
    SPA_PARAM_BUFFERS_dataType, SPA_POD_CHOICE_FLAGS_Int(1 << (dma ? SPA_DATA_DmaBuf : SPA_DATA_MemFd))));
-  params[1] = meta(SPA_META_Header, sizeof(spa_meta_header));
-  params[2] = meta(SPA_META_VideoTransform, sizeof(spa_meta_videotransform));
-  params[3] = meta(SPA_META_VideoCrop, sizeof(spa_meta_region));
+  params[1] = detail::metadata_parameter(b, SPA_META_Header, sizeof(spa_meta_header));
+  params[2] = detail::metadata_parameter(b, SPA_META_VideoTransform, sizeof(spa_meta_videotransform));
+  params[3] = detail::metadata_parameter(b, SPA_META_VideoCrop, sizeof(spa_meta_region));
   check(pw_stream_update_params(stream, params, 4), "negotiate buffer layout");
   if (changed) changed();
  }
@@ -571,8 +569,10 @@ struct PipeWireStream::Impl {
    };
    return callbacks;
   }();
+  // CLEANUP-OFF: These independent C listener registrations bind different callback tables and loop owners.
   pw_core_add_listener(core, &core_hook, &core_events, this);
   registry = pw_core_get_registry(core, PW_VERSION_REGISTRY, 0);
+  // CLEANUP-ON
   if (!registry) return stream_error("open remote registry");
   static const pw_registry_events registry_events{
    .version = PW_VERSION_REGISTRY_EVENTS, .global = [](void* data, std::uint32_t id, std::uint32_t permissions, const char* type, std::uint32_t version, const spa_dict* props) {
@@ -657,9 +657,7 @@ struct PipeWireStream::Impl {
   if (stream) pw_stream_destroy(stream);
   forget_link();
   if (monitor) pw_proxy_destroy(reinterpret_cast<pw_proxy*>(monitor));
-  if (registry) pw_proxy_destroy(reinterpret_cast<pw_proxy*>(registry));
-  if (core) pw_core_disconnect(core);
-  if (context) pw_context_destroy(context);
+  detail::disconnect_pipewire(registry, core, context);
   if (loop) {
    pw_loop_leave(loop);
    pw_loop_destroy(loop);

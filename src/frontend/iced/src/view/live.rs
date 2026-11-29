@@ -94,8 +94,7 @@ impl Component {
         width: f32,
     ) -> Element<'a, Message> {
         let settings_edit_available = settings.draft.is_some()
-            && model.settings_edit_available()
-            && !model.primary_action_active(crate::generated::FeatureId::Live);
+            && model.workflow_settings_edit_available(crate::generated::FeatureId::Live);
         let draft = settings
             .draft
             .as_ref()

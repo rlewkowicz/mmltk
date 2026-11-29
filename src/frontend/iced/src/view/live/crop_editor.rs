@@ -456,6 +456,7 @@ impl Widget<Message, Theme, iced::Renderer> for Overlay<'_> {
         }
     }
 
+    // CLEANUP-OFF: Iced Widget requires this exact update signature for each independent widget.
     fn update(
         &mut self,
         tree: &mut widget::Tree,
@@ -466,6 +467,7 @@ impl Widget<Message, Theme, iced::Renderer> for Overlay<'_> {
         shell: &mut Shell<'_, Message>,
         viewport: &Rectangle,
     ) {
+        // CLEANUP-ON
         self.input(
             tree.state.downcast_mut::<Option<Drag>>(),
             event,
