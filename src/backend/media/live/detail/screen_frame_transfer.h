@@ -1,4 +1,5 @@
 #pragma once
+#include "src/backend/imaging/visual_geometry.h"
 #include "src/backend/media/capture/screen_capture_session.h"
 #include <cuda_runtime_api.h>
 #include "src/frameworks/gpu/cuda/terminal_cuda_retirement_authority.h"
@@ -32,7 +33,7 @@ public:
  const std::vector<capture::ScreenDmaFormat>& dma_formats() const;
  // On kUnsupported the settled lease has already requested renegotiation.
  // Operational and settlement failures are terminal.
- capture::Status submit(capture::ScreenFrameLease, capture::CaptureRegion, ScreenCopyTarget);
+ capture::Status submit(capture::ScreenFrameLease, imaging::VisualRegion, ScreenCopyTarget);
  capture::Status settle();
  // Final physical release in the same Live CUDA scope. Repeated close returns
  // the original retirement result, including any installed terminal custody.

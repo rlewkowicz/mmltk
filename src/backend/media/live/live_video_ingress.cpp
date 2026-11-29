@@ -118,7 +118,6 @@ bool LiveVideoIngress::ingest_screen(capture::ScreenFrameLease lease, ScreenFram
  auto* slot = reserve();
  if (!slot) return false;
  const auto& source = lease.frame();
- const auto r = output.capture.sampled;
  const auto extent = output.extent;
  slot->metadata = {.frame = frame, .capture_identity = source.geometry.identity, .region = {0, 0, extent.width, extent.height}, .capture = output.capture, .captured_ns = source.capture_ns};
  auto scope = cuda_.scope();
@@ -126,7 +125,7 @@ bool LiveVideoIngress::ingest_screen(capture::ScreenFrameLease lease, ScreenFram
   publish_slot(*slot, SlotState::Terminal);
   return true;
  }
- auto status = transfer.submit(std::move(lease), {r.x, r.y, r.width, r.height}, {slot->target, extent.width, extent.height});
+ auto status = transfer.submit(std::move(lease), output.capture.sampled, {slot->target, extent.width, extent.height});
  if (!status.ok()) {
   publish_slot(*slot, SlotState::Free);
   if (status.code != capture::StatusCode::kUnsupported) publish_failure(std::move(status));

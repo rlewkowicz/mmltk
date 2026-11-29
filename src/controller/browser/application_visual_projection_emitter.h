@@ -1,6 +1,9 @@
 #pragma once
+#include <concepts>
+#include <meta>
 #include <string>
 #include <string_view>
+#include "src/backend/imaging/visual_geometry.h"
 #include "src/controller/browser/application_outer_routing_emitter.h"
 #include "src/controller/presentation/visual_source_projection.h"
 namespace mmltk::controller::browser {
@@ -24,7 +27,7 @@ void emit_visual_geometry_scale(Writer& writer) {
  auto& output = writer.output();
  writer.reserve("impl " + type, "checked_scale", "canonical checked pixel geometry");
  output << "impl " << type << " { pub fn checked_scale(&self, scale: u32) -> Option<Self> { Some(Self {\n";
- visit_visual_geometry_members<Geometry>([&]<std::meta::info Member>() {
+ backend::imaging::visit_visual_geometry_members<Geometry>([&]<std::meta::info Member>() {
   const auto field = writer.identifier(std::meta::identifier_of(Member), false);
   output << field << ": self." << field << ".checked_mul(scale)?,\n";
  });

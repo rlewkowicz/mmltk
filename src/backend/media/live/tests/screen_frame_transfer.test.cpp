@@ -42,7 +42,7 @@ extern "C" GLenum __wrap_glCheckFramebufferStatus(GLenum target) {
 namespace mmltk::backend::media::live {
 namespace {
 using namespace capture::test_support;
-using capture::CaptureRegion;
+using imaging::VisualRegion;
 constexpr unsigned pitch=400, slot_width=128, slot_height=64;
 using Rows=std::array<std::uint8_t,pitch*slot_height>;
 using Allocation=std::shared_ptr<const ScreenCopyTarget::Allocation>;
@@ -55,7 +55,7 @@ Allocation make_slot() {
  auto slot=std::make_shared<Slot>();
  return {slot,&slot->view};
 }
-void verify(ScreenFrameTransfer& transfer, const Allocation& slot, capture::ScreenFrameLease input, const MonitorPattern& pattern, CaptureRegion crop, unsigned width, unsigned height, bool neutral=false) {
+void verify(ScreenFrameTransfer& transfer, const Allocation& slot, capture::ScreenFrameLease input, const MonitorPattern& pattern, VisualRegion crop, unsigned width, unsigned height, bool neutral=false) {
  REQUIRE(cudaMemsetAsync(slot->bgr,0xaa,sizeof(Rows),slot->stream)==cudaSuccess);
  const auto status=transfer.submit(std::move(input),crop,{slot,width,height});
  INFO(status.message);
@@ -159,7 +159,7 @@ TEST_CASE("Screen destination and issuing stream survive the caller through phys
   auto slot=make_slot();
   issued=slot;
   auto ready=source.frame();
-  const CaptureRegion crop{2,3,100,52};
+  const VisualRegion crop{2,3,100,52};
   REQUIRE(transfer.submit(std::move(ready),crop,{slot,slot_width+1,1}).code==capture::StatusCode::kInvalidArgument);
   // Exercise high-water growth past a page and subsequent smaller reuse
   // against the same slot, with independently computed pixels and padding.

@@ -1,5 +1,5 @@
 #pragma once
-#include "src/backend/imaging/resample/visual_geometry.h"
+#include "src/backend/imaging/visual_geometry.h"
 #include "src/frameworks/reflection/reflected_declarations.h"
 #include <cstdint>
 #include <variant>

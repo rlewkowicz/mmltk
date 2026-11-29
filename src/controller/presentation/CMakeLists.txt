@@ -16,13 +16,14 @@ mmltk_register_ordinary_sources(
     visual_document.cpp)
 target_link_libraries(mmltk_controller_visual_contract
     PUBLIC
+        mmltk::backend::imaging::primitives
         mmltk::controller::application_boundary
         mmltk::controller::contracts
         mmltk::frameworks::gpu
         mmltk::frameworks::reflection
         mmltk::frameworks::serialization)
-target_link_libraries(mmltk_controller_visual_contract PRIVATE
-    mmltk::backend::imaging::primitives)
+mmltk_link_declarations(mmltk_controller_visual_contract PUBLIC
+    mmltk::backend::imaging::resample)
 mmltk_register_header_isolation(mmltk_controller_visual_contract)
 
 add_library(mmltk_controller_visual_runtime STATIC)

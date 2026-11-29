@@ -13,6 +13,7 @@
 #include "src/test_support/filesystem_test_utils.hpp"
 #include "src/frameworks/gpu/tests/fake_image_backend.h"
 #include "src/backend/imaging/upscale/upscale_execution.h"
+#include "src/backend/imaging/visual_geometry.h"
 #include "src/common/system/runtime_paths.h"
 #include "src/common/io/scoped_fd.h"
 #include "src/controller/presentation/presentation_system.h"
@@ -40,6 +41,7 @@
 #include <initializer_list>
 #include <limits>
 #include <memory>
+#include <meta>
 #include <optional>
 #include <ranges>
 #include <span>
@@ -1714,13 +1716,14 @@ TEST_CASE("Upscale copies the admitted exact revision before a source update can
  CHECK(*reinterpret_cast<const std::uint8_t*>(product.plane(0U).plane().data) == 11U);
 }
 TEST_CASE("Upscale derives a checked fixed output envelope") {
+ using backend::imaging::checked_visual_scale;
  constexpr auto scale = UpscaleImageMetadata::output_scale;
  CHECK((checked_visual_scale(VisualRegion{2U, 3U, 5U, 7U}, scale) == VisualRegion{8U, 12U, 20U, 28U}));
  CHECK((checked_visual_scale(VisualRegion{}, scale) == VisualRegion{}));
  CHECK((checked_visual_scale(VisualExtent{1U, 2U}, 0U) == VisualExtent{}));
  const auto boundary = std::numeric_limits<std::uint32_t>::max() / scale;
  CHECK((checked_visual_scale(VisualExtent{boundary, boundary}, scale) == VisualExtent{boundary * scale, boundary * scale}));
- visit_visual_geometry_members<VisualRegion>([&]<std::meta::info Member>() {
+ backend::imaging::visit_visual_geometry_members<VisualRegion>([&]<std::meta::info Member>() {
   VisualRegion region{1U, 1U, 1U, 1U};
   region.[:Member:] = boundary + 1U;
   CHECK_FALSE(checked_visual_scale(region, scale));

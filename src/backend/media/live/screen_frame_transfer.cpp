@@ -20,7 +20,6 @@
 
 namespace mmltk::backend::media::live {
 namespace {
-using capture::CaptureRegion;
 using capture::ScreenFrame;
 using capture::Status;
 using capture::StatusCode;
@@ -34,7 +33,7 @@ Status graphics_error(const char* action, unsigned error, StatusCode code=Status
 struct Point { int x, y; };
 struct Sampling {
  Point origin, dx, dy;
- Sampling(const capture::ScreenGeometry& g, CaptureRegion crop) {
+ Sampling(const capture::ScreenGeometry& g, imaging::VisualRegion crop) {
   const int w = static_cast<int>(g.visible.width), h = static_cast<int>(g.visible.height);
   switch (g.transform % 4U) {
    case 0: origin={0,0}; dx={1,0}; dy={0,1}; break;
@@ -228,7 +227,7 @@ struct ScreenFrameTransfer::Impl {
   }
   return {};
  }
- Status shm(const ScreenFrame& frame, CaptureRegion crop, const Sampling& map) {
+ Status shm(const ScreenFrame& frame, imaging::VisualRegion crop, const Sampling& map) {
   const auto& dst=*target.allocation;
   const std::size_t row = static_cast<std::size_t>(target.width)*3;
   if (auto status=prepare_pages(row*target.height); !status.ok()) return status;
@@ -251,7 +250,7 @@ struct ScreenFrameTransfer::Impl {
   pending = true;
   return checked(cudaMemcpy2DAsync(dst.bgr,dst.pitch,staging,row,row,target.height,cudaMemcpyHostToDevice,dst.stream),"upload sampled screen");
  }
- Status draw(const ScreenFrame& frame, CaptureRegion crop, const Sampling& map) {
+ Status draw(const ScreenFrame& frame, imaging::VisualRegion crop, const Sampling& map) {
   const auto& dst=*target.allocation;
   constexpr std::array fd{EGL_DMA_BUF_PLANE0_FD_EXT,EGL_DMA_BUF_PLANE1_FD_EXT,EGL_DMA_BUF_PLANE2_FD_EXT,EGL_DMA_BUF_PLANE3_FD_EXT};
   constexpr std::array offset{EGL_DMA_BUF_PLANE0_OFFSET_EXT,EGL_DMA_BUF_PLANE1_OFFSET_EXT,EGL_DMA_BUF_PLANE2_OFFSET_EXT,EGL_DMA_BUF_PLANE3_OFFSET_EXT};
@@ -445,7 +444,7 @@ capture::Status ScreenFrameTransfer::settle() {
  if (!status.ok()) quarantine(status);
  return status;
 }
-capture::Status ScreenFrameTransfer::submit(capture::ScreenFrameLease lease, CaptureRegion crop, ScreenCopyTarget dst) {
+capture::Status ScreenFrameTransfer::submit(capture::ScreenFrameLease lease, imaging::VisualRegion crop, ScreenCopyTarget dst) {
  if (auto s=settle(); !s.ok()) return s;
  if (!impl_) return {StatusCode::kNotRunning,"screen transfer is closed"};
  if (!lease || !dst.allocation || !dst.allocation->bgr || !dst.allocation->stream || !dst.width || !dst.height ||
@@ -454,7 +453,7 @@ capture::Status ScreenFrameTransfer::submit(capture::ScreenFrameLease lease, Cap
   return {StatusCode::kInvalidArgument,"invalid screen transfer destination"};
  const auto& frame=lease.frame();
  const auto& geometry=frame.geometry;
- if (!crop.width || !crop.height || crop.x>geometry.width() || crop.y>geometry.height() || crop.width>geometry.width()-crop.x || crop.height>geometry.height()-crop.y)
+ if (!crop.fits_within({geometry.width(), geometry.height()}))
   return {StatusCode::kInvalidArgument,"screen crop exceeds source geometry"};
  Sampling mapping(geometry,crop);
  impl_->target=std::move(dst);

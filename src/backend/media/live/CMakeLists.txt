@@ -50,7 +50,7 @@ target_include_directories(mmltk_backend_media_live PRIVATE ${CMAKE_CURRENT_SOUR
 target_link_libraries(mmltk_backend_media_live
     PUBLIC
         mmltk::backend::imaging::annotation
-        mmltk::backend::imaging::resample
+        mmltk::backend::imaging::primitives
         mmltk::backend::media::capture
         mmltk::backend::ml::runtime
         mmltk::frameworks::gpu

@@ -1,5 +1,6 @@
 #include "src/controller/presentation/workspace_input.h"
 #include "src/controller/subsystems/upscale/upscale_system.h"
+#include "src/backend/imaging/visual_geometry.h"
 #include "src/controller/presentation/visual_runtime_owner.h"
 #include "src/frameworks/gpu/image/image_failure.h"
 #include "src/frameworks/gpu/runtime/system_image_runtime.h"
@@ -16,7 +17,7 @@ import mmltk.backend.imaging.upscale.image_upscaler;
 import mmltk.backend.imaging.raster;
 namespace mmltk::controller {
 VisualExtent checked_upscale_output_extent(const VisualExtent source) {
- const auto result = checked_visual_scale(source, UpscaleImageMetadata::output_scale);
+ const auto result = backend::imaging::checked_visual_scale(source, UpscaleImageMetadata::output_scale);
  if (!source.valid() || !result) throw contracts::InvalidIntentError("Upscale four-times extent is invalid or overflows");
  return *result;
 }
@@ -24,8 +25,7 @@ VisualExtent restored_upscale_input_extent(const VisualFrame& frame) {
  const auto extent = frame.extent;
  if (!extent.valid()) throw contracts::InvalidIntentError("Upscale input extent is invalid");
  const VisualRegion full{0U, 0U, extent.width, extent.height};
- if (frame.content.valid() &&
-     (frame.content.x > extent.width || frame.content.y > extent.height || frame.content.width > extent.width - frame.content.x || frame.content.height > extent.height - frame.content.y))
+ if (frame.content.valid() && !frame.content.fits_within(extent))
   throw contracts::InvalidIntentError("Upscale content is outside the input extent");
  if (frame.resize_mode != mmltk::backend::imaging::resample::ImageResizeMode::Stretch || !frame.source_extent.valid() || (frame.content.valid() && frame.content != full)) return extent;
  const auto wide = static_cast<std::uint64_t>(extent.width) * frame.source_extent.height;
@@ -427,7 +427,7 @@ public:
   const auto prepared_extent = restored_upscale_input_extent(request.source);
   const auto target = checked_upscale_output_extent(prepared_extent);
   const auto prepared_content = prepared_extent == request.source.extent ? request.source.content : VisualRegion{0U, 0U, prepared_extent.width, prepared_extent.height};
-  const auto content = checked_visual_scale(prepared_content, UpscaleImageMetadata::output_scale);
+  const auto content = backend::imaging::checked_visual_scale(prepared_content, UpscaleImageMetadata::output_scale);
   if (!content) throw contracts::InvalidIntentError("Upscale content geometry overflows");
   if (target.width > settings_.maximum_width || target.height > settings_.maximum_height || target.width > static_cast<std::uint32_t>(std::numeric_limits<int>::max()) ||
       target.height > static_cast<std::uint32_t>(std::numeric_limits<int>::max()))

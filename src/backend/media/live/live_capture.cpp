@@ -6,10 +6,8 @@
 namespace mmltk::backend::media::live {
 bool LiveCaptureFacts::admits(const LiveCrop& crop) const noexcept {
  const auto& area = crop.region;
- return mode == LiveCaptureMode::Editing && identity == crop.identity && area.valid() &&
-        area.width <= maximum_crop.width && area.height <= maximum_crop.height &&
-        area.width <= source_extent.width && area.height <= source_extent.height &&
-        area.x <= source_extent.width - area.width && area.y <= source_extent.height - area.height;
+ return mode == LiveCaptureMode::Editing && identity == crop.identity && area.fits_within(source_extent) &&
+        area.width <= maximum_crop.width && area.height <= maximum_crop.height;
 }
 
 bool LiveScreenRegion::observe(const capture::ScreenGeometry& source) {
