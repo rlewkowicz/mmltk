@@ -954,7 +954,12 @@ impl State {
                 driver,
                 crate::view::navigation::stable_id(FeatureId::Live),
             ),
-            Stage::UpscaleLive if active == FeatureId::Live => {
+            Stage::UpscaleLive
+                if active == FeatureId::Live
+                    && model.upscale_start_available()
+                    && model.viewer_base_source().map(|(frame, _)| frame)
+                        == self.retained_frame.as_ref() =>
+            {
                 control(widgets, driver, "live.upscale.basic")
             }
             Stage::UpscaledLive

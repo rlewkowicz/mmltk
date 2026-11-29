@@ -744,7 +744,8 @@ test('rendered numeric paste focuses and selects before one ordinary paste short
 
 test('numeric keyboard entry allows a render frame between characters and stops on cancellation', t => {
   const f = canvasFixture(t, true);
-  browser.mmltkIntegrationReplaceNumber(20, 30, '9999', 20);
+  const completed = [];
+  browser.mmltkIntegrationReplaceNumber(20, 30, '9999', 20, result => completed.push(result));
   f.flushMicrotasks();
   for (let i = 0; i < 3; i++) f.frames.shift()();
   const characters = () => f.keys.filter(([type, key]) => type === 'keydown' && key === '9');
@@ -755,12 +756,14 @@ test('numeric keyboard entry allows a render frame between characters and stops 
   browser.mmltkIntegrationCancelNumberEdit();
   f.flushFrames();
   assert.equal(characters().length, 2);
+  assert.deepEqual(completed, [false]);
   assert.equal(f.reports.some(record => record.detail === 'keyboard'), false);
-  browser.mmltkIntegrationReplaceNumber(20, 30, '9999', 20);
+  browser.mmltkIntegrationReplaceNumber(20, 30, '9999', 20, result => completed.push(result));
   f.flushMicrotasks();
   f.flushFrames();
   assert.equal(characters().length, 6);
   assert.equal(f.reports.filter(record => record.detail === 'keyboard').length, 1);
+  assert.deepEqual(completed, [false, true]);
 });
 
 for (const finish of ['cancel', 'reset', 'disable']) {
@@ -1757,7 +1760,7 @@ test('screen canvas evidence retains source coordinates and expires with its GPU
   const fields = `{"session":${revision+1n},"input":${previous},"product":${revision},"presentation":${revision+2n},"coordinates":${revision+3n},"graphics":{"frame_revision":${revision}}}`;
   const outcomes = [];
   const probe = host => browser.mmltkIntegrationScreenPixels(browser.mmltkIntegrationProbe(control),
-    key,'Initial',fields,facts,image,crop,host,(...outcome) => outcomes.push(outcome));
+    key,'Initial',fields,facts,image,crop,[],[],host,(...outcome) => outcomes.push(outcome));
   const draw = selected => browser.mmltkIntegrationReceipt(control, selected, Number(revision), 11);
   draw(key);
   probe(false);
@@ -1787,6 +1790,18 @@ test('screen canvas evidence retains source coordinates and expires with its GPU
   assert.equal(f.allocations.copies,1);
   assert.deepEqual(new Set(record.samples.map(p => p[2])),new Set(['clean','shaded','handle']));
   for (const [x,y] of record.samples) assert.ok(x>=0 && y>=0 && x<1024 && y<768);
+
+  for (const [boxes,joints] of [[[],[40,328,56,344]],[[0,320,160,640],[]]]) {
+    browser.mmltkIntegrationScreenPixels(browser.mmltkIntegrationProbe(control),
+      key,'Center',fields,[1,1024,768,192,64,640,640,1,0,160,96],image,crop,
+      boxes,joints,false,(...outcome) => outcomes.push(outcome));
+    f.flushFrames();
+    assert.equal(outcomes.pop()[0],'observed');
+    const analyzed = f.reports.at(-1);
+    assert.ok(analyzed.samples.filter(sample => sample[2] === 'clean').length >= 4);
+    assert.equal(analyzed.samples.filter(sample => sample[2] === 'edge').length,2);
+    assert.ok(analyzed.samples.every(([x,y]) => Math.abs(x-240)>8 || Math.abs(y-400)>8));
+  }
 
   const reported = f.reports.length;
   f.sampling.pixel = () => {

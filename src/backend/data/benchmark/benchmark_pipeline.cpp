@@ -1819,21 +1819,26 @@ void BenchmarkCompilePipeline::write_remaining(BenchmarkSplitWriter& writer, con
   const auto& root = split.sources.at(image.source_index).root;
   if (!image_slot(root, image.source_image_id)) bind_slot(root, image.source_image_id, writer, static_cast<std::uint32_t>(i));
  }
+ std::exception_ptr failure;
  const auto withdraw = [&] {
   Impl::Job* discarded = nullptr;
   {
    const std::lock_guard lock(impl_->mutex);
    for (auto index : slots) {
-    const auto [root, id] = writer.identity(index);
-    auto& slot = impl_->images.source(root).images.at(id);
-    if (!slot.submitted || slot.job.done || slot.job.independent) continue;
-    slot.job.handle.cancel();
-    impl_->pixels.detach(slot.job, discarded);
+    try {
+     const auto [root, id] = writer.identity(index);
+     auto& slot = impl_->images.source(root).images.at(id);
+     if (!slot.submitted || slot.job.done || slot.job.independent) continue;
+     slot.job.handle.cancel();
+     impl_->pixels.detach(slot.job, discarded);
+    } catch (...) {
+     // A malformed member must not bypass retirement of the valid members.
+     if (!failure) failure = std::current_exception();
+    }
    }
   }
   impl_->settle_list(discarded, impl_->retired_failure);
  };
- std::exception_ptr failure;
  try {
   const std::lock_guard lock(impl_->mutex);
   impl_->check_admission();
@@ -1850,8 +1855,8 @@ void BenchmarkCompilePipeline::write_remaining(BenchmarkSplitWriter& writer, con
  }
  impl_->wake();
  for (auto index : slots) {
-  const auto [root, id] = writer.identity(index);
   try {
+   const auto [root, id] = writer.identity(index);
    image_completion(root, id).wait();
   } catch (...) {
    // A source-local retirement or unreadable body does not withdraw accepted

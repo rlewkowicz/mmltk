@@ -1845,7 +1845,7 @@ mod tests {
     }
 
     #[test]
-    fn confidence_delivery_retains_scenario_and_stage_ownership() {
+    fn workflow_input_delivery_retains_scenario_and_stage_ownership() {
         let mut fixture = crate::integration_control::ProbeFixture::new("workflows");
         let controller = &mut fixture.controller;
         controller.driver.phase = Phase::Workflows(Step::ConfidenceReady(0));
@@ -1865,6 +1865,26 @@ mod tests {
             Phase::Workflows(Step::ConfidenceReady(0))
         );
         let _ = controller.update(delivered(generation, 0, false));
+        assert_eq!(controller.driver.phase, Phase::Failed);
+
+        use super::live_screen::{Check, Stage};
+        let pending = Phase::Workflows(Step::Screen(Stage::FieldPending(Check::Width)));
+        let screen = |generation, check, success| Message::Scoped {
+            generation,
+            receipt: None,
+            message: Box::new(Message::ScreenInputDelivered(check, success)),
+        };
+        controller.driver.phase = pending.clone();
+        let _ = controller.update(screen(generation.wrapping_sub(1), Check::Width, true));
+        let _ = controller.update(screen(generation, Check::Typed, true));
+        assert_eq!(controller.driver.phase, pending);
+        let _ = controller.update(screen(generation, Check::Width, true));
+        assert_eq!(
+            controller.driver.phase,
+            Phase::Workflows(Step::Screen(Stage::Reveal(Check::Width)))
+        );
+        controller.driver.phase = pending;
+        let _ = controller.update(screen(generation, Check::Width, false));
         assert_eq!(controller.driver.phase, Phase::Failed);
     }
 

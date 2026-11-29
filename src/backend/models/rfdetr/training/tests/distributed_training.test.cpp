@@ -1,4 +1,5 @@
-#include <catch2/catch_test_macros.hpp>
+#include "src/backend/ml/torch/tests/catch_support.h"
+#include <c10/cuda/CUDACachingAllocator.h>
 #include "src/frameworks/process/subprocess_utils.h"
 #include "src/test_support/cuda_test_utils.hpp"
 #include <array>
@@ -33,6 +34,9 @@ std::array<int, 2> selected_devices(int count) {
  return devices;
 }
 auto start_distributed_workers(const std::filesystem::path& store, const std::array<int, 2>& devices, const std::string& scenario) {
+ // Earlier in-process cases retain idle device allocations. Return those
+ // reservations before the independent ranks need the same GPUs.
+ c10::cuda::CUDACachingAllocator::emptyCache();
  std::array<std::future<process::CapturedChildProcessResult>, 2> children;
  for (std::size_t rank = 0; rank < children.size(); ++rank)
   children[rank] = std::async(std::launch::async, [store, devices, scenario, rank] {

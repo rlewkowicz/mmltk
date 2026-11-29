@@ -505,6 +505,7 @@ pub(super) fn replace_number_input(
         f64::from(bounds.y + bounds.height * 0.5),
         value,
         selection_length,
+        &wasm_bindgen::JsValue::UNDEFINED,
     ) == 1
 }
 

@@ -77,6 +77,7 @@ pub(crate) enum Stage {
     Begin(Check),
     Drag(Check),
     Field(Check),
+    FieldPending(Check),
     Reset(Check),
     Apply,
     Cancel(Check),
@@ -94,6 +95,8 @@ pub(in crate::integration_control) struct State {
     extent: [u32; 2],
     expected: [f32; 4],
     sampled: [u32; 4],
+    skeleton_bounds: Vec<f64>,
+    box_bounds: Vec<[f32; 4]>,
     session: u64,
     coordinates: u64,
     live_frame: Option<VisualFrame>,
@@ -213,6 +216,7 @@ impl State {
                         return Task::none();
                     }
                 } else if active != FeatureId::Live
+                    || model.live_picker_workspace(LiveSource::Screen)
                     || requested.and_then(surface::drawable_prediction).is_none()
                 {
                     return Task::none();
@@ -307,6 +311,28 @@ impl State {
                     self.extent = [capture.sourceextent.width, capture.sourceextent.height];
                     if !check.preview() {
                         self.sampled = region(&capture.sampled);
+                        self.skeleton_bounds.clear();
+                        self.box_bounds.clear();
+                        for label in &image.labels {
+                            self.box_bounds.push([
+                                label.box_.first.x,
+                                label.box_.first.y,
+                                label.box_.second.x,
+                                label.box_.second.y,
+                            ]);
+                            let Some(first) = label.skeleton.joints.first() else {
+                                continue;
+                            };
+                            let mut bounds =
+                                [first.point.x, first.point.y, first.point.x, first.point.y];
+                            for joint in &label.skeleton.joints {
+                                bounds[0] = bounds[0].min(joint.point.x);
+                                bounds[1] = bounds[1].min(joint.point.y);
+                                bounds[2] = bounds[2].max(joint.point.x);
+                                bounds[3] = bounds[3].max(joint.point.y);
+                            }
+                            self.skeleton_bounds.extend(bounds.map(f64::from));
+                        }
                         if check == Check::Center && capture.sampled != state.capture.defaultcrop
                             || !matches!(check, Check::Center)
                                 && self.sampled.map(|v| v as f32) != self.expected
@@ -458,6 +484,8 @@ impl State {
                         &facts,
                         &bounds(image),
                         &bounds(rect),
+                        self.box_bounds.as_flattened(),
+                        &self.skeleton_bounds,
                         host,
                         &callback,
                     );
@@ -632,16 +660,33 @@ impl State {
                 } else {
                     (3, 256)
                 };
-                if !widget_ops::replace_number_input(
-                    input,
-                    &value.to_string(),
-                    self.expected[axis].round().to_string().len(),
-                ) {
-                    driver.fail("Screen crop keyboard dispatch failed");
-                    return;
+                #[cfg(target_arch = "wasm32")]
+                {
+                    let Some(mut output) = probe::scenario_output() else {
+                        driver.fail("Missing screen input owner");
+                        return;
+                    };
+                    output.receipt = None;
+                    let completed =
+                        wasm_bindgen::closure::Closure::once_into_js(move |delivered: bool| {
+                            output.send(crate::integration_control::Message::ScreenInputDelivered(
+                                check, delivered,
+                            ));
+                        });
+                    if crate::integration_control::replace_number_js(
+                        input.center_x() as f64,
+                        input.center_y() as f64,
+                        &value.to_string(),
+                        self.expected[axis].round().to_string().len() as u32,
+                        &completed,
+                    ) != 1
+                    {
+                        driver.fail("Screen crop keyboard dispatch failed");
+                        return;
+                    }
                 }
                 self.expected[axis] = value as f32;
-                Stage::Reveal(check)
+                Stage::FieldPending(check)
             }
             Stage::Reset(check)
             | Stage::Begin(check)
@@ -657,6 +702,23 @@ impl State {
         driver.phase = phase(next);
         if click && !widget_ops::click(input) {
             driver.fail("Screen workflow control click failed");
+        }
+    }
+
+    #[cfg(any(target_arch = "wasm32", test))]
+    pub(in crate::integration_control) fn input_delivered(
+        &mut self,
+        driver: &mut Driver,
+        check: Check,
+        delivered: bool,
+    ) {
+        if driver.phase != phase(Stage::FieldPending(check)) {
+            return;
+        }
+        if delivered {
+            driver.phase = phase(Stage::Reveal(check));
+        } else {
+            driver.fail("Screen crop keyboard delivery failed");
         }
     }
 

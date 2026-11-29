@@ -65,6 +65,7 @@ struct ScreenProducer::Impl {
  pw_proxy* link{};
  pw_node* consumer{};
  unsigned consumer_id = PW_ID_ANY, input_port = PW_ID_ANY;
+ int relink_sync = -1;
  bool targeted{};
  std::atomic_bool serial_route{}, registered{};
  spa_source* cadence{};
@@ -139,6 +140,7 @@ struct ScreenProducer::Impl {
  void configure(const spa_pod* param) {
   stationary_frame_sent = false;
   dma = spa_pod_find_prop(param, nullptr, SPA_FORMAT_VIDEO_modifier) != nullptr;
+  pw_log_debug("{\"event\":\"test.screen.fixture.format\",\"width\":%u,\"height\":%u,\"dma\":%u}", pattern.width, pattern.height, unsigned(dma.load()));
   alignas(8) std::array<std::uint8_t, 1024> storage{};
   spa_pod_builder b = SPA_POD_BUILDER_INIT(storage.data(), storage.size());
   const unsigned stride = pattern.width * 4 + 16;
@@ -202,6 +204,7 @@ struct ScreenProducer::Impl {
   d.maxsize = static_cast<std::uint32_t>(b->size);
   d.data = b->bytes;
   d.flags = SPA_DATA_FLAG_READABLE;
+  pw_log_debug("{\"event\":\"test.screen.fixture.buffer\",\"width\":%u,\"height\":%u,\"type\":%u,\"fd\":%d}", b->pattern.width, b->pattern.height, d.type, b->fd.get());
   struct stat identity{};
   check(fstat(b->fd.get(), &identity) == 0, "identify published fixture buffer");
   b->inode = identity.st_ino;
@@ -254,7 +257,7 @@ struct ScreenProducer::Impl {
   stationary_frame_sent = true;
  }
  void link_consumer() {
-  if (!stream || link || !targeted || input_port == PW_ID_ANY) return;
+  if (!stream || link || relink_sync != -1 || !targeted || input_port == PW_ID_ANY) return;
   pw_properties* route = pw_properties_new(nullptr, nullptr);
   pw_properties_setf(route, PW_KEY_LINK_INPUT_NODE, "%u", consumer_id);
   pw_properties_setf(route, PW_KEY_LINK_INPUT_PORT, "%u", input_port);
@@ -295,9 +298,11 @@ struct ScreenProducer::Impl {
     callbacks.version = PW_VERSION_NODE_EVENTS;
     callbacks.info = [](void* data, const pw_node_info* info) {
      handle(data, [&](Impl& s) {
-      if (!info->props) return;
+      if (!(info->change_mask & PW_NODE_CHANGE_MASK_PROPS) || !info->props) return;
       const char* target = spa_dict_lookup(info->props, PW_KEY_TARGET_OBJECT);
       const char* legacy = spa_dict_lookup(info->props, PW_KEY_NODE_TARGET);
+      pw_log_debug("{\"event\":\"test.screen.fixture.route\",\"change_mask\":%llu,\"target\":\"%s\",\"legacy\":\"%s\",\"serial\":%llu,\"node\":%u}",
+       static_cast<unsigned long long>(info->change_mask), target ? target : "", legacy ? legacy : "", static_cast<unsigned long long>(s.object_serial), s.id);
       s.serial_route = target && target == std::to_string(s.object_serial);
       s.targeted = target ? s.serial_route.load() : legacy && legacy == std::to_string(s.id);
       s.link_consumer();
@@ -354,6 +359,13 @@ struct ScreenProducer::Impl {
   static const auto core_events = [] {
    pw_core_events callbacks{};
    callbacks.version = PW_VERSION_CORE_EVENTS;
+   callbacks.done = [](void* data, unsigned core_id, int sequence) {
+    handle(data, [&](Impl& s) {
+     if (core_id != PW_ID_CORE || sequence != s.relink_sync) return;
+     s.relink_sync = -1;
+     s.link_consumer();
+    });
+   };
    callbacks.error = [](void* data, unsigned, int, int res, const char* why) {
     handle(data, [&](Impl& s) {
      if (!s.retiring) s.fail(std::string(why ? why : "producer core error") + ": " + spa_strerror(res));
@@ -484,7 +496,15 @@ void ScreenProducer::change(MonitorPattern p) {
  check(p.width && p.height && p.width <= 8192 && p.height <= 8192 && 2 * p.inset < std::min(p.width, p.height), "invalid fixture geometry");
  LoopLock lock(impl_->loop);
  check(impl_->stream != nullptr && p.render_node == impl_->pattern.render_node, "invalid fixture stream change");
+ // Retire the active link before replacing the producer's format. Otherwise
+ // the private daemon can reuse its allocation state and send skeleton buffer
+ // descriptors to the consumer before the producer's add_buffer callbacks.
+ // The monitor node, authorized remote and borrowed backing remain unchanged.
+ if (impl_->link) pw_proxy_destroy(std::exchange(impl_->link, nullptr));
  impl_->pattern = std::move(p);
+ pw_log_debug("{\"event\":\"test.screen.fixture.change\",\"width\":%u,\"height\":%u}", impl_->pattern.width, impl_->pattern.height);
  check(impl_->offer(false) >= 0, "change fixture monitor format");
+ impl_->relink_sync = pw_core_sync(impl_->core, PW_ID_CORE, 0);
+ check(impl_->relink_sync >= 0, "synchronize fixture format before relinking");
 }
 }  // namespace mmltk::backend::media::capture::test_support

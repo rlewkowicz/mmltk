@@ -1467,9 +1467,13 @@ export function mmltkIntegrationCancelNumberEdit() {
   integrationDriver?.numberEdit?.complete(false);
 }
 
-export function mmltkIntegrationReplaceNumber(x, y, value, selectionLength) {
+export function mmltkIntegrationReplaceNumber(x, y, value, selectionLength, completed) {
   if (typeof value !== 'string' || !Number.isInteger(selectionLength) || selectionLength <= 0) return 0;
-  return integrationNumberEdit(x, y, value, selectionLength);
+  const complete = typeof completed === 'function'
+    ? integrationCompletion(success => completed(success === true)) : undefined;
+  const finish = complete
+    ? success => integrationFrame(() => integrationFrame(() => complete(success))) : undefined;
+  return integrationNumberEdit(x, y, value, selectionLength, finish);
 }
 
 export function mmltkIntegrationPasteNumber(x, y, completed) {
@@ -2334,11 +2338,13 @@ export function mmltkIntegrationKeypointPixels(receipt, source, presentation, pa
 
 // Coordinates are backing pixels of the actual GPU draw. The parent owns the
 // producer's independently known colors. Host observation records no RGB data.
-export function mmltkIntegrationScreenPixels(receipt, key, stage, fields, facts, image, crop, host, completed) {
+export function mmltkIntegrationScreenPixels(receipt, key, stage, fields, facts, image, crop, boxes, skeletonBounds, host, completed) {
   completed = integrationCompletion(completed);
   facts = Array.from(facts);
   image = Array.from(image);
   crop = Array.from(crop);
+  boxes = Array.from(boxes);
+  skeletonBounds = Array.from(skeletonBounds);
   const [analyzed,sw,sh,ox,oy,w,h,scale,preview,bw,bh] = facts;
   const current = () => probeCurrent(receipt) && receipt.drawn.key === key;
   if (!current()) { completed('invalidated'); return; }
@@ -2347,7 +2353,7 @@ export function mmltkIntegrationScreenPixels(receipt, key, stage, fields, facts,
     try {
       const [x,y,iw,ih] = image;
       const [cx,cy,cw,ch] = crop;
-      if (![...facts,...image,...crop].every(Number.isFinite) || Math.min(w,h,sw,sh,iw,ih) <= 0)
+      if (![...facts,...image,...crop,...boxes,...skeletonBounds].every(Number.isFinite) || boxes.length % 4 || skeletonBounds.length % 4 || Math.min(w,h,sw,sh,iw,ih) <= 0)
         throw new Error('invalid screen draw extent');
       const samples = [];
       if (!host) {
@@ -2363,14 +2369,33 @@ export function mmltkIntegrationScreenPixels(receipt, key, stage, fields, facts,
         // Uniform cell interiors retain their exact source color after fitting.
         // Probe across both axes, including clean and shaded picker pixels.
         for (const fx of [.05,.26,.51,.76,.95]) for (const fy of [.07,.31,.53,.73,.94]) {
-          // The prepared pose fixture places boxes and joints in the central
-          // half. Read clean margins of real analyzed products, leaving the
-          // overlays enabled in the user's ordinary Predict settings.
+          // Leave overlays enabled and select clean margins using the exact
+          // paired boxes/joints, including captions that extend beyond a box.
           if (analyzed && !preview && fy < .9 && !(fy > .5 && (fx < .1 || fx > .9))) continue;
           const centered = (fraction,origin,extent) => Math.max(origin+4,Math.min(origin+extent-5,
             32*Math.floor((origin+fraction*extent)/32)+16));
           const px = x+(centered(fx,ox,w)-ox+.5)/w*iw;
           const py = y+(centered(fy,oy,h)-oy+.5)/h*ih;
+          if (analyzed && !preview) {
+            const localX = (px-x)/iw*w, localY = (py-y)/ih*h;
+            const mx = Math.max(8,2*w/iw), my = Math.max(8,2*h/ih);
+            let covered = false;
+            for (let i=0;i<boxes.length;i+=4) {
+              const [left,top,right,bottom] = boxes.slice(i,i+4);
+              // Conservatively reserve the complete caption row, including
+              // glyph padding, rather than duplicating Iced text measurement.
+              covered ||= localY>=top-my && localY<=top+32*scale*h/ih;
+              covered ||= localX>=left-mx && localX<=right+mx &&
+                (Math.abs(localY-top)<=my || Math.abs(localY-bottom)<=my);
+              covered ||= localY>=top-my && localY<=bottom+my &&
+                (Math.abs(localX-left)<=mx || Math.abs(localX-right)<=mx);
+            }
+            for (let i=0;i<skeletonBounds.length;i+=4) {
+              covered ||= localX>=skeletonBounds[i]-mx && localX<=skeletonBounds[i+2]+mx &&
+                localY>=skeletonBounds[i+1]-my && localY<=skeletonBounds[i+3]+my;
+            }
+            if (covered) continue;
+          }
           if (preview && (Math.abs(px-cx)<8*scale || Math.abs(px-(cx+cw))<8*scale ||
             Math.abs(py-cy)<8*scale || Math.abs(py-(cy+ch))<8*scale)) continue;
           read(px,py,preview && (px<cx || py<cy || px>cx+cw || py>cy+ch) ? 'shaded' : 'clean');
@@ -2388,7 +2413,7 @@ export function mmltkIntegrationScreenPixels(receipt, key, stage, fields, facts,
       if (!current()) { completed('invalidated'); return; }
       report({event:'integration.screen.draw',stage,control:receipt.control,
         analyzed:!!analyzed,extent:[sw,sh],sampled:[ox,oy,w,h],image,crop,preview:!!preview,
-        bounds:[bw,bh],scale,dpr:window.devicePixelRatio,host,samples}, fields);
+        bounds:[bw,bh],scale,dpr:window.devicePixelRatio,host,samples,boxes,skeleton_bounds:skeletonBounds}, fields);
       completed('observed',1,1);
     } catch (error) {
       if (!current()) { completed('invalidated'); return; }

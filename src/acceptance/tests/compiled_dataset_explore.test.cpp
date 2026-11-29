@@ -142,7 +142,10 @@ public:
     audit.last_semantic_pixels_.store(fact.detail, std::memory_order_release);
     if (fact.detail != 0U) audit.semantic_nonzero_cards_.fetch_add(1U, std::memory_order_acq_rel);
    } else if (fact.operation == controller::VisualDiagnosticOperation::ExploreImagePixels) {
-    if ((fact.context.staging_bytes & 4U) == 0U) audit.detail_checksum_.store(fact.detail, std::memory_order_release);
+    if ((fact.context.staging_bytes & 4U) == 0U) {
+     audit.detail_checksum_.store(fact.detail, std::memory_order_release);
+     audit.detail_generation_.store(fact.generation, std::memory_order_release);
+    }
     if (fact.value >= 10U && fact.value <= 11U && (fact.context.staging_bytes & 7U) == 7U) {
      const auto image = static_cast<std::size_t>(fact.value - 10U);
      audit.image_seeds_[image].store(fact.context.capacity_width, std::memory_order_release);
@@ -241,6 +244,7 @@ public:
   return image_checksums_[image].load(std::memory_order_acquire);
  }  // CLEANUP-IGNORE: Indexed image checksums and donor counters are independent observations with distinct storage.
  [[nodiscard]] std::uint64_t donor_count() const noexcept { return donor_count_.load(std::memory_order_acquire); }
+ [[nodiscard]] std::uint64_t detail_generation() const noexcept { return detail_generation_.load(std::memory_order_acquire); }
  [[nodiscard]] std::uint64_t detail_checksum() const noexcept { return detail_checksum_.load(std::memory_order_acquire); }
  [[nodiscard]] std::uint64_t donor_descriptor_count() const noexcept { return donor_descriptor_count_.load(std::memory_order_acquire); }
  [[nodiscard]] std::uint64_t donor_rle() const noexcept { return donor_rle_.load(std::memory_order_acquire); }
@@ -301,7 +305,7 @@ private:
  std::atomic_uint64_t last_descriptor_rle_{0U};
  std::atomic_uint64_t last_semantic_pixels_{0U};
  std::atomic_uint64_t image_pixel_count_{0U};
- std::atomic_uint64_t detail_checksum_{0U};
+ std::atomic_uint64_t detail_checksum_{0U}, detail_generation_{0U};
  std::array<std::atomic_uint64_t, 2U> image_seeds_{};
  // CLEANUP-ON
  std::array<std::atomic_uint64_t, 2U> image_checksums_{};
@@ -872,7 +876,11 @@ void test_compiled_dataset_explore_projection_navigation_and_streaming() {
   gallery_labels.push_back(label);
  }
  auto detail_extent_admission = system.Select({.compiled_index = 10U});
- REQUIRE(audit.Wait([&] { return !system.snapshot().busy && system.snapshot().revision > detail_extent_admission.revision; }));
+ // Pixel diagnostics finish on their own stream after image publication.
+ // Match the selected generation before comparing its checksum with the atlas.
+ REQUIRE(audit.Wait([&] {
+  return !system.snapshot().busy && system.snapshot().revision > detail_extent_admission.revision && audit.detail_generation() == system.LastInteractionGeneration();
+ }));
  CHECK((system.snapshot().frame.extent == controller::VisualExtent{.width = 32U, .height = 32U}));
  // Detail retains the native canvas; the atlas now contains source-aspect content.
  CHECK(audit.detail_checksum() != 0U);

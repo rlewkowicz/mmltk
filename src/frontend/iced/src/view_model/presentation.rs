@@ -287,8 +287,17 @@ impl ApplicationModel {
     }
 
     pub fn current_upscale(&self) -> Option<&crate::generated::UpscaleSnapshot> {
-        let (source, document) = self.viewer_base_source()?;
         let request = self.requested_upscale.as_ref()?;
+        // A stopped Live product remains selected while its GPU publications
+        // turn over. Draw custody gates new receiver actions, not the lifetime
+        // of an already accepted derived result.
+        let (source, document) = if request.source.source.kind == PresentationSourceKind::Live
+            && let Some(state) = self.live_receiver_snapshot().filter(|state| !state.running)
+        {
+            (&state.frame, &state.document)
+        } else {
+            self.viewer_base_source()?
+        };
         let upscale = self.upscale_snapshot.as_ref()?;
         (Self::valid_visual_source(source).is_some()
             && upscale.ready
@@ -1273,7 +1282,7 @@ mod tests {
             (FeatureId::Live, PresentationSourceKind::Live),
         ] {
             let source = visual_frame(kind, 1);
-            let _camera_read;
+            let mut camera_read = None;
             let document = match kind {
                 PresentationSourceKind::Predict => {
                     let snapshot = model.predict_snapshot.as_mut().unwrap();
@@ -1293,8 +1302,9 @@ mod tests {
                     assert!(crate::presentation_surface::accept_publication(
                         surface.frame.unwrap()
                     ));
-                    _camera_read =
-                        crate::presentation_surface::test_sample_read(surface.frame.unwrap());
+                    camera_read = Some(crate::presentation_surface::test_sample_read(
+                        surface.frame.unwrap(),
+                    ));
                     model.set_drawable_live(Some(surface));
                     presentation_surface::record_workspace_draw(
                         surface,
@@ -1328,6 +1338,17 @@ mod tests {
             );
             assert_eq!(model.current_upscale(), Some(&upscale));
             assert!(model.source_for(PresentationSourceKind::Upscale).is_some());
+            if kind == PresentationSourceKind::Live {
+                model.record_presentation_sent(upscale.frame.clone());
+                drop(camera_read);
+                model.set_drawable_live(None);
+                assert!(model.viewer_upscale_request(upscale.kernel).is_none());
+                assert!(model.viewer_annotation_request(page).is_none());
+                assert_eq!(model.current_upscale(), Some(&upscale));
+                assert!(model.presentation_refresh().is_none());
+                model.live_snapshot.as_mut().unwrap().frame.revision += 1;
+                assert!(model.current_upscale().is_none());
+            }
         }
         crate::presentation_surface::reset_test_releases();
     }

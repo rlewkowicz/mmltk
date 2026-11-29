@@ -199,6 +199,8 @@ pub enum Message {
     #[cfg(any(target_arch = "wasm32", test))]
     ConfidenceInputDelivered(u8, bool),
     ScreenPixels(workflows::live_screen::Check, ProbeOutcome),
+    #[cfg(any(target_arch = "wasm32", test))]
+    ScreenInputDelivered(workflows::live_screen::Check, bool),
     ScratchPixels {
         stage: u8,
         index: u8,
@@ -447,6 +449,8 @@ extern "C" {
         facts: &[f64],
         image: &[f32],
         crop: &[f32],
+        boxes: &[f32],
+        skeleton_bounds: &[f64],
         host: bool,
         completed: &wasm_bindgen::JsValue,
     );
@@ -502,7 +506,13 @@ extern "C" {
     #[wasm_bindgen::prelude::wasm_bindgen(js_name = mmltkIntegrationSliderDrag)]
     fn slider_drag_js(x: f64, y: f64, width: f64, height: f64) -> u32;
     #[wasm_bindgen::prelude::wasm_bindgen(js_name = mmltkIntegrationReplaceNumber)]
-    fn replace_number_js(x: f64, y: f64, value: &str, selection_length: u32) -> u32;
+    fn replace_number_js(
+        x: f64,
+        y: f64,
+        value: &str,
+        selection_length: u32,
+        completed: &wasm_bindgen::JsValue,
+    ) -> u32;
     #[wasm_bindgen::prelude::wasm_bindgen(js_name = mmltkIntegrationConfidenceInput)]
     fn confidence_input_js(
         x: f64,
@@ -1991,6 +2001,13 @@ impl Controller {
                 self.workflows
                     .screen
                     .pixels(&mut self.driver, check, outcome);
+                return None;
+            }
+            #[cfg(any(target_arch = "wasm32", test))]
+            Message::ScreenInputDelivered(check, delivered) => {
+                self.workflows
+                    .screen
+                    .input_delivered(&mut self.driver, check, delivered);
                 return None;
             }
             Message::ScratchPixels {

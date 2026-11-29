@@ -221,6 +221,15 @@ std::array<CompileAllowance, 2> require_protected_compile_windows(CompileExecuti
  }
  return leases;
 }
+void wait_benchmark_records(BenchmarkCompilePipeline& execution, std::size_t count) {
+ const auto deadline = std::chrono::steady_clock::now() + 2s;
+ for (;;) {
+  const auto generation = execution.execution().admission_generation();
+  if (execution.execution().snapshot().records >= count) return;
+  require_condition(std::chrono::steady_clock::now() < deadline, "benchmark work did not reach its ready queue");
+  execution.execution().wait_for_admission_change(generation, deadline);
+ }
+}
 // Call only while every available CPU is gated and no other admission mutation is in
 // flight. A new scheduler record proves this borrowed work was queued;
 // opening its producer can notify admission before the record exists.
@@ -228,13 +237,7 @@ std::array<CompileAllowance, 2> require_protected_compile_windows(CompileExecuti
 void queue_benchmark_work(BenchmarkCompilePipeline& execution, std::future<void>& future, std::function<void()> work) {
  const auto before = execution.execution().snapshot().records;
  future = std::async(std::launch::async, std::move(work));
- const auto deadline = std::chrono::steady_clock::now() + 2s;
- for (;;) {
-  const auto generation = execution.execution().admission_generation();
-  if (execution.execution().snapshot().records > before) return;
-  require_condition(std::chrono::steady_clock::now() < deadline, "benchmark work did not reach its ready queue");
-  execution.execution().wait_for_admission_change(generation, deadline);
- }
+ wait_benchmark_records(execution, before + 1);
 }
 void wait_benchmark_pressure(BenchmarkCompilePipeline& execution) {
  const auto deadline = std::chrono::steady_clock::now() + 2s;
@@ -4370,6 +4373,10 @@ TEST_CASE("same-stage fallback preserves suspended scratch and withdraws its cur
   });
  });
  REQUIRE(outer.WaitEntered(2s));
+ // for_each fills two outstanding records on this one-lane executor. Its
+ // producer can still be queuing the sibling after the first callback enters.
+ // Wait for that sibling so it cannot impersonate the independent child below.
+ wait_benchmark_records(execution, 2);
  queue_benchmark_work(execution, work[1], [&] {
   execution.execution().run(CompileTaskKind::Normalize, {16, 0}, [&](std::size_t) {
    child_ran = true;

@@ -513,7 +513,14 @@ impl Requests {
                         }
                         Some(receipt) => current_receipt(receipt.control).as_ref() == Some(receipt),
                         #[cfg(any(target_arch = "wasm32", test))]
-                        None if matches!(message, Message::ConfidenceInputDelivered(..)) => true,
+                        None if matches!(
+                            message,
+                            Message::ConfidenceInputDelivered(..)
+                                | Message::ScreenInputDelivered(..)
+                        ) =>
+                        {
+                            true
+                        }
                         #[cfg(target_arch = "wasm32")]
                         None if matches!(message, Message::StatusExercised { .. }) => true,
                         None if matches!(message, Message::TrainingFixture(_)) => {
