@@ -56,6 +56,7 @@
 #include "src/controller/contracts/gui_settings.h"
 #include "src/controller/contracts/integration_control.h"
 #include "src/controller/contracts/annotation.h"
+#include "src/frameworks/process/subprocess_utils.h"
 #include "src/frameworks/serialization/serialization.h"
 #include "src/frameworks/reflection/reflection_metadata.h"
 #include "src/controller/subsystems/explore/explore_system.h"
@@ -171,59 +172,81 @@ public:
   const std::filesystem::path& working_directory, const TerminationMode termination, const mmltk::backend::data::testsupport::FixtureSpec& fixture, const std::filesystem::path& compiled_directory,
   const std::string& viewer_scenario, const bool logging = true, const bool high_dpi = false, const bool h2d = true, const bool pixel_probes = false, const std::string& probe_failure = {},
   const mmltk::backend::data::testsupport::FixtureSpec* square_fixture = nullptr, const std::string& private_bus = {}) {
-  const std::string executable_text = executable.string();
-  const std::string diagnostics_text = diagnostics.string();
-  const std::string runtime_log_text = runtime_log.string();
-  const std::string application_log_text = artifact_sibling(diagnostics, "-application.log").string();
-  const std::string firefox_text = firefox_log.string();
-  const std::string mozilla_text = artifact_sibling(diagnostics, "-mozilla%PID.log").string();
-  const std::string dataset_source = mmltk::backend::data::testsupport::dataset_dir(fixture);
-  const std::string compiled_text = compiled_directory.string();
-  const std::string scratch_path = (working_directory / "fixture-bin").string() + ":" + (std::getenv("PATH") ? std::getenv("PATH") : "/usr/bin:/bin");
-  const std::string resolution = std::to_string(viewer_scenario == "square" ? 384 : kCompiledResolution);
-  const std::string square_source = square_fixture ? mmltk::backend::data::testsupport::dataset_dir(*square_fixture) : "";
-  const std::string square_compiled = square_fixture ? mmltk::backend::data::testsupport::compiled_dir(*square_fixture) : "";
   std::array<int, 2U> control_pipe{};
   if (::socketpair(AF_UNIX, SOCK_SEQPACKET | SOCK_CLOEXEC, 0, control_pipe.data()) != 0) throw std::runtime_error("failed to create Explore acceptance control channel");
   ScopedFd control_read{control_pipe[0]};
   ScopedFd control_write{control_pipe[1]};
-  const std::string control_descriptor = std::to_string(control_read.get());
+  const int child_control_fd = control_read.get();
+  const int parent_control_fd = control_write.get();
+
+  // The private monitor can already have PipeWire and GLib threads running.
+  // Own all launch strings and finalize their pointers before forking.
+  std::vector<std::string> environment;
+  for (char** entry = ::environ; entry && *entry; ++entry) environment.emplace_back(*entry);
+  const auto configure = [&](const std::string_view name, const char* value) {
+   std::string entry{name};
+   entry += '=';
+   const auto matches = [&](const std::string& inherited) { return inherited.starts_with(entry); };
+   if (value == nullptr) {
+    std::erase_if(environment, matches);
+    return;
+   }
+   const auto existing = std::ranges::find_if(environment, matches);
+   entry += value;
+   if (existing == environment.end()) environment.push_back(std::move(entry));
+   else *existing = std::move(entry);
+  };
+  if (!private_bus.empty()) configure("DBUS_SESSION_BUS_ADDRESS", private_bus.c_str());
+  configure("MMLTK_RUN_WORKSPACE_WAYLAND_MODEL_PIXELS", viewer_scenario == "live-screen" ? "1" : "0");
+  if (viewer_scenario == "scratch") {
+   const char* inherited_path = std::getenv("PATH");
+   const std::string scratch_path = (working_directory / "fixture-bin").string() + ":" + (inherited_path ? inherited_path : "/usr/bin:/bin");
+   configure("MMLTK_REPO_ROOT", working_directory.c_str());
+   configure("PATH", scratch_path.c_str());
+  }
+  configure("MMLTK_LOG_LEVEL", logging ? "trace" : nullptr);
+  configure("MMLTK_LOG_FILE", logging ? artifact_sibling(diagnostics, "-application.log").c_str() : nullptr);
+  if (!logging) configure("MMLTK_LOG_DIR", nullptr);
+  configure("MMLTK_GUI_TRACE_FILE", logging ? diagnostics.c_str() : nullptr);
+  configure("MMLTK_FIREFOX_LOG_FILE", logging ? firefox_log.c_str() : nullptr);
+  configure("MOZ_LOG", logging ? "WebGPU:5,Widget:5,WidgetVSync:5,WidgetWayland:5,Dmabuf:5,WidgetCompositor:5,"
+                                 "nsRefreshDriver:5,PresShell:5,Clipboard:5,WidgetClipboard:5,rotate:16" : nullptr);
+  configure("MOZ_LOG_FILE", logging ? artifact_sibling(diagnostics, "-mozilla%PID.log").c_str() : nullptr);
+  configure("RUST_BACKTRACE", logging ? "full" : nullptr);
+  configure("MMLTK_RUN_WORKSPACE_WAYLAND_INTEGRATION", "1");
+  configure("MMLTK_RUN_WORKSPACE_WAYLAND_DPI", high_dpi ? "1.5" : "1");
+  configure("MMLTK_RUN_WORKSPACE_WAYLAND_VIEWER_SCENARIO", viewer_scenario.c_str());
+  configure("MMLTK_GUI_PIXEL_TRACE", logging && pixel_probes ? "1" : "0");
+  configure("MMLTK_RUN_WORKSPACE_WAYLAND_PROBE_FAILURE", probe_failure.c_str());
+  if (viewer_scenario == "workflows-oom") configure("MMLTK_TEST_CANVAS_OOM_WIDTH", "1234");
+  configure("MMLTK_RUN_WORKSPACE_WAYLAND_PIXEL_FIXTURE", fixture.pixel_evidence && (viewer_scenario == "retained" || viewer_scenario == "dpi") ? "1" : "0");
+  configure("MMLTK_RUN_WORKSPACE_WAYLAND_COMPLETION_GATE", viewer_scenario == "retained" ? "1" : "0");
+  configure("MMLTK_RUN_WORKSPACE_WAYLAND_PENDING_SUPERSESSION", logging && (viewer_scenario == "retained" || viewer_scenario == "dpi") ? "1" : "0");
+  configure("MMLTK_RUN_WORKSPACE_WAYLAND_SQUARE_SOURCE", square_fixture ? mmltk::backend::data::testsupport::dataset_dir(*square_fixture).c_str() : "");
+  configure("MMLTK_RUN_WORKSPACE_WAYLAND_SQUARE_COMPILED", square_fixture ? mmltk::backend::data::testsupport::compiled_dir(*square_fixture).c_str() : "");
+  configure("MMLTK_RUN_WORKSPACE_WAYLAND_DATASET_SOURCE", mmltk::backend::data::testsupport::dataset_dir(fixture).c_str());
+  configure("MMLTK_RUN_WORKSPACE_WAYLAND_COMPILED_DIRECTORY", compiled_directory.c_str());
+  configure("MMLTK_RUN_WORKSPACE_WAYLAND_RESOLUTION", std::to_string(viewer_scenario == "square" ? 384 : kCompiledResolution).c_str());
+  configure("MMLTK_RUN_WORKSPACE_WAYLAND_EXPLORE_CONTROL_FD", std::to_string(child_control_fd).c_str());
+  if (termination == TerminationMode::WindowClose) configure("MMLTK_RUN_WORKSPACE_WAYLAND_WINDOW_CLOSE", "1");
+
+  std::vector<std::string> arguments{executable.string()};
+  if (!h2d) arguments.emplace_back("--gdrcopy");
+  const mmltk::frameworks::process::ArgvBuffer argument_storage{std::move(arguments)};
+  const mmltk::frameworks::process::ArgvBuffer environment_storage{std::move(environment)};
+  char* const* const argv = argument_storage.data();
+  char* const* const envp = environment_storage.data();
+  const char* const output_path = runtime_log.c_str();
+  const char* const directory = working_directory.c_str();
   child_ = ::fork();
   if (child_ < 0) throw std::runtime_error(std::string{"failed to fork packaged browser host: "} + std::strerror(errno));
   if (child_ == 0) {
    static_cast<void>(::setpgid(0, 0));
-   control_write.reset();
-   ScopedFd runtime_output{::open(runtime_log_text.c_str(), O_WRONLY | O_APPEND | O_CLOEXEC)};
-   const bool configured =
-    runtime_output.get() >= 0 && ::dup2(runtime_output.get(), STDOUT_FILENO) >= 0 && ::dup2(runtime_output.get(), STDERR_FILENO) >= 0 && ::fcntl(control_read.get(), F_SETFD, 0) == 0 &&
-    (private_bus.empty() || ::setenv("DBUS_SESSION_BUS_ADDRESS", private_bus.c_str(), 1) == 0) &&
-    ::setenv("MMLTK_RUN_WORKSPACE_WAYLAND_MODEL_PIXELS", viewer_scenario == "live-screen" ? "1" : "0", 1) == 0 &&
-    ::chdir(working_directory.c_str()) == 0 && (viewer_scenario != "scratch" || (::setenv("MMLTK_REPO_ROOT", working_directory.c_str(), 1) == 0 && ::setenv("PATH", scratch_path.c_str(), 1) == 0)) &&
-    (logging ? (::setenv("MMLTK_LOG_LEVEL", "trace", 1) == 0 && ::setenv("MMLTK_LOG_FILE", application_log_text.c_str(), 1) == 0 &&
-                ::setenv("MMLTK_GUI_TRACE_FILE", diagnostics_text.c_str(), 1) == 0 && ::setenv("MMLTK_FIREFOX_LOG_FILE", firefox_text.c_str(), 1) == 0 &&
-                ::setenv("MOZ_LOG",
-                 "WebGPU:5,Widget:5,WidgetVSync:5,WidgetWayland:5,Dmabuf:5,WidgetCompositor:5,"
-                 "nsRefreshDriver:5,PresShell:5,Clipboard:5,WidgetClipboard:5,rotate:16",
-                 1) == 0 &&
-                ::setenv("MOZ_LOG_FILE", mozilla_text.c_str(), 1) == 0 && ::setenv("RUST_BACKTRACE", "full", 1) == 0)
-             : (::unsetenv("MMLTK_LOG_LEVEL") == 0 && ::unsetenv("MMLTK_LOG_FILE") == 0 && ::unsetenv("MMLTK_LOG_DIR") == 0 && ::unsetenv("MMLTK_GUI_TRACE_FILE") == 0 &&
-                ::unsetenv("MMLTK_FIREFOX_LOG_FILE") == 0 && ::unsetenv("MOZ_LOG") == 0 && ::unsetenv("MOZ_LOG_FILE") == 0 && ::unsetenv("RUST_BACKTRACE") == 0)) &&
-    ::setenv("MMLTK_RUN_WORKSPACE_WAYLAND_INTEGRATION", "1", 1) == 0 && ::setenv("MMLTK_RUN_WORKSPACE_WAYLAND_DPI", high_dpi ? "1.5" : "1", 1) == 0 &&
-    ::setenv("MMLTK_RUN_WORKSPACE_WAYLAND_VIEWER_SCENARIO", viewer_scenario.c_str(), 1) == 0 && ::setenv("MMLTK_GUI_PIXEL_TRACE", logging && pixel_probes ? "1" : "0", 1) == 0 &&
-    ::setenv("MMLTK_RUN_WORKSPACE_WAYLAND_PROBE_FAILURE", probe_failure.c_str(), 1) == 0 && (viewer_scenario != "workflows-oom" || ::setenv("MMLTK_TEST_CANVAS_OOM_WIDTH", "1234", 1) == 0) &&
-    ::setenv("MMLTK_RUN_WORKSPACE_WAYLAND_PIXEL_FIXTURE", fixture.pixel_evidence && (viewer_scenario == "retained" || viewer_scenario == "dpi") ? "1" : "0", 1) == 0 &&
-    ::setenv("MMLTK_RUN_WORKSPACE_WAYLAND_COMPLETION_GATE", viewer_scenario == "retained" ? "1" : "0", 1) == 0 &&
-    ::setenv("MMLTK_RUN_WORKSPACE_WAYLAND_PENDING_SUPERSESSION", logging && (viewer_scenario == "retained" || viewer_scenario == "dpi") ? "1" : "0", 1) == 0 &&
-    ::setenv("MMLTK_RUN_WORKSPACE_WAYLAND_SQUARE_SOURCE", square_source.c_str(), 1) == 0 && ::setenv("MMLTK_RUN_WORKSPACE_WAYLAND_SQUARE_COMPILED", square_compiled.c_str(), 1) == 0 &&
-    ::setenv("MMLTK_RUN_WORKSPACE_WAYLAND_DATASET_SOURCE", dataset_source.c_str(), 1) == 0 && ::setenv("MMLTK_RUN_WORKSPACE_WAYLAND_COMPILED_DIRECTORY", compiled_text.c_str(), 1) == 0 &&
-    ::setenv("MMLTK_RUN_WORKSPACE_WAYLAND_RESOLUTION", resolution.c_str(), 1) == 0 && ::setenv("MMLTK_RUN_WORKSPACE_WAYLAND_EXPLORE_CONTROL_FD", control_descriptor.c_str(), 1) == 0 &&
-    (termination != TerminationMode::WindowClose || ::setenv("MMLTK_RUN_WORKSPACE_WAYLAND_WINDOW_CLOSE", "1", 1) == 0);
-   if (!configured) std::_Exit(126);
-   if (h2d)
-    ::execl(executable_text.c_str(), executable_text.c_str(), nullptr);
-   else
-    ::execl(executable_text.c_str(), executable_text.c_str(), "--gdrcopy", nullptr);
-   std::_Exit(127);
+   static_cast<void>(::close(parent_control_fd));
+   const int output = ::open(output_path, O_WRONLY | O_APPEND | O_CLOEXEC);
+   if (output < 0 || ::dup2(output, STDOUT_FILENO) < 0 || ::dup2(output, STDERR_FILENO) < 0 || ::fcntl(child_control_fd, F_SETFD, 0) != 0 || ::chdir(directory) != 0) ::_exit(126);
+   ::execve(argv[0], argv, envp);
+   ::_exit(127);
   }
   control_read.reset();
   control_write_ = std::move(control_write);
