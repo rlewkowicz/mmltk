@@ -23,7 +23,7 @@ public:
  void Start(const LiveStart& request, std::shared_ptr<const LiveAnalysisConfiguration>, std::stop_token) override { extent_ = request.extent; }
  std::optional<LiveCaptureFacts> CaptureFacts() const override { return LiveCaptureFacts{.source = LiveSource::VideoDevice, .mode = LiveCaptureMode::Processing}; }
  backend::media::capture::Status Edit(LiveCropCommand, std::stop_token) override { return {backend::media::capture::StatusCode::kNotReady, "Camera has no crop editor"}; }
- std::optional<LiveOutputGeometry> AcquireOutput() override {
+ std::optional<LiveOutputGeometry> AcquireOutput(LiveFrameId*) override {
   return LiveOutputGeometry{extent_, {LiveSource::VideoDevice, {1, 1}, extent_, {0, 0, extent_.width, extent_.height}, false}};
  }
 private:

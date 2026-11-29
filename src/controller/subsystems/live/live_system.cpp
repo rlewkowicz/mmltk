@@ -387,7 +387,8 @@ private:
   if (!pending_output_.valid()) pending_output_ = runtime.Completed();
   auto candidate = worker_.TryAcquireOutput(runtime, pending_output_);
   if (!candidate.valid()) return {};
-  const auto output = algorithm->AcquireOutput();
+  LiveFrameId observed_screen_frame{};
+  const auto output = algorithm->AcquireOutput(facts.source == LiveSource::Screen && diagnostics_.valid() ? &observed_screen_frame : nullptr);
   if (!output) return {};
   const auto extent = output->extent;
   if (!extent.valid() || extent.width>settings_.maximum_width || extent.height>settings_.maximum_height)
@@ -447,7 +448,8 @@ private:
   worker_.NotifyContinuationAt(next_capture_);
   diagnostics_.Emit([&] {
    return VisualDiagnosticFact{
-    .system = contracts::DiagnosticOwner::Live, .operation = VisualDiagnosticOperation::FrameCompleted, .device = settings_.device, .generation = runtime.OutputFacts().revision
+    .system = contracts::DiagnosticOwner::Live, .operation = VisualDiagnosticOperation::FrameCompleted, .device = settings_.device, .generation = runtime.OutputFacts().revision,
+    .value = observed_screen_frame.sequence, .detail = observed_screen_frame.session
    };
   });
   return [this] { PublishFrame(); };

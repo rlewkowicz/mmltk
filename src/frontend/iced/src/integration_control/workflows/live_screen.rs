@@ -1,0 +1,296 @@
+//! Packaged screen acceptance. Pointer coordinates come from the mounted Iced
+//! widgets; capture identity and pixel receipts come from the submitted GPU draw.
+use super::{Step, completed, control, primary};
+use crate::generated::*;
+use crate::integration_control::{Driver, Phase, ProbeOutcome, probe, widget_ops};
+use crate::message::Message as RootMessage;
+use crate::presentation_surface::{self as surface, Surface};
+use crate::view::settings::SettingsModel;
+use crate::view_model::ApplicationModel;
+use iced::{Rectangle, Task};
+
+const IMAGE: &str = "live.crop.image";
+const RECT: &str = "live.crop.rectangle";
+const PREVIEW: &str = "live.crop.preview";
+use crate::view::workspace::STABLE_ID as WORKSPACE;
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum Check {
+    Initial, Center, Reopened, Moved, Edge, Corner, Width, Typed, Reset, Applied,
+    EditingApplied, Resized, ChangedDraft, Cancelled, Leaving, Navigated, Retained,
+    RawAnnotation, Upscale, DerivedAnnotation,
+}
+impl Check {
+    fn preview(self) -> bool {
+        matches!(self, Self::Initial|Self::Reopened|Self::Moved|Self::Edge|Self::Corner|Self::Width|Self::Typed|Self::Reset|Self::EditingApplied|Self::Resized|Self::ChangedDraft|Self::Leaving)
+    }
+    fn annotation(self) -> bool { matches!(self, Self::RawAnnotation | Self::DerivedAnnotation) }
+}
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum Stage {
+    Page, Prepare, Prepared, LivePage, Enable, Start, Initial, AwaitFixture, FixtureReady,
+    Reveal(Check), Measure(Check), Sample(Check), Pending(Check),
+    Begin(Check), Drag(Check), Field(Check), Reset(Check), Apply, Cancel(Check),
+    Leave, Return, Stop, Stopped, Receiver(Check), AfterRaw,
+}
+#[derive(Default)]
+pub(in crate::integration_control) struct State {
+    image: Rectangle,
+    rect: Rectangle,
+    extent: [u32; 2],
+    expected: [f32; 4],
+    sampled: [u32; 4],
+    session: u64,
+    coordinates: u64,
+    live_frame: Option<VisualFrame>,
+    derived: Option<VisualFrame>,
+    reset_done: bool,
+    retries: u8,
+    expected_open: Option<AnnotationOpen>,
+    pub(in crate::integration_control) annotation_open: Option<(AnnotationOpen, u64)>,
+}
+fn phase(stage: Stage) -> Phase { Phase::Workflows(Step::Screen(stage)) }
+fn region(r: &VisualRegion) -> [u32; 4] { [r.x, r.y, r.width, r.height] }
+fn bounds(r: Rectangle) -> [f32;4] { [r.x,r.y,r.width,r.height] }
+impl State {
+    pub(super) fn advance(&mut self, widgets: &mut widget_ops::RevealState, driver: &mut Driver,
+        stage: Stage, model: &ApplicationModel, settings: &SettingsModel, active: FeatureId, requested: Option<Surface>) -> Task<RootMessage> {
+        let analysis = driver.viewer_scenario == "live-screen";
+        let host = driver.viewer_scenario == "live-screen-host";
+        let permission = driver.viewer_scenario == "live-screen-permission";
+        let nav = crate::view::navigation::stable_id;
+        let next = |driver: &mut Driver, stage| driver.advance_to(phase(stage));
+        let live = model.live_snapshot.as_ref();
+        let settled = !settings.has_local_edits();
+        match stage {
+            Stage::Page => control(widgets, driver, nav(if analysis {FeatureId::Predict} else {FeatureId::Live})),
+            Stage::Prepare if active == FeatureId::Predict && settled && settings.draft.as_ref().is_some_and(|draft| model.model_selection_available(draft, FeatureId::Predict)) =>
+                control(widgets, driver, "predict.model.action"),
+            Stage::Prepared if settings.draft.as_ref().is_some_and(|draft| model.model_selection_matches(draft, FeatureId::Predict)) => next(driver, Stage::LivePage),
+            Stage::LivePage | Stage::Return if active == FeatureId::Predict => control(widgets, driver, nav(FeatureId::Live)),
+            Stage::AfterRaw if active == FeatureId::Annotate => control(widgets, driver, nav(FeatureId::Live)),
+            Stage::Enable if active == FeatureId::Live && settled => control(widgets,driver,"live.analysis.enabled"),
+            Stage::Start if active == FeatureId::Live && settled && model.live_start_available(LiveSource::Screen) &&
+                settings.draft.as_ref().is_some_and(|draft| draft.workflows.predict.liveanalysisenabled == analysis) =>
+                control(widgets,driver,primary(FeatureId::Live)),
+            Stage::Initial if permission && model.live_stop_available() => next(driver,Stage::AwaitFixture),
+            Stage::Initial if !permission && model.live_preview_matches() => next(driver, Stage::Reveal(Check::Initial)),
+            Stage::FixtureReady if permission => next(driver,Stage::Stop),
+            Stage::FixtureReady if analysis && live.is_some_and(|s| s.capture.identity.session == self.session && s.capture.identity.generation > self.coordinates &&
+                (s.capture.sourceextent.width,s.capture.sourceextent.height) == (864,704)) => next(driver,Stage::Reveal(Check::Resized)),
+            Stage::Reveal(check) if check.preview() && model.live_preview_matches() => control(widgets,driver,IMAGE),
+            Stage::Measure(_) if widgets.begin_location() => widget_ops::locate(RECT.into(),driver.generation),
+            Stage::Reveal(check) if !check.preview() => {
+                if check.annotation() {
+                    if active != FeatureId::Annotate || !model.annotation.snapshot.as_ref().is_some_and(|s| s.ready && !s.busy) { return Task::none(); }
+                } else if active != FeatureId::Live || requested.and_then(surface::drawable_prediction).is_none() { return Task::none(); }
+                control(widgets,driver,WORKSPACE)
+            }
+            Stage::Sample(check) => {
+                let id = if check.preview() { PREVIEW } else { WORKSPACE };
+                let Some(receipt) = probe::current_receipt(id) else {return Task::none()};
+                let Some(draw) = receipt.surface.frame else {return Task::none()};
+                let Some(state) = live else {return Task::none()};
+                let (input, product, analyzed) = if check.annotation() {
+                    let Some((drawn, image)) = requested.and_then(surface::drawable_annotation) else {return Task::none()};
+                    let Some((open, baseline)) = self.annotation_open.as_ref() else {return Task::none()};
+                    let Some(snapshot) = model.annotation.snapshot.as_ref() else {return Task::none()};
+                    if snapshot.inputdocumentepoch <= *baseline || snapshot.frame != image.metadata.frame || drawn.frame != Some(draw) {return Task::none();}
+                    if Some(open) != self.expected_open.as_ref() || open.crop != open.source.content ||
+                        snapshot.frame.extent != open.target {
+                        driver.fail("Screen annotation opened a different source frame, crop or extent"); return Task::none();
+                    }
+                    (self.live_frame.as_ref().unwrap().revision, snapshot.frame.revision, analysis)
+                } else {
+                    let Some((drawn, content)) = requested.and_then(surface::drawable_prediction) else {return Task::none()};
+                    let Some(image) = content.live_metadata() else {return Task::none()};
+                    let capture = &image.capture;
+                    if drawn.frame != Some(draw) || content.frame().revision != draw.content_sequence || capture.preview != check.preview() ||
+                        capture.identity != state.capture.identity || capture.sourceextent != state.capture.sourceextent {return Task::none();}
+                    if check.preview() && !model.live_preview_for(drawn,image) {return Task::none();}
+                    if !check.preview() && capture.sampled != state.capture.committed {return Task::none();}
+                    if image.analyzed != (analysis && !check.preview()) ||
+                        (image.analyzed && !image.labels.iter().any(|label| label.skeleton.joints.len() == 17)) ||
+                        (check.preview() && (model.viewer_annotation_request(FeatureId::Live).is_some() || model.viewer_base_source().is_some())) {
+                        driver.fail("Screen preview analysis or receiver admission disagrees with the displayed capture"); return Task::none();
+                    }
+                    if self.session != 0 && self.session != capture.identity.session {driver.fail("Crop edit changed the sharing session"); return Task::none();}
+                    self.session = capture.identity.session;
+                    self.coordinates = capture.identity.generation;
+                    self.extent = [capture.sourceextent.width,capture.sourceextent.height];
+                    if !check.preview() {
+                        self.sampled = region(&capture.sampled);
+                        if check == Check::Center && capture.sampled != state.capture.defaultcrop ||
+                            !matches!(check,Check::Center) && self.sampled.map(|v| v as f32) != self.expected {
+                            return Task::none();
+                        }
+                        if check == Check::Upscale {
+                            let Some(derived) = model.upscale_snapshot.as_ref().filter(|s| s.ready && !s.busy) else {return Task::none()};
+                            if content.frame().source.kind != PresentationSourceKind::Upscale {return Task::none();}
+                            if Some(&derived.input) != self.live_frame.as_ref() || derived.input != image.frame || derived.frame != *content.frame()
+                                || model.requested_upscale.as_ref().is_none_or(|request| request.source != image.frame
+                                    || request.kernel != UpscaleKernel::Default || request.document != image.document) {
+                                driver.fail("Upscale changed the selected screen input"); return Task::none();
+                            }
+                            self.derived = Some(derived.frame.clone());
+                        } else { self.live_frame = Some(image.frame.clone()); }
+                    } else {
+                        if region(&capture.sampled) != [0,0,self.extent[0],self.extent[1]] {driver.fail("Picker preview omits monitor pixels"); return Task::none();}
+                        let default = region(&state.capture.defaultcrop);
+                        if check == Check::Initial {
+                            let [w,h] = self.extent;
+                            let width = w.min(640).min(state.capture.maximumcrop.width);
+                            let height = h.min(640).min(state.capture.maximumcrop.height);
+                            if default != [(w-width)/2,(h-height)/2,width,height] || (!host && [width,height] != [640,640]) {
+                                driver.fail("Initial monitor crop is not the centered default"); return Task::none();
+                            }
+                            self.expected = default.map(|v| v as f32);
+                        }
+                        let expected = if matches!(check,Check::Reset|Check::ChangedDraft) { default.map(|v| v as f32) } else {self.expected};
+                        let scale = [self.extent[0] as f32/self.image.width,self.extent[1] as f32/self.image.height];
+                        let actual = [(self.rect.x-self.image.x)*scale[0],(self.rect.y-self.image.y)*scale[1],self.rect.width*scale[0],self.rect.height*scale[1]].map(f32::round);
+                        if actual.iter().zip(expected).any(|(a,b)| (*a-b).abs() > if matches!(check,Check::Moved|Check::Edge|Check::Corner) {3.0} else {0.0}) {
+                            return next(driver, Stage::Reveal(check));
+                        }
+                        if check != Check::ChangedDraft { self.expected = actual; }
+                    }
+                    (image.frame.revision, content.frame().revision,image.analyzed)
+                };
+                if product != draw.content_sequence {return Task::none();}
+                let monitor = if check.preview() {[0,0,self.extent[0],self.extent[1]]} else {self.sampled};
+                let facts = [input as f64, product as f64, draw.presentation_revision as f64, self.coordinates as f64, analyzed as u8 as f64,
+                    self.extent[0] as f64,self.extent[1] as f64, monitor[0] as f64,monitor[1] as f64,monitor[2] as f64,monitor[3] as f64,
+                    receipt.scale as f64,check.preview() as u8 as f64, receipt.bounds.width as f64,receipt.bounds.height as f64];
+                let rect = surface::physical_bounds(self.rect, receipt.scale);
+                let image = receipt.image;
+                if check.preview() && bounds(surface::physical_bounds(self.image,receipt.scale)).into_iter().zip(bounds(image)).any(|(a,b)| (a-b).abs()>2.0) {
+                    return next(driver,Stage::Reveal(check));
+                }
+                driver.phase = phase(Stage::Pending(check));
+                #[cfg(target_arch = "wasm32")]
+                {
+                    let Some(mut output) = probe::scenario_output() else {driver.fail("Screen observer unavailable"); return Task::none()};
+                    output.probe = None;
+                    output.receipt = None;
+                    let callback = crate::integration_control::pixel_checks::pixel_result_callback(move |result| output.send(crate::integration_control::Message::ScreenPixels(check,result)));
+                    let physical = crate::integration_control::capture_probe_js(id);
+                    crate::integration_control::screen_pixels_js(&physical,&format!("{check:?}"),&self.session.to_string(),&facts,&bounds(image),&bounds(rect),host,&callback);
+                }
+                #[cfg(not(target_arch = "wasm32"))] let _ = (facts,rect);
+                Task::none()
+            }
+            Stage::Begin(_) if model.live_crop_available(LiveCaptureMode::Processing) => control(widgets,driver,"live.crop.begin"),
+            Stage::Drag(check) => control(widgets,driver,match check {Check::Edge=>"live.crop.handle.e",Check::Corner=>"live.crop.handle.se",_=>RECT}),
+            Stage::Field(check) => control(widgets,driver,if check == Check::Width {"live.crop.width"} else {"live.crop.height"}),
+            Stage::Reset(_) => control(widgets,driver,"live.crop.reset"),
+            Stage::Apply if model.live_crop_available(LiveCaptureMode::Editing) => control(widgets,driver,"live.crop.apply"),
+            Stage::Cancel(_) if model.live_cancel_available(LiveSource::Screen) => control(widgets,driver,"live.crop.cancel"),
+            Stage::Leave if model.live_preview_matches() => control(widgets,driver,nav(FeatureId::Predict)),
+            Stage::Stop if model.live_stop_available() => control(widgets,driver,primary(FeatureId::Live)),
+            Stage::Stopped if live.is_some_and(|s| !s.running && !s.cancellationrequested) && !model.has_pending(ApplicationIntentEndpoint::LiveStop) && !model.has_pending(ApplicationIntentEndpoint::LiveStart) => {
+                completed("screen-stopped",[self.session as f64,self.coordinates as f64,0.0,0.0]);
+                if analysis {next(driver,Stage::Reveal(Check::Retained))} else {driver.advance_to(Phase::Complete)}
+            }
+            Stage::Receiver(check) if active == FeatureId::Live => {
+                if check == Check::Upscale {
+                    if model.viewer_base_source().map(|(f,_)| f) != self.live_frame.as_ref() {return Task::none();}
+                    control(widgets,driver,"live.upscale.basic")
+                } else {
+                    let Some(request) = model.viewer_annotation_request(FeatureId::Live) else {return Task::none()};
+                    if Some(&request.source) != if check == Check::RawAnnotation {self.live_frame.as_ref()} else {self.derived.as_ref()} {return Task::none();}
+                    self.expected_open = Some(request);
+                    self.annotation_open = None;
+                    control(widgets,driver,"live.annotate")
+                }
+            }
+            _ => Task::none(),
+        }
+    }
+
+    pub(super) fn located(&mut self, driver: &mut Driver, stage: Stage, _id: &str, bounds: Rectangle) {
+        if bounds.width <= 0.0 || bounds.height <= 0.0 { return; }
+        let input = surface::physical_bounds(bounds,driver.input_scale);
+        let mut click = true;
+        let next = match stage {
+            Stage::Page if driver.viewer_scenario == "live-screen" => Stage::Prepare,
+            Stage::Page => Stage::Start,
+            Stage::Prepare => Stage::Prepared,
+            Stage::LivePage => Stage::Enable,
+            Stage::Enable => Stage::Start,
+            Stage::Start => Stage::Initial,
+            Stage::Reveal(check) => {
+                self.retries = self.retries.saturating_add(1);
+                if self.retries > 48 { driver.fail("Screen canvas geometry did not settle after input"); return; }
+                click = false;
+                if check.preview() {self.image=bounds; Stage::Measure(check)} else {Stage::Sample(check)}
+            }
+            Stage::Measure(check) => {click=false; self.rect=bounds; Stage::Sample(check)}
+            Stage::Drag(check) => {
+                click=false;
+                let (dx,dy) = match check {Check::Moved=>(64,32), Check::Edge=>(-96,0), Check::Corner=>(-64,-80), _ => unreachable!()};
+                let sx = self.image.width / self.extent[0] as f32;
+                let sy = self.image.height / self.extent[1] as f32;
+                let delta = [dx as f32 * sx * driver.input_scale,dy as f32 * sy * driver.input_scale];
+                #[cfg(target_arch = "wasm32")]
+                if crate::integration_control::annotation_pointer_js(input.center_x() as f64,input.center_y() as f64,1.0,1.0,0.0,0.0,delta[0] as f64,delta[1] as f64,false,4) != 1 {
+                    driver.fail("Screen crop pointer dispatch failed"); return;
+                }
+                #[cfg(not(target_arch = "wasm32"))] let _ = delta;
+                let offset = if check == Check::Moved {0} else {2};
+                self.expected[offset] += dx as f32;
+                self.expected[offset+1] += dy as f32;
+                Stage::Reveal(check)
+            }
+            Stage::Field(check) => {
+                click=false;
+                let (axis,value) = if check == Check::Width {(2,320)} else {(3,256)};
+                if !widget_ops::replace_number_input(input,&value.to_string(),self.expected[axis].round().to_string().len()) {driver.fail("Screen crop keyboard dispatch failed"); return;}
+                self.expected[axis] = value as f32;
+                Stage::Reveal(check)
+            }
+            Stage::Reset(check) | Stage::Begin(check) | Stage::Cancel(check) | Stage::Receiver(check) => Stage::Reveal(check),
+            Stage::Apply => Stage::Reveal(Check::Applied),
+            Stage::Leave => Stage::Return,
+            Stage::Return => Stage::Reveal(Check::Navigated),
+            Stage::AfterRaw => Stage::Receiver(Check::Upscale),
+            Stage::Stop => Stage::Stopped,
+            _ => return,
+        };
+        driver.phase = phase(next);
+        if click && !widget_ops::click(input) {driver.fail("Screen workflow control click failed");}
+    }
+
+    pub(in crate::integration_control) fn pixels(&mut self, driver: &mut Driver, check: Check, outcome: ProbeOutcome) {
+        if driver.phase != phase(Stage::Pending(check)) {return;}
+        if outcome == ProbeOutcome::Invalidated {driver.phase=phase(Stage::Reveal(check)); return;}
+        if !matches!(outcome, ProbeOutcome::Observed(n,m) if n > 0 && m == n) {driver.fail("Screen pixel probe failed"); return;}
+        self.retries = 0;
+        let full = driver.viewer_scenario == "live-screen";
+        driver.phase = phase(match check {
+            Check::Initial => Stage::Cancel(Check::Center),
+            Check::Center => Stage::Begin(Check::Reopened),
+            Check::Reopened if !full => Stage::Apply,
+            Check::Reopened => Stage::Drag(Check::Moved),
+            Check::Moved if self.reset_done => Stage::Field(Check::Width),
+            Check::Moved => Stage::Drag(Check::Edge),
+            Check::Edge => Stage::Drag(Check::Corner),
+            Check::Corner => Stage::Field(Check::Width),
+            Check::Reset => {self.reset_done=true; Stage::Drag(Check::Moved)}
+            Check::Width => Stage::Field(Check::Typed),
+            Check::Typed if !self.reset_done => Stage::Reset(Check::Reset),
+            Check::Typed => Stage::Apply,
+            Check::Applied if !full => Stage::Stop,
+            Check::Applied => Stage::Begin(Check::EditingApplied),
+            Check::EditingApplied => Stage::AwaitFixture,
+            Check::Resized => Stage::Reset(Check::ChangedDraft),
+            Check::ChangedDraft => Stage::Cancel(Check::Cancelled),
+            Check::Cancelled => Stage::Begin(Check::Leaving),
+            Check::Leaving => Stage::Leave,
+            Check::Navigated => Stage::Stop,
+            Check::Retained => Stage::Receiver(Check::RawAnnotation),
+            Check::RawAnnotation => Stage::AfterRaw,
+            Check::Upscale => Stage::Receiver(Check::DerivedAnnotation),
+            Check::DerivedAnnotation => {driver.phase=Phase::Complete; return;}
+        });
+    }
+}

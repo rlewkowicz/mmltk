@@ -1,5 +1,8 @@
 #include "detail/live_analyzer_worker.h"
 #include <cuda.h>
+#include <cstdlib>
+#include <string_view>
+#include <spdlog/spdlog.h>
 #include <cuda_runtime_api.h>
 #include <atomic>
 #include <array>
@@ -14,6 +17,7 @@
 #include <utility>
 #include "src/backend/ml/runtime/analysis_provider.h"
 #include "src/backend/ml/runtime/backend_factory.h"
+import mmltk.common.logging.mmltk_logging;
 namespace mmltk::backend::media::live {
 namespace runtime = mmltk::backend::ml::runtime;
 LiveAnalyzerWorker::LiveAnalyzerWorker(
@@ -202,6 +206,21 @@ bool LiveAnalyzerWorker::process_latest() {
  };
  runtime::AnalysisResult result = provider_->Analyze(request);
  const auto completion = result.completion();
+ if (result.terminal() == runtime::AnalysisTerminal::Completed && source.capture.source == LiveSource::Screen) common::logging::log_if_enabled("live", spdlog::level::trace, [&](auto& log) {
+  const char* probe = std::getenv("MMLTK_RUN_WORKSPACE_WAYLAND_MODEL_PIXELS");
+  if (!probe || std::string_view{probe} != "1") return;
+  // Provider submission has established its own readiness dependency. This read observes the still-held input.
+  const auto read = [&](unsigned x, unsigned y) -> int {
+   std::array<std::uint8_t, 3> bgr{};
+   const auto address = source.pixels + y * source.pitch_bytes + 3U * x;
+   if (cudaMemcpy(bgr.data(), reinterpret_cast<const void*>(address), bgr.size(), cudaMemcpyDeviceToHost) != cudaSuccess) return -1;
+   return (bgr[2] << 16) | (bgr[1] << 8) | bgr[0];
+  };
+  const bool ready = cudaEventSynchronize(source.ready) == cudaSuccess;
+  log.trace(R"({{"event":"live.screen.model_input","session":{},"frame":{},"size":[{},{}],"rgb":[{},{},{}]}})",
+    source.frame.session, source.frame.sequence, region.width, region.height, ready ? read(0,0) : -1,
+    ready ? read(region.width/2,region.height/2) : -1, ready ? read(region.width-1,region.height-1) : -1);
+ });
  fanout_.release_analysis(
   source.slot, completion.valid() ? reinterpret_cast<cudaEvent_t>(completion.event) : source.ready, completion.valid() ? reinterpret_cast<cudaStream_t>(completion.producer_stream) : source.stream);
  if (result.terminal() != runtime::AnalysisTerminal::Completed) {

@@ -18,15 +18,13 @@ mmltk_register_ordinary_sources(
     live_state_signal.cpp
     workspace_frame_signal.cpp
     manual_overlay_document.cpp
-    live_analyzer_worker.cpp
     live_frame_fanout.cpp
     live_raw_frame_cache.cpp
-    screen_frame_transfer.cpp
     screen_frame_transfer.cu
     live_video_ingress.cpp
 )
 mmltk_register_retained_module_importers(mmltk_backend_media_live
-    live_compositor.cpp live_manual_overlay_worker.cpp live_processing.cpp live_session_controller.cpp)
+    screen_frame_transfer.cpp live_analyzer_worker.cpp live_compositor.cpp live_manual_overlay_worker.cpp live_processing.cpp live_session_controller.cpp)
 mmltk_register_private_headers(
     mmltk_backend_media_live
     detail/live_analyzer_worker.h

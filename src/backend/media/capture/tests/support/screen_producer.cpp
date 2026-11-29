@@ -170,7 +170,7 @@ struct ScreenProducer::Impl {
   for (unsigned y=0;y<pattern.height;++y) {
    auto* row=pixels+static_cast<std::size_t>(pattern.bottom_up ? pattern.height-1-y : y)*stride;
    for (unsigned x=0;x<pattern.width;++x) {
-    const auto color=MonitorPattern::bgr(x,y);
+    const auto color=pattern.pixel(x,y);
     row[x*4]=color[pattern.rgb?2:0]; row[x*4+1]=color[1]; row[x*4+2]=color[pattern.rgb?0:2]; row[x*4+3]=255;
    }
   }

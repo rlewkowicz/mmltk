@@ -2331,3 +2331,71 @@ export function mmltkIntegrationKeypointPixels(receipt, source, presentation, pa
     } catch (error) { report({event:'integration.keypoint.failed', detail:String(error), control:stage}); completed('failed'); }
   }));
 }
+
+// Coordinates are backing pixels of the actual GPU draw. The parent owns the
+// producer's independently known colors. Host observation records no RGB data.
+export function mmltkIntegrationScreenPixels(receipt, stage, session, facts, image, crop, host, completed) {
+  completed = integrationCompletion(completed);
+  facts = Array.from(facts);
+  image = Array.from(image);
+  crop = Array.from(crop);
+  const [input,product,presentation,coordinates,analyzed,sw,sh,ox,oy,w,h,scale,preview,bw,bh] = facts;
+  const current = () => probeCurrent(receipt) && receipt.drawn.sourceRevision === product &&
+    receipt.drawn.presentationRevision === presentation;
+  if (!current()) { completed('invalidated'); return; }
+  const sample = () => {
+    if (!current()) { completed('invalidated'); return; }
+    try {
+      const [x,y,iw,ih] = image;
+      const [cx,cy,cw,ch] = crop;
+      if (![...facts,...image,...crop].every(Number.isFinite) || Math.min(w,h,sw,sh,iw,ih) <= 0)
+        throw new Error('invalid screen draw extent');
+      const samples = [];
+      if (!host) {
+        const canvas = receipt.drawn.geometry.canvas;
+        const context = canvasSnapshot(canvas);
+        const read = (px,py,kind) => {
+          const ax = Math.floor(px), ay = Math.floor(py);
+          if (ax < 0 || ay < 0 || ax >= canvas.width || ay >= canvas.height) throw new Error('screen probe is outside the canvas');
+          const sx = ox + Math.min(w-1, Math.max(0,Math.floor((ax+0.5-x)/iw*w)));
+          const sy = oy + Math.min(h-1, Math.max(0,Math.floor((ay+0.5-y)/ih*h)));
+          samples.push([sx,sy,kind,...context.getImageData(ax,ay,1,1).data]);
+        };
+        // Uniform cell interiors retain their exact source color after fitting.
+        // Probe across both axes, including clean and shaded picker pixels.
+        for (const fx of [.05,.26,.51,.76,.95]) for (const fy of [.07,.31,.53,.73,.94]) {
+          // The prepared pose fixture places boxes and joints in the central
+          // half. Read clean margins of real analyzed products, leaving the
+          // overlays enabled in the user's ordinary Predict settings.
+          if (analyzed && !preview && fy < .9 && !(fy > .5 && (fx < .1 || fx > .9))) continue;
+          const centered = (fraction,origin,extent) => Math.max(origin+4,Math.min(origin+extent-5,
+            32*Math.floor((origin+fraction*extent)/32)+16));
+          const px = x+(centered(fx,ox,w)-ox+.5)/w*iw;
+          const py = y+(centered(fy,oy,h)-oy+.5)/h*ih;
+          if (preview && (Math.abs(px-cx)<8*scale || Math.abs(px-(cx+cw))<8*scale ||
+            Math.abs(py-cy)<8*scale || Math.abs(py-(cy+ch))<8*scale)) continue;
+          read(px,py,preview && (px<cx || py<cy || px>cx+cw || py>cy+ch) ? 'shaded' : 'clean');
+        }
+        if (preview) {
+          read(cx,cy,'handle');
+          read(cx+cw,cy+ch,'handle');
+        } else {
+          // Just inside former crop handles, where baked UI decorations would appear.
+          read(x+1,y+1,'edge');
+          read(x+iw-2,y+ih-2,'edge');
+        }
+        if (!samples.length) throw new Error('screen canvas produced no samples');
+      }
+      if (!current()) { completed('invalidated'); return; }
+      report({event:'integration.screen.draw',stage,control:receipt.control,session,input,product,presentation,coordinates,
+        analyzed:!!analyzed,extent:[sw,sh],sampled:[ox,oy,w,h],image,crop,preview:!!preview,
+        bounds:[bw,bh],scale,dpr:window.devicePixelRatio,host,samples});
+      completed('observed',1,1);
+    } catch (error) {
+      report({event:'integration.screen.probe_error',stage,error:String(error)});
+      completed('failed',0,0);
+    }
+  };
+  if (host) sample();
+  else integrationFrame(() => integrationFrame(sample));
+}

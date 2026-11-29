@@ -8,6 +8,7 @@
 #include <condition_variable>
 #include <csignal>
 #include <cstring>
+#include <cctype>
 #include <filesystem>
 #include <functional>
 #include <future>
@@ -37,6 +38,17 @@ constexpr char interfaces[]=R"(<node>
 void require(bool value,const char* operation,GError* error=nullptr) {
  if (!value) throw std::runtime_error(std::string("screen fixture ")+operation+(error ? std::string(": ")+error->message : ""));
 }
+}
+std::string monitor_render_node(std::string bus) {
+ std::ranges::transform(bus,bus.begin(),[](unsigned char c){return static_cast<char>(std::tolower(c));});
+ std::error_code error;
+ for (const auto& entry:std::filesystem::directory_iterator("/sys/class/drm",error)) {
+  const auto name=entry.path().filename().string();
+  if (!name.starts_with("renderD")) continue;
+  const auto path=std::filesystem::canonical(entry.path()/"device",error);
+  if (!error && path.filename()==bus) return "/dev/dri/"+name;
+ }
+ return {};
 }
 struct ScreenCaptureFixture::Impl {
  ScreenFixtureOptions options;

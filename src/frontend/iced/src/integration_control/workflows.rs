@@ -1,5 +1,6 @@
 //! Real model workflows driven through the packaged Iced interface.
 pub(super) mod keypoints;
+pub(super) mod live_screen;
 pub(super) mod scratch;
 use super::annotation_checks::annotation_layout_scale;
 use crate::generated::FeatureId;
@@ -100,6 +101,7 @@ impl Retention {
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(super) enum Step {
     Keypoints(keypoints::Stage),
+    Screen(live_screen::Stage),
     Scratch(scratch::Stage),
     GpuSelect(FeatureId, i32),
     GpuReady(FeatureId),
@@ -234,6 +236,7 @@ pub(super) enum Step {
 #[derive(Default)]
 pub(super) struct State {
     keypoints: keypoints::State,
+    pub(super) screen: live_screen::State,
     pub(super) scratch: scratch::State,
     source_fixture: Option<TrainingFixture>,
     gpu_completed: [bool; 4],
@@ -2218,6 +2221,10 @@ impl State {
         let Phase::Workflows(step) = driver.phase else {
             return;
         };
+        if let Step::Screen(stage) = step {
+            self.screen.located(driver, stage, control, bounds);
+            return;
+        }
         if let Step::Scratch(stage) = step {
             self.scratch.located(driver, stage, control, bounds);
             return;
@@ -2633,6 +2640,9 @@ impl State {
         surface: Option<crate::presentation_surface::Surface>,
         router: &crate::view::router::Router,
     ) -> Task<RootMessage> {
+        if let Step::Screen(stage) = step {
+            return self.screen.advance(widgets, driver, stage, model, settings, active, surface);
+        }
         if let Step::Scratch(stage) = step {
             return self
                 .scratch

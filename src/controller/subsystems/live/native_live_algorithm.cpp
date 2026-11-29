@@ -123,7 +123,7 @@ public:
   if (!plane_) return {capture::StatusCode::kNotRunning, "Live screen capture is unavailable"};
   return plane_->edit(std::move(command), withdrawn);
  }
- std::optional<LiveOutputGeometry> AcquireOutput() override {
+ std::optional<LiveOutputGeometry> AcquireOutput(LiveFrameId* observed_screen_frame) override {
   if (!lease_) {
    const auto observed = plane_->newest_revision();
    if (!observed || observed->revision <= last_revision_) return {};
@@ -131,6 +131,7 @@ public:
    last_revision_ = observed->revision;
   }
   const auto& output = lease_.view();
+  if (observed_screen_frame && output.capture.source == LiveSource::Screen) *observed_screen_frame = lease_.frame_revision().frame;
   return LiveOutputGeometry{{output.width, output.height}, output.capture};
  }
  bool Capture(const mmltk::frameworks::gpu::ImagePlaneView target, mmltk::frameworks::gpu::ImagePlaneView semantic, const std::uintptr_t stream_value, media::LiveAnalysisProduct& analysis,

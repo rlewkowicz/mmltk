@@ -17,13 +17,13 @@ void workspace_wayland_retained() {
  session.RunScenario("rapid", true);
 }
 void workspace_wayland_workflows() {
- const std::string profile = GENERATE("workflows", "workflows-oom", "keypoints", "scratch");
+ const std::string profile = GENERATE("workflows", "workflows-oom", "keypoints", "scratch", "live-screen", "live-screen-dma", "live-screen-permission");
  DYNAMIC_SECTION(profile) {
   if (profile == "scratch" && !std::getenv("MMLTK_RFDETR_ENCODER_PRETRAINING_DIR")) SKIP("scratch rendered lifecycle requires explicit MMLTK_RFDETR_ENCODER_PRETRAINING_DIR");
   // Scratch inputs admit every supplied source through encoder_training_evidence
   // before WaylandSession launches its browser. Only absent opt-in skips.
-  WaylandSession session{wayland_inputs(false), TerminationMode::SignalInterrupt, profile, true, false, true, {}, false};
-  session.RunScenario(profile == "keypoints" || profile == "scratch" ? profile : "workflows", true);
+  WaylandSession session{wayland_inputs(false), TerminationMode::SignalInterrupt, profile, true, profile == "live-screen", true, {}, false};
+  session.RunScenario(profile == "keypoints" || profile == "scratch" || profile.starts_with("live-screen") ? profile : "workflows", true);
  }
 }
 void workspace_wayland_dpi() {
@@ -64,6 +64,11 @@ TEST_CASE("workspace_wayland_sparse", "[workspace_hardware][workspace_wayland_in
  session.RunScenario("sparse", true);
 }
 TEST_CASE("workspace_wayland_workflows", "[workspace_hardware][workspace_wayland_integration][workflows]") { workspace_wayland_workflows(); }
+TEST_CASE("workspace_wayland_screen_portal", "[.][interactive][screen_portal]") {
+ REQUIRE(std::getenv("DBUS_SESSION_BUS_ADDRESS") != nullptr);
+ WaylandSession session{wayland_inputs(false), TerminationMode::SignalInterrupt, "live-screen-host", true, false, true, {}, false};
+ session.RunScenario("live-screen-host", true);
+}
 TEST_CASE("workspace_wayland_dpi", "[workspace_hardware][workspace_wayland_integration][dpi]") { workspace_wayland_dpi(); }
 TEST_CASE("workspace_wayland_terminal", "[workspace_hardware][workspace_wayland_integration][terminal]") { workspace_wayland_terminal(); }
 TEST_CASE("workspace_wayland_probe_recovery", "[workspace_hardware][workspace_wayland_integration][probe_recovery]") { workspace_wayland_probe_recovery(); }

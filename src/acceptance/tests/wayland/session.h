@@ -5,6 +5,8 @@
 #include <exception>
 #include <filesystem>
 #include <memory>
+#include <map>
+#include <utility>
 #include <set>
 #include <span>
 #include <string>
@@ -14,6 +16,7 @@
 #include "src/acceptance/tests/workflow_wayland_inputs.h"
 #include "src/backend/data/tests/test_fixture.h"
 #include "src/common/io/scoped_fd.h"
+#include "src/backend/media/capture/tests/support/screen_capture_fixture.h"
 #include "artifact_cursor.h"
 #include "surface_audit.h"
 #include "pixel_audit.h"
@@ -69,6 +72,10 @@ private:
  void AdvanceScenario();
  void ConsumeRecords(bool final = false);
  void RunWorkflows();
+ void CheckScreenEvidence();
+ using PhysicalFrame = std::pair<std::uint64_t,std::uint64_t>;
+ struct ScreenMediaEvidence;
+ std::map<std::uint64_t,PhysicalFrame> screen_publications_;
  int PollEvents(std::array<pollfd, 4U>& events) const;
  std::shared_ptr<PreparedWaylandInputs> inputs_;
  const mmltk::backend::data::testsupport::FixtureSpec& ordinary_fixture_;
@@ -88,6 +95,8 @@ private:
  std::filesystem::path firefox_log;
  std::filesystem::path acceptance_log;
  std::unique_ptr<ArtifactNotifications> notifications_;
+ backend::media::capture::test_support::MonitorPattern monitor_{.stationary=true, .tiled=true};
+ std::unique_ptr<backend::media::capture::test_support::ScreenCaptureFixture> screen_;
  std::unique_ptr<BrowserHostProcess> process_;
  std::unique_ptr<mmltk::testsupport::WorkflowScratchInputs> scratch_;
  ScopedFd deadline;

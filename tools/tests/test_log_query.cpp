@@ -2602,6 +2602,7 @@ int runtime_docker(const Strings& args) {
    if (contains(format, it.key())) std::cout << it.value().get<std::string>() << '\n';
   if (contains(format, "State.Running")) std::cout << "true\n";
  } else if (args[0] == "run") {
+  support::write_json(state / "latest-run.args", args);
   J labels = J::object();
   for (std::size_t i = 0; i + 1 < args.size(); ++i)
    if (args[i] == "--label") {
@@ -2619,6 +2620,7 @@ int runtime_docker(const Strings& args) {
  } else if (args[0] == "rm" || args[0] == "stop")
   fs::remove(state / (args.back() + ".json"));
  else if (args[0] == "exec") {
+  support::write_json(state / "latest-exec.args", args);
   if (has("/opt/mmltk/bin/mmltk-browser-host") || has("/opt/mmltk/bin/mmltk"))
    for (const auto& value : args) {
     auto path = state / (value + ".json");
@@ -2684,6 +2686,23 @@ struct RuntimeFixture : WrapperFixture {
   EQ(std::string(message.data(), count), std::string(stage) + ' ' + std::to_string(child.first->pid()));
  }
 };
+void test_gui_desktop_bus_forwarding() {
+ for (const bool abstract : {false, true}) {
+  RuntimeFixture f;
+  const auto path = (f.root / "runtime/bus").string();
+  const std::string address = abstract ? "unix:abstract=mmltk-test,guid=fixture" : "unix:path=" + path + ",guid=fixture";
+  f.options.env["DBUS_SESSION_BUS_ADDRESS"] = address;
+  auto gui = f.launch({"--gui"});
+  f.wait_ready(gui);
+  const auto run = support::read_json(f.state / "latest-run.args").get<Strings>();
+  const auto exec = support::read_json(f.state / "latest-exec.args").get<Strings>();
+  const auto environment = "DBUS_SESSION_BUS_ADDRESS=" + (abstract ? address : "unix:path=/tmp/mmltk-gui-runtime/bus,guid=fixture");
+  CHECK(std::ranges::find(exec, environment) != exec.end());
+  const auto mounted = std::ranges::find(run, path + ":/tmp/mmltk-gui-runtime/bus:rw") != run.end();
+  EQ(mounted, !abstract);
+  CHECK(std::ranges::none_of(run, [](const auto& arg) { return arg.contains("unix:abstract="); }));
+ }
+}
 void test_gui_launch_replaces_runtime_sessions_and_preserves_other_owners() {
  RuntimeFixture f;
  auto start = start_ticks(::getpid());
@@ -4817,6 +4836,7 @@ constexpr Case cases[]{
  {"FileQueryTests.test_help_documents_grammar_and_native_wrapper_is_executable", test_help_documents_grammar_and_native_wrapper_is_executable},
  {"FileQueryTests.test_wrapper_retains_both_streams_and_queryable_terminal_status", test_wrapper_retains_both_streams_and_queryable_terminal_status},
  {"FileQueryTests.test_fresh_all_stops_registered_tests_and_orphans_but_preserves_other_owners", test_fresh_all_stops_registered_tests_and_orphans_but_preserves_other_owners},
+ {"FileQueryTests.test_gui_desktop_bus_forwarding", test_gui_desktop_bus_forwarding},
  {"FileQueryTests.test_gui_launch_replaces_runtime_sessions_and_preserves_other_owners", test_gui_launch_replaces_runtime_sessions_and_preserves_other_owners},
  {"FileQueryTests.test_gui_launch_replaces_an_owner_still_preparing_its_container", test_gui_launch_replaces_an_owner_still_preparing_its_container},
  {"FileQueryTests.test_delayed_older_gui_launch_preserves_the_newer_runtime", test_delayed_older_gui_launch_preserves_the_newer_runtime},

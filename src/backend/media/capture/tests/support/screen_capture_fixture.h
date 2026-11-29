@@ -22,6 +22,11 @@ struct MonitorPattern final {
  FixtureFormats offers=FixtureFormats::Packed;
  // An absolute DRM render node requests an actual linear XRGB8888 DMA-BUF.
  std::string render_node;
+ // Large uniform cells survive preview fitting and GPU texture filtering.
+ bool tiled = false;
+ std::array<std::uint8_t,3> pixel(unsigned x, unsigned y) const {
+  return tiled ? bgr(17*(x/32)+5, 13*(y/32)+7) : bgr(x,y);
+ }
  static std::array<std::uint8_t,3> bgr(unsigned x, unsigned y) {
   return {static_cast<std::uint8_t>((3*x+y)%251),static_cast<std::uint8_t>((x+5*y)%241),static_cast<std::uint8_t>((7*x+3*y)%239)};
  }
@@ -41,6 +46,7 @@ struct ScreenFixtureObservations final {
  std::uint64_t published{}, recycled{};
  bool dma{}, targeted_by_serial{}, producer_registered{};
 };
+std::string monitor_render_node(std::string pci_address);
 class ScreenCaptureFixture final {
 public:
  explicit ScreenCaptureFixture(ScreenFixtureOptions = {});

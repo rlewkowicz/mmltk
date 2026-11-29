@@ -17,6 +17,8 @@
 #include <stdexcept>
 #include <string>
 #include <utility>
+#include <spdlog/spdlog.h>
+import mmltk.common.logging.mmltk_logging;
 
 namespace mmltk::backend::media::live {
 namespace {
@@ -586,6 +588,9 @@ capture::Status ScreenFrameTransfer::submit(capture::ScreenFrameLease lease, ima
  if (!status.ok()) {
   // Keep the issuing lease until the last device read settles. Only then
   // remove its failed combination from the source's future offers.
+  if (status.code == StatusCode::kUnsupported) common::logging::log_if_enabled("live", spdlog::level::debug, [&](auto& log) {
+   log.debug(R"({{"event":"live.screen.dma_rejected","fourcc":{},"modifier":{},"reason":"{}"}})", frame.format.fourcc, frame.format.modifier, status.message);
+  });
   auto settlement=impl_->settle(status.code==StatusCode::kUnsupported ? &status : nullptr);
   if (!settlement.ok()) {
    quarantine(settlement);

@@ -19,7 +19,6 @@
 #include "src/frameworks/gpu/cuda/terminal_cuda_retirement_owner.h"
 #include <algorithm>
 #include <array>
-#include <cctype>
 #include <filesystem>
 #include <memory>
 #include <string>
@@ -127,16 +126,7 @@ void verify(ScreenFrameTransfer& transfer, const Allocation& slot, capture::Scre
 std::string render_node(int device) {
  char pci[32]{};
  REQUIRE(cudaDeviceGetPCIBusId(pci,sizeof(pci),device)==cudaSuccess);
- std::string bus=pci;
- std::ranges::transform(bus,bus.begin(),[](unsigned char c){return static_cast<char>(std::tolower(c));});
- std::error_code error;
- for (const auto& entry:std::filesystem::directory_iterator("/sys/class/drm",error)) {
-  const auto name=entry.path().filename().string();
-  if (!name.starts_with("renderD")) continue;
-  const auto path=std::filesystem::canonical(entry.path()/"device",error);
-  if (!error && path.filename()==bus) return "/dev/dri/"+name;
- }
- return {};
+ return mmltk::backend::media::capture::test_support::monitor_render_node(pci);
 }
 }
 TEST_CASE("Pinned screen transfer samples exact pitched BGR crops and previews for every orientation") {

@@ -1747,3 +1747,32 @@ for (const revision of [2, 3]) test(`active compile resize presents current nati
   assert.equal(f.reports.at(-1).reason, 'input');
   assert.equal(f.reports.at(-1).inputs, 1);
 });
+
+test('screen canvas evidence retains source coordinates and expires with its GPU draw', t => {
+  const f = canvasFixture(t, true);
+  const control = 'live.crop.preview', image = [20,30,128,96], crop = [50,45,80,64];
+  const facts = [7,7,11,2,0,1024,768,0,0,1024,768,1,1,160,96];
+  const probe = (host,done) => browser.mmltkIntegrationScreenPixels(browser.mmltkIntegrationProbe(control),
+    'Initial','41',facts,image,crop,host,(...outcome) => done.push(outcome));
+  browser.mmltkIntegrationReceipt(control,'draw1',7,11);
+  const outcomes = [];
+  probe(false,outcomes);
+  browser.mmltkIntegrationReceipt(control,'draw2',8,12);
+  f.flushFrames();
+  assert.equal(outcomes.pop()[0],'invalidated');
+  assert.equal(f.allocations.copies,0);
+  browser.mmltkIntegrationReceipt(control,'draw3',7,11);
+  probe(false,outcomes);
+  f.flushFrames();
+  assert.equal(outcomes.pop()[0],'observed');
+  const record = f.reports.find(r => r.event === 'integration.screen.draw');
+  assert.deepEqual([record.session,record.input,record.product,record.presentation],['41',7,7,11]);
+  assert.equal(f.allocations.copies,1);
+  assert.deepEqual(new Set(record.samples.map(p => p[2])),new Set(['clean','shaded','handle']));
+  for (const [x,y] of record.samples) assert.ok(x>=0 && y>=0 && x<1024 && y<768);
+  probe(true,outcomes);
+  f.flushFrames();
+  assert.equal(outcomes.pop()[0],'observed');
+  assert.deepEqual(f.reports.at(-1).samples,[]);
+  assert.equal(f.allocations.copies,1);
+});

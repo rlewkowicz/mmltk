@@ -1411,8 +1411,11 @@ class Wrapper {
  void append_gui_environment(Args& args) {
   append(args, {"--env", "XDG_SESSION_TYPE=" + gui_platform, "--env", "XDG_RUNTIME_DIR=" + gui_runtime, "--env", "GDK_BACKEND=wayland", "--env",
                 "__EGL_VENDOR_LIBRARY_FILENAMES=/usr/share/glvnd/egl_vendor.d/10_nvidia.json", "--env", "GBM_BACKEND=nvidia-drm", "--env", "WAYLAND_DISPLAY=" + filename(wayland_container)});
-  if (!dbus_container.empty() && !env("DBUS_SESSION_BUS_ADDRESS").empty())
-   append(args, {"--env", "DBUS_SESSION_BUS_ADDRESS=" + replace(env("DBUS_SESSION_BUS_ADDRESS"), "unix:path=" + dbus_host, "unix:path=" + dbus_container)});
+  const auto address = env("DBUS_SESSION_BUS_ADDRESS");
+  if (!dbus_container.empty())
+   append(args, {"--env", "DBUS_SESSION_BUS_ADDRESS=" + replace(address, "unix:path=" + dbus_host, "unix:path=" + dbus_container)});
+  else if (!headless && starts(address, "unix:abstract="))
+   append(args, {"--env", "DBUS_SESSION_BUS_ADDRESS=" + address});
   for (const auto* name : {"__NV_PRIME_RENDER_OFFLOAD", "MMLTK_GUI_PIXEL_TRACE"})
    if (!env(name).empty()) append(args, {"--env", std::string(name) + "=" + env(name)});
   for (const auto* name : {"MMLTK_GUI_TRACE_FILE", "MMLTK_FIREFOX_LOG_FILE"})

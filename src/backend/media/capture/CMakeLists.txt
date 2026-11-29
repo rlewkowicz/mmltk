@@ -18,7 +18,6 @@ mmltk_register_public_headers(mmltk_backend_media_capture
 mmltk_register_ordinary_sources(
     mmltk_backend_media_capture
     screen_capture_session.cpp
-    detail/screencast_portal.cpp
     detail/pipewire_stream.cpp
     capture_types.cpp
     capture_session_core.cpp
@@ -26,6 +25,7 @@ mmltk_register_ordinary_sources(
     capture_session_internal.cpp
     capture_session_preview.cpp
 )
+mmltk_register_retained_module_importers(mmltk_backend_media_capture detail/screencast_portal.cpp)
 mmltk_register_private_headers(mmltk_backend_media_capture
     detail/capture_session_impl.hpp detail/pipewire_stream.h detail/screencast_portal.h)
 target_include_directories(mmltk_backend_media_capture PRIVATE

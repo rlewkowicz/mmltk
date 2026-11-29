@@ -200,11 +200,11 @@ public:
   std::scoped_lock lock(state_->mutex);
   state_->wake = std::move(wake);
  }
- std::optional<LiveOutputGeometry> AcquireOutput() override {
+ std::optional<LiveOutputGeometry> AcquireOutput(LiveFrameId* observed_screen_frame) override {
   ++state_->acquisitions;
   const bool ready = state_->available.exchange(false, std::memory_order_acq_rel);
   state_->changed.Advance();
-  return ready ? CameraTestAlgorithm::AcquireOutput() : std::nullopt;
+  return ready ? CameraTestAlgorithm::AcquireOutput(observed_screen_frame) : std::nullopt;
  }
  bool Capture(mmltk::frameworks::gpu::ImagePlaneView target, mmltk::frameworks::gpu::ImagePlaneView semantic, std::uintptr_t, mmltk::backend::media::live::LiveAnalysisProduct& analysis,
   std::stop_token) override {
@@ -659,8 +659,8 @@ TEST_CASE("Live joins source loss during Stop before selecting the retained crop
    facts_.mode = LiveCaptureMode::Editing;
    return {};
   }
-  std::optional<LiveOutputGeometry> AcquireOutput() override {
-   if (!ControlledLiveAlgorithm::AcquireOutput()) return {};
+  std::optional<LiveOutputGeometry> AcquireOutput(LiveFrameId* observed_screen_frame) override {
+   if (!ControlledLiveAlgorithm::AcquireOutput(observed_screen_frame)) return {};
    const bool preview = facts_.mode == LiveCaptureMode::Editing;
    const VisualRegion sampled = preview ? VisualRegion{0,0,8,8} : facts_.committed;
    return LiveOutputGeometry{{sampled.width,sampled.height},{LiveSource::Screen,facts_.identity,facts_.source_extent,sampled,preview}};

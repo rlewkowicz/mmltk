@@ -3,6 +3,8 @@
 #include <algorithm>
 #include <cstring>
 #include <utility>
+#include <spdlog/spdlog.h>
+import mmltk.common.logging.mmltk_logging;
 
 namespace mmltk::backend::media::capture::detail {
 namespace {
@@ -29,7 +31,11 @@ ScreenCastPortal::~ScreenCastPortal() {
  // This connection belongs to just this run. Loss of its unique bus name also
  // revokes a session created after a cancelled method reply.
  g_dbus_connection_flush_sync(bus_, nullptr, nullptr);
- g_dbus_connection_close_sync(bus_, nullptr, nullptr);
+ const bool closed = g_dbus_connection_close_sync(bus_, nullptr, nullptr);
+ common::logging::log_if_enabled("capture", spdlog::level::debug, [&](auto& log) {
+  log.debug(R"({{"event":"live.screen.portal_closed","session_path":"{}","connection_closed":{}}})", session_, closed || g_dbus_connection_is_closed(bus_));
+  log.flush();
+ });
  g_object_unref(bus_);
 }
 Status ScreenCastPortal::error(const char* operation, GError* cause) {
@@ -135,6 +141,11 @@ Status ScreenCastPortal::open(const std::string& address, AuthorizedMonitor& mon
  g_variant_get(remote, "(h)", &index);
  if (index<0 || index>=g_unix_fd_list_get_length(descriptors)) return {StatusCode::kPortalError,"ScreenCast OpenPipeWireRemote invalid FD-list index "+std::to_string(index)};
  monitor.remote.reset(g_unix_fd_list_get(descriptors, index, &cause));
- return monitor.remote.get() < 0 ? error("OpenPipeWireRemote descriptor", cause) : Status::Ok();
+ if (monitor.remote.get() < 0) return error("OpenPipeWireRemote descriptor", cause);
+ common::logging::log_if_enabled("capture", spdlog::level::debug, [&](auto& log) {
+  log.debug(R"({{"event":"live.screen.portal_authorized","session_path":"{}","node":{},"serial":{}}})", session_, monitor.node, monitor.serial.value_or(0));
+  log.flush();
+ });
+ return Status::Ok();
 }
 }  // namespace mmltk::backend::media::capture::detail

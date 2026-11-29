@@ -1,6 +1,7 @@
 #pragma once
 #include "src/frameworks/reflection/reflected_declarations.h"
 #include "src/backend/media/live/live_analysis_product.h"
+#include "src/backend/media/live/live_frame_id.h"
 #include "src/controller/contracts/workspace_input.h"
 #include "src/controller/presentation/visual_source_projection.h"
 #include "src/controller/presentation/visual_document.h"
@@ -28,6 +29,7 @@ namespace mmltk::controller {
 class SettingsSystem;
 class ModelSystem;
 struct LiveAnalysisConfiguration;
+using backend::media::live::LiveFrameId;
 using backend::media::live::LiveSource;
 using backend::media::live::LiveCaptureFacts;
 using backend::media::live::LiveCrop;
@@ -67,7 +69,7 @@ public:
  virtual void SetOutputAvailableSink(std::function<void()>) = 0;
  [[nodiscard]] virtual std::optional<LiveCaptureFacts> CaptureFacts() const = 0;
  [[nodiscard]] virtual backend::media::capture::Status Edit(LiveCropCommand, std::stop_token withdrawn) = 0;
- [[nodiscard]] virtual std::optional<LiveOutputGeometry> AcquireOutput() = 0;
+ [[nodiscard]] virtual std::optional<LiveOutputGeometry> AcquireOutput(LiveFrameId* observed_screen_frame) = 0;
  // Success replaces all active pixels and analysis, and settles receiver reads before returning.
  [[nodiscard]] virtual bool Capture(
   mmltk::frameworks::gpu::ImagePlaneView target, mmltk::frameworks::gpu::ImagePlaneView semantic, std::uintptr_t stream, mmltk::backend::media::live::LiveAnalysisProduct&, std::stop_token) = 0;

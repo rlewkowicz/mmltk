@@ -754,6 +754,14 @@ bool BrowserAudit::dataset_presentation_complete() const {
 auto BrowserAudit::consume(const nlohmann::json& record) -> void {
  atlas_draws.consume(record);
  const auto surface_event = record.value("event", "");
+ if (surface_event == "integration.screen.annotation_open") {
+  if (screen_annotation_opens.size() == 2) workspace_protocol_failure = true;
+  else screen_annotation_opens.push_back(record);
+ }
+ if (surface_event == "integration.screen.draw") {
+  if (screen_draws.size() >= kAcceptanceGenerationLimit) workspace_protocol_failure = true;
+  else screen_draws.push_back(record);
+ }
  if (surface_event == "firefox.adapter.selected") {
   const auto display = record.value("display_pci_bus_id", "");
   if (display.empty() || record.value("adapter_pci_bus_id", "") != display) workspace_protocol_failure = true;
