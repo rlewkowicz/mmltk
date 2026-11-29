@@ -1,4 +1,5 @@
 #pragma once
+#include "src/backend/media/live/live_capture.h"
 #include "src/backend/media/live/live_session_controller.h"
 #include "src/backend/media/live/manual_overlay_document.h"
 #include "src/backend/media/live/live_types.h"
@@ -7,6 +8,8 @@
 #include "src/frameworks/gpu/cuda/resource_owner_command_authority.h"
 #include "live_analyzer_worker.h"
 #include "live_screen_region.h"
+#include "screen_frame_transfer.h"
+#include "src/backend/media/capture/screen_capture_session.h"
 #include <functional>
 #include "live_device_types.h"
 #include "live_frame_fanout.h"
@@ -36,7 +39,7 @@ public:
  // CLEANUP-IGNORE: The private implementation repeats the sealed module facade exactly at its single pimpl boundary.
  [[nodiscard]] mmltk::backend::media::capture::CaptureSessionStartResult start(LiveAnalysisProviderFactory provider_factory, std::stop_token);
  [[nodiscard]] LiveCaptureFacts capture_facts() const;
- [[nodiscard]] bool edit(LiveCropCommand);
+ [[nodiscard]] capture::Status edit(LiveCropCommand, std::stop_token);
  // CLEANUP-IGNORE: The private implementation mirrors the public stop-through-observer facade at this pimpl
  // boundary.
  [[nodiscard]] mmltk::backend::media::capture::Status stop() noexcept;
@@ -88,7 +91,7 @@ private:
   void deactivate() noexcept;
   void collect_retired();
   void close_transfer() noexcept;
-  bool activate(LiveOutputGeometry, bool permit_capacity_refusal = false);
+  capture::Status activate(LiveOutputGeometry, const capture::ScreenFrame* = nullptr, bool permit_capacity_refusal = false, std::stop_token withdrawn = {});
   void screen_step();
   void drain();
   Impl& owner;
@@ -148,8 +151,12 @@ private:
  RawReadbackState raw_readback_{};
  Processing* published_processing_{};
  LiveCaptureFacts facts_{};
- std::optional<LiveCropCommand> pending_edit_;
- bool edit_accepted_{};
+ struct PendingEdit {
+  LiveCropCommand command;
+  std::stop_token withdrawn;
+  capture::Status result;
+ };
+ PendingEdit* pending_edit_{}; // Borrowed under lifecycle_ until its waiting caller returns.
  capture::Status transfer_cleanup_{};
  void stop_admission() noexcept;
 };

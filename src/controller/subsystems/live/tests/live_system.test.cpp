@@ -654,10 +654,10 @@ TEST_CASE("Live joins source loss during Stop before selecting the retained crop
  public:
   Screen(std::shared_ptr<ControlledLiveCapture> capture, Loss& loss) : ControlledLiveAlgorithm(std::move(capture)), loss_(loss) {}
   std::optional<LiveCaptureFacts> CaptureFacts() const override { return facts_; }
-  bool Edit(LiveCropCommand command) override {
-   if (!std::holds_alternative<media::BeginLiveCrop>(command)) return false;
+  backend::media::capture::Status Edit(LiveCropCommand command, std::stop_token) override {
+   if (!std::holds_alternative<media::BeginLiveCrop>(command)) return {StatusCode::kCapacityRefused, "Insufficient registered screen pages"};
    facts_.mode = LiveCaptureMode::Editing;
-   return true;
+   return {};
   }
   std::optional<LiveOutputGeometry> AcquireOutput() override {
    if (!ControlledLiveAlgorithm::AcquireOutput()) return {};
@@ -676,10 +676,10 @@ TEST_CASE("Live joins source loss during Stop before selecting the retained crop
  auto backend = std::make_shared<FakeImageBackend>();
  auto capture = std::make_shared<ControlledLiveCapture>();
  EventGate events;
- std::promise<LiveFailed> failed;
+ std::promise<LiveFailed> refused, failed;
  LiveSystem live{kDevice, RuntimeFactory(0, backend, mmltk::frameworks::gpu::ImageProductLayout::CleanAndSemantic,
     [capture,&loss]{return std::make_unique<Screen>(capture,loss);}, 3), [&](auto event) {
-  if (const auto* failure = std::get_if<LiveFailed>(&event)) failed.set_value(*failure);
+  if (const auto* failure = std::get_if<LiveFailed>(&event)) (failure->snapshot.running ? refused : failed).set_value(*failure);
   events.Advance();
  }};
  const testsupport::ScopedTestCleanup cleanup([&]{loss.joining.Release();live.Shutdown();});
@@ -697,6 +697,16 @@ TEST_CASE("Live joins source loss during Stop before selecting the retained crop
  const auto preview_metadata = live.ImageSnapshot(preview);
  REQUIRE(preview_metadata);
  REQUIRE(preview_metadata->capture.preview);
+ CHECK_THROWS_AS(live.BeginCropEdit(), contracts::UnavailableError);
+ const auto pending = live.ApplyCrop({preview_metadata->capture.identity, {0,0,8,8}});
+ REQUIRE(pending.crop_pending);
+ const auto capacity = testsupport::await_test_promise(refused, "Live crop capacity refusal");
+ CHECK(capacity.detail == "Insufficient registered screen pages");
+ CHECK(capacity.snapshot.running);
+ CHECK_FALSE(capacity.snapshot.crop_pending);
+ CHECK(capacity.snapshot.revision > pending.revision);
+ CHECK(capacity.snapshot.capture == pending.capture);
+ CHECK(capacity.snapshot.frame == preview);
  REQUIRE(live.Stop().cancellation_requested);
  REQUIRE(loss.joining.WaitEntered(2s));
  loss.result.operation = {StatusCode::kStreamError,"selected monitor disconnected"};
@@ -729,6 +739,71 @@ TEST_CASE("Live joins source loss during Stop before selecting the retained crop
   CHECK(fresh.document->facts() == original.document->facts());
   CHECK(fresh.pixels.plane(0).plane().data == original.pixels.plane(0).plane().data);
  }
+}
+TEST_CASE("Departure withdraws an admitted crop while its same-coordinate replacement is unavailable") {
+ enum class Departure { Cancel, Peer, Stop };
+ const auto departure = GENERATE(Departure::Cancel, Departure::Peer, Departure::Stop);
+ struct Replacement {
+  std::promise<void> apply_entered, abandoned, cancel_entered;
+  testsupport::StopGate pixels;
+  const LiveCaptureFacts initial{LiveSource::Screen,LiveCaptureMode::Editing,{7,1},{8,8},{8,8},{2,2,4,4},{2,2,4,4}};
+ } input;
+ class Screen final : public ControlledLiveAlgorithm {
+ public:
+  Screen(std::shared_ptr<ControlledLiveCapture> capture, Replacement& input)
+   : ControlledLiveAlgorithm(std::move(capture)), input_(input), facts_(input.initial) {}
+  std::optional<LiveCaptureFacts> CaptureFacts() const override { return facts_; }
+  backend::media::capture::Status Edit(LiveCropCommand command, std::stop_token withdrawn) override {
+   auto* crop = std::get_if<LiveCrop>(&command);
+   (crop ? input_.apply_entered : input_.cancel_entered).set_value();
+   if (!input_.pixels.Wait(withdrawn)) {
+    input_.abandoned.set_value();
+    return {backend::media::capture::StatusCode::kNotReady, "Superseded crop"};
+   }
+   if (crop) facts_.committed = crop->region;
+   facts_.mode = LiveCaptureMode::Processing;
+   return {};
+  }
+ private:
+  Replacement& input_;
+  LiveCaptureFacts facts_;
+ };
+ auto capture = std::make_shared<ControlledLiveCapture>();
+ EventGate events;
+ std::atomic_uint failures{}, starts{};
+ auto backend = std::make_shared<FakeImageBackend>();
+ LiveSystem live{kDevice, RuntimeFactory(0, backend, mmltk::frameworks::gpu::ImageProductLayout::CleanAndSemantic,
+  [capture,&input,&starts]{ ++starts; return std::make_unique<Screen>(capture,input); }), [&](auto event) {
+   if (std::holds_alternative<LiveFailed>(event)) ++failures;
+   events.Advance();
+ }};
+ const testsupport::ScopedTestCleanup cleanup([&]{input.pixels.Release(); live.Shutdown();});
+ live.SetInputPeer(1);
+ static_cast<void>(live.Start({}));
+ REQUIRE(events.Wait([&]{return live.snapshot().capture == input.initial;}));
+ REQUIRE(live.ApplyCrop({input.initial.identity, {0,0,8,8}}).crop_pending);
+ testsupport::await_test_promise(input.apply_entered, "Apply awaiting replacement");
+ CHECK_THROWS_AS(live.BeginCropEdit(), contracts::BusyError);
+ if (departure == Departure::Stop) {
+  REQUIRE(live.Stop().cancellation_requested);
+ } else if (departure == Departure::Peer) {
+  live.SetInputPeer(2);
+ } else {
+  REQUIRE(live.CancelCropEdit().crop_pending);
+ }
+ testsupport::await_test_promise(input.abandoned, "withdraw old Apply before replacement arrives");
+ if (departure == Departure::Stop) {
+  REQUIRE(events.Wait([&]{return !live.snapshot().running;}));
+ } else {
+  testsupport::await_test_promise(input.cancel_entered, "Cancel awaiting replacement");
+  CHECK(live.snapshot().crop_pending);
+  input.pixels.Release();
+  REQUIRE(events.Wait([&]{return !live.snapshot().crop_pending && live.snapshot().capture.mode == LiveCaptureMode::Processing;}));
+ }
+ CHECK(live.snapshot().capture.committed == input.initial.committed);
+ CHECK(live.snapshot().capture.identity == input.initial.identity);
+ CHECK(failures == 0);
+ CHECK(starts == 1);
 }
 TEST_CASE("Live monitor selection responds to Stop, navigation and replacement before the first image", "[live][screen][cuda]") {
  if (!testsupport::checked_cuda_device_count()) SKIP("CUDA unavailable for native screen publication");

@@ -28,7 +28,7 @@ LiveMediaDataPlane::LiveMediaDataPlane(LiveDataPlaneConfig config) : impl_(std::
 LiveMediaDataPlane::~LiveMediaDataPlane() = default;
 capture::CaptureSessionStartResult LiveMediaDataPlane::start(const LiveAnalysisProviderFactory provider_factory, std::stop_token stop) { return impl_->start(provider_factory, stop); }
 LiveCaptureFacts LiveMediaDataPlane::capture_facts() const { return impl_->capture_facts(); }
-bool LiveMediaDataPlane::edit(LiveCropCommand command) { return impl_->edit(std::move(command)); }
+capture::Status LiveMediaDataPlane::edit(LiveCropCommand command, std::stop_token withdrawn) { return impl_->edit(std::move(command), withdrawn); }
 capture::Status LiveMediaDataPlane::stop() noexcept { return impl_->stop(); }
 std::shared_ptr<const LivePhysicalTerminal> LiveMediaDataPlane::admitted_run_terminal() const noexcept { return impl_->admitted_run_terminal(); }
 capture::Status LiveMediaDataPlane::first_failure() const { return impl_->first_failure(); }
@@ -60,20 +60,29 @@ LiveCaptureFacts LiveMediaDataPlane::Impl::capture_facts() const {
  std::lock_guard lock(lifecycle_);
  return facts_;
 }
-bool LiveMediaDataPlane::Impl::edit(LiveCropCommand command) {
+capture::Status LiveMediaDataPlane::Impl::edit(LiveCropCommand command, std::stop_token withdrawn) {
+ // Construct before taking lifecycle_: an already withdrawn token calls back inline.
+ std::stop_callback cancellation(withdrawn, [this]{ wake(); });
  std::unique_lock lock(lifecycle_);
- if (config_.source != LiveSource::Screen || phase_ != PhysicalPhase::Running || stop_requested_ || pending_edit_) return false;
- pending_edit_ = std::move(command);
+ if (config_.source != LiveSource::Screen || phase_ != PhysicalPhase::Running || stop_requested_)
+  return {capture::StatusCode::kNotRunning, "Live screen capture is unavailable"};
+ if (pending_edit_) return {capture::StatusCode::kNotReady, "Live crop change is pending"};
+ PendingEdit pending{std::move(command), withdrawn, {}};
+ pending_edit_ = &pending;
  wake_pending_ = true;
  wake_condition_.notify_all();
- wake_condition_.wait(lock, [this] { return !pending_edit_ || phase_ != PhysicalPhase::Running || stop_requested_; });
- return !pending_edit_ && edit_accepted_ && phase_ == PhysicalPhase::Running && !stop_requested_;
+ wake_condition_.wait(lock, [this, &pending] { return pending_edit_ != &pending || phase_ != PhysicalPhase::Running || stop_requested_; });
+ if (pending_edit_ == &pending) pending_edit_ = nullptr;
+ if (phase_ != PhysicalPhase::Running || stop_requested_)
+  return first_failure_.ok() ? capture::Status{capture::StatusCode::kNotRunning, "Live screen capture stopped"} : first_failure_;
+ return std::move(pending.result);
 }
 capture::CaptureSessionStartResult LiveMediaDataPlane::Impl::start(const LiveAnalysisProviderFactory provider_factory, std::stop_token stop) {
  std::unique_lock lock(lifecycle_);
  if (ingestion_thread_.joinable() || phase_ == PhysicalPhase::Starting || phase_ == PhysicalPhase::Running || phase_ == PhysicalPhase::Closing) {
   return {capture::CaptureSessionStartPhase::NoCustody, {capture::StatusCode::kAlreadyRunning, "Live physical data plane is already active"}, {}};
  }
+ facts_ = LiveCaptureFacts::initial(config_.source);
  pending_provider_factory_ = provider_factory;
  completed_frames_.clear();
  start_result_ = {};
@@ -84,9 +93,8 @@ capture::CaptureSessionStartResult LiveMediaDataPlane::Impl::start(const LiveAna
  phase_ = PhysicalPhase::Starting;
  startup_ready_ = false;
  wake_pending_ = true;
- facts_ = {.source = config_.source, .mode = config_.source == LiveSource::Screen ? LiveCaptureMode::Selecting : LiveCaptureMode::Processing};
  transfer_cleanup_ = {};
- pending_edit_.reset();
+ pending_edit_ = nullptr;
  stop_requested_ = stop.stop_requested();
  close_issued_ = false;
  failure_reported_ = false;

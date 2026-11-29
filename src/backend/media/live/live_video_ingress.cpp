@@ -67,6 +67,7 @@ void LiveVideoIngress::settle() noexcept {
  latest_.store(-1, std::memory_order_release);
  auto scope = cuda_.scope();
  retire_live_slots(scope, slots_.get(), slot_count_, [this](DeviceSlot& slot, const SlotState published) noexcept { publish_slot(slot, published); });
+ screen_slot_ = nullptr;
 }
 LiveVideoIngress::DeviceSlot* LiveVideoIngress::reserve() noexcept { return reserve_live_slot(slots_.get(), slot_count_, &latest_).slot; }
 bool LiveVideoIngress::ingest_camera() {
@@ -114,7 +115,7 @@ bool LiveVideoIngress::ingest_camera() {
  return true;
 }
 bool LiveVideoIngress::ingest_screen(capture::ScreenFrameLease lease, ScreenFrameTransfer& transfer, LiveOutputGeometry output, LiveFrameId frame) {
- if (!running() || !lease) return false;
+ if (!running() || !lease || screen_slot_) return false;
  auto* slot = reserve();
  if (!slot) return false;
  const auto& source = lease.frame();
@@ -133,8 +134,21 @@ bool LiveVideoIngress::ingest_screen(capture::ScreenFrameLease lease, ScreenFram
  }
  if (scope.Record(cudaEventRecord(slot->ready, slot->stream)) != cudaSuccess || scope.Record(cudaLaunchHostFunc(slot->stream, CompleteSlot, slot)) != cudaSuccess) {
   publish_slot(*slot, SlotState::Terminal);
- }
+ } else screen_slot_ = slot;
  return true;
+}
+void LiveVideoIngress::complete_screen(ScreenFrameTransfer& transfer) {
+ if (!screen_slot_ || !slot_state_is(screen_slot_->state, SlotState::Completing)) return;
+ auto& slot = *screen_slot_;
+ auto scope = cuda_.scope();
+ auto status = scope ? transfer.settle() : transfer.lose_authority(scope.status());
+ if (!status.ok()) {
+  screen_slot_ = nullptr;
+  publish_slot(slot, SlotState::Terminal);
+  publish_failure(std::move(status));
+  return;
+ }
+ publish_ready(slot);
 }
 void CUDART_CB LiveVideoIngress::CompleteSlot(void* context) noexcept {
  auto& slot = *static_cast<DeviceSlot*>(context);
@@ -142,9 +156,21 @@ void CUDART_CB LiveVideoIngress::CompleteSlot(void* context) noexcept {
 }
 void LiveVideoIngress::complete(DeviceSlot& slot) noexcept {
  slot.metadata.ready_ns = system::steady_clock_now_ns();
- const capture::Status returned = slot.lease.valid() ? camera_->return_after_h2d(std::move(slot.lease)) : capture::Status::Ok();
- if (!returned.ok()) publish_failure(returned);
- if (returned.ok() && running_.load(std::memory_order_acquire)) {
+ if (!camera_) {
+  publish_live_slot_state(slot.state, SlotState::Completing);
+  ready_signal_.notify();
+  return;
+ }
+ const auto returned = camera_->return_after_h2d(std::move(slot.lease));
+ if (!returned.ok()) {
+  publish_failure(returned);
+  publish_slot(slot, SlotState::Free);
+  return;
+ }
+ publish_ready(slot);
+}
+void LiveVideoIngress::publish_ready(DeviceSlot& slot) noexcept {
+ if (running_.load(std::memory_order_acquire)) {
   publish_live_slot_state(slot.state, SlotState::Published);
   latest_.store(static_cast<int>(slot.index), std::memory_order_release);
   ready_signal_.notify();
@@ -171,6 +197,9 @@ bool LiveVideoIngress::try_acquire_latest(DeviceFrameView* output) {
  if (index < 0 || index >= static_cast<int>(slot_count_)) return false;
  DeviceSlot& slot = slots_[static_cast<std::uint32_t>(index)];
  if (!transition_slot_state(slot.state, SlotState::Published, SlotState::Acquired)) return false;
+ // The worker can now admit a newer screen input. Fanout owns the issuing
+ // slot until its last physical reader returns it to the free pool.
+ if (screen_slot_ == &slot) screen_slot_ = nullptr;
  *output = slot.metadata.View(slot.index, slot.pixels, slot.pitch_bytes, slot.ready, slot.stream);
  return true;
 }

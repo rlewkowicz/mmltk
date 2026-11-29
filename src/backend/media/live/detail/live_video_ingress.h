@@ -1,5 +1,7 @@
 #pragma once
+#include "src/backend/media/live/live_capture.h"
 #include "src/backend/media/capture/capture_session.h"
+#include "src/backend/media/capture/screen_capture_session.h"
 #include "src/backend/media/capture/capture_types.h"
 #include "src/backend/media/capture/status.h"
 #include "live_slot_state.h"
@@ -28,6 +30,7 @@ public:
  void settle() noexcept;
  [[nodiscard]] bool ingest_camera();
  [[nodiscard]] bool ingest_screen(capture::ScreenFrameLease, ScreenFrameTransfer&, LiveOutputGeometry, LiveFrameId);
+ void complete_screen(ScreenFrameTransfer&);
  [[nodiscard]] bool try_acquire_latest(DeviceFrameView* output);
  void release(std::uint32_t slot) noexcept;
  void terminalize(std::uint32_t slot) noexcept;
@@ -56,6 +59,7 @@ private:
  void publish_slot(DeviceSlot& slot, SlotState published) noexcept;
  [[nodiscard]] DeviceSlot* reserve() noexcept;
  void complete(DeviceSlot& slot) noexcept;
+ void publish_ready(DeviceSlot&) noexcept;
  void fail_upload(DeviceSlot& slot, cudaError_t failure, capture::Status capture_failure = capture::Status::Ok()) noexcept;
  void publish_failure(capture::Status failure) const noexcept;
  void release_resources() noexcept;
@@ -63,6 +67,10 @@ private:
  LivePhysicalCudaContext cuda_{};
  capture::CaptureSession* camera_;
  std::unique_ptr<DeviceSlot[]> slots_;
+ // One screen transfer owns one issuing event. Keep its slot from submission
+ // through fanout acquisition so a newer frame cannot replace a just-confirmed
+ // publication. Only the worker changes this pointer.
+ DeviceSlot* screen_slot_{};
  std::uint32_t slot_count_ = 0U;
  std::atomic<int> latest_{-1};
  std::atomic<bool> running_{false};

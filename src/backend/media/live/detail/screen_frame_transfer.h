@@ -1,4 +1,5 @@
 #pragma once
+#include "src/backend/media/capture/status.h"
 #include "src/backend/imaging/visual_geometry.h"
 #include "src/backend/media/capture/screen_capture_session.h"
 #include <cuda_runtime_api.h>
@@ -6,6 +7,7 @@
 #include <cstddef>
 #include <cstdint>
 #include <memory>
+#include <stop_token>
 #include <vector>
 
 namespace mmltk::backend::media::live {
@@ -31,6 +33,8 @@ public:
  ScreenFrameTransfer(const ScreenFrameTransfer&) = delete;
  ScreenFrameTransfer& operator=(const ScreenFrameTransfer&) = delete;
  const std::vector<capture::ScreenDmaFormat>& dma_formats() const;
+ // Settle the issuing submission and reserve output storage for the negotiated transport.
+ [[nodiscard]] capture::Status prepare(capture::ScreenStorage, imaging::VisualExtent, std::stop_token withdrawn = {});
  // On kUnsupported the settled lease has already requested renegotiation.
  // Operational and settlement failures are terminal.
  capture::Status submit(capture::ScreenFrameLease, imaging::VisualRegion, ScreenCopyTarget);
@@ -45,6 +49,7 @@ private:
  frameworks::gpu::TerminalCudaRetirementLease retirement_;
  std::shared_ptr<Impl> impl_;
  capture::Status failure_{};
+ capture::Status reserve(capture::ScreenStorage, imaging::VisualExtent, std::stop_token);
  void quarantine(capture::Status);
 };
 }  // namespace mmltk::backend::media::live

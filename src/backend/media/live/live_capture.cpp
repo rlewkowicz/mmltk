@@ -1,13 +1,38 @@
 #include "detail/live_screen_region.h"
 #include "src/common/types/generation.h"
 #include <algorithm>
+#include <concepts>
+#include <stdexcept>
 #include <cstdint>
 
 namespace mmltk::backend::media::live {
-bool LiveCaptureFacts::admits(const LiveCrop& crop) const noexcept {
- const auto& area = crop.region;
- return mode == LiveCaptureMode::Editing && identity == crop.identity && area.fits_within(source_extent) &&
-        area.width <= maximum_crop.width && area.height <= maximum_crop.height;
+LiveCaptureFacts LiveCaptureFacts::initial(LiveSource source) {
+ constexpr auto mode = [](LiveSource value) consteval {
+  switch (value) {
+   case LiveSource::Screen: return LiveCaptureMode::Selecting;
+   case LiveSource::VideoDevice: return LiveCaptureMode::Processing;
+  }
+  throw "Declare the initial capture mode of this Live source";
+ };
+ template for (constexpr auto entry : frameworks::reflection::enum_entries<LiveSource>()) {
+  if (source == entry.value) return {.source = source, .mode = mode(entry.value)};
+ }
+ throw std::invalid_argument("Invalid Live source");
+}
+
+capture::Status LiveCaptureFacts::check(const LiveCropCommand& command) const {
+ return std::visit([this]<class T>(const T& value) -> capture::Status {
+  if constexpr (std::same_as<T, LiveCrop>) {
+   const auto& area = value.region;
+   if (mode != LiveCaptureMode::Editing || identity != value.identity || !area.fits_within(source_extent) ||
+       area.width > maximum_crop.width || area.height > maximum_crop.height)
+    return {capture::StatusCode::kInvalidArgument, "Live crop is stale or outside the admitted bounds"};
+  } else if constexpr (std::same_as<T, BeginLiveCrop>) {
+   if (mode != LiveCaptureMode::Processing)
+    return {capture::StatusCode::kNotReady, "Live crop editor cannot open in the current capture state"};
+  } else static_assert(std::same_as<T, CancelLiveCrop>);
+  return {};
+ }, command);
 }
 
 bool LiveScreenRegion::observe(const capture::ScreenGeometry& source) {
@@ -39,20 +64,21 @@ bool LiveScreenRegion::observe(const capture::ScreenGeometry& source) {
  return true;
 }
 
-bool LiveScreenRegion::edit(const LiveCropCommand& command) {
- if (const auto* crop = std::get_if<LiveCrop>(&command)) {
-  if (!facts_.admits(*crop)) return false;
-  facts_.committed = crop->region;
- } else if (std::holds_alternative<BeginLiveCrop>(command)) {
-  if (facts_.mode != LiveCaptureMode::Processing) return false;
-  facts_.mode = LiveCaptureMode::Editing;
-  return true;
- } else if (!mapping_) {
-  initial_edit_ = false;
-  return true;
- }
- facts_.mode = LiveCaptureMode::Processing;
- return true;
+capture::Status LiveScreenRegion::edit(const LiveCropCommand& command) {
+ if (auto status = facts_.check(command); !status.ok()) return status;
+ std::visit([this]<class T>(const T& value) {
+  if constexpr (std::same_as<T, BeginLiveCrop>) {
+   facts_.mode = LiveCaptureMode::Editing;
+  } else if constexpr (std::same_as<T, LiveCrop>) {
+   facts_.committed = value.region;
+   facts_.mode = LiveCaptureMode::Processing;
+  } else {
+   static_assert(std::same_as<T, CancelLiveCrop>);
+   if (mapping_) facts_.mode = LiveCaptureMode::Processing;
+   else initial_edit_ = false;
+  }
+ }, command);
+ return {};
 }
 
 LiveOutputGeometry LiveScreenRegion::output() const noexcept {

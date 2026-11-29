@@ -1,4 +1,5 @@
 #pragma once
+#include "src/backend/media/live/live_capture.h"
 #include <cstddef>
 #include <cstdint>
 #include <memory>
@@ -83,7 +84,7 @@ public:
  LiveMediaDataPlane& operator=(const LiveMediaDataPlane&) = delete;
  [[nodiscard]] mmltk::backend::media::capture::CaptureSessionStartResult start(LiveAnalysisProviderFactory provider_factory = {}, std::stop_token = {});
  [[nodiscard]] LiveCaptureFacts capture_facts() const;
- [[nodiscard]] bool edit(LiveCropCommand);
+ [[nodiscard]] capture::Status edit(LiveCropCommand, std::stop_token withdrawn = {});
  [[nodiscard]] mmltk::backend::media::capture::Status stop() noexcept;
  [[nodiscard]] std::shared_ptr<const LivePhysicalTerminal> admitted_run_terminal() const noexcept;
  [[nodiscard]] mmltk::backend::media::capture::Status first_failure() const;

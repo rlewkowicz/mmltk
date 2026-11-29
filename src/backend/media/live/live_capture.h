@@ -1,5 +1,6 @@
 #pragma once
 #include "src/backend/imaging/visual_geometry.h"
+#include "src/backend/media/capture/status.h"
 #include "src/frameworks/reflection/reflected_declarations.h"
 #include <cstdint>
 #include <variant>
@@ -16,6 +17,9 @@ struct LiveCrop final {
  LiveGeometryIdentity identity{};
  VisualRegion region{};
 };
+struct BeginLiveCrop {};
+struct CancelLiveCrop {};
+using LiveCropCommand = std::variant<BeginLiveCrop, LiveCrop, CancelLiveCrop>;
 struct LiveCaptureFacts final {
  LiveSource source = LiveSource::Screen;
  LiveCaptureMode mode = LiveCaptureMode::Selecting;
@@ -23,7 +27,8 @@ struct LiveCaptureFacts final {
  VisualExtent source_extent{}, maximum_crop{};
  VisualRegion committed{}, default_crop{};
  bool operator == (const LiveCaptureFacts&) const = default;
- bool admits(const LiveCrop&) const noexcept;
+ static LiveCaptureFacts initial(LiveSource);
+ [[nodiscard]] capture::Status check(const LiveCropCommand&) const;
 };
 struct LiveFrameGeometry final {
  LiveSource source = LiveSource::VideoDevice;
@@ -37,9 +42,6 @@ struct LiveOutputGeometry final {
  VisualExtent extent{};
  LiveFrameGeometry capture{};
 };
-struct BeginLiveCrop {};
-struct CancelLiveCrop {};
-using LiveCropCommand = std::variant<BeginLiveCrop, LiveCrop, CancelLiveCrop>;
 MMLTK_REFLECT_ENUM(LiveSource)
 MMLTK_REFLECT_ENUM(LiveCaptureMode)
 MMLTK_REFLECT_FIELDS(LiveGeometryIdentity)

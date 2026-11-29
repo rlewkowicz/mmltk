@@ -17,6 +17,7 @@ enum class StatusCode : std::uint8_t {
  kPortalError,
  kStreamError,
  kInternalError,
+ kCapacityRefused,
 };
 struct Status {
  StatusCode code = StatusCode::kOk;

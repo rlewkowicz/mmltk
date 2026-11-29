@@ -106,6 +106,8 @@ function(mmltk_add_backend_media_live_tests)
         CUDA::cudart)
     target_link_options(mmltk_backend_media_live_tests PRIVATE
         "LINKER:--wrap=cudaEventSynchronize" "LINKER:--wrap=cudaEventDestroy"
+        "LINKER:--wrap=cudaGraphicsGLRegisterImage" "LINKER:--wrap=cudaGraphicsUnregisterResource"
+        "LINKER:--wrap=eglMakeCurrent" "LINKER:--wrap=eglGetProcAddress"
         "LINKER:--wrap=glCheckFramebufferStatus" "LINKER:--wrap=cuMemHostRegister_v2")
     catch_discover_tests(
         mmltk_backend_media_live_tests

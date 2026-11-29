@@ -93,7 +93,8 @@ capture::CaptureSessionStartResult LiveMediaDataPlane::Impl::PhysicalResources::
  camera = std::make_unique<capture::CaptureSession>(config.capture);
  camera->set_state_listener([this] { owner.wake(); });
  camera->set_filled_frame_listener([this] { owner.wake(); });
- activate({{config.capture.width, config.capture.height}, {}});
+ if (auto status = activate({{config.capture.width, config.capture.height}, {}}); !status.ok())
+  return {capture::CaptureSessionStartPhase::NoCustody, std::move(status), {}};
  auto result = camera->start();
  identity = result.identity;
  return result;
@@ -115,7 +116,7 @@ void LiveMediaDataPlane::Impl::PhysicalResources::collect_retired() {
   return graph->readers == 0;
  });
 }
-bool LiveMediaDataPlane::Impl::PhysicalResources::activate(LiveOutputGeometry output, bool permit_capacity_refusal) {
+capture::Status LiveMediaDataPlane::Impl::PhysicalResources::activate(LiveOutputGeometry output, const capture::ScreenFrame* frame, bool permit_capacity_refusal, std::stop_token withdrawn) {
  auto& cached = output.capture.preview ? preview : cropped;
  std::unique_ptr<Processing> candidate;
  if (!cached || cached->capacity.width < output.extent.width || cached->capacity.height < output.extent.height) {
@@ -125,18 +126,23 @@ bool LiveMediaDataPlane::Impl::PhysicalResources::activate(LiveOutputGeometry ou
    if (!permit_capacity_refusal) throw;
    // Candidate destruction reports physical errors directly to the run.
    // The old graph is still installed. A refused edit never commits facts.
-   return false;
+   return {capture::StatusCode::kCapacityRefused, "Insufficient memory for the requested Live processing extent"};
   } catch (const gpu::CudaContextFailure& failure) {
    owner.record_failure({capture::StatusCode::kCudaError, failure.what()});
    cuda.Record(cudaErrorUnknown);
    throw;
   }
  }
- deactivate();
- if (transfer) {
+ if (frame) {
   auto scope = cuda.scope();
-  owner.record_failure(scope ? transfer->settle() : transfer->lose_authority(scope.status()));
+  const auto status = scope ? transfer->prepare(frame->storage, output.extent, withdrawn) : transfer->lose_authority(scope.status());
+  if (!status.ok()) {
+   if (!(withdrawn.stop_requested() && status.code == capture::StatusCode::kNotReady) &&
+       !(permit_capacity_refusal && status.code == capture::StatusCode::kCapacityRefused)) owner.record_failure(status);
+   return status;
+  }
  }
+ deactivate();
  if (candidate) {
   collect_retired();
   {
@@ -146,12 +152,13 @@ bool LiveMediaDataPlane::Impl::PhysicalResources::activate(LiveOutputGeometry ou
   cached = std::move(candidate);
  }
  std::lock_guard lock(owner.lifecycle_);
- if (owner.stop_requested_ || !owner.first_failure_.ok() || (screen && screen->stopping())) return false;
+ if (!owner.first_failure_.ok()) return owner.first_failure_;
+ if (owner.stop_requested_ || (screen && screen->stopping())) return {capture::StatusCode::kNotRunning, "Live capture stopped"};
  current = cached.get();
  current->start();
  last_input = 0;
  owner.published_processing_ = current;
- return true;
+ return {};
 }
 void LiveMediaDataPlane::Impl::PhysicalResources::close_transfer() noexcept {
  if (!transfer) {
@@ -266,45 +273,57 @@ void LiveMediaDataPlane::Impl::PhysicalResources::screen_step() {
   close_admission();
   return;
  }
- auto next = region;
- auto lease = screen->acquire(last_input);
- const auto mapping = lease ? std::optional{lease.frame().geometry} : screen->geometry();
- const bool geometry_changed = mapping && next.observe(*mapping);
  std::optional<LiveCropCommand> command;
+ std::stop_token withdrawn;
  {
   std::lock_guard lock(owner.lifecycle_);
-  command = owner.pending_edit_;
- }
- bool accepted = command && next.edit(*command);
- if (next.facts() != region.facts()) {
-  if (!activate(next.output(), command.has_value() && !geometry_changed && current)) {
-   next = region;
-   accepted = false;
+  if (auto* edit = owner.pending_edit_) {
+   if (edit->withdrawn.stop_requested()) {
+    edit->result = {capture::StatusCode::kNotReady, "Live crop change was superseded"};
+    owner.pending_edit_ = nullptr;
+    owner.wake_condition_.notify_all();
+   } else {
+    command = edit->command;
+    withdrawn = edit->withdrawn;
+   }
   }
-  // A retained frame can now supply the new geometry on a stationary desktop.
-  if (!lease && mapping && (geometry_changed || accepted)) lease = screen->acquire();
-  if (lease && (!mapping || lease.frame().geometry.identity != mapping->identity)) lease = {};
+ }
+ // Edits reacquire the actual retained input, even on a stationary monitor.
+ // While PipeWire is replacing a rejected offer, wait for its next buffer.
+ auto lease = screen->acquire(command ? 0 : last_input);
+ auto next = region;
+ const bool geometry_changed = lease && next.observe(lease.frame().geometry);
+ bool retry_geometry = false;
+ auto status = command ? next.edit(*command) : capture::Status{};
+ if (next.facts() != region.facts()) {
+  if (!lease) return;
+  auto prepared = activate(next.output(), &lease.frame(), command && !geometry_changed && current, withdrawn);
+  if (!prepared.ok()) {
+   next = region;
+   retry_geometry = geometry_changed;
+   status = std::move(prepared);
+  }
  }
  region = std::move(next);
  if (geometry_changed || command) {
   common::logging::log_if_enabled("live", spdlog::level::debug, [&](auto& log) {
    const auto& f = region.facts();
    log.debug("Live screen session={} coordinates={} editing={} source={}x{} crop=({},{}) {}x{} command_accepted={}", f.identity.session, f.identity.generation,
-     f.mode == LiveCaptureMode::Editing, f.source_extent.width, f.source_extent.height, f.committed.x, f.committed.y, f.committed.width, f.committed.height, accepted);
+     f.mode == LiveCaptureMode::Editing, f.source_extent.width, f.source_extent.height, f.committed.x, f.committed.y, f.committed.width, f.committed.height, command && status.ok());
   });
   {
    std::lock_guard lock(owner.lifecycle_);
    if (owner.stop_requested_ || !owner.first_failure_.ok() || screen->stopping()) return;
    owner.facts_ = region.facts();
    if (command) {
-    owner.edit_accepted_ = accepted;
-    owner.pending_edit_.reset();
+    owner.pending_edit_->result = std::move(status);
+    owner.pending_edit_ = nullptr;
    }
   }
   owner.wake_condition_.notify_all();
   owner.publish_revision();
  }
- if (!current || !lease) return;
+ if (retry_geometry || !current || !lease || lease.frame().sequence <= last_input) return;
  // Keep the transition's retained source eligible until its issuing compositor
  // has capacity. Output completion wakes us even on a stationary monitor.
  if (!last_input && !current->compositor.reserve_first_output()) return;
@@ -326,7 +345,10 @@ void LiveMediaDataPlane::Impl::PhysicalResources::screen_step() {
 }
 void LiveMediaDataPlane::Impl::PhysicalResources::drain() {
  collect_retired();
- if (screen) screen_step();
+ if (screen) {
+  if (current) current->ingress.complete_screen(*transfer);
+  screen_step();
+ }
  if (current) {
   if (camera) {
    while (current->ingress.ingest_camera()) {}

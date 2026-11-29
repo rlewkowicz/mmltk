@@ -1,4 +1,13 @@
 #include "src/backend/media/live/detail/screen_frame_transfer.h"
+#include "src/backend/media/live/live_session_controller.h"
+#include <cuda_gl_interop.h>
+#include <EGL/egl.h>
+#include <EGL/eglext.h>
+#include <atomic>
+#include <chrono>
+#include <condition_variable>
+#include <cstring>
+#include <mutex>
 #include "src/backend/media/capture/tests/support/observed_screen.h"
 #include "src/test_support/cuda_test_utils.hpp"
 #include "src/test_support/async_test_utils.hpp"
@@ -17,14 +26,44 @@
 #include <utility>
 #include <vector>
 
+extern "C" __eglMustCastToProperFunctionPointerType __real_eglGetProcAddress(const char*);
 namespace {
-enum class TransferFault { None, Completion, Release, Framebuffer, Authority };
+enum class TransferFault { None, Completion, Release, Framebuffer, Authority, Registration, Unregister, Restore, RegistrationAndRestore };
+std::atomic_bool incompatible_next_import{};
+EGLImageKHR test_import(EGLDisplay display, EGLContext context, EGLenum target, EGLClientBuffer buffer, const EGLint* attrs) {
+ static const auto create_image = reinterpret_cast<PFNEGLCREATEIMAGEKHRPROC>(__real_eglGetProcAddress("eglCreateImageKHR"));
+ // EGL_EXT_image_dma_buf_import requires EGL_NO_CONTEXT. Ask the actual
+ // driver to reject one input, then allow normal replacement transfers.
+ if (target == EGL_LINUX_DMA_BUF_EXT && incompatible_next_import.exchange(false)) context = eglGetCurrentContext();
+ return create_image(display, context, target, buffer, attrs);
+}
 thread_local TransferFault fault=TransferFault::None;
 bool consume_fault(TransferFault operation) {
  if (fault!=operation) return false;
  fault=TransferFault::None;
  return true;
 }
+}
+extern "C" __eglMustCastToProperFunctionPointerType __wrap_eglGetProcAddress(const char* name) {
+ const auto function = __real_eglGetProcAddress(name);
+ return function && std::strcmp(name, "eglCreateImageKHR") == 0 ? reinterpret_cast<__eglMustCastToProperFunctionPointerType>(&test_import) : function;
+}
+extern "C" cudaError_t __real_cudaGraphicsGLRegisterImage(cudaGraphicsResource_t*, GLuint, GLenum, unsigned);
+extern "C" cudaError_t __wrap_cudaGraphicsGLRegisterImage(cudaGraphicsResource_t* out, GLuint texture, GLenum target, unsigned flags) {
+ if (consume_fault(TransferFault::RegistrationAndRestore)) {
+  fault=TransferFault::Restore;
+  return cudaErrorMemoryAllocation;
+ }
+ return consume_fault(TransferFault::Registration) ? cudaErrorMemoryAllocation : __real_cudaGraphicsGLRegisterImage(out, texture, target, flags);
+}
+extern "C" cudaError_t __real_cudaGraphicsUnregisterResource(cudaGraphicsResource_t);
+extern "C" cudaError_t __wrap_cudaGraphicsUnregisterResource(cudaGraphicsResource_t resource) {
+ return consume_fault(TransferFault::Unregister) ? cudaErrorInvalidResourceHandle : __real_cudaGraphicsUnregisterResource(resource);
+}
+extern "C" EGLBoolean __real_eglMakeCurrent(EGLDisplay, EGLSurface, EGLSurface, EGLContext);
+extern "C" EGLBoolean __wrap_eglMakeCurrent(EGLDisplay display, EGLSurface draw, EGLSurface read, EGLContext context) {
+ if (context == EGL_NO_CONTEXT && consume_fault(TransferFault::Restore)) display = EGL_NO_DISPLAY;
+ return __real_eglMakeCurrent(display, draw, read, context);
 }
 extern "C" cudaError_t __real_cudaEventSynchronize(cudaEvent_t);
 extern "C" cudaError_t __real_cudaEventDestroy(cudaEvent_t);
@@ -199,71 +238,161 @@ TEST_CASE("Device-compatible linear DMA-BUF traverses EGL and CUDA then renegoti
  ScreenFrameTransfer transfer(0,retirement);
  const capture::ScreenDmaFormat pair{DRM_FORMAT_XRGB8888,DRM_FORMAT_MOD_LINEAR};
  if (std::ranges::find(transfer.dma_formats(),pair)==transfer.dma_formats().end()) SKIP("CUDA-matched EGL context does not admit linear XRGB8888");
- MonitorPattern pattern{.width=16,.height=12,.transform=5,.render_node=render_node(0)};
+ MonitorPattern pattern{.width=16,.height=12,.transform=5,.stationary=true,.render_node=render_node(0)};
  if (pattern.render_node.empty() || !std::filesystem::exists(pattern.render_node)) SKIP("CUDA device has no accessible matching DRM render node");
  std::unique_ptr<ScreenCaptureFixture> producer;
  try { producer=std::make_unique<ScreenCaptureFixture>(ScreenFixtureOptions{.pattern=pattern}); }
  catch (const FixtureDmaUnavailable& unavailable) { SKIP(unavailable.what()); }
  auto& fixture=*producer;
- ObservedScreen source(fixture,{pair});
- auto first=source.frame();
- REQUIRE(first.frame().storage==capture::ScreenStorage::DmaBuf);
- const auto geometry=first.frame().geometry;
- auto slot=make_slot();
- SECTION("Settled GL input can stop while the CUDA destination remains in terminal custody") {
-  const testsupport::ScopedTestCleanup reset_fault([] { fault=TransferFault::None; });
-  std::weak_ptr<const ScreenCopyTarget::Allocation> issued=slot;
-  REQUIRE(transfer.submit(std::move(first),{1,2,7,6},{std::move(slot),7,6}).ok());
-  source.source.request_stop();
-  fault=TransferFault::Completion;
-  const auto closed=transfer.close();
-  REQUIRE(closed.code==capture::StatusCode::kCudaError);
-  CHECK(transfer.close().message==closed.message);
-  CHECK(retirement.fact().occupancy==1);
-  CHECK_FALSE(issued.expired());
-  REQUIRE(source.terminal().ok());
- }
- SECTION("Lost retirement authority retains the DMA read and its exact destination") {
-  std::weak_ptr<const ScreenCopyTarget::Allocation> issued=slot;
-  REQUIRE(transfer.submit(std::move(first),{1,2,7,6},{std::move(slot),7,6}).ok());
-  source.source.request_stop();
-  const auto failed=transfer.lose_authority(cudaErrorNotPermitted);
-  CHECK(failed.code==capture::StatusCode::kCudaError);
-  CHECK(transfer.close().message==failed.message);
-  CHECK(retirement.fact().occupancy==1);
-  CHECK(retirement.fact().first_failure==cudaErrorNotPermitted);
-  CHECK_FALSE(issued.expired());
-  CHECK(source.terminal().message==failed.message);
- }
- SECTION("A failed output framebuffer preserves the negotiated input offer") {
-  const testsupport::ScopedTestCleanup reset_fault([] { fault=TransferFault::None; });
-  fault=TransferFault::Framebuffer;
-  const auto failed=transfer.submit(std::move(first),{1,2,7,6},{slot,7,6});
-  CHECK(fault==TransferFault::None);
-  REQUIRE(failed.code==capture::StatusCode::kCudaError);
-  REQUIRE(failed.message.find("output framebuffer")!=std::string::npos);
+ SECTION("A drawable stationary fallback confirms its input before the monitor disappears") {
   REQUIRE(transfer.close().ok());
-  auto retained=source.source.acquire();
-  REQUIRE(retained);
-  REQUIRE(retained.frame().format==pair);
-  REQUIRE(retained.frame().geometry.identity==geometry.identity);
- }
- SECTION("Completed input and a negotiated shared-memory replacement retain their pixels") {
-  verify(transfer,slot,std::move(first),pattern,{1,2,7,6},7,6);
-  verify(transfer,slot,source.source.acquire(),pattern,{0,0,geometry.width(),geometry.height()},5,4);
-  auto rejected=source.source.acquire();
-  REQUIRE(rejected);
-  REQUIRE(rejected.reject_dma({capture::StatusCode::kUnsupported,"fixture requests removal of the negotiated modifier"}));
-  rejected={};
-  auto fallback=source.frame(geometry.identity.generation);
-  REQUIRE(fallback.frame().storage==capture::ScreenStorage::SharedMemory);
-  REQUIRE(fallback.frame().geometry.identity.session==geometry.identity.session);
-  verify(transfer,slot,std::move(fallback),pattern,{2,3,5,4},5,4);
-  REQUIRE(fixture.observations().monitor_selections==1);
+  struct Wake {
+   std::mutex mutex;
+   std::condition_variable changed;
+   static void notify(void* context) noexcept {
+    auto& self = *static_cast<Wake*>(context);
+    std::lock_guard lock(self.mutex);
+    self.changed.notify_all();
+   }
+  } wake;
+  LiveDataPlaneConfig config;
+  config.capture.cuda_device_index = 0;
+  config.output_capacity = {32,32};
+  config.screen_bus_address = fixture.bus_address();
+  config.resource_worker = {&wake, 1, [](const void*, std::uintptr_t) noexcept { return true; }, [](const void*, std::uintptr_t) noexcept { return true; }};
+  LiveMediaDataPlane plane(config);
+  plane.set_revision_listener({&wake, &Wake::notify});
+  plane.set_admitted_run_terminal_listener({&wake, [](void* state, const LivePhysicalTerminal&) noexcept { Wake::notify(state); }});
+  incompatible_next_import = true;
+  const testsupport::ScopedTestCleanup stop([&]{ incompatible_next_import = false; static_cast<void>(plane.stop()); });
+  REQUIRE(plane.start().running());
+  LiveCompositeOutputLease output;
+  {
+   std::unique_lock lock(wake.mutex);
+   REQUIRE(wake.changed.wait_for(lock, std::chrono::seconds(12), [&]{
+    const auto revision = plane.newest_revision();
+    return revision && plane.try_acquire_output(*revision, &output);
+   }));
+  }
+  REQUIRE_FALSE(incompatible_next_import.load());
+  CHECK_FALSE(fixture.observations().dma);
+  REQUIRE(output.view().capture.preview);
+  std::array<std::uint8_t,4> pixel{};
+  REQUIRE(cudaMemcpy(pixel.data(), reinterpret_cast<const void*>(output.view().clean + 4), 4, cudaMemcpyDeviceToHost) == cudaSuccess);
+  const auto color = MonitorPattern::bgr(0,1); // Transform 5 transposes the monitor axes.
+  CHECK(pixel == std::array<std::uint8_t,4>{color[2],color[1],color[0],255});
+  std::move(output).Complete();
   fixture.remove_source();
-  const auto subsequent=source.terminal();
-  REQUIRE(subsequent.code==capture::StatusCode::kStreamError);
-  REQUIRE(subsequent.message.find("fixture requests removal")==std::string::npos);
+  {
+   std::unique_lock lock(wake.mutex);
+   REQUIRE(wake.changed.wait_for(lock, std::chrono::seconds(8), [&]{return bool(plane.admitted_run_terminal());}));
+  }
+  const auto terminal = plane.admitted_run_terminal();
+  CHECK(terminal->status().code == capture::StatusCode::kStreamError);
+  CHECK_FALSE(terminal->status().message.empty());
+  CHECK(terminal->status().message.find("import screen DMA-BUF") == std::string::npos);
+  CHECK(terminal->cleanup_status().ok());
+  CHECK(fixture.observations().monitor_selections == 1);
+ }
+ SECTION("Negotiated DMA input and transfer ownership") {
+  ObservedScreen source(fixture,{pair});
+  auto first=source.frame();
+  REQUIRE(first.frame().storage==capture::ScreenStorage::DmaBuf);
+  const auto geometry=first.frame().geometry;
+  auto slot=make_slot();
+  SECTION("Refused crop registration retains the previous texture, pixels and permission") {
+   const testsupport::ScopedTestCleanup reset_fault([] { fault=TransferFault::None; });
+   verify(transfer,slot,std::move(first),pattern,{0,0,geometry.width(),geometry.height()},5,4);
+   fault=TransferFault::Registration;
+   const auto refused=transfer.prepare(capture::ScreenStorage::DmaBuf, {8,7});
+   REQUIRE(refused.code == capture::StatusCode::kCapacityRefused);
+   CHECK(refused.message.find(cudaGetErrorString(cudaErrorMemoryAllocation)) != std::string::npos);
+   // A second registration would fail. The incumbent supplies both outputs.
+   fault=TransferFault::Registration;
+   verify(transfer,slot,source.source.acquire(),pattern,{0,0,geometry.width(),geometry.height()},5,4);
+   verify(transfer,slot,source.source.acquire(),pattern,{2,3,4,3},4,3);
+   CHECK(fault==TransferFault::Registration);
+   CHECK(retirement.admission_open());
+   REQUIRE(transfer.close().ok());
+   CHECK(fixture.observations().monitor_selections==1);
+  }
+  SECTION("Unsafe registration retirement or EGL restoration retains physical custody") {
+   const auto operation=GENERATE(TransferFault::Unregister, TransferFault::RegistrationAndRestore);
+   const testsupport::ScopedTestCleanup reset_fault([] { fault=TransferFault::None; });
+   verify(transfer,slot,std::move(first),pattern,{2,3,5,4},5,4);
+   fault=operation;
+   const auto failed=transfer.prepare(capture::ScreenStorage::DmaBuf,{8,7});
+   REQUIRE(fault==TransferFault::None);
+   REQUIRE(failed.code==capture::StatusCode::kCudaError);
+   CHECK(transfer.close().message==failed.message);
+   CHECK(retirement.fact().occupancy==1);
+   if (operation==TransferFault::Unregister) {
+    CHECK(failed.message.find(cudaGetErrorString(cudaErrorInvalidResourceHandle)) != std::string::npos);
+    CHECK(retirement.fact().first_failure==cudaErrorInvalidResourceHandle);
+   } else {
+    CHECK(failed.message.find(std::to_string(EGL_BAD_DISPLAY)) != std::string::npos);
+    CHECK(retirement.fact().first_failure==cudaErrorUnknown);
+    CHECK(failed.message.find(cudaGetErrorString(cudaErrorMemoryAllocation)) != std::string::npos);
+    REQUIRE(eglReleaseThread()); // The injected restore failure left this calling thread bound.
+   }
+   source.source.request_stop();
+   REQUIRE(source.terminal().ok());
+  }
+  SECTION("Settled GL input can stop while the CUDA destination remains in terminal custody") {
+   const testsupport::ScopedTestCleanup reset_fault([] { fault=TransferFault::None; });
+   std::weak_ptr<const ScreenCopyTarget::Allocation> issued=slot;
+   REQUIRE(transfer.submit(std::move(first),{1,2,7,6},{std::move(slot),7,6}).ok());
+   source.source.request_stop();
+   fault=TransferFault::Completion;
+   const auto closed=transfer.close();
+   REQUIRE(closed.code==capture::StatusCode::kCudaError);
+   CHECK(transfer.close().message==closed.message);
+   CHECK(retirement.fact().occupancy==1);
+   CHECK_FALSE(issued.expired());
+   REQUIRE(source.terminal().ok());
+  }
+  SECTION("Lost retirement authority retains the DMA read and its exact destination") {
+   std::weak_ptr<const ScreenCopyTarget::Allocation> issued=slot;
+   REQUIRE(transfer.submit(std::move(first),{1,2,7,6},{std::move(slot),7,6}).ok());
+   source.source.request_stop();
+   const auto failed=transfer.lose_authority(cudaErrorNotPermitted);
+   CHECK(failed.code==capture::StatusCode::kCudaError);
+   CHECK(transfer.close().message==failed.message);
+   CHECK(retirement.fact().occupancy==1);
+   CHECK(retirement.fact().first_failure==cudaErrorNotPermitted);
+   CHECK_FALSE(issued.expired());
+   CHECK(source.terminal().message==failed.message);
+  }
+  SECTION("A failed output framebuffer preserves the negotiated input offer") {
+   const testsupport::ScopedTestCleanup reset_fault([] { fault=TransferFault::None; });
+   fault=TransferFault::Framebuffer;
+   const auto failed=transfer.submit(std::move(first),{1,2,7,6},{slot,7,6});
+   CHECK(fault==TransferFault::None);
+   REQUIRE(failed.code==capture::StatusCode::kCudaError);
+   REQUIRE(failed.message.find("output framebuffer")!=std::string::npos);
+   REQUIRE(transfer.close().ok());
+   auto retained=source.source.acquire();
+   REQUIRE(retained);
+   REQUIRE(retained.frame().format==pair);
+   REQUIRE(retained.frame().geometry.identity==geometry.identity);
+  }
+  SECTION("Completed input and a negotiated shared-memory replacement retain their pixels") {
+   verify(transfer,slot,std::move(first),pattern,{1,2,7,6},7,6);
+   verify(transfer,slot,source.source.acquire(),pattern,{0,0,geometry.width(),geometry.height()},5,4);
+   auto rejected=source.source.acquire();
+   REQUIRE(rejected);
+   REQUIRE(rejected.reject_dma({capture::StatusCode::kUnsupported,"fixture requests removal of the negotiated modifier"}));
+   rejected={};
+   auto fallback=source.frame(geometry.identity.generation);
+   REQUIRE(fallback.frame().storage==capture::ScreenStorage::SharedMemory);
+   REQUIRE(fallback.frame().geometry.identity.session==geometry.identity.session);
+   verify(transfer,slot,std::move(fallback),pattern,{2,3,5,4},5,4);
+   REQUIRE(fixture.observations().monitor_selections==1);
+   fixture.remove_source();
+   const auto subsequent=source.terminal();
+   REQUIRE(subsequent.code==capture::StatusCode::kStreamError);
+   REQUIRE(subsequent.message.find("fixture requests removal")==std::string::npos);
+  }
  }
 }
 }  // namespace mmltk::backend::media::live

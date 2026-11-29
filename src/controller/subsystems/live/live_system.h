@@ -5,6 +5,11 @@
 #include "src/controller/presentation/visual_source_projection.h"
 #include "src/controller/presentation/visual_document.h"
 #include <chrono>
+#include <cstdint>
+#include <functional>
+#include <vector>
+#include "src/backend/media/capture/status.h"
+#include "src/backend/imaging/visual_geometry.h"
 #include "src/backend/media/live/live_capture.h"
 #include "src/backend/media/capture/capture_session.h"
 #include <memory>
@@ -61,7 +66,7 @@ public:
  virtual void Start(const LiveStart&, std::shared_ptr<const LiveAnalysisConfiguration>, std::stop_token) = 0;
  virtual void SetOutputAvailableSink(std::function<void()>) = 0;
  [[nodiscard]] virtual std::optional<LiveCaptureFacts> CaptureFacts() const = 0;
- [[nodiscard]] virtual bool Edit(LiveCropCommand) = 0;
+ [[nodiscard]] virtual backend::media::capture::Status Edit(LiveCropCommand, std::stop_token withdrawn) = 0;
  [[nodiscard]] virtual std::optional<LiveOutputGeometry> AcquireOutput() = 0;
  // Success replaces all active pixels and analysis, and settles receiver reads before returning.
  [[nodiscard]] virtual bool Capture(

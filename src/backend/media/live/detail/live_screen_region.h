@@ -1,4 +1,5 @@
 #pragma once
+#include "src/backend/media/capture/status.h"
 #include "src/backend/media/live/live_capture.h"
 #include "src/backend/media/capture/screen_capture_session.h"
 #include <optional>
@@ -9,7 +10,7 @@ class LiveScreenRegion final {
 public:
  explicit LiveScreenRegion(VisualExtent capacity) : capacity_(capacity) {}
  bool observe(const capture::ScreenGeometry&);
- bool edit(const LiveCropCommand&);
+ capture::Status edit(const LiveCropCommand&);
  const LiveCaptureFacts& facts() const noexcept { return facts_; }
  LiveOutputGeometry output() const noexcept;
 private:

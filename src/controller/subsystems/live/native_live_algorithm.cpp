@@ -119,7 +119,10 @@ public:
   if (failed_.load(std::memory_order_acquire)) return std::nullopt;
   return plane_->capture_facts();
  }
- bool Edit(LiveCropCommand command) override { return plane_ && plane_->edit(std::move(command)); }
+ capture::Status Edit(LiveCropCommand command, std::stop_token withdrawn) override {
+  if (!plane_) return {capture::StatusCode::kNotRunning, "Live screen capture is unavailable"};
+  return plane_->edit(std::move(command), withdrawn);
+ }
  std::optional<LiveOutputGeometry> AcquireOutput() override {
   if (!lease_) {
    const auto observed = plane_->newest_revision();

@@ -159,6 +159,7 @@ public:
   if ((request.source == LiveSource::VideoDevice && (!request.extent.valid() || request.extent.width > settings_.maximum_width || request.extent.height > settings_.maximum_height)) || request.frames_per_second == 0U ||
       request.frames_per_second > 240U)
    throw contracts::InvalidIntentError("Live capture settings are invalid");
+  const auto initial_capture = LiveCaptureFacts::initial(request.source);
   const auto cadence = std::chrono::microseconds{1'000'000U / request.frames_per_second};
   std::scoped_lock state_lock(mutex_);
   if (state_.running) throw contracts::BusyError("Live is already running");
@@ -194,7 +195,7 @@ public:
    throw contracts::BusyError("Live is already running");
   }
   state_.running = true;
-  state_.capture = {.source = request.source, .mode = request.source == LiveSource::Screen ? LiveCaptureMode::Selecting : LiveCaptureMode::Processing};
+  state_.capture = initial_capture;
   state_.crop_pending = false;
   edit_.reset();
   run_stop_ = std::move(next_stop);
@@ -208,14 +209,17 @@ public:
    throw contracts::UnavailableError("Live screen capture is unavailable");
   const bool cancel = std::holds_alternative<backend::media::live::CancelLiveCrop>(command);
   if (!cancel && state_.crop_pending) throw contracts::BusyError("Live crop change is pending");
-  if (const auto* apply = std::get_if<LiveCrop>(&command); apply && !state_.capture.admits(*apply))
-   throw contracts::InvalidIntentError("Live crop is stale or outside the admitted bounds");
-  if (std::holds_alternative<backend::media::live::BeginLiveCrop>(command) && state_.capture.mode != LiveCaptureMode::Processing)
-   throw contracts::UnavailableError("Live crop editor cannot open in the current capture state");
+  if (auto status = state_.capture.check(command); !status.ok()) {
+   if (status.code == backend::media::capture::StatusCode::kInvalidArgument) throw contracts::InvalidIntentError(status.message);
+   throw contracts::UnavailableError(status.message);
+  }
   QueueEdit(std::move(command));
   return state_;
  }
  void QueueEdit(LiveCropCommand command) {
+  std::stop_source next;
+  static_cast<void>(edit_stop_.request_stop());
+  edit_stop_ = std::move(next);
   edit_ = std::move(command);
   state_.crop_pending = true;
   AdvanceRevision();
@@ -337,25 +341,36 @@ private:
   std::stop_callback stopping(worker_stop, [stop_source]() mutable { static_cast<void>(stop_source.request_stop()); });
   if (run_stop.stop_requested()) return FinishCapture(runtime, *algorithm, FinishReason::Stop);
   std::optional<LiveCropCommand> command;
+  std::stop_source editing{std::nostopstate};
   {
    std::scoped_lock lock(mutex_);
    command = std::exchange(edit_, {});
+   if (command) editing = edit_stop_;
   }
-  const bool refused = command && !algorithm->Edit(std::move(*command));
+  backend::media::capture::Status status;
+  if (command) {
+   std::stop_callback stop_edit(run_stop, [&editing]{ static_cast<void>(editing.request_stop()); });
+   status = algorithm->Edit(std::move(*command), editing.get_token());
+  }
   const auto capture = algorithm->CaptureFacts();
   if (!capture) return FinishCapture(runtime, *algorithm, FinishReason::SourceEnded);
   const auto& facts = *capture;
   if (run_stop.stop_requested()) { static_cast<void>(worker_.NotifyContinuation()); return {}; }
   {
    std::scoped_lock lock(mutex_);
+   if (editing.stop_requested()) {
+    static_cast<void>(worker_.NotifyContinuation());
+    return {};
+   }
    if (state_.capture != facts || command) {
     state_.capture = facts;
     state_.crop_pending = edit_.has_value();
     AdvanceRevision();
     auto updated = state_;
     static_cast<void>(worker_.NotifyContinuation());
-    return [this, updated, refused] {
-     if (refused) Publish(event_type{LiveFailed{updated,"Live crop no longer matches its source"}});
+    return [this, updated, status = std::move(status), withdrawn = editing.get_token()] {
+     if (withdrawn.stop_requested()) return;
+     if (!status.ok()) Publish(event_type{LiveFailed{updated, visual_failure_detail({}, status.message)}});
      else Publish(event_type{LiveChanged{updated}});
     };
    }
@@ -463,6 +478,7 @@ private:
  std::stop_source run_stop_;
  std::uint64_t peer_{};
  std::optional<LiveCropCommand> edit_;
+ std::stop_source edit_stop_{std::nostopstate};
  std::optional<LiveImageMetadata> preview_metadata_;
  mmltk::frameworks::gpu::SystemImageRuntime::CompletedOutput retained_crop_;
  std::chrono::microseconds cadence_{};
