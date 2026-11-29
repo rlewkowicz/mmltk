@@ -1,4 +1,5 @@
 use super::*;
+use crate::presentation_surface::Surface;
 
 #[derive(Debug, Clone, Copy, Default)]
 pub(crate) enum GalleryPresentation {
@@ -13,6 +14,7 @@ pub(super) struct PresentationModel {
     foreground: Option<PresentationSourceKind>,
     gallery_presentation: GalleryPresentation,
     sent: Option<PresentationSourceIdentity>,
+    drawable_live: Option<(Surface, std::sync::Arc<crate::generated::LiveImageMetadata>)>,
 }
 
 impl PresentationModel {
@@ -82,6 +84,56 @@ impl ApplicationModel {
         })
     }
 
+    pub(crate) fn set_drawable_live(&mut self, surface: Option<Surface>) {
+        self.presentation_model.drawable_live = surface.and_then(crate::presentation_surface::drawable_prediction)
+            .and_then(|(surface, objects)| Some((surface, objects.live_metadata()?.clone())));
+    }
+
+    pub(crate) fn live_preview_matches(&self) -> bool {
+        self.presentation_model.drawable_live.as_ref().is_some_and(|(surface, image)| self.live_preview_for(*surface, image))
+    }
+
+    pub(crate) fn live_preview_for(&self, surface: Surface, candidate: &crate::generated::LiveImageMetadata) -> bool {
+        let Some(snapshot) = self.live_snapshot.as_ref() else { return false };
+        let geometry = &candidate.capture;
+        snapshot.running
+            && snapshot.capture.mode == crate::generated::LiveCaptureMode::Editing
+            && geometry.preview
+            && geometry.source == crate::generated::LiveSource::Screen
+            && geometry.source == snapshot.capture.source
+            && geometry.identity == snapshot.capture.identity
+            && geometry.sourceextent == snapshot.capture.sourceextent
+            && crate::presentation_surface::matches_drawn_preview(surface, candidate)
+    }
+
+    pub(crate) fn live_product_available(&self) -> bool {
+        use crate::generated::{LiveCaptureMode, LiveSource};
+        let Some(snapshot) = self.live_snapshot.as_ref() else { return false };
+        if self.live_crop_changing() || self.has_pending(ApplicationIntentEndpoint::LiveStart) {
+            return false;
+        }
+        let drawable = self.presentation_model.drawable_live.as_ref().map(|(_, image)| image.as_ref());
+        let drawn = crate::presentation_surface::metadata::drawn_live();
+        let matches = |image: Option<&crate::generated::LiveImageMetadata>| {
+            if image.is_some_and(|image| image.capture.preview) { return false; }
+            if !snapshot.running {
+                // Retirement can restore a healthy crop from an earlier session.
+                return image.is_some_and(|image| image.frame == snapshot.frame);
+            }
+            match snapshot.capture.source {
+                LiveSource::VideoDevice => true,
+                LiveSource::Screen => snapshot.capture.mode == LiveCaptureMode::Processing
+                    && image.is_some_and(|image| {
+                        image.capture.source == LiveSource::Screen
+                            && image.capture.identity == snapshot.capture.identity
+                            && image.capture.sourceextent == snapshot.capture.sourceextent
+                            && image.capture.sampled == snapshot.capture.committed
+                    }),
+            }
+        };
+        matches(drawable) && matches(drawn.as_deref())
+    }
+
     pub(crate) fn viewer_base_source(
         &self,
     ) -> Option<(&VisualFrame, &crate::generated::VisualDocumentFacts)> {
@@ -98,6 +150,11 @@ impl ApplicationModel {
                 .map(|_| (&snapshot.frame, &snapshot.document));
         }
         if kind == Some(PresentationSourceKind::Live) {
+            if !self.live_product_available() { return None; }
+            if let Some((_, image)) = self.presentation_model.drawable_live.as_ref()
+                && image.capture.source == crate::generated::LiveSource::Screen {
+                return Some((&image.frame, &image.document));
+            }
             let snapshot = self.live_snapshot.as_ref()?;
             return Self::valid_visual_source(&snapshot.frame)
                 .map(|_| (&snapshot.frame, &snapshot.document));
@@ -371,6 +428,65 @@ impl crate::generated::PresentationApplicationProjection<UiError> for Applicatio
 mod tests {
     use super::*;
     use crate::view_model::test_support::*;
+
+    #[test]
+    fn live_product_waits_for_the_drawn_crop_in_either_arrival_order() {
+        use crate::generated::LiveCaptureMode;
+        use crate::presentation_surface as surface;
+        for graphics_first in [true, false] {
+            surface::reset_test_releases();
+            let mut model = bootstrapped();
+            model.set_foreground_feature(FeatureId::Live);
+            let mut state = screen_editing();
+            let preview = live_image(&state, 10, true);
+            state.frame = preview.frame.clone();
+            model.live_snapshot = Some(state.clone());
+            let first = live_surface(&preview, 1);
+            assert!(surface::accept_publication(first.frame.unwrap()));
+            let read = surface::test_sample_read(first.frame.unwrap());
+            draw_live_surface(first);
+            model.set_drawable_live(Some(first));
+            assert!(model.live_preview_matches());
+            assert!(surface::viewer_annotation_request().is_none());
+            assert!(model.viewer_base_source().is_none());
+
+            let old = live_image(&state, 11, false);
+            state.capture.committed.x += 27;
+            state.capture.mode = LiveCaptureMode::Processing;
+            let crop = live_image(&state, 12, false);
+            let mut old_read = None;
+            if !graphics_first {
+                model.live_snapshot = Some(state.clone());
+                assert!(model.viewer_base_source().is_none());
+                // Same dimensions and capture identity, different sampled origin.
+                let previous = live_surface(&old, 2);
+                assert!(surface::accept_publication(previous.frame.unwrap()));
+                old_read = Some(surface::test_sample_read(previous.frame.unwrap()));
+                draw_live_surface(previous);
+            }
+            drop(read);
+            let current = live_surface(&crop, 3);
+            assert!(surface::accept_publication(current.frame.unwrap()));
+            let _current_read = surface::test_sample_read(current.frame.unwrap());
+            model.set_drawable_live(Some(current));
+            assert!(model.viewer_base_source().is_none());
+            draw_live_surface(current);
+            drop(old_read);
+            if graphics_first { assert!(model.viewer_base_source().is_none()); }
+            model.live_snapshot = Some(state.clone());
+            assert_eq!(model.viewer_base_source().unwrap().0, &crop.frame);
+            state.capture.identity.session += 1;
+            model.live_snapshot = Some(state.clone());
+            assert!(model.viewer_base_source().is_none());
+
+            // Stop restores an independently retained exact product from an older session.
+            state.running = false;
+            state.frame = crop.frame.clone();
+            model.live_snapshot = Some(state);
+            assert_eq!(model.viewer_base_source().unwrap().0, &crop.frame);
+        }
+        surface::reset_test_releases();
+    }
 
     fn select_upscale_source(
         model: &mut ApplicationModel,
@@ -1063,6 +1179,7 @@ mod tests {
 
     #[test]
     fn predict_and_upscale_keep_typed_private_source_continuity() {
+        crate::presentation_surface::reset_test_releases();
         let mut model = bootstrapped();
         let mut predict = model.predict_snapshot.clone().unwrap();
         predict.revision += 1;
@@ -1085,6 +1202,7 @@ mod tests {
             (FeatureId::Live, PresentationSourceKind::Live),
         ] {
             let source = visual_frame(kind, 1);
+            let _camera_read;
             let document = match kind {
                 PresentationSourceKind::Predict => {
                     let snapshot = model.predict_snapshot.as_mut().unwrap();
@@ -1094,7 +1212,18 @@ mod tests {
                 PresentationSourceKind::Live => {
                     let snapshot = model.live_snapshot.as_mut().unwrap();
                     snapshot.frame = source.clone();
-                    snapshot.document.clone()
+                    snapshot.capture.source = crate::generated::LiveSource::VideoDevice;
+                    snapshot.capture.mode = crate::generated::LiveCaptureMode::Processing;
+                    snapshot.capture.sourceextent = source.extent.clone();
+                    snapshot.capture.committed = source.content.clone();
+                    let image = live_image(snapshot, source.revision, false);
+                    let document = snapshot.document.clone();
+                    let surface = live_surface(&image, 1);
+                    assert!(crate::presentation_surface::accept_publication(surface.frame.unwrap()));
+                    _camera_read = crate::presentation_surface::test_sample_read(surface.frame.unwrap());
+                    model.set_drawable_live(Some(surface));
+                    draw_live_surface(surface);
+                    document
                 }
                 _ => unreachable!(),
             };
@@ -1123,6 +1252,7 @@ mod tests {
             assert_eq!(model.current_upscale(), Some(&upscale));
             assert!(model.source_for(PresentationSourceKind::Upscale).is_some());
         }
+        crate::presentation_surface::reset_test_releases();
     }
 
     #[test]

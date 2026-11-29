@@ -135,6 +135,7 @@ fn queued_redraw(surface: Surface) -> Task<Message> {
 impl Controller {
     pub(super) fn suspend_viewer(&mut self, model: &ApplicationModel, route: FeatureId) {
         crate::presentation_surface::authorize_draw(None);
+        crate::presentation_surface::clear_drawn_preview();
         self.stop_requested |= model.has_pending(ApplicationIntentEndpoint::UpscaleStop);
         if self.suspended.is_none() {
             self.suspended = Some(SuspendedViewer {
@@ -440,6 +441,9 @@ impl App {
             .as_ref()
             .map_or(self.workspace.active(), |suspended| suspended.route);
         if prior != feature {
+            if prior == FeatureId::Live {
+                self.cancel_live_crop();
+            }
             self.abandon_viewer();
             self.presentation.retire_frame();
         }
@@ -535,6 +539,9 @@ impl App {
         self.interaction_revision = self.interaction_revision.saturating_add(1);
         self.status.close();
         self.status.focus = None;
+        if self.workspace.active() == FeatureId::Live {
+            self.cancel_live_crop();
+        }
         self.abandon_viewer();
         self.presentation.retire_frame();
         self.workspace.select(feature);
@@ -662,11 +669,26 @@ impl App {
         {
             self.model.invalidate_presentation_selection();
         }
+        self.model.set_drawable_live(self.presentation.surface()
+            .filter(|_| self.workspace.active() == FeatureId::Live));
         self.model
             .set_gallery_presentation(self.presentation.gallery_presentation());
     }
 
     pub(super) fn reconcile_presentation(&mut self, recovery: bool) {
+        if self.workspace.active() == FeatureId::Live
+            && (self.model.requested_upscale.is_some()
+                || self.model.foreground_visual() != Some(PresentationSourceKind::Live))
+            && (self.model.has_pending(ApplicationIntentEndpoint::LiveBeginCropEdit)
+                || (self.model.has_pending(ApplicationIntentEndpoint::LiveStart)
+                    && self.workspace.live_source() == crate::generated::LiveSource::Screen)
+                || self.model.live_snapshot.as_ref().is_some_and(|snapshot| {
+                    snapshot.running && snapshot.capture.source == crate::generated::LiveSource::Screen
+                        && snapshot.capture.mode != crate::generated::LiveCaptureMode::Processing
+                }))
+        {
+            self.abandon_viewer();
+        }
         self.reconcile_viewer();
         self.dispatch_viewer_desired();
         if recovery {

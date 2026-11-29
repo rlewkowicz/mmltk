@@ -97,7 +97,7 @@ pub(super) fn valid_content(frame: &generated::VisualFrame) -> bool {
     frame.source.instance != 0 && frame.revision != 0 && valid_region(&frame.content, &frame.extent)
 }
 
-fn valid_region(region: &generated::VisualRegion, extent: &generated::VisualExtent) -> bool {
+pub(crate) fn valid_region(region: &generated::VisualRegion, extent: &generated::VisualExtent) -> bool {
     region.width != 0
         && region.height != 0
         && region
@@ -247,7 +247,7 @@ pub(crate) fn install(
                             .with_upscale(snapshot.clone()),
                     ))
                 }
-                Some(WorkspaceImageProduct::Live(source)) if source.frame == snapshot.input => {
+                Some(WorkspaceImageProduct::Live(source)) if source.frame == snapshot.input && !source.capture.preview => {
                     Prepared::Prediction(Arc::new(
                         super::labels::PredictionContent::from_live(source.clone())
                             .with_upscale(snapshot.clone()),
@@ -276,7 +276,12 @@ pub(crate) fn install(
             )))
         }
         WorkspaceImageProduct::Live(snapshot)
-            if snapshot.frame == metadata.frame && valid_content(&snapshot.frame) =>
+            if snapshot.frame == metadata.frame && valid_content(&snapshot.frame)
+                && (!snapshot.capture.preview || (snapshot.capture.source == generated::LiveSource::Screen
+                    && snapshot.capture.sampled.x == 0 && snapshot.capture.sampled.y == 0
+                    && snapshot.capture.sampled.width == snapshot.capture.sourceextent.width
+                    && snapshot.capture.sampled.height == snapshot.capture.sourceextent.height
+                    && valid_region(&snapshot.capture.sampled, &snapshot.capture.sourceextent))) =>
         {
             Prepared::Prediction(Arc::new(super::labels::PredictionContent::from_live(
                 snapshot.clone(),
@@ -380,6 +385,19 @@ pub(super) fn pending(frame: FrameReady) -> Option<PendingImage> {
             .find(|image| image.frame == frame)
             .map(|image| image.pending.clone())
     })
+}
+
+pub(super) fn prediction(frame: FrameReady) -> Option<Arc<super::labels::PredictionContent>> {
+    IMAGES.with(|images| {
+        let images = images.borrow();
+        let image = images.iter().find(|image| image.frame == frame)?;
+        image.pending.content.prediction()
+    })
+}
+
+/// Receiver actions resolve the metadata of the exact physical draw.
+pub(crate) fn drawn_live() -> Option<Arc<generated::LiveImageMetadata>> {
+    prediction(super::drawn_detail()?.0.frame?)?.live_metadata().cloned()
 }
 
 pub(crate) fn product(frame: FrameReady) -> Option<generated::VisualFrame> {

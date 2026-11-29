@@ -481,3 +481,67 @@ pub(crate) fn dataset_progress(
         snapshot: state.into(),
     }
 }
+
+pub(crate) fn screen_editing() -> crate::generated::LiveSnapshot {
+    use crate::generated::{LiveCaptureMode, LiveGeometryIdentity, LiveSource, VisualExtent, VisualRegion};
+    let mut state = bootstrapped().live_snapshot.unwrap();
+    state.revision += 1;
+    state.running = true;
+    let facts = &mut state.capture;
+    facts.source = LiveSource::Screen;
+    facts.mode = LiveCaptureMode::Editing;
+    facts.identity = LiveGeometryIdentity { session: 31, generation: 2 };
+    facts.sourceextent = VisualExtent { width: 1931, height: 1083 };
+    facts.maximumcrop = VisualExtent { width: 1024, height: 900 };
+    facts.defaultcrop = VisualRegion { x: 777, y: 428, width: 377, height: 227 };
+    facts.committed = VisualRegion { x: 80, y: 100, width: 352, height: 241 };
+    state
+}
+
+pub(crate) fn live_image(state: &crate::generated::LiveSnapshot, revision: u64, preview: bool) -> crate::generated::LiveImageMetadata {
+    use crate::generated::{LiveFrameGeometry, LiveImageMetadata, VisualExtent, VisualRegion};
+    let capture = &state.capture;
+    let sampled = if preview {
+        VisualRegion { x: 0, y: 0, width: capture.sourceextent.width, height: capture.sourceextent.height }
+    } else { capture.committed.clone() };
+    let mut frame = visual_frame(PresentationSourceKind::Live, revision);
+    frame.extent = if preview { VisualExtent { width: 931, height: 522 } } else { VisualExtent { width: sampled.width, height: sampled.height } };
+    frame.sourceextent = frame.extent.clone();
+    frame.content = VisualRegion { x: 0, y: 0, width: frame.extent.width, height: frame.extent.height };
+    LiveImageMetadata {
+        capture: LiveFrameGeometry { source: capture.source, identity: capture.identity.clone(), sourceextent: capture.sourceextent.clone(), sampled, preview },
+        frame,
+        document: state.document.clone(),
+        analyzed: false,
+        labels: Vec::new(),
+    }
+}
+
+/// Install the positional graphics record and return the exact paired surface.
+/// First-use offers and encoded draws are separate steps in the caller's case.
+pub(crate) fn live_surface(
+    image: &crate::generated::LiveImageMetadata,
+    transfer: u64,
+) -> crate::presentation_surface::Surface {
+    use crate::generated::{ApplicationSystem, presentation_source_session};
+    use crate::presentation_surface::metadata;
+    let mut frame = physical_frame(
+        presentation_source_session(PresentationSourceKind::Live),
+        image.frame.revision,
+        transfer,
+        image.frame.extent.width,
+        image.frame.extent.height,
+    );
+    frame.slot = (transfer % 2) as u32;
+    let bytes = metadata::encode(
+        image.frame.clone(),
+        metadata::encode_product(ApplicationSystem::Live, image.clone()),
+        None,
+    );
+    metadata::install(frame, frame.content_width, frame.content_height, transfer, &bytes).unwrap();
+    metadata::surface(frame).unwrap()
+}
+
+pub(crate) fn draw_live_surface(surface: crate::presentation_surface::Surface) {
+    crate::presentation_surface::record_drawn_detail(surface, surface.content_region());
+}

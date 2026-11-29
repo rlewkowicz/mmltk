@@ -9,7 +9,7 @@ mod renderer;
 
 pub(crate) use labels::GalleryContent;
 
-pub(crate) use geometry::{Placement, SurfaceSample, ViewportOwner, physical_bounds};
+pub(crate) use geometry::{Placement, SurfaceSample, ViewportOwner, physical_bounds, source_boundary};
 use geometry::{PlacementGeometry, placement_geometry};
 pub use geometry::{SurfaceGesture, SurfaceGestureKind};
 #[cfg(test)]
@@ -20,10 +20,10 @@ use renderer::ImagePublication;
 pub use renderer::subscription;
 pub(crate) use renderer::{
     AnnotationContent, DetailContent, ExploreDisplay, Primitive, accept_publication,
-    authorize_draw, begin_capacity_acceptance, capacity_acceptance_slots, clear_drawn_detail,
+    authorize_draw, begin_capacity_acceptance, capacity_acceptance_slots, clear_drawn_detail, clear_drawn_preview,
     complete_sample, discard_sample, drawable_annotation, drawable_prediction, drawable_validation,
     drawn_detail, end_capacity_acceptance, explore_display, initialize_diagnostics,
-    invalidate_drawn_slot, publication_admission_blocked, reconcile_completed, release,
+    invalidate_drawn_slot, matches_drawn_preview, publication_admission_blocked, reconcile_completed, release,
     release_capacity_sample, reset_reconstruction_probe, retained_surface, retire_publication,
     retire_samples, same_allocation, trace_atlas_stage, trace_surface, viewer_annotation_request,
 };
@@ -80,6 +80,10 @@ impl Surface {
                     && y.checked_add(*h).is_some_and(|end| end <= height)
             })
             .unwrap_or([0, 0, width, height])
+    }
+
+    pub(crate) fn fitted_bounds(self, bounds: Rectangle) -> Option<Rectangle> {
+        placement_geometry(bounds, self.display_extent(), Placement::Fitted, geometry::ViewTransform::FIT)
     }
 
     fn display_extent(self) -> (u32, u32) {
@@ -195,6 +199,15 @@ impl<Message> shader::Program<Message> for Program<Message> {
         cursor: mouse::Cursor,
     ) -> Option<shader::Action<Message>> {
         crate::workspace_fps::Meter::update(&mut state.fps, self.show_fps, event);
+        if self.placement == Placement::Fitted {
+            // A widget tree can survive the change from viewer to picker.
+            // Dropping an outstanding native press sends its terminal Cancel.
+            state.input = Default::default();
+            state.viewport.pan_origin = None;
+            state.viewport.pointer_active = false;
+            state.viewport.last_pointer_sample = None;
+            return None;
+        }
         let dispatch = |gesture| {
             let message = self.local.as_ref().map_or_else(
                 || self.publish.map(|publish| publish(gesture)),
@@ -241,6 +254,9 @@ impl<Message> shader::Program<Message> for Program<Message> {
         bounds: Rectangle,
         cursor: mouse::Cursor,
     ) -> mouse::Interaction {
+        if self.placement == Placement::Fitted {
+            return mouse::Interaction::default();
+        }
         if state.viewport.pan_origin.is_some() {
             mouse::Interaction::Grabbing
         } else if cursor.is_over(bounds) {

@@ -1276,25 +1276,34 @@ impl App {
         Task::none()
     }
 
+    pub(super) fn cancel_live_crop(&mut self) {
+        if self.model.live_cancel_available(self.workspace.live_source()) {
+            self.submit_intent(ApplicationIntentEndpoint::LiveCancelCropEdit, crate::generated::encode_live_CancelCropEdit);
+        }
+    }
+
     pub(super) fn on_live(&mut self, outcome: crate::view::live::Outcome) -> Task<Message> {
         match outcome {
-            crate::view::live::Outcome::Product(action) => return self.on_product_action(action),
+            crate::view::live::Outcome::Product(action) => {
+                if self.model.live_product_available() { return self.on_product_action(action); }
+            }
             crate::view::live::Outcome::Model(outcome) => {
                 return self.on_model(FeatureId::Predict, outcome);
             }
             crate::view::live::Outcome::StartRequested => {
                 self.model
                     .begin_admission(ApplicationIntentEndpoint::LiveStart);
-                if self.settings.has_local_edits() || !self.model.live_start_available() {
+                let source = self.workspace.live_source();
+                if self.settings.has_local_edits() || !self.model.live_start_available(source) {
                     self.model.report_admission_error(
                         ApplicationIntentEndpoint::LiveStart,
                         UiError::busy("Live is unavailable or already changing state."),
                     );
                     return Task::none();
                 }
-                let extent = VisualExtent {
-                    width: self.model.window_width,
-                    height: self.model.window_height,
+                let extent = match source {
+                    crate::generated::LiveSource::VideoDevice => VisualExtent { width: self.model.window_width, height: self.model.window_height },
+                    crate::generated::LiveSource::Screen => crate::generated::default_request_liveStartextent().expect("generated screen request extent"),
                 };
                 let Ok(frames_per_second) =
                     crate::generated::default_request_liveStartframespersecond()
@@ -1305,16 +1314,36 @@ impl App {
                     );
                     return Task::none();
                 };
-                self.submit_intent(ApplicationIntentEndpoint::LiveStart, move |correlation| {
+                let started = self.submit_intent(ApplicationIntentEndpoint::LiveStart, move |correlation| {
                     crate::generated::encode_live_Start(
                         correlation,
                         LiveStart {
+                            source,
                             extent,
                             framespersecond: frames_per_second,
                         },
                     )
                 });
+                if started && source == crate::generated::LiveSource::Screen {
+                    self.reconcile_presentation(false);
+                }
             }
+            crate::view::live::Outcome::BeginCrop => {
+                if self.model.live_crop_available(crate::generated::LiveCaptureMode::Processing)
+                    && self.submit_intent(ApplicationIntentEndpoint::LiveBeginCropEdit, crate::generated::encode_live_BeginCropEdit)
+                {
+                    self.reconcile_presentation(false);
+                }
+            }
+            crate::view::live::Outcome::Apply(crop) => {
+                if self.model.live_crop_available(crate::generated::LiveCaptureMode::Editing)
+                    && self.model.live_preview_matches()
+                    && self.model.live_snapshot.as_ref().is_some_and(|state| state.capture.identity == crop.identity)
+                {
+                    self.submit_intent(ApplicationIntentEndpoint::LiveApplyCrop, move |correlation| crate::generated::encode_live_ApplyCrop(correlation, crop));
+                }
+            }
+            crate::view::live::Outcome::CancelCrop => self.cancel_live_crop(),
             crate::view::live::Outcome::StopRequested => {
                 self.model
                     .begin_admission(ApplicationIntentEndpoint::LiveStop);
@@ -1576,6 +1605,225 @@ mod tests {
     }
 
     #[test]
+    fn live_source_choice_encodes_camera_viewport_or_screen_default() {
+        use crate::generated::{LiveSource, default_request_liveStartextent, default_request_liveStartframespersecond};
+        for source in crate::generated::LIVE_SOURCE_VALUES.iter().copied() {
+            let (mut app, mut capture) = start_app();
+            app.workspace.select(FeatureId::Live);
+            let handled = |message| crate::view::router::Message::Live(message);
+            let extent = match source {
+                LiveSource::Screen => default_request_liveStartextent().unwrap(),
+                LiveSource::VideoDevice => {
+                    app.model.window_width = 704;
+                    app.model.window_height = 519;
+                    VisualExtent { width: 704, height: 519 }
+                }
+            };
+            drop(app.on_workspace(handled(crate::view::live::Message::Source(source))));
+            drop(app.on_workspace(handled(crate::view::live::Message::StartRequested)));
+            let intent = next_intent(&mut capture, ApplicationIntentEndpoint::LiveStart);
+            assert_eq!(intent, crate::generated::encode_live_Start(intent.correlation, LiveStart {
+                source, extent, framespersecond: default_request_liveStartframespersecond().unwrap(),
+            }).record);
+            assert!(app.model.live_stop_available());
+            drop(app.on_workspace(handled(crate::view::live::Message::StopRequested)));
+            next_intent(&mut capture, ApplicationIntentEndpoint::LiveStop);
+            app.rebase_page(FeatureId::Train);
+            assert!(!app.model.has_pending(ApplicationIntentEndpoint::LiveCancelCropEdit));
+        }
+    }
+
+    fn receive_live_state(app: &mut App, state: &crate::generated::LiveSnapshot) {
+        drop(app.on_transport(TransportEvent::SystemEvent(SystemEvent {
+            state_revision: state.revision,
+            delivery: crate::generated::EventDelivery::Critical,
+            event: crate::generated::ApplicationEvent::LiveLiveChanged(crate::generated::LiveChanged {
+                snapshot: state.clone(),
+            }),
+        })));
+    }
+
+    fn encode_live_draw(app: &mut App, surface: Surface) -> impl Drop + use<> {
+        let read = crate::presentation_surface::test_sample_read(surface.frame.unwrap());
+        crate::view_model::test_support::draw_live_surface(surface);
+        drop(app.on_presentation(crate::app::presentation::Message::Surface(
+            crate::presentation_surface::Notification::Drawn,
+        )));
+        read
+    }
+
+    #[test]
+    fn leaving_live_withdraws_selection_and_inflight_crop_commands() {
+        use crate::application_codec::IntoApplicationValue;
+        use crate::generated::{LiveCaptureMode, LiveCrop, PresentationSourceKind};
+        use crate::view::live::{CropEdit, Message as LiveMessage};
+        use crate::view_model::test_support::{live_image, live_surface, screen_editing};
+        let route = crate::view::router::Message::Live;
+        for pending in [ApplicationIntentEndpoint::LiveStart, ApplicationIntentEndpoint::LiveBeginCropEdit, ApplicationIntentEndpoint::LiveApplyCrop] {
+            for rebase in [true, false] {
+                crate::presentation_surface::reset_test_releases();
+                let (mut app, mut capture) = start_app();
+                app.rebase_page(FeatureId::Live);
+                let mut state = screen_editing();
+                let _read;
+                let message = match pending {
+                    ApplicationIntentEndpoint::LiveStart => {
+                        state = app.model.live_snapshot.clone().unwrap();
+                        LiveMessage::StartRequested
+                    }
+                    ApplicationIntentEndpoint::LiveBeginCropEdit => {
+                        state.capture.mode = LiveCaptureMode::Processing;
+                        state.frame = live_image(&state, 7, false).frame;
+                        receive_live_state(&mut app, &state);
+                        app.model.requested_upscale = Some(crate::generated::UpscaleRequest {
+                            kernel: crate::generated::UpscaleKernel::Default,
+                            source: state.frame.clone(), document: state.document.clone(),
+                        });
+                        app.model.set_foreground_visual(Some(PresentationSourceKind::Upscale));
+                        LiveMessage::BeginCrop
+                    }
+                    ApplicationIntentEndpoint::LiveApplyCrop => {
+                        let image = live_image(&state, 8, true);
+                        state.frame = image.frame.clone();
+                        receive_live_state(&mut app, &state);
+                        let surface = live_surface(&image, 1);
+                        app.present_native_frame(surface.frame.unwrap());
+                        _read = encode_live_draw(&mut app, surface);
+                        drop(app.on_workspace(route(LiveMessage::Crop(state.capture.identity.clone(), CropEdit::Reset))));
+                        LiveMessage::Crop(state.capture.identity.clone(), CropEdit::Apply)
+                    }
+                    _ => unreachable!(),
+                };
+                while capture.try_recv().is_ok() {} // Initial presentation selection.
+                drop(app.on_workspace(route(message.clone())));
+                let intent = next_intent(&mut capture, pending);
+                if pending == ApplicationIntentEndpoint::LiveApplyCrop {
+                    let crop = LiveCrop { identity: state.capture.identity.clone(), region: state.capture.defaultcrop.clone() };
+                    assert_eq!(intent, crate::generated::encode_live_ApplyCrop(intent.correlation, crop).record);
+                }
+                if pending == ApplicationIntentEndpoint::LiveBeginCropEdit {
+                    assert_eq!(app.model.foreground_visual(), Some(PresentationSourceKind::Live));
+                    assert!(app.model.requested_upscale.is_none());
+                }
+                while capture.try_recv().is_ok() {} // Begin can retire the derived view.
+                drop(app.on_workspace(route(message)));
+                assert!(capture.try_recv().is_err());
+                assert!(app.model.live_stop_available());
+                if rebase { app.rebase_page(FeatureId::Train); } else { drop(app.transition_page(FeatureId::Train)); }
+                let cancel = next_intent(&mut capture, ApplicationIntentEndpoint::LiveCancelCropEdit);
+                while capture.try_recv().is_ok() {} // Local navigation persists the route.
+                app.rebase_page(FeatureId::Live);
+                drop(app.on_workspace(route(LiveMessage::StopRequested)));
+                let stop = next_intent(&mut capture, ApplicationIntentEndpoint::LiveStop);
+                assert!(intent.correlation < cancel.correlation && cancel.correlation < stop.correlation);
+
+                // Replies may follow the newer terminal event. Each correlation
+                // settles independently without resurrecting an earlier edit/run.
+                state.running = true;
+                state.revision += 1;
+                state.croppending = pending != ApplicationIntentEndpoint::LiveStart;
+                let initial = state.clone();
+                state.revision += 1;
+                state.croppending = true;
+                let withdrawing = state.clone();
+                state.revision += 1;
+                state.cancellationrequested = true;
+                let stopping = state.clone();
+                state.revision += 1;
+                state.running = false;
+                state.cancellationrequested = false;
+                state.croppending = false;
+                receive_live_state(&mut app, &state);
+                for (command, reply, endpoint) in [
+                    (stop, stopping, ApplicationIntentEndpoint::LiveStop),
+                    (cancel, withdrawing, ApplicationIntentEndpoint::LiveCancelCropEdit),
+                    (intent, initial, pending),
+                ] {
+                    assert_eq!(app.model.pending_intent(command.correlation), Some(endpoint));
+                    drop(app.on_transport(TransportEvent::IntentReply(IntentReply {
+                        correlation: command.correlation,
+                        result: Ok(reply.into_application_transport_value()),
+                    })));
+                    assert_eq!(app.model.pending_intent(command.correlation), None);
+                    assert_eq!(app.model.live_snapshot.as_ref(), Some(&state));
+                }
+                assert!(!app.model.primary_action_active(FeatureId::Live));
+            }
+        }
+        crate::presentation_surface::reset_test_releases();
+    }
+
+    #[test]
+    fn replacement_peer_bootstraps_a_fresh_live_draft_at_the_same_geometry() {
+        use crate::generated::{ApplicationSnapshot, LiveCrop};
+        use crate::view::live::{CropEdit, Message as LiveMessage};
+        use crate::view_model::test_support::{live_image, live_surface, screen_editing};
+        crate::presentation_surface::reset_test_releases();
+        let (mut app, mut old_capture) = start_app();
+        app.rebase_page(FeatureId::Live);
+        let mut state = screen_editing();
+        let preview = live_image(&state, 6, true);
+        state.frame = preview.frame.clone();
+        receive_live_state(&mut app, &state);
+        let first_surface = live_surface(&preview, 1);
+        app.present_native_frame(first_surface.frame.unwrap());
+        let first_read = encode_live_draw(&mut app, first_surface);
+        let identity = state.capture.identity.clone();
+        let crop_message = |edit| crate::view::router::Message::Live(LiveMessage::Crop(identity.clone(), edit));
+        while old_capture.try_recv().is_ok() {}
+        drop(app.on_workspace(crop_message(CropEdit::Width("311".into()))));
+        drop(app.on_workspace(crop_message(CropEdit::Apply)));
+        let old = next_intent(&mut old_capture, ApplicationIntentEndpoint::LiveApplyCrop);
+        let mut draft = state.capture.committed.clone();
+        draft.width = 311;
+        assert_eq!(old, crate::generated::encode_live_ApplyCrop(old.correlation, LiveCrop {
+            identity: identity.clone(), region: draft,
+        }).record);
+
+        drop(app.on_transport(TransportEvent::Disconnected("peer replaced".into())));
+        assert_eq!(app.model.pending_intent(old.correlation), None);
+        assert!(!crate::presentation_surface::matches_drawn_preview(first_surface, &preview));
+        drop(first_read);
+        let (outbound, _receiver) = futures_channel::mpsc::channel(8);
+        let replacement = Connection::new(outbound);
+        drop(app.on_transport(TransportEvent::Connected(replacement.clone())));
+        let snapshots = crate::generated::application_snapshot_defaults().unwrap().into_iter().map(|fact| {
+            match fact.value {
+                ApplicationSnapshot::Live(_) => ApplicationSnapshot::Live(state.clone()),
+                ApplicationSnapshot::Settings(mut settings) => {
+                    settings.settingsstate.currentview = FeatureId::Live;
+                    ApplicationSnapshot::Settings(settings)
+                }
+                other => other,
+            }
+        }).collect();
+        drop(app.on_transport(TransportEvent::Bootstrap(Bootstrap {
+            schema_fingerprint: crate::generated::SCHEMA_FINGERPRINT, input_epoch: 2, snapshots,
+        })));
+        assert_eq!(app.workspace.active(), FeatureId::Live);
+        assert_eq!(app.model.pending_intent(old.correlation), None);
+
+        let returned = live_surface(&preview, 2);
+        app.present_native_frame(returned.frame.unwrap());
+        drop(app.on_workspace(crop_message(CropEdit::Apply)));
+        assert!(!app.model.has_pending(ApplicationIntentEndpoint::LiveApplyCrop));
+        let returned_read = encode_live_draw(&mut app, returned);
+        replacement.flush(|_| Ok(())).unwrap();
+        drop(app.on_workspace(crop_message(CropEdit::Apply)));
+        assert!(app.model.has_pending(ApplicationIntentEndpoint::LiveApplyCrop));
+        let mut sent = Vec::new();
+        replacement.flush(|bytes| { sent.push(bytes.to_vec()); Ok(()) }).unwrap();
+        assert_eq!(sent.len(), 1);
+        let envelope = crate::protocol::decode_envelope(&sent[0]).unwrap();
+        let correlation = envelope.payload.field("correlation").unwrap().integer_u64().unwrap();
+        assert_ne!(correlation, old.correlation);
+        let committed = LiveCrop { identity, region: state.capture.committed };
+        assert_eq!(sent[0], crate::generated::encode_live_ApplyCrop(correlation, committed).record.encode().unwrap());
+        drop(returned_read);
+        crate::presentation_surface::reset_test_releases();
+    }
+
+    #[test]
     fn live_primary_routes_typed_start_and_stop_with_pending_reply_protection() {
         let (mut app, mut capture) = start_app();
         app.model.window_width = 64;
@@ -1583,7 +1831,7 @@ mod tests {
         drop(app.on_live(crate::view::live::Outcome::StartRequested));
         let start = next_intent(&mut capture, ApplicationIntentEndpoint::LiveStart);
         assert!(app.model.primary_action_active(FeatureId::Live));
-        assert!(!app.model.live_stop_available());
+        assert!(app.model.live_stop_available());
         let mut running = app.model.live_snapshot.clone().unwrap();
         running.revision += 1;
         running.running = true;

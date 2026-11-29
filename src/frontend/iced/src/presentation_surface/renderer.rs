@@ -262,8 +262,15 @@ const MAILBOX_SLOTS: u32 = 2;
 // Firefox admits active, candidate, and retiring arenas, each with two slots.
 const ARENA_CAPACITY: usize = 3;
 pub(super) const SAMPLE_CAPACITY: usize = ARENA_CAPACITY * MAILBOX_SLOTS as usize;
+#[derive(Default)]
+struct LastDraw {
+    detail: Option<(Surface, [u32; 4])>,
+    // Fitted interaction can span many physical publications of one monitor.
+    // The encoded geometry owns no pixels, read, or positional metadata.
+    preview: Option<(crate::generated::LiveFrameGeometry, crate::generated::VisualExtent)>,
+}
 thread_local! {
-    static DRAWN_DETAIL: std::cell::Cell<Option<(Surface, [u32; 4])>> = const { std::cell::Cell::new(None) };
+    static LAST_DRAW: std::cell::RefCell<LastDraw> = const { std::cell::RefCell::new(LastDraw { detail: None, preview: None }) };
     static RELEASED_FRAMES: std::cell::Cell<[Option<FrameReady>; SAMPLE_CAPACITY]> = const { std::cell::Cell::new([None; SAMPLE_CAPACITY]) };
     static BORROWS: std::cell::Cell<[Option<FrameReady>; SAMPLE_CAPACITY]> = const { std::cell::Cell::new([None; SAMPLE_CAPACITY]) };
 }
@@ -570,22 +577,46 @@ impl Drop for ArenaTexture {
 }
 
 pub(crate) fn drawn_detail() -> Option<(Surface, [u32; 4])> {
-    DRAWN_DETAIL.with(std::cell::Cell::get)
+    LAST_DRAW.with_borrow(|drawn| drawn.detail)
 }
 
 pub(crate) fn clear_drawn_detail() {
-    DRAWN_DETAIL.with(|drawn| drawn.set(None));
+    LAST_DRAW.with_borrow_mut(|drawn| *drawn = LastDraw::default());
 }
 
-pub(crate) fn record_drawn_detail(surface: Surface, crop: [u32; 4]) {
-    if surface.frame.is_none() {
-        return;
-    }
-    DRAWN_DETAIL.with(|drawn| {
-        if drawn.replace(Some((surface, crop))) != Some((surface, crop)) {
-            notify_surface(Notification::Drawn);
+pub(crate) fn clear_drawn_preview() {
+    LAST_DRAW.with_borrow_mut(|drawn| drawn.preview = None);
+}
+
+pub(crate) fn matches_drawn_preview(surface: Surface, image: &crate::generated::LiveImageMetadata) -> bool {
+    let Some(frame) = surface.frame else { return false };
+    LAST_DRAW.with_borrow(|drawn| {
+        drawn.preview.as_ref().is_some_and(|(geometry, extent)| {
+            geometry == &image.capture && extent == &image.frame.extent
+        })
+    }) && has_live_read(frame)
+}
+
+fn record_drawn_image(surface: Surface, crop: [u32; 4], detail_workspace: bool) {
+    let Some(frame) = surface.frame else { return };
+    let prediction = metadata::prediction(frame);
+    let preview = prediction.as_ref().and_then(|objects| objects.live_metadata())
+        .filter(|image| image.capture.preview && crop == [0, 0, frame.content_width, frame.content_height])
+        .map(|image| (image.capture.clone(), image.frame.extent.clone()));
+    let changed = LAST_DRAW.with_borrow_mut(|drawn| {
+        let mut changed = drawn.preview != preview;
+        drawn.preview = preview;
+        if detail_workspace || prediction.is_some() {
+            changed |= drawn.detail.replace((surface, crop)) != Some((surface, crop));
         }
+        changed
     });
+    if changed { notify_surface(Notification::Drawn); }
+}
+
+#[cfg(test)]
+pub(crate) fn record_drawn_detail(surface: Surface, crop: [u32; 4]) {
+    record_drawn_image(surface, crop, true);
 }
 
 pub(crate) fn viewer_annotation_request() -> Option<crate::generated::AnnotationOpen> {
@@ -594,7 +625,8 @@ pub(crate) fn viewer_annotation_request() -> Option<crate::generated::Annotation
     let paired = metadata::pending(frame)?;
     if let Some(objects) = paired.content.prediction() {
         let source = objects.frame();
-        return (paired.view_ready
+        return (objects.live_metadata().is_none_or(|image| !image.capture.preview)
+            && paired.view_ready
             && paired.surface.frame == Some(frame)
             && same_allocation(surface, paired.surface)
             && frame.belongs_to(surface)
@@ -654,12 +686,12 @@ pub(crate) fn same_mailbox_slot(left: FrameReady, right: FrameReady) -> bool {
 }
 
 pub(crate) fn invalidate_drawn_slot(frame: FrameReady) {
-    if drawn_detail()
-        .and_then(|(surface, _)| surface.frame)
-        .is_some_and(|drawn| same_mailbox_slot(drawn, frame) && drawn != frame)
-    {
-        clear_drawn_detail();
-    }
+    LAST_DRAW.with_borrow_mut(|drawn| {
+        if drawn.detail.and_then(|(surface, _)| surface.frame)
+            .is_some_and(|previous| same_mailbox_slot(previous, frame) && previous != frame) {
+            drawn.detail = None;
+        }
+    });
 }
 #[cfg(target_arch = "wasm32")]
 const FRAME_EVENT: &str = "gpuexternaltextureframe";
@@ -2218,12 +2250,8 @@ impl SurfaceRenderer {
             frame.content_sequence,
             frame.presentation_revision,
         );
-        if control_id == crate::view::explore::DETAIL_WORKSPACE_ID
-            || control_id == "validate.detail.image"
-            || metadata::pending(frame).is_some_and(|paired| paired.content.prediction().is_some())
-        {
-            record_drawn_detail(draw.surface, draw.surface.content_region());
-        }
+        record_drawn_image(draw.surface, draw.surface.content_region(),
+            control_id == crate::view::explore::DETAIL_WORKSPACE_ID || control_id == "validate.detail.image");
         if crate::integration_control::reporting_enabled() {
             crate::integration_control::record_probe_draw(
                 control_id,
@@ -2296,7 +2324,7 @@ impl SurfaceRenderer {
                     height: geometry.height,
                 },
             );
-            if matches!(draw.placement, Placement::Contain) {
+            if matches!(draw.placement, Placement::Contain | Placement::Fitted) {
                 crate::integration_control::report_surface_container(
                     control_id,
                     frame.presentation_revision,

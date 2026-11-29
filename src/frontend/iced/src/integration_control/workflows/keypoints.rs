@@ -71,6 +71,7 @@ pub(crate) enum Stage {
     LiveResize,
     LiveResizeReady,
     LivePage(u8),
+    VideoDevice(u8),
     StartLive(u8),
     LiveFrame(u8),
     StopLive(u8),
@@ -792,7 +793,8 @@ impl State {
                 driver,
                 crate::view::navigation::stable_id(FeatureId::Live),
             ),
-            Stage::StartLive(_) if active == FeatureId::Live && model.live_start_available() => {
+            Stage::VideoDevice(_) if active == FeatureId::Live => control(widgets, driver, crate::view::live::VIDEO_DEVICE_ID),
+            Stage::StartLive(_) if active == FeatureId::Live && model.live_start_available(crate::generated::LiveSource::VideoDevice) => {
                 self.live_revision = live.map_or(0, |value| value.revision);
                 self.live_completed_frames = live.map_or(0, |value| value.completedframes);
                 control(widgets, driver, primary(FeatureId::Live))
@@ -905,7 +907,7 @@ impl State {
             Stage::MutationReady(1) => phase(driver, Stage::Mutate(2)),
             Stage::MutationReady(2) => phase(driver, Stage::LivePage(3)),
             Stage::FailedStart
-                if active == FeatureId::Live && settled && model.live_start_available() =>
+                if active == FeatureId::Live && settled && model.live_start_available(crate::generated::LiveSource::VideoDevice) =>
             {
                 self.live_revision = live.map_or(0, |value| value.revision);
                 control(widgets, driver, primary(FeatureId::Live))
@@ -1367,7 +1369,7 @@ impl State {
                                 == RFDETR_PRESET_CATALOG[self.model_row].presetname.as_ref()
                     }) =>
             {
-                if model.live_start_available() {
+                if model.live_start_available(crate::generated::LiveSource::VideoDevice) {
                     driver.fail("Incompatible Live artifact remained startable");
                     return Task::none();
                 }
@@ -1961,7 +1963,8 @@ impl State {
             Stage::PreparePredict => Stage::PredictPrepared,
             Stage::StartPredict => Stage::Predicting,
             Stage::UpscalePredict => Stage::UpscaledPredict,
-            Stage::LivePage(index) => {
+            Stage::LivePage(index) => Stage::VideoDevice(index),
+            Stage::VideoDevice(index) => {
                 if index == 4 {
                     Stage::FailedStart
                 } else {

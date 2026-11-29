@@ -5,6 +5,7 @@ use iced::{Event, Point, Rectangle, mouse};
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) enum Placement {
     Contain,
+    Fitted,
     FixedGrid {
         columns: u32,
         rows: u32,
@@ -298,13 +299,7 @@ impl ViewTransform {
     };
 }
 
-#[derive(Debug, Clone, Copy, PartialEq)]
-pub(super) struct PlacementGeometry {
-    pub(super) x: f32,
-    pub(super) y: f32,
-    pub(super) width: f32,
-    pub(super) height: f32,
-}
+pub(super) type PlacementGeometry = Rectangle;
 
 pub(super) fn placement_geometry(
     bounds: Rectangle,
@@ -331,7 +326,7 @@ pub(super) fn placement_geometry(
         return None;
     }
     let (base_width, base_height) = match placement {
-        Placement::Contain => {
+        Placement::Contain | Placement::Fitted => {
             let aspect = content.0 as f32 / content.1 as f32;
             if bounds.width / bounds.height > aspect {
                 (bounds.height * aspect, bounds.height)
@@ -368,14 +363,14 @@ pub(super) fn placement_geometry(
     };
     let (zoom, pan_x, pan_y) = match placement {
         Placement::Contain => (transform.zoom, transform.pan_x, transform.pan_y),
-        Placement::GalleryGrid { .. } | Placement::FixedGrid { .. } => (1.0, 0.0, 0.0),
+        Placement::Fitted | Placement::GalleryGrid { .. } | Placement::FixedGrid { .. } => (1.0, 0.0, 0.0),
     };
     let width = base_width * zoom;
     let height = base_height * zoom;
     Some(PlacementGeometry {
         x: bounds.x + (bounds.width - width) * 0.5 + pan_x,
         y: bounds.y
-            + if matches!(placement, Placement::Contain) {
+            + if matches!(placement, Placement::Contain | Placement::Fitted) {
                 (bounds.height - height) * 0.5 + pan_y
             } else {
                 0.0
@@ -401,11 +396,16 @@ pub(super) fn inverse_content_point(
     {
         return None;
     }
-    Some((
-        (((point.x - geometry.x) / geometry.width) * content.0 as f32).clamp(0.0, content.0 as f32),
-        (((point.y - geometry.y) / geometry.height) * content.1 as f32)
-            .clamp(0.0, content.1 as f32),
-    ))
+    Some(source_boundary(geometry, point, content))
+}
+
+// Boundary coordinates include the right/bottom edge; dragged pointers can
+// leave the fitted image while remaining captured by its local editor.
+pub(crate) fn source_boundary(image: Rectangle, point: Point, extent: (u32, u32)) -> (f32, f32) {
+    (
+        ((point.x - image.x) / image.width).clamp(0.0, 1.0) * extent.0 as f32,
+        ((point.y - image.y) / image.height).clamp(0.0, 1.0) * extent.1 as f32,
+    )
 }
 
 pub(crate) fn physical_bounds(bounds: Rectangle, scale: f32) -> Rectangle {
@@ -451,7 +451,7 @@ pub(super) fn geometry_key(
     let draw_extent = placement_geometry(bounds, content, placement, transform)
         .map_or([0.0, 0.0], |geometry| [geometry.width, geometry.height]);
     let (grid, gallery) = match placement {
-        Placement::Contain => ([0, 0], 0),
+        Placement::Contain | Placement::Fitted => ([0, 0], 0),
         Placement::GalleryGrid { columns, rows, .. } | Placement::FixedGrid { columns, rows } => {
             ([columns, rows], 1)
         }
@@ -473,7 +473,7 @@ pub(super) fn geometry_key(
                 row_origin,
                 ..
             } => [row_capacity, row_origin],
-            Placement::Contain | Placement::FixedGrid { .. } => [0, 0],
+            Placement::Contain | Placement::Fitted | Placement::FixedGrid { .. } => [0, 0],
         },
     }
 }

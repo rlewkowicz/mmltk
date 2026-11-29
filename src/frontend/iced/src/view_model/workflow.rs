@@ -14,6 +14,7 @@ pub struct WorkflowModel {
     pub export: Option<ComputeUiState>,
     settings_revision: Option<u64>,
     pub pending_start: Option<PendingStart>,
+    pub(super) cancelling_live_crop: bool,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -446,6 +447,7 @@ impl Default for WorkflowModel {
             export: None,
             settings_revision: None,
             pending_start: None,
+            cancelling_live_crop: false,
         }
     }
 }
@@ -974,14 +976,22 @@ impl crate::generated::LiveApplicationProjection<UiError> for ApplicationModel {
     }
 
     fn project_live_reply(&mut self, _correlation: u64, reply: ApplicationReply) {
+        let cancelling = matches!(&reply, ApplicationReply::LiveCancelCropEdit(_));
         let snapshot = match reply {
-            ApplicationReply::LiveStart(snapshot) | ApplicationReply::LiveStop(snapshot) => {
-                snapshot
-            }
+            ApplicationReply::LiveStart(snapshot)
+            | ApplicationReply::LiveStop(snapshot)
+            | ApplicationReply::LiveBeginCropEdit(snapshot)
+            | ApplicationReply::LiveApplyCrop(snapshot)
+            | ApplicationReply::LiveCancelCropEdit(snapshot) => snapshot,
             _ => unreachable!("generated Live dispatch supplied another system reply"),
         };
-        if let Err(error) = self.install_live_snapshot(snapshot) {
-            self.report_error(crate::view_model::notices::Origin::Protocol, error);
+        match self.install_live_snapshot(snapshot) {
+            Err(error) => self.report_error(crate::view_model::notices::Origin::Protocol, error),
+            Ok(_) if cancelling => {
+                // The event confirming withdrawal can arrive before this reply.
+                self.workflow.cancelling_live_crop = self.live_snapshot.as_ref().is_some_and(|state| state.croppending);
+            }
+            Ok(_) => {}
         }
     }
 }
@@ -1758,6 +1768,7 @@ impl ApplicationModel {
                 .live_snapshot
                 .as_ref()
                 .expect("installed Live snapshot");
+            self.workflow.cancelling_live_crop &= state.croppending;
             self.notices
                 .terminal(Origin::Compute(FeatureId::Live), 0, state.revision, || None);
         }

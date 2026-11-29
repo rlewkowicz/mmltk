@@ -374,7 +374,7 @@ impl ApplicationModel {
             && !self.has_pending(ApplicationIntentEndpoint::TrainingStop)
     }
 
-    pub fn live_start_available(&self) -> bool {
+    pub fn live_start_available(&self, source: crate::generated::LiveSource) -> bool {
         let analysis_ready = self.settings_snapshot.as_ref().is_some_and(|settings| {
             let configured = &settings.settingsstate;
             !configured.workflows.predict.liveanalysisenabled
@@ -388,24 +388,46 @@ impl ApplicationModel {
         analysis_ready
             && self.connection == ConnectionState::Connected
             && !self.native_settings_unsettled()
-            && self.window_width != 0
-            && self.window_height != 0
+            && (source == crate::generated::LiveSource::Screen || (self.window_width != 0 && self.window_height != 0))
             && self
                 .live_snapshot
                 .as_ref()
                 .is_some_and(|snapshot| !snapshot.running && !snapshot.cancellationrequested)
-            && !self.has_pending(ApplicationIntentEndpoint::LiveStart)
-            && !self.has_pending(ApplicationIntentEndpoint::LiveStop)
+            && !self.has_system_pending(crate::generated::ApplicationSystem::Live)
     }
 
     pub fn live_stop_available(&self) -> bool {
         self.connection == ConnectionState::Connected
-            && self
-                .live_snapshot
-                .as_ref()
-                .is_some_and(|snapshot| snapshot.running && !snapshot.cancellationrequested)
-            && !self.has_pending(ApplicationIntentEndpoint::LiveStart)
+            && self.live_snapshot.as_ref().is_some_and(|snapshot| {
+                !snapshot.cancellationrequested
+                    && (snapshot.running || self.has_pending(ApplicationIntentEndpoint::LiveStart))
+            })
             && !self.has_pending(ApplicationIntentEndpoint::LiveStop)
+    }
+
+    pub(crate) fn live_crop_changing(&self) -> bool {
+        self.live_snapshot.as_ref().is_some_and(|snapshot| snapshot.croppending)
+            || [ApplicationIntentEndpoint::LiveBeginCropEdit, ApplicationIntentEndpoint::LiveApplyCrop,
+                ApplicationIntentEndpoint::LiveCancelCropEdit].into_iter().any(|endpoint| self.has_pending(endpoint))
+    }
+
+    pub(crate) fn live_crop_available(&self, mode: crate::generated::LiveCaptureMode) -> bool {
+        self.live_stop_available() && !self.has_pending(ApplicationIntentEndpoint::LiveStart)
+            && !self.live_crop_changing() && self.live_snapshot.as_ref().is_some_and(|snapshot| {
+            snapshot.running && snapshot.capture.source == crate::generated::LiveSource::Screen
+                && snapshot.capture.mode == mode
+        })
+    }
+
+    pub(crate) fn live_cancel_available(&self, selected: crate::generated::LiveSource) -> bool {
+        use crate::generated::{LiveSource, LiveCaptureMode};
+        self.live_stop_available() && !self.has_pending(ApplicationIntentEndpoint::LiveCancelCropEdit)
+            && !self.workflow.cancelling_live_crop
+            && ((self.has_pending(ApplicationIntentEndpoint::LiveStart) && selected == LiveSource::Screen)
+                || self.live_snapshot.as_ref().is_some_and(|snapshot| {
+                    snapshot.running && snapshot.capture.source == LiveSource::Screen
+                        && (snapshot.capture.mode != LiveCaptureMode::Processing || self.live_crop_changing())
+                }))
     }
 
     pub fn provider_query_available(&self) -> bool {

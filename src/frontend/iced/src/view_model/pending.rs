@@ -114,7 +114,13 @@ impl ApplicationModel {
         let owner = crate::generated::application_intent_system(expected);
         if owner != crate::generated::ApplicationSystem::Annotation
             && self.pending.values().any(|pending| {
-                crate::generated::application_intent_system(pending.endpoint) == owner
+                use ApplicationIntentEndpoint::{LiveApplyCrop, LiveBeginCropEdit, LiveCancelCropEdit, LiveStart, LiveStop};
+                // All correlations settle independently. Cancel can withdraw an
+                // admitted screen edit, and Stop can withdraw the entire run.
+                let supersedes = matches!((expected, pending.endpoint),
+                    (LiveStop | LiveCancelCropEdit, LiveStart | LiveBeginCropEdit | LiveApplyCrop)
+                    | (LiveStop, LiveCancelCropEdit));
+                crate::generated::application_intent_system(pending.endpoint) == owner && !supersedes
             })
         {
             let detail = match owner {
