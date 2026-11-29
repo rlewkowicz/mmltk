@@ -590,23 +590,28 @@ pub(crate) fn clear_drawn_preview() {
 
 pub(crate) fn matches_drawn_preview(surface: Surface, image: &crate::generated::LiveImageMetadata) -> bool {
     let Some(frame) = surface.frame else { return false };
-    LAST_DRAW.with_borrow(|drawn| {
-        drawn.preview.as_ref().is_some_and(|(geometry, extent)| {
-            geometry == &image.capture && extent == &image.frame.extent
+    frame.matches_content(&image.frame)
+        && frame.belongs_to(surface)
+        && surface.content_region() == [0, 0, frame.content_width, frame.content_height]
+        && LAST_DRAW.with_borrow(|drawn| {
+            drawn.preview.as_ref().is_some_and(|(geometry, extent)| {
+                geometry == &image.capture && extent == &image.frame.extent
+            })
         })
-    }) && has_live_read(frame)
+        && has_live_read(frame)
 }
 
-fn record_drawn_image(surface: Surface, crop: [u32; 4], detail_workspace: bool) {
+fn record_drawn_image(surface: Surface, crop: [u32; 4], placement: Placement, viewer_workspace: bool) {
     let Some(frame) = surface.frame else { return };
     let prediction = metadata::prediction(frame);
     let preview = prediction.as_ref().and_then(|objects| objects.live_metadata())
-        .filter(|image| image.capture.preview && crop == [0, 0, frame.content_width, frame.content_height])
+        .filter(|image| placement == Placement::Fitted && image.capture.preview
+            && crop == [0, 0, frame.content_width, frame.content_height])
         .map(|image| (image.capture.clone(), image.frame.extent.clone()));
     let changed = LAST_DRAW.with_borrow_mut(|drawn| {
         let mut changed = drawn.preview != preview;
         drawn.preview = preview;
-        if detail_workspace || prediction.is_some() {
+        if viewer_workspace || prediction.is_some() {
             changed |= drawn.detail.replace((surface, crop)) != Some((surface, crop));
         }
         changed
@@ -616,66 +621,60 @@ fn record_drawn_image(surface: Surface, crop: [u32; 4], detail_workspace: bool) 
 
 #[cfg(test)]
 pub(crate) fn record_drawn_detail(surface: Surface, crop: [u32; 4]) {
-    record_drawn_image(surface, crop, true);
+    record_drawn_image(surface, crop, Placement::Contain, true);
 }
 
-pub(crate) fn viewer_annotation_request() -> Option<crate::generated::AnnotationOpen> {
+#[cfg(test)]
+pub(crate) fn record_workspace_draw(surface: Surface, placement: Placement) {
+    record_drawn_image(surface, surface.content_region(), placement, true);
+}
+
+/// Resolve the encoded surface while its exact publication metadata is still paired.
+fn drawn_viewer() -> Option<(Surface, crate::generated::VisualFrame, metadata::Content)> {
     let (surface, crop) = drawn_detail()?;
     let frame = surface.frame?;
     let paired = metadata::pending(frame)?;
-    if let Some(objects) = paired.content.prediction() {
-        let source = objects.frame();
-        return (objects.live_metadata().is_none_or(|image| !image.capture.preview)
-            && paired.view_ready
-            && paired.surface.frame == Some(frame)
-            && same_allocation(surface, paired.surface)
-            && frame.belongs_to(surface)
-            && metadata::product(frame).as_ref() == Some(source)
-            && frame.matches_content(source)
-            && crop == surface.content_region()
-            && metadata::valid_content(source)
-            && surface.viewer_identity == Some(objects.identity()))
-        .then(|| surface.annotation_request(source));
-    }
-    if let Some(validation) = paired.content.validation() {
-        let source = validation.frame();
-        if validation.metadata.detail
-            && paired.view_ready
-            && paired.surface.frame == Some(frame)
-            && same_allocation(surface, paired.surface)
-            && frame.belongs_to(surface)
-            && metadata::product(frame).as_ref() == Some(source)
-            && frame.matches_content(source)
-            && crop == surface.content_region()
-            && metadata::valid_content(source)
-            && surface.viewer_identity == paired.surface.viewer_identity
-        {
-            return Some(surface.annotation_request(source));
-        }
-        return None;
-    }
-    let detail = paired.content.detail()?;
-    let source = detail.frame();
+    let product = metadata::product(frame)?;
     if !paired.view_ready
         || paired.surface.frame != Some(frame)
         || !same_allocation(surface, paired.surface)
         || !frame.belongs_to(surface)
-        || source.revision == 0
-        || !frame.matches_content(source)
-        || metadata::product(frame).as_ref() != Some(source)
-        || detail.explore.mode != crate::generated::ExploreMode::Detail
-        || detail.viewer_identity().is_none()
-        || surface.viewer_identity
-            != detail
-                .viewer_identity()
-                .map(|(dataset, image)| (dataset, u64::from(image)))
+        || !frame.matches_content(&product)
+        || !metadata::valid_content(&product)
+        || crop != surface.content_region()
     {
         return None;
     }
-    if !metadata::valid_content(source) || crop != surface.content_region() {
-        return None;
-    }
-    Some(surface.annotation_request(source))
+    let matches = if let Some(objects) = paired.content.prediction() {
+        objects.frame() == &product
+            && objects.live_metadata().is_none_or(|image| !image.capture.preview)
+            && surface.viewer_identity == Some(objects.identity())
+    } else if let Some(validation) = paired.content.validation() {
+        validation.frame() == &product
+            && validation.metadata.detail
+            && surface.viewer_identity == paired.surface.viewer_identity
+    } else {
+        let detail = paired.content.detail()?;
+        let (dataset, image) = detail.viewer_identity()?;
+        detail.frame() == &product
+            && detail.explore.mode == crate::generated::ExploreMode::Detail
+            && surface.viewer_identity == Some((dataset, u64::from(image)))
+    };
+    matches.then_some((surface, product, paired.content))
+}
+
+pub(crate) fn drawn_live() -> Option<(Surface, crate::generated::VisualFrame, std::sync::Arc<crate::generated::LiveImageMetadata>)> {
+    let (surface, product, content) = drawn_viewer()?;
+    let objects = content.prediction()?;
+    let input = objects.live_metadata()?;
+    (objects.input_frame().source.kind == crate::generated::PresentationSourceKind::Live
+        && has_live_read(surface.frame?))
+        .then(|| (surface, product, input.clone()))
+}
+
+pub(crate) fn viewer_annotation_request() -> Option<crate::generated::AnnotationOpen> {
+    let (surface, product, _) = drawn_viewer()?;
+    Some(surface.annotation_request(&product))
 }
 
 pub(crate) fn same_mailbox_slot(left: FrameReady, right: FrameReady) -> bool {
@@ -1285,7 +1284,7 @@ impl ExploreDisplay {
     }
 }
 
-fn has_live_read(frame: FrameReady) -> bool {
+pub(crate) fn has_live_read(frame: FrameReady) -> bool {
     LIVE_READS.with(|reads| {
         reads
             .borrow()
@@ -2250,8 +2249,10 @@ impl SurfaceRenderer {
             frame.content_sequence,
             frame.presentation_revision,
         );
-        record_drawn_image(draw.surface, draw.surface.content_region(),
-            control_id == crate::view::explore::DETAIL_WORKSPACE_ID || control_id == "validate.detail.image");
+        record_drawn_image(draw.surface, draw.surface.content_region(), draw.placement,
+            control_id == crate::view::workspace::STABLE_ID
+                || control_id == crate::view::explore::DETAIL_WORKSPACE_ID
+                || control_id == "validate.detail.image");
         if crate::integration_control::reporting_enabled() {
             crate::integration_control::record_probe_draw(
                 control_id,

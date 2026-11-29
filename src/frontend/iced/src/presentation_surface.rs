@@ -22,7 +22,7 @@ pub(crate) use renderer::{
     AnnotationContent, DetailContent, ExploreDisplay, Primitive, accept_publication,
     authorize_draw, begin_capacity_acceptance, capacity_acceptance_slots, clear_drawn_detail, clear_drawn_preview,
     complete_sample, discard_sample, drawable_annotation, drawable_prediction, drawable_validation,
-    drawn_detail, end_capacity_acceptance, explore_display, initialize_diagnostics,
+    drawn_detail, drawn_live, end_capacity_acceptance, explore_display, has_live_read, initialize_diagnostics,
     invalidate_drawn_slot, matches_drawn_preview, publication_admission_blocked, reconcile_completed, release,
     release_capacity_sample, reset_reconstruction_probe, retained_surface, retire_publication,
     retire_samples, same_allocation, trace_atlas_stage, trace_surface, viewer_annotation_request,
@@ -31,7 +31,7 @@ pub use renderer::{FrameReady, Notification};
 use renderer::{PendingImage, SAMPLE_CAPACITY, SampleRead, copy_completed, trace_gallery_source};
 #[cfg(test)]
 pub(crate) use renderer::{
-    TestRendererCleanup, record_drawn_detail, reset_test_releases, test_releases, test_sample_read,
+    TestRendererCleanup, record_drawn_detail, record_workspace_draw, reset_test_releases, test_releases, test_sample_read,
 };
 #[cfg(target_arch = "wasm32")]
 pub(crate) use renderer::{

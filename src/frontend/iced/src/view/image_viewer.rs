@@ -148,6 +148,7 @@ pub enum ProductAction {
 pub fn product_actions<'a>(
     page: crate::generated::FeatureId,
     model: &crate::view_model::ApplicationModel,
+    annotation_available: bool,
 ) -> Element<'a, ProductAction> {
     let (annotate, upscale) = match page {
         crate::generated::FeatureId::Live => (
@@ -186,8 +187,8 @@ pub fn product_actions<'a>(
         .spacing(7),
         container(
             button("Open in Annotation").on_press_maybe(
-                (model.annotation_import_available()
-                    && crate::presentation_surface::viewer_annotation_request().is_some())
+                (annotation_available
+                    && model.viewer_annotation_request(page).is_some())
                 .then_some(ProductAction::Annotate)
             )
         )

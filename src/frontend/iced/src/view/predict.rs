@@ -234,8 +234,11 @@ impl Component {
         );
         let workspace = column![
             workspace,
-            crate::view::image_viewer::product_actions(crate::generated::FeatureId::Predict, model)
-                .map(Message::Product)
+            crate::view::image_viewer::product_actions(
+                crate::generated::FeatureId::Predict,
+                model,
+                model.annotation_import_available(),
+            ).map(Message::Product)
         ]
         .spacing(8)
         .into();

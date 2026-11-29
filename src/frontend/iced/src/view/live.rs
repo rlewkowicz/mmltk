@@ -167,9 +167,8 @@ impl Component {
             model.live_preview_for(*surface, image).then_some((*surface, capture))
         });
         let picker = preview.and_then(|(surface, capture)| Some((surface, capture, self.editor.as_ref()?)));
-        let show_products = model.live_product_available();
-        let locked = !show_products && (active || surface.is_some());
-        let workspace = if locked {
+        let picker_workspace = model.live_picker_workspace(self.source);
+        let workspace = if picker_workspace {
             let aspect = settings.draft.as_ref().map_or(crate::generated::WorkspaceAspectRatio::Widescreen,
                 |draft| draft.ui.workspaceaspectratio);
             let center = crate::view::workflow::Composition::new(crate::generated::FeatureId::Live, width).center_width();
@@ -210,8 +209,13 @@ impl Component {
                 model.live_cancel_available(self.source).then_some(Message::CancelCrop)
             )).id("live.crop.cancel"));
         }
-        if show_products || !locked {
-            workspace = workspace.push(crate::view::image_viewer::product_actions(crate::generated::FeatureId::Live, model).map(Message::Product));
+        if !picker_workspace {
+            let actions = crate::view::image_viewer::product_actions(
+                crate::generated::FeatureId::Live,
+                model,
+                model.annotation_import_available() && !settings.has_local_edits(),
+            );
+            workspace = workspace.push(actions.map(Message::Product));
         }
         let advanced = crate::view::shared::card(
             "Advanced",
@@ -295,6 +299,72 @@ impl Component {
 mod tests {
     use super::*;
 
+    use iced::advanced::{Layout, layout, renderer::Headless, widget};
+
+    #[derive(Default)]
+    struct LiveControls {
+        workspace: bool,
+        aspect: bool,
+        preview: bool,
+        rectangle: bool,
+        focus_width: bool,
+        focused: bool,
+    }
+
+    impl widget::Operation for LiveControls {
+        fn traverse(&mut self, operate: &mut dyn FnMut(&mut dyn widget::Operation)) { operate(self); }
+
+        fn container(&mut self, id: Option<&widget::Id>, _: iced::Rectangle) {
+            self.workspace |= id == Some(&widget::Id::from(crate::view::workspace::STABLE_ID));
+            self.aspect |= id == Some(&widget::Id::from("workflow.workspace.aspect"));
+            self.preview |= id == Some(&widget::Id::from(crop_editor::PREVIEW_ID));
+            self.rectangle |= id == Some(&widget::Id::from("live.crop.rectangle"));
+        }
+
+        fn focusable(&mut self, id: Option<&widget::Id>, _: iced::Rectangle, state: &mut dyn widget::operation::Focusable) {
+            if id == Some(&widget::Id::from("live.crop.width")) {
+                if self.focus_width { state.focus(); }
+                self.focused = state.is_focused();
+            }
+        }
+    }
+
+    struct LiveTree {
+        renderer: iced::Renderer,
+        tree: widget::Tree,
+    }
+
+    impl LiveTree {
+        fn new() -> Self {
+            Self {
+                renderer: iced::futures::executor::block_on(<iced::Renderer as Headless>::new(Default::default(), Some("wgpu"))).unwrap(),
+                tree: widget::Tree::empty(),
+            }
+        }
+
+        fn visit(&mut self, mut page: Element<'_, Message>, focus_width: bool) -> LiveControls {
+            self.tree.diff(&mut page);
+            let node = page.as_widget_mut().layout(&mut self.tree, &self.renderer,
+                &layout::Limits::new(iced::Size::ZERO, iced::Size::new(1280.0, 1500.0)));
+            let mut controls = LiveControls { focus_width, ..Default::default() };
+            page.as_widget_mut().operate(&mut self.tree, Layout::new(&node), &self.renderer, &mut controls);
+            controls
+        }
+
+        fn assert_workspace(&mut self, page: Element<'_, Message>, picker: bool) {
+            let controls = self.visit(page, false);
+            assert_eq!((controls.workspace, controls.aspect), (!picker, !picker));
+            assert_eq!(controls.preview, picker);
+            assert!(!controls.rectangle);
+        }
+
+        fn assert_focused_picker(&mut self, page: Element<'_, Message>, focus: bool) {
+            let controls = self.visit(page, focus);
+            assert!(controls.preview && controls.rectangle && controls.focused);
+            assert!(!controls.workspace && !controls.aspect);
+        }
+    }
+
     #[test]
     fn source_choice_uses_the_generated_default_and_is_editable_only_while_stopped() {
         let mut component = Component::default();
@@ -311,9 +381,73 @@ mod tests {
     }
 
     #[test]
+    fn camera_start_and_processing_slot_reuse_keep_the_workspace_and_aspect_controls() {
+        use crate::view_model::test_support::{bootstrapped, live_image, live_surface, screen_editing};
+        use crate::presentation_surface::Placement;
+
+        presentation_surface::reset_test_releases();
+        let mut model = bootstrapped();
+        model.set_foreground_feature(crate::generated::FeatureId::Live);
+        let mut component = Component::default();
+        let mut settings = crate::view::settings::SettingsModel::default();
+        let mut tree = LiveTree::new();
+        for source in crate::generated::LIVE_SOURCE_VALUES.iter().copied() {
+            component.update(&model, &mut settings, Message::Source(source)).unwrap();
+            let pending = model.begin_intent(ApplicationIntentEndpoint::LiveStart).unwrap();
+            tree.assert_workspace(component.view(&model, &settings, None, 1280.0), source == LiveSource::Screen);
+            let stopped = model.live_snapshot.clone().unwrap();
+            model.reduce_reply(pending, Ok(crate::generated::ApplicationReply::LiveStart(stopped)));
+        }
+
+        let mut state = screen_editing();
+        state.capture.mode = LiveCaptureMode::Processing;
+        let preview_image = live_image(&state, 7, true);
+        state.frame = preview_image.frame.clone();
+        let preview = live_surface(&preview_image, 1);
+        let frame = preview.frame.unwrap();
+        assert!(presentation_surface::accept_publication(frame));
+        model.set_drawable_live(Some(preview));
+        model.live_snapshot = Some(state.clone());
+        component.sync(&model);
+        tree.assert_workspace(component.view(&model, &settings, Some(preview), 1280.0), true);
+
+        let preview_read = presentation_surface::test_sample_read(frame);
+        presentation_surface::record_workspace_draw(preview, Placement::Fitted);
+        let mut new_monitor = state.clone();
+        new_monitor.capture.identity.session += 1;
+        let mut new_geometry = state.clone();
+        new_geometry.capture.identity.generation += 1;
+        for changed in [new_monitor, new_geometry] {
+            model.live_snapshot = Some(changed);
+            component.sync(&model);
+            tree.assert_workspace(component.view(&model, &settings, Some(preview), 1280.0), false);
+        }
+        drop(preview_read);
+
+        let crop = live_image(&state, 8, false);
+        state.frame = crop.frame.clone();
+        model.live_snapshot = Some(state.clone());
+        component.sync(&model);
+        let previous = live_surface(&crop, 2);
+        assert!(presentation_surface::accept_publication(previous.frame.unwrap()));
+        let read = presentation_surface::test_sample_read(previous.frame.unwrap());
+        model.set_drawable_live(Some(previous));
+        presentation_surface::record_workspace_draw(previous, Placement::Contain);
+        tree.assert_workspace(component.view(&model, &settings, Some(previous), 1280.0), false);
+        let replacement = live_surface(&live_image(&state, 9, false), 4);
+        drop(read);
+        assert!(presentation_surface::accept_publication(replacement.frame.unwrap()));
+        presentation_surface::invalidate_drawn_slot(replacement.frame.unwrap());
+        model.set_drawable_live(Some(replacement));
+        assert!(model.viewer_base_source().is_none());
+        tree.assert_workspace(component.view(&model, &settings, Some(replacement), 1280.0), false);
+        presentation_surface::reset_test_releases();
+    }
+
+    #[test]
     fn recoverable_apply_preserves_draft_through_frame_and_graphics_changes() {
         use crate::generated::{ApplicationEvent, ApplicationReply, LiveChanged, LiveFailed};
-        use crate::view_model::test_support::{bootstrapped, draw_live_surface, live_image, live_surface, screen_editing};
+        use crate::view_model::test_support::{bootstrapped, live_image, live_surface, screen_editing};
         presentation_surface::reset_test_releases();
         let mut model = bootstrapped();
         let mut capture = screen_editing();
@@ -338,12 +472,12 @@ mod tests {
             let other = live_surface(&image, transfer);
             assert!(presentation_surface::accept_publication(other.frame.unwrap()));
             let _other_read = presentation_surface::test_sample_read(other.frame.unwrap());
-            draw_live_surface(other);
+            presentation_surface::record_workspace_draw(other, presentation_surface::Placement::Fitted);
             assert!(component.update(&model, &mut settings, apply()).unwrap().is_none());
         }
         component.update(&model, &mut settings, message(CropEdit::Width("299".into()))).unwrap();
 
-        draw_live_surface(candidate);
+        presentation_surface::record_workspace_draw(candidate, presentation_surface::Placement::Fitted);
         let Some(Outcome::Apply(initial)) = component.update(&model, &mut settings, apply()).unwrap() else { panic!("missing first draw"); };
         assert_eq!(initial.region, capture.capture.committed);
         component.update(&model, &mut settings, message(CropEdit::Width("317".into()))).unwrap();
@@ -351,45 +485,21 @@ mod tests {
         let next = live_surface(&next_image, 6);
         let next_read;
         {
-            use iced::advanced::{Layout, layout, renderer::Headless, widget};
-            #[derive(Default)]
-            struct Picker { focus_width: bool, focused: bool, rectangle: bool }
-            impl widget::Operation for Picker {
-                fn traverse(&mut self, operate: &mut dyn FnMut(&mut dyn widget::Operation)) { operate(self); }
-                fn container(&mut self, id: Option<&widget::Id>, _: iced::Rectangle) {
-                    self.rectangle |= id == Some(&widget::Id::from("live.crop.rectangle"));
-                }
-                fn focusable(&mut self, id: Option<&widget::Id>, _: iced::Rectangle, state: &mut dyn widget::operation::Focusable) {
-                    if id == Some(&widget::Id::from("live.crop.width")) {
-                        if self.focus_width { state.focus(); }
-                        self.focused = state.is_focused();
-                    }
-                }
-            }
-            let renderer = iced::futures::executor::block_on(<iced::Renderer as Headless>::new(Default::default(), Some("wgpu"))).unwrap();
-            let mut tree = widget::Tree::empty();
-            let mut visit = |mut page: Element<'_, Message>, focus_width| {
-                tree.diff(&mut page);
-                let node = page.as_widget_mut().layout(&mut tree, &renderer,
-                    &layout::Limits::new(iced::Size::ZERO, iced::Size::new(1280.0, 1500.0)));
-                let mut picker = Picker { focus_width, ..Picker::default() };
-                page.as_widget_mut().operate(&mut tree, Layout::new(&node), &renderer, &mut picker);
-                assert!(picker.rectangle && picker.focused);
-            };
-            visit(component.view(&model, &settings, Some(candidate), 1280.0), true);
+            let mut tree = LiveTree::new();
+            tree.assert_focused_picker(component.view(&model, &settings, Some(candidate), 1280.0), true);
             assert!(presentation_surface::accept_publication(next.frame.unwrap()));
             // A mere offer cannot borrow the previous draw's admission.
             assert!(!model.live_preview_for(next, &next_image));
             next_read = presentation_surface::test_sample_read(next.frame.unwrap());
             drop(first_read);
             assert!(presentation_surface::metadata::surface(candidate.frame.unwrap()).is_none());
-            assert!(presentation_surface::metadata::drawn_live().is_none());
+            assert!(presentation_surface::drawn_live().is_none());
             model.set_drawable_live(Some(next));
             assert!(model.live_preview_matches());
-            visit(component.view(&model, &settings, Some(next), 1280.0), false);
+            tree.assert_focused_picker(component.view(&model, &settings, Some(next), 1280.0), false);
             component.update(&model, &mut settings, message(CropEdit::Width("319".into()))).unwrap();
-            draw_live_surface(next);
-            visit(component.view(&model, &settings, Some(next), 1280.0), false);
+            presentation_surface::record_workspace_draw(next, presentation_surface::Placement::Fitted);
+            tree.assert_focused_picker(component.view(&model, &settings, Some(next), 1280.0), false);
         }
         model.set_drawable_live(None);
         capture.revision += 1;

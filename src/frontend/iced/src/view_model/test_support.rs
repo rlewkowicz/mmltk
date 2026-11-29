@@ -523,25 +523,30 @@ pub(crate) fn live_surface(
     image: &crate::generated::LiveImageMetadata,
     transfer: u64,
 ) -> crate::presentation_surface::Surface {
-    use crate::generated::{ApplicationSystem, presentation_source_session};
-    use crate::presentation_surface::metadata;
-    let mut frame = physical_frame(
-        presentation_source_session(PresentationSourceKind::Live),
-        image.frame.revision,
-        transfer,
-        image.frame.extent.width,
-        image.frame.extent.height,
-    );
-    frame.slot = (transfer % 2) as u32;
-    let bytes = metadata::encode(
-        image.frame.clone(),
-        metadata::encode_product(ApplicationSystem::Live, image.clone()),
+    product_surface(
+        &image.frame,
+        crate::presentation_surface::metadata::encode_product(crate::generated::ApplicationSystem::Live, image.clone()),
         None,
-    );
-    metadata::install(frame, frame.content_width, frame.content_height, transfer, &bytes).unwrap();
-    metadata::surface(frame).unwrap()
+        transfer,
+    )
 }
 
-pub(crate) fn draw_live_surface(surface: crate::presentation_surface::Surface) {
-    crate::presentation_surface::record_drawn_detail(surface, surface.content_region());
+pub(crate) fn product_surface(
+    product: &VisualFrame,
+    encoded: crate::generated::SystemSnapshot,
+    source: Option<crate::generated::SystemSnapshot>,
+    transfer: u64,
+) -> crate::presentation_surface::Surface {
+    use crate::presentation_surface::metadata;
+    let mut frame = physical_frame(
+        crate::generated::presentation_source_session(product.source.kind),
+        product.revision,
+        transfer,
+        product.extent.width,
+        product.extent.height,
+    );
+    frame.slot = (transfer % 2) as u32;
+    let bytes = metadata::encode(product.clone(), encoded, source);
+    metadata::install(frame, frame.content_width, frame.content_height, transfer, &bytes).unwrap();
+    metadata::surface(frame).unwrap()
 }

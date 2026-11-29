@@ -1285,7 +1285,9 @@ impl App {
     pub(super) fn on_live(&mut self, outcome: crate::view::live::Outcome) -> Task<Message> {
         match outcome {
             crate::view::live::Outcome::Product(action) => {
-                if self.model.live_product_available() { return self.on_product_action(action); }
+                if self.workspace.active() == FeatureId::Live {
+                    return self.on_product_action(action);
+                }
             }
             crate::view::live::Outcome::Model(outcome) => {
                 return self.on_model(FeatureId::Predict, outcome);
@@ -1643,13 +1645,156 @@ mod tests {
         })));
     }
 
-    fn encode_live_draw(app: &mut App, surface: Surface) -> impl Drop + use<> {
+    fn encode_live_draw(app: &mut App, surface: Surface, placement: crate::presentation_surface::Placement) -> impl Drop + use<> {
         let read = crate::presentation_surface::test_sample_read(surface.frame.unwrap());
-        crate::view_model::test_support::draw_live_surface(surface);
+        crate::presentation_surface::record_workspace_draw(surface, placement);
         drop(app.on_presentation(crate::app::presentation::Message::Surface(
             crate::presentation_surface::Notification::Drawn,
         )));
         read
+    }
+
+    fn live_product(app: &mut App, action: crate::view::image_viewer::ProductAction) {
+        drop(app.on_workspace(crate::view::router::Message::Live(
+            crate::view::live::Message::Product(action),
+        )));
+    }
+
+    fn assert_live_upscale(app: &mut App, capture: &mut Capture, source: VisualFrame, document: crate::generated::VisualDocumentFacts) {
+        let kernel = crate::generated::UpscaleKernel::ShiftLut;
+        let expected = crate::generated::UpscaleRequest { source, document, kernel };
+        assert!(app.model.upscale_start_available());
+        assert_eq!(app.model.viewer_upscale_request(kernel).as_ref(), Some(&expected));
+        live_product(app, crate::view::image_viewer::ProductAction::Upscale(kernel));
+        let intent = next_intent(capture, ApplicationIntentEndpoint::UpscaleStart);
+        assert_eq!(intent, crate::generated::encode_upscale_Start(intent.correlation, expected).record);
+    }
+
+    #[test]
+    fn running_camera_receivers_handle_a_late_predict_draw_and_an_older_screen_product() {
+        use crate::generated::{ApplicationSystem, LiveCaptureMode, LiveSource, PredictImageMetadata, PresentationSourceKind};
+        use crate::presentation_surface::{self as surface, Placement, metadata};
+        use crate::view_model::test_support::{live_image, live_surface, product_surface, screen_editing, visual_frame};
+
+        for origin in [FeatureId::Predict, FeatureId::Live] {
+            surface::reset_test_releases();
+            let (mut app, mut capture) = start_app();
+            app.rebase_page(origin);
+            let mut state = screen_editing();
+            state.capture.mode = LiveCaptureMode::Processing;
+            let previous = if origin == FeatureId::Predict {
+                let predict = app.model.predict_snapshot.as_mut().unwrap();
+                predict.frame = visual_frame(PresentationSourceKind::Predict, 10);
+                predict.contentidentity = 73;
+                let image = PredictImageMetadata::from(&*predict);
+                product_surface(&image.frame, metadata::encode_product(ApplicationSystem::Predict, image.clone()), None, 1)
+            } else {
+                let screen = live_image(&state, 11, false);
+                state.frame = screen.frame.clone();
+                receive_live_state(&mut app, &state);
+                live_surface(&screen, 1)
+            };
+            app.present_native_frame(previous.frame.unwrap());
+            let old_read = surface::test_sample_read(previous.frame.unwrap());
+            app.rebase_page(FeatureId::Live);
+            state.revision += 1;
+            state.capture.source = LiveSource::VideoDevice;
+            state.capture.identity.session += 1;
+            state.frame = visual_frame(PresentationSourceKind::Live, 13);
+            state.document.meaningidentity = 74;
+            receive_live_state(&mut app, &state);
+
+            // An admitted old encoder may still publish its draw after navigation.
+            surface::record_workspace_draw(previous, Placement::Contain);
+            drop(app.on_presentation(crate::app::presentation::Message::Surface(surface::Notification::Drawn)));
+            assert!(surface::viewer_annotation_request().is_some());
+            assert!(app.model.viewer_annotation_request(FeatureId::Live).is_none());
+            while capture.try_recv().is_ok() {} // Foreground selection.
+            live_product(&mut app, crate::view::image_viewer::ProductAction::Annotate);
+            assert_eq!(app.workspace.active(), FeatureId::Live);
+            assert!(capture.try_recv().is_err());
+            assert_live_upscale(&mut app, &mut capture, state.frame.clone(), state.document.clone());
+            let camera = live_image(&state, 12, false);
+            let current = live_surface(&camera, 2);
+            app.present_native_frame(current.frame.unwrap());
+            let _camera_read = encode_live_draw(&mut app, current, Placement::Contain);
+            let expected = current.annotation_request(&camera.frame);
+            live_product(&mut app, crate::view::image_viewer::ProductAction::Annotate);
+            let open = next_intent(&mut capture, ApplicationIntentEndpoint::AnnotationOpen);
+            assert_eq!(open, crate::generated::encode_annotation_Open(open.correlation, expected).record);
+            drop(old_read);
+        }
+        surface::reset_test_releases();
+    }
+
+    #[test]
+    fn live_upscale_uses_the_drawable_input_and_annotation_uses_the_encoded_output() {
+        use crate::generated::{AnnotationOpen, ApplicationSystem, LiveCaptureMode, PresentationSourceKind, UpscaleImageMetadata, VisualRegion};
+        use crate::presentation_surface::{self as surface, Placement, metadata};
+        use crate::view_model::test_support::{live_image, live_surface, product_surface, screen_editing};
+
+        for derived in [false, true] {
+            for replace_before_draw in [false, true] {
+                surface::reset_test_releases();
+                let (mut app, mut capture) = start_app();
+                app.rebase_page(FeatureId::Live);
+                let mut state = screen_editing();
+                state.capture.mode = LiveCaptureMode::Processing;
+                state.document.meaningidentity = 41;
+                let input = live_image(&state, 17, false);
+                state.frame = input.frame.clone();
+                receive_live_state(&mut app, &state);
+                let (displayed, mut display) = if derived {
+                    let mut output = input.frame.clone();
+                    output.source.kind = PresentationSourceKind::Upscale;
+                    output.revision = 19;
+                    output.extent = input.frame.extent.checked_scale(UpscaleImageMetadata::OUTPUT_SCALE).unwrap();
+                    output.content = input.frame.content.checked_scale(UpscaleImageMetadata::OUTPUT_SCALE).unwrap();
+                    let image = UpscaleImageMetadata {
+                        frame: output.clone(),
+                        input: input.frame.clone(),
+                        preparedextent: input.frame.extent.clone(),
+                        preparedcontent: input.frame.content.clone(),
+                        scene: app.model.upscale_snapshot.as_ref().unwrap().scene.clone(),
+                    };
+                    let display = product_surface(&output, metadata::encode_product(ApplicationSystem::Upscale, image),
+                        Some(metadata::encode_product(ApplicationSystem::Live, input.clone())), 1);
+                    (output, display)
+                } else {
+                    (input.frame.clone(), live_surface(&input, 1))
+                };
+                app.present_native_frame(display.frame.unwrap());
+                display.crop = Some([3, 5, 173, 109]);
+                let _display_read = encode_live_draw(&mut app, display, Placement::Contain);
+                let _replacement_read;
+                let current = if replace_before_draw {
+                    state.document.meaningidentity += 1;
+                    let replacement = live_image(&state, 21, false);
+                    let next = live_surface(&replacement, 2);
+                    app.present_native_frame(next.frame.unwrap());
+                    _replacement_read = surface::test_sample_read(next.frame.unwrap());
+                    state.revision += 1;
+                    state.frame = replacement.frame.clone();
+                    receive_live_state(&mut app, &state);
+                    replacement
+                } else {
+                    input
+                };
+                let expected = AnnotationOpen {
+                    source: displayed,
+                    crop: VisualRegion { x: 3, y: 5, width: 173, height: 109 },
+                    target: VisualExtent { width: 173, height: 109 },
+                };
+                assert_eq!(app.model.viewer_annotation_request(FeatureId::Live).as_ref(), Some(&expected));
+                while capture.try_recv().is_ok() {} // Foreground selection.
+                assert_live_upscale(&mut app, &mut capture, current.frame, current.document);
+                live_product(&mut app, crate::view::image_viewer::ProductAction::Annotate);
+                let open = next_intent(&mut capture, ApplicationIntentEndpoint::AnnotationOpen);
+                assert_eq!(open, crate::generated::encode_annotation_Open(open.correlation, expected).record);
+                assert_eq!(app.workspace.active(), FeatureId::Annotate);
+            }
+        }
+        surface::reset_test_releases();
     }
 
     #[test]
@@ -1688,7 +1833,7 @@ mod tests {
                         receive_live_state(&mut app, &state);
                         let surface = live_surface(&image, 1);
                         app.present_native_frame(surface.frame.unwrap());
-                        _read = encode_live_draw(&mut app, surface);
+                        _read = encode_live_draw(&mut app, surface, crate::presentation_surface::Placement::Fitted);
                         drop(app.on_workspace(route(LiveMessage::Crop(state.capture.identity.clone(), CropEdit::Reset))));
                         LiveMessage::Crop(state.capture.identity.clone(), CropEdit::Apply)
                     }
@@ -1767,7 +1912,7 @@ mod tests {
         receive_live_state(&mut app, &state);
         let first_surface = live_surface(&preview, 1);
         app.present_native_frame(first_surface.frame.unwrap());
-        let first_read = encode_live_draw(&mut app, first_surface);
+        let first_read = encode_live_draw(&mut app, first_surface, crate::presentation_surface::Placement::Fitted);
         let identity = state.capture.identity.clone();
         let crop_message = |edit| crate::view::router::Message::Live(LiveMessage::Crop(identity.clone(), edit));
         while old_capture.try_recv().is_ok() {}
@@ -1807,7 +1952,7 @@ mod tests {
         app.present_native_frame(returned.frame.unwrap());
         drop(app.on_workspace(crop_message(CropEdit::Apply)));
         assert!(!app.model.has_pending(ApplicationIntentEndpoint::LiveApplyCrop));
-        let returned_read = encode_live_draw(&mut app, returned);
+        let returned_read = encode_live_draw(&mut app, returned, crate::presentation_surface::Placement::Fitted);
         replacement.flush(|_| Ok(())).unwrap();
         drop(app.on_workspace(crop_message(CropEdit::Apply)));
         assert!(app.model.has_pending(ApplicationIntentEndpoint::LiveApplyCrop));

@@ -395,11 +395,6 @@ pub(super) fn prediction(frame: FrameReady) -> Option<Arc<super::labels::Predict
     })
 }
 
-/// Receiver actions resolve the metadata of the exact physical draw.
-pub(crate) fn drawn_live() -> Option<Arc<generated::LiveImageMetadata>> {
-    prediction(super::drawn_detail()?.0.frame?)?.live_metadata().cloned()
-}
-
 pub(crate) fn product(frame: FrameReady) -> Option<generated::VisualFrame> {
     IMAGES.with(|images| {
         images
