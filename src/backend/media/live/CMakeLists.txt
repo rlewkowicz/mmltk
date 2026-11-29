@@ -1,4 +1,5 @@
 include(MmltkComponent)
+pkg_check_modules(MMLTK_SCREEN_GL REQUIRED IMPORTED_TARGET GLOBAL egl gl libdrm)
 
 add_library(mmltk_backend_media_live STATIC)
 add_library(mmltk::backend::media::live ALIAS mmltk_backend_media_live)
@@ -19,6 +20,8 @@ mmltk_register_ordinary_sources(
     live_analyzer_worker.cpp
     live_frame_fanout.cpp
     live_raw_frame_cache.cpp
+    screen_frame_transfer.cpp
+    screen_frame_transfer.cu
     live_video_ingress.cpp
 )
 mmltk_register_retained_module_importers(mmltk_backend_media_live
@@ -36,6 +39,8 @@ mmltk_register_private_headers(
     detail/live_state_signal.h
     detail/live_session_owner.h
     detail/live_slot_state.h
+    detail/screen_frame_transfer.h
+    detail/screen_transfer_cuda.h
     detail/live_video_ingress.h
     detail/overlay_palette.h
     detail/workspace_frame_signal.h)
@@ -47,6 +52,7 @@ target_link_libraries(mmltk_backend_media_live
         mmltk::backend::ml::runtime
         mmltk::frameworks::gpu
     PRIVATE
+        PkgConfig::MMLTK_SCREEN_GL
         CUDA::cudart
         Threads::Threads
         mmltk::backend::imaging::raster
@@ -80,8 +86,15 @@ function(mmltk_add_backend_media_live_tests)
     mmltk_register_retained_module_importers(
         mmltk_backend_media_live_tests
         ${CMAKE_CURRENT_FUNCTION_LIST_DIR}/tests/live_output_lease.test.cpp)
+    mmltk_register_ordinary_sources(mmltk_backend_media_live_tests
+        ${CMAKE_CURRENT_FUNCTION_LIST_DIR}/tests/screen_frame_transfer.test.cpp
+        ${CMAKE_CURRENT_FUNCTION_LIST_DIR}/../capture/tests/screen_capture.test.cpp)
+    mmltk_register_private_headers(mmltk_backend_media_live_tests
+        ${CMAKE_CURRENT_FUNCTION_LIST_DIR}/../capture/tests/support/observed_screen.h)
     target_link_libraries(
         mmltk_backend_media_live_tests PRIVATE
+        PkgConfig::MMLTK_SCREEN_GL
+        mmltk_screen_capture_fixture
         mmltk_test_support
         mmltk_backend_media_live_test_support
         mmltk_backend_media_live_capture_fixture

@@ -9,6 +9,7 @@ struct CaptureRegion final {
  std::uint32_t height = 0U;
  [[nodiscard]] bool operator==(const CaptureRegion&) const noexcept = default;
 };
+[[nodiscard]] std::uint64_t allocate_capture_session_id() noexcept;
 struct CaptureSessionIdentity {
  std::uint64_t session = 0;
  std::uint64_t generation = 0;

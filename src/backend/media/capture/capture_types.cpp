@@ -3,7 +3,18 @@
 #include <cstdint>
 #include <exception>
 #include <utility>
+#include <atomic>
+#include <limits>
 namespace mmltk::backend::media::capture {
+std::uint64_t allocate_capture_session_id() noexcept {
+ static std::atomic<std::uint64_t> source{0};
+ std::uint64_t current = source.load(std::memory_order_relaxed);
+ while (current != std::numeric_limits<std::uint64_t>::max()) {
+  if (source.compare_exchange_weak(current, current + 1U, std::memory_order_relaxed, std::memory_order_relaxed)) { return current + 1U; }
+ }
+ return 0U;
+}
+
 FilledCaptureSlotLease::FilledCaptureSlotLease(const CaptureSessionIdentity identity, const std::uint32_t slot, const std::uint64_t sequence, const std::uint8_t* const data, const std::size_t bytes,
  const std::size_t stride_bytes, const std::uint32_t pixel_format, const CaptureRegion region, const std::uint64_t capture_ns_in, const bool short_frame_in) noexcept
     : identity_(identity),

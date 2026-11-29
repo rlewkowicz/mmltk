@@ -36,14 +36,6 @@ void store_listener(AtomicListener& destination, std::function<void()> listener)
 void retain_first_failure(mmltk::backend::media::capture::Status* target, mmltk::backend::media::capture::Status candidate) {
  if (target != nullptr && target->ok() && !candidate.ok()) { *target = std::move(candidate); }
 }
-std::uint64_t allocate_capture_session_id() noexcept {
- static std::atomic<std::uint64_t> source{0};
- std::uint64_t current = source.load(std::memory_order_relaxed);
- while (current != std::numeric_limits<std::uint64_t>::max()) {
-  if (source.compare_exchange_weak(current, current + 1U, std::memory_order_relaxed, std::memory_order_relaxed)) { return current + 1U; }
- }
- return 0U;
-}
 }  // namespace
 namespace mmltk::backend::media::capture {
 using capture_internal::kPackedRegionFieldLimit;

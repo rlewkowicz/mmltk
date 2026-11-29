@@ -1,0 +1,101 @@
+#pragma once
+
+#include <array>
+#include <cstddef>
+#include <cstdint>
+#include <functional>
+#include <memory>
+#include <optional>
+#include <stop_token>
+#include <string>
+#include <vector>
+#include "src/backend/media/capture/capture_types.h"
+#include "src/backend/media/capture/status.h"
+
+namespace mmltk::backend::media::capture {
+namespace detail {
+struct ScreenBuffer;
+class PipeWireStream;
+}
+struct ScreenDmaFormat final {
+ std::uint32_t fourcc{};
+ std::uint64_t modifier{};
+ bool operator==(const ScreenDmaFormat&) const = default;
+};
+enum class ScreenStorage : std::uint8_t { SharedMemory, DmaBuf };
+struct ScreenGeometry final {
+ CaptureSessionIdentity identity{};
+ std::uint32_t buffer_width{}, buffer_height{};
+ CaptureRegion visible{};
+ // SPA video transform, counter-clockwise rotations following an optional horizontal flip.
+ std::uint32_t transform{};
+ std::uint32_t width() const noexcept { return (transform & 1U) ? visible.height : visible.width; }
+ std::uint32_t height() const noexcept { return (transform & 1U) ? visible.width : visible.height; }
+};
+struct ScreenPlane final {
+ int fd = -1;
+ std::uint32_t offset{};
+ std::int32_t stride{};
+ // First logical scanline within the validated SHM chunk, including negative stride.
+ const std::uint8_t* first_row{};
+};
+struct ScreenFrame final {
+ ScreenGeometry geometry{};
+ std::uint64_t sequence{}, capture_ns{};
+ ScreenStorage storage{};
+ ScreenDmaFormat format{};
+ std::uint8_t bytes_per_pixel{};
+ bool bgr{}, neutral{};
+ std::uint32_t plane_count{};
+ std::array<ScreenPlane, 4> planes{};
+};
+class ScreenFrameLease final {
+public:
+ ScreenFrameLease() = default;
+ ~ScreenFrameLease();
+ ScreenFrameLease(ScreenFrameLease&&) noexcept;
+ ScreenFrameLease& operator=(ScreenFrameLease&&) noexcept;
+ ScreenFrameLease(const ScreenFrameLease&) = delete;
+ ScreenFrameLease& operator=(const ScreenFrameLease&) = delete;
+ explicit operator bool() const noexcept { return static_cast<bool>(buffer_); }
+ const ScreenFrame& frame() const noexcept;
+ // An exactly completed non-neutral transfer proves a replacement format usable.
+ void confirm_transfer() const noexcept;
+ // Attribute an unsupported import to this exact frame's negotiated input.
+ void reject_dma(Status import_failure) const;
+ // On unproved device retirement the source closes without ever requeuing the
+ // buffer. The terminal GPU owner retains the backing descriptors and mapping.
+ std::shared_ptr<const detail::ScreenBuffer> quarantine(Status)&&;
+private:
+ explicit ScreenFrameLease(std::shared_ptr<detail::ScreenBuffer>);
+ std::shared_ptr<detail::ScreenBuffer> buffer_;
+ friend class detail::PipeWireStream;
+};
+struct ScreenCaptureOptions final {
+ std::uint32_t fps = 30;
+ std::vector<ScreenDmaFormat> dma_formats;
+ std::function<void()> changed;
+ // Empty selects the desktop session bus. A private desktop can supply its own address.
+ std::string bus_address;
+};
+// One authorized monitor and one owner thread. Start returns immediately. State/frame
+// changes wake the supplied listener; it must only signal its consumer. A zero sequence
+// reacquires the retained image when a stationary desktop needs a new crop/preview.
+class ScreenCaptureSession final {
+public:
+ explicit ScreenCaptureSession(ScreenCaptureOptions options, std::stop_token stop = {});
+ ~ScreenCaptureSession();
+ ScreenCaptureSession(const ScreenCaptureSession&) = delete;
+ ScreenCaptureSession& operator=(const ScreenCaptureSession&) = delete;
+ CaptureSessionIdentity identity() const noexcept;
+ std::optional<ScreenGeometry> geometry() const;
+ ScreenFrameLease acquire(std::uint64_t after_sequence = 0) const;
+ bool stopping() const noexcept;
+ void request_stop() noexcept;
+ // Available after the last acquired lease has been released and sharing has closed.
+ std::optional<Status> terminal() const;
+private:
+ struct Impl;
+ std::unique_ptr<Impl> impl_;
+};
+}  // namespace mmltk::backend::media::capture

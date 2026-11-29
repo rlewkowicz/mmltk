@@ -11,6 +11,11 @@ enum class StatusCode : std::uint8_t {
  kNoDevice,
  kCudaError,
  kUnsupported,
+ kPermissionCancelled,
+ kPermissionDenied,
+ kPortalClosed,
+ kPortalError,
+ kStreamError,
  kInternalError,
 };
 struct Status {

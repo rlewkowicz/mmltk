@@ -1,0 +1,190 @@
+#include "src/backend/media/capture/tests/support/observed_screen.h"
+#include <catch2/catch_test_macros.hpp>
+#include <catch2/generators/catch_generators.hpp>
+#include <fcntl.h>
+#include <drm_fourcc.h>
+#include <string>
+
+namespace mmltk::backend::media::capture {
+using namespace test_support;
+TEST_CASE("ScreenCast consent preserves cancellation, refusal and portal status") {
+ const auto step=GENERATE(PortalStep::Create,PortalStep::Select,PortalStep::Start);
+ const auto response=GENERATE(1U,2U,8U);
+ ScreenCaptureFixture fixture({.refuse=step,.response=response});
+ ObservedScreen monitor(fixture);
+ const auto status=monitor.terminal();
+ REQUIRE(status.code==(response==1 ? StatusCode::kPermissionCancelled : StatusCode::kPortalError));
+ REQUIRE(status.message.find("response "+std::to_string(response))!=std::string::npos);
+ const auto facts=fixture.observations();
+ for (unsigned i=0;i<facts.calls.size();++i) REQUIRE(facts.calls[i]==(i<=static_cast<unsigned>(step) ? 1U : 0U));
+}
+TEST_CASE("Stopping during every portal stage releases a partial session and settles delayed replies") {
+ const auto step=GENERATE(PortalStep::Create,PortalStep::Select,PortalStep::Start,PortalStep::Remote);
+ ScreenCaptureFixture fixture({.delay=step});
+ std::stop_source stop;
+ ObservedScreen monitor(fixture,{},stop.get_token());
+ REQUIRE(fixture.wait_for(step));
+ stop.request_stop();
+ REQUIRE(monitor.terminal().code==StatusCode::kPermissionCancelled);
+ REQUIRE(fixture.wait_for_close());
+ if (step!=PortalStep::Remote) REQUIRE(fixture.observations().request_closes==1);
+ fixture.resume();
+ REQUIRE_FALSE(monitor.source.acquire());
+}
+TEST_CASE("ScreenCast remote errors preserve explicit D-Bus failure and invalid descriptor selection") {
+ const std::string error=GENERATE("org.freedesktop.portal.Error.NotAllowed","org.freedesktop.DBus.Error.Failed","");
+ ScreenCaptureFixture fixture({.remote_error=error,.invalid_fd_index=error.empty()});
+ ObservedScreen monitor(fixture);
+ const auto result=monitor.terminal();
+ REQUIRE(result.code==(error.ends_with("NotAllowed") ? StatusCode::kPermissionDenied : StatusCode::kPortalError));
+ REQUIRE(result.message.find(error.empty() ? "invalid FD-list index 2" : error)!=std::string::npos);
+ REQUIRE(result.message.find("OpenPipeWireRemote")!=std::string::npos);
+ REQUIRE(fixture.wait_for_close());
+}
+TEST_CASE("Screen SHM refuses malformed producer layout before a frame can be borrowed") {
+ const auto invalid=GENERATE(InvalidLayout::ShortChunk,InvalidLayout::ExcessOffset,InvalidLayout::ShortStride,InvalidLayout::ExcessCrop);
+ ScreenCaptureFixture fixture({.pattern={.width=15,.height=13,.invalid=invalid}});
+ ObservedScreen monitor(fixture);
+ REQUIRE(monitor.terminal().code==StatusCode::kStreamError);
+ REQUIRE_FALSE(monitor.source.acquire());
+}
+TEST_CASE("Unproved source retirement closes the stream without requeueing the held backing") {
+ ScreenCaptureFixture fixture;
+ ObservedScreen monitor(fixture);
+ auto read=monitor.frame();
+ const auto fd=read.frame().planes[0].fd;
+ const auto count=fixture.submissions(fd);
+ auto retained=std::move(read).quarantine({StatusCode::kCudaError,"unproved screen read"});
+ REQUIRE(retained);
+ REQUIRE(monitor.terminal().message=="unproved screen read");
+ REQUIRE(fcntl(fd,F_GETFD)>=0);
+ fixture.remove_source();
+ REQUIRE(fixture.wait_for_retirement(fd));
+ REQUIRE(fixture.submissions(fd)==count);
+}
+TEST_CASE("Portal closed before the first stream preserves the distinct terminal") {
+ ScreenCaptureFixture fixture({.delay=PortalStep::Start});
+ ObservedScreen monitor(fixture);
+ REQUIRE(fixture.wait_for(PortalStep::Start));
+ fixture.close_portal_session();
+ REQUIRE(monitor.terminal().code==StatusCode::kPortalClosed);
+}
+TEST_CASE("An authorized source offering only incompatible formats settles without releasing the monitor node") {
+ ScreenCaptureFixture fixture({.pattern={.offers=FixtureFormats::Incompatible}});
+ ObservedScreen source(fixture);
+ const auto terminal=source.terminal();
+ REQUIRE(terminal.code==StatusCode::kStreamError);
+ REQUIRE_FALSE(terminal.message.empty());
+ const auto observations=fixture.observations();
+ REQUIRE(observations.monitor_selections==1);
+ REQUIRE(observations.calls[static_cast<unsigned>(PortalStep::Remote)]==1);
+ REQUIRE(observations.published==0);
+ REQUIRE(observations.producer_registered);
+}
+TEST_CASE("Negotiation preserves the first rejected import across a second unconfirmed candidate and exhaustion") {
+ // The producer negotiates real PipeWire formats but uses stand-in descriptors.
+ // No EGL/CUDA import is claimed here. The transfer suite exercises actual GBM.
+ ScreenCaptureFixture fixture({.pattern={.width=16,.height=12,.offers=FixtureFormats::NegotiationOnly}});
+ constexpr ScreenDmaFormat bgr{DRM_FORMAT_XRGB8888,DRM_FORMAT_MOD_LINEAR};
+ constexpr ScreenDmaFormat rgb{DRM_FORMAT_XBGR8888,DRM_FORMAT_MOD_LINEAR};
+ ObservedScreen source(fixture,{bgr,rgb});
+ auto first=source.frame();
+ auto generation=first.frame().geometry.identity.generation;
+ const auto rejected=first.frame().format;
+ REQUIRE(first.frame().storage==ScreenStorage::DmaBuf);
+ first.reject_dma({StatusCode::kUnsupported,"first screen import failed"});
+ first={};
+ auto replacement=source.frame(generation);
+ REQUIRE(replacement.frame().storage==ScreenStorage::DmaBuf);
+ REQUIRE(replacement.frame().format!=rejected);
+ replacement.reject_dma({StatusCode::kUnsupported,"second screen import failed"});
+ replacement={};
+ const auto terminal=source.terminal();
+ REQUIRE(terminal.code==StatusCode::kUnsupported);
+ REQUIRE(terminal.message=="first screen import failed");
+ const auto facts=fixture.observations();
+ REQUIRE(facts.monitor_selections==1);
+ REQUIRE(facts.producer_registered);
+}
+TEST_CASE("Held input rejection preserves an independently completed replacement") {
+ enum class Completion { OldOnly, ReplacementBefore, ReplacementAfter };
+ const auto order=GENERATE(Completion::OldOnly,Completion::ReplacementBefore,Completion::ReplacementAfter);
+ ScreenCaptureFixture fixture({.pattern={.width=16,.height=12,.offers=FixtureFormats::NegotiationOnly}});
+ ObservedScreen source(fixture,{{DRM_FORMAT_XRGB8888,DRM_FORMAT_MOD_LINEAR}});
+ auto old=source.frame();
+ REQUIRE(old.frame().storage==ScreenStorage::DmaBuf);
+ fixture.change({.width=18,.height=11,.rgb=true});
+ auto replacement=source.frame(old.frame().geometry.identity.generation);
+ const auto& input=replacement.frame();
+ REQUIRE(input.storage==ScreenStorage::SharedMemory);
+ REQUIRE(input.geometry.width()==18);
+ REQUIRE(input.geometry.height()==11);
+ REQUIRE_FALSE(input.bgr);
+ // A real read of the replacement's mapped pixels, independent of another
+ // format event. Only the old negotiation-only DMA result is simulated.
+ auto complete=[&] {
+  for (unsigned y=0;y<input.geometry.height();++y) {
+   const auto* row=input.planes[0].first_row+y*input.planes[0].stride;
+   for (unsigned x=0;x<input.geometry.width();++x) {
+    const auto expected=MonitorPattern::bgr(x,y);
+    const auto* pixel=row+x*input.bytes_per_pixel;
+    REQUIRE(pixel[0]==expected[2]);
+    REQUIRE(pixel[1]==expected[1]);
+    REQUIRE(pixel[2]==expected[0]);
+   }
+  }
+  replacement.confirm_transfer();
+ };
+ if (order==Completion::ReplacementBefore) complete();
+ old.reject_dma({StatusCode::kUnsupported,"old screen import failed"});
+ old.confirm_transfer(); // A delayed completion for the rejected input.
+ if (order==Completion::ReplacementAfter) complete();
+ old={};
+ replacement={};
+ fixture.remove_source();
+ const auto terminal=source.terminal();
+ if (order==Completion::OldOnly) REQUIRE(terminal.message=="old screen import failed");
+ else {
+  REQUIRE(terminal.code==StatusCode::kStreamError);
+  REQUIRE(terminal.message!="old screen import failed");
+ }
+ REQUIRE(fixture.observations().monitor_selections==1);
+}
+TEST_CASE("Authorized PipeWire frames survive source removal, renegotiation and ordered retirement") {
+ const bool use_serial=GENERATE(true,false);
+ const bool remove=GENERATE(true,false);
+ ScreenCaptureFixture fixture({.pattern={.width=35,.height=23},.use_serial=use_serial});
+ ObservedScreen monitor(fixture);
+ auto original=monitor.frame();
+ const auto& first=original.frame();
+ REQUIRE(first.storage==ScreenStorage::SharedMemory);
+ REQUIRE(fixture.observations().targeted_by_serial==use_serial);
+ REQUIRE(first.geometry.width()==35);
+ REQUIRE(first.geometry.height()==23);
+ REQUIRE(first.planes[0].stride>35*4);
+ REQUIRE(fcntl(first.planes[0].fd,F_GETFD)>=0);
+ const auto original_pixel=first.planes[0].first_row[4*7];
+ const auto issued=fixture.submissions(first.planes[0].fd);
+ REQUIRE(fixture.wait_for_recycle());
+ REQUIRE(fixture.submissions(first.planes[0].fd)==issued);
+ fixture.change({.width=22,.height=31,.transform=1,.rgb=true,.bottom_up=true,.inset=1});
+ auto next=monitor.frame(first.geometry.identity.generation);
+ REQUIRE(next.frame().geometry.width()==29);
+ REQUIRE(next.frame().geometry.height()==20);
+ REQUIRE(next.frame().planes[0].stride<0);
+ REQUIRE(next.frame().geometry.identity.session==first.geometry.identity.session);
+ REQUIRE(next.frame().sequence>first.sequence);
+ REQUIRE(fixture.observations().monitor_selections==1);
+ next={};
+ if (remove) fixture.remove_source();
+ else monitor.source.request_stop();
+ monitor.wait([&]{return monitor.source.stopping();});
+ REQUIRE_FALSE(monitor.source.terminal());
+ REQUIRE(fcntl(first.planes[0].fd,F_GETFD)>=0);
+ REQUIRE(first.planes[0].first_row[4*7]==original_pixel);
+ original={};
+ const auto status=monitor.terminal();
+ REQUIRE(status.code==(remove ? StatusCode::kStreamError : StatusCode::kOk));
+ REQUIRE(fixture.wait_for_close());
+}
+}  // namespace mmltk::backend::media::capture
