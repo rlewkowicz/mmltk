@@ -65,9 +65,9 @@ struct ReaderState {
  // Order physical outcomes by the configuration that issued the input. A
  // rejected pair permanently leaves the offers; only completed, still usable
  // inputs newer than every unsuccessful candidate can resolve the chain.
- void reject(std::uint64_t issued, ScreenDmaFormat format, Status failure) {
+ bool reject(std::uint64_t issued, ScreenDmaFormat format, Status failure) {
   std::lock_guard lock(mutex);
-  if (closed) return;
+  if (closed) return false;
   const auto removed=std::erase_if(offered,[&](const Candidate& candidate){ return candidate.format==format; });
   if (removed) {
    offers_changed=true;
@@ -77,6 +77,7 @@ struct ReaderState {
   rejected_through=std::max(rejected_through,issued);
   if (confirmed_epoch<=rejected_through && import_error.ok()) import_error=std::move(failure);
   g_main_context_wakeup(context);
+  return true;
  }
  void confirm(std::uint64_t issued, const ScreenFrame& input) {
   std::lock_guard lock(mutex);
@@ -129,7 +130,7 @@ ScreenFrameLease::~ScreenFrameLease() {
  g_main_context_wakeup(state.context);
  if (state.active == 0) state.settled.notify_one();
 }
-std::shared_ptr<const detail::ScreenBuffer> ScreenFrameLease::quarantine(Status failure)&& {
+std::shared_ptr<const void> ScreenFrameLease::quarantine(Status failure)&& {
  if (!buffer_) return {};
  auto backing=buffer_;
  {
@@ -143,8 +144,8 @@ std::shared_ptr<const detail::ScreenBuffer> ScreenFrameLease::quarantine(Status 
 void ScreenFrameLease::confirm_transfer() const noexcept {
  if (buffer_) buffer_->readers->confirm(buffer_->format_epoch,buffer_->frame);
 }
-void ScreenFrameLease::reject_dma(Status failure) const {
- if (buffer_ && buffer_->frame.storage==ScreenStorage::DmaBuf && failure.code==StatusCode::kUnsupported)
+bool ScreenFrameLease::reject_dma(Status failure) const {
+ return buffer_ && buffer_->frame.storage==ScreenStorage::DmaBuf && failure.code==StatusCode::kUnsupported &&
   buffer_->readers->reject(buffer_->format_epoch,buffer_->frame.format,std::move(failure));
 }
 const ScreenFrame& ScreenFrameLease::frame() const noexcept { return buffer_->frame; }

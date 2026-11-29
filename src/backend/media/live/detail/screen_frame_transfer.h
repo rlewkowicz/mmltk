@@ -2,15 +2,23 @@
 #include "src/backend/media/capture/screen_capture_session.h"
 #include <cuda_runtime_api.h>
 #include "src/frameworks/gpu/cuda/terminal_cuda_retirement_authority.h"
+#include <cstddef>
+#include <cstdint>
 #include <memory>
 #include <vector>
 
 namespace mmltk::backend::media::live {
 struct ScreenCopyTarget final {
- std::uint8_t* bgr{};
- std::size_t pitch{};
+ // Alias the slot allocation's immutable view once. Its control block owns
+ // both the pitched bytes and this stream, independently of the slot/session.
+ struct Allocation final {
+  std::uint8_t* const bgr;
+  const std::size_t pitch;
+  const unsigned width, height;
+  const cudaStream_t stream;
+ };
+ std::shared_ptr<const Allocation> allocation;
  unsigned width{}, height{};
- cudaStream_t stream{};
 };
 // One transfer owner per screen source. CUDA operations run in the caller's
 // Live command/device scope. Destination readiness follows the supplied stream.
@@ -26,6 +34,9 @@ public:
  // Operational and settlement failures are terminal.
  capture::Status submit(capture::ScreenFrameLease, capture::CaptureRegion, ScreenCopyTarget);
  capture::Status settle();
+ // Final physical release in the same Live CUDA scope. Repeated close returns
+ // the original retirement result, including any installed terminal custody.
+ [[nodiscard]] capture::Status close();
 private:
  struct Impl;
  frameworks::gpu::TerminalCudaRetirementLease retirement_;

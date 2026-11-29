@@ -61,11 +61,11 @@ public:
  const ScreenFrame& frame() const noexcept;
  // An exactly completed non-neutral transfer proves a replacement format usable.
  void confirm_transfer() const noexcept;
- // Attribute an unsupported import to this exact frame's negotiated input.
- void reject_dma(Status import_failure) const;
+ // True when the issuing stream accepted a rejection of this input pair.
+ bool reject_dma(Status import_failure) const;
  // On unproved device retirement the source closes without ever requeuing the
  // buffer. The terminal GPU owner retains the backing descriptors and mapping.
- std::shared_ptr<const detail::ScreenBuffer> quarantine(Status)&&;
+ std::shared_ptr<const void> quarantine(Status)&&;
 private:
  explicit ScreenFrameLease(std::shared_ptr<detail::ScreenBuffer>);
  std::shared_ptr<detail::ScreenBuffer> buffer_;

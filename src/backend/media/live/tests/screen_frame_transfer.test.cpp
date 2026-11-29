@@ -1,32 +1,69 @@
 #include "src/backend/media/live/detail/screen_frame_transfer.h"
 #include "src/backend/media/capture/tests/support/observed_screen.h"
 #include "src/test_support/cuda_test_utils.hpp"
+#include "src/test_support/async_test_utils.hpp"
 #include <catch2/catch_test_macros.hpp>
 #include <catch2/generators/catch_generators.hpp>
 #include <drm_fourcc.h>
+#include <GL/gl.h>
+#include <GL/glext.h>
 #include "src/frameworks/gpu/cuda/terminal_cuda_retirement_owner.h"
 #include <algorithm>
 #include <array>
 #include <cctype>
 #include <filesystem>
+#include <memory>
 #include <string>
+#include <utility>
+#include <vector>
+
+namespace {
+enum class TransferFault { None, Completion, Release, Framebuffer };
+thread_local TransferFault fault=TransferFault::None;
+bool consume_fault(TransferFault operation) {
+ if (fault!=operation) return false;
+ fault=TransferFault::None;
+ return true;
+}
+}
+extern "C" cudaError_t __real_cudaEventSynchronize(cudaEvent_t);
+extern "C" cudaError_t __real_cudaEventDestroy(cudaEvent_t);
+extern "C" GLenum __real_glCheckFramebufferStatus(GLenum);
+extern "C" cudaError_t __wrap_cudaEventSynchronize(cudaEvent_t event) {
+ return consume_fault(TransferFault::Completion) ? cudaErrorUnknown : __real_cudaEventSynchronize(event);
+}
+extern "C" cudaError_t __wrap_cudaEventDestroy(cudaEvent_t event) {
+ return consume_fault(TransferFault::Release) ? cudaErrorInvalidResourceHandle : __real_cudaEventDestroy(event);
+}
+extern "C" GLenum __wrap_glCheckFramebufferStatus(GLenum target) {
+ return consume_fault(TransferFault::Framebuffer) ? GL_FRAMEBUFFER_INCOMPLETE_ATTACHMENT : __real_glCheckFramebufferStatus(target);
+}
 
 namespace mmltk::backend::media::live {
 namespace {
 using namespace capture::test_support;
 using capture::CaptureRegion;
-void verify(ScreenFrameTransfer& transfer, capture::ScreenFrameLease input, const MonitorPattern& pattern, CaptureRegion crop, unsigned width, unsigned height, bool neutral=false) {
- testsupport::ScopedTestStream stream;
- constexpr unsigned pitch=64;
- auto pixels=testsupport::allocate_cuda_test_object<std::array<std::uint8_t,pitch*16>>();
- auto* device=reinterpret_cast<std::uint8_t*>(pixels.get());
- REQUIRE(cudaMemsetAsync(device,0xaa,pitch*16,stream.get())==cudaSuccess);
- const auto status=transfer.submit(std::move(input),crop,{device,pitch,width,height,stream.get()});
+constexpr unsigned pitch=400, slot_width=128, slot_height=64;
+using Rows=std::array<std::uint8_t,pitch*slot_height>;
+using Allocation=std::shared_ptr<const ScreenCopyTarget::Allocation>;
+Allocation make_slot() {
+ struct Slot {
+  testsupport::ScopedTestStream stream;
+  decltype(testsupport::allocate_cuda_test_object<Rows>()) pixels=testsupport::allocate_cuda_test_object<Rows>();
+  ScreenCopyTarget::Allocation view{reinterpret_cast<std::uint8_t*>(pixels.get()),pitch,slot_width,slot_height,stream.get()};
+ };
+ auto slot=std::make_shared<Slot>();
+ return {slot,&slot->view};
+}
+void verify(ScreenFrameTransfer& transfer, const Allocation& slot, capture::ScreenFrameLease input, const MonitorPattern& pattern, CaptureRegion crop, unsigned width, unsigned height, bool neutral=false) {
+ REQUIRE(cudaMemsetAsync(slot->bgr,0xaa,sizeof(Rows),slot->stream)==cudaSuccess);
+ const auto status=transfer.submit(std::move(input),crop,{slot,width,height});
  INFO(status.message);
  REQUIRE(status.ok());
  REQUIRE(transfer.settle().ok());
- std::array<std::uint8_t,pitch*16> readback{};
- REQUIRE(cudaMemcpy(readback.data(),device,readback.size(),cudaMemcpyDeviceToHost)==cudaSuccess);
+ REQUIRE(slot.use_count()==1);
+ Rows readback{};
+ REQUIRE(cudaMemcpy(readback.data(),slot->bgr,readback.size(),cudaMemcpyDeviceToHost)==cudaSuccess);
  const unsigned w=pattern.width-2*pattern.inset,h=pattern.height-2*pattern.inset;
  // Forward-transform the producer grid to independently establish the expected
  // oriented pixels, then sample the requested crop at the destination extent.
@@ -77,8 +114,9 @@ TEST_CASE("Pinned screen transfer samples exact pitched BGR crops and previews f
  auto first=source.frame();
  REQUIRE(first.frame().storage==capture::ScreenStorage::SharedMemory);
  const auto geometry=first.frame().geometry;
- verify(transfer,std::move(first),pattern,{2,3,7,5},7,5);
- verify(transfer,source.source.acquire(),pattern,{0,0,geometry.width(),geometry.height()},6,4);
+ const auto slot=make_slot();
+ verify(transfer,slot,std::move(first),pattern,{2,3,7,5},7,5);
+ verify(transfer,slot,source.source.acquire(),pattern,{0,0,geometry.width(),geometry.height()},6,4);
  REQUIRE_FALSE(fixture.observations().dma);
 }
 TEST_CASE("Header GAP and empty chunks publish black crop and preview over a nonblack retained monitor") {
@@ -93,7 +131,8 @@ TEST_CASE("Header GAP and empty chunks publish black crop and preview over a non
  auto color=source.frame();
  const auto geometry=color.frame().geometry;
  const auto previous=color.frame().sequence;
- verify(transfer,std::move(color),pattern,{1,2,5,4},5,4);
+ const auto slot=make_slot();
+ verify(transfer,slot,std::move(color),pattern,{1,2,5,4},5,4);
  fixture.set_neutral(signal);
  capture::ScreenFrameLease neutral;
  source.wait([&] {
@@ -102,8 +141,56 @@ TEST_CASE("Header GAP and empty chunks publish black crop and preview over a non
   neutral=std::move(next); return true;
  });
  REQUIRE(neutral.frame().geometry.identity==geometry.identity);
- verify(transfer,std::move(neutral),pattern,{1,2,5,4},5,4,true);
- verify(transfer,source.source.acquire(),pattern,{0,0,geometry.width(),geometry.height()},5,4,true);
+ verify(transfer,slot,std::move(neutral),pattern,{1,2,5,4},5,4,true);
+ verify(transfer,slot,source.source.acquire(),pattern,{0,0,geometry.width(),geometry.height()},5,4,true);
+}
+TEST_CASE("Screen destination and issuing stream survive the caller through physical retirement") {
+ if (!testsupport::checked_cuda_device_count()) SKIP("CUDA device unavailable for screen transfer retirement");
+ REQUIRE(cudaSetDevice(0)==cudaSuccess);
+ const auto operation=GENERATE(TransferFault::None,TransferFault::Completion,TransferFault::Release);
+ const testsupport::ScopedTestCleanup reset_fault([] { fault=TransferFault::None; });
+ frameworks::gpu::TerminalCudaRetirementOwner retirement(1);
+ const MonitorPattern pattern{.width=112,.height=63};
+ ScreenCaptureFixture fixture({.pattern=pattern});
+ ObservedScreen source(fixture);
+ std::weak_ptr<const ScreenCopyTarget::Allocation> issued;
+ {
+  ScreenFrameTransfer transfer(0,retirement);
+  auto slot=make_slot();
+  issued=slot;
+  auto ready=source.frame();
+  const CaptureRegion crop{2,3,100,52};
+  REQUIRE(transfer.submit(std::move(ready),crop,{slot,slot_width+1,1}).code==capture::StatusCode::kInvalidArgument);
+  // Exercise high-water growth past a page and subsequent smaller reuse
+  // against the same slot, with independently computed pixels and padding.
+  verify(transfer,slot,source.source.acquire(),pattern,crop,5,4);
+  verify(transfer,slot,source.source.acquire(),pattern,crop,96,48);
+  const auto submitted=transfer.submit(source.source.acquire(),crop,{std::move(slot),6,4});
+  INFO(submitted.message);
+  REQUIRE(submitted.ok());
+  REQUIRE_FALSE(slot);
+  REQUIRE_FALSE(issued.expired());
+  source.source.request_stop();
+  fault=operation;
+  const auto settled=transfer.settle();
+  CHECK(settled.ok()==(operation!=TransferFault::Completion));
+  CHECK(issued.expired()==settled.ok());
+  // SHM sampling is complete even with no proof of the destination write.
+  REQUIRE(source.terminal().ok());
+  const auto closed=transfer.close();
+  CHECK(closed.ok()==(operation==TransferFault::None));
+  CHECK(fault==TransferFault::None);
+  CHECK(transfer.close().message==closed.message);
+  CHECK(transfer.settle().code==closed.code);
+  CHECK(transfer.submit({},crop,{}).code==(closed.ok() ? capture::StatusCode::kNotRunning : closed.code));
+  CHECK(retirement.fact().reservations==0);
+  if (operation==TransferFault::Completion) CHECK(closed.message==settled.message);
+  if (operation==TransferFault::Release) CHECK(closed.message.find("release screen completion event")!=std::string::npos);
+ }
+ CHECK(issued.expired()==(operation!=TransferFault::Completion));
+ CHECK(retirement.fact().occupancy==(operation==TransferFault::None ? 0U : 1U));
+ const auto cause=operation==TransferFault::Completion ? cudaErrorUnknown : operation==TransferFault::Release ? cudaErrorInvalidResourceHandle : cudaSuccess;
+ CHECK(retirement.fact().first_failure==cause);
 }
 TEST_CASE("Device-compatible linear DMA-BUF traverses EGL and CUDA then renegotiates SHM on its existing remote") {
  if (!testsupport::checked_cuda_device_count()) SKIP("CUDA device unavailable for actual DMA-BUF transfer");
@@ -122,20 +209,49 @@ TEST_CASE("Device-compatible linear DMA-BUF traverses EGL and CUDA then renegoti
  auto first=source.frame();
  REQUIRE(first.frame().storage==capture::ScreenStorage::DmaBuf);
  const auto geometry=first.frame().geometry;
- verify(transfer,std::move(first),pattern,{1,2,7,6},7,6);
- verify(transfer,source.source.acquire(),pattern,{0,0,geometry.width(),geometry.height()},5,4);
- auto rejected=source.source.acquire();
- REQUIRE(rejected);
- rejected.reject_dma({capture::StatusCode::kUnsupported,"fixture requests removal of the negotiated modifier"});
- rejected={};
- auto fallback=source.frame(geometry.identity.generation);
- REQUIRE(fallback.frame().storage==capture::ScreenStorage::SharedMemory);
- REQUIRE(fallback.frame().geometry.identity.session==geometry.identity.session);
- verify(transfer,std::move(fallback),pattern,{2,3,5,4},5,4);
- REQUIRE(fixture.observations().monitor_selections==1);
- fixture.remove_source();
- const auto subsequent=source.terminal();
- REQUIRE(subsequent.code==capture::StatusCode::kStreamError);
- REQUIRE(subsequent.message.find("fixture requests removal")==std::string::npos);
+ auto slot=make_slot();
+ SECTION("Settled GL input can stop while the CUDA destination remains in terminal custody") {
+  const testsupport::ScopedTestCleanup reset_fault([] { fault=TransferFault::None; });
+  std::weak_ptr<const ScreenCopyTarget::Allocation> issued=slot;
+  REQUIRE(transfer.submit(std::move(first),{1,2,7,6},{std::move(slot),7,6}).ok());
+  source.source.request_stop();
+  fault=TransferFault::Completion;
+  const auto closed=transfer.close();
+  REQUIRE(closed.code==capture::StatusCode::kCudaError);
+  CHECK(transfer.close().message==closed.message);
+  CHECK(retirement.fact().occupancy==1);
+  CHECK_FALSE(issued.expired());
+  REQUIRE(source.terminal().ok());
+ }
+ SECTION("A failed output framebuffer preserves the negotiated input offer") {
+  const testsupport::ScopedTestCleanup reset_fault([] { fault=TransferFault::None; });
+  fault=TransferFault::Framebuffer;
+  const auto failed=transfer.submit(std::move(first),{1,2,7,6},{slot,7,6});
+  CHECK(fault==TransferFault::None);
+  REQUIRE(failed.code==capture::StatusCode::kCudaError);
+  REQUIRE(failed.message.find("output framebuffer")!=std::string::npos);
+  REQUIRE(transfer.close().ok());
+  auto retained=source.source.acquire();
+  REQUIRE(retained);
+  REQUIRE(retained.frame().format==pair);
+  REQUIRE(retained.frame().geometry.identity==geometry.identity);
+ }
+ SECTION("Completed input and a negotiated shared-memory replacement retain their pixels") {
+  verify(transfer,slot,std::move(first),pattern,{1,2,7,6},7,6);
+  verify(transfer,slot,source.source.acquire(),pattern,{0,0,geometry.width(),geometry.height()},5,4);
+  auto rejected=source.source.acquire();
+  REQUIRE(rejected);
+  REQUIRE(rejected.reject_dma({capture::StatusCode::kUnsupported,"fixture requests removal of the negotiated modifier"}));
+  rejected={};
+  auto fallback=source.frame(geometry.identity.generation);
+  REQUIRE(fallback.frame().storage==capture::ScreenStorage::SharedMemory);
+  REQUIRE(fallback.frame().geometry.identity.session==geometry.identity.session);
+  verify(transfer,slot,std::move(fallback),pattern,{2,3,5,4},5,4);
+  REQUIRE(fixture.observations().monitor_selections==1);
+  fixture.remove_source();
+  const auto subsequent=source.terminal();
+  REQUIRE(subsequent.code==capture::StatusCode::kStreamError);
+  REQUIRE(subsequent.message.find("fixture requests removal")==std::string::npos);
+ }
 }
 }  // namespace mmltk::backend::media::live

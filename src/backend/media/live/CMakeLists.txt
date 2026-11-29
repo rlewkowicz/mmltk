@@ -1,4 +1,5 @@
 include(MmltkComponent)
+find_package(PkgConfig REQUIRED)
 pkg_check_modules(MMLTK_SCREEN_GL REQUIRED IMPORTED_TARGET GLOBAL egl gl libdrm)
 
 add_library(mmltk_backend_media_live STATIC)
@@ -100,6 +101,9 @@ function(mmltk_add_backend_media_live_tests)
         mmltk_backend_media_live_capture_fixture
         mmltk::backend::imaging::raster
         CUDA::cudart)
+    target_link_options(mmltk_backend_media_live_tests PRIVATE
+        "LINKER:--wrap=cudaEventSynchronize" "LINKER:--wrap=cudaEventDestroy"
+        "LINKER:--wrap=glCheckFramebufferStatus")
     catch_discover_tests(
         mmltk_backend_media_live_tests
         TEST_PREFIX "backend::media::live::"
