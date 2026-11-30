@@ -303,6 +303,8 @@ void LiveMediaDataPlane::Impl::PhysicalResources::screen_step() {
  // Edits reacquire the actual retained input, even on a stationary monitor.
  // While PipeWire is replacing a rejected offer, wait for its next buffer.
  auto lease = screen->acquire(command ? 0 : last_input);
+ const bool authorized = region.facts().mode == LiveCaptureMode::Selecting && screen->authorized();
+ if (authorized) region.authorize();
  auto next = region;
  const bool geometry_changed = lease && next.observe(lease.frame().geometry);
  bool retry_geometry = false;
@@ -317,7 +319,7 @@ void LiveMediaDataPlane::Impl::PhysicalResources::screen_step() {
   }
  }
  region = std::move(next);
- if (geometry_changed || command) {
+ if (authorized || geometry_changed || command) {
   common::logging::log_if_enabled("live", spdlog::level::debug, [&](auto& log) {
    const auto& f = region.facts();
    log.debug("Live screen session={} coordinates={} editing={} source={}x{} crop=({},{}) {}x{} command_accepted={}", f.identity.session, f.identity.generation, f.mode == LiveCaptureMode::Editing,

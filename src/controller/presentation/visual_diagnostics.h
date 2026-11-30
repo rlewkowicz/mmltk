@@ -45,6 +45,7 @@ enum class VisualDiagnosticOperation : std::uint8_t {
  DocumentEdited[[= detail::VisualDiagnosticName{"document.edited"}]],
  ModelCompleted[[= detail::VisualDiagnosticName{"model.completed"}]],
  FrameCompleted[[= detail::VisualDiagnosticName{"frame.completed"}]],
+ FrameOutputBusy[[= detail::VisualDiagnosticName{"frame.output_busy"}]],
  TimelineReady[[= detail::VisualDiagnosticName{"timeline.ready"}]],
  CopyCompleted[[= detail::VisualDiagnosticName{"copy.completed"}]],
  PlaceholderPublished[[= detail::VisualDiagnosticName{"placeholder.published"}]],

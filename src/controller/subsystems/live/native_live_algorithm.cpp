@@ -267,7 +267,9 @@ VisualRuntimeFactory make_native_live_runtime_factory(const VisualDeviceSettings
    .device = settings.device,
    .model = std::make_unique<NativeLiveAlgorithm>(settings, configuration, execution),
    .output_layout = gpu::ImageProductLayout::CleanAndSemantic,
-   .output_buffer_count = 3U,
+   // During crop edits one reader may still own an older product. Keep a
+   // committed crop, a drawable preview and an unpublished replacement as well.
+   .output_buffer_count = 4U,
    .numa_node = settings.numa_node,
    .execution = execution,
    .product_revisions = std::move(revisions),

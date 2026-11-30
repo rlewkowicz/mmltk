@@ -18,7 +18,9 @@ public:
  ~ScreenCastPortal();
  ScreenCastPortal(const ScreenCastPortal&) = delete;
  ScreenCastPortal& operator=(const ScreenCastPortal&) = delete;
- Status open(const std::string& address, AuthorizedMonitor&);
+ Status authorize(const std::string& address, AuthorizedMonitor&);
+ Status open_remote(AuthorizedMonitor&);
+ const std::string& session_path() const noexcept { return session_; }
 
 private:
  Status request(const char* method, GVariantBuilder& options, GVariant** results);

@@ -118,12 +118,14 @@ impl Component {
             _ if model.has_pending(ApplicationIntentEndpoint::LiveStart) => {
                 "Starting video device…"
             }
-            Some(state) if !state.running => "Stopped",
+            Some(state) if !state.running && state.capture.mode != LiveCaptureMode::Failed => "Stopped",
             _ if model.live_crop_changing() => "Updating capture region…",
             Some(state) => match state.capture.mode {
                 LiveCaptureMode::Selecting => "Selecting monitor…",
+                LiveCaptureMode::WaitingForSource => "Waiting for monitor frames…",
                 LiveCaptureMode::Editing => "Editing capture region",
-                LiveCaptureMode::Processing => "Running",
+                LiveCaptureMode::Processing => "Capturing",
+                LiveCaptureMode::Failed => "Capture failed",
             },
         };
         let source_choices = crate::generated::LIVE_SOURCE_VALUES.iter().copied().fold(

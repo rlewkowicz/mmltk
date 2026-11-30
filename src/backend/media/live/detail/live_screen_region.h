@@ -9,6 +9,7 @@ namespace mmltk::backend::media::live {
 class LiveScreenRegion final {
 public:
  explicit LiveScreenRegion(VisualExtent capacity) : capacity_(capacity) {}
+ void authorize() noexcept { facts_.mode = LiveCaptureMode::WaitingForSource; }
  bool observe(const capture::ScreenGeometry&);
  capture::Status edit(const LiveCropCommand&);
  const LiveCaptureFacts& facts() const noexcept { return facts_; }

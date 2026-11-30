@@ -99,8 +99,13 @@ evaluation, and annotation meaning.
 Annotation owns atomic import, ordered editing, undo/redo, and explicit saving.
 Upscale consumes the selected native source. Live defaults to screen capture
 with permission for one selected monitor and also supports video-device input.
-Editing a monitor region previews the whole screen and pauses analysis.
-Applying or cancelling resumes crop-local products on the same capture session.
+Live owns its model and settings independently of Predict and Export. Capture
+continues through model preparation, inference and presentation backpressure.
+Raw frames provide the preview until an enabled model produces results. Each
+analyzed image retains the exact source pixels paired with its detections.
+Editing a monitor region previews the whole screen and pauses inference while
+retaining the model. Applying or cancelling resumes crop-local products on
+the same capture session.
 
 Rust/Iced provides responsive themed workflows, retained interaction state, and
 operation-local progress. A bounded history in frontend memory retains warnings

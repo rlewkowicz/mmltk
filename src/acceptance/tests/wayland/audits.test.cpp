@@ -947,7 +947,8 @@ TEST_CASE("draw submission requires exact encoded identity and live custody", "[
  CHECK(audit.failure.empty() == (fault == "complete"));
 }
 TEST_CASE("screen samples join the physical submission, Live input and all provider calls", "[workspace][audit]") {
- const std::string fault = GENERATE("complete", "foreign-surface", "foreign-product", "foreign-source", "slot", "unsettled-redraw", "undrawn-preview-call", "undrawn-refusal");
+ const std::string fault = GENERATE("complete", "foreign-surface", "foreign-product", "foreign-source", "slot", "unsettled-redraw", "undrawn-preview-call", "undrawn-refusal",
+  "failed-transfer", "foreign-buffer", "foreign-format");
  CAPTURE(fault);
  SurfaceAudit surfaces;
  ScreenAudit screen;
@@ -987,7 +988,9 @@ TEST_CASE("screen samples join the physical submission, Live input and all provi
  screen.native({{"owner", "live"}, {"event", "frame.completed"}, {"sequence", revision}, {"detail", 41U}, {"value", 7U}});
  mmltk::testsupport::ScopedTempDir logs{"mmltk-screen-audit"};
  const auto path = logs.path() / "application.log";
- const auto input = [](unsigned frame, bool preview) { return nlohmann::json{{"event", "live.screen.input"}, {"session", 41U}, {"frame", frame}, {"preview", preview}}; };
+ const auto input = [](unsigned frame, bool preview) {
+  return nlohmann::json{{"event", "live.screen.input"}, {"session", 41U}, {"frame", frame}, {"preview", preview}, {"sequence", 3U}, {"physical_generation", 1U}, {"fourcc", 23U}, {"transport", "shm"}};
+ };
  const auto provider = [](unsigned frame, unsigned terminal) { return nlohmann::json{{"event", "live.screen.model_input"}, {"session", 41U}, {"frame", frame}, {"terminal", terminal}}; };
  // The old rotation includes an unadmitted attempt. The newer input owns
  // this frame, and an independent older undrawn preview remains auditable.
@@ -996,6 +999,9 @@ TEST_CASE("screen samples join the physical submission, Live input and all provi
  std::ofstream{logs.path() / "application.previous.log"} << provider(9, 0) << '\n';
  {
   std::ofstream output{path};
+  output << nlohmann::json{{"event", "live.screen.format"}, {"session", 41U}, {"format_epoch", fault == "foreign-format" ? 8U : 1U}, {"dma", false}, {"fourcc", 23U}} << '\n';
+  output << nlohmann::json{{"event", "live.screen.delivered"}, {"session", 41U}, {"sequence", fault == "foreign-buffer" ? 8U : 3U}, {"physical_generation", 1U}, {"format_epoch", 1U}} << '\n';
+  output << nlohmann::json{{"event", "live.screen.transfer"}, {"session", 41U}, {"frame", 7U}, {"stage", "settle"}, {"code", fault == "failed-transfer" ? 1 : 0}} << '\n';
   output << provider(7, 0) << '\n';
   if (fault == "undrawn-preview-call" || fault == "undrawn-refusal") output << provider(9, fault == "undrawn-refusal" ? 1 : 0) << '\n';
  }

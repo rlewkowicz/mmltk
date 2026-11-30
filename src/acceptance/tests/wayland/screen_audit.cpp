@@ -40,8 +40,22 @@ void ScreenAudit::browser(const Json& record, const SurfaceAudit& surfaces) {
 }
 void ScreenAudit::consume(const Json& record) {
  const auto event = textual(record, "event");
- if (event == "live.screen.input" || event == "live.screen.model_input") {
-  const PhysicalFrame physical{scalar(record, "session"), scalar(record, "frame")};
+ const auto session = scalar(record, "session");
+ const auto remember = [&](auto& stages, const char* field) {
+  const auto key = PhysicalFrame{session, scalar(record, field)};
+  REQUIRE(key.first != 0);
+  REQUIRE(key.second != 0);
+  REQUIRE(stages.size() < kAcceptanceRecordLimit);
+  REQUIRE(stages.emplace(key, record).second);
+ };
+ if (event == "live.screen.format")
+  remember(negotiated_, "format_epoch");
+ else if (event == "live.screen.delivered")
+  remember(delivered_, "sequence");
+ else if (event == "live.screen.transfer") {
+  if (record.at("stage") == "settle" && record.at("code") == 0) remember(transferred_, "frame");
+ } else if (event == "live.screen.input" || event == "live.screen.model_input") {
+  const PhysicalFrame physical{session, scalar(record, "frame")};
   REQUIRE(physical.first != 0U);
   REQUIRE(physical.second != 0U);
   if (event == "live.screen.input") {
@@ -108,6 +122,14 @@ auto ScreenAudit::join_failure(const SurfaceAudit& surfaces, bool analysis) cons
   const auto publication = publications_.find(input);
   if (publication == publications_.end() || !inputs_.contains(publication->second)) return "Live input publication lacks its media frame";
   if (publication->second.first != scalar(draw, "session")) return "Live input publication changed capture session";
+  const auto physical = publication->second;
+  const auto& attempt = inputs_.at(physical);
+  if (!transferred_.contains(physical)) return "Live input publication lacks its completed GPU transfer";
+  const auto buffer = delivered_.find({physical.first, scalar(attempt, "sequence")});
+  if (buffer == delivered_.end() || attempt.at("physical_generation") != buffer->second.at("physical_generation")) return "Live input lacks its delivered PipeWire buffer";
+  const auto format = negotiated_.find({physical.first, scalar(buffer->second, "format_epoch")});
+  if (format == negotiated_.end() || format->second.at("fourcc") != attempt.at("fourcc") || attempt.at("transport") != (format->second.at("dma").get<bool>() ? "dma-buf" : "shm") ||
+      (format->second.at("dma") == true && format->second.at("modifier") != attempt.at("modifier"))) return "Live buffer lacks its negotiated format";
  }
  return {};
 }
@@ -145,6 +167,9 @@ void ScreenAudit::check(std::string_view profile, const std::filesystem::path& a
   const auto input = scalar(draw, "input");
   const auto physical = publications_.at(input);
   const auto& source = inputs_.at(physical);
+  REQUIRE(portal.at("portal").at("session") == physical.first);
+  const auto& delivered = delivered_.at({physical.first, scalar(source, "sequence")});
+  const auto& negotiated = negotiated_.at({physical.first, scalar(delivered, "format_epoch")});
   const auto transport = source.at("transport").get<std::string>();
   transports.insert(transport);
   REQUIRE(source.at("session") == scalar(draw, "session"));
@@ -210,6 +235,7 @@ void ScreenAudit::check(std::string_view profile, const std::filesystem::path& a
   REQUIRE((completed != last) == (analysis && !preview));
   append_acceptance_record(acceptance_log, {{"event", "acceptance.screen.frame"}, {"profile", profile}, {"stage", stage}, {"input", input}, {"product", draw.at("product")},
                                             {"presentation", draw.at("presentation")}, {"graphics", draw.at("graphics")}, {"source", source},
+                                            {"negotiated", negotiated}, {"delivered", delivered}, {"transfer", transferred_.at(physical)},
                                             {"model", completed != last ? completed->second : Json(nullptr)}, {"analyzed", draw.at("analyzed")}, {"canvas_samples", draw.at("samples").size()}});
  }
  std::set<std::string> expected{"Initial", "Center", "Reopened", "Applied"};

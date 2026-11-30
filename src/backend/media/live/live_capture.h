@@ -8,7 +8,7 @@ namespace mmltk::backend::media::live {
 using imaging::VisualExtent;
 using imaging::VisualRegion;
 enum class LiveSource : std::uint8_t { Screen, VideoDevice };
-enum class LiveCaptureMode : std::uint8_t { Selecting, Editing, Processing };
+enum class LiveCaptureMode : std::uint8_t { Selecting, Editing, Processing, WaitingForSource, Failed };
 struct LiveGeometryIdentity final {
  std::uint64_t session{}, generation{};
  bool operator==(const LiveGeometryIdentity&) const = default;

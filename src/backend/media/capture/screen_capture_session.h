@@ -87,6 +87,7 @@ public:
  ScreenCaptureSession(const ScreenCaptureSession&) = delete;
  ScreenCaptureSession& operator=(const ScreenCaptureSession&) = delete;
  CaptureSessionIdentity identity() const noexcept;
+ bool authorized() const noexcept;
  std::optional<ScreenGeometry> geometry() const;
  ScreenFrameLease acquire(std::uint64_t after_sequence = 0) const;
  bool stopping() const noexcept;

@@ -23,6 +23,8 @@ TEST_CASE("Stopping during every portal stage releases a partial session and set
  std::stop_source stop;
  ObservedScreen monitor(fixture, {}, stop.get_token());
  REQUIRE(fixture.wait_for(step));
+ CHECK(monitor.source.authorized() == (step == PortalStep::Remote));
+ CHECK_FALSE(monitor.source.acquire());
  stop.request_stop();
  REQUIRE(monitor.terminal().code == StatusCode::kPermissionCancelled);
  REQUIRE(fixture.wait_for_close());
@@ -92,6 +94,7 @@ TEST_CASE("An authorized source offering only incompatible formats settles witho
  REQUIRE(observations.monitor_selections == 1);
  REQUIRE(observations.calls[static_cast<unsigned>(PortalStep::Remote)] == 1);
  REQUIRE(observations.published == 0);
+ REQUIRE(source.source.authorized());
  REQUIRE(observations.producer_registered);
 }
 TEST_CASE("Negotiation preserves the first rejected import across a second unconfirmed candidate and exhaustion") {

@@ -27,6 +27,8 @@
 #include <string_view>
 #include <utility>
 #include <vector>
+#include <spdlog/spdlog.h>
+import mmltk.common.logging.mmltk_logging;
 namespace mmltk::backend::media::capture::detail {
 namespace {
 using common::io::ScopedFd;
@@ -208,7 +210,14 @@ struct PipeWireStream::Impl {
   }
   failed(std::move(status));
  }
+ bool skipped(const char* reason) const {
+  common::logging::log_if_enabled("capture", spdlog::level::trace, [&](auto& log) {
+   log.trace(R"({{"event":"live.screen.buffer_skipped","session":{},"format_epoch":{},"reason":"{}"}})", session, format_epoch, reason);
+  });
+  return false;
+ }
  void unsupported_layout(const char* reason) {
+  skipped(reason);
   if (dma && packed)
    readers->reject(format_epoch, {packed->fourcc, raw.modifier}, {StatusCode::kUnsupported, reason});
   else
@@ -311,6 +320,10 @@ struct PipeWireStream::Impl {
    check(enumerate(Offer::Update), "renegotiate unsupported modifier");
    return;
   }
+  common::logging::log_if_enabled("capture", spdlog::level::debug, [&](auto& log) {
+   log.debug(R"({{"event":"live.screen.format","session":{},"format_epoch":{},"width":{},"height":{},"rate":[{},{}],"fourcc":{},"dma":{},"modifier":{}}})",
+    session, format_epoch, raw.size.width, raw.size.height, raw.framerate.num, raw.framerate.denom, packed->fourcc, dma, raw.modifier);
+  });
   alignas(8) std::array<std::uint8_t, 1024> bytes{};
   spa_pod_builder b = SPA_POD_BUILDER_INIT(bytes.data(), bytes.size());
   const spa_pod* params[4]{};
@@ -369,7 +382,7 @@ struct PipeWireStream::Impl {
    return false;
   }
   const auto* header = static_cast<const spa_meta_header*>(spa_buffer_find_meta_data(&spa, SPA_META_Header, sizeof(spa_meta_header)));
-  if (header && (header->flags & SPA_META_HEADER_FLAG_CORRUPTED)) return false;
+  if (header && (header->flags & SPA_META_HEADER_FLAG_CORRUPTED)) return skipped("corrupted header");
   frame.neutral = header && (header->flags & SPA_META_HEADER_FLAG_GAP);
   if (header && header->pts > 0) frame.capture_ns = static_cast<std::uint64_t>(header->pts);
   if (!frame.capture_ns) frame.capture_ns = std::chrono::duration_cast<std::chrono::nanoseconds>(std::chrono::steady_clock::now().time_since_epoch()).count();
@@ -398,7 +411,7 @@ struct PipeWireStream::Impl {
   frame.bgr = packed->bgr;
   for (unsigned i = 0; i < spa.n_datas; ++i) {
    const auto* chunk = spa.datas[i].chunk;
-   if (!chunk || (chunk->flags & SPA_CHUNK_FLAG_CORRUPTED)) return false;
+   if (!chunk || (chunk->flags & SPA_CHUNK_FLAG_CORRUPTED)) return skipped("missing or corrupted chunk");
    frame.neutral |= (chunk->flags & SPA_CHUNK_FLAG_EMPTY) != 0;
   }
   if (frame.neutral) return true;
@@ -411,7 +424,7 @@ struct PipeWireStream::Impl {
    const auto& data = spa.datas[i];
    const auto& backing = record.backing[i];
    const auto& c = *data.chunk;
-   if (!dma && !c.size) return false;
+   if (!dma && !c.size) return skipped("empty shared-memory payload");
    if (dma != (data.type == SPA_DATA_DmaBuf) || (!dma && (!backing.bytes || !backing.size))) {
     unsupported_layout("PipeWire plane no longer matches negotiated memory");
     return false;
@@ -444,6 +457,7 @@ struct PipeWireStream::Impl {
   auto* buffer = static_cast<ScreenBuffer*>(handle->user_data);
   ScreenFrame frame{};
   if (!buffer || !packed || !describe(*buffer, frame)) {
+   if (!buffer || !packed) skipped(!buffer ? "unregistered buffer" : "format unavailable");
    check(pw_stream_queue_buffer(stream, handle), "return skipped buffer");
    return;
   }
@@ -459,6 +473,10 @@ struct PipeWireStream::Impl {
    buffer->dequeued = true;
    latest = buffer->shared_from_this();
   }
+  common::logging::log_if_enabled("capture", spdlog::level::trace, [&](auto& log) {
+   log.trace(R"({{"event":"live.screen.delivered","session":{},"sequence":{},"format_epoch":{},"physical_generation":{},"neutral":{}}})",
+    session, frame.sequence, format_epoch, frame.geometry.identity.generation, frame.neutral);
+  });
   if (changed) changed();
  }
  void service() {
@@ -609,6 +627,9 @@ struct PipeWireStream::Impl {
    callbacks.version = PW_VERSION_STREAM_EVENTS;
    callbacks.state_changed = [](void* data, pw_stream_state old, pw_stream_state state, const char* error) {
     callback(data, [&](Impl& s) {
+     common::logging::log_if_enabled("capture", spdlog::level::debug, [&](auto& log) {
+      log.debug(R"({{"event":"live.screen.stream_state","session":{},"state":"{}"}})", s.session, pw_stream_state_as_string(state));
+     });
      if (state == PW_STREAM_STATE_ERROR || (state == PW_STREAM_STATE_UNCONNECTED && old != PW_STREAM_STATE_UNCONNECTED)) s.fail(stream_error(error ? error : "monitor disconnected"));
     });
    };

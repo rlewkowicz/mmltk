@@ -18,6 +18,7 @@ struct MonitorPattern final {
  unsigned width = 1024, height = 768, transform = 0;
  bool rgb = false, bottom_up = false;
  bool stationary = false;
+ bool producing = true;
  unsigned inset = 0;
  InvalidLayout invalid = InvalidLayout::None;
  FixtureFormats offers = FixtureFormats::Packed;

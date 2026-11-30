@@ -79,7 +79,7 @@ Status ScreenCastPortal::request(const char* method, GVariantBuilder& options, G
  if (status == 0) return {};
  return {status == 1 ? StatusCode::kPermissionCancelled : StatusCode::kPortalError, std::string("ScreenCast ") + method + " response " + std::to_string(status)};
 }
-Status ScreenCastPortal::open(const std::string& address, AuthorizedMonitor& monitor) {
+Status ScreenCastPortal::authorize(const std::string& address, AuthorizedMonitor& monitor) {
  g_autoptr(GError) cause = nullptr;
  g_autofree char* desktop_address = address.empty() ? g_dbus_address_get_for_bus_sync(G_BUS_TYPE_SESSION, cancel_, &cause) : g_strdup(address.c_str());
  if (!desktop_address) return error("session bus", cause);
@@ -135,6 +135,10 @@ Status ScreenCastPortal::open(const std::string& address, AuthorizedMonitor& mon
  if (g_variant_lookup(properties, "source_type", "u", &type) && type != 1) return error("Start monitor source type", nullptr);
  guint64 serial{};
  if (g_variant_lookup(properties, "pipewire-serial", "t", &serial)) monitor.serial = serial;
+ return {};
+}
+Status ScreenCastPortal::open_remote(AuthorizedMonitor& monitor) {
+ g_autoptr(GError) cause = nullptr;
  g_autoptr(GUnixFDList) descriptors = nullptr;
  g_autoptr(GVariant) remote = g_dbus_connection_call_with_unix_fd_list_sync(
   bus_, service, desktop, cast, "OpenPipeWireRemote", g_variant_new("(oa{sv})", session_.c_str(), nullptr), G_VARIANT_TYPE("(h)"), G_DBUS_CALL_FLAGS_NONE, -1, nullptr, &descriptors, cancel_, &cause);
@@ -144,10 +148,6 @@ Status ScreenCastPortal::open(const std::string& address, AuthorizedMonitor& mon
  if (index < 0 || index >= g_unix_fd_list_get_length(descriptors)) return {StatusCode::kPortalError, "ScreenCast OpenPipeWireRemote invalid FD-list index " + std::to_string(index)};
  monitor.remote.reset(g_unix_fd_list_get(descriptors, index, &cause));
  if (monitor.remote.get() < 0) return error("OpenPipeWireRemote descriptor", cause);
- common::logging::log_if_enabled("capture", spdlog::level::debug, [&](auto& log) {
-  log.debug(R"({{"event":"live.screen.portal_authorized","session_path":"{}","node":{},"serial":{}}})", session_, monitor.node, monitor.serial.value_or(0));
-  log.flush();
- });
  return Status::Ok();
 }
 }  // namespace mmltk::backend::media::capture::detail

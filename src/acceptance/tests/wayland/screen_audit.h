@@ -28,6 +28,7 @@ private:
  std::map<std::uint64_t, PhysicalFrame> publications_;
  std::vector<nlohmann::json> draws_, annotation_opens_;
  std::map<PhysicalFrame, nlohmann::json> inputs_;
+ std::map<PhysicalFrame, nlohmann::json> negotiated_, delivered_, transferred_;
  std::multimap<PhysicalFrame, nlohmann::json> models_;
  nlohmann::json authorized_, closed_, formats_, rejected_;
 };

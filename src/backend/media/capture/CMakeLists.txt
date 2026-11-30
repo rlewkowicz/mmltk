@@ -24,15 +24,14 @@ mmltk_register_public_headers(mmltk_backend_media_capture
     FILES capture_types.h status.h live_video_source.h capture_session.h screen_capture_session.h)
 mmltk_register_ordinary_sources(
     mmltk_backend_media_capture
-    screen_capture_session.cpp
-    detail/pipewire_stream.cpp
     capture_types.cpp
     capture_session_core.cpp
     capture_session_device.cpp
     capture_session_internal.cpp
     capture_session_preview.cpp
 )
-mmltk_register_retained_module_importers(mmltk_backend_media_capture detail/screencast_portal.cpp)
+mmltk_register_retained_module_importers(mmltk_backend_media_capture
+    screen_capture_session.cpp detail/pipewire_stream.cpp detail/screencast_portal.cpp)
 mmltk_register_private_headers(mmltk_backend_media_capture
     detail/capture_session_impl.hpp detail/pipewire_support.h detail/pipewire_stream.h detail/screencast_portal.h)
 target_include_directories(mmltk_backend_media_capture PRIVATE
@@ -47,6 +46,7 @@ target_link_libraries(mmltk_backend_media_capture
     mmltk::common::concurrency
     mmltk::common::io
     mmltk::common::logging
+    nlohmann_json
     mmltk::common::system
     mmltk::common::types
 )

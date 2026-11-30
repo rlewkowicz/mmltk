@@ -118,7 +118,6 @@ public:
        events_(std::move(events)),
        diagnostics_(diagnostics),
        worker_(std::move(factory), [this](const std::exception_ptr failure) {
-        pending_output_ = {};
         retained_crop_ = {};
         const auto reported = mmltk::frameworks::gpu::combine_image_failures(failure, worker_.FinishDeferredRetirement());
         auto detail = visual_failure_detail(reported, "Live GPU worker failed");
@@ -127,6 +126,7 @@ public:
          std::scoped_lock lock(mutex_);
          if (!state_.running) return;
          state_.running = false;
+         state_.capture.mode = LiveCaptureMode::Failed;
          state_.cancellation_requested = false;
          state_.frame = {};
          state_.document = {};
@@ -259,12 +259,12 @@ public:
  void Publish(event_type event) noexcept { publish_visual_event_noexcept(events_, std::move(event)); }
  void PublishFrame() noexcept { Publish(event_type{LiveFrameCompleted{snapshot()}}); }
  void Settle(std::exception_ptr failure = {}) noexcept {
-  pending_output_ = {};
   LiveSnapshot settled;
   {
    std::scoped_lock lock(mutex_);
    if (!state_.running) return;
    state_.running = false;
+   if (failure) state_.capture.mode = LiveCaptureMode::Failed;
    state_.crop_pending = false;
    edit_.reset();
    state_.cancellation_requested = false;
@@ -388,9 +388,15 @@ private:
    std::scoped_lock lock(mutex_);
    if (!preview_metadata_ && committed_metadata_.frame.valid()) retained_crop_ = runtime.Completed();
   }
-  if (!pending_output_.valid()) pending_output_ = runtime.Completed();
-  auto candidate = worker_.TryAcquireOutput(runtime, pending_output_);
-  if (!candidate.valid()) return {};
+  // Live writes both planes from scratch. Giving the pool the selected image as
+  // a writable baseline could replace it in place while every other slot is held.
+  mmltk::frameworks::gpu::SystemImageRuntime::CompletedOutput no_baseline;
+  auto candidate = worker_.TryAcquireOutput(runtime, no_baseline);
+  if (!candidate.valid()) {
+   diagnostics_.Emit([&] { return VisualDiagnosticFact{.system = contracts::DiagnosticOwner::Live, .operation = VisualDiagnosticOperation::FrameOutputBusy,
+    .device = settings_.device, .generation = runtime.OutputFacts().revision, .detail = facts.identity.session}; });
+   return {};
+  }
   LiveFrameId observed_screen_frame{};
   const auto output = algorithm->AcquireOutput(facts.source == LiveSource::Screen && diagnostics_.valid() ? &observed_screen_frame : nullptr);
   if (!output) return {};
@@ -493,7 +499,6 @@ private:
  mmltk::frameworks::gpu::SystemImageRuntime::CompletedOutput retained_crop_;
  std::chrono::microseconds cadence_{};
  std::chrono::steady_clock::time_point next_capture_{};
- mmltk::frameworks::gpu::SystemImageRuntime::CompletedOutput pending_output_;
  detail::VisualRuntimeOwner worker_;
 };
 LiveSystem::LiveSystem(

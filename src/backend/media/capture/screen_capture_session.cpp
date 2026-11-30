@@ -6,6 +6,9 @@
 #include <atomic>
 #include <thread>
 #include <utility>
+#include <nlohmann/json.hpp>
+#include <spdlog/spdlog.h>
+import mmltk.common.logging.mmltk_logging;
 namespace mmltk::backend::media::capture {
 struct ScreenCaptureSession::Impl {
  ScreenCaptureOptions options;
@@ -15,6 +18,7 @@ struct ScreenCaptureSession::Impl {
  GCancellable* cancel = owned_cancel.get();
  std::mutex mutex;
  std::atomic_bool stopping{};
+ std::atomic_bool authorized{};
  Status first_failure;
  bool local_cancellation{};
  std::optional<Status> finished;
@@ -39,6 +43,10 @@ struct ScreenCaptureSession::Impl {
    if (first_failure.ok()) {
     local_cancellation = stopping.load() && status.code == StatusCode::kPermissionCancelled;
     first_failure = std::move(status);
+    if (!local_cancellation) common::logging::log_if_enabled("capture", spdlog::level::debug, [&](auto& log) {
+     log.debug("{}", nlohmann::json{{"event", "live.screen.source_failed"}, {"session", stream.identity().session}, {"authorized", authorized.load()},
+      {"code", static_cast<unsigned>(first_failure.code)}, {"reason", first_failure.message}}.dump(-1, ' ', false, nlohmann::json::error_handler_t::replace));
+    });
    }
   }
   stop();
@@ -50,7 +58,16 @@ struct ScreenCaptureSession::Impl {
    detail::ScreenCastPortal portal(context, cancel, [this](Status status) { fail(std::move(status)); });
    try {
     detail::AuthorizedMonitor monitor;
-    auto status = portal.open(options.bus_address, monitor);
+    auto status = portal.authorize(options.bus_address, monitor);
+    if (status.ok()) {
+     authorized.store(true);
+     common::logging::log_if_enabled("capture", spdlog::level::debug, [&](auto& log) {
+      log.debug(R"({{"event":"live.screen.portal_authorized","session":{},"session_path":"{}","node":{},"serial":{}}})", stream.identity().session, portal.session_path(), monitor.node, monitor.serial.value_or(0));
+      log.flush();
+     });
+     if (options.changed) options.changed();
+     status = portal.open_remote(monitor);
+    }
     if (status.ok() && !g_cancellable_is_cancelled(cancel)) status = stream.open(std::move(monitor));
     if (!status.ok()) fail(std::move(status));
     while (!g_cancellable_is_cancelled(cancel)) {
@@ -71,6 +88,7 @@ struct ScreenCaptureSession::Impl {
 ScreenCaptureSession::ScreenCaptureSession(ScreenCaptureOptions options, std::stop_token token) : impl_(std::make_unique<Impl>(std::move(options), token)) {}
 ScreenCaptureSession::~ScreenCaptureSession() = default;
 CaptureSessionIdentity ScreenCaptureSession::identity() const noexcept { return impl_->stream.identity(); }
+bool ScreenCaptureSession::authorized() const noexcept { return impl_->authorized.load(); }
 std::optional<ScreenGeometry> ScreenCaptureSession::geometry() const { return impl_->stream.geometry(); }
 ScreenFrameLease ScreenCaptureSession::acquire(std::uint64_t after) const { return stopping() ? ScreenFrameLease{} : impl_->stream.acquire(after); }
 bool ScreenCaptureSession::stopping() const noexcept { return impl_->stopping.load(); }

@@ -213,7 +213,7 @@ struct ScreenProducer::Impl {
   handle->user_data = b.release();
  }
  void produce() {
-  if (pattern.stationary && stationary_frame_sent) return;
+  if (!pattern.producing || (pattern.stationary && stationary_frame_sent)) return;
   pw_buffer* handle = pw_stream_dequeue_buffer(stream);
   if (!handle) return;
   auto* storage = static_cast<Buffer*>(handle->user_data);

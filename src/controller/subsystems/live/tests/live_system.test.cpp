@@ -460,6 +460,51 @@ TEST_CASE("Live rejected or stopped complete captures never report frame progres
  CHECK_FALSE(live.snapshot().frame.valid());
  CHECK_FALSE(live.BorrowFrame().valid());
 }
+TEST_CASE("Live keeps its selected frame when a retained reader occupies the only back buffer") {
+ auto backend = std::make_shared<FakeImageBackend>();
+ auto state = std::make_shared<ControlledLiveCapture>();
+ EventGate events;
+ struct Pressure {
+  EventGate changed;
+  std::atomic_uint64_t selected{};
+ } pressure;
+ LiveSystem live{
+  kDevice, RuntimeFactory(0, backend, mmltk::frameworks::gpu::ImageProductLayout::CleanAndSemantic, [state] { return std::make_unique<ControlledLiveAlgorithm>(state); }, 2U),
+  [&](LiveSystem::event_type) { events.Advance(); }, {.context = &pressure, .write = [](void* context, VisualDiagnosticFact fact) noexcept {
+   if (fact.operation != VisualDiagnosticOperation::FrameOutputBusy) return;
+   auto& blocked = *static_cast<Pressure*>(context);
+   blocked.selected = fact.generation;
+   blocked.changed.Advance();
+  }}
+ };
+ start_camera_frame(live, *state, {4, 4});
+ auto [first, reader] = await_document(live, events, 1);
+ state->Offer();
+ REQUIRE(events.Wait([&] { return live.snapshot().completed_frames == 2; }));
+ const auto selected = live.snapshot().frame;
+ REQUIRE(selected != first.frame);
+ REQUIRE(pressure.changed.Wait([&] { return pressure.selected == selected.revision; }));
+ {
+  std::scoped_lock lock(state->mutex);
+  state->result = false;
+ }
+ pressure.selected = 0;
+ state->Offer();
+ REQUIRE(pressure.changed.Wait([&] { return pressure.selected == selected.revision; }));
+ REQUIRE(state->captures == 2);
+ REQUIRE(live.ImageSnapshot(selected));
+ REQUIRE(live.BorrowFrame().valid());
+ check_retained_raw_pixel(reader);
+ const auto before = state->acquisitions.load();
+ reader = {};
+ REQUIRE(state->changed.Wait([&] { return state->captures == 3 && state->acquisitions >= before + 2; }));
+ stop_and_wait(live, events);
+ REQUIRE(live.snapshot().frame == selected);
+ auto current = live.BorrowDocument(selected);
+ REQUIRE(current.valid());
+ CHECK(*reinterpret_cast<const std::uint8_t*>(current.pixels.plane(0).plane().data) == 62);
+ CHECK(live.snapshot().completed_frames == 2);
+}
 TEST_CASE("Live receiver publication failure does not commit a captured candidate") {
  const auto point = GENERATE(FakeImageBackend::FailurePoint::RecordEvent, FakeImageBackend::FailurePoint::SynchronizeStream);
  auto backend = std::make_shared<FakeImageBackend>();
@@ -827,7 +872,7 @@ TEST_CASE("Live monitor selection responds to Stop, navigation and replacement b
  const auto departure = GENERATE(Departure::Stop, Departure::Navigate, Departure::Replace, Departure::Stay, Departure::Denied);
  const bool denied = departure == Departure::Denied;
  fixture::ScreenCaptureFixture desktop(
-  {.pattern = {.width = 83, .height = 71, .stationary = true}, .delay = fixture::PortalStep::Start, .refuse = denied ? std::optional{fixture::PortalStep::Start} : std::nullopt});
+  {.pattern = {.width = 83, .height = 71, .stationary = true, .producing = false}, .delay = fixture::PortalStep::Start, .refuse = denied ? std::optional{fixture::PortalStep::Start} : std::nullopt});
  const VisualDeviceSettings device{.device = 0, .maximum_width = 64, .maximum_height = 48};
  EventGate events;
  std::string failure;
@@ -860,10 +905,15 @@ TEST_CASE("Live monitor selection responds to Stop, navigation and replacement b
  desktop.resume();
  if (denied) {
   REQUIRE(events.Wait([&] { return !live.snapshot().running; }, 12s));
+  CHECK(live.snapshot().capture.mode == LiveCaptureMode::Failed);
   std::scoped_lock lock(failures);
   CHECK(failure.find("ScreenCast Start response") != std::string::npos);
   return;
  }
+ REQUIRE(events.Wait([&] { return live.snapshot().capture.mode == LiveCaptureMode::WaitingForSource; }, 12s));
+ CHECK(live.snapshot().completed_frames == 0);
+ CHECK_FALSE(live.BorrowFrame().valid());
+ desktop.change({.width = 83, .height = 71, .stationary = true});
  auto wait_image = [&](bool preview) {
   LiveSnapshot snapshot;
   REQUIRE(events.Wait([&] {
@@ -908,6 +958,7 @@ TEST_CASE("Live monitor selection responds to Stop, navigation and replacement b
  REQUIRE(last.valid());
  desktop.remove_source();
  REQUIRE(events.Wait([&] { return !live.snapshot().running; }, 12s));
+ CHECK(live.snapshot().capture.mode == LiveCaptureMode::Failed);
  CHECK(last.valid());
  CHECK(live.BorrowDocument(applied.frame).valid());
  {

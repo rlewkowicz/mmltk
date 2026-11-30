@@ -9,8 +9,17 @@
 #include <stdexcept>
 #include <utility>
 #include "src/common/system/time_utils.h"
+#include <spdlog/spdlog.h>
+import mmltk.common.logging.mmltk_logging;
 namespace mmltk::backend::media::live {
 namespace system = mmltk::common::system;
+namespace {
+void observe_screen_transfer(const LiveFrameId& frame, const char* stage, const capture::Status& status) {
+ common::logging::log_if_enabled("live", spdlog::level::trace, [&](auto& log) {
+  log.trace(R"({{"event":"live.screen.transfer","session":{},"frame":{},"stage":"{}","code":{}}})", frame.session, frame.sequence, stage, static_cast<unsigned>(status.code));
+ });
+}
+}  // namespace
 struct LiveVideoIngress::AllocationOwner final {
  CUdeviceptr bytes{};
  cudaStream_t stream{};
@@ -127,6 +136,7 @@ bool LiveVideoIngress::ingest_screen(capture::ScreenFrameLease lease, ScreenFram
  }
  auto status = transfer.submit(std::move(lease), output.capture.sampled, {slot->target, extent.width, extent.height});
  if (!status.ok()) {
+  observe_screen_transfer(frame, "submit", status);
   publish_slot(*slot, SlotState::Free);
   if (status.code != capture::StatusCode::kUnsupported) publish_failure(std::move(status));
   return true;
@@ -142,6 +152,7 @@ void LiveVideoIngress::complete_screen(ScreenFrameTransfer& transfer) {
  auto& slot = *screen_slot_;
  auto scope = cuda_.scope();
  auto status = scope ? transfer.settle() : transfer.lose_authority(scope.status());
+ observe_screen_transfer(slot.metadata.frame, "settle", status);
  if (!status.ok()) {
   screen_slot_ = nullptr;
   publish_slot(slot, SlotState::Terminal);
