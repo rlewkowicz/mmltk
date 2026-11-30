@@ -42,7 +42,7 @@ module;
 #include "src/backend/ml/torch/scalar_type.h"
 #include "src/backend/data/loading/dataset_loader.h"
 #include "src/backend/imaging/resample/image_resize.h"
-#include "src/backend/ml/runtime/analysis_provider.h"
+#include "src/backend/ml/runtime/analysis_storage.h"
 #include "src/backend/ml/runtime/backend_factory.h"
 #include "src/backend/ml/runtime/tensorrt_runtime.h"
 #include "src/backend/models/rfdetr/contract/artifacts.h"
@@ -423,64 +423,39 @@ private:
 };
 void prepare_annotations(AnnotationBatch& result, std::size_t batch, std::size_t capacity, std::uint32_t width, std::uint32_t height, int device, bool masks, bool raw_preview, std::uint32_t joints) {
  const auto cuda = torch::TensorOptions().device(torch::kCUDA, static_cast<c10::DeviceIndex>(device));
- const auto resize = [&](torch::Tensor& tensor, at::IntArrayRef shape, at::ScalarType type) {
-  if (!tensor.defined() || tensor.get_device() != device)
-   tensor = torch::empty(shape, cuda.dtype(type));
-  else
-   tensor.resize_(shape);
- };
- const auto count = static_cast<std::int64_t>(batch);
- const auto limit = static_cast<std::int64_t>(capacity);
- resize(result.boxes, {count, limit, 4}, at::kFloat);
- resize(result.labels, {count, limit}, at::kInt);
- resize(result.scores, {count, limit}, at::kFloat);
- if (joints && raw_preview) {
-  static_cast<void>(checked_prediction_extent(batch * capacity, joints * sizeof(runtime::AnalysisKeypoint), kMaximumPredictionTensorBytes));
-  resize(result.keypoints, {count, limit, joints, static_cast<int64_t>(runtime::kAnalysisKeypointChannels)}, at::kFloat);
-  resize(result.keypoint_counts, {count, limit}, at::kInt);
- }
+ using Storage = runtime::AnalysisAnnotationStorage;
+ const runtime::AnalysisOutputCapacity limits{mmltk::common::math::checked_cast<std::uint32_t>(capacity, "prediction annotation capacity"), raw_preview ? joints : 0};
  result.want_masks = masks;
  result.raw_preview = raw_preview;
  result.preview_failure.clear();
  result.selections.resize(batch);
- result.runtime_selections.resize(batch);
- result.storage.resize(batch);
- for (std::size_t index = 0U; index < batch; ++index) {
-  result.runtime_selections[index] = {};
-  result.storage[index] = {
-   .source_region = {.width = width, .height = height},
-   .value_capacity = capacity,
-   .boxes_xyxy =
-    {
-     .address = reinterpret_cast<std::uintptr_t>(result.boxes[index].data_ptr()),
-     .capacity_bytes = capacity * 4U * sizeof(float),
-     .shape = {.rank = 2U, .extents = {static_cast<std::uint32_t>(capacity), 4U}},
-     .element_type = runtime::AnalysisElementType::Float32,
-    },
-   .class_references =
-    {
-     .address = reinterpret_cast<std::uintptr_t>(result.labels[index].data_ptr()),
-     .capacity_bytes = capacity * sizeof(std::int32_t),
-     .shape = {.rank = 1U, .extents = {static_cast<std::uint32_t>(capacity)}},
-     .element_type = runtime::AnalysisElementType::Int32,
-    },
-   .confidences = {
-    .address = reinterpret_cast<std::uintptr_t>(result.scores[index].data_ptr()),
-    .capacity_bytes = capacity * sizeof(float),
-    .shape = {.rank = 1U, .extents = {static_cast<std::uint32_t>(capacity)}},
-    .element_type = runtime::AnalysisElementType::Float32,
-   },
-  };
-  if (joints && raw_preview) {
-   result.storage[index].keypoint_capacity = joints;
-   result.storage[index].keypoints = {
-    reinterpret_cast<std::uintptr_t>(result.keypoints[index].data_ptr()), capacity * joints * sizeof(runtime::AnalysisKeypoint),
-    {3U, {static_cast<std::uint32_t>(capacity), joints, static_cast<std::uint32_t>(runtime::kAnalysisKeypointChannels)}}, runtime::AnalysisElementType::Float32
-   };
-   result.storage[index].keypoint_counts = {
-    reinterpret_cast<std::uintptr_t>(result.keypoint_counts[index].data_ptr()), capacity * sizeof(int32_t), {1U, {static_cast<std::uint32_t>(capacity)}}, runtime::AnalysisElementType::Int32
-   };
+ result.runtime_selections.assign(batch, {});
+ result.storage.assign(batch, Storage{.source_region = {.width = width, .height = height}, .value_capacity = capacity, .keypoint_capacity = limits.joints});
+ const auto prepare = [&]<std::meta::info Member>(torch::Tensor& tensor) {
+  constexpr auto rule = runtime::analysis_plane_rule<Member>;
+  const auto plane = rule.describe(limits);
+  if constexpr (rule.head == runtime::AnalysisPlaneHead::Keypoints)
+   static_cast<void>(checked_prediction_extent(batch, plane.capacity_bytes, kMaximumPredictionTensorBytes));
+  std::array<std::int64_t, runtime::kMaximumAnalysisRank + 1> shape{static_cast<std::int64_t>(batch)};
+  std::copy_n(plane.shape.extents, plane.shape.rank, shape.begin() + 1);
+  const at::IntArrayRef dimensions{shape.data(), std::size_t{1} + plane.shape.rank};
+  static_assert(rule.scalar == runtime::AnalysisElementType::Float32 || rule.scalar == runtime::AnalysisElementType::Int32);
+  if (!tensor.defined() || tensor.get_device() != device)
+   tensor = torch::empty(dimensions, cuda.dtype(rule.scalar == runtime::AnalysisElementType::Float32 ? at::kFloat : at::kInt));
+  else
+   tensor.resize_(dimensions);
+  for (std::size_t index = 0; index < batch; ++index) {
+   auto& buffer = result.storage[index].[:Member:];
+   buffer = plane;
+   buffer.address = reinterpret_cast<std::uintptr_t>(tensor[index].data_ptr());
   }
+ };
+ prepare.template operator()<^^Storage::boxes_xyxy>(result.boxes);
+ prepare.template operator()<^^Storage::class_references>(result.labels);
+ prepare.template operator()<^^Storage::confidences>(result.scores);
+ if (limits.joints) {
+  prepare.template operator()<^^Storage::keypoints>(result.keypoints);
+  prepare.template operator()<^^Storage::keypoint_counts>(result.keypoint_counts);
  }
 }
 struct PredictionReadback final {
@@ -626,7 +601,9 @@ void deliver_prediction(const PredictionDelivery& delivery, const PredictionReco
   }
  }
  auto& annotation = batch.storage[index];
+ using Storage = runtime::AnalysisAnnotationStorage;
  const auto source_region = annotation.source_region;
+ const runtime::AnalysisOutputCapacity compact_limits{static_cast<std::uint32_t>(result.size()), annotation.keypoint_capacity, source_region.width, source_region.height};
  const auto scalar_layout = annotation;
  annotation = {};
  annotation.source_region = source_region;
@@ -656,34 +633,22 @@ void deliver_prediction(const PredictionDelivery& delivery, const PredictionReco
   annotation.masks = {};
   annotation.count.SetKnown(result.size(), annotation.value_capacity);
   // Reused compact buffers pair the callback metadata with precisely these survivors.
-  const auto compact = [&](torch::Tensor& destination, const torch::Tensor& candidates) {
+  const auto compact = [&]<std::meta::info Member>(torch::Tensor& destination, const torch::Tensor& candidates) {
    if (!destination.defined()) destination = torch::empty({0}, candidates.options());
    auto shape = candidates.sizes().vec();
    shape[0] = active;
    destination.resize_(shape);
    at::index_select_out(destination, candidates, 0, storage.device_indices);
+   annotation.[:Member:] = runtime::analysis_plane_rule<Member>.describe(compact_limits, reinterpret_cast<std::uintptr_t>(destination.data_ptr()));
   };
-  compact(batch.compact_boxes, batch.boxes[index]);
-  compact(batch.compact_labels, batch.labels[index]);
-  compact(batch.compact_scores, batch.scores[index]);
+  compact.template operator()<^^Storage::boxes_xyxy>(batch.compact_boxes, batch.boxes[index]);
+  compact.template operator()<^^Storage::class_references>(batch.compact_labels, batch.labels[index]);
+  compact.template operator()<^^Storage::confidences>(batch.compact_scores, batch.scores[index]);
   if (scalar_layout.keypoints_available) {
-   compact(batch.compact_keypoints, batch.keypoints[index]);
-   compact(batch.compact_keypoint_counts, batch.keypoint_counts[index]);
-   annotation.keypoints.address = reinterpret_cast<std::uintptr_t>(batch.compact_keypoints.data_ptr());
-   annotation.keypoints.shape.extents[0] = static_cast<std::uint32_t>(result.size());
-   annotation.keypoints.capacity_bytes = batch.compact_keypoints.nbytes();
-   annotation.keypoint_counts.address = reinterpret_cast<std::uintptr_t>(batch.compact_keypoint_counts.data_ptr());
-   annotation.keypoint_counts.shape.extents[0] = static_cast<std::uint32_t>(result.size());
-   annotation.keypoint_counts.capacity_bytes = batch.compact_keypoint_counts.nbytes();
+   compact.template operator()<^^Storage::keypoints>(batch.compact_keypoints, batch.keypoints[index]);
+   compact.template operator()<^^Storage::keypoint_counts>(batch.compact_keypoint_counts, batch.keypoint_counts[index]);
   }
   annotation.value_capacity = result.size();
-  annotation.boxes_xyxy.address = reinterpret_cast<std::uintptr_t>(batch.compact_boxes.data_ptr());
-  annotation.class_references.address = reinterpret_cast<std::uintptr_t>(batch.compact_labels.data_ptr());
-  annotation.confidences.address = reinterpret_cast<std::uintptr_t>(batch.compact_scores.data_ptr());
-  for (auto* buffer : {&annotation.boxes_xyxy, &annotation.class_references, &annotation.confidences}) {
-   buffer->shape.extents[0] = static_cast<std::uint32_t>(result.size());
-   buffer->capacity_bytes = result.size() * (buffer == &annotation.boxes_xyxy ? 4U * sizeof(float) : sizeof(float));
-  }
  });
  if (!batch.encoded_masks && (!batch.preview_masks || !preview.available())) return result;
  const auto materialize_masks = [&] {
@@ -758,12 +723,7 @@ void deliver_prediction(const PredictionDelivery& delivery, const PredictionReco
   }
   annotation.masks_available = batch.preview_masks && preview.available();
   if (annotation.masks_available)
-   annotation.masks = {
-    .address = reinterpret_cast<std::uintptr_t>(batch.masks.data_ptr()),
-    .capacity_bytes = result.size() * pixels,
-    .shape = {.rank = 3U, .extents = {static_cast<std::uint32_t>(result.size()), height, width}},
-    .element_type = runtime::AnalysisElementType::Uint8,
-   };
+   annotation.masks = runtime::analysis_plane_rule<^^Storage::masks>.describe(compact_limits, reinterpret_cast<std::uintptr_t>(batch.masks.data_ptr()));
  };
  if (batch.encoded_masks)
   materialize_masks();

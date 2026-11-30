@@ -1,4 +1,5 @@
 #include "src/backend/media/live/live_types.h"
+#include "src/backend/ml/runtime/analysis_provider.h"
 #include "src/backend/media/live/detail/live_video_ingress.h"
 #include "src/backend/media/live/detail/live_compositor_owner.h"
 #include "src/backend/media/capture/tests/support/observed_screen.h"
@@ -122,6 +123,11 @@ using test_support::LiveAnalysisFixture;
 struct AnalysisAllocationProbe final {
  static inline std::size_t allocations = 0;
  static inline bool fail = false;
+ static inline std::size_t copied_bytes = 0;
+ static cudaError_t Copy(void* target, const void* source, std::size_t bytes, std::uintptr_t stream) noexcept {
+  copied_bytes += bytes;
+  return LiveAnalysisFixture::Copy(target, source, bytes, stream);
+ }
  static std::shared_ptr<void> Allocate(std::size_t bytes, LiveAnalysisProduct::Storage) {
   ++allocations;
   if (fail) throw std::bad_alloc{};
@@ -223,6 +229,21 @@ TEST_CASE("Live distinguishes no analysis from successful zero detections and cl
  CHECK_FALSE(product.ready());
 }
 TEST_CASE("Live semantic capacity is reusable and failed growth preserves receiver publication") {
+ SECTION("metadata copies use the known prefix or the pending capacity, independently of masks") {
+  LiveAnalysisFixture source;
+  *source.count = 1;
+  LiveAnalysisProduct product;
+  for (const bool pending : {false, true}) {
+   auto annotation = source.Annotation(pending);
+   AnalysisAllocationProbe::copied_bytes = 0;
+   product.PrepareDevice({3, 1}, 4, 4, std::span{&annotation, 1}, LiveAnalysisFixture::HostMasks(source.count));
+   REQUIRE(product.EnqueueDeviceCopy(1, &AnalysisAllocationProbe::Copy) == cudaSuccess);
+   product.CompleteDeviceCopy();
+   constexpr auto bytes_per_object = 4 * sizeof(float) + sizeof(std::int32_t) + sizeof(float) + 3 + 2 * sizeof(LiveAnalysisFixture::Joint) + sizeof(std::int32_t);
+   CHECK(AnalysisAllocationProbe::copied_bytes == (pending ? 2 * bytes_per_object + sizeof(std::int64_t) : bytes_per_object));
+   CHECK(product.regions()[0].count == 1);
+  }
+ }
  AnalysisAllocationProbe::allocations = 0;
  AnalysisAllocationProbe::fail = false;
  LiveAnalysisFixture source;
@@ -255,6 +276,18 @@ TEST_CASE("Live semantic admission rejects invalid extents and never publishes i
  SECTION("full plane bytes even with a known zero count") {
   annotation.count.SetKnown(0, 2);
   annotation.keypoints.capacity_bytes -= sizeof(float);
+ }
+ SECTION("initialized masks need their plane") { annotation.masks = {}; }
+ SECTION("initialized joints need their counts") { annotation.keypoint_counts = {}; }
+ SECTION("initialized heads need candidate capacity") {
+  annotation.count.Reset();
+  annotation.value_capacity = 0;
+ }
+ SECTION("candidate capacity is exact even when more rows are advertised") { ++annotation.boxes_xyxy.shape.extents[0]; }
+ SECTION("dense masks cover the source region") { --annotation.masks.shape.extents[1]; }
+ SECTION("model mask extent must be nonempty") {
+  annotation.masks.element_type = LiveAnalysisFixture::Element::Float16;
+  annotation.masks.shape.extents[2] = 0;
  }
  SECTION("task joint capacity") { annotation.keypoint_capacity = 257; }
  SECTION("named domain") { annotation.class_domain = mmltk::backend::data::catalog::ClassReferenceDomain::RawOutputSlot; }

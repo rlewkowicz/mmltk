@@ -3,7 +3,7 @@
 #include <cstddef>
 #include <vector>
 #include <torch/types.h>
-#include "src/backend/ml/runtime/analysis_provider.h"
+#include "src/backend/ml/runtime/analysis_storage.h"
 #include "src/backend/ml/cuda/numa_host_tensor.h"
 namespace mmltk::backend::models::rfdetr {
 // One registered allocation per batch. Pending scalar views retain this exact

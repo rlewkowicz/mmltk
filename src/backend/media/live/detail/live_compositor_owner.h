@@ -12,11 +12,12 @@
 #include <functional>
 #include <memory>
 #include <optional>
-#include "live_analyzer_worker.h"
+#include "analysis_frame.h"
 #include "src/frameworks/gpu/cuda/terminal_cuda_retirement_owner.h"
 #include "live_manual_overlay_worker.h"
 #include "workspace_frame_signal.h"
 namespace mmltk::backend::media::live {
+class LiveAnalyzerWorker;
 struct LiveCompositorTelemetry {
  bool running = false;
  std::uint64_t frames_composited = 0;

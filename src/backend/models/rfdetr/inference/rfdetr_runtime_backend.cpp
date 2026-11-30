@@ -29,7 +29,7 @@ module;
 #include "src/backend/models/rfdetr/core/detection_types.h"
 #include "src/backend/models/rfdetr/core/sample_output.h"
 #include "src/backend/models/rfdetr/core/postprocess.h"
-#include "src/backend/ml/runtime/analysis_provider.h"
+#include "src/backend/ml/runtime/analysis_storage.h"
 #include "src/backend/ml/runtime/backend_factory.h"
 #include "src/backend/ml/runtime/tensorrt_runtime.h"
 #include "src/backend/models/rfdetr/contract/artifacts.h"
@@ -122,13 +122,6 @@ void validate_static_resolution(const runtime::RuntimeModelInfo& model, std::uin
  if (height <= 0 || width <= 0 || height != width) { throw std::invalid_argument("RF-DETR input must be statically square"); }
  if (requested != 0U && (height != static_cast<std::int64_t>(requested) || width != static_cast<std::int64_t>(requested))) {
   throw std::invalid_argument("RF-DETR artifact resolution does not match the request");
- }
-}
-void validate_annotation_buffer(const runtime::AnalysisDeviceBuffer& buffer, runtime::AnalysisElementType type, std::size_t bytes, std::uint8_t rank, std::uint32_t leading_extent,
- std::uint32_t terminal_extent, const char* semantic) {
- if (buffer.address == 0U || buffer.element_type != type || buffer.capacity_bytes < bytes || buffer.shape.rank != rank || buffer.shape.extents[0] < leading_extent ||
-     (rank == 2U && buffer.shape.extents[1] != terminal_extent)) {
-  throw std::invalid_argument(std::string("RF-DETR ") + semantic + " storage is incompatible");
  }
 }
 }  // namespace
@@ -337,10 +330,16 @@ runtime::RuntimeSubmission RfdetrRuntimeBackend::Run(
    annotation.source_region.width, annotation.source_region.height, annotation.masks.address != 0U, state_->layout->eligible_count())
                          .candidates;
   if (!annotation.source_region.valid()) { throw std::invalid_argument("RF-DETR annotation region or capacity is invalid"); }
-  if (capacity != 0U) validate_annotation_buffer(annotation.boxes_xyxy, runtime::AnalysisElementType::Float32, capacity * 4U * sizeof(float), 2U, static_cast<std::uint32_t>(capacity), 4U, "box");
-  if (capacity != 0U)
-   validate_annotation_buffer(annotation.class_references, runtime::AnalysisElementType::Int32, capacity * sizeof(std::int32_t), 1U, static_cast<std::uint32_t>(capacity), 0U, "category");
-  if (capacity != 0U) validate_annotation_buffer(annotation.confidences, runtime::AnalysisElementType::Float32, capacity * sizeof(float), 1U, static_cast<std::uint32_t>(capacity), 0U, "confidence");
+  if (capacity) {
+   const runtime::AnalysisOutputCapacity needed{static_cast<std::uint32_t>(capacity)};
+   runtime::visit_analysis_planes(annotation, [&]<std::meta::info Member>(runtime::AnalysisPlaneRule rule, const runtime::AnalysisDeviceBuffer& plane) {
+    if constexpr (runtime::analysis_plane_rule<Member>.head == runtime::AnalysisPlaneHead::Required || runtime::analysis_plane_rule<Member>.head == runtime::AnalysisPlaneHead::Colors) {
+     if (rule.head == runtime::AnalysisPlaneHead::Colors && !plane.address) return;
+     if (!plane.covers(rule.describe(needed), runtime::AnalysisExtent::Prefix))
+      throw std::invalid_argument(std::string("RF-DETR incompatible annotation plane: ") + std::define_static_string(std::meta::identifier_of(Member)));
+    }
+   });
+  }
   annotation.count.Reset();
   annotation.masks_available = false;
   annotation.keypoints_available = false;
@@ -401,6 +400,7 @@ runtime::RuntimeSubmission RfdetrRuntimeBackend::Run(
    const auto& roles = bound_owner.state_->resolved_roles;
    const auto& logits = bound_call.outputs->tensors[*roles.index<RfdetrOutputRole::Logits>()];
    for (std::size_t index = 0U; index < bound_call.annotations.size(); ++index) {
+    using Storage = runtime::AnalysisAnnotationStorage;
     auto& annotation = bound_call.annotations[index];
     const auto limit = std::min({bound_owner.maximum_detections_, annotation.value_capacity, static_cast<std::size_t>(logits.size(1) * logits.size(2))});
     if (limit == 0 || bound_owner.state_->layout->eligible_count() == 0) {
@@ -462,9 +462,9 @@ runtime::RuntimeSubmission RfdetrRuntimeBackend::Run(
      const auto& logits = *selected.mask_logits;
      const auto queries = selected.query_indices.flatten();
      const auto h = logits.size(2), w = logits.size(3);
-     if (annotation.masks.element_type != bound_owner.state_->analysis_capacity.mask_type || annotation.masks.shape.rank != 3 ||
-         annotation.masks.shape.extents[0] < queries.numel() || annotation.masks.shape.extents[1] != h || annotation.masks.shape.extents[2] != w ||
-         annotation.masks.capacity_bytes < static_cast<std::size_t>(queries.numel() * h * w) * logits.element_size())
+     auto needed = bound_owner.state_->analysis_capacity;
+     needed.candidates = mmltk::common::math::checked_cast<std::uint32_t>(queries.numel(), "invalid selected RF-DETR mask count");
+     if (h != needed.mask_height || w != needed.mask_width || !annotation.masks.covers(runtime::analysis_plane_rule<^^Storage::masks>.describe(needed), runtime::AnalysisExtent::Prefix))
       throw std::invalid_argument("RF-DETR selected mask logits exceed retained storage");
      auto target = torch::from_blob(reinterpret_cast<void*>(annotation.masks.address), {queries.numel(), h, w}, logits.options());
      at::index_select_out(target, logits.squeeze(0), 0, queries);
@@ -477,17 +477,15 @@ runtime::RuntimeSubmission RfdetrRuntimeBackend::Run(
     const auto count = static_cast<std::size_t>(scores.size(0));
     if (count == 0U) continue;
     const auto cuda_options = torch::TensorOptions().device(torch::kCUDA, bound_device);
-    const std::array<std::int64_t, 2> boxes_shape{static_cast<std::int64_t>(count), 4};
-    const std::array<std::int64_t, 1> values_shape{static_cast<std::int64_t>(count)};
-    torch::from_blob(reinterpret_cast<void*>(annotation.boxes_xyxy.address), at::IntArrayRef{boxes_shape}, cuda_options.dtype(at::kFloat)).copy_(xyxy);
-    torch::from_blob(reinterpret_cast<void*>(annotation.class_references.address), at::IntArrayRef{values_shape}, cuda_options.dtype(at::kInt)).copy_(labels);
-    torch::from_blob(reinterpret_cast<void*>(annotation.confidences.address), at::IntArrayRef{values_shape}, cuda_options.dtype(at::kFloat)).copy_(scores.to(at::kFloat));
+    torch::from_blob(reinterpret_cast<void*>(annotation.boxes_xyxy.address), xyxy.sizes(), cuda_options.dtype(at::kFloat)).copy_(xyxy);
+    torch::from_blob(reinterpret_cast<void*>(annotation.class_references.address), labels.sizes(), cuda_options.dtype(at::kInt)).copy_(labels);
+    torch::from_blob(reinterpret_cast<void*>(annotation.confidences.address), scores.sizes(), cuda_options.dtype(at::kFloat)).copy_(scores.to(at::kFloat));
     if (processed.masks && annotation.masks.address != 0U) {
-     const auto bytes = count * region.width * region.height;
-     validate_annotation_buffer(annotation.masks, runtime::AnalysisElementType::Uint8, bytes, 3U, static_cast<std::uint32_t>(annotation.value_capacity), region.height, "mask");
-     if (annotation.masks.shape.extents[1] != region.height || annotation.masks.shape.extents[2] != region.width) throw std::invalid_argument("RF-DETR mask storage has wrong geometry");
-     const std::array<std::int64_t, 3> mask_shape{static_cast<std::int64_t>(count), region.height, region.width};
-     torch::from_blob(reinterpret_cast<void*>(annotation.masks.address), at::IntArrayRef{mask_shape}, cuda_options.dtype(torch::kUInt8)).copy_((*processed.masks)[0]);
+     const runtime::AnalysisOutputCapacity needed{static_cast<std::uint32_t>(count), 0, region.width, region.height};
+     if (annotation.masks.shape.extents[0] < annotation.value_capacity || !annotation.masks.covers(runtime::analysis_plane_rule<^^Storage::masks>.describe(needed), runtime::AnalysisExtent::Prefix))
+      throw std::invalid_argument("RF-DETR mask storage has wrong geometry or capacity");
+     const auto masks = (*processed.masks)[0];
+     torch::from_blob(reinterpret_cast<void*>(annotation.masks.address), masks.sizes(), cuda_options.dtype(torch::kUInt8)).copy_(masks);
      annotation.masks_available = true;
     }
     if (annotation.colors_rgb.address != 0U) {

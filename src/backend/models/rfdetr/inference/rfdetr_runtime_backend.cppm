@@ -11,7 +11,7 @@ module;
 #include <stdexcept>
 #include <string>
 #include <vector>
-#include "src/backend/ml/runtime/analysis_provider.h"
+#include "src/backend/ml/runtime/analysis_storage.h"
 #include "src/backend/ml/runtime/backend_factory.h"
 #include "src/backend/ml/runtime/tensorrt_runtime.h"
 #include "src/backend/models/rfdetr/contract/artifacts.h"

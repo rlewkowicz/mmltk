@@ -75,6 +75,24 @@ namespace launch = detail::draw_launch;
  const std::int64_t pixels = static_cast<std::int64_t>(width) * height;
  return pixels <= std::numeric_limits<int>::max() && instance_count <= std::numeric_limits<int>::max() / pixels;
 }
+[[nodiscard]] bool overlay_extent_fits(const MutableBytes& overlay) noexcept {
+ if (!overlay.valid(4U)) return false;
+ const auto base = reinterpret_cast<std::uintptr_t>(overlay.pixels);
+ const auto available = std::numeric_limits<std::uintptr_t>::max() - base + 1U;
+ const auto row = static_cast<std::size_t>(overlay.width) * 4U;
+ return row <= available && static_cast<std::size_t>(overlay.height - 1) <= (available - row) / overlay.pitch_bytes;
+}
+[[nodiscard]] bool overlay_mask_fits(const InstanceOverlayRgbaWork& work) noexcept {
+ const auto& logits = work.mask_logits;
+ if (!logits.values && !work.masks) return true;
+ const auto width = logits.values ? logits.width : static_cast<std::uint32_t>(work.overlay.width);
+ const auto height = logits.values ? logits.height : static_cast<std::uint32_t>(work.overlay.height);
+ if (!width || !height) return false;
+ const auto scalar = logits.values ? (logits.half ? sizeof(__half) : sizeof(float)) : sizeof(bool);
+ const auto base = reinterpret_cast<std::uintptr_t>(logits.values ? logits.values : work.masks);
+ const auto available = std::numeric_limits<std::uintptr_t>::max() - base + 1U;
+ return static_cast<std::size_t>(work.instances.instance_count) <= available / scalar / width / height;
+}
 [[nodiscard]] bool squared_extent_fits(const int value) noexcept {
  constexpr int kMaxSquaredExtent = 46340;
  return value > 0 && value <= kMaxSquaredExtent;
@@ -133,7 +151,7 @@ std::int32_t raster_mask_boxes_bgr(const MaskBoxLabelBgrWork& work) noexcept {
 }
 std::int32_t raster_instance_overlay_rgba(const InstanceOverlayRgbaWork& work) noexcept {
  if (work.instances.instance_count == 0) return cudaSuccess;
- if (!work.overlay.valid(4U) || !box_inputs_valid(work.instances) || work.box_thickness < 0 || !indexed_instances_fit(work.instances.instance_count, work.overlay.width, work.overlay.height) ||
+ if (!overlay_extent_fits(work.overlay) || !box_inputs_valid(work.instances) || work.box_thickness < 0 || !overlay_mask_fits(work) ||
      !work.stream) {
   return cudaErrorInvalidValue;
  }

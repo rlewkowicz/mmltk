@@ -11,12 +11,12 @@ struct MaskLogits final {
  std::uint32_t width{}, height{};
  bool half{};
  [[nodiscard]] __host__ __device__ bool contains(std::size_t instance, unsigned x, unsigned y, unsigned source_width, unsigned source_height) const noexcept {
+  if (!values || !width || !height || x >= source_width || y >= source_height) return false;
   const auto axis = [](unsigned i, unsigned from, unsigned to, unsigned& a, unsigned& b) {
    const float coordinate = (float(i) + .5F) * (float(to) / float(from)) - .5F;
    const float clamped = coordinate > 0 ? coordinate : 0;
-   a = static_cast<unsigned>(clamped);
-   if (a >= to) a = to - 1;
-   b = a + 1 < to ? a + 1 : a;
+   a = clamped >= static_cast<float>(to) ? to - 1 : static_cast<unsigned>(clamped);
+   b = a < to - 1 ? a + 1 : a;
    return clamped - float(a);
   };
   unsigned x0,x1,y0,y1;

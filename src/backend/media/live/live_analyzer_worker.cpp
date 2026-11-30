@@ -1,4 +1,5 @@
 #include "detail/live_analyzer_worker.h"
+#include "src/backend/ml/runtime/analysis_provider.h"
 #include "src/common/system/execution_policy.h"
 #include "src/common/types/exception_message.h"
 #include "src/frameworks/gpu/cuda/cuda_error.h"
@@ -8,7 +9,6 @@
 #include <algorithm>
 #include <array>
 #include <cstdlib>
-#include <initializer_list>
 #include <iterator>
 #include <limits>
 #include <span>
@@ -34,44 +34,30 @@ struct AnalysisStorage {
   output.keypoint_capacity = limits.joints;
   if (!limits.candidates) return;
   std::size_t total = 0;
-  auto layout = [&](void* base) {
-   total = 0;
-   const auto plane = [&](std::initializer_list<std::uint32_t> shape, runtime::AnalysisElementType type) {
-    runtime::AnalysisDeviceBuffer result{.shape = {.rank = static_cast<std::uint8_t>(shape.size())}, .element_type = type};
-    constexpr auto maximum = std::numeric_limits<std::size_t>::max();
-    if (total > maximum - 7) throw std::length_error("Live analysis alignment exceeds addressable capacity");
-    const auto offset = (total + 7U) & ~std::size_t{7};
-    std::size_t size = type == runtime::AnalysisElementType::Uint8 ? 1 : type == runtime::AnalysisElementType::Float16 ? 2 : 4;
-    std::size_t axis = 0;
-    for (auto n : shape) {
-     if (!n || n > (maximum - offset) / size) throw std::length_error("Live analysis storage exceeds addressable capacity");
-     size *= n;
-     result.shape.extents[axis++] = n;
-    }
-    total = offset + size;
-    result.address = reinterpret_cast<std::uintptr_t>(base) + offset;
-    result.capacity_bytes = size;
-    return result;
-   };
-   using enum runtime::AnalysisElementType;
-   const auto n = limits.candidates;
-   output.boxes_xyxy = plane({n, 4}, Float32);
-   output.class_references = plane({n}, Int32);
-   output.confidences = plane({n}, Float32);
-   output.colors_rgb = plane({n, 3}, Uint8);
-   if (limits.mask_width) output.masks = plane({n, limits.mask_height, limits.mask_width}, limits.mask_type);
-   if (limits.joints) {
-    output.keypoints = plane({n, limits.joints, runtime::kAnalysisKeypointChannels}, Float32);
-    output.keypoint_counts = plane({n}, Int32);
+  runtime::visit_analysis_planes(output, [&]<std::meta::info>(runtime::AnalysisPlaneRule rule, runtime::AnalysisDeviceBuffer& plane) {
+   if (rule.head == runtime::AnalysisPlaneHead::Keypoints && !limits.joints) return;
+   if (rule.head == runtime::AnalysisPlaneHead::Masks) {
+    if (!limits.mask_width) return;
+    if (limits.mask_type == runtime::AnalysisElementType::Uint8 && (limits.mask_width != area.width || limits.mask_height != area.height))
+     throw std::invalid_argument("Live byte masks require source resolution");
    }
-  };
+   constexpr auto maximum = std::numeric_limits<std::size_t>::max();
+   if (total > maximum - 7) throw std::length_error("Live analysis alignment exceeds addressable capacity");
+   const auto offset = (total + 7U) & ~std::size_t{7};
+   plane = rule.describe(limits, offset);
+   if (!plane.capacity_bytes || plane.capacity_bytes > maximum - offset) throw std::length_error("Live analysis storage exceeds addressable capacity");
+   total = offset + plane.capacity_bytes;
+  });
   auto& allocation = storage.handles().allocation;
-  layout(allocation.active());
-  if (total <= capacity) return;
-  gpu::ensure_cuda_ok(allocation.AllocateCandidate([total](void*& bytes) { return cudaMalloc(&bytes, total); }).failure, "allocate Live analysis storage");
-  gpu::ensure_cuda_ok(allocation.PromoteCandidate([](void* bytes) { return cudaFree(bytes); }).failure, "replace Live analysis storage");
-  capacity = total;
-  layout(allocation.active());
+  if (total > capacity) {
+   gpu::ensure_cuda_ok(allocation.AllocateCandidate([total](void*& bytes) { return cudaMalloc(&bytes, total); }).failure, "allocate Live analysis storage");
+   gpu::ensure_cuda_ok(allocation.PromoteCandidate([](void* bytes) { return cudaFree(bytes); }).failure, "replace Live analysis storage");
+   capacity = total;
+  }
+  const auto base = reinterpret_cast<std::uintptr_t>(allocation.active());
+  runtime::visit_analysis_planes(output, [&]<std::meta::info>(runtime::AnalysisPlaneRule, runtime::AnalysisDeviceBuffer& plane) {
+   if (plane.capacity_bytes) plane.address += base;
+  });
  }
 };
 struct AnalysisLane {

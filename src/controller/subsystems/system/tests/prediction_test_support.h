@@ -1,7 +1,7 @@
 #pragma once
 #include <cuda.h>
 #include <cuda_runtime_api.h>
-#include "src/backend/ml/runtime/analysis_provider.h"
+#include "src/backend/ml/runtime/analysis_storage.h"
 #include "src/backend/data/catalog/class_catalog.h"
 #include "src/test_support/async_test_utils.hpp"
 #include "src/controller/subsystems/validate/validation_system.h"

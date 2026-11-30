@@ -1,5 +1,6 @@
 #pragma once
 #include "src/frameworks/gpu/memory/pinned_host_buffer.h"
+#include <array>
 #include <cstddef>
 #include <cstdint>
 #include <functional>
@@ -10,7 +11,7 @@
 #include <string_view>
 #include <vector>
 #include "src/backend/media/video/video_media.h"
-#include "src/backend/ml/runtime/analysis_provider.h"
+#include "src/backend/ml/runtime/analysis_storage.h"
 #include "src/backend/models/rfdetr/contract/artifacts.h"
 #include "src/backend/models/rfdetr/contract/execution_plan.h"
 #include "src/backend/models/rfdetr/core/evaluation.h"

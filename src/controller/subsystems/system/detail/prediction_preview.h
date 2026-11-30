@@ -12,7 +12,7 @@
 #include <span>
 #include <string>
 #include <vector>
-#include "src/backend/ml/runtime/analysis_provider.h"
+#include "src/backend/ml/runtime/analysis_storage.h"
 #include "src/backend/models/rfdetr/core/evaluation.h"
 #include "src/controller/presentation/visual_system_types.h"
 #include "src/controller/presentation/visual_document.h"

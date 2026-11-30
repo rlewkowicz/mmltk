@@ -1,6 +1,7 @@
 #pragma once
 #include "live_device_types.h"
-#include "src/backend/ml/runtime/analysis_provider.h"
+#include "src/backend/ml/runtime/analysis_storage.h"
+#include <cstdint>
 #include <memory>
 namespace mmltk::backend::media::live {
 struct LiveAnalyzedInput {

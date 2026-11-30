@@ -1,5 +1,7 @@
 #include "src/backend/ml/torch/tests/catch_support.h"
 #include "src/backend/models/rfdetr/inference/keypoint_delivery.h"
+#include "src/backend/models/rfdetr/core/postprocess.h"
+#include "src/backend/ml/runtime/analysis_provider.h"
 #include "src/backend/models/rfdetr/contract/preset_catalog.h"
 #include "src/frameworks/gpu/tests/terminal_retirement_fixture.h"
 #include "src/backend/models/rfdetr/training/detail/training_artifact.h"
@@ -1030,6 +1032,30 @@ TEST_CASE("bbox-only runtime consumers do not turn mask capacity into demand", "
   CHECK(labels[0].item<int>() == 0);
   CHECK(labels[1].item<int>() == 1);
  };
+ SECTION("direct writes accept a leading extent larger than their writable prefix") {
+  for (auto* plane : {&annotations[0].boxes_xyxy, &annotations[0].class_references, &annotations[0].confidences, &annotations[0].masks})
+   plane->shape.extents[0] = 5;
+ }
+ SECTION("direct writes reject malformed trailing extents and undersized color storage") {
+  auto& output = annotations[0];
+  ++output.boxes_xyxy.shape.extents[1];
+  CHECK_THROWS_AS(backend->Run(input_buffer, annotations), std::invalid_argument);
+  --output.boxes_xyxy.shape.extents[1];
+  output.colors_rgb = {reinterpret_cast<std::uintptr_t>(labels.data_ptr()), 5, {2, {2, 3}}, runtime::AnalysisElementType::Uint8};
+  CHECK_THROWS_AS(backend->Run(input_buffer, annotations), std::invalid_argument);
+  output.colors_rgb = {};
+ }
+ SECTION("separately selected logits leave the caller's mask plane untouched") {
+  std::array<rfdetr::RfdetrOutputSelection, 1> separate;
+  annotations[0].masks.shape.extents[2] = 1;
+  auto submission = backend->Run(input_buffer, annotations, separate, true);
+  backend->ReleaseAfterCompletion(std::move(submission));
+  REQUIRE(cudaStreamSynchronize(stream) == cudaSuccess);
+  REQUIRE(separate[0].mask_logits);
+  CHECK_FALSE(annotations[0].masks_available);
+  CHECK(masks.eq(77).all().item<bool>());
+  annotations[0].masks.shape.extents[2] = 2;
+ }
  SECTION("abandonment settles the pending count before releasing submission custody") {
   {
    auto abandoned = backend->Run(input_buffer, annotations, {}, false);
@@ -1795,7 +1821,9 @@ TEST_CASE("Analysis providers distinguish empty known and pending counts", "[mod
  namespace runtime = mmltk::backend::ml::runtime;
  class Provider final : public runtime::AnalysisProvider {
  public:
+  std::size_t calls = 0;
   bool asynchronous = false;
+  bool advertise_masks = false;
   bool fail = false;
   bool retired = false;
   std::stop_source* cancel = nullptr;
@@ -1804,7 +1832,9 @@ TEST_CASE("Analysis providers distinguish empty known and pending counts", "[mod
   std::shared_ptr<std::int64_t> host_ = std::make_shared<std::int64_t>(1);
   runtime::AnalysisAnnotationStorage* output_ = nullptr;
   ProviderWorkResult DoAnalyze(const runtime::AnalysisRequest& request) noexcept override {
+   ++calls;
    output_ = &request.annotations.front();
+   output_->masks_available = advertise_masks;
    if (asynchronous)
     output_->count.PublishPending(host_.get(), host_.get(), host_, output_->value_capacity);
    else
@@ -1845,6 +1875,43 @@ TEST_CASE("Analysis providers distinguish empty known and pending counts", "[mod
   .identity = {1, 1}, .source = source, .source_ready = {.device = 0, .event = 1, .producer_stream = 1}, .regions = {&region, 1}, .annotations = {&output, 1}, .cancellation = cancellation.get_token()
  };
  auto provider = std::make_shared<Provider>();
+ SECTION("an advertised result head needs initialized storage") {
+  provider->advertise_masks = true;
+  CHECK(provider->Analyze(request).terminal() == runtime::AnalysisTerminal::ExecutionFailure);
+  CHECK(provider->retired);
+ }
+ SECTION("exact provider input with pitched image storage") {
+  request.source.pitch_bytes = 8;
+  CHECK(provider->Analyze(request).terminal() == runtime::AnalysisTerminal::InvalidInput);
+  request.source.pixels.capacity_bytes = 8;
+  ++output.boxes_xyxy.shape.extents[0];
+  CHECK(provider->Analyze(request).terminal() == runtime::AnalysisTerminal::InvalidInput);
+  --output.boxes_xyxy.shape.extents[0];
+  auto result = provider->Analyze(request);
+  REQUIRE(result.terminal() == runtime::AnalysisTerminal::Completed);
+  CHECK(provider->ReleaseAfterCompletion(std::move(result)));
+ }
+ SECTION("padded multirow input checks its final active byte") {
+  const runtime::AnalysisRegion padded_region{.width = 1, .height = 2};
+  request.regions = {&padded_region, 1};
+  output.source_region = padded_region;
+  request.source.height = 2;
+  request.source.pixels.shape.extents[0] = 2;
+  request.source.pitch_bytes = 8;
+  request.source.pixels.capacity_bytes = 16;
+  const auto last_address = std::numeric_limits<std::uintptr_t>::max();
+  // Six packed bytes fit, but the second active row does not.
+  request.source.pixels.address = last_address - 5;
+  CHECK(provider->Analyze(request).terminal() == runtime::AnalysisTerminal::InvalidInput);
+  CHECK(provider->calls == 0);
+  CHECK(output.count.empty());
+  // Eleven accessed bytes fit; unused padding in the final row is not read.
+  request.source.pixels.address = last_address - 10;
+  auto result = provider->Analyze(request);
+  REQUIRE(result.terminal() == runtime::AnalysisTerminal::Completed);
+  CHECK(provider->calls == 1);
+  CHECK(provider->ReleaseAfterCompletion(std::move(result)));
+ }
  SECTION("bounded caller joint storage") {
   output.keypoint_capacity = 2;
   output.keypoints = {.address = 1, .capacity_bytes = 2 * sizeof(runtime::AnalysisKeypoint), .shape = {.rank = 3, .extents = {1, 2, static_cast<uint32_t>(runtime::kAnalysisKeypointChannels)}}};
@@ -2632,6 +2699,7 @@ TEST_CASE("Caller-owned joint planes preserve source coordinates covariance coun
  };
  output.keypoint_counts = {reinterpret_cast<std::uintptr_t>(counts.data_ptr()), counts.nbytes(), {1U, {2U}}, runtime::AnalysisElementType::Int32};
  for (int pass = 0; pass < 2; ++pass) {
+  output.keypoints.shape.extents[0] = output.keypoint_counts.shape.extents[0] = 2 + pass;
   rfdetr::write_analysis_keypoints(selected, output);
   REQUIRE(output.keypoints_available);
   const auto host = product.cpu();

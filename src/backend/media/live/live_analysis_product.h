@@ -1,7 +1,7 @@
 #pragma once
 #include "src/backend/media/live/live_frame_id.h"
 #include "src/backend/data/catalog/class_catalog.h"
-#include "src/backend/ml/runtime/analysis_provider.h"
+#include "src/backend/ml/runtime/analysis_storage.h"
 #include <array>
 #include "src/frameworks/gpu/memory/pinned_host_buffer.h"
 #include <cstddef>

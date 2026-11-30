@@ -3,7 +3,7 @@
 #include <exception>
 #include <string>
 #include <utility>
-#include "src/backend/ml/runtime/analysis_provider.h"
+#include "src/backend/ml/runtime/analysis_storage.h"
 #include "src/backend/ml/runtime/backend_factory.h"
 namespace mmltk::backend::models::rfdetr {
 // One optional current-frame transaction. Its caller retains the actual tensor

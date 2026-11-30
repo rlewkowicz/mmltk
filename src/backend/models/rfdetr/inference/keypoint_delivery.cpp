@@ -1,4 +1,5 @@
 #include "keypoint_delivery.h"
+#include "src/backend/models/rfdetr/core/postprocess.h"
 #include <limits>
 #include <stdexcept>
 namespace mmltk::backend::models::rfdetr {
@@ -9,12 +10,13 @@ void write_analysis_keypoints(const PostprocessedSelection& selected, mmltk::bac
  const auto& source = *selected.keypoints;
  const auto count = source.size(1), joints = source.size(2);
  if (!annotation.keypoint_capacity) return;  // Semantic-only delivery retains the selected native packet.
- if (source.size(0) != 1 || annotation.keypoint_capacity != joints || annotation.value_capacity < static_cast<size_t>(count) || !annotation.keypoints.address || !annotation.keypoint_counts.address ||
-     annotation.keypoints.element_type != runtime::AnalysisElementType::Float32 || annotation.keypoint_counts.element_type != runtime::AnalysisElementType::Int32 ||
-     annotation.keypoints.shape.rank != 3 || annotation.keypoints.shape.extents[0] < count || annotation.keypoints.shape.extents[1] != joints ||
-     annotation.keypoints.shape.extents[2] != runtime::kAnalysisKeypointChannels || annotation.keypoint_counts.shape.rank != 1 || annotation.keypoint_counts.shape.extents[0] < count ||
-     annotation.keypoints.capacity_bytes < checked_prediction_extent(count, joints * sizeof(runtime::AnalysisKeypoint), kMaximumPredictionTensorBytes) ||
-     annotation.keypoint_counts.capacity_bytes < static_cast<size_t>(count) * sizeof(int32_t))
+ using Storage = runtime::AnalysisAnnotationStorage;
+ if (source.size(0) != 1 || annotation.keypoint_capacity != joints || count <= 0 || count > std::numeric_limits<std::uint32_t>::max() || annotation.value_capacity < static_cast<std::size_t>(count))
+  throw std::invalid_argument("analysis keypoint storage disagrees with admitted schema/capacity");
+ const runtime::AnalysisOutputCapacity capacity{static_cast<std::uint32_t>(count), annotation.keypoint_capacity};
+ const auto points_plane = runtime::analysis_plane_rule<^^Storage::keypoints>.describe(capacity);
+ if (points_plane.capacity_bytes > kMaximumPredictionTensorBytes || !annotation.keypoints.covers(points_plane, runtime::AnalysisExtent::Prefix) ||
+     !annotation.keypoint_counts.covers(runtime::analysis_plane_rule<^^Storage::keypoint_counts>.describe(capacity), runtime::AnalysisExtent::Prefix))
   throw std::invalid_argument("analysis keypoint storage disagrees with admitted schema/capacity");
  using Packet = KeypointPredictionPacket;
  using Product = ReflectedTensorPacket<runtime::AnalysisKeypoint>;

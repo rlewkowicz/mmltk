@@ -9,6 +9,7 @@
 #include <memory>
 #include "src/test_support/cuda_test_utils.hpp"
 #include "src/backend/imaging/raster/image_containment.h"
+#include "src/backend/imaging/raster/mask_logits.h"
 #include "src/backend/imaging/raster/skeleton_projection.h"
 #include <limits>
 import mmltk.backend.imaging.raster;
@@ -69,6 +70,76 @@ TEST_CASE("validation adds completed layers once with unchanged alpha and ordina
  CHECK(draw(false, true) == std::array<std::uint8_t, 16>{70, 80, 90, 96, 70, 80, 90, 96, 0, 0, 0, 0, 70, 80, 90, 96});
  input.count = 0;
  CHECK(draw(false, true) == std::array<std::uint8_t, 16>{});
+ SECTION("4K boxes and compact masks admit the static capacity with an empty device count") {
+  constexpr int width = 3840, height = 2160, candidates = 259;
+  using Pixels = std::array<std::uint8_t, std::size_t(width) * height * 4>;
+  struct Candidates {
+   float boxes[candidates * 4]{}, masks[candidates * 2]{};
+   std::uint8_t colors[candidates * 3]{};
+   int labels[candidates]{};
+   std::int64_t count{};
+  };
+  auto image = mmltk::testsupport::allocate_cuda_test_object<Pixels>();
+  auto planes = mmltk::testsupport::allocate_cuda_test_object<Candidates>();
+  REQUIRE(cudaMemsetAsync(planes.get(), 0, sizeof(Candidates), stream.get()) == cudaSuccess);
+  raster::InstanceOverlayRgbaWork work{
+   .overlay = {reinterpret_cast<std::uint8_t*>(image.get()), width * 4, width, height},
+   .instances = {planes->boxes, planes->colors, planes->labels, candidates, &planes->count},
+   .box_thickness = 1, .stream = {stream.get()}};
+  REQUIRE(raster::raster_instance_overlay_rgba(work) == cudaSuccess);
+  work.mask_logits = {planes->masks, 2, 1, false};
+  REQUIRE(raster::raster_instance_overlay_rgba(work) == cudaSuccess);
+  REQUIRE(cudaStreamSynchronize(stream.get()) == cudaSuccess);
+  work.overlay.pitch_bytes = std::numeric_limits<std::size_t>::max();
+  CHECK(raster::raster_instance_overlay_rgba(work) == cudaErrorInvalidValue);
+  work.overlay.pitch_bytes = width * 4;
+  work.mask_logits.width = 0;
+  CHECK(raster::raster_instance_overlay_rgba(work) == cudaErrorInvalidValue);
+  work.mask_logits.width = work.mask_logits.height = std::numeric_limits<std::uint32_t>::max();
+  CHECK(raster::raster_instance_overlay_rgba(work) == cudaErrorInvalidValue);
+ }
+ SECTION("dense bytes and model-resolution FP16 and FP32 agree at pixel centers and edges") {
+  constexpr int width = 5, height = 3, pitch = width * 4 + 3;
+  constexpr std::array<bool, width * height> membership{
+   false, false, false, true, true,
+   false, false, false, false, false,
+   true, true, false, false, false};
+  struct Samples {
+   std::uint8_t pixels[pitch * height]{};
+   float boxes[8]{}, logits[8]{-1, -1, -1, -1, -1, 1, 1, -1};
+   __half half[8]{};
+   bool dense[2 * width * height]{};
+   std::uint8_t colors[6]{0, 0, 0, 11, 23, 35};
+   int labels[2]{};
+  } samples;
+  std::copy(membership.begin(), membership.end(), samples.dense + membership.size());
+  for (std::size_t i = 0; i < 8; ++i) samples.half[i] = __float2half_rn(samples.logits[i]);
+  std::fill_n(samples.pixels, sizeof(samples.pixels), 0xAD);
+  auto planes = mmltk::testsupport::allocate_cuda_test_object<Samples>();
+  for (const auto representation : {0, 1, 2}) {
+   CAPTURE(representation);
+   REQUIRE(cudaMemcpyAsync(planes.get(), &samples, sizeof(samples), cudaMemcpyHostToDevice, stream.get()) == cudaSuccess);
+   const bool half = representation == 1;
+   const void* logits = half ? static_cast<const void*>(planes->half) : planes->logits;
+   const raster::MaskLogits host{half ? static_cast<const void*>(samples.half) : samples.logits, 2, 2, half};
+   REQUIRE(raster::raster_instance_overlay_rgba(
+     {.overlay = {planes->pixels, pitch, width, height}, .instances = {planes->boxes, planes->colors, planes->labels, 2},
+      .masks = representation == 0 ? planes->dense : nullptr, .mask_alpha = 61, .box_thickness = 0, .stream = {stream.get()}, .labels = false,
+      .mask_logits = {representation == 0 ? nullptr : logits, 2, 2, half}}) == cudaSuccess);
+   std::array<std::uint8_t, pitch * height> actual{};
+   REQUIRE(cudaMemcpyAsync(actual.data(), planes->pixels, actual.size(), cudaMemcpyDeviceToHost, stream.get()) == cudaSuccess);
+   REQUIRE(cudaStreamSynchronize(stream.get()) == cudaSuccess);
+   for (int y = 0; y < height; ++y) {
+    CHECK(actual[(y + 1) * pitch - 1] == 0xAD);
+    for (int x = 0; x < width; ++x) {
+     const bool inside = membership[y * width + x];
+     if (representation) CHECK(host.contains(1, x, y, width, height) == inside);
+     const auto expected = inside ? std::array<std::uint8_t, 4>{11, 23, 35, 61} : std::array<std::uint8_t, 4>{};
+     CHECK(std::equal(expected.begin(), expected.end(), actual.begin() + y * pitch + x * 4));
+    }
+   }
+  }
+ }
 }
 TEST_CASE("overwrite raster agrees with forward host painting for overlaps labels and hidden layers", "[raster][cuda][validation]") {
  if (!mmltk::testsupport::checked_cuda_device_count()) SKIP("no CUDA device available");

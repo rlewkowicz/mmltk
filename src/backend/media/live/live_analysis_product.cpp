@@ -39,10 +39,6 @@ std::shared_ptr<void> allocate_pages(std::size_t bytes, LiveAnalysisProduct::Sto
 cudaError_t copy_device(void* destination, const void* source, std::size_t bytes, std::uintptr_t stream) noexcept {
  return cudaMemcpyAsync(destination, source, bytes, cudaMemcpyDeviceToHost, reinterpret_cast<cudaStream_t>(stream));
 }
-std::size_t product(std::size_t left, std::size_t right) {
- if (left && right > kMaximumBytes / left) throw std::invalid_argument("Live analysis payload exceeds bounded storage");
- return left * right;
-}
 template <class T>
 struct IsSpan : std::false_type {};
 template <class T, std::size_t N>
@@ -54,6 +50,11 @@ void visit_spans(LiveAnalysisRegion& region, Visitor&& visitor) {
  template for (constexpr auto member : std::define_static_array(std::meta::nonstatic_data_members_of(^^LiveAnalysisRegion, std::meta::access_context::current()))) {
   if constexpr (IsSpan<typename[:std::meta::type_of(member):]>::value) visitor(region.[:member:]);
  }
+}
+consteval std::meta::info host_plane(std::meta::info source) {
+ for (const auto member : std::meta::nonstatic_data_members_of(^^LiveAnalysisRegion, std::meta::access_context::current()))
+  if (std::meta::identifier_of(member) == std::meta::identifier_of(source)) return member;
+ throw "analysis plane requires a corresponding retained Live view";
 }
 }  // namespace
 bool LiveMaskRead::contains(unsigned x, unsigned y, unsigned source_width, unsigned source_height) const noexcept {
@@ -88,10 +89,11 @@ const void* read_device_mask(int device, const void* source, std::size_t bytes, 
 }  // namespace
 LiveMaskRead LiveRetainedMasks::Read(std::size_t instance, std::unique_ptr<frameworks::gpu::PinnedHostBuffer>& scratch) const {
  if (instance >= count || !storage.custody) return {};
- const bool logits = plane.element_type == runtime::AnalysisElementType::Float32 || plane.element_type == runtime::AnalysisElementType::Float16;
  const auto w = plane.shape.extents[2], h = plane.shape.extents[1];
- const auto bytes = product(w, product(h, plane.element_type == runtime::AnalysisElementType::Float16 ? 2 : logits ? sizeof(float) : 1));
- const auto* source = reinterpret_cast<const void*>(plane.address + instance*bytes);
+ const auto bytes = plane.shape.bytes(plane.element_type, 1);
+ if (plane.shape.rank != 3 || instance >= plane.shape.extents[0] || !plane.covers(runtime::AnalysisDeviceBuffer::describe(plane.shape, plane.element_type)))
+  throw std::invalid_argument("Live retained mask exceeds its plane");
+ const auto* source = reinterpret_cast<const void*>(plane.address + instance * bytes);
  const auto read = storage.read ? storage.read : read_device_mask;
  return {read(storage.device, source, bytes, scratch), w, h, plane.element_type};
 }
@@ -136,16 +138,8 @@ struct LiveAnalysisProduct::Impl final {
   capacity = used;
  }
  template <class T>
- void plane(const runtime::AnalysisDeviceBuffer& source, std::span<const T>& destination, std::span<const std::uint32_t> shape, runtime::AnalysisElementType type, std::size_t values) {
-  std::size_t elements = 1;
-  if (source.shape.rank != shape.size() || source.element_type != type) throw std::invalid_argument("Live analysis plane rank or type differs");
-  for (std::size_t axis = 0; axis < shape.size(); ++axis) {
-   if (source.shape.extents[axis] != shape[axis]) throw std::invalid_argument("Live analysis plane shape differs");
-   elements = product(elements, shape[axis]);
-  }
-  const auto element_bytes = type == runtime::AnalysisElementType::Uint8 ? 1U : 4U;
-  const auto bytes = product(values, sizeof(T));
-  if (!source.address || source.capacity_bytes < product(elements, element_bytes)) throw std::invalid_argument("Live analysis plane capacity differs");
+ void plane(const runtime::AnalysisDeviceBuffer& source, std::span<const T>& destination, std::size_t rows) {
+  const auto bytes = source.shape.bytes(source.element_type, rows);
   const auto offset = reserve(bytes);
   plans.push_back({reinterpret_cast<const void*>(source.address), offset, bytes, &destination, [](void* view, void* address, std::size_t size) noexcept {
    *static_cast<std::span<const T>*>(view) = {static_cast<const T*>(address), size / sizeof(T)};
@@ -176,7 +170,7 @@ void LiveAnalysisProduct::PrepareDevice(LiveFrameId frame, std::uint32_t width, 
  for (const auto& annotation : source) {
   const auto& region = annotation.source_region;
   if (!region.valid() || region.width > width || region.height > height || region.x > width - region.width || region.y > height - region.height || annotation.value_capacity > kMaximumValues ||
-      !annotation.count.valid(annotation.value_capacity) || annotation.keypoint_capacity > mmltk::backend::data::catalog::kKeypointsPerClassCapacity)
+      !annotation.count.valid(annotation.value_capacity) || !annotation.valid_planes(runtime::AnalysisPlaneUse::Initialized))
    throw std::invalid_argument("Live analysis source region/count/capacity differs");
   const auto capacity = annotation.count.pending() ? annotation.value_capacity : annotation.count.value();
   impl_->building.push_back(
@@ -198,27 +192,20 @@ void LiveAnalysisProduct::PrepareDevice(LiveFrameId frame, std::uint32_t width, 
                                          annotation.class_domain != mmltk::backend::data::catalog::ClassReferenceDomain::Foreground))
    throw std::invalid_argument("Live joints require their named schema");
   if (annotation.value_capacity) {
-   const auto full = static_cast<std::uint32_t>(annotation.value_capacity);
-   const std::array values{full};
-   impl_->plane(annotation.boxes_xyxy, destination.view.boxes_xyxy, std::array{full, 4U}, runtime::AnalysisElementType::Float32, capacity);
-   impl_->plane(annotation.class_references, destination.view.class_references, values, runtime::AnalysisElementType::Int32, capacity);
-   impl_->plane(annotation.confidences, destination.view.confidences, values, runtime::AnalysisElementType::Float32, capacity);
-   impl_->plane(annotation.colors_rgb, destination.view.colors_rgb, std::array{full, 3U}, runtime::AnalysisElementType::Uint8, capacity);
-   if (annotation.masks_available) {
-    const auto& masks = annotation.masks;
-    const bool logits = masks.element_type == runtime::AnalysisElementType::Float32 || masks.element_type == runtime::AnalysisElementType::Float16;
-    const auto h = masks.shape.extents[1], w = masks.shape.extents[2];
-    if (masks.shape.rank != 3 || masks.shape.extents[0] != full || !masks.address || !w || !h ||
-        (!logits && (masks.element_type != runtime::AnalysisElementType::Uint8 || w != region.width || h != region.height)) ||
-        masks.capacity_bytes < product(full, product(w, product(h, masks.element_type == runtime::AnalysisElementType::Float16 ? 2 : logits ? sizeof(float) : 1))) || !mask_storage.custody)
-     throw std::invalid_argument("Live mask storage has no retained plane with matching capacity");
-    destination.view.masks = {masks, mask_storage};
-   }
-   if (annotation.keypoints_available) {
-    impl_->plane(annotation.keypoints, destination.view.keypoints, std::array{full, annotation.keypoint_capacity, static_cast<std::uint32_t>(runtime::kAnalysisKeypointChannels)},
-     runtime::AnalysisElementType::Float32, product(capacity, annotation.keypoint_capacity));
-    impl_->plane(annotation.keypoint_counts, destination.view.keypoint_counts, values, runtime::AnalysisElementType::Int32, capacity);
-   }
+   runtime::visit_analysis_planes(annotation, [&]<std::meta::info Member>(runtime::AnalysisPlaneRule, const runtime::AnalysisDeviceBuffer& plane) {
+    constexpr auto target = host_plane(Member);
+    constexpr auto head = runtime::analysis_plane_rule<Member>.head;
+    if constexpr (head == runtime::AnalysisPlaneHead::Masks) {
+     if (annotation.masks_available) {
+      if (!mask_storage.custody) throw std::invalid_argument("Live mask storage has no retained custody");
+      destination.view.[:target:] = {plane, mask_storage};
+     }
+    } else {
+     if constexpr (head == runtime::AnalysisPlaneHead::Keypoints)
+      if (!annotation.keypoints_available) return;
+     impl_->plane(plane, destination.view.[:target:], capacity);
+    }
+   });
   }
  }
  impl_->ensure();
