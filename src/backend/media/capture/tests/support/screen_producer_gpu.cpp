@@ -1,11 +1,19 @@
 #include "screen_producer_gpu.h"
-#include "src/backend/media/capture/screen_dma_attributes.h"
+#include "src/backend/media/capture/screen_capture_session.h"
+#include "src/backend/media/capture/tests/support/screen_capture_fixture.h"
+#include "src/backend/media/screen_egl.h"
 #include "src/common/io/scoped_fd.h"
 #define GL_GLEXT_PROTOTYPES
+#include <EGL/egl.h>
+#include <EGL/eglext.h>
 #include <GL/gl.h>
 #include <GL/glext.h>
 #include <gbm.h>
 #include <algorithm>
+#include <array>
+#include <initializer_list>
+#include <stdexcept>
+#include <string>
 #include <utility>
 #include <vector>
 namespace mmltk::backend::media::capture::test_support {
@@ -13,29 +21,31 @@ namespace {
 void require_gpu(bool success, const char* operation) {
  if (!success) throw std::runtime_error(std::string("screen producer GPU: ") + operation);
 }
-struct Binding {
- EGLDisplay display, prior_display = eglGetCurrentDisplay();
- EGLContext prior_context = eglGetCurrentContext();
- EGLSurface prior_read = eglGetCurrentSurface(EGL_READ), prior_draw = eglGetCurrentSurface(EGL_DRAW);
- EGLenum api = eglQueryAPI();
- bool bound{};
- explicit Binding(EGLDisplay target, EGLContext context) : display(target) {
-  require_gpu(eglBindAPI(EGL_OPENGL_API), "bind GL API");
-  if (!eglMakeCurrent(target, EGL_NO_SURFACE, EGL_NO_SURFACE, context)) {
-   eglBindAPI(api);
-   throw std::runtime_error("screen producer GPU: bind surfaceless context");
-  }
-  bound = true;
+void require_egl(screen_egl::Failure failure, const char* operation, screen_egl::Failure restore_failure = {}) {
+ if (!failure) return;
+ std::string message = std::string("screen producer GPU: ") + operation;
+ for (const auto cause : {failure, restore_failure}) {
+  if (cause) message += " (" + std::string(cause.operation) + ": " + std::to_string(cause.error) + ")";
  }
- bool restore() noexcept {
-  if (!bound) return true;
-  const bool detached = eglMakeCurrent(display, EGL_NO_SURFACE, EGL_NO_SURFACE, EGL_NO_CONTEXT);
-  const bool restored_api = eglBindAPI(api);
-  const bool restored_context = prior_context == EGL_NO_CONTEXT || eglMakeCurrent(prior_display, prior_draw, prior_read, prior_context);
-  bound = !(detached && restored_api && restored_context);
-  return !bound;
+ throw std::runtime_error(message);
+}
+class Binding final {
+public:
+ Binding(EGLDisplay display, EGLContext context) : thread_(display) {
+  require_egl(screen_egl::select_gl(), "bind GL API");
+  if (const auto failure = thread_.bind(context)) require_egl(failure, "bind surfaceless context", thread_.restore_api());
+ }
+ screen_egl::Failure restore() noexcept {
+  if (!needs_restore_) return {};
+  const auto failure = thread_.restore(screen_egl::AfterApiFailure::AttemptContextRestore);
+  needs_restore_ = static_cast<bool>(failure);
+  return failure;
  }
  ~Binding() { restore(); }
+
+private:
+ screen_egl::ThreadBinding thread_;
+ bool needs_restore_ = true;
 };
 constexpr char vertex[] = R"(#version 330 core
 void main() {
@@ -93,19 +103,9 @@ struct ScreenProducerGpu::Impl {
   glGenVertexArrays(1, &vao);
   glGenFramebuffers(1, &framebuffer);
   glGenTextures(1, &texture);
-  require_gpu(current.restore(), "restore context after producer initialization");
+  require_egl(current.restore(), "restore context after producer initialization");
  }
- std::vector<std::uint64_t> texture_modifiers(EGLDisplay target,unsigned fourcc) const {
-  EGLint count{};
-  if (!query(target, fourcc, 0, nullptr, nullptr, &count) || count<=0) return {};
-  std::vector<EGLuint64KHR> values(count);
-  std::vector<EGLBoolean> external(count);
-  if (!query(target,fourcc,count,values.data(),external.data(),&count)) return {};
-  std::vector<std::uint64_t> modifiers;
-  for (int i=0;i<count;++i) if (!external[i]) modifiers.push_back(values[i]);
-  return modifiers;
- }
- std::vector<std::uint64_t> shared_modifiers(unsigned fourcc) const {
+ std::vector<EGLuint64KHR> shared_modifiers(unsigned fourcc) const {
   const auto device_query = reinterpret_cast<PFNEGLQUERYDISPLAYATTRIBEXTPROC>(eglGetProcAddress("eglQueryDisplayAttribEXT"));
   EGLAttrib device{};
   if (!device_query || !device_query(display,EGL_DEVICE_EXT,&device)) return {};
@@ -118,8 +118,8 @@ struct ScreenProducerGpu::Impl {
    bool release;
    ~SampleDisplay() { if (release) eglTerminate(display); }
   } sample{sampled_display,!initialized};
-  auto modifiers = texture_modifiers(display,fourcc);
-  const auto sampled = texture_modifiers(sampled_display,fourcc);
+  auto modifiers = screen_egl::texture_modifiers(query, display, fourcc);
+  const auto sampled = screen_egl::texture_modifiers(query, sampled_display, fourcc);
   std::erase_if(modifiers,[&](auto modifier) { return std::ranges::find(sampled,modifier)==sampled.end(); });
   return modifiers;
  }
@@ -154,8 +154,8 @@ const ScreenFrame& ScreenProducerGpu::Image::layout() const { return storage_->f
 std::unique_ptr<ScreenProducerGpu::Image> ScreenProducerGpu::allocate(const MonitorPattern& p, std::optional<std::uint64_t> required) {
  Binding current(impl_->display, impl_->context);
  const auto fourcc = p.rgb ? GBM_FORMAT_XBGR8888 : GBM_FORMAT_XRGB8888;
- const auto modifiers = required ? std::vector<std::uint64_t>{*required} : impl_->shared_modifiers(fourcc);
- for (auto modifier : modifiers) {
+ const auto modifiers = required ? std::vector<EGLuint64KHR>{*required} : impl_->shared_modifiers(fourcc);
+ for (std::uint64_t modifier : modifiers) {
   auto storage = std::make_unique<Image::Storage>(*impl_);
   storage->bo = gbm_bo_create_with_modifiers2(impl_->gbm, p.width, p.height, fourcc, &modifier, 1, GBM_BO_USE_RENDERING);
   if (!storage->bo || gbm_bo_get_modifier(storage->bo) != modifier) continue;
@@ -171,7 +171,7 @@ std::unique_ptr<ScreenProducerGpu::Image> ScreenProducerGpu::allocate(const Moni
    require_gpu(storage->fds[i].get() >= 0, "export modifier plane FD");
    frame.planes[i] = {storage->fds[i].get(), gbm_bo_get_offset(storage->bo, i), static_cast<int>(gbm_bo_get_stride_for_plane(storage->bo, i))};
   }
-  const auto attributes = screen_dma_attributes<EGLAttrib>(frame);
+  const auto attributes = screen_egl::dma_attributes<EGLAttrib>(frame);
   storage->image = eglCreateImage(impl_->display, EGL_NO_CONTEXT, EGL_LINUX_DMA_BUF_EXT, nullptr, attributes.data());
   if (storage->image == EGL_NO_IMAGE_KHR) continue;
   impl_->attach(storage->image);
@@ -186,7 +186,7 @@ std::unique_ptr<ScreenProducerGpu::Image> ScreenProducerGpu::allocate(const Moni
   glDrawArrays(GL_TRIANGLES, 0, 3);
   glFinish();
   require_gpu(glGetError() == GL_NO_ERROR, "render independent monitor pattern");
-  require_gpu(current.restore(), "restore context after monitor rendering");
+  require_egl(current.restore(), "restore context after monitor rendering");
   return std::unique_ptr<Image>(new Image(std::move(storage)));
  }
  throw FixtureDmaUnavailable("no renderable GBM/EGL modifier for the requested monitor on " + p.render_node);
@@ -203,6 +203,6 @@ void ScreenProducerGpu::marker(const Image& image, const MonitorPattern& p, std:
  glDisable(GL_SCISSOR_TEST);
  glFinish();
  require_gpu(glGetError() == GL_NO_ERROR, "finish sequence marker");
- require_gpu(current.restore(), "restore context after sequence marker");
+ require_egl(current.restore(), "restore context after sequence marker");
 }
 }  // namespace mmltk::backend::media::capture::test_support

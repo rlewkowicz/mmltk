@@ -1,7 +1,7 @@
 #include "detail/screen_frame_transfer.h"
 #include "detail/screen_transfer_cuda.h"
 #include "src/common/system/time_utils.h"
-#include "src/backend/media/capture/screen_dma_attributes.h"
+#include "src/backend/media/screen_egl.h"
 #include "src/frameworks/gpu/cuda/terminal_cuda_retirement_owner.h"
 #include "src/frameworks/gpu/memory/pinned_host_buffer.h"
 #define GL_GLEXT_PROTOTYPES
@@ -10,7 +10,6 @@
 #include <EGL/egl.h>
 #include <EGL/eglext.h>
 #include <cuda_gl_interop.h>
-#include <drm_fourcc.h>
 #include <algorithm>
 #include <array>
 #include <cstring>
@@ -100,42 +99,6 @@ GLuint shader(GLenum type, const char* text) {
  }
  return result;
 }
-struct Current {
- EGLDisplay display, previous_display = eglGetCurrentDisplay();
- EGLenum api = eglQueryAPI();
- EGLContext previous = eglGetCurrentContext();
- EGLSurface draw = eglGetCurrentSurface(EGL_DRAW), read = eglGetCurrentSurface(EGL_READ);
- bool bound{};
- Status bind(EGLContext context) {
-  bound = eglMakeCurrent(display, EGL_NO_SURFACE, EGL_NO_SURFACE, context);
-  return bound ? Status{} : graphics_error("bind screen GL context", eglGetError());
- }
- Status restore() const {
-  Status failure;
-  if (bound && !eglMakeCurrent(display, EGL_NO_SURFACE, EGL_NO_SURFACE, EGL_NO_CONTEXT)) failure = graphics_error("unbind screen GL context", eglGetError());
-  if (!eglBindAPI(api)) return graphics_error("restore previous EGL API", eglGetError());
-  if (previous != EGL_NO_CONTEXT && !eglMakeCurrent(previous_display, draw, read, previous)) return graphics_error("restore previous EGL context and surfaces", eglGetError());
-  return failure;
- }
- template <class Operation>
- Status run(bool& unsafe, Operation operation) {
-  if (!eglBindAPI(EGL_OPENGL_API)) return graphics_error("select screen EGL API", eglGetError());
-  Status result;
-  try {
-   result = operation();
-  } catch (...) {
-   auto restored = restore();
-   if (restored.ok()) throw;
-   unsafe = true;
-   return restored;
-  }
-  auto restored = restore();
-  if (restored.ok()) return result;
-  unsafe = true;
-  if (!result.ok()) restored.message += " (" + result.message + ")";
-  return restored;
- }
-};
 }  // namespace
 struct ScreenFrameTransfer::Impl {
  int device;
@@ -181,10 +144,33 @@ struct ScreenFrameTransfer::Impl {
   if (status != cudaSuccess) throw std::runtime_error(cuda_status(status, "create screen completion event").message);
  }
  template <class Operation>
+ Status with_gl_api(Operation operation) {
+  screen_egl::ThreadBinding current(display);
+  if (const auto error = screen_egl::select_gl()) return graphics_error(error.operation, error.error);
+  const auto restore = [&]() -> Status {
+   if (const auto error = current.restore(screen_egl::AfterApiFailure::Stop)) {
+    release_failed = true;
+    return graphics_error(error.operation, error.error);
+   }
+   return {};
+  };
+  Status result;
+  try {
+   result = operation(current);
+  } catch (...) {
+   auto restored = restore();
+   if (restored.ok()) throw;
+   return restored;
+  }
+  auto restored = restore();
+  if (restored.ok()) return result;
+  if (!result.ok()) restored.message += " (" + result.message + ")";
+  return restored;
+ }
+ template <class Operation>
  Status with_context(Operation operation) {
-  Current current{display};
-  return current.run(release_failed, [&]() -> Status {
-   if (auto bound = current.bind(context); !bound.ok()) return bound;
+  return with_gl_api([&](screen_egl::ThreadBinding& current) -> Status {
+   if (const auto error = current.bind(context)) return graphics_error(error.operation, error.error);
    return operation();
   });
  }
@@ -211,14 +197,13 @@ struct ScreenFrameTransfer::Impl {
   }
   if (display == EGL_NO_DISPLAY || !eglInitialize(display, nullptr, nullptr)) return {};
   initialized = true;
-  Current current{display};
-  return current.run(release_failed, [&]() -> Status {
+  return with_gl_api([&](screen_egl::ThreadBinding& current) -> Status {
    EGLConfig config{};
    const EGLint config_attributes[]{EGL_RENDERABLE_TYPE, EGL_OPENGL_BIT, EGL_SURFACE_TYPE, EGL_PBUFFER_BIT, EGL_NONE};
    if (!eglChooseConfig(display, config_attributes, &config, 1, &count) || !count) return {};
    const EGLint attributes[]{EGL_CONTEXT_MAJOR_VERSION, 3, EGL_CONTEXT_MINOR_VERSION, 3, EGL_CONTEXT_OPENGL_PROFILE_MASK, EGL_CONTEXT_OPENGL_CORE_PROFILE_BIT, EGL_NONE};
    context = eglCreateContext(display, config, EGL_NO_CONTEXT, attributes);
-   if (context == EGL_NO_CONTEXT || !current.bind(context).ok()) return {};
+   if (context == EGL_NO_CONTEXT || current.bind(context)) return {};
    std::array<int, 16> linked{};
    unsigned linked_count{};
    if (cudaGLGetDevices(&linked_count, linked.data(), linked.size(), cudaGLDeviceListAll) != cudaSuccess ||
@@ -250,13 +235,7 @@ struct ScreenFrameTransfer::Impl {
    std::vector<EGLint> fourcc(count);
    if (!query_formats(display, count, fourcc.data(), &count)) return {};
    for (const EGLint format : fourcc) {
-    EGLint n{};
-    if (!query_modifiers(display, format, 0, nullptr, nullptr, &n) || n <= 0) continue;
-    std::vector<EGLuint64KHR> values(n);
-    std::vector<EGLBoolean> external(n);
-    if (!query_modifiers(display, format, n, values.data(), external.data(), &n)) continue;
-    for (int i = 0; i < n; ++i)
-     if (!external[i]) formats.push_back({static_cast<unsigned>(format), values[i]});
+    for (const auto modifier : screen_egl::texture_modifiers(query_modifiers, display, format)) formats.push_back({static_cast<unsigned>(format), modifier});
    }
    return {};
   });
@@ -400,7 +379,7 @@ struct ScreenFrameTransfer::Impl {
  Status draw(const ScreenFrame& frame, imaging::VisualRegion crop, const Sampling& map) {
   const auto& dst = *target.allocation;
   if (timing) timing->import_begin = common::system::steady_clock_now_ns();
-  const auto attributes = capture::screen_dma_attributes(frame);
+  const auto attributes = screen_egl::dma_attributes(frame);
   glBindTexture(GL_TEXTURE_2D, input);
   glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MIN_FILTER, GL_NEAREST);
   glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MAG_FILTER, GL_NEAREST);

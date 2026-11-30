@@ -22,6 +22,7 @@ mmltk_register_retained_module_importers(mmltk_backend_media_live
     live_device_types.cpp screen_frame_transfer.cpp live_analyzer_worker.cpp live_compositor.cpp live_manual_overlay_worker.cpp live_processing.cpp live_session_controller.cpp live_video_ingress.cpp)
 mmltk_register_private_headers(
     mmltk_backend_media_live
+    ../screen_egl.h
     detail/live_analyzer_worker.h
     detail/analysis_frame.h
     detail/live_compositor_owner.h

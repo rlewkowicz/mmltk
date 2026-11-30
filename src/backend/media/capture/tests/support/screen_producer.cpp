@@ -1,4 +1,5 @@
 #include "src/backend/media/capture/detail/pipewire_support.h"
+#include "src/backend/media/capture/screen_capture_session.h"
 #include "src/backend/media/capture/tests/support/screen_producer.h"
 #include "screen_producer_gpu.h"
 #include <pipewire/pipewire.h>

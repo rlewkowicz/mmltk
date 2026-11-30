@@ -1,9 +1,12 @@
 #pragma once
-#include "src/backend/media/capture/screen_capture_session.h"
-#include "src/backend/media/capture/tests/support/screen_capture_fixture.h"
+#include <cstdint>
 #include <memory>
+#include <optional>
 struct gbm_device;
-namespace mmltk::backend::media::capture::test_support {
+namespace mmltk::backend::media::capture {
+struct ScreenFrame;
+namespace test_support {
+struct MonitorPattern;
 class ScreenProducerGpu final {
 public:
  explicit ScreenProducerGpu(gbm_device*);
@@ -24,4 +27,5 @@ private:
  struct Impl;
  std::unique_ptr<Impl> impl_;
 };
-}  // namespace mmltk::backend::media::capture::test_support
+}  // namespace test_support
+}  // namespace mmltk::backend::media::capture

@@ -22,7 +22,7 @@ mmltk_configure_component(
 
 mmltk_register_public_headers(mmltk_backend_media_capture
     BASE_DIRS ${CMAKE_SOURCE_DIR}
-    FILES capture_types.h status.h live_video_source.h capture_session.h screen_capture_session.h screen_dma_attributes.h)
+    FILES capture_types.h status.h live_video_source.h capture_session.h screen_capture_session.h)
 mmltk_register_ordinary_sources(
     mmltk_backend_media_capture
     capture_types.cpp
@@ -39,7 +39,7 @@ target_include_directories(mmltk_backend_media_capture PRIVATE
     ${CMAKE_CURRENT_SOURCE_DIR}
 )
 target_link_libraries(mmltk_backend_media_capture
-    PUBLIC mmltk::backend::media::declarations mmltk::frameworks::gpu PkgConfig::MMLTK_SCREEN_GL
+    PUBLIC mmltk::backend::media::declarations mmltk::frameworks::gpu
     PRIVATE
     PkgConfig::MMLTK_SCREEN_BUS PkgConfig::MMLTK_SCREEN_PW
     CUDA::cudart
@@ -58,10 +58,12 @@ add_library(mmltk_screen_capture_fixture STATIC EXCLUDE_FROM_ALL)
 mmltk_configure_component(mmltk_screen_capture_fixture PUBLIC_DECLARATIONS)
 mmltk_register_public_headers(mmltk_screen_capture_fixture
     BASE_DIRS ${CMAKE_SOURCE_DIR} FILES tests/support/screen_capture_fixture.h)
-mmltk_register_private_headers(mmltk_screen_capture_fixture tests/support/screen_producer.h tests/support/screen_producer_gpu.h)
+mmltk_register_private_headers(mmltk_screen_capture_fixture
+    ../screen_egl.h tests/support/screen_producer.h tests/support/screen_producer_gpu.h)
 mmltk_register_ordinary_sources(mmltk_screen_capture_fixture
     tests/support/screen_capture_fixture.cpp tests/support/screen_producer.cpp tests/support/screen_producer_gpu.cpp)
 target_link_libraries(mmltk_screen_capture_fixture PUBLIC mmltk::backend::media::declarations PRIVATE
-    mmltk::backend::media::capture mmltk::common::io PkgConfig::MMLTK_SCREEN_BUS PkgConfig::MMLTK_SCREEN_PW
-    PkgConfig::MMLTK_SCREEN_GBM Threads::Threads)
+    mmltk::common::io PkgConfig::MMLTK_SCREEN_BUS PkgConfig::MMLTK_SCREEN_PW
+    PkgConfig::MMLTK_SCREEN_GBM PkgConfig::MMLTK_SCREEN_GL Threads::Threads)
+mmltk_link_declarations(mmltk_screen_capture_fixture PRIVATE mmltk::backend::media::capture)
 mmltk_register_header_isolation(mmltk_screen_capture_fixture)
