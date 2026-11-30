@@ -53,8 +53,8 @@ public:
  ~ExportSystem();
  // Called on the requesting worker's bound device and stream. Inputs and results
  // are independent of the interactive Export job and its output directory.
- [[nodiscard]] static AdmittedModelArtifact Prepare(AdmittedModelArtifact,
-  backend::models::rfdetr::InferenceArtifactKind, int device, backend::ml::runtime::BorrowedCommandStream, std::stop_token, const ComputeProgressSink& = {});
+ [[nodiscard]] static AdmittedModelArtifact Prepare(
+  AdmittedModelArtifact, backend::models::rfdetr::InferenceArtifactKind, int device, backend::ml::runtime::BorrowedCommandStream, std::stop_token, const ComputeProgressSink& = {});
  [[= contracts::reflection::direct::IntentEndpoint{}]] [[nodiscard]] contracts::ComputeUiState Start(contracts::ExportWorkflowIntent);
  // CLEANUP-IGNORE: Export exposes its own reflected typed action surface; Validation remains an independently sealed
  // system.

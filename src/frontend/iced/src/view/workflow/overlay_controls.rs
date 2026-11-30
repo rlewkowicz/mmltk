@@ -40,13 +40,41 @@ pub fn view(
 ) -> Element<'static, Message> {
     let mut controls = row![].spacing(7).align_y(iced::Center);
     for (selected, label, enabled, visible, id, edit) in [
-        (labels, "Labels", labels_enabled, true, ids[0], Message::Labels as fn(bool) -> Message),
-        (masks, "Masks", native_enabled, supported[0], ids[1], Message::Masks),
+        (
+            labels,
+            "Labels",
+            labels_enabled,
+            true,
+            ids[0],
+            Message::Labels as fn(bool) -> Message,
+        ),
+        (
+            masks,
+            "Masks",
+            native_enabled,
+            supported[0],
+            ids[1],
+            Message::Masks,
+        ),
         (boxes, "Boxes", native_enabled, true, ids[2], Message::Boxes),
-        (keypoints, "Skeletons", native_enabled, supported[1], ids[3], Message::Keypoints),
+        (
+            keypoints,
+            "Skeletons",
+            native_enabled,
+            supported[1],
+            ids[3],
+            Message::Keypoints,
+        ),
     ] {
         if visible {
-            controls = controls.push(container(checkbox(selected).label(label).on_toggle_maybe(enabled.then_some(edit))).id(id));
+            controls = controls.push(
+                container(
+                    checkbox(selected)
+                        .label(label)
+                        .on_toggle_maybe(enabled.then_some(edit)),
+                )
+                .id(id),
+            );
         }
     }
     controls.into()

@@ -361,10 +361,17 @@ namespace {
 // wait on that exact winner or their own cancellation, independently of unrelated keys.
 class ArtifactDestinationClaim final {
  using Completion = std::pair<ArtifactCancellationSource, ArtifactCancellationToken>;
- struct Active { std::mutex mutex; std::map<std::filesystem::path, std::shared_ptr<Completion>> paths; };
- static Active& active() { static Active claims; return claims; }
+ struct Active {
+  std::mutex mutex;
+  std::map<std::filesystem::path, std::shared_ptr<Completion>> paths;
+ };
+ static Active& active() {
+  static Active claims;
+  return claims;
+ }
  std::filesystem::path path_;
  std::shared_ptr<Completion> completion_;
+
 public:
  ArtifactDestinationClaim(const std::filesystem::path& path, const ArtifactCancellationToken& cancellation) : path_(std::filesystem::absolute(path).lexically_normal()) {
   auto& claims = active();
@@ -381,14 +388,17 @@ public:
     }
     winner = found->second;
    }
-   std::array<pollfd,2> signals{{{winner->second.descriptor(),POLLIN,0},{cancellation.descriptor(),POLLIN,0}}};
+   std::array<pollfd, 2> signals{{{winner->second.descriptor(), POLLIN, 0}, {cancellation.descriptor(), POLLIN, 0}}};
    if (common::io::poll_descriptors(signals) < 0) throw std::system_error(errno, std::generic_category(), "wait for artifact preparation");
   }
  }
  ArtifactDestinationClaim(const ArtifactDestinationClaim&) = delete;
  ~ArtifactDestinationClaim() {
   auto& claims = active();
-  { std::scoped_lock lock(claims.mutex); claims.paths.erase(path_); }
+  {
+   std::scoped_lock lock(claims.mutex);
+   claims.paths.erase(path_);
+  }
   static_cast<void>(completion_->first.RequestCancel());
  }
 };
@@ -417,9 +427,7 @@ PreparedEngine digest_engine(const std::filesystem::path& path, const EngineCach
  }
  return result;
 }
-std::string integrity_record(const PreparedEngine& engine) {
- return io::sha256_hex(engine.file.sha256) + "/" + (engine.companion ? io::sha256_hex(engine.companion->file.sha256) : "-");
-}
+std::string integrity_record(const PreparedEngine& engine) { return io::sha256_hex(engine.file.sha256) + "/" + (engine.companion ? io::sha256_hex(engine.companion->file.sha256) : "-"); }
 bool engine_integrity_matches(const std::filesystem::path& path, const PreparedEngine& engine) {
  std::ifstream manifest(path.parent_path() / "integrity");
  // The first line contains at most two hex digests and a separator.
@@ -452,7 +460,6 @@ io::ScopedFd lock_engine_commit(const std::filesystem::path& directory, bool pub
  const int mode = publish ? LOCK_EX : LOCK_SH;
  if (acquire(lock.get(), mode | LOCK_NB) == 0) return lock;
  if (errno != EWOULDBLOCK) throw io::errno_error("lock engine cache commit", path);
-
  // flock belongs to the open file description. Only contention needs a
  // cancellable kernel waiter; its exit leaves the acquired lock with this fd.
  namespace process = frameworks::process;
@@ -473,15 +480,16 @@ io::ScopedFd lock_engine_commit(const std::filesystem::path& directory, bool pub
  return lock;
 }
 }  // namespace
-PreparedEngine ArtifactStore::prepared_engine(std::string_view configuration, rf::InferenceArtifactKind kind, std::stop_token stop,
- std::function_ref<void(const std::filesystem::path&)> build) const {
+PreparedEngine ArtifactStore::prepared_engine(std::string_view configuration, rf::InferenceArtifactKind kind, std::stop_token stop, std::function_ref<void(const std::filesystem::path&)> build) const {
  using Kind = rf::InferenceArtifactKind;
  if (kind != Kind::Onnx && kind != Kind::TensorRt) throw std::invalid_argument("Prepared engine format is invalid");
  const auto root = cache_root_.parent_path() / "engines" / (kind == Kind::Onnx ? "onnx" : "tensorrt");
  const auto name = kind == Kind::Onnx ? "model.onnx" : "model.engine";
  const auto directory = root / io::sha256_hex(io::sha256_bytes({reinterpret_cast<const std::uint8_t*>(configuration.data()), configuration.size()}));
  const auto artifact = directory / name;
- const auto check = [&] { if (stop.stop_requested()) throw ArtifactPreparationCancelled("Engine preparation cancelled"); };
+ const auto check = [&] {
+  if (stop.stop_requested()) throw ArtifactPreparationCancelled("Engine preparation cancelled");
+ };
  common::concurrency::ScopedEventCancellation<ArtifactCancellationSource> cancellation(stop);
  ArtifactDestinationClaim claim(directory, cancellation.token());
  std::optional<io::StagingDirectory> staging;
@@ -497,9 +505,7 @@ PreparedEngine ArtifactStore::prepared_engine(std::string_view configuration, rf
   std::optional<PreparedEngine> winner;
   try {
    winner = verified_engine(observed_path, observed, stop);
-  } catch (const ArtifactPreparationCancelled&) {
-   throw;
-  } catch (...) {
+  } catch (const ArtifactPreparationCancelled&) { throw; } catch (...) {
    if (EngineCacheFiles::Read(artifact) == observed) throw;
    continue;
   }
@@ -667,8 +673,9 @@ std::filesystem::path ArtifactStore::acquire_weight(const ArtifactWeightAsset& a
  if (progress.report != nullptr) progress({.stage = contracts::ModelProgressStage::Verifying, .activity = "Verifying downloaded model weights"});
  if (!weight_integrity_matches(staged, asset, cancellation)) throw std::runtime_error("canonical model weight size or checksum mismatch");
  require_not_cancelled();
- try { mmltk::common::io::publish_staged_path_atomically(staged, *destination, false); }
- catch (...) {
+ try {
+  mmltk::common::io::publish_staged_path_atomically(staged, *destination, false);
+ } catch (...) {
   if (!std::filesystem::is_regular_file(*destination) || !weight_integrity_matches(*destination, asset, cancellation)) throw;
  }
  require_not_cancelled();

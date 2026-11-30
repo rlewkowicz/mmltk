@@ -199,8 +199,10 @@ TEST_CASE("Screen destination and issuing stream survive the caller through phys
   REQUIRE_FALSE(issued.expired());
   source.source.request_stop();
   std::optional<test_support::LiveReleaseFault> release;
-  if (operation == TransferFault::Release) release.emplace(test_support::LiveReleaseFault::Operation::Event);
-  else if (operation != TransferFault::Authority) fault = operation;
+  if (operation == TransferFault::Release)
+   release.emplace(test_support::LiveReleaseFault::Operation::Event);
+  else if (operation != TransferFault::Authority)
+   fault = operation;
   const auto settled = operation == TransferFault::Authority ? transfer.lose_authority(cudaErrorNotPermitted) : transfer.settle();
   CHECK(settled.ok() == (operation != TransferFault::Completion && operation != TransferFault::Authority));
   CHECK(issued.expired() == settled.ok());

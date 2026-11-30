@@ -29,7 +29,7 @@ struct LiveDataPlaneConfig final {
  std::uint32_t ingress_slots = 3U;
  std::uint32_t raw_history_slots = 3U;
  std::uint32_t analysis_slots = 2U;
- std::uint32_t retained_analysis_slots = 0U; // Additional receiver-held semantic products.
+ std::uint32_t retained_analysis_slots = 0U;  // Additional receiver-held semantic products.
  std::uint32_t composite_slots = 3U;
  std::uint32_t manual_overlay_slots = 2U;
  std::uint32_t maximum_manual_instances = 256U;

@@ -8,7 +8,6 @@
 #include <memory>
 #include <meta>
 #include <type_traits>
-
 namespace mmltk::backend::ml::runtime {
 inline constexpr std::size_t kMaximumAnalysisRank = 4U;
 inline constexpr std::size_t kMaximumAnalysisRegions = 16U;
@@ -57,7 +56,8 @@ struct AnalysisDeviceBuffer final {
  [[nodiscard]] constexpr bool covers(const AnalysisDeviceBuffer& needed, AnalysisExtent extent = AnalysisExtent::Exact) const noexcept {
   if (!address || !needed.capacity_bytes || capacity_bytes < needed.capacity_bytes || needed.capacity_bytes - 1 > std::numeric_limits<std::uintptr_t>::max() - address ||
       element_type != needed.element_type || shape.rank != needed.shape.rank || shape.rank > kMaximumAnalysisRank || shape.extents[0] < needed.shape.extents[0] ||
-      (extent == AnalysisExtent::Exact && shape.extents[0] != needed.shape.extents[0])) return false;
+      (extent == AnalysisExtent::Exact && shape.extents[0] != needed.shape.extents[0]))
+   return false;
   for (std::size_t axis = 1; axis < shape.rank; ++axis)
    if (shape.extents[axis] != needed.shape.extents[axis]) return false;
   return true;
@@ -124,17 +124,18 @@ inline constexpr auto analysis_plane_rule = frameworks::reflection::reflected_an
 template <class Storage, class Visitor>
 constexpr void visit_analysis_planes(Storage& storage, Visitor&& visitor) {
  template for (constexpr auto member : std::define_static_array(std::meta::nonstatic_data_members_of(^^AnalysisAnnotationStorage, std::meta::access_context::current()))) {
-  if constexpr (std::is_same_v<typename[:std::meta::type_of(member):], AnalysisDeviceBuffer>)
-   visitor.template operator()<member>(analysis_plane_rule<member>, storage.[:member:]);
+  if constexpr (std::is_same_v<typename[:std::meta::type_of(member):], AnalysisDeviceBuffer>) visitor.template operator()<member>(analysis_plane_rule<member>, storage.[:member:]);
  }
 }
 inline bool AnalysisAnnotationStorage::valid_planes(AnalysisPlaneUse use) const noexcept {
  const bool include_reserved = use == AnalysisPlaneUse::Supplied;
  if (value_capacity > std::numeric_limits<std::uint32_t>::max() || ((value_capacity || !include_reserved) && keypoint_capacity > data::catalog::kKeypointsPerClassCapacity) ||
-     (masks_available && (!value_capacity || !masks.address)) || (keypoints_available && (!value_capacity || !keypoint_capacity))) return false;
+     (masks_available && (!value_capacity || !masks.address)) || (keypoints_available && (!value_capacity || !keypoint_capacity)))
+  return false;
  const bool dense = masks.element_type == AnalysisElementType::Uint8;
- const AnalysisOutputCapacity capacity{static_cast<std::uint32_t>(value_capacity), keypoint_capacity, dense ? source_region.width : masks.shape.extents[2],
-                                       dense ? source_region.height : masks.shape.extents[1], masks.element_type};
+ const AnalysisOutputCapacity capacity{
+  static_cast<std::uint32_t>(value_capacity), keypoint_capacity, dense ? source_region.width : masks.shape.extents[2], dense ? source_region.height : masks.shape.extents[1], masks.element_type
+ };
  bool valid = true;
  visit_analysis_planes(*this, [&]<std::meta::info>(AnalysisPlaneRule rule, const AnalysisDeviceBuffer& plane) {
   if (!value_capacity) {

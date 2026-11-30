@@ -67,9 +67,7 @@ bool PinnedHostBuffer::try_ensure_settled_bytes(std::size_t bytes) {
  if (bytes > capacity_bytes()) ensure_cuda_ok(static_cast<cudaError_t>(ReleaseSettled()), "release settled pinned host pages for growth");
  try {
   return try_ensure_bytes(bytes);
- } catch (const std::bad_alloc&) {
-  return false;
- }
+ } catch (const std::bad_alloc&) { return false; }
 }
 bool PinnedHostBuffer::Grow(std::size_t bytes, bool permit_refusal) {
  if (state_->unsafe || !retention_->terminal->admission_open()) throw std::runtime_error("pinned host custody is unproved");

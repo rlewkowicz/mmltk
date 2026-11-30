@@ -50,19 +50,22 @@ private:
  std::set<PhysicalFrame> wanted_frames_, wanted_buffers_, wanted_formats_;
  std::map<std::uint64_t, PhysicalFrame> publications_;
  std::string model_failure_;
- std::uint64_t published_count_{}, delivered_count_{}, unique_transferred_{}, consumed_buffers_{}, preparing_deliveries_{}, model_calls_{}, model_completions_{}, replacements_{}, transfers_{}, input_attempts_{};
+ std::uint64_t published_count_{}, delivered_count_{}, unique_transferred_{}, consumed_buffers_{}, preparing_deliveries_{}, model_calls_{}, model_completions_{}, replacements_{}, transfers_{},
+  input_attempts_{};
  std::uint64_t first_arrival_{}, last_arrival_{}, maximum_pool_{}, maximum_storage_{}, maximum_receiver_{};
- std::map<std::uint64_t,std::uint64_t> last_delivery_;
- struct Publication { std::uint64_t time_ns, generation; };
+ std::map<std::uint64_t, std::uint64_t> last_delivery_;
+ struct Publication {
+  std::uint64_t time_ns, generation;
+ };
  std::map<PhysicalFrame, Publication> committed_;
  const backend::media::capture::test_support::MonitorPattern* monitor_{};
  bool delivery_pass_{}, preparing_{};
  std::vector<nlohmann::json> draws_, annotation_opens_;
  std::map<PhysicalFrame, nlohmann::json> inputs_;
  std::map<PhysicalFrame, nlohmann::json> negotiated_, delivered_, transferred_;
- using Submission = std::pair<PhysicalFrame,std::uint64_t>;
+ using Submission = std::pair<PhysicalFrame, std::uint64_t>;
  std::set<Submission> wanted_models_;
- std::map<Submission,nlohmann::json> models_;
+ std::map<Submission, nlohmann::json> models_;
  nlohmann::json authorized_, closed_, formats_, rejected_;
 };
 }  // namespace mmltk::acceptance::wayland

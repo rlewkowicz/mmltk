@@ -38,7 +38,9 @@
 #include <stop_token>
 #include <utility>
 #include <variant>
-namespace { thread_local bool refuse_skeleton_registration = false; }
+namespace {
+thread_local bool refuse_skeleton_registration = false;
+}
 extern "C" CUresult __real_cuMemHostRegister_v2(void*, std::size_t, unsigned);
 extern "C" CUresult __wrap_cuMemHostRegister_v2(void* address, std::size_t bytes, unsigned flags) {
  if (std::exchange(refuse_skeleton_registration, false)) return CUDA_ERROR_OUT_OF_MEMORY;
@@ -221,17 +223,25 @@ void start_camera_frame(LiveSystem& live, ControlledLiveCapture& state, VisualEx
 }
 class ControlledLiveAlgorithm : public CameraTestAlgorithm {
 public:
- void SetRateCap(backend::media::capture::SourceRate cap) override {state_->applied_rate = cap; ++state_->rate_sets;}
- void ReplaceModel(std::shared_ptr<const LiveAnalysisConfiguration> next) override { if (state_->on_replace) state_->on_replace(std::move(next)); }
+ void SetRateCap(backend::media::capture::SourceRate cap) override {
+  state_->applied_rate = cap;
+  ++state_->rate_sets;
+ }
+ void ReplaceModel(std::shared_ptr<const LiveAnalysisConfiguration> next) override {
+  if (state_->on_replace) state_->on_replace(std::move(next));
+ }
  LiveModelState ModelState() const override {
   if (state_->model_failed) return {LiveModelPhase::Failed, "provider admission failed"};
   const auto generation = state_->ready_generation.load();
-  return generation ? LiveModelState{.phase=LiveModelPhase::Ready, .generation=generation} : LiveModelState{};
+  return generation ? LiveModelState{.phase = LiveModelPhase::Ready, .generation = generation} : LiveModelState{};
  }
  std::optional<LiveCaptureFacts> CaptureFacts() const override {
   auto facts = CameraTestAlgorithm::CaptureFacts();
   std::function<void(LiveCaptureFacts&)> observe;
-  { std::scoped_lock lock(state_->mutex); observe = state_->observe_capture; }
+  {
+   std::scoped_lock lock(state_->mutex);
+   observe = state_->observe_capture;
+  }
   if (facts && observe) observe(*facts);
   return facts;
  }
@@ -293,9 +303,11 @@ TEST_CASE("Live installs its own selection during capture and cancels partial st
    const contracts::ModelSelectionKey& key, const std::filesystem::path& artifact, int, std::stop_token, const std::function<void(const contracts::ModelProgress&)>&) override {
    if (key.workflow != contracts::FeatureId::Live) return {.artifact = artifact.string()};
    if (auto* gate = hold_.exchange(nullptr)) gate->receipt().ArriveAndWait();
-   return {.artifact=artifact.string(), .task=artifact.filename() == "independent-live.onnx" ? ModelTask::Keypoints : ModelTask::Segmentation,
-    .proof=std::make_shared<ClassArtifactAdmission>(artifact)};
+   return {
+    .artifact = artifact.string(), .task = artifact.filename() == "independent-live.onnx" ? ModelTask::Keypoints : ModelTask::Segmentation, .proof = std::make_shared<ClassArtifactAdmission>(artifact)
+   };
   }
+
  private:
   std::atomic<testsupport::TestGate*>& hold_;
  };
@@ -350,13 +362,19 @@ TEST_CASE("Live installs its own selection during capture and cancels partial st
   }
  };
  state->on_start = [&](auto, std::stop_token stop) {
-  { std::lock_guard lock(admitted_mutex); admitted_stop = stop; }
+  {
+   std::lock_guard lock(admitted_mutex);
+   admitted_stop = stop;
+  }
   entered = true;
   events.Advance();
  };
  state->on_replace = [&](auto configuration) {
   state->ready_generation = 0;
-  { std::lock_guard lock(admitted_mutex); admitted = std::move(configuration); }
+  {
+   std::lock_guard lock(admitted_mutex);
+   admitted = std::move(configuration);
+  }
   ++replacements;
   events.Advance();
  };
@@ -389,15 +407,18 @@ TEST_CASE("Live installs its own selection during capture and cancels partial st
  edit("workflows.live.rate_cap.numerator", std::int64_t{30});
  start();
  REQUIRE(events.Wait([&] { return live.snapshot().completed_frames == 1; }));
- CHECK(state->applied_rate.load() == backend::media::capture::SourceRate{30,1});
+ CHECK(state->applied_rate.load() == backend::media::capture::SourceRate{30, 1});
  CHECK(state->rate_sets == 1);
  {
   std::scoped_lock lock(admitted_mutex);
   CHECK_FALSE(admitted);
  }
  edit("workflows.live.enable_model", true);
- REQUIRE(events.Wait([&]{ return replacements == 1; }));
- const auto current_configuration = [&] { std::lock_guard lock(admitted_mutex); return admitted; };
+ REQUIRE(events.Wait([&] { return replacements == 1; }));
+ const auto current_configuration = [&] {
+  std::lock_guard lock(admitted_mutex);
+  return admitted;
+ };
  REQUIRE(current_configuration()->prepare({}, {}).proof);
  state->ready_generation = 4;
  state->Offer();
@@ -442,7 +463,10 @@ TEST_CASE("Live installs its own selection during capture and cancels partial st
  CHECK(original_image->model_generation == 4);
  capture_generation = 5;
  live.SettingsChanged();
- REQUIRE(events.Wait([&] { std::lock_guard lock(observation_mutex); return first_capture_change.has_value(); }));
+ REQUIRE(events.Wait([&] {
+  std::lock_guard lock(observation_mutex);
+  return first_capture_change.has_value();
+ }));
  {
   std::lock_guard lock(observation_mutex);
   REQUIRE(first_capture_change->admitted_model);
@@ -465,7 +489,7 @@ TEST_CASE("Live installs its own selection during capture and cancels partial st
  start();
  REQUIRE(events.Wait([&] { return failed.load(); }));
  CHECK(state->stops == stops);
- REQUIRE(events.Wait([&]{ return live.snapshot().completed_frames > retained.completed_frames; }));
+ REQUIRE(events.Wait([&] { return live.snapshot().completed_frames > retained.completed_frames; }));
  CHECK(live.snapshot().running);
  CHECK(live.snapshot().model_phase == LiveModelPhase::Failed);
  CHECK_FALSE(live.snapshot().admitted_model);
@@ -483,9 +507,9 @@ TEST_CASE("Live installs its own selection during capture and cancels partial st
   entered = true;
   events.Advance();
   std::mutex mutex;
-  std::condition_variable_any ready;
+  std::condition_variable_any cancelled;
   std::unique_lock lock(mutex);
-  ready.wait(lock, cancellation, [] { return false; });
+  cancelled.wait(lock, cancellation, [] { return false; });
  };
  const auto completed = live.snapshot().completed_frames;
  start();
@@ -498,17 +522,20 @@ TEST_CASE("Live installs its own selection during capture and cancels partial st
   edit("workflows.live.request.onnx_path", mmltk::frameworks::serialization::wire::FlatValue::text(path, mmltk::frameworks::reflection::kMaximumPathBytes).value());
  };
  select_model(replacement);
- start_camera_frame(live, *state, {7,3});
- REQUIRE(events.Wait([&] { const auto config = current_configuration(); return config && config->model.selection.artifact == replacement; }));
+ start_camera_frame(live, *state, {7, 3});
+ REQUIRE(events.Wait([&] {
+  const auto config = current_configuration();
+  return config && config->model.selection.artifact == replacement;
+ }));
  CHECK(live.snapshot().running);
  auto obsolete = current_configuration();
  testsupport::TestGate acquiring{"superseded acquisition"};
  hold_acquisition = &acquiring;
- auto late = std::async(std::launch::async, [obsolete]{ return obsolete->prepare({}, {}); });
- const testsupport::ScopedTestCleanup release([&]{ acquiring.Release(); });
+ auto late = std::async(std::launch::async, [obsolete] { return obsolete->prepare({}, {}); });
+ const testsupport::ScopedTestCleanup release([&] { acquiring.Release(); });
  REQUIRE(acquiring.WaitEntered(2s));
  select_model(original);
- REQUIRE(events.Wait([&]{ return current_configuration() != obsolete; }));
+ REQUIRE(events.Wait([&] { return current_configuration() != obsolete; }));
  REQUIRE(current_configuration()->prepare({}, {}).proof);
  acquiring.Release();
  REQUIRE(testsupport::await_test_future(late, "superseded preparation").proof);
@@ -606,11 +633,11 @@ TEST_CASE("Live keeps its selected frame when a retained reader occupies the onl
  LiveSystem live{
   kDevice, RuntimeFactory(0, backend, mmltk::frameworks::gpu::ImageProductLayout::CleanAndSemantic, [state] { return std::make_unique<ControlledLiveAlgorithm>(state); }, 2U),
   [&](LiveSystem::event_type) { events.Advance(); }, {.context = &pressure, .write = [](void* context, VisualDiagnosticFact fact) noexcept {
-   if (fact.operation != VisualDiagnosticOperation::FrameOutputBusy) return;
-   auto& blocked = *static_cast<Pressure*>(context);
-   blocked.selected = fact.generation;
-   blocked.changed.Advance();
-  }}
+  if (fact.operation != VisualDiagnosticOperation::FrameOutputBusy) return;
+  auto& blocked = *static_cast<Pressure*>(context);
+  blocked.selected = fact.generation;
+  blocked.changed.Advance();
+ }}
  };
  start_camera_frame(live, *state, {4, 4});
  auto [first, reader] = await_document(live, events, 1);
@@ -780,31 +807,39 @@ TEST_CASE("Live metadata refusal isolates its generation, resumes raw capture an
  public:
   Model(std::shared_ptr<ControlledLiveCapture> camera, std::atomic_uint64_t& generation, std::atomic_bool& refused)
       : ControlledLiveAlgorithm(std::move(camera)), generation_(generation), refused_(refused) {}
-  LiveModelState ModelState() const override { return refused_ ? LiveModelState{LiveModelPhase::Failed, "Live image metadata exceeds the aggregate publication capacity"} : LiveModelState{LiveModelPhase::Ready,{}}; }
+  LiveModelState ModelState() const override {
+   return refused_ ? LiveModelState{LiveModelPhase::Failed, "Live image metadata exceeds the aggregate publication capacity"} : LiveModelState{LiveModelPhase::Ready, {}};
+  }
   std::optional<LiveOutputGeometry> AcquireOutput(LiveFrameId* frame) override {
    auto output = ControlledLiveAlgorithm::AcquireOutput(frame);
    if (output && !refused_) output->model_generation = generation_;
    return output;
   }
-  void RejectModel(std::uint64_t generation, std::string) override { if (generation == generation_) refused_ = true; }
+  void RejectModel(std::uint64_t generation, std::string) override {
+   if (generation == generation_) refused_ = true;
+  }
+
  private:
   std::atomic_uint64_t& generation_;
   std::atomic_bool& refused_;
  };
  state->fill_analysis = [&](media::LiveAnalysisProduct& product, std::uint64_t sequence) {
   if (sequence == 2 || sequence == 5) {
-   LiveAnalysisFixture::DeliverLargeSchema(product, {1,sequence}, 128);
+   LiveAnalysisFixture::DeliverLargeSchema(product, {1, sequence}, 128);
    if (sequence == 5) ++generation;
-  } else if (!refused) fixture->Deliver(product, {1,sequence});
+  } else if (!refused)
+   fixture->Deliver(product, {1, sequence});
  };
  EventGate events;
  std::promise<std::string> physical_failure;
- LiveSystem live{kDevice, RuntimeFactory(0, backend, mmltk::frameworks::gpu::ImageProductLayout::CleanAndSemantic,
-  [&] {return std::make_unique<Model>(state,generation,refused);},4), [&](LiveSystem::event_type event) {
+ LiveSystem live{
+  kDevice, RuntimeFactory(0, backend, mmltk::frameworks::gpu::ImageProductLayout::CleanAndSemantic, [&] { return std::make_unique<Model>(state, generation, refused); }, 4),
+  [&](LiveSystem::event_type event) {
   if (auto* failure = std::get_if<LiveFailed>(&event); failure && !failure->snapshot.running) physical_failure.set_value(failure->detail);
   events.Advance();
- }};
- start_camera_frame(live,*state,{4,4});
+ }
+ };
+ start_camera_frame(live, *state, {4, 4});
  auto [first, held] = await_document(live, events, 1);
  const auto check_held = [&] {
   check_retained_raw_pixel(held);
@@ -812,24 +847,24 @@ TEST_CASE("Live metadata refusal isolates its generation, resumes raw capture an
   CHECK(held.document->facts() == first.document);
  };
  state->Offer();
- REQUIRE(events.Wait([&]{return live.snapshot().model_phase == LiveModelPhase::Failed;}));
+ REQUIRE(events.Wait([&] { return live.snapshot().model_phase == LiveModelPhase::Failed; }));
  CHECK(live.snapshot().running);
  CHECK(live.snapshot().frame == first.frame);
  state->Offer();
- REQUIRE(events.Wait([&]{return live.snapshot().completed_frames == 2;}));
+ REQUIRE(events.Wait([&] { return live.snapshot().completed_frames == 2; }));
  CHECK_FALSE(live.ImageSnapshot(live.snapshot().frame)->analyzed);
  check_held();
  ++generation;
  refused = false;
  state->Offer();
- REQUIRE(events.Wait([&]{return live.snapshot().completed_frames == 3;}));
+ REQUIRE(events.Wait([&] { return live.snapshot().completed_frames == 3; }));
  CHECK(live.ImageSnapshot(live.snapshot().frame)->analyzed);
  state->Offer();
- REQUIRE(state->changed.Wait([&]{return state->captures >= 5;}));
+ REQUIRE(state->changed.Wait([&] { return state->captures >= 5; }));
  state->Offer();
- REQUIRE(events.Wait([&]{return live.snapshot().completed_frames == 4;}));
+ REQUIRE(events.Wait([&] { return live.snapshot().completed_frames == 4; }));
  CHECK_FALSE(refused);
- if (cleanup_failure) state->stop_status = {mmltk::backend::media::capture::StatusCode::kCudaError,"cudaStreamSynchronize: injected illegal address (700)"};
+ if (cleanup_failure) state->stop_status = {mmltk::backend::media::capture::StatusCode::kCudaError, "cudaStreamSynchronize: injected illegal address (700)"};
  stop_and_wait(live, events);
  if (cleanup_failure) {
   auto failed = physical_failure.get_future();
@@ -852,9 +887,7 @@ TEST_CASE("Live joins source loss during Stop before selecting the retained crop
  public:
   Screen(std::shared_ptr<ControlledLiveCapture> capture, Loss& loss) : ControlledLiveAlgorithm(std::move(capture)), loss_(loss) {}
   std::optional<LiveCaptureFacts> CaptureFacts() const override { return facts_; }
-  LiveModelState ModelState() const override {
-   return loss_.model_failed ? LiveModelState{LiveModelPhase::Failed, "provider admission failed"} : ControlledLiveAlgorithm::ModelState();
-  }
+  LiveModelState ModelState() const override { return loss_.model_failed ? LiveModelState{LiveModelPhase::Failed, "provider admission failed"} : ControlledLiveAlgorithm::ModelState(); }
   backend::media::capture::Status Edit(LiveCropCommand command, std::stop_token) override {
    if (!std::holds_alternative<media::BeginLiveCrop>(command)) {
     loss_.model_failed = true;
@@ -1032,7 +1065,7 @@ TEST_CASE("Departure withdraws an admitted crop while its same-coordinate replac
 TEST_CASE("Live skeletons recover smaller pinned staging after a refused growth while a reader remains held", "[live][cuda]") {
  if (!testsupport::checked_cuda_device_count()) SKIP("CUDA unavailable");
  namespace gpu = frameworks::gpu;
- auto runtime = make_native_live_runtime_factory({.device=0,.maximum_width=16,.maximum_height=16})(std::make_shared<gpu::ImageProductRevisionSequence>());
+ auto runtime = make_native_live_runtime_factory({.device = 0, .maximum_width = 16, .maximum_height = 16})(std::make_shared<gpu::ImageProductRevisionSequence>());
  runtime->BeginWork();
  auto& algorithm = dynamic_cast<LiveAlgorithm&>(*runtime->model());
  const auto render = [&](const media::LiveAnalysisProduct& product, bool refuse) {
@@ -1041,26 +1074,27 @@ TEST_CASE("Live skeletons recover smaller pinned staging after a refused growth 
   REQUIRE(candidate.valid());
   bool rejected = false;
   runtime->PublishRetained(candidate, 4, 4, [&](auto clean, auto semantic, auto stream) {
-   REQUIRE(cudaMemset2DAsync(reinterpret_cast<void*>(clean.data),clean.descriptor.pitch_bytes,31,16,4,reinterpret_cast<cudaStream_t>(stream)) == cudaSuccess);
-   REQUIRE(cudaMemset2DAsync(reinterpret_cast<void*>(semantic.data),semantic.descriptor.pitch_bytes,0,16,4,reinterpret_cast<cudaStream_t>(stream)) == cudaSuccess);
+   REQUIRE(cudaMemset2DAsync(reinterpret_cast<void*>(clean.data), clean.descriptor.pitch_bytes, 31, 16, 4, reinterpret_cast<cudaStream_t>(stream)) == cudaSuccess);
+   REQUIRE(cudaMemset2DAsync(reinterpret_cast<void*>(semantic.data), semantic.descriptor.pitch_bytes, 0, 16, 4, reinterpret_cast<cudaStream_t>(stream)) == cudaSuccess);
    refuse_skeleton_registration = refuse;
-   try { algorithm.RenderAnalysis(semantic, stream, product, {}); }
-   catch (const std::length_error&) { rejected = true; }
+   try {
+    algorithm.RenderAnalysis(semantic, stream, product, {});
+   } catch (const std::length_error&) { rejected = true; }
    REQUIRE_FALSE(refuse_skeleton_registration);
   });
   if (!rejected) static_cast<void>(runtime->CommitOutput(std::move(candidate)));
   return !rejected;
  };
  media::LiveAnalysisProduct small, large;
- LiveAnalysisFixture{}.Deliver(small, {1,1});
- LiveAnalysisFixture::DeliverLargeSchema(large, {1,2}, 3);
+ LiveAnalysisFixture{}.Deliver(small, {1, 1});
+ LiveAnalysisFixture::DeliverLargeSchema(large, {1, 2}, 3);
  REQUIRE(render(small, false));
  auto held = runtime->Borrow();
  REQUIRE(held.valid());
  REQUIRE_FALSE(render(large, true));
  REQUIRE(render(small, false));
  std::uint8_t first{};
- REQUIRE(cudaMemcpy(&first,reinterpret_cast<const void*>(held.plane(0).plane().data),1,cudaMemcpyDeviceToHost) == cudaSuccess);
+ REQUIRE(cudaMemcpy(&first, reinterpret_cast<const void*>(held.plane(0).plane().data), 1, cudaMemcpyDeviceToHost) == cudaSuccess);
  CHECK(first == 31);
  held = {};
 }

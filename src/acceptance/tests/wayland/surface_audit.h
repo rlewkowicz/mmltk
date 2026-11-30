@@ -184,8 +184,8 @@ struct SurfaceAudit final {
  std::vector<Draw> draws;
  bool stream_history = false;
  void compact(const std::string&, SurfaceState&);
- void restore_publication(SurfaceState&,std::uint64_t,std::uint64_t);
- void restore_operation(SurfaceState&,std::uint64_t);
+ void restore_publication(SurfaceState&, std::uint64_t, std::uint64_t);
+ void restore_operation(SurfaceState&, std::uint64_t);
  std::uint64_t pin_submitted_draw(std::string_view control);
  std::size_t draw_limit = kAcceptanceRecordLimit;
  std::string failure;
@@ -214,6 +214,7 @@ struct SurfaceAudit final {
  [[nodiscard]] bool pending_supersession_completed() const;
 
 private:
- [[nodiscard]] bool receipt_joined(const std::string& id, const SurfaceState& state, std::uint64_t publication, const ReceiverReceipt& receipt, const TransferReceipt& transfer, bool permit_held) const;
+ [[nodiscard]] bool receipt_joined(
+  const std::string& id, const SurfaceState& state, std::uint64_t publication, const ReceiverReceipt& receipt, const TransferReceipt& transfer, bool permit_held) const;
 };
 }  // namespace mmltk::acceptance::wayland

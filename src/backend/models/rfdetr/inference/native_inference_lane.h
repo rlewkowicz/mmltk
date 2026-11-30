@@ -11,14 +11,12 @@
 #include "src/backend/models/rfdetr/contract/model_config.h"
 #include "src/backend/models/rfdetr/contract/precision.h"
 #include "src/frameworks/gpu/memory/pinned_host_buffer.h"
-
 namespace mmltk::backend::models::rfdetr {
 class ClassArtifactAdmission;
 class ResolvedClassLayout;
 struct ModelArtifactRequest;
 struct PostprocessedSelection;
 struct ResolvedModelArtifacts;
-
 struct NativeInferenceOptions {
  std::size_t maximum_detections;
  std::size_t batch_size;

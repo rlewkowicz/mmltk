@@ -39,7 +39,7 @@ LiveManualOverlayWorker::LiveManualOverlayWorker(ManualOverlayDocument& document
  const std::uint32_t maximum_instances, const LiveManualOverlayUploadLimits upload_limits, LivePhysicalCudaContext cuda)
     : document_(document),
       cuda_(std::move(cuda)),
-      slots_(count == 0U ? nullptr : std::make_shared<Slot[]>(count)),
+      slots_(count == 0U ? nullptr : std::make_shared_for_overwrite<Slot[]>(count)),
       slot_count_(count),
       width_(width),
       height_(height),
@@ -318,7 +318,8 @@ bool LiveManualOverlayWorker::render_snapshot(const ManualOverlayDocumentSnapsho
    host[index * 2] = static_cast<int>(std::lround(static_cast<double>(brush.capture_x) + std::cos(theta) * brush_radius));
    host[index * 2 + 1] = static_cast<int>(std::lround(static_cast<double>(brush.capture_y) + std::sin(theta) * brush_radius));
   }
-  status = scope.Record(cudaMemcpyAsync(reinterpret_cast<void*>(slot.brush.device.active()), slot.brush.storage->data(), kManualOverlayBrushValueCount * sizeof(int), cudaMemcpyHostToDevice, slot.stream));
+  status =
+   scope.Record(cudaMemcpyAsync(reinterpret_cast<void*>(slot.brush.device.active()), slot.brush.storage->data(), kManualOverlayBrushValueCount * sizeof(int), cudaMemcpyHostToDevice, slot.stream));
   if (status == cudaSuccess)
    status = scope.Record(raster::raster_polyline_rgba(
     {.overlay = target,
@@ -340,9 +341,9 @@ bool LiveManualOverlayWorker::render_pending() {
   if (slot.generation > published_.generation) {
    published_ = {static_cast<int>(i), slot.generation};
    publish_live_slot_state(slot.state, SlotState::Published);
-  } else publish_slot(slot, SlotState::Free);
+  } else
+   publish_slot(slot, SlotState::Free);
  }
-
  const auto snapshot = document_.snapshot_if_changed(consumed_generation_);
  if (snapshot == nullptr) return false;
  const SlotReservation reservation = reserve();
@@ -390,7 +391,17 @@ bool LiveManualOverlayWorker::try_acquire(Revision revision, OverlayView* output
  Slot& slot = slots_[static_cast<std::uint32_t>(index)];
  if (slot.generation != revision.generation || !transition_slot_state(slot.state, SlotState::Published, SlotState::Acquired)) return false;
  *output = {
-  .custody = {slots_, &slot}, .generation = slot.generation, .slot = slot.index, .frame = {}, .rgba = slot.rgba, .pitch_bytes = slot.pitch, .width = width_, .height = height_, .ready = slot.ready, .stream = slot.stream, .has_content = slot.has_content
+  .custody = {slots_, &slot},
+  .generation = slot.generation,
+  .slot = slot.index,
+  .frame = {},
+  .rgba = slot.rgba,
+  .pitch_bytes = slot.pitch,
+  .width = width_,
+  .height = height_,
+  .ready = slot.ready,
+  .stream = slot.stream,
+  .has_content = slot.has_content
  };
  return true;
 }

@@ -911,12 +911,7 @@ pub(crate) fn report_surface_draw(
             "integration.surface_draw_ordinal",
             control,
             if redraw { "redraw" } else { "draw" },
-            [
-                revision,
-                source_revision,
-                count,
-                u64::from(redraw),
-            ],
+            [revision, source_revision, count, u64::from(redraw)],
         )
     });
     if control == EXPLORE_GALLERY {

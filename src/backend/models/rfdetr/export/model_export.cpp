@@ -171,7 +171,8 @@ struct ExportOnnxSession::State final {
  int device = -1;
  runtime::BorrowedCommandStream command_stream{};
  [[nodiscard]] cudaError_t Close() noexcept;
- void Run(const ExportOnnxRequest& request, runtime::BorrowedCommandStream execution_stream, std::stop_token stop, const std::function<void(const std::filesystem::path&)>& published, std::shared_ptr<const ClassArtifactAdmission> selected);
+ void Run(const ExportOnnxRequest& request, runtime::BorrowedCommandStream execution_stream, std::stop_token stop, const std::function<void(const std::filesystem::path&)>& published,
+  std::shared_ptr<const ClassArtifactAdmission> selected);
 };
 ExportOnnxSession::ExportOnnxSession() : state_(std::make_shared<State>()) {}
 ExportOnnxSession::~ExportOnnxSession() { static_cast<void>(Close()); }
@@ -197,8 +198,8 @@ cudaError_t ExportOnnxSession::State::Close() noexcept {
  model.reset();
  return cudaSuccess;
 }
-void ExportOnnxSession::Run(
- const ExportOnnxRequest& request, const runtime::BorrowedCommandStream command_stream, const std::stop_token stop, const std::function<void(const std::filesystem::path&)>& published, std::shared_ptr<const ClassArtifactAdmission> selected) {
+void ExportOnnxSession::Run(const ExportOnnxRequest& request, const runtime::BorrowedCommandStream command_stream, const std::stop_token stop,
+ const std::function<void(const std::filesystem::path&)>& published, std::shared_ptr<const ClassArtifactAdmission> selected) {
  if (!state_) throw std::runtime_error("RF-DETR export session is terminally closed");
  if (stop.stop_requested()) return;
  if (!command_stream) throw std::invalid_argument("RF-DETR ONNX export command stream is invalid");
@@ -229,8 +230,8 @@ void ExportOnnxSession::Run(
   std::rethrow_exception(failure);
  }
 }
-void ExportOnnxSession::State::Run(
- const ExportOnnxRequest& request, const runtime::BorrowedCommandStream execution_stream, const std::stop_token stop, const std::function<void(const std::filesystem::path&)>& published, std::shared_ptr<const ClassArtifactAdmission> selected) {
+void ExportOnnxSession::State::Run(const ExportOnnxRequest& request, const runtime::BorrowedCommandStream execution_stream, const std::stop_token stop,
+ const std::function<void(const std::filesystem::path&)>& published, std::shared_ptr<const ClassArtifactAdmission> selected) {
  if (stop.stop_requested()) return;
  if (selected) {
   selected->RequireUnchanged(stop);

@@ -36,7 +36,7 @@ void require_artifact(const ArtifactProof& proof, const std::filesystem::path& i
  if (!proof || !proof->Matches(input, descriptor)) throw std::runtime_error("Selected model artifact differs from its admission");
  proof->RequireUnchanged(stop);
 }
-template<class Request, class Build>
+template <class Request, class Build>
 ArtifactProof cached_engine(const Request& request, const ArtifactProof& proof, std::stop_token stop, Build&& build) {
  constexpr bool onnx = std::same_as<Request, rf::ExportOnnxRequest>;
  const auto& source = onnx ? request.weights_path : request.onnx_path;
@@ -46,8 +46,10 @@ ArtifactProof cached_engine(const Request& request, const ArtifactProof& proof, 
   identity += '/';
   if (*digest) identity += io::sha256_hex(**digest);
  }
- if constexpr (onnx) identity += "/onnx/" + std::to_string(request.opset_version) + (request.simplify ? "/simplified" : "/original");
- else identity += "/trt/" + backend::ml::runtime::tensorrt_engine_compatibility(request.device_id, request.allow_fp16);
+ if constexpr (onnx)
+  identity += "/onnx/" + std::to_string(request.opset_version) + (request.simplify ? "/simplified" : "/original");
+ else
+  identity += "/trt/" + backend::ml::runtime::tensorrt_engine_compatibility(request.device_id, request.allow_fp16);
  auto bundle = services::ArtifactStore{}.prepared_engine(identity, onnx ? rf::InferenceArtifactKind::Onnx : rf::InferenceArtifactKind::TensorRt, stop, [&](const auto& destination) {
   auto staged = request;
   staged.output_path = destination;
@@ -58,9 +60,9 @@ ArtifactProof cached_engine(const Request& request, const ArtifactProof& proof, 
  proof->RequireUnchanged(stop);
  return output;
 }
-template<class Prepare>
-ArtifactProof publish_export(const std::filesystem::path& destination, const std::filesystem::path& explicit_descriptor, std::stop_token stop,
- const ComputeArtifactSink& published, Prepare&& prepare) {
+template <class Prepare>
+ArtifactProof publish_export(
+ const std::filesystem::path& destination, const std::filesystem::path& explicit_descriptor, std::stop_token stop, const ComputeArtifactSink& published, Prepare&& prepare) {
  ArtifactProof cached;
  try {
   rf::ClassArtifactPublication output(destination, explicit_descriptor);
@@ -89,33 +91,36 @@ ArtifactProof prepare_onnx(const rf::ExportOnnxRequest& request, const ArtifactP
 ArtifactProof prepare_tensorrt(const rf::BuildEngineRequest& request, const ArtifactProof& proof, BorrowedCommandStream stream, std::stop_token stop) {
  return cached_engine(request, proof, stop, [&](const auto& staged) { rf::build_tensorrt_engine(staged, stream, proof, stop); });
 }
-}
-AdmittedModelArtifact ExportSystem::Prepare(AdmittedModelArtifact selected, rf::InferenceArtifactKind engine, int device, BorrowedCommandStream stream, std::stop_token stop,
- const ComputeProgressSink& progress) {
+}  // namespace
+AdmittedModelArtifact ExportSystem::Prepare(
+ AdmittedModelArtifact selected, rf::InferenceArtifactKind engine, int device, BorrowedCommandStream stream, std::stop_token stop, const ComputeProgressSink& progress) {
  check_preparation(stop);
  auto& artifacts = selected.request;
  const auto input = rf::resolve_inference_artifact(artifacts, "auto");
  require_artifact(selected.proof, input.path, artifacts.class_layout_path, stop);
  if (selected.source_proof) selected.source_proof->RequireUnchanged(stop);
  if (input.kind == engine) return selected;
- if (engine == rf::InferenceArtifactKind::Weights || input.kind == rf::InferenceArtifactKind::TensorRt)
-  throw std::invalid_argument("The selected artifact cannot run on this engine");
+ if (engine == rf::InferenceArtifactKind::Weights || input.kind == rf::InferenceArtifactKind::TensorRt) throw std::invalid_argument("The selected artifact cannot run on this engine");
  if (!selected.source_proof) selected.source_proof = selected.proof;
  if (input.kind == rf::InferenceArtifactKind::Weights) {
-  if (progress) progress({.sequence=1, .status="Preparing ONNX"});
+  if (progress) progress({.sequence = 1, .status = "Preparing ONNX"});
   rf::ExportOnnxRequest request;
   static_cast<rf::ModelArtifactRequest&>(request) = artifacts;
   request.device_id = device;
   rf::ExportOnnxSession session;
-  try { selected.proof = prepare_onnx(request, selected.proof, session, stream, stop); }
-  catch (...) { close_onnx_preparation(session); throw; }
+  try {
+   selected.proof = prepare_onnx(request, selected.proof, session, stream, stop);
+  } catch (...) {
+   close_onnx_preparation(session);
+   throw;
+  }
   close_onnx_preparation(session);
   artifacts.onnx_path = selected.proof->artifact_path();
   artifacts.weights_path.clear();
   artifacts.class_layout_path.clear();
  }
  if (engine == rf::InferenceArtifactKind::TensorRt) {
-  if (progress) progress({.sequence=2, .status="Preparing TensorRT"});
+  if (progress) progress({.sequence = 2, .status = "Preparing TensorRT"});
   rf::BuildEngineRequest request;
   static_cast<rf::ModelArtifactRequest&>(request) = artifacts;
   request.device_id = device;
@@ -153,7 +158,7 @@ contracts::ComputeTerminal CudaExportRuntime::Run(
    });
   }, [&](auto request, const auto& committed) {
    request.onnx_path = onnx->artifact_path();
-   publish_export(request.output_path, operation.onnx.class_layout_path, stop, committed, [&]{return prepare_tensorrt(request, onnx, stream, stop);});
+   publish_export(request.output_path, operation.onnx.class_layout_path, stop, committed, [&] { return prepare_tensorrt(request, onnx, stream, stop); });
   });
  }, stop);
 }

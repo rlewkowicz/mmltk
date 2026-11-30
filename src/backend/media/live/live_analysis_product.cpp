@@ -59,17 +59,15 @@ consteval std::meta::info host_plane(std::meta::info source) {
 }  // namespace
 bool LiveMaskRead::contains(unsigned x, unsigned y, unsigned source_width, unsigned source_height) const noexcept {
  if (!data || x >= source_width || y >= source_height) return false;
- if (type != runtime::AnalysisElementType::Uint8) return imaging::raster::MaskLogits{data, width, height, type == runtime::AnalysisElementType::Float16}.contains(0,x,y,source_width,source_height);
- return width == source_width && height == source_height && static_cast<const std::uint8_t*>(data)[std::size_t(y)*width+x] != 0;
+ if (type != runtime::AnalysisElementType::Uint8) return imaging::raster::MaskLogits{data, width, height, type == runtime::AnalysisElementType::Float16}.contains(0, x, y, source_width, source_height);
+ return width == source_width && height == source_height && static_cast<const std::uint8_t*>(data)[std::size_t(y) * width + x] != 0;
 }
 namespace {
 const void* read_device_mask(int device, const void* source, std::size_t bytes, std::unique_ptr<frameworks::gpu::PinnedHostBuffer>& scratch) {
  // Repeated restoration failure must take the visual worker failure route,
  // even when a recoverable allocation refusal occurred first.
  cudaError_t device_failure = cudaSuccess;
- frameworks::gpu::CudaDeviceScope scope(frameworks::gpu::CudaDeviceOwner{device, &device_failure, [](void* context, cudaError_t status) noexcept {
-  *static_cast<cudaError_t*>(context) = status;
- }});
+ frameworks::gpu::CudaDeviceScope scope(frameworks::gpu::CudaDeviceOwner{device, &device_failure, [](void* context, cudaError_t status) noexcept { *static_cast<cudaError_t*>(context) = status; }});
  try {
   frameworks::gpu::ensure_cuda_ok(scope.status(), "select retained Live mask device");
   if (!scratch) scratch = frameworks::gpu::PinnedHostBuffer::ForCurrentDevice();
@@ -240,8 +238,10 @@ void LiveAnalysisProduct::CompleteDeviceCopy() {
   auto& view = region.view;
   visit_spans(view, [&](auto& span) { span = span.first(region.capacity ? span.size() / region.capacity * static_cast<std::size_t>(count) : 0U); });
   view.count = static_cast<std::size_t>(count);
-  if (view.count) view.masks.count = view.count;
-  else view.masks = {};
+  if (view.count)
+   view.masks.count = view.count;
+  else
+   view.masks = {};
   for (std::size_t index = 0; index < view.count; ++index) {
    const auto label = view.class_references[index];
    if (view.class_domain == mmltk::backend::data::catalog::ClassReferenceDomain::Foreground && (!view.class_catalog || label < 0 || static_cast<std::size_t>(label) >= view.class_catalog->size()))

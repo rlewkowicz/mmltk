@@ -11,8 +11,7 @@ namespace mmltk::backend::media::capture {
 class ArrivalRateLimit final {
 public:
  void configure(SourceRate cap, SourceRate negotiated) noexcept {
-  const bool required = cap.numerator && cap.denominator &&
-   (!negotiated.numerator || faster_rate(negotiated,cap));
+  const bool required = cap.numerator && cap.denominator && (!negotiated.numerator || faster_rate(negotiated, cap));
   interval_ = required ? std::chrono::nanoseconds{(1'000'000'000LL * cap.denominator + cap.numerator - 1) / cap.numerator} : std::chrono::nanoseconds::zero();
   next_ = {};
  }
@@ -23,8 +22,9 @@ public:
   next_ = (now - next_ >= interval_ ? now : next_) + interval_;
   return true;
  }
+
 private:
  std::chrono::steady_clock::time_point next_{};
  std::chrono::nanoseconds interval_{};
 };
-}
+}  // namespace mmltk::backend::media::capture

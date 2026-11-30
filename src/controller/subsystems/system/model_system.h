@@ -15,7 +15,9 @@
 #include "src/controller/runtime/local_run.h"
 // CLEANUP-IGNORE: Model events form a canonical reflected vocabulary distinct from Dataset artifact progress and
 // terminal facts.
-namespace mmltk::backend::models::rfdetr { class ClassArtifactAdmission; }
+namespace mmltk::backend::models::rfdetr {
+class ClassArtifactAdmission;
+}
 namespace mmltk::controller {
 struct[[= contracts::reflection::Event{contracts::reflection::EventDelivery::Transient}]] ModelProgressChanged final {
  std::uint64_t generation = 0U;
@@ -33,7 +35,7 @@ struct ModelArtifactAdmission final {
  std::optional<mmltk::backend::models::rfdetr::NativeRfDetrConfig> training_config{};
  mmltk::backend::models::rfdetr::PresetTrainingCapabilities training_capabilities{};
  std::optional<mmltk::backend::models::rfdetr::EncoderPretrainingProvenance> encoder_pretraining{};
- std::shared_ptr<const backend::models::rfdetr::ClassArtifactAdmission> proof;
+ std::shared_ptr<const backend::models::rfdetr::ClassArtifactAdmission> proof{};
 };
 class ModelRuntime {
 public:

@@ -7,8 +7,8 @@
 namespace mmltk::backend::media::live {
 struct LiveAnalyzedInput {
  DeviceFrameLease source;
- std::shared_ptr<const ml::runtime::AnalysisAnnotationStorage> annotations;
+ std::shared_ptr<const ml::runtime::AnalysisAnnotationStorage> annotations{};
  std::uint64_t generation{}, display_revision{};
  LiveDisplaySettings display{};
 };
-}
+}  // namespace mmltk::backend::media::live

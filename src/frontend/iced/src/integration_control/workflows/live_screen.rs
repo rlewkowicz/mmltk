@@ -52,8 +52,12 @@ impl Check {
     }
 
     fn admits_image(self, ready: &LiveReadyModel, image: &LiveImageMetadata) -> bool {
-        image.analyzed && image.modelgeneration != 0 && image.modelgeneration == ready.generation
-            && self.engine().is_none_or(|engine| ready.model.engine == engine)
+        image.analyzed
+            && image.modelgeneration != 0
+            && image.modelgeneration == ready.generation
+            && self
+                .engine()
+                .is_none_or(|engine| ready.model.engine == engine)
     }
 
     fn preview(self) -> bool {
@@ -169,23 +173,72 @@ impl State {
             Stage::AfterRaw if active == FeatureId::Annotate => {
                 control(widgets, driver, nav(FeatureId::Live))
             }
-            Stage::CustomArtifact if active == FeatureId::Live && settled => control(widgets, driver, "live.model.custom_weights"),
-            Stage::ArtifactSelected if settled && settings.draft.as_ref().is_some_and(|s| s.workflows.live.modelsource == crate::generated::ModelSelectionSource::Custom && !s.workflows.live.request.weightspath.is_empty()) => next(driver, Stage::Enable),
-            Stage::ToggleMasks(enabled) if settled && settings.draft.as_ref().is_some_and(|s| s.workflows.live.display.masks != enabled) => control(widgets, driver, "live.masks"),
+            Stage::CustomArtifact if active == FeatureId::Live && settled => {
+                control(widgets, driver, "live.model.custom_weights")
+            }
+            Stage::ArtifactSelected
+                if settled
+                    && settings.draft.as_ref().is_some_and(|s| {
+                        s.workflows.live.modelsource
+                            == crate::generated::ModelSelectionSource::Custom
+                            && !s.workflows.live.request.weightspath.is_empty()
+                    }) =>
+            {
+                next(driver, Stage::Enable)
+            }
+            Stage::ToggleMasks(enabled)
+                if settled
+                    && settings
+                        .draft
+                        .as_ref()
+                        .is_some_and(|s| s.workflows.live.display.masks != enabled) =>
+            {
+                control(widgets, driver, "live.masks")
+            }
             Stage::Preset if active == FeatureId::Live && settled => {
-                self.preset_row = RFDETR_PRESET_CATALOG.iter().position(|p| p.task == ModelTask::Segmentation).unwrap();
+                self.preset_row = RFDETR_PRESET_CATALOG
+                    .iter()
+                    .position(|p| p.task == ModelTask::Segmentation)
+                    .unwrap();
                 control(widgets, driver, "live.model.presets")
             }
-            Stage::Engine(check) if settled && (!full || check == Check::Native || live.is_some_and(|s| {
-                let source = &s.capture.cadence.source;
-                let negotiated = &s.capture.cadence.negotiated;
-                let scale = if check == Check::Onnx { 2 } else { 1 };
-                source.numerator > 0 && negotiated.numerator > 0 &&
-                    u128::from(negotiated.numerator) * u128::from(source.denominator) * scale == u128::from(source.numerator) * u128::from(negotiated.denominator)
-            })) => control(widgets, driver, match check {
-                Check::Native => "live.engine.native", Check::Onnx => "live.engine.onnx", Check::TensorRt => "live.engine.tensorrt", _ => unreachable!()
-            }),
-            Stage::Rate(half) if settled => control(widgets, driver, if half { "live.rate.half" } else { "live.rate.source" }),
+            Stage::Engine(check)
+                if settled
+                    && (!full
+                        || check == Check::Native
+                        || live.is_some_and(|s| {
+                            let source = &s.capture.cadence.source;
+                            let negotiated = &s.capture.cadence.negotiated;
+                            let scale = if check == Check::Onnx { 2 } else { 1 };
+                            source.numerator > 0
+                                && negotiated.numerator > 0
+                                && u128::from(negotiated.numerator)
+                                    * u128::from(source.denominator)
+                                    * scale
+                                    == u128::from(source.numerator)
+                                        * u128::from(negotiated.denominator)
+                        })) =>
+            {
+                control(
+                    widgets,
+                    driver,
+                    match check {
+                        Check::Native => "live.engine.native",
+                        Check::Onnx => "live.engine.onnx",
+                        Check::TensorRt => "live.engine.tensorrt",
+                        _ => unreachable!(),
+                    },
+                )
+            }
+            Stage::Rate(half) if settled => control(
+                widgets,
+                driver,
+                if half {
+                    "live.rate.half"
+                } else {
+                    "live.rate.source"
+                },
+            ),
             Stage::Enable if active == FeatureId::Live && settled => {
                 control(widgets, driver, "live.analysis.enabled")
             }
@@ -193,9 +246,10 @@ impl State {
                 if active == FeatureId::Live
                     && settled
                     && model.live_start_available(LiveSource::Screen)
-                    && settings.draft.as_ref().is_some_and(|draft| {
-                        draft.workflows.live.enablemodel == analysis
-                    }) =>
+                    && settings
+                        .draft
+                        .as_ref()
+                        .is_some_and(|draft| draft.workflows.live.enablemodel == analysis) =>
             {
                 control(widgets, driver, primary(FeatureId::Live))
             }
@@ -309,23 +363,48 @@ impl State {
                         return Task::none();
                     }
                     if analysis && !check.preview() {
-                        if !image.analyzed { return Task::none(); }
+                        if !image.analyzed {
+                            return Task::none();
+                        }
                         if !matches!(check, Check::Retained | Check::Upscale) {
-                            let Some(draft) = settings.draft.as_ref() else { return Task::none(); };
-                            let Some(ready) = crate::view::live::ready_model(state, draft) else { return Task::none(); };
+                            let Some(draft) = settings.draft.as_ref() else {
+                                return Task::none();
+                            };
+                            let Some(ready) = crate::view::live::ready_model(state, draft) else {
+                                return Task::none();
+                            };
                             if !check.admits_image(ready, image) || (masks && !ready.hasmasks) {
                                 return Task::none();
                             }
-                            if check.engine().is_some() && (!settled || (check != Check::Native && ready.generation <= self.generation)
-                                || (host && (!ready.hasmasks || draft.workflows.live.display.masks != (check != Check::Onnx)))) {
+                            if check.engine().is_some()
+                                && (!settled
+                                    || (check != Check::Native
+                                        && ready.generation <= self.generation)
+                                    || (host
+                                        && (!ready.hasmasks
+                                            || draft.workflows.live.display.masks
+                                                != (check != Check::Onnx))))
+                            {
                                 return Task::none();
                             }
                         }
                     }
-                    if check == Check::MaskOff && (!settled || !settings.draft.as_ref().is_some_and(|s| !s.workflows.live.display.masks)
-                        || self.live_frame.as_ref().is_none_or(|previous| previous.revision >= image.frame.revision)) { return Task::none(); }
+                    if check == Check::MaskOff
+                        && (!settled
+                            || !settings
+                                .draft
+                                .as_ref()
+                                .is_some_and(|s| !s.workflows.live.display.masks)
+                            || self
+                                .live_frame
+                                .as_ref()
+                                .is_none_or(|previous| previous.revision >= image.frame.revision))
+                    {
+                        return Task::none();
+                    }
                     if image.analyzed != (analysis && !check.preview())
-                        || (full && image.analyzed
+                        || (full
+                            && image.analyzed
                             && !image
                                 .labels
                                 .iter()
@@ -341,7 +420,9 @@ impl State {
                         driver.fail("Crop edit changed the sharing session");
                         return Task::none();
                     }
-                    if check.engine().is_some() { self.sampling_generation = image.modelgeneration; }
+                    if check.engine().is_some() {
+                        self.sampling_generation = image.modelgeneration;
+                    }
                     self.session = capture.identity.session;
                     self.coordinates = capture.identity.generation;
                     self.extent = [capture.sourceextent.width, capture.sourceextent.height];
@@ -628,9 +709,18 @@ impl State {
         let mut click = true;
         let next = match stage {
             Stage::Page if driver.viewer_scenario == "live-screen-host" => Stage::Preset,
-            Stage::Page if matches!(driver.viewer_scenario.as_str(), "live-screen" | "live-screen-masks") => Stage::CustomArtifact,
+            Stage::Page
+                if matches!(
+                    driver.viewer_scenario.as_str(),
+                    "live-screen" | "live-screen-masks"
+                ) =>
+            {
+                Stage::CustomArtifact
+            }
             Stage::CustomArtifact => Stage::ArtifactSelected,
-            Stage::ToggleMasks(false) if driver.viewer_scenario == "live-screen-masks" => Stage::Reveal(Check::MaskOff),
+            Stage::ToggleMasks(false) if driver.viewer_scenario == "live-screen-masks" => {
+                Stage::Reveal(Check::MaskOff)
+            }
             Stage::ToggleMasks(false) => Stage::Engine(Check::Onnx),
             Stage::ToggleMasks(true) => Stage::Engine(Check::TensorRt),
             Stage::Preset => {
@@ -788,7 +878,9 @@ impl State {
             return;
         }
         self.retries = 0;
-        if check.engine().is_some() { self.generation = self.sampling_generation; }
+        if check.engine().is_some() {
+            self.generation = self.sampling_generation;
+        }
         let full = driver.viewer_scenario == "live-screen";
         driver.phase = phase(match check {
             Check::Initial => Stage::Cancel(Check::Center),
@@ -806,9 +898,13 @@ impl State {
             Check::Width => Stage::Field(Check::Typed),
             Check::Typed if !self.reset_done => Stage::Reset(Check::Reset),
             Check::Typed => Stage::Apply,
-            Check::Applied if driver.viewer_scenario == "live-screen-masks" => Stage::ToggleMasks(false),
+            Check::Applied if driver.viewer_scenario == "live-screen-masks" => {
+                Stage::ToggleMasks(false)
+            }
             Check::MaskOff => Stage::Stop,
-            Check::Applied if full || driver.viewer_scenario == "live-screen-host" => Stage::Engine(Check::Native),
+            Check::Applied if full || driver.viewer_scenario == "live-screen-host" => {
+                Stage::Engine(Check::Native)
+            }
             Check::Native if full => Stage::Rate(true),
             Check::Native => Stage::ToggleMasks(false),
             Check::Onnx if full => Stage::Rate(false),
@@ -848,15 +944,25 @@ fn engine_samples_require_the_completed_image_from_the_admitted_activation() {
         let engine = check.engine().unwrap();
         draft.workflows.live.engine = engine;
         snapshot.admittedmodel = Some(LiveReadyModel {
-            model: LiveModelSelection { selection: project_model_settings(&draft, FeatureId::Live).unwrap(), engine },
-            task: ModelTask::Segmentation, generation: 8, hasmasks: true, haskeypoints: false,
+            model: LiveModelSelection {
+                selection: project_model_settings(&draft, FeatureId::Live).unwrap(),
+                engine,
+            },
+            task: ModelTask::Segmentation,
+            generation: 8,
+            hasmasks: true,
+            haskeypoints: false,
         });
         let ready = crate::view::live::ready_model(&snapshot, &draft).unwrap();
         image.modelgeneration = 7;
         assert!(!check.admits_image(ready, &image));
         image.modelgeneration = 8;
         assert!(check.admits_image(ready, &image));
-        let other = if check == Check::Native { Check::Onnx } else { Check::Native };
+        let other = if check == Check::Native {
+            Check::Onnx
+        } else {
+            Check::Native
+        };
         assert!(!other.admits_image(ready, &image));
     }
 }

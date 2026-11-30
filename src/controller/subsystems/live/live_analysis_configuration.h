@@ -9,4 +9,4 @@ struct LiveAnalysisConfiguration final {
  LiveModelSelection model;
  std::function<AdmittedModelArtifact(backend::ml::runtime::BorrowedCommandStream, std::stop_token)> prepare;
 };
-}
+}  // namespace mmltk::controller

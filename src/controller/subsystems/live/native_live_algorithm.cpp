@@ -180,7 +180,9 @@ public:
    reinterpret_cast<std::uint8_t*>(semantic.data), semantic.descriptor.pitch_bytes, static_cast<int>(semantic.descriptor.width), static_cast<int>(semantic.descriptor.height)
   };
   for (const auto& skeleton : skeletons_)
-   gpu::ensure_cuda_ok(static_cast<cudaError_t>(raster::raster_projected_skeleton(target, static_cast<const std::uint32_t*>(geometry_device_.active()), skeleton, {stream}, display.skeletons, display.uncertainty)), "render Live skeletons");
+   gpu::ensure_cuda_ok(
+    static_cast<cudaError_t>(raster::raster_projected_skeleton(target, static_cast<const std::uint32_t*>(geometry_device_.active()), skeleton, {stream}, display.skeletons, display.uncertainty)),
+    "render Live skeletons");
  }
  Release ReleaseResources() noexcept override {
   const auto device = geometry_device_.ReleaseAll([](void* value) { return cudaFree(value); });
@@ -209,8 +211,13 @@ private:
   if (!analysis_) return {};
   return [analysis = analysis_, device = settings_.device](mmltk::backend::ml::runtime::BorrowedCommandStream stream, std::stop_token stop) {
    auto selected = analysis->prepare(stream, stop);
-   auto provider = backend::models::rfdetr::MakeRfdetrAnalysisProvider({.artifacts = selected.request, .device = device, .command_stream = stream,
-    .static_resolution = static_cast<std::uint32_t>(selected.request.resolution), .admission = selected.proof, .stop = stop});
+   auto provider = backend::models::rfdetr::MakeRfdetrAnalysisProvider(
+    {.artifacts = selected.request,
+     .device = device,
+     .command_stream = stream,
+     .static_resolution = static_cast<std::uint32_t>(selected.request.resolution),
+     .admission = selected.proof,
+     .stop = stop});
    if (provider->physical_status() != backend::ml::runtime::kRuntimeSuccess) return provider;
    try {
     selected.proof->RequireUnchanged(stop);

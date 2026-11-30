@@ -2250,12 +2250,7 @@ impl State {
                         "integration.pending_selection",
                         EXPLORE_GALLERY,
                         "typed-image-before-thumbnail-read",
-                        [
-                            u64::from(index),
-                            generation,
-                            snapshot.frame.revision,
-                            0,
-                        ],
+                        [u64::from(index), generation, snapshot.frame.revision, 0],
                     )
                 });
                 driver.phase = Phase::AwaitVisibleReadReturn(index, generation);
@@ -3544,12 +3539,7 @@ impl State {
                             "integration.upscale_cached",
                             EXPLORE_UPSCALE_ACTIONS[kernel],
                             "same-resident-product-drawn",
-                            [
-                                source,
-                                drawn,
-                                kernel as u64,
-                                upscale.revision,
-                            ],
+                            [source, drawn, kernel as u64, upscale.revision],
                         )
                     });
                     if kernel + 1 == EXPLORE_UPSCALE_ACTIONS.len()
@@ -4537,7 +4527,11 @@ impl State {
                         "rendered-grid-slot",
                         [
                             u64::from(expected_slot),
-                            u64::from((rows / 2).saturating_mul(columns).saturating_add(columns / 2)),
+                            u64::from(
+                                (rows / 2)
+                                    .saturating_mul(columns)
+                                    .saturating_add(columns / 2),
+                            ),
                             u64::from(index),
                             snapshot_revision,
                         ],

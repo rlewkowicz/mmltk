@@ -1,4 +1,6 @@
 #pragma once
+// SPA includes C standard headers inside C linkage; establish their C++ declarations first.
+#include <cstdlib>
 #include <pipewire/pipewire.h>
 #include <spa/param/buffers.h>
 #include <spa/pod/builder.h>

@@ -281,7 +281,8 @@ RfdetrRuntimeBackend::RfdetrRuntimeBackend(std::shared_ptr<runtime::RuntimeBacke
   throw std::invalid_argument("RF-DETR logits and boxes have incompatible shapes or types");
  }
  auto& capacity = state_->analysis_capacity;
- capacity.candidates = static_cast<std::uint32_t>(PredictionCapacity::Resolve(maximum_detections_, 1, logits.shape.extents[1], logits.shape.extents[2], 1, 1, false, state_->layout->eligible_count()).candidates);
+ capacity.candidates =
+  static_cast<std::uint32_t>(PredictionCapacity::Resolve(maximum_detections_, 1, logits.shape.extents[1], logits.shape.extents[2], 1, 1, false, state_->layout->eligible_count()).candidates);
  const auto& joints = state_->output_contract.keypoints_per_class;
  if (!joints.empty()) capacity.joints = *std::ranges::max_element(joints);
  if (const auto index = state_->resolved_roles.index<RfdetrOutputRole::Masks>()) {
@@ -326,7 +327,8 @@ runtime::RuntimeSubmission RfdetrRuntimeBackend::Run(
  for (auto& annotation : annotations) {
   const auto& logits = lane_->model_info().outputs[*state_->resolved_roles.index<RfdetrOutputRole::Logits>()];
   const auto capacity = PredictionCapacity::Resolve(std::min(maximum_detections_, annotation.value_capacity), static_cast<std::size_t>(batch), logits.shape.extents[1], logits.shape.extents[2],
-   annotation.source_region.width, annotation.source_region.height, include_masks && selections.empty() && annotation.masks.address && annotation.masks.element_type == runtime::AnalysisElementType::Uint8, state_->layout->eligible_count())
+   annotation.source_region.width, annotation.source_region.height,
+   include_masks && selections.empty() && annotation.masks.address && annotation.masks.element_type == runtime::AnalysisElementType::Uint8, state_->layout->eligible_count())
                          .candidates;
   if (!annotation.source_region.valid()) { throw std::invalid_argument("RF-DETR annotation region or capacity is invalid"); }
   prepare_analysis_output(annotation, *state_->layout, capacity);
@@ -390,7 +392,8 @@ runtime::RuntimeSubmission RfdetrRuntimeBackend::Run(
    auto& bound_owner = *bound_call.owner;
    const auto bound_device = bound_owner.lane_->device();
    const auto bound_stream = bound_owner.lane_->command_stream();
-   if (bound_owner.state_->analysis_capacity.candidates) PredictionCountStorage::Prepare(bound_call.outputs->counts, bound_call.annotations.size(), bound_device, bound_owner.state_->retirement, bound_owner.state_->operations);
+   if (bound_owner.state_->analysis_capacity.candidates)
+    PredictionCountStorage::Prepare(bound_call.outputs->counts, bound_call.annotations.size(), bound_device, bound_owner.state_->retirement, bound_owner.state_->operations);
    const auto& roles = bound_owner.state_->resolved_roles;
    for (std::size_t index = 0U; index < bound_call.annotations.size(); ++index) {
     auto& annotation = bound_call.annotations[index];
@@ -413,11 +416,12 @@ runtime::RuntimeSubmission RfdetrRuntimeBackend::Run(
     deliver_analysis_output(selected, *bound_owner.state_->layout, annotation, bound_stream, *bound_call.outputs->counts, index, defer_masks, bound_call.confidence_threshold);
     if (defer_masks) {
      RfdetrOutputSelection destination{
-      .query_indices =
-       {.device_data = selected.query_indices.data_ptr(),
-        .capacity_bytes = static_cast<std::size_t>(selected.query_indices.numel() * selected.query_indices.element_size()),
-        .shape = {.rank = 2U, .extents = {1, selected.query_indices.size(1)}},
-        .element_type = runtime::RuntimeElementType::Int64},
+      .query_indices = {
+       .device_data = selected.query_indices.data_ptr(),
+       .capacity_bytes = static_cast<std::size_t>(selected.query_indices.numel() * selected.query_indices.element_size()),
+       .shape = {.rank = 2U, .extents = {1, selected.query_indices.size(1)}},
+       .element_type = runtime::RuntimeElementType::Int64
+      },
      };
      if (selected.keypoints) {
       const auto& joints = *selected.keypoints;

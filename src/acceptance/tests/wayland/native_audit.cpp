@@ -233,12 +233,12 @@ auto NativeAudit::consume(const nlohmann::json& record) -> void {
   const auto generation = scalar(record, "sequence");
   if (generation == 0 || records.size() >= 256 || !records.emplace(generation, record).second) causal_inconsistent = true;
  }
- if (owner == "live" && event == "frame.completed") {
-  ++live_completed_frames;
- }
+ if (owner == "live" && event == "frame.completed") { ++live_completed_frames; }
  if (event == "worker.failure") {
   const auto message = record.value("message", "");
-  const bool expected = expected_live_artifact_failure && owner == "live" && (message == "selected model artifact is unavailable: " + *expected_live_artifact_failure || message == "selected model artifact is unavailable: " + *expected_live_artifact_failure + " (No such file or directory)");
+  const bool expected = expected_live_artifact_failure && owner == "live" &&
+                        (message == "selected model artifact is unavailable: " + *expected_live_artifact_failure ||
+                         message == "selected model artifact is unavailable: " + *expected_live_artifact_failure + " (No such file or directory)");
   if (expected) {
    expected_live_artifact_failure.reset();
    ++expected_live_failures;

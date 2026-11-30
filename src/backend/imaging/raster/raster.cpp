@@ -151,10 +151,7 @@ std::int32_t raster_mask_boxes_bgr(const MaskBoxLabelBgrWork& work) noexcept {
 }
 std::int32_t raster_instance_overlay_rgba(const InstanceOverlayRgbaWork& work) noexcept {
  if (work.instances.instance_count == 0) return cudaSuccess;
- if (!overlay_extent_fits(work.overlay) || !box_inputs_valid(work.instances) || work.box_thickness < 0 || !overlay_mask_fits(work) ||
-     !work.stream) {
-  return cudaErrorInvalidValue;
- }
+ if (!overlay_extent_fits(work.overlay) || !box_inputs_valid(work.instances) || work.box_thickness < 0 || !overlay_mask_fits(work) || !work.stream) { return cudaErrorInvalidValue; }
  const MaskBoxLabelInputs launch_instances{work.masks, work.instances.boxes, work.instances.colors, work.instances.labels, work.instances.instance_count, work.instances.device_instance_count};
  return detail::launch_draw_analysis_overlay_rgba_pitched(
   {work.overlay, launch_instances, work.mask_alpha, work.box_thickness, as_stream(work.stream), work.labels, work.add_rgb_to_existing, work.confidences, work.confidence_threshold, work.mask_logits});

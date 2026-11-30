@@ -3,10 +3,12 @@ pub use crop_editor::Edit as CropEdit;
 
 use crate::fluent_theme::Element;
 use crate::generated::{ApplicationIntentEndpoint, LiveCaptureMode, LiveSource};
+use crate::generated::{
+    InferenceArtifactKind, LiveModelPhase, ModelSelectionSource, ModelTask, SourceRate,
+};
 use crate::presentation_surface::{self, Surface};
 use crate::view::shared::status_text;
 use crate::view::workflow::overlay_controls;
-use crate::generated::{InferenceArtifactKind, LiveModelPhase, ModelTask, ModelSelectionSource, SourceRate};
 use crate::view_model::ApplicationModel;
 use iced::widget::{button, column, container, row};
 
@@ -18,28 +20,50 @@ pub(crate) fn ready_model<'a>(
 ) -> Option<&'a crate::generated::LiveReadyModel> {
     let live = &settings.workflows.live;
     let ready = snapshot.admittedmodel.as_ref()?;
-    (snapshot.running && !snapshot.cancellationrequested && snapshot.modelphase == LiveModelPhase::Ready
-        && live.enablemodel && ready.model.engine == live.engine
-        && crate::generated::project_model_settings(settings, crate::generated::FeatureId::Live).as_ref() == Some(&ready.model.selection)).then_some(ready)
+    (snapshot.running
+        && !snapshot.cancellationrequested
+        && snapshot.modelphase == LiveModelPhase::Ready
+        && live.enablemodel
+        && ready.model.engine == live.engine
+        && crate::generated::project_model_settings(settings, crate::generated::FeatureId::Live)
+            .as_ref()
+            == Some(&ready.model.selection))
+    .then_some(ready)
 }
 
 fn rate_label(rate: &SourceRate) -> String {
-    if rate.numerator % rate.denominator == 0 { format!("{} fps", rate.numerator / rate.denominator) }
-    else { format!("{}/{} fps", rate.numerator, rate.denominator) }
+    if rate.numerator % rate.denominator == 0 {
+        format!("{} fps", rate.numerator / rate.denominator)
+    } else {
+        format!("{}/{} fps", rate.numerator, rate.denominator)
+    }
 }
 
 fn parse_rate(text: &str) -> Option<SourceRate> {
     let text = text.trim();
-    let (numerator, denominator) = if let Some((n,d)) = text.split_once('/') {
+    let (numerator, denominator) = if let Some((n, d)) = text.split_once('/') {
         (n.trim().parse().ok()?, d.trim().parse().ok()?)
     } else if let Some((whole, fraction)) = text.split_once('.') {
-        if fraction.is_empty() || !fraction.bytes().all(|c| c.is_ascii_digit()) { return None; }
+        if fraction.is_empty() || !fraction.bytes().all(|c| c.is_ascii_digit()) {
+            return None;
+        }
         let denominator = 10u32.checked_pow(fraction.len().try_into().ok()?)?;
-        let integer = if whole.is_empty() { 0 } else { whole.parse::<u32>().ok()? };
-        let numerator = integer.checked_mul(denominator)?.checked_add(fraction.parse().ok()?)?;
+        let integer = if whole.is_empty() {
+            0
+        } else {
+            whole.parse::<u32>().ok()?
+        };
+        let numerator = integer
+            .checked_mul(denominator)?
+            .checked_add(fraction.parse().ok()?)?;
         (numerator, denominator)
-    } else { (text.parse().ok()?, 1) };
-    (numerator > 0 && denominator > 0).then_some(SourceRate { numerator, denominator })
+    } else {
+        (text.parse().ok()?, 1)
+    };
+    (numerator > 0 && denominator > 0).then_some(SourceRate {
+        numerator,
+        denominator,
+    })
 }
 
 #[derive(Debug, Clone)]
@@ -133,10 +157,7 @@ impl Component {
     ) -> Element<'a, Message> {
         let settings_edit_available = settings.draft.is_some()
             && model.workflow_settings_edit_available(crate::generated::FeatureId::Live);
-        let draft = settings
-            .draft
-            .as_ref()
-            .map(|draft| &draft.workflows.live);
+        let draft = settings.draft.as_ref().map(|draft| &draft.workflows.live);
         let completed_frames: Element<'a, Message> = model.live_snapshot.as_ref().map_or_else(
             || column![].into(),
             |snapshot| {
@@ -156,7 +177,9 @@ impl Component {
             _ if model.has_pending(ApplicationIntentEndpoint::LiveStart) => {
                 "Starting video device…"
             }
-            Some(state) if !state.running && state.capture.mode != LiveCaptureMode::Failed => "Stopped",
+            Some(state) if !state.running && state.capture.mode != LiveCaptureMode::Failed => {
+                "Stopped"
+            }
             _ if model.live_crop_changing() => "Updating capture region…",
             Some(state) => match state.capture.mode {
                 LiveCaptureMode::Selecting => "Selecting monitor…",
@@ -190,61 +213,156 @@ impl Component {
                 )
             },
         );
-        let capture = model.live_snapshot.as_ref().filter(|s| s.running).map(|s| &s.capture);
-        let source_rate = capture.map(|c| &c.cadence.source).filter(|rate| rate.numerator > 0);
-        let negotiated = capture.map(|c| &c.cadence.negotiated).filter(|rate| rate.numerator > 0);
+        let capture = model
+            .live_snapshot
+            .as_ref()
+            .filter(|s| s.running)
+            .map(|s| &s.capture);
+        let source_rate = capture
+            .map(|c| &c.cadence.source)
+            .filter(|rate| rate.numerator > 0);
+        let negotiated = capture
+            .map(|c| &c.cadence.negotiated)
+            .filter(|rate| rate.numerator > 0);
         let cap = draft.map(|s| &s.ratecap).filter(|rate| rate.numerator > 0);
         let rate_button = |label: String, rate: SourceRate| {
-            let selected = cap.map_or(rate.numerator == 0, |cap| u64::from(cap.numerator) * u64::from(rate.denominator) == u64::from(rate.numerator) * u64::from(cap.denominator));
-            button(iced::widget::text(label)).style(if selected { crate::fluent_theme::button_primary } else { crate::fluent_theme::button_secondary })
+            let selected = cap.map_or(rate.numerator == 0, |cap| {
+                u64::from(cap.numerator) * u64::from(rate.denominator)
+                    == u64::from(rate.numerator) * u64::from(cap.denominator)
+            });
+            button(iced::widget::text(label))
+                .style(if selected {
+                    crate::fluent_theme::button_primary
+                } else {
+                    crate::fluent_theme::button_secondary
+                })
                 .on_press_maybe(settings_edit_available.then_some(Message::Rate(rate)))
         };
-        let mut rates = row![container(rate_button("Source controlled".into(), SourceRate { numerator: 0, denominator: 1 })).id("live.rate.source")].spacing(6);
+        let mut rates = row![
+            container(rate_button(
+                "Source controlled".into(),
+                SourceRate {
+                    numerator: 0,
+                    denominator: 1
+                }
+            ))
+            .id("live.rate.source")
+        ]
+        .spacing(6);
         if let Some(rate) = source_rate {
-            rates = rates.push(container(rate_button(rate_label(rate), rate.clone())).id("live.rate.preferred"));
+            rates = rates.push(
+                container(rate_button(rate_label(rate), rate.clone())).id("live.rate.preferred"),
+            );
             if let Some(denominator) = rate.denominator.checked_mul(2) {
-                let half = SourceRate { numerator:rate.numerator, denominator };
-                rates = rates.push(container(rate_button(rate_label(&half), half)).id("live.rate.half"));
+                let half = SourceRate {
+                    numerator: rate.numerator,
+                    denominator,
+                };
+                rates = rates
+                    .push(container(rate_button(rate_label(&half), half)).id("live.rate.half"));
             }
         }
         let mut custom = iced::widget::text_input("FPS or fraction", &self.custom_rate);
-        if settings_edit_available { custom = custom.on_input(Message::CustomRate); }
-        let apply_rate = parse_rate(&self.custom_rate).filter(|_|settings_edit_available).map(Message::Rate);
-        let preset_task = draft.filter(|s| s.modelsource == ModelSelectionSource::Canonical).and_then(|settings| crate::generated::RFDETR_PRESET_CATALOG.iter()
-            .find(|preset| preset.presetname.as_ref() == settings.request.presetname).map(|preset| preset.task));
-        let ready = model.live_snapshot.as_ref().zip(settings.draft.as_ref()).and_then(|(state, draft)| ready_model(state, draft));
-        let masks = ready.map_or(preset_task == Some(ModelTask::Segmentation), |ready| ready.hasmasks);
-        let skeletons = ready.map_or(preset_task == Some(ModelTask::Keypoints), |ready| ready.haskeypoints);
-        let mut card = crate::view::workflow::model_card::State::from_settings(
-            crate::generated::FeatureId::Live, settings.draft.as_ref(), None, settings_edit_available, false, false);
-        card.admitted_task = ready.map(|ready| ready.task);
-        let engine_choices = crate::generated::INFERENCE_ARTIFACT_KIND_VALUES.iter().fold(row![].spacing(6), |choices, &engine| {
-            let (name, id) = match engine {
-                InferenceArtifactKind::Weights => ("Native", "live.engine.native"),
-                InferenceArtifactKind::Onnx => ("ONNX", "live.engine.onnx"),
-                InferenceArtifactKind::TensorRt => ("TensorRT", "live.engine.tensorrt"),
-            };
-            choices.push(container(button(name)
-                .style(if draft.is_some_and(|s| s.engine == engine) { crate::fluent_theme::button_primary } else { crate::fluent_theme::button_secondary })
-                .on_press_maybe(settings_edit_available.then_some(Message::Engine(engine)))).id(id))
+        if settings_edit_available {
+            custom = custom.on_input(Message::CustomRate);
+        }
+        let apply_rate = parse_rate(&self.custom_rate)
+            .filter(|_| settings_edit_available)
+            .map(Message::Rate);
+        let preset_task = draft
+            .filter(|s| s.modelsource == ModelSelectionSource::Canonical)
+            .and_then(|settings| {
+                crate::generated::RFDETR_PRESET_CATALOG
+                    .iter()
+                    .find(|preset| preset.presetname.as_ref() == settings.request.presetname)
+                    .map(|preset| preset.task)
+            });
+        let ready = model
+            .live_snapshot
+            .as_ref()
+            .zip(settings.draft.as_ref())
+            .and_then(|(state, draft)| ready_model(state, draft));
+        let masks = ready.map_or(preset_task == Some(ModelTask::Segmentation), |ready| {
+            ready.hasmasks
         });
+        let skeletons = ready.map_or(preset_task == Some(ModelTask::Keypoints), |ready| {
+            ready.haskeypoints
+        });
+        let mut card = crate::view::workflow::model_card::State::from_settings(
+            crate::generated::FeatureId::Live,
+            settings.draft.as_ref(),
+            None,
+            settings_edit_available,
+            false,
+            false,
+        );
+        card.admitted_task = ready.map(|ready| ready.task);
+        let engine_choices = crate::generated::INFERENCE_ARTIFACT_KIND_VALUES
+            .iter()
+            .fold(row![].spacing(6), |choices, &engine| {
+                let (name, id) = match engine {
+                    InferenceArtifactKind::Weights => ("Native", "live.engine.native"),
+                    InferenceArtifactKind::Onnx => ("ONNX", "live.engine.onnx"),
+                    InferenceArtifactKind::TensorRt => ("TensorRT", "live.engine.tensorrt"),
+                };
+                choices.push(
+                    container(
+                        button(name)
+                            .style(if draft.is_some_and(|s| s.engine == engine) {
+                                crate::fluent_theme::button_primary
+                            } else {
+                                crate::fluent_theme::button_secondary
+                            })
+                            .on_press_maybe(
+                                settings_edit_available.then_some(Message::Engine(engine)),
+                            ),
+                    )
+                    .id(id),
+                )
+            });
         let mut options = column![
-            status_text("Engine"), engine_choices,
-            crate::view::workflow::fields::decimal_f32("Confidence", draft.map_or(0.25, |s| s.display.confidence),
-                crate::generated::constraint_workflowslivedisplayconfidence(), settings_edit_available, Message::Confidence),
-            overlay_controls::view(draft.is_some_and(|s| s.display.labels), draft.is_some_and(|s| s.display.masks),
-                draft.is_some_and(|s| s.display.boxes), draft.is_some_and(|s| s.display.skeletons),
-                settings_edit_available, settings_edit_available, ["live.labels", "live.masks", "live.boxes", "live.keypoints"], [masks, skeletons]).map(Message::Overlay),
-        ].spacing(6);
+            status_text("Engine"),
+            engine_choices,
+            crate::view::workflow::fields::decimal_f32(
+                "Confidence",
+                draft.map_or(0.25, |s| s.display.confidence),
+                crate::generated::constraint_workflowslivedisplayconfidence(),
+                settings_edit_available,
+                Message::Confidence
+            ),
+            overlay_controls::view(
+                draft.is_some_and(|s| s.display.labels),
+                draft.is_some_and(|s| s.display.masks),
+                draft.is_some_and(|s| s.display.boxes),
+                draft.is_some_and(|s| s.display.skeletons),
+                settings_edit_available,
+                settings_edit_available,
+                ["live.labels", "live.masks", "live.boxes", "live.keypoints"],
+                [masks, skeletons]
+            )
+            .map(Message::Overlay),
+        ]
+        .spacing(6);
         if skeletons {
-            options = options.push(crate::view::shared::identified("live.uncertainty", crate::view::workflow::fields::toggle("Joint uncertainty",
-                draft.is_some_and(|s| s.display.uncertainty), settings_edit_available, Message::Uncertainty)));
+            options = options.push(crate::view::shared::identified(
+                "live.uncertainty",
+                crate::view::workflow::fields::toggle(
+                    "Joint uncertainty",
+                    draft.is_some_and(|s| s.display.uncertainty),
+                    settings_edit_available,
+                    Message::Uncertainty,
+                ),
+            ));
         }
         if let Some(snapshot) = model.live_snapshot.as_ref().filter(|s| s.running) {
             options = options.push(status_text(match snapshot.modelphase {
-                LiveModelPhase::Disabled => "Model disabled", LiveModelPhase::Preparing if !snapshot.modelprogress.activity.is_empty() => snapshot.modelprogress.activity.as_str(),
+                LiveModelPhase::Disabled => "Model disabled",
+                LiveModelPhase::Preparing if !snapshot.modelprogress.activity.is_empty() => {
+                    snapshot.modelprogress.activity.as_str()
+                }
                 LiveModelPhase::Preparing => "Preparing model…",
-                LiveModelPhase::Ready => "Model ready", LiveModelPhase::Failed => "Model failed",
+                LiveModelPhase::Ready => "Model ready",
+                LiveModelPhase::Failed => "Model failed",
             }));
         }
         let setup: Element<'a, Message> = column![
@@ -255,25 +373,51 @@ impl Component {
                     "Choose a capture source.",
                     column![
                         source_choices,
-                        status_text("Frame rate"), rates,
-                        row![custom, container(button("Set cap").on_press_maybe(apply_rate)).id("live.rate.apply")].spacing(6),
+                        status_text("Frame rate"),
+                        rates,
+                        row![
+                            custom,
+                            container(button("Set cap").on_press_maybe(apply_rate))
+                                .id("live.rate.apply")
+                        ]
+                        .spacing(6),
                         status_text({
-                            let policy = cap.map_or_else(|| "Source controlled".to_owned(), |r| format!("Cap {}", rate_label(r)));
-                            negotiated.map_or_else(|| policy.clone(), |rate| format!("{policy} · Negotiated {}", rate_label(rate)))
+                            let policy = cap.map_or_else(
+                                || "Source controlled".to_owned(),
+                                |r| format!("Cap {}", rate_label(r)),
+                            );
+                            negotiated.map_or_else(
+                                || policy.clone(),
+                                |rate| format!("{policy} · Negotiated {}", rate_label(rate)),
+                            )
                         }),
                         status_text(match self.source {
                             LiveSource::Screen => "Select a monitor at Start".to_owned(),
-                            LiveSource::VideoDevice => format!("Requested viewport · {} × {}", model.window_width, model.window_height),
+                            LiveSource::VideoDevice => format!(
+                                "Requested viewport · {} × {}",
+                                model.window_width, model.window_height
+                            ),
                         }),
-                        crate::view::shared::identified("live.analysis.enabled", crate::view::workflow::fields::toggle("Enable model", draft.is_some_and(|value| value.enablemodel), settings_edit_available, Message::AnalysisChanged)),
-                        status_text(model.live_snapshot.as_ref().map_or_else(|| state_label.to_owned(),
-                            |state| format!("{state_label} · observation {}", state.revision))),
+                        crate::view::shared::identified(
+                            "live.analysis.enabled",
+                            crate::view::workflow::fields::toggle(
+                                "Enable model",
+                                draft.is_some_and(|value| value.enablemodel),
+                                settings_edit_available,
+                                Message::AnalysisChanged
+                            )
+                        ),
+                        status_text(model.live_snapshot.as_ref().map_or_else(
+                            || state_label.to_owned(),
+                            |state| format!("{state_label} · observation {}", state.revision)
+                        )),
                         completed_frames,
                     ]
                     .spacing(8),
                 )
             ),
-            self.model_card.view_with(card, options.into(), Message::Model),
+            self.model_card
+                .view_with(card, options.into(), Message::Model),
             crate::view::workflow::primary_action(
                 crate::generated::FeatureId::Live,
                 model.primary_action_active(crate::generated::FeatureId::Live),
@@ -475,20 +619,54 @@ impl Component {
                     crate::generated::edit_workflowsliveenablemodel(draft, value)
                 })?,
             ),
-            Message::CustomRate(value) => { self.custom_rate = value; return Ok(None); }
-            Message::Rate(rate) => Outcome::SettingsEdited(settings.edit_group(crate::view::settings::EditCadence::Immediate, |draft| [
-                crate::generated::edit_workflowsliveratecapnumerator(draft, rate.numerator),
-                crate::generated::edit_workflowsliveratecapdenominator(draft, rate.denominator)
-            ])?),
-            Message::Engine(value) => Outcome::SettingsEdited(settings.edit(crate::view::settings::EditCadence::Immediate, |draft| crate::generated::edit_workflowsliveengine(draft, value))?),
-            Message::Confidence(value) => Outcome::SettingsEdited(settings.edit(crate::view::settings::EditCadence::Debounced, |draft| crate::generated::edit_workflowslivedisplayconfidence(draft, value))?),
-            Message::Uncertainty(value) => Outcome::SettingsEdited(settings.edit(crate::view::settings::EditCadence::Immediate, |draft| crate::generated::edit_workflowslivedisplayuncertainty(draft, value))?),
-            Message::Overlay(message) => Outcome::SettingsEdited(settings.edit(crate::view::settings::EditCadence::Immediate, |draft| match message {
-                overlay_controls::Message::Labels(v) => crate::generated::edit_workflowslivedisplaylabels(draft,v),
-                overlay_controls::Message::Masks(v) => crate::generated::edit_workflowslivedisplaymasks(draft,v),
-                overlay_controls::Message::Boxes(v) => crate::generated::edit_workflowslivedisplayboxes(draft,v),
-                overlay_controls::Message::Keypoints(v) => crate::generated::edit_workflowslivedisplayskeletons(draft,v),
-            })?),
+            Message::CustomRate(value) => {
+                self.custom_rate = value;
+                return Ok(None);
+            }
+            Message::Rate(rate) => Outcome::SettingsEdited(settings.edit_group(
+                crate::view::settings::EditCadence::Immediate,
+                |draft| {
+                    [
+                        crate::generated::edit_workflowsliveratecapnumerator(draft, rate.numerator),
+                        crate::generated::edit_workflowsliveratecapdenominator(
+                            draft,
+                            rate.denominator,
+                        ),
+                    ]
+                },
+            )?),
+            Message::Engine(value) => Outcome::SettingsEdited(
+                settings.edit(crate::view::settings::EditCadence::Immediate, |draft| {
+                    crate::generated::edit_workflowsliveengine(draft, value)
+                })?,
+            ),
+            Message::Confidence(value) => Outcome::SettingsEdited(
+                settings.edit(crate::view::settings::EditCadence::Debounced, |draft| {
+                    crate::generated::edit_workflowslivedisplayconfidence(draft, value)
+                })?,
+            ),
+            Message::Uncertainty(value) => Outcome::SettingsEdited(
+                settings.edit(crate::view::settings::EditCadence::Immediate, |draft| {
+                    crate::generated::edit_workflowslivedisplayuncertainty(draft, value)
+                })?,
+            ),
+            Message::Overlay(message) => Outcome::SettingsEdited(settings.edit(
+                crate::view::settings::EditCadence::Immediate,
+                |draft| match message {
+                    overlay_controls::Message::Labels(v) => {
+                        crate::generated::edit_workflowslivedisplaylabels(draft, v)
+                    }
+                    overlay_controls::Message::Masks(v) => {
+                        crate::generated::edit_workflowslivedisplaymasks(draft, v)
+                    }
+                    overlay_controls::Message::Boxes(v) => {
+                        crate::generated::edit_workflowslivedisplayboxes(draft, v)
+                    }
+                    overlay_controls::Message::Keypoints(v) => {
+                        crate::generated::edit_workflowslivedisplayskeletons(draft, v)
+                    }
+                },
+            )?),
             Message::StartRequested => Outcome::StartRequested,
             // CLEANUP-IGNORE: Live reduces its Stop lifecycle before its independent workspace child.
             Message::StopRequested => Outcome::StopRequested,
@@ -607,30 +785,63 @@ mod tests {
 
     #[test]
     fn explicit_rate_entry_preserves_exact_fractional_caps() {
-        for (text,numerator,denominator) in [("60000/1001",60000,1001),("29.97",2997,100),(".5",5,10),("48",48,1)] {
-            assert_eq!(parse_rate(text), Some(SourceRate { numerator, denominator }));
+        for (text, numerator, denominator) in [
+            ("60000/1001", 60000, 1001),
+            ("29.97", 2997, 100),
+            (".5", 5, 10),
+            ("48", 48, 1),
+        ] {
+            assert_eq!(
+                parse_rate(text),
+                Some(SourceRate {
+                    numerator,
+                    denominator
+                })
+            );
         }
-        for invalid in ["", "0", "0/1", "1/0", "-1", "NaN", "1.2.3"] { assert!(parse_rate(invalid).is_none()); }
+        for invalid in ["", "0", "0/1", "1/0", "-1", "NaN", "1.2.3"] {
+            assert!(parse_rate(invalid).is_none());
+        }
     }
 
     #[test]
     fn live_model_card_shows_the_admitted_custom_task_and_catalog_tasks() {
         use crate::generated::{FeatureId, RFDETR_PRESET_CATALOG};
-        let mut card = crate::view::workflow::model_card::State::from_settings(FeatureId::Live, None, None, true, false, false);
-        let detection = RFDETR_PRESET_CATALOG.iter().find(|p| p.task == ModelTask::Detection).unwrap();
-        let segmentation = RFDETR_PRESET_CATALOG.iter().find(|p| p.task == ModelTask::Segmentation).unwrap();
+        let mut card = crate::view::workflow::model_card::State::from_settings(
+            FeatureId::Live,
+            None,
+            None,
+            true,
+            false,
+            false,
+        );
+        let detection = RFDETR_PRESET_CATALOG
+            .iter()
+            .find(|p| p.task == ModelTask::Detection)
+            .unwrap();
+        let segmentation = RFDETR_PRESET_CATALOG
+            .iter()
+            .find(|p| p.task == ModelTask::Segmentation)
+            .unwrap();
         assert!(card.task_summary(detection).starts_with("Detection · "));
-        assert!(card.task_summary(segmentation).starts_with("Segmentation · "));
+        assert!(
+            card.task_summary(segmentation)
+                .starts_with("Segmentation · ")
+        );
         card.source = ModelSelectionSource::Custom;
         let mut snapshot = crate::view_model::test_support::screen_editing();
         snapshot.running = true;
-        let mut draft = crate::view_model::test_support::bootstrapped().settings_snapshot.unwrap().settingsstate;
+        let mut draft = crate::view_model::test_support::bootstrapped()
+            .settings_snapshot
+            .unwrap()
+            .settingsstate;
         draft.workflows.live.modelsource = ModelSelectionSource::Custom;
         draft.workflows.live.enablemodel = true;
         draft.workflows.live.request.weightspath = "/custom/keypoints.pt".into();
         snapshot.admittedmodel = Some(crate::generated::LiveReadyModel {
             model: crate::generated::LiveModelSelection {
-                selection: crate::generated::project_model_settings(&draft, FeatureId::Live).unwrap(),
+                selection: crate::generated::project_model_settings(&draft, FeatureId::Live)
+                    .unwrap(),
                 engine: draft.workflows.live.engine,
             },
             task: ModelTask::Keypoints,
@@ -638,10 +849,21 @@ mod tests {
             hasmasks: false,
             haskeypoints: false,
         });
-        for phase in [LiveModelPhase::Preparing, LiveModelPhase::Ready, LiveModelPhase::Failed] {
+        for phase in [
+            LiveModelPhase::Preparing,
+            LiveModelPhase::Ready,
+            LiveModelPhase::Failed,
+        ] {
             snapshot.modelphase = phase;
             card.admitted_task = ready_model(&snapshot, &draft).map(|ready| ready.task);
-            assert_eq!(card.task_summary(detection), if phase == LiveModelPhase::Ready { "Keypoints · Custom artifact" } else { "Custom artifact" });
+            assert_eq!(
+                card.task_summary(detection),
+                if phase == LiveModelPhase::Ready {
+                    "Keypoints · Custom artifact"
+                } else {
+                    "Custom artifact"
+                }
+            );
         }
         snapshot.modelphase = LiveModelPhase::Ready;
         draft.workflows.live.display.confidence = 0.9;
@@ -662,7 +884,10 @@ mod tests {
             ready.haskeypoints = skeletons;
             model.live_snapshot = Some(snapshot.clone());
             let controls = tree.visit(component.view(&model, &settings, None, 1280.0), false);
-            assert_eq!((controls.masks, controls.skeletons, controls.uncertainty), (masks, skeletons, skeletons));
+            assert_eq!(
+                (controls.masks, controls.skeletons, controls.uncertainty),
+                (masks, skeletons, skeletons)
+            );
         }
         draft.workflows.live.engine = InferenceArtifactKind::TensorRt;
         assert!(ready_model(&snapshot, &draft).is_none());

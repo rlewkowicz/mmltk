@@ -43,6 +43,7 @@ public:
  [[nodiscard]] cudaError_t status() const noexcept { return failure_.load(std::memory_order_acquire); }
  void detach() noexcept;
  void record(cudaError_t) noexcept;
+
 private:
  std::mutex mutex_;
  gpu::CudaDeviceOwner owner_;
@@ -58,6 +59,7 @@ public:
  LiveRetainedCudaStorage(int device, std::shared_ptr<LiveCudaReleaseStatus> status) : device_(device), status_(std::move(status)) {}
  ~LiveRetainedCudaStorage() noexcept;
  Handles& handles() noexcept { return *handles_; }
+
 private:
  int device_;
  std::shared_ptr<LiveCudaReleaseStatus> status_;

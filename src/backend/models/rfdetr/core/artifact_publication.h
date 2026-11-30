@@ -24,7 +24,6 @@ public:
  // Stable prior source admission; release the lease before staged production.
  [[nodiscard]] mmltk::common::io::ScopedFd LockPreviousArtifact() const;
  void Publish(std::optional<ModelClassDescriptor> companion = {}, std::function_ref<bool()> cancel_requested = [] { return false; });
-
  // Copy the admitted inode and publish its already bound automatic companion.
  void PublishCopy(const ClassArtifactAdmission&, std::stop_token);
 

@@ -48,10 +48,13 @@ struct ScreenCaptureSession::Impl {
    }
   }
   stop();
-  if (cause) common::logging::observe("capture", spdlog::level::debug, [&](auto& log) {
-   log.debug("{}", nlohmann::json{{"event", "live.screen.source_failed"}, {"session", stream.identity().session}, {"authorized", authorized.load()},
-    {"code", static_cast<unsigned>(cause->code)}, {"reason", cause->message}}.dump(-1, ' ', false, nlohmann::json::error_handler_t::replace));
-  });
+  if (cause)
+   common::logging::observe("capture", spdlog::level::debug, [&](auto& log) {
+    log.debug(
+     "{}", nlohmann::json{
+            {"event", "live.screen.source_failed"}, {"session", stream.identity().session}, {"authorized", authorized.load()}, {"code", static_cast<unsigned>(cause->code)}, {"reason", cause->message}
+           }.dump(-1, ' ', false, nlohmann::json::error_handler_t::replace));
+   });
  }
  void run() {
   g_main_context_push_thread_default(context);
@@ -64,7 +67,8 @@ struct ScreenCaptureSession::Impl {
     if (status.ok()) {
      authorized.store(true);
      common::logging::observe("capture", spdlog::level::debug, [&](auto& log) {
-      log.debug(R"({{"event":"live.screen.portal_authorized","session":{},"session_path":"{}","node":{},"serial":{}}})", stream.identity().session, portal.session_path(), monitor.node, monitor.serial.value_or(0));
+      log.debug(R"({{"event":"live.screen.portal_authorized","session":{},"session_path":"{}","node":{},"serial":{}}})", stream.identity().session, portal.session_path(), monitor.node,
+       monitor.serial.value_or(0));
       log.flush();
      });
      if (options.changed) options.changed();

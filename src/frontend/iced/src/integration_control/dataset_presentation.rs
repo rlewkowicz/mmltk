@@ -930,10 +930,10 @@ impl Widget<RootMessage, Theme, iced::Renderer> for Observed<'_> {
                         row.id,
                         &row.text,
                         [
-                            row.bounds.x.into(),
-                            row.bounds.y.into(),
-                            row.bounds.width.into(),
-                            row.bounds.height.into(),
+                            f64::from(row.bounds.x),
+                            f64::from(row.bounds.y),
+                            f64::from(row.bounds.width),
+                            f64::from(row.bounds.height),
                         ],
                     );
                 }
@@ -943,10 +943,10 @@ impl Widget<RootMessage, Theme, iced::Renderer> for Observed<'_> {
                         id,
                         "one-line",
                         [
-                            measurement.size.into(),
-                            measurement.normal.into(),
-                            measurement.line.into(),
-                            measurement.paragraph_height.into(),
+                            f64::from(measurement.size),
+                            f64::from(measurement.normal),
+                            f64::from(measurement.line),
+                            f64::from(measurement.paragraph_height),
                         ],
                     );
                 }
@@ -955,10 +955,10 @@ impl Widget<RootMessage, Theme, iced::Renderer> for Observed<'_> {
                     "dataset.presentation",
                     "actual-layout",
                     [
-                        frame.page.x.into(),
-                        frame.page.y.into(),
-                        frame.page.width.into(),
-                        frame.page.height.into(),
+                        f64::from(frame.page.x),
+                        f64::from(frame.page.y),
+                        f64::from(frame.page.width),
+                        f64::from(frame.page.height),
                     ],
                 );
                 PAINTS.with_borrow_mut(|paints| {
@@ -1033,10 +1033,10 @@ impl Widget<RootMessage, Theme, iced::Renderer> for Observed<'_> {
                             recovery.id,
                             "resolved-small-paragraph",
                             [
-                                measured.width.into(),
-                                measured.height.into(),
-                                small.size.into(),
-                                small.line.into(),
+                                f64::from(measured.width),
+                                f64::from(measured.height),
+                                f64::from(small.size),
+                                f64::from(small.line),
                             ],
                         );
                     }

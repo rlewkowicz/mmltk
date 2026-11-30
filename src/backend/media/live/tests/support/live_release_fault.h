@@ -26,6 +26,7 @@ public:
  [[nodiscard]] unsigned calls(Operation operation) const { return calls_[static_cast<std::size_t>(operation)]; }
  [[nodiscard]] unsigned attempts() const { return attempts_; }
  [[nodiscard]] void* identity() const { return identity_; }
+
 private:
  static inline thread_local LiveReleaseFault* active_{};
  Operation selected_;

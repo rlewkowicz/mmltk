@@ -15,9 +15,8 @@ namespace mmltk::backend::media::live {
 namespace system = mmltk::common::system;
 namespace {
 void observe_screen_transfer(const LiveFrameId& frame, const char* stage, const capture::Status& status) noexcept {
- common::logging::observe("live", spdlog::level::trace, [&](auto& log) {
-  log.trace(R"({{"event":"live.screen.transfer","session":{},"frame":{},"stage":"{}","code":{}}})", frame.session, frame.sequence, stage, static_cast<unsigned>(status.code));
- });
+ common::logging::observe("live", spdlog::level::trace,
+  [&](auto& log) { log.trace(R"({{"event":"live.screen.transfer","session":{},"frame":{},"stage":"{}","code":{}}})", frame.session, frame.sequence, stage, static_cast<unsigned>(status.code)); });
 }
 }  // namespace
 struct LiveVideoIngress::AllocationOwner final {
@@ -26,7 +25,7 @@ struct LiveVideoIngress::AllocationOwner final {
  std::optional<ScreenCopyTarget::Allocation> view;
 };
 LiveVideoIngress::LiveVideoIngress(capture::CaptureSession* camera, VisualExtent capacity, const std::uint32_t count, LivePhysicalCudaContext cuda)
-    : capacity_(capacity), cuda_(std::move(cuda)), camera_(camera), slots_(count ? std::make_shared<DeviceSlot[]>(count) : nullptr), slot_count_(count) {
+    : capacity_(capacity), cuda_(std::move(cuda)), camera_(camera), slots_(count ? std::make_shared_for_overwrite<DeviceSlot[]>(count) : nullptr), slot_count_(count) {
  if (count == 0U || !cuda_.valid()) throw std::invalid_argument("Live ingress requires fixed slots and a CUDA owner");
  try {
   auto scope = cuda_.scope();
@@ -74,8 +73,10 @@ void LiveVideoIngress::settle() noexcept {
    const auto returned = status == cudaSuccess ? camera_->return_after_h2d(std::move(slot.lease)) : camera_->retire_unconfirmed_h2d(std::move(slot.lease), status);
    if (!returned.ok()) publish_failure(returned);
   }
-  if (status != cudaSuccess) publish_slot(slot, SlotState::Terminal);
-  else if (!slot_state_is(slot.state, SlotState::Acquired) && claim_live_slot_retirement(slot.state)) publish_slot(slot, SlotState::Free);
+  if (status != cudaSuccess)
+   publish_slot(slot, SlotState::Terminal);
+  else if (!slot_state_is(slot.state, SlotState::Acquired) && claim_live_slot_retirement(slot.state))
+   publish_slot(slot, SlotState::Free);
  }
  screen_slot_ = nullptr;
 }
@@ -184,7 +185,8 @@ void LiveVideoIngress::complete_camera() {
   if (!returned.ok()) {
    publish_failure(returned);
    publish_slot(slot, SlotState::Free);
-  } else publish_ready(slot);
+  } else
+   publish_ready(slot);
  }
 }
 void LiveVideoIngress::publish_ready(DeviceSlot& slot) noexcept {

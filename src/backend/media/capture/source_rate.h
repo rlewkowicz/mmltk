@@ -15,9 +15,7 @@ struct SourceRate final {
   return {frames / common, seconds / common};
  }
  // Keep a zero denominator visible to request validation.
- [[nodiscard]] constexpr SourceRate normalized_cap() const noexcept {
-  return denominator ? from(numerator, denominator) : *this;
- }
+ [[nodiscard]] constexpr SourceRate normalized_cap() const noexcept { return denominator ? from(numerator, denominator) : *this; }
 };
 MMLTK_REFLECT_FIELDS(SourceRate)
 struct SourceCadence final {

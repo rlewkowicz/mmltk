@@ -522,7 +522,15 @@ extern "C" {
     #[wasm_bindgen::prelude::wasm_bindgen(js_name = mmltkIntegrationReport)]
     fn report_js(event: &str, control: &str, detail: &str, a: f64, b: f64, c: f64, d: f64);
     #[wasm_bindgen::prelude::wasm_bindgen(js_name = mmltkIntegrationReport)]
-    fn report_measurements_js(event: &str, control: &str, detail: &str, a: u64, b: u64, c: f64, d: f64);
+    fn report_measurements_js(
+        event: &str,
+        control: &str,
+        detail: &str,
+        a: u64,
+        b: u64,
+        c: f64,
+        d: f64,
+    );
     #[wasm_bindgen::prelude::wasm_bindgen(js_name = mmltkIntegrationRenderedStyle)]
     fn rendered_style_js(
         control: &str,
@@ -1950,13 +1958,19 @@ impl Capture {
             .map(|(event, control, detail, fields)| {
                 let exact_number = |value: u64| {
                     let number = value as f64;
-                    assert_eq!(number as u128, u128::from(value), "assert large IDs with take_fields");
+                    assert_eq!(
+                        number as u128,
+                        u128::from(value),
+                        "assert large IDs with take_fields"
+                    );
                     number
                 };
                 let values = match fields {
                     ReportFields::Measurements(values) => values,
                     ReportFields::Integers(values) => values.map(exact_number),
-                    ReportFields::MeasuredPair([a, b], [c, d]) => [exact_number(a), exact_number(b), c, d],
+                    ReportFields::MeasuredPair([a, b], [c, d]) => {
+                        [exact_number(a), exact_number(b), c, d]
+                    }
                 };
                 (event, control, detail, values)
             })

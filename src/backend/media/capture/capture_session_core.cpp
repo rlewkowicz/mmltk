@@ -220,7 +220,7 @@ CaptureFormatInfo CaptureSession::Impl::snapshot_format() const {
   .width = published_width_.load(std::memory_order_acquire),
   .height = published_height_.load(std::memory_order_acquire),
   .bytes_per_line = published_bytes_per_line_.load(std::memory_order_acquire),
-  .cadence = {.source=source_rate_.load(), .negotiated=negotiated_rate_.load()},
+  .cadence = {.source = source_rate_.load(), .negotiated = negotiated_rate_.load()},
  };
 }
 CaptureStats CaptureSession::Impl::snapshot_stats() const {
@@ -438,9 +438,7 @@ void CaptureSession::ConsumeFilledSlotLease(FilledCaptureSlotLease& lease) noexc
 Status CaptureSession::try_take_filled(FilledCaptureSlotLease* out_lease) { return owner_->state->try_take_filled(out_lease); }
 Status CaptureSession::mark_h2d_completion_pending(const FilledCaptureSlotLease& lease) { return owner_->state->mark_h2d_completion_pending(lease); }
 Status CaptureSession::return_after_h2d(FilledCaptureSlotLease&& lease) noexcept { return owner_->state->return_after_h2d(std::move(lease)); }
-Status CaptureSession::retire_unconfirmed_h2d(FilledCaptureSlotLease&& lease, cudaError_t failure) noexcept {
- return owner_->state->retire_unconfirmed_h2d(std::move(lease), failure);
-}
+Status CaptureSession::retire_unconfirmed_h2d(FilledCaptureSlotLease&& lease, cudaError_t failure) noexcept { return owner_->state->retire_unconfirmed_h2d(std::move(lease), failure); }
 Status CaptureSession::report_failure(const CaptureSessionIdentity identity, Status failure) noexcept { return owner_->state->report_failure(identity, std::move(failure)); }
 CaptureStats CaptureSession::snapshot_stats() const { return owner_->state->snapshot_stats(); }
 std::string CaptureSession::last_error() const { return owner_->state->last_error(); }

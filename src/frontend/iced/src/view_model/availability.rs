@@ -22,7 +22,8 @@ impl ApplicationModel {
     }
 
     pub fn workflow_settings_edit_available(&self, feature: FeatureId) -> bool {
-        self.settings_edit_available() && (feature == FeatureId::Live || !self.primary_action_active(feature))
+        self.settings_edit_available()
+            && (feature == FeatureId::Live || !self.primary_action_active(feature))
     }
 
     pub fn settings_reset_available(&self) -> bool {

@@ -91,7 +91,7 @@ struct NativeInstallationFault {
  static thread_local NativeInstallationFault* active;
 };
 thread_local NativeInstallationFault* NativeInstallationFault::active{};
-}
+}  // namespace
 extern "C" cudaError_t __real_cudaEventCreateWithFlags(cudaEvent_t*, unsigned);
 extern "C" cudaError_t __real_cudaStreamSynchronize(cudaStream_t);
 extern "C" cudaError_t __wrap_cudaEventCreateWithFlags(cudaEvent_t* event, unsigned flags) {
@@ -131,7 +131,7 @@ rfdetr::ModelClassDescriptor simplify_with_companion(
 namespace runtime = mmltk::backend::ml::runtime;
 // One cropped BGR source and caller-owned planes, all submitted on the guarded test stream.
 struct AnalysisTestFrame {
- explicit AnalysisTestFrame(cudaStream_t stream) : stream(stream), pixels(torch::zeros({32, 32, 3}, torch::TensorOptions().device(torch::kCUDA).dtype(at::kByte))) {
+ explicit AnalysisTestFrame(cudaStream_t submitted_stream) : stream(submitted_stream), pixels(torch::zeros({32, 32, 3}, torch::TensorOptions().device(torch::kCUDA).dtype(at::kByte))) {
   REQUIRE(cudaEventCreateWithFlags(&ready, cudaEventDisableTiming) == cudaSuccess);
  }
  ~AnalysisTestFrame() { static_cast<void>(cudaEventDestroy(ready)); }
@@ -151,8 +151,12 @@ struct AnalysisTestFrame {
  }
  runtime::AnalysisResult Submit(runtime::AnalysisProvider& provider) {
   REQUIRE(cudaEventRecord(ready, stream) == cudaSuccess);
-  return provider.Analyze({.identity = {++frame, 1}, .source = {runtime::AnalysisDeviceBuffer::describe({3, {32, 32, 3}}, runtime::AnalysisElementType::Uint8, reinterpret_cast<std::uintptr_t>(pixels.data_ptr())), 96, 32, 32, 3, 0},
-   .source_ready = {0, reinterpret_cast<std::uintptr_t>(ready), reinterpret_cast<std::uintptr_t>(stream)}, .regions = {&output.source_region, 1}, .annotations = {&output, 1}});
+  return provider.Analyze(
+   {.identity = {++frame, 1},
+    .source = {runtime::AnalysisDeviceBuffer::describe({3, {32, 32, 3}}, runtime::AnalysisElementType::Uint8, reinterpret_cast<std::uintptr_t>(pixels.data_ptr())), 96, 32, 32, 3, 0},
+    .source_ready = {0, reinterpret_cast<std::uintptr_t>(ready), reinterpret_cast<std::uintptr_t>(stream)},
+    .regions = {&output.source_region, 1},
+    .annotations = {&output, 1}});
  }
  torch::Tensor Read(const runtime::AnalysisDeviceBuffer& plane, at::ScalarType scalar) const {
   std::array<std::int64_t, runtime::kMaximumAnalysisRank> shape{};
@@ -166,7 +170,6 @@ struct AnalysisTestFrame {
  runtime::AnalysisAnnotationStorage output;
  std::vector<torch::Tensor> planes;
 };
-
 }  // namespace
 TEST_CASE("Image prediction applies selected RGB methods while retaining original preview custody", "[model][rfdetr][prediction][gpu][torch_resize]") {
  using namespace mmltk::backend::imaging::resample;
@@ -1106,8 +1109,7 @@ TEST_CASE("bbox-only runtime consumers do not turn mask capacity into demand", "
   CHECK(labels[1].item<int>() == 1);
  };
  SECTION("direct writes accept a leading extent larger than their writable prefix") {
-  for (auto* plane : {&annotations[0].boxes_xyxy, &annotations[0].class_references, &annotations[0].confidences, &annotations[0].masks})
-   plane->shape.extents[0] = 5;
+  for (auto* plane : {&annotations[0].boxes_xyxy, &annotations[0].class_references, &annotations[0].confidences, &annotations[0].masks}) plane->shape.extents[0] = 5;
  }
  SECTION("direct writes reject malformed trailing extents and undersized color storage") {
   auto& output = annotations[0];
@@ -2628,7 +2630,7 @@ TEST_CASE("Segmentation providers deliver the requested planes at crop and model
   torch::Tensor compact;
   for (const auto type : {runtime::AnalysisElementType::Float32, runtime::AnalysisElementType::Float16, runtime::AnalysisElementType::Uint8}) {
    auto capacity = admitted;
-   capacity.candidates = 4; // Excess writable rows must retain their original bytes.
+   capacity.candidates = 4;  // Excess writable rows must retain their original bytes.
    capacity.mask_type = type;
    if (type == runtime::AnalysisElementType::Uint8) {
     capacity.mask_height = region.height;
@@ -2708,14 +2710,21 @@ TEST_CASE("Native provider retains partial model custody until initialization wo
   rfdetr::save_native_checkpoint(artifact.weights_path, native_checkpoint(rfdetr::collect_module_state(model), config, layout));
  }
  const mmltk::testsupport::ScopedTestStream stream(0);
- struct Scenario { cudaError_t event, settle, expected; };
+ struct Scenario {
+  cudaError_t event, settle, expected;
+ };
  for (const auto [event, settle, expected] : std::array{
-   Scenario{cudaErrorMemoryAllocation, cudaSuccess, cudaSuccess},
-   Scenario{cudaErrorMemoryAllocation, cudaErrorIllegalAddress, cudaErrorIllegalAddress},
-   Scenario{cudaErrorLaunchFailure, cudaErrorIllegalAddress, cudaErrorLaunchFailure}}) {
+       Scenario{cudaErrorMemoryAllocation, cudaSuccess, cudaSuccess}, Scenario{cudaErrorMemoryAllocation, cudaErrorIllegalAddress, cudaErrorIllegalAddress},
+       Scenario{cudaErrorLaunchFailure, cudaErrorIllegalAddress, cudaErrorLaunchFailure}
+      }) {
   CAPTURE(event, settle);
-  rfdetr::RfdetrRuntimeBackendOptions options{.artifacts = artifact, .command_stream = {reinterpret_cast<std::uintptr_t>(stream.get()), true},
-   .maximum_detections = 1, .allow_fp16 = false, .admission = std::make_shared<const rfdetr::ClassArtifactAdmission>(artifact.weights_path)};
+  rfdetr::RfdetrRuntimeBackendOptions options{
+   .artifacts = artifact,
+   .command_stream = {reinterpret_cast<std::uintptr_t>(stream.get()), true},
+   .maximum_detections = 1,
+   .allow_fp16 = false,
+   .admission = std::make_shared<const rfdetr::ClassArtifactAdmission>(artifact.weights_path)
+  };
   const std::weak_ptr<const rfdetr::ClassArtifactAdmission> backing = options.admission;
   NativeInstallationFault fault{stream.get(), event, settle};
   NativeInstallationFault::active = &fault;
@@ -2739,8 +2748,14 @@ TEST_CASE("Native provider retains partial model custody until initialization wo
  }
  {
   REQUIRE(device_count <= std::numeric_limits<c10::DeviceIndex>::max());
-  rfdetr::RfdetrRuntimeBackendOptions options{.artifacts = artifact, .device = device_count, .command_stream = {reinterpret_cast<std::uintptr_t>(stream.get()), true},
-   .maximum_detections = 1, .allow_fp16 = false, .admission = std::make_shared<const rfdetr::ClassArtifactAdmission>(artifact.weights_path)};
+  rfdetr::RfdetrRuntimeBackendOptions options{
+   .artifacts = artifact,
+   .device = device_count,
+   .command_stream = {reinterpret_cast<std::uintptr_t>(stream.get()), true},
+   .maximum_detections = 1,
+   .allow_fp16 = false,
+   .admission = std::make_shared<const rfdetr::ClassArtifactAdmission>(artifact.weights_path)
+  };
   const std::weak_ptr<const rfdetr::ClassArtifactAdmission> backing = options.admission;
   auto provider = rfdetr::MakeRfdetrAnalysisProvider(options);
   REQUIRE(provider);
@@ -2930,14 +2945,16 @@ TEST_CASE("Native keypoint validation maps classes and named joints in both metr
   rfdetr::ModelArtifactRequest selected = predict;
   if (kind != rfdetr::InferenceArtifactKind::Weights) {
    selected.weights_path.clear();
-   if (kind == rfdetr::InferenceArtifactKind::Onnx) selected.onnx_path = exported.output_path;
-   else selected.tensorrt_path = engine.output_path;
+   if (kind == rfdetr::InferenceArtifactKind::Onnx)
+    selected.onnx_path = exported.output_path;
+   else
+    selected.tensorrt_path = engine.output_path;
   }
   const auto path = rfdetr::resolve_inference_artifact(selected, "auto").path;
   const auto proof = std::make_shared<const rfdetr::ClassArtifactAdmission>(path);
   rfdetr::RfdetrRuntimeBackendOptions backend_options{.artifacts = selected, .command_stream = command, .maximum_detections = 12, .allow_fp16 = false, .admission = proof};
   auto provider = rfdetr::MakeRfdetrAnalysisProvider(backend_options);
-  const runtime::AnalysisRegion region{.width=32,.height=32};
+  const runtime::AnalysisRegion region{.width = 32, .height = 32};
   const auto capacity = provider->capacity(region);
   REQUIRE(capacity.candidates > 0);
   REQUIRE(capacity.joints == 17);

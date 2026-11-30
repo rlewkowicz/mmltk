@@ -108,18 +108,18 @@ struct LiveAnalysisFixture final {
   return cudaSuccess;
  }
  static LiveMaskStorage HostMasks(std::shared_ptr<const void> owner) {
-  return {std::move(owner), 0, [](int,const void* data,std::size_t,std::unique_ptr<frameworks::gpu::PinnedHostBuffer>&) { return data; }};
+  return {std::move(owner), 0, [](int, const void* data, std::size_t, std::unique_ptr<frameworks::gpu::PinnedHostBuffer>&) { return data; }};
  }
  static void DeliverAnnotations(LiveAnalysisProduct& product, LiveFrameId frame, std::span<const RuntimeAnnotation> annotations, std::shared_ptr<const void> masks = {}) {
-  product.PrepareDevice(frame, 4, 4, annotations,HostMasks(std::move(masks)));
+  product.PrepareDevice(frame, 4, 4, annotations, HostMasks(std::move(masks)));
   if (product.EnqueueDeviceCopy(1, &Copy) != cudaSuccess) throw std::runtime_error("fixture copy failed");
   product.CompleteDeviceCopy();
  }
  void Deliver(LiveAnalysisProduct& product, LiveFrameId frame, bool pending = true) {
   auto annotation = Annotation(pending);
   auto retained = std::make_shared<decltype(masks)>(masks);
-  annotation.masks = Buffer(*retained,{2,2,2},Element::Uint8);
-  DeliverAnnotations(product,frame,std::span{&annotation,1},std::move(retained));
+  annotation.masks = Buffer(*retained, {2, 2, 2}, Element::Uint8);
+  DeliverAnnotations(product, frame, std::span{&annotation, 1}, std::move(retained));
  }
 };
 }  // namespace mmltk::backend::media::live::test_support

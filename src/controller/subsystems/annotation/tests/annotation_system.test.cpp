@@ -76,9 +76,7 @@ TEST_CASE("Annotation imports Validation ground truth and retains receiver pixel
  document->scene.categories[0].value = "ground truth";
  document->scene.objects[0].mask.present = true;
  document->mask_bounds = {{{0.25F, 0.25F, 0.5F, 0.5F}}};
- document->read_mask = [](std::size_t object, VisualDocument::MaskScratch&) {
-  return [object](float x, float y) { return object == 0U && x >= 0.25F && x < 0.5F && y >= 0.25F && y < 0.5F; };
- };
+ document->read_mask = [](std::size_t object, VisualDocument::MaskScratch&) { return [object](float x, float y) { return object == 0U && x >= 0.25F && x < 0.5F && y >= 0.25F && y < 0.5F; }; };
  auto frame = source->frame();
  frame.source.kind = PresentationSourceKind::Validation;
  EventGate events;

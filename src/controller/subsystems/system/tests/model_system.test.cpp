@@ -198,7 +198,7 @@ TEST_CASE("Independent engine producers retain the same winner after cold public
  const auto watch_attempts = [&] { REQUIRE(::inotify_add_watch(watch.get(), lock_path.c_str(), IN_OPEN) >= 0); };
  if (!owner_action) watch_attempts();
  const mmltk::testsupport::ScopedEnvironmentVariable child_action("MMLTK_TEST_ENGINE_LOCK_OWNER", owner_action);
- std::array<int,2> sockets{};
+ std::array<int, 2> sockets{};
  REQUIRE(::socketpair(AF_UNIX, SOCK_SEQPACKET, 0, sockets.data()) == 0);
  io::ScopedFd parent_socket{sockets[0]}, child_socket{sockets[1]};
  const mmltk::testsupport::ScopedEnvironmentVariable child_root("MMLTK_TEST_ENGINE_PRODUCER_ROOT", root.path().string());
@@ -247,16 +247,19 @@ TEST_CASE("Independent engine producers retain the same winner after cold public
   }
   const auto held = mmltk::testsupport::await_test_future(local, "settled cache winner", std::chrono::seconds{15});
   if (owner_action) {
-   if (owner_action == "rollback-manifest") CHECK(held.file.snapshot != old.file.snapshot);
-   else CHECK(held.file.snapshot == old.file.snapshot);
+   if (owner_action == "rollback-manifest")
+    CHECK(held.file.snapshot != old.file.snapshot);
+   else
+    CHECK(held.file.snapshot == old.file.snapshot);
    CHECK(held.file.sha256 == old.file.sha256);
    REQUIRE(held.companion);
    REQUIRE(old.companion);
-   if (owner_action == "rollback-manifest") CHECK(held.companion->file.snapshot != old.companion->file.snapshot);
-   else CHECK(held.companion->file.snapshot == old.companion->file.snapshot);
+   if (owner_action == "rollback-manifest")
+    CHECK(held.companion->file.snapshot != old.companion->file.snapshot);
+   else
+    CHECK(held.companion->file.snapshot == old.companion->file.snapshot);
    CHECK(held.companion->file.sha256 == old.companion->file.sha256);
-   CHECK(mmltk::testsupport::read_text_file(held.path.parent_path() / "integrity") ==
-         io::sha256_hex(held.file.sha256) + "/" + io::sha256_hex(held.companion->file.sha256) + "\n");
+   CHECK(mmltk::testsupport::read_text_file(held.path.parent_path() / "integrity") == io::sha256_hex(held.file.sha256) + "/" + io::sha256_hex(held.companion->file.sha256) + "\n");
   } else {
    await_engine_race_signal(parent_socket.get());
    engine_race_signal(parent_socket.get());
@@ -271,8 +274,7 @@ TEST_CASE("Independent engine producers retain the same winner after cold public
   REQUIRE(WIFEXITED(status));
   CHECK(WEXITSTATUS(status) == 0);
  }
- for (const auto& entry : std::filesystem::directory_iterator(directory.parent_path()))
-  CHECK(entry.path().filename().string().find(".prepare-") == std::string::npos);
+ for (const auto& entry : std::filesystem::directory_iterator(directory.parent_path())) CHECK(entry.path().filename().string().find(".prepare-") == std::string::npos);
 }
 TEST_CASE("scratch preparation admits only the matching encoder and provisional catalog facts", "[controller][model][encoder_pretraining]") {
  namespace r = mmltk::backend::models::rfdetr;
@@ -767,7 +769,8 @@ TEST_CASE("model input materialization exhausts the canonical compatibility cata
   const std::string workflow_name = workflow == contracts::FeatureId::Train      ? "train"
                                     : workflow == contracts::FeatureId::Validate ? "validate"
                                      : workflow == contracts::FeatureId::Predict ? "predict"
-                                                                                 : workflow == contracts::FeatureId::Live ? "live" : "export";
+                                      : workflow == contracts::FeatureId::Live   ? "live"
+                                                                                 : "export";
   CHECK(projection->key.class_layout_path == "/tmp/" + workflow_name + ".classes.json");
   // Distinct raw drafts prove source meaning independently of relation-fed fixtures.
   auto draft = settings;

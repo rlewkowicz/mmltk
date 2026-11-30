@@ -128,7 +128,7 @@ public:
 struct PreparedEngine final {
  std::filesystem::path path;
  common::io::FileDigests file;
- std::optional<common::io::DigestedFileContents> companion;
+ std::optional<common::io::DigestedFileContents> companion{};
 };
 // The sole owner of filesystem artifact inspection, compilation, and canonical
 // detector and base encoder acquisition. Its values are ordinary work results.
@@ -144,8 +144,8 @@ public:
  [[nodiscard]] ArtifactCompileResult compile(
   const ArtifactCompileRequest& request, const ArtifactCancellationToken& cancellation, ArtifactProgressObserver progress = {}, ArtifactDiagnosticObserver diagnostics = {}) const;
  // Build privately and publish the immutable artifact/descriptor bundle together.
- [[nodiscard]] PreparedEngine prepared_engine(std::string_view configuration, backend::models::rfdetr::InferenceArtifactKind,
-  std::stop_token, std::function_ref<void(const std::filesystem::path&)> build) const;
+ [[nodiscard]] PreparedEngine prepared_engine(
+  std::string_view configuration, backend::models::rfdetr::InferenceArtifactKind, std::stop_token, std::function_ref<void(const std::filesystem::path&)> build) const;
  [[nodiscard]] std::filesystem::path canonical_weight_path(std::string_view preset) const;
  [[nodiscard]] std::filesystem::path canonical_weight_path(std::string_view preset, const ArtifactCancellationToken& cancellation, ArtifactWeightProgressObserver progress = {}) const;
  [[nodiscard]] std::filesystem::path canonical_encoder_weight_path(

@@ -237,7 +237,8 @@ Status CaptureSession::Impl::SettleSlotsBeforeTeardown(CaptureTeardownDispositio
   bool settled = true;
   for (const auto& slot : host_slots_) {
    const std::uint32_t phase = slot->phase.load(std::memory_order_acquire);
-   if (phase != CaptureSlotPhaseValue(CaptureSlotPhase::kHardwareQueued) && phase != CaptureSlotPhaseValue(CaptureSlotPhase::kOwnerRetained) && phase != CaptureSlotPhaseValue(CaptureSlotPhase::kQuarantined)) {
+   if (phase != CaptureSlotPhaseValue(CaptureSlotPhase::kHardwareQueued) && phase != CaptureSlotPhaseValue(CaptureSlotPhase::kOwnerRetained) &&
+       phase != CaptureSlotPhaseValue(CaptureSlotPhase::kQuarantined)) {
     settled = false;
     break;
    }

@@ -20,13 +20,13 @@ namespace mmltk::backend::media::live {
 namespace raster = mmltk::backend::imaging::raster;
 namespace system = mmltk::common::system;
 namespace gpu = mmltk::frameworks::gpu;
-LiveCompositor::LiveCompositor(LiveAnalyzerWorker* analyzer, LiveManualOverlayWorker* manual_overlay, LiveCompletedFramePublication& publication, const std::uint32_t count,
- const std::uint32_t width, const std::uint32_t height, LivePhysicalCudaContext cuda)
+LiveCompositor::LiveCompositor(LiveAnalyzerWorker* analyzer, LiveManualOverlayWorker* manual_overlay, LiveCompletedFramePublication& publication, const std::uint32_t count, const std::uint32_t width,
+ const std::uint32_t height, LivePhysicalCudaContext cuda)
     : analyzer_(analyzer),
       manual_overlay_(manual_overlay),
       publication_(publication),
       cuda_(std::move(cuda)),
-      slots_(count == 0U ? nullptr : std::make_shared<CompositeSlot[]>(count)),
+      slots_(count == 0U ? nullptr : std::make_shared_for_overwrite<CompositeSlot[]>(count)),
       slot_count_(count),
       width_(width),
       height_(height) {
@@ -53,7 +53,11 @@ LiveCompositor::LiveCompositor(LiveAnalyzerWorker* analyzer, LiveManualOverlayWo
  }
 }
 LiveCompositor::~LiveCompositor() { destroy(); }
-void LiveCompositor::start() noexcept { submitted_frame_ = {}; submission_ = published_submission_ = 0; running_.store(true, std::memory_order_release); }
+void LiveCompositor::start() noexcept {
+ submitted_frame_ = {};
+ submission_ = published_submission_ = 0;
+ running_.store(true, std::memory_order_release);
+}
 void LiveCompositor::close_admission() noexcept { running_.store(false, std::memory_order_release); }
 void LiveCompositor::ScrubLogicalProduct(CompositeSlot& slot) noexcept {
  slot.analysis.Reset();
@@ -64,8 +68,10 @@ void LiveCompositor::ScrubLogicalProduct(CompositeSlot& slot) noexcept {
  slot.producer_complete.store(false, std::memory_order_relaxed);
 }
 void LiveCompositor::publish_slot(CompositeSlot& slot, const SlotState published) noexcept {
- if (published == SlotState::Terminal) publish_live_slot_state(slot.state,published);
- else publish_live_owner_slot(slot.state, published, [&slot] noexcept { ScrubLogicalProduct(slot); });
+ if (published == SlotState::Terminal)
+  publish_live_slot_state(slot.state, published);
+ else
+  publish_live_owner_slot(slot.state, published, [&slot] noexcept { ScrubLogicalProduct(slot); });
 }
 void LiveCompositor::stop() noexcept {
  close_admission();
@@ -116,9 +122,7 @@ bool LiveCompositor::process(LiveAnalyzedInput input) {
   std::string refusal;
   try {
    slot->analysis.PrepareDevice(source.frame, source.width, source.height, std::span{annotations.get(), 1}, {annotations, cuda_.device()});
-  } catch (const std::invalid_argument& error) {
-   refusal = error.what();
-  } catch (const std::bad_alloc&) {
+  } catch (const std::invalid_argument& error) { refusal = error.what(); } catch (const std::bad_alloc&) {
    refusal = "Live compact result exceeds available host storage";
   } catch (...) {
    release_manual(*slot, true);
@@ -150,21 +154,25 @@ bool LiveCompositor::process(LiveAnalyzedInput input) {
   for (const auto& annotation : regions) {
    const auto capacity = annotation.count.device_view() ? annotation.value_capacity : annotation.count.value();
    if (status != cudaSuccess || capacity == 0U || !(display.boxes || display.masks || display.labels)) continue;
-   const raster::InstanceOverlayRgbaWork overlay{
+   const raster::InstanceOverlayRgbaWork inference_overlay{
     .overlay = {reinterpret_cast<std::uint8_t*>(slot->overlay), slot->overlay_pitch, static_cast<int>(source.width), static_cast<int>(source.height)},
     .instances =
      {reinterpret_cast<const float*>(annotation.boxes_xyxy.address), reinterpret_cast<const std::uint8_t*>(annotation.colors_rgb.address),
       reinterpret_cast<const int*>(annotation.class_references.address), static_cast<int>(capacity), annotation.count.device_view()},
-    .masks = display.masks && annotation.masks_available && annotation.masks.element_type == ml::runtime::AnalysisElementType::Uint8 ? reinterpret_cast<const bool*>(annotation.masks.address) : nullptr,
+    .masks =
+     display.masks && annotation.masks_available && annotation.masks.element_type == ml::runtime::AnalysisElementType::Uint8 ? reinterpret_cast<const bool*>(annotation.masks.address) : nullptr,
     .mask_alpha = 115U,
     .box_thickness = display.boxes ? 2 : 0,
     .stream = slot->stream,
     .labels = display.labels,
     .confidences = reinterpret_cast<const float*>(annotation.confidences.address),
     .confidence_threshold = display.confidence,
-    .mask_logits = {display.masks && annotation.masks_available && annotation.masks.element_type != ml::runtime::AnalysisElementType::Uint8 ? reinterpret_cast<const void*>(annotation.masks.address) : nullptr, annotation.masks.shape.extents[2], annotation.masks.shape.extents[1], annotation.masks.element_type == ml::runtime::AnalysisElementType::Float16}
+    .mask_logits = {
+     display.masks && annotation.masks_available && annotation.masks.element_type != ml::runtime::AnalysisElementType::Uint8 ? reinterpret_cast<const void*>(annotation.masks.address) : nullptr,
+     annotation.masks.shape.extents[2], annotation.masks.shape.extents[1], annotation.masks.element_type == ml::runtime::AnalysisElementType::Float16
+    }
    };
-   status = scope.Record(static_cast<cudaError_t>(raster::raster_instance_overlay_rgba(overlay)));
+   status = scope.Record(static_cast<cudaError_t>(raster::raster_instance_overlay_rgba(inference_overlay)));
   }
  }
  if (status == cudaSuccess && manual_overlay.has_content) {
@@ -202,7 +210,6 @@ bool LiveCompositor::process(LiveAnalyzedInput input) {
  const bool synchronized = scope.Record(cudaStreamSynchronize(slot->stream)) == cudaSuccess;
  if (synchronized) slot->analysis.SettleDeviceCopy();
  release_manual(*slot, synchronized);
-
  publish_slot(*slot, synchronized ? SlotState::Free : SlotState::Terminal);
  dropped_.fetch_add(1U, std::memory_order_relaxed);
  return false;

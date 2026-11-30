@@ -111,11 +111,13 @@ struct ScreenProducer::Impl {
   spa_pod_frame frame{};
   spa_pod_builder_push_object(&b, &frame, SPA_TYPE_OBJECT_Format, SPA_PARAM_EnumFormat);
   const spa_rectangle size{pattern.width, pattern.height};
-  const spa_fraction rate{pattern.rate.numerator, pattern.rate.denominator}, low{0,1};
+  const spa_fraction rate{pattern.rate.numerator, pattern.rate.denominator}, low{0, 1};
   spa_pod_builder_add(&b, SPA_FORMAT_mediaType, SPA_POD_Id(SPA_MEDIA_TYPE_video), SPA_FORMAT_mediaSubtype, SPA_POD_Id(SPA_MEDIA_SUBTYPE_raw), SPA_FORMAT_VIDEO_format, SPA_POD_Id(packed),
    SPA_FORMAT_VIDEO_size, SPA_POD_Rectangle(&size), 0);
-  if (pattern.variable_rate) spa_pod_builder_add(&b, SPA_FORMAT_VIDEO_framerate, SPA_POD_Fraction(&low), SPA_FORMAT_VIDEO_maxFramerate, SPA_POD_CHOICE_RANGE_Fraction(&rate,&low,&rate), 0);
-  else spa_pod_builder_add(&b, SPA_FORMAT_VIDEO_framerate, SPA_POD_CHOICE_RANGE_Fraction(&rate,&low,&rate), 0);
+  if (pattern.variable_rate)
+   spa_pod_builder_add(&b, SPA_FORMAT_VIDEO_framerate, SPA_POD_Fraction(&low), SPA_FORMAT_VIDEO_maxFramerate, SPA_POD_CHOICE_RANGE_Fraction(&rate, &low, &rate), 0);
+  else
+   spa_pod_builder_add(&b, SPA_FORMAT_VIDEO_framerate, SPA_POD_CHOICE_RANGE_Fraction(&rate, &low, &rate), 0);
   if (with_modifier) {
    spa_pod_builder_prop(&b, SPA_FORMAT_VIDEO_modifier, SPA_POD_PROP_FLAG_MANDATORY);
    spa_pod_builder_long(&b, DRM_FORMAT_MOD_LINEAR);
@@ -308,8 +310,8 @@ struct ScreenProducer::Impl {
       if (!(info->change_mask & PW_NODE_CHANGE_MASK_PROPS) || !info->props) return;
       const char* target = spa_dict_lookup(info->props, PW_KEY_TARGET_OBJECT);
       const char* legacy = spa_dict_lookup(info->props, PW_KEY_NODE_TARGET);
-      pw_log_debug("{\"event\":\"test.screen.fixture.route\",\"change_mask\":%llu,\"target\":\"%s\",\"legacy\":\"%s\",\"serial\":%llu,\"node\":%u}",
-       static_cast<unsigned long long>(info->change_mask), target ? target : "", legacy ? legacy : "", static_cast<unsigned long long>(s.object_serial), s.id);
+      pw_log_debug("{\"event\":\"test.screen.fixture.route\",\"change_mask\":%llu,\"target\":\"%s\",\"legacy\":\"%s\",\"serial\":%llu,\"node\":%u}", static_cast<unsigned long long>(info->change_mask),
+       target ? target : "", legacy ? legacy : "", static_cast<unsigned long long>(s.object_serial), s.id);
       s.serial_route = target && target == std::to_string(s.object_serial);
       s.targeted = target ? s.serial_route.load() : legacy && legacy == std::to_string(s.id);
       s.link_consumer();

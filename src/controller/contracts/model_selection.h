@@ -149,18 +149,17 @@ struct TrainWeightsModelSelection final
 };
 template <auto View, class State, class Request, ModelArtifactInputKind Input>
 struct ModelInspectionDevice {};
-template <auto View, class State, class Request> requires requires(Request request) { request.device_id; }
+template <auto View, class State, class Request>
+ requires requires(Request request) { request.device_id; }
 struct ModelInspectionDevice<View, State, Request, ModelArtifactInputKind::TensorRt> {
  inline static constexpr auto inspection_device = member_path<&GuiSettingsState::workflows, View, &State::request, &Request::device_id>;
 };
 template <FeatureId Workflow, auto View, class State, class Request, auto Artifact, ModelArtifactInputKind Input>
 struct InferenceModelSelection final
-    : ModelSelectionRelationRow<Workflow, member_path<&GuiSettingsState::workflows, View, &State::model_source>,
-       member_path<&GuiSettingsState::workflows, View, &State::model_input>,
-       member_path<&GuiSettingsState::workflows, View, &State::request, &Request::preset_name>,
-       member_path<&GuiSettingsState::workflows, View, &State::request, &Request::resolution>,
-       member_path<&GuiSettingsState::workflows, View, &State::request, Artifact>,
-       member_path<&GuiSettingsState::workflows, View, &State::request, &Request::class_layout_path>>, ModelInspectionDevice<View, State, Request, Input> {
+    : ModelSelectionRelationRow<Workflow, member_path<&GuiSettingsState::workflows, View, &State::model_source>, member_path<&GuiSettingsState::workflows, View, &State::model_input>,
+       member_path<&GuiSettingsState::workflows, View, &State::request, &Request::preset_name>, member_path<&GuiSettingsState::workflows, View, &State::request, &Request::resolution>,
+       member_path<&GuiSettingsState::workflows, View, &State::request, Artifact>, member_path<&GuiSettingsState::workflows, View, &State::request, &Request::class_layout_path>>,
+      ModelInspectionDevice<View, State, Request, Input> {
  inline static constexpr ModelArtifactInputKind input_kind = Input;
  inline static constexpr auto compatibility = [] consteval {
   constexpr auto workflow_name = reflected_member_path<WorkflowSettingsState, member_path<View>>();

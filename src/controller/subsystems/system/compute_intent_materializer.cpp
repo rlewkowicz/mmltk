@@ -51,7 +51,7 @@ namespace {
 }
 }  // namespace
 backend::models::rfdetr::ModelArtifactRequest ComputeIntentMaterializer::ModelArtifact(const contracts::ModelSelectionKey& key, const std::filesystem::path& path) {
- backend::models::rfdetr::ModelArtifactRequest request{.class_layout_path=key.class_layout_path,.preset_name=key.preset,.resolution=static_cast<int>(key.resolution)};
+ backend::models::rfdetr::ModelArtifactRequest request{.class_layout_path = key.class_layout_path, .preset_name = key.preset, .resolution = static_cast<int>(key.resolution)};
  switch (key.input) {
   case contracts::ModelArtifactInputKind::Weights: request.weights_path = path; break;
   case contracts::ModelArtifactInputKind::Onnx: request.onnx_path = path; break;

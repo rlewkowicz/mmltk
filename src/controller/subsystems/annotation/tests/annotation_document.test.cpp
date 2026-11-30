@@ -507,8 +507,8 @@ TEST_CASE("Viewed masks import full catalogs and retain editable runs through hi
  source->mask_bounds = {{{0.125F, 0.0F, 0.875F, 1.0F}}};
  source->read_mask = [](std::size_t, VisualDocument::MaskScratch&) {
   return [](float x, float y) {
-  const auto row = static_cast<unsigned>(y * 64.0F);
-  return (row % 2U) == 0U && x >= 0.125F && x < 0.875F;
+   const auto row = static_cast<unsigned>(y * 64.0F);
+   return (row % 2U) == 0U && x >= 0.125F && x < 0.875F;
   };
  };
  const auto imported = materialize_visual_document(*source, {64U, 64U}, {});

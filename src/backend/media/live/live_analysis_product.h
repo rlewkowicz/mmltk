@@ -41,7 +41,7 @@ struct LiveAnalysisRegion final {
  std::span<const std::int32_t> class_references{};
  std::span<const float> confidences{};
  std::span<const std::array<std::uint8_t, 3>> colors_rgb{};
- LiveRetainedMasks masks;
+ LiveRetainedMasks masks{};
  std::span<const mmltk::backend::ml::runtime::AnalysisKeypoint> keypoints{};
  std::span<const std::int32_t> keypoint_counts{};
 };

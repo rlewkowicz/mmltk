@@ -93,7 +93,8 @@ TEST_CASE("registered pages report explicit and final-borrower retirement throug
   const auto cause = failure == 3 ? CUDA_ERROR_CONTEXT_IS_DESTROYED : CUDA_ERROR_UNKNOWN;
   if (failure == 4) {
    CHECK_THROWS_AS(owner->try_ensure_settled_bytes(owner->capacity_bytes() + 1), gpu::CudaError);
-  } else CHECK(owner->ReleaseSettled() == cause);
+  } else
+   CHECK(owner->ReleaseSettled() == cause);
   CHECK(authority->fact().first_failure == static_cast<cudaError_t>(cause));
   CHECK(owner->data() == address);
   const auto calls = fault.unregisters();

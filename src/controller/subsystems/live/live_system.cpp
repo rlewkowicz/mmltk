@@ -98,8 +98,8 @@ std::shared_ptr<const VisualDocument> live_document(const VisualFrame& frame, st
   const auto& mask = (*masks)[index];
   auto pixels = mask.plane.Read(mask.instance, scratch);
   if (!pixels.data) return {};
-  return [pixels, area=mask.region, extent](float x, float y) {
-   const auto px = std::floor(x*float(extent.width))-float(area.x), py = std::floor(y*float(extent.height))-float(area.y);
+  return [pixels, area = mask.region, extent](float x, float y) {
+   const auto px = std::floor(x * float(extent.width)) - float(area.x), py = std::floor(y * float(extent.height)) - float(area.y);
    return px >= 0 && py >= 0 && px < float(area.width) && py < float(area.height) && pixels.contains(static_cast<unsigned>(px), static_cast<unsigned>(py), area.width, area.height);
   };
  };
@@ -119,9 +119,7 @@ public:
        model_(model),
        events_(std::move(events)),
        diagnostics_(diagnostics),
-       worker_(std::move(factory), [this](const std::exception_ptr failure) {
-        Settle(mmltk::frameworks::gpu::combine_image_failures(failure, worker_.FinishDeferredRetirement()), true);
-       }) {
+       worker_(std::move(factory), [this](const std::exception_ptr failure) { Settle(mmltk::frameworks::gpu::combine_image_failures(failure, worker_.FinishDeferredRetirement()), true); }) {
   if (!settings_.valid()) throw contracts::InvalidIntentError("Live device settings are invalid");
   worker_.RegisterContinuation([this](auto& runtime, const std::stop_token stop) { return Capture(runtime, stop); }, {}, true);
  }
@@ -136,9 +134,7 @@ public:
   const auto admitted_revision = contracts::next_compute_generation(state_.revision);
   if (!admitted_revision) throw contracts::FailedError("Live observation revision exhausted");
   std::stop_source next_stop;
-  if (!worker_.SubmitDiscrete(
-       [this, request, stop = next_stop.get_token()](
-        mmltk::frameworks::gpu::SystemImageRuntime& runtime, const std::stop_token) -> detail::VisualRuntimeOwner::Notification {
+  if (!worker_.SubmitDiscrete([this, request, stop = next_stop.get_token()](mmltk::frameworks::gpu::SystemImageRuntime& runtime, const std::stop_token) -> detail::VisualRuntimeOwner::Notification {
    auto* const algorithm = dynamic_cast<LiveAlgorithm*>(runtime.model());
    if (algorithm == nullptr) throw std::runtime_error("Live capture data plane is unavailable");
    algorithm->SetOutputAvailableSink([this] { static_cast<void>(worker_.NotifyContinuation()); });
@@ -152,8 +148,7 @@ public:
    rate_cap_ = request.rate_cap;
    static_cast<void>(worker_.NotifyContinuation());
    return {};
-  },
-       [this] { Settle(); })) {
+  }, [this] { Settle(); })) {
    throw contracts::BusyError("Live is already running");
   }
   state_.running = true;
@@ -234,7 +229,10 @@ public:
    if (!state_.running) return;
    state_.running = false;
    if (failure) state_.capture.mode = LiveCaptureMode::Failed;
-   if (retired) { state_.frame = {}; state_.document = {}; }
+   if (retired) {
+    state_.frame = {};
+    state_.document = {};
+   }
    installed_.reset();
    ClearModel();
    state_.crop_pending = false;
@@ -272,8 +270,8 @@ public:
   }
   const auto selected = contracts::model_settings_projection(settings, contracts::FeatureId::Live).value_or(contracts::ModelSettingsProjection{});
   const auto phase = algorithm.ModelState().phase;
-  const bool same = installed_ && (live.enable_model || phase == LiveModelPhase::Ready || phase == LiveModelPhase::Disabled)
-                    && selected == installed_->model.selection && live.engine == installed_->model.engine;
+  const bool same =
+   installed_ && (live.enable_model || phase == LiveModelPhase::Ready || phase == LiveModelPhase::Disabled) && selected == installed_->model.selection && live.engine == installed_->model.engine;
   if (!same && (installed_ || live.enable_model)) {
    std::shared_ptr<LiveAnalysisConfiguration> next;
    if (live.enable_model) {
@@ -285,9 +283,7 @@ public:
      const auto& request = current->model;
      const auto device = settings_.device;
      if (!model_) throw std::runtime_error("Live model acquisition is unavailable");
-     const auto current_preparation = [&] {
-      return !stop.stop_requested() && state_.running && !state_.cancellation_requested && current == installed_;
-     };
+     const auto current_preparation = [&] { return !stop.stop_requested() && state_.running && !state_.cancellation_requested && current == installed_; };
      const auto progress = [&](const contracts::ModelProgress& value) {
       if (!value.valid()) throw std::runtime_error("Invalid model preparation progress");
       {
@@ -300,7 +296,7 @@ public:
      auto acquired = model_->Acquire(request.selection, device, stop, progress);
      AdmittedModelArtifact input{subsystems::system::ComputeIntentMaterializer::ModelArtifact(request.selection.key, acquired.artifact), std::move(acquired.proof)};
      auto prepared = ExportSystem::Prepare(std::move(input), request.engine, device, stream, stop, [&](const contracts::ComputeProgress& value) {
-      progress({.stage=contracts::ModelProgressStage::PreparingEngine, .activity=value.status, .completed=value.completed, .total=value.total, .total_known=value.total != 0});
+      progress({.stage = contracts::ModelProgressStage::PreparingEngine, .activity = value.status, .completed = value.completed, .total = value.total, .total_known = value.total != 0});
      });
      {
       std::lock_guard lock(mutex_);
@@ -338,12 +334,11 @@ private:
  bool UpdateModel(const LiveModelState& model) {
   const bool ready = model.phase == LiveModelPhase::Ready && installed_ && prepared_task_;
   const auto& admitted = state_.admitted_model;
-  const bool admission_changed = ready
-   ? !admitted || admitted->generation != model.generation || admitted->task != *prepared_task_ ||
-     admitted->has_masks != model.has_masks || admitted->has_keypoints != model.has_keypoints
-   : admitted.has_value();
-  if (!admission_changed && state_.model_phase == model.phase && model_error_ == model.error &&
-      (model.phase != LiveModelPhase::Preparing || state_.model_progress == preparation_progress_)) return false;
+  const bool admission_changed =
+   ready ? !admitted || admitted->generation != model.generation || admitted->task != *prepared_task_ || admitted->has_masks != model.has_masks || admitted->has_keypoints != model.has_keypoints
+         : admitted.has_value();
+  if (!admission_changed && state_.model_phase == model.phase && model_error_ == model.error && (model.phase != LiveModelPhase::Preparing || state_.model_progress == preparation_progress_))
+   return false;
   if (ready) {
    state_.admitted_model = LiveReadyModel{installed_->model, *prepared_task_, model.generation, model.has_masks, model.has_keypoints};
   } else {
@@ -470,7 +465,8 @@ private:
       common::logging::report_fatal("Live model", model.error);
       report_visual_worker_failure(diagnostics_, contracts::DiagnosticOwner::Live, settings_.device, model.error);
       Publish(event_type{LiveFailed{*model_update, visual_failure_detail({}, model.error)}});
-     } else Publish(event_type{LiveChanged{*model_update}});
+     } else
+      Publish(event_type{LiveChanged{*model_update}});
     }
    };
   }
@@ -483,8 +479,15 @@ private:
   mmltk::frameworks::gpu::SystemImageRuntime::CompletedOutput no_baseline;
   auto candidate = worker_.TryAcquireOutput(runtime, no_baseline);
   if (!candidate.valid()) {
-   diagnostics_.Emit([&] { return VisualDiagnosticFact{.system = contracts::DiagnosticOwner::Live, .operation = VisualDiagnosticOperation::FrameOutputBusy,
-    .device = settings_.device, .generation = runtime.OutputFacts().revision, .detail = facts.identity.session}; });
+   diagnostics_.Emit([&] {
+    return VisualDiagnosticFact{
+     .system = contracts::DiagnosticOwner::Live,
+     .operation = VisualDiagnosticOperation::FrameOutputBusy,
+     .device = settings_.device,
+     .generation = runtime.OutputFacts().revision,
+     .detail = facts.identity.session
+    };
+   });
    return {};
   }
   LiveFrameId observed_screen_frame{};
@@ -507,9 +510,11 @@ private:
   runtime.PublishRetained(candidate, extent.width, extent.height, [&](const auto target, const auto semantic, const auto stream) {
    captured = algorithm->Capture(target, semantic, stream, *analysis, run_stop);
    if (captured && !output->capture.preview) {
-    try { algorithm->RenderAnalysis(semantic, stream, *analysis, output->display); }
-    catch (const std::length_error& error) { render_refusal = error.what(); }
-    catch (const std::invalid_argument& error) { render_refusal = error.what(); }
+    try {
+     algorithm->RenderAnalysis(semantic, stream, *analysis, output->display);
+    } catch (const std::length_error& error) { render_refusal = error.what(); } catch (const std::invalid_argument& error) {
+     render_refusal = error.what();
+    }
    }
   });
   if (!captured || run_stop.stop_requested()) {
@@ -538,13 +543,13 @@ private:
     document = live_document(frame, analysis, *metadata);
     metadata->document = document->facts();
    }
-  } catch (const contracts::InvalidIntentError& failure) {
-   return refuse(failure.what());
-  }
+  } catch (const contracts::InvalidIntentError& failure) { return refuse(failure.what()); }
   if (!metadata || !visual_metadata_admitted(*metadata)) return refuse("Live image metadata exceeds the aggregate publication capacity");
   const auto display = output->display;
-  if (!display.labels) metadata->labels.clear();
-  else std::erase_if(metadata->labels, [&](const auto& label) { return label.confidence < display.confidence; });
+  if (!display.labels)
+   metadata->labels.clear();
+  else
+   std::erase_if(metadata->labels, [&](const auto& label) { return label.confidence < display.confidence; });
   static_cast<void>(runtime.CommitOutput(std::move(candidate)));
   {
    std::scoped_lock lock(mutex_);
@@ -563,11 +568,12 @@ private:
     committed_analysis_ = std::move(analysis);
    }
   }
-  if (observed_screen_frame.session) common::logging::observe("live",spdlog::level::trace,[&](auto& log) {
-   log.trace(R"({{"event":"live.screen.published","session":{},"frame":{},"revision":{},"generation":{},"receiver_slots":{},"committed_ns":{}}})",
-    observed_screen_frame.session, observed_screen_frame.sequence, frame.revision, output->model_generation, analysis_slots_.size(),
-    std::chrono::duration_cast<std::chrono::nanoseconds>(std::chrono::steady_clock::now().time_since_epoch()).count());
-  });
+  if (observed_screen_frame.session)
+   common::logging::observe("live", spdlog::level::trace, [&](auto& log) {
+    log.trace(R"({{"event":"live.screen.published","session":{},"frame":{},"revision":{},"generation":{},"receiver_slots":{},"committed_ns":{}}})", observed_screen_frame.session,
+     observed_screen_frame.sequence, frame.revision, output->model_generation, analysis_slots_.size(),
+     std::chrono::duration_cast<std::chrono::nanoseconds>(std::chrono::steady_clock::now().time_since_epoch()).count());
+   });
   diagnostics_.Emit([&] {
    return VisualDiagnosticFact{
     .system = contracts::DiagnosticOwner::Live,

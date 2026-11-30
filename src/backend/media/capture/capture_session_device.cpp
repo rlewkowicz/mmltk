@@ -96,7 +96,7 @@ Status CaptureSession::Impl::ApplyRateCap(SourceRate cap) {
  } else if (errno != EINVAL && errno != ENOTTY && errno != EBUSY) {
   return MakeErrnoStatus(StatusCode::kUnsupported, "VIDIOC_S_PARM");
  }
- rate_limit_.configure(cap,negotiated_rate_.load());
+ rate_limit_.configure(cap, negotiated_rate_.load());
  applied_rate_ = cap;
  NotifyState();
  return {};
@@ -107,10 +107,11 @@ Status CaptureSession::Impl::ConfigureFrameRateAndBuffers() {
  if (DeviceIoctl(VIDIOC_G_PARM, &current) == 0) {
   const auto interval = current.parm.capture.timeperframe;
   source_rate_.store(SourceRate::from(interval.denominator, interval.numerator));
- } else if (errno != EINVAL && errno != ENOTTY) return MakeErrnoStatus(StatusCode::kUnsupported, "VIDIOC_G_PARM");
+ } else if (errno != EINVAL && errno != ENOTTY)
+  return MakeErrnoStatus(StatusCode::kUnsupported, "VIDIOC_G_PARM");
  negotiated_rate_.store(source_rate_.load());
  applied_rate_ = {};
- rate_limit_.configure({},{});
+ rate_limit_.configure({}, {});
  if (const auto cap = requested_rate_.load(); cap.numerator) {
   if (auto status = ApplyRateCap(cap); !status.ok()) return status;
  }

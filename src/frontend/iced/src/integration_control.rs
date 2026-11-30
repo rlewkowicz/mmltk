@@ -428,15 +428,7 @@ extern "C" {
         completed: &wasm_bindgen::JsValue,
     );
     #[wasm_bindgen::prelude::wasm_bindgen(js_name = mmltkIntegrationReport)]
-    fn completed_ids_js(
-        event: &str,
-        control: &str,
-        detail: &str,
-        a: u64,
-        b: u64,
-        c: u64,
-        d: u64,
-    );
+    fn completed_ids_js(event: &str, control: &str, detail: &str, a: u64, b: u64, c: u64, d: u64);
     #[wasm_bindgen::prelude::wasm_bindgen(js_name = mmltkIntegrationScreenPixels)]
     fn screen_pixels_js(
         receipt: &wasm_bindgen::JsValue,
@@ -563,7 +555,10 @@ pub(crate) fn report_surface_geometry(
             "integration.surface_geometry",
             control,
             "shader-viewport",
-            ([revision, source_revision], [f64::from(geometry.width), f64::from(geometry.height)]),
+            (
+                [revision, source_revision],
+                [f64::from(geometry.width), f64::from(geometry.height)],
+            ),
         )
     });
 }
@@ -581,7 +576,10 @@ pub(crate) fn report_surface_container(
             "integration.surface_container",
             control,
             "rendered-contain-container",
-            ([revision, source_revision], [f64::from(bounds.width), f64::from(bounds.height)]),
+            (
+                [revision, source_revision],
+                [f64::from(bounds.width), f64::from(bounds.height)],
+            ),
         )
     });
     reporting::emit(|sink| {
@@ -610,7 +608,10 @@ pub(crate) fn report_surface_scale(
             "integration.surface_scale",
             control,
             "physical-to-logical",
-            ([revision, source_revision], [f64::from(scale), f64::from(scale)]),
+            (
+                [revision, source_revision],
+                [f64::from(scale), f64::from(scale)],
+            ),
         )
     });
 }

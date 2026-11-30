@@ -8,6 +8,8 @@ void LiveStateSignal::set_listener(Listener listener) {
 void LiveStateSignal::notify() const noexcept {
  std::shared_lock lock(mutex_);
  if (!listener_) return;
- try { listener_(); } catch (...) {}
+ try {
+  listener_();
+ } catch (...) {}
 }
 }  // namespace mmltk::backend::media::live

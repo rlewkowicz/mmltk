@@ -36,6 +36,7 @@ public:
  [[nodiscard]] std::optional<LiveRawFrameReadbackResult> take_raw_readback_result() noexcept;
  [[nodiscard]] std::optional<LiveRawFrameReadbackResult> settle_raw_readback() noexcept;
  void clear() noexcept;
+
 private:
  static void CUDART_CB ReadbackComplete(void*) noexcept;
  std::optional<LiveRawFrameReadbackResult> finish(bool) noexcept;

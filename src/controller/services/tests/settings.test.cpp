@@ -898,13 +898,13 @@ TEST_CASE("Live selection and display settings persist independently of Predict 
  auto& live = settings.workflows.live;
  CHECK_FALSE(live.enable_model);
  CHECK(live.engine == mmltk::backend::models::rfdetr::InferenceArtifactKind::Weights);
- live.rate_cap = {60000,1001};
+ live.rate_cap = {60000, 1001};
  live.enable_model = true;
  live.engine = mmltk::backend::models::rfdetr::InferenceArtifactKind::TensorRt;
  live.request.onnx_path = "/example/stream.onnx";
  live.model_input = ModelArtifactInputKind::Onnx;
  live.model_source = ModelSelectionSource::Custom;
- live.display = {.confidence = 0.85F,.labels=false,.masks=false,.boxes=false,.skeletons=true,.uncertainty=true};
+ live.display = {.confidence = 0.85F, .labels = false, .masks = false, .boxes = false, .skeletons = true, .uncertainty = true};
  auto document = snapshot_gui_settings(settings);
  CHECK(document["workflows"]["predict"] == defaults["workflows"]["predict"]);
  CHECK(document["workflows"]["export"] == defaults["workflows"]["export"]);

@@ -85,7 +85,10 @@ private:
    std::condition_variable_any work;
    bool dirty{};
    void notify() {
-    { std::lock_guard lock(mutex); dirty = true; }
+    {
+     std::lock_guard lock(mutex);
+     dirty = true;
+    }
     work.notify_one();
    }
   };

@@ -1319,7 +1319,11 @@ impl App {
                             .expect("generated screen request extent")
                     }
                 };
-                let Some(ratecap) = self.settings.draft().map(|draft| draft.workflows.live.ratecap.clone()) else {
+                let Some(ratecap) = self
+                    .settings
+                    .draft()
+                    .map(|draft| draft.workflows.live.ratecap.clone())
+                else {
                     return Task::none();
                 };
                 let started =

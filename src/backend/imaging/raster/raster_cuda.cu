@@ -259,9 +259,8 @@ __global__ void draw_analysis_overlay_rgba_pitched_kernel(const draw_launch::Ana
  if (instances.masks || launch.mask_logits.values) {
   for (int i = count; i-- > 0;) {
    if (launch.confidences && !(launch.confidences[i] >= launch.confidence_threshold)) continue;
-   const bool covered = launch.mask_logits.values
-    ? launch.mask_logits.contains(i, x, y, overlay.width, overlay.height)
-    : instances.masks[(static_cast<std::size_t>(i) * overlay.height + y) * overlay.width + x];
+   const bool covered =
+    launch.mask_logits.values ? launch.mask_logits.contains(i, x, y, overlay.width, overlay.height) : instances.masks[(static_cast<std::size_t>(i) * overlay.height + y) * overlay.width + x];
    if (!covered) continue;
    raster_math::apply_rgb(&pixel.r, &pixel.g, &pixel.b, instances.colors, i * 3);
    pixel.a = launch.mask_alpha;

@@ -56,8 +56,7 @@ void write_analysis_masks(const PostprocessedSelection& selected, Storage& outpu
  const auto height = dense ? output.source_region.height : mmltk::common::math::checked_cast<std::uint32_t>(logits.size(2), "invalid mask height");
  const runtime::AnalysisOutputCapacity needed{count, 0, width, height, output.masks.element_type};
  const auto plane = runtime::analysis_plane_rule<^^Storage::masks>.describe(needed);
- if (plane.capacity_bytes > kMaximumPredictionTensorBytes || !output.masks.covers(plane, runtime::AnalysisExtent::Prefix) ||
-     (dense && output.masks.shape.extents[0] < output.value_capacity))
+ if (plane.capacity_bytes > kMaximumPredictionTensorBytes || !output.masks.covers(plane, runtime::AnalysisExtent::Prefix) || (dense && output.masks.shape.extents[0] < output.value_capacity))
   throw std::invalid_argument("RF-DETR mask storage has wrong type, geometry or capacity");
  const auto scalar = dense ? at::kByte : output.masks.element_type == runtime::AnalysisElementType::Float16 ? at::kHalf : at::kFloat;
  auto target = torch::from_blob(reinterpret_cast<void*>(output.masks.address), {count, height, width}, logits.options().dtype(scalar));
@@ -65,13 +64,14 @@ void write_analysis_masks(const PostprocessedSelection& selected, Storage& outpu
   target.copy_(materialize_selected_masks(logits, selected.query_indices, height, width)[0]);
  } else {
   const auto queries = selected.query_indices.flatten();
-  if (scalar == logits.scalar_type()) at::index_select_out(target, logits.squeeze(0), 0, queries);
+  if (scalar == logits.scalar_type())
+   at::index_select_out(target, logits.squeeze(0), 0, queries);
   else if (c10::elementSize(scalar) < c10::elementSize(logits.scalar_type()) && queries.numel() > logits.size(1)) {
    // Query/class selection can repeat rows. Narrow the bounded source before
    // gathering so an FP32 temporary cannot exceed the admitted FP16 plane.
    at::index_select_out(target, logits.squeeze(0).to(scalar), 0, queries);
-  }
-  else target.copy_(logits.squeeze(0).index_select(0, queries));
+  } else
+   target.copy_(logits.squeeze(0).index_select(0, queries));
  }
  output.masks_available = true;
 }
@@ -92,8 +92,8 @@ void prepare_analysis_output(Storage& output, const ResolvedClassLayout& layout,
   }
  });
 }
-void deliver_analysis_output(const PostprocessedSelection& selected, const ResolvedClassLayout& layout, Storage& output, runtime::BorrowedCommandStream stream,
- PredictionCountStorage& counts, std::size_t image, bool defer_masks, float confidence_threshold) {
+void deliver_analysis_output(const PostprocessedSelection& selected, const ResolvedClassLayout& layout, Storage& output, runtime::BorrowedCommandStream stream, PredictionCountStorage& counts,
+ std::size_t image, bool defer_masks, float confidence_threshold) {
  const auto count = mmltk::common::math::checked_cast<std::uint32_t>(selected.scores.size(1), "invalid RF-DETR selection count");
  if (!count) return;
  auto survivors = selected.counts;
@@ -110,8 +110,8 @@ void deliver_analysis_output(const PostprocessedSelection& selected, const Resol
  write.template operator()<^^Storage::confidences>(selected.scores[0]);
  write_analysis_keypoints(selected, output);
  if (output.colors_rgb.address)
-  build_instance_colors_async(reinterpret_cast<const std::int32_t*>(output.class_references.address), count,
-   static_cast<int>(layout.semantic() ? layout.catalog()->size() : layout.output_width()), reinterpret_cast<std::uint8_t*>(output.colors_rgb.address), reinterpret_cast<cudaStream_t>(stream.native_handle));
+  build_instance_colors_async(reinterpret_cast<const std::int32_t*>(output.class_references.address), count, static_cast<int>(layout.semantic() ? layout.catalog()->size() : layout.output_width()),
+   reinterpret_cast<std::uint8_t*>(output.colors_rgb.address), reinterpret_cast<cudaStream_t>(stream.native_handle));
  if (!defer_masks && output.masks.address && selected.mask_logits) write_analysis_masks(selected, output, count);
 }
 }  // namespace mmltk::backend::models::rfdetr

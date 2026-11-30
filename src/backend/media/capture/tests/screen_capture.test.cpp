@@ -9,11 +9,11 @@ using namespace test_support;
 TEST_CASE("PipeWire cap changes retain the monitor and exact fractional capabilities") {
  const bool variable = GENERATE(false, true);
  const SourceRate source{60000, 1001}, cap{30000, 1001}, slower{15000, 1001};
- ScreenCaptureFixture fixture({.pattern={.rate=source,.variable_rate=variable}});
+ ScreenCaptureFixture fixture({.pattern = {.rate = source, .variable_rate = variable}});
  ObservedScreen monitor(fixture);
  auto original = monitor.frame();
  const auto& first = original.frame();
- monitor.wait([&]{ return monitor.source.rates().source == source; });
+ monitor.wait([&] { return monitor.source.rates().source == source; });
  REQUIRE(first.storage == ScreenStorage::SharedMemory);
  REQUIRE(first.planes[0].first_row);
  const auto issued = fixture.submissions(first.planes[0].fd);
@@ -23,8 +23,7 @@ TEST_CASE("PipeWire cap changes retain the monitor and exact fractional capabili
   ScreenFrameLease next;
   monitor.wait([&] {
    next = monitor.source.acquire(sequence);
-   return next && next.frame().neutral == neutral && (!renegotiated || next.frame().format_epoch > epoch) &&
-          monitor.source.rates().negotiated == (variable ? SourceRate{} : expected);
+   return next && next.frame().neutral == neutral && (!renegotiated || next.frame().format_epoch > epoch) && monitor.source.rates().negotiated == (variable ? SourceRate{} : expected);
   });
   CHECK(monitor.source.rates().source == source);
   CHECK(next.frame().geometry.identity == first.geometry.identity);

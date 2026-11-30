@@ -620,7 +620,10 @@ WaylandSession::WaylandSession(std::shared_ptr<PreparedWaylandInputs> inputs, co
   auto& live = initial_settings.workflows.live;
   testsupport::install_file_chooser(working.path());
   const bool masks = profile_ == "live-screen-masks";
-  if (masks) { live.display.boxes=false; live.display.labels=false; }
+  if (masks) {
+   live.display.boxes = false;
+   live.display.labels = false;
+  }
   const auto artifact = masks ? screen_inputs.mask_weights(working.path()) : screen_inputs.weights();
   std::ofstream(working.path() / "dialog-file") << artifact.string() << '\n';
   live.model_source = controller::contracts::ModelSelectionSource::Canonical;
@@ -729,7 +732,8 @@ void WaylandSession::RunWorkflows() {
  browser.retain_surface_reports = !surface_audit.stream_history;
  if (profile_ == "keypoints") surface_audit.draw_limit = kAcceptanceRecordLimit * mmltk::backend::models::rfdetr::kPresetCatalog.size();
  std::unique_ptr<mmltk::testsupport::WorkflowArtifactMutation> artifacts;
- if (profile_ == "keypoints") artifacts = std::make_unique<mmltk::testsupport::WorkflowArtifactMutation>(working.path(), inputs_->workflows(true).alternate_model(), inputs_->workflows(true).empty_model());
+ if (profile_ == "keypoints")
+  artifacts = std::make_unique<mmltk::testsupport::WorkflowArtifactMutation>(working.path(), inputs_->workflows(true).alternate_model(), inputs_->workflows(true).empty_model());
  auto& process = *process_;
  arm_timerfd(deadline.get(), kWaylandStartupDeadline, "workflow browser startup");
  std::size_t progress = 0U;
@@ -748,9 +752,15 @@ void WaylandSession::RunWorkflows() {
   if (browser.phase_progress_revision != progress || (browser.phase_progress_class == "work" && browser.work_progress_revision != work_progress)) {
    progress = browser.phase_progress_revision;
    work_progress = browser.work_progress_revision;
-   const bool preparing = profile_.starts_with("live-screen") && (browser.phase_progress_name.contains("Onnx") || browser.phase_progress_name.contains("TensorRt") || browser.phase_progress_name.contains("Center"));
+   const bool preparing =
+    profile_.starts_with("live-screen") && (browser.phase_progress_name.contains("Onnx") || browser.phase_progress_name.contains("TensorRt") || browser.phase_progress_name.contains("Center"));
    const bool chooser = profile_ == "live-screen-host" && browser.phase_progress_name.contains("Initial");
-   arm_timerfd(deadline.get(), chooser ? std::chrono::seconds{120} : preparing ? std::chrono::minutes{10} : browser.phase_progress_class == "work" ? kWaylandWorkDeadline : kWaylandInteractionDeadline, "workflow phase progress");
+   arm_timerfd(deadline.get(),
+    chooser                                   ? std::chrono::seconds{120}
+    : preparing                               ? std::chrono::minutes{10}
+     : browser.phase_progress_class == "work" ? kWaylandWorkDeadline
+                                              : kWaylandInteractionDeadline,
+    "workflow phase progress");
   }
   std::array<pollfd, 4U> waits;
   const int ready = PollEvents(waits);
@@ -809,9 +819,9 @@ void WaylandSession::RunWorkflows() {
      const auto& retained = browser.keypoint_pixels.at("live-failure-raw");
      REQUIRE(retained.value("current_receipt", false));
      REQUIRE(retained.value("matched", false));
-     REQUIRE(scalar(retained,"a") > scalar(browser.keypoint_pixels.at("live-filtered-detections"),"a"));
-     REQUIRE(scalar(retained,"drawn_source") == scalar(retained,"a"));
-     REQUIRE(scalar(retained,"drawn_presentation") == scalar(retained,"b"));
+     REQUIRE(scalar(retained, "a") > scalar(browser.keypoint_pixels.at("live-filtered-detections"), "a"));
+     REQUIRE(scalar(retained, "drawn_source") == scalar(retained, "a"));
+     REQUIRE(scalar(retained, "drawn_presentation") == scalar(retained, "b"));
     }
     artifacts->Apply(index);
     REQUIRE(process.command_explore(static_cast<std::uint8_t>(Command::ArtifactMutationReady)));
@@ -872,16 +882,16 @@ void WaylandSession::RunWorkflows() {
   const auto& resumed = browser.scratch_records.at("integration.scratch.resumed-session");
   scratch_->VerifyResume(resumed.at("control").get<std::string>(), resumed.at("detail").get<std::string>());
  } else if (profile_ == "keypoints") {
-  CHECK(
-   (workflow_steps_ == std::set<std::string>{
-                        "keypoint-compile", "keypoint-explore", "keypoint-explore-edit-save", "keypoint-train-oks", "keypoint-validate-oks", "keypoint-validate", "keypoint-export", "keypoint-predict",
-                        "keypoint-predict-upscale", "keypoint-predict-edit-save", "live-capture-only", "live-production-analysis", "keypoint-live-edit-save", "live-filtered-detections", "live-filtered-document", "live-empty-document", "live-zero-detections",
-                        "live-model-failed", "live-new-model-restart", "model-pe-selection", "model-keypoint-selection", "live-preset-selected", "live-failure-raw", "live-upscale",
-                        "live-import-clean", "keypoint-live-upscale-edit-save", "catalog-pe-predict", "catalog-pe-image", "catalog-keypoint-train-oks", "model-catalog-selection", "catalog-predict"
-                       }));
+  CHECK((workflow_steps_ == std::set<std::string>{
+                             "keypoint-compile", "keypoint-explore", "keypoint-explore-edit-save", "keypoint-train-oks", "keypoint-validate-oks", "keypoint-validate", "keypoint-export",
+                             "keypoint-predict", "keypoint-predict-upscale", "keypoint-predict-edit-save", "live-capture-only", "live-production-analysis", "keypoint-live-edit-save",
+                             "live-filtered-detections", "live-filtered-document", "live-empty-document", "live-zero-detections", "live-model-failed", "live-new-model-restart", "model-pe-selection",
+                             "model-keypoint-selection", "live-preset-selected", "live-failure-raw", "live-upscale", "live-import-clean", "keypoint-live-upscale-edit-save", "catalog-pe-predict",
+                             "catalog-pe-image", "catalog-keypoint-train-oks", "model-catalog-selection", "catalog-predict"
+                            }));
   CHECK((workflow_pixels_ == std::set<std::string>{
-                              "keypoint-explore", "keypoint-validate", "keypoint-predict", "keypoint-predict-upscale", "live-capture-only", "live-production-analysis", "live-filtered-detections", "live-zero-detections",
-                              "live-new-model-restart", "live-failure-raw", "live-upscale", "live-import-clean", "catalog-pe-image"
+                              "keypoint-explore", "keypoint-validate", "keypoint-predict", "keypoint-predict-upscale", "live-capture-only", "live-production-analysis", "live-filtered-detections",
+                              "live-zero-detections", "live-new-model-restart", "live-failure-raw", "live-upscale", "live-import-clean", "catalog-pe-image"
                              }));
   REQUIRE(browser.keypoint_pixels_complete());
   REQUIRE(browser.keypoint_catalog_complete());

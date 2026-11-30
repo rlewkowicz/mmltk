@@ -64,8 +64,10 @@ LiveDataPlaneConfig LiveMediaDataPlane::Impl::Validate(LiveDataPlaneConfig confi
  if (config.capture.execution->device != config.capture.cuda_device_index) throw std::invalid_argument("Live placement device mismatch");
  return config;
 }
-LiveMediaDataPlane::Impl::Impl(LiveDataPlaneConfig config) : config_(Validate(std::move(config))),
- analyzer_(config_, [this]{publish_revision();}, {.device=config_.capture.cuda_device_index, .context=this, .record_failure=&Impl::RecordCudaFailure}), output_callbacks_(config_.composite_slots, this, &Impl::WakeOutputCallback) {}
+LiveMediaDataPlane::Impl::Impl(LiveDataPlaneConfig config)
+    : config_(Validate(std::move(config))),
+      analyzer_(config_, [this] { publish_revision(); }, {.device = config_.capture.cuda_device_index, .context = this, .record_failure = &Impl::RecordCudaFailure}),
+      output_callbacks_(config_.composite_slots, this, &Impl::WakeOutputCallback) {}
 LiveMediaDataPlane::Impl::~Impl() {
  static_cast<void>(stop());
  cancellation_.reset();
@@ -206,7 +208,10 @@ bool LiveMediaDataPlane::Impl::request_raw_readback(LiveRawFrameReadback request
   std::lock_guard lock(lifecycle_);
   if (phase_ != PhysicalPhase::Running || !published_processing_ || facts_.mode == LiveCaptureMode::Editing || raw_readback_.phase != RawReadbackPhase::Idle) return false;
   for (const auto& frame : published_processing_->acquired)
-   if (frame && frame->frame == request.frame) { raw_readback_.input = frame; break; }
+   if (frame && frame->frame == request.frame) {
+    raw_readback_.input = frame;
+    break;
+   }
   raw_readback_.request.emplace(std::move(request));
   raw_readback_.phase = RawReadbackPhase::Pending;
   wake_pending_ = true;
@@ -236,7 +241,10 @@ void LiveMediaDataPlane::Impl::RecordCudaFailure(void* context, const cudaError_
  if (context != nullptr) static_cast<Impl*>(context)->record_cuda_failure(failure);
 }
 void LiveMediaDataPlane::Impl::Processing::finish_output(PhysicalFrameRevision revision, bool completed) noexcept {
- { std::lock_guard lock(owner.lifecycle_); acquired[revision.slot].reset(); }
+ {
+  std::lock_guard lock(owner.lifecycle_);
+  acquired[revision.slot].reset();
+ }
  if (completed)
   compositor.complete_output(revision);
  else

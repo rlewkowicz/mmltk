@@ -12,7 +12,6 @@
 #include <algorithm>
 #include <utility>
 import mmltk.backend.ml.cuda.torch_scope;
-
 namespace mmltk::backend::models::rfdetr {
 namespace runtime = mmltk::backend::ml::runtime;
 namespace torch_cuda = mmltk::backend::ml::cuda;
@@ -31,7 +30,6 @@ struct NativeInferenceLane::State {
  std::unique_ptr<PostprocessLane> postprocess;
  std::shared_ptr<PredictionCountStorage> counts;
  torch::Tensor nested_mask;
-
  void PreparePostprocess() {
   postprocess = std::make_unique<PostprocessLane>(model->class_layout());
   postprocess->Prepare(torch::Device(torch::kCUDA, static_cast<c10::DeviceIndex>(device)));
@@ -53,12 +51,11 @@ struct NativeInferenceLane::State {
    }
    const auto row = static_cast<std::int64_t>(index);
    const bool select_masks = request_masks && (!selections.empty() || output.masks.address);
-   auto selected = select_output_batch_fixed_size({
-     .pred_logits = outputs.main.pred_logits.narrow(0, row, 1),
-     .pred_boxes = outputs.main.pred_boxes.narrow(0, row, 1),
-     .pred_masks = select_masks && outputs.main.pred_masks ? std::optional{outputs.main.pred_masks->narrow(0, row, 1)} : std::nullopt,
-     .pred_keypoints = outputs.main.pred_keypoints ? std::optional{outputs.main.pred_keypoints->narrow(0, row, 1)} : std::nullopt,
-     .keypoints_per_class = artifacts.config.keypoints_per_class},
+   auto selected = select_output_batch_fixed_size({.pred_logits = outputs.main.pred_logits.narrow(0, row, 1),
+                                                   .pred_boxes = outputs.main.pred_boxes.narrow(0, row, 1),
+                                                   .pred_masks = select_masks && outputs.main.pred_masks ? std::optional{outputs.main.pred_masks->narrow(0, row, 1)} : std::nullopt,
+                                                   .pred_keypoints = outputs.main.pred_keypoints ? std::optional{outputs.main.pred_keypoints->narrow(0, row, 1)} : std::nullopt,
+                                                   .keypoints_per_class = artifacts.config.keypoints_per_class},
     output.source_region.height, output.source_region.width, static_cast<std::int64_t>(limit), select_masks, postprocess.get());
    deliver_analysis_output(selected, layout, output, stream, *counts, index, !selections.empty(), threshold);
    if (!selections.empty()) selections[index] = std::move(selected);
@@ -95,9 +92,10 @@ void NativeInferenceLane::Initialize(const std::filesystem::path& weights, const
  }
  const auto mask = config.has_masks() ? static_cast<std::uint32_t>(config.resolution / kSegmentationMaskDownsample) : 0U;
  const auto& joints = config.keypoints_per_class;
- state.capacity = {model.class_layout()->eligible_count() ? static_cast<std::uint32_t>(capacity.candidates) : 0U,
-  joints.empty() ? 0U : static_cast<std::uint32_t>(*std::ranges::max_element(joints)), mask, mask,
-  state.input_type == at::kHalf ? runtime::AnalysisElementType::Float16 : runtime::AnalysisElementType::Float32};
+ state.capacity = {
+  model.class_layout()->eligible_count() ? static_cast<std::uint32_t>(capacity.candidates) : 0U, joints.empty() ? 0U : static_cast<std::uint32_t>(*std::ranges::max_element(joints)), mask, mask,
+  state.input_type == at::kHalf ? runtime::AnalysisElementType::Float16 : runtime::AnalysisElementType::Float32
+ };
 }
 void NativeInferenceLane::Clone(const NativeInferenceLane& source) {
  auto& state = *state_;
@@ -125,11 +123,11 @@ void NativeInferenceLane::Run(const at::Tensor& input, std::span<runtime::Analys
   bool masks;
   float threshold;
  } call{*state_, input, planes, selections, masks, threshold};
- torch_cuda::run_with_torch_cuda_scope({.device = state_->device, .stream = state_->stream.native_handle, .inference_mode = true, .autocast = state_->input_type != at::kFloat, .precision = state_->precision},
-  &call, [](void* opaque) {
-   auto& c = *static_cast<Call*>(opaque);
-   c.state.Execute(c.input, c.planes, c.selections, c.masks, c.threshold);
-  });
+ torch_cuda::run_with_torch_cuda_scope(
+  {.device = state_->device, .stream = state_->stream.native_handle, .inference_mode = true, .autocast = state_->input_type != at::kFloat, .precision = state_->precision}, &call, [](void* opaque) {
+  auto& c = *static_cast<Call*>(opaque);
+  c.state.Execute(c.input, c.planes, c.selections, c.masks, c.threshold);
+ });
 }
 runtime::RuntimeStatus NativeInferenceLane::Close() noexcept {
  auto& state = *state_;

@@ -128,13 +128,15 @@ template <typename T>
 Hundredths(T&) -> Hundredths<T>;
 // One field list per struct drives both serialization directions: the same visit_* lambda is invoked
 // with a JsonFieldWriter to emit JSON and with a JsonFieldReader to apply it back onto the state.
-template<class T>
+template <class T>
 constexpr auto record_limits = [] {
  using Limits = frameworks::serialization::wire::Limits;
- if constexpr (std::same_as<T, LiveViewState>) return Limits{.max_bytes=64U*1024U, .max_items=4096, .max_depth=32};
+ if constexpr (std::same_as<T, LiveViewState>)
+  return Limits{.max_bytes = 64U * 1024U, .max_items = 4096, .max_depth = 32};
  else if constexpr (std::same_as<T, rfdetr::TrainRecipeSettings> || std::same_as<T, rfdetr::TrainLaneConfiguration> || std::same_as<T, rfdetr::TrainDataPolicy>)
-  return Limits{.max_bytes=rfdetr::kMaximumTrainRequestJsonBytes, .max_items=4096, .max_depth=32};
- else return Limits{.max_bytes=0};
+  return Limits{.max_bytes = rfdetr::kMaximumTrainRequestJsonBytes, .max_items = 4096, .max_depth = 32};
+ else
+  return Limits{.max_bytes = 0};
 }();
 struct JsonFieldWriter {
  nlohmann::json& json;

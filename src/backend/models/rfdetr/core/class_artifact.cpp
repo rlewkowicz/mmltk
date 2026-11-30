@@ -16,9 +16,7 @@ io::ScopedFd lock_class_artifact(const std::filesystem::path& artifact, bool wri
  if (::flock(lock.get(), write ? LOCK_EX : LOCK_SH) != 0) throw io::errno_error("lock RF-DETR bundle", path);
  return lock;
 }
-ModelClassDescriptor read_class_descriptor(const std::filesystem::path& path) {
- return decode_class_descriptor(io::DigestedFileContents::Read(path, kClassLayoutByteBudget).bytes);
-}
+ModelClassDescriptor read_class_descriptor(const std::filesystem::path& path) { return decode_class_descriptor(io::DigestedFileContents::Read(path, kClassLayoutByteBudget).bytes); }
 }  // namespace detail
 namespace {
 std::filesystem::path normalized(const std::filesystem::path& path) { return path.empty() ? path : std::filesystem::absolute(path).lexically_normal(); }
@@ -49,13 +47,12 @@ ClassArtifactAdmission::ClassArtifactAdmission(
  file_ = std::move(admitted_file);
  AdmitDescriptors(artifact, descriptor, nullptr, stop);
 }
-ClassArtifactAdmission::ClassArtifactAdmission(io::FileDigests file, const std::filesystem::path& artifact,
- const std::optional<io::DigestedFileContents>& companion, std::stop_token stop)
- : file_(std::make_shared<const io::FileDigests>(std::move(file))) {
+ClassArtifactAdmission::ClassArtifactAdmission(io::FileDigests file, const std::filesystem::path& artifact, const std::optional<io::DigestedFileContents>& companion, std::stop_token stop)
+    : file_(std::make_shared<const io::FileDigests>(std::move(file))) {
  AdmitDescriptors(artifact, {}, &companion, stop);
 }
-void ClassArtifactAdmission::AdmitDescriptors(const std::filesystem::path& artifact, const std::filesystem::path& descriptor,
- const std::optional<io::DigestedFileContents>* verified_companion, std::stop_token stop) {
+void ClassArtifactAdmission::AdmitDescriptors(
+ const std::filesystem::path& artifact, const std::filesystem::path& descriptor, const std::optional<io::DigestedFileContents>* verified_companion, std::stop_token stop) {
  check_stop(stop);
  const auto lock = detail::lock_class_artifact(artifact, false);
  check_stop(stop);
@@ -73,12 +70,16 @@ void ClassArtifactAdmission::AdmitDescriptors(const std::filesystem::path& artif
  };
  const auto companion = class_companion_path(snapshot_.artifact_path);
  if (snapshot_.companion) {
-  if (verified_companion) companion_digest_ = admit(verified_companion->value(), *snapshot_.companion);
-  else companion_digest_ = admit(io::DigestedFileContents::Read(companion, kClassLayoutByteBudget), *snapshot_.companion);
+  if (verified_companion)
+   companion_digest_ = admit(verified_companion->value(), *snapshot_.companion);
+  else
+   companion_digest_ = admit(io::DigestedFileContents::Read(companion, kClassLayoutByteBudget), *snapshot_.companion);
  }
  if (snapshot_.descriptor) {
-  if (snapshot_.descriptor_path == companion) descriptor_digest_ = companion_digest_;
-  else descriptor_digest_ = admit(io::DigestedFileContents::Read(snapshot_.descriptor_path, kClassLayoutByteBudget), *snapshot_.descriptor);
+  if (snapshot_.descriptor_path == companion)
+   descriptor_digest_ = companion_digest_;
+  else
+   descriptor_digest_ = admit(io::DigestedFileContents::Read(snapshot_.descriptor_path, kClassLayoutByteBudget), *snapshot_.descriptor);
  }
  if (snapshot_ != capture(snapshot_.artifact_path, snapshot_.descriptor_path)) throw std::runtime_error("class artifact changed during descriptor admission");
  check_stop(stop);

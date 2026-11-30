@@ -13,7 +13,7 @@ using imaging::VisualRegion;
 enum class LiveModelPhase : std::uint8_t { Disabled, Preparing, Ready, Failed };
 struct LiveModelState {
  LiveModelPhase phase = LiveModelPhase::Disabled;
- std::string error;
+ std::string error{};
  bool has_masks{}, has_keypoints{};
  std::uint64_t generation{};
  bool operator==(const LiveModelState&) const = default;

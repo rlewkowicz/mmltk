@@ -59,7 +59,7 @@ struct RfdetrOutputSelection final {
  std::optional<mmltk::backend::ml::runtime::RuntimeTensorBuffer> mask_logits{};
  std::optional<mmltk::backend::ml::runtime::RuntimeTensorBuffer> keypoints{};
  std::optional<mmltk::backend::ml::runtime::RuntimeTensorBuffer> keypoint_counts{};
- std::shared_ptr<void> custody;
+ std::shared_ptr<void> custody{};
 };
 class RfdetrRuntimeBackend final {
 public:

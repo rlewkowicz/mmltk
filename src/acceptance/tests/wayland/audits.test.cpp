@@ -645,8 +645,9 @@ TEST_CASE("rendered slot queries share fixed and wildcard geometry admission", "
  REQUIRE(audit.bounds_valid);
  const auto key = std::pair{presentation, source};
  const auto dispatch = [&](std::uint64_t frame, std::uint64_t draw) {
-  audit.consume({{"event", "integration.surface_click_dispatched"}, {"control", kExploreGalleryControl}, {"detail", "real-canvas-pointer"},
-                 {"a", std::to_string(frame)}, {"b", std::to_string(draw)}, {"c", "20.5"}, {"d", "30.25"}});
+  audit.consume(
+   {{"event", "integration.surface_click_dispatched"}, {"control", kExploreGalleryControl}, {"detail", "real-canvas-pointer"}, {"a", std::to_string(frame)}, {"b", std::to_string(draw)}, {"c", "20.5"},
+    {"d", "30.25"}});
  };
  audit.consume({{"event", "integration.surface_geometry"}, {"detail", "shader-viewport"}, {"a", presentation}, {"b", source}, {"c", 640.0}, {"d", 320.0}});
  audit.consume({{"event", "integration.surface_scale"}, {"a", presentation}, {"b", source}, {"c", "1.25"}, {"d", "1.25"}});
@@ -866,9 +867,9 @@ TEST_CASE("Persistent screen audits retain exact sampled draws and physical capa
  std::size_t peak_resident = 0;
  const auto measure_history = [&] {
   const auto& state = audit.surfaces.at(id);
-  peak_resident = std::max(peak_resident, state.source_steps.size() + state.reads.size() + state.failed_source_operations.size() + state.publication_steps.size() +
-                           state.failed_publications.size() + state.ended_spans.size() + state.publications.size() + state.transfers.size() + state.receipts.size() +
-                           state.custody.size() + state.samples.size() + state.draw_indices.size() + audit.draws.size());
+  peak_resident = std::max(peak_resident, state.source_steps.size() + state.reads.size() + state.failed_source_operations.size() + state.publication_steps.size() + state.failed_publications.size() +
+                                           state.ended_spans.size() + state.publications.size() + state.transfers.size() + state.receipts.size() + state.custody.size() + state.samples.size() +
+                                           state.draw_indices.size() + audit.draws.size());
  };
  const auto consume_native = [&](const nlohmann::json& record) {
   frontend.consume_native_gpu(record);
@@ -886,50 +887,50 @@ TEST_CASE("Persistent screen audits retain exact sampled draws and physical capa
    resident.browser_ordinal = audit.browser_ordinal - 1;
    resident.browser(record);
   }
-  screen.browser(record,audit);
+  screen.browser(record, audit);
  };
- for (std::size_t i=0;i<7;++i) consume_native(native_surface_record(native_surface_events[i]));
- for (std::size_t i=0;i<9;++i) consume_browser(browser_surface_record(browser_surface_events[i]));
- const auto native_record = [&](std::uint64_t frame,unsigned attempt,std::size_t stage,bool failed=false) {
+ for (std::size_t i = 0; i < 7; ++i) consume_native(native_surface_record(native_surface_events[i]));
+ for (std::size_t i = 0; i < 9; ++i) consume_browser(browser_surface_record(browser_surface_events[i]));
+ const auto native_record = [&](std::uint64_t frame, unsigned attempt, std::size_t stage, bool failed = false) {
   auto record = native_surface_record(native_surface_events[stage]);
-  const auto transfer = frame*4 + attempt;
+  const auto transfer = frame * 4 + attempt;
   record["source_session"] = content_session;
   record["metadata_bytes"] = 128U + attempt + frame;
   record["source_revision"] = record["frame_revision"] = frame;
   record["trace_id"] = transfer;
-  record["span_id"] = transfer*16 + stage;
-  if (stage>=10) {
+  record["span_id"] = transfer * 16 + stage;
+  if (stage >= 10) {
    record["value"] = record["presentation_revision"] = frame;
    record["transfer_sequence"] = transfer;
-   record["timeline_ready"] = 2*transfer - 1;
+   record["timeline_ready"] = 2 * transfer - 1;
   }
   if (failed) record["span_outcome"] = std::to_underlying(controller::contracts::DiagnosticSpanOutcome::Exception);
   return record;
  };
- const auto browser_record = [&](std::uint64_t frame,const char* event) {
+ const auto browser_record = [&](std::uint64_t frame, const char* event) {
   auto record = std::string_view(event).contains("release_only") ? release_only_record(event) : browser_surface_record(event);
   record["control"] = control;
   record["content_session"] = content_session;
   record["metadata_bytes"] = 128U + accepted + frame;
   record["content_sequence"] = record["frame_revision"] = record["presentation_revision"] = frame;
-  const auto transfer = frame*4 + accepted;
+  const auto transfer = frame * 4 + accepted;
   record["transfer_sequence"] = transfer;
-  record["timeline_ready"] = 2*transfer-1;
-  record["timeline_release"] = 2*transfer;
+  record["timeline_ready"] = 2 * transfer - 1;
+  record["timeline_release"] = 2 * transfer;
   return record;
  };
  mmltk::testsupport::ScopedTempDir logs{"mmltk-long-screen-audit"};
- const auto path = logs.path()/"application.log";
+ const auto path = logs.path() / "application.log";
  std::ofstream application{path};
- application << nlohmann::json{{"event","live.screen.format"},{"session",41U},{"format_epoch",1U},{"dma",false},{"fourcc",23U}} << '\n';
+ application << nlohmann::json{{"event", "live.screen.format"}, {"session", 41U}, {"format_epoch", 1U}, {"dma", false}, {"fourcc", 23U}} << '\n';
  const auto producer = [&](std::uint64_t frame) {
   // Closed failed borrows and ready synchronizations coexist with a
   // replaceable first offer, then the physical transfer actually acquired.
-  for (unsigned attempt=0;attempt<=accepted;++attempt) {
+  for (unsigned attempt = 0; attempt <= accepted; ++attempt) {
    const std::size_t end = attempt == 0 ? 8 : attempt == 1 ? 11 : attempt == 2 ? 12 : frame == 1 ? 13 : 14;
-   for (std::size_t stage=7;stage<=end;++stage) consume_native(native_record(frame,attempt,stage,attempt<2 && stage==end));
+   for (std::size_t stage = 7; stage <= end; ++stage) consume_native(native_record(frame, attempt, stage, attempt < 2 && stage == end));
   }
-  consume_native({{"owner","live"},{"event","frame.completed"},{"sequence",frame},{"detail",41U},{"value",frame}});
+  consume_native({{"owner", "live"}, {"event", "frame.completed"}, {"sequence", frame}, {"detail", 41U}, {"value", frame}});
   application << nlohmann::json{{"event","live.screen.delivered"},{"session",41U},{"sequence",frame},{"physical_generation",1U},{"format_epoch",1U}} << '\n'
               << nlohmann::json{{"event","live.screen.input"},{"session",41U},{"frame",frame},{"preview",false},{"sequence",frame},{"physical_generation",1U},{"format_epoch",1U},{"fourcc",23U},{"transport","shm"}} << '\n'
               << nlohmann::json{{"event","live.screen.transfer"},{"session",41U},{"frame",frame},{"stage","settle"},{"code",0}} << '\n'
@@ -937,31 +938,39 @@ TEST_CASE("Persistent screen audits retain exact sampled draws and physical capa
  };
  const auto receiver = [&](std::uint64_t frame) {
   if (frame % 257 == 0) {
-   consume_browser(browser_record(frame,"firefox.workspace.release_only_submitted"));
-   consume_browser(browser_record(frame,"firefox.workspace.release_only_completed"));
+   consume_browser(browser_record(frame, "firefox.workspace.release_only_submitted"));
+   consume_browser(browser_record(frame, "firefox.workspace.release_only_completed"));
    return;
   }
   // Frame 101 is dispatched and released before Iced acquires its metadata.
-  for (std::size_t stage = 9; stage <= (frame == 101 ? 11U : 12U); ++stage) consume_browser(browser_record(frame,browser_surface_events[stage]));
+  for (std::size_t stage = 9; stage <= (frame == 101 ? 11U : 12U); ++stage) consume_browser(browser_record(frame, browser_surface_events[stage]));
   if (frame == 100) {
    for (const auto* event : {"iced.surface.sample_draw_selected", "iced.surface.draw_encoded", "iced.frame.draw_abandoned"}) consume_browser(browser_record(frame, event));
   }
-  if (sampled(frame) || frame%256 == 0) {
-   for (std::size_t stage=13;stage<browser_live_stages;++stage) consume_browser(browser_record(frame,browser_surface_events[stage]));
-   if (sampled(frame)) consume_browser({{"event","integration.screen.draw"},{"stage","Applied"},{"control",control},{"input",frame},{"product",frame},{"session",41U},{"presentation",frame},{"graphics",browser_record(frame,"")}});
+  if (sampled(frame) || frame % 256 == 0) {
+   for (std::size_t stage = 13; stage < browser_live_stages; ++stage) consume_browser(browser_record(frame, browser_surface_events[stage]));
+   if (sampled(frame))
+    consume_browser(
+     {{"event", "integration.screen.draw"}, {"stage", "Applied"}, {"control", control}, {"input", frame}, {"product", frame}, {"session", 41U}, {"presentation", frame},
+      {"graphics", browser_record(frame, "")}});
   }
-  consume_browser(browser_record(frame,"iced.frame.sample_released"));
-  for (const auto& [event, detail] : {std::pair{"integration.surface_draw","draw"},std::pair{"integration.surface_draw","redraw"},std::pair{"integration.surface_draw_ordinal",""},
-        std::pair{"integration.surface_scale",""},std::pair{"integration.surface_geometry","shader-viewport"},std::pair{"integration.surface_container","rendered-contain-container"},std::pair{"integration.surface_content","exported-native-frame"}}) {
-   consume_browser({{"event",event},{"detail",detail},{"a",frame},{"b",frame},{"c",1U},{"d",1U}});
+  consume_browser(browser_record(frame, "iced.frame.sample_released"));
+  for (const auto& [event, detail] :
+   {std::pair{"integration.surface_draw", "draw"}, std::pair{"integration.surface_draw", "redraw"}, std::pair{"integration.surface_draw_ordinal", ""}, std::pair{"integration.surface_scale", ""},
+    std::pair{"integration.surface_geometry", "shader-viewport"}, std::pair{"integration.surface_container", "rendered-contain-container"},
+    std::pair{"integration.surface_content", "exported-native-frame"}}) {
+   consume_browser({{"event", event}, {"detail", detail}, {"a", frame}, {"b", frame}, {"c", 1U}, {"d", 1U}});
   }
  };
  auto& state = audit.surfaces.at(id);
- const bool browser_first = GENERATE(false,true);
- for (const bool first : {true,false}) {
-  for (std::uint64_t frame=1;frame<=count;++frame) {
+ const bool browser_first = GENERATE(false, true);
+ for (const bool first : {true, false}) {
+  for (std::uint64_t frame = 1; frame <= count; ++frame) {
    observe_resident = frame == 100 || frame == 101;
-   if (first == browser_first) receiver(frame); else producer(frame);
+   if (first == browser_first)
+    receiver(frame);
+   else
+    producer(frame);
    if (!audit.failure.empty()) FAIL(audit.failure);
   }
   if (first) {
@@ -974,18 +983,18 @@ TEST_CASE("Persistent screen audits retain exact sampled draws and physical capa
  observe_resident = false;
  REQUIRE(resident.evidence_settled());
  audit.compact(id, state);
- CHECK(state.publications.size()<8);
- CHECK(state.transfers.size()<8);
- CHECK(state.receipts.size()<8);
+ CHECK(state.publications.size() < 8);
+ CHECK(state.transfers.size() < 8);
+ CHECK(state.receipts.size() < 8);
  CHECK(state.source_steps.empty());
  CHECK(state.failed_source_operations.empty());
  CHECK(state.failed_publications.empty());
  CHECK(state.ended_spans.empty());
- const auto failed_borrow = native_record(100,0,8,true);
- const auto archived_span = state.history->read({5,scalar(failed_borrow,"span_id"),0});
+ const auto failed_borrow = native_record(100, 0, 8, true);
+ const auto archived_span = state.history->read({5, scalar(failed_borrow, "span_id"), 0});
  REQUIRE(archived_span);
  CHECK(*archived_span == failed_borrow.at("span_outcome"));
- CHECK(state.archived_attempts >= count*3-8);
+ CHECK(state.archived_attempts >= count * 3 - 8);
  REQUIRE(frontend.atlas_draws.valid);
  CHECK(frontend.atlas_draws.acquisitions.empty());
  CHECK(frontend.surface_draws.empty());
@@ -997,16 +1006,16 @@ TEST_CASE("Persistent screen audits retain exact sampled draws and physical capa
  CHECK(frontend.surface_contents.empty());
  CHECK(frontend.bounds_valid);
  REQUIRE_FALSE(frontend.failed_before_termination());
- consume_native(native_record(1,accepted,14));
+ consume_native(native_record(1, accepted, 14));
  REQUIRE(audit.evidence_settled());
- REQUIRE(audit.draws.size()==2);
- REQUIRE(audit.settled_draw(audit.draws.front())!=nullptr);
+ REQUIRE(audit.draws.size() == 2);
+ REQUIRE(audit.settled_draw(audit.draws.front()) != nullptr);
  application.close();
  ScreenApplicationLog log;
  log.observe(path);
  screen.read_application(log);
- REQUIRE(screen.join_failure(audit,false).empty());
- consume_browser({{"event","firefox.workspace.channel_terminal"},{"terminal","protocol_failure"}});
+ REQUIRE(screen.join_failure(audit, false).empty());
+ consume_browser({{"event", "firefox.workspace.channel_terminal"}, {"terminal", "protocol_failure"}});
  REQUIRE(frontend.failed_before_termination());
  // Restore only the addressed publication and compare it with the original
  // observations. The failed synchronization and the unused offer have separate transfers.
@@ -1052,16 +1061,16 @@ TEST_CASE("Persistent screen audits retain exact sampled draws and physical capa
   REQUIRE_FALSE(memory.failure.empty());
   CHECK(late.failure == memory.failure);
  };
- rejects(&SurfaceAudit::native, native_record(100,accepted,14));       // duplicate closed release
- rejects(&SurfaceAudit::native, native_record(100,accepted,14,true));  // failed physical release
- rejects(&SurfaceAudit::native, native_record(100,0,8));               // successful end after failed borrow
- rejects(&SurfaceAudit::native, native_record(100,1,11));              // successful end after failed ready
- rejects(&SurfaceAudit::native, native_record(100,2,12));              // duplicate initial offer
- auto changed = native_record(100,2,13);
+ rejects(&SurfaceAudit::native, native_record(100, accepted, 14));        // duplicate closed release
+ rejects(&SurfaceAudit::native, native_record(100, accepted, 14, true));  // failed physical release
+ rejects(&SurfaceAudit::native, native_record(100, 0, 8));                // successful end after failed borrow
+ rejects(&SurfaceAudit::native, native_record(100, 1, 11));               // successful end after failed ready
+ rejects(&SurfaceAudit::native, native_record(100, 2, 12));               // duplicate initial offer
+ auto changed = native_record(100, 2, 13);
  changed["workspace_allocation"] = 99U;
  rejects(&SurfaceAudit::native, changed);
- auto wrong = browser_record(100,"firefox.workspace.copy_completed");
- wrong["transfer_sequence"] = 100U*4+2;
+ auto wrong = browser_record(100, "firefox.workspace.copy_completed");
+ wrong["transfer_sequence"] = 100U * 4 + 2;
  rejects(&SurfaceAudit::browser, wrong);
  rejects(&SurfaceAudit::browser, browser_record(101, "iced.frame.sample_released"));
  rejects(&SurfaceAudit::browser, browser_record(100, "iced.surface.sample_draw_selected"));
@@ -1239,38 +1248,43 @@ TEST_CASE("screen samples join the physical submission, Live input and all provi
  }
  INFO(surfaces.failure);
  REQUIRE(surfaces.failure.empty());
- if (fault=="long-session") {
-  for (unsigned frame=1;frame<=kAcceptanceRecordLimit+17;++frame)
-   screen.native({{"owner","live"},{"event","frame.completed"},{"sequence",frame},{"detail",41U},{"value",frame}});
+ if (fault == "long-session") {
+  for (unsigned frame = 1; frame <= kAcceptanceRecordLimit + 17; ++frame) screen.native({{"owner", "live"}, {"event", "frame.completed"}, {"sequence", frame}, {"detail", 41U}, {"value", frame}});
  }
  screen.native({{"owner", "live"}, {"event", "frame.completed"}, {"sequence", revision}, {"detail", 41U}, {"value", 7U}});
- if (fault == "foreign-commit") screen.native({{"owner","live"},{"event","frame.completed"},{"sequence",revision-1},{"detail",41U},{"value",11U}});
+ if (fault == "foreign-commit") screen.native({{"owner", "live"}, {"event", "frame.completed"}, {"sequence", revision - 1}, {"detail", 41U}, {"value", 11U}});
  mmltk::testsupport::ScopedTempDir logs{"mmltk-screen-audit"};
  const auto path = logs.path() / "application.log";
- const unsigned delivered_sequence = fault == "long-session" ? kAcceptanceRecordLimit+31 : 3U;
+ const unsigned delivered_sequence = fault == "long-session" ? kAcceptanceRecordLimit + 31 : 3U;
  const auto input = [&](unsigned frame, bool preview) {
-  return nlohmann::json{{"event", "live.screen.input"}, {"session", 41U}, {"frame", frame}, {"preview", preview}, {"sequence", delivered_sequence}, {"format_epoch",1U}, {"physical_generation", 1U}, {"fourcc", 23U}, {"transport", "shm"}};
+  return nlohmann::json{
+   {"event", "live.screen.input"}, {"session", 41U}, {"frame", frame}, {"preview", preview}, {"sequence", delivered_sequence}, {"format_epoch", 1U}, {"physical_generation", 1U}, {"fourcc", 23U},
+   {"transport", "shm"}
+  };
  };
- const auto provider = [](unsigned frame, unsigned terminal) { return nlohmann::json{{"event", "live.screen.model_input"}, {"session", 41U}, {"frame", frame}, {"generation",12U}, {"terminal", terminal}}; };
+ const auto provider = [](unsigned frame, unsigned terminal) {
+  return nlohmann::json{{"event", "live.screen.model_input"}, {"session", 41U}, {"frame", frame}, {"generation", 12U}, {"terminal", terminal}};
+ };
  // The old rotation includes an unadmitted attempt. The newer input owns
  // this frame, and an independent older undrawn preview remains auditable.
  std::ofstream{logs.path() / "application.12.log"} << input(7, true) << '\n' << input(9, true) << '\n';
- if (fault=="long-session") {
+ if (fault == "long-session") {
   std::ofstream extra{logs.path() / "application.10.log"};
-  for (unsigned seq=10;seq<kAcceptanceRecordLimit+30;++seq)
-   extra << nlohmann::json{{"event","live.screen.delivered"},{"session",41U},{"sequence",seq},{"format_epoch",1U},{"physical_generation",1U}} << '\n';
+  for (unsigned seq = 10; seq < kAcceptanceRecordLimit + 30; ++seq)
+   extra << nlohmann::json{{"event", "live.screen.delivered"}, {"session", 41U}, {"sequence", seq}, {"format_epoch", 1U}, {"physical_generation", 1U}} << '\n';
  }
  std::ofstream{logs.path() / "application.7.log"} << input(7, false) << '\n';
  std::ofstream{logs.path() / "application.previous.log"} << provider(9, 0) << '\n';
  {
   std::ofstream output{path};
   output << nlohmann::json{{"event", "live.screen.format"}, {"session", 41U}, {"format_epoch", fault == "foreign-format" ? 8U : 1U}, {"dma", false}, {"fourcc", 23U}} << '\n';
-  output << nlohmann::json{{"event", "live.screen.delivered"}, {"session", 41U}, {"sequence", fault == "foreign-buffer" ? 8U : delivered_sequence}, {"physical_generation", 1U}, {"format_epoch", 1U}} << '\n';
+  output << nlohmann::json{{"event", "live.screen.delivered"}, {"session", 41U}, {"sequence", fault == "foreign-buffer" ? 8U : delivered_sequence}, {"physical_generation", 1U}, {"format_epoch", 1U}}
+         << '\n';
   output << nlohmann::json{{"event", "live.screen.transfer"}, {"session", 41U}, {"frame", 7U}, {"stage", "settle"}, {"code", fault == "failed-transfer" ? 1 : 0}} << '\n';
-  auto commit = nlohmann::json{{"event","live.screen.published"},{"session",41U},{"frame",7U},{"revision",revision},{"generation",12U},{"committed_ns",100U}};
+  auto commit = nlohmann::json{{"event", "live.screen.published"}, {"session", 41U}, {"frame", 7U}, {"revision", revision}, {"generation", 12U}, {"committed_ns", 100U}};
   if (fault == "foreign-commit") {
-   output << input(11U,false) << '\n' << provider(11U,0) << '\n';
-   output << nlohmann::json{{"event","live.screen.transfer"},{"session",41U},{"frame",11U},{"stage","settle"},{"code",0}} << '\n';
+   output << input(11U, false) << '\n' << provider(11U, 0) << '\n';
+   output << nlohmann::json{{"event", "live.screen.transfer"}, {"session", 41U}, {"frame", 11U}, {"stage", "settle"}, {"code", 0}} << '\n';
    commit["frame"] = 11U;
   }
   if (fault != "missing-commit") output << commit << '\n';
@@ -1283,19 +1297,19 @@ TEST_CASE("screen samples join the physical submission, Live input and all provi
  }
  ScreenApplicationLog retained;
  retained.observe(path);
- if (fault=="long-session") {
+ if (fault == "long-session") {
   // The logger only retains one numbered sibling here. The sampled input
   // and original format survive rotation while later measurements arrive.
-  for (unsigned rotation=0;rotation<8;++rotation) {
-   std::filesystem::rename(path,logs.path() / "application.1.log");
-   std::ofstream{path} << provider(7,0) << '\n';
+  for (unsigned rotation = 0; rotation < 8; ++rotation) {
+   std::filesystem::rename(path, logs.path() / "application.1.log");
+   std::ofstream{path} << provider(7, 0) << '\n';
    retained.observe(path);
   }
  }
  screen.read_application(retained);
  const auto failure = screen.join_failure(surfaces, true);
  INFO(failure);
- CHECK(failure.empty() == (fault == "complete" || fault=="long-session"));
+ CHECK(failure.empty() == (fault == "complete" || fault == "long-session"));
 }
 TEST_CASE("Image metadata acceptance validates payload and physical transfer identity", "[workspace][audit]") {
  const std::string fault = GENERATE("bytes", "fingerprint", "empty", "malformed", "source", "transfer");
@@ -1979,7 +1993,9 @@ TEST_CASE("Explore clipboard evidence requires an exact seed and authoritative r
 }
 TEST_CASE("initial atlas completion requires nonblack canvas pixels for the exact publication", "[workspace][audit]") {
  constexpr std::uint64_t source = (1ULL << 53U) + 5U, presentation = source + 4U;
- const nlohmann::json completed{{"event", "integration.initial_atlas_complete"}, {"detail", "no-input-canvas-pixels"}, {"a", 17U}, {"b", 3U}, {"c", std::to_string(source)}, {"d", std::to_string(presentation)}};
+ const nlohmann::json completed{
+  {"event", "integration.initial_atlas_complete"}, {"detail", "no-input-canvas-pixels"}, {"a", 17U}, {"b", 3U}, {"c", std::to_string(source)}, {"d", std::to_string(presentation)}
+ };
  for (const auto* defect : {"missing", "black", "empty", "source", "publication", "none"}) {
   INFO(defect);
   BrowserAudit audit;
@@ -2034,7 +2050,9 @@ TEST_CASE("annotation canvas palette evidence preserves class hue contrast and s
  const int stale = GENERATE(0, 1, 2);
  for (const auto& sample : samples) {
   BrowserAudit audit;
-  audit.consume({{"event", sample.event}, {"a", std::to_string(source)}, {"b", std::to_string(presentation)}, {"expected", sample.expected}, {"observed", sample.observed}, {"source_to_screen", sample.scale}, {"matched", true}});
+  audit.consume(
+   {{"event", sample.event}, {"a", std::to_string(source)}, {"b", std::to_string(presentation)}, {"expected", sample.expected}, {"observed", sample.observed}, {"source_to_screen", sample.scale},
+    {"matched", true}});
   CHECK(audit.annotation_pixels_valid == sample.valid);
   if (std::string_view{sample.event} == "integration.annotation_pixel") {
    audit.consume({{"event", "integration.annotation_product"}, {"a", std::to_string(source - (stale == 1))}, {"b", std::to_string(presentation - (stale == 2))}});
@@ -3359,10 +3377,15 @@ TEST_CASE("Keypoint evidence requires current paired catalog retained derived an
   const auto revision = std::to_string(filtered + (name == "live-failure-raw" ? 1U : name == "live-zero-detections" ? 2U : 0U));
   audit.consume(
    {{"event", "integration.workflow.pixels"}, {"detail", record.stage}, {"control", record.control}, {"a", revision}, {"b", presentation}, {"c", record.sampled}, {"d", record.matched},
-    {"native_joints", record.joints}, {"analyzed", std::string_view(record.stage) == "live-filtered-detections" || std::string_view(record.stage) == "live-zero-detections"}, {"analyzed_empty", std::string_view(record.stage) == "live-filtered-detections" || std::string_view(record.stage) == "live-zero-detections"}, {"matched", true}, {"oks_pixels", 24U}, {"current_receipt", true}, {"drawn_source", revision}, {"drawn_presentation", presentation},
-    {"clean_import", record.clean}, {"catalog_image", record.catalog}, {"source_samples", record.source_samples}, {"variation", 30U}});
+    {"native_joints", record.joints}, {"analyzed", std::string_view(record.stage) == "live-filtered-detections" || std::string_view(record.stage) == "live-zero-detections"},
+    {"analyzed_empty", std::string_view(record.stage) == "live-filtered-detections" || std::string_view(record.stage) == "live-zero-detections"}, {"matched", true}, {"oks_pixels", 24U},
+    {"current_receipt", true}, {"drawn_source", revision}, {"drawn_presentation", presentation}, {"clean_import", record.clean}, {"catalog_image", record.catalog},
+    {"source_samples", record.source_samples}, {"variation", 30U}});
  }
- for (bool empty : {false,true}) audit.consume({{"event","integration.workflow.completed"},{"detail",empty ? "live-empty-document" : "live-filtered-document"},{"a",std::to_string(filtered + (empty ? 2U : 0U))},{"b",empty ? "0" : "1"},{"c",std::to_string(filtered + 10U + empty)}});
+ for (bool empty : {false, true})
+  audit.consume(
+   {{"event", "integration.workflow.completed"}, {"detail", empty ? "live-empty-document" : "live-filtered-document"}, {"a", std::to_string(filtered + (empty ? 2U : 0U))}, {"b", empty ? "0" : "1"},
+    {"c", std::to_string(filtered + 10U + empty)}});
  REQUIRE(audit.keypoint_pixels_complete());
  SECTION("reused imported document epoch") { audit.live_imports["live-empty-document"]["c"] = audit.live_imports.at("live-filtered-document").at("c"); }
  SECTION("adjacent analyzed document") { audit.live_imports["live-empty-document"]["a"] = std::to_string(filtered + 1U); }
@@ -3445,10 +3468,7 @@ TEST_CASE("Catalog keypoint training requires matching native admission and succ
 }
 TEST_CASE("Expected Live provider failure is armed for one exact component artifact and cause", "[workspace][audit][live]") {
  const std::string artifact = "/retained/fixture/export/model.onnx";
- nlohmann::json failure{
-  {"kind", "gui_runtime"}, {"owner", "live"}, {"event", "worker.failure"},
-  {"message", "selected model artifact is unavailable: " + artifact + " (No such file or directory)"}
- };
+ nlohmann::json failure{{"kind", "gui_runtime"}, {"owner", "live"}, {"event", "worker.failure"}, {"message", "selected model artifact is unavailable: " + artifact + " (No such file or directory)"}};
  NativeAudit audit;
  REQUIRE(audit.ArmLiveArtifactFailure(artifact));
  REQUIRE_FALSE(audit.ArmLiveArtifactFailure(artifact));
@@ -3465,9 +3485,9 @@ TEST_CASE("Expected Live provider failure is armed for one exact component artif
  SECTION("unrelated artifact") { failure["message"] = "Live RF-DETR analysis provider for /user/model.onnx: open failed: No such file or directory"; }
  SECTION("GPU failure") { failure["message"] = "Live RF-DETR analysis provider for " + artifact + ": CUDA completion failed"; }
  SECTION("capture continues before and after model refusal") {
-  audit.consume({{"kind","gui_runtime"},{"owner","live"},{"event","frame.completed"}});
+  audit.consume({{"kind", "gui_runtime"}, {"owner", "live"}, {"event", "frame.completed"}});
   audit.consume(failure);
-  audit.consume({{"kind","gui_runtime"},{"owner","live"},{"event","frame.completed"}});
+  audit.consume({{"kind", "gui_runtime"}, {"owner", "live"}, {"event", "frame.completed"}});
   CHECK_FALSE(audit.failed_before_termination());
   CHECK(audit.live_completed_frames == 2);
   return;

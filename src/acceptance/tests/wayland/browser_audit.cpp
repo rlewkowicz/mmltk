@@ -368,7 +368,7 @@ auto AtlasDrawAudit::consume(const nlohmann::json& record) -> void {
   return;
  }
  if (event == "iced.surface.sample_acquired") {
-  if (scalar(record,"content_session") != presentation_source_session(controller::PresentationSourceKind::Explore)) return;
+  if (scalar(record, "content_session") != presentation_source_session(controller::PresentationSourceKind::Explore)) return;
   const auto key = sample_key(record);
   if (acquisitions.size() >= kAcceptanceRecordLimit || acquisitions.contains(key)) {
    const auto prior = acquisitions.find(key);
@@ -823,8 +823,8 @@ auto BrowserAudit::consume(const nlohmann::json& record) -> void {
    keypoint_catalog_invalid = true;
   else
    evidence = record;
- } else if (event == "integration.workflow.completed" && (textual(record,"detail") == "live-empty-document" || textual(record,"detail") == "live-filtered-document")) {
-  if (!live_imports.emplace(textual(record,"detail"),record).second) keypoint_pixel_invalid = true;
+ } else if (event == "integration.workflow.completed" && (textual(record, "detail") == "live-empty-document" || textual(record, "detail") == "live-filtered-document")) {
+  if (!live_imports.emplace(textual(record, "detail"), record).second) keypoint_pixel_invalid = true;
  } else if (event == "integration.workflow.pixels" && (record.contains("native_joints") || record.value("detail", "").starts_with("keypoint-"))) {
   const auto stage = record.value("detail", "");
   if (!keypoint_pixels.emplace(stage, record).second) keypoint_pixel_invalid = true;
@@ -2471,8 +2471,8 @@ namespace mmltk::acceptance::wayland {
 bool BrowserAudit::keypoint_pixels_complete() const {
  if (keypoint_pixel_invalid || keypoint_pixels.size() != 13) return false;
  for (const auto stage :
-  {"keypoint-explore", "keypoint-validate", "keypoint-predict", "keypoint-predict-upscale", "live-capture-only", "live-production-analysis", "live-filtered-detections", "live-zero-detections", "live-new-model-restart",
-   "live-failure-raw", "live-upscale", "live-import-clean", "catalog-pe-image"}) {
+  {"keypoint-explore", "keypoint-validate", "keypoint-predict", "keypoint-predict-upscale", "live-capture-only", "live-production-analysis", "live-filtered-detections", "live-zero-detections",
+   "live-new-model-restart", "live-failure-raw", "live-upscale", "live-import-clean", "catalog-pe-image"}) {
   const auto found = keypoint_pixels.find(stage);
   if (found == keypoint_pixels.end()) return false;
   const auto& record = found->second;
@@ -2484,9 +2484,9 @@ bool BrowserAudit::keypoint_pixels_complete() const {
   const bool clean = name == "live-import-clean", catalog = name == "catalog-pe-image";
   const auto control = name == "keypoint-explore" ? "explore.detail.workspace" : name == "keypoint-validate" ? "validate.samples.atlas" : "workflow.visual.workspace";
   const auto sampled = scalar(record, "c"), matched = scalar(record, "d"), joints = scalar(record, "native_joints");
-  if (record.value("control", "") != control || scalar(record, "a") == 0 || scalar(record, "b") == 0 || !record.value("matched", false) || record.value("analyzed_empty", !analyzed_empty) != analyzed_empty ||
-      sampled == 0 || matched > sampled || !record.value("current_receipt", false) || scalar(record, "drawn_source") != scalar(record, "a") ||
-      scalar(record, "drawn_presentation") != scalar(record, "b"))
+  if (record.value("control", "") != control || scalar(record, "a") == 0 || scalar(record, "b") == 0 || !record.value("matched", false) ||
+      record.value("analyzed_empty", !analyzed_empty) != analyzed_empty || sampled == 0 || matched > sampled || !record.value("current_receipt", false) ||
+      scalar(record, "drawn_source") != scalar(record, "a") || scalar(record, "drawn_presentation") != scalar(record, "b"))
    return false;
   if (clean || catalog) {
    if (joints != 0 || scalar(record, "source_samples") != sampled || matched != sampled || record.value("clean_import", false) != clean || record.value("catalog_image", false) != catalog ||
@@ -2503,10 +2503,9 @@ bool BrowserAudit::keypoint_pixels_complete() const {
   if (found == live_imports.end()) return false;
   const auto& imported = found->second;
   const auto& rendered = empty ? keypoint_pixels.at("live-zero-detections") : retained;
-  if (!scalar(imported,"c") || scalar(imported,"a") != scalar(rendered,"drawn_source") || (scalar(imported,"b") == 0) != empty) return false;
+  if (!scalar(imported, "c") || scalar(imported, "a") != scalar(rendered, "drawn_source") || (scalar(imported, "b") == 0) != empty) return false;
  }
- return scalar(live_imports.at("live-empty-document"),"c") > scalar(live_imports.at("live-filtered-document"),"c") &&
-        scalar(failed_pixels, "a") > scalar(retained, "a");
+ return scalar(live_imports.at("live-empty-document"), "c") > scalar(live_imports.at("live-filtered-document"), "c") && scalar(failed_pixels, "a") > scalar(retained, "a");
 }
 bool BrowserAudit::scratch_complete() const {
  if (scratch_invalid || scratch_pixels.size() != 12 || scratch_records.size() != 3) return false;

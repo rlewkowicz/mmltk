@@ -56,11 +56,11 @@ runtime::RuntimeStatus analysis_physical_failure(const std::exception_ptr& error
  runtime::RuntimeStatus status = runtime::kRuntimeSuccess;
  try {
   std::rethrow_exception(error);
- } catch (const frameworks::gpu::CudaError& failure) { status = failure.status(); }
- catch (const runtime::CudaOperationError& failure) { status = failure.status(); }
- catch (const c10::AcceleratorError& failure) { status = failure.get_error_code(); }
- catch (const frameworks::gpu::CudaContextFailure&) { status = cudaErrorUnknown; }
- catch (...) {}
+ } catch (const frameworks::gpu::CudaError& failure) { status = failure.status(); } catch (const runtime::CudaOperationError& failure) {
+  status = failure.status();
+ } catch (const c10::AcceleratorError& failure) { status = failure.get_error_code(); } catch (const frameworks::gpu::CudaContextFailure&) {
+  status = cudaErrorUnknown;
+ } catch (...) {}
  return status == cudaErrorMemoryAllocation ? runtime::kRuntimeSuccess : status;
 }
 [[nodiscard]] std::uint64_t steady_now_ns() noexcept {
@@ -79,7 +79,10 @@ struct RfdetrAnalysisProvider::Impl final {
    c10::cuda::CUDAGuard guard{static_cast<c10::DeviceIndex>(device)};
    c10::cuda::CUDAStreamGuard stream_guard{cuda_stream()};
    native->Initialize(artifact.path, options.artifacts,
-    {.maximum_detections = options.maximum_detections, .batch_size = 1, .compilation_mode = CompilationMode::kSelective, .precision = options.allow_fp16 ? ComputePrecision::Float16 : ComputePrecision::Float32},
+    {.maximum_detections = options.maximum_detections,
+     .batch_size = 1,
+     .compilation_mode = CompilationMode::kSelective,
+     .precision = options.allow_fp16 ? ComputePrecision::Float16 : ComputePrecision::Float32},
     options.stop);
    resolution = static_cast<std::uint32_t>(native->artifacts().config.resolution);
    half = native->input_type() == at::kHalf;
@@ -95,9 +98,15 @@ struct RfdetrAnalysisProvider::Impl final {
  }
  runtime::RuntimeStatus Close() noexcept {
   if (const auto status = cudaStreamSynchronize(stream); status != cudaSuccess) return status;
-  if (native) { if (const auto status = native->Close(); status != runtime::kRuntimeSuccess) return status; }
-  if (backend) { if (const auto status = backend->Close(); status != runtime::kRuntimeSuccess) return status; }
-  if (ready) { if (const auto status = cudaEventDestroy(ready); status != cudaSuccess) return status; }
+  if (native) {
+   if (const auto status = native->Close(); status != runtime::kRuntimeSuccess) return status;
+  }
+  if (backend) {
+   if (const auto status = backend->Close(); status != runtime::kRuntimeSuccess) return status;
+  }
+  if (ready) {
+   if (const auto status = cudaEventDestroy(ready); status != cudaSuccess) return status;
+  }
   ready = {};
   native.reset();
   active_submission.reset();
@@ -194,17 +203,19 @@ RfdetrAnalysisProvider::ProviderWorkResult RfdetrAnalysisProvider::DoAnalyze(con
    runtime::RuntimeShape shape{.rank = 4U};
    for (std::size_t axis = 0U; axis < 4U; ++axis) { shape.extents[axis] = input.size(static_cast<std::int64_t>(axis)); }
    const auto element_type = input.scalar_type() == at::kHalf ? runtime::RuntimeElementType::Float16 : runtime::RuntimeElementType::Float32;
-   const runtime::RuntimeTensorBuffer buffer{.device_data=input.data_ptr(), .capacity_bytes=input.nbytes(), .shape=shape, .element_type=element_type};
+   const runtime::RuntimeTensorBuffer buffer{.device_data = input.data_ptr(), .capacity_bytes = input.nbytes(), .shape = shape, .element_type = element_type};
    impl_->active_submission.emplace(impl_->backend->Run(buffer, request.annotations, {}, impl_->backend->has_masks(), impl_->confidence_threshold));
    event = impl_->active_submission->completion_event();
   }
   impl_->preprocessor->record_consumer(impl_->stream);
-  return {.identity = request.identity, .terminal = runtime::AnalysisTerminal::Completed, .completed_ns = steady_now_ns(), .output_count = request.annotations.size(),
-   .completion = {.device = impl_->device, .event = event, .producer_stream = reinterpret_cast<std::uintptr_t>(impl_->stream)}};
-
- } catch (...) {
-  return {.identity = request.identity, .terminal = runtime::AnalysisTerminal::ExecutionFailure, .physical_status = analysis_physical_failure(std::current_exception())};
- }
+  return {
+   .identity = request.identity,
+   .terminal = runtime::AnalysisTerminal::Completed,
+   .completed_ns = steady_now_ns(),
+   .output_count = request.annotations.size(),
+   .completion = {.device = impl_->device, .event = event, .producer_stream = reinterpret_cast<std::uintptr_t>(impl_->stream)}
+  };
+ } catch (...) { return {.identity = request.identity, .terminal = runtime::AnalysisTerminal::ExecutionFailure, .physical_status = analysis_physical_failure(std::current_exception())}; }
 }
 runtime::RuntimeStatus RfdetrAnalysisProvider::ObserveCompletion(const runtime::AnalysisCompletion& completion) noexcept {
  if (completion.device != impl_->device || completion.producer_stream != reinterpret_cast<std::uintptr_t>(impl_->stream)) return cudaErrorInvalidResourceHandle;
@@ -219,15 +230,18 @@ runtime::RuntimeStatus RfdetrAnalysisProvider::ObserveCompletion(const runtime::
   }
   impl_->active_annotations = {};
   return runtime::kRuntimeSuccess;
- } catch (const runtime::CudaOperationError& failure) { return failure.status(); }
- catch (...) { return cudaErrorUnknown; }
+ } catch (const runtime::CudaOperationError& failure) { return failure.status(); } catch (...) {
+  return cudaErrorUnknown;
+ }
 }
 runtime::RuntimeStatus RfdetrAnalysisProvider::RetireIssuedWork(const ProviderWorkResult&) noexcept {
  if (const auto status = cudaStreamSynchronize(impl_->stream); status != cudaSuccess) return status;
  if (impl_->active_submission) {
-  try { impl_->backend->ReleaseAfterCompletion(std::move(*impl_->active_submission)); }
-  catch (const runtime::CudaOperationError& failure) { return failure.status(); }
-  catch (...) { return cudaErrorUnknown; }
+  try {
+   impl_->backend->ReleaseAfterCompletion(std::move(*impl_->active_submission));
+  } catch (const runtime::CudaOperationError& failure) { return failure.status(); } catch (...) {
+   return cudaErrorUnknown;
+  }
   impl_->active_submission.reset();
  }
  impl_->ClearCounts();

@@ -19,17 +19,17 @@ struct MaskLogits final {
    b = a < to - 1 ? a + 1 : a;
    return clamped - float(a);
   };
-  unsigned x0,x1,y0,y1;
-  const auto fx = axis(x,source_width,width,x0,x1), fy = axis(y,source_height,height,y0,y1);
+  unsigned x0, x1, y0, y1;
+  const auto fx = axis(x, source_width, width, x0, x1), fy = axis(y, source_height, height, y0, y1);
   const auto offset = instance * width * height;
   const auto at = [&](unsigned px, unsigned py) {
-   const auto i = offset + std::size_t(py)*width+px;
+   const auto i = offset + std::size_t(py) * width + px;
    return half ? __half2float(static_cast<const __half*>(values)[i]) : static_cast<const float*>(values)[i];
   };
-  const auto top = (1-fx)*at(x0,y0) + fx*at(x1,y0);
-  const auto bottom = (1-fx)*at(x0,y1) + fx*at(x1,y1);
-  const float value = (1-fy)*top + fy*bottom;
+  const auto top = (1 - fx) * at(x0, y0) + fx * at(x1, y0);
+  const auto bottom = (1 - fx) * at(x0, y1) + fx * at(x1, y1);
+  const float value = (1 - fy) * top + fy * bottom;
   return half ? __half2float(__float2half_rn(value)) > 0.F : value > 0.F;
  }
 };
-}
+}  // namespace mmltk::backend::imaging::raster

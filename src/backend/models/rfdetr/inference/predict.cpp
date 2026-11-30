@@ -267,9 +267,7 @@ public:
  [[nodiscard]] std::size_t capacity(std::size_t batch, std::uint32_t width, std::uint32_t height, bool masks) const {
   return PredictionCapacity::Resolve(candidate_count(), batch, artifacts().config.num_queries, artifacts().config.num_classes, width, height, masks, class_layout()->eligible_count()).candidates;
  }
- [[nodiscard]] std::uint32_t keypoint_capacity() const noexcept {
-  return native_ ? native_->analysis_capacity().joints : runtime_->analysis_capacity().joints;
- }
+ [[nodiscard]] std::uint32_t keypoint_capacity() const noexcept { return native_ ? native_->analysis_capacity().joints : runtime_->analysis_capacity().joints; }
  [[nodiscard]] std::size_t candidate_count() const noexcept { return native_ ? native_->candidate_count() : maximum_detections_; }
  [[nodiscard]] const ResolvedModelArtifacts& artifacts() const noexcept { return native_ ? native_->artifacts() : artifacts_; }
  [[nodiscard]] const std::shared_ptr<const ResolvedClassLayout>& class_layout() const noexcept { return native_ ? native_->class_layout() : runtime_->class_layout(); }
@@ -340,8 +338,7 @@ void prepare_annotations(AnnotationBatch& result, std::size_t batch, std::size_t
  const auto prepare = [&]<std::meta::info Member>(torch::Tensor& tensor) {
   constexpr auto rule = runtime::analysis_plane_rule<Member>;
   const auto plane = rule.describe(limits);
-  if constexpr (rule.head == runtime::AnalysisPlaneHead::Keypoints)
-   static_cast<void>(checked_prediction_extent(batch, plane.capacity_bytes, kMaximumPredictionTensorBytes));
+  if constexpr (rule.head == runtime::AnalysisPlaneHead::Keypoints) static_cast<void>(checked_prediction_extent(batch, plane.capacity_bytes, kMaximumPredictionTensorBytes));
   std::array<std::int64_t, runtime::kMaximumAnalysisRank + 1> shape{static_cast<std::int64_t>(batch)};
   std::copy_n(plane.shape.extents, plane.shape.rank, shape.begin() + 1);
   const at::IntArrayRef dimensions{shape.data(), std::size_t{1} + plane.shape.rank};
@@ -628,8 +625,7 @@ void deliver_prediction(const PredictionDelivery& delivery, const PredictionReco
    }
   }
   annotation.masks_available = batch.preview_masks && preview.available();
-  if (annotation.masks_available)
-   annotation.masks = runtime::analysis_plane_rule<^^Storage::masks>.describe(compact_limits, reinterpret_cast<std::uintptr_t>(batch.masks.data_ptr()));
+  if (annotation.masks_available) annotation.masks = runtime::analysis_plane_rule<^^Storage::masks>.describe(compact_limits, reinterpret_cast<std::uintptr_t>(batch.masks.data_ptr()));
  };
  if (batch.encoded_masks)
   materialize_masks();

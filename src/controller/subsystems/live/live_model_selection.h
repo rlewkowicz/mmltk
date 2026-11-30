@@ -18,4 +18,4 @@ struct LiveReadyModel final {
  bool has_masks{}, has_keypoints{};
 };
 MMLTK_REFLECT_FIELDS(LiveReadyModel)
-}
+}  // namespace mmltk::controller

@@ -878,9 +878,7 @@ void test_compiled_dataset_explore_projection_navigation_and_streaming() {
  auto detail_extent_admission = system.Select({.compiled_index = 10U});
  // Pixel diagnostics finish on their own stream after image publication.
  // Match the selected generation before comparing its checksum with the atlas.
- REQUIRE(audit.Wait([&] {
-  return !system.snapshot().busy && system.snapshot().revision > detail_extent_admission.revision && audit.detail_generation() == system.LastInteractionGeneration();
- }));
+ REQUIRE(audit.Wait([&] { return !system.snapshot().busy && system.snapshot().revision > detail_extent_admission.revision && audit.detail_generation() == system.LastInteractionGeneration(); }));
  CHECK((system.snapshot().frame.extent == controller::VisualExtent{.width = 32U, .height = 32U}));
  // Detail retains the native canvas; the atlas now contains source-aspect content.
  CHECK(audit.detail_checksum() != 0U);

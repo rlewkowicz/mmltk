@@ -13,8 +13,10 @@ void LiveCudaReleaseStatus::record(cudaError_t failure) noexcept {
  cudaError_t expected = cudaSuccess;
  if (!failure_.compare_exchange_strong(expected, failure, std::memory_order_acq_rel)) return;
  std::lock_guard lock(mutex_);
- if (owner_.record_failure) owner_.record_failure(owner_.context, failure);
- else common::logging::report_fatal("retained Live GPU allocation", "CUDA release failed", static_cast<int>(failure));
+ if (owner_.record_failure)
+  owner_.record_failure(owner_.context, failure);
+ else
+  common::logging::report_fatal("retained Live GPU allocation", "CUDA release failed", static_cast<int>(failure));
 }
 LiveRetainedCudaStorage::~LiveRetainedCudaStorage() noexcept {
  auto& handles = *handles_;
@@ -38,7 +40,6 @@ LiveRetainedCudaStorage::~LiveRetainedCudaStorage() noexcept {
   std::move(custody_).Install(gpu::TerminalCudaCustody::Share(std::move(handles_)), failure);
  }
 }
-
 thread_local detail::ActiveLiveCudaContext detail::active_live_cuda_context{};
 LivePhysicalCudaContext::LivePhysicalCudaContext(gpu::ResourceOwnerCommandBinding command, gpu::CudaDeviceOwner device, gpu::CudaDeviceApi api, std::shared_ptr<LiveCudaReleaseStatus> release)
     : command_(std::move(command)), device_(device), api_(api), release_(release ? std::move(release) : std::make_shared<LiveCudaReleaseStatus>(device)) {}
@@ -97,12 +98,8 @@ bool LiveCudaCommandScope::TryPrepareSettledPinned(gpu::PinnedHostBuffer& buffer
 void synchronize_live_cuda_stream(LiveCudaCommandScope& scope, const cudaStream_t stream) noexcept {
  if (stream != nullptr) static_cast<void>(scope.Record(cudaStreamSynchronize(stream)));
 }
-void destroy_live_cuda_event(LiveCudaCommandScope& scope, cudaEvent_t& event) noexcept {
- static_cast<void>(scope.Record(release_live_cuda_handle(event, cudaEventDestroy)));
-}
-void destroy_live_cuda_stream(LiveCudaCommandScope& scope, cudaStream_t& stream) noexcept {
- static_cast<void>(scope.Record(release_live_cuda_handle(stream, cudaStreamDestroy)));
-}
+void destroy_live_cuda_event(LiveCudaCommandScope& scope, cudaEvent_t& event) noexcept { static_cast<void>(scope.Record(release_live_cuda_handle(event, cudaEventDestroy))); }
+void destroy_live_cuda_stream(LiveCudaCommandScope& scope, cudaStream_t& stream) noexcept { static_cast<void>(scope.Record(release_live_cuda_handle(stream, cudaStreamDestroy))); }
 void free_live_cuda_allocation(LiveCudaCommandScope& scope, CUdeviceptr& allocation) noexcept {
  static_cast<void>(scope.Record(release_live_cuda_handle(allocation, [](CUdeviceptr address) { return cudaFree(reinterpret_cast<void*>(address)); })));
 }

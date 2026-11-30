@@ -554,17 +554,11 @@ TEST_CASE("independent canonical weight acquisitions preserve one winner across 
    if (value.stage == domain::ModelProgressStage::InspectingCache) mmltk::testsupport::release_test_promise(*static_cast<std::promise<void>*>(context));
   }};
  };
- auto winner = std::async(std::launch::async, [&] {
-  return common::io::FileSnapshot::Read(owner.canonical_weight_path("fixture", owner_token.token, hold));
- });
+ auto winner = std::async(std::launch::async, [&] { return common::io::FileSnapshot::Read(owner.canonical_weight_path("fixture", owner_token.token, hold)); });
  const mmltk::testsupport::AwaitedTestGate arrived(transfer, std::chrono::seconds{2});
  std::promise<void> entered_waiting, entered_cancelled;
- auto peer = std::async(std::launch::async, [&] {
-  return common::io::FileSnapshot::Read(waiting.canonical_weight_path("fixture", waiting_token.token, observe(entered_waiting)));
- });
- auto stopped = std::async(std::launch::async, [&] {
-  return cancelled.canonical_weight_path("fixture", cancelled_token.token, observe(entered_cancelled));
- });
+ auto peer = std::async(std::launch::async, [&] { return common::io::FileSnapshot::Read(waiting.canonical_weight_path("fixture", waiting_token.token, observe(entered_waiting))); });
+ auto stopped = std::async(std::launch::async, [&] { return cancelled.canonical_weight_path("fixture", cancelled_token.token, observe(entered_cancelled)); });
  const mmltk::testsupport::ScopedTestCleanup release([&] { transfer.Release(); });
  mmltk::testsupport::await_test_promise(entered_waiting, "independent weight reader");
  mmltk::testsupport::await_test_promise(entered_cancelled, "cancelled weight reader");

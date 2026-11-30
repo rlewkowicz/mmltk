@@ -25,7 +25,8 @@ ModelArtifactAdmission ArtifactModelRuntime::Acquire(const contracts::ModelSelec
   if (stop.stop_requested()) throw std::runtime_error("model selection cancelled");
   progress({.stage = contracts::ModelProgressStage::Verifying, .activity = "Verifying selected model artifact"});
   std::error_code error;
-  if (custom.empty() || !std::filesystem::is_regular_file(custom, error) || error) throw std::runtime_error("selected model artifact is unavailable: " + custom.string() + (error ? " (" + error.message() + ")" : ""));
+  if (custom.empty() || !std::filesystem::is_regular_file(custom, error) || error)
+   throw std::runtime_error("selected model artifact is unavailable: " + custom.string() + (error ? " (" + error.message() + ")" : ""));
   if (stop.stop_requested()) throw std::runtime_error("model selection cancelled");
   artifact = custom;
  } else {
@@ -229,8 +230,8 @@ contracts::ModelSelection ModelSystem::selection(std::shared_ptr<const backend::
  if (proof) *proof = proof_;
  return state_.selection;
 }
-ModelArtifactAdmission ModelSystem::Acquire(const contracts::ModelSettingsProjection& input, int device, std::stop_token stop,
- const std::function<void(const contracts::ModelProgress&)>& progress) const {
+ModelArtifactAdmission ModelSystem::Acquire(
+ const contracts::ModelSettingsProjection& input, int device, std::stop_token stop, const std::function<void(const contracts::ModelProgress&)>& progress) const {
  if (!input.compatible || !input.key.valid()) throw std::invalid_argument("Model selection is incomplete");
  auto runtime = factory_();
  if (!runtime) throw std::runtime_error("Model acquisition is unavailable");

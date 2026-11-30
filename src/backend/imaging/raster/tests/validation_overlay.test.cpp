@@ -85,7 +85,9 @@ TEST_CASE("validation adds completed layers once with unchanged alpha and ordina
   raster::InstanceOverlayRgbaWork work{
    .overlay = {reinterpret_cast<std::uint8_t*>(image.get()), width * 4, width, height},
    .instances = {planes->boxes, planes->colors, planes->labels, candidates, &planes->count},
-   .box_thickness = 1, .stream = {stream.get()}};
+   .box_thickness = 1,
+   .stream = {stream.get()}
+  };
   REQUIRE(raster::raster_instance_overlay_rgba(work) == cudaSuccess);
   work.mask_logits = {planes->masks, 2, 1, false};
   REQUIRE(raster::raster_instance_overlay_rgba(work) == cudaSuccess);
@@ -100,10 +102,7 @@ TEST_CASE("validation adds completed layers once with unchanged alpha and ordina
  }
  SECTION("dense bytes and model-resolution FP16 and FP32 agree at pixel centers and edges") {
   constexpr int width = 5, height = 3, pitch = width * 4 + 3;
-  constexpr std::array<bool, width * height> membership{
-   false, false, false, true, true,
-   false, false, false, false, false,
-   true, true, false, false, false};
+  constexpr std::array<bool, width * height> membership{false, false, false, true, true, false, false, false, false, false, true, true, false, false, false};
   struct Samples {
    std::uint8_t pixels[pitch * height]{};
    float boxes[8]{}, logits[8]{-1, -1, -1, -1, -1, 1, 1, -1};
@@ -119,13 +118,18 @@ TEST_CASE("validation adds completed layers once with unchanged alpha and ordina
   for (const auto representation : {0, 1, 2}) {
    CAPTURE(representation);
    REQUIRE(cudaMemcpyAsync(planes.get(), &samples, sizeof(samples), cudaMemcpyHostToDevice, stream.get()) == cudaSuccess);
-   const bool half = representation == 1;
-   const void* logits = half ? static_cast<const void*>(planes->half) : planes->logits;
-   const raster::MaskLogits host{half ? static_cast<const void*>(samples.half) : samples.logits, 2, 2, half};
+   const bool fp16 = representation == 1;
+   const void* logits = fp16 ? static_cast<const void*>(planes->half) : planes->logits;
+   const raster::MaskLogits host{fp16 ? static_cast<const void*>(samples.half) : samples.logits, 2, 2, fp16};
    REQUIRE(raster::raster_instance_overlay_rgba(
-     {.overlay = {planes->pixels, pitch, width, height}, .instances = {planes->boxes, planes->colors, planes->labels, 2},
-      .masks = representation == 0 ? planes->dense : nullptr, .mask_alpha = 61, .box_thickness = 0, .stream = {stream.get()}, .labels = false,
-      .mask_logits = {representation == 0 ? nullptr : logits, 2, 2, half}}) == cudaSuccess);
+            {.overlay = {planes->pixels, pitch, width, height},
+             .instances = {planes->boxes, planes->colors, planes->labels, 2},
+             .masks = representation == 0 ? planes->dense : nullptr,
+             .mask_alpha = 61,
+             .box_thickness = 0,
+             .stream = {stream.get()},
+             .labels = false,
+             .mask_logits = {representation == 0 ? nullptr : logits, 2, 2, fp16}}) == cudaSuccess);
    std::array<std::uint8_t, pitch * height> actual{};
    REQUIRE(cudaMemcpyAsync(actual.data(), planes->pixels, actual.size(), cudaMemcpyDeviceToHost, stream.get()) == cudaSuccess);
    REQUIRE(cudaStreamSynchronize(stream.get()) == cudaSuccess);

@@ -22,6 +22,7 @@ public:
  [[nodiscard]] LiveModelState state() const;
  [[nodiscard]] LiveAnalyzedInput latest_completed() const;
  [[nodiscard]] bool display(std::uint64_t generation, bool publish = false);
+
 private:
  void run(std::stop_token, const std::shared_ptr<LiveCudaReleaseStatus>&);
  const LiveDataPlaneConfig& config_;
@@ -42,4 +43,4 @@ private:
  LiveModelState state_;
  std::jthread worker_;
 };
-}
+}  // namespace mmltk::backend::media::live

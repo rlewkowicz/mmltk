@@ -389,7 +389,9 @@ impl State {
                 )
             }
             Stage::Import(index) => {
-                if surface::viewer_annotation_request().is_none_or(|open| index >= 4 && self.retained_frame.as_ref() != Some(&open.source)) {
+                if surface::viewer_annotation_request().is_none_or(|open| {
+                    index >= 4 && self.retained_frame.as_ref() != Some(&open.source)
+                }) {
                     return Task::none();
                 }
                 self.annotation_epoch = annotation.map_or(0, |value| value.inputdocumentepoch);
@@ -415,9 +417,15 @@ impl State {
                 };
                 if index >= 4 {
                     let empty = index == 5;
-                    if self.retained_document.as_ref().is_none_or(|source| snapshot.ui.scene.document.storage != source.resource.storage || snapshot.ui.scene.document.size != source.resource.size)
-                        || snapshot.ui.scene.objects.is_empty() != empty || (!empty && !schema_scene(&snapshot.ui.scene)) {
-                        driver.fail("Imported Live meaning differs from its retained analyzed product");
+                    if self.retained_document.as_ref().is_none_or(|source| {
+                        snapshot.ui.scene.document.storage != source.resource.storage
+                            || snapshot.ui.scene.document.size != source.resource.size
+                    }) || snapshot.ui.scene.objects.is_empty() != empty
+                        || (!empty && !schema_scene(&snapshot.ui.scene))
+                    {
+                        driver.fail(
+                            "Imported Live meaning differs from its retained analyzed product",
+                        );
                         return Task::none();
                     }
                     self.annotation_epoch = snapshot.inputdocumentepoch;
@@ -425,13 +433,24 @@ impl State {
                     crate::integration_control::completed_ids_js(
                         "integration.workflow.completed",
                         "",
-                        if empty { "live-empty-document" } else { "live-filtered-document" },
+                        if empty {
+                            "live-empty-document"
+                        } else {
+                            "live-filtered-document"
+                        },
                         self.retained_frame.as_ref().unwrap().revision,
                         snapshot.ui.scene.objects.len() as u64,
                         snapshot.inputdocumentepoch,
                         0,
                     );
-                    return phase(driver, if empty { Stage::ModelPage } else { Stage::ThresholdPage(false) });
+                    return phase(
+                        driver,
+                        if empty {
+                            Stage::ModelPage
+                        } else {
+                            Stage::ThresholdPage(false)
+                        },
+                    );
                 }
                 if !schema_scene(&snapshot.ui.scene) {
                     driver.fail("Annotation import truncated skeleton or lost catalog schema");
@@ -946,9 +965,27 @@ impl State {
                 self.live_completed_frames = live.map_or(0, |value| value.completedframes);
                 control(widgets, driver, primary(FeatureId::Live))
             }
-            Stage::Failed if live.is_some_and(|value| value.running && value.modelphase == LiveModelPhase::Failed && value.completedframes > self.live_completed_frames)
-                && requested.and_then(surface::drawable_prediction).is_some_and(|(_, content)| content.analyzed() == Some(false) && live.is_some_and(|snapshot| content.frame() == &snapshot.frame)) => {
-                completed("live-model-failed", [self.live_revision as f64, live.unwrap().revision as f64, 0.0, 0.0]);
+            Stage::Failed
+                if live.is_some_and(|value| {
+                    value.running
+                        && value.modelphase == LiveModelPhase::Failed
+                        && value.completedframes > self.live_completed_frames
+                }) && requested
+                    .and_then(surface::drawable_prediction)
+                    .is_some_and(|(_, content)| {
+                        content.analyzed() == Some(false)
+                            && live.is_some_and(|snapshot| content.frame() == &snapshot.frame)
+                    }) =>
+            {
+                completed(
+                    "live-model-failed",
+                    [
+                        self.live_revision as f64,
+                        live.unwrap().revision as f64,
+                        0.0,
+                        0.0,
+                    ],
+                );
                 phase(driver, Stage::StopLive(4))
             }
             Stage::LiveDerivedPage => control(
@@ -1366,19 +1403,31 @@ impl State {
                 driver,
                 crate::view::navigation::stable_id(FeatureId::Live),
             ),
-            Stage::SelectLivePreset if active == FeatureId::Live && settled && model.settings_edit_available() => {
-                self.model_row = RFDETR_PRESET_CATALOG.iter().position(|preset| preset.task == ModelTask::Keypoints).unwrap();
+            Stage::SelectLivePreset
+                if active == FeatureId::Live && settled && model.settings_edit_available() =>
+            {
+                self.model_row = RFDETR_PRESET_CATALOG
+                    .iter()
+                    .position(|preset| preset.task == ModelTask::Keypoints)
+                    .unwrap();
                 control(widgets, driver, "live.model.presets")
             }
-            Stage::LivePresetSelected if settled && settings.draft.as_ref().is_some_and(|value| {
-                value.workflows.live.modelsource == ModelSelectionSource::Canonical
-                 && value.workflows.live.request.presetname == RFDETR_PRESET_CATALOG[self.model_row].presetname.as_ref()
-            }) => {
+            Stage::LivePresetSelected
+                if settled
+                    && settings.draft.as_ref().is_some_and(|value| {
+                        value.workflows.live.modelsource == ModelSelectionSource::Canonical
+                            && value.workflows.live.request.presetname
+                                == RFDETR_PRESET_CATALOG[self.model_row].presetname.as_ref()
+                    }) =>
+            {
                 if !model.live_start_available(crate::generated::LiveSource::VideoDevice) {
                     driver.fail("Selecting pretrained Live weights blocked camera capture");
                     return Task::none();
                 }
-                completed("live-preset-selected", [self.model_row as f64, 0.0, 0.0, 0.0]);
+                completed(
+                    "live-preset-selected",
+                    [self.model_row as f64, 0.0, 0.0, 0.0],
+                );
                 phase(driver, Stage::Done)
             }
             Stage::Pixels(_) => {
@@ -1889,7 +1938,9 @@ impl State {
                 Stage::Detail
             }
             Stage::Import(index) => {
-                if surface::viewer_annotation_request().is_none_or(|open| index >= 4 && self.retained_frame.as_ref() != Some(&open.source)) {
+                if surface::viewer_annotation_request().is_none_or(|open| {
+                    index >= 4 && self.retained_frame.as_ref() != Some(&open.source)
+                }) {
                     return;
                 }
                 Stage::Imported(index)

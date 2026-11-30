@@ -127,8 +127,12 @@ public:
   if (work.physical_status != kRuntimeSuccess || !valid || work.terminal != AnalysisTerminal::Completed || !PublishActive(generation, work, request.annotations)) {
    const auto status = work.physical_status != kRuntimeSuccess ? work.physical_status : RetireIssuedWork(work);
    FinishIssue(generation, status);
-   return Terminal(request.identity, status != kRuntimeSuccess ? AnalysisTerminal::ExecutionFailure : cancelled ? AnalysisTerminal::Cancelled :
-    valid && work.terminal != AnalysisTerminal::Completed ? work.terminal : AnalysisTerminal::ExecutionFailure, work.completed_ns);
+   return Terminal(request.identity,
+    status != kRuntimeSuccess                                ? AnalysisTerminal::ExecutionFailure
+    : cancelled                                              ? AnalysisTerminal::Cancelled
+     : valid && work.terminal != AnalysisTerminal::Completed ? work.terminal
+                                                             : AnalysisTerminal::ExecutionFailure,
+    work.completed_ns);
   }
   return AnalysisResult{std::move(owner), generation, work.identity, work.terminal, work.completed_ns, work.output_count, work.completion};
  }
@@ -146,7 +150,10 @@ public:
   }
   return terminal == AnalysisTerminal::Completed;
  }
- [[nodiscard]] RuntimeStatus physical_status() const noexcept { std::lock_guard lock(state_mutex_); return failure_; }
+ [[nodiscard]] RuntimeStatus physical_status() const noexcept {
+  std::lock_guard lock(state_mutex_);
+  return failure_;
+ }
  [[nodiscard]] bool Shutdown() noexcept {
   {
    std::lock_guard lock(state_mutex_);
@@ -157,7 +164,10 @@ public:
   const auto status = DoShutdown();
   {
    std::lock_guard lock(state_mutex_);
-   if (status != kRuntimeSuccess) { failure_ = status; return false; }
+   if (status != kRuntimeSuccess) {
+    failure_ = status;
+    return false;
+   }
    state_ = ProviderState::Closed;
   }
   return true;
@@ -254,7 +264,10 @@ private:
  }
  void FinishIssue(const std::uint64_t generation, const RuntimeStatus status) noexcept {
   std::lock_guard lock(state_mutex_);
-  if (state_ == ProviderState::Issuing && generation_ == generation) { failure_ = status; state_ = status == kRuntimeSuccess ? ProviderState::Idle : ProviderState::Settling; }
+  if (state_ == ProviderState::Issuing && generation_ == generation) {
+   failure_ = status;
+   state_ = status == kRuntimeSuccess ? ProviderState::Idle : ProviderState::Settling;
+  }
  }
  [[nodiscard]] bool PublishActive(const std::uint64_t generation, const ProviderWorkResult& work, std::span<AnalysisAnnotationStorage> annotations) noexcept {
   std::lock_guard lock(state_mutex_);
@@ -287,7 +300,10 @@ private:
    }
   }
   std::lock_guard lock(state_mutex_);
-  if (status != kRuntimeSuccess) { failure_ = status; return AnalysisTerminal::ExecutionFailure; }
+  if (status != kRuntimeSuccess) {
+   failure_ = status;
+   return AnalysisTerminal::ExecutionFailure;
+  }
   active_work_ = {};
   active_annotations_ = {};
   state_ = ProviderState::Idle;

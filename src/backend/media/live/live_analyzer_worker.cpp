@@ -28,9 +28,10 @@ struct AnalysisStorage {
  std::size_t capacity{};
  AnalysisStorage(int device, const std::shared_ptr<LiveCudaReleaseStatus>& release) : storage(device, release) {}
  void prepare(runtime::AnalysisOutputCapacity limits, runtime::AnalysisRegion area) {
-  if (limits.candidates > std::numeric_limits<std::int32_t>::max() || limits.joints > data::catalog::kKeypointsPerClassCapacity ||
-      bool(limits.mask_height) != bool(limits.mask_width) || (limits.mask_width && limits.mask_type != runtime::AnalysisElementType::Uint8 &&
-      limits.mask_type != runtime::AnalysisElementType::Float16 && limits.mask_type != runtime::AnalysisElementType::Float32)) throw std::invalid_argument("Live provider output capacity is invalid");
+  if (limits.candidates > std::numeric_limits<std::int32_t>::max() || limits.joints > data::catalog::kKeypointsPerClassCapacity || bool(limits.mask_height) != bool(limits.mask_width) ||
+      (limits.mask_width && limits.mask_type != runtime::AnalysisElementType::Uint8 && limits.mask_type != runtime::AnalysisElementType::Float16 &&
+       limits.mask_type != runtime::AnalysisElementType::Float32))
+   throw std::invalid_argument("Live provider output capacity is invalid");
   output = {.source_region = area, .value_capacity = limits.candidates};
   output.keypoint_capacity = limits.joints;
   if (!limits.candidates) return;
@@ -77,23 +78,24 @@ void observe_input(const DeviceFrameView& frame, runtime::AnalysisTerminal termi
    log.trace(R"({{"event":"live.screen.model_input","session":{},"frame":{},"generation":{},"terminal":{}}})", frame.frame.session, frame.frame.sequence, generation, std::to_underlying(terminal));
    return;
   }
-  const auto read = [&](unsigned x,unsigned y) {
-   std::array<std::uint8_t,3> bgr{};
-   if (cudaMemcpy(bgr.data(), reinterpret_cast<void*>(frame.pixels + y*frame.pitch_bytes + 3*x), 3, cudaMemcpyDeviceToHost) != cudaSuccess) return -1;
+  const auto read = [&](unsigned x, unsigned y) {
+   std::array<std::uint8_t, 3> bgr{};
+   if (cudaMemcpy(bgr.data(), reinterpret_cast<void*>(frame.pixels + y * frame.pitch_bytes + 3 * x), 3, cudaMemcpyDeviceToHost) != cudaSuccess) return -1;
    return (bgr[2] << 16) | (bgr[1] << 8) | bgr[0];
   };
-  log.trace(R"({{"event":"live.screen.model_input","session":{},"frame":{},"generation":{},"terminal":{},"size":[{},{}],"rgb":[{},{},{}]}})",frame.frame.session,frame.frame.sequence,generation,std::to_underlying(terminal),frame.width,frame.height,read(0,0),read(frame.width/2,frame.height/2),read(frame.width-1,frame.height-1));
+  log.trace(R"({{"event":"live.screen.model_input","session":{},"frame":{},"generation":{},"terminal":{},"size":[{},{}],"rgb":[{},{},{}]}})", frame.frame.session, frame.frame.sequence, generation,
+   std::to_underlying(terminal), frame.width, frame.height, read(0, 0), read(frame.width / 2, frame.height / 2), read(frame.width - 1, frame.height - 1));
  });
 }
-}
+}  // namespace
 LiveAnalyzerWorker::LiveAnalyzerWorker(const LiveDataPlaneConfig& config, std::function<void()> changed, gpu::CudaDeviceOwner device)
- : config_(config), changed_(std::move(changed)), device_(device) {}
+    : config_(config), changed_(std::move(changed)), device_(device) {}
 LiveAnalyzerWorker::~LiveAnalyzerWorker() { stop(); }
 void LiveAnalyzerWorker::replace(LiveAnalysisProviderFactory factory, std::shared_ptr<LiveCudaReleaseStatus> release) {
  std::jthread finished;
  std::stop_source previous;
  {
-  std::lock_guard lock(mutex_);
+  std::lock_guard replacement_lock(mutex_);
   if (!release || (release_ && release_ != release) || release->status() != cudaSuccess) return;
   release_ = release;
   if (worker_finished_) finished = std::move(worker_);
@@ -107,16 +109,17 @@ void LiveAnalyzerWorker::replace(LiveAnalysisProviderFactory factory, std::share
   replace_ = true;
   if (!worker_.joinable() && factory_) {
    worker_finished_ = false;
-   worker_ = std::jthread([this, release=std::move(release)](std::stop_token stop) {
+   worker_ = std::jthread([this, release = std::move(release)](std::stop_token stop) {
     for (;;) {
      std::stop_token installing;
-     { std::lock_guard lock(mutex_); installing = installation_.get_token(); }
+     {
+      std::lock_guard lock(mutex_);
+      installing = installation_.get_token();
+     }
      std::string failure;
      try {
       run(stop, release);
-     } catch (const std::exception& error) {
-      failure = error.what();
-     } catch (...) {
+     } catch (const std::exception& error) { failure = error.what(); } catch (...) {
       failure = "Live model worker failed";
      }
      std::lock_guard lock(mutex_);
@@ -183,10 +186,11 @@ void LiveAnalyzerWorker::offer(DeviceFrameLease frame) {
   if (release_ && release_->status() != cudaSuccess) return;
   latest_ = frame;
   if (!enabled_ || state_.phase == LiveModelPhase::Disabled || state_.phase == LiveModelPhase::Failed) return;
-  if (pending_) common::logging::observe("live",spdlog::level::trace,[&](auto& log) {
-   const auto id = pending_->frame;
-   log.trace(R"({{"event":"live.analysis.replaced","session":{},"frame":{}}})",id.session,id.sequence);
-  });
+  if (pending_)
+   common::logging::observe("live", spdlog::level::trace, [&](auto& log) {
+    const auto id = pending_->frame;
+    log.trace(R"({{"event":"live.analysis.replaced","session":{},"frame":{}}})", id.session, id.sequence);
+   });
   pending_ = std::move(frame);
  }
  work_.notify_one();
@@ -263,7 +267,7 @@ void LiveAnalyzerWorker::run(std::stop_token stop, const std::shared_ptr<LiveCud
  };
  try {
   const auto& placement = config_.capture.execution->placement;
-  common::system::ScopedExecutionPolicy policy({placement.cpus,"live-analysis",0,placement.numa_node,-10,false});
+  common::system::ScopedExecutionPolicy policy({placement.cpus, "live-analysis", 0, placement.numa_node, -10, false});
   if (const auto status = cudaStreamCreateWithFlags(&lane->stream, cudaStreamNonBlocking); status != cudaSuccess) {
    physical_failure(status);
    return;
@@ -275,11 +279,13 @@ void LiveAnalyzerWorker::run(std::stop_token stop, const std::shared_ptr<LiveCud
    bool replace;
    {
     std::unique_lock lock(mutex_);
-    work_.wait(lock, stop, [&]{ return replace_ || (pending_ && lane->provider); });
+    work_.wait(lock, stop, [&] { return replace_ || (pending_ && lane->provider); });
     if (stop.stop_requested() || release->status() != cudaSuccess) break;
     replace = std::exchange(replace_, false);
-    if (replace) factory = std::move(factory_);
-    else lane->input = std::move(pending_);
+    if (replace)
+     factory = std::move(factory_);
+    else
+     lane->input = std::move(pending_);
     cancelled = installation_.get_token();
     generation = generation_;
    }
@@ -289,16 +295,22 @@ void LiveAnalyzerWorker::run(std::stop_token stop, const std::shared_ptr<LiveCud
      if (release->status() != cudaSuccess) break;
      if (!factory) continue;
      const auto preparing = [&](bool active) {
-      if (config_.source == LiveSource::Screen) common::logging::observe("live",spdlog::level::trace,[&](auto& log) {
-       log.trace(R"({{"event":"live.analysis.preparing","generation":{},"active":{}}})",generation,active);
-      });
+      if (config_.source == LiveSource::Screen)
+       common::logging::observe("live", spdlog::level::trace, [&](auto& log) { log.trace(R"({{"event":"live.analysis.preparing","generation":{},"active":{}}})", generation, active); });
      };
      preparing(true);
-     try { lane->provider = factory({reinterpret_cast<std::uintptr_t>(lane->stream),true}, cancelled); }
-     catch (...) { preparing(false); throw; }
+     try {
+      lane->provider = factory({reinterpret_cast<std::uintptr_t>(lane->stream), true}, cancelled);
+     } catch (...) {
+      preparing(false);
+      throw;
+     }
      preparing(false);
      if (!lane->provider) throw std::runtime_error("Live analysis provider construction failed");
-     if (const auto status = lane->provider->physical_status(); status != runtime::kRuntimeSuccess) { physical_failure(static_cast<cudaError_t>(status)); return; }
+     if (const auto status = lane->provider->physical_status(); status != runtime::kRuntimeSuccess) {
+      physical_failure(static_cast<cudaError_t>(status));
+      return;
+     }
      {
       std::lock_guard lock(mutex_);
       if (!cancelled.stop_requested() && !replace_) {
@@ -310,38 +322,49 @@ void LiveAnalyzerWorker::run(std::stop_token stop, const std::shared_ptr<LiveCud
      continue;
     }
     auto& input = *lane->input;
-    auto available = std::ranges::find_if(lane->pool, [](const auto& p){ return p.use_count() == 1; });
+    auto available = std::ranges::find_if(lane->pool, [](const auto& p) { return p.use_count() == 1; });
     if (available == lane->pool.end()) {
-     if (lane->pool.size() == std::size_t(config_.analysis_slots) + config_.composite_slots + config_.retained_analysis_slots) { lane->input.reset(); continue; }
+     if (lane->pool.size() == std::size_t(config_.analysis_slots) + config_.composite_slots + config_.retained_analysis_slots) {
+      lane->input.reset();
+      continue;
+     }
      lane->pool.push_back(std::make_shared<AnalysisStorage>(device, release));
      available = std::prev(lane->pool.end());
     }
     lane->output = *available;
-    const runtime::AnalysisRegion region{0,0,input.width,input.height};
+    const runtime::AnalysisRegion region{0, 0, input.width, input.height};
     lane->output->prepare(lane->provider->capacity(region), region);
     auto& output = lane->output->output;
     runtime::AnalysisRequest request{
-      .identity={input.frame.sequence,input.frame.session}, .captured_ns=input.captured_ns,
-      .source={{input.pixels,input.pitch_bytes*input.height,{3,{input.height,input.width,3}},runtime::AnalysisElementType::Uint8},input.pitch_bytes,input.width,input.height,3,device},
-      .source_ready={device,reinterpret_cast<std::uintptr_t>(input.ready),reinterpret_cast<std::uintptr_t>(input.stream)},
-      .regions={&region,1}, .annotations={&output,1}, .cancellation=cancelled};
+     .identity = {input.frame.sequence, input.frame.session},
+     .captured_ns = input.captured_ns,
+     .source = {{input.pixels, input.pitch_bytes * input.height, {3, {input.height, input.width, 3}}, runtime::AnalysisElementType::Uint8}, input.pitch_bytes, input.width, input.height, 3, device},
+     .source_ready = {device, reinterpret_cast<std::uintptr_t>(input.ready), reinterpret_cast<std::uintptr_t>(input.stream)},
+     .regions = {&region, 1},
+     .annotations = {&output, 1},
+     .cancellation = cancelled
+    };
     auto result = lane->provider->Analyze(request);
     const auto terminal = result.terminal();
     observe_input(input, terminal, generation, lane->pool.size(), lane->output->capacity);
-    if (const auto status = lane->provider->physical_status(); status != runtime::kRuntimeSuccess) { physical_failure(static_cast<cudaError_t>(status)); return; }
+    if (const auto status = lane->provider->physical_status(); status != runtime::kRuntimeSuccess) {
+     physical_failure(static_cast<cudaError_t>(status));
+     return;
+    }
     if (terminal == runtime::AnalysisTerminal::Completed) {
      const bool released = lane->provider->ReleaseAfterCompletion(std::move(result));
      if (!released) {
-      if (const auto status = lane->provider->physical_status(); status != runtime::kRuntimeSuccess) { physical_failure(static_cast<cudaError_t>(status)); return; }
+      if (const auto status = lane->provider->physical_status(); status != runtime::kRuntimeSuccess) {
+       physical_failure(static_cast<cudaError_t>(status));
+       return;
+      }
       if (result.terminal() == runtime::AnalysisTerminal::InvalidInput) throw std::runtime_error("Live analysis survivor count exceeds output capacity");
       throw std::runtime_error("Live provider rejected its completed output");
      }
      output.count.SetKnown(output.count.value(), output.value_capacity);
      {
       std::lock_guard lock(mutex_);
-      if (generation_ == generation && !cancelled.stop_requested() && !stop.stop_requested()) {
-       completed_ = {lane->input, {lane->output, &output}, generation};
-      }
+      if (generation_ == generation && !cancelled.stop_requested() && !stop.stop_requested()) { completed_ = {lane->input, {lane->output, &output}, generation}; }
      }
     } else if (terminal != runtime::AnalysisTerminal::Cancelled && terminal != runtime::AnalysisTerminal::Refused) {
      throw std::runtime_error("Live analysis submission failed (status " + std::to_string(std::to_underlying(terminal)) + ")");
@@ -353,10 +376,16 @@ void LiveAnalyzerWorker::run(std::stop_token stop, const std::shared_ptr<LiveCud
     try {
      std::rethrow_exception(error);
     } catch (const gpu::CudaError& failure) {
-     if (failure.shared_failure()) { physical_failure(failure.status()); return; }
+     if (failure.shared_failure()) {
+      physical_failure(failure.status());
+      return;
+     }
     } catch (const runtime::CudaOperationError& failure) {
      const auto status = static_cast<cudaError_t>(failure.status());
-     if (status != cudaErrorMemoryAllocation) { physical_failure(status); return; }
+     if (status != cudaErrorMemoryAllocation) {
+      physical_failure(status);
+      return;
+     }
     } catch (const gpu::CudaContextFailure&) {
      physical_failure(cudaErrorUnknown);
      return;
@@ -382,7 +411,10 @@ void LiveAnalyzerWorker::run(std::stop_token stop, const std::shared_ptr<LiveCud
   }
  } catch (...) {
   auto error = std::current_exception();
-  { std::lock_guard lock(mutex_); state_ = {LiveModelPhase::Failed, std::string(common::types::exception_message(error, "Live model worker failed", "Live model worker threw a nonstandard exception"))}; }
+  {
+   std::lock_guard lock(mutex_);
+   state_ = {LiveModelPhase::Failed, std::string(common::types::exception_message(error, "Live model worker failed", "Live model worker threw a nonstandard exception"))};
+  }
   changed_();
  }
  if (!settle() || !retire_provider()) return;
@@ -391,4 +423,4 @@ void LiveAnalyzerWorker::run(std::stop_token stop, const std::shared_ptr<LiveCud
   if (status != cudaSuccess) physical_failure(status);
  }
 }
-}
+}  // namespace mmltk::backend::media::live

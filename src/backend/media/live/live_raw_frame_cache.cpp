@@ -13,8 +13,7 @@ struct LiveRawFrameCache::Readback {
  std::mutex mutex;
  std::function<void()> ready;
 };
-LiveRawFrameCache::LiveRawFrameCache(std::uint32_t history, LivePhysicalCudaContext cuda, std::function<void()> ready)
-    : cuda_(std::move(cuda)), history_(history), listener_(std::move(ready)) {}
+LiveRawFrameCache::LiveRawFrameCache(std::uint32_t history, LivePhysicalCudaContext cuda, std::function<void()> ready) : cuda_(std::move(cuda)), history_(history), listener_(std::move(ready)) {}
 LiveRawFrameCache::~LiveRawFrameCache() {
  if (!readback_) return;
  auto& read = *readback_;
@@ -61,7 +60,8 @@ bool LiveRawFrameCache::begin_raw_readback(LiveRawFrameReadbackWork work) {
  read.input = std::move(work.input);
  read.bytes = bytes;
  auto status = scope.Record(cudaStreamWaitEvent(read.stream, input.ready, 0));
- if (status == cudaSuccess) status = scope.Record(cudaMemcpy2DAsync(read.pinned->data(), pitch, reinterpret_cast<void*>(input.pixels), input.pitch_bytes, pitch, input.height, cudaMemcpyDeviceToHost, read.stream));
+ if (status == cudaSuccess)
+  status = scope.Record(cudaMemcpy2DAsync(read.pinned->data(), pitch, reinterpret_cast<void*>(input.pixels), input.pitch_bytes, pitch, input.height, cudaMemcpyDeviceToHost, read.stream));
  if (status == cudaSuccess) status = scope.Record(cudaLaunchHostFunc(read.stream, ReadbackComplete, &read));
  if (status == cudaSuccess) return true;
  if (scope.Record(cudaStreamSynchronize(read.stream)) == cudaSuccess) read.input.reset();

@@ -195,11 +195,17 @@ impl<'a> State<'a> {
             Some(preset.task)
         } else {
             self.model
-                .filter(|model| !model.active && model.terminal.outcome == ModelSelectionOutcome::Accepted
-                    && model.selection.artifact == self.artifact && model.selection.key.source == self.source)
+                .filter(|model| {
+                    !model.active
+                        && model.terminal.outcome == ModelSelectionOutcome::Accepted
+                        && model.selection.artifact == self.artifact
+                        && model.selection.key.source == self.source
+                })
                 .map(|model| model.selection.task)
         };
-        let Some(task) = task else { return "Custom artifact".into() };
+        let Some(task) = task else {
+            return "Custom artifact".into();
+        };
         let task = match task {
             ModelTask::Detection => "Detection",
             ModelTask::Segmentation => "Segmentation",
@@ -210,7 +216,9 @@ impl<'a> State<'a> {
                 ModelLicense::Apache20 => "Apache 2.0",
                 ModelLicense::PlatformModel10 => "Roboflow Platform Model License 1.0",
             }
-        } else { "Custom artifact" };
+        } else {
+            "Custom artifact"
+        };
         format!("{task} · {detail}")
     }
 
@@ -351,7 +359,11 @@ pub(crate) fn select_artifact(
 const fn supported_workflow(workflow: FeatureId) -> bool {
     matches!(
         workflow,
-        FeatureId::Train | FeatureId::Validate | FeatureId::Predict | FeatureId::Export | FeatureId::Live
+        FeatureId::Train
+            | FeatureId::Validate
+            | FeatureId::Predict
+            | FeatureId::Export
+            | FeatureId::Live
     )
 }
 
@@ -403,9 +415,7 @@ pub const fn progress_id(workflow: FeatureId) -> &'static str {
         FeatureId::Predict => "predict.card.model.progress",
         FeatureId::Export => "export.card.model.progress",
         FeatureId::Live => "live.card.model.progress",
-        FeatureId::Annotate | FeatureId::Explore => {
-            "workflow.card.model.progress"
-        }
+        FeatureId::Annotate | FeatureId::Explore => "workflow.card.model.progress",
     }
 }
 
@@ -416,9 +426,7 @@ pub const fn artifact_id(workflow: FeatureId) -> &'static str {
         FeatureId::Predict => "predict.card.model.artifact",
         FeatureId::Export => "export.card.model.artifact",
         FeatureId::Live => "live.card.model.artifact",
-        FeatureId::Annotate | FeatureId::Explore => {
-            "workflow.card.model.artifact"
-        }
+        FeatureId::Annotate | FeatureId::Explore => "workflow.card.model.artifact",
     }
 }
 
@@ -644,10 +652,14 @@ fn shared_selector<'a>(
             ))
             .width(Fill),
             container(
-                button(if workflow == FeatureId::Live { "Custom artifact" } else { "Custom Weights" })
-                    .on_press_maybe(enabled.then_some(Message::BrowseRequested))
-                    .style(crate::fluent_theme::button_primary)
-                    .width(Fill)
+                button(if workflow == FeatureId::Live {
+                    "Custom artifact"
+                } else {
+                    "Custom Weights"
+                })
+                .on_press_maybe(enabled.then_some(Message::BrowseRequested))
+                .style(crate::fluent_theme::button_primary)
+                .width(Fill)
             )
             .id(selector_id(
                 workflow,
@@ -767,9 +779,25 @@ fn view_with<'a, M: Clone + 'a>(
         if state.workflow == FeatureId::Live {
             selector
         } else {
-            selector.push(status(state.model, state.workflow))
-              .push(container(progress).id(progress_id(state.workflow)).padding(iced::Padding { bottom: 1.0, ..iced::Padding::ZERO }).width(Fill))
-              .push(container(action).id(selector_id(state.workflow, TRAIN_ACTION_ID, "validate.model.action", "predict.model.action", "export.model.action", "live.model.action")))
+            selector
+                .push(status(state.model, state.workflow))
+                .push(
+                    container(progress)
+                        .id(progress_id(state.workflow))
+                        .padding(iced::Padding {
+                            bottom: 1.0,
+                            ..iced::Padding::ZERO
+                        })
+                        .width(Fill),
+                )
+                .push(container(action).id(selector_id(
+                    state.workflow,
+                    TRAIN_ACTION_ID,
+                    "validate.model.action",
+                    "predict.model.action",
+                    "export.model.action",
+                    "live.model.action",
+                )))
         }
         .spacing(super::FIELD_SPACING)
     } else {
@@ -784,7 +812,11 @@ fn view_with<'a, M: Clone + 'a>(
         card_id,
         crate::view::shared::card(
             title,
-            if state.workflow == FeatureId::Live { "Choose pretrained weights or a custom model file." } else { "Select and prepare the exact artifact consumed by this workflow." },
+            if state.workflow == FeatureId::Live {
+                "Choose pretrained weights or a custom model file."
+            } else {
+                "Select and prepare the exact artifact consumed by this workflow."
+            },
             body,
         ),
     )
