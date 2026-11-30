@@ -191,6 +191,7 @@ if(BUILD_RFDETR_NATIVE)
         mmltk_backend_imaging_explore_test_support
         nlohmann_json)
     mmltk_link_declarations(mmltk_workspace_wayland_integration PRIVATE
+        mmltk::backend::ml::runtime
         mmltk::backend::imaging::raster
         mmltk::controller::browser::schema
         mmltk::controller::explore_system

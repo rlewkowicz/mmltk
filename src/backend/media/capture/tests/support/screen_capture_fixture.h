@@ -2,6 +2,7 @@
 #include "src/backend/media/capture/source_rate.h"
 #include <array>
 #include <chrono>
+#include <cstddef>
 #include <cstdint>
 #include <memory>
 #include <optional>
@@ -54,11 +55,20 @@ struct ScreenFixtureOptions final {
 };
 struct ScreenProductionWindow final {
  struct Frame { std::uint64_t sequence{}, produced_ns{}, tick{}; };
+ struct Interval {
+  const Frame& frame;
+  const Frame& next;
+  [[nodiscard]] bool ordered() const { return frame.produced_ns && next.sequence > frame.sequence && next.sequence - frame.sequence == 1 && next.produced_ns > frame.produced_ns; }
+  [[nodiscard]] std::uint64_t missed_ticks() const { return next.tick > frame.tick ? next.tick - frame.tick - 1 : 1; }
+  [[nodiscard]] std::uint64_t period_ns() const { return next.produced_ns > frame.produced_ns ? next.produced_ns - frame.produced_ns : 0; }
+ };
  // A leading sample and one subsequent tick delimit 300 complete source periods.
  std::array<Frame, 302> frames{};
  SourceRate rate{};
  unsigned width{}, height{};
  std::uint64_t modifier{}, allocations_before{}, allocations_after{};
+ [[nodiscard]] Interval interval(std::size_t index) const { return {frames.at(index), frames.at(index + 1)}; }
+ [[nodiscard]] std::uint64_t nominal_period_ns() const { return rate.numerator ? 1'000'000'000ULL * rate.denominator / rate.numerator : 0; }
 };
 struct ScreenFixtureObservations final {
  std::array<unsigned, 4> calls{};

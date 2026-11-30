@@ -27,15 +27,15 @@ template <typename... Remaining>
 [[nodiscard]] constexpr std::string_view first_failed_check(const bool passed, const std::string_view label, Remaining&&... remaining) noexcept {
  return passed ? first_failed_check(std::forward<Remaining>(remaining)...) : label;
 }
-[[nodiscard]] inline std::uint64_t scalar(const nlohmann::json& value, const char* const field) noexcept {
+[[nodiscard]] inline std::uint64_t scalar(const nlohmann::json& value, const char* const field, const std::uint64_t fallback = 0U) noexcept {
  const auto found = value.find(field);
- if (found == value.end()) return 0U;
+ if (found == value.end()) return fallback;
  if (found->is_number_unsigned()) return found->get<std::uint64_t>();
- if (!found->is_string()) return 0U;
+ if (!found->is_string()) return fallback;
  const std::string& text = found->get_ref<const std::string&>();
  std::uint64_t result = 0U;
  const auto parsed = std::from_chars(text.data(), text.data() + text.size(), result);
- return parsed.ec == std::errc{} && parsed.ptr == text.data() + text.size() ? result : 0U;
+ return parsed.ec == std::errc{} && parsed.ptr == text.data() + text.size() ? result : fallback;
 }
 [[nodiscard]] inline std::string_view textual(const nlohmann::json& value, const char* const field) noexcept {
  const auto found = value.find(field);

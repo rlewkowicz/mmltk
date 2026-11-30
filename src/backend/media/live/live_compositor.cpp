@@ -14,13 +14,11 @@
 #include <spdlog/spdlog.h>
 #include "detail/live_analyzer_worker.h"
 #include "src/backend/ml/runtime/analysis_storage.h"
-#include "src/common/system/time_utils.h"
 #include "src/frameworks/gpu/cuda/resource_owner_command_authority.h"
 import mmltk.backend.imaging.raster;
 import mmltk.common.logging.mmltk_logging;
 namespace mmltk::backend::media::live {
 namespace raster = mmltk::backend::imaging::raster;
-namespace system = mmltk::common::system;
 namespace gpu = mmltk::frameworks::gpu;
 LiveCompositor::LiveCompositor(LiveAnalyzerWorker* analyzer, LiveManualOverlayWorker* manual_overlay, LiveCompletedFramePublication& publication, const std::uint32_t count, const std::uint32_t width,
  const std::uint32_t height, LivePhysicalCudaContext cuda)
@@ -268,7 +266,6 @@ void LiveCompositor::complete(CompositeSlot& slot) noexcept {
  }
  published_submission_ = slot.submission;
  slot.input.annotations.reset();
- slot.metadata.ready_ns = system::steady_clock_now_ns();
  slot.revision = publication_.next_revision();
  revision_.store(slot.revision);
  publish_live_slot_state(slot.state, SlotState::Published);

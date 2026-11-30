@@ -7,9 +7,15 @@
 #include <atomic>
 #include <chrono>
 #include <poll.h>
+#include <sys/eventfd.h>
+#include <cerrno>
+#include <stdexcept>
+#include "src/common/io/event_fd.h"
+#include "src/common/io/scoped_fd.h"
 #include <tuple>
 #include <map>
 #include <iostream>
+#include <nlohmann/json.hpp>
 #include <condition_variable>
 #include <cstring>
 #include <mutex>
@@ -247,8 +253,35 @@ TEST_CASE("Continuous DMA monitor transfer preserves sequence-marked full and cr
  std::unique_ptr<ScreenCaptureFixture> fixture;
  try { fixture = std::make_unique<ScreenCaptureFixture>(ScreenFixtureOptions{.pattern=pattern}); }
  catch (const FixtureDmaUnavailable& unavailable) { SKIP(unavailable.what()); }
- ObservedScreen source(*fixture,transfer.dma_formats());
- auto input = source.frame();
+ common::io::ScopedFd changed{::eventfd(0, EFD_CLOEXEC | EFD_NONBLOCK)};
+ REQUIRE(changed.get() >= 0);
+ capture::ScreenCaptureSession source({.dma_formats = transfer.dma_formats(),
+                                       .changed = [fd = changed.get()] { static_cast<void>(common::io::signal_event_fd(fd)); },
+                                       .bus_address = fixture->bus_address()});
+ // Only a completed producer window returns an empty lease. Its event stays
+ // readable until finish_measurement consumes it, even when capture goes quiet.
+ const auto next_frame = [&](std::uint64_t previous, int measurement_fd) -> capture::ScreenFrameLease {
+  std::array descriptors{pollfd{measurement_fd, POLLIN, 0}, pollfd{changed.get(), POLLIN, 0}};
+  const auto deadline = std::chrono::steady_clock::now() + std::chrono::seconds(8);
+  for (;;) {
+   const auto remaining = std::chrono::ceil<std::chrono::milliseconds>(deadline - std::chrono::steady_clock::now()).count();
+   const int timeout = remaining > 0 ? static_cast<int>(remaining) : 0;
+   const auto count = ::poll(descriptors.data(), descriptors.size(), timeout);
+   if (count < 0 && errno == EINTR) continue;
+   testsupport::require_condition(count >= 0, "screen measurement event wait failed");
+   if (descriptors[0].revents & POLLIN) return {};
+   constexpr short errors = POLLERR | POLLHUP | POLLNVAL;
+   testsupport::require_condition(!((descriptors[0].revents | descriptors[1].revents) & errors), "screen measurement descriptor failed");
+   if (descriptors[1].revents & POLLIN) {
+    const auto wake = common::io::read_counter_fd(changed.get());
+    testsupport::require_condition(wake.bytes == static_cast<ssize_t>(sizeof(wake.count)), "screen change notification read failed");
+   }
+   if (const auto terminal = source.terminal()) throw std::runtime_error(terminal->message);
+   if (auto next = source.acquire(previous)) return next;
+   if (remaining <= 0) throw std::runtime_error("screen event timeout");
+  }
+ };
+ auto input = next_frame(0, -1);
  REQUIRE(input.frame().storage == capture::ScreenStorage::DmaBuf);
  const auto now = [] { return static_cast<std::uint64_t>(std::chrono::duration_cast<std::chrono::nanoseconds>(std::chrono::steady_clock::now().time_since_epoch()).count()); };
  const auto cold_begin = now();
@@ -257,63 +290,95 @@ TEST_CASE("Continuous DMA monitor transfer preserves sequence-marked full and cr
  const auto slot = make_slot(width, height, width * 3);
  const auto marker = pattern.marker_position();
  const auto marker_offset = ((marker[1]-crop.y)*height/crop.height*width + (marker[0]-crop.x)*width/crop.width)*3;
- struct Received { std::uint64_t settled; std::array<std::uint8_t,3> marker; };
+ struct Received {
+  std::uint64_t settled, local_sequence;
+  std::array<std::uint8_t, 3> marker;
+ };
  std::map<std::uint64_t, Received> seen;
  auto sequence = input.frame().sequence;
+ const auto cold_sequence = sequence, cold_produced = input.frame().capture_ns;
  REQUIRE(transfer.submit(std::move(input),crop,{slot,width,height}).ok());
- REQUIRE(transfer.settle().ok());
- const auto cold_ns = now()-cold_begin;
+ const auto cold_status = transfer.settle();
+ const auto cold_settled = now();
+ REQUIRE(cold_status.ok());
  fixture->begin_measurement();
- pollfd measured{.fd=fixture->measurement_fd(),.events=POLLIN};
- while (::poll(&measured,1,0) == 0) {
-  source.wait([&] { input = source.source.acquire(sequence); return bool(input); });
+ while ((input = next_frame(sequence, fixture->measurement_fd()))) {
   REQUIRE(input.frame().storage == capture::ScreenStorage::DmaBuf);
   sequence = input.frame().sequence;
   const auto produced = input.frame().capture_ns;
   REQUIRE(transfer.submit(std::move(input),crop,{slot,width,height}).ok());
-  REQUIRE(transfer.settle().ok());
+  const auto status = transfer.settle();
+  const auto settled = now();
+  REQUIRE(status.ok());
   auto& received = seen[produced];
-  received.settled = now();
+  received = {settled, sequence, {}};
   REQUIRE(cudaMemcpy(received.marker.data(),slot->bgr+marker_offset,3,cudaMemcpyDeviceToHost)==cudaSuccess);
   REQUIRE(seen.size() <= std::tuple_size_v<decltype(ScreenProductionWindow::frames)> + 3);
  }
- REQUIRE(measured.revents & POLLIN);
  const auto window = fixture->finish_measurement();
- REQUIRE(window.rate == rate);
- const auto period = 1'000'000'000ULL * rate.denominator / rate.numerator;
- std::uint64_t missed{}, late{}, stalled{}, skipped{};
+ const auto period = window.nominal_period_ns();
+ std::uint64_t missed{}, late{}, stalled{}, skipped{}, invalid{}, maximum{};
  std::vector<std::uint64_t> periods, ages;
  periods.reserve(window.frames.size());
  ages.reserve(window.frames.size());
- for (std::size_t i=1; i+1<window.frames.size(); ++i) {
-  const auto& frame = window.frames[i];
-  const auto& next = window.frames[i+1];
-  REQUIRE(next.produced_ns > frame.produced_ns);
-  periods.push_back(next.produced_ns - frame.produced_ns);
-  if (next.tick != frame.tick + 1) ++skipped;
+ using Json = nlohmann::json;
+ Json violations = Json::array(), maximum_sample;
+ for (std::size_t i = 1; i + 1 < window.frames.size(); ++i) {
+  const auto interval = window.interval(i);
+  const auto& frame = interval.frame;
+  periods.push_back(interval.period_ns());
+  const auto gaps = interval.missed_ticks();
+  skipped += gaps;
   const auto found = seen.find(frame.produced_ns);
-  if (found == seen.end()) { ++missed; continue; }
-  REQUIRE(found->second.marker == MonitorPattern::marker_color(frame.sequence));
-  REQUIRE(found->second.settled >= frame.produced_ns);
-  const auto age = found->second.settled-frame.produced_ns;
-  ages.push_back(age);
-  if (age > period) ++late;
-  if (found->second.settled > next.produced_ns) ++stalled;
+  const auto* sample = found == seen.end() ? nullptr : &found->second;
+  const bool observed = sample && sample->settled >= frame.produced_ns;
+  const auto age = observed ? sample->settled - frame.produced_ns : 0;
+  const bool over_period = observed && age > period;
+  const bool stale = observed && sample->settled > interval.next.produced_ns;
+  const bool bad_sample = !interval.ordered() || (sample && (!observed || sample->marker != MonitorPattern::marker_color(frame.sequence)));
+  missed += !sample;
+  late += over_period;
+  stalled += stale;
+  invalid += bad_sample;
+  if (observed) ages.push_back(age);
+  const bool peak = observed && (maximum_sample.is_null() || age > maximum);
+  const bool violation = !sample || over_period || stale || gaps || bad_sample;
+  if (peak || violation) {
+   Json row{{"producer_sequence", frame.sequence}, {"tick", frame.tick}, {"producer_pts", frame.produced_ns}, {"next_tick", interval.next.tick}, {"next_produced_ns", interval.next.produced_ns},
+            {"local_sequence", sample ? Json(sample->local_sequence) : Json(nullptr)}, {"settled_ns", sample ? Json(sample->settled) : Json(nullptr)},
+            {"settlement_ns", observed ? Json(age) : Json(nullptr)}, {"marker", sample ? Json(sample->marker) : Json(nullptr)},
+            {"missing", !sample}, {"late", over_period}, {"stale_at_tick", stale}, {"missed_source_ticks", gaps}, {"invalid", bad_sample}};
+   if (peak) {
+    maximum = age;
+    maximum_sample = row;
+   }
+   if (violation) violations.push_back(std::move(row));
+  }
  }
- REQUIRE_FALSE(ages.empty());
  std::ranges::sort(periods);
  std::ranges::sort(ages);
- const auto percentile = [](const auto& values, unsigned percent) { return values[(values.size() - 1) * percent / 100]; };
+ const auto percentile = [](const auto& values, unsigned percent) -> Json { return values.empty() ? Json(nullptr) : Json(values[(values.size() - 1) * percent / 100]); };
  const auto facts = fixture->observations();
- std::cout << R"({"event":"test.screen.dma_synchronous_settlement","preview":)" << std::boolalpha << preview << R"(,"rate":[)" << rate.numerator << ',' << rate.denominator << R"(],"cold_ns":)" << cold_ns
-  << R"(,"source_period_p50_ns":)" << percentile(periods,50) << R"(,"source_period_max_ns":)" << periods.back()
-  << R"(,"settlement_p50_ns":)" << percentile(ages,50) << R"(,"settlement_p95_ns":)" << percentile(ages,95) << R"(,"maximum_ns":)" << ages.back() << R"(,"periods":300,"missed":)" << missed << R"(,"late":)" << late << R"(,"stale_at_tick":)" << stalled << R"(,"missed_source_ticks":)" << skipped
-  << R"(,"modifier":)" << facts.modifier << R"(,"planes":)" << facts.planes << "}\n";
+ const Json evidence{
+  {"event","test.screen.dma_synchronous_settlement"}, {"preview",preview}, {"rate",{window.rate.numerator,window.rate.denominator}}, {"nominal_period_ns",period},
+  {"cold_ns",cold_settled-cold_begin}, {"cold_begin_ns",cold_begin}, {"cold_producer_pts",cold_produced}, {"cold_local_sequence",cold_sequence},
+  {"cold_settled_ns",cold_settled}, {"cold_production_to_settlement_ns",cold_produced && cold_settled >= cold_produced ? Json(cold_settled - cold_produced) : Json(nullptr)},
+  {"source_period_p50_ns",percentile(periods,50)}, {"source_period_max_ns",percentile(periods,100)}, {"settlement_p50_ns",percentile(ages,50)},
+  {"settlement_p95_ns",percentile(ages,95)}, {"maximum_ns",percentile(ages,100)}, {"maximum_settlement",maximum_sample}, {"violations",violations},
+  {"periods",periods.size()}, {"missed",missed}, {"late",late}, {"stale_at_tick",stalled}, {"missed_source_ticks",skipped}, {"invalid",invalid}, {"modifier",facts.modifier}, {"planes",facts.planes}
+ };
+ std::cout << evidence.dump() << std::endl;
+ CHECK(window.rate == rate);
+ CHECK(period > 0);
  CHECK(window.allocations_before == window.allocations_after);
- CHECK(missed==0);
- CHECK(late==0);
- CHECK(stalled==0);
- CHECK(skipped==0);
+ CHECK(cold_produced > 0);
+ CHECK(cold_settled >= cold_produced);
+ CHECK_FALSE(ages.empty());
+ CHECK(invalid == 0);
+ CHECK(missed == 0);
+ CHECK(late == 0);
+ CHECK(stalled == 0);
+ CHECK(skipped == 0);
 }
 TEST_CASE("Device-compatible modifier-backed DMA-BUF traverses EGL and CUDA then renegotiates SHM on its existing remote") {
  if (!testsupport::checked_cuda_device_count()) SKIP("CUDA device unavailable for actual DMA-BUF transfer");

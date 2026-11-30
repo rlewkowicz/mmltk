@@ -78,6 +78,7 @@ mmltk_register_public_headers(
         analysis_storage.h
         analysis_value_count.h
         analysis_provider.h
+        analysis_terminal.h
         onnx_environment.h
         tensorrt_runtime.h
         backend_factory.h)

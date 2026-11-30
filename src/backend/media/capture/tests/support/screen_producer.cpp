@@ -27,6 +27,7 @@
 #include <system_error>
 #include <utility>
 #include <vector>
+#include "src/common/io/event_fd.h"
 namespace mmltk::backend::media::capture::test_support {
 namespace {
 using common::io::ScopedFd;
@@ -269,7 +270,9 @@ struct ScreenProducer::Impl {
    plane.flags = neutral == NeutralSignal::EmptyChunk ? SPA_CHUNK_FLAG_EMPTY : 0;
   }
   const auto produced_ns = std::chrono::duration_cast<std::chrono::nanoseconds>(std::chrono::steady_clock::now().time_since_epoch()).count();
-  if (auto* header = static_cast<spa_meta_header*>(spa_buffer_find_meta_data(&spa, SPA_META_Header, sizeof(spa_meta_header)))) {
+  auto* header = static_cast<spa_meta_header*>(spa_buffer_find_meta_data(&spa, SPA_META_Header, sizeof(spa_meta_header)));
+  if (p.sequence_marker) check(header && produced_ns > 0, "sequence-marked frame requires a writable producer PTS");
+  if (header) {
    header->flags = neutral == NeutralSignal::HeaderGap ? SPA_META_HEADER_FLAG_GAP : 0;
    header->seq = sequence;
    header->pts = produced_ns;
@@ -293,7 +296,7 @@ struct ScreenProducer::Impl {
   ++published;
   if (window && measured_count < window->frames.size()) {
    window->frames[measured_count++] = {sequence, static_cast<std::uint64_t>(produced_ns), tick};
-   if (measured_count == window->frames.size()) check(eventfd_write(measured.get(), 1) == 0, "signal completed production interval");
+   if (measured_count == window->frames.size()) check(common::io::signal_event_fd(measured.get()), "signal completed production interval");
   }
   stationary_frame_sent = true;
  }
@@ -554,8 +557,9 @@ void ScreenProducer::begin_measurement() {
 int ScreenProducer::measurement_fd() const { return impl_->measured.get(); }
 ScreenProductionWindow ScreenProducer::finish_measurement() {
  LoopLock lock(impl_->loop);
- eventfd_t signaled{};
- check(impl_->window && impl_->measured_count == impl_->window->frames.size() && eventfd_read(impl_->measured.get(), &signaled) == 0, "read completed source measurement");
+ check(impl_->window && impl_->measured_count == impl_->window->frames.size(), "read completed source measurement");
+ const auto signal = common::io::read_counter_fd(impl_->measured.get());
+ check(signal.bytes == static_cast<ssize_t>(sizeof(signal.count)) && signal.count == 1, "read completed source measurement signal");
  impl_->window->allocations_after = impl_->allocations;
  auto result = std::move(*impl_->window);
  impl_->window.reset();

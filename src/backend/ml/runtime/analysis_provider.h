@@ -8,6 +8,7 @@
 #include <stop_token>
 #include <utility>
 #include "src/backend/ml/runtime/analysis_storage.h"
+#include "src/backend/ml/runtime/analysis_terminal.h"
 #include "src/backend/ml/runtime/backend_factory.h"
 namespace mmltk::backend::ml::runtime {
 struct AnalysisIdentity final {
@@ -40,16 +41,6 @@ struct AnalysisRequest final {
  // releases the completed AnalysisResult through the provider.
  std::span<AnalysisAnnotationStorage> annotations{};
  std::stop_token cancellation{};
-};
-enum class AnalysisTerminal : std::uint8_t {
- Completed,
- Refused,
- InvalidInput,
- Cancelled,
- DependencyFailure,
- // CLEANUP-IGNORE: AnalysisResult owns distinct provider-result custody despite a conventional move-only RAII shape.
- ExecutionFailure,
- // CLEANUP-IGNORE: The terminal enum boundary only coincidentally precedes another move-only runtime result.
 };
 class AnalysisProvider;
 class AnalysisResult final {

@@ -1,5 +1,6 @@
 #pragma once
 #include <array>
+#include <compare>
 #include <tuple>
 #include <cstdint>
 #include <cstddef>
@@ -53,25 +54,37 @@ public:
 
 private:
  using PhysicalFrame = std::pair<std::uint64_t, std::uint64_t>;
+ struct ProviderCall {
+  std::uint64_t session, installation, generation, frame, started_ns;
+  explicit ProviderCall(const nlohmann::json&);
+  auto operator<=>(const ProviderCall&) const = default;
+ };
+ struct MeasuredCall {
+  nlohmann::json input, terminal;
+ };
  struct Measurement {
   ProductionWindow production;
+  using Publication = std::shared_ptr<const nlohmann::json>;
   struct Frame {
-   nlohmann::json delivery, submission, ready;
-   std::uint64_t source_session{}, local_sequence{};
+   nlohmann::json delivery, submission;
+   Publication publication;
   };
-  std::array<Frame, std::tuple_size_v<decltype(ProductionWindow::frames)>> frames{};
+  static constexpr auto sample_count = std::tuple_size_v<decltype(ProductionWindow::frames)>;
+  std::array<Frame, sample_count> frames{};
   std::uint64_t session{};
-  // Each publication contributes its PTS to the first tick at which it is usable.
-  std::array<std::uint64_t, std::tuple_size_v<decltype(ProductionWindow::frames)>> usable_pts{};
-  using Call = std::array<std::uint64_t,5>;
-  std::map<Call,nlohmann::json> model_outcomes;
+  // The newest physical input published by this tick since the preceding tick.
+  std::array<Publication, sample_count> usable{};
+  std::map<ProviderCall, MeasuredCall> model_outcomes;
  };
  std::vector<Measurement> windows_;
- std::optional<Measurement::Call> active_model_;
+ std::optional<ProviderCall> active_model_;
+ std::uint64_t previous_model_end_{};
  std::vector<nlohmann::json> allocations_, cold_models_;
  nlohmann::json first_ready_;
  std::map<std::uint64_t, std::array<std::uint64_t,2>> preparation_;
  void observe_latency(const nlohmann::json&);
+ void observe_call(const nlohmann::json&, bool starting);
+ nlohmann::json provider_input(const ProviderCall&, std::uint64_t session);
  std::unique_ptr<AuditReplay> replay_;
  std::set<PhysicalFrame> wanted_frames_, wanted_buffers_, wanted_formats_;
  std::map<std::uint64_t, PhysicalFrame> publications_;
