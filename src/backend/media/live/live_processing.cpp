@@ -116,7 +116,7 @@ capture::CaptureSessionStartResult LiveMediaDataPlane::Impl::PhysicalResources::
     std::ranges::find(formats, capture::ScreenDmaFormat{DRM_FORMAT_XRGB8888, DRM_FORMAT_MOD_LINEAR}) != formats.end(), formats.size());
   });
   screen = std::make_unique<capture::ScreenCaptureSession>(
-   capture::ScreenCaptureOptions{.fps = config.capture.fps, .dma_formats = transfer->dma_formats(), .changed = [this] { owner.wake(); }, .bus_address = config.screen_bus_address});
+   capture::ScreenCaptureOptions{.rate_cap = config.capture.rate_cap, .dma_formats = transfer->dma_formats(), .changed = [this] { owner.wake(); }, .bus_address = config.screen_bus_address});
   identity = screen->identity();
   return {capture::CaptureSessionStartPhase::Running, {}, identity};
  }
@@ -356,6 +356,7 @@ void LiveMediaDataPlane::Impl::PhysicalResources::screen_step() {
    std::lock_guard lock(owner.lifecycle_);
    if (owner.stop_requested_ || !owner.first_failure_.ok() || screen->stopping()) return;
    owner.facts_ = region.facts();
+   owner.facts_.cadence = screen->rates();
    if (command) {
     owner.pending_edit_->result = std::move(status);
     owner.pending_edit_ = nullptr;
@@ -376,8 +377,8 @@ void LiveMediaDataPlane::Impl::PhysicalResources::screen_step() {
   const auto output = region.output();
   const auto& area = output.capture.sampled;
   log.trace(
-   R"({{"event":"live.screen.input","session":{},"frame":{},"sequence":{},"coordinates":{},"physical_generation":{},"transport":"{}","fourcc":{},"modifier":{},"transform":{},"neutral":{},"preview":{},"extent":[{},{}],"sampled":[{},{},{},{}]}})",
-   identity.session, frame, f.sequence, output.capture.identity.generation, f.geometry.identity.generation, f.storage == capture::ScreenStorage::DmaBuf ? "dma-buf" : "shm", f.format.fourcc,
+   R"({{"event":"live.screen.input","session":{},"frame":{},"sequence":{},"coordinates":{},"physical_generation":{},"format_epoch":{},"transport":"{}","fourcc":{},"modifier":{},"transform":{},"neutral":{},"preview":{},"extent":[{},{}],"sampled":[{},{},{},{}]}})",
+   identity.session, frame, f.sequence, output.capture.identity.generation, f.geometry.identity.generation, f.format_epoch, f.storage == capture::ScreenStorage::DmaBuf ? "dma-buf" : "shm", f.format.fourcc,
    f.format.modifier, f.geometry.transform, f.neutral, output.capture.preview, output.capture.source_extent.width, output.capture.source_extent.height, area.x, area.y, area.width, area.height);
  });
  const auto sequence = lease.frame().sequence;
@@ -388,6 +389,19 @@ void LiveMediaDataPlane::Impl::PhysicalResources::screen_step() {
 }
 void LiveMediaDataPlane::Impl::PhysicalResources::drain() {
  collect_retired();
+ std::optional<capture::SourceRate> cap;
+ { std::lock_guard lock(owner.lifecycle_); cap = std::exchange(owner.pending_rate_, {}); }
+ if (cap) {
+  if (screen) screen->set_rate_cap(*cap);
+  else if (camera) camera->set_rate_cap(*cap);
+ }
+ const auto rates = screen ? screen->rates() : camera->snapshot_format().cadence;
+ bool changed;
+ {
+  std::lock_guard lock(owner.lifecycle_);
+  changed = std::exchange(owner.facts_.cadence,rates) != rates;
+ }
+ if (changed) owner.publish_revision();
  if (screen) {
   if (current) current->ingress.complete_screen(*transfer);
   screen_step();

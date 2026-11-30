@@ -133,6 +133,7 @@ pub(super) struct State {
     pixel_stage: Option<Stage>,
     pixel_attempts: u8,
     empty: bool,
+    pixel_analyzed: bool,
     retained_frame: Option<VisualFrame>,
     retained_document: Option<VisualDocumentFacts>,
     annotation: Option<AnnotationSceneContent>,
@@ -388,7 +389,7 @@ impl State {
                 )
             }
             Stage::Import(index) => {
-                if surface::viewer_annotation_request().is_none() {
+                if surface::viewer_annotation_request().is_none_or(|open| index >= 4 && self.retained_frame.as_ref() != Some(&open.source)) {
                     return Task::none();
                 }
                 self.annotation_epoch = annotation.map_or(0, |value| value.inputdocumentepoch);
@@ -412,6 +413,26 @@ impl State {
                 else {
                     return Task::none();
                 };
+                if index >= 4 {
+                    let empty = index == 5;
+                    if self.retained_document.as_ref().is_none_or(|source| snapshot.ui.scene.document.storage != source.resource.storage || snapshot.ui.scene.document.size != source.resource.size)
+                        || snapshot.ui.scene.objects.is_empty() != empty || (!empty && !schema_scene(&snapshot.ui.scene)) {
+                        driver.fail("Imported Live meaning differs from its retained analyzed product");
+                        return Task::none();
+                    }
+                    self.annotation_epoch = snapshot.inputdocumentepoch;
+                    #[cfg(target_arch = "wasm32")]
+                    crate::integration_control::completed_ids_js(
+                        "integration.workflow.completed",
+                        "",
+                        if empty { "live-empty-document" } else { "live-filtered-document" },
+                        self.retained_frame.as_ref().unwrap().revision,
+                        snapshot.ui.scene.objects.len() as u64,
+                        snapshot.inputdocumentepoch,
+                        0,
+                    );
+                    return phase(driver, if empty { Stage::ModelPage } else { Stage::ThresholdPage(false) });
+                }
                 if !schema_scene(&snapshot.ui.scene) {
                     driver.fail("Annotation import truncated skeleton or lost catalog schema");
                     return Task::none();
@@ -820,7 +841,7 @@ impl State {
                     return Task::none();
                 }
                 if content.analyzed() != Some(index != 0)
-                    || (index == 2 && !content.objects().is_empty())
+                    || (matches!(index, 2 | 5) && !content.objects().is_empty())
                     || (index == 1
                         && !content
                             .objects()
@@ -856,7 +877,8 @@ impl State {
                     match index {
                         0 => "live-capture-only",
                         1 => "live-production-analysis",
-                        2 => "live-zero-detections",
+                        2 => "live-filtered-detections",
+                        5 => "live-zero-detections",
                         4 => "live-failure-raw",
                         _ => "live-new-model-restart",
                     },
@@ -864,7 +886,9 @@ impl State {
                     match index {
                         0 => Stage::EnableAnalysis,
                         1 => Stage::Import(2),
-                        2 => Stage::ThresholdPage(false),
+                        2 => Stage::Import(4),
+                        3 => Stage::Mutate(3),
+                        5 => Stage::Import(5),
                         4 => Stage::Mutate(1),
                         _ => Stage::ModelPage,
                     },
@@ -911,6 +935,8 @@ impl State {
             Stage::MutationReady(0) => phase(driver, Stage::LivePage(4)),
             Stage::MutationReady(1) => phase(driver, Stage::Mutate(2)),
             Stage::MutationReady(2) => phase(driver, Stage::LivePage(3)),
+            Stage::MutationReady(3) => phase(driver, Stage::Mutate(4)),
+            Stage::MutationReady(4) => phase(driver, Stage::LivePage(5)),
             Stage::FailedStart
                 if active == FeatureId::Live
                     && settled
@@ -1713,6 +1739,7 @@ impl State {
                 ],
             )
         });
+        self.pixel_analyzed = content.analyzed() == Some(true);
         if empty != content.objects().is_empty() || (!empty && self.patches.is_empty()) {
             driver.fail("Completed Live/Predict product does not match its detection evidence");
             return Task::none();
@@ -1817,8 +1844,8 @@ impl State {
                 let frame = receipt.surface.frame.unwrap();
                 crate::integration_control::keypoint_pixels_js(
                     &canvas,
-                    frame.content_sequence as f64,
-                    frame.presentation_revision as f64,
+                    frame.content_sequence,
+                    frame.presentation_revision,
                     &self.patches,
                     &[
                         receipt.image.x as f64,
@@ -1827,6 +1854,7 @@ impl State {
                         receipt.image.height as f64,
                     ],
                     self.empty,
+                    self.pixel_analyzed,
                     &self.pixel_name,
                     &self
                         .oks_bounds
@@ -1861,7 +1889,7 @@ impl State {
                 Stage::Detail
             }
             Stage::Import(index) => {
-                if surface::viewer_annotation_request().is_none() {
+                if surface::viewer_annotation_request().is_none_or(|open| index >= 4 && self.retained_frame.as_ref() != Some(&open.source)) {
                     return;
                 }
                 Stage::Imported(index)

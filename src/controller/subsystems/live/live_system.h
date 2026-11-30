@@ -4,6 +4,7 @@
 #include "src/backend/media/live/live_frame_id.h"
 #include "src/controller/contracts/workspace_input.h"
 #include "src/controller/contracts/model.h"
+#include "live_model_selection.h"
 #include "src/controller/presentation/visual_source_projection.h"
 #include "src/controller/presentation/visual_document.h"
 #include <chrono>
@@ -43,7 +44,7 @@ using backend::media::live::LiveModelPhase;
 struct LiveStart final {
  LiveSource source = LiveSource::Screen;
  VisualExtent extent{};
- std::uint32_t frames_per_second = 30U;
+ backend::media::capture::SourceRate rate_cap{};
 };
 struct LiveNativeConfiguration final {
  std::string screen_bus_address{};
@@ -52,7 +53,6 @@ struct LiveNativeConfiguration final {
  std::shared_ptr<void> capture_custody{};
  std::uint32_t capture_width = 1920U;
  std::uint32_t capture_height = 1080U;
- std::uint32_t capture_fps = 120U;
  std::uint32_t capture_buffers = 4U;
  std::uint32_t ingress_slots = 3U;
  std::uint32_t raw_history_slots = 3U;
@@ -69,6 +69,7 @@ class LiveAlgorithm : public mmltk::frameworks::gpu::SystemImageModel {
 public:
  ~LiveAlgorithm() override = default;
  virtual void Start(const LiveStart&, std::shared_ptr<const LiveAnalysisConfiguration>, std::stop_token) = 0;
+ virtual void SetRateCap(backend::media::capture::SourceRate) = 0;
  virtual void ConfigureModel(bool, backend::media::live::LiveDisplaySettings) = 0;
  virtual void RejectModel(std::uint64_t, std::string) = 0;
  virtual void ReplaceModel(std::shared_ptr<const LiveAnalysisConfiguration>) = 0;
@@ -109,6 +110,7 @@ struct LiveSnapshot final {
  LiveCaptureFacts capture{};
  LiveModelPhase model_phase = LiveModelPhase::Disabled;
  contracts::ModelProgress model_progress{};
+ std::optional<LiveModelSelection> admitted_model{};
  bool model_masks{}, model_keypoints{};
  bool crop_pending = false;
  std::uint64_t completed_frames = 0U;
@@ -122,6 +124,7 @@ struct LiveImageMetadata final {
  VisualFrame frame{};
  VisualDocumentFacts document{};
  bool analyzed = false;
+ std::uint64_t model_generation{};
  MMLTK_MAX_ITEMS(contracts::kAnnotationObjectCapacity) std::vector<VisualObjectLabel> labels {};
 };
 struct[[= contracts::reflection::Event{contracts::reflection::EventDelivery::Transient}]] LiveFrameCompleted final {

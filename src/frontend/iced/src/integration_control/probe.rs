@@ -373,8 +373,8 @@ pub(crate) fn record_probe_draw(
             receipt_js(
                 control,
                 &receipt.draw_key(),
-                frame.content_sequence as f64,
-                frame.presentation_revision as f64,
+                frame.content_sequence,
+                frame.presentation_revision,
             );
         }
         if observer.receipts.get(control) != Some(&receipt) {

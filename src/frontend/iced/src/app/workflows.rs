@@ -1319,13 +1319,7 @@ impl App {
                             .expect("generated screen request extent")
                     }
                 };
-                let Ok(frames_per_second) =
-                    crate::generated::default_request_liveStartframespersecond()
-                else {
-                    self.model.report_error(
-                        crate::view_model::notices::Origin::Protocol,
-                        UiError::protocol("The generated Live frame-rate default is unavailable."),
-                    );
+                let Some(ratecap) = self.settings.draft().map(|draft| draft.workflows.live.ratecap.clone()) else {
                     return Task::none();
                 };
                 let started =
@@ -1335,7 +1329,7 @@ impl App {
                             LiveStart {
                                 source,
                                 extent,
-                                framespersecond: frames_per_second,
+                                ratecap,
                             },
                         )
                     });
@@ -1658,7 +1652,7 @@ mod tests {
     #[test]
     fn live_source_choice_encodes_camera_viewport_or_screen_default() {
         use crate::generated::{
-            LiveSource, default_request_liveStartextent, default_request_liveStartframespersecond,
+            LiveSource, default_request_liveStartextent, default_request_liveStartratecap,
         };
         for source in crate::generated::LIVE_SOURCE_VALUES.iter().copied() {
             let (mut app, mut capture) = start_app();
@@ -1685,7 +1679,7 @@ mod tests {
                     LiveStart {
                         source,
                         extent,
-                        framespersecond: default_request_liveStartframespersecond().unwrap(),
+                        ratecap: default_request_liveStartratecap().unwrap(),
                     }
                 )
                 .record

@@ -220,6 +220,7 @@ CaptureFormatInfo CaptureSession::Impl::snapshot_format() const {
   .width = published_width_.load(std::memory_order_acquire),
   .height = published_height_.load(std::memory_order_acquire),
   .bytes_per_line = published_bytes_per_line_.load(std::memory_order_acquire),
+  .cadence = {.source=source_rate_.load(), .negotiated=negotiated_rate_.load()},
  };
 }
 CaptureStats CaptureSession::Impl::snapshot_stats() const {
@@ -248,7 +249,7 @@ std::string CaptureSession::Impl::last_error() const {
 Status CaptureSession::Impl::ValidateConfig() const {
  if (config.width == 0U || config.height == 0U) { return MakeStatus(StatusCode::kInvalidArgument, "width and height must be non-zero"); }
  if (config.width > kPackedRegionFieldLimit || config.height > kPackedRegionFieldLimit) { return MakeStatus(StatusCode::kUnsupported, "dimensions above 65535 are not supported"); }
- if (config.fps == 0U) { return MakeStatus(StatusCode::kInvalidArgument, "fps must be non-zero"); }
+ if (!config.rate_cap.denominator) { return MakeStatus(StatusCode::kInvalidArgument, "frame rate denominator must be positive"); }
  if (config.v4l2_buffer_count == 0U) { return MakeStatus(StatusCode::kInvalidArgument, "v4l2_buffer_count must be non-zero"); }
  return Status::Ok();
 }
@@ -257,6 +258,9 @@ void CaptureSession::Impl::ResetRuntimeState() {
  actual_v4l2_buffer_count_ = 0;
  bytes_per_line_ = 0;
  size_image_ = 0;
+ requested_rate_.store(config.rate_cap);
+ source_rate_.store({});
+ negotiated_rate_.store({});
  published_width_.store(config.width, std::memory_order_release);
  published_height_.store(config.height, std::memory_order_release);
  published_bytes_per_line_.store(0U, std::memory_order_release);
@@ -420,6 +424,10 @@ Status CaptureSession::finalize_stop(const std::shared_ptr<const CaptureStopTerm
 }
 Status CaptureSession::set_capture_region(CaptureRegion region) { return owner_->state->set_capture_region(region); }
 CaptureRegion CaptureSession::snapshot_capture_region() const { return owner_->state->snapshot_capture_region(); }
+void CaptureSession::Impl::set_rate_cap(SourceRate rate) {
+ if (requested_rate_.exchange(rate) != rate) static_cast<void>(common::io::signal_event_fd(completion_event_fd_));
+}
+void CaptureSession::set_rate_cap(SourceRate rate) { owner_->state->set_rate_cap(rate); }
 CaptureFormatInfo CaptureSession::snapshot_format() const { return owner_->state->snapshot_format(); }
 FilledCaptureSlotLease CaptureSession::MakeFilledSlotLease(const CaptureSessionIdentity identity, const std::uint32_t slot, const std::uint64_t sequence, const std::uint8_t* const data,
  const std::size_t bytes, const std::size_t stride_bytes, const std::uint32_t pixel_format, const CaptureRegion region, const std::uint64_t capture_ns, const bool short_frame) noexcept {

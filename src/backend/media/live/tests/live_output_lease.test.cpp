@@ -489,6 +489,43 @@ struct ScreenIngressFixture final {
      : cuda(commands.binding(), {.device = 0, .context = &physical, .record_failure = record_failure}, gpu::cuda_runtime_device_api()),
        desktop({.pattern = {.width = 32, .height = 32, .stationary = stationary}}) {}
 };
+TEST_CASE("Camera source and cap changes preserve the driver's admitted fractional interval", "[live][cuda][cadence]") {
+ if (!testsupport::checked_cuda_device_count()) SKIP("CUDA unavailable");
+ testsupport::ScopedTempDir directory("live-camera-rate");
+ test_support::LiveCaptureFixture camera(directory.path() / "capture.fifo");
+ struct Driver {
+  capture::CaptureDeviceApi device;
+  std::atomic_uint sets{};
+ } driver{camera.api()};
+ StartupOwner owner;
+ auto config = owner.Configuration();
+ config.capture.device_path = camera.path();
+ config.capture.device_api = {&driver,[](void* context, int fd, unsigned long op, void* arg) noexcept {
+  auto& driver = *static_cast<Driver*>(context);
+  if (op == VIDIOC_S_PARM) {
+   ++driver.sets;
+   auto& interval = static_cast<v4l2_streamparm*>(arg)->parm.capture.timeperframe;
+   if (interval.numerator == 1 && interval.denominator == 30) interval = {1001,30000};
+  }
+  return driver.device.ioctl(driver.device.context,fd,op,arg);
+ },nullptr};
+ LiveMediaDataPlane plane(config);
+ testsupport::TestNotification changed;
+ plane.set_revision_listener({&changed,&testsupport::TestNotification::Notify});
+ REQUIRE(plane.start({}).running());
+ const testsupport::ScopedTestCleanup stop([&]{static_cast<void>(plane.stop());});
+ const capture::SourceRate source{60000,1001};
+ const auto wait = [&](capture::SourceRate expected){
+  REQUIRE(changed.Wait([&]{ const auto facts = plane.capture_facts(); return facts.cadence.source == source && facts.cadence.negotiated == expected; },std::chrono::seconds(10)));
+ };
+ wait(source);
+ CHECK(driver.sets == 0);
+ plane.set_rate_cap({30,1});
+ wait({30000,1001});
+ plane.set_rate_cap({});
+ wait(source);
+ CHECK(driver.sets == 2);
+}
 TEST_CASE("Capture advances through provider preparation, slow submission, and replacement", "[live][cuda][planes]") {
  if (!testsupport::checked_cuda_device_count()) SKIP("CUDA unavailable");
  testsupport::ScopedTempDir directory("live-async-provider");
@@ -1096,6 +1133,33 @@ TEST_CASE("Live screen leases preserve one permission and exact preview and crop
  CHECK(preview.view().height == 48);
  CHECK(signals.analysis == 0);
  LiveCompositeOutputLease final_output;
+ SECTION("A stationary monitor recomposes the exact admitted mask without resubmitting or burning clean pixels") {
+  std::move(preview).Complete();
+  REQUIRE(plane.edit(LiveCrop{facts.identity,{2,3,32,32}}));
+  auto masked = output();
+  const auto original = masked.frame_revision().frame;
+  const auto generation = masked.view().model_generation;
+  const auto calls = signals.analysis.load();
+  const auto read = [](CUdeviceptr base, std::size_t pitch) {
+   std::array<std::uint8_t,4> rgba;
+   REQUIRE(cudaMemcpy(rgba.data(),reinterpret_cast<const void*>(base+pitch*12+12*4),4,cudaMemcpyDeviceToHost) == cudaSuccess);
+   return rgba;
+  };
+  REQUIRE(cudaEventSynchronize(reinterpret_cast<cudaEvent_t>(masked.view().ready_event)) == cudaSuccess);
+  CHECK(read(masked.view().clean,masked.view().clean_pitch_bytes) == fixture::MonitorPattern::rgba(14,15));
+  CHECK(read(masked.view().semantic,masked.view().semantic_pitch_bytes) == std::array<std::uint8_t,4>{255,0,0,115});
+  plane.configure_model(true,{.masks=false});
+  std::move(masked).Complete();
+  auto plain = output();
+  REQUIRE(cudaEventSynchronize(reinterpret_cast<cudaEvent_t>(plain.view().ready_event)) == cudaSuccess);
+  CHECK(plain.frame_revision().frame == original);
+  CHECK(plain.view().model_generation == generation);
+  CHECK(plain.view().analysis->regions().front().count == 1);
+  CHECK(read(plain.view().semantic,plain.view().semantic_pitch_bytes) == std::array<std::uint8_t,4>{});
+  CHECK(read(plain.view().clean,plain.view().clean_pitch_bytes) == fixture::MonitorPattern::rgba(14,15));
+  CHECK(signals.analysis == calls);
+  final_output = std::move(plain);
+ }
  SECTION("Withdrawing Apply during transfer preparation retains the crop across a same-coordinate replacement") {
   testsupport::TestGate preparing{"reserve larger transfer pages"};
   registering_transfer = &preparing;

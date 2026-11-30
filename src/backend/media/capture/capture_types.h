@@ -1,4 +1,5 @@
 #pragma once
+#include "source_rate.h"
 #include <cstddef>
 #include <cstdint>
 namespace mmltk::backend::media::capture {
@@ -20,6 +21,7 @@ struct CaptureFormatInfo {
  std::uint32_t width = 0;
  std::uint32_t height = 0;
  std::uint32_t bytes_per_line = 0;
+ SourceCadence cadence{};
 };
 class FilledCaptureSlotLease final {
 public:

@@ -8,6 +8,7 @@
 #include <stop_token>
 #include <string>
 #include <vector>
+#include <utility>
 #include "src/backend/media/capture/capture_types.h"
 #include "src/backend/media/capture/status.h"
 namespace mmltk::backend::media::capture {
@@ -41,6 +42,7 @@ struct ScreenFrame final {
  ScreenGeometry geometry{};
  std::uint64_t sequence{}, capture_ns{};
  ScreenStorage storage{};
+ std::uint64_t format_epoch{};
  ScreenDmaFormat format{};
  std::uint8_t bytes_per_pixel{};
  bool bgr{}, neutral{};
@@ -71,7 +73,7 @@ private:
  friend class detail::PipeWireStream;
 };
 struct ScreenCaptureOptions final {
- std::uint32_t fps = 30;
+ SourceRate rate_cap{};
  std::vector<ScreenDmaFormat> dma_formats;
  std::function<void()> changed;
  // Empty selects the desktop session bus. A private desktop can supply its own address.
@@ -88,6 +90,8 @@ public:
  ScreenCaptureSession& operator=(const ScreenCaptureSession&) = delete;
  CaptureSessionIdentity identity() const noexcept;
  bool authorized() const noexcept;
+ void set_rate_cap(SourceRate);
+ SourceCadence rates() const;
  std::optional<ScreenGeometry> geometry() const;
  ScreenFrameLease acquire(std::uint64_t after_sequence = 0) const;
  bool stopping() const noexcept;

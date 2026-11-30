@@ -68,13 +68,13 @@ struct AnalysisLane {
  std::shared_ptr<AnalysisStorage> output;
  std::vector<std::shared_ptr<AnalysisStorage>> pool;
 };
-void observe_input(const DeviceFrameView& frame, runtime::AnalysisTerminal terminal) noexcept {
+void observe_input(const DeviceFrameView& frame, runtime::AnalysisTerminal terminal, std::uint64_t generation, std::size_t pool_size, std::size_t output_bytes) noexcept {
  if (frame.capture.source != LiveSource::Screen) return;
  common::logging::observe("live", spdlog::level::trace, [&](auto& log) {
   const char* probe = std::getenv("MMLTK_RUN_WORKSPACE_WAYLAND_MODEL_PIXELS");
-  if (!probe || std::string_view(probe) != "1") return;
-  if (terminal != runtime::AnalysisTerminal::Completed) {
-   log.trace(R"({{"event":"live.screen.model_input","session":{},"frame":{},"terminal":{}}})", frame.frame.session, frame.frame.sequence, std::to_underlying(terminal));
+  log.trace(R"({{"event":"live.analysis.pool","session":{},"frame":{},"slots":{},"slot_bytes":{}}})", frame.frame.session, frame.frame.sequence, pool_size, output_bytes);
+  if (!probe || std::string_view(probe) != "1" || terminal != runtime::AnalysisTerminal::Completed) {
+   log.trace(R"({{"event":"live.screen.model_input","session":{},"frame":{},"generation":{},"terminal":{}}})", frame.frame.session, frame.frame.sequence, generation, std::to_underlying(terminal));
    return;
   }
   const auto read = [&](unsigned x,unsigned y) {
@@ -82,7 +82,7 @@ void observe_input(const DeviceFrameView& frame, runtime::AnalysisTerminal termi
    if (cudaMemcpy(bgr.data(), reinterpret_cast<void*>(frame.pixels + y*frame.pitch_bytes + 3*x), 3, cudaMemcpyDeviceToHost) != cudaSuccess) return -1;
    return (bgr[2] << 16) | (bgr[1] << 8) | bgr[0];
   };
-  log.trace(R"({{"event":"live.screen.model_input","session":{},"frame":{},"terminal":{},"size":[{},{}],"rgb":[{},{},{}]}})",frame.frame.session,frame.frame.sequence,std::to_underlying(terminal),frame.width,frame.height,read(0,0),read(frame.width/2,frame.height/2),read(frame.width-1,frame.height-1));
+  log.trace(R"({{"event":"live.screen.model_input","session":{},"frame":{},"generation":{},"terminal":{},"size":[{},{}],"rgb":[{},{},{}]}})",frame.frame.session,frame.frame.sequence,generation,std::to_underlying(terminal),frame.width,frame.height,read(0,0),read(frame.width/2,frame.height/2),read(frame.width-1,frame.height-1));
  });
 }
 }
@@ -183,6 +183,10 @@ void LiveAnalyzerWorker::offer(DeviceFrameLease frame) {
   if (release_ && release_->status() != cudaSuccess) return;
   latest_ = frame;
   if (!enabled_ || state_.phase == LiveModelPhase::Disabled || state_.phase == LiveModelPhase::Failed) return;
+  if (pending_) common::logging::observe("live",spdlog::level::trace,[&](auto& log) {
+   const auto id = pending_->frame;
+   log.trace(R"({{"event":"live.analysis.replaced","session":{},"frame":{}}})",id.session,id.sequence);
+  });
   pending_ = std::move(frame);
  }
  work_.notify_one();
@@ -278,7 +282,15 @@ void LiveAnalyzerWorker::run(std::stop_token stop, const std::shared_ptr<LiveCud
      if (!retire_provider()) return;
      if (release->status() != cudaSuccess) break;
      if (!factory) continue;
-     lane->provider = factory({reinterpret_cast<std::uintptr_t>(lane->stream),true}, cancelled);
+     const auto preparing = [&](bool active) {
+      if (config_.source == LiveSource::Screen) common::logging::observe("live",spdlog::level::trace,[&](auto& log) {
+       log.trace(R"({{"event":"live.analysis.preparing","generation":{},"active":{}}})",generation,active);
+      });
+     };
+     preparing(true);
+     try { lane->provider = factory({reinterpret_cast<std::uintptr_t>(lane->stream),true}, cancelled); }
+     catch (...) { preparing(false); throw; }
+     preparing(false);
      if (!lane->provider) throw std::runtime_error("Live analysis provider construction failed");
      if (const auto status = lane->provider->physical_status(); status != runtime::kRuntimeSuccess) { physical_failure(static_cast<cudaError_t>(status)); return; }
      {
@@ -309,7 +321,7 @@ void LiveAnalyzerWorker::run(std::stop_token stop, const std::shared_ptr<LiveCud
       .regions={&region,1}, .annotations={&output,1}, .cancellation=cancelled};
     auto result = lane->provider->Analyze(request);
     const auto terminal = result.terminal();
-    observe_input(input, terminal);
+    observe_input(input, terminal, generation, lane->pool.size(), lane->output->capacity);
     if (const auto status = lane->provider->physical_status(); status != runtime::kRuntimeSuccess) { physical_failure(static_cast<cudaError_t>(status)); return; }
     if (terminal == runtime::AnalysisTerminal::Completed) {
      const bool released = lane->provider->ReleaseAfterCompletion(std::move(result));

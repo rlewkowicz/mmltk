@@ -31,6 +31,7 @@ extern "C" {
 #include <utility>
 #include <vector>
 #include "src/backend/imaging/raster/class_palette.h"
+#include "src/controller/contracts/visual_source.h"
 #include "src/controller/contracts/workspace_input.h"
 #include "src/controller/subsystems/explore/explore_system.h"
 #include "src/controller/presentation/annotation_palette.h"
@@ -367,6 +368,7 @@ auto AtlasDrawAudit::consume(const nlohmann::json& record) -> void {
   return;
  }
  if (event == "iced.surface.sample_acquired") {
+  if (scalar(record,"content_session") != presentation_source_session(controller::PresentationSourceKind::Explore)) return;
   const auto key = sample_key(record);
   if (acquisitions.size() >= kAcceptanceRecordLimit || acquisitions.contains(key)) {
    const auto prior = acquisitions.find(key);
@@ -821,6 +823,8 @@ auto BrowserAudit::consume(const nlohmann::json& record) -> void {
    keypoint_catalog_invalid = true;
   else
    evidence = record;
+ } else if (event == "integration.workflow.completed" && (textual(record,"detail") == "live-empty-document" || textual(record,"detail") == "live-filtered-document")) {
+  if (!live_imports.emplace(textual(record,"detail"),record).second) keypoint_pixel_invalid = true;
  } else if (event == "integration.workflow.pixels" && (record.contains("native_joints") || record.value("detail", "").starts_with("keypoint-"))) {
   const auto stage = record.value("detail", "");
   if (!keypoint_pixels.emplace(stage, record).second) keypoint_pixel_invalid = true;
@@ -1849,14 +1853,14 @@ auto BrowserAudit::consume(const nlohmann::json& record) -> void {
   annotation_tool = record.value("detail", "") == "typed-tool" && record.value("control", "").starts_with("annotation.tool.") && scalar(record, "b") > scalar(record, "a");
  } else if (event == "integration.annotation_pointer_observed") {
   annotation_pointer = record.value("detail", "") == "typed-interaction" && scalar(record, "b") > scalar(record, "a") && scalar(record, "c") != 0U;
- } else if (event == "integration.surface_draw") {
+ } else if (retain_surface_reports && event == "integration.surface_draw") {
   const std::uint64_t revision = scalar(record, "a");
   if (revision != 0U && record.value("detail", "") == "draw") surface_draws.insert(revision);
   if (revision != 0U && record.value("detail", "") == "redraw") surface_redraws.insert(revision);
- } else if (event == "integration.surface_draw_ordinal") {
+ } else if (retain_surface_reports && event == "integration.surface_draw_ordinal") {
   const std::uint64_t revision = scalar(record, "a");
   if (revision != 0U && scalar(record, "b") != 0U && numeric(record, "d") == 1.0) ++surface_redraw_counts[revision];
- } else if (event == "integration.surface_geometry") {
+ } else if (retain_surface_reports && event == "integration.surface_geometry") {
   if (record.value("detail", "") == "shader-viewport" && surface_geometries.size() < kAcceptanceRecordLimit)
    surface_geometries.push_back({
     .presentation_revision = scalar(record, "a"),
@@ -1866,7 +1870,7 @@ auto BrowserAudit::consume(const nlohmann::json& record) -> void {
    });
   else if (record.value("detail", "") == "shader-viewport")
    bounds_valid = false;
- } else if (event == "integration.surface_container") {
+ } else if (retain_surface_reports && event == "integration.surface_container") {
   if (record.value("detail", "") == "rendered-contain-container" && surface_containers.size() < kAcceptanceRecordLimit)
    surface_containers.push_back({
     .presentation_revision = scalar(record, "a"),
@@ -1877,7 +1881,7 @@ auto BrowserAudit::consume(const nlohmann::json& record) -> void {
    });
   else if (record.value("detail", "") == "rendered-contain-container")
    bounds_valid = false;
- } else if (event == "integration.surface_content") {
+ } else if (retain_surface_reports && event == "integration.surface_content") {
   const auto key = std::pair{scalar(record, "a"), scalar(record, "b")};
   if (record.value("detail", "") == "exported-native-frame" && (surface_contents.contains(key) || surface_contents.size() < kAcceptanceRecordLimit))
    surface_contents.insert_or_assign(key, std::pair{scalar(record, "c"), scalar(record, "d")});
@@ -1888,7 +1892,7 @@ auto BrowserAudit::consume(const nlohmann::json& record) -> void {
   const auto source = scalar(record, "b");
   const double scale = numeric(record, "c");
   bounds_valid = bounds_valid && revision != 0U && source != 0U && scale > 0.0 && std::abs(scale - numeric(record, "d")) < 0.0001;
-  if (revision != 0U && source != 0U && scale > 0.0) surface_scales.insert_or_assign({revision, source}, scale);
+  if (retain_surface_reports && revision != 0U && source != 0U && scale > 0.0) surface_scales.insert_or_assign({revision, source}, scale);
  } else if (event == "integration.complete") {
   const std::uint64_t annotation_revision = scalar(record, "a");
   const std::uint64_t exported_receipt = scalar(record, "b");
@@ -2465,19 +2469,22 @@ bool BrowserAudit::validation_layout_complete() const {
 }  // namespace mmltk::acceptance::wayland
 namespace mmltk::acceptance::wayland {
 bool BrowserAudit::keypoint_pixels_complete() const {
- if (keypoint_pixel_invalid || keypoint_pixels.size() != 12) return false;
+ if (keypoint_pixel_invalid || keypoint_pixels.size() != 13) return false;
  for (const auto stage :
-  {"keypoint-explore", "keypoint-validate", "keypoint-predict", "keypoint-predict-upscale", "live-capture-only", "live-production-analysis", "live-zero-detections", "live-new-model-restart",
+  {"keypoint-explore", "keypoint-validate", "keypoint-predict", "keypoint-predict-upscale", "live-capture-only", "live-production-analysis", "live-filtered-detections", "live-zero-detections", "live-new-model-restart",
    "live-failure-raw", "live-upscale", "live-import-clean", "catalog-pe-image"}) {
   const auto found = keypoint_pixels.find(stage);
   if (found == keypoint_pixels.end()) return false;
   const auto& record = found->second;
   const std::string_view name(stage);
-  const bool empty = name == "live-capture-only" || name == "live-zero-detections" || name == "live-failure-raw";
+  const bool analyzed_empty = name == "live-filtered-detections" || name == "live-zero-detections";
+  const bool raw = name == "live-capture-only" || name == "live-failure-raw";
+  const bool empty = raw || analyzed_empty;
+  if (empty && record.value("analyzed", !analyzed_empty) != analyzed_empty) return false;
   const bool clean = name == "live-import-clean", catalog = name == "catalog-pe-image";
   const auto control = name == "keypoint-explore" ? "explore.detail.workspace" : name == "keypoint-validate" ? "validate.samples.atlas" : "workflow.visual.workspace";
   const auto sampled = scalar(record, "c"), matched = scalar(record, "d"), joints = scalar(record, "native_joints");
-  if (record.value("control", "") != control || scalar(record, "a") == 0 || scalar(record, "b") == 0 || !record.value("matched", false) || record.value("analyzed_empty", !empty) != empty ||
+  if (record.value("control", "") != control || scalar(record, "a") == 0 || scalar(record, "b") == 0 || !record.value("matched", false) || record.value("analyzed_empty", !analyzed_empty) != analyzed_empty ||
       sampled == 0 || matched > sampled || !record.value("current_receipt", false) || scalar(record, "drawn_source") != scalar(record, "a") ||
       scalar(record, "drawn_presentation") != scalar(record, "b"))
    return false;
@@ -2490,8 +2497,16 @@ bool BrowserAudit::keypoint_pixels_complete() const {
   if (name == "keypoint-validate" && scalar(record, "oks_pixels") < 12) return false;
  }
  const auto& failed_pixels = keypoint_pixels.at("live-failure-raw");
- const auto& retained = keypoint_pixels.at("live-zero-detections");
- return scalar(failed_pixels, "a") > scalar(retained, "a");
+ const auto& retained = keypoint_pixels.at("live-filtered-detections");
+ for (bool empty : {false, true}) {
+  const auto found = live_imports.find(empty ? "live-empty-document" : "live-filtered-document");
+  if (found == live_imports.end()) return false;
+  const auto& imported = found->second;
+  const auto& rendered = empty ? keypoint_pixels.at("live-zero-detections") : retained;
+  if (!scalar(imported,"c") || scalar(imported,"a") != scalar(rendered,"drawn_source") || (scalar(imported,"b") == 0) != empty) return false;
+ }
+ return scalar(live_imports.at("live-empty-document"),"c") > scalar(live_imports.at("live-filtered-document"),"c") &&
+        scalar(failed_pixels, "a") > scalar(retained, "a");
 }
 bool BrowserAudit::scratch_complete() const {
  if (scratch_invalid || scratch_pixels.size() != 12 || scratch_records.size() != 3) return false;

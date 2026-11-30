@@ -27,6 +27,15 @@ namespace runtime = mmltk::backend::ml::runtime;
 LiveMediaDataPlane::LiveMediaDataPlane(LiveDataPlaneConfig config) : impl_(std::make_unique<Impl>(std::move(config))) {}
 LiveMediaDataPlane::~LiveMediaDataPlane() = default;
 capture::CaptureSessionStartResult LiveMediaDataPlane::start(const LiveAnalysisProviderFactory provider_factory, std::stop_token stop) { return impl_->start(provider_factory, stop); }
+void LiveMediaDataPlane::set_rate_cap(capture::SourceRate rate) { impl_->set_rate_cap(rate); }
+void LiveMediaDataPlane::Impl::set_rate_cap(capture::SourceRate rate) {
+ {
+  std::lock_guard lock(lifecycle_);
+  pending_rate_ = rate;
+  wake_pending_ = true;
+ }
+ wake_condition_.notify_all();
+}
 void LiveMediaDataPlane::configure_model(bool enabled, LiveDisplaySettings display) { impl_->configure_model(enabled, display); }
 bool LiveMediaDataPlane::reject_model(std::uint64_t generation, std::string error) { return impl_->reject_model(generation, std::move(error)); }
 void LiveMediaDataPlane::replace_provider(LiveAnalysisProviderFactory factory) { impl_->replace_provider(std::move(factory)); }

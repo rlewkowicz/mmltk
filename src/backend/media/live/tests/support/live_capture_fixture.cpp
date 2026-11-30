@@ -36,6 +36,9 @@ int LiveCaptureFixture::Invoke(int fd, unsigned long request, void* argument) no
    height_ = format.height;
    return 0;
   }
+  case VIDIOC_G_PARM:
+   static_cast<v4l2_streamparm*>(argument)->parm.capture.timeperframe = {1001, 60000};
+   return 0;
   case VIDIOC_S_PARM: return 0;
   case VIDIOC_REQBUFS: {
    const auto count = static_cast<v4l2_requestbuffers*>(argument)->count;

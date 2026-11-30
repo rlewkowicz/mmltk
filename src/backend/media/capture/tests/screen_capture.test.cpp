@@ -6,6 +6,27 @@
 #include <string>
 namespace mmltk::backend::media::capture {
 using namespace test_support;
+TEST_CASE("PipeWire cap changes retain the monitor and exact fractional capabilities") {
+ const bool variable = GENERATE(false, true);
+ const SourceRate source{60000, 1001}, cap{30000,1001};
+ ScreenCaptureFixture fixture({.pattern={.rate=source,.variable_rate=variable}});
+ ObservedScreen monitor(fixture);
+ auto original = monitor.frame();
+ const auto id = original.frame().geometry.identity;
+ monitor.wait([&]{ return monitor.source.rates().source == source; });
+ const auto first_epoch = original.frame().format_epoch;
+ monitor.source.set_rate_cap(cap);
+ monitor.wait([&]{
+  const auto next = monitor.source.acquire(original.frame().sequence);
+  return next && next.frame().format_epoch > first_epoch && next.frame().geometry.identity == id &&
+         monitor.source.rates().negotiated == (variable ? SourceRate{} : cap);
+ });
+ CHECK(monitor.source.rates().source == source);
+ original = {};
+ monitor.source.set_rate_cap({});
+ monitor.wait([&]{ return monitor.source.rates().negotiated == (variable ? SourceRate{} : source); });
+ REQUIRE(fixture.observations().monitor_selections == 1);
+}
 TEST_CASE("ScreenCast consent preserves cancellation, refusal and portal status") {
  const auto step = GENERATE(PortalStep::Create, PortalStep::Select, PortalStep::Start);
  const auto response = GENERATE(1U, 2U, 8U);
@@ -113,6 +134,7 @@ TEST_CASE("Negotiation preserves the first rejected import across a second uncon
  auto replacement = source.frame(generation);
  REQUIRE(replacement.frame().storage == ScreenStorage::DmaBuf);
  REQUIRE(replacement.frame().format != rejected);
+ CHECK(replacement.frame().geometry.identity.generation > generation);
  replacement.reject_dma({StatusCode::kUnsupported, "second screen import failed"});
  replacement = {};
  const auto terminal = source.terminal();

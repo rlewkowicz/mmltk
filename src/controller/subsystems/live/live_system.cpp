@@ -9,6 +9,7 @@
 #include "src/controller/presentation/annotation_palette.h"
 #include "src/frameworks/serialization/reflected_cbor.h"
 #include <cmath>
+#include <spdlog/spdlog.h>
 #include "src/controller/presentation/visual_runtime_owner.h"
 #include "src/frameworks/gpu/image/image_failure.h"
 #include "src/frameworks/gpu/runtime/system_image_runtime.h"
@@ -126,17 +127,16 @@ public:
  }
  LiveSnapshot Start(const LiveStart request) {
   if ((request.source == LiveSource::VideoDevice && (!request.extent.valid() || request.extent.width > settings_.maximum_width || request.extent.height > settings_.maximum_height)) ||
-      request.frames_per_second == 0U || request.frames_per_second > 240U)
+      !request.rate_cap.denominator)
    throw contracts::InvalidIntentError("Live capture settings are invalid");
   const auto initial_capture = LiveCaptureFacts::initial(request.source);
-  const auto cadence = std::chrono::microseconds{1'000'000U / request.frames_per_second};
   std::scoped_lock state_lock(mutex_);
   if (state_.running) throw contracts::BusyError("Live is already running");
   const auto admitted_revision = contracts::next_compute_generation(state_.revision);
   if (!admitted_revision) throw contracts::FailedError("Live observation revision exhausted");
   std::stop_source next_stop;
   if (!worker_.SubmitDiscrete(
-       [this, request, cadence, stop = next_stop.get_token()](
+       [this, request, stop = next_stop.get_token()](
         mmltk::frameworks::gpu::SystemImageRuntime& runtime, const std::stop_token) -> detail::VisualRuntimeOwner::Notification {
    auto* const algorithm = dynamic_cast<LiveAlgorithm*>(runtime.model());
    if (algorithm == nullptr) throw std::runtime_error("Live capture data plane is unavailable");
@@ -151,8 +151,7 @@ public:
     throw;
    }
    if (stop.stop_requested()) return FinishCapture(runtime, *algorithm, FinishReason::Stop);
-   cadence_ = cadence;
-   next_capture_ = {};
+   rate_cap_ = request.rate_cap;
    static_cast<void>(worker_.NotifyContinuation());
    return {};
   },
@@ -163,6 +162,7 @@ public:
   settings_changed_ = true;
   state_.capture = initial_capture;
   state_.model_phase = LiveModelPhase::Disabled;
+  state_.admitted_model.reset();
   state_.model_masks = false;
   state_.model_keypoints = false;
   state_.model_progress = {};
@@ -241,6 +241,7 @@ public:
    if (failure) state_.capture.mode = LiveCaptureMode::Failed;
    if (retired) { state_.frame = {}; state_.document = {}; }
    state_.model_phase = LiveModelPhase::Disabled;
+   state_.admitted_model.reset();
    state_.model_masks = false;
    state_.model_keypoints = false;
    state_.model_progress = {};
@@ -273,16 +274,19 @@ public:
   }
   const auto settings = application_settings_->snapshot().settings_state;
   const auto& live = settings.workflows.live;
+  if (rate_cap_ != live.rate_cap) {
+   algorithm.SetRateCap(live.rate_cap);
+   rate_cap_ = live.rate_cap;
+  }
   const auto selected = contracts::model_settings_projection(settings, contracts::FeatureId::Live).value_or(contracts::ModelSettingsProjection{});
   const auto phase = algorithm.ModelState().phase;
   const bool same = installed_ && (live.enable_model || phase == LiveModelPhase::Ready || phase == LiveModelPhase::Disabled)
-                    && selected == installed_->selection && live.engine == installed_->engine;
+                    && selected == installed_->model.selection && live.engine == installed_->model.engine;
   if (!same && (installed_ || live.enable_model)) {
    std::shared_ptr<LiveAnalysisConfiguration> next;
    if (live.enable_model) {
     next = std::make_shared<LiveAnalysisConfiguration>();
-    next->selection = selected;
-    next->engine = live.engine;
+    next->model = {selected, live.engine};
     next->prepare = [this, current = std::weak_ptr<const LiveAnalysisConfiguration>{next}, model = model_, selected, engine = live.engine, device = settings_.device](backend::ml::runtime::BorrowedCommandStream stream, std::stop_token stop) {
      if (!model) throw std::runtime_error("Live model acquisition is unavailable");
      const auto progress = [&](const contracts::ModelProgress& value) {
@@ -419,8 +423,11 @@ private:
   {
    std::lock_guard lock(mutex_);
    const auto& progress = preparation_progress_;
-   if (state_.model_phase != model.phase || state_.model_masks != model.has_masks || state_.model_keypoints != model.has_keypoints || model_error_ != model.error || (model.phase == LiveModelPhase::Preparing && state_.model_progress != progress)) {
+   const auto* admitted = model.phase == LiveModelPhase::Ready && installed_ ? &installed_->model : nullptr;
+   const bool selection_changed = admitted ? state_.admitted_model != *admitted : state_.admitted_model.has_value();
+   if (selection_changed || state_.model_phase != model.phase || state_.model_masks != model.has_masks || state_.model_keypoints != model.has_keypoints || model_error_ != model.error || (model.phase == LiveModelPhase::Preparing && state_.model_progress != progress)) {
     state_.model_progress = model.phase == LiveModelPhase::Preparing ? progress : contracts::ModelProgress{};
+    if (selection_changed) { if (admitted) state_.admitted_model = *admitted; else state_.admitted_model.reset(); }
     state_.model_phase = model.phase;
     model_error_ = model.error;
     state_.model_masks = model.has_masks;
@@ -436,11 +443,6 @@ private:
      } else Publish(event_type{LiveChanged{updated}});
     };
    }
-  }
-  const auto now = std::chrono::steady_clock::now();
-  if (now < next_capture_) {
-   worker_.NotifyContinuationAt(next_capture_);
-   return {};
   }
   if (facts.source == LiveSource::Screen && facts.mode != LiveCaptureMode::Processing && !retained_crop_.valid()) {
    std::scoped_lock lock(mutex_);
@@ -498,7 +500,10 @@ private:
   std::shared_ptr<const VisualDocument> document;
   try {
    metadata = output->capture.preview ? std::optional{LiveImageMetadata{.frame = frame}} : project_live_metadata(frame, *analysis);
-   if (metadata) metadata->capture = output->capture;
+   if (metadata) {
+    metadata->capture = output->capture;
+    metadata->model_generation = output->model_generation;
+   }
    if (metadata && !output->capture.preview) {
     document = live_document(frame, analysis, *metadata);
     metadata->document = document->facts();
@@ -528,8 +533,11 @@ private:
     committed_analysis_ = std::move(analysis);
    }
   }
-  next_capture_ = std::chrono::steady_clock::now() + cadence_;
-  worker_.NotifyContinuationAt(next_capture_);
+  if (observed_screen_frame.session) common::logging::observe("live",spdlog::level::trace,[&](auto& log) {
+   log.trace(R"({{"event":"live.screen.published","session":{},"frame":{},"revision":{},"generation":{},"receiver_slots":{},"committed_ns":{}}})",
+    observed_screen_frame.session, observed_screen_frame.sequence, frame.revision, output->model_generation, analysis_slots_.size(),
+    std::chrono::duration_cast<std::chrono::nanoseconds>(std::chrono::steady_clock::now().time_since_epoch()).count());
+  });
   diagnostics_.Emit([&] {
    return VisualDiagnosticFact{
     .system = contracts::DiagnosticOwner::Live,
@@ -573,8 +581,7 @@ private:
  std::stop_source edit_stop_{std::nostopstate};
  std::optional<LiveImageMetadata> preview_metadata_;
  mmltk::frameworks::gpu::SystemImageRuntime::CompletedOutput retained_crop_;
- std::chrono::microseconds cadence_{};
- std::chrono::steady_clock::time_point next_capture_{};
+ backend::media::capture::SourceRate rate_cap_{};
  detail::VisualRuntimeOwner worker_;
 };
 LiveSystem::LiveSystem(

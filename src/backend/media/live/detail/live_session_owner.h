@@ -50,6 +50,7 @@ public:
  [[nodiscard]] std::optional<PhysicalFrameRevision> newest_revision() const noexcept;
  [[nodiscard]] bool try_acquire_output(PhysicalFrameRevision revision, LiveCompositeOutputLease* output);
  [[nodiscard]] bool request_raw_readback(LiveRawFrameReadback request);
+ void set_rate_cap(capture::SourceRate);
  void configure_model(bool enabled, LiveDisplaySettings display) { analyzer_.configure(enabled, display); }
  bool reject_model(std::uint64_t generation, std::string error) { return analyzer_.reject(generation, std::move(error)); }
  void replace_provider(LiveAnalysisProviderFactory factory);
@@ -172,6 +173,7 @@ private:
  RawReadbackState raw_readback_{};
  Processing* published_processing_{};
  LiveCaptureFacts facts_{};
+ std::optional<capture::SourceRate> pending_rate_;
  struct PendingEdit {
   LiveCropCommand command;
   std::stop_token withdrawn;

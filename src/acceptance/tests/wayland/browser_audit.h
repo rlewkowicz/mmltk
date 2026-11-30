@@ -100,7 +100,7 @@ struct BrowserAudit final {
  std::map<std::pair<unsigned, unsigned>, nlohmann::json> scratch_pixels;
  bool scratch_invalid = false;
  [[nodiscard]] bool scratch_complete() const;
- std::map<std::string, nlohmann::json> keypoint_pixels;
+ std::map<std::string, nlohmann::json> keypoint_pixels, live_imports;
  bool keypoint_pixel_invalid = false;
  std::map<std::pair<std::string, std::string>, nlohmann::json> keypoint_catalog;
  nlohmann::json keypoint_training_artifact;
@@ -417,6 +417,8 @@ struct BrowserAudit final {
  bool annotation_tool = false;
  bool annotation_pointer = false;
  std::set<std::uint64_t> surface_draws;
+ // Screen workflows retain their sampled draw, geometry and custody in ScreenAudit and SurfaceAudit.
+ bool retain_surface_reports = true;
  std::set<std::uint64_t> surface_redraws;
  std::map<std::uint64_t, std::size_t> surface_redraw_counts;
  std::vector<SurfaceGeometry> surface_geometries;

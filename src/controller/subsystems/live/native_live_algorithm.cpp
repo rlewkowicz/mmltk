@@ -46,7 +46,7 @@ public:
   config.capture.execution = execution_;
   config.capture.width = request.extent.width;
   config.capture.height = request.extent.height;
-  config.capture.fps = request.frames_per_second;
+  config.capture.rate_cap = request.rate_cap;
   config.capture.v4l2_buffer_count = configuration_.capture_buffers;
   config.resource_worker = gpu::ResourceOwnerWorkerCapability{this, 1U, &NativeLiveAlgorithm::IsCurrent, &NativeLiveAlgorithm::FailCurrent};
   config.ingress_slots = configuration_.ingress_slots;
@@ -93,6 +93,7 @@ public:
    throw;
   }
  }
+ void SetRateCap(capture::SourceRate rate) override { plane_->set_rate_cap(rate); }
  void ConfigureModel(bool enabled, media::LiveDisplaySettings display) override { plane_->configure_model(enabled, display); }
  void RejectModel(std::uint64_t generation, std::string error) override { plane_->reject_model(generation, std::move(error)); }
  void ReplaceModel(std::shared_ptr<const LiveAnalysisConfiguration> analysis) override {

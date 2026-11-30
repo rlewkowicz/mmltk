@@ -45,6 +45,21 @@ rfdetr::TrainingRun read_workflow_run(const std::filesystem::path& directory) {
  if (!stream.read(text.data(), static_cast<std::streamsize>(text.size()))) throw std::runtime_error("workflow training manifest read failed");
  return rfdetr::decode_training_run_json(text);
 }
+rfdetr::NativeRfDetrConfig workflow_model_config(const data::catalog::ClassCatalog& catalog,rfdetr::ModelTask task) {
+ auto config = rfdetr::native_config_from_preset(rfdetr::model_presets().front());
+ config.resolution = 64;
+ config.num_classes = static_cast<int>(catalog.size()) + 1;
+ config.num_queries = 6;
+ config.num_select = 6;
+ config.task = task;
+ if (task == rfdetr::ModelTask::Keypoints) {
+  config.keypoint_head = rfdetr::KeypointHeadKind::GroupPose;
+  config.projector = rfdetr::ProjectorKind::DualKeypointOnly;
+  config.keypoints_per_class = rfdetr::native_training_keypoint_counts(catalog);
+  config.keypoint_l1_loss_coef = config.keypoint_findable_loss_coef = config.keypoint_visible_loss_coef = config.keypoint_nll_loss_coef = 1;
+ }
+ return config;
+}
 void prepare_caption_model(rfdetr::NativeRfDetrModel& model, const data::catalog::ClassCatalog& catalog) {
  // Keep the real native detector and its six queries. Its fixture checkpoint
  // must put Det captions over the synthetic GT boxes, not depend on randomly
@@ -79,6 +94,15 @@ void prepare_caption_model(rfdetr::NativeRfDetrModel& model, const data::catalog
  model.to(torch::kCPU);
 }
 }  // namespace
+void install_file_chooser(const std::filesystem::path& root) {
+ // The real file-dialog transport selects the admitted run directory and a
+ // checkpoint within it through the same helper executable seam.
+ std::filesystem::create_directories(root / "fixture-bin");
+ std::ofstream chooser(root / "fixture-bin/zenity");
+ chooser << "#!/bin/sh\nfor arg do\n if [ \"$arg\" = --directory ]; then exec cat ./dialog-directory; fi\ndone\nexec cat ./dialog-file\n";
+ chooser.close();
+ std::filesystem::permissions(root / "fixture-bin/zenity", std::filesystem::perms::owner_all);
+}
 WorkflowWaylandInputs::WorkflowWaylandInputs(const std::filesystem::path& root, bool keypoints)
     // Keep real work outstanding across the trainer's one-second live-progress
     // publication interval, rather than observing only epoch-boundary records.
@@ -100,18 +124,7 @@ WorkflowWaylandInputs::WorkflowWaylandInputs(const std::filesystem::path& root, 
   {fixture_.split});
  data::DatasetCompiler::compile(plan, 0U);
  const auto compiled = data::CompiledDataset::open(data::testsupport::compiled_bin_path(fixture_));
- auto config = rfdetr::native_config_from_preset(rfdetr::model_presets().front());
- config.resolution = 64;
- config.num_classes = static_cast<int>(compiled.class_catalog()->size()) + 1;
- config.num_queries = 6;
- config.num_select = 6;
- config.task = keypoints_ ? rfdetr::ModelTask::Keypoints : rfdetr::ModelTask::Detection;
- if (keypoints_) {
-  config.keypoint_head = rfdetr::KeypointHeadKind::GroupPose;
-  config.projector = rfdetr::ProjectorKind::DualKeypointOnly;
-  config.keypoints_per_class = rfdetr::native_training_keypoint_counts(*compiled.class_catalog());
-  config.keypoint_l1_loss_coef = config.keypoint_findable_loss_coef = config.keypoint_visible_loss_coef = config.keypoint_nll_loss_coef = 1;
- }
+ const auto config = workflow_model_config(*compiled.class_catalog(),keypoints_ ? rfdetr::ModelTask::Keypoints : rfdetr::ModelTask::Detection);
  rfdetr::NativeRfDetrModel model{config, rfdetr::native_training_class_layout(*compiled.class_catalog())};
  prepare_caption_model(model, *compiled.class_catalog());
  if (keypoints_) {
@@ -130,16 +143,25 @@ WorkflowWaylandInputs::WorkflowWaylandInputs(const std::filesystem::path& root, 
   // Deltas scale by proposal width. Move joints within the source image so
   // the restart proves both changed model outputs and visible native pixels.
   rfdetr::KeypointPredictionPacket::select<^^rfdetr::KeypointPrediction::x>(parameters["keypoint_embed.layers.2.bias"], 0).add_(0.25);
-  checkpoint.replace_entries(rfdetr::testsupport::clone_normalized_model_state(model));
-  const auto alternate_weights = root / "alternate.pt";
-  rfdetr::save_native_checkpoint(alternate_weights, checkpoint);
-  alternate_ = root / "alternate.onnx";
-  rfdetr::ExportOnnxRequest request;
-  request.weights_path = alternate_weights;
-  request.output_path = alternate_;
-  request.preset_name = config.preset_name;
-  request.resolution = config.resolution;
-  rfdetr::export_onnx(request);
+  const auto export_variant = [&](const char* name) {
+   checkpoint.replace_entries(rfdetr::testsupport::clone_normalized_model_state(model));
+   rfdetr::ExportOnnxRequest request;
+   request.weights_path = root / (std::string{name} + ".pt");
+   rfdetr::save_native_checkpoint(request.weights_path, checkpoint);
+   request.output_path = root / (std::string{name} + ".onnx");
+   request.preset_name = config.preset_name;
+   request.resolution = config.resolution;
+   rfdetr::export_onnx(request);
+   return request.output_path;
+  };
+  alternate_ = export_variant("alternate");
+  // The native training layout's final physical slot is unused. Every query
+  // ranks that slot first, so all six selected candidates are removed during
+  // class projection before Live constructs its semantic document.
+  auto logits = parameters["class_embed.bias"];
+  logits.fill_(-8.F);
+  logits[-1].fill_(8.F);
+  empty_ = export_variant("background");
  }
  std::ofstream video{video_, std::ios::binary};
  video.exceptions(std::ios::badbit | std::ios::failbit);
@@ -152,6 +174,27 @@ WorkflowWaylandInputs::WorkflowWaylandInputs(const std::filesystem::path& root, 
   video.write(pixels.data(), static_cast<std::streamsize>(pixels.size()));
  }
  video.close();
+}
+std::filesystem::path WorkflowWaylandInputs::mask_weights(const std::filesystem::path& directory) const {
+ const auto compiled = data::CompiledDataset::open(data::testsupport::compiled_bin_path(fixture_));
+ const auto& catalog = *compiled.class_catalog();
+ const auto config = workflow_model_config(catalog,rfdetr::ModelTask::Segmentation);
+ rfdetr::NativeRfDetrModel model{config,rfdetr::native_training_class_layout(catalog)};
+ prepare_caption_model(model,catalog);
+ // Force class zero (red) and a positive compact mask at every pixel. This
+ // fixture gives the external canvas probe a reference independent of labels.
+ const torch::NoGradGuard no_grad;
+ auto parameters = model.named_parameters();
+ parameters["class_embed.bias"].fill_(-8);
+ parameters["class_embed.bias"][0].fill_(8);
+ for (const auto& parameter : parameters) if (parameter.key().starts_with("segmentation_head.")) parameter.value().zero_();
+ parameters["segmentation_head.bias"].fill_(8);
+ const auto path = directory / "uniform-mask.pt";
+ rfdetr::DecodedNativeModelState checkpoint;
+ checkpoint.metadata = rfdetr::testsupport::model_checkpoint_metadata(model,"wayland-mask-fixture",path.string());
+ checkpoint.replace_entries(rfdetr::testsupport::clone_normalized_model_state(model));
+ rfdetr::save_native_checkpoint(path,checkpoint);
+ return path;
 }
 void WorkflowWaylandInputs::Configure(contracts::GuiSettingsState& settings, const std::filesystem::path& output) const {
  const auto compiled = data::testsupport::compiled_bin_path(fixture_);
@@ -289,13 +332,7 @@ WorkflowScratchInputs::WorkflowScratchInputs(const std::filesystem::path& root)
  source_ = root_ / ".cache/mmltk/weights/encoders" / identity / asset.filename;
  std::filesystem::create_directories(source_.parent_path());
  std::filesystem::create_symlink(*evidence / "assets" / (std::string(mmltk::frameworks::reflection::enum_name(asset.backbone)) + ".safetensors"), source_);
- // The real file-dialog transport selects the admitted run directory and a
- // checkpoint within it through the same helper executable seam.
- std::filesystem::create_directories(root_ / "fixture-bin");
- std::ofstream chooser(root_ / "fixture-bin/zenity");
- chooser << "#!/bin/sh\nfor arg do\n if [ \"$arg\" = --directory ]; then exec cat ./resume-directory; fi\ndone\nexec cat ./resume-source\n";
- chooser.close();
- std::filesystem::permissions(root_ / "fixture-bin/zenity", std::filesystem::perms::owner_all);
+ install_file_chooser(root_);
 }
 void WorkflowScratchInputs::Configure(contracts::GuiSettingsState& settings) {
  auto& train = settings.workflows.train;
@@ -371,8 +408,8 @@ void WorkflowScratchInputs::PrepareResume(const std::filesystem::path& encoder, 
  REQUIRE(persisted.workflows.train.request.resume_path.empty());
  REQUIRE(std::filesystem::remove(source_));
  REQUIRE_FALSE(std::filesystem::exists(source_));
- std::ofstream(root_ / "resume-source") << (*checked_output / manifest.models.front().path).string() << '\n';
- std::ofstream(root_ / "resume-directory") << checked_output->string() << '\n';
+ std::ofstream(root_ / "dialog-file") << (*checked_output / manifest.models.front().path).string() << '\n';
+ std::ofstream(root_ / "dialog-directory") << checked_output->string() << '\n';
 }
 void WorkflowScratchInputs::VerifyResume(const std::filesystem::path& checkpoint, const std::filesystem::path& output) const {
  REQUIRE_FALSE(std::filesystem::exists(source_));
@@ -406,8 +443,8 @@ void WorkflowScratchInputs::VerifyResume(const std::filesystem::path& checkpoint
  REQUIRE(persisted.workflows.train.request.encoder_weights_path.empty());
  REQUIRE(persisted.workflows.train.request.resume_path == checkpoint_);
 }
-WorkflowArtifactMutation::WorkflowArtifactMutation(const std::filesystem::path& root, std::filesystem::path alternate)
-    : artifact_(std::filesystem::absolute(root / "export" / "model.onnx").lexically_normal()), backup_(artifact_.string() + ".acceptance-retained"), alternate_(std::move(alternate)) {}
+WorkflowArtifactMutation::WorkflowArtifactMutation(const std::filesystem::path& root, std::filesystem::path alternate, std::filesystem::path empty)
+    : artifact_(std::filesystem::absolute(root / "export" / "model.onnx").lexically_normal()), backup_(artifact_.string() + ".acceptance-retained"), alternate_(std::move(alternate)), empty_(std::move(empty)) {}
 WorkflowArtifactMutation::~WorkflowArtifactMutation() { Restore(); }
 void WorkflowArtifactMutation::Restore() noexcept {
  if (!held_) return;
@@ -437,10 +474,10 @@ void WorkflowArtifactMutation::Restore() noexcept {
 }
 void WorkflowArtifactMutation::Apply(std::uint32_t index) {
  if (index != next_) throw std::logic_error("acceptance artifact mutation order");
- if (index == 1) {
+ if (index == 1 || index == 3) {
   Restore();
   if (held_) throw std::runtime_error("acceptance artifact restore incomplete");
- } else if (index == 0 || index == 2) {
+ } else if (index == 0 || index == 2 || index == 4) {
   if (held_ || !std::filesystem::is_regular_file(artifact_) || std::filesystem::exists(backup_)) throw std::logic_error("acceptance exported artifact is unavailable");
   const bool has_companion = std::filesystem::exists(artifact_.string() + ".classes.json");
   std::filesystem::rename(artifact_, backup_);
@@ -449,11 +486,12 @@ void WorkflowArtifactMutation::Apply(std::uint32_t index) {
    std::filesystem::rename(artifact_.string() + ".classes.json", backup_.string() + ".classes.json");
    companion_ = true;
   }
-  if (index == 2) {
-   std::filesystem::copy_file(alternate_, artifact_);
-   if (std::filesystem::exists(alternate_.string() + ".classes.json")) {
+  if (index != 0) {
+   const auto& replacement = index == 2 ? alternate_ : empty_;
+   std::filesystem::copy_file(replacement, artifact_);
+   if (std::filesystem::exists(replacement.string() + ".classes.json")) {
     replacement_companion_ = true;
-    std::filesystem::copy_file(alternate_.string() + ".classes.json", artifact_.string() + ".classes.json");
+    std::filesystem::copy_file(replacement.string() + ".classes.json", artifact_.string() + ".classes.json");
    }
   }
  } else

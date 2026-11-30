@@ -33,12 +33,12 @@ mmltk_register_ordinary_sources(
 mmltk_register_retained_module_importers(mmltk_backend_media_capture
     screen_capture_session.cpp detail/pipewire_stream.cpp detail/screencast_portal.cpp)
 mmltk_register_private_headers(mmltk_backend_media_capture
-    detail/capture_session_impl.hpp detail/pipewire_support.h detail/pipewire_stream.h detail/screencast_portal.h)
+    detail/arrival_rate_limit.h detail/capture_session_impl.hpp detail/pipewire_support.h detail/pipewire_stream.h detail/screencast_portal.h)
 target_include_directories(mmltk_backend_media_capture PRIVATE
     ${CMAKE_CURRENT_SOURCE_DIR}
 )
 target_link_libraries(mmltk_backend_media_capture
-    PUBLIC mmltk::frameworks::gpu
+    PUBLIC mmltk::backend::media::declarations mmltk::frameworks::gpu
     PRIVATE
     PkgConfig::MMLTK_SCREEN_BUS PkgConfig::MMLTK_SCREEN_PW
     CUDA::cudart
@@ -60,7 +60,7 @@ mmltk_register_public_headers(mmltk_screen_capture_fixture
 mmltk_register_private_headers(mmltk_screen_capture_fixture tests/support/screen_producer.h)
 mmltk_register_ordinary_sources(mmltk_screen_capture_fixture
     tests/support/screen_capture_fixture.cpp tests/support/screen_producer.cpp)
-target_link_libraries(mmltk_screen_capture_fixture PRIVATE
+target_link_libraries(mmltk_screen_capture_fixture PUBLIC mmltk::backend::media::declarations PRIVATE
     mmltk::common::io PkgConfig::MMLTK_SCREEN_BUS PkgConfig::MMLTK_SCREEN_PW
     PkgConfig::MMLTK_SCREEN_GBM Threads::Threads)
 mmltk_register_header_isolation(mmltk_screen_capture_fixture)

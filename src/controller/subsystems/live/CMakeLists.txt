@@ -8,7 +8,7 @@ mmltk_configure_component(
 mmltk_register_public_headers(
     mmltk_controller_live_system
     BASE_DIRS ${CMAKE_SOURCE_DIR}
-    FILES live_system.h)
+    FILES live_system.h live_model_selection.h)
 mmltk_register_ordinary_sources(
     mmltk_controller_live_system
     live_receiver_copy.cpp)

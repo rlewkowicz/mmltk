@@ -176,6 +176,7 @@ fn projection(
 pub struct State<'a> {
     pub workflow: FeatureId,
     pub preset: Option<String>,
+    pub admitted_task: Option<crate::generated::ModelTask>,
     pub source: ModelSelectionSource,
     pub artifact: String,
     pub model: Option<&'a ModelUiState>,
@@ -185,6 +186,32 @@ pub struct State<'a> {
 }
 
 impl<'a> State<'a> {
+    pub(crate) fn task_summary(&self, preset: &crate::generated::PresetCatalogEntry) -> String {
+        use crate::generated::{ModelLicense, ModelSelectionOutcome, ModelTask};
+        let canonical = self.source == ModelSelectionSource::Canonical;
+        let task = if canonical {
+            Some(preset.task)
+        } else {
+            self.admitted_task.or_else(|| self.model
+                .filter(|model| !model.active && model.terminal.outcome == ModelSelectionOutcome::Accepted
+                    && model.selection.artifact == self.artifact && model.selection.key.source == self.source)
+                .map(|model| model.selection.task))
+        };
+        let Some(task) = task else { return "Custom artifact".into() };
+        let task = match task {
+            ModelTask::Detection => "Detection",
+            ModelTask::Segmentation => "Segmentation",
+            ModelTask::Keypoints => "Keypoints",
+        };
+        let detail = if canonical {
+            match preset.license {
+                ModelLicense::Apache20 => "Apache 2.0",
+                ModelLicense::PlatformModel10 => "Roboflow Platform Model License 1.0",
+            }
+        } else { "Custom artifact" };
+        format!("{task} · {detail}")
+    }
+
     pub fn from_settings(
         workflow: FeatureId,
         settings: Option<&'a crate::generated::GuiSettingsState>,
@@ -214,6 +241,7 @@ impl<'a> State<'a> {
         Self {
             workflow,
             preset,
+            admitted_task: None,
             source,
             artifact,
             model,
@@ -728,32 +756,7 @@ fn view_with<'a, M: Clone + 'a>(
                 selected_index
                     .map(|index| {
                         let preset = &crate::generated::RFDETR_PRESET_CATALOG[index];
-                        let task_kind = state
-                            .model
-                            .filter(|model| {
-                                !model.active
-                                    && model.terminal.outcome
-                                        == crate::generated::ModelSelectionOutcome::Accepted
-                                    && model.selection.artifact == state.artifact
-                                    && model.selection.key.source == state.source
-                            })
-                            .map_or(preset.task, |model| model.selection.task);
-                        let task = match task_kind {
-                            crate::generated::ModelTask::Detection => "Detection",
-                            crate::generated::ModelTask::Segmentation => "Segmentation",
-                            crate::generated::ModelTask::Keypoints => "Keypoints",
-                        };
-                        let license = match preset.license {
-                            crate::generated::ModelLicense::Apache20 => "Apache 2.0",
-                            crate::generated::ModelLicense::PlatformModel10 => {
-                                "Roboflow Platform Model License 1.0"
-                            }
-                        };
-                        if state.source == ModelSelectionSource::Canonical {
-                            format!("{task} · {license}")
-                        } else {
-                            format!("{task} · Custom artifact")
-                        }
+                        state.task_summary(preset)
                     })
                     .unwrap_or_default()
             ),

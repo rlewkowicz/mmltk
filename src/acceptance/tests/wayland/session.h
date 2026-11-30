@@ -99,6 +99,7 @@ private:
  BrowserAudit browser;
  SurfaceAudit surface_audit;
  ScreenAudit screen_audit_;
+ ScreenApplicationLog screen_log_;
  PixelBoundaryAudit pixel_audit;
  std::unique_ptr<JsonLineCursor> native_cursor_;
  std::unique_ptr<JsonLineCursor> browser_cursor_;

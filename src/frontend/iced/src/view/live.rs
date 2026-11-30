@@ -6,11 +6,42 @@ use crate::generated::{ApplicationIntentEndpoint, LiveCaptureMode, LiveSource};
 use crate::presentation_surface::{self, Surface};
 use crate::view::shared::status_text;
 use crate::view::workflow::overlay_controls;
-use crate::generated::{InferenceArtifactKind, LiveModelPhase, ModelTask};
+use crate::generated::{InferenceArtifactKind, LiveModelPhase, ModelTask, ModelSelectionSource, SourceRate};
 use crate::view_model::ApplicationModel;
 use iced::widget::{button, column, container, row};
 
 pub(crate) const VIDEO_DEVICE_ID: &str = "live.source.video_device";
+
+fn ready_model<'a>(snapshot: Option<&'a crate::generated::LiveSnapshot>, settings: Option<&crate::generated::GuiSettingsState>) -> Option<&'a crate::generated::LiveSnapshot> {
+    let ready = snapshot.filter(|s| s.running && s.modelphase == LiveModelPhase::Ready)?;
+    let settings = settings?;
+    let admitted = ready.admittedmodel.as_ref()?;
+    (settings.workflows.live.enablemodel && admitted.engine == settings.workflows.live.engine
+        && crate::generated::project_model_settings(settings, crate::generated::FeatureId::Live).as_ref() == Some(&admitted.selection)).then_some(ready)
+}
+
+fn admitted_task(ready: &crate::generated::LiveSnapshot) -> ModelTask {
+    if ready.modelkeypoints { ModelTask::Keypoints } else if ready.modelmasks { ModelTask::Segmentation } else { ModelTask::Detection }
+}
+
+fn rate_label(rate: &SourceRate) -> String {
+    if rate.numerator % rate.denominator == 0 { format!("{} fps", rate.numerator / rate.denominator) }
+    else { format!("{}/{} fps", rate.numerator, rate.denominator) }
+}
+
+fn parse_rate(text: &str) -> Option<SourceRate> {
+    let text = text.trim();
+    let (numerator, denominator) = if let Some((n,d)) = text.split_once('/') {
+        (n.trim().parse().ok()?, d.trim().parse().ok()?)
+    } else if let Some((whole, fraction)) = text.split_once('.') {
+        if fraction.is_empty() || !fraction.bytes().all(|c| c.is_ascii_digit()) { return None; }
+        let denominator = 10u32.checked_pow(fraction.len().try_into().ok()?)?;
+        let integer = if whole.is_empty() { 0 } else { whole.parse::<u32>().ok()? };
+        let numerator = integer.checked_mul(denominator)?.checked_add(fraction.parse().ok()?)?;
+        (numerator, denominator)
+    } else { (text.parse().ok()?, 1) };
+    (numerator > 0 && denominator > 0).then_some(SourceRate { numerator, denominator })
+}
 
 #[derive(Debug, Clone)]
 pub enum Message {
@@ -22,6 +53,8 @@ pub enum Message {
     CancelCrop,
     AnalysisChanged(bool),
     Engine(InferenceArtifactKind),
+    Rate(SourceRate),
+    CustomRate(String),
     Confidence(f32),
     Overlay(overlay_controls::Message),
     Uncertainty(bool),
@@ -45,6 +78,7 @@ pub enum Outcome {
 
 pub struct Component {
     source: LiveSource,
+    custom_rate: String,
     editor: Option<crop_editor::Editor>,
     pub(crate) input: crate::workspace_input::Binding,
     model_card: crate::view::workflow::model_card::Component,
@@ -55,6 +89,7 @@ impl Default for Component {
         Self {
             source: crate::generated::default_request_liveStartsource()
                 .expect("generated Live source default"),
+            custom_rate: String::new(),
             editor: None,
             input: Default::default(),
             model_card: crate::view::workflow::model_card::Component::new(
@@ -156,13 +191,35 @@ impl Component {
                 )
             },
         );
-        let requested_fps = crate::generated::default_request_liveStartframespersecond()
-            .map_or_else(|_| "unavailable".to_owned(), |value| value.to_string());
-        let preset_task = draft.and_then(|settings| crate::generated::RFDETR_PRESET_CATALOG.iter()
+        let capture = model.live_snapshot.as_ref().filter(|s| s.running).map(|s| &s.capture);
+        let source_rate = capture.map(|c| &c.cadence.source).filter(|rate| rate.numerator > 0);
+        let negotiated = capture.map(|c| &c.cadence.negotiated).filter(|rate| rate.numerator > 0);
+        let cap = draft.map(|s| &s.ratecap).filter(|rate| rate.numerator > 0);
+        let rate_button = |label: String, rate: SourceRate| {
+            let selected = cap.map_or(rate.numerator == 0, |cap| u64::from(cap.numerator) * u64::from(rate.denominator) == u64::from(rate.numerator) * u64::from(cap.denominator));
+            button(iced::widget::text(label)).style(if selected { crate::fluent_theme::button_primary } else { crate::fluent_theme::button_secondary })
+                .on_press_maybe(settings_edit_available.then_some(Message::Rate(rate)))
+        };
+        let mut rates = row![container(rate_button("Source controlled".into(), SourceRate { numerator: 0, denominator: 1 })).id("live.rate.source")].spacing(6);
+        if let Some(rate) = source_rate {
+            rates = rates.push(container(rate_button(rate_label(rate), rate.clone())).id("live.rate.preferred"));
+            if let Some(denominator) = rate.denominator.checked_mul(2) {
+                let half = SourceRate { numerator:rate.numerator, denominator };
+                rates = rates.push(container(rate_button(rate_label(&half), half)).id("live.rate.half"));
+            }
+        }
+        let mut custom = iced::widget::text_input("FPS or fraction", &self.custom_rate);
+        if settings_edit_available { custom = custom.on_input(Message::CustomRate); }
+        let apply_rate = parse_rate(&self.custom_rate).filter(|_|settings_edit_available).map(Message::Rate);
+        let preset_task = draft.filter(|s| s.modelsource == ModelSelectionSource::Canonical).and_then(|settings| crate::generated::RFDETR_PRESET_CATALOG.iter()
             .find(|preset| preset.presetname.as_ref() == settings.request.presetname).map(|preset| preset.task));
-        let ready = model.live_snapshot.as_ref().filter(|snapshot| snapshot.modelphase == LiveModelPhase::Ready);
+        let ready = ready_model(model.live_snapshot.as_ref(), settings.draft.as_ref());
+        let admitted_task = ready.map(admitted_task);
         let masks = ready.map_or(preset_task == Some(ModelTask::Segmentation), |snapshot| snapshot.modelmasks);
         let skeletons = ready.map_or(preset_task == Some(ModelTask::Keypoints), |snapshot| snapshot.modelkeypoints);
+        let mut card = crate::view::workflow::model_card::State::from_settings(
+            crate::generated::FeatureId::Live, settings.draft.as_ref(), None, settings_edit_available, false, false);
+        card.admitted_task = admitted_task;
         let engine_choices = crate::generated::INFERENCE_ARTIFACT_KIND_VALUES.iter().fold(row![].spacing(6), |choices, &engine| {
             let (name, id) = match engine {
                 InferenceArtifactKind::Weights => ("Native", "live.engine.native"),
@@ -200,9 +257,15 @@ impl Component {
                     "Choose a capture source.",
                     column![
                         source_choices,
+                        status_text("Frame rate"), rates,
+                        row![custom, container(button("Set cap").on_press_maybe(apply_rate)).id("live.rate.apply")].spacing(6),
+                        status_text({
+                            let policy = cap.map_or_else(|| "Source controlled".to_owned(), |r| format!("Cap {}", rate_label(r)));
+                            negotiated.map_or_else(|| policy.clone(), |rate| format!("{policy} · Negotiated {}", rate_label(rate)))
+                        }),
                         status_text(match self.source {
-                            LiveSource::Screen => format!("Select a monitor at Start · {requested_fps} fps"),
-                            LiveSource::VideoDevice => format!("Requested viewport · {} × {} · {requested_fps} fps", model.window_width, model.window_height),
+                            LiveSource::Screen => "Select a monitor at Start".to_owned(),
+                            LiveSource::VideoDevice => format!("Requested viewport · {} × {}", model.window_width, model.window_height),
                         }),
                         crate::view::shared::identified("live.analysis.enabled", crate::view::workflow::fields::toggle("Enable model", draft.is_some_and(|value| value.enablemodel), settings_edit_available, Message::AnalysisChanged)),
                         status_text(model.live_snapshot.as_ref().map_or_else(|| state_label.to_owned(),
@@ -212,9 +275,7 @@ impl Component {
                     .spacing(8),
                 )
             ),
-            self.model_card.view_with(crate::view::workflow::model_card::State::from_settings(
-                crate::generated::FeatureId::Live, settings.draft.as_ref(), None, settings_edit_available, false, false
-            ), options.into(), Message::Model),
+            self.model_card.view_with(card, options.into(), Message::Model),
             crate::view::workflow::primary_action(
                 crate::generated::FeatureId::Live,
                 model.primary_action_active(crate::generated::FeatureId::Live),
@@ -416,6 +477,11 @@ impl Component {
                     crate::generated::edit_workflowsliveenablemodel(draft, value)
                 })?,
             ),
+            Message::CustomRate(value) => { self.custom_rate = value; return Ok(None); }
+            Message::Rate(rate) => Outcome::SettingsEdited(settings.edit_group(crate::view::settings::EditCadence::Immediate, |draft| [
+                crate::generated::edit_workflowsliveratecapnumerator(draft, rate.numerator),
+                crate::generated::edit_workflowsliveratecapdenominator(draft, rate.denominator)
+            ])?),
             Message::Engine(value) => Outcome::SettingsEdited(settings.edit(crate::view::settings::EditCadence::Immediate, |draft| crate::generated::edit_workflowsliveengine(draft, value))?),
             Message::Confidence(value) => Outcome::SettingsEdited(settings.edit(crate::view::settings::EditCadence::Debounced, |draft| crate::generated::edit_workflowslivedisplayconfidence(draft, value))?),
             Message::Uncertainty(value) => Outcome::SettingsEdited(settings.edit(crate::view::settings::EditCadence::Immediate, |draft| crate::generated::edit_workflowslivedisplayuncertainty(draft, value))?),
@@ -533,6 +599,50 @@ mod tests {
             assert!(controls.preview && controls.rectangle && controls.focused);
             assert!(!controls.workspace && !controls.aspect);
         }
+    }
+
+    #[test]
+    fn explicit_rate_entry_preserves_exact_fractional_caps() {
+        for (text,numerator,denominator) in [("60000/1001",60000,1001),("29.97",2997,100),(".5",5,10),("48",48,1)] {
+            assert_eq!(parse_rate(text), Some(SourceRate { numerator, denominator }));
+        }
+        for invalid in ["", "0", "0/1", "1/0", "-1", "NaN", "1.2.3"] { assert!(parse_rate(invalid).is_none()); }
+    }
+
+    #[test]
+    fn live_model_card_shows_the_admitted_custom_task_and_catalog_tasks() {
+        use crate::generated::{FeatureId, RFDETR_PRESET_CATALOG};
+        let mut card = crate::view::workflow::model_card::State::from_settings(FeatureId::Live, None, None, true, false, false);
+        let detection = RFDETR_PRESET_CATALOG.iter().find(|p| p.task == ModelTask::Detection).unwrap();
+        let segmentation = RFDETR_PRESET_CATALOG.iter().find(|p| p.task == ModelTask::Segmentation).unwrap();
+        assert!(card.task_summary(detection).starts_with("Detection · "));
+        assert!(card.task_summary(segmentation).starts_with("Segmentation · "));
+        card.source = ModelSelectionSource::Custom;
+        let mut snapshot = crate::view_model::test_support::screen_editing();
+        snapshot.running = true;
+        snapshot.modelkeypoints = true;
+        let mut draft = crate::view_model::test_support::bootstrapped().settings_snapshot.unwrap().settingsstate;
+        draft.workflows.live.modelsource = ModelSelectionSource::Custom;
+        draft.workflows.live.enablemodel = true;
+        draft.workflows.live.request.weightspath = "/custom/keypoints.pt".into();
+        snapshot.admittedmodel = Some(crate::generated::LiveModelSelection {
+            selection: crate::generated::project_model_settings(&draft, FeatureId::Live).unwrap(),
+            engine: draft.workflows.live.engine,
+        });
+        for phase in [LiveModelPhase::Preparing, LiveModelPhase::Ready, LiveModelPhase::Failed] {
+            snapshot.modelphase = phase;
+            card.admitted_task = ready_model(Some(&snapshot), Some(&draft)).map(admitted_task);
+            assert_eq!(card.task_summary(detection), if phase == LiveModelPhase::Ready { "Keypoints · Custom artifact" } else { "Custom artifact" });
+        }
+        snapshot.modelphase = LiveModelPhase::Ready;
+        draft.workflows.live.display.confidence = 0.9;
+        draft.workflows.live.ratecap.numerator = 30;
+        assert!(ready_model(Some(&snapshot), Some(&draft)).is_some());
+        draft.workflows.live.engine = InferenceArtifactKind::TensorRt;
+        assert!(ready_model(Some(&snapshot), Some(&draft)).is_none());
+        draft.workflows.live.engine = snapshot.admittedmodel.as_ref().unwrap().engine;
+        draft.workflows.live.request.weightspath = "/replacement.pt".into();
+        assert!(ready_model(Some(&snapshot), Some(&draft)).is_none());
     }
 
     #[test]

@@ -1,5 +1,6 @@
 #pragma once
 #include "audit_facts.h"
+#include "audit_replay.h"
 #include <nlohmann/json.hpp>
 #include <cstddef>
 #include <cstdint>
@@ -66,6 +67,9 @@ struct SurfaceAudit final {
   std::optional<MetadataReceipt> metadata;
  };
  struct SurfaceState final {
+  std::shared_ptr<AuditReplay> history;
+  std::size_t archived_attempts{}, archived_publications{}, archived_missing_receipts{}, archived_missing_transfers{}, archived_sampleable{}, archived_release_only{}, archived_reads{};
+  std::uint64_t touched{};
   std::uint64_t generation = 0U;
   std::uint64_t width = 0U;
   std::uint64_t height = 0U;
@@ -170,10 +174,16 @@ struct SurfaceAudit final {
   std::uint64_t identity = 0U;
   std::size_t settled = 0U;
   bool abandoned = false;
+  bool pinned = false;
   std::string control;
  };
  std::map<std::string, SurfaceState, std::less<>> surfaces;
  std::vector<Draw> draws;
+ bool stream_history = false;
+ void compact(const std::string&, SurfaceState&);
+ void restore_publication(SurfaceState&,std::uint64_t,std::uint64_t);
+ void restore_operation(SurfaceState&,std::uint64_t);
+ std::uint64_t pin_submitted_draw(std::string_view control);
  std::size_t draw_limit = kAcceptanceRecordLimit;
  std::string failure;
  std::size_t browser_ordinal = 0U;
@@ -195,7 +205,6 @@ struct SurfaceAudit final {
  [[nodiscard]] std::string joined_surface_failure(const std::string& id, const SurfaceState& state) const;
  [[nodiscard]] bool evidence_settled(std::string* blocker = nullptr) const;
  void SettleScenario();
- [[nodiscard]] std::uint64_t submitted_draw_identity(std::string_view control) const;
  [[nodiscard]] bool settled_image(const nlohmann::json& graphics) const;
  [[nodiscard]] const SampleCustody* settled_draw(const Draw& draw) const;
  [[nodiscard]] const Draw* pending_fallback(const std::string& candidate) const;

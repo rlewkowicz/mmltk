@@ -280,9 +280,9 @@ TEST_CASE("Presentation switches sources while Live advances in background") {
  auto token_changed = std::make_shared<std::atomic_bool>(false);
  LiveSystem live{kDevice, test_live_runtime_factory(backend, captures, token_changed), [&live_events](LiveSystem::event_type) { live_events.Advance(); }};
  CHECK_FALSE(live.BorrowFrame().valid());
- const auto admitted_live = live.Start({.source = LiveSource::VideoDevice, .extent = {80U, 45U}, .frames_per_second = 120U});
+ const auto admitted_live = live.Start({.source = LiveSource::VideoDevice, .extent = {80U, 45U}, .rate_cap = {120, 1}});
  CHECK(admitted_live.revision != 0U);
- CHECK_THROWS_AS(live.Start({.source = LiveSource::VideoDevice, .extent = {80U, 45U}, .frames_per_second = 120U}), contracts::BusyError);
+ CHECK_THROWS_AS(live.Start({.source = LiveSource::VideoDevice, .extent = {80U, 45U}, .rate_cap = {120, 1}}), contracts::BusyError);
  REQUIRE(live_events.Wait([&] { return live.snapshot().completed_frames >= 2U; }));
  REQUIRE(live.BorrowFrame().valid());
  CHECK(live.snapshot().revision > admitted_live.revision);
@@ -406,7 +406,7 @@ TEST_CASE("Explore Annotation Live and Upscale endpoints complete retained works
   kDevice, RuntimeFactory(0, backend, gpu::ImageProductLayout::CleanAndSemantic, [captures] { return std::make_unique<TestLiveAlgorithm>(captures); }, 1U, fixture::FakeWorkspaceFinalizer(backend)),
   [&](LiveSystem::event_type) { live_events.Advance(); }
  };
- static_cast<void>(live.Start({.source = LiveSource::VideoDevice, .extent = {32U, 32U}, .frames_per_second = 120U}));
+ static_cast<void>(live.Start({.source = LiveSource::VideoDevice, .extent = {32U, 32U}, .rate_cap = {120, 1}}));
  REQUIRE(live_events.Wait([&] { return live.snapshot().completed_frames != 0U; }));
  static_cast<void>(live.Stop());
  REQUIRE(live_events.Wait([&] { return !live.snapshot().running; }));

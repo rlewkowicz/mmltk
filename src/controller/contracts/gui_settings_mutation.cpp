@@ -234,17 +234,14 @@ void apply_compiled_directory_defaults(TrainViewState& train) {
  train.request.train_compiled_path = directory / "train.bin";
  train.request.val_compiled_path = effective_train_validation_path(train);
 }
-template <class Selection>
-void normalize_canonical_source_transition(const Selection& installed, Selection& candidate) noexcept {
- if (installed.model_source != ModelSelectionSource::Canonical && candidate.model_source == ModelSelectionSource::Canonical) { candidate.model_input = ModelArtifactInputKind::Weights; }
-}
 void normalize_canonical_source_transitions(const GuiSettingsState& installed, GuiSettingsState& candidate) noexcept {
- normalize_canonical_source_transition(installed.workflows.train, candidate.workflows.train);
- normalize_canonical_source_transition(installed.workflows.validate, candidate.workflows.validate);
- normalize_canonical_source_transition(installed.workflows.predict, candidate.workflows.predict);
- normalize_canonical_source_transition(installed.workflows.live, candidate.workflows.live);
- normalize_canonical_source_transition(installed.workflows.annotate, candidate.workflows.annotate);
- normalize_canonical_source_transition(installed.workflows.export_state, candidate.workflows.export_state);
+ mmltk::frameworks::reflection::visit_materialized_members<WorkflowSettingsState>([&]<class Workflow>(const auto&) {
+  if constexpr (ModelArtifactSelectionView<typename Workflow::member_type>) {
+   const auto& old = installed.workflows.*Workflow::pointer;
+   auto& next = candidate.workflows.*Workflow::pointer;
+   if (old.model_source != ModelSelectionSource::Canonical && next.model_source == ModelSelectionSource::Canonical) next.model_input = ModelArtifactInputKind::Weights;
+  }
+ });
 }
 void apply_output_selections(GuiSettingsState& candidate, const std::span<const std::string_view> supplied_paths) {
  using namespace mmltk::frameworks::reflection;

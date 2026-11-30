@@ -199,11 +199,11 @@ public:
   };
   if (!private_bus.empty()) configure("DBUS_SESSION_BUS_ADDRESS", private_bus.c_str());
   configure("MMLTK_RUN_WORKSPACE_WAYLAND_MODEL_PIXELS", private_bus.empty() ? "0" : "1");
-  if (viewer_scenario == "scratch") {
+  if (viewer_scenario == "scratch" || viewer_scenario == "live-screen" || viewer_scenario == "live-screen-masks") {
    const char* inherited_path = std::getenv("PATH");
-   const std::string scratch_path = (working_directory / "fixture-bin").string() + ":" + (inherited_path ? inherited_path : "/usr/bin:/bin");
-   configure("MMLTK_REPO_ROOT", working_directory.c_str());
-   configure("PATH", scratch_path.c_str());
+   const std::string chooser_path = (working_directory / "fixture-bin").string() + ":" + (inherited_path ? inherited_path : "/usr/bin:/bin");
+   if (viewer_scenario == "scratch") configure("MMLTK_REPO_ROOT", working_directory.c_str());
+   configure("PATH", chooser_path.c_str());
   }
   configure("MMLTK_LOG_LEVEL", logging ? "trace" : nullptr);
   configure("MMLTK_LOG_FILE", logging ? artifact_sibling(diagnostics, "-application.log").c_str() : nullptr);
@@ -614,10 +614,20 @@ WaylandSession::WaylandSession(std::shared_ptr<PreparedWaylandInputs> inputs, co
  initial_settings.workflows.explore.h2d_dataloader = h2d;
  initial_settings.workflows.train.request.h2d_dataloader = h2d;
  if (profile_ == "workflows" || profile_ == "workflows-oom" || profile_ == "keypoints") inputs_->workflows(profile_ == "keypoints").Configure(initial_settings, working.path());
- if (profile_ == "live-screen") {
+ if (profile_ == "live-screen" || profile_ == "live-screen-masks") {
   const auto& screen_inputs = inputs_->workflows(true);
   screen_inputs.Configure(initial_settings, working.path());
-  initial_settings.workflows.live.request.onnx_path = screen_inputs.alternate_model();
+  auto& live = initial_settings.workflows.live;
+  testsupport::install_file_chooser(working.path());
+  const bool masks = profile_ == "live-screen-masks";
+  if (masks) { live.display.boxes=false; live.display.labels=false; }
+  const auto artifact = masks ? screen_inputs.mask_weights(working.path()) : screen_inputs.weights();
+  std::ofstream(working.path() / "dialog-file") << artifact.string() << '\n';
+  live.model_source = controller::contracts::ModelSelectionSource::Canonical;
+  live.request.weights_path.clear();
+  live.request.onnx_path.clear();
+  live.model_input = controller::contracts::ModelArtifactInputKind::Weights;
+  live.engine = backend::models::rfdetr::InferenceArtifactKind::Weights;
  }
  if (profile_.starts_with("live-screen") && profile_ != "live-screen-host") {
   namespace fixture = backend::media::capture::test_support;
@@ -635,6 +645,7 @@ WaylandSession::WaylandSession(std::shared_ptr<PreparedWaylandInputs> inputs, co
     SKIP("CUDA device has no matching DRM render node for the DMA-BUF producer");
    }
   }
+  if (profile_ == "live-screen") monitor_.stationary = false;
   options.pattern = monitor_;
   try {
    screen_ = std::make_unique<fixture::ScreenCaptureFixture>(std::move(options));
@@ -662,6 +673,7 @@ WaylandSession::WaylandSession(std::shared_ptr<PreparedWaylandInputs> inputs, co
  browser_cursor_ = std::make_unique<JsonLineCursor>(firefox_log, 0U, JsonLineCursor::Format::FirefoxText);
 }
 void WaylandSession::ConsumeRecords(const bool final) {
+ if (profile_.starts_with("live-screen")) screen_log_.observe(artifact_sibling(diagnostics, "-application.log"));
  native_cursor_->consume(native, [&](const auto& record) {
   browser.consume_native_gpu(record);
   if (profile_.starts_with("live-screen")) screen_audit_.native(record);
@@ -713,9 +725,11 @@ int WaylandSession::PollEvents(std::array<pollfd, 4U>& events) const {
  return ready;
 }
 void WaylandSession::RunWorkflows() {
+ surface_audit.stream_history = profile_.starts_with("live-screen");
+ browser.retain_surface_reports = !surface_audit.stream_history;
  if (profile_ == "keypoints") surface_audit.draw_limit = kAcceptanceRecordLimit * mmltk::backend::models::rfdetr::kPresetCatalog.size();
  std::unique_ptr<mmltk::testsupport::WorkflowArtifactMutation> artifacts;
- if (profile_ == "keypoints") artifacts = std::make_unique<mmltk::testsupport::WorkflowArtifactMutation>(working.path(), inputs_->workflows(true).alternate_model());
+ if (profile_ == "keypoints") artifacts = std::make_unique<mmltk::testsupport::WorkflowArtifactMutation>(working.path(), inputs_->workflows(true).alternate_model(), inputs_->workflows(true).empty_model());
  auto& process = *process_;
  arm_timerfd(deadline.get(), kWaylandStartupDeadline, "workflow browser startup");
  std::size_t progress = 0U;
@@ -734,8 +748,9 @@ void WaylandSession::RunWorkflows() {
   if (browser.phase_progress_revision != progress || (browser.phase_progress_class == "work" && browser.work_progress_revision != work_progress)) {
    progress = browser.phase_progress_revision;
    work_progress = browser.work_progress_revision;
+   const bool preparing = profile_.starts_with("live-screen") && (browser.phase_progress_name.contains("Onnx") || browser.phase_progress_name.contains("TensorRt") || browser.phase_progress_name.contains("Center"));
    const bool chooser = profile_ == "live-screen-host" && browser.phase_progress_name.contains("Initial");
-   arm_timerfd(deadline.get(), chooser ? std::chrono::seconds{120} : browser.phase_progress_class == "work" ? kWaylandWorkDeadline : kWaylandInteractionDeadline, "workflow phase progress");
+   arm_timerfd(deadline.get(), chooser ? std::chrono::seconds{120} : preparing ? std::chrono::minutes{10} : browser.phase_progress_class == "work" ? kWaylandWorkDeadline : kWaylandInteractionDeadline, "workflow phase progress");
   }
   std::array<pollfd, 4U> waits;
   const int ready = PollEvents(waits);
@@ -790,13 +805,13 @@ void WaylandSession::RunWorkflows() {
      REQUIRE_FALSE(native.expected_live_artifact_failure);
      // The refusal frame must be sampled while the fixture artifact is absent.
      REQUIRE(browser.keypoint_pixels.contains("live-failure-raw"));
-     REQUIRE(browser.keypoint_pixels.contains("live-zero-detections"));
+     REQUIRE(browser.keypoint_pixels.contains("live-filtered-detections"));
      const auto& retained = browser.keypoint_pixels.at("live-failure-raw");
      REQUIRE(retained.value("current_receipt", false));
      REQUIRE(retained.value("matched", false));
-     REQUIRE(retained.at("a").get<std::uint64_t>() > browser.keypoint_pixels.at("live-zero-detections").at("a").get<std::uint64_t>());
-     REQUIRE(retained.at("drawn_source") == retained.at("a"));
-     REQUIRE(retained.at("drawn_presentation") == retained.at("b"));
+     REQUIRE(scalar(retained,"a") > scalar(browser.keypoint_pixels.at("live-filtered-detections"),"a"));
+     REQUIRE(scalar(retained,"drawn_source") == scalar(retained,"a"));
+     REQUIRE(scalar(retained,"drawn_presentation") == scalar(retained,"b"));
     }
     artifacts->Apply(index);
     REQUIRE(process.command_explore(static_cast<std::uint8_t>(Command::ArtifactMutationReady)));
@@ -837,7 +852,7 @@ void WaylandSession::RunWorkflows() {
   } else {
    REQUIRE(profile_ == "live-screen-host");
    ScreenAudit stop;
-   stop.read_application(artifact_sibling(diagnostics, "-application.log"));
+   stop.read_application(screen_log_);
    auto evidence = stop.portal_evidence(true);
    REQUIRE(process.pidfd() >= 0);
    std::array<pollfd, 1> child{{{.fd = process.pidfd(), .events = POLLIN, .revents = 0}}};
@@ -860,12 +875,12 @@ void WaylandSession::RunWorkflows() {
   CHECK(
    (workflow_steps_ == std::set<std::string>{
                         "keypoint-compile", "keypoint-explore", "keypoint-explore-edit-save", "keypoint-train-oks", "keypoint-validate-oks", "keypoint-validate", "keypoint-export", "keypoint-predict",
-                        "keypoint-predict-upscale", "keypoint-predict-edit-save", "live-capture-only", "live-production-analysis", "keypoint-live-edit-save", "live-zero-detections",
+                        "keypoint-predict-upscale", "keypoint-predict-edit-save", "live-capture-only", "live-production-analysis", "keypoint-live-edit-save", "live-filtered-detections", "live-filtered-document", "live-empty-document", "live-zero-detections",
                         "live-model-failed", "live-new-model-restart", "model-pe-selection", "model-keypoint-selection", "live-preset-selected", "live-failure-raw", "live-upscale",
                         "live-import-clean", "keypoint-live-upscale-edit-save", "catalog-pe-predict", "catalog-pe-image", "catalog-keypoint-train-oks", "model-catalog-selection", "catalog-predict"
                        }));
   CHECK((workflow_pixels_ == std::set<std::string>{
-                              "keypoint-explore", "keypoint-validate", "keypoint-predict", "keypoint-predict-upscale", "live-capture-only", "live-production-analysis", "live-zero-detections",
+                              "keypoint-explore", "keypoint-validate", "keypoint-predict", "keypoint-predict-upscale", "live-capture-only", "live-production-analysis", "live-filtered-detections", "live-zero-detections",
                               "live-new-model-restart", "live-failure-raw", "live-upscale", "live-import-clean", "catalog-pe-image"
                              }));
   REQUIRE(browser.keypoint_pixels_complete());
@@ -959,7 +974,7 @@ void WaylandSession::RunWorkflows() {
  CHECK_FALSE(native.worker_failed);
  CHECK_FALSE(browser_failed_);
  if (profile_.starts_with("live-screen")) {
-  screen_audit_.read_application(artifact_sibling(diagnostics, "-application.log"));
+  screen_audit_.read_application(screen_log_, profile_ == "live-screen" || profile_ == "live-screen-masks" ? &monitor_ : nullptr);
   screen_audit_.check(profile_, acceptance_log, surface_audit, monitor_, screen_ ? screen_->observations() : backend::media::capture::test_support::ScreenFixtureObservations{});
  }
 }

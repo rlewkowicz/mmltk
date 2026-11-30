@@ -43,7 +43,7 @@ mmltk_register_private_headers(
     detail/workspace_frame_signal.h)
 target_include_directories(mmltk_backend_media_live PRIVATE ${CMAKE_CURRENT_SOURCE_DIR})
 target_link_libraries(mmltk_backend_media_live
-    PUBLIC
+    PUBLIC mmltk::backend::media::declarations
         mmltk::backend::imaging::annotation
         mmltk::backend::imaging::primitives
         mmltk::backend::media::capture

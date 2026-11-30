@@ -90,6 +90,8 @@ struct ScreenCaptureSession::Impl {
 ScreenCaptureSession::ScreenCaptureSession(ScreenCaptureOptions options, std::stop_token token) : impl_(std::make_unique<Impl>(std::move(options), token)) {}
 ScreenCaptureSession::~ScreenCaptureSession() = default;
 CaptureSessionIdentity ScreenCaptureSession::identity() const noexcept { return impl_->stream.identity(); }
+void ScreenCaptureSession::set_rate_cap(SourceRate rate) { impl_->stream.set_rate_cap(rate); }
+SourceCadence ScreenCaptureSession::rates() const { return impl_->stream.rates(); }
 bool ScreenCaptureSession::authorized() const noexcept { return impl_->authorized.load(); }
 std::optional<ScreenGeometry> ScreenCaptureSession::geometry() const { return impl_->stream.geometry(); }
 ScreenFrameLease ScreenCaptureSession::acquire(std::uint64_t after) const { return stopping() ? ScreenFrameLease{} : impl_->stream.acquire(after); }

@@ -230,17 +230,25 @@ test('missing physical receipts fail closed before scheduling or sampling', t =>
   assert.equal(results.length, 5, 'all once callbacks have already retired');
 });
 
-test('same-frame geometry change rejects old pixel work and admits the replacement', t => {
+for (const source of [7, 2n ** 53n + 3n]) test(`same-frame geometry change rejects old pixel work and admits the replacement, revision=${source}`, t => {
   const f = canvasFixture(t, true);
+  const presentation = typeof source === 'bigint' ? source + 4n : 11;
   const results = [];
-  const pixels = () => browser.mmltkIntegrationAtlasPixels(browser.mmltkIntegrationProbe(gallery), [0, 0, 8, 8], [0], '{}', 7, 11, (...values) => results.push(values));
-  browser.mmltkIntegrationReceipt(gallery, 'geometry-A', 7, 11);
+  const pixels = (selectedSource = source, selectedPresentation = presentation) => browser.mmltkIntegrationAtlasPixels(
+    browser.mmltkIntegrationProbe(gallery), [0, 0, 8, 8], [0], '{}', selectedSource, selectedPresentation, (...values) => results.push(values));
+  browser.mmltkIntegrationReceipt(gallery, 'geometry-A', source, presentation);
   pixels();
-  browser.mmltkIntegrationReceipt(gallery, 'geometry-B', 7, 11);
+  browser.mmltkIntegrationReceipt(gallery, 'geometry-B', source, presentation);
   pixels();
   f.flushFrames();
   assert.deepEqual(results, [['invalidated', 0, 0], ['observed', 1, 1]]);
   assert.equal(f.allocations.reads, 1);
+  for (const [wrongSource, wrongPresentation] of [[BigInt(source) + 1n, presentation], [source, BigInt(presentation) + 1n]]) {
+    pixels(wrongSource, wrongPresentation);
+    f.flushFrames();
+    assert.deepEqual(results.at(-1), ['invalidated', 0, 0]);
+    assert.equal(f.allocations.reads, 1, 'adjacent revisions never sample the accepted image');
+  }
   pixels();
   f.css.x = 17;
   f.flushFrames();
@@ -1759,25 +1767,34 @@ test('screen canvas evidence retains source coordinates and expires with its GPU
   const key = `selected draw ${revision}`;
   const fields = `{"session":${revision+1n},"input":${previous},"product":${revision},"presentation":${revision+2n},"coordinates":${revision+3n},"graphics":{"frame_revision":${revision}}}`;
   const outcomes = [];
-  const probe = host => browser.mmltkIntegrationScreenPixels(browser.mmltkIntegrationProbe(control),
+  const probe = (host, receipt = browser.mmltkIntegrationProbe(control)) => browser.mmltkIntegrationScreenPixels(receipt,
     key,'Initial',fields,facts,image,crop,[],[],host,(...outcome) => outcomes.push(outcome));
-  const draw = selected => browser.mmltkIntegrationReceipt(control, selected, Number(revision), 11);
+  const draw = selected => browser.mmltkIntegrationReceipt(control, selected, revision, 11n);
   draw(key);
   probe(false);
+  assert.equal(outcomes.pop()[0],'observed', 'the submitted canvas is sampled before a newer draw can replace it');
+  assert.equal(f.frames.length,0);
+  const sampled = {...f.allocations};
+  const replaced = browser.mmltkIntegrationProbe(control);
   draw(`selected draw ${previous}`);
   f.flushFrames();
+  assert.equal(outcomes.length,0, 'later draws do not invalidate a completed observation');
+  probe(false, replaced);
   assert.equal(outcomes.pop()[0],'invalidated');
   probe(false); // The replacement was already mounted when this stale request arrived.
   assert.equal(outcomes.pop()[0],'invalidated');
-  assert.equal(f.allocations.copies,0);
+  assert.equal(f.allocations.copies,sampled.copies);
+  assert.equal(f.allocations.reads,sampled.reads);
 
   draw(key);
-  probe(false);
+  const resized = browser.mmltkIntegrationProbe(control);
   const originalQuery = document.querySelector;
   document.querySelector = () => ({...f.canvas});
+  probe(false, resized);
   f.flushFrames();
   assert.equal(outcomes.pop()[0],'invalidated');
-  assert.equal(f.allocations.reads,0);
+  assert.equal(f.allocations.copies,sampled.copies);
+  assert.equal(f.allocations.reads,sampled.reads);
   document.querySelector = originalQuery;
 
   draw(key);
@@ -1787,7 +1804,7 @@ test('screen canvas evidence retains source coordinates and expires with its GPU
   assert.equal(outcomes.pop()[0],'observed');
   const record = f.reports.find(r => r.event === 'integration.screen.draw');
   assert.ok(f.lines.at(-1).includes(fields.slice(1,-1)));
-  assert.equal(f.allocations.copies,1);
+  assert.equal(f.allocations.copies,2);
   assert.deepEqual(new Set(record.samples.map(p => p[2])),new Set(['clean','shaded','handle']));
   for (const [x,y] of record.samples) assert.ok(x>=0 && y>=0 && x<1024 && y<768);
 

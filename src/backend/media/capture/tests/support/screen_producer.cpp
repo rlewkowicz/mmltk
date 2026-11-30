@@ -69,6 +69,7 @@ struct ScreenProducer::Impl {
  bool targeted{};
  std::atomic_bool serial_route{}, registered{};
  spa_source* cadence{};
+ SourceRate negotiated_rate{};
  spa_hook registry_hook{}, stream_hook{}, core_hook{}, link_hook{}, consumer_hook{};
  std::mutex mutex;
  std::condition_variable ready;
@@ -110,9 +111,11 @@ struct ScreenProducer::Impl {
   spa_pod_frame frame{};
   spa_pod_builder_push_object(&b, &frame, SPA_TYPE_OBJECT_Format, SPA_PARAM_EnumFormat);
   const spa_rectangle size{pattern.width, pattern.height};
-  const spa_fraction rate{30, 1};
+  const spa_fraction rate{pattern.rate.numerator, pattern.rate.denominator}, low{0,1};
   spa_pod_builder_add(&b, SPA_FORMAT_mediaType, SPA_POD_Id(SPA_MEDIA_TYPE_video), SPA_FORMAT_mediaSubtype, SPA_POD_Id(SPA_MEDIA_SUBTYPE_raw), SPA_FORMAT_VIDEO_format, SPA_POD_Id(packed),
-   SPA_FORMAT_VIDEO_size, SPA_POD_Rectangle(&size), SPA_FORMAT_VIDEO_framerate, SPA_POD_Fraction(&rate), 0);
+   SPA_FORMAT_VIDEO_size, SPA_POD_Rectangle(&size), 0);
+  if (pattern.variable_rate) spa_pod_builder_add(&b, SPA_FORMAT_VIDEO_framerate, SPA_POD_Fraction(&low), SPA_FORMAT_VIDEO_maxFramerate, SPA_POD_CHOICE_RANGE_Fraction(&rate,&low,&rate), 0);
+  else spa_pod_builder_add(&b, SPA_FORMAT_VIDEO_framerate, SPA_POD_CHOICE_RANGE_Fraction(&rate,&low,&rate), 0);
   if (with_modifier) {
    spa_pod_builder_prop(&b, SPA_FORMAT_VIDEO_modifier, SPA_POD_PROP_FLAG_MANDATORY);
    spa_pod_builder_long(&b, DRM_FORMAT_MOD_LINEAR);
@@ -139,6 +142,10 @@ struct ScreenProducer::Impl {
  }
  void configure(const spa_pod* param) {
   stationary_frame_sent = false;
+  spa_video_info_raw raw{};
+  check(spa_format_video_raw_parse(param, &raw) == 0, "read fixture negotiated rate");
+  const auto offered = raw.framerate.num ? raw.framerate : raw.max_framerate;
+  negotiated_rate = SourceRate::from(offered.num, offered.denom);
   dma = spa_pod_find_prop(param, nullptr, SPA_FORMAT_VIDEO_modifier) != nullptr;
   pw_log_debug("{\"event\":\"test.screen.fixture.format\",\"width\":%u,\"height\":%u,\"dma\":%u}", pattern.width, pattern.height, unsigned(dma.load()));
   alignas(8) std::array<std::uint8_t, 1024> storage{};
@@ -399,7 +406,9 @@ struct ScreenProducer::Impl {
    callbacks.state_changed = [](void* data, pw_stream_state, pw_stream_state state, const char* stream_error) {
     handle(data, [&](Impl& s) {
      if (state == PW_STREAM_STATE_ERROR && !s.retiring) s.fail(stream_error ? stream_error : "producer failed");
-     const timespec start{0, 1}, interval{0, 33333333};
+     const auto rate = s.negotiated_rate.numerator ? s.negotiated_rate : s.pattern.rate;
+     const auto ns = (1000000000ULL * rate.denominator) / rate.numerator;
+     const timespec start{0, 1}, interval{static_cast<time_t>(ns / 1000000000), static_cast<long>(ns % 1000000000)};
      bool running = state == PW_STREAM_STATE_STREAMING;
      pw_loop_update_timer(pw_thread_loop_get_loop(s.loop), s.cadence, running ? const_cast<timespec*>(&start) : nullptr, running ? const_cast<timespec*>(&interval) : nullptr, false);
     });

@@ -142,11 +142,16 @@ function sameGeometry(left, right) {
   return !!left.canvas && left.canvas === right.canvas && left.width === right.width &&
     left.height === right.height && left.css.every((value, index) => value === right.css[index]);
 }
+function matchesFrame(drawn, source, presentation) {
+  return !!drawn && drawn.sourceRevision === BigInt(source) &&
+    drawn.presentationRevision === BigInt(presentation);
+}
 export function mmltkIntegrationReceipt(control, key, sourceRevision, presentationRevision) {
   if (!integrationState) return;
   const previous = integrationState.integrationSurfaceDraws.get(control), geometry = canvasGeometry();
   if (previous?.key !== key || !sameGeometry(previous.geometry, geometry)) {
-    integrationState.integrationSurfaceDraws.set(control, {key, sourceRevision, presentationRevision, geometry});
+    integrationState.integrationSurfaceDraws.set(control, {key,
+      sourceRevision: BigInt(sourceRevision), presentationRevision: BigInt(presentationRevision), geometry});
   }
 }
 export function mmltkIntegrationProbe(control) {
@@ -295,8 +300,7 @@ export function mmltkIntegrationAtlasPixels(receipt, rectangles, cards, fields, 
       const canvas = document.querySelector('canvas');
       if (!canvas) throw new Error('missing WebGPU canvas');
       const drawn = integrationState.integrationSurfaceDraws.get('explore.gallery.workspace');
-      if (!drawn || drawn.sourceRevision !== sourceRevision ||
-          drawn.presentationRevision !== presentationRevision) {
+      if (!matchesFrame(drawn, sourceRevision, presentationRevision)) {
         completed('invalidated');
         return;
       }
@@ -360,7 +364,7 @@ export function mmltkIntegrationAtlasComposition(receipt, points, cards, fields,
     try {
       if (!probeCurrent(receipt)) { completed('invalidated'); return; }
       const drawn = integrationState.integrationSurfaceDraws.get('explore.gallery.workspace');
-      if (!drawn || drawn.sourceRevision !== source || drawn.presentationRevision !== presentation) { completed('invalidated'); return; }
+      if (!matchesFrame(drawn, source, presentation)) { completed('invalidated'); return; }
       const canvas = document.querySelector('canvas');
       if (!canvas) throw new Error('missing composition canvas');
       const context = canvasSnapshot(canvas);
@@ -399,7 +403,7 @@ function runBoundaryPixels({points,fields,control,source,presentation,receipt}) 
     try {
       if (!probeCurrent(receipt)) return;
       const drawn = integrationState.integrationSurfaceDraws.get(control);
-      if (!drawn || drawn.sourceRevision !== source || drawn.presentationRevision !== presentation) return;
+      if (!matchesFrame(drawn, source, presentation)) return;
       const canvas = document.querySelector('canvas');
       if (!canvas) return;
       const context = canvasSnapshot(canvas);
@@ -777,7 +781,7 @@ export function mmltkIntegrationWorkflowPixels(control, cssBounds, chart, progre
     if (integrationState !== owner) { completed('invalidated'); return; }
     if (!widget) {
       const draw = owner.integrationSurfaceDraws.get(control);
-      if (!probeCurrent(receipt) || !draw || draw.sourceRevision !== source || draw.presentationRevision !== presentation) {
+      if (!probeCurrent(receipt) || !matchesFrame(draw, source, presentation)) {
         completed('invalidated'); return;
       }
     }
@@ -980,7 +984,7 @@ export function mmltkIntegrationAnnotationPixels(receipt, cssBounds, extent, pro
   try {
     const canvas=document.querySelector('canvas');
     const drawn=integrationState.integrationSurfaceDraws.get('workflow.visual.workspace');
-    if (!canvas || !drawn || drawn.sourceRevision!==sourceRevision || drawn.presentationRevision!==presentationRevision) { completed('invalidated'); return; }
+    if (!canvas || !matchesFrame(drawn, sourceRevision, presentationRevision)) { completed('invalidated'); return; }
     const bounds = canvasPixelBounds(canvas, cssBounds, 'annotation.workspace.surface');
     const context=canvasSnapshot(canvas);
     const scale=Math.min(bounds[2]/extent[0],bounds[3]/extent[1]);
@@ -1060,7 +1064,7 @@ export function mmltkIntegrationUpscalePixels(receipt, imagePixels, buttonCss, s
       if (!probeCurrent(receipt)) { completed('invalidated'); return; }
       const canvas = document.querySelector('canvas');
       const drawn = integrationState.integrationSurfaceDraws.get('explore.detail.workspace');
-      if (!canvas || !drawn || drawn.sourceRevision !== source || drawn.presentationRevision !== presentation) {
+      if (!canvas || !matchesFrame(drawn, source, presentation)) {
         completed('invalidated'); return;
       }
       const buttonPixels = canvasPixelBounds(canvas, buttonCss, 'explore.detail.upscale');
@@ -2241,12 +2245,12 @@ export function mmltkIntegrationStatusExercise(stage, measured, focused, callbac
   paintWait.drawn();
 }
 
-export function mmltkIntegrationKeypointPixels(receipt, source, presentation, patches, region, empty, stage, oks, completed) {
+export function mmltkIntegrationKeypointPixels(receipt, source, presentation, patches, region, empty, analyzed, stage, oks, completed) {
   completed = integrationCompletion(completed);
   const owner = integrationState;
   patches = Array.from(patches); region = Array.from(region); oks = Array.from(oks);
   integrationFrame(() => integrationFrame(() => {
-    if (!owner || !probeCurrent(receipt) || receipt.drawn.sourceRevision !== source || receipt.drawn.presentationRevision !== presentation) { completed('invalidated'); return; }
+    if (!owner || !probeCurrent(receipt) || !matchesFrame(receipt.drawn, source, presentation)) { completed('invalidated'); return; }
     try {
       const canvas = document.querySelector('canvas');
       if (!canvas || region.length !== 4 || !region.every(Number.isFinite) || patches.length % 7 !== 0 || !patches.every(Number.isFinite)) throw new Error('invalid paired keypoint probe');
@@ -2330,7 +2334,7 @@ export function mmltkIntegrationKeypointPixels(receipt, source, presentation, pa
         for (let i=4; i<pixels.length; i+=4) if (Math.max(Math.abs(pixels[i]-pixels[0]),Math.abs(pixels[i+1]-pixels[1]),Math.abs(pixels[i+2]-pixels[2])) > 24) ++oksPixels;
         if (oksPixels < 12) throw new Error('OKS result has no rendered text');
       }
-      report({event:'integration.workflow.pixels', control:receipt.control, detail:stage, a:String(source), b:String(presentation), c:String(sampled), d:String(matched), matched:true, native_joints:cleanImport ? 0 : patches.length/7, source_samples:cleanImport || catalogImage ? sampled : 0, clean_import:cleanImport, catalog_image:catalogImage, variation, analyzed_empty:empty, oks_pixels:oksPixels, current_receipt:probeCurrent(receipt), drawn_source:String(receipt.drawn.sourceRevision), drawn_presentation:String(receipt.drawn.presentationRevision)});
+      report({event:'integration.workflow.pixels', control:receipt.control, detail:stage, a:String(source), b:String(presentation), c:String(sampled), d:String(matched), matched:true, native_joints:cleanImport ? 0 : patches.length/7, source_samples:cleanImport || catalogImage ? sampled : 0, clean_import:cleanImport, catalog_image:catalogImage, variation, analyzed_empty:empty && analyzed, analyzed, oks_pixels:oksPixels, current_receipt:probeCurrent(receipt), drawn_source:String(receipt.drawn.sourceRevision), drawn_presentation:String(receipt.drawn.presentationRevision)});
       completed('observed', sampled, matched);
     } catch (error) { report({event:'integration.keypoint.failed', detail:String(error), control:stage}); completed('failed'); }
   }));
@@ -2413,7 +2417,7 @@ export function mmltkIntegrationScreenPixels(receipt, key, stage, fields, facts,
       if (!current()) { completed('invalidated'); return; }
       report({event:'integration.screen.draw',stage,control:receipt.control,
         analyzed:!!analyzed,extent:[sw,sh],sampled:[ox,oy,w,h],image,crop,preview:!!preview,
-        bounds:[bw,bh],scale,dpr:window.devicePixelRatio,host,samples,boxes,skeleton_bounds:skeletonBounds}, fields);
+        bounds:[bw,bh],scale,dpr:window.devicePixelRatio,host,samples,boxes:host?[]:boxes,skeleton_bounds:host?[]:skeletonBounds}, fields);
       completed('observed',1,1);
     } catch (error) {
       if (!current()) { completed('invalidated'); return; }
@@ -2421,6 +2425,7 @@ export function mmltkIntegrationScreenPixels(receipt, key, stage, fields, facts,
       completed('failed',0,0);
     }
   };
-  if (host) sample();
-  else integrationFrame(() => integrationFrame(sample));
+  // The supplied receipt already names the submitted draw. Read the canvas
+  // before the next refresh can replace a continuously advancing Live frame.
+  sample();
 }

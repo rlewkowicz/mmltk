@@ -158,6 +158,7 @@ if(BUILD_RFDETR_NATIVE)
         mmltk_workspace_wayland_integration
         tests/workflow_wayland_inputs.h
         tests/wayland/session.h
+        tests/wayland/audit_replay.h
         tests/wayland/artifact_cursor.h
         tests/wayland/audit_facts.h
         tests/wayland/surface_audit.h

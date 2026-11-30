@@ -1,4 +1,5 @@
 #pragma once
+#include "arrival_rate_limit.h"
 #include "src/backend/media/capture/capture_session.h"
 #include "src/frameworks/gpu/memory/pinned_host_buffer.h"
 #include "src/common/system/numa_memory.h"
@@ -96,6 +97,7 @@ struct CaptureSession::Impl {
  Status set_capture_region(CaptureRegion region);
  CaptureRegion snapshot_capture_region() const;
  CaptureFormatInfo snapshot_format() const;
+ void set_rate_cap(SourceRate);
  Status try_take_filled(FilledCaptureSlotLease* out_lease);
  Status mark_h2d_completion_pending(const FilledCaptureSlotLease& lease);
  Status return_after_h2d(FilledCaptureSlotLease&& lease) noexcept;
@@ -122,6 +124,7 @@ private:
  Status ConfigureDevice();
  Status ConfigureCaptureFormat();
  Status ConfigureFrameRateAndBuffers();
+ Status ApplyRateCap(SourceRate);
  Status StartStreaming();
  Status StopStreaming();
  Status AllocateHostSlots();
@@ -147,6 +150,9 @@ private:
  void SetLastError(const std::string& message);
  void NotifyState() const noexcept;
  CaptureConfig config;
+ std::atomic<SourceRate> requested_rate_{}, negotiated_rate_{}, source_rate_{};
+ SourceRate applied_rate_{};
+ ArrivalRateLimit rate_limit_;
  const std::uint64_t session_id_;
  int fd_ = -1;
  int stop_event_fd_ = -1;

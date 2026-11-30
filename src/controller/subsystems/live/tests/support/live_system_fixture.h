@@ -20,6 +20,7 @@ using mmltk::frameworks::gpu::test_support::RuntimeFactory;
 using namespace std::chrono_literals;
 class CameraTestAlgorithm : public LiveAlgorithm {
 public:
+ void SetRateCap(backend::media::capture::SourceRate) override {}
  void ConfigureModel(bool, backend::media::live::LiveDisplaySettings) override {}
  void RejectModel(std::uint64_t, std::string) override {}
  void ReplaceModel(std::shared_ptr<const LiveAnalysisConfiguration>) override {}
@@ -38,7 +39,7 @@ class TestLiveAlgorithm final : public CameraTestAlgorithm {
 public:
  explicit TestLiveAlgorithm(std::shared_ptr<std::atomic<std::uint64_t>> captures, std::shared_ptr<std::atomic_bool> token_changed = {})
      : captures_(std::move(captures)), token_changed_(std::move(token_changed)) {}
- void SetOutputAvailableSink(std::function<void()>) override {}
+ void SetOutputAvailableSink(std::function<void()> sink) override { ready_ = std::move(sink); }
  bool Capture(const mmltk::frameworks::gpu::ImagePlaneView target, mmltk::frameworks::gpu::ImagePlaneView semantic, std::uintptr_t, mmltk::backend::media::live::LiveAnalysisProduct& analysis,
   const std::stop_token stop) override {
   if (!first_stop_)
@@ -50,6 +51,7 @@ public:
   Fill(target, static_cast<std::uint8_t>(value));
   Fill(semantic, 0);
   analysis.Reset({1U, value});
+  ready_();
   return true;
  }
  LiveStopResult Stop() noexcept override { return {}; }
@@ -58,6 +60,7 @@ private:
  std::shared_ptr<std::atomic<std::uint64_t>> captures_;
  std::shared_ptr<std::atomic_bool> token_changed_;
  std::optional<std::stop_token> first_stop_;
+ std::function<void()> ready_;
 };
 [[nodiscard]] inline VisualRuntimeFactory test_live_runtime_factory(
  std::shared_ptr<FakeImageBackend> backend, std::shared_ptr<std::atomic<std::uint64_t>> captures, std::shared_ptr<std::atomic_bool> token_changed = {}, const std::size_t output_buffer_count = 2U) {

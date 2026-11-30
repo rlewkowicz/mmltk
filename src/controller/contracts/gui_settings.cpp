@@ -128,13 +128,21 @@ template <typename T>
 Hundredths(T&) -> Hundredths<T>;
 // One field list per struct drives both serialization directions: the same visit_* lambda is invoked
 // with a JsonFieldWriter to emit JSON and with a JsonFieldReader to apply it back onto the state.
+template<class T>
+constexpr auto record_limits = [] {
+ using Limits = frameworks::serialization::wire::Limits;
+ if constexpr (std::same_as<T, LiveViewState>) return Limits{.max_bytes=64U*1024U, .max_items=4096, .max_depth=32};
+ else if constexpr (std::same_as<T, rfdetr::TrainRecipeSettings> || std::same_as<T, rfdetr::TrainLaneConfiguration> || std::same_as<T, rfdetr::TrainDataPolicy>)
+  return Limits{.max_bytes=rfdetr::kMaximumTrainRequestJsonBytes, .max_items=4096, .max_depth=32};
+ else return Limits{.max_bytes=0};
+}();
 struct JsonFieldWriter {
  nlohmann::json& json;
  template <typename T>
  void operator()(const char* key, const T& value) const {
-  if constexpr (std::same_as<T, LiveViewState> || std::same_as<T, rfdetr::TrainRecipeSettings> || std::same_as<T, rfdetr::TrainLaneConfiguration> || std::same_as<T, rfdetr::TrainDataPolicy>) {
-   std::array<std::byte, rfdetr::kMaximumTrainRequestJsonBytes> scratch;
-   json[key] = mmltk::frameworks::serialization::reflected_json(value, scratch, {.max_bytes = scratch.size(), .max_items = 4096, .max_depth = 32});
+  if constexpr (record_limits<T>.max_bytes != 0) {
+   std::array<std::byte, record_limits<T>.max_bytes> scratch;
+   json[key] = mmltk::frameworks::serialization::reflected_json(value, scratch, record_limits<T>);
   } else if constexpr (std::is_enum_v<T>) {
    json[key] = static_cast<int>(value);
   } else {
@@ -170,13 +178,13 @@ struct JsonFieldReader {
  const nlohmann::json& json;
  template <typename T>
  void operator()(const char* key, T& value) const {
-  if constexpr (std::same_as<T, LiveViewState> || std::same_as<T, rfdetr::TrainRecipeSettings> || std::same_as<T, rfdetr::TrainLaneConfiguration> || std::same_as<T, rfdetr::TrainDataPolicy>) {
+  if constexpr (record_limits<T>.max_bytes != 0) {
    const auto found = json.find(key);
    if (found != json.end()) {
-    std::array<std::byte, rfdetr::kMaximumTrainRequestJsonBytes> scratch;
-    auto candidate = mmltk::frameworks::serialization::reflected_json(value, scratch, {.max_bytes = scratch.size(), .max_items = 4096, .max_depth = 32});
+    std::array<std::byte, record_limits<T>.max_bytes> scratch;
+    auto candidate = mmltk::frameworks::serialization::reflected_json(value, scratch, record_limits<T>);
     apply_known_json_fields(candidate, *found);
-    value = mmltk::frameworks::serialization::decode_reflected_json<T>(candidate.dump(), {.max_bytes = scratch.size(), .max_items = 4096, .max_depth = 32});
+    value = mmltk::frameworks::serialization::decode_reflected_json<T>(candidate.dump(), record_limits<T>);
    }
   } else if constexpr (std::is_same_v<T, mmltk::backend::data::BenchmarkDatasetVariant> || std::is_same_v<T, mmltk::backend::data::CoconutValidation>) {
    auto index = static_cast<std::underlying_type_t<T>>(value);

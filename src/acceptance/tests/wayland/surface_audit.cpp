@@ -7,6 +7,9 @@
 #include <cstddef>
 #include <cstdint>
 #include <limits>
+#include <concepts>
+#include <meta>
+#include <type_traits>
 #include <optional>
 #include <ranges>
 #include <string>
@@ -14,6 +17,189 @@
 #include <utility>
 #include "surface_audit.h"
 namespace mmltk::acceptance::wayland {
+// Replay records are acceptance-local. Both directions visit the ordinary
+// receipt members so adding a physical identity cannot silently omit it here.
+template<class T>
+concept ReplayReceipt = std::same_as<T,SurfaceAudit::SourceRead> || std::same_as<T,SurfaceAudit::MetadataReceipt> || std::same_as<T,SurfaceAudit::ReceiverReceipt>;
+template<class T,class Visitor>
+void visit_receipt(T& receipt, Visitor&& visit) {
+ using Record = std::remove_cvref_t<T>;
+ template for (constexpr auto member : std::define_static_array(std::meta::nonstatic_data_members_of(^^Record,std::meta::access_context::current()))) {
+  visit(std::define_static_string(std::meta::identifier_of(member)),receipt.[:member:]);
+ }
+}
+template<ReplayReceipt T>
+void to_json(nlohmann::json& json,const T& receipt) {
+ visit_receipt(receipt,[&](const char* key,const auto& value){json[key]=value;});
+}
+template<ReplayReceipt T>
+void from_json(const nlohmann::json& json,T& receipt) {
+ visit_receipt(receipt,[&](const char* key,auto& value){json.at(key).get_to(value);});
+}
+namespace {
+using Json = nlohmann::json;
+void archive_sample(Json& entry, SurfaceAudit::SurfaceState& state, std::uint64_t publication) {
+ const auto sample = state.samples.find(publication);
+ if (sample != state.samples.end()) {entry["frame_sample"] = sample->second; state.samples.erase(sample);}
+ if (auto custody = state.custody.extract(publication); !custody.empty()) {
+  const auto& s = custody.mapped();
+  entry["sample"] = Json::array({s.selected,s.encoded,s.settled,s.abandoned,s.acquired_at});
+  if (s.metadata) entry["sample_metadata"] = *s.metadata;
+ }
+}
+void restore_sample(const Json& entry, SurfaceAudit::SurfaceState& state, std::uint64_t publication) {
+ if (entry.contains("frame_sample")) state.samples.emplace(publication,entry.at("frame_sample").get<std::uint64_t>());
+ if (!entry.contains("sample")) return;
+ const auto& sample = entry.at("sample");
+ auto& custody = state.custody[publication];
+ custody = {.selected=sample.at(0),.encoded=sample.at(1),.settled=sample.at(2),.abandoned=sample.at(3),.acquired=true,.acquired_at=sample.at(4),.released=true};
+ if (entry.contains("sample_metadata")) custody.metadata = entry.at("sample_metadata").get<SurfaceAudit::MetadataReceipt>();
+}
+}
+void SurfaceAudit::restore_operation(SurfaceState& state, std::uint64_t operation) {
+ if (!state.history || state.source_steps.contains(operation)) return;
+ if (const auto entry = state.history->read({0,operation,0})) {
+  state.source_steps[operation] = entry->at(0).get<unsigned>();
+  if (entry->at(2).get<bool>()) state.failed_source_operations.insert(operation);
+  if (!entry->at(1).is_null()) {
+   state.reads.emplace(operation, entry->at(1).get<SourceRead>());
+   --state.archived_reads;
+  }
+ }
+}
+namespace {
+using Attempt = std::pair<std::uint64_t,std::uint64_t>;
+using SurfaceState = SurfaceAudit::SurfaceState;
+void archive_attempt(SurfaceState& state, Attempt key, bool joined) {
+ const auto& transfer = state.transfers.at(key);
+ const bool due = transfer.released && !joined;
+ Json entry{{"stage",state.publication_steps.at(key)},{"read",transfer.read},{"released",transfer.released},{"due",due},{"failed",state.failed_publications.contains(key)}};
+ if (transfer.metadata) entry["metadata"] = *transfer.metadata;
+ state.history->write({4,key.first,key.second},entry);
+ ++state.archived_attempts;
+ state.archived_missing_receipts += due;
+ state.publication_steps.erase(key);
+ state.failed_publications.erase(key);
+ state.transfers.erase(key);
+}
+void restore_attempt(SurfaceState& state, Attempt key) {
+ if (!key.second || !state.archived_attempts || state.transfers.contains(key)) return;
+ const auto entry = state.history->read({4,key.first,key.second});
+ if (!entry) return;
+ auto& transfer = state.transfers[key];
+ transfer.read = entry->at("read").get<SurfaceAudit::SourceRead>();
+ transfer.releasing = transfer.released = entry->at("released").get<bool>();
+ if (entry->contains("metadata")) transfer.metadata = entry->at("metadata").get<SurfaceAudit::MetadataReceipt>();
+ state.publication_steps.emplace(key,entry->at("stage").get<unsigned>());
+ if (entry->at("failed").get<bool>()) state.failed_publications.insert(key);
+ state.archived_missing_receipts -= entry->at("due").get<bool>();
+ --state.archived_attempts;
+}
+}
+void SurfaceAudit::restore_publication(SurfaceState& state, std::uint64_t publication, std::uint64_t attempt) {
+ if (!publication || !state.history) return;
+ if (state.archived_publications && !state.publications.contains(publication)) {
+  if (const auto frame = state.history->read({1,publication,0})) {
+   state.publications.emplace(publication,frame->get<std::uint64_t>());
+   --state.archived_publications;
+  }
+ }
+ if (!state.receipts.contains(publication) && (state.archived_missing_transfers || state.archived_release_only || state.archived_sampleable)) {
+  if (const auto entry = state.history->read({3,publication,0})) {
+   const auto receipt = entry->at("receipt").get<ReceiverReceipt>();
+   state.receipts.emplace(publication,receipt);
+   restore_sample(*entry,state,publication);
+   if (!entry->at("joined").get<bool>()) --state.archived_missing_transfers;
+   else if (receipt.release_only) --state.archived_release_only;
+   else --state.archived_sampleable;
+   restore_attempt(state,{publication,receipt.transfer});
+  }
+ }
+ restore_attempt(state,{publication,attempt});
+}
+void SurfaceAudit::compact(const std::string& id, SurfaceState& state) {
+ state.touched = 0;
+ if (!state.history) state.history = std::make_shared<AuditReplay>();
+ // Native and browser streams can be drained in either order. A completed
+ // source borrow may still receive a later ready or retry on that exact trace.
+ for (auto it = state.source_steps.begin(); it != state.source_steps.end();) {
+  const auto operation = it->first;
+  const bool failed = state.failed_source_operations.contains(operation);
+  if (it->second < 2 && !failed) { ++it; continue; }
+  Json read;
+  if (auto node = state.reads.extract(operation); !node.empty()) { read = node.mapped(); ++state.archived_reads; }
+  state.history->write({0,operation,0},Json::array({it->second,std::move(read),failed}));
+  state.failed_source_operations.erase(operation);
+  it = state.source_steps.erase(it);
+ }
+ for (const auto& [span,outcome] : state.ended_spans) state.history->write({5,span,0},outcome);
+ state.ended_spans.clear();
+ // Keep requested screen samples, in-flight GPU callbacks and the latest
+ // submitted draw for each control until the browser can report its probe.
+ std::set<std::string> controls;
+ for (auto draw=draws.rbegin(); draw!=draws.rend(); ++draw) {
+  if (draw->selected != id) continue;
+  const bool latest = draw->submitted && controls.insert(draw->control).second;
+  if (draw->pinned || !draw->settled || latest) continue;
+  state.history->write({2,draw->identity,0},true);
+  draw->ordinal = 0;
+ }
+ std::erase_if(draws,[](const auto& draw){return !draw.ordinal;});
+ for (auto& [_,s] : surfaces) s.draw_indices.clear();
+ for (std::size_t i=0;i<draws.size();++i)
+  if (draws[i].identity) surfaces.at(draws[i].selected).draw_indices.emplace(draws[i].identity,i);
+ std::set<std::uint64_t> pinned;
+ for (const auto& draw : draws) if (draw.selected == id) pinned.insert(draw.publication);
+ // A logical revision may have several offers but only one receiver. Verify
+ // the selected attempt before retiring its receipt, independent of retries.
+ for (auto it = state.receipts.begin(); it != state.receipts.end();) {
+  const auto publication = it->first;
+  const auto& receipt = it->second;
+  const auto custody = state.custody.find(publication);
+  if (pinned.contains(publication) || receipt.stage != 3 || (custody != state.custody.end() && !custody->second.released)) { ++it; continue; }
+  const Attempt key{publication,receipt.transfer};
+  const auto transfer = state.transfers.find(key);
+  const bool joined = transfer != state.transfers.end();
+  if (joined) {
+   const auto frame = state.publications.find(publication);
+   const auto sample = state.samples.find(publication);
+   if (frame == state.publications.end() || !transfer->second.released || !transfer->second.metadata ||
+       transfer->second.terminal != TerminalRead::None || state.failed_publications.contains(key) || state.publication_steps.at(key) != 3 ||
+       (sample != state.samples.end() && sample->second != frame->second)) { ++it; continue; }
+   SurfaceState chain;
+   chain.transfers.insert(*transfer);
+   chain.receipts.insert(*it);
+   if (sample != state.samples.end()) chain.samples.insert(*sample);
+   if (custody != state.custody.end()) chain.custody.insert(*custody);
+   if (!receipts_joined(id,chain)) { ++it; continue; }
+   archive_attempt(state,key,true);
+   if (receipt.release_only) ++state.archived_release_only;
+   else ++state.archived_sampleable;
+  } else {
+   ++state.archived_missing_transfers;
+  }
+  Json entry{{"receipt",receipt},{"joined",joined}};
+  archive_sample(entry,state,publication);
+  state.history->write({3,publication,0},entry);
+  it = state.receipts.erase(it);
+ }
+ for (auto it = state.transfers.begin(); it != state.transfers.end();) {
+  const auto& [key,transfer] = *it++;
+  const auto receipt = state.receipts.find(key.first);
+  if (receipt != state.receipts.end() && receipt->second.transfer == key.second) continue;
+  const bool failed = state.failed_publications.contains(key);
+  if (failed || (state.publication_steps.at(key) == 3 && transfer.metadata && transfer.terminal == TerminalRead::None &&
+                 transfer.released == transfer.releasing)) archive_attempt(state,key,false);
+ }
+ for (auto it = state.publications.begin(); it != state.publications.end();) {
+  const auto publication = it->first;
+  const auto attempt = state.transfers.lower_bound({publication,0});
+  if (state.receipts.contains(publication) || (attempt != state.transfers.end() && attempt->first.first == publication) || pinned.contains(publication)) { ++it; continue; }
+  state.history->write({1,publication,0},it->second);
+  ++state.archived_publications;
+  it = state.publications.erase(it);
+ }
+}
 auto SurfaceAudit::source_transition(const std::string& id, const std::string_view event, const bool browser, const std::uint64_t code) -> void {
  if (!valid_identity(id) || (!sources.contains(id) && sources.size() == kAcceptanceGenerationLimit)) {
   reject("source admission evidence has invalid identity or exceeds capacity");
@@ -58,7 +244,8 @@ auto SurfaceAudit::admit(const std::string& id) -> bool {
  if (existing == surfaces.end()) {
   if (surfaces.size() < kAcceptanceGenerationLimit) return true;
  } else {
-  const auto& state = existing->second;
+  auto& state = existing->second;
+  if (stream_history && (++state.touched >= 512)) compact(id,state);
   if (state.source_steps.size() < kAcceptanceRecordLimit && state.publication_steps.size() < kAcceptanceRecordLimit && state.reads.size() < kAcceptanceRecordLimit &&
       state.transfers.size() < kAcceptanceRecordLimit && state.receipts.size() < kAcceptanceRecordLimit && state.ended_spans.size() < kAcceptanceRecordLimit &&
       state.samples.size() < kAcceptanceRecordLimit && state.failed_source_operations.size() < kAcceptanceRecordLimit && state.failed_publications.size() < kAcceptanceRecordLimit &&
@@ -197,19 +384,31 @@ auto SurfaceAudit::native(const nlohmann::json& record) -> void {
   const bool span_end = event == "presentation.source_borrow.completed" || event == "presentation.ready_sync.completed" || event == "presentation.release_wait.completed";
   if (span_end) {
    const auto span_outcome = scalar(record, "span_outcome");
-   state.ended_spans.insert_or_assign(scalar(record, "span_id"), span_outcome);
+   if (!stream_history || span_outcome != static_cast<std::uint64_t>(mmltk::controller::contracts::DiagnosticSpanOutcome::Success))
+    state.ended_spans.insert_or_assign(scalar(record, "span_id"), span_outcome);
    if (span_outcome != static_cast<std::uint64_t>(mmltk::controller::contracts::DiagnosticSpanOutcome::Success) || scalar(record, "outcome") != 1U) {
-    if (event == "presentation.source_borrow.completed")
-     state.failed_source_operations.insert(scalar(record, "trace_id"));
-    else if (event == "presentation.ready_sync.completed")
-     state.failed_publications.emplace(scalar(record, "value"), scalar(record, "transfer_sequence"));
+    const auto trace = scalar(record,"trace_id");
+    const auto key = std::pair{scalar(record,"value"),scalar(record,"transfer_sequence")};
+    if (event == "presentation.source_borrow.completed") {
+     restore_operation(state,trace);
+     if (!state.failed_source_operations.insert(trace).second || state.source_steps[trace] != 1) reject("failed source borrow lacks its unique pending operation");
+    } else if (event == "presentation.ready_sync.completed") {
+     restore_publication(state,key.first,key.second);
+     if (!state.failed_publications.insert(key).second || state.publication_steps[key] != 1) reject("failed ready synchronization lacks its unique pending publication");
+    } else {
+     reject("physical release wait failed");
+    }
     return;
    }
   }
   if (event == "presentation.source.read_submitted" && scalar(record, "outcome") != 0U) return;
   const auto source_operation = scalar(record, "trace_id");
   const auto publication_key = std::pair{scalar(record, "value"), scalar(record, "transfer_sequence")};
-  auto& steps = state.source_steps[source_operation];
+  const bool uses_operation = copying || event == "presentation.ready_sync.started";
+  if (uses_operation) restore_operation(state,source_operation);
+  if (transferred) restore_publication(state,publication_key.first,publication_key.second);
+  unsigned unused{};
+  auto& steps = uses_operation ? state.source_steps[source_operation] : unused;
   const auto observe = [&](unsigned& stage, const unsigned next) {
    if (state.native_stage != 4U || state.import_failed || stage + 1U != next)
     reject("native source/read/ready stages are incomplete or reordered");
@@ -219,9 +418,10 @@ auto SurfaceAudit::native(const nlohmann::json& record) -> void {
   if (event == "presentation.source_borrow.started") {
    if (state.failed_source_operations.erase(source_operation) != 0U) steps = 0U;
    observe(steps, 1U);
-  } else if (event == "presentation.source_borrow.completed")
-   observe(steps, 2U);
-  else if (event == "presentation.source.read_submitted") {
+  } else if (event == "presentation.source_borrow.completed") {
+   if (state.failed_source_operations.contains(source_operation)) reject("source completion followed a failed borrow without a new attempt");
+   else observe(steps, 2U);
+  } else if (event == "presentation.source.read_submitted") {
    if (state.failed_source_operations.contains(source_operation))
     reject("native source read followed a failed borrow");
    else {
@@ -245,7 +445,8 @@ auto SurfaceAudit::native(const nlohmann::json& record) -> void {
    if (read == state.reads.end() || !state.transfers.emplace(publication_key, TransferReceipt{read->second}).second) reject("physical publication lacks a unique source read");
   } else if (event == "presentation.ready_sync.completed") {
    auto& publication = state.publication_steps[publication_key];
-   observe(publication, 2U);
+   if (state.failed_publications.contains(publication_key)) reject("ready completion followed a failed synchronization without a new attempt");
+   else observe(publication, 2U);
   } else if (event == "presentation.frame.edge") {
    auto& publication = state.publication_steps[publication_key];
    if (state.failed_publications.contains(publication_key)) {
@@ -362,6 +563,7 @@ auto SurfaceAudit::browser(const nlohmann::json& record) -> void {
   if (!state.firefox_withdrawn || state.firefox_retired) reject("Firefox retirement lacks its unique withdrawal");
   state.firefox_retired = browser_ordinal;
  }
+ if (record.contains("presentation_revision")) restore_publication(state,scalar(record,"presentation_revision"),scalar(record,"transfer_sequence"));
  if (event == "firefox.workspace.frame_released") { reject("obsolete offer-driven release has no acquired physical read"); }
  if (event == "firefox.workspace.release_only_submitted" || event == "firefox.workspace.release_only_completed") {
   const auto publication = scalar(record, "presentation_revision");
@@ -435,7 +637,7 @@ auto SurfaceAudit::browser(const nlohmann::json& record) -> void {
    else {
     const auto identity = scalar(record, "draw_identity");
     if (draws.empty() || draws.back().selected != id || draws.back().requested != record.value("requested_surface", "") || draws.back().publication != publication || draws.back().encoded != 0U ||
-        identity == 0U || !state.draw_indices.emplace(identity, draws.size() - 1U).second)
+        identity == 0U || (state.history && state.history->read({2,identity,0})) || !state.draw_indices.emplace(identity, draws.size() - 1U).second)
      reject("Iced encoding lacks its exact selected draw");
     else {
      ++custody.encoded;
@@ -580,6 +782,7 @@ auto SurfaceAudit::source_joined(const SourceState& source) const -> bool {
         source.allocation == source.browser_allocation && source.direct_sampling == source.browser_direct_sampling && valid_identity(source.arena);
 }
 auto SurfaceAudit::receipts_joined(const std::string& id, const SurfaceState& state, const bool permit_held) const -> bool {
+ if (state.archived_missing_receipts || state.archived_missing_transfers) return false;
  const auto terminal_read = [&](const TransferReceipt& transfer) {
   if (!native_shutdown || !browser_exited) return false;
   const auto source = sources.find(transfer.read.source);
@@ -665,9 +868,10 @@ auto SurfaceAudit::joined_surface_failure(const std::string& id, const SurfaceSt
    return "unsampled arena " + id + " lacks matching native and Firefox admission";
   if (!state.native_retired || (!unclaimed_shutdown && (!state.firefox_retired || !state.firefox_withdrawn || !state.withdrawn)))
    return "unsampled arena " + id + " lacks withdrawal and physical retirement";
-  const bool released_without_sampling = !state.publications.empty() && state.publications.size() == state.receipts.size() &&
+  const auto publications = state.publications.size() + state.archived_publications;
+  const bool released_without_sampling = publications && publications == state.receipts.size() + state.archived_release_only &&
                                          std::ranges::all_of(state.receipts, [](const auto& receipt) { return receipt.second.release_only && receipt.second.stage == 3U; });
-  if ((!released_without_sampling && (!state.publications.empty() || !state.reads.empty() || !state.transfers.empty() || !state.receipts.empty())) || !state.custody.empty() ||
+  if (state.archived_sampleable || (!released_without_sampling && (state.archived_reads || publications || !state.reads.empty() || !state.transfers.empty() || !state.receipts.empty())) || !state.custody.empty() ||
       !state.source_textures.empty())
    return "unsampled arena " + id + " has image custody without a receiver texture";
   return {};
@@ -754,12 +958,13 @@ auto SurfaceAudit::SettleScenario() -> void {
  for (std::size_t index = 0U; index != draws.size(); ++index)
   if (draws[index].identity != 0U) surfaces.at(draws[index].selected).draw_indices.emplace(draws[index].identity, index);
 }
-auto SurfaceAudit::submitted_draw_identity(const std::string_view control) const -> std::uint64_t {
- // A screen observation shares the browser stream with the GPU submissions.
- // Capture its latest encoding for this widget even when a prior redraw of
- // the same image has already settled. Later callbacks settle this exact ID.
- const auto found = std::find_if(draws.rbegin(), draws.rend(), [&](const Draw& draw) { return draw.control == control; });
- return found != draws.rend() && found->submitted != 0U ? found->identity : 0U;
+std::uint64_t SurfaceAudit::pin_submitted_draw(std::string_view control) {
+ // The probe and GPU submissions share a browser stream. Keep this exact
+ // encoding even when an older redraw of the same image has already settled.
+ const auto found = std::ranges::find(draws | std::views::reverse,control,&Draw::control);
+ if (found == draws.rend() || !found->submitted) return 0;
+ found->pinned = true;
+ return found->identity;
 }
 auto SurfaceAudit::settled_image(const nlohmann::json& graphics) const -> bool {
  const auto arena = surfaces.find(textual(graphics, "surface"));

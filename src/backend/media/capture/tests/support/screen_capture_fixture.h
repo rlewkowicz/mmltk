@@ -1,4 +1,5 @@
 #pragma once
+#include "src/backend/media/capture/source_rate.h"
 #include <array>
 #include <chrono>
 #include <cstdint>
@@ -26,6 +27,8 @@ struct MonitorPattern final {
  std::string render_node{};
  // Large uniform cells survive preview fitting and GPU texture filtering.
  bool tiled = false;
+ SourceRate rate{60000, 1001};
+ bool variable_rate{};
  std::array<std::uint8_t, 3> pixel(unsigned x, unsigned y) const { return tiled ? bgr(17 * (x / 32) + 5, 13 * (y / 32) + 7) : bgr(x, y); }
  static std::array<std::uint8_t, 4> rgba(unsigned x, unsigned y) {
   const auto color = bgr(x, y);

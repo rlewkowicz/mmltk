@@ -343,7 +343,7 @@ extern "C" {
     #[wasm_bindgen::prelude::wasm_bindgen(js_name = mmltkIntegrationResetScenario)]
     fn reset_scenario_js();
     #[wasm_bindgen::prelude::wasm_bindgen(js_name = mmltkIntegrationReceipt)]
-    fn receipt_js(control: &str, receipt: &str, source: f64, presentation: f64);
+    fn receipt_js(control: &str, receipt: &str, source: u64, presentation: u64);
     #[wasm_bindgen::prelude::wasm_bindgen(js_name = mmltkIntegrationProbe)]
     fn capture_probe_js(control: &str) -> wasm_bindgen::JsValue;
     #[wasm_bindgen::prelude::wasm_bindgen(js_name = mmltkIntegrationBoundaryPixels)]
@@ -421,24 +421,25 @@ extern "C" {
     #[wasm_bindgen::prelude::wasm_bindgen(js_name = mmltkIntegrationKeypointPixels)]
     fn keypoint_pixels_js(
         receipt: &wasm_bindgen::JsValue,
-        source: f64,
-        presentation: f64,
+        source: u64,
+        presentation: u64,
         patches: &[f64],
         region: &[f64],
         empty: bool,
+        analyzed: bool,
         stage: &str,
         oks: &[f64],
         completed: &wasm_bindgen::JsValue,
     );
     #[wasm_bindgen::prelude::wasm_bindgen(js_name = mmltkIntegrationReport)]
-    fn screen_completed_js(
+    fn completed_ids_js(
         event: &str,
         control: &str,
         detail: &str,
         a: u64,
         b: u64,
-        c: u32,
-        d: u32,
+        c: u64,
+        d: u64,
     );
     #[wasm_bindgen::prelude::wasm_bindgen(js_name = mmltkIntegrationScreenPixels)]
     fn screen_pixels_js(
@@ -2593,6 +2594,7 @@ impl Driver {
                 if matches!(
                     self.viewer_scenario.as_str(),
                     "live-screen"
+                        | "live-screen-masks"
                         | "live-screen-host"
                         | "live-screen-dma"
                         | "live-screen-permission"

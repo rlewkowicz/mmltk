@@ -91,7 +91,7 @@ target_include_directories(mmltk_controller_contracts PRIVATE
     ${CMAKE_SOURCE_DIR}/src
 )
 target_link_libraries(mmltk_controller_contracts
-    PUBLIC
+    PUBLIC mmltk::backend::media::declarations
         mmltk::backend::data::catalog
         mmltk::backend::data
         mmltk::controller::application_boundary

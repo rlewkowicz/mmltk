@@ -100,6 +100,9 @@ std::optional<std::uint32_t> CaptureSession::Impl::ResolveHostSlotIndex(const v4
 }
 CaptureSession::Impl::CaptureLoopResult CaptureSession::Impl::CaptureLoop() {
  for (;;) {
+  if (const auto cap = requested_rate_.load(); cap != applied_rate_) {
+   if (auto status = ApplyRateCap(cap); !status.ok()) return {.kind = CaptureStopKind::kCameraError, .status = std::move(status), .teardown = CaptureTeardownDisposition::kRequeueThenStreamOff};
+  }
   const CaptureReadyResult ready = WaitForCaptureReady();
   if (ready == CaptureReadyResult::kCompletionReady) {
    CaptureTeardownDisposition teardown = CaptureTeardownDisposition::kRequeueThenStreamOff;
@@ -145,6 +148,10 @@ Status CaptureSession::Impl::HandleDequeuedBuffer(const v4l2_buffer& buffer) {
  const std::size_t valid = std::min<std::size_t>(buffer.bytesused, size_image_);
  if (valid == 0U) {
   empty_frames_dropped_.fetch_add(1U, std::memory_order_relaxed);
+  frames_dropped_.fetch_add(1U, std::memory_order_relaxed);
+  return QueueV4l2Buffer(*index, true);
+ }
+ if (!rate_limit_.admit()) {
   frames_dropped_.fetch_add(1U, std::memory_order_relaxed);
   return QueueV4l2Buffer(*index, true);
  }

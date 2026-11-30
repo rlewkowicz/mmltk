@@ -1,4 +1,5 @@
 #pragma once
+#include "src/backend/media/live/live_display_settings.h"
 #include "live_device_types.h"
 #include "src/backend/ml/runtime/analysis_storage.h"
 #include <cstdint>

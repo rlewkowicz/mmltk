@@ -83,12 +83,37 @@ Status CaptureSession::Impl::ConfigureCaptureFormat() {
  published_bytes_per_line_.store(static_cast<std::uint32_t>(bytes_per_line_), std::memory_order_release);
  return Status::Ok();
 }
-Status CaptureSession::Impl::ConfigureFrameRateAndBuffers() {
+Status CaptureSession::Impl::ApplyRateCap(SourceRate cap) {
+ const auto source = source_rate_.load();
+ SourceRate target = cap.numerator ? cap : source;
+ if (source.numerator && faster_rate(target, source)) target = source;
  v4l2_streamparm parm{};
  parm.type = V4L2_BUF_TYPE_VIDEO_CAPTURE;
- parm.parm.capture.timeperframe.numerator = 1;
- parm.parm.capture.timeperframe.denominator = config.fps;
- if (DeviceIoctl(VIDIOC_S_PARM, &parm) == -1) { return MakeErrnoStatus(StatusCode::kUnsupported, "VIDIOC_S_PARM"); }
+ if (target.numerator) parm.parm.capture.timeperframe = {target.denominator, target.numerator};
+ if (DeviceIoctl(VIDIOC_S_PARM, &parm) == 0) {
+  const auto interval = parm.parm.capture.timeperframe;
+  negotiated_rate_.store(SourceRate::from(interval.denominator, interval.numerator));
+ } else if (errno != EINVAL && errno != ENOTTY && errno != EBUSY) {
+  return MakeErrnoStatus(StatusCode::kUnsupported, "VIDIOC_S_PARM");
+ }
+ rate_limit_.configure(cap,negotiated_rate_.load());
+ applied_rate_ = cap;
+ NotifyState();
+ return {};
+}
+Status CaptureSession::Impl::ConfigureFrameRateAndBuffers() {
+ v4l2_streamparm current{};
+ current.type = V4L2_BUF_TYPE_VIDEO_CAPTURE;
+ if (DeviceIoctl(VIDIOC_G_PARM, &current) == 0) {
+  const auto interval = current.parm.capture.timeperframe;
+  source_rate_.store(SourceRate::from(interval.denominator, interval.numerator));
+ } else if (errno != EINVAL && errno != ENOTTY) return MakeErrnoStatus(StatusCode::kUnsupported, "VIDIOC_G_PARM");
+ negotiated_rate_.store(source_rate_.load());
+ applied_rate_ = {};
+ rate_limit_.configure({},{});
+ if (config.rate_cap.numerator) {
+  if (auto status = ApplyRateCap(config.rate_cap); !status.ok()) return status;
+ }
  v4l2_requestbuffers req{};
  req.count = config.v4l2_buffer_count;
  req.type = V4L2_BUF_TYPE_VIDEO_CAPTURE;

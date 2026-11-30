@@ -1,5 +1,6 @@
 #include "src/backend/media/capture/detail/pipewire_support.h"
 #include "src/backend/media/capture/detail/pipewire_stream.h"
+#include "arrival_rate_limit.h"
 #include "src/common/io/scoped_fd.h"
 #include <pipewire/pipewire.h>
 #include <spa/param/video/format-utils.h>
@@ -162,7 +163,11 @@ struct PipeWireStream::Impl {
  std::shared_ptr<ReaderState> readers;
  std::function<void(Status)> failed;
  std::function<void()> changed;
- std::uint32_t fps;
+ SourceRate rate_cap;
+ ArrivalRateLimit rate_limit;
+ std::optional<SourceRate> pending_rate;
+ SourceCadence cadence{};
+ SourceRate inspected_rate{};
  std::uint64_t format_epoch{};
  bool stopping{};
  pw_node* monitor{};
@@ -192,12 +197,14 @@ struct PipeWireStream::Impl {
  const PackedFormat* packed{};
  bool dma{};
  std::optional<ScreenGeometry> geometry;
+ ScreenDmaFormat delivered_format{};
+ ScreenStorage delivered_storage{};
  const std::uint64_t session = allocate_capture_session_id();
  std::uint64_t generation{}, sequence{};
  std::vector<std::shared_ptr<ScreenBuffer>> buffers;
  std::shared_ptr<ScreenBuffer> latest;
  Impl(GMainContext* main_context, const ScreenCaptureOptions& options, std::function<void(Status)> failure)
-     : main(main_context), readers(std::make_shared<ReaderState>(main, options.dma_formats)), failed(std::move(failure)), changed(options.changed), fps(options.fps) {}
+     : main(main_context), readers(std::make_shared<ReaderState>(main, options.dma_formats)), failed(std::move(failure)), changed(options.changed), rate_cap(options.rate_cap) {}
  void fail(Status status) {
   if (stopping) return;
   stopping = true;
@@ -241,12 +248,14 @@ struct PipeWireStream::Impl {
    offered.reserve(readers->offered.size());
    for (const auto& candidate : readers->offered) offered.push_back(candidate.format);
   }
-  std::vector<std::uint64_t> words(512 + offered.size() * 2);
+  const bool capped = purpose != Offer::Inspect && rate_cap.numerator;
+  std::vector<std::uint64_t> words((512 + offered.size() * 2) * (capped ? 2 : 1));
   spa_pod_builder b = SPA_POD_BUILDER_INIT(words.data(), static_cast<std::uint32_t>(words.size() * sizeof(words.front())));
-  std::array<const spa_pod*, std::size(formats) * 2> params{};
+  std::array<const spa_pod*, std::size(formats) * 4> params{};
   std::uint32_t count{};
   const spa_rectangle preferred{1920, 1080}, small{1, 1}, large{32768, 32768};
-  const spa_fraction rate{fps, 1}, low{0, 1};
+  const spa_fraction rate{rate_cap.numerator, rate_cap.denominator}, low{0, 1};
+  for (unsigned pass = 0; pass < (capped ? 2U : 1U); ++pass) {
   for (bool modifiers : {true, false}) {
    for (const auto& format : formats) {
     auto matching = [&](const ScreenDmaFormat& f) { return f.fourcc == format.fourcc; };
@@ -255,7 +264,11 @@ struct PipeWireStream::Impl {
     spa_pod_frame object{};
     spa_pod_builder_push_object(&b, &object, SPA_TYPE_OBJECT_Format, SPA_PARAM_EnumFormat);
     spa_pod_builder_add(&b, SPA_FORMAT_mediaType, SPA_POD_Id(SPA_MEDIA_TYPE_video), SPA_FORMAT_mediaSubtype, SPA_POD_Id(SPA_MEDIA_SUBTYPE_raw), SPA_FORMAT_VIDEO_format, SPA_POD_Id(format.spa),
-     SPA_FORMAT_VIDEO_size, SPA_POD_CHOICE_RANGE_Rectangle(&preferred, &small, &large), SPA_FORMAT_VIDEO_framerate, SPA_POD_CHOICE_RANGE_Fraction(&rate, &low, &rate), 0);
+     SPA_FORMAT_VIDEO_size, SPA_POD_CHOICE_RANGE_Rectangle(&preferred, &small, &large), 0);
+    if (capped && pass == 0) {
+     spa_pod_builder_add(&b, SPA_FORMAT_VIDEO_framerate, SPA_POD_CHOICE_RANGE_Fraction(&rate, &low, &rate),
+      SPA_FORMAT_VIDEO_maxFramerate, SPA_POD_CHOICE_RANGE_Fraction(&rate, &low, &rate), 0);
+    }
     if (modifiers) {
      spa_pod_frame choice{};
      spa_pod_builder_prop(&b, SPA_FORMAT_VIDEO_modifier, SPA_POD_PROP_FLAG_MANDATORY | SPA_POD_PROP_FLAG_DONT_FIXATE);
@@ -269,10 +282,12 @@ struct PipeWireStream::Impl {
     if (!params[count++]) return -ENOSPC;
    }
   }
+  }
   if (purpose == Offer::Inspect) {
    if (!monitor || !readable_formats) return 0;
    format_queries.clear();
    compatible = false;
+   inspected_rate = {};
    for (std::size_t i = 0; i < count; ++i) {
     const int seq = pw_node_enum_params(monitor, 0, SPA_PARAM_EnumFormat, 0, UINT32_MAX, params[i]);
     if (seq < 0) return seq;
@@ -293,7 +308,7 @@ struct PipeWireStream::Impl {
   {
    std::lock_guard lock(readers->mutex);
    ++format_epoch;
-   geometry.reset();
+   cadence.negotiated = {};
    latest.reset();
   }
   packed = nullptr;
@@ -319,6 +334,11 @@ struct PipeWireStream::Impl {
   if (!packed) {
    check(enumerate(Offer::Update), "renegotiate unsupported modifier");
    return;
+  }
+  {
+   std::lock_guard lock(readers->mutex);
+   cadence.negotiated = SourceRate::from(raw.framerate.num, raw.framerate.denom);
+   rate_limit.configure(rate_cap, cadence.negotiated);
   }
   common::logging::observe("capture", spdlog::level::debug, [&](auto& log) {
    log.debug(R"({{"event":"live.screen.format","session":{},"format_epoch":{},"width":{},"height":{},"rate":[{},{}],"fourcc":{},"dma":{},"modifier":{}}})",
@@ -456,6 +476,10 @@ struct PipeWireStream::Impl {
   if (!handle) return;
   auto* buffer = static_cast<ScreenBuffer*>(handle->user_data);
   ScreenFrame frame{};
+  if (buffer && packed && !rate_limit.admit()) {
+   check(pw_stream_queue_buffer(stream, handle), "return rate-capped buffer");
+   return;
+  }
   if (!buffer || !packed || !describe(*buffer, frame)) {
    if (!buffer || !packed) skipped(!buffer ? "unregistered buffer" : "format unavailable");
    check(pw_stream_queue_buffer(stream, handle), "return skipped buffer");
@@ -464,18 +488,21 @@ struct PipeWireStream::Impl {
   {
    std::lock_guard lock(readers->mutex);
    auto& g = frame.geometry;
-   if (!geometry || geometry->buffer_width != g.buffer_width || geometry->buffer_height != g.buffer_height || geometry->visible != g.visible || geometry->transform != g.transform) ++generation;
+   if (!geometry || frame.format != delivered_format || frame.storage != delivered_storage || geometry->buffer_width != g.buffer_width || geometry->buffer_height != g.buffer_height || geometry->visible != g.visible || geometry->transform != g.transform) ++generation;
    g.identity = {session, generation};
    geometry = g;
+   delivered_format = frame.format;
+   delivered_storage = frame.storage;
    frame.sequence = ++sequence;
-   buffer->format_epoch = format_epoch;
+   buffer->format_epoch = frame.format_epoch = format_epoch;
    buffer->frame = frame;
    buffer->dequeued = true;
    latest = buffer->shared_from_this();
   }
   common::logging::observe("capture", spdlog::level::trace, [&](auto& log) {
-   log.trace(R"({{"event":"live.screen.delivered","session":{},"sequence":{},"format_epoch":{},"physical_generation":{},"neutral":{}}})",
-    session, frame.sequence, format_epoch, frame.geometry.identity.generation, frame.neutral);
+   log.trace(R"({{"event":"live.screen.delivered","session":{},"sequence":{},"format_epoch":{},"physical_generation":{},"neutral":{},"ingress_ns":{}}})",
+    session, frame.sequence, format_epoch, frame.geometry.identity.generation, frame.neutral,
+    std::chrono::duration_cast<std::chrono::nanoseconds>(std::chrono::steady_clock::now().time_since_epoch()).count());
   });
   if (changed) changed();
  }
@@ -492,6 +519,14 @@ struct PipeWireStream::Impl {
     if (latest && latest->frame.storage == ScreenStorage::DmaBuf && !readers->offers(latest->frame.format)) latest.reset();
    }
   }
+  {
+   std::lock_guard lock(readers->mutex);
+   if (auto next = std::exchange(pending_rate, {}); next && *next != rate_cap) {
+    rate_cap = *next;
+    rate_limit.configure(rate_cap, cadence.negotiated);
+    update = true;
+   }
+  }
   if (!unsafe.ok()) return fail(std::move(unsafe));
   if (wake_consumer && changed) changed();
   // Only the PipeWire owner queues buffers. Last-reader release just wakes it.
@@ -504,7 +539,7 @@ struct PipeWireStream::Impl {
    }
    if (queue) check(pw_stream_queue_buffer(stream, b->handle), "return captured buffer");
   }
-  if (update) check(enumerate(Offer::Update), "renegotiate rejected DMA-BUF");
+  if (update) check(enumerate(Offer::Update), "renegotiate monitor format");
  }
  void inspect_link(std::uint32_t id, std::uint32_t version, const spa_dict& props) {
   if (!stream || !target_seen || connection) return;
@@ -546,9 +581,23 @@ struct PipeWireStream::Impl {
    });
   }, .param = [](void* data, int seq, unsigned parameter_id, unsigned, unsigned, const spa_pod* param) {
    auto& s = *static_cast<Impl*>(data);
-   if (s.compatible || parameter_id != SPA_PARAM_EnumFormat || !param) return;
+   if (parameter_id != SPA_PARAM_EnumFormat || !param) return;
    const auto it = std::ranges::find(s.format_queries, seq, &FormatQuery::sequence);
-   if (it != s.format_queries.end() && it->dma == (spa_pod_find_prop(param, nullptr, SPA_FORMAT_VIDEO_modifier) != nullptr)) s.compatible = true;
+   if (it == s.format_queries.end() || it->dma != (spa_pod_find_prop(param, nullptr, SPA_FORMAT_VIDEO_modifier) != nullptr)) return;
+   s.compatible = true;
+   for (const auto property : {SPA_FORMAT_VIDEO_maxFramerate, SPA_FORMAT_VIDEO_framerate}) {
+    const auto* prop = spa_pod_find_prop(param, nullptr, property);
+    if (!prop) continue;
+    std::uint32_t count{}, choice{};
+    const auto* values = spa_pod_get_values(&prop->value, &count, &choice);
+    if (!values || !spa_pod_is_fraction(values) || !count) continue;
+    const auto* rates = static_cast<const spa_fraction*>(SPA_POD_BODY_CONST(values));
+    const auto preferred = SourceRate::from(rates[0].num, rates[0].denom);
+    if (preferred.numerator) {
+     if (faster_rate(preferred,s.inspected_rate)) s.inspected_rate = preferred;
+     break;
+    }
+   }
   }};
   pw_node_add_listener(monitor, &monitor_hook, &events, this);
  }
@@ -572,7 +621,12 @@ struct PipeWireStream::Impl {
     callback(data, [&](Impl& s) {
      if (id != PW_ID_CORE) return;
      if (reply_sequence == s.registry_sync && !s.target_seen) s.fail(stream_error("authorized monitor missing from remote"));
-     if (reply_sequence == s.format_sync && !s.compatible) s.fail(stream_error("authorized monitor offers no compatible video format"));
+     if (reply_sequence == s.format_sync) {
+      if (!s.compatible) return s.fail(stream_error("authorized monitor offers no compatible video format"));
+      bool changed;
+      { std::lock_guard lock(s.readers->mutex); changed = std::exchange(s.cadence.source,s.inspected_rate) != s.inspected_rate; }
+      if (changed && s.changed) s.changed();
+     }
     });
    };
    callbacks.error = [](void* data, std::uint32_t id, int, int result, const char* message) {
@@ -692,6 +746,15 @@ Status PipeWireStream::open(AuthorizedMonitor monitor) { return impl_->open(std:
 void PipeWireStream::service() { impl_->service(); }
 Status PipeWireStream::close() { return impl_->close(); }
 CaptureSessionIdentity PipeWireStream::identity() const noexcept { return {impl_->session, 1}; }
+void PipeWireStream::set_rate_cap(SourceRate rate) {
+ std::lock_guard lock(impl_->readers->mutex);
+ impl_->pending_rate = rate;
+ g_main_context_wakeup(impl_->main);
+}
+SourceCadence PipeWireStream::rates() const {
+ std::lock_guard lock(impl_->readers->mutex);
+ return impl_->cadence;
+}
 std::optional<ScreenGeometry> PipeWireStream::geometry() const {
  std::lock_guard lock(impl_->readers->mutex);
  return impl_->geometry;

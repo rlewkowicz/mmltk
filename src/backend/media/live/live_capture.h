@@ -1,4 +1,6 @@
 #pragma once
+#include "live_display_settings.h"
+#include "src/backend/media/capture/source_rate.h"
 #include "src/backend/imaging/visual_geometry.h"
 #include "src/backend/media/capture/status.h"
 #include "src/frameworks/reflection/reflected_declarations.h"
@@ -34,6 +36,7 @@ struct LiveCaptureFacts final {
  LiveGeometryIdentity identity{};
  VisualExtent source_extent{}, maximum_crop{};
  VisualRegion committed{}, default_crop{};
+ capture::SourceCadence cadence{};
  bool operator==(const LiveCaptureFacts&) const = default;
  static LiveCaptureFacts initial(LiveSource);
  [[nodiscard]] capture::Status check(const LiveCropCommand&) const;
@@ -46,12 +49,6 @@ struct LiveFrameGeometry final {
  bool preview = false;
  bool operator==(const LiveFrameGeometry&) const = default;
 };
-struct LiveDisplaySettings final {
- MMLTK_MINIMUM(float, 0.0F) MMLTK_MAXIMUM(float, 1.0F) MMLTK_FINITE float confidence = 0.25F;
- bool labels = true, masks = true, boxes = true, skeletons = true, uncertainty = false;
- bool operator==(const LiveDisplaySettings&) const = default;
-};
-MMLTK_REFLECT_FIELDS(LiveDisplaySettings)
 struct LiveOutputGeometry final {
  VisualExtent extent{};
  LiveFrameGeometry capture{};

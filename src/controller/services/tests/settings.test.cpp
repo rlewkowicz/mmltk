@@ -855,6 +855,18 @@ void test_catalog_source_transition_normalizes_model_input_at_the_native_boundar
   };
   REQUIRE(apply_gui_settings_values(state, update));
  };
+ const auto transition = [&](auto& view, std::string path) {
+  view.model_source = ModelSelectionSource::Custom;
+  view.model_input = ModelArtifactInputKind::None;
+  REQUIRE(gui_settings_valid(state));
+  select_catalog_source(std::move(path));
+  CHECK(view.model_source == ModelSelectionSource::Canonical);
+  CHECK(view.model_input == ModelArtifactInputKind::Weights);
+ };
+ transition(state.workflows.train, "workflows.train.model_source");
+ transition(state.workflows.export_state, "workflows.export_state.model_source");
+ transition(state.workflows.annotate, "workflows.annotate.model_source");
+ transition(state.workflows.live, "workflows.live.model_source");
  select_catalog_source("workflows.validate.model_source");
  CHECK(state.workflows.validate.model_source == ModelSelectionSource::Canonical);
  CHECK(state.workflows.validate.model_input == ModelArtifactInputKind::Weights);
@@ -886,6 +898,7 @@ TEST_CASE("Live selection and display settings persist independently of Predict 
  auto& live = settings.workflows.live;
  CHECK_FALSE(live.enable_model);
  CHECK(live.engine == mmltk::backend::models::rfdetr::InferenceArtifactKind::Weights);
+ live.rate_cap = {60000,1001};
  live.enable_model = true;
  live.engine = mmltk::backend::models::rfdetr::InferenceArtifactKind::TensorRt;
  live.request.onnx_path = "/example/stream.onnx";
@@ -898,6 +911,13 @@ TEST_CASE("Live selection and display settings persist independently of Predict 
  auto restored = default_gui_settings_state();
  apply_gui_settings(document, restored);
  CHECK(restored == settings);
+ document["workflows"]["live"] = {{"display", {{"labels", false}}}, {"rate_cap", {{"numerator", 48}}}};
+ restored = default_gui_settings_state();
+ apply_gui_settings(document, restored);
+ auto expected = default_gui_settings_state();
+ expected.workflows.live.display.labels = false;
+ expected.workflows.live.rate_cap.numerator = 48;
+ CHECK(restored == expected);
  document["workflows"].erase("live");
  restored = default_gui_settings_state();
  apply_gui_settings(document, restored);

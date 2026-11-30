@@ -18,6 +18,10 @@ use crate::view::workspace::STABLE_ID as WORKSPACE;
 pub(crate) enum Check {
     Initial,
     Center,
+    Native,
+    Onnx,
+    TensorRt,
+    MaskOff,
     Reopened,
     Moved,
     Edge,
@@ -62,7 +66,13 @@ impl Check {
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) enum Stage {
     Page,
+    Preset,
+    CustomArtifact,
+    ArtifactSelected,
+    ToggleMasks(bool),
     Enable,
+    Engine(Check),
+    Rate(bool),
     Start,
     Initial,
     AwaitFixture,
@@ -96,6 +106,9 @@ pub(in crate::integration_control) struct State {
     box_bounds: Vec<[f32; 4]>,
     session: u64,
     coordinates: u64,
+    generation: u64,
+    sampling_generation: u64,
+    preset_row: usize,
     live_frame: Option<VisualFrame>,
     derived: Option<VisualFrame>,
     reset_done: bool,
@@ -125,7 +138,9 @@ impl State {
         requested: Option<Surface>,
     ) -> Task<RootMessage> {
         // CLEANUP-ON
-        let analysis = driver.viewer_scenario == "live-screen";
+        let full = driver.viewer_scenario == "live-screen";
+        let masks = driver.viewer_scenario == "live-screen-masks";
+        let analysis = full || masks || driver.viewer_scenario == "live-screen-host";
         let host = driver.viewer_scenario == "live-screen-host";
         let permission = driver.viewer_scenario == "live-screen-permission";
         let nav = crate::view::navigation::stable_id;
@@ -140,6 +155,23 @@ impl State {
             Stage::AfterRaw if active == FeatureId::Annotate => {
                 control(widgets, driver, nav(FeatureId::Live))
             }
+            Stage::CustomArtifact if active == FeatureId::Live && settled => control(widgets, driver, "live.model.custom_weights"),
+            Stage::ArtifactSelected if settled && settings.draft.as_ref().is_some_and(|s| s.workflows.live.modelsource == crate::generated::ModelSelectionSource::Custom && !s.workflows.live.request.weightspath.is_empty()) => next(driver, Stage::Enable),
+            Stage::ToggleMasks(enabled) if settled && settings.draft.as_ref().is_some_and(|s| s.workflows.live.display.masks != enabled) => control(widgets, driver, "live.masks"),
+            Stage::Preset if active == FeatureId::Live && settled => {
+                self.preset_row = RFDETR_PRESET_CATALOG.iter().position(|p| p.task == ModelTask::Segmentation).unwrap();
+                control(widgets, driver, "live.model.presets")
+            }
+            Stage::Engine(check) if settled && (!full || check == Check::Native || live.is_some_and(|s| {
+                let source = &s.capture.cadence.source;
+                let negotiated = &s.capture.cadence.negotiated;
+                let scale = if check == Check::Onnx { 2 } else { 1 };
+                source.numerator > 0 && negotiated.numerator > 0 &&
+                    u128::from(negotiated.numerator) * u128::from(source.denominator) * scale == u128::from(source.numerator) * u128::from(negotiated.denominator)
+            })) => control(widgets, driver, match check {
+                Check::Native => "live.engine.native", Check::Onnx => "live.engine.onnx", Check::TensorRt => "live.engine.tensorrt", _ => unreachable!()
+            }),
+            Stage::Rate(half) if settled => control(widgets, driver, if half { "live.rate.half" } else { "live.rate.source" }),
             Stage::Enable if active == FeatureId::Live && settled => {
                 control(widgets, driver, "live.analysis.enabled")
             }
@@ -262,8 +294,23 @@ impl State {
                     if !check.preview() && capture.sampled != state.capture.committed {
                         return Task::none();
                     }
+                    if analysis && !check.preview() {
+                        let requires_engine = !matches!(check, Check::Retained | Check::Upscale);
+                        if !image.analyzed || (requires_engine && state.modelphase != LiveModelPhase::Ready) {
+                            return Task::none();
+                        }
+                    }
+                    if masks && !check.preview() && !state.modelmasks { return Task::none(); }
+                    if check == Check::MaskOff && (!settled || !settings.draft.as_ref().is_some_and(|s| !s.workflows.live.display.masks)
+                        || self.live_frame.as_ref().is_none_or(|previous| previous.revision >= image.frame.revision)) { return Task::none(); }
+                    if matches!(check, Check::Native | Check::Onnx | Check::TensorRt) {
+                        if host && (!state.modelmasks || !settings.draft.as_ref().is_some_and(|s| s.workflows.live.display.masks == (check != Check::Onnx))) { return Task::none(); }
+                        let expected = match check { Check::Native=>InferenceArtifactKind::Weights, Check::Onnx=>InferenceArtifactKind::Onnx, _=>InferenceArtifactKind::TensorRt };
+                        if !settled || !settings.draft.as_ref().is_some_and(|s|s.workflows.live.engine == expected) ||
+                           image.modelgeneration == 0 || (check != Check::Native && image.modelgeneration <= self.generation) { return Task::none(); }
+                    }
                     if image.analyzed != (analysis && !check.preview())
-                        || (image.analyzed
+                        || (full && image.analyzed
                             && !image
                                 .labels
                                 .iter()
@@ -279,6 +326,7 @@ impl State {
                         driver.fail("Crop edit changed the sharing session");
                         return Task::none();
                     }
+                    if matches!(check, Check::Native | Check::Onnx | Check::TensorRt) { self.sampling_generation = image.modelgeneration; }
                     self.session = capture.identity.session;
                     self.coordinates = capture.identity.generation;
                     self.extent = [capture.sourceextent.width, capture.sourceextent.height];
@@ -336,7 +384,7 @@ impl State {
                                 return Task::none();
                             }
                             self.derived = Some(derived.frame.clone());
-                        } else {
+                        } else if check != Check::MaskOff {
                             self.live_frame = Some(image.frame.clone());
                         }
                     } else {
@@ -434,8 +482,9 @@ impl State {
                     output.probe = None;
                     let key = receipt.draw_key();
                     let fields = format!(
-                        "{{\"session\":{},\"input\":{input},\"product\":{product},\"presentation\":{},\"coordinates\":{},\"graphics\":{{{}}}}}",
+                        "{{\"session\":{},\"model_generation\":{},\"input\":{input},\"product\":{product},\"presentation\":{},\"coordinates\":{},\"graphics\":{{{}}}}}",
                         self.session,
+                        self.sampling_generation,
                         draw.presentation_revision,
                         self.coordinates,
                         receipt.graphics_fields()
@@ -507,7 +556,7 @@ impl State {
                     && !model.has_pending(ApplicationIntentEndpoint::LiveStart) =>
             {
                 #[cfg(target_arch = "wasm32")]
-                crate::integration_control::screen_completed_js(
+                crate::integration_control::completed_ids_js(
                     "integration.workflow.completed",
                     "",
                     "screen-stopped",
@@ -516,7 +565,7 @@ impl State {
                     0,
                     0,
                 );
-                if analysis {
+                if full {
                     next(driver, Stage::Reveal(Check::Retained))
                 } else {
                     driver.advance_to(Phase::Complete)
@@ -560,10 +609,23 @@ impl State {
         if bounds.width <= 0.0 || bounds.height <= 0.0 {
             return;
         }
-        let input = surface::physical_bounds(bounds, driver.input_scale);
+        let mut input = surface::physical_bounds(bounds, driver.input_scale);
         let mut click = true;
         let next = match stage {
-            Stage::Page if driver.viewer_scenario == "live-screen" => Stage::Enable,
+            Stage::Page if driver.viewer_scenario == "live-screen-host" => Stage::Preset,
+            Stage::Page if matches!(driver.viewer_scenario.as_str(), "live-screen" | "live-screen-masks") => Stage::CustomArtifact,
+            Stage::CustomArtifact => Stage::ArtifactSelected,
+            Stage::ToggleMasks(false) if driver.viewer_scenario == "live-screen-masks" => Stage::Reveal(Check::MaskOff),
+            Stage::ToggleMasks(false) => Stage::Engine(Check::Onnx),
+            Stage::ToggleMasks(true) => Stage::Engine(Check::TensorRt),
+            Stage::Preset => {
+                input.y += (1.0 + self.preset_row as f32 * 22.0) * driver.input_scale;
+                input.height = 22.0 * driver.input_scale;
+                Stage::Enable
+            }
+            Stage::Rate(true) => Stage::Engine(Check::Onnx),
+            Stage::Rate(false) => Stage::Engine(Check::TensorRt),
+            Stage::Engine(check) => Stage::Reveal(check),
             Stage::Page => Stage::Start,
             Stage::Enable => Stage::Start,
             Stage::Start => Stage::Initial,
@@ -711,6 +773,7 @@ impl State {
             return;
         }
         self.retries = 0;
+        if matches!(check, Check::Native | Check::Onnx | Check::TensorRt) { self.generation = self.sampling_generation; }
         let full = driver.viewer_scenario == "live-screen";
         driver.phase = phase(match check {
             Check::Initial => Stage::Cancel(Check::Center),
@@ -728,6 +791,15 @@ impl State {
             Check::Width => Stage::Field(Check::Typed),
             Check::Typed if !self.reset_done => Stage::Reset(Check::Reset),
             Check::Typed => Stage::Apply,
+            Check::Applied if driver.viewer_scenario == "live-screen-masks" => Stage::ToggleMasks(false),
+            Check::MaskOff => Stage::Stop,
+            Check::Applied if full || driver.viewer_scenario == "live-screen-host" => Stage::Engine(Check::Native),
+            Check::Native if full => Stage::Rate(true),
+            Check::Native => Stage::ToggleMasks(false),
+            Check::Onnx if full => Stage::Rate(false),
+            Check::Onnx => Stage::ToggleMasks(true),
+            Check::TensorRt if full => Stage::Begin(Check::EditingApplied),
+            Check::TensorRt => Stage::Stop,
             Check::Applied if !full => Stage::Stop,
             Check::Applied => Stage::Begin(Check::EditingApplied),
             Check::EditingApplied => Stage::AwaitFixture,

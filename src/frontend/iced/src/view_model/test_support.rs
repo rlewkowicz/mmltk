@@ -566,6 +566,7 @@ pub(crate) fn live_image(
         frame,
         document: state.document.clone(),
         analyzed: false,
+        modelgeneration: 0,
         labels: Vec::new(),
     }
 }

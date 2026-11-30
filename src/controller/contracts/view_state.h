@@ -1,7 +1,8 @@
 #pragma once
 #include "src/frameworks/reflection/reflected_declarations.h"
 #include "prediction_output.h"
-#include "src/backend/media/live/live_capture.h"
+#include "src/backend/media/live/live_display_settings.h"
+#include "src/backend/media/capture/source_rate.h"
 #include "src/backend/data/benchmark/benchmark_dataset_options.h"
 #include <array>
 #include "src/backend/imaging/resample/image_resize.h"
@@ -200,6 +201,7 @@ struct LiveViewState {
  ModelSelectionSource model_source = ModelSelectionSource::Canonical;
  ModelArtifactInputKind model_input = ModelArtifactInputKind::Weights;
  backend::models::rfdetr::InferenceArtifactKind engine = backend::models::rfdetr::InferenceArtifactKind::Weights;
+ backend::media::capture::SourceRate rate_cap{};
  bool enable_model = false;
  backend::media::live::LiveDisplaySettings display{};
 };

@@ -17,7 +17,7 @@ void workspace_wayland_retained() {
  session.RunScenario("rapid", true);
 }
 void workspace_wayland_workflows() {
- const std::string profile = GENERATE("workflows", "workflows-oom", "keypoints", "scratch", "live-screen", "live-screen-dma", "live-screen-permission");
+ const std::string profile = GENERATE("workflows", "workflows-oom", "keypoints", "scratch", "live-screen", "live-screen-masks", "live-screen-dma", "live-screen-permission");
  DYNAMIC_SECTION(profile) {
   if (profile == "scratch" && !std::getenv("MMLTK_RFDETR_ENCODER_PRETRAINING_DIR")) SKIP("scratch rendered lifecycle requires explicit MMLTK_RFDETR_ENCODER_PRETRAINING_DIR");
   // Scratch inputs admit every supplied source through encoder_training_evidence

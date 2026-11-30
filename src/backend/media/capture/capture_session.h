@@ -90,6 +90,7 @@ public:
  [[nodiscard]] Status set_capture_region(CaptureRegion region);
  [[nodiscard]] CaptureRegion snapshot_capture_region() const;
  [[nodiscard]] CaptureFormatInfo snapshot_format() const;
+ void set_rate_cap(SourceRate);
  [[nodiscard]] Status try_take_filled(FilledCaptureSlotLease* out_lease);
  [[nodiscard]] Status mark_h2d_completion_pending(const FilledCaptureSlotLease& lease);
  [[nodiscard]] Status return_after_h2d(FilledCaptureSlotLease&& lease) noexcept;
