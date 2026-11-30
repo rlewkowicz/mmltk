@@ -125,10 +125,11 @@ public:
   if (!settings_.valid()) throw contracts::InvalidIntentError("Live device settings are invalid");
   worker_.RegisterContinuation([this](auto& runtime, const std::stop_token stop) { return Capture(runtime, stop); }, {}, true);
  }
- LiveSnapshot Start(const LiveStart request) {
+ LiveSnapshot Start(LiveStart request) {
   if ((request.source == LiveSource::VideoDevice && (!request.extent.valid() || request.extent.width > settings_.maximum_width || request.extent.height > settings_.maximum_height)) ||
       !request.rate_cap.denominator)
    throw contracts::InvalidIntentError("Live capture settings are invalid");
+  request.rate_cap = request.rate_cap.normalized_cap();
   const auto initial_capture = LiveCaptureFacts::initial(request.source);
   std::scoped_lock state_lock(mutex_);
   if (state_.running) throw contracts::BusyError("Live is already running");
@@ -274,9 +275,9 @@ public:
   }
   const auto settings = application_settings_->snapshot().settings_state;
   const auto& live = settings.workflows.live;
-  if (rate_cap_ != live.rate_cap) {
-   algorithm.SetRateCap(live.rate_cap);
-   rate_cap_ = live.rate_cap;
+  if (const auto cap = live.rate_cap.normalized_cap(); rate_cap_ != cap) {
+   algorithm.SetRateCap(cap);
+   rate_cap_ = cap;
   }
   const auto selected = contracts::model_settings_projection(settings, contracts::FeatureId::Live).value_or(contracts::ModelSettingsProjection{});
   const auto phase = algorithm.ModelState().phase;

@@ -491,40 +491,81 @@ struct ScreenIngressFixture final {
 };
 TEST_CASE("Camera source and cap changes preserve the driver's admitted fractional interval", "[live][cuda][cadence]") {
  if (!testsupport::checked_cuda_device_count()) SKIP("CUDA unavailable");
+ const bool start_capped = GENERATE(false, true);
+ const capture::SourceRate source{60000, 1001}, cap{30000, 1001}, unreduced{60000, 2002};
  testsupport::ScopedTempDir directory("live-camera-rate");
  test_support::LiveCaptureFixture camera(directory.path() / "capture.fifo");
  struct Driver {
   capture::CaptureDeviceApi device;
   std::atomic_uint sets{};
+  std::atomic_uint64_t dequeues{};
+  std::atomic<capture::SourceRate> requested{};
  } driver{camera.api()};
  StartupOwner owner;
  auto config = owner.Configuration();
  config.capture.device_path = camera.path();
+ if (start_capped) config.capture.rate_cap = unreduced;
  config.capture.device_api = {&driver,[](void* context, int fd, unsigned long op, void* arg) noexcept {
   auto& driver = *static_cast<Driver*>(context);
   if (op == VIDIOC_S_PARM) {
-   ++driver.sets;
    auto& interval = static_cast<v4l2_streamparm*>(arg)->parm.capture.timeperframe;
+   driver.requested = capture::SourceRate{interval.denominator, interval.numerator};
+   ++driver.sets;
    if (interval.numerator == 1 && interval.denominator == 30) interval = {1001,30000};
   }
-  return driver.device.ioctl(driver.device.context,fd,op,arg);
+  const auto result = driver.device.ioctl(driver.device.context, fd, op, arg);
+  if (op == VIDIOC_DQBUF && result == 0) ++driver.dequeues;
+  return result;
  },nullptr};
- LiveMediaDataPlane plane(config);
  testsupport::TestNotification changed;
+ std::array<std::uint8_t, 32 * 32 * 3> pixels{};
+ std::promise<std::size_t> copied;
+ LiveMediaDataPlane plane(config);
  plane.set_revision_listener({&changed,&testsupport::TestNotification::Notify});
  REQUIRE(plane.start({}).running());
  const testsupport::ScopedTestCleanup stop([&]{static_cast<void>(plane.stop());});
- const capture::SourceRate source{60000,1001};
- const auto wait = [&](capture::SourceRate expected){
-  REQUIRE(changed.Wait([&]{ const auto facts = plane.capture_facts(); return facts.cadence.source == source && facts.cadence.negotiated == expected; },std::chrono::seconds(10)));
+ const auto wait = [&](capture::SourceRate expected, unsigned sets) {
+  REQUIRE(changed.Wait([&] {
+   const auto cadence = plane.capture_facts().cadence;
+   return driver.sets >= sets && cadence.source == source && cadence.negotiated == expected;
+  }, std::chrono::seconds(10)));
+  CHECK(driver.sets == sets);
  };
- wait(source);
- CHECK(driver.sets == 0);
- plane.set_rate_cap({30,1});
- wait({30000,1001});
+ if (!start_capped) {
+  wait(source, 0);
+  plane.set_rate_cap(unreduced);
+ }
+ wait(cap, 1);
+ CHECK(driver.requested.load() == cap);
+ LiveCompositeOutputLease held;
+ REQUIRE(changed.Wait([&] {
+  const auto revision = plane.newest_revision();
+  return revision && plane.try_acquire_output(*revision, &held);
+ }, std::chrono::seconds(10)));
+ plane.set_rate_cap(cap);
+ // Completion of this readback crosses the ingress worker's next cap handoff.
+ REQUIRE(plane.request_raw_readback({.frame = held.frame_revision().frame, .destination = pixels, .context = &copied,
+  .complete = [](void* context, LiveFrameId, std::size_t bytes, bool completed) noexcept {
+   static_cast<std::promise<std::size_t>*>(context)->set_value(completed ? bytes : 0);
+  }}));
+ REQUIRE(testsupport::await_test_promise(copied, "fractional camera frame", std::chrono::seconds(10)) == pixels.size());
+ CHECK(pixels[0] == 96);
+ // The device loop has reconsidered its request between these dequeues.
+ const auto observed = driver.dequeues.load();
+ REQUIRE(changed.Wait([&] {
+  const auto next = plane.newest_revision();
+  return driver.dequeues >= observed + 2 && next && next->frame.sequence > held.frame_revision().frame.sequence;
+ }, std::chrono::seconds(10)));
+ CHECK(driver.sets == 1);
+ plane.set_rate_cap({30, 1});
+ wait(cap, 2);
+ CHECK(driver.requested.load() == capture::SourceRate{30, 1});
  plane.set_rate_cap({});
- wait(source);
- CHECK(driver.sets == 2);
+ wait(source, 3);
+ CHECK(driver.requested.load() == source);
+ REQUIRE(held.view().analysis);
+ CHECK(held.view().analysis->frame() == held.frame_revision().frame);
+ std::move(held).Complete();
 }
 TEST_CASE("Capture advances through provider preparation, slow submission, and replacement", "[live][cuda][planes]") {
  if (!testsupport::checked_cuda_device_count()) SKIP("CUDA unavailable");

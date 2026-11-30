@@ -111,8 +111,8 @@ Status CaptureSession::Impl::ConfigureFrameRateAndBuffers() {
  negotiated_rate_.store(source_rate_.load());
  applied_rate_ = {};
  rate_limit_.configure({},{});
- if (config.rate_cap.numerator) {
-  if (auto status = ApplyRateCap(config.rate_cap); !status.ok()) return status;
+ if (const auto cap = requested_rate_.load(); cap.numerator) {
+  if (auto status = ApplyRateCap(cap); !status.ok()) return status;
  }
  v4l2_requestbuffers req{};
  req.count = config.v4l2_buffer_count;

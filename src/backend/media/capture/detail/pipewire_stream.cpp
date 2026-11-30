@@ -165,7 +165,7 @@ struct PipeWireStream::Impl {
  std::function<void()> changed;
  SourceRate rate_cap;
  ArrivalRateLimit rate_limit;
- std::optional<SourceRate> pending_rate;
+ SourceRate requested_rate;
  SourceCadence cadence{};
  SourceRate inspected_rate{};
  std::uint64_t format_epoch{};
@@ -204,7 +204,8 @@ struct PipeWireStream::Impl {
  std::vector<std::shared_ptr<ScreenBuffer>> buffers;
  std::shared_ptr<ScreenBuffer> latest;
  Impl(GMainContext* main_context, const ScreenCaptureOptions& options, std::function<void(Status)> failure)
-     : main(main_context), readers(std::make_shared<ReaderState>(main, options.dma_formats)), failed(std::move(failure)), changed(options.changed), rate_cap(options.rate_cap) {}
+     : main(main_context), readers(std::make_shared<ReaderState>(main, options.dma_formats)), failed(std::move(failure)), changed(options.changed),
+       rate_cap(options.rate_cap.normalized_cap()), requested_rate(rate_cap) {}
  void fail(Status status) {
   if (stopping) return;
   stopping = true;
@@ -518,11 +519,8 @@ struct PipeWireStream::Impl {
     if (packed && dma && !readers->offers({packed->fourcc, raw.modifier})) packed = nullptr;
     if (latest && latest->frame.storage == ScreenStorage::DmaBuf && !readers->offers(latest->frame.format)) latest.reset();
    }
-  }
-  {
-   std::lock_guard lock(readers->mutex);
-   if (auto next = std::exchange(pending_rate, {}); next && *next != rate_cap) {
-    rate_cap = *next;
+   if (rate_cap != requested_rate) {
+    rate_cap = requested_rate;
     rate_limit.configure(rate_cap, cadence.negotiated);
     update = true;
    }
@@ -747,8 +745,11 @@ void PipeWireStream::service() { impl_->service(); }
 Status PipeWireStream::close() { return impl_->close(); }
 CaptureSessionIdentity PipeWireStream::identity() const noexcept { return {impl_->session, 1}; }
 void PipeWireStream::set_rate_cap(SourceRate rate) {
- std::lock_guard lock(impl_->readers->mutex);
- impl_->pending_rate = rate;
+ rate = rate.normalized_cap();
+ {
+  std::lock_guard lock(impl_->readers->mutex);
+  if (std::exchange(impl_->requested_rate, rate) == rate) return;
+ }
  g_main_context_wakeup(impl_->main);
 }
 SourceCadence PipeWireStream::rates() const {

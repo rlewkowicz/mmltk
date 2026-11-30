@@ -258,7 +258,7 @@ void CaptureSession::Impl::ResetRuntimeState() {
  actual_v4l2_buffer_count_ = 0;
  bytes_per_line_ = 0;
  size_image_ = 0;
- requested_rate_.store(config.rate_cap);
+ requested_rate_.store(config.rate_cap.normalized_cap());
  source_rate_.store({});
  negotiated_rate_.store({});
  published_width_.store(config.width, std::memory_order_release);
@@ -425,6 +425,7 @@ Status CaptureSession::finalize_stop(const std::shared_ptr<const CaptureStopTerm
 Status CaptureSession::set_capture_region(CaptureRegion region) { return owner_->state->set_capture_region(region); }
 CaptureRegion CaptureSession::snapshot_capture_region() const { return owner_->state->snapshot_capture_region(); }
 void CaptureSession::Impl::set_rate_cap(SourceRate rate) {
+ rate = rate.normalized_cap();
  if (requested_rate_.exchange(rate) != rate) static_cast<void>(common::io::signal_event_fd(completion_event_fd_));
 }
 void CaptureSession::set_rate_cap(SourceRate rate) { owner_->state->set_rate_cap(rate); }

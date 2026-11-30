@@ -8,23 +8,44 @@ namespace mmltk::backend::media::capture {
 using namespace test_support;
 TEST_CASE("PipeWire cap changes retain the monitor and exact fractional capabilities") {
  const bool variable = GENERATE(false, true);
- const SourceRate source{60000, 1001}, cap{30000,1001};
+ const SourceRate source{60000, 1001}, cap{30000, 1001}, slower{15000, 1001};
  ScreenCaptureFixture fixture({.pattern={.rate=source,.variable_rate=variable}});
  ObservedScreen monitor(fixture);
  auto original = monitor.frame();
- const auto id = original.frame().geometry.identity;
+ const auto& first = original.frame();
  monitor.wait([&]{ return monitor.source.rates().source == source; });
- const auto first_epoch = original.frame().format_epoch;
+ REQUIRE(first.storage == ScreenStorage::SharedMemory);
+ REQUIRE(first.planes[0].first_row);
+ const auto issued = fixture.submissions(first.planes[0].fd);
+ auto sequence = first.sequence;
+ auto epoch = first.format_epoch;
+ const auto await_frame = [&](SourceRate expected, bool renegotiated, bool neutral = false) {
+  ScreenFrameLease next;
+  monitor.wait([&] {
+   next = monitor.source.acquire(sequence);
+   return next && next.frame().neutral == neutral && (!renegotiated || next.frame().format_epoch > epoch) &&
+          monitor.source.rates().negotiated == (variable ? SourceRate{} : expected);
+  });
+  CHECK(monitor.source.rates().source == source);
+  CHECK(next.frame().geometry.identity == first.geometry.identity);
+  if (!renegotiated) CHECK(next.frame().format_epoch == epoch);
+  sequence = next.frame().sequence;
+  epoch = next.frame().format_epoch;
+ };
+ monitor.source.set_rate_cap({60000, 2002});
+ await_frame(cap, true);
  monitor.source.set_rate_cap(cap);
- monitor.wait([&]{
-  const auto next = monitor.source.acquire(original.frame().sequence);
-  return next && next.frame().format_epoch > first_epoch && next.frame().geometry.identity == id &&
-         monitor.source.rates().negotiated == (variable ? SourceRate{} : cap);
- });
- CHECK(monitor.source.rates().source == source);
- original = {};
+ // Only frames produced after this marker can satisfy the unchanged-format check.
+ fixture.set_neutral(NeutralSignal::HeaderGap);
+ await_frame(cap, false, true);
+ fixture.set_neutral(NeutralSignal::None);
+ await_frame(cap, false);
+ monitor.source.set_rate_cap(slower);
+ await_frame(slower, true);
  monitor.source.set_rate_cap({});
- monitor.wait([&]{ return monitor.source.rates().negotiated == (variable ? SourceRate{} : source); });
+ await_frame(source, true);
+ CHECK(first.planes[0].first_row[first.bytes_per_pixel] == MonitorPattern::bgr(1, 0)[0]);
+ CHECK(fixture.submissions(first.planes[0].fd) == issued);
  REQUIRE(fixture.observations().monitor_selections == 1);
 }
 TEST_CASE("ScreenCast consent preserves cancellation, refusal and portal status") {
