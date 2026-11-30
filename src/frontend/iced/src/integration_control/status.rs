@@ -145,14 +145,14 @@ impl Evidence {
                 && self.allowed.is_none()
                 && model.notices.len() == 1
                 && let (Some(notice), Some(selection)) =
-                    (model.notices.latest(), model.model_snapshot.as_ref())
+                    (model.notices.latest(), model.settings_snapshot.as_ref())
             {
-                let artifact = &selection.selection.artifact;
+                let artifact = &selection.settingsstate.workflows.live.request.onnxpath;
                 if !artifact.is_empty()
                     && live_failure(notice)
                     && notice.detail
                         == format!(
-                            "Live capture session failed to start: Live RF-DETR analysis provider for {artifact}: open failed: {artifact}: No such file or directory"
+                            "selected model artifact is unavailable: {artifact} (No such file or directory)"
                         )
                 {
                     self.allowed = Some(notice.id);

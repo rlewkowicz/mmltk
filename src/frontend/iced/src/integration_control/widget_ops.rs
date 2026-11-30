@@ -433,7 +433,7 @@ pub(super) fn chart_input(bounds: Option<Rectangle>, pan: bool) -> bool {
                 &completed,
             ) == 1
         } else {
-            crate::integration_control::chart_settled_js(&completed);
+            crate::integration_control::presentation_settled_js(&completed);
             true
         }
     }

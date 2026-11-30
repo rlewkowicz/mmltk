@@ -623,8 +623,10 @@ WaylandSession::WaylandSession(std::shared_ptr<PreparedWaylandInputs> inputs, co
   if (masks) {
    live.display.boxes = false;
    live.display.labels = false;
+   live.display.confidence = 0.5F;
   }
-  const auto artifact = masks ? screen_inputs.mask_weights(working.path()) : screen_inputs.weights();
+  const auto artifact = masks ? screen_inputs.mask_weights(working.path()) : working.path() / "screen-weights.pt";
+  if (!masks) std::filesystem::create_hard_link(screen_inputs.weights(), artifact);
   std::ofstream(working.path() / "dialog-file") << artifact.string() << '\n';
   live.model_source = controller::contracts::ModelSelectionSource::Canonical;
   live.request.weights_path.clear();

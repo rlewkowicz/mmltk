@@ -311,7 +311,8 @@ TEST_CASE("Presentation switches sources while Live advances in background") {
  CHECK(presentation.snapshot().capability.extent.width == 80U);
  CHECK(presentation.snapshot().capability.extent.height == 45U);
  CHECK(presentation.snapshot().capability.generation != 0U);
- CHECK(writer_state->submissions.load(std::memory_order_acquire) == 2U);
+ // Capture can publish more frames while the source-switch event is observed.
+ CHECK(writer_state->submissions.load(std::memory_order_acquire) >= 2U);
  CHECK(writer_state->timeline.load(std::memory_order_acquire) == presentation.snapshot().timeline_ready);
  CHECK(presentation.Shutdown() == PresentationShutdownResult::BrowserTerminalRequired);
  CHECK_FALSE(presentation.stopped());
@@ -328,7 +329,8 @@ TEST_CASE("Presentation switches sources while Live advances in background") {
  CHECK(repeated_stop.revision >= stopping_live.revision);
  CHECK(repeated_stop.completed_frames >= stopping_live.completed_frames);
  if (repeated_stop.running) {
-  CHECK(repeated_stop.revision == stopping_live.revision);
+  // An already submitted frame can complete between the two Stop snapshots.
+  CHECK(repeated_stop.revision - stopping_live.revision == repeated_stop.completed_frames - stopping_live.completed_frames);
   CHECK(repeated_stop.cancellation_requested);
  } else {
   CHECK(repeated_stop.revision > stopping_live.revision);
@@ -420,7 +422,12 @@ TEST_CASE("Explore Annotation Live and Upscale endpoints complete retained works
  };
  start_upscale_and_wait(upscale, upscale_events, {.source = explore.snapshot().frame});
  {
-  const std::array contexts{explore.BorrowFrame().plane(0U).context(), annotation.BorrowFrame().plane(0U).context(), live.BorrowFrame().plane(0U).context(), upscale.BorrowFrame().plane(0U).context()};
+  const std::array products{explore.BorrowFrame(), annotation.BorrowFrame(), live.BorrowFrame(), upscale.BorrowFrame()};
+  for (std::size_t index = 0U; index != products.size(); ++index) {
+   CAPTURE(index);
+   REQUIRE(products[index].valid());
+  }
+  const std::array contexts{products[0].plane(0U).context(), products[1].plane(0U).context(), products[2].plane(0U).context(), products[3].plane(0U).context()};
   for (std::size_t left = 0U; left != contexts.size(); ++left)
    for (std::size_t right = left + 1U; right != contexts.size(); ++right) CHECK_FALSE(contexts[left] == contexts[right]);
  }

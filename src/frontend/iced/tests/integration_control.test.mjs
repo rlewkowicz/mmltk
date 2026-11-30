@@ -210,7 +210,8 @@ test('draw-conditioned input admits positive revisions and dispatches on the lat
   assert.deepEqual(f.events, []);
   f.flushMicrotasks();
   assert.deepEqual(f.events, ['pointermove', 'pointerdown', 'pointerup']);
-  assert.equal(f.reports.length, 1);
+  assert.deepEqual(f.reports.map(record => record.event),
+    ['integration.surface_click_dispatched', 'integration.pointer_delivered']);
   assert.equal(f.reports[0].a, String(largeSource));
   assert.equal(f.reports[0].b, String(largePresentation));
 
@@ -220,7 +221,9 @@ test('draw-conditioned input admits positive revisions and dispatches on the lat
   assert.equal(click(max), 1);
   browser.mmltkIntegrationDriverDraw(gallery, max, max);
   f.flushMicrotasks();
-  assert.deepEqual([f.reports.at(-1).a, f.reports.at(-1).b], [String(max), String(max)]);
+  const dispatched = f.reports.filter(record => record.event === 'integration.surface_click_dispatched');
+  assert.equal(dispatched.length, 3);
+  assert.deepEqual([dispatched.at(-1).a, dispatched.at(-1).b], [String(max), String(max)]);
   browser.mmltkIntegrationReport('integration.surface_geometry', gallery, 'shader-viewport',
     largePresentation, largeSource, 640.5, 320.25);
   const {a, b, c, d} = f.reports.at(-1);
@@ -1859,14 +1862,21 @@ test('screen canvas evidence retains source coordinates and expires with its GPU
     key,'Initial',fields,facts,image,crop,[],[],host,(...outcome) => outcomes.push(outcome));
   const draw = selected => browser.mmltkIntegrationReceipt(control, selected, revision, 11n);
   draw(key);
-  probe(false);
-  assert.equal(outcomes.pop()[0],'observed', 'the submitted canvas is sampled before a newer draw can replace it');
-  assert.equal(f.frames.length,0);
+  browser.mmltkIntegrationPresentationSettled(outcome => {
+    assert.equal(outcome, 'observed');
+    probe(false);
+  });
+  assert.equal(outcomes.length,0, 'encoding a draw does not prove its canvas pixels are visible');
+  f.frames.shift()();
+  assert.equal(outcomes.length,0, 'picker overlays require the presentation cycle to finish');
+  f.flushFrames();
+  assert.equal(outcomes.pop()[0],'observed');
   const sampled = {...f.allocations};
   const replaced = browser.mmltkIntegrationProbe(control);
+  probe(false, replaced);
   draw(`selected draw ${previous}`);
   f.flushFrames();
-  assert.equal(outcomes.length,0, 'later draws do not invalidate a completed observation');
+  assert.equal(outcomes.pop()[0],'invalidated', 'replacement before presentation invalidates the pending observation');
   probe(false, replaced);
   assert.equal(outcomes.pop()[0],'invalidated');
   probe(false); // The replacement was already mounted when this stale request arrived.

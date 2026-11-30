@@ -5375,7 +5375,8 @@ TEST_CASE("independent physical consumers and labels progress beside Curl at low
  std::promise<void> pixels, labels;
  config.cancel_requested = mmltk::common::concurrency::CancellationObservation::Atomic(cancelled);
  config.trace = [&](std::string_view event, std::string_view fields) {
-  if (std::getenv("MMLTK_TEST_BENCHMARK_TRACE") && event == "benchmark.resource.wait") std::fprintf(stderr, "%s\n", Json{{"event", event}, {"payload", Json::parse(fields)}}.dump().c_str());
+  if ((std::getenv("MMLTK_TEST_BENCHMARK_TRACE") || std::getenv("MMLTK_TEST_DESCRIPTOR_TRACE")) && event == "benchmark.resource.wait")
+   std::fprintf(stderr, "%s\n", Json{{"event", event}, {"payload", Json::parse(fields)}}.dump().c_str());
   if (event == "benchmark.archive.image_ready" && Json::parse(fields).at("image_id") == 8 && !pixels_done.exchange(true)) pixels.set_value();
   if (event == "benchmark.labels.placed" && Json::parse(fields).at("image_id") == 7 && !labels_done.exchange(true)) labels.set_value();
  };

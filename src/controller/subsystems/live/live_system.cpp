@@ -123,6 +123,7 @@ public:
   if (!settings_.valid()) throw contracts::InvalidIntentError("Live device settings are invalid");
   worker_.RegisterContinuation([this](auto& runtime, const std::stop_token stop) { return Capture(runtime, stop); }, {}, true);
  }
+ ~Impl() { Shutdown(); }
  LiveSnapshot Start(LiveStart request) {
   if ((request.source == LiveSource::VideoDevice && (!request.extent.valid() || request.extent.width > settings_.maximum_width || request.extent.height > settings_.maximum_height)) ||
       !request.rate_cap.denominator)
@@ -211,6 +212,9 @@ public:
    settled_.wait(lock, [this] { return !state_.running; });
   }
   worker_.StopAndWait();
+  selected_output_ = {};
+  retained_crop_ = {};
+  worker_.FinishStoppedRetirement();
  }
  bool settings_changed_{};
  std::shared_ptr<const LiveAnalysisConfiguration> installed_;
@@ -222,7 +226,10 @@ public:
  void Publish(event_type event) noexcept { publish_visual_event_noexcept(events_, std::move(event)); }
  void PublishFrame() noexcept { Publish(event_type{LiveFrameCompleted{snapshot()}}); }
  void Settle(std::exception_ptr failure = {}, bool retired = false) noexcept {
-  if (retired) retained_crop_ = {};
+  if (retired) {
+   retained_crop_ = {};
+   selected_output_ = {};
+  }
   LiveSnapshot settled;
   {
    std::scoped_lock lock(mutex_);
@@ -353,6 +360,7 @@ private:
  void RestoreCrop(mmltk::frameworks::gpu::SystemImageRuntime& runtime) {
   if (!retained_crop_.valid()) return;
   runtime.SelectOutput(retained_crop_);
+  selected_output_ = retained_crop_;
   {
    std::scoped_lock lock(mutex_);
    state_.frame = committed_metadata_.frame;
@@ -550,7 +558,7 @@ private:
    metadata->labels.clear();
   else
    std::erase_if(metadata->labels, [&](const auto& label) { return label.confidence < display.confidence; });
-  static_cast<void>(runtime.CommitOutput(std::move(candidate)));
+  selected_output_ = runtime.CommitOutput(std::move(candidate));
   {
    std::scoped_lock lock(mutex_);
    if (state_.completed_frames == std::numeric_limits<std::uint64_t>::max()) throw std::overflow_error("Live completed-frame counter exhausted");
@@ -617,7 +625,8 @@ private:
  std::optional<LiveCropCommand> edit_;
  std::stop_source edit_stop_{std::nostopstate};
  std::optional<LiveImageMetadata> preview_metadata_;
- mmltk::frameworks::gpu::SystemImageRuntime::CompletedOutput retained_crop_;
+ // Keep the selected image immutable even when a configured pool has one slot.
+ mmltk::frameworks::gpu::SystemImageRuntime::CompletedOutput selected_output_, retained_crop_;
  backend::media::capture::SourceRate rate_cap_{};
  detail::VisualRuntimeOwner worker_;
 };

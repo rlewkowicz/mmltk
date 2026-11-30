@@ -650,6 +650,7 @@ TEST_CASE("Live keeps its selected frame when a retained reader occupies the onl
  state->Offer();
  const auto selected = await_frame(live, events, 2).frame;
  REQUIRE(selected != first.frame);
+ state->Offer();  // Backpressure is observed when the next capture becomes ready.
  REQUIRE(pressure.changed.Wait([&] { return pressure.selected == selected.revision; }));
  {
   std::scoped_lock lock(state->mutex);

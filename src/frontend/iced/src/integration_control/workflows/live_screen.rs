@@ -97,6 +97,8 @@ pub(crate) enum Stage {
     FixtureReady,
     Reveal(Check),
     Measure(Check),
+    Settle(Check),
+    Settling(Check),
     Sample(Check),
     Pending(Check),
     Begin(Check),
@@ -295,6 +297,26 @@ impl State {
                     return Task::none();
                 }
                 control(widgets, driver, WORKSPACE)
+            }
+            Stage::Settle(check) => {
+                driver.phase = phase(Stage::Settling(check));
+                #[cfg(target_arch = "wasm32")]
+                {
+                    let Some(mut output) = probe::scenario_output() else {
+                        driver.fail("Screen observer unavailable");
+                        return Task::none();
+                    };
+                    output.receipt = None;
+                    let callback =
+                        wasm_bindgen::closure::Closure::once_into_js(move |outcome: String| {
+                            output.send(crate::integration_control::Message::ScreenSettled(
+                                check,
+                                outcome == "observed",
+                            ));
+                        });
+                    crate::integration_control::presentation_settled_js(&callback);
+                }
+                Task::none()
             }
             Stage::Sample(check) => {
                 let id = if check.preview() { PREVIEW } else { WORKSPACE };
@@ -560,13 +582,20 @@ impl State {
                 ];
                 let rect = surface::physical_bounds(self.rect, receipt.scale);
                 let image = receipt.image;
-                if check.preview()
-                    && bounds(surface::physical_bounds(self.image, receipt.scale))
-                        .into_iter()
-                        .zip(bounds(image))
-                        .any(|(a, b)| (a - b).abs() > 2.0)
+                let measured = if check.preview() {
+                    image
+                } else {
+                    receipt.bounds
+                };
+                if bounds(surface::physical_bounds(self.image, receipt.scale))
+                    .into_iter()
+                    .zip(bounds(measured))
+                    .any(|(a, b)| (a - b).abs() > 2.0)
                 {
-                    return next(driver, Stage::Reveal(check));
+                    // Revealing can update widget layout before the GPU draw.
+                    // Its receipt change wakes this stage after rendering; do
+                    // not repeatedly remeasure within the same event turn.
+                    return Task::none();
                 }
                 driver.phase = phase(Stage::Pending(check));
                 #[cfg(target_arch = "wasm32")]
@@ -718,11 +747,16 @@ impl State {
                 Stage::CustomArtifact
             }
             Stage::CustomArtifact => Stage::ArtifactSelected,
-            Stage::ToggleMasks(false) if driver.viewer_scenario == "live-screen-masks" => {
-                Stage::Reveal(Check::MaskOff)
+            Stage::ToggleMasks(enabled) => {
+                input.width = input.width.min(input.height);
+                if enabled {
+                    Stage::Engine(Check::TensorRt)
+                } else if driver.viewer_scenario == "live-screen-masks" {
+                    Stage::Reveal(Check::MaskOff)
+                } else {
+                    Stage::Engine(Check::Onnx)
+                }
             }
-            Stage::ToggleMasks(false) => Stage::Engine(Check::Onnx),
-            Stage::ToggleMasks(true) => Stage::Engine(Check::TensorRt),
             Stage::Preset => {
                 input.y += (1.0 + self.preset_row as f32 * 22.0) * driver.input_scale;
                 input.height = 22.0 * driver.input_scale;
@@ -732,7 +766,10 @@ impl State {
             Stage::Rate(false) => Stage::Engine(Check::TensorRt),
             Stage::Engine(check) => Stage::Reveal(check),
             Stage::Page => Stage::Start,
-            Stage::Enable => Stage::Start,
+            Stage::Enable => {
+                input.width = input.width.min(input.height);
+                Stage::Start
+            }
             Stage::Start => Stage::Initial,
             Stage::Reveal(check) => {
                 self.retries = self.retries.saturating_add(1);
@@ -741,17 +778,17 @@ impl State {
                     return;
                 }
                 click = false;
+                self.image = bounds;
                 if check.preview() {
-                    self.image = bounds;
                     Stage::Measure(check)
                 } else {
-                    Stage::Sample(check)
+                    Stage::Settle(check)
                 }
             }
             Stage::Measure(check) => {
                 click = false;
                 self.rect = bounds;
-                Stage::Sample(check)
+                Stage::Settle(check)
             }
             Stage::Drag(check) => {
                 click = false;
@@ -857,6 +894,23 @@ impl State {
             driver.phase = phase(Stage::Reveal(check));
         } else {
             driver.fail("Screen crop keyboard delivery failed");
+        }
+    }
+
+    #[cfg(any(target_arch = "wasm32", test))]
+    pub(in crate::integration_control) fn settled(
+        &mut self,
+        driver: &mut Driver,
+        check: Check,
+        settled: bool,
+    ) {
+        if driver.phase != phase(Stage::Settling(check)) {
+            return;
+        }
+        if settled {
+            driver.phase = phase(Stage::Sample(check));
+        } else {
+            driver.fail("Screen presentation callback was invalidated");
         }
     }
 

@@ -517,6 +517,7 @@ impl Requests {
                             message,
                             Message::ConfidenceInputDelivered(..)
                                 | Message::ScreenInputDelivered(..)
+                                | Message::ScreenSettled(..)
                         ) =>
                         {
                             true

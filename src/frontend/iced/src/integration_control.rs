@@ -196,6 +196,8 @@ pub enum Message {
     ConfidenceInputDelivered(u8, bool),
     ScreenPixels(workflows::live_screen::Check, ProbeOutcome),
     #[cfg(any(target_arch = "wasm32", test))]
+    ScreenSettled(workflows::live_screen::Check, bool),
+    #[cfg(any(target_arch = "wasm32", test))]
     ScreenInputDelivered(workflows::live_screen::Check, bool),
     ScratchPixels {
         stage: u8,
@@ -490,8 +492,8 @@ extern "C" {
         pan: bool,
         completed: &wasm_bindgen::JsValue,
     ) -> u32;
-    #[wasm_bindgen::prelude::wasm_bindgen(js_name = mmltkIntegrationChartSettled)]
-    fn chart_settled_js(completed: &wasm_bindgen::JsValue);
+    #[wasm_bindgen::prelude::wasm_bindgen(js_name = mmltkIntegrationPresentationSettled)]
+    fn presentation_settled_js(completed: &wasm_bindgen::JsValue);
     #[wasm_bindgen::prelude::wasm_bindgen(js_name = mmltkIntegrationSliderDrag)]
     fn slider_drag_js(x: f64, y: f64, width: f64, height: f64) -> u32;
     #[wasm_bindgen::prelude::wasm_bindgen(js_name = mmltkIntegrationReplaceNumber)]
@@ -1984,6 +1986,13 @@ impl Controller {
                 self.workflows
                     .screen
                     .pixels(&mut self.driver, check, outcome);
+                return None;
+            }
+            #[cfg(any(target_arch = "wasm32", test))]
+            Message::ScreenSettled(check, settled) => {
+                self.workflows
+                    .screen
+                    .settled(&mut self.driver, check, settled);
                 return None;
             }
             #[cfg(any(target_arch = "wasm32", test))]

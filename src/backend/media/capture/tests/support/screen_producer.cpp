@@ -145,7 +145,7 @@ struct ScreenProducer::Impl {
  void configure(const spa_pod* param) {
   stationary_frame_sent = false;
   spa_video_info_raw raw{};
-  check(spa_format_video_raw_parse(param, &raw) == 0, "read fixture negotiated rate");
+  check(spa_format_video_raw_parse(param, &raw) >= 0, "read fixture negotiated rate");
   const auto offered = raw.framerate.num ? raw.framerate : raw.max_framerate;
   negotiated_rate = SourceRate::from(offered.num, offered.denom);
   dma = spa_pod_find_prop(param, nullptr, SPA_FORMAT_VIDEO_modifier) != nullptr;

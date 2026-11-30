@@ -56,6 +56,15 @@ std::unique_ptr<PinnedHostBuffer> PinnedHostBuffer::ForCurrentDevice(bool portab
  CUcontext context{};
  CUdevice device{};
  check(cuCtxGetCurrent(&context), "resolve local host allocation context");
+ if (!context) {
+  // A fresh runtime thread can select its default device without activating
+  // its primary context. Preserve an existing driver context; otherwise bind
+  // the already selected runtime device before using driver allocation APIs.
+  int selected{};
+  ensure_cuda_ok(cudaGetDevice(&selected), "resolve pinned host runtime device");
+  ensure_cuda_ok(cudaSetDevice(selected), "activate pinned host runtime device");
+  check(cuCtxGetCurrent(&context), "resolve activated host allocation context");
+ }
  check(cuCtxGetDevice(&device), "resolve local host allocation device");
  const int node = mmltk::common::system::bound_memory_node(mmltk::common::system::capture_memory_policy());
  const auto execution = resolve_device_execution(device, mmltk::common::system::NumaTopology::Capture(), node);

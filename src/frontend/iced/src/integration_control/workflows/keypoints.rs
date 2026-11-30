@@ -137,6 +137,7 @@ pub(super) struct State {
     retained_frame: Option<VisualFrame>,
     retained_document: Option<VisualDocumentFacts>,
     annotation: Option<AnnotationSceneContent>,
+    annotation_open: Option<AnnotationOpen>,
     annotation_epoch: u64,
     annotation_revision: u64,
     save_generation: u64,
@@ -417,10 +418,40 @@ impl State {
                 };
                 if index >= 4 {
                     let empty = index == 5;
-                    if self.retained_document.as_ref().is_none_or(|source| {
-                        snapshot.ui.scene.document.storage != source.resource.storage
-                            || snapshot.ui.scene.document.size != source.resource.size
-                    }) || snapshot.ui.scene.objects.is_empty() != empty
+                    let different_source = self
+                        .annotation_open
+                        .as_ref()
+                        .zip(self.retained_document.as_ref())
+                        .is_none_or(|(open, source)| {
+                            // Import binds the retained source identity to its
+                            // exact sampled geometry.
+                            let expected = format!(
+                                "{}/crop-{}-{}-{}-{}-{}-{}-{}-{}",
+                                String::from_utf8_lossy(
+                                    &source.resource.storage.0[..source.resource.size as usize]
+                                ),
+                                open.source.extent.width,
+                                open.source.extent.height,
+                                open.crop.x,
+                                open.crop.y,
+                                open.crop.width,
+                                open.crop.height,
+                                open.target.width,
+                                open.target.height,
+                            );
+                            snapshot
+                                .ui
+                                .scene
+                                .document
+                                .storage
+                                .0
+                                .get(..snapshot.ui.scene.document.size as usize)
+                                != Some(expected.as_bytes())
+                                || u32::from(snapshot.ui.scene.framewidth) != open.target.width
+                                || u32::from(snapshot.ui.scene.frameheight) != open.target.height
+                        });
+                    if different_source
+                        || snapshot.ui.scene.objects.is_empty() != empty
                         || (!empty && !schema_scene(&snapshot.ui.scene))
                     {
                         driver.fail(
@@ -1938,11 +1969,13 @@ impl State {
                 Stage::Detail
             }
             Stage::Import(index) => {
-                if surface::viewer_annotation_request().is_none_or(|open| {
-                    index >= 4 && self.retained_frame.as_ref() != Some(&open.source)
-                }) {
+                let Some(open) = surface::viewer_annotation_request() else {
+                    return;
+                };
+                if index >= 4 && self.retained_frame.as_ref() != Some(&open.source) {
                     return;
                 }
+                self.annotation_open = Some(open);
                 Stage::Imported(index)
             }
             Stage::SelectObject(index) => Stage::SelectedObject(index),

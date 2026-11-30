@@ -143,10 +143,11 @@ WorkflowWaylandInputs::WorkflowWaylandInputs(const std::filesystem::path& root, 
   // Deltas scale by proposal width. Move joints within the source image so
   // the restart proves both changed model outputs and visible native pixels.
   rfdetr::KeypointPredictionPacket::select<^^rfdetr::KeypointPrediction::x>(parameters["keypoint_embed.layers.2.bias"], 0).add_(0.25);
-  const auto export_variant = [&](const char* name) {
-   checkpoint.replace_entries(rfdetr::testsupport::clone_normalized_model_state(model));
+  const auto export_variant = [&](const char* name, const rfdetr::NativeRfDetrModel& variant) {
    rfdetr::ExportOnnxRequest request;
    request.weights_path = root / (std::string{name} + ".pt");
+   checkpoint.metadata = rfdetr::testsupport::model_checkpoint_metadata(variant, "wayland-workflow-fixture", request.weights_path.string());
+   checkpoint.replace_entries(rfdetr::testsupport::clone_normalized_model_state(variant));
    rfdetr::save_native_checkpoint(request.weights_path, checkpoint);
    request.output_path = root / (std::string{name} + ".onnx");
    request.preset_name = config.preset_name;
@@ -154,14 +155,12 @@ WorkflowWaylandInputs::WorkflowWaylandInputs(const std::filesystem::path& root, 
    rfdetr::export_onnx(request);
    return request.output_path;
   };
-  alternate_ = export_variant("alternate");
-  // The native training layout's final physical slot is unused. Every query
-  // ranks that slot first, so all six selected candidates are removed during
-  // class projection before Live constructs its semantic document.
-  auto logits = parameters["class_embed.bias"];
-  logits.fill_(-8.F);
-  logits[-1].fill_(8.F);
-  empty_ = export_variant("background");
+  alternate_ = export_variant("alternate", model);
+  // No foreground output slots means a genuinely empty semantic product at
+  // every candidate limit, independent of display confidence filtering.
+  const data::catalog::ClassCatalog empty_catalog;
+  rfdetr::NativeRfDetrModel empty_model{workflow_model_config(empty_catalog, rfdetr::ModelTask::Detection), rfdetr::native_training_class_layout(empty_catalog)};
+  empty_ = export_variant("background", empty_model);
  }
  std::ofstream video{video_, std::ios::binary};
  video.exceptions(std::ios::badbit | std::ios::failbit);

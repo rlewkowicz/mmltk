@@ -3062,6 +3062,8 @@ TEST_CASE("Native keypoint validation maps classes and named joints in both metr
 TEST_CASE("Caller-owned selected planes preserve coordinates covariance query order and reuse", "[model][rfdetr][analysis][keypoints][gpu]") {
  namespace runtime = mmltk::backend::ml::runtime;
  REQUIRE(mmltk::testsupport::checked_cuda_device_count() > 0);
+ const mmltk::testsupport::ScopedTestStream stream(0);
+ const c10::cuda::CUDAStreamGuard stream_guard(c10::cuda::getStreamFromExternal(stream.get(), 0));
  const auto options = torch::TensorOptions().device(torch::kCUDA).dtype(torch::kFloat);
  auto points = torch::zeros({1, 2, 2, static_cast<int64_t>(rfdetr::KeypointPredictionPacket::size)}, options);
  rfdetr::KeypointPredictionPacket::select<^^rfdetr::KeypointPrediction::x>(points, -1).fill_(20);

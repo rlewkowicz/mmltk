@@ -74,7 +74,6 @@ mod tests {
             FeatureId::Train,
             FeatureId::Validate,
             FeatureId::Predict,
-            FeatureId::Live,
             FeatureId::Explore,
         ] {
             let mut settings = crate::view::settings::installed_settings_model();
@@ -99,18 +98,14 @@ mod tests {
                 after.numanode.constraint.stable_field_id,
                 before.numanode.constraint.stable_field_id
             );
-            if feature == FeatureId::Live {
-                let predict =
-                    binding(FeatureId::Predict, settings.draft.as_ref().unwrap()).unwrap();
-                assert_eq!(
-                    after.h2ddataloader.constraint.stable_field_id,
-                    predict.h2ddataloader.constraint.stable_field_id
-                );
-                assert_eq!(
-                    after.numanode.constraint.stable_field_id,
-                    predict.numanode.constraint.stable_field_id
-                );
-            }
         }
+        let mut settings = crate::view::settings::installed_settings_model();
+        let before = binding(FeatureId::Predict, settings.draft.as_ref().unwrap()).unwrap();
+        assert!(binding(FeatureId::Live, settings.draft.as_ref().unwrap()).is_none());
+        assert!(update(FeatureId::Live, &mut settings, Message::H2d(false)).is_err());
+        assert!(update(FeatureId::Live, &mut settings, Message::NumaNode(3)).is_err());
+        let after = binding(FeatureId::Predict, settings.draft.as_ref().unwrap()).unwrap();
+        assert_eq!(after.h2ddataloader.value, before.h2ddataloader.value);
+        assert_eq!(after.numanode.value, before.numanode.value);
     }
 }

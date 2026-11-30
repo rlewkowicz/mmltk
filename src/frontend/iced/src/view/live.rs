@@ -374,7 +374,7 @@ impl Component {
                     column![
                         source_choices,
                         status_text("Frame rate"),
-                        rates,
+                        rates.wrap(),
                         row![
                             custom,
                             container(button("Set cap").on_press_maybe(apply_rate))

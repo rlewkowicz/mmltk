@@ -1886,6 +1886,25 @@ mod tests {
         controller.driver.phase = pending;
         let _ = controller.update(screen(generation, Check::Width, false));
         assert_eq!(controller.driver.phase, Phase::Failed);
+
+        let pending = Phase::Workflows(Step::Screen(Stage::Settling(Check::Initial)));
+        let settled = |generation, check, success| Message::Scoped {
+            generation,
+            receipt: None,
+            message: Box::new(Message::ScreenSettled(check, success)),
+        };
+        controller.driver.phase = pending.clone();
+        let _ = controller.update(settled(generation.wrapping_sub(1), Check::Initial, true));
+        let _ = controller.update(settled(generation, Check::Moved, true));
+        assert_eq!(controller.driver.phase, pending);
+        let _ = controller.update(settled(generation, Check::Initial, true));
+        let sampled = Phase::Workflows(Step::Screen(Stage::Sample(Check::Initial)));
+        assert_eq!(controller.driver.phase, sampled);
+        let _ = controller.update(settled(generation, Check::Initial, false));
+        assert_eq!(controller.driver.phase, sampled);
+        controller.driver.phase = pending;
+        let _ = controller.update(settled(generation, Check::Initial, false));
+        assert_eq!(controller.driver.phase, Phase::Failed);
     }
 
     #[test]

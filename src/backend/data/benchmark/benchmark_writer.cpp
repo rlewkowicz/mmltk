@@ -94,8 +94,8 @@ struct BenchmarkSplitWriter::Impl {
  CompileAllowance writer_handles, directory_handles;
  std::mutex directory_mutex;
  common_io::FileHandle directory;
- std::uint16_t directory_source = std::numeric_limits<std::uint16_t>::max();
  std::filesystem::path directory_root;
+ std::unique_ptr<detail::CompileExecution::Readiness> directory_pressure;
  detail::StagedArtifact staging;
  std::unique_ptr<CompiledSlotStorage> slots_storage;
  FileLayout layout;
@@ -150,11 +150,25 @@ struct BenchmarkSplitWriter::Impl {
   slots_storage = std::make_unique<CompiledSlotStorage>(staging, layout);
   entries.resize(images.size());
   input_roots.resize(images.size());
+  if (execution)
+   directory_pressure = std::make_unique<detail::CompileExecution::Readiness>(
+    execution->execution(), detail::CompileChange::Pressure, [this](auto&, auto) { reclaim_directory(); });
  }
  // The enclosing attempt drains a borrowed pipeline before either owner can
  // retire. Only the locally owned service is safe to join from this destructor.
  ~Impl() {
+  directory_pressure.reset();
   if (standalone_files) standalone_files->join();
+ }
+ // The directory mutex protects both openat and physical cache retirement.
+ void close_directory() {
+  directory = {};
+  directory_handles = {};
+  directory_root.clear();
+ }
+ void reclaim_directory() {
+  const std::lock_guard lock(directory_mutex);
+  if (execution && directory.get() >= 0 && execution->execution().reclamation_useful({}, directory_handles)) close_directory();
  }
  detail::FileWorkQueue& output() {
   if (execution) return *files;
@@ -317,20 +331,20 @@ std::shared_ptr<BenchmarkPixelInput> BenchmarkSplitWriter::prepare_pixel(std::si
    {
     const std::lock_guard lock(state.directory_mutex);
     if (state.directory_root != source_root) {
-     state.directory = {};
-     state.directory_source = std::numeric_limits<std::uint16_t>::max();
-     state.directory_handles = {};
+     state.close_directory();
+     CompileAllowance directory_handles;
      if (state.execution) {
       auto granted = state.execution->execution().try_reserve(CompileResources::handles(1), allowance);
       if (!granted) throw std::logic_error("benchmark image input lost its directory continuation");
-      state.directory_handles = std::move(*granted);
+      directory_handles = std::move(*granted);
      }
      const auto& root = source_root;
      const int descriptor = ::open(root.c_str(), O_RDONLY | O_DIRECTORY | O_CLOEXEC | O_NOFOLLOW);
      if (descriptor < 0) throw common_io::errno_error("cannot open cached benchmark image directory", root.string());
-     state.directory = common_io::FileHandle(descriptor);
-     state.directory_source = image.source_index;
+     common_io::FileHandle directory(descriptor);
      state.directory_root = source_root;
+     state.directory = std::move(directory);
+     state.directory_handles = std::move(directory_handles);
     }
     std::array<char, 24> relative{};
     (void)format_cached_image_relative_path(image.source_image_id, relative);
@@ -366,9 +380,15 @@ std::shared_ptr<BenchmarkPixelInput> BenchmarkSplitWriter::prepare_pixel(std::si
    state.header_known[slot] = 1;
   }
   // The mapping owns its inode after the local image file closes. The cached
-  // directory owns its separate child grant until directory replacement or writer teardown.
+  // directory retains its separate child grant while capacity is available.
   allowance.retire_descriptors();
+  // Pressure may predate the cache or the return of its parent's continuation.
+  state.reclaim_directory();
  } catch (const std::exception& error) {
+  {
+   const std::lock_guard lock(state.directory_mutex);
+   state.close_directory();
+  }
   if (!dynamic_cast<const BenchmarkImageError*>(&error) && !dynamic_cast<const InvalidImageError*>(&error)) throw;
   throw_if_benchmark_cancelled(state.cancellation);
   throw BenchmarkImageReadError(image.source_index, image.source_image_id, error.what());
@@ -501,11 +521,7 @@ void BenchmarkSplitWriter::invalidate_image(std::size_t slot) {
 void BenchmarkSplitWriter::invalidate_source(const std::filesystem::path& root) {
  {
   const std::lock_guard lock(impl_->directory_mutex);
-  if (impl_->directory.get() >= 0 && impl_->directory_root == root) {
-   impl_->directory = {};
-   impl_->directory_source = std::numeric_limits<std::uint16_t>::max();
-   impl_->directory_root.clear();
-  }
+  if (impl_->directory_root == root) impl_->close_directory();
  }
  std::uint64_t invalidated = 0;
  BenchmarkWriteProgressEvent progress;
@@ -613,8 +629,7 @@ BenchmarkSealedSplit BenchmarkSplitWriter::seal_slots(const BenchmarkWriteReques
  state.staging.resize_sparse(state.layout.index_offset);
  {
   const std::lock_guard lock(state.directory_mutex);
-  state.directory = {};
-  state.directory_source = std::numeric_limits<std::uint16_t>::max();
+  state.close_directory();
  }
  trace_benchmark_event(request.trace, "benchmark.compaction.started", [&] { return nlohmann::json{{"split", request.split.name}, {"images", slots.size()}, {"bytes", state.layout.total_size}}; });
  BenchmarkCostSpan compaction_cost(

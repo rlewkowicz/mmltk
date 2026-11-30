@@ -1362,9 +1362,9 @@ export function mmltkIntegrationWheel(x, y, delta = -96, control = false, pixels
   return 1;
 }
 
-// Chart acceptance uses normal pointer events, then the same two presentation
-// opportunities as workflow pixel evidence. No camera or widget state is mutated here.
-export function mmltkIntegrationChartSettled(completed) {
+// Let Iced render interaction changes before selecting an exact-frame sample.
+// This shared acceptance handoff mutates neither camera nor widget state.
+export function mmltkIntegrationPresentationSettled(completed) {
   const finish = integrationCompletion(completed);
   integrationFrame(() => integrationFrame(() => finish('observed')));
 }
@@ -1379,7 +1379,7 @@ export function mmltkIntegrationChartInput(x, y, width, height, pan, completed) 
     if (!pan) {
       // Controls, including the above-plot legend toggle, use their top row.
       integrationClick(canvas, rect, x + Math.min(30, width * 0.5), y + 12);
-      mmltkIntegrationChartSettled(completed);
+      mmltkIntegrationPresentationSettled(completed);
       return;
     }
     const startX = x + width * 0.7, startY = y + height * 0.65;
@@ -1390,7 +1390,7 @@ export function mmltkIntegrationChartInput(x, y, width, height, pan, completed) 
       canvas.dispatchEvent(integrationPointer(rect, endX, endY, 'pointermove', 1));
       integrationFrame(() => {
         canvas.dispatchEvent(integrationPointer(rect, endX, endY, 'pointerup', 0));
-        mmltkIntegrationChartSettled(completed);
+        mmltkIntegrationPresentationSettled(completed);
       });
     });
   });
@@ -2434,7 +2434,8 @@ export function mmltkIntegrationScreenPixels(receipt, key, stage, fields, facts,
       completed('failed',0,0);
     }
   };
-  // The supplied receipt already names the submitted draw. Read the canvas
-  // before the next refresh can replace a continuously advancing Live frame.
-  sample();
+  // Interaction settles before selecting this receipt. Sample its pending
+  // presentation opportunity without waiting across another captured frame.
+  // A replacement receipt invalidates the observation instead of relabelling it.
+  integrationFrame(sample);
 }
