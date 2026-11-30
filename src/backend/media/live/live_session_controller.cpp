@@ -27,6 +27,8 @@ namespace runtime = mmltk::backend::ml::runtime;
 LiveMediaDataPlane::LiveMediaDataPlane(LiveDataPlaneConfig config) : impl_(std::make_unique<Impl>(std::move(config))) {}
 LiveMediaDataPlane::~LiveMediaDataPlane() = default;
 capture::CaptureSessionStartResult LiveMediaDataPlane::start(const LiveAnalysisProviderFactory provider_factory, std::stop_token stop) { return impl_->start(provider_factory, stop); }
+void LiveMediaDataPlane::configure_model(bool enabled, LiveDisplaySettings display) { impl_->configure_model(enabled, display); }
+bool LiveMediaDataPlane::reject_model(std::uint64_t generation, std::string error) { return impl_->reject_model(generation, std::move(error)); }
 void LiveMediaDataPlane::replace_provider(LiveAnalysisProviderFactory factory) { impl_->replace_provider(std::move(factory)); }
 LiveModelState LiveMediaDataPlane::model_state() const { return impl_->model_state(); }
 LiveCaptureFacts LiveMediaDataPlane::capture_facts() const { return impl_->capture_facts(); }
@@ -64,13 +66,12 @@ LiveCaptureFacts LiveMediaDataPlane::Impl::capture_facts() const {
  return facts_;
 }
 void LiveMediaDataPlane::Impl::replace_provider(LiveAnalysisProviderFactory factory) {
+ std::lock_guard changes(model_changes_);
  {
   std::lock_guard lock(lifecycle_);
   if (phase_ != PhysicalPhase::Running || stop_requested_) return;
-  replacement_.emplace(std::move(factory));
-  wake_pending_ = true;
  }
- wake_condition_.notify_all();
+ if (model_release_) analyzer_.replace(std::move(factory), model_release_);
 }
 capture::Status LiveMediaDataPlane::Impl::edit(LiveCropCommand command, std::stop_token withdrawn) {
  // Construct before taking lifecycle_: an already withdrawn token calls back inline.
@@ -94,7 +95,6 @@ capture::CaptureSessionStartResult LiveMediaDataPlane::Impl::start(const LiveAna
  }
  facts_ = LiveCaptureFacts::initial(config_.source);
  pending_provider_factory_ = provider_factory;
- replacement_.reset();
  completed_frames_.clear();
  start_result_ = {};
  terminal_.reset();

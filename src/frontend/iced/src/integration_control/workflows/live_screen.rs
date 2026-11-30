@@ -62,9 +62,6 @@ impl Check {
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) enum Stage {
     Page,
-    Prepare,
-    Prepared,
-    LivePage,
     Enable,
     Start,
     Initial,
@@ -136,32 +133,8 @@ impl State {
         let live = model.live_snapshot.as_ref();
         let settled = !settings.has_local_edits();
         match stage {
-            Stage::Page => control(
-                widgets,
-                driver,
-                nav(if analysis {
-                    FeatureId::Predict
-                } else {
-                    FeatureId::Live
-                }),
-            ),
-            Stage::Prepare
-                if active == FeatureId::Predict
-                    && settled
-                    && settings.draft.as_ref().is_some_and(|draft| {
-                        model.model_selection_available(draft, FeatureId::Predict)
-                    }) =>
-            {
-                control(widgets, driver, "predict.model.action")
-            }
-            Stage::Prepared
-                if settings.draft.as_ref().is_some_and(|draft| {
-                    model.model_selection_matches(draft, FeatureId::Predict)
-                }) =>
-            {
-                next(driver, Stage::LivePage)
-            }
-            Stage::LivePage | Stage::Return if active == FeatureId::Predict => {
+            Stage::Page => control(widgets, driver, nav(FeatureId::Live)),
+            Stage::Return if active == FeatureId::Predict => {
                 control(widgets, driver, nav(FeatureId::Live))
             }
             Stage::AfterRaw if active == FeatureId::Annotate => {
@@ -175,7 +148,7 @@ impl State {
                     && settled
                     && model.live_start_available(LiveSource::Screen)
                     && settings.draft.as_ref().is_some_and(|draft| {
-                        draft.workflows.predict.liveanalysisenabled == analysis
+                        draft.workflows.live.enablemodel == analysis
                     }) =>
             {
                 control(widgets, driver, primary(FeatureId::Live))
@@ -590,10 +563,8 @@ impl State {
         let input = surface::physical_bounds(bounds, driver.input_scale);
         let mut click = true;
         let next = match stage {
-            Stage::Page if driver.viewer_scenario == "live-screen" => Stage::Prepare,
+            Stage::Page if driver.viewer_scenario == "live-screen" => Stage::Enable,
             Stage::Page => Stage::Start,
-            Stage::Prepare => Stage::Prepared,
-            Stage::LivePage => Stage::Enable,
             Stage::Enable => Stage::Start,
             Stage::Start => Stage::Initial,
             Stage::Reveal(check) => {

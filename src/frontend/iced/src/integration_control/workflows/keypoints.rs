@@ -117,11 +117,9 @@ pub(crate) enum Stage {
     CleanImportReady,
     RestoreImported,
     RestoredImported,
-    IncompatiblePage,
-    SelectIncompatible,
-    IncompatibleSelected,
-    RefuseStart,
-    Refused,
+    LivePresetPage,
+    SelectLivePreset,
+    LivePresetSelected,
     Pixels(u8),
     AwaitPixels(u8),
     Done,
@@ -859,6 +857,7 @@ impl State {
                         0 => "live-capture-only",
                         1 => "live-production-analysis",
                         2 => "live-zero-detections",
+                        4 => "live-failure-raw",
                         _ => "live-new-model-restart",
                     },
                     index != 1 && index != 3,
@@ -866,6 +865,7 @@ impl State {
                         0 => Stage::EnableAnalysis,
                         1 => Stage::Import(2),
                         2 => Stage::ThresholdPage(false),
+                        4 => Stage::Mutate(1),
                         _ => Stage::ModelPage,
                     },
                 )
@@ -876,26 +876,26 @@ impl State {
                     && settings
                         .draft
                         .as_ref()
-                        .is_some_and(|value| value.workflows.predict.liveanalysisenabled) =>
+                        .is_some_and(|value| value.workflows.live.enablemodel) =>
             {
                 phase(driver, Stage::StartLive(1))
             }
             Stage::ThresholdPage(_) => control(
                 widgets,
                 driver,
-                crate::view::navigation::stable_id(FeatureId::Predict),
+                crate::view::navigation::stable_id(FeatureId::Live),
             ),
-            Stage::ThresholdEdit(_) if active == FeatureId::Predict => control(
+            Stage::ThresholdEdit(_) if active == FeatureId::Live => control(
                 widgets,
                 driver,
-                constraint_workflowspredictrequestthreshold()
+                constraint_workflowslivedisplayconfidence()
                     .stable_field_id
                     .to_string(),
             ),
             Stage::ThresholdReady(zero)
                 if settled
                     && settings.draft.as_ref().is_some_and(|value| {
-                        value.workflows.predict.request.threshold == if zero { 1.0 } else { 0.0 }
+                        value.workflows.live.display.confidence == if zero { 1.0 } else { 0.0 }
                     }) =>
             {
                 phase(
@@ -917,37 +917,13 @@ impl State {
                     && model.live_start_available(crate::generated::LiveSource::VideoDevice) =>
             {
                 self.live_revision = live.map_or(0, |value| value.revision);
+                self.live_completed_frames = live.map_or(0, |value| value.completedframes);
                 control(widgets, driver, primary(FeatureId::Live))
             }
-            Stage::Failed
-                if live.is_some_and(|value| {
-                    value.revision > self.live_revision
-                        && !value.running
-                        && !value.cancellationrequested
-                }) =>
-            {
-                if live.map(|value| &value.frame) != self.retained_frame.as_ref()
-                    || live.map(|value| &value.document) != self.retained_document.as_ref()
-                {
-                    driver.fail("Failed Live start replaced retained pixels or document");
-                    return Task::none();
-                }
-                completed(
-                    "live-provider-start-failed",
-                    [
-                        self.live_revision as f64,
-                        live.unwrap().revision as f64,
-                        0.0,
-                        0.0,
-                    ],
-                );
-                self.object_pixels(
-                    driver,
-                    requested,
-                    "live-failure-retained",
-                    true,
-                    Stage::Mutate(1),
-                )
+            Stage::Failed if live.is_some_and(|value| value.running && value.modelphase == LiveModelPhase::Failed && value.completedframes > self.live_completed_frames)
+                && requested.and_then(surface::drawable_prediction).is_some_and(|(_, content)| content.analyzed() == Some(false) && live.is_some_and(|snapshot| content.frame() == &snapshot.frame)) => {
+                completed("live-model-failed", [self.live_revision as f64, live.unwrap().revision as f64, 0.0, 0.0]);
+                phase(driver, Stage::StopLive(4))
             }
             Stage::LiveDerivedPage => control(
                 widgets,
@@ -1357,47 +1333,26 @@ impl State {
                         oks.unwrap().ap,
                     ],
                 );
-                phase(driver, Stage::IncompatiblePage)
+                phase(driver, Stage::LivePresetPage)
             }
-            Stage::IncompatiblePage => control(
+            Stage::LivePresetPage => control(
                 widgets,
                 driver,
                 crate::view::navigation::stable_id(FeatureId::Live),
             ),
-            Stage::SelectIncompatible
-                if active == FeatureId::Live && settled && model.settings_edit_available() =>
-            {
-                self.model_row = RFDETR_PRESET_CATALOG
-                    .iter()
-                    .position(|preset| preset.task == ModelTask::Keypoints)
-                    .unwrap();
-                control(widgets, driver, "predict.model.presets")
+            Stage::SelectLivePreset if active == FeatureId::Live && settled && model.settings_edit_available() => {
+                self.model_row = RFDETR_PRESET_CATALOG.iter().position(|preset| preset.task == ModelTask::Keypoints).unwrap();
+                control(widgets, driver, "live.model.presets")
             }
-            Stage::IncompatibleSelected
-                if settled
-                    && settings.draft.as_ref().is_some_and(|value| {
-                        value.workflows.predict.modelsource == ModelSelectionSource::Canonical
-                            && value.workflows.predict.request.presetname
-                                == RFDETR_PRESET_CATALOG[self.model_row].presetname.as_ref()
-                    }) =>
-            {
-                if model.live_start_available(crate::generated::LiveSource::VideoDevice) {
-                    driver.fail("Incompatible Live artifact remained startable");
+            Stage::LivePresetSelected if settled && settings.draft.as_ref().is_some_and(|value| {
+                value.workflows.live.modelsource == ModelSelectionSource::Canonical
+                 && value.workflows.live.request.presetname == RFDETR_PRESET_CATALOG[self.model_row].presetname.as_ref()
+            }) => {
+                if !model.live_start_available(crate::generated::LiveSource::VideoDevice) {
+                    driver.fail("Selecting pretrained Live weights blocked camera capture");
                     return Task::none();
                 }
-                self.live_revision = live.map_or(0, |value| value.revision);
-                phase(driver, Stage::RefuseStart)
-            }
-            Stage::RefuseStart => control(widgets, driver, primary(FeatureId::Live)),
-            Stage::Refused => {
-                if live.is_some_and(|value| value.running || value.revision != self.live_revision) {
-                    driver.fail("Disabled Live admission started capture");
-                    return Task::none();
-                }
-                completed(
-                    "live-incompatible-refused",
-                    [self.live_revision as f64, 0.0, 0.0, 0.0],
-                );
+                completed("live-preset-selected", [self.model_row as f64, 0.0, 0.0, 0.0]);
                 phase(driver, Stage::Done)
             }
             Stage::Pixels(_) => {
@@ -2022,9 +1977,9 @@ impl State {
             Stage::UpscaleLive => Stage::UpscaledLive,
             Stage::ClearImported => Stage::ClearedImported,
             Stage::RestoreImported => Stage::RestoredImported,
-            Stage::IncompatiblePage => Stage::SelectIncompatible,
-            Stage::RefuseStart => Stage::Refused,
-            Stage::SelectPe | Stage::SelectPose | Stage::SelectIncompatible => {
+            Stage::LivePresetPage => Stage::SelectLivePreset,
+
+            Stage::SelectPe | Stage::SelectPose | Stage::SelectLivePreset => {
                 input.y += (1.0 + self.model_row as f32 * 22.0) * driver.input_scale;
                 input.height = 22.0 * driver.input_scale;
                 if stage == Stage::SelectPe {
@@ -2032,7 +1987,7 @@ impl State {
                 } else if stage == Stage::SelectPose {
                     Stage::PoseSelected
                 } else {
-                    Stage::IncompatibleSelected
+                    Stage::LivePresetSelected
                 }
             }
             _ => {

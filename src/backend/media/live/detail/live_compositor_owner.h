@@ -80,7 +80,7 @@ private:
  void release_manual(CompositeSlot&, bool settled) noexcept;
  void destroy() noexcept;
  LiveFrameId submitted_frame_{};
- std::uint64_t submitted_model_{}, submitted_manual_{}, submission_{}, published_submission_{};
+ std::uint64_t submitted_model_{}, submitted_manual_{}, submitted_display_{}, submission_{}, published_submission_{};
  LiveAnalyzerWorker* analyzer_ = nullptr;
  LiveManualOverlayWorker* manual_overlay_ = nullptr;
  LiveCompletedFramePublication& publication_;

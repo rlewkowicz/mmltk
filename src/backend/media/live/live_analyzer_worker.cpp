@@ -1,5 +1,6 @@
 #include "detail/live_analyzer_worker.h"
 #include "src/backend/ml/runtime/analysis_provider.h"
+#include "src/backend/ml/runtime/backend_factory.h"
 #include "src/common/system/execution_policy.h"
 #include "src/common/types/exception_message.h"
 #include "src/frameworks/gpu/cuda/cuda_error.h"
@@ -93,13 +94,15 @@ void LiveAnalyzerWorker::replace(LiveAnalysisProviderFactory factory, std::share
  std::stop_source previous;
  {
   std::lock_guard lock(mutex_);
+  if (!release || (release_ && release_ != release) || release->status() != cudaSuccess) return;
+  release_ = release;
   if (worker_finished_) finished = std::move(worker_);
   previous = std::exchange(installation_, std::stop_source{});
   ++generation_;
   completed_ = {};
   paired_ = false;
   factory_ = std::move(factory);
-  pending_ = factory_ ? latest_ : nullptr;
+  pending_ = factory_ && enabled_ ? latest_ : nullptr;
   state_ = {factory_ ? LiveModelPhase::Preparing : LiveModelPhase::Disabled, {}};
   replace_ = true;
   if (!worker_.joinable() && factory_) {
@@ -117,7 +120,7 @@ void LiveAnalyzerWorker::replace(LiveAnalysisProviderFactory factory, std::share
       failure = "Live model worker failed";
      }
      std::lock_guard lock(mutex_);
-     if (!stop.stop_requested() && replace_ && installing != installation_.get_token()) continue;
+     if (release->status() == cudaSuccess && !stop.stop_requested() && replace_ && installing != installation_.get_token()) continue;
      if (!failure.empty()) state_ = {LiveModelPhase::Failed, std::move(failure)};
      worker_finished_ = true;
      break;
@@ -149,6 +152,23 @@ bool LiveAnalyzerWorker::reject(std::uint64_t generation, std::string error) {
  changed_();
  return true;
 }
+void LiveAnalyzerWorker::configure(bool enabled, LiveDisplaySettings display) {
+ {
+  std::lock_guard lock(mutex_);
+  if (enabled_ == enabled && display_ == display) return;
+  if (enabled_ != enabled) {
+   ++generation_;
+   paired_ = false;
+   completed_ = {};
+   pending_ = enabled && state_.phase != LiveModelPhase::Failed ? latest_ : nullptr;
+  }
+  enabled_ = enabled;
+  display_ = display;
+  ++display_revision_;
+ }
+ work_.notify_one();
+ changed_();
+}
 void LiveAnalyzerWorker::reset_input() {
  std::lock_guard lock(mutex_);
  ++generation_;
@@ -160,23 +180,27 @@ void LiveAnalyzerWorker::reset_input() {
 void LiveAnalyzerWorker::offer(DeviceFrameLease frame) {
  {
   std::lock_guard lock(mutex_);
+  if (release_ && release_->status() != cudaSuccess) return;
   latest_ = frame;
-  if (state_.phase == LiveModelPhase::Disabled || state_.phase == LiveModelPhase::Failed) return;
+  if (!enabled_ || state_.phase == LiveModelPhase::Disabled || state_.phase == LiveModelPhase::Failed) return;
   pending_ = std::move(frame);
  }
  work_.notify_one();
 }
-LiveModelState LiveAnalyzerWorker::state() const { std::lock_guard lock(mutex_); return state_; }
+LiveModelState LiveAnalyzerWorker::state() const { std::lock_guard lock(mutex_); return enabled_ ? state_ : LiveModelState{}; }
 bool LiveAnalyzerWorker::display(std::uint64_t generation, bool publish) {
  std::lock_guard lock(mutex_);
  if (!generation) return !paired_;
- if (generation_ != generation || state_.phase != LiveModelPhase::Ready) return false;
+ if (!enabled_ || generation_ != generation || state_.phase != LiveModelPhase::Ready) return false;
  if (publish) paired_ = true;
  return true;
 }
 LiveAnalyzedInput LiveAnalyzerWorker::latest_completed() const {
  std::lock_guard lock(mutex_);
- return completed_;
+ auto input = completed_;
+ input.display_revision = display_revision_;
+ input.display = display_;
+ return input;
 }
 void LiveAnalyzerWorker::cancel() {
  worker_.request_stop();
@@ -194,10 +218,12 @@ void LiveAnalyzerWorker::stop() {
  reset_input();
  std::lock_guard lock(mutex_);
  state_ = {};
+ release_.reset();
  replace_ = false;
  factory_ = {};
 }
 void LiveAnalyzerWorker::run(std::stop_token stop, const std::shared_ptr<LiveCudaReleaseStatus>& release) {
+ if (stop.stop_requested() || release->status() != cudaSuccess) return;
  auto lane = std::make_shared<AnalysisLane>();
  gpu::TerminalCudaRetirementOwner retirement(1);
  auto custody = retirement.Reserve();
@@ -206,20 +232,19 @@ void LiveAnalyzerWorker::run(std::stop_token stop, const std::shared_ptr<LiveCud
  LivePhysicalCudaContext cuda(commands.binding(), device_, config_.device_api, release);
  auto scope = cuda.scope();
  if (!scope) return;
+ auto physical_failure = [&](cudaError_t status) {
+  std::move(*custody).Install(gpu::TerminalCudaCustody::Share(std::move(lane)), status);
+  cuda.Record(status);
+ };
  auto settle = [&] {
-  if (!lane->stream) return true;
-  auto status = cudaStreamSynchronize(lane->stream);
-  if (status != cudaSuccess) {
-   std::move(*custody).Install(gpu::TerminalCudaCustody::Share(std::move(lane)), status);
-   cuda.Record(status);
-   return false;
-  }
-  return true;
+  const auto status = lane->stream ? cudaStreamSynchronize(lane->stream) : cudaSuccess;
+  if (status != cudaSuccess) physical_failure(status);
+  return status == cudaSuccess;
  };
  auto retire_provider = [&] {
   if (lane->provider && !lane->provider->Shutdown()) {
-   std::move(*custody).Install(gpu::TerminalCudaCustody::Share(std::move(lane)), cudaErrorUnknown);
-   cuda.Record(cudaErrorUnknown);
+   const auto status = static_cast<cudaError_t>(lane->provider->physical_status());
+   physical_failure(status != cudaSuccess ? status : cudaErrorUnknown);
    return false;
   }
   lane->provider.reset();
@@ -229,7 +254,10 @@ void LiveAnalyzerWorker::run(std::stop_token stop, const std::shared_ptr<LiveCud
  try {
   const auto& placement = config_.capture.execution->placement;
   common::system::ScopedExecutionPolicy policy({placement.cpus,"live-analysis",0,placement.numa_node,-10,false});
-  gpu::ensure_cuda_ok(cudaStreamCreateWithFlags(&lane->stream,cudaStreamNonBlocking), "create Live analysis stream");
+  if (const auto status = cudaStreamCreateWithFlags(&lane->stream, cudaStreamNonBlocking); status != cudaSuccess) {
+   physical_failure(status);
+   return;
+  }
   for (;;) {
    LiveAnalysisProviderFactory factory;
    std::stop_token cancelled;
@@ -238,7 +266,7 @@ void LiveAnalyzerWorker::run(std::stop_token stop, const std::shared_ptr<LiveCud
    {
     std::unique_lock lock(mutex_);
     work_.wait(lock, stop, [&]{ return replace_ || (pending_ && lane->provider); });
-    if (stop.stop_requested()) break;
+    if (stop.stop_requested() || release->status() != cudaSuccess) break;
     replace = std::exchange(replace_, false);
     if (replace) factory = std::move(factory_);
     else lane->input = std::move(pending_);
@@ -248,12 +276,17 @@ void LiveAnalyzerWorker::run(std::stop_token stop, const std::shared_ptr<LiveCud
    try {
     if (replace) {
      if (!retire_provider()) return;
+     if (release->status() != cudaSuccess) break;
      if (!factory) continue;
      lane->provider = factory({reinterpret_cast<std::uintptr_t>(lane->stream),true}, cancelled);
      if (!lane->provider) throw std::runtime_error("Live analysis provider construction failed");
+     if (const auto status = lane->provider->physical_status(); status != runtime::kRuntimeSuccess) { physical_failure(static_cast<cudaError_t>(status)); return; }
      {
       std::lock_guard lock(mutex_);
-      if (!cancelled.stop_requested() && !replace_) state_ = {LiveModelPhase::Ready, {}};
+      if (!cancelled.stop_requested() && !replace_) {
+       const auto capacity = lane->provider->capacity({0, 0, 1, 1});
+       state_ = {LiveModelPhase::Ready, {}, capacity.mask_width != 0, capacity.joints != 0};
+      }
      }
      changed_();
      continue;
@@ -277,14 +310,14 @@ void LiveAnalyzerWorker::run(std::stop_token stop, const std::shared_ptr<LiveCud
     auto result = lane->provider->Analyze(request);
     const auto terminal = result.terminal();
     observe_input(input, terminal);
+    if (const auto status = lane->provider->physical_status(); status != runtime::kRuntimeSuccess) { physical_failure(static_cast<cudaError_t>(status)); return; }
     if (terminal == runtime::AnalysisTerminal::Completed) {
      const bool released = lane->provider->ReleaseAfterCompletion(std::move(result));
      if (!released) {
-      if (!settle()) return;
-      cuda.Record(cudaErrorUnknown);
-      break;
+      if (const auto status = lane->provider->physical_status(); status != runtime::kRuntimeSuccess) { physical_failure(static_cast<cudaError_t>(status)); return; }
+      if (result.terminal() == runtime::AnalysisTerminal::InvalidInput) throw std::runtime_error("Live analysis survivor count exceeds output capacity");
+      throw std::runtime_error("Live provider rejected its completed output");
      }
-     output.count.SettleAfterCompletion(output.value_capacity);
      output.count.SetKnown(output.count.value(), output.value_capacity);
      {
       std::lock_guard lock(mutex_);
@@ -302,20 +335,28 @@ void LiveAnalyzerWorker::run(std::stop_token stop, const std::shared_ptr<LiveCud
     try {
      std::rethrow_exception(error);
     } catch (const gpu::CudaError& failure) {
-     if (failure.shared_failure()) cuda.Record(failure.status());
+     if (failure.shared_failure()) { physical_failure(failure.status()); return; }
+    } catch (const runtime::CudaOperationError& failure) {
+     const auto status = static_cast<cudaError_t>(failure.status());
+     if (status != cudaErrorMemoryAllocation) { physical_failure(status); return; }
     } catch (const gpu::CudaContextFailure&) {
-     cuda.Record(cudaErrorUnknown);
+     physical_failure(cudaErrorUnknown);
+     return;
     } catch (...) {}
-    if (!settle() || !retire_provider()) return;
+    if (!settle()) return;
+    bool retire = false;
     {
      std::lock_guard lock(mutex_);
-     if (!cancelled.stop_requested() && !replace_) {
+     if (!cancelled.stop_requested() && !replace_ && (replace || generation == generation_)) {
+      retire = true;
       state_ = {LiveModelPhase::Failed, std::string(common::types::exception_message(error, "Live model failed", "Live model threw a nonstandard exception"))};
       paired_ = false;
       completed_ = {};
       pending_.reset();
      }
     }
+    if (lane->output) lane->output->output.count.Reset();
+    if (retire && !retire_provider()) return;
     changed_();
    }
    lane->output.reset();
@@ -329,10 +370,7 @@ void LiveAnalyzerWorker::run(std::stop_token stop, const std::shared_ptr<LiveCud
  if (!settle() || !retire_provider()) return;
  if (lane->stream) {
   const auto status = cudaStreamDestroy(lane->stream);
-  if (status != cudaSuccess) {
-   std::move(*custody).Install(gpu::TerminalCudaCustody::Share(std::move(lane)), status);
-   cuda.Record(status);
-  }
+  if (status != cudaSuccess) physical_failure(status);
  }
 }
 }

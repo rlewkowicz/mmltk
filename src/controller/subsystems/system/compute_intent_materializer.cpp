@@ -49,24 +49,17 @@ namespace {
   return std::unexpected(refused("model selection does not match current workflow settings"));
  return {};
 }
-void assign_model_artifact(mmltk::backend::models::rfdetr::ModelArtifactRequest& request, const mmltk::controller::contracts::ModelSelection& model) {
- request.class_layout_path = model.key.class_layout_path;
- request.weights_path.clear();
- request.onnx_path.clear();
- request.tensorrt_path.clear();
- switch (model.key.input) {
-  case mmltk::controller::contracts::ModelArtifactInputKind::Weights: request.weights_path = model.artifact; return;
-  case mmltk::controller::contracts::ModelArtifactInputKind::Onnx: request.onnx_path = model.artifact; return;
-  case mmltk::controller::contracts::ModelArtifactInputKind::TensorRt: request.tensorrt_path = model.artifact; return;
-  case mmltk::controller::contracts::ModelArtifactInputKind::None: std::unreachable();
- }
-}
-void assign_export_output_facts(mmltk::backend::models::rfdetr::ModelArtifactOutputRequest& request, const mmltk::controller::contracts::ExportViewState& state, std::filesystem::path output_path) {
- request.preset_name = state.preset_name;
- request.resolution = state.model_resolution;
- request.output_path = std::move(output_path);
-}
 }  // namespace
+backend::models::rfdetr::ModelArtifactRequest ComputeIntentMaterializer::ModelArtifact(const contracts::ModelSelectionKey& key, const std::filesystem::path& path) {
+ backend::models::rfdetr::ModelArtifactRequest request{.class_layout_path=key.class_layout_path,.preset_name=key.preset,.resolution=static_cast<int>(key.resolution)};
+ switch (key.input) {
+  case contracts::ModelArtifactInputKind::Weights: request.weights_path = path; break;
+  case contracts::ModelArtifactInputKind::Onnx: request.onnx_path = path; break;
+  case contracts::ModelArtifactInputKind::TensorRt: request.tensorrt_path = path; break;
+  case contracts::ModelArtifactInputKind::None: throw std::invalid_argument("Select a pretrained model or artifact");
+ }
+ return request;
+}
 std::expected<ComputeIntentMaterializer::ModelInput, ComputeIntentMaterializer::Refusal> ComputeIntentMaterializer::ModelInputFor(
  const mmltk::controller::contracts::GuiSettingsState& settings, const mmltk::controller::contracts::FeatureId workflow) noexcept {
  if (!mmltk::controller::contracts::gui_settings_valid(settings)) return std::unexpected(refused("invalid settings"));
@@ -144,7 +137,7 @@ ComputeIntentMaterializer::ValidationMaterialization ComputeIntentMaterializer::
  if (model.task == mmltk::backend::models::rfdetr::ModelTask::Keypoints && !(*compiled)->has_keypoints)
   return std::unexpected(refused("Keypoint validation requires a dataset with class joint schemas"));
  request.compiled_path = (*compiled)->path;
- assign_model_artifact(request, model);
+ static_cast<backend::models::rfdetr::ModelArtifactRequest&>(request) = ModelArtifact(model.key, model.artifact);
  request.save_engine_path.clear();
  request.source_dir.clear();
  request.recompile = false;
@@ -163,8 +156,8 @@ ComputeIntentMaterializer::ExportMaterialization ComputeIntentMaterializer::Expo
  if (!state.export_onnx && !state.build_tensorrt) return std::unexpected(refused("Select ONNX or TensorRT for export"));
  ExportRunRequest run{.export_onnx = state.export_onnx, .build_tensorrt = state.build_tensorrt, .allow_fp16 = state.allow_fp16};
  auto& request = run.onnx;
- assign_model_artifact(request, model);
- assign_export_output_facts(request, state, "model.onnx");
+ static_cast<backend::models::rfdetr::ModelArtifactRequest&>(request) = ModelArtifact(model.key, model.artifact);
+ request.output_path = "model.onnx";
  request.device_id = state.device_id;
  request.opset_version = state.opset_version;
  request.simplify = state.simplify;
@@ -213,7 +206,7 @@ ComputeIntentMaterializer::PredictionMaterialization ComputeIntentMaterializer::
  request.image_inputs.clear();
  request.video_path.clear();
  request.output_path.clear();
- assign_model_artifact(request, model);
+ static_cast<backend::models::rfdetr::ModelArtifactRequest&>(request) = ModelArtifact(model.key, model.artifact);
  request.backend = "auto";
  request.batch_size = 1U;
  return request;

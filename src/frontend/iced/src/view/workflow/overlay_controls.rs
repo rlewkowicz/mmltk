@@ -36,34 +36,18 @@ pub fn view(
     labels_enabled: bool,
     native_enabled: bool,
     ids: [&'static str; 4],
+    supported: [bool; 2],
 ) -> Element<'static, Message> {
-    row![
-        container(
-            checkbox(labels)
-                .label("Labels")
-                .on_toggle_maybe(labels_enabled.then_some(Message::Labels))
-        )
-        .id(ids[0]),
-        container(
-            checkbox(masks)
-                .label("Masks")
-                .on_toggle_maybe(native_enabled.then_some(Message::Masks))
-        )
-        .id(ids[1]),
-        container(
-            checkbox(boxes)
-                .label("Boxes")
-                .on_toggle_maybe(native_enabled.then_some(Message::Boxes))
-        )
-        .id(ids[2]),
-        container(
-            checkbox(keypoints)
-                .label("Skeletons")
-                .on_toggle_maybe(native_enabled.then_some(Message::Keypoints))
-        )
-        .id(ids[3]),
-    ]
-    .spacing(7)
-    .align_y(iced::Center)
-    .into()
+    let mut controls = row![].spacing(7).align_y(iced::Center);
+    for (selected, label, enabled, visible, id, edit) in [
+        (labels, "Labels", labels_enabled, true, ids[0], Message::Labels as fn(bool) -> Message),
+        (masks, "Masks", native_enabled, supported[0], ids[1], Message::Masks),
+        (boxes, "Boxes", native_enabled, true, ids[2], Message::Boxes),
+        (keypoints, "Skeletons", native_enabled, supported[1], ids[3], Message::Keypoints),
+    ] {
+        if visible {
+            controls = controls.push(container(checkbox(selected).label(label).on_toggle_maybe(enabled.then_some(edit))).id(id));
+        }
+    }
+    controls.into()
 }

@@ -30,6 +30,16 @@
 #include "src/frameworks/gpu/image/image_failure.h"
 namespace mmltk::backend::ml::runtime {
 static_assert(NV_TENSORRT_MAJOR == 11, "mmltk requires TensorRT 11");
+std::string tensorrt_engine_compatibility(int device, bool allow_fp16) {
+ cudaDeviceProp properties{};
+ int driver{}, runtime{};
+ frameworks::gpu::ensure_cuda_ok(cudaGetDeviceProperties(&properties, device), "inspect TensorRT engine device");
+ frameworks::gpu::ensure_cuda_ok(cudaDriverGetVersion(&driver), "inspect TensorRT driver");
+ frameworks::gpu::ensure_cuda_ok(cudaRuntimeGetVersion(&runtime), "inspect TensorRT CUDA runtime");
+ const std::string uuid(properties.uuid.bytes, sizeof(properties.uuid.bytes));
+ return uuid + std::to_string(properties.major) + "." + std::to_string(properties.minor) + "/" + std::to_string(getInferLibVersion()) + "." +
+        std::to_string(NV_TENSORRT_BUILD) + "/" + std::to_string(driver) + "/" + std::to_string(runtime) + (allow_fp16 ? "/fp16" : "/fp32");
+}
 namespace {
 class EngineErrors final : public nvinfer1::IErrorRecorder {
 public:

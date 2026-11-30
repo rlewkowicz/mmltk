@@ -111,6 +111,8 @@ function(mmltk_add_controller_subsystems_system_tests)
         mmltk_backend_data_catalog_test_support
         mmltk_controller_settings_test_support
         mmltk_backend_models_rfdetr_class_artifact_test_support
+        mmltk_backend_ml_torch_test_support
+        mmltk::backend::models::rfdetr::training
         mmltk_common_system_test_support
         mmltk_frameworks_gpu_test_support
         mmltk_test_support

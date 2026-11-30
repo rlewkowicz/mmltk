@@ -213,7 +213,7 @@ impl Component {
                     },
                     true,
                     available,
-                    ids
+                    ids, [true, true]
                 )
                 .map(move |message| {
                     let mut next = fine.clone();

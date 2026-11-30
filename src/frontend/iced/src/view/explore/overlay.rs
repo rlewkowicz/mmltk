@@ -55,6 +55,7 @@ pub(super) fn view(
         available,
         available,
         ids,
+        [true, true],
     )
     .map(|message| match message {
         crate::view::workflow::overlay_controls::Message::Keypoints(value) => {

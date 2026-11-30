@@ -20,6 +20,8 @@ using mmltk::frameworks::gpu::test_support::RuntimeFactory;
 using namespace std::chrono_literals;
 class CameraTestAlgorithm : public LiveAlgorithm {
 public:
+ void ConfigureModel(bool, backend::media::live::LiveDisplaySettings) override {}
+ void RejectModel(std::uint64_t, std::string) override {}
  void ReplaceModel(std::shared_ptr<const LiveAnalysisConfiguration>) override {}
  LiveModelState ModelState() const override { return {}; }
  void Start(const LiveStart& request, std::shared_ptr<const LiveAnalysisConfiguration>, std::stop_token) override { extent_ = request.extent; }

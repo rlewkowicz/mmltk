@@ -4,6 +4,7 @@ module;
 #include "src/backend/models/rfdetr/core/class_artifact.h"
 #include "src/backend/models/rfdetr/core/detail/class_artifact_files.h"
 #include "prediction_capacity.h"
+#include "src/frameworks/gpu/cuda/terminal_cuda_retirement_owner.h"
 #include "keypoint_delivery.h"
 #include "prediction_count.h"
 #include <cuda_runtime.h>
@@ -507,7 +508,10 @@ runtime::RuntimeSubmission RfdetrRuntimeBackend::Run(
 }
 void RfdetrRuntimeBackend::ReleaseAfterCompletion(runtime::RuntimeSubmission&& submission) { lane_->ReleaseAfterCompletion(std::move(submission)); }
 runtime::RuntimeStatus RfdetrRuntimeBackend::Close() noexcept {
- if (!state_->retirement->admission_open()) return static_cast<runtime::RuntimeStatus>(cudaErrorUnknown);
+ if (!state_->retirement->admission_open()) {
+  const auto status = state_->retirement->fact().first_failure;
+  return static_cast<runtime::RuntimeStatus>(status == cudaSuccess ? cudaErrorUnknown : status);
+ }
  if (state_->closed) return runtime::kRuntimeSuccess;
  const auto status = lane_->Close();
  if (status != runtime::kRuntimeSuccess) return status;
@@ -601,7 +605,7 @@ std::vector<std::shared_ptr<RfdetrRuntimeBackend>> make_rfdetr_runtime_backend_l
  for (std::size_t index = 1U; index < streams.size(); ++index) { lanes.push_back(first->MakeLane(streams[index])); }
  return lanes;
 }
-ModelInfo inspect_tensorrt_model(const ModelArtifactRequest& artifacts, const int device_id, std::stop_token stop) {
+ModelInfo inspect_tensorrt_model(const ModelArtifactRequest& artifacts, const int device_id, std::stop_token stop, std::shared_ptr<const ClassArtifactAdmission> admission) {
  if (stop.stop_requested()) throw ArtifactPublicationCancelled{};
  if (artifacts.selected_input_count() != 1U || artifacts.tensorrt_path.empty() || device_id < 0) {
   throw std::invalid_argument(
@@ -622,6 +626,7 @@ ModelInfo inspect_tensorrt_model(const ModelArtifactRequest& artifacts, const in
   .maximum_detections = 500U,
   .save_compiled_model_path = {},
   .allow_fp16 = true,
+  .admission = std::move(admission),
   .stop = stop,
  });
  ModelInfo info;

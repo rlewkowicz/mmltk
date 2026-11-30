@@ -235,12 +235,10 @@ auto NativeAudit::consume(const nlohmann::json& record) -> void {
  }
  if (owner == "live" && event == "frame.completed") {
   ++live_completed_frames;
-  if (expected_live_artifact_failure) causal_inconsistent = true;
  }
  if (event == "worker.failure") {
   const auto message = record.value("message", "");
-  const bool expected = expected_live_artifact_failure && owner == "live" && message.find("Live RF-DETR analysis provider for " + *expected_live_artifact_failure + ": ") != std::string::npos &&
-                        message.find("open failed") != std::string::npos && message.find("No such file or directory") != std::string::npos;
+  const bool expected = expected_live_artifact_failure && owner == "live" && (message == "selected model artifact is unavailable: " + *expected_live_artifact_failure || message == "selected model artifact is unavailable: " + *expected_live_artifact_failure + " (No such file or directory)");
   if (expected) {
    expected_live_artifact_failure.reset();
    ++expected_live_failures;

@@ -1,9 +1,11 @@
+#include "src/controller/subsystems/system/compute_intent_materializer.h"
 #include "src/controller/presentation/workspace_input.h"
 #include "src/controller/subsystems/live/live_system.h"
 #include "src/controller/subsystems/live/live_analysis_configuration.h"
 #include "src/controller/services/settings/settings_system.h"
 #include "src/controller/subsystems/system/model_system.h"
-#include "src/controller/subsystems/system/compute_intent_materializer.h"
+#include "src/controller/subsystems/export/export_system.h"
+#include "src/controller/contracts/model_selection.h"
 #include "src/controller/presentation/annotation_palette.h"
 #include "src/frameworks/serialization/reflected_cbor.h"
 #include <cmath>
@@ -123,19 +125,6 @@ public:
   worker_.RegisterContinuation([this](auto& runtime, const std::stop_token stop) { return Capture(runtime, stop); }, {}, true);
  }
  LiveSnapshot Start(const LiveStart request) {
-  std::shared_ptr<const LiveAnalysisConfiguration> analysis;
-  if (application_settings_) {
-   const auto settings = application_settings_->snapshot().settings_state;
-   if (settings.workflows.predict.live_analysis_enabled) {
-    if (!model_) throw contracts::UnavailableError("Live model preparation is unavailable");
-    auto selected = subsystems::system::ComputeIntentMaterializer::PredictionModel(settings, model_->selection());
-    if (!selected) throw contracts::InvalidIntentError(selected.error().detail);
-    if (selected->onnx_path.empty() && selected->tensorrt_path.empty())
-     throw contracts::InvalidIntentError("Live analysis requires a prepared ONNX or TensorRT artifact; export and select it in Predict");
-    if (selected->device_id != settings_.device) throw contracts::InvalidIntentError("Live analysis and capture must use the same CUDA device");
-    analysis = std::make_shared<const LiveAnalysisConfiguration>(std::move(*selected), settings.workflows.predict.show_keypoints, settings.workflows.predict.show_uncertainty);
-   }
-  }
   if ((request.source == LiveSource::VideoDevice && (!request.extent.valid() || request.extent.width > settings_.maximum_width || request.extent.height > settings_.maximum_height)) ||
       request.frames_per_second == 0U || request.frames_per_second > 240U)
    throw contracts::InvalidIntentError("Live capture settings are invalid");
@@ -147,13 +136,16 @@ public:
   if (!admitted_revision) throw contracts::FailedError("Live observation revision exhausted");
   std::stop_source next_stop;
   if (!worker_.SubmitDiscrete(
-       [this, request, cadence, analysis = std::move(analysis), stop = next_stop.get_token()](
+       [this, request, cadence, stop = next_stop.get_token()](
         mmltk::frameworks::gpu::SystemImageRuntime& runtime, const std::stop_token) -> detail::VisualRuntimeOwner::Notification {
    auto* const algorithm = dynamic_cast<LiveAlgorithm*>(runtime.model());
    if (algorithm == nullptr) throw std::runtime_error("Live capture data plane is unavailable");
    algorithm->SetOutputAvailableSink([this] { static_cast<void>(worker_.NotifyContinuation()); });
    try {
-    if (!stop.stop_requested()) algorithm->Start(request, analysis, stop);
+    if (!stop.stop_requested()) {
+     { std::lock_guard lock(mutex_); installed_.reset(); preparation_progress_ = {}; }
+     algorithm->Start(request, {}, stop);
+    }
    } catch (...) {
     static_cast<void>(algorithm->Stop());
     throw;
@@ -168,8 +160,12 @@ public:
    throw contracts::BusyError("Live is already running");
   }
   state_.running = true;
+  settings_changed_ = true;
   state_.capture = initial_capture;
   state_.model_phase = LiveModelPhase::Disabled;
+  state_.model_masks = false;
+  state_.model_keypoints = false;
+  state_.model_progress = {};
   state_.crop_pending = false;
   edit_.reset();
   run_stop_ = std::move(next_stop);
@@ -226,6 +222,8 @@ public:
   }
   worker_.StopAndWait();
  }
+ bool settings_changed_{};
+ std::shared_ptr<const LiveAnalysisConfiguration> installed_;
  bool stopped() const noexcept { return worker_.stopped(); }
  LiveSnapshot snapshot() const {
   std::scoped_lock lock(mutex_);
@@ -243,6 +241,9 @@ public:
    if (failure) state_.capture.mode = LiveCaptureMode::Failed;
    if (retired) { state_.frame = {}; state_.document = {}; }
    state_.model_phase = LiveModelPhase::Disabled;
+   state_.model_masks = false;
+   state_.model_keypoints = false;
+   state_.model_progress = {};
    state_.crop_pending = false;
    edit_.reset();
    state_.cancellation_requested = false;
@@ -257,6 +258,57 @@ public:
    Publish(event_type{LiveFailed{std::move(settled), std::move(detail)}});
   } else
    Publish(event_type{LiveChanged{std::move(settled)}});
+ }
+ void SettingsChanged() noexcept {
+  std::scoped_lock lock(mutex_);
+  if (!state_.running) return;
+  settings_changed_ = true;
+  static_cast<void>(worker_.NotifyContinuation());
+ }
+ void ApplySettings(LiveAlgorithm& algorithm) {
+  if (!application_settings_) return;
+  {
+   std::scoped_lock lock(mutex_);
+   if (!std::exchange(settings_changed_, false)) return;
+  }
+  const auto settings = application_settings_->snapshot().settings_state;
+  const auto& live = settings.workflows.live;
+  const auto selected = contracts::model_settings_projection(settings, contracts::FeatureId::Live).value_or(contracts::ModelSettingsProjection{});
+  const auto phase = algorithm.ModelState().phase;
+  const bool same = installed_ && (live.enable_model || phase == LiveModelPhase::Ready || phase == LiveModelPhase::Disabled)
+                    && selected == installed_->selection && live.engine == installed_->engine;
+  if (!same && (installed_ || live.enable_model)) {
+   std::shared_ptr<LiveAnalysisConfiguration> next;
+   if (live.enable_model) {
+    next = std::make_shared<LiveAnalysisConfiguration>();
+    next->selection = selected;
+    next->engine = live.engine;
+    next->prepare = [this, current = std::weak_ptr<const LiveAnalysisConfiguration>{next}, model = model_, selected, engine = live.engine, device = settings_.device](backend::ml::runtime::BorrowedCommandStream stream, std::stop_token stop) {
+     if (!model) throw std::runtime_error("Live model acquisition is unavailable");
+     const auto progress = [&](const contracts::ModelProgress& value) {
+      if (!value.valid()) throw std::runtime_error("Invalid model preparation progress");
+      {
+       std::scoped_lock lock(mutex_);
+       if (stop.stop_requested() || !state_.running || state_.cancellation_requested || current.lock() != installed_) return;
+       preparation_progress_ = value;
+      }
+      static_cast<void>(worker_.NotifyContinuation());
+     };
+     auto acquired = model->Acquire(selected, device, stop, progress);
+     AdmittedModelArtifact input{subsystems::system::ComputeIntentMaterializer::ModelArtifact(selected.key, acquired.artifact), std::move(acquired.proof)};
+     return ExportSystem::Prepare(std::move(input), engine, device, stream, stop, [&](const contracts::ComputeProgress& value) {
+      progress({.stage=contracts::ModelProgressStage::PreparingEngine, .activity=value.status, .completed=value.completed, .total=value.total, .total_known=value.total != 0});
+     });
+    };
+   }
+   {
+    std::lock_guard lock(mutex_);
+    installed_ = next;
+    preparation_progress_ = {};
+   }
+   algorithm.ReplaceModel(std::move(next));
+  }
+  algorithm.ConfigureModel(live.enable_model, live.display);
  }
  void AdvanceRevision() {
   const auto next = contracts::next_compute_generation(state_.revision);
@@ -322,6 +374,7 @@ private:
   }
   std::stop_callback stopping(worker_stop, [stop_source]() mutable { static_cast<void>(stop_source.request_stop()); });
   if (run_stop.stop_requested()) return FinishCapture(runtime, *algorithm, FinishReason::Stop);
+  ApplySettings(*algorithm);
   std::optional<LiveCropCommand> command;
   std::stop_source editing{std::nostopstate};
   {
@@ -365,15 +418,20 @@ private:
   const auto model = algorithm->ModelState();
   {
    std::lock_guard lock(mutex_);
-   if (state_.model_phase != model.phase || model_error_ != model.error) {
+   const auto& progress = preparation_progress_;
+   if (state_.model_phase != model.phase || state_.model_masks != model.has_masks || state_.model_keypoints != model.has_keypoints || model_error_ != model.error || (model.phase == LiveModelPhase::Preparing && state_.model_progress != progress)) {
+    state_.model_progress = model.phase == LiveModelPhase::Preparing ? progress : contracts::ModelProgress{};
     state_.model_phase = model.phase;
     model_error_ = model.error;
+    state_.model_masks = model.has_masks;
+    state_.model_keypoints = model.has_keypoints;
     AdvanceRevision();
     auto updated = state_;
     static_cast<void>(worker_.NotifyContinuation());
     return [this, updated, model] {
      if (model.phase == LiveModelPhase::Failed) {
       common::logging::report_fatal("Live model", model.error);
+      report_visual_worker_failure(diagnostics_, contracts::DiagnosticOwner::Live, settings_.device, model.error);
       Publish(event_type{LiveFailed{updated, visual_failure_detail({}, model.error)}});
      } else Publish(event_type{LiveChanged{updated}});
     };
@@ -413,9 +471,14 @@ private:
   auto analysis = *available;
   analysis->Reset();
   bool captured = false;
+  std::string render_refusal;
   runtime.PublishRetained(candidate, extent.width, extent.height, [&](const auto target, const auto semantic, const auto stream) {
    captured = algorithm->Capture(target, semantic, stream, *analysis, run_stop);
-   if (captured && !output->capture.preview) algorithm->RenderAnalysis(semantic, stream, *analysis);
+   if (captured && !output->capture.preview) {
+    try { algorithm->RenderAnalysis(semantic, stream, *analysis, output->display); }
+    catch (const std::length_error& error) { render_refusal = error.what(); }
+    catch (const std::invalid_argument& error) { render_refusal = error.what(); }
+   }
   });
   if (!captured || run_stop.stop_requested()) {
    static_cast<void>(worker_.NotifyContinuation());
@@ -424,18 +487,29 @@ private:
   if (!output->capture.preview && !analysis->ready()) throw std::runtime_error("Live capture did not complete its semantic product");
   auto frame = visual_frame({PresentationSourceKind::Live, 1U}, extent, candidate.revision());
   frame.content = {0U, 0U, extent.width, extent.height};
-  auto metadata = output->capture.preview ? std::optional{LiveImageMetadata{.frame = frame}} : project_live_metadata(frame, *analysis);
-  if (metadata) metadata->capture = output->capture;
+  const auto refuse = [&](std::string reason) -> detail::VisualRuntimeOwner::Notification {
+   if (!output->model_generation) return FinishCapture(runtime, *algorithm, FinishReason::MetadataRefusal);
+   algorithm->RejectModel(output->model_generation, std::move(reason));
+   static_cast<void>(worker_.NotifyContinuation());
+   return {};
+  };
+  if (!render_refusal.empty()) return refuse(std::move(render_refusal));
+  std::optional<LiveImageMetadata> metadata;
   std::shared_ptr<const VisualDocument> document;
-  if (metadata && !output->capture.preview) {
-   document = live_document(frame, analysis, *metadata);
-   metadata->document = document->facts();
+  try {
+   metadata = output->capture.preview ? std::optional{LiveImageMetadata{.frame = frame}} : project_live_metadata(frame, *analysis);
+   if (metadata) metadata->capture = output->capture;
+   if (metadata && !output->capture.preview) {
+    document = live_document(frame, analysis, *metadata);
+    metadata->document = document->facts();
+   }
+  } catch (const contracts::InvalidIntentError& failure) {
+   return refuse(failure.what());
   }
-  if (!metadata || !visual_metadata_admitted(*metadata)) {
-   // PublishRetained has settled both receiver planes; the selected product has
-   // not changed. Stop this run, but retain its healthy receiver runtime.
-   return FinishCapture(runtime, *algorithm, FinishReason::MetadataRefusal);
-  }
+  if (!metadata || !visual_metadata_admitted(*metadata)) return refuse("Live image metadata exceeds the aggregate publication capacity");
+  const auto display = output->display;
+  if (!display.labels) metadata->labels.clear();
+  else std::erase_if(metadata->labels, [&](const auto& label) { return label.confidence < display.confidence; });
   static_cast<void>(runtime.CommitOutput(std::move(candidate)));
   {
    std::scoped_lock lock(mutex_);
@@ -491,6 +565,7 @@ private:
  mutable std::mutex mutex_;
  LiveSnapshot state_;
  std::string model_error_;
+ contracts::ModelProgress preparation_progress_;
  std::condition_variable settled_;
  std::stop_source run_stop_;
  std::uint64_t peer_{};
@@ -506,6 +581,7 @@ LiveSystem::LiveSystem(
  const VisualDeviceSettings settings, VisualRuntimeFactory factory, SystemEventSink<event_type> events, VisualDiagnosticSink diagnostics, SettingsSystem* application_settings, ModelSystem* model)
     : impl_(std::make_unique<Impl>(settings, std::move(factory), std::move(events), diagnostics, application_settings, model)) {}
 LiveSystem::~LiveSystem() = default;
+void LiveSystem::SettingsChanged() noexcept { impl_->SettingsChanged(); }
 LiveSnapshot LiveSystem::Start(const LiveStart request) {
  // CLEANUP-IGNORE: Live facade forwarding preserves its domain-specific Start endpoint.
  return impl_->Start(request);

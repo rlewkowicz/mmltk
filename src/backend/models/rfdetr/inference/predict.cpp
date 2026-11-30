@@ -330,15 +330,21 @@ public:
    }
    return;
   }
-  struct NativeCall final {
-   PredictionBackend* owner;
-   const torch::Tensor* input;
-   AnnotationBatch* annotations;
-  } call{this, &input, &annotations};
+  ExecuteNative(input, annotations.storage, annotations.selections, annotations.want_masks, 0.0F);
+ }
+ void ExecuteNative(const torch::Tensor& input, std::span<runtime::AnalysisAnnotationStorage> storage, std::span<PostprocessedSelection> selections, bool masks, float threshold) {
+  struct NativeCall {
+   PredictionBackend& owner;
+   const torch::Tensor& input;
+   std::span<runtime::AnalysisAnnotationStorage> storage;
+   std::span<PostprocessedSelection> selections;
+   bool masks;
+   float threshold;
+  } call{*this, input, storage, selections, masks, threshold};
   torch_cuda::run_with_torch_cuda_scope(
    {.device = device_, .stream = command_stream_.native_handle, .inference_mode = true, .autocast = native_autocast_enabled_, .precision = native_precision_}, &call, [](void* opaque) {
-   auto& native_call = *static_cast<NativeCall*>(opaque);
-   native_call.owner->ExecuteNative(*native_call.input, *native_call.annotations);
+   auto& c = *static_cast<NativeCall*>(opaque);
+   c.owner.WriteNative(c.input, c.storage, c.selections, c.masks, c.threshold);
   });
  }
  [[nodiscard]] runtime::RuntimeStatus Close() noexcept {
@@ -365,37 +371,65 @@ public:
  }
 
 private:
- void ExecuteNative(const torch::Tensor& input, AnnotationBatch& annotations) {
+ void WriteNative(const torch::Tensor& input, std::span<runtime::AnalysisAnnotationStorage> planes, std::span<PostprocessedSelection> selections, bool masks, float threshold) {
   if (!nested_mask_.defined() || nested_mask_.size(0) != input.size(0)) nested_mask_ = torch::zeros({input.size(0), input.size(2), input.size(3)}, input.options().dtype(torch::kBool));
-  const ModelOutputs outputs = (*native_).forward(NestedTensor{input, nested_mask_}, annotations.want_masks);
+  const ModelOutputs outputs = (*native_).forward(NestedTensor{input, nested_mask_}, masks);
   assert_inference_output_dtype(outputs.main, native_input_type_, "native RF-DETR inference");
-  PredictionCountStorage::Prepare(count_storage_, annotations.storage.size(), device_, retirement_, operations_);
-  for (std::size_t index = 0U; index < annotations.storage.size(); ++index) {
-   auto& storage = annotations.storage[index];
+  PredictionCountStorage::Prepare(count_storage_, planes.size(), device_, retirement_, operations_);
+  for (std::size_t index = 0U; index < planes.size(); ++index) {
+   auto& storage = planes[index];
    const auto count = std::min({maximum_detections_, storage.value_capacity, static_cast<std::size_t>(outputs.main.pred_logits.size(1) * outputs.main.pred_logits.size(2))});
    storage.class_catalog = native_->class_layout()->catalog();
    storage.class_domain = native_->class_layout()->domain();
    storage.masks_available = false;
    if (count == 0) {
     storage.count.Reset();
-    annotations.selections[index] = {};
+    if (!selections.empty()) selections[index] = {};
     continue;
    }
-   const auto processed = select_output_batch_fixed_size(
+   auto processed = select_output_batch_fixed_size(
     OutputTensors{
      .pred_logits = outputs.main.pred_logits.narrow(0, static_cast<std::int64_t>(index), 1),
      .pred_boxes = outputs.main.pred_boxes.narrow(0, static_cast<std::int64_t>(index), 1),
-     .pred_masks = annotations.want_masks && outputs.main.pred_masks ? std::optional{outputs.main.pred_masks->narrow(0, static_cast<std::int64_t>(index), 1)} : std::nullopt,
+     .pred_masks = masks && outputs.main.pred_masks ? std::optional{outputs.main.pred_masks->narrow(0, static_cast<std::int64_t>(index), 1)} : std::nullopt,
      .pred_keypoints = outputs.main.pred_keypoints ? std::optional{outputs.main.pred_keypoints->narrow(0, index, 1)} : std::nullopt,
      .keypoints_per_class = native_->config().keypoints_per_class,
     },
-    storage.source_region.height, storage.source_region.width, static_cast<std::int64_t>(count), annotations.want_masks, postprocess_.get());
-   const auto active = processed.scores.size(1);
-   annotations.boxes[index].narrow(0, 0, active).copy_(processed.boxes[0].to(at::kFloat));
-   annotations.labels[index].narrow(0, 0, active).copy_(processed.labels[0].to(at::kInt));
-   annotations.scores[index].narrow(0, 0, active).copy_(processed.scores[0].to(at::kFloat));
+    storage.source_region.height, storage.source_region.width, static_cast<std::int64_t>(count), masks, postprocess_.get());
+   const auto count_selected = processed.scores.size(1);
+   const auto write = [&]<std::meta::info Member>(const torch::Tensor& values) {
+    const auto& destination = storage.[:Member:];
+    constexpr auto rule = runtime::analysis_plane_rule<Member>;
+    const auto needed = rule.describe({static_cast<std::uint32_t>(count_selected)});
+    if (!destination.covers(needed, runtime::AnalysisExtent::Prefix)) throw std::invalid_argument("Native RF-DETR output exceeds caller storage");
+    auto options = input.options().dtype(rule.scalar == runtime::AnalysisElementType::Int32 ? at::kInt : at::kFloat);
+    torch::from_blob(reinterpret_cast<void*>(destination.address), values.sizes(), options).copy_(values);
+   };
+   using Storage = runtime::AnalysisAnnotationStorage;
+   write.template operator()<^^Storage::boxes_xyxy>(processed.boxes[0]);
+   write.template operator()<^^Storage::class_references>(processed.labels[0]);
+   write.template operator()<^^Storage::confidences>(processed.scores[0]);
    write_analysis_keypoints(processed, storage);
-   annotations.selections[index] = processed;
+   if (storage.colors_rgb.address) build_instance_colors_async(reinterpret_cast<const std::int32_t*>(storage.class_references.address), count_selected,
+     static_cast<int>(class_layout()->semantic() ? class_layout()->catalog()->size() : class_layout()->output_width()), reinterpret_cast<std::uint8_t*>(storage.colors_rgb.address),
+     reinterpret_cast<cudaStream_t>(command_stream_.native_handle));
+   if (!selections.empty()) selections[index] = processed;
+   else if (processed.mask_logits && storage.masks.address) {
+    const auto& logits = *processed.mask_logits;
+    const auto h = logits.size(2), w = logits.size(3);
+    auto type = storage.masks.element_type;
+    const runtime::AnalysisOutputCapacity needed{static_cast<std::uint32_t>(count_selected), 0, static_cast<std::uint32_t>(w), static_cast<std::uint32_t>(h), type};
+    if ((type != runtime::AnalysisElementType::Float32 && type != runtime::AnalysisElementType::Float16) ||
+        !storage.masks.covers(runtime::analysis_plane_rule<^^Storage::masks>.describe(needed), runtime::AnalysisExtent::Prefix))
+     throw std::invalid_argument("Native RF-DETR masks exceed caller storage");
+    const auto scalar = type == runtime::AnalysisElementType::Float32 ? at::kFloat : at::kHalf;
+    auto target = torch::from_blob(reinterpret_cast<void*>(storage.masks.address), {count_selected, h, w}, input.options().dtype(scalar));
+    auto indices = processed.query_indices.flatten();
+    if (logits.scalar_type() == scalar) at::index_select_out(target, logits.squeeze(0), 0, indices);
+    else target.copy_(logits.squeeze(0).index_select(0, indices));
+    storage.masks_available = true;
+   }
+   if (threshold > 0.0F) processed.counts = torch::minimum(processed.counts, (processed.scores >= threshold).sum(1).to(processed.counts.options()));
    count_storage_->Publish(index, processed.counts, storage);
    storage.class_catalog = native_->class_layout()->catalog();
    storage.class_domain = native_->class_layout()->domain();
@@ -818,6 +852,42 @@ std::size_t inference_source_capacity(std::size_t requested, std::size_t populat
  return std::min(requested, 1 + (population - 1) / batch);
 }
 }  // namespace
+struct NativeAnalysisLane::State {
+ PredictRequest request;
+ PredictionBackend backend;
+ runtime::AnalysisOutputCapacity capacity;
+ explicit State(const RfdetrRuntimeBackendOptions& options)
+     : request([&] {
+        PredictRequest value;
+        static_cast<ModelArtifactRequest&>(value) = options.artifacts;
+        value.device_id = options.device;
+        value.precision = options.allow_fp16 ? ComputePrecision::Float16 : ComputePrecision::Float32;
+        value.max_dets_per_image = options.maximum_detections;
+        return value;
+       }()), backend(request, [&]{
+         auto artifact = resolve_inference_artifact(request, "weights");
+         artifact.admission = options.admission;
+         return artifact;
+        }(), options.command_stream, options.retirement, options.registered_host_operations) {}
+};
+NativeAnalysisLane::NativeAnalysisLane(const RfdetrRuntimeBackendOptions& options) : state_(std::make_unique<State>(options)) {}
+NativeAnalysisLane::~NativeAnalysisLane() = default;
+void NativeAnalysisLane::Initialize(std::stop_token stop) {
+ auto& backend = state_->backend;
+ backend.Initialize(state_->request, stop);
+ const auto mask = backend.has_masks() ? backend.resolution() / kSegmentationMaskDownsample : 0U;
+ state_->capacity = {static_cast<std::uint32_t>(backend.capacity(1, 1, 1, false)), backend.keypoint_capacity(), mask, mask,
+  backend.input_type() == at::kHalf ? runtime::AnalysisElementType::Float16 : runtime::AnalysisElementType::Float32};
+}
+std::uint32_t NativeAnalysisLane::resolution() const noexcept { return state_->backend.resolution(); }
+bool NativeAnalysisLane::half_input() const noexcept { return state_->backend.input_type() == at::kHalf; }
+runtime::AnalysisOutputCapacity NativeAnalysisLane::capacity() const noexcept { return state_->capacity; }
+void NativeAnalysisLane::Run(const runtime::RuntimeTensorBuffer& buffer, std::span<runtime::AnalysisAnnotationStorage> output, float threshold) {
+ auto input = torch::from_blob(buffer.device_data, at::IntArrayRef(buffer.shape.extents.data(), buffer.shape.rank),
+    torch::TensorOptions().device(torch::kCUDA, state_->request.device_id).dtype(state_->backend.input_type()));
+ state_->backend.ExecuteNative(input, output, {}, state_->backend.has_masks(), threshold);
+}
+runtime::RuntimeStatus NativeAnalysisLane::Close() noexcept { return state_->backend.Close(); }
 struct PredictionSession::State final : std::enable_shared_from_this<PredictionSession::State> {
  std::shared_ptr<mmltk::frameworks::gpu::TerminalCudaRetirementOwner> source_retirement = std::make_shared<mmltk::frameworks::gpu::TerminalCudaRetirementOwner>(16U);
  mmltk::frameworks::gpu::TerminalCudaRetirementOwner retirement{1U};

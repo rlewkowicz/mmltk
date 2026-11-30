@@ -9,6 +9,7 @@
 #include <string_view>
 #include <vector>
 namespace mmltk::backend::ml::runtime {
+[[nodiscard]] std::string tensorrt_engine_compatibility(int device, bool allow_fp16);
 class TensorRtCacheIntegrityError final : public std::runtime_error {
 public:
  using std::runtime_error::runtime_error;

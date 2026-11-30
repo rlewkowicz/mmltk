@@ -1,6 +1,7 @@
 #pragma once
 #include "src/frameworks/reflection/reflected_declarations.h"
 #include "prediction_output.h"
+#include "src/backend/media/live/live_capture.h"
 #include "src/backend/data/benchmark/benchmark_dataset_options.h"
 #include <array>
 #include "src/backend/imaging/resample/image_resize.h"
@@ -174,7 +175,6 @@ struct ValidateViewState {
  ModelArtifactInputKind model_input = ModelArtifactInputKind::Weights;
 };
 struct PredictViewState {
- bool live_analysis_enabled = false;
  bool show_keypoints = true, show_uncertainty = false;
  PredictionOutputSettings saving{};
  bool write_report_json = true;
@@ -190,7 +190,18 @@ struct PredictViewState {
  SourceSelectionState source;
  ModelSelectionSource model_source = ModelSelectionSource::Canonical;
  ModelArtifactInputKind model_input = ModelArtifactInputKind::Weights;
- MMLTK_MINIMUM(int, 1) int live_split_count = 1;
+};
+struct LiveViewState {
+ LiveViewState() {
+  request.preset_name = kDefaultModelPresetName;
+  request.resolution = kDefaultModelResolution;
+ }
+ backend::models::rfdetr::ModelArtifactRequest request;
+ ModelSelectionSource model_source = ModelSelectionSource::Canonical;
+ ModelArtifactInputKind model_input = ModelArtifactInputKind::Weights;
+ backend::models::rfdetr::InferenceArtifactKind engine = backend::models::rfdetr::InferenceArtifactKind::Weights;
+ bool enable_model = false;
+ backend::media::live::LiveDisplaySettings display{};
 };
 struct AnnotateViewState : WorkflowModelSelectionState {
  AnnotateViewState() { source.kind = SourceKind::ImageFolder; }
@@ -337,6 +348,7 @@ MMLTK_REFLECT_FIELDS(TrainExecutionPaneState)
 MMLTK_REFLECT_FIELDS(TrainViewState)
 MMLTK_REFLECT_FIELDS(ValidateViewState)
 MMLTK_REFLECT_FIELDS(PredictViewState)
+MMLTK_REFLECT_FIELDS(LiveViewState)
 MMLTK_REFLECT_FIELDS(AnnotateViewState)
 MMLTK_REFLECT_FIELDS(ExportViewState)
 MMLTK_REFLECT_FIELDS(ExploreViewState)

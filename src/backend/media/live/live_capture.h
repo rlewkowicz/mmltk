@@ -12,6 +12,7 @@ enum class LiveModelPhase : std::uint8_t { Disabled, Preparing, Ready, Failed };
 struct LiveModelState {
  LiveModelPhase phase = LiveModelPhase::Disabled;
  std::string error;
+ bool has_masks{}, has_keypoints{};
  bool operator==(const LiveModelState&) const = default;
 };
 enum class LiveSource : std::uint8_t { Screen, VideoDevice };
@@ -45,9 +46,17 @@ struct LiveFrameGeometry final {
  bool preview = false;
  bool operator==(const LiveFrameGeometry&) const = default;
 };
+struct LiveDisplaySettings final {
+ MMLTK_MINIMUM(float, 0.0F) MMLTK_MAXIMUM(float, 1.0F) MMLTK_FINITE float confidence = 0.25F;
+ bool labels = true, masks = true, boxes = true, skeletons = true, uncertainty = false;
+ bool operator==(const LiveDisplaySettings&) const = default;
+};
+MMLTK_REFLECT_FIELDS(LiveDisplaySettings)
 struct LiveOutputGeometry final {
  VisualExtent extent{};
  LiveFrameGeometry capture{};
+ std::uint64_t model_generation{};
+ LiveDisplaySettings display{};
 };
 MMLTK_REFLECT_ENUM(LiveModelPhase)
 MMLTK_REFLECT_ENUM(LiveSource)

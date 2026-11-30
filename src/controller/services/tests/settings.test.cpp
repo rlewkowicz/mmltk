@@ -880,6 +880,29 @@ void test_catalog_source_transition_normalizes_model_input_at_the_native_boundar
  CHECK_FALSE(apply_gui_settings_values(defaults, invalid_custom_onnx));
  CHECK(defaults == before_invalid);
 }
+TEST_CASE("Live selection and display settings persist independently of Predict and Export", "[gui][settings][live]") {
+ auto settings = default_gui_settings_state();
+ const auto defaults = snapshot_gui_settings(settings);
+ auto& live = settings.workflows.live;
+ CHECK_FALSE(live.enable_model);
+ CHECK(live.engine == mmltk::backend::models::rfdetr::InferenceArtifactKind::Weights);
+ live.enable_model = true;
+ live.engine = mmltk::backend::models::rfdetr::InferenceArtifactKind::TensorRt;
+ live.request.onnx_path = "/example/stream.onnx";
+ live.model_input = ModelArtifactInputKind::Onnx;
+ live.model_source = ModelSelectionSource::Custom;
+ live.display = {.confidence = 0.85F,.labels=false,.masks=false,.boxes=false,.skeletons=true,.uncertainty=true};
+ auto document = snapshot_gui_settings(settings);
+ CHECK(document["workflows"]["predict"] == defaults["workflows"]["predict"]);
+ CHECK(document["workflows"]["export"] == defaults["workflows"]["export"]);
+ auto restored = default_gui_settings_state();
+ apply_gui_settings(document, restored);
+ CHECK(restored == settings);
+ document["workflows"].erase("live");
+ restored = default_gui_settings_state();
+ apply_gui_settings(document, restored);
+ CHECK(restored == default_gui_settings_state());
+}
 void test_model_selection_settings_validation_exhausts_canonical_compatibility() {
  const auto validate_case = [](const FeatureId workflow, const ModelSelectionSource source, const ModelArtifactInputKind input, const bool build_tensorrt) {
   GuiSettingsState state = default_gui_settings_state();
@@ -895,19 +918,19 @@ void test_model_selection_settings_validation_exhausts_canonical_compatibility()
   switch (workflow) {
    case FeatureId::Train: apply_model_artifacts(state.workflows.train, artifacts); break;
    case FeatureId::Validate: apply_model_artifacts(state.workflows.validate, artifacts); break;
+   case FeatureId::Live: apply_model_artifacts(state.workflows.live, artifacts); break;
    case FeatureId::Predict: apply_model_artifacts(state.workflows.predict, artifacts); break;
    case FeatureId::Export:
     state.workflows.export_state.build_tensorrt = build_tensorrt;
     apply_model_artifacts(state.workflows.export_state, artifacts);
     break;
    case FeatureId::Annotate:
-   case FeatureId::Live:
    case FeatureId::Explore: FAIL("test case requires a ModelSystem workflow");
   }
   const bool expected = input == ModelArtifactInputKind::None || model_selection_compatible(workflow, source, input);
   CHECK(gui_settings_valid(state) == expected);
  };
- for (const auto workflow : {FeatureId::Train, FeatureId::Validate, FeatureId::Predict}) {
+ for (const auto workflow : {FeatureId::Train, FeatureId::Validate, FeatureId::Predict, FeatureId::Live}) {
   for (const auto source : {ModelSelectionSource::Canonical, ModelSelectionSource::Custom}) {
    for (const auto input : {ModelArtifactInputKind::Weights, ModelArtifactInputKind::Onnx, ModelArtifactInputKind::TensorRt, ModelArtifactInputKind::None}) {
     validate_case(workflow, source, input, false);

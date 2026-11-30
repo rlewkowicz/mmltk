@@ -1,5 +1,9 @@
 #include "src/controller/services/artifact_store.h"
 #include <curl/curl.h>
+#include <map>
+#include <sys/file.h>
+#include "src/common/io/file_memory.h"
+#include "src/common/io/poll.h"
 #include <nlohmann/json.hpp>
 #include "src/pch_linux.h"
 #include "src/common/io/file_digest.h"
@@ -345,6 +349,87 @@ bool ArtifactCompileRequest::valid() const noexcept {
  return !invalid_artifact_input(preset, compile_source, &output).has_value() && resolution != 0U && mmltk::frameworks::reflection::enum_contains(resize_mode) &&
         mmltk::frameworks::reflection::enum_contains(resize_method) && (kind == ArtifactCompileKind::Directory || mmltk::backend::data::valid_benchmark_selection(benchmark_selection));
 }
+namespace {
+// The winner signals its own descriptor when releasing the path. Other callers
+// wait on that exact winner or their own cancellation, independently of unrelated keys.
+class ArtifactDestinationClaim final {
+ using Completion = std::pair<ArtifactCancellationSource, ArtifactCancellationToken>;
+ struct Active { std::mutex mutex; std::map<std::filesystem::path, std::shared_ptr<Completion>> paths; };
+ static Active& active() { static Active claims; return claims; }
+ std::filesystem::path path_;
+ std::shared_ptr<Completion> completion_;
+public:
+ ArtifactDestinationClaim(const std::filesystem::path& path, const ArtifactCancellationToken& cancellation) : path_(std::filesystem::absolute(path).lexically_normal()) {
+  auto& claims = active();
+  for (;;) {
+   if (cancellation.cancelled()) throw std::runtime_error("Artifact preparation cancelled");
+   std::shared_ptr<Completion> winner;
+   {
+    std::scoped_lock lock(claims.mutex);
+    const auto found = claims.paths.find(path_);
+    if (found == claims.paths.end()) {
+     completion_ = std::make_shared<Completion>(ArtifactCancellationSource::Mint());
+     claims.paths.emplace(path_, completion_);
+     return;
+    }
+    winner = found->second;
+   }
+   std::array<pollfd,2> signals{{{winner->second.descriptor(),POLLIN,0},{cancellation.descriptor(),POLLIN,0}}};
+   if (common::io::poll_descriptors(signals) < 0) throw std::system_error(errno, std::generic_category(), "wait for artifact preparation");
+  }
+ }
+ ArtifactDestinationClaim(const ArtifactDestinationClaim&) = delete;
+ ~ArtifactDestinationClaim() {
+  auto& claims = active();
+  { std::scoped_lock lock(claims.mutex); claims.paths.erase(path_); }
+  static_cast<void>(completion_->first.RequestCancel());
+ }
+};
+}
+std::filesystem::path ArtifactStore::prepared_engine(std::string_view configuration, backend::models::rfdetr::InferenceArtifactKind kind, std::stop_token stop,
+ std::function_ref<void(const std::filesystem::path&)> build) const {
+ namespace io = common::io;
+ using Kind = backend::models::rfdetr::InferenceArtifactKind;
+ if (kind != Kind::Onnx && kind != Kind::TensorRt) throw std::invalid_argument("Prepared engine format is invalid");
+ const auto root = cache_root_.parent_path() / "engines" / (kind == Kind::Onnx ? "onnx" : "tensorrt");
+ const auto name = kind == Kind::Onnx ? "model.onnx" : "model.engine";
+ const auto directory = root / io::sha256_hex(io::sha256_bytes({reinterpret_cast<const std::uint8_t*>(configuration.data()), configuration.size()}));
+ const auto artifact = directory / name;
+ const auto check = [&] { if (stop.stop_requested()) throw std::runtime_error("Engine preparation cancelled"); };
+ const auto proof = [&](const std::filesystem::path& path) {
+  auto digest = [&](const auto& file) { return io::sha256_hex(io::sha256_file(file, [&]{ return stop.stop_requested(); })); };
+  const auto companion = std::filesystem::path{path.string() + ".classes.json"};
+  return digest(path) + "/" + (std::filesystem::is_regular_file(companion) ? digest(companion) : "-");
+ };
+ auto reusable = [&] {
+  std::ifstream manifest(directory / "integrity");
+  std::string recorded;
+  return std::filesystem::is_regular_file(artifact) && std::getline(manifest, recorded) && recorded == proof(artifact);
+ };
+ check();
+ common::concurrency::ScopedEventCancellation<ArtifactCancellationSource> cancellation(stop);
+ ArtifactDestinationClaim claim(directory, cancellation.token());
+ if (reusable()) return artifact;
+ const bool repairing = std::filesystem::exists(directory);
+ std::filesystem::create_directories(root);
+ io::StagingDirectory staging(directory, ".", ".prepare-XXXXXX", "stage prepared RF-DETR engine");
+ const auto staged = staging.path() / name;
+ build(staged);
+ check();
+ if (!std::filesystem::is_regular_file(staged)) throw std::runtime_error("Engine preparation did not publish its artifact");
+ const auto integrity = proof(staged);
+ std::ofstream manifest(staging.path() / "integrity");
+ manifest.exceptions(std::ios::badbit | std::ios::failbit);
+ manifest << integrity << '\n';
+ manifest.close();
+ check();
+ // A racing producer may have completed while this consumer was building.
+ if (!reusable()) {
+  try { io::publish_staged_path_atomically(staging.path(), directory, repairing); }
+  catch (...) { if (!reusable()) throw; }
+ }
+ return artifact;
+}
 ArtifactStore::ArtifactStore() : ArtifactStore(mmltk::common::system::runtime_paths::repository_root() / ".cache" / "mmltk" / "weights") {}
 ArtifactStore::ArtifactStore(std::filesystem::path cache_root)
     : ArtifactStore(std::move(cache_root), []() -> const ArtifactWeightOperations& {
@@ -454,15 +539,21 @@ std::filesystem::path ArtifactStore::acquire_weight(const ArtifactWeightAsset& a
  if (!destination) throw std::invalid_argument("invalid canonical model weight metadata");
  require_not_cancelled();
  if (progress.report != nullptr) progress({.stage = contracts::ModelProgressStage::InspectingCache, .activity = "Inspecting model cache"});
- if (std::filesystem::is_regular_file(*destination)) {
+ ArtifactDestinationClaim claim(*destination, cancellation);
+ while (std::filesystem::is_regular_file(*destination)) {
   require_not_cancelled();
+  auto prior = common::io::FileHandle::open_readonly(destination->string());
+  const auto observed = common::io::FileSnapshot::Read(prior.get());
   if (progress.report != nullptr) progress({.stage = contracts::ModelProgressStage::Verifying, .activity = "Verifying cached model weights"});
   if (weight_integrity_matches(*destination, asset, cancellation)) {
    require_not_cancelled();
    return *destination;
   }
   require_not_cancelled();
-  std::filesystem::remove(*destination);
+  // Other processes may also repair this file. Lock the observed inode only
+  // while unlinking it, and leave a replacement from another repairer intact.
+  if (::flock(prior.get(), LOCK_EX) != 0) throw common::io::errno_error("lock damaged weights", destination->string());
+  if (std::filesystem::is_regular_file(*destination) && common::io::FileSnapshot::Read(*destination) == observed) std::filesystem::remove(*destination);
  }
  require_not_cancelled();
  mmltk::common::io::StagingDirectory staging{*destination, ".", ".weights.XXXXXX", "failed to stage canonical model weights"};
@@ -473,7 +564,11 @@ std::filesystem::path ArtifactStore::acquire_weight(const ArtifactWeightAsset& a
  if (progress.report != nullptr) progress({.stage = contracts::ModelProgressStage::Verifying, .activity = "Verifying downloaded model weights"});
  if (!weight_integrity_matches(staged, asset, cancellation)) throw std::runtime_error("canonical model weight size or checksum mismatch");
  require_not_cancelled();
- mmltk::common::io::publish_staged_path_atomically(staged, *destination, true);
+ try { mmltk::common::io::publish_staged_path_atomically(staged, *destination, false); }
+ catch (...) {
+  if (!std::filesystem::is_regular_file(*destination) || !weight_integrity_matches(*destination, asset, cancellation)) throw;
+ }
+ require_not_cancelled();
  return *destination;
 }
 }  // namespace mmltk::controller::services

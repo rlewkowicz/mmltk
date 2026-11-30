@@ -617,7 +617,7 @@ WaylandSession::WaylandSession(std::shared_ptr<PreparedWaylandInputs> inputs, co
  if (profile_ == "live-screen") {
   const auto& screen_inputs = inputs_->workflows(true);
   screen_inputs.Configure(initial_settings, working.path());
-  initial_settings.workflows.predict.request.onnx_path = screen_inputs.alternate_model();
+  initial_settings.workflows.live.request.onnx_path = screen_inputs.alternate_model();
  }
  if (profile_.starts_with("live-screen") && profile_ != "live-screen-host") {
   namespace fixture = backend::media::capture::test_support;
@@ -789,12 +789,12 @@ void WaylandSession::RunWorkflows() {
      REQUIRE(native.expected_live_failures == 1);
      REQUIRE_FALSE(native.expected_live_artifact_failure);
      // The refusal frame must be sampled while the fixture artifact is absent.
-     REQUIRE(browser.keypoint_pixels.contains("live-failure-retained"));
+     REQUIRE(browser.keypoint_pixels.contains("live-failure-raw"));
      REQUIRE(browser.keypoint_pixels.contains("live-zero-detections"));
-     const auto& retained = browser.keypoint_pixels.at("live-failure-retained");
+     const auto& retained = browser.keypoint_pixels.at("live-failure-raw");
      REQUIRE(retained.value("current_receipt", false));
      REQUIRE(retained.value("matched", false));
-     REQUIRE(retained.at("a") == browser.keypoint_pixels.at("live-zero-detections").at("a"));
+     REQUIRE(retained.at("a").get<std::uint64_t>() > browser.keypoint_pixels.at("live-zero-detections").at("a").get<std::uint64_t>());
      REQUIRE(retained.at("drawn_source") == retained.at("a"));
      REQUIRE(retained.at("drawn_presentation") == retained.at("b"));
     }
@@ -861,12 +861,12 @@ void WaylandSession::RunWorkflows() {
    (workflow_steps_ == std::set<std::string>{
                         "keypoint-compile", "keypoint-explore", "keypoint-explore-edit-save", "keypoint-train-oks", "keypoint-validate-oks", "keypoint-validate", "keypoint-export", "keypoint-predict",
                         "keypoint-predict-upscale", "keypoint-predict-edit-save", "live-capture-only", "live-production-analysis", "keypoint-live-edit-save", "live-zero-detections",
-                        "live-provider-start-failed", "live-new-model-restart", "model-pe-selection", "model-keypoint-selection", "live-incompatible-refused", "live-failure-retained", "live-upscale",
+                        "live-model-failed", "live-new-model-restart", "model-pe-selection", "model-keypoint-selection", "live-preset-selected", "live-failure-raw", "live-upscale",
                         "live-import-clean", "keypoint-live-upscale-edit-save", "catalog-pe-predict", "catalog-pe-image", "catalog-keypoint-train-oks", "model-catalog-selection", "catalog-predict"
                        }));
   CHECK((workflow_pixels_ == std::set<std::string>{
                               "keypoint-explore", "keypoint-validate", "keypoint-predict", "keypoint-predict-upscale", "live-capture-only", "live-production-analysis", "live-zero-detections",
-                              "live-new-model-restart", "live-failure-retained", "live-upscale", "live-import-clean", "catalog-pe-image"
+                              "live-new-model-restart", "live-failure-raw", "live-upscale", "live-import-clean", "catalog-pe-image"
                              }));
   REQUIRE(browser.keypoint_pixels_complete());
   REQUIRE(browser.keypoint_catalog_complete());
@@ -879,7 +879,8 @@ void WaylandSession::RunWorkflows() {
   REQUIRE(std::filesystem::is_directory(working.path() / "annotations"));
   mmltk::controller::contracts::GuiSettingsState persisted;
   REQUIRE(mmltk::controller::contracts::load_gui_settings_file((working.path() / ".mmltk-data" / "gui.json").string(), persisted));
-  REQUIRE(persisted.workflows.predict.live_analysis_enabled);
+  REQUIRE(persisted.workflows.live.enable_model);
+  REQUIRE(persisted.workflows.live.display.confidence == 0.0F);
   REQUIRE(persisted.workflows.predict.request.threshold == 0.0F);
   REQUIRE(persisted.workflows.train.overwrite_compiled_dataset);
   const auto& artifact = browser.keypoint_training_artifact;

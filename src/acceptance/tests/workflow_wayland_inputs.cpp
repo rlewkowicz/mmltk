@@ -219,6 +219,12 @@ void WorkflowWaylandInputs::Configure(contracts::GuiSettingsState& settings, con
   predict.request.weights_path.clear();
   predict.request.onnx_path = output / "export" / "model.onnx";
   predict.request.precision = mmltk::backend::models::rfdetr::ComputePrecision::Float32;
+  auto& live = settings.workflows.live;
+  live.model_source = predict.model_source;
+  live.model_input = predict.model_input;
+  live.request = static_cast<const rfdetr::ModelArtifactRequest&>(predict.request);
+  live.engine = rfdetr::InferenceArtifactKind::Onnx;
+  live.display.confidence = 0.F;
  }
 }
 void WorkflowWaylandInputs::VerifyCatalogTraining(

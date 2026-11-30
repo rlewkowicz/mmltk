@@ -537,6 +537,48 @@ TEST_CASE("artifact service owns verified cache publication and cancellation cle
  CHECK_THROWS(store.canonical_weight_path("fixture", cancelled.token));
  for (const auto& entry : std::filesystem::directory_iterator(root)) { CHECK(entry.path().filename().string().find(".weights.") == std::string::npos); }
 }
+TEST_CASE("independent canonical weight acquisitions preserve one winner across cancellation and repair", "[gui][services][model]") {
+ const bool damaged = GENERATE(false, true);
+ mmltk::testsupport::ScopedTempDir root("concurrent-canonical-weights");
+ ArtifactTestOperations owner_operations, waiting_operations, cancelled_operations;
+ ArtifactStore owner(root.path(), owner_operations), waiting(root.path(), waiting_operations), cancelled(root.path(), cancelled_operations);
+ if (damaged) mmltk::testsupport::write_text_file(root.path() / owner_operations.filename, "invalid");
+ mmltk::testsupport::TestGate transfer("canonical download");
+ auto receipt = transfer.receipt();
+ ArtifactCancellationFixture owner_token, waiting_token, cancelled_token;
+ const ArtifactWeightProgressObserver hold{.context = &receipt, .report = [](void* context, const domain::ModelProgress& value) noexcept {
+  if (value.stage == domain::ModelProgressStage::Downloading) static_cast<mmltk::testsupport::TestGate::Receipt*>(context)->ArriveAndWait();
+ }};
+ const auto observe = [](std::promise<void>& entered) {
+  return ArtifactWeightProgressObserver{.context = &entered, .report = [](void* context, const domain::ModelProgress& value) noexcept {
+   if (value.stage == domain::ModelProgressStage::InspectingCache) mmltk::testsupport::release_test_promise(*static_cast<std::promise<void>*>(context));
+  }};
+ };
+ auto winner = std::async(std::launch::async, [&] {
+  return common::io::FileSnapshot::Read(owner.canonical_weight_path("fixture", owner_token.token, hold));
+ });
+ const mmltk::testsupport::AwaitedTestGate arrived(transfer, std::chrono::seconds{2});
+ std::promise<void> entered_waiting, entered_cancelled;
+ auto peer = std::async(std::launch::async, [&] {
+  return common::io::FileSnapshot::Read(waiting.canonical_weight_path("fixture", waiting_token.token, observe(entered_waiting)));
+ });
+ auto stopped = std::async(std::launch::async, [&] {
+  return cancelled.canonical_weight_path("fixture", cancelled_token.token, observe(entered_cancelled));
+ });
+ const mmltk::testsupport::ScopedTestCleanup release([&] { transfer.Release(); });
+ mmltk::testsupport::await_test_promise(entered_waiting, "independent weight reader");
+ mmltk::testsupport::await_test_promise(entered_cancelled, "cancelled weight reader");
+ cancelled_token.cancel();
+ REQUIRE(stopped.wait_for(std::chrono::seconds{2}) == std::future_status::ready);
+ CHECK_THROWS(stopped.get());
+ transfer.Release();
+ const auto published = winner.get();
+ CHECK(peer.get() == published);
+ CHECK(common::io::FileSnapshot::Read(root.path() / owner_operations.filename) == published);
+ CHECK(owner_operations.downloads == 1U);
+ CHECK(waiting_operations.downloads == 0U);
+ CHECK(cancelled_operations.downloads == 0U);
+}
 TEST_CASE("artifact service refuses hostile weight metadata before transfer or cache mutation", "[gui][services]") {
  mmltk::testsupport::ScopedTempDir temporary("mmltk-artifact-metadata-contract");
  const auto root = temporary.path() / "weights";

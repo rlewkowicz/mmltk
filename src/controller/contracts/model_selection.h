@@ -147,65 +147,28 @@ struct TrainWeightsModelSelection final
   return result;
  }();
 };
-template <auto Artifact, ModelArtifactInputKind Input>
-// CLEANUP-IGNORE: Each workflow row declares distinct reflected paths into its own request type.
-struct ValidateModelSelection
-    : ModelSelectionRelationRow<FeatureId::Validate, member_path<&GuiSettingsState::workflows, &WorkflowSettingsState::validate, &ValidateViewState::model_source>,
-       member_path<&GuiSettingsState::workflows, &WorkflowSettingsState::validate, &ValidateViewState::model_input>,
-       member_path<&GuiSettingsState::workflows, &WorkflowSettingsState::validate, &ValidateViewState::request, &mmltk::backend::models::rfdetr::ValidateRequest::preset_name>,
-       member_path<&GuiSettingsState::workflows, &WorkflowSettingsState::validate, &ValidateViewState::request, &mmltk::backend::models::rfdetr::ValidateRequest::resolution>, Artifact,
-       member_path<&GuiSettingsState::workflows, &WorkflowSettingsState::validate, &ValidateViewState::request, &mmltk::backend::models::rfdetr::ValidateRequest::class_layout_path>> {
+template <auto View, class State, class Request, ModelArtifactInputKind Input>
+struct ModelInspectionDevice {};
+template <auto View, class State, class Request> requires requires(Request request) { request.device_id; }
+struct ModelInspectionDevice<View, State, Request, ModelArtifactInputKind::TensorRt> {
+ inline static constexpr auto inspection_device = member_path<&GuiSettingsState::workflows, View, &State::request, &Request::device_id>;
+};
+template <FeatureId Workflow, auto View, class State, class Request, auto Artifact, ModelArtifactInputKind Input>
+struct InferenceModelSelection final
+    : ModelSelectionRelationRow<Workflow, member_path<&GuiSettingsState::workflows, View, &State::model_source>,
+       member_path<&GuiSettingsState::workflows, View, &State::model_input>,
+       member_path<&GuiSettingsState::workflows, View, &State::request, &Request::preset_name>,
+       member_path<&GuiSettingsState::workflows, View, &State::request, &Request::resolution>,
+       member_path<&GuiSettingsState::workflows, View, &State::request, Artifact>,
+       member_path<&GuiSettingsState::workflows, View, &State::request, &Request::class_layout_path>>, ModelInspectionDevice<View, State, Request, Input> {
  inline static constexpr ModelArtifactInputKind input_kind = Input;
-};
-struct ValidateWeightsModelSelection final
-    : ValidateModelSelection<member_path<&GuiSettingsState::workflows, &WorkflowSettingsState::validate, &ValidateViewState::request, &mmltk::backend::models::rfdetr::ValidateRequest::weights_path>,
-       ModelArtifactInputKind::Weights> {
- inline static constexpr ModelSelectionCompatibility compatibility = custom_model_compatibility("validate.weights", workflow, input_kind, true, artifact_field_path.view());
-};
-struct ValidateOnnxModelSelection final
-    : ValidateModelSelection<member_path<&GuiSettingsState::workflows, &WorkflowSettingsState::validate, &ValidateViewState::request, &mmltk::backend::models::rfdetr::ValidateRequest::onnx_path>,
-       ModelArtifactInputKind::Onnx> {
- inline static constexpr ModelSelectionCompatibility compatibility = custom_model_compatibility("validate.onnx", workflow, input_kind, false, artifact_field_path.view());
-};
-struct ValidateTensorRtModelSelection final
-    : ValidateModelSelection<member_path<&GuiSettingsState::workflows, &WorkflowSettingsState::validate, &ValidateViewState::request, &mmltk::backend::models::rfdetr::ValidateRequest::tensorrt_path>,
-       ModelArtifactInputKind::TensorRt> {
- inline static constexpr auto inspection_device =
-  member_path<&GuiSettingsState::workflows, &WorkflowSettingsState::validate, &ValidateViewState::request, &mmltk::backend::models::rfdetr::ValidateRequest::device_id>;
- inline static constexpr ModelSelectionCompatibility compatibility =
-  // CLEANUP-IGNORE: Compatibility rows retain distinct stable identities and artifact policies.
-  custom_model_compatibility("validate.tensorrt", workflow, input_kind, false, artifact_field_path.view());
-};
-template <auto Artifact, ModelArtifactInputKind Input>
-// CLEANUP-IGNORE: Each workflow row declares distinct reflected paths into its own request type.
-struct PredictModelSelection
-    : ModelSelectionRelationRow<FeatureId::Predict, member_path<&GuiSettingsState::workflows, &WorkflowSettingsState::predict, &PredictViewState::model_source>,
-       member_path<&GuiSettingsState::workflows, &WorkflowSettingsState::predict, &PredictViewState::model_input>,
-       member_path<&GuiSettingsState::workflows, &WorkflowSettingsState::predict, &PredictViewState::request, &mmltk::backend::models::rfdetr::PredictRequest::preset_name>,
-       member_path<&GuiSettingsState::workflows, &WorkflowSettingsState::predict, &PredictViewState::request, &mmltk::backend::models::rfdetr::PredictRequest::resolution>, Artifact,
-       member_path<&GuiSettingsState::workflows, &WorkflowSettingsState::predict, &PredictViewState::request, &mmltk::backend::models::rfdetr::PredictRequest::class_layout_path>> {
- inline static constexpr ModelArtifactInputKind input_kind = Input;
-};
-struct PredictWeightsModelSelection final
-    : PredictModelSelection<member_path<&GuiSettingsState::workflows, &WorkflowSettingsState::predict, &PredictViewState::request, &mmltk::backend::models::rfdetr::PredictRequest::weights_path>,
-       ModelArtifactInputKind::Weights> {
- inline static constexpr ModelSelectionCompatibility compatibility =
-  // CLEANUP-IGNORE: Compatibility rows retain distinct stable identities and artifact policies.
-  custom_model_compatibility("predict.weights", workflow, input_kind, true, artifact_field_path.view());
-};
-struct PredictOnnxModelSelection final
-    : PredictModelSelection<member_path<&GuiSettingsState::workflows, &WorkflowSettingsState::predict, &PredictViewState::request, &mmltk::backend::models::rfdetr::PredictRequest::onnx_path>,
-       ModelArtifactInputKind::Onnx> {
- inline static constexpr ModelSelectionCompatibility compatibility =
-  // CLEANUP-IGNORE: Compatibility rows retain distinct stable identities and artifact policies.
-  custom_model_compatibility("predict.onnx", workflow, input_kind, false, artifact_field_path.view());
-};
-struct PredictTensorRtModelSelection final
-    : PredictModelSelection<member_path<&GuiSettingsState::workflows, &WorkflowSettingsState::predict, &PredictViewState::request, &mmltk::backend::models::rfdetr::PredictRequest::tensorrt_path>,
-       ModelArtifactInputKind::TensorRt> {
- inline static constexpr auto inspection_device =
-  member_path<&GuiSettingsState::workflows, &WorkflowSettingsState::predict, &PredictViewState::request, &mmltk::backend::models::rfdetr::PredictRequest::device_id>;
- inline static constexpr ModelSelectionCompatibility compatibility = custom_model_compatibility("predict.tensorrt", workflow, input_kind, false, artifact_field_path.view());
+ inline static constexpr auto compatibility = [] consteval {
+  constexpr auto workflow_name = reflected_member_path<WorkflowSettingsState, member_path<View>>();
+  constexpr auto artifact_name = reflected_member_path<Request, member_path<Artifact>>();
+  static_assert(artifact_name.view().ends_with("_path"));
+  const auto key = std::define_static_string(std::string{workflow_name.view()} + "." + std::string{artifact_name.view().substr(0, artifact_name.view().size() - 5)});
+  return custom_model_compatibility(key, Workflow, Input, Input == ModelArtifactInputKind::Weights, InferenceModelSelection::artifact_field_path.view());
+ }();
 };
 struct ExportWeightsModelSelection final : ModelSelectionRelationRow<FeatureId::Export, member_path<&GuiSettingsState::workflows, &WorkflowSettingsState::export_state, &ExportViewState::model_source>,
                                             member_path<&GuiSettingsState::workflows, &WorkflowSettingsState::export_state, &ExportViewState::model_input>,
@@ -224,16 +187,21 @@ struct ModelSelectionRelation final {
  template <class Visitor>
  static constexpr void VisitRows(Visitor&& visitor) {
   Visit<TrainWeightsModelSelection>(visitor);
-  Visit<ValidateWeightsModelSelection>(visitor);
-  Visit<ValidateOnnxModelSelection>(visitor);
-  Visit<ValidateTensorRtModelSelection>(visitor);
-  Visit<PredictWeightsModelSelection>(visitor);
-  Visit<PredictOnnxModelSelection>(visitor);
-  Visit<PredictTensorRtModelSelection>(visitor);
+  VisitInference<FeatureId::Validate, &WorkflowSettingsState::validate>(visitor);
+  VisitInference<FeatureId::Predict, &WorkflowSettingsState::predict>(visitor);
+  VisitInference<FeatureId::Live, &WorkflowSettingsState::live>(visitor);
   Visit<ExportWeightsModelSelection>(visitor);
  }
 
 private:
+ template <FeatureId Workflow, auto View, class Visitor>
+ static constexpr void VisitInference(Visitor& visitor) {
+  using State = std::remove_cvref_t<decltype(std::declval<WorkflowSettingsState>().*View)>;
+  using Request = std::remove_cvref_t<decltype(std::declval<State>().request)>;
+  Visit<InferenceModelSelection<Workflow, View, State, Request, &Request::weights_path, ModelArtifactInputKind::Weights>>(visitor);
+  Visit<InferenceModelSelection<Workflow, View, State, Request, &Request::onnx_path, ModelArtifactInputKind::Onnx>>(visitor);
+  Visit<InferenceModelSelection<Workflow, View, State, Request, &Request::tensorrt_path, ModelArtifactInputKind::TensorRt>>(visitor);
+ }
  template <class Row, class Visitor>
  static constexpr void Visit(Visitor& visitor) {
   static_assert(Row::workflow == Row::compatibility.workflow);
@@ -242,14 +210,18 @@ private:
   visitor.template operator()<Row>(Row::compatibility);
  }
 };
-inline constexpr std::array<ModelSelectionCompatibility, 8U> kModelSelectionCompatibility = [] {
- std::array<ModelSelectionCompatibility, 8U> rows{};
+inline constexpr auto kModelSelectionCompatibility = [] {
+ constexpr auto count = [] {
+  std::size_t total{};
+  ModelSelectionRelation::VisitRows([&]<class>(const auto&) { ++total; });
+  return total;
+ }();
+ std::array<ModelSelectionCompatibility, count> rows{};
  std::size_t index = 0U;
  ModelSelectionRelation::VisitRows([&]<class Row>(const ModelSelectionCompatibility& compatibility) { rows[index++] = compatibility; });
  return rows;
 }();
 [[nodiscard]] consteval bool model_selection_compatibility_catalog_is_valid() {
- if (kModelSelectionCompatibility.size() != 8U) return false;
  for (std::size_t index = 0U; index < kModelSelectionCompatibility.size(); ++index) {
   const auto& row = kModelSelectionCompatibility[index];
   if (row.key.empty() || (!row.canonical_allowed && !row.custom_allowed) || (row.canonical_allowed && row.input != ModelArtifactInputKind::Weights) || row.input == ModelArtifactInputKind::None ||
@@ -312,7 +284,7 @@ struct ModelSelectionCompatibilityCatalog final {
   }
   if (Row::input(settings) != row.input) return;
   Row::artifact_relation::Project(settings, *result);
-  if constexpr (requires { Row::inspection_device; }) result->inspection_device = Row::inspection_device(settings);
+  if constexpr (requires { Row::inspection_device(settings); }) result->inspection_device = Row::inspection_device(settings);
   result->compatible = model_selection_source_allowed(row, result->key.source);
  });
  return result;

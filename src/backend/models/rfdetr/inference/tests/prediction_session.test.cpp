@@ -21,6 +21,7 @@
 #include "src/backend/models/rfdetr/core/class_artifact.h"
 #include "src/backend/models/rfdetr/core/detail/class_artifact_files.h"
 #include "src/frameworks/gpu/cuda/cuda_context_scope.h"
+#include "src/frameworks/gpu/cuda/cuda_error.h"
 #include "src/backend/models/rfdetr/inference/validate.h"
 #include "src/backend/models/rfdetr/core/class_layout.h"
 #include "src/backend/models/rfdetr/core/keypoint_layout.h"
@@ -73,9 +74,40 @@
 #include "src/backend/models/rfdetr/inference/prediction_raw_preparation.h"
 #include "src/backend/imaging/resample/image_resize.h"
 import mmltk.backend.models.rfdetr.inference.prediction;
+import mmltk.backend.models.rfdetr.inference.analysis_provider;
+import mmltk.backend.models.rfdetr.inference.runtime_backend;
 import mmltk.backend.models.rfdetr.inference.loader;
 import mmltk.backend.models.rfdetr.model_export;
 import mmltk.common.logging.mmltk_logging;
+namespace {
+struct NativeInstallationFault {
+ cudaStream_t stream;
+ cudaError_t create;
+ cudaError_t settle;
+ bool injected{};
+ unsigned synchronizations{};
+ static thread_local NativeInstallationFault* active;
+};
+thread_local NativeInstallationFault* NativeInstallationFault::active{};
+}
+extern "C" cudaError_t __real_cudaEventCreateWithFlags(cudaEvent_t*, unsigned);
+extern "C" cudaError_t __real_cudaStreamSynchronize(cudaStream_t);
+extern "C" cudaError_t __wrap_cudaEventCreateWithFlags(cudaEvent_t* event, unsigned flags) {
+ auto* fault = NativeInstallationFault::active;
+ if (fault && !fault->injected && flags == cudaEventDisableTiming) {
+  fault->injected = true;
+  return fault->create;
+ }
+ return __real_cudaEventCreateWithFlags(event, flags);
+}
+extern "C" cudaError_t __wrap_cudaStreamSynchronize(cudaStream_t stream) {
+ auto* fault = NativeInstallationFault::active;
+ if (fault && fault->injected && fault->stream == stream) {
+  ++fault->synchronizations;
+  if (fault->settle != cudaSuccess) return fault->settle;
+ }
+ return __real_cudaStreamSynchronize(stream);
+}
 namespace rfdetr = mmltk::backend::models::rfdetr;
 using rfdetr::test_support::write_prediction_model;
 namespace {
@@ -1843,15 +1875,13 @@ TEST_CASE("Analysis providers distinguish empty known and pending counts", "[mod
    if (fail) return {.identity = request.identity, .terminal = runtime::AnalysisTerminal::DependencyFailure};
    return {.identity = request.identity, .terminal = runtime::AnalysisTerminal::Completed, .completed_ns = 1, .output_count = 1, .completion = request.source_ready};
   }
-  bool ObserveCompletion(const runtime::AnalysisCompletion&) noexcept override {
-   output_->count.SettleAfterCompletion(output_->value_capacity);
-   return true;
-  }
-  void RetireIssuedWork(const ProviderWorkResult&) noexcept override {
+  runtime::RuntimeStatus ObserveCompletion(const runtime::AnalysisCompletion&) noexcept override { return runtime::kRuntimeSuccess; }
+  runtime::RuntimeStatus RetireIssuedWork(const ProviderWorkResult&) noexcept override {
    retired = true;
    output_->count.Reset();
+   return runtime::kRuntimeSuccess;
   }
-  void DoShutdown() noexcept override {}
+  runtime::RuntimeStatus DoShutdown() noexcept override { return runtime::kRuntimeSuccess; }
  };
  const runtime::AnalysisRegion region{.width = 1, .height = 1};
  runtime::AnalysisAnnotationStorage output{
@@ -2452,6 +2482,51 @@ TEST_CASE("Model-taking export isolates eager selective and full source executio
   }
  }
 }
+TEST_CASE("Native provider retains partial model custody until initialization work is settled", "[model][rfdetr][analysis][gpu]") {
+ if (!mmltk::testsupport::checked_cuda_device_count()) SKIP("CUDA unavailable");
+ const mmltk::testsupport::ScopedTempDir root("native-provider-custody");
+ rfdetr::ModelArtifactRequest artifact;
+ artifact.weights_path = root.path() / "model.native.pt";
+ auto config = rfdetr::native_config_from_preset(rfdetr::model_presets().front());
+ config.resolution = config.patch_size * config.num_windows * 2;
+ config.num_classes = 2;
+ config.num_queries = config.num_select = 1;
+ const auto layout = rfdetr::native_training_class_layout(mmltk::backend::data::catalog::ClassCatalog({"object"}));
+ {
+  rfdetr::NativeRfDetrModel model(config, layout);
+  rfdetr::save_native_checkpoint(artifact.weights_path, native_checkpoint(rfdetr::collect_module_state(model), config, layout));
+ }
+ const mmltk::testsupport::ScopedTestStream stream(0);
+ struct Scenario { cudaError_t event, settle, expected; };
+ for (const auto [event, settle, expected] : std::array{
+   Scenario{cudaErrorMemoryAllocation, cudaSuccess, cudaSuccess},
+   Scenario{cudaErrorMemoryAllocation, cudaErrorIllegalAddress, cudaErrorIllegalAddress},
+   Scenario{cudaErrorLaunchFailure, cudaErrorIllegalAddress, cudaErrorLaunchFailure}}) {
+  CAPTURE(event, settle);
+  rfdetr::RfdetrRuntimeBackendOptions options{.artifacts = artifact, .command_stream = {reinterpret_cast<std::uintptr_t>(stream.get()), true},
+   .maximum_detections = 1, .allow_fp16 = false, .admission = std::make_shared<const rfdetr::ClassArtifactAdmission>(artifact.weights_path)};
+  const std::weak_ptr<const rfdetr::ClassArtifactAdmission> backing = options.admission;
+  NativeInstallationFault fault{stream.get(), event, settle};
+  NativeInstallationFault::active = &fault;
+  const mmltk::testsupport::ScopedTestCleanup disarm{[] { NativeInstallationFault::active = nullptr; }};
+  if (expected == cudaSuccess) {
+   try {
+    static_cast<void>(rfdetr::MakeRfdetrAnalysisProvider(options));
+    FAIL("refused completion event unexpectedly produced a working provider");
+   } catch (const mmltk::frameworks::gpu::CudaError& failure) { CHECK(failure.status() == event); }
+  } else {
+   auto provider = rfdetr::MakeRfdetrAnalysisProvider(options);
+   REQUIRE(provider);
+   CHECK(provider->physical_status() == expected);
+   CHECK_FALSE(provider->Shutdown());
+   CHECK(provider->physical_status() == expected);
+  }
+  REQUIRE(fault.injected);
+  CHECK((fault.synchronizations > 0) == (event == cudaErrorMemoryAllocation));
+  options.admission.reset();
+  CHECK(backing.expired() == (expected == cudaSuccess));
+ }
+}
 TEST_CASE("Native keypoint validation maps classes and named joints in both metric and sample directions", "[model][rfdetr][validation][keypoints][gpu]") {
  const bool renamed_outputs = GENERATE(false, true);
  namespace data = mmltk::backend::data;
@@ -2606,6 +2681,53 @@ TEST_CASE("Native keypoint validation maps classes and named joints in both metr
  engine.allow_fp16 = false;
  rfdetr::build_tensorrt_engine(engine);
  CHECK(rfdetr::ClassArtifactAdmission(engine.output_path).output_contract() == inspected.output_contract);
+ // The Live provider consumes the same three immutable artifacts on its own lane.
+ for (const auto kind : {rfdetr::InferenceArtifactKind::Weights, rfdetr::InferenceArtifactKind::Onnx, rfdetr::InferenceArtifactKind::TensorRt}) {
+  namespace runtime = mmltk::backend::ml::runtime;
+  CAPTURE(kind);
+  c10::cuda::CUDAStreamGuard guard(c10::cuda::getStreamFromExternal(stream.get(), 0));
+  rfdetr::ModelArtifactRequest selected = predict;
+  if (kind != rfdetr::InferenceArtifactKind::Weights) {
+   selected.weights_path.clear();
+   if (kind == rfdetr::InferenceArtifactKind::Onnx) selected.onnx_path = exported.output_path;
+   else selected.tensorrt_path = engine.output_path;
+  }
+  const auto path = rfdetr::resolve_inference_artifact(selected, "auto").path;
+  const auto proof = std::make_shared<const rfdetr::ClassArtifactAdmission>(path);
+  rfdetr::RfdetrRuntimeBackendOptions backend_options{.artifacts = selected, .command_stream = command, .maximum_detections = 12, .allow_fp16 = false, .admission = proof};
+  auto provider = rfdetr::MakeRfdetrAnalysisProvider(backend_options);
+  const runtime::AnalysisRegion region{.width=32,.height=32};
+  const auto capacity = provider->capacity(region);
+  REQUIRE(capacity.candidates > 0);
+  REQUIRE(capacity.joints == 17);
+  runtime::AnalysisAnnotationStorage output{.source_region=region,.value_capacity=capacity.candidates,.keypoint_capacity=capacity.joints};
+  const auto options = torch::TensorOptions().device(torch::kCUDA).dtype(torch::kUInt8);
+  std::vector<torch::Tensor> planes;
+  runtime::visit_analysis_planes(output, [&]<std::meta::info>(auto rule, auto& buffer) {
+   if (rule.head == runtime::AnalysisPlaneHead::Masks) return;
+   buffer = rule.describe(capacity);
+   auto& plane = planes.emplace_back(torch::empty({static_cast<std::int64_t>(buffer.capacity_bytes)}, options));
+   buffer.address = reinterpret_cast<std::uintptr_t>(plane.data_ptr());
+  });
+  auto pixels = torch::zeros({32,32,3}, options);
+  cudaEvent_t ready{};
+  REQUIRE(cudaEventCreateWithFlags(&ready, cudaEventDisableTiming) == cudaSuccess);
+  mmltk::testsupport::ScopedTestCleanup release_event([&]{ static_cast<void>(cudaEventDestroy(ready)); });
+  REQUIRE(cudaEventRecord(ready, stream.get()) == cudaSuccess);
+  for (std::uint64_t frame : {1U,2U}) {
+   auto result = provider->Analyze({.identity={frame,1}, .source={runtime::AnalysisDeviceBuffer::describe({3,{32,32,3}}, runtime::AnalysisElementType::Uint8, reinterpret_cast<std::uintptr_t>(pixels.data_ptr())),96,32,32,3,0},
+      .source_ready={0,reinterpret_cast<std::uintptr_t>(ready),command.native_handle}, .regions={&region,1}, .annotations={&output,1}});
+   REQUIRE(result.terminal() == runtime::AnalysisTerminal::Completed);
+   REQUIRE(provider->ReleaseAfterCompletion(std::move(result)));
+   CHECK(output.keypoints_available);
+   CHECK(output.count.value() > 0);
+   CHECK(output.count.value() <= capacity.candidates);
+   output.count.Reset();
+  }
+  CHECK(provider->Shutdown());
+  std::filesystem::last_write_time(path, std::filesystem::last_write_time(path) - std::chrono::seconds{1});
+  CHECK_THROWS(rfdetr::MakeRfdetrAnalysisProvider(backend_options));
+ }
  for (const bool tensorrt : {false, true}) {
   auto artifact = predict;
   artifact.weights_path.clear();

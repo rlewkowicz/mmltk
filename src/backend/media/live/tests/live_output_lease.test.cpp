@@ -1,4 +1,5 @@
 #include "src/backend/media/live/live_types.h"
+#include "src/backend/media/live/detail/live_analyzer_worker.h"
 #include "src/backend/ml/runtime/analysis_provider.h"
 #include "src/backend/media/live/detail/live_video_ingress.h"
 #include "src/backend/media/live/detail/live_compositor_owner.h"
@@ -397,9 +398,10 @@ class PlaneTestProvider final : public mmltk::backend::ml::runtime::AnalysisProv
  cudaEvent_t event_ = nullptr;
  bool empty_;
  bool fail_release_;
+ cudaError_t settlement_status(cudaError_t status) const noexcept { return status == cudaSuccess && fail_release_ ? cudaErrorIllegalAddress : status; }
  std::atomic_uint* calls_;
  std::function<void(LiveFrameId)> submitted_;
- std::function<void(const ml::runtime::AnalysisAnnotationStorage&)> allocation_;
+ std::function<void(ml::runtime::AnalysisAnnotationStorage&)> allocation_;
  const std::array<float, 4> box_{4, 4, 26, 26};
  const std::array<std::uint8_t, 3> color_{255, 0, 0};
  const int category_ = 0;
@@ -407,7 +409,7 @@ class PlaneTestProvider final : public mmltk::backend::ml::runtime::AnalysisProv
  std::shared_ptr<const mmltk::backend::data::catalog::ClassCatalog> catalog_ = std::make_shared<const mmltk::backend::data::catalog::ClassCatalog>(std::vector<std::string>{"object"});
 
 public:
- PlaneTestProvider(std::uintptr_t stream, bool empty, std::atomic_uint* calls = nullptr, bool fail_release = false, std::function<void(LiveFrameId)> submitted = {}, std::function<void(const ml::runtime::AnalysisAnnotationStorage&)> allocation = {}, int category = 0)
+ PlaneTestProvider(std::uintptr_t stream, bool empty, std::atomic_uint* calls = nullptr, bool fail_release = false, std::function<void(LiveFrameId)> submitted = {}, std::function<void(ml::runtime::AnalysisAnnotationStorage&)> allocation = {}, int category = 0)
      : stream_(reinterpret_cast<cudaStream_t>(stream)), empty_(empty), fail_release_(fail_release), calls_(calls), submitted_(std::move(submitted)), allocation_(std::move(allocation)), category_(category) {
   if (cudaEventCreateWithFlags(&event_, cudaEventDisableTiming) != cudaSuccess) throw std::runtime_error("fixture event");
  }
@@ -421,7 +423,6 @@ public:
   if (submitted_) submitted_({request.identity.source,request.identity.operation});
   auto status = cudaStreamWaitEvent(stream_, reinterpret_cast<cudaEvent_t>(request.source_ready.event), 0);
   for (auto& output : request.annotations) {
-   if (allocation_) allocation_(output);
    const auto copy = [&](std::uintptr_t destination, const void* source, std::size_t bytes) {
     if (status == cudaSuccess) status = cudaMemcpyAsync(reinterpret_cast<void*>(destination), source, bytes, cudaMemcpyHostToDevice, stream_);
    };
@@ -434,9 +435,10 @@ public:
    output.class_domain = mmltk::backend::data::catalog::ClassReferenceDomain::Foreground;
    output.masks_available = true;
    output.count.SetKnown(empty_ ? 0 : 1, output.value_capacity);
+   if (allocation_) allocation_(output);
   }
   if (status == cudaSuccess) status = cudaEventRecord(event_, stream_);
-  if (status != cudaSuccess) return {.identity = request.identity};
+  if (status != cudaSuccess) return {.identity = request.identity, .physical_status = status};
   return {
    .identity = request.identity,
    .terminal = AnalysisTerminal::Completed,
@@ -445,10 +447,34 @@ public:
    .completion = {request.source.device, reinterpret_cast<std::uintptr_t>(event_), reinterpret_cast<std::uintptr_t>(stream_)}
   };
  }
- bool ObserveCompletion(const mmltk::backend::ml::runtime::AnalysisCompletion&) noexcept override { return cudaEventSynchronize(event_) == cudaSuccess && !fail_release_; }
- void RetireIssuedWork(const ProviderWorkResult&) noexcept override { static_cast<void>(cudaStreamSynchronize(stream_)); }
- void DoShutdown() noexcept override {}
+ ml::runtime::RuntimeStatus ObserveCompletion(const ml::runtime::AnalysisCompletion&) noexcept override {
+  return settlement_status(cudaEventSynchronize(event_));
+ }
+ ml::runtime::RuntimeStatus RetireIssuedWork(const ProviderWorkResult&) noexcept override {
+  return settlement_status(cudaStreamSynchronize(stream_));
+ }
+ ml::runtime::RuntimeStatus DoShutdown() noexcept override { return cudaSuccess; }
 };
+DeviceFrameLease single_pixel_input(std::shared_ptr<testsupport::ScopedTestStream> producer = {}) {
+ struct Source {
+  std::shared_ptr<std::array<std::uint8_t, 3>> pixels = testsupport::allocate_cuda_test_object<std::array<std::uint8_t, 3>>();
+  std::shared_ptr<testsupport::ScopedTestStream> producer;
+  DeviceFrameView view;
+  ~Source() { if (view.ready) static_cast<void>(cudaEventDestroy(view.ready)); }
+ };
+ auto source = std::make_shared<Source>();
+ source->producer = std::move(producer);
+ auto& view = source->view;
+ if (source->producer) view.stream = source->producer->get();
+ view.frame = {1, 1};
+ view.capture_identity = {1, 1};
+ view.width = view.height = view.region.width = view.region.height = 1;
+ view.pitch_bytes = 3;
+ view.pixels = reinterpret_cast<CUdeviceptr>(source->pixels.get());
+ REQUIRE(cudaEventCreateWithFlags(&view.ready, cudaEventDisableTiming) == cudaSuccess);
+ REQUIRE(cudaEventRecord(view.ready, view.stream) == cudaSuccess);
+ return DeviceFrameLease{std::move(source), &view};
+}
 struct ScreenIngressFixture final {
  StartupOwner worker;
  gpu::ResourceOwnerCommandAuthority commands{worker.Configuration().resource_worker};
@@ -475,9 +501,10 @@ TEST_CASE("Capture advances through provider preparation, slow submission, and r
  testsupport::TestNotification changed;
  plane.set_revision_listener({&changed,&testsupport::TestNotification::Notify});
  testsupport::TestGate preparing("prepare Live model"), submitting("analyze first input"), second("analyze newest input");
- std::atomic_uint calls{};
+ std::atomic_uint calls{}, installations{};
  std::atomic_uint64_t first{}, next{};
  REQUIRE(plane.start([&](auto stream,std::stop_token) {
+  ++installations;
   preparing.receipt().ArriveAndWait();
   return std::make_shared<PlaneTestProvider>(stream.native_handle,false,nullptr,false,[&](LiveFrameId frame) {
    const auto call = ++calls;
@@ -512,7 +539,24 @@ TEST_CASE("Capture advances through provider preparation, slow submission, and r
  REQUIRE(analyzed.view().analysis->regions().front().count == 1);
  LiveAnalysisProduct retained;
  retained.CopyFrom(*analyzed.view().analysis);
+ const auto original = analyzed.frame_revision();
+ const auto generation = analyzed.view().model_generation;
  std::move(analyzed).Complete();
+ const LiveDisplaySettings display{.confidence=1.0F, .labels=false,.masks=false,.boxes=false,.skeletons=false};
+ plane.configure_model(true, display);
+ auto recomposed = await_output([&](auto& revision,const auto& analysis){return revision.revision > original.revision && revision.frame == original.frame && analysis.analyzed();});
+ CHECK(recomposed.view().display == display);
+ CHECK(recomposed.view().model_generation == generation);
+ CHECK(recomposed.view().analysis->regions().front().count == 1);
+ std::move(recomposed).Complete();
+ plane.configure_model(false, display);
+ auto paused = await_output([&](auto& revision,const auto& analysis){return revision.frame.sequence >= next.load() && !analysis.analyzed();});
+ std::move(paused).Complete();
+ CHECK(plane.model_state().phase == LiveModelPhase::Disabled);
+ plane.configure_model(true, display);
+ CHECK(plane.model_state().phase == LiveModelPhase::Ready);
+ CHECK(installations == 1);
+ CHECK_FALSE(plane.reject_model(generation, "stale display limit"));
  plane.replace_provider([](auto, std::stop_token) -> std::shared_ptr<ml::runtime::AnalysisProvider> { throw std::runtime_error("unavailable replacement"); });
  second.Release();
  REQUIRE(changed.Wait([&]{return plane.model_state().phase == LiveModelPhase::Failed;},std::chrono::seconds(10)));
@@ -525,6 +569,112 @@ TEST_CASE("Capture advances through provider preparation, slow submission, and r
  const auto& region = retained.regions().front();
  REQUIRE(region.masks.Read(0,scratch).contains(8,8,32,32));
  CHECK(retained.frame().sequence == first.load());
+}
+TEST_CASE("Queued model replacement cannot acquire another stream after physical retirement fails", "[live][cuda][planes]") {
+ if (!testsupport::checked_cuda_device_count()) SKIP("CUDA unavailable");
+ StartupOwner commands;
+ auto config = commands.Configuration();
+ config.capture.execution = gpu::resolve_device_execution(0, common::system::NumaTopology::Capture());
+ std::atomic_uint entries{};
+ config.device_api = {&entries, [](void* context, int* device) noexcept {
+  ++*static_cast<std::atomic_uint*>(context);
+  return cudaGetDevice(device);
+ }, [](void*, int device) noexcept { return cudaSetDevice(device); }};
+ std::atomic<cudaError_t> physical{cudaSuccess};
+ const gpu::CudaDeviceOwner owner{0, &physical, [](void* context, cudaError_t status) noexcept {
+  gpu::record_first_cuda_failure(*static_cast<std::atomic<cudaError_t>*>(context), status);
+ }};
+ auto release = std::make_shared<LiveCudaReleaseStatus>(owner);
+ testsupport::TestGate issuing("previous provider owns the submission");
+ std::weak_ptr<PlaneTestProvider> original;
+ std::atomic_uint preparations{};
+ unsigned caller_notifications{};
+ const auto caller = std::this_thread::get_id();
+ std::promise<void> finished;
+ LiveAnalyzerWorker analyzer(config, [&] {
+  if (std::this_thread::get_id() == caller) ++caller_notifications;
+  else if (physical.load() != cudaSuccess) testsupport::release_test_promise(finished);
+ }, owner);
+ testsupport::ScopedTestCleanup stop([&] { issuing.Release(); analyzer.stop(); });
+ analyzer.replace([&](auto stream, std::stop_token) {
+  auto provider = std::make_shared<PlaneTestProvider>(stream.native_handle, false, nullptr, true, [gate = issuing.receipt()](LiveFrameId) { gate.ArriveAndWait(); });
+  original = provider;
+  return provider;
+ }, release);
+ auto input = single_pixel_input(std::make_shared<testsupport::ScopedTestStream>(0));
+ const std::weak_ptr<const DeviceFrameView> source = input;
+ analyzer.offer(std::move(input));
+ REQUIRE(issuing.WaitEntered(std::chrono::seconds{10}));
+ const LiveAnalysisProviderFactory queued = [&](auto, std::stop_token) -> std::shared_ptr<ml::runtime::AnalysisProvider> {
+  ++preparations;
+  throw std::runtime_error("queued model entered preparation after CUDA failure");
+ };
+ analyzer.replace(queued, release);
+ issuing.Release();
+ testsupport::await_test_promise(finished, "analyzer terminal exit before Stop", std::chrono::seconds{10});
+ CHECK(physical.load() == cudaErrorIllegalAddress);
+ CHECK(release->status() == cudaErrorIllegalAddress);
+ CHECK(entries.load() == 1);
+ CHECK(preparations.load() == 0);
+ const auto prior_notifications = caller_notifications;
+ analyzer.replace(queued, release);
+ CHECK(caller_notifications == prior_notifications);
+ analyzer.stop();
+ REQUIRE_FALSE(original.expired());
+ CHECK(original.lock()->physical_status() == cudaErrorIllegalAddress);
+ CHECK_FALSE(source.expired());
+ CHECK(entries.load() == 1);
+ CHECK(preparations.load() == 0);
+}
+TEST_CASE("A completed invalid survivor count rejects only the input's current generation", "[live][cuda][planes]") {
+ if (!testsupport::checked_cuda_device_count()) SKIP("CUDA unavailable");
+ const bool stale = GENERATE(false,true);
+ testsupport::ScopedTempDir directory("live-count-refusal");
+ test_support::LiveCaptureFixture camera(directory.path() / "capture.fifo");
+ StartupOwner owner;
+ auto config = owner.Configuration();
+ config.capture.device_api = camera.api();
+ config.capture.device_path = camera.path();
+ LiveMediaDataPlane plane(config);
+ testsupport::TestNotification changed;
+ testsupport::TestGate issuing("issue a bad survivor count");
+ plane.set_revision_listener({&changed,&testsupport::TestNotification::Notify});
+ std::atomic_uint calls{}, installations{};
+ auto bad = std::make_shared<std::int64_t>(2);
+ REQUIRE(plane.start([&](auto stream, std::stop_token) {
+  ++installations;
+  return std::make_shared<PlaneTestProvider>(stream.native_handle, false, nullptr, false, std::function<void(LiveFrameId)>{}, [&](auto& output) {
+   if (++calls == 1) {
+    output.count.PublishPending(bad.get(), bad.get(), bad, output.value_capacity);
+    issuing.receipt().ArriveAndWait();
+   }
+  });
+ }).running());
+ testsupport::ScopedTestCleanup stop([&]{issuing.Release();static_cast<void>(plane.stop());});
+ REQUIRE(issuing.WaitEntered(std::chrono::seconds(10)));
+ if (stale) { plane.configure_model(false,{}); plane.configure_model(true,{}); }
+ issuing.Release();
+ const auto await_product = [&](bool analyzed) {
+  LiveCompositeOutputLease output;
+  REQUIRE(changed.Wait([&]{
+   auto revision = plane.newest_revision();
+   if (!revision || !plane.try_acquire_output(*revision,&output)) return false;
+   if (output.view().analysis->analyzed() == analyzed) return true;
+   std::move(output).Complete();
+   return false;
+  }, std::chrono::seconds(10)));
+  std::move(output).Complete();
+ };
+ if (!stale) {
+  REQUIRE(changed.Wait([&]{return plane.model_state().phase == LiveModelPhase::Failed;},std::chrono::seconds(10)));
+  CHECK(plane.model_state().error.find("survivor count") != std::string::npos);
+  await_product(false);
+  plane.replace_provider([](auto stream,std::stop_token){return std::make_shared<PlaneTestProvider>(stream.native_handle,false);});
+ }
+ await_product(true);
+ CHECK(installations == 1);
+ CHECK(plane.first_failure().ok());
+ CHECK(plane.stop().ok());
 }
 TEST_CASE("Bad completed model classes fall back to raw and replacement analyzes the same capture", "[live][cuda][planes]") {
  if (!testsupport::checked_cuda_device_count()) SKIP("CUDA unavailable");
@@ -659,7 +809,7 @@ TEST_CASE("Stop cancels an in-progress provider installation and settles its wor
  CHECK(cancelled.load());
  CHECK(plane.admitted_run_terminal()->fully_settled());
 }
-TEST_CASE("An unconfirmed provider release reports physical failure", "[live][screen][cuda]") {
+TEST_CASE("An unconfirmed provider release retains its lane and reports the first concrete failure", "[live][screen][cuda]") {
  if (!testsupport::checked_cuda_device_count()) SKIP("CUDA unavailable");
  capture::test_support::ScreenCaptureFixture desktop({.pattern={.width=32,.height=32,.stationary=true}});
  StartupOwner owner;
@@ -671,7 +821,8 @@ TEST_CASE("An unconfirmed provider release reports physical failure", "[live][sc
  testsupport::TestNotification changed;
  plane.set_revision_listener({&changed, &testsupport::TestNotification::Notify});
  plane.set_admitted_run_terminal_listener({&changed, [](void* context, const LivePhysicalTerminal&) noexcept { testsupport::TestNotification::Notify(context); }});
- REQUIRE(plane.start([](auto stream,std::stop_token){ return std::make_shared<PlaneTestProvider>(stream.native_handle,true,nullptr,true); }).running());
+ std::weak_ptr<PlaneTestProvider> held;
+ REQUIRE(plane.start([&](auto stream,std::stop_token){ auto provider = std::make_shared<PlaneTestProvider>(stream.native_handle,true,nullptr,true); held = provider; return provider; }).running());
  testsupport::ScopedTestCleanup stop([&]{static_cast<void>(plane.stop());});
  REQUIRE(changed.Wait([&]{ return plane.capture_facts().mode == LiveCaptureMode::Editing; }, std::chrono::seconds(10)));
  REQUIRE(plane.edit(CancelLiveCrop{}));
@@ -679,6 +830,8 @@ TEST_CASE("An unconfirmed provider release reports physical failure", "[live][sc
  CHECK_FALSE(plane.stop().ok());
  REQUIRE(plane.admitted_run_terminal());
  CHECK_FALSE(plane.admitted_run_terminal()->cleanup_status().ok());
+ CHECK_FALSE(held.expired());
+ CHECK(plane.first_failure().message.find("700") != std::string::npos);
 }
 TEST_CASE("A completed screen ingress slot remains immutable while newer input waits", "[live][screen][cuda]") {
  if (!testsupport::checked_cuda_device_count()) SKIP("CUDA unavailable for Live screen fanout");
@@ -1619,21 +1772,7 @@ TEST_CASE("Settled Live resources retain failed releases and detach their callba
  } else {
   // Both owners receive the same real one-pixel input and event. Only the
   // slot's source lease keeps the view alive after the submitting call.
-  struct Source {
-   std::shared_ptr<std::array<std::uint8_t, 3>> pixels = testsupport::allocate_cuda_test_object<std::array<std::uint8_t, 3>>();
-   DeviceFrameView view;
-   ~Source() { if (view.ready) static_cast<void>(cudaEventDestroy(view.ready)); }
-  };
-  auto source = std::make_shared<Source>();
-  auto& view = source->view;
-  view.frame = {1, 1};
-  view.capture_identity = {1, 1};
-  view.width = view.height = view.region.width = view.region.height = 1;
-  view.pitch_bytes = 3;
-  view.pixels = reinterpret_cast<CUdeviceptr>(source->pixels.get());
-  REQUIRE(cudaEventCreateWithFlags(&view.ready, cudaEventDisableTiming) == cudaSuccess);
-  REQUIRE(cudaEventRecord(view.ready, nullptr) == cudaSuccess);
-  DeviceFrameLease input{std::move(source), &view};
+  auto input = single_pixel_input();
   backing = input;
   delayed.emplace(false);
   if (operation == Operation::Event) {
@@ -1674,6 +1813,26 @@ TEST_CASE("Settled Live resources retain failed releases and detach their callba
  delayed->callback(delayed->data);
  CHECK(notifications == before);
  CHECK(fault->attempts() == 1);
+}
+TEST_CASE("Each settled compositor slot attempts every independent CUDA release", "[live][retirement][cuda]") {
+ if (!testsupport::checked_cuda_device_count()) SKIP("CUDA unavailable");
+ using Operation = LiveReleaseFault::Operation;
+ const auto operation = GENERATE(Operation::Event, Operation::Stream, Operation::Allocation);
+ StartupOwner worker;
+ gpu::ResourceOwnerCommandAuthority commands{worker.Configuration().resource_worker};
+ LiveCommandFailure failure;
+ LiveCompletedFramePublication publication;
+ LivePhysicalCudaContext cuda(commands.binding(), failure.owner(), gpu::cuda_runtime_device_api());
+ std::optional<LiveReleaseFault> fault;
+ {
+  LiveCompositor compositor(nullptr, nullptr, publication, 2, 1, 1, cuda);
+  fault.emplace(operation);
+ }
+ CHECK(fault->attempts() == 1);
+ CHECK(fault->calls(Operation::Event) == 2);
+ CHECK(fault->calls(Operation::Stream) == 2);
+ CHECK(fault->calls(Operation::Allocation) == 4);
+ CHECK(failure.first == LiveReleaseFault::failure);
 }
 TEST_CASE("Live terminal custody consumes the local owner and retains its rejected handle") {
  gpu::TerminalCudaRetirementOwner retirement(1);

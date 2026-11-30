@@ -2,6 +2,7 @@
 #include "src/controller/services/diagnostics/runtime_diagnostics.h"
 #include <functional>
 #include "export_run.h"
+#include "src/backend/ml/runtime/backend_factory.h"
 #include <memory>
 #include <optional>
 #include <variant>
@@ -49,6 +50,10 @@ public:
  using event_type = ComputeSystemEvent;
  ExportSystem(SettingsSystem&, DatasetSystem&, ModelSystem&, ExportRuntimeFactory, SystemEventSink<event_type> = {}, DirectComputeResolver = resolve_compute_configuration);
  ~ExportSystem();
+ // Called on the requesting worker's bound device and stream. Inputs and results
+ // are independent of the interactive Export job and its output directory.
+ [[nodiscard]] static AdmittedModelArtifact Prepare(AdmittedModelArtifact,
+  backend::models::rfdetr::InferenceArtifactKind, int device, backend::ml::runtime::BorrowedCommandStream, std::stop_token, const ComputeProgressSink& = {});
  [[= contracts::reflection::direct::IntentEndpoint{}]] [[nodiscard]] contracts::ComputeUiState Start(contracts::ExportWorkflowIntent);
  // CLEANUP-IGNORE: Export exposes its own reflected typed action surface; Validation remains an independently sealed
  // system.

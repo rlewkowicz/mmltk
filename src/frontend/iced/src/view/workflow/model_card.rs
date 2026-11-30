@@ -321,7 +321,7 @@ pub(crate) fn select_artifact(
 const fn supported_workflow(workflow: FeatureId) -> bool {
     matches!(
         workflow,
-        FeatureId::Train | FeatureId::Validate | FeatureId::Predict | FeatureId::Export
+        FeatureId::Train | FeatureId::Validate | FeatureId::Predict | FeatureId::Export | FeatureId::Live
     )
 }
 
@@ -361,7 +361,8 @@ pub const fn stable_id(workflow: FeatureId) -> &'static str {
         FeatureId::Validate => "validate.card.model",
         FeatureId::Predict => "predict.card.model",
         FeatureId::Export => "export.card.model",
-        FeatureId::Live | FeatureId::Annotate | FeatureId::Explore => "workflow.card.model",
+        FeatureId::Live => "live.card.model",
+        FeatureId::Annotate | FeatureId::Explore => "workflow.card.model",
     }
 }
 
@@ -371,7 +372,8 @@ pub const fn progress_id(workflow: FeatureId) -> &'static str {
         FeatureId::Validate => "validate.card.model.progress",
         FeatureId::Predict => "predict.card.model.progress",
         FeatureId::Export => "export.card.model.progress",
-        FeatureId::Live | FeatureId::Annotate | FeatureId::Explore => {
+        FeatureId::Live => "live.card.model.progress",
+        FeatureId::Annotate | FeatureId::Explore => {
             "workflow.card.model.progress"
         }
     }
@@ -383,7 +385,8 @@ pub const fn artifact_id(workflow: FeatureId) -> &'static str {
         FeatureId::Validate => "validate.card.model.artifact",
         FeatureId::Predict => "predict.card.model.artifact",
         FeatureId::Export => "export.card.model.artifact",
-        FeatureId::Live | FeatureId::Annotate | FeatureId::Explore => {
+        FeatureId::Live => "live.card.model.artifact",
+        FeatureId::Annotate | FeatureId::Explore => {
             "workflow.card.model.artifact"
         }
     }
@@ -395,12 +398,14 @@ fn selector_id(
     validate: &'static str,
     predict: &'static str,
     export: &'static str,
+    live: &'static str,
 ) -> &'static str {
     match workflow {
         FeatureId::Train => train,
         FeatureId::Validate => validate,
         FeatureId::Predict => predict,
         FeatureId::Export => export,
+        FeatureId::Live => live,
         _ => unreachable!("model selector requires a model workflow"),
     }
 }
@@ -480,7 +485,9 @@ pub(crate) fn status_presentation(state: Option<&ModelUiState>) -> StatusPresent
 }
 
 pub(crate) const fn card_title(workflow: FeatureId) -> &'static str {
-    if supported_workflow(workflow) {
+    if matches!(workflow, FeatureId::Live) {
+        "Pretrained model"
+    } else if supported_workflow(workflow) {
         "RF-DETR Weights"
     } else {
         "RF-DETR Model"
@@ -538,6 +545,7 @@ fn status<'a>(state: Option<&ModelUiState>, workflow: FeatureId) -> Element<'a, 
             "validate.model.status",
             "predict.model.status",
             "export.model.status",
+            "live.model.status",
         ))
         .width(Fill);
     content.into()
@@ -584,7 +592,8 @@ fn shared_selector<'a>(
                     TRAIN_PRESETS_ID,
                     "validate.model.presets",
                     "predict.model.presets",
-                    "export.model.presets"
+                    "export.model.presets",
+                    "live.model.presets",
                 ))
                 .width(Fill),
             container(
@@ -600,11 +609,12 @@ fn shared_selector<'a>(
                 TRAIN_DIVIDER_ID,
                 "validate.model.divider",
                 "predict.model.divider",
-                "export.model.divider"
+                "export.model.divider",
+                "live.model.divider",
             ))
             .width(Fill),
             container(
-                button("Custom Weights")
+                button(if workflow == FeatureId::Live { "Custom artifact" } else { "Custom Weights" })
                     .on_press_maybe(enabled.then_some(Message::BrowseRequested))
                     .style(crate::fluent_theme::button_primary)
                     .width(Fill)
@@ -614,7 +624,8 @@ fn shared_selector<'a>(
                 TRAIN_CUSTOM_ID,
                 "validate.model.custom_weights",
                 "predict.model.custom_weights",
-                "export.model.custom_weights"
+                "export.model.custom_weights",
+                "live.model.custom_weights",
             ))
             .width(Fill),
         ]
@@ -626,6 +637,7 @@ fn shared_selector<'a>(
         "validate.model.selector",
         "predict.model.selector",
         "export.model.selector",
+        "live.model.selector",
     ))
     .padding(2)
     .width(Fill)
@@ -710,7 +722,7 @@ fn view_with<'a, M: Clone + 'a>(
     let title = card_title(state.workflow);
     let body = if supported_workflow(state.workflow) {
         let weights_selector = shared_selector(state.workflow, presets, state.settings_enabled);
-        column![
+        let selector = column![
             weights_selector,
             status_text(
                 selected_index
@@ -745,23 +757,15 @@ fn view_with<'a, M: Clone + 'a>(
                     })
                     .unwrap_or_default()
             ),
-            status(state.model, state.workflow),
             artifact,
-            iced::widget::container(progress)
-                .id(progress_id(state.workflow))
-                .padding(iced::Padding {
-                    bottom: 1.0,
-                    ..iced::Padding::ZERO
-                })
-                .width(Fill),
-            container(action).id(selector_id(
-                state.workflow,
-                TRAIN_ACTION_ID,
-                "validate.model.action",
-                "predict.model.action",
-                "export.model.action"
-            ))
-        ]
+        ];
+        if state.workflow == FeatureId::Live {
+            selector
+        } else {
+            selector.push(status(state.model, state.workflow))
+              .push(container(progress).id(progress_id(state.workflow)).padding(iced::Padding { bottom: 1.0, ..iced::Padding::ZERO }).width(Fill))
+              .push(container(action).id(selector_id(state.workflow, TRAIN_ACTION_ID, "validate.model.action", "predict.model.action", "export.model.action", "live.model.action")))
+        }
         .spacing(super::FIELD_SPACING)
     } else {
         column![status_text("Model workflow unavailable")]
@@ -775,7 +779,7 @@ fn view_with<'a, M: Clone + 'a>(
         card_id,
         crate::view::shared::card(
             title,
-            "Select and prepare the exact artifact consumed by this workflow.",
+            if state.workflow == FeatureId::Live { "Choose pretrained weights or a custom model file." } else { "Select and prepare the exact artifact consumed by this workflow." },
             body,
         ),
     )
@@ -790,7 +794,7 @@ mod tests {
     #[test]
     fn unsupported_workflows_construct_the_unavailable_card() {
         let settings = installed_settings_model();
-        for workflow in [FeatureId::Live, FeatureId::Annotate, FeatureId::Explore] {
+        for workflow in [FeatureId::Annotate, FeatureId::Explore] {
             let mut card = view(State::from_settings(
                 workflow,
                 settings.draft.as_ref(),
@@ -839,6 +843,7 @@ mod tests {
             FeatureId::Validate,
             FeatureId::Predict,
             FeatureId::Export,
+            FeatureId::Live,
         ];
         for (index, workflow) in workflows.iter().enumerate() {
             for other in &workflows[index + 1..] {
@@ -851,14 +856,16 @@ mod tests {
                         TRAIN_SELECTOR_ID,
                         "validate.model.selector",
                         "predict.model.selector",
-                        "export.model.selector"
+                        "export.model.selector",
+                        "live.model.selector",
                     ),
                     selector_id(
                         *other,
                         TRAIN_SELECTOR_ID,
                         "validate.model.selector",
                         "predict.model.selector",
-                        "export.model.selector"
+                        "export.model.selector",
+                        "live.model.selector",
                     )
                 );
             }

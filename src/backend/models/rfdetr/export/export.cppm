@@ -12,6 +12,7 @@ module;
 #include "src/backend/ml/runtime/tensorrt_runtime.h"
 #include "src/backend/models/rfdetr/contract/workflow_requests.h"
 #include "src/backend/models/rfdetr/core/class_layout.h"
+#include "src/backend/models/rfdetr/core/class_artifact.h"
 #include "src/backend/models/rfdetr/core/model_fwd.h"
 export module mmltk.backend.models.rfdetr.model_export;
 namespace mmltk::backend::models::rfdetr {
@@ -27,12 +28,13 @@ public:
  ExportOnnxSession(const ExportOnnxSession&) = delete;
  ExportOnnxSession& operator=(const ExportOnnxSession&) = delete;
  void Run(const ExportOnnxRequest& request, mmltk::backend::ml::runtime::BorrowedCommandStream command_stream, std::stop_token stop = {},
-  const std::function<void(const std::filesystem::path&)>& published = {});
+  const std::function<void(const std::filesystem::path&)>& published = {}, std::shared_ptr<const ClassArtifactAdmission> admission = {});
  [[nodiscard]] ModelExportStatus Close() noexcept;
 
 private:
  struct State;
  std::shared_ptr<State> state_;
+ ModelExportStatus close_status_ = kModelExportSuccess;
 };
 void export_onnx(const ExportOnnxRequest& request);
 void export_onnx(NativeRfDetrModel& model, const ExportOnnxRequest& request);

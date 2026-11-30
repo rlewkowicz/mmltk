@@ -2468,12 +2468,12 @@ bool BrowserAudit::keypoint_pixels_complete() const {
  if (keypoint_pixel_invalid || keypoint_pixels.size() != 12) return false;
  for (const auto stage :
   {"keypoint-explore", "keypoint-validate", "keypoint-predict", "keypoint-predict-upscale", "live-capture-only", "live-production-analysis", "live-zero-detections", "live-new-model-restart",
-   "live-failure-retained", "live-upscale", "live-import-clean", "catalog-pe-image"}) {
+   "live-failure-raw", "live-upscale", "live-import-clean", "catalog-pe-image"}) {
   const auto found = keypoint_pixels.find(stage);
   if (found == keypoint_pixels.end()) return false;
   const auto& record = found->second;
   const std::string_view name(stage);
-  const bool empty = name == "live-capture-only" || name == "live-zero-detections" || name == "live-failure-retained";
+  const bool empty = name == "live-capture-only" || name == "live-zero-detections" || name == "live-failure-raw";
   const bool clean = name == "live-import-clean", catalog = name == "catalog-pe-image";
   const auto control = name == "keypoint-explore" ? "explore.detail.workspace" : name == "keypoint-validate" ? "validate.samples.atlas" : "workflow.visual.workspace";
   const auto sampled = scalar(record, "c"), matched = scalar(record, "d"), joints = scalar(record, "native_joints");
@@ -2489,9 +2489,9 @@ bool BrowserAudit::keypoint_pixels_complete() const {
    return false;
   if (name == "keypoint-validate" && scalar(record, "oks_pixels") < 12) return false;
  }
- const auto& failed_pixels = keypoint_pixels.at("live-failure-retained");
+ const auto& failed_pixels = keypoint_pixels.at("live-failure-raw");
  const auto& retained = keypoint_pixels.at("live-zero-detections");
- return scalar(failed_pixels, "a") == scalar(retained, "a");
+ return scalar(failed_pixels, "a") > scalar(retained, "a");
 }
 bool BrowserAudit::scratch_complete() const {
  if (scratch_invalid || scratch_pixels.size() != 12 || scratch_records.size() != 3) return false;

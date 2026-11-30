@@ -5,7 +5,8 @@ use crate::fluent_theme::Element;
 use crate::generated::{ApplicationIntentEndpoint, LiveCaptureMode, LiveSource};
 use crate::presentation_surface::{self, Surface};
 use crate::view::shared::status_text;
-use crate::view::workflow::overlay_controls::{self, KeypointSettingsMessage};
+use crate::view::workflow::overlay_controls;
+use crate::generated::{InferenceArtifactKind, LiveModelPhase, ModelTask};
 use crate::view_model::ApplicationModel;
 use iced::widget::{button, column, container, row};
 
@@ -20,7 +21,10 @@ pub enum Message {
     Crop(crate::generated::LiveGeometryIdentity, CropEdit),
     CancelCrop,
     AnalysisChanged(bool),
-    KeypointSettings(KeypointSettingsMessage),
+    Engine(InferenceArtifactKind),
+    Confidence(f32),
+    Overlay(overlay_controls::Message),
+    Uncertainty(bool),
     StartRequested,
     StopRequested,
     Workspace(crate::view::workspace::Message),
@@ -54,12 +58,12 @@ impl Default for Component {
             editor: None,
             input: Default::default(),
             model_card: crate::view::workflow::model_card::Component::new(
-                crate::generated::FeatureId::Predict,
+                crate::generated::FeatureId::Live,
             ),
         }
     }
 }
-// CLEANUP-IGNORE: Live owns its direct page view, input binding and Predict-bound model-card state.
+// CLEANUP-IGNORE: Live owns its direct page view, input binding and Live model-card state.
 impl Component {
     pub(crate) fn source(&self) -> LiveSource {
         self.source
@@ -98,7 +102,7 @@ impl Component {
         let draft = settings
             .draft
             .as_ref()
-            .map(|draft| &draft.workflows.predict);
+            .map(|draft| &draft.workflows.live);
         let completed_frames: Element<'a, Message> = model.live_snapshot.as_ref().map_or_else(
             || column![].into(),
             |snapshot| {
@@ -154,22 +158,53 @@ impl Component {
         );
         let requested_fps = crate::generated::default_request_liveStartframespersecond()
             .map_or_else(|_| "unavailable".to_owned(), |value| value.to_string());
+        let preset_task = draft.and_then(|settings| crate::generated::RFDETR_PRESET_CATALOG.iter()
+            .find(|preset| preset.presetname.as_ref() == settings.request.presetname).map(|preset| preset.task));
+        let ready = model.live_snapshot.as_ref().filter(|snapshot| snapshot.modelphase == LiveModelPhase::Ready);
+        let masks = ready.map_or(preset_task == Some(ModelTask::Segmentation), |snapshot| snapshot.modelmasks);
+        let skeletons = ready.map_or(preset_task == Some(ModelTask::Keypoints), |snapshot| snapshot.modelkeypoints);
+        let engine_choices = crate::generated::INFERENCE_ARTIFACT_KIND_VALUES.iter().fold(row![].spacing(6), |choices, &engine| {
+            let (name, id) = match engine {
+                InferenceArtifactKind::Weights => ("Native", "live.engine.native"),
+                InferenceArtifactKind::Onnx => ("ONNX", "live.engine.onnx"),
+                InferenceArtifactKind::TensorRt => ("TensorRT", "live.engine.tensorrt"),
+            };
+            choices.push(container(button(name)
+                .style(if draft.is_some_and(|s| s.engine == engine) { crate::fluent_theme::button_primary } else { crate::fluent_theme::button_secondary })
+                .on_press_maybe(settings_edit_available.then_some(Message::Engine(engine)))).id(id))
+        });
+        let mut options = column![
+            status_text("Engine"), engine_choices,
+            crate::view::workflow::fields::decimal_f32("Confidence", draft.map_or(0.25, |s| s.display.confidence),
+                crate::generated::constraint_workflowslivedisplayconfidence(), settings_edit_available, Message::Confidence),
+            overlay_controls::view(draft.is_some_and(|s| s.display.labels), draft.is_some_and(|s| s.display.masks),
+                draft.is_some_and(|s| s.display.boxes), draft.is_some_and(|s| s.display.skeletons),
+                settings_edit_available, settings_edit_available, ["live.labels", "live.masks", "live.boxes", "live.keypoints"], [masks, skeletons]).map(Message::Overlay),
+        ].spacing(6);
+        if skeletons {
+            options = options.push(crate::view::shared::identified("live.uncertainty", crate::view::workflow::fields::toggle("Joint uncertainty",
+                draft.is_some_and(|s| s.display.uncertainty), settings_edit_available, Message::Uncertainty)));
+        }
+        if let Some(snapshot) = model.live_snapshot.as_ref().filter(|s| s.running) {
+            options = options.push(status_text(match snapshot.modelphase {
+                LiveModelPhase::Disabled => "Model disabled", LiveModelPhase::Preparing if !snapshot.modelprogress.activity.is_empty() => snapshot.modelprogress.activity.as_str(),
+                LiveModelPhase::Preparing => "Preparing model…",
+                LiveModelPhase::Ready => "Model ready", LiveModelPhase::Failed => "Model failed",
+            }));
+        }
         let setup: Element<'a, Message> = column![
             crate::view::shared::identified(
                 "live.card.capture",
                 crate::view::shared::card(
                     "Live capture",
-                    "Capture runs without analysis by default. Analysis uses the shared Predict model and settings.",
+                    "Choose a capture source.",
                     column![
                         source_choices,
                         status_text(match self.source {
                             LiveSource::Screen => format!("Select a monitor at Start · {requested_fps} fps"),
                             LiveSource::VideoDevice => format!("Requested viewport · {} × {} · {requested_fps} fps", model.window_width, model.window_height),
                         }),
-                        crate::view::shared::identified("live.analysis.enabled", crate::view::workflow::fields::toggle("Analyze captured frames", draft.is_some_and(|value| value.liveanalysisenabled), settings_edit_available, Message::AnalysisChanged)),
-                        status_text("Analysis requires a prepared ONNX or TensorRT model on the capture device."),
-                        crate::view::shared::identified("live.keypoints", crate::view::workflow::fields::toggle("Skeletons", draft.is_none_or(|value| value.showkeypoints), settings_edit_available, |value| Message::KeypointSettings(KeypointSettingsMessage::Keypoints(value)))),
-                        crate::view::shared::identified("live.uncertainty", crate::view::workflow::fields::toggle("Joint uncertainty", draft.is_some_and(|value| value.showuncertainty), settings_edit_available, |value| Message::KeypointSettings(KeypointSettingsMessage::Uncertainty(value)))),
+                        crate::view::shared::identified("live.analysis.enabled", crate::view::workflow::fields::toggle("Enable model", draft.is_some_and(|value| value.enablemodel), settings_edit_available, Message::AnalysisChanged)),
                         status_text(model.live_snapshot.as_ref().map_or_else(|| state_label.to_owned(),
                             |state| format!("{state_label} · observation {}", state.revision))),
                         completed_frames,
@@ -177,10 +212,9 @@ impl Component {
                     .spacing(8),
                 )
             ),
-            self.model_card.view(crate::view::workflow::model_card::State::from_settings(
-                crate::generated::FeatureId::Predict, settings.draft.as_ref(), model.model_snapshot.as_ref(), settings_edit_available,
-                !settings.has_local_edits() && settings.draft.as_ref().is_some_and(|draft| model.model_selection_available(draft, crate::generated::FeatureId::Predict)), model.model_stop_available()
-            )).map(Message::Model),
+            self.model_card.view_with(crate::view::workflow::model_card::State::from_settings(
+                crate::generated::FeatureId::Live, settings.draft.as_ref(), None, settings_edit_available, false, false
+            ), options.into(), Message::Model),
             crate::view::workflow::primary_action(
                 crate::generated::FeatureId::Live,
                 model.primary_action_active(crate::generated::FeatureId::Live),
@@ -379,12 +413,18 @@ impl Component {
             }
             Message::AnalysisChanged(value) => Outcome::SettingsEdited(
                 settings.edit(crate::view::settings::EditCadence::Immediate, |draft| {
-                    crate::generated::edit_workflowspredictliveanalysisenabled(draft, value)
+                    crate::generated::edit_workflowsliveenablemodel(draft, value)
                 })?,
             ),
-            Message::KeypointSettings(message) => Outcome::SettingsEdited(
-                overlay_controls::update_keypoint_settings(settings, message)?,
-            ),
+            Message::Engine(value) => Outcome::SettingsEdited(settings.edit(crate::view::settings::EditCadence::Immediate, |draft| crate::generated::edit_workflowsliveengine(draft, value))?),
+            Message::Confidence(value) => Outcome::SettingsEdited(settings.edit(crate::view::settings::EditCadence::Debounced, |draft| crate::generated::edit_workflowslivedisplayconfidence(draft, value))?),
+            Message::Uncertainty(value) => Outcome::SettingsEdited(settings.edit(crate::view::settings::EditCadence::Immediate, |draft| crate::generated::edit_workflowslivedisplayuncertainty(draft, value))?),
+            Message::Overlay(message) => Outcome::SettingsEdited(settings.edit(crate::view::settings::EditCadence::Immediate, |draft| match message {
+                overlay_controls::Message::Labels(v) => crate::generated::edit_workflowslivedisplaylabels(draft,v),
+                overlay_controls::Message::Masks(v) => crate::generated::edit_workflowslivedisplaymasks(draft,v),
+                overlay_controls::Message::Boxes(v) => crate::generated::edit_workflowslivedisplayboxes(draft,v),
+                overlay_controls::Message::Keypoints(v) => crate::generated::edit_workflowslivedisplayskeletons(draft,v),
+            })?),
             Message::StartRequested => Outcome::StartRequested,
             // CLEANUP-IGNORE: Live reduces its Stop lifecycle before its independent workspace child.
             Message::StopRequested => Outcome::StopRequested,

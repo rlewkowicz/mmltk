@@ -98,6 +98,8 @@ function(mmltk_add_backend_models_rfdetr_inference_tests)
         mmltk::vendor::onnxruntime
         ONNX::onnx "${Protobuf_LIBRARY}"
         nlohmann_json)
+    target_link_options(mmltk_backend_models_rfdetr_inference_tests PRIVATE
+        "LINKER:--wrap=cudaEventCreateWithFlags" "LINKER:--wrap=cudaStreamSynchronize")
     mmltk_target_cuda_architectures(
         mmltk_backend_models_rfdetr_inference_tests)
     if(BUILD_RFDETR_PYTHON_CHECKPOINT_LOADER)

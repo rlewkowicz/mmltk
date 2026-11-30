@@ -25,7 +25,7 @@ ModelArtifactAdmission ArtifactModelRuntime::Acquire(const contracts::ModelSelec
   if (stop.stop_requested()) throw std::runtime_error("model selection cancelled");
   progress({.stage = contracts::ModelProgressStage::Verifying, .activity = "Verifying selected model artifact"});
   std::error_code error;
-  if (custom.empty() || !std::filesystem::is_regular_file(custom, error) || error) throw std::runtime_error("selected model artifact is unavailable");
+  if (custom.empty() || !std::filesystem::is_regular_file(custom, error) || error) throw std::runtime_error("selected model artifact is unavailable: " + custom.string() + (error ? " (" + error.message() + ")" : ""));
   if (stop.stop_requested()) throw std::runtime_error("model selection cancelled");
   artifact = custom;
  } else {
@@ -56,31 +56,34 @@ ModelArtifactAdmission ArtifactModelRuntime::Acquire(const contracts::ModelSelec
    .encoder_pretraining = rfdetr::encoder_pretraining_provenance(*rfdetr::find_encoder_pretraining_asset(preset->backbone.kind))
   };
  }
+ std::shared_ptr<const rfdetr::ClassArtifactAdmission> proof;
+ if (key.input != contracts::ModelArtifactInputKind::Weights) proof = std::make_shared<const rfdetr::ClassArtifactAdmission>(artifact, key.class_layout_path, nullptr, stop);
  rfdetr::ModelClassLayout layout;
  rfdetr::ModelTask task = rfdetr::ModelTask::Detection;
  std::optional<rfdetr::NativeRfDetrConfig> training_config;
  std::optional<rfdetr::EncoderPretrainingProvenance> encoder_pretraining;
  if (key.input == contracts::ModelArtifactInputKind::Weights) {
   auto resolved = rfdetr::resolve_model_state(artifact, key.preset, key.resolution, key.class_layout_path, {}, stop);
+  proof = std::move(resolved.model_state.class_artifact);
   encoder_pretraining = resolved.artifacts.encoder_pretraining;
   layout = std::move(resolved.artifacts.class_layout);
   training_config = std::move(resolved.artifacts.config);
   task = training_config->task;
  } else if (key.input == contracts::ModelArtifactInputKind::Onnx) {
-  const rfdetr::ClassArtifactAdmission admission(artifact, key.class_layout_path, {}, stop);
-  const auto info = rfdetr::load_onnx_model_info(artifact, admission.output_roles(), admission.output_contract());
-  layout = admission.Resolve(info.num_classes, info.class_layout, stop);
+  const auto info = rfdetr::load_onnx_model_info(artifact, proof->output_roles(), proof->output_contract());
+  layout = proof->Resolve(info.num_classes, info.class_layout, stop);
   task = info.output_contract ? info.output_contract->task : info.has_masks ? rfdetr::ModelTask::Segmentation : rfdetr::ModelTask::Detection;
  } else {
   rfdetr::ModelArtifactRequest request;
   request.tensorrt_path = artifact;
   request.class_layout_path = key.class_layout_path;
-  const auto info = rfdetr::inspect_tensorrt_model(request, inspection_device, stop);
+  const auto info = rfdetr::inspect_tensorrt_model(request, inspection_device, stop, proof);
   if (!info.class_layout) throw std::runtime_error("TensorRT class inspection is unavailable");
   layout = *info.class_layout;
   task = info.output_contract ? info.output_contract->task : info.has_masks ? rfdetr::ModelTask::Segmentation : rfdetr::ModelTask::Detection;
  }
  if (stop.stop_requested()) throw std::runtime_error("model selection cancelled");
+ proof->RequireUnchanged(stop);
  const auto capabilities = training_config ? rfdetr::model_training_capabilities(training_config->task, training_config->dec_layers) : rfdetr::PresetTrainingCapabilities{};
  return {
   .artifact = artifact.string(),
@@ -88,7 +91,8 @@ ModelArtifactAdmission ArtifactModelRuntime::Acquire(const contracts::ModelSelec
   .task = task,
   .training_config = std::move(training_config),
   .training_capabilities = capabilities,
-  .encoder_pretraining = std::move(encoder_pretraining)
+  .encoder_pretraining = std::move(encoder_pretraining),
+  .proof = std::move(proof)
  };
 }
 ModelSystem::ModelSystem(SettingsSystem& settings, RuntimeFactory factory, SystemEventSink<event_type> events) : settings_(settings), factory_(std::move(factory)), events_(std::move(events)) {
@@ -124,6 +128,7 @@ contracts::ModelUiState ModelSystem::Select(const contracts::ModelSelectionReque
  },
   .work = [this, input = std::move(*input)](const std::stop_token stop) mutable -> direct::LocalRun::Notification {
   contracts::ModelSelection selection;
+  std::shared_ptr<const backend::models::rfdetr::ClassArtifactAdmission> proof;
   contracts::ModelSelectionResult terminal;
   bool failed = false;
   std::atomic_bool malformed_progress = false;
@@ -152,6 +157,7 @@ contracts::ModelUiState ModelSystem::Select(const contracts::ModelSelectionReque
      .encoder_pretraining = std::move(artifact.encoder_pretraining)
     };
     if (!selection.valid()) throw std::runtime_error("model runtime returned an invalid selection");
+    proof = std::move(artifact.proof);
     terminal.outcome = contracts::ModelSelectionOutcome::Accepted;
    }
   } catch (const std::exception& error) {
@@ -175,6 +181,7 @@ contracts::ModelUiState ModelSystem::Select(const contracts::ModelSelectionReque
    state_.active = false;
    state_.progress = {};
    state_.terminal = std::move(terminal);
+   proof_ = std::move(proof);
    if (state_.terminal.outcome == contracts::ModelSelectionOutcome::Accepted)
     state_.selection = std::move(selection);
    else
@@ -192,6 +199,7 @@ contracts::ModelUiState ModelSystem::Select(const contracts::ModelSelectionReque
    state_.active = false;
    state_.progress = {};
    state_.selection = {};
+   proof_.reset();
    state_.terminal = {.outcome = contracts::ModelSelectionOutcome::Rejected, .detail = "model worker failed"};
    settled = state_;
    // CLEANUP-IGNORE: Model failure settlement and cancellation use model-selection terminal facts;
@@ -216,9 +224,17 @@ contracts::ModelUiState ModelSystem::snapshot() const {
  std::scoped_lock lock(mutex_);
  return state_;
 }
-contracts::ModelSelection ModelSystem::selection() const {
+contracts::ModelSelection ModelSystem::selection(std::shared_ptr<const backend::models::rfdetr::ClassArtifactAdmission>* proof) const {
  std::scoped_lock lock(mutex_);
+ if (proof) *proof = proof_;
  return state_.selection;
+}
+ModelArtifactAdmission ModelSystem::Acquire(const contracts::ModelSettingsProjection& input, int device, std::stop_token stop,
+ const std::function<void(const contracts::ModelProgress&)>& progress) const {
+ if (!input.compatible || !input.key.valid()) throw std::invalid_argument("Model selection is incomplete");
+ auto runtime = factory_();
+ if (!runtime) throw std::runtime_error("Model acquisition is unavailable");
+ return runtime->Acquire(input.key, input.artifact, device, stop, progress);
 }
 void ModelSystem::progress(const contracts::ModelProgress& value) noexcept {
  ModelProgressChanged event;

@@ -237,6 +237,7 @@ impl App {
             FeatureId::Validate => router::Message::Validate(validate::Message::Model(message)),
             FeatureId::Predict => router::Message::Predict(predict::Message::Model(message)),
             FeatureId::Export => router::Message::Export(export::Message::Model(message)),
+            FeatureId::Live => router::Message::Live(crate::view::live::Message::Model(message)),
             _ => return Task::none(),
         };
         self.on_workspace(message)

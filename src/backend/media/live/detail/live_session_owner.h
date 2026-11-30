@@ -50,6 +50,8 @@ public:
  [[nodiscard]] std::optional<PhysicalFrameRevision> newest_revision() const noexcept;
  [[nodiscard]] bool try_acquire_output(PhysicalFrameRevision revision, LiveCompositeOutputLease* output);
  [[nodiscard]] bool request_raw_readback(LiveRawFrameReadback request);
+ void configure_model(bool enabled, LiveDisplaySettings display) { analyzer_.configure(enabled, display); }
+ bool reject_model(std::uint64_t generation, std::string error) { return analyzer_.reject(generation, std::move(error)); }
  void replace_provider(LiveAnalysisProviderFactory factory);
  [[nodiscard]] LiveModelState model_state() const { return analyzer_.state(); }
  void set_revision_listener(LiveRevisionListener listener);
@@ -152,7 +154,8 @@ private:
  std::jthread ingestion_thread_;
  std::optional<std::stop_callback<std::function<void()>>> cancellation_;
  LiveAnalysisProviderFactory pending_provider_factory_{};
- std::optional<LiveAnalysisProviderFactory> replacement_;
+ std::mutex model_changes_;
+ std::shared_ptr<LiveCudaReleaseStatus> model_release_;
  mmltk::backend::media::capture::CaptureSessionStartResult start_result_{};
  std::optional<LivePhysicalTerminal> terminal_;
  LiveRevisionListener revision_listener_{};

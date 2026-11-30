@@ -23,6 +23,7 @@ struct ComputeIntentMaterializer final {
  using ExportMaterialization = std::expected<mmltk::controller::ExportRunRequest, Refusal>;
  using PredictionMaterialization = std::expected<mmltk::backend::models::rfdetr::PredictRequest, Refusal>;
  [[nodiscard]] static PredictionMaterialization PredictionModel(const mmltk::controller::contracts::GuiSettingsState&, const mmltk::controller::contracts::ModelSelection&) noexcept;
+ [[nodiscard]] static backend::models::rfdetr::ModelArtifactRequest ModelArtifact(const contracts::ModelSelectionKey&, const std::filesystem::path&);
  // Validated selection settings plus native acquisition parameters.
  struct ModelInput final {
   mmltk::controller::contracts::ModelSelectionKey key{};

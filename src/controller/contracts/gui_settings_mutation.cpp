@@ -177,7 +177,7 @@ template <class Request>
 [[nodiscard]] bool valid_predict(const PredictViewState& predict) noexcept {
  const auto& request = predict.request;
  return valid_execution_products(request) && !mmltk::frameworks::reflection::validate_reflected_fields(request) && request.resolution > 0 && request.compiled_path.empty() &&
-        request.image_inputs.empty() && predict.live_split_count > 0 && valid_source(predict.source);
+        request.image_inputs.empty() && valid_source(predict.source);
 }
 [[nodiscard]] bool selected_model_artifact_available(const ModelArtifactSelectionState& artifacts) noexcept {
  switch (artifacts.input) {
@@ -194,21 +194,11 @@ template <class Request>
  return concrete_compatible && (artifacts.source != ModelSelectionSource::Custom || selected_model_artifact_available(artifacts));
 }
 [[nodiscard]] bool valid_model_selection_relations(const GuiSettingsState& state) noexcept {
- std::array<bool, 4U> valid{};
+ std::array<bool, kFeatureCount> valid{}, required{};
  ModelSelectionRelation::VisitRows([&]<class Relation>(const ModelSelectionCompatibility& row) {
-  const auto valid_index = [&]() -> std::optional<std::size_t> {
-   switch (row.workflow) {
-    case FeatureId::Train: return 0U;
-    case FeatureId::Validate: return 1U;
-    case FeatureId::Predict: return 2U;
-    case FeatureId::Export: return 3U;
-    case FeatureId::Annotate:
-    case FeatureId::Live:
-    case FeatureId::Explore: return std::nullopt;
-   }
-   return std::nullopt;
-  }();
-  if (!valid_index || valid[*valid_index]) return;
+  constexpr auto index = static_cast<std::size_t>(Relation::workflow);
+  required[index] = true;
+  if (valid[index]) return;
   const auto source = Relation::source(state);
   const auto input = Relation::input(state);
   const auto& preset = Relation::preset(state);
@@ -216,13 +206,13 @@ template <class Request>
   const auto& artifact = Relation::artifact(state);
   if (mmltk::backend::models::rfdetr::find_preset_catalog_entry(preset) == nullptr || resolution <= 0) return;
   if (input == ModelArtifactInputKind::None) {
-   valid[*valid_index] = true;
+   valid[index] = true;
    return;
   }
   if (input != row.input || !model_selection_source_allowed(row, source) || (source == ModelSelectionSource::Custom && artifact.empty())) return;
-  valid[*valid_index] = true;
+  valid[index] = true;
  });
- return std::ranges::all_of(valid, std::identity{});
+ return valid == required;
 }
 [[nodiscard]] bool valid_annotation_model_selection(const ModelArtifactSelectionState& artifacts) noexcept {
  const bool compatible = artifacts.source == ModelSelectionSource::Canonical ? artifacts.input == ModelArtifactInputKind::Weights
@@ -252,6 +242,7 @@ void normalize_canonical_source_transitions(const GuiSettingsState& installed, G
  normalize_canonical_source_transition(installed.workflows.train, candidate.workflows.train);
  normalize_canonical_source_transition(installed.workflows.validate, candidate.workflows.validate);
  normalize_canonical_source_transition(installed.workflows.predict, candidate.workflows.predict);
+ normalize_canonical_source_transition(installed.workflows.live, candidate.workflows.live);
  normalize_canonical_source_transition(installed.workflows.annotate, candidate.workflows.annotate);
  normalize_canonical_source_transition(installed.workflows.export_state, candidate.workflows.export_state);
 }

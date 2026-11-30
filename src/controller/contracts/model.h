@@ -25,6 +25,7 @@ enum class ModelProgressStage : std::uint8_t {
  InspectingCache,
  Downloading,
  Verifying,
+ PreparingEngine,
 };
 struct ModelProgress final {
  ModelProgressStage stage = ModelProgressStage::Idle;

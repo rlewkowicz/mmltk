@@ -5,6 +5,8 @@
 #include <cstdint>
 #include <filesystem>
 #include <expected>
+#include <functional>
+#include <stop_token>
 #include <memory>
 #include <optional>
 #include <string>
@@ -129,6 +131,9 @@ public:
   std::uint32_t resolution, const ArtifactCancellationToken& cancellation) const;
  [[nodiscard]] ArtifactCompileResult compile(
   const ArtifactCompileRequest& request, const ArtifactCancellationToken& cancellation, ArtifactProgressObserver progress = {}, ArtifactDiagnosticObserver diagnostics = {}) const;
+ // Build privately and publish the immutable artifact/descriptor bundle together.
+ [[nodiscard]] std::filesystem::path prepared_engine(std::string_view configuration, backend::models::rfdetr::InferenceArtifactKind,
+  std::stop_token, std::function_ref<void(const std::filesystem::path&)> build) const;
  [[nodiscard]] std::filesystem::path canonical_weight_path(std::string_view preset) const;
  [[nodiscard]] std::filesystem::path canonical_weight_path(std::string_view preset, const ArtifactCancellationToken& cancellation, ArtifactWeightProgressObserver progress = {}) const;
  [[nodiscard]] std::filesystem::path canonical_encoder_weight_path(

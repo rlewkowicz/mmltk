@@ -8,6 +8,7 @@
 #include <stop_token>
 #include <utility>
 #include "src/backend/ml/runtime/analysis_storage.h"
+#include "src/backend/ml/runtime/backend_factory.h"
 namespace mmltk::backend::ml::runtime {
 struct AnalysisIdentity final {
  std::uint64_t operation = 0U;
@@ -109,53 +110,43 @@ public:
   const std::uint64_t generation = ClaimIssuing();
   if (generation == 0U) { return Terminal(request.identity, AnalysisTerminal::Refused); }
   if (request.cancellation.stop_requested()) {
-   RestoreIdleAfterIssue(generation);
+   FinishIssue(generation, kRuntimeSuccess);
    return Terminal(request.identity, AnalysisTerminal::Cancelled);
   }
   if (request.regions.empty() && request.annotations.empty()) {
-   RestoreIdleAfterIssue(generation);
+   FinishIssue(generation, kRuntimeSuccess);
    return Terminal(request.identity, AnalysisTerminal::Refused);
   }
   if (!ValidateRequest(request)) {
-   RestoreIdleAfterIssue(generation);
+   FinishIssue(generation, kRuntimeSuccess);
    return Terminal(request.identity, AnalysisTerminal::InvalidInput);
   }
   const ProviderWorkResult work = DoAnalyze(request);
-  if (request.cancellation.stop_requested()) {
-   RetireIssuedWork(work);
-   RestoreIdleAfterIssue(generation);
-   return Terminal(request.identity, AnalysisTerminal::Cancelled);
-  }
-  if (!ValidateResult(request, work)) {
-   RetireIssuedWork(work);
-   RestoreIdleAfterIssue(generation);
-   return Terminal(request.identity, AnalysisTerminal::ExecutionFailure);
-  }
-  if (work.terminal != AnalysisTerminal::Completed) {
-   RestoreIdleAfterIssue(generation);
-   return Terminal(request.identity, work.terminal, work.completed_ns);
-  }
-  if (!PublishActive(generation, work)) {
-   RetireIssuedWork(work);
-   RestoreIdleAfterIssue(generation);
-   return Terminal(request.identity, AnalysisTerminal::ExecutionFailure);
+  const bool cancelled = request.cancellation.stop_requested();
+  const bool valid = !cancelled && ValidateResult(request, work);
+  if (work.physical_status != kRuntimeSuccess || !valid || work.terminal != AnalysisTerminal::Completed || !PublishActive(generation, work, request.annotations)) {
+   const auto status = work.physical_status != kRuntimeSuccess ? work.physical_status : RetireIssuedWork(work);
+   FinishIssue(generation, status);
+   return Terminal(request.identity, status != kRuntimeSuccess ? AnalysisTerminal::ExecutionFailure : cancelled ? AnalysisTerminal::Cancelled :
+    valid && work.terminal != AnalysisTerminal::Completed ? work.terminal : AnalysisTerminal::ExecutionFailure, work.completed_ns);
   }
   return AnalysisResult{std::move(owner), generation, work.identity, work.terminal, work.completed_ns, work.output_count, work.completion};
  }
  [[nodiscard]] bool ReleaseAfterCompletion(AnalysisResult&& result) noexcept {
   if (result.owner_.get() != this) { return false; }
   const std::shared_ptr<AnalysisProvider> keep_alive = result.owner_;
-  const bool completed = SettleAnalysis(result.generation_, true);
+  const auto terminal = SettleAnalysis(result.generation_, true);
   result.Disarm();
   static_cast<void>(keep_alive);
-  if (!completed) {
-   result.terminal_ = AnalysisTerminal::ExecutionFailure;
+  if (terminal != AnalysisTerminal::Completed) {
+   result.terminal_ = terminal;
    result.completed_ns_ = 0U;
    result.output_count_ = 0U;
    result.completion_ = {};
   }
-  return completed;
+  return terminal == AnalysisTerminal::Completed;
  }
+ [[nodiscard]] RuntimeStatus physical_status() const noexcept { std::lock_guard lock(state_mutex_); return failure_; }
  [[nodiscard]] bool Shutdown() noexcept {
   {
    std::lock_guard lock(state_mutex_);
@@ -163,26 +154,37 @@ public:
    if (state_ != ProviderState::Idle) { return false; }
    state_ = ProviderState::Settling;
   }
-  DoShutdown();
+  const auto status = DoShutdown();
   {
    std::lock_guard lock(state_mutex_);
+   if (status != kRuntimeSuccess) { failure_ = status; return false; }
    state_ = ProviderState::Closed;
   }
   return true;
  }
 
 protected:
+ // Initialization may discover unproved CUDA work before a submission exists.
+ // Keep the provider unavailable and carry its first cause to its stream owner.
+ void FailInitialization(RuntimeStatus status) noexcept {
+  std::lock_guard lock(state_mutex_);
+  if (status != kRuntimeSuccess && state_ == ProviderState::Idle) {
+   failure_ = status;
+   state_ = ProviderState::Settling;
+  }
+ }
  struct ProviderWorkResult final {
   AnalysisIdentity identity{};
   AnalysisTerminal terminal = AnalysisTerminal::ExecutionFailure;
   std::uint64_t completed_ns = 0U;
   std::size_t output_count = 0U;
   AnalysisCompletion completion{};
+  RuntimeStatus physical_status = kRuntimeSuccess;
  };
  [[nodiscard]] virtual ProviderWorkResult DoAnalyze(const AnalysisRequest& request) noexcept = 0;
- [[nodiscard]] virtual bool ObserveCompletion(const AnalysisCompletion& completion) noexcept = 0;
- virtual void RetireIssuedWork(const ProviderWorkResult& work) noexcept = 0;
- virtual void DoShutdown() noexcept = 0;
+ [[nodiscard]] virtual RuntimeStatus ObserveCompletion(const AnalysisCompletion& completion) noexcept = 0;
+ virtual RuntimeStatus RetireIssuedWork(const ProviderWorkResult& work) noexcept = 0;
+ virtual RuntimeStatus DoShutdown() noexcept = 0;
 
 private:
  enum class ProviderState : std::uint8_t {
@@ -250,38 +252,49 @@ private:
   if (++generation_ == 0U) { ++generation_; }
   return generation_;
  }
- void RestoreIdleAfterIssue(const std::uint64_t generation) noexcept {
+ void FinishIssue(const std::uint64_t generation, const RuntimeStatus status) noexcept {
   std::lock_guard lock(state_mutex_);
-  if (state_ == ProviderState::Issuing && generation_ == generation) { state_ = ProviderState::Idle; }
+  if (state_ == ProviderState::Issuing && generation_ == generation) { failure_ = status; state_ = status == kRuntimeSuccess ? ProviderState::Idle : ProviderState::Settling; }
  }
- [[nodiscard]] bool PublishActive(const std::uint64_t generation, const ProviderWorkResult& work) noexcept {
+ [[nodiscard]] bool PublishActive(const std::uint64_t generation, const ProviderWorkResult& work, std::span<AnalysisAnnotationStorage> annotations) noexcept {
   std::lock_guard lock(state_mutex_);
   if (state_ == ProviderState::Issuing && generation_ == generation) {
    active_work_ = work;
+   active_annotations_ = annotations;
    state_ = ProviderState::Active;
    return true;
   }
   return false;
  }
- [[nodiscard]] bool SettleAnalysis(const std::uint64_t generation, const bool observe_completion) noexcept {
+ [[nodiscard]] AnalysisTerminal SettleAnalysis(const std::uint64_t generation, const bool observe) noexcept {
   ProviderWorkResult work;
+  std::span<AnalysisAnnotationStorage> annotations;
   {
    std::lock_guard lock(state_mutex_);
-   if (state_ != ProviderState::Active || generation != generation_) { return false; }
+   if (state_ != ProviderState::Active || generation != generation_) return AnalysisTerminal::Refused;
    state_ = ProviderState::Settling;
    work = active_work_;
+   annotations = active_annotations_;
   }
-  const bool completed = observe_completion && ObserveCompletion(work.completion);
-  if (!completed) { RetireIssuedWork(work); }
-  {
-   std::lock_guard lock(state_mutex_);
-   if (state_ == ProviderState::Settling && generation == generation_) {
-    active_work_ = {};
-    state_ = ProviderState::Idle;
+  const auto status = observe ? ObserveCompletion(work.completion) : RetireIssuedWork(work);
+  auto terminal = observe ? AnalysisTerminal::Completed : AnalysisTerminal::Cancelled;
+  if (status == kRuntimeSuccess && observe) {
+   try {
+    for (auto& output : annotations) output.count.SettleAfterCompletion(output.value_capacity);
+   } catch (...) {
+    for (auto& output : annotations) output.count.Reset();
+    terminal = AnalysisTerminal::InvalidInput;
    }
   }
-  return completed;
+  std::lock_guard lock(state_mutex_);
+  if (status != kRuntimeSuccess) { failure_ = status; return AnalysisTerminal::ExecutionFailure; }
+  active_work_ = {};
+  active_annotations_ = {};
+  state_ = ProviderState::Idle;
+  return terminal;
  }
+ RuntimeStatus failure_ = kRuntimeSuccess;
+ std::span<AnalysisAnnotationStorage> active_annotations_;
  mutable std::mutex state_mutex_;
  ProviderState state_ = ProviderState::Idle;
  std::uint64_t generation_ = 0U;

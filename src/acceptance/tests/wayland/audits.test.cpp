@@ -3039,15 +3039,16 @@ TEST_CASE("Keypoint evidence requires current paired catalog retained derived an
   PixelCase{"live-production-analysis", "workflow.visual.workspace", 17, 17, 17, 0, false, false, false},
   PixelCase{"live-zero-detections", "workflow.visual.workspace", 100, 80, 0, 0, true, false, false},
   PixelCase{"live-new-model-restart", "workflow.visual.workspace", 17, 17, 17, 0, false, false, false},
-  PixelCase{"live-failure-retained", "workflow.visual.workspace", 100, 80, 0, 0, true, false, false},
+  PixelCase{"live-failure-raw", "workflow.visual.workspace", 100, 80, 0, 0, true, false, false},
   PixelCase{"live-upscale", "workflow.visual.workspace", 17, 17, 17, 0, false, false, false},
   PixelCase{"live-import-clean", "workflow.visual.workspace", 17, 17, 0, 17, false, true, false},
   PixelCase{"catalog-pe-image", "workflow.visual.workspace", 17, 17, 0, 17, false, false, true},
  };
  for (const auto& record : cases) {
+  const auto revision = std::string_view{record.stage} == "live-failure-raw" ? 4U : 3U;
   audit.consume(
-   {{"event", "integration.workflow.pixels"}, {"detail", record.stage}, {"control", record.control}, {"a", 3U}, {"b", 8U}, {"c", record.sampled}, {"d", record.matched},
-    {"native_joints", record.joints}, {"analyzed_empty", record.empty}, {"matched", true}, {"oks_pixels", 24U}, {"current_receipt", true}, {"drawn_source", 3U}, {"drawn_presentation", 8U},
+   {{"event", "integration.workflow.pixels"}, {"detail", record.stage}, {"control", record.control}, {"a", revision}, {"b", 8U}, {"c", record.sampled}, {"d", record.matched},
+    {"native_joints", record.joints}, {"analyzed_empty", record.empty}, {"matched", true}, {"oks_pixels", 24U}, {"current_receipt", true}, {"drawn_source", revision}, {"drawn_presentation", 8U},
     {"clean_import", record.clean}, {"catalog_image", record.catalog}, {"source_samples", record.source_samples}, {"variation", 30U}});
  }
  REQUIRE(audit.keypoint_pixels_complete());
@@ -3058,12 +3059,12 @@ TEST_CASE("Keypoint evidence requires current paired catalog retained derived an
  SECTION("lost analyzed empty distinction") { audit.keypoint_pixels["live-zero-detections"]["analyzed_empty"] = false; }
  SECTION("no OKS pixels") { audit.keypoint_pixels["keypoint-validate"]["oks_pixels"] = 0; }
  SECTION("missing path") { audit.keypoint_pixels.erase("live-new-model-restart"); }
- SECTION("missing failure pixels") { audit.keypoint_pixels.erase("live-failure-retained"); }
+ SECTION("missing failure pixels") { audit.keypoint_pixels.erase("live-failure-raw"); }
  SECTION("failure read another product") {
-  audit.keypoint_pixels["live-failure-retained"]["a"] = 4;
-  audit.keypoint_pixels["live-failure-retained"]["drawn_source"] = 4;
+  audit.keypoint_pixels["live-failure-raw"]["a"] = 3;
+  audit.keypoint_pixels["live-failure-raw"]["drawn_source"] = 3;
  }
- SECTION("stale receipt") { audit.keypoint_pixels["live-failure-retained"]["current_receipt"] = false; }
+ SECTION("stale receipt") { audit.keypoint_pixels["live-failure-raw"]["current_receipt"] = false; }
  SECTION("stale presentation") { audit.keypoint_pixels["live-upscale"]["drawn_presentation"] = 7; }
  SECTION("missing Live derived pixels") { audit.keypoint_pixels.erase("live-upscale"); }
  SECTION("burned imported object") { audit.keypoint_pixels["live-import-clean"]["d"] = 16; }
@@ -3130,7 +3131,7 @@ TEST_CASE("Expected Live provider failure is armed for one exact component artif
  const std::string artifact = "/retained/fixture/export/model.onnx";
  nlohmann::json failure{
   {"kind", "gui_runtime"}, {"owner", "live"}, {"event", "worker.failure"},
-  {"message", "Live capture session failed to start: Live RF-DETR analysis provider for " + artifact + ": open failed: " + artifact + ": No such file or directory"}
+  {"message", "selected model artifact is unavailable: " + artifact + " (No such file or directory)"}
  };
  NativeAudit audit;
  REQUIRE(audit.ArmLiveArtifactFailure(artifact));
@@ -3147,7 +3148,14 @@ TEST_CASE("Expected Live provider failure is armed for one exact component artif
  SECTION("unrelated component") { failure["owner"] = "predict"; }
  SECTION("unrelated artifact") { failure["message"] = "Live RF-DETR analysis provider for /user/model.onnx: open failed: No such file or directory"; }
  SECTION("GPU failure") { failure["message"] = "Live RF-DETR analysis provider for " + artifact + ": CUDA completion failed"; }
- SECTION("capture started before refusal") { audit.consume({{"kind", "gui_runtime"}, {"owner", "live"}, {"event", "frame.completed"}}); }
+ SECTION("capture continues before and after model refusal") {
+  audit.consume({{"kind","gui_runtime"},{"owner","live"},{"event","frame.completed"}});
+  audit.consume(failure);
+  audit.consume({{"kind","gui_runtime"},{"owner","live"},{"event","frame.completed"}});
+  CHECK_FALSE(audit.failed_before_termination());
+  CHECK(audit.live_completed_frames == 2);
+  return;
+ }
  audit.consume(failure);
  CHECK(audit.failed_before_termination());
 }

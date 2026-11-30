@@ -22,7 +22,7 @@ impl ApplicationModel {
     }
 
     pub fn workflow_settings_edit_available(&self, feature: FeatureId) -> bool {
-        self.settings_edit_available() && !self.primary_action_active(feature)
+        self.settings_edit_available() && (feature == FeatureId::Live || !self.primary_action_active(feature))
     }
 
     pub fn settings_reset_available(&self) -> bool {
@@ -379,18 +379,8 @@ impl ApplicationModel {
     }
 
     pub fn live_start_available(&self, source: crate::generated::LiveSource) -> bool {
-        let analysis_ready = self.settings_snapshot.as_ref().is_some_and(|settings| {
-            let configured = &settings.settingsstate;
-            !configured.workflows.predict.liveanalysisenabled
-                || (self.model_selection_matches(configured, FeatureId::Predict)
-                    && matches!(
-                        configured.workflows.predict.modelinput,
-                        crate::generated::ModelArtifactInputKind::Onnx
-                            | crate::generated::ModelArtifactInputKind::TensorRt
-                    ))
-        });
-        analysis_ready
-            && self.connection == ConnectionState::Connected
+        self.connection == ConnectionState::Connected
+            && self.settings_snapshot.is_some()
             && !self.native_settings_unsettled()
             && (source == crate::generated::LiveSource::Screen
                 || (self.window_width != 0 && self.window_height != 0))

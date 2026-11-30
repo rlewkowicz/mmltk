@@ -38,6 +38,39 @@ namespace {
  REQUIRE(input);
  return {.key = input->key, .inspection_device = input->inspection_device, .artifact = input->custom_artifact};
 }
+TEST_CASE("Engine artifacts share one immutable destination across callers and repair damaged bundles", "[controller][model][artifacts]") {
+ using Kind = backend::models::rfdetr::InferenceArtifactKind;
+ const mmltk::testsupport::ScopedTempDir root("shared-engine-artifacts");
+ services::ArtifactStore live(root.path() / "weights"), exporter(root.path() / "weights");
+ std::atomic_uint builds{};
+ const auto build = [&](const std::filesystem::path& path) {
+  ++builds;
+  mmltk::testsupport::write_text_file(path, "model bytes");
+  mmltk::testsupport::write_text_file(path.string() + ".classes.json", "class layout");
+ };
+ auto first = std::async(std::launch::async, [&]{return live.prepared_engine("weights/config", Kind::Onnx, {}, build);});
+ auto second = exporter.prepared_engine("weights/config", Kind::Onnx, {}, build);
+ REQUIRE(first.get() == second);
+ REQUIRE(builds == 1);
+ const auto other = exporter.prepared_engine("other-weights/config", Kind::Onnx, {}, build);
+ CHECK(other != second);
+ CHECK(live.prepared_engine("weights/config", Kind::TensorRt, {}, build) != second);
+ CHECK(builds == 3);
+ for (const auto& damaged : {second, std::filesystem::path(second.string() + ".classes.json")}) {
+  const auto previous = builds.load();
+  mmltk::testsupport::write_text_file(damaged, "truncated");
+  CHECK(live.prepared_engine("weights/config", Kind::Onnx, {}, build) == second);
+  CHECK(builds == previous + 1);
+ }
+ std::stop_source cancelled;
+ CHECK_THROWS(live.prepared_engine("cancel", Kind::TensorRt, cancelled.get_token(), [&](const auto& path) {
+  build(path);
+  cancelled.request_stop();
+ }));
+ const auto before_retry = builds.load();
+ CHECK(std::filesystem::is_regular_file(exporter.prepared_engine("cancel", Kind::TensorRt, {}, build)));
+ CHECK(builds == before_retry + 1);
+}
 TEST_CASE("scratch preparation admits only the matching encoder and provisional catalog facts", "[controller][model][encoder_pretraining]") {
  namespace r = mmltk::backend::models::rfdetr;
  class Assets final : public services::ArtifactWeightOperations {
@@ -370,7 +403,17 @@ TEST_CASE("ModelSystem records the CUDA ordinal used to inspect TensorRT", "[con
   else
    CHECK(result.selection.key == key);
  }
- CHECK(devices == std::vector<int>{3, 7});
+ auto& live = draft.workflows.live;
+ live.model_source = contracts::ModelSelectionSource::Custom;
+ live.model_input = contracts::ModelArtifactInputKind::TensorRt;
+ live.request.tensorrt_path = "/tmp/live.engine";
+ const auto projection = contracts::model_settings_projection(draft, contracts::FeatureId::Live);
+ REQUIRE(projection);
+ CHECK_FALSE(projection->inspection_device);
+ const auto acquired = model.Acquire(*projection, 11, {}, [](const auto&) {});
+ CHECK(acquired.artifact == live.request.tensorrt_path.string());
+ CHECK(model.selection().key.workflow == contracts::FeatureId::Validate);
+ CHECK(devices == std::vector<int>{3, 7, 11});
 }
 TEST_CASE("TensorRT inspection is refused after only the selected GPU changes", "[controller][systems][compute][model]") {
  for (const auto workflow : {contracts::FeatureId::Validate, contracts::FeatureId::Predict}) {
@@ -496,18 +539,19 @@ TEST_CASE("model input materialization exhausts the canonical compatibility cata
   switch (workflow) {
    case contracts::FeatureId::Train: contracts::apply_model_artifacts(settings.workflows.train, artifacts); break;
    case contracts::FeatureId::Validate: contracts::apply_model_artifacts(settings.workflows.validate, artifacts); break;
+   case contracts::FeatureId::Live: contracts::apply_model_artifacts(settings.workflows.live, artifacts); break;
    case contracts::FeatureId::Predict: contracts::apply_model_artifacts(settings.workflows.predict, artifacts); break;
    case contracts::FeatureId::Export:
     settings.workflows.export_state.build_tensorrt = build_tensorrt;
     contracts::apply_model_artifacts(settings.workflows.export_state, artifacts);
     break;
    case contracts::FeatureId::Annotate:
-   case contracts::FeatureId::Live:
    case contracts::FeatureId::Explore: FAIL("test case requires a ModelSystem workflow");
   }
   settings.workflows.train.request.class_layout_path = "/tmp/train.classes.json";
   settings.workflows.validate.request.class_layout_path = "/tmp/validate.classes.json";
   settings.workflows.predict.request.class_layout_path = "/tmp/predict.classes.json";
+  settings.workflows.live.request.class_layout_path = "/tmp/live.classes.json";
   settings.workflows.export_state.class_layout_path = "/tmp/export.classes.json";
   const auto projection = contracts::model_settings_projection(settings, workflow);
   REQUIRE(projection);
@@ -520,7 +564,7 @@ TEST_CASE("model input materialization exhausts the canonical compatibility cata
   const std::string workflow_name = workflow == contracts::FeatureId::Train      ? "train"
                                     : workflow == contracts::FeatureId::Validate ? "validate"
                                      : workflow == contracts::FeatureId::Predict ? "predict"
-                                                                                 : "export";
+                                                                                 : workflow == contracts::FeatureId::Live ? "live" : "export";
   CHECK(projection->key.class_layout_path == "/tmp/" + workflow_name + ".classes.json");
   // Distinct raw drafts prove source meaning independently of relation-fed fixtures.
   auto draft = settings;
@@ -532,6 +576,8 @@ TEST_CASE("model input materialization exhausts the canonical compatibility cata
   draft.workflows.validate.request.resolution = 101;
   draft.workflows.predict.request.resolution = 102;
   draft.workflows.export_state.model_resolution = 104;
+  draft.workflows.live.request.preset_name = "live-draft";
+  draft.workflows.live.request.resolution = 105;
   const auto draft_projection = contracts::model_settings_projection(draft, workflow);
   REQUIRE(draft_projection);
   CHECK(draft_projection->key.preset == workflow_name + "-draft");
@@ -563,7 +609,7 @@ TEST_CASE("model input materialization exhausts the canonical compatibility cata
    }
   }
  };
- for (const auto workflow : {contracts::FeatureId::Train, contracts::FeatureId::Validate, contracts::FeatureId::Predict}) {
+ for (const auto workflow : {contracts::FeatureId::Train, contracts::FeatureId::Validate, contracts::FeatureId::Predict, contracts::FeatureId::Live}) {
   for (const auto source : {contracts::ModelSelectionSource::Canonical, contracts::ModelSelectionSource::Custom}) {
    for (const auto input :
     {contracts::ModelArtifactInputKind::Weights, contracts::ModelArtifactInputKind::Onnx, contracts::ModelArtifactInputKind::TensorRt, contracts::ModelArtifactInputKind::None}) {
@@ -580,7 +626,7 @@ TEST_CASE("model input materialization exhausts the canonical compatibility cata
   }
  }
  auto unsupported = contracts::default_gui_settings_state();
- for (const auto workflow : {contracts::FeatureId::Annotate, contracts::FeatureId::Live, contracts::FeatureId::Explore}) {
+ for (const auto workflow : {contracts::FeatureId::Annotate, contracts::FeatureId::Explore}) {
   const auto rejected = subsystems::system::ComputeIntentMaterializer::ModelInputFor(unsupported, workflow);
   REQUIRE_FALSE(rejected);
   CHECK(rejected.error().detail == "workflow does not support model selection");

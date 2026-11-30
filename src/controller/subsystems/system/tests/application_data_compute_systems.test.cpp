@@ -1,3 +1,13 @@
+#include "src/backend/ml/torch/tests/catch_support.h"
+#include "src/backend/models/rfdetr/core/class_artifact.h"
+#include "src/backend/models/rfdetr/contract/preset_catalog.h"
+#include "src/backend/models/rfdetr/training/tests/model_state_fixture.h"
+#include "src/backend/models/rfdetr/training/checkpoint.h"
+#include "src/controller/subsystems/system/compute_intent_materializer.h"
+#include "src/test_support/cuda_test_utils.hpp"
+#include "src/test_support/environment_test_utils.hpp"
+#include "src/common/io/poll.h"
+#include <sys/inotify.h>
 #include "src/backend/models/rfdetr/core/tests/class_artifact_fixture.h"
 #include "src/controller/subsystems/train/training_system.h"
 #include "src/controller/subsystems/system/tests/application_data_test_support.h"
@@ -630,6 +640,108 @@ TEST_CASE("export and predict wrappers share Busy Stop and failure isolation", "
  CHECK(predict.snapshot().frame.valid());
  CHECK(predict.BorrowFrame().valid());
  CHECK(constructions == 2U);
+}
+TEST_CASE("Live and interactive Export share admitted weights, ONNX and TensorRT across independent output locations", "[controller][compute][gpu][model]") {
+ namespace rf = mmltk::backend::models::rfdetr;
+ namespace io = mmltk::common::io;
+ using Materializer = subsystems::system::ComputeIntentMaterializer;
+ using Kind = rf::InferenceArtifactKind;
+ const mmltk::testsupport::ScopedTempDir root("live-export-model");
+ const mmltk::testsupport::ScopedEnvironmentVariable repository("MMLTK_REPO_ROOT", root.path().string());
+ const auto weights = root.path() / "detector.pt";
+ const auto companion = std::filesystem::path(weights.string() + ".classes.json");
+ const auto layout = rf::native_training_class_layout(backend::data::catalog::ClassCatalog({"object"}));
+ auto config = rf::native_config_from_preset(rf::model_presets().front());
+ config.resolution = 64;
+ config.num_classes = 2;
+ config.num_queries = config.num_select = 3;
+ {
+  rf::NativeRfDetrModel model(config, layout);
+  rf::DecodedNativeModelState checkpoint;
+  checkpoint.metadata = rf::testsupport::model_checkpoint_metadata(model, "native-training-test", weights.string());
+  checkpoint.replace_entries(rf::testsupport::clone_normalized_model_state(model));
+  rf::save_native_checkpoint(weights, checkpoint);
+ }
+ rf::test_support::write_class_descriptor_fixture(companion, {1, io::sha256_hex(io::sha256_file(weights)), layout});
+ auto settings = contracts::default_gui_settings_state();
+ auto& live = settings.workflows.live;
+ auto& export_state = settings.workflows.export_state;
+ live.model_source = export_state.model_source = contracts::ModelSelectionSource::Custom;
+ live.request.weights_path = weights;
+ export_state.weights_path = weights.string();
+ live.request.preset_name = export_state.preset_name = config.preset_name;
+ live.request.resolution = export_state.model_resolution = config.resolution;
+ ArtifactModelRuntime model;
+ const auto acquire = [&](contracts::FeatureId workflow) {
+  const auto input = Materializer::ModelInputFor(settings, workflow);
+  REQUIRE(input);
+  auto admission = model.Acquire(input->key, input->custom_artifact, 0, {}, [](const auto&) {});
+  REQUIRE(admission.proof);
+  REQUIRE(admission.proof->Matches(weights));
+  return std::pair{contracts::ModelSelection{.key = input->key, .artifact = admission.artifact, .class_layout = admission.class_layout}, std::move(admission.proof)};
+ };
+ auto [live_selection, live_proof] = acquire(contracts::FeatureId::Live);
+ auto [export_selection, export_proof] = acquire(contracts::FeatureId::Export);
+ AdmittedModelArtifact source{Materializer::ModelArtifact(live_selection.key, live_selection.artifact), live_proof};
+ const mmltk::testsupport::ScopedTestStream stream(0);
+ const backend::ml::runtime::BorrowedCommandStream command{reinterpret_cast<std::uintptr_t>(stream.get()), true};
+ std::vector<std::string> stages;
+ const auto engine = ExportSystem::Prepare(source, Kind::TensorRt, 0, command, {}, [&](const auto& progress) { stages.push_back(progress.status); });
+ REQUIRE(stages == std::vector<std::string>{"Preparing ONNX", "Preparing TensorRT"});
+ REQUIRE(engine.proof->Matches(engine.request.tensorrt_path));
+ CHECK(engine.source_proof == live_proof);
+ const auto onnx = ExportSystem::Prepare(source, Kind::Onnx, 0, command, {});
+ REQUIRE(onnx.proof->Matches(onnx.request.onnx_path));
+ const DirectComputeConfiguration configuration{.execution = frameworks::gpu::test_support::selected_test_device(0, common::system::NumaTopology::Capture())};
+ CudaExportRuntime exporter(configuration);
+ auto run = Materializer::Export(settings, {}, export_selection);
+ REQUIRE(run);
+ run->proof = export_proof;
+ for (const auto* directory : {"first", "second"}) {
+  run->output_directory = root.path() / directory;
+  std::vector<std::filesystem::path> published;
+  REQUIRE(exporter.Run(*run, {}, {}, [&](const auto& path) { published.push_back(path); }).outcome == contracts::ComputeOperationOutcome::Succeeded);
+  REQUIRE(published == std::vector<std::filesystem::path>{run->output_directory / "model.onnx", run->output_directory / "model.engine"});
+  for (const auto& [path, proof] : {std::pair{published.front(), onnx.proof}, std::pair{published.back(), engine.proof}}) {
+   CHECK_FALSE(std::filesystem::equivalent(path, proof->artifact_path()));
+   CHECK(io::sha256_file(path) == proof->file()->sha256);
+   CHECK(rf::ClassArtifactAdmission(path).output_contract() == proof->output_contract());
+   proof->RequireUnchanged();
+  }
+ }
+ // Hold admission of the cached ONNX after its manifest was opened. This
+ // makes each concurrent change land between source admission and reuse.
+ const auto during_cache_hit = [&](auto&& start, auto&& change) {
+  auto lock = rf::detail::lock_class_artifact(onnx.request.onnx_path, true, true);
+  io::ScopedFd watched(::inotify_init1(IN_CLOEXEC | IN_NONBLOCK));
+  REQUIRE(watched.get() >= 0);
+  const auto manifest = onnx.request.onnx_path.parent_path() / "integrity";
+  REQUIRE(::inotify_add_watch(watched.get(), manifest.c_str(), IN_OPEN) >= 0);
+  auto worker = std::async(std::launch::async, start);
+  const mmltk::testsupport::ScopedTestCleanup release([&] { lock.reset(); });
+  std::array<pollfd, 1> events{{{watched.get(), POLLIN, 0}}};
+  REQUIRE(io::poll_descriptors(events, 30000) == 1);
+  REQUIRE((events[0].revents & POLLIN) != 0);
+  change();
+  lock.reset();
+  CHECK_THROWS(worker.get());
+ };
+ run->output_directory = root.path() / "conflict";
+ const auto conflict = run->output_directory / "model.onnx";
+ during_cache_hit([&] { return exporter.Run(*run, {}, {}); }, [&] { mmltk::testsupport::write_text_file(conflict, "concurrent export"); });
+ std::string survivor;
+ std::ifstream competing_output(conflict);
+ REQUIRE(std::getline(competing_output, survivor));
+ CHECK(survivor == "concurrent export");
+ for (const auto& changed : {companion, weights}) {
+  source.proof = acquire(contracts::FeatureId::Live).second;
+  during_cache_hit([&] { return ExportSystem::Prepare(source, Kind::Onnx, 0, command, {}); }, [&] {
+   std::filesystem::last_write_time(changed, std::filesystem::last_write_time(changed) - std::chrono::seconds{1});
+  });
+  CHECK_THROWS(ExportSystem::Prepare(source, Kind::Weights, 0, command, {}));
+  CHECK_THROWS(ExportSystem::Prepare(engine, Kind::TensorRt, 0, command, {}));
+ }
+ exporter.Close();
 }
 TEST_CASE("CUDA export and validation preserve cancelled outcomes and prior artifacts", "[controller][compute][gpu]") {
  namespace controller = mmltk::controller;

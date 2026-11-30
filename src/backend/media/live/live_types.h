@@ -36,6 +36,8 @@ struct LiveOutputFrame final {
  std::uint32_t height = 0U;
  std::uintptr_t ready_event = 0U;
  LiveFrameGeometry capture{};
+ std::uint64_t model_generation{};
+ LiveDisplaySettings display{};
  // Borrowed until the output lease completes; its frame equals the lease revision.
  const LiveAnalysisProduct* analysis = nullptr;
  [[nodiscard]] bool valid() const noexcept {

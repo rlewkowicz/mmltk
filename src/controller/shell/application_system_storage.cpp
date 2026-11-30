@@ -45,6 +45,7 @@ ApplicationSystemStorage::ApplicationSystemStorage(ApplicationSystemConfiguratio
  };
  settings_ = std::make_unique<SettingsSystem>([this, publisher = browser::ApplicationEventPublisher<&ApplicationSystems::settings>(events_, continuity_)](SettingsSystem::event_type event) noexcept {
   publisher(event);
+  if (live_) live_->SettingsChanged();
   if (explore_) explore_->ExecutionSettingsChanged();
   if (validation_) validation_->DisplaySettingsChanged();
  }, mmltk::frameworks::gpu::discover_cuda_devices());

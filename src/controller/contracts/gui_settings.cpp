@@ -132,7 +132,7 @@ struct JsonFieldWriter {
  nlohmann::json& json;
  template <typename T>
  void operator()(const char* key, const T& value) const {
-  if constexpr (std::same_as<T, rfdetr::TrainRecipeSettings> || std::same_as<T, rfdetr::TrainLaneConfiguration> || std::same_as<T, rfdetr::TrainDataPolicy>) {
+  if constexpr (std::same_as<T, LiveViewState> || std::same_as<T, rfdetr::TrainRecipeSettings> || std::same_as<T, rfdetr::TrainLaneConfiguration> || std::same_as<T, rfdetr::TrainDataPolicy>) {
    std::array<std::byte, rfdetr::kMaximumTrainRequestJsonBytes> scratch;
    json[key] = mmltk::frameworks::serialization::reflected_json(value, scratch, {.max_bytes = scratch.size(), .max_items = 4096, .max_depth = 32});
   } else if constexpr (std::is_enum_v<T>) {
@@ -170,7 +170,7 @@ struct JsonFieldReader {
  const nlohmann::json& json;
  template <typename T>
  void operator()(const char* key, T& value) const {
-  if constexpr (std::same_as<T, rfdetr::TrainRecipeSettings> || std::same_as<T, rfdetr::TrainLaneConfiguration> || std::same_as<T, rfdetr::TrainDataPolicy>) {
+  if constexpr (std::same_as<T, LiveViewState> || std::same_as<T, rfdetr::TrainRecipeSettings> || std::same_as<T, rfdetr::TrainLaneConfiguration> || std::same_as<T, rfdetr::TrainDataPolicy>) {
    const auto found = json.find(key);
    if (found != json.end()) {
     std::array<std::byte, rfdetr::kMaximumTrainRequestJsonBytes> scratch;
@@ -717,10 +717,8 @@ void convert(JsonWrite<PredictViewState> value) {
  const auto& s = value.state;
  j = snapshot_fields(s.request, predict_flat_fields);
  j["source"] = s.source;
- j["live_analysis_enabled"] = s.live_analysis_enabled;
  j["show_keypoints"] = s.show_keypoints;
  j["show_uncertainty"] = s.show_uncertainty;
- j["live_split_count"] = s.live_split_count;
  j["write_report_json"] = s.write_report_json;
  add_workflow_selection_json(j, s);
 }
@@ -731,10 +729,8 @@ void convert(JsonRead<PredictViewState> value) {
  predict_flat_fields(s.request, JsonFieldReader{j});
  s.request.batch_size = 1U;
  get_optional(j, "source", s.source);
- get_optional(j, "live_analysis_enabled", s.live_analysis_enabled);
  get_optional(j, "show_keypoints", s.show_keypoints);
  get_optional(j, "show_uncertainty", s.show_uncertainty);
- get_optional(j, "live_split_count", s.live_split_count);
  get_optional(j, "write_report_json", s.write_report_json);
  apply_workflow_selection_json(j, s);
 }
@@ -792,10 +788,8 @@ nlohmann::json snapshot_workflows(const GuiSettingsState& settings) {
   predict_json["source"] = s.source;
   predict_json["saving"] = snapshot_fields(s.saving, prediction_output_fields);
   predict_json[kPredictKey] = snapshot_fields(s.request, predict_fields);
-  predict_json[kPredictKey]["live_analysis_enabled"] = s.live_analysis_enabled;
   predict_json[kPredictKey]["show_keypoints"] = s.show_keypoints;
   predict_json[kPredictKey]["show_uncertainty"] = s.show_uncertainty;
-  predict_json[kPredictKey]["live_split_count"] = s.live_split_count;
   predict_json[kPredictKey]["write_report_json"] = s.write_report_json;
   predict_json["output"] = snapshot_fields(s.output, output_selection_fields);
   j["predict"] = std::move(predict_json);
@@ -814,6 +808,7 @@ nlohmann::json snapshot_workflows(const GuiSettingsState& settings) {
   export_json["output"] = snapshot_fields(s.output, output_selection_fields);
   j["export"] = std::move(export_json);
  }
+ JsonFieldWriter{j}("live", settings.workflows.live);
  j[kExploreKey] = settings.workflows.explore;
  return j;
 }
@@ -846,10 +841,8 @@ void apply_workflows(const nlohmann::json& j, GuiSettingsState& settings) {
   apply_workflow_artifacts_and_execution(predict, s, ModelArtifactsShape{}, s.request, predict_execution_fields);
   apply_workflow_section(predict, s.request, kPredictKey, predict_fields);
   if (const nlohmann::json* values = find_object(predict, kPredictKey)) {
-   get_optional(*values, "live_analysis_enabled", s.live_analysis_enabled);
    get_optional(*values, "show_keypoints", s.show_keypoints);
    get_optional(*values, "show_uncertainty", s.show_uncertainty);
-   get_optional(*values, "live_split_count", s.live_split_count);
    get_optional(*values, "write_report_json", s.write_report_json);
   }
  });
@@ -859,6 +852,7 @@ void apply_workflows(const nlohmann::json& j, GuiSettingsState& settings) {
   apply_workflow_section(export_json, s.output, "output", output_selection_fields);
   apply_section_workflow(export_json, s, train_model_artifacts_shape(), s, export_execution_fields, kExportKey, export_fields);
  });
+ JsonFieldReader{*workflows_json}("live", settings.workflows.live);
  apply_workflow(*workflows_json, &settings.workflows.explore, kExploreKey, [](const nlohmann::json& explore, ExploreViewState& s) { explore.get_to(s); });
 }
 nlohmann::json normalize_gui_settings_document(const nlohmann::json& j) { return normalize_gui_settings_document_impl(j); }
@@ -940,6 +934,7 @@ bool load_gui_settings_file(const std::string& path, GuiSettingsState& state, nl
   repair_selection(candidate.workflows.train);
   repair_selection(candidate.workflows.validate);
   repair_selection(candidate.workflows.predict);
+  repair_selection(candidate.workflows.live);
   repair_selection(candidate.workflows.annotate);
   repair_selection(candidate.workflows.export_state);
   if (candidate.workflows.train.use_compiled_directory_defaults) {

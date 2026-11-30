@@ -1,5 +1,10 @@
 #include "export_system.h"
 #include "src/controller/services/training/run_output.h"
+#include "src/backend/models/rfdetr/core/class_artifact.h"
+#include "src/backend/models/rfdetr/core/detail/class_artifact_files.h"
+#include "src/backend/ml/runtime/tensorrt_runtime.h"
+#include "src/common/io/file_digest.h"
+#include "src/frameworks/gpu/cuda/cuda_error.h"
 #include <algorithm>
 #include <atomic>
 #include <exception>
@@ -18,6 +23,101 @@ import mmltk.backend.models.rfdetr.model_export;
 import mmltk.backend.models.rfdetr.inference.runtime_backend;
 // CLEANUP-IGNORE: Distinct CUDA adapter Pimpl declarations delegate their resource lifetime to CudaSessionRuntimeState.
 namespace mmltk::controller {
+namespace {
+namespace rf = backend::models::rfdetr;
+namespace io = common::io;
+using backend::ml::runtime::BorrowedCommandStream;
+void check_preparation(std::stop_token stop) {
+ if (stop.stop_requested()) throw rf::ArtifactPublicationCancelled{};
+}
+using ArtifactProof = std::shared_ptr<const rf::ClassArtifactAdmission>;
+void require_artifact(const ArtifactProof& proof, const std::filesystem::path& input, const std::filesystem::path& descriptor, std::stop_token stop) {
+ if (!proof || !proof->Matches(input, descriptor)) throw std::runtime_error("Selected model artifact differs from its admission");
+ proof->RequireUnchanged(stop);
+}
+template<class Request, class Build>
+ArtifactProof cached_engine(const Request& request, const ArtifactProof& proof, std::stop_token stop, Build&& build) {
+ constexpr bool onnx = std::same_as<Request, rf::ExportOnnxRequest>;
+ const auto& source = onnx ? request.weights_path : request.onnx_path;
+ require_artifact(proof, source, request.class_layout_path, stop);
+ const auto digest = [&](const std::filesystem::path& path) {
+  return io::sha256_hex(io::sha256_file(path, [&] { return stop.stop_requested(); }));
+ };
+ std::string identity = "rfdetr-export-v1/" + io::sha256_hex(proof->file()->sha256) + "/" + request.preset_name + "/" + std::to_string(request.resolution);
+ for (const auto& path : {std::filesystem::path{source.string() + ".classes.json"}, request.class_layout_path})
+  identity += "/" + (!path.empty() && std::filesystem::is_regular_file(path) ? digest(path) : std::string{});
+ if constexpr (onnx) identity += "/onnx/" + std::to_string(request.opset_version) + (request.simplify ? "/simplified" : "/original");
+ else identity += "/trt/" + backend::ml::runtime::tensorrt_engine_compatibility(request.device_id, request.allow_fp16);
+ const auto path = services::ArtifactStore{}.prepared_engine(identity, onnx ? rf::InferenceArtifactKind::Onnx : rf::InferenceArtifactKind::TensorRt, stop, [&](const auto& destination) {
+  auto staged = request;
+  staged.output_path = destination;
+  build(staged);
+  proof->RequireUnchanged(stop);
+ });
+ auto output = std::make_shared<const rf::ClassArtifactAdmission>(path, std::filesystem::path{}, nullptr, stop);
+ proof->RequireUnchanged(stop);
+ return output;
+}
+template<class Request, class Prepare>
+ArtifactProof publish_export(const Request& request, std::stop_token stop, const ComputeArtifactSink& published, Prepare&& prepare) {
+ rf::ClassArtifactPublication output(request.output_path, request.class_layout_path);
+ auto cached = prepare();
+ std::filesystem::copy_file(cached->artifact_path(), output.staged_artifact());
+ const auto companion = std::filesystem::path{cached->artifact_path().string() + ".classes.json"};
+ std::optional<rf::ModelClassDescriptor> descriptor;
+ if (std::filesystem::is_regular_file(companion)) descriptor = rf::detail::read_class_descriptor(companion);
+ cached->RequireUnchanged(stop);
+ output.Publish(std::move(descriptor), [&] { return stop.stop_requested(); });
+ if (published) published(request.output_path);
+ return cached;
+}
+ArtifactProof prepare_onnx(const rf::ExportOnnxRequest& request, const ArtifactProof& proof, rf::ExportOnnxSession& session, BorrowedCommandStream stream, std::stop_token stop) {
+ return cached_engine(request, proof, stop, [&](const auto& staged) { session.Run(staged, stream, stop, {}, proof); });
+}
+ArtifactProof prepare_tensorrt(const rf::BuildEngineRequest& request, const ArtifactProof& proof, BorrowedCommandStream stream, std::stop_token stop) {
+ return cached_engine(request, proof, stop, [&](const auto& staged) { rf::build_tensorrt_engine(staged, stream, proof, stop); });
+}
+}
+AdmittedModelArtifact ExportSystem::Prepare(AdmittedModelArtifact selected, rf::InferenceArtifactKind engine, int device, BorrowedCommandStream stream, std::stop_token stop,
+ const ComputeProgressSink& progress) {
+ check_preparation(stop);
+ auto& artifacts = selected.request;
+ const auto input = rf::resolve_inference_artifact(artifacts, "auto");
+ require_artifact(selected.proof, input.path, artifacts.class_layout_path, stop);
+ if (selected.source_proof) selected.source_proof->RequireUnchanged(stop);
+ if (input.kind == engine) return selected;
+ if (engine == rf::InferenceArtifactKind::Weights || input.kind == rf::InferenceArtifactKind::TensorRt)
+  throw std::invalid_argument("The selected artifact cannot run on this engine");
+ if (!selected.source_proof) selected.source_proof = selected.proof;
+ if (input.kind == rf::InferenceArtifactKind::Weights) {
+  if (progress) progress({.sequence=1, .status="Preparing ONNX"});
+  rf::ExportOnnxRequest request;
+  static_cast<rf::ModelArtifactRequest&>(request) = artifacts;
+  request.device_id = device;
+  rf::ExportOnnxSession session;
+  const auto close = [&] {
+   if (const auto status = session.Close(); status != rf::kModelExportSuccess) throw backend::ml::runtime::CudaOperationError{status, "retire ONNX preparation"};
+  };
+  try { selected.proof = prepare_onnx(request, selected.proof, session, stream, stop); }
+  catch (...) { close(); throw; }
+  close();
+  artifacts.onnx_path = selected.proof->artifact_path();
+  artifacts.weights_path.clear();
+  artifacts.class_layout_path.clear();
+ }
+ if (engine == rf::InferenceArtifactKind::TensorRt) {
+  if (progress) progress({.sequence=2, .status="Preparing TensorRT"});
+  rf::BuildEngineRequest request;
+  static_cast<rf::ModelArtifactRequest&>(request) = artifacts;
+  request.device_id = device;
+  selected.proof = prepare_tensorrt(request, selected.proof, stream, stop);
+  artifacts.tensorrt_path = selected.proof->artifact_path();
+  artifacts.onnx_path.clear();
+  artifacts.class_layout_path.clear();
+ }
+ selected.source_proof->RequireUnchanged(stop);
+ return selected;
+}
 class CudaExportRuntime::Impl final : public detail::CudaSessionRuntimeState<mmltk::backend::models::rfdetr::ExportOnnxSession> {
 public:
  using CudaSessionRuntimeState::CudaSessionRuntimeState;
@@ -36,8 +136,16 @@ contracts::ComputeTerminal CudaExportRuntime::Run(
     .owner = contracts::DiagnosticOwner::Export, .event = "workflow.gpu_execution", .participant = "export", .sequence = generation, .value = 0U, .detail = 1U, .device = impl_->resources.device()
    };
   });
-  return execute_export_run(operation, stop, progress, published, [&](const auto& request, const auto& committed) { impl_->session.Run(request, stream, stop, committed); },
-   [&](const auto& request, const auto& committed) { mmltk::backend::models::rfdetr::build_tensorrt_engine(request, stream, {}, stop, committed); });
+  ArtifactProof onnx;
+  return execute_export_run(operation, stop, progress, published, [&](const auto& request, const auto& committed) {
+   onnx = publish_export(request, stop, committed, [&] {
+    if (!operation.proof) operation.proof = std::make_shared<const rf::ClassArtifactAdmission>(request.weights_path, request.class_layout_path, nullptr, stop, true);
+    return prepare_onnx(request, operation.proof, impl_->session, stream, stop);
+   });
+  }, [&](auto request, const auto& committed) {
+   request.onnx_path = onnx->artifact_path();
+   publish_export(request, stop, committed, [&]{return prepare_tensorrt(request, onnx, stream, stop);});
+  });
  }, stop);
 }
 class ExportSystem::Impl final {
@@ -53,9 +161,11 @@ public:
   if (retirement_failed_) throw contracts::UnavailableError("compute session retirement failed");
   const auto settings = settings_.materialization_facts();
   if (!settings.loaded) throw contracts::UnavailableError("settings are unavailable");
-  const auto selection = model_.selection();
+  ArtifactProof proof;
+  const auto selection = model_.selection(&proof);
   auto prepared = subsystems::system::ComputeIntentMaterializer::Export(settings.settings, {}, selection);
   if (!prepared) throw contracts::InvalidIntentError(prepared.error().detail);
+  prepared->proof = std::move(proof);
   const auto configuration = resolver_(prepared->onnx.device_id, -1);
   // CLEANUP-IGNORE: LocalRun owns execution; this prefix supplies Export-specific state admission before its distinct worker body.
   run_.Start({

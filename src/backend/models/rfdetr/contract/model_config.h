@@ -16,6 +16,7 @@
 #include "src/backend/models/rfdetr/contract/training_supervision.h"
 #include "src/frameworks/reflection/reflection_metadata.h"
 namespace mmltk::backend::models::rfdetr {
+inline constexpr int kSegmentationMaskDownsample = 4;
 struct PresetCatalogEntry;
 enum class CompilationMode : std::uint8_t {
  kNone,

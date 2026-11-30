@@ -23,6 +23,12 @@
 namespace mmltk::backend::models::rfdetr {
 inline constexpr std::size_t kMaximumCliImageInputs = 4096U;
 inline constexpr std::size_t kMaximumTrainingDevices = 16U;
+enum class InferenceArtifactKind : std::uint8_t {
+ Weights,
+ Onnx,
+ TensorRt,
+};
+MMLTK_REFLECT_ENUM(InferenceArtifactKind)
 struct ModelArtifactRequest {
  // CLEANUP-IGNORE: Each canonical artifact path carries the same reflected path capacity for generated consumers.
  MMLTK_MAX_PATH_BYTES std::filesystem::path weights_path;

@@ -78,6 +78,8 @@ public:
  LiveMediaDataPlane(const LiveMediaDataPlane&) = delete;
  LiveMediaDataPlane& operator=(const LiveMediaDataPlane&) = delete;
  [[nodiscard]] mmltk::backend::media::capture::CaptureSessionStartResult start(LiveAnalysisProviderFactory provider_factory = {}, std::stop_token = {});
+ void configure_model(bool enabled, LiveDisplaySettings);
+ bool reject_model(std::uint64_t generation, std::string error);
  void replace_provider(LiveAnalysisProviderFactory);
  [[nodiscard]] LiveModelState model_state() const;
  [[nodiscard]] LiveCaptureFacts capture_facts() const;

@@ -1296,7 +1296,7 @@ impl App {
                 }
             }
             crate::view::live::Outcome::Model(outcome) => {
-                return self.on_model(FeatureId::Predict, outcome);
+                return self.on_model(FeatureId::Live, outcome);
             }
             crate::view::live::Outcome::StartRequested => {
                 self.model

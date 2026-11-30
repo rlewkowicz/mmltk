@@ -10,9 +10,9 @@ void LiveCudaReleaseStatus::detach() noexcept {
 }
 void LiveCudaReleaseStatus::record(cudaError_t failure) noexcept {
  if (failure == cudaSuccess) return;
+ cudaError_t expected = cudaSuccess;
+ if (!failure_.compare_exchange_strong(expected, failure, std::memory_order_acq_rel)) return;
  std::lock_guard lock(mutex_);
- if (failure_ != cudaSuccess) return;
- failure_ = failure;
  if (owner_.record_failure) owner_.record_failure(owner_.context, failure);
  else common::logging::report_fatal("retained Live GPU allocation", "CUDA release failed", static_cast<int>(failure));
 }
@@ -46,7 +46,7 @@ bool LivePhysicalCudaContext::valid() const noexcept { return command_.valid() &
 int LivePhysicalCudaContext::device() const noexcept { return device_.device; }
 LiveCudaCommandScope LivePhysicalCudaContext::scope() const noexcept { return LiveCudaCommandScope{*this}; }
 void LivePhysicalCudaContext::Record(const cudaError_t status) const noexcept {
- if (status != cudaSuccess && device_.record_failure != nullptr) device_.record_failure(device_.context, status);
+ if (release_ && device_.record_failure) release_->record(status);
 }
 gpu::ResourceOwnerCommandScope LivePhysicalCudaContext::EnterCommand() const noexcept { return command_.authorized() ? command_.EnterWorker() : command_.EnterMandatedOwnerThread(); }
 LiveCudaCommandScope::LiveCudaCommandScope(const LivePhysicalCudaContext& context) noexcept

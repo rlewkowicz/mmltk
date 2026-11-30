@@ -1,6 +1,7 @@
 #include "src/backend/media/capture/capture_session.h"
 #include "src/backend/media/live/live_session_controller.h"
 #include "src/backend/media/live/live_types.h"
+#include "src/backend/models/rfdetr/core/class_artifact.h"
 #include "src/controller/subsystems/live/live_system.h"
 #include "src/controller/subsystems/live/live_analysis_configuration.h"
 #include "src/frameworks/gpu/runtime/system_image_runtime.h"
@@ -10,6 +11,7 @@
 #include <vector>
 #include "src/backend/imaging/raster/skeleton_projection.h"
 #include "src/frameworks/gpu/cuda/cuda_high_water_allocation.h"
+#include "src/frameworks/gpu/cuda/cuda_error.h"
 #include "src/frameworks/gpu/memory/pinned_host_buffer.h"
 #include <atomic>
 #include <stdexcept>
@@ -91,6 +93,8 @@ public:
    throw;
   }
  }
+ void ConfigureModel(bool enabled, media::LiveDisplaySettings display) override { plane_->configure_model(enabled, display); }
+ void RejectModel(std::uint64_t generation, std::string error) override { plane_->reject_model(generation, std::move(error)); }
  void ReplaceModel(std::shared_ptr<const LiveAnalysisConfiguration> analysis) override {
   analysis_ = std::move(analysis);
   if (plane_) plane_->replace_provider(ProviderFactory());
@@ -115,7 +119,7 @@ public:
   }
   const auto& output = lease_.view();
   if (observed_screen_frame && output.capture.source == LiveSource::Screen) *observed_screen_frame = lease_.frame_revision().frame;
-  return LiveOutputGeometry{{output.width, output.height}, output.capture};
+  return LiveOutputGeometry{{output.width, output.height}, output.capture, output.model_generation, output.display};
  }
  bool Capture(const mmltk::frameworks::gpu::ImagePlaneView target, mmltk::frameworks::gpu::ImagePlaneView semantic, const std::uintptr_t stream_value, media::LiveAnalysisProduct& analysis,
   const std::stop_token stop) override {
@@ -129,29 +133,29 @@ public:
   receiver_read_started_ = true;
   const cudaError_t status = detail::copy_live_receiver_frame(target, semantic, lease_, analysis, stream_value, detail::native_live_receiver_copy_operations());
   receiver_read_started_ = static_cast<bool>(lease_);
-  if (status != cudaSuccess) throw std::runtime_error("Live composite receiver copy failed");
+  if (status != cudaSuccess) throw std::runtime_error(std::string{"Live composite receiver copy failed: "} + cudaGetErrorString(status) + " (" + std::to_string(static_cast<int>(status)) + ")");
   return true;
  }
- void RenderAnalysis(const gpu::ImagePlaneView semantic, const std::uintptr_t stream_value, const media::LiveAnalysisProduct& product) override {
+ void RenderAnalysis(const gpu::ImagePlaneView semantic, const std::uintptr_t stream_value, const media::LiveAnalysisProduct& product, media::LiveDisplaySettings display) override {
   if (semantic.data == 0U) return;
   namespace raster = mmltk::backend::imaging::raster;
   const auto stream = reinterpret_cast<cudaStream_t>(stream_value);
   words_.clear();
   skeletons_.clear();
-  if (analysis_ && (analysis_->keypoints || analysis_->uncertainty))
+  if (display.skeletons || display.uncertainty)
    for (const auto& region : product.regions()) {
     if (!region.keypoints_available || !region.class_catalog || region.class_domain != mmltk::backend::data::catalog::ClassReferenceDomain::Foreground) continue;
     for (std::size_t instance = 0; instance < region.count; ++instance) {
      const auto category = region.class_references[instance];
-     if (category < 0 || static_cast<std::size_t>(category) >= region.class_catalog->size()) throw std::runtime_error("Live skeleton class exceeds catalog");
+     if (category < 0 || static_cast<std::size_t>(category) >= region.class_catalog->size()) throw std::invalid_argument("Live skeleton class exceeds catalog");
      const auto& schema = region.class_catalog->keypoints(category);
      if (schema.names.empty()) continue;
-     if (region.keypoint_counts[instance] != static_cast<std::int32_t>(schema.names.size())) throw std::runtime_error("Live skeleton count disagrees with schema");
-     if (region.confidences[instance] < analysis_->request.threshold) continue;
+     if (region.keypoint_counts[instance] != static_cast<std::int32_t>(schema.names.size())) throw std::invalid_argument("Live skeleton count disagrees with schema");
+     if (region.confidences[instance] < display.confidence) continue;
      auto skeleton = raster::append_skeleton_projection(words_, schema, [&](std::size_t joint) {
       const auto& point = region.keypoints[instance * region.keypoint_capacity + joint];
       return raster::SkeletonSample{
-       point.x, point.y, point.confidence, analysis_->uncertainty ? std::array<float, 3>{point.covariance_xx, point.covariance_xy, point.covariance_yy} : std::array<float, 3>{}
+       point.x, point.y, point.confidence, display.uncertainty ? std::array<float, 3>{point.covariance_xx, point.covariance_xy, point.covariance_yy} : std::array<float, 3>{}
       };
      });
      skeleton.color = region.colors_rgb[instance];
@@ -160,22 +164,22 @@ public:
    }
   if (words_.empty()) return;
   const auto bytes = words_.size() * sizeof(std::uint32_t);
+  if (!geometry_host_) geometry_host_ = gpu::PinnedHostBuffer::ForCurrentDevice();
+  if (!geometry_host_->try_ensure_settled_bytes(bytes)) throw std::length_error("Live skeletons exceed pinned display capacity");
   if (bytes > geometry_capacity_) {
-   if (!geometry_host_) geometry_host_ = gpu::PinnedHostBuffer::ForCurrentDevice();
-   geometry_host_->ensure_bytes(bytes);
-   if (!geometry_device_.AllocateCandidate([bytes](void*& value) { return cudaMalloc(&value, bytes); }).released() ||
-       !geometry_device_.PromoteCandidate([](void* value) { return cudaFree(value); }).released())
-    throw std::runtime_error("Live skeleton allocation failed");
+   const auto allocated = geometry_device_.AllocateCandidate([bytes](void*& value) { return cudaMalloc(&value, bytes); });
+   if (allocated.failure == cudaErrorMemoryAllocation) throw std::length_error("Live skeletons exceed GPU display capacity");
+   gpu::ensure_cuda_ok(allocated.failure, "allocate Live skeleton storage");
+   gpu::ensure_cuda_ok(geometry_device_.PromoteCandidate([](void* value) { return cudaFree(value); }).failure, "replace Live skeleton storage");
    geometry_capacity_ = bytes;
   }
   std::memcpy(geometry_host_->data(), words_.data(), bytes);
-  if (cudaMemcpyAsync(geometry_device_.active(), geometry_host_->data(), bytes, cudaMemcpyHostToDevice, stream) != cudaSuccess) throw std::runtime_error("Live skeleton upload failed");
+  gpu::ensure_cuda_ok(cudaMemcpyAsync(geometry_device_.active(), geometry_host_->data(), bytes, cudaMemcpyHostToDevice, stream), "upload Live skeletons");
   raster::MutableBytes target{
    reinterpret_cast<std::uint8_t*>(semantic.data), semantic.descriptor.pitch_bytes, static_cast<int>(semantic.descriptor.width), static_cast<int>(semantic.descriptor.height)
   };
   for (const auto& skeleton : skeletons_)
-   if (raster::raster_projected_skeleton(target, static_cast<const std::uint32_t*>(geometry_device_.active()), skeleton, {stream}, analysis_->keypoints, analysis_->uncertainty) != cudaSuccess)
-    throw std::runtime_error("Live skeleton rendering failed");
+   gpu::ensure_cuda_ok(static_cast<cudaError_t>(raster::raster_projected_skeleton(target, static_cast<const std::uint32_t*>(geometry_device_.active()), skeleton, {stream}, display.skeletons, display.uncertainty)), "render Live skeletons");
  }
  Release ReleaseResources() noexcept override {
   const auto device = geometry_device_.ReleaseAll([](void* value) { return cudaFree(value); });
@@ -203,14 +207,20 @@ private:
  media::LiveAnalysisProviderFactory ProviderFactory() const {
   if (!analysis_) return {};
   return [analysis = analysis_, device = settings_.device](mmltk::backend::ml::runtime::BorrowedCommandStream stream, std::stop_token stop) {
-   const auto& request = analysis->request;
+   auto selected = analysis->prepare(stream, stop);
+   auto provider = backend::models::rfdetr::MakeRfdetrAnalysisProvider({.artifacts = selected.request, .device = device, .command_stream = stream,
+    .static_resolution = static_cast<std::uint32_t>(selected.request.resolution), .admission = selected.proof, .stop = stop});
+   if (provider->physical_status() != backend::ml::runtime::kRuntimeSuccess) return provider;
    try {
-    return mmltk::backend::models::rfdetr::MakeRfdetrAnalysisProvider({.artifacts=request, .backend=request.onnx_path.empty() ? "tensorrt" : "onnx", .device=device, .command_stream=stream,
-      .static_resolution=static_cast<std::uint32_t>(request.resolution), .maximum_detections=request.max_dets_per_image,
-      .allow_fp16=request.precision == mmltk::backend::models::rfdetr::ComputePrecision::Float16, .stop=stop}, request.threshold);
-   } catch (const mmltk::backend::models::rfdetr::RfdetrArtifactAdmissionFailure& error) {
-    throw std::runtime_error("Live RF-DETR artifact " + (request.onnx_path.empty() ? request.tensorrt_path.string() : request.onnx_path.string()) + ": " + error.what());
+    selected.proof->RequireUnchanged(stop);
+    if (selected.source_proof) selected.source_proof->RequireUnchanged(stop);
+   } catch (...) {
+    // Transfer an unretired provider to the media worker with its first
+    // physical status, so the provider and borrowed stream stay together.
+    if (!provider->Shutdown()) return provider;
+    throw;
    }
+   return provider;
   };
  }
  static bool IsCurrent(const void* context, std::uintptr_t) noexcept { return static_cast<const NativeLiveAlgorithm*>(context)->owner_thread_ == std::this_thread::get_id(); }

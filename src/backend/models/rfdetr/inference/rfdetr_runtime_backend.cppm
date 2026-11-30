@@ -42,11 +42,6 @@ struct RfdetrRuntimeBackendOptions final {
  std::shared_ptr<mmltk::frameworks::gpu::TerminalCudaRetirementOwner> retirement{};
  mmltk::frameworks::gpu::PinnedHostBuffer::Operations registered_host_operations{};
 };
-enum class InferenceArtifactKind : std::uint8_t {
- Weights,
- Onnx,
- TensorRt,
-};
 struct ResolvedInferenceArtifact final {
  InferenceArtifactKind kind = InferenceArtifactKind::Weights;
  std::string backend_name;
@@ -111,7 +106,7 @@ private:
 [[nodiscard]] std::shared_ptr<RfdetrRuntimeBackend> make_rfdetr_runtime_backend(const RfdetrRuntimeBackendOptions& options);
 [[nodiscard]] std::vector<std::shared_ptr<RfdetrRuntimeBackend>> make_rfdetr_runtime_backend_lanes(
  const RfdetrRuntimeBackendOptions& options, std::span<const mmltk::backend::ml::runtime::BorrowedCommandStream> streams);
-[[nodiscard]] ModelInfo inspect_tensorrt_model(const ModelArtifactRequest& artifacts, int device_id, std::stop_token stop = {});
+[[nodiscard]] ModelInfo inspect_tensorrt_model(const ModelArtifactRequest& artifacts, int device_id, std::stop_token stop = {}, std::shared_ptr<const ClassArtifactAdmission> admission = {});
 void build_tensorrt_engine(const BuildEngineRequest& request);
 void build_tensorrt_engine(const BuildEngineRequest& request, mmltk::backend::ml::runtime::BorrowedCommandStream command_stream, std::shared_ptr<const ClassArtifactAdmission> admission = {},
  std::stop_token stop = {}, const std::function<void(const std::filesystem::path&)>& published = {});

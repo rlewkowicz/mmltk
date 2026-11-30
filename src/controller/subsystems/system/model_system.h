@@ -15,6 +15,7 @@
 #include "src/controller/runtime/local_run.h"
 // CLEANUP-IGNORE: Model events form a canonical reflected vocabulary distinct from Dataset artifact progress and
 // terminal facts.
+namespace mmltk::backend::models::rfdetr { class ClassArtifactAdmission; }
 namespace mmltk::controller {
 struct[[= contracts::reflection::Event{contracts::reflection::EventDelivery::Transient}]] ModelProgressChanged final {
  std::uint64_t generation = 0U;
@@ -32,6 +33,7 @@ struct ModelArtifactAdmission final {
  std::optional<mmltk::backend::models::rfdetr::NativeRfDetrConfig> training_config{};
  mmltk::backend::models::rfdetr::PresetTrainingCapabilities training_capabilities{};
  std::optional<mmltk::backend::models::rfdetr::EncoderPretrainingProvenance> encoder_pretraining{};
+ std::shared_ptr<const backend::models::rfdetr::ClassArtifactAdmission> proof;
 };
 class ModelRuntime {
 public:
@@ -63,7 +65,8 @@ public:
  [[= contracts::reflection::direct::IntentEndpoint{}]] [[nodiscard]] contracts::ModelUiState Stop() noexcept;
  void Shutdown() noexcept;
  [[= contracts::reflection::Snapshot{contracts::kModelUiStateByteBudget}]] [[nodiscard]] contracts::ModelUiState snapshot() const;
- [[nodiscard]] contracts::ModelSelection selection() const;
+ [[nodiscard]] contracts::ModelSelection selection(std::shared_ptr<const backend::models::rfdetr::ClassArtifactAdmission>* proof = nullptr) const;
+ [[nodiscard]] ModelArtifactAdmission Acquire(const contracts::ModelSettingsProjection&, int device, std::stop_token, const std::function<void(const contracts::ModelProgress&)>&) const;
 
 private:
  void progress(const contracts::ModelProgress&) noexcept;
@@ -73,6 +76,7 @@ private:
  SystemEventSink<event_type> events_;
  mutable std::mutex mutex_;
  contracts::ModelUiState state_{};
+ std::shared_ptr<const backend::models::rfdetr::ClassArtifactAdmission> proof_;
  std::unique_ptr<ModelRuntime> runtime_;
  direct::LocalRun run_;
 };

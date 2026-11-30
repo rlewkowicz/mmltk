@@ -14,6 +14,7 @@ public:
  ~LiveAnalyzerWorker();
  void replace(LiveAnalysisProviderFactory, std::shared_ptr<LiveCudaReleaseStatus>);
  bool reject(std::uint64_t generation, std::string error);
+ void configure(bool enabled, LiveDisplaySettings);
  void reset_input();
  void offer(DeviceFrameLease);
  void cancel();
@@ -30,7 +31,11 @@ private:
  std::condition_variable_any work_;
  std::stop_source installation_;
  std::uint64_t generation_{1};
+ std::uint64_t display_revision_{};
+ LiveDisplaySettings display_{};
+ bool enabled_ = true;
  bool replace_{}, paired_{}, worker_finished_{};
+ std::shared_ptr<LiveCudaReleaseStatus> release_;
  LiveAnalysisProviderFactory factory_;
  DeviceFrameLease latest_, pending_;
  LiveAnalyzedInput completed_;

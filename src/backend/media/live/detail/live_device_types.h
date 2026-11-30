@@ -35,17 +35,18 @@ extern thread_local ActiveLiveCudaContext active_live_cuda_context;
 // Immutable projection of the one physical Live owner's command identity and
 // CUDA device. Satellites borrow this value; they cannot select another
 // device or become an independent failure authority.
-// Escaped input and result allocations carry their own release receipt. Closing
-// the run detaches its failure route before any later consumer can release.
+// Commands and escaped allocations share the physical run's first failure.
+// Retained allocations keep the receipt after its owner detaches at shutdown.
 class LiveCudaReleaseStatus final {
 public:
  explicit LiveCudaReleaseStatus(gpu::CudaDeviceOwner owner) : owner_(owner) {}
+ [[nodiscard]] cudaError_t status() const noexcept { return failure_.load(std::memory_order_acquire); }
  void detach() noexcept;
  void record(cudaError_t) noexcept;
 private:
  std::mutex mutex_;
  gpu::CudaDeviceOwner owner_;
- cudaError_t failure_ = cudaSuccess;
+ std::atomic<cudaError_t> failure_{cudaSuccess};
 };
 class LiveRetainedCudaStorage final {
 public:

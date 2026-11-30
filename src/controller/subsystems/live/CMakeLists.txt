@@ -48,6 +48,7 @@ function(mmltk_add_controller_live_tests)
         mmltk_screen_capture_fixture
         mmltk::controller::data_compute_systems
         mmltk_backend_media_live_test_support)
+    target_link_options(mmltk_controller_live_tests PRIVATE "LINKER:--wrap=cuMemHostRegister_v2")
     catch_discover_tests(mmltk_controller_live_tests
         TEST_PREFIX "controller::live::" DISCOVERY_MODE PRE_TEST ADD_TAGS_AS_LABELS)
 endfunction()

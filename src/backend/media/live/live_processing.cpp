@@ -71,7 +71,9 @@ void LiveMediaDataPlane::Impl::Processing::compose(std::stop_token stop) {
    auto input = preview ? LiveAnalyzedInput{} : owner.analyzer_.latest_completed();
    if (!input.source || !owner.analyzer_.display(input.generation)) {
     if (!raw || (!preview && !owner.analyzer_.display(0))) continue;
-    input = {.source = std::move(raw)};
+    input.source = std::move(raw);
+    input.annotations.reset();
+    input.generation = 0;
    }
    static_cast<void>(compositor.process(std::move(input)));
   }
@@ -95,7 +97,11 @@ LiveMediaDataPlane::Impl::PhysicalResources::~PhysicalResources() {
 }
 capture::CaptureSessionStartResult LiveMediaDataPlane::Impl::PhysicalResources::start(LiveAnalysisProviderFactory factory) {
  const auto& config = owner.config_;
- if (factory) owner.analyzer_.replace(std::move(factory), cuda.release_status());
+ {
+  std::lock_guard changes(owner.model_changes_);
+  owner.model_release_ = cuda.release_status();
+  if (factory) owner.analyzer_.replace(std::move(factory), owner.model_release_);
+ }
  {
   std::lock_guard lock(owner.lifecycle_);
   if (owner.stop_requested_) return {capture::CaptureSessionStartPhase::NoCustody, {capture::StatusCode::kPermissionCancelled, "Live start cancelled"}, {}};
@@ -200,7 +206,11 @@ void LiveMediaDataPlane::Impl::PhysicalResources::close_transfer() noexcept {
  }
 }
 void LiveMediaDataPlane::Impl::PhysicalResources::close_admission() noexcept {
- owner.analyzer_.cancel();
+ {
+  std::lock_guard changes(owner.model_changes_);
+  owner.model_release_.reset();
+  owner.analyzer_.cancel();
+ }
  bool withdrew = false;
  const auto source_operation = screen ? screen->operation_status() : capture::Status{};
  {
@@ -377,9 +387,6 @@ void LiveMediaDataPlane::Impl::PhysicalResources::screen_step() {
  }
 }
 void LiveMediaDataPlane::Impl::PhysicalResources::drain() {
- std::optional<LiveAnalysisProviderFactory> install;
- { std::lock_guard lock(owner.lifecycle_); install = std::exchange(owner.replacement_, {}); }
- if (install) owner.analyzer_.replace(std::move(*install), cuda.release_status());
  collect_retired();
  if (screen) {
   if (current) current->ingress.complete_screen(*transfer);

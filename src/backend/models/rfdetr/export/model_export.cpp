@@ -171,14 +171,15 @@ struct ExportOnnxSession::State final {
  int device = -1;
  runtime::BorrowedCommandStream command_stream{};
  [[nodiscard]] cudaError_t Close() noexcept;
- void Run(const ExportOnnxRequest& request, runtime::BorrowedCommandStream execution_stream, std::stop_token stop, const std::function<void(const std::filesystem::path&)>& published);
+ void Run(const ExportOnnxRequest& request, runtime::BorrowedCommandStream execution_stream, std::stop_token stop, const std::function<void(const std::filesystem::path&)>& published, std::shared_ptr<const ClassArtifactAdmission> selected);
 };
 ExportOnnxSession::ExportOnnxSession() : state_(std::make_shared<State>()) {}
 ExportOnnxSession::~ExportOnnxSession() { static_cast<void>(Close()); }
 ModelExportStatus ExportOnnxSession::Close() noexcept {
- if (!state_) return static_cast<ModelExportStatus>(cudaErrorUnknown);
+ if (!state_) return close_status_;
  const auto status = state_->Close();
  if (status != cudaSuccess) {
+  close_status_ = static_cast<ModelExportStatus>(status);
   auto* owner = state_.get();
   std::move(owner->lease).Install(mmltk::frameworks::gpu::TerminalCudaCustody::Share(std::move(state_)), status);
  }
@@ -197,7 +198,7 @@ cudaError_t ExportOnnxSession::State::Close() noexcept {
  return cudaSuccess;
 }
 void ExportOnnxSession::Run(
- const ExportOnnxRequest& request, const runtime::BorrowedCommandStream command_stream, const std::stop_token stop, const std::function<void(const std::filesystem::path&)>& published) {
+ const ExportOnnxRequest& request, const runtime::BorrowedCommandStream command_stream, const std::stop_token stop, const std::function<void(const std::filesystem::path&)>& published, std::shared_ptr<const ClassArtifactAdmission> selected) {
  if (!state_) throw std::runtime_error("RF-DETR export session is terminally closed");
  if (stop.stop_requested()) return;
  if (!command_stream) throw std::invalid_argument("RF-DETR ONNX export command stream is invalid");
@@ -207,18 +208,20 @@ void ExportOnnxSession::Run(
   const ExportOnnxRequest* request;
   runtime::BorrowedCommandStream command_stream;
   std::stop_token stop;
+  std::shared_ptr<const ClassArtifactAdmission> selected;
   const std::function<void(const std::filesystem::path&)>* published;
  } call{
   .state = state_.get(),
   .request = &request,
   .command_stream = command_stream,
   .stop = stop,
+  .selected = std::move(selected),
   .published = &published,
  };
  try {
   torch_cuda::run_on_torch_cuda_stream(request.device_id, command_stream.native_handle, &call, [](void* opaque) {
    auto& bound = *static_cast<BoundExportCall*>(opaque);
-   bound.state->Run(*bound.request, bound.command_stream, bound.stop, *bound.published);
+   bound.state->Run(*bound.request, bound.command_stream, bound.stop, *bound.published, std::move(bound.selected));
   });
  } catch (const ArtifactPublicationCancelled&) { static_cast<void>(Close()); } catch (...) {
   const auto failure = std::current_exception();
@@ -227,8 +230,12 @@ void ExportOnnxSession::Run(
  }
 }
 void ExportOnnxSession::State::Run(
- const ExportOnnxRequest& request, const runtime::BorrowedCommandStream execution_stream, const std::stop_token stop, const std::function<void(const std::filesystem::path&)>& published) {
+ const ExportOnnxRequest& request, const runtime::BorrowedCommandStream execution_stream, const std::stop_token stop, const std::function<void(const std::filesystem::path&)>& published, std::shared_ptr<const ClassArtifactAdmission> selected) {
  if (stop.stop_requested()) return;
+ if (selected) {
+  selected->RequireUnchanged(stop);
+  if (!selected->Matches(request.weights_path, request.class_layout_path)) throw std::invalid_argument("ONNX export input differs from admitted model");
+ }
  if (!model || !admission->Matches(request.weights_path, request.class_layout_path) || command_stream != execution_stream || weights_path != request.weights_path ||
      preset_name != request.preset_name || resolution != request.resolution || device != request.device_id) {
   auto next_weights_path = request.weights_path;
@@ -237,7 +244,7 @@ void ExportOnnxSession::State::Run(
    const auto status = Close();
    if (status != cudaSuccess) throw runtime::CudaOperationError{status, "RF-DETR export session rebind"};
   }
-  auto resolved = resolve_model_state(request.weights_path, request.preset_name, request.resolution, request.class_layout_path, {}, stop);
+  auto resolved = resolve_model_state(request.weights_path, request.preset_name, request.resolution, request.class_layout_path, std::move(selected), stop);
   if (stop.stop_requested()) return;
   auto next_model = std::make_unique<NativeRfDetrModel>(resolved.artifacts.config, resolved.artifacts.class_layout);
   auto& technical_model = (*next_model);

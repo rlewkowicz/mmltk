@@ -3,6 +3,7 @@
 #include "src/backend/media/live/live_analysis_product.h"
 #include "src/backend/media/live/live_frame_id.h"
 #include "src/controller/contracts/workspace_input.h"
+#include "src/controller/contracts/model.h"
 #include "src/controller/presentation/visual_source_projection.h"
 #include "src/controller/presentation/visual_document.h"
 #include <chrono>
@@ -68,6 +69,8 @@ class LiveAlgorithm : public mmltk::frameworks::gpu::SystemImageModel {
 public:
  ~LiveAlgorithm() override = default;
  virtual void Start(const LiveStart&, std::shared_ptr<const LiveAnalysisConfiguration>, std::stop_token) = 0;
+ virtual void ConfigureModel(bool, backend::media::live::LiveDisplaySettings) = 0;
+ virtual void RejectModel(std::uint64_t, std::string) = 0;
  virtual void ReplaceModel(std::shared_ptr<const LiveAnalysisConfiguration>) = 0;
  [[nodiscard]] virtual LiveModelState ModelState() const = 0;
  virtual void SetOutputAvailableSink(std::function<void()>) = 0;
@@ -77,7 +80,7 @@ public:
  // Success replaces all active pixels and analysis, and settles receiver reads before returning.
  [[nodiscard]] virtual bool Capture(
   mmltk::frameworks::gpu::ImagePlaneView target, mmltk::frameworks::gpu::ImagePlaneView semantic, std::uintptr_t stream, mmltk::backend::media::live::LiveAnalysisProduct&, std::stop_token) = 0;
- virtual void RenderAnalysis(mmltk::frameworks::gpu::ImagePlaneView, std::uintptr_t, const mmltk::backend::media::live::LiveAnalysisProduct&) {}
+ virtual void RenderAnalysis(mmltk::frameworks::gpu::ImagePlaneView, std::uintptr_t, const mmltk::backend::media::live::LiveAnalysisProduct&, backend::media::live::LiveDisplaySettings) {}
  [[nodiscard]] virtual LiveStopResult Stop() noexcept = 0;
 };
 // A read retains the exact image allocation and its immutable native meaning.
@@ -105,6 +108,8 @@ struct LiveSnapshot final {
  bool cancellation_requested = false;
  LiveCaptureFacts capture{};
  LiveModelPhase model_phase = LiveModelPhase::Disabled;
+ contracts::ModelProgress model_progress{};
+ bool model_masks{}, model_keypoints{};
  bool crop_pending = false;
  std::uint64_t completed_frames = 0U;
  // CLEANUP-IGNORE: Live's frame and typed events are independent declarations, not shared execution.
@@ -137,6 +142,7 @@ class LiveSystem final {
 public:
  [[= contracts::reflection::direct::InteractionEndpoint{}]] void Input(WorkspaceMouse);
  void SetInputPeer(std::uint64_t);
+ void SettingsChanged() noexcept;
  using visual_source = VisualSourceProjection<LiveSnapshot, PresentationSourceKind::Live, mmltk::frameworks::reflection::member_path<&LiveSnapshot::frame>,
   mmltk::frameworks::reflection::member_path<&LiveSnapshot::revision>, LiveImageMetadata>;
  using event_type = std::variant<LiveFrameCompleted, LiveChanged, LiveFailed>;

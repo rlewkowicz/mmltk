@@ -1,4 +1,5 @@
 #pragma once
+#include "src/backend/models/rfdetr/contract/model_config.h"
 #include <torch/torch.h>
 #include "src/backend/models/rfdetr/core/detail/selective_compilation.h"
 #include <memory>
@@ -91,7 +92,7 @@ class SegmentationHeadImpl : public torch::nn::Module {
 public:
  void prepare_selective(bool training, bool enabled, int batch_size);
  void invalidate_selective();
- SegmentationHeadImpl(int64_t in_dim, int64_t num_blocks, c10::optional<int64_t> bottleneck_ratio = 1, int64_t downsample_ratio = 4);
+ SegmentationHeadImpl(int64_t in_dim, int64_t num_blocks, c10::optional<int64_t> bottleneck_ratio = 1, int64_t downsample_ratio = kSegmentationMaskDownsample);
  std::vector<torch::Tensor> forward(const torch::Tensor& spatial_features, const std::vector<torch::Tensor>& query_features, std::pair<int64_t, int64_t> image_size, bool skip_blocks = false);
  std::vector<SparsePredMasks> sparse_forward(const torch::Tensor& spatial_features, const std::vector<torch::Tensor>& query_features, std::pair<int64_t, int64_t> image_size, bool skip_blocks = false);
  torch::nn::ModuleList blocks{nullptr};
@@ -111,7 +112,7 @@ private:
  torch::Tensor resize_spatial_features(const torch::Tensor& spatial_features, std::pair<int64_t, int64_t> image_size) const;
  detail::SelectiveTensorRegion query_region_{"segmentation_query", true};
  std::vector<std::unique_ptr<detail::SelectiveTensorRegion>> spatial_regions_;
- int64_t downsample_ratio_ = 4;
+ int64_t downsample_ratio_{};
  int64_t interaction_dim_ = 0;
  bool use_spatial_identity_ = false;
  bool use_query_identity_ = false;
