@@ -52,8 +52,7 @@ struct Buffer {
  ino_t inode{};
  dev_t device{};
  ~Buffer() {
-  if (bytes)
-   munmap(bytes, size);
+  if (bytes) munmap(bytes, size);
  }
 };
 }  // namespace
@@ -165,8 +164,8 @@ struct ScreenProducer::Impl {
   if (dma && renderer) check(modifier && raw.modifier == *modifier, "unexpected negotiated DMA modifier");
   const unsigned stride = dma && renderer ? dma_pitch : pattern.width * 4 + 16;
   auto* buffer_parameters = static_cast<spa_pod*>(spa_pod_builder_add_object(&b, SPA_TYPE_OBJECT_ParamBuffers, SPA_PARAM_Buffers, SPA_PARAM_BUFFERS_buffers, SPA_POD_CHOICE_RANGE_Int(4, 3, 8),
-   SPA_PARAM_BUFFERS_blocks, SPA_POD_Int(dma ? plane_count : 1), SPA_PARAM_BUFFERS_size, SPA_POD_Int(stride * pattern.height + 16), SPA_PARAM_BUFFERS_stride, SPA_POD_Int(stride), SPA_PARAM_BUFFERS_dataType,
-   SPA_POD_CHOICE_FLAGS_Int(1 << (dma ? SPA_DATA_DmaBuf : SPA_DATA_MemFd))));
+   SPA_PARAM_BUFFERS_blocks, SPA_POD_Int(dma ? plane_count : 1), SPA_PARAM_BUFFERS_size, SPA_POD_Int(stride * pattern.height + 16), SPA_PARAM_BUFFERS_stride, SPA_POD_Int(stride),
+   SPA_PARAM_BUFFERS_dataType, SPA_POD_CHOICE_FLAGS_Int(1 << (dma ? SPA_DATA_DmaBuf : SPA_DATA_MemFd))));
   const spa_pod* params[]{
    buffer_parameters, detail::metadata_parameter(b, SPA_META_VideoCrop, sizeof(spa_meta_region)), detail::metadata_parameter(b, SPA_META_VideoTransform, sizeof(spa_meta_videotransform)),
    detail::metadata_parameter(b, SPA_META_Header, sizeof(spa_meta_header))
@@ -221,10 +220,11 @@ struct ScreenProducer::Impl {
    d.mapoffset = 0;
    check(b->size <= UINT32_MAX, "fixture buffer exceeds PipeWire size limit");
    if (b->image) {
-    const auto bytes=::lseek(static_cast<int>(d.fd),0,SEEK_END);
-    check(bytes>=0 && static_cast<std::uint64_t>(bytes)<=UINT32_MAX, "read exported DMA plane capacity");
+    const auto bytes = ::lseek(static_cast<int>(d.fd), 0, SEEK_END);
+    check(bytes >= 0 && static_cast<std::uint64_t>(bytes) <= UINT32_MAX, "read exported DMA plane capacity");
     d.maxsize = static_cast<std::uint32_t>(bytes);
-   } else d.maxsize = static_cast<std::uint32_t>(b->size);
+   } else
+    d.maxsize = static_cast<std::uint32_t>(b->size);
    d.data = b->bytes;
    d.flags = SPA_DATA_FLAG_READABLE;
   }
@@ -255,7 +255,8 @@ struct ScreenProducer::Impl {
   const auto sequence = published.load();
   const auto& p = storage->pattern;
   if (p.sequence_marker) {
-   if (storage->image) renderer->marker(*storage->image, p, sequence);
+   if (storage->image)
+    renderer->marker(*storage->image, p, sequence);
    else {
     const auto position = p.marker_position();
     auto* pixel = storage->bytes + 16 + (p.bottom_up ? p.height - 1 - position[1] : position[1]) * storage->pitch + 4 * position[0];
@@ -279,7 +280,6 @@ struct ScreenProducer::Impl {
    header->pts = produced_ns;
   }
   if (auto* crop = static_cast<spa_meta_region*>(spa_buffer_find_meta_data(&spa, SPA_META_VideoCrop, sizeof(spa_meta_region)))) {
-   const auto& p = storage->pattern;
    crop->region = {{static_cast<int>(p.inset), static_cast<int>(p.inset)}, {p.width - 2 * p.inset, p.height - 2 * p.inset}};
   }
   if (auto* t = static_cast<spa_meta_videotransform*>(spa_buffer_find_meta_data(&spa, SPA_META_VideoTransform, sizeof(spa_meta_videotransform)))) t->transform = storage->pattern.transform;

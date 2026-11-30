@@ -651,7 +651,8 @@ WaylandSession::WaylandSession(std::shared_ptr<PreparedWaylandInputs> inputs, co
    REQUIRE(cuDeviceGetPCIBusId(pci, sizeof(pci), device) == CUDA_SUCCESS);
    monitor_.render_node = fixture::monitor_render_node(pci);
    if (monitor_.render_node.empty()) {
-    append_acceptance_record(acceptance_log, {{"event", "acceptance.screen.capability"}, {"pci", pci}, {"selected_rate",{dma_rate.numerator,dma_rate.denominator}}, {"reason", "no matching DRM render node"}});
+    append_acceptance_record(
+     acceptance_log, {{"event", "acceptance.screen.capability"}, {"pci", pci}, {"selected_rate", {dma_rate.numerator, dma_rate.denominator}}, {"reason", "no matching DRM render node"}});
     SKIP("CUDA device has no matching DRM render node for the DMA-BUF producer");
    }
   }
@@ -660,7 +661,8 @@ WaylandSession::WaylandSession(std::shared_ptr<PreparedWaylandInputs> inputs, co
   try {
    screen_ = std::make_unique<fixture::ScreenCaptureFixture>(std::move(options));
   } catch (const fixture::FixtureDmaUnavailable& unavailable) {
-   append_acceptance_record(acceptance_log, {{"event", "acceptance.screen.capability"}, {"render_node", monitor_.render_node}, {"selected_rate",{dma_rate.numerator,dma_rate.denominator}}, {"reason", unavailable.what()}});
+   append_acceptance_record(
+    acceptance_log, {{"event", "acceptance.screen.capability"}, {"render_node", monitor_.render_node}, {"selected_rate", {dma_rate.numerator, dma_rate.denominator}}, {"reason", unavailable.what()}});
    SKIP(unavailable.what());
   }
  }
@@ -760,8 +762,8 @@ void WaylandSession::RunWorkflows() {
   if (browser.phase_progress_revision != progress || (browser.phase_progress_class == "work" && browser.work_progress_revision != work_progress)) {
    progress = browser.phase_progress_revision;
    work_progress = browser.work_progress_revision;
-   const bool preparing =
-    profile_.starts_with("live-screen") && (browser.phase_progress_name.contains("Native") || browser.phase_progress_name.contains("Onnx") || browser.phase_progress_name.contains("TensorRt") || browser.phase_progress_name.contains("Center"));
+   const bool preparing = profile_.starts_with("live-screen") && (browser.phase_progress_name.contains("Native") || browser.phase_progress_name.contains("Onnx") ||
+                                                                  browser.phase_progress_name.contains("TensorRt") || browser.phase_progress_name.contains("Center"));
    const bool chooser = profile_ == "live-screen-host" && browser.phase_progress_name.contains("Initial");
    arm_timerfd(deadline.get(),
     chooser                                   ? std::chrono::seconds{120}

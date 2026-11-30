@@ -162,7 +162,9 @@ impl State {
         let full = driver.viewer_scenario == "live-screen";
         let masks = driver.viewer_scenario == "live-screen-masks";
         let dma = driver.viewer_scenario == "live-screen-dma";
-        let analysis = full || masks || driver.viewer_scenario == "live-screen-host"
+        let analysis = full
+            || masks
+            || driver.viewer_scenario == "live-screen-host"
             || (dma && matches!(stage, Stage::Sample(check) if check.engine().is_some()));
         let host = driver.viewer_scenario == "live-screen-host";
         let permission = driver.viewer_scenario == "live-screen-permission";
@@ -779,7 +781,11 @@ impl State {
             Stage::Page => Stage::Start,
             Stage::Enable => {
                 input.width = input.width.min(input.height);
-                if driver.viewer_scenario == "live-screen-dma" { Stage::Reveal(Check::Native) } else { Stage::Start }
+                if driver.viewer_scenario == "live-screen-dma" {
+                    Stage::Reveal(Check::Native)
+                } else {
+                    Stage::Start
+                }
             }
             Stage::Start => Stage::Initial,
             Stage::Reveal(check) => {

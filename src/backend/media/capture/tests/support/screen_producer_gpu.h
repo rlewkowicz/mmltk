@@ -15,6 +15,7 @@ public:
  public:
   ~Image();
   const ScreenFrame& layout() const;
+
  private:
   friend class ScreenProducerGpu;
   struct Storage;
@@ -23,6 +24,7 @@ public:
  };
  std::unique_ptr<Image> allocate(const MonitorPattern&, std::optional<std::uint64_t> required_modifier);
  void marker(const Image&, const MonitorPattern&, std::uint64_t sequence);
+
 private:
  struct Impl;
  std::unique_ptr<Impl> impl_;

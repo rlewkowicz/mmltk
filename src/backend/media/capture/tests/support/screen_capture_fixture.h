@@ -54,7 +54,9 @@ struct ScreenFixtureOptions final {
  bool invalid_fd_index = false;
 };
 struct ScreenProductionWindow final {
- struct Frame { std::uint64_t sequence{}, produced_ns{}, tick{}; };
+ struct Frame {
+  std::uint64_t sequence{}, produced_ns{}, tick{};
+ };
  struct Interval {
   const Frame& frame;
   const Frame& next;

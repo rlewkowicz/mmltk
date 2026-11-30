@@ -1316,8 +1316,8 @@ TEST_CASE("screen samples join the physical submission, Live input and all provi
 TEST_CASE("Screen measurement joins each producer tick to its original PTS, accepted input and usable GPU frame", "[workspace][audit]") {
  using Json = nlohmann::json;
  const std::string fault = GENERATE("none", "missing-ready", "missing-delivery", "no-deliveries", "wrong-producer", "fallback-clock", "callback-order", "late", "missed-tick", "wrong-input",
-  "carried-in", "crossing-start", "no-predecessor", "model-tail", "cancelled-tail", "refused-tail", "failed-tail", "unobserved-tail", "earlier-input-tail",
-  "model-foreign", "model-unknown", "model-unknown-unobserved", "model-preview", "model-unpublished", "model-empty-crop", "model-before-publication", "model-overlap", "model-mismatched-terminal", "model-terminal", "input-terminal",
+  "carried-in", "crossing-start", "no-predecessor", "model-tail", "cancelled-tail", "refused-tail", "failed-tail", "unobserved-tail", "earlier-input-tail", "model-foreign", "model-unknown",
+  "model-unknown-unobserved", "model-preview", "model-unpublished", "model-empty-crop", "model-before-publication", "model-overlap", "model-mismatched-terminal", "model-terminal", "input-terminal",
   "cold-clock", "cold-valid", "cold-unknown");
  const bool test_encoding = fault == "model-terminal" || fault == "input-terminal";
  const std::string encoding = test_encoding ? GENERATE("missing", "null", "false", "-1", "6", "256", "0.5", R"("0oops")", R"("18446744073709551616")", R"("0")", "0") : "";
@@ -1332,19 +1332,23 @@ TEST_CASE("Screen measurement joins each producer tick to its original PTS, acce
  const auto publish = [&](std::uint64_t seq, std::uint64_t produced, std::uint64_t usable, bool altered, bool preview = true, unsigned session = 8) {
   const auto local = seq + 947, frame = seq + 5268;
   const auto crop_width = altered && fault == "model-empty-crop" ? 0 : 640;
-  emit({{"event","live.screen.delivered"},{"session",session},{"sequence",local},{"has_header",true},{"has_pts",true},{"capture_time_from_pts",!(altered && fault=="fallback-clock")},
-   {"producer_sequence",seq},{"producer_pts",produced+(altered && fault=="wrong-producer")},{"ingress_ns",produced+1}});
-  emit({{"event","live.screen.input"},{"session",session},{"frame",frame},{"sequence",local},{"preview",preview},
-        {"sampled",preview ? Json::array({0,0,2560,1440}) : Json::array({960,400,crop_width,640})},{"transport","dma-buf"},{"modifier",45}});
-  emit({{"event","live.screen.accepted"},{"session",session},{"frame",frame},{"sequence",local},{"accepted_ns",produced+2}});
+  emit(
+   {{"event", "live.screen.delivered"}, {"session", session}, {"sequence", local}, {"has_header", true}, {"has_pts", true}, {"capture_time_from_pts", !(altered && fault == "fallback-clock")},
+    {"producer_sequence", seq}, {"producer_pts", produced + (altered && fault == "wrong-producer")}, {"ingress_ns", produced + 1}});
+  emit(
+   {{"event", "live.screen.input"}, {"session", session}, {"frame", frame}, {"sequence", local}, {"preview", preview},
+    {"sampled", preview ? Json::array({0, 0, 2560, 1440}) : Json::array({960, 400, crop_width, 640})}, {"transport", "dma-buf"}, {"modifier", 45}});
+  emit({{"event", "live.screen.accepted"}, {"session", session}, {"frame", frame}, {"sequence", local}, {"accepted_ns", produced + 2}});
   if (!usable) return;
-  emit({{"event","live.screen.gpu_ready"},{"session",session},{"frame",frame+(altered && fault=="wrong-input")},{"accepted_ns",produced+2},{"import_begin",produced+3},{"imported",produced+4},
-   {"drawn",produced+5},{"mapped",produced+6},{"packed",produced+7},{"unmapped",produced+8},{"callback_ns",produced+(altered && fault=="callback-order" ? 4 : 9)},
-   {"settling_ns",produced+9},{"settled_ns",produced+10},{"ready_ns",usable},{"cuda_ms",{0.01,0.02,0.01}},{"slot",0},{"slot_count",3}});
+  emit(
+   {{"event", "live.screen.gpu_ready"}, {"session", session}, {"frame", frame + (altered && fault == "wrong-input")}, {"accepted_ns", produced + 2}, {"import_begin", produced + 3},
+    {"imported", produced + 4}, {"drawn", produced + 5}, {"mapped", produced + 6}, {"packed", produced + 7}, {"unmapped", produced + 8},
+    {"callback_ns", produced + (altered && fault == "callback-order" ? 4 : 9)}, {"settling_ns", produced + 9}, {"settled_ns", produced + 10}, {"ready_ns", usable}, {"cuda_ms", {0.01, 0.02, 0.01}},
+    {"slot", 0}, {"slot_count", 3}});
  };
- emit({{"event","live.screen.portal_authorized"},{"session",8}});
+ emit({{"event", "live.screen.portal_authorized"}, {"session", 8}});
  const bool dropped_leading = fault == "carried-in" || fault == "crossing-start" || fault == "no-predecessor";
- if (fault == "carried-in") publish(51, first - 2*period, first - period/2, false);
+ if (fault == "carried-in") publish(51, first - 2 * period, first - period / 2, false);
  if (fault == "crossing-start") publish(52, first - period, first + period + 5, false);
  for (std::size_t i = 0; i < window.frames.size(); ++i) {
   const bool altered = i == 17;
@@ -1374,7 +1378,7 @@ TEST_CASE("Screen measurement joins each producer tick to its original PTS, acce
    publish(frame.sequence, frame.produced_ns, frame.produced_ns + 10, false, false);
   }
   screen.record_window(window);
-  const auto& last_input = window.frames[window.frames.size()-2];
+  const auto& last_input = window.frames[window.frames.size() - 2];
   call_source = last_input.sequence;
   call_pts = last_input.produced_ns;
   if (cold || fault == "earlier-input-tail" || fault == "model-foreign" || fault == "model-unpublished" || fault == "model-empty-crop") {
@@ -1383,19 +1387,19 @@ TEST_CASE("Screen measurement joins each producer tick to its original PTS, acce
   }
   if (fault == "model-preview") call_source = between.sequence;
   if (fault == "model-unknown" || fault == "model-unknown-unobserved" || fault == "cold-unknown") call_source = window.frames.back().sequence + 19;
-  started = cold ? carried_pts + period/2 : last_input.produced_ns + period/2;
+  started = cold ? carried_pts + period / 2 : last_input.produced_ns + period / 2;
   if (fault == "model-before-publication") started = last_input.produced_ns + 9;
-  ended = fault == "cold-clock" ? started - 1 : started + 2*period;
+  ended = fault == "cold-clock" ? started - 1 : started + 2 * period;
   if (fault == "earlier-input-tail" || fault == "cold-valid") {
    log.close();
    std::filesystem::rename(path, directory.path() / "application.1.log");
    log.open(path);
   }
   if (cold) {
-   emit({{"event","live.analysis.preparing"},{"generation",3},{"active",true},{"steady_ns",started-2}});
-   emit({{"event","live.analysis.preparing"},{"generation",3},{"active",false},{"steady_ns",started-1}});
+   emit({{"event", "live.analysis.preparing"}, {"generation", 3}, {"active", true}, {"steady_ns", started - 2}});
+   emit({{"event", "live.analysis.preparing"}, {"generation", 3}, {"active", false}, {"steady_ns", started - 1}});
   }
-  Json model{{"event","live.analysis.started"},{"generation",4},{"installation",3},{"frame",call_source + 5268},{"session",fault == "model-foreign" ? 9 : 8},{"started_ns",started}};
+  Json model{{"event", "live.analysis.started"}, {"generation", 4}, {"installation", 3}, {"frame", call_source + 5268}, {"session", fault == "model-foreign" ? 9 : 8}, {"started_ns", started}};
   emit(model);
   if (fault == "model-overlap") {
    auto other = model;
@@ -1403,18 +1407,23 @@ TEST_CASE("Screen measurement joins each producer tick to its original PTS, acce
    emit(other);
   }
   if (!unobserved) {
-   const auto outcome = fault == "cancelled-tail" ? AnalysisTerminal::Cancelled : fault == "refused-tail" ? AnalysisTerminal::Refused :
-                        fault == "failed-tail" ? AnalysisTerminal::ExecutionFailure : AnalysisTerminal::Completed;
-   model.update({{"event","live.analysis.terminal"}, {"terminal",std::to_underlying(outcome)}, {"physical_status",outcome == AnalysisTerminal::ExecutionFailure ? 700 : 0},
-    {"cold",cold}, {"published",outcome == AnalysisTerminal::Completed}, {"ended_ns",ended}});
+   const auto outcome = fault == "cancelled-tail" ? AnalysisTerminal::Cancelled
+                        : fault == "refused-tail" ? AnalysisTerminal::Refused
+                         : fault == "failed-tail" ? AnalysisTerminal::ExecutionFailure
+                                                  : AnalysisTerminal::Completed;
+   model.update(
+    {{"event", "live.analysis.terminal"}, {"terminal", std::to_underlying(outcome)}, {"physical_status", outcome == AnalysisTerminal::ExecutionFailure ? 700 : 0}, {"cold", cold},
+     {"published", outcome == AnalysisTerminal::Completed}, {"ended_ns", ended}});
    if (fault == "model-mismatched-terminal") model["installation"] = 7;
    if (fault == "input-terminal") {
     emit(model);
     model["event"] = "live.screen.model_input";
    }
    if (test_encoding) {
-    if (encoding == "missing") model.erase("terminal");
-    else model["terminal"] = Json::parse(encoding);
+    if (encoding == "missing")
+     model.erase("terminal");
+    else
+     model["terminal"] = Json::parse(encoding);
    }
    emit(model);
   }
@@ -1428,7 +1437,7 @@ TEST_CASE("Screen measurement joins each producer tick to its original PTS, acce
  INFO(failure);
  const bool valid_call = boundary_model || fault == "cold-valid" || (test_encoding && (encoding == "0" || encoding == R"("0")"));
  CHECK((data.at("invalid") == 0 && data.at("stale_at_tick") == 0 && data.at("no_usable_at_tick") == 0 && data.at("late") == 0 && data.at("missed_source_ticks") == 0 && failure.empty()) ==
-  (fault == "none" || valid_call));
+       (fault == "none" || valid_call));
  CHECK(data.at("source_periods") == 301);
  const auto& rows = data.at("violations");
  CHECK(rows.size() <= 301);
@@ -1450,23 +1459,23 @@ TEST_CASE("Screen measurement joins each producer tick to its original PTS, acce
   const auto& row = rows.front();
   CHECK(row.at("producer_sequence") == 70);
   CHECK(row.at("tick") == 108);
-  CHECK(row.at("producer_pts") == first + 17*period);
-  CHECK(row.at("next_produced_ns") == first + 18*period);
+  CHECK(row.at("producer_pts") == first + 17 * period);
+  CHECK(row.at("next_produced_ns") == first + 18 * period);
   CHECK(row.at("usable_at_tick").at("delivered").at("producer_sequence") == 69);
   CHECK(row.at("stale_at_tick") == true);
   CHECK(row.at("missing") == (fault != "late"));
   CHECK(data.at("maximum_age_at_tick") == row);
-  CHECK(maximum == 2*period);
+  CHECK(maximum == 2 * period);
   if (fault == "late") {
    CHECK(data.at("maximum_publication") == row);
    CHECK(row.at("ready").at("session") == 8);
    CHECK(row.at("ready").at("frame") == 70 + 5268);
    CHECK(row.at("submission").at("sequence") == 70 + 947);
-   CHECK(row.at("submission").at("accepted_ns") == first + 17*period + 2);
-   CHECK(row.at("ready").at("callback_ns") == first + 17*period + 9);
-   CHECK(row.at("ready").at("settled_ns") == first + 17*period + 10);
-   CHECK(row.at("ready").at("ready_ns") == first + 18*period + 10);
-   CHECK(row.at("ready").at("cuda_ms") == Json::array({0.01,0.02,0.01}));
+   CHECK(row.at("submission").at("accepted_ns") == first + 17 * period + 2);
+   CHECK(row.at("ready").at("callback_ns") == first + 17 * period + 9);
+   CHECK(row.at("ready").at("settled_ns") == first + 17 * period + 10);
+   CHECK(row.at("ready").at("ready_ns") == first + 18 * period + 10);
+   CHECK(row.at("ready").at("cuda_ms") == Json::array({0.01, 0.02, 0.01}));
   } else {
    CHECK(data.at("admitted") == (fault == "missing-ready" ? 301 : 300));
    CHECK(data.at("successful") == 300);
@@ -1480,29 +1489,29 @@ TEST_CASE("Screen measurement joins each producer tick to its original PTS, acce
   CHECK(rows.front().at("producer_sequence") == 69);
   CHECK(rows.front().at("tick") == 107);
   CHECK(rows.front().at("next_tick") == 109);
-  CHECK(rows.front().at("producer_pts") == first + 16*period);
-  CHECK(rows.front().at("ready").at("ready_ns") == first + 16*period + 10);
+  CHECK(rows.front().at("producer_pts") == first + 16 * period);
+  CHECK(rows.front().at("ready").at("ready_ns") == first + 16 * period + 10);
   CHECK(rows.back().at("producer_sequence") == 70);
  }
  if (dropped_leading) {
   const unsigned unavailable = fault == "no-predecessor" ? 2 : fault == "crossing-start" ? 1 : 0;
   CHECK(data.at("no_usable_at_tick") == unavailable);
-  CHECK(data.at("stale_at_tick") == 2-unavailable);
-  CHECK(maximum == (fault == "carried-in" ? 4 : fault == "crossing-start" ? 3 : 1)*period);
+  CHECK(data.at("stale_at_tick") == 2 - unavailable);
+  CHECK(maximum == (fault == "carried-in" ? 4 : fault == "crossing-start" ? 3 : 1) * period);
   REQUIRE(rows.size() == 2);
   for (std::size_t i = 0; i < rows.size(); ++i) {
    const auto& row = rows[i];
-   CHECK(row.at("producer_sequence") == 53+i);
-   CHECK(row.at("tick") == 91+i);
-   CHECK(row.at("producer_pts") == first+i*period);
-   CHECK(row.at("next_produced_ns") == first+(i+1)*period);
+   CHECK(row.at("producer_sequence") == 53 + i);
+   CHECK(row.at("tick") == 91 + i);
+   CHECK(row.at("producer_pts") == first + i * period);
+   CHECK(row.at("next_produced_ns") == first + (i + 1) * period);
    const auto& predecessor = row.at("usable_at_tick");
    REQUIRE(predecessor.is_null() == (i < unavailable));
    if (predecessor.is_null()) continue;
    const bool crossed = fault == "crossing-start";
    CHECK(predecessor.at("delivered").at("producer_sequence") == (crossed ? 52 : 51));
-   CHECK(predecessor.at("delivered").at("producer_pts") == (crossed ? first-period : first-2*period));
-   CHECK(predecessor.at("ready").at("ready_ns") == (crossed ? first+period+5 : first-period/2));
+   CHECK(predecessor.at("delivered").at("producer_pts") == (crossed ? first - period : first - 2 * period));
+   CHECK(predecessor.at("ready").at("ready_ns") == (crossed ? first + period + 5 : first - period / 2));
   }
  }
  if (boundary_model) {
@@ -1521,19 +1530,21 @@ TEST_CASE("Screen measurement joins each producer tick to its original PTS, acce
   CHECK(call.at("input").at("producer_pts") == call_pts);
   CHECK(call.at("input").at("ready_ns") == call_pts + 10);
   CHECK(call.at("started_ns") == started);
-  if (fault == "unobserved-tail") CHECK(call.at("terminal").is_null());
-  else CHECK(call.at("terminal").at("ended_ns") == ended);
+  if (fault == "unobserved-tail")
+   CHECK(call.at("terminal").is_null());
+  else
+   CHECK(call.at("terminal").at("ended_ns") == ended);
   if (completed) {
    const auto& warmed = data.at("durations_ns").at("warmed_model_ns");
    CHECK(warmed.at("count") == 1);
-   CHECK(warmed.at("max") == 2*period);
+   CHECK(warmed.at("max") == 2 * period);
   }
  }
  if (fault == "cold-clock") CHECK(failure == "provider call lacks its identity or an ordered terminal time");
  if (cold) CHECK(data.at("model_started") == 0);
  if (fault == "model-overlap") CHECK(failure == "provider started overlapping calls");
- const bool unmatched = fault == "model-foreign" || fault == "model-unknown" || fault == "model-unknown-unobserved" || fault == "model-preview" ||
-                        fault == "model-unpublished" || fault == "model-empty-crop" || fault == "model-before-publication";
+ const bool unmatched = fault == "model-foreign" || fault == "model-unknown" || fault == "model-unknown-unobserved" || fault == "model-preview" || fault == "model-unpublished" ||
+                        fault == "model-empty-crop" || fault == "model-before-publication";
  if (unmatched || fault == "cold-unknown") CHECK(failure == "provider start lacks its accepted and published processing input");
  if (unmatched) {
   CHECK(data.at("invalid") == 1);
@@ -1548,7 +1559,8 @@ TEST_CASE("Screen measurement joins each producer tick to its original PTS, acce
   CHECK(call.at("frame") == call_source + 5268);
   CHECK(call.at("started_ns") == started);
   CHECK(call.at("input").is_null());
-  if (unobserved) CHECK(call.at("terminal").is_null());
+  if (unobserved)
+   CHECK(call.at("terminal").is_null());
   else {
    CHECK(call.at("terminal").at("terminal") == std::to_underlying(backend::ml::runtime::AnalysisTerminal::Completed));
    CHECK(call.at("terminal").at("ended_ns") == ended);

@@ -34,7 +34,11 @@ std::optional<AnalysisTerminal> analysis_terminal(const Json& record) {
 }
 }  // namespace
 ScreenAudit::ProviderCall::ProviderCall(const Json& record)
-    : session(scalar(record, "session")), installation(scalar(record, "installation")), generation(scalar(record, "generation")), frame(scalar(record, "frame")), started_ns(scalar(record, "started_ns")) {}
+    : session(scalar(record, "session")),
+      installation(scalar(record, "installation")),
+      generation(scalar(record, "generation")),
+      frame(scalar(record, "frame")),
+      started_ns(scalar(record, "started_ns")) {}
 void ScreenAudit::record_window(ProductionWindow window) {
  if (windows_.size() >= 5 || (!windows_.empty() && window.frames.front().sequence <= windows_.back().production.frames.back().sequence))
   throw std::logic_error("unexpected or overlapping screen production measurement");
@@ -65,7 +69,8 @@ void ScreenAudit::observe_call(const Json& record, bool starting) {
    REQUIRE(cold_models_.size() < kAcceptanceGenerationLimit);
    auto& cold = cold_models_.emplace_back(record);
    const auto prepared = preparation_.find(call.installation);
-   if (*terminal != AnalysisTerminal::Completed || prepared == preparation_.end() || !prepared->second.front() || prepared->second.back() < prepared->second.front() || prepared->second.back() > call.started_ns) {
+   if (*terminal != AnalysisTerminal::Completed || prepared == preparation_.end() || !prepared->second.front() || prepared->second.back() < prepared->second.front() ||
+       prepared->second.back() > call.started_ns) {
     model_failure_ = "cold provider completion lacks ordered installation timestamps";
    } else {
     cold["preparing_ns"] = prepared->second.front();
@@ -83,8 +88,10 @@ void ScreenAudit::observe_call(const Json& record, bool starting) {
    if (!window.model_outcomes.try_emplace(call).second) model_failure_ = "duplicate measured model call";
   } else {
    const auto entry = window.model_outcomes.find(call);
-   if (entry == window.model_outcomes.end() || !entry->second.terminal.is_null()) model_failure_ = "provider terminal lacks a unique measured start";
-   else entry->second.terminal = record;
+   if (entry == window.model_outcomes.end() || !entry->second.terminal.is_null())
+    model_failure_ = "provider terminal lacks a unique measured start";
+   else
+    entry->second.terminal = record;
   }
   break;
  }
@@ -156,8 +163,8 @@ void ScreenAudit::observe_latency(const Json& record) {
    model_failure_ = "duplicate GPU publication for a physical input";
    return;
   }
-  replay_->write({6, session, frame}, {{"session", session}, {"frame", frame}, {"local_sequence", source}, {"producer_sequence", seq}, {"producer_pts", produced},
-                                      {"accepted_ns", admitted}, {"ready_ns", published}, {"preview", input->at(0)}, {"sampled", input->at(1)}});
+  replay_->write({6, session, frame}, {{"session", session}, {"frame", frame}, {"local_sequence", source}, {"producer_sequence", seq}, {"producer_pts", produced}, {"accepted_ns", admitted},
+                                       {"ready_ns", published}, {"preview", input->at(0)}, {"sampled", input->at(1)}});
   auto joined = std::make_shared<Json>(Json{{"delivered", *delivery}, {"submission", *submission}, {"ready", record}});
   auto& details = joined->at("ready");
   details.update({{"preview", input->at(0)}, {"sampled", input->at(1)}, {"transport", input->at(3)}, {"modifier", input->at(4)}});
@@ -208,8 +215,10 @@ Json ScreenAudit::latency_evidence(std::size_t index) const {
  std::uint64_t max_latency{}, max_age{};
  std::uint64_t unavailable{};
  const auto add = [&](const char* name, std::uint64_t from, std::uint64_t to) {
-  if (!from || to < from) ++invalid;
-  else samples[name].push_back(static_cast<double>(to - from));
+  if (!from || to < from)
+   ++invalid;
+  else
+   samples[name].push_back(static_cast<double>(to - from));
  };
  for (std::size_t i = 0; i + 1 < ticks.size(); ++i) {
   const auto interval = window.production.interval(i);
@@ -219,8 +228,10 @@ Json ScreenAudit::latency_evidence(std::size_t index) const {
   if (!interval.ordered()) ++invalid;
   const auto gaps = interval.missed_ticks();
   missed_ticks += gaps;
-  if (interval.period_ns()) samples["source_period_ns"].push_back(static_cast<double>(interval.period_ns()));
-  else ++invalid;
+  if (interval.period_ns())
+   samples["source_period_ns"].push_back(static_cast<double>(interval.period_ns()));
+  else
+   ++invalid;
   if (!sample.delivery.is_null()) {
    if (scalar(sample.delivery, "producer_pts") != t.produced_ns || scalar(sample.delivery, "producer_sequence") != t.sequence) ++invalid;
    superseded += scalar(sample.delivery, "superseded");
@@ -229,14 +240,15 @@ Json ScreenAudit::latency_evidence(std::size_t index) const {
   bool over_period{};
   std::uint64_t latency{};
   if (!sample.submission.is_null()) ++admitted;
-  if (!sample.publication) ++dropped;
+  if (!sample.publication)
+   ++dropped;
   else {
    const auto& ready = sample.publication->at("ready");
    ++success;
    const auto accepted = scalar(ready, "accepted_ns"), callback = scalar(ready, "callback_ns"), published = scalar(ready, "ready_ns");
    if (sample.submission.is_null() || accepted != scalar(sample.submission, "accepted_ns") || ready.at("preview") != (index == 0)) ++invalid;
    if (ready.at("transport") != "dma-buf" || ready.at("modifier") != window.production.modifier) ++invalid;
-   if (!index && ready.at("sampled") != Json::array({0,0,window.production.width,window.production.height})) ++invalid;
+   if (!index && ready.at("sampled") != Json::array({0, 0, window.production.width, window.production.height})) ++invalid;
    if (index && (ready.at("sampled").at(2) != 640 || ready.at("sampled").at(3) != 640)) ++invalid;
    const auto import = scalar(ready, "import_begin"), bound = scalar(ready, "imported"), draw = scalar(ready, "drawn");
    const auto mapped = scalar(ready, "mapped"), packed = scalar(ready, "packed"), unmapped = scalar(ready, "unmapped");
@@ -248,16 +260,18 @@ Json ScreenAudit::latency_evidence(std::size_t index) const {
    add("cuda_pack_submit_cpu_ns", mapped, packed);
    add("cuda_unmap_submit_cpu_ns", packed, unmapped);
    add("unmap_to_callback_ns", unmapped, callback);
-   const auto settling=scalar(ready,"settling_ns"), settled=scalar(ready,"settled_ns");
-   add("callback_to_owner_ns",callback,settling);
-   add("settlement_cpu_ns",settling,settled);
-   add("settled_to_publication_ns",settled,published);
+   const auto settling = scalar(ready, "settling_ns"), settled = scalar(ready, "settled_ns");
+   add("callback_to_owner_ns", callback, settling);
+   add("settlement_cpu_ns", settling, settled);
+   add("settled_to_publication_ns", settled, published);
    add("production_to_gpu_ns", t.produced_ns, published);
    constexpr std::array stages{"cuda_map_gpu_ns", "cuda_pack_gpu_ns", "cuda_unmap_gpu_ns"};
    for (unsigned j = 0; j < stages.size(); ++j) {
     const auto ms = ready.at("cuda_ms").at(j).get<double>();
-    if (!std::isfinite(ms) || ms < 0) ++invalid;
-    else samples[stages[j]].push_back(ms * 1e6);
+    if (!std::isfinite(ms) || ms < 0)
+     ++invalid;
+    else
+     samples[stages[j]].push_back(ms * 1e6);
    }
    if (published >= t.produced_ns) {
     latency = published - t.produced_ns;
@@ -269,7 +283,7 @@ Json ScreenAudit::latency_evidence(std::size_t index) const {
   }
   // The preceding produced frame must already be usable at each subsequent source tick.
   // Include late completions when they actually became usable, even after multiple ticks.
-  const auto& candidate = window.usable[i+1];
+  const auto& candidate = window.usable[i + 1];
   if (candidate) {
    const auto pts = scalar(candidate->at("delivered"), "producer_pts");
    if (pts > newest_pts) {
@@ -278,7 +292,8 @@ Json ScreenAudit::latency_evidence(std::size_t index) const {
    }
   }
   const bool stale_input = last_usable && newest_pts < t.produced_ns;
-  if (!last_usable) ++unavailable;
+  if (!last_usable)
+   ++unavailable;
   else {
    stale += stale_input;
    add("latest_gpu_age_at_tick_ns", newest_pts, next.produced_ns);
@@ -288,11 +303,13 @@ Json ScreenAudit::latency_evidence(std::size_t index) const {
   const bool peak_age = last_usable && (maximum_age_at_tick.is_null() || age > max_age);
   const bool violation = !sample.publication || over_period || stale_input || !last_usable || gaps;
   if (peak_latency || peak_age || violation) {
-   Json row{{"producer_sequence", t.sequence}, {"tick", t.tick}, {"producer_pts", t.produced_ns}, {"next_tick", next.tick}, {"next_produced_ns", next.produced_ns},
-            {"delivered", sample.delivery}, {"submission", sample.submission}, {"ready", sample.publication ? sample.publication->at("ready") : Json(nullptr)},
-            {"production_to_publication_ns", sample.publication ? Json(latency) : Json(nullptr)}, {"age_at_tick_ns", last_usable ? Json(age) : Json(nullptr)},
-            {"usable_at_tick", last_usable ? *last_usable : Json(nullptr)}, {"missing", !sample.publication}, {"late", over_period},
-            {"stale_at_tick", stale_input}, {"no_usable_at_tick", !last_usable}, {"missed_source_ticks", gaps}};
+   Json row{
+    {"producer_sequence", t.sequence}, {"tick", t.tick}, {"producer_pts", t.produced_ns}, {"next_tick", next.tick}, {"next_produced_ns", next.produced_ns}, {"delivered", sample.delivery},
+    {"submission", sample.submission}, {"ready", sample.publication ? sample.publication->at("ready") : Json(nullptr)},
+    {"production_to_publication_ns", sample.publication ? Json(latency) : Json(nullptr)}, {"age_at_tick_ns", last_usable ? Json(age) : Json(nullptr)},
+    {"usable_at_tick", last_usable ? *last_usable : Json(nullptr)}, {"missing", !sample.publication}, {"late", over_period}, {"stale_at_tick", stale_input}, {"no_usable_at_tick", !last_usable},
+    {"missed_source_ticks", gaps}
+   };
    if (peak_latency) {
     max_latency = latency;
     maximum_publication = row;
@@ -306,14 +323,15 @@ Json ScreenAudit::latency_evidence(std::size_t index) const {
  }
  if (window.production.allocations_before != window.production.allocations_after) ++invalid;
  for (const auto& allocation : allocations_)
-  if (scalar(allocation,"allocated_ns") >= ticks.front().produced_ns && scalar(allocation,"started_ns") <= ticks.back().produced_ns) ++invalid;
+  if (scalar(allocation, "allocated_ns") >= ticks.front().produced_ns && scalar(allocation, "started_ns") <= ticks.back().produced_ns) ++invalid;
  Json calls = Json::array();
- std::set<std::pair<std::uint64_t,std::uint64_t>> installations;
+ std::set<std::pair<std::uint64_t, std::uint64_t>> installations;
  std::uint64_t model_completed{}, model_cancelled{}, model_refused{}, model_failed{}, model_unobserved{}, model_unpublished{};
  for (const auto& [call, measured] : window.model_outcomes) {
   const auto& outcome = measured.terminal;
-  calls.push_back({{"session",call.session}, {"installation",call.installation}, {"generation",call.generation}, {"frame",call.frame}, {"started_ns",call.started_ns},
-                   {"input",measured.input}, {"terminal",outcome}});
+  calls.push_back(
+   {{"session", call.session}, {"installation", call.installation}, {"generation", call.generation}, {"frame", call.frame}, {"started_ns", call.started_ns}, {"input", measured.input},
+    {"terminal", outcome}});
   generations.insert(call.generation);
   installations.emplace(call.session, call.installation);
   const bool matched = !measured.input.is_null();
@@ -328,23 +346,32 @@ Json ScreenAudit::latency_evidence(std::size_t index) const {
   if (terminal == AnalysisTerminal::Completed) {
    ++model_completed;
    if (outcome.at("published") != true) ++model_unpublished;
-   if (outcome.at("cold") == true || scalar(outcome,"physical_status") != 0) ++invalid;
-   else if (matched) add("warmed_model_ns", call.started_ns, scalar(outcome, "ended_ns"));
-  } else if (terminal == AnalysisTerminal::Cancelled) ++model_cancelled;
-  else if (terminal == AnalysisTerminal::Refused) ++model_refused;
-  else ++model_failed;
+   if (outcome.at("cold") == true || scalar(outcome, "physical_status") != 0)
+    ++invalid;
+   else if (matched)
+    add("warmed_model_ns", call.started_ns, scalar(outcome, "ended_ns"));
+  } else if (terminal == AnalysisTerminal::Cancelled)
+   ++model_cancelled;
+  else if (terminal == AnalysisTerminal::Refused)
+   ++model_refused;
+  else
+   ++model_failed;
  }
  Json distributions;
  for (auto& [stage, values] : samples) {
   std::ranges::sort(values);
-  distributions[stage] = {{"count",values.size()}, {"p50",values[(values.size()-1)/2]}, {"p95",values[(values.size()-1)*95/100]}, {"max",values.back()}};
+  distributions[stage] = {{"count", values.size()}, {"p50", values[(values.size() - 1) / 2]}, {"p95", values[(values.size() - 1) * 95 / 100]}, {"max", values.back()}};
  }
- return {{"rate",{rate.numerator,rate.denominator}}, {"nominal_period_ns",period ? Json(period) : Json(nullptr)}, {"first_sequence",ticks.front().sequence}, {"last_sequence",ticks.back().sequence},
-  {"source_periods",ticks.size()-1}, {"allocations_before", window.production.allocations_before}, {"allocations_after",window.production.allocations_after}, {"source_extent",{window.production.width,window.production.height}}, {"successful",success}, {"late",late}, {"dropped",dropped}, {"superseded",superseded}, {"missed_source_ticks",missed_ticks},
-  {"stale_at_tick",stale}, {"no_usable_at_tick",unavailable}, {"invalid",invalid}, {"admitted",admitted}, {"slots",slots}, {"slot_counts",slot_counts}, {"model_generations",generations}, {"model_installations",installations}, {"model_started",window.model_outcomes.size()},
-  {"model_completed",model_completed}, {"model_cancelled",model_cancelled}, {"model_refused",model_refused}, {"model_failed",model_failed},
-  {"model_unobserved",model_unobserved}, {"model_unpublished",model_unpublished}, {"durations_ns",distributions}, {"endpoint","live_slot_publication"},
-  {"maximum_publication",maximum_publication}, {"maximum_age_at_tick",maximum_age_at_tick}, {"violations",violations}, {"model_calls",calls}};
+ return {
+  {"rate", {rate.numerator, rate.denominator}}, {"nominal_period_ns", period ? Json(period) : Json(nullptr)}, {"first_sequence", ticks.front().sequence}, {"last_sequence", ticks.back().sequence},
+  {"source_periods", ticks.size() - 1}, {"allocations_before", window.production.allocations_before}, {"allocations_after", window.production.allocations_after},
+  {"source_extent", {window.production.width, window.production.height}}, {"successful", success}, {"late", late}, {"dropped", dropped}, {"superseded", superseded},
+  {"missed_source_ticks", missed_ticks}, {"stale_at_tick", stale}, {"no_usable_at_tick", unavailable}, {"invalid", invalid}, {"admitted", admitted}, {"slots", slots}, {"slot_counts", slot_counts},
+  {"model_generations", generations}, {"model_installations", installations}, {"model_started", window.model_outcomes.size()}, {"model_completed", model_completed},
+  {"model_cancelled", model_cancelled}, {"model_refused", model_refused}, {"model_failed", model_failed}, {"model_unobserved", model_unobserved}, {"model_unpublished", model_unpublished},
+  {"durations_ns", distributions}, {"endpoint", "live_slot_publication"}, {"maximum_publication", maximum_publication}, {"maximum_age_at_tick", maximum_age_at_tick}, {"violations", violations},
+  {"model_calls", calls}
+ };
 }
 void ScreenAudit::native(const Json& record) {
  if (textual(record, "owner") != "live" || textual(record, "event") != "frame.completed") return;
@@ -435,7 +462,8 @@ void ScreenAudit::consume(const Json& record) {
   if (!input || input->at(0) != false) model_failure_ = "provider submission lacks a processing input";
   if (!monitor_ && record.contains("rgb")) model_failure_ = "host screen evidence contains private color samples";
   const auto terminal = analysis_terminal(record);
-  if (!terminal) model_failure_ = "provider submission lacks its terminal outcome";
+  if (!terminal)
+   model_failure_ = "provider submission lacks its terminal outcome";
   else if (*terminal == AnalysisTerminal::Completed) {
    ++model_completions_;
    if (monitor_ && input) {
@@ -545,8 +573,7 @@ void ScreenAudit::read_application(const ScreenApplicationLog& log, const backen
  // provider read a crop from before this interval or finished after its last tick.
  const auto authorized_session = scalar(authorized_, "session");
  for (auto& window : windows_) {
-  for (auto& [call, measured] : window.model_outcomes)
-   measured.input = provider_input(call, authorized_session ? authorized_session : window.session);
+  for (auto& [call, measured] : window.model_outcomes) measured.input = provider_input(call, authorized_session ? authorized_session : window.session);
  }
  for (auto& cold : cold_models_) cold["input"] = provider_input(ProviderCall(cold), authorized_session);
  monitor_ = nullptr;
@@ -599,8 +626,10 @@ void ScreenAudit::check(std::string_view profile, const std::filesystem::path& a
   for (std::size_t i = 0; i < windows_.size(); ++i) {
    auto& evidence = latency.emplace_back(latency_evidence(i));
    evidence["selected_rate"] = {monitor.rate.numerator, monitor.rate.denominator};
-   evidence.update({{"event","acceptance.screen.latency"}, {"stage",latency_stages.at(i)}, {"transport","dma-buf"}, {"modifier",fixture.modifier}, {"planes",fixture.planes}, {"producer_allocations",fixture.allocations}});
-   append_acceptance_record(acceptance_log,evidence);
+   evidence.update(
+    {{"event", "acceptance.screen.latency"}, {"stage", latency_stages.at(i)}, {"transport", "dma-buf"}, {"modifier", fixture.modifier}, {"planes", fixture.planes},
+     {"producer_allocations", fixture.allocations}});
+   append_acceptance_record(acceptance_log, evidence);
   }
  }
  const auto portal = portal_evidence(!permission);
@@ -783,7 +812,7 @@ void ScreenAudit::check(std::string_view profile, const std::filesystem::path& a
   REQUIRE(cold_models_.size() == 3);
   for (std::size_t i = 0; i < latency.size(); ++i) {
    const auto& evidence = latency[i];
-   const auto draw = std::ranges::find_if(draws_, [&](const auto& d){ return d.at("stage") == latency_stages[i]; });
+   const auto draw = std::ranges::find_if(draws_, [&](const auto& d) { return d.at("stage") == latency_stages[i]; });
    REQUIRE(draw != draws_.end());
    INFO(evidence.dump());
    CHECK(windows_[i].production.rate == monitor.rate);
@@ -808,9 +837,11 @@ void ScreenAudit::check(std::string_view profile, const std::filesystem::path& a
     auto startup = *cold;
     startup["stage"] = latency_stages[i];
     providers.push_back(std::move(startup));
-   } else CHECK(evidence.at("model_started") == 0);
+   } else
+    CHECK(evidence.at("model_started") == 0);
   }
-  append_acceptance_record(acceptance_log, {{"event","acceptance.screen.cold"}, {"rate",{monitor.rate.numerator, monitor.rate.denominator}}, {"allocations",allocations_}, {"first_gpu",first_ready_}, {"providers",providers}});
+  append_acceptance_record(acceptance_log,
+   {{"event", "acceptance.screen.cold"}, {"rate", {monitor.rate.numerator, monitor.rate.denominator}}, {"allocations", allocations_}, {"first_gpu", first_ready_}, {"providers", providers}});
  }
  if (full) REQUIRE(transports == std::set<std::string>{"shm"});
 }

@@ -15,7 +15,7 @@ struct DequeueBurst {
  std::atomic_uint64_t selected_pts{};
 };
 std::atomic<DequeueBurst*> burst{};
-}
+}  // namespace
 extern "C" pw_buffer* __real_pw_stream_dequeue_buffer(pw_stream*);
 extern "C" pw_buffer* __wrap_pw_stream_dequeue_buffer(pw_stream* stream) {
  auto* test = burst.load();
@@ -28,9 +28,7 @@ extern "C" pw_buffer* __wrap_pw_stream_dequeue_buffer(pw_stream* stream) {
   if (!next) return nullptr;
   test->held[test->received++] = next;
   if (test->received < test->held.size()) return nullptr;
-  auto header = [&](unsigned index) {
-   return static_cast<spa_meta_header*>(spa_buffer_find_meta_data(test->held[index]->buffer, SPA_META_Header, sizeof(spa_meta_header)));
-  };
+  auto header = [&](unsigned index) { return static_cast<spa_meta_header*>(spa_buffer_find_meta_data(test->held[index]->buffer, SPA_META_Header, sizeof(spa_meta_header))); };
   if (test->corrupt_last) header(1)->flags |= SPA_META_HEADER_FLAG_CORRUPTED;
   test->selected_pts = header(test->corrupt_last ? 0 : 1)->pts;
  }
@@ -40,7 +38,7 @@ namespace mmltk::backend::media::capture {
 using namespace test_support;
 TEST_CASE("A burst publishes its newest valid monitor buffer while the prior borrowed frame remains stationary") {
  DequeueBurst delivered{.corrupt_last = GENERATE(false, true)};
- ScreenCaptureFixture fixture({.pattern = {.width=32, .height=32}});
+ ScreenCaptureFixture fixture({.pattern = {.width = 32, .height = 32}});
  ObservedScreen monitor(fixture);
  const testsupport::ScopedTestCleanup clear([&] { burst.store(nullptr); });
  auto old = monitor.frame();

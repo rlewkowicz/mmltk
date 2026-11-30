@@ -689,51 +689,60 @@ TEST_CASE("Model warm-up follows the installed provider across stationary input,
  auto config = commands.Configuration();
  config.capture.execution = gpu::resolve_device_execution(0, common::system::NumaTopology::Capture());
  std::atomic<cudaError_t> physical{cudaSuccess};
- const gpu::CudaDeviceOwner device{0,&physical,[](void* p,cudaError_t error) noexcept { gpu::record_first_cuda_failure(*static_cast<std::atomic<cudaError_t>*>(p),error); }};
- auto release=std::make_shared<LiveCudaReleaseStatus>(device);
+ const gpu::CudaDeviceOwner device{0, &physical, [](void* p, cudaError_t error) noexcept { gpu::record_first_cuda_failure(*static_cast<std::atomic<cudaError_t>*>(p), error); }};
+ auto release = std::make_shared<LiveCudaReleaseStatus>(device);
  testsupport::TestNotification changed;
- LiveAnalyzerWorker analyzer(config,[&]{testsupport::TestNotification::Notify(&changed);},device);
- auto stream=std::make_shared<testsupport::ScopedTestStream>(0);
+ LiveAnalyzerWorker analyzer(config, [&] { testsupport::TestNotification::Notify(&changed); }, device);
+ auto stream = std::make_shared<testsupport::ScopedTestStream>(0);
  testsupport::TestGate working("busy reused provider"), newer("newer input queued"), replacing("newly installed provider"), warmed("first result after replacement");
- testsupport::ScopedTestCleanup stop([&]{working.Release(); newer.Release(); replacing.Release(); warmed.Release(); analyzer.stop();});
- const auto wait_result=[&](std::uint64_t sequence) {
-  REQUIRE(changed.Wait([&]{ auto result=analyzer.latest_completed(); return result.source && result.source->frame.sequence==sequence; },std::chrono::seconds(10)));
+ testsupport::ScopedTestCleanup stop([&] {
+  working.Release();
+  newer.Release();
+  replacing.Release();
+  warmed.Release();
+  analyzer.stop();
+ });
+ const auto wait_result = [&](std::uint64_t sequence) {
+  REQUIRE(changed.Wait([&] {
+   auto result = analyzer.latest_completed();
+   return result.source && result.source->frame.sequence == sequence;
+  }, std::chrono::seconds(10)));
  };
  unsigned installations{};
- analyzer.replace([&](auto executor,std::stop_token) {
+ analyzer.replace([&](auto executor, std::stop_token) {
   ++installations;
-  return std::make_shared<PlaneTestProvider>(executor.native_handle,false,nullptr,false,[&](LiveFrameId id){
-   if(id.sequence==2) working.receipt().ArriveAndWait();
-   if(id.sequence==3) newer.receipt().ArriveAndWait();
+  return std::make_shared<PlaneTestProvider>(executor.native_handle, false, nullptr, false, [&](LiveFrameId id) {
+   if (id.sequence == 2) working.receipt().ArriveAndWait();
+   if (id.sequence == 3) newer.receipt().ArriveAndWait();
   });
- },release);
- analyzer.offer(single_pixel_input(stream,1));
+ }, release);
+ analyzer.offer(single_pixel_input(stream, 1));
  wait_result(1);
- analyzer.configure(false,{});
+ analyzer.configure(false, {});
  analyzer.reset_input();
- analyzer.configure(true,{});
- analyzer.offer(single_pixel_input(stream,2));
+ analyzer.configure(true, {});
+ analyzer.offer(single_pixel_input(stream, 2));
  REQUIRE(working.WaitEntered(std::chrono::seconds(10)));
- analyzer.offer(single_pixel_input(stream,3));
+ analyzer.offer(single_pixel_input(stream, 3));
  working.Release();
  REQUIRE(newer.WaitEntered(std::chrono::seconds(10)));
  wait_result(2);
- analyzer.replace([&](auto executor,std::stop_token) {
+ analyzer.replace([&](auto executor, std::stop_token) {
   ++installations;
-  return std::make_shared<PlaneTestProvider>(executor.native_handle,false,nullptr,false,[&](LiveFrameId id){
-   if(id.sequence==3) replacing.receipt().ArriveAndWait();
-   if(id.sequence==4) warmed.receipt().ArriveAndWait();
+  return std::make_shared<PlaneTestProvider>(executor.native_handle, false, nullptr, false, [&](LiveFrameId id) {
+   if (id.sequence == 3) replacing.receipt().ArriveAndWait();
+   if (id.sequence == 4) warmed.receipt().ArriveAndWait();
   });
- },release);
+ }, release);
  newer.Release();
  REQUIRE(replacing.WaitEntered(std::chrono::seconds(10)));
- analyzer.offer(single_pixel_input(stream,4));
+ analyzer.offer(single_pixel_input(stream, 4));
  replacing.Release();
  REQUIRE(warmed.WaitEntered(std::chrono::seconds(10)));
  CHECK_FALSE(analyzer.latest_completed().source);
  warmed.Release();
  wait_result(4);
- CHECK(installations==2U);
+ CHECK(installations == 2U);
 }
 TEST_CASE("Queued model replacement cannot acquire another stream after physical retirement fails", "[live][cuda][planes]") {
  if (!testsupport::checked_cuda_device_count()) SKIP("CUDA unavailable");

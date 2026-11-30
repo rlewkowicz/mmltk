@@ -51,9 +51,11 @@ LiveVideoIngress::LiveVideoIngress(capture::CaptureSession* camera, VisualExtent
    auto& view = slot.storage->view.emplace(reinterpret_cast<std::uint8_t*>(slot.pixels), slot.pitch_bytes, capacity.width, capacity.height, slot.stream);
    slot.target = {slot.storage, &view};
   }
-  if (allocating) common::logging::observe("live", spdlog::level::trace, [&](auto& log) {
-   log.trace(R"({{"event":"live.screen.ingress_allocated","storage":"pitched_bgr","extent":[{},{}],"slots":{},"started_ns":{},"allocated_ns":{}}})", capacity.width, capacity.height, count, allocating, system::steady_clock_now_ns());
-  });
+  if (allocating)
+   common::logging::observe("live", spdlog::level::trace, [&](auto& log) {
+    log.trace(R"({{"event":"live.screen.ingress_allocated","storage":"pitched_bgr","extent":[{},{}],"slots":{},"started_ns":{},"allocated_ns":{}}})", capacity.width, capacity.height, count,
+     allocating, system::steady_clock_now_ns());
+   });
  } catch (...) {
   release_resources();
   throw;
@@ -163,9 +165,9 @@ bool LiveVideoIngress::ingest_screen(capture::ScreenFrameLease lease, ScreenFram
   publish_slot(*slot, SlotState::Terminal);
  } else {
   screen_slot_ = slot;
-  if (slot->screen_accepted_ns) common::logging::observe("live", spdlog::level::trace, [&](auto& log) {
-   log.trace(R"({{"event":"live.screen.accepted","session":{},"frame":{},"sequence":{},"accepted_ns":{}}})", frame.session, frame.sequence, sequence, slot->screen_accepted_ns);
-  });
+  if (slot->screen_accepted_ns)
+   common::logging::observe("live", spdlog::level::trace,
+    [&](auto& log) { log.trace(R"({{"event":"live.screen.accepted","session":{},"frame":{},"sequence":{},"accepted_ns":{}}})", frame.session, frame.sequence, sequence, slot->screen_accepted_ns); });
  }
  return true;
 }
@@ -221,10 +223,13 @@ void LiveVideoIngress::publish_ready(DeviceSlot& slot, const ScreenTransferTimin
   latest_.store(static_cast<int>(slot.index), std::memory_order_release);
   if (timing) published_ns = system::steady_clock_now_ns();
  }
- if (timing) common::logging::observe("live", spdlog::level::trace, [&](auto& log) {
-  log.trace(R"({{"event":"live.screen.gpu_ready","session":{},"frame":{},"accepted_ns":{},"callback_ns":{},"settling_ns":{},"settled_ns":{},"ready_ns":{},"import_begin":{},"imported":{},"drawn":{},"mapped":{},"packed":{},"unmapped":{},"cuda_ms":[{},{},{}],"slot":{},"slot_count":{}}})",
-   slot.metadata.frame.session, slot.metadata.frame.sequence, slot.screen_accepted_ns, slot.screen_callback_ns, timing->settling, timing->settled, published_ns, timing->import_begin, timing->imported, timing->drawn, timing->mapped, timing->packed, timing->unmapped, timing->cuda_ms[0], timing->cuda_ms[1], timing->cuda_ms[2], slot.index, slot_count_);
- });
+ if (timing)
+  common::logging::observe("live", spdlog::level::trace, [&](auto& log) {
+   log.trace(
+    R"({{"event":"live.screen.gpu_ready","session":{},"frame":{},"accepted_ns":{},"callback_ns":{},"settling_ns":{},"settled_ns":{},"ready_ns":{},"import_begin":{},"imported":{},"drawn":{},"mapped":{},"packed":{},"unmapped":{},"cuda_ms":[{},{},{}],"slot":{},"slot_count":{}}})",
+    slot.metadata.frame.session, slot.metadata.frame.sequence, slot.screen_accepted_ns, slot.screen_callback_ns, timing->settling, timing->settled, published_ns, timing->import_begin,
+    timing->imported, timing->drawn, timing->mapped, timing->packed, timing->unmapped, timing->cuda_ms[0], timing->cuda_ms[1], timing->cuda_ms[2], slot.index, slot_count_);
+  });
  ready_signal_->notify();
 }
 void LiveVideoIngress::fail_upload(DeviceSlot& slot, const cudaError_t failure, capture::Status capture_failure) noexcept {

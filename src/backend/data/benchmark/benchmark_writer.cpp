@@ -150,9 +150,7 @@ struct BenchmarkSplitWriter::Impl {
   slots_storage = std::make_unique<CompiledSlotStorage>(staging, layout);
   entries.resize(images.size());
   input_roots.resize(images.size());
-  if (execution)
-   directory_pressure = std::make_unique<detail::CompileExecution::Readiness>(
-    execution->execution(), detail::CompileChange::Pressure, [this](auto&, auto) { reclaim_directory(); });
+  if (execution) directory_pressure = std::make_unique<detail::CompileExecution::Readiness>(execution->execution(), detail::CompileChange::Pressure, [this](auto&, auto) { reclaim_directory(); });
  }
  // The enclosing attempt drains a borrowed pipeline before either owner can
  // retire. Only the locally owned service is safe to join from this destructor.

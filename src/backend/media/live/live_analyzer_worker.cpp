@@ -299,7 +299,8 @@ void LiveAnalyzerWorker::run(std::stop_token stop, const std::shared_ptr<LiveCud
      if (!factory) continue;
      const auto preparing = [&](bool active) {
       if (config_.source == LiveSource::Screen)
-       common::logging::observe("live", spdlog::level::trace, [&](auto& log) { log.trace(R"({{"event":"live.analysis.preparing","generation":{},"active":{},"steady_ns":{}}})", generation, active, common::system::steady_clock_now_ns()); });
+       common::logging::observe("live", spdlog::level::trace,
+        [&](auto& log) { log.trace(R"({{"event":"live.analysis.preparing","generation":{},"active":{},"steady_ns":{}}})", generation, active, common::system::steady_clock_now_ns()); });
      };
      preparing(true);
      try {
@@ -350,18 +351,18 @@ void LiveAnalyzerWorker::run(std::stop_token stop, const std::shared_ptr<LiveCud
      .cancellation = cancelled
     };
     const auto started = input.capture.source == LiveSource::Screen && common::logging::enabled(spdlog::level::trace) ? common::system::steady_clock_now_ns() : 0;
-    if (started) common::logging::observe("live", spdlog::level::trace, [&](auto& log) {
-     log.trace(R"({{"event":"live.analysis.started","session":{},"frame":{},"generation":{},"installation":{},"started_ns":{}}})",
-      input.frame.session, input.frame.sequence, generation, installed, started);
-    });
+    if (started)
+     common::logging::observe("live", spdlog::level::trace, [&](auto& log) {
+      log.trace(
+       R"({{"event":"live.analysis.started","session":{},"frame":{},"generation":{},"installation":{},"started_ns":{}}})", input.frame.session, input.frame.sequence, generation, installed, started);
+     });
     auto result = lane->provider->Analyze(request);
     const bool issued = result.terminal() == runtime::AnalysisTerminal::Completed;
     auto physical = lane->provider->physical_status();
     const bool released = issued && physical == runtime::kRuntimeSuccess && lane->provider->ReleaseAfterCompletion(std::move(result));
     if (issued) physical = lane->provider->physical_status();
     auto terminal = result.terminal();
-    if (physical != runtime::kRuntimeSuccess || (issued && !released && terminal == runtime::AnalysisTerminal::Completed))
-     terminal = runtime::AnalysisTerminal::ExecutionFailure;
+    if (physical != runtime::kRuntimeSuccess || (issued && !released && terminal == runtime::AnalysisTerminal::Completed)) terminal = runtime::AnalysisTerminal::ExecutionFailure;
     if (terminal == runtime::AnalysisTerminal::Cancelled || terminal == runtime::AnalysisTerminal::Refused) {
      physical = cudaStreamSynchronize(lane->stream);
      if (physical != runtime::kRuntimeSuccess) terminal = runtime::AnalysisTerminal::ExecutionFailure;
@@ -378,10 +379,12 @@ void LiveAnalyzerWorker::run(std::stop_token stop, const std::shared_ptr<LiveCud
       published = true;
      }
     }
-    if (started) common::logging::observe("live", spdlog::level::trace, [&](auto& log) {
-     log.trace(R"({{"event":"live.analysis.terminal","session":{},"frame":{},"generation":{},"installation":{},"terminal":{},"physical_status":{},"cold":{},"published":{},"started_ns":{},"ended_ns":{}}})",
-      input.frame.session, input.frame.sequence, generation, installed, std::to_underlying(terminal), physical, cold, published, started, ended);
-    });
+    if (started)
+     common::logging::observe("live", spdlog::level::trace, [&](auto& log) {
+      log.trace(
+       R"({{"event":"live.analysis.terminal","session":{},"frame":{},"generation":{},"installation":{},"terminal":{},"physical_status":{},"cold":{},"published":{},"started_ns":{},"ended_ns":{}}})",
+       input.frame.session, input.frame.sequence, generation, installed, std::to_underlying(terminal), physical, cold, published, started, ended);
+     });
     observe_input(input, terminal, generation, lane->pool.size(), lane->output->capacity);
     if (physical != runtime::kRuntimeSuccess) {
      physical_failure(static_cast<cudaError_t>(physical));

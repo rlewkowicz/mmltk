@@ -247,17 +247,17 @@ TEST_CASE("Continuous DMA monitor transfer preserves sequence-marked full and cr
  frameworks::gpu::TerminalCudaRetirementOwner retirement(1);
  ScreenFrameTransfer transfer(0, retirement);
  const auto rate = GENERATE(capture::SourceRate{60000, 1001}, capture::SourceRate{120, 1});
- const bool preview = GENERATE(false,true);
- const MonitorPattern pattern{.width=2560, .height=1440, .render_node=render_node(0), .rate=rate, .sequence_marker=true};
+ const bool preview = GENERATE(false, true);
+ const MonitorPattern pattern{.width = 2560, .height = 1440, .render_node = render_node(0), .rate = rate, .sequence_marker = true};
  if (pattern.render_node.empty() || transfer.dma_formats().empty()) SKIP("no matching render node or EGL/CUDA DMA-BUF formats");
  std::unique_ptr<ScreenCaptureFixture> fixture;
- try { fixture = std::make_unique<ScreenCaptureFixture>(ScreenFixtureOptions{.pattern=pattern}); }
- catch (const FixtureDmaUnavailable& unavailable) { SKIP(unavailable.what()); }
+ try {
+  fixture = std::make_unique<ScreenCaptureFixture>(ScreenFixtureOptions{.pattern = pattern});
+ } catch (const FixtureDmaUnavailable& unavailable) { SKIP(unavailable.what()); }
  common::io::ScopedFd changed{::eventfd(0, EFD_CLOEXEC | EFD_NONBLOCK)};
  REQUIRE(changed.get() >= 0);
- capture::ScreenCaptureSession source({.dma_formats = transfer.dma_formats(),
-                                       .changed = [fd = changed.get()] { static_cast<void>(common::io::signal_event_fd(fd)); },
-                                       .bus_address = fixture->bus_address()});
+ capture::ScreenCaptureSession source(
+  {.dma_formats = transfer.dma_formats(), .changed = [fd = changed.get()] { static_cast<void>(common::io::signal_event_fd(fd)); }, .bus_address = fixture->bus_address()});
  // Only a completed producer window returns an empty lease. Its event stays
  // readable until finish_measurement consumes it, even when capture goes quiet.
  const auto next_frame = [&](std::uint64_t previous, int measurement_fd) -> capture::ScreenFrameLease {
@@ -285,11 +285,11 @@ TEST_CASE("Continuous DMA monitor transfer preserves sequence-marked full and cr
  REQUIRE(input.frame().storage == capture::ScreenStorage::DmaBuf);
  const auto now = [] { return static_cast<std::uint64_t>(std::chrono::duration_cast<std::chrono::nanoseconds>(std::chrono::steady_clock::now().time_since_epoch()).count()); };
  const auto cold_begin = now();
- const VisualRegion crop = preview ? VisualRegion{0,0,2560,1440} : VisualRegion{960,400,640,640};
+ const VisualRegion crop = preview ? VisualRegion{0, 0, 2560, 1440} : VisualRegion{960, 400, 640, 640};
  const unsigned width = preview ? 1280 : 640, height = preview ? 720 : 640;
  const auto slot = make_slot(width, height, width * 3);
  const auto marker = pattern.marker_position();
- const auto marker_offset = ((marker[1]-crop.y)*height/crop.height*width + (marker[0]-crop.x)*width/crop.width)*3;
+ const auto marker_offset = ((marker[1] - crop.y) * height / crop.height * width + (marker[0] - crop.x) * width / crop.width) * 3;
  struct Received {
   std::uint64_t settled, local_sequence;
   std::array<std::uint8_t, 3> marker;
@@ -297,7 +297,7 @@ TEST_CASE("Continuous DMA monitor transfer preserves sequence-marked full and cr
  std::map<std::uint64_t, Received> seen;
  auto sequence = input.frame().sequence;
  const auto cold_sequence = sequence, cold_produced = input.frame().capture_ns;
- REQUIRE(transfer.submit(std::move(input),crop,{slot,width,height}).ok());
+ REQUIRE(transfer.submit(std::move(input), crop, {slot, width, height}).ok());
  const auto cold_status = transfer.settle();
  const auto cold_settled = now();
  REQUIRE(cold_status.ok());
@@ -306,13 +306,13 @@ TEST_CASE("Continuous DMA monitor transfer preserves sequence-marked full and cr
   REQUIRE(input.frame().storage == capture::ScreenStorage::DmaBuf);
   sequence = input.frame().sequence;
   const auto produced = input.frame().capture_ns;
-  REQUIRE(transfer.submit(std::move(input),crop,{slot,width,height}).ok());
+  REQUIRE(transfer.submit(std::move(input), crop, {slot, width, height}).ok());
   const auto status = transfer.settle();
   const auto settled = now();
   REQUIRE(status.ok());
   auto& received = seen[produced];
   received = {settled, sequence, {}};
-  REQUIRE(cudaMemcpy(received.marker.data(),slot->bgr+marker_offset,3,cudaMemcpyDeviceToHost)==cudaSuccess);
+  REQUIRE(cudaMemcpy(received.marker.data(), slot->bgr + marker_offset, 3, cudaMemcpyDeviceToHost) == cudaSuccess);
   REQUIRE(seen.size() <= std::tuple_size_v<decltype(ScreenProductionWindow::frames)> + 3);
  }
  const auto window = fixture->finish_measurement();
@@ -344,10 +344,11 @@ TEST_CASE("Continuous DMA monitor transfer preserves sequence-marked full and cr
   const bool peak = observed && (maximum_sample.is_null() || age > maximum);
   const bool violation = !sample || over_period || stale || gaps || bad_sample;
   if (peak || violation) {
-   Json row{{"producer_sequence", frame.sequence}, {"tick", frame.tick}, {"producer_pts", frame.produced_ns}, {"next_tick", interval.next.tick}, {"next_produced_ns", interval.next.produced_ns},
-            {"local_sequence", sample ? Json(sample->local_sequence) : Json(nullptr)}, {"settled_ns", sample ? Json(sample->settled) : Json(nullptr)},
-            {"settlement_ns", observed ? Json(age) : Json(nullptr)}, {"marker", sample ? Json(sample->marker) : Json(nullptr)},
-            {"missing", !sample}, {"late", over_period}, {"stale_at_tick", stale}, {"missed_source_ticks", gaps}, {"invalid", bad_sample}};
+   Json row{
+    {"producer_sequence", frame.sequence}, {"tick", frame.tick}, {"producer_pts", frame.produced_ns}, {"next_tick", interval.next.tick}, {"next_produced_ns", interval.next.produced_ns},
+    {"local_sequence", sample ? Json(sample->local_sequence) : Json(nullptr)}, {"settled_ns", sample ? Json(sample->settled) : Json(nullptr)}, {"settlement_ns", observed ? Json(age) : Json(nullptr)},
+    {"marker", sample ? Json(sample->marker) : Json(nullptr)}, {"missing", !sample}, {"late", over_period}, {"stale_at_tick", stale}, {"missed_source_ticks", gaps}, {"invalid", bad_sample}
+   };
    if (peak) {
     maximum = age;
     maximum_sample = row;
@@ -360,12 +361,12 @@ TEST_CASE("Continuous DMA monitor transfer preserves sequence-marked full and cr
  const auto percentile = [](const auto& values, unsigned percent) -> Json { return values.empty() ? Json(nullptr) : Json(values[(values.size() - 1) * percent / 100]); };
  const auto facts = fixture->observations();
  const Json evidence{
-  {"event","test.screen.dma_synchronous_settlement"}, {"preview",preview}, {"rate",{window.rate.numerator,window.rate.denominator}}, {"nominal_period_ns",period},
-  {"cold_ns",cold_settled-cold_begin}, {"cold_begin_ns",cold_begin}, {"cold_producer_pts",cold_produced}, {"cold_local_sequence",cold_sequence},
-  {"cold_settled_ns",cold_settled}, {"cold_production_to_settlement_ns",cold_produced && cold_settled >= cold_produced ? Json(cold_settled - cold_produced) : Json(nullptr)},
-  {"source_period_p50_ns",percentile(periods,50)}, {"source_period_max_ns",percentile(periods,100)}, {"settlement_p50_ns",percentile(ages,50)},
-  {"settlement_p95_ns",percentile(ages,95)}, {"maximum_ns",percentile(ages,100)}, {"maximum_settlement",maximum_sample}, {"violations",violations},
-  {"periods",periods.size()}, {"missed",missed}, {"late",late}, {"stale_at_tick",stalled}, {"missed_source_ticks",skipped}, {"invalid",invalid}, {"modifier",facts.modifier}, {"planes",facts.planes}
+  {"event", "test.screen.dma_synchronous_settlement"}, {"preview", preview}, {"rate", {window.rate.numerator, window.rate.denominator}}, {"nominal_period_ns", period},
+  {"cold_ns", cold_settled - cold_begin}, {"cold_begin_ns", cold_begin}, {"cold_producer_pts", cold_produced}, {"cold_local_sequence", cold_sequence}, {"cold_settled_ns", cold_settled},
+  {"cold_production_to_settlement_ns", cold_produced && cold_settled >= cold_produced ? Json(cold_settled - cold_produced) : Json(nullptr)}, {"source_period_p50_ns", percentile(periods, 50)},
+  {"source_period_max_ns", percentile(periods, 100)}, {"settlement_p50_ns", percentile(ages, 50)}, {"settlement_p95_ns", percentile(ages, 95)}, {"maximum_ns", percentile(ages, 100)},
+  {"maximum_settlement", maximum_sample}, {"violations", violations}, {"periods", periods.size()}, {"missed", missed}, {"late", late}, {"stale_at_tick", stalled}, {"missed_source_ticks", skipped},
+  {"invalid", invalid}, {"modifier", facts.modifier}, {"planes", facts.planes}
  };
  std::cout << evidence.dump() << std::endl;
  CHECK(window.rate == rate);

@@ -305,10 +305,11 @@ struct ScreenFrameTransfer::Impl {
   destination = std::exchange(candidate_texture, 0);
   width = w;
   height = h;
-  if (allocating) common::logging::observe("live", spdlog::level::trace, [&](auto& log) {
-   log.trace(R"({{"event":"live.screen.ingress_allocated","storage":"registered_gl","extent":[{},{}],"slots":1,"started_ns":{},"allocated_ns":{}}})",
-    w, h, allocating, common::system::steady_clock_now_ns());
-  });
+  if (allocating)
+   common::logging::observe("live", spdlog::level::trace, [&](auto& log) {
+    log.trace(
+     R"({{"event":"live.screen.ingress_allocated","storage":"registered_gl","extent":[{},{}],"slots":1,"started_ns":{},"allocated_ns":{}}})", w, h, allocating, common::system::steady_clock_now_ns());
+   });
   return {};
  }
  Status prepare_pages(std::size_t required, std::stop_token withdrawn) {

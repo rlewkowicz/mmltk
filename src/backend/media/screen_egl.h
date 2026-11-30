@@ -37,7 +37,6 @@ auto dma_attributes(const capture::ScreenFrame& frame) {
  attributes[n] = EGL_NONE;
  return attributes;
 }
-
 inline std::vector<EGLuint64KHR> texture_modifiers(PFNEGLQUERYDMABUFMODIFIERSEXTPROC query, EGLDisplay display, EGLint fourcc) {
  EGLint count{};
  if (!query(display, fourcc, 0, nullptr, nullptr, &count) || count <= 0) return {};
@@ -51,20 +50,16 @@ inline std::vector<EGLuint64KHR> texture_modifiers(PFNEGLQUERYDMABUFMODIFIERSEXT
  values.resize(retained);
  return values;
 }
-
 struct Failure {
  const char* operation{};
  EGLint error{};
  explicit operator bool() const noexcept { return operation != nullptr; }
 };
-
 [[nodiscard]] inline Failure select_gl() noexcept {
  if (!eglBindAPI(EGL_OPENGL_API)) return {"select screen EGL API", eglGetError()};
  return {};
 }
-
 enum class AfterApiFailure { Stop, AttemptContextRestore };
-
 // Capture the calling thread before selecting GL, including the surfaces for its
 // previous API. The caller owns unwind and any retry after a failed restoration.
 class ThreadBinding final {
@@ -72,7 +67,6 @@ public:
  explicit ThreadBinding(EGLDisplay display) noexcept : display_(display) {}
  ThreadBinding(const ThreadBinding&) = delete;
  ThreadBinding& operator=(const ThreadBinding&) = delete;
-
  [[nodiscard]] Failure bind(EGLContext context) noexcept {
   bound_ = eglMakeCurrent(display_, EGL_NO_SURFACE, EGL_NO_SURFACE, context);
   if (!bound_) return {"bind screen GL context", eglGetError()};
@@ -87,8 +81,7 @@ public:
   if (bound_ && !eglMakeCurrent(display_, EGL_NO_SURFACE, EGL_NO_SURFACE, EGL_NO_CONTEXT)) detach = {"unbind screen GL context", eglGetError()};
   const auto api = restore_api();
   if (api && after_api_failure == AfterApiFailure::Stop) return api;
-  if (previous_context_ != EGL_NO_CONTEXT && !eglMakeCurrent(previous_display_, previous_draw_, previous_read_, previous_context_))
-   return {"restore previous EGL context and surfaces", eglGetError()};
+  if (previous_context_ != EGL_NO_CONTEXT && !eglMakeCurrent(previous_display_, previous_draw_, previous_read_, previous_context_)) return {"restore previous EGL context and surfaces", eglGetError()};
   return api ? api : detach;
  }
 

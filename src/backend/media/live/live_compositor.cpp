@@ -206,8 +206,8 @@ bool LiveCompositor::process(LiveAnalyzedInput input) {
   submitted_manual_ = manual_overlay.generation;
   slot->submission = ++submission_;
   common::logging::observe("live", spdlog::level::trace, [&](auto& log) {
-   log.trace(R"({{"event":"live.composite.submitted","session":{},"frame":{},"model_generation":{},"manual_generation":{},"manual_content":{},"submission":{},"slot":{}}})",
-    source.frame.session, source.frame.sequence, slot->input.generation, manual_overlay.generation, manual_overlay.has_content, slot->submission, slot->index);
+   log.trace(R"({{"event":"live.composite.submitted","session":{},"frame":{},"model_generation":{},"manual_generation":{},"manual_content":{},"submission":{},"slot":{}}})", source.frame.session,
+    source.frame.sequence, slot->input.generation, manual_overlay.generation, manual_overlay.has_content, slot->submission, slot->index);
   });
   return true;
  }

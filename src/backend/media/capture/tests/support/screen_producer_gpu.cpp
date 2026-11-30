@@ -60,7 +60,7 @@ void main() {
  if (tiled) p = (p / 32) * ivec2(17,13) + ivec2(5,7);
  color = vec4((7*p.x+3*p.y)%239, (p.x+5*p.y)%241, (3*p.x+p.y)%251, 255) / 255.0;
 })";
-}
+}  // namespace
 struct ScreenProducerGpu::Impl {
  gbm_device* gbm;
  EGLDisplay display{EGL_NO_DISPLAY};
@@ -108,19 +108,21 @@ struct ScreenProducerGpu::Impl {
  std::vector<EGLuint64KHR> shared_modifiers(unsigned fourcc) const {
   const auto device_query = reinterpret_cast<PFNEGLQUERYDISPLAYATTRIBEXTPROC>(eglGetProcAddress("eglQueryDisplayAttribEXT"));
   EGLAttrib device{};
-  if (!device_query || !device_query(display,EGL_DEVICE_EXT,&device)) return {};
-  const auto sampled_display = eglGetPlatformDisplay(EGL_PLATFORM_DEVICE_EXT,reinterpret_cast<void*>(device),nullptr);
-  if (sampled_display==EGL_NO_DISPLAY) return {};
-  const auto initialized = eglQueryString(sampled_display,EGL_VERSION) != nullptr;
-  if (!initialized && !eglInitialize(sampled_display,nullptr,nullptr)) return {};
+  if (!device_query || !device_query(display, EGL_DEVICE_EXT, &device)) return {};
+  const auto sampled_display = eglGetPlatformDisplay(EGL_PLATFORM_DEVICE_EXT, reinterpret_cast<void*>(device), nullptr);
+  if (sampled_display == EGL_NO_DISPLAY) return {};
+  const auto initialized = eglQueryString(sampled_display, EGL_VERSION) != nullptr;
+  if (!initialized && !eglInitialize(sampled_display, nullptr, nullptr)) return {};
   struct SampleDisplay {
    EGLDisplay display;
    bool release;
-   ~SampleDisplay() { if (release) eglTerminate(display); }
-  } sample{sampled_display,!initialized};
+   ~SampleDisplay() {
+    if (release) eglTerminate(display);
+   }
+  } sample{sampled_display, !initialized};
   auto modifiers = screen_egl::texture_modifiers(query, display, fourcc);
   const auto sampled = screen_egl::texture_modifiers(query, sampled_display, fourcc);
-  std::erase_if(modifiers,[&](auto modifier) { return std::ranges::find(sampled,modifier)==sampled.end(); });
+  std::erase_if(modifiers, [&](auto modifier) { return std::ranges::find(sampled, modifier) == sampled.end(); });
   return modifiers;
  }
  ~Impl() {
@@ -140,7 +142,7 @@ struct ScreenProducerGpu::Image::Storage {
  EGLImageKHR image{EGL_NO_IMAGE_KHR};
  ScreenFrame frame{};
  std::array<common::io::ScopedFd, 4> fds{};
- explicit Storage(Impl& owner) : owner(owner) {}
+ explicit Storage(Impl& producer) : owner(producer) {}
  ~Storage() {
   if (image != EGL_NO_IMAGE_KHR) eglDestroyImage(owner.display, image);
   if (bo) gbm_bo_destroy(bo);
@@ -198,7 +200,7 @@ void ScreenProducerGpu::marker(const Image& image, const MonitorPattern& p, std:
  glEnable(GL_SCISSOR_TEST);
  const auto position = p.marker_position();
  glScissor(position[0], position[1], 1, 1);
- glClearColor(bgr[2]/255.0F, bgr[1]/255.0F, bgr[0]/255.0F, 1);
+ glClearColor(bgr[2] / 255.0F, bgr[1] / 255.0F, bgr[0] / 255.0F, 1);
  glClear(GL_COLOR_BUFFER_BIT);
  glDisable(GL_SCISSOR_TEST);
  glFinish();

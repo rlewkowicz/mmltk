@@ -1297,8 +1297,10 @@ TEST_CASE("custom model dialogs derive from the canonical compatibility catalog"
   CHECK(found->stable_id == application_settings_field_stable_id(typed_path.view()));
   CHECK(found->field_path.view() == typed_path.view());
   CHECK(found->filter.pattern.view().contains(compatibility.dialog_pattern));
-  CHECK(found->filter.pattern.view().contains("*.onnx") == (compatibility.workflow == contracts::FeatureId::Validate || compatibility.workflow == contracts::FeatureId::Predict || compatibility.workflow == contracts::FeatureId::Live));
-  CHECK(found->filter.pattern.view().contains("*.engine") == (compatibility.workflow == contracts::FeatureId::Validate || compatibility.workflow == contracts::FeatureId::Predict || compatibility.workflow == contracts::FeatureId::Live));
+  CHECK(found->filter.pattern.view().contains("*.onnx") ==
+        (compatibility.workflow == contracts::FeatureId::Validate || compatibility.workflow == contracts::FeatureId::Predict || compatibility.workflow == contracts::FeatureId::Live));
+  CHECK(found->filter.pattern.view().contains("*.engine") ==
+        (compatibility.workflow == contracts::FeatureId::Validate || compatibility.workflow == contracts::FeatureId::Predict || compatibility.workflow == contracts::FeatureId::Live));
   if (compatibility.workflow == contracts::FeatureId::Export) CHECK(found->filter.pattern.view() == "*.pt");
  });
  CHECK(row_index == 11U);

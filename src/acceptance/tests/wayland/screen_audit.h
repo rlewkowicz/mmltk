@@ -81,7 +81,7 @@ private:
  std::uint64_t previous_model_end_{};
  std::vector<nlohmann::json> allocations_, cold_models_;
  nlohmann::json first_ready_;
- std::map<std::uint64_t, std::array<std::uint64_t,2>> preparation_;
+ std::map<std::uint64_t, std::array<std::uint64_t, 2>> preparation_;
  void observe_latency(const nlohmann::json&);
  void observe_call(const nlohmann::json&, bool starting);
  nlohmann::json provider_input(const ProviderCall&, std::uint64_t session);
