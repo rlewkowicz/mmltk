@@ -23,13 +23,12 @@ LiveRawFrameCache::~LiveRawFrameCache() {
   read.ready = {};
  }
  auto scope = cuda_.scope();
- const auto status = !read.stream ? cudaSuccess : scope ? scope.Record(cudaStreamSynchronize(read.stream)) : scope.status();
- if (status != cudaSuccess) {
-  std::move(*custody_).Install(gpu::TerminalCudaCustody::Share(std::move(readback_)), status);
-  return;
+ if (scope) synchronize_live_cuda_stream(scope, read.stream);
+ if (scope) {
+  static_cast<void>(scope.Record(static_cast<cudaError_t>(read.pinned->ReleaseSettled())));
+  destroy_live_cuda_stream(scope, read.stream);
  }
- static_cast<void>(scope.Record(static_cast<cudaError_t>(read.pinned->ReleaseSettled())));
- destroy_live_cuda_stream(scope, read.stream);
+ if (!scope) std::move(*custody_).Install(gpu::TerminalCudaCustody::Share(std::move(readback_)), scope.status());
 }
 void LiveRawFrameCache::store(DeviceFrameLease input) {
  if (history_.empty()) return;
@@ -57,8 +56,7 @@ bool LiveRawFrameCache::begin_raw_readback(LiveRawFrameReadbackWork work) {
   readback_->ready = listener_;
  }
  auto& read = *readback_;
- if (bytes > read.pinned->capacity_bytes() && scope.Record(static_cast<cudaError_t>(read.pinned->ReleaseSettled())) != cudaSuccess) return false;
- if (!read.pinned->try_ensure_bytes(bytes)) return false;
+ if (!scope.TryPrepareSettledPinned(*read.pinned, bytes)) return false;
  if (!read.stream && scope.Record(cudaStreamCreateWithFlags(&read.stream, cudaStreamNonBlocking)) != cudaSuccess) return false;
  read.input = std::move(work.input);
  read.bytes = bytes;

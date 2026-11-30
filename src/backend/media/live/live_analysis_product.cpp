@@ -73,10 +73,7 @@ const void* read_device_mask(int device, const void* source, std::size_t bytes, 
  try {
   frameworks::gpu::ensure_cuda_ok(scope.status(), "select retained Live mask device");
   if (!scratch) scratch = frameworks::gpu::PinnedHostBuffer::ForCurrentDevice();
-  if (bytes > scratch->capacity_bytes()) {
-   frameworks::gpu::ensure_cuda_driver_ok(scratch->ReleaseSettled(), "release prior mask scratch");
-   if (!scratch->try_ensure_bytes(bytes)) throw std::bad_alloc{};
-  }
+  if (!scratch->try_ensure_settled_bytes(bytes)) throw std::bad_alloc{};
   frameworks::gpu::ensure_cuda_ok(cudaMemcpy(scratch->data(), source, bytes, cudaMemcpyDeviceToHost), "read retained Live mask");
  } catch (...) {
   frameworks::gpu::ensure_cuda_ok(scope.Finalize(), "restore retained Live mask device");

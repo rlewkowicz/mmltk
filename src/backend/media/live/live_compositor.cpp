@@ -339,20 +339,16 @@ void LiveCompositor::destroy() noexcept {
  bool settled = bool(scope);
  for (std::uint32_t index = 0; index < slot_count_; ++index) {
   auto& slot = slots_[index];
-  if (slot_state_is(slot.state, SlotState::Terminal)) settled = false;
+  if (slot_state_is(slot.state, SlotState::Terminal) || slot_state_is(slot.state, SlotState::Acquired)) settled = false;
   if (scope && slot.stream) {
    const auto status = scope.Record(cudaStreamSynchronize(slot.stream));
-   if (status == cudaSuccess) slot.analysis.SettleDeviceCopy();
-   else settled = false;
+   if (status == cudaSuccess) {
+    slot.analysis.SettleDeviceCopy();
+    if (slot_state_is(slot.state, SlotState::Uploading)) release_manual(slot, true);
+   } else settled = false;
   }
  }
- if (!settled) {
-  // A late callback only signals its independently owned condition. The slot
-  // array also retains the precise input, semantics, and external image planes.
-  std::move(*custody_).Install(gpu::TerminalCudaCustody::Share(std::move(slots_)), scope.status() == cudaSuccess ? cudaErrorUnknown : scope.status());
-  return;
- }
- if (scope) {
+ if (settled) {
   for (std::uint32_t index = 0; index < slot_count_; ++index) {
    auto& slot = slots_[index];
    destroy_live_cuda_event(scope, slot.ready);
@@ -361,15 +357,8 @@ void LiveCompositor::destroy() noexcept {
    free_live_cuda_allocation(scope, slot.overlay);
   }
  }
- for (std::uint32_t index = 0; index < slot_count_; ++index) {
-  CompositeSlot& slot = slots_[index];
-  slot.ready = nullptr;
-  slot.stream = nullptr;
-  slot.rgba = 0U;
-  slot.overlay = 0U;
-  slot.rgba_pitch = 0U;
-  slot.overlay_pitch = 0U;
- }
- slots_.reset();
+ // A late callback sees its detached signal. Failed handles and their backing
+ // remain in the same slots that owned them at submission.
+ if (!settled || !scope) std::move(*custody_).Install(gpu::TerminalCudaCustody::Share(std::move(slots_)), scope.status() == cudaSuccess ? cudaErrorUnknown : scope.status());
 }
 }  // namespace mmltk::backend::media::live

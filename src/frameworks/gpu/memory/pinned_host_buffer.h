@@ -12,9 +12,8 @@ struct PinnedHostBufferOperations final {
  CUresult (*synchronize)(void*) = [](void*) { return cuCtxSynchronize(); };
  CUresult (*unregister)(void*, void*) = [](void*, void* address) { return cuMemHostUnregister(address); };
 };
-// Owner calls ReleaseSettled only after every asynchronous borrower completes.
-// Growth and destruction settle the owning context; failed resources enter the
-// existing physical retirement owner with their registered pages intact.
+// Ordinary growth and destruction settle the owning context. The caller can
+// release or grow settled storage after all borrowers of these pages complete.
 class PinnedHostBuffer final {
 public:
  using Operations = PinnedHostBufferOperations;
@@ -28,6 +27,9 @@ public:
  void ensure_bytes(std::size_t);
  // A transactional reservation can decline host capacity once its context is restored.
  [[nodiscard]] bool try_ensure_bytes(std::size_t);
+ // Release settled pages before allocating a larger buffer. Capacity refusal
+ // leaves an empty buffer available for a subsequent smaller request.
+ [[nodiscard]] bool try_ensure_settled_bytes(std::size_t);
  [[nodiscard]] CUresult Release() noexcept;
  [[nodiscard]] CUresult ReleaseSettled() noexcept;
  // An external borrower could not prove completion. Keep the registered pages.

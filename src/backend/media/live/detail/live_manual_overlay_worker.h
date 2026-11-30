@@ -84,7 +84,8 @@ private:
  bool ensure_upload(UploadStorage& storage, std::size_t bytes, LiveCudaCommandScope& scope);
  [[nodiscard]] PrepareResult prepare_uploads(const ManualOverlayDocumentSnapshot& snapshot, Slot& slot, std::size_t* instance_count);
  [[nodiscard]] bool render_snapshot(const ManualOverlayDocumentSnapshot& snapshot, Slot& slot, std::size_t instance_count);
- void release_upload(UploadStorage& storage) noexcept;
+ void settle_slots(LiveCudaCommandScope&) noexcept;
+ static void release_upload(UploadStorage&, LiveCudaCommandScope&) noexcept;
  void destroy() noexcept;
  ManualOverlayDocument& document_;
  LivePhysicalCudaContext cuda_{};

@@ -2,6 +2,8 @@
 #include "src/backend/ml/runtime/analysis_provider.h"
 #include "src/backend/media/live/detail/live_video_ingress.h"
 #include "src/backend/media/live/detail/live_compositor_owner.h"
+#include "src/backend/media/live/detail/live_raw_frame_cache.h"
+#include "src/backend/media/live/tests/support/live_release_fault.h"
 #include "src/backend/media/capture/tests/support/observed_screen.h"
 #include "src/frameworks/gpu/cuda/terminal_cuda_retirement_owner.h"
 #include "src/backend/media/live/detail/live_screen_region.h"
@@ -45,6 +47,19 @@
 import mmltk.backend.imaging.raster;
 extern "C" cudaError_t __real_cudaStreamSynchronize(cudaStream_t);
 extern "C" cudaError_t __real_cudaLaunchHostFunc(cudaStream_t, cudaHostFn_t, void*);
+extern "C" cudaError_t __real_cudaEventDestroy(cudaEvent_t);
+extern "C" cudaError_t __real_cudaStreamDestroy(cudaStream_t);
+extern "C" cudaError_t __real_cudaFree(void*);
+using mmltk::backend::media::live::test_support::LiveReleaseFault;
+extern "C" cudaError_t __wrap_cudaEventDestroy(cudaEvent_t event) {
+ return LiveReleaseFault::refuse(LiveReleaseFault::Operation::Event, event) ? LiveReleaseFault::failure : __real_cudaEventDestroy(event);
+}
+extern "C" cudaError_t __wrap_cudaStreamDestroy(cudaStream_t stream) {
+ return LiveReleaseFault::refuse(LiveReleaseFault::Operation::Stream, stream) ? LiveReleaseFault::failure : __real_cudaStreamDestroy(stream);
+}
+extern "C" cudaError_t __wrap_cudaFree(void* allocation) {
+ return LiveReleaseFault::refuse(LiveReleaseFault::Operation::Allocation, allocation) ? LiveReleaseFault::failure : __real_cudaFree(allocation);
+}
 namespace {
 // Interpose the callback receipt only. CUDA performs the actual copies and
 // kernels. An optional synchronization refusal exercises unproved custody.
@@ -53,6 +68,7 @@ struct DelayedLiveCallback {
  static inline DelayedLiveCallback* active{};
  std::condition_variable captured;
  bool refuse;
+ bool synchronized{};
  cudaStream_t stream{};
  cudaHostFn_t callback{};
  void* data{};
@@ -95,10 +111,16 @@ extern "C" cudaError_t __wrap_cudaStreamSynchronize(cudaStream_t stream) {
   auto* delay = DelayedLiveCallback::active;
   if (delay && delay->refuse && stream && delay->stream == stream) return cudaErrorLaunchFailure;
  }
- return __real_cudaStreamSynchronize(stream);
+ const auto status = __real_cudaStreamSynchronize(stream);
+ if (status == cudaSuccess) {
+  std::lock_guard lock(DelayedLiveCallback::mutex);
+  auto* delay = DelayedLiveCallback::active;
+  if (delay && delay->stream == stream) delay->synchronized = true;
+ }
+ return status;
 }
 namespace {
-enum class RefuseAllocation { None, Graph, Transfer };
+enum class RefuseAllocation { None, Graph, Transfer, ManualUpload };
 std::atomic<RefuseAllocation> refuse_allocation{};
 std::atomic<mmltk::testsupport::TestGate*> registering_transfer{};
 }  // namespace
@@ -112,9 +134,9 @@ extern "C" CUresult __real_cuMemHostRegister_v2(void*, std::size_t, unsigned);
 extern "C" CUresult __wrap_cuMemHostRegister_v2(void* address, std::size_t bytes, unsigned flags) {
  if (!(flags & CU_MEMHOSTREGISTER_PORTABLE)) {
   if (auto* gate = registering_transfer.exchange(nullptr)) gate->receipt().ArriveAndWait();
-  auto expected = RefuseAllocation::Transfer;
-  if (refuse_allocation.compare_exchange_strong(expected, RefuseAllocation::None)) return CUDA_ERROR_OUT_OF_MEMORY;
  }
+ auto expected = flags & CU_MEMHOSTREGISTER_PORTABLE ? RefuseAllocation::ManualUpload : RefuseAllocation::Transfer;
+ if (refuse_allocation.compare_exchange_strong(expected, RefuseAllocation::None)) return CUDA_ERROR_OUT_OF_MEMORY;
  return __real_cuMemHostRegister_v2(address, bytes, flags);
 }
 namespace mmltk::backend::media::live {
@@ -702,6 +724,17 @@ TEST_CASE("A completed screen ingress slot remains immutable while newer input w
  REQUIRE(fixture.transfer.close().ok());
  CHECK(fixture.physical == cudaSuccess);
 }
+void publish_manual_mask(ManualOverlayDocument& document, std::uint32_t capture_size, std::uint32_t mask_size, std::uint8_t green) {
+ ManualOverlayDocumentSnapshot snapshot{};
+ snapshot.capture_width = snapshot.capture_height = capture_size;
+ ManualOverlayInstance object{};
+ object.instance_id = "manual";
+ object.mask_region = {0,0,mask_size,mask_size};
+ object.mask.assign(static_cast<std::size_t>(mask_size) * mask_size,1);
+ object.style = ManualOverlayStyle{.g=green,.alpha=255};
+ snapshot.instances.push_back(std::move(object));
+ document.publish_snapshot(std::move(snapshot));
+}
 TEST_CASE("Stationary manual revisions preserve reader pixels through reversed completion or unproved retirement", "[live][cuda][planes]") {
  if (!testsupport::checked_cuda_device_count()) SKIP("CUDA unavailable");
  const bool unproved = GENERATE(false, true);
@@ -728,15 +761,7 @@ TEST_CASE("Stationary manual revisions preserve reader pixels through reversed c
   return value;
  };
  const auto publish_mask = [](ManualOverlayDocument& document, LiveManualOverlayWorker& manual, std::uint32_t capture_size, std::uint32_t mask_size, std::uint8_t green) {
-   ManualOverlayDocumentSnapshot snapshot{};
-   snapshot.capture_width = snapshot.capture_height = capture_size;
-   ManualOverlayInstance object{};
-   object.instance_id = "manual";
-   object.mask_region = {0,0,mask_size,mask_size};
-   object.mask.assign(static_cast<std::size_t>(mask_size) * mask_size,1);
-   object.style = ManualOverlayStyle{.g=green,.alpha=255};
-   snapshot.instances.push_back(std::move(object));
-   document.publish_snapshot(std::move(snapshot));
+   publish_manual_mask(document, capture_size, mask_size, green);
    REQUIRE(manual.render_pending());
    REQUIRE(cudaDeviceSynchronize() == cudaSuccess);
    static_cast<void>(manual.render_pending());
@@ -815,15 +840,26 @@ TEST_CASE("Stationary manual revisions preserve reader pixels through reversed c
   };
   publish_mask(document, manual, 128, 16, 80);
   check_mask(80);
+  {
+   LiveCompletedFramePublication publication;
+   LiveCompositor compositor(nullptr, &manual, publication, 1, 32, 32, fixture.cuda);
+   compositor.start();
+   REQUIRE(compositor.process({source}));
+  }
+  publish_mask(document, manual, 128, 16, 120);
+  check_mask(120);
   const testsupport::ScopedTestCleanup disarm([] { refuse_allocation = RefuseAllocation::None; });
-  refuse_allocation = RefuseAllocation::Transfer;
+  refuse_allocation = RefuseAllocation::ManualUpload;
   publish_mask(document, manual, 128, 128, 140);
   REQUIRE(refuse_allocation.load() == RefuseAllocation::None);
   CHECK(manual.latest().slot < 0);
   CHECK(fixture.physical == cudaSuccess);
   publish_mask(document, manual, 128, 16, 210);
-  check_mask(210);
+  OverlayView held;
+  REQUIRE(manual.try_acquire(manual.latest(), &held));
   manual.stop();
+  CHECK(pixel(held.rgba)[1] == 210);
+  manual.release(held.slot);
   CHECK(fixture.physical == cudaSuccess);
  }
  fixture.ingress.settle();
@@ -1491,18 +1527,175 @@ TEST_CASE("Live terminal race refuses one observed output without borrowing") {
  CHECK(probe.calls == 1U);
  CHECK_FALSE(lease);
 }
-TEST_CASE("rejected Live release leaves its local handle inert") {
- std::uintptr_t handle = 41U;
- std::size_t attempts = 0U;
- const auto reject = [&attempts](std::uintptr_t) noexcept {
+struct LiveCommandFailure {
+ unsigned reports{};
+ cudaError_t first = cudaSuccess;
+ void record(cudaError_t status) noexcept {
+  if (!reports++) first = status;
+ }
+ gpu::CudaDeviceOwner owner() noexcept { return gpu::make_cuda_device_owner<LiveCommandFailure, &LiveCommandFailure::record>(this, 0); }
+};
+TEST_CASE("Live CUDA command reports its first failure through device entry and restoration", "[live][retirement]") {
+ struct Device {
+  cudaError_t entry = cudaSuccess;
+  std::array<cudaError_t, 2> restore{cudaErrorContextIsDestroyed, cudaErrorContextIsDestroyed};
+  unsigned queries{}, restores{};
+ } device;
+ cudaError_t operation = cudaSuccess;
+ cudaError_t expected = cudaErrorContextIsDestroyed;
+ bool worker_failed = true;
+ SECTION("Entry loses its context") { device.entry = cudaErrorContextIsDestroyed; }
+ SECTION("Both restoration attempts lose the context") {}
+ SECTION("A successful retry reports the first restoration failure") {
+  device.restore = {cudaErrorInvalidDevice, cudaSuccess};
+  expected = cudaErrorInvalidDevice;
+  worker_failed = false;
+ }
+ SECTION("A terminal retry preserves the first restoration failure") {
+  device.restore[0] = cudaErrorInvalidDevice;
+  expected = cudaErrorInvalidDevice;
+ }
+ SECTION("A failed release precedes context loss during restoration") { operation = expected = cudaErrorInvalidResourceHandle; }
+ const gpu::CudaDeviceApi api{&device, [](void* state, int* previous) noexcept {
+  auto& selector = *static_cast<Device*>(state);
+  ++selector.queries;
+  *previous = 0;
+  return selector.entry;
+ }, [](void* state, int) noexcept {
+  auto& selector = *static_cast<Device*>(state);
+  return selector.restores < selector.restore.size() ? selector.restore[selector.restores++] : cudaErrorUnknown;
+ }};
+ StartupOwner worker;
+ gpu::ResourceOwnerCommandAuthority commands{worker.Configuration().resource_worker};
+ LiveCommandFailure failure;
+ LivePhysicalCudaContext cuda(commands.binding(), failure.owner(), api);
+ {
+  auto scope = cuda.scope();
+  REQUIRE(static_cast<bool>(scope) == (device.entry == cudaSuccess));
+  if (scope) {
+   { auto nested = cuda.scope(); REQUIRE(nested); }
+   CHECK(scope.Record(operation) == operation);
+  }
+ }
+ CHECK(device.queries == 1U);
+ CHECK(device.restores == (device.entry == cudaSuccess ? 2U : 0U));
+ CHECK(failure.first == expected);
+ CHECK(failure.reports == 1U);
+ CHECK(worker.failed.load() == worker_failed);
+}
+TEST_CASE("Settled Live resources retain failed releases and detach their callbacks", "[live][retirement][cuda]") {
+ if (!testsupport::checked_cuda_device_count()) SKIP("CUDA unavailable");
+ REQUIRE(cudaSetDevice(0) == cudaSuccess);
+ using Operation = LiveReleaseFault::Operation;
+ const auto operation = GENERATE(Operation::Event, Operation::Allocation, Operation::Stream);
+ StartupOwner worker;
+ gpu::ResourceOwnerCommandAuthority commands{worker.Configuration().resource_worker};
+ LiveCommandFailure failure;
+ LivePhysicalCudaContext cuda(commands.binding(), failure.owner(), gpu::cuda_runtime_device_api());
+ std::optional<LiveReleaseFault> fault;
+ std::optional<DelayedLiveCallback> delayed;
+ std::weak_ptr<const void> backing;
+ unsigned notifications{};
+ const auto notify = [&] { ++notifications; };
+ if (operation == Operation::Allocation) {
+  ManualOverlayDocument document;
+  LiveManualOverlayWorker manual(document, 1, 4, 4, 1, LiveManualOverlayUploadLimits{}, cuda);
+  manual.start();
+  publish_manual_mask(document, 4, 4, 100);
+  REQUIRE(manual.render_pending());
+  REQUIRE(cudaDeviceSynchronize() == cudaSuccess);
+  static_cast<void>(manual.render_pending());
+  OverlayView view;
+  REQUIRE(manual.try_acquire(manual.latest(), &view));
+  backing = view.custody;
+  manual.release(view.slot);
+  view = {};
+  manual.set_ready_listener(notify);
+  delayed.emplace(false);
+  publish_manual_mask(document, 4, 4, 180);
+  REQUIRE(manual.render_pending());
+  REQUIRE(delayed->wait());
+  fault.emplace(operation);
+ } else {
+  // Both owners receive the same real one-pixel input and event. Only the
+  // slot's source lease keeps the view alive after the submitting call.
+  struct Source {
+   std::shared_ptr<std::array<std::uint8_t, 3>> pixels = testsupport::allocate_cuda_test_object<std::array<std::uint8_t, 3>>();
+   DeviceFrameView view;
+   ~Source() { if (view.ready) static_cast<void>(cudaEventDestroy(view.ready)); }
+  };
+  auto source = std::make_shared<Source>();
+  auto& view = source->view;
+  view.frame = {1, 1};
+  view.capture_identity = {1, 1};
+  view.width = view.height = view.region.width = view.region.height = 1;
+  view.pitch_bytes = 3;
+  view.pixels = reinterpret_cast<CUdeviceptr>(source->pixels.get());
+  REQUIRE(cudaEventCreateWithFlags(&view.ready, cudaEventDisableTiming) == cudaSuccess);
+  REQUIRE(cudaEventRecord(view.ready, nullptr) == cudaSuccess);
+  DeviceFrameLease input{std::move(source), &view};
+  backing = input;
+  delayed.emplace(false);
+  if (operation == Operation::Event) {
+   LiveCompletedFramePublication publication;
+   LiveCompositor compositor(nullptr, nullptr, publication, 1, 1, 1, cuda);
+   compositor.set_completion_listener(notify);
+   compositor.start();
+   REQUIRE(compositor.process({std::move(input)}));
+   REQUIRE(delayed->wait());
+   fault.emplace(operation);
+  } else {
+   LiveRawFrameCache cache(1, cuda, notify);
+   REQUIRE(cache.begin_raw_readback({{1, 1}, 3, std::move(input)}));
+   REQUIRE(delayed->wait());
+   fault.emplace(operation);
+  }
+ }
+ REQUIRE(fault->identity());
+ REQUIRE_FALSE(backing.expired());
+ REQUIRE(delayed->synchronized);
+ CHECK(failure.first == LiveReleaseFault::failure);
+ CHECK(failure.reports == 1);
+ CHECK(fault->calls(Operation::Stream) == 1);
+ if (operation == Operation::Event) {
+  CHECK(cudaEventQuery(static_cast<cudaEvent_t>(fault->identity())) == cudaSuccess);
+  CHECK(fault->calls(Operation::Allocation) == 2);
+ } else if (operation == Operation::Allocation) {
+  cudaPointerAttributes attributes{};
+  REQUIRE(cudaPointerGetAttributes(&attributes, fault->identity()) == cudaSuccess);
+  CHECK(attributes.devicePointer == fault->identity());
+  CHECK(fault->calls(Operation::Allocation) == 2);
+  CHECK(fault->calls(Operation::Event) == 1);
+ } else {
+  CHECK(fault->identity() == delayed->stream);
+  CHECK(cudaStreamQuery(delayed->stream) == cudaSuccess);
+ }
+ const auto before = notifications;
+ delayed->callback(delayed->data);
+ CHECK(notifications == before);
+ CHECK(fault->attempts() == 1);
+}
+TEST_CASE("Live terminal custody consumes the local owner and retains its rejected handle") {
+ gpu::TerminalCudaRetirementOwner retirement(1);
+ auto custody = gpu::ReserveTerminalCudaLease(retirement);
+ auto owner = std::make_shared<std::uintptr_t>(41);
+ std::weak_ptr<std::uintptr_t> retained = owner;
+ unsigned attempts{};
+ std::uintptr_t attempted{};
+ const auto failure = release_live_cuda_handle(*owner, [&](std::uintptr_t identity) {
   ++attempts;
+  attempted = identity;
   return cudaErrorNotPermitted;
- };
- CHECK(retire_live_local_handle(handle, std::uintptr_t{0U}, reject) == cudaErrorNotPermitted);
- CHECK(handle == 0U);
- CHECK(attempts == 1U);
- CHECK(retire_live_local_handle(handle, std::uintptr_t{0U}, reject) == cudaSuccess);
- CHECK(attempts == 1U);
+ });
+ REQUIRE(failure == cudaErrorNotPermitted);
+ std::move(custody).Install(gpu::TerminalCudaCustody::Share(std::move(owner)), failure);
+ REQUIRE_FALSE(owner);
+ REQUIRE_FALSE(custody);
+ REQUIRE_FALSE(retained.expired());
+ CHECK(*retained.lock() == 41U);
+ CHECK(retirement.fact().first_failure == failure);
+ CHECK(attempts == 1);
+ CHECK(attempted == 41U);
 }
 }  // namespace
 }  // namespace mmltk::backend::media::live

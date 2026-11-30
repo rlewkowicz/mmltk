@@ -13,6 +13,7 @@
 #include <functional>
 #include <limits>
 #include <memory>
+#include <span>
 #include <stdexcept>
 #include <utility>
 import mmltk.backend.imaging.raster;
@@ -76,20 +77,21 @@ void LiveManualOverlayWorker::publish_slot(Slot& slot, const SlotState published
  publish_live_owner_slot(slot.state, published, [&slot] noexcept { ScrubProduct(slot); });
 }
 void LiveManualOverlayWorker::stop() noexcept {
- // CLEANUP-IGNORE: Admission closure precedes distinct analysis-slot and overlay-generation retirement; the partial prefix is not a shared shutdown owner.
  close_admission();
  if (slots_ == nullptr) return;
+ auto scope = cuda_.scope();
+ settle_slots(scope);
+}
+void LiveManualOverlayWorker::settle_slots(LiveCudaCommandScope& scope) noexcept {
  published_ = {};
  consumed_generation_ = 0;
- auto scope = cuda_.scope();
  retire_live_slots(scope, slots_.get(), slot_count_, [this](Slot& slot, const SlotState published) noexcept { publish_slot(slot, published); });
 }
 LiveManualOverlayWorker::SlotReservation LiveManualOverlayWorker::reserve() noexcept { return {reserve_live_slot(slots_.get(), slot_count_).slot}; }
 bool LiveManualOverlayWorker::ensure_upload(UploadStorage& storage, const std::size_t bytes, LiveCudaCommandScope& scope) {
  if (bytes == 0U) return true;
  if (!storage.storage) storage.storage = gpu::PinnedHostBuffer::ForCurrentDevice();
- if (bytes > storage.storage->capacity_bytes() && scope.Record(static_cast<cudaError_t>(storage.storage->ReleaseSettled())) != cudaSuccess) return false;
- if (!storage.storage->try_ensure_bytes(bytes)) return false;
+ if (!scope.TryPrepareSettledPinned(*storage.storage, bytes)) return false;
  if (bytes <= storage.device_capacity) return true;
  const auto allocation = storage.device.AllocateCandidate([bytes](CUdeviceptr& device) { return cudaMalloc(reinterpret_cast<void**>(&device), bytes); });
  if (allocation.failure == cudaErrorMemoryAllocation || scope.Record(allocation.failure) != cudaSuccess) return false;
@@ -417,43 +419,30 @@ void LiveManualOverlayWorker::terminalize(const std::uint32_t index) noexcept {
  ready_->notify();
 }
 void LiveManualOverlayWorker::set_ready_listener(std::function<void()> listener) { ready_->set_listener(std::move(listener)); }
-void LiveManualOverlayWorker::release_upload(UploadStorage& storage) noexcept {
- auto scope = cuda_.scope();
- if (storage.storage) {
-  cuda_.Record(static_cast<cudaError_t>(storage.storage->ReleaseSettled()));
-  storage.storage.reset();
- }
- if (scope) static_cast<void>(scope.Record(storage.device.ReleaseAll([](CUdeviceptr device) { return cudaFree(reinterpret_cast<void*>(device)); }).failure));
+void LiveManualOverlayWorker::release_upload(UploadStorage& storage, LiveCudaCommandScope& scope) noexcept {
+ if (storage.storage) static_cast<void>(scope.Record(static_cast<cudaError_t>(storage.storage->ReleaseSettled())));
+ static_cast<void>(scope.Record(storage.device.ReleaseAll([](CUdeviceptr device) { return cudaFree(reinterpret_cast<void*>(device)); }).failure));
 }
 void LiveManualOverlayWorker::destroy() noexcept {
  if (slots_ == nullptr) return;
- stop();
- auto scope = cuda_.scope();
+ close_admission();
  ready_->set_listener({});
- for (std::uint32_t index = 0; index < slot_count_; ++index) {
-  if (!scope || slot_state_is(slots_[index].state, SlotState::Terminal)) {
-   std::move(custody_).Install(gpu::TerminalCudaCustody::Share(std::move(slots_)), scope.status() == cudaSuccess ? cudaErrorUnknown : scope.status());
-   return;
-  }
- }
- for (std::uint32_t index = 0U; index < slot_count_; ++index) {
-  Slot& slot = slots_[index];
-  release_upload(slot.masks);
-  release_upload(slot.runs);
-  release_upload(slot.points);
-  release_upload(slot.edges);
-  release_upload(slot.brush);
-  if (scope) {
+ auto scope = cuda_.scope();
+ settle_slots(scope);
+ auto slots = std::span(slots_.get(), slot_count_);
+ const bool settled = scope && std::ranges::all_of(slots, [](const Slot& slot) { return slot_state_is(slot.state, SlotState::Free); });
+ if (settled) {
+  for (auto& slot : slots) {
+   release_upload(slot.masks, scope);
+   release_upload(slot.runs, scope);
+   release_upload(slot.points, scope);
+   release_upload(slot.edges, scope);
+   release_upload(slot.brush, scope);
    destroy_live_cuda_event(scope, slot.ready);
    destroy_live_cuda_stream(scope, slot.stream);
    free_live_cuda_allocation(scope, slot.rgba);
   }
-  slot.ready = nullptr;
-  slot.stream = nullptr;
-  slot.rgba = 0U;
-  slot.pitch = 0U;
-  slot.packed.reset();
  }
- slots_.reset();
+ if (!settled || !scope) std::move(custody_).Install(gpu::TerminalCudaCustody::Share(std::move(slots_)), scope.status() == cudaSuccess ? cudaErrorUnknown : scope.status());
 }
 }  // namespace mmltk::backend::media::live

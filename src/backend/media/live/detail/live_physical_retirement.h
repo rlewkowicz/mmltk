@@ -3,9 +3,10 @@
 #include <utility>
 namespace mmltk::backend::media::live {
 template <class Handle, class Release>
-[[nodiscard]] cudaError_t retire_live_local_handle(Handle& handle, const Handle empty, Release&& release) noexcept {
- const Handle owned = std::exchange(handle, empty);
- if (owned == empty) return cudaSuccess;
- return std::forward<Release>(release)(owned);
+[[nodiscard]] cudaError_t release_live_cuda_handle(Handle& handle, Release&& release) noexcept {
+ if (handle == Handle{}) return cudaSuccess;
+ const auto status = std::forward<Release>(release)(handle);
+ if (status == cudaSuccess) handle = Handle{};
+ return status;
 }
 }  // namespace mmltk::backend::media::live

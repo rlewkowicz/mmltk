@@ -2,6 +2,7 @@
 #include "src/backend/media/capture/capture_types.h"
 #include "src/backend/media/live/live_frame_id.h"
 #include "src/frameworks/gpu/cuda/cuda_device_scope.h"
+#include "src/frameworks/gpu/cuda/cuda_high_water_allocation.h"
 #include "src/frameworks/gpu/cuda/resource_owner_command_authority.h"
 #include "src/backend/media/live/live_capture.h"
 #include <cuda.h>
@@ -77,16 +78,17 @@ public:
  // A refused allocation owns no device work. Other errors retain their ordinary
  // terminal meaning, including failures while unwinding prepared allocations.
  [[nodiscard]] cudaError_t Allocation(cudaError_t status);
- void PreparePinned(gpu::PinnedHostBuffer&, std::size_t bytes);
+ [[nodiscard]] bool TryPrepareSettledPinned(gpu::PinnedHostBuffer&, std::size_t bytes);
  [[nodiscard]] cudaError_t status() const noexcept { return first_status_; }
 
 private:
  explicit LiveCudaCommandScope(const LivePhysicalCudaContext& context) noexcept;
  const LivePhysicalCudaContext* context_ = nullptr;
  gpu::ResourceOwnerCommandScope command_{};
- gpu::CudaDeviceScope device_{gpu::CudaDeviceOwner{}};
  cudaError_t first_status_ = cudaSuccess;
  bool nested_ = false;
+ bool finalizing_ = false;
+ gpu::CudaDeviceScope device_{gpu::CudaDeviceOwner{}};
  bool owns_active_context_ = false;
  friend class LivePhysicalCudaContext;
 };
@@ -118,6 +120,9 @@ private:
 [[nodiscard]] inline std::optional<SlotState> retire_live_slot(LiveCudaCommandScope& scope, std::atomic<std::uint32_t>& state, const cudaStream_t stream) noexcept {
  bool synchronized = static_cast<bool>(scope);
  if (scope && stream != nullptr) synchronized = scope.Record(cudaStreamSynchronize(stream)) == cudaSuccess;
+ // The composing stream belongs to the acquired reader. Settling the upload
+ // stream permits that reader to return its slot after admission closes.
+ if (slot_state_is(state, SlotState::Acquired)) return std::nullopt;
  if (!claim_live_slot_retirement(state)) return std::nullopt;
  return synchronized ? SlotState::Free : SlotState::Terminal;
 }

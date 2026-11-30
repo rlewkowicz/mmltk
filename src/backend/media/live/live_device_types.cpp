@@ -1,4 +1,6 @@
 #include "detail/live_device_types.h"
+#include "detail/live_physical_retirement.h"
+#include "src/frameworks/gpu/cuda/cuda_error.h"
 #include "src/frameworks/gpu/memory/pinned_host_buffer.h"
 import mmltk.common.logging.mmltk_logging;
 namespace mmltk::backend::media::live {
@@ -20,9 +22,15 @@ LiveRetainedCudaStorage::~LiveRetainedCudaStorage() noexcept {
  gpu::CudaDeviceScope scope(gpu::CudaDeviceOwner{device_, status_.get(), [](void* context, cudaError_t failure) noexcept { static_cast<LiveCudaReleaseStatus*>(context)->record(failure); }});
  auto failure = scope.status();
  if (scope) {
-  if (handles.event && (failure = cudaEventDestroy(handles.event)) == cudaSuccess) handles.event = nullptr;
-  if (failure == cudaSuccess && handles.stream && (failure = cudaStreamDestroy(handles.stream)) == cudaSuccess) handles.stream = nullptr;
-  if (failure == cudaSuccess) failure = handles.allocation.ReleaseAll([](void* address) { return cudaFree(address); }).failure;
+  const auto remember = [&](cudaError_t status) {
+   if (failure == cudaSuccess && status != cudaSuccess) {
+    failure = status;
+    status_->record(failure);
+   }
+  };
+  remember(release_live_cuda_handle(handles.event, cudaEventDestroy));
+  remember(release_live_cuda_handle(handles.stream, cudaStreamDestroy));
+  remember(handles.allocation.ReleaseAll(cudaFree).failure);
  }
  failure = scope.FinalizeStatus(failure);
  if (failure != cudaSuccess) {
@@ -44,25 +52,26 @@ gpu::ResourceOwnerCommandScope LivePhysicalCudaContext::EnterCommand() const noe
 LiveCudaCommandScope::LiveCudaCommandScope(const LivePhysicalCudaContext& context) noexcept
     : context_(&context),
       command_(context.EnterCommand()),
-      device_(command_ && !(detail::active_live_cuda_context.worker == context.command_.worker_identity() && detail::active_live_cuda_context.owner == context.device_.context &&
-                            detail::active_live_cuda_context.device == context.device_.device)
-               ? context.device_
-               : gpu::CudaDeviceOwner{},
-       context.api_),
       nested_(command_ && detail::active_live_cuda_context.worker == context.command_.worker_identity() && detail::active_live_cuda_context.owner == context.device_.context &&
-              detail::active_live_cuda_context.device == context.device_.device) {
+              detail::active_live_cuda_context.device == context.device_.device),
+      device_(command_ && !nested_ ? gpu::CudaDeviceOwner{context.device(), this, [](void* owner, cudaError_t failure) noexcept {
+               auto& scope = *static_cast<LiveCudaCommandScope*>(owner);
+               // FinalizeStatus returns the first restoration error even if the
+               // retry reports a different terminal error to the resource worker.
+               if (!scope.finalizing_) static_cast<void>(scope.Record(failure));
+              }} : gpu::CudaDeviceOwner{}, context.api_) {
  if (!command_ || (!nested_ && !device_)) {
-  first_status_ = device_.status() == cudaSuccess ? cudaErrorNotPermitted : device_.status();
-  context.Record(first_status_);
+  static_cast<void>(Record(device_.status() == cudaSuccess ? cudaErrorNotPermitted : device_.status()));
  } else if (!nested_) {
   detail::active_live_cuda_context = {context.command_.worker_identity(), context.device_.context, context.device_.device};
   owns_active_context_ = true;
  }
 }
 LiveCudaCommandScope::~LiveCudaCommandScope() noexcept {
+ finalizing_ = true;
  const cudaError_t status = nested_ ? first_status_ : device_.FinalizeStatus(first_status_);
  if (owns_active_context_) detail::active_live_cuda_context = {};
- if (context_ != nullptr) context_->Record(status);
+ static_cast<void>(Record(status));
 }
 LiveCudaCommandScope::operator bool() const noexcept { return static_cast<bool>(command_) && (nested_ || static_cast<bool>(device_)) && first_status_ == cudaSuccess; }
 cudaError_t LiveCudaCommandScope::Record(const cudaError_t status) noexcept {
@@ -77,28 +86,24 @@ cudaError_t LiveCudaCommandScope::Allocation(const cudaError_t status) {
  if (context_->permit_capacity_refusal_ && status == cudaErrorMemoryAllocation) throw std::bad_alloc{};
  return Record(status);
 }
-void LiveCudaCommandScope::PreparePinned(gpu::PinnedHostBuffer& buffer, std::size_t bytes) {
- if (context_->permit_capacity_refusal_) {
-  if (!buffer.try_ensure_bytes(bytes)) throw std::bad_alloc{};
- } else
-  buffer.ensure_bytes(bytes);
+bool LiveCudaCommandScope::TryPrepareSettledPinned(gpu::PinnedHostBuffer& buffer, std::size_t bytes) {
+ try {
+  return buffer.try_ensure_settled_bytes(bytes);
+ } catch (const gpu::CudaError& error) {
+  static_cast<void>(Record(error.status()));
+  return false;
+ }
 }
 void synchronize_live_cuda_stream(LiveCudaCommandScope& scope, const cudaStream_t stream) noexcept {
  if (stream != nullptr) static_cast<void>(scope.Record(cudaStreamSynchronize(stream)));
 }
 void destroy_live_cuda_event(LiveCudaCommandScope& scope, cudaEvent_t& event) noexcept {
- if (event == nullptr) return;
- static_cast<void>(scope.Record(cudaEventDestroy(event)));
- event = nullptr;
+ static_cast<void>(scope.Record(release_live_cuda_handle(event, cudaEventDestroy)));
 }
 void destroy_live_cuda_stream(LiveCudaCommandScope& scope, cudaStream_t& stream) noexcept {
- if (stream == nullptr) return;
- static_cast<void>(scope.Record(cudaStreamDestroy(stream)));
- stream = nullptr;
+ static_cast<void>(scope.Record(release_live_cuda_handle(stream, cudaStreamDestroy)));
 }
 void free_live_cuda_allocation(LiveCudaCommandScope& scope, CUdeviceptr& allocation) noexcept {
- if (allocation == 0U) return;
- static_cast<void>(scope.Record(cudaFree(reinterpret_cast<void*>(allocation))));
- allocation = 0U;
+ static_cast<void>(scope.Record(release_live_cuda_handle(allocation, [](CUdeviceptr address) { return cudaFree(reinterpret_cast<void*>(address)); })));
 }
 }  // namespace mmltk::backend::media::live

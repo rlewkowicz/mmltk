@@ -89,6 +89,7 @@ function(mmltk_add_backend_media_live_tests)
         ${CMAKE_CURRENT_FUNCTION_LIST_DIR}/tests/screen_frame_transfer.test.cpp
         ${CMAKE_CURRENT_FUNCTION_LIST_DIR}/../capture/tests/screen_capture.test.cpp)
     mmltk_register_private_headers(mmltk_backend_media_live_tests
+        ${CMAKE_CURRENT_FUNCTION_LIST_DIR}/tests/support/live_release_fault.h
         ${CMAKE_CURRENT_FUNCTION_LIST_DIR}/../capture/tests/support/observed_screen.h)
     target_link_libraries(
         mmltk_backend_media_live_tests PRIVATE
@@ -101,6 +102,7 @@ function(mmltk_add_backend_media_live_tests)
         CUDA::cudart)
     target_link_options(mmltk_backend_media_live_tests PRIVATE
         "LINKER:--wrap=cudaEventSynchronize" "LINKER:--wrap=cudaEventDestroy"
+        "LINKER:--wrap=cudaStreamDestroy" "LINKER:--wrap=cudaFree"
         "LINKER:--wrap=cudaGraphicsGLRegisterImage" "LINKER:--wrap=cudaGraphicsUnregisterResource"
         "LINKER:--wrap=eglMakeCurrent" "LINKER:--wrap=eglGetProcAddress"
         "LINKER:--wrap=glCheckFramebufferStatus" "LINKER:--wrap=cudaLaunchHostFunc" "LINKER:--wrap=cudaStreamSynchronize"

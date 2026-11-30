@@ -1,4 +1,5 @@
 #include "src/backend/media/live/detail/screen_frame_transfer.h"
+#include "src/backend/media/live/tests/support/live_release_fault.h"
 #include "src/backend/media/live/live_session_controller.h"
 #include <cuda_gl_interop.h>
 #include <EGL/egl.h>
@@ -21,6 +22,7 @@
 #include <array>
 #include <filesystem>
 #include <memory>
+#include <optional>
 #include <string>
 #include <utility>
 #include <vector>
@@ -64,10 +66,8 @@ extern "C" EGLBoolean __wrap_eglMakeCurrent(EGLDisplay display, EGLSurface draw,
  return __real_eglMakeCurrent(display, draw, read, context);
 }
 extern "C" cudaError_t __real_cudaEventSynchronize(cudaEvent_t);
-extern "C" cudaError_t __real_cudaEventDestroy(cudaEvent_t);
 extern "C" GLenum __real_glCheckFramebufferStatus(GLenum);
 extern "C" cudaError_t __wrap_cudaEventSynchronize(cudaEvent_t event) { return consume_fault(TransferFault::Completion) ? cudaErrorUnknown : __real_cudaEventSynchronize(event); }
-extern "C" cudaError_t __wrap_cudaEventDestroy(cudaEvent_t event) { return consume_fault(TransferFault::Release) ? cudaErrorInvalidResourceHandle : __real_cudaEventDestroy(event); }
 extern "C" GLenum __wrap_glCheckFramebufferStatus(GLenum target) { return consume_fault(TransferFault::Framebuffer) ? GL_FRAMEBUFFER_INCOMPLETE_ATTACHMENT : __real_glCheckFramebufferStatus(target); }
 namespace mmltk::backend::media::live {
 namespace {
@@ -198,7 +198,9 @@ TEST_CASE("Screen destination and issuing stream survive the caller through phys
   REQUIRE_FALSE(slot);
   REQUIRE_FALSE(issued.expired());
   source.source.request_stop();
-  if (operation != TransferFault::Authority) fault = operation;
+  std::optional<test_support::LiveReleaseFault> release;
+  if (operation == TransferFault::Release) release.emplace(test_support::LiveReleaseFault::Operation::Event);
+  else if (operation != TransferFault::Authority) fault = operation;
   const auto settled = operation == TransferFault::Authority ? transfer.lose_authority(cudaErrorNotPermitted) : transfer.settle();
   CHECK(settled.ok() == (operation != TransferFault::Completion && operation != TransferFault::Authority));
   CHECK(issued.expired() == settled.ok());
@@ -210,6 +212,7 @@ TEST_CASE("Screen destination and issuing stream survive the caller through phys
   CHECK(transfer.close().message == closed.message);
   CHECK(transfer.settle().code == closed.code);
   CHECK(transfer.submit({}, crop, {}).code == (closed.ok() ? capture::StatusCode::kNotRunning : closed.code));
+  if (release) CHECK(release->attempts() == 1U);
   CHECK(retirement.fact().reservations == 0);
   if (operation == TransferFault::Completion) CHECK(closed.message == settled.message);
   if (operation == TransferFault::Release) CHECK(closed.message.find("release screen completion event") != std::string::npos);

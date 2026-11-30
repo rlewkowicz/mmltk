@@ -10,6 +10,7 @@
 #include "src/common/io/scoped_fd.h"
 #include "src/common/system/numa_memory.h"
 #include "src/frameworks/gpu/cuda/device_execution.h"
+#include "src/frameworks/gpu/cuda/cuda_error.h"
 #include "src/frameworks/gpu/cuda/terminal_cuda_retirement_owner.h"
 namespace mmltk::frameworks::gpu {
 namespace {
@@ -62,6 +63,14 @@ std::unique_ptr<PinnedHostBuffer> PinnedHostBuffer::ForCurrentDevice(bool portab
 }
 void PinnedHostBuffer::ensure_bytes(std::size_t bytes) { static_cast<void>(Grow(bytes, false)); }
 bool PinnedHostBuffer::try_ensure_bytes(std::size_t bytes) { return Grow(bytes, true); }
+bool PinnedHostBuffer::try_ensure_settled_bytes(std::size_t bytes) {
+ if (bytes > capacity_bytes()) ensure_cuda_ok(static_cast<cudaError_t>(ReleaseSettled()), "release settled pinned host pages for growth");
+ try {
+  return try_ensure_bytes(bytes);
+ } catch (const std::bad_alloc&) {
+  return false;
+ }
+}
 bool PinnedHostBuffer::Grow(std::size_t bytes, bool permit_refusal) {
  if (state_->unsafe || !retention_->terminal->admission_open()) throw std::runtime_error("pinned host custody is unproved");
  if (bytes <= capacity_bytes()) return true;
@@ -118,8 +127,10 @@ CUresult PinnedHostBuffer::Release(bool synchronize) noexcept {
   return CUDA_ERROR_UNKNOWN;
  }
  CUresult result = CUDA_SUCCESS;
+ // Retire after the context scope finishes so a second failure restoring the
+ // caller cannot replace the original synchronization or unregister result.
+ CudaContextScope scope({}, operations_.context);
  try {
-  CudaContextScope scope({this, [](void* owner) noexcept { static_cast<PinnedHostBuffer*>(owner)->Quarantine(cudaErrorUnknown); }}, operations_.context);
   scope.Run([&] {
    scope.Select(state_->context);
    if (synchronize) result = operations_.synchronize(operations_.context.context);
@@ -129,7 +140,9 @@ CUresult PinnedHostBuffer::Release(bool synchronize) noexcept {
    state_->registered = false;
    log("unregistered");
   });
- } catch (...) { result = CUDA_ERROR_UNKNOWN; }
+ } catch (...) {
+  if (result == CUDA_SUCCESS) result = scope.status() == CUDA_SUCCESS ? CUDA_ERROR_UNKNOWN : scope.status();
+ }
  if (result != CUDA_SUCCESS) {
   Quarantine(static_cast<cudaError_t>(result));
   return result;
