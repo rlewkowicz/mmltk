@@ -105,7 +105,8 @@ Raw frames provide the preview until an enabled model produces results. Each
 analyzed image retains the exact source pixels paired with its detections.
 Editing a monitor region previews the whole screen and pauses inference while
 retaining the model. Applying or cancelling resumes crop-local products on
-the same capture session.
+the same capture session. Stopping Live preserves the last processed image and
+its paired annotations for editing and upscaling.
 
 Rust/Iced provides responsive themed workflows, retained interaction state, and
 operation-local progress. A bounded history in frontend memory retains warnings

@@ -50,10 +50,12 @@ See [build and cache details](docs/build.md) for prerequisites, tool ownership,
 generated bindings, and reusable state.
 
 To capture your screen, open **Live**, click **Start Live** and choose a monitor
-in the desktop prompt. Drag the crop to the part you want and click **Apply**.
-Choose **Video device** before starting to use a camera. The
-[Live guide](docs/gui-interaction.md#live-capture-and-analysis) covers exact crop
-sizes, analysis and opening the result in Annotate.
+in the desktop prompt. In the Live preview, drag or resize the centered crop
+and click **Apply**. To run detection, choose a pretrained model and engine
+and turn on **Enable model**. You can keep watching the raw capture while the
+model gets ready. Choose **Video device** before starting to use a camera.
+The [Live guide](docs/gui-interaction.md#live-capture-and-analysis) covers frame
+rate, overlays and opening the last processed image in Annotate.
 
 ## Training, validation, and prediction
 

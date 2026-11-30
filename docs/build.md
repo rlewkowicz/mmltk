@@ -409,7 +409,7 @@ These are the default repository-local locations:
 | `.cache/buildkit` | Exported image-build caches |
 | `.cache/image-fingerprints`, `.cache/locks` | Verified identities and mutation locks |
 | `.cache/tests/rfdetr` | RF-DETR test assets and derived artifacts |
-| `.cache/mmltk/weights` | Shared canonical detector and original encoder assets; see [model asset cache](#model-asset-cache) |
+| `.cache/mmltk/weights`, `.cache/mmltk/engines` | Canonical detector and original encoder assets, plus prepared ONNX and TensorRT bundles. See [model asset cache](#model-asset-cache). |
 | `.cache/benchmark-dataset/v1` | Persistent benchmark source archives, JPEGs, indexes, and completion metadata; see [cache ownership](benchmark-datasets.md#persistent-cache-and-publication) |
 | `output/` | Repository-root product artifacts; automatic workflow roots and explicit destinations follow [workflow output policy](rfdetr-workflows.md#run-output-directories) |
 | `build/release`, `build/browser-app` | Staged package and canonical browser bundle |
@@ -455,6 +455,24 @@ entry is removed before replacement. Failed or cancelled staging never becomes
 the canonical asset. Encoder selection is typed by backbone and cannot substitute
 for detector-weight selection. Multiple presets sharing a backbone reuse one
 original source file.
+
+Live and Export reuse prepared bundles under
+`.cache/mmltk/engines/{onnx,tensorrt}/<key>/`. Each directory contains
+`model.onnx` or `model.engine`, its class companion when present, and an
+`integrity` record covering both. The v1 key includes the input digest, preset,
+resolution and class descriptors. ONNX adds opset and simplification settings.
+TensorRT adds the device identity and capability, TensorRT/CUDA versions and
+precision policy. A compatible existing v1 entry can be reused directly.
+[Preparation and cache keys](../src/controller/subsystems/export/export_system.cpp) · [TensorRT compatibility](../src/backend/ml/runtime/tensorrt_runtime.cpp)
+
+Model acquisition retains the verified file identity, digests and class
+information. Conversion keeps this evidence for the original input and for
+each selected output through activation or publication. Cache verification
+hashes a single opened directory generation. A per-key cross-process lock
+settles a hit or atomic replacement against the current named files. Costly
+hashing and conversion happen outside that lock. A cancelled or competing
+writer preserves the valid published bundle.
+[Class artifact admission](../src/backend/models/rfdetr/core/class_artifact.cpp) · [Bundle verification and publication](../src/controller/services/artifact_store.cpp)
 
 The [CLI launch service](../src/controller/services/training/train_command.cpp)
 validates scratch admission before acquisition, verifies any supplied resolved

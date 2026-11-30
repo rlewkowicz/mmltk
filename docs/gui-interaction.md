@@ -185,11 +185,12 @@ through the shared transition. Late progress cannot revive work or undo cancella
 
 ## Live capture and analysis
 
-Live defaults to **Screen** with analysis off. **Start Live** opens the desktop
-monitor chooser and requests one monitor at 30 fps with its cursor hidden. The
-full monitor appears in the Live workspace. For a V4L2 camera, select **Video
-device** before Start. It uses the requested viewport dimensions and opens
-directly in the processing view. Stop Live before changing inputs.
+Live defaults to **Screen**, **Source controlled** frame rate and **Enable model**
+off. **Start Live** opens the desktop chooser for one monitor with its cursor
+hidden. After consent, the whole monitor appears in the Live workspace, where
+you select the region. For a V4L2 camera, choose **Video device** before Start.
+It requests the viewport dimensions and opens directly in the processing view.
+Stop Live to switch input sources.
 
 1. The initial screen crop is centered and measures 640 × 640 pixels. Each dimension
    clamps to the monitor and the capture capacity. Drag the interior to move
@@ -211,20 +212,36 @@ with its own centered crop. Iced draws the shade, border and handles over
 the preview, keeping captured pixels and model input clean.
 [Live page](../src/frontend/iced/src/view/live.rs) · [Crop editor](../src/frontend/iced/src/view/live/crop_editor.rs)
 
-**Analyze captured frames**, **Skeletons** and **Joint uncertainty** use
-Predict's model and settings. Prepare an ONNX or TensorRT artifact on the
-capture device before Start. The run keeps that configuration when region
-editing pauses and resumes analysis. Stop and restart to use new model
-settings. A completed crop keeps clean pixels and paired analysis, including
-a valid result with zero detections. A provider
-startup failure with settled resources leaves the previous completed image
-available for another Start and reports the cause in Status.
+**Frame rate** follows the source by default. A source that advertises a rate
+adds buttons for the full rate and half rate. **Set cap** accepts a positive
+integer, decimal or fraction such as `30000/1001`. You can change the cap during
+capture. The card shows the negotiated rate when the source reports one.
+With no advertised source rate, **Source controlled** and the custom cap
+remain available.
+
+In **Pretrained model**, choose a preset or **Custom artifact**, then select
+**Native** (the default), **ONNX** or **TensorRT** and turn on **Enable model**.
+Live has its own saved model, engine, confidence and overlay settings. It acquires
+the weights and prepares compatible artifacts automatically on the Live device.
+You can switch models or engines during capture. Raw capture stays visible
+during preparation. Model errors appear in **Status** while raw capture continues.
+Once a result is ready, Live shows the exact crop used for inference together
+with its detections. Switching the model off restores raw capture. Re-enabling
+the same ready engine or finishing a crop edit reuses it.
+[Supported model inputs](rfdetr-workflows.md#shared-weights-selection)
+
+**Confidence**, **Labels** and **Boxes** control the displayed detections.
+Segmentation adds **Masks**. Keypoint models add **Skeletons** and **Joint
+uncertainty**. Changing these controls redraws retained results and preserves
+the underlying objects. A model can also return a completed frame with zero
+detections.
 
 **Upscale** takes the selected Live input. **Open in Annotation** imports
-the drawn raw or upscaled image with its crop-local objects, masks and named
-joints. After Stop, both actions can use the last processed crop. An accepted
-Upscale result stays selected while the matching Live frame and document are
-retained, including between browser draws.
+the drawn raw or upscaled image with its crop-local objects and named joints.
+Opening the result materializes editable masks in Annotation and includes
+objects hidden by the display settings. After Stop, both actions can use the
+last processed crop. An accepted Upscale result stays selected while the
+matching Live frame and document are retained, including between browser draws.
 [Product selection](../src/frontend/iced/src/view_model/presentation.rs)
 · [Native capture ownership](architecture.md#live-capture)
 
@@ -604,11 +621,16 @@ never proves GPU completion.
 | Annotation | Copied clean baseline and immutable scene planes | Fused raster finalization |
 | Predict | Latest pixels/annotations and owned preview | Fused visual-runtime finalization |
 | Validate | Six captures, progressive/displayed selection | Fused reusable atlas/detail |
-| Live | Composite lease and clean output | Receiver copy; same-device final storage where admitted |
+| Live | Clean captured pixels and paired semantic output | Composes the selected raw or analyzed input and its display overlays |
 | Upscale | Copied clean/semantic input, document, derived cache | Fused selected-result finalization |
 
-Raw pools: Explore 3, Upscale 4, others 2, including inactive results; Validation
-captures are separate. Foreground graphics owns two persistent display buffers,
+Explore's raw pool has three slots, Live and Upscale have four each, and the
+other producers have two. These pools retain inactive results. Validation
+captures are separate. In Live the slots
+can hold an older reader, a committed crop, a displayed preview and its next
+replacement. [Live receiver](../src/controller/subsystems/live/native_live_algorithm.cpp)
+
+Foreground graphics owns two persistent display buffers,
 reused across selection; growth/replacement retains older backing through readers.
 Raw reads and browser acquisition protect distinct storage. Clean-only same-device
 work may alias final storage when lifetimes permit; otherwise independent raw

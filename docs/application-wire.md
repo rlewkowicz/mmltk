@@ -151,18 +151,25 @@ owns ordering and retained component behavior.
 
 ## Live capture and frame geometry
 
-`LiveStart` projects a source choice, requested extent and frame rate. `Screen`
+`LiveStart` projects a source choice, requested extent and rational rate cap.
+A zero numerator leaves cadence with the source. `Screen`
 gets its dimensions from the authorized stream. `VideoDevice` requires a valid
-requested extent. The logical `LiveSnapshot` includes the source, mode
-(Selecting, Editing or Processing), capture session and coordinate generation,
-oriented source extent, maximum crop size, default and committed rectangles,
-and pending-edit state. `BeginCropEdit`, `ApplyCrop` and `CancelCropEdit` are
+requested extent. `LiveSnapshot` reports source and negotiated cadence separately.
+Its capture facts include Selecting, WaitingForSource, Editing, Processing and
+Failed modes, the session and coordinate generation, oriented source extent,
+maximum crop size, and default and committed rectangles. The snapshot also
+reports pending edits, model phase and preparation progress. A ready model
+identifies the admitted selection, engine, task, generation and mask/keypoint
+capabilities. Persisted model, rate and overlay edits use Live's own settings
+fields. `BeginCropEdit`, `ApplyCrop` and `CancelCropEdit` are
 ordinary intents. Apply carries the rectangle and its session/generation.
 A stale identity or out-of-bounds rectangle preserves the committed crop.
 [Live endpoints and snapshots](../src/controller/subsystems/live/live_system.h) · [Capture declarations](../src/backend/media/live/live_capture.h)
 
 The graphics channel pairs each completed image with `LiveImageMetadata`.
-Its `capture` member records which source, session, coordinate generation and
+Its `analyzed` flag distinguishes completed analysis with zero detections
+from raw capture. The model generation identifies the analysis attached to
+the image. Its `capture` member records which source, session, coordinate generation and
 oriented monitor rectangle supplied those pixels. A preview samples the full
 monitor and can fit it into a smaller output. A processed screen frame has
 crop-sized `VisualFrame.extent` and zero-origin content. Labels, masks,

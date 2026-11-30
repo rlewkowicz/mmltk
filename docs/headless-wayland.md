@@ -22,24 +22,29 @@ wrap the acceptance executable inside the private compositor session.
 
 ## Live monitor consent
 
-Weston supplies the GPU-rendered output for Firefox. The ordinary
-[`workspace_wayland_workflows` screen cases](validation.md#live-screen-capture)
-supply their own D-Bus portal and patterned PipeWire source, including when
-the application window is visible on the host.
+Routine screen acceptance runs unattended. On the private Weston output,
+`workspace_wayland_workflows` starts a private D-Bus ScreenCast portal and
+a patterned PipeWire monitor. The fixture grants the monitor request. The
+packaged client then drags and resizes the crop inside Live, switches engines
+and opens retained products. The harness checks the submitted canvas pixels
+against the fixture, including crop handles, mask overlays and Annotation
+draws. The same private monitor is used if these ordinary cases run in a
+visible host window. [Screen profiles and focused commands](validation.md#live-screen-capture)
 
-To exercise the desktop's chooser, run the hidden case from an active Wayland
-session with its [session bus](commands.md#desktop-options-and-environment)
-and select one monitor when prompted.
+To exercise a real desktop portal separately, run the optional hidden case
+from an active Wayland session with its session bus and select one monitor
+when prompted. Live then edits the crop inside its preview.
+[Desktop environment](commands.md#desktop-options-and-environment)
 
 ```sh
 ./mmltk --test workspace-wayland -- workspace_wayland_screen_portal
 ```
 
-The case allows up to 120 seconds at the initial chooser stage. It checks
-the authorized session, actual transport, preview and crop draws, and closure
-on Stop while the application is still running. It omits screen-content pixel
-samples for this host observation. The private monitor supplies the independent
-pixel reference. [Harness](../src/acceptance/tests/wayland/session.cpp) · [Screen evidence](logging.md#live-screen-capture-evidence)
+After consent the case checks the authorized session, negotiated transport,
+preview and crop draws, completed Native/ONNX/TensorRT results and portal
+closure on Stop while the application is still running. It records geometry
+and draw identities without sampling desktop pixels.
+[Harness](../src/acceptance/tests/wayland/session.cpp) · [Screen evidence](logging.md#live-screen-capture-evidence)
 
 ## Preflight and supervisor fixtures
 

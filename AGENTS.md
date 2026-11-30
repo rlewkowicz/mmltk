@@ -529,6 +529,8 @@ editing. Native domain facts belong in canonical C++26 declarations projected
 into generated typed Rust; handwritten Rust/Iced owns presentation and
 interaction. Do not duplicate native facts. Validate rendered behavior against
 requirements; constructing UI code alone is insufficient acceptance evidence.
+For routine screen acceptance, use the [unattended Wayland monitor fixture](docs/validation.md#live-screen-capture).
+The [desktop monitor consent case](docs/headless-wayland.md#live-monitor-consent) is opt-in.
 
 ## Polling and Events
 

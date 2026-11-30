@@ -640,6 +640,8 @@ shutdown waits. The packaged Wayland harness currently uses these deadlines:
 | Browser startup | 20 seconds |
 | Ordinary interaction progress | 6 seconds |
 | Native work progress | 15 seconds |
+| Screen workflow center-crop and ONNX/TensorRT preparation stages | 10 minutes |
+| Optional desktop monitor chooser | 120 seconds |
 | Failure settlement | 5 seconds |
 | Application shutdown | 15 seconds |
 
@@ -660,13 +662,14 @@ must precede ordinary Cargo arguments:
 | Browser selector | Behavior |
 | --- | --- |
 | No prefix | Run all JavaScript cases, then the ordinary Cargo selections; Cargo filters apply to both Rust invocations |
-| `--js-test-name-pattern PATTERN` | Filter JavaScript case names while retaining both ordinary Rust invocations and any following Cargo arguments |
+| `--js-test-name-pattern PATTERN` | Run only matching JavaScript cases |
 | `--rust-package PACKAGE` | Omit JavaScript and select `mmltk-browser-app`, `iced_plot`, or `iced_aw` |
 
 The two prefixes are mutually exclusive. `iced_aw` always retains its existing
 `--lib --no-default-features --features number_input,selection_list` selection.
-For example, the JavaScript `probe` command above still runs the ordinary Rust
-suites; the `iced_plot --doc` command selects only that package's doctests.
+The JavaScript `probe` command selects matching Node cases. The
+`iced_plot --doc` command selects that package's doctests.
+[Browser test commands](../src/frontend/iced/CMakeLists.txt)
 `headless-compositor` accepts a command after `--` and owns its runtime.
 `log-query-tool` accepts one or more `Class.test_method` selectors after `--`;
 with none it runs ordinary discovery. `-- --list-tests` lists its native cases;
@@ -798,7 +801,7 @@ standalone evidence-audit cases also live in this executable.
 | --- | --- |
 | `workspace_wayland_retained` | One H2D: Dataset disclosures/input, real Cancel/restart, capacity growth, integer typing/paste, cached/held-miss gallery/detail returns, Detail-open resize both orientations, augmentation retention, fractional/wrapped/partial rows, wide/tall layouts, native labels/semantics, light/dark copy, Annotate layout/long lists, FPS, rapid changes, SIGINT |
 | `workspace_wayland_sparse` | One H2D: physical compiled slot IDs across holes, exact range editing, gallery/detail selection |
-| `workspace_wayland_workflows` | Five ordinary H2D lifetimes cover Train/Validate/Predict/Export with video Pause/Resume/EOF/Stop and export cancellation, resized-canvas failure with manual recovery and completed training, keypoints with video-device Live, private screen capture and pending-permission Stop. Screen DMA-BUF depends on hardware and scratch/Resume requires explicit encoder evidence. Each lifetime ends with SIGINT. |
+| `workspace_wayland_workflows` | Separate H2D lifetimes cover Train/Validate/Predict/Export, video Pause/Resume/EOF/Stop, export cancellation, resized-canvas recovery, keypoints with video-device Live, and the [unattended screen profiles](#live-screen-capture). Screen DMA-BUF depends on hardware and scratch/Resume requires explicit encoder evidence. Each lifetime ends with SIGINT. |
 | `workspace_wayland_dpi` | One H2D, scale 1.5: Dataset fixtures, theme/copy, rapid changes |
 | `workspace_wayland_terminal` | Two H2D: real window close and abrupt peer loss after Annotation edit, completed draw, independent redraw |
 | `workspace_wayland_probe_recovery` | Four H2D: startup-latched allocation/reset/begin/end probe failures, exact-content recovery, final pixels/semantics |
@@ -806,7 +809,6 @@ standalone evidence-audit cases also live in this executable.
 | `workspace_wayland_gdr` | One optional GDR lifetime; absent hardware explicitly skips |
 | `workspace_wayland_screen_portal` | Hidden interactive case for a [visible desktop and real monitor consent](headless-wayland.md#live-monitor-consent) |
 
-The ordinary profiles use 17 host lifetimes with the H2D data loader.
 Compatible scenarios reuse browsers. Startup-latched settings and destructive
 exits require separate lifetimes.
 Window-close uses lifecycle diagnostics without probes. Quiet scenarios retain
@@ -837,7 +839,7 @@ workflow models keep default Stretch. Geometry evidence is specific to that choi
 | [browser_audit.cpp](../src/acceptance/tests/wayland/browser_audit.cpp) | Interaction, displayed geometry, rendered UI |
 | [surface_audit.cpp](../src/acceptance/tests/wayland/surface_audit.cpp) | Allocation/acquisition/draw/settlement ledger |
 | [pixel_audit.cpp](../src/acceptance/tests/wayland/pixel_audit.cpp) | Independent native/browser pixel joins |
-| [screen_audit.cpp](../src/acceptance/tests/wayland/screen_audit.cpp) | Portal closure, actual capture transport, processing input and provider calls joined to exact settled GPU draws |
+| [screen_audit.cpp](../src/acceptance/tests/wayland/screen_audit.cpp) | Portal closure, negotiated format, delivered buffer, GPU transfer, model result and receiver publication joined to each sampled draw |
 
 [audit](../src/acceptance/tests/wayland/audits.test.cpp) and [cursor](../src/acceptance/tests/wayland/artifact_cursor.test.cpp)
 cases exercise these owners. Malformed native JSON, overflow, truncation, or
@@ -870,10 +872,11 @@ ordinary actions/viewers, sibling CLI, and product systems:
 The [keypoint driver](../src/frontend/iced/src/integration_control/workflows/keypoints.rs)
 also exercises dataset compilation, named-joint Explore/Annotate edits and saved
 imports, training/validation OKS, ONNX export, Predict, and Upscale. It selects
-**Video device** explicitly for Live and covers
-capture-only and analyzed frames, valid zero detections, failed provider startup
-with retained output, model replacement/restart, incompatible-model refusal,
-clean imports, and derived products. Pixel checks require the current drawn
+**Video device** explicitly for Live. A confidence-filtered image retains its
+objects when opened in Annotation. A model with no foreground output slots
+produces a genuinely empty editable document. The same driver checks raw and
+analyzed frames, a model failure followed by fresh raw frames, replacement
+models, and clean or upscaled imports. Pixel checks require the current drawn
 frame, document epoch, and scene revision; model/settings admission settles
 before each dependent operation.
 
@@ -915,31 +918,40 @@ owns delivery/artifact families. Query one captured lifetime at a time.
 
 ### Live screen capture
 
-The `workspace_wayland_workflows` case runs the packaged production client
-against a private session bus, ScreenCast service and PipeWire monitor. The
-fixture supplies known pixels and can hold permission or change the monitor
-format while the browser is running.
-[Capture fixture](../src/backend/media/capture/tests/support/screen_capture_fixture.cpp) · [Rendered workflow](../src/frontend/iced/src/integration_control/workflows/live_screen.rs)
+The required unattended screen checks run the packaged client against a private
+session bus, ScreenCast portal and patterned PipeWire monitor. Use the workflow
+case to exercise the full group. For a focused retry, select one Catch section
+per invocation.
+
+```bash
+./mmltk --test workspace-wayland --headless-compositor -- workspace_wayland_workflows
+./mmltk --test workspace-wayland --headless-compositor -- workspace_wayland_workflows -c live-screen
+./mmltk --test workspace-wayland --headless-compositor -- workspace_wayland_workflows -c live-screen-masks
+```
 
 | Profile | What the harness verifies |
 | --- | --- |
-| `live-screen` | Shared-memory capture at high DPI, fitted preview and picker pixels, move/edge/corner drags, exact dimensions, Reset, Apply, Cancel, source resize, navigation and Stop. Crop-sized ONNX provider requests and raw/derived Annotation and Upscale draws use the selected input. |
+| `live-screen` | Continuous shared-memory capture at high DPI. Actual canvas samples verify fitted preview, handles, shade, move/resize, typed dimensions, Reset, Apply, Cancel, source resize and navigation. The same session exercises Native, ONNX and TensorRT on paired crops, source-controlled and half-rate negotiation, and incoming frames during preparation. Stop retains the crop for raw and upscaled Annotation draws. |
+| `live-screen-masks` | A stationary source and a known segmentation mask yield independently predictable blended pixels. Turning Masks off restores clean pixels for the same capture and model generation in a new displayed product. |
 | `live-screen-permission` | Stop while the desktop holds its Start response closes the pending request and session before a frame is published. |
 | `live-screen-dma` | A GBM producer on the CUDA device's DRM render node supplies linear single-plane XRGB8888 where supported. A missing node, unavailable allocation, or incompatible EGL/CUDA import records the capability or negotiated transport and skips DMA-BUF coverage. |
 
-The screen audit checks one monitor selection per private session, joins sampled
-draws to settled graphics submissions and native Live inputs, and checks every
-recorded provider call against a processing frame. A completed provider call
-also supplies three input samples for comparison with the monitor pattern.
-The hidden [desktop consent case](headless-wayland.md#live-monitor-consent) owns
-evidence for a real chooser and desktop-selected transport.
-[Screen evidence records](logging.md#live-screen-capture-evidence)
+The audit checks one monitor selection per private session. It joins each
+sampled draw to its settled graphics submission, physical input and applicable
+model generation, and checks every recorded provider call against a processing
+frame. The detection and mask fixtures also compare three sampled provider-input
+pixels with the monitor pattern. Long-session audit fixtures exercise rotated
+logs and delayed draw or transfer receipts beyond the in-memory history limit.
+The separate desktop chooser case is opt-in.
+[Capture fixture](../src/backend/media/capture/tests/support/screen_capture_fixture.cpp) · [Rendered workflow](../src/frontend/iced/src/integration_control/workflows/live_screen.rs) · [Screen evidence](logging.md#live-screen-capture-evidence) · [Desktop consent](headless-wayland.md#live-monitor-consent)
 
 The focused native suite covers portal cancellation, denial and loss,
 renegotiation, malformed buffers, rotation/flip and negative stride,
-stationary-monitor edits, refused storage growth and outstanding GPU reads.
-The controller suite covers edit admission, Stop, peer changes and retained
-products. Run them independently of packaged rendering.
+stationary-monitor edits, fractional and unknown cadence, refused storage growth,
+slow or failing inference, pending-input replacement, exact retained results
+and outstanding GPU reads. The controller suite covers independent model
+settings, edit admission, Stop, peer changes and retained products. Run these
+suites independently of packaged rendering.
 
 ```bash
 ./mmltk --test application-systems --executable mmltk_backend_media_live_tests

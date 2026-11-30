@@ -36,14 +36,15 @@ stop and join; systems retain admission, state, failures and events.
 
 | System | Mutable responsibility |
 | --- | --- |
-| [Settings](../src/controller/services/settings/settings_system.h) | Live settings and mutation admission; immutable shell-supplied CUDA inventory remains outside persisted preferences |
+| [Settings](../src/controller/services/settings/settings_system.h) | Application preferences and mutation admission, including each workflow's model and display choices |
 | [Settings store](../src/controller/services/settings/settings_store.h) | Parsing, repair, revision admission and durable writes; `SettingsLocation` owns path bytes across worker calls |
 | [Dataset](../src/controller/subsystems/system/dataset_system.cpp) | Captured compile/inspect requests, cancellation and retained `ArtifactStore` runtime |
-| [Model](../src/controller/subsystems/system/model_system.cpp) | Complete selection identity, cancellable preparation, and admitted detector or training-only encoder facts |
+| [Model](../src/controller/subsystems/system/model_system.cpp) | Selection identity, cancellable acquisition and verified detector or training-only encoder artifacts |
 | [Training](../src/controller/subsystems/train/training_system.cpp) | Sibling CLI via `TrainProcessClient`; history/Resume via `TrainRunStore` |
 | [Validation](../src/controller/subsystems/validate/validation_system.cpp) | Evaluation, metrics, retained samples and captured saving |
 | [Prediction](../src/controller/subsystems/system/predict_system.cpp) | Incremental inference, playback, previews and source-specific output |
-| [Export](../src/controller/subsystems/export/export_system.cpp) | Requested ONNX/TensorRT chain and publication |
+| [Export](../src/controller/subsystems/export/export_system.cpp) | ONNX/TensorRT preparation shared with Live, and publication of requested export files |
+| [Live](../src/controller/subsystems/live/live_system.cpp) | Capture, model activation, retained frames and their annotation documents |
 | [Annotation](../src/controller/subsystems/annotation/annotation_system.cpp) | Ordered input, document and history; a separate GPU owner consumes immutable render descriptions |
 
 [Workflows](rfdetr-workflows.md) defines admission, artifacts and metrics;
@@ -139,10 +140,13 @@ and joint meaning comes from the [data catalog](../src/backend/data/catalog/clas
 
 ### Live capture
 
-At Start, the Live system admits the input and optional prepared Predict model.
-Its native adapter supplies a model-neutral provider on the media owner's CUDA
-stream. The media data plane owns capture, ingress, analysis, overlays, fanout
-and composition. [Live system](../src/controller/subsystems/live/live_system.cpp) · [Native adapter](../src/controller/subsystems/live/native_live_algorithm.cpp) · [Media data plane](../src/backend/media/live/live_session_controller.h)
+Live starts capture and observes its own workflow settings. Enabling a model
+starts cancellable background work on its analysis worker. Model acquires the
+selected artifact and its class information, Export prepares the requested engine,
+and the native Live adapter installs a persistent RF-DETR provider on the worker's
+CUDA stream. Changing the selection replaces that provider while capture continues.
+The Export page owns its separate user-requested jobs and output publications.
+[Live system](../src/controller/subsystems/live/live_system.cpp) · [Native adapter](../src/controller/subsystems/live/native_live_algorithm.cpp) · [Shared model and engine cache](build.md#model-asset-cache)
 
 Video device uses a V4L2 session. Screen has a separate capture session with
 a dedicated thread and cancellable desktop request. The portal client obtains
@@ -151,13 +155,14 @@ buffer with its backing and negotiated geometry. Stop can interrupt any portal
 stage. Closure, denial, and stream loss retain their cause while outstanding
 reads settle. [V4L2 session](../src/backend/media/capture/capture_session.h) · [Screen session](../src/backend/media/capture/screen_capture_session.cpp) · [Portal client](../src/backend/media/capture/detail/screencast_portal.cpp) · [PipeWire stream](../src/backend/media/capture/detail/pipewire_stream.cpp)
 
-The media worker keeps the monitor and admitted provider across edits. It
-prepares processing storage before installing a new region. The fitted
-full-monitor preview bypasses the analyzer and manual overlay workers.
-Processing uses the committed crop for both pixels and analysis. The worker
-can resample the retained buffer on a stationary monitor. Superseded allocations
-survive their own outstanding reads. If a committed product exists, Stop can
-restore it from behind a preview. [Live processing](../src/backend/media/live/live_processing.cpp) · [Transfer and retirement](gpu-execution.md#live-screen-input) · [Frame and crop facts](application-wire.md#live-capture-and-frame-geometry)
+The media data plane owns ingress, independent analysis and composition. Its
+worker keeps the monitor and prepared engine across crop edits, reserves storage
+before applying a region, and can resample a stationary monitor. A fitted
+full-monitor preview bypasses inference. In processing mode the compositor
+selects the latest raw input or a completed analysis with its exact input.
+Live retains the processed product for Annotation and Upscale, including when
+Stop closes the monitor during editing.
+[Media data plane](../src/backend/media/live/live_processing.cpp) · [Input and result storage](gpu-execution.md#live-inference-and-retained-results) · [Frame and crop facts](application-wire.md#live-capture-and-frame-geometry)
 
 ## Workflow output and media handoffs
 

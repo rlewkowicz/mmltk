@@ -727,29 +727,46 @@ the separately activated async canvas probe.
 
 ## Live screen capture evidence
 
-Find the relevant packaged session in the rotated Wayland families, then use
-its run ID to inspect the joined frame records.
+Find the packaged session in the Wayland log families, then use its run ID to
+inspect throughput and individual draws.
 
 ```bash
 ./mmltk --logs --family latest-wayland-test --history \
   -q '@event=acceptance.screen.session OR @event=acceptance.screen.capability OR @event=acceptance.screen.permission_cancelled' --format jsonl
 ./mmltk --logs --family latest-wayland-test --run ARCHIVE_ID \
-  -q '@event=acceptance.screen.frame' --format jsonl --limit 24
+  -q '@event=acceptance.screen.session' \
+  --fields profile,transports,delivered_fps,completed_submissions_per_second,deliveries_during_preparation,deliveries_without_transfer,pending_inputs_replaced,maximum_analysis_slots,maximum_slot_bytes,maximum_receiver_slots --format jsonl
+./mmltk --logs --family latest-wayland-test --run ARCHIVE_ID \
+  -q '@event=acceptance.screen.frame' \
+  --fields stage,input,product,presentation,ingress_to_receiver_ns,analyzed,canvas_samples --format jsonl --limit 24
 ```
 
 | Record | Interpretation |
 | --- | --- |
 | `live.screen.portal_authorized`, `.portal_closed` | Capture logger records the authorized session path, node and optional serial, then closure of its dedicated bus connection. |
 | `live.screen.dma_formats`, `.dma_rejected` | Live logger records the device ordinal, count of offered pairs and linear XRGB capability, or the specific rejected fourcc/modifier and reason. |
+| `live.screen.format`, `.delivered`, `.buffer_skipped` | Negotiated format epoch, dimensions, rational rate, fourcc and modifier. Each delivered buffer has its own sequence, physical generation and monotonic `ingress_ns`. Skipped-buffer records include the reason. |
 | `live.screen.input` | Trace of an ingress attempt with session/frame, PipeWire sequence, physical and coordinate generations, actual transport, format, transform, preview/neutral flags, oriented extent and sampled rectangle. A retry can use the same candidate frame ID. |
-| `live.screen.model_input` | The private model-pixel probe records each provider outcome keyed by session/frame. Completed calls include the actual region dimensions and three RGB samples from the provider input. |
-| `acceptance.screen.frame` | The harness joins the browser stage, product and presentation revisions, exact settled graphics draw, Live input and applicable provider record. Private cases also count independently checked canvas samples. |
-| `acceptance.screen.session`, `.capability`, `.permission_cancelled`, `.stop_released` | Actual session/transport or a capability-skip reason, closed pending private permission, or host Stop with its child still alive. |
+| `live.screen.transfer`, `.published` | CUDA transfer submission/settlement and status, then the receiver's committed product revision, model generation, retained slot count and monotonic `committed_ns`. |
+| `live.analysis.preparing`, `.replaced`, `.pool` | Preparation start/end, an unprocessed pending input displaced by a newer one, and observed result-slot count and bytes per slot. |
+| `live.screen.model_input` | Provider terminal outcome keyed by session, frame and model generation. The private model-pixel probe adds dimensions and three RGB samples on completed calls. |
+| `acceptance.screen.frame` | One audited draw with its graphics submission, source input, negotiation, delivery, transfer and applicable provider result. `ingress_to_receiver_ns` ends at native product commit. `canvas_samples` counts checked rendered pixels. |
+| `acceptance.screen.session` | Actual transports, delivered source buffers and rate, model completions per second, inputs replaced, completed transfers, receiver publications and maximum observed pool sizes. Both rates use the interval between the first and last delivered buffer. |
+| `acceptance.screen.capability`, `.permission_cancelled`, `.stop_released` | A transport capability skip, withdrawal of pending private permission, or host Stop with the application still alive. |
 
-Use the transport in the joined session/frame to identify a successful DMA-BUF
-or shared-memory transfer. `linear_xrgb` reports a capability offer. The
-interactive host case records geometry and release without sampling desktop
-content. [Acceptance audit](../src/acceptance/tests/wayland/screen_audit.cpp) · [Scenario selection](validation.md#live-screen-capture)
+Use the negotiated format, delivered buffer and settled transfer on the same
+frame to identify the screen transport. `linear_xrgb` reports an offer.
+`deliveries_without_transfer` counts delivered PipeWire buffers with no
+completed input transfer. `pending_inputs_replaced` counts replacements
+at the analyzer. The optional desktop case records geometry and identities
+without sampling either provider input or desktop canvas pixels.
+
+For long runs the harness retains rotated application logs through replay. A
+temporary file indexes full-width frame, draw and transfer identities, including
+receipts that arrive after the in-memory history has advanced. In-memory maps
+keep the records needed for the sampled stages. The application logger and
+acceptance audit observe the product independently of its scheduling.
+[Screen audit](../src/acceptance/tests/wayland/screen_audit.cpp) · [Replay index](../src/acceptance/tests/wayland/audit_replay.h) · [Scenario selection](validation.md#live-screen-capture)
 
 ## Workflow GPU evidence
 

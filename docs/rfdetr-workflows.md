@@ -158,7 +158,7 @@ preparation and cancellation. Supported custom selections are:
 | Workflow | Inputs |
 | --- | --- |
 | Train | `.pt`, `.pth`, `.ckpt`, `.safetensors`; `.json` session manifests for Resume |
-| Validate / Predict | Weights, `.onnx`, `.engine`, `.trt` |
+| Validate / Predict / Live | Weights, `.onnx`, `.engine`, `.trt` |
 | Export | `.pt` weights |
 
 The [compatibility catalog](../src/controller/contracts/model_selection.h)
@@ -172,6 +172,13 @@ Choosing a custom file applies it immediately, without a confirmation dialog.
 Selection and preparation are shared behavior with independent workflow widget
 identities.
 Failures enter [session Status](gui-interaction.md#session-status).
+
+Live presents this selection in its **Pretrained model** card. Native runs
+weights directly. ONNX runs a supplied ONNX file or converts weights.
+TensorRT runs a supplied engine or builds one from ONNX, converting weights to
+ONNX first when needed. Live prepares the selection in the background using the
+same verified bundles as Export. Export publishes the requested files in its
+run directory. [Live controls](gui-interaction.md#live-capture-and-analysis) · [Model asset cache](build.md#model-asset-cache)
 
 ## Training initialization
 

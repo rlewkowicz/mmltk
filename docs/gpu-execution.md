@@ -35,8 +35,9 @@ weight/ONNX inspection remains reusable.
 
 Train preserves rank/device/NUMA order in child commands, including one remaining
 rank. Remote-provider requests retain their own policy. Desktop `--gpu`
-(`--device-id`) selects native visual execution, independently of saved workflows
-and Firefox's Wayland graphics device. [Workspace interoperability](#shared-workspace-interoperability)
+(`--device-id`) selects native visual execution, including Live capture transfers
+and inference. Firefox's graphics device follows the Wayland session.
+[Workspace interoperability](#shared-workspace-interoperability)
 handles differing producer/receiver/graphics devices. [Training](rfdetr-training.md#logical-lanes-and-global-batch)
 owns DDP replication, per-GPU memory, logical lanes/batches, and physical capacity.
 
@@ -169,6 +170,12 @@ Validation additive GT/Det preserve forward composition.
 
 ## Live screen input
 
+PipeWire inspects the authorized monitor's advertised rates. V4L2 reads the
+device's frame interval. A cap can change on the same running session. Each
+source first requests the rate and limits arrivals if the reported rate exceeds
+the cap or remains unknown. The UI reports source and negotiated cadence
+separately. [Live controls](gui-interaction.md#live-capture-and-analysis) · [Arrival rate handling](../src/backend/media/capture/detail/arrival_rate_limit.h)
+
 PipeWire negotiates packed BGR/RGB input with an optional alpha or padding
 byte. It offers DMA-BUF format/modifier pairs supported by the selected Live
 device, followed by shared memory. Both paths apply the buffer's visible
@@ -189,6 +196,34 @@ through their last use. If completion cannot be established, terminal custody
 retains the affected resources. Screen input then feeds the ordinary
 [GPU presentation path](#shared-workspace-interoperability).
 [Screen transfer](../src/backend/media/live/screen_frame_transfer.cpp) · [CUDA packing](../src/backend/media/live/screen_frame_transfer.cu)
+
+### Live inference and retained results
+
+Ingress lends each completed pitched BGR frame with its CUDA readiness event.
+The same immutable pixels can feed the raw preview and the analyzer. One
+inference runs at a time. Capture replaces the single waiting input with the
+newest frame. If readers hold all available slots, new work can be dropped
+while the displayed result remains available. The compositor publishes a
+completed result with the source lease held for that submission. Consumers can
+keep reading that pair through later frames, crop edits and model replacement.
+[Processing](../src/backend/media/live/live_processing.cpp) · [Analyzer](../src/backend/media/live/live_analyzer_worker.cpp) · [Compositor](../src/backend/media/live/live_compositor.cpp)
+
+The Native provider uses the same RF-DETR inference lane as prediction.
+Native, ONNX and TensorRT use shared code to deliver selected boxes, classes,
+confidences, mask planes and named keypoints into caller-owned storage.
+The lane retains its engine and stream across frames. Reusable output slots
+are sized for the admitted model heads. RF-DETR segmentation retains selected
+logits at model resolution on the GPU, where the renderer samples them for
+the crop. Reusable pinned buffers carry compact counts and object metadata
+to the host.
+[Native lane](../src/backend/models/rfdetr/inference/native_inference_lane.cpp) · [Selected outputs](../src/backend/models/rfdetr/inference/analysis_delivery.cpp) · [Retained product](../src/backend/media/live/live_analysis_product.h)
+
+Opening the retained image in Annotation reads the needed mask planes one
+object at a time into reusable pinned scratch on the Annotation worker. It
+samples them in the chosen image geometry and writes editable row runs.
+The product keeps its GPU storage until these reads finish. Both explicit mask
+readback and screen shared-memory upload use the shared pinned-buffer facility.
+[Retained mask read](../src/backend/media/live/live_analysis_product.cpp) · [Document materialization](../src/controller/presentation/visual_document.cpp) · [Annotation worker](../src/controller/subsystems/annotation/annotation_system.cpp) · [Pinned storage](../src/frameworks/gpu/memory/pinned_host_buffer.h)
 
 ## Checkpoint and export readbacks
 

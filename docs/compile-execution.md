@@ -112,7 +112,9 @@ library charge cannot relieve pinned-arena fragmentation with aggregate
 headroom; several candidates may contribute partial relief. Changed demand
 notifies pressure subscribers even while pressure stays active. Exceptional
 drain, unknown external pressure, and physical retirement retain their rules;
-the archive owner decides decoder suspension. Diagnostics never decide admission.
+the archive owner decides decoder suspension. The [benchmark split writer](benchmark-datasets.md#overlapping-acquisition-labels-and-pixels)
+also subscribes to pressure and returns a cached directory descriptor when it
+can satisfy waiting work. Diagnostics never decide admission.
 
 ## Fixed pinned arenas
 

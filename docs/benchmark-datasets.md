@@ -258,6 +258,13 @@ another slot is invalid. Failure or cancellation settles borrowed jobs before
 writer retirement. Sealing is local to the writer. Readers use the persisted
 header and index.
 
+For cached JPEGs the split writer reuses an open source directory and holds
+one descriptor grant for it. When that grant can relieve blocked work, the
+writer closes the directory and returns the grant. Changing or invalidating
+the root, failing to prepare an input, and sealing the split also release it.
+An already mapped image retains its own inode across directory closure.
+[Split writer](../src/backend/data/benchmark/benchmark_writer.cpp) · [Shared pressure notifications](compile-execution.md#selective-readiness-and-resource-pressure)
+
 ### Archive and parser continuation
 
 [BenchmarkArchive](../src/backend/data/benchmark/detail/benchmark_archive.h)
