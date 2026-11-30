@@ -805,7 +805,7 @@ impl State {
                         "integration.viewer_complete",
                         VIEWER_SAVE,
                         "copy",
-                        [presentation as f64, source as f64, 1.0, 0.0],
+                        [presentation, source, 1, 0],
                     )
                 });
                 driver.phase = Phase::Complete;
@@ -1134,10 +1134,10 @@ impl State {
                             ANNOTATION_SURFACE,
                             "visible-before-cancel",
                             [
-                                self.copy_product_frame as f64,
-                                snapshot.frame.revision as f64,
-                                presentation_revision as f64,
-                                0.0,
+                                self.copy_product_frame,
+                                snapshot.frame.revision,
+                                presentation_revision,
+                                0,
                             ],
                         )
                     });
@@ -1183,10 +1183,10 @@ impl State {
                         ANNOTATION_SURFACE,
                         "typed-interaction",
                         [
-                            revision as f64,
-                            snapshot.ui.interactionrevision as f64,
-                            presentation_revision as f64,
-                            0.0,
+                            revision,
+                            snapshot.ui.interactionrevision,
+                            presentation_revision,
+                            0,
                         ],
                     )
                 });
@@ -1203,15 +1203,15 @@ impl State {
                                     ANNOTATION_SURFACE,
                                     &step.detail(),
                                     [
-                                        snapshot.frame.revision as f64,
-                                        presentation_revision as f64,
-                                        snapshot.ui.documentrevision as f64,
+                                        snapshot.frame.revision,
+                                        presentation_revision,
+                                        snapshot.ui.documentrevision,
                                         snapshot
                                             .ui
                                             .toolcapabilities
                                             .iter()
                                             .filter(|fact| fact.available)
-                                            .count() as f64,
+                                            .count() as u64,
                                     ],
                                 )
                             });
@@ -1355,13 +1355,12 @@ impl State {
                         "",
                         "typed-mvc-wayland",
                         [
-                            snapshot.frame.revision as f64,
-                            presentation_revision as f64,
-                            presentation_revision as f64,
+                            snapshot.frame.revision,
+                            presentation_revision,
+                            presentation_revision,
                             crate::presentation_surface::retained_surface()
                                 .and_then(|surface| surface.frame)
-                                .map_or(0, |frame| frame.presentation_revision)
-                                as f64,
+                                .map_or(0, |frame| frame.presentation_revision),
                         ],
                     )
                 });
@@ -1731,8 +1730,8 @@ impl State {
                             ],
                             &probe.extent.map(f64::from),
                             &probe.pixels,
-                            source as f64,
-                            probe.presentation as f64,
+                            source,
+                            probe.presentation,
                             &callback,
                         );
                     }

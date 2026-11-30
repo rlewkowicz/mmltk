@@ -866,10 +866,10 @@ pub(crate) fn report_surface_draw(
             control,
             if redraw { "redraw" } else { "draw" },
             [
-                revision as f64,
-                source_revision as f64,
-                content_width as f64,
-                content_height as f64,
+                revision,
+                source_revision,
+                u64::from(content_width),
+                u64::from(content_height),
             ],
         )
     });
@@ -912,10 +912,10 @@ pub(crate) fn report_surface_draw(
             control,
             if redraw { "redraw" } else { "draw" },
             [
-                revision as f64,
-                source_revision as f64,
-                count as f64,
-                if redraw { 1.0 } else { 0.0 },
+                revision,
+                source_revision,
+                count,
+                u64::from(redraw),
             ],
         )
     });

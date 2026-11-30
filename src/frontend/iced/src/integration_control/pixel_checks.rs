@@ -139,8 +139,8 @@ pub(crate) fn sample_boundary_pixels(
                 crate::presentation_surface::surface_trace_fields(surface, surface)
             ),
             control,
-            frame.content_sequence as f64,
-            frame.presentation_revision as f64,
+            frame.content_sequence,
+            frame.presentation_revision,
         );
     }
     #[cfg(not(target_arch = "wasm32"))]
@@ -400,8 +400,8 @@ pub(super) fn sample_atlas_composition(draw: &AtlasDraw) {
                 draw.image.width,
                 draw.image.height
             ),
-            frame.content_sequence as f64,
-            frame.presentation_revision as f64,
+            frame.content_sequence,
+            frame.presentation_revision,
             draw.snapshot.viewport.columns,
             &completed,
         );
@@ -540,8 +540,8 @@ pub(super) fn sample_upscale_pixels(
             (button_css.width - 8.0).max(1.0),
             (button_css.height - 8.0).max(1.0),
         ],
-        source as f64,
-        presentation as f64,
+        source,
+        presentation,
         &completed,
     );
 }
@@ -633,12 +633,13 @@ pub(crate) fn report_atlas_draw(draw: AtlasDraw, dark: bool, scale: f32) {
             "integration.atlas_geometry",
             EXPLORE_GALLERY,
             "uniform-square",
-            [
-                frame.presentation_revision as f64,
-                frame.content_sequence as f64,
-                (image.width / snapshot.viewport.columns.max(1) as f32) as f64,
-                (image.height / snapshot.viewport.rowcount.max(1) as f32) as f64,
-            ],
+            (
+                [frame.presentation_revision, frame.content_sequence],
+                [
+                    (image.width / snapshot.viewport.columns.max(1) as f32) as f64,
+                    (image.height / snapshot.viewport.rowcount.max(1) as f32) as f64,
+                ],
+            ),
         )
     });
     reporting::emit(|sink| {
@@ -646,14 +647,15 @@ pub(crate) fn report_atlas_draw(draw: AtlasDraw, dark: bool, scale: f32) {
             "integration.atlas_scale",
             EXPLORE_GALLERY,
             "source-to-screen",
-            [
-                frame.presentation_revision as f64,
-                frame.content_sequence as f64,
-                (image.width / frame.content_width.max(1) as f32) as f64,
-                (image.height
-                    / (snapshot.gallery.layout.cardextent.max(1) as f32
-                        * snapshot.viewport.rowcount.max(1) as f32)) as f64,
-            ],
+            (
+                [frame.presentation_revision, frame.content_sequence],
+                [
+                    (image.width / frame.content_width.max(1) as f32) as f64,
+                    (image.height
+                        / (snapshot.gallery.layout.cardextent.max(1) as f32
+                            * snapshot.viewport.rowcount.max(1) as f32)) as f64,
+                ],
+            ),
         )
     });
     reporting::emit(|sink| {
@@ -661,12 +663,13 @@ pub(crate) fn report_atlas_draw(draw: AtlasDraw, dark: bool, scale: f32) {
             "integration.atlas_clip",
             EXPLORE_GALLERY,
             "scrollable-clip",
-            [
-                frame.presentation_revision as f64,
-                frame.content_sequence as f64,
-                (clip.y - image.y) as f64,
-                (image.y + image.height - clip.y - clip.height) as f64,
-            ],
+            (
+                [frame.presentation_revision, frame.content_sequence],
+                [
+                    (clip.y - image.y) as f64,
+                    (image.y + image.height - clip.y - clip.height) as f64,
+                ],
+            ),
         )
     });
     reporting::emit(|sink| {
@@ -675,15 +678,15 @@ pub(crate) fn report_atlas_draw(draw: AtlasDraw, dark: bool, scale: f32) {
             EXPLORE_GALLERY,
             if dark { "dark" } else { "light" },
             [
-                frame.content_sequence as f64,
-                visibility as f64,
+                frame.content_sequence,
+                u64::from(visibility),
                 snapshot
                     .gallery
                     .slots
                     .iter()
                     .filter(|ready| **ready)
-                    .count() as f64,
-                snapshot.gallery.slots.len() as f64,
+                    .count() as u64,
+                snapshot.gallery.slots.len() as u64,
             ],
         )
     });
@@ -732,8 +735,8 @@ pub(super) fn sample_atlas_pixels(draw: AtlasDraw) {
         &rectangles,
         &cards,
         &fields,
-        frame.content_sequence as f64,
-        frame.presentation_revision as f64,
+        frame.content_sequence,
+        frame.presentation_revision,
         &completed,
     );
 }

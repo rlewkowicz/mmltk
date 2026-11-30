@@ -432,12 +432,52 @@ pub(super) struct Sink {
     _private: (),
 }
 const SINK: Sink = Sink { _private: () };
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub(super) enum ReportFields {
+    Measurements([f64; 4]),
+    Integers([u64; 4]),
+    MeasuredPair([u64; 2], [f64; 2]),
+}
+
+impl From<[f64; 4]> for ReportFields {
+    fn from(values: [f64; 4]) -> Self {
+        Self::Measurements(values)
+    }
+}
+
+impl From<[u64; 4]> for ReportFields {
+    fn from(values: [u64; 4]) -> Self {
+        Self::Integers(values)
+    }
+}
+
+impl From<([u64; 2], [f64; 2])> for ReportFields {
+    fn from((identities, measurements): ([u64; 2], [f64; 2])) -> Self {
+        Self::MeasuredPair(identities, measurements)
+    }
+}
+
 impl Sink {
-    pub(super) fn record(&self, event: &str, control: &str, detail: &str, values: [f64; 4]) {
+    pub(super) fn record(
+        &self,
+        event: &str,
+        control: &str,
+        detail: &str,
+        fields: impl Into<ReportFields>,
+    ) {
+        let values = fields.into();
         #[cfg(target_arch = "wasm32")]
-        report_js(
-            event, control, detail, values[0], values[1], values[2], values[3],
-        );
+        match values {
+            ReportFields::Measurements([a, b, c, d]) => {
+                report_js(event, control, detail, a, b, c, d);
+            }
+            ReportFields::Integers([a, b, c, d]) => {
+                super::completed_ids_js(event, control, detail, a, b, c, d);
+            }
+            ReportFields::MeasuredPair([a, b], [c, d]) => {
+                report_measurements_js(event, control, detail, a, b, c, d);
+            }
+        }
         #[cfg(test)]
         RECORDS.with(|records| {
             if let Some(records) = records.borrow_mut().as_mut() {
@@ -453,7 +493,7 @@ impl Sink {
 #[cfg(test)]
 thread_local! {
     static STYLES: RefCell<Option<Vec<(String, String, [f64; 4], Rectangle)>>> = const { RefCell::new(None) };
-    static RECORDS: RefCell<Option<Vec<(String, String, String, [f64; 4])>>> = const { RefCell::new(None) };
+    static RECORDS: RefCell<Option<Vec<(String, String, String, ReportFields)>>> = const { RefCell::new(None) };
 }
 
 #[cfg(target_arch = "wasm32")]
@@ -481,6 +521,8 @@ extern "C" {
     fn primary_action_current_js(control: &str, token: u32) -> bool;
     #[wasm_bindgen::prelude::wasm_bindgen(js_name = mmltkIntegrationReport)]
     fn report_js(event: &str, control: &str, detail: &str, a: f64, b: f64, c: f64, d: f64);
+    #[wasm_bindgen::prelude::wasm_bindgen(js_name = mmltkIntegrationReport)]
+    fn report_measurements_js(event: &str, control: &str, detail: &str, a: u64, b: u64, c: f64, d: f64);
     #[wasm_bindgen::prelude::wasm_bindgen(js_name = mmltkIntegrationRenderedStyle)]
     fn rendered_style_js(
         control: &str,
@@ -904,10 +946,10 @@ impl State {
                         EXPLORE_GALLERY,
                         "current",
                         [
-                            snapshot.revision as f64,
-                            snapshot.frame.revision as f64,
-                            slot as f64,
-                            f64::from(compiled_index),
+                            snapshot.revision,
+                            snapshot.frame.revision,
+                            slot as u64,
+                            u64::from(compiled_index),
                         ],
                     );
                 }
@@ -1396,6 +1438,31 @@ mod tests {
                 assert!(driver.driver.reporting.state_is_absent());
             }
 
+            let source = (1u64 << 53) + 5;
+            let presentation = source + 4;
+            crate::integration_control::report_surface_container(
+                EXPLORE_GALLERY,
+                presentation,
+                source,
+                Rectangle::new(iced::Point::ORIGIN, iced::Size::new(640.5, 320.25)),
+                640,
+                320,
+            );
+            let records = capture.take_fields();
+            if enabled {
+                assert_eq!(records.len(), 2);
+                assert_eq!(
+                    records[0].3,
+                    super::ReportFields::MeasuredPair([presentation, source], [640.5, 320.25])
+                );
+                assert_eq!(
+                    records[1].3,
+                    super::ReportFields::Integers([presentation, source, 640, 320])
+                );
+            } else {
+                assert!(records.is_empty());
+            }
+
             // The same and older revisions do not report or rescan. A newer
             // detail snapshot retains the two frame records and emits no slots.
             drop(driver.advance(
@@ -1873,8 +1940,27 @@ impl Capture {
         Self
     }
 
-    pub(super) fn records(&self) -> Vec<(String, String, String, [f64; 4])> {
+    fn take_fields(&self) -> Vec<(String, String, String, ReportFields)> {
         RECORDS.with(|records| std::mem::take(records.borrow_mut().as_mut().unwrap()))
+    }
+
+    pub(super) fn records(&self) -> Vec<(String, String, String, [f64; 4])> {
+        self.take_fields()
+            .into_iter()
+            .map(|(event, control, detail, fields)| {
+                let exact_number = |value: u64| {
+                    let number = value as f64;
+                    assert_eq!(number as u128, u128::from(value), "assert large IDs with take_fields");
+                    number
+                };
+                let values = match fields {
+                    ReportFields::Measurements(values) => values,
+                    ReportFields::Integers(values) => values.map(exact_number),
+                    ReportFields::MeasuredPair([a, b], [c, d]) => [exact_number(a), exact_number(b), c, d],
+                };
+                (event, control, detail, values)
+            })
+            .collect()
     }
 }
 #[cfg(test)]

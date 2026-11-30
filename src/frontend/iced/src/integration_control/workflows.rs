@@ -2153,10 +2153,10 @@ impl State {
                             &picture.control(index),
                             picture.name(),
                             [
-                                self.pixel_source as f64,
-                                self.pixel_presentation as f64,
-                                sampled as f64,
-                                visible as f64,
+                                self.pixel_source,
+                                self.pixel_presentation,
+                                u64::from(sampled),
+                                u64::from(visible),
                             ],
                         )
                     });
@@ -2543,8 +2543,8 @@ impl State {
                     ],
                     picture.chart(),
                     picture == Picture::Progress,
-                    self.pixel_source as f64,
-                    self.pixel_presentation as f64,
+                    self.pixel_source,
+                    self.pixel_presentation,
                     if matches!(picture, Picture::Validation | Picture::Detail) {
                         i32::from(self.validation_layer)
                     } else {

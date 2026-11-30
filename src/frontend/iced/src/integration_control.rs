@@ -70,11 +70,7 @@ pub(crate) fn notify_driver_draw(
         return;
     }
     #[cfg(target_arch = "wasm32")]
-    driver_draw_js(
-        control,
-        source_revision as f64,
-        presentation_revision as f64,
-    );
+    driver_draw_js(control, source_revision, presentation_revision);
     #[cfg(not(target_arch = "wasm32"))]
     let _ = (control, source_revision, presentation_revision);
 }
@@ -141,10 +137,10 @@ pub(crate) fn report_viewer_label(
                 "gallery-atlas"
             },
             [
-                frame.presentation_revision as f64,
-                frame.content_sequence as f64,
-                frame.content_session as f64,
-                f64::from(u8::from(overlay.showboxes)),
+                frame.presentation_revision,
+                frame.content_sequence,
+                frame.content_session,
+                u64::from(overlay.showboxes),
             ],
         )
     });
@@ -339,7 +335,7 @@ extern "C" {
     #[wasm_bindgen::prelude::wasm_bindgen(js_name = mmltkIntegrationDriver)]
     fn initialize_driver_js(enabled: bool);
     #[wasm_bindgen::prelude::wasm_bindgen(js_name = mmltkIntegrationDriverDraw)]
-    fn driver_draw_js(control: &str, source: f64, presentation: f64);
+    fn driver_draw_js(control: &str, source: u64, presentation: u64);
     #[wasm_bindgen::prelude::wasm_bindgen(js_name = mmltkIntegrationResetScenario)]
     fn reset_scenario_js();
     #[wasm_bindgen::prelude::wasm_bindgen(js_name = mmltkIntegrationReceipt)]
@@ -351,8 +347,8 @@ extern "C" {
         points: &[f32],
         fields: &str,
         control: &str,
-        source: f64,
-        presentation: f64,
+        source: u64,
+        presentation: u64,
     );
     #[wasm_bindgen::prelude::wasm_bindgen(js_name = mmltkIntegrationAtlasComposition)]
     fn atlas_composition_js(
@@ -360,8 +356,8 @@ extern "C" {
         points: &[f32],
         cards: &[u32],
         fields: &str,
-        source: f64,
-        presentation: f64,
+        source: u64,
+        presentation: u64,
         columns: u32,
         completed: &wasm_bindgen::JsValue,
     );
@@ -381,8 +377,8 @@ extern "C" {
         css_bounds: &[f64],
         extent: &[f64],
         probes: &[f64],
-        source: f64,
-        presentation: f64,
+        source: u64,
+        presentation: u64,
         completed: &wasm_bindgen::JsValue,
     );
     #[wasm_bindgen::prelude::wasm_bindgen(js_name = mmltkIntegrationAtlasPixels)]
@@ -391,8 +387,8 @@ extern "C" {
         rectangles: &[f32],
         cards: &[u32],
         fields: &str,
-        source_revision: f64,
-        presentation_revision: f64,
+        source_revision: u64,
+        presentation_revision: u64,
         completed: &wasm_bindgen::JsValue,
     );
     #[wasm_bindgen::prelude::wasm_bindgen(js_name = mmltkIntegrationFullscreen)]
@@ -411,8 +407,8 @@ extern "C" {
         receipt: &wasm_bindgen::JsValue,
         image_pixels: &[f32],
         button_css: &[f32],
-        source: f64,
-        presentation: f64,
+        source: u64,
+        presentation: u64,
         completed: &wasm_bindgen::JsValue,
     );
 
@@ -469,8 +465,8 @@ extern "C" {
         css_bounds: &[f64],
         chart: bool,
         progress: bool,
-        source: f64,
-        presentation: f64,
+        source: u64,
+        presentation: u64,
         caption_stage: i32,
         caption_case: u32,
         caption_patches: &[f64],
@@ -484,11 +480,11 @@ extern "C" {
         x: f64,
         y: f64,
         control: &str,
-        source_revision: f64,
+        source_revision: u64,
         allow_newer: bool,
     ) -> u32;
     #[wasm_bindgen::prelude::wasm_bindgen(js_name = mmltkIntegrationHoverAfterSurfaceDraw)]
-    fn hover_after_surface_draw_js(x: f64, y: f64, control: &str, source_revision: f64) -> u32;
+    fn hover_after_surface_draw_js(x: f64, y: f64, control: &str, source_revision: u64) -> u32;
     #[wasm_bindgen::prelude::wasm_bindgen(js_name = mmltkIntegrationSweep)]
     fn sweep_js(x: f64, y: f64, width: f64, height: f64) -> u32;
     #[wasm_bindgen::prelude::wasm_bindgen(js_name = mmltkIntegrationWheel)]
@@ -567,12 +563,7 @@ pub(crate) fn report_surface_geometry(
             "integration.surface_geometry",
             control,
             "shader-viewport",
-            [
-                revision as f64,
-                source_revision as f64,
-                f64::from(geometry.width),
-                f64::from(geometry.height),
-            ],
+            ([revision, source_revision], [f64::from(geometry.width), f64::from(geometry.height)]),
         )
     });
 }
@@ -590,12 +581,7 @@ pub(crate) fn report_surface_container(
             "integration.surface_container",
             control,
             "rendered-contain-container",
-            [
-                revision as f64,
-                source_revision as f64,
-                f64::from(bounds.width),
-                f64::from(bounds.height),
-            ],
+            ([revision, source_revision], [f64::from(bounds.width), f64::from(bounds.height)]),
         )
     });
     reporting::emit(|sink| {
@@ -604,10 +590,10 @@ pub(crate) fn report_surface_container(
             control,
             "exported-native-frame",
             [
-                revision as f64,
-                source_revision as f64,
-                content_width as f64,
-                content_height as f64,
+                revision,
+                source_revision,
+                u64::from(content_width),
+                u64::from(content_height),
             ],
         )
     });
@@ -624,12 +610,7 @@ pub(crate) fn report_surface_scale(
             "integration.surface_scale",
             control,
             "physical-to-logical",
-            [
-                revision as f64,
-                source_revision as f64,
-                f64::from(scale),
-                f64::from(scale),
-            ],
+            ([revision, source_revision], [f64::from(scale), f64::from(scale)]),
         )
     });
 }

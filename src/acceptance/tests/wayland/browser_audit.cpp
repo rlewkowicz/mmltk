@@ -1818,7 +1818,7 @@ auto BrowserAudit::consume(const nlohmann::json& record) -> void {
     return;
    }
    auto& slots = explore_slots[revision];
-   bounds_valid = bounds_valid && revision < (1ULL << 53U) && slot < mmltk::controller::kExploreVisibleItemCapacity && (!slots.contains(slot) || slots.at(slot) == compiled_index) &&
+   bounds_valid = bounds_valid && slot < mmltk::controller::kExploreVisibleItemCapacity && (!slots.contains(slot) || slots.at(slot) == compiled_index) &&
                   (!explore_slot_frames.contains(revision) || explore_slot_frames.at(revision) == frame_revision);
    if (slot < mmltk::controller::kExploreVisibleItemCapacity) slots.insert_or_assign(slot, compiled_index);
    explore_slot_frames.insert_or_assign(revision, frame_revision);

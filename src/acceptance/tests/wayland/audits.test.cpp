@@ -456,8 +456,9 @@ TEST_CASE("composition evidence requires every card and kind in each column publ
  }
 }
 TEST_CASE("viewer continuity requires mapped routes foreground persistence and the same restored product", "[workspace][audit][pixel]") {
- const auto fill = [](PixelBoundaryAudit& audit, std::string_view defect, bool persistence) {
-  const auto event = [&](const char* name, const char* control = "", const char* detail = "", unsigned a = 0U, unsigned b = 0U, unsigned c = 0U, unsigned d = 0U) {
+ constexpr std::uint64_t source = (1ULL << 53U) + 5U, presentation = source + 4U;
+ const auto fill = [=](PixelBoundaryAudit& audit, std::string_view defect, bool persistence) {
+  const auto event = [&](const char* name, const char* control = "", const char* detail = "", std::uint64_t a = 0U, std::uint64_t b = 0U, std::uint64_t c = 0U, std::uint64_t d = 0U) {
    audit.consume({{"event", name}, {"control", control}, {"detail", detail}, {"a", a}, {"b", b}, {"c", c}, {"d", d}});
   };
   for (unsigned kernel = 0U; kernel < 3U; ++kernel) event("integration.upscale_cached", "", "", 0U, 0U, kernel);
@@ -473,14 +474,17 @@ TEST_CASE("viewer continuity requires mapped routes foreground persistence and t
    event("integration.viewer_route_confirmed", route, defect == "foreground" ? "Annotation" : train ? "None" : "Upscale", train ? 31U : 32U, persistence ? 1U : 0U, 1U);
    if (train) event("integration.viewer_abandoned", "", "", 21U);
   }
-  if (defect != "missing-basic") event("integration.viewer_basic_reentry", "", "automatic-completed-draw", 41U, 50U, 3U, 40U);
-  event("integration.viewer_reconnected", "", "matching-completed-draw", defect == "different-product" ? 42U : 41U, 51U, 3U, 40U);
+  if (defect != "missing-basic") event("integration.viewer_basic_reentry", "", "automatic-completed-draw", source, presentation - 1U, 3U, 40U);
+  event("integration.viewer_reconnected", "", "matching-completed-draw", defect == "different-product" ? source - 1U : source, presentation, 3U, 40U);
   if (defect != "missing-gallery") event("integration.explore_reopened", "", "usable-after-reopen", 60U, 61U, 10U, 128U);
  };
  for (const bool persistence : {false, true}) {
   PixelBoundaryAudit valid;
   fill(valid, "", persistence);
   CHECK(valid.continuity_complete());
+  REQUIRE(valid.successful_viewer);
+  CHECK(valid.successful_viewer->first == presentation);
+  CHECK(valid.successful_viewer->second == source);
  }
  for (const auto defect : {"direct", "missing-outcome", "foreground", "missing-persistence", "duplicate-stop", "missing-basic", "different-product", "missing-gallery"}) {
   PixelBoundaryAudit audit;
@@ -631,45 +635,77 @@ TEST_CASE("native probe joins retain strict ordinal ranges at maximum generation
 }
 TEST_CASE("rendered slot queries share fixed and wildcard geometry admission", "[workspace][audit]") {
  BrowserAudit audit;
+ const std::uint64_t source = GENERATE(50ULL, (1ULL << 53U) + 5U);
+ const auto presentation = source + 4U, first_snapshot = source + 8U;
+ const auto slot_record = [](std::uint64_t snapshot, std::uint64_t frame) {
+  return nlohmann::json{{"event", "integration.explore_slot"}, {"a", std::to_string(snapshot)}, {"b", std::to_string(frame)}, {"c", 2U}, {"d", 11U}};
+ };
  const std::map<std::uint64_t, std::uint64_t> slots{{2U, 11U}};
- for (std::uint64_t snapshot = 1U; snapshot <= 3U; ++snapshot) {
-  audit.explore_slots[snapshot] = slots;
-  audit.explore_slot_frames[snapshot] = 50U;
- }
- audit.surface_geometries.push_back({.presentation_revision = 70U, .source_revision = 50U, .width = 640.0, .height = 320.0});
- const auto key = std::pair{70U, 50U};
- audit.surface_draws.insert(70U);
- audit.surface_redraw_counts[70U] = 2U;
+ for (std::uint64_t snapshot = first_snapshot; snapshot < first_snapshot + 3U; ++snapshot) audit.consume(slot_record(snapshot, source));
+ REQUIRE(audit.bounds_valid);
+ const auto key = std::pair{presentation, source};
+ const auto dispatch = [&](std::uint64_t frame, std::uint64_t draw) {
+  audit.consume({{"event", "integration.surface_click_dispatched"}, {"control", kExploreGalleryControl}, {"detail", "real-canvas-pointer"},
+                 {"a", std::to_string(frame)}, {"b", std::to_string(draw)}, {"c", "20.5"}, {"d", "30.25"}});
+ };
+ audit.consume({{"event", "integration.surface_geometry"}, {"detail", "shader-viewport"}, {"a", presentation}, {"b", source}, {"c", 640.0}, {"d", 320.0}});
+ audit.consume({{"event", "integration.surface_scale"}, {"a", presentation}, {"b", source}, {"c", "1.25"}, {"d", "1.25"}});
+ audit.consume({{"event", "integration.explore_augmentation"}, {"detail", "enabled-rendered-seed-zero"}, {"a", first_snapshot - 1U}, {"b", first_snapshot}, {"c", source - 1U}, {"d", source}});
+ REQUIRE(audit.augmentation_enabled);
+ const auto augmented_frame = audit.augmentation_frames.at(0U);
+ audit.consume({{"event", "integration.viewer_complete"}, {"a", presentation}, {"b", source}, {"c", 1U}});
+ audit.consume({{"event", "integration.viewer_label_frame"}, {"detail", "exact-scene-product"}, {"a", presentation}, {"b", source}, {"c", 3U}, {"d", 0U}});
+ REQUIRE(audit.viewer_complete);
+ REQUIRE(audit.viewer_label_products.contains({3U, presentation}));
+ audit.consume({{"event", "integration.surface_draw"}, {"detail", "draw"}, {"a", presentation - 1U}, {"b", source}});
+ CHECK_FALSE(audit.surface_draws.contains(audit.viewer_presentation));
+ CHECK_FALSE(audit.rendered_frame_for_slots(slots, augmented_frame, 0U));
+ audit.consume({{"event", "integration.surface_draw"}, {"detail", "draw"}, {"a", presentation}, {"b", source}});
+ CHECK(audit.surface_draws.contains(audit.viewer_presentation));
+ CHECK(audit.rendered_frame_for_slots(slots, augmented_frame, 0U));
+ audit.consume({{"event", "integration.explore_pointer_inverse"}, {"detail", "rendered-grid-slot"}, {"a", 2U}, {"b", 2U}, {"c", 11U}, {"d", first_snapshot}});
+ audit.consume({{"event", "integration.explore_pointer_scheduled"}, {"a", std::to_string(source)}});
+ dispatch(source - 1U, presentation);
+ dispatch(source, presentation - 1U);
+ CHECK_FALSE(audit.pointer_dispatched);
+ dispatch(source, presentation);
+ REQUIRE(audit.pointer_dispatched);
+ audit.consume({{"event", "integration.explore_pointer_selected"}, {"detail", "selected-from-dispatched-pointer"}, {"a", first_snapshot}, {"b", 2U}, {"c", 11U}, {"d", 11U}});
+ REQUIRE(audit.pointer_selected);
+ CHECK(audit.pointer_frame_revision == source);
+ audit.surface_redraw_counts[presentation] = 2U;
  for (const double scale : {0.0, -1.0, std::numeric_limits<double>::quiet_NaN(), 1.0}) {
   audit.surface_scales[key] = scale;
-  for (const std::uint64_t source : {0U, 50U}) {
-   CHECK(audit.rendered_frame_for_slots(slots, source, 2U) == (scale > 0.0));
-   CHECK_FALSE(audit.rendered_frame_for_slots(slots, source, 3U));
+  for (const auto requested : std::array<std::uint64_t, 2>{0U, source}) {
+   CHECK(audit.rendered_frame_for_slots(slots, requested, 2U) == (scale > 0.0));
+   CHECK_FALSE(audit.rendered_frame_for_slots(slots, requested, 3U));
   }
  }
- audit.explore_slots[4U] = slots;
- audit.explore_slot_frames[4U] = 0U;
- audit.surface_geometries.push_back({.presentation_revision = 71U, .source_revision = 0U, .width = 640.0, .height = 320.0});
- audit.surface_scales[{71U, 0U}] = 1.0;
- audit.surface_draws.insert(71U);
- audit.surface_draws.erase(70U);
+ audit.explore_slots[first_snapshot + 3U] = slots;
+ audit.explore_slot_frames[first_snapshot + 3U] = 0U;
+ audit.surface_geometries.push_back({.presentation_revision = presentation + 1U, .source_revision = 0U, .width = 640.0, .height = 320.0});
+ audit.surface_scales[{presentation + 1U, 0U}] = 1.0;
+ audit.surface_draws.insert(presentation + 1U);
+ audit.surface_draws.erase(presentation);
  CHECK(audit.rendered_frame_for_slots(slots, 0U, 0U));
- CHECK_FALSE(audit.rendered_frame_for_slots(slots, 50U, 0U));
- audit.surface_draws.erase(71U);
- audit.surface_draws.insert(70U);
- CHECK_FALSE(audit.rendered_frame_for_slots(slots, 51U, 0U));
- CHECK_FALSE(audit.rendered_frame_for_slots({{2U, 12U}}, 50U, 0U));
+ CHECK_FALSE(audit.rendered_frame_for_slots(slots, source, 0U));
+ audit.surface_draws.erase(presentation + 1U);
+ audit.surface_draws.insert(presentation);
+ CHECK_FALSE(audit.rendered_frame_for_slots(slots, source + 1U, 0U));
+ CHECK_FALSE(audit.rendered_frame_for_slots({{2U, 12U}}, source, 0U));
  audit.surface_geometries.front().width = std::numeric_limits<double>::quiet_NaN();
- CHECK_FALSE(audit.rendered_frame_for_slots(slots, 50U, 0U));
+ CHECK_FALSE(audit.rendered_frame_for_slots(slots, source, 0U));
  audit.surface_geometries.front().width = 640.0;
  audit.explore_gallery = {.x = 0.0, .y = 0.0, .width = 640.0, .height = 320.0};
- CHECK_FALSE(audit.rendered_frame_for_slots(slots, 50U, 0U));
+ CHECK_FALSE(audit.rendered_frame_for_slots(slots, source, 0U));
  audit.square_atlas_frames.insert(key);
  audit.atlas_scaled_frames.insert(key);
  for (const double width : {639.0, 639.5, 640.0, 641.0}) {
   audit.surface_geometries.front().width = width;
-  for (const std::uint64_t source : {0U, 50U}) CHECK(audit.rendered_frame_for_slots(slots, source, 0U) == (width > 639.0 && width < 641.0));
+  for (const auto requested : std::array<std::uint64_t, 2>{0U, source}) CHECK(audit.rendered_frame_for_slots(slots, requested, 0U) == (width > 639.0 && width < 641.0));
  }
+ audit.consume(slot_record(first_snapshot, source - 1U));
+ CHECK_FALSE(audit.bounds_valid);
 }
 TEST_CASE("browser compile metrics accept zero drops and require consistent progress", "[workspace][audit]") {
  const auto dropped = GENERATE(0U, 3U);
@@ -1942,19 +1978,20 @@ TEST_CASE("Explore clipboard evidence requires an exact seed and authoritative r
  }
 }
 TEST_CASE("initial atlas completion requires nonblack canvas pixels for the exact publication", "[workspace][audit]") {
- const nlohmann::json completed{{"event", "integration.initial_atlas_complete"}, {"detail", "no-input-canvas-pixels"}, {"a", 17U}, {"b", 3U}, {"c", 23U}, {"d", 29U}};
+ constexpr std::uint64_t source = (1ULL << 53U) + 5U, presentation = source + 4U;
+ const nlohmann::json completed{{"event", "integration.initial_atlas_complete"}, {"detail", "no-input-canvas-pixels"}, {"a", 17U}, {"b", 3U}, {"c", std::to_string(source)}, {"d", std::to_string(presentation)}};
  for (const auto* defect : {"missing", "black", "empty", "source", "publication", "none"}) {
   INFO(defect);
   BrowserAudit audit;
-  nlohmann::json pixels{{"event", "integration.atlas_canvas_pixels"}, {"a", 23U}, {"b", 29U}, {"c", 4U}, {"d", 4U}};
+  nlohmann::json pixels{{"event", "integration.atlas_canvas_pixels"}, {"a", std::to_string(source)}, {"b", std::to_string(presentation)}, {"c", 4U}, {"d", 4U}};
   const std::string_view kind{defect};
   if (kind == "black") pixels["d"] = 0U;
   if (kind == "empty") {
    pixels["c"] = 0U;
    pixels["d"] = 0U;
   }
-  if (kind == "source") pixels["a"] = 22U;
-  if (kind == "publication") pixels["b"] = 28U;
+  if (kind == "source") pixels["a"] = std::to_string(source - 1U);
+  if (kind == "publication") pixels["b"] = std::to_string(presentation - 1U);
   if (kind != "missing") audit.consume(pixels);
   audit.consume(completed);
   CHECK(audit.initial_atlas_complete == (kind == "none"));
@@ -1993,10 +2030,16 @@ TEST_CASE("annotation canvas palette evidence preserves class hue contrast and s
   Sample{{255, 255, 0}, {228, 229, 8}, .5, false, "integration.annotation_swatch"},
   Sample{{32, 32, 32}, {32, 32, 32}, .5, true, "integration.annotation_capability"},
  };
+ constexpr std::uint64_t source = (1ULL << 53U) + 5U, presentation = source + 4U;
+ const int stale = GENERATE(0, 1, 2);
  for (const auto& sample : samples) {
   BrowserAudit audit;
-  audit.consume({{"event", sample.event}, {"a", 17U}, {"b", 23U}, {"expected", sample.expected}, {"observed", sample.observed}, {"source_to_screen", sample.scale}, {"matched", true}});
+  audit.consume({{"event", sample.event}, {"a", std::to_string(source)}, {"b", std::to_string(presentation)}, {"expected", sample.expected}, {"observed", sample.observed}, {"source_to_screen", sample.scale}, {"matched", true}});
   CHECK(audit.annotation_pixels_valid == sample.valid);
+  if (std::string_view{sample.event} == "integration.annotation_pixel") {
+   audit.consume({{"event", "integration.annotation_product"}, {"a", std::to_string(source - (stale == 1))}, {"b", std::to_string(presentation - (stale == 2))}});
+   CHECK(audit.annotation_pixels_valid == (sample.valid && stale == 0));
+  }
  }
 }
 TEST_CASE("Paired empty atlases replace displayed content through an actual acquired draw", "[workspace][audit]") {

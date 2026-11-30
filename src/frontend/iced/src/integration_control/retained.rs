@@ -459,10 +459,10 @@ impl State {
                         explore::DETAIL_WORKSPACE_ID,
                         "automatic-completed-draw",
                         [
-                            upscale.frame.revision as f64,
-                            sampleable.presentation_revision as f64,
-                            upscale.frame.source.instance as f64,
-                            upscale.frame.cleanrevision as f64,
+                            upscale.frame.revision,
+                            sampleable.presentation_revision,
+                            u64::from(upscale.frame.source.instance),
+                            upscale.frame.cleanrevision,
                         ],
                     )
                 });
@@ -536,10 +536,10 @@ impl State {
                         explore::DETAIL_WORKSPACE_ID,
                         "matching-completed-draw",
                         [
-                            source as f64,
-                            drawn as f64,
-                            upscale.frame.source.instance as f64,
-                            upscale.frame.cleanrevision as f64,
+                            source,
+                            drawn,
+                            u64::from(upscale.frame.source.instance),
+                            upscale.frame.cleanrevision,
                         ],
                     )
                 });
@@ -762,13 +762,12 @@ impl State {
                             EXPLORE_GALLERY,
                             "no-input-canvas-pixels",
                             [
-                                snapshot.dataset.identity as f64,
-                                snapshot.gallery.generation as f64,
-                                snapshot.frame.revision as f64,
+                                snapshot.dataset.identity,
+                                snapshot.gallery.generation,
+                                snapshot.frame.revision,
                                 draw.surface
                                     .frame
-                                    .map_or(0, |frame| frame.presentation_revision)
-                                    as f64,
+                                    .map_or(0, |frame| frame.presentation_revision),
                             ],
                         )
                     });
@@ -1050,10 +1049,10 @@ impl State {
                         EXPLORE_GALLERY,
                         "measured-revision-capacity",
                         [
-                            snapshot.revision as f64,
-                            snapshot.frame.revision as f64,
-                            capacity.width as f64,
-                            capacity.height as f64,
+                            snapshot.revision,
+                            snapshot.frame.revision,
+                            u64::from(capacity.width),
+                            u64::from(capacity.height),
                         ],
                     )
                 });
@@ -1442,10 +1441,10 @@ impl State {
                         EXPLORE_AUGMENTATION_TOGGLE,
                         "enabled-rendered-seed-zero",
                         [
-                            revision as f64,
-                            snapshot.revision as f64,
-                            frame_revision as f64,
-                            snapshot.frame.revision as f64,
+                            revision,
+                            snapshot.revision,
+                            frame_revision,
+                            snapshot.frame.revision,
                         ],
                     )
                 });
@@ -1479,10 +1478,10 @@ impl State {
                         EXPLORE_AUGMENTATION_REROLL,
                         "rerolled-distinct-seed",
                         [
-                            revision as f64,
-                            snapshot.revision as f64,
-                            frame_revision as f64,
-                            snapshot.frame.revision as f64,
+                            revision,
+                            snapshot.revision,
+                            frame_revision,
+                            snapshot.frame.revision,
                         ],
                     )
                 });
@@ -1808,10 +1807,10 @@ impl State {
                             EXPLORE_GALLERY,
                             "selected-image",
                             [
-                                expected as f64,
-                                selected as f64,
-                                snapshot.revision as f64,
-                                snapshot.frame.revision as f64,
+                                u64::from(expected),
+                                u64::from(selected),
+                                snapshot.revision,
+                                snapshot.frame.revision,
                             ],
                         )
                     });
@@ -1825,10 +1824,10 @@ impl State {
                             EXPLORE_GALLERY,
                             "selected-from-dispatched-pointer",
                             [
-                                revision as f64,
-                                slot as f64,
-                                f64::from(expected),
-                                f64::from(selected),
+                                revision,
+                                u64::from(slot),
+                                u64::from(expected),
+                                u64::from(selected),
                             ],
                         )
                     });
@@ -2205,7 +2204,7 @@ impl State {
                         f64::from(target.center_x()),
                         f64::from(target.center_y()),
                         EXPLORE_GALLERY,
-                        snapshot.frame.revision as f64,
+                        snapshot.frame.revision,
                     ) != 1
                     {
                         driver.fail("held-placeholder hover dispatch failed");
@@ -2217,10 +2216,10 @@ impl State {
                             EXPLORE_GALLERY,
                             "shared-mouse-placeholder-target",
                             [
-                                index as f64,
-                                generation as f64,
-                                snapshot.frame.revision as f64,
-                                draw.surface.frame.unwrap().presentation_revision as f64,
+                                u64::from(index),
+                                generation,
+                                snapshot.frame.revision,
+                                draw.surface.frame.unwrap().presentation_revision,
                             ],
                         )
                     });
@@ -2252,10 +2251,10 @@ impl State {
                         EXPLORE_GALLERY,
                         "typed-image-before-thumbnail-read",
                         [
-                            index as f64,
-                            generation as f64,
-                            snapshot.frame.revision as f64,
-                            0.0,
+                            u64::from(index),
+                            generation,
+                            snapshot.frame.revision,
+                            0,
                         ],
                     )
                 });
@@ -3491,7 +3490,7 @@ impl State {
                         "integration.upscale_completed_pixels",
                         EXPLORE_UPSCALE_ACTIONS[kernel],
                         "exact-completed-blue",
-                        [source as f64, drawn as f64, checksum as f64, blue as f64],
+                        [source, drawn, u64::from(checksum), u64::from(blue)],
                     )
                 });
                 if let Some(revision) = self.upscale_repeat_revision {
@@ -3517,7 +3516,7 @@ impl State {
                             "integration.upscale_same_method",
                             EXPLORE_UPSCALE_ACTIONS[kernel],
                             "same-completed-result",
-                            [source as f64, drawn as f64, revision as f64, 1.0],
+                            [source, drawn, revision, 1],
                         )
                     });
                 } else {
@@ -3546,10 +3545,10 @@ impl State {
                             EXPLORE_UPSCALE_ACTIONS[kernel],
                             "same-resident-product-drawn",
                             [
-                                source as f64,
-                                drawn as f64,
-                                kernel as f64,
-                                upscale.revision as f64,
+                                source,
+                                drawn,
+                                kernel as u64,
+                                upscale.revision,
                             ],
                         )
                     });
@@ -3647,10 +3646,10 @@ impl State {
                             EXPLORE_UPSCALE_ACTIONS[kernel],
                             "rapid",
                             [
-                                sampleable.presentation_revision as f64,
-                                upscale.frame.revision as f64,
-                                1.0,
-                                kernel as f64,
+                                sampleable.presentation_revision,
+                                upscale.frame.revision,
+                                1,
+                                kernel as u64,
                             ],
                         )
                     });
@@ -3740,10 +3739,10 @@ impl State {
                         },
                         "automatic-basic-completed-draw",
                         [
-                            prior as f64,
-                            selected as f64,
-                            upscale.frame.revision as f64,
-                            sampleable.presentation_revision as f64,
+                            u64::from(prior),
+                            u64::from(selected),
+                            upscale.frame.revision,
+                            sampleable.presentation_revision,
                         ],
                     )
                 });
@@ -3754,10 +3753,10 @@ impl State {
                             EXPLORE_GALLERY,
                             "distinct-imported-frame",
                             [
-                                probes.annotation_observation().sample_baseline as f64,
-                                sampleable.presentation_revision as f64,
-                                sampleable.content_width as f64,
-                                sampleable.content_height as f64,
+                                probes.annotation_observation().sample_baseline,
+                                sampleable.presentation_revision,
+                                u64::from(sampleable.content_width),
+                                u64::from(sampleable.content_height),
                             ],
                         )
                     });
@@ -3902,10 +3901,10 @@ impl State {
                         EXPLORE_GALLERY,
                         "coherent-placeholder",
                         [
-                            snapshot.revision as f64,
-                            snapshot.frame.revision as f64,
-                            snapshot.gallery.generation as f64,
-                            snapshot.order.visibleindices.len() as f64,
+                            snapshot.revision,
+                            snapshot.frame.revision,
+                            snapshot.gallery.generation,
+                            snapshot.order.visibleindices.len() as u64,
                         ],
                     )
                 });
@@ -4469,12 +4468,13 @@ impl State {
                         "integration.explore_pointer_scheduled",
                         EXPLORE_GALLERY,
                         "reopened-grid-slot",
-                        [
-                            revision as f64,
-                            slot as f64,
-                            f64::from(selected.center_x()),
-                            f64::from(selected.center_y()),
-                        ],
+                        (
+                            [revision, u64::from(slot)],
+                            [
+                                f64::from(selected.center_x()),
+                                f64::from(selected.center_y()),
+                            ],
+                        ),
                     )
                 });
                 driver.phase = Phase::AwaitDetailAgain;
@@ -4536,12 +4536,10 @@ impl State {
                         EXPLORE_GALLERY,
                         "rendered-grid-slot",
                         [
-                            expected_slot as f64,
-                            (rows / 2)
-                                .saturating_mul(columns)
-                                .saturating_add(columns / 2) as f64,
-                            index as f64,
-                            snapshot_revision as f64,
+                            u64::from(expected_slot),
+                            u64::from((rows / 2).saturating_mul(columns).saturating_add(columns / 2)),
+                            u64::from(index),
+                            snapshot_revision,
                         ],
                     )
                 });
@@ -4550,12 +4548,13 @@ impl State {
                         "integration.explore_pointer_scheduled",
                         EXPLORE_GALLERY,
                         "real-canvas-pointer",
-                        [
-                            frame_revision as f64,
-                            expected_slot as f64,
-                            f64::from(selected.x + selected.width * 0.5),
-                            f64::from(selected.y + selected.height * 0.5),
-                        ],
+                        (
+                            [frame_revision, u64::from(expected_slot)],
+                            [
+                                f64::from(selected.x + selected.width * 0.5),
+                                f64::from(selected.y + selected.height * 0.5),
+                            ],
+                        ),
                     )
                 });
                 driver.phase = Phase::AwaitDetail(index);
@@ -4696,14 +4695,13 @@ impl State {
                                 EXPLORE_GALLERY,
                                 "visible-tile-interiors",
                                 [
-                                    receipt.snapshot.frame.revision as f64,
+                                    receipt.snapshot.frame.revision,
                                     receipt
                                         .surface
                                         .frame
-                                        .map_or(0, |frame| frame.presentation_revision)
-                                        as f64,
-                                    visible as f64,
-                                    nonblack as f64,
+                                        .map_or(0, |frame| frame.presentation_revision),
+                                    u64::from(visible),
+                                    u64::from(nonblack),
                                 ],
                             )
                         });
@@ -4827,7 +4825,7 @@ impl State {
                     "integration.viewer_complete",
                     "explore.detail.aspect",
                     &driver.viewer_scenario,
-                    [presentation as f64, source as f64, 1.0, 0.0],
+                    [presentation, source, 1, 0],
                 )
             });
             driver.phase = if driver.viewer_scenario == "terminal" {

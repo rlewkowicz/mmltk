@@ -142,6 +142,10 @@ function sameGeometry(left, right) {
   return !!left.canvas && left.canvas === right.canvas && left.width === right.width &&
     left.height === right.height && left.css.every((value, index) => value === right.css[index]);
 }
+function isU64Revision(value) {
+  return typeof value === 'bigint' ? value >= 0n && value <= 0xffffffffffffffffn :
+    Number.isSafeInteger(value) && value >= 0;
+}
 function matchesFrame(drawn, source, presentation) {
   return !!drawn && drawn.sourceRevision === BigInt(source) &&
     drawn.presentationRevision === BigInt(presentation);
@@ -217,11 +221,10 @@ function dispatchIntegrationSurfaceClick() {
 
 export function mmltkIntegrationDriverDraw(control, sourceRevision, presentationRevision) {
   const owner = integrationDriver;
-  if (!owner) return;
+  if (!owner || !isU64Revision(sourceRevision) || !isU64Revision(presentationRevision)) return;
   const previous = owner.readySurface;
-  if (previous?.control !== control || previous.sourceRevision !== sourceRevision ||
-      previous.presentationRevision !== presentationRevision) {
-    owner.readySurface = {control, sourceRevision, presentationRevision};
+  if (previous?.control !== control || !matchesFrame(previous, sourceRevision, presentationRevision)) {
+    owner.readySurface = {control, sourceRevision: BigInt(sourceRevision), presentationRevision: BigInt(presentationRevision)};
   }
   dispatchIntegrationSurfaceClick();
 }
@@ -237,8 +240,7 @@ function report(record, fields = '{}') {
     integrationState.initialAtlasWithoutInput = false;
     integrationState.initialAtlasCompleted = true;
   }
-  // Rust owns these serialized identities. Parsing and stringifying them in
-  // JavaScript rounds native u64 values through Number.
+  // Keep exact decimal identity fields out of JSON.parse and its Number conversion.
   const identity = fields.trim().slice(1, -1).trim();
   const encoded = JSON.stringify(record);
   const line = identity ? `{${identity},${encoded.slice(1)}` : encoded;
@@ -1280,8 +1282,8 @@ export function mmltkIntegrationClick(x, y) {
 export function mmltkIntegrationClickAfterSurfaceDraw(x, y, control, sourceRevision, allowNewer) {
   if (!integrationDriver || !document.querySelector('canvas') || !Number.isFinite(x) || !Number.isFinite(y) ||
       typeof control !== 'string' || control.length === 0 ||
-      !Number.isSafeInteger(sourceRevision) || sourceRevision <= 0) return 0;
-  integrationDriver.pendingSurfaceClick = {x, y, control, sourceRevision, allowNewer};
+      !isU64Revision(sourceRevision) || sourceRevision <= 0n) return 0;
+  integrationDriver.pendingSurfaceClick = {x, y, control, sourceRevision: BigInt(sourceRevision), allowNewer};
   dispatchIntegrationSurfaceClick();
   return 1;
 }
@@ -2245,6 +2247,10 @@ export function mmltkIntegrationStatusExercise(stage, measured, focused, callbac
   paintWait.drawn();
 }
 
+function reportKeypointFailure(drawn, record) {
+  report(record, `{"source":${drawn.sourceRevision},"presentation":${drawn.presentationRevision}}`);
+}
+
 export function mmltkIntegrationKeypointPixels(receipt, source, presentation, patches, region, empty, analyzed, stage, oks, completed) {
   completed = integrationCompletion(completed);
   const owner = integrationState;
@@ -2274,7 +2280,7 @@ export function mmltkIntegrationKeypointPixels(receipt, source, presentation, pa
           else if (mismatches.length < 8) mismatches.push({index:i/7, point:[x,y], observed:Array.from(pixel)});
         }
         if (matched !== sampled) {
-          report({event:'integration.keypoint.clean_import_mismatch', control:stage, source, presentation, sampled, matched, mismatches});
+          reportKeypointFailure(receipt.drawn, {event:'integration.keypoint.clean_import_mismatch', control:stage, sampled, matched, mismatches});
           throw new Error('removed Live object left burned analysis pixels');
         }
       } else if (catalogImage) {
@@ -2321,7 +2327,7 @@ export function mmltkIntegrationKeypointPixels(receipt, source, presentation, pa
           ++sampled; if (found) ++matched;
         }
         if (matched !== sampled) {
-          report({event:'integration.keypoint.pixel_mismatch', control:stage, source, presentation, sampled, matched, region, mismatches});
+          reportKeypointFailure(receipt.drawn, {event:'integration.keypoint.pixel_mismatch', control:stage, sampled, matched, region, mismatches});
           throw new Error('completed skeleton pixels disagree with paired native coordinates/colors');
         }
       }
@@ -2336,7 +2342,10 @@ export function mmltkIntegrationKeypointPixels(receipt, source, presentation, pa
       }
       report({event:'integration.workflow.pixels', control:receipt.control, detail:stage, a:String(source), b:String(presentation), c:String(sampled), d:String(matched), matched:true, native_joints:cleanImport ? 0 : patches.length/7, source_samples:cleanImport || catalogImage ? sampled : 0, clean_import:cleanImport, catalog_image:catalogImage, variation, analyzed_empty:empty && analyzed, analyzed, oks_pixels:oksPixels, current_receipt:probeCurrent(receipt), drawn_source:String(receipt.drawn.sourceRevision), drawn_presentation:String(receipt.drawn.presentationRevision)});
       completed('observed', sampled, matched);
-    } catch (error) { report({event:'integration.keypoint.failed', detail:String(error), control:stage}); completed('failed'); }
+    } catch (error) {
+      reportKeypointFailure(receipt.drawn, {event:'integration.keypoint.failed', detail:String(error), control:stage});
+      completed('failed');
+    }
   }));
 }
 

@@ -377,7 +377,7 @@ pub(super) fn click_after_surface_draw(
         f64::from(bounds.x + bounds.width * 0.5),
         f64::from(bounds.y + bounds.height * 0.5),
         control,
-        source_revision as f64,
+        source_revision,
         allow_newer,
     ) == 1
 }

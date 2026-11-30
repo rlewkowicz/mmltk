@@ -5,6 +5,9 @@ import * as browser from '../src/integration_control/browser.mjs';
 const gallery = 'explore.gallery.workspace';
 const detail = 'explore.detail.workspace';
 const workspace = 'workflow.visual.workspace';
+// Each rounds to the same Number as its immediate predecessor.
+const largeSource = 2n ** 53n + 5n;
+const largePresentation = largeSource + 4n;
 
 // Exercise the runtime module with bounded browser effects. No probe or input
 // algorithm is reproduced here; frames and microtasks are delivered explicitly.
@@ -167,7 +170,8 @@ test('quiet draw-conditioned input uses direct readiness, once, independently of
   f.flushMicrotasks();
   assert.deepEqual(f.events, []);
   browser.mmltkIntegrationDriverDraw(gallery, 7, 11);
-  browser.mmltkIntegrationDriverDraw(gallery, 7, 11);
+  browser.mmltkIntegrationDriverDraw(gallery, 7n, 11n);
+  assert.equal(f.microtasks.length, 1);
   f.flushMicrotasks();
   assert.deepEqual(f.events, ['pointermove', 'pointerdown', 'pointerup']);
   browser.mmltkIntegrationDriverDraw(gallery, 7, 11);
@@ -178,6 +182,49 @@ test('quiet draw-conditioned input uses direct readiness, once, independently of
   f.flushMicrotasks();
   assert.equal(f.events.length, 6);
   assertQuiet(f);
+});
+
+test('draw-conditioned input admits positive revisions and dispatches on the latest matching draw', t => {
+  const f = canvasFixture(t, true);
+  const click = revision => browser.mmltkIntegrationClickAfterSurfaceDraw(10, 20, gallery, revision, true);
+  for (const invalid of [0, 0n, -1, -1n, 1.5, Infinity, Number(largeSource), '7']) {
+    assert.equal(click(invalid), 0);
+  }
+  const max = (1n << 64n) - 1n;
+  assert.equal(click(largeSource), 1);
+  assert.equal(click(max + 1n), 0);
+  browser.mmltkIntegrationDriverDraw(gallery, Number(largeSource + 2n), largePresentation);
+  browser.mmltkIntegrationDriverDraw(gallery, largeSource, Number(largePresentation));
+  browser.mmltkIntegrationDriverDraw(gallery, max + 1n, largePresentation);
+  browser.mmltkIntegrationDriverDraw(gallery, largeSource, max + 1n);
+  f.flushMicrotasks();
+  assert.deepEqual(f.events, []);
+  browser.mmltkIntegrationDriverDraw(gallery, largeSource - 1n, largePresentation);
+  f.flushMicrotasks();
+  assert.deepEqual(f.events, []);
+
+  browser.mmltkIntegrationDriverDraw(gallery, largeSource, largePresentation - 1n);
+  browser.mmltkIntegrationDriverDraw(gallery, largeSource, largePresentation);
+  assert.equal(f.microtasks.length, 2);
+  f.microtasks.shift()(); // The previous presentation was replaced before dispatch.
+  assert.deepEqual(f.events, []);
+  f.flushMicrotasks();
+  assert.deepEqual(f.events, ['pointermove', 'pointerdown', 'pointerup']);
+  assert.equal(f.reports.length, 1);
+  assert.equal(f.reports[0].a, String(largeSource));
+  assert.equal(f.reports[0].b, String(largePresentation));
+
+  assert.equal(click(largeSource - 1n), 1); // The submitted newer source also satisfies the request.
+  f.flushMicrotasks();
+  assert.deepEqual(f.events.slice(3), ['pointermove', 'pointerdown', 'pointerup']);
+  assert.equal(click(max), 1);
+  browser.mmltkIntegrationDriverDraw(gallery, max, max);
+  f.flushMicrotasks();
+  assert.deepEqual([f.reports.at(-1).a, f.reports.at(-1).b], [String(max), String(max)]);
+  browser.mmltkIntegrationReport('integration.surface_geometry', gallery, 'shader-viewport',
+    largePresentation, largeSource, 640.5, 320.25);
+  const {a, b, c, d} = f.reports.at(-1);
+  assert.deepEqual([a, b, c, d], [String(largePresentation), String(largeSource), '640.5', '320.25']);
 });
 
 test('quiet pressure gesture preserves its ordered terminal edge without diagnostic collection', t => {
@@ -230,9 +277,9 @@ test('missing physical receipts fail closed before scheduling or sampling', t =>
   assert.equal(results.length, 5, 'all once callbacks have already retired');
 });
 
-for (const source of [7, 2n ** 53n + 3n]) test(`same-frame geometry change rejects old pixel work and admits the replacement, revision=${source}`, t => {
+for (const source of [7, largeSource]) test(`same-frame geometry change rejects old pixel work and admits the replacement, revision=${source}`, t => {
   const f = canvasFixture(t, true);
-  const presentation = typeof source === 'bigint' ? source + 4n : 11;
+  const presentation = typeof source === 'bigint' ? largePresentation : 11;
   const results = [];
   const pixels = (selectedSource = source, selectedPresentation = presentation) => browser.mmltkIntegrationAtlasPixels(
     browser.mmltkIntegrationProbe(gallery), [0, 0, 8, 8], [0], '{}', selectedSource, selectedPresentation, (...values) => results.push(values));
@@ -243,7 +290,13 @@ for (const source of [7, 2n ** 53n + 3n]) test(`same-frame geometry change rejec
   f.flushFrames();
   assert.deepEqual(results, [['invalidated', 0, 0], ['observed', 1, 1]]);
   assert.equal(f.allocations.reads, 1);
-  for (const [wrongSource, wrongPresentation] of [[BigInt(source) + 1n, presentation], [source, BigInt(presentation) + 1n]]) {
+  const evidence = f.reports.find(record => record.event === 'integration.atlas_canvas_sample');
+  assert.equal(evidence.a, String(source));
+  assert.equal(evidence.b, String(presentation));
+  for (const [wrongSource, wrongPresentation] of [
+    [BigInt(source) - 1n, presentation], [BigInt(source) + 1n, presentation],
+    [source, BigInt(presentation) - 1n], [source, BigInt(presentation) + 1n],
+  ]) {
     pixels(wrongSource, wrongPresentation);
     f.flushFrames();
     assert.deepEqual(results.at(-1), ['invalidated', 0, 0]);
@@ -254,6 +307,37 @@ for (const source of [7, 2n ** 53n + 3n]) test(`same-frame geometry change rejec
   f.flushFrames();
   assert.deepEqual(results.at(-1), ['invalidated', 0, 0]);
   assert.equal(f.allocations.reads, 1, 'canvas geometry is also part of the captured receipt');
+});
+
+for (const [stage, mismatchEvent, failure] of [
+  ['keypoint-predict', 'integration.keypoint.pixel_mismatch', 'completed skeleton pixels disagree with paired native coordinates/colors'],
+  ['live-import-clean', 'integration.keypoint.clean_import_mismatch', 'removed Live object left burned analysis pixels'],
+]) test(`keypoint mismatch preserves the submitted revisions and sampled pixel evidence for ${stage}`, t => {
+  const f = canvasFixture(t, true), outcomes = [];
+  const region = [0, 0, 30, 40], observed = [64, 64, 64, 255];
+  f.sampling.pixel = (x, y) => x === 4 && y === 6 ? [16, 24, 64, 255] : observed;
+  browser.mmltkIntegrationReceipt(workspace, 'paired-image', largeSource, largePresentation);
+  browser.mmltkIntegrationKeypointPixels(browser.mmltkIntegrationProbe(workspace), largeSource, largePresentation,
+    [4, 6, 16, 24, 64, 0, 0, 19, 23, 255, 0, 0, 4, 1], region, false, true, stage, [],
+    (...values) => outcomes.push(values));
+  f.flushFrames();
+  assert.deepEqual(outcomes, [['failed', 0, 0]]);
+  assert.deepEqual(f.reports.map(record => record.event), [mismatchEvent, 'integration.keypoint.failed']);
+  const [mismatch, failed] = f.reports;
+  assert.equal(failed.detail, `Error: ${failure}`);
+  assert.equal(mismatch.sampled, 2);
+  assert.equal(mismatch.matched, 1);
+  if (stage === 'live-import-clean') {
+    assert.deepEqual(mismatch.mismatches, [{index:1, point:[19,23], observed}]);
+  } else {
+    assert.deepEqual(mismatch.region, region);
+    assert.deepEqual(mismatch.mismatches, [{index:1, point:[19,23], expected:[255,0,0], tolerance:4,
+      search:[18,22,3,3], nearest:observed, difference:191}]);
+  }
+  for (const line of f.lines) {
+    assert.ok(line.includes(`"source":${largeSource},`));
+    assert.ok(line.includes(`"presentation":${largePresentation},`));
+  }
 });
 
 test('reset settles nested callbacks once and obsolete work cannot clear replacement probes', t => {
@@ -284,10 +368,10 @@ test('diagnostic replacement preserves pending probes and does not cancel quiet 
   const f = canvasFixture(t, true);
   const old = [], current = [];
   const points = [0, 0, 1, 1, 64, 64, 64, 255, 4, 0];
-  const composition = completed => browser.mmltkIntegrationAtlasComposition(browser.mmltkIntegrationProbe(gallery), points, [], '{}', 7, 11, 1, completed);
-  browser.mmltkIntegrationReceipt(gallery, 'old', 7, 11);
+  const composition = completed => browser.mmltkIntegrationAtlasComposition(browser.mmltkIntegrationProbe(gallery), points, [], '{}', largeSource, largePresentation, 1, completed);
+  browser.mmltkIntegrationReceipt(gallery, 'old', largeSource, largePresentation);
   composition((...values) => old.push(values));
-  browser.mmltkIntegrationBoundaryPixels([0, 0, 1, 1, 0], '{}', gallery, 7, 11);
+  browser.mmltkIntegrationBoundaryPixels([0, 0, 1, 1, 0], '{}', gallery, largeSource, largePresentation);
   browser.mmltkIntegrationClickAfterSurfaceDraw(10, 20, gallery, 7, false);
   browser.mmltkIntegrationDriverDraw(gallery, 7, 11);
   browser.mmltkIntegrationInitialize(false);
@@ -296,9 +380,9 @@ test('diagnostic replacement preserves pending probes and does not cancel quiet 
   assert.deepEqual(f.events, ['pointermove', 'pointerdown', 'pointerup']);
   assert.deepEqual(f.reports, []);
   browser.mmltkIntegrationInitialize(true);
-  browser.mmltkIntegrationReceipt(gallery, 'new', 7, 11);
+  browser.mmltkIntegrationReceipt(gallery, 'new', largeSource, largePresentation);
   composition((...values) => current.push(values));
-  browser.mmltkIntegrationBoundaryPixels([0, 0, 1, 1, 0], '{}', gallery, 7, 11);
+  browser.mmltkIntegrationBoundaryPixels([0, 0, 1, 1, 0], '{}', gallery, largeSource, largePresentation);
   f.flushFrames();
   assert.deepEqual(old, [['invalidated', 0, 0]]);
   assert.deepEqual(current, [['observed', 1, 1]]);
@@ -307,14 +391,15 @@ test('diagnostic replacement preserves pending probes and does not cancel quiet 
 });
 
 const probeCalls = [
-  [gallery, callback => browser.mmltkIntegrationAtlasPixels(browser.mmltkIntegrationProbe(gallery), [0, 0, 8, 8], [0], '{}', 7, 11, callback)],
-  [gallery, callback => browser.mmltkIntegrationAtlasComposition(browser.mmltkIntegrationProbe(gallery), [0, 0, 1, 1, 64, 64, 64, 255, 4, 0], [], '{}', 7, 11, 4, callback)],
+  [gallery, (callback, source, presentation) => browser.mmltkIntegrationAtlasPixels(browser.mmltkIntegrationProbe(gallery), [0, 0, 8, 8], [0], '{}', source, presentation, callback)],
+  [gallery, (callback, source, presentation) => browser.mmltkIntegrationAtlasComposition(browser.mmltkIntegrationProbe(gallery), [0, 0, 1, 1, 64, 64, 64, 255, 4, 0], [], '{}', source, presentation, 4, callback)],
   [workspace, callback => browser.mmltkIntegrationAnnotationSwatch(browser.mmltkIntegrationProbe(workspace), [0, 0, 8, 8], [64, 64, 64], 'tool', '', false, callback)],
-  [workspace, callback => browser.mmltkIntegrationAnnotationPixels(browser.mmltkIntegrationProbe(workspace), [0, 0, 8, 8], [8, 8], [4, 4, 64, 64, 64, 0, 1], 7, 11, callback)],
-  [detail, callback => browser.mmltkIntegrationUpscalePixels(browser.mmltkIntegrationProbe(detail), [0, 0, 8, 8], [0, 0, 8, 8], 7, 11, callback)],
+  [workspace, (callback, source, presentation) => browser.mmltkIntegrationAnnotationPixels(browser.mmltkIntegrationProbe(workspace), [0, 0, 8, 8], [8, 8], [4, 4, 64, 64, 64, 0, 1], source, presentation, callback)],
+  [detail, (callback, source, presentation) => browser.mmltkIntegrationUpscalePixels(browser.mmltkIntegrationProbe(detail), [0, 0, 8, 8], [0, 0, 8, 8], source, presentation, callback)],
 ];
 
-for (const [index, [control, sample]] of probeCalls.entries()) {
+for (const [index, [control, probe]] of probeCalls.entries()) {
+  const sample = callback => probe(callback, 7, 11);
   for (const geometry of ['css', 'backing', 'canvas']) {
     test(`probe ${index}: ${geometry} replacement before a new Rust draw invalidates, then resamples`, t => {
       const f = canvasFixture(t, true), results = [];
@@ -375,9 +460,9 @@ for (const [index, [control, sample]] of probeCalls.entries()) {
 
   test(`probe ${index}: current black pixels remain measured failure evidence`, t => {
     const f = canvasFixture(t, true), results = [];
-    browser.mmltkIntegrationReceipt(control, 'current', 7, 11);
+    browser.mmltkIntegrationReceipt(control, 'current', largeSource, largePresentation);
     f.sampling.pixel = () => [0, 0, 0, 255];
-    sample((...values) => results.push(values));
+    probe((...values) => results.push(values), largeSource, largePresentation);
     f.flushFrames();
     assert.equal(results.length, 1);
     assert.equal(results[0][0], 'observed');
@@ -484,13 +569,14 @@ test('downsampled annotation outlines retain class hue at the shared viewer widt
   assert.deepEqual(f.events, []);
 });
 
-test('held placeholder hover uses the exact draw without selecting it', t => {
+for (const source of [7, largeSource - 1n]) test(`held placeholder hover dispatches only the exact source ${source}`, t => {
   const f = canvasFixture(t);
-  assert.equal(browser.mmltkIntegrationHoverAfterSurfaceDraw(10, 20, gallery, 7), 1);
-  browser.mmltkIntegrationDriverDraw(gallery, 6, 10);
+  assert.equal(browser.mmltkIntegrationHoverAfterSurfaceDraw(10, 20, gallery, source), 1);
+  browser.mmltkIntegrationDriverDraw(gallery, BigInt(source) - 1n, largePresentation);
+  browser.mmltkIntegrationDriverDraw(gallery, BigInt(source) + 1n, largePresentation);
   f.flushMicrotasks();
   assert.deepEqual(f.events, []);
-  browser.mmltkIntegrationDriverDraw(gallery, 7, 11);
+  browser.mmltkIntegrationDriverDraw(gallery, source, largePresentation);
   f.flushMicrotasks();
   assert.deepEqual(f.events, ['pointermove']);
   assertQuiet(f);
@@ -1035,10 +1121,10 @@ test('workflow gallery proof requires a ready tile, exact receipt and image pixe
   const capture = (raster, tile = [0, 20, 20, 40, 40], stale = false) => {
     const outcomes = [];
     f.sampling.raster = raster;
-    browser.mmltkIntegrationReceipt(control, 'gallery-proof', 7, 11);
+    browser.mmltkIntegrationReceipt(control, 'gallery-proof', largeSource, largePresentation);
     browser.mmltkIntegrationWorkflowPixels(control, [0, 0, 100, 80], false, false,
-      7, 11, -1, 0, [], (...values) => outcomes.push(values), tile, [], false);
-    if (stale) browser.mmltkIntegrationReceipt(control, 'replaced-gallery', 8, 12);
+      largeSource, largePresentation, -1, 0, [], (...values) => outcomes.push(values), tile, [], false);
+    if (stale) browser.mmltkIntegrationReceipt(control, 'replaced-gallery', largeSource, largePresentation + 1n);
     f.flushFrames();
     return outcomes.at(-1)[0];
   };
@@ -1047,6 +1133,8 @@ test('workflow gallery proof requires a ready tile, exact receipt and image pixe
   assert.equal(capture(() => [48, 80, 112, 255], []), 'failed');
   assert.equal(capture(() => [48, 80, 112, 255], [0, 20, 20, 40, 40], true), 'invalidated');
   const proof = f.reports.find(record => record.event === 'integration.workflow.pixels' && record.matched);
+  assert.equal(proof.a, String(largeSource));
+  assert.equal(proof.b, String(largePresentation));
   assert.equal(proof.compiled_index, 0);
   assert.equal(proof.ready_tile, true);
   assert.ok(proof.sample_width <= 8 && proof.sample_height <= 8);
