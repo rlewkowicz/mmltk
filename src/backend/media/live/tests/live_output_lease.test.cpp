@@ -379,7 +379,7 @@ TEST_CASE("Live partial semantic submission remains unpublished until its owner 
 }
 struct StartupOwner final {
  std::atomic_bool failed{false};
- [[nodiscard]] LiveDataPlaneConfig Configuration() {
+ [[nodiscard]] LiveDataPlaneConfig Configuration(test_support::LiveCaptureFixture* camera = nullptr) {
   LiveDataPlaneConfig config;
   config.source = LiveSource::VideoDevice;
   config.resource_worker = mmltk::frameworks::gpu::ResourceOwnerWorkerCapability{this, 1, [](const void*, std::uintptr_t) noexcept { return true; }, [](const void* context, std::uintptr_t) noexcept {
@@ -388,9 +388,19 @@ struct StartupOwner final {
   }};
   config.capture.cuda_device_index = 0;
   config.capture.width = config.capture.height = 32;
-  config.capture.device_path = "/nonexistent-live-test-camera";
+  config.capture.device_path = camera ? camera->path() : "/nonexistent-live-test-camera";
+  if (camera) config.capture.device_api = camera->api();
   return config;
  }
+};
+struct CameraDataPlaneFixture final {
+ testsupport::ScopedTempDir directory;
+ test_support::LiveCaptureFixture camera;
+ StartupOwner owner;
+ LiveDataPlaneConfig config;
+ LiveMediaDataPlane plane;
+ explicit CameraDataPlaneFixture(const char* name, std::uint64_t frame_limit = 0)
+     : directory(name), camera(directory.path() / "capture.fifo", frame_limit), config(owner.Configuration(&camera)), plane(config) {}
 };
 class PlaneTestProvider final : public mmltk::backend::ml::runtime::AnalysisProvider {
  using Runtime = mmltk::backend::ml::runtime::AnalysisRequest;
@@ -574,13 +584,8 @@ TEST_CASE("Camera source and cap changes preserve the driver's admitted fraction
 }
 TEST_CASE("Capture advances through provider preparation, slow submission, and replacement", "[live][cuda][planes]") {
  if (!testsupport::checked_cuda_device_count()) SKIP("CUDA unavailable");
- testsupport::ScopedTempDir directory("live-async-provider");
- test_support::LiveCaptureFixture camera(directory.path() / "capture.fifo");
- StartupOwner owner;
- auto config = owner.Configuration();
- config.capture.device_api = camera.api();
- config.capture.device_path = camera.path();
- LiveMediaDataPlane plane(config);
+ CameraDataPlaneFixture fixture("live-async-provider");
+ auto& plane = fixture.plane;
  testsupport::TestNotification changed;
  plane.set_revision_listener({&changed, &testsupport::TestNotification::Notify});
  testsupport::TestGate preparing("prepare Live model"), submitting("analyze first input"), second("analyze newest input");
@@ -647,8 +652,9 @@ TEST_CASE("Capture advances through provider preparation, slow submission, and r
  CHECK(recomposed.view().model_generation == generation);
  CHECK(recomposed.view().analysis->regions().front().count == 1);
  std::move(recomposed).Complete();
+ const auto await_raw_output = [&] { return await_output([&](auto& revision, const auto& analysis) { return revision.frame.sequence >= next.load() && !analysis.analyzed(); }); };
  plane.configure_model(false, display);
- auto paused = await_output([&](auto& revision, const auto& analysis) { return revision.frame.sequence >= next.load() && !analysis.analyzed(); });
+ auto paused = await_raw_output();
  std::move(paused).Complete();
  CHECK(plane.model_state().phase == LiveModelPhase::Disabled);
  CHECK(plane.model_state().generation == 0);
@@ -662,7 +668,7 @@ TEST_CASE("Capture advances through provider preparation, slow submission, and r
  REQUIRE(changed.Wait([&] { return plane.model_state().phase == LiveModelPhase::Failed; }, std::chrono::seconds(10)));
  CHECK(plane.model_state().error == "unavailable replacement");
  CHECK(plane.model_state().generation == 0);
- auto fallback = await_output([&](auto& revision, const auto& analysis) { return revision.frame.sequence >= next.load() && !analysis.analyzed(); });
+ auto fallback = await_raw_output();
  std::move(fallback).Complete();
  std::move(before).Complete();
  CHECK(plane.stop().ok());
@@ -733,13 +739,8 @@ TEST_CASE("Queued model replacement cannot acquire another stream after physical
 TEST_CASE("A completed invalid survivor count rejects only the input's current generation", "[live][cuda][planes]") {
  if (!testsupport::checked_cuda_device_count()) SKIP("CUDA unavailable");
  const bool stale = GENERATE(false, true);
- testsupport::ScopedTempDir directory("live-count-refusal");
- test_support::LiveCaptureFixture camera(directory.path() / "capture.fifo");
- StartupOwner owner;
- auto config = owner.Configuration();
- config.capture.device_api = camera.api();
- config.capture.device_path = camera.path();
- LiveMediaDataPlane plane(config);
+ CameraDataPlaneFixture fixture("live-count-refusal");
+ auto& plane = fixture.plane;
  testsupport::TestNotification changed;
  testsupport::TestGate issuing("issue a bad survivor count");
  plane.set_revision_listener({&changed, &testsupport::TestNotification::Notify});
@@ -789,13 +790,8 @@ TEST_CASE("A completed invalid survivor count rejects only the input's current g
 }
 TEST_CASE("Bad completed model classes fall back to raw and replacement analyzes the same capture", "[live][cuda][planes]") {
  if (!testsupport::checked_cuda_device_count()) SKIP("CUDA unavailable");
- testsupport::ScopedTempDir directory("live-bad-model-class");
- test_support::LiveCaptureFixture camera(directory.path() / "capture.fifo", 1);
- StartupOwner owner;
- auto config = owner.Configuration();
- config.capture.device_api = camera.api();
- config.capture.device_path = camera.path();
- LiveMediaDataPlane plane(config);
+ CameraDataPlaneFixture fixture("live-bad-model-class", 1);
+ auto& plane = fixture.plane;
  testsupport::TestNotification changed;
  plane.set_revision_listener({&changed, &testsupport::TestNotification::Notify});
  REQUIRE(plane
@@ -866,13 +862,8 @@ TEST_CASE("Unproved camera upload retains its USERPTR and accepts a detached cal
 }
 TEST_CASE("Warmed Live inference reuses bounded task-sized device results", "[live][cuda][planes]") {
  if (!testsupport::checked_cuda_device_count()) SKIP("CUDA unavailable");
- testsupport::ScopedTempDir directory("live-warmed-analysis");
- test_support::LiveCaptureFixture camera(directory.path() / "capture.fifo");
- StartupOwner owner;
- auto config = owner.Configuration();
- config.capture.device_api = camera.api();
- config.capture.device_path = camera.path();
- LiveMediaDataPlane plane(config);
+ CameraDataPlaneFixture fixture("live-warmed-analysis");
+ auto& plane = fixture.plane;
  std::mutex mutex;
  std::condition_variable changed;
  std::set<std::uintptr_t> storage;
@@ -892,18 +883,13 @@ TEST_CASE("Warmed Live inference reuses bounded task-sized device results", "[li
  std::unique_lock lock(mutex);
  REQUIRE(changed.wait_for(lock, std::chrono::seconds(20), [&] { return calls >= 32; }));
  CHECK(task_sized);
- CHECK(storage.size() <= config.analysis_slots + config.composite_slots);
+ CHECK(storage.size() <= fixture.config.analysis_slots + fixture.config.composite_slots);
  CHECK(storage.size() < calls);
 }
 TEST_CASE("Stop cancels an in-progress provider installation and settles its worker", "[live][cuda][startup]") {
  if (!testsupport::checked_cuda_device_count()) SKIP("CUDA unavailable");
- testsupport::ScopedTempDir directory("live-cancel-provider");
- test_support::LiveCaptureFixture camera(directory.path() / "capture.fifo");
- StartupOwner owner;
- auto config = owner.Configuration();
- config.capture.device_api = camera.api();
- config.capture.device_path = camera.path();
- LiveMediaDataPlane plane(config);
+ CameraDataPlaneFixture fixture("live-cancel-provider");
+ auto& plane = fixture.plane;
  std::promise<void> entered;
  std::atomic_bool cancelled{};
  REQUIRE(plane
@@ -1014,6 +1000,7 @@ TEST_CASE("Stationary manual revisions preserve reader pixels through reversed c
   auto& first = *static_cast<cudaError_t*>(context);
   if (first == cudaSuccess) first = error;
  });
+ // CLEANUP-IGNORE: This local input lease must retain custody through manual-overlay assertions; reading its session repeats no capture or transfer implementation.
  auto input = fixture.screen.frame();
  const auto session = input.frame().geometry.identity.session;
  const LiveOutputGeometry geometry{{32, 32}, {LiveSource::Screen, {session, 1}, {32, 32}, {0, 0, 32, 32}, false}};

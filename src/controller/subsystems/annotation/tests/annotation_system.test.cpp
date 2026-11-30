@@ -242,15 +242,15 @@ TEST_CASE("Annotation rejects an unavailable or oversized incoming document and 
   rejected_document->mask_bounds.resize(rejected_document->scene.objects.size(), {0, 0, 1, 1});
   rejected_document->read_mask = [](std::size_t, VisualDocument::MaskScratch&) { return [](float x, float) { return static_cast<unsigned>(x * 512.0F) % 2U == 0U; }; };
  }
- SECTION("source mask scratch capacity refused") {
+ SECTION("source mask cannot materialize") {
   rejected_document->scene.objects.push_back({.shape = contracts::AnnotationShape::Mask, .box = {{0.0F, 0.0F}, {1.0F, 1.0F}}, .mask = {.present = true}});
   rejected_document->mask_bounds.resize(1, {0, 0, 1, 1});
-  rejected_document->read_mask = [](std::size_t, VisualDocument::MaskScratch&) -> VisualDocument::MaskSampler { throw std::bad_alloc{}; };
- }
- SECTION("source mask unavailable") {
-  rejected_document->scene.objects.push_back({.shape = contracts::AnnotationShape::Mask, .box = {{0.0F, 0.0F}, {1.0F, 1.0F}}, .mask = {.present = true}});
-  rejected_document->mask_bounds.resize(1, {0, 0, 1, 1});
-  rejected_document->read_mask = [](std::size_t, VisualDocument::MaskScratch&) -> VisualDocument::MaskSampler { return {}; };
+  SECTION("scratch capacity refused") {
+   rejected_document->read_mask = [](std::size_t, VisualDocument::MaskScratch&) -> VisualDocument::MaskSampler { throw std::bad_alloc{}; };
+  }
+  SECTION("unavailable") {
+   rejected_document->read_mask = [](std::size_t, VisualDocument::MaskScratch&) -> VisualDocument::MaskSampler { return {}; };
+  }
  }
  bool reject_incoming = false;
  EventGate events;

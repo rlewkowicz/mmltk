@@ -55,9 +55,12 @@ using media::test_support::LiveAnalysisFixture;
 using mmltk::frameworks::gpu::test_support::FakeImageBackend;
 using mmltk::frameworks::gpu::test_support::RuntimeFactory;
 using namespace std::chrono_literals;
-auto await_document(LiveSystem& live, EventGate& events, std::uint64_t completed) {
+auto await_frame(LiveSystem& live, EventGate& events, std::uint64_t completed) {
  REQUIRE(events.Wait([&] { return live.snapshot().completed_frames == completed; }));
- const auto snapshot = live.snapshot();
+ return live.snapshot();
+}
+auto await_document(LiveSystem& live, EventGate& events, std::uint64_t completed) {
+ const auto snapshot = await_frame(live, events, completed);
  auto read = live.BorrowDocument(snapshot.frame);
  REQUIRE(read.valid());
  return std::pair{snapshot, std::move(read)};
@@ -65,6 +68,10 @@ auto await_document(LiveSystem& live, EventGate& events, std::uint64_t completed
 void check_retained_raw_pixel(const VisualDocumentRead& read) {
  REQUIRE(read.valid());
  CHECK(*reinterpret_cast<const std::uint8_t*>(read.pixels.plane(0).plane().data) == 31);
+}
+void await_capture_failure(LiveSystem& live, EventGate& events) {
+ REQUIRE(events.Wait([&] { return !live.snapshot().running; }, 12s));
+ CHECK(live.snapshot().capture.mode == LiveCaptureMode::Failed);
 }
 void stop_and_wait(LiveSystem& live, EventGate& events) {
  static_cast<void>(live.Stop());
@@ -422,8 +429,7 @@ TEST_CASE("Live installs its own selection during capture and cancels partial st
  REQUIRE(current_configuration()->prepare({}, {}).proof);
  state->ready_generation = 4;
  state->Offer();
- REQUIRE(events.Wait([&] { return live.snapshot().completed_frames == 2; }));
- const auto retained = live.snapshot();
+ const auto retained = await_frame(live, events, 2);
  // CLEANUP-OFF: This caller-owned paired read retains GPU custody through its independent Live lifecycle assertions.
  auto read = live.BorrowDocument(retained.frame);
  REQUIRE(read.valid());
@@ -642,8 +648,7 @@ TEST_CASE("Live keeps its selected frame when a retained reader occupies the onl
  start_camera_frame(live, *state, {4, 4});
  auto [first, reader] = await_document(live, events, 1);
  state->Offer();
- REQUIRE(events.Wait([&] { return live.snapshot().completed_frames == 2; }));
- const auto selected = live.snapshot().frame;
+ const auto selected = await_frame(live, events, 2).frame;
  REQUIRE(selected != first.frame);
  REQUIRE(pressure.changed.Wait([&] { return pressure.selected == selected.revision; }));
  {
@@ -934,8 +939,7 @@ TEST_CASE("Live joins source loss during Stop before selecting the retained crop
  REQUIRE(live.BeginCropEdit().crop_pending);
  REQUIRE(events.Wait([&] { return live.snapshot().capture.mode == LiveCaptureMode::Editing; }));
  capture->Offer();
- REQUIRE(events.Wait([&] { return live.snapshot().completed_frames == 2; }));
- const auto preview = live.snapshot().frame;
+ const auto preview = await_frame(live, events, 2).frame;
  const auto preview_metadata = live.ImageSnapshot(preview);
  REQUIRE(preview_metadata);
  REQUIRE(preview_metadata->capture.preview);
@@ -1140,8 +1144,7 @@ TEST_CASE("Live monitor selection responds to Stop, navigation and replacement b
  }
  desktop.resume();
  if (denied) {
-  REQUIRE(events.Wait([&] { return !live.snapshot().running; }, 12s));
-  CHECK(live.snapshot().capture.mode == LiveCaptureMode::Failed);
+  await_capture_failure(live, events);
   live.Shutdown();
   const auto output = console.finish();
   const auto first = output.find("fatal: Live capture:");
@@ -1199,8 +1202,7 @@ TEST_CASE("Live monitor selection responds to Stop, navigation and replacement b
  auto last = live.BorrowDocument(applied.frame);
  REQUIRE(last.valid());
  desktop.remove_source();
- REQUIRE(events.Wait([&] { return !live.snapshot().running; }, 12s));
- CHECK(live.snapshot().capture.mode == LiveCaptureMode::Failed);
+ await_capture_failure(live, events);
  CHECK(last.valid());
  CHECK(live.BorrowDocument(applied.frame).valid());
  {

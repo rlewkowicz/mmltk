@@ -1134,19 +1134,19 @@ TEST_CASE("bbox-only runtime consumers do not turn mask capacity into demand", "
  SECTION("separately selected logits leave the caller's mask plane untouched") {
   std::array<rfdetr::RfdetrOutputSelection, 1> separate;
   annotations[0].masks.shape.extents[2] = 1;
-  auto submission = backend->Run(input_buffer, annotations, separate, true);
-  backend->ReleaseAfterCompletion(std::move(submission));
-  REQUIRE(cudaStreamSynchronize(stream) == cudaSuccess);
-  REQUIRE(separate[0].mask_logits);
+  const auto run_selected = [&] {
+   auto submission = backend->Run(input_buffer, annotations, separate, true);
+   backend->ReleaseAfterCompletion(std::move(submission));
+   REQUIRE(cudaStreamSynchronize(stream) == cudaSuccess);
+   REQUIRE(separate[0].mask_logits);
+  };
+  run_selected();
   CHECK_FALSE(annotations[0].masks_available);
   CHECK(masks.eq(77).all().item<bool>());
   const auto first = separate[0];
   auto first_count = annotations[0].count;
   run(*backend, false);
-  auto next = backend->Run(input_buffer, annotations, separate, true);
-  backend->ReleaseAfterCompletion(std::move(next));
-  REQUIRE(cudaStreamSynchronize(stream) == cudaSuccess);
-  REQUIRE(separate[0].mask_logits);
+  run_selected();
   CHECK(first.custody != separate[0].custody);
   CHECK(first.query_indices.device_data != separate[0].query_indices.device_data);
   CHECK(first.mask_logits->device_data != separate[0].mask_logits->device_data);
@@ -1991,6 +1991,11 @@ TEST_CASE("Analysis providers distinguish empty known and pending counts", "[mod
   .identity = {1, 1}, .source = source, .source_ready = {.device = 0, .event = 1, .producer_stream = 1}, .regions = {&region, 1}, .annotations = {&output, 1}, .cancellation = cancellation.get_token()
  };
  auto provider = std::make_shared<Provider>();
+ const auto analyze_completed = [&] {
+  auto result = provider->Analyze(request);
+  REQUIRE(result.terminal() == runtime::AnalysisTerminal::Completed);
+  return result;
+ };
  SECTION("an advertised result head needs initialized storage") {
   provider->advertise_masks = true;
   CHECK(provider->Analyze(request).terminal() == runtime::AnalysisTerminal::ExecutionFailure);
@@ -2003,8 +2008,7 @@ TEST_CASE("Analysis providers distinguish empty known and pending counts", "[mod
   ++output.boxes_xyxy.shape.extents[0];
   CHECK(provider->Analyze(request).terminal() == runtime::AnalysisTerminal::InvalidInput);
   --output.boxes_xyxy.shape.extents[0];
-  auto result = provider->Analyze(request);
-  REQUIRE(result.terminal() == runtime::AnalysisTerminal::Completed);
+  auto result = analyze_completed();
   CHECK(provider->ReleaseAfterCompletion(std::move(result)));
  }
  SECTION("padded multirow input checks its final active byte") {
@@ -2023,8 +2027,7 @@ TEST_CASE("Analysis providers distinguish empty known and pending counts", "[mod
   CHECK(output.count.empty());
   // Eleven accessed bytes fit; unused padding in the final row is not read.
   request.source.pixels.address = last_address - 10;
-  auto result = provider->Analyze(request);
-  REQUIRE(result.terminal() == runtime::AnalysisTerminal::Completed);
+  auto result = analyze_completed();
   CHECK(provider->calls == 1);
   CHECK(provider->ReleaseAfterCompletion(std::move(result)));
  }
@@ -2032,8 +2035,7 @@ TEST_CASE("Analysis providers distinguish empty known and pending counts", "[mod
   output.keypoint_capacity = 2;
   output.keypoints = {.address = 1, .capacity_bytes = 2 * sizeof(runtime::AnalysisKeypoint), .shape = {.rank = 3, .extents = {1, 2, static_cast<uint32_t>(runtime::kAnalysisKeypointChannels)}}};
   output.keypoint_counts = {.address = 1, .capacity_bytes = 4, .shape = {.rank = 1, .extents = {1}}, .element_type = runtime::AnalysisElementType::Int32};
-  auto result = provider->Analyze(request);
-  REQUIRE(result.terminal() == runtime::AnalysisTerminal::Completed);
+  auto result = analyze_completed();
   CHECK(provider->ReleaseAfterCompletion(std::move(result)));
   output.count.Reset();
   --output.keypoints.capacity_bytes;
@@ -2043,22 +2045,19 @@ TEST_CASE("Analysis providers distinguish empty known and pending counts", "[mod
   CHECK(provider->Analyze(request).terminal() == runtime::AnalysisTerminal::InvalidInput);
  }
  SECTION("known host provider") {
-  auto result = provider->Analyze(request);
-  REQUIRE(result.terminal() == runtime::AnalysisTerminal::Completed);
+  auto result = analyze_completed();
   CHECK(output.count.value() == 1);
   CHECK(provider->ReleaseAfterCompletion(std::move(result)));
  }
  SECTION("zero capacity provider") {
   output = {.source_region = region};
-  auto result = provider->Analyze(request);
-  REQUIRE(result.terminal() == runtime::AnalysisTerminal::Completed);
+  auto result = analyze_completed();
   CHECK(output.count.empty());
   CHECK(provider->ReleaseAfterCompletion(std::move(result)));
  }
  SECTION("pending publication and request reuse") {
   provider->asynchronous = true;
-  auto result = provider->Analyze(request);
-  REQUIRE(result.terminal() == runtime::AnalysisTerminal::Completed);
+  auto result = analyze_completed();
   CHECK(output.count.pending());
   CHECK(output.count.value() == 0);
   auto second_provider = std::make_shared<Provider>();
@@ -2083,10 +2082,7 @@ TEST_CASE("Analysis providers distinguish empty known and pending counts", "[mod
  }
  SECTION("abandoned pending product retires") {
   provider->asynchronous = true;
-  {
-   auto result = provider->Analyze(request);
-   REQUIRE(result.terminal() == runtime::AnalysisTerminal::Completed);
-  }
+  { auto result = analyze_completed(); }
   CHECK(provider->retired);
   CHECK(output.count.empty());
  }
@@ -2331,6 +2327,15 @@ TEST_CASE("Native prediction consumes shared compilation policy with full batche
   CHECK(std::isfinite(evaluated.result.summary.bbox.ap));
  }
 }
+namespace {
+auto small_native_config(bool masks) {
+ const auto preset = std::ranges::find_if(rfdetr::model_presets(), [masks](const auto& row) { return (row.task == rfdetr::ModelTask::Segmentation) == masks; });
+ REQUIRE(preset != rfdetr::model_presets().end());
+ auto config = rfdetr::native_config_from_preset(*preset);
+ config.resolution = 96;
+ return config;
+}
+}  // namespace
 TEST_CASE("Frozen selected native soups preserve ONNX logits boxes masks and evaluation", "[model][rfdetr][prediction][selection][gpu]") {
  if (!mmltk::testsupport::checked_cuda_device_count()) SKIP("CUDA unavailable; selected native/ONNX agreement remains unverified");
  // Compare FP32 export arithmetic without process-default TF32 convolutions.
@@ -2349,10 +2354,7 @@ TEST_CASE("Frozen selected native soups preserve ONNX logits boxes masks and eva
   generator.set_current_seed(731);
   const auto directory = root.path() / (masks ? "masks" : "boxes");
   std::filesystem::create_directory(directory);
-  const auto preset = std::ranges::find_if(rfdetr::model_presets(), [&](const auto& row) { return (row.task == rfdetr::ModelTask::Segmentation) == masks; });
-  REQUIRE(preset != rfdetr::model_presets().end());
-  auto config = rfdetr::native_config_from_preset(*preset);
-  config.resolution = 96;
+  auto config = small_native_config(masks);
   config.num_classes = mmltk::common::math::checked_cast<int>(layout.slots.size(), "selected native class count");
   config.num_queries = 3;
   config.num_select = 3;
@@ -2573,10 +2575,7 @@ TEST_CASE("Segmentation providers deliver the requested planes at crop and model
  namespace catalog = mmltk::backend::data::catalog;
  const bool empty = GENERATE(false, true);
  const mmltk::testsupport::ScopedTempDir root("provider-mask-delivery");
- const auto preset = std::ranges::find_if(rfdetr::model_presets(), [](const auto& row) { return row.task == rfdetr::ModelTask::Segmentation; });
- REQUIRE(preset != rfdetr::model_presets().end());
- auto config = rfdetr::native_config_from_preset(*preset);
- config.resolution = 96;
+ auto config = small_native_config(true);
  config.num_classes = 2;
  config.num_queries = config.num_select = 2;
  auto layout = rfdetr::native_training_class_layout(empty ? catalog::ClassCatalog{} : catalog::ClassCatalog({"object"}));

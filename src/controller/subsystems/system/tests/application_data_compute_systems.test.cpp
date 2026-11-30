@@ -751,10 +751,13 @@ TEST_CASE("Live and interactive Export share admitted weights, ONNX and TensorRT
  const auto old_companion = rf::class_companion_path(old_engine);
  mmltk::testsupport::write_text_file(old_engine, "previous engine");
  mmltk::testsupport::write_text_file(old_companion, "corrupt previous companion");
+ const auto check_onnx_survivor = [&](const std::vector<std::filesystem::path>& published) {
+  REQUIRE(published == std::vector<std::filesystem::path>{run->output_directory / "model.onnx"});
+  CHECK(io::sha256_file(published.front()) == onnx.proof->file()->sha256);
+ };
  std::vector<std::filesystem::path> survivors;
  CHECK_THROWS(exporter.Run(*run, {}, {}, [&](const auto& path) { survivors.push_back(path); }));
- REQUIRE(survivors == std::vector<std::filesystem::path>{run->output_directory / "model.onnx"});
- CHECK(io::sha256_file(survivors.front()) == onnx.proof->file()->sha256);
+ check_onnx_survivor(survivors);
  CHECK(mmltk::testsupport::read_text_file(old_engine) == "previous engine");
  CHECK(mmltk::testsupport::read_text_file(old_companion) == "corrupt previous companion");
  std::filesystem::remove(old_companion);
@@ -792,8 +795,7 @@ TEST_CASE("Live and interactive Export share admitted weights, ONNX and TensorRT
   REQUIRE(mmltk::testsupport::await_test_future(worker, "cancelled Export cache wait", std::chrono::seconds{15}).outcome == contracts::ComputeOperationOutcome::Cancelled);
   CHECK(mmltk::testsupport::read_text_file(destination) == "previous destination");
   if (second) {
-   REQUIRE(delivered == std::vector<std::filesystem::path>{run->output_directory / "model.onnx"});
-   CHECK(io::sha256_file(delivered.front()) == onnx.proof->file()->sha256);
+   check_onnx_survivor(delivered);
   } else
    CHECK(delivered.empty());
  }

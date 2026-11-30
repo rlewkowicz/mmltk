@@ -77,9 +77,11 @@ void LiveManualOverlayWorker::publish_slot(Slot& slot, const SlotState published
  publish_live_owner_slot(slot.state, published, [&slot] noexcept { ScrubProduct(slot); });
 }
 void LiveManualOverlayWorker::stop() noexcept {
+ // CLEANUP-OFF: Each owner closes admission and acquires its CUDA scope before its distinct physical settlement; slot primitives are already shared.
  close_admission();
  if (slots_ == nullptr) return;
  auto scope = cuda_.scope();
+ // CLEANUP-ON
  settle_slots(scope);
 }
 void LiveManualOverlayWorker::settle_slots(LiveCudaCommandScope& scope) noexcept {

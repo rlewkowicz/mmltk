@@ -1396,9 +1396,11 @@ TEST_CASE("terminal reads require exact positive completion or installed custody
  const auto before = audit.joined_failure();
  INFO(before);
  CHECK(before.empty() == (fault == "none" && contradiction == "none"));
+ // CLEANUP-OFF: Direct lookup and compaction invoke the existing audit API; the following transfer-terminal assertion is distinct from receipt custody.
  const auto id = SurfaceAudit::native_identity(native_surface_record(""));
  auto& state = audit.surfaces.at(id);
  audit.compact(id, state);
+ // CLEANUP-ON
  CHECK(audit.joined_failure() == before);
  if (retained && before.empty()) CHECK(state.transfers.at({1U, 1U}).terminal == SurfaceAudit::TerminalRead::Retained);
 }
