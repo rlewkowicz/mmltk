@@ -5,6 +5,8 @@
 #include <sys/stat.h>
 #include <algorithm>
 #include <charconv>
+#include <cerrno>
+#include <system_error>
 #include <memory>
 #include <stdexcept>
 namespace mmltk::common::io {
@@ -59,6 +61,27 @@ FileSnapshot FileSnapshot::Read(int file_descriptor) { return snapshot(file_desc
 FileSnapshot FileSnapshot::Read(const std::filesystem::path& path) {
  const auto file = FileHandle::open_readonly(path.string());
  return snapshot(file.get());
+}
+std::optional<FileSnapshot> FileSnapshot::ReadIfRegular(const std::filesystem::path& path) {
+ struct stat value{};
+ if (::stat(path.c_str(), &value) != 0) {
+  if (errno == ENOENT || errno == ENOTDIR) return std::nullopt;
+  throw std::system_error(errno, std::generic_category(), "inspect " + path.string());
+ }
+ if (!S_ISREG(value.st_mode) || value.st_size < 0) return std::nullopt;
+ return snapshot(value);
+}
+DigestedFileContents DigestedFileContents::Read(const std::filesystem::path& path, std::size_t maximum_bytes) {
+ const auto file = FileHandle::open_readonly(path.string());
+ DigestedFileContents result;
+ result.file.snapshot = FileSnapshot::Read(file.get());
+ if (result.file.snapshot.bytes > maximum_bytes) throw std::invalid_argument("file exceeds its byte budget: " + path.string());
+ result.bytes.resize(result.file.snapshot.bytes);
+ file.pread_all(result.bytes.data(), result.bytes.size(), 0);
+ if (FileSnapshot::Read(file.get()) != result.file.snapshot) throw std::runtime_error("file changed while reading: " + path.string());
+ result.file.snapshot.RequireUnchanged(path);
+ result.file.sha256 = sha256_bytes({reinterpret_cast<const std::uint8_t*>(result.bytes.data()), result.bytes.size()});
+ return result;
 }
 void FileSnapshot::RequireUnchanged(const std::filesystem::path& path) const {
  if (*this != Read(path)) throw std::runtime_error("artifact changed during admission: " + path.string());

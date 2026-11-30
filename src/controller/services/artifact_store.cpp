@@ -1,7 +1,13 @@
 #include "src/controller/services/artifact_store.h"
 #include <curl/curl.h>
+#include <fcntl.h>
 #include <map>
 #include <sys/file.h>
+#include <csignal>
+#include <sys/prctl.h>
+#include <unistd.h>
+#include <sys/wait.h>
+#include "src/frameworks/process/subprocess_utils.h"
 #include "src/common/io/file_memory.h"
 #include "src/common/io/poll.h"
 #include <nlohmann/json.hpp>
@@ -13,6 +19,7 @@
 #include "src/backend/data/compiled/compiled_format.h"
 #include "src/backend/data/compiler/dataset_compiler.h"
 #include "src/backend/models/rfdetr/contract/preset_catalog.h"
+#include "src/backend/models/rfdetr/contract/class_layout.h"
 #include "src/backend/models/rfdetr/contract/encoder_pretraining.h"
 #include "src/common/io/path_publication.h"
 #include "src/common/io/staging_directory.h"
@@ -362,7 +369,7 @@ public:
  ArtifactDestinationClaim(const std::filesystem::path& path, const ArtifactCancellationToken& cancellation) : path_(std::filesystem::absolute(path).lexically_normal()) {
   auto& claims = active();
   for (;;) {
-   if (cancellation.cancelled()) throw std::runtime_error("Artifact preparation cancelled");
+   if (cancellation.cancelled()) throw ArtifactPreparationCancelled("Artifact preparation cancelled");
    std::shared_ptr<Completion> winner;
    {
     std::scoped_lock lock(claims.mutex);
@@ -385,50 +392,146 @@ public:
   static_cast<void>(completion_->first.RequestCancel());
  }
 };
+namespace io = common::io;
+namespace rf = backend::models::rfdetr;
+struct EngineCacheFiles final {
+ std::optional<io::FileSnapshot> artifact, companion, manifest;
+ bool invalid_companion = false;
+ bool operator==(const EngineCacheFiles&) const = default;
+ static EngineCacheFiles Read(const std::filesystem::path& path) {
+  const auto companion = rf::class_companion_path(path);
+  EngineCacheFiles files{io::FileSnapshot::ReadIfRegular(path), io::FileSnapshot::ReadIfRegular(companion), io::FileSnapshot::ReadIfRegular(path.parent_path() / "integrity")};
+  files.invalid_companion = !files.companion && std::filesystem::exists(companion);
+  return files;
+ }
+};
+PreparedEngine digest_engine(const std::filesystem::path& path, const EngineCacheFiles& files, std::stop_token stop) {
+ if (!files.artifact || files.invalid_companion) throw std::runtime_error("Engine preparation did not publish a regular artifact bundle");
+ auto file = io::try_file_digests(path, false, [&] { return stop.stop_requested(); });
+ if (!file) throw ArtifactPreparationCancelled("Engine preparation cancelled");
+ if (file->snapshot != *files.artifact) throw std::runtime_error("Prepared engine changed during verification");
+ PreparedEngine result{.path = path, .file = std::move(*file)};
+ if (files.companion) {
+  result.companion = io::DigestedFileContents::Read(rf::class_companion_path(path), rf::kClassLayoutByteBudget);
+  if (result.companion->file.snapshot != *files.companion) throw std::runtime_error("Prepared engine companion changed during verification");
+ }
+ return result;
 }
-std::filesystem::path ArtifactStore::prepared_engine(std::string_view configuration, backend::models::rfdetr::InferenceArtifactKind kind, std::stop_token stop,
+std::string integrity_record(const PreparedEngine& engine) {
+ return io::sha256_hex(engine.file.sha256) + "/" + (engine.companion ? io::sha256_hex(engine.companion->file.sha256) : "-");
+}
+bool engine_integrity_matches(const std::filesystem::path& path, const PreparedEngine& engine) {
+ std::ifstream manifest(path.parent_path() / "integrity");
+ // The first line contains at most two hex digests and a separator.
+ std::array<char, io::Sha256Digest{}.size() * 4 + 3> recorded{};
+ if (!manifest.getline(recorded.data(), recorded.size())) return false;
+ const auto length = static_cast<std::size_t>(manifest.gcount()) - (manifest.eof() ? 0U : 1U);
+ return integrity_record(engine) == std::string_view(recorded.data(), length);
+}
+std::optional<PreparedEngine> verified_engine(const std::filesystem::path& path, const EngineCacheFiles& files, std::stop_token stop) {
+ if (!files.artifact || !files.manifest || files.invalid_companion || (files.companion && files.companion->bytes > rf::kClassLayoutByteBudget)) return {};
+ auto result = digest_engine(path, files, stop);
+ if (!engine_integrity_matches(path, result)) return {};
+ return result;
+}
+io::ScopedFd lock_engine_commit(const std::filesystem::path& directory, bool publish, const ArtifactCancellationToken& cancellation) {
+ const auto path = directory.string() + ".lock";
+ const int flags = publish ? O_CREAT | O_RDWR : O_RDONLY;
+ io::ScopedFd lock(::open(path.c_str(), flags | O_CLOEXEC, 0644));
+ if (lock.get() < 0) {
+  // The lock inode is permanent. An absent lock after verifying a legacy hit
+  // proves that no publisher has yet entered its rename/rollback window.
+  if (!publish && errno == ENOENT) return lock;
+  throw io::errno_error("open engine cache commit lock", path);
+ }
+ const auto acquire = [](int fd, int operation) noexcept {
+  int result;
+  do { result = ::flock(fd, operation); } while (result < 0 && errno == EINTR);
+  return result;
+ };
+ const int mode = publish ? LOCK_EX : LOCK_SH;
+ if (acquire(lock.get(), mode | LOCK_NB) == 0) return lock;
+ if (errno != EWOULDBLOCK) throw io::errno_error("lock engine cache commit", path);
+
+ // flock belongs to the open file description. Only contention needs a
+ // cancellable kernel waiter; its exit leaves the acquired lock with this fd.
+ namespace process = frameworks::process;
+ const pid_t parent = ::getpid();
+ process::CapturedChildProcessResult waiter;
+ try {
+  waiter = process::run_captured_child_process("engine cache lock", "engine cache lock wait: ", [&](int, int) noexcept {
+   if (::prctl(PR_SET_PDEATHSIG, SIGKILL) < 0 || ::dup2(lock.get(), STDIN_FILENO) < 0 || ::close_range(1U, ~0U, 0) < 0) ::_exit(errno);
+   if (::getppid() != parent) ::_exit(ECANCELED);
+   ::_exit(acquire(STDIN_FILENO, mode) == 0 ? 0 : errno);
+  }, {}, {}, cancellation.descriptor());
+ } catch (const process::CapturedChildAborted& error) {
+  if (error.reason() != process::CapturedChildAbortReason::Cancelled) throw;
+  throw ArtifactPreparationCancelled("Engine preparation cancelled");
+ }
+ if (!WIFEXITED(waiter.status)) throw std::runtime_error("engine cache lock waiter terminated with status " + std::to_string(waiter.status));
+ if (const auto error = WEXITSTATUS(waiter.status)) throw std::system_error(error, std::generic_category(), "lock engine cache commit " + path);
+ return lock;
+}
+}  // namespace
+PreparedEngine ArtifactStore::prepared_engine(std::string_view configuration, rf::InferenceArtifactKind kind, std::stop_token stop,
  std::function_ref<void(const std::filesystem::path&)> build) const {
- namespace io = common::io;
- using Kind = backend::models::rfdetr::InferenceArtifactKind;
+ using Kind = rf::InferenceArtifactKind;
  if (kind != Kind::Onnx && kind != Kind::TensorRt) throw std::invalid_argument("Prepared engine format is invalid");
  const auto root = cache_root_.parent_path() / "engines" / (kind == Kind::Onnx ? "onnx" : "tensorrt");
  const auto name = kind == Kind::Onnx ? "model.onnx" : "model.engine";
  const auto directory = root / io::sha256_hex(io::sha256_bytes({reinterpret_cast<const std::uint8_t*>(configuration.data()), configuration.size()}));
  const auto artifact = directory / name;
- const auto check = [&] { if (stop.stop_requested()) throw std::runtime_error("Engine preparation cancelled"); };
- const auto proof = [&](const std::filesystem::path& path) {
-  auto digest = [&](const auto& file) { return io::sha256_hex(io::sha256_file(file, [&]{ return stop.stop_requested(); })); };
-  const auto companion = std::filesystem::path{path.string() + ".classes.json"};
-  return digest(path) + "/" + (std::filesystem::is_regular_file(companion) ? digest(companion) : "-");
- };
- auto reusable = [&] {
-  std::ifstream manifest(directory / "integrity");
-  std::string recorded;
-  return std::filesystem::is_regular_file(artifact) && std::getline(manifest, recorded) && recorded == proof(artifact);
- };
- check();
+ const auto check = [&] { if (stop.stop_requested()) throw ArtifactPreparationCancelled("Engine preparation cancelled"); };
  common::concurrency::ScopedEventCancellation<ArtifactCancellationSource> cancellation(stop);
  ArtifactDestinationClaim claim(directory, cancellation.token());
- if (reusable()) return artifact;
- const bool repairing = std::filesystem::exists(directory);
- std::filesystem::create_directories(root);
- io::StagingDirectory staging(directory, ".", ".prepare-XXXXXX", "stage prepared RF-DETR engine");
- const auto staged = staging.path() / name;
- build(staged);
- check();
- if (!std::filesystem::is_regular_file(staged)) throw std::runtime_error("Engine preparation did not publish its artifact");
- const auto integrity = proof(staged);
- std::ofstream manifest(staging.path() / "integrity");
- manifest.exceptions(std::ios::badbit | std::ios::failbit);
- manifest << integrity << '\n';
- manifest.close();
- check();
- // A racing producer may have completed while this consumer was building.
- if (!reusable()) {
-  try { io::publish_staged_path_atomically(staging.path(), directory, repairing); }
-  catch (...) { if (!reusable()) throw; }
+ std::optional<io::StagingDirectory> staging;
+ std::optional<PreparedEngine> candidate;
+ for (;;) {
+  check();
+  // A pathname exchange followed by rollback can restore every original file
+  // snapshot. Retain the directory so long verification never mixes generations.
+  io::ScopedFd generation(::open(directory.c_str(), O_PATH | O_DIRECTORY | O_CLOEXEC));
+  if (generation.get() < 0 && errno != ENOENT && errno != ENOTDIR) throw io::errno_error("open engine cache generation", directory.string());
+  const auto observed_path = generation.get() < 0 ? artifact : std::filesystem::path("/proc/self/fd") / std::to_string(generation.get()) / name;
+  const auto observed = generation.get() < 0 ? EngineCacheFiles{} : EngineCacheFiles::Read(observed_path);
+  std::optional<PreparedEngine> winner;
+  try {
+   winner = verified_engine(observed_path, observed, stop);
+  } catch (const ArtifactPreparationCancelled&) {
+   throw;
+  } catch (...) {
+   if (EngineCacheFiles::Read(artifact) == observed) throw;
+   continue;
+  }
+  if (!winner && !candidate) {
+   staging.emplace(directory, ".", ".prepare-XXXXXX", "stage prepared RF-DETR engine");
+   const auto staged = staging->path() / name;
+   build(staged);
+   check();
+   candidate = digest_engine(staged, EngineCacheFiles::Read(staged), stop);
+   std::ofstream manifest(staging->path() / "integrity");
+   manifest.exceptions(std::ios::badbit | std::ios::failbit);
+   manifest << integrity_record(*candidate) << '\n';
+   manifest.close();
+   candidate->path = artifact;
+  }
+  check();
+  const auto lock = lock_engine_commit(directory, !winner, cancellation.token());
+  check();
+  // Reuse the out-of-lock verdict only while every verified name still matches.
+  // A different generation must be verified outside this lock before any repair.
+  if (EngineCacheFiles::Read(artifact) != observed) continue;
+  if (winner) {
+   // This bounded read belongs to the settled named bundle. Hashing remains
+   // outside the lock; the legacy first-line grammar is shared with verification.
+   if (!engine_integrity_matches(artifact, *winner)) continue;
+   winner->path = artifact;
+   return std::move(*winner);
+  }
+  // StagingDirectory retires any exchanged generation after the lock is released.
+  static_cast<void>(io::commit_staged_path_atomically(staging->path(), directory, true));
+  return std::move(*candidate);
  }
- return artifact;
 }
 ArtifactStore::ArtifactStore() : ArtifactStore(mmltk::common::system::runtime_paths::repository_root() / ".cache" / "mmltk" / "weights") {}
 ArtifactStore::ArtifactStore(std::filesystem::path cache_root)

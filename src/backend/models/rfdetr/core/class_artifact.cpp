@@ -1,5 +1,6 @@
 #include "src/backend/models/rfdetr/core/class_artifact.h"
 #include "src/backend/models/rfdetr/core/detail/class_artifact_files.h"
+#include "src/backend/models/rfdetr/core/artifact_publication.h"
 #include "src/pch_std.h"
 #include "src/pch_linux.h"
 namespace mmltk::backend::models::rfdetr {
@@ -16,22 +17,14 @@ io::ScopedFd lock_class_artifact(const std::filesystem::path& artifact, bool wri
  return lock;
 }
 ModelClassDescriptor read_class_descriptor(const std::filesystem::path& path) {
- const auto file = mmltk::common::io::FileHandle::open_readonly(path.string());
- const auto snapshot = io::FileSnapshot::Read(file.get());
- if (snapshot.bytes > kClassLayoutByteBudget) throw std::invalid_argument("oversized class descriptor");
- std::string text(snapshot.bytes, '\0');
- file.pread_all(text.data(), text.size(), 0);
- auto descriptor = decode_class_descriptor(text);
- if (snapshot != io::FileSnapshot::Read(file.get())) throw std::runtime_error("class descriptor changed while reading");
- snapshot.RequireUnchanged(path);
- return descriptor;
+ return decode_class_descriptor(io::DigestedFileContents::Read(path, kClassLayoutByteBudget).bytes);
 }
 }  // namespace detail
 namespace {
 std::filesystem::path normalized(const std::filesystem::path& path) { return path.empty() ? path : std::filesystem::absolute(path).lexically_normal(); }
 ClassArtifactSnapshot capture(const std::filesystem::path& artifact, const std::filesystem::path& descriptor) {
  ClassArtifactSnapshot result{.artifact_path = normalized(artifact), .descriptor_path = normalized(descriptor), .artifact = io::FileSnapshot::Read(artifact)};
- const auto companion = std::filesystem::path(artifact.string() + ".classes.json");
+ const auto companion = class_companion_path(artifact);
  if (std::filesystem::exists(companion)) result.companion = io::FileSnapshot::Read(companion);
  if (!descriptor.empty() && std::filesystem::exists(descriptor)) result.descriptor = io::FileSnapshot::Read(descriptor);
  return result;
@@ -53,21 +46,39 @@ ClassArtifactAdmission::ClassArtifactAdmission(
   if (!digest) throw ArtifactPublicationCancelled{};
   admitted_file = std::make_shared<const io::FileDigests>(std::move(*digest));
  }
+ file_ = std::move(admitted_file);
+ AdmitDescriptors(artifact, descriptor, nullptr, stop);
+}
+ClassArtifactAdmission::ClassArtifactAdmission(io::FileDigests file, const std::filesystem::path& artifact,
+ const std::optional<io::DigestedFileContents>& companion, std::stop_token stop)
+ : file_(std::make_shared<const io::FileDigests>(std::move(file))) {
+ AdmitDescriptors(artifact, {}, &companion, stop);
+}
+void ClassArtifactAdmission::AdmitDescriptors(const std::filesystem::path& artifact, const std::filesystem::path& descriptor,
+ const std::optional<io::DigestedFileContents>* verified_companion, std::stop_token stop) {
+ check_stop(stop);
  const auto lock = detail::lock_class_artifact(artifact, false);
  check_stop(stop);
  snapshot_ = capture(artifact, descriptor);
- if (admitted_file->snapshot != snapshot_.artifact) throw std::runtime_error("artifact digest proof is stale");
- file_ = std::move(admitted_file);
+ if (file_->snapshot != snapshot_.artifact) throw std::runtime_error("artifact digest proof is stale");
  if (!descriptor.empty() && !snapshot_.descriptor) throw std::invalid_argument("missing selected class descriptor");
- const auto companion = std::filesystem::path(snapshot_.artifact_path.string() + ".classes.json");
+ if (verified_companion && verified_companion->has_value() != snapshot_.companion.has_value()) throw std::runtime_error("class companion proof is stale");
  const auto digest = io::sha256_hex(file_->sha256);
- descriptors_.reserve(2);
- for (const auto& path : {companion, snapshot_.descriptor_path}) {
-  if (path.empty() || (path == snapshot_.descriptor_path && path == companion && !descriptors_.empty())) continue;
-  if (!std::filesystem::exists(path)) continue;
-  auto parsed = detail::read_class_descriptor(path);
+ const auto admit = [&](const io::DigestedFileContents& contents, const io::FileSnapshot& expected) {
+  if (contents.file.snapshot != expected) throw std::runtime_error("class descriptor proof is stale");
+  auto parsed = decode_class_descriptor(contents.bytes);
   if (parsed.artifact_sha256 != digest) throw std::invalid_argument("class descriptor does not match artifact digest");
   descriptors_.push_back(std::move(parsed));
+  return contents.file.sha256;
+ };
+ const auto companion = class_companion_path(snapshot_.artifact_path);
+ if (snapshot_.companion) {
+  if (verified_companion) companion_digest_ = admit(verified_companion->value(), *snapshot_.companion);
+  else companion_digest_ = admit(io::DigestedFileContents::Read(companion, kClassLayoutByteBudget), *snapshot_.companion);
+ }
+ if (snapshot_.descriptor) {
+  if (snapshot_.descriptor_path == companion) descriptor_digest_ = companion_digest_;
+  else descriptor_digest_ = admit(io::DigestedFileContents::Read(snapshot_.descriptor_path, kClassLayoutByteBudget), *snapshot_.descriptor);
  }
  if (snapshot_ != capture(snapshot_.artifact_path, snapshot_.descriptor_path)) throw std::runtime_error("class artifact changed during descriptor admission");
  check_stop(stop);

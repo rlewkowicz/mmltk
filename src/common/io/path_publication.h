@@ -11,6 +11,8 @@ struct PathPublicationResult final {
 // Staging and destination must share a filesystem. Refuses an occupied
 // destination when overwrite is false, otherwise exchanges existing paths.
 // Parent-sync failure restores both paths; an impossible rollback is fatal.
-// Old-generation cleanup is best effort and never follows symlinks.
+// Returns true for an exchange, leaving the old generation at staging for its owner.
+[[nodiscard]] bool commit_staged_path_atomically(const std::filesystem::path& staging, const std::filesystem::path& destination, bool overwrite);
+// Also retire the exchanged generation. Cleanup is best effort and never follows symlinks.
 PathPublicationResult publish_staged_path_atomically(const std::filesystem::path& staging, const std::filesystem::path& destination, bool overwrite = true);
 }  // namespace mmltk::common::io

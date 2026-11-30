@@ -43,6 +43,7 @@
 #include <atomic>
 #include <catch2/catch_test_macros.hpp>
 #include <catch2/generators/catch_generators.hpp>
+#include <catch2/matchers/catch_matchers.hpp>
 #include <chrono>
 #include <condition_variable>
 #include <cstdint>
@@ -649,7 +650,7 @@ TEST_CASE("Live and interactive Export share admitted weights, ONNX and TensorRT
  const mmltk::testsupport::ScopedTempDir root("live-export-model");
  const mmltk::testsupport::ScopedEnvironmentVariable repository("MMLTK_REPO_ROOT", root.path().string());
  const auto weights = root.path() / "detector.pt";
- const auto companion = std::filesystem::path(weights.string() + ".classes.json");
+ const auto companion = rf::class_companion_path(weights);
  const auto layout = rf::native_training_class_layout(backend::data::catalog::ClassCatalog({"object"}));
  auto config = rf::native_config_from_preset(rf::model_presets().front());
  config.resolution = 64;
@@ -668,16 +669,19 @@ TEST_CASE("Live and interactive Export share admitted weights, ONNX and TensorRT
  auto& export_state = settings.workflows.export_state;
  live.model_source = export_state.model_source = contracts::ModelSelectionSource::Custom;
  live.request.weights_path = weights;
+ live.request.class_layout_path = companion;
+ export_state.class_layout_path = companion.string();
  export_state.weights_path = weights.string();
  live.request.preset_name = export_state.preset_name = config.preset_name;
  live.request.resolution = export_state.model_resolution = config.resolution;
+ const auto original_settings = settings;
  ArtifactModelRuntime model;
  const auto acquire = [&](contracts::FeatureId workflow) {
   const auto input = Materializer::ModelInputFor(settings, workflow);
   REQUIRE(input);
   auto admission = model.Acquire(input->key, input->custom_artifact, 0, {}, [](const auto&) {});
   REQUIRE(admission.proof);
-  REQUIRE(admission.proof->Matches(weights));
+  REQUIRE(admission.proof->Matches(weights, companion));
   return std::pair{contracts::ModelSelection{.key = input->key, .artifact = admission.artifact, .class_layout = admission.class_layout}, std::move(admission.proof)};
  };
  auto [live_selection, live_proof] = acquire(contracts::FeatureId::Live);
@@ -697,26 +701,103 @@ TEST_CASE("Live and interactive Export share admitted weights, ONNX and TensorRT
  auto run = Materializer::Export(settings, {}, export_selection);
  REQUIRE(run);
  run->proof = export_proof;
- for (const auto* directory : {"first", "second"}) {
-  run->output_directory = root.path() / directory;
+ const auto native = ExportSystem::Prepare(source, Kind::Weights, 0, command, {});
+ CHECK(native.proof == source.proof);
+ CHECK(native.request.weights_path == weights);
+ struct Formats { const char* directory; bool onnx, engine; };
+ for (const auto& [directory, want_onnx, want_engine] : {Formats{"both", true, true}, Formats{"second", true, true}, Formats{"onnx-only", true, false}, Formats{"engine-only", false, true}}) {
+  auto operation = *run;
+  operation.export_onnx = want_onnx;
+  operation.build_tensorrt = want_engine;
+  operation.output_directory = root.path() / directory;
   std::vector<std::filesystem::path> published;
-  REQUIRE(exporter.Run(*run, {}, {}, [&](const auto& path) { published.push_back(path); }).outcome == contracts::ComputeOperationOutcome::Succeeded);
-  REQUIRE(published == std::vector<std::filesystem::path>{run->output_directory / "model.onnx", run->output_directory / "model.engine"});
-  for (const auto& [path, proof] : {std::pair{published.front(), onnx.proof}, std::pair{published.back(), engine.proof}}) {
+  REQUIRE(exporter.Run(operation, {}, {}, [&](const auto& path) { published.push_back(path); }).outcome == contracts::ComputeOperationOutcome::Succeeded);
+  std::vector<std::filesystem::path> expected;
+  for (const auto& [selected, proof] : {std::pair{want_onnx, onnx.proof}, std::pair{want_engine, engine.proof}}) {
+   const auto path = operation.output_directory / proof->artifact_path().filename();
+   CHECK(std::filesystem::exists(path) == selected);
+   CHECK(std::filesystem::exists(rf::class_companion_path(path)) == (selected && proof->companion_digest().has_value()));
+   if (!selected) continue;
+   expected.push_back(path);
    CHECK_FALSE(std::filesystem::equivalent(path, proof->artifact_path()));
    CHECK(io::sha256_file(path) == proof->file()->sha256);
    CHECK(rf::ClassArtifactAdmission(path).output_contract() == proof->output_contract());
    proof->RequireUnchanged();
   }
+  REQUIRE(published == expected);
  }
- // Hold admission of the cached ONNX after its manifest was opened. This
- // makes each concurrent change land between source admission and reuse.
+ // Acquire the user's exported ONNX and serialized engine through the Model owner.
+ for (const auto& [input_kind, engine_kind] : {std::pair{contracts::ModelArtifactInputKind::Onnx, Kind::Onnx}, std::pair{contracts::ModelArtifactInputKind::TensorRt, Kind::TensorRt}}) {
+  auto key = live_selection.key;
+  key.input = input_kind;
+  key.class_layout_path.clear();
+  const auto path = root.path() / "both" / (engine_kind == Kind::Onnx ? "model.onnx" : "model.engine");
+  auto acquired = model.Acquire(key, path, 0, {}, [](const auto&) {});
+  const AdmittedModelArtifact custom{Materializer::ModelArtifact(key, acquired.artifact), acquired.proof};
+  CHECK(ExportSystem::Prepare(custom, engine_kind, 0, command, {}).proof == custom.proof);
+  if (engine_kind == Kind::Onnx) {
+   const auto converted = ExportSystem::Prepare(custom, Kind::TensorRt, 0, command, {});
+   CHECK(converted.proof->file()->snapshot == engine.proof->file()->snapshot);
+   CHECK(converted.source_proof == custom.proof);
+  }
+ }
+ CHECK(settings == original_settings);
+ run->output_directory = root.path() / "second-format-failure";
+ std::filesystem::create_directory(run->output_directory);
+ const auto old_engine = run->output_directory / "model.engine";
+ const auto old_companion = rf::class_companion_path(old_engine);
+ mmltk::testsupport::write_text_file(old_engine, "previous engine");
+ mmltk::testsupport::write_text_file(old_companion, "corrupt previous companion");
+ std::vector<std::filesystem::path> survivors;
+ CHECK_THROWS(exporter.Run(*run, {}, {}, [&](const auto& path) { survivors.push_back(path); }));
+ REQUIRE(survivors == std::vector<std::filesystem::path>{run->output_directory / "model.onnx"});
+ CHECK(io::sha256_file(survivors.front()) == onnx.proof->file()->sha256);
+ CHECK(mmltk::testsupport::read_text_file(old_engine) == "previous engine");
+ CHECK(mmltk::testsupport::read_text_file(old_companion) == "corrupt previous companion");
+ std::filesystem::remove(old_companion);
+ std::filesystem::create_symlink(companion, old_companion);
+ survivors.clear();
+ CHECK_THROWS_WITH(exporter.Run(*run, {}, {}, [&](const auto& path) { survivors.push_back(path); }), "publication would modify the selected class descriptor");
+ REQUIRE(survivors == std::vector<std::filesystem::path>{run->output_directory / "model.onnx"});
+ CHECK(mmltk::testsupport::read_text_file(old_engine) == "previous engine");
+ CHECK(std::filesystem::is_symlink(old_companion));
+ export_proof->RequireUnchanged();
+ engine.proof->RequireUnchanged();
+ // Stop each production format while its verified cache hit awaits commit
+ // settlement. Prior destinations and already delivered notifications survive.
+ for (const auto& cached : {onnx, engine}) {
+  std::stop_source cancel;
+  const bool second = cached.proof == engine.proof;
+  run->output_directory = root.path() / (second ? "cancel-engine" : "cancel-onnx");
+  const auto destination = run->output_directory / cached.proof->artifact_path().filename();
+  mmltk::testsupport::write_text_file(destination, "previous destination");
+  std::vector<std::filesystem::path> delivered;
+  const auto lock_path = cached.proof->artifact_path().parent_path().string() + ".lock";
+  auto owner = mmltk::testsupport::probe_file_lock(lock_path);
+  REQUIRE(owner.available);
+  io::ScopedFd opened(::inotify_init1(IN_CLOEXEC | IN_NONBLOCK));
+  REQUIRE(opened.get() >= 0);
+  REQUIRE(::inotify_add_watch(opened.get(), lock_path.c_str(), IN_OPEN) >= 0);
+  auto worker = std::async(std::launch::async, [&] { return exporter.Run(*run, cancel.get_token(), {}, [&](const auto& path) { delivered.push_back(path); }); });
+  const mmltk::testsupport::ScopedTestCleanup settle([&] { cancel.request_stop(); owner.descriptor = {}; });
+  pollfd event{opened.get(), POLLIN, 0};
+  REQUIRE(io::poll_descriptors({&event, 1}, 30000) == 1);
+  cancel.request_stop();
+  REQUIRE(mmltk::testsupport::await_test_future(worker, "cancelled Export cache wait", std::chrono::seconds{15}).outcome == contracts::ComputeOperationOutcome::Cancelled);
+  CHECK(mmltk::testsupport::read_text_file(destination) == "previous destination");
+  if (second) {
+   REQUIRE(delivered == std::vector<std::filesystem::path>{run->output_directory / "model.onnx"});
+   CHECK(io::sha256_file(delivered.front()) == onnx.proof->file()->sha256);
+  } else CHECK(delivered.empty());
+ }
+ // Hold RF-DETR admission after the cache winner is verified and settled.
+ // The attempted bundle read triggers the concurrent change or stop.
  const auto during_cache_hit = [&](auto&& start, auto&& change) {
   auto lock = rf::detail::lock_class_artifact(onnx.request.onnx_path, true, true);
   io::ScopedFd watched(::inotify_init1(IN_CLOEXEC | IN_NONBLOCK));
   REQUIRE(watched.get() >= 0);
-  const auto manifest = onnx.request.onnx_path.parent_path() / "integrity";
-  REQUIRE(::inotify_add_watch(watched.get(), manifest.c_str(), IN_OPEN) >= 0);
+  const auto bundle_lock = onnx.request.onnx_path.string() + ".classes.lock";
+  REQUIRE(::inotify_add_watch(watched.get(), bundle_lock.c_str(), IN_OPEN) >= 0);
   auto worker = std::async(std::launch::async, start);
   const mmltk::testsupport::ScopedTestCleanup release([&] { lock.reset(); });
   std::array<pollfd, 1> events{{{watched.get(), POLLIN, 0}}};
@@ -724,24 +805,111 @@ TEST_CASE("Live and interactive Export share admitted weights, ONNX and TensorRT
   REQUIRE((events[0].revents & POLLIN) != 0);
   change();
   lock.reset();
-  CHECK_THROWS(worker.get());
+  return worker.get();
  };
  run->output_directory = root.path() / "conflict";
  const auto conflict = run->output_directory / "model.onnx";
- during_cache_hit([&] { return exporter.Run(*run, {}, {}); }, [&] { mmltk::testsupport::write_text_file(conflict, "concurrent export"); });
+ CHECK_THROWS(during_cache_hit([&] { return exporter.Run(*run, {}, {}); }, [&] { mmltk::testsupport::write_text_file(conflict, "concurrent export"); }));
  std::string survivor;
  std::ifstream competing_output(conflict);
  REQUIRE(std::getline(competing_output, survivor));
  CHECK(survivor == "concurrent export");
+ run->output_directory = root.path() / "cancel-admission";
+ std::stop_source cancelled_admission;
+ std::vector<std::filesystem::path> delivered;
+ const auto cancelled = during_cache_hit([&] { return exporter.Run(*run, cancelled_admission.get_token(), {}, [&](const auto& path) { delivered.push_back(path); }); },
+  [&] { cancelled_admission.request_stop(); });
+ CHECK(cancelled.outcome == contracts::ComputeOperationOutcome::Cancelled);
+ CHECK(delivered.empty());
+ CHECK_FALSE(std::filesystem::exists(run->output_directory / "model.onnx"));
+ run->output_directory = root.path() / "failed-notification";
+ std::stop_source coinciding_stop;
+ CHECK_THROWS_WITH(exporter.Run(*run, coinciding_stop.get_token(), {}, [&](const auto&) {
+  coinciding_stop.request_stop();
+  throw std::runtime_error("notification failed after commit");
+ }), "notification failed after commit");
+ CHECK(io::sha256_file(run->output_directory / "model.onnx") == onnx.proof->file()->sha256);
  for (const auto& changed : {companion, weights}) {
   source.proof = acquire(contracts::FeatureId::Live).second;
-  during_cache_hit([&] { return ExportSystem::Prepare(source, Kind::Onnx, 0, command, {}); }, [&] {
+  CHECK_THROWS(during_cache_hit([&] { return ExportSystem::Prepare(source, Kind::Onnx, 0, command, {}); }, [&] {
    std::filesystem::last_write_time(changed, std::filesystem::last_write_time(changed) - std::chrono::seconds{1});
-  });
+  }));
   CHECK_THROWS(ExportSystem::Prepare(source, Kind::Weights, 0, command, {}));
   CHECK_THROWS(ExportSystem::Prepare(engine, Kind::TensorRt, 0, command, {}));
  }
  exporter.Close();
+}
+TEST_CASE("Live reuses v1 engine directories for each admitted descriptor position", "[controller][model][artifacts]") {
+ namespace rf = backend::models::rfdetr;
+ namespace io = common::io;
+ enum class Descriptors { None, Automatic, Explicit, Both, Coincident };
+ const auto descriptors = GENERATE(Descriptors::None, Descriptors::Automatic, Descriptors::Explicit, Descriptors::Both, Descriptors::Coincident);
+ CAPTURE(descriptors);
+ const mmltk::testsupport::ScopedTempDir root("engine-v1-reuse");
+ const mmltk::testsupport::ScopedEnvironmentVariable repository("MMLTK_REPO_ROOT", root.path().string());
+ const auto weights = root.path() / "weights.pt";
+ const auto companion = rf::class_companion_path(weights);
+ mmltk::testsupport::write_text_file(weights, "old source bytes");
+ const auto weights_sha = io::sha256_hex(io::sha256_file(weights));
+ const auto layout = rf::native_training_class_layout(backend::data::catalog::ClassCatalog({"object"}));
+ const auto encoded = rf::encode_class_descriptor({1, weights_sha, layout});
+ rf::ModelArtifactRequest request{.weights_path = weights, .preset_name = "legacy", .resolution = 64};
+ if (descriptors == Descriptors::Automatic || descriptors == Descriptors::Both || descriptors == Descriptors::Coincident)
+  mmltk::testsupport::write_text_file(companion, encoded);
+ if (descriptors == Descriptors::Explicit || descriptors == Descriptors::Both) {
+  request.class_layout_path = root.path() / "selected.json";
+  // Semantically equal descriptors have distinct raw-byte identities.
+  mmltk::testsupport::write_text_file(request.class_layout_path, encoded + "\n");
+ } else if (descriptors == Descriptors::Coincident) request.class_layout_path = companion;
+ const std::string automatic_sha = std::filesystem::exists(companion) ? io::sha256_hex(io::sha256_file(companion)) : "";
+ const std::string explicit_sha = request.class_layout_path.empty() ? "" : io::sha256_hex(io::sha256_file(request.class_layout_path));
+ const auto key = "rfdetr-export-v1/" + weights_sha + "/legacy/64/" + automatic_sha + "/" + explicit_sha + "/onnx/19/original";
+ const auto directory = root.path() / ".cache/mmltk/engines/onnx" / io::sha256_hex(io::sha256_bytes({reinterpret_cast<const std::uint8_t*>(key.data()), key.size()}));
+ std::filesystem::create_directories(directory);
+ const auto legacy = directory / "model.onnx";
+ const auto legacy_companion = rf::class_companion_path(legacy);
+ mmltk::testsupport::write_text_file(legacy, "cached model");
+ const auto sha = io::sha256_hex(io::sha256_file(legacy));
+ const bool with_companion = descriptors != Descriptors::None;
+ if (with_companion) rf::test_support::write_class_descriptor_fixture(legacy_companion, {1, sha, layout});
+ const auto record = sha + "/" + (with_companion ? io::sha256_hex(io::sha256_file(legacy_companion)) : "-") + "\n";
+ const auto manifest = directory / "integrity";
+ mmltk::testsupport::write_text_file(manifest, record);
+ const auto manifest_snapshot = io::FileSnapshot::Read(manifest);
+ const auto bundle_snapshot = rf::ClassArtifactSnapshot::Read(legacy);
+ const auto input = std::make_shared<const rf::ClassArtifactAdmission>(weights, request.class_layout_path);
+ // A v1 hit in a read-only cache has no coordination inode to open or create.
+ const auto parent = directory.parent_path();
+ const auto permissions = std::filesystem::status(parent).permissions();
+ std::filesystem::permissions(parent, std::filesystem::perms::owner_read | std::filesystem::perms::owner_exec);
+ const mmltk::testsupport::ScopedTestCleanup restore([&] {
+  std::error_code error;
+  std::filesystem::permissions(parent, permissions, error);
+ });
+ const auto selected = ExportSystem::Prepare({request, input}, rf::InferenceArtifactKind::Onnx, 0, {}, {});
+ REQUIRE(selected.source_proof == input);
+ REQUIRE(selected.proof->Matches(legacy));
+ CHECK(rf::ClassArtifactSnapshot::Read(legacy) == bundle_snapshot);
+ CHECK(io::FileSnapshot::Read(manifest) == manifest_snapshot);
+ CHECK(mmltk::testsupport::read_text_file(manifest) == record);
+ CHECK((selected.proof->companion_descriptor() != nullptr) == with_companion);
+ const auto cached = services::ArtifactStore{}.prepared_engine(key, rf::InferenceArtifactKind::Onnx, {}, [](const auto&) { throw std::runtime_error("a valid v1 cache must be reused"); });
+ CHECK_FALSE(std::filesystem::exists(directory.string() + ".lock"));
+ const auto replacement = root.path() / "replacement.json";
+ rf::test_support::write_class_descriptor_fixture(replacement, {1, sha, layout});
+ std::filesystem::rename(replacement, legacy_companion);
+ // Even an identical replacement, or the appearance of a formerly absent file, invalidates the proof.
+ CHECK_THROWS(rf::ClassArtifactAdmission(cached.file, cached.path, cached.companion, {}));
+ CHECK_THROWS(selected.proof->RequireUnchanged());
+ if (with_companion) {
+  std::filesystem::remove(legacy_companion);
+  CHECK_THROWS(rf::ClassArtifactAdmission(cached.file, cached.path, cached.companion, {}));
+ }
+ if (!request.class_layout_path.empty()) {
+  mmltk::testsupport::write_text_file(request.class_layout_path, "invalid selected descriptor");
+  CHECK_THROWS(rf::ClassArtifactAdmission(weights, request.class_layout_path));
+  CHECK_THROWS(input->RequireUnchanged());
+ }
 }
 TEST_CASE("CUDA export and validation preserve cancelled outcomes and prior artifacts", "[controller][compute][gpu]") {
  namespace controller = mmltk::controller;

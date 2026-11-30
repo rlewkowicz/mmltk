@@ -7,12 +7,6 @@
 #include "src/controller/subsystems/system/compute_runtime.h"
 namespace mmltk::backend::models::rfdetr { class ClassArtifactAdmission; }
 namespace mmltk::controller {
-struct AdmittedModelArtifact final {
- backend::models::rfdetr::ModelArtifactRequest request;
- std::shared_ptr<const backend::models::rfdetr::ClassArtifactAdmission> proof;
- // Conversions keep the original selected bundle valid through activation.
- std::shared_ptr<const backend::models::rfdetr::ClassArtifactAdmission> source_proof;
-};
 // One admitted GUI run. Backend requests retain their independent CLI contracts.
 struct ExportRunRequest final {
  mmltk::backend::models::rfdetr::ExportOnnxRequest onnx{};

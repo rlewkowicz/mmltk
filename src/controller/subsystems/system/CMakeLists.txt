@@ -7,6 +7,7 @@ mmltk_register_public_headers(
     mmltk_controller_data_compute_systems
     BASE_DIRS ${CMAKE_SOURCE_DIR}
     FILES
+        admitted_model_artifact.h
         compute_intent_materializer.h
         compute_runtime.h
         ../validate/validation_system.h

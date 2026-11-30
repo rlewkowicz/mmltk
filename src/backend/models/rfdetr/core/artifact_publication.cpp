@@ -1,6 +1,7 @@
 #include "detail/class_artifact_files.h"
 #include "src/backend/models/rfdetr/core/artifact_publication.h"
 #include "src/backend/models/rfdetr/core/class_layout.h"
+#include "src/backend/models/rfdetr/core/class_artifact.h"
 namespace mmltk::backend::models::rfdetr {
 namespace io = mmltk::common::io;
 namespace {
@@ -10,7 +11,7 @@ bool same_path(const std::filesystem::path& first, const std::filesystem::path& 
 }
 }  // namespace
 ClassArtifactPublication::ClassArtifactPublication(const std::filesystem::path& destination, const std::filesystem::path& explicit_descriptor)
-    : destination_(std::filesystem::absolute(destination).lexically_normal()), companion_(destination_.string() + ".classes.json") {
+    : destination_(std::filesystem::absolute(destination).lexically_normal()), companion_(class_companion_path(destination_)) {
  if (!explicit_descriptor.empty() && (same_path(explicit_descriptor, companion_) || same_path(explicit_descriptor, destination_)))
   throw std::invalid_argument("publication would modify the selected class descriptor");
  std::filesystem::create_directories(destination_.parent_path());
@@ -45,14 +46,26 @@ void ClassArtifactPublication::RequirePreviousUnchanged() const {
 }
 void ClassArtifactPublication::Publish(std::optional<ModelClassDescriptor> descriptor, std::function_ref<bool()> cancelled) {
  if (published_) throw std::logic_error("RF-DETR artifact already published");
+ if (cancelled()) throw ArtifactPublicationCancelled{};
+ if (descriptor) descriptor->artifact_sha256 = io::sha256_hex(io::sha256_file(staged_));
+ Commit(descriptor ? &*descriptor : nullptr, cancelled);
+}
+void ClassArtifactPublication::PublishCopy(const ClassArtifactAdmission& source, std::stop_token stop) {
+ if (published_) throw std::logic_error("RF-DETR artifact already published");
+ source.RequireUnchanged(stop);
+ const auto file = io::FileHandle::open_readonly(source.artifact_path().string());
+ if (io::FileSnapshot::Read(file.get()) != source.file()->snapshot) throw std::runtime_error("admitted copy source changed");
+ std::filesystem::copy_file("/proc/self/fd/" + std::to_string(file.get()), staged_);
+ source.RequireUnchanged(stop);
+ Commit(source.companion_descriptor(), [&] { return stop.stop_requested(); });
+}
+void ClassArtifactPublication::Commit(const ModelClassDescriptor* descriptor, std::function_ref<bool()> cancelled) {
  const auto checkpoint = [&] {
   if (cancelled()) throw ArtifactPublicationCancelled{};
  };
- checkpoint();
  io::FileHandle::open_readonly(staged_.string()).sync_data();
  const auto staged_descriptor = staging_->path() / "classes.json";
  if (descriptor) {
-  descriptor->artifact_sha256 = io::sha256_hex(io::sha256_file(staged_));
   const auto encoded = encode_class_descriptor(*descriptor);
   auto output = io::FileHandle::create_output(staged_descriptor.string(), encoded.size());
   output.pwrite_all(encoded.data(), encoded.size(), 0);

@@ -23,6 +23,12 @@ class ClassArtifactAdmission final {
 public:
  explicit ClassArtifactAdmission(const std::filesystem::path& artifact, const std::filesystem::path& descriptor = {}, std::shared_ptr<const mmltk::common::io::FileDigests> admitted_file = {},
   std::stop_token stop = {}, bool include_md5 = false);
+ // Admit a verified prepared bundle, including the verified absence of its companion.
+ ClassArtifactAdmission(mmltk::common::io::FileDigests file, const std::filesystem::path& artifact,
+  const std::optional<mmltk::common::io::DigestedFileContents>& companion, std::stop_token stop);
+ [[nodiscard]] const std::optional<mmltk::common::io::Sha256Digest>& companion_digest() const noexcept { return companion_digest_; }
+ [[nodiscard]] const std::optional<mmltk::common::io::Sha256Digest>& descriptor_digest() const noexcept { return descriptor_digest_; }
+ [[nodiscard]] const ModelClassDescriptor* companion_descriptor() const noexcept { return companion_digest_ ? &descriptors_.front() : nullptr; }
  [[nodiscard]] const std::filesystem::path& artifact_path() const noexcept { return snapshot_.artifact_path; }
  [[nodiscard]] const std::filesystem::path& descriptor_path() const noexcept { return snapshot_.descriptor_path; }
  [[nodiscard]] const std::shared_ptr<const mmltk::common::io::FileDigests>& file() const noexcept { return file_; }
@@ -33,7 +39,10 @@ public:
  [[nodiscard]] bool Matches(const std::filesystem::path& artifact, const std::filesystem::path& descriptor = {}) const;
 
 private:
+ void AdmitDescriptors(const std::filesystem::path& artifact, const std::filesystem::path& descriptor,
+  const std::optional<mmltk::common::io::DigestedFileContents>* verified_companion, std::stop_token);
  ClassArtifactSnapshot snapshot_;
+ std::optional<mmltk::common::io::Sha256Digest> companion_digest_, descriptor_digest_;
  std::shared_ptr<const mmltk::common::io::FileDigests> file_;
  std::vector<ModelClassDescriptor> descriptors_;
 };

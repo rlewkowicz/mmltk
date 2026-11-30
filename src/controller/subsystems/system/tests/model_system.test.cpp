@@ -1,5 +1,14 @@
 #include "src/controller/subsystems/system/tests/application_data_test_support.h"
 #include "src/test_support/async_test_utils.hpp"
+#include "src/test_support/environment_test_utils.hpp"
+#include "src/test_support/linux_process_test_utils.hpp"
+#include "src/common/io/poll.h"
+#include "src/common/io/path_publication.h"
+#include "src/backend/models/rfdetr/core/class_artifact.h"
+#include <cstdlib>
+#include <csignal>
+#include <sys/socket.h>
+#include <sys/inotify.h>
 #include "src/test_support/filesystem_test_utils.hpp"
 #include "src/controller/subsystems/system/model_system.h"
 #include "src/controller/subsystems/system/compute_intent_materializer.h"
@@ -42,24 +51,62 @@ TEST_CASE("Engine artifacts share one immutable destination across callers and r
  using Kind = backend::models::rfdetr::InferenceArtifactKind;
  const mmltk::testsupport::ScopedTempDir root("shared-engine-artifacts");
  services::ArtifactStore live(root.path() / "weights"), exporter(root.path() / "weights");
+ namespace rf = backend::models::rfdetr;
+ namespace io = common::io;
  std::atomic_uint builds{};
  const auto build = [&](const std::filesystem::path& path) {
   ++builds;
   mmltk::testsupport::write_text_file(path, "model bytes");
-  mmltk::testsupport::write_text_file(path.string() + ".classes.json", "class layout");
+  mmltk::testsupport::write_text_file(rf::class_companion_path(path), "class layout");
  };
- auto first = std::async(std::launch::async, [&]{return live.prepared_engine("weights/config", Kind::Onnx, {}, build);});
- auto second = exporter.prepared_engine("weights/config", Kind::Onnx, {}, build);
- REQUIRE(first.get() == second);
- REQUIRE(builds == 1);
+ mmltk::testsupport::TestGate conversion{"same-key conversion"};
+ auto first = std::async(std::launch::async, [&] {
+  return live.prepared_engine("weights/config", Kind::Onnx, {}, [&](const auto& path) {
+   build(path);
+   conversion.receipt().ArriveAndWait();
+  });
+ });
+ const mmltk::testsupport::AwaitedTestGate pending(conversion, std::chrono::seconds{2});
+ // A waiting consumer can cancel while both the converter and an unrelated key still run.
+ std::stop_source waiter;
+ std::promise<void> started;
+ auto waiting = std::async(std::launch::async, [&] {
+  started.set_value();
+  return exporter.prepared_engine("weights/config", Kind::Onnx, waiter.get_token(), build);
+ });
+ const mmltk::testsupport::ScopedTestCleanup release([&] { conversion.Release(); });
+ mmltk::testsupport::await_test_promise(started, "second cache claimant");
  const auto other = exporter.prepared_engine("other-weights/config", Kind::Onnx, {}, build);
- CHECK(other != second);
- CHECK(live.prepared_engine("weights/config", Kind::TensorRt, {}, build) != second);
+ CHECK(waiting.wait_for(std::chrono::seconds{0}) == std::future_status::timeout);
+ waiter.request_stop();
+ CHECK_THROWS_WITH(mmltk::testsupport::await_test_future(waiting, "cancelled cache claimant"), "Artifact preparation cancelled");
+ conversion.Release();
+ const auto second = exporter.prepared_engine("weights/config", Kind::Onnx, {}, build);
+ const auto created = first.get();
+ REQUIRE(created.path == second.path);
+ CHECK(created.file.snapshot == second.file.snapshot);
+ CHECK(created.file.sha256 == io::sha256_file(second.path));
+ REQUIRE(second.companion);
+ CHECK(second.companion->bytes == "class layout");
+ CHECK(second.companion->file.sha256 == io::sha256_file(rf::class_companion_path(second.path)));
+ CHECK(other.path != second.path);
+ CHECK(live.prepared_engine("weights/config", Kind::TensorRt, {}, build).path != second.path);
  CHECK(builds == 3);
- for (const auto& damaged : {second, std::filesystem::path(second.string() + ".classes.json")}) {
+ const auto manifest = second.path.parent_path() / "integrity";
+ auto first_line = mmltk::testsupport::read_text_file(manifest);
+ REQUIRE(first_line.ends_with('\n'));
+ first_line.pop_back();
+ for (const auto& suffix : {std::string{}, std::string{"\nignored legacy trailing record\n"}}) {
+  mmltk::testsupport::write_text_file(manifest, first_line + suffix);
+  CHECK(live.prepared_engine("weights/config", Kind::Onnx, {}, build).file.snapshot == second.file.snapshot);
+  CHECK(builds == 3);
+ }
+ for (const auto& damaged : {second.path, rf::class_companion_path(second.path)}) {
   const auto previous = builds.load();
   mmltk::testsupport::write_text_file(damaged, "truncated");
-  CHECK(live.prepared_engine("weights/config", Kind::Onnx, {}, build) == second);
+  const auto repaired = live.prepared_engine("weights/config", Kind::Onnx, {}, build);
+  CHECK(repaired.path == second.path);
+  CHECK(repaired.file.snapshot == io::FileSnapshot::Read(second.path));
   CHECK(builds == previous + 1);
  }
  std::stop_source cancelled;
@@ -68,8 +115,164 @@ TEST_CASE("Engine artifacts share one immutable destination across callers and r
   cancelled.request_stop();
  }));
  const auto before_retry = builds.load();
- CHECK(std::filesystem::is_regular_file(exporter.prepared_engine("cancel", Kind::TensorRt, {}, build)));
+ CHECK(std::filesystem::is_regular_file(exporter.prepared_engine("cancel", Kind::TensorRt, {}, build).path));
  CHECK(builds == before_retry + 1);
+}
+void engine_race_signal(int socket) {
+ const char signal = '!';
+ if (::send(socket, &signal, 1, MSG_NOSIGNAL) != 1) throw std::runtime_error("engine producer signal failed");
+}
+void await_engine_race_signal(int socket) {
+ pollfd event{socket, POLLIN, 0};
+ char signal{};
+ if (common::io::poll_descriptors({&event, 1}, 15000) != 1 || ::recv(socket, &signal, 1, 0) != 1 || signal != '!') throw std::runtime_error("engine producer rendezvous failed");
+}
+TEST_CASE("Independent engine producers retain the same winner after cold publication and repair", "[controller][model][engine_process_race]") {
+ namespace rf = backend::models::rfdetr;
+ namespace io = common::io;
+ const auto produce = [](const std::filesystem::path& root, std::string_view name, std::string_view key = "process-race", std::stop_token stop = {}) {
+  return services::ArtifactStore(root / "weights").prepared_engine(key, rf::InferenceArtifactKind::Onnx, stop, [&](const auto& staged) {
+   mmltk::testsupport::write_text_file(staged, name);
+   const rf::ModelClassDescriptor descriptor{1, io::sha256_hex(io::sha256_file(staged)), rf::native_training_class_layout(backend::data::catalog::ClassCatalog({std::string(name)}))};
+   rf::test_support::write_class_descriptor_fixture(rf::class_companion_path(staged), descriptor);
+  });
+ };
+ const auto check_winner = [](const services::PreparedEngine& held) {
+  REQUIRE(held.companion);
+  CHECK(held.file.snapshot == io::FileSnapshot::Read(held.path));
+  CHECK(held.file.sha256 == io::sha256_file(held.path));
+  CHECK(held.companion->file.snapshot == io::FileSnapshot::Read(rf::class_companion_path(held.path)));
+  CHECK(held.companion->file.sha256 == io::sha256_file(rf::class_companion_path(held.path)));
+  rf::ClassArtifactAdmission admitted(held.file, held.path, held.companion, {});
+  REQUIRE(admitted.companion_descriptor());
+  CHECK(admitted.companion_digest() == held.companion->file.sha256);
+  CHECK(admitted.companion_descriptor()->artifact_sha256 == io::sha256_hex(held.file.sha256));
+ };
+ if (const char* root = std::getenv("MMLTK_TEST_ENGINE_PRODUCER_ROOT")) {
+  const int socket = std::stoi(std::getenv("MMLTK_TEST_ENGINE_PRODUCER_SOCKET"));
+  if (const char* action = std::getenv("MMLTK_TEST_ENGINE_LOCK_OWNER")) {
+   const std::string_view operation = action;
+   const auto original = produce(root, "old");
+   const auto directory = original.path.parent_path();
+   auto commit = mmltk::testsupport::probe_file_lock(directory.string() + ".lock");
+   REQUIRE(commit.available);
+   std::filesystem::path provisional;
+   if (operation.starts_with("rollback")) {
+    const bool damaged_manifest = operation == "rollback-manifest";
+    provisional = produce(root, damaged_manifest ? "old" : "provisional", "other-key").path.parent_path();
+    if (damaged_manifest) mmltk::testsupport::write_text_file(directory / "integrity", "damaged integrity record\n");
+    REQUIRE(io::commit_staged_path_atomically(provisional, directory, true));
+   } else if (operation == "cancel") {
+    mmltk::testsupport::write_text_file(original.path, "damage");
+   }
+   engine_race_signal(socket);
+   await_engine_race_signal(socket);
+   if (operation.starts_with("rollback")) REQUIRE(io::commit_staged_path_atomically(provisional, directory, true));
+   return;
+  }
+  const auto held = produce(root, "child");
+  // Both preparations have returned before either caller checks its retained evidence.
+  engine_race_signal(socket);
+  await_engine_race_signal(socket);
+  check_winner(held);
+  return;
+ }
+ const mmltk::testsupport::ScopedTempDir root("engine-process-race");
+ const auto old = produce(root.path(), "old");
+ const auto directory = old.path.parent_path();
+ std::optional<std::string_view> owner_action;
+ SECTION("cold cache") { std::filesystem::remove_all(directory); }
+ SECTION("damaged generation") { mmltk::testsupport::write_text_file(old.path, "damage"); }
+ SECTION("a verified reader waits for the publisher to roll back") { owner_action = "rollback"; }
+ SECTION("rollback restores a damaged manifest with identical payload digests") { owner_action = "rollback-manifest"; }
+ SECTION("a cancelled repair leaves the external owner engaged") { owner_action = "cancel"; }
+ SECTION("an exited lock owner releases waiting readers") { owner_action = "exit"; }
+ const auto lock_path = directory.string() + ".lock";
+ std::optional<mmltk::testsupport::FileLockProbe> commit;
+ if (!owner_action) {
+  commit.emplace(mmltk::testsupport::probe_file_lock(lock_path));
+  REQUIRE(commit->available);
+ }
+ io::ScopedFd watch(::inotify_init1(IN_CLOEXEC | IN_NONBLOCK));
+ REQUIRE(watch.get() >= 0);
+ const auto watch_attempts = [&] { REQUIRE(::inotify_add_watch(watch.get(), lock_path.c_str(), IN_OPEN) >= 0); };
+ if (!owner_action) watch_attempts();
+ const mmltk::testsupport::ScopedEnvironmentVariable child_action("MMLTK_TEST_ENGINE_LOCK_OWNER", owner_action);
+ std::array<int,2> sockets{};
+ REQUIRE(::socketpair(AF_UNIX, SOCK_SEQPACKET, 0, sockets.data()) == 0);
+ io::ScopedFd parent_socket{sockets[0]}, child_socket{sockets[1]};
+ const mmltk::testsupport::ScopedEnvironmentVariable child_root("MMLTK_TEST_ENGINE_PRODUCER_ROOT", root.path().string());
+ const mmltk::testsupport::ScopedEnvironmentVariable child_fd("MMLTK_TEST_ENGINE_PRODUCER_SOCKET", std::to_string(child_socket.get()));
+ const auto pid = ::fork();
+ if (pid == 0) {
+  ::close(parent_socket.get());
+  ::execl("/proc/self/exe", "engine-producer", "[engine_process_race]", static_cast<char*>(nullptr));
+  ::_exit(127);
+ }
+ REQUIRE(pid > 0);
+ mmltk::testsupport::ScopedTestChild child(pid);
+ child_socket.reset();
+ if (owner_action) {
+  await_engine_race_signal(parent_socket.get());
+  watch_attempts();
+ }
+ const auto await_commit = [&] {
+  pollfd event{watch.get(), POLLIN, 0};
+  REQUIRE(io::poll_descriptors({&event, 1}, 15000) == 1);
+  inotify_event opened{};
+  REQUIRE(::read(watch.get(), &opened, sizeof(opened)) == sizeof(opened));
+  REQUIRE((opened.mask & IN_OPEN) != 0);
+ };
+ // Watch producer attempts separately so inotify cannot coalesce them.
+ if (!owner_action) await_commit();
+ std::stop_source stop;
+ auto local = std::async(std::launch::async, [&] { return produce(root.path(), owner_action == "rollback-manifest" ? "old" : "parent", "process-race", stop.get_token()); });
+ const mmltk::testsupport::ScopedTestCleanup settle([&] {
+  stop.request_stop();
+  commit.reset();
+ });
+ await_commit();
+ if (owner_action == "cancel") {
+  stop.request_stop();
+  REQUIRE_THROWS_AS(mmltk::testsupport::await_test_future(local, "cancelled external lock contender"), services::ArtifactPreparationCancelled);
+  CHECK(mmltk::testsupport::read_text_file(old.path) == "damage");
+  engine_race_signal(parent_socket.get());
+ } else {
+  if (owner_action == "exit") {
+   REQUIRE(::kill(pid, SIGKILL) == 0);
+  } else if (owner_action) {
+   engine_race_signal(parent_socket.get());
+  } else {
+   commit.reset();
+  }
+  const auto held = mmltk::testsupport::await_test_future(local, "settled cache winner", std::chrono::seconds{15});
+  if (owner_action) {
+   if (owner_action == "rollback-manifest") CHECK(held.file.snapshot != old.file.snapshot);
+   else CHECK(held.file.snapshot == old.file.snapshot);
+   CHECK(held.file.sha256 == old.file.sha256);
+   REQUIRE(held.companion);
+   REQUIRE(old.companion);
+   if (owner_action == "rollback-manifest") CHECK(held.companion->file.snapshot != old.companion->file.snapshot);
+   else CHECK(held.companion->file.snapshot == old.companion->file.snapshot);
+   CHECK(held.companion->file.sha256 == old.companion->file.sha256);
+   CHECK(mmltk::testsupport::read_text_file(held.path.parent_path() / "integrity") ==
+         io::sha256_hex(held.file.sha256) + "/" + io::sha256_hex(held.companion->file.sha256) + "\n");
+  } else {
+   await_engine_race_signal(parent_socket.get());
+   engine_race_signal(parent_socket.get());
+  }
+  check_winner(held);
+ }
+ const auto status = child.Wait();
+ if (owner_action == "exit") {
+  REQUIRE(WIFSIGNALED(status));
+  CHECK(WTERMSIG(status) == SIGKILL);
+ } else {
+  REQUIRE(WIFEXITED(status));
+  CHECK(WEXITSTATUS(status) == 0);
+ }
+ for (const auto& entry : std::filesystem::directory_iterator(directory.parent_path()))
+  CHECK(entry.path().filename().string().find(".prepare-") == std::string::npos);
 }
 TEST_CASE("scratch preparation admits only the matching encoder and provisional catalog facts", "[controller][model][encoder_pretraining]") {
  namespace r = mmltk::backend::models::rfdetr;

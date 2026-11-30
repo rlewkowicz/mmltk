@@ -1,6 +1,7 @@
 #pragma once
 #include <array>
 #include <compare>
+#include <cstddef>
 #include <cstdint>
 #include <filesystem>
 #include <functional>
@@ -29,12 +30,19 @@ struct FileSnapshot final {
  auto operator<=>(const FileSnapshot&) const = default;
  [[nodiscard]] static FileSnapshot Read(const std::filesystem::path& path);
  [[nodiscard]] static FileSnapshot Read(int file_descriptor);
+ [[nodiscard]] static std::optional<FileSnapshot> ReadIfRegular(const std::filesystem::path&);
  void RequireUnchanged(const std::filesystem::path& path) const;
 };
 struct FileDigests final {
  FileSnapshot snapshot;
  Sha256Digest sha256;
  std::string md5;
+};
+// Small files whose exact verified bytes are also consumed by a parser.
+struct DigestedFileContents final {
+ FileDigests file;
+ std::string bytes;
+ [[nodiscard]] static DigestedFileContents Read(const std::filesystem::path&, std::size_t maximum_bytes);
 };
 [[nodiscard]] std::optional<FileDigests> try_file_digests(const std::filesystem::path& path, bool include_md5, std::function_ref<bool()> cancelled = +[]() noexcept { return false; });
 [[nodiscard]] Sha256Digest sha256_bytes(std::span<const std::uint8_t> bytes);

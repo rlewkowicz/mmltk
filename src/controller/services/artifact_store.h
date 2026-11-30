@@ -7,6 +7,7 @@
 #include <expected>
 #include <functional>
 #include <stop_token>
+#include <stdexcept>
 #include <memory>
 #include <optional>
 #include <string>
@@ -17,6 +18,8 @@
 #include "src/controller/contracts/artifact.h"
 #include "src/backend/data/catalog/class_catalog.h"
 #include "src/backend/models/rfdetr/contract/model_topology.h"
+#include "src/backend/models/rfdetr/contract/workflow_requests.h"
+#include "src/common/io/file_digest.h"
 #include "src/backend/imaging/resample/image_resize.h"
 #include "src/controller/contracts/gui_settings_states.h"
 #include "src/controller/contracts/model.h"
@@ -118,6 +121,15 @@ public:
  [[nodiscard]] virtual std::optional<ArtifactWeightAsset> find(mmltk::backend::models::rfdetr::BackboneKind encoder) const = 0;
  virtual void download(std::string_view url, const std::filesystem::path& output, const ArtifactCancellationToken& cancellation, ArtifactWeightProgressObserver) const = 0;
 };
+class ArtifactPreparationCancelled final : public std::runtime_error {
+public:
+ using std::runtime_error::runtime_error;
+};
+struct PreparedEngine final {
+ std::filesystem::path path;
+ common::io::FileDigests file;
+ std::optional<common::io::DigestedFileContents> companion;
+};
 // The sole owner of filesystem artifact inspection, compilation, and canonical
 // detector and base encoder acquisition. Its values are ordinary work results.
 class ArtifactStore final {
@@ -132,7 +144,7 @@ public:
  [[nodiscard]] ArtifactCompileResult compile(
   const ArtifactCompileRequest& request, const ArtifactCancellationToken& cancellation, ArtifactProgressObserver progress = {}, ArtifactDiagnosticObserver diagnostics = {}) const;
  // Build privately and publish the immutable artifact/descriptor bundle together.
- [[nodiscard]] std::filesystem::path prepared_engine(std::string_view configuration, backend::models::rfdetr::InferenceArtifactKind,
+ [[nodiscard]] PreparedEngine prepared_engine(std::string_view configuration, backend::models::rfdetr::InferenceArtifactKind,
   std::stop_token, std::function_ref<void(const std::filesystem::path&)> build) const;
  [[nodiscard]] std::filesystem::path canonical_weight_path(std::string_view preset) const;
  [[nodiscard]] std::filesystem::path canonical_weight_path(std::string_view preset, const ArtifactCancellationToken& cancellation, ArtifactWeightProgressObserver progress = {}) const;

@@ -2,6 +2,7 @@
 #include "src/controller/services/diagnostics/runtime_diagnostics.h"
 #include <functional>
 #include "export_run.h"
+#include "src/controller/subsystems/system/admitted_model_artifact.h"
 #include "src/backend/ml/runtime/backend_factory.h"
 #include <memory>
 #include <optional>

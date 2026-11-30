@@ -1,7 +1,8 @@
 #include "export_system.h"
 #include "src/controller/services/training/run_output.h"
 #include "src/backend/models/rfdetr/core/class_artifact.h"
-#include "src/backend/models/rfdetr/core/detail/class_artifact_files.h"
+#include "src/backend/models/rfdetr/core/artifact_publication.h"
+#include "src/controller/services/artifact_store.h"
 #include "src/backend/ml/runtime/tensorrt_runtime.h"
 #include "src/common/io/file_digest.h"
 #include "src/frameworks/gpu/cuda/cuda_error.h"
@@ -40,39 +41,50 @@ ArtifactProof cached_engine(const Request& request, const ArtifactProof& proof, 
  constexpr bool onnx = std::same_as<Request, rf::ExportOnnxRequest>;
  const auto& source = onnx ? request.weights_path : request.onnx_path;
  require_artifact(proof, source, request.class_layout_path, stop);
- const auto digest = [&](const std::filesystem::path& path) {
-  return io::sha256_hex(io::sha256_file(path, [&] { return stop.stop_requested(); }));
- };
  std::string identity = "rfdetr-export-v1/" + io::sha256_hex(proof->file()->sha256) + "/" + request.preset_name + "/" + std::to_string(request.resolution);
- for (const auto& path : {std::filesystem::path{source.string() + ".classes.json"}, request.class_layout_path})
-  identity += "/" + (!path.empty() && std::filesystem::is_regular_file(path) ? digest(path) : std::string{});
+ for (const auto* digest : {&proof->companion_digest(), &proof->descriptor_digest()}) {
+  identity += '/';
+  if (*digest) identity += io::sha256_hex(**digest);
+ }
  if constexpr (onnx) identity += "/onnx/" + std::to_string(request.opset_version) + (request.simplify ? "/simplified" : "/original");
  else identity += "/trt/" + backend::ml::runtime::tensorrt_engine_compatibility(request.device_id, request.allow_fp16);
- const auto path = services::ArtifactStore{}.prepared_engine(identity, onnx ? rf::InferenceArtifactKind::Onnx : rf::InferenceArtifactKind::TensorRt, stop, [&](const auto& destination) {
+ auto bundle = services::ArtifactStore{}.prepared_engine(identity, onnx ? rf::InferenceArtifactKind::Onnx : rf::InferenceArtifactKind::TensorRt, stop, [&](const auto& destination) {
   auto staged = request;
   staged.output_path = destination;
   build(staged);
   proof->RequireUnchanged(stop);
  });
- auto output = std::make_shared<const rf::ClassArtifactAdmission>(path, std::filesystem::path{}, nullptr, stop);
+ auto output = std::make_shared<const rf::ClassArtifactAdmission>(std::move(bundle.file), bundle.path, bundle.companion, stop);
  proof->RequireUnchanged(stop);
  return output;
 }
-template<class Request, class Prepare>
-ArtifactProof publish_export(const Request& request, std::stop_token stop, const ComputeArtifactSink& published, Prepare&& prepare) {
- rf::ClassArtifactPublication output(request.output_path, request.class_layout_path);
- auto cached = prepare();
- std::filesystem::copy_file(cached->artifact_path(), output.staged_artifact());
- const auto companion = std::filesystem::path{cached->artifact_path().string() + ".classes.json"};
- std::optional<rf::ModelClassDescriptor> descriptor;
- if (std::filesystem::is_regular_file(companion)) descriptor = rf::detail::read_class_descriptor(companion);
- cached->RequireUnchanged(stop);
- output.Publish(std::move(descriptor), [&] { return stop.stop_requested(); });
- if (published) published(request.output_path);
+template<class Prepare>
+ArtifactProof publish_export(const std::filesystem::path& destination, const std::filesystem::path& explicit_descriptor, std::stop_token stop,
+ const ComputeArtifactSink& published, Prepare&& prepare) {
+ ArtifactProof cached;
+ try {
+  rf::ClassArtifactPublication output(destination, explicit_descriptor);
+  cached = prepare();
+  output.PublishCopy(*cached, stop);
+ } catch (const services::ArtifactPreparationCancelled&) {
+  if (!stop.stop_requested()) throw;
+  return {};
+ } catch (const rf::ArtifactPublicationCancelled&) {
+  if (!stop.stop_requested()) throw;
+  return {};
+ }
+ if (published) published(destination);
  return cached;
 }
+void close_onnx_preparation(rf::ExportOnnxSession& session) {
+ if (const auto status = session.Close(); status != rf::kModelExportSuccess) throw backend::ml::runtime::CudaOperationError{status, "retire ONNX preparation"};
+}
 ArtifactProof prepare_onnx(const rf::ExportOnnxRequest& request, const ArtifactProof& proof, rf::ExportOnnxSession& session, BorrowedCommandStream stream, std::stop_token stop) {
- return cached_engine(request, proof, stop, [&](const auto& staged) { session.Run(staged, stream, stop, {}, proof); });
+ return cached_engine(request, proof, stop, [&](const auto& staged) {
+  session.Run(staged, stream, stop, {}, proof);
+  // A stopped ONNX producer may already have attempted physical retirement.
+  if (stop.stop_requested()) close_onnx_preparation(session);
+ });
 }
 ArtifactProof prepare_tensorrt(const rf::BuildEngineRequest& request, const ArtifactProof& proof, BorrowedCommandStream stream, std::stop_token stop) {
  return cached_engine(request, proof, stop, [&](const auto& staged) { rf::build_tensorrt_engine(staged, stream, proof, stop); });
@@ -95,12 +107,9 @@ AdmittedModelArtifact ExportSystem::Prepare(AdmittedModelArtifact selected, rf::
   static_cast<rf::ModelArtifactRequest&>(request) = artifacts;
   request.device_id = device;
   rf::ExportOnnxSession session;
-  const auto close = [&] {
-   if (const auto status = session.Close(); status != rf::kModelExportSuccess) throw backend::ml::runtime::CudaOperationError{status, "retire ONNX preparation"};
-  };
   try { selected.proof = prepare_onnx(request, selected.proof, session, stream, stop); }
-  catch (...) { close(); throw; }
-  close();
+  catch (...) { close_onnx_preparation(session); throw; }
+  close_onnx_preparation(session);
   artifacts.onnx_path = selected.proof->artifact_path();
   artifacts.weights_path.clear();
   artifacts.class_layout_path.clear();
@@ -138,13 +147,13 @@ contracts::ComputeTerminal CudaExportRuntime::Run(
   });
   ArtifactProof onnx;
   return execute_export_run(operation, stop, progress, published, [&](const auto& request, const auto& committed) {
-   onnx = publish_export(request, stop, committed, [&] {
+   onnx = publish_export(request.output_path, operation.onnx.class_layout_path, stop, committed, [&] {
     if (!operation.proof) operation.proof = std::make_shared<const rf::ClassArtifactAdmission>(request.weights_path, request.class_layout_path, nullptr, stop, true);
     return prepare_onnx(request, operation.proof, impl_->session, stream, stop);
    });
   }, [&](auto request, const auto& committed) {
    request.onnx_path = onnx->artifact_path();
-   publish_export(request, stop, committed, [&]{return prepare_tensorrt(request, onnx, stream, stop);});
+   publish_export(request.output_path, operation.onnx.class_layout_path, stop, committed, [&]{return prepare_tensorrt(request, onnx, stream, stop);});
   });
  }, stop);
 }

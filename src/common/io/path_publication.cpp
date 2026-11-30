@@ -8,7 +8,7 @@
 #include <stdexcept>
 #include "src/common/io/file_memory.h"
 namespace mmltk::common::io {
-PathPublicationResult publish_staged_path_atomically(const std::filesystem::path& staging, const std::filesystem::path& destination, const bool overwrite) {
+bool commit_staged_path_atomically(const std::filesystem::path& staging, const std::filesystem::path& destination, const bool overwrite) {
  // Inspect and commit absence in one syscall, including when replacement is
  // allowed: a racing occupant must participate in exchange and rollback.
  const bool moved = ::syscall(SYS_renameat2, AT_FDCWD, staging.c_str(), AT_FDCWD, destination.c_str(), RENAME_NOREPLACE) == 0;
@@ -24,7 +24,10 @@ PathPublicationResult publish_staged_path_atomically(const std::filesystem::path
   if (::syscall(SYS_renameat2, AT_FDCWD, destination.c_str(), AT_FDCWD, staging.c_str(), flags) != 0) std::terminate();
   throw;
  }
- PathPublicationResult result{.replaced = !moved};
+ return !moved;
+}
+PathPublicationResult publish_staged_path_atomically(const std::filesystem::path& staging, const std::filesystem::path& destination, const bool overwrite) {
+ PathPublicationResult result{.replaced = commit_staged_path_atomically(staging, destination, overwrite)};
  if (result.replaced) (void)remove_tree_no_follow(staging, result.cleanup_error);
  return result;
 }

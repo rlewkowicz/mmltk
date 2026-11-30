@@ -3,6 +3,7 @@
 #include <compare>
 #include <cstddef>
 #include <cstdint>
+#include <filesystem>
 #include <optional>
 #include <string>
 #include <vector>
@@ -14,6 +15,11 @@ namespace mmltk::backend::models::rfdetr {
 inline constexpr std::uint32_t kClassLayoutVersion = 1U;
 inline constexpr std::size_t kMaximumClassOutputSlots = 4096U;
 inline constexpr std::size_t kClassLayoutByteBudget = 1024U * 1024U;
+[[nodiscard]] inline std::filesystem::path class_companion_path(const std::filesystem::path& artifact) {
+ auto companion = artifact;
+ companion += ".classes.json";
+ return companion;
+}
 enum class ClassSlotRole : std::uint8_t { Foreground, Background, Unused, Unresolved };
 enum class ClassScoreEncoding : std::uint8_t { SigmoidLogits, SoftmaxLogits };
 enum class NoObjectEncoding : std::uint8_t { AllNegative, ExplicitBackground, Unspecified };
