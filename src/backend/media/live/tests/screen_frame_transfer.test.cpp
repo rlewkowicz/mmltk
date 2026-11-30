@@ -86,6 +86,11 @@ using imaging::VisualRegion;
 constexpr unsigned pitch = 400, slot_width = 128, slot_height = 64;
 using Rows = std::array<std::uint8_t, pitch * slot_height>;
 using Allocation = std::shared_ptr<const ScreenCopyTarget::Allocation>;
+std::unique_ptr<ScreenCaptureFixture> dma_fixture(const MonitorPattern& pattern) {
+ try {
+  return std::make_unique<ScreenCaptureFixture>(ScreenFixtureOptions{.pattern = pattern});
+ } catch (const FixtureDmaUnavailable& unavailable) { SKIP(unavailable.what()); }
+}
 Allocation make_slot(unsigned width = slot_width, unsigned height = slot_height, unsigned stride = pitch) {
  struct Slot {
   testsupport::ScopedTestStream stream;
@@ -250,10 +255,7 @@ TEST_CASE("Continuous DMA monitor transfer preserves sequence-marked full and cr
  const bool preview = GENERATE(false, true);
  const MonitorPattern pattern{.width = 2560, .height = 1440, .render_node = render_node(0), .rate = rate, .sequence_marker = true};
  if (pattern.render_node.empty() || transfer.dma_formats().empty()) SKIP("no matching render node or EGL/CUDA DMA-BUF formats");
- std::unique_ptr<ScreenCaptureFixture> fixture;
- try {
-  fixture = std::make_unique<ScreenCaptureFixture>(ScreenFixtureOptions{.pattern = pattern});
- } catch (const FixtureDmaUnavailable& unavailable) { SKIP(unavailable.what()); }
+ auto fixture = dma_fixture(pattern);
  common::io::ScopedFd changed{::eventfd(0, EFD_CLOEXEC | EFD_NONBLOCK)};
  REQUIRE(changed.get() >= 0);
  capture::ScreenCaptureSession source(
@@ -297,19 +299,20 @@ TEST_CASE("Continuous DMA monitor transfer preserves sequence-marked full and cr
  std::map<std::uint64_t, Received> seen;
  auto sequence = input.frame().sequence;
  const auto cold_sequence = sequence, cold_produced = input.frame().capture_ns;
- REQUIRE(transfer.submit(std::move(input), crop, {slot, width, height}).ok());
- const auto cold_status = transfer.settle();
- const auto cold_settled = now();
- REQUIRE(cold_status.ok());
+ const auto settle_frame = [&](capture::ScreenFrameLease frame) {
+  REQUIRE(transfer.submit(std::move(frame), crop, {slot, width, height}).ok());
+  const auto status = transfer.settle();
+  const auto settled = now();
+  REQUIRE(status.ok());
+  return settled;
+ };
+ const auto cold_settled = settle_frame(std::move(input));
  fixture->begin_measurement();
  while ((input = next_frame(sequence, fixture->measurement_fd()))) {
   REQUIRE(input.frame().storage == capture::ScreenStorage::DmaBuf);
   sequence = input.frame().sequence;
   const auto produced = input.frame().capture_ns;
-  REQUIRE(transfer.submit(std::move(input), crop, {slot, width, height}).ok());
-  const auto status = transfer.settle();
-  const auto settled = now();
-  REQUIRE(status.ok());
+  const auto settled = settle_frame(std::move(input));
   auto& received = seen[produced];
   received = {settled, sequence, {}};
   REQUIRE(cudaMemcpy(received.marker.data(), slot->bgr + marker_offset, 3, cudaMemcpyDeviceToHost) == cudaSuccess);
@@ -389,10 +392,7 @@ TEST_CASE("Device-compatible modifier-backed DMA-BUF traverses EGL and CUDA then
  if (std::ranges::find(transfer.dma_formats(), DRM_FORMAT_XRGB8888, &capture::ScreenDmaFormat::fourcc) == transfer.dma_formats().end()) SKIP("CUDA-matched EGL context has no XRGB8888 modifiers");
  MonitorPattern pattern{.width = 16, .height = 12, .transform = 5, .stationary = true, .render_node = render_node(0)};
  if (pattern.render_node.empty() || !std::filesystem::exists(pattern.render_node)) SKIP("CUDA device has no accessible matching DRM render node");
- std::unique_ptr<ScreenCaptureFixture> producer;
- try {
-  producer = std::make_unique<ScreenCaptureFixture>(ScreenFixtureOptions{.pattern = pattern});
- } catch (const FixtureDmaUnavailable& unavailable) { SKIP(unavailable.what()); }
+ auto producer = dma_fixture(pattern);
  auto& fixture = *producer;
  SECTION("A drawable stationary fallback confirms its input before the monitor disappears") {
   REQUIRE(transfer.close().ok());

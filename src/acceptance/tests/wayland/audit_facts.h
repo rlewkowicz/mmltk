@@ -8,6 +8,7 @@
 #include <string>
 #include <string_view>
 #include <system_error>
+#include <type_traits>
 #include <utility>
 #include <nlohmann/json.hpp>
 namespace mmltk::acceptance::wayland {
@@ -27,30 +28,30 @@ template <typename... Remaining>
 [[nodiscard]] constexpr std::string_view first_failed_check(const bool passed, const std::string_view label, Remaining&&... remaining) noexcept {
  return passed ? first_failed_check(std::forward<Remaining>(remaining)...) : label;
 }
-[[nodiscard]] inline std::uint64_t scalar(const nlohmann::json& value, const char* const field, const std::uint64_t fallback = 0U) noexcept {
+namespace detail {
+template <class Number>
+[[nodiscard]] Number audit_number(const nlohmann::json& value, const char* field, Number fallback) noexcept {
  const auto found = value.find(field);
  if (found == value.end()) return fallback;
- if (found->is_number_unsigned()) return found->get<std::uint64_t>();
+ if constexpr (std::is_same_v<Number, std::uint64_t>) {
+  if (found->is_number_unsigned()) return found->get<Number>();
+ } else {
+  static_assert(std::is_same_v<Number, double>);
+  if (found->is_number()) return found->get<Number>();
+ }
  if (!found->is_string()) return fallback;
  const std::string& text = found->get_ref<const std::string&>();
- std::uint64_t result = 0U;
+ Number result{};
  const auto parsed = std::from_chars(text.data(), text.data() + text.size(), result);
  return parsed.ec == std::errc{} && parsed.ptr == text.data() + text.size() ? result : fallback;
 }
+}  // namespace detail
+[[nodiscard]] inline std::uint64_t scalar(const nlohmann::json& value, const char* const field, const std::uint64_t fallback = 0U) noexcept { return detail::audit_number(value, field, fallback); }
 [[nodiscard]] inline std::string_view textual(const nlohmann::json& value, const char* const field) noexcept {
  const auto found = value.find(field);
  return found != value.end() && found->is_string() ? std::string_view{found->get_ref<const std::string&>()} : std::string_view{};
 }
-[[nodiscard]] inline double numeric(const nlohmann::json& value, const char* const field, const double fallback = 0.0) noexcept {
- const auto found = value.find(field);
- if (found == value.end()) return fallback;
- if (found->is_number()) return found->get<double>();
- if (!found->is_string()) return fallback;
- const std::string& text = found->get_ref<const std::string&>();
- double result = 0.0;
- const auto parsed = std::from_chars(text.data(), text.data() + text.size(), result);
- return parsed.ec == std::errc{} && parsed.ptr == text.data() + text.size() ? result : fallback;
-}
+[[nodiscard]] inline double numeric(const nlohmann::json& value, const char* const field, const double fallback = 0.0) noexcept { return detail::audit_number(value, field, fallback); }
 // Native and browser files are drained independently. Validate ordering within
 // each producer stream, then join their facts by the physical capability; file
 // read order is not a cross-process happens-before relation.

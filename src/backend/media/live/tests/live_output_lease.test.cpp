@@ -392,6 +392,11 @@ struct StartupOwner final {
   if (camera) config.capture.device_api = camera->api();
   return config;
  }
+ [[nodiscard]] LiveDataPlaneConfig AnalyzerConfiguration() {
+  auto config = Configuration();
+  config.capture.execution = gpu::resolve_device_execution(0, common::system::NumaTopology::Capture());
+  return config;
+ }
 };
 struct CameraDataPlaneFixture final {
  testsupport::ScopedTempDir directory;
@@ -686,8 +691,7 @@ TEST_CASE("Capture advances through provider preparation, slow submission, and r
 TEST_CASE("Model warm-up follows the installed provider across stationary input, display changes and replacement", "[live][cuda][planes]") {
  if (!testsupport::checked_cuda_device_count()) SKIP("CUDA unavailable");
  StartupOwner commands;
- auto config = commands.Configuration();
- config.capture.execution = gpu::resolve_device_execution(0, common::system::NumaTopology::Capture());
+ auto config = commands.AnalyzerConfiguration();
  std::atomic<cudaError_t> physical{cudaSuccess};
  const gpu::CudaDeviceOwner device{0, &physical, [](void* p, cudaError_t error) noexcept { gpu::record_first_cuda_failure(*static_cast<std::atomic<cudaError_t>*>(p), error); }};
  auto release = std::make_shared<LiveCudaReleaseStatus>(device);
@@ -747,8 +751,7 @@ TEST_CASE("Model warm-up follows the installed provider across stationary input,
 TEST_CASE("Queued model replacement cannot acquire another stream after physical retirement fails", "[live][cuda][planes]") {
  if (!testsupport::checked_cuda_device_count()) SKIP("CUDA unavailable");
  StartupOwner commands;
- auto config = commands.Configuration();
- config.capture.execution = gpu::resolve_device_execution(0, common::system::NumaTopology::Capture());
+ auto config = commands.AnalyzerConfiguration();
  std::atomic_uint entries{};
  config.device_api = {&entries, [](void* context, int* device) noexcept {
   ++*static_cast<std::atomic_uint*>(context);

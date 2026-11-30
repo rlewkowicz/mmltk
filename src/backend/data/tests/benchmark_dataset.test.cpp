@@ -211,6 +211,10 @@ public:
  GatedCompileTask(const GatedCompileTask&) = delete;
  GatedCompileTask& operator=(const GatedCompileTask&) = delete;
 };
+void check_available_compile_capacity(CompileExecution& execution, std::size_t held_descriptors, detail::CompileResources available) {
+ CHECK(execution.resource_usage().descriptors == held_descriptors);
+ CHECK(execution.try_reserve(available));
+}
 std::array<CompileAllowance, 2> require_protected_compile_windows(CompileExecution& execution, std::size_t bytes) {
  using enum detail::CompileWorkspaceWindow;
  std::array<CompileAllowance, 2> leases;
@@ -8491,8 +8495,7 @@ TEST_CASE("batch workspace loans finish pixels and retire scratch before reader 
  descriptor_alias = {};
  // A waiting reader can reclaim the idle directory; the staging file stays live.
  CHECK(execution.execution().reserve({target, 12}));
- CHECK(execution.execution().resource_usage().descriptors == 1);
- CHECK(execution.execution().try_reserve({target, 12}));
+ check_available_compile_capacity(execution.execution(), 1, {target, 12});
 }
 TEST_CASE("a workspace window retains its producing credits through callback unwind", "[backend][data][benchmark][pipeline]") {
  bool fail = false;
@@ -8816,12 +8819,10 @@ TEST_CASE("a zero-byte workspace offer keeps its scope without joining a live pi
  CHECK(alias.descriptors() == 1);
  // Reclaim idle cache custody while both physical readers retain their handles.
  CHECK(execution.execution().reserve({target, 10}));
- CHECK(execution.execution().resource_usage().descriptors == 3);
- CHECK(execution.execution().try_reserve({target, 10}));
+ check_available_compile_capacity(execution.execution(), 3, {target, 10});
  positive.retire_descriptors();
  zero.retire_descriptors();
- CHECK(execution.execution().resource_usage().descriptors == 1);
- CHECK(execution.execution().try_reserve({target, 12}));
+ check_available_compile_capacity(execution.execution(), 1, {target, 12});
 }
 TEST_CASE("Open Images class fields retain escaped text beyond four quoted columns", "[backend][data][benchmark][annotations]") {
  mmltk::testsupport::ScopedTempDir root("open-images-quoted-fields");
