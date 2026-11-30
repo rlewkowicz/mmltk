@@ -815,6 +815,9 @@ constexpr std::size_t browser_live_stages = 17U;
 TEST_CASE("Persistent screen audits retain exact sampled draws and physical capacity retries", "[workspace][audit]") {
  SurfaceAudit audit;
  audit.stream_history = true;
+ // Keep the same callbacks for two publications in an ordinary resident audit.
+ SurfaceAudit resident;
+ bool observe_resident = true;
  ScreenAudit screen;
  BrowserAudit frontend;
  frontend.retain_surface_reports = false;
@@ -823,14 +826,30 @@ TEST_CASE("Persistent screen audits retain exact sampled draws and physical capa
  constexpr std::uint64_t count = kAcceptanceRecordLimit + 64;
  constexpr unsigned accepted = 3;
  const auto sampled = [&](std::uint64_t frame) { return frame == 2 || frame == count; };
+ const auto id = SurfaceAudit::native_identity(native_surface_record(""));
+ std::size_t peak_resident = 0;
+ const auto measure_history = [&] {
+  const auto& state = audit.surfaces.at(id);
+  peak_resident = std::max(peak_resident, state.source_steps.size() + state.reads.size() + state.failed_source_operations.size() + state.publication_steps.size() +
+                           state.failed_publications.size() + state.ended_spans.size() + state.publications.size() + state.transfers.size() + state.receipts.size() +
+                           state.custody.size() + state.samples.size() + state.draw_indices.size() + audit.draws.size());
+ };
  const auto consume_native = [&](const nlohmann::json& record) {
   frontend.consume_native_gpu(record);
   screen.native(record);
   audit.native(record);
+  measure_history();
+  if (observe_resident) resident.native(record);
  };
  const auto consume_browser = [&](const nlohmann::json& record) {
   frontend.consume(record);
   audit.browser(record);
+  measure_history();
+  if (observe_resident) {
+   // Keep the original stream position for acquisition and draw evidence.
+   resident.browser_ordinal = audit.browser_ordinal - 1;
+   resident.browser(record);
+  }
   screen.browser(record,audit);
  };
  for (std::size_t i=0;i<7;++i) consume_native(native_surface_record(native_surface_events[i]));
@@ -839,6 +858,7 @@ TEST_CASE("Persistent screen audits retain exact sampled draws and physical capa
   auto record = native_surface_record(native_surface_events[stage]);
   const auto transfer = frame*4 + attempt;
   record["source_session"] = content_session;
+  record["metadata_bytes"] = 128U + attempt + frame;
   record["source_revision"] = record["frame_revision"] = frame;
   record["trace_id"] = transfer;
   record["span_id"] = transfer*16 + stage;
@@ -854,6 +874,7 @@ TEST_CASE("Persistent screen audits retain exact sampled draws and physical capa
   auto record = std::string_view(event).contains("release_only") ? release_only_record(event) : browser_surface_record(event);
   record["control"] = control;
   record["content_session"] = content_session;
+  record["metadata_bytes"] = 128U + accepted + frame;
   record["content_sequence"] = record["frame_revision"] = record["presentation_revision"] = frame;
   const auto transfer = frame*4 + accepted;
   record["transfer_sequence"] = transfer;
@@ -884,7 +905,11 @@ TEST_CASE("Persistent screen audits retain exact sampled draws and physical capa
    consume_browser(browser_record(frame,"firefox.workspace.release_only_completed"));
    return;
   }
-  for (std::size_t stage=9;stage<=12;++stage) consume_browser(browser_record(frame,browser_surface_events[stage]));
+  // Frame 101 is dispatched and released before Iced acquires its metadata.
+  for (std::size_t stage = 9; stage <= (frame == 101 ? 11U : 12U); ++stage) consume_browser(browser_record(frame,browser_surface_events[stage]));
+  if (frame == 100) {
+   for (const auto* event : {"iced.surface.sample_draw_selected", "iced.surface.draw_encoded", "iced.frame.draw_abandoned"}) consume_browser(browser_record(frame, event));
+  }
   if (sampled(frame) || frame%256 == 0) {
    for (std::size_t stage=13;stage<browser_live_stages;++stage) consume_browser(browser_record(frame,browser_surface_events[stage]));
    if (sampled(frame)) consume_browser({{"event","integration.screen.draw"},{"stage","Applied"},{"control",control},{"input",frame},{"product",frame},{"session",41U},{"presentation",frame},{"graphics",browser_record(frame,"")}});
@@ -895,16 +920,24 @@ TEST_CASE("Persistent screen audits retain exact sampled draws and physical capa
    consume_browser({{"event",event},{"detail",detail},{"a",frame},{"b",frame},{"c",1U},{"d",1U}});
   }
  };
+ auto& state = audit.surfaces.at(id);
  const bool browser_first = GENERATE(false,true);
  for (const bool first : {true,false}) {
   for (std::uint64_t frame=1;frame<=count;++frame) {
+   observe_resident = frame == 100 || frame == 101;
    if (first == browser_first) receiver(frame); else producer(frame);
    if (!audit.failure.empty()) FAIL(audit.failure);
   }
+  if (first) {
+   CHECK((browser_first ? state.archived_missing_transfers : state.archived_missing_receipts) > 0);
+   CHECK_FALSE(resident.evidence_settled());
+  }
   CHECK_FALSE(audit.evidence_settled());
  }
- auto& state = audit.surfaces.at(SurfaceAudit::native_identity(native_surface_record("")));
- audit.compact(SurfaceAudit::native_identity(native_surface_record("")),state);
+ CHECK(peak_resident < 1024U);
+ observe_resident = false;
+ REQUIRE(resident.evidence_settled());
+ audit.compact(id, state);
  CHECK(state.publications.size()<8);
  CHECK(state.transfers.size()<8);
  CHECK(state.receipts.size()<8);
@@ -939,25 +972,63 @@ TEST_CASE("Persistent screen audits retain exact sampled draws and physical capa
  REQUIRE(screen.join_failure(audit,false).empty());
  consume_browser({{"event","firefox.workspace.channel_terminal"},{"terminal","protocol_failure"}});
  REQUIRE(frontend.failed_before_termination());
- // Reuse this completed history for independent late callbacks. Each copy
- // restores only the addressed attempt and rejects before any new compaction.
- const auto rejects_native = [&](const nlohmann::json& record) {
+ // Restore only the addressed publication and compare it with the original
+ // observations. The failed synchronization and the unused offer have separate transfers.
+ auto restored = audit;
+ auto& replay = restored.surfaces.at(id);
+ const auto& original = resident.surfaces.at(id);
+ for (const auto frame : {101U, 100U}) {
+  REQUIRE_FALSE(replay.custody.contains(frame));
+  for (unsigned attempt : {accepted, 1U, 2U}) {
+   const auto key = std::pair<std::uint64_t, std::uint64_t>{frame, frame * 4 + attempt};
+   restored.restore_publication(replay, frame, key.second);
+   CHECK(replay.transfers.at(key) == original.transfers.at(key));
+   CHECK(replay.publication_steps.at(key) == original.publication_steps.at(key));
+   CHECK(replay.failed_publications.contains(key) == original.failed_publications.contains(key));
+  }
+  const auto& custody = replay.custody.at(frame);
+  CHECK(custody == original.custody.at(frame));
+  CHECK(custody.acquired == (frame == 100));
+  CHECK(custody.released);
+  CHECK(custody.abandoned == (frame == 100 ? 1U : 0U));
+ }
+ CHECK(restored.evidence_settled());
+ // A late retry on the failed borrow may publish another unused offer. Its
+ // subsequent release acquires a new obligation for that distinct attempt.
+ auto retried = audit;
+ auto memory_retry = resident;
+ for (std::size_t stage = 7; stage <= 14; ++stage) {
+  const auto record = native_record(100, 0, stage);
+  retried.native(record);
+  memory_retry.native(record);
+  REQUIRE(memory_retry.failure.empty());
+  CHECK(retried.failure == memory_retry.failure);
+  CHECK(retried.evidence_settled() == memory_retry.evidence_settled());
+  if (stage == 12) CHECK(retried.evidence_settled());
+ }
+ CHECK_FALSE(retried.evidence_settled());
+ // Both audits must report the same failure on each independent late callback.
+ const auto rejects = [&](auto observe, const nlohmann::json& record) {
   auto late = audit;
-  late.native(record);
-  CHECK_FALSE(late.failure.empty());
+  auto memory = resident;
+  (late.*observe)(record);
+  (memory.*observe)(record);
+  REQUIRE_FALSE(memory.failure.empty());
+  CHECK(late.failure == memory.failure);
  };
- rejects_native(native_record(100,accepted,14));       // duplicate closed release
- rejects_native(native_record(100,accepted,14,true));  // failed physical release
- rejects_native(native_record(100,0,8));               // successful end after failed borrow
- rejects_native(native_record(100,1,11));              // successful end after failed ready
- rejects_native(native_record(100,2,12));              // duplicate initial offer
+ rejects(&SurfaceAudit::native, native_record(100,accepted,14));       // duplicate closed release
+ rejects(&SurfaceAudit::native, native_record(100,accepted,14,true));  // failed physical release
+ rejects(&SurfaceAudit::native, native_record(100,0,8));               // successful end after failed borrow
+ rejects(&SurfaceAudit::native, native_record(100,1,11));              // successful end after failed ready
+ rejects(&SurfaceAudit::native, native_record(100,2,12));              // duplicate initial offer
  auto changed = native_record(100,2,13);
  changed["workspace_allocation"] = 99U;
- rejects_native(changed);
+ rejects(&SurfaceAudit::native, changed);
  auto wrong = browser_record(100,"firefox.workspace.copy_completed");
  wrong["transfer_sequence"] = 100U*4+2;
- audit.browser(wrong);
- CHECK_FALSE(audit.failure.empty());
+ rejects(&SurfaceAudit::browser, wrong);
+ rejects(&SurfaceAudit::browser, browser_record(101, "iced.frame.sample_released"));
+ rejects(&SurfaceAudit::browser, browser_record(100, "iced.surface.sample_draw_selected"));
 }
 void record_source_transfer(SurfaceAudit& audit, const bool acquired = true) {
  for (std::size_t stage = 0U; stage < (acquired ? 15U : 13U); ++stage) audit.native(native_surface_record(native_surface_events[stage]));
@@ -1208,6 +1279,13 @@ TEST_CASE("Image metadata acceptance validates payload and physical transfer ide
   audit.browser(record);
  }
  CHECK_FALSE(audit.evidence_settled());
+ audit.SettleScenario();
+ audit.browser(browser_surface_record("iced.frame.sample_released"));
+ const auto id = SurfaceAudit::native_identity(native_surface_record(""));
+ auto& state = audit.surfaces.at(id);
+ audit.compact(id, state);
+ CHECK(state.receipts.contains(1U));
+ CHECK_FALSE(audit.evidence_settled());
 }
 TEST_CASE("scenario settlement retains physical reuse and waits for independent native delivery", "[workspace][audit]") {
  SurfaceAudit audit;
@@ -1265,8 +1343,14 @@ TEST_CASE("terminal reads require exact positive completion or installed custody
  }
  contradict("after");
  if (!retained) native("presentation.retirement");
- INFO(audit.joined_failure());
- CHECK(audit.joined_failure().empty() == (fault == "none" && contradiction == "none"));
+ const auto before = audit.joined_failure();
+ INFO(before);
+ CHECK(before.empty() == (fault == "none" && contradiction == "none"));
+ const auto id = SurfaceAudit::native_identity(native_surface_record(""));
+ auto& state = audit.surfaces.at(id);
+ audit.compact(id, state);
+ CHECK(audit.joined_failure() == before);
+ if (retained && before.empty()) CHECK(state.transfers.at({1U, 1U}).terminal == SurfaceAudit::TerminalRead::Retained);
 }
 TEST_CASE("terminal source retirement proves native completion whose receiver notification was lost", "[workspace][audit]") {
  const bool direct = GENERATE(false, true);

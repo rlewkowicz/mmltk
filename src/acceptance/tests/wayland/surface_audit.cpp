@@ -20,7 +20,8 @@ namespace mmltk::acceptance::wayland {
 // Replay records are acceptance-local. Both directions visit the ordinary
 // receipt members so adding a physical identity cannot silently omit it here.
 template<class T>
-concept ReplayReceipt = std::same_as<T,SurfaceAudit::SourceRead> || std::same_as<T,SurfaceAudit::MetadataReceipt> || std::same_as<T,SurfaceAudit::ReceiverReceipt>;
+concept ReplayReceipt = std::same_as<T, SurfaceAudit::SourceRead> || std::same_as<T, SurfaceAudit::MetadataReceipt> || std::same_as<T, SurfaceAudit::ReceiverReceipt> ||
+                        std::same_as<T, SurfaceAudit::TransferReceipt> || std::same_as<T, SurfaceAudit::SampleCustody>;
 template<class T,class Visitor>
 void visit_receipt(T& receipt, Visitor&& visit) {
  using Record = std::remove_cvref_t<T>;
@@ -39,21 +40,12 @@ void from_json(const nlohmann::json& json,T& receipt) {
 namespace {
 using Json = nlohmann::json;
 void archive_sample(Json& entry, SurfaceAudit::SurfaceState& state, std::uint64_t publication) {
- const auto sample = state.samples.find(publication);
- if (sample != state.samples.end()) {entry["frame_sample"] = sample->second; state.samples.erase(sample);}
- if (auto custody = state.custody.extract(publication); !custody.empty()) {
-  const auto& s = custody.mapped();
-  entry["sample"] = Json::array({s.selected,s.encoded,s.settled,s.abandoned,s.acquired_at});
-  if (s.metadata) entry["sample_metadata"] = *s.metadata;
- }
+ if (auto sample = state.samples.extract(publication); !sample.empty()) entry["frame_sample"] = sample.mapped();
+ if (auto custody = state.custody.extract(publication); !custody.empty()) entry["sample"] = custody.mapped();
 }
 void restore_sample(const Json& entry, SurfaceAudit::SurfaceState& state, std::uint64_t publication) {
- if (entry.contains("frame_sample")) state.samples.emplace(publication,entry.at("frame_sample").get<std::uint64_t>());
- if (!entry.contains("sample")) return;
- const auto& sample = entry.at("sample");
- auto& custody = state.custody[publication];
- custody = {.selected=sample.at(0),.encoded=sample.at(1),.settled=sample.at(2),.abandoned=sample.at(3),.acquired=true,.acquired_at=sample.at(4),.released=true};
- if (entry.contains("sample_metadata")) custody.metadata = entry.at("sample_metadata").get<SurfaceAudit::MetadataReceipt>();
+ if (entry.contains("frame_sample")) state.samples.emplace(publication, entry.at("frame_sample").get<std::uint64_t>());
+ if (entry.contains("sample")) state.custody.emplace(publication, entry.at("sample").get<SurfaceAudit::SampleCustody>());
 }
 }
 void SurfaceAudit::restore_operation(SurfaceState& state, std::uint64_t operation) {
@@ -73,9 +65,7 @@ using SurfaceState = SurfaceAudit::SurfaceState;
 void archive_attempt(SurfaceState& state, Attempt key, bool joined) {
  const auto& transfer = state.transfers.at(key);
  const bool due = transfer.released && !joined;
- Json entry{{"stage",state.publication_steps.at(key)},{"read",transfer.read},{"released",transfer.released},{"due",due},{"failed",state.failed_publications.contains(key)}};
- if (transfer.metadata) entry["metadata"] = *transfer.metadata;
- state.history->write({4,key.first,key.second},entry);
+ state.history->write({4, key.first, key.second}, {{"stage", state.publication_steps.at(key)}, {"transfer", transfer}, {"due", due}, {"failed", state.failed_publications.contains(key)}});
  ++state.archived_attempts;
  state.archived_missing_receipts += due;
  state.publication_steps.erase(key);
@@ -86,10 +76,7 @@ void restore_attempt(SurfaceState& state, Attempt key) {
  if (!key.second || !state.archived_attempts || state.transfers.contains(key)) return;
  const auto entry = state.history->read({4,key.first,key.second});
  if (!entry) return;
- auto& transfer = state.transfers[key];
- transfer.read = entry->at("read").get<SurfaceAudit::SourceRead>();
- transfer.releasing = transfer.released = entry->at("released").get<bool>();
- if (entry->contains("metadata")) transfer.metadata = entry->at("metadata").get<SurfaceAudit::MetadataReceipt>();
+ state.transfers.emplace(key, entry->at("transfer").get<SurfaceAudit::TransferReceipt>());
  state.publication_steps.emplace(key,entry->at("stage").get<unsigned>());
  if (entry->at("failed").get<bool>()) state.failed_publications.insert(key);
  state.archived_missing_receipts -= entry->at("due").get<bool>();
@@ -166,12 +153,7 @@ void SurfaceAudit::compact(const std::string& id, SurfaceState& state) {
    if (frame == state.publications.end() || !transfer->second.released || !transfer->second.metadata ||
        transfer->second.terminal != TerminalRead::None || state.failed_publications.contains(key) || state.publication_steps.at(key) != 3 ||
        (sample != state.samples.end() && sample->second != frame->second)) { ++it; continue; }
-   SurfaceState chain;
-   chain.transfers.insert(*transfer);
-   chain.receipts.insert(*it);
-   if (sample != state.samples.end()) chain.samples.insert(*sample);
-   if (custody != state.custody.end()) chain.custody.insert(*custody);
-   if (!receipts_joined(id,chain)) { ++it; continue; }
+   if (!receipt_joined(id, state, publication, receipt, transfer->second, false)) { ++it; continue; }
    archive_attempt(state,key,true);
    if (receipt.release_only) ++state.archived_release_only;
    else ++state.archived_sampleable;
@@ -781,72 +763,56 @@ auto SurfaceAudit::source_joined(const SourceState& source) const -> bool {
  return !source.failed && (initialized || cancelled) && source.generation != 0U && source.width == source.browser_width && source.height == source.browser_height && source.allocation != 0U &&
         source.allocation == source.browser_allocation && source.direct_sampling == source.browser_direct_sampling && valid_identity(source.arena);
 }
+namespace {
+bool terminal_read_joined(const SurfaceAudit& audit, const SurfaceAudit::TransferReceipt& transfer) {
+ if (!audit.native_shutdown || !audit.browser_exited) return false;
+ const auto source = audit.sources.find(transfer.read.source);
+ if (source == audit.sources.end() || source->second.allocation != transfer.read.allocation) return false;
+ if (transfer.terminal == SurfaceAudit::TerminalRead::Retained) return !transfer.released && !source->second.native.retired();
+ return transfer.terminal == SurfaceAudit::TerminalRead::Completed || (transfer.releasing && transfer.released && source->second.native.retired());
+}
+bool custody_joined(const SurfaceAudit::SampleCustody& custody, const SurfaceState& state, bool permit_held, bool browser_exited) {
+ if (custody.selected != custody.encoded || (state.retired && custody.acquired && !custody.released)) return false;
+ // A retained image can acquire further GPU readers after a completed draw.
+ // Process exit ends remaining readers without proving another successful draw.
+ const bool live_draw = permit_held && custody.acquired && !custody.released && custody.settled != 0U;
+ return custody.encoded == custody.settled + custody.abandoned || (!state.retired && (live_draw || browser_exited));
+}
+}
+auto SurfaceAudit::receipt_joined(const std::string& id, const SurfaceState& state, std::uint64_t publication, const ReceiverReceipt& receipt, const TransferReceipt& transfer,
+                                  bool permit_held) const -> bool {
+ const auto source = sources.find(receipt.source);
+ if (source == sources.end() || !source_joined(source->second) || source->second.arena != id) return false;
+ const auto& read = transfer.read;
+ if (read.source != receipt.source || read.allocation != source->second.allocation || read.session != receipt.session || read.frame != receipt.frame ||
+     (!receipt.release_only && (read.width != receipt.width || read.height != receipt.height))) return false;
+
+ const auto custody = state.custody.find(publication);
+ if (custody != state.custody.end() && !custody_joined(custody->second, state, permit_held, browser_exited)) return false;
+ const bool held = permit_held && !receipt.release_only && receipt.direct_sampling && receipt.stage == 2U && custody != state.custody.end() && custody->second.acquired && !custody->second.released;
+ const bool released = receipt.stage == 3U && transfer.releasing && transfer.released;
+ if (receipt.stage < 2U || (!released && !held && !terminal_read_joined(*this, transfer))) return false;
+
+ const auto sample = state.samples.find(publication);
+ return sample == state.samples.end() || (!receipt.release_only && receipt.frame == sample->second && custody != state.custody.end() && transfer.metadata && transfer.metadata == custody->second.metadata);
+}
 auto SurfaceAudit::receipts_joined(const std::string& id, const SurfaceState& state, const bool permit_held) const -> bool {
  if (state.archived_missing_receipts || state.archived_missing_transfers) return false;
- const auto terminal_read = [&](const TransferReceipt& transfer) {
-  if (!native_shutdown || !browser_exited) return false;
-  const auto source = sources.find(transfer.read.source);
-  if (source == sources.end() || source->second.allocation != transfer.read.allocation) return false;
-  if (transfer.terminal == TerminalRead::Retained) return !transfer.released && !source->second.native.retired();
-  return transfer.terminal == TerminalRead::Completed || (transfer.releasing && transfer.released && source->second.native.retired());
- };
- const auto retained_read = [&](const std::uint64_t publication, const ReceiverReceipt& receipt) {
-  const auto custody = state.custody.find(publication);
-  return permit_held && !receipt.release_only && receipt.direct_sampling && receipt.stage == 2U && custody != state.custody.end() && custody->second.acquired && !custody->second.released;
- };
  for (const auto& [publication, receipt] : state.receipts) {
   const auto transfer = state.transfers.find({publication, receipt.transfer});
-  const auto source = sources.find(receipt.source);
-  const bool held = retained_read(publication, receipt);
-  const bool terminal = transfer != state.transfers.end() && terminal_read(transfer->second);
-  if ((!held && !terminal && receipt.stage != 3U) || receipt.stage < 2U || transfer == state.transfers.end() || (!held && !terminal && (!transfer->second.releasing || !transfer->second.released)) ||
-      source == sources.end() || !source_joined(source->second) || source->second.arena != id)
-   return false;
-  const auto& read = transfer->second.read;
-  if (read.source != receipt.source || read.allocation != source->second.allocation || read.session != receipt.session || read.frame != receipt.frame ||
-      (!receipt.release_only && (read.width != receipt.width || read.height != receipt.height)))
-   return false;
+  if (transfer == state.transfers.end() || !receipt_joined(id, state, publication, receipt, transfer->second, permit_held)) return false;
  }
+ // Replaced offers can lack receivers. A release or terminal read still
+ // requires the receiver of that exact attempt, even when a retry was received.
  for (const auto& [key, transfer] : state.transfers) {
-  if (state.failed_publications.contains(key)) continue;
-  const auto copy = state.receipts.find(key.first);
-  const bool copied = copy != state.receipts.end() && copy->second.transfer == key.second;
-  const bool held = copied && retained_read(key.first, copy->second);
-  if (terminal_read(transfer)) {
-   if (!copied) return false;
-   continue;
-  }
-  if (!transfer.releasing) {
-   if (copied && !held) return false;
-   continue;
-  }
-  if ((!transfer.released && !held) || !copied) return false;
+  if (state.failed_publications.contains(key) || (!transfer.releasing && !terminal_read_joined(*this, transfer))) continue;
+  const auto receipt = state.receipts.find(key.first);
+  if (receipt == state.receipts.end() || receipt->second.transfer != key.second) return false;
  }
- for (const auto& [publication, custody] : state.custody) {
-  if (custody.selected != custody.encoded) return false;
-  // A visible retained image keeps drawing while acceptance advances.
-  // After positive completed-draw evidence, its live read may own
-  // additional GPU submissions. Final release and retirement still
-  // require every encoded reader to settle below and in browser().
-  const bool live_draw = permit_held && state.retired == 0U && custody.acquired && !custody.released && custody.settled != 0U;
-  // Process exit ends the page's remaining readers without delivering
-  // JavaScript callbacks. It does not establish a successful draw.
-  // A released sample or explicitly destroyed texture still needs
-  // every ordinary receipt; bridge closure alone is insufficient.
-  if (custody.encoded != custody.settled + custody.abandoned && !live_draw && !(browser_exited && state.retired == 0U)) return false;
-  if (state.retired != 0U && custody.acquired && !custody.released) return false;
- }
- for (const auto& [publication, frame] : state.samples) {
-  const auto receipt = state.receipts.find(publication);
-  const auto transfer = receipt != state.receipts.end() ? state.transfers.find({publication, receipt->second.transfer}) : state.transfers.end();
-  const bool terminal = transfer != state.transfers.end() && terminal_read(transfer->second);
-  if (receipt == state.receipts.end() || receipt->second.release_only ||
-      (receipt->second.stage != 3U && !terminal && !(permit_held && receipt->second.direct_sampling && receipt->second.stage == 2U)) || receipt->second.frame != frame)
-   return false;
-  const auto custody = state.custody.find(publication);
-  if (transfer == state.transfers.end() || custody == state.custody.end() || !transfer->second.metadata || !custody->second.metadata || transfer->second.metadata != custody->second.metadata)
-   return false;
- }
+ for (const auto& [publication, custody] : state.custody)
+  if (!state.receipts.contains(publication) && !custody_joined(custody, state, permit_held, browser_exited)) return false;
+ for (const auto publication : state.samples | std::views::keys)
+  if (!state.receipts.contains(publication)) return false;
  return true;
 }
 auto SurfaceAudit::joined_failure() const -> std::string {

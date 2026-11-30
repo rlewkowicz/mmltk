@@ -6,6 +6,7 @@
 #include <cstdint>
 #include <functional>
 #include <map>
+#include <memory>
 #include <optional>
 #include <set>
 #include <string>
@@ -42,6 +43,7 @@ struct SurfaceAudit final {
   bool released = false;
   TerminalRead terminal = TerminalRead::None;
   std::optional<MetadataReceipt> metadata{};
+  bool operator==(const TransferReceipt&) const = default;
  };
  struct ReceiverReceipt final {
   std::string source;
@@ -65,6 +67,7 @@ struct SurfaceAudit final {
   std::size_t acquired_at = 0U;
   bool released = false;
   std::optional<MetadataReceipt> metadata;
+  bool operator==(const SampleCustody&) const = default;
  };
  struct SurfaceState final {
   std::shared_ptr<AuditReplay> history;
@@ -209,5 +212,8 @@ struct SurfaceAudit final {
  [[nodiscard]] const SampleCustody* settled_draw(const Draw& draw) const;
  [[nodiscard]] const Draw* pending_fallback(const std::string& candidate) const;
  [[nodiscard]] bool pending_supersession_completed() const;
+
+private:
+ [[nodiscard]] bool receipt_joined(const std::string& id, const SurfaceState& state, std::uint64_t publication, const ReceiverReceipt& receipt, const TransferReceipt& transfer, bool permit_held) const;
 };
 }  // namespace mmltk::acceptance::wayland
