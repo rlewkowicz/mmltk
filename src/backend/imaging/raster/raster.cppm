@@ -1,5 +1,6 @@
 module;
 #include <cstddef>
+#include "src/backend/imaging/raster/mask_logits.h"
 #include <cstdint>
 #include <span>
 #include <vector>
@@ -81,6 +82,7 @@ struct InstanceOverlayRgbaWork final {
  bool add_rgb_to_existing = false;
  const float* confidences = nullptr;
  float confidence_threshold = 0.0F;
+ MaskLogits mask_logits{};
 };
 struct CompositeRgbaOverBgrWork final {
  MutableBytes base_bgr{};

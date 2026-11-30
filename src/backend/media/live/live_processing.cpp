@@ -2,6 +2,8 @@
 #include "src/frameworks/gpu/cuda/cuda_context_scope.h"
 #include "src/common/types/generation.h"
 #include <algorithm>
+#include "src/common/system/execution_policy.h"
+#include "src/frameworks/gpu/cuda/device_execution.h"
 #include <cstdint>
 #include <exception>
 #include <memory>
@@ -13,38 +15,68 @@
 #include <utility>
 import mmltk.common.logging.mmltk_logging;
 namespace mmltk::backend::media::live {
-namespace runtime = mmltk::backend::ml::runtime;
+namespace {
+// Occupied source allocations can belong to completed compositor slots, the
+// historical cache, an active or waiting result, and an explicit readback.
+std::uint32_t ingress_capacity(const LiveDataPlaneConfig& config, bool preview) {
+ const auto total = std::uint64_t(config.ingress_slots) + config.composite_slots + (preview ? 1 : std::uint64_t(config.raw_history_slots) + 3);
+ if (total > UINT32_MAX) throw std::invalid_argument("Live ingress capacity exceeds its slot range");
+ return static_cast<std::uint32_t>(total);
+}
+}
 LiveMediaDataPlane::Impl::Processing::Processing(
- Impl& run, LivePhysicalCudaContext context, capture::CaptureSession* camera, VisualExtent size, bool editing, const std::shared_ptr<runtime::AnalysisProvider>& provider)
-    : owner(run),
-      capacity(size),
-      cuda(context),
-      ingress(camera, size, run.config_.ingress_slots, cuda),
-      fanout(ingress, run.config_.fanout_slots, size.width, size.height, cuda, !editing && bool(provider), !editing),
-      analyzer(!editing && provider ? std::make_unique<LiveAnalyzerWorker>(fanout, run.config_.analysis_slots, run.config_.analysis_regions, size.width, size.height, cuda) : nullptr),
+ Impl& run, LivePhysicalCudaContext context, capture::CaptureSession* camera, VisualExtent size, bool editing)
+    : preview(editing), acquired(run.config_.composite_slots), owner(run), capacity(size), cuda(context),
+      ingress(camera, size, ingress_capacity(run.config_, editing), cuda),
+      raw_cache(editing ? 0 : run.config_.raw_history_slots, cuda, [&run] { run.wake(); }),
       manual_overlay(!editing ? std::make_unique<LiveManualOverlayWorker>(
                                  run.manual_document_, run.config_.manual_overlay_slots, size.width, size.height, run.config_.maximum_manual_instances, run.config_.manual_overlay_uploads, cuda)
                               : nullptr),
-      compositor(fanout, analyzer.get(), manual_overlay.get(), run.completed_frames_, run.config_.composite_slots, size.width, size.height, cuda) {
+      compositor(editing ? nullptr : &run.analyzer_, manual_overlay.get(), run.completed_frames_, run.config_.composite_slots, size.width, size.height, cuda) {
  auto wake = [this] { owner.wake(); };
  ingress.set_ready_listener(wake);
  ingress.set_failure_listener([this](capture::Status status) { owner.record_failure(std::move(status)); });
- fanout.set_ready_listener(wake);
- fanout.set_raw_readback_listener(wake);
- if (analyzer) {
-  analyzer->set_provider(provider);
-  analyzer->set_ready_listener(wake);
- }
- if (manual_overlay) manual_overlay->set_ready_listener(wake);
- compositor.set_completion_listener(wake);
+ if (manual_overlay) manual_overlay->set_ready_listener([signal=signal]{ signal->notify(); });
+ compositor.set_completion_listener([signal=signal]{signal->notify();});
  compositor.set_revision_listener([this] { owner.publish_revision(); });
 }
 void LiveMediaDataPlane::Impl::Processing::start() {
  ingress.start();
- if (analyzer) analyzer->start();
  if (manual_overlay) manual_overlay->start();
- fanout.start();
  compositor.start();
+ thread = std::jthread([this](std::stop_token stop) { compose(stop); });
+}
+void LiveMediaDataPlane::Impl::Processing::wake_compositor() {
+ signal->notify();
+}
+void LiveMediaDataPlane::Impl::Processing::compose(std::stop_token stop) {
+ try {
+  auto& placement = owner.config_.capture.execution->placement;
+  common::system::ScopedExecutionPolicy policy({placement.cpus,"live-compose",0,placement.numa_node,-10,false});
+  gpu::ResourceOwnerCommandAuthority commands(owner.config_.resource_worker);
+  auto primary = commands.binding().EnterMandatedOwnerThread();
+  auto delegated = cuda.delegate(commands.binding());
+  if (!primary || !delegated) throw std::runtime_error("Live composition worker lacks command authority");
+  while (!stop.stop_requested()) {
+   DeviceFrameLease raw;
+   {
+    std::unique_lock lock(signal->mutex);
+    signal->work.wait(lock, stop, [this]{return signal->dirty;});
+    if (stop.stop_requested()) break;
+    signal->dirty = false;
+    raw = latest;
+   }
+   static_cast<void>(compositor.drain_completions());
+   if (manual_overlay) static_cast<void>(manual_overlay->render_pending());
+   auto input = preview ? LiveAnalyzedInput{} : owner.analyzer_.latest_completed();
+   if (!input.source || !owner.analyzer_.display(input.generation)) {
+    if (!raw || (!preview && !owner.analyzer_.display(0))) continue;
+    input = {.source = std::move(raw)};
+   }
+   static_cast<void>(compositor.process(std::move(input)));
+  }
+ } catch (const std::exception& error) { owner.record_failure({capture::StatusCode::kInternalError, error.what()}); }
+ catch (...) { owner.record_failure({capture::StatusCode::kInternalError, "Live compositor worker failed"}); }
 }
 LiveMediaDataPlane::Impl::PhysicalResources::PhysicalResources(Impl& run, const LiveDataPlaneConfig& config)
     : owner(run),
@@ -52,40 +84,18 @@ LiveMediaDataPlane::Impl::PhysicalResources::PhysicalResources(Impl& run, const 
       cuda(commands.binding(), {.device = config.capture.cuda_device_index, .context = &run, .record_failure = &Impl::RecordCudaFailure}, config.device_api),
       region(config.output_capacity) {
  retired.reserve(config.composite_slots);
- auto scope = cuda.scope();
- if (!scope || scope.Record(cudaStreamCreateWithFlags(&analysis_stream, cudaStreamNonBlocking)) != cudaSuccess) throw std::runtime_error("create Live canonical analysis command stream");
 }
 LiveMediaDataPlane::Impl::PhysicalResources::~PhysicalResources() {
  close_admission();
+ owner.analyzer_.stop();
  retired.clear();
  preview.reset();
  cropped.reset();
- auto scope = cuda.scope();
- provider.reset();
- cuda.Record(retire_live_local_handle(analysis_stream, static_cast<cudaStream_t>(nullptr), [&scope](cudaStream_t stream) noexcept {
-  if (!scope) return cudaErrorNotPermitted;
-  const auto synchronized = scope.Record(cudaStreamSynchronize(stream));
-  const auto destroyed = scope.Record(cudaStreamDestroy(stream));
-  return synchronized != cudaSuccess ? synchronized : destroyed;
- }));
+ cuda.release_status()->detach();
 }
 capture::CaptureSessionStartResult LiveMediaDataPlane::Impl::PhysicalResources::start(LiveAnalysisProviderFactory factory) {
  const auto& config = owner.config_;
- if (factory.valid()) {
-  auto scope = cuda.scope();
-  if (!scope) throw std::runtime_error("enter Live provider admission scope");
-  try {
-   provider = factory({.native_handle = reinterpret_cast<std::uintptr_t>(analysis_stream), .valid = true});
-  } catch (const std::exception& e) {
-   // Preserve admission's own cause before the device scope reports restoration.
-   owner.record_failure({capture::StatusCode::kInternalError, e.what()});
-   throw;
-  }
-  if (!provider) throw std::runtime_error("Live analysis provider construction failed");
-  if (provider->keypoint_capacity() > backend::data::catalog::kKeypointsPerClassCapacity) throw std::invalid_argument("Live provider joint capacity exceeds catalog bounds");
- }
- common::logging::observe(
-  "live", spdlog::level::debug, [&](auto& log) { log.debug("Live source={} analysis_admitted={} device={}", static_cast<unsigned>(config.source), bool(provider), cuda.device()); });
+ if (factory) owner.analyzer_.replace(std::move(factory), cuda.release_status());
  {
   std::lock_guard lock(owner.lifecycle_);
   if (owner.stop_requested_) return {capture::CaptureSessionStartPhase::NoCustody, {capture::StatusCode::kPermissionCancelled, "Live start cancelled"}, {}};
@@ -119,6 +129,7 @@ void LiveMediaDataPlane::Impl::PhysicalResources::deactivate() noexcept {
   owner.published_processing_ = nullptr;
  }
  current->settle();
+ owner.analyzer_.reset_input();
  current = nullptr;
 }
 void LiveMediaDataPlane::Impl::PhysicalResources::collect_retired() {
@@ -134,7 +145,7 @@ capture::Status LiveMediaDataPlane::Impl::PhysicalResources::activate(LiveOutput
  std::unique_ptr<Processing> candidate;
  if (!cached || cached->capacity.width < output.extent.width || cached->capacity.height < output.extent.height) {
   try {
-   candidate = std::make_unique<Processing>(owner, permit_capacity_refusal ? cuda.for_crop_preparation() : cuda, camera.get(), output.extent, output.capture.preview, provider);
+   candidate = std::make_unique<Processing>(owner, permit_capacity_refusal ? cuda.for_crop_preparation() : cuda, camera.get(), output.extent, output.capture.preview);
   } catch (const std::bad_alloc&) {
    if (!permit_capacity_refusal) throw;
    // Candidate destruction reports physical errors directly to the run.
@@ -189,6 +200,7 @@ void LiveMediaDataPlane::Impl::PhysicalResources::close_transfer() noexcept {
  }
 }
 void LiveMediaDataPlane::Impl::PhysicalResources::close_admission() noexcept {
+ owner.analyzer_.cancel();
  bool withdrew = false;
  const auto source_operation = screen ? screen->operation_status() : capture::Status{};
  {
@@ -220,11 +232,14 @@ void LiveMediaDataPlane::Impl::Processing::settle() noexcept {
   }
  }
  std::optional<LiveRawFrameReadbackResult> raw_result;
+ thread.request_stop();
+ signal->work.notify_all();
+ if (thread.joinable()) thread.join();
+ latest.reset();
  compositor.stop();
  if (manual_overlay) manual_overlay->stop();
- if (analyzer) analyzer->stop();
- if (raw_active) raw_result = fanout.settle_raw_readback();
- fanout.stop();
+ if (raw_active) raw_result = raw_cache.settle_raw_readback();
+ raw_cache.clear();
  ingress.settle();
  if (raw_active && !raw_result.has_value()) {
   LiveFrameId frame{};
@@ -246,7 +261,7 @@ bool LiveMediaDataPlane::Impl::Processing::drain() {
   if (owner.raw_readback_.phase == RawReadbackPhase::Pending) {
    if (owner.phase_ == PhysicalPhase::Running && !owner.stop_requested_ && owner.first_failure_.ok()) {
     owner.raw_readback_.phase = RawReadbackPhase::Active;
-    raw_work = LiveRawFrameReadbackWork{owner.raw_readback_.request->frame, owner.raw_readback_.request->destination.size()};
+    raw_work = LiveRawFrameReadbackWork{owner.raw_readback_.request->frame, owner.raw_readback_.request->destination.size(), std::move(owner.raw_readback_.input)};
    } else {
     raw_delivery = owner.cancel_pending_raw_readback();
    }
@@ -258,21 +273,23 @@ bool LiveMediaDataPlane::Impl::Processing::drain() {
   if (!owner_scope) {
    if (raw_work.has_value()) raw_result = LiveRawFrameReadbackResult{raw_work->frame, nullptr, 0U, false};
   } else {
-   raw_result = fanout.take_raw_readback_result();
+   raw_result = raw_cache.take_raw_readback_result();
    if (raw_result.has_value()) progressed = true;
    if (raw_work.has_value()) {
-    if (fanout.begin_raw_readback(*raw_work)) {
+    if (raw_cache.begin_raw_readback(*raw_work)) {
      progressed = true;
     } else {
      raw_result = LiveRawFrameReadbackResult{raw_work->frame, nullptr, 0U, false};
     }
    }
-   if (compositor.drain_completions()) progressed = true;
-   if (analyzer && analyzer->drain_releases()) progressed = true;
-   if (manual_overlay && manual_overlay->render_pending()) progressed = true;
-   while (fanout.process_latest()) progressed = true;
-   while (analyzer && analyzer->process_latest()) progressed = true;
-   while (compositor.process_latest()) progressed = true;
+   if (auto frame = ingress.take_latest()) {
+    raw_cache.store(frame);
+    if (!preview) owner.analyzer_.offer(frame);
+    { std::lock_guard lock(signal->mutex); latest = std::move(frame); }
+    progressed = true;
+    owner.wake();
+   }
+   wake_compositor();
   }
  }
  if (raw_result.has_value()) raw_delivery = owner.finish_raw_readback(std::move(*raw_result));
@@ -338,9 +355,7 @@ void LiveMediaDataPlane::Impl::PhysicalResources::screen_step() {
   owner.publish_revision();
  }
  if (retry_geometry || !current || !lease || lease.frame().sequence <= last_input) return;
- // Keep the transition's retained source eligible until its issuing compositor
- // has capacity. Output completion wakes us even on a stationary monitor.
- if (!last_input && !current->compositor.reserve_first_output()) return;
+
  {
   std::lock_guard lock(owner.lifecycle_);
   if (owner.stop_requested_ || !owner.first_failure_.ok()) return;
@@ -362,6 +377,9 @@ void LiveMediaDataPlane::Impl::PhysicalResources::screen_step() {
  }
 }
 void LiveMediaDataPlane::Impl::PhysicalResources::drain() {
+ std::optional<LiveAnalysisProviderFactory> install;
+ { std::lock_guard lock(owner.lifecycle_); install = std::exchange(owner.replacement_, {}); }
+ if (install) owner.analyzer_.replace(std::move(*install), cuda.release_status());
  collect_retired();
  if (screen) {
   if (current) current->ingress.complete_screen(*transfer);
@@ -369,7 +387,10 @@ void LiveMediaDataPlane::Impl::PhysicalResources::drain() {
  }
  if (current) {
   if (camera) {
-   while (current->ingress.ingest_camera()) {}
+   current->ingress.complete_camera();
+   // Leave time for ready slots and control even if the producer recycles
+   // camera buffers as quickly as this worker returns them.
+   for (std::uint32_t i=0; i<owner.config_.capture.v4l2_buffer_count && current->ingress.ingest_camera(); ++i) {}
   }
   current->drain();
  }

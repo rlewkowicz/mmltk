@@ -256,10 +256,11 @@ __global__ void draw_analysis_overlay_rgba_pitched_kernel(const draw_launch::Ana
  const int y = global_thread_y();
  if (x >= overlay.width || y >= overlay.height) { return; }
  raster_math::RgbaPixelU8 pixel{};
- if (instances.masks != nullptr) {
+ if (instances.masks || launch.mask_logits.values) {
   for (int i = count; i-- > 0;) {
    if (launch.confidences && !(launch.confidences[i] >= launch.confidence_threshold)) continue;
-   if (!instances.masks[i * overlay.width * overlay.height + y * overlay.width + x]) { continue; }
+   const bool covered = launch.mask_logits.values ? launch.mask_logits.contains(i,x,y,overlay.width,overlay.height) : instances.masks[std::size_t(i) * overlay.width * overlay.height + y * overlay.width + x];
+   if (!covered) continue;
    raster_math::apply_rgb(&pixel.r, &pixel.g, &pixel.b, instances.colors, i * 3);
    pixel.a = launch.mask_alpha;
    break;

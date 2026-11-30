@@ -559,7 +559,6 @@ void ScreenFrameTransfer::quarantine(Status failure) {
  failure_ = std::move(failure);
  if (impl_->held) impl_->unsafe_source = std::move(impl_->held).quarantine(failure_);
  auto cause = impl_->last_error == cudaSuccess ? cudaErrorUnknown : impl_->last_error;
- std::fprintf(stderr, "Live screen transfer retirement failed: %s\n", failure_.message.c_str());
  std::move(retirement_).Install(frameworks::gpu::TerminalCudaCustody::Share(std::move(impl_)), cause);
 }
 ScreenFrameTransfer::~ScreenFrameTransfer() {

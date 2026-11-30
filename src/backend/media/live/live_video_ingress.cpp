@@ -21,39 +21,32 @@ void observe_screen_transfer(const LiveFrameId& frame, const char* stage, const 
 }
 }  // namespace
 struct LiveVideoIngress::AllocationOwner final {
- CUdeviceptr bytes{};
- cudaStream_t stream{};
+ AllocationOwner(int device, const std::shared_ptr<LiveCudaReleaseStatus>& release) : storage(device, release) {}
+ LiveRetainedCudaStorage storage;
  std::optional<ScreenCopyTarget::Allocation> view;
- // Only an independently retained allocation detached under valid authority
- // can require normal release after its ingress owner has gone.
- int detached_device{-1};
- ~AllocationOwner() {
-  if (detached_device < 0) return;
-  gpu::CudaDeviceScope scope(detached_device);
-  if (scope) {
-   if (stream) static_cast<void>(cudaStreamDestroy(stream));
-   if (bytes) static_cast<void>(cudaFree(reinterpret_cast<void*>(bytes)));
-  }
-  static_cast<void>(scope.Finalize());
- }
 };
 LiveVideoIngress::LiveVideoIngress(capture::CaptureSession* camera, VisualExtent capacity, const std::uint32_t count, LivePhysicalCudaContext cuda)
-    : capacity_(capacity), cuda_(std::move(cuda)), camera_(camera), slots_(count ? std::make_unique<DeviceSlot[]>(count) : nullptr), slot_count_(count) {
+    : capacity_(capacity), cuda_(std::move(cuda)), camera_(camera), slots_(count ? std::make_shared<DeviceSlot[]>(count) : nullptr), slot_count_(count) {
  if (count == 0U || !cuda_.valid()) throw std::invalid_argument("Live ingress requires fixed slots and a CUDA owner");
  try {
   auto scope = cuda_.scope();
   if (!scope) throw std::runtime_error("enter Live ingress CUDA scope");
   for (std::uint32_t index = 0; index < count; ++index) {
    DeviceSlot& slot = slots_[index];
-   slot.owner = this;
+   slot.completed = ready_signal_;
    slot.index = index;
-   slot.storage = std::make_shared<AllocationOwner>();
-   if (scope.Allocation(cudaStreamCreateWithFlags(&slot.storage->stream, cudaStreamNonBlocking)) != cudaSuccess) throw std::runtime_error("create Live ingress stream");
-   slot.stream = slot.storage->stream;
-   if (scope.Allocation(cudaEventCreateWithFlags(&slot.ready, cudaEventDisableTiming)) != cudaSuccess) throw std::runtime_error("create Live ingress event");
-   if (scope.Allocation(cudaMallocPitch(reinterpret_cast<void**>(&slot.storage->bytes), &slot.pitch_bytes, static_cast<std::size_t>(capacity.width) * 3U, capacity.height)) != cudaSuccess)
-    throw std::runtime_error("allocate Live ingress slot");
-   slot.pixels = slot.storage->bytes;
+   slot.storage = std::make_shared<AllocationOwner>(cuda_.device(), cuda_.release_status());
+   auto& handles = slot.storage->storage.handles();
+   if (scope.Allocation(cudaStreamCreateWithFlags(&handles.stream, cudaStreamNonBlocking)) != cudaSuccess) throw std::runtime_error("create Live ingress stream");
+   slot.stream = handles.stream;
+   if (scope.Allocation(cudaEventCreateWithFlags(&handles.event, cudaEventDisableTiming)) != cudaSuccess) throw std::runtime_error("create Live ingress event");
+   slot.ready = handles.event;
+   const auto allocated = handles.allocation.AllocateCandidate([&](void*& address) { return cudaMallocPitch(&address, &slot.pitch_bytes, std::size_t(capacity.width) * 3, capacity.height); });
+   if (scope.Allocation(allocated.failure) != cudaSuccess) throw std::runtime_error("allocate Live ingress slot");
+   if (scope.Record(handles.allocation.PromoteCandidate([](void* address) { return cudaFree(address); }).failure) != cudaSuccess) throw std::runtime_error("install Live ingress slot");
+   slot.pixels = reinterpret_cast<CUdeviceptr>(handles.allocation.active());
+   slot.published = std::make_shared<PublishedFrame>();
+   slot.published->allocation = slot.storage;
    auto& view = slot.storage->view.emplace(reinterpret_cast<std::uint8_t*>(slot.pixels), slot.pitch_bytes, capacity.width, capacity.height, slot.stream);
    slot.target = {slot.storage, &view};
   }
@@ -74,10 +67,25 @@ void LiveVideoIngress::settle() noexcept {
  running_.store(false, std::memory_order_release);
  latest_.store(-1, std::memory_order_release);
  auto scope = cuda_.scope();
- retire_live_slots(scope, slots_.get(), slot_count_, [this](DeviceSlot& slot, const SlotState published) noexcept { publish_slot(slot, published); });
+ for (std::uint32_t i = 0; slots_ && i < slot_count_; ++i) {
+  auto& slot = slots_[i];
+  const auto status = !slot.stream ? cudaSuccess : scope ? scope.Record(cudaStreamSynchronize(slot.stream)) : scope.status();
+  if (slot.lease.valid()) {
+   const auto returned = status == cudaSuccess ? camera_->return_after_h2d(std::move(slot.lease)) : camera_->retire_unconfirmed_h2d(std::move(slot.lease), status);
+   if (!returned.ok()) publish_failure(returned);
+  }
+  if (status != cudaSuccess) publish_slot(slot, SlotState::Terminal);
+  else if (!slot_state_is(slot.state, SlotState::Acquired) && claim_live_slot_retirement(slot.state)) publish_slot(slot, SlotState::Free);
+ }
  screen_slot_ = nullptr;
 }
-LiveVideoIngress::DeviceSlot* LiveVideoIngress::reserve() noexcept { return reserve_live_slot(slots_.get(), slot_count_, &latest_).slot; }
+LiveVideoIngress::DeviceSlot* LiveVideoIngress::reserve() noexcept {
+ for (std::uint32_t i = 0; i < slot_count_; ++i) {
+  auto& slot = slots_[i];
+  if (slot.published.use_count() == 1 && transition_slot_state(slot.state, SlotState::Acquired, SlotState::Uploading)) return &slot;
+ }
+ return reserve_live_slot(slots_.get(), slot_count_, &latest_).slot;
+}
 bool LiveVideoIngress::ingest_camera() {
  if (!running()) return false;
  capture::FilledCaptureSlotLease lease;
@@ -105,7 +113,9 @@ bool LiveVideoIngress::ingest_camera() {
  slot->lease = std::move(lease);
  auto scope = cuda_.scope();
  if (!scope) {
-  fail_upload(*slot, cudaErrorNotPermitted);
+  const auto returned = camera_->return_after_h2d(std::move(slot->lease));
+  if (!returned.ok()) publish_failure(returned);
+  publish_slot(*slot, SlotState::Free);
   return false;
  }
  const std::size_t row_bytes = static_cast<std::size_t>(slot->metadata.region.width) * 3U;
@@ -163,83 +173,53 @@ void LiveVideoIngress::complete_screen(ScreenFrameTransfer& transfer) {
 }
 void CUDART_CB LiveVideoIngress::CompleteSlot(void* context) noexcept {
  auto& slot = *static_cast<DeviceSlot*>(context);
- slot.owner->complete(slot);
+ // The slot and its detached wake route survive unconfirmed callbacks.
+ if (transition_slot_state(slot.state, SlotState::Uploading, SlotState::Completing)) slot.completed->notify();
 }
-void LiveVideoIngress::complete(DeviceSlot& slot) noexcept {
- slot.metadata.ready_ns = system::steady_clock_now_ns();
- if (!camera_) {
-  publish_live_slot_state(slot.state, SlotState::Completing);
-  ready_signal_.notify();
-  return;
+void LiveVideoIngress::complete_camera() {
+ for (std::uint32_t i = 0; i < slot_count_; ++i) {
+  auto& slot = slots_[i];
+  if (!slot_state_is(slot.state, SlotState::Completing)) continue;
+  const auto returned = camera_->return_after_h2d(std::move(slot.lease));
+  if (!returned.ok()) {
+   publish_failure(returned);
+   publish_slot(slot, SlotState::Free);
+  } else publish_ready(slot);
  }
- const auto returned = camera_->return_after_h2d(std::move(slot.lease));
- if (!returned.ok()) {
-  publish_failure(returned);
-  publish_slot(slot, SlotState::Free);
-  return;
- }
- publish_ready(slot);
 }
 void LiveVideoIngress::publish_ready(DeviceSlot& slot) noexcept {
- if (running_.load(std::memory_order_acquire)) {
+ {
+  std::lock_guard lock(publication_mutex_);
+  if (!running_.load(std::memory_order_acquire) || slot.metadata.frame.sequence <= newest_sequence_) {
+   publish_slot(slot, SlotState::Free);
+   return;
+  }
+  slot.metadata.ready_ns = system::steady_clock_now_ns();
+  newest_sequence_ = slot.metadata.frame.sequence;
   publish_live_slot_state(slot.state, SlotState::Published);
   latest_.store(static_cast<int>(slot.index), std::memory_order_release);
-  ready_signal_.notify();
-  return;
  }
- publish_slot(slot, SlotState::Free);
+ ready_signal_->notify();
 }
 void LiveVideoIngress::fail_upload(DeviceSlot& slot, const cudaError_t failure, capture::Status capture_failure) noexcept {
  auto scope = cuda_.scope();
- bool synchronized = static_cast<bool>(scope);
- if (scope) {
-  if (failure != cudaSuccess) static_cast<void>(scope.Record(failure));
-  synchronized = scope.Record(cudaStreamSynchronize(slot.stream)) == cudaSuccess;
- }
- const capture::Status returned = camera_->return_after_h2d(std::move(slot.lease));
+ const auto status = scope ? scope.Record(cudaStreamSynchronize(slot.stream)) : scope.status();
+ if (failure != cudaSuccess) cuda_.Record(failure);
+ const auto returned = status == cudaSuccess ? camera_->return_after_h2d(std::move(slot.lease)) : camera_->retire_unconfirmed_h2d(std::move(slot.lease), status);
  if (!capture_failure.ok()) publish_failure(std::move(capture_failure));
  if (!returned.ok()) publish_failure(returned);
- publish_slot(slot, synchronized ? SlotState::Free : SlotState::Terminal);
+ publish_slot(slot, status == cudaSuccess ? SlotState::Free : SlotState::Terminal);
 }
-bool LiveVideoIngress::try_acquire_latest(DeviceFrameView* output) {
- // CLEANUP-IGNORE: Published-slot lookup precedes distinct raw-frame and overlay lease construction; slot-state transition is already shared.
- if (output == nullptr) return false;
+DeviceFrameLease LiveVideoIngress::take_latest() {
  const int index = latest_.load(std::memory_order_acquire);
- if (index < 0 || index >= static_cast<int>(slot_count_)) return false;
- DeviceSlot& slot = slots_[static_cast<std::uint32_t>(index)];
- if (!transition_slot_state(slot.state, SlotState::Published, SlotState::Acquired)) return false;
- // The worker can now admit a newer screen input. Fanout owns the issuing
- // slot until its last physical reader returns it to the free pool.
+ if (index < 0 || index >= static_cast<int>(slot_count_)) return {};
+ auto& slot = slots_[index];
+ if (!transition_slot_state(slot.state, SlotState::Published, SlotState::Acquired)) return {};
  if (screen_slot_ == &slot) screen_slot_ = nullptr;
- *output = slot.metadata.View(slot.index, slot.pixels, slot.pitch_bytes, slot.ready, slot.stream);
- return true;
+ slot.published->view = slot.metadata.View(slot.index, slot.pixels, slot.pitch_bytes, slot.ready, slot.stream);
+ return {slot.published, &slot.published->view};
 }
-void LiveVideoIngress::release(const std::uint32_t index) noexcept {
- if (index >= slot_count_) {
-  publish_failure({capture::StatusCode::kInternalError, "Live ingress release slot is out of range"});
-  return;
- }
- DeviceSlot& slot = slots_[index];
- if (!claim_live_slot(slot.state, SlotState::Acquired)) {
-  publish_failure({capture::StatusCode::kInternalError, "Live ingress release lost exact-slot custody"});
-  return;
- }
- publish_slot(slot, SlotState::Free);
- if (!camera_) ready_signal_.notify();
-}
-void LiveVideoIngress::terminalize(const std::uint32_t index) noexcept {
- if (index >= slot_count_) {
-  publish_failure({capture::StatusCode::kInternalError, "Live ingress terminal slot is out of range"});
-  return;
- }
- DeviceSlot& slot = slots_[index];
- if (!claim_live_slot(slot.state, SlotState::Acquired)) {
-  publish_failure({capture::StatusCode::kInternalError, "Live ingress terminalization lost exact-slot custody"});
-  return;
- }
- publish_slot(slot, SlotState::Terminal);
-}
-void LiveVideoIngress::set_ready_listener(std::function<void()> listener) { ready_signal_.set_listener(std::move(listener)); }
+void LiveVideoIngress::set_ready_listener(std::function<void()> listener) { ready_signal_->set_listener(std::move(listener)); }
 void LiveVideoIngress::set_failure_listener(FailureListener listener) {
  if (!listener) {
   failure_listener_.store(nullptr, std::memory_order_release);
@@ -259,29 +239,15 @@ bool LiveVideoIngress::running() const noexcept { return running_.load(std::memo
 void LiveVideoIngress::release_resources() noexcept {
  running_.store(false, std::memory_order_release);
  if (slots_ == nullptr) return;
+ settle();
+ ready_signal_->set_listener({});
  auto scope = cuda_.scope();
  for (std::uint32_t index = 0; index < slot_count_; ++index) {
-  DeviceSlot& slot = slots_[index];
-  if (scope) synchronize_live_cuda_stream(scope, slot.stream);
-  if (slot.lease.valid()) {
-   const capture::Status returned = camera_->return_after_h2d(std::move(slot.lease));
-   if (!returned.ok()) publish_failure(returned);
+  if (!scope || slot_state_is(slots_[index].state, SlotState::Terminal)) {
+   const auto reason = scope.status() == cudaSuccess ? cudaErrorUnknown : scope.status();
+   std::move(custody_).Install(gpu::TerminalCudaCustody::Share(std::move(slots_)), reason);
+   return;
   }
-  if (scope) {
-   destroy_live_cuda_event(scope, slot.ready);
-   slot.target.reset();
-   if (slot.storage && slot.storage.use_count() == 1) {
-    destroy_live_cuda_stream(scope, slot.storage->stream);
-    free_live_cuda_allocation(scope, slot.storage->bytes);
-   } else if (slot.storage) {
-    slot.storage->detached_device = cuda_.device();
-   }
-  }
-  slot.ready = nullptr;
-  slot.stream = nullptr;
-  slot.pixels = 0U;
-  slot.pitch_bytes = 0U;
-  slot.metadata = {};
  }
  slots_.reset();
  latest_.store(-1, std::memory_order_release);

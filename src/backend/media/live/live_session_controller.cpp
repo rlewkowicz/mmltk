@@ -27,6 +27,8 @@ namespace runtime = mmltk::backend::ml::runtime;
 LiveMediaDataPlane::LiveMediaDataPlane(LiveDataPlaneConfig config) : impl_(std::make_unique<Impl>(std::move(config))) {}
 LiveMediaDataPlane::~LiveMediaDataPlane() = default;
 capture::CaptureSessionStartResult LiveMediaDataPlane::start(const LiveAnalysisProviderFactory provider_factory, std::stop_token stop) { return impl_->start(provider_factory, stop); }
+void LiveMediaDataPlane::replace_provider(LiveAnalysisProviderFactory factory) { impl_->replace_provider(std::move(factory)); }
+LiveModelState LiveMediaDataPlane::model_state() const { return impl_->model_state(); }
 LiveCaptureFacts LiveMediaDataPlane::capture_facts() const { return impl_->capture_facts(); }
 capture::Status LiveMediaDataPlane::edit(LiveCropCommand command, std::stop_token withdrawn) { return impl_->edit(std::move(command), withdrawn); }
 capture::Status LiveMediaDataPlane::stop() noexcept { return impl_->stop(); }
@@ -42,8 +44,8 @@ void LiveMediaDataPlane::publish_manual_overlay(ManualOverlayDocumentSnapshot sn
 void LiveMediaDataPlane::clear_manual_overlay(const std::uint32_t width, const std::uint32_t height) { impl_->clear_manual_overlay(width, height); }
 LiveDataPlaneConfig LiveMediaDataPlane::Impl::Validate(LiveDataPlaneConfig config) {
  if (config.source == LiveSource::Screen && !config.output_capacity.valid()) throw std::invalid_argument("Live Screen requires a receiver capacity");
- if (!config.resource_worker.valid() || config.capture.cuda_device_index < 0 || config.ingress_slots == 0U || config.fanout_slots == 0U || config.analysis_slots == 0U ||
-     config.composite_slots == 0U || config.analysis_regions == 0U || config.manual_overlay_slots == 0U || config.maximum_manual_instances == 0U || !config.manual_overlay_uploads.valid())
+ if (!config.resource_worker.valid() || config.capture.cuda_device_index < 0 || config.ingress_slots == 0U || config.raw_history_slots == 0U || config.analysis_slots == 0U ||
+     config.composite_slots == 0U || config.manual_overlay_slots == 0U || config.maximum_manual_instances == 0U || !config.manual_overlay_uploads.valid())
   throw std::invalid_argument("Live data plane requires a worker, device, and fixed storage");
  if (!config.capture.execution)
   config.capture.execution = gpu::resolve_device_execution(
@@ -51,7 +53,8 @@ LiveDataPlaneConfig LiveMediaDataPlane::Impl::Validate(LiveDataPlaneConfig confi
  if (config.capture.execution->device != config.capture.cuda_device_index) throw std::invalid_argument("Live placement device mismatch");
  return config;
 }
-LiveMediaDataPlane::Impl::Impl(LiveDataPlaneConfig config) : config_(Validate(std::move(config))), output_callbacks_(config_.composite_slots, this, &Impl::WakeOutputCallback) {}
+LiveMediaDataPlane::Impl::Impl(LiveDataPlaneConfig config) : config_(Validate(std::move(config))),
+ analyzer_(config_, [this]{publish_revision();}, {.device=config_.capture.cuda_device_index, .context=this, .record_failure=&Impl::RecordCudaFailure}), output_callbacks_(config_.composite_slots, this, &Impl::WakeOutputCallback) {}
 LiveMediaDataPlane::Impl::~Impl() {
  static_cast<void>(stop());
  cancellation_.reset();
@@ -59,6 +62,15 @@ LiveMediaDataPlane::Impl::~Impl() {
 LiveCaptureFacts LiveMediaDataPlane::Impl::capture_facts() const {
  std::lock_guard lock(lifecycle_);
  return facts_;
+}
+void LiveMediaDataPlane::Impl::replace_provider(LiveAnalysisProviderFactory factory) {
+ {
+  std::lock_guard lock(lifecycle_);
+  if (phase_ != PhysicalPhase::Running || stop_requested_) return;
+  replacement_.emplace(std::move(factory));
+  wake_pending_ = true;
+ }
+ wake_condition_.notify_all();
 }
 capture::Status LiveMediaDataPlane::Impl::edit(LiveCropCommand command, std::stop_token withdrawn) {
  // Construct before taking lifecycle_: an already withdrawn token calls back inline.
@@ -82,6 +94,7 @@ capture::CaptureSessionStartResult LiveMediaDataPlane::Impl::start(const LiveAna
  }
  facts_ = LiveCaptureFacts::initial(config_.source);
  pending_provider_factory_ = provider_factory;
+ replacement_.reset();
  completed_frames_.clear();
  start_result_ = {};
  terminal_.reset();
@@ -171,6 +184,7 @@ bool LiveMediaDataPlane::Impl::try_acquire_output(const PhysicalFrameRevision re
  auto& issuing = *published_processing_;
  if (issuing.compositor.try_acquire(revision, output, &issuing, [](void* context, PhysicalFrameRevision frame) noexcept { static_cast<Processing*>(context)->finish_output(frame, true); },
       [](void* context, PhysicalFrameRevision frame) noexcept { static_cast<Processing*>(context)->finish_output(frame, false); })) {
+  issuing.acquired[revision.slot] = issuing.compositor.acquired_source(revision);
   ++issuing.readers;
   return true;
  }
@@ -182,6 +196,8 @@ bool LiveMediaDataPlane::Impl::request_raw_readback(LiveRawFrameReadback request
  {
   std::lock_guard lock(lifecycle_);
   if (phase_ != PhysicalPhase::Running || !published_processing_ || facts_.mode == LiveCaptureMode::Editing || raw_readback_.phase != RawReadbackPhase::Idle) return false;
+  for (const auto& frame : published_processing_->acquired)
+   if (frame && frame->frame == request.frame) { raw_readback_.input = frame; break; }
   raw_readback_.request.emplace(std::move(request));
   raw_readback_.phase = RawReadbackPhase::Pending;
   wake_pending_ = true;
@@ -211,6 +227,7 @@ void LiveMediaDataPlane::Impl::RecordCudaFailure(void* context, const cudaError_
  if (context != nullptr) static_cast<Impl*>(context)->record_cuda_failure(failure);
 }
 void LiveMediaDataPlane::Impl::Processing::finish_output(PhysicalFrameRevision revision, bool completed) noexcept {
+ { std::lock_guard lock(owner.lifecycle_); acquired[revision.slot].reset(); }
  if (completed)
   compositor.complete_output(revision);
  else
@@ -271,6 +288,7 @@ void LiveMediaDataPlane::Impl::publish_revision() noexcept {
 LiveMediaDataPlane::Impl::RawReadbackDelivery LiveMediaDataPlane::Impl::cancel_pending_raw_readback() noexcept {
  // The lifecycle lock protects request custody and the phase transition.
  raw_readback_.phase = RawReadbackPhase::Delivered;
+ raw_readback_.input.reset();
  const LiveFrameId frame = raw_readback_.request->frame;
  RawReadbackDelivery delivery{std::move(*raw_readback_.request), {frame, nullptr, 0U, false}};
  raw_readback_.request.reset();

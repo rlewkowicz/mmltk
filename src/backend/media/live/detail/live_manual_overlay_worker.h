@@ -2,6 +2,7 @@
 #include "src/backend/media/live/manual_overlay_document.h"
 #include "src/backend/media/live/live_types.h"
 #include "src/frameworks/gpu/memory/pinned_host_buffer.h"
+#include "src/frameworks/gpu/cuda/cuda_high_water_allocation.h"
 #include "live_slot_state.h"
 #include <cuda.h>
 #include <cuda_runtime_api.h>
@@ -13,6 +14,7 @@
 #include <optional>
 #include "live_device_types.h"
 #include "live_state_signal.h"
+#include "src/frameworks/gpu/cuda/terminal_cuda_retirement_owner.h"
 namespace mmltk::backend::media::live {
 class LiveManualOverlayWorker final {
 public:
@@ -25,8 +27,13 @@ public:
  void close_admission() noexcept;
  void stop() noexcept;
  [[nodiscard]] bool render_pending();
- [[nodiscard]] bool try_acquire_latest(OverlayView* output);
- void release(std::uint32_t slot) noexcept;
+ struct Revision {
+  int slot{-1};
+  std::uint64_t generation{};
+ };
+ [[nodiscard]] Revision latest() const noexcept { return published_.slot < 0 ? Revision{} : published_; }
+ [[nodiscard]] bool try_acquire(Revision, OverlayView* output);
+ void release(std::uint32_t slot, bool notify = true) noexcept;
  void terminalize(std::uint32_t slot) noexcept;
  void set_ready_listener(std::function<void()> listener);
 
@@ -38,8 +45,8 @@ private:
  };
  struct UploadStorage final {
   std::unique_ptr<mmltk::frameworks::gpu::PinnedHostBuffer> storage;
-  void* host = nullptr;
-  CUdeviceptr device = 0U;
+  gpu::CudaHighWaterAllocation<CUdeviceptr> device;
+  std::size_t device_capacity{};
  };
  struct PackedInstance final {
   std::size_t mask_offset = 0U;
@@ -64,7 +71,7 @@ private:
   UploadStorage edges;
   UploadStorage brush;
   std::unique_ptr<PackedInstance[]> packed;
-  LiveManualOverlayWorker* owner = nullptr;
+  std::shared_ptr<LiveStateSignal> completed;
  };
  struct SlotReservation final {
   Slot* slot = nullptr;
@@ -74,23 +81,26 @@ private:
  static void ScrubProduct(Slot& slot) noexcept;
  void publish_slot(Slot& slot, SlotState published) noexcept;
  [[nodiscard]] SlotReservation reserve() noexcept;
- void allocate_upload(UploadStorage& storage, std::size_t bytes, LiveCudaCommandScope& scope);
+ bool ensure_upload(UploadStorage& storage, std::size_t bytes, LiveCudaCommandScope& scope);
  [[nodiscard]] PrepareResult prepare_uploads(const ManualOverlayDocumentSnapshot& snapshot, Slot& slot, std::size_t* instance_count);
  [[nodiscard]] bool render_snapshot(const ManualOverlayDocumentSnapshot& snapshot, Slot& slot, std::size_t instance_count);
  void release_upload(UploadStorage& storage) noexcept;
  void destroy() noexcept;
  ManualOverlayDocument& document_;
  LivePhysicalCudaContext cuda_{};
- std::unique_ptr<Slot[]> slots_;
+ gpu::TerminalCudaRetirementOwner retirement_{1};
+ gpu::TerminalCudaRetirementLease custody_ = gpu::ReserveTerminalCudaLease(retirement_);
+ std::shared_ptr<Slot[]> slots_;
  std::uint32_t slot_count_ = 0U;
  std::uint32_t width_ = 0U;
  std::uint32_t height_ = 0U;
  std::uint32_t maximum_instances_ = 0U;
  const LiveManualOverlayUploadLimits upload_limits_{};
- std::atomic<int> latest_{-1};
- std::atomic<std::uint64_t> published_generation_{0U};
+ // Publication and acquisition run on the composition owner. CUDA callbacks
+ // only signal a completed slot, never update the selected revision.
+ Revision published_;
  std::atomic<bool> running_{false};
  std::uint64_t consumed_generation_ = 0U;
- LiveStateSignal ready_;
+ std::shared_ptr<LiveStateSignal> ready_ = std::make_shared<LiveStateSignal>();
 };
 }  // namespace mmltk::backend::media::live

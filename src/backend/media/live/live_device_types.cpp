@@ -1,9 +1,39 @@
 #include "detail/live_device_types.h"
 #include "src/frameworks/gpu/memory/pinned_host_buffer.h"
+import mmltk.common.logging.mmltk_logging;
 namespace mmltk::backend::media::live {
+void LiveCudaReleaseStatus::detach() noexcept {
+ std::lock_guard lock(mutex_);
+ owner_ = {};
+}
+void LiveCudaReleaseStatus::record(cudaError_t failure) noexcept {
+ if (failure == cudaSuccess) return;
+ std::lock_guard lock(mutex_);
+ if (failure_ != cudaSuccess) return;
+ failure_ = failure;
+ if (owner_.record_failure) owner_.record_failure(owner_.context, failure);
+ else common::logging::report_fatal("retained Live GPU allocation", "CUDA release failed", static_cast<int>(failure));
+}
+LiveRetainedCudaStorage::~LiveRetainedCudaStorage() noexcept {
+ auto& handles = *handles_;
+ if (!handles.stream && !handles.event && handles.allocation.empty()) return;
+ gpu::CudaDeviceScope scope(gpu::CudaDeviceOwner{device_, status_.get(), [](void* context, cudaError_t failure) noexcept { static_cast<LiveCudaReleaseStatus*>(context)->record(failure); }});
+ auto failure = scope.status();
+ if (scope) {
+  if (handles.event && (failure = cudaEventDestroy(handles.event)) == cudaSuccess) handles.event = nullptr;
+  if (failure == cudaSuccess && handles.stream && (failure = cudaStreamDestroy(handles.stream)) == cudaSuccess) handles.stream = nullptr;
+  if (failure == cudaSuccess) failure = handles.allocation.ReleaseAll([](void* address) { return cudaFree(address); }).failure;
+ }
+ failure = scope.FinalizeStatus(failure);
+ if (failure != cudaSuccess) {
+  status_->record(failure);
+  std::move(custody_).Install(gpu::TerminalCudaCustody::Share(std::move(handles_)), failure);
+ }
+}
+
 thread_local detail::ActiveLiveCudaContext detail::active_live_cuda_context{};
-LivePhysicalCudaContext::LivePhysicalCudaContext(gpu::ResourceOwnerCommandBinding command, gpu::CudaDeviceOwner device, gpu::CudaDeviceApi api) noexcept
-    : command_(std::move(command)), device_(device), api_(api) {}
+LivePhysicalCudaContext::LivePhysicalCudaContext(gpu::ResourceOwnerCommandBinding command, gpu::CudaDeviceOwner device, gpu::CudaDeviceApi api, std::shared_ptr<LiveCudaReleaseStatus> release)
+    : command_(std::move(command)), device_(device), api_(api), release_(release ? std::move(release) : std::make_shared<LiveCudaReleaseStatus>(device)) {}
 bool LivePhysicalCudaContext::valid() const noexcept { return command_.valid() && device_.device >= 0 && device_.record_failure != nullptr && api_.get != nullptr && api_.set != nullptr; }
 int LivePhysicalCudaContext::device() const noexcept { return device_.device; }
 LiveCudaCommandScope LivePhysicalCudaContext::scope() const noexcept { return LiveCudaCommandScope{*this}; }
@@ -52,14 +82,6 @@ void LiveCudaCommandScope::PreparePinned(gpu::PinnedHostBuffer& buffer, std::siz
   if (!buffer.try_ensure_bytes(bytes)) throw std::bad_alloc{};
  } else
   buffer.ensure_bytes(bytes);
-}
-cudaError_t copy_device_frame(LiveCudaCommandScope& scope, const DeviceFrameView& source, const DeviceFrameCopyTarget target) noexcept {
- cudaError_t status = scope.Record(cudaStreamWaitEvent(target.stream, source.ready, 0U));
- if (status == cudaSuccess)
-  status = scope.Record(cudaMemcpy2DAsync(reinterpret_cast<void*>(target.pixels), target.pitch_bytes, reinterpret_cast<const void*>(source.pixels), source.pitch_bytes,
-   static_cast<std::size_t>(source.width) * 3U, source.height, cudaMemcpyDeviceToDevice, target.stream));
- if (status == cudaSuccess) status = scope.Record(cudaEventRecord(target.ready, target.stream));
- return status;
 }
 void synchronize_live_cuda_stream(LiveCudaCommandScope& scope, const cudaStream_t stream) noexcept {
  if (stream != nullptr) static_cast<void>(scope.Record(cudaStreamSynchronize(stream)));

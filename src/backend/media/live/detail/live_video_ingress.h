@@ -17,6 +17,7 @@
 #include <string>
 #include "live_device_types.h"
 #include "live_state_signal.h"
+#include "src/frameworks/gpu/cuda/terminal_cuda_retirement_owner.h"
 namespace mmltk::backend::media::live {
 namespace capture = mmltk::backend::media::capture;
 class LiveVideoIngress final {
@@ -31,9 +32,8 @@ public:
  [[nodiscard]] bool ingest_camera();
  [[nodiscard]] bool ingest_screen(capture::ScreenFrameLease, ScreenFrameTransfer&, LiveOutputGeometry, LiveFrameId);
  void complete_screen(ScreenFrameTransfer&);
- [[nodiscard]] bool try_acquire_latest(DeviceFrameView* output);
- void release(std::uint32_t slot) noexcept;
- void terminalize(std::uint32_t slot) noexcept;
+ void complete_camera();
+ [[nodiscard]] DeviceFrameLease take_latest();
  void set_ready_listener(std::function<void()> listener);
  void set_failure_listener(FailureListener listener);
  [[nodiscard]] bool running() const noexcept;
@@ -41,7 +41,12 @@ public:
 
 private:
  struct AllocationOwner;
+ struct PublishedFrame {
+  DeviceFrameView view;
+  std::shared_ptr<AllocationOwner> allocation;
+ };
  struct DeviceSlot final {
+  std::shared_ptr<PublishedFrame> published;
   std::shared_ptr<AllocationOwner> storage;
   std::shared_ptr<const ScreenCopyTarget::Allocation> target;
   std::atomic<std::uint32_t> state{slot_state_value(SlotState::Free)};
@@ -51,14 +56,13 @@ private:
   cudaStream_t stream = nullptr;
   cudaEvent_t ready = nullptr;
   DeviceFrameMetadata metadata{};
-  LiveVideoIngress* owner = nullptr;
+  std::shared_ptr<LiveStateSignal> completed;
   std::uint32_t index = 0U;
  };
  static void CUDART_CB CompleteSlot(void* context) noexcept;
  static void ScrubProduct(DeviceSlot& slot) noexcept;
  void publish_slot(DeviceSlot& slot, SlotState published) noexcept;
  [[nodiscard]] DeviceSlot* reserve() noexcept;
- void complete(DeviceSlot& slot) noexcept;
  void publish_ready(DeviceSlot&) noexcept;
  void fail_upload(DeviceSlot& slot, cudaError_t failure, capture::Status capture_failure = capture::Status::Ok()) noexcept;
  void publish_failure(capture::Status failure) const noexcept;
@@ -66,7 +70,9 @@ private:
  VisualExtent capacity_;
  LivePhysicalCudaContext cuda_{};
  capture::CaptureSession* camera_;
- std::unique_ptr<DeviceSlot[]> slots_;
+ gpu::TerminalCudaRetirementOwner retirement_{1};
+ gpu::TerminalCudaRetirementLease custody_ = gpu::ReserveTerminalCudaLease(retirement_);
+ std::shared_ptr<DeviceSlot[]> slots_;
  // One screen transfer owns one issuing event. Keep its slot from submission
  // through fanout acquisition so a newer frame cannot replace a just-confirmed
  // publication. Only the worker changes this pointer.
@@ -74,7 +80,9 @@ private:
  std::uint32_t slot_count_ = 0U;
  std::atomic<int> latest_{-1};
  std::atomic<bool> running_{false};
- LiveStateSignal ready_signal_;
+ std::mutex publication_mutex_;
+ std::uint64_t newest_sequence_{};
+ std::shared_ptr<LiveStateSignal> ready_signal_ = std::make_shared<LiveStateSignal>();
  std::atomic<std::shared_ptr<const FailureListener>> failure_listener_{};
 };
 }  // namespace mmltk::backend::media::live

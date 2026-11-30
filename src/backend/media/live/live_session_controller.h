@@ -1,6 +1,7 @@
 #pragma once
 #include "src/backend/media/live/live_capture.h"
 #include <cstddef>
+#include <functional>
 #include <cstdint>
 #include <memory>
 #include <optional>
@@ -26,10 +27,10 @@ struct LiveDataPlaneConfig final {
  mmltk::frameworks::gpu::ResourceOwnerWorkerCapability resource_worker{};
  mmltk::frameworks::gpu::CudaDeviceApi device_api = mmltk::frameworks::gpu::cuda_runtime_device_api();
  std::uint32_t ingress_slots = 3U;
- std::uint32_t fanout_slots = 3U;
+ std::uint32_t raw_history_slots = 3U;
  std::uint32_t analysis_slots = 2U;
+ std::uint32_t retained_analysis_slots = 0U; // Additional receiver-held semantic products.
  std::uint32_t composite_slots = 3U;
- std::uint32_t analysis_regions = 1U;
  std::uint32_t manual_overlay_slots = 2U;
  std::uint32_t maximum_manual_instances = 256U;
  LiveManualOverlayUploadLimits manual_overlay_uploads{};
@@ -67,14 +68,7 @@ struct LiveAdmittedRunTerminalListener final {
   if (valid()) notify(context, terminal);
  }
 };
-struct LiveAnalysisProviderFactory final {
- const void* context = nullptr;
- std::shared_ptr<mmltk::backend::ml::runtime::AnalysisProvider> (*create)(const void*, mmltk::backend::ml::runtime::BorrowedCommandStream) = nullptr;
- [[nodiscard]] bool valid() const noexcept { return context != nullptr && create != nullptr; }
- [[nodiscard]] std::shared_ptr<mmltk::backend::ml::runtime::AnalysisProvider> operator()(mmltk::backend::ml::runtime::BorrowedCommandStream stream) const {
-  return valid() ? create(context, stream) : nullptr;
- }
-};
+using LiveAnalysisProviderFactory = std::function<std::shared_ptr<ml::runtime::AnalysisProvider>(ml::runtime::BorrowedCommandStream, std::stop_token)>;
 // One physical Live data-plane owner. Logical application session facts and
 // presentation selection remain outside this component.
 class LiveMediaDataPlane final {
@@ -84,6 +78,8 @@ public:
  LiveMediaDataPlane(const LiveMediaDataPlane&) = delete;
  LiveMediaDataPlane& operator=(const LiveMediaDataPlane&) = delete;
  [[nodiscard]] mmltk::backend::media::capture::CaptureSessionStartResult start(LiveAnalysisProviderFactory provider_factory = {}, std::stop_token = {});
+ void replace_provider(LiveAnalysisProviderFactory);
+ [[nodiscard]] LiveModelState model_state() const;
  [[nodiscard]] LiveCaptureFacts capture_facts() const;
  [[nodiscard]] capture::Status edit(LiveCropCommand, std::stop_token withdrawn = {});
  [[nodiscard]] mmltk::backend::media::capture::Status stop() noexcept;

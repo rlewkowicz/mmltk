@@ -1,3 +1,4 @@
+#include <new>
 #include "src/controller/subsystems/annotation/tests/support/annotation_system_fixture.h"
 #include "src/controller/subsystems/explore/tests/support/explore_system_fixture.h"
 #include "src/controller/presentation/tests/support/visual_system_fixture.h"
@@ -75,7 +76,9 @@ TEST_CASE("Annotation imports Validation ground truth and retains receiver pixel
  document->scene.categories[0].value = "ground truth";
  document->scene.objects[0].mask.present = true;
  document->mask_bounds = {{{0.25F, 0.25F, 0.5F, 0.5F}}};
- document->mask_contains = [](std::size_t object, float x, float y) { return object == 0U && x >= 0.25F && x < 0.5F && y >= 0.25F && y < 0.5F; };
+ document->read_mask = [](std::size_t object, VisualDocument::MaskScratch&) {
+  return [object](float x, float y) { return object == 0U && x >= 0.25F && x < 0.5F && y >= 0.25F && y < 0.5F; };
+ };
  auto frame = source->frame();
  frame.source.kind = PresentationSourceKind::Validation;
  EventGate events;
@@ -229,7 +232,7 @@ TEST_CASE("Annotation unavailable source settles ordered input and commands befo
  CHECK(annotation.snapshot().ui.save_generation > 0U);
  CHECK(std::filesystem::exists(destination));
 }
-TEST_CASE("Annotation rejects an oversized incoming document without changing its existing editor or pixels") {
+TEST_CASE("Annotation rejects an unavailable or oversized incoming document and retains its editor and pixels") {
  auto backend = std::make_shared<FakeImageBackend>();
  MutableVisualSource source{backend, {512U, 256U}};
  auto rejected_document = std::make_shared<VisualDocument>();
@@ -239,7 +242,17 @@ TEST_CASE("Annotation rejects an oversized incoming document without changing it
  SECTION("materialized mask capacity") {
   rejected_document->scene.objects.push_back({.shape = contracts::AnnotationShape::Mask, .box = {{0.0F, 0.0F}, {512.0F, 256.0F}}, .mask = {.present = true}});
   rejected_document->mask_bounds.resize(rejected_document->scene.objects.size(), {0, 0, 1, 1});
-  rejected_document->mask_contains = [](std::size_t, float x, float) { return static_cast<unsigned>(x * 512.0F) % 2U == 0U; };
+  rejected_document->read_mask = [](std::size_t, VisualDocument::MaskScratch&) { return [](float x, float) { return static_cast<unsigned>(x * 512.0F) % 2U == 0U; }; };
+ }
+ SECTION("source mask scratch capacity refused") {
+  rejected_document->scene.objects.push_back({.shape = contracts::AnnotationShape::Mask, .box = {{0.0F, 0.0F}, {1.0F, 1.0F}}, .mask = {.present = true}});
+  rejected_document->mask_bounds.resize(1, {0, 0, 1, 1});
+  rejected_document->read_mask = [](std::size_t, VisualDocument::MaskScratch&) -> VisualDocument::MaskSampler { throw std::bad_alloc{}; };
+ }
+ SECTION("source mask unavailable") {
+  rejected_document->scene.objects.push_back({.shape = contracts::AnnotationShape::Mask, .box = {{0.0F, 0.0F}, {1.0F, 1.0F}}, .mask = {.present = true}});
+  rejected_document->mask_bounds.resize(1, {0, 0, 1, 1});
+  rejected_document->read_mask = [](std::size_t, VisualDocument::MaskScratch&) -> VisualDocument::MaskSampler { return {}; };
  }
  bool reject_incoming = false;
  EventGate events;
@@ -271,6 +284,11 @@ TEST_CASE("Annotation rejects an oversized incoming document without changing it
  CHECK(annotation.snapshot().ui.document_revision == prior.ui.document_revision + 1U);
  REQUIRE(annotation.snapshot().ui.scene.categories.size() == prior.ui.scene.categories.size() + 1U);
  CHECK(annotation.snapshot().ui.scene.categories.back().value == "kept category");
+ reject_incoming = false;
+ static_cast<void>(annotation.Open(mmltk::testsupport::test_annotation_open(source.frame())));
+ REQUIRE(events.Wait([&] { return !annotation.snapshot().busy && backend->same_copies.load(std::memory_order_acquire) > copies; }));
+ CHECK(annotation.snapshot().ready);
+ CHECK(annotation.snapshot().ui.scene.categories.size() == prior.ui.scene.categories.size());
 }
 TEST_CASE("Annotation reduces input and settles commands while rendering is held") {
  auto backend = std::make_shared<FakeImageBackend>();

@@ -1,5 +1,6 @@
 #pragma once
 #include <functional>
+#include "src/frameworks/gpu/memory/pinned_host_buffer.h"
 #include <cstddef>
 #include <array>
 #include <vector>
@@ -57,9 +58,11 @@ MMLTK_REFLECT_FIELDS(VisualDocumentFacts)
 // by the importing document, never by gallery publication.
 struct VisualDocument final {
  VisualDocument() = default;
- VisualDocument(const VisualDocument& other) : scene(other.scene), mask_contains(other.mask_contains), mask_bounds(other.mask_bounds) {}
+ VisualDocument(const VisualDocument& other) : scene(other.scene), read_mask(other.read_mask), mask_bounds(other.mask_bounds) {}
  contracts::AnnotationSceneContent scene{};
- std::function<bool(std::size_t, float, float)> mask_contains{};
+ using MaskSampler = std::function<bool(float, float)>;
+ using MaskScratch = std::unique_ptr<frameworks::gpu::PinnedHostBuffer>;
+ std::function<MaskSampler(std::size_t, MaskScratch&)> read_mask;
  // Object-indexed normalized support bounds, checked on import.
  // Every present mask has an entry; empty masks use {0,0,0,0}.
  std::vector<std::array<float, 4>> mask_bounds{};
@@ -81,6 +84,6 @@ struct VisualDocumentRead final {
  [[nodiscard]] bool valid() const noexcept { return pixels.valid() && document != nullptr; }
 };
 using ExactVisualDocumentBorrower = std::function<VisualDocumentRead(const VisualFrame&)>;
-[[nodiscard]] contracts::AnnotationSceneContent materialize_visual_document(const VisualDocument&, VisualExtent, VisualRegion, VisualExtent target = {});
+[[nodiscard]] contracts::AnnotationSceneContent materialize_visual_document(const VisualDocument&, VisualExtent, VisualRegion, VisualExtent target = {}, VisualDocument::MaskScratch* = nullptr);
 [[nodiscard]] std::shared_ptr<const VisualDocument> scale_visual_document(const std::shared_ptr<const VisualDocument>&, VisualExtent source_extent, VisualExtent target_extent);
 }  // namespace mmltk::controller

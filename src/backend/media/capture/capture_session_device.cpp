@@ -131,6 +131,7 @@ Status CaptureSession::Impl::AllocateHostSlots() {
 Status CaptureSession::Impl::DestroyHostSlots() {
  Status status = Status::Ok();
  for (auto& slot : host_slots_) {
+  if (slot->phase.load(std::memory_order_acquire) == capture_internal::CaptureSlotPhaseValue(capture_internal::CaptureSlotPhase::kQuarantined)) continue;
   const Status released = FreeHostBuffer(&slot->capture_buffer);
   retain_first_failure(&status, released);
   if (released.ok() && config.device_api.host_storage_released != nullptr) config.device_api.host_storage_released(config.device_api.context, slot->slot_index);

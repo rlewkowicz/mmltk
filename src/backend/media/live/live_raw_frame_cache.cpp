@@ -1,180 +1,96 @@
-#include "detail/live_frame_fanout.h"
-#include <cuda_runtime_api.h>
-#include <atomic>
-#include <cstddef>
-#include <cstdint>
-#include <functional>
-#include <memory>
-#include <optional>
-#include <stdexcept>
+#include "detail/live_raw_frame_cache.h"
+#include "src/frameworks/gpu/memory/pinned_host_buffer.h"
+#include <algorithm>
+#include <mutex>
 #include <utility>
 namespace mmltk::backend::media::live {
-LiveRawFrameCache::LiveRawFrameCache(const std::uint32_t count, const std::uint32_t width, const std::uint32_t height, LivePhysicalCudaContext cuda)
-    : cuda_(std::move(cuda)),
-      slots_(count == 0U ? nullptr : std::make_unique<Slot[]>(count)),
-      slot_count_(count),
-      width_(width),
-      height_(height),
-      pinned_bytes_(static_cast<std::size_t>(width) * height * 3U) {
- if (count == 0U || width == 0U || height == 0U || !cuda_.valid()) throw std::invalid_argument("Live raw cache requires fixed CUDA storage");
- try {
-  auto scope = cuda_.scope();
-  if (!scope) throw std::runtime_error("enter Live raw-cache CUDA scope");
-  pinned_storage_ = mmltk::frameworks::gpu::PinnedHostBuffer::ForCurrentDevice();
-  scope.PreparePinned(*pinned_storage_, pinned_bytes_);
-  pinned_ = static_cast<std::uint8_t*>(pinned_storage_->data());
-  if (scope.Allocation(cudaStreamCreateWithFlags(&store_stream_, cudaStreamNonBlocking)) != cudaSuccess ||
-      scope.Allocation(cudaStreamCreateWithFlags(&readback_stream_, cudaStreamNonBlocking)) != cudaSuccess)
-   throw std::runtime_error("create Live raw-cache streams");
-  for (std::uint32_t index = 0; index < count; ++index) {
-   slots_[index].index = index;
-   if (scope.Allocation(cudaMallocPitch(reinterpret_cast<void**>(&slots_[index].pixels), &slots_[index].pitch, static_cast<std::size_t>(width) * 3U, height)) != cudaSuccess)
-    throw std::runtime_error("allocate Live raw-cache slot");
-   if (scope.Allocation(cudaEventCreateWithFlags(&slots_[index].ready, cudaEventDisableTiming)) != cudaSuccess) throw std::runtime_error("create Live raw-cache event");
-  }
- } catch (...) {
-  destroy();
-  throw;
- }
-}
-LiveRawFrameCache::~LiveRawFrameCache() { destroy(); }
-void LiveRawFrameCache::ScrubProduct(Slot& slot) noexcept {
- slot.frame = {};
- slot.region = {};
-}
-void LiveRawFrameCache::publish_slot(Slot& slot, const SlotState published) noexcept {
- publish_live_owner_slot(slot.state, published, [&slot] noexcept { ScrubProduct(slot); });
-}
-LiveRawFrameCache::Slot* LiveRawFrameCache::reserve() noexcept { return reserve_live_slot(slots_.get(), slot_count_).slot; }
-cudaEvent_t LiveRawFrameCache::store(const DeviceFrameView& source) {
- Slot* const slot = reserve();
- if (slot == nullptr) return nullptr;
- auto scope = cuda_.scope();
- if (!scope) {
-  publish_slot(*slot, SlotState::Terminal);
-  return nullptr;
- }
- const cudaError_t status = copy_device_frame(scope, source, {.pixels = slot->pixels, .pitch_bytes = slot->pitch, .ready = slot->ready, .stream = store_stream_});
- if (status != cudaSuccess) {
-  const bool synchronized = scope.Record(cudaStreamSynchronize(store_stream_)) == cudaSuccess;
-  publish_slot(*slot, synchronized ? SlotState::Free : SlotState::Terminal);
-  return nullptr;
- }
- slot->frame = source.frame;
- slot->region = source.region;
- publish_live_slot_state(slot->state, SlotState::Published);
- return slot->ready;
-}
-bool LiveRawFrameCache::begin_readback(const LiveRawFrameReadbackWork work) {
- if (!work.valid() || readback_work_.valid()) return false;
- Slot* slot = nullptr;
- for (std::uint32_t index = 0U; index < slot_count_; ++index) {
-  if (transition_slot_state(slots_[index].state, SlotState::Published, SlotState::Acquired)) {
-   if (slots_[index].frame != work.frame) {
-    publish_live_slot_state(slots_[index].state, SlotState::Published);
-    continue;
-   }
-   slot = &slots_[index];
-   break;
-  }
- }
- if (slot == nullptr) return false;
- const std::size_t row_bytes = static_cast<std::size_t>(slot->region.width) * 3U;
- const std::size_t bytes = row_bytes * slot->region.height;
- if (bytes > pinned_bytes_ || work.destination_bytes < bytes) {
-  publish_live_slot_state(slot->state, SlotState::Published);
-  return false;
+struct LiveRawFrameCache::Readback {
+ DeviceFrameLease input;
+ std::size_t bytes{};
+ cudaStream_t stream{};
+ std::unique_ptr<gpu::PinnedHostBuffer> pinned = gpu::PinnedHostBuffer::ForCurrentDevice();
+ std::atomic_bool complete{};
+ std::mutex mutex;
+ std::function<void()> ready;
+};
+LiveRawFrameCache::LiveRawFrameCache(std::uint32_t history, LivePhysicalCudaContext cuda, std::function<void()> ready)
+    : cuda_(std::move(cuda)), history_(history), listener_(std::move(ready)) {}
+LiveRawFrameCache::~LiveRawFrameCache() {
+ if (!readback_) return;
+ auto& read = *readback_;
+ {
+  std::lock_guard lock(read.mutex);
+  read.ready = {};
  }
  auto scope = cuda_.scope();
- if (!scope) {
-  publish_live_slot_state(slot->state, SlotState::Published);
-  return false;
- }
- cudaError_t status = scope.Record(cudaStreamWaitEvent(readback_stream_, slot->ready, 0U));
- if (status == cudaSuccess)
-  status = scope.Record(cudaMemcpy2DAsync(pinned_, row_bytes, reinterpret_cast<const void*>(slot->pixels), slot->pitch, row_bytes, slot->region.height, cudaMemcpyDeviceToHost, readback_stream_));
- readback_work_ = work;
- readback_slot_ = slot->index;
- readback_bytes_ = bytes;
- readback_complete_.store(false, std::memory_order_release);
- if (status == cudaSuccess) status = scope.Record(cudaLaunchHostFunc(readback_stream_, ReadbackComplete, this));
+ const auto status = !read.stream ? cudaSuccess : scope ? scope.Record(cudaStreamSynchronize(read.stream)) : scope.status();
  if (status != cudaSuccess) {
-  static_cast<void>(scope.Record(cudaStreamSynchronize(readback_stream_)));
-  readback_work_ = {};
-  readback_bytes_ = 0U;
-  publish_live_slot_state(slot->state, SlotState::Published);
-  return false;
+  std::move(*custody_).Install(gpu::TerminalCudaCustody::Share(std::move(readback_)), status);
+  return;
  }
- return true;
+ static_cast<void>(scope.Record(static_cast<cudaError_t>(read.pinned->ReleaseSettled())));
+ destroy_live_cuda_stream(scope, read.stream);
+}
+void LiveRawFrameCache::store(DeviceFrameLease input) {
+ if (history_.empty()) return;
+ history_[next_] = std::move(input);
+ next_ = (next_ + 1) % history_.size();
+}
+void LiveRawFrameCache::clear() noexcept { std::ranges::fill(history_, DeviceFrameLease{}); }
+bool LiveRawFrameCache::begin_raw_readback(LiveRawFrameReadbackWork work) {
+ if (!work.valid() || (readback_ && readback_->input)) return false;
+ if (!work.input) {
+  auto found = std::ranges::find_if(history_, [&](const auto& input) { return input && input->frame == work.frame; });
+  if (found == history_.end()) return false;
+  work.input = *found;
+ }
+ const auto& input = *work.input;
+ const std::size_t pitch = std::size_t(input.width) * 3;
+ const auto bytes = pitch * input.height;
+ if (work.destination_bytes < bytes) return false;
+ auto scope = cuda_.scope();
+ if (!scope) return false;
+ if (!readback_) {
+  retirement_ = std::make_unique<gpu::TerminalCudaRetirementOwner>(1);
+  custody_ = gpu::ReserveTerminalCudaLease(*retirement_);
+  readback_ = std::make_shared<Readback>();
+  readback_->ready = listener_;
+ }
+ auto& read = *readback_;
+ if (bytes > read.pinned->capacity_bytes() && scope.Record(static_cast<cudaError_t>(read.pinned->ReleaseSettled())) != cudaSuccess) return false;
+ if (!read.pinned->try_ensure_bytes(bytes)) return false;
+ if (!read.stream && scope.Record(cudaStreamCreateWithFlags(&read.stream, cudaStreamNonBlocking)) != cudaSuccess) return false;
+ read.input = std::move(work.input);
+ read.bytes = bytes;
+ auto status = scope.Record(cudaStreamWaitEvent(read.stream, input.ready, 0));
+ if (status == cudaSuccess) status = scope.Record(cudaMemcpy2DAsync(read.pinned->data(), pitch, reinterpret_cast<void*>(input.pixels), input.pitch_bytes, pitch, input.height, cudaMemcpyDeviceToHost, read.stream));
+ if (status == cudaSuccess) status = scope.Record(cudaLaunchHostFunc(read.stream, ReadbackComplete, &read));
+ if (status == cudaSuccess) return true;
+ if (scope.Record(cudaStreamSynchronize(read.stream)) == cudaSuccess) read.input.reset();
+ return false;
 }
 void CUDART_CB LiveRawFrameCache::ReadbackComplete(void* context) noexcept {
- auto& cache = *static_cast<LiveRawFrameCache*>(context);
- cache.readback_complete_.store(true, std::memory_order_release);
- cache.ready_.notify();
+ auto& read = *static_cast<Readback*>(context);
+ read.complete.store(true, std::memory_order_release);
+ std::lock_guard lock(read.mutex);
+ if (read.ready) read.ready();
 }
-std::optional<LiveRawFrameReadbackResult> LiveRawFrameCache::finish_readback(const bool completed) noexcept {
- if (!readback_work_.valid()) return std::nullopt;
- const LiveFrameId frame = readback_work_.frame;
- readback_work_ = {};
- const std::size_t bytes = completed ? readback_bytes_ : 0U;
- readback_bytes_ = 0U;
- if (readback_slot_ < slot_count_) publish_live_slot_state(slots_[readback_slot_].state, SlotState::Published);
- return LiveRawFrameReadbackResult{frame, completed ? pinned_ : nullptr, bytes, completed};
+std::optional<LiveRawFrameReadbackResult> LiveRawFrameCache::finish(bool success) noexcept {
+ if (!readback_ || !readback_->input) return {};
+ auto& read = *readback_;
+ auto frame = read.input->frame;
+ if (success) read.input.reset();
+ return LiveRawFrameReadbackResult{frame, success ? static_cast<const std::uint8_t*>(read.pinned->data()) : nullptr, success ? read.bytes : 0, success};
 }
-std::optional<LiveRawFrameReadbackResult> LiveRawFrameCache::take_readback_result() noexcept {
- if (!readback_complete_.exchange(false, std::memory_order_acq_rel)) return std::nullopt;
- return finish_readback(true);
+std::optional<LiveRawFrameReadbackResult> LiveRawFrameCache::take_raw_readback_result() noexcept {
+ return readback_ && readback_->complete.exchange(false, std::memory_order_acq_rel) ? finish(true) : std::nullopt;
 }
-std::optional<LiveRawFrameReadbackResult> LiveRawFrameCache::settle_readback() noexcept {
- if (!readback_work_.valid()) return std::nullopt;
+std::optional<LiveRawFrameReadbackResult> LiveRawFrameCache::settle_raw_readback() noexcept {
+ if (!readback_ || !readback_->input) return {};
+ auto& read = *readback_;
  auto scope = cuda_.scope();
- const bool completed = scope && scope.Record(cudaStreamSynchronize(readback_stream_)) == cudaSuccess;
- readback_complete_.store(false, std::memory_order_release);
- return finish_readback(completed);
-}
-void LiveRawFrameCache::set_ready_listener(std::function<void()> listener) { ready_.set_listener(std::move(listener)); }
-void LiveRawFrameCache::clear() noexcept {
- auto scope = cuda_.scope();
- bool synchronized = static_cast<bool>(scope);
- if (scope && store_stream_ != nullptr) synchronized = scope.Record(cudaStreamSynchronize(store_stream_)) == cudaSuccess;
- for (std::uint32_t index = 0U; index < slot_count_; ++index) {
-  Slot& slot = slots_[index];
-  const bool owned = claim_live_slot_retirement(slot.state);
-  if (owned) publish_slot(slot, synchronized ? SlotState::Free : SlotState::Terminal);
- }
-}
-void LiveRawFrameCache::destroy() noexcept {
- if (slots_ == nullptr) return;
- auto scope = cuda_.scope();
- if (scope) {
-  synchronize_live_cuda_stream(scope, readback_stream_);
-  synchronize_live_cuda_stream(scope, store_stream_);
- }
- readback_work_ = {};
- readback_bytes_ = 0U;
- readback_complete_.store(false, std::memory_order_release);
- for (std::uint32_t index = 0U; index < slot_count_; ++index) {
-  if (scope) {
-   destroy_live_cuda_event(scope, slots_[index].ready);
-   free_live_cuda_allocation(scope, slots_[index].pixels);
-  }
-  slots_[index].ready = nullptr;
-  slots_[index].pixels = 0U;
-  slots_[index].pitch = 0U;
-  slots_[index].frame = {};
-  slots_[index].region = {};
- }
- if (scope) {
-  destroy_live_cuda_stream(scope, readback_stream_);
-  destroy_live_cuda_stream(scope, store_stream_);
- }
- if (pinned_storage_) {
-  cuda_.Record(static_cast<cudaError_t>(pinned_storage_->Release()));
-  pinned_storage_.reset();
-  pinned_ = nullptr;
- }
- readback_stream_ = nullptr;
- store_stream_ = nullptr;
- slots_.reset();
+ const bool completed = scope && scope.Record(cudaStreamSynchronize(read.stream)) == cudaSuccess;
+ read.complete.store(false, std::memory_order_release);
+ return finish(completed);
 }
 }  // namespace mmltk::backend::media::live

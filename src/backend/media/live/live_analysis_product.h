@@ -3,6 +3,7 @@
 #include "src/backend/data/catalog/class_catalog.h"
 #include "src/backend/ml/runtime/analysis_provider.h"
 #include <array>
+#include "src/frameworks/gpu/memory/pinned_host_buffer.h"
 #include <cstddef>
 #include <cstdint>
 #include <memory>
@@ -11,6 +12,24 @@
 namespace mmltk::backend::media::live {
 // Completed host projection of one region. Spans are borrowed from the owning
 // product, retain canonical joint values, and contain only the initialized prefix.
+struct LiveMaskRead {
+ const void* data{};
+ std::uint32_t width{}, height{};
+ ml::runtime::AnalysisElementType type{};
+ [[nodiscard]] bool contains(unsigned x, unsigned y, unsigned source_width, unsigned source_height) const noexcept;
+};
+struct LiveMaskStorage final {
+ using Read = const void* (*)(int, const void*, std::size_t, std::unique_ptr<frameworks::gpu::PinnedHostBuffer>&);
+ std::shared_ptr<const void> custody;
+ int device{};
+ Read read{};
+};
+struct LiveRetainedMasks final {
+ ml::runtime::AnalysisDeviceBuffer plane{};
+ LiveMaskStorage storage;
+ std::size_t count{};
+ [[nodiscard]] LiveMaskRead Read(std::size_t instance, std::unique_ptr<frameworks::gpu::PinnedHostBuffer>& scratch) const;
+};
 struct LiveAnalysisRegion final {
  mmltk::backend::ml::runtime::AnalysisRegion source_region{};
  mmltk::backend::data::catalog::ClassReferenceDomain class_domain{};
@@ -22,13 +41,12 @@ struct LiveAnalysisRegion final {
  std::span<const std::int32_t> class_references{};
  std::span<const float> confidences{};
  std::span<const std::array<std::uint8_t, 3>> colors_rgb{};
- std::span<const std::uint8_t> masks{};
+ LiveRetainedMasks masks;
  std::span<const mmltk::backend::ml::runtime::AnalysisKeypoint> keypoints{};
  std::span<const std::int32_t> keypoint_counts{};
 };
-// A compositor slot owns pinned readback; the controller owns an independent
-// reusable host copy. Owners settle queued reads before reset/reuse/destruction.
-// Neither form retains provider storage or its count custody after completion.
+// Compact values use the compositor's pinned readback and the receiver's reusable
+// host copy. Both retain immutable mask allocations independently of the engine.
 class LiveAnalysisProduct final {
 public:
  enum class Storage : std::uint8_t { Host, Pinned };
@@ -39,7 +57,7 @@ public:
  LiveAnalysisProduct(const LiveAnalysisProduct&) = delete;
  LiveAnalysisProduct& operator=(const LiveAnalysisProduct&) = delete;
  void Reset(LiveFrameId = {}) noexcept;
- void PrepareDevice(LiveFrameId, std::uint32_t width, std::uint32_t height, std::span<const mmltk::backend::ml::runtime::AnalysisAnnotationStorage>);
+ void PrepareDevice(LiveFrameId, std::uint32_t width, std::uint32_t height, std::span<const mmltk::backend::ml::runtime::AnalysisAnnotationStorage>, LiveMaskStorage masks = {});
  [[nodiscard]] cudaError_t EnqueueDeviceCopy(std::uintptr_t stream, DeviceCopy = nullptr) noexcept;
  // Called on the existing physical completion boundary, before analyzer release.
  void CompleteDeviceCopy();

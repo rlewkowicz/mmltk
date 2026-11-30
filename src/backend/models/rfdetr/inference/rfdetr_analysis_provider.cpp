@@ -29,7 +29,7 @@ class RfdetrAnalysisProvider final : public runtime::AnalysisProvider {
 public:
  explicit RfdetrAnalysisProvider(const RfdetrRuntimeBackendOptions& options, float confidence_threshold);
  ~RfdetrAnalysisProvider() override;
- [[nodiscard]] std::uint32_t keypoint_capacity() const noexcept override;
+ [[nodiscard]] runtime::AnalysisOutputCapacity capacity(runtime::AnalysisRegion) const noexcept override;
 
 protected:
  [[nodiscard]] ProviderWorkResult DoAnalyze(const runtime::AnalysisRequest& request) noexcept override;
@@ -58,12 +58,14 @@ struct RfdetrAnalysisProvider::Impl final {
   if (resolution == 0U || device < 0 || stream == nullptr || (backend->input_element_type() != element_type::Float16 && backend->input_element_type() != element_type::Float32)) {
    throw std::invalid_argument("RF-DETR analysis requires a static float runtime lane");
   }
-  c10::cuda::CUDAGuard device_guard{c10::DeviceIndex(device)};
-  c10::cuda::CUDAStreamGuard stream_guard{cuda_stream()};
-  const auto float_options = torch::TensorOptions().dtype(at::kFloat).device(torch::kCUDA, device);
-  input_float = torch::empty({static_cast<std::int64_t>(runtime::kMaximumAnalysisRegions), 3, resolution, resolution}, float_options);
-  preprocessor =
-   std::make_unique<GpuBatchPreprocessor>(runtime::kMaximumAnalysisRegions, resolution, resolution, device, backend->input_element_type() == element_type::Float16 ? at::kHalf : at::kFloat);
+ }
+ void ensure_regions(std::size_t count) {
+  if (input_float.defined() && static_cast<std::size_t>(input_float.size(0)) >= count) return;
+  const auto options = torch::TensorOptions().dtype(at::kFloat).device(torch::kCUDA, device);
+  auto input = torch::empty({static_cast<std::int64_t>(count), 3, resolution, resolution}, options);
+  auto preprocessing = std::make_unique<GpuBatchPreprocessor>(count, resolution, resolution, device, backend->input_element_type() == runtime::RuntimeElementType::Float16 ? at::kHalf : at::kFloat);
+  input_float = std::move(input);
+  preprocessor = std::move(preprocessing);
  }
  [[nodiscard]] c10::cuda::CUDAStream cuda_stream() const noexcept { return c10::cuda::getStreamFromExternal(stream, c10::DeviceIndex(device)); }
  std::shared_ptr<RfdetrRuntimeBackend> backend;
@@ -86,11 +88,7 @@ struct RfdetrAnalysisProvider::Impl final {
 };
 RfdetrAnalysisProvider::RfdetrAnalysisProvider(const RfdetrRuntimeBackendOptions& options, float confidence_threshold) : impl_(std::make_unique<Impl>(options, confidence_threshold)) {}
 RfdetrAnalysisProvider::~RfdetrAnalysisProvider() = default;
-std::uint32_t RfdetrAnalysisProvider::keypoint_capacity() const noexcept {
- if (!impl_->backend) return 0U;
- const auto& counts = impl_->backend->output_contract().keypoints_per_class;
- return counts.empty() ? 0U : *std::max_element(counts.begin(), counts.end());
-}
+runtime::AnalysisOutputCapacity RfdetrAnalysisProvider::capacity(runtime::AnalysisRegion) const noexcept { return impl_->backend->analysis_capacity(); }
 std::shared_ptr<runtime::AnalysisProvider> MakeRfdetrAnalysisProvider(const RfdetrRuntimeBackendOptions& options, float confidence_threshold) {
  return std::make_shared<RfdetrAnalysisProvider>(options, confidence_threshold);
 }
@@ -100,12 +98,13 @@ RfdetrAnalysisProvider::ProviderWorkResult RfdetrAnalysisProvider::DoAnalyze(con
    return {.identity = request.identity, .terminal = runtime::AnalysisTerminal::InvalidInput};
   }
   for (const auto& annotation : request.annotations)
-   if (annotation.keypoint_capacity != keypoint_capacity()) return {.identity = request.identity, .terminal = runtime::AnalysisTerminal::InvalidInput};
+   if (annotation.keypoint_capacity != capacity(annotation.source_region).joints) return {.identity = request.identity, .terminal = runtime::AnalysisTerminal::InvalidInput};
   c10::cuda::CUDAGuard device_guard{c10::DeviceIndex(impl_->device)};
   c10::cuda::CUDAStreamGuard stream_guard{impl_->cuda_stream()};
   mmltk::frameworks::gpu::ensure_cuda_ok(cudaStreamWaitEvent(impl_->stream, reinterpret_cast<cudaEvent_t>(request.source_ready.event), 0U), "RF-DETR analysis source readiness");
   impl_->active_annotations = request.annotations;
   const std::size_t count = request.regions.size();
+  impl_->ensure_regions(count);
   auto input_float = impl_->input_float.narrow(0, 0, static_cast<std::int64_t>(count));
   for (std::size_t index = 0U; index < count; ++index) {
    const runtime::AnalysisRegion& region = request.regions[index];

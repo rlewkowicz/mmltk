@@ -37,6 +37,8 @@ using backend::media::live::LiveFrameGeometry;
 using backend::media::live::LiveFrameId;
 using backend::media::live::LiveOutputGeometry;
 using backend::media::live::LiveSource;
+using backend::media::live::LiveModelState;
+using backend::media::live::LiveModelPhase;
 struct LiveStart final {
  LiveSource source = LiveSource::Screen;
  VisualExtent extent{};
@@ -52,7 +54,7 @@ struct LiveNativeConfiguration final {
  std::uint32_t capture_fps = 120U;
  std::uint32_t capture_buffers = 4U;
  std::uint32_t ingress_slots = 3U;
- std::uint32_t fanout_slots = 3U;
+ std::uint32_t raw_history_slots = 3U;
  std::uint32_t analysis_slots = 2U;
  std::uint32_t composite_slots = 3U;
  std::uint32_t manual_overlay_slots = 2U;
@@ -66,6 +68,8 @@ class LiveAlgorithm : public mmltk::frameworks::gpu::SystemImageModel {
 public:
  ~LiveAlgorithm() override = default;
  virtual void Start(const LiveStart&, std::shared_ptr<const LiveAnalysisConfiguration>, std::stop_token) = 0;
+ virtual void ReplaceModel(std::shared_ptr<const LiveAnalysisConfiguration>) = 0;
+ [[nodiscard]] virtual LiveModelState ModelState() const = 0;
  virtual void SetOutputAvailableSink(std::function<void()>) = 0;
  [[nodiscard]] virtual std::optional<LiveCaptureFacts> CaptureFacts() const = 0;
  [[nodiscard]] virtual backend::media::capture::Status Edit(LiveCropCommand, std::stop_token withdrawn) = 0;
@@ -100,6 +104,7 @@ struct LiveSnapshot final {
  bool running = false;
  bool cancellation_requested = false;
  LiveCaptureFacts capture{};
+ LiveModelPhase model_phase = LiveModelPhase::Disabled;
  bool crop_pending = false;
  std::uint64_t completed_frames = 0U;
  // CLEANUP-IGNORE: Live's frame and typed events are independent declarations, not shared execution.

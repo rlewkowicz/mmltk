@@ -223,14 +223,16 @@ std::shared_ptr<const VisualDocument> PredictionPreviewFrame::Document(contracts
    prediction.has_mask ? mmltk::backend::imaging::sampling::rle_support_bounds(std::span{prediction.mask.runs}, prediction.mask.width, prediction.mask.height) : std::array<float, 4>{}, joints);
   masks->push_back(prediction.mask);
  }
- document->mask_contains = [masks](std::size_t index, float x, float y) {
-  if (index >= masks->size() || !(x >= 0 && x < 1 && y >= 0 && y < 1)) return false;
-  const auto& mask = (*masks)[index];
-  const auto offset = static_cast<std::uint32_t>(y * static_cast<float>(mask.height)) * mask.width + static_cast<std::uint32_t>(x * static_cast<float>(mask.width));
-  const auto after = std::ranges::upper_bound(mask.runs, offset, {}, &std::pair<std::uint32_t, std::uint32_t>::first);
-  if (after == mask.runs.begin()) return false;
-  const auto& run = *std::prev(after);
-  return offset - run.first < run.second;
+ document->read_mask = [masks](std::size_t index, VisualDocument::MaskScratch&) {
+  return [masks,index](float x,float y) {
+   if (index >= masks->size() || !(x >= 0 && x < 1 && y >= 0 && y < 1)) return false;
+   const auto& mask = (*masks)[index];
+   const auto offset = static_cast<std::uint32_t>(y * static_cast<float>(mask.height)) * mask.width + static_cast<std::uint32_t>(x * static_cast<float>(mask.width));
+   const auto after = std::ranges::upper_bound(mask.runs, offset, {}, &std::pair<std::uint32_t, std::uint32_t>::first);
+   if (after == mask.runs.begin()) return false;
+   const auto& run = *std::prev(after);
+   return offset - run.first < run.second;
+  };
  };
  return document;
 }

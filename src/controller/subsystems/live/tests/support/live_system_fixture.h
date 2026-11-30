@@ -20,6 +20,8 @@ using mmltk::frameworks::gpu::test_support::RuntimeFactory;
 using namespace std::chrono_literals;
 class CameraTestAlgorithm : public LiveAlgorithm {
 public:
+ void ReplaceModel(std::shared_ptr<const LiveAnalysisConfiguration>) override {}
+ LiveModelState ModelState() const override { return {}; }
  void Start(const LiveStart& request, std::shared_ptr<const LiveAnalysisConfiguration>, std::stop_token) override { extent_ = request.extent; }
  std::optional<LiveCaptureFacts> CaptureFacts() const override { return LiveCaptureFacts{.source = LiveSource::VideoDevice, .mode = LiveCaptureMode::Processing}; }
  backend::media::capture::Status Edit(LiveCropCommand, std::stop_token) override { return {backend::media::capture::StatusCode::kNotReady, "Camera has no crop editor"}; }

@@ -11,9 +11,8 @@ mmltk_register_public_headers(
     FILES live_system.h)
 mmltk_register_ordinary_sources(
     mmltk_controller_live_system
-    live_receiver_copy.cpp
-    live_system.cpp)
-mmltk_register_retained_module_importers(mmltk_controller_live_system native_live_algorithm.cpp)
+    live_receiver_copy.cpp)
+mmltk_register_retained_module_importers(mmltk_controller_live_system native_live_algorithm.cpp live_system.cpp)
 mmltk_register_private_headers(
     mmltk_controller_live_system live_receiver_copy.h live_analysis_configuration.h)
 target_link_libraries(mmltk_controller_live_system
@@ -26,6 +25,7 @@ target_link_libraries(mmltk_controller_live_system
     PRIVATE
         mmltk::controller::data_compute_systems
         mmltk::backend::models::rfdetr::inference
+        mmltk::common::logging
         mmltk::controller::visual_runtime
         mmltk::backend::imaging::raster)
 mmltk_link_declarations(mmltk_controller_live_system PUBLIC

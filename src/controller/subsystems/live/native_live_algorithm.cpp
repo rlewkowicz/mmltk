@@ -25,6 +25,8 @@ namespace {
 namespace capture = mmltk::backend::media::capture;
 namespace media = mmltk::backend::media::live;
 namespace gpu = mmltk::frameworks::gpu;
+// An external reader, committed crop, drawable preview and unpublished replacement.
+constexpr std::uint32_t kLiveReceiverSlots = 4;
 class NativeLiveAlgorithm final : public LiveAlgorithm {
 public:
  NativeLiveAlgorithm(const VisualDeviceSettings settings, LiveNativeConfiguration configuration, gpu::DeviceExecution execution)
@@ -46,14 +48,14 @@ public:
   config.capture.v4l2_buffer_count = configuration_.capture_buffers;
   config.resource_worker = gpu::ResourceOwnerWorkerCapability{this, 1U, &NativeLiveAlgorithm::IsCurrent, &NativeLiveAlgorithm::FailCurrent};
   config.ingress_slots = configuration_.ingress_slots;
-  config.fanout_slots = configuration_.fanout_slots;
+  config.raw_history_slots = configuration_.raw_history_slots;
   config.analysis_slots = configuration_.analysis_slots;
+  config.retained_analysis_slots = kLiveReceiverSlots;
   config.composite_slots = configuration_.composite_slots;
   config.manual_overlay_slots = configuration_.manual_overlay_slots;
   config.maximum_manual_instances = configuration_.maximum_manual_instances;
   plane_ = std::make_unique<media::LiveMediaDataPlane>(config);
   failed_.store(false, std::memory_order_release);
-  provider_admission_refused_ = false;
   last_revision_ = 0U;
   plane_->set_revision_listener({
    .context = this,
@@ -64,36 +66,12 @@ public:
    .notify = &NativeLiveAlgorithm::TerminalReady,
   });
   analysis_ = std::move(analysis);
-  stop_ = stop;
-  media::LiveAnalysisProviderFactory factory;
-  if (analysis_)
-   factory = {this, [](const void* context, mmltk::backend::ml::runtime::BorrowedCommandStream stream) {
-    auto& owner = *const_cast<NativeLiveAlgorithm*>(static_cast<const NativeLiveAlgorithm*>(context));
-    const auto& analysis_request = owner.analysis_->request;
-    try {
-     return mmltk::backend::models::rfdetr::MakeRfdetrAnalysisProvider({.artifacts = analysis_request,
-                                                                        .backend = analysis_request.onnx_path.empty() ? "tensorrt" : "onnx",
-                                                                        .device = owner.settings_.device,
-                                                                        .command_stream = stream,
-                                                                        .static_resolution = static_cast<std::uint32_t>(analysis_request.resolution),
-                                                                        .maximum_detections = analysis_request.max_dets_per_image,
-                                                                        .allow_fp16 = analysis_request.precision == mmltk::backend::models::rfdetr::ComputePrecision::Float16,
-                                                                        .stop = owner.stop_},
-      analysis_request.threshold);
-    } catch (const mmltk::backend::models::rfdetr::RfdetrArtifactAdmissionCancelled&) {
-     owner.provider_admission_refused_ = true;
-     throw;
-    } catch (const mmltk::backend::models::rfdetr::RfdetrArtifactAdmissionFailure& error) {
-     owner.provider_admission_refused_ = true;
-     throw std::runtime_error(
-      "Live RF-DETR analysis provider for " + (analysis_request.onnx_path.empty() ? analysis_request.tensorrt_path.string() : analysis_request.onnx_path.string()) + ": " + error.what());
-    }
-   }};
+  auto factory = ProviderFactory();
   try {
    const auto started = plane_->start(factory, stop);
    if (!started.running()) {
-    const auto failure = "Live capture session failed to start: " + started.status.message;
-    if (started.valid() && !started.has_custody() && (provider_admission_refused_ || stop.stop_requested())) {
+    const auto failure = "Live capture session failed to start: " + started.status.message + " (status " + std::to_string(std::to_underlying(started.status.code)) + ")";
+    if (started.valid() && !started.has_custody() && (stop.stop_requested())) {
      // NoCustody is published after PhysicalResources destruction. Joining also
      // settles callbacks. The media owner independently records every CUDA
      // cleanup failure; the first operation cause is never its safety proof.
@@ -102,7 +80,7 @@ public:
      if (settlement.ok() && !failed_.load(std::memory_order_acquire)) {
       plane_.reset();
       analysis_.reset();
-      throw LiveProviderAdmissionFailure(failure);
+      return;
      }
      if (!settlement.ok()) throw std::runtime_error(failure + "; " + settlement.message);
     }
@@ -113,6 +91,11 @@ public:
    throw;
   }
  }
+ void ReplaceModel(std::shared_ptr<const LiveAnalysisConfiguration> analysis) override {
+  analysis_ = std::move(analysis);
+  if (plane_) plane_->replace_provider(ProviderFactory());
+ }
+ LiveModelState ModelState() const override { return plane_ ? plane_->model_state() : LiveModelState{}; }
  void SetOutputAvailableSink(std::function<void()> sink) override { ready_ = std::move(sink); }
  std::optional<LiveCaptureFacts> CaptureFacts() const override {
   if (!plane_) throw std::logic_error("Live capture is unavailable");
@@ -217,6 +200,19 @@ public:
  }
 
 private:
+ media::LiveAnalysisProviderFactory ProviderFactory() const {
+  if (!analysis_) return {};
+  return [analysis = analysis_, device = settings_.device](mmltk::backend::ml::runtime::BorrowedCommandStream stream, std::stop_token stop) {
+   const auto& request = analysis->request;
+   try {
+    return mmltk::backend::models::rfdetr::MakeRfdetrAnalysisProvider({.artifacts=request, .backend=request.onnx_path.empty() ? "tensorrt" : "onnx", .device=device, .command_stream=stream,
+      .static_resolution=static_cast<std::uint32_t>(request.resolution), .maximum_detections=request.max_dets_per_image,
+      .allow_fp16=request.precision == mmltk::backend::models::rfdetr::ComputePrecision::Float16, .stop=stop}, request.threshold);
+   } catch (const mmltk::backend::models::rfdetr::RfdetrArtifactAdmissionFailure& error) {
+    throw std::runtime_error("Live RF-DETR artifact " + (request.onnx_path.empty() ? request.tensorrt_path.string() : request.onnx_path.string()) + ": " + error.what());
+   }
+  };
+ }
  static bool IsCurrent(const void* context, std::uintptr_t) noexcept { return static_cast<const NativeLiveAlgorithm*>(context)->owner_thread_ == std::this_thread::get_id(); }
  static bool FailCurrent(const void* context, std::uintptr_t) noexcept {
   auto& owner = *const_cast<NativeLiveAlgorithm*>(static_cast<const NativeLiveAlgorithm*>(context));
@@ -245,12 +241,10 @@ private:
  std::thread::id owner_thread_;
  std::unique_ptr<media::LiveMediaDataPlane> plane_;
  std::shared_ptr<const LiveAnalysisConfiguration> analysis_;
- std::stop_token stop_;
  media::LiveCompositeOutputLease lease_;
  bool receiver_read_started_{};
  std::uint64_t last_revision_ = 0U;
  std::atomic_bool failed_{false};
- bool provider_admission_refused_ = false;
  std::function<void()> ready_;
  std::vector<std::uint32_t> words_;
  std::vector<mmltk::backend::imaging::raster::SkeletonProjection> skeletons_;
@@ -269,7 +263,7 @@ VisualRuntimeFactory make_native_live_runtime_factory(const VisualDeviceSettings
    .output_layout = gpu::ImageProductLayout::CleanAndSemantic,
    // During crop edits one reader may still own an older product. Keep a
    // committed crop, a drawable preview and an unpublished replacement as well.
-   .output_buffer_count = 4U,
+   .output_buffer_count = kLiveReceiverSlots,
    .numa_node = settings.numa_node,
    .execution = execution,
    .product_revisions = std::move(revisions),

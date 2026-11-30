@@ -2,7 +2,6 @@
 #include "src/backend/media/live/live_types.h"
 #include "src/backend/media/live/live_analysis_product.h"
 #include "live_device_types.h"
-#include "live_frame_fanout.h"
 #include "live_slot_state.h"
 #include "live_state_signal.h"
 #include <cuda.h>
@@ -14,6 +13,7 @@
 #include <memory>
 #include <optional>
 #include "live_analyzer_worker.h"
+#include "src/frameworks/gpu/cuda/terminal_cuda_retirement_owner.h"
 #include "live_manual_overlay_worker.h"
 #include "workspace_frame_signal.h"
 namespace mmltk::backend::media::live {
@@ -27,7 +27,7 @@ struct LiveCompositorTelemetry {
 class LiveCompositor final {
 public:
  // CLEANUP-IGNORE: Its constructor and lifecycle are independent from manual-overlay worker ownership.
- LiveCompositor(LiveFrameFanout& fanout, LiveAnalyzerWorker* analyzer, LiveManualOverlayWorker* manual_overlay, LiveCompletedFramePublication& publication, std::uint32_t slot_count,
+ LiveCompositor(LiveAnalyzerWorker* analyzer, LiveManualOverlayWorker* manual_overlay, LiveCompletedFramePublication& publication, std::uint32_t slot_count,
   std::uint32_t width,
   // CLEANUP-IGNORE: Physical compositor dimensions and CUDA context are explicit construction facts.
   std::uint32_t height, LivePhysicalCudaContext cuda);
@@ -37,12 +37,12 @@ public:
  void start() noexcept;
  void close_admission() noexcept;
  void stop() noexcept;
- [[nodiscard]] bool reserve_first_output() noexcept;
- [[nodiscard]] bool process_latest();
+ [[nodiscard]] bool process(LiveAnalyzedInput);
  [[nodiscard]] bool drain_completions();
  [[nodiscard]] bool settled() const noexcept;
  [[nodiscard]] bool try_acquire(
   PhysicalFrameRevision revision, LiveCompositeOutputLease* output, void* callback_owner, LiveCompositeOutputLease::CompleteCallback complete, LiveCompositeOutputLease::AbandonCallback abandon);
+ [[nodiscard]] DeviceFrameLease acquired_source(PhysicalFrameRevision revision) const { return slots_[revision.slot].input.source; }
  void complete_output(PhysicalFrameRevision frame_revision) noexcept;
  void abandon_output(PhysicalFrameRevision frame_revision) noexcept;
  void set_revision_listener(std::function<void()> listener);
@@ -63,12 +63,12 @@ private:
   LiveAnalysisProduct analysis{LiveAnalysisProduct::Storage::Pinned};
   DeviceFrameMetadata metadata{};
   std::uint64_t revision = 0U;
+  std::uint64_t submission{};
   std::uint32_t index = 0U;
-  std::uint32_t source_slot = 0U;
-  std::optional<std::uint32_t> analysis_slot;
-  std::optional<std::uint32_t> manual_overlay_slot;
+  LiveAnalyzedInput input;
+  OverlayView manual;
   std::atomic<bool> producer_complete{false};
-  LiveCompositor* owner = nullptr;
+  std::shared_ptr<LiveStateSignal> completed;
  };
  static void CUDART_CB ProducerComplete(void* context) noexcept;
  static void ScrubLogicalProduct(CompositeSlot& slot) noexcept;
@@ -76,14 +76,17 @@ private:
  void finish_output(PhysicalFrameRevision, bool completed) noexcept;
  [[nodiscard]] CompositeSlot* reserve() noexcept;
  void complete(CompositeSlot& slot) noexcept;
+ void release_manual(CompositeSlot&, bool settled) noexcept;
  void destroy() noexcept;
- LiveFrameFanout& fanout_;
+ LiveFrameId submitted_frame_{};
+ std::uint64_t submitted_model_{}, submitted_manual_{}, submission_{}, published_submission_{};
  LiveAnalyzerWorker* analyzer_ = nullptr;
  LiveManualOverlayWorker* manual_overlay_ = nullptr;
  LiveCompletedFramePublication& publication_;
  LivePhysicalCudaContext cuda_{};
- std::unique_ptr<CompositeSlot[]> slots_;
- CompositeSlot* first_output_{};  // Ingestion worker only, until the first compositor submission.
+ gpu::TerminalCudaRetirementOwner retirement_{1};
+ std::optional<gpu::TerminalCudaRetirementLease> custody_ = retirement_.Reserve();
+ std::shared_ptr<CompositeSlot[]> slots_;
  std::uint32_t slot_count_ = 0U;
  std::uint32_t width_ = 0U;
  std::uint32_t height_ = 0U;
@@ -92,6 +95,6 @@ private:
  std::atomic<std::uint64_t> frames_{0U};
  std::atomic<std::uint64_t> dropped_{0U};
  LiveStateSignal revision_signal_;
- LiveStateSignal completion_signal_;
+ std::shared_ptr<LiveStateSignal> completion_signal_ = std::make_shared<LiveStateSignal>();
 };
 }  // namespace mmltk::backend::media::live

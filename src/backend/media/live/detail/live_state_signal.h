@@ -1,5 +1,5 @@
 #pragma once
-#include <atomic>
+#include <shared_mutex>
 #include <functional>
 #include <memory>
 #include <utility>
@@ -11,6 +11,7 @@ public:
  void notify() const noexcept;
 
 private:
- std::atomic<std::shared_ptr<const Listener>> listener_{};
+ mutable std::shared_mutex mutex_;
+ Listener listener_;
 };
 }  // namespace mmltk::backend::media::live

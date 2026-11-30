@@ -230,7 +230,7 @@ Status CaptureSession::Impl::SettleSlotsBeforeTeardown(CaptureTeardownDispositio
   bool settled = true;
   for (const auto& slot : host_slots_) {
    const std::uint32_t phase = slot->phase.load(std::memory_order_acquire);
-   if (phase != CaptureSlotPhaseValue(CaptureSlotPhase::kHardwareQueued) && phase != CaptureSlotPhaseValue(CaptureSlotPhase::kOwnerRetained)) {
+   if (phase != CaptureSlotPhaseValue(CaptureSlotPhase::kHardwareQueued) && phase != CaptureSlotPhaseValue(CaptureSlotPhase::kOwnerRetained) && phase != CaptureSlotPhaseValue(CaptureSlotPhase::kQuarantined)) {
     settled = false;
     break;
    }
@@ -289,6 +289,21 @@ Status CaptureSession::Impl::return_after_h2d(FilledCaptureSlotLease&& lease) no
   return failure;
  }
  return Status::Ok();
+}
+Status CaptureSession::Impl::retire_unconfirmed_h2d(FilledCaptureSlotLease&& lease, cudaError_t failure) noexcept {
+ if (!lease.valid() || lease.identity() != active_identity() || lease.slot() >= host_slots_.size() || failure == cudaSuccess)
+  return MakeStatus(StatusCode::kInvalidArgument, "unproved H2D does not name an active capture read");
+ auto& slot = *host_slots_[lease.slot()];
+ const auto phase = slot.phase.load(std::memory_order_acquire);
+ if (slot.sequence != lease.sequence() || (phase != CaptureSlotPhaseValue(CaptureSlotPhase::kH2dActive) && phase != CaptureSlotPhaseValue(CaptureSlotPhase::kCompletionPending)))
+  return MakeStatus(StatusCode::kInvalidArgument, "unproved H2D differs from the active capture lease");
+ auto status = capture_internal::MakeCudaStatus(failure, "unconfirmed camera H2D");
+ const auto identity = lease.identity();
+ slot.capture_buffer.registered_storage->Quarantine(failure);
+ CaptureSession::ConsumeFilledSlotLease(lease);
+ RetainFirstFailure(identity, status);
+ slot.phase.store(CaptureSlotPhaseValue(CaptureSlotPhase::kQuarantined), std::memory_order_release);
+ return report_failure(identity, std::move(status));
 }
 void CaptureSession::Impl::RetainFirstFailure(const CaptureSessionIdentity identity, Status failure) noexcept {
  if (failure.ok()) return;

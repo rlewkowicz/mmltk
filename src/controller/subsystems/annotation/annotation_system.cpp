@@ -1,3 +1,4 @@
+#include <new>
 #include "src/controller/presentation/workspace_input.h"
 #include "src/controller/subsystems/annotation/annotation_system.h"
 #include "src/controller/subsystems/annotation/detail/annotation_document.h"
@@ -24,6 +25,7 @@ using Runtime = mmltk::frameworks::gpu::SystemImageRuntime;
 }
 }  // namespace
 class AnnotationSystem::Impl final {
+ VisualDocument::MaskScratch mask_readback_;
  friend class AnnotationSystem;
  using Command = std::variant<AnnotationOpen, AnnotationEditRequest, AnnotationSave, AnnotationLoad>;
  struct PeerBoundary final {};
@@ -375,7 +377,9 @@ private:
    const auto target = request.target;
    contracts::AnnotationSceneContent scene;
    try {
-    scene = materialize_visual_document(*source.document, request.source.extent, crop, target);
+    scene = materialize_visual_document(*source.document, request.source.extent, crop, target, &mask_readback_);
+   } catch (const std::bad_alloc&) {
+    return [this] { Post([this] { FinishRejected("Annotation source materialization exceeds available memory"); }); };
    } catch (const contracts::InvalidIntentError& error) {
     return [this, detail = std::string(error.what())] { Post([this, detail] { FinishRejected(detail); }); };
    }

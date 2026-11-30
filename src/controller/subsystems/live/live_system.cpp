@@ -19,6 +19,7 @@
 #include <utility>
 #include <vector>
 #include "src/controller/contracts/compute.h"
+import mmltk.common.logging.mmltk_logging;
 namespace mmltk::controller {
 namespace {
 std::optional<LiveImageMetadata> project_live_metadata(const VisualFrame& frame, const mmltk::backend::media::live::LiveAnalysisProduct& analysis) {
@@ -58,8 +59,9 @@ std::shared_ptr<const VisualDocument> live_document(const VisualFrame& frame, st
  document->BindResource(contracts::WorkspaceResource::From("live://frame", frame.revision));
  std::shared_ptr<const mmltk::backend::data::catalog::ClassCatalog> catalog;
  struct Mask final {
-  mmltk::backend::ml::runtime::AnalysisRegion region;
-  std::span<const std::uint8_t> pixels;
+  backend::ml::runtime::AnalysisRegion region;
+  backend::media::live::LiveRetainedMasks plane;
+  std::size_t instance;
  };
  auto masks = std::make_shared<std::vector<Mask>>();
  std::size_t label_index = 0;
@@ -83,23 +85,20 @@ std::shared_ptr<const VisualDocument> live_document(const VisualFrame& frame, st
     {static_cast<float>(area.x) / static_cast<float>(frame.extent.width), static_cast<float>(area.y) / static_cast<float>(frame.extent.height),
      static_cast<float>(area.x + area.width) / static_cast<float>(frame.extent.width), static_cast<float>(area.y + area.height) / static_cast<float>(frame.extent.height)},
     joints);
-   Mask mask{area, {}};
-   if (region.masks_available) {
-    const auto pixels = static_cast<std::size_t>(area.width) * area.height;
-    const auto source = region.masks.subspan(index * pixels, pixels);
-    mask.pixels = source;
-   }
-   masks->push_back(std::move(mask));
+   masks->push_back({area, region.masks, index});
   }
  }
  if (!catalog) document->scene.categories.push_back({.value = "object"});
  document->scene.palette = annotation_class_palette(document->scene.categories.size());
- document->mask_contains = [masks, product = std::move(product), extent = frame.extent](std::size_t index, float x, float y) {
-  if (index >= masks->size()) return false;
-  const auto& mask = masks->at(index);
-  const auto px = std::floor(x * static_cast<float>(extent.width)) - static_cast<float>(mask.region.x), py = std::floor(y * static_cast<float>(extent.height)) - static_cast<float>(mask.region.y);
-  return px >= 0 && py >= 0 && px < static_cast<float>(mask.region.width) && py < static_cast<float>(mask.region.height) && !mask.pixels.empty() &&
-         mask.pixels[static_cast<std::size_t>(py) * mask.region.width + static_cast<std::size_t>(px)] != 0;
+ document->read_mask = [masks, extent = frame.extent](std::size_t index, VisualDocument::MaskScratch& scratch) -> VisualDocument::MaskSampler {
+  if (index >= masks->size()) return {};
+  const auto& mask = (*masks)[index];
+  auto pixels = mask.plane.Read(mask.instance, scratch);
+  if (!pixels.data) return {};
+  return [pixels, area=mask.region, extent](float x, float y) {
+   const auto px = std::floor(x*float(extent.width))-float(area.x), py = std::floor(y*float(extent.height))-float(area.y);
+   return px >= 0 && py >= 0 && px < float(area.width) && py < float(area.height) && pixels.contains(static_cast<unsigned>(px), static_cast<unsigned>(py), area.width, area.height);
+  };
  };
  return document;
 }
@@ -118,26 +117,7 @@ public:
        events_(std::move(events)),
        diagnostics_(diagnostics),
        worker_(std::move(factory), [this](const std::exception_ptr failure) {
-        retained_crop_ = {};
-        const auto reported = mmltk::frameworks::gpu::combine_image_failures(failure, worker_.FinishDeferredRetirement());
-        auto detail = visual_failure_detail(reported, "Live GPU worker failed");
-        LiveSnapshot settled;
-        {
-         std::scoped_lock lock(mutex_);
-         if (!state_.running) return;
-         state_.running = false;
-         state_.capture.mode = LiveCaptureMode::Failed;
-         state_.cancellation_requested = false;
-         state_.frame = {};
-         state_.document = {};
-         state_.crop_pending = false;
-         edit_.reset();
-         if (const auto next = contracts::next_compute_generation(state_.revision)) state_.revision = *next;
-         settled = state_;
-        }
-        settled_.notify_all();
-        report_visual_worker_failure(diagnostics_, contracts::DiagnosticOwner::Live, settings_.device, detail);
-        Publish(event_type{LiveFailed{std::move(settled), std::move(detail)}});
+        Settle(mmltk::frameworks::gpu::combine_image_failures(failure, worker_.FinishDeferredRetirement()), true);
        }) {
   if (!settings_.valid()) throw contracts::InvalidIntentError("Live device settings are invalid");
   worker_.RegisterContinuation([this](auto& runtime, const std::stop_token stop) { return Capture(runtime, stop); }, {}, true);
@@ -174,12 +154,6 @@ public:
    algorithm->SetOutputAvailableSink([this] { static_cast<void>(worker_.NotifyContinuation()); });
    try {
     if (!stop.stop_requested()) algorithm->Start(request, analysis, stop);
-   } catch (const LiveProviderAdmissionFailure&) {
-    const auto failure = std::current_exception();
-    static_cast<void>(algorithm->Stop());
-    // A refused provider start has not replaced the receiver's completed image.
-    // Settle this admitted run while keeping its runtime and retained product.
-    return [this, failure = stop.stop_requested() ? std::exception_ptr{} : failure] { Settle(failure); };
    } catch (...) {
     static_cast<void>(algorithm->Stop());
     throw;
@@ -195,6 +169,7 @@ public:
   }
   state_.running = true;
   state_.capture = initial_capture;
+  state_.model_phase = LiveModelPhase::Disabled;
   state_.crop_pending = false;
   edit_.reset();
   run_stop_ = std::move(next_stop);
@@ -258,13 +233,16 @@ public:
  }
  void Publish(event_type event) noexcept { publish_visual_event_noexcept(events_, std::move(event)); }
  void PublishFrame() noexcept { Publish(event_type{LiveFrameCompleted{snapshot()}}); }
- void Settle(std::exception_ptr failure = {}) noexcept {
+ void Settle(std::exception_ptr failure = {}, bool retired = false) noexcept {
+  if (retired) retained_crop_ = {};
   LiveSnapshot settled;
   {
    std::scoped_lock lock(mutex_);
    if (!state_.running) return;
    state_.running = false;
    if (failure) state_.capture.mode = LiveCaptureMode::Failed;
+   if (retired) { state_.frame = {}; state_.document = {}; }
+   state_.model_phase = LiveModelPhase::Disabled;
    state_.crop_pending = false;
    edit_.reset();
    state_.cancellation_requested = false;
@@ -274,6 +252,7 @@ public:
   settled_.notify_all();
   if (failure) {
    auto detail = visual_failure_detail(failure, "Live operation failed");
+   common::logging::report_fatal("Live capture", detail);
    report_visual_worker_failure(diagnostics_, contracts::DiagnosticOwner::Live, settings_.device, detail);
    Publish(event_type{LiveFailed{std::move(settled), std::move(detail)}});
   } else
@@ -307,10 +286,14 @@ private:
    std::scoped_lock lock(mutex_);
    source = state_.capture.source;
   }
-  std::string detail = stopped.operation.message;
-  if (!stopped.retirement.ok() && stopped.retirement.message != detail) {
+  auto describe = [](const backend::media::capture::Status& status) {
+   if (status.ok()) return std::string{};
+   return status.message + " (status " + std::to_string(std::to_underlying(status.code)) + ")";
+  };
+  std::string detail = describe(stopped.operation);
+  if (!stopped.retirement.ok() && describe(stopped.retirement) != detail) {
    if (!detail.empty()) detail += "; ";
-   detail += stopped.retirement.message;
+   detail += describe(stopped.retirement);
   }
   if (detail.empty() && reason == FinishReason::SourceEnded) detail = "Live capture ended";
   if (!stopped.retirement.ok() || (source == LiveSource::VideoDevice && (!stopped.operation.ok() || reason == FinishReason::SourceEnded))) {
@@ -376,6 +359,23 @@ private:
       Publish(event_type{LiveFailed{updated, visual_failure_detail({}, status.message)}});
      else
       Publish(event_type{LiveChanged{updated}});
+    };
+   }
+  }
+  const auto model = algorithm->ModelState();
+  {
+   std::lock_guard lock(mutex_);
+   if (state_.model_phase != model.phase || model_error_ != model.error) {
+    state_.model_phase = model.phase;
+    model_error_ = model.error;
+    AdvanceRevision();
+    auto updated = state_;
+    static_cast<void>(worker_.NotifyContinuation());
+    return [this, updated, model] {
+     if (model.phase == LiveModelPhase::Failed) {
+      common::logging::report_fatal("Live model", model.error);
+      Publish(event_type{LiveFailed{updated, visual_failure_detail({}, model.error)}});
+     } else Publish(event_type{LiveChanged{updated}});
     };
    }
   }
@@ -490,6 +490,7 @@ private:
  VisualDiagnosticSink diagnostics_{};
  mutable std::mutex mutex_;
  LiveSnapshot state_;
+ std::string model_error_;
  std::condition_variable settled_;
  std::stop_source run_stop_;
  std::uint64_t peer_{};

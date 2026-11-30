@@ -2,6 +2,7 @@
 // The launcher invocations are the single declaration list for the typed CUDA boundary.
 #include <cuda_runtime_api.h>
 #include <cstddef>
+#include "src/backend/imaging/raster/mask_logits.h"
 #include <cstdint>
 namespace mmltk::backend::imaging::raster::detail {
 namespace draw_launch {
@@ -133,6 +134,7 @@ struct AnalysisOverlayRgbaPitchedLaunch {
  bool add_rgb_to_existing = false;
  const float* confidences = nullptr;
  float confidence_threshold = 0.0F;
+ MaskLogits mask_logits{};
 };
 struct CompositeRgbaOverBgrPitchedLaunch {
  MutableSurfaceU8 base_bgr;

@@ -505,9 +505,11 @@ TEST_CASE("Viewed masks import full catalogs and retain editable runs through hi
   .category = 79U,
  });
  source->mask_bounds = {{{0.125F, 0.0F, 0.875F, 1.0F}}};
- source->mask_contains = [](std::size_t, float x, float y) {
+ source->read_mask = [](std::size_t, VisualDocument::MaskScratch&) {
+  return [](float x, float y) {
   const auto row = static_cast<unsigned>(y * 64.0F);
   return (row % 2U) == 0U && x >= 0.125F && x < 0.875F;
+  };
  };
  const auto imported = materialize_visual_document(*source, {64U, 64U}, {});
  REQUIRE(imported.valid());
@@ -1979,7 +1981,7 @@ TEST_CASE("Original imports restore stored aspect with fractional geometry witho
  CHECK(imported.objects.front().box == contracts::AnnotationBox{{4.5F, 4.125F}, {24.5F, 14.375F}});
  source->scene.objects.front().mask.present = true;
  source->mask_bounds = {{{0, 0, 1.0F / 32.0F, 1.0F / 32.0F}}};
- source->mask_contains = [](std::size_t, float x, float y) { return x < 1.0F / 32.0F && y < 1.0F / 32.0F; };
+ source->read_mask = [](std::size_t, VisualDocument::MaskScratch&) { return [](float x, float y) { return x < 1.0F / 32.0F && y < 1.0F / 32.0F; }; };
  const auto masked = materialize_visual_document(*source, frame.extent, frame.content, target);
  REQUIRE(masked.objects.front().mask.runs.size() == 1U);
  CHECK(masked.objects.front().mask.runs.front() == contracts::AnnotationMaskRun{0U, 0U, 0U});
@@ -1995,9 +1997,11 @@ TEST_CASE("Document materialization bounds empty and sparse mask queries indepen
   source->scene.objects.push_back({.name = contracts::AnnotationText::From("object " + std::to_string(index)), .box = {{24.25F, 24.5F}, {30.75F, 31.25F}}, .mask = {.present = index != 2}});
  source->mask_bounds = {{{0, 0, .0625F, .0625F}}, {}, {}};
  std::array<unsigned, 3> calls{};
- source->mask_contains = [&calls](std::size_t index, float x, float y) {
-  ++calls[index];
-  return x < .0625F && y < .0625F;
+ source->read_mask = [&calls](std::size_t index, VisualDocument::MaskScratch&) {
+  return [&calls, index](float x, float y) {
+   ++calls[index];
+   return x < .0625F && y < .0625F;
+  };
  };
  const auto imported = materialize_visual_document(*source, {32, 32}, {});
  CHECK(calls == std::array<unsigned, 3>{4, 0, 0});

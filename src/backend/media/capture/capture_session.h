@@ -1,4 +1,5 @@
 #pragma once
+#include <cuda_runtime_api.h>
 #include <cstddef>
 #include <cstdint>
 #include <functional>
@@ -92,6 +93,7 @@ public:
  [[nodiscard]] Status try_take_filled(FilledCaptureSlotLease* out_lease);
  [[nodiscard]] Status mark_h2d_completion_pending(const FilledCaptureSlotLease& lease);
  [[nodiscard]] Status return_after_h2d(FilledCaptureSlotLease&& lease) noexcept;
+ [[nodiscard]] Status retire_unconfirmed_h2d(FilledCaptureSlotLease&&, cudaError_t) noexcept;
  // Retains the first complete physical failure for this exact run and
  // requests owner-thread closure. Later reports cannot replace its cause.
  [[nodiscard]] Status report_failure(CaptureSessionIdentity identity, Status failure) noexcept;

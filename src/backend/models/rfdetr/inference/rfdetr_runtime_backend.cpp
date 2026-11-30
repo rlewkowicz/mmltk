@@ -17,6 +17,7 @@ module;
 #include <fstream>
 #include "src/backend/models/rfdetr/core/artifact_publication.h"
 #include "src/common/io/file_digest.h"
+#include "src/common/math/checked_arithmetic.h"
 #include <optional>
 #include <stdexcept>
 #include <stop_token>
@@ -248,6 +249,7 @@ struct RfdetrRuntimeBackend::State final {
  RfdetrOutputRoles resolved_roles;
  std::shared_ptr<OutputStorage> outputs;
  std::vector<std::shared_ptr<PostprocessedSelection>> selections;
+ runtime::AnalysisOutputCapacity analysis_capacity;
 };
 RfdetrRuntimeBackend::RfdetrRuntimeBackend(std::shared_ptr<runtime::RuntimeBackend> lane, std::string backend_name, std::uint32_t static_resolution, std::size_t maximum_detections,
  std::shared_ptr<const ResolvedClassLayout> layout, RfdetrOutputContract output_contract, std::vector<RfdetrNamedOutputRole> output_roles, std::shared_ptr<const ClassArtifactAdmission> admission,
@@ -285,11 +287,18 @@ RfdetrRuntimeBackend::RfdetrRuntimeBackend(std::shared_ptr<runtime::RuntimeBacke
      (boxes.shape.extents[0] > 0 && logits.shape.extents[0] > 0 && boxes.shape.extents[0] != logits.shape.extents[0])) {
   throw std::invalid_argument("RF-DETR logits and boxes have incompatible shapes or types");
  }
+ auto& capacity = state_->analysis_capacity;
+ capacity.candidates = static_cast<std::uint32_t>(PredictionCapacity::Resolve(maximum_detections_, 1, logits.shape.extents[1], logits.shape.extents[2], 1, 1, false, state_->layout->eligible_count()).candidates);
+ const auto& joints = state_->output_contract.keypoints_per_class;
+ if (!joints.empty()) capacity.joints = *std::ranges::max_element(joints);
  if (const auto index = state_->resolved_roles.index<RfdetrOutputRole::Masks>()) {
   const auto& masks = model.outputs[*index];
   if (masks.element_type != logits.element_type || masks.shape.extents[1] != logits.shape.extents[1] || masks.shape.extents[2] <= 0 || masks.shape.extents[3] <= 0 ||
       (masks.shape.extents[0] > 0 && logits.shape.extents[0] > 0 && masks.shape.extents[0] != logits.shape.extents[0]))
    throw std::invalid_argument("RF-DETR masks have incompatible shape or type");
+  capacity.mask_height = mmltk::common::math::checked_cast<std::uint32_t>(masks.shape.extents[2], "invalid RF-DETR mask height");
+  capacity.mask_width = mmltk::common::math::checked_cast<std::uint32_t>(masks.shape.extents[3], "invalid RF-DETR mask width");
+  capacity.mask_type = masks.element_type == runtime::RuntimeElementType::Float16 ? runtime::AnalysisElementType::Float16 : runtime::AnalysisElementType::Float32;
  }
  state_->outputs = std::make_shared<OutputStorage>();
  state_->outputs->tensors.resize(model.output_count);
@@ -300,6 +309,7 @@ RfdetrRuntimeBackend::RfdetrRuntimeBackend(RfdetrRuntimeBackend&&) noexcept = de
 RfdetrRuntimeBackend& RfdetrRuntimeBackend::operator=(RfdetrRuntimeBackend&&) noexcept = default;
 const std::string& RfdetrRuntimeBackend::backend_name() const noexcept { return backend_name_; }
 const RfdetrOutputContract& RfdetrRuntimeBackend::output_contract() const noexcept { return state_->output_contract; }
+runtime::AnalysisOutputCapacity RfdetrRuntimeBackend::analysis_capacity() const noexcept { return state_->analysis_capacity; }
 bool RfdetrRuntimeBackend::has_masks() const noexcept { return state_->resolved_roles.index<RfdetrOutputRole::Masks>().has_value(); }
 const runtime::RuntimeShape& RfdetrRuntimeBackend::logits_shape() const noexcept { return model_info().outputs[*state_->resolved_roles.index<RfdetrOutputRole::Logits>()].shape; }
 std::uint32_t RfdetrRuntimeBackend::static_resolution() const noexcept { return static_resolution_; }
@@ -448,6 +458,17 @@ runtime::RuntimeSubmission RfdetrRuntimeBackend::Run(
       mask_buffer.capacity_bytes = selected.mask_logits->numel() * selected.mask_logits->element_size();
       destination.mask_logits = mask_buffer;
      }
+    } else if (selected.mask_logits && annotation.masks.element_type != runtime::AnalysisElementType::Uint8 && annotation.masks.address) {
+     const auto& logits = *selected.mask_logits;
+     const auto queries = selected.query_indices.flatten();
+     const auto h = logits.size(2), w = logits.size(3);
+     if (annotation.masks.element_type != bound_owner.state_->analysis_capacity.mask_type || annotation.masks.shape.rank != 3 ||
+         annotation.masks.shape.extents[0] < queries.numel() || annotation.masks.shape.extents[1] != h || annotation.masks.shape.extents[2] != w ||
+         annotation.masks.capacity_bytes < static_cast<std::size_t>(queries.numel() * h * w) * logits.element_size())
+      throw std::invalid_argument("RF-DETR selected mask logits exceed retained storage");
+     auto target = torch::from_blob(reinterpret_cast<void*>(annotation.masks.address), {queries.numel(), h, w}, logits.options());
+     at::index_select_out(target, logits.squeeze(0), 0, queries);
+     annotation.masks_available = true;
     } else if (selected.mask_logits)
      processed.masks = materialize_selected_masks(*selected.mask_logits, selected.query_indices, region.height, region.width);
     auto scores = processed.scores[0];

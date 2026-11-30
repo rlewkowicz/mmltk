@@ -14,23 +14,21 @@ mmltk_register_ordinary_sources(
     live_capture.cpp
     live_types.cpp
     live_analysis_product.cpp
-    live_device_types.cpp
     live_state_signal.cpp
     workspace_frame_signal.cpp
     manual_overlay_document.cpp
-    live_frame_fanout.cpp
     live_raw_frame_cache.cpp
     screen_frame_transfer.cu
 )
 mmltk_register_retained_module_importers(mmltk_backend_media_live
-    screen_frame_transfer.cpp live_analyzer_worker.cpp live_compositor.cpp live_manual_overlay_worker.cpp live_processing.cpp live_session_controller.cpp live_video_ingress.cpp)
+    live_device_types.cpp screen_frame_transfer.cpp live_analyzer_worker.cpp live_compositor.cpp live_manual_overlay_worker.cpp live_processing.cpp live_session_controller.cpp live_video_ingress.cpp)
 mmltk_register_private_headers(
     mmltk_backend_media_live
     detail/live_analyzer_worker.h
     detail/analysis_frame.h
     detail/live_compositor_owner.h
     detail/live_device_types.h
-    detail/live_frame_fanout.h
+    detail/live_raw_frame_cache.h
     detail/live_manual_overlay_worker.h
     detail/live_output_callback_lifetime.h
     detail/live_physical_retirement.h
@@ -105,7 +103,8 @@ function(mmltk_add_backend_media_live_tests)
         "LINKER:--wrap=cudaEventSynchronize" "LINKER:--wrap=cudaEventDestroy"
         "LINKER:--wrap=cudaGraphicsGLRegisterImage" "LINKER:--wrap=cudaGraphicsUnregisterResource"
         "LINKER:--wrap=eglMakeCurrent" "LINKER:--wrap=eglGetProcAddress"
-        "LINKER:--wrap=glCheckFramebufferStatus" "LINKER:--wrap=cuMemHostRegister_v2")
+        "LINKER:--wrap=glCheckFramebufferStatus" "LINKER:--wrap=cudaLaunchHostFunc" "LINKER:--wrap=cudaStreamSynchronize"
+        "LINKER:--wrap=cuMemHostRegister_v2" "LINKER:--wrap=cudaMallocPitch")
     catch_discover_tests(
         mmltk_backend_media_live_tests
         TEST_PREFIX "backend::media::live::"

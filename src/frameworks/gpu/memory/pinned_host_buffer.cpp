@@ -47,9 +47,9 @@ PinnedHostBuffer::~PinnedHostBuffer() noexcept {
  if (!state_->registered || state_->unsafe) return;
  static_cast<void>(Release(true));
 }
-void PinnedHostBuffer::Retain() noexcept {
+void PinnedHostBuffer::Quarantine(cudaError_t failure) noexcept {
  state_->unsafe = true;
- if (retention_->lease) std::move(retention_->lease).Install(TerminalCudaCustody::Share(std::shared_ptr<State>{state_}), cudaErrorUnknown);
+ if (retention_->lease) std::move(retention_->lease).Install(TerminalCudaCustody::Share(std::shared_ptr<State>{state_}), failure);
 }
 std::unique_ptr<PinnedHostBuffer> PinnedHostBuffer::ForCurrentDevice(bool portable, std::shared_ptr<TerminalCudaRetirementOwner> retirement, Operations operations) {
  CUcontext context{};
@@ -75,7 +75,7 @@ bool PinnedHostBuffer::Grow(std::size_t bytes, bool permit_refusal) {
   throw;
  }
  CUresult registered = CUDA_SUCCESS;
- CudaContextScope scope({&replacement, [](void* owner) noexcept { static_cast<PinnedHostBuffer*>(owner)->Retain(); }}, operations_.context);
+ CudaContextScope scope({&replacement, [](void* owner) noexcept { static_cast<PinnedHostBuffer*>(owner)->Quarantine(cudaErrorUnknown); }}, operations_.context);
  scope.Run([&] {
   scope.Select(state_->context);
   registered = registration_(replacement.data(), replacement.capacity_bytes(), state_->portable ? CU_MEMHOSTREGISTER_PORTABLE : 0);
@@ -114,12 +114,12 @@ CUresult PinnedHostBuffer::Release(bool synchronize) noexcept {
   return CUDA_SUCCESS;
  }
  if (!retention_->terminal->admission_open()) {
-  Retain();
+  Quarantine(cudaErrorUnknown);
   return CUDA_ERROR_UNKNOWN;
  }
  CUresult result = CUDA_SUCCESS;
  try {
-  CudaContextScope scope({this, [](void* owner) noexcept { static_cast<PinnedHostBuffer*>(owner)->Retain(); }}, operations_.context);
+  CudaContextScope scope({this, [](void* owner) noexcept { static_cast<PinnedHostBuffer*>(owner)->Quarantine(cudaErrorUnknown); }}, operations_.context);
   scope.Run([&] {
    scope.Select(state_->context);
    if (synchronize) result = operations_.synchronize(operations_.context.context);
@@ -131,7 +131,7 @@ CUresult PinnedHostBuffer::Release(bool synchronize) noexcept {
   });
  } catch (...) { result = CUDA_ERROR_UNKNOWN; }
  if (result != CUDA_SUCCESS) {
-  Retain();
+  Quarantine(static_cast<cudaError_t>(result));
   return result;
  }
  state_->memory.reset();

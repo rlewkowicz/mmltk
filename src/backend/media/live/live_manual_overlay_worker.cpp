@@ -38,7 +38,7 @@ LiveManualOverlayWorker::LiveManualOverlayWorker(ManualOverlayDocument& document
  const std::uint32_t maximum_instances, const LiveManualOverlayUploadLimits upload_limits, LivePhysicalCudaContext cuda)
     : document_(document),
       cuda_(std::move(cuda)),
-      slots_(count == 0U ? nullptr : std::make_unique<Slot[]>(count)),
+      slots_(count == 0U ? nullptr : std::make_shared<Slot[]>(count)),
       slot_count_(count),
       width_(width),
       height_(height),
@@ -51,17 +51,12 @@ LiveManualOverlayWorker::LiveManualOverlayWorker(ManualOverlayDocument& document
   for (std::uint32_t index = 0U; index < count; ++index) {
    Slot& slot = slots_[index];
    slot.index = index;
-   slot.owner = this;
+   slot.completed = ready_;
    slot.packed = std::make_unique<PackedInstance[]>(maximum_instances);
    if (scope.Allocation(cudaStreamCreateWithFlags(&slot.stream, cudaStreamNonBlocking)) != cudaSuccess) throw std::runtime_error("create Live manual-overlay stream");
    if (scope.Allocation(cudaEventCreateWithFlags(&slot.ready, cudaEventDisableTiming)) != cudaSuccess) throw std::runtime_error("create Live manual-overlay event");
    if (scope.Allocation(cudaMallocPitch(reinterpret_cast<void**>(&slot.rgba), &slot.pitch, static_cast<std::size_t>(width) * 4U, height)) != cudaSuccess)
     throw std::runtime_error("allocate Live manual-overlay slot");
-   allocate_upload(slot.masks, upload_limits.mask_bytes, scope);
-   allocate_upload(slot.runs, upload_limits.run_values * sizeof(std::uint32_t), scope);
-   allocate_upload(slot.points, upload_limits.point_values * sizeof(int), scope);
-   allocate_upload(slot.edges, upload_limits.edge_values * sizeof(std::uint32_t), scope);
-   allocate_upload(slot.brush, upload_limits.brush_values * sizeof(int), scope);
   }
  } catch (...) {
   destroy();
@@ -77,25 +72,31 @@ void LiveManualOverlayWorker::ScrubProduct(Slot& slot) noexcept {
 }
 void LiveManualOverlayWorker::publish_slot(Slot& slot, const SlotState published) noexcept {
  // CLEANUP-IGNORE: Publication already uses the shared slot helper; the adjacent stop functions settle different product resources.
- publish_latest_live_owner_slot(latest_, slot.index, slot.state, published, [&slot] noexcept { ScrubProduct(slot); });
+ if (published_.slot == static_cast<int>(slot.index)) published_.slot = -1;
+ publish_live_owner_slot(slot.state, published, [&slot] noexcept { ScrubProduct(slot); });
 }
 void LiveManualOverlayWorker::stop() noexcept {
  // CLEANUP-IGNORE: Admission closure precedes distinct analysis-slot and overlay-generation retirement; the partial prefix is not a shared shutdown owner.
  close_admission();
  if (slots_ == nullptr) return;
- latest_.store(-1, std::memory_order_release);
- published_generation_.store(0U, std::memory_order_release);
+ published_ = {};
  consumed_generation_ = 0;
  auto scope = cuda_.scope();
  retire_live_slots(scope, slots_.get(), slot_count_, [this](Slot& slot, const SlotState published) noexcept { publish_slot(slot, published); });
 }
 LiveManualOverlayWorker::SlotReservation LiveManualOverlayWorker::reserve() noexcept { return {reserve_live_slot(slots_.get(), slot_count_).slot}; }
-void LiveManualOverlayWorker::allocate_upload(UploadStorage& storage, const std::size_t bytes, LiveCudaCommandScope& scope) {
- if (bytes == 0U) throw std::invalid_argument("Live manual-overlay upload storage cannot be empty");
- storage.storage = mmltk::frameworks::gpu::PinnedHostBuffer::ForCurrentDevice();
- scope.PreparePinned(*storage.storage, bytes);
- storage.host = storage.storage->data();
- if (scope.Allocation(cudaMalloc(reinterpret_cast<void**>(&storage.device), bytes)) != cudaSuccess) throw std::runtime_error("allocate Live manual-overlay upload storage");
+bool LiveManualOverlayWorker::ensure_upload(UploadStorage& storage, const std::size_t bytes, LiveCudaCommandScope& scope) {
+ if (bytes == 0U) return true;
+ if (!storage.storage) storage.storage = gpu::PinnedHostBuffer::ForCurrentDevice();
+ if (bytes > storage.storage->capacity_bytes() && scope.Record(static_cast<cudaError_t>(storage.storage->ReleaseSettled())) != cudaSuccess) return false;
+ if (!storage.storage->try_ensure_bytes(bytes)) return false;
+ if (bytes <= storage.device_capacity) return true;
+ const auto allocation = storage.device.AllocateCandidate([bytes](CUdeviceptr& device) { return cudaMalloc(reinterpret_cast<void**>(&device), bytes); });
+ if (allocation.failure == cudaErrorMemoryAllocation || scope.Record(allocation.failure) != cudaSuccess) return false;
+ const auto promoted = storage.device.PromoteCandidate([](CUdeviceptr device) { return cudaFree(reinterpret_cast<void*>(device)); });
+ if (scope.Record(promoted.failure) != cudaSuccess) return false;
+ storage.device_capacity = bytes;
+ return true;
 }
 LiveManualOverlayWorker::PrepareResult LiveManualOverlayWorker::prepare_uploads(const ManualOverlayDocumentSnapshot& snapshot, Slot& slot, std::size_t* instance_count_out) {
  if (instance_count_out == nullptr || snapshot.interaction_instances.size() > std::numeric_limits<std::size_t>::max() - snapshot.instances.size()) return PrepareResult::Refused;
@@ -157,10 +158,18 @@ LiveManualOverlayWorker::PrepareResult LiveManualOverlayWorker::prepare_uploads(
   }
  }
  if (snapshot.selected_instance.has_value() && *snapshot.selected_instance >= snapshot.instances.size()) return PrepareResult::Refused;
- auto* masks = static_cast<std::uint8_t*>(slot.masks.host);
- auto* runs = static_cast<std::uint32_t*>(slot.runs.host);
- auto* points = static_cast<int*>(slot.points.host);
- auto* edges = static_cast<std::uint32_t*>(slot.edges.host);
+ auto scope = cuda_.scope();
+ if (!scope) return PrepareResult::CudaFailure;
+ const auto brush_bytes = snapshot.renderer_mode != SemanticRenderer::Iced && snapshot.brush_preview ? kManualOverlayBrushValueCount * sizeof(int) : 0;
+ if (!ensure_upload(slot.masks, mask_bytes_total, scope) || !ensure_upload(slot.runs, run_values_total * sizeof(std::uint32_t), scope) ||
+     !ensure_upload(slot.points, point_values_total * sizeof(int), scope) || !ensure_upload(slot.edges, edge_values_total * sizeof(std::uint32_t), scope) ||
+     !ensure_upload(slot.brush, brush_bytes, scope))
+  return scope ? PrepareResult::Refused : PrepareResult::CudaFailure;
+ const auto host = [](const UploadStorage& buffer) { return buffer.storage ? buffer.storage->data() : nullptr; };
+ auto* masks = static_cast<std::uint8_t*>(host(slot.masks));
+ auto* runs = static_cast<std::uint32_t*>(host(slot.runs));
+ auto* points = static_cast<int*>(host(slot.points));
+ auto* edges = static_cast<std::uint32_t*>(host(slot.edges));
  for (std::size_t index = 0U; index < instance_count; ++index) {
   // CLEANUP-IGNORE: This enabled-instance prefix belongs to separate packing and rendering passes with different storage and failure behavior.
   const ManualOverlayInstance& instance = instance_at(snapshot, index);
@@ -194,12 +203,10 @@ LiveManualOverlayWorker::PrepareResult LiveManualOverlayWorker::prepare_uploads(
    }
   }
  }
- auto scope = cuda_.scope();
- if (!scope) return PrepareResult::CudaFailure;
  cudaError_t status = cudaSuccess;
  const auto upload = [&](const UploadStorage& storage, const std::size_t bytes) {
   if (status != cudaSuccess || bytes == 0U) return;
-  status = scope.Record(cudaMemcpyAsync(reinterpret_cast<void*>(storage.device), storage.host, bytes, cudaMemcpyHostToDevice, slot.stream));
+  status = scope.Record(cudaMemcpyAsync(reinterpret_cast<void*>(storage.device.active()), storage.storage->data(), bytes, cudaMemcpyHostToDevice, slot.stream));
  };
  upload(slot.masks, mask_bytes_total);
  upload(slot.runs, run_values_total * sizeof(std::uint32_t));
@@ -227,12 +234,12 @@ bool LiveManualOverlayWorker::render_snapshot(const ManualOverlayDocumentSnapsho
   if (mask_bytes != 0U && instance.mask.size() == mask_bytes) {
    status = scope.Record(raster::raster_mask_rgba(
     {.overlay = {offset_rgba(slot.rgba, slot.pitch, instance.mask_region), slot.pitch, static_cast<int>(instance.mask_region.width), static_cast<int>(instance.mask_region.height)},
-     .mask = reinterpret_cast<const std::uint8_t*>(slot.masks.device + packed.mask_offset),
+     .mask = reinterpret_cast<const std::uint8_t*>(slot.masks.device.active() + packed.mask_offset),
      .color = {color[0], color[1], color[2], alpha},
      .stream = slot.stream}));
    has_content = true;
   } else if (mask_bytes != 0U && !instance.mask_runs.empty()) {
-   const auto* run_pairs = reinterpret_cast<const std::uint32_t*>(slot.runs.device + packed.run_value_offset * sizeof(std::uint32_t));
+   const auto* run_pairs = reinterpret_cast<const std::uint32_t*>(slot.runs.device.active() + packed.run_value_offset * sizeof(std::uint32_t));
    if (packed.deferred_mask_projection.has_value()) {
     const auto& projection = *packed.deferred_mask_projection;
     status = scope.Record(static_cast<cudaError_t>(annotation::draw_deferred_manual_mask_runs_rgba_pitched(projection.mapping, offset_rgba(slot.rgba, slot.pitch, instance.mask_region), slot.pitch,
@@ -251,7 +258,7 @@ bool LiveManualOverlayWorker::render_snapshot(const ManualOverlayDocumentSnapsho
   if (snapshot.renderer_mode != SemanticRenderer::Iced && instance.polyline_points.size() >= 2U && status == cudaSuccess) {
    status = scope.Record(raster::raster_polyline_rgba(
     {.overlay = target,
-     .points = {reinterpret_cast<const int*>(slot.points.device + packed.polyline_value_offset * sizeof(int)), static_cast<int>(instance.polyline_points.size())},
+     .points = {reinterpret_cast<const int*>(slot.points.device.active() + packed.polyline_value_offset * sizeof(int)), static_cast<int>(instance.polyline_points.size())},
      .closed = instance.polyline_closed,
      .color = {color[0], color[1], color[2]},
      .thickness = thickness,
@@ -261,8 +268,8 @@ bool LiveManualOverlayWorker::render_snapshot(const ManualOverlayDocumentSnapsho
   if (snapshot.renderer_mode != SemanticRenderer::Iced && !instance.skeleton_edges.empty() && !instance.points.empty() && status == cudaSuccess) {
    status = scope.Record(raster::raster_skeleton_rgba(
     {.overlay = target,
-     .points = {reinterpret_cast<const int*>(slot.points.device + packed.point_value_offset * sizeof(int)), static_cast<int>(instance.points.size())},
-     .edges = {reinterpret_cast<const std::uint32_t*>(slot.edges.device + packed.edge_value_offset * sizeof(std::uint32_t)), static_cast<int>(instance.skeleton_edges.size())},
+     .points = {reinterpret_cast<const int*>(slot.points.device.active() + packed.point_value_offset * sizeof(int)), static_cast<int>(instance.points.size())},
+     .edges = {reinterpret_cast<const std::uint32_t*>(slot.edges.device.active() + packed.edge_value_offset * sizeof(std::uint32_t)), static_cast<int>(instance.skeleton_edges.size())},
      .color = {color[0], color[1], color[2]},
      .thickness = thickness,
      .stream = slot.stream}));
@@ -273,7 +280,7 @@ bool LiveManualOverlayWorker::render_snapshot(const ManualOverlayDocumentSnapsho
   if (snapshot.renderer_mode != SemanticRenderer::Iced && !instance.points.empty() && status == cudaSuccess) {
    status = scope.Record(raster::raster_points_rgba(
     {.overlay = target,
-     .points = {reinterpret_cast<const int*>(slot.points.device + packed.point_value_offset * sizeof(int)), static_cast<int>(instance.points.size())},
+     .points = {reinterpret_cast<const int*>(slot.points.device.active() + packed.point_value_offset * sizeof(int)), static_cast<int>(instance.points.size())},
      .radius = radius,
      .color = {color[0], color[1], color[2], instance.style.has_value() ? instance.style->alpha : std::uint8_t{240U}},
      .stream = slot.stream}));
@@ -302,18 +309,18 @@ bool LiveManualOverlayWorker::render_snapshot(const ManualOverlayDocumentSnapsho
  }
  if (status == cudaSuccess && snapshot.renderer_mode != SemanticRenderer::Iced && snapshot.brush_preview.has_value()) {
   const ManualOverlayBrushPreview& brush = *snapshot.brush_preview;
-  auto* host = static_cast<int*>(slot.brush.host);
+  auto* host = static_cast<int*>(slot.brush.storage->data());
   const double brush_radius = static_cast<double>(std::max(1, brush.radius));
   for (std::size_t index = 0; index < kManualOverlayBrushSegments; ++index) {
    const double theta = kTwoPi * static_cast<double>(index) / static_cast<double>(kManualOverlayBrushSegments);
    host[index * 2] = static_cast<int>(std::lround(static_cast<double>(brush.capture_x) + std::cos(theta) * brush_radius));
    host[index * 2 + 1] = static_cast<int>(std::lround(static_cast<double>(brush.capture_y) + std::sin(theta) * brush_radius));
   }
-  status = scope.Record(cudaMemcpyAsync(reinterpret_cast<void*>(slot.brush.device), slot.brush.host, kManualOverlayBrushValueCount * sizeof(int), cudaMemcpyHostToDevice, slot.stream));
+  status = scope.Record(cudaMemcpyAsync(reinterpret_cast<void*>(slot.brush.device.active()), slot.brush.storage->data(), kManualOverlayBrushValueCount * sizeof(int), cudaMemcpyHostToDevice, slot.stream));
   if (status == cudaSuccess)
    status = scope.Record(raster::raster_polyline_rgba(
     {.overlay = target,
-     .points = {reinterpret_cast<const int*>(slot.brush.device), kManualOverlayBrushSegments},
+     .points = {reinterpret_cast<const int*>(slot.brush.device.active()), kManualOverlayBrushSegments},
      .closed = true,
      .color = {brush.erase ? std::uint8_t{255U} : std::uint8_t{128U}, brush.erase ? std::uint8_t{128U} : std::uint8_t{255U}, brush.erase ? std::uint8_t{128U} : std::uint8_t{170U}},
      .thickness = 2,
@@ -325,6 +332,15 @@ bool LiveManualOverlayWorker::render_snapshot(const ManualOverlayDocumentSnapsho
 }
 bool LiveManualOverlayWorker::render_pending() {
  if (!running_.load(std::memory_order_acquire)) return false;
+ for (std::uint32_t i = 0; i < slot_count_; ++i) {
+  auto& slot = slots_[i];
+  if (!slot_state_is(slot.state, SlotState::Completing)) continue;
+  if (slot.generation > published_.generation) {
+   published_ = {static_cast<int>(i), slot.generation};
+   publish_live_slot_state(slot.state, SlotState::Published);
+  } else publish_slot(slot, SlotState::Free);
+ }
+
  const auto snapshot = document_.snapshot_if_changed(consumed_generation_);
  if (snapshot == nullptr) return false;
  const SlotReservation reservation = reserve();
@@ -362,37 +378,28 @@ bool LiveManualOverlayWorker::render_pending() {
 }
 void CUDART_CB LiveManualOverlayWorker::RenderComplete(void* context) noexcept {
  auto& slot = *static_cast<Slot*>(context);
- if (slot.owner->running_.load(std::memory_order_acquire)) {
-  publish_live_slot_state(slot.state, SlotState::Published);
-  std::uint64_t current = slot.owner->published_generation_.load(std::memory_order_acquire);
-  while (slot.generation > current && !slot.owner->published_generation_.compare_exchange_weak(current, slot.generation, std::memory_order_acq_rel, std::memory_order_acquire)) {}
-  if (slot.generation > current) slot.owner->latest_.store(static_cast<int>(slot.index), std::memory_order_release);
- } else {
-  slot.owner->publish_slot(slot, SlotState::Free);
- }
- // CLEANUP-IGNORE: This overlay acquisition transfers custody of an overlay-specific slot and view.
- slot.owner->ready_.notify();
+ if (transition_slot_state(slot.state, SlotState::Uploading, SlotState::Completing)) slot.completed->notify();
 }
-bool LiveManualOverlayWorker::try_acquire_latest(OverlayView* output) {
+bool LiveManualOverlayWorker::try_acquire(Revision revision, OverlayView* output) {
  // CLEANUP-IGNORE: Published-slot lookup precedes distinct raw-frame and overlay lease construction; slot-state transition is already shared.
  if (output == nullptr) return false;
- const int index = latest_.load(std::memory_order_acquire);
- if (index < 0 || index >= static_cast<int>(slot_count_)) return false;
+ const int index = revision.slot;
+ if (index < 0 || index >= static_cast<int>(slot_count_) || published_.slot != index) return false;
  Slot& slot = slots_[static_cast<std::uint32_t>(index)];
- if (!transition_slot_state(slot.state, SlotState::Published, SlotState::Acquired)) return false;
+ if (slot.generation != revision.generation || !transition_slot_state(slot.state, SlotState::Published, SlotState::Acquired)) return false;
  *output = {
-  .slot = slot.index, .frame = {}, .rgba = slot.rgba, .pitch_bytes = slot.pitch, .width = width_, .height = height_, .ready = slot.ready, .stream = slot.stream, .has_content = slot.has_content
+  .custody = {slots_, &slot}, .generation = slot.generation, .slot = slot.index, .frame = {}, .rgba = slot.rgba, .pitch_bytes = slot.pitch, .width = width_, .height = height_, .ready = slot.ready, .stream = slot.stream, .has_content = slot.has_content
  };
  return true;
 }
-void LiveManualOverlayWorker::release(const std::uint32_t index) noexcept {
+void LiveManualOverlayWorker::release(const std::uint32_t index, bool notify) noexcept {
  if (index >= slot_count_) {
   cuda_.Record(cudaErrorUnknown);
   return;
  }
  Slot& slot = slots_[index];
  if (running_.load(std::memory_order_acquire) && transition_slot_state(slot.state, SlotState::Acquired, SlotState::Published)) {
-  ready_.notify();
+  if (notify) ready_->notify();
   return;
  }
  if (!claim_live_slot(slot.state, SlotState::Acquired)) {
@@ -400,32 +407,35 @@ void LiveManualOverlayWorker::release(const std::uint32_t index) noexcept {
   return;
  }
  publish_slot(slot, SlotState::Free);
- ready_.notify();
+ ready_->notify();
 }
 void LiveManualOverlayWorker::terminalize(const std::uint32_t index) noexcept {
  Slot* const slot = index < slot_count_ ? &slots_[index] : nullptr;
  // CLEANUP-IGNORE: Slot claiming is already shared; analysis and manual-overlay owners retain their distinct terminal publication and notification effects.
  if (!claim_acquired_live_slot(slot == nullptr ? nullptr : &slot->state, cuda_)) return;
  publish_slot(*slot, SlotState::Terminal);
- ready_.notify();
+ ready_->notify();
 }
-void LiveManualOverlayWorker::set_ready_listener(std::function<void()> listener) { ready_.set_listener(std::move(listener)); }
+void LiveManualOverlayWorker::set_ready_listener(std::function<void()> listener) { ready_->set_listener(std::move(listener)); }
 void LiveManualOverlayWorker::release_upload(UploadStorage& storage) noexcept {
  auto scope = cuda_.scope();
  if (storage.storage) {
-  cuda_.Record(static_cast<cudaError_t>(storage.storage->Release()));
+  cuda_.Record(static_cast<cudaError_t>(storage.storage->ReleaseSettled()));
   storage.storage.reset();
-  storage.host = nullptr;
  }
- if (storage.device != 0U) {
-  if (scope) free_live_cuda_allocation(scope, storage.device);
-  storage.device = 0U;
- }
+ if (scope) static_cast<void>(scope.Record(storage.device.ReleaseAll([](CUdeviceptr device) { return cudaFree(reinterpret_cast<void*>(device)); }).failure));
 }
 void LiveManualOverlayWorker::destroy() noexcept {
  if (slots_ == nullptr) return;
  stop();
  auto scope = cuda_.scope();
+ ready_->set_listener({});
+ for (std::uint32_t index = 0; index < slot_count_; ++index) {
+  if (!scope || slot_state_is(slots_[index].state, SlotState::Terminal)) {
+   std::move(custody_).Install(gpu::TerminalCudaCustody::Share(std::move(slots_)), scope.status() == cudaSuccess ? cudaErrorUnknown : scope.status());
+   return;
+  }
+ }
  for (std::uint32_t index = 0U; index < slot_count_; ++index) {
   Slot& slot = slots_[index];
   release_upload(slot.masks);

@@ -1,3 +1,4 @@
+#include "src/test_support/console_output.h"
 #include "src/frameworks/gpu/runtime/system_image_runtime.h"
 #include "src/controller/presentation/tests/support/visual_runtime_fixture.h"
 #include "src/controller/subsystems/live/tests/support/live_system_fixture.h"
@@ -187,6 +188,7 @@ struct ControlledLiveCapture final {
  bool result = true;
  std::function<void()> after_capture;
  std::function<void(std::shared_ptr<const LiveAnalysisConfiguration>, std::stop_token)> on_start;
+ std::atomic_bool model_failed{false};
  std::atomic_size_t stops{0};
  mmltk::backend::media::capture::Status stop_status = mmltk::backend::media::capture::Status::Ok();
  std::function<void(media::LiveAnalysisProduct&, std::uint64_t)> fill_analysis;
@@ -206,6 +208,7 @@ void start_camera_frame(LiveSystem& live, ControlledLiveCapture& state, VisualEx
 }
 class ControlledLiveAlgorithm : public CameraTestAlgorithm {
 public:
+ LiveModelState ModelState() const override { return state_->model_failed ? LiveModelState{LiveModelPhase::Failed, "provider admission failed"} : LiveModelState{}; }
  explicit ControlledLiveAlgorithm(std::shared_ptr<ControlledLiveCapture> state) : state_(std::move(state)) {}
  void Start(const LiveStart& request, std::shared_ptr<const LiveAnalysisConfiguration> configuration, std::stop_token stop) override {
   CameraTestAlgorithm::Start(request, configuration, stop);
@@ -283,7 +286,7 @@ TEST_CASE("Live captures immutable prepared Predict settings and cancels partial
  std::mutex admitted_mutex;
  std::shared_ptr<const LiveAnalysisConfiguration> admitted;
  std::stop_token admitted_stop;
- std::atomic_bool entered{false}, fail_start{false}, failed{false};
+ std::atomic_bool entered{false}, failed{false};
  state->on_start = [&](std::shared_ptr<const LiveAnalysisConfiguration> configuration, std::stop_token stop) {
   {
    std::scoped_lock lock(admitted_mutex);
@@ -292,7 +295,6 @@ TEST_CASE("Live captures immutable prepared Predict settings and cancels partial
   }
   entered = true;
   events.Advance();
-  if (fail_start) throw LiveProviderAdmissionFailure("requested settled provider admission failure");
  };
  LiveSystem live{
   kDevice, RuntimeFactory(0, backend, mmltk::frameworks::gpu::ImageProductLayout::CleanAndSemantic, [state] { return std::make_unique<ControlledLiveAlgorithm>(state); }, 2),
@@ -345,20 +347,23 @@ TEST_CASE("Live captures immutable prepared Predict settings and cancels partial
   std::scoped_lock lock(admitted_mutex);
   CHECK(admitted_stop.stop_requested());
  }
- fail_start = true;
+ state->model_failed = true;
  const auto stops = state->stops.load();
  start();
  REQUIRE(events.Wait([&] { return failed.load(); }));
- CHECK(state->stops > stops);
- CHECK(live.snapshot().frame == retained.frame);
- CHECK(live.snapshot().document == retained.document);
+ CHECK(state->stops == stops);
+ REQUIRE(events.Wait([&]{ return live.snapshot().completed_frames > retained.completed_frames; }));
+ CHECK(live.snapshot().running);
+ CHECK(live.snapshot().model_phase == LiveModelPhase::Failed);
+ stop();
+ const auto last_raw = live.snapshot();
  {
   std::scoped_lock lock(admitted_mutex);
   CHECK(admitted->request.threshold == 1.F);
  }
  CHECK(read.valid());
  read = {};
- fail_start = false;
+ state->model_failed = false;
  state->on_start = [&](std::shared_ptr<const LiveAnalysisConfiguration>, std::stop_token cancellation) {
   entered = true;
   events.Advance();
@@ -371,8 +376,8 @@ TEST_CASE("Live captures immutable prepared Predict settings and cancels partial
  start();
  stop();
  CHECK(live.snapshot().completed_frames == completed);
- CHECK(live.snapshot().frame == retained.frame);
- CHECK(live.snapshot().document == retained.document);
+ CHECK(live.snapshot().frame == last_raw.frame);
+ CHECK(live.snapshot().document == last_raw.document);
  const auto before_refusal = live.snapshot();
  entered = false;
  edit("workflows.predict.request.onnx_path", mmltk::frameworks::serialization::wire::FlatValue::text("/tmp/unprepared.onnx", mmltk::frameworks::reflection::kMaximumPathBytes).value());
@@ -886,6 +891,7 @@ TEST_CASE("Live monitor selection responds to Stop, navigation and replacement b
  });
  const testsupport::ScopedTestCleanup shutdown([&] { live.Shutdown(); });
  live.SetInputPeer(1);
+ testsupport::console_output::ScopedStderrCapture console;
  const auto selecting = live.Start({});
  REQUIRE(selecting.running);
  CHECK(selecting.capture.mode == LiveCaptureMode::Selecting);
@@ -895,6 +901,8 @@ TEST_CASE("Live monitor selection responds to Stop, navigation and replacement b
   REQUIRE(events.Wait([&] { return !live.snapshot().running; }, 12s));
   CHECK(live.snapshot().completed_frames == 0);
   CHECK(desktop.wait_for_close());
+  live.Shutdown();
+  CHECK(console.finish().find("fatal: Live capture:") == std::string::npos);
   return;
  }
  if (departure == Departure::Navigate) CHECK(live.CancelCropEdit().crop_pending);
@@ -906,6 +914,12 @@ TEST_CASE("Live monitor selection responds to Stop, navigation and replacement b
  if (denied) {
   REQUIRE(events.Wait([&] { return !live.snapshot().running; }, 12s));
   CHECK(live.snapshot().capture.mode == LiveCaptureMode::Failed);
+  live.Shutdown();
+  const auto output = console.finish();
+  const auto first = output.find("fatal: Live capture:");
+  REQUIRE(first != std::string::npos);
+  CHECK(output.find("ScreenCast Start response", first) != std::string::npos);
+  CHECK(output.find("fatal: Live capture:", first + 1) == std::string::npos);
   std::scoped_lock lock(failures);
   CHECK(failure.find("ScreenCast Start response") != std::string::npos);
   return;

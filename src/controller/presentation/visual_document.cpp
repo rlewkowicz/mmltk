@@ -133,7 +133,8 @@ void project_spatial_members(T& value, const PointProjection projection) {
  }
 }
 }  // namespace
-contracts::AnnotationSceneContent materialize_visual_document(const VisualDocument& document, const VisualExtent extent, VisualRegion crop, VisualExtent target) {
+contracts::AnnotationSceneContent materialize_visual_document(const VisualDocument& document, const VisualExtent extent, VisualRegion crop, VisualExtent target, VisualDocument::MaskScratch* scratch) {
+ VisualDocument::MaskScratch local_scratch;
  if (!crop.valid()) crop = {.width = extent.width, .height = extent.height};
  if (!extent.valid() || crop.x > extent.width || crop.y > extent.height || crop.width > extent.width - crop.x || crop.height > extent.height - crop.y ||
      crop.width > std::numeric_limits<std::uint16_t>::max() || crop.height > std::numeric_limits<std::uint16_t>::max())
@@ -177,7 +178,7 @@ contracts::AnnotationSceneContent materialize_visual_document(const VisualDocume
   if (!std::ranges::all_of(bounds, [](float value) { return std::isfinite(value) && value >= 0 && value <= 1; }) || bounds[0] > bounds[2] || bounds[1] > bounds[3])
    throw contracts::InvalidIntentError("Annotation mask bounds are invalid");
   if (bounds[0] == bounds[2] || bounds[1] == bounds[3]) continue;
-  if (!document.mask_contains) throw contracts::InvalidIntentError("Annotation mask support is unavailable");
+  if (!document.read_mask) throw contracts::InvalidIntentError("Annotation mask support is unavailable");
   const auto coordinate = [](std::uint32_t pixel, std::uint32_t offset, std::uint32_t size, std::uint32_t output, std::uint32_t full) {
    return (static_cast<float>(offset) + std::floor(static_cast<float>(pixel) * static_cast<float>(size) / static_cast<float>(output)) + 0.5F) / static_cast<float>(full);
   };
@@ -191,6 +192,9 @@ contracts::AnnotationSceneContent materialize_visual_document(const VisualDocume
   };
   const auto [first_x, last_x] = interval(bounds[0], bounds[2], crop.x, crop.width, target.width, extent.width);
   const auto [first_y, last_y] = interval(bounds[1], bounds[3], crop.y, crop.height, target.height, extent.height);
+  if (first_x == last_x || first_y == last_y) continue;
+  const auto read = document.read_mask(index, scratch ? *scratch : local_scratch);
+  if (!read) throw contracts::InvalidIntentError("Annotation mask instance is unavailable");
   for (auto y = first_y; y < last_y; ++y) {
    const auto normalized_y = coordinate(y, crop.y, crop.height, target.height, extent.height);
    auto run_start = last_x;
@@ -200,7 +204,8 @@ contracts::AnnotationSceneContent materialize_visual_document(const VisualDocume
     ++total_runs;
    };
    for (auto x = first_x; x < last_x; ++x) {
-    const bool supported = document.mask_contains(index, coordinate(x, crop.x, crop.width, target.width, extent.width), normalized_y);
+    const auto normalized_x = coordinate(x, crop.x, crop.width, target.width, extent.width);
+    const bool supported = read(normalized_x, normalized_y);
     if (supported && run_start == last_x) run_start = x;
     if (!supported && run_start != last_x) {
      append(x);

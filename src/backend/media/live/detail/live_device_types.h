@@ -7,9 +7,12 @@
 #include <cuda.h>
 #include <cuda_runtime_api.h>
 #include <atomic>
+#include <mutex>
+#include "src/frameworks/gpu/cuda/terminal_cuda_retirement_owner.h"
 #include <cstddef>
 #include <cstdint>
 #include <optional>
+#include <memory>
 #include <new>
 #include <span>
 #include <utility>
@@ -31,6 +34,35 @@ extern thread_local ActiveLiveCudaContext active_live_cuda_context;
 // Immutable projection of the one physical Live owner's command identity and
 // CUDA device. Satellites borrow this value; they cannot select another
 // device or become an independent failure authority.
+// Escaped input and result allocations carry their own release receipt. Closing
+// the run detaches its failure route before any later consumer can release.
+class LiveCudaReleaseStatus final {
+public:
+ explicit LiveCudaReleaseStatus(gpu::CudaDeviceOwner owner) : owner_(owner) {}
+ void detach() noexcept;
+ void record(cudaError_t) noexcept;
+private:
+ std::mutex mutex_;
+ gpu::CudaDeviceOwner owner_;
+ cudaError_t failure_ = cudaSuccess;
+};
+class LiveRetainedCudaStorage final {
+public:
+ struct Handles {
+  cudaStream_t stream{};
+  cudaEvent_t event{};
+  gpu::CudaHighWaterAllocation<void*> allocation;
+ };
+ LiveRetainedCudaStorage(int device, std::shared_ptr<LiveCudaReleaseStatus> status) : device_(device), status_(std::move(status)) {}
+ ~LiveRetainedCudaStorage() noexcept;
+ Handles& handles() noexcept { return *handles_; }
+private:
+ int device_;
+ std::shared_ptr<LiveCudaReleaseStatus> status_;
+ gpu::TerminalCudaRetirementOwner retirement_{1};
+ gpu::TerminalCudaRetirementLease custody_ = gpu::ReserveTerminalCudaLease(retirement_);
+ std::shared_ptr<Handles> handles_ = std::make_shared<Handles>();
+};
 class LivePhysicalCudaContext;
 class LiveCudaCommandScope final {
 public:
@@ -61,7 +93,8 @@ private:
 class LivePhysicalCudaContext final {
 public:
  LivePhysicalCudaContext() noexcept = default;
- LivePhysicalCudaContext(gpu::ResourceOwnerCommandBinding command, gpu::CudaDeviceOwner device, gpu::CudaDeviceApi api) noexcept;
+ LivePhysicalCudaContext(gpu::ResourceOwnerCommandBinding command, gpu::CudaDeviceOwner device, gpu::CudaDeviceApi api, std::shared_ptr<LiveCudaReleaseStatus> release = {});
+ [[nodiscard]] const std::shared_ptr<LiveCudaReleaseStatus>& release_status() const noexcept { return release_; }
  [[nodiscard]] bool valid() const noexcept;
  [[nodiscard]] int device() const noexcept;
  [[nodiscard]] LiveCudaCommandScope scope() const noexcept;
@@ -70,6 +103,7 @@ public:
   preparation.permit_capacity_refusal_ = true;
   return preparation;
  }
+ [[nodiscard]] gpu::ResourceOwnerCommandScope delegate(const gpu::ResourceOwnerCommandBinding& primary) const noexcept { return command_.EnterDelegated(primary); }
  void Record(cudaError_t status) const noexcept;
 
 private:
@@ -77,6 +111,7 @@ private:
  gpu::ResourceOwnerCommandBinding command_{};
  gpu::CudaDeviceOwner device_{};
  gpu::CudaDeviceApi api_{};
+ std::shared_ptr<LiveCudaReleaseStatus> release_;
  bool permit_capacity_refusal_ = false;
  friend class LiveCudaCommandScope;
 };
@@ -127,13 +162,7 @@ struct DeviceFrameView final : DeviceFrameMetadata {
  cudaStream_t stream = nullptr;
  [[nodiscard]] inline bool valid() const noexcept { return frame.valid() && capture_identity.valid() && pixels != 0U && pitch_bytes != 0U && width != 0U && height != 0U && ready != nullptr; }
 };
-struct DeviceFrameCopyTarget final {
- CUdeviceptr pixels = 0U;
- std::size_t pitch_bytes = 0U;
- cudaEvent_t ready = nullptr;
- cudaStream_t stream = nullptr;
-};
-[[nodiscard]] cudaError_t copy_device_frame(LiveCudaCommandScope&, const DeviceFrameView&, DeviceFrameCopyTarget) noexcept;
+using DeviceFrameLease = std::shared_ptr<const DeviceFrameView>;
 inline DeviceFrameMetadata DeviceFrameMetadata::Captured(const capture::FilledCaptureSlotLease& lease) noexcept {
  return {
   .frame = {lease.identity().session, lease.sequence()},
@@ -159,6 +188,8 @@ inline DeviceFrameView DeviceFrameMetadata::View(const std::uint32_t slot, const
  return view;
 }
 struct OverlayView final {
+ std::shared_ptr<const void> custody;
+ std::uint64_t generation{};
  std::uint32_t slot = 0U;
  LiveFrameId frame{};
  CUdeviceptr rgba = 0U;

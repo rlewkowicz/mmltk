@@ -1,6 +1,9 @@
 #include "live_analysis_product.h"
 #include "src/frameworks/gpu/memory/pinned_host_buffer.h"
 #include <algorithm>
+#include "src/backend/imaging/raster/mask_logits.h"
+#include "src/frameworks/gpu/cuda/cuda_device_scope.h"
+#include "src/frameworks/gpu/cuda/cuda_error.h"
 #include <cstring>
 #include <limits>
 #include <meta>
@@ -14,8 +17,8 @@ namespace runtime = mmltk::backend::ml::runtime;
 namespace {
 // Extents are bounded by the admitted frame, region and candidate capacities.
 constexpr std::size_t kMaximumBytes = std::numeric_limits<std::size_t>::max() - 7U;
-// Live's analyzer already admits at most this many candidates per region.
-constexpr std::size_t kMaximumValues = runtime::kMaximumAnalysisRegions;
+// Rendering uses signed candidate indexing.
+constexpr std::size_t kMaximumValues = std::numeric_limits<std::int32_t>::max();
 struct PinnedPages final {
  std::unique_ptr<mmltk::frameworks::gpu::PinnedHostBuffer> pages;
  std::shared_ptr<bool> settled;
@@ -30,7 +33,7 @@ std::shared_ptr<void> allocate_pages(std::size_t bytes, LiveAnalysisProduct::Sto
  auto owner = std::make_shared<PinnedPages>();
  owner->settled = settled;
  owner->pages = mmltk::frameworks::gpu::PinnedHostBuffer::ForCurrentDevice();
- owner->pages->ensure_bytes(bytes);
+ if (!owner->pages->try_ensure_bytes(bytes)) throw std::bad_alloc{};
  return {owner, owner->pages->data()};
 }
 cudaError_t copy_device(void* destination, const void* source, std::size_t bytes, std::uintptr_t stream) noexcept {
@@ -53,6 +56,45 @@ void visit_spans(LiveAnalysisRegion& region, Visitor&& visitor) {
  }
 }
 }  // namespace
+bool LiveMaskRead::contains(unsigned x, unsigned y, unsigned source_width, unsigned source_height) const noexcept {
+ if (!data || x >= source_width || y >= source_height) return false;
+ if (type != runtime::AnalysisElementType::Uint8) return imaging::raster::MaskLogits{data, width, height, type == runtime::AnalysisElementType::Float16}.contains(0,x,y,source_width,source_height);
+ return width == source_width && height == source_height && static_cast<const std::uint8_t*>(data)[std::size_t(y)*width+x] != 0;
+}
+namespace {
+const void* read_device_mask(int device, const void* source, std::size_t bytes, std::unique_ptr<frameworks::gpu::PinnedHostBuffer>& scratch) {
+ // Repeated restoration failure must take the visual worker failure route,
+ // even when a recoverable allocation refusal occurred first.
+ cudaError_t device_failure = cudaSuccess;
+ frameworks::gpu::CudaDeviceScope scope(frameworks::gpu::CudaDeviceOwner{device, &device_failure, [](void* context, cudaError_t status) noexcept {
+  *static_cast<cudaError_t*>(context) = status;
+ }});
+ try {
+  frameworks::gpu::ensure_cuda_ok(scope.status(), "select retained Live mask device");
+  if (!scratch) scratch = frameworks::gpu::PinnedHostBuffer::ForCurrentDevice();
+  if (bytes > scratch->capacity_bytes()) {
+   frameworks::gpu::ensure_cuda_driver_ok(scratch->ReleaseSettled(), "release prior mask scratch");
+   if (!scratch->try_ensure_bytes(bytes)) throw std::bad_alloc{};
+  }
+  frameworks::gpu::ensure_cuda_ok(cudaMemcpy(scratch->data(), source, bytes, cudaMemcpyDeviceToHost), "read retained Live mask");
+ } catch (...) {
+  frameworks::gpu::ensure_cuda_ok(scope.Finalize(), "restore retained Live mask device");
+  frameworks::gpu::ensure_cuda_ok(device_failure, "retained Live mask lost device custody");
+  throw;
+ }
+ frameworks::gpu::ensure_cuda_ok(scope.Finalize(), "restore retained Live mask device");
+ return scratch->data();
+}
+}  // namespace
+LiveMaskRead LiveRetainedMasks::Read(std::size_t instance, std::unique_ptr<frameworks::gpu::PinnedHostBuffer>& scratch) const {
+ if (instance >= count || !storage.custody) return {};
+ const bool logits = plane.element_type == runtime::AnalysisElementType::Float32 || plane.element_type == runtime::AnalysisElementType::Float16;
+ const auto w = plane.shape.extents[2], h = plane.shape.extents[1];
+ const auto bytes = product(w, product(h, plane.element_type == runtime::AnalysisElementType::Float16 ? 2 : logits ? sizeof(float) : 1));
+ const auto* source = reinterpret_cast<const void*>(plane.address + instance*bytes);
+ const auto read = storage.read ? storage.read : read_device_mask;
+ return {read(storage.device, source, bytes, scratch), w, h, plane.element_type};
+}
 struct LiveAnalysisProduct::Impl final {
  struct Transfer {
   const void* source;
@@ -126,7 +168,7 @@ void LiveAnalysisProduct::Reset(LiveFrameId frame) noexcept {
  impl_->building.clear();
  impl_->views.clear();
 }
-void LiveAnalysisProduct::PrepareDevice(LiveFrameId frame, std::uint32_t width, std::uint32_t height, std::span<const runtime::AnalysisAnnotationStorage> source) {
+void LiveAnalysisProduct::PrepareDevice(LiveFrameId frame, std::uint32_t width, std::uint32_t height, std::span<const runtime::AnalysisAnnotationStorage> source, LiveMaskStorage mask_storage) {
  if (!*impl_->settled) throw std::logic_error("Live analysis readback still has physical custody");
  Reset(frame);
  impl_->ready = false;
@@ -162,8 +204,16 @@ void LiveAnalysisProduct::PrepareDevice(LiveFrameId frame, std::uint32_t width, 
    impl_->plane(annotation.class_references, destination.view.class_references, values, runtime::AnalysisElementType::Int32, capacity);
    impl_->plane(annotation.confidences, destination.view.confidences, values, runtime::AnalysisElementType::Float32, capacity);
    impl_->plane(annotation.colors_rgb, destination.view.colors_rgb, std::array{full, 3U}, runtime::AnalysisElementType::Uint8, capacity);
-   if (annotation.masks_available)
-    impl_->plane(annotation.masks, destination.view.masks, std::array{full, region.height, region.width}, runtime::AnalysisElementType::Uint8, product(capacity, product(region.height, region.width)));
+   if (annotation.masks_available) {
+    const auto& masks = annotation.masks;
+    const bool logits = masks.element_type == runtime::AnalysisElementType::Float32 || masks.element_type == runtime::AnalysisElementType::Float16;
+    const auto h = masks.shape.extents[1], w = masks.shape.extents[2];
+    if (masks.shape.rank != 3 || masks.shape.extents[0] != full || !masks.address || !w || !h ||
+        (!logits && (masks.element_type != runtime::AnalysisElementType::Uint8 || w != region.width || h != region.height)) ||
+        masks.capacity_bytes < product(full, product(w, product(h, masks.element_type == runtime::AnalysisElementType::Float16 ? 2 : logits ? sizeof(float) : 1))) || !mask_storage.custody)
+     throw std::invalid_argument("Live mask storage has no retained plane with matching capacity");
+    destination.view.masks = {masks, mask_storage};
+   }
    if (annotation.keypoints_available) {
     impl_->plane(annotation.keypoints, destination.view.keypoints, std::array{full, annotation.keypoint_capacity, static_cast<std::uint32_t>(runtime::kAnalysisKeypointChannels)},
      runtime::AnalysisElementType::Float32, product(capacity, annotation.keypoint_capacity));
@@ -206,6 +256,8 @@ void LiveAnalysisProduct::CompleteDeviceCopy() {
   auto& view = region.view;
   visit_spans(view, [&](auto& span) { span = span.first(region.capacity ? span.size() / region.capacity * static_cast<std::size_t>(count) : 0U); });
   view.count = static_cast<std::size_t>(count);
+  if (view.count) view.masks.count = view.count;
+  else view.masks = {};
   for (std::size_t index = 0; index < view.count; ++index) {
    const auto label = view.class_references[index];
    if (view.class_domain == mmltk::backend::data::catalog::ClassReferenceDomain::Foreground && (!view.class_catalog || label < 0 || static_cast<std::size_t>(label) >= view.class_catalog->size()))

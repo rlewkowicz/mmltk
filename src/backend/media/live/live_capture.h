@@ -3,10 +3,17 @@
 #include "src/backend/media/capture/status.h"
 #include "src/frameworks/reflection/reflected_declarations.h"
 #include <cstdint>
+#include <string>
 #include <variant>
 namespace mmltk::backend::media::live {
 using imaging::VisualExtent;
 using imaging::VisualRegion;
+enum class LiveModelPhase : std::uint8_t { Disabled, Preparing, Ready, Failed };
+struct LiveModelState {
+ LiveModelPhase phase = LiveModelPhase::Disabled;
+ std::string error;
+ bool operator==(const LiveModelState&) const = default;
+};
 enum class LiveSource : std::uint8_t { Screen, VideoDevice };
 enum class LiveCaptureMode : std::uint8_t { Selecting, Editing, Processing, WaitingForSource, Failed };
 struct LiveGeometryIdentity final {
@@ -42,6 +49,7 @@ struct LiveOutputGeometry final {
  VisualExtent extent{};
  LiveFrameGeometry capture{};
 };
+MMLTK_REFLECT_ENUM(LiveModelPhase)
 MMLTK_REFLECT_ENUM(LiveSource)
 MMLTK_REFLECT_ENUM(LiveCaptureMode)
 MMLTK_REFLECT_FIELDS(LiveGeometryIdentity)

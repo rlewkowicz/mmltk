@@ -87,6 +87,13 @@ struct AnalysisAnnotationStorage final {
  mmltk::backend::data::catalog::ClassReferenceDomain class_domain = mmltk::backend::data::catalog::ClassReferenceDomain::RawOutputSlot;
  std::shared_ptr<const mmltk::backend::data::catalog::ClassCatalog> class_catalog{};
 };
+struct AnalysisOutputCapacity final {
+ std::uint32_t candidates = 1;
+ std::uint32_t joints = 0;
+ // Float logits retain model resolution; byte masks preserve an already-rasterized provider result.
+ std::uint32_t mask_width = 0, mask_height = 0;
+ AnalysisElementType mask_type = AnalysisElementType::Uint8;
+};
 struct AnalysisRequest final {
  AnalysisIdentity identity{};
  std::uint64_t captured_ns = 0U;
@@ -159,8 +166,8 @@ public:
  }
  AnalysisProvider(const AnalysisProvider&) = delete;
  AnalysisProvider& operator=(const AnalysisProvider&) = delete;
- // Admitted task capacity, independent of the number of prediction candidates.
- [[nodiscard]] virtual std::uint32_t keypoint_capacity() const noexcept { return 0; }
+ // Storage for one admitted region, including only the model's actual output heads.
+ [[nodiscard]] virtual AnalysisOutputCapacity capacity(AnalysisRegion) const noexcept { return {}; }
  [[nodiscard]] AnalysisResult Analyze(const AnalysisRequest& request) noexcept {
   std::shared_ptr<AnalysisProvider> owner = weak_from_this().lock();
   if (!owner) { return Terminal(request.identity, AnalysisTerminal::DependencyFailure); }
@@ -310,10 +317,11 @@ private:
   const std::uint32_t boxes[]{capacity, 4U};
   const std::uint32_t values[]{capacity};
   const std::uint32_t colors[]{capacity, 3U};
+  const bool logits = output.masks.element_type == AnalysisElementType::Float32 || output.masks.element_type == AnalysisElementType::Float16;
   const std::uint32_t masks[]{
    capacity,
-   output.source_region.height,
-   output.source_region.width,
+   logits ? output.masks.shape.extents[1] : output.source_region.height,
+   logits ? output.masks.shape.extents[2] : output.source_region.width,
   };
   if (output.keypoint_capacity > mmltk::backend::data::catalog::kKeypointsPerClassCapacity) return false;
   if (output.keypoint_capacity) {
@@ -324,7 +332,7 @@ private:
   if (output.keypoints_available && (!output.class_catalog || !output.class_catalog->has_keypoints())) return false;
   return ValidateBuffer(output.boxes_xyxy, 2U, boxes, AnalysisElementType::Float32) && ValidateBuffer(output.class_references, 1U, values, AnalysisElementType::Int32) &&
          ValidateBuffer(output.confidences, 1U, values, AnalysisElementType::Float32) && ValidateBuffer(output.colors_rgb, 2U, colors, AnalysisElementType::Uint8) &&
-         ValidateBuffer(output.masks, 3U, masks, AnalysisElementType::Uint8, true);
+         ValidateBuffer(output.masks, 3U, masks, logits ? output.masks.element_type : AnalysisElementType::Uint8, true);
  }
  [[nodiscard]] static bool ValidateResult(const AnalysisRequest& request, const ProviderWorkResult& result) noexcept {
   if (result.identity != request.identity) { return false; }

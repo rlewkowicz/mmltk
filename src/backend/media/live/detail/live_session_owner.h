@@ -12,7 +12,7 @@
 #include "src/backend/media/capture/screen_capture_session.h"
 #include <functional>
 #include "live_device_types.h"
-#include "live_frame_fanout.h"
+#include "live_raw_frame_cache.h"
 #include "live_manual_overlay_worker.h"
 #include "live_video_ingress.h"
 #include "workspace_frame_signal.h"
@@ -50,6 +50,8 @@ public:
  [[nodiscard]] std::optional<PhysicalFrameRevision> newest_revision() const noexcept;
  [[nodiscard]] bool try_acquire_output(PhysicalFrameRevision revision, LiveCompositeOutputLease* output);
  [[nodiscard]] bool request_raw_readback(LiveRawFrameReadback request);
+ void replace_provider(LiveAnalysisProviderFactory factory);
+ [[nodiscard]] LiveModelState model_state() const { return analyzer_.state(); }
  void set_revision_listener(LiveRevisionListener listener);
  void set_admitted_run_terminal_listener(LiveAdmittedRunTerminalListener listener);
  void publish_manual_overlay(ManualOverlayDocumentSnapshot snapshot);
@@ -61,6 +63,7 @@ private:
  struct RawReadbackState final {
   RawReadbackPhase phase = RawReadbackPhase::Idle;
   std::optional<LiveRawFrameReadback> request;
+  DeviceFrameLease input;
  };
  struct RawReadbackDelivery final {
   LiveRawFrameReadback request{};
@@ -68,18 +71,33 @@ private:
   [[nodiscard]] inline bool valid() const noexcept { return request.valid() && result.valid() && request.frame == result.frame; }
  };
  struct Processing final {
-  Processing(Impl&, LivePhysicalCudaContext, capture::CaptureSession*, VisualExtent, bool preview, const std::shared_ptr<backend::ml::runtime::AnalysisProvider>&);
+  Processing(Impl&, LivePhysicalCudaContext, capture::CaptureSession*, VisualExtent, bool preview);
   void start();
   void settle() noexcept;
   bool drain();
+  void wake_compositor();
+  void compose(std::stop_token);
+  struct CompositionWake {
+   std::mutex mutex;
+   std::condition_variable_any work;
+   bool dirty{};
+   void notify() {
+    { std::lock_guard lock(mutex); dirty = true; }
+    work.notify_one();
+   }
+  };
+  std::shared_ptr<CompositionWake> signal = std::make_shared<CompositionWake>();
+  std::jthread thread;
+  DeviceFrameLease latest;
+  const bool preview;
   void finish_output(PhysicalFrameRevision, bool completed) noexcept;
+  std::vector<DeviceFrameLease> acquired;
   std::size_t readers{};  // Protected by the run lifecycle mutex.
   Impl& owner;
   const VisualExtent capacity;
   LivePhysicalCudaContext cuda;
   LiveVideoIngress ingress;
-  LiveFrameFanout fanout;
-  std::unique_ptr<LiveAnalyzerWorker> analyzer;
+  LiveRawFrameCache raw_cache;
   std::unique_ptr<LiveManualOverlayWorker> manual_overlay;
   LiveCompositor compositor;
  };
@@ -97,8 +115,6 @@ private:
   Impl& owner;
   gpu::ResourceOwnerCommandAuthority commands;
   LivePhysicalCudaContext cuda;
-  cudaStream_t analysis_stream{};
-  std::shared_ptr<backend::ml::runtime::AnalysisProvider> provider;
   std::unique_ptr<capture::CaptureSession> camera;
   gpu::TerminalCudaRetirementOwner retirement{1};
   std::unique_ptr<ScreenFrameTransfer> transfer;
@@ -126,6 +142,7 @@ private:
  void publish_revision() noexcept;
  void publish_terminal(std::shared_ptr<const mmltk::backend::media::capture::CaptureStopTerminal> capture_terminal) noexcept;
  const LiveDataPlaneConfig config_;
+ LiveAnalyzerWorker analyzer_;
  LiveOutputCallbackLifetime output_callbacks_;
  mutable std::mutex lifecycle_;
  std::condition_variable_any wake_condition_;
@@ -135,6 +152,7 @@ private:
  std::jthread ingestion_thread_;
  std::optional<std::stop_callback<std::function<void()>>> cancellation_;
  LiveAnalysisProviderFactory pending_provider_factory_{};
+ std::optional<LiveAnalysisProviderFactory> replacement_;
  mmltk::backend::media::capture::CaptureSessionStartResult start_result_{};
  std::optional<LivePhysicalTerminal> terminal_;
  LiveRevisionListener revision_listener_{};

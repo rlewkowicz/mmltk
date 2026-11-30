@@ -24,6 +24,7 @@ enum class CaptureSlotPhase : std::uint8_t {
  kCompletionPending,
  kRequeuePending,
  kOwnerRetained,
+ kQuarantined,
 };
 inline constexpr std::uint32_t kBgr3V4l2PixelFormat = V4L2_PIX_FMT_BGR24;
 inline constexpr std::size_t kBgr3BytesPerPixel = 3;
@@ -98,6 +99,7 @@ struct CaptureSession::Impl {
  Status try_take_filled(FilledCaptureSlotLease* out_lease);
  Status mark_h2d_completion_pending(const FilledCaptureSlotLease& lease);
  Status return_after_h2d(FilledCaptureSlotLease&& lease) noexcept;
+ [[nodiscard]] Status retire_unconfirmed_h2d(FilledCaptureSlotLease&&, cudaError_t) noexcept;
  Status report_failure(CaptureSessionIdentity identity, Status failure) noexcept;
  CaptureStats snapshot_stats() const;
  std::string last_error() const;

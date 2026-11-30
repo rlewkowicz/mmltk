@@ -1600,14 +1600,16 @@ void GalleryStream::Impl::RenderDetail(const ExploreRenderPlan& plan, std::share
   for (const auto& joint : std::span{State().detail_meaning->joints}.subspan(annotation.joint_offset, annotation.joint_count)) joints.push_back({joint.x, joint.y, joint.visibility});
   document->AppendSourceObject(std::move(object), {annotation.mask_bounds[0], annotation.mask_bounds[1], annotation.mask_bounds[2], annotation.mask_bounds[3]}, joints);
  }
- document->mask_contains = [meaning = State().detail_meaning, width = detail.source_width, height = detail.source_height, erasure = detail.erasure](std::size_t index, float x, float y) {
-  const auto& annotations = meaning->annotations;
-  const auto& runs = meaning->runs;
-  if (index >= annotations.size() || rfdetr::augment_math::erases_sample(erasure, x, y, width, height)) return false;
-  const auto sample = [&](std::size_t item) { return explore::detail::sample_annotation_mask(runs.data(), annotations[item], static_cast<std::uint32_t>(runs.size()), width, height, x, y); };
-  const auto occluder = annotations[index].occluder_index;
-  return sample(index) && !(occluder >= 0 && static_cast<std::size_t>(occluder) < annotations.size() &&
-                            explore::detail::sample_annotation_support(runs.data(), annotations[occluder], static_cast<std::uint32_t>(runs.size()), width, height, x, y));
+ document->read_mask = [meaning = State().detail_meaning, width = detail.source_width, height = detail.source_height, erasure = detail.erasure](std::size_t index, VisualDocument::MaskScratch&) {
+  return [meaning, width, height, erasure, index](float x, float y) {
+   const auto& annotations = meaning->annotations;
+   const auto& runs = meaning->runs;
+   if (index >= annotations.size() || rfdetr::augment_math::erases_sample(erasure, x, y, width, height)) return false;
+   const auto sample = [&](std::size_t item) { return explore::detail::sample_annotation_mask(runs.data(), annotations[item], static_cast<std::uint32_t>(runs.size()), width, height, x, y); };
+   const auto occluder = annotations[index].occluder_index;
+   return sample(index) && !(occluder >= 0 && static_cast<std::size_t>(occluder) < annotations.size() &&
+                             explore::detail::sample_annotation_support(runs.data(), annotations[occluder], static_cast<std::uint32_t>(runs.size()), width, height, x, y));
+  };
  };
  State().document = std::move(document);
  DiagnoseRendered(clean, semantic, stream, plan.generation, *plan.selected_image, *plan.selected_image);

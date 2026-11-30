@@ -80,6 +80,7 @@ public:
  [[nodiscard]] std::uint32_t static_resolution() const noexcept;
  [[nodiscard]] std::int32_t device() const noexcept;
  [[nodiscard]] std::uintptr_t stream() const noexcept;
+ [[nodiscard]] mmltk::backend::ml::runtime::AnalysisOutputCapacity analysis_capacity() const noexcept;
  [[nodiscard]] bool has_masks() const noexcept;
  [[nodiscard]] const RfdetrOutputContract& output_contract() const noexcept;
  [[nodiscard]] const std::shared_ptr<const ResolvedClassLayout>& class_layout() const noexcept;
