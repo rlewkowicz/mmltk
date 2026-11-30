@@ -5,7 +5,7 @@ module;
 #include "src/backend/models/rfdetr/core/detail/class_artifact_files.h"
 #include "prediction_capacity.h"
 #include "src/frameworks/gpu/cuda/terminal_cuda_retirement_owner.h"
-#include "keypoint_delivery.h"
+#include "analysis_delivery.h"
 #include "prediction_count.h"
 #include <cuda_runtime.h>
 #include <algorithm>
@@ -28,7 +28,6 @@ module;
 #include <utility>
 #include <vector>
 #include "src/backend/models/rfdetr/core/detection_types.h"
-#include "src/backend/models/rfdetr/core/sample_output.h"
 #include "src/backend/models/rfdetr/core/postprocess.h"
 #include "src/backend/ml/runtime/analysis_storage.h"
 #include "src/backend/ml/runtime/backend_factory.h"
@@ -229,6 +228,7 @@ struct OutputStorage final {
  std::vector<torch::Tensor> tensors;
  std::vector<runtime::RuntimeTensorBuffer> buffers;
  std::shared_ptr<PredictionCountStorage> counts;
+ std::vector<std::shared_ptr<PostprocessedSelection>> selections;
 };
 struct RfdetrRuntimeBackend::State final {
  std::shared_ptr<mmltk::frameworks::gpu::TerminalCudaRetirementOwner> retirement;
@@ -242,7 +242,6 @@ struct RfdetrRuntimeBackend::State final {
  std::unique_ptr<PostprocessLane> postprocess;
  RfdetrOutputRoles resolved_roles;
  std::shared_ptr<OutputStorage> outputs;
- std::vector<std::shared_ptr<PostprocessedSelection>> selections;
  runtime::AnalysisOutputCapacity analysis_capacity;
 };
 RfdetrRuntimeBackend::RfdetrRuntimeBackend(std::shared_ptr<runtime::RuntimeBackend> lane, std::string backend_name, std::uint32_t static_resolution, std::size_t maximum_detections,
@@ -323,29 +322,14 @@ runtime::RuntimeSubmission RfdetrRuntimeBackend::Run(
  if (!selections.empty() && selections.size() != annotations.size()) throw std::invalid_argument("RF-DETR selection count must equal the input batch");
  const std::int64_t batch = input.shape.extents[0];
  const auto output_storage = state_->outputs;
- if (!selections.empty()) state_->selections.resize(selections.size());
  if (state_->closed || !state_->retirement->admission_open()) throw std::runtime_error("RF-DETR runtime storage is retired");
  for (auto& annotation : annotations) {
   const auto& logits = lane_->model_info().outputs[*state_->resolved_roles.index<RfdetrOutputRole::Logits>()];
   const auto capacity = PredictionCapacity::Resolve(std::min(maximum_detections_, annotation.value_capacity), static_cast<std::size_t>(batch), logits.shape.extents[1], logits.shape.extents[2],
-   annotation.source_region.width, annotation.source_region.height, annotation.masks.address != 0U, state_->layout->eligible_count())
+   annotation.source_region.width, annotation.source_region.height, include_masks && selections.empty() && annotation.masks.address && annotation.masks.element_type == runtime::AnalysisElementType::Uint8, state_->layout->eligible_count())
                          .candidates;
   if (!annotation.source_region.valid()) { throw std::invalid_argument("RF-DETR annotation region or capacity is invalid"); }
-  if (capacity) {
-   const runtime::AnalysisOutputCapacity needed{static_cast<std::uint32_t>(capacity)};
-   runtime::visit_analysis_planes(annotation, [&]<std::meta::info Member>(runtime::AnalysisPlaneRule rule, const runtime::AnalysisDeviceBuffer& plane) {
-    if constexpr (runtime::analysis_plane_rule<Member>.head == runtime::AnalysisPlaneHead::Required || runtime::analysis_plane_rule<Member>.head == runtime::AnalysisPlaneHead::Colors) {
-     if (rule.head == runtime::AnalysisPlaneHead::Colors && !plane.address) return;
-     if (!plane.covers(rule.describe(needed), runtime::AnalysisExtent::Prefix))
-      throw std::invalid_argument(std::string("RF-DETR incompatible annotation plane: ") + std::define_static_string(std::meta::identifier_of(Member)));
-    }
-   });
-  }
-  annotation.count.Reset();
-  annotation.masks_available = false;
-  annotation.keypoints_available = false;
-  annotation.class_domain = state_->layout->domain();
-  annotation.class_catalog = state_->layout->catalog();
+  prepare_analysis_output(annotation, *state_->layout, capacity);
  }
  struct Context final {
   RfdetrRuntimeBackend* owner;
@@ -364,6 +348,13 @@ runtime::RuntimeSubmission RfdetrRuntimeBackend::Run(
   if (device != owner.lane_->device() || stream_value != owner.lane_->command_stream().native_handle || buffers.size() != owner.model_info().output_count) {
    throw std::runtime_error("RF-DETR output binding received the wrong lane");
   }
+  // Binding runs only after the lane claims a new submission. Recycle unborrowed
+  // selection slots and release their view of the previous mask binding.
+  auto& slots = call.outputs->selections;
+  slots.resize(call.selections.size());
+  for (auto& slot : slots) {
+   if (slot && slot.use_count() == 1) slot->mask_logits.reset();
+  }
   const auto options = torch::TensorOptions().device(torch::kCUDA, device);
   for (std::size_t index = 0U; index < buffers.size(); ++index) {
    runtime::RuntimeShape shape = owner.model_info().outputs[index].shape;
@@ -372,7 +363,9 @@ runtime::RuntimeSubmission RfdetrRuntimeBackend::Run(
    const auto count = checked_element_count(shape, element_bytes(type));
    const at::IntArrayRef extents(shape.extents.data(), shape.rank);
    auto& tensor = call.outputs->tensors[index];
-   if (!tensor.defined()) {
+   // A deferred per-image mask view keeps this exact binding across later submissions.
+   const bool retained_mask = owner.state_->resolved_roles.index<RfdetrOutputRole::Masks>() == index && tensor.defined() && tensor.storage().use_count() > 1;
+   if (!tensor.defined() || retained_mask) {
     tensor = torch::empty(extents, options.dtype(torch_type(type)));
    } else {
     tensor.resize_(extents);
@@ -396,19 +389,18 @@ runtime::RuntimeSubmission RfdetrRuntimeBackend::Run(
    auto& bound_call = *static_cast<Context*>(bound_context);
    auto& bound_owner = *bound_call.owner;
    const auto bound_device = bound_owner.lane_->device();
-   const auto bound_stream = bound_owner.lane_->command_stream().native_handle;
-   PredictionCountStorage::Prepare(bound_call.outputs->counts, bound_call.annotations.size(), bound_device, bound_owner.state_->retirement, bound_owner.state_->operations);
+   const auto bound_stream = bound_owner.lane_->command_stream();
+   if (bound_owner.state_->analysis_capacity.candidates) PredictionCountStorage::Prepare(bound_call.outputs->counts, bound_call.annotations.size(), bound_device, bound_owner.state_->retirement, bound_owner.state_->operations);
    const auto& roles = bound_owner.state_->resolved_roles;
-   const auto& logits = bound_call.outputs->tensors[*roles.index<RfdetrOutputRole::Logits>()];
    for (std::size_t index = 0U; index < bound_call.annotations.size(); ++index) {
-    using Storage = runtime::AnalysisAnnotationStorage;
     auto& annotation = bound_call.annotations[index];
-    const auto limit = std::min({bound_owner.maximum_detections_, annotation.value_capacity, static_cast<std::size_t>(logits.size(1) * logits.size(2))});
-    if (limit == 0 || bound_owner.state_->layout->eligible_count() == 0) {
+    const auto limit = std::min<std::size_t>(bound_owner.state_->analysis_capacity.candidates, annotation.value_capacity);
+    if (limit == 0) {
      if (!bound_call.selections.empty()) bound_call.selections[index] = {};
      continue;
     }
     const auto& region = annotation.source_region;
+    const bool defer_masks = !bound_call.selections.empty();
     OutputTensors tensors;
     RfdetrOutputProjection::visit(tensors, [&]<RfdetrOutputRole Role>(RfdetrOutputPolicy, auto& tensor) {
      if constexpr (Role == RfdetrOutputRole::Masks) {
@@ -418,24 +410,14 @@ runtime::RuntimeSubmission RfdetrRuntimeBackend::Run(
     });
     tensors.keypoints_per_class = bound_owner.state_->output_contract.keypoints_per_class;
     auto selected = select_output_batch_fixed_size(tensors, region.height, region.width, static_cast<std::int64_t>(limit), bound_call.include_masks, bound_owner.state_->postprocess.get());
-    // Selection is score ordered. Keep the valid prefix on the lane and publish
-    // its count through the existing completion-owned readback storage.
-    if (bound_call.confidence_threshold > 0.0F) selected.counts = torch::minimum(selected.counts, (selected.scores >= bound_call.confidence_threshold).sum(1).to(selected.counts.options()));
-    bound_call.outputs->counts->Publish(index, selected.counts, annotation);
-    write_analysis_keypoints(selected, annotation);
-    PostprocessedBatch processed{selected.scores, selected.labels, selected.boxes, std::nullopt};
-    if (!bound_call.selections.empty()) {
-     auto& custody = bound_owner.state_->selections[index];
-     if (!custody) custody = std::make_shared<PostprocessedSelection>();
-     *custody = selected;
-     auto& destination = bound_call.selections[index];
-     destination = {
+    deliver_analysis_output(selected, *bound_owner.state_->layout, annotation, bound_stream, *bound_call.outputs->counts, index, defer_masks, bound_call.confidence_threshold);
+    if (defer_masks) {
+     RfdetrOutputSelection destination{
       .query_indices =
        {.device_data = selected.query_indices.data_ptr(),
         .capacity_bytes = static_cast<std::size_t>(selected.query_indices.numel() * selected.query_indices.element_size()),
         .shape = {.rank = 2U, .extents = {1, selected.query_indices.size(1)}},
         .element_type = runtime::RuntimeElementType::Int64},
-      .custody = custody
      };
      if (selected.keypoints) {
       const auto& joints = *selected.keypoints;
@@ -459,40 +441,11 @@ runtime::RuntimeSubmission RfdetrRuntimeBackend::Run(
       mask_buffer.capacity_bytes = selected.mask_logits->numel() * selected.mask_logits->element_size();
       destination.mask_logits = mask_buffer;
      }
-    } else if (selected.mask_logits && annotation.masks.element_type != runtime::AnalysisElementType::Uint8 && annotation.masks.address) {
-     const auto& logits = *selected.mask_logits;
-     const auto queries = selected.query_indices.flatten();
-     const auto h = logits.size(2), w = logits.size(3);
-     auto needed = bound_owner.state_->analysis_capacity;
-     needed.candidates = mmltk::common::math::checked_cast<std::uint32_t>(queries.numel(), "invalid selected RF-DETR mask count");
-     if (h != needed.mask_height || w != needed.mask_width || !annotation.masks.covers(runtime::analysis_plane_rule<^^Storage::masks>.describe(needed), runtime::AnalysisExtent::Prefix))
-      throw std::invalid_argument("RF-DETR selected mask logits exceed retained storage");
-     auto target = torch::from_blob(reinterpret_cast<void*>(annotation.masks.address), {queries.numel(), h, w}, logits.options());
-     at::index_select_out(target, logits.squeeze(0), 0, queries);
-     annotation.masks_available = true;
-    } else if (selected.mask_logits)
-     processed.masks = materialize_selected_masks(*selected.mask_logits, selected.query_indices, region.height, region.width);
-    auto scores = processed.scores[0];
-    auto labels = processed.labels[0].to(at::kInt);
-    auto xyxy = processed.boxes[0].to(at::kFloat);
-    const auto count = static_cast<std::size_t>(scores.size(0));
-    if (count == 0U) continue;
-    const auto cuda_options = torch::TensorOptions().device(torch::kCUDA, bound_device);
-    torch::from_blob(reinterpret_cast<void*>(annotation.boxes_xyxy.address), xyxy.sizes(), cuda_options.dtype(at::kFloat)).copy_(xyxy);
-    torch::from_blob(reinterpret_cast<void*>(annotation.class_references.address), labels.sizes(), cuda_options.dtype(at::kInt)).copy_(labels);
-    torch::from_blob(reinterpret_cast<void*>(annotation.confidences.address), scores.sizes(), cuda_options.dtype(at::kFloat)).copy_(scores.to(at::kFloat));
-    if (processed.masks && annotation.masks.address != 0U) {
-     const runtime::AnalysisOutputCapacity needed{static_cast<std::uint32_t>(count), 0, region.width, region.height};
-     if (annotation.masks.shape.extents[0] < annotation.value_capacity || !annotation.masks.covers(runtime::analysis_plane_rule<^^Storage::masks>.describe(needed), runtime::AnalysisExtent::Prefix))
-      throw std::invalid_argument("RF-DETR mask storage has wrong geometry or capacity");
-     const auto masks = (*processed.masks)[0];
-     torch::from_blob(reinterpret_cast<void*>(annotation.masks.address), masks.sizes(), cuda_options.dtype(torch::kUInt8)).copy_(masks);
-     annotation.masks_available = true;
-    }
-    if (annotation.colors_rgb.address != 0U) {
-     build_instance_colors_async(reinterpret_cast<const std::int32_t*>(annotation.class_references.address), count,
-      static_cast<int>(bound_owner.state_->layout->semantic() ? bound_owner.state_->layout->catalog()->size() : bound_owner.state_->layout->output_width()),
-      reinterpret_cast<std::uint8_t*>(annotation.colors_rgb.address), reinterpret_cast<cudaStream_t>(bound_stream));
+     auto& slot = bound_call.outputs->selections[index];
+     if (!slot || slot.use_count() != 1) slot = std::make_shared<PostprocessedSelection>();
+     *slot = std::move(selected);
+     destination.custody = slot;
+     bound_call.selections[index] = std::move(destination);
     }
    }
   });
@@ -502,7 +455,11 @@ runtime::RuntimeSubmission RfdetrRuntimeBackend::Run(
   std::shared_ptr<void> retained_storage = output_storage;
   return lane_->Run(input, output_storage->buffers, binding, continuation, std::move(retained_storage));
  } catch (...) {
-  for (auto& annotation : annotations) { annotation.count.Reset(); }
+  for (auto& annotation : annotations) {
+   annotation.count.Reset();
+   annotation.masks_available = false;
+   annotation.keypoints_available = false;
+  }
   throw;
  }
 }
@@ -520,7 +477,6 @@ runtime::RuntimeStatus RfdetrRuntimeBackend::Close() noexcept {
    const auto released = state_->outputs->counts->ReleaseSettled();
    if (released != CUDA_SUCCESS && released != CUDA_ERROR_NOT_READY) return static_cast<runtime::RuntimeStatus>(released);
   }
-  state_->selections.clear();
   state_->outputs.reset();
   state_->postprocess.reset();
   state_->closed = true;

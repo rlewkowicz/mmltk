@@ -17,7 +17,10 @@ module;
 #include <utility>
 #include "src/backend/imaging/raster/image_operations.h"
 #include "src/backend/models/rfdetr/core/gpu_batch_preprocessor.h"
-#include "src/backend/models/rfdetr/core/keypoint_layout.h"
+#include "src/backend/models/rfdetr/core/postprocess.h"
+#include "native_inference_lane.h"
+#include "src/backend/models/rfdetr/contract/artifacts.h"
+#include "src/backend/models/rfdetr/contract/workflow_requests.h"
 #include "src/backend/ml/runtime/analysis_provider.h"
 #include "src/backend/ml/runtime/backend_factory.h"
 #include "src/backend/ml/runtime/tensorrt_runtime.h"
@@ -26,8 +29,7 @@ module;
 #include "src/frameworks/gpu/cuda/cuda_error.h"
 #include "src/frameworks/gpu/cuda/terminal_cuda_retirement_owner.h"
 module mmltk.backend.models.rfdetr.inference.analysis_provider;
-import mmltk.backend.models.rfdetr.inference.prediction;
-import mmltk.backend.ml.cuda.gpu_quiescence;
+import mmltk.backend.models.rfdetr.inference.runtime_backend;
 namespace mmltk::backend::models::rfdetr {
 namespace runtime = mmltk::backend::ml::runtime;
 class RfdetrAnalysisProvider final : public runtime::AnalysisProvider {
@@ -71,14 +73,17 @@ struct RfdetrAnalysisProvider::Impl final {
   if (!(threshold >= 0.0F && threshold <= 1.0F) || !options.command_stream || device < 0) throw std::invalid_argument("RF-DETR analysis lane options are invalid");
  }
  void Initialize(const RfdetrRuntimeBackendOptions& options) {
-  if (resolve_inference_artifact(options.artifacts, options.backend).kind == InferenceArtifactKind::Weights) {
-   native = std::make_unique<NativeAnalysisLane>(options);
+  const auto artifact = resolve_inference_artifact(options.artifacts, options.backend);
+  if (artifact.kind == InferenceArtifactKind::Weights) {
+   native = std::make_unique<NativeInferenceLane>(device, options.command_stream, options.retirement, options.registered_host_operations, options.admission);
    c10::cuda::CUDAGuard guard{static_cast<c10::DeviceIndex>(device)};
    c10::cuda::CUDAStreamGuard stream_guard{cuda_stream()};
-   native->Initialize(options.stop);
-   resolution = native->resolution();
-   half = native->half_input();
-   limits = native->capacity();
+   native->Initialize(artifact.path, options.artifacts,
+    {.maximum_detections = options.maximum_detections, .batch_size = 1, .compilation_mode = CompilationMode::kSelective, .precision = options.allow_fp16 ? ComputePrecision::Float16 : ComputePrecision::Float32},
+    options.stop);
+   resolution = static_cast<std::uint32_t>(native->artifacts().config.resolution);
+   half = native->input_type() == at::kHalf;
+   limits = native->analysis_capacity();
    mmltk::frameworks::gpu::ensure_cuda_ok(cudaEventCreateWithFlags(&ready, cudaEventDisableTiming), "create native RF-DETR completion");
   } else {
    backend = make_rfdetr_runtime_backend(options);
@@ -112,7 +117,7 @@ struct RfdetrAnalysisProvider::Impl final {
  }
  [[nodiscard]] c10::cuda::CUDAStream cuda_stream() const noexcept { return c10::cuda::getStreamFromExternal(stream, c10::DeviceIndex(device)); }
  std::shared_ptr<RfdetrRuntimeBackend> backend;
- std::unique_ptr<NativeAnalysisLane> native;
+ std::unique_ptr<NativeInferenceLane> native;
  cudaEvent_t ready{};
  runtime::AnalysisOutputCapacity limits;
  bool half{};
@@ -181,15 +186,15 @@ RfdetrAnalysisProvider::ProviderWorkResult RfdetrAnalysisProvider::DoAnalyze(con
     "RF-DETR analysis preprocessing");
   }
   auto input = impl_->preprocessor->run({.num_images = count, .device_images = input_float.data_ptr<float>()});
-  runtime::RuntimeShape shape{.rank = 4U};
-  for (std::size_t axis = 0U; axis < 4U; ++axis) { shape.extents[axis] = input.size(static_cast<std::int64_t>(axis)); }
-  const auto element_type = input.scalar_type() == at::kHalf ? runtime::RuntimeElementType::Float16 : runtime::RuntimeElementType::Float32;
-  const runtime::RuntimeTensorBuffer buffer{.device_data=input.data_ptr(), .capacity_bytes=input.nbytes(), .shape=shape, .element_type=element_type};
   auto event = reinterpret_cast<std::uintptr_t>(impl_->ready);
   if (impl_->native) {
-   impl_->native->Run(buffer, request.annotations, impl_->confidence_threshold);
+   impl_->native->Run(input, request.annotations, {}, impl_->native->artifacts().config.has_masks(), impl_->confidence_threshold);
    mmltk::frameworks::gpu::ensure_cuda_ok(cudaEventRecord(impl_->ready, impl_->stream), "record native RF-DETR completion");
   } else {
+   runtime::RuntimeShape shape{.rank = 4U};
+   for (std::size_t axis = 0U; axis < 4U; ++axis) { shape.extents[axis] = input.size(static_cast<std::int64_t>(axis)); }
+   const auto element_type = input.scalar_type() == at::kHalf ? runtime::RuntimeElementType::Float16 : runtime::RuntimeElementType::Float32;
+   const runtime::RuntimeTensorBuffer buffer{.device_data=input.data_ptr(), .capacity_bytes=input.nbytes(), .shape=shape, .element_type=element_type};
    impl_->active_submission.emplace(impl_->backend->Run(buffer, request.annotations, {}, impl_->backend->has_masks(), impl_->confidence_threshold));
    event = impl_->active_submission->completion_event();
   }

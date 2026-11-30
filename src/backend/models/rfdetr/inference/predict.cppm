@@ -20,21 +20,6 @@ module;
 export module mmltk.backend.models.rfdetr.inference.prediction;
 export import mmltk.backend.models.rfdetr.inference.runtime_backend;
 export namespace mmltk::backend::models::rfdetr {
-// Persistent native weights, shared postprocessing, and caller-owned analysis planes.
-class NativeAnalysisLane final {
-public:
- explicit NativeAnalysisLane(const RfdetrRuntimeBackendOptions&);
- ~NativeAnalysisLane();
- void Initialize(std::stop_token);
- [[nodiscard]] std::uint32_t resolution() const noexcept;
- [[nodiscard]] bool half_input() const noexcept;
- [[nodiscard]] ml::runtime::AnalysisOutputCapacity capacity() const noexcept;
- void Run(const ml::runtime::RuntimeTensorBuffer&, std::span<ml::runtime::AnalysisAnnotationStorage>, float threshold);
- [[nodiscard]] ml::runtime::RuntimeStatus Close() noexcept;
-private:
- struct State;
- std::unique_ptr<State> state_;
-};
 class PredictionJsonWriter final {
 public:
  explicit PredictionJsonWriter(const PredictRequest&);

@@ -53,8 +53,7 @@ struct ResolvedInferenceArtifact final {
 [[nodiscard]] ModelArtifactRequest select_inference_artifact(const ModelArtifactRequest& artifacts, const ResolvedInferenceArtifact& resolved);
 [[nodiscard]] ResolvedModelArtifacts describe_inference_artifact(const ModelArtifactRequest& request, const ResolvedInferenceArtifact& artifact, std::uint32_t resolution);
 // Selected queries retain deferred model-resolution masks and selected joint packets.
-// Materialize on the lane stream before its next Run. Custody retains the exact
-// allocation through exceptional retirement; it is not a replay or immutable cache.
+// The custody handle keeps their exact allocations across subsequent lane submissions.
 struct RfdetrOutputSelection final {
  mmltk::backend::ml::runtime::RuntimeTensorBuffer query_indices;
  std::optional<mmltk::backend::ml::runtime::RuntimeTensorBuffer> mask_logits{};

@@ -1,5 +1,6 @@
 #include "src/backend/ml/torch/tests/catch_support.h"
-#include "src/backend/models/rfdetr/inference/keypoint_delivery.h"
+#include "src/backend/models/rfdetr/inference/analysis_delivery.h"
+#include "src/backend/models/rfdetr/inference/native_inference_lane.h"
 #include "src/backend/models/rfdetr/core/postprocess.h"
 #include "src/backend/ml/runtime/analysis_provider.h"
 #include "src/backend/models/rfdetr/contract/preset_catalog.h"
@@ -15,6 +16,7 @@
 #include <c10/cuda/CUDAGuard.h>
 #include <ATen/cuda/CUDAContext.h>
 #include <ATen/CPUGeneratorImpl.h>
+#include <ATen/ops/upsample_bilinear2d.h>
 #include "src/backend/models/rfdetr/inference/prediction_delivery.h"
 #include "src/common/io/file_digest.h"
 #include "src/common/math/checked_arithmetic.h"
@@ -126,6 +128,45 @@ rfdetr::ModelClassDescriptor simplify_with_companion(
  rfdetr::simplify_onnx_model_file(path);
  return rfdetr::test_support::checked_class_descriptor_fixture(path, companion, layout);
 }
+namespace runtime = mmltk::backend::ml::runtime;
+// One cropped BGR source and caller-owned planes, all submitted on the guarded test stream.
+struct AnalysisTestFrame {
+ explicit AnalysisTestFrame(cudaStream_t stream) : stream(stream), pixels(torch::zeros({32, 32, 3}, torch::TensorOptions().device(torch::kCUDA).dtype(at::kByte))) {
+  REQUIRE(cudaEventCreateWithFlags(&ready, cudaEventDisableTiming) == cudaSuccess);
+ }
+ ~AnalysisTestFrame() { static_cast<void>(cudaEventDestroy(ready)); }
+ AnalysisTestFrame(const AnalysisTestFrame&) = delete;
+ AnalysisTestFrame& operator=(const AnalysisTestFrame&) = delete;
+ void Reserve(runtime::AnalysisRegion region, runtime::AnalysisOutputCapacity capacity) {
+  output = {.source_region = region, .value_capacity = capacity.candidates, .keypoint_capacity = capacity.joints};
+  planes.clear();
+  runtime::visit_analysis_planes(output, [&]<std::meta::info>(auto rule, auto& buffer) {
+   if (rule.head == runtime::AnalysisPlaneHead::Keypoints && !capacity.joints) return;
+   if (rule.head == runtime::AnalysisPlaneHead::Masks && !capacity.mask_width) return;
+   buffer = rule.describe(capacity);
+   // Each byte starts out of band for the fixture's colors, masks, scores and class references.
+   auto& tensor = planes.emplace_back(torch::full({static_cast<std::int64_t>(buffer.capacity_bytes)}, 255, pixels.options()));
+   buffer.address = reinterpret_cast<std::uintptr_t>(tensor.data_ptr());
+  });
+ }
+ runtime::AnalysisResult Submit(runtime::AnalysisProvider& provider) {
+  REQUIRE(cudaEventRecord(ready, stream) == cudaSuccess);
+  return provider.Analyze({.identity = {++frame, 1}, .source = {runtime::AnalysisDeviceBuffer::describe({3, {32, 32, 3}}, runtime::AnalysisElementType::Uint8, reinterpret_cast<std::uintptr_t>(pixels.data_ptr())), 96, 32, 32, 3, 0},
+   .source_ready = {0, reinterpret_cast<std::uintptr_t>(ready), reinterpret_cast<std::uintptr_t>(stream)}, .regions = {&output.source_region, 1}, .annotations = {&output, 1}});
+ }
+ torch::Tensor Read(const runtime::AnalysisDeviceBuffer& plane, at::ScalarType scalar) const {
+  std::array<std::int64_t, runtime::kMaximumAnalysisRank> shape{};
+  std::copy_n(plane.shape.extents, plane.shape.rank, shape.begin());
+  return torch::from_blob(reinterpret_cast<void*>(plane.address), at::IntArrayRef(shape.data(), plane.shape.rank), pixels.options().dtype(scalar)).cpu();
+ }
+ cudaStream_t stream;
+ torch::Tensor pixels;
+ cudaEvent_t ready{};
+ std::uint64_t frame{};
+ runtime::AnalysisAnnotationStorage output;
+ std::vector<torch::Tensor> planes;
+};
+
 }  // namespace
 TEST_CASE("Image prediction applies selected RGB methods while retaining original preview custody", "[model][rfdetr][prediction][gpu][torch_resize]") {
  using namespace mmltk::backend::imaging::resample;
@@ -1077,6 +1118,17 @@ TEST_CASE("bbox-only runtime consumers do not turn mask capacity into demand", "
   CHECK_THROWS_AS(backend->Run(input_buffer, annotations), std::invalid_argument);
   output.colors_rgb = {};
  }
+ SECTION("large source regions without a mask destination do not allocate expanded masks") {
+  auto& output = annotations[0];
+  const auto original_masks = output.masks;
+  const auto original_region = output.source_region;
+  output.masks = {};
+  output.source_region = {.width = 50000, .height = 40000};
+  run(*backend, true);
+  CHECK_FALSE(output.masks_available);
+  output.source_region = original_region;
+  output.masks = original_masks;
+ }
  SECTION("separately selected logits leave the caller's mask plane untouched") {
   std::array<rfdetr::RfdetrOutputSelection, 1> separate;
   annotations[0].masks.shape.extents[2] = 1;
@@ -1086,6 +1138,24 @@ TEST_CASE("bbox-only runtime consumers do not turn mask capacity into demand", "
   REQUIRE(separate[0].mask_logits);
   CHECK_FALSE(annotations[0].masks_available);
   CHECK(masks.eq(77).all().item<bool>());
+  const auto first = separate[0];
+  auto first_count = annotations[0].count;
+  run(*backend, false);
+  auto next = backend->Run(input_buffer, annotations, separate, true);
+  backend->ReleaseAfterCompletion(std::move(next));
+  REQUIRE(cudaStreamSynchronize(stream) == cudaSuccess);
+  REQUIRE(separate[0].mask_logits);
+  CHECK(first.custody != separate[0].custody);
+  CHECK(first.query_indices.device_data != separate[0].query_indices.device_data);
+  CHECK(first.mask_logits->device_data != separate[0].mask_logits->device_data);
+  CHECK(first_count.device_view() != annotations[0].count.device_view());
+  first_count.SettleAfterCompletion(2);
+  CHECK(first_count.value() == 2);
+  const auto view = [&](const runtime::RuntimeTensorBuffer& buffer, at::ScalarType dtype) {
+   return torch::from_blob(buffer.device_data, at::IntArrayRef(buffer.shape.extents.data(), buffer.shape.rank), cuda.dtype(dtype));
+  };
+  CHECK(torch::equal(view(first.query_indices, at::kLong), view(separate[0].query_indices, at::kLong)));
+  CHECK(torch::equal(view(*first.mask_logits, at::kFloat), view(*separate[0].mask_logits, at::kFloat)));
   annotations[0].masks.shape.extents[2] = 2;
  }
  SECTION("abandonment settles the pending count before releasing submission custody") {
@@ -1121,6 +1191,14 @@ TEST_CASE("bbox-only runtime consumers do not turn mask capacity into demand", "
  run(*bbox_backend, false);
  CHECK_FALSE(annotations[0].masks_available);
  CHECK(torch::equal(masks, produced));
+ for (const bool destination : {false, true}) {
+  const auto saved = annotations[0].masks;
+  if (!destination) annotations[0].masks = {};
+  CHECK_THROWS_WITH(bbox_backend->Run(input_buffer, annotations, {}, true), Catch::Matchers::ContainsSubstring("RF-DETR requested masks are absent"));
+  CHECK_FALSE(annotations[0].masks_available);
+  annotations[0].masks = saved;
+  run(*bbox_backend, false);
+ }
  // CLEANUP-IGNORE: An empty two-slot layout is an explicit shared input to distinct delivery and mask-demand cases, which retain separate artifact lifetimes.
  auto empty_layout = rfdetr::native_training_class_layout(mmltk::backend::data::catalog::ClassCatalog{});
  empty_layout.slots.resize(2, {rfdetr::ClassSlotRole::Unused, {}});
@@ -1132,12 +1210,18 @@ TEST_CASE("bbox-only runtime consumers do not turn mask capacity into demand", "
  const auto prior_boxes = boxes.clone();
  std::array<rfdetr::RfdetrOutputSelection, 1> selections;
  for (const bool retain_selection : {false, true}) {
+  annotations[0].keypoints_available = true;
+  annotations[0].masks_available = true;
   auto submission = empty_backend->Run(input_buffer, annotations, retain_selection ? std::span<rfdetr::RfdetrOutputSelection>(selections) : std::span<rfdetr::RfdetrOutputSelection>{}, true);
   empty_backend->ReleaseAfterCompletion(std::move(submission));
   CHECK(annotations[0].count.value() == 0);
   CHECK(annotations[0].count.device_view() == nullptr);
   CHECK(annotations[0].count.empty());
   CHECK_FALSE(annotations[0].masks_available);
+  CHECK_FALSE(annotations[0].keypoints_available);
+  REQUIRE(annotations[0].class_catalog);
+  CHECK(annotations[0].class_catalog->empty());
+  CHECK(annotations[0].class_domain == mmltk::backend::data::catalog::ClassReferenceDomain::Foreground);
   CHECK(selections[0].query_indices.device_data == nullptr);
   CHECK_FALSE(selections[0].mask_logits);
   REQUIRE(cudaStreamSynchronize(stream) == cudaSuccess);
@@ -2482,8 +2566,135 @@ TEST_CASE("Model-taking export isolates eager selective and full source executio
   }
  }
 }
-TEST_CASE("Native provider retains partial model custody until initialization work is settled", "[model][rfdetr][analysis][gpu]") {
+TEST_CASE("Segmentation providers deliver the requested planes at crop and model sizes", "[model][rfdetr][analysis][gpu]") {
  if (!mmltk::testsupport::checked_cuda_device_count()) SKIP("CUDA unavailable");
+ namespace catalog = mmltk::backend::data::catalog;
+ const bool empty = GENERATE(false, true);
+ const mmltk::testsupport::ScopedTempDir root("provider-mask-delivery");
+ const auto preset = std::ranges::find_if(rfdetr::model_presets(), [](const auto& row) { return row.task == rfdetr::ModelTask::Segmentation; });
+ REQUIRE(preset != rfdetr::model_presets().end());
+ auto config = rfdetr::native_config_from_preset(*preset);
+ config.resolution = 96;
+ config.num_classes = 2;
+ config.num_queries = config.num_select = 2;
+ auto layout = rfdetr::native_training_class_layout(empty ? catalog::ClassCatalog{} : catalog::ClassCatalog({"object"}));
+ layout.slots.resize(2, {rfdetr::ClassSlotRole::Unused, {}});
+ rfdetr::ModelArtifactRequest weights;
+ weights.weights_path = root.path() / "weights.pt";
+ {
+  rfdetr::NativeRfDetrModel model(config, layout);
+  torch::NoGradGuard guard;
+  const auto parameters = model.named_parameters();
+  parameters["class_embed.weight"].zero_();
+  parameters["class_embed.bias"][0].fill_(2);
+  parameters["class_embed.bias"][1].fill_(-2);
+  rfdetr::save_native_checkpoint(weights.weights_path, native_checkpoint(rfdetr::collect_module_state(model), config, layout));
+ }
+ rfdetr::ExportOnnxRequest exported;
+ exported.weights_path = weights.weights_path;
+ exported.output_path = root.path() / "segmentation.onnx";
+ rfdetr::export_onnx(exported);
+ rfdetr::BuildEngineRequest engine;
+ engine.onnx_path = exported.output_path;
+ engine.output_path = root.path() / "segmentation.engine";
+ engine.allow_fp16 = false;
+ rfdetr::build_tensorrt_engine(engine);
+ rfdetr::ModelArtifactRequest onnx, trt;
+ onnx.onnx_path = exported.output_path;
+ trt.tensorrt_path = engine.output_path;
+ const mmltk::testsupport::ScopedTestStream stream(0);
+ c10::cuda::CUDAStreamGuard guard(c10::cuda::getStreamFromExternal(stream.get(), 0));
+ AnalysisTestFrame frame(stream.get());
+ const runtime::AnalysisRegion region{3, 4, 19, 13};
+ for (const auto& model : {weights, onnx, trt}) {
+  const auto artifact = rfdetr::resolve_inference_artifact(model, "auto");
+  CAPTURE(artifact.backend_name, empty);
+  const rfdetr::RfdetrRuntimeBackendOptions options{.artifacts = model, .command_stream = {reinterpret_cast<std::uintptr_t>(stream.get()), true}, .maximum_detections = 2, .allow_fp16 = false};
+  const auto run = [&](runtime::AnalysisProvider& provider) {
+   auto result = frame.Submit(provider);
+   REQUIRE(result.terminal() == runtime::AnalysisTerminal::Completed);
+   CHECK(frame.output.count.pending() == !empty);
+   REQUIRE(provider.ReleaseAfterCompletion(std::move(result)));
+   REQUIRE(frame.output.class_catalog);
+   CHECK(frame.output.class_catalog->record() == layout.foreground);
+   CHECK(frame.output.class_domain == catalog::ClassReferenceDomain::Foreground);
+   CHECK_FALSE(frame.output.keypoints_available);
+  };
+  auto provider = rfdetr::MakeRfdetrAnalysisProvider(options);
+  const auto admitted = provider->capacity(region);
+  REQUIRE(admitted.candidates == (empty ? 0 : 2));
+  REQUIRE(admitted.mask_width != region.width);
+  REQUIRE(admitted.mask_height != region.height);
+  torch::Tensor compact;
+  for (const auto type : {runtime::AnalysisElementType::Float32, runtime::AnalysisElementType::Float16, runtime::AnalysisElementType::Uint8}) {
+   auto capacity = admitted;
+   capacity.candidates = 4; // Excess writable rows must retain their original bytes.
+   capacity.mask_type = type;
+   if (type == runtime::AnalysisElementType::Uint8) {
+    capacity.mask_height = region.height;
+    capacity.mask_width = region.width;
+   }
+   frame.Reserve(region, capacity);
+   run(*provider);
+   auto& out = frame.output;
+   CHECK(out.count.value() == (empty ? 0 : 2));
+   CHECK(out.masks_available == !empty);
+   if (empty) {
+    CHECK(out.count.empty());
+    for (const auto& backing : frame.planes) CHECK(backing.eq(255).all().item<bool>());
+    continue;
+   }
+   const auto boxes = frame.Read(out.boxes_xyxy, at::kFloat);
+   const auto scores = frame.Read(out.confidences, at::kFloat);
+   const auto classes = frame.Read(out.class_references, at::kInt);
+   CHECK(torch::isfinite(boxes.narrow(0, 0, 2)).all().item<bool>());
+   CHECK(torch::isfinite(scores.narrow(0, 0, 2)).all().item<bool>());
+   CHECK(classes.narrow(0, 0, 2).eq(0).all().item<bool>());
+   CHECK(frame.Read(out.colors_rgb, at::kByte).narrow(0, 0, 2).ne(255).any().item<bool>());
+   for (const auto& backing : frame.planes) CHECK(backing.slice(0, backing.numel() / 2).eq(255).all().item<bool>());
+   if (type == runtime::AnalysisElementType::Float32) {
+    compact = frame.Read(out.masks, at::kFloat).narrow(0, 0, 2);
+    CHECK(torch::isfinite(compact).all().item<bool>());
+   } else if (type == runtime::AnalysisElementType::Float16) {
+    CHECK(torch::equal(frame.Read(out.masks, at::kHalf).narrow(0, 0, 2), compact.to(at::kHalf)));
+   } else {
+    const auto expected = at::upsample_bilinear2d(compact.to(torch::kCUDA).unsqueeze(1), {region.height, region.width}, false).squeeze(1).gt(0).to(torch::kCPU, at::kByte);
+    CHECK(torch::equal(frame.Read(out.masks, at::kByte).narrow(0, 0, 2), expected));
+   }
+  }
+  if (!empty) {
+   auto malformed = admitted;
+   ++malformed.mask_width;
+   frame.Reserve(region, malformed);
+   CHECK(frame.Submit(*provider).terminal() == runtime::AnalysisTerminal::ExecutionFailure);
+   CHECK(frame.output.count.empty());
+   frame.Reserve(region, admitted);
+   frame.output.masks.element_type = runtime::AnalysisElementType::Int32;
+   CHECK(frame.Submit(*provider).terminal() == runtime::AnalysisTerminal::InvalidInput);
+   frame.output.masks.element_type = admitted.mask_type;
+   --frame.output.colors_rgb.capacity_bytes;
+   CHECK(frame.Submit(*provider).terminal() == runtime::AnalysisTerminal::InvalidInput);
+   CHECK(provider->physical_status() == runtime::kRuntimeSuccess);
+  }
+  auto boxes_only = admitted;
+  boxes_only.candidates = 4;
+  boxes_only.mask_width = boxes_only.mask_height = 0;
+  frame.Reserve(region, boxes_only);
+  run(*provider);
+  CHECK(frame.output.count.value() == (empty ? 0 : 2));
+  CHECK_FALSE(frame.output.masks_available);
+  CHECK(provider->Shutdown());
+  if (empty) continue;
+  auto reject_scores = rfdetr::MakeRfdetrAnalysisProvider(options, 1.F);
+  frame.output.count.Reset();
+  run(*reject_scores);
+  CHECK(frame.output.count.value() == 0);
+  CHECK(reject_scores->Shutdown());
+ }
+}
+TEST_CASE("Native provider retains partial model custody until initialization work is settled", "[model][rfdetr][analysis][gpu]") {
+ const auto device_count = mmltk::testsupport::checked_cuda_device_count();
+ if (!device_count) SKIP("CUDA unavailable");
  const mmltk::testsupport::ScopedTempDir root("native-provider-custody");
  rfdetr::ModelArtifactRequest artifact;
  artifact.weights_path = root.path() / "model.native.pt";
@@ -2525,6 +2736,36 @@ TEST_CASE("Native provider retains partial model custody until initialization wo
   CHECK((fault.synchronizations > 0) == (event == cudaErrorMemoryAllocation));
   options.admission.reset();
   CHECK(backing.expired() == (expected == cudaSuccess));
+ }
+ {
+  REQUIRE(device_count <= std::numeric_limits<c10::DeviceIndex>::max());
+  rfdetr::RfdetrRuntimeBackendOptions options{.artifacts = artifact, .device = device_count, .command_stream = {reinterpret_cast<std::uintptr_t>(stream.get()), true},
+   .maximum_detections = 1, .allow_fp16 = false, .admission = std::make_shared<const rfdetr::ClassArtifactAdmission>(artifact.weights_path)};
+  const std::weak_ptr<const rfdetr::ClassArtifactAdmission> backing = options.admission;
+  auto provider = rfdetr::MakeRfdetrAnalysisProvider(options);
+  REQUIRE(provider);
+  CHECK(provider->physical_status() == cudaErrorInvalidDevice);
+  CHECK_FALSE(provider->Shutdown());
+  provider.reset();
+  options.admission.reset();
+  CHECK_FALSE(backing.expired());
+ }
+ {
+  c10::cuda::CUDAStreamGuard guard(c10::cuda::getStreamFromExternal(stream.get(), 0));
+  auto proof = std::make_shared<const rfdetr::ClassArtifactAdmission>(artifact.weights_path);
+  rfdetr::NativeInferenceLane lane(0, {reinterpret_cast<std::uintptr_t>(stream.get()), true}, {}, {}, proof);
+  CHECK(lane.class_artifact() == proof);
+  lane.Initialize(artifact.weights_path, artifact, {1, 1, rfdetr::CompilationMode::kNone, rfdetr::ComputePrecision::Float32}, {});
+  NativeInstallationFault fault{stream.get(), cudaSuccess, cudaErrorIllegalAddress, true};
+  NativeInstallationFault::active = &fault;
+  const mmltk::testsupport::ScopedTestCleanup disarm{[] { NativeInstallationFault::active = nullptr; }};
+  CHECK(lane.Close() == cudaErrorIllegalAddress);
+  CHECK(lane.class_artifact() == proof);
+  fault.settle = cudaSuccess;
+  CHECK(lane.Close() == cudaSuccess);
+  CHECK(fault.synchronizations == 2);
+  CHECK(lane.Close() == cudaSuccess);
+  CHECK(fault.synchronizations == 2);
  }
 }
 TEST_CASE("Native keypoint validation maps classes and named joints in both metric and sample directions", "[model][rfdetr][validation][keypoints][gpu]") {
@@ -2700,28 +2941,30 @@ TEST_CASE("Native keypoint validation maps classes and named joints in both metr
   const auto capacity = provider->capacity(region);
   REQUIRE(capacity.candidates > 0);
   REQUIRE(capacity.joints == 17);
-  runtime::AnalysisAnnotationStorage output{.source_region=region,.value_capacity=capacity.candidates,.keypoint_capacity=capacity.joints};
-  const auto options = torch::TensorOptions().device(torch::kCUDA).dtype(torch::kUInt8);
-  std::vector<torch::Tensor> planes;
-  runtime::visit_analysis_planes(output, [&]<std::meta::info>(auto rule, auto& buffer) {
-   if (rule.head == runtime::AnalysisPlaneHead::Masks) return;
-   buffer = rule.describe(capacity);
-   auto& plane = planes.emplace_back(torch::empty({static_cast<std::int64_t>(buffer.capacity_bytes)}, options));
-   buffer.address = reinterpret_cast<std::uintptr_t>(plane.data_ptr());
-  });
-  auto pixels = torch::zeros({32,32,3}, options);
-  cudaEvent_t ready{};
-  REQUIRE(cudaEventCreateWithFlags(&ready, cudaEventDisableTiming) == cudaSuccess);
-  mmltk::testsupport::ScopedTestCleanup release_event([&]{ static_cast<void>(cudaEventDestroy(ready)); });
-  REQUIRE(cudaEventRecord(ready, stream.get()) == cudaSuccess);
-  for (std::uint64_t frame : {1U,2U}) {
-   auto result = provider->Analyze({.identity={frame,1}, .source={runtime::AnalysisDeviceBuffer::describe({3,{32,32,3}}, runtime::AnalysisElementType::Uint8, reinterpret_cast<std::uintptr_t>(pixels.data_ptr())),96,32,32,3,0},
-      .source_ready={0,reinterpret_cast<std::uintptr_t>(ready),command.native_handle}, .regions={&region,1}, .annotations={&output,1}});
+  AnalysisTestFrame frame(stream.get());
+  frame.Reserve(region, capacity);
+  for (int pass = 0; pass < 2; ++pass) {
+   auto result = frame.Submit(*provider);
    REQUIRE(result.terminal() == runtime::AnalysisTerminal::Completed);
    REQUIRE(provider->ReleaseAfterCompletion(std::move(result)));
-   CHECK(output.keypoints_available);
-   CHECK(output.count.value() > 0);
-   CHECK(output.count.value() <= capacity.candidates);
+   auto& output = frame.output;
+   REQUIRE(output.keypoints_available);
+   REQUIRE(output.class_catalog);
+   CHECK(output.class_catalog->record() == reordered);
+   CHECK(output.class_domain == catalog::ClassReferenceDomain::Foreground);
+   REQUIRE(output.count.value() == capacity.candidates);
+   const auto classes = frame.Read(output.class_references, at::kInt);
+   const auto counts = frame.Read(output.keypoint_counts, at::kInt);
+   const auto points = frame.Read(output.keypoints, at::kFloat);
+   using Product = rfdetr::ReflectedTensorPacket<runtime::AnalysisKeypoint>;
+   for (std::size_t row = 0; row < output.count.value(); ++row) {
+    const auto reference = classes[row].item<int>();
+    REQUIRE(reference >= 0);
+    REQUIRE(static_cast<std::size_t>(reference) < reordered.names.size());
+    const auto joints = static_cast<int>(output.class_catalog->keypoints(reference).names.size());
+    CHECK(counts[row].item<int>() == joints);
+    if (joints) CHECK(torch::isfinite(Product::select<^^runtime::AnalysisKeypoint::x>(points[row], -1).narrow(0, 0, joints)).all().item<bool>());
+   }
    output.count.Reset();
   }
   CHECK(provider->Shutdown());
@@ -2800,7 +3043,7 @@ TEST_CASE("Native keypoint validation maps classes and named joints in both metr
  CHECK(std::abs(summary.bbox.ap - 1) < 1e-9);
  CHECK(summary.keypoint->available);
 }
-TEST_CASE("Caller-owned joint planes preserve source coordinates covariance counts and reuse", "[model][rfdetr][analysis][keypoints][gpu]") {
+TEST_CASE("Caller-owned selected planes preserve coordinates covariance query order and reuse", "[model][rfdetr][analysis][keypoints][gpu]") {
  namespace runtime = mmltk::backend::ml::runtime;
  REQUIRE(mmltk::testsupport::checked_cuda_device_count() > 0);
  const auto options = torch::TensorOptions().device(torch::kCUDA).dtype(torch::kFloat);
@@ -2820,9 +3063,27 @@ TEST_CASE("Caller-owned joint planes preserve source coordinates covariance coun
   reinterpret_cast<std::uintptr_t>(product.data_ptr()), product.nbytes(), {3U, {2U, 2U, static_cast<uint32_t>(runtime::kAnalysisKeypointChannels)}}, runtime::AnalysisElementType::Float32
  };
  output.keypoint_counts = {reinterpret_cast<std::uintptr_t>(counts.data_ptr()), counts.nbytes(), {1U, {2U}}, runtime::AnalysisElementType::Int32};
+ auto boxes = torch::empty({2, 4}, options);
+ auto scores = torch::empty({2}, options);
+ auto labels = torch::empty({2}, options.dtype(torch::kInt));
+ using Storage = runtime::AnalysisAnnotationStorage;
+ const runtime::AnalysisOutputCapacity capacity{2, 2};
+ output.boxes_xyxy = runtime::analysis_plane_rule<^^Storage::boxes_xyxy>.describe(capacity, reinterpret_cast<std::uintptr_t>(boxes.data_ptr()));
+ output.confidences = runtime::analysis_plane_rule<^^Storage::confidences>.describe(capacity, reinterpret_cast<std::uintptr_t>(scores.data_ptr()));
+ output.class_references = runtime::analysis_plane_rule<^^Storage::class_references>.describe(capacity, reinterpret_cast<std::uintptr_t>(labels.data_ptr()));
+ selected.boxes = torch::ones({1, 2, 4}, options);
+ selected.scores = torch::ones({1, 2}, options);
+ selected.labels = torch::zeros({1, 2}, options.dtype(at::kLong));
+ selected.counts = torch::full({1}, 2, options.dtype(at::kLong));
+ const rfdetr::ResolvedClassLayout layout(rfdetr::unresolved_class_layout(1));
+ auto pinned = std::make_shared<rfdetr::PredictionCountStorage>(0, 1);
+ const auto deliver = [&] {
+  rfdetr::prepare_analysis_output(output, layout, capacity.candidates);
+  rfdetr::deliver_analysis_output(selected, layout, output, {reinterpret_cast<std::uintptr_t>(c10::cuda::getCurrentCUDAStream().stream()), true}, *pinned, 0, false, 0.0F);
+ };
  for (int pass = 0; pass < 2; ++pass) {
   output.keypoints.shape.extents[0] = output.keypoint_counts.shape.extents[0] = 2 + pass;
-  rfdetr::write_analysis_keypoints(selected, output);
+  deliver();
   REQUIRE(output.keypoints_available);
   const auto host = product.cpu();
   using Product = rfdetr::ReflectedTensorPacket<runtime::AnalysisKeypoint>;
@@ -2833,13 +3094,36 @@ TEST_CASE("Caller-owned joint planes preserve source coordinates covariance coun
   CHECK(Product::select<^^runtime::AnalysisKeypoint::confidence>(host, -1)[1][0].item<float>() == 0.F);
   CHECK(std::isnan(Product::select<^^runtime::AnalysisKeypoint::covariance_yy>(host, -1)[1][0].item<float>()));
   CHECK(counts.cpu().equal(torch::tensor({2, 0}, torch::kInt)));
+  output.count.SettleAfterCompletion(2);
+  CHECK(output.count.value() == 2);
  }
  --output.keypoints.capacity_bytes;
- CHECK_THROWS(rfdetr::write_analysis_keypoints(selected, output));
+ CHECK_THROWS(deliver());
  CHECK_FALSE(output.keypoints_available);
  output.keypoints.capacity_bytes = product.nbytes();
  output.keypoint_capacity = 1;
- CHECK_THROWS(rfdetr::write_analysis_keypoints(selected, output));
+ CHECK_THROWS(deliver());
+ REQUIRE(cudaStreamSynchronize(c10::cuda::getCurrentCUDAStream().stream()) == cudaSuccess);
+ output.count.Reset();
+ AnalysisTestFrame frame(c10::cuda::getCurrentCUDAStream().stream());
+ frame.Reserve({0, 0, 5, 7}, {3, 0, 3, 2, runtime::AnalysisElementType::Float16});
+ rfdetr::PostprocessedSelection masks;
+ masks.boxes = torch::zeros({1, 3, 4}, options);
+ masks.scores = torch::ones({1, 3}, options);
+ masks.labels = torch::zeros({1, 3}, options.dtype(at::kLong));
+ masks.counts = torch::full({1}, 3, options.dtype(at::kLong));
+ masks.query_indices = torch::tensor({{1, 0, 1}}, options.dtype(at::kLong));
+ masks.mask_logits = torch::arange(12, options).reshape({1, 2, 2, 3});
+ rfdetr::prepare_analysis_output(frame.output, layout, 3);
+ rfdetr::deliver_analysis_output(masks, layout, frame.output, {reinterpret_cast<std::uintptr_t>(frame.stream), true}, *pinned, 0, false, 0.0F);
+ CHECK(frame.output.masks_available);
+ const auto expected_masks = torch::tensor({{{6, 7, 8}, {9, 10, 11}}, {{0, 1, 2}, {3, 4, 5}}, {{6, 7, 8}, {9, 10, 11}}}, torch::kFloat16);
+ CHECK(torch::equal(frame.Read(frame.output.masks, at::kHalf), expected_masks));
+ REQUIRE(cudaStreamSynchronize(frame.stream) == cudaSuccess);
+ frame.output.count.SettleAfterCompletion(3);
+ CHECK(frame.output.count.value() == 3);
+ frame.output.count.Reset();
+ CHECK(pinned->ReleaseSettled() == CUDA_SUCCESS);
 }
 TEST_CASE("scratch training products predict and validate without their encoder source", "[model][rfdetr][prediction][validation][encoder_pretraining][gpu]") {
  const auto evidence = rfdetr::testsupport::encoder_training_evidence();
