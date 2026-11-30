@@ -35,7 +35,7 @@
 
 | Guide | Use it for |
 | --- | --- |
-| [Validation](validation.md) | Focused tests, tidy, deduplication, upstream/encoder evidence, numerical gates, profiles, and acceptance |
+| [Validation](validation.md) | Focused tests, tidy, deduplication, upstream/encoder evidence, numerical gates, profiles and packaged acceptance including [continuous capture latency](validation.md#continuous-dma-buf-capture) |
 | [Headless Wayland](headless-wayland.md) | Private NVIDIA Weston setup, unattended screen capture, optional desktop consent, readiness, and shutdown |
 | [Logging](logging.md) | Transcripts, opt-in diagnostics, fatal reports, log queries, and artifact custody |
 

@@ -225,9 +225,13 @@ Live has its own saved model, engine, confidence and overlay settings. It acquir
 the weights and prepares compatible artifacts automatically on the Live device.
 You can switch models or engines during capture. Raw capture stays visible
 during preparation. Model errors appear in **Status** while raw capture continues.
-Once a result is ready, Live shows the exact crop used for inference together
-with its detections. Switching the model off restores raw capture. Re-enabling
-the same ready engine or finishing a crop edit reuses it.
+If a newer frame is waiting when a newly installed engine finishes its first
+successful inference, raw capture stays visible and the engine takes the newer
+input. A stationary scene can show that first result as soon as it completes.
+An analyzed preview always pairs detections with the exact crop used for inference.
+Capture continues at its own cadence and keeps only the newest waiting input
+while the engine is busy. Switching the model off restores raw capture.
+Re-enabling the same ready engine or finishing a crop edit reuses it.
 [Supported model inputs](rfdetr-workflows.md#shared-weights-selection)
 
 **Confidence**, **Labels** and **Boxes** control the displayed detections.

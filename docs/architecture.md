@@ -164,6 +164,11 @@ Live retains the processed product for Annotation and Upscale, including when
 Stop closes the monitor during editing.
 [Media data plane](../src/backend/media/live/live_processing.cpp) · [Input and result storage](gpu-execution.md#live-inference-and-retained-results) · [Frame and crop facts](application-wire.md#live-capture-and-frame-geometry)
 
+The screen transfer and the private test producer share the media helpers for
+EGL plane attributes, texture modifiers and thread binding. Each owns its
+graphics resources.
+[EGL helpers](../src/backend/media/screen_egl.h) · [Live transfer](../src/backend/media/live/screen_frame_transfer.cpp) · [Fixture producer](../src/backend/media/capture/tests/support/screen_producer_gpu.cpp)
+
 ## Workflow output and media handoffs
 
 [WorkflowOutputSelection/Facts](../src/controller/contracts/workflow_output.h)
@@ -302,9 +307,9 @@ preserves continuous coordinates and independent mask support during import.
 [VisualRuntimeOwner](../src/controller/presentation/visual_runtime_owner.h) runs
 event-driven dirty work and continuations on each producer worker.
 
-The GPU framework groups CUDA/context/retirement in `cuda/`, pinned/GDRCopy
-storage in `memory/`, images/interop in `image/`, and runtime/model/workers in
-`runtime/`. [SystemImageRuntime](../src/frameworks/gpu/runtime/system_image_runtime.h)
+The GPU framework groups CUDA/context/retirement in `cuda/`, pinned, GDRCopy
+and device-local virtual allocations in `memory/`, images/interop in `image/`,
+and runtime/model/workers in `runtime/`. [SystemImageRuntime](../src/frameworks/gpu/runtime/system_image_runtime.h)
 owns retained products/countable reads; [ImageWorkspace](../src/frameworks/gpu/image/image_workspace.h)
 owns native final-allocation custody/layout; [ImportedImageBuffer](../src/frameworks/gpu/image/imported_image_buffer.h)
 retains CUDA mapping, context and backing descriptor. Controller finalization

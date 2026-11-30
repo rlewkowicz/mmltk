@@ -728,11 +728,14 @@ the separately activated async canvas probe.
 ## Live screen capture evidence
 
 Find the packaged session in the Wayland log families, then use its run ID to
-inspect throughput and individual draws.
+inspect capture latency, throughput and individual draws.
 
 ```bash
 ./mmltk --logs --family latest-wayland-test --history \
   -q '@event=acceptance.screen.session OR @event=acceptance.screen.capability OR @event=acceptance.screen.permission_cancelled' --format jsonl
+./mmltk --logs --family latest-wayland-test --run ARCHIVE_ID \
+  -q '@event=acceptance.screen.latency' \
+  --fields rate,stage,source_periods,successful,late,stale_at_tick,dropped,durations_ns.production_to_gpu_ns --format jsonl
 ./mmltk --logs --family latest-wayland-test --run ARCHIVE_ID \
   -q '@event=acceptance.screen.session' \
   --fields profile,transports,delivered_fps,completed_submissions_per_second,deliveries_during_preparation,deliveries_without_transfer,pending_inputs_replaced,maximum_analysis_slots,maximum_slot_bytes,maximum_receiver_slots --format jsonl
@@ -745,21 +748,47 @@ inspect throughput and individual draws.
 | --- | --- |
 | `live.screen.portal_authorized`, `.portal_closed` | Capture logger records the authorized session path, node and optional serial, then closure of its dedicated bus connection. |
 | `live.screen.dma_formats`, `.dma_rejected` | Live logger records the device ordinal, count of offered pairs and linear XRGB capability, or the specific rejected fourcc/modifier and reason. |
-| `live.screen.format`, `.delivered`, `.buffer_skipped` | Negotiated format epoch, dimensions, rational rate, fourcc and modifier. Each delivered buffer has its own sequence, physical generation and monotonic `ingress_ns`. Skipped-buffer records include the reason. |
+| `live.screen.format`, `.delivered`, `.buffer_skipped` | Negotiated format epoch, dimensions, rational rate, fourcc and modifier. Delivery records the local sequence, physical generation, monotonic `ingress_ns`, superseded buffer count and original header sequence/PTS when available. `has_header`, `has_pts` and `capture_time_from_pts` identify the timestamp evidence. Skipped-buffer records include the reason. |
 | `live.screen.input` | Trace of an ingress attempt with session/frame, PipeWire sequence, physical and coordinate generations, actual transport, format, transform, preview/neutral flags, oriented extent and sampled rectangle. A retry can use the same candidate frame ID. |
-| `live.screen.transfer`, `.published` | CUDA transfer submission/settlement and status, then the receiver's committed product revision, model generation, retained slot count and monotonic `committed_ns`. |
+| `live.screen.ingress_allocated` | Start and end of pitched BGR slot allocation or registered GL output allocation, with extent and slot count. |
+| `live.screen.accepted`, `.gpu_ready` | The accepted record links the local source sequence to the Live session/frame. GPU readiness for that frame includes the admission, callback, settlement and slot-publication times. `ready_ns` ends the capture interval. |
+| `live.screen.transfer`, `.published` | Transfer status at submission failure or settlement. A receiver publication records the committed product revision, model generation, receiver slot count and monotonic `committed_ns`. |
 | `live.analysis.preparing`, `.replaced`, `.pool` | Preparation start/end, an unprocessed pending input displaced by a newer one, and observed result-slot count and bytes per slot. |
+| `live.analysis.started`, `.terminal` | Provider execution start and terminal times for the same session, installation, generation and input frame. The terminal records the outcome, physical status, whether this was the first successful inference and whether the analyzer published it. |
 | `live.screen.model_input` | Provider terminal outcome keyed by session, frame and model generation. The private model-pixel probe adds dimensions and three RGB samples on completed calls. |
 | `acceptance.screen.frame` | One audited draw with its graphics submission, source input, negotiation, delivery, transfer and applicable provider result. `ingress_to_receiver_ns` ends at native product commit. `canvas_samples` counts checked rendered pixels. |
 | `acceptance.screen.session` | Actual transports, delivered source buffers and rate, model completions per second, inputs replaced, completed transfers, receiver publications and maximum observed pool sizes. Both rates use the interval between the first and last delivered buffer. |
+| `acceptance.screen.latency` | One DMA-BUF measurement window. `durations_ns` gives count, p50, p95 and maximum for each observed stage. The record identifies the longest production-to-GPU interval, the oldest usable frame at a tick, each missed or late interval, and the input and outcome of each provider call started in the window. |
+| `acceptance.screen.cold` | Startup evidence for one producer rate, including ingress allocations, the first usable GPU frame, and each provider's preparation and first successful inference. |
 | `acceptance.screen.capability`, `.permission_cancelled`, `.stop_released` | A transport capability skip, withdrawal of pending private permission, or host Stop with the application still alive. |
+| `test.screen.dma_synchronous_settlement` | Native test transcript for one rate and crop. Includes the cold transfer, continuous production-to-settlement distribution, maximum sample, sequence-marker or timing violations, import count and producer allocation count. |
 
 Use the negotiated format, delivered buffer and settled transfer on the same
 frame to identify the screen transport. `linear_xrgb` reports an offer.
 `deliveries_without_transfer` counts delivered PipeWire buffers with no
 completed input transfer. `pending_inputs_replaced` counts replacements
-at the analyzer. The optional desktop case records geometry and identities
-without sampling either provider input or desktop canvas pixels.
+at the analyzer. Join a delivery to `live.screen.accepted` by session and local
+source sequence, then to GPU readiness by session and Live frame. The private
+producer uses the same monotonic clock as the receiver, so
+`ready_ns - producer_pts` measures production to usable GPU input. On a desktop
+with an unknown source clock, use
+`ready_ns - ingress_ns` for local delivery to GPU readiness. The optional
+desktop case records geometry and identities without sampling either provider
+input or desktop canvas pixels.
+
+For a slow DMA-BUF frame, inspect the monotonic nanosecond fields in
+`live.screen.gpu_ready`. The interval from `import_begin` to `imported`
+includes `image_begin`, `image_created` and `image_bound`. Those three stamps
+are equal for a reused texture. A new allocation can incur its first import
+several frames into startup. `drawn`, `mapped`, `arrayed`, `copied` and
+`unmapped` mark host submission stages. `restored`, `joined` and `recorded`
+follow context restoration, the slot stream's wait submission and completion
+event recording. `callback_ns`, `settling_ns`, `settled_ns` and `ready_ns`
+separate callback delivery, the worker's physical settlement and publication.
+The three `cuda_ms` values give stream event durations for map, copy and unmap
+in milliseconds. A negative value means unavailable. Screen timing stamps and
+CUDA timing events are collected only with native trace logging enabled.
+[Screen transfer](../src/backend/media/live/screen_frame_transfer.cpp) · [Slot publication](../src/backend/media/live/live_video_ingress.cpp)
 
 For long runs the harness retains rotated application logs through replay. A
 temporary file indexes full-width frame, draw and transfer identities, including

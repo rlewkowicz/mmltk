@@ -101,8 +101,10 @@ Upscale consumes the selected native source. Live defaults to screen capture
 with permission for one selected monitor and also supports video-device input.
 Live owns its model and settings independently of Predict and Export. Capture
 continues through model preparation, inference and presentation backpressure.
-Raw frames provide the preview until an enabled model produces results. Each
-analyzed image retains the exact source pixels paired with its detections.
+For continuous monitor capture at a known cadence, Live targets a usable GPU
+frame within one source period of production. Raw frames provide the preview
+until an enabled model publishes a result. Each analyzed image retains the exact
+source pixels paired with its detections.
 Editing a monitor region previews the whole screen and pauses inference while
 retaining the model. Applying or cancelling resumes crop-local products on
 the same capture session. Stopping Live preserves the last processed image and

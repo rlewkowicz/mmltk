@@ -176,26 +176,47 @@ source first requests the rate and limits arrivals if the reported rate exceeds
 the cap or remains unknown. The UI reports source and negotiated cadence
 separately. [Live controls](gui-interaction.md#live-capture-and-analysis) · [Arrival rate handling](../src/backend/media/capture/detail/arrival_rate_limit.h)
 
-PipeWire negotiates packed BGR/RGB input with an optional alpha or padding
-byte. It offers DMA-BUF format/modifier pairs supported by the selected Live
-device, followed by shared memory. Both paths apply the buffer's visible
-rectangle and orientation before sampling the requested output. Gap or empty
-frames produce black pixels. [Stream negotiation and leases](../src/backend/media/capture/detail/pipewire_stream.cpp)
+PipeWire negotiates packed BGR/RGB formats, including formats with alpha or
+padding. It offers DMA-BUF format/modifier pairs supported by the selected Live
+device, followed by shared memory. Each process callback drains up to the
+source buffer limit, returns superseded buffers and applies the arrival cap to
+the newest valid candidate. A borrowed frame stays readable while newer buffers
+arrive. Both transfer paths sample the visible rectangle in its negotiated
+orientation. Gap or empty frames produce black pixels.
+[Stream negotiation and leases](../src/backend/media/capture/detail/pipewire_stream.cpp)
 
 | Source storage | Transfer into Live's pitched BGR image |
 | --- | --- |
-| DMA-BUF | A private EGL/OpenGL context on the selected CUDA device imports the producer's planes with their offsets, strides, modifier and implicit DMA-BUF synchronization. GL draws the crop or fitted preview into a reusable CUDA-registered texture. Mapping the texture orders the CUDA read after the draw. CUDA packs BGR into the ingress slot and unmaps on that slot's stream. |
+| DMA-BUF | EGL imports the producer's planes on the selected device. A GL shader samples the crop or fitted preview and packs consecutive BGR bytes into a reusable CUDA-registered RGBA8 texture. CUDA maps it after the draw, copies the active row bytes directly from the array into the pitched slot with `cuMemcpy2DAsync`, then unmaps it. Pixels stay on the GPU. |
 | Shared memory (MemFd) | The transfer reads the requested samples into reusable pinned host pages using Live's NUMA placement. Contiguous BGR rows use a row copy. Other layouts sample with the negotiated pitch and channel order. One asynchronous 2D upload fills the ingress slot. |
 
-An import failure can remove the rejected pair and renegotiate on the same
-authorized remote. A completed non-neutral transfer from a usable replacement
-resolves that failure. Preparing a larger crop reserves the required transfer
-storage before committing the edit. Source buffers return after their physical
-reads complete. The destination allocation and issuing stream stay alive
-through their last use. If completion cannot be established, terminal custody
-retains the affected resources. Screen input then feeds the ordinary
-[GPU presentation path](#shared-workspace-interoperability).
-[Screen transfer and GPU packing](../src/backend/media/live/screen_frame_transfer.cpp)
+Each DMA-BUF producer allocation gets a GL input texture on first use. The transfer
+reuses it while the weak allocation identity and exact EGL plane attributes
+match, including dimensions, format, FDs, offsets, strides and modifier. The
+weak identity allows PipeWire to recycle the buffer between frames. Each draw
+holds its own frame lease through the physical read, with implicit DMA-BUF
+fences ordering producer writes. Expired or replaced imports can retire after
+prior reads settle. After an incompatible import the stream can withdraw that
+format/modifier pair and renegotiate on the same authorized remote. A completed
+non-neutral replacement transfer resolves the failure.
+[Frame lease](../src/backend/media/capture/screen_capture_session.h) · [EGL attributes and thread binding](../src/backend/media/screen_egl.h)
+
+Screen capture owns a private CUDA context, a highest-priority nonblocking copy
+stream and a highest-priority nonblocking stream and ready event per ingress
+slot. Persistent events order the copy and slot streams. The slot callback
+wakes the Live worker, which settles the transfer before publishing the slot.
+The GPU framework maps device-local virtual memory for access by other contexts
+on that device. A published slot retains its allocation, stream, event and
+capture context through the last reader, including after the session closes.
+Unproved completion or release retains the affected resources in terminal
+custody. Camera ingress uses its own `cudaMallocPitch` storage.
+[Screen transfer](../src/backend/media/live/screen_frame_transfer.cpp) · [Ingress](../src/backend/media/live/live_video_ingress.cpp) · [Device allocation](../src/frameworks/gpu/memory/virtual_device_allocation.cpp)
+
+Applying a crop reserves the required output capacity before committing the
+edit. Live then reacquires the newest frame with matching geometry. A
+stationary monitor can supply its retained frame. Capture and inference feed
+the existing GPU presentation path.
+[Crop activation](../src/backend/media/live/live_processing.cpp) · [Display handoff](#shared-workspace-interoperability)
 
 ### Live inference and retained results
 

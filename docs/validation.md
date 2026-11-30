@@ -839,7 +839,7 @@ workflow models keep default Stretch. Geometry evidence is specific to that choi
 | [browser_audit.cpp](../src/acceptance/tests/wayland/browser_audit.cpp) | Interaction, displayed geometry, rendered UI |
 | [surface_audit.cpp](../src/acceptance/tests/wayland/surface_audit.cpp) | Allocation/acquisition/draw/settlement ledger |
 | [pixel_audit.cpp](../src/acceptance/tests/wayland/pixel_audit.cpp) | Independent native/browser pixel joins |
-| [screen_audit.cpp](../src/acceptance/tests/wayland/screen_audit.cpp) | Portal closure, negotiated format, delivered buffer, GPU transfer, model result and receiver publication joined to each sampled draw |
+| [screen_audit.cpp](../src/acceptance/tests/wayland/screen_audit.cpp) | Portal closure, negotiated transport, source ticks and usable GPU inputs, provider calls and their exact crops, and receiver publications joined to sampled draws |
 
 [audit](../src/acceptance/tests/wayland/audits.test.cpp) and [cursor](../src/acceptance/tests/wayland/artifact_cursor.test.cpp)
 cases exercise these owners. Malformed native JSON, overflow, truncation, or
@@ -927,6 +927,7 @@ per invocation.
 ./mmltk --test workspace-wayland --headless-compositor -- workspace_wayland_workflows
 ./mmltk --test workspace-wayland --headless-compositor -- workspace_wayland_workflows -c live-screen
 ./mmltk --test workspace-wayland --headless-compositor -- workspace_wayland_workflows -c live-screen-masks
+./mmltk --test workspace-wayland --headless-compositor -- workspace_wayland_workflows -c live-screen-dma
 ```
 
 | Profile | What the harness verifies |
@@ -934,7 +935,7 @@ per invocation.
 | `live-screen` | Continuous shared-memory capture at high DPI. Actual canvas samples verify fitted preview, handles, shade, move/resize, typed dimensions, Reset, Apply, Cancel, source resize and navigation. The same session exercises Native, ONNX and TensorRT on paired crops, source-controlled and half-rate negotiation, and incoming frames during preparation. Stop retains the crop for raw and upscaled Annotation draws. |
 | `live-screen-masks` | A stationary source and a known segmentation mask yield independently predictable blended pixels. Turning Masks off restores clean pixels for the same capture and model generation in a new displayed product. |
 | `live-screen-permission` | Stop while the desktop holds its Start response closes the pending request and session before a frame is published. |
-| `live-screen-dma` | A GBM producer on the CUDA device's DRM render node supplies linear single-plane XRGB8888 where supported. A missing node, unavailable allocation, or incompatible EGL/CUDA import records the capability or negotiated transport and skips DMA-BUF coverage. |
+| `live-screen-dma` | A GPU producer on the CUDA device's DRM render node renders a 2560 × 1440 XRGB8888 monitor into reusable GBM allocations. It selects a renderable modifier supported by both EGL displays and exports the actual planes. Missing producer capabilities are recorded as skips. A running measurement requires actual DMA-BUF ingress. |
 
 The audit checks one monitor selection per private session. It joins each
 sampled draw to its settled graphics submission, physical input and applicable
@@ -945,16 +946,45 @@ logs and delayed draw or transfer receipts beyond the in-memory history limit.
 The separate desktop chooser case is opt-in.
 [Capture fixture](../src/backend/media/capture/tests/support/screen_capture_fixture.cpp) · [Rendered workflow](../src/frontend/iced/src/integration_control/workflows/live_screen.rs) · [Screen evidence](logging.md#live-screen-capture-evidence) · [Desktop consent](headless-wayland.md#live-monitor-consent)
 
+#### Continuous DMA-BUF capture
+
+At each fixed producer rate, `60000/1001` and `120/1` frames/s, the DMA-BUF case
+measures five windows in order. They cover the fitted full-monitor preview,
+the centered 640 × 640 crop without analysis, then that crop with Native, ONNX
+and TensorRT running. The producer timestamps the completed sequence marker
+before queueing each buffer. The capture interval ends when Live publishes the
+settled, usable GPU ingress slot. Each window compares that interval with one
+nominal source period and checks the age of the newest usable input at the
+next actual tick. The final frame closes the last interval. Replay still
+checks that frame's physical identity if a subsequent crop edit reuses it.
+[Producer clock](../src/backend/media/capture/tests/support/screen_producer.cpp) · [Window and provider checks](../src/acceptance/tests/wayland/screen_audit.cpp)
+
+The one-period target applies to continuous capture. Initial storage setup
+and the first EGL import of a producer allocation can exceed a source period.
+Each model window pairs calls with their exact GPU input and engine installation.
+A model can complete fewer calls than there are captured frames. Preparation,
+inference and receiver publication have separate timings. The canvas checks
+verify rendered output. Physical monitor scanout lies beyond these measurements,
+and a desktop portal may leave the source clock or refresh rate unknown.
+[Capture timing records](logging.md#live-screen-capture-evidence)
+
+#### Focused native checks
+
 The focused native suite covers portal cancellation, denial and loss,
 renegotiation, malformed buffers, rotation/flip and negative stride,
 stationary-monitor edits, fractional and unknown cadence, refused storage growth,
 slow or failing inference, pending-input replacement, exact retained results
-and outstanding GPU reads. The controller suite covers independent model
-settings, edit admission, Stop, peer changes and retained products. Run these
-suites independently of packaged rendering.
+and outstanding GPU reads. Its native DMA-BUF case also reads a three-byte
+sequence marker from the settled destination in full-monitor and cropped
+transfers at both rates. It checks the pixels and production-to-settlement
+time, and bounds the import count by the producer's allocation count. The
+controller suite covers independent model settings, edit admission, Stop,
+peer changes and retained products. Run these suites independently of
+packaged rendering.
 
 ```bash
 ./mmltk --test application-systems --executable mmltk_backend_media_live_tests
+./mmltk --test application-systems --executable mmltk_backend_media_live_tests -- 'Continuous DMA monitor transfer*'
 ./mmltk --test application-systems --executable mmltk_controller_live_tests
 ```
 

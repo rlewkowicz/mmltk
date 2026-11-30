@@ -328,10 +328,12 @@ owns selection and settlement.
 
 The capture target uses GIO Unix for the session bus and FD passing, and
 PipeWire 0.3, SPA 0.2 and libdrm for the authorized stream. Live links EGL,
-OpenGL, libdrm and CUDA for device-compatible DMA-BUF import. GBM supplies
-the DMA-BUF producer in the private capture fixture. Package checks and link
-visibility belong to the [capture](../src/backend/media/capture/CMakeLists.txt)
-and [Live](../src/backend/media/live/CMakeLists.txt) targets.
+OpenGL, libdrm and CUDA for device-compatible DMA-BUF import. The private
+capture fixture links GBM and EGL/OpenGL to allocate and render the producer
+buffers. Native test containers set `GBM_BACKENDS_PATH=/usr/lib64/gbm` so GBM
+can load the NVIDIA DRM backend. The packaged runtime provides a symlink to
+that backend in the system GBM search directory.
+[Wrapper](../tools/mmltk.cpp) · [Runtime base](../docker/Dockerfile.runtime-base) · [Capture and fixture targets](../src/backend/media/capture/CMakeLists.txt) · [Live target](../src/backend/media/live/CMakeLists.txt)
 
 The [development image](../docker/Dockerfile.core) installs the headers. Both
 it and the independent [runtime base](../docker/Dockerfile.runtime-base)

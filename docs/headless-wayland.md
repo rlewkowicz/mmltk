@@ -25,11 +25,13 @@ wrap the acceptance executable inside the private compositor session.
 Routine screen acceptance runs unattended. On the private Weston output,
 `workspace_wayland_workflows` starts a private D-Bus ScreenCast portal and
 a patterned PipeWire monitor. The fixture grants the monitor request. The
-packaged client then drags and resizes the crop inside Live, switches engines
-and opens retained products. The harness checks the submitted canvas pixels
-against the fixture, including crop handles, mask overlays and Annotation
-draws. The same private monitor is used if these ordinary cases run in a
-visible host window. [Screen profiles and focused commands](validation.md#live-screen-capture)
+packaged client edits the crop, switches engines and opens retained products.
+The harness checks the submitted canvas pixels, including crop handles, mask
+overlays and Annotation draws. For the DMA-BUF profile a GPU producer renders
+and timestamps its own frames on the selected device's DRM render node. Its
+frame clock is independent of Weston's virtual output and the host monitor.
+The same private monitor is used if these cases run in a visible host window.
+[Screen profiles, latency windows and focused commands](validation.md#live-screen-capture)
 
 To exercise a real desktop portal separately, run the optional hidden case
 from an active Wayland session with its session bus and select one monitor

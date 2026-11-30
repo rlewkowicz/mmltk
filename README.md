@@ -53,9 +53,10 @@ To capture your screen, open **Live**, click **Start Live** and choose a monitor
 in the desktop prompt. In the Live preview, drag or resize the centered crop
 and click **Apply**. To run detection, choose a pretrained model and engine
 and turn on **Enable model**. You can keep watching the raw capture while the
-model gets ready. Choose **Video device** before starting to use a camera.
-The [Live guide](docs/gui-interaction.md#live-capture-and-analysis) covers frame
-rate, overlays and opening the last processed image in Annotate.
+model gets ready. If inference runs more slowly than capture, the detections
+stay paired with the image the model saw. Choose **Video device** before
+starting to use a camera. The [Live guide](docs/gui-interaction.md#live-capture-and-analysis)
+covers frame rate, overlays and opening the last processed image in Annotate.
 
 ## Training, validation, and prediction
 
@@ -113,9 +114,10 @@ establish AP, convergence, or throughput equivalence.
 
 `./mmltk --test all` runs ordinary native, browser JavaScript/Rust,
 cleanup/declaration, log-query, and compositor fixtures. Packaged Wayland
-acceptance runs separately. External upstream tensors and historical sessions
-require explicit preparation or an existing evidence path; ordinary tests do not
-generate them. [Encoder initialization checks](docs/validation.md#encoder-pretraining-evidence)
+acceptance runs separately. Its [unattended screen capture check](docs/validation.md#live-screen-capture)
+uses a private monitor and requires no desktop selection. External upstream
+tensors and historical sessions require explicit preparation or an existing
+evidence path. Ordinary tests skip generation. [Encoder initialization checks](docs/validation.md#encoder-pretraining-evidence)
 have their own `--with-upstream=encoder-pretraining` selection. Dataset profiles
 and full Coconut measurements are also
 [opt-in](docs/validation.md#data-compilation-and-resampling-profiles).
