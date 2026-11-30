@@ -156,6 +156,7 @@ bool ScreenFrameLease::reject_dma(Status failure) const {
         buffer_->readers->reject(buffer_->format_epoch, buffer_->frame.format, std::move(failure));
 }
 const ScreenFrame& ScreenFrameLease::frame() const noexcept { return buffer_->frame; }
+std::weak_ptr<const void> ScreenFrameLease::storage_identity() const noexcept { return buffer_; }
 }  // namespace mmltk::backend::media::capture
 namespace mmltk::backend::media::capture::detail {
 struct PipeWireStream::Impl {

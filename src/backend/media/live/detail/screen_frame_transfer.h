@@ -11,34 +11,41 @@
 #include <stop_token>
 #include <vector>
 namespace mmltk::backend::media::live {
+class LiveCudaReleaseStatus;
 struct ScreenTransferTiming final {
- std::uint64_t import_begin{}, imported{}, drawn{}, mapped{}, packed{}, unmapped{};
+ std::uint64_t import_begin{}, image_begin{}, image_created{}, image_bound{}, imported{}, drawn{}, mapped{}, arrayed{}, copied{}, unmapped{};
+ std::uint64_t restored{}, joined{}, recorded{};
  std::uint64_t settling{}, settled{};
  // CUDA stream durations in milliseconds. A negative sample denotes unavailable timing.
  std::array<float, 3> cuda_ms{-1, -1, -1};
 };
 struct ScreenCopyTarget final {
  // Alias the slot allocation's immutable view once. Its control block owns
- // both the pitched bytes and this stream, independently of the slot/session.
+ // device-wide virtual memory and this stream, independently of the slot/session.
  struct Allocation final {
   std::uint8_t* const bgr;
   const std::size_t pitch;
   const unsigned width, height;
   const cudaStream_t stream;
+  const cudaEvent_t ready;
  };
  std::shared_ptr<const Allocation> allocation;
  unsigned width{}, height{};
 };
-// One transfer owner per screen source. CUDA operations run in the caller's
-// Live command/device scope. Destination readiness follows the supplied stream.
+// One transfer owner per screen source, called in the Live command/device scope.
+// DMA import uses a private CUDA context; persistent events order its direct GPU
+// copy with the receiver stream. Every call restores the exact caller context.
+// Destination readiness follows the supplied stream.
 // settle() releases the preceding submission, including its exact source lease.
 class ScreenFrameTransfer final {
 public:
- ScreenFrameTransfer(int cuda_device, frameworks::gpu::TerminalCudaRetirementAuthority& retirement);
+ ScreenFrameTransfer(int cuda_device, frameworks::gpu::TerminalCudaRetirementAuthority& retirement, std::shared_ptr<LiveCudaReleaseStatus> release);
  ~ScreenFrameTransfer();
  ScreenFrameTransfer(const ScreenFrameTransfer&) = delete;
  ScreenFrameTransfer& operator=(const ScreenFrameTransfer&) = delete;
  const std::vector<capture::ScreenDmaFormat>& dma_formats() const;
+ // The slot retains its private execution context through escaped readers.
+ [[nodiscard]] std::shared_ptr<const ScreenCopyTarget::Allocation> allocate(imaging::VisualExtent, std::size_t pitch);
  // Settle the issuing submission and reserve output storage for the negotiated transport.
  [[nodiscard]] capture::Status prepare(capture::ScreenStorage, imaging::VisualExtent, std::stop_token withdrawn = {});
  // On kUnsupported the settled lease has already requested renegotiation.

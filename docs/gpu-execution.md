@@ -195,7 +195,7 @@ reads complete. The destination allocation and issuing stream stay alive
 through their last use. If completion cannot be established, terminal custody
 retains the affected resources. Screen input then feeds the ordinary
 [GPU presentation path](#shared-workspace-interoperability).
-[Screen transfer](../src/backend/media/live/screen_frame_transfer.cpp) · [CUDA packing](../src/backend/media/live/screen_frame_transfer.cu)
+[Screen transfer and GPU packing](../src/backend/media/live/screen_frame_transfer.cpp)
 
 ### Live inference and retained results
 

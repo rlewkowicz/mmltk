@@ -1318,7 +1318,7 @@ TEST_CASE("Screen measurement joins each producer tick to its original PTS, acce
  const std::string fault = GENERATE("none", "missing-ready", "missing-delivery", "no-deliveries", "wrong-producer", "fallback-clock", "callback-order", "late", "missed-tick", "wrong-input",
   "carried-in", "crossing-start", "no-predecessor", "model-tail", "cancelled-tail", "refused-tail", "failed-tail", "unobserved-tail", "earlier-input-tail", "model-foreign", "model-unknown",
   "model-unknown-unobserved", "model-preview", "model-unpublished", "model-empty-crop", "model-before-publication", "model-overlap", "model-mismatched-terminal", "model-terminal", "input-terminal",
-  "cold-clock", "cold-valid", "cold-unknown");
+  "cold-clock", "cold-valid", "cold-unknown", "guard-resample", "interior-resample");
  const bool test_encoding = fault == "model-terminal" || fault == "input-terminal";
  const std::string encoding = test_encoding ? GENERATE("missing", "null", "false", "-1", "6", "256", "0.5", R"("0oops")", R"("18446744073709551616")", R"("0")", "0") : "";
  CAPTURE(fault, encoding);
@@ -1329,10 +1329,10 @@ TEST_CASE("Screen measurement joins each producer tick to its original PTS, acce
  std::ofstream log(path);
  constexpr std::uint64_t period = 10'000'000, first = 1'000'000'000;
  auto emit = [&](const Json& r) { log << r << '\n'; };
- const auto publish = [&](std::uint64_t seq, std::uint64_t produced, std::uint64_t usable, bool altered, bool preview = true, unsigned session = 8) {
-  const auto local = seq + 947, frame = seq + 5268;
+ const auto publish = [&](std::uint64_t seq, std::uint64_t produced, std::uint64_t usable, bool altered, bool preview = true, unsigned session = 8, bool resample = false) {
+  const auto local = seq + 947, frame = seq + 5268 + (resample ? 10000 : 0);
   const auto crop_width = altered && fault == "model-empty-crop" ? 0 : 640;
-  emit(
+  if (!resample) emit(
    {{"event", "live.screen.delivered"}, {"session", session}, {"sequence", local}, {"has_header", true}, {"has_pts", true}, {"capture_time_from_pts", !(altered && fault == "fallback-clock")},
     {"producer_sequence", seq}, {"producer_pts", produced + (altered && fault == "wrong-producer")}, {"ingress_ns", produced + 1}});
   emit(
@@ -1342,7 +1342,7 @@ TEST_CASE("Screen measurement joins each producer tick to its original PTS, acce
   if (!usable) return;
   emit(
    {{"event", "live.screen.gpu_ready"}, {"session", session}, {"frame", frame + (altered && fault == "wrong-input")}, {"accepted_ns", produced + 2}, {"import_begin", produced + 3},
-    {"imported", produced + 4}, {"drawn", produced + 5}, {"mapped", produced + 6}, {"packed", produced + 7}, {"unmapped", produced + 8},
+    {"imported", produced + 4}, {"drawn", produced + 5}, {"mapped", produced + 6}, {"copied", produced + 7}, {"unmapped", produced + 8},
     {"callback_ns", produced + (altered && fault == "callback-order" ? 4 : 9)}, {"settling_ns", produced + 9}, {"settled_ns", produced + 10}, {"ready_ns", usable}, {"cuda_ms", {0.01, 0.02, 0.01}},
     {"slot", 0}, {"slot_count", 3}});
  };
@@ -1356,6 +1356,8 @@ TEST_CASE("Screen measurement joins each producer tick to its original PTS, acce
   window.frames[i] = {53 + i, produced, 91 + i + (altered && fault == "missed-tick")};
   const auto usable = (i < 2 && dropped_leading) || (altered && fault == "missing-ready") ? 0 : produced + 10 + (altered && fault == "late" ? period : 0);
   if (fault != "no-deliveries" && (!altered || fault != "missing-delivery")) publish(53 + i, produced, usable, altered);
+  if ((fault == "guard-resample" && i + 1 == window.frames.size()) || (fault == "interior-resample" && i == 17))
+   publish(53 + i, produced, produced + 20, false, fault != "guard-resample", 8, true);
  }
  screen.record_window(window);
  const bool boundary_model = fault.ends_with("-tail");
@@ -1437,7 +1439,7 @@ TEST_CASE("Screen measurement joins each producer tick to its original PTS, acce
  INFO(failure);
  const bool valid_call = boundary_model || fault == "cold-valid" || (test_encoding && (encoding == "0" || encoding == R"("0")"));
  CHECK((data.at("invalid") == 0 && data.at("stale_at_tick") == 0 && data.at("no_usable_at_tick") == 0 && data.at("late") == 0 && data.at("missed_source_ticks") == 0 && failure.empty()) ==
-       (fault == "none" || valid_call));
+       (fault == "none" || fault == "guard-resample" || valid_call));
  CHECK(data.at("source_periods") == 301);
  const auto& rows = data.at("violations");
  CHECK(rows.size() <= 301);

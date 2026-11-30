@@ -1,9 +1,14 @@
 #include "detail/screen_frame_transfer.h"
-#include "detail/screen_transfer_cuda.h"
+#include "detail/live_device_types.h"
+#include "detail/live_physical_retirement.h"
 #include "src/common/system/time_utils.h"
 #include "src/backend/media/screen_egl.h"
 #include "src/frameworks/gpu/cuda/terminal_cuda_retirement_owner.h"
+#include "src/frameworks/gpu/cuda/cuda_context_scope.h"
+#include "src/frameworks/gpu/cuda/cuda_error.h"
+#include "src/frameworks/gpu/cuda/cuda_priority.h"
 #include "src/frameworks/gpu/memory/pinned_host_buffer.h"
+#include "src/frameworks/gpu/memory/virtual_device_allocation.h"
 #define GL_GLEXT_PROTOTYPES
 #include <GL/gl.h>
 #include <GL/glext.h>
@@ -11,6 +16,7 @@
 #include <EGL/eglext.h>
 #include <cuda_gl_interop.h>
 #include <algorithm>
+#include <atomic>
 #include <array>
 #include <cstring>
 #include <cstdio>
@@ -84,9 +90,21 @@ uniform sampler2D source;
 uniform ivec2 origin, dx, dy, region, extent;
 out vec4 pixel;
 void main() {
- ivec2 p = ivec2(gl_FragCoord.xy)*region/extent;
- pixel = texelFetch(source, origin+dx*p.x+dy*p.y, 0);
+ ivec2 output = ivec2(gl_FragCoord.xy);
+ for (int component = 0; component < 4; ++component) {
+  int byte = 4*output.x + component;
+  int x = byte/3;
+  pixel[component] = 0;
+  if (x < extent.x) {
+   ivec2 p = ivec2(x, output.y)*region/extent;
+   vec4 rgba = texelFetch(source, origin+dx*p.x+dy*p.y, 0);
+   pixel[component] = rgba[2-byte%3];
+  }
+ }
 })";
+// Four RGBA lanes carry four consecutive BGR bytes, including a padded final
+// texel. This keeps the packed row within the original texture-width limit.
+constexpr unsigned packed_width(unsigned width) { return (width * 3U + 3U) / 4U; }
 GLuint shader(GLenum type, const char* text) {
  GLuint result = glCreateShader(type);
  glShaderSource(result, 1, &text, nullptr);
@@ -99,6 +117,82 @@ GLuint shader(GLenum type, const char* text) {
  }
  return result;
 }
+class ScreenCopyContext final {
+public:
+ explicit ScreenCopyContext(std::shared_ptr<LiveCudaReleaseStatus> release) : release_(std::move(release)) {
+  if (!release_) throw std::invalid_argument("screen execution requires a release authority");
+ }
+ void initialize(int device) {
+  frameworks::gpu::CudaContextScope current({this, [](void* owner) noexcept { static_cast<ScreenCopyContext*>(owner)->unproved_ = true; }});
+  current.Run([&] {
+   frameworks::gpu::ensure_cuda_driver_ok(cuCtxCreate(context_.get(), nullptr, CU_CTX_SCHED_AUTO, device), "create screen execution context");
+   CUcontext created{};
+   const auto detached = cuCtxPopCurrent(&created);
+   if (detached != CUDA_SUCCESS) unproved_ = true;
+   frameworks::gpu::ensure_cuda_driver_ok(detached, "detach screen execution context");
+  });
+ }
+ ~ScreenCopyContext() {
+  const auto failure = unproved_ ? cudaErrorUnknown : context_ && *context_ ? static_cast<cudaError_t>(cuCtxDestroy(*context_)) : cudaSuccess;
+  if (failure != cudaSuccess) {
+   release_->record(failure);
+   std::move(custody_).Install(frameworks::gpu::TerminalCudaCustody::Share(std::move(context_)), failure);
+  }
+ }
+ [[nodiscard]] CUcontext handle() const noexcept { return *context_; }
+ [[nodiscard]] bool valid() const noexcept { return !unproved_; }
+ void abandon() noexcept { unproved_ = true; }
+ void record(cudaError_t failure) const noexcept { release_->record(failure); }
+
+private:
+ std::shared_ptr<LiveCudaReleaseStatus> release_;
+ frameworks::gpu::TerminalCudaRetirementOwner retirement_{1};
+ frameworks::gpu::TerminalCudaRetirementLease custody_ = frameworks::gpu::ReserveTerminalCudaLease(retirement_);
+ std::shared_ptr<CUcontext> context_ = std::make_shared<CUcontext>();
+ std::atomic_bool unproved_{};
+};
+class ScreenAllocation final {
+public:
+ struct Handles {
+  std::shared_ptr<ScreenCopyContext> context;
+  frameworks::gpu::VirtualDeviceAllocation pixels;
+  cudaStream_t stream{};
+  cudaEvent_t ready{};
+ };
+ explicit ScreenAllocation(std::shared_ptr<ScreenCopyContext> context) { handles_->context = std::move(context); }
+ ~ScreenAllocation() {
+  auto& h = *handles_;
+  cudaError_t failure = cudaSuccess;
+  const auto remember = [&](cudaError_t status) { if (failure == cudaSuccess) failure = status; };
+  frameworks::gpu::CudaContextScope current({&failure, [](void* value) noexcept { *static_cast<cudaError_t*>(value) = cudaErrorUnknown; }});
+  try {
+   current.Run([&] {
+    if (!h.context->valid()) throw frameworks::gpu::CudaContextFailure(true);
+    current.Select(h.context->handle());
+    remember(release_live_cuda_handle(h.ready, cudaEventDestroy));
+    remember(release_live_cuda_handle(h.stream, cudaStreamDestroy));
+    remember(static_cast<cudaError_t>(h.pixels.Release()));
+   });
+  } catch (...) { remember(current.status() == CUDA_SUCCESS ? cudaErrorUnknown : static_cast<cudaError_t>(current.status())); }
+  if (failure != cudaSuccess) {
+   h.context->record(failure);
+   std::move(custody_).Install(frameworks::gpu::TerminalCudaCustody::Share(std::move(handles_)), failure);
+  }
+ }
+ void initialize(int device, imaging::VisualExtent extent, std::size_t pitch) {
+  auto& h = *handles_;
+  frameworks::gpu::ensure_cuda_ok(frameworks::gpu::cuda_stream_create_with_highest_priority(&h.stream, cudaStreamNonBlocking), "create screen slot stream");
+  frameworks::gpu::ensure_cuda_ok(cudaEventCreateWithFlags(&h.ready, cudaEventDisableTiming), "create screen slot event");
+  frameworks::gpu::ensure_cuda_ok(static_cast<cudaError_t>(h.pixels.Allocate(device, pitch * extent.height)), "allocate screen slot virtual memory");
+  view.emplace(reinterpret_cast<std::uint8_t*>(h.pixels.data()), pitch, extent.width, extent.height, h.stream, h.ready);
+ }
+ std::optional<ScreenCopyTarget::Allocation> view;
+
+private:
+ frameworks::gpu::TerminalCudaRetirementOwner retirement_{1};
+ frameworks::gpu::TerminalCudaRetirementLease custody_ = frameworks::gpu::ReserveTerminalCudaLease(retirement_);
+ std::shared_ptr<Handles> handles_ = std::make_shared<Handles>();
+};
 }  // namespace
 struct ScreenFrameTransfer::Impl {
  int device;
@@ -110,13 +204,24 @@ struct ScreenFrameTransfer::Impl {
  PFNEGLDESTROYIMAGEKHRPROC destroy_image{};
  using BindImage = void (*)(GLenum, void*);
  BindImage bind_image{};
- GLuint program{}, vao{}, framebuffer{}, input{}, destination{};
+ GLuint program{}, vao{}, framebuffer{}, destination{};
+ struct ImportedTexture {
+  std::weak_ptr<const void> storage;
+  decltype(screen_egl::dma_attributes(ScreenFrame{})) attributes{};
+  GLuint texture{};
+  bool ready{};
+ };
+ // Bounded by the source buffer pool. Weak identities survive descriptor/address
+ // reuse without holding a PipeWire borrow or delaying producer recycling.
+ std::vector<ImportedTexture> inputs;
  int origin_uniform{}, dx_uniform{}, dy_uniform{}, region_uniform{}, extent_uniform{};
  unsigned width{}, height{};
  cudaGraphicsResource_t graphics{}, candidate_registration{};
  GLuint candidate_texture{};
- cudaTextureObject_t reader{};
- cudaEvent_t done{};
+ std::shared_ptr<ScreenCopyContext> copy_context;
+ cudaStream_t copy_stream{};
+ cudaEvent_t done{}, destination_available{}, copy_done{};
+ bool copy_pending{};
  std::optional<ScreenTransferTiming> timing;
  std::array<cudaEvent_t, 4> timing_events{};
  bool timing_recorded{};
@@ -137,11 +242,45 @@ struct ScreenFrameTransfer::Impl {
   if (value != cudaSuccess) last_error = value;
   return cuda_status(value, action);
  }
- explicit Impl(int selected) : device(selected) {
+ Status checked(CUresult value, const char* action) {
+  if (value == CUDA_SUCCESS) return {};
+  last_error = static_cast<cudaError_t>(value);
+  const char* message{};
+  cuGetErrorString(value, &message);
+  return {StatusCode::kCudaError, std::string(action) + ": " + (message ? message : "unknown CUDA driver error") + " (CUDA status " + std::to_string(static_cast<int>(value)) + ")"};
+ }
+ explicit Impl(int selected, std::shared_ptr<LiveCudaReleaseStatus> release) : device(selected), copy_context(std::make_shared<ScreenCopyContext>(std::move(release))) {
   int active{};
   if (cudaGetDevice(&active) != cudaSuccess || active != selected) throw std::runtime_error("screen transfer requires the active Live CUDA device");
-  const auto status = cudaEventCreateWithFlags(&done, cudaEventDisableTiming);
-  if (status != cudaSuccess) throw std::runtime_error(cuda_status(status, "create screen completion event").message);
+  copy_context->initialize(device);
+ }
+ template <class Operation>
+ Status with_copy_context(Operation operation) {
+  frameworks::gpu::CudaContextScope current({this, [](void* owner) noexcept { auto& self = *static_cast<Impl*>(owner); self.release_failed = true; self.copy_context->abandon(); }});
+  try {
+   return current.Run([&]() -> Status {
+    if (copy_context) {
+     try {
+      current.Select(copy_context->handle());
+     } catch (const std::runtime_error&) { return checked(current.status(), "select screen copy context"); }
+    }
+    return operation();
+   });
+  } catch (const frameworks::gpu::CudaContextFailure&) {
+   release_failed = true;
+   return checked(current.status() == CUDA_SUCCESS ? CUDA_ERROR_UNKNOWN : current.status(), "restore screen CUDA context");
+  }
+ }
+ Status initialize_copy_context() {
+  return with_copy_context([&]() -> Status {
+   auto result = checked(cudaEventCreateWithFlags(&done, cudaEventDisableTiming), "create screen completion event");
+   if (!result.ok()) return result;
+   result = checked(cudaEventCreateWithFlags(&destination_available, cudaEventDisableTiming), "create screen destination ordering event");
+   if (!result.ok()) return result;
+   result = checked(frameworks::gpu::cuda_stream_create_with_highest_priority(&copy_stream, cudaStreamNonBlocking), "create screen copy stream");
+   if (!result.ok()) return result;
+   return checked(cudaEventCreateWithFlags(&copy_done, cudaEventDisableTiming), "create screen copy event");
+  });
  }
  template <class Operation>
  Status with_gl_api(Operation operation) {
@@ -169,9 +308,11 @@ struct ScreenFrameTransfer::Impl {
  }
  template <class Operation>
  Status with_context(Operation operation) {
-  return with_gl_api([&](screen_egl::ThreadBinding& current) -> Status {
-   if (const auto error = current.bind(context)) return graphics_error(error.operation, error.error);
-   return operation();
+  return with_copy_context([&] {
+   return with_gl_api([&](screen_egl::ThreadBinding& current) -> Status {
+    if (const auto error = current.bind(context)) return graphics_error(error.operation, error.error);
+    return operation();
+   });
   });
  }
  Status probe() {
@@ -197,47 +338,48 @@ struct ScreenFrameTransfer::Impl {
   }
   if (display == EGL_NO_DISPLAY || !eglInitialize(display, nullptr, nullptr)) return {};
   initialized = true;
-  return with_gl_api([&](screen_egl::ThreadBinding& current) -> Status {
-   EGLConfig config{};
-   const EGLint config_attributes[]{EGL_RENDERABLE_TYPE, EGL_OPENGL_BIT, EGL_SURFACE_TYPE, EGL_PBUFFER_BIT, EGL_NONE};
-   if (!eglChooseConfig(display, config_attributes, &config, 1, &count) || !count) return {};
-   const EGLint attributes[]{EGL_CONTEXT_MAJOR_VERSION, 3, EGL_CONTEXT_MINOR_VERSION, 3, EGL_CONTEXT_OPENGL_PROFILE_MASK, EGL_CONTEXT_OPENGL_CORE_PROFILE_BIT, EGL_NONE};
-   context = eglCreateContext(display, config, EGL_NO_CONTEXT, attributes);
-   if (context == EGL_NO_CONTEXT || current.bind(context)) return {};
-   std::array<int, 16> linked{};
-   unsigned linked_count{};
-   if (cudaGLGetDevices(&linked_count, linked.data(), linked.size(), cudaGLDeviceListAll) != cudaSuccess ||
-       std::find(linked.begin(), linked.begin() + linked_count, device) == linked.begin() + linked_count)
+  return with_copy_context([&] {
+   return with_gl_api([&](screen_egl::ThreadBinding& current) -> Status {
+    EGLConfig config{};
+    const EGLint config_attributes[]{EGL_RENDERABLE_TYPE, EGL_OPENGL_BIT, EGL_SURFACE_TYPE, EGL_PBUFFER_BIT, EGL_NONE};
+    if (!eglChooseConfig(display, config_attributes, &config, 1, &count) || !count) return {};
+    const EGLint attributes[]{EGL_CONTEXT_MAJOR_VERSION, 3, EGL_CONTEXT_MINOR_VERSION, 3, EGL_CONTEXT_OPENGL_PROFILE_MASK, EGL_CONTEXT_OPENGL_CORE_PROFILE_BIT, EGL_NONE};
+    context = eglCreateContext(display, config, EGL_NO_CONTEXT, attributes);
+    if (context == EGL_NO_CONTEXT || current.bind(context)) return {};
+    std::array<int, 16> linked{};
+    unsigned linked_count{};
+    if (cudaGLGetDevices(&linked_count, linked.data(), linked.size(), cudaGLDeviceListAll) != cudaSuccess ||
+        std::find(linked.begin(), linked.begin() + linked_count, device) == linked.begin() + linked_count)
+     return {};
+    GLuint vs = shader(GL_VERTEX_SHADER, vertex), fs = shader(GL_FRAGMENT_SHADER, fragment);
+    if (vs && fs) {
+     program = glCreateProgram();
+     glAttachShader(program, vs);
+     glAttachShader(program, fs);
+     glLinkProgram(program);
+    }
+    glDeleteShader(vs);
+    glDeleteShader(fs);
+    GLint linked_program{};
+    if (program) glGetProgramiv(program, GL_LINK_STATUS, &linked_program);
+    if (!linked_program) return {};
+    origin_uniform = glGetUniformLocation(program, "origin");
+    dx_uniform = glGetUniformLocation(program, "dx");
+    dy_uniform = glGetUniformLocation(program, "dy");
+    region_uniform = glGetUniformLocation(program, "region");
+    extent_uniform = glGetUniformLocation(program, "extent");
+    glGenVertexArrays(1, &vao);
+    glGenFramebuffers(1, &framebuffer);
+    // Check actual registration before advertising any producer-side allocation.
+    if (auto status = resize(1, 1, {}); !status.ok()) return release_failed ? status : Status{};
+    if (!query_formats(display, 0, nullptr, &count) || count <= 0) return {};
+    std::vector<EGLint> fourcc(count);
+    if (!query_formats(display, count, fourcc.data(), &count)) return {};
+    for (const EGLint format : fourcc) {
+     for (const auto modifier : screen_egl::texture_modifiers(query_modifiers, display, format)) formats.push_back({static_cast<unsigned>(format), modifier});
+    }
     return {};
-   GLuint vs = shader(GL_VERTEX_SHADER, vertex), fs = shader(GL_FRAGMENT_SHADER, fragment);
-   if (vs && fs) {
-    program = glCreateProgram();
-    glAttachShader(program, vs);
-    glAttachShader(program, fs);
-    glLinkProgram(program);
-   }
-   glDeleteShader(vs);
-   glDeleteShader(fs);
-   GLint linked_program{};
-   if (program) glGetProgramiv(program, GL_LINK_STATUS, &linked_program);
-   if (!linked_program) return {};
-   origin_uniform = glGetUniformLocation(program, "origin");
-   dx_uniform = glGetUniformLocation(program, "dx");
-   dy_uniform = glGetUniformLocation(program, "dy");
-   region_uniform = glGetUniformLocation(program, "region");
-   extent_uniform = glGetUniformLocation(program, "extent");
-   glGenVertexArrays(1, &vao);
-   glGenFramebuffers(1, &framebuffer);
-   glGenTextures(1, &input);
-   // Check actual registration before advertising any producer-side allocation.
-   if (auto status = resize(1, 1, {}); !status.ok()) return release_failed ? status : Status{};
-   if (!query_formats(display, 0, nullptr, &count) || count <= 0) return {};
-   std::vector<EGLint> fourcc(count);
-   if (!query_formats(display, count, fourcc.data(), &count)) return {};
-   for (const EGLint format : fourcc) {
-    for (const auto modifier : screen_egl::texture_modifiers(query_modifiers, display, format)) formats.push_back({static_cast<unsigned>(format), modifier});
-   }
-   return {};
+   });
   });
  }
  Status resize(unsigned w, unsigned h, std::stop_token withdrawn) {
@@ -245,7 +387,7 @@ struct ScreenFrameTransfer::Impl {
   const auto allocating = common::logging::enabled(spdlog::level::trace) ? common::system::steady_clock_now_ns() : 0;
   glGenTextures(1, &candidate_texture);
   glBindTexture(GL_TEXTURE_2D, candidate_texture);
-  glTexImage2D(GL_TEXTURE_2D, 0, GL_RGBA8, w, h, 0, GL_RGBA, GL_UNSIGNED_BYTE, nullptr);
+  glTexImage2D(GL_TEXTURE_2D, 0, GL_RGBA8, packed_width(w), h, 0, GL_RGBA, GL_UNSIGNED_BYTE, nullptr);
   glBindFramebuffer(GL_FRAMEBUFFER, framebuffer);
   glFramebufferTexture2D(GL_FRAMEBUFFER, GL_COLOR_ATTACHMENT0, GL_TEXTURE_2D, candidate_texture, 0);
   const auto completeness = glCheckFramebufferStatus(GL_FRAMEBUFFER);
@@ -377,15 +519,35 @@ struct ScreenFrameTransfer::Impl {
   pending = true;
   return checked(cudaMemcpy2DAsync(dst.bgr, dst.pitch, staging, row, row, target.height, cudaMemcpyHostToDevice, dst.stream), "upload sampled screen");
  }
- Status draw(const ScreenFrame& frame, imaging::VisualRegion crop, const Sampling& map) {
-  const auto& dst = *target.allocation;
-  if (timing) timing->import_begin = common::system::steady_clock_now_ns();
+ Status bind_input(const ScreenFrame& frame) {
   const auto attributes = screen_egl::dma_attributes(frame);
-  glBindTexture(GL_TEXTURE_2D, input);
+  const auto identity = held.storage_identity();
+  const auto same_storage = [&](const auto& entry) { return !entry.storage.owner_before(identity) && !identity.owner_before(entry.storage); };
+  if (const auto found = std::ranges::find_if(inputs, same_storage); found != inputs.end() && found->attributes == attributes && found->ready) {
+   glBindTexture(GL_TEXTURE_2D, found->texture);
+   if (timing) timing->image_begin = timing->image_created = timing->image_bound = common::system::steady_clock_now_ns();
+   if (const auto error = glGetError(); error != GL_NO_ERROR) return graphics_error("bind retained screen input texture", error);
+   return {};
+  }
+  for (auto it = inputs.begin(); it != inputs.end();) {
+   if (it->storage.expired() || same_storage(*it)) {
+    glDeleteTextures(1, &it->texture);
+    if (const auto error = glGetError(); error != GL_NO_ERROR) {
+     release_failed = true;
+     return graphics_error("retire screen input texture", error);
+    }
+    it = inputs.erase(it);
+   } else ++it;
+  }
+  auto& input = inputs.emplace_back(identity, attributes);
+  glGenTextures(1, &input.texture);
+  glBindTexture(GL_TEXTURE_2D, input.texture);
   glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MIN_FILTER, GL_NEAREST);
   glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MAG_FILTER, GL_NEAREST);
   if (auto error = glGetError(); error != GL_NO_ERROR) return graphics_error("prepare screen input texture", error);
+  if (timing) timing->image_begin = common::system::steady_clock_now_ns();
   imported = create_image(display, EGL_NO_CONTEXT, EGL_LINUX_DMA_BUF_EXT, nullptr, attributes.data());
+  if (timing) timing->image_created = common::system::steady_clock_now_ns();
   if (imported == EGL_NO_IMAGE_KHR) {
    const auto error = eglGetError();
    const bool incompatible = error == EGL_BAD_MATCH || error == EGL_BAD_ATTRIBUTE || error == EGL_BAD_PARAMETER || error == EGL_BAD_ACCESS;
@@ -393,16 +555,24 @@ struct ScreenFrameTransfer::Impl {
   }
   bind_image(GL_TEXTURE_2D, imported);
   const auto binding = glGetError();
+  if (timing) timing->image_bound = common::system::steady_clock_now_ns();
   if (!destroy_image(display, imported)) {
    release_failed = true;
    return graphics_error("release imported screen EGL image", eglGetError());
   }
   imported = EGL_NO_IMAGE_KHR;
   if (binding != GL_NO_ERROR) return graphics_error("bind screen DMA-BUF to 2D texture", binding, binding == GL_INVALID_OPERATION ? StatusCode::kUnsupported : StatusCode::kCudaError);
+  input.ready = true;
+  return {};
+ }
+ Status draw(const ScreenFrame& frame, imaging::VisualRegion crop, const Sampling& map) {
+  const auto& dst = *target.allocation;
+  if (timing) timing->import_begin = common::system::steady_clock_now_ns();
+  if (auto status = bind_input(frame); !status.ok()) return status;
   if (timing) timing->imported = common::system::steady_clock_now_ns();
   glBindFramebuffer(GL_FRAMEBUFFER, framebuffer);
   glDisable(GL_DITHER);
-  glViewport(0, 0, target.width, target.height);
+  glViewport(0, 0, packed_width(target.width), target.height);
   glUseProgram(program);
   glUniform2i(origin_uniform, map.origin.x, map.origin.y);
   glUniform2i(dx_uniform, map.dx.x, map.dx.y);
@@ -418,43 +588,52 @@ struct ScreenFrameTransfer::Impl {
   if (timing) {
    timing->drawn = common::system::steady_clock_now_ns();
    timing_recorded = true;
-   stamp(0, dst.stream);
+   stamp(0, copy_stream);
   }
   pending = true;
-  auto s = checked(cudaGraphicsMapResources(1, &graphics, dst.stream), "map screen GL storage");
+  copy_pending = true;
+  auto s = checked(cudaStreamWaitEvent(copy_stream, destination_available, 0), "wait for screen destination use");
+  if (!s.ok()) return s;
+  s = checked(cudaGraphicsMapResources(1, &graphics, copy_stream), "map screen GL storage");
   if (!s.ok()) return s;
   if (timing) {
    timing->mapped = common::system::steady_clock_now_ns();
-   stamp(1, dst.stream);
+   stamp(1, copy_stream);
   }
   mapped = true;
   cudaArray_t array{};
   s = checked(cudaGraphicsSubResourceGetMappedArray(&array, graphics, 0, 0), "access screen array");
   if (!s.ok()) return s;
-  cudaResourceDesc resource{};
-  resource.resType = cudaResourceTypeArray;
-  resource.res.array.array = array;
-  cudaTextureDesc sampling{};
-  sampling.readMode = cudaReadModeElementType;
-  s = checked(cudaCreateTextureObject(&reader, &resource, &sampling, nullptr), "create screen texel reader");
-  if (!s.ok()) return s;
-  s = checked(pack_screen_bgr(reader, dst.bgr, dst.pitch, target.width, target.height, dst.stream), "pack screen BGR");
+  if (timing) timing->arrayed = common::system::steady_clock_now_ns();
+  CUDA_MEMCPY2D copy{};
+  copy.srcMemoryType = CU_MEMORYTYPE_ARRAY;
+  copy.srcArray = reinterpret_cast<CUarray>(array);
+  copy.dstMemoryType = CU_MEMORYTYPE_DEVICE;
+  copy.dstDevice = reinterpret_cast<CUdeviceptr>(dst.bgr);
+  copy.dstPitch = dst.pitch;
+  copy.WidthInBytes = static_cast<std::size_t>(target.width) * 3;
+  copy.Height = target.height;
+  s = checked(cuMemcpy2DAsync(&copy, copy_stream), "copy packed screen BGR to shared storage");
   if (!s.ok()) return s;
   if (timing) {
-   timing->packed = common::system::steady_clock_now_ns();
-   stamp(2, dst.stream);
+   timing->copied = common::system::steady_clock_now_ns();
+   stamp(2, copy_stream);
   }
-  s = checked(cudaGraphicsUnmapResources(1, &graphics, dst.stream), "unmap screen GL storage");
+  s = checked(cudaGraphicsUnmapResources(1, &graphics, copy_stream), "unmap screen GL storage");
   mapped = !s.ok();
   if (timing && s.ok()) {
    timing->unmapped = common::system::steady_clock_now_ns();
-   stamp(3, dst.stream);
+   stamp(3, copy_stream);
   }
-  return s;
+  if (!s.ok()) return s;
+  return checked(cudaEventRecord(copy_done, copy_stream), "record screen GPU handoff");
  }
  Status settle(Status* rejected = nullptr, ScreenTransferTiming* observation = nullptr) {
   Status status{};
-  if (pending) status = checked(recorded ? cudaEventSynchronize(done) : cudaStreamSynchronize(target.allocation->stream), "settle screen transfer");
+  // A failed submission may precede the receiver's wait. Settle the private
+  // issuing stream before releasing either the producer or destination lease.
+  if (copy_pending && !recorded) status = with_copy_context([&] { return checked(cudaStreamSynchronize(copy_stream), "settle rejected screen copy"); });
+  if (pending && status.ok()) status = checked(recorded ? cudaEventSynchronize(done) : cudaStreamSynchronize(target.allocation->stream), "settle screen transfer");
   // A remaining unmap uses the issuing stream. Otherwise the destination is
   // independent of all later GL/source or local-handle retirement.
   if (status.ok() && !mapped) target = {};
@@ -476,18 +655,12 @@ struct ScreenFrameTransfer::Impl {
   auto completed = std::move(held);
   drew = false;
   if (!status.ok()) return status;
-  if (reader) {
-   status = checked(cudaDestroyTextureObject(reader), "release screen texel reader");
-   if (!status.ok()) return status;
-   reader = 0;
-  }
   if (mapped) {
    status = with_context([&]() -> Status {
-    const auto stream = target.allocation->stream;
-    auto unmapped = checked(cudaGraphicsUnmapResources(1, &graphics, stream), "retire mapped screen storage");
+    auto unmapped = checked(cudaGraphicsUnmapResources(1, &graphics, copy_stream), "retire mapped screen storage");
     if (!unmapped.ok()) return unmapped;
     mapped = false;
-    return checked(cudaStreamSynchronize(stream), "settle screen unmap");
+    return checked(cudaStreamSynchronize(copy_stream), "settle screen unmap");
    });
    if (!status.ok()) return status;
    target = {};
@@ -498,16 +671,21 @@ struct ScreenFrameTransfer::Impl {
    completed.confirm_transfer();
   if (timing && observation && recorded) {
    if (timing_recorded) {
-    for (unsigned i = 0; i < timing->cuda_ms.size(); ++i) {
-     float elapsed{};
-     if (cudaEventElapsedTime(&elapsed, timing_events[i], timing_events[i + 1]) == cudaSuccess) timing->cuda_ms[i] = elapsed;
-    }
+    status = with_copy_context([&]() -> Status {
+     for (unsigned i = 0; i < timing->cuda_ms.size(); ++i) {
+      float elapsed{};
+      if (cudaEventElapsedTime(&elapsed, timing_events[i], timing_events[i + 1]) == cudaSuccess) timing->cuda_ms[i] = elapsed;
+     }
+     return {};
+    });
+    if (!status.ok()) return status;
    }
    *observation = *timing;
   }
   timing.reset();
   timing_recorded = false;
   pending = false;
+  copy_pending = false;
   recorded = false;
   return {};
  }
@@ -535,23 +713,49 @@ struct ScreenFrameTransfer::Impl {
    if (!status.ok()) return status;
    pinned.reset();
   }
-  for (auto& event : timing_events) {
-   if (!event) continue;
-   status = checked(cudaEventDestroy(event), "release screen timing event");
-   if (!status.ok()) return status;
-   event = nullptr;
-  }
   if (done) {
    status = checked(cudaEventDestroy(done), "release screen completion event");
    if (!status.ok()) return status;
    done = nullptr;
   }
+  if (copy_context) {
+   status = with_copy_context([&]() -> Status {
+    for (auto& event : timing_events) {
+     if (!event) continue;
+     const auto released = checked(cudaEventDestroy(event), "release screen timing event");
+     if (!released.ok()) return released;
+     event = nullptr;
+    }
+    if (copy_done) {
+     const auto released = checked(cudaEventDestroy(copy_done), "release screen copy event");
+     if (!released.ok()) return released;
+     copy_done = nullptr;
+    }
+    if (copy_stream) {
+     const auto released = checked(cudaStreamDestroy(copy_stream), "release screen copy stream");
+     if (!released.ok()) return released;
+     copy_stream = nullptr;
+    }
+    return {};
+   });
+   if (!status.ok()) return status;
+
+  }
+  if (destination_available) {
+   status = checked(cudaEventDestroy(destination_available), "release screen destination ordering event");
+   if (!status.ok()) return status;
+   destination_available = nullptr;
+  }
   return {};
  }
 };
-ScreenFrameTransfer::ScreenFrameTransfer(int device, frameworks::gpu::TerminalCudaRetirementAuthority& retirement)
-    : retirement_(frameworks::gpu::ReserveTerminalCudaLease(retirement)), impl_(std::make_shared<Impl>(device)) {
+ScreenFrameTransfer::ScreenFrameTransfer(int device, frameworks::gpu::TerminalCudaRetirementAuthority& retirement, std::shared_ptr<LiveCudaReleaseStatus> release)
+    : retirement_(frameworks::gpu::ReserveTerminalCudaLease(retirement)), impl_(std::make_shared<Impl>(device, std::move(release))) {
  try {
+  if (const auto status = impl_->initialize_copy_context(); !status.ok()) {
+   if (impl_->release_failed) quarantine(status);
+   throw std::runtime_error(status.message);
+  }
   const auto status = impl_->probe();
   if (impl_->release_failed) {
    quarantine(status);
@@ -597,6 +801,21 @@ const std::vector<capture::ScreenDmaFormat>& ScreenFrameTransfer::dma_formats() 
  static const std::vector<capture::ScreenDmaFormat> empty;
  return impl_ ? impl_->formats : empty;
 }
+std::shared_ptr<const ScreenCopyTarget::Allocation> ScreenFrameTransfer::allocate(imaging::VisualExtent extent, std::size_t pitch) {
+ if (!impl_ || !extent.valid() || pitch < std::size_t(extent.width) * 3 || pitch > std::numeric_limits<std::size_t>::max() / extent.height)
+  throw std::invalid_argument("invalid screen slot allocation");
+ auto storage = std::make_shared<ScreenAllocation>(impl_->copy_context);
+ const auto status = impl_->with_copy_context([&]() -> Status {
+  storage->initialize(impl_->device, extent, pitch);
+  return {};
+ });
+ if (!status.ok()) {
+  if (impl_->release_failed) quarantine(status);
+  throw std::runtime_error(status.message);
+ }
+ const auto* view = &*storage->view;
+ return {std::move(storage), view};
+}
 capture::Status ScreenFrameTransfer::settle(ScreenTransferTiming* timing) {
  if (!impl_) return failure_;
  auto status = impl_->settle(nullptr, timing);
@@ -614,7 +833,7 @@ capture::Status ScreenFrameTransfer::reserve(capture::ScreenStorage storage, ima
  impl_->last_error = cudaSuccess;
  Status status;
  if (storage == capture::ScreenStorage::SharedMemory) {
-  status = impl_->prepare_pages(static_cast<std::size_t>(extent.width) * extent.height * 3U, withdrawn);
+  status = impl_->with_copy_context([&] { return impl_->prepare_pages(static_cast<std::size_t>(extent.width) * extent.height * 3U, withdrawn); });
  } else if (!impl_->graphics || extent.width > impl_->width || extent.height > impl_->height) {
   status = impl_->with_context([&] { return impl_->resize(extent.width, extent.height, withdrawn); });
  }
@@ -644,11 +863,17 @@ capture::Status ScreenFrameTransfer::submit(capture::ScreenFrameLease lease, ima
   status = impl_->checked(cudaMemset2DAsync(storage.bgr, storage.pitch, 0, static_cast<std::size_t>(target.width) * 3, target.height, storage.stream), "publish neutral screen");
  } else if (frame.storage == capture::ScreenStorage::SharedMemory)
   status = impl_->shm(frame, crop, mapping);
- else
-  status = impl_->with_context([&] { return impl_->draw(frame, crop, mapping); });
+ else {
+  status = impl_->checked(cudaEventRecord(impl_->destination_available, storage.stream), "record screen destination availability");
+  if (status.ok()) status = impl_->with_context([&] { return impl_->draw(frame, crop, mapping); });
+  if (impl_->timing) impl_->timing->restored = common::system::steady_clock_now_ns();
+  if (status.ok()) status = impl_->checked(cudaStreamWaitEvent(storage.stream, impl_->copy_done, 0), "receive screen GPU copy");
+  if (impl_->timing) impl_->timing->joined = common::system::steady_clock_now_ns();
+ }
  if (status.ok()) {
   status = impl_->checked(cudaEventRecord(impl_->done, storage.stream), "record screen completion");
   impl_->recorded = status.ok();
+  if (impl_->timing) impl_->timing->recorded = common::system::steady_clock_now_ns();
  }
  if (!status.ok()) {
   // Keep the issuing lease until the last device read settles. Only then

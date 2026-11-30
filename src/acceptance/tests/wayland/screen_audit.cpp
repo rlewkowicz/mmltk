@@ -183,7 +183,9 @@ void ScreenAudit::observe_latency(const Json& record) {
    }
   }
   const auto first = ticks.front().sequence;
-  if (seq < first || seq - first >= window.frames.size()) continue;
+  // The final produced frame closes the last measured interval. A crop edit
+  // after that boundary may legitimately sample that same producer buffer again.
+  if (seq < first || seq - first >= window.frames.size() - 1) continue;
   auto& sample = window.frames[seq - first];
   if (event == "live.screen.delivered") {
    if (!sample.delivery.is_null()) model_failure_ = "producer sequence delivered twice in stable interval";
@@ -251,21 +253,21 @@ Json ScreenAudit::latency_evidence(std::size_t index) const {
    if (!index && ready.at("sampled") != Json::array({0, 0, window.production.width, window.production.height})) ++invalid;
    if (index && (ready.at("sampled").at(2) != 640 || ready.at("sampled").at(3) != 640)) ++invalid;
    const auto import = scalar(ready, "import_begin"), bound = scalar(ready, "imported"), draw = scalar(ready, "drawn");
-   const auto mapped = scalar(ready, "mapped"), packed = scalar(ready, "packed"), unmapped = scalar(ready, "unmapped");
+   const auto mapped = scalar(ready, "mapped"), copied = scalar(ready, "copied"), unmapped = scalar(ready, "unmapped");
    add("delivery_to_submission_ns", scalar(sample.delivery, "ingress_ns"), accepted);
    add("submission_to_import_ns", accepted, import);
    add("egl_import_bind_cpu_ns", import, bound);
    add("gl_submit_cpu_ns", bound, draw);
    add("cuda_map_submit_cpu_ns", draw, mapped);
-   add("cuda_pack_submit_cpu_ns", mapped, packed);
-   add("cuda_unmap_submit_cpu_ns", packed, unmapped);
+   add("cuda_copy_submit_cpu_ns", mapped, copied);
+   add("cuda_unmap_submit_cpu_ns", copied, unmapped);
    add("unmap_to_callback_ns", unmapped, callback);
    const auto settling = scalar(ready, "settling_ns"), settled = scalar(ready, "settled_ns");
    add("callback_to_owner_ns", callback, settling);
    add("settlement_cpu_ns", settling, settled);
    add("settled_to_publication_ns", settled, published);
    add("production_to_gpu_ns", t.produced_ns, published);
-   constexpr std::array stages{"cuda_map_gpu_ns", "cuda_pack_gpu_ns", "cuda_unmap_gpu_ns"};
+   constexpr std::array stages{"cuda_map_gpu_ns", "cuda_copy_gpu_ns", "cuda_unmap_gpu_ns"};
    for (unsigned j = 0; j < stages.size(); ++j) {
     const auto ms = ready.at("cuda_ms").at(j).get<double>();
     if (!std::isfinite(ms) || ms < 0)

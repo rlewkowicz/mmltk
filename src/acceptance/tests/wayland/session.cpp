@@ -748,6 +748,7 @@ void WaylandSession::RunWorkflows() {
  arm_timerfd(deadline.get(), kWaylandStartupDeadline, "workflow browser startup");
  std::size_t progress = 0U;
  std::size_t work_progress = 0U;
+ std::uint32_t measured_screen_windows = 0U;
  const auto diagnostics_on_exit = [&] { std::cerr << "\nworkflow native log:\n" << read_tail(runtime_log) << "\nworkflow browser log:\n" << read_tail(firefox_log) << std::flush; };
  for (;;) {
   ConsumeRecords();
@@ -798,7 +799,7 @@ void WaylandSession::RunWorkflows() {
    using Kind = mmltk::controller::contracts::IntegrationControlKind;
    const auto kind = static_cast<Kind>(event->slot);
    if (kind == Kind::ArtifactMutationRequested && profile_ == "live-screen-dma") {
-    REQUIRE(event->compiled_index == 0);
+    REQUIRE(event->compiled_index == measured_screen_windows);
     REQUIRE(screen_->observations().dma);
     screen_->begin_measurement();
     arm_timerfd(deadline.get(), kWaylandWorkDeadline, "fixed-cadence screen production interval");
@@ -853,6 +854,7 @@ void WaylandSession::RunWorkflows() {
   }
   if (waits[4].revents & POLLIN) {
    screen_audit_.record_window(screen_->finish_measurement());
+   ++measured_screen_windows;
    REQUIRE(process.command_explore(static_cast<std::uint8_t>(ExploreAcceptanceGate::ControlCommand::ArtifactMutationReady)));
   }
   if (waits[0].revents || waits[3].revents) {

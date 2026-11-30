@@ -2,6 +2,7 @@
 #include "src/backend/media/live/tests/support/live_release_fault.h"
 #include "src/backend/media/live/live_session_controller.h"
 #include <cuda_gl_interop.h>
+#include <cuda.h>
 #include <EGL/egl.h>
 #include <EGL/eglext.h>
 #include <atomic>
@@ -28,6 +29,7 @@
 #include <GL/gl.h>
 #include <GL/glext.h>
 #include "src/frameworks/gpu/cuda/terminal_cuda_retirement_owner.h"
+#include "src/backend/media/live/detail/live_device_types.h"
 #include <algorithm>
 #include <array>
 #include <filesystem>
@@ -40,11 +42,15 @@ extern "C" __eglMustCastToProperFunctionPointerType __real_eglGetProcAddress(con
 namespace {
 enum class TransferFault { None, Completion, Release, Framebuffer, Authority, Registration, Unregister, Restore, RegistrationAndRestore };
 std::atomic_bool incompatible_next_import{};
+std::atomic_uint64_t dma_imports{};
 EGLImageKHR test_import(EGLDisplay display, EGLContext context, EGLenum target, EGLClientBuffer buffer, const EGLint* attrs) {
  static const auto create_image = reinterpret_cast<PFNEGLCREATEIMAGEKHRPROC>(__real_eglGetProcAddress("eglCreateImageKHR"));
  // EGL_EXT_image_dma_buf_import requires EGL_NO_CONTEXT. Ask the actual
  // driver to reject one input, then allow normal replacement transfers.
- if (target == EGL_LINUX_DMA_BUF_EXT && incompatible_next_import.exchange(false)) context = eglGetCurrentContext();
+ if (target == EGL_LINUX_DMA_BUF_EXT) {
+  ++dma_imports;
+  if (incompatible_next_import.exchange(false)) context = eglGetCurrentContext();
+ }
  return create_image(display, context, target, buffer, attrs);
 }
 thread_local TransferFault fault = TransferFault::None;
@@ -91,26 +97,22 @@ std::unique_ptr<ScreenCaptureFixture> dma_fixture(const MonitorPattern& pattern)
   return std::make_unique<ScreenCaptureFixture>(ScreenFixtureOptions{.pattern = pattern});
  } catch (const FixtureDmaUnavailable& unavailable) { SKIP(unavailable.what()); }
 }
-Allocation make_slot(unsigned width = slot_width, unsigned height = slot_height, unsigned stride = pitch) {
- struct Slot {
-  testsupport::ScopedTestStream stream;
-  std::unique_ptr<std::uint8_t, decltype([](std::uint8_t* p) { static_cast<void>(cudaFree(p)); })> pixels;
-  std::optional<ScreenCopyTarget::Allocation> view;
- };
- auto slot = std::make_shared<Slot>();
- std::uint8_t* bytes{};
- REQUIRE(cudaMalloc(reinterpret_cast<void**>(&bytes), static_cast<std::size_t>(stride) * height) == cudaSuccess);
- slot->pixels.reset(bytes);
- auto& target = slot->view.emplace(bytes, stride, width, height, slot->stream.get());
- return {slot, &target};
+Allocation make_slot(ScreenFrameTransfer& transfer, unsigned width = slot_width, unsigned height = slot_height, unsigned stride = pitch) {
+ return transfer.allocate({width, height}, stride);
 }
 void verify(
  ScreenFrameTransfer& transfer, const Allocation& slot, capture::ScreenFrameLease input, const MonitorPattern& pattern, VisualRegion crop, unsigned width, unsigned height, bool neutral = false) {
+ CUcontext caller{}, restored{};
+ REQUIRE(cuCtxGetCurrent(&caller) == CUDA_SUCCESS);
  REQUIRE(cudaMemsetAsync(slot->bgr, 0xaa, sizeof(Rows), slot->stream) == cudaSuccess);
  const auto status = transfer.submit(std::move(input), crop, {slot, width, height});
  INFO(status.message);
  REQUIRE(status.ok());
+ REQUIRE(cuCtxGetCurrent(&restored) == CUDA_SUCCESS);
+ REQUIRE(restored == caller);
  REQUIRE(transfer.settle().ok());
+ REQUIRE(cuCtxGetCurrent(&restored) == CUDA_SUCCESS);
+ REQUIRE(restored == caller);
  REQUIRE(slot.use_count() == 1);
  Rows readback{};
  REQUIRE(cudaMemcpy(readback.data(), slot->bgr, readback.size(), cudaMemcpyDeviceToHost) == cudaSuccess);
@@ -153,13 +155,13 @@ TEST_CASE("Pinned screen transfer samples exact pitched BGR crops and previews f
  CAPTURE(transform, reverse);
  REQUIRE(cudaSetDevice(0) == cudaSuccess);
  frameworks::gpu::TerminalCudaRetirementOwner retirement(1);
- ScreenFrameTransfer transfer(0, retirement);
+ ScreenFrameTransfer transfer(0, retirement, std::make_shared<LiveCudaReleaseStatus>(gpu::CudaDeviceOwner{}));
  ScreenCaptureFixture fixture({.pattern = pattern});
  ObservedScreen source(fixture, transfer.dma_formats());
  auto first = source.frame();
  REQUIRE(first.frame().storage == capture::ScreenStorage::SharedMemory);
  const auto geometry = first.frame().geometry;
- const auto slot = make_slot();
+ const auto slot = make_slot(transfer);
  verify(transfer, slot, std::move(first), pattern, {2, 3, 7, 5}, 7, 5);
  verify(transfer, slot, source.source.acquire(), pattern, {0, 0, geometry.width(), geometry.height()}, 6, 4);
  REQUIRE_FALSE(fixture.observations().dma);
@@ -169,14 +171,14 @@ TEST_CASE("Header GAP and empty chunks publish black crop and preview over a non
  const auto signal = GENERATE(NeutralSignal::HeaderGap, NeutralSignal::EmptyChunk);
  REQUIRE(cudaSetDevice(0) == cudaSuccess);
  frameworks::gpu::TerminalCudaRetirementOwner retirement(1);
- ScreenFrameTransfer transfer(0, retirement);
+ ScreenFrameTransfer transfer(0, retirement, std::make_shared<LiveCudaReleaseStatus>(gpu::CudaDeviceOwner{}));
  const MonitorPattern pattern{.width = 15, .height = 13, .transform = 1, .inset = 1};
  ScreenCaptureFixture fixture({.pattern = pattern});
  ObservedScreen source(fixture);
  auto color = source.frame();
  const auto geometry = color.frame().geometry;
  const auto previous = color.frame().sequence;
- const auto slot = make_slot();
+ const auto slot = make_slot(transfer);
  verify(transfer, slot, std::move(color), pattern, {1, 2, 5, 4}, 5, 4);
  fixture.set_neutral(signal);
  capture::ScreenFrameLease neutral;
@@ -201,8 +203,8 @@ TEST_CASE("Screen destination and issuing stream survive the caller through phys
  ObservedScreen source(fixture);
  std::weak_ptr<const ScreenCopyTarget::Allocation> issued;
  {
-  ScreenFrameTransfer transfer(0, retirement);
-  auto slot = make_slot();
+  ScreenFrameTransfer transfer(0, retirement, std::make_shared<LiveCudaReleaseStatus>(gpu::CudaDeviceOwner{}));
+  auto slot = make_slot(transfer);
   issued = slot;
   auto ready = source.frame();
   const VisualRegion crop{2, 3, 100, 52};
@@ -218,15 +220,13 @@ TEST_CASE("Screen destination and issuing stream survive the caller through phys
   REQUIRE_FALSE(issued.expired());
   source.source.request_stop();
   std::optional<test_support::LiveReleaseFault> release;
-  if (operation == TransferFault::Release)
-   release.emplace(test_support::LiveReleaseFault::Operation::Event);
-  else if (operation != TransferFault::Authority)
-   fault = operation;
+  if (operation != TransferFault::Authority && operation != TransferFault::Release) fault = operation;
   const auto settled = operation == TransferFault::Authority ? transfer.lose_authority(cudaErrorNotPermitted) : transfer.settle();
   CHECK(settled.ok() == (operation != TransferFault::Completion && operation != TransferFault::Authority));
   CHECK(issued.expired() == settled.ok());
   // SHM sampling is complete even with no proof of the destination write.
   REQUIRE(source.terminal().ok());
+  if (operation == TransferFault::Release) release.emplace(test_support::LiveReleaseFault::Operation::Event);
   const auto closed = transfer.close();
   CHECK(closed.ok() == (operation == TransferFault::None));
   CHECK(fault == TransferFault::None);
@@ -250,7 +250,7 @@ TEST_CASE("Continuous DMA monitor transfer preserves sequence-marked full and cr
  if (!testsupport::checked_cuda_device_count()) SKIP("CUDA unavailable for continuous DMA capture");
  REQUIRE(cudaSetDevice(0) == cudaSuccess);
  frameworks::gpu::TerminalCudaRetirementOwner retirement(1);
- ScreenFrameTransfer transfer(0, retirement);
+ ScreenFrameTransfer transfer(0, retirement, std::make_shared<LiveCudaReleaseStatus>(gpu::CudaDeviceOwner{}));
  const auto rate = GENERATE(capture::SourceRate{60000, 1001}, capture::SourceRate{120, 1});
  const bool preview = GENERATE(false, true);
  const MonitorPattern pattern{.width = 2560, .height = 1440, .render_node = render_node(0), .rate = rate, .sequence_marker = true};
@@ -287,9 +287,10 @@ TEST_CASE("Continuous DMA monitor transfer preserves sequence-marked full and cr
  REQUIRE(input.frame().storage == capture::ScreenStorage::DmaBuf);
  const auto now = [] { return static_cast<std::uint64_t>(std::chrono::duration_cast<std::chrono::nanoseconds>(std::chrono::steady_clock::now().time_since_epoch()).count()); };
  const auto cold_begin = now();
+ const auto imports_before = dma_imports.load();
  const VisualRegion crop = preview ? VisualRegion{0, 0, 2560, 1440} : VisualRegion{960, 400, 640, 640};
  const unsigned width = preview ? 1280 : 640, height = preview ? 720 : 640;
- const auto slot = make_slot(width, height, width * 3);
+ const auto slot = make_slot(transfer, width, height, width * 3);
  const auto marker = pattern.marker_position();
  const auto marker_offset = ((marker[1] - crop.y) * height / crop.height * width + (marker[0] - crop.x) * width / crop.width) * 3;
  struct Received {
@@ -369,12 +370,13 @@ TEST_CASE("Continuous DMA monitor transfer preserves sequence-marked full and cr
   {"cold_production_to_settlement_ns", cold_produced && cold_settled >= cold_produced ? Json(cold_settled - cold_produced) : Json(nullptr)}, {"source_period_p50_ns", percentile(periods, 50)},
   {"source_period_max_ns", percentile(periods, 100)}, {"settlement_p50_ns", percentile(ages, 50)}, {"settlement_p95_ns", percentile(ages, 95)}, {"maximum_ns", percentile(ages, 100)},
   {"maximum_settlement", maximum_sample}, {"violations", violations}, {"periods", periods.size()}, {"missed", missed}, {"late", late}, {"stale_at_tick", stalled}, {"missed_source_ticks", skipped},
-  {"invalid", invalid}, {"modifier", facts.modifier}, {"planes", facts.planes}
+  {"invalid", invalid}, {"modifier", facts.modifier}, {"planes", facts.planes}, {"imports", dma_imports.load() - imports_before}, {"producer_allocations", window.allocations_after}
  };
  std::cout << evidence.dump() << std::endl;
  CHECK(window.rate == rate);
  CHECK(period > 0);
  CHECK(window.allocations_before == window.allocations_after);
+ CHECK(dma_imports.load() - imports_before <= window.allocations_after);
  CHECK(cold_produced > 0);
  CHECK(cold_settled >= cold_produced);
  CHECK_FALSE(ages.empty());
@@ -388,7 +390,7 @@ TEST_CASE("Device-compatible modifier-backed DMA-BUF traverses EGL and CUDA then
  if (!testsupport::checked_cuda_device_count()) SKIP("CUDA device unavailable for actual DMA-BUF transfer");
  REQUIRE(cudaSetDevice(0) == cudaSuccess);
  frameworks::gpu::TerminalCudaRetirementOwner retirement(1);
- ScreenFrameTransfer transfer(0, retirement);
+ ScreenFrameTransfer transfer(0, retirement, std::make_shared<LiveCudaReleaseStatus>(gpu::CudaDeviceOwner{}));
  if (std::ranges::find(transfer.dma_formats(), DRM_FORMAT_XRGB8888, &capture::ScreenDmaFormat::fourcc) == transfer.dma_formats().end()) SKIP("CUDA-matched EGL context has no XRGB8888 modifiers");
  MonitorPattern pattern{.width = 16, .height = 12, .transform = 5, .stationary = true, .render_node = render_node(0)};
  if (pattern.render_node.empty() || !std::filesystem::exists(pattern.render_node)) SKIP("CUDA device has no accessible matching DRM render node");
@@ -443,7 +445,7 @@ TEST_CASE("Device-compatible modifier-backed DMA-BUF traverses EGL and CUDA then
   REQUIRE(first.frame().storage == capture::ScreenStorage::DmaBuf);
   const auto geometry = first.frame().geometry;
   const auto pair = first.frame().format;
-  auto slot = make_slot();
+  auto slot = make_slot(transfer);
   SECTION("Refused crop registration retains the previous texture, pixels and permission") {
    const testsupport::ScopedTestCleanup reset_fault([] { fault = TransferFault::None; });
    verify(transfer, slot, std::move(first), pattern, {0, 0, geometry.width(), geometry.height()}, 5, 4);
@@ -520,6 +522,21 @@ TEST_CASE("Device-compatible modifier-backed DMA-BUF traverses EGL and CUDA then
    REQUIRE(retained);
    REQUIRE(retained.frame().format == pair);
    REQUIRE(retained.frame().geometry.identity == geometry.identity);
+  }
+  SECTION("A replaced DMA allocation refreshes the imported texture while retaining the session") {
+   verify(transfer, slot, std::move(first), pattern, {1, 2, 7, 6}, 7, 6);
+   const auto imports = dma_imports.load();
+   verify(transfer, slot, source.source.acquire(), pattern, {2, 3, 5, 4}, 5, 4);
+   CHECK(dma_imports.load() == imports);
+   pattern.width = 20;
+   pattern.height = 18;
+   fixture.change(pattern);
+   auto replacement = source.frame(geometry.identity.generation);
+   REQUIRE(replacement.frame().storage == capture::ScreenStorage::DmaBuf);
+   REQUIRE(replacement.frame().geometry.identity.session == geometry.identity.session);
+   verify(transfer, slot, std::move(replacement), pattern, {1, 2, 7, 6}, 7, 6);
+   CHECK(dma_imports.load() > imports);
+   CHECK(fixture.observations().monitor_selections == 1);
   }
   SECTION("Completed input and a negotiated shared-memory replacement retain their pixels") {
    verify(transfer, slot, std::move(first), pattern, {1, 2, 7, 6}, 7, 6);

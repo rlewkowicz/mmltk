@@ -59,6 +59,9 @@ public:
  ScreenFrameLease& operator=(const ScreenFrameLease&) = delete;
  explicit operator bool() const noexcept { return static_cast<bool>(buffer_); }
  const ScreenFrame& frame() const noexcept;
+ // Allocation identity for retained GPU imports. This weak token neither borrows
+ // the frame nor delays buffer return; each read still requires a frame lease.
+ std::weak_ptr<const void> storage_identity() const noexcept;
  // An exactly completed non-neutral transfer proves a replacement format usable.
  void confirm_transfer() const noexcept;
  // True when the issuing stream accepted a rejection of this input pair.

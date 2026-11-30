@@ -30,6 +30,7 @@ mmltk_register_public_headers(mmltk_frameworks_gpu
         image/imported_image_buffer.h
         memory/gdr_mapped_buffer.h
         memory/pinned_host_buffer.h
+        memory/virtual_device_allocation.h
         runtime/product_revision_sequence.h
         runtime/system_image_model.h
         runtime/system_image_runtime.h
@@ -49,6 +50,7 @@ mmltk_register_ordinary_sources(
     memory/detail/gdr_buffer_backend.cpp
     memory/gdr_mapped_buffer.cpp
     memory/pinned_host_buffer.cpp
+    memory/virtual_device_allocation.cpp
     runtime/system_image_runtime.cpp
     runtime/system_image_worker.cpp)
 mmltk_register_private_headers(

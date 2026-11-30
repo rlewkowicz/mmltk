@@ -131,6 +131,12 @@ extern "C" cudaError_t __wrap_cudaMallocPitch(void** address, std::size_t* pitch
  if (refuse_allocation.compare_exchange_strong(expected, RefuseAllocation::None)) return cudaErrorMemoryAllocation;
  return __real_cudaMallocPitch(address, pitch, width, height);
 }
+extern "C" CUresult __real_cuMemSetAccess(CUdeviceptr, std::size_t, const CUmemAccessDesc*, std::size_t);
+extern "C" CUresult __wrap_cuMemSetAccess(CUdeviceptr address, std::size_t bytes, const CUmemAccessDesc* access, std::size_t count) {
+ auto expected = RefuseAllocation::Graph;
+ if (refuse_allocation.compare_exchange_strong(expected, RefuseAllocation::None)) return CUDA_ERROR_OUT_OF_MEMORY;
+ return __real_cuMemSetAccess(address, bytes, access, count);
+}
 extern "C" CUresult __real_cuMemHostRegister_v2(void*, std::size_t, unsigned);
 extern "C" CUresult __wrap_cuMemHostRegister_v2(void* address, std::size_t bytes, unsigned flags) {
  if (!(flags & CU_MEMHOSTREGISTER_PORTABLE)) {
@@ -503,8 +509,8 @@ struct ScreenIngressFixture final {
  capture::test_support::ScreenCaptureFixture desktop;
  capture::test_support::ObservedScreen screen{desktop};
  gpu::TerminalCudaRetirementOwner retirement{1};
- ScreenFrameTransfer transfer{0, retirement};
- LiveVideoIngress ingress{nullptr, {32, 32}, 1, cuda};
+ ScreenFrameTransfer transfer{0, retirement, cuda.release_status()};
+ LiveVideoIngress ingress{nullptr, {32, 32}, 1, cuda, &transfer};
  ScreenIngressFixture(bool stationary, void (*record_failure)(void*, cudaError_t) noexcept)
      : cuda(commands.binding(), {.device = 0, .context = &physical, .record_failure = record_failure}, gpu::cuda_runtime_device_api()),
        desktop({.pattern = {.width = 32, .height = 32, .stationary = stationary}}) {}
@@ -1074,9 +1080,11 @@ TEST_CASE("Stationary manual revisions preserve reader pixels through reversed c
  auto input = fixture.screen.frame();
  const auto session = input.frame().geometry.identity.session;
  const LiveOutputGeometry geometry{{32, 32}, {LiveSource::Screen, {session, 1}, {32, 32}, {0, 0, 32, 32}, false}};
+ auto completed = std::make_shared<std::promise<void>>();
+ fixture.ingress.set_ready_listener([completed] { testsupport::release_test_promise(*completed); });
  fixture.ingress.start();
  REQUIRE(fixture.ingress.ingest_screen(std::move(input), fixture.transfer, geometry, {session, 1}));
- REQUIRE(cudaDeviceSynchronize() == cudaSuccess);
+ testsupport::await_test_promise(*completed, "stationary screen completion");
  fixture.ingress.complete_screen(fixture.transfer);
  auto source = fixture.ingress.take_latest();
  REQUIRE(source);
@@ -1426,7 +1434,9 @@ TEST_CASE("Live screen leases preserve one permission and exact preview and crop
   });
   CHECK_FALSE(testsupport::await_test_future(edit, "edit during source retirement"));
   CHECK_FALSE(plane.admitted_run_terminal());
-  CHECK(desktop.observations().session_closes == 0);
+  // The copied product retains its own storage after the source session closes.
+  REQUIRE(desktop.wait_for_close());
+  CHECK(desktop.observations().session_closes == 1);
   REQUIRE(cudaMemcpy(origin.data(), reinterpret_cast<void*>(last.view().clean), 4, cudaMemcpyDeviceToHost) == cudaSuccess);
   std::move(last).Complete();
   CHECK_FALSE(plane.stop().ok());

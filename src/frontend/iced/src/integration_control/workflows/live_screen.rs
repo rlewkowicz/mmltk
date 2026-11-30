@@ -93,7 +93,7 @@ pub(crate) enum Stage {
     Rate(bool),
     Start,
     Initial,
-    AwaitFixture,
+    AwaitFixture(u32),
     FixtureReady,
     Reveal(Check),
     Measure(Check),
@@ -261,7 +261,7 @@ impl State {
                 control(widgets, driver, primary(FeatureId::Live))
             }
             Stage::Initial if permission && model.live_stop_available() => {
-                next(driver, Stage::AwaitFixture)
+                next(driver, Stage::AwaitFixture(0))
             }
             Stage::Initial if !permission && model.live_preview_matches() => {
                 next(driver, Stage::Reveal(Check::Initial))
@@ -954,16 +954,17 @@ impl State {
         }
         let full = driver.viewer_scenario == "live-screen";
         if driver.viewer_scenario == "live-screen-dma" {
-            self.after_measurement = match check {
-                Check::Initial => Some(Stage::Cancel(Check::Center)),
-                Check::Center => Some(Stage::Begin(Check::Reopened)),
-                Check::Native => Some(Stage::Engine(Check::Onnx)),
-                Check::Onnx => Some(Stage::Engine(Check::TensorRt)),
-                Check::TensorRt => Some(Stage::Stop),
+            let measurement = match check {
+                Check::Initial => Some((0, Stage::Cancel(Check::Center))),
+                Check::Center => Some((1, Stage::Begin(Check::Reopened))),
+                Check::Native => Some((2, Stage::Engine(Check::Onnx))),
+                Check::Onnx => Some((3, Stage::Engine(Check::TensorRt))),
+                Check::TensorRt => Some((4, Stage::Stop)),
                 _ => None,
             };
-            if self.after_measurement.is_some() {
-                driver.phase = phase(Stage::AwaitFixture);
+            if let Some((index, after)) = measurement {
+                self.after_measurement = Some(after);
+                driver.phase = phase(Stage::AwaitFixture(index));
                 return;
             }
         }
@@ -999,7 +1000,7 @@ impl State {
             Check::Applied if driver.viewer_scenario == "live-screen-dma" => Stage::Enable,
             Check::Applied if !full => Stage::Stop,
             Check::Applied => Stage::Begin(Check::EditingApplied),
-            Check::EditingApplied => Stage::AwaitFixture,
+            Check::EditingApplied => Stage::AwaitFixture(0),
             Check::Resized => Stage::Reset(Check::ChangedDraft),
             Check::ChangedDraft => Stage::Cancel(Check::Cancelled),
             Check::Cancelled => Stage::Begin(Check::Leaving),

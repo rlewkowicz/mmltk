@@ -1,11 +1,13 @@
 #include "detail/live_video_ingress.h"
 #include "src/frameworks/gpu/cuda/cuda_priority.h"
+#include "src/frameworks/gpu/cuda/cuda_error.h"
 #include <cuda_runtime_api.h>
 #include <atomic>
 #include <cstddef>
 #include <cstdint>
 #include <functional>
 #include <memory>
+#include <limits>
 #include <mutex>
 #include <stdexcept>
 #include <utility>
@@ -20,14 +22,9 @@ void observe_screen_transfer(const LiveFrameId& frame, const char* stage, const 
   [&](auto& log) { log.trace(R"({{"event":"live.screen.transfer","session":{},"frame":{},"stage":"{}","code":{}}})", frame.session, frame.sequence, stage, static_cast<unsigned>(status.code)); });
 }
 }  // namespace
-struct LiveVideoIngress::AllocationOwner final {
- AllocationOwner(int device, const std::shared_ptr<LiveCudaReleaseStatus>& release) : storage(device, release) {}
- LiveRetainedCudaStorage storage;
- std::optional<ScreenCopyTarget::Allocation> view;
-};
-LiveVideoIngress::LiveVideoIngress(capture::CaptureSession* camera, VisualExtent capacity, const std::uint32_t count, LivePhysicalCudaContext cuda)
+LiveVideoIngress::LiveVideoIngress(capture::CaptureSession* camera, VisualExtent capacity, const std::uint32_t count, LivePhysicalCudaContext cuda, ScreenFrameTransfer* screen_transfer)
     : capacity_(capacity), cuda_(std::move(cuda)), camera_(camera), slots_(count ? std::make_shared_for_overwrite<DeviceSlot[]>(count) : nullptr), slot_count_(count) {
- if (count == 0U || !cuda_.valid()) throw std::invalid_argument("Live ingress requires fixed slots and a CUDA owner");
+ if (count == 0U || !cuda_.valid() || bool(camera) == bool(screen_transfer)) throw std::invalid_argument("Live ingress requires fixed slots and a CUDA owner");
  try {
   auto scope = cuda_.scope();
   if (!scope) throw std::runtime_error("enter Live ingress CUDA scope");
@@ -36,20 +33,32 @@ LiveVideoIngress::LiveVideoIngress(capture::CaptureSession* camera, VisualExtent
    DeviceSlot& slot = slots_[index];
    slot.completed = ready_signal_;
    slot.index = index;
-   slot.storage = std::make_shared<AllocationOwner>(cuda_.device(), cuda_.release_status());
-   auto& handles = slot.storage->storage.handles();
-   if (scope.Allocation(frameworks::gpu::cuda_stream_create_with_highest_priority(&handles.stream, cudaStreamNonBlocking)) != cudaSuccess) throw std::runtime_error("create Live ingress stream");
-   slot.stream = handles.stream;
-   if (scope.Allocation(cudaEventCreateWithFlags(&handles.event, cudaEventDisableTiming)) != cudaSuccess) throw std::runtime_error("create Live ingress event");
-   slot.ready = handles.event;
-   const auto allocated = handles.allocation.AllocateCandidate([&](void*& address) { return cudaMallocPitch(&address, &slot.pitch_bytes, std::size_t(capacity.width) * 3, capacity.height); });
-   if (scope.Allocation(allocated.failure) != cudaSuccess) throw std::runtime_error("allocate Live ingress slot");
-   if (scope.Record(handles.allocation.PromoteCandidate([](void* address) { return cudaFree(address); }).failure) != cudaSuccess) throw std::runtime_error("install Live ingress slot");
-   slot.pixels = reinterpret_cast<CUdeviceptr>(handles.allocation.active());
    slot.published = std::make_shared<PublishedFrame>();
-   slot.published->allocation = slot.storage;
-   auto& view = slot.storage->view.emplace(reinterpret_cast<std::uint8_t*>(slot.pixels), slot.pitch_bytes, capacity.width, capacity.height, slot.stream);
-   slot.target = {slot.storage, &view};
+   if (camera) {
+    slot.storage = std::make_shared<LiveRetainedCudaStorage>(cuda_.device(), cuda_.release_status());
+    auto& handles = slot.storage->handles();
+    if (scope.Allocation(frameworks::gpu::cuda_stream_create_with_highest_priority(&handles.stream, cudaStreamNonBlocking)) != cudaSuccess) throw std::runtime_error("create Live ingress stream");
+    slot.stream = handles.stream;
+    if (scope.Allocation(cudaEventCreateWithFlags(&handles.event, cudaEventDisableTiming)) != cudaSuccess) throw std::runtime_error("create Live ingress event");
+    slot.ready = handles.event;
+    const auto allocated = handles.allocation.AllocateCandidate([&](void*& address) { return cudaMallocPitch(&address, &slot.pitch_bytes, std::size_t(capacity.width) * 3, capacity.height); });
+    if (scope.Allocation(allocated.failure) != cudaSuccess) throw std::runtime_error("allocate Live ingress slot");
+    if (scope.Record(handles.allocation.PromoteCandidate([](void* address) { return cudaFree(address); }).failure) != cudaSuccess) throw std::runtime_error("install Live ingress slot");
+    slot.pixels = reinterpret_cast<CUdeviceptr>(handles.allocation.active());
+    slot.published->allocation = slot.storage;
+   } else {
+    slot.pitch_bytes = (std::size_t(capacity.width) * 3 + 255) & ~std::size_t{255};
+    try {
+     slot.target = screen_transfer->allocate(capacity, slot.pitch_bytes);
+    } catch (const gpu::CudaError& error) {
+     static_cast<void>(scope.Allocation(error.status()));
+     throw;
+    }
+    slot.pixels = reinterpret_cast<CUdeviceptr>(slot.target->bgr);
+    slot.stream = slot.target->stream;
+    slot.ready = slot.target->ready;
+    slot.published->allocation = slot.target;
+   }
   }
   if (allocating)
    common::logging::observe("live", spdlog::level::trace, [&](auto& log) {
@@ -226,9 +235,10 @@ void LiveVideoIngress::publish_ready(DeviceSlot& slot, const ScreenTransferTimin
  if (timing)
   common::logging::observe("live", spdlog::level::trace, [&](auto& log) {
    log.trace(
-    R"({{"event":"live.screen.gpu_ready","session":{},"frame":{},"accepted_ns":{},"callback_ns":{},"settling_ns":{},"settled_ns":{},"ready_ns":{},"import_begin":{},"imported":{},"drawn":{},"mapped":{},"packed":{},"unmapped":{},"cuda_ms":[{},{},{}],"slot":{},"slot_count":{}}})",
+    R"({{"event":"live.screen.gpu_ready","session":{},"frame":{},"accepted_ns":{},"callback_ns":{},"settling_ns":{},"settled_ns":{},"ready_ns":{},"import_begin":{},"image_begin":{},"image_created":{},"image_bound":{},"imported":{},"drawn":{},"mapped":{},"arrayed":{},"copied":{},"unmapped":{},"restored":{},"joined":{},"recorded":{},"cuda_ms":[{},{},{}],"slot":{},"slot_count":{}}})",
     slot.metadata.frame.session, slot.metadata.frame.sequence, slot.screen_accepted_ns, slot.screen_callback_ns, timing->settling, timing->settled, published_ns, timing->import_begin,
-    timing->imported, timing->drawn, timing->mapped, timing->packed, timing->unmapped, timing->cuda_ms[0], timing->cuda_ms[1], timing->cuda_ms[2], slot.index, slot_count_);
+    timing->image_begin, timing->image_created, timing->image_bound, timing->imported, timing->drawn, timing->mapped, timing->arrayed, timing->copied, timing->unmapped, timing->restored, timing->joined, timing->recorded,
+    timing->cuda_ms[0], timing->cuda_ms[1], timing->cuda_ms[2], slot.index, slot_count_);
   });
  ready_signal_->notify();
 }

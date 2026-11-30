@@ -23,7 +23,7 @@ namespace capture = mmltk::backend::media::capture;
 class LiveVideoIngress final {
 public:
  using FailureListener = std::function<void(capture::Status)>;
- LiveVideoIngress(capture::CaptureSession* camera, VisualExtent capacity, std::uint32_t slot_count, LivePhysicalCudaContext cuda);
+ LiveVideoIngress(capture::CaptureSession* camera, VisualExtent capacity, std::uint32_t slot_count, LivePhysicalCudaContext cuda, ScreenFrameTransfer* screen_transfer);
  ~LiveVideoIngress();
  LiveVideoIngress(const LiveVideoIngress&) = delete;
  LiveVideoIngress& operator=(const LiveVideoIngress&) = delete;
@@ -40,14 +40,13 @@ public:
  [[nodiscard]] inline std::uint32_t slot_count() const noexcept { return slot_count_; }
 
 private:
- struct AllocationOwner;
  struct PublishedFrame {
   DeviceFrameView view;
-  std::shared_ptr<AllocationOwner> allocation;
+  std::shared_ptr<const void> allocation;
  };
  struct DeviceSlot final {
   std::shared_ptr<PublishedFrame> published;
-  std::shared_ptr<AllocationOwner> storage;
+  std::shared_ptr<LiveRetainedCudaStorage> storage;
   std::shared_ptr<const ScreenCopyTarget::Allocation> target;
   std::atomic<std::uint32_t> state{slot_state_value(SlotState::Free)};
   capture::FilledCaptureSlotLease lease{};

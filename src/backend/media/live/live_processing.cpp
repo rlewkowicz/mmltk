@@ -24,13 +24,13 @@ std::uint32_t ingress_capacity(const LiveDataPlaneConfig& config, bool preview) 
  return static_cast<std::uint32_t>(total);
 }
 }  // namespace
-LiveMediaDataPlane::Impl::Processing::Processing(Impl& run, LivePhysicalCudaContext context, capture::CaptureSession* camera, VisualExtent size, bool editing)
+LiveMediaDataPlane::Impl::Processing::Processing(Impl& run, LivePhysicalCudaContext context, capture::CaptureSession* camera, ScreenFrameTransfer* screen_transfer, VisualExtent size, bool editing)
     : preview(editing),
       acquired(run.config_.composite_slots),
       owner(run),
       capacity(size),
       cuda(context),
-      ingress(camera, size, ingress_capacity(run.config_, editing), cuda),
+      ingress(camera, size, ingress_capacity(run.config_, editing), cuda, screen_transfer),
       raw_cache(editing ? 0 : run.config_.raw_history_slots, cuda, [&run] { run.wake(); }),
       manual_overlay(!editing ? std::make_unique<LiveManualOverlayWorker>(
                                  run.manual_document_, run.config_.manual_overlay_slots, size.width, size.height, run.config_.maximum_manual_instances, run.config_.manual_overlay_uploads, cuda)
@@ -111,7 +111,7 @@ capture::CaptureSessionStartResult LiveMediaDataPlane::Impl::PhysicalResources::
  if (config.source == LiveSource::Screen) {
   auto scope = cuda.scope();
   if (!scope) throw std::runtime_error("enter Live screen transfer scope");
-  transfer = std::make_unique<ScreenFrameTransfer>(cuda.device(), retirement);
+  transfer = std::make_unique<ScreenFrameTransfer>(cuda.device(), retirement, cuda.release_status());
   common::logging::observe("live", spdlog::level::debug, [&](auto& log) {
    const auto& formats = transfer->dma_formats();
    log.debug(R"({{"event":"live.screen.dma_formats","device":{},"linear_xrgb":{},"pairs":{}}})", cuda.device(),
@@ -153,7 +153,7 @@ capture::Status LiveMediaDataPlane::Impl::PhysicalResources::activate(LiveOutput
  std::unique_ptr<Processing> candidate;
  if (!cached || cached->capacity.width < output.extent.width || cached->capacity.height < output.extent.height) {
   try {
-   candidate = std::make_unique<Processing>(owner, permit_capacity_refusal ? cuda.for_crop_preparation() : cuda, camera.get(), output.extent, output.capture.preview);
+   candidate = std::make_unique<Processing>(owner, permit_capacity_refusal ? cuda.for_crop_preparation() : cuda, camera.get(), transfer.get(), output.extent, output.capture.preview);
   } catch (const std::bad_alloc&) {
    if (!permit_capacity_refusal) throw;
    // Candidate destruction reports physical errors directly to the run.
@@ -339,11 +339,12 @@ void LiveMediaDataPlane::Impl::PhysicalResources::screen_step() {
  if (authorized) region.authorize();
  auto next = region;
  const bool geometry_changed = lease && next.observe(lease.frame().geometry);
- bool retry_geometry = false;
+ bool retry_geometry = false, prepared_output = false;
  auto status = command ? next.edit(*command) : capture::Status{};
  if (next.facts() != region.facts()) {
   if (!lease) return;
   auto prepared = activate(next.output(), &lease.frame(), command && !geometry_changed && current, withdrawn);
+  prepared_output = prepared.ok();
   if (!prepared.ok()) {
    next = region;
    retry_geometry = geometry_changed;
@@ -369,6 +370,18 @@ void LiveMediaDataPlane::Impl::PhysicalResources::screen_step() {
   }
   owner.wake_condition_.notify_all();
   owner.publish_revision();
+ }
+ // Reconfiguration may outlive the input borrowed to establish its geometry.
+ // Prefer the latest compatible buffer; a stationary monitor keeps its retained
+ // image so an edit can still produce pixels without another desktop update.
+ if (prepared_output) {
+  if (auto newest = screen->acquire(lease.frame().sequence)) {
+   if (newest.frame().geometry.identity != lease.frame().geometry.identity) {
+    owner.wake();
+    return;
+   }
+   lease = std::move(newest);
+  }
  }
  if (retry_geometry || !current || !lease || lease.frame().sequence <= last_input) return;
  {

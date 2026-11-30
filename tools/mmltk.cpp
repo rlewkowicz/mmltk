@@ -2691,7 +2691,7 @@ class Wrapper {
   common_groups();
   Args args{
    "run", "--rm", "--init", "-i", "--name", test_run_container, "--security-opt", "seccomp=unconfined", "--gpus", "all", "--ipc", "host", "--network", "host", "--user", user(), "--env",
-   "HOME=" + container_cache + "/container-home", "--env", "NVIDIA_DRIVER_CAPABILITIES=all", "--env", "MMLTK_REPO_ROOT=/workspace", "--env",
+   "HOME=" + container_cache + "/container-home", "--env", "NVIDIA_DRIVER_CAPABILITIES=all", "--env", "GBM_BACKENDS_PATH=/usr/lib64/gbm", "--env", "MMLTK_REPO_ROOT=/workspace", "--env",
    "MMLTK_RFDETR_TEST_CACHE_DIR=" + container_cache + "/tests/rfdetr", "--volume", repo + ":/workspace:rw", "--volume", "/:/host:rw", "--workdir", "/workspace"
   };
   execution_policy(args);

@@ -74,7 +74,7 @@ private:
   [[nodiscard]] inline bool valid() const noexcept { return request.valid() && result.valid() && request.frame == result.frame; }
  };
  struct Processing final {
-  Processing(Impl&, LivePhysicalCudaContext, capture::CaptureSession*, VisualExtent, bool preview);
+  Processing(Impl&, LivePhysicalCudaContext, capture::CaptureSession*, ScreenFrameTransfer*, VisualExtent, bool preview);
   void start();
   void settle() noexcept;
   bool drain();

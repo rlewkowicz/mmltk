@@ -1470,9 +1470,9 @@ impl Controller {
             }
             if receipt.kind == Kind::ArtifactMutationReady {
                 if let Phase::Workflows(workflows::Step::Screen(
-                    workflows::live_screen::Stage::AwaitFixture,
+                    workflows::live_screen::Stage::AwaitFixture(index),
                 )) = self.driver.phase
-                    && receipt.compiledindex == 0
+                    && receipt.compiledindex == index
                 {
                     self.driver.phase = Phase::Workflows(workflows::Step::Screen(
                         workflows::live_screen::Stage::FixtureReady,
@@ -1618,7 +1618,7 @@ impl Controller {
         let kind = match self.driver.phase {
             Phase::Disabled => return,
             Phase::Workflows(workflows::Step::Screen(
-                workflows::live_screen::Stage::AwaitFixture,
+                workflows::live_screen::Stage::AwaitFixture(_),
             )) => Kind::ArtifactMutationRequested,
             Phase::Workflows(workflows::Step::Scratch(
                 workflows::scratch::Stage::AwaitMutation,
@@ -1657,6 +1657,9 @@ impl Controller {
             },
             compiledindex: match self.driver.phase {
                 Phase::AwaitVisibleReadArm(index) | Phase::VisibleReadRelease(index, _) => index,
+                Phase::Workflows(workflows::Step::Screen(
+                    workflows::live_screen::Stage::AwaitFixture(index),
+                )) => index,
                 Phase::Workflows(workflows::Step::Keypoints(
                     workflows::keypoints::Stage::AwaitMutation(index),
                 )) => index,
