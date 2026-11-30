@@ -323,14 +323,15 @@ void LiveMediaDataPlane::Impl::publish_terminal(std::shared_ptr<const capture::C
   std::lock_guard lock(lifecycle_);
   auto cleanup = transfer_cleanup_;
   if (cleanup.ok() && cleanup_cuda_failure_ != cudaSuccess) cleanup = {capture::StatusCode::kCudaError, "Live CUDA retirement failed: " + std::to_string(static_cast<int>(cleanup_cuda_failure_))};
-  common::logging::log_if_enabled("live", spdlog::level::debug,
-   [&](auto& log) { log.debug("Live source retired session={} first_failure={} cleanup={}", capture_terminal->identity.session, first_failure_.message, cleanup.message); });
   terminal_.emplace(std::move(capture_terminal), std::move(first_failure_), std::move(cleanup));
   phase_ = PhysicalPhase::Terminal;
   listener = admitted_run_terminal_listener_;
   published = &*terminal_;
  }
  wake_condition_.notify_all();
+ common::logging::observe("live", spdlog::level::debug, [&](auto& log) {
+  log.debug("Live source retired session={} first_failure={} cleanup={}", published->capture_terminal().identity.session, published->status().message, published->cleanup_status().message);
+ });
  listener(*published);
 }
 void LiveMediaDataPlane::Impl::finish_admitted_run(const std::stop_token stop, const bool admission_closing) noexcept {

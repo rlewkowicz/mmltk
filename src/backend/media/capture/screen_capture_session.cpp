@@ -38,18 +38,20 @@ struct ScreenCaptureSession::Impl {
   if (first && options.changed) options.changed();
  }
  void fail(Status status) {
+  const Status* cause = nullptr;
   {
    std::lock_guard lock(mutex);
    if (first_failure.ok()) {
     local_cancellation = stopping.load() && status.code == StatusCode::kPermissionCancelled;
     first_failure = std::move(status);
-    if (!local_cancellation) common::logging::log_if_enabled("capture", spdlog::level::debug, [&](auto& log) {
-     log.debug("{}", nlohmann::json{{"event", "live.screen.source_failed"}, {"session", stream.identity().session}, {"authorized", authorized.load()},
-      {"code", static_cast<unsigned>(first_failure.code)}, {"reason", first_failure.message}}.dump(-1, ' ', false, nlohmann::json::error_handler_t::replace));
-    });
+    if (!local_cancellation) cause = &first_failure;
    }
   }
   stop();
+  if (cause) common::logging::observe("capture", spdlog::level::debug, [&](auto& log) {
+   log.debug("{}", nlohmann::json{{"event", "live.screen.source_failed"}, {"session", stream.identity().session}, {"authorized", authorized.load()},
+    {"code", static_cast<unsigned>(cause->code)}, {"reason", cause->message}}.dump(-1, ' ', false, nlohmann::json::error_handler_t::replace));
+  });
  }
  void run() {
   g_main_context_push_thread_default(context);
@@ -61,7 +63,7 @@ struct ScreenCaptureSession::Impl {
     auto status = portal.authorize(options.bus_address, monitor);
     if (status.ok()) {
      authorized.store(true);
-     common::logging::log_if_enabled("capture", spdlog::level::debug, [&](auto& log) {
+     common::logging::observe("capture", spdlog::level::debug, [&](auto& log) {
       log.debug(R"({{"event":"live.screen.portal_authorized","session":{},"session_path":"{}","node":{},"serial":{}}})", stream.identity().session, portal.session_path(), monitor.node, monitor.serial.value_or(0));
       log.flush();
      });

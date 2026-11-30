@@ -30,7 +30,7 @@ ScreenCastPortal::~ScreenCastPortal() {
  // revokes a session created after a cancelled method reply.
  g_dbus_connection_flush_sync(bus_, nullptr, nullptr);
  const bool closed = g_dbus_connection_close_sync(bus_, nullptr, nullptr);
- common::logging::log_if_enabled("capture", spdlog::level::debug, [&](auto& log) {
+ common::logging::observe("capture", spdlog::level::debug, [&](auto& log) {
   log.debug(R"({{"event":"live.screen.portal_closed","session_path":"{}","connection_closed":{}}})", session_, closed || g_dbus_connection_is_closed(bus_));
   log.flush();
  });

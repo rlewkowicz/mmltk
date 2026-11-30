@@ -61,6 +61,14 @@ inline void log_if_enabled(const std::string_view name, const spdlog::level::lev
  auto current = logger(name);
  if (current != nullptr) { std::invoke(std::forward<Emit>(emit), *current); }
 }
+// A failed diagnostic must leave the observed operation free to continue.
+template <typename Emit>
+ requires std::invocable<Emit, spdlog::logger&>
+inline void observe(const std::string_view name, const spdlog::level::level_enum candidate, Emit&& emit) noexcept {
+ try {
+  log_if_enabled(name, candidate, std::forward<Emit>(emit));
+ } catch (...) {}
+}
 template <typename Emit>
 inline void trace(Emit&& emit) {
  log_if_enabled(spdlog::level::trace, std::forward<Emit>(emit));

@@ -84,7 +84,7 @@ capture::CaptureSessionStartResult LiveMediaDataPlane::Impl::PhysicalResources::
   if (!provider) throw std::runtime_error("Live analysis provider construction failed");
   if (provider->keypoint_capacity() > backend::data::catalog::kKeypointsPerClassCapacity) throw std::invalid_argument("Live provider joint capacity exceeds catalog bounds");
  }
- common::logging::log_if_enabled(
+ common::logging::observe(
   "live", spdlog::level::debug, [&](auto& log) { log.debug("Live source={} analysis_admitted={} device={}", static_cast<unsigned>(config.source), bool(provider), cuda.device()); });
  {
   std::lock_guard lock(owner.lifecycle_);
@@ -94,7 +94,7 @@ capture::CaptureSessionStartResult LiveMediaDataPlane::Impl::PhysicalResources::
   auto scope = cuda.scope();
   if (!scope) throw std::runtime_error("enter Live screen transfer scope");
   transfer = std::make_unique<ScreenFrameTransfer>(cuda.device(), retirement);
-  common::logging::log_if_enabled("live", spdlog::level::debug, [&](auto& log) {
+  common::logging::observe("live", spdlog::level::debug, [&](auto& log) {
    const auto& formats = transfer->dma_formats();
    log.debug(R"({{"event":"live.screen.dma_formats","device":{},"linear_xrgb":{},"pairs":{}}})", cuda.device(),
     std::ranges::find(formats, capture::ScreenDmaFormat{DRM_FORMAT_XRGB8888, DRM_FORMAT_MOD_LINEAR}) != formats.end(), formats.size());
@@ -320,7 +320,7 @@ void LiveMediaDataPlane::Impl::PhysicalResources::screen_step() {
  }
  region = std::move(next);
  if (authorized || geometry_changed || command) {
-  common::logging::log_if_enabled("live", spdlog::level::debug, [&](auto& log) {
+  common::logging::observe("live", spdlog::level::debug, [&](auto& log) {
    const auto& f = region.facts();
    log.debug("Live screen session={} coordinates={} editing={} source={}x{} crop=({},{}) {}x{} command_accepted={}", f.identity.session, f.identity.generation, f.mode == LiveCaptureMode::Editing,
     f.source_extent.width, f.source_extent.height, f.committed.x, f.committed.y, f.committed.width, f.committed.height, command && status.ok());
@@ -346,7 +346,7 @@ void LiveMediaDataPlane::Impl::PhysicalResources::screen_step() {
   if (owner.stop_requested_ || !owner.first_failure_.ok()) return;
  }
  const auto frame = common::types::advance_monotonic_identity(next_frame);
- common::logging::log_if_enabled("live", spdlog::level::trace, [&](auto& log) {
+ common::logging::observe("live", spdlog::level::trace, [&](auto& log) {
   const auto& f = lease.frame();
   const auto output = region.output();
   const auto& area = output.capture.sampled;

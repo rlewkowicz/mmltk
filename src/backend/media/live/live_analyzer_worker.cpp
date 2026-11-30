@@ -207,7 +207,7 @@ bool LiveAnalyzerWorker::process_latest() {
  runtime::AnalysisResult result = provider_->Analyze(request);
  const auto completion = result.completion();
  if (source.capture.source == LiveSource::Screen)
-  common::logging::log_if_enabled("live", spdlog::level::trace, [&](auto& log) {
+  common::logging::observe("live", spdlog::level::trace, [&](auto& log) {
    const char* probe = std::getenv("MMLTK_RUN_WORKSPACE_WAYLAND_MODEL_PIXELS");
    if (!probe || std::string_view{probe} != "1") return;
    const auto terminal = std::to_underlying(result.terminal());

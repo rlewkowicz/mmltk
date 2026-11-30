@@ -211,7 +211,7 @@ struct PipeWireStream::Impl {
   failed(std::move(status));
  }
  bool skipped(const char* reason) const {
-  common::logging::log_if_enabled("capture", spdlog::level::trace, [&](auto& log) {
+  common::logging::observe("capture", spdlog::level::trace, [&](auto& log) {
    log.trace(R"({{"event":"live.screen.buffer_skipped","session":{},"format_epoch":{},"reason":"{}"}})", session, format_epoch, reason);
   });
   return false;
@@ -320,7 +320,7 @@ struct PipeWireStream::Impl {
    check(enumerate(Offer::Update), "renegotiate unsupported modifier");
    return;
   }
-  common::logging::log_if_enabled("capture", spdlog::level::debug, [&](auto& log) {
+  common::logging::observe("capture", spdlog::level::debug, [&](auto& log) {
    log.debug(R"({{"event":"live.screen.format","session":{},"format_epoch":{},"width":{},"height":{},"rate":[{},{}],"fourcc":{},"dma":{},"modifier":{}}})",
     session, format_epoch, raw.size.width, raw.size.height, raw.framerate.num, raw.framerate.denom, packed->fourcc, dma, raw.modifier);
   });
@@ -473,7 +473,7 @@ struct PipeWireStream::Impl {
    buffer->dequeued = true;
    latest = buffer->shared_from_this();
   }
-  common::logging::log_if_enabled("capture", spdlog::level::trace, [&](auto& log) {
+  common::logging::observe("capture", spdlog::level::trace, [&](auto& log) {
    log.trace(R"({{"event":"live.screen.delivered","session":{},"sequence":{},"format_epoch":{},"physical_generation":{},"neutral":{}}})",
     session, frame.sequence, format_epoch, frame.geometry.identity.generation, frame.neutral);
   });
@@ -627,7 +627,7 @@ struct PipeWireStream::Impl {
    callbacks.version = PW_VERSION_STREAM_EVENTS;
    callbacks.state_changed = [](void* data, pw_stream_state old, pw_stream_state state, const char* error) {
     callback(data, [&](Impl& s) {
-     common::logging::log_if_enabled("capture", spdlog::level::debug, [&](auto& log) {
+     common::logging::observe("capture", spdlog::level::debug, [&](auto& log) {
       log.debug(R"({{"event":"live.screen.stream_state","session":{},"state":"{}"}})", s.session, pw_stream_state_as_string(state));
      });
      if (state == PW_STREAM_STATE_ERROR || (state == PW_STREAM_STATE_UNCONNECTED && old != PW_STREAM_STATE_UNCONNECTED)) s.fail(stream_error(error ? error : "monitor disconnected"));

@@ -646,7 +646,7 @@ capture::Status ScreenFrameTransfer::submit(capture::ScreenFrameLease lease, ima
   // Keep the issuing lease until the last device read settles. Only then
   // remove its failed combination from the source's future offers.
   if (status.code == StatusCode::kUnsupported)
-   common::logging::log_if_enabled("live", spdlog::level::debug,
+   common::logging::observe("live", spdlog::level::debug,
     [&](auto& log) { log.debug(R"({{"event":"live.screen.dma_rejected","fourcc":{},"modifier":{},"reason":"{}"}})", frame.format.fourcc, frame.format.modifier, status.message); });
   auto settlement = impl_->settle(status.code == StatusCode::kUnsupported ? &status : nullptr);
   if (!settlement.ok()) {

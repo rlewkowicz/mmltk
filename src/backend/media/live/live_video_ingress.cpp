@@ -14,8 +14,8 @@ import mmltk.common.logging.mmltk_logging;
 namespace mmltk::backend::media::live {
 namespace system = mmltk::common::system;
 namespace {
-void observe_screen_transfer(const LiveFrameId& frame, const char* stage, const capture::Status& status) {
- common::logging::log_if_enabled("live", spdlog::level::trace, [&](auto& log) {
+void observe_screen_transfer(const LiveFrameId& frame, const char* stage, const capture::Status& status) noexcept {
+ common::logging::observe("live", spdlog::level::trace, [&](auto& log) {
   log.trace(R"({{"event":"live.screen.transfer","session":{},"frame":{},"stage":"{}","code":{}}})", frame.session, frame.sequence, stage, static_cast<unsigned>(status.code));
  });
 }

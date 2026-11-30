@@ -50,6 +50,11 @@ SubprocessResult run_reporter_fixture(const std::string& reporter_name) {
   "none",
  });
 }
+SubprocessResult run_logging_fixture(const std::string& mode, const std::filesystem::path& log) {
+ return run_subprocess_capture_output(
+  {"env", "-u", "MMLTK_LOG_DIR", "MMLTK_FATAL_FIXTURE=" + mode, "MMLTK_LOG_LEVEL=off", "MMLTK_LOG_FILE=", "MMLTK_FATAL_LOG=" + log.string(),
+   mmltk::common::system::runtime_paths::current_executable_path().string(), "fatal_reporting_fixture", "--reporter", "compact", "--colour-mode", "none"});
+}
 void test_spdlog_log_msg_payload_helpers_preserve_raw_payload_and_apply_formatting() {
  spdlog::details::log_msg msg("vendored-helper", spdlog::level::info, "raw payload");
  FixedFormatter formatter("formatted payload");
@@ -103,7 +108,7 @@ TEST_CASE("fatal_reporting_fixture", "[.][core][logging][fatal_fixture]") {
  const std::string_view mode{scenario};
  if (mode != "uninitialized") {
   auto config = logging::default_config("fatal-test");
-  const bool configured = mode == "enabled" || mode == "disabled-after-init" || mode == "sink-failure" || mode == "init-failure";
+  const bool configured = mode == "enabled" || mode == "disabled-after-init" || mode == "sink-failure" || mode == "init-failure" || mode == "observations";
   config.level = configured ? spdlog::level::info : spdlog::level::off;
   const char* destination = std::getenv("MMLTK_FATAL_LOG");
   REQUIRE(destination != nullptr);
@@ -114,6 +119,26 @@ TEST_CASE("fatal_reporting_fixture", "[.][core][logging][fatal_fixture]") {
    logging::report_fatal("logging initialization", error.what());
    return;
   }
+ }
+ if (mode == "observations") {
+  unsigned calls = 0;
+  auto record = [&](auto& log) {
+   ++calls;
+   log.info("healthy observation");
+   log.flush();
+  };
+  logging::set_level(spdlog::level::off);
+  logging::observe("observation-fixture", spdlog::level::info, record);
+  REQUIRE(calls == 0U);
+  logging::set_level(spdlog::level::info);
+  logging::observe("observation-fixture", spdlog::level::info, [&](auto&) {
+   ++calls;
+   throw std::runtime_error("observation failed");
+  });
+  REQUIRE(calls == 1U);
+  logging::observe("observation-fixture", spdlog::level::info, record);
+  CHECK(calls == 2U);
+  return;
  }
  if (!logging::enabled(spdlog::level::info)) {
   bool collected = false;
@@ -137,15 +162,23 @@ TEST_CASE("fatal_reporting_fixture", "[.][core][logging][fatal_fixture]") {
   CHECK(errno == EINVAL);
  }
 }
+TEST_CASE("named logging observations are lazy and continue after emitter failure", "[core][logging]") {
+ const ScopedTempDir directory{"mmltk-observations"};
+ const auto log = directory.path() / "observations.log";
+ const auto result = run_logging_fixture("observations", log);
+ INFO(result.output_text);
+ REQUIRE(result.exit_code == 0);
+ std::ifstream input{log};
+ const std::string text{std::istreambuf_iterator<char>{input}, std::istreambuf_iterator<char>{}};
+ CHECK(text.find("[observation-fixture] [info] healthy observation") != std::string::npos);
+}
 TEST_CASE("fatal reporting is bounded visible and independent of diagnostic sinks", "[core][logging]") {
  const ScopedTempDir directory{"mmltk-fatal-reporting"};
  for (const std::string mode : {"uninitialized", "off", "enabled", "disabled-after-init", "sink-failure", "init-failure", "long"}) {
   const auto log = directory.path() / (mode + ".log");
   if (mode == "init-failure") std::filesystem::create_directory(log);
   const bool enabled = mode == "enabled" || mode == "disabled-after-init" || mode == "sink-failure" || mode == "init-failure";
-  const auto result = run_subprocess_capture_output(
-   {"env", "-u", "MMLTK_LOG_DIR", "MMLTK_FATAL_FIXTURE=" + mode, "MMLTK_LOG_LEVEL=off", "MMLTK_LOG_FILE=", "MMLTK_FATAL_LOG=" + log.string(),
-    mmltk::common::system::runtime_paths::current_executable_path().string(), "fatal_reporting_fixture", "--reporter", "compact", "--colour-mode", "none"});
+  const auto result = run_logging_fixture(mode, log);
   INFO(result.output_text);
   REQUIRE(result.exit_code == 0);
   const auto begin = result.stderr_text.find("fatal: ");
