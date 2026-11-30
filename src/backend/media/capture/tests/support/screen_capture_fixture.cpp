@@ -299,6 +299,9 @@ bool ScreenCaptureFixture::wait_for_close(std::chrono::milliseconds timeout) con
  std::unique_lock lock(impl_->mutex);
  return impl_->observed.wait_for(lock, timeout, [&] { return impl_->observations.session_closes != 0; });
 }
+void ScreenCaptureFixture::begin_measurement() { impl_->producer->begin_measurement(); }
+int ScreenCaptureFixture::measurement_fd() const { return impl_->producer->measurement_fd(); }
+ScreenProductionWindow ScreenCaptureFixture::finish_measurement() { return impl_->producer->finish_measurement(); }
 void ScreenCaptureFixture::resume() {
  impl_->on_owner([this] {
   impl_->options.delay.reset();

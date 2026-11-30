@@ -4,8 +4,61 @@
 #include <fcntl.h>
 #include <drm_fourcc.h>
 #include <string>
+#include "src/backend/media/capture/detail/pipewire_support.h"
+#include <atomic>
+#include <string_view>
+namespace {
+struct DequeueBurst {
+ bool corrupt_last;
+ std::array<pw_buffer*, 2> held{};
+ unsigned received{}, returned{};
+ std::atomic_uint64_t selected_pts{};
+};
+std::atomic<DequeueBurst*> burst{};
+}
+extern "C" pw_buffer* __real_pw_stream_dequeue_buffer(pw_stream*);
+extern "C" pw_buffer* __wrap_pw_stream_dequeue_buffer(pw_stream* stream) {
+ auto* test = burst.load();
+ if (!test) return __real_pw_stream_dequeue_buffer(stream);
+ const auto* props = pw_stream_get_properties(stream);
+ const auto* role = props ? pw_properties_get(props, PW_KEY_MEDIA_CATEGORY) : nullptr;
+ if (!role || std::string_view(role) != "Capture") return __real_pw_stream_dequeue_buffer(stream);
+ if (test->received < test->held.size()) {
+  auto* next = __real_pw_stream_dequeue_buffer(stream);
+  if (!next) return nullptr;
+  test->held[test->received++] = next;
+  if (test->received < test->held.size()) return nullptr;
+  auto header = [&](unsigned index) {
+   return static_cast<spa_meta_header*>(spa_buffer_find_meta_data(test->held[index]->buffer, SPA_META_Header, sizeof(spa_meta_header)));
+  };
+  if (test->corrupt_last) header(1)->flags |= SPA_META_HEADER_FLAG_CORRUPTED;
+  test->selected_pts = header(test->corrupt_last ? 0 : 1)->pts;
+ }
+ return test->returned < test->held.size() ? test->held[test->returned++] : nullptr;
+}
 namespace mmltk::backend::media::capture {
 using namespace test_support;
+TEST_CASE("A burst publishes its newest valid monitor buffer while the prior borrowed frame remains stationary") {
+ DequeueBurst delivered{.corrupt_last = GENERATE(false, true)};
+ ScreenCaptureFixture fixture({.pattern = {.width=32, .height=32}});
+ ObservedScreen monitor(fixture);
+ const testsupport::ScopedTestCleanup clear([&] { burst.store(nullptr); });
+ auto old = monitor.frame();
+ const auto borrowed = fixture.submissions(old.frame().planes[0].fd);
+ burst.store(&delivered);
+ ScreenFrameLease selected;
+ monitor.wait([&] {
+  auto input = monitor.source.acquire(old.frame().sequence);
+  if (!input || !delivered.selected_pts || input.frame().capture_ns != delivered.selected_pts) return false;
+  selected = std::move(input);
+  return true;
+ });
+ auto stationary = monitor.source.acquire();
+ REQUIRE(stationary);
+ CHECK(stationary.frame().sequence == selected.frame().sequence);
+ CHECK_FALSE(monitor.source.acquire(selected.frame().sequence));
+ CHECK(fixture.submissions(old.frame().planes[0].fd) == borrowed);
+}
 TEST_CASE("PipeWire cap changes retain the monitor and exact fractional capabilities") {
  const bool variable = GENERATE(false, true);
  const SourceRate source{60000, 1001}, cap{30000, 1001}, slower{15000, 1001};

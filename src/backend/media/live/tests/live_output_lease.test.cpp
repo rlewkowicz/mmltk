@@ -468,7 +468,7 @@ public:
  ml::runtime::RuntimeStatus RetireIssuedWork(const ProviderWorkResult&) noexcept override { return settlement_status(cudaStreamSynchronize(stream_)); }
  ml::runtime::RuntimeStatus DoShutdown() noexcept override { return cudaSuccess; }
 };
-DeviceFrameLease single_pixel_input(std::shared_ptr<testsupport::ScopedTestStream> producer = {}) {
+DeviceFrameLease single_pixel_input(std::shared_ptr<testsupport::ScopedTestStream> producer = {}, std::uint64_t sequence = 1) {
  struct Source {
   std::shared_ptr<std::array<std::uint8_t, 3>> pixels = testsupport::allocate_cuda_test_object<std::array<std::uint8_t, 3>>();
   std::shared_ptr<testsupport::ScopedTestStream> producer;
@@ -481,7 +481,7 @@ DeviceFrameLease single_pixel_input(std::shared_ptr<testsupport::ScopedTestStrea
  source->producer = std::move(producer);
  auto& view = source->view;
  if (source->producer) view.stream = source->producer->get();
- view.frame = {1, 1};
+ view.frame = {1, sequence};
  view.capture_identity = {1, 1};
  view.width = view.height = view.region.width = view.region.height = 1;
  view.pitch_bytes = 3;
@@ -588,7 +588,7 @@ TEST_CASE("Capture advances through provider preparation, slow submission, and r
  auto& plane = fixture.plane;
  testsupport::TestNotification changed;
  plane.set_revision_listener({&changed, &testsupport::TestNotification::Notify});
- testsupport::TestGate preparing("prepare Live model"), submitting("analyze first input"), second("analyze newest input");
+ testsupport::TestGate preparing("prepare Live model"), submitting("analyze first input"), second("analyze newest input"), third("retain the second result");
  std::atomic_uint calls{}, installations{};
  std::atomic_uint64_t first{}, next{};
  REQUIRE(plane
@@ -605,12 +605,14 @@ TEST_CASE("Capture advances through provider preparation, slow submission, and r
     next = frame.sequence;
     second.receipt().ArriveAndWait();
    }
+   if (call == 3) third.receipt().ArriveAndWait();
   });
  }).running());
  testsupport::ScopedTestCleanup stop([&] {
   preparing.Release();
   submitting.Release();
   second.Release();
+  third.Release();
   static_cast<void>(plane.stop());
  });
  auto await_output = [&](auto predicate) {
@@ -636,7 +638,11 @@ TEST_CASE("Capture advances through provider preparation, slow submission, and r
  submitting.Release();
  REQUIRE(second.WaitEntered(std::chrono::seconds(10)));
  CHECK(next.load() >= advanced);
- auto analyzed = await_output([&](auto& revision, const auto& analysis) { return revision.frame.sequence == first.load() && analysis.analyzed() && analysis.frame() == revision.frame; });
+ auto still_raw = await_output([&](auto& revision, const auto& analysis) { return revision.frame.sequence > next.load() + 2 && !analysis.analyzed(); });
+ std::move(still_raw).Complete();
+ second.Release();
+ REQUIRE(third.WaitEntered(std::chrono::seconds(10)));
+ auto analyzed = await_output([&](auto& revision, const auto& analysis) { return revision.frame.sequence == next.load() && analysis.analyzed() && analysis.frame() == revision.frame; });
  REQUIRE(analyzed.view().analysis->regions().front().count == 1);
  LiveAnalysisProduct retained;
  retained.CopyFrom(*analyzed.view().analysis);
@@ -664,7 +670,7 @@ TEST_CASE("Capture advances through provider preparation, slow submission, and r
  CHECK(installations == 1);
  CHECK_FALSE(plane.reject_model(generation, "stale display limit"));
  plane.replace_provider([](auto, std::stop_token) -> std::shared_ptr<ml::runtime::AnalysisProvider> { throw std::runtime_error("unavailable replacement"); });
- second.Release();
+ third.Release();
  REQUIRE(changed.Wait([&] { return plane.model_state().phase == LiveModelPhase::Failed; }, std::chrono::seconds(10)));
  CHECK(plane.model_state().error == "unavailable replacement");
  CHECK(plane.model_state().generation == 0);
@@ -675,7 +681,59 @@ TEST_CASE("Capture advances through provider preparation, slow submission, and r
  std::unique_ptr<gpu::PinnedHostBuffer> scratch;
  const auto& region = retained.regions().front();
  REQUIRE(region.masks.Read(0, scratch).contains(8, 8, 32, 32));
- CHECK(retained.frame().sequence == first.load());
+ CHECK(retained.frame().sequence == next.load());
+}
+TEST_CASE("Model warm-up follows the installed provider across stationary input, display changes and replacement", "[live][cuda][planes]") {
+ if (!testsupport::checked_cuda_device_count()) SKIP("CUDA unavailable");
+ StartupOwner commands;
+ auto config = commands.Configuration();
+ config.capture.execution = gpu::resolve_device_execution(0, common::system::NumaTopology::Capture());
+ std::atomic<cudaError_t> physical{cudaSuccess};
+ const gpu::CudaDeviceOwner device{0,&physical,[](void* p,cudaError_t error) noexcept { gpu::record_first_cuda_failure(*static_cast<std::atomic<cudaError_t>*>(p),error); }};
+ auto release=std::make_shared<LiveCudaReleaseStatus>(device);
+ testsupport::TestNotification changed;
+ LiveAnalyzerWorker analyzer(config,[&]{testsupport::TestNotification::Notify(&changed);},device);
+ auto stream=std::make_shared<testsupport::ScopedTestStream>(0);
+ testsupport::TestGate working("busy reused provider"), newer("newer input queued"), replacing("newly installed provider"), warmed("first result after replacement");
+ testsupport::ScopedTestCleanup stop([&]{working.Release(); newer.Release(); replacing.Release(); warmed.Release(); analyzer.stop();});
+ const auto wait_result=[&](std::uint64_t sequence) {
+  REQUIRE(changed.Wait([&]{ auto result=analyzer.latest_completed(); return result.source && result.source->frame.sequence==sequence; },std::chrono::seconds(10)));
+ };
+ unsigned installations{};
+ analyzer.replace([&](auto executor,std::stop_token) {
+  ++installations;
+  return std::make_shared<PlaneTestProvider>(executor.native_handle,false,nullptr,false,[&](LiveFrameId id){
+   if(id.sequence==2) working.receipt().ArriveAndWait();
+   if(id.sequence==3) newer.receipt().ArriveAndWait();
+  });
+ },release);
+ analyzer.offer(single_pixel_input(stream,1));
+ wait_result(1);
+ analyzer.configure(false,{});
+ analyzer.reset_input();
+ analyzer.configure(true,{});
+ analyzer.offer(single_pixel_input(stream,2));
+ REQUIRE(working.WaitEntered(std::chrono::seconds(10)));
+ analyzer.offer(single_pixel_input(stream,3));
+ working.Release();
+ REQUIRE(newer.WaitEntered(std::chrono::seconds(10)));
+ wait_result(2);
+ analyzer.replace([&](auto executor,std::stop_token) {
+  ++installations;
+  return std::make_shared<PlaneTestProvider>(executor.native_handle,false,nullptr,false,[&](LiveFrameId id){
+   if(id.sequence==3) replacing.receipt().ArriveAndWait();
+   if(id.sequence==4) warmed.receipt().ArriveAndWait();
+  });
+ },release);
+ newer.Release();
+ REQUIRE(replacing.WaitEntered(std::chrono::seconds(10)));
+ analyzer.offer(single_pixel_input(stream,4));
+ replacing.Release();
+ REQUIRE(warmed.WaitEntered(std::chrono::seconds(10)));
+ CHECK_FALSE(analyzer.latest_completed().source);
+ warmed.Release();
+ wait_result(4);
+ CHECK(installations==2U);
 }
 TEST_CASE("Queued model replacement cannot acquire another stream after physical retirement fails", "[live][cuda][planes]") {
  if (!testsupport::checked_cuda_device_count()) SKIP("CUDA unavailable");

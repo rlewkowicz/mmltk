@@ -4,12 +4,19 @@
 #include "src/backend/media/capture/screen_capture_session.h"
 #include <cuda_runtime_api.h>
 #include "src/frameworks/gpu/cuda/terminal_cuda_retirement_authority.h"
+#include <array>
 #include <cstddef>
 #include <cstdint>
 #include <memory>
 #include <stop_token>
 #include <vector>
 namespace mmltk::backend::media::live {
+struct ScreenTransferTiming final {
+ std::uint64_t import_begin{}, imported{}, drawn{}, mapped{}, packed{}, unmapped{};
+ std::uint64_t settling{}, settled{};
+ // CUDA stream durations in milliseconds. A negative sample denotes unavailable timing.
+ std::array<float, 3> cuda_ms{-1, -1, -1};
+};
 struct ScreenCopyTarget final {
  // Alias the slot allocation's immutable view once. Its control block owns
  // both the pitched bytes and this stream, independently of the slot/session.
@@ -37,7 +44,7 @@ public:
  // On kUnsupported the settled lease has already requested renegotiation.
  // Operational and settlement failures are terminal.
  capture::Status submit(capture::ScreenFrameLease, imaging::VisualRegion, ScreenCopyTarget);
- capture::Status settle();
+ capture::Status settle(ScreenTransferTiming* timing = nullptr);
  // Final physical release in the same Live CUDA scope. Repeated close returns
  // the original retirement result, including any installed terminal custody.
  [[nodiscard]] capture::Status close();

@@ -1,6 +1,8 @@
 #include "src/backend/media/capture/detail/pipewire_support.h"
 #include "src/backend/media/capture/tests/support/screen_producer.h"
+#include "screen_producer_gpu.h"
 #include <pipewire/pipewire.h>
+#include <sys/eventfd.h>
 #include <spa/param/video/format-utils.h>
 #include <spa/param/buffers.h>
 #include <spa/pod/builder.h>
@@ -37,7 +39,8 @@ struct LoopLock {
  ~LoopLock() { pw_thread_loop_unlock(loop); }
 };
 struct Buffer {
- gbm_bo* bo{};
+ std::unique_ptr<ScreenProducerGpu::Image> image;
+ int primary_fd() const { return image ? image->layout().planes[0].fd : fd.get(); }
  ScopedFd fd;
  std::uint8_t* bytes{};
  std::size_t size{};
@@ -47,9 +50,7 @@ struct Buffer {
  ino_t inode{};
  dev_t device{};
  ~Buffer() {
-  if (bo)
-   gbm_bo_destroy(bo);
-  else if (bytes)
+  if (bytes)
    munmap(bytes, size);
  }
 };
@@ -79,7 +80,14 @@ struct ScreenProducer::Impl {
  std::atomic_uint64_t published{}, recycled{};
  ScopedFd render;
  gbm_device* gbm{};
+ std::unique_ptr<ScreenProducerGpu> renderer;
  std::unique_ptr<Buffer> first_dma;
+ std::optional<std::uint64_t> modifier;
+ unsigned plane_count{1}, dma_pitch{};
+ std::uint64_t tick{}, allocations{};
+ ScopedFd measured;
+ std::optional<ScreenProductionWindow> window;
+ std::size_t measured_count{};
  std::vector<Buffer*> buffers;
  std::map<std::pair<dev_t, ino_t>, std::uint64_t> retired;
  NeutralSignal neutral{};
@@ -120,7 +128,7 @@ struct ScreenProducer::Impl {
    spa_pod_builder_add(&b, SPA_FORMAT_VIDEO_framerate, SPA_POD_CHOICE_RANGE_Fraction(&rate, &low, &rate), 0);
   if (with_modifier) {
    spa_pod_builder_prop(&b, SPA_FORMAT_VIDEO_modifier, SPA_POD_PROP_FLAG_MANDATORY);
-   spa_pod_builder_long(&b, DRM_FORMAT_MOD_LINEAR);
+   spa_pod_builder_long(&b, modifier.value_or(DRM_FORMAT_MOD_LINEAR));
   }
   return static_cast<const spa_pod*>(spa_pod_builder_pop(&b, &frame));
  }
@@ -152,9 +160,10 @@ struct ScreenProducer::Impl {
   pw_log_debug("{\"event\":\"test.screen.fixture.format\",\"width\":%u,\"height\":%u,\"dma\":%u}", pattern.width, pattern.height, unsigned(dma.load()));
   alignas(8) std::array<std::uint8_t, 1024> storage{};
   spa_pod_builder b = SPA_POD_BUILDER_INIT(storage.data(), storage.size());
-  const unsigned stride = pattern.width * 4 + 16;
+  if (dma && renderer) check(modifier && raw.modifier == *modifier, "unexpected negotiated DMA modifier");
+  const unsigned stride = dma && renderer ? dma_pitch : pattern.width * 4 + 16;
   auto* buffer_parameters = static_cast<spa_pod*>(spa_pod_builder_add_object(&b, SPA_TYPE_OBJECT_ParamBuffers, SPA_PARAM_Buffers, SPA_PARAM_BUFFERS_buffers, SPA_POD_CHOICE_RANGE_Int(4, 3, 8),
-   SPA_PARAM_BUFFERS_blocks, SPA_POD_Int(1), SPA_PARAM_BUFFERS_size, SPA_POD_Int(stride * pattern.height + 16), SPA_PARAM_BUFFERS_stride, SPA_POD_Int(stride), SPA_PARAM_BUFFERS_dataType,
+   SPA_PARAM_BUFFERS_blocks, SPA_POD_Int(dma ? plane_count : 1), SPA_PARAM_BUFFERS_size, SPA_POD_Int(stride * pattern.height + 16), SPA_PARAM_BUFFERS_stride, SPA_POD_Int(stride), SPA_PARAM_BUFFERS_dataType,
    SPA_POD_CHOICE_FLAGS_Int(1 << (dma ? SPA_DATA_DmaBuf : SPA_DATA_MemFd))));
   const spa_pod* params[]{
    buffer_parameters, detail::metadata_parameter(b, SPA_META_VideoCrop, sizeof(spa_meta_region)), detail::metadata_parameter(b, SPA_META_VideoTransform, sizeof(spa_meta_videotransform)),
@@ -167,16 +176,13 @@ struct ScreenProducer::Impl {
   b->pattern = pattern;
   std::uint8_t* pixels{};
   unsigned stride{};
-  void* map{};
   if (use_dma) {
-   const std::uint64_t linear = DRM_FORMAT_MOD_LINEAR;
-   b->bo = gbm_bo_create_with_modifiers2(gbm, pattern.width, pattern.height, GBM_FORMAT_XRGB8888, &linear, 1, GBM_BO_USE_RENDERING | GBM_BO_USE_LINEAR);
-   if (!b->bo || gbm_bo_get_plane_count(b->bo) != 1 || gbm_bo_get_modifier(b->bo) != linear) throw FixtureDmaUnavailable("GBM cannot allocate single-plane linear XRGB8888 on " + pattern.render_node);
-   b->fd.reset(gbm_bo_get_fd(b->bo));
-   b->pitch = gbm_bo_get_stride(b->bo);
-   b->size = b->pitch * pattern.height;
-   pixels = static_cast<std::uint8_t*>(gbm_bo_map(b->bo, 0, 0, pattern.width, pattern.height, GBM_BO_TRANSFER_WRITE, &stride, &map));
-   if (!pixels || pixels == MAP_FAILED) throw FixtureDmaUnavailable("GBM cannot write known pixels into the linear producer allocation on " + pattern.render_node);
+   b->image = renderer->allocate(pattern, modifier);
+   const auto& layout = b->image->layout();
+   modifier = layout.format.modifier;
+   plane_count = layout.plane_count;
+   dma_pitch = layout.planes[0].stride;
+   return b;
   } else {
    b->pitch = pattern.width * 4 + 16;
    b->size = 16 + static_cast<std::size_t>(b->pitch) * pattern.height;
@@ -198,24 +204,31 @@ struct ScreenProducer::Impl {
     row[x * 4 + 3] = 255;
    }
   }
-  if (use_dma) gbm_bo_unmap(b->bo, map);
   return b;
  }
  void allocate(pw_buffer* handle) {
   // The negotiation fixture passes FD-backed stand-ins only to source/lease
   // tests. The GPU path exclusively uses an actual GBM DMA-BUF allocation.
   auto b = dma && first_dma ? std::move(first_dma) : allocate_storage(dma && pattern.offers != FixtureFormats::NegotiationOnly);
-  auto& d = handle->buffer->datas[0];
-  d.type = dma ? SPA_DATA_DmaBuf : SPA_DATA_MemFd;
-  d.fd = b->fd.get();
-  d.mapoffset = 0;
-  check(b->size <= UINT32_MAX, "fixture buffer exceeds PipeWire size limit");
-  d.maxsize = static_cast<std::uint32_t>(b->size);
-  d.data = b->bytes;
-  d.flags = SPA_DATA_FLAG_READABLE;
-  pw_log_debug("{\"event\":\"test.screen.fixture.buffer\",\"width\":%u,\"height\":%u,\"type\":%u,\"fd\":%d}", b->pattern.width, b->pattern.height, d.type, b->fd.get());
+  const auto planes = b->image ? b->image->layout().plane_count : 1U;
+  check(handle->buffer->n_datas == planes, "negotiated plane count does not match allocation");
+  for (unsigned i = 0; i < planes; ++i) {
+   auto& d = handle->buffer->datas[i];
+   d.type = dma ? SPA_DATA_DmaBuf : SPA_DATA_MemFd;
+   d.fd = b->image ? b->image->layout().planes[i].fd : b->fd.get();
+   d.mapoffset = 0;
+   check(b->size <= UINT32_MAX, "fixture buffer exceeds PipeWire size limit");
+   if (b->image) {
+    const auto bytes=::lseek(static_cast<int>(d.fd),0,SEEK_END);
+    check(bytes>=0 && static_cast<std::uint64_t>(bytes)<=UINT32_MAX, "read exported DMA plane capacity");
+    d.maxsize = static_cast<std::uint32_t>(bytes);
+   } else d.maxsize = static_cast<std::uint32_t>(b->size);
+   d.data = b->bytes;
+   d.flags = SPA_DATA_FLAG_READABLE;
+  }
+  ++allocations;
   struct stat identity{};
-  check(fstat(b->fd.get(), &identity) == 0, "identify published fixture buffer");
+  check(fstat(b->primary_fd(), &identity) == 0, "identify published fixture buffer");
   b->inode = identity.st_ino;
   b->device = identity.st_dev;
   buffers.push_back(b.get());
@@ -237,14 +250,29 @@ struct ScreenProducer::Impl {
   }
   auto& spa = *handle->buffer;
   auto& chunk = *spa.datas[0].chunk;
-  chunk.offset = storage->bo ? 0 : 16;
-  chunk.size = storage->bo ? 0 : static_cast<std::uint32_t>(storage->size - chunk.offset);
-  chunk.stride = storage->pattern.bottom_up ? -static_cast<int>(storage->pitch) : static_cast<int>(storage->pitch);
-  chunk.flags = neutral == NeutralSignal::EmptyChunk ? SPA_CHUNK_FLAG_EMPTY : 0;
+  const auto sequence = published.load();
+  const auto& p = storage->pattern;
+  if (p.sequence_marker) {
+   if (storage->image) renderer->marker(*storage->image, p, sequence);
+   else {
+    const auto position = p.marker_position();
+    auto* pixel = storage->bytes + 16 + (p.bottom_up ? p.height - 1 - position[1] : position[1]) * storage->pitch + 4 * position[0];
+    const auto bgr = MonitorPattern::marker_color(sequence);
+    for (unsigned c = 0; c < 3; ++c) pixel[c] = bgr[p.rgb ? 2 - c : c];
+   }
+  }
+  for (unsigned i = 0; i < spa.n_datas; ++i) {
+   auto& plane = *spa.datas[i].chunk;
+   plane.offset = storage->image ? storage->image->layout().planes[i].offset : 16;
+   plane.size = storage->image ? 0 : static_cast<std::uint32_t>(storage->size - plane.offset);
+   plane.stride = storage->image ? storage->image->layout().planes[i].stride : p.bottom_up ? -static_cast<int>(storage->pitch) : static_cast<int>(storage->pitch);
+   plane.flags = neutral == NeutralSignal::EmptyChunk ? SPA_CHUNK_FLAG_EMPTY : 0;
+  }
+  const auto produced_ns = std::chrono::duration_cast<std::chrono::nanoseconds>(std::chrono::steady_clock::now().time_since_epoch()).count();
   if (auto* header = static_cast<spa_meta_header*>(spa_buffer_find_meta_data(&spa, SPA_META_Header, sizeof(spa_meta_header)))) {
    header->flags = neutral == NeutralSignal::HeaderGap ? SPA_META_HEADER_FLAG_GAP : 0;
-   header->seq = published;
-   header->pts = std::chrono::duration_cast<std::chrono::nanoseconds>(std::chrono::steady_clock::now().time_since_epoch()).count();
+   header->seq = sequence;
+   header->pts = produced_ns;
   }
   if (auto* crop = static_cast<spa_meta_region*>(spa_buffer_find_meta_data(&spa, SPA_META_VideoCrop, sizeof(spa_meta_region)))) {
    const auto& p = storage->pattern;
@@ -263,6 +291,10 @@ struct ScreenProducer::Impl {
   check(pw_stream_queue_buffer(stream, handle) >= 0, "publish fixture frame");
   ++storage->submissions;
   ++published;
+  if (window && measured_count < window->frames.size()) {
+   window->frames[measured_count++] = {sequence, static_cast<std::uint64_t>(produced_ns), tick};
+   if (measured_count == window->frames.size()) check(eventfd_write(measured.get(), 1) == 0, "signal completed production interval");
+  }
   stationary_frame_sent = true;
  }
  void link_consumer() {
@@ -356,8 +388,11 @@ struct ScreenProducer::Impl {
    if (render.get() < 0) throw FixtureDmaUnavailable("cannot open fixture DRM node " + pattern.render_node);
    gbm = gbm_create_device(render.get());
    if (!gbm) throw FixtureDmaUnavailable("cannot create GBM fixture device on " + pattern.render_node);
+   renderer = std::make_unique<ScreenProducerGpu>(gbm);
    first_dma = allocate_storage(true);
   }
+  measured.reset(eventfd(0, EFD_CLOEXEC | EFD_NONBLOCK));
+  check(measured.get() >= 0, "create fixture measurement event");
   loop = pw_thread_loop_new("screen-test", nullptr);
   check(loop != nullptr, "create producer loop");
   auto* pw = pw_thread_loop_get_loop(loop);
@@ -395,8 +430,9 @@ struct ScreenProducer::Impl {
    if (removed_id == s.consumer_id) s.remove_consumer();
   }};
   pw_registry_add_listener(registry, &registry_hook, &registry_events, this);
-  cadence = pw_loop_add_timer(pw, +[](void* data, std::uint64_t) {
+  cadence = pw_loop_add_timer(pw, +[](void* data, std::uint64_t expirations) {
    auto& s = *static_cast<Impl*>(data);
+   s.tick += expirations;
    if (s.stream) pw_stream_trigger_process(s.stream);
   }, this);
   check(cadence != nullptr, "create fixture frame clock");
@@ -454,6 +490,7 @@ struct ScreenProducer::Impl {
   detail::disconnect_pipewire(registry, core, context);
   if (loop) pw_thread_loop_destroy(loop);
   first_dma.reset();
+  renderer.reset();
   if (gbm) gbm_device_destroy(gbm);
  }
 };
@@ -469,6 +506,10 @@ std::uint64_t ScreenProducer::serial() const {
  return impl_->object_serial;
 }
 void ScreenProducer::observe(ScreenFixtureObservations& out) const {
+ LoopLock lock(impl_->loop);
+ out.modifier = impl_->modifier.value_or(DRM_FORMAT_MOD_INVALID);
+ out.planes = impl_->dma ? impl_->plane_count : 1;
+ out.allocations = impl_->allocations;
  out.published = impl_->published;
  out.recycled = impl_->recycled;
  out.dma = impl_->dma;
@@ -499,6 +540,27 @@ bool ScreenProducer::wait_for_retirement(int fd, std::chrono::milliseconds timeo
  std::unique_lock lock(impl_->mutex);
  return impl_->ready.wait_for(lock, timeout, [&] { return impl_->retired.contains({identity.st_dev, identity.st_ino}); });
 }
+void ScreenProducer::begin_measurement() {
+ LoopLock lock(impl_->loop);
+ check(!impl_->window && impl_->negotiated_rate.numerator, "measurement requires an active fixed-rate source");
+ auto& interval = impl_->window.emplace();
+ interval.rate = impl_->negotiated_rate;
+ interval.width = impl_->pattern.width;
+ interval.height = impl_->pattern.height;
+ interval.modifier = impl_->modifier.value_or(DRM_FORMAT_MOD_INVALID);
+ interval.allocations_before = impl_->allocations;
+ impl_->measured_count = 0;
+}
+int ScreenProducer::measurement_fd() const { return impl_->measured.get(); }
+ScreenProductionWindow ScreenProducer::finish_measurement() {
+ LoopLock lock(impl_->loop);
+ eventfd_t signaled{};
+ check(impl_->window && impl_->measured_count == impl_->window->frames.size() && eventfd_read(impl_->measured.get(), &signaled) == 0, "read completed source measurement");
+ impl_->window->allocations_after = impl_->allocations;
+ auto result = std::move(*impl_->window);
+ impl_->window.reset();
+ return result;
+}
 void ScreenProducer::remove() {
  LoopLock lock(impl_->loop);
  impl_->remove();
@@ -513,6 +575,10 @@ void ScreenProducer::change(MonitorPattern p) {
  // The monitor node, authorized remote and borrowed backing remain unchanged.
  if (impl_->link) pw_proxy_destroy(std::exchange(impl_->link, nullptr));
  impl_->pattern = std::move(p);
+ if (impl_->renderer) {
+  impl_->modifier.reset();
+  impl_->first_dma = impl_->allocate_storage(true);
+ }
  pw_log_debug("{\"event\":\"test.screen.fixture.change\",\"width\":%u,\"height\":%u}", impl_->pattern.width, impl_->pattern.height);
  check(impl_->offer(false) >= 0, "change fixture monitor format");
  impl_->relink_sync = pw_core_sync(impl_->core, PW_ID_CORE, 0);

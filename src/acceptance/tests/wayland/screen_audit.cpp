@@ -19,6 +19,249 @@
 #include <utility>
 namespace mmltk::acceptance::wayland {
 using Json = nlohmann::json;
+void ScreenAudit::record_window(ProductionWindow window) {
+ if (windows_.size() >= 5 || (!windows_.empty() && window.frames.front().sequence <= windows_.back().production.frames.back().sequence))
+  throw std::logic_error("unexpected or overlapping screen production measurement");
+ windows_.emplace_back().production = std::move(window);
+}
+void ScreenAudit::observe_latency(const Json& record) {
+ const auto event = textual(record, "event");
+ if (event == "live.screen.ingress_allocated") {
+  REQUIRE(allocations_.size() < kAcceptanceGenerationLimit);
+  allocations_.push_back(record);
+  return;
+ }
+ if (event == "live.analysis.preparing") {
+  REQUIRE(preparation_.size() < kAcceptanceGenerationLimit);
+  preparation_[scalar(record, "generation")][record.at("active") == true ? 0 : 1] = scalar(record, "steady_ns");
+  return;
+ }
+ const bool model_start = event == "live.analysis.started";
+ if (model_start || event == "live.analysis.terminal") {
+  const auto start = scalar(record, "started_ns");
+  const auto ended = scalar(record, "ended_ns");
+  const Measurement::Call call{scalar(record,"session"), scalar(record,"installation"), scalar(record,"generation"), scalar(record,"frame"), start};
+  if (std::ranges::contains(call, 0U) || (!model_start && (!ended || ended < start))) {
+   model_failure_ = "provider call lacks its identity or an ordered terminal time";
+   return;
+  }
+  if (model_start) active_model_ = call;
+  else {
+   if (active_model_ != call || !record.contains("terminal") || scalar(record, "terminal") > std::to_underlying(backend::ml::runtime::AnalysisTerminal::ExecutionFailure)) {
+    model_failure_ = "provider terminal lacks its started call or recognized outcome";
+    return;
+   }
+   active_model_.reset();
+  }
+  if (!model_start && record.at("cold") == true) {
+   REQUIRE(cold_models_.size() < kAcceptanceGenerationLimit);
+   auto& cold = cold_models_.emplace_back(record);
+   const auto prepared = preparation_.find(call[1]);
+   if (scalar(record,"terminal") != std::to_underlying(backend::ml::runtime::AnalysisTerminal::Completed) || prepared == preparation_.end() || !prepared->second.front() || prepared->second.back() < prepared->second.front() || prepared->second.back() > start) {
+    model_failure_ = "cold provider completion lacks ordered installation timestamps";
+   } else {
+    cold["preparing_ns"] = prepared->second.front();
+    cold["prepared_ns"] = prepared->second.back();
+    cold["preparation_duration_ns"] = prepared->second.back() - prepared->second.front();
+    cold["first_inference_duration_ns"] = ended - start;
+   }
+  }
+  for (auto& window : windows_) {
+   if (start < window.production.frames.front().produced_ns || start >= window.production.frames.back().produced_ns) continue;
+   if (model_start) {
+    REQUIRE(window.model_outcomes.size() < window.frames.size() + 1);
+    if (!window.model_outcomes.try_emplace(call, nullptr).second) model_failure_ = "duplicate measured model call";
+   } else {
+    auto entry = window.model_outcomes.find(call);
+    if (entry == window.model_outcomes.end() || !entry->second.is_null()) model_failure_ = "provider terminal lacks a unique measured start";
+    else entry->second = record;
+   }
+   break;
+  }
+  return;
+ }
+ if (event != "live.screen.delivered" && event != "live.screen.accepted" && event != "live.screen.gpu_ready") return;
+ if (!replay_) replay_ = std::make_unique<AuditReplay>();
+ const auto session = scalar(record, "session");
+ const auto frame = scalar(record, "frame");
+ const auto local = scalar(record, "sequence");
+ if (event == "live.screen.accepted" && !delivery_pass_) {
+  replay_->write({5, session, frame}, local);
+  return;
+ }
+ if (event == "live.screen.gpu_ready" && !delivery_pass_) return;
+ if (event == "live.screen.delivered") {
+  if (!record.value("has_header", false) || !record.value("has_pts", false) || !record.value("capture_time_from_pts",false)) {
+   model_failure_ = "fixture delivery lacks an original producer sequence or PTS";
+   return;
+  }
+  replay_->write({4, session, local}, record);
+ }
+ const auto source = event == "live.screen.gpu_ready" ? replay_->read({5, session, frame}) : std::optional<Json>(local);
+ const auto delivery = source ? replay_->read({4, session, source->get<std::uint64_t>()}) : std::nullopt;
+ if (!delivery) {
+  model_failure_ = "screen timing lacks an accepted input or original delivery";
+  return;
+ }
+ const bool ready = event == "live.screen.gpu_ready";
+ const auto published = ready ? scalar(record, "ready_ns") : 0;
+ const auto produced = scalar(*delivery, "producer_pts");
+ const auto input = ready ? replay_->read({1, session, frame}) : std::nullopt;
+ if (ready && (!input || input->at(2) != *source || !produced || produced > published)) {
+  model_failure_ = "usable GPU frame lacks its original source timestamp and input identity";
+  return;
+ }
+ if (first_ready_.is_null() && ready) first_ready_ = {{"ready", record}, {"delivered", *delivery}};
+ const auto seq = scalar(*delivery, "producer_sequence");
+ const auto authorized_session = scalar(authorized_, "session");
+ for (auto& window : windows_) {
+  const auto first = window.production.frames.front().sequence;
+  if (ready && session == (authorized_session ? authorized_session : window.session)) {
+   // Bucket the completion by publication time. Its source can precede the
+   // interval, including an in-flight input that completes inside it.
+   const auto& ticks = window.production.frames;
+   const auto tick = std::ranges::lower_bound(ticks, published, {}, &ProductionWindow::Frame::produced_ns);
+   if (tick != ticks.end()) {
+    const auto offset = static_cast<std::size_t>(tick - ticks.begin());
+    window.usable_pts[offset] = std::max(window.usable_pts[offset], produced);
+   }
+  }
+  if (seq < first || seq - first >= window.frames.size()) continue;
+  auto& sample = window.frames[seq-first];
+  if (event == "live.screen.delivered") {
+   if (!sample.delivery.is_null()) model_failure_ = "producer sequence delivered twice in stable interval";
+   if (window.session && window.session != session) model_failure_ = "production window spans different capture sessions";
+   if (authorized_session && authorized_session != session) model_failure_ = "measured input came from another authorized capture session";
+   window.session = session;
+   sample.source_session = session;
+   sample.local_sequence = local;
+   sample.delivery = record;
+  } else if (sample.source_session != session || sample.local_sequence != source->get<std::uint64_t>()) {
+   model_failure_ = "fixture timing changed source identity";
+  } else if (event == "live.screen.accepted") {
+   if (!sample.submission.is_null()) model_failure_ = "duplicate accepted input in stable interval";
+   sample.submission = record;
+  } else {
+   if (sample.submission.is_null() || scalar(sample.submission, "frame") != frame || !sample.ready.is_null())
+    model_failure_ = "GPU publication lacks its unique source and submission";
+   else {
+    sample.ready = record;
+    sample.ready["preview"] = input->at(0);
+    sample.ready["sampled"] = input->at(1);
+    sample.ready["transport"] = input->at(3);
+    sample.ready["modifier"] = input->at(4);
+   }
+  }
+ }
+}
+Json ScreenAudit::latency_evidence(std::size_t index) const {
+ const auto& window = windows_.at(index);
+ const auto& ticks = window.production.frames;
+ const auto rate = window.production.rate;
+ REQUIRE(rate.numerator > 0);
+ REQUIRE(rate.denominator > 0);
+ const std::uint64_t period = 1'000'000'000ULL * rate.denominator / rate.numerator;
+ std::map<std::string, std::vector<double>> samples;
+ std::uint64_t success{}, late{}, superseded{}, missed_ticks{}, stale{}, dropped{}, admitted{}, invalid{};
+ std::set<std::uint64_t> slots, slot_counts, generations;
+ std::uint64_t last_usable = window.usable_pts.front();
+ std::uint64_t unavailable{};
+ const auto add = [&](const char* name, std::uint64_t from, std::uint64_t to) {
+  if (!from || to < from) ++invalid;
+  else samples[name].push_back(static_cast<double>(to - from));
+ };
+ for (std::size_t i = 0; i + 1 < ticks.size(); ++i) {
+  const auto& t = ticks[i];
+  const auto& next = ticks[i + 1];
+  const auto& sample = window.frames[i];
+  if (next.sequence != t.sequence + 1 || next.produced_ns <= t.produced_ns) ++invalid;
+  if (next.tick != t.tick + 1) missed_ticks += next.tick > t.tick ? next.tick - t.tick - 1 : 1;
+  add("source_period_ns", t.produced_ns, next.produced_ns);
+  if (!sample.delivery.is_null()) {
+   if (scalar(sample.delivery, "producer_pts") != t.produced_ns || scalar(sample.delivery, "producer_sequence") != t.sequence) ++invalid;
+   superseded += scalar(sample.delivery, "superseded");
+   add("production_to_delivery_ns", t.produced_ns, scalar(sample.delivery, "ingress_ns"));
+  }
+  const auto& ready = sample.ready;
+  if (!sample.submission.is_null()) ++admitted;
+  if (ready.is_null()) ++dropped;
+  else {
+   ++success;
+   const auto accepted = scalar(ready, "accepted_ns"), callback = scalar(ready, "callback_ns"), published = scalar(ready, "ready_ns");
+   if (sample.submission.is_null() || accepted != scalar(sample.submission, "accepted_ns") || ready.at("preview") != (index == 0)) ++invalid;
+   if (ready.at("transport") != "dma-buf" || ready.at("modifier") != window.production.modifier) ++invalid;
+   if (!index && ready.at("sampled") != Json::array({0,0,window.production.width,window.production.height})) ++invalid;
+   if (index && (ready.at("sampled").at(2) != 640 || ready.at("sampled").at(3) != 640)) ++invalid;
+   const auto import = scalar(ready, "import_begin"), bound = scalar(ready, "imported"), draw = scalar(ready, "drawn");
+   const auto mapped = scalar(ready, "mapped"), packed = scalar(ready, "packed"), unmapped = scalar(ready, "unmapped");
+   add("delivery_to_submission_ns", scalar(sample.delivery, "ingress_ns"), accepted);
+   add("submission_to_import_ns", accepted, import);
+   add("egl_import_bind_cpu_ns", import, bound);
+   add("gl_submit_cpu_ns", bound, draw);
+   add("cuda_map_submit_cpu_ns", draw, mapped);
+   add("cuda_pack_submit_cpu_ns", mapped, packed);
+   add("cuda_unmap_submit_cpu_ns", packed, unmapped);
+   add("unmap_to_callback_ns", unmapped, callback);
+   const auto settling=scalar(ready,"settling_ns"), settled=scalar(ready,"settled_ns");
+   add("callback_to_owner_ns",callback,settling);
+   add("settlement_cpu_ns",settling,settled);
+   add("settled_to_publication_ns",settled,published);
+   add("production_to_gpu_ns", t.produced_ns, published);
+   constexpr std::array stages{"cuda_map_gpu_ns", "cuda_pack_gpu_ns", "cuda_unmap_gpu_ns"};
+   for (unsigned j = 0; j < stages.size(); ++j) {
+    const auto ms = ready.at("cuda_ms").at(j).get<double>();
+    if (!std::isfinite(ms) || ms < 0) ++invalid;
+    else samples[stages[j]].push_back(ms * 1e6);
+   }
+   if (published > t.produced_ns + period) ++late;
+   slots.insert(scalar(ready, "slot"));
+   slot_counts.insert(scalar(ready, "slot_count"));
+  }
+  // The preceding produced frame must already be usable at each subsequent source tick.
+  // Include late completions when they actually became usable, even after multiple ticks.
+  last_usable = std::max(last_usable, window.usable_pts[i+1]);
+  if (!last_usable) ++unavailable;
+  else {
+   if (last_usable < t.produced_ns) ++stale;
+   add("latest_gpu_age_at_tick_ns", last_usable, next.produced_ns);
+  }
+ }
+ if (window.production.allocations_before != window.production.allocations_after) ++invalid;
+ for (const auto& allocation : allocations_)
+  if (scalar(allocation,"allocated_ns") >= ticks.front().produced_ns && scalar(allocation,"started_ns") <= ticks.back().produced_ns) ++invalid;
+ using backend::ml::runtime::AnalysisTerminal;
+ std::set<std::pair<std::uint64_t,std::uint64_t>> installations;
+ std::uint64_t model_completed{}, model_cancelled{}, model_refused{}, model_failed{}, model_unobserved{}, model_unpublished{};
+ for (const auto& [call, outcome] : window.model_outcomes) {
+  generations.insert(call[2]);
+  installations.emplace(call[0], call[1]);
+  if (outcome.is_null()) {
+   ++model_unobserved;
+   continue;
+  }
+  const auto terminal = static_cast<AnalysisTerminal>(scalar(outcome, "terminal"));
+  const bool ended_in_window = scalar(outcome, "ended_ns") < ticks.back().produced_ns;
+  if (ended_in_window && (terminal != AnalysisTerminal::Completed || outcome.at("published") != true)) ++invalid;
+  if (terminal == AnalysisTerminal::Completed) {
+   ++model_completed;
+   if (outcome.at("published") != true) ++model_unpublished;
+   if (outcome.at("cold") == true || scalar(outcome,"physical_status") != 0) ++invalid;
+   add("warmed_model_ns", call.back(), scalar(outcome, "ended_ns"));
+  } else if (terminal == AnalysisTerminal::Cancelled) ++model_cancelled;
+  else if (terminal == AnalysisTerminal::Refused) ++model_refused;
+  else ++model_failed;
+ }
+ Json distributions;
+ for (auto& [stage, values] : samples) {
+  std::ranges::sort(values);
+  distributions[stage] = {{"count",values.size()}, {"p50",values[(values.size()-1)/2]}, {"p95",values[(values.size()-1)*95/100]}, {"max",values.back()}};
+ }
+ return {{"rate",{rate.numerator,rate.denominator}}, {"nominal_period_ns",period}, {"first_sequence",ticks.front().sequence}, {"last_sequence",ticks.back().sequence},
+  {"source_periods",ticks.size()-1}, {"allocations_before", window.production.allocations_before}, {"allocations_after",window.production.allocations_after}, {"source_extent",{window.production.width,window.production.height}}, {"successful",success}, {"late",late}, {"dropped",dropped}, {"superseded",superseded}, {"missed_source_ticks",missed_ticks},
+  {"stale_at_tick",stale}, {"no_usable_at_tick",unavailable}, {"invalid",invalid}, {"admitted",admitted}, {"slots",slots}, {"slot_counts",slot_counts}, {"model_generations",generations}, {"model_installations",installations}, {"model_started",window.model_outcomes.size()},
+  {"model_completed",model_completed}, {"model_cancelled",model_cancelled}, {"model_refused",model_refused}, {"model_failed",model_failed},
+  {"model_unobserved",model_unobserved}, {"model_unpublished",model_unpublished}, {"durations_ns",distributions}};
+}
 void ScreenAudit::native(const Json& record) {
  if (textual(record, "owner") != "live" || textual(record, "event") != "frame.completed") return;
  ++published_count_;
@@ -47,6 +290,7 @@ void ScreenAudit::consume(const Json& record) {
  const PhysicalFrame physical{session, scalar(record, "frame")};
  const bool sampled = wanted_frames_.contains(physical);
  if (delivery_pass_) {
+  if (!windows_.empty() && (event == "live.screen.gpu_ready" || event == "live.screen.accepted")) observe_latency(record);
   if (event == "live.screen.format") {
    const PhysicalFrame key{session, scalar(record, "format_epoch")};
    if (wanted_formats_.contains(key)) REQUIRE(negotiated_.emplace(key, record).second);
@@ -59,6 +303,7 @@ void ScreenAudit::consume(const Json& record) {
   }
   return;
  }
+ if (!windows_.empty()) observe_latency(record);
  if (event == "live.screen.delivered") {
   const auto sequence = scalar(record, "sequence");
   if (!session || sequence <= last_delivery_[session]) {
@@ -93,7 +338,12 @@ void ScreenAudit::consume(const Json& record) {
   // A retried ingress identity belongs to its latest attempted buffer. The
   // provider can finish well after other inputs arrived, including undrawn ones.
   if (!replay_) replay_ = std::make_unique<AuditReplay>();
-  replay_->write({1, session, physical.second}, {record.at("preview"), record.value("sampled", Json{}), record.at("sequence")});
+  Json attempt = {record.at("preview"), record.value("sampled", Json{}), record.at("sequence")};
+  if (!windows_.empty()) {
+   attempt.push_back(record.at("transport"));
+   attempt.push_back(record.at("modifier"));
+  }
+  replay_->write({1, session, physical.second}, attempt);
   if (sampled) inputs_.insert_or_assign(physical, record);
  } else if (event == "live.screen.model_input") {
   ++model_calls_;
@@ -206,7 +456,7 @@ void ScreenAudit::read_application(const ScreenApplicationLog& log, const backen
   if (publication.generation) wanted_models_.emplace(publications_.at(key.second), publication.generation);
  }
  delivery_pass_ = true;
- if (!inputs_.empty()) scan();
+ if (!inputs_.empty() || !windows_.empty()) scan();
  monitor_ = nullptr;
  replay_.reset();
 }
@@ -250,7 +500,7 @@ auto ScreenAudit::join_failure(const SurfaceAudit& surfaces, bool analysis) cons
 void ScreenAudit::check(std::string_view profile, const std::filesystem::path& acceptance_log, const SurfaceAudit& surfaces, const backend::media::capture::test_support::MonitorPattern& monitor,
  const backend::media::capture::test_support::ScreenFixtureObservations& fixture) const {
  const bool host = profile == "live-screen-host", permission = profile == "live-screen-permission", full = profile == "live-screen", masks = profile == "live-screen-masks",
-            analysis = full || host || masks;
+            dma = profile == "live-screen-dma", analysis = full || host || masks || dma;
  const auto portal = portal_evidence(!permission);
  const auto failure = join_failure(surfaces, analysis);
  INFO(failure);
@@ -282,7 +532,8 @@ void ScreenAudit::check(std::string_view profile, const std::filesystem::path& a
   REQUIRE(draw.at("host") == host);
   REQUIRE_FALSE(source.at("neutral").get<bool>());
   const bool preview = draw.at("preview").get<bool>();
-  REQUIRE(draw.at("analyzed") == (analysis && !preview));
+  const bool analyzed = analysis && !preview && (!dma || stage == "Native" || stage == "Onnx" || stage == "TensorRt");
+  REQUIRE(draw.at("analyzed") == analyzed);
   if (full) {
    REQUIRE(draw.at("dpr").get<double>() > 1.0);
    if (stage == "Initial") {
@@ -344,7 +595,7 @@ void ScreenAudit::check(std::string_view profile, const std::filesystem::path& a
   const auto commit = committed_.find({physical.first, input});
   REQUIRE(commit != committed_.end());
   const auto completed = models_.find({physical, commit->second.generation});
-  REQUIRE((completed != models_.end()) == (analysis && !preview));
+  REQUIRE((completed != models_.end()) == analyzed);
   if (stage == "Native" || stage == "Onnx" || stage == "TensorRt") REQUIRE(scalar(draw, "model_generation") == commit->second.generation);
   const auto arrival = scalar(delivered, "ingress_ns");
   REQUIRE(arrival > 0U);
@@ -356,7 +607,7 @@ void ScreenAudit::check(std::string_view profile, const std::filesystem::path& a
     {"model", completed != models_.end() ? completed->second : Json(nullptr)}, {"analyzed", draw.at("analyzed")}, {"canvas_samples", draw.at("samples").size()}});
  }
  std::set<std::string> expected{"Initial", "Center", "Reopened", "Applied"};
- if (full || host) expected.insert({"Native", "Onnx", "TensorRt"});
+ if (full || host || dma) expected.insert({"Native", "Onnx", "TensorRt"});
  if (masks) {
   expected.insert("MaskOff");
   const auto drawn = [&](std::string_view stage) { return std::ranges::find_if(draws_, [&](const Json& draw) { return textual(draw, "stage") == stage; }); };
@@ -419,9 +670,49 @@ void ScreenAudit::check(std::string_view profile, const std::filesystem::path& a
                    {"completed_submissions", model_completions_}, {"pending_inputs_replaced", replacements_}, {"input_attempts", input_attempts_}, {"completed_transfers", transfers_},
                    {"unique_transferred_inputs", unique_transferred_}, {"receiver_publications", published_count_}, {"maximum_analysis_slots", maximum_pool_}, {"maximum_slot_bytes", maximum_storage_},
                    {"maximum_receiver_slots", maximum_receiver_}, {"producer_frames", fixture.published}, {"private_monitor_selections", host ? Json(nullptr) : Json(fixture.monitor_selections)}});
- if (profile == "live-screen-dma" && !transports.contains("dma-buf")) {
-  REQUIRE((!formats_.at("linear_xrgb").get<bool>() || !rejected_.is_null()));
-  SKIP("No compatible linear XRGB8888 EGL/CUDA transfer. The session evidence records the advertised formats, import refusal and actual transport.");
+ if (dma) {
+  REQUIRE(transports == std::set<std::string>{"dma-buf"});
+  REQUIRE(fixture.dma);
+  constexpr std::array stages{"Initial", "Center", "Native", "Onnx", "TensorRt"};
+  REQUIRE(windows_.size() == stages.size());
+  Json providers = Json::array();
+  std::set<PhysicalFrame> verified_providers;
+  REQUIRE(!allocations_.empty());
+  REQUIRE(!first_ready_.is_null());
+  REQUIRE(cold_models_.size() == 3);
+  for (std::size_t i = 0; i < stages.size(); ++i) {
+   auto evidence = latency_evidence(i);
+   const auto draw = std::ranges::find_if(draws_, [&](const auto& d){ return d.at("stage") == stages[i]; });
+   REQUIRE(draw != draws_.end());
+   evidence["selected_rate"] = {monitor.rate.numerator, monitor.rate.denominator};
+   evidence.update({{"event","acceptance.screen.latency"}, {"stage",stages[i]}, {"transport","dma-buf"}, {"modifier",fixture.modifier}, {"planes",fixture.planes}, {"producer_allocations",fixture.allocations}});
+   append_acceptance_record(acceptance_log,evidence);
+   INFO(evidence.dump());
+   CHECK(windows_[i].production.rate == monitor.rate);
+   CHECK(evidence.at("invalid") == 0);
+   CHECK(evidence.at("missed_source_ticks") == 0);
+   CHECK(evidence.at("late") == 0);
+   CHECK(evidence.at("stale_at_tick") == 0);
+   CHECK(evidence.at("no_usable_at_tick") == 0);
+   CHECK(evidence.at("successful") == evidence.at("admitted"));
+   CHECK(evidence.at("slot_counts").size() == 1);
+   CHECK(evidence.at("model_unobserved") == 0);
+   CHECK(evidence.at("model_failed") == 0);
+   if (i >= 2) {
+    CHECK(evidence.at("model_completed").get<std::uint64_t>() > 0);
+    CHECK(evidence.at("model_generations") == Json::array({draw->at("model_generation")}));
+    REQUIRE(evidence.at("model_installations").size() == 1);
+    const auto provider = evidence.at("model_installations").front().get<PhysicalFrame>();
+    REQUIRE(provider.first == scalar(*draw, "session"));
+    REQUIRE(verified_providers.insert(provider).second);
+    const auto cold = std::ranges::find_if(cold_models_, [&](const Json& entry) { return provider == PhysicalFrame{scalar(entry, "session"), scalar(entry, "installation")}; });
+    REQUIRE(cold != cold_models_.end());
+    auto startup = *cold;
+    startup["stage"] = stages[i];
+    providers.push_back(std::move(startup));
+   } else CHECK(evidence.at("model_started") == 0);
+  }
+  append_acceptance_record(acceptance_log, {{"event","acceptance.screen.cold"}, {"rate",{monitor.rate.numerator, monitor.rate.denominator}}, {"allocations",allocations_}, {"first_gpu",first_ready_}, {"providers",providers}});
  }
  if (full) REQUIRE(transports == std::set<std::string>{"shm"});
 }

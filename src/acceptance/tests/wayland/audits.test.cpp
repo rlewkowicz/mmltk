@@ -1,6 +1,7 @@
 #include "src/backend/models/rfdetr/contract/preset_catalog.h"
 #include "audit_facts.h"
 #include "screen_audit.h"
+#include "src/backend/ml/runtime/analysis_provider.h"
 #include "src/controller/contracts/visual_source.h"
 #include "src/acceptance/tests/workflow_wayland_inputs.h"
 #include "src/backend/data/compiler/dataset_compile_progress.h"
@@ -1310,6 +1311,88 @@ TEST_CASE("screen samples join the physical submission, Live input and all provi
  const auto failure = screen.join_failure(surfaces, true);
  INFO(failure);
  CHECK(failure.empty() == (fault == "complete" || fault == "long-session"));
+}
+TEST_CASE("Screen measurement joins each producer tick to its original PTS, accepted input and usable GPU frame", "[workspace][audit]") {
+ const std::string fault = GENERATE("none", "missing-ready", "wrong-producer", "fallback-clock", "callback-order", "late", "missed-tick", "wrong-input",
+  "carried-in", "crossing-start", "no-predecessor", "model-tail", "cancelled-tail", "failed-tail", "unobserved-tail", "cold-clock");
+ CAPTURE(fault);
+ ScreenAudit screen;
+ ScreenAudit::ProductionWindow window{.rate = {100, 1}, .width = 2560, .height = 1440, .modifier = 45};
+ mmltk::testsupport::ScopedTempDir directory{"screen-freshness"};
+ const auto path = directory.path() / "application.log";
+ std::ofstream log(path);
+ constexpr std::uint64_t period = 10'000'000, first = 1'000'000'000;
+ auto emit = [&](const nlohmann::json& r) { log << r << '\n'; };
+ const auto publish = [&](std::uint64_t seq, std::uint64_t produced, std::uint64_t usable, bool altered) {
+  const auto local = seq + 947, frame = seq + 5268;
+  emit({{"event","live.screen.delivered"},{"session",8},{"sequence",local},{"has_header",true},{"has_pts",true},{"capture_time_from_pts",!(altered && fault=="fallback-clock")},
+   {"producer_sequence",seq},{"producer_pts",produced+(altered && fault=="wrong-producer")},{"ingress_ns",produced+1}});
+  emit({{"event","live.screen.input"},{"session",8},{"frame",frame},{"sequence",local},{"preview",true},{"sampled",{0,0,2560,1440}},{"transport","dma-buf"},{"modifier",45}});
+  emit({{"event","live.screen.accepted"},{"session",8},{"frame",frame},{"sequence",local},{"accepted_ns",produced+2}});
+  if (!usable) return;
+  emit({{"event","live.screen.gpu_ready"},{"session",8},{"frame",frame+(altered && fault=="wrong-input")},{"accepted_ns",produced+2},{"import_begin",produced+3},{"imported",produced+4},
+   {"drawn",produced+5},{"mapped",produced+6},{"packed",produced+7},{"unmapped",produced+8},{"callback_ns",produced+(altered && fault=="callback-order" ? 4 : 9)},
+   {"settling_ns",produced+9},{"settled_ns",produced+10},{"ready_ns",usable},{"cuda_ms",{0.01,0.02,0.01}},{"slot",0},{"slot_count",3}});
+ };
+ const bool dropped_leading = fault == "carried-in" || fault == "crossing-start" || fault == "no-predecessor";
+ if (fault == "carried-in") publish(51, first - 2*period, first - period/2, false);
+ if (fault == "crossing-start") publish(52, first - period, first + period + 5, false);
+ for (std::size_t i = 0; i < window.frames.size(); ++i) {
+  const bool altered = i == 17;
+  const auto produced = first + i * period;
+  window.frames[i] = {53 + i, produced, 91 + i + (altered && fault == "missed-tick")};
+  const auto usable = (i < 2 && dropped_leading) || (altered && fault == "missing-ready") ? 0 : produced + 10 + (altered && fault == "late" ? period : 0);
+  publish(53 + i, produced, usable, altered);
+ }
+ const bool boundary_model = fault.ends_with("-tail");
+ const bool bad_cold = fault == "cold-clock";
+ if (boundary_model || bad_cold) {
+  using backend::ml::runtime::AnalysisTerminal;
+  const auto started = bad_cold ? first - 2*period : window.frames.back().produced_ns - period/2;
+  if (bad_cold) {
+   emit({{"event","live.analysis.preparing"},{"generation",3},{"active",true},{"steady_ns",started-2}});
+   emit({{"event","live.analysis.preparing"},{"generation",3},{"active",false},{"steady_ns",started-1}});
+  }
+  nlohmann::json model{{"event","live.analysis.started"},{"generation",4},{"installation",3},{"frame",5630},{"session",8},{"started_ns",started}};
+  emit(model);
+  if (fault != "unobserved-tail") {
+   const auto outcome = fault == "cancelled-tail" ? AnalysisTerminal::Cancelled : fault == "failed-tail" ? AnalysisTerminal::ExecutionFailure : AnalysisTerminal::Completed;
+   model.update({{"event","live.analysis.terminal"}, {"terminal",std::to_underlying(outcome)}, {"physical_status",outcome == AnalysisTerminal::ExecutionFailure ? 700 : 0},
+    {"cold",bad_cold}, {"published",outcome == AnalysisTerminal::Completed}, {"ended_ns",bad_cold ? started-1 : started+2*period}});
+   emit(model);
+  }
+ }
+ log.close();
+ ScreenApplicationLog retained;
+ retained.observe(path);
+ screen.record_window(std::move(window));
+ screen.read_application(retained);
+ const auto data = screen.latency_evidence(0);
+ const auto failure = screen.join_failure(SurfaceAudit{}, true);
+ CHECK((data.at("invalid") == 0 && data.at("stale_at_tick") == 0 && data.at("no_usable_at_tick") == 0 && data.at("late") == 0 && data.at("missed_source_ticks") == 0 && failure.empty()) ==
+  (fault == "none" || boundary_model));
+ CHECK(data.at("source_periods") == 301);
+ const auto maximum = data.at("durations_ns").at("latest_gpu_age_at_tick_ns").at("max");
+ if (fault == "missing-ready") {
+  CHECK(data.at("admitted") == 301);
+  CHECK(data.at("successful") == 300);
+  CHECK(maximum == 2*period);
+ }
+ if (dropped_leading) {
+  const unsigned unavailable = fault == "no-predecessor" ? 2 : fault == "crossing-start" ? 1 : 0;
+  CHECK(data.at("no_usable_at_tick") == unavailable);
+  CHECK(data.at("stale_at_tick") == 2-unavailable);
+  CHECK(maximum == (fault == "carried-in" ? 4 : fault == "crossing-start" ? 3 : 1)*period);
+ }
+ if (boundary_model) {
+  CHECK(data.at("model_started") == 1);
+  CHECK(data.at("model_completed") == unsigned(fault == "model-tail"));
+  CHECK(data.at("model_cancelled") == unsigned(fault == "cancelled-tail"));
+  CHECK(data.at("model_failed") == unsigned(fault == "failed-tail"));
+  CHECK(data.at("model_unobserved") == unsigned(fault == "unobserved-tail"));
+  if (fault == "model-tail") CHECK(data.at("durations_ns").at("warmed_model_ns").at("max") == 2*period);
+ }
+ if (bad_cold) CHECK(failure == "provider call lacks its identity or an ordered terminal time");
 }
 TEST_CASE("Image metadata acceptance validates payload and physical transfer identity", "[workspace][audit]") {
  const std::string fault = GENERATE("bytes", "fingerprint", "empty", "malformed", "source", "transfer");

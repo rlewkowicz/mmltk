@@ -408,7 +408,6 @@ struct PipeWireStream::Impl {
   if (header && (header->flags & SPA_META_HEADER_FLAG_CORRUPTED)) return skipped("corrupted header");
   frame.neutral = header && (header->flags & SPA_META_HEADER_FLAG_GAP);
   if (header && header->pts > 0) frame.capture_ns = static_cast<std::uint64_t>(header->pts);
-  if (!frame.capture_ns) frame.capture_ns = std::chrono::duration_cast<std::chrono::nanoseconds>(std::chrono::steady_clock::now().time_since_epoch()).count();
   auto& g = frame.geometry;
   g.buffer_width = raw.size.width;
   g.buffer_height = raw.size.height;
@@ -475,21 +474,41 @@ struct PipeWireStream::Impl {
  }
  void process() {
   if (stopping) return;
-  pw_buffer* handle = pw_stream_dequeue_buffer(stream);
-  if (!handle) return;
-  auto* buffer = static_cast<ScreenBuffer*>(handle->user_data);
+  ScreenBuffer* buffer{};
   ScreenFrame frame{};
-  if (buffer && packed && !rate_limit.admit()) {
-   check(pw_stream_queue_buffer(stream, handle), "return rate-capped buffer");
-   return;
+  const bool tracing = common::logging::enabled(spdlog::level::trace);
+  unsigned superseded{};
+  std::uint64_t ingress_ns{};
+  for (unsigned drained = 0; !stopping && drained < max_buffers; ++drained) {
+   auto* handle = pw_stream_dequeue_buffer(stream);
+   if (!handle) break;
+   auto* candidate = static_cast<ScreenBuffer*>(handle->user_data);
+   ScreenFrame description{};
+   if (!candidate || !packed || !describe(*candidate, description)) {
+    if (!candidate || !packed) skipped(!candidate ? "unregistered buffer" : "format unavailable");
+    check(pw_stream_queue_buffer(stream, handle), "return skipped buffer");
+    continue;
+   }
+   if (buffer) {
+    check(pw_stream_queue_buffer(stream, buffer->handle), "return superseded buffer");
+    if (tracing) ++superseded;
+   }
+   buffer = candidate;
+   frame = description;
   }
-  if (!buffer || !packed || !describe(*buffer, frame)) {
-   if (!buffer || !packed) skipped(!buffer ? "unregistered buffer" : "format unavailable");
-   check(pw_stream_queue_buffer(stream, handle), "return skipped buffer");
+  if (!buffer) return;
+  if (stopping || !rate_limit.admit()) {
+   check(pw_stream_queue_buffer(stream, buffer->handle), "return unadmitted buffer");
    return;
   }
   {
-   std::lock_guard lock(readers->mutex);
+   std::unique_lock lock(readers->mutex);
+   if (dma && !readers->offers(frame.format)) {
+    lock.unlock();
+    check(pw_stream_queue_buffer(stream, buffer->handle), "return withdrawn DMA format");
+    return;
+   }
+   if (!frame.capture_ns) frame.capture_ns = std::chrono::duration_cast<std::chrono::nanoseconds>(std::chrono::steady_clock::now().time_since_epoch()).count();
    auto& g = frame.geometry;
    if (!geometry || frame.format != delivered_format || frame.storage != delivered_storage || geometry->buffer_width != g.buffer_width || geometry->buffer_height != g.buffer_height ||
        geometry->visible != g.visible || geometry->transform != g.transform)
@@ -503,10 +522,12 @@ struct PipeWireStream::Impl {
    buffer->frame = frame;
    buffer->dequeued = true;
    latest = buffer->shared_from_this();
+   if (tracing) ingress_ns = std::chrono::duration_cast<std::chrono::nanoseconds>(std::chrono::steady_clock::now().time_since_epoch()).count();
   }
-  common::logging::observe("capture", spdlog::level::trace, [&](auto& log) {
-   log.trace(R"({{"event":"live.screen.delivered","session":{},"sequence":{},"format_epoch":{},"physical_generation":{},"neutral":{},"ingress_ns":{}}})", session, frame.sequence, format_epoch,
-    frame.geometry.identity.generation, frame.neutral, std::chrono::duration_cast<std::chrono::nanoseconds>(std::chrono::steady_clock::now().time_since_epoch()).count());
+  if (tracing) common::logging::observe("capture", spdlog::level::trace, [&](auto& log) {
+   const auto* header = static_cast<const spa_meta_header*>(spa_buffer_find_meta_data(buffer->handle->buffer, SPA_META_Header, sizeof(spa_meta_header)));
+   log.trace(R"({{"event":"live.screen.delivered","session":{},"sequence":{},"format_epoch":{},"physical_generation":{},"neutral":{},"superseded":{},"has_header":{},"producer_sequence":{},"has_pts":{},"capture_time_from_pts":{},"producer_pts":{},"ingress_ns":{}}})", session, frame.sequence, format_epoch,
+    frame.geometry.identity.generation, frame.neutral, superseded, header != nullptr, header ? header->seq : 0, header && header->pts != SPA_TIME_INVALID, header && header->pts > 0, header ? header->pts : SPA_TIME_INVALID, ingress_ns);
   });
   if (changed) changed();
  }

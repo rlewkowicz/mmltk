@@ -1,6 +1,4 @@
 include(MmltkComponent)
-find_package(PkgConfig REQUIRED)
-pkg_check_modules(MMLTK_SCREEN_GL REQUIRED IMPORTED_TARGET GLOBAL egl gl libdrm)
 
 add_library(mmltk_backend_media_live STATIC)
 add_library(mmltk::backend::media::live ALIAS mmltk_backend_media_live)
@@ -93,7 +91,7 @@ function(mmltk_add_backend_media_live_tests)
         ${CMAKE_CURRENT_FUNCTION_LIST_DIR}/../capture/tests/support/observed_screen.h)
     target_link_libraries(
         mmltk_backend_media_live_tests PRIVATE
-        PkgConfig::MMLTK_SCREEN_GL
+        PkgConfig::MMLTK_SCREEN_GL PkgConfig::MMLTK_SCREEN_PW
         mmltk_screen_capture_fixture
         mmltk_test_support
         mmltk_backend_media_live_test_support
@@ -101,6 +99,7 @@ function(mmltk_add_backend_media_live_tests)
         mmltk::backend::imaging::raster
         CUDA::cudart)
     target_link_options(mmltk_backend_media_live_tests PRIVATE
+        "LINKER:--wrap=pw_stream_dequeue_buffer"
         "LINKER:--wrap=cudaEventSynchronize" "LINKER:--wrap=cudaEventDestroy"
         "LINKER:--wrap=cudaStreamDestroy" "LINKER:--wrap=cudaFree"
         "LINKER:--wrap=cudaGraphicsGLRegisterImage" "LINKER:--wrap=cudaGraphicsUnregisterResource"

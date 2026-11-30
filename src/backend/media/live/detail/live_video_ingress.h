@@ -57,13 +57,14 @@ private:
   cudaEvent_t ready = nullptr;
   DeviceFrameMetadata metadata{};
   std::shared_ptr<LiveStateSignal> completed;
+  std::uint64_t screen_accepted_ns{}, screen_callback_ns{};
   std::uint32_t index = 0U;
  };
  static void CUDART_CB CompleteSlot(void* context) noexcept;
  static void ScrubProduct(DeviceSlot& slot) noexcept;
  void publish_slot(DeviceSlot& slot, SlotState published) noexcept;
  [[nodiscard]] DeviceSlot* reserve() noexcept;
- void publish_ready(DeviceSlot&) noexcept;
+ void publish_ready(DeviceSlot&, const ScreenTransferTiming* = nullptr) noexcept;
  void fail_upload(DeviceSlot& slot, cudaError_t failure, capture::Status capture_failure = capture::Status::Ok()) noexcept;
  void publish_failure(capture::Status failure) const noexcept;
  void release_resources() noexcept;

@@ -1,4 +1,5 @@
 #include "detail/live_video_ingress.h"
+#include "src/frameworks/gpu/cuda/cuda_priority.h"
 #include <cuda_runtime_api.h>
 #include <atomic>
 #include <cstddef>
@@ -30,13 +31,14 @@ LiveVideoIngress::LiveVideoIngress(capture::CaptureSession* camera, VisualExtent
  try {
   auto scope = cuda_.scope();
   if (!scope) throw std::runtime_error("enter Live ingress CUDA scope");
+  const auto allocating = !camera && common::logging::enabled(spdlog::level::trace) ? system::steady_clock_now_ns() : 0;
   for (std::uint32_t index = 0; index < count; ++index) {
    DeviceSlot& slot = slots_[index];
    slot.completed = ready_signal_;
    slot.index = index;
    slot.storage = std::make_shared<AllocationOwner>(cuda_.device(), cuda_.release_status());
    auto& handles = slot.storage->storage.handles();
-   if (scope.Allocation(cudaStreamCreateWithFlags(&handles.stream, cudaStreamNonBlocking)) != cudaSuccess) throw std::runtime_error("create Live ingress stream");
+   if (scope.Allocation(frameworks::gpu::cuda_stream_create_with_highest_priority(&handles.stream, cudaStreamNonBlocking)) != cudaSuccess) throw std::runtime_error("create Live ingress stream");
    slot.stream = handles.stream;
    if (scope.Allocation(cudaEventCreateWithFlags(&handles.event, cudaEventDisableTiming)) != cudaSuccess) throw std::runtime_error("create Live ingress event");
    slot.ready = handles.event;
@@ -49,6 +51,9 @@ LiveVideoIngress::LiveVideoIngress(capture::CaptureSession* camera, VisualExtent
    auto& view = slot.storage->view.emplace(reinterpret_cast<std::uint8_t*>(slot.pixels), slot.pitch_bytes, capacity.width, capacity.height, slot.stream);
    slot.target = {slot.storage, &view};
   }
+  if (allocating) common::logging::observe("live", spdlog::level::trace, [&](auto& log) {
+   log.trace(R"({{"event":"live.screen.ingress_allocated","storage":"pitched_bgr","extent":[{},{}],"slots":{},"started_ns":{},"allocated_ns":{}}})", capacity.width, capacity.height, count, allocating, system::steady_clock_now_ns());
+  });
  } catch (...) {
   release_resources();
   throw;
@@ -145,6 +150,8 @@ bool LiveVideoIngress::ingest_screen(capture::ScreenFrameLease lease, ScreenFram
   publish_slot(*slot, SlotState::Terminal);
   return true;
  }
+ slot->screen_accepted_ns = common::logging::enabled(spdlog::level::trace) ? system::steady_clock_now_ns() : 0;
+ const auto sequence = source.sequence;
  auto status = transfer.submit(std::move(lease), output.capture.sampled, {slot->target, extent.width, extent.height});
  if (!status.ok()) {
   observe_screen_transfer(frame, "submit", status);
@@ -154,15 +161,26 @@ bool LiveVideoIngress::ingest_screen(capture::ScreenFrameLease lease, ScreenFram
  }
  if (scope.Record(cudaEventRecord(slot->ready, slot->stream)) != cudaSuccess || scope.Record(cudaLaunchHostFunc(slot->stream, CompleteSlot, slot)) != cudaSuccess) {
   publish_slot(*slot, SlotState::Terminal);
- } else
+ } else {
   screen_slot_ = slot;
+  if (slot->screen_accepted_ns) common::logging::observe("live", spdlog::level::trace, [&](auto& log) {
+   log.trace(R"({{"event":"live.screen.accepted","session":{},"frame":{},"sequence":{},"accepted_ns":{}}})", frame.session, frame.sequence, sequence, slot->screen_accepted_ns);
+  });
+ }
  return true;
 }
 void LiveVideoIngress::complete_screen(ScreenFrameTransfer& transfer) {
  if (!screen_slot_ || !slot_state_is(screen_slot_->state, SlotState::Completing)) return;
  auto& slot = *screen_slot_;
  auto scope = cuda_.scope();
- auto status = scope ? transfer.settle() : transfer.lose_authority(scope.status());
+ std::optional<ScreenTransferTiming> timing;
+ if (slot.screen_accepted_ns) timing.emplace();
+ const auto settling = timing ? system::steady_clock_now_ns() : 0;
+ auto status = scope ? transfer.settle(timing ? &*timing : nullptr) : transfer.lose_authority(scope.status());
+ if (timing) {
+  timing->settling = settling;
+  timing->settled = system::steady_clock_now_ns();
+ }
  observe_screen_transfer(slot.metadata.frame, "settle", status);
  if (!status.ok()) {
   screen_slot_ = nullptr;
@@ -170,11 +188,12 @@ void LiveVideoIngress::complete_screen(ScreenFrameTransfer& transfer) {
   publish_failure(std::move(status));
   return;
  }
- publish_ready(slot);
+ publish_ready(slot, timing ? &*timing : nullptr);
 }
 void CUDART_CB LiveVideoIngress::CompleteSlot(void* context) noexcept {
  auto& slot = *static_cast<DeviceSlot*>(context);
  // The slot and its detached wake route survive unconfirmed callbacks.
+ if (slot.screen_accepted_ns) slot.screen_callback_ns = system::steady_clock_now_ns();
  if (transition_slot_state(slot.state, SlotState::Uploading, SlotState::Completing)) slot.completed->notify();
 }
 void LiveVideoIngress::complete_camera() {
@@ -189,7 +208,7 @@ void LiveVideoIngress::complete_camera() {
    publish_ready(slot);
  }
 }
-void LiveVideoIngress::publish_ready(DeviceSlot& slot) noexcept {
+void LiveVideoIngress::publish_ready(DeviceSlot& slot, const ScreenTransferTiming* timing) noexcept {
  {
   std::lock_guard lock(publication_mutex_);
   if (!running_.load(std::memory_order_acquire) || slot.metadata.frame.sequence <= newest_sequence_) {
@@ -201,6 +220,10 @@ void LiveVideoIngress::publish_ready(DeviceSlot& slot) noexcept {
   publish_live_slot_state(slot.state, SlotState::Published);
   latest_.store(static_cast<int>(slot.index), std::memory_order_release);
  }
+ if (timing) common::logging::observe("live", spdlog::level::trace, [&](auto& log) {
+  log.trace(R"({{"event":"live.screen.gpu_ready","session":{},"frame":{},"accepted_ns":{},"callback_ns":{},"settling_ns":{},"settled_ns":{},"ready_ns":{},"import_begin":{},"imported":{},"drawn":{},"mapped":{},"packed":{},"unmapped":{},"cuda_ms":[{},{},{}],"slot":{},"slot_count":{}}})",
+   slot.metadata.frame.session, slot.metadata.frame.sequence, slot.screen_accepted_ns, slot.screen_callback_ns, timing->settling, timing->settled, slot.metadata.ready_ns, timing->import_begin, timing->imported, timing->drawn, timing->mapped, timing->packed, timing->unmapped, timing->cuda_ms[0], timing->cuda_ms[1], timing->cuda_ms[2], slot.index, slot_count_);
+ });
  ready_signal_->notify();
 }
 void LiveVideoIngress::fail_upload(DeviceSlot& slot, const cudaError_t failure, capture::Status capture_failure) noexcept {

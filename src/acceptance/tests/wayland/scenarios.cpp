@@ -22,7 +22,10 @@ void workspace_wayland_workflows() {
   if (profile == "scratch" && !std::getenv("MMLTK_RFDETR_ENCODER_PRETRAINING_DIR")) SKIP("scratch rendered lifecycle requires explicit MMLTK_RFDETR_ENCODER_PRETRAINING_DIR");
   // Scratch inputs admit every supplied source through encoder_training_evidence
   // before WaylandSession launches its browser. Only absent opt-in skips.
-  WaylandSession session{wayland_inputs(false), TerminationMode::SignalInterrupt, profile, true, profile == "live-screen", true, {}, false};
+  using backend::media::capture::SourceRate;
+  const auto dma_rate = profile == "live-screen-dma" ? GENERATE(SourceRate{60000, 1001}, SourceRate{120, 1}) : SourceRate{};
+  CAPTURE(dma_rate.numerator, dma_rate.denominator);
+  WaylandSession session{wayland_inputs(false), TerminationMode::SignalInterrupt, profile, true, profile == "live-screen", true, {}, false, nullptr, dma_rate};
   session.RunScenario(profile == "keypoints" || profile == "scratch" || profile.starts_with("live-screen") ? profile : "workflows", true);
  }
 }

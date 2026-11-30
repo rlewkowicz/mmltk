@@ -132,6 +132,7 @@ pub(in crate::integration_control) struct State {
     live_frame: Option<VisualFrame>,
     derived: Option<VisualFrame>,
     reset_done: bool,
+    after_measurement: Option<Stage>,
     retries: u8,
     expected_open: Option<AnnotationOpen>,
     pub(in crate::integration_control) annotation_open: Option<(AnnotationOpen, u64)>,
@@ -160,7 +161,9 @@ impl State {
         // CLEANUP-ON
         let full = driver.viewer_scenario == "live-screen";
         let masks = driver.viewer_scenario == "live-screen-masks";
-        let analysis = full || masks || driver.viewer_scenario == "live-screen-host";
+        let dma = driver.viewer_scenario == "live-screen-dma";
+        let analysis = full || masks || driver.viewer_scenario == "live-screen-host"
+            || (dma && matches!(stage, Stage::Sample(check) if check.engine().is_some()));
         let host = driver.viewer_scenario == "live-screen-host";
         let permission = driver.viewer_scenario == "live-screen-permission";
         let nav = crate::view::navigation::stable_id;
@@ -186,7 +189,7 @@ impl State {
                             && !s.workflows.live.request.weightspath.is_empty()
                     }) =>
             {
-                next(driver, Stage::Enable)
+                next(driver, if dma { Stage::Start } else { Stage::Enable })
             }
             Stage::ToggleMasks(enabled)
                 if settled
@@ -260,6 +263,14 @@ impl State {
             }
             Stage::Initial if !permission && model.live_preview_matches() => {
                 next(driver, Stage::Reveal(Check::Initial))
+            }
+            Stage::FixtureReady if dma => {
+                if let Some(after) = self.after_measurement.take() {
+                    next(driver, after)
+                } else {
+                    driver.fail("Missing continuation after screen measurement");
+                    Task::none()
+                }
             }
             Stage::FixtureReady if permission => next(driver, Stage::Stop),
             Stage::FixtureReady
@@ -741,7 +752,7 @@ impl State {
             Stage::Page
                 if matches!(
                     driver.viewer_scenario.as_str(),
-                    "live-screen" | "live-screen-masks"
+                    "live-screen" | "live-screen-masks" | "live-screen-dma"
                 ) =>
             {
                 Stage::CustomArtifact
@@ -768,7 +779,7 @@ impl State {
             Stage::Page => Stage::Start,
             Stage::Enable => {
                 input.width = input.width.min(input.height);
-                Stage::Start
+                if driver.viewer_scenario == "live-screen-dma" { Stage::Reveal(Check::Native) } else { Stage::Start }
             }
             Stage::Start => Stage::Initial,
             Stage::Reveal(check) => {
@@ -936,6 +947,20 @@ impl State {
             self.generation = self.sampling_generation;
         }
         let full = driver.viewer_scenario == "live-screen";
+        if driver.viewer_scenario == "live-screen-dma" {
+            self.after_measurement = match check {
+                Check::Initial => Some(Stage::Cancel(Check::Center)),
+                Check::Center => Some(Stage::Begin(Check::Reopened)),
+                Check::Native => Some(Stage::Engine(Check::Onnx)),
+                Check::Onnx => Some(Stage::Engine(Check::TensorRt)),
+                Check::TensorRt => Some(Stage::Stop),
+                _ => None,
+            };
+            if self.after_measurement.is_some() {
+                driver.phase = phase(Stage::AwaitFixture);
+                return;
+            }
+        }
         driver.phase = phase(match check {
             Check::Initial => Stage::Cancel(Check::Center),
             Check::Center => Stage::Begin(Check::Reopened),
@@ -965,6 +990,7 @@ impl State {
             Check::Onnx => Stage::ToggleMasks(true),
             Check::TensorRt if full => Stage::Begin(Check::EditingApplied),
             Check::TensorRt => Stage::Stop,
+            Check::Applied if driver.viewer_scenario == "live-screen-dma" => Stage::Enable,
             Check::Applied if !full => Stage::Stop,
             Check::Applied => Stage::Begin(Check::EditingApplied),
             Check::EditingApplied => Stage::AwaitFixture,

@@ -7,6 +7,7 @@
 #include "src/frameworks/gpu/cuda/cuda_context_scope.h"
 #include "src/frameworks/gpu/cuda/cuda_high_water_allocation.h"
 #include "src/frameworks/gpu/cuda/terminal_cuda_retirement_owner.h"
+#include "src/common/system/time_utils.h"
 #include <algorithm>
 #include <array>
 #include <cstdlib>
@@ -272,6 +273,8 @@ void LiveAnalyzerWorker::run(std::stop_token stop, const std::shared_ptr<LiveCud
    physical_failure(status);
    return;
   }
+  bool first_success = true;
+  std::uint64_t installed{};
   for (;;) {
    LiveAnalysisProviderFactory factory;
    std::stop_token cancelled;
@@ -296,10 +299,12 @@ void LiveAnalyzerWorker::run(std::stop_token stop, const std::shared_ptr<LiveCud
      if (!factory) continue;
      const auto preparing = [&](bool active) {
       if (config_.source == LiveSource::Screen)
-       common::logging::observe("live", spdlog::level::trace, [&](auto& log) { log.trace(R"({{"event":"live.analysis.preparing","generation":{},"active":{}}})", generation, active); });
+       common::logging::observe("live", spdlog::level::trace, [&](auto& log) { log.trace(R"({{"event":"live.analysis.preparing","generation":{},"active":{},"steady_ns":{}}})", generation, active, common::system::steady_clock_now_ns()); });
      };
      preparing(true);
      try {
+      first_success = true;
+      installed = generation;
       lane->provider = factory({reinterpret_cast<std::uintptr_t>(lane->stream), true}, cancelled);
      } catch (...) {
       preparing(false);
@@ -344,32 +349,50 @@ void LiveAnalyzerWorker::run(std::stop_token stop, const std::shared_ptr<LiveCud
      .annotations = {&output, 1},
      .cancellation = cancelled
     };
+    const auto started = input.capture.source == LiveSource::Screen && common::logging::enabled(spdlog::level::trace) ? common::system::steady_clock_now_ns() : 0;
+    if (started) common::logging::observe("live", spdlog::level::trace, [&](auto& log) {
+     log.trace(R"({{"event":"live.analysis.started","session":{},"frame":{},"generation":{},"installation":{},"started_ns":{}}})",
+      input.frame.session, input.frame.sequence, generation, installed, started);
+    });
     auto result = lane->provider->Analyze(request);
-    const auto terminal = result.terminal();
+    const bool issued = result.terminal() == runtime::AnalysisTerminal::Completed;
+    auto physical = lane->provider->physical_status();
+    const bool released = issued && physical == runtime::kRuntimeSuccess && lane->provider->ReleaseAfterCompletion(std::move(result));
+    if (issued) physical = lane->provider->physical_status();
+    auto terminal = result.terminal();
+    if (physical != runtime::kRuntimeSuccess || (issued && !released && terminal == runtime::AnalysisTerminal::Completed))
+     terminal = runtime::AnalysisTerminal::ExecutionFailure;
+    if (terminal == runtime::AnalysisTerminal::Cancelled || terminal == runtime::AnalysisTerminal::Refused) {
+     physical = cudaStreamSynchronize(lane->stream);
+     if (physical != runtime::kRuntimeSuccess) terminal = runtime::AnalysisTerminal::ExecutionFailure;
+    }
+    const auto ended = started ? common::system::steady_clock_now_ns() : 0;
+    bool cold = false, published = false;
+    if (terminal == runtime::AnalysisTerminal::Completed) {
+     output.count.SetKnown(output.count.value(), output.value_capacity);
+     cold = std::exchange(first_success, false);
+     std::lock_guard lock(mutex_);
+     const bool newer_pending = pending_ && pending_->frame.session == input.frame.session && pending_->frame.sequence > input.frame.sequence;
+     if (generation_ == generation && !replace_ && !cancelled.stop_requested() && !stop.stop_requested() && !(cold && newer_pending)) {
+      completed_ = {lane->input, {lane->output, &output}, generation};
+      published = true;
+     }
+    }
+    if (started) common::logging::observe("live", spdlog::level::trace, [&](auto& log) {
+     log.trace(R"({{"event":"live.analysis.terminal","session":{},"frame":{},"generation":{},"installation":{},"terminal":{},"physical_status":{},"cold":{},"published":{},"started_ns":{},"ended_ns":{}}})",
+      input.frame.session, input.frame.sequence, generation, installed, std::to_underlying(terminal), physical, cold, published, started, ended);
+    });
     observe_input(input, terminal, generation, lane->pool.size(), lane->output->capacity);
-    if (const auto status = lane->provider->physical_status(); status != runtime::kRuntimeSuccess) {
-     physical_failure(static_cast<cudaError_t>(status));
+    if (physical != runtime::kRuntimeSuccess) {
+     physical_failure(static_cast<cudaError_t>(physical));
      return;
     }
-    if (terminal == runtime::AnalysisTerminal::Completed) {
-     const bool released = lane->provider->ReleaseAfterCompletion(std::move(result));
-     if (!released) {
-      if (const auto status = lane->provider->physical_status(); status != runtime::kRuntimeSuccess) {
-       physical_failure(static_cast<cudaError_t>(status));
-       return;
-      }
-      if (result.terminal() == runtime::AnalysisTerminal::InvalidInput) throw std::runtime_error("Live analysis survivor count exceeds output capacity");
-      throw std::runtime_error("Live provider rejected its completed output");
-     }
-     output.count.SetKnown(output.count.value(), output.value_capacity);
-     {
-      std::lock_guard lock(mutex_);
-      if (generation_ == generation && !cancelled.stop_requested() && !stop.stop_requested()) { completed_ = {lane->input, {lane->output, &output}, generation}; }
-     }
-    } else if (terminal != runtime::AnalysisTerminal::Cancelled && terminal != runtime::AnalysisTerminal::Refused) {
-     throw std::runtime_error("Live analysis submission failed (status " + std::to_string(std::to_underlying(terminal)) + ")");
+    if (issued && !released) {
+     if (terminal == runtime::AnalysisTerminal::InvalidInput) throw std::runtime_error("Live analysis survivor count exceeds output capacity");
+     throw std::runtime_error("Live provider rejected its completed output");
     }
-    if (terminal != runtime::AnalysisTerminal::Completed && !settle()) return;
+    if (terminal != runtime::AnalysisTerminal::Completed && terminal != runtime::AnalysisTerminal::Cancelled && terminal != runtime::AnalysisTerminal::Refused)
+     throw std::runtime_error("Live analysis submission failed (status " + std::to_string(std::to_underlying(terminal)) + ")");
     changed_();
    } catch (...) {
     auto error = std::current_exception();

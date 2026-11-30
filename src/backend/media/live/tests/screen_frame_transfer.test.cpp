@@ -6,6 +6,10 @@
 #include <EGL/eglext.h>
 #include <atomic>
 #include <chrono>
+#include <poll.h>
+#include <tuple>
+#include <map>
+#include <iostream>
 #include <condition_variable>
 #include <cstring>
 #include <mutex>
@@ -76,14 +80,18 @@ using imaging::VisualRegion;
 constexpr unsigned pitch = 400, slot_width = 128, slot_height = 64;
 using Rows = std::array<std::uint8_t, pitch * slot_height>;
 using Allocation = std::shared_ptr<const ScreenCopyTarget::Allocation>;
-Allocation make_slot() {
+Allocation make_slot(unsigned width = slot_width, unsigned height = slot_height, unsigned stride = pitch) {
  struct Slot {
   testsupport::ScopedTestStream stream;
-  decltype(testsupport::allocate_cuda_test_object<Rows>()) pixels = testsupport::allocate_cuda_test_object<Rows>();
-  ScreenCopyTarget::Allocation view{reinterpret_cast<std::uint8_t*>(pixels.get()), pitch, slot_width, slot_height, stream.get()};
+  std::unique_ptr<std::uint8_t, decltype([](std::uint8_t* p) { static_cast<void>(cudaFree(p)); })> pixels;
+  std::optional<ScreenCopyTarget::Allocation> view;
  };
  auto slot = std::make_shared<Slot>();
- return {slot, &slot->view};
+ std::uint8_t* bytes{};
+ REQUIRE(cudaMalloc(reinterpret_cast<void**>(&bytes), static_cast<std::size_t>(stride) * height) == cudaSuccess);
+ slot->pixels.reset(bytes);
+ auto& target = slot->view.emplace(bytes, stride, width, height, slot->stream.get());
+ return {slot, &target};
 }
 void verify(
  ScreenFrameTransfer& transfer, const Allocation& slot, capture::ScreenFrameLease input, const MonitorPattern& pattern, VisualRegion crop, unsigned width, unsigned height, bool neutral = false) {
@@ -227,13 +235,92 @@ TEST_CASE("Screen destination and issuing stream survive the caller through phys
                                                              : cudaSuccess;
  CHECK(retirement.fact().first_failure == cause);
 }
-TEST_CASE("Device-compatible linear DMA-BUF traverses EGL and CUDA then renegotiates SHM on its existing remote") {
+TEST_CASE("Continuous DMA monitor transfer preserves sequence-marked full and cropped frames at the negotiated cadence", "[live][screen][cuda]") {
+ if (!testsupport::checked_cuda_device_count()) SKIP("CUDA unavailable for continuous DMA capture");
+ REQUIRE(cudaSetDevice(0) == cudaSuccess);
+ frameworks::gpu::TerminalCudaRetirementOwner retirement(1);
+ ScreenFrameTransfer transfer(0, retirement);
+ const auto rate = GENERATE(capture::SourceRate{60000, 1001}, capture::SourceRate{120, 1});
+ const bool preview = GENERATE(false,true);
+ const MonitorPattern pattern{.width=2560, .height=1440, .render_node=render_node(0), .rate=rate, .sequence_marker=true};
+ if (pattern.render_node.empty() || transfer.dma_formats().empty()) SKIP("no matching render node or EGL/CUDA DMA-BUF formats");
+ std::unique_ptr<ScreenCaptureFixture> fixture;
+ try { fixture = std::make_unique<ScreenCaptureFixture>(ScreenFixtureOptions{.pattern=pattern}); }
+ catch (const FixtureDmaUnavailable& unavailable) { SKIP(unavailable.what()); }
+ ObservedScreen source(*fixture,transfer.dma_formats());
+ auto input = source.frame();
+ REQUIRE(input.frame().storage == capture::ScreenStorage::DmaBuf);
+ const auto now = [] { return static_cast<std::uint64_t>(std::chrono::duration_cast<std::chrono::nanoseconds>(std::chrono::steady_clock::now().time_since_epoch()).count()); };
+ const auto cold_begin = now();
+ const VisualRegion crop = preview ? VisualRegion{0,0,2560,1440} : VisualRegion{960,400,640,640};
+ const unsigned width = preview ? 1280 : 640, height = preview ? 720 : 640;
+ const auto slot = make_slot(width, height, width * 3);
+ const auto marker = pattern.marker_position();
+ const auto marker_offset = ((marker[1]-crop.y)*height/crop.height*width + (marker[0]-crop.x)*width/crop.width)*3;
+ struct Received { std::uint64_t settled; std::array<std::uint8_t,3> marker; };
+ std::map<std::uint64_t, Received> seen;
+ auto sequence = input.frame().sequence;
+ REQUIRE(transfer.submit(std::move(input),crop,{slot,width,height}).ok());
+ REQUIRE(transfer.settle().ok());
+ const auto cold_ns = now()-cold_begin;
+ fixture->begin_measurement();
+ pollfd measured{.fd=fixture->measurement_fd(),.events=POLLIN};
+ while (::poll(&measured,1,0) == 0) {
+  source.wait([&] { input = source.source.acquire(sequence); return bool(input); });
+  REQUIRE(input.frame().storage == capture::ScreenStorage::DmaBuf);
+  sequence = input.frame().sequence;
+  const auto produced = input.frame().capture_ns;
+  REQUIRE(transfer.submit(std::move(input),crop,{slot,width,height}).ok());
+  REQUIRE(transfer.settle().ok());
+  auto& received = seen[produced];
+  received.settled = now();
+  REQUIRE(cudaMemcpy(received.marker.data(),slot->bgr+marker_offset,3,cudaMemcpyDeviceToHost)==cudaSuccess);
+  REQUIRE(seen.size() <= std::tuple_size_v<decltype(ScreenProductionWindow::frames)> + 3);
+ }
+ REQUIRE(measured.revents & POLLIN);
+ const auto window = fixture->finish_measurement();
+ REQUIRE(window.rate == rate);
+ const auto period = 1'000'000'000ULL * rate.denominator / rate.numerator;
+ std::uint64_t missed{}, late{}, stalled{}, skipped{};
+ std::vector<std::uint64_t> periods, ages;
+ periods.reserve(window.frames.size());
+ ages.reserve(window.frames.size());
+ for (std::size_t i=1; i+1<window.frames.size(); ++i) {
+  const auto& frame = window.frames[i];
+  const auto& next = window.frames[i+1];
+  REQUIRE(next.produced_ns > frame.produced_ns);
+  periods.push_back(next.produced_ns - frame.produced_ns);
+  if (next.tick != frame.tick + 1) ++skipped;
+  const auto found = seen.find(frame.produced_ns);
+  if (found == seen.end()) { ++missed; continue; }
+  REQUIRE(found->second.marker == MonitorPattern::marker_color(frame.sequence));
+  REQUIRE(found->second.settled >= frame.produced_ns);
+  const auto age = found->second.settled-frame.produced_ns;
+  ages.push_back(age);
+  if (age > period) ++late;
+  if (found->second.settled > next.produced_ns) ++stalled;
+ }
+ REQUIRE_FALSE(ages.empty());
+ std::ranges::sort(periods);
+ std::ranges::sort(ages);
+ const auto percentile = [](const auto& values, unsigned percent) { return values[(values.size() - 1) * percent / 100]; };
+ const auto facts = fixture->observations();
+ std::cout << R"({"event":"test.screen.dma_synchronous_settlement","preview":)" << std::boolalpha << preview << R"(,"rate":[)" << rate.numerator << ',' << rate.denominator << R"(],"cold_ns":)" << cold_ns
+  << R"(,"source_period_p50_ns":)" << percentile(periods,50) << R"(,"source_period_max_ns":)" << periods.back()
+  << R"(,"settlement_p50_ns":)" << percentile(ages,50) << R"(,"settlement_p95_ns":)" << percentile(ages,95) << R"(,"maximum_ns":)" << ages.back() << R"(,"periods":300,"missed":)" << missed << R"(,"late":)" << late << R"(,"stale_at_tick":)" << stalled << R"(,"missed_source_ticks":)" << skipped
+  << R"(,"modifier":)" << facts.modifier << R"(,"planes":)" << facts.planes << "}\n";
+ CHECK(window.allocations_before == window.allocations_after);
+ CHECK(missed==0);
+ CHECK(late==0);
+ CHECK(stalled==0);
+ CHECK(skipped==0);
+}
+TEST_CASE("Device-compatible modifier-backed DMA-BUF traverses EGL and CUDA then renegotiates SHM on its existing remote") {
  if (!testsupport::checked_cuda_device_count()) SKIP("CUDA device unavailable for actual DMA-BUF transfer");
  REQUIRE(cudaSetDevice(0) == cudaSuccess);
  frameworks::gpu::TerminalCudaRetirementOwner retirement(1);
  ScreenFrameTransfer transfer(0, retirement);
- const capture::ScreenDmaFormat pair{DRM_FORMAT_XRGB8888, DRM_FORMAT_MOD_LINEAR};
- if (std::ranges::find(transfer.dma_formats(), pair) == transfer.dma_formats().end()) SKIP("CUDA-matched EGL context does not admit linear XRGB8888");
+ if (std::ranges::find(transfer.dma_formats(), DRM_FORMAT_XRGB8888, &capture::ScreenDmaFormat::fourcc) == transfer.dma_formats().end()) SKIP("CUDA-matched EGL context has no XRGB8888 modifiers");
  MonitorPattern pattern{.width = 16, .height = 12, .transform = 5, .stationary = true, .render_node = render_node(0)};
  if (pattern.render_node.empty() || !std::filesystem::exists(pattern.render_node)) SKIP("CUDA device has no accessible matching DRM render node");
  std::unique_ptr<ScreenCaptureFixture> producer;
@@ -285,10 +372,11 @@ TEST_CASE("Device-compatible linear DMA-BUF traverses EGL and CUDA then renegoti
   CHECK(fixture.observations().monitor_selections == 1);
  }
  SECTION("Negotiated DMA input and transfer ownership") {
-  ObservedScreen source(fixture, {pair});
+  ObservedScreen source(fixture, transfer.dma_formats());
   auto first = source.frame();
   REQUIRE(first.frame().storage == capture::ScreenStorage::DmaBuf);
   const auto geometry = first.frame().geometry;
+  const auto pair = first.frame().format;
   auto slot = make_slot();
   SECTION("Refused crop registration retains the previous texture, pixels and permission") {
    const testsupport::ScopedTestCleanup reset_fault([] { fault = TransferFault::None; });

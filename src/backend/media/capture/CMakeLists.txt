@@ -3,9 +3,10 @@ find_package(PkgConfig REQUIRED)
 pkg_check_modules(MMLTK_SCREEN_BUS REQUIRED IMPORTED_TARGET GLOBAL gio-unix-2.0)
 pkg_check_modules(MMLTK_SCREEN_PW REQUIRED IMPORTED_TARGET GLOBAL libpipewire-0.3 libspa-0.2 libdrm)
 pkg_check_modules(MMLTK_SCREEN_GBM REQUIRED IMPORTED_TARGET GLOBAL gbm)
+pkg_check_modules(MMLTK_SCREEN_GL REQUIRED IMPORTED_TARGET GLOBAL egl gl libdrm)
 # Keep imported system-header classification when header isolation projects the
 # owner's usage requirements without linking back to the capture target.
-foreach(_mmltk_screen_dependency IN ITEMS MMLTK_SCREEN_BUS MMLTK_SCREEN_PW MMLTK_SCREEN_GBM)
+foreach(_mmltk_screen_dependency IN ITEMS MMLTK_SCREEN_BUS MMLTK_SCREEN_PW MMLTK_SCREEN_GBM MMLTK_SCREEN_GL)
     set_property(TARGET PkgConfig::${_mmltk_screen_dependency} PROPERTY
         INTERFACE_SYSTEM_INCLUDE_DIRECTORIES
         "$<TARGET_PROPERTY:PkgConfig::${_mmltk_screen_dependency},INTERFACE_INCLUDE_DIRECTORIES>")
@@ -21,7 +22,7 @@ mmltk_configure_component(
 
 mmltk_register_public_headers(mmltk_backend_media_capture
     BASE_DIRS ${CMAKE_SOURCE_DIR}
-    FILES capture_types.h status.h live_video_source.h capture_session.h screen_capture_session.h)
+    FILES capture_types.h status.h live_video_source.h capture_session.h screen_capture_session.h screen_dma_attributes.h)
 mmltk_register_ordinary_sources(
     mmltk_backend_media_capture
     capture_types.cpp
@@ -38,7 +39,7 @@ target_include_directories(mmltk_backend_media_capture PRIVATE
     ${CMAKE_CURRENT_SOURCE_DIR}
 )
 target_link_libraries(mmltk_backend_media_capture
-    PUBLIC mmltk::backend::media::declarations mmltk::frameworks::gpu
+    PUBLIC mmltk::backend::media::declarations mmltk::frameworks::gpu PkgConfig::MMLTK_SCREEN_GL
     PRIVATE
     PkgConfig::MMLTK_SCREEN_BUS PkgConfig::MMLTK_SCREEN_PW
     CUDA::cudart
@@ -57,10 +58,10 @@ add_library(mmltk_screen_capture_fixture STATIC EXCLUDE_FROM_ALL)
 mmltk_configure_component(mmltk_screen_capture_fixture PUBLIC_DECLARATIONS)
 mmltk_register_public_headers(mmltk_screen_capture_fixture
     BASE_DIRS ${CMAKE_SOURCE_DIR} FILES tests/support/screen_capture_fixture.h)
-mmltk_register_private_headers(mmltk_screen_capture_fixture tests/support/screen_producer.h)
+mmltk_register_private_headers(mmltk_screen_capture_fixture tests/support/screen_producer.h tests/support/screen_producer_gpu.h)
 mmltk_register_ordinary_sources(mmltk_screen_capture_fixture
-    tests/support/screen_capture_fixture.cpp tests/support/screen_producer.cpp)
+    tests/support/screen_capture_fixture.cpp tests/support/screen_producer.cpp tests/support/screen_producer_gpu.cpp)
 target_link_libraries(mmltk_screen_capture_fixture PUBLIC mmltk::backend::media::declarations PRIVATE
-    mmltk::common::io PkgConfig::MMLTK_SCREEN_BUS PkgConfig::MMLTK_SCREEN_PW
+    mmltk::backend::media::capture mmltk::common::io PkgConfig::MMLTK_SCREEN_BUS PkgConfig::MMLTK_SCREEN_PW
     PkgConfig::MMLTK_SCREEN_GBM Threads::Threads)
 mmltk_register_header_isolation(mmltk_screen_capture_fixture)

@@ -1,12 +1,16 @@
 #pragma once
+#include <array>
+#include <tuple>
 #include <cstdint>
 #include <cstddef>
 #include <memory>
+#include <optional>
 #include <string>
 #include <filesystem>
 #include <map>
 #include <set>
 #include "audit_replay.h"
+#include "src/backend/media/capture/tests/support/screen_capture_fixture.h"
 #include <string_view>
 #include <utility>
 #include <vector>
@@ -35,6 +39,9 @@ private:
 };
 class ScreenAudit final {
 public:
+ using ProductionWindow = backend::media::capture::test_support::ScreenProductionWindow;
+ void record_window(ProductionWindow);
+ [[nodiscard]] nlohmann::json latency_evidence(std::size_t window) const;
  void native(const nlohmann::json& record);
  void browser(const nlohmann::json& record, SurfaceAudit& surfaces);
  void consume(const nlohmann::json& application_record);
@@ -46,6 +53,25 @@ public:
 
 private:
  using PhysicalFrame = std::pair<std::uint64_t, std::uint64_t>;
+ struct Measurement {
+  ProductionWindow production;
+  struct Frame {
+   nlohmann::json delivery, submission, ready;
+   std::uint64_t source_session{}, local_sequence{};
+  };
+  std::array<Frame, std::tuple_size_v<decltype(ProductionWindow::frames)>> frames{};
+  std::uint64_t session{};
+  // Each publication contributes its PTS to the first tick at which it is usable.
+  std::array<std::uint64_t, std::tuple_size_v<decltype(ProductionWindow::frames)>> usable_pts{};
+  using Call = std::array<std::uint64_t,5>;
+  std::map<Call,nlohmann::json> model_outcomes;
+ };
+ std::vector<Measurement> windows_;
+ std::optional<Measurement::Call> active_model_;
+ std::vector<nlohmann::json> allocations_, cold_models_;
+ nlohmann::json first_ready_;
+ std::map<std::uint64_t, std::array<std::uint64_t,2>> preparation_;
+ void observe_latency(const nlohmann::json&);
  std::unique_ptr<AuditReplay> replay_;
  std::set<PhysicalFrame> wanted_frames_, wanted_buffers_, wanted_formats_;
  std::map<std::uint64_t, PhysicalFrame> publications_;

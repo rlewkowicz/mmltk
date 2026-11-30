@@ -10,6 +10,9 @@ public:
  common::io::ScopedFd connect() const;
  unsigned node() const;
  std::uint64_t serial() const;
+ void begin_measurement();
+ int measurement_fd() const;
+ ScreenProductionWindow finish_measurement();
  void change(MonitorPattern);
  void remove();
  void set_neutral(NeutralSignal);

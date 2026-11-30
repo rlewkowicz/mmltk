@@ -199,7 +199,7 @@ public:
   };
   if (!private_bus.empty()) configure("DBUS_SESSION_BUS_ADDRESS", private_bus.c_str());
   configure("MMLTK_RUN_WORKSPACE_WAYLAND_MODEL_PIXELS", private_bus.empty() ? "0" : "1");
-  if (viewer_scenario == "scratch" || viewer_scenario == "live-screen" || viewer_scenario == "live-screen-masks") {
+  if (viewer_scenario == "scratch" || viewer_scenario == "live-screen" || viewer_scenario == "live-screen-masks" || viewer_scenario == "live-screen-dma") {
    const char* inherited_path = std::getenv("PATH");
    const std::string chooser_path = (working_directory / "fixture-bin").string() + ":" + (inherited_path ? inherited_path : "/usr/bin:/bin");
    if (viewer_scenario == "scratch") configure("MMLTK_REPO_ROOT", working_directory.c_str());
@@ -576,7 +576,7 @@ const std::filesystem::path& PreparedWaylandInputs::sparse() {
  return sparse_compiled_;
 }
 WaylandSession::WaylandSession(std::shared_ptr<PreparedWaylandInputs> inputs, const TerminationMode terminal, std::string profile, const bool diagnostics_enabled, const bool dpi,
- const bool host_to_device, std::string fault, const bool pixels_enabled, const mmltk::backend::data::testsupport::FixtureSpec* ordinary_fixture)
+ const bool host_to_device, std::string fault, const bool pixels_enabled, const mmltk::backend::data::testsupport::FixtureSpec* ordinary_fixture, backend::media::capture::SourceRate dma_rate)
     : inputs_(std::move(inputs)),
       ordinary_fixture_(ordinary_fixture         ? *ordinary_fixture
                         : profile == "keypoints" ? inputs_->workflows(true).fixture()
@@ -614,7 +614,7 @@ WaylandSession::WaylandSession(std::shared_ptr<PreparedWaylandInputs> inputs, co
  initial_settings.workflows.explore.h2d_dataloader = h2d;
  initial_settings.workflows.train.request.h2d_dataloader = h2d;
  if (profile_ == "workflows" || profile_ == "workflows-oom" || profile_ == "keypoints") inputs_->workflows(profile_ == "keypoints").Configure(initial_settings, working.path());
- if (profile_ == "live-screen" || profile_ == "live-screen-masks") {
+ if (profile_ == "live-screen" || profile_ == "live-screen-masks" || profile_ == "live-screen-dma") {
   const auto& screen_inputs = inputs_->workflows(true);
   screen_inputs.Configure(initial_settings, working.path());
   auto& live = initial_settings.workflows.live;
@@ -639,6 +639,11 @@ WaylandSession::WaylandSession(std::shared_ptr<PreparedWaylandInputs> inputs, co
   fixture::ScreenFixtureOptions options;
   if (profile_ == "live-screen-permission") options.delay = fixture::PortalStep::Start;
   if (profile_ == "live-screen-dma") {
+   monitor_.stationary = false;
+   monitor_.sequence_marker = true;
+   monitor_.rate = dma_rate;
+   monitor_.width = 2560;
+   monitor_.height = 1440;
    CUdevice device{};
    char pci[32]{};
    REQUIRE(cuInit(0) == CUDA_SUCCESS);
@@ -646,7 +651,7 @@ WaylandSession::WaylandSession(std::shared_ptr<PreparedWaylandInputs> inputs, co
    REQUIRE(cuDeviceGetPCIBusId(pci, sizeof(pci), device) == CUDA_SUCCESS);
    monitor_.render_node = fixture::monitor_render_node(pci);
    if (monitor_.render_node.empty()) {
-    append_acceptance_record(acceptance_log, {{"event", "acceptance.screen.capability"}, {"pci", pci}, {"reason", "no matching DRM render node"}});
+    append_acceptance_record(acceptance_log, {{"event", "acceptance.screen.capability"}, {"pci", pci}, {"selected_rate",{dma_rate.numerator,dma_rate.denominator}}, {"reason", "no matching DRM render node"}});
     SKIP("CUDA device has no matching DRM render node for the DMA-BUF producer");
    }
   }
@@ -655,7 +660,7 @@ WaylandSession::WaylandSession(std::shared_ptr<PreparedWaylandInputs> inputs, co
   try {
    screen_ = std::make_unique<fixture::ScreenCaptureFixture>(std::move(options));
   } catch (const fixture::FixtureDmaUnavailable& unavailable) {
-   append_acceptance_record(acceptance_log, {{"event", "acceptance.screen.capability"}, {"render_node", monitor_.render_node}, {"reason", unavailable.what()}});
+   append_acceptance_record(acceptance_log, {{"event", "acceptance.screen.capability"}, {"render_node", monitor_.render_node}, {"selected_rate",{dma_rate.numerator,dma_rate.denominator}}, {"reason", unavailable.what()}});
    SKIP(unavailable.what());
   }
  }
@@ -718,14 +723,15 @@ void WaylandSession::ConsumeRecords(const bool final) {
   native.join_gallery_publication(generation, evidence.slots);
  }
 }
-int WaylandSession::PollEvents(std::array<pollfd, 4U>& events) const {
+int WaylandSession::PollEvents(std::array<pollfd, 5U>& events) const {
  events = {{
   {.fd = process_->pidfd(), .events = POLLIN, .revents = 0},
   {.fd = notifications_->descriptor(), .events = POLLIN, .revents = 0},
   {.fd = process_->control_fd(), .events = POLLIN, .revents = 0},
   {.fd = deadline.get(), .events = POLLIN, .revents = 0},
+  {.fd = screen_ ? screen_->measurement_fd() : -1, .events = POLLIN, .revents = 0},
  }};
- // CLEANUP-IGNORE: Wayland waits on its own four descriptors and returns status; subprocess capture has different failure policy.
+ // CLEANUP-IGNORE: Wayland waits on its own artifact and control descriptors and returns status; subprocess capture has different failure policy.
  const int ready = mmltk::common::io::poll_descriptors(events);
  return ready;
 }
@@ -755,7 +761,7 @@ void WaylandSession::RunWorkflows() {
    progress = browser.phase_progress_revision;
    work_progress = browser.work_progress_revision;
    const bool preparing =
-    profile_.starts_with("live-screen") && (browser.phase_progress_name.contains("Onnx") || browser.phase_progress_name.contains("TensorRt") || browser.phase_progress_name.contains("Center"));
+    profile_.starts_with("live-screen") && (browser.phase_progress_name.contains("Native") || browser.phase_progress_name.contains("Onnx") || browser.phase_progress_name.contains("TensorRt") || browser.phase_progress_name.contains("Center"));
    const bool chooser = profile_ == "live-screen-host" && browser.phase_progress_name.contains("Initial");
    arm_timerfd(deadline.get(),
     chooser                                   ? std::chrono::seconds{120}
@@ -764,7 +770,7 @@ void WaylandSession::RunWorkflows() {
                                               : kWaylandInteractionDeadline,
     "workflow phase progress");
   }
-  std::array<pollfd, 4U> waits;
+  std::array<pollfd, 5U> waits;
   const int ready = PollEvents(waits);
   REQUIRE(ready >= 0);
   if (waits[1].revents) notifications_->consume();
@@ -789,7 +795,12 @@ void WaylandSession::RunWorkflows() {
    REQUIRE(event->generation == scenario_sequence_);
    using Kind = mmltk::controller::contracts::IntegrationControlKind;
    const auto kind = static_cast<Kind>(event->slot);
-   if (kind == Kind::ArtifactMutationRequested && screen_) {
+   if (kind == Kind::ArtifactMutationRequested && profile_ == "live-screen-dma") {
+    REQUIRE(event->compiled_index == 0);
+    REQUIRE(screen_->observations().dma);
+    screen_->begin_measurement();
+    arm_timerfd(deadline.get(), kWaylandWorkDeadline, "fixed-cadence screen production interval");
+   } else if (kind == Kind::ArtifactMutationRequested && screen_) {
     REQUIRE(event->compiled_index == 0);
     if (profile_ == "live-screen-permission") {
      REQUIRE(screen_->wait_for(backend::media::capture::test_support::PortalStep::Start));
@@ -837,6 +848,10 @@ void WaylandSession::RunWorkflows() {
    } else {
     REQUIRE(kind == Kind::Progress);
    }
+  }
+  if (waits[4].revents & POLLIN) {
+   screen_audit_.record_window(screen_->finish_measurement());
+   REQUIRE(process.command_explore(static_cast<std::uint8_t>(ExploreAcceptanceGate::ControlCommand::ArtifactMutationReady)));
   }
   if (waits[0].revents || waits[3].revents) {
    ConsumeRecords();
@@ -986,7 +1001,7 @@ void WaylandSession::RunWorkflows() {
  CHECK_FALSE(native.worker_failed);
  CHECK_FALSE(browser_failed_);
  if (profile_.starts_with("live-screen")) {
-  screen_audit_.read_application(screen_log_, profile_ == "live-screen" || profile_ == "live-screen-masks" ? &monitor_ : nullptr);
+  screen_audit_.read_application(screen_log_, profile_ == "live-screen" || profile_ == "live-screen-masks" || profile_ == "live-screen-dma" ? &monitor_ : nullptr);
   screen_audit_.check(profile_, acceptance_log, surface_audit, monitor_, screen_ ? screen_->observations() : backend::media::capture::test_support::ScreenFixtureObservations{});
  }
 }
@@ -1334,7 +1349,7 @@ void WaylandSession::RunScenario(const std::string& viewer_scenario, const bool 
    process.terminate();
    FAIL("workspace Wayland browser terminal evidence is incomplete");
   }
-  std::array<pollfd, 4U> descriptors;
+  std::array<pollfd, 5U> descriptors;
   const int ready = PollEvents(descriptors);
   if (ready < 0) {
    std::cerr << "workspace-wayland failed to poll product evidence: " << std::strerror(errno);

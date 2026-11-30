@@ -23,12 +23,17 @@ struct MonitorPattern final {
  unsigned inset = 0;
  InvalidLayout invalid = InvalidLayout::None;
  FixtureFormats offers = FixtureFormats::Packed;
- // An absolute DRM render node requests an actual linear XRGB8888 DMA-BUF.
+ // An absolute DRM render node requests an actual GPU-rendered DMA-BUF.
  std::string render_node{};
  // Large uniform cells survive preview fitting and GPU texture filtering.
  bool tiled = false;
  SourceRate rate{60000, 1001};
  bool variable_rate{};
+ bool sequence_marker{};
+ std::array<unsigned, 2> marker_position() const { return {width / 2 + (width > 8 ? 2U : 0U), height / 2 + (height > 8 ? 2U : 0U)}; }
+ static std::array<std::uint8_t, 3> marker_color(std::uint64_t sequence) {
+  return {static_cast<std::uint8_t>(sequence), static_cast<std::uint8_t>(sequence >> 8), static_cast<std::uint8_t>(sequence >> 16)};
+ }
  std::array<std::uint8_t, 3> pixel(unsigned x, unsigned y) const { return tiled ? bgr(17 * (x / 32) + 5, 13 * (y / 32) + 7) : bgr(x, y); }
  static std::array<std::uint8_t, 4> rgba(unsigned x, unsigned y) {
   const auto color = bgr(x, y);
@@ -47,11 +52,21 @@ struct ScreenFixtureOptions final {
  std::string remote_error{};
  bool invalid_fd_index = false;
 };
+struct ScreenProductionWindow final {
+ struct Frame { std::uint64_t sequence{}, produced_ns{}, tick{}; };
+ // A leading sample and one subsequent tick delimit 300 complete source periods.
+ std::array<Frame, 302> frames{};
+ SourceRate rate{};
+ unsigned width{}, height{};
+ std::uint64_t modifier{}, allocations_before{}, allocations_after{};
+};
 struct ScreenFixtureObservations final {
  std::array<unsigned, 4> calls{};
  unsigned request_closes{}, session_closes{}, monitor_selections{};
  std::uint64_t published{}, recycled{};
  bool dma{}, targeted_by_serial{}, producer_registered{};
+ std::uint64_t modifier{}, allocations{};
+ unsigned planes{};
 };
 std::string monitor_render_node(std::string pci_address);
 class ScreenCaptureFixture final {
@@ -66,6 +81,9 @@ public:
  std::uint64_t submissions(int borrowed_fd) const;
  bool wait_for_recycle(std::chrono::milliseconds timeout = std::chrono::seconds(5)) const;
  bool wait_for_close(std::chrono::milliseconds timeout = std::chrono::seconds(5)) const;
+ void begin_measurement();
+ int measurement_fd() const;
+ ScreenProductionWindow finish_measurement();
  void resume();
  void change(MonitorPattern);
  void remove_source();

@@ -1,5 +1,7 @@
 #include "detail/screen_frame_transfer.h"
 #include "detail/screen_transfer_cuda.h"
+#include "src/common/system/time_utils.h"
+#include "src/backend/media/capture/screen_dma_attributes.h"
 #include "src/frameworks/gpu/cuda/terminal_cuda_retirement_owner.h"
 #include "src/frameworks/gpu/memory/pinned_host_buffer.h"
 #define GL_GLEXT_PROTOTYPES
@@ -14,6 +16,7 @@
 #include <cstring>
 #include <cstdio>
 #include <limits>
+#include <optional>
 #include <stdexcept>
 #include <string>
 #include <utility>
@@ -151,6 +154,14 @@ struct ScreenFrameTransfer::Impl {
  GLuint candidate_texture{};
  cudaTextureObject_t reader{};
  cudaEvent_t done{};
+ std::optional<ScreenTransferTiming> timing;
+ std::array<cudaEvent_t, 4> timing_events{};
+ bool timing_recorded{};
+ void stamp(unsigned index, cudaStream_t stream) {
+  if (!timing_recorded) return;
+  auto& event = timing_events[index];
+  if ((!event && cudaEventCreate(&event) != cudaSuccess) || cudaEventRecord(event, stream) != cudaSuccess) timing_recorded = false;
+ }
  ScreenCopyTarget target{};
  bool pending{}, recorded{}, mapped{}, drew{};
  bool release_failed{};
@@ -252,6 +263,7 @@ struct ScreenFrameTransfer::Impl {
  }
  Status resize(unsigned w, unsigned h, std::stop_token withdrawn) {
   if (w <= width && h <= height && graphics) return {};
+  const auto allocating = common::logging::enabled(spdlog::level::trace) ? common::system::steady_clock_now_ns() : 0;
   glGenTextures(1, &candidate_texture);
   glBindTexture(GL_TEXTURE_2D, candidate_texture);
   glTexImage2D(GL_TEXTURE_2D, 0, GL_RGBA8, w, h, 0, GL_RGBA, GL_UNSIGNED_BYTE, nullptr);
@@ -314,6 +326,10 @@ struct ScreenFrameTransfer::Impl {
   destination = std::exchange(candidate_texture, 0);
   width = w;
   height = h;
+  if (allocating) common::logging::observe("live", spdlog::level::trace, [&](auto& log) {
+   log.trace(R"({{"event":"live.screen.ingress_allocated","storage":"registered_gl","extent":[{},{}],"slots":1,"started_ns":{},"allocated_ns":{}}})",
+    w, h, allocating, common::system::steady_clock_now_ns());
+  });
   return {};
  }
  Status prepare_pages(std::size_t required, std::stop_token withdrawn) {
@@ -383,31 +399,8 @@ struct ScreenFrameTransfer::Impl {
  }
  Status draw(const ScreenFrame& frame, imaging::VisualRegion crop, const Sampling& map) {
   const auto& dst = *target.allocation;
-  constexpr std::array fd{EGL_DMA_BUF_PLANE0_FD_EXT, EGL_DMA_BUF_PLANE1_FD_EXT, EGL_DMA_BUF_PLANE2_FD_EXT, EGL_DMA_BUF_PLANE3_FD_EXT};
-  constexpr std::array offset{EGL_DMA_BUF_PLANE0_OFFSET_EXT, EGL_DMA_BUF_PLANE1_OFFSET_EXT, EGL_DMA_BUF_PLANE2_OFFSET_EXT, EGL_DMA_BUF_PLANE3_OFFSET_EXT};
-  constexpr std::array pitch{EGL_DMA_BUF_PLANE0_PITCH_EXT, EGL_DMA_BUF_PLANE1_PITCH_EXT, EGL_DMA_BUF_PLANE2_PITCH_EXT, EGL_DMA_BUF_PLANE3_PITCH_EXT};
-  constexpr std::array low{EGL_DMA_BUF_PLANE0_MODIFIER_LO_EXT, EGL_DMA_BUF_PLANE1_MODIFIER_LO_EXT, EGL_DMA_BUF_PLANE2_MODIFIER_LO_EXT, EGL_DMA_BUF_PLANE3_MODIFIER_LO_EXT};
-  constexpr std::array high{EGL_DMA_BUF_PLANE0_MODIFIER_HI_EXT, EGL_DMA_BUF_PLANE1_MODIFIER_HI_EXT, EGL_DMA_BUF_PLANE2_MODIFIER_HI_EXT, EGL_DMA_BUF_PLANE3_MODIFIER_HI_EXT};
-  std::array<EGLint, 48> attributes{};
-  std::size_t n{};
-  auto add = [&](int key, int value) {
-   attributes[n++] = key;
-   attributes[n++] = value;
-  };
-  add(EGL_WIDTH, frame.geometry.buffer_width);
-  add(EGL_HEIGHT, frame.geometry.buffer_height);
-  add(EGL_LINUX_DRM_FOURCC_EXT, frame.format.fourcc);
-  for (unsigned i = 0; i < frame.plane_count; ++i) {
-   const auto& p = frame.planes[i];
-   add(fd[i], p.fd);
-   add(offset[i], p.offset);
-   add(pitch[i], p.stride);
-   if (frame.format.modifier != DRM_FORMAT_MOD_INVALID) {
-    add(low[i], static_cast<int>(frame.format.modifier));
-    add(high[i], static_cast<int>(frame.format.modifier >> 32));
-   }
-  }
-  attributes[n] = EGL_NONE;
+  if (timing) timing->import_begin = common::system::steady_clock_now_ns();
+  const auto attributes = capture::screen_dma_attributes(frame);
   glBindTexture(GL_TEXTURE_2D, input);
   glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MIN_FILTER, GL_NEAREST);
   glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MAG_FILTER, GL_NEAREST);
@@ -426,6 +419,7 @@ struct ScreenFrameTransfer::Impl {
   }
   imported = EGL_NO_IMAGE_KHR;
   if (binding != GL_NO_ERROR) return graphics_error("bind screen DMA-BUF to 2D texture", binding, binding == GL_INVALID_OPERATION ? StatusCode::kUnsupported : StatusCode::kCudaError);
+  if (timing) timing->imported = common::system::steady_clock_now_ns();
   glBindFramebuffer(GL_FRAMEBUFFER, framebuffer);
   glDisable(GL_DITHER);
   glViewport(0, 0, target.width, target.height);
@@ -441,9 +435,18 @@ struct ScreenFrameTransfer::Impl {
   if (auto error = glGetError(); error != GL_NO_ERROR) return graphics_error("draw sampled screen to output framebuffer", error);
   // The producer and EGL use implicit DMA-BUF fences. CUDA mapping orders the
   // consuming stream after the GL draw. No explicit-sync metadata is negotiated.
+  if (timing) {
+   timing->drawn = common::system::steady_clock_now_ns();
+   timing_recorded = true;
+   stamp(0, dst.stream);
+  }
   pending = true;
   auto s = checked(cudaGraphicsMapResources(1, &graphics, dst.stream), "map screen GL storage");
   if (!s.ok()) return s;
+  if (timing) {
+   timing->mapped = common::system::steady_clock_now_ns();
+   stamp(1, dst.stream);
+  }
   mapped = true;
   cudaArray_t array{};
   s = checked(cudaGraphicsSubResourceGetMappedArray(&array, graphics, 0, 0), "access screen array");
@@ -457,11 +460,19 @@ struct ScreenFrameTransfer::Impl {
   if (!s.ok()) return s;
   s = checked(pack_screen_bgr(reader, dst.bgr, dst.pitch, target.width, target.height, dst.stream), "pack screen BGR");
   if (!s.ok()) return s;
+  if (timing) {
+   timing->packed = common::system::steady_clock_now_ns();
+   stamp(2, dst.stream);
+  }
   s = checked(cudaGraphicsUnmapResources(1, &graphics, dst.stream), "unmap screen GL storage");
   mapped = !s.ok();
+  if (timing && s.ok()) {
+   timing->unmapped = common::system::steady_clock_now_ns();
+   stamp(3, dst.stream);
+  }
   return s;
  }
- Status settle(Status* rejected = nullptr) {
+ Status settle(Status* rejected = nullptr, ScreenTransferTiming* observation = nullptr) {
   Status status{};
   if (pending) status = checked(recorded ? cudaEventSynchronize(done) : cudaStreamSynchronize(target.allocation->stream), "settle screen transfer");
   // A remaining unmap uses the issuing stream. Otherwise the destination is
@@ -505,6 +516,17 @@ struct ScreenFrameTransfer::Impl {
    if (!completed.reject_dma(*rejected)) *rejected = {StatusCode::kNotRunning, "screen source closed during input rejection: " + rejected->message};
   } else if (recorded)
    completed.confirm_transfer();
+  if (timing && observation && recorded) {
+   if (timing_recorded) {
+    for (unsigned i = 0; i < timing->cuda_ms.size(); ++i) {
+     float elapsed{};
+     if (cudaEventElapsedTime(&elapsed, timing_events[i], timing_events[i + 1]) == cudaSuccess) timing->cuda_ms[i] = elapsed;
+    }
+   }
+   *observation = *timing;
+  }
+  timing.reset();
+  timing_recorded = false;
   pending = false;
   recorded = false;
   return {};
@@ -532,6 +554,12 @@ struct ScreenFrameTransfer::Impl {
    status = checked(static_cast<cudaError_t>(pinned->ReleaseSettled()), "release settled screen pages");
    if (!status.ok()) return status;
    pinned.reset();
+  }
+  for (auto& event : timing_events) {
+   if (!event) continue;
+   status = checked(cudaEventDestroy(event), "release screen timing event");
+   if (!status.ok()) return status;
+   event = nullptr;
   }
   if (done) {
    status = checked(cudaEventDestroy(done), "release screen completion event");
@@ -589,9 +617,9 @@ const std::vector<capture::ScreenDmaFormat>& ScreenFrameTransfer::dma_formats() 
  static const std::vector<capture::ScreenDmaFormat> empty;
  return impl_ ? impl_->formats : empty;
 }
-capture::Status ScreenFrameTransfer::settle() {
+capture::Status ScreenFrameTransfer::settle(ScreenTransferTiming* timing) {
  if (!impl_) return failure_;
- auto status = impl_->settle();
+ auto status = impl_->settle(nullptr, timing);
  if (!status.ok()) quarantine(status);
  return status;
 }
@@ -630,6 +658,7 @@ capture::Status ScreenFrameTransfer::submit(capture::ScreenFrameLease lease, ima
  impl_->last_error = cudaSuccess;
  Status status;
  impl_->held = std::move(lease);
+ if (common::logging::enabled(spdlog::level::trace)) impl_->timing.emplace();
  if (frame.neutral) {
   impl_->pending = true;
   status = impl_->checked(cudaMemset2DAsync(storage.bgr, storage.pitch, 0, static_cast<std::size_t>(target.width) * 3, target.height, storage.stream), "publish neutral screen");
