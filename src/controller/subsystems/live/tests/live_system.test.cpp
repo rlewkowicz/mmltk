@@ -16,6 +16,7 @@
 #include <atomic>
 #include <condition_variable>
 #include "src/controller/subsystems/live/live_analysis_configuration.h"
+#include "src/backend/models/rfdetr/core/class_artifact.h"
 #include "src/controller/subsystems/system/model_system.h"
 #include "src/controller/services/settings/settings_system.h"
 #include "src/controller/services/settings/settings_store.h"
@@ -196,9 +197,11 @@ struct ControlledLiveCapture final {
  std::function<void()> after_capture;
  std::function<void(std::shared_ptr<const LiveAnalysisConfiguration>, std::stop_token)> on_start;
  std::function<void(std::shared_ptr<const LiveAnalysisConfiguration>)> on_replace;
+ std::function<void(LiveCaptureFacts&)> observe_capture;
  std::atomic_uint rate_sets{};
  std::atomic<backend::media::capture::SourceRate> applied_rate{};
  std::atomic_bool model_failed{false};
+ std::atomic_uint64_t ready_generation{};
  std::atomic_size_t stops{0};
  mmltk::backend::media::capture::Status stop_status = mmltk::backend::media::capture::Status::Ok();
  std::function<void(media::LiveAnalysisProduct&, std::uint64_t)> fill_analysis;
@@ -220,7 +223,18 @@ class ControlledLiveAlgorithm : public CameraTestAlgorithm {
 public:
  void SetRateCap(backend::media::capture::SourceRate cap) override {state_->applied_rate = cap; ++state_->rate_sets;}
  void ReplaceModel(std::shared_ptr<const LiveAnalysisConfiguration> next) override { if (state_->on_replace) state_->on_replace(std::move(next)); }
- LiveModelState ModelState() const override { return state_->model_failed ? LiveModelState{LiveModelPhase::Failed, "provider admission failed"} : LiveModelState{}; }
+ LiveModelState ModelState() const override {
+  if (state_->model_failed) return {LiveModelPhase::Failed, "provider admission failed"};
+  const auto generation = state_->ready_generation.load();
+  return generation ? LiveModelState{.phase=LiveModelPhase::Ready, .generation=generation} : LiveModelState{};
+ }
+ std::optional<LiveCaptureFacts> CaptureFacts() const override {
+  auto facts = CameraTestAlgorithm::CaptureFacts();
+  std::function<void(LiveCaptureFacts&)> observe;
+  { std::scoped_lock lock(state_->mutex); observe = state_->observe_capture; }
+  if (facts && observe) observe(*facts);
+  return facts;
+ }
  explicit ControlledLiveAlgorithm(std::shared_ptr<ControlledLiveCapture> state) : state_(std::move(state)) {}
  void Start(const LiveStart& request, std::shared_ptr<const LiveAnalysisConfiguration> configuration, std::stop_token stop) override {
   CameraTestAlgorithm::Start(request, configuration, stop);
@@ -234,7 +248,9 @@ public:
   ++state_->acquisitions;
   const bool ready = state_->available.exchange(false, std::memory_order_acq_rel);
   state_->changed.Advance();
-  return ready ? CameraTestAlgorithm::AcquireOutput(observed_screen_frame) : std::nullopt;
+  auto output = ready ? CameraTestAlgorithm::AcquireOutput(observed_screen_frame) : std::nullopt;
+  if (output && !state_->model_failed) output->model_generation = state_->ready_generation.load();
+  return output;
  }
  bool Capture(mmltk::frameworks::gpu::ImagePlaneView target, mmltk::frameworks::gpu::ImagePlaneView semantic, std::uintptr_t, mmltk::backend::media::live::LiveAnalysisProduct& analysis,
   std::stop_token) override {
@@ -267,14 +283,27 @@ private:
  std::shared_ptr<ControlledLiveCapture> state_;
 };
 TEST_CASE("Live installs its own selection during capture and cancels partial starts without replacing retained products") {
+ using backend::models::rfdetr::ClassArtifactAdmission;
+ using backend::models::rfdetr::ModelTask;
+ std::atomic<testsupport::TestGate*> hold_acquisition{};
  class PreparedModel final : public ModelRuntime {
  public:
+  explicit PreparedModel(std::atomic<testsupport::TestGate*>& hold) : hold_(hold) {}
   ModelArtifactAdmission Acquire(
-   const contracts::ModelSelectionKey&, const std::filesystem::path& artifact, int, std::stop_token, const std::function<void(const contracts::ModelProgress&)>&) override {
-   return {.artifact = artifact.string()};
+   const contracts::ModelSelectionKey& key, const std::filesystem::path& artifact, int, std::stop_token, const std::function<void(const contracts::ModelProgress&)>&) override {
+   if (key.workflow != contracts::FeatureId::Live) return {.artifact = artifact.string()};
+   if (auto* gate = hold_.exchange(nullptr)) gate->receipt().ArriveAndWait();
+   return {.artifact=artifact.string(), .task=artifact.filename() == "independent-live.onnx" ? ModelTask::Keypoints : ModelTask::Segmentation,
+    .proof=std::make_shared<ClassArtifactAdmission>(artifact)};
   }
+ private:
+  std::atomic<testsupport::TestGate*>& hold_;
  };
  mmltk::testsupport::ScopedTempDir root{"live-admitted-settings"};
+ const auto original = (root.path() / "independent-live.onnx").string();
+ const auto replacement = (root.path() / "replacement.onnx").string();
+ testsupport::write_text_file(original, "first selected model");
+ testsupport::write_text_file(replacement, "second selected model");
  auto draft = contracts::default_gui_settings_state();
  draft.workflows.predict.model_source = contracts::ModelSelectionSource::Custom;
  draft.workflows.predict.model_input = contracts::ModelArtifactInputKind::Onnx;
@@ -283,14 +312,14 @@ TEST_CASE("Live installs its own selection during capture and cancels partial st
  draft.workflows.predict.request.threshold = .25F;
  draft.workflows.live.model_source = contracts::ModelSelectionSource::Custom;
  draft.workflows.live.model_input = contracts::ModelArtifactInputKind::Onnx;
- draft.workflows.live.request.onnx_path = "/tmp/independent-live.onnx";
+ draft.workflows.live.request.onnx_path = original;
  draft.workflows.live.engine = backend::models::rfdetr::InferenceArtifactKind::Onnx;
  const services::SettingsLocation location{(root.path() / "settings.json").string()};
  REQUIRE(services::SettingsStore::save(location.value(), draft, 1).succeeded());
  SettingsSystem settings;
  REQUIRE(settings.Load(location).applied());
  EventGate events;
- ModelSystem model{settings, [] { return std::make_unique<PreparedModel>(); }, [&](ModelSystem::event_type) { events.Advance(); }};
+ ModelSystem model{settings, [&] { return std::make_unique<PreparedModel>(hold_acquisition); }, [&](ModelSystem::event_type) { events.Advance(); }};
  const auto prepare = [&] {
   static_cast<void>(model.Select({.workflow = contracts::FeatureId::Predict}));
   REQUIRE(events.Wait([&] { return !model.snapshot().active; }));
@@ -304,12 +333,29 @@ TEST_CASE("Live installs its own selection during capture and cancels partial st
  std::stop_token admitted_stop;
  std::atomic_bool entered{false}, failed{false};
  std::atomic_uint replacements{};
+ std::atomic_uint64_t capture_generation{};
+ std::mutex observation_mutex;
+ std::optional<LiveSnapshot> first_capture_change;
+ state->observe_capture = [capture = state.get(), &capture_generation](LiveCaptureFacts& facts) {
+  if (const auto generation = capture_generation.load()) {
+   facts.cadence.negotiated = {60, 1};
+   capture->ready_generation = generation;
+  }
+ };
+ state->fill_analysis = [capture = state.get()](media::LiveAnalysisProduct& product, std::uint64_t value) {
+  if (capture->ready_generation && !capture->model_failed) {
+   LiveAnalysisFixture::RuntimeAnnotation region{.source_region = {0, 0, 4, 3}};
+   region.count.SetKnown(0, 0);
+   LiveAnalysisFixture::DeliverAnnotations(product, {1, value}, std::span{&region, 1});
+  }
+ };
  state->on_start = [&](auto, std::stop_token stop) {
   { std::lock_guard lock(admitted_mutex); admitted_stop = stop; }
   entered = true;
   events.Advance();
  };
  state->on_replace = [&](auto configuration) {
+  state->ready_generation = 0;
   { std::lock_guard lock(admitted_mutex); admitted = std::move(configuration); }
   ++replacements;
   events.Advance();
@@ -318,6 +364,10 @@ TEST_CASE("Live installs its own selection during capture and cancels partial st
   kDevice, RuntimeFactory(0, backend, mmltk::frameworks::gpu::ImageProductLayout::CleanAndSemantic, [state] { return std::make_unique<ControlledLiveAlgorithm>(state); }, 2),
   [&](LiveSystem::event_type event) {
   if (std::holds_alternative<LiveFailed>(event)) failed = true;
+  if (const auto* change = std::get_if<LiveChanged>(&event); change && change->snapshot.capture.cadence.negotiated == backend::media::capture::SourceRate{60, 1}) {
+   std::lock_guard lock(observation_mutex);
+   if (!first_capture_change) first_capture_change = change->snapshot;
+  }
   events.Advance();
  }, {}, &settings, &model
  };
@@ -327,7 +377,7 @@ TEST_CASE("Live installs its own selection during capture and cancels partial st
   REQUIRE(events.Wait([&] { return entered.load(); }));
  };
  const auto stop = [&] {
-  static_cast<void>(live.Stop());
+  CHECK_FALSE(live.Stop().admitted_model);
   REQUIRE(events.Wait([&] { return !live.snapshot().running && !live.snapshot().cancellation_requested; }));
  };
  const auto edit = [&](std::string path, mmltk::frameworks::serialization::wire::FlatValue value) {
@@ -347,6 +397,9 @@ TEST_CASE("Live installs its own selection during capture and cancels partial st
  }
  edit("workflows.live.enable_model", true);
  REQUIRE(events.Wait([&]{ return replacements == 1; }));
+ const auto current_configuration = [&] { std::lock_guard lock(admitted_mutex); return admitted; };
+ REQUIRE(current_configuration()->prepare({}, {}).proof);
+ state->ready_generation = 4;
  state->Offer();
  REQUIRE(events.Wait([&] { return live.snapshot().completed_frames == 2; }));
  const auto retained = live.snapshot();
@@ -361,12 +414,47 @@ TEST_CASE("Live installs its own selection during capture and cancels partial st
  {
   std::scoped_lock lock(admitted_mutex);
   REQUIRE(admitted);
-  CHECK(admitted->model.selection.artifact == "/tmp/independent-live.onnx");
+  CHECK(admitted->model.selection.artifact == original);
   CHECK(admitted->model.selection.key.workflow == contracts::FeatureId::Live);
   CHECK(replacements == 1);
   CHECK(state->rate_sets == 1);
   CHECK_FALSE(admitted_stop.stop_requested());
  }
+ const auto ready = [&](std::uint64_t generation) {
+  state->ready_generation = generation;
+  live.SettingsChanged();
+  LiveSnapshot snapshot;
+  REQUIRE(events.Wait([&] {
+   snapshot = live.snapshot();
+   return snapshot.admitted_model && snapshot.admitted_model->generation == generation;
+  }));
+  REQUIRE(snapshot.model_phase == LiveModelPhase::Ready);
+  return *snapshot.admitted_model;
+ };
+ const auto first_ready = ready(4);
+ CHECK(first_ready.model == current_configuration()->model);
+ CHECK(first_ready.task == ModelTask::Keypoints);
+ CHECK_FALSE(first_ready.has_masks);
+ CHECK_FALSE(first_ready.has_keypoints);
+ const auto original_image = live.ImageSnapshot(retained.frame);
+ REQUIRE(original_image);
+ REQUIRE(original_image->analyzed);
+ CHECK(original_image->model_generation == 4);
+ capture_generation = 5;
+ live.SettingsChanged();
+ REQUIRE(events.Wait([&] { std::lock_guard lock(observation_mutex); return first_capture_change.has_value(); }));
+ {
+  std::lock_guard lock(observation_mutex);
+  REQUIRE(first_capture_change->admitted_model);
+  CHECK(first_capture_change->admitted_model->generation == 5);
+  CHECK(first_capture_change->admitted_model->task == first_ready.task);
+  CHECK(first_capture_change->frame == retained.frame);
+ }
+ const auto old_image = live.ImageSnapshot(retained.frame);
+ REQUIRE(old_image);
+ CHECK(old_image->model_generation == 4);
+ CHECK(read.valid());
+ capture_generation = 0;
  stop();
  {
   std::scoped_lock lock(admitted_mutex);
@@ -380,11 +468,12 @@ TEST_CASE("Live installs its own selection during capture and cancels partial st
  REQUIRE(events.Wait([&]{ return live.snapshot().completed_frames > retained.completed_frames; }));
  CHECK(live.snapshot().running);
  CHECK(live.snapshot().model_phase == LiveModelPhase::Failed);
+ CHECK_FALSE(live.snapshot().admitted_model);
  stop();
  const auto last_raw = live.snapshot();
  {
   std::scoped_lock lock(admitted_mutex);
-  CHECK(admitted->model.selection.artifact == "/tmp/independent-live.onnx");
+  CHECK(admitted->model.selection.artifact == original);
   CHECK(model.selection().key.workflow == contracts::FeatureId::Predict);
  }
  CHECK(read.valid());
@@ -405,10 +494,27 @@ TEST_CASE("Live installs its own selection during capture and cancels partial st
  CHECK(live.snapshot().frame == last_raw.frame);
  CHECK(live.snapshot().document == last_raw.document);
  state->on_start = {};
- edit("workflows.live.request.onnx_path", mmltk::frameworks::serialization::wire::FlatValue::text("/tmp/replacement.onnx", mmltk::frameworks::reflection::kMaximumPathBytes).value());
+ const auto select_model = [&](const std::string& path) {
+  edit("workflows.live.request.onnx_path", mmltk::frameworks::serialization::wire::FlatValue::text(path, mmltk::frameworks::reflection::kMaximumPathBytes).value());
+ };
+ select_model(replacement);
  start_camera_frame(live, *state, {7,3});
- REQUIRE(events.Wait([&] { std::lock_guard lock(admitted_mutex); return admitted && admitted->model.selection.artifact == "/tmp/replacement.onnx"; }));
+ REQUIRE(events.Wait([&] { const auto config = current_configuration(); return config && config->model.selection.artifact == replacement; }));
  CHECK(live.snapshot().running);
+ auto obsolete = current_configuration();
+ testsupport::TestGate acquiring{"superseded acquisition"};
+ hold_acquisition = &acquiring;
+ auto late = std::async(std::launch::async, [obsolete]{ return obsolete->prepare({}, {}); });
+ const testsupport::ScopedTestCleanup release([&]{ acquiring.Release(); });
+ REQUIRE(acquiring.WaitEntered(2s));
+ select_model(original);
+ REQUIRE(events.Wait([&]{ return current_configuration() != obsolete; }));
+ REQUIRE(current_configuration()->prepare({}, {}).proof);
+ acquiring.Release();
+ REQUIRE(testsupport::await_test_future(late, "superseded preparation").proof);
+ const auto latest = ready(7);
+ CHECK(latest.model.selection.artifact == original);
+ CHECK(latest.task == ModelTask::Keypoints);
  live.Shutdown();
 }
 TEST_CASE("Live complete frames alternate native output slots without preparation copies") {
@@ -740,13 +846,20 @@ TEST_CASE("Live joins source loss during Stop before selecting the retained crop
  struct Loss {
   testsupport::TestGate joining{"Live source retirement"};
   LiveStopResult result{};
+  std::atomic_bool model_failed{false};
  } loss;
  class Screen final : public ControlledLiveAlgorithm {
  public:
   Screen(std::shared_ptr<ControlledLiveCapture> capture, Loss& loss) : ControlledLiveAlgorithm(std::move(capture)), loss_(loss) {}
   std::optional<LiveCaptureFacts> CaptureFacts() const override { return facts_; }
+  LiveModelState ModelState() const override {
+   return loss_.model_failed ? LiveModelState{LiveModelPhase::Failed, "provider admission failed"} : ControlledLiveAlgorithm::ModelState();
+  }
   backend::media::capture::Status Edit(LiveCropCommand command, std::stop_token) override {
-   if (!std::holds_alternative<media::BeginLiveCrop>(command)) return {StatusCode::kCapacityRefused, "Insufficient registered screen pages"};
+   if (!std::holds_alternative<media::BeginLiveCrop>(command)) {
+    loss_.model_failed = true;
+    return {StatusCode::kCapacityRefused, "Insufficient registered screen pages"};
+   }
    facts_.mode = LiveCaptureMode::Editing;
    return {};
   }
@@ -768,10 +881,13 @@ TEST_CASE("Live joins source loss during Stop before selecting the retained crop
  auto backend = std::make_shared<FakeImageBackend>();
  auto capture = std::make_shared<ControlledLiveCapture>();
  EventGate events;
- std::promise<LiveFailed> refused, failed;
+ std::promise<LiveFailed> refused, model_failed, failed;
  LiveSystem live{
   kDevice, RuntimeFactory(0, backend, mmltk::frameworks::gpu::ImageProductLayout::CleanAndSemantic, [capture, &loss] { return std::make_unique<Screen>(capture, loss); }, 3), [&](auto event) {
-  if (const auto* failure = std::get_if<LiveFailed>(&event)) (failure->snapshot.running ? refused : failed).set_value(*failure);
+  if (const auto* failure = std::get_if<LiveFailed>(&event)) {
+   auto& outcome = !failure->snapshot.running ? failed : failure->detail == "provider admission failed" ? model_failed : refused;
+   outcome.set_value(*failure);
+  }
   events.Advance();
  }
  };
@@ -800,6 +916,12 @@ TEST_CASE("Live joins source loss during Stop before selecting the retained crop
  CHECK(capacity.snapshot.revision > pending.revision);
  CHECK(capacity.snapshot.capture == pending.capture);
  CHECK(capacity.snapshot.frame == preview);
+ CHECK(capacity.snapshot.model_phase == LiveModelPhase::Failed);
+ CHECK_FALSE(capacity.snapshot.admitted_model);
+ const auto provider = testsupport::await_test_promise(model_failed, "coincident Live model failure");
+ CHECK(provider.snapshot.revision > capacity.snapshot.revision);
+ CHECK(provider.snapshot.model_phase == LiveModelPhase::Failed);
+ CHECK(provider.snapshot.frame == preview);
  REQUIRE(live.Stop().cancellation_requested);
  REQUIRE(loss.joining.WaitEntered(2s));
  loss.result.operation = {StatusCode::kStreamError, "selected monitor disconnected"};

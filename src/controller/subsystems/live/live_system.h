@@ -110,8 +110,7 @@ struct LiveSnapshot final {
  LiveCaptureFacts capture{};
  LiveModelPhase model_phase = LiveModelPhase::Disabled;
  contracts::ModelProgress model_progress{};
- std::optional<LiveModelSelection> admitted_model{};
- bool model_masks{}, model_keypoints{};
+ std::optional<LiveReadyModel> admitted_model{};
  bool crop_pending = false;
  std::uint64_t completed_frames = 0U;
  // CLEANUP-IGNORE: Live's frame and typed events are independent declarations, not shared execution.

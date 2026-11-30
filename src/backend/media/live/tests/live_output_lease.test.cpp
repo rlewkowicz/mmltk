@@ -605,6 +605,7 @@ TEST_CASE("Capture advances through provider preparation, slow submission, and r
  REQUIRE(preparing.WaitEntered(std::chrono::seconds(10)));
  auto before = await_output([](auto&,const auto& analysis){return !analysis.analyzed();});
  CHECK(plane.model_state().phase == LiveModelPhase::Preparing);
+ CHECK(plane.model_state().generation == 0);
  preparing.Release();
  REQUIRE(submitting.WaitEntered(std::chrono::seconds(10)));
  auto during = await_output([&](auto& revision,const auto& analysis){return revision.frame.sequence > first.load()+2 && !analysis.analyzed();});
@@ -619,6 +620,8 @@ TEST_CASE("Capture advances through provider preparation, slow submission, and r
  retained.CopyFrom(*analyzed.view().analysis);
  const auto original = analyzed.frame_revision();
  const auto generation = analyzed.view().model_generation;
+ REQUIRE(generation != 0);
+ CHECK(plane.model_state().generation == generation);
  std::move(analyzed).Complete();
  const LiveDisplaySettings display{.confidence=1.0F, .labels=false,.masks=false,.boxes=false,.skeletons=false};
  plane.configure_model(true, display);
@@ -631,14 +634,17 @@ TEST_CASE("Capture advances through provider preparation, slow submission, and r
  auto paused = await_output([&](auto& revision,const auto& analysis){return revision.frame.sequence >= next.load() && !analysis.analyzed();});
  std::move(paused).Complete();
  CHECK(plane.model_state().phase == LiveModelPhase::Disabled);
+ CHECK(plane.model_state().generation == 0);
  plane.configure_model(true, display);
  CHECK(plane.model_state().phase == LiveModelPhase::Ready);
+ CHECK(plane.model_state().generation > generation);
  CHECK(installations == 1);
  CHECK_FALSE(plane.reject_model(generation, "stale display limit"));
  plane.replace_provider([](auto, std::stop_token) -> std::shared_ptr<ml::runtime::AnalysisProvider> { throw std::runtime_error("unavailable replacement"); });
  second.Release();
  REQUIRE(changed.Wait([&]{return plane.model_state().phase == LiveModelPhase::Failed;},std::chrono::seconds(10)));
  CHECK(plane.model_state().error == "unavailable replacement");
+ CHECK(plane.model_state().generation == 0);
  auto fallback = await_output([&](auto& revision,const auto& analysis){return revision.frame.sequence >= next.load() && !analysis.analyzed();});
  std::move(fallback).Complete();
  std::move(before).Complete();
@@ -1175,11 +1181,16 @@ TEST_CASE("Live screen leases preserve one permission and exact preview and crop
  CHECK(signals.analysis == 0);
  LiveCompositeOutputLease final_output;
  SECTION("A stationary monitor recomposes the exact admitted mask without resubmitting or burning clean pixels") {
+  REQUIRE(signals.changed.Wait([&]{ return plane.model_state().phase == LiveModelPhase::Ready; }, std::chrono::seconds(10)));
+  const auto preview_generation = plane.model_state().generation;
+  CHECK(preview.view().model_generation == 0);
   std::move(preview).Complete();
   REQUIRE(plane.edit(LiveCrop{facts.identity,{2,3,32,32}}));
   auto masked = output();
   const auto original = masked.frame_revision().frame;
   const auto generation = masked.view().model_generation;
+  CHECK(generation > preview_generation);
+  CHECK(plane.model_state().generation == generation);
   const auto calls = signals.analysis.load();
   const auto read = [](CUdeviceptr base, std::size_t pitch) {
    std::array<std::uint8_t,4> rgba;

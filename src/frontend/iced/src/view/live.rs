@@ -12,16 +12,15 @@ use iced::widget::{button, column, container, row};
 
 pub(crate) const VIDEO_DEVICE_ID: &str = "live.source.video_device";
 
-fn ready_model<'a>(snapshot: Option<&'a crate::generated::LiveSnapshot>, settings: Option<&crate::generated::GuiSettingsState>) -> Option<&'a crate::generated::LiveSnapshot> {
-    let ready = snapshot.filter(|s| s.running && s.modelphase == LiveModelPhase::Ready)?;
-    let settings = settings?;
-    let admitted = ready.admittedmodel.as_ref()?;
-    (settings.workflows.live.enablemodel && admitted.engine == settings.workflows.live.engine
-        && crate::generated::project_model_settings(settings, crate::generated::FeatureId::Live).as_ref() == Some(&admitted.selection)).then_some(ready)
-}
-
-fn admitted_task(ready: &crate::generated::LiveSnapshot) -> ModelTask {
-    if ready.modelkeypoints { ModelTask::Keypoints } else if ready.modelmasks { ModelTask::Segmentation } else { ModelTask::Detection }
+pub(crate) fn ready_model<'a>(
+    snapshot: &'a crate::generated::LiveSnapshot,
+    settings: &crate::generated::GuiSettingsState,
+) -> Option<&'a crate::generated::LiveReadyModel> {
+    let live = &settings.workflows.live;
+    let ready = snapshot.admittedmodel.as_ref()?;
+    (snapshot.running && !snapshot.cancellationrequested && snapshot.modelphase == LiveModelPhase::Ready
+        && live.enablemodel && ready.model.engine == live.engine
+        && crate::generated::project_model_settings(settings, crate::generated::FeatureId::Live).as_ref() == Some(&ready.model.selection)).then_some(ready)
 }
 
 fn rate_label(rate: &SourceRate) -> String {
@@ -213,13 +212,12 @@ impl Component {
         let apply_rate = parse_rate(&self.custom_rate).filter(|_|settings_edit_available).map(Message::Rate);
         let preset_task = draft.filter(|s| s.modelsource == ModelSelectionSource::Canonical).and_then(|settings| crate::generated::RFDETR_PRESET_CATALOG.iter()
             .find(|preset| preset.presetname.as_ref() == settings.request.presetname).map(|preset| preset.task));
-        let ready = ready_model(model.live_snapshot.as_ref(), settings.draft.as_ref());
-        let admitted_task = ready.map(admitted_task);
-        let masks = ready.map_or(preset_task == Some(ModelTask::Segmentation), |snapshot| snapshot.modelmasks);
-        let skeletons = ready.map_or(preset_task == Some(ModelTask::Keypoints), |snapshot| snapshot.modelkeypoints);
+        let ready = model.live_snapshot.as_ref().zip(settings.draft.as_ref()).and_then(|(state, draft)| ready_model(state, draft));
+        let masks = ready.map_or(preset_task == Some(ModelTask::Segmentation), |ready| ready.hasmasks);
+        let skeletons = ready.map_or(preset_task == Some(ModelTask::Keypoints), |ready| ready.haskeypoints);
         let mut card = crate::view::workflow::model_card::State::from_settings(
             crate::generated::FeatureId::Live, settings.draft.as_ref(), None, settings_edit_available, false, false);
-        card.admitted_task = admitted_task;
+        card.admitted_task = ready.map(|ready| ready.task);
         let engine_choices = crate::generated::INFERENCE_ARTIFACT_KIND_VALUES.iter().fold(row![].spacing(6), |choices, &engine| {
             let (name, id) = match engine {
                 InferenceArtifactKind::Weights => ("Native", "live.engine.native"),
@@ -521,6 +519,9 @@ mod tests {
         rectangle: bool,
         focus_width: bool,
         focused: bool,
+        masks: bool,
+        skeletons: bool,
+        uncertainty: bool,
     }
 
     impl widget::Operation for LiveControls {
@@ -533,6 +534,9 @@ mod tests {
             self.aspect |= id == Some(&widget::Id::from("workflow.workspace.aspect"));
             self.preview |= id == Some(&widget::Id::from(crop_editor::PREVIEW_ID));
             self.rectangle |= id == Some(&widget::Id::from("live.crop.rectangle"));
+            self.masks |= id == Some(&widget::Id::from("live.masks"));
+            self.skeletons |= id == Some(&widget::Id::from("live.keypoints"));
+            self.uncertainty |= id == Some(&widget::Id::from("live.uncertainty"));
         }
 
         fn focusable(
@@ -620,29 +624,51 @@ mod tests {
         card.source = ModelSelectionSource::Custom;
         let mut snapshot = crate::view_model::test_support::screen_editing();
         snapshot.running = true;
-        snapshot.modelkeypoints = true;
         let mut draft = crate::view_model::test_support::bootstrapped().settings_snapshot.unwrap().settingsstate;
         draft.workflows.live.modelsource = ModelSelectionSource::Custom;
         draft.workflows.live.enablemodel = true;
         draft.workflows.live.request.weightspath = "/custom/keypoints.pt".into();
-        snapshot.admittedmodel = Some(crate::generated::LiveModelSelection {
-            selection: crate::generated::project_model_settings(&draft, FeatureId::Live).unwrap(),
-            engine: draft.workflows.live.engine,
+        snapshot.admittedmodel = Some(crate::generated::LiveReadyModel {
+            model: crate::generated::LiveModelSelection {
+                selection: crate::generated::project_model_settings(&draft, FeatureId::Live).unwrap(),
+                engine: draft.workflows.live.engine,
+            },
+            task: ModelTask::Keypoints,
+            generation: 7,
+            hasmasks: false,
+            haskeypoints: false,
         });
         for phase in [LiveModelPhase::Preparing, LiveModelPhase::Ready, LiveModelPhase::Failed] {
             snapshot.modelphase = phase;
-            card.admitted_task = ready_model(Some(&snapshot), Some(&draft)).map(admitted_task);
+            card.admitted_task = ready_model(&snapshot, &draft).map(|ready| ready.task);
             assert_eq!(card.task_summary(detection), if phase == LiveModelPhase::Ready { "Keypoints · Custom artifact" } else { "Custom artifact" });
         }
         snapshot.modelphase = LiveModelPhase::Ready;
         draft.workflows.live.display.confidence = 0.9;
         draft.workflows.live.ratecap.numerator = 30;
-        assert!(ready_model(Some(&snapshot), Some(&draft)).is_some());
+        card.admitted_task = ready_model(&snapshot, &draft).map(|ready| ready.task);
+        assert_eq!(card.admitted_task, Some(ModelTask::Keypoints));
+        card.source = ModelSelectionSource::Canonical;
+        assert!(card.task_summary(detection).starts_with("Keypoints · "));
+
+        let mut model = crate::view_model::test_support::bootstrapped();
+        let component = Component::default();
+        let mut tree = LiveTree::new();
+        let mut settings = crate::view::settings::SettingsModel::default();
+        settings.draft = Some(draft.clone());
+        for (masks, skeletons) in [(false, false), (true, false), (false, true)] {
+            let ready = snapshot.admittedmodel.as_mut().unwrap();
+            ready.hasmasks = masks;
+            ready.haskeypoints = skeletons;
+            model.live_snapshot = Some(snapshot.clone());
+            let controls = tree.visit(component.view(&model, &settings, None, 1280.0), false);
+            assert_eq!((controls.masks, controls.skeletons, controls.uncertainty), (masks, skeletons, skeletons));
+        }
         draft.workflows.live.engine = InferenceArtifactKind::TensorRt;
-        assert!(ready_model(Some(&snapshot), Some(&draft)).is_none());
-        draft.workflows.live.engine = snapshot.admittedmodel.as_ref().unwrap().engine;
+        assert!(ready_model(&snapshot, &draft).is_none());
+        draft.workflows.live.engine = snapshot.admittedmodel.as_ref().unwrap().model.engine;
         draft.workflows.live.request.weightspath = "/replacement.pt".into();
-        assert!(ready_model(Some(&snapshot), Some(&draft)).is_none());
+        assert!(ready_model(&snapshot, &draft).is_none());
     }
 
     #[test]

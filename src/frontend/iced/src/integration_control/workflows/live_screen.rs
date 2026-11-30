@@ -42,6 +42,20 @@ pub(crate) enum Check {
     DerivedAnnotation,
 }
 impl Check {
+    fn engine(self) -> Option<InferenceArtifactKind> {
+        match self {
+            Self::Native => Some(InferenceArtifactKind::Weights),
+            Self::Onnx => Some(InferenceArtifactKind::Onnx),
+            Self::TensorRt => Some(InferenceArtifactKind::TensorRt),
+            _ => None,
+        }
+    }
+
+    fn admits_image(self, ready: &LiveReadyModel, image: &LiveImageMetadata) -> bool {
+        image.analyzed && image.modelgeneration != 0 && image.modelgeneration == ready.generation
+            && self.engine().is_none_or(|engine| ready.model.engine == engine)
+    }
+
     fn preview(self) -> bool {
         matches!(
             self,
@@ -295,20 +309,21 @@ impl State {
                         return Task::none();
                     }
                     if analysis && !check.preview() {
-                        let requires_engine = !matches!(check, Check::Retained | Check::Upscale);
-                        if !image.analyzed || (requires_engine && state.modelphase != LiveModelPhase::Ready) {
-                            return Task::none();
+                        if !image.analyzed { return Task::none(); }
+                        if !matches!(check, Check::Retained | Check::Upscale) {
+                            let Some(draft) = settings.draft.as_ref() else { return Task::none(); };
+                            let Some(ready) = crate::view::live::ready_model(state, draft) else { return Task::none(); };
+                            if !check.admits_image(ready, image) || (masks && !ready.hasmasks) {
+                                return Task::none();
+                            }
+                            if check.engine().is_some() && (!settled || (check != Check::Native && ready.generation <= self.generation)
+                                || (host && (!ready.hasmasks || draft.workflows.live.display.masks != (check != Check::Onnx)))) {
+                                return Task::none();
+                            }
                         }
                     }
-                    if masks && !check.preview() && !state.modelmasks { return Task::none(); }
                     if check == Check::MaskOff && (!settled || !settings.draft.as_ref().is_some_and(|s| !s.workflows.live.display.masks)
                         || self.live_frame.as_ref().is_none_or(|previous| previous.revision >= image.frame.revision)) { return Task::none(); }
-                    if matches!(check, Check::Native | Check::Onnx | Check::TensorRt) {
-                        if host && (!state.modelmasks || !settings.draft.as_ref().is_some_and(|s| s.workflows.live.display.masks == (check != Check::Onnx))) { return Task::none(); }
-                        let expected = match check { Check::Native=>InferenceArtifactKind::Weights, Check::Onnx=>InferenceArtifactKind::Onnx, _=>InferenceArtifactKind::TensorRt };
-                        if !settled || !settings.draft.as_ref().is_some_and(|s|s.workflows.live.engine == expected) ||
-                           image.modelgeneration == 0 || (check != Check::Native && image.modelgeneration <= self.generation) { return Task::none(); }
-                    }
                     if image.analyzed != (analysis && !check.preview())
                         || (full && image.analyzed
                             && !image
@@ -326,7 +341,7 @@ impl State {
                         driver.fail("Crop edit changed the sharing session");
                         return Task::none();
                     }
-                    if matches!(check, Check::Native | Check::Onnx | Check::TensorRt) { self.sampling_generation = image.modelgeneration; }
+                    if check.engine().is_some() { self.sampling_generation = image.modelgeneration; }
                     self.session = capture.identity.session;
                     self.coordinates = capture.identity.generation;
                     self.extent = [capture.sourceextent.width, capture.sourceextent.height];
@@ -773,7 +788,7 @@ impl State {
             return;
         }
         self.retries = 0;
-        if matches!(check, Check::Native | Check::Onnx | Check::TensorRt) { self.generation = self.sampling_generation; }
+        if check.engine().is_some() { self.generation = self.sampling_generation; }
         let full = driver.viewer_scenario == "live-screen";
         driver.phase = phase(match check {
             Check::Initial => Stage::Cancel(Check::Center),
@@ -816,5 +831,32 @@ impl State {
                 return;
             }
         });
+    }
+}
+
+#[cfg(test)]
+#[test]
+fn engine_samples_require_the_completed_image_from_the_admitted_activation() {
+    use crate::view_model::test_support::{bootstrapped, live_image, screen_editing};
+    let mut draft = bootstrapped().settings_snapshot.unwrap().settingsstate;
+    draft.workflows.live.enablemodel = true;
+    let mut snapshot = screen_editing();
+    snapshot.modelphase = LiveModelPhase::Ready;
+    let mut image = live_image(&snapshot, 24, false);
+    image.analyzed = true;
+    for check in [Check::Native, Check::Onnx, Check::TensorRt] {
+        let engine = check.engine().unwrap();
+        draft.workflows.live.engine = engine;
+        snapshot.admittedmodel = Some(LiveReadyModel {
+            model: LiveModelSelection { selection: project_model_settings(&draft, FeatureId::Live).unwrap(), engine },
+            task: ModelTask::Segmentation, generation: 8, hasmasks: true, haskeypoints: false,
+        });
+        let ready = crate::view::live::ready_model(&snapshot, &draft).unwrap();
+        image.modelgeneration = 7;
+        assert!(!check.admits_image(ready, &image));
+        image.modelgeneration = 8;
+        assert!(check.admits_image(ready, &image));
+        let other = if check == Check::Native { Check::Onnx } else { Check::Native };
+        assert!(!other.admits_image(ready, &image));
     }
 }

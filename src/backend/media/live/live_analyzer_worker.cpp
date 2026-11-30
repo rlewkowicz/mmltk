@@ -191,7 +191,13 @@ void LiveAnalyzerWorker::offer(DeviceFrameLease frame) {
  }
  work_.notify_one();
 }
-LiveModelState LiveAnalyzerWorker::state() const { std::lock_guard lock(mutex_); return enabled_ ? state_ : LiveModelState{}; }
+LiveModelState LiveAnalyzerWorker::state() const {
+ std::lock_guard lock(mutex_);
+ if (!enabled_) return {};
+ auto result = state_;
+ if (result.phase == LiveModelPhase::Ready) result.generation = generation_;
+ return result;
+}
 bool LiveAnalyzerWorker::display(std::uint64_t generation, bool publish) {
  std::lock_guard lock(mutex_);
  if (!generation) return !paired_;

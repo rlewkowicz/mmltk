@@ -143,10 +143,7 @@ public:
    if (algorithm == nullptr) throw std::runtime_error("Live capture data plane is unavailable");
    algorithm->SetOutputAvailableSink([this] { static_cast<void>(worker_.NotifyContinuation()); });
    try {
-    if (!stop.stop_requested()) {
-     { std::lock_guard lock(mutex_); installed_.reset(); preparation_progress_ = {}; }
-     algorithm->Start(request, {}, stop);
-    }
+    if (!stop.stop_requested()) algorithm->Start(request, {}, stop);
    } catch (...) {
     static_cast<void>(algorithm->Stop());
     throw;
@@ -162,11 +159,7 @@ public:
   state_.running = true;
   settings_changed_ = true;
   state_.capture = initial_capture;
-  state_.model_phase = LiveModelPhase::Disabled;
-  state_.admitted_model.reset();
-  state_.model_masks = false;
-  state_.model_keypoints = false;
-  state_.model_progress = {};
+  ClearModel();
   state_.crop_pending = false;
   edit_.reset();
   run_stop_ = std::move(next_stop);
@@ -203,6 +196,7 @@ public:
    std::scoped_lock lock(mutex_);
    if (state_.running && !state_.cancellation_requested) {
     state_.cancellation_requested = true;
+    ClearModel();
     if (const auto next = contracts::next_compute_generation(state_.revision)) state_.revision = *next;
     request_stop = true;
     stop = run_stop_;
@@ -241,11 +235,8 @@ public:
    state_.running = false;
    if (failure) state_.capture.mode = LiveCaptureMode::Failed;
    if (retired) { state_.frame = {}; state_.document = {}; }
-   state_.model_phase = LiveModelPhase::Disabled;
-   state_.admitted_model.reset();
-   state_.model_masks = false;
-   state_.model_keypoints = false;
-   state_.model_progress = {};
+   installed_.reset();
+   ClearModel();
    state_.crop_pending = false;
    edit_.reset();
    state_.cancellation_requested = false;
@@ -288,27 +279,40 @@ public:
    if (live.enable_model) {
     next = std::make_shared<LiveAnalysisConfiguration>();
     next->model = {selected, live.engine};
-    next->prepare = [this, current = std::weak_ptr<const LiveAnalysisConfiguration>{next}, model = model_, selected, engine = live.engine, device = settings_.device](backend::ml::runtime::BorrowedCommandStream stream, std::stop_token stop) {
-     if (!model) throw std::runtime_error("Live model acquisition is unavailable");
+    next->prepare = [this, weak = std::weak_ptr<const LiveAnalysisConfiguration>{next}](backend::ml::runtime::BorrowedCommandStream stream, std::stop_token stop) {
+     const auto current = weak.lock();
+     if (!current) throw std::runtime_error("Live model configuration expired");
+     const auto& request = current->model;
+     const auto device = settings_.device;
+     if (!model_) throw std::runtime_error("Live model acquisition is unavailable");
+     const auto current_preparation = [&] {
+      return !stop.stop_requested() && state_.running && !state_.cancellation_requested && current == installed_;
+     };
      const auto progress = [&](const contracts::ModelProgress& value) {
       if (!value.valid()) throw std::runtime_error("Invalid model preparation progress");
       {
        std::scoped_lock lock(mutex_);
-       if (stop.stop_requested() || !state_.running || state_.cancellation_requested || current.lock() != installed_) return;
+       if (!current_preparation()) return;
        preparation_progress_ = value;
       }
       static_cast<void>(worker_.NotifyContinuation());
      };
-     auto acquired = model->Acquire(selected, device, stop, progress);
-     AdmittedModelArtifact input{subsystems::system::ComputeIntentMaterializer::ModelArtifact(selected.key, acquired.artifact), std::move(acquired.proof)};
-     return ExportSystem::Prepare(std::move(input), engine, device, stream, stop, [&](const contracts::ComputeProgress& value) {
+     auto acquired = model_->Acquire(request.selection, device, stop, progress);
+     AdmittedModelArtifact input{subsystems::system::ComputeIntentMaterializer::ModelArtifact(request.selection.key, acquired.artifact), std::move(acquired.proof)};
+     auto prepared = ExportSystem::Prepare(std::move(input), request.engine, device, stream, stop, [&](const contracts::ComputeProgress& value) {
       progress({.stage=contracts::ModelProgressStage::PreparingEngine, .activity=value.status, .completed=value.completed, .total=value.total, .total_known=value.total != 0});
      });
+     {
+      std::lock_guard lock(mutex_);
+      if (current_preparation()) prepared_task_ = acquired.task;
+     }
+     return prepared;
     };
    }
    {
     std::lock_guard lock(mutex_);
     installed_ = next;
+    prepared_task_.reset();
     preparation_progress_ = {};
    }
    algorithm.ReplaceModel(std::move(next));
@@ -323,6 +327,34 @@ public:
 
 private:
  friend class LiveSystem;
+ void ClearModel() {
+  state_.model_phase = LiveModelPhase::Disabled;
+  state_.admitted_model.reset();
+  state_.model_progress = {};
+  prepared_task_.reset();
+  preparation_progress_ = {};
+  model_error_.clear();
+ }
+ bool UpdateModel(const LiveModelState& model) {
+  const bool ready = model.phase == LiveModelPhase::Ready && installed_ && prepared_task_;
+  const auto& admitted = state_.admitted_model;
+  const bool admission_changed = ready
+   ? !admitted || admitted->generation != model.generation || admitted->task != *prepared_task_ ||
+     admitted->has_masks != model.has_masks || admitted->has_keypoints != model.has_keypoints
+   : admitted.has_value();
+  if (!admission_changed && state_.model_phase == model.phase && model_error_ == model.error &&
+      (model.phase != LiveModelPhase::Preparing || state_.model_progress == preparation_progress_)) return false;
+  if (ready) {
+   state_.admitted_model = LiveReadyModel{installed_->model, *prepared_task_, model.generation, model.has_masks, model.has_keypoints};
+  } else {
+   state_.admitted_model.reset();
+   if (model.phase == LiveModelPhase::Failed) prepared_task_.reset();
+  }
+  state_.model_phase = model.phase;
+  state_.model_progress = model.phase == LiveModelPhase::Preparing ? preparation_progress_ : contracts::ModelProgress{};
+  model_error_ = model.error;
+  return true;
+ }
  void RestoreCrop(mmltk::frameworks::gpu::SystemImageRuntime& runtime) {
   if (!retained_crop_.valid()) return;
   runtime.SelectOutput(retained_crop_);
@@ -399,51 +431,48 @@ private:
    static_cast<void>(worker_.NotifyContinuation());
    return {};
   }
+  const auto model = algorithm->ModelState();
+  std::optional<LiveSnapshot> capture_update, model_update;
   {
    std::scoped_lock lock(mutex_);
-   if (editing.stop_requested()) {
+   if (editing.stop_requested() || state_.cancellation_requested) {
     static_cast<void>(worker_.NotifyContinuation());
     return {};
    }
-   if (state_.capture != facts || command) {
+   const bool capture_changed = state_.capture != facts || command;
+   if (capture_changed) {
     state_.capture = facts;
     state_.crop_pending = edit_.has_value();
+   }
+   const bool model_changed = UpdateModel(model);
+   // Every published capture observation carries the current analyzer admission.
+   // Keep distinct operation/model notifications and their error outcomes.
+   if (capture_changed) {
     AdvanceRevision();
-    auto updated = state_;
-    static_cast<void>(worker_.NotifyContinuation());
-    return [this, updated, status = std::move(status), withdrawn = editing.get_token()] {
-     if (withdrawn.stop_requested()) return;
-     if (!status.ok())
-      Publish(event_type{LiveFailed{updated, visual_failure_detail({}, status.message)}});
-     else
-      Publish(event_type{LiveChanged{updated}});
-    };
+    capture_update = state_;
+   }
+   if (model_changed) {
+    AdvanceRevision();
+    model_update = state_;
    }
   }
-  const auto model = algorithm->ModelState();
-  {
-   std::lock_guard lock(mutex_);
-   const auto& progress = preparation_progress_;
-   const auto* admitted = model.phase == LiveModelPhase::Ready && installed_ ? &installed_->model : nullptr;
-   const bool selection_changed = admitted ? state_.admitted_model != *admitted : state_.admitted_model.has_value();
-   if (selection_changed || state_.model_phase != model.phase || state_.model_masks != model.has_masks || state_.model_keypoints != model.has_keypoints || model_error_ != model.error || (model.phase == LiveModelPhase::Preparing && state_.model_progress != progress)) {
-    state_.model_progress = model.phase == LiveModelPhase::Preparing ? progress : contracts::ModelProgress{};
-    if (selection_changed) { if (admitted) state_.admitted_model = *admitted; else state_.admitted_model.reset(); }
-    state_.model_phase = model.phase;
-    model_error_ = model.error;
-    state_.model_masks = model.has_masks;
-    state_.model_keypoints = model.has_keypoints;
-    AdvanceRevision();
-    auto updated = state_;
-    static_cast<void>(worker_.NotifyContinuation());
-    return [this, updated, model] {
+  if (capture_update || model_update) {
+   static_cast<void>(worker_.NotifyContinuation());
+   return [this, capture_update = std::move(capture_update), model_update = std::move(model_update), status = std::move(status), withdrawn = editing.get_token(), model] {
+    if (capture_update && !withdrawn.stop_requested()) {
+     if (!status.ok())
+      Publish(event_type{LiveFailed{*capture_update, visual_failure_detail({}, status.message)}});
+     else
+      Publish(event_type{LiveChanged{*capture_update}});
+    }
+    if (model_update) {
      if (model.phase == LiveModelPhase::Failed) {
       common::logging::report_fatal("Live model", model.error);
       report_visual_worker_failure(diagnostics_, contracts::DiagnosticOwner::Live, settings_.device, model.error);
-      Publish(event_type{LiveFailed{updated, visual_failure_detail({}, model.error)}});
-     } else Publish(event_type{LiveChanged{updated}});
-    };
-   }
+      Publish(event_type{LiveFailed{*model_update, visual_failure_detail({}, model.error)}});
+     } else Publish(event_type{LiveChanged{*model_update}});
+    }
+   };
   }
   if (facts.source == LiveSource::Screen && facts.mode != LiveCaptureMode::Processing && !retained_crop_.valid()) {
    std::scoped_lock lock(mutex_);
@@ -575,6 +604,7 @@ private:
  LiveSnapshot state_;
  std::string model_error_;
  contracts::ModelProgress preparation_progress_;
+ std::optional<backend::models::rfdetr::ModelTask> prepared_task_;
  std::condition_variable settled_;
  std::stop_source run_stop_;
  std::uint64_t peer_{};

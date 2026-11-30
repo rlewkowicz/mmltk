@@ -189,13 +189,15 @@ impl<'a> State<'a> {
     pub(crate) fn task_summary(&self, preset: &crate::generated::PresetCatalogEntry) -> String {
         use crate::generated::{ModelLicense, ModelSelectionOutcome, ModelTask};
         let canonical = self.source == ModelSelectionSource::Canonical;
-        let task = if canonical {
+        let task = if let Some(task) = self.admitted_task {
+            Some(task)
+        } else if canonical {
             Some(preset.task)
         } else {
-            self.admitted_task.or_else(|| self.model
+            self.model
                 .filter(|model| !model.active && model.terminal.outcome == ModelSelectionOutcome::Accepted
                     && model.selection.artifact == self.artifact && model.selection.key.source == self.source)
-                .map(|model| model.selection.task))
+                .map(|model| model.selection.task)
         };
         let Some(task) = task else { return "Custom artifact".into() };
         let task = match task {

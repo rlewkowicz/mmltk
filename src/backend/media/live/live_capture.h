@@ -15,6 +15,7 @@ struct LiveModelState {
  LiveModelPhase phase = LiveModelPhase::Disabled;
  std::string error;
  bool has_masks{}, has_keypoints{};
+ std::uint64_t generation{};
  bool operator==(const LiveModelState&) const = default;
 };
 enum class LiveSource : std::uint8_t { Screen, VideoDevice };
