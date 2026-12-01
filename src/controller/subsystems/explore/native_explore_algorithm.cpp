@@ -537,16 +537,13 @@ namespace rfdetr = mmltk::backend::models::rfdetr;
 }
 class NativeExploreAlgorithm final : public ExploreAlgorithm {
  struct DatasetState final {
-  mmltk::backend::data::CompiledDataset store;
+  std::shared_ptr<const data::CompiledDataset> store;
   std::vector<explore::ExploreImageSummary> summaries;
   std::vector<explore::ExploreRenderClassDescriptor> classes;
   std::vector<std::uint32_t> annotated_indices;
-  ExploreFilter filter{};
   std::shared_ptr<std::vector<std::uint32_t>> order;
   std::vector<std::uint32_t> inverse{};
-  std::vector<std::uint32_t> scratch;
   std::uint64_t shuffle_seed = 0U;
-  std::uint64_t identity = 0U;
  };
 
 public:
@@ -559,7 +556,7 @@ public:
  }
  void StopIngress() noexcept override { gallery_.StopIngress(); }
  [[nodiscard]] mmltk::frameworks::gpu::SystemImageModel::Release ReleaseResources() noexcept override { return gallery_.ReleaseAfterRuntimeSettlement(); }
- [[nodiscard]] ExploreOpened Open(const std::string_view source, const std::stop_token stop) override {
+ [[nodiscard]] ExploreDatasetFacts Open(const std::string_view source, const std::stop_token stop) override {
   gallery_.Suspend();
   open_candidate_.reset();
   std::atomic_bool cancelled = false;
@@ -590,13 +587,14 @@ public:
   if (opened->class_names().size() > kExploreClassCapacity) throw contracts::InvalidIntentError("Explore class catalog exceeds the application boundary");
   if (std::ranges::any_of(opened->class_names(), [](const auto& name) { return name.size() > mmltk::backend::data::catalog::kClassNameCapacity; }))
    throw contracts::InvalidIntentError("Explore class name exceeds the application boundary");
-  auto store = std::move(*opened);
-  std::vector<explore::ExploreImageSummary> summaries;
+  auto candidate = std::make_shared<DatasetState>();
+  candidate->store = std::make_shared<const data::CompiledDataset>(std::move(*opened));
+  const auto& store = *candidate->store;
   services::RuntimeDiagnosticSpan summarizing{configuration_.diagnostics, [] {
    return visual_diagnostic_boundary({.operation = VisualDiagnosticOperation::ExploreDatasetSummariesStarted}, VisualDiagnosticOperation::ExploreDatasetSummariesCompleted);
   }};
   try {
-   summaries = explore::build_explore_summaries(store, &cancelled, &gallery_.workers());
+   candidate->summaries = explore::build_explore_summaries(store, &cancelled, &gallery_.workers());
    summarizing.Finish();
   } catch (...) {
    if (stop.stop_requested()) {
@@ -605,10 +603,9 @@ public:
    }
    throw;
   }
-  std::vector<std::uint32_t> order;
-  std::vector<std::uint32_t> scratch;
-  if (!explore::rebuild_explore_order(summaries, {}, false, 0U, order, scratch, &cancelled, 0U, nullptr, &gallery_.workers()) || stop.stop_requested()) return {};
-  std::vector<explore::ExploreRenderClassDescriptor> classes(std::max<std::size_t>(store.header().num_classes, 1U));
+  if (stop.stop_requested()) return {};
+  auto& classes = candidate->classes;
+  classes.resize(std::max<std::size_t>(store.header().num_classes, 1U));
   for (std::size_t index = 0U; index != store.header().num_classes; ++index) {
    const auto name = store.class_names()[index];
    auto& target = classes[index];
@@ -628,32 +625,21 @@ public:
   for (const auto& name : store.class_names()) dataset.class_names.push_back({.value = name});
   dataset.keypoint_schemas = store.class_catalog()->record().keypoints.value_or(std::vector<mmltk::backend::data::catalog::ClassKeypointSchema>{});
   if (stop.stop_requested()) return {};
-  DatasetState candidate{
-   .store = std::move(store),
-   .summaries = std::move(summaries),
-   .classes = std::move(classes),
-   .annotated_indices = {},
-   .order = std::make_shared<std::vector<std::uint32_t>>(std::move(order)),
-   .scratch = std::move(scratch),
-  };
-  candidate.annotated_indices.reserve(candidate.store.header().num_images);
-  for (const auto index : candidate.store.eligible_slots()) {
+  candidate->annotated_indices.reserve(store.header().num_images);
+  for (const auto index : store.eligible_slots()) {
    if ((index & 4095U) == 0U && stop.stop_requested()) return {};
-   if (candidate.summaries[index].has_non_crowd) candidate.annotated_indices.push_back(index);
+   if (candidate->summaries[index].has_non_crowd) candidate->annotated_indices.push_back(index);
   }
-  candidate.identity = explore_dataset_identity(source, candidate.store.header(), candidate.summaries);
-  ExploreOrderFacts order_facts{
-   .matching_count = static_cast<std::uint32_t>(candidate.order->size()),
-  };
-  order_facts.visible_indices.assign(candidate.order->begin(), candidate.order->begin() + static_cast<std::ptrdiff_t>(std::min(candidate.order->size(), kExploreVisibleItemCapacity)));
-  open_candidate_ = std::make_shared<DatasetState>(std::move(candidate));
-  return {.dataset = std::move(dataset), .order = std::move(order_facts), .dataset_identity = open_candidate_->identity};
+  dataset.identity = explore_dataset_identity(source, store.header(), candidate->summaries);
+  if (stop.stop_requested()) return {};
+  open_candidate_ = std::move(candidate);
+  return dataset;
  }
  [[nodiscard]] ExploreOrderCandidate PrepareFilter(const ExploreFilter& filter, const std::uint64_t shuffle_seed, const std::size_t nproc, const std::stop_token stop) override {
   // Filtering builds a separate order over immutable summaries. Existing
   // physical inputs keep their dataset leases until the new demand can
   // adopt them by compiled identity or their callbacks settle.
-  auto& dataset = CandidateDataset();
+  const auto& dataset = *DatasetFor(true);
   if (nproc != nproc_) throw std::logic_error("Explore nproc changed after runtime construction");
   const auto generation = ++candidate_generation_;
   std::atomic_bool cancelled = false;
@@ -663,28 +649,17 @@ public:
   candidate_inverse_.assign(dataset.summaries.size(), std::numeric_limits<std::uint32_t>::max());
   for (std::size_t position = 0; position < candidate_order_->size(); ++position) candidate_inverse_[(*candidate_order_)[position]] = static_cast<std::uint32_t>(position);
   prepared_generation_ = generation;
-  ExploreOrderCandidate candidate{
-   .selection = {std::shared_ptr<const data::CompiledDataset>{open_candidate_ ? open_candidate_ : committed_, &dataset.store}, candidate_order_},
-   .filter = filter,
-   .order = {.shuffle_seed = shuffle_seed},
+  return {
+   .selection = {dataset.store, candidate_order_},
+   .order = {.matching_count = static_cast<std::uint32_t>(candidate_order_->size()), .shuffle_seed = shuffle_seed},
    .generation = generation,
   };
-  candidate.order = Visible({}, &candidate);
-  return candidate;
  }
  void Commit(ExploreOrderCandidate candidate) noexcept override {
   if (candidate.generation == 0U || candidate.generation != prepared_generation_) std::terminate();
-  if (open_candidate_) {
-   open_candidate_->filter = std::move(candidate.filter);
-   open_candidate_->order.swap(candidate_order_);
-   open_candidate_->shuffle_seed = candidate.order.shuffle_seed;
-   committed_ = std::move(open_candidate_);
-   open_candidate_.reset();
-  } else {
-   committed_->filter = std::move(candidate.filter);
-   committed_->order.swap(candidate_order_);
-   committed_->shuffle_seed = candidate.order.shuffle_seed;
-  }
+  if (open_candidate_) committed_ = std::move(open_candidate_);
+  committed_->order.swap(candidate_order_);
+  committed_->shuffle_seed = candidate.order.shuffle_seed;
   committed_->inverse.swap(candidate_inverse_);
   candidate_inverse_.clear();
   candidate_scratch_.clear();
@@ -734,7 +709,7 @@ public:
  [[nodiscard]] VisualExtent DetailExtent(const ExploreRenderPlan& plan) const override {
   RequireOpen();
   if (!plan.selected_image || !Contains(*plan.selected_image)) throw contracts::InvalidIntentError("Explore detail selection is unavailable");
-  return {.width = committed_->store.header().image_width, .height = committed_->store.header().image_height};
+  return {.width = committed_->store->header().image_width, .height = committed_->store->header().image_height};
  }
  [[nodiscard]] std::optional<std::uint32_t> Adjacent(const std::uint32_t selected, const std::int64_t offset) const override {
   RequireOpen();
@@ -746,16 +721,16 @@ public:
  }
  [[nodiscard]] VisualExtent DetailSourceExtent(const ExploreRenderPlan& plan) const override {
   if (!plan.selected_image) return {};
-  const auto& entry = committed_->store.image_entries()[*plan.selected_image];
+  const auto& entry = committed_->store->image_entries()[*plan.selected_image];
   return {entry.original_width, entry.original_height};
  }
  [[nodiscard]] std::optional<mmltk::backend::imaging::resample::ImageResizeMode> DetailResizeMode(const ExploreRenderPlan& plan) const override {
   if (!plan.selected_image) return {};
-  return committed_->store.header().resize_mode;
+  return committed_->store->header().resize_mode;
  }
  [[nodiscard]] VisualRegion DetailContent(const ExploreRenderPlan& plan) const override {
   if (!plan.selected_image) return {};
-  const auto crop = committed_->store.geometry(*plan.selected_image);
+  const auto crop = committed_->store->geometry(*plan.selected_image);
   return {crop.offset_x, crop.offset_y, crop.resized_width, crop.resized_height};
  }
  [[nodiscard]] std::shared_ptr<const VisualDocument> Document() const override { return gallery_.Document(); }
@@ -763,12 +738,12 @@ public:
  void SetGalleryReadySink(GalleryReadySink sink) override { gallery_.SetReadySink(std::move(sink)); }
  void SetCurrentDemand(ExploreDemandCheck check) override { gallery_.SetCurrentDemand(std::move(check)); }
  [[nodiscard]] ExploreOutputChange OutputChange(const ExploreRenderPlan& plan, const ExploreOrderCandidate* candidate) const override {
-  const auto* dataset = candidate != nullptr && open_candidate_ ? open_candidate_.get() : committed_.get();
+  const auto& dataset = DatasetFor(candidate != nullptr);
   const auto& order = CandidateOrder(candidate);
   const auto first = GalleryThumbnailCache::WindowFirst(order.size(), plan.viewport);
   const auto count = GalleryThumbnailCache::WindowCount(order.size(), plan.viewport);
   return gallery_.OutputChange(
-   plan, plan.mode == ExploreMode::Gallery ? VisibleRange(plan.viewport, candidate) : std::span<const std::uint32_t>{}, &dataset->store, std::span{order}.subspan(first, count));
+   plan, plan.mode == ExploreMode::Gallery ? VisibleRange(plan.viewport, candidate) : std::span<const std::uint32_t>{}, dataset->store.get(), std::span{order}.subspan(first, count));
  }
  void PrepareDetailOutput(mmltk::frameworks::gpu::ImageAllocation allocation) noexcept override { gallery_.PrepareDetailOutput(allocation); }
  void PrepareOutputPublication(ExploreOutputChange change, ExploreMode mode) override { gallery_.PrepareOutputPublication(change, mode); }
@@ -777,16 +752,16 @@ public:
  [[nodiscard]] bool RollbackOutputPublication() noexcept override { return gallery_.RollbackOutputPublication(); }
  [[nodiscard]] ExploreGalleryPublication BeginGallery(const ExploreRenderPlan& plan, const ExploreOrderCandidate* candidate, const std::size_t nproc,
   const mmltk::frameworks::gpu::ImagePlaneView clean, const mmltk::frameworks::gpu::ImagePlaneView semantic, const std::uintptr_t stream) override {
-  auto& dataset = DatasetFor(candidate);
+  const auto& dataset = DatasetFor(candidate != nullptr);
   if (nproc != nproc_ || !plan.viewport.valid() || plan.mode != ExploreMode::Gallery) throw contracts::InvalidIntentError("Explore gallery plan is invalid");
   const auto visible = VisibleRange(plan.viewport, candidate);
   const auto& order = CandidateOrder(candidate);
   const auto window_first = explore_detail::GalleryThumbnailCache::WindowFirst(order.size(), plan.viewport);
   const auto count = explore_detail::GalleryThumbnailCache::WindowCount(order.size(), plan.viewport);
   const auto window = std::span{order}.subspan(window_first, count);
-  if (gallery_.OutputChange(plan, visible, &dataset.store, window) != ExploreOutputChange::Unchanged) ConfigureClasses(dataset.classes, plan.overlay, render_classes_);
-  auto store = std::shared_ptr<const data::CompiledDataset>{candidate != nullptr && open_candidate_ ? open_candidate_ : committed_, &dataset.store};
-  return gallery_.Begin(plan, visible, window, window_first, std::move(store), dataset.annotated_indices, render_classes_, clean, semantic, stream);
+  if (gallery_.OutputChange(plan, visible, dataset->store.get(), window) != ExploreOutputChange::Unchanged) ConfigureClasses(dataset->classes, plan.overlay, render_classes_);
+  auto store = std::shared_ptr<const data::CompiledDataset>{dataset, dataset->store.get()};
+  return gallery_.Begin(plan, visible, window, window_first, std::move(store), dataset->annotated_indices, render_classes_, clean, semantic, stream);
  }
  [[nodiscard]] ExploreGalleryPublication AdvanceGallery() override { return gallery_.Advance(); }
  [[nodiscard]] ExploreStorageFootprint StorageFootprint() const override {
@@ -803,8 +778,8 @@ public:
   const std::uintptr_t stream) override {
   RequireOpen();
   if (nproc != nproc_ || !plan.selected_image || !Contains(*plan.selected_image)) throw contracts::InvalidIntentError("Explore detail selection is unavailable");
-  if (gallery_.OutputChange(plan, {}, &committed_->store, {}) != ExploreOutputChange::Unchanged) ConfigureClasses(committed_->classes, plan.overlay, render_classes_);
-  gallery_.RenderDetail(plan, std::shared_ptr<const data::CompiledDataset>{committed_, &committed_->store}, committed_->annotated_indices, render_classes_, clean, semantic, stream);
+  if (gallery_.OutputChange(plan, {}, committed_->store.get(), {}) != ExploreOutputChange::Unchanged) ConfigureClasses(committed_->classes, plan.overlay, render_classes_);
+  gallery_.RenderDetail(plan, std::shared_ptr<const data::CompiledDataset>{committed_, committed_->store.get()}, committed_->annotated_indices, render_classes_, clean, semantic, stream);
  }
 
 private:
@@ -813,21 +788,16 @@ private:
   if (candidate->generation == 0U || candidate->generation != prepared_generation_) throw std::logic_error("Explore render candidate is stale");
   return *candidate_order_;
  }
- [[nodiscard]] DatasetState& CandidateDataset() {
-  if (open_candidate_) return *open_candidate_;
+ [[nodiscard]] const std::shared_ptr<DatasetState>& DatasetFor(const bool use_candidate) const {
+  if (use_candidate && open_candidate_) return open_candidate_;
   RequireOpen();
-  return *committed_;
+  return committed_;
  }
- [[nodiscard]] DatasetState& DatasetFor(const ExploreOrderCandidate* candidate) {
-  if (candidate != nullptr && open_candidate_) return *open_candidate_;
-  RequireOpen();
-  return *committed_;
- }
- [[nodiscard]] bool RebuildOrder(DatasetState& dataset, const ExploreFilter& requested, const bool shuffled, const std::uint64_t seed, std::vector<std::uint32_t>& order,
+ [[nodiscard]] bool RebuildOrder(const DatasetState& dataset, const ExploreFilter& requested, const bool shuffled, const std::uint64_t seed, std::vector<std::uint32_t>& order,
   std::vector<std::uint32_t>& scratch, const std::atomic_bool* cancelled) {
   std::array<bool, data::MAX_CLASSES> enabled{};
   for (const auto index : requested.class_selection.classes)
-   if (index < dataset.store.header().num_classes) enabled[index] = true;
+   if (index < dataset.store->header().num_classes) enabled[index] = true;
   explore::ExploreSampleFilter filter{
    .classes = explore::explore_class_mask(enabled),
    .min_instances = requested.minimum_instances,
@@ -857,8 +827,8 @@ private:
   if (!committed_) throw contracts::UnavailableError("Explore compiled source is not open");
  }
  ExploreNativeConfiguration configuration_;
- // The gallery retains aliasing owners of this exact store and its immutable
- // annotation catalog. Order promotion never invalidates either product.
+ // Gallery and detail alias the store through its browsing state to retain
+ // the donor-index span. Export takes the independent store and order leases.
  std::shared_ptr<DatasetState> committed_;
  std::shared_ptr<DatasetState> open_candidate_;
  std::shared_ptr<std::vector<std::uint32_t>> candidate_order_;

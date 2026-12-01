@@ -85,12 +85,7 @@ TEST_CASE("Receiver-owned copy retains its source lease through completion") {
 }
 class FailingExploreAlgorithm final : public SynchronousExploreAlgorithm {
 public:
- ExploreOpened Open(std::string_view, std::stop_token) override {
-  return {
-   .dataset = {.image_count = 1U, .slot_count = 1U, .image_width = 32U, .image_height = 32U},
-   .order = {.matching_count = 1U, .visible_indices = {0U}},
-  };
- }
+ ExploreDatasetFacts Open(std::string_view, std::stop_token) override { return {.image_count = 1U, .slot_count = 1U, .image_width = 32U, .image_height = 32U}; }
  ExploreOrderCandidate PrepareFilter(const ExploreFilter&, std::uint64_t, std::size_t, std::stop_token) override { return {}; }
  void Commit(ExploreOrderCandidate) noexcept override {}
  void Reset() noexcept override {}

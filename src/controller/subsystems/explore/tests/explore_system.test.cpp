@@ -320,17 +320,17 @@ public:
   if (retained_demand_) *retained_demand_ = demand;
   SynchronousExploreAlgorithm::SetCurrentDemand(std::move(demand));
  }
- ExploreOpened Open(std::string_view, const std::stop_token stop) override {
+ ExploreDatasetFacts Open(std::string_view, const std::stop_token stop) override {
   if (opened_) {
    static_cast<void>(wait_for_cancellation(stop, *probe_));
    return {};
   }
   opened_ = true;
   order_ = {0U};
-  return {.dataset = {.image_count = 1U, .slot_count = 1U, .image_width = 32U, .image_height = 32U, .class_names = {}}, .order = Visible({})};
+  return {.image_count = 1U, .slot_count = 1U, .image_width = 32U, .image_height = 32U};
  }
- ExploreOrderCandidate PrepareFilter(const ExploreFilter& filter, std::uint64_t seed, std::size_t, std::stop_token) override {
-  return {.filter = filter, .order = Visible({}), .generation = seed + 1U};
+ ExploreOrderCandidate PrepareFilter(const ExploreFilter&, std::uint64_t seed, std::size_t, std::stop_token) override {
+  return {.order = {.matching_count = 1U, .shuffle_seed = seed}, .generation = seed + 1U};
  }
  void Commit(ExploreOrderCandidate) noexcept override {}
  void Reset() noexcept override {
@@ -338,8 +338,7 @@ public:
   opened_ = false;
  }
  ExploreOrderFacts Visible(ExploreViewport, const ExploreOrderCandidate* candidate = nullptr) const override {
-  if (candidate != nullptr) return candidate->order;
-  return {.matching_count = 1U, .shuffle_seed = 0U, .visible_indices = order_};
+  return {.matching_count = 1U, .shuffle_seed = candidate ? candidate->order.shuffle_seed : 0U, .visible_indices = order_};
  }
  bool Contains(std::uint32_t value) const override { return value == 0U; }
  std::optional<std::uint32_t> Adjacent(std::uint32_t, std::int64_t) const override { return 0U; }
@@ -367,11 +366,11 @@ struct OpenPreparationProbe final {
 class CancellableOpenPreparationAlgorithm final : public SynchronousExploreAlgorithm {
 public:
  explicit CancellableOpenPreparationAlgorithm(std::shared_ptr<OpenPreparationProbe> probe) : probe_(std::move(probe)) {}
- ExploreOpened Open(std::string_view, std::stop_token) override {
+ ExploreDatasetFacts Open(std::string_view, std::stop_token) override {
   candidate_order_ = {0U};
-  return {.dataset = {.image_count = 1U, .slot_count = 1U, .image_width = 32U, .image_height = 32U, .class_names = {{"person"}}}, .order = {.matching_count = 1U, .visible_indices = candidate_order_}};
+  return {.image_count = 1U, .slot_count = 1U, .image_width = 32U, .image_height = 32U, .class_names = {{"person"}}};
  }
- ExploreOrderCandidate PrepareFilter(const ExploreFilter& filter, const std::uint64_t seed, std::size_t, const std::stop_token stop) override {
+ ExploreOrderCandidate PrepareFilter(const ExploreFilter&, const std::uint64_t seed, std::size_t, const std::stop_token stop) override {
   const auto call = probe_->prepare_calls.fetch_add(1U, std::memory_order_acq_rel);
   if (call == probe_->blocked_call) {
    probe_->entered.set_value();
@@ -382,7 +381,7 @@ public:
     return {};
    }
   }
-  return {.filter = filter, .order = {.matching_count = 1U, .shuffle_seed = seed, .visible_indices = candidate_order_}, .generation = static_cast<std::uint64_t>(call) + 1U};
+  return {.order = {.matching_count = 1U, .shuffle_seed = seed}, .generation = static_cast<std::uint64_t>(call) + 1U};
  }
  void Commit(ExploreOrderCandidate candidate) noexcept override {
   order_ = std::move(candidate.order.visible_indices);
@@ -396,7 +395,8 @@ public:
   probe_->resets.fetch_add(1U, std::memory_order_release);
  }
  ExploreOrderFacts Visible(ExploreViewport, const ExploreOrderCandidate* candidate = nullptr) const override {
-  return candidate == nullptr ? ExploreOrderFacts{.matching_count = static_cast<std::uint32_t>(order_.size()), .visible_indices = order_} : candidate->order;
+  const auto& order = candidate ? candidate_order_ : order_;
+  return {.matching_count = static_cast<std::uint32_t>(order.size()), .shuffle_seed = candidate ? candidate->order.shuffle_seed : 0U, .visible_indices = order};
  }
  bool Contains(const std::uint32_t value) const override { return std::ranges::find(order_, value) != order_.end(); }
  std::optional<std::uint32_t> Adjacent(const std::uint32_t value, std::int64_t) const override { return Contains(value) ? std::optional{value} : std::nullopt; }
@@ -415,16 +415,16 @@ private:
 class AtomicFilterExploreAlgorithm final : public SynchronousExploreAlgorithm {
 public:
  AtomicFilterExploreAlgorithm(std::shared_ptr<CancellationProbe> probe, std::shared_ptr<std::atomic_uint64_t> commits) : probe_(std::move(probe)), commits_(std::move(commits)) {}
- ExploreOpened Open(std::string_view, std::stop_token) override {
+ ExploreDatasetFacts Open(std::string_view, std::stop_token) override {
   committed_ = {0U};
-  return {.dataset = {.image_count = 2U, .slot_count = 2U, .image_width = 32U, .image_height = 32U, .class_names = {}}, .order = {.matching_count = 1U, .visible_indices = {0U}}};
+  return {.image_count = 2U, .slot_count = 2U, .image_width = 32U, .image_height = 32U};
  }
- ExploreOrderCandidate PrepareFilter(const ExploreFilter& filter, std::uint64_t seed, std::size_t,
+ ExploreOrderCandidate PrepareFilter(const ExploreFilter&, std::uint64_t seed, std::size_t,
   // CLEANUP-IGNORE: Atomic-filter cancellation and reopen cancellation exercise different algorithm boundaries.
   const std::stop_token stop) override {
-  if (prepare_count_++ == 0U) return {.filter = filter, .order = {.matching_count = 1U, .shuffle_seed = seed, .visible_indices = {0U}}, .generation = 1U};
+  if (prepare_count_++ == 0U) return {.order = {.matching_count = 1U, .shuffle_seed = seed, .visible_indices = {0U}}, .generation = 1U};
   if (wait_for_cancellation(stop, *probe_)) return {};
-  return {.filter = filter, .order = {.matching_count = 1U, .shuffle_seed = seed, .visible_indices = {1U}}, .generation = 1U};
+  return {.order = {.matching_count = 1U, .shuffle_seed = seed, .visible_indices = {1U}}, .generation = 1U};
  }
  void Commit(ExploreOrderCandidate candidate) noexcept override {
   committed_ = std::move(candidate.order.visible_indices);
@@ -2347,7 +2347,7 @@ class TransportFailingExploreAlgorithm final : public TestExploreAlgorithm {
 public:
  explicit TransportFailingExploreAlgorithm(bool safe)
      : TestExploreAlgorithm(std::make_shared<std::atomic<std::size_t>>(0U)), safe_(safe), retirement_(std::make_exception_ptr(std::runtime_error("distinct Explore retirement failure"))) {}
- ExploreOpened Open(std::string_view, std::stop_token) override { throw mmltk::frameworks::gpu::GdrTransportUnavailable("selected GDR transport unavailable"); }
+ ExploreDatasetFacts Open(std::string_view, std::stop_token) override { throw mmltk::frameworks::gpu::GdrTransportUnavailable("selected GDR transport unavailable"); }
  [[nodiscard]] Release ReleaseResources() noexcept override { return {.all_released = safe_, .failure = retirement_}; }
 
 private:

@@ -21,7 +21,6 @@ target_link_libraries(mmltk_controller_explore_system
     PUBLIC
         mmltk::controller::application_boundary
         mmltk::controller::contracts
-        mmltk::backend::imaging::explore
         mmltk::controller::visual_contract
         mmltk::frameworks::gpu
     PRIVATE
@@ -29,6 +28,7 @@ target_link_libraries(mmltk_controller_explore_system
         mmltk::frameworks::serialization
         mmltk::controller::visual_runtime
         mmltk::backend::data
+        mmltk::backend::imaging::explore
         mmltk::backend::imaging::primitives
         mmltk::controller::runtime
         mmltk::backend::models::rfdetr::augmentation
@@ -37,6 +37,7 @@ target_link_libraries(mmltk_controller_explore_system
         mmltk::common::system
         mmltk::controller::direct_services)
 mmltk_link_declarations(mmltk_controller_explore_system PUBLIC
+    mmltk::backend::imaging::explore
     mmltk::controller::visual_runtime)
 mmltk_register_header_isolation(mmltk_controller_explore_system)
 

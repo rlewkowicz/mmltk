@@ -220,16 +220,17 @@ public:
     const auto cancel_open = [&]() { return RollbackOpenCancellation(algorithm, had_committed_product); };
     try {
      if (had_committed_product) algorithm.PrepareOutputPublication(ExploreOutputChange::Initialize);
-     ExploreOpened opened = algorithm.Open(request.compiled_source, stop);
-     if (opened.dataset.image_count == 0U) return cancel_open();
-     opened.dataset.class_catalog_identity = explore_class_catalog_identity(opened.dataset.class_names);
-     auto preferences = normalize_policy(settings_candidate.preferences.policy, static_cast<std::uint32_t>(opened.dataset.class_names.size()), opened.dataset.slot_count);
-     const bool catalog_changed = settings_candidate.preferences.class_catalog_identity != opened.dataset.class_catalog_identity;
+     auto dataset = algorithm.Open(request.compiled_source, stop);
+     if (dataset.image_count == 0U) return cancel_open();
+     dataset.class_catalog_identity = explore_class_catalog_identity(dataset.class_names);
+     const auto class_count = static_cast<std::uint32_t>(dataset.class_names.size());
+     auto preferences = normalize_policy(settings_candidate.preferences.policy, class_count, dataset.slot_count);
+     const bool catalog_changed = settings_candidate.preferences.class_catalog_identity != dataset.class_catalog_identity;
      if (catalog_changed) {
       preferences.filter.class_selection = {};
       preferences.overlay.class_selection = {};
      }
-     require_policy_valid(preferences, static_cast<std::uint32_t>(opened.dataset.class_names.size()), opened.dataset.slot_count, "persisted Explore filter is invalid");
+     require_policy_valid(preferences, class_count, dataset.slot_count, "persisted Explore filter is invalid");
      std::uint64_t seed;
      {
       std::scoped_lock policy_lock(mutex_);
@@ -237,29 +238,25 @@ public:
      }
      auto candidate = algorithm.PrepareFilter(preferences.filter, seed, nproc, stop);
      if (stop.stop_requested()) return cancel_open();
-     const auto viewport = ClampViewport(request.viewport, candidate.order.matching_count);
      ExploreRenderPlan plan{
-      .viewport = viewport,
+      .viewport = request.viewport,
       .overlay = preferences.overlay,
       .augmentation_config = settings_candidate.augmentation,
       .augmentation = {.enabled = settings_candidate.augmentation_preview_enabled, .seed = 0U},
       .detail = {.show_original_dimensions = settings_candidate.show_original_dimensions},
-      .dataset_identity = opened.dataset_identity,
+      .dataset_identity = dataset.identity,
       .generation = generation,
      };
-     auto rendered = Render(runtime, algorithm, plan, generation, &candidate, stop, true);
+     auto rendered = RenderGallery(runtime, algorithm, plan, candidate, generation, stop, true);
      if (!rendered || stop.stop_requested()) return cancel_open();
-     candidate.order = algorithm.Visible(viewport, &candidate);
-     opened.order = candidate.order;
      ExploreSnapshot settled;
      {
       std::scoped_lock finalization_lock(mutex_);
       settled = state_;
      }
-     settled.dataset = std::move(opened.dataset);
-     settled.dataset.identity = opened.dataset_identity;
-     settled.order = std::move(opened.order);
-     settled.viewport = viewport;
+     settled.dataset = std::move(dataset);
+     settled.order = candidate.order;
+     settled.viewport = plan.viewport;
      settled.filter = preferences.filter;
      settled.overlay = preferences.overlay;
      settled.augmentation = plan.augmentation;
@@ -836,7 +833,6 @@ private:
     algorithm.PrepareOutputPublication(ExploreOutputChange::Initialize);
     auto candidate = prepare(algorithm, execution.nproc, seed, stop);
     if (stop.stop_requested()) return RestoreCommittedProduct(algorithm, {}, false, true);
-    render_plan.viewport = ClampViewport(render_plan.viewport, candidate.order.matching_count);
     if (render_overlay) render_plan.overlay = *render_overlay;
     auto rendered = RenderGallery(runtime, algorithm, render_plan, candidate, generation, stop);
     if (!rendered || stop.stop_requested()) return RestoreCommittedProduct(algorithm, {}, false, true);
@@ -1086,7 +1082,6 @@ private:
   std::shared_ptr<const VisualDocument> previous_document;
   bool preserve_gallery_clean = false;
   const bool has_committed_physical_product = runtime.OutputFacts().revision != 0U;
-  const auto candidate_visible = plan.mode == ExploreMode::Gallery && candidate != nullptr ? algorithm.Visible(plan.viewport, candidate).visible_indices : std::vector<std::uint32_t>{};
   {
    std::scoped_lock lock(mutex_);
    nproc = state_.nproc;
@@ -1094,7 +1089,7 @@ private:
    previous_document = document_;
    const bool same_gallery_clean = state_.ready && state_.mode == ExploreMode::Gallery && plan.mode == ExploreMode::Gallery && plan.dataset_identity == state_.dataset.identity &&
                                    plan.viewport == state_.viewport && plan.augmentation_config == augmentation_config_ && plan.augmentation == state_.augmentation;
-   preserve_gallery_clean = !new_artifact && has_committed_physical_product && same_gallery_clean && (candidate == nullptr || candidate_visible == state_.order.visible_indices);
+   preserve_gallery_clean = !new_artifact && has_committed_physical_product && same_gallery_clean && (candidate == nullptr || candidate->order.visible_indices == state_.order.visible_indices);
   }
   mmltk::frameworks::gpu::SystemImageRuntime::OutputCandidate output;
   mmltk::frameworks::gpu::SystemImageRuntime::CompletedOutput retained;
@@ -1436,13 +1431,12 @@ private:
   });
  }
  [[nodiscard]] std::optional<PreparedProduct> RenderGallery(mmltk::frameworks::gpu::SystemImageRuntime& runtime, ExploreAlgorithm& algorithm, ExploreRenderPlan& plan, ExploreOrderCandidate& candidate,
-  const std::uint64_t generation, const std::stop_token stop) {
+  const std::uint64_t generation, const std::stop_token stop, const bool new_artifact = false) {
+  plan.viewport = ClampViewport(plan.viewport, candidate.order.matching_count);
   plan.mode = ExploreMode::Gallery;
   plan.selected_image.reset();
-  auto rendered = Render(runtime, algorithm, plan, generation, &candidate, stop);
-  if (!rendered) return std::nullopt;
   candidate.order = algorithm.Visible(plan.viewport, &candidate);
-  return rendered;
+  return Render(runtime, algorithm, plan, generation, &candidate, stop, new_artifact);
  }
  struct PendingDiscrete final {
   detail::VisualRuntimeOwner::Work work;

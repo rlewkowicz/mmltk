@@ -271,19 +271,16 @@ public:
   probe_->assignments.clear();
   probe_->ready_sink = {};
  }
- ExploreOpened Open(const std::string_view source, std::stop_token) override {
+ ExploreDatasetFacts Open(const std::string_view source, std::stop_token) override {
   if (!demand_bound_ || !demand_.generation()) throw std::logic_error("Explore ingress preceded demand binding");
   std::scoped_lock lock(probe_->mutex);
   ++probe_->bound_opens;
   probe_->opened_source = source;
   order_ = {0U, 1U, 2U, 3U, 4U, 5U};
-  return {
-   .dataset = {.image_count = 6U, .slot_count = 6U, .image_width = 4U, .image_height = 4U},
-   .order = Visible({}),
-  };
+  return {.image_count = 6U, .slot_count = 6U, .image_width = 4U, .image_height = 4U};
  }
- ExploreOrderCandidate PrepareFilter(const ExploreFilter& filter, const std::uint64_t seed, std::size_t, std::stop_token) override {
-  return {.filter = filter, .order = {.matching_count = static_cast<std::uint32_t>(order_.size()), .shuffle_seed = seed, .visible_indices = order_}, .generation = ++candidate_generation_};
+ ExploreOrderCandidate PrepareFilter(const ExploreFilter&, const std::uint64_t seed, std::size_t, std::stop_token) override {
+  return {.order = {.matching_count = static_cast<std::uint32_t>(order_.size()), .shuffle_seed = seed}, .generation = ++candidate_generation_};
  }
  void Commit(ExploreOrderCandidate) noexcept override {}
  void AbortRenderGeneration() override { ClearStreamingState(); }
@@ -293,10 +290,10 @@ public:
   order_.clear();
  }
  ExploreOrderFacts Visible(const ExploreViewport viewport, const ExploreOrderCandidate* candidate = nullptr) const override {
-  const auto& order = candidate == nullptr ? order_ : candidate->order.visible_indices;
   return {
-   .matching_count = static_cast<std::uint32_t>(order.size()),
-   .visible_indices = visible_test_order(order, viewport),
+   .matching_count = static_cast<std::uint32_t>(order_.size()),
+   .shuffle_seed = candidate == nullptr ? 0U : candidate->order.shuffle_seed,
+   .visible_indices = visible_test_order(order_, viewport),
   };
  }
  bool Contains(const std::uint32_t value) const override { return std::ranges::find(order_, value) != order_.end(); }
@@ -391,7 +388,7 @@ public:
   std::scoped_lock lock(probe_->mutex);
   probe_->generation = plan.generation;
   probe_->layout = test_atlas_layout(plan, clean);
-  probe_->visible = Visible(plan.viewport, candidate).visible_indices;
+  probe_->visible = candidate ? candidate->order.visible_indices : Visible(plan.viewport).visible_indices;
   probe_->completed_slots.assign(probe_->visible.size(), 0U);
   probe_->nproc = nproc;
   probe_->next_slot = 0U;
@@ -545,7 +542,7 @@ public:
        work_probe_(std::move(work_probe)),
        post_render_gate_(std::move(post_render_gate)),
        detail_extent_(std::move(detail_extent)) {}
- ExploreOpened Open(const std::string_view source, std::stop_token) override {
+ ExploreDatasetFacts Open(const std::string_view source, std::stop_token) override {
   if (work_probe_) work_probe_->opens.fetch_add(1U, std::memory_order_release);
   if (source == "/failed") throw std::runtime_error("deterministic Explore open failure");
   candidate_order_ = {0U, 1U, 2U};
@@ -553,19 +550,14 @@ public:
   if (source == "/allocation-failed") throw std::bad_alloc{};
   const std::vector<mmltk::backend::data::catalog::ClassName> class_names =
    source == "/different-catalog" ? std::vector<mmltk::backend::data::catalog::ClassName>{{"animal"}, {"building"}} : std::vector<mmltk::backend::data::catalog::ClassName>{{"person"}, {"vehicle"}};
-  return {
-   .dataset = {.image_count = 3U, .slot_count = 3U, .image_width = 64U, .image_height = 64U, .class_names = class_names},
-   .order = {.matching_count = static_cast<std::uint32_t>(candidate_order_.size()), .visible_indices = candidate_order_}
-  };
+  return {.image_count = 3U, .slot_count = 3U, .image_width = 64U, .image_height = 64U, .class_names = class_names};
  }
  ExploreOrderCandidate PrepareFilter(const ExploreFilter& filter, std::uint64_t seed, std::size_t, std::stop_token) override {
   if (work_probe_) work_probe_->prepares.fetch_add(1U, std::memory_order_release);
   if (filter.minimum_instances == 7U) throw std::bad_alloc{};
   if (filter.minimum_instances == 8U) candidate_render_failure_ = true;
   if (candidate_order_.empty()) candidate_order_ = order_;
-  return {
-   .filter = filter, .order = {.matching_count = static_cast<std::uint32_t>(candidate_order_.size()), .shuffle_seed = seed, .visible_indices = candidate_order_}, .generation = ++candidate_generation_
-  };
+  return {.order = {.matching_count = static_cast<std::uint32_t>(candidate_order_.size()), .shuffle_seed = seed}, .generation = ++candidate_generation_};
  }
  void Commit(ExploreOrderCandidate) noexcept override {
   order_ = std::move(candidate_order_);
@@ -583,19 +575,19 @@ public:
   candidate_generation_ = 0U;
  }
  ExploreOrderFacts Visible(const ExploreViewport viewport, const ExploreOrderCandidate* candidate = nullptr) const override {
-  const auto& order = candidate == nullptr ? order_ : candidate->order.visible_indices;
-  ExploreOrderFacts facts{
+  const auto& order = candidate == nullptr ? order_ : candidate_order_;
+  return {
    .matching_count = static_cast<std::uint32_t>(order.size()),
    .shuffle_seed = candidate == nullptr ? 0U : candidate->order.shuffle_seed,
+   .visible_indices = visible_test_order(order, viewport),
   };
-  if (candidate != nullptr) {
-   if (finalization_gate_ && finalization_gate_->armed.exchange(false, std::memory_order_acq_rel)) {
-    finalization_gate_->entered.set_value();
-    finalization_gate_->released.wait();
-   }
+ }
+ std::vector<ExploreLabel> Labels() const override {
+  if (finalization_gate_ && finalization_gate_->armed.exchange(false, std::memory_order_acq_rel)) {
+   finalization_gate_->entered.set_value();
+   finalization_gate_->released.wait();
   }
-  facts.visible_indices = visible_test_order(order, viewport);
-  return facts;
+  return {};
  }
  bool Contains(std::uint32_t value) const override { return std::ranges::find(order_, value) != order_.end(); }
  VisualExtent DetailExtent(const ExploreRenderPlan& plan) const override { return detail_extent_ ? detail_extent_->padded : ExploreAlgorithm::DetailExtent(plan); }
@@ -613,7 +605,7 @@ public:
   if (work_probe_) work_probe_->renders.fetch_add(1U, std::memory_order_release);
   if (work_probe_) {
    work_probe_->rendered_copy_paste_probability.store(plan.augmentation_config.copy_paste_probability, std::memory_order_release);
-   const auto visible = Visible(plan.viewport, candidate).visible_indices;
+   const auto visible = candidate ? candidate->order.visible_indices : Visible(plan.viewport).visible_indices;
    work_probe_->rendered_count.store(visible.size(), std::memory_order_release);
    for (std::size_t slot = 0U; slot != work_probe_->rendered_slots.size(); ++slot)
     work_probe_->rendered_slots[slot].store(slot < visible.size() ? visible[slot] : std::numeric_limits<std::uint32_t>::max(), std::memory_order_release);

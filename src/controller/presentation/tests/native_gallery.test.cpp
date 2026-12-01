@@ -311,7 +311,7 @@ public:
  }
  void Open(const std::filesystem::path& path) {
   const auto opened = algorithm->Open(path.string(), {});
-  plan.dataset_identity = opened.dataset_identity;
+  plan.dataset_identity = opened.identity;
   auto order = algorithm->PrepareFilter({}, 0U, 2U, {});
   Begin(&order);
   algorithm->Commit(std::move(order));
@@ -1569,9 +1569,11 @@ TEST_CASE("Native initialization commit reserves useful reads and isolates obsol
    if (ready != std::future_status::ready) held.Release();
    REQUIRE(ready == std::future_status::ready);
    reordered = prepared.get();
-   const auto found = std::ranges::find(reordered->order.visible_indices, 68U);
-   REQUIRE(found != reordered->order.visible_indices.end());
-   gallery.plan.viewport.first_row = static_cast<std::uint32_t>(found - reordered->order.visible_indices.begin()) / 4U;
+   REQUIRE(reordered->selection.order);
+   const auto& order = *reordered->selection.order;
+   const auto found = std::ranges::find(order, 68U);
+   REQUIRE(found != order.end());
+   gallery.plan.viewport.first_row = static_cast<std::uint32_t>(found - order.begin()) / 4U;
   }
   ++gallery.plan.generation;
   gallery.demand->store(gallery.plan.generation);

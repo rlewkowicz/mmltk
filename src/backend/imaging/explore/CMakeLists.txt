@@ -41,6 +41,8 @@ target_link_libraries(mmltk_backend_imaging_explore
         mmltk::common::io
         mmltk::frameworks::gpu
 )
+mmltk_link_declarations(mmltk_backend_imaging_explore PUBLIC
+    mmltk::frameworks::reflection)
 set_target_properties(mmltk_backend_imaging_explore PROPERTIES
     CUDA_ARCHITECTURES "${CMAKE_CUDA_ARCHITECTURES}"
     CUDA_RESOLVE_DEVICE_SYMBOLS ON

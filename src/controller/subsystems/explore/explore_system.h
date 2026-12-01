@@ -211,14 +211,8 @@ struct ExploreRenderPlan final {
  // of demand generations and presentation-only overlay fields.
  std::uint64_t semantic_identity = 0U;
 };
-struct ExploreOpened final {
- ExploreDatasetFacts dataset{};
- ExploreOrderFacts order{};
- std::uint64_t dataset_identity = 0U;
-};
 struct ExploreOrderCandidate final {
  backend::imaging::explore::CompiledExploreSelection selection{};
- ExploreFilter filter{};
  ExploreOrderFacts order{};
  std::uint64_t generation = 0U;
 };
@@ -280,7 +274,7 @@ public:
  };
  ~ExploreAlgorithm() override = default;
  [[nodiscard]] virtual bool UsesLoadingOptions(const mmltk::backend::data::DataLoadingOptions&) const { return true; }
- [[nodiscard]] virtual ExploreOpened Open(std::string_view, std::stop_token) = 0;
+ [[nodiscard]] virtual ExploreDatasetFacts Open(std::string_view, std::stop_token) = 0;
  [[nodiscard]] virtual ExploreOrderCandidate PrepareFilter(const ExploreFilter&, std::uint64_t, std::size_t, std::stop_token) = 0;
  virtual void Commit(ExploreOrderCandidate) noexcept = 0;
  virtual void AbortRenderGeneration() = 0;
