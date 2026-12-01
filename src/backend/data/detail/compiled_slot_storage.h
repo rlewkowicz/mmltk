@@ -1,5 +1,4 @@
 #pragma once
-#include "src/backend/data/detail/staged_artifact.h"
 #include "src/backend/data/detail/compiled_label_workspace.h"
 #include "src/backend/data/compiled/compiled_file_layout.h"
 #include "src/common/types/cancellation_observation.h"
@@ -11,6 +10,7 @@
 #include <span>
 #include <vector>
 namespace mmltk::backend::data::detail {
+class StagedArtifact;
 // The staged inode is borrowed. Slots are logical facts until a bounded file
 // operation prepares them; only immutable mapping handles escape to CPU writers.
 class CompiledSlotStorage final {
@@ -39,7 +39,7 @@ public:
  class LabelLease final {
  public:
   LabelLease(LabelLease&&) noexcept = default;
-  LabelLease& operator=(LabelLease&&) noexcept = default;
+  LabelLease& operator=(LabelLease&&) noexcept;
   LabelLease(const LabelLease&) = delete;
   LabelLease& operator=(const LabelLease&) = delete;
   void append(ImageEntry&, CompiledLabelWorkspace::OutputLease, std::uint64_t ordinal_base = 0);
@@ -67,7 +67,7 @@ public:
  void prepare_pixels(std::uint32_t);
  [[nodiscard]] PixelLease pixels(std::uint32_t);
  [[nodiscard]] LabelLease labels(std::uint32_t);
- // No new borrowers after this boundary; joins all physical writers then unmaps.
+ // Close admission, drain all physical writers and retire their run storage.
  void quiesce();
  void write_metadata(const FileHeader&, std::span<const std::byte> catalog, std::span<const ImageEntry> index, common::concurrency::CancellationObservation);
 

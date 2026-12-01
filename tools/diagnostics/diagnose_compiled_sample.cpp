@@ -23,15 +23,15 @@ export int mmltk_tool_diagnose_compiled_sample(int argc, char** argv) try {
  const auto slot = parse_number(argv[2], "invalid physical sample slot");
  const auto file = mmltk::common::io::FileHandle::open_readonly(argv[1]);
  const auto header = data::read_compiled_header(file);
- const auto sections = data::validate_compiled_file_sections(header, file.size());
+ const auto layout = data::validate_compiled_file_sections(header, file.size());
  if (slot >= header.num_slots) throw std::out_of_range("sample slot is outside the compiled dataset");
  data::ImageEntry entry;
- file.pread_all(&entry, sizeof(entry), sections.index_offset + std::size_t{slot} * sizeof(entry));
+ file.pread_all(&entry, sizeof(entry), layout.index_offset + std::size_t{slot} * sizeof(entry));
  if (!entry.eligible()) throw std::invalid_argument("sample slot is not eligible");
  const auto extent = data::annotation_layout(entry.num_instances, entry.num_runs);
  if (entry.label_bytes < extent.used_bytes || entry.label_bytes > header.max_label_bytes) throw std::invalid_argument("compiled label extent differs");
  auto payload = mmltk::common::io::OwnedBuffer<std::byte>::allocate(header.max_label_bytes);
- file.pread_all(payload.data(), entry.label_bytes, sections.layout.checked_label_offset(entry));
+ file.pread_all(payload.data(), entry.label_bytes, layout.checked_label_offset(entry));
  const auto catalog = data::read_compiled_catalog(file, header);
  const auto annotations = data::annotation_view(entry, {payload.data(), entry.label_bytes}, &catalog);
  auto labels = nlohmann::json::array();

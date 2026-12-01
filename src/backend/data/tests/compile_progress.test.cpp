@@ -49,6 +49,7 @@
 #include "src/backend/data/tests/test_fixture.h"
 #include "src/backend/data/detail/mask_rle_utils.h"
 #include "src/backend/data/detail/compiled_slot_storage.h"
+#include "src/backend/data/detail/staged_artifact.h"
 using namespace mmltk::backend::data;
 using mmltk::common::io::FileHandle;
 using namespace mmltk::backend::data::testsupport;
@@ -900,11 +901,18 @@ TEST_CASE("compiled layout checks alignment and arithmetic without storage", "[b
  CHECK_THROWS(make_file_header({1U, 1U, 1U, 3U, 65536U, 12U}, names, layout));
 }
 TEST_CASE("pixel mappings retain borrowed addresses across sparse run growth", "[backend][data][compiler]") {
+ using namespace std::chrono_literals;
+ using mmltk::testsupport::await_test_future;
+ using mmltk::testsupport::await_test_promise;
  const mmltk::testsupport::ScopedTempDir root("stable-compiled-blocks");
  detail::StorageReservationPool reservations(root.path());
  auto artifact = detail::StagedArtifact::create(reservations, root.path() / "slots.bin", 0, "stable slots");
- auto layout = compute_file_layout(1, 12);
+ auto peer_artifact = detail::StagedArtifact::create(reservations, root.path() / "peer.bin", 0, "peer slots");
+ const auto layout = compute_file_layout(1, 12);
  detail::CompiledSlotStorage storage(artifact, layout);
+ detail::CompiledSlotStorage peer(peer_artifact, layout);
+ std::promise<void> storage_started, peer_started;
+ std::future<void> storage_sealed, peer_sealed;
  storage.prepare_pixels(0);
  auto first = storage.pixels(0);
  auto* const address = first.data();
@@ -919,15 +927,62 @@ TEST_CASE("pixel mappings retain borrowed addresses across sparse run growth", "
  CHECK_THROWS(storage.pixels(1));
  CHECK_THROWS(storage.prepare_pixels(COMPILED_PIXEL_RUN_SLOTS + 1));
  float persisted = 0;
- ImageEntry record;
+ ImageEntry record{.status = ImageStatus::Eligible, .original_width = 1, .original_height = 1};
  storage.assign_record(COMPILED_PIXEL_RUN_SLOTS, record);
  artifact.file().pread_all(&persisted, sizeof(persisted), record.pixel_offset);
  CHECK(persisted == 0.75F);
  first = {};
+ {
+  auto labels = peer.labels(0);
+  auto incoming = storage.labels(COMPILED_PIXEL_RUN_SLOTS);
+  const auto start_seal = [](detail::CompiledSlotStorage& owner, std::promise<void>& started) {
+   return std::async(std::launch::async, [&] {
+    started.set_value();
+    owner.quiesce();
+   });
+  };
+  storage_sealed = start_seal(storage, storage_started);
+  peer_sealed = start_seal(peer, peer_started);
+  await_test_promise(storage_started, "sparse storage sealer started");
+  await_test_promise(peer_started, "peer storage sealer started");
+  REQUIRE(peer_sealed.wait_for(0ms) == std::future_status::timeout);
+  labels = std::move(incoming);
+  await_test_future(peer_sealed, "last label lease releases its original run");
+  CHECK_THROWS(peer.labels(0));
+
+  PackedInstance label{};
+  label.bbox_x2 = label.bbox_y2 = 1;
+  label.source_ordinal = 19;
+  detail::CompiledLabelWorkspace::OutputLease output;
+  output.labels = {&label, 1};
+  set_annotation_extent(record, 1, 0, "transferred label");
+  labels.append(record, std::move(output));
+ }
+ REQUIRE(storage_sealed.wait_for(0ms) == std::future_status::timeout);
+ CHECK(last.data()[0] == persisted);
  last = {};
+ await_test_future(storage_sealed, "last pixel lease releases the sparse run");
  storage.quiesce();
  CHECK_THROWS(storage.reserve_slot());
  CHECK_THROWS(storage.pixels(0));
+ CHECK_THROWS(storage.prepare_pixels(0));
+ CHECK_THROWS(storage.assign_record(0, record));
+ CHECK_THROWS(storage.labels(0));
+
+ const auto settled = storage.layout();
+ const std::array<std::string, 1> names{"person"};
+ const auto header = make_file_header({1, 1, 1, 3, 1, settled.image_stride}, names, settled);
+ std::vector<ImageEntry> index(settled.num_slots);
+ index.at(COMPILED_PIXEL_RUN_SLOTS) = record;
+ storage.write_metadata(header, {}, index, {});
+ const auto source = CompiledDataset::open(artifact.path());
+ CHECK(source.slot_count() == COMPILED_PIXEL_RUN_SLOTS + 1);
+ CHECK_FALSE(source.eligible(0));
+ REQUIRE(source.eligible(COMPILED_PIXEL_RUN_SLOTS));
+ CHECK(source.image_pixels(COMPILED_PIXEL_RUN_SLOTS)[0] == persisted);
+ const auto labels = source.image_labels(COMPILED_PIXEL_RUN_SLOTS);
+ REQUIRE(labels.size() == 1);
+ CHECK(labels[0].source_ordinal == 19);
 }
 TEST_CASE("unavailable indexed pixel backing preserves the prior published file", "[backend][data][compiler][storage]") {
  const mmltk::testsupport::ScopedTempDir root("indexed-storage-capacity");

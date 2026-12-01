@@ -1,5 +1,7 @@
 #include "src/backend/data/detail/compiled_slot_storage.h"
 #include "src/backend/data/compiled/compiled_file_utils.h"
+#include "src/backend/data/detail/staged_artifact.h"
+#include "src/common/io/file_memory.h"
 #include "src/common/math/checked_arithmetic.h"
 #include <sys/mman.h>
 #include <algorithm>
@@ -106,21 +108,22 @@ CompiledSlotStorage::PixelLease& CompiledSlotStorage::PixelLease::operator=(Pixe
 CompiledSlotStorage::PixelLease::~PixelLease() { release(); }
 void CompiledSlotStorage::PixelLease::release() noexcept {
  if (!owner_) return;
- {
-  const std::lock_guard lock(owner_->mutex_);
-  if (slot_) slot_->pixel_borrowed = false;
-  --owner_->borrowers_;
- }
- owner_->changed_.notify_all();
+ const std::lock_guard lock(owner_->mutex_);
+ if (slot_) slot_->pixel_borrowed = false;
+ if (--owner_->borrowers_ == 0 && owner_->closed_) owner_->changed_.notify_all();
  owner_ = nullptr;
 }
 CompiledSlotStorage::PixelLease CompiledSlotStorage::pixels(std::uint32_t index) {
  const std::lock_guard lock(mutex_);
- auto& value = slot_locked(index);
- if (closed_ || !value.pixels || value.pixel_borrowed) throw std::logic_error("compiled pixels lack exclusive prepared custody");
- value.pixel_borrowed = true;
- ++borrowers_;
- return PixelLease(this, &value, value.pixels);
+ if (!closed_) {
+  auto& slot = slot_locked(index);
+  if (slot.pixels && !slot.pixel_borrowed) {
+   slot.pixel_borrowed = true;
+   ++borrowers_;
+   return PixelLease(this, &slot, slot.pixels);
+  }
+ }
+ throw std::logic_error("compiled pixels lack exclusive prepared custody");
 }
 CompiledSlotStorage::PixelLease CompiledSlotStorage::operation(std::uint32_t index) {
  const std::lock_guard lock(mutex_);
@@ -131,6 +134,16 @@ CompiledSlotStorage::PixelLease CompiledSlotStorage::operation(std::uint32_t ind
 }
 CompiledSlotStorage::LabelLease::LabelLease(CompiledSlotStorage& owner, std::uint32_t index, PixelLease custody, std::unique_lock<std::mutex> lock)
     : owner_(&owner), index_(index), custody_(std::move(custody)), lock_(std::move(lock)) {}
+CompiledSlotStorage::LabelLease& CompiledSlotStorage::LabelLease::operator=(LabelLease&& other) noexcept {
+ if (this != &other) {
+  // Release the old slot's mutex while its run still has counted custody.
+  lock_ = std::move(other.lock_);
+  custody_ = std::move(other.custody_);
+  owner_ = other.owner_;
+  index_ = other.index_;
+ }
+ return *this;
+}
 CompiledSlotStorage::LabelLease CompiledSlotStorage::labels(std::uint32_t index) {
  auto custody = operation(index);
  std::unique_lock lock(mutex_);
@@ -163,19 +176,17 @@ void CompiledSlotStorage::quiesce() {
  std::unique_lock lock(mutex_);
  closed_ = true;
  changed_.wait(lock, [&] { return borrowers_ == 0; });
- lock.unlock();
- const std::lock_guard preparation(preparation_);
- for (auto& run : runs_) run->mapping.unmap();
+ decltype(runs_){}.swap(runs_);
 }
 void CompiledSlotStorage::write_metadata(const FileHeader& header, std::span<const std::byte> catalog, std::span<const ImageEntry> index, common::concurrency::CancellationObservation cancellation) {
  {
   const std::lock_guard lock(mutex_);
-  if (!closed_ || borrowers_ || header.num_slots != layout_.num_slots || header.index_offset != layout_.index_offset || header.total_file_size != layout_.total_size)
+  if (!closed_ || !runs_.empty() || header.num_slots != layout_.num_slots || header.index_offset != layout_.index_offset || header.total_file_size != layout_.total_size)
    throw std::logic_error("compiled metadata requires a settled payload layout");
  }
- const auto sections = validate_compiled_file_sections(header, header.total_file_size);
- if (index.size_bytes() != sections.expected_index_bytes || catalog.size() != header.catalog_bytes) throw std::logic_error("compiled metadata extent differs");
- const std::array ranges{common::io::FileHandle::Range{0, sizeof(header) + catalog.size()}, common::io::FileHandle::Range{sections.index_offset, index.size_bytes()}};
+ const auto layout = validate_compiled_file_sections(header, header.total_file_size);
+ if (index.size_bytes() != layout.index_size || catalog.size() != header.catalog_bytes) throw std::logic_error("compiled metadata extent differs");
+ const std::array ranges{common::io::FileHandle::Range{0, sizeof(header) + catalog.size()}, common::io::FileHandle::Range{layout.index_offset, layout.index_size}};
  artifact_.allocate_ranges(ranges, cancellation);
  artifact_.resize_sparse(header.total_file_size, nullptr, cancellation);
  auto& file = artifact_.file();
@@ -188,7 +199,7 @@ void CompiledSlotStorage::write_metadata(const FileHeader& header, std::span<con
  for (size_t offset = 0; offset < bytes.size();) {
   throw_if_compiled_validation_cancelled(0, cancellation);
   const auto count = std::min(bytes.size() - offset, size_t{16} << 20);
-  file.pwrite_all(bytes.data() + offset, count, sections.index_offset + offset);
+  file.pwrite_all(bytes.data() + offset, count, layout.index_offset + offset);
   offset += count;
  }
 }

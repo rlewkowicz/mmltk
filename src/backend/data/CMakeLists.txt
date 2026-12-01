@@ -122,6 +122,7 @@ mmltk_register_ordinary_sources(mmltk_backend_data
     compiler/dataset_compiler_progress.cpp
     mask_rle_utils.cpp)
 mmltk_register_retained_module_importers(mmltk_backend_data
+    compiled_slot_storage.cpp
     compiled/compiled_image_stream.cpp
     benchmark/benchmark_writer.cpp
     compiler/dataset_compiler.cpp
@@ -131,8 +132,7 @@ mmltk_register_retained_module_importers(mmltk_backend_data
     loading/dataset_loader.cpp)
 mmltk_register_ordinary_sources(mmltk_backend_data
     storage_reservation.cpp
-    staged_artifact.cpp
-    compiled_slot_storage.cpp)
+    staged_artifact.cpp)
 mmltk_register_private_headers(mmltk_backend_data
     benchmark/detail/benchmark_annotation_cache.h
     benchmark/detail/benchmark_json.h

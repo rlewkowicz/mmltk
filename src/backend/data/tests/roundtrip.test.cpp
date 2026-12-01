@@ -333,7 +333,7 @@ void exercise_sparse_capacity(const std::string& path, const bool h2d) {
  for (std::size_t slot = 0; slot < entries.size(); ++slot)
   if (slot != 0 && slot != 13) entries[slot] = {};
  const auto catalog = original.source_metadata_bytes().subspan(sizeof(FileHeader));
- const auto layout = validate_compiled_file_sections(header, header.total_file_size).layout;
+ const auto layout = validate_compiled_file_sections(header, header.total_file_size);
  {
   const auto file = create_compiled_fixture_file(sparse_path, header, catalog);
   file.pwrite_all(entries.data(), layout.index_size, layout.index_offset);

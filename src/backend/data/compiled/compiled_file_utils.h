@@ -24,11 +24,6 @@
 #include "src/common/io/file_memory.h"
 #include "src/common/math/checked_arithmetic.h"
 namespace mmltk::backend::data {
-struct CompiledFileSections {
- size_t index_offset = 0;
- size_t expected_index_bytes = 0;
- FileLayout layout;
-};
 struct CompiledDatasetInfo {
  std::filesystem::path path;
  std::uint32_t image_count = 0;
@@ -82,7 +77,7 @@ inline void write_compiled_header(const common::io::FileHandle& file, const File
 inline void throw_if_compiled_validation_cancelled(const size_t index, mmltk::common::concurrency::CancellationObservation cancel_requested) {
  if ((index & 4095U) == 0U && cancel_requested.requested()) { throw std::runtime_error("dataset compilation cancelled"); }
 }
-inline CompiledFileSections validate_compiled_file_sections(const FileHeader& header, size_t file_size) {
+inline FileLayout validate_compiled_file_sections(const FileHeader& header, size_t file_size) {
  validate_compiled_header(header);
  auto layout = compute_file_layout(header.num_slots, common::math::checked_cast<size_t>(header.image_stride, "image stride overflow"), header.catalog_bytes);
  if (header.total_file_size != file_size || header.data_offset != layout.data_offset || header.index_offset < layout.index_offset || header.index_offset % sizeof(RLEPair) ||
@@ -91,7 +86,7 @@ inline CompiledFileSections validate_compiled_file_sections(const FileHeader& he
  layout.index_offset = header.index_offset;
  layout.total_size = file_size;
  layout.max_label_bytes = header.max_label_bytes;
- return {layout.index_offset, layout.index_size, layout};
+ return layout;
 }
 inline void verify_compiled_metadata(const common::io::FileHandle& file, const FileHeader& expected, std::span<const std::byte> catalog) {
  const auto persisted = read_compiled_header(file);

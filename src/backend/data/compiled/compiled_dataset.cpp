@@ -25,17 +25,16 @@ std::expected<CompiledDataset, std::error_code> CompiledDataset::try_open(
  store.mapping_ = std::move(*mapping);
  if (store.mapping_.size() < sizeof(mmltk::backend::data::FileHeader)) { throw std::runtime_error("compiled dataset is smaller than its header"); }
  std::memcpy(&store.header_, store.mapping_.data(), sizeof(store.header_));
- const mmltk::backend::data::CompiledFileSections sections = mmltk::backend::data::validate_compiled_file_sections(store.header_, store.mapping_.size());
+ store.layout_ = validate_compiled_file_sections(store.header_, store.mapping_.size());
  if (store.header_.num_images > image_limit) throw std::runtime_error("compiled dataset exceeds the caller image limit");
- store.layout_ = sections.layout;
  const int advice = access == AccessPattern::Normal ? MADV_NORMAL : access == AccessPattern::Sequential ? MADV_SEQUENTIAL : MADV_RANDOM;
  store.mapping_.advise_aligned_range(store.layout_.data_offset, store.layout_.index_offset - store.layout_.data_offset, advice);
  store.image_entries_.resize(store.header_.num_slots);
  // Keep even the resident-index copy interruptible at a bounded read boundary.
- for (std::size_t offset = 0; offset < sections.expected_index_bytes; offset += read_chunk_bytes) {
+ for (std::size_t offset = 0; offset < store.layout_.index_size; offset += read_chunk_bytes) {
   throw_if_compiled_validation_cancelled(0, options.cancellation);
-  const auto bytes = std::min(read_chunk_bytes, sections.expected_index_bytes - offset);
-  std::memcpy(reinterpret_cast<std::byte*>(store.image_entries_.data()) + offset, store.mapping_.data() + sections.index_offset + offset, bytes);
+  const auto bytes = std::min(read_chunk_bytes, store.layout_.index_size - offset);
+  std::memcpy(reinterpret_cast<std::byte*>(store.image_entries_.data()) + offset, store.mapping_.data() + store.layout_.index_offset + offset, bytes);
  }
  std::mutex totals_mutex;
  std::atomic_size_t observed{0};
