@@ -91,6 +91,7 @@ public:
  [[nodiscard]] static std::expected<MappedFile, std::error_code> try_open_readonly(const std::string& path);
  [[nodiscard]] static MappedFile open_readonly(const std::string& path);
  [[nodiscard]] static MappedFile open_readonly_range(const std::string& path, std::size_t offset, std::size_t bytes);
+ [[nodiscard]] bool matches_file(const std::filesystem::path&) const;
  [[nodiscard]] const std::uint8_t* data() const noexcept;
  [[nodiscard]] std::size_t size() const noexcept;
  void advise(int advice) const;

@@ -73,6 +73,10 @@ std::expected<CompiledDataset, std::error_code> CompiledDataset::try_open(
  return store;
 }
 const std::filesystem::path& CompiledDataset::path() const noexcept { return path_; }
+void CompiledDataset::require_matching_path(const std::filesystem::path& selected) const {
+ if (!catalog_) throw std::invalid_argument("shared compiled source has not been opened");
+ if (!selected.empty() && !mapping_.matches_file(selected)) throw std::invalid_argument("shared compiled source differs from the requested path");
+}
 const mmltk::backend::data::FileHeader& CompiledDataset::header() const noexcept { return header_; }
 std::span<const std::byte> CompiledDataset::source_metadata_bytes() const noexcept {
  if (!catalog_) return {};

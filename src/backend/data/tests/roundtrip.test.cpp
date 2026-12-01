@@ -548,6 +548,47 @@ void exercise_independent_completions(const std::string& path, const bool h2d) {
  CHECK(consumed.load(std::memory_order_acquire));
  const auto* received = static_cast<const std::byte*>(stream.metadata_storage(0U).data());
  for (const auto& read : reads) CHECK(std::memcmp(received + read.destination_offset, source.image_pixels(read.index), stride) == 0);
+ // The loader releases the source after its lane copy. While a later operation
+ // on that lane is held, both slots must be available for distinct future batches.
+ DatasetLoader loader({.compiled_path = locality_path.string(), .batch_size = 2, .shuffle = false, .prefetch_factor = 2, .limit_images = 5, .stage_annotations = false, .loading = data_loading_options(h2d)});
+ loader.begin_epoch();
+ {
+  Batch current;
+  REQUIRE(loader.next_batch(current));
+  const mmltk::testsupport::ScopedTestCleanup release([&] { loader.release_batch(current, consumer_stream); });
+  loader.handoff_batch(current, consumer_stream);
+  ensure_cuda_ok(cudaMemcpyAsync(stream.metadata_storage(0U).data(), current.device_images, stride, cudaMemcpyDeviceToHost, consumer_stream), "copy current source pixels");
+ }
+ gpu::ensure_cuda_driver_ok(cuStreamWriteValue32(release_stream, gate, 0U, CU_STREAM_WRITE_VALUE_DEFAULT), "reset forward gate");
+ releaser.Synchronize();
+ const mmltk::testsupport::ScopedTestCleanup finish_forward([&] {
+  (void)cuStreamWriteValue32(release_stream, gate, 1U, CU_STREAM_WRITE_VALUE_DEFAULT);
+  (void)consumer.Settle();
+ });
+ gpu::ensure_cuda_driver_ok(cuStreamWaitValue32(reinterpret_cast<CUstream>(consumer_stream), gate, 1U, CU_STREAM_WAIT_VALUE_EQ), "hold forward after source copy");
+ std::array<Batch, 2> future{};
+ const mmltk::testsupport::ScopedTestCleanup release_inputs([&] {
+  for (const auto& input : future) if (input.owner) loader.release_batch(input, reinterpret_cast<void*>(release_stream));
+ });
+ std::size_t ordinal = 2;
+ for (auto& input : future) {
+  REQUIRE(loader.next_batch(input));
+  REQUIRE(input.num_images == std::min<std::size_t>(2, 5 - ordinal));
+  CHECK(input.annotation_views == nullptr);
+  loader.handoff_batch(input, reinterpret_cast<void*>(release_stream));
+  auto* readback = static_cast<std::byte*>(stream.metadata_storage(0U).data()) + stride;
+  ensure_cuda_ok(cudaMemcpyAsync(readback, input.device_images, input.image_capacity_bytes, cudaMemcpyDeviceToHost, reinterpret_cast<cudaStream_t>(release_stream)), "future batch device pixels");
+  releaser.Synchronize();
+  for (std::size_t image = 0; image < input.num_images; ++image, ++ordinal) {
+   REQUIRE(input.image_indices[image] == ordinal);
+   CHECK(std::memcmp(readback + image * stride, source.image_pixels(ordinal), stride) == 0);
+  }
+ }
+ CHECK(future.front().device_images != future.back().device_images);
+ CHECK(std::memcmp(received, source.image_pixels(0), stride) == 0);
+ CHECK(cudaStreamQuery(consumer_stream) == cudaErrorNotReady);
+ Batch end;
+ CHECK_FALSE(loader.next_batch(end));
 }
 void exercise_used_ranges(const std::string& path) {
  // CLEANUP-IGNORE: The shared dataset owner is opened independently so each range, gather and prefault scenario retains its own mapped storage and borrowed header stride.
@@ -1090,6 +1131,53 @@ void exercise_roundtrip_transport(const FixtureSpec& fixture, const bool h2d, cu
  mismatched.source = shared_peer.compiled_source();
  mismatched.compiled_path += ".missing";
  REQUIRE_THROWS(DatasetLoader(mismatched));
+ {
+  auto config = mismatched;
+  config.compiled_path.clear();
+  auto supplied = std::make_shared<CompiledDataset>();
+  config.source = supplied;
+  REQUIRE_THROWS_AS(DatasetLoader(config), std::invalid_argument);
+  *supplied = CompiledDataset::open(bin_path);
+  const auto retained = std::move(*supplied);
+  REQUIRE(retained.class_catalog());
+  REQUIRE_THROWS_AS(DatasetLoader(config), std::invalid_argument);
+ }
+ {
+  const auto alias = fs::path(bin_path).parent_path() / "admitted.bin";
+  fs::create_hard_link(bin_path, alias);
+  auto config = direct_cfg;
+  config.source = std::make_shared<const CompiledDataset>(CompiledDataset::open(alias));
+  config.compiled_path.clear();
+  config.shuffle = false;
+  config.stage_annotations = false;
+  config.limit_images = 5;
+  auto* original = config.source.get();
+  REQUIRE(fs::remove(alias));
+  DatasetLoader unlinked(config);
+  config.source.reset();
+  REQUIRE(unlinked.compiled_source().get() == original);
+  std::size_t delivered = 0;
+  std::vector<float> pixels(config.batch_size * STRIDE_FLOATS);
+  while (unlinked.next_batch(batch)) {
+   const mmltk::testsupport::ScopedTestCleanup release([&] { unlinked.release_batch(batch, compute_stream); });
+   unlinked.handoff_batch(batch, compute_stream);
+   REQUIRE(cudaMemcpyAsync(pixels.data(), batch.device_images, batch.image_capacity_bytes, cudaMemcpyDeviceToHost, compute_stream) == cudaSuccess);
+   REQUIRE(cudaStreamSynchronize(compute_stream) == cudaSuccess);
+   CHECK(batch.source == original);
+   CHECK(batch.annotation_views == nullptr);
+   for (std::size_t image = 0; image < batch.num_images; ++image, ++delivered) {
+    REQUIRE(batch.image_indices[image] == delivered);
+    CHECK(std::memcmp(pixels.data() + image * STRIDE_FLOATS, shared_peer.image_pixels(delivered), IMAGE_STRIDE) == 0);
+   }
+  }
+  CHECK(delivered == config.limit_images);
+  config.source = unlinked.compiled_source();
+  CHECK_NOTHROW(config.source->require_matching_path(bin_path)); // Surviving hard link.
+  std::ofstream(alias) << "new publication";
+  config.compiled_path = alias.string();
+  REQUIRE_THROWS_AS(DatasetLoader(config), std::invalid_argument);
+  REQUIRE(fs::remove(alias));
+ }
  DatasetLoader same_seed_a(shuffled_cfg);
  DatasetLoader same_seed_b(shuffled_cfg);
  for (int epoch = 0; epoch < 2; ++epoch) {

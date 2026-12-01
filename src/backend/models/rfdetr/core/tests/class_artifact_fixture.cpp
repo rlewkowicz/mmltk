@@ -6,10 +6,10 @@
 #include <vector>
 namespace mmltk::backend::models::rfdetr::test_support {
 namespace rfdetr = mmltk::backend::models::rfdetr;
-PredictRequest prediction_image_fixture(const std::filesystem::path& directory) {
+PredictRequest prediction_image_fixture(const std::filesystem::path& directory, std::int64_t batch_size) {
  PredictRequest request;
  request.onnx_path = directory / "rf-detr-nano.onnx";
- write_prediction_model(request.onnx_path);
+ write_prediction_model(request.onnx_path, 2, true, {}, batch_size);
  const auto image = directory / "sample.ppm";
  {
   std::ofstream file(image, std::ios::binary);
@@ -22,7 +22,7 @@ PredictRequest prediction_image_fixture(const std::filesystem::path& directory) 
  request.max_dets_per_image = 2;
  return request;
 }
-void write_prediction_model(const std::filesystem::path& path, std::int64_t queries, bool include_masks, std::optional<ModelClassLayout> layout) {
+void write_prediction_model(const std::filesystem::path& path, std::int64_t queries, bool include_masks, std::optional<ModelClassLayout> layout, std::int64_t batch_size) {
  namespace onnx = mmltk_onnx;
  onnx::ModelProto model;
  model.set_ir_version(8);
@@ -40,7 +40,7 @@ void write_prediction_model(const std::filesystem::path& path, std::int64_t quer
   type->set_elem_type(onnx::TensorProto::FLOAT);
   for (auto extent : dimensions) type->mutable_shape()->add_dim()->set_dim_value(extent);
  };
- value(graph->add_input(), "images", std::array<std::int64_t, 4>{1, 3, 8, 8});
+ value(graph->add_input(), "images", std::array<std::int64_t, 4>{batch_size, 3, 8, 8});
  auto* mean = graph->add_node();
  mean->set_op_type("ReduceMean");
  mean->add_input("images");
@@ -64,7 +64,8 @@ void write_prediction_model(const std::filesystem::path& path, std::int64_t quer
   constants->set_name(name + "_values");
   constants->set_data_type(onnx::TensorProto::FLOAT);
   for (auto extent : dimensions) constants->add_dims(extent);
-  for (auto scalar : values) constants->add_float_data(scalar);
+  for (std::int64_t image = 0; image < batch_size; ++image)
+   for (auto scalar : values) constants->add_float_data(scalar);
   auto* add = graph->add_node();
   add->set_op_type("Add");
   add->add_input(constants->name());
@@ -76,9 +77,9 @@ void write_prediction_model(const std::filesystem::path& path, std::int64_t quer
  logits[3] = 9.F;
  boxes[2] = boxes[3] = 1.F;
  std::fill_n(masks.begin(), 4, 1.F);
- output("pred_logits", std::array<std::int64_t, 3>{1, queries, 2}, logits);
- output("pred_boxes", std::array<std::int64_t, 3>{1, queries, 4}, boxes);
- if (include_masks) output("pred_masks", std::array<std::int64_t, 4>{1, queries, 2, 2}, masks);
+ output("pred_logits", std::array<std::int64_t, 3>{batch_size, queries, 2}, logits);
+ output("pred_boxes", std::array<std::int64_t, 3>{batch_size, queries, 4}, boxes);
+ if (include_masks) output("pred_masks", std::array<std::int64_t, 4>{batch_size, queries, 2, 2}, masks);
  std::ofstream file(path, std::ios::binary);
  REQUIRE(model.SerializeToOstream(&file));
 }

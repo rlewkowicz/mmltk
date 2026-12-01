@@ -6,6 +6,7 @@ module;
 #include "src/backend/models/rfdetr/contract/workflow_requests.h"
 export module mmltk.backend.models.rfdetr.inference.loader;
 export namespace mmltk::backend::models::rfdetr::inference_detail {
-[[nodiscard]] std::unique_ptr<mmltk::backend::data::DatasetLoader> make_loader(const std::filesystem::path& compiled_path, std::size_t batch_size, const InferenceExecutionConfig& execution,
- std::size_t prefetch_factor, std::shared_ptr<mmltk::frameworks::gpu::TerminalCudaRetirementOwner> retirement = {});
+[[nodiscard]] std::shared_ptr<const mmltk::backend::data::CompiledDataset> open_source(const std::filesystem::path& path);
+[[nodiscard]] std::shared_ptr<mmltk::backend::data::DatasetLoader> make_loader(std::shared_ptr<const mmltk::backend::data::CompiledDataset> source, const PredictRequest& request,
+ std::size_t effective_batch_size, std::size_t prefetch_factor, const mmltk::frameworks::gpu::DeviceExecution& execution, std::shared_ptr<mmltk::frameworks::gpu::TerminalCudaRetirementOwner> retirement = {});
 }

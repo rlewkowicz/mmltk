@@ -261,7 +261,7 @@ public:
  [[nodiscard]] EvaluationRunProgress progress() const noexcept;
  [[nodiscard]] std::optional<EvaluationRunTerminal> terminal() const;
  [[nodiscard]] std::vector<int> image_ids() const;
- void load_dataset(mmltk::backend::data::DatasetLoader& loader);
+ void load_dataset(const mmltk::backend::data::CompiledDataset& source);
  [[nodiscard]] EvaluationDatasetOwner& dataset() noexcept;
  [[nodiscard]] const EvaluationDatasetOwner& dataset() const noexcept;
  [[nodiscard]] std::size_t pending_lane_count() const noexcept;

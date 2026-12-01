@@ -21,6 +21,7 @@
 #include "src/backend/models/rfdetr/contract/train_hyperparameters.h"
 #include "src/backend/models/rfdetr/contract/training_supervision.h"
 namespace mmltk::backend::models::rfdetr {
+inline constexpr std::size_t kDefaultInferencePrefetchFactor = 2U;
 inline constexpr std::size_t kMaximumCliImageInputs = 4096U;
 inline constexpr std::size_t kMaximumTrainingDevices = 16U;
 enum class InferenceArtifactKind : std::uint8_t {
@@ -105,7 +106,7 @@ struct ValidateRequest : ModelArtifactRequest, InferenceExecutionConfig {
  std::size_t candidate_count = 0U;
  std::size_t eval_max_dets = 0U;
  std::size_t alignment_images = 16U;
- MMLTK_MINIMUM(std::size_t, 1U) std::size_t prefetch_factor = 2U;
+ MMLTK_MINIMUM(std::size_t, 1U) std::size_t prefetch_factor = kDefaultInferencePrefetchFactor;
  mmltk::backend::imaging::resample::ImageResizeMode compile_resize_mode = mmltk::backend::imaging::resample::ImageResizeMode::Stretch;
  mmltk::backend::imaging::resample::RgbResizeMethod compile_resize_method = mmltk::backend::imaging::resample::RgbResizeMethod::Native;
  MMLTK_MINIMUM(int, -1) int compile_workers = -1;

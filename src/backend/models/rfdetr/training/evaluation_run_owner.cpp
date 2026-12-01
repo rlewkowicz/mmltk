@@ -209,9 +209,9 @@ void TrainingEvaluationRunOwner::cancel() noexcept { impl_->cancel_and_drain(); 
 EvaluationRunProgress TrainingEvaluationRunOwner::progress() const noexcept { return impl_->progress_; }
 std::optional<EvaluationRunTerminal> TrainingEvaluationRunOwner::terminal() const { return impl_->terminal_; }
 std::vector<int> TrainingEvaluationRunOwner::image_ids() const { return impl_->dataset_ ? impl_->dataset_->image_ids() : std::vector<int>{}; }
-void TrainingEvaluationRunOwner::load_dataset(mmltk::backend::data::DatasetLoader& loader) {
+void TrainingEvaluationRunOwner::load_dataset(const mmltk::backend::data::CompiledDataset& source) {
  if (!impl_->lane_futures_.empty() || !impl_->encoding_queue_.empty()) { throw std::logic_error("evaluation dataset cannot change while work is in flight"); }
- impl_->dataset_ = std::make_unique<EvaluationDatasetOwner>(loader, impl_->config.metric_set);
+ impl_->dataset_ = std::make_unique<EvaluationDatasetOwner>(source, impl_->config.metric_set);
 }
 EvaluationDatasetOwner& TrainingEvaluationRunOwner::dataset() noexcept { return *impl_->dataset_; }
 const EvaluationDatasetOwner& TrainingEvaluationRunOwner::dataset() const noexcept { return *impl_->dataset_; }
@@ -428,7 +428,7 @@ public:
        query_count_automatic_(query_count_automatic) {}
  void initialize(const TrainRequest& options, bool enable_loss, EvaluationMetricSet metric_set, std::int64_t prediction_capacity) {
   if (!loader_) { throw std::invalid_argument("training validation runtime requires a dataset loader"); }
-  metric_set = resolve_evaluation_metric_set(*loader_, metric_set == EvaluationMetricSet::BBoxAndMask, metric_set == EvaluationMetricSet::BBoxAndKeypoint);
+  metric_set = resolve_evaluation_metric_set(*loader_->compiled_source(), metric_set == EvaluationMetricSet::BBoxAndMask, metric_set == EvaluationMetricSet::BBoxAndKeypoint);
   detection_limit_ = resolve_dataset_limit(loader_->max_instances_per_image(), resolve_evaluation_max_dets(options.eval_max_dets));
   detection_limit_.automatic = options.eval_max_dets == 0;
   torch_cuda::TorchCudaDeviceGuard device_guard(torch_cuda::checked_device_index(options.device_id));
@@ -467,7 +467,7 @@ public:
    options.device_id,
    options.validation_profile,
   });
-  evaluation_run_->load_dataset(*loader_);
+  evaluation_run_->load_dataset(*loader_->compiled_source());
   image_ids_ = evaluation_run_->image_ids();
  }
  void begin_pass() {

@@ -303,6 +303,12 @@ MappedFile MappedFile::open_readonly_range(const std::string& path, const std::s
  return mapped;
 }
 const std::uint8_t* MappedFile::data() const noexcept { return static_cast<const std::uint8_t*>(region_.address()); }
+bool MappedFile::matches_file(const std::filesystem::path& path) const {
+ struct stat mapped{}, named{};
+ if (::fstat(file_.get(), &mapped) != 0) throw errno_error("inspect mapped file failed");
+ if (::stat(path.c_str(), &named) != 0) throw std::system_error(errno, std::generic_category(), "inspect selected file: " + path.string());
+ return mapped.st_dev == named.st_dev && mapped.st_ino == named.st_ino;
+}
 std::size_t MappedFile::size() const noexcept { return region_.mapped_bytes(); }
 void MappedFile::advise(const int advice) const { advise_range(0, size(), advice); }
 void MappedFile::advise_range(const std::size_t offset, const std::size_t bytes, const int advice) const {

@@ -1,6 +1,6 @@
 #include "evaluator.h"
 #include "keypoint_layout.h"
-#include "src/backend/data/loading/dataset_loader.h"
+#include "src/backend/data/compiled/compiled_dataset.h"
 #include "src/common/concurrency/worker_pool.h"
 #include "src/common/math/checked_arithmetic.h"
 #include <algorithm>
@@ -16,13 +16,13 @@
 import mmltk.common.logging.mmltk_logging;
 import mmltk.common.logging.profile_utils;
 namespace mmltk::backend::models::rfdetr {
-EvaluationMetricSet resolve_evaluation_metric_set(const mmltk::backend::data::DatasetLoader& loader, bool request_masks, bool request_keypoints) {
+EvaluationMetricSet resolve_evaluation_metric_set(const mmltk::backend::data::CompiledDataset& source, bool request_masks, bool request_keypoints) {
  if (request_keypoints) {
-  if (!loader.class_catalog()->has_keypoints()) throw std::invalid_argument("keypoint evaluation requires an admitted dataset schema");
+  if (!source.class_catalog()->has_keypoints()) throw std::invalid_argument("keypoint evaluation requires an admitted dataset schema");
   return EvaluationMetricSet::BBoxAndKeypoint;
  }
- const bool masks = request_masks && std::ranges::all_of(loader.eligible_slots(),
-                                      [&](auto slot) { return std::ranges::all_of(loader.annotations(slot).labels, [](const auto& annotation) { return annotation.has_mask(); }); });
+ const bool masks = request_masks && std::ranges::all_of(source.eligible_slots(),
+                                      [&](auto slot) { return std::ranges::all_of(source.annotations(slot).labels, [](const auto& annotation) { return annotation.has_mask(); }); });
  return masks ? EvaluationMetricSet::BBoxAndMask : EvaluationMetricSet::BBox;
 }
 using CompactImageMatchRecord = EvaluationDatasetOwner::MatchRecord;
@@ -34,7 +34,7 @@ public:
  CocoDataset& operator=(const CocoDataset& other);
  CocoDataset(CocoDataset&&) noexcept = default;
  CocoDataset& operator=(CocoDataset&&) noexcept = default;
- static CocoDataset load_from_loader(const mmltk::backend::data::DatasetLoader& loader, EvaluationMetricSet metric_set);
+ static CocoDataset load_from_source(const mmltk::backend::data::CompiledDataset& source, EvaluationMetricSet metric_set);
  inline size_t num_images() const { return image_ids_.size(); }
  inline size_t num_categories() const { return catalog_->size(); }
  inline const std::shared_ptr<const mmltk::backend::data::catalog::ClassCatalog>& class_catalog() const { return catalog_; }
@@ -406,34 +406,34 @@ CocoDataset& CocoDataset::operator=(const CocoDataset& other) {
  *this = std::move(replacement);
  return *this;
 }
-CocoDataset CocoDataset::load_from_loader(const mmltk::backend::data::DatasetLoader& loader, const EvaluationMetricSet metric_set) {
+CocoDataset CocoDataset::load_from_source(const mmltk::backend::data::CompiledDataset& source, const EvaluationMetricSet metric_set) {
  mmltk::common::logging::ScopedProfile profile_rfdetr_native_eval_load_from_loader{"rfdetr.native.eval.load_from_loader"};
  CocoDataset out(metric_set);
- const size_t image_count = loader.num_images();
- const uint32_t num_classes = loader.num_classes();
- const size_t label_count = loader.num_label_instances();
+ const size_t image_count = source.header().num_images;
+ const uint32_t num_classes = source.header().num_classes;
+ const size_t label_count = source.label_count();
  if (image_count > std::numeric_limits<std::uint32_t>::max() || image_count > static_cast<size_t>(std::numeric_limits<int>::max()) || num_classes == 0 ||
      num_classes > std::numeric_limits<std::uint16_t>::max() || label_count > std::numeric_limits<std::uint32_t>::max() ||
      image_count > std::numeric_limits<size_t>::max() / static_cast<size_t>(num_classes)) {
   throw std::runtime_error("compiled evaluation dataset exceeds the dense evaluator limits");
  }
  out.image_ids_.reserve(image_count);
- out.catalog_ = loader.class_catalog();
- const size_t rle_pair_count = loader.num_rle_pairs();
+ out.catalog_ = source.class_catalog();
+ const size_t rle_pair_count = source.run_count();
  if (metric_set == EvaluationMetricSet::BBoxAndMask) {
   if (rle_pair_count > std::numeric_limits<std::uint32_t>::max()) { throw std::runtime_error("bbox-and-mask evaluation requires a bounded mask RLE payload"); }
-  const uint64_t mask_pixels = static_cast<uint64_t>(loader.image_height()) * loader.image_width();
+  const uint64_t mask_pixels = static_cast<uint64_t>(source.header().image_height) * source.header().image_width;
   if (mask_pixels == 0 || mask_pixels > std::numeric_limits<std::uint32_t>::max()) { throw std::runtime_error("evaluation masks exceed the encoded-mask area limit"); }
-  out.ground_truth_mask_height_ = loader.image_height();
-  out.ground_truth_mask_width_ = loader.image_width();
+  out.ground_truth_mask_height_ = source.header().image_height;
+  out.ground_truth_mask_width_ = source.header().image_width;
  }
  out.ground_truth_spans_.resize(image_count * static_cast<size_t>(num_classes));
  size_t image_position = 0;
- for (const auto slot : loader.eligible_slots()) {
+ for (const auto slot : source.eligible_slots()) {
   const int image_id = mmltk::common::math::checked_cast<int>(std::uint64_t{slot} + 1U, "evaluation image ID overflow");
   out.image_id_to_index_.emplace(image_id, image_position);
   out.image_ids_.push_back(image_id);
-  const auto annotations = loader.annotations(slot);
+  const auto annotations = source.annotations(slot);
   for (const auto& packed : annotations.labels) {
    const std::array<float, 4> bbox = {
     static_cast<float>(packed.bbox_x1),
@@ -465,8 +465,8 @@ CocoDataset CocoDataset::load_from_loader(const mmltk::backend::data::DatasetLoa
  out.image_source_scale_.resize(image_count);
  if (metric_set == EvaluationMetricSet::BBoxAndKeypoint) out.ground_truth_joints_.resize(label_count);
  for (size_t image = 0; image < image_count; ++image) {
-  const auto& entry = loader.image_entry(static_cast<std::uint32_t>(out.image_ids_[image] - 1));
-  const auto geometry = loader.geometry(static_cast<std::uint32_t>(out.image_ids_[image] - 1));
+  const auto& entry = source.image_entry(static_cast<std::uint32_t>(out.image_ids_[image] - 1));
+  const auto geometry = source.geometry(static_cast<std::uint32_t>(out.image_ids_[image] - 1));
   out.image_source_scale_[image] = {static_cast<double>(entry.original_width) / geometry.resized_width, static_cast<double>(entry.original_height) / geometry.resized_height};
   out.image_area_scale_[image] = (static_cast<double>(entry.original_width) / geometry.resized_width) * (static_cast<double>(entry.original_height) / geometry.resized_height);
  }
@@ -487,7 +487,7 @@ CocoDataset CocoDataset::load_from_loader(const mmltk::backend::data::DatasetLoa
  for (const GroundTruthSpan& span : out.ground_truth_spans_) { span_cursors.push_back(span.offset); }
  const uint64_t mask_pixels = static_cast<uint64_t>(out.ground_truth_mask_height_) * out.ground_truth_mask_width_;
  for (size_t image_index = 0; image_index < image_count; ++image_index) {
-  const auto annotations = loader.annotations(static_cast<std::uint32_t>(out.image_ids_[image_index] - 1));
+  const auto annotations = source.annotations(static_cast<std::uint32_t>(out.image_ids_[image_index] - 1));
   for (uint16_t annotation_ordinal = 0; annotation_ordinal < annotations.labels.size(); ++annotation_ordinal) {
    const auto& packed = annotations.labels[annotation_ordinal];
    const size_t span_index = out.ground_truth_span_index(image_index, packed.class_id);
@@ -935,11 +935,11 @@ EvalSummary CocoDataset::evaluate(const size_t max_dets_per_image, EvaluationDet
 }  // namespace mmltk::backend::models::rfdetr
 namespace mmltk::backend::models::rfdetr {
 struct EvaluationDatasetOwner::Impl final {
- Impl(mmltk::backend::data::DatasetLoader& loader, const EvaluationMetricSet metric_set) : dataset(CocoDataset::load_from_loader(loader, metric_set)) {}
+ Impl(const mmltk::backend::data::CompiledDataset& source, const EvaluationMetricSet metric_set) : dataset(CocoDataset::load_from_source(source, metric_set)) {}
  Impl(const Impl&) = default;
  CocoDataset dataset;
 };
-EvaluationDatasetOwner::EvaluationDatasetOwner(mmltk::backend::data::DatasetLoader& loader, const EvaluationMetricSet metric_set) : impl_(std::make_unique<Impl>(loader, metric_set)) {}
+EvaluationDatasetOwner::EvaluationDatasetOwner(const mmltk::backend::data::CompiledDataset& source, const EvaluationMetricSet metric_set) : impl_(std::make_unique<Impl>(source, metric_set)) {}
 EvaluationDatasetOwner::~EvaluationDatasetOwner() = default;
 EvaluationDatasetOwner::EvaluationDatasetOwner(const EvaluationDatasetOwner& other) : impl_(std::make_unique<Impl>(*other.impl_)) {}
 EvaluationDatasetOwner& EvaluationDatasetOwner::operator=(const EvaluationDatasetOwner& other) {

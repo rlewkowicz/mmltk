@@ -1,6 +1,6 @@
 #include "src/backend/models/rfdetr/core/evaluator.h"
 #include "src/backend/models/rfdetr/contract/preset_catalog.h"
-#include "src/backend/data/compiled/compiled_format.h"
+#include "src/backend/data/compiled/compiled_dataset.h"
 #include "src/backend/data/compiler/dataset_compiler.h"
 #include "src/common/io/file_digest.h"
 #include "src/common/io/path_publication.h"
@@ -50,14 +50,13 @@ struct AlignmentSample final {
  std::array<float, 4U> bbox_xyxy{};
 };
 [[nodiscard]] ModelArtifactRequest selected_artifact(const ValidateRequest& request, const ResolvedInferenceArtifact& resolved) { return select_inference_artifact(request, resolved); }
-[[nodiscard]] ValidationBackendResult evaluate_backend(const ValidateRequest& request, const ResolvedInferenceArtifact& artifact, mmltk::backend::data::DatasetLoader& loader,
+[[nodiscard]] ValidationBackendResult evaluate_backend(const ValidateRequest& request, const ResolvedInferenceArtifact& artifact, const std::shared_ptr<const mmltk::backend::data::CompiledDataset>& source,
  std::optional<EvaluationDatasetOwner>& dataset, PredictionSession& prediction_session, std::vector<std::optional<AlignmentSample>>* captured_predictions,
  const runtime::BorrowedCommandStream command_stream, const ValidationDelivery& delivery, std::span<const std::uint32_t> samples) {
  PredictRequest predict;
  static_cast<ModelArtifactRequest&>(predict) = selected_artifact(request, artifact);
  static_cast<InferenceExecutionConfig&>(predict) = request;
  predict.source_kind = PredictSourceKind::CompiledDataset;
- predict.compiled_path = request.compiled_path;
  predict.backend = artifact.backend_name;
  predict.batch_size = request.batch_size;
  predict.lanes = request.lanes;
@@ -77,6 +76,7 @@ struct AlignmentSample final {
  bool keypoints = false;
  std::vector<Prediction> ground_truth;
  bool masks = false;
+ bool evaluator_admitted = false;
  const auto is_sample = [&](std::int64_t index) { return std::in_range<std::uint32_t>(index) && std::ranges::binary_search(samples, static_cast<std::uint32_t>(index)); };
  const auto predictions = prediction_session.RunResolved(predict, artifact, command_stream,
   {
@@ -90,11 +90,11 @@ struct AlignmentSample final {
     [&](const PredictionRunResult& result) {
   if (result.class_domain != mmltk::backend::data::catalog::ClassReferenceDomain::Foreground || !result.class_catalog)
    throw std::invalid_argument("semantic evaluation requires a fully bound model class layout");
-  const auto mode = resolve_evaluation_metric_set(loader, delivery.mask_metrics && result.masks_available, result.artifacts.config.has_keypoints());
+  const auto mode = resolve_evaluation_metric_set(*source, delivery.mask_metrics && result.masks_available, result.artifacts.config.has_keypoints());
   keypoints = mode == EvaluationMetricSet::BBoxAndKeypoint;
   masks = mode == EvaluationMetricSet::BBoxAndMask;
   if (!dataset || dataset->facts().metric_set != mode)
-   dataset.emplace(loader, mode);
+   dataset.emplace(*source, mode);
   else
    dataset->clear_predictions();
   if (request.limit_images != 0U) dataset->limit_images(request.limit_images);
@@ -109,6 +109,7 @@ struct AlignmentSample final {
    model_joints[destination] = mmltk::backend::data::catalog::keypoint_permutation(dataset->class_catalog()->keypoints(destination), result.class_catalog->keypoints(category));
    joint_capacity = std::max(joint_capacity, evaluator_joints[category].size());
   }
+  evaluator_admitted = true;
  },
    .completed =
     [&](const PredictionRecord& record, PredictionPixels pixels, const runtime::AnalysisAnnotationStorage& annotations) {
@@ -131,14 +132,14 @@ struct AlignmentSample final {
     const auto& mapping = evaluator_joints[detection.class_reference];
     if (detection.keypoints.size() != mapping.size()) throw std::invalid_argument("prediction keypoint names/extent differs from admitted schema");
     for (std::size_t joint = 0; joint < mapping.size(); ++joint) {
-     const auto& source = detection.keypoints[joint];
+     const auto& point = detection.keypoints[joint];
      auto& destination = joint_values[prediction_index * joint_capacity + mapping[joint]];
-     destination.x = source.x;
-     destination.y = source.y;
-     destination.findable_logit = std::log(source.confidence / (1 - source.confidence));
-     destination.log_l11 = source.precision_cholesky[0];
-     destination.l21 = source.precision_cholesky[1];
-     destination.log_l22 = source.precision_cholesky[2];
+     destination.x = point.x;
+     destination.y = point.y;
+     destination.findable_logit = std::log(point.confidence / (1 - point.confidence));
+     destination.log_l11 = point.precision_cholesky[0];
+     destination.l21 = point.precision_cholesky[1];
+     destination.log_l22 = point.precision_cholesky[2];
     }
    }
    ++prediction_index;
@@ -153,7 +154,7 @@ struct AlignmentSample final {
   if (delivery.sample && is_sample(record.dataset_index)) {
    ground_truth.clear();
    const auto sample_index = static_cast<std::uint32_t>(record.dataset_index);
-   const auto entry = loader.annotations(sample_index);
+   const auto entry = source->annotations(sample_index);
    for (std::size_t ordinal = 0; ordinal < entry.labels.size(); ++ordinal) {
     const auto& packed = entry.labels[ordinal];
     Prediction gt;
@@ -172,8 +173,8 @@ struct AlignmentSample final {
      gt.keypoint_visibility[mapping[joint]] = joints[joint].visibility;
     }
     gt.has_mask = packed.has_mask();
-    gt.mask.width = loader.image_width();
-    gt.mask.height = loader.image_height();
+    gt.mask.width = source->header().image_width;
+    gt.mask.height = source->header().image_height;
     for (std::size_t run = 0; run < packed.mask_rle_pairs; ++run) {
      const auto pair = entry.instance_rle(packed)[run];
      gt.mask.runs.emplace_back(pair.start, pair.length);
@@ -181,8 +182,8 @@ struct AlignmentSample final {
     }
     ground_truth.push_back(std::move(gt));
    }
-   const auto& source = loader.image_entry(sample_index);
-   delivery.sample({record, std::move(pixels), annotations, ground_truth, loader.geometry(sample_index), source.original_width, source.original_height, loader.resize_mode()});
+   const auto& image = source->image_entry(sample_index);
+   delivery.sample({record, std::move(pixels), annotations, ground_truth, source->geometry(sample_index), image.original_width, image.original_height, source->header().resize_mode});
   }
   if (captured_predictions != nullptr && captured_predictions->size() < request.alignment_images) {
    if (record.detections.empty())
@@ -195,7 +196,7 @@ struct AlignmentSample final {
    .admitted = delivery.admitted,
    .retirement = delivery.retirement,
    .registered_host_operations = delivery.registered_host_operations,
-  });
+  }, source, request.prefetch_factor);
  ValidationBackendResult result;
  result.artifacts = predictions.artifacts;
  result.model_info.backend = artifact.backend_name;
@@ -203,19 +204,14 @@ struct AlignmentSample final {
  result.model_info.num_queries = predictions.artifacts.config.num_queries;
  result.model_info.num_classes = predictions.artifacts.config.num_classes;
  result.model_info.class_layout = predictions.artifacts.class_layout;
- if (!dataset) {
-  if (!predictions.cancelled) throw std::logic_error("validation did not admit an evaluator");
-  // Cancellation can win between selected-backend admission and Begin.
-  // No matching has occurred, so this backend has no available metrics.
-  result.summary.model_detection_budget = static_cast<std::uint32_t>(predictions.candidate_count);
-  result.timing = predictions.timing;
-  return result;
- }
- if (predictions.cancelled) dataset->limit_images(predictions.processed_images);
- result.summary = dataset->evaluate(evaluation_cap, EvaluationDetailRetention::Detailed);
+ if (evaluator_admitted) {
+  if (predictions.cancelled) dataset->limit_images(predictions.processed_images);
+  result.summary = dataset->evaluate(evaluation_cap, EvaluationDetailRetention::Detailed);
+  result.details = dataset->take_details();
+  result.class_catalog = dataset->class_catalog();
+ } else if (!predictions.cancelled)
+  throw std::logic_error("validation did not admit an evaluator");
  result.summary.model_detection_budget = static_cast<std::uint32_t>(predictions.candidate_count);
- result.details = dataset->take_details();
- result.class_catalog = dataset->class_catalog();
  result.timing = predictions.timing;
  return result;
 }
@@ -442,9 +438,10 @@ ValidationRunResult ValidationSession::State::Run(ValidateRequest& options, cons
   mmltk::common::io::publish_staged_path_atomically(staging.path() / (options.split + ".bin"), options.compiled_path);
  }
  if (delivery.stop.stop_requested()) return {.cancelled = true};
- auto loader = inference_detail::make_loader(options.compiled_path, options.batch_size, options, options.prefetch_factor);
+ const auto source = inference_detail::open_source(options.compiled_path);
  std::optional<EvaluationDatasetOwner> dataset;
- const auto population = options.limit_images == 0U ? loader->num_images() : std::min(options.limit_images, loader->num_images());
+ const std::size_t image_count = source->header().num_images;
+ const auto population = options.limit_images == 0U ? image_count : std::min(options.limit_images, image_count);
  std::vector<std::uint32_t> samples;
  if (delivery.sample) {
   // Floyd selection uses at most six entries, independent of population.
@@ -457,17 +454,17 @@ ValidationRunResult ValidationSession::State::Run(ValidateRequest& options, cons
   }
   std::ranges::sort(samples);
   std::size_t ordinal = 0, selected = 0;
-  for (const auto slot : loader->eligible_slots()) {
+  for (const auto slot : source->eligible_slots()) {
    if (selected == samples.size()) break;
    if (samples[selected] == ordinal) samples[selected++] = slot;
    ++ordinal;
   }
-  if (delivery.samples_selected) delivery.samples_selected(samples, loader->class_catalog());
+  if (delivery.samples_selected) delivery.samples_selected(samples, source->class_catalog());
  }
  ValidationRunResult result;
  result.images = population;
- result.categories = loader->num_classes();
- result.limits.persisted_max_instances_per_image = loader->max_instances_per_image();
+ result.categories = source->header().num_classes;
+ result.limits.persisted_max_instances_per_image = source->header().max_instances_per_image;
  result.limits.resolved_candidate_count = options.candidate_count;
  result.limits.resolved_eval_max_dets = resolve_evaluation_max_dets(options.eval_max_dets);
  result.limits.candidate_count_automatic = options.candidate_count == 0U;
@@ -489,7 +486,7 @@ ValidationRunResult ValidationSession::State::Run(ValidateRequest& options, cons
    case InferenceArtifactKind::TensorRt: captured_result = &tensorrt_predictions; break;
    default: throw std::invalid_argument("invalid RF-DETR inference artifact kind");
   }
-  result.backends.emplace(artifact.backend_name, evaluate_backend(backend_request, artifact, *loader, dataset, For(artifact.kind), captured_result, command_stream, delivery, samples));
+  result.backends.emplace(artifact.backend_name, evaluate_backend(backend_request, artifact, source, dataset, For(artifact.kind), captured_result, command_stream, delivery, samples));
   result.limits.resolved_candidate_count = result.backends.at(artifact.backend_name).summary.model_detection_budget;
  }
  if (const auto onnx = result.backends.find("onnx"); onnx != result.backends.end()) {

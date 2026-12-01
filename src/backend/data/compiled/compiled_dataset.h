@@ -46,6 +46,8 @@ public:
  [[nodiscard]] static CompiledDataset open(const std::filesystem::path& path, AccessPattern access = AccessPattern::Random, const CompiledDatasetOpenOptions& = {});
  [[nodiscard]] static std::expected<CompiledDataset, std::error_code> open_source(const std::filesystem::path& path, std::size_t image_limit, const CompiledDatasetOpenOptions& = {});
  [[nodiscard]] const std::filesystem::path& path() const noexcept;
+ // An additional explicit path must still name the admitted inode.
+ void require_matching_path(const std::filesystem::path&) const;
  [[nodiscard]] const mmltk::backend::data::FileHeader& header() const noexcept;
  // Exact source bytes remain authoritative for versioned complete-session identity.
  [[nodiscard]] const FileHeader& source_header() const noexcept { return header_; }

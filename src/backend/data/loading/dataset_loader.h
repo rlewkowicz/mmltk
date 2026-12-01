@@ -61,6 +61,9 @@ public:
   uint32_t batch_shard_rank = 0;
   uint32_t batch_shard_count = 1;
   bool drop_last = false;
+  // Bound the ordered epoch prefix before scheduling physical reads; zero consumes the full schedule.
+  std::size_t limit_images = 0;
+  bool stage_annotations = true;
   DataLoadingOptions loading{};
   std::optional<mmltk::frameworks::gpu::DeviceExecution> execution{};
  };

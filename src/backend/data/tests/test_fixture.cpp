@@ -557,9 +557,9 @@ void create_compiled_fixture(const FixtureSpec& spec, const bool keypoints) {
   create_synthetic_dataset(spec);
  compile_existing_fixture(spec);
 }
-DatasetLoader compile_fixture_loader(const FixtureSpec& spec) {
+CompiledDataset compile_fixture_source(const FixtureSpec& spec) {
  compile_existing_fixture(spec);
- return DatasetLoader({.compiled_path = compiled_bin_path(spec), .batch_size = 1, .shuffle = false});
+ return CompiledDataset::open(compiled_bin_path(spec));
 }
 void create_synthetic_dataset(const FixtureSpec& spec) {
  const std::string data_dir = dataset_dir(spec);

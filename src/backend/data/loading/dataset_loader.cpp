@@ -9,6 +9,7 @@
 #include <mutex>
 #include <numeric>
 #include <random>
+#include <ranges>
 #include <stdexcept>
 #include <utility>
 #include <vector>
@@ -32,7 +33,7 @@ ShuffleLayout shuffle_layout(size_t images, size_t batch_size) {
  return {chunk_images, chunks_per_block, num_chunks, num_chunks / chunks_per_block + (num_chunks % chunks_per_block != 0)};
 }
 void validate_config(const DatasetLoader::Config& config) {
- if (config.compiled_path.empty()) { throw std::invalid_argument("compiled_path must not be empty"); }
+ if (!config.source && config.compiled_path.empty()) { throw std::invalid_argument("dataset loader requires a compiled path or source"); }
  if (config.batch_size == 0) { throw std::invalid_argument("batch_size must be greater than zero"); }
  if (config.prefetch_factor <= 0) { throw std::invalid_argument("prefetch_factor must be greater than zero"); }
  if (config.gather_workers < 0) { throw std::invalid_argument("gather_workers must be non-negative"); }
@@ -89,6 +90,7 @@ struct DatasetLoader::Impl {
  std::shared_ptr<const DatasetIndexSchedule> explicit_schedule;
  std::size_t resume_offset = 0;
  const std::vector<std::uint32_t>& indices() const { return explicit_schedule ? explicit_schedule->image_indices : order; }
+ size_t limited(size_t count) const { return config.limit_images ? std::min(count, config.limit_images) : count; }
  std::vector<size_t> shuffled_blocks, shuffled_chunks;
  size_t batch_count = 0;
  std::vector<Slot> slots;
@@ -145,7 +147,7 @@ struct DatasetLoader::Impl {
  static void transfer_complete(void* context, const size_t index, std::exception_ptr error) noexcept { static_cast<Impl*>(context)->completed(index, error, false); }
  static void consumer_complete(void* context, const size_t index, std::exception_ptr error) noexcept { static_cast<Impl*>(context)->completed(index, error, true); }
  void rebuild_schedule() {
-  const size_t images = indices().size();
+  const size_t images = limited(indices().size());
   const size_t batches = config.drop_last ? images / config.batch_size : images / config.batch_size + (images % config.batch_size != 0);
   const size_t first = explicit_schedule ? resume_offset / config.batch_size : config.batch_shard_rank;
   const size_t step = explicit_schedule ? 1 : config.batch_shard_count;
@@ -160,7 +162,7 @@ struct DatasetLoader::Impl {
   try {
    slot.batch = submitted;
    slot.start = batch_start(submitted);
-   slot.count = std::min(config.batch_size, indices().size() - slot.start);
+   slot.count = std::min(config.batch_size, limited(indices().size()) - slot.start);
    slot.lease = next_lease++;
    slot.reads.clear();
    bool contiguous = true;
@@ -212,14 +214,17 @@ DatasetLoader::DatasetLoader(const Config& config, std::shared_ptr<mmltk::framew
  if (!record_consumer) throw std::invalid_argument("dataset consumer completion operation is unavailable");
  auto& state = *impl_;
  state.config = config;
- if (config.source && !std::filesystem::equivalent(config.source->path(), config.compiled_path)) throw std::invalid_argument("shared compiled source differs from loader path");
- state.source = config.source ? config.source
-                              : std::make_shared<const CompiledDataset>(
-                                 CompiledDataset::open(config.compiled_path, config.shuffle ? CompiledDataset::AccessPattern::Normal : CompiledDataset::AccessPattern::Sequential));
- state.eligible.reserve(state.source->header().num_images);
- for (const auto slot : state.source->eligible_slots()) state.eligible.push_back(slot);
- state.order = state.eligible;
+ state.source = std::move(state.config.source);
+ if (state.source) {
+  state.source->require_matching_path(config.compiled_path);
+ } else {
+  state.source = std::make_shared<const CompiledDataset>(CompiledDataset::open(config.compiled_path, config.shuffle ? CompiledDataset::AccessPattern::Normal : CompiledDataset::AccessPattern::Sequential));
+ }
+ const auto order_size = config.shuffle ? state.source->header().num_images : state.limited(state.source->header().num_images);
+ state.order.reserve(order_size);
+ for (const auto slot : state.source->eligible_slots() | std::views::take(order_size)) state.order.push_back(slot);
  if (config.shuffle) {
+  state.eligible = state.order;
   const auto layout = shuffle_layout(state.order.size(), config.batch_size);
   state.shuffled_blocks.reserve(layout.num_blocks);
   state.shuffled_chunks.reserve(layout.chunks_per_block);
@@ -231,14 +236,15 @@ DatasetLoader::DatasetLoader(const Config& config, std::shared_ptr<mmltk::framew
  const auto& cpus = execution.placement.cpus;
  const int requested = config.gather_workers > 0 ? config.gather_workers : config.prefetch_factor;
  const auto useful_slots = std::max<std::size_t>(1U, std::min(static_cast<std::size_t>(config.prefetch_factor), state.batch_count));
- const auto chunks = std::max<std::size_t>(1, CompiledDataset::gather_chunks(config.batch_size, state.source->header().image_stride, state.source->header().max_label_bytes));
+ // An explicit training schedule can repeat eligible slots to fill a batch.
+ const auto maximum_count = state.limited(config.batch_size);
+ const auto label_pitch = config.stage_annotations ? std::optional<std::size_t>{state.source->header().max_label_bytes} : std::nullopt;
+ const auto chunks = std::max<std::size_t>(1, CompiledDataset::gather_chunks(maximum_count, state.source->header().image_stride, label_pitch.value_or(0)));
  const auto per_slot = config.loading.h2d_dataloader ? std::min<std::size_t>(chunks, requested) : 1U;
  const auto useful_workers = useful_slots > static_cast<std::size_t>(requested) / per_slot ? static_cast<std::size_t>(requested) : useful_slots * per_slot;
  const auto workers = static_cast<size_t>(clamp_worker_count_to_cpus(static_cast<int>(useful_workers), cpus.size(), 1, 1));
  state.slots.resize(useful_slots);
  state.batch_slots.resize(useful_slots);
- // Explicit epochs may repeat eligible slots to fill the configured batch.
- const auto maximum_count = config.batch_size;
  state.stream = std::make_unique<CompiledImageStream>(
   CompiledImageStream::Config{
    .slots = state.slots.size(),
@@ -252,8 +258,7 @@ DatasetLoader::DatasetLoader(const Config& config, std::shared_ptr<mmltk::framew
   },
   std::move(retirement));
  const auto stride = static_cast<size_t>(state.source->header().image_stride);
- const auto label_pitch = state.source->header().max_label_bytes;
- if (config.batch_size > std::numeric_limits<size_t>::max() / stride || (label_pitch && config.batch_size > std::numeric_limits<size_t>::max() / label_pitch))
+ if (maximum_count > std::numeric_limits<size_t>::max() / stride)
   throw std::overflow_error("dataset batch storage size overflow");
  mmltk::frameworks::gpu::CudaDeviceScope scope(config.device_id);
  if (!scope) { mmltk::frameworks::gpu::ensure_cuda_ok(scope.Finalize(), "dataset loader device binding"); }
@@ -261,7 +266,7 @@ DatasetLoader::DatasetLoader(const Config& config, std::shared_ptr<mmltk::framew
   mmltk::frameworks::gpu::ensure_cuda_ok(cudaFree(nullptr), "dataset loader context initialization");
   state.stream->bind_current_context();
   for (size_t index = 0; maximum_count != 0U && index < state.slots.size(); ++index) {
-   state.stream->prepare_host(index, maximum_count * stride);
+   if (config.loading.h2d_dataloader || config.stage_annotations) state.stream->prepare_host(index, maximum_count * stride);
    state.stream->prepare_reads(index, maximum_count, label_pitch);
    state.stream->prepare_device(index, maximum_count * stride);
    state.slots[index].reads.reserve(maximum_count);
@@ -396,7 +401,13 @@ bool DatasetLoader::next_batch(Batch& out, std::stop_token stop) {
 std::span<const float> DatasetLoader::host_images(const Batch& batch) {
  std::lock_guard lock(impl_->mutex);
  auto& slot = impl_->require(batch, "host_images");
- if (!slot.host) slot.host = reinterpret_cast<const float*>(impl_->stream->host_images(batch.slot_index).data());
+ if (!slot.host) {
+  const auto bytes = slot.count * image_stride();
+  // Pixel-only GDR reads go straight to mapped GPU storage. Retain a host
+  // allocation only if a caller explicitly requests a scattered CPU view.
+  if (impl_->stream->host_storage(batch.slot_index).capacity_bytes() < bytes) impl_->stream->prepare_host(batch.slot_index, bytes);
+  slot.host = reinterpret_cast<const float*>(impl_->stream->host_images(batch.slot_index).data());
+ }
  return {slot.host, slot.count * image_stride() / sizeof(float)};
 }
 void DatasetLoader::wait_batch(const Batch& batch) {

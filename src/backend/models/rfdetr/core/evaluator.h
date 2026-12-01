@@ -8,17 +8,17 @@
 #include <vector>
 #include "src/backend/models/rfdetr/core/evaluation.h"
 namespace mmltk::backend::data {
-class DatasetLoader;
+class CompiledDataset;
 }
 namespace mmltk::common::concurrency {
 class WorkerPool;
 }
 namespace mmltk::backend::models::rfdetr {
-[[nodiscard]] EvaluationMetricSet resolve_evaluation_metric_set(const mmltk::backend::data::DatasetLoader& loader, bool request_masks, bool request_keypoints = false);
+[[nodiscard]] EvaluationMetricSet resolve_evaluation_metric_set(const mmltk::backend::data::CompiledDataset& source, bool request_masks, bool request_keypoints = false);
 enum class EvaluationDetailRetention : std::uint8_t { CompactOnly, Detailed };
 class EvaluationDatasetOwner final {
 public:
- EvaluationDatasetOwner(mmltk::backend::data::DatasetLoader& loader, EvaluationMetricSet metric_set);
+ EvaluationDatasetOwner(const mmltk::backend::data::CompiledDataset& source, EvaluationMetricSet metric_set);
  ~EvaluationDatasetOwner();
  EvaluationDatasetOwner(const EvaluationDatasetOwner&);
  EvaluationDatasetOwner& operator=(const EvaluationDatasetOwner&);

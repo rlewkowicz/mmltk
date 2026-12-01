@@ -53,6 +53,7 @@
 #include <spdlog/sinks/callback_sink.h>
 #include <array>
 #include <limits>
+#include <numeric>
 #include <atomic>
 #include <cmath>
 #include <algorithm>
@@ -92,8 +93,21 @@ struct NativeInstallationFault {
  static thread_local NativeInstallationFault* active;
 };
 thread_local NativeInstallationFault* NativeInstallationFault::active{};
+// A fresh lane pool creates its first lane's source fence before its completion
+// fence. Observe real waits on that source fence on the submitting thread.
+struct FirstLaneSourceFence {
+ cudaEvent_t event{};
+ unsigned waits{};
+ std::stop_source* stop_on_wait{};
+ static thread_local FirstLaneSourceFence* active;
+ ~FirstLaneSourceFence() {
+  if (active == this) active = nullptr;
+ }
+};
+thread_local FirstLaneSourceFence* FirstLaneSourceFence::active{};
 }  // namespace
 extern "C" cudaError_t __real_cudaEventCreateWithFlags(cudaEvent_t*, unsigned);
+extern "C" cudaError_t __real_cudaEventSynchronize(cudaEvent_t);
 extern "C" cudaError_t __real_cudaStreamSynchronize(cudaStream_t);
 extern "C" cudaError_t __wrap_cudaEventCreateWithFlags(cudaEvent_t* event, unsigned flags) {
  auto* fault = NativeInstallationFault::active;
@@ -101,7 +115,19 @@ extern "C" cudaError_t __wrap_cudaEventCreateWithFlags(cudaEvent_t* event, unsig
   fault->injected = true;
   return fault->create;
  }
- return __real_cudaEventCreateWithFlags(event, flags);
+ const auto status = __real_cudaEventCreateWithFlags(event, flags);
+ auto* fence = FirstLaneSourceFence::active;
+ if (fence && !fence->event && flags == cudaEventDisableTiming && status == cudaSuccess) fence->event = *event;
+ return status;
+}
+extern "C" cudaError_t __wrap_cudaEventSynchronize(cudaEvent_t event) {
+ const auto status = __real_cudaEventSynchronize(event);
+ auto* fence = FirstLaneSourceFence::active;
+ if (fence && fence->event == event && status == cudaSuccess) {
+  ++fence->waits;
+  if (fence->stop_on_wait) fence->stop_on_wait->request_stop();
+ }
+ return status;
 }
 extern "C" cudaError_t __wrap_cudaStreamSynchronize(cudaStream_t stream) {
  auto* fault = NativeInstallationFault::active;
@@ -114,6 +140,32 @@ extern "C" cudaError_t __wrap_cudaStreamSynchronize(cudaStream_t stream) {
 namespace rfdetr = mmltk::backend::models::rfdetr;
 using rfdetr::test_support::write_prediction_model;
 namespace {
+template <class Observe>
+auto observe_prediction_log(Observe observe) {
+ namespace logging = mmltk::common::logging;
+ const auto sink = std::make_shared<spdlog::sinks::callback_sink_mt>([observe = std::move(observe)](const spdlog::details::log_msg& message) {
+  observe(std::string_view(message.payload.data(), message.payload.size()));
+ });
+ const auto previous_level = logging::level();
+ logging::set_level(spdlog::level::debug);
+ logging::debug([&](auto& logger) { logger.sinks().push_back(sink); });
+ return mmltk::testsupport::ScopedTestCleanup([previous_level, sink] {
+  logging::debug([&](auto& logger) { std::erase(logger.sinks(), sink); });
+  logging::set_level(previous_level);
+ });
+}
+void check_compiled_prediction_pixels(const rfdetr::PredictionPixels& pixels, const mmltk::backend::data::CompiledDataset& source, std::uint32_t slot) {
+ REQUIRE(pixels.chw);
+ REQUIRE(pixels.custody);
+ REQUIRE(pixels.width == source.header().image_width);
+ REQUIRE(pixels.height == source.header().image_height);
+ const auto bytes = source.header().image_stride;
+ std::vector<float> actual(bytes / sizeof(float));
+ const auto lane = reinterpret_cast<cudaStream_t>(pixels.stream);
+ REQUIRE(cudaMemcpyAsync(actual.data(), pixels.chw, bytes, cudaMemcpyDeviceToHost, lane) == cudaSuccess);
+ REQUIRE(cudaStreamSynchronize(lane) == cudaSuccess);
+ CHECK(std::ranges::equal(actual, std::span(source.image_pixels(slot), actual.size())));
+}
 rfdetr::DecodedNativeModelState native_checkpoint(std::vector<rfdetr::NormalizedModelStateEntry> entries, const rfdetr::NativeRfDetrConfig& config, const rfdetr::ModelClassLayout& layout) {
  rfdetr::DecodedNativeModelState checkpoint(std::move(entries));
  rfdetr::ResolvedModelArtifacts artifacts;
@@ -230,26 +282,7 @@ TEST_CASE("Image prediction applies selected RGB methods while retaining origina
 }
 TEST_CASE("Fixed artifact batches preserve tails ordered lane reuse and callback retirement", "[model][rfdetr][prediction][gpu]") {
  const mmltk::testsupport::ScopedTempDir root("artifact-inference-lanes");
- auto request = rfdetr::test_support::prediction_image_fixture(root.path());
- mmltk_onnx::ModelProto model;
- {
-  std::ifstream input(request.onnx_path, std::ios::binary);
-  REQUIRE(model.ParseFromIstream(&input));
- }
- auto* graph = model.mutable_graph();
- graph->mutable_input(0)->mutable_type()->mutable_tensor_type()->mutable_shape()->mutable_dim(0)->set_dim_value(3);
- for (auto& output : *graph->mutable_output()) output.mutable_type()->mutable_tensor_type()->mutable_shape()->mutable_dim(0)->set_dim_value(3);
- for (auto& tensor : *graph->mutable_initializer())
-  if (tensor.dims_size()) {
-   tensor.set_dims(0, 3);
-   const std::vector<float> values(tensor.float_data().begin(), tensor.float_data().end());
-   for (int copy = 0; copy < 2; ++copy)
-    for (float value : values) tensor.add_float_data(value);
-  }
- {
-  std::ofstream output(request.onnx_path, std::ios::binary | std::ios::trunc);
-  REQUIRE(model.SerializeToOstream(&output));
- }
+ auto request = rfdetr::test_support::prediction_image_fixture(root.path(), 3);
  rfdetr::BuildEngineRequest engine;
  engine.onnx_path = request.onnx_path;
  engine.output_path = root.path() / "batch3.engine";
@@ -312,6 +345,53 @@ TEST_CASE("Fixed artifact batches preserve tails ordered lane reuse and callback
   CHECK(single.execution.limitation == rfdetr::ExecutionLimitation::SourceCapacity);
   request.limit_images = 0;
  }
+}
+TEST_CASE("Compiled prediction reads a full 100-image batch and the limited tail", "[model][rfdetr][prediction][gpu][loader]") {
+ namespace data = mmltk::backend::data;
+ const mmltk::testsupport::ScopedTempDir root("prediction-compiled-large-batch");
+ const data::testsupport::FixtureSpec fixture{.root_dir = root.path().string(), .width = 8, .height = 8, .num_images = 109, .background_images = 109, .pixel_evidence = true};
+ data::testsupport::create_compiled_fixture(fixture, false);
+ rfdetr::PredictRequest request;
+ request.compiled_path = data::testsupport::compiled_bin_path(fixture);
+ request.onnx_path = root.path() / "rf-detr-nano.onnx";
+ write_prediction_model(request.onnx_path, 2, false, {}, 100);
+ request.resolution = 8;
+ request.precision = rfdetr::ComputePrecision::Float32;
+ request.max_dets_per_image = 2;
+ request.batch_size = 100;
+ request.limit_images = 103;
+ request.lanes = 2;
+ const auto source = data::CompiledDataset::open(request.compiled_path);
+ const mmltk::testsupport::ScopedTestStream stream(0);
+ rfdetr::PredictionSession session;
+ unsigned full = 0, tail = 0, observed_slots = 0;
+ const auto observe = observe_prediction_log([&](std::string_view line) {
+  if (!line.starts_with("event=compiled.stream.read ")) return;
+  full += line.contains(" images=100 ");
+  tail += line.contains(" images=3 ");
+  if (line.contains(" slot=0 ")) observed_slots |= 1;
+  if (line.contains(" slot=1 ")) observed_slots |= 2;
+ });
+ std::size_t delivered = 0;
+ FirstLaneSourceFence source_fence;
+ FirstLaneSourceFence::active = &source_fence;
+ const auto result = session.Run(request, {reinterpret_cast<std::uintptr_t>(stream.get()), true}, {
+  .demand = [](std::int64_t index) { return rfdetr::PredictionDemand{.native_pixels = index == 102}; },
+  .begin = [&](const auto&) { REQUIRE(source_fence.waits == 1); }, // Initial model binding has settled.
+  .completed = [&](const auto& record, auto pixels, const auto&) {
+   CHECK(record.dataset_index == static_cast<std::int64_t>(delivered++));
+   if (record.dataset_index != 102) return;
+   check_compiled_prediction_pixels(pixels, source, 102);
+  },
+ });
+ CHECK(result.processed_images == request.limit_images);
+ CHECK(result.source_images == 109);
+ CHECK(result.execution.admitted_capacity == 2);
+ CHECK(delivered == request.limit_images);
+ CHECK(source_fence.waits == 1); // Compiled batches submit forward with stream-scoped source leases.
+ CHECK(full == 1);
+ CHECK(tail == 1);
+ CHECK(observed_slots == 3);
 }
 TEST_CASE("Prediction partial pool construction retires streams when source custody allocation is refused", "[model][rfdetr][prediction][gpu][custody]") {
  const mmltk::testsupport::ScopedTempDir root("inference-partial-pool");
@@ -1382,7 +1462,6 @@ TEST_CASE("compiled inference loader admits explicit readers beyond prefetch and
  namespace data = mmltk::backend::data;
  namespace gpu = mmltk::frameworks::gpu;
  namespace system = mmltk::common::system;
- namespace logging = mmltk::common::logging;
  const mmltk::testsupport::ScopedTempDir root("inference-loader-readers");
  // Three 12 MiB images provide three bounded gather chunks in one slot;
  // the fourth image also exercises the factory's retained partial batch.
@@ -1391,28 +1470,21 @@ TEST_CASE("compiled inference loader admits explicit readers beyond prefetch and
  data::testsupport::compile_existing_fixture(fixture);
  REQUIRE(cudaSetDevice(0) == cudaSuccess);
  const auto placement = gpu::resolve_device_execution(0, system::NumaTopology::Capture());
- rfdetr::InferenceExecutionConfig execution;
+ rfdetr::PredictRequest execution;
  execution.h2d_dataloader = true;
  execution.numa_node = placement.placement.numa_node;
  execution.cpu_affinity = system::format_cpu_list(placement.placement.cpus);
- const auto path = data::testsupport::compiled_bin_path(fixture);
+ const auto source = rfdetr::inference_detail::open_source(data::testsupport::compiled_bin_path(fixture));
  std::atomic<std::size_t> admitted_readers{0U};
- const auto observations = std::make_shared<spdlog::sinks::callback_sink_mt>([&](const spdlog::details::log_msg& message) {
-  if (std::string_view(message.payload.data(), message.payload.size()).starts_with("event=execution.placement owner=compiled-read ")) ++admitted_readers;
+ const auto observe = observe_prediction_log([&](std::string_view payload) {
+  if (payload.starts_with("event=execution.placement owner=compiled-read ")) ++admitted_readers;
  });
- const auto previous_level = logging::level();
- logging::set_level(spdlog::level::debug);
- const mmltk::testsupport::ScopedTestCleanup restore_logging([&] {
-  logging::debug([&](auto& logger) { std::erase(logger.sinks(), observations); });
-  logging::set_level(previous_level);
- });
- logging::debug([&](auto& logger) { logger.sinks().push_back(observations); });
  for (const auto [readers, prefetch] : std::array{std::pair{3, 1U}, std::pair{0, 1U}, std::pair{0, 2U}}) {
   CAPTURE(readers, prefetch, placement.placement.cpus.size());
   execution.workers = readers;
   admitted_readers = 0U;
   auto authority = std::make_shared<gpu::TerminalCudaRetirementOwner>(rfdetr::DatasetBatchLease::kSourceRetirementCapacity);
-  auto loader = rfdetr::inference_detail::make_loader(path, 3U, execution, prefetch, authority);
+  auto loader = rfdetr::inference_detail::make_loader(source, execution, 3U, prefetch, placement, authority);
   const auto requested_readers = readers == 0 ? static_cast<int>(prefetch) : readers;
   CHECK(admitted_readers.load() == static_cast<std::size_t>(system::clamp_worker_count_to_cpus(requested_readers, placement.placement.cpus.size(), 1, 1)));
   CHECK(authority->fact().reservations == 1U);
@@ -1420,6 +1492,7 @@ TEST_CASE("compiled inference loader admits explicit readers beyond prefetch and
   std::size_t delivered = 0U;
   data::Batch batch;
   while (loader->next_batch(batch)) {
+   CHECK(batch.annotation_views == nullptr);
    CHECK(batch.num_images == (delivered == 0U ? 3U : 1U));
    for (std::size_t image = 0U; image < batch.num_images; ++image) CHECK(batch.image_indices[image] == delivered + image);
    loader->wait_batch(batch);
@@ -1434,7 +1507,7 @@ TEST_CASE("compiled inference loader admits explicit readers beyond prefetch and
   CHECK(authority->admission_open());
  }
  execution.workers = -1;
- CHECK_THROWS_WITH(rfdetr::inference_detail::make_loader(path, 3U, execution, 1U), "gather_workers must be non-negative");
+ CHECK_THROWS_WITH(rfdetr::inference_detail::make_loader(source, execution, 3U, 1U, placement), "gather_workers must be non-negative");
 }
 TEST_CASE("compiled prediction batch unwind closes shared source custody without losing the primary failure", "[model][rfdetr][prediction][gpu][custody]") {
  namespace data = mmltk::backend::data;
@@ -1447,7 +1520,7 @@ TEST_CASE("compiled prediction batch unwind closes shared source custody without
  const mmltk::testsupport::ScopedTestStream stream_owner(0);
  const auto stream = stream_owner.get();
  const data::DatasetLoader::Config loading{
-  .compiled_path = data::testsupport::compiled_bin_path(fixture), .batch_size = 1U, .shuffle = false, .prefetch_factor = 2, .gather_workers = 1, .loading = data::data_loading_options(true)
+  .compiled_path = data::testsupport::compiled_bin_path(fixture), .batch_size = 1U, .shuffle = false, .prefetch_factor = 2, .gather_workers = 1, .stage_annotations = false, .loading = data::data_loading_options(true)
  };
  for (const bool unsafe : {false, true})
   for (const bool explicit_release : {false, true}) {
@@ -1472,7 +1545,7 @@ TEST_CASE("compiled prediction batch unwind closes shared source custody without
     loader->begin_epoch();
     REQUIRE(loader->next_batch(batch));
     transaction.Adopt(batch);
-    loader->wait_batch(batch);
+    loader->handoff_batch(batch, stream);
     if (explicit_release) {
      if (unsafe)
       CHECK_THROWS_AS(transaction.Release(), mmltk::backend::ml::runtime::CudaOperationError);
@@ -1723,6 +1796,33 @@ TEST_CASE("Validation binds a consumed ONNX descriptor before TensorRT-only mate
   CHECK(mixed.backends.at("onnx").artifacts.class_layout == layout);
   CHECK(mixed.backends.at("tensorrt").artifacts.class_layout == layout);
  }
+ {
+  auto mixed = request;
+  mixed.eval_order = "onnx,tensorrt";
+  mixed.tensorrt_path = request.save_engine_path;
+  mixed.save_engine_path.clear();
+  mixed.preset_name = "rf-detr-nano";
+  rfdetr::ValidationSession fresh;
+  std::stop_source stop;
+  FirstLaneSourceFence second{.stop_on_wait = &stop};
+  const auto interrupted = fresh.Run(mixed, command, {.stop = stop.get_token(), .progress = [&](auto processed, auto total) {
+   REQUIRE(processed == total);
+   FirstLaneSourceFence::active = &second;
+  }});
+  REQUIRE(second.waits == 1);
+  REQUIRE(interrupted.cancelled);
+  CHECK(interrupted.eval_order == std::vector<std::string>{"onnx", "tensorrt"});
+  CHECK(interrupted.processed_images == 1);
+  const auto& first = interrupted.backends.at("onnx");
+  CHECK(first.timing.images == 1);
+  CHECK(first.summary.bbox.available);
+  CHECK_FALSE(first.details.empty());
+  const auto& unstarted = interrupted.backends.at("tensorrt");
+  CHECK(unstarted.timing.images == 0);
+  CHECK(unstarted.summary == rfdetr::EvalSummary{.model_detection_budget = static_cast<std::uint32_t>(mixed.candidate_count)});
+  CHECK(unstarted.details.empty());
+  CHECK_FALSE(unstarted.class_catalog);
+ }
  request.eval_order = "onnx";
  {
   auto automatic = request;
@@ -1735,26 +1835,63 @@ TEST_CASE("Validation binds a consumed ONNX descriptor before TensorRT-only mate
   CHECK(resolved.backends.at("onnx").artifacts.config.num_select == 300);
   CHECK(resolved.backends.at("onnx").artifacts.source_num_select == 300);
  }
- for (const std::size_t population : {3U, 7U}) {
+ const auto original = data::CompiledDataset::open(request.compiled_path);
+ std::optional<rfdetr::EvalSummary> reference_metrics;
+ for (const auto [depth, population] : std::array{std::pair{1U, 5U}, std::pair{2U, 5U}, std::pair{4U, 5U}, std::pair{2U, 3U}, std::pair{2U, 7U}}) {
+  CAPTURE(depth, population);
   request.limit_images = population;
   std::vector<std::uint32_t> chosen, captured;
   std::size_t selections = 0U;
-  const auto sampled = session.Run(request, command,
+  auto sampled_request = request;
+  sampled_request.save_engine_path.clear();
+  sampled_request.prefetch_factor = depth;
+  sampled_request.workers = 1;
+  sampled_request.lanes = depth == 1 ? 1 : 3;
+  sampled_request.batch_size = 100; // ONNX declares a static batch of one.
+  sampled_request.compiled_path = root.path() / "admitted.bin";
+  std::filesystem::create_hard_link(request.compiled_path, sampled_request.compiled_path);
+  std::array<unsigned, 4> reads{};
+  unsigned reader_admissions = 0, label_ranges = 0;
+  const auto observe = observe_prediction_log([&](std::string_view line) {
+   if (line.starts_with("event=execution.placement owner=compiled-read ")) ++reader_admissions;
+   if (line.starts_with("event=compiled.stream.range ") && line.contains(" section=labels ")) ++label_ranges;
+   if (line.starts_with("event=compiled.stream.read "))
+    for (std::size_t slot = 0; slot < reads.size(); ++slot)
+     if (line.contains(" slot=" + std::to_string(slot) + " ")) ++reads[slot];
+  });
+  const auto sampled = session.Run(sampled_request, command,
    {
     .mask_metrics = false,
     .samples_selected =
      [&](auto indices, auto) {
    ++selections;
    chosen.assign(indices.begin(), indices.end());
+   REQUIRE(std::filesystem::remove(sampled_request.compiled_path));
   },
     .sample = [&](rfdetr::ValidationSampleView sample) {
-   REQUIRE(sample.pixels.chw);
-   REQUIRE(sample.pixels.custody);
    CHECK(sample.annotations.class_catalog);
    CHECK_FALSE(sample.ground_truth.empty());
-   captured.push_back(static_cast<std::uint32_t>(sample.prediction.dataset_index));
+   const auto slot = static_cast<std::uint32_t>(sample.prediction.dataset_index);
+   check_compiled_prediction_pixels(sample.pixels, original, slot);
+   const auto expected_labels = original.image_labels(slot);
+   REQUIRE(sample.ground_truth.size() == expected_labels.size());
+   for (std::size_t label = 0; label < expected_labels.size(); ++label) {
+    const auto& packed = expected_labels[label];
+    CHECK(sample.ground_truth[label].class_reference == packed.class_id);
+    CHECK(sample.ground_truth[label].bbox_xyxy == std::array<float, 4>{float(packed.bbox_x1), float(packed.bbox_y1), float(packed.bbox_x2), float(packed.bbox_y2)});
+   }
+   captured.push_back(slot);
   },
    });
+  CHECK(reader_admissions == 1); // One real one-worker ring, including the static-batch override.
+  CHECK(label_ranges == 0);
+  CHECK(std::count_if(reads.begin(), reads.end(), [](unsigned count) { return count != 0; }) == depth);
+  CHECK(std::accumulate(reads.begin(), reads.end(), 0U) == population);
+  if (population == 5) {
+   const auto& summary = sampled.backends.at("onnx").summary;
+   if (!reference_metrics) reference_metrics = summary;
+   CHECK(summary == *reference_metrics);
+  }
   CHECK(selections == 1U);
   CHECK(chosen.size() == std::min<std::size_t>(6U, population));
   CHECK(std::ranges::adjacent_find(chosen) == chosen.end());
@@ -2513,7 +2650,6 @@ TEST_CASE("Model-taking export isolates eager selective and full source executio
  const mmltk::backend::ml::testsupport::FullMatrixPrecision precision;
  const mmltk::testsupport::ScopedTempDir root("export-source-isolation");
  using Access = rfdetr::test_support::FullTraceTestAccess;
- namespace logging = mmltk::common::logging;
  const auto backend_policy = [] {
   const auto& context = at::globalContext();
   return std::array{
@@ -2559,21 +2695,13 @@ TEST_CASE("Model-taking export isolates eager selective and full source executio
    // The existing gated preparation diagnostic fires after publication captured
    // the previous destination and before it publishes. This deterministic
    // competing-writer fixture exercises the real atomic publication rejection.
-   const auto observations = std::make_shared<spdlog::sinks::callback_sink_mt>([&](const spdlog::details::log_msg& message) {
+   const auto observe = observe_prediction_log([&](std::string_view payload) {
     policy_unchanged_during_export &= backend_policy() == global_policy;
-    const std::string_view payload(message.payload.data(), message.payload.size());
     if (fail_publication && !collision_injected && payload.find("region=full_model training=false preparation=disabled") != std::string_view::npos) {
      mmltk::testsupport::write_text_file(request.output_path, "competing publisher");
      collision_injected = true;
     }
    });
-   const auto previous_level = logging::level();
-   logging::set_level(spdlog::level::debug);
-   const mmltk::testsupport::ScopedTestCleanup restore_logging{[&] {
-    logging::debug([&](auto& logger) { std::erase(logger.sinks(), observations); });
-    logging::set_level(previous_level);
-   }};
-   logging::debug([&](auto& logger) { logger.sinks().push_back(observations); });
    if (fail_publication) {
     CHECK_THROWS_WITH(rfdetr::export_onnx(source, request), Catch::Matchers::ContainsSubstring("artifact appeared during publication"));
     REQUIRE(collision_injected);

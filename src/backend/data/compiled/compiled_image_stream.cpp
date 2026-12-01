@@ -846,18 +846,16 @@ void CompiledImageStream::finish_read(const std::size_t index) noexcept {
  bool read = !failure && !current.cancelled.load(std::memory_order_acquire);
  bool transfer_submitted = false;
  try {
-  if (read) {
+  if (read && !current.annotations.empty()) {
    // The versioned joint section is interpreted only after every gather has
    // returned. Views borrow this slot until its ordinary consumer settlement.
    const auto& source = *current.source;
    for (const auto& request : current.reads) {
     const auto& entry = source.image_entry(request.index);
-    if (!current.annotations.empty()) {
-     const auto position = request.destination_offset / source.header().image_stride;
-     auto* destination = static_cast<std::byte*>(current.labels.data());
-     if (entry.label_bytes) destination += position * current.label_pitch;
-     current.annotations[position] = annotation_view(entry, {destination, entry.label_bytes}, source.class_catalog().get());
-    }
+    const auto position = request.destination_offset / source.header().image_stride;
+    auto* destination = static_cast<std::byte*>(current.labels.data());
+    if (entry.label_bytes) destination += position * current.label_pitch;
+    current.annotations[position] = annotation_view(entry, {destination, entry.label_bytes}, source.class_catalog().get());
    }
   }
   if (read)

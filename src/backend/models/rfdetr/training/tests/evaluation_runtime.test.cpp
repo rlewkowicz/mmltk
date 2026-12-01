@@ -36,6 +36,8 @@ TEST_CASE("Training loader configuration preserves granted readers and schedulin
    CHECK(config.batch_shard_rank == 1U);
    CHECK(config.batch_shard_count == 3U);
    CHECK(config.drop_last);
+   CHECK(config.stage_annotations);
+   CHECK(config.limit_images == 0);
   }
 }
 TEST_CASE("Training validation owns independent capacity and versioned immutable lane weights", "[rfdetr][evaluation][precision][gpu]") {

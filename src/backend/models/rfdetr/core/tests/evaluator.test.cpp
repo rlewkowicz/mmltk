@@ -19,7 +19,7 @@
 #include "src/test_support/filesystem_test_utils.hpp"
 #include "src/backend/data/compiler/dataset_compiler.h"
 #include "src/backend/data/compiled/compiled_file_utils.h"
-#include "src/backend/data/loading/dataset_loader.h"
+#include "src/backend/data/compiled/compiled_dataset.h"
 #include "src/backend/data/tests/test_fixture.h"
 #include "src/backend/models/rfdetr/core/evaluation.h"
 #include "src/frameworks/serialization/reflected_cbor.h"
@@ -88,11 +88,9 @@ public:
    }
    REQUIRE(output.good());
   }
-  loader = std::make_unique<data::DatasetLoader>(data::DatasetLoader::Config{
-   .compiled_path = data::testsupport::compiled_bin_path(fixture), .batch_size = 1U, .shuffle = false, .prefetch_factor = 2, .gather_workers = 1, .loading = data::data_loading_options(true)
-  });
+  source.emplace(data::CompiledDataset::open(data::testsupport::compiled_bin_path(fixture)));
  }
- std::unique_ptr<data::DatasetLoader> loader;
+ std::optional<data::CompiledDataset> source;
 
 private:
  mmltk::testsupport::ScopedTempDir root_;
@@ -117,7 +115,7 @@ const r::EvaluationMetricDetail& row(
 }  // namespace
 TEST_CASE("evaluation distinguishes unavailable categories, measured zero, masks and empty populations", "[rfdetr][evaluation][gpu]") {
  EvaluationFixture fixture({{box(0, {0, 0, 32, 32})}, {}});
- r::EvaluationDatasetOwner owner(*fixture.loader, r::EvaluationMetricSet::BBoxAndMask);
+ r::EvaluationDatasetOwner owner(*fixture.source, r::EvaluationMetricSet::BBoxAndMask);
  owner.merge_matches(match(owner, 0, {}, 10, true));
  auto summary = owner.evaluate(10, r::EvaluationDetailRetention::Detailed);
  CHECK(summary.bbox.available);
@@ -145,7 +143,7 @@ TEST_CASE("evaluation matches eligible physical slots across inactive holes", "[
  const auto prediction = box(0, {0, 0, 32, 32});
  const std::array inactive{0U};
  EvaluationFixture fixture({{}, {prediction}}, 128, {}, inactive);
- r::EvaluationDatasetOwner owner(*fixture.loader, r::EvaluationMetricSet::BBoxAndMask);
+ r::EvaluationDatasetOwner owner(*fixture.source, r::EvaluationMetricSet::BBoxAndMask);
  REQUIRE(owner.image_count() == 1);
  CHECK(owner.image_ids() == std::vector<int>{2});
  CHECK_THROWS_AS(match(owner, 0, {}, 10, true), std::out_of_range);
@@ -158,7 +156,7 @@ TEST_CASE("evaluation matches eligible physical slots across inactive holes", "[
 }
 TEST_CASE("evaluation uses the 101-point envelope and all ten inclusive IoU thresholds", "[rfdetr][evaluation][gpu]") {
  EvaluationFixture fixture({{box(0, {0, 0, 32, 32}), box(0, {64, 64, 96, 96})}});
- r::EvaluationDatasetOwner owner(*fixture.loader, r::EvaluationMetricSet::BBox);
+ r::EvaluationDatasetOwner owner(*fixture.source, r::EvaluationMetricSet::BBox);
  owner.merge_matches(match(owner, 0, {box(0, {0, 0, 32, 32})}, 100));
  CHECK(owner.evaluate(100, r::EvaluationDetailRetention::Detailed).bbox.ap == Approx(51.0 / 101.0));
  owner.clear_predictions();
@@ -176,7 +174,7 @@ TEST_CASE("evaluation uses the 101-point envelope and all ten inclusive IoU thre
 }
 TEST_CASE("evaluation shares candidates but keeps independent area ignores and score-prefix caps", "[rfdetr][evaluation][gpu]") {
  EvaluationFixture fixture({{box(0, {0, 0, 32, 32}), box(0, {0, 0, 40, 40}), box(5, {64, 64, 96, 96})}});
- r::EvaluationDatasetOwner owner(*fixture.loader, r::EvaluationMetricSet::BBox);
+ r::EvaluationDatasetOwner owner(*fixture.source, r::EvaluationMetricSet::BBox);
  auto matches = match(owner, 0, {box(0, {90, 0, 120, 30}, .1F), box(0, {0, 0, 40, 40}, .9F), box(5, {64, 64, 96, 96}, .8F)}, 1);
  REQUIRE(matches.bbox.size() == 2U);  // Per-category cap, after ordering.
  CHECK(matches.bbox[0].prediction_ordinal == 1U);
@@ -192,7 +190,7 @@ TEST_CASE("evaluation shares candidates but keeps independent area ignores and s
 }
 TEST_CASE("evaluation preserves COCO GT ties and upstream float64 confidence boundaries", "[rfdetr][evaluation][gpu]") {
  EvaluationFixture fixture({{box(0, {0, 0, 20, 20}), box(0, {10, 0, 30, 20})}});
- r::EvaluationDatasetOwner owner(*fixture.loader, r::EvaluationMetricSet::BBox);
+ r::EvaluationDatasetOwner owner(*fixture.source, r::EvaluationMetricSet::BBox);
  owner.merge_matches(match(owner, 0, {box(0, {5, 0, 25, 20}, .9F), box(0, {0, 0, 20, 20}, .8F)}, 10));
  auto summary = owner.evaluate(10, r::EvaluationDetailRetention::Detailed);
  CHECK(summary.bbox.confidence.recall == Approx(1.0));
@@ -207,7 +205,7 @@ TEST_CASE("evaluation preserves COCO GT ties and upstream float64 confidence bou
 }
 TEST_CASE("evaluation macro F1 averages per-class F1 rather than pooled counts", "[rfdetr][evaluation][gpu]") {
  EvaluationFixture fixture({{box(0, {0, 0, 20, 20}), box(5, {32, 0, 52, 20}), box(5, {64, 0, 84, 20}), box(5, {96, 0, 116, 20})}});
- r::EvaluationDatasetOwner owner(*fixture.loader, r::EvaluationMetricSet::BBox);
+ r::EvaluationDatasetOwner owner(*fixture.source, r::EvaluationMetricSet::BBox);
  owner.merge_matches(match(owner, 0, {box(0, {0, 0, 20, 20}), box(5, {32, 0, 52, 20}), box(5, {32, 0, 52, 20})}, 10));
  const auto summary = owner.evaluate(10, r::EvaluationDetailRetention::Detailed);
  CHECK(summary.bbox.confidence_threshold == 0.0);
@@ -217,7 +215,7 @@ TEST_CASE("evaluation macro F1 averages per-class F1 rather than pooled counts",
 }
 TEST_CASE("evaluation areas use original geometry and preserve the inclusive 96 squared boundary", "[rfdetr][evaluation][gpu]") {
  EvaluationFixture fixture({{box(0, {0, 0, 96, 96})}}, 64);
- r::EvaluationDatasetOwner owner(*fixture.loader, r::EvaluationMetricSet::BBox);
+ r::EvaluationDatasetOwner owner(*fixture.source, r::EvaluationMetricSet::BBox);
  owner.merge_matches(match(owner, 0, {box(0, {0, 0, 48, 48})}, 10));
  // CLEANUP-IGNORE: Physical-slot eligibility and original-area boundaries independently assert expected AP before different mask and area checks.
  const auto summary = owner.evaluate(10, r::EvaluationDetailRetention::Detailed);
@@ -227,7 +225,7 @@ TEST_CASE("evaluation areas use original geometry and preserve the inclusive 96 
  CHECK(*summary.bbox.area_ap[1] == Approx(1.0));
  REQUIRE(summary.bbox.area_ap[2]);
  CHECK(*summary.bbox.area_ap[2] == Approx(1.0));
- CHECK_THROWS_AS(fixture.loader->geometry(1U), std::out_of_range);
+ CHECK_THROWS_AS(fixture.source->geometry(1U), std::out_of_range);
  CHECK_THROWS_AS(match(owner, 1, {}, 10), std::out_of_range);
  CHECK_THROWS_AS(owner.evaluate(0U, r::EvaluationDetailRetention::Detailed), std::invalid_argument);
 }
@@ -239,7 +237,7 @@ TEST_CASE("evaluation recall caps share the largest per-image ordered matching",
   predictions.push_back(box(0, {x, y, x + 10.0F, y + 10.0F}));
  }
  EvaluationFixture fixture({predictions});
- r::EvaluationDatasetOwner owner(*fixture.loader, r::EvaluationMetricSet::BBox);
+ r::EvaluationDatasetOwner owner(*fixture.source, r::EvaluationMetricSet::BBox);
  owner.merge_matches(match(owner, 0, predictions, 12));
  const auto summary = owner.evaluate(12, r::EvaluationDetailRetention::Detailed);
  CHECK(summary.bbox.ap == Approx(1.0));
@@ -253,7 +251,7 @@ TEST_CASE("evaluation recall caps share the largest per-image ordered matching",
 }
 TEST_CASE("compact and detailed evaluation share all summary values and retain one ordered catalog", "[rfdetr][evaluation][gpu]") {
  EvaluationFixture fixture({{box(0, {0, 0, 32, 32}), box(5, {32, 32, 96, 96})}, {}});
- r::EvaluationDatasetOwner owner(*fixture.loader, r::EvaluationMetricSet::BBoxAndMask);
+ r::EvaluationDatasetOwner owner(*fixture.source, r::EvaluationMetricSet::BBoxAndMask);
  const auto catalog = owner.class_catalog();
  auto names = std::vector<std::string>(catalog->names().rbegin(), catalog->names().rend());
  auto selected = std::make_shared<const data::catalog::ClassCatalog>(names);
@@ -262,9 +260,9 @@ TEST_CASE("compact and detailed evaluation share all summary values and retain o
  CHECK(permutation.back() == 0U);
  auto predictions = std::vector{box(static_cast<int>(permutation.back()), {0, 0, 32, 32}, .9F), box(static_cast<int>(permutation.front()), {32, 32, 96, 96}, .7F), box(0, {0, 0, 32, 32}, .7F)};
  owner.merge_matches(match(owner, 0, predictions, 10U, true));
- // Input replacement and loader destruction do not relabel the evaluated run.
+ // Input replacement and source destruction do not relabel the evaluated run.
  selected = std::make_shared<const data::catalog::ClassCatalog>(std::vector<std::string>{"later input"});
- fixture.loader.reset();
+ fixture.source.reset();
  CHECK(owner.class_catalog() == catalog);
  CHECK(owner.class_catalog()->names().front() == names.back());
  r::EvaluationDatasetOwner copied(owner);
@@ -305,7 +303,7 @@ TEST_CASE("evaluation axes exactly preserve thresholds and curve extents", "[rfd
 }
 TEST_CASE("each native double IoU threshold is inclusive at its exact rational boundary", "[rfdetr][evaluation][gpu]") {
  EvaluationFixture fixture({{box(0, {0, 0, 20, 20})}});
- r::EvaluationDatasetOwner owner(*fixture.loader, r::EvaluationMetricSet::BBox);
+ r::EvaluationDatasetOwner owner(*fixture.source, r::EvaluationMetricSet::BBox);
  for (std::size_t index = 0U; index < r::kEvaluationIouCount; ++index) {
   const auto matches = match(owner, 0, {box(0, {0, 0, static_cast<float>(10U + index), 20})}, 1U);
   REQUIRE(matches.bbox.size() == 1U);
@@ -316,8 +314,8 @@ TEST_CASE("COCO crowds repeat ignore matches while ordinary annotations retain p
  const auto crowd = box(0, {0, 0, 128, 128});
  const auto ordinary = box(0, {10, 10, 30, 30});
  EvaluationFixture fixture({{crowd, ordinary, box(1, {0, 0, 128, 128})}}, 128, {{{{"iscrowd", true}}, {{"ignore", true}}, {{"iscrowd", true}, {"ignore", false}}}});
- r::EvaluationDatasetOwner owner(*fixture.loader, r::EvaluationMetricSet::BBoxAndMask);
- CHECK(fixture.loader->annotations(0).labels[1].raw_ignore());
+ r::EvaluationDatasetOwner owner(*fixture.source, r::EvaluationMetricSet::BBoxAndMask);
+ CHECK(fixture.source->annotations(0).labels[1].raw_ignore());
  const auto prediction = box(0, {10, 10, 28, 30}, .9F);
  auto matches = match(owner, 0, {prediction, prediction, prediction, box(1, {4, 4, 8, 8})}, 10, true);
  REQUIRE(matches.bbox.size() == 4U);
@@ -343,14 +341,14 @@ TEST_CASE("COCO crowds repeat ignore matches while ordinary annotations retain p
 TEST_CASE("evaluation retains duplicate fractional boxes and declared source area", "[rfdetr][evaluation][gpu]") {
  const auto annotation = box(0, {10.25F, 11.5F, 20.75F, 22.25F});
  EvaluationFixture fixture({{annotation, annotation}}, 64, {{{{"area", 9216.0}}, {{"area", 9216.0}}}});
- r::EvaluationDatasetOwner owner(*fixture.loader, r::EvaluationMetricSet::BBoxAndMask);
+ r::EvaluationDatasetOwner owner(*fixture.source, r::EvaluationMetricSet::BBoxAndMask);
  CHECK(owner.facts().ground_truth_count == 2U);
  auto prediction = annotation;
  for (auto& coordinate : prediction.bbox_xyxy) coordinate *= .5F;
  // Use the compiled categorical mask so this case isolates stored area.
  prediction.mask = {};
  prediction.mask.width = prediction.mask.height = 64;
- const auto compiled_annotations = fixture.loader->annotations(0);
+ const auto compiled_annotations = fixture.source->annotations(0);
  const auto& packed = compiled_annotations.labels[0];
  const auto* runs = compiled_annotations.instance_rle(packed).data();
  for (std::size_t i = 0; i < packed.mask_rle_pairs; ++i) {
@@ -374,9 +372,9 @@ TEST_CASE("known empty evaluation masks remain positive annotations and missing 
  annotation.mask.runs.clear();
  annotation.mask.area = 0;
  EvaluationFixture fixture({{annotation}});
- r::EvaluationDatasetOwner owner(*fixture.loader, r::EvaluationMetricSet::BBoxAndMask);
+ r::EvaluationDatasetOwner owner(*fixture.source, r::EvaluationMetricSet::BBoxAndMask);
  CHECK(owner.facts().mask_rle_pair_count == 0U);
- CHECK(r::resolve_evaluation_metric_set(*fixture.loader, true) == r::EvaluationMetricSet::BBoxAndMask);
+ CHECK(r::resolve_evaluation_metric_set(*fixture.source, true) == r::EvaluationMetricSet::BBoxAndMask);
  owner.merge_matches(match(owner, 0, {annotation}, 10, true));
  // CLEANUP-IGNORE: Duplicate geometry and known-empty masks independently assert their own expected box AP before distinct mask availability checks.
  const auto summary = owner.evaluate(10, r::EvaluationDetailRetention::Detailed);
@@ -386,14 +384,14 @@ TEST_CASE("known empty evaluation masks remain positive annotations and missing 
  CHECK(summary.mask->ap == 0);
  annotation.has_mask = false;
  EvaluationFixture missing({{annotation}});
- CHECK(r::resolve_evaluation_metric_set(*missing.loader, true) == r::EvaluationMetricSet::BBox);
- CHECK_THROWS_AS(r::EvaluationDatasetOwner(*missing.loader, r::EvaluationMetricSet::BBoxAndMask), std::runtime_error);
+ CHECK(r::resolve_evaluation_metric_set(*missing.source, true) == r::EvaluationMetricSet::BBox);
+ CHECK_THROWS_AS(r::EvaluationDatasetOwner(*missing.source, r::EvaluationMetricSet::BBoxAndMask), std::runtime_error);
 }
 TEST_CASE("COCO maxDets applies independently to each category", "[rfdetr][evaluation][gpu]") {
  const auto first = box(0, {0, 0, 32, 32}, .9F);
  const auto second = box(1, {64, 64, 96, 96}, .8F);
  EvaluationFixture fixture({{first, second}});
- r::EvaluationDatasetOwner owner(*fixture.loader, r::EvaluationMetricSet::BBox);
+ r::EvaluationDatasetOwner owner(*fixture.source, r::EvaluationMetricSet::BBox);
  owner.merge_matches(match(owner, 0, {first, second}, 1));
  CHECK(owner.evaluate(1, r::EvaluationDetailRetention::Detailed).bbox.ap == Approx(1.0));
  CHECK(r::resolve_evaluation_max_dets(0) == 500);
@@ -464,12 +462,12 @@ TEST_CASE("evaluation retained prefixes preserve score bits records and metrics"
  const std::array<std::uint32_t, 8U> order{4U, 2U, 5U, 0U, 1U, 6U, 3U, 7U};
  std::vector<r::Prediction> predictions;
  for (std::size_t index = 0U; index < scores.size(); ++index) predictions.push_back(box(0, {0, 0, index % 2U == 0U ? 32.0F : 24.0F, 32}, scores[index]));
- r::EvaluationDatasetOwner full(*fixture.loader, r::EvaluationMetricSet::BBoxAndMask);
+ r::EvaluationDatasetOwner full(*fixture.source, r::EvaluationMetricSet::BBoxAndMask);
  const auto full_matches = match(full, 0, predictions, predictions.size(), true);
  REQUIRE(full_matches.mask);
  for (const auto cap : {1U, 3U, 8U, 12U}) {
   CAPTURE(cap);
-  r::EvaluationDatasetOwner owner(*fixture.loader, r::EvaluationMetricSet::BBoxAndMask);
+  r::EvaluationDatasetOwner owner(*fixture.source, r::EvaluationMetricSet::BBoxAndMask);
   auto matches = match(owner, 0, predictions, cap, true);
   const auto count = std::min<std::size_t>(cap, predictions.size());
   REQUIRE(matches.bbox.size() == count);
@@ -492,7 +490,7 @@ TEST_CASE("evaluation retained prefixes preserve score bits records and metrics"
   }
   std::vector<r::Prediction> prefix;
   for (std::size_t index = 0U; index < count; ++index) prefix.push_back(predictions[order[index]]);
-  r::EvaluationDatasetOwner oracle(*fixture.loader, r::EvaluationMetricSet::BBoxAndMask);
+  r::EvaluationDatasetOwner oracle(*fixture.source, r::EvaluationMetricSet::BBoxAndMask);
   oracle.merge_matches(match(oracle, 0, prefix, cap, true));
   owner.merge_matches(std::move(matches));
   const auto actual = mmltk::frameworks::serialization::reflected_value(owner.evaluate(cap, r::EvaluationDetailRetention::Detailed));
@@ -522,11 +520,11 @@ TEST_CASE("Native keypoint evaluation retains bbox metrics twenty detections and
  mmltk::testsupport::ScopedTempDir root("keypoint-evaluation");
  data::testsupport::FixtureSpec spec{root.path().string(), "train", 128, 128, 2, 0, 0};
  data::testsupport::create_keypoint_dataset(spec);
- auto loader = data::testsupport::compile_fixture_loader(spec);
- REQUIRE(r::resolve_evaluation_metric_set(loader, false, true) == r::EvaluationMetricSet::BBoxAndKeypoint);
- r::EvaluationDatasetOwner owner(loader, r::EvaluationMetricSet::BBoxAndKeypoint);
- const auto annotations = loader.annotations(1);
- const std::size_t capacity = loader.class_catalog()->keypoints(0).names.size();
+ const auto dataset = data::testsupport::compile_fixture_source(spec);
+ REQUIRE(r::resolve_evaluation_metric_set(dataset, false, true) == r::EvaluationMetricSet::BBoxAndKeypoint);
+ r::EvaluationDatasetOwner owner(dataset, r::EvaluationMetricSet::BBoxAndKeypoint);
+ const auto annotations = dataset.annotations(1);
+ const std::size_t capacity = dataset.class_catalog()->keypoints(0).names.size();
  std::vector<r::KeypointPrediction> joints(annotations.labels.size() * capacity);
  std::vector<float> scores(annotations.labels.size(), .9F), boxes;
  std::vector<std::int64_t> labels;
@@ -583,8 +581,8 @@ TEST_CASE("Keypoint matching retains crowd missing-joint ignores area filters an
   output << R"({"class":"marker","bbox_xyxy":[90,90,120,120],"area":900,"iscrowd":true,"keypoints":[100,100,2,110,110,2]})" << '\n';
   output << R"({"class":"marker","bbox_xyxy":[0,0,8,8],"area":64,"keypoints":[0,0,0,0,0,0]})" << '\n';
  }
- auto loader = data::testsupport::compile_fixture_loader(spec);
- r::EvaluationDatasetOwner owner(loader, r::EvaluationMetricSet::BBoxAndKeypoint);
+ const auto dataset = data::testsupport::compile_fixture_source(spec);
+ r::EvaluationDatasetOwner owner(dataset, r::EvaluationMetricSet::BBoxAndKeypoint);
  std::vector<r::KeypointPrediction> joints(30 * 2);
  std::vector<float> scores(30), boxes(30 * 4);
  std::vector<std::int64_t> labels(30, 1);

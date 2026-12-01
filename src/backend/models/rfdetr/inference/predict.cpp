@@ -704,7 +704,7 @@ struct PredictionLane final {
   retained->copy_(source);
   pixels[index].chw = retained->data_ptr<float>();
  }
- void Submit(const torch::Tensor& input, std::uintptr_t stream, const mmltk::backend::data::DatasetLoader* compiled = nullptr) {
+ void Submit(const torch::Tensor& input, std::uintptr_t stream, const mmltk::backend::data::CompiledDataset* compiled = nullptr) {
   backend->Execute(input, annotations);
   if (compiled)
    for (std::size_t image = 0; image < records.size(); ++image) {
@@ -807,7 +807,7 @@ struct PredictionSession::State final : std::enable_shared_from_this<PredictionS
     lane.decoded.empty() ? nullptr : &lane.decoded[image]);
   pool->ReleaseOldest();
  }
- [[nodiscard]] PredictionRunResult RunResolved(const PredictRequest&, const ResolvedInferenceArtifact&, runtime::BorrowedCommandStream, const PredictionDelivery&);
+ [[nodiscard]] PredictionRunResult RunResolved(const PredictRequest&, const ResolvedInferenceArtifact&, runtime::BorrowedCommandStream, const PredictionDelivery&, std::shared_ptr<const mmltk::backend::data::CompiledDataset>, std::size_t);
 };
 PredictionSession::PredictionSession() : state_(std::make_shared<State>()) {}
 PredictionSession::~PredictionSession() {
@@ -901,9 +901,14 @@ PredictionRunResult PredictionSession::Run(const PredictRequest& request, const 
  return RunResolved(options, resolve_inference_artifact(options, options.backend), command_stream, delivery);
 }
 PredictionRunResult PredictionSession::RunResolved(
- const PredictRequest& request, const ResolvedInferenceArtifact& artifact, const runtime::BorrowedCommandStream command_stream, const PredictionDelivery& delivery) {
+ const PredictRequest& request, const ResolvedInferenceArtifact& artifact, const runtime::BorrowedCommandStream command_stream, const PredictionDelivery& delivery, std::shared_ptr<const mmltk::backend::data::CompiledDataset> source, std::size_t prefetch_factor) {
  if (!command_stream) throw std::invalid_argument("RF-DETR prediction command stream is invalid");
- const auto options = finalize_predict_request(request);
+ auto options = request;
+ if (source) {
+  source->require_matching_path(options.compiled_path);
+  options.compiled_path = source->path();
+ }
+ options = finalize_predict_request(std::move(options));
  if (HasUnsafeCustody()) throw runtime::CudaOperationError{cudaErrorUnknown, "prediction session has unobservable CUDA custody"};
  PredictionRunResult result;
  if (delivery.stop.stop_requested()) {
@@ -925,6 +930,8 @@ PredictionRunResult PredictionSession::RunResolved(
   runtime::BorrowedCommandStream command_stream;
   PredictionRunResult* result;
   const PredictionDelivery* delivery;
+  std::shared_ptr<const mmltk::backend::data::CompiledDataset> source;
+  std::size_t prefetch_factor;
  } call{
   .state = state_.get(),
   // CLEANUP-IGNORE: This prediction session binds its distinct state and result across the Torch CUDA callback
@@ -934,11 +941,13 @@ PredictionRunResult PredictionSession::RunResolved(
   .command_stream = command_stream,
   .result = &result,
   .delivery = &delivery,
+  .source = std::move(source),
+  .prefetch_factor = prefetch_factor,
  };
  try {
   torch_cuda::run_on_torch_cuda_stream(options.device_id, command_stream.native_handle, &call, [](void* opaque) {
    auto& bound = *static_cast<BoundPredictionCall*>(opaque);
-   *bound.result = bound.state->RunResolved(*bound.options, *bound.artifact, bound.command_stream, *bound.delivery);
+   *bound.result = bound.state->RunResolved(*bound.options, *bound.artifact, bound.command_stream, *bound.delivery, std::move(bound.source), bound.prefetch_factor);
   });
  } catch (...) {
   const auto failure = std::current_exception();
@@ -980,16 +989,16 @@ PredictionRunResult PredictionSession::RunAndWrite(const PredictRequest& request
  return result;
 }
 PredictionRunResult PredictionSession::State::RunResolved(
- const PredictRequest& options, const ResolvedInferenceArtifact& selected_artifact, runtime::BorrowedCommandStream execution_stream, const PredictionDelivery& delivery) {
+ const PredictRequest& options, const ResolvedInferenceArtifact& selected_artifact, runtime::BorrowedCommandStream execution_stream, const PredictionDelivery& delivery,
+ std::shared_ptr<const mmltk::backend::data::CompiledDataset> compiled, const std::size_t prefetch_factor) {
  const auto execution = mmltk::frameworks::gpu::resolve_device_execution(options.device_id, mmltk::common::system::NumaTopology::Capture(), options.numa_node, options.cpu_affinity);
  const auto& placement = execution.placement;
  mmltk::common::system::ScopedExecutionPolicy policy({placement.cpus, "predict", 0, placement.numa_node, -10, false});
- std::shared_ptr<mmltk::backend::data::DatasetLoader> loader;
  std::shared_ptr<mmltk::backend::media::video::VideoFileSource> video;
  std::size_t population = 0;
  if (options.source_kind == PredictSourceKind::CompiledDataset) {
-  loader = inference_detail::make_loader(options.compiled_path, options.batch_size, options, 2U, source_retirement);
-  population = loader->num_images();
+  if (!compiled) compiled = inference_detail::open_source(options.compiled_path);
+  population = compiled->header().num_images;
  } else if (options.source_kind == PredictSourceKind::ImageFiles)
   population = options.image_inputs.size();
  const auto total = options.limit_images && population ? std::min(options.limit_images, population) : population;
@@ -1005,7 +1014,7 @@ PredictionRunResult PredictionSession::State::RunResolved(
  result.masks_available = backend.has_masks();
  result.class_catalog = backend.class_layout()->catalog();
  result.class_domain = backend.class_layout()->domain();
- result.source_images = loader ? population : 0;
+ result.source_images = compiled ? population : 0;
  result.execution = derive_execution_facts(options, 0);
  result.execution.admitted_capacity = pool->capacity();
  result.execution.effective_batch_per_model = result.execution.aggregate_round_images = checked_training_product(batch_size, pool->capacity());
@@ -1029,9 +1038,12 @@ PredictionRunResult PredictionSession::State::RunResolved(
   if (delivery.stop.stop_requested()) return cancelled();
   video->SetAudioConsumer(delivery.audio);
  }
- if (loader && batch_size != options.batch_size) loader = inference_detail::make_loader(options.compiled_path, batch_size, options, 2U, source_retirement);
- if (loader && (loader->image_width() != backend.resolution() || loader->image_height() != backend.resolution()))
-  throw std::invalid_argument("compiled dataset resolution does not match RF-DETR artifact");
+ std::shared_ptr<mmltk::backend::data::DatasetLoader> loader;
+ if (compiled) {
+  if (compiled->header().image_width != backend.resolution() || compiled->header().image_height != backend.resolution()) throw std::invalid_argument("compiled dataset resolution does not match RF-DETR artifact");
+  if (delivery.stop.stop_requested()) return cancelled();
+  loader = inference_detail::make_loader(compiled, options, batch_size, prefetch_factor, execution, source_retirement);
+ }
  struct SourceReaders final {
   State& state;
   std::shared_ptr<mmltk::backend::data::DatasetLoader> loader;
@@ -1056,7 +1068,7 @@ PredictionRunResult PredictionSession::State::RunResolved(
  } source_readers{*this, loader, video, mmltk::frameworks::gpu::ReserveTerminalCudaLease(*source_retirement)};
  if (delivery.admitted) delivery.admitted(result.execution);
  if (delivery.begin) delivery.begin(result);
- if (loader) {
+ if (loader && !delivery.stop.stop_requested()) {
   started = std::chrono::steady_clock::now();
   loader->begin_epoch();
  }
@@ -1074,6 +1086,7 @@ PredictionRunResult PredictionSession::State::RunResolved(
   c10::cuda::CUDAStreamGuard stream_guard(c10::cuda::getStreamFromExternal(reinterpret_cast<cudaStream_t>(stream.native_handle), torch_cuda::checked_device_index(device)));
   torch::Tensor input;
   if (loader) {
+   const auto& header = compiled->header();
    DatasetBatchLease lease(loader, stream.native_handle, source_retirement);
    mmltk::backend::data::Batch batch{};
    if (!loader->next_batch(batch, delivery.stop)) {
@@ -1081,36 +1094,31 @@ PredictionRunResult PredictionSession::State::RunResolved(
     break;
    }
    lease.Adopt(batch);
-   loader->wait_batch(batch);
+   loader->handoff_batch(batch, reinterpret_cast<void*>(stream.native_handle));
    if (delivery.stop.stop_requested()) {
     lease.Release();
     break;
    }
-   const auto active = std::min(batch.num_images, total - admitted);
-   for (std::size_t image = 0; image < active; ++image) {
+   for (std::size_t image = 0; image < batch.num_images; ++image) {
     const auto dataset_index = batch.image_indices[image];
-    if (!loader->eligible(dataset_index)) throw std::runtime_error("RF-DETR dataset image index is out of range");
     lane.records.push_back({.dataset_index = dataset_index, .image_id = static_cast<std::int64_t>(dataset_index) + 1, .source_name = std::to_string(dataset_index)});
-    const auto geometry = loader->geometry(dataset_index);
-    const auto& original_image = loader->image_entry(dataset_index);
+    const auto geometry = compiled->geometry(dataset_index);
+    const auto& original_image = compiled->image_entry(dataset_index);
     const auto sx = static_cast<double>(original_image.original_width) / geometry.resized_width;
     const auto sy = static_cast<double>(original_image.original_height) / geometry.resized_height;
     lane.records.back().original_transform = {sx, sy, -static_cast<double>(geometry.offset_x) * sx, -static_cast<double>(geometry.offset_y) * sy};
-    lane.pixels.push_back({.width = loader->image_width(), .height = loader->image_height(), .device = device, .stream = stream.native_handle});
-    lane.annotations.demand[image] = prediction_demand(options, backend, delivery, lane.records.back(), loader->image_width(), loader->image_height());
+    lane.pixels.push_back({.width = header.image_width, .height = header.image_height, .device = device, .stream = stream.native_handle});
+    lane.annotations.demand[image] = prediction_demand(options, backend, delivery, lane.records.back(), header.image_width, header.image_height);
     if (lane.annotations.demand[image].pixels_admitted) {
-     auto source = torch::from_blob(const_cast<float*>(batch.device_images + image * loader->image_stride() / sizeof(float)), {3, loader->image_height(), loader->image_width()}, cuda);
-     lane.CopyPixels(image, source);
+     auto pixels = torch::from_blob(const_cast<float*>(batch.device_images + image * header.image_stride / sizeof(float)), {3, header.image_height, header.image_width}, cuda);
+     lane.CopyPixels(image, pixels);
     }
    }
-   auto active_batch = batch;
-   active_batch.num_images = active;
-   input = lane.preprocessor->run(active_batch, static_cast<std::int64_t>(batch_size));
-   // This event precedes all inference, and metadata/pixels now belong to the
-   // lane. Returning a source credit never waits for a model forward.
-   pool->ReleaseSource(index);
+   input = lane.preprocessor->run(batch, static_cast<std::int64_t>(batch_size));
+   // The loader records completion after the lane's pixel copies and normalization.
+   // Its consumer worker returns the physical slot when those reads settle.
    lease.Release();
-   lane.Prepare(device, loader->image_width(), loader->image_height());
+   lane.Prepare(device, header.image_width, header.image_height);
   } else {
    const auto input_resolution = static_cast<int>(backend.resolution());
    if (!lane.staging.defined()) lane.staging = torch::empty({static_cast<std::int64_t>(batch_size), 3, input_resolution, input_resolution}, cuda);
@@ -1192,7 +1200,7 @@ PredictionRunResult PredictionSession::State::RunResolved(
    }
    lane.Prepare(device, width, height);
   }
-  lane.Submit(input, stream.native_handle, loader.get());
+  lane.Submit(input, stream.native_handle, compiled.get());
   pool->Submitted(index);
   admitted += lane.records.size();
  }
