@@ -92,6 +92,14 @@ using imaging::VisualRegion;
 constexpr unsigned pitch = 400, slot_width = 128, slot_height = 64;
 using Rows = std::array<std::uint8_t, pitch * slot_height>;
 using Allocation = std::shared_ptr<const ScreenCopyTarget::Allocation>;
+struct ScreenTransferFixture final {
+ const int device = [] {
+  REQUIRE(cudaSetDevice(0) == cudaSuccess);
+  return 0;
+ }();
+ frameworks::gpu::TerminalCudaRetirementOwner retirement{1};
+ ScreenFrameTransfer transfer{device, retirement, std::make_shared<LiveCudaReleaseStatus>(gpu::CudaDeviceOwner{})};
+};
 std::unique_ptr<ScreenCaptureFixture> dma_fixture(const MonitorPattern& pattern) {
  try {
   return std::make_unique<ScreenCaptureFixture>(ScreenFixtureOptions{.pattern = pattern});
@@ -151,9 +159,8 @@ TEST_CASE("Pinned screen transfer samples exact pitched BGR crops and previews f
  const bool reverse = GENERATE(false, true);
  const MonitorPattern pattern{.width = 17, .height = 13, .transform = transform, .rgb = reverse, .bottom_up = reverse, .inset = 1};
  CAPTURE(transform, reverse);
- REQUIRE(cudaSetDevice(0) == cudaSuccess);
- frameworks::gpu::TerminalCudaRetirementOwner retirement(1);
- ScreenFrameTransfer transfer(0, retirement, std::make_shared<LiveCudaReleaseStatus>(gpu::CudaDeviceOwner{}));
+ ScreenTransferFixture graphics;
+ auto& transfer = graphics.transfer;
  ScreenCaptureFixture fixture({.pattern = pattern});
  ObservedScreen source(fixture, transfer.dma_formats());
  auto first = source.frame();
@@ -167,9 +174,8 @@ TEST_CASE("Pinned screen transfer samples exact pitched BGR crops and previews f
 TEST_CASE("Header GAP and empty chunks publish black crop and preview over a nonblack retained monitor") {
  if (!testsupport::checked_cuda_device_count()) SKIP("CUDA device unavailable for neutral screen transfer");
  const auto signal = GENERATE(NeutralSignal::HeaderGap, NeutralSignal::EmptyChunk);
- REQUIRE(cudaSetDevice(0) == cudaSuccess);
- frameworks::gpu::TerminalCudaRetirementOwner retirement(1);
- ScreenFrameTransfer transfer(0, retirement, std::make_shared<LiveCudaReleaseStatus>(gpu::CudaDeviceOwner{}));
+ ScreenTransferFixture graphics;
+ auto& transfer = graphics.transfer;
  const MonitorPattern pattern{.width = 15, .height = 13, .transform = 1, .inset = 1};
  ScreenCaptureFixture fixture({.pattern = pattern});
  ObservedScreen source(fixture);
@@ -246,9 +252,8 @@ TEST_CASE("Screen destination and issuing stream survive the caller through phys
 }
 TEST_CASE("Continuous DMA monitor transfer preserves sequence-marked full and cropped frames at the negotiated cadence", "[live][screen][cuda]") {
  if (!testsupport::checked_cuda_device_count()) SKIP("CUDA unavailable for continuous DMA capture");
- REQUIRE(cudaSetDevice(0) == cudaSuccess);
- frameworks::gpu::TerminalCudaRetirementOwner retirement(1);
- ScreenFrameTransfer transfer(0, retirement, std::make_shared<LiveCudaReleaseStatus>(gpu::CudaDeviceOwner{}));
+ ScreenTransferFixture graphics;
+ auto& transfer = graphics.transfer;
  const auto rate = GENERATE(capture::SourceRate{60000, 1001}, capture::SourceRate{120, 1});
  const bool preview = GENERATE(false, true);
  const MonitorPattern pattern{.width = 2560, .height = 1440, .render_node = render_node(0), .rate = rate, .sequence_marker = true};
@@ -386,9 +391,9 @@ TEST_CASE("Continuous DMA monitor transfer preserves sequence-marked full and cr
 }
 TEST_CASE("Device-compatible modifier-backed DMA-BUF traverses EGL and CUDA then renegotiates SHM on its existing remote") {
  if (!testsupport::checked_cuda_device_count()) SKIP("CUDA device unavailable for actual DMA-BUF transfer");
- REQUIRE(cudaSetDevice(0) == cudaSuccess);
- frameworks::gpu::TerminalCudaRetirementOwner retirement(1);
- ScreenFrameTransfer transfer(0, retirement, std::make_shared<LiveCudaReleaseStatus>(gpu::CudaDeviceOwner{}));
+ ScreenTransferFixture graphics;
+ auto& transfer = graphics.transfer;
+ auto& retirement = graphics.retirement;
  if (std::ranges::find(transfer.dma_formats(), DRM_FORMAT_XRGB8888, &capture::ScreenDmaFormat::fourcc) == transfer.dma_formats().end()) SKIP("CUDA-matched EGL context has no XRGB8888 modifiers");
  MonitorPattern pattern{.width = 16, .height = 12, .transform = 5, .stationary = true, .render_node = render_node(0)};
  if (pattern.render_node.empty() || !std::filesystem::exists(pattern.render_node)) SKIP("CUDA device has no accessible matching DRM render node");

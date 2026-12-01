@@ -1025,6 +1025,13 @@ void check_failed_pixel_body(BenchmarkCompilePipeline& execution, const fs::path
  CHECK_THROWS_AS(writer.write_remaining(request), BenchmarkImageReadError);
  CHECK(reads == 1);
 }
+auto require_shared_source_window(mmltk::backend::data::detail::CompileExecution& execution, std::size_t bytes) {
+ using namespace mmltk::backend::data::detail;
+ CHECK(execution.snapshot().exceptional_reserved == 0);
+ auto reservation = execution.try_reserve({.bytes = bytes, .supplied_workspace = true, .workspace_window = CompileWorkspaceWindow::SharedSource});
+ REQUIRE(reservation);
+ return std::move(*reservation);
+}
 std::vector<std::uint8_t> make_jpeg(const std::uint8_t red, const std::uint8_t green, const std::uint8_t blue) {
  constexpr int width = 16;
  constexpr int height = 8;
@@ -13037,10 +13044,8 @@ TEST_CASE("a source larger than its reserve waits for ordinary backing without e
  const mmltk::testsupport::ScopedTestCleanup stop([&] { source.cancel(); });
  mmltk::testsupport::await_test_promise(parked, "reader window waits for the occupied ordinary arena");
  CHECK(calls == 0);
- CHECK(execution.snapshot().exceptional_reserved == 0);
  // A normal wait leaves unrelated protected work eligible; an oversized drain would block it.
- auto shared_window = execution.try_reserve({.bytes = page, .supplied_workspace = true, .workspace_window = CompileWorkspaceWindow::SharedSource});
- REQUIRE(shared_window);
+ auto shared_window = require_shared_source_window(execution, page);
  auto completion = execution.try_reserve({.bytes = page, .supplied_workspace = true, .completion_workspace = true, .workspace_class = CompileWorkClass::Output});
  REQUIRE(completion);
  CHECK(execution.resource_usage().bytes == plan->budget);
@@ -13105,9 +13110,7 @@ TEST_CASE("independent source and output tasks borrow ordinary arenas simultaneo
  CHECK(addresses[0] != addresses[1]);
  CHECK(execution.snapshot().active == 2);
  CHECK(execution.snapshot().leased == page * 16);
- CHECK(execution.snapshot().exceptional_reserved == 0);
- auto shared_window = execution.try_reserve({.bytes = page, .supplied_workspace = true, .workspace_window = CompileWorkspaceWindow::SharedSource});
- REQUIRE(shared_window);
+ auto shared_window = require_shared_source_window(execution, page);
  CHECK_FALSE(execution.try_reserve({.bytes = 1, .supplied_workspace = true}));
  source_entered.Release();
  output_entered.Release();
