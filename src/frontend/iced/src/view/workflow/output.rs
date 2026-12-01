@@ -1,5 +1,6 @@
 use crate::fluent_theme::{Element, Theme};
-use crate::generated::{self, FeatureId, WorkflowOutputFacts};
+use crate::generated::{FeatureId, WorkflowOutputFacts, workflow_output_binding};
+use crate::view::settings::{EditCadence, EditSchedule, SettingsModel};
 use crate::view::shared::status_text;
 use crate::view_model::ApplicationModel;
 use iced::widget::{Column, button, checkbox, column, container};
@@ -13,44 +14,26 @@ pub enum Message {
 pub fn content<'a>(
     workflow: FeatureId,
     model: &'a ApplicationModel,
-    settings: &'a crate::view::settings::SettingsModel,
+    settings: &'a SettingsModel,
     facts: Option<&'a WorkflowOutputFacts>,
 ) -> Column<'a, Message, Theme> {
-    let selection = settings.draft.as_ref().map(|draft| match workflow {
-        FeatureId::Train => &draft.workflows.train.output,
-        FeatureId::Validate => &draft.workflows.validate.output,
-        FeatureId::Predict => &draft.workflows.predict.output,
-        FeatureId::Export => &draft.workflows.exportstate.output,
-            FeatureId::Explore => &draft.workflows.explore.output,
-        _ => unreachable!(),
-    });
-    let id = match workflow {
-        FeatureId::Train => generated::constraint_workflowstrainoutputdirectory().stable_field_id,
-            FeatureId::Explore => generated::constraint_workflowsexploreoutputdirectory().stable_field_id,
-        FeatureId::Validate => {
-            generated::constraint_workflowsvalidateoutputdirectory().stable_field_id
-        }
-        FeatureId::Predict => {
-            generated::constraint_workflowspredictoutputdirectory().stable_field_id
-        }
-        FeatureId::Export => {
-            generated::constraint_workflowsexportstateoutputdirectory().stable_field_id
-        }
-        _ => unreachable!(),
-    };
-    let automatic = selection.is_none_or(|value| value.automatic);
+    let fields = workflow_output_binding(workflow, settings.draft.as_ref())
+        .expect("workflow has no output settings");
+    let automatic = fields.automatic.value.copied().unwrap_or(true);
+    let manual_directory = fields
+        .directory
+        .value
+        .filter(|_| !automatic)
+        .map_or("", String::as_str);
     let directory = facts
         .filter(|facts| !facts.directory.is_empty())
         .map(|facts| facts.directory.as_str())
-        .unwrap_or_else(|| {
-            selection
-                .filter(|value| !value.automatic)
-                .map_or("", |value| value.directory.as_str())
-        });
+        .unwrap_or(manual_directory);
     let dialog = model
         .workflow
         .dialogs(workflow)
-        .find(|fact| fact.stable_field_id == id);
+        .find(|fact| fact.stable_field_id == fields.directory.constraint.stable_field_id);
+    let (_, browse_id) = widget_ids(workflow);
     let mut content = column![
         checkbox(automatic)
             .label("Auto Output")
@@ -66,15 +49,12 @@ pub fn content<'a>(
                         .map(|fact| Message::Browse(fact.stable_field_id))
                 )
         )
-        .id(format!("{}.output.browse", workflow_name(workflow))),
+        .id(browse_id),
         status_text(directory).size(12),
     ]
     .spacing(super::FIELD_SPACING);
-    if let Some(selection) = selection.filter(|value| {
-        !value.automatic && !value.directory.is_empty() && value.directory != directory
-    }) {
-        content =
-            content.push(status_text(format!("Next output: {}", selection.directory)).size(12));
+    if !manual_directory.is_empty() && manual_directory != directory {
+        content = content.push(status_text(format!("Next output: {manual_directory}")).size(12));
     }
     if let Some(facts) = facts {
         for path in &facts.artifacts {
@@ -100,51 +80,99 @@ pub fn content<'a>(
     content
 }
 
-fn workflow_name(workflow: FeatureId) -> &'static str {
+fn widget_ids(workflow: FeatureId) -> (&'static str, &'static str) {
     match workflow {
-        FeatureId::Train => "train",
-        FeatureId::Validate => "validate",
-        FeatureId::Predict => "predict",
-        FeatureId::Export => "export",
-            FeatureId::Explore => "explore",
-        _ => unreachable!(),
+        FeatureId::Train => ("train.card.output", "train.output.browse"),
+        FeatureId::Validate => ("validate.card.output", "validate.output.browse"),
+        FeatureId::Predict => ("predict.card.output", "predict.output.browse"),
+        FeatureId::Export => ("export.card.output", "export.output.browse"),
+        FeatureId::Explore => ("explore.card.output", "explore.output.browse"),
+        _ => unreachable!("workflow has no Output widgets"),
     }
 }
 
 pub fn view<'a>(
     workflow: FeatureId,
     model: &'a ApplicationModel,
-    settings: &'a crate::view::settings::SettingsModel,
+    settings: &'a SettingsModel,
     facts: Option<&'a WorkflowOutputFacts>,
 ) -> Element<'a, Message> {
-    let id = match workflow {
-        FeatureId::Train => "train.card.output",
-        FeatureId::Validate => "validate.card.output",
-        FeatureId::Predict => "predict.card.output",
-        FeatureId::Export => "export.card.output",
-            FeatureId::Explore => "explore.card.output",
-        _ => unreachable!(),
-    };
+    let (card_id, _) = widget_ids(workflow);
     crate::view::shared::identified(
-        id,
+        card_id,
         crate::view::shared::card("Output", "", content(workflow, model, settings, facts)),
     )
 }
 
 pub fn automatic(
-    settings: &mut crate::view::settings::SettingsModel,
+    settings: &mut SettingsModel,
     workflow: FeatureId,
     value: bool,
-) -> Result<crate::view::settings::EditSchedule, String> {
-    settings.edit(
-        crate::view::settings::EditCadence::Immediate,
-        |draft| match workflow {
-            FeatureId::Train => generated::edit_workflowstrainoutputautomatic(draft, value),
-            FeatureId::Validate => generated::edit_workflowsvalidateoutputautomatic(draft, value),
-            FeatureId::Predict => generated::edit_workflowspredictoutputautomatic(draft, value),
-            FeatureId::Export => generated::edit_workflowsexportstateoutputautomatic(draft, value),
-            FeatureId::Explore => generated::edit_workflowsexploreoutputautomatic(draft, value),
-            _ => unreachable!(),
-        },
-    )
+) -> Result<EditSchedule, String> {
+    let fields =
+        workflow_output_binding(workflow, None).ok_or("Workflow output settings are unavailable")?;
+    settings.edit(EditCadence::Immediate, |draft| {
+        (fields.automatic.edit)(draft, value)
+    })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::view::settings::installed_settings_model;
+
+    #[test]
+    fn output_dialog_identity_and_auto_edits_preserve_the_manual_directory() {
+        for feature in [
+            FeatureId::Train,
+            FeatureId::Validate,
+            FeatureId::Predict,
+            FeatureId::Export,
+            FeatureId::Explore,
+        ] {
+            let fields = workflow_output_binding(feature, None).unwrap();
+            assert!(fields.directory.value.is_none());
+            let dialog = crate::generated::FILE_DIALOGS
+                .iter()
+                .find(|fact| {
+                    fact.workflows.contains(&feature)
+                        && fact.field_path.ends_with(".output.directory")
+                })
+                .unwrap();
+            assert_eq!(
+                fields.directory.constraint.stable_field_id,
+                dialog.stable_field_id
+            );
+            let mut settings = installed_settings_model();
+            let selected =
+                (fields.directory.edit)(settings.draft.as_mut().unwrap(), "remembered".into());
+            assert_eq!(selected.path, dialog.field_path);
+            for enabled in [false, true, false] {
+                assert_eq!(
+                    automatic(&mut settings, feature, enabled).unwrap(),
+                    EditSchedule::FlushNow
+                );
+                let draft = workflow_output_binding(feature, settings.draft.as_ref()).unwrap();
+                assert_eq!(draft.automatic.value.copied(), Some(enabled));
+                assert_eq!(
+                    draft.directory.value.map(String::as_str),
+                    Some("remembered")
+                );
+            }
+            let request = settings.take_request([true; 3]).unwrap();
+            assert_eq!(request.updates.len(), 1);
+            let parent = dialog.field_path.strip_suffix(".directory").unwrap();
+            assert_eq!(request.updates[0].path, format!("{parent}.automatic"));
+        }
+    }
+
+    #[test]
+    fn workflows_without_output_settings_have_no_binding_or_auto_edit() {
+        let mut settings = installed_settings_model();
+        for feature in [FeatureId::Live, FeatureId::Annotate] {
+            assert!(workflow_output_binding(feature, settings.draft.as_ref()).is_none());
+            assert!(automatic(&mut settings, feature, false).is_err());
+        }
+        assert!(!settings.has_local_edits());
+    }
 }

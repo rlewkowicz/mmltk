@@ -893,11 +893,10 @@ impl App {
                 use crate::view::train::output::Message as Output;
                 match message {
                     Output::Auto(value) => {
-                        let schedule = self.settings.state_mut().edit(
-                            crate::view::settings::EditCadence::Immediate,
-                            |draft| {
-                                crate::generated::edit_workflowstrainoutputautomatic(draft, value)
-                            },
+                        let schedule = crate::view::workflow::output::automatic(
+                            self.settings.state_mut(),
+                            FeatureId::Train,
+                            value,
                         );
                         return match schedule {
                             Ok(schedule) => self.handle_settings_schedule(schedule),

@@ -1,5 +1,6 @@
 #include "src/backend/data/loading/data_loading_options.h"
 #include "src/controller/contracts/application_systems.h"
+#include "src/controller/contracts/workflow_output.h"
 #include "src/controller/contracts/workspace_input.h"
 #include "src/controller/browser/application_outer_routing_emitter.h"
 #include "src/controller/browser/application_visual_projection_emitter.h"
@@ -415,7 +416,11 @@ public:
   EmitDefaults();
   EmitSettingsHelpers();
   EmitSettingsRelations();
-  EmitDataLoadingBindings();
+  ReserveGeneratedStruct("WorkflowSettingsField", "reflected workflow settings field", {"value", "constraint", "edit"});
+  output_ << "pub struct WorkflowSettingsField<T, V = T> { pub value: V, pub constraint: SettingsLeafConstraint, "
+             "pub edit: fn(&mut GuiSettingsState, T) -> SettingsValueUpdate }\n";
+  EmitWorkflowSettingsBinding<mmltk::backend::data::DataLoadingOptions>("DataLoadingBinding", "data_loading_binding", DraftAccess::Copy);
+  EmitWorkflowSettingsBinding<mmltk::controller::contracts::WorkflowOutputSelection>("WorkflowOutputBinding", "workflow_output_binding", DraftAccess::BorrowOptional);
   EmitCatalogs();
   EmitScalarProjection<mmltk::backend::models::rfdetr::TrainingScalars>();
   EmitScalarProjection<mmltk::backend::models::rfdetr::MetricSummary>();
@@ -969,44 +974,51 @@ private:
    output_ << expression << ".clone().into_application_value()";
   }
  }
- void EmitDataLoadingBindings() {
-  using Loading = mmltk::backend::data::DataLoadingOptions;
-  ReserveGeneratedStruct("DataLoadingField", "canonical loading field binding", {"value", "constraint", "edit"});
-  symbols_.Reserve("module", "DataLoadingBinding", "canonical loading membership");
-  symbols_.Reserve("module", "data_loading_binding", "canonical loading settings relation");
-  output_ << "pub struct DataLoadingField<T> { pub value: T, pub constraint: SettingsLeafConstraint, "
-             "pub edit: fn(&mut GuiSettingsState, T) -> SettingsValueUpdate }\n"
-             "pub struct DataLoadingBinding {\n";
-  VisitRustFields<Loading>([&]<class Field, class>(const auto& fact, const std::string& member) {
-   symbols_.Reserve("struct DataLoadingBinding", member, std::string(fact.member_name));
-   output_ << "pub " << member << ": DataLoadingField<" << rust_type<Field>() << ">,\n";
+ enum class DraftAccess { Copy, BorrowOptional };
+ template <class Group>
+ void EmitWorkflowSettingsBinding(const std::string& binding, const std::string_view function, const DraftAccess access) {
+  using Feature = mmltk::controller::contracts::FeatureId;
+  const bool borrowed = access == DraftAccess::BorrowOptional;
+  const auto source = NativeSource<Group>();
+  symbols_.Reserve("module", binding, source);
+  symbols_.Reserve("module", function, source);
+  output_ << "pub struct " << binding << (borrowed ? "<'a>" : "") << " {\n";
+  std::size_t field_count = 0U;
+  VisitRustFields<Group>([&]<class Field, class>(const auto& fact, const std::string& member) {
+   ++field_count;
+   symbols_.Reserve("struct " + binding, member, fact.member_name);
+   const auto type = rust_type<Field>();
+   output_ << "pub " << member << ": WorkflowSettingsField<" << type;
+   if (borrowed) output_ << ", Option<&'a " << type << ">";
+   output_ << ">,\n";
   });
-  output_ << "}\npub fn data_loading_binding(feature: FeatureId, state: &GuiSettingsState) -> Option<DataLoadingBinding> { match feature {\n";
-  for (const auto feature : reflect::enum_entries<mmltk::controller::contracts::FeatureId>()) {
-   std::ostringstream fields;
-   std::size_t count = 0U;
-   std::size_t found = 0U;
-   VisitRustFields<Loading>([&]<class Field, class LoadingDeclaration>(const auto&, const std::string& member) {
-    ++count;
-    std::size_t matches = 0U;
-    Schema::VisitApplicationSettingsLeaves([&]<class Owner, class Declaration, class Member>(const auto& fact) {
-     if constexpr (std::same_as<LoadingDeclaration, Declaration>) {
-      bool applies = false;
-      for (std::size_t index = 0; index < fact.workflows.count; ++index) applies = applies || fact.workflows.workflows[index] == feature.value;
-      if (!applies) return;
-      ++matches;
-      fields << member << ": DataLoadingField { value: state";
-      emit_rust_field_access(fields, fact.path);
-      const auto path = rust_identifier(fact.path, false);
-      fields << ", constraint: constraint_" << path << "(), edit: edit_" << path << " },\n";
-     }
-    });
-    if (matches > 1U) throw std::logic_error("ambiguous data loading settings scope");
-    found += matches;
-   });
-   if (found == 0U) continue;
-   if (found != count) throw std::logic_error("incomplete data loading settings scope");
-   output_ << "FeatureId::" << rust_identifier(feature.name, true) << " => Some(DataLoadingBinding {" << fields.str() << "}),\n";
+  output_ << "}\npub fn " << function << "(feature: FeatureId, state: " << (borrowed ? "Option<&GuiSettingsState>" : "&GuiSettingsState") << ") -> Option<"
+          << binding << (borrowed ? "<'_>" : "") << "> { match feature {\n";
+  std::map<Feature, std::map<std::string, std::string>> paths;
+  Schema::VisitApplicationSettingsLeaves([&]<class Owner, class Declaration, class Member>(const auto& fact) {
+   if constexpr (std::is_base_of_v<Owner, Group>) {
+    if (!fact.mutable_leaf) throw std::logic_error("immutable " + binding + " setting: " + std::string(fact.path));
+    const auto member = rust_identifier(reflect::materialized_member_name<Declaration::pointer>(), false);
+    for (std::size_t i = 0; i < fact.workflows.count; ++i) {
+     if (!paths[fact.workflows.workflows[i]].emplace(member, fact.path).second)
+      throw std::logic_error("ambiguous " + binding + " setting: " + std::string(fact.path));
+    }
+   }
+  });
+  for (const auto& [feature, fields] : paths) {
+   const auto name = rust_identifier(reflect::enum_name(feature), true);
+   if (fields.size() != field_count) throw std::logic_error("incomplete " + binding + " settings for " + name);
+   const auto parent_path = [](std::string_view path) { return path.substr(0, path.rfind('.')); };
+   const auto parent = parent_path(fields.begin()->second);
+   output_ << "FeatureId::" << name << " => Some(" << binding << " {\n";
+   for (const auto& [member, path] : fields) {
+    if (parent_path(path) != parent) throw std::logic_error("ambiguous " + binding + " settings for " + name);
+    output_ << member << ": WorkflowSettingsField { value: " << (borrowed ? "state.map(|draft| &draft" : "state");
+    emit_rust_field_access(output_, path);
+    const auto leaf = rust_identifier(path, false);
+    output_ << (borrowed ? ")" : "") << ", constraint: constraint_" << leaf << "(), edit: edit_" << leaf << " },\n";
+   }
+   output_ << "}),\n";
   }
   output_ << "_ => None } }\n";
  }
