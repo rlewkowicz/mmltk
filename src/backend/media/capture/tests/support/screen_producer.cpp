@@ -68,7 +68,6 @@ struct ScreenProducer::Impl {
  pw_node* consumer{};
  unsigned consumer_id = PW_ID_ANY, input_port = PW_ID_ANY;
  int relink_sync = -1;
- int modifier_sync = -1;
  std::optional<std::uint32_t> consumer_format_flags;
  unsigned format_offers{};
  bool targeted{};
@@ -88,6 +87,7 @@ struct ScreenProducer::Impl {
  std::unique_ptr<Buffer> first_dma;
  std::optional<std::uint64_t> modifier;
  bool modifier_selected{};
+ spa_video_format selected_format = SPA_VIDEO_FORMAT_UNKNOWN;
  unsigned plane_count{1}, dma_pitch{};
  std::uint64_t tick{}, allocations{};
  ScopedFd measured;
@@ -120,7 +120,7 @@ struct ScreenProducer::Impl {
   check(fd.get() >= 0 && ::connect(fd.get(), reinterpret_cast<sockaddr*>(&addr), sizeof(addr)) == 0, "connect private PipeWire socket");
   return fd;
  }
- const spa_pod* format(spa_pod_builder& b, bool with_modifier, spa_video_format packed) {
+ const spa_pod* format(spa_pod_builder& b, bool with_modifier, spa_video_format packed, bool fixed = false) {
   spa_pod_frame frame{};
   spa_pod_builder_push_object(&b, &frame, SPA_TYPE_OBJECT_Format, SPA_PARAM_EnumFormat);
   const spa_rectangle size{pattern.width, pattern.height};
@@ -133,7 +133,7 @@ struct ScreenProducer::Impl {
    spa_pod_builder_add(&b, SPA_FORMAT_VIDEO_framerate, SPA_POD_CHOICE_RANGE_Fraction(&rate, &low, &rate), 0);
   if (with_modifier) {
    const auto selected = modifier.value_or(pattern.select_modifier ? DRM_FORMAT_MOD_INVALID : DRM_FORMAT_MOD_LINEAR);
-   const bool selecting = pattern.select_modifier && !modifier_selected;
+   const bool selecting = pattern.select_modifier && !fixed;
    spa_pod_builder_prop(&b, SPA_FORMAT_VIDEO_modifier, SPA_POD_PROP_FLAG_MANDATORY | (selecting ? SPA_POD_PROP_FLAG_DONT_FIXATE : 0));
    if (selecting) {
     spa_pod_frame choice{};
@@ -150,9 +150,12 @@ struct ScreenProducer::Impl {
  int offer(bool initial) {
   alignas(8) std::array<std::uint8_t, 1024> bytes{};
   spa_pod_builder b = SPA_POD_BUILDER_INIT(bytes.data(), bytes.size());
-  const spa_pod* params[2]{};
+  const spa_pod* params[3]{};
   unsigned count{};
   auto packed = pattern.rgb ? SPA_VIDEO_FORMAT_RGBx : SPA_VIDEO_FORMAT_BGRx;
+  // Fixation adds the preferred format ahead of the original capabilities;
+  // replacing them withdraws the still-negotiating format from the graph.
+  if (pattern.select_modifier && modifier_selected) params[count++] = format(b, true, selected_format, true);
   if (pattern.offers == FixtureFormats::NegotiationOnly) {
    // Only the native negotiation tests request these offers. They exercise
    // descriptor and rejection sequencing without reading or importing pixels.
@@ -165,15 +168,26 @@ struct ScreenProducer::Impl {
   if (initial) return pw_stream_connect(stream, PW_DIRECTION_OUTPUT, PW_ID_ANY, static_cast<pw_stream_flags>(PW_STREAM_FLAG_DRIVER | PW_STREAM_FLAG_ALLOC_BUFFERS), params, count);
   return pw_stream_update_params(stream, params, count);
  }
+ void replace_format() {
+  // Retire the link's allocation before publishing a replacement format.
+  // Reusing it can deliver skeleton descriptors before allocator callbacks.
+  // The monitor, authorized remote and borrowed backing remain unchanged.
+  if (link) pw_proxy_destroy(std::exchange(link, nullptr));
+  check(offer(false) >= 0, "change fixture monitor format");
+  relink_sync = pw_core_sync(core, PW_ID_CORE, 0);
+  check(relink_sync >= 0, "synchronize fixture format before relinking");
+ }
  void configure(const spa_pod* param) {
   stationary_frame_sent = false;
   spa_video_info_raw raw{};
   check(spa_format_video_raw_parse(param, &raw) >= 0, "read fixture negotiated rate");
   if (pattern.select_modifier && (raw.flags & SPA_VIDEO_FLAG_MODIFIER_FIXATION_REQUIRED)) {
-   // Finish selection on a later loop dispatch, as a desktop producer does
-   // while allocating its GPU buffers. The consumer must retain its offers.
-   if (modifier_sync == -1) modifier_sync = pw_core_sync(core, PW_ID_CORE, 0);
-   check(modifier_sync >= 0, "schedule fixture modifier selection");
+   // Complete this format callback by publishing the selected offer. A core
+   // round trip here acknowledges the provisional format before its replacement
+   // and lets the daemon allocate buffers without valid buffer parameters.
+   selected_format = raw.format;
+   modifier_selected = true;
+   replace_format();
    return;
   }
   const auto offered = raw.framerate.num ? raw.framerate : raw.max_framerate;
@@ -444,11 +458,6 @@ struct ScreenProducer::Impl {
    callbacks.done = [](void* data, unsigned core_id, int sequence) {
     handle(data, [&](Impl& s) {
      if (core_id != PW_ID_CORE) return;
-     if (sequence == s.modifier_sync) {
-      s.modifier_sync = -1;
-      s.modifier_selected = true;
-      check(s.offer(false) >= 0, "publish selected fixture modifier");
-     }
      if (sequence != s.relink_sync) return;
      s.relink_sync = -1;
      s.link_consumer();
@@ -560,6 +569,9 @@ void ScreenProducer::observe(ScreenFixtureObservations& out) const {
  out.dma = impl_->dma;
  out.targeted_by_serial = impl_->serial_route;
  out.producer_registered = impl_->registered;
+ out.producer_streaming = impl_->stream && pw_stream_get_state(impl_->stream, nullptr) == PW_STREAM_STATE_STREAMING;
+ std::lock_guard observed(impl_->mutex);
+ out.producer_error = impl_->error;
 }
 std::uint64_t ScreenProducer::submissions(int fd) const {
  struct stat identity{};
@@ -615,19 +627,13 @@ void ScreenProducer::change(MonitorPattern p) {
  check(p.width && p.height && p.width <= 8192 && p.height <= 8192 && 2 * p.inset < std::min(p.width, p.height), "invalid fixture geometry");
  LoopLock lock(impl_->loop);
  check(impl_->stream != nullptr && p.render_node == impl_->pattern.render_node, "invalid fixture stream change");
- // Retire the active link before replacing the producer's format. Otherwise
- // the private daemon can reuse its allocation state and send skeleton buffer
- // descriptors to the consumer before the producer's add_buffer callbacks.
- // The monitor node, authorized remote and borrowed backing remain unchanged.
- if (impl_->link) pw_proxy_destroy(std::exchange(impl_->link, nullptr));
  impl_->pattern = std::move(p);
+ impl_->modifier_selected = false;
  if (impl_->renderer) {
   impl_->modifier.reset();
   impl_->first_dma = impl_->allocate_storage(true);
  }
  pw_log_debug("{\"event\":\"test.screen.fixture.change\",\"width\":%u,\"height\":%u}", impl_->pattern.width, impl_->pattern.height);
- check(impl_->offer(false) >= 0, "change fixture monitor format");
- impl_->relink_sync = pw_core_sync(impl_->core, PW_ID_CORE, 0);
- check(impl_->relink_sync >= 0, "synchronize fixture format before relinking");
+ impl_->replace_format();
 }
 }  // namespace mmltk::backend::media::capture::test_support

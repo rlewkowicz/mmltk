@@ -2,20 +2,26 @@
 #include "src/backend/media/capture/screen_capture_session.h"
 #include "src/backend/media/capture/tests/support/screen_capture_fixture.h"
 #include <chrono>
+#include <format>
 #include "src/test_support/async_test_utils.hpp"
 #include <stdexcept>
 #include <utility>
 namespace mmltk::backend::media::capture::test_support {
 class ObservedScreen final {
  mmltk::testsupport::TestNotification changed_;
+ const ScreenCaptureFixture& fixture_;
 
 public:
  ScreenCaptureSession source;
  explicit ObservedScreen(const ScreenCaptureFixture& fixture, std::vector<ScreenDmaFormat> formats = {}, std::stop_token token = {})
-     : source({.dma_formats = std::move(formats), .changed = [this] { mmltk::testsupport::TestNotification::Notify(&changed_); }, .bus_address = fixture.bus_address()}, token) {}
+     : fixture_(fixture), source({.dma_formats = std::move(formats), .changed = [this] { mmltk::testsupport::TestNotification::Notify(&changed_); }, .bus_address = fixture.bus_address()}, token) {}
  template <class Predicate>
  void wait(Predicate predicate) {
-  if (!changed_.Wait(std::move(predicate), std::chrono::seconds(8))) throw std::runtime_error("screen event timeout");
+  if (!changed_.Wait(std::move(predicate), std::chrono::seconds(8))) {
+   const auto facts = fixture_.observations();
+   throw std::runtime_error(std::format("screen event timeout: producer registered={} streaming={} allocations={} published={} error={}", facts.producer_registered, facts.producer_streaming,
+    facts.allocations, facts.published, facts.producer_error));
+  }
  }
  ScreenFrameLease frame(std::uint64_t previous_generation = 0) {
   ScreenFrameLease lease;

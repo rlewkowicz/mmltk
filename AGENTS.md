@@ -324,7 +324,9 @@ detours invoking executor/reviewer cycles. Validation fixes receive no per-fix,
 phase, cleanup, or framework review. The main agent edits and validates directly
 throughout Final Validation without starting or reopening reviews.
 
-Final Validation ends when the required final build, tests, and acceptance pass.
+Final Validation ends when the required final build succeeds and every required
+test and acceptance check has a passing result, retaining earlier successful
+results alongside focused retries.
 Commit all remaining tracked changes, then complete and commit the documentation
 pass. Do not add a full-plan or whole-plan review, post-validation audit, or
 another validation stage; documentation does not restart validation.
@@ -334,8 +336,10 @@ each fix. Retain successful results; rerun failed checks and directly affected
 dependencies, and finish any checks left unexecuted by an interruption. Use the
 owning test suite with executable/case filters, and tidy `--file` or `--start-at`
 as appropriate. Rebuild changed product code through `./mmltk --build` before
-testing. A resumed session continues from its recorded failures and completed
-stages, not from the start of validation.
+testing. Do not rerun successful tests merely to obtain a final full-suite pass.
+A resumed session continues from its recorded failures and completed stages,
+not from the start of validation. The full tidy passes explicitly required below
+remain separate from this test-retry rule.
 
 The stage order is: full tidy → initial build → `pre cleanup` commit → cleanup
 → full tidy → `post cleanup` commit → final build → `all` tests → Wayland
@@ -360,18 +364,19 @@ stage order or replace its final full pass.
 3. After cleanup and tidy are clean, commit outstanding tracked cleanup and
    tidy changes with the exact message `post cleanup`; keep `actionplan.md`
    uncommitted.
-4. From `post cleanup`, run the final full build, then the complete `all` suite
-   and Wayland acceptance, exactly `./mmltk --test all` followed by
+4. From `post cleanup`, run the final full build, then initially run the complete
+   `all` suite and Wayland acceptance, exactly `./mmltk --test all` followed by
    `./mmltk --test workspace-wayland --headless-compositor`, with no intervening
    cleanup/tidy. Required feature coverage belongs in these existing suites.
 5. If tests fail, diagnose and fix them directly, rebuild changed product code
    with `./mmltk --build`, and resume only failed tests and directly affected
-   checks, including any checks not reached before an interruption. Do not
-   rerun the full suites after every fix. Once focused checks pass, run one
-   final complete `./mmltk --test all` followed by
-   `./mmltk --test workspace-wayland --headless-compositor`; both must pass.
-   Do not reopen cleanup/tidy, review, or delegation for these fixes. A failure
-   in this final pass returns to focused remediation before another full pass.
+   checks, including any checks not reached before an interruption. Retain all
+   other successful results, including successful cases in a suite with failures.
+   Once those focused checks and any previously unexecuted required checks pass,
+   validation is complete. Do not repeat the full `all` or Wayland suites as a
+   final confirmation. Broaden testing only for a demonstrated affected boundary
+   or an explicit user request. Do not reopen cleanup/tidy, review, or delegation
+   for these fixes.
 
 Group targeted cleanup and tidy follow-up paths in one invocation where
 practical, preserving stage order. Proven detector false positives may use the

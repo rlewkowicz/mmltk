@@ -457,7 +457,10 @@ public:
    std::scoped_lock finalization(open_finalization_mutex_);
    std::scoped_lock lock(mutex_);
    RequireReady();
-   if (shutting_down_ || export_stop_.stop_possible() || state_.render_pending) throw contracts::BusyError("Explore export or view changes are pending");
+   // Viewport, navigation and augmentation work cannot change this immutable
+   // selection. Only pending annotation choices can invalidate its export policy.
+   if (shutting_down_ || export_stop_.stop_possible() || (desired_ && desired_->snapshot.overlay != state_.overlay))
+    throw contracts::BusyError("Explore export or annotation choices are pending");
    if (!committed_selection_.dataset || !committed_selection_.order) throw contracts::UnavailableError("Explore has no committed export source");
    const auto& overlay = state_.overlay;
    if (overlay.class_selection.mode == ExploreClassSelectionMode::None || !(overlay.show_boxes || overlay.show_masks || overlay.show_keypoints))

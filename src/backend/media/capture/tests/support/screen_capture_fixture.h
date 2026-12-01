@@ -79,6 +79,8 @@ struct ScreenFixtureObservations final {
  unsigned request_closes{}, session_closes{}, monitor_selections{};
  std::uint64_t published{}, recycled{};
  bool dma{}, targeted_by_serial{}, producer_registered{};
+ bool producer_streaming{};
+ std::string producer_error;
  std::uint64_t modifier{}, allocations{};
  unsigned planes{};
  unsigned format_offers{};
