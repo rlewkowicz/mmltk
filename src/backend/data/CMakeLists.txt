@@ -214,6 +214,7 @@ target_link_libraries(mmltk_backend_data
         Threads::Threads
         CUDA::cudart
     PRIVATE
+        mmltk::backend::imaging::primitives
         mmltk::common::concurrency
         mmltk::common::logging
         mmltk::common::system

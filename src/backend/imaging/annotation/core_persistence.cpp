@@ -25,6 +25,7 @@ module;
 #include "src/frameworks/serialization/serialization.h"
 #include "src/frameworks/serialization/json_wire.h"
 #include "src/backend/data/catalog/class_catalog.h"
+#include "src/backend/imaging/mask_rle_text.h"
 module mmltk.backend.imaging.annotation.core;
 import mmltk.backend.imaging.annotation.renderer;
 namespace mmltk::backend::imaging::annotation {
@@ -36,7 +37,6 @@ constexpr std::string_view kAnnotationImageFormat = "png";
 constexpr std::string_view kAnnotationBoxFormat = "xyxy_absolute_pixels";
 constexpr std::string_view kAnnotationMaskFormat = "rle_row_major_start_length";
 constexpr std::string_view kAnnotationBackgroundAnnotationPolicy = "empty_jsonl_file";
-constexpr std::string_view kAnnotationMaskRleEncoding = "row_major_start_length";
 constexpr std::array<std::string_view, 5> kAnnotationShapeTypes{
  "box",
  "mask",
@@ -364,8 +364,8 @@ AnnotationObject annotation_object_from_scene_record(const json& record, Annotat
    const auto mask_rle = record.find("mask_rle");
    if (mask_rle == record.end() || !mask_rle->is_string()) { fail("mask record is missing string `mask_rle`"); }
    const auto mask_rle_encoding = record.find("mask_rle_encoding");
-   if (mask_rle_encoding == record.end() || !mask_rle_encoding->is_string() || mask_rle_encoding->get<std::string>() != kAnnotationMaskRleEncoding) {
-    fail("mask record is missing `mask_rle_encoding` value `" + std::string(kAnnotationMaskRleEncoding) + "`");
+   if (mask_rle_encoding == record.end() || !mask_rle_encoding->is_string() || mask_rle_encoding->get<std::string>() != kMaskRleEncoding) {
+    fail("mask record is missing `mask_rle_encoding` value `" + std::string(kMaskRleEncoding) + "`");
    }
    const std::vector<std::uint8_t> dense_mask = decode_annotation_mask_rle(mask_rle->get<std::string>(), image_width, image_height);
    object.shape = AnnotationMaskShape{
@@ -581,7 +581,7 @@ AnnotationSaveResult save_annotation_scene(const AnnotationSaveConfig& config, c
   };
   if (annotation_box_has_area(resolved.bbox)) { record["bbox_xyxy"] = {resolved.bbox.x1, resolved.bbox.y1, resolved.bbox.x2, resolved.bbox.y2}; }
   if (!resolved.mask_rle.empty()) {
-   record["mask_rle_encoding"] = kAnnotationMaskRleEncoding;
+   record["mask_rle_encoding"] = kMaskRleEncoding;
    record["mask_rle"] = resolved.mask_rle;
   }
   const json shape_payload = serialize_annotation_shape_payload(frame, object);

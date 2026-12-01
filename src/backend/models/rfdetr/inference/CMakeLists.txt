@@ -52,6 +52,7 @@ target_link_libraries(mmltk_backend_models_rfdetr_inference
         mmltk::backend::models::rfdetr::export
         mmltk::common::io
         mmltk::backend::data
+        mmltk::backend::imaging::primitives
         mmltk::backend::imaging::resample
         mmltk::backend::imaging::raster
         mmltk::backend::ml::cuda

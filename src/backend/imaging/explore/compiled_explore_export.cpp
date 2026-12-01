@@ -1,18 +1,18 @@
 #include "compiled_explore_export.h"
 #include "src/backend/data/compiled/compiled_dataset.h"
 #include "src/backend/data/compiler/directory_assets.h"
+#include "src/backend/imaging/mask_rle_text.h"
 #include "src/backend/imaging/raster/checked_png.h"
 #include "src/common/io/json_file.h"
 #include "src/common/io/path_publication.h"
 #include "src/common/io/staging_directory.h"
 #include <algorithm>
 #include <cmath>
-#include <format>
 #include <fstream>
-#include <iterator>
 #include <optional>
 #include <stdexcept>
 #include <string>
+#include <utility>
 
 namespace mmltk::backend::imaging::explore {
 namespace {
@@ -69,8 +69,8 @@ json directory_object(const CompiledDataset& source, const data::ImageEntry& ima
  if (category.kind == data::SourceCategoryIdentity::Kind::Numeric) object["category_id"] = category.value;
  if (options.masks) {
   std::string encoded;
-  for (auto pair : annotations.instance_rle(label)) std::format_to(std::back_inserter(encoded), "{}{}:{}", encoded.empty() ? "" : " ", +pair.start, +pair.length);
-  object["mask_rle_encoding"] = data::directory::mask_encoding;
+  for (auto pair : annotations.instance_rle(label)) append_mask_rle_run(encoded, pair.start, pair.length);
+  object["mask_rle_encoding"] = kMaskRleEncoding;
   object["mask_rle"] = std::move(encoded);
  }
  if (options.skeletons) {

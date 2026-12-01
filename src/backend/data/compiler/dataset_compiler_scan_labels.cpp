@@ -1,6 +1,7 @@
 #include "src/backend/data/compiler/detail/dataset_compiler_internal.h"
 #include "src/backend/data/compiler/detail/dataset_annotation_json.h"
 #include "src/backend/data/compiled/compiled_file_utils.h"
+#include "src/backend/imaging/mask_rle_text.h"
 #include "src/common/math/checked_arithmetic.h"
 #include "src/frameworks/reflection/reflection_metadata.h"
 #include <algorithm>
@@ -9,13 +10,14 @@
 #include <cctype>
 #include <cmath>
 #include <cstring>
-#include "src/backend/data/compiler/directory_assets.h"
 #include <fstream>
 #include <limits>
+#include <meta>
 #include <nlohmann/json.hpp>
 #include <optional>
 #include <spdlog/spdlog.h>
 #include <stdexcept>
+#include <string>
 #include <string_view>
 #include <type_traits>
 #include <utility>
@@ -285,9 +287,9 @@ struct DirectoryLabels::Impl {
    }
    rle = {};
    if (record.mask_rle) {
-    if (!record.mask_rle_encoding || text_value(*record.mask_rle_encoding, "mask_rle requires row_major_start_length string encoding") != directory::mask_encoding)
-     throw std::runtime_error("mask_rle requires row_major_start_length string encoding");
-    rle = text_value(*record.mask_rle, "mask_rle requires row_major_start_length string encoding");
+    static constexpr auto encoding_error = std::define_static_string("mask_rle requires " + std::string{imaging::kMaskRleEncoding} + " string encoding");
+    if (!record.mask_rle_encoding || text_value(*record.mask_rle_encoding, encoding_error) != imaging::kMaskRleEncoding) throw std::runtime_error(encoding_error);
+    rle = text_value(*record.mask_rle, encoding_error);
     label.flags |= kAnnotationMask;
    }
   } catch (const std::exception& error) { contextual(error); }

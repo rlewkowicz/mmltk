@@ -1,4 +1,5 @@
 module;
+#include "src/backend/imaging/mask_rle_text.h"
 #include <stb_image.h>
 #include <stb_image_write.h>
 #include <algorithm>
@@ -239,10 +240,7 @@ std::string encode_annotation_mask_rle(const std::vector<std::uint8_t>& mask) {
   if (cursor >= mask.size()) { break; }
   const std::size_t start = cursor;
   while (cursor < mask.size() && mask[cursor] != 0U) { ++cursor; }
-  if (!encoded.empty()) { encoded.push_back(' '); }
-  encoded += std::to_string(start);
-  encoded.push_back(':');
-  encoded += std::to_string(cursor - start);
+  append_mask_rle_run(encoded, start, cursor - start);
  }
  return encoded;
 }

@@ -39,6 +39,7 @@ module;
 #include "src/backend/models/rfdetr/core/keypoint_layout.h"
 #include "src/backend/ml/torch/scalar_type.h"
 #include "src/backend/data/loading/dataset_loader.h"
+#include "src/backend/imaging/mask_rle_text.h"
 #include "src/backend/imaging/resample/image_resize.h"
 #include "src/backend/ml/runtime/analysis_storage.h"
 #include "src/backend/ml/runtime/backend_factory.h"
@@ -90,12 +91,7 @@ void finish_prediction_run(PredictionRunResult& result, const std::chrono::stead
  std::string encoded;
  if (mask.runs.size() > kMaximumPredictionMaskRuns) throw std::invalid_argument("RF-DETR RLE text exceeds supported capacity");
  encoded.reserve(mask.runs.size() * 22U);
- for (std::size_t index = 0U; index < mask.runs.size(); ++index) {
-  if (index != 0U) { encoded.push_back(' '); }
-  encoded += std::to_string(mask.runs[index].first);
-  encoded.push_back(':');
-  encoded += std::to_string(mask.runs[index].second);
- }
+ for (const auto& [start, length] : mask.runs) imaging::append_mask_rle_run(encoded, start, length);
  return encoded;
 }
 [[nodiscard]] nlohmann::json prediction_record_json(const PredictionRecord& record, const mmltk::backend::data::catalog::ClassCatalog* catalog) {
@@ -1254,7 +1250,7 @@ void PredictionJsonWriter::Begin(const PredictionRunResult& result) {
   {"model_path", result.artifacts.input_path.string()},
   {"preset_name", result.artifacts.config.preset_name},
   {"backend", result.backend_name},
-  {"mask_rle_encoding", "row_major_start_length"},
+  {"mask_rle_encoding", imaging::kMaskRleEncoding},
   {"class_domain", result.class_domain == mmltk::backend::data::catalog::ClassReferenceDomain::Foreground ? "foreground" : "raw_output_slot"},
   {"class_layout", nlohmann::json::parse(encode_class_layout(result.artifacts.class_layout))},
  };
