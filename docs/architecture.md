@@ -43,6 +43,7 @@ stop and join; systems retain admission, state, failures and events.
 | [Training](../src/controller/subsystems/train/training_system.cpp) | Sibling CLI via `TrainProcessClient`; history/Resume via `TrainRunStore` |
 | [Validation](../src/controller/subsystems/validate/validation_system.cpp) | Evaluation, metrics, retained samples and captured saving |
 | [Prediction](../src/controller/subsystems/system/predict_system.cpp) | Incremental inference, playback, previews and source-specific output |
+| [Explore](../src/controller/subsystems/explore/explore_system.cpp) | Committed filtered order, gallery and detail products, and asynchronous Directory dataset export |
 | [Export](../src/controller/subsystems/export/export_system.cpp) | ONNX/TensorRT preparation shared with Live, and publication of requested export files |
 | [Live](../src/controller/subsystems/live/live_system.cpp) | Capture, model activation, retained frames and their annotation documents |
 | [Annotation](../src/controller/subsystems/annotation/annotation_system.cpp) | Ordered input, document and history; a separate GPU owner consumes immutable render descriptions |
@@ -80,9 +81,10 @@ admission and publication. Source ownership is:
 
 | Owner | Responsibility |
 | --- | --- |
-| [compiled_file.h](../src/backend/data/compiled_file.h), [FileLayout](../src/backend/data/compiled/compiled_file_layout.h) | Shared format/validation surface and checked block/payload arithmetic |
-| [CompiledSlotStorage](../src/backend/data/detail/compiled_slot_storage.h), [compactor](../src/backend/data/compiled/compiled_file_compaction.cpp) | Borrowed writes and occupied ranges in the staged inode; common finalization for Directory and benchmark output |
+| [compiled_file.h](../src/backend/data/compiled_file.h), [FileLayout](../src/backend/data/compiled/compiled_file_layout.h) | Packed format, checked payload extents and tail-index layout |
+| [CompiledSlotStorage](../src/backend/data/detail/compiled_slot_storage.h) | Stable pixel mappings, per-slot annotation writes, writer retirement and final metadata for both compilers |
 | [CompiledDataset](../src/backend/data/compiled/compiled_dataset.h), [DatasetLoader](../src/backend/data/loading/dataset_loader.h) | Bounded resident metadata, mapped image views, eligible-ID schedules and leased prepared stream slots |
+| [Explore export writer](../src/backend/imaging/explore/compiled_explore_export.cpp) | Converts a retained compiled selection into clean PNGs, Directory annotations, catalog and provenance |
 | [CompileExecution](../src/backend/data/detail/compile_execution.h), [FileWorkQueue](../src/backend/data/detail/file_work_queue.h) | Fixed pinned arenas, allowances, bounded CPU/file work and physical completion |
 | [CompilePixelWorkspace](../src/backend/data/detail/compile_pixel_workspace.h) | Checked prepared CPU decode/resize with front-end-specific codec policy |
 | [BenchmarkCompilePipeline](../src/backend/data/benchmark/detail/benchmark_pipeline.h) | Source/image joins, claims, withdrawal, drain and separate bounded image/output file services sharing the CPU budget |

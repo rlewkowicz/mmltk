@@ -5,13 +5,21 @@
 [AGENTS.md](../AGENTS.md#final-validation-workflow) owns validation scope, stage
 order, fix/review ownership, checkpoints, and the final documentation pass.
 Outside action-plan execution, use focused checks for the changed behavior and
-affected boundaries; full test suites are optional. During action-plan execution,
-after the required final full build, both gate commands must pass in this order:
+affected boundaries. During action-plan execution, the initial checks after the
+final full build run in this order.
 
 ```bash
 ./mmltk --test all
 ./mmltk --test workspace-wayland --headless-compositor
 ```
+
+Keep passing results, including successful cases in a suite that had failures.
+After a fix, rebuild changed product code with `./mmltk --build`, then use
+the owning suite and case filters for failures and directly affected checks.
+Finish any required checks left unexecuted. Validation completes when every
+required check has a passing result across these runs. Each of the two tidy
+stages separately requires a complete clean tidy pass. [Final Validation workflow](../AGENTS.md#final-validation-workflow)
+· [Choosing a focused suite](#replacing-an-active-test-run)
 
 Unfiltered `all` runs native, browser JavaScript/Rust, cleanup/declaration,
 log-query, and compositor fixtures. External RF-DETR upstream comparisons,
@@ -29,11 +37,6 @@ generating either missing fixture. Explicit
 lifecycle. Full upstream references can exceed 1 TiB;
 they are tensor snapshots, separate from diagnostic logs. New-model numerical
 acceptance still requires the explicitly selected comparisons to pass.
-Resume failed tests and tidy checks with
-the focused selections below; retain successful results and finish checks left
-unexecuted by an interruption. Rebuild changed product code through `./mmltk --build`
-before testing. During action-plan execution, once focused retries pass, run the
-required full completion pass. Retries do not restart or reorder validation stages.
 
 ## Formatting and static analysis
 
@@ -60,8 +63,8 @@ syntax is unsupported.
 | `--rust-only` | Containerized Rust formatting only; no native configuration/analysis |
 
 File/resume selections are mutually exclusive. Rust-only rejects native
-selection and third-party options. Focused retries do not replace action-plan
-full passes. Rust formatting is not a Rust static-analysis suite.
+selection and third-party options. Each action-plan tidy stage finishes with
+a full tidy pass after any focused retries. `--rust-only` runs the Rust formatter.
 
 [.clang-format](../.clang-format): Google base, 200 columns, one-column indent
 and continuation, no tabs, Clang 22 long braced-list opening/closing breaks,
@@ -352,7 +355,7 @@ outside the permitted test set.
 | `core` | Core acceptance, presentation, dataset, image resampling, model catalog, system/concurrency, CLI, and tool tests |
 | `rfdetr` | Native RF-DETR contract, core, augmentation, training, inference, export, ML CUDA/layers, raster, and video suites |
 | `rfdetr-profile` | Instrumented training profile runner; selects `dev` |
-| `data-profile` | Explicit CPU Directory compile, benchmark pipeline/archive, compaction, pixels, retained-RGB resample, full Coconut, or CUDA loader profile; defaults to the Release graph |
+| `data-profile` | Opt-in CPU Directory compile, benchmark pipeline/archive, pixels, retained-RGB resample, full Coconut or CUDA loader profile. Defaults to the Release graph. |
 | `browser-app` | Rust/Iced protocol, workflow state, plots, transport, image-custody, and integration-driver tests; vendored `iced_plot` and selected `iced_aw` library tests; direct JavaScript adapter tests |
 | `workspace-wayland` | Packaged Firefox/NVIDIA hardware acceptance |
 | `cuda-vulkan` | Standalone CUDA/Vulkan allocation, FD, timeline, pixel, and exporter-exit diagnostic |
@@ -433,7 +436,6 @@ Select a mode explicitly:
 | `Pixels` | Shared benchmark decode/resize/store into bounded memory destinations; benchmark JPEG uses TurboJPEG, PNG uses STB |
 | `Resample` | Shared CPU resize/store from RGB decoded before timing; setup is reported separately |
 | `Pipeline` | Bounded local benchmark publication, image/label processing, file services, mapped output, and finalization; Archive input selects the focused transport variant described below |
-| `Compaction` | Shared same-inode mover, metadata writes, and sync on a bounded staged fixture; setup and verification are separate |
 | `Coconut` | Complete Coconut recipe with Stock validation and dropped-mask recovery, Stretch, and the chosen perceptual setting, through final publication |
 | `Loader` | Directory compilation followed by sequential, shuffled, and overlapped CUDA loading; this is the default mode |
 
@@ -485,20 +487,7 @@ additionally separates sync duration. Output is verified after timing;
   --width 384 --height 384 --perceptual --mixed-geometry --shuffle-geometry \
   --num-images 256 --compile-workers 4 --input-storage Mapped \
   --warmup-runs 1 --repetitions 3
-./mmltk --test data-profile -- --mode Compaction --compaction-case MixedLabels \
-  --test-dir /workspace/build/validation/data-profile-compaction \
-  --width 384 --height 384 --num-images 1024 --output-cap-mib 16384 \
-  --warmup-runs 1 --repetitions 3
 ```
-
-Compaction accepts 1–4,096 slots and a checked cap of at most 16,384 MiB;
-the default cap remains 2,048 MiB. `Dense`, `Sparse`, and `MixedLabels` vary live
-extents and label occupancy. Each iteration checks live-payload hashes,
-physical slot identity, staged inode identity, and the final layout.
-`compaction_profile` separates setup, movement, metadata, sync, and verification;
-`compaction_sync_sec` includes movement through sync. `--compaction-cold` syncs
-and advises only that fixture out of cache; it does not establish a cold host
-or device. The temporary staged file is retired after verification.
 
 Pipeline's focused causal variants reuse production owners:
 
@@ -518,7 +507,7 @@ Pipeline's focused causal variants reuse production owners:
 
 For selected causal evidence, add `--trace-file /workspace/PATH.jsonl` and repeat
 `--trace-prefix`, for example `compile.execution.retired`,
-`benchmark.pipeline.retired`, or `profile.compaction.summary`. Other useful
+`benchmark.pipeline.retired`, or `benchmark.split_sync.completed`. Other useful
 aggregates are `benchmark.archive.completed`, `profile.pipeline.completed`,
 and `profile.resize.completed`; [logging](logging.md#benchmark-compilation-traces)
 defines their fields and collection demands. Setup, warmups, measured samples,
@@ -542,7 +531,7 @@ The example cache path is the default; supply the selected retained cache's
 actual container path. Coconut prints phase changes and at most one ordinary
 progress observation every five seconds, including canonical
 `phase_completed`/`phase_total`, independent tracks, and JSON-escaped activity.
-During compaction those phase quantities expose byte progress. Final
+During Finalizing those quantities report split sealing. Final
 `coconut_profile` counts come from the published manifest; output bytes are
 logical compiled lengths, not physical disk allocation or device throughput.
 
@@ -860,7 +849,7 @@ ordinary actions/viewers, sibling CLI, and product systems:
 | Confidence / captions | Exact `0.437`, invalid/blank retention, inert arrows/wheel, settled `0→1→0`; [pixel oracle](logging.md#rendered-ui-acceptance-evidence) retains raw detections/clean identity/evaluation generation. Groundtruth/Detections below preview, 20 px spacing, narrow wrap, Advanced text. Seven atlas/detail caption cases cycle GT/Det; actual glyphs and Det-over-GT pixels required |
 | Workflow fixture | Real six-query detector calibrated against selected proposals to overlap captions; Validation FP32 matches calibration, Train still updates actual model. Native completion/caption cache alone proves no drawing |
 | Predict / outputs | Saving-control state, compiled/image samples, completed video, playable cancelled partial; disabled media/report leaves only empty `.mmltk-run-claim` with unchanged processing. [Failure records](logging.md#prediction-media-acceptance) distinguish invalid from missing evidence; native media tests own timestamps/audio/write faults/shortfall/crash-prefix recovery |
-| Explore return / layout | Direct Validate→Explore without extra Open, requiring paired ready-tile pixels; all Output cards atop right columns, left cards before actions, Predict saving controls retained |
+| Explore return / layout | Direct Validate→Explore with paired ready-tile pixels, model workflow Output cards atop right columns, left cards before actions, and retained Predict saving controls |
 | Charts | Browser pan/legend settles through expansion/grid/hide/reveal/navigation; wheel over plot/axes/legend with modifiers leaves camera unchanged. Train aspect selector present, Train native workspace/Validate aspect selector absent; sparse gaps stay gaps, axes/legend cannot replace curve pixels |
 | Gallery | Measured N/N+1/N rows, forward/reverse demand, exact cached cells, held visible miss, known pending selection/hover, drawn compiled identity before/after release. Native controlled fixtures separately establish disk/GPU priority |
 | Detail resize | Repeated layout changes each orientation while retaining gallery measurements; ordinary close requires reconciled viewport, paired atlas draw, ready/new lower rows. Temporary inline canvas sizes invoke normal observer and are restored |
@@ -871,7 +860,9 @@ ordinary actions/viewers, sibling CLI, and product systems:
 
 The [keypoint driver](../src/frontend/iced/src/integration_control/workflows/keypoints.rs)
 also exercises dataset compilation, named-joint Explore/Annotate edits and saved
-imports, training/validation OKS, ONNX export, Predict, and Upscale. It selects
+imports, training/validation OKS, ONNX export, Predict, and Upscale. Its Explore
+export first requires masks and skeletons on the same object and checks the
+empty result. Clearing Masks produces a published Directory dataset. It selects
 **Video device** explicitly for Live. A confidence-filtered image retains its
 objects when opened in Annotation. A model with no foreground output slots
 produces a genuinely empty editable document. The same driver checks raw and
@@ -1060,11 +1051,11 @@ sessions retain ordinary clipboard permissions.
 | `mmltk_backend_media_live_tests` | [Screen capture, transfer and processing](#live-screen-capture), analysis products, composite leases and physical retirement |
 | `mmltk_controller_visual_systems_tests` | Shared visual runtime, presentation protocol/custody, native gallery cache/priority/atlas integration, acceptance gates, and cross-system workspace behavior |
 | `mmltk_frameworks_gpu_tests` | Independent raw-product/display storage, late workspace admission and availability wakes, Vulkan-owned CUDA import and backing lifetime, complete receiver/device transfers, sparse display coverage/coarsening/history recovery and scratch custody, acquisition/release/settlement, pressure, failure, and retirement |
-| `mmltk_acceptance` | Compiled-dataset Explore integration, retained residency, projection, control-reader settlement, independent prepared/released artifacts, and bounded fatal reporting with disabled/uninitialized/failed sinks and broken pipes |
+| `mmltk_acceptance` | Compiled Explore integration, frozen export order across browsing and filters, clean offscreen PNGs and provenance, retained residency, projection, control-reader settlement, independent prepared/released artifacts, and bounded fatal reporting with disabled/uninitialized/failed sinks and broken pipes |
 | `mmltk_entrypoints_cli_tests` and `mmltk_entrypoints_tools_tests` | Reflected CLI names/aliases/negation, canonical member presence and width-only square compilation, GPU selection for bounded streaming and training-option exclusivity, scalar/item/fixed-capacity error precedence and unchanged rejected destinations; CLI/ONNX fatal stderr, logging overrides and named file identities, and command exit behavior |
 | `mmltk_common_concurrency_tests` | Borrowed cancellation, scoped stop-token bridging, pre-requested/concurrent cancellation, unwind, and source destruction policy |
 | `mmltk_entrypoints_desktop_tests` and `mmltk_controller_firefox_process_tests` | Desktop startup/child failure status, exact launch OS errors, bounded SIGSEGV recovery/crash records with logging off, and quiet requested shutdown including stop during recovery |
-| `mmltk_backend_imaging_explore_tests` | Rendered-card geometry, semantic planes, filtered padding fringes, and exact two-sided copy evidence |
+| `mmltk_backend_imaging_explore_tests` | Rendered-card geometry, semantic planes, filtered padding fringes, exact two-sided copy evidence, and [Directory export round trips](../src/backend/imaging/explore/tests/explore_export.test.cpp) covering type combinations, empty results, cancellation and destination races |
 | `mmltk_backend_imaging_annotation_tests` | Resolved-mask foreground support, tight bounds, empty masks, and HSV filtering against independent scalar expectations |
 | `mmltk_backend_imaging_upscale_tests` | Exact Basic sharpening bytes and guards, bitwise neural tile preparation, tile stitching, ONNX capture/replay, explicit allocation-counter ownership, and separate independent raster-oracle cases |
 | `mmltk_backend_imaging_resample_tests` | Independent CPU/CUDA perceptual values including fractional SIMD lanes/tails, AVIR float4/scalar comparisons and signed rounding boundaries, bitwise quantized planar projection and CUDA accumulator traversal, worker-local reuse, checked views, completion, and resource custody |
@@ -1091,9 +1082,14 @@ the separation between current selections and admitted output facts.
 
 The data cases also cover locally scheduled batch capacity, empty shards,
 categorical RLE sampling, parser scratch reuse, both resize modes, authoritative
-fractional boxes, source metadata/order/duplicates, present-empty masks, format-10
-arithmetic and admission, sample-local run offsets, inactive physical holes,
-measured label maxima, in-place compaction, and old-version rejection. RF-DETR core
+fractional boxes, source metadata/order/duplicates, present-empty masks, v12
+indexed extents, sample-local run offsets, inactive physical slots, measured
+label maxima and older-format rejection. Compiled inference cases check a
+100-image read followed by a three-image tail under a 103-image limit, ordered
+delivery, configured prefetch depth and backend-imposed batch sizes.
+[Prediction and validation cases](../src/backend/models/rfdetr/inference/tests/prediction_session.test.cpp)
+
+RF-DETR core
 cases cover full physical-slot ranking, post-selection class filtering,
 query/mask alignment, focal-alpha assignment,
 crowd matching/ignore precedence, original-area ranges, per-category maxDets,
@@ -1486,11 +1482,11 @@ behavior independently of rendered UI acceptance:
 
 | Owner | Evidence |
 | --- | --- |
-| [benchmark_dataset.test.cpp](../src/backend/data/tests/benchmark_dataset.test.cpp), `mmltk_backend_data_tests` | Cache-root/output overlap, retained generations and row-admission proofs, shared CPU/byte/descriptor/storage admission, bounded image services and continuations, mixed ordinary/range transport, Open Images continuation, independent pixels/labels/cache work, stable slot writes and compaction, cancellation/repair, native progress units, and lazy diagnostics |
+| [benchmark_dataset.test.cpp](../src/backend/data/tests/benchmark_dataset.test.cpp), `mmltk_backend_data_tests` | Cache-root/output overlap, retained generations and row-admission proofs, shared CPU/byte/descriptor/storage admission, bounded image services and continuations, mixed ordinary/range transport, Open Images continuation, independent pixels/labels/cache work, stable pixel runs, indexed label replacement, cancellation/repair, native progress units, and lazy diagnostics |
 | [coconut_dataset.test.cpp](../src/backend/data/tests/coconut_dataset.test.cpp), same target | Pinned recipe/validation choices, exact masks and physical/release joins, independent image/annotation acquisition, archive/Parquet continuation, native recovery, source ordinals and incomplete provenance, healthy subsets, Large/XL claim replacement, cache reuse/repair, and atomic publication |
-| [roundtrip.test.cpp](../src/backend/data/tests/roundtrip.test.cpp), same target | Fixed layout/record admission, capacity and measured maxima, malformed/inactive-slot rejection, present-empty masks, Directory output equality across workers, prepared stream reuse, and preservation of published output on failure |
+| [roundtrip.test.cpp](../src/backend/data/tests/roundtrip.test.cpp), same target | Flat-index admission and checked access, capacity and measured maxima, malformed/inactive-slot rejection on access, present-empty masks, Directory output equality across workers, prepared stream reuse, and preservation of published output on failure |
 | [compile_progress.test.cpp](../src/backend/data/tests/compile_progress.test.cpp), same target | Exact counters behind a held observer, dirty deadlines and lifecycle/repair flushes, terminal/failure propagation, preparation budgets, Directory continuations and class floors, annotation/mask meaning, and complete capacity rejection |
-| [benchmark_image_diagnostic.test.cpp](../src/entrypoints/tools/tests/benchmark_image_diagnostic.test.cpp), `mmltk_entrypoints_tools_tests` | CMake-owned native helper execution, format-10 physical slot admission, malformed/old-format rejection, normalized mask export, and raw PNG/Parquet inspection |
+| [benchmark_image_diagnostic.test.cpp](../src/entrypoints/tools/tests/benchmark_image_diagnostic.test.cpp), `mmltk_entrypoints_tools_tests` | Native helper execution, v12 physical slot inspection, malformed/old-format rejection, normalized mask export, and raw PNG/Parquet inspection |
 | [application_compute_services.test.cpp](../src/controller/subsystems/system/tests/application_compute_services.test.cpp), `mmltk_controller_data_compute_systems_tests` | Environment cache selection and staged/final output overlap through the artifact service, retained choices through materialization, and real resumed/restarted/unknown-total HTTP observations projected as typed transfer facts separately from bounded activity at an unchanged image fraction |
 | [dataset_system.test.cpp](../src/controller/subsystems/system/tests/dataset_system.test.cpp), same target | Explicit compile captures settled choices, later settings edits preserve the admitted request, owned diagnostics survive runtime reconstruction and stop/join, a retry publishes real compiled output after failure leaves the destination absent, compilation/inspection/publication failure traces preserve their original cause, open-ended/recovered progress remains valid, and malformed progress including transfer/retained-byte bounds is rejected |
 | [path_publication.test.cpp](../src/common/io/tests/path_publication.test.cpp), `mmltk_backend_data_tests` | New and replacement file/directory publication, occupied empty directories and dangling symlinks, parent-sync rollback, and best-effort old-generation cleanup after commit |
@@ -1526,14 +1522,14 @@ causal coverage includes:
 | CPU admission | Waiting live-class floors, activation/retirement, fewer-core fairness, blocked-demand bypass/aging, shared Curl/file/external grants, class-aware file dispatch, returned CPU grants while compute callbacks still occupy their workers, and cancellation of queued/active borrowers |
 | Image preparation | Dedicated bounded file capacity behind held cache/label output, stable service workers and pinned storage on small CPU plans, stage selection under a hard record bank, retained continuations ahead of later workspace waiters, checked inode preload, and physical cancellation/failure drain before another attempt |
 | Memory and descriptors | Fixed pinning across class/lane reassignment, protected completion windows, one exceptional lineage and retained descendants, Arrow/encoded allocation windows, finite loans including zero-byte offers, nested descriptor commitments, low limits, and physical release before reacquisition |
-| Filesystem growth | Shared destination-filesystem reservations, sparse occupied allocation outside source locks, physical output leases, immutable staging blocks, source-safe same-inode compaction, staged publication, and exception cleanup |
+| Filesystem growth | Shared destination-filesystem reservations, occupied range allocation outside source locks, physical output leases, stable pixel mappings, indexed publication and exception cleanup |
 | Transport | Contended artifact locks, whole files alongside stored ranges, one-connection resume, rejected validators/coverage, durable out-of-order checkpoints, redirects, fair Curl admission, Open Images retries, and channel cancellation |
 | Archives and Parquet | Requested members before unused tails, consumed checksum/truncation errors, raw/ZIP/sparse/gzip continuation, bounded gzip dictionaries/controls, retained Parquet rows/batches, independent groups, forward reader/window reuse through ordinary unrelated contention, bounded metadata readiness inspections, and exceptional reader retirement/replay |
 | Immutable products | Mapped indexes/images across path replacement, exact row-admission proof reuse and geometry rejection, same-inode cache publication with independent destinations, independent original split publication/withdrawal, retained native support through repair, rebound view generations through component composition, rejection of stale composed labels, full-backing component dependencies, and cached groups that omit payload projections |
 | Readiness and source custody | Per-row physical registrations, release-scoped namespace/generation original subscriptions, already-delivered generations and retired-row withdrawal, EOF descriptor/continuation release, cache preparation reusing a controller/sibling's live source lease, cold/retained late original and shared-physical repair, and fatal recovery settlement while originals/JPEG geometry remain held |
 | Final labels | Labels before JPEG arrival and pixels before annotations, per-image geometry admission, canonical ordinal settlement/backpatches, explicit incomplete provenance across cache reuse and later repair, Large-over-XL claim restoration, present-empty masks, and validation progress during held training |
 | Healthy subsets | Partially valid labels, true backgrounds, rejected/unlisted physical holes, unreadable annotation artifacts and pixels, bounded repair, contradictory geometry, empty required splits, and preservation of old publication on fatal failure |
-| Fixed storage | 64-slot boundaries, checked extents, 500,000-byte payload overflow, eligible-only maxima including zero, cancellation/fault preservation, unified label/pixel read preparation, bounded prefault/gather continuations, repeated logical draws, and prepared capacities through epoch changes |
+| Indexed storage | Dense pixels across 64-image mapping boundaries, checked extents, 500,000-byte payload overflow, eligible-only maxima including zero, cancellation/fault preservation, bounded read-ahead and gathers, repeated logical draws, and prepared capacities through epoch changes |
 
 Additional compiler cases exercise exact slice exhaustion and non-FIFO
 coalescing, alias/alignment custody, usable pinned tails, node-pooled normal
@@ -1544,9 +1540,8 @@ drain accepted input custody on cancellation. Archive replay checks bounded
 header work across extended tar, GNU names, ZIP, and compressed tar; provenance
 settlement checks batch values while preserving masks and identities. Storage
 cases require one capacity sample through sibling settlement, independent
-filesystem ledgers, and unchanged promises on failure. Range-batch cases cover
-raw-written and preallocated extents, overlapping label captures, scratch
-boundaries, partial mutation failures, and cancellation without publication loss.
+filesystem ledgers, and unchanged promises on failure. Indexed storage cases
+check stable pixels during label replacement and cancellation before publication.
 Diagnostic cases prove disabled and throwing observers cannot change outcomes,
 prefix demand crosses adapters before field construction, and selected retirement
 retains complete costs without transient snapshots. Readiness cases cover

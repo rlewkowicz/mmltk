@@ -3,7 +3,7 @@
 [Wiki index](README.md) · [Commands](commands.md) · [Benchmark sources](benchmark-datasets.md) · [GPU execution](gpu-execution.md)
 
 The Directory compiler consumes `categories.json` and nonempty split directories
-of matching, contiguous six-digit PNG/JSONL pairs beginning at `000001`:
+of matching, consecutively numbered PNG/JSONL pairs beginning at `000001`.
 
 ```text
 dataset/
@@ -27,8 +27,9 @@ cannot be truncated. IDs normalize into an immutable ordered foreground
 {"classes":[{"id":1,"name":"category_1"}]}
 ```
 
-Optional `splits.<name>.total` declares a positive image count; compilation opens
-those numbered assets. Otherwise it scans for matching contiguous pairs.
+Optional `splits.<name>.total` declares a positive image count. Compilation
+then opens each numbered pair directly, padding numbers to a minimum of six
+digits. Without a declared total, discovery requires contiguous six-digit stems.
 Other descriptive metadata does not determine membership.
 
 A class may declare an ordered keypoint schema:
@@ -159,78 +160,58 @@ processes sixteen pixels per SIMD step without changing normalization/support.
 
 ## Compiled binary format
 
-Writers produce **format 11**. Readers accept formats **10 and 11**; older
-versions require recompilation. [compiled_format.h](../src/backend/data/compiled/compiled_format.h),
-[layout](../src/backend/data/compiled/compiled_file_layout.cpp), and
-[admission](../src/backend/data/compiled/compiled_file_utils.h) define this native
-little-endian Linux representation. Format 10 has no extended catalog/joints;
-its ordered names construct a detection/segmentation catalog without inventing
-keypoint meaning. Reading preserves original metadata bytes for identity while
-the in-memory header reports current format.
+Directory and benchmark compilers write **format 12**. Readers require that
+version. Recompile older splits from their sources. The native little-endian
+Linux format stores absolute pixel and annotation offsets in a flat tail index.
+[Packed records](../src/backend/data/compiled/compiled_format.h) ·
+[Layout](../src/backend/data/compiled/compiled_file_layout.cpp) ·
+[Admission](../src/backend/data/compiled/compiled_file_utils.h)
 
 ```text
 FileHeader (8,320 bytes)
 optional encoded ordered class catalog
 padding to 2 MiB
-64 pixel slots + 64 label slots, padded to 2 MiB   ┐ repeated blocks
-...                                              ┘
-ImageEntry[num_slots] (32 bytes each)
+payload extents (packed pixels and exact-length annotation records)
+ImageEntry[num_slots] (48 bytes each)
 ```
 
-For logical pixel bytes `P = width × height × 3 × sizeof(float)`, complete label
-capacity `L`, and catalog length `C`, checked [FileLayout](../src/backend/data/compiled/compiled_file_layout.cpp)
-uses integer division:
+For physical slot `i`, the reader locates both payloads in constant time.
 
 ```text
-pixel_pitch     = align_up(P, 4096)
-label_pitch     = align_up(L, 4096)
-block_bytes     = align_up(64 × (pixel_pitch + label_pitch), 2 MiB)
-data_offset     = align_up(sizeof(FileHeader) + C, 2 MiB)
-block_base(i)   = data_offset + (i / 64) × block_bytes
-pixel_offset(i) = block_base(i) + (i % 64) × pixel_pitch
-label_offset(i) = block_base(i) + 64 × pixel_pitch + (i % 64) × label_pitch
-block_count     = (num_slots + 63) / 64
-index_offset    = data_offset + block_count × block_bytes
+data_offset     = align_up(sizeof(FileHeader) + catalog_bytes, 2 MiB)
+entry_address   = index_offset + i × sizeof(ImageEntry)
+pixels          = [entry.pixel_offset, entry.pixel_offset + image_stride)
+annotations     = [entry.label_offset, entry.label_offset + entry.label_bytes)
 total_file_size = index_offset + num_slots × sizeof(ImageEntry)
 ```
 
-All extents/native file offsets are checked before use. Partial final blocks
-retain 64-slot extent; inactive slots remain holes. `num_images` counts eligible
-samples while `num_slots` bounds physical IDs. Benchmark placement follows
-readiness, so recompilation promises neither physical order nor identical bytes.
+Pixel offsets are float-aligned. Nonempty annotation offsets and lengths are
+multiples of eight. An empty record has offset and length zero. Readers check
+requested ranges against the payload region. `num_images` counts eligible
+samples and `num_slots` bounds physical IDs.
 
-### Staging and in-place compaction
+### Payload placement and publication
 
-Both compilers default to **121,824 usable label bytes/sample**, including
-instances, alignment, runs, and joints. Page pitch is 122,880 bytes; padding adds
-no usable capacity. There is no sizing scan. Directory `--max-label-bytes` admits
-multiples of eight up to **500,000**. Persisted admission retains that independent
-limit, including larger existing labels. Overflow is fatal with image/required/
-capacity context; masks/joints are never simplified or truncated to fit.
+Directory knows the split count up front. Its pixels occupy one dense range in
+numbered order, including an exact final partial run. Directory assigns
+annotation extents after the pixels in the same numbered order. Benchmark
+reserves page-aligned runs of 64 packed images as sources become ready and
+appends exact-length annotation records as their claims arrive. Those records
+can appear between pixel runs. Inactive slots, unused run capacity and
+superseded records can leave unused space in a benchmark file. The published
+index identifies the selected extents.
 
-After writers/mappings settle, finalization records the largest complete eligible
-`label_bytes` as header `max_label_bytes` and derives final pitch. Background-only
-splits use zero; rejected/speculative slots do not affect maxima.
+The default per-image annotation workspace admits **121,824 bytes** of
+instances, alignment, runs and joints. Directory's `--max-label-bytes` accepts
+multiples of eight up to the format limit of **500,000 bytes**.
+Exceeding the configured capacity fails with the image identity and required
+and available sizes. The file stores only the used record length.
 
-[Compaction](../src/backend/data/compiled/compiled_file_compaction.cpp) moves live
-pixel/label prefixes forward in the same inode with at most **4 MiB** reusable
-pinned scratch. Per block, pixels then labels follow increasing source order;
-a complete chunk is read before overlapping writes. Adjacent pixels fill the
-admitted window. Label windows capture at most one block's live prefixes before
-batched page allocation/reclamation, keeping nonadjacent writes separate.
-Rejected capacity batches split into smaller safe operations with source bytes
-retained; a larger window does not raise minimum scratch/free-space needs.
-
-Physical IDs/sample-local run offsets survive. Supported hole punching reclaims
-unused extents; truncation sets exact final length. Unchanged label pitch needs
-no move buffer. Header/catalog/index writes sync before atomic publication.
-Failure/cancellation retires staging and preserves prior output.
-
-Writers reserve/preallocate page-covered pixels and used labels, not the sparse
-prefix. Stable block mappings survive growth while borrowed. Logical file length
-includes holes/padding; it differs from allocated/read bytes. The
-[filesystem ledger](compile-execution.md#file-preparation-and-settlement)
-coordinates outstanding growth.
+Once writers settle, the compiler publishes the header, catalog and flat index
+at their final addresses. Pixels and annotations stay where they were written.
+`max_label_bytes` records the largest eligible annotation payload and is zero
+for a background-only split. The staged file is synced before atomic
+publication. [File preparation and settlement](compile-execution.md#file-preparation-and-settlement)
 
 ### File header
 
@@ -239,15 +220,15 @@ Packed `FileHeader` is 8,320 bytes; offsets are absolute:
 | Byte | Type | Field | Meaning |
 | ---: | --- | --- | --- |
 | 0 | `uint64` | `magic` | `0x464153544c445232` |
-| 8 | `uint32` | `version` | Current value: `11` |
+| 8 | `uint32` | `version` | `12` |
 | 12 | `uint32` | `num_images` | Eligible image count |
 | 16 | `uint32` | `num_slots` | Physical slot extent, including inactive holes |
 | 20 | `uint32` | `image_width` | Compiled image width |
 | 24 | `uint32` | `image_height` | Compiled image height |
 | 28 | `uint32` | `channels` | Channel count; compiled RGB data uses 3 |
 | 32 | `uint32` | `num_classes` | Used entries in `class_names`, 1–256 |
-| 36 | `uint64` | `index_offset` | Start of `ImageEntry[num_slots]` after the fixed blocks |
-| 44 | `uint64` | `data_offset` | Start of the fixed blocks, 2 MiB aligned |
+| 36 | `uint64` | `index_offset` | Start of the flat `ImageEntry[num_slots]` array after all payload extents |
+| 44 | `uint64` | `data_offset` | Start of the payload region, 2 MiB aligned |
 | 52 | `uint64` | `total_file_size` | Exact expected file length |
 | 60 | `uint64` | `image_stride` | Logical bytes per image: `width × height × channels × 4` |
 | 68 | `char[256][32]` | `class_names` | NUL-terminated class names indexed by normalized class ID |
@@ -261,7 +242,8 @@ Packed `FileHeader` is 8,320 bytes; offsets are absolute:
 The optional catalog immediately follows the header, is at most 32 MiB, and
 uses reflected CBOR encoding of the ordered class catalog (catalog version 1).
 Header/catalog names must agree. It carries each class's keypoint schema.
-Catalog version/length are both zero when absent; format 10 requires both zero.
+When both catalog fields are zero, the reader constructs the ordered class
+catalog from header names.
 
 Images are three contiguous float32 planes (R, G, B), unit RGB from source bytes,
 with zero Letterbox padding. ImageNet normalization belongs to
@@ -269,7 +251,7 @@ with zero Letterbox padding. ImageNet normalization belongs to
 
 ### Per-image index
 
-The resident index has packed 32-byte entries and a checked **1,000,000,000-byte**
+The resident index has packed 48-byte entries and a checked **1,000,000,000-byte**
 allocation/read limit:
 
 | Byte | Type | Field | Meaning |
@@ -284,6 +266,8 @@ allocation/read limit:
 | 20 | `uint8` | `source` | Annotation provenance, using the values below |
 | 21 | `uint8[3]` | reserved | Zero |
 | 24 | `uint64` | `source_image_id` | Original source identity; zero when absent |
+| 32 | `uint64` | `pixel_offset` | Absolute offset of the eligible slot's `image_stride` bytes |
+| 40 | `uint64` | `label_offset` | Absolute offset of its annotation record, or zero for an empty record |
 
 Inactive entries publish no labels/runs/payload. Background entries retain valid
 dimensions/source facts with zero labels. Physical IDs, filtered positions,
@@ -385,6 +369,30 @@ import/provenance, recovery, cache repair, and capacity. They share the format,
 resizer, slot storage, execution, and loader here. [Cache selection](commands.md#benchmark-cache-selection)
 owns location/precedence.
 
+## Directory datasets exported by Explore
+
+**Export visible classes** writes a Directory source dataset from the committed
+filtered order, including offscreen images. Each object must belong to a visible
+class and have every checked annotation type. A present-empty mask qualifies
+for Masks. A complete, nonempty class keypoint span qualifies for Skeletons even
+if every joint is unannotated. Both types include the object's supporting box.
+The Labels display toggle affects captions only. Images with no qualifying
+objects are skipped. [Export controls](gui-interaction.md#export-visible-classes)
+
+| Output | Contents |
+| --- | --- |
+| `train/`, `val/` or `test/` | Consecutive PNG/JSONL pairs from `000001` in filtered order. Validation and Test use their corresponding split. Train and Custom use `train`. |
+| `categories.json` | All visible classes in compiled catalog order with dense zero-based IDs and the written split total. When Skeletons is checked, applicable classes retain joint names, edges, flip partners and OKS sigmas. |
+| `export.json` | Source path, compiled size, resize mode, split, checked types and class remap. Each written image records its export index, physical compiled slot, source kind, original dimensions and content rectangle. Each retained object records its compiled ordinal, source ordinal and completeness, plus the Open Images MID when available. |
+
+PNGs contain the clean compiled RGB canvas, including any Letterbox padding.
+The writer rounds unit floats to the nearest RGB8 value. JSONL boxes, selected
+mask runs and selected keypoints use this same canvas. Area is the stored
+source area scaled by both resize factors. Crowd, raw ignore, available image
+and annotation IDs, and numeric source category IDs carry through. Object order
+and individual joint visibility are preserved. The Directory compiler can
+consume the result directly. [Export writer](../src/backend/imaging/explore/compiled_explore_export.cpp)
+
 ## Optional perceptual downscaling
 
 Compile `--perceptual-downscale` and training augmentation
@@ -442,13 +450,12 @@ separates numerical behavior from measurements.
 ## Loading a compiled file
 
 [CompiledDataset](../src/backend/data/compiled/compiled_dataset.h) trusts
-compiler-published sample facts for Explore, Train, validation, and diagnostics:
+compiler-published sample facts for Explore, Train, Predict, Validate and diagnostics.
 
 1. Map the regular file read-only with `MAP_SHARED`; admit header/format,
    dimensions, stride, limits, catalog, checked layout, exact offsets/length.
-2. Bound/copy the resident physical index; sum recorded eligible label/run counts.
-3. Expose resident facts and arithmetic pixel/payload addresses without scanning
-   samples, recomputing population/maxima, or validating all annotation payloads.
+2. Copy the bounded physical index and count eligible entries, instances and runs.
+3. Look up pixels and annotations by their recorded offsets as callers request them.
 
 There is one opening route, no full-payload verification option or pixel hash.
 Unsupported/truncated layouts fail. On-demand annotation views check requested
@@ -457,6 +464,12 @@ including present-empty; Train requests no unused summary. Explore reads needed
 class/mask metadata, never all runs for validation. `eligible_slots()` visits
 status-bearing physical IDs without a dense-offset remap. Borrowed views cannot
 outlive the dataset mapping/resident index.
+
+A shared immutable `CompiledDataset` retains the opened inode, catalog and
+index. Metadata inspection and ground-truth preparation can read this source
+on the CPU. Pixel loaders can take the same handle. Supplying a path as well checks
+that it still names the mapped file. An atomic path replacement leaves existing
+handle-only reads on their admitted generation.
 
 Open accepts cancellation and an optional existing pool. Index copies cancel
 between bounded chunks; aggregation checks every slot and joins partitions
@@ -484,7 +497,9 @@ Handoff waits for transfer on the consumer stream, without device-wide sync.
 Release records consumer completion; refill waits for it. Every checked-out
 lease must release; stale/foreign leases fail.
 
-Sequential epochs visit eligible physical IDs. Ordinary shuffled epochs use
+Sequential epochs walk eligible physical IDs using a cursor and keep only the
+current ring slots' indices. An image limit caps the ordered prefix before
+read-ahead. Ordinary shuffled epochs use
 chunks `max(8,batch_size)` capped by population, shuffling chunks within roughly
 256-image locality blocks and shuffling blocks while keeping each chunk ordered.
 Blocks hold at least one full chunk. Rank sharding selects batch ordinals;
@@ -512,28 +527,30 @@ gathers, callbacks, and GPU owners before reuse.
 ### Prepared batch storage
 
 Local slot count is `min(prefetch_depth,local_batch_count)`, retaining one slot
-for zero batches. Workers respect useful chunks/slots/CPUs. H2D may use several
+for zero batches. Each slot retains read descriptors, device storage, a transfer
+event and a consumer event across fills. Worker count follows the available
+chunks, slots and CPUs. H2D may use several
 workers per large slot; `gather_workers=0` chooses prefetch factor, otherwise it
 sets the ceiling. Evaluation/inference retain their configured reader ceiling
 without clamping to slots.
 
-Every slot prepares maximum batch `B`, even for an empty shard: host/device
-pixels `B × image_stride`, logical labels `B × header.max_label_bytes`, bounded
-descriptors, and per-image views. Backing may round up, but RAM label pitch is
-the exact header maximum, not file pitch. Zero-label splits need no label arena.
-Reads copy only used label prefixes/logical pixels and update active views;
-unused capacity remains untouched. Buffers/containers never grow during reads
-or epoch changes. Replacement requires settled users. Delivered
-`image_capacity_bytes` is active count × stride, independent of retained capacity;
-annotation-only planning still needs no pixels.
+Each slot prepares capacity for the configured batch size, capped by an explicit
+image limit. Device pixel capacity is that count × `image_stride`.
+H2D prepares reusable pinned host pixels. Loaders that stage annotations also
+prepare host pixels and use `header.max_label_bytes` as their in-memory label
+pitch. They copy only each entry's used label bytes. A background-only split
+needs no label arena. Compiled inference stages pixels alone. A pixel-only GDR
+loader allocates host pixels on demand if a caller requests a scattered CPU
+view. Delivered `image_capacity_bytes` is the active count × stride, including
+the partial final batch. [Inference lanes and borrowed inputs](gpu-execution.md#inference-lanes-and-borrowed-inputs)
 
 ## Why compiled loading is fast
 
-Compilation removes decode, conversion, resize, parsing, and transforms. Fixed
-block arithmetic gives O(1) addresses and sample-local packed labels. Reusable
+Compilation removes decode, conversion, resize, parsing, and transforms.
+Flat-index lookup gives O(1) addresses for pixels and packed labels. Reusable
 prefetch storage, pinned pages, workers, CUDA events, and copy streams overlap
-I/O, transfer, and consumption. Physical adjacency coalesces only across actual
-logical extents; page/block padding breaks runs. Read/copy turns stay ≤16 MiB.
+I/O, transfer, and consumption. Adjacent indexed extents can coalesce across
+writer mapping boundaries. Read/copy turns stay ≤16 MiB.
 Mapping advice can be normal, sequential, or random.
 
 Workers/pages follow [GPU-local CPU/NUMA placement](gpu-execution.md#device-and-numa-placement).
@@ -547,8 +564,8 @@ retirement. Completion is event-driven without ordinary device-wide sync.
 Mapped pixels gather into persistent GPU-local NUMA-bound pinned host storage,
 then one asynchronous packed-batch copy uses a nonblocking high-priority stream.
 An event hands off the device slot. `host_images` may alias mapped pixels only
-when arithmetic extents are exactly contiguous; otherwise it exposes prepared
-host storage. Padding/block boundaries can prevent aliasing. No GDRCopy needed.
+when the indexed pixel extents are contiguous in logical batch order. Other
+batches use prepared host storage.
 
 ### GDRCopy path
 
@@ -561,9 +578,8 @@ Explicit `--gdrcopy` uses persistent GPU allocations CPU-mapped through GDRCopy:
 Workers copy page-cache bytes into mapped GPU memory; CUDA events protect
 consumer leases. This removes intermediate pinned staging/H2D DMA, but is not
 storage-to-GPU DMA. Unsupported device/driver/gdrdrv/DMA-BUF mapping fails without
-fallback. Prepared host capacity remains for optional CPU access: nonaliasing
-access gathers on the caller under slot execution policy, without allocation or
-a callback wait requiring that caller's lease lock.
+fallback. Scattered CPU access gathers on the caller under the slot execution
+policy and retains the host allocation for reuse.
 
 Use only options exposed by each command's help. Additional useful prefetch slots
 cost full maximum-batch host/device/label storage; measure before increasing.

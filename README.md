@@ -82,12 +82,15 @@ status; restarting is explicit. See the [workflow guide](docs/rfdetr-workflows.m
 [merging and Resume reference](docs/model-merging.md) for controls, recipes,
 class/joint meaning, artifact admission, and continuation.
 
-Compiled datasets use format 11 and retain format-10 reading. Native checkpoints
+Compiled datasets use format 12. Recompile older splits from their sources. Native checkpoints
 use format 5 and retain supported format-4 reading. Dataset compilation defaults
 to Stretch; Letterbox and explicit
 [RGB resampling methods](docs/datasets.md#rgb-resampling-methods) are available.
 Explore thumbnails preserve source proportions. The viewer's Original option
-changes displayed geometry; it does not recover source resolution.
+shows the source aspect at compiled resolution. To build a new Directory dataset
+from your filters, choose **Export visible classes** in **Dataset details**.
+It exports matching images across the whole gallery with clean pixels and the
+annotations you select. [Explore export](docs/gui-interaction.md#export-visible-classes)
 
 For your data, start with the [Directory dataset format](docs/datasets.md).
 Built-in Coco custom and Coconut recipes share a persistent source cache;

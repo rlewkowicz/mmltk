@@ -50,6 +50,14 @@ path and inspection device remain separate projected facts; a draft projection
 does not authorize a prepared model. Iced compares the complete generated identity
 when retaining preparation, continuation and pending actions.
 
+The generator also derives workflow-specific loading and Output controls from
+their native settings groups. Each bound field carries its value, constraint
+and typed edit. The Output binding borrows values from an available settings
+draft. Its field identity also selects the matching file dialog before a draft
+is installed.
+Train, Validate, Predict, Export and Explore use the same Output component.
+[Generator](../src/controller/browser/application_binding_generator.cpp) · [Output component](../src/frontend/iced/src/view/workflow/output.rs)
+
 Schema validation checks endpoint signatures, projectable types, field
 constraints, defaults, catalog and settings relationships, visual projections,
 and identity collisions. An endpoint is an annotated public ordinary instance
@@ -157,12 +165,14 @@ gets its dimensions from the authorized stream. `VideoDevice` requires a valid
 requested extent. `LiveSnapshot` reports source and negotiated cadence separately.
 Its capture facts include Selecting, WaitingForSource, Editing, Processing and
 Failed modes, the session and coordinate generation, oriented source extent,
-maximum crop size, and default and committed rectangles. The snapshot also
+maximum crop size, default and committed rectangles, and an optional previous
+crop for the current geometry. The snapshot also
 reports pending edits, model phase and preparation progress. A ready model
 identifies the admitted selection, engine, task, generation and mask/keypoint
 capabilities. Persisted model, rate and overlay edits use Live's own settings
-fields. `BeginCropEdit`, `ApplyCrop` and `CancelCropEdit` are
+fields. `BeginCropEdit`, `ApplyCrop`, `CancelCropEdit` and `UndoCrop` are
 ordinary intents. Apply carries the rectangle and its session/generation.
+Undo carries that geometry identity and consumes the saved previous rectangle.
 A stale identity or out-of-bounds rectangle preserves the committed crop.
 [Live endpoints and snapshots](../src/controller/subsystems/live/live_system.h) · [Capture declarations](../src/backend/media/live/live_capture.h)
 

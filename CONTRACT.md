@@ -91,10 +91,12 @@ and previews survive interruption or failure, and success settles required outpu
 writes.
 
 Validation and exploration share viewers while retaining their own results and
-display policies. Explore exports the committed filter selection with clean compiled-resolution
-images and the selected visible classes and annotation types. Export preserves source
-geometry and annotation meaning while browsing continues independently. Stopping exploration closes its dataset and previews, releasing
-their resources after active work and readers settle. Prediction owns incremental
+display policies. Explore exports the committed filtered order as a Directory
+dataset of clean compiled-resolution images. Each retained object belongs to a
+visible class and has every requested annotation type. Export preserves geometry
+and annotation meaning while browsing continues independently. Stopping
+exploration closes its dataset and previews, releasing their resources after
+active work and readers settle. Prediction owns incremental
 image/video processing and output policy; native media facilities preserve source
 timing, audio, and interrupted output. Display filtering preserves inference,
 evaluation, and annotation meaning.

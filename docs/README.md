@@ -18,14 +18,14 @@
 | [Source ownership](architecture.md) | Systems, components, dependencies, and source locations |
 | [Reflection](reflection.md) | Canonical declarations, schema authoring, and native projections |
 | [Application wire](application-wire.md) | Generated Rust, protocol records, validation, and transport |
-| [GUI interaction](gui-interaction.md) | Iced controls, Live capture and model setup, crop editing, viewers, and rendering |
+| [GUI interaction](gui-interaction.md) | Iced controls, [Explore export](gui-interaction.md#export-visible-classes), Live capture and model setup, crop editing, viewers, and rendering |
 
 ## Data and backend systems
 
 | Guide | Use it for |
 | --- | --- |
 | [RF-DETR training](rfdetr-training.md) | Encoder initialization, objectives, recipes, lanes, precision, and native compilation |
-| [Datasets](datasets.md) | Directory inputs, compiled formats, keypoints, augmentation, and resampling |
+| [Datasets](datasets.md) | Directory inputs and exported subsets, indexed compiled files, batch loading, keypoints, augmentation, and resampling |
 | [Compilation execution](compile-execution.md) | Scheduling, pinned storage, cancellation, and file settlement |
 | [Benchmark datasets](benchmark-datasets.md) | Recipe selection, mask recovery, progress, cache formats, repair, and compiler internals |
 | [Benchmark performance](benchmark-performance.md) | Current measurement methods and interpretation |

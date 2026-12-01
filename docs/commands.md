@@ -32,7 +32,7 @@ container-visible. Runtime containers are repository-labeled and stream app outp
 | `./mmltk --test all` | Run ordinary native, browser JavaScript/Rust, cleanup/declaration, log-query, and compositor fixtures |
 | `./mmltk --test rfdetr --with-upstream` | Explicitly prepare and run external upstream and historical-session validation; full reference tensors can exceed 1 TiB |
 | `./mmltk --test rfdetr --with-upstream=encoder-pretraining` | Prepare only original encoder/reference evidence and run the selected suite; no full detector or historical-session preparation |
-| `./mmltk --test data-profile -- --help` | Prepare the opt-in target and show CPU compile/pipeline/archive/compaction/resample, full Coconut, and CUDA loader options |
+| `./mmltk --test data-profile -- --help` | Prepare the opt-in target and show CPU compile/pipeline/archive/pixels/resample, full Coconut, and CUDA loader options |
 | `./mmltk --test cuda-vulkan -- --help` | Build/select the standalone CUDA/Vulkan diagnostic and show its positional options |
 | `./mmltk --logs --help` | Show log-query grammar and options |
 | `./mmltk --diagnose-processes [WRAPPER_MODE]` | Inspect processes in this repository's running wrapper containers |
@@ -224,7 +224,7 @@ Key option groups (required fields and defaults remain in command help):
 | `rfdetr train` | Independent `--aug-perceptual-downscale`, `--use-ema`/`--no-ema`, `--resume`, `--output-dir`; `--test-compiled` is optional, train/validation required |
 | Model-input commands | `--class-layout` supplies a [digest-bound descriptor](rfdetr-workflows.md#class-identity-and-model-admission) |
 | `rfdetr predict` | Repeatable `--image` or `--compiled`, CLI `--batch-size`; `--resize-method Native\|TorchBilinear\|TorchBilinearAntialias` applies to image files; local video is GUI-only |
-| `rfdetr evaluate`, `validate` | One backend or ordered multi-backend report, respectively; independent `--candidate-count` and `--eval-max-dets` |
+| `rfdetr evaluate`, `validate` | Single-backend or ordered multi-backend reporting with independent `--candidate-count` and `--eval-max-dets`. On `validate`, `--prefetch-factor` sets the [compiled batch ring depth](rfdetr-workflows.md#evaluation-metrics-and-retained-samples). |
 | Train / Predict counts | Train exposes `--eval-max-dets`; Predict uses `--max-dets-per-image`; [count semantics and zero defaults](rfdetr-workflows.md#model-input-and-detection-selection) |
 
 Both compile routes share `--workers` across live work classes and file/Curl

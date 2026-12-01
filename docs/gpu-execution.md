@@ -82,10 +82,9 @@ explicitly where exposed:
 Desktop transport applies to Train/Validate/Predict/Explore for the session
 without rewriting settings. Explore recreates runtime on relevant saved device/
 placement/transport changes. Unsupported GDRCopy fails without fallback.
-[Prepared batches](datasets.md#prepared-batch-storage) retain maximum host/device
-pixels, used-prefix labels with exact header RAM pitch, and metadata before reads;
-GDR retains optional CPU-access host space. Hidden GUI controls do not remove
-saved policy or change Predict's fixed batch.
+Prepared slots retain pixel and descriptor capacity across reads. Workflows
+that consume labels stage each record's indexed extent. Pixel-only GDR reads
+can gather an optional CPU view on demand. [Prepared batch storage](datasets.md#prepared-batch-storage)
 
 The private static library builds from `third_party/gdrcopy`; notices install at
 `/opt/mmltk/share/mmltk/licenses/gdrcopy`. Mapping can use `/dev/gdrdrv` or CUDA
@@ -141,9 +140,17 @@ execution caches stay lane-local. ONNX bindings are per lane; TensorRT shares
 engine with independent contexts/streams. Reuse requires artifact, weight kind,
 shape, precision, batch, and capacity match. Training models remain independent.
 
-Release loader borrows after the last source read/copy physically completes,
-before unrelated inference where possible; producer observes that event to avoid
-prefetch-credit/lane cycles. Video frames borrowed until decoder advance copy
+Compiled Predict and Validate use one reusable pixel-only ring per backend
+pass, with a default depth of two batches. Its slots read ahead and deliver
+complete logical batches in order. Depth is independent of inference lane count.
+Pixel copies requested for preview and lane-local normalization run on the consumer stream. The
+loader records an event after those reads so a slot can refill while inference
+continues. The final batch contains only the remaining source rows. For example,
+an effective batch size of 100 and a limit of 103 produce reads of 100 and 3.
+A fixed-shape backend can pad its forward input and delivers only real rows.
+[Compiled loader](datasets.md#loading-a-compiled-file) · [Validation settings](rfdetr-workflows.md#evaluation-metrics-and-retained-samples)
+
+Video frames borrowed until decoder advance copy
 into lane input; decoder stream waits before advancing. Pause stops admission;
 Stop/errors/partial setup/callback failure drain work before release. Training
 validation drains before weight restoration/mutation/merge/checkpoint.

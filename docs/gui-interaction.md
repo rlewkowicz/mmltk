@@ -172,8 +172,8 @@ current work, Acquisition/Labels/masks/Pixels and source details with native
 [units](benchmark-datasets.md#reading-compilation-progress). [Coalesced revisioned
 snapshots](application-wire.md#dataset-operation-snapshots) preserve Stop/terminal/
 reconnect ordering. Remaining work replaces Indexing captions; track state is
-independent. Compacting then reports processed pixel/label bytes before sync/
-publication; completed tracks do not settle Compile. Rejected images/annotations
+independent. After the tracks finish, Finalizing, Syncing and Publishing report
+the remaining work before Compile completes. Rejected images/annotations
 remain distinct from successful pixels and healthy-subset admission.
 
 Progress reserves its greatest measured height per generation/width; width changes
@@ -202,9 +202,10 @@ Stop Live to switch input sources.
 3. **Apply** processes the selected region. **Cancel** processes the previously
    committed region, initially the centered default. **Edit crop** shows the
    full live monitor again and pauses analysis until Apply or Cancel.
-   **Undo crop** restores the previous applied region; a monitor geometry change
-   clears this history. These controls sit above the workspace and keep the same capture
-   session. **Stop Live** ends sharing and can also withdraw a pending chooser.
+   **Undo crop** restores the previous region once after a changed crop is
+   applied. A monitor geometry change clears that saved region. These controls
+   sit above the workspace and keep the same capture session. **Stop Live**
+   ends sharing and can also withdraw a pending chooser.
 
 The picker measures oriented monitor pixels. Window size, display scale and
 letterboxing affect where the rectangle is drawn. The handles become active
@@ -738,6 +739,28 @@ match count; opposite clicks cancel, explicit select/Close clears, admission lat
 drains it. Route teardown releases display custody. Original preference remains
 with same image through routes/reconnect; another image uses its own preference,
 even while fallback is displayed.
+
+### Export visible classes
+
+1. Open a compiled split in Explore. Under **Included classes**, choose the
+   image population and settle the gallery filters and order.
+2. In **Dataset details**, choose **Visible classes**. Check **Boxes**, **Masks**
+   or **Skeletons** in the viewer. Each retained object must have every checked
+   type. For example, checking Masks and Skeletons keeps objects with both and
+   includes their boxes. **Labels** controls on-screen captions.
+3. Choose **Auto Output** or browse to an output root, then click **Export
+   visible classes**. Start requires a ready dataset, settled settings and
+   filter edits, at least one visible class and at least one annotation type.
+
+Explore freezes the full matching order, visible classes and annotation choices
+at admission. Later filter edits, scrolling, viewport changes and augmentation
+affect the gallery while the worker reads the original selection. Progress shows matches
+checked and images written. Success displays the published dataset path.
+**Cancel export** withdraws work before publication. An empty result produces
+no dataset. Opening another dataset also requests cancellation. **Stop** starts
+asynchronous closure. Explore releases its dataset and previews after export
+and active reads settle. [Directory export files and provenance](datasets.md#directory-datasets-exported-by-explore)
+· [Output roots](rfdetr-workflows.md#run-output-directories)
 
 ## Browser draw eligibility and retained fallback
 

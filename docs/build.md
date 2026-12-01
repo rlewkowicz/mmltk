@@ -434,9 +434,9 @@ operations in [validation](validation.md).
 The data-owned `mmltk_backend_data_profile_runner` is `EXCLUDE_FROM_ALL`.
 `--test data-profile` explicitly builds it (Release by default); ordinary builds
 and `all` omit it. It reuses production owners/test fixtures. `profile_support.{h,cpp}`
-own options, admission, geometry ordering, and trace selection; `profile_pipeline.cpp`
-and `profile_compaction.cpp` own those modes. CPU modes need no CUDA context;
-Loader does. [Profiles](validation.md#data-compilation-and-resampling-profiles)
+own options, admission, geometry ordering, and trace selection. `profile_pipeline.cpp`
+owns the bounded pipeline and archive profiles. Only Loader requires a CUDA
+context. [Profiles](validation.md#data-compilation-and-resampling-profiles)
 own scratch, retained inputs, and explicit complete Coconut runs.
 
 ### Model asset cache

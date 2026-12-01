@@ -215,8 +215,8 @@ allowing peers to progress while a group retries.
 | Native labels | Parsed records/exact support; eligible recovery waits only for its original split |
 | Compiled labels | Owned normalized/native labels + canvas; eventual JPEG agreement |
 | Pixels | Admitted encoded image + stable arrival-order slot |
-| Label placement | That image's arithmetic slot, independent of other label sizes/pixels |
-| Publication | Eligible populations/claims/provenance, pixels/labels, compaction, sync, manifest |
+| Label placement | Exact-length annotation extent assigned to the slot holding that image's current claim |
+| Publication | Eligible populations, settled claims and provenance, complete pixels and labels, tail indexes, sync and manifest |
 
 Custom annotations/acquisition overlap. Coconut releases, physical resolution,
 and optional train/val originals progress independently; pending train recovery
@@ -246,11 +246,13 @@ join writes/image completions before inventory seal. Separate image/output
 services still share the session CPU budget.
 
 [BenchmarkSplitWriter](../src/backend/data/benchmark/benchmark_writer.cpp)
-writes stable mapped pixels/arithmetic labels. Late Large replaces XL labels in
-place without reconverting pixels. Selection verifies occupying claims; surviving
-canonical claims can replay after preferred withdrawal. Validation can finish
-while train prepares. Seal admits eligible slots, compacts, syncs, and checks
-persisted header/layout through its descriptor. Holes retain physical IDs.
+writes pixels into stable mapped runs. A late Large claim appends its own label
+extent and replaces the XL claim for that physical slot, reusing its pixels.
+Selection verifies the current claim. Surviving canonical claims can replay
+after preferred withdrawal. Validation can finish
+while train prepares. Each seal drains writers, records eligible extents in
+the flat index, syncs the staged split and checks its persisted header, catalog
+and layout. Unselected slots retain their physical IDs as inactive entries.
 Group admission failures withdraw group-dependent jobs and preserve independent
 work. The [pipeline](../src/backend/data/benchmark/benchmark_pipeline.cpp) waits
 for every valid group member before reporting the first failure, even when
@@ -514,18 +516,15 @@ not Labels completion. Normalization reports first completion, bounded batches,
 and exact final count. Directory acquisition is unnecessary known zero; labels/
 pixels count images. Completed acquisition may coexist with active labels/pixels;
 speculative counts need not equal final eligibility. Rejection counters reflect
-settled omissions. All tracks complete still leaves compaction/sync/publication.
-
-**Compacting** counts eligible pixel/used-label ranges processed, even already
-placed ones, excluding padding; it promises neither rewriting nor downloaded
-bytes. Benchmark combines both splits; zero-label splits still count pixels.
-Completion follows actual range work.
+settled omissions. When all tracks complete, **Finalizing** seals both split
+indexes. Its counts run from zero to two splits. **Syncing** reports the
+remaining output steps and **Publishing** reports the final directory commit.
 
 [ProgressReporter](../src/backend/data/benchmark/benchmark_progress.cpp) aggregates
 artifact/indexing ledgers. Unknown artifact length makes source/aggregate bytes
 unknown; new observations can change totals. At materialization, unfinished
 indexing (including unknown rows) takes precedence, then active Pixels, unfinished
-admitted Labels, outstanding acquisition. Planning/Compacting/Syncing/Publishing
+admitted Labels, outstanding acquisition. Planning/Finalizing/Syncing/Publishing
 keep lifecycle boundaries. A phase caption selects one activity while tracks
 advance independently.
 
@@ -551,8 +550,8 @@ appear once. Positive known totals support bars; unknown/zero/unnecessary work
 preserves bar space without percentages. Directory reads **No acquisition needed ·
 0 KiB**. Headings are Cached/Complete/Active/Waiting. Active rows retain current
 activity/transfer details; completion drops obsolete transfer but retains aggregate
-retry/resume/repair. Planning never implies known empty work. Downloading,
-Extracting, Compacting captions use bytes; other captions use grouped counts.
+retry/resume/repair. Planning never implies known empty work. Downloading and
+Extracting captions use bytes. Other captions use grouped counts.
 
 [GUI cancellation/settlement](gui-interaction.md#dataset-compilation-controls)
 follows native activity/terminal results, never animation. CLI retains exact
@@ -571,7 +570,7 @@ neither deadlock nor network liveness.
 
 | Artifact | Current representation |
 | --- | --- |
-| Compiled splits | [Writer format 11; reader 10/11](datasets.md#compiled-binary-format), fixed 64-slot blocks and measured label capacity |
+| Compiled splits | [Format 12](datasets.md#compiled-binary-format), with indexed pixel and annotation extents |
 | Normalized index | Version 3: 256-byte header, 32-byte image/64-byte annotation records, source RLE |
 | Download/extraction/group metadata | Schema 2; directory name remains `v1` |
 | Coconut inventories | Version 1 (`CNUTIVN1`), declaration-order little-endian checked encoding + SHA-256 trailer; recovery products add policy trailer |
@@ -591,7 +590,7 @@ identity/size/publication. Invalid/incompatible caches rebuild from admitted
 inputs, never reinterpret.
 
 [Packed limits](datasets.md#instances-and-masks) and the smaller
-[staging budget](datasets.md#staging-and-in-place-compaction) admit exact masks,
+[per-image workspace](datasets.md#payload-placement-and-publication) admit exact masks,
 counts/coordinates/extents before publication. Final maximum uses eligible complete
 payloads, including alignment; all-background uses zero. Recompilation preserves
 reusable source caches. [Bounded functional tests](validation.md#benchmark-compilation-evidence)

@@ -430,15 +430,14 @@ capture as separate conditions.
 | `benchmark.annotations.assembled`, `.workspace` | Assembled image/box/run counts and retained vector capacities, or a parser lane's `retained_sparse_bytes` |
 | `benchmark.annotations.gather_started`, `.gather_batch`, `.gathered` | Gathered `images`, `boxes`, `runs`, `validated_runs`, and `copied_bytes`; final `tasks`, `max_images`, `max_boxes`, and `max_runs` describe bounded grouping; proven immutable rows need no second run-admission scan |
 | `benchmark.annotations.cache_prepare`, `.cache_synced` | Cache destination `path`, `bytes`, and `same_backing`; preparation also reports `payload_copy_bytes` |
-| `benchmark.labels.projection_started`, `.slot_written` | Projection entry with `root`, `image_id`, and retained lane workspace bytes, or successful direct label-slot write with `root` and `image_id` |
-| `benchmark.labels.placed` | COCONut's successful per-image label-slot placement: `split` and `image_id`; this is not a final split seal |
+| `benchmark.labels.projection_started`, `.slot_written` | Projection entry with `root`, `image_id` and retained lane workspace bytes, or successful write of an indexed annotation record with `root` and `image_id` |
+| `benchmark.labels.placed` | COCONut's per-image label placement, identified by `split` and `image_id`. Final membership settles when the split is sealed. |
 | `benchmark.images.archive_retry`, `benchmark.pixel_compile.cache_repair` | Bounded image/archive repair context |
 | `benchmark.download.failure_sha256`, `benchmark.images.failure_sha256` | Failure digest and cause for an artifact or image; COCONut annotation repair additionally reports `matches_expected` |
 | `benchmark.pixel_compile.throughput`, `.complete` | Completed/total images where available, `split`, elapsed seconds, images/second, and ETA observations |
 | `benchmark.storage.preflight`, `.reserved`, `.capacity_failed`, `.projection` | Capacity transaction or projected output bounds; transactions carry `required_bytes`, `reserved_bytes`, `available_bytes`, `capacity_samples`, `retries`, `duration_ns`, and `failed` |
-| `benchmark.cost.started`, `.completed` | Final/control work spans: numeric `kind`, `span_id`, `duration_ns`, `failed`, and scope fields such as release, input identity, rows revisited, selected images, settlement batches, split, and bytes |
-| `benchmark.compaction.started`, `.completed`, `benchmark.split_sync.started`, `.completed` | Split compaction or physical sync boundaries with `split` and `bytes` |
-| `benchmark.compaction.summary`, `compile.compaction.summary`, `profile.compaction.summary` | The shared compactor's live/moved/stationary bytes, copy requests and syscalls, mutation batches/ranges/syscalls, durations, scratch high-water, capacity fallbacks, and reclaim support; event prefix identifies benchmark, Directory profile, or standalone compaction profile |
+| `benchmark.cost.started`, `.completed` | Final/control work spans with numeric `kind`, `span_id`, `duration_ns`, `failed` and scope fields such as release, input identity, selected images and settlement batches |
+| `benchmark.split_sync.started`, `.completed` | Physical data sync of a staged split after its final metadata write. Both carry `split` and the logical file length in `bytes`. Completion adds `duration_ns`. |
 | `profile.pipeline.completed`, `profile.archive.completed`, `profile.resize.completed` | Bounded fixture results, optional image-completion gaps and annotation work, archive custody/byte checks, or resize preparation/allocation requests; [profile modes](validation.md#data-compilation-and-resampling-profiles) define scope |
 | `benchmark.directory_sync.started`, `.completed`, `benchmark.publication.started`, `.complete` | Directory sync and final atomic publication boundaries with `path` or `output` |
 | `benchmark.publication.old_generation_cleanup` | Best-effort removal of the exchanged old generation: `path`, `removed`, and `error`; cleanup failure does not revoke committed publication |
@@ -469,7 +468,7 @@ together to follow independent progress.
 
 [Compilation progress](benchmark-datasets.md#reading-compilation-progress) defines
 actual-write bytes, unknown totals, retry withdrawals, independent tracks,
-source aggregation, and compaction's live-byte progress. Release/pixel/acquisition
+source aggregation and final split counts. Release/pixel/acquisition
 records can interleave; phase names are not exclusive execution states.
 These observations prove neither performance
 gains nor, from unchanged fractions or absent best-effort records, deadlock or
@@ -498,8 +497,8 @@ exceptional backing, while `leased` counts normal slices currently borrowed.
 These are arena quantities, not measured process RSS. `exceptional_reserved`
 can precede materialization; `exceptional_peak` records the observed normal-plus-
 exceptional high-water commitment. `opaque_library` is the separate library
-charge. `protected_workspace`, `shared_workspace`, and `compaction_workspace`
-expose protected preparation; the compiler's separate preparation event includes
+charge. `protected_workspace` and `shared_workspace` report protected and shared
+capacity. The compiler's separate preparation event includes
 `workspace_contexts` and `context_capacity`, which are planner quantities rather
 than a limit on live task-sized allocations.
 `workspace_reuses` and `physical_retirements` are enabled-observer counters.
@@ -546,13 +545,10 @@ and `body_cpu_ns`. The retired pipeline's stage arrays follow Header, Workspace,
 Input, Output, Pixels. Stage residence and retained-byte peaks describe this
 pipeline's admitted custody, not process RSS. Archive forward/replay source and
 decoded bytes are decoder cursor observations, not physical disk-read traffic.
-Compaction `*_calls`/`*_ranges` count wrapper requests; `*_syscalls` count actual
-I/O attempts, including retries and excluding ledger capacity probes. The
-compaction summary excludes the writer's later metadata and sync boundaries.
 
 `BenchmarkCostKind` order is PhysicalWait, RecoveryDrain, ComponentGather,
-InventorySeal, Selection, Compaction. Selection reports `settled_images` and
-`settlement_batches`; compaction reports its split and logical extent.
+InventorySeal, Selection. Selection reports `settled_images` and
+`settlement_batches`.
 `span_id` is an effect-only address that can be reused, so pair starts and ends
 within the same run and interval. Storage `capacity_samples` is one for an
 initial/growing transaction and zero for a shrinking promise; current capacity
@@ -583,7 +579,7 @@ Preparation and physical-source observations also update visible source activity
 Their row counts, completed-image counts, and archive cursors describe different
 work; they are not interchangeable normalized-row or final eligible-image
 counts. Slot placement can precede JPEG arrival, canonical ordinal settlement,
-and final membership. Compaction, sync, and `benchmark.publication.complete`
+and final membership. Split sync and `benchmark.publication.complete`
 remain separate from those per-image records. Work-based updates use bounded
 observation points, and the UI can coalesce intermediate observations.
 
@@ -598,7 +594,7 @@ inspect its reason and the component manifest's `incomplete_ordinal_images`.
 
 For fixture output, select its actual wrapper transcript and query
 `benchmark_label_fixture`, `benchmark_pipeline_fixture`, `compiled_stream_fixture`,
-`compiled_used_read_fixture`, `compiled_compaction_fixture`, or `native_png_fixture`
+`compiled_used_read_fixture` or `native_png_fixture`
 with `--fields @text --format jsonl`. Output-vector/prepared-buffer growth counts
 cover only those owners, not all allocation, mapped bytes, or process RSS.
 
@@ -624,6 +620,17 @@ verification. Disabled tracing installs no observer/clocks.
 
 For isolated open timings use [compiled diagnostics](commands.md#benchmark-image-geometry)
 `--profile-compiled WORKERS`, retaining cache and placement conditions.
+
+## Compiled batch reads
+
+With native debug logging enabled, `compiled.stream.read` identifies the
+source, stream, ring slot, active image count, transport and prefault choice.
+`compiled.stream.range` gives the section, source offset, destination offset
+and byte count for each operation. `compiled.stream.upload` reports an H2D
+transfer, `compiled.stream.read_complete` reports read settlement, and
+`compiled.stream.retirement` distinguishes upload and consumer completion.
+Use the active image count to check full batches and the limited tail.
+[Compiled image stream](../src/backend/data/compiled/compiled_image_stream.cpp)
 
 ## Delivery and acceptance ownership
 

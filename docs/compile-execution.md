@@ -17,7 +17,7 @@ pool.
 | [CompileWorkspacePlan / CompileArenaBank](../src/backend/data/detail/compile_workspace.h) | Checked preparation, fixed NUMA-local backing, aligned leases, protected windows, exceptional storage |
 | [CompileImageDecoder](../src/backend/data/detail/compile_image_decoder.h), [CompilePixelWorkspace](../src/backend/data/detail/compile_pixel_workspace.h), [CompiledLabelWorkspace](../src/backend/data/detail/compiled_label_workspace.h) | Checked codec/resizer plans, supplied scratch, direct pixels, complete label leases |
 | [FileWorkQueue](../src/backend/data/detail/file_work_queue.h) | Bounded borrowed operations, class-aware service admission, physical completion |
-| [CompiledSlotStorage](../src/backend/data/detail/compiled_slot_storage.h) | Stable block mappings, occupied-slot preparation, write custody |
+| [CompiledSlotStorage](../src/backend/data/detail/compiled_slot_storage.h) | Stable pixel-run mappings, exact annotation extents, borrowed writes and final metadata |
 | [StagedArtifact](../src/backend/data/detail/staged_artifact.h), [StorageReservationPool](../src/backend/data/detail/storage_reservation.h) | Ordered inode mutations, cleanup, destination-filesystem growth promises, staged publication |
 
 [Directory](../src/backend/data/compiler/dataset_compiler.cpp) retains numbered
@@ -122,7 +122,7 @@ The [planner](../src/backend/data/compile_workspace.cpp) combines enabled class
 profiles, output geometry, codec/resizer needs, complete labels, and source windows:
 
 ```text
-R = page-rounded shared source, compaction, and class-completion windows
+R = page-rounded shared source and class-completion windows
 Q = largest enabled normal context fitting below the protected ceiling
 B = min(6 GiB, max(256 MiB, R + W × Q))
 ```
@@ -154,8 +154,8 @@ bytes to 64-byte alignment. Size-binned extents split and coalesce on last-borro
 release within each region; ordinary space precedes eligible protected windows.
 Coalescing never crosses NUMA/protected boundaries. Aliases/subspans retain the
 original allocation. Supplied slices hold encoded input, STB decode, RGB/CMYK,
-AVIR/perceptual/Torch scratch, parsing/masks, Arrow, and labels. Completion/source/
-compaction windows retain their admission rules. Opaque TurboJPEG controls or
+AVIR/perceptual/Torch scratch, parsing/masks, Arrow, and labels. Completion and
+shared source windows retain their admission rules. Opaque TurboJPEG controls or
 ATen temporaries have separate checked charges. Directory uses STB; benchmark
 JPEG uses TurboJPEG and PNG uses STB. Torch's task-local CPU-thread limit restores
 on return and creates no nested image pool.
@@ -190,8 +190,10 @@ file/lease controls have separate accounting from payload workspace.
 
 Short metadata locks claim slots. File service prepares occupied pages outside
 source/facts/admission locks, then publishes write readiness. Pixel workers
-write disjoint mapped destinations; label leases survive the physical write.
-[Final compaction](datasets.md#staging-and-in-place-compaction) is separate.
+write disjoint mapped destinations. Annotation writes for the same slot serialize
+and retain their encoded input through completion. When admission closes, the
+storage owner drains borrowers and releases its run mappings before writing
+the header, catalog and tail index. [Payload placement and publication](datasets.md#payload-placement-and-publication)
 
 Each staged inode orders allocation, hole punching, and truncation. The storage
 ledger serializes capacity transactions per destination `st_dev`: initial or
@@ -202,9 +204,7 @@ Other filesystems are independent; unrelated processes may still consume space.
 
 `StagedArtifact` accepts bounded range batches with one admission/reconciliation;
 single ranges use the same path. Occupied-page accounting stays conservative
-after partial failure: a missing map entry does not prove a hole. Compaction can
-split rejected batches without increasing its prior minimum free-space need.
-It joins borrowed writers/mappings and preserves source-before-overwrite order.
+after partial failure because a missing map entry can describe occupied pages.
 Independent split seals may overlap but join before directory publication.
 Physical file completion includes callbacks and borrowed context lifetime.
 Failure/cancellation joins users before files, mappings, or arenas retire.

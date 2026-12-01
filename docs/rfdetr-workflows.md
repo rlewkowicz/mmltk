@@ -220,11 +220,15 @@ starting at `run-0001` and expanding beyond four digits, without overwriting:
 | Validate | `./output/validate` | `report.json`, up to six `samples/sample-<dataset-index>.png` |
 | Predict | `./output/predict` | Optional image/compiled `predictions.json`, source-specific media |
 | Export | `./output/export` | Requested `model.onnx`/`model.engine` and class companions |
+| Explore | `./output/explore` | A `dataset/` child containing the [filtered Directory dataset](datasets.md#directory-datasets-exported-by-explore) |
 
-**Browse Output** selects manual output. New/empty directories are used directly;
-fresh runs in occupied directories receive a numbered child. An exclusive `.mmltk-run-claim`
-reserves every run, even with saving disabled. Input preparation never reserves;
-reservation follows native admission, and filesystem errors refuse execution.
+**Browse Output** selects manual output. Train, Validate, Predict and Export
+can use a new or empty manual directory directly. Fresh runs in occupied
+directories receive a numbered child. Explore always uses a fresh numbered run
+under the selected root and publishes its `dataset/` child atomically.
+An exclusive `.mmltk-run-claim` reserves every run, even with saving disabled.
+Reservation follows native admission. Filesystem errors reach the owning
+workflow as operation failures.
 [Run reservation](../src/controller/services/training/run_output.cpp) owns the
 algorithm; systems own outcome policy. Train Resume has additional rules below.
 
@@ -409,7 +413,14 @@ bounded storage, axes and interaction.
 ## Evaluation metrics and retained samples
 
 GUI Validate and CLI `evaluate` select one backend. CLI `validate` retains ordered
-multi-backend comparisons/reports. [Evaluator](../src/backend/models/rfdetr/core/evaluator.cpp)
+multi-backend comparisons/reports. Validation opens the compiled split once
+and shares its immutable catalog, mapping and index with sample selection,
+ground truth and each selected backend. Compatible backends reuse the ground
+truth and reset their prediction matches. Each backend pass reads the ordered
+prefix through a GPU prefetch ring. `rfdetr validate --prefetch-factor N`
+sets its depth (default **2**). [Inference lanes](gpu-execution.md#inference-lanes-and-borrowed-inputs)
+
+[Evaluator](../src/backend/models/rfdetr/core/evaluator.cpp)
 and [metric declarations](../src/backend/models/rfdetr/contract/evaluation_metrics.h)
 define:
 

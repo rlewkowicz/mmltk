@@ -26,6 +26,8 @@ Routine screen acceptance runs unattended. On the private Weston output,
 `workspace_wayland_workflows` starts a private D-Bus ScreenCast portal and
 a patterned PipeWire monitor. The fixture grants the monitor request. The
 packaged client edits the crop, switches engines and opens retained products.
+The full Live workflow also stops and starts sharing again, then checks fresh
+preview and analyzed pixels from the replacement session.
 The harness checks the submitted canvas pixels, including crop handles, mask
 overlays and Annotation draws. For the DMA-BUF profile a GPU producer renders
 and timestamps its own frames on the selected device's DRM render node. Its
