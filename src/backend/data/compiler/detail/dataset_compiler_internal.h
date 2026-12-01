@@ -76,6 +76,4 @@ int resolve_num_workers(int configured_workers, std::span<const int> worker_cpus
 std::filesystem::path image_path(const std::filesystem::path& split_dir, uint32_t zero_based_index);
 std::filesystem::path annotation_path(const std::filesystem::path& split_dir, uint32_t zero_based_index);
 DatasetScan scan_dataset(const CompilerConfig& config, const std::vector<std::string>& splits, mmltk::common::concurrency::CancellationObservation cancellation = {});
-void write_metadata_blocks(const mmltk::common::io::FileHandle& fd, const FileLayout& layout, const FileHeader& header, std::span<const std::byte> catalog, const LabelBlocks& label_blocks,
- mmltk::common::concurrency::CancellationObservation cancel_requested = {});
 }  // namespace mmltk::backend::data::compiler_internal

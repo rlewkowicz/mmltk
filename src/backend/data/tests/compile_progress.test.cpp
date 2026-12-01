@@ -54,8 +54,8 @@ using mmltk::common::io::FileHandle;
 using namespace mmltk::backend::data::testsupport;
 namespace fs = std::filesystem;
 namespace {
-void write_first_label(std::fstream& file, const FileHeader& header, const PackedInstance& label) {
- file.seekp(static_cast<std::streamoff>(compute_file_layout(header.num_slots, header.image_stride, header.max_label_bytes).label_offset(0)));
+void write_first_label(std::fstream& file, const ImageEntry& entry, const PackedInstance& label) {
+ file.seekp(static_cast<std::streamoff>(entry.label_offset));
  file.write(reinterpret_cast<const char*>(&label), sizeof(label));
 }
 CompiledDataset create_open_fixture(const FixtureSpec& fixture) {
@@ -384,7 +384,6 @@ void test_compile_progress_reports_monotonic_updates() {
   CHECK(progress.tracks.acquisition.total == 0);
   CHECK(progress.tracks.acquisition.complete);
   CHECK(progress.tracks.acquisition.activity == DatasetCompileActivity::Unnecessary);
-  if (progress.phase == DatasetCompilePhase::Compacting) CHECK(progress.compacted_bytes <= progress.compaction_bytes);
   main_thread_observed |= observed[index].thread == main_thread_id;
   if (semantic_transitions.empty() || semantic_transitions.back() != progress.phase) semantic_transitions.push_back(progress.phase);
   if (index != 0U) {
@@ -401,7 +400,7 @@ void test_compile_progress_reports_monotonic_updates() {
  }
  REQUIRE(
   semantic_transitions ==
-  std::vector{DatasetCompilePhase::Planning, DatasetCompilePhase::Labels, DatasetCompilePhase::Pixels, DatasetCompilePhase::Compacting, DatasetCompilePhase::Syncing, DatasetCompilePhase::Publishing});
+  std::vector{DatasetCompilePhase::Planning, DatasetCompilePhase::Labels, DatasetCompilePhase::Pixels, DatasetCompilePhase::Finalizing, DatasetCompilePhase::Syncing, DatasetCompilePhase::Publishing});
  const auto& completed = observed.back().progress;
  CHECK(completed.done == expected_total);
  CHECK(completed.phase == DatasetCompilePhase::Publishing);
@@ -634,7 +633,7 @@ TEST_CASE("compiled opening checks the file format and trusts annotation metadat
   // CLEANUP-IGNORE: These fixtures rewrite the common file header before different index/label mutations; failure policy and persisted edits remain local.
   file.seekp(0);
   file.write(reinterpret_cast<const char*>(&header), sizeof(header));
-  write_first_label(file, original.header(), label);
+  write_first_label(file, original.image_entry(0), label);
   file.close();
   if (invalid_format)
    CHECK_THROWS(CompiledDataset::open(path));
@@ -644,6 +643,8 @@ TEST_CASE("compiled opening checks the file format and trusts annotation metadat
  mutate([](auto& header, auto&) { header.version = 7U; });
  mutate([](auto& header, auto&) { header.version = 8U; });
  mutate([](auto& header, auto&) { header.version = 9U; });
+ mutate([](auto& header, auto&) { header.version = 10U; });
+ mutate([](auto& header, auto&) { header.version = 11U; });
  mutate([](auto& header, auto&) { header.resize_mode = static_cast<mmltk::backend::imaging::resample::ImageResizeMode>(255U); });
  mutate([](auto& header, auto&) { header.index_offset = header.total_file_size + 1U; });
  mutate([](auto&, auto& label) { label.original_area = std::numeric_limits<double>::infinity(); }, false);
@@ -651,6 +652,37 @@ TEST_CASE("compiled opening checks the file format and trusts annotation metadat
  mutate([](auto&, auto& label) { label.flags = 128U; }, false);
  mutate([](auto&, auto& label) { label.flags &= ~kAnnotationMask; }, false);
  mutate([](auto&, auto& label) { label.mask_rle_offset = std::numeric_limits<decltype(label.mask_rle_offset)>::max(); }, false);
+}
+TEST_CASE("compiled payload reads validate selected locators without scanning unrelated slots", "[backend][data][compiler]") {
+ const mmltk::testsupport::ScopedTempDir root("compiled-data-locators");
+ const FixtureSpec fixture{.root_dir = root.path().string(), .width = 32, .height = 32, .num_images = 2, .background_images = 0};
+ const auto original = create_open_fixture(fixture);
+ const bool labels = GENERATE(false, true);
+ const auto defect = GENERATE(0, 1, 2, 3);
+ CAPTURE(labels, defect);
+ auto entry = original.image_entry(1);
+ const auto& header = original.header();
+ const auto bytes = labels ? entry.label_bytes : header.image_stride;
+ const auto alignment = labels ? sizeof(RLEPair) : alignof(float);
+ const std::array<std::uint64_t, 4> offsets{header.data_offset - alignment, header.data_offset + 1, header.index_offset - bytes + alignment, UINT64_MAX - alignment + 1};
+ if (labels) entry.label_offset = offsets[defect];
+ else entry.pixel_offset = offsets[defect];
+ const auto path = root.path() / "locators.bin";
+ auto file = mutable_compiled_copy(fixture, path);
+ file.seekp(static_cast<std::streamoff>(header.index_offset + sizeof(entry)));
+ file.write(reinterpret_cast<const char*>(&entry), sizeof(entry));
+ file.close();
+ const auto source = CompiledDataset::open(path);
+ CHECK(source.image_labels(0).size() == original.image_labels(0).size());
+ CHECK(source.image_pixels(0)[0] == original.image_pixels(0)[0]);
+ const std::array reads{CompiledImageRead{1, 0}};
+ if (labels) {
+  CHECK_THROWS(source.annotations(1));
+  CHECK_THROWS(source.used_ranges(reads, header.max_label_bytes).next());
+ } else {
+  CHECK_THROWS(source.image_pixels(1));
+  CHECK_THROWS(source.used_ranges(reads).next());
+ }
 }
 TEST_CASE("known empty masks declare availability without RLE storage", "[backend][data][compiler]") {
  const mmltk::testsupport::ScopedTempDir root("empty-mask-presence");
@@ -771,7 +803,7 @@ TEST_CASE("compiled readers trust recorded benchmark and Generic provenance", "[
   auto file = mutable_compiled_copy(fixture, path);
   file.seekp(static_cast<std::streamoff>(original.header().index_offset));
   file.write(reinterpret_cast<const char*>(&image), sizeof(image));
-  write_first_label(file, original.header(), label);
+  write_first_label(file, original.image_entry(0), label);
  };
  for (const auto source :
   {AnnotationSource::Coco, AnnotationSource::Objects365, AnnotationSource::OpenImages, AnnotationSource::CoconutCoco, AnnotationSource::CoconutObjects365V1, AnnotationSource::CoconutObjects365V2}) {
@@ -828,18 +860,16 @@ TEST_CASE("category IDs reject arithmetic identity loss before publication", "[b
  }
 }
 TEST_CASE("compiled layout checks alignment and arithmetic without storage", "[backend][data][compiler]") {
- const auto layout = compute_file_layout(65U, 12U);
+ auto layout = compute_file_layout(65U, 12U);
  CHECK(layout.data_offset == HUGE_PAGE_SIZE);
- CHECK(layout.pixel_offset(63) == layout.data_offset + 63U * PAGE_SIZE);
- CHECK(layout.pixel_offset(64) == layout.data_offset + layout.block_bytes);
- CHECK(layout.label_offset(0) == layout.data_offset + COMPILED_BLOCK_SLOTS * PAGE_SIZE);
- CHECK(layout.label_offset(64) == layout.block_offset(1) + COMPILED_BLOCK_SLOTS * PAGE_SIZE);
- CHECK(layout.label_capacity == 121824U);
- CHECK(layout.label_pitch == 122880U);
- CHECK_THROWS(compute_file_layout(1, 12, COMPILED_LABEL_LIMIT + 8));
- CHECK_THROWS(compute_file_layout(1, 12, 1));
- CHECK(compute_file_layout(1, 12, 0).label_pitch == 0);
- CHECK_THROWS(layout.pixel_offset(65));
+ CHECK(layout.dense_pixel_offset(63) == layout.data_offset + 63U * 12U);
+ CHECK(layout.dense_pixel_offset(64) == layout.data_offset + 64U * 12U);
+ ImageEntry entry{.label_bytes = 64};
+ layout.assign_labels(entry);
+ CHECK(entry.label_offset == compiled_align_up(layout.data_offset + 65U * 12U, sizeof(RLEPair)));
+ CHECK(layout.index_offset == entry.label_offset + entry.label_bytes);
+ CHECK(layout.max_label_bytes == 64);
+ CHECK_THROWS(layout.dense_pixel_offset(65));
  constexpr auto maximum = std::numeric_limits<std::size_t>::max();
  CHECK_THROWS(compute_file_layout(2U, maximum));
  CHECK_THROWS(compute_file_layout(1U, maximum - 3U));
@@ -869,7 +899,7 @@ TEST_CASE("compiled layout checks alignment and arithmetic without storage", "[b
  }
  CHECK_THROWS(make_file_header({1U, 1U, 1U, 3U, 65536U, 12U}, names, layout));
 }
-TEST_CASE("fixed pixel mappings retain borrowed addresses across sparse block growth", "[backend][data][compiler]") {
+TEST_CASE("pixel mappings retain borrowed addresses across sparse run growth", "[backend][data][compiler]") {
  const mmltk::testsupport::ScopedTempDir root("stable-compiled-blocks");
  detail::StorageReservationPool reservations(root.path());
  auto artifact = detail::StagedArtifact::create(reservations, root.path() / "slots.bin", 0, "stable slots");
@@ -879,17 +909,19 @@ TEST_CASE("fixed pixel mappings retain borrowed addresses across sparse block gr
  auto first = storage.pixels(0);
  auto* const address = first.data();
  address[0] = 0.25F;
- for (std::size_t i = 1; i <= COMPILED_BLOCK_SLOTS; ++i) CHECK(storage.reserve_slot() == i);
- storage.prepare_pixels(COMPILED_BLOCK_SLOTS);
- auto last = storage.pixels(COMPILED_BLOCK_SLOTS);
+ for (std::size_t i = 1; i <= COMPILED_PIXEL_RUN_SLOTS; ++i) CHECK(storage.reserve_slot() == i);
+ storage.prepare_pixels(COMPILED_PIXEL_RUN_SLOTS);
+ auto last = storage.pixels(COMPILED_PIXEL_RUN_SLOTS);
  last.data()[0] = 0.75F;
  CHECK(first.data() == address);
  CHECK(address[0] == 0.25F);
  CHECK_THROWS(storage.pixels(0));
  CHECK_THROWS(storage.pixels(1));
- CHECK_THROWS(storage.prepare_pixels(COMPILED_BLOCK_SLOTS + 1));
+ CHECK_THROWS(storage.prepare_pixels(COMPILED_PIXEL_RUN_SLOTS + 1));
  float persisted = 0;
- artifact.file().pread_all(&persisted, sizeof(persisted), storage.layout().pixel_offset(COMPILED_BLOCK_SLOTS));
+ ImageEntry record;
+ storage.assign_record(COMPILED_PIXEL_RUN_SLOTS, record);
+ artifact.file().pread_all(&persisted, sizeof(persisted), record.pixel_offset);
  CHECK(persisted == 0.75F);
  first = {};
  last = {};
@@ -897,340 +929,25 @@ TEST_CASE("fixed pixel mappings retain borrowed addresses across sparse block gr
  CHECK_THROWS(storage.reserve_slot());
  CHECK_THROWS(storage.pixels(0));
 }
-TEST_CASE("compiled finalization compacts live partitions in place with bounded overlapping moves", "[backend][data][compiler][storage]") {
- const std::size_t maximum = GENERATE(std::size_t{0}, std::size_t{72}, COMPILED_LABEL_CAPACITY, std::size_t{466944}, COMPILED_LABEL_LIMIT);
- CAPTURE(maximum);
- const mmltk::testsupport::ScopedTempDir root("compiled-in-place-compaction");
- const auto path = root.path() / "staged.bin";
- constexpr std::uint32_t width = 1024, height = 512, slots = 131;
- constexpr std::size_t stride = std::size_t{width} * height * 3 * sizeof(float);
- const auto staging = compute_file_layout(slots, stride, COMPILED_LABEL_LIMIT);
- const auto file = FileHandle::create_output(path.string(), 0);
- file.resize_sparse(staging.total_size);
- std::vector<ImageEntry> entries(slots);
- const std::array<std::uint32_t, 6> eligible{0, 2, 63, 64, 65, 130};
- std::vector<std::byte> pixels(stride);
- PackedInstance label{};
- label.bbox_x2 = width;
- label.bbox_y2 = height;
- label.flags = kAnnotationMask;
- label.source_ordinal = 19;
- const auto run_count = maximum ? (maximum - annotation_layout(1, 0).run_offset) / sizeof(RLEPair) : 0;
- auto runs = mmltk::backend::data::testsupport::alternating_mask_runs(run_count);
- label.mask_rle_pairs = static_cast<std::uint16_t>(run_count);
- for (const auto slot : eligible) {
-  std::fill(pixels.begin(), pixels.end(), static_cast<std::byte>(slot + 1));
-  file.pwrite_all(pixels.data(), pixels.size(), staging.pixel_offset(slot));
-  auto& entry = entries[slot];
-  entry.status = ImageStatus::Eligible;
-  entry.original_width = width;
-  entry.original_height = height;
-  if (maximum && slot != 0) {
-   set_annotation_extent(entry, 1, runs.size(), std::to_string(slot));
-   write_compiled_annotations(file, staging, slot, entry, {{&label, 1}, runs});
-  }
- }
- // A rejected specimen's larger retained bytes must not influence the maximum.
- std::fill_n(pixels.begin(), COMPILED_LABEL_CAPACITY, std::byte{0x7f});
- file.pwrite_all(pixels.data(), COMPILED_LABEL_CAPACITY, staging.label_offset(1));
- struct stat before{}, after{};
- REQUIRE(::fstat(file.get(), &before) == 0);
- bool cancel_during = false, fail_storage = false;
- SECTION("complete") {}
- SECTION("cancel while moving") { cancel_during = true; }
- SECTION("storage failure") { fail_storage = true; }
- std::atomic<bool> cancelled{false};
- std::size_t completed = 0, expected = 0;
- const auto compact = [&] {
-  return compact_compiled_file(file, staging, entries, mmltk::common::concurrency::CancellationObservation::Atomic(cancelled), [&](std::size_t done, std::size_t total) {
-   CHECK(done >= completed);
-   CHECK(done <= total);
-   completed = done;
-   expected = total;
-   if (cancel_during && done) cancelled.store(true);
-  }, {.allocate = [&](auto ranges, auto cancel, auto* calls) {
-   CHECK(calls == nullptr);  // Disabled compaction observation supplies no syscall counters.
-   if (fail_storage) throw std::runtime_error("compaction storage failure");
-   file.allocate_ranges(ranges, cancel, calls);
-  }});
- };
- if (cancel_during || (fail_storage && maximum != COMPILED_LABEL_LIMIT)) {
-  CHECK_THROWS(compact());
-  return;
- }
- const auto layout = compact();
- CHECK(completed == expected);
- CHECK(layout.label_capacity == maximum);
- CHECK(layout.label_pitch == compiled_align_up(maximum, PAGE_SIZE));
- CHECK(file.size() == layout.total_size);
- CHECK((layout.total_size < staging.total_size) == (maximum != COMPILED_LABEL_LIMIT));
- REQUIRE(::fstat(file.get(), &after) == 0);
- CHECK(after.st_ino == before.st_ino);
- CHECK(after.st_dev == before.st_dev);
- CHECK(after.st_blocks <= before.st_blocks);
- const std::vector<std::string> names{"sample"};
- const auto header = make_file_header({static_cast<std::uint32_t>(eligible.size()), width, height, 3, maximum ? 1U : 0U, stride}, names, layout);
- file.pwrite_all(entries.data(), layout.index_size, layout.index_offset);
- file.pwrite_all(&header, sizeof(header), 0);
- const auto source = CompiledDataset::open(path);
- CHECK(source.header().max_label_bytes == maximum);
- CHECK(std::ranges::equal(source.eligible_slots(), eligible));
- for (const auto slot : eligible) {
-  std::fill(pixels.begin(), pixels.end(), static_cast<std::byte>(slot + 1));
-  CHECK(std::memcmp(source.image_pixels(slot), pixels.data(), pixels.size()) == 0);
-  if (maximum && slot != 0) {
-   const auto annotations = source.annotations(slot);
-   REQUIRE(annotations.labels.size() == 1);
-   CHECK(annotations.labels.front().source_ordinal == 19);
-   REQUIRE(annotations.runs.size() == runs.size());
-   CHECK(std::memcmp(annotations.runs.data(), runs.data(), runs.size() * sizeof(RLEPair)) == 0);
-  } else
-   CHECK(source.label_payload(slot).empty());
- }
- std::printf("compiled_compaction_fixture staging_bytes=%zu final_bytes=%zu max_label_bytes=%zu live_bytes=%zu inode_preserved=1 scratch_limit_bytes=4194304\n", staging.total_size, layout.total_size,
-  maximum, expected);
-}
-TEST_CASE("bounded compaction captures overlapping labels and full contiguous pixel windows", "[backend][data][compiler][storage]") {
- const auto stride = GENERATE(std::size_t{12}, std::size_t{98304});
- const auto capacity = GENERATE(std::size_t{8192}, COMPILED_LABEL_CAPACITY);
- CAPTURE(stride, capacity);
- const mmltk::testsupport::ScopedTempDir root("bounded-compaction-windows");
- detail::StorageReservationPool pool(root.path());
- auto stage = detail::StagedArtifact::create(pool, root.path() / "compiled", 0, "compaction windows");
- constexpr std::uint32_t count = 131;
- const auto staging = compute_file_layout(count, stride, capacity);
- detail::CompiledSlotStorage storage(stage, staging);
- std::vector<ImageEntry> entries(count);
- std::vector<std::byte> expected(stride), actual(stride);
- std::size_t live_bytes = 0;
- const RLEPair run{0, 1};
- const auto label_for = [](std::uint32_t slot) {
-  PackedInstance label{};
-  label.bbox_x2 = label.bbox_y2 = 1;
-  label.flags = kAnnotationMask;
-  label.mask_rle_pairs = 1;
-  label.source_ordinal = 99 + slot;
-  return label;
- };
- for (std::uint32_t slot = 0; slot < count; ++slot) {
-  if (slot == 0 || slot == 8 || slot == 66 || slot >= 129) continue;
-  auto& entry = entries[slot];
-  entry.status = ImageStatus::Eligible;
-  entry.original_width = entry.original_height = 1;
-  storage.prepare_pixels(slot);
-  {
-   auto pixels = storage.pixels(slot);
-   std::memset(pixels.data(), static_cast<int>(slot + 1), stride);
-  }
-  if (slot % 4) {
-   set_annotation_extent(entry, 1, 1, "bounded labels");
-   stage.allocate_range(staging.label_offset(slot), entry.label_bytes);
-   const auto label = label_for(slot);
-   write_compiled_annotations(stage.file(), staging, slot, entry, {{&label, 1}, {&run, 1}});
-  }
-  live_bytes += stride + entry.label_bytes;
- }
- storage.quiesce();
- stage.resize_sparse(staging.total_size);
- // Retired bytes outside the positive slot map must still be reclaimed.
- stage.allocate_range(staging.pixel_offset(8), PAGE_SIZE);
- stage.file().pwrite_all("retired", 7, staging.pixel_offset(8));
- bool pressure = false, unsupported = false;
- SECTION("normal windows") {}
- SECTION("single-payload headroom") { pressure = true; }
- SECTION("unsupported reclaim") { unsupported = true; }
- const auto old_window = std::min(COMPILED_COMPACTION_SCRATCH_BYTES, compiled_align_up(std::max(stride, std::size_t{72}), PAGE_SIZE));
- std::vector<std::byte> scratch(COMPILED_COMPACTION_SCRATCH_BYTES);
- CompiledCompactionObservation observed;
- std::size_t reports = 0, rejected = 0, reclaim_requests = 0;
- const auto compact = compact_compiled_file(stage.file(), staging, entries, {}, {},
-  {[&](auto ranges, auto cancel, auto* calls) {
-  if (pressure && (ranges.size() > 1 || ranges.front().bytes > old_window + PAGE_SIZE)) {
-   ++rejected;
-   throw detail::InsufficientStorage("fixture permits one old-size allocation");
-  }
-  stage.allocate_ranges(ranges, cancel, calls);
- },
-   [&](auto ranges, auto cancel, auto* calls) {
-  ++reclaim_requests;
-  return unsupported ? false : stage.reclaim_ranges(ranges, cancel, calls);
- }, [&](std::size_t bytes, auto cancel, auto* calls) { stage.resize_sparse(bytes, calls, cancel); }},
-  scratch, [&](const CompiledCompactionObservation& value) {
-  ++reports;
-  observed = value;
- });
- CHECK(reports == 1);
- CHECK_FALSE(observed.failed);
- CHECK(observed.live_bytes == live_bytes);
- CHECK(observed.live_bytes == observed.stationary_bytes + observed.moved_bytes);
- CHECK(observed.read_bytes == observed.moved_bytes);
- CHECK(observed.write_bytes == observed.moved_bytes);
- CHECK(observed.read_syscalls >= observed.read_calls);
- CHECK(observed.write_syscalls >= observed.write_calls);
- CHECK(observed.allocation_ranges > observed.allocation_calls);
- CHECK(observed.scratch_high_water <= scratch.size());
- if (stride == 98304 && compact.block_bytes < staging.block_bytes) CHECK(observed.scratch_high_water == scratch.size());
- CHECK(observed.capacity_fallbacks == rejected);
- if (pressure) CHECK(rejected > 0);
- if (unsupported) {
-  CHECK(reclaim_requests == 1);
-  CHECK_FALSE(observed.reclaim_supported);
- }
- CHECK(compact.label_capacity == 72);
- if (capacity == 8192) CHECK(compact.block_bytes == staging.block_bytes);
- CHECK(stage.file().size() == compact.total_size);
- CHECK(pool.outstanding() == 0);
- for (std::uint32_t slot = 0; slot < count; ++slot)
-  if (entries[slot].eligible()) {
-   std::fill(expected.begin(), expected.end(), static_cast<std::byte>(slot + 1));
-   stage.file().pread_all(actual.data(), actual.size(), compact.pixel_offset(slot));
-   CHECK(actual == expected);
-   if (entries[slot].label_bytes) {
-    std::array<std::byte, 72> payload{};
-    stage.file().pread_all(payload.data(), payload.size(), compact.label_offset(slot));
-    const auto label = label_for(slot);
-    CHECK(std::memcmp(payload.data(), &label, sizeof(label)) == 0);
-    CHECK(std::memcmp(payload.data() + annotation_layout(1, 1).run_offset, &run, sizeof(run)) == 0);
-    CHECK(std::all_of(payload.begin() + sizeof(label), payload.begin() + annotation_layout(1, 1).run_offset, [](auto byte) { return byte == std::byte{}; }));
-   }
-  }
- if (observed.reclaim_supported) {
-  std::array<char, 7> dead{};
-  stage.file().pread_all(dead.data(), dead.size(), compact.pixel_offset(8));
-  CHECK((dead == std::array<char, 7>{}));
- }
-}
-TEST_CASE("near-capacity label prefixes split at admitted scratch without reading padding", "[backend][data][compiler][storage]") {
- const auto scratch_bytes = GENERATE(std::size_t{491520}, COMPILED_COMPACTION_SCRATCH_BYTES);
- const mmltk::testsupport::ScopedTempDir root("compaction-label-windows");
- detail::StorageReservationPool pool(root.path());
- auto stage = detail::StagedArtifact::create(pool, root.path() / "labels", 0, "large label windows");
- constexpr std::uint32_t count = 16;
- const auto staging = compute_file_layout(count, 12, COMPILED_LABEL_LIMIT);
- stage.resize_sparse(staging.total_size);
- std::vector<ImageEntry> entries(count);
- std::vector<PackedInstance> labels(8191), actual(labels.size());
- const auto populate = [&](std::uint32_t slot) {
-  for (std::size_t i = 0; i < labels.size(); ++i) {
-   labels[i] = {};
-   labels[i].bbox_x2 = labels[i].bbox_y2 = 1;
-   labels[i].source_ordinal = std::uint64_t{slot} * 8192 + i;
-  }
- };
- for (std::uint32_t slot = 0; slot < count; ++slot) {
-  auto& entry = entries[slot];
-  entry.status = ImageStatus::Eligible;
-  entry.original_width = entry.original_height = 1;
-  set_annotation_extent(entry, labels.size(), 0, "large prefix");
-  stage.allocate_range(staging.pixel_offset(slot), 12);
-  const std::array<float, 3> pixel{0.25F, 0.5F, static_cast<float>(slot)};
-  stage.file().pwrite_all(pixel.data(), sizeof(pixel), staging.pixel_offset(slot));
-  populate(slot);
-  stage.allocate_range(staging.label_offset(slot), entry.label_bytes);
-  write_compiled_annotations(stage.file(), staging, slot, entry, {labels, {}});
- }
- std::vector<std::byte> scratch(scratch_bytes);
- CompiledCompactionObservation observed;
- const auto compact = compact_compiled_file(stage.file(), staging, entries, {}, {}, CompiledStorageMutation::for_artifact(stage), scratch, [&](const auto& value) { observed = value; });
- CHECK(observed.scratch_high_water <= scratch_bytes);
- CHECK(observed.read_bytes == (count - 1) * entries.front().label_bytes);
- CHECK(observed.write_bytes == observed.read_bytes);
- CHECK(observed.read_calls == count - 1);
- if (scratch_bytes == COMPILED_COMPACTION_SCRATCH_BYTES) {
-  CHECK(observed.allocation_calls == 2);
-  CHECK(observed.scratch_high_water == std::size_t{8} * entries.front().label_bytes);
- } else
-  CHECK(observed.allocation_calls == count - 1);
- for (std::uint32_t slot = 0; slot < count; ++slot) {
-  populate(slot);
-  stage.file().pread_all(actual.data(), actual.size() * sizeof(PackedInstance), compact.label_offset(slot));
-  CHECK(std::memcmp(actual.data(), labels.data(), actual.size() * sizeof(PackedInstance)) == 0);
-  std::array<float, 3> pixel{};
-  stage.file().pread_all(pixel.data(), sizeof(pixel), compact.pixel_offset(slot));
-  CHECK((pixel == std::array<float, 3>{0.25F, 0.5F, static_cast<float>(slot)}));
- }
-}
-TEST_CASE("compaction cancellation and physical errors discard only the private inode", "[backend][data][compiler][storage]") {
- const mmltk::testsupport::ScopedTempDir root("compaction-private-failures");
- const auto published = root.path() / "published";
- mmltk::testsupport::write_private_text_file(published, "old");
- detail::StorageReservationPool pool(root.path());
- enum class Failure { Allocation, Write, Reclaim, CancelAllocation, CancelReclaim, CancelTruncate } failure = Failure::Allocation;
- SECTION("partial allocation error") {}
- SECTION("partial write error") { failure = Failure::Write; }
- SECTION("partial reclaim error") { failure = Failure::Reclaim; }
- SECTION("cancel after captured destination allocation") { failure = Failure::CancelAllocation; }
- SECTION("cancel after captured-source reclamation") { failure = Failure::CancelReclaim; }
- SECTION("cancel before final truncate") { failure = Failure::CancelTruncate; }
- std::filesystem::path temporary;
- CompiledCompactionObservation observed;
- std::size_t reports = 0;
+TEST_CASE("unavailable indexed pixel backing preserves the prior published file", "[backend][data][compiler][storage]") {
+ const mmltk::testsupport::ScopedTempDir root("indexed-storage-capacity");
+ const auto published = root.path() / "train.bin";
+ std::ofstream(published) << "previous";
+ detail::StorageReservationPool reservations(published);
+ fs::path temporary;
  {
-  auto stage = detail::StagedArtifact::create(pool, published, 0, "failure fixture");
-  temporary = stage.path();
-  const auto staging = compute_file_layout(65, 12, 8192);
-  stage.resize_sparse(staging.total_size);
-  std::vector<ImageEntry> entries(staging.num_slots);
-  for (std::uint32_t slot = 0; slot < staging.num_slots; ++slot) {
-   entries[slot].status = ImageStatus::Eligible;
-   entries[slot].original_width = entries[slot].original_height = 1;
-   set_annotation_extent(entries[slot], 1, 0, "failure labels");
-   stage.allocate_range(staging.pixel_offset(slot), 12);
-   stage.allocate_range(staging.label_offset(slot), entries[slot].label_bytes);
-   const std::array<float, 3> pixel{0.25F, 0.5F, 0.75F};
-   stage.file().pwrite_all(pixel.data(), sizeof(pixel), staging.pixel_offset(slot));
-   PackedInstance label{};
-   label.bbox_x2 = label.bbox_y2 = 1;
-   write_compiled_annotations(stage.file(), staging, slot, entries[slot], {{&label, 1}, {}});
-  }
-  std::atomic<bool> cancelled{false};
-  const auto cancel = mmltk::common::concurrency::CancellationObservation::Atomic(cancelled);
-  std::vector<std::byte> scratch(COMPILED_COMPACTION_SCRATCH_BYTES);
-  const auto run = [&] {
-   return compact_compiled_file(stage.file(), staging, entries, cancel, {},
-    {[&](auto ranges, auto cancellation, auto* calls) {
-    if (failure == Failure::Allocation) {
-     stage.allocate_ranges(ranges.first(1), cancellation, calls);
-     throw std::runtime_error("partial allocation failure");
-    }
-    stage.allocate_ranges(ranges, cancellation, calls);
-    if (failure == Failure::CancelAllocation) cancelled.store(true);
-    if (failure == Failure::Write) {
-     stage.file().pwrite_all("partial", 7, ranges.front().offset);
-     stage.file() = FileHandle::open_readonly(stage.path().string());
-    }
-   },
-     [&](auto ranges, auto cancellation, auto* calls) {
-    if (failure == Failure::Reclaim) {
-     (void)stage.reclaim_ranges(ranges.first(1), cancellation, calls);
-     throw std::runtime_error("partial reclaim failure");
-    }
-    const auto supported = stage.reclaim_ranges(ranges, cancellation, calls);
-    if (failure == Failure::CancelReclaim) cancelled.store(true);
-    return supported;
-   },
-     [&](std::size_t bytes, auto cancellation, auto* calls) {
-    if (failure == Failure::CancelTruncate) {
-     cancelled.store(true);
-     throw std::runtime_error("cancelled before truncate");
-    }
-    stage.resize_sparse(bytes, calls, cancellation);
-   }},
-    scratch, [&](const auto& value) {
-    ++reports;
-    observed = value;
-   });
-  };
-  CHECK_THROWS(run());
-  CHECK(reports == 1);
-  CHECK(observed.failed);
-  CHECK(observed.capacity_fallbacks == 0);
+  auto artifact = detail::StagedArtifact::create(reservations, published, 0, "indexed staging");
+  temporary = artifact.path();
+  const auto unavailable = compiled_align_up(fs::space(root.path()).capacity + PAGE_SIZE, PAGE_SIZE);
+  detail::CompiledSlotStorage storage(artifact, compute_file_layout(1, unavailable));
+  CHECK_THROWS_AS(storage.prepare_pixels(0), detail::InsufficientStorage);
+  CHECK_THROWS(storage.pixels(0));
  }
- CHECK_FALSE(std::filesystem::exists(temporary));
- CHECK(pool.outstanding() == 0);
- std::array<char, 3> old{};
- FileHandle::open_readonly(published.string()).pread_all(old.data(), old.size(), 0);
- CHECK(std::string_view(old.data(), old.size()) == "old");
+ CHECK_FALSE(fs::exists(temporary));
+ CHECK(reservations.outstanding() == 0);
+ std::string contents;
+ std::ifstream(published) >> contents;
+ CHECK(contents == "previous");
 }
 TEST_CASE("categorical resize agrees exactly with dense nearest-center sampling", "[backend][data][compiler][mask]") {
  using namespace mmltk::backend::data::dataset;
@@ -1779,30 +1496,30 @@ TEST_CASE("compile preparation uses owner capacities protected reserves and the 
  std::array<CompileWorkspaceProfile, 6> profiles{};
  profiles[0] = {page * 3, page};
  profiles[3] = {32ULL << 20, page * 2};
- const auto small = CompileWorkspacePlan::prepare(2, profiles, page, page);
- CHECK(small.protected_bytes == page * 5);
+ const auto small = CompileWorkspacePlan::prepare(2, profiles, page);
+ CHECK(small.protected_bytes == page * 4);
  CHECK(small.budget == (256ULL << 20));
  CHECK(small.contexts == 2);
  CHECK(small.context_bytes == (32ULL << 20));
- const auto large = CompileWorkspacePlan::prepare(12, profiles, page, page);
+ const auto large = CompileWorkspacePlan::prepare(12, profiles, page);
  CHECK(large.budget == large.protected_bytes + 12 * (32ULL << 20));
  profiles[3].normal_bytes = 1ULL << 30;
- const auto capped = CompileWorkspacePlan::prepare(12, profiles, page, page);
+ const auto capped = CompileWorkspacePlan::prepare(12, profiles, page);
  CHECK(capped.budget == CompileWorkspacePlan::ceiling);
  CHECK(capped.contexts <= 12);
  std::uint64_t materialized = capped.protected_bytes;
  for (auto bytes : capped.context_capacities) materialized += bytes;
  CHECK(materialized <= capped.budget);
  profiles[3].normal_bytes = CompileWorkspacePlan::ceiling + page;
- const auto oversized = CompileWorkspacePlan::prepare(2, profiles, page, page);
+ const auto oversized = CompileWorkspacePlan::prepare(2, profiles, page);
  CHECK(oversized.context_bytes == page * 3);  // Legal large image is an exceptional request, not a preparation rejection.
- CHECK_THROWS_AS(CompileWorkspacePlan::prepare(2, profiles, CompileWorkspacePlan::ceiling, page), InsufficientCompileResources);
+ CHECK_THROWS_AS(CompileWorkspacePlan::prepare(2, profiles, CompileWorkspacePlan::ceiling), InsufficientCompileResources);
  for (const std::size_t workers : {1, 6, 24}) {
   std::array<CompileWorkspaceProfile, 6> enabled;
   enabled.fill({1ULL << 30, page});
-  const auto bounded = CompileWorkspacePlan::prepare(workers, enabled, page, page);
+  const auto bounded = CompileWorkspacePlan::prepare(workers, enabled, page);
   CHECK(bounded.contexts <= workers);
-  CHECK(bounded.protected_bytes == page * 8);
+  CHECK(bounded.protected_bytes == page * 7);
   CHECK(bounded.budget <= CompileWorkspacePlan::ceiling);
   if (workers >= enabled.size()) CHECK(bounded.budget == CompileWorkspacePlan::ceiling);
   auto ordinary = bounded.budget - bounded.protected_bytes;
@@ -1817,11 +1534,11 @@ TEST_CASE("compile preparation uses owner capacities protected reserves and the 
 }
 TEST_CASE("compile arena windows share ordinary node capacity and retain physical borrowers", "[backend][data][compile][resources]") {
  using namespace mmltk::backend::data::detail;
- const auto window = GENERATE(CompileWorkspaceWindow::Task, CompileWorkspaceWindow::SharedSource, CompileWorkspaceWindow::Compaction);
+ const auto window = GENERATE(CompileWorkspaceWindow::Task, CompileWorkspaceWindow::SharedSource);
  CAPTURE(window);
  const auto page = mmltk::common::system::host_page_size();
  const std::array<CompileWorkspaceProfile, 3> profiles{{{page * 2, page}, {page * 8, page}, {page * 4, page}}};
- const auto plan = CompileWorkspacePlan::prepare(3, profiles, page, page, page * 19);
+ const auto plan = CompileWorkspacePlan::prepare(3, profiles, page, page * 18);
  REQUIRE(plan.context_capacities == std::vector<std::size_t>{page * 8, page * 4, page * 2});
  const auto node = mmltk::common::system::NumaTopology::Capture().permitted_nodes.front();
  const std::array nodes{node, node, node};
@@ -1830,7 +1547,7 @@ TEST_CASE("compile arena windows share ordinary node capacity and retain physica
  // Even an eligible smaller reserve must remain free while ordinary backing fits.
  auto small = bank.acquire(page, false, true, CompileWorkClass::Extraction, window);
  auto fragment = bank.acquire(page, false);
- auto middle = bank.acquire(page * 4, false, false, CompileWorkClass::Count, CompileWorkspaceWindow::Compaction);
+ auto middle = bank.acquire(page * 4, false, false, CompileWorkClass::Count, CompileWorkspaceWindow::Task);
  auto large = bank.acquire(page * 8, false, false, CompileWorkClass::Count, CompileWorkspaceWindow::SharedSource);
  auto* const base = small.bytes().data();
  small.bytes()[0] = std::byte{37};
@@ -1840,7 +1557,7 @@ TEST_CASE("compile arena windows share ordinary node capacity and retain physica
  CHECK_FALSE(small.exceptional());
  CHECK_FALSE(middle.exceptional());
  CHECK_FALSE(large.exceptional());
- for (const auto request : {CompileWorkspaceWindow::Task, CompileWorkspaceWindow::SharedSource, CompileWorkspaceWindow::Compaction}) {
+ for (const auto request : {CompileWorkspaceWindow::Task, CompileWorkspaceWindow::SharedSource}) {
   CHECK(bank.normal_fit(page * 8, false, CompileWorkClass::Count, request));
   CHECK_FALSE(bank.fits(page * 8, false, CompileWorkClass::Count, request));
   CHECK_THROWS_AS(bank.acquire(page * 8, true, false, CompileWorkClass::Count, request), InsufficientCompileResources);
@@ -1852,8 +1569,6 @@ TEST_CASE("compile arena windows share ordinary node capacity and retain physica
  CHECK_FALSE(bank.fits(page, true, CompileWorkClass::Extraction));
  auto source = bank.acquire(page, false, false, CompileWorkClass::Count, CompileWorkspaceWindow::SharedSource);
  CHECK_FALSE(bank.fits(page, false, CompileWorkClass::Count, CompileWorkspaceWindow::SharedSource));
- auto compaction = bank.acquire(page, false, false, CompileWorkClass::Count, CompileWorkspaceWindow::Compaction);
- CHECK(source.bytes().data() != compaction.bytes().data());
  CHECK(source.bytes().data() != completion.bytes().data());
  CHECK(bank.snapshot().locked == plan.budget);
  CHECK(bank.snapshot().exceptional_reserved == 0);
@@ -1877,7 +1592,7 @@ TEST_CASE("compile arena windows share ordinary node capacity and retain physica
  middle = {};
  large = {};
  // One larger image can use several planning contexts while protected
- // completion, source, and compaction borrowers remain physically live.
+ // completion and source borrowers remain physically live.
  const auto ordinary = plan.budget - plan.protected_bytes;
  REQUIRE(ordinary > plan.context_bytes);
  REQUIRE(bank.normal_fit(ordinary));

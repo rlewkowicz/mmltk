@@ -450,14 +450,14 @@ TEST_CASE("artifact compile adapters preserve canonical ordinary and benchmark e
  CHECK(projected_ordinary.dropped_instances == 7U);
  CHECK(projected_ordinary.tracks == ordinary.tracks);
  auto finalizing = ordinary;
- finalizing.phase = data::DatasetCompilePhase::Compacting;
- finalizing.compacted_bytes = 128;
- finalizing.compaction_bytes = 512;
- const auto compaction = project_artifact_progress(finalizing);
- CHECK(compaction.completed == 128);
- CHECK(compaction.total == 512);
- CHECK(compaction.tracks == ordinary.tracks);
- CHECK(compaction.phase == data::DatasetCompilePhase::Compacting);
+ finalizing.phase = data::DatasetCompilePhase::Finalizing;
+ finalizing.done = 128;
+ finalizing.total = 512;
+ const auto metadata = project_artifact_progress(finalizing);
+ CHECK(metadata.completed == 128);
+ CHECK(metadata.total == 512);
+ CHECK(metadata.tracks == ordinary.tracks);
+ CHECK(metadata.phase == data::DatasetCompilePhase::Finalizing);
  data::BenchmarkCompileProgress benchmark{
   .phase = data::DatasetCompilePhase::Pixels,
   .activity = "Downloading",

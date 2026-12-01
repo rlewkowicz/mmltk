@@ -6,27 +6,42 @@
 #include <array>
 #include <stdexcept>
 #include <utility>
+import mmltk.common.logging.profile_utils;
 namespace mmltk::backend::data::detail {
 struct CompiledSlotStorage::Slot {
  std::mutex labels;
  float* pixels = nullptr;
- bool pixel_ready = false, pixel_borrowed = false;
- std::uint8_t label_pages = 0;
+ bool pixel_borrowed = false;
 };
-struct CompiledSlotStorage::SlotBlock {
- std::array<Slot, COMPILED_BLOCK_SLOTS> slots;
+struct CompiledSlotStorage::PixelRun {
+ std::uint32_t first;
+ std::size_t offset, bytes;
+ common::io::MappedByteRegion mapping;
+ std::array<Slot, COMPILED_PIXEL_RUN_SLOTS> slots;
+ PixelRun(std::uint32_t first_slot, std::size_t start, std::size_t length) : first(first_slot), offset(start), bytes(length) {}
+ [[nodiscard]] std::size_t pixel_offset(std::uint32_t slot, std::size_t stride) const noexcept { return offset + (slot - first) * stride; }
 };
-CompiledSlotStorage::CompiledSlotStorage(StagedArtifact& artifact, const FileLayout& layout) : artifact_(artifact), layout_(layout) {
- slots_.reserve(layout.block_count());
- for (std::size_t i = 0; i < layout.block_count(); ++i) slots_.push_back(std::make_unique<SlotBlock>());
+CompiledSlotStorage::CompiledSlotStorage(StagedArtifact& artifact, const FileLayout& layout) : artifact_(artifact), layout_(layout), initial_count_(layout.num_slots) {
+ // The initial population already owns one checked dense region. Map it in
+ // stable, bounded runs, including its exact partial tail.
+ for (std::size_t first = 0; first < initial_count_; first += COMPILED_PIXEL_RUN_SLOTS) {
+  const auto count = std::min(COMPILED_PIXEL_RUN_SLOTS, initial_count_ - first);
+  const auto slot = static_cast<std::uint32_t>(first);
+  runs_.push_back(std::make_unique<PixelRun>(slot, layout.dense_pixel_offset(slot), count * layout.image_stride));
+ }
 }
 CompiledSlotStorage::~CompiledSlotStorage() { quiesce(); }
 std::uint32_t CompiledSlotStorage::reserve_slot() {
  const std::lock_guard lock(mutex_);
  if (closed_) throw std::logic_error("compiled slot admission after seal");
  const auto slot = layout_.num_slots;
- const auto next = compute_file_layout(common::math::checked_add(slot, 1U, "compiled slot overflow"), layout_.image_stride, layout_.label_capacity, layout_.catalog_bytes);
- if (next.block_count() > slots_.size()) slots_.push_back(std::make_unique<SlotBlock>());
+ auto next = layout_;
+ next.set_slot_count(common::math::checked_add(slot, 1U, "compiled slot overflow"));
+ if ((slot - initial_count_) % COMPILED_PIXEL_RUN_SLOTS == 0) {
+  const auto bytes = common::math::checked_multiply(COMPILED_PIXEL_RUN_SLOTS, next.image_stride, "compiled pixel run overflow");
+  const auto offset = next.reserve_extent(bytes, PAGE_SIZE);
+  runs_.push_back(std::make_unique<PixelRun>(slot, offset, bytes));
+ }
  layout_ = next;
  return slot;
 }
@@ -34,53 +49,46 @@ FileLayout CompiledSlotStorage::layout() const {
  const std::lock_guard lock(mutex_);
  return layout_;
 }
-CompiledSlotStorage::Slot& CompiledSlotStorage::slot(std::uint32_t index) {
+void CompiledSlotStorage::assign_record(std::uint32_t index, ImageEntry& entry) {
  const std::lock_guard lock(mutex_);
- // The caller already owns operation custody. A concurrent seal closes new
- // admission while allowing these admitted preparations/writes to complete.
- return slot_locked(index);
+ if (closed_) throw std::logic_error("compiled record assignment after seal");
+ assign_record_locked(index, entry);
+}
+void CompiledSlotStorage::assign_record_locked(std::uint32_t index, ImageEntry& entry) {
+ entry.pixel_offset = run_locked(index).pixel_offset(index, layout_.image_stride);
+ layout_.assign_labels(entry);
+}
+CompiledSlotStorage::PixelRun& CompiledSlotStorage::run_locked(std::uint32_t index) {
+ if (index >= layout_.num_slots) throw std::out_of_range("compiled storage slot");
+ const auto initial_runs = (size_t{initial_count_} + COMPILED_PIXEL_RUN_SLOTS - 1) / COMPILED_PIXEL_RUN_SLOTS;
+ const auto position = index < initial_count_ ? index / COMPILED_PIXEL_RUN_SLOTS : initial_runs + (index - initial_count_) / COMPILED_PIXEL_RUN_SLOTS;
+ return *runs_[position];
 }
 CompiledSlotStorage::Slot& CompiledSlotStorage::slot_locked(std::uint32_t index) {
- if (index >= layout_.num_slots) throw std::out_of_range("compiled storage slot");
- return slots_[index / COMPILED_BLOCK_SLOTS]->slots[index % COMPILED_BLOCK_SLOTS];
-}
-void CompiledSlotStorage::prepare(std::uint32_t index, std::size_t label_bytes, bool pixel) {
- // Only this file's preparation is serialized. Existing pixel stores and
- // independent source claims/completions never take the mutation lock.
- const std::lock_guard preparation(preparation_);
- auto& value = slot(index);
- const auto current = layout();
- if (label_bytes > current.label_capacity) throw std::length_error("compiled labels exceed slot capacity");
- if (prepared_length_ < current.index_offset) {
-  artifact_.resize_sparse(current.index_offset);
-  prepared_length_ = current.index_offset;
- }
- if (pixel && !value.pixel_ready) {
-  const auto count = current.block_index(index) + 1;
-  if (blocks_.capacity() < count) blocks_.reserve(std::max(count, std::max(std::size_t{1}, blocks_.capacity() * 2)));
-  if (blocks_.size() < count) blocks_.resize(count);
-  auto& region = blocks_[current.block_index(index)];
-  if (!region.address()) {
-   auto* address = ::mmap(nullptr, current.pixel_block_bytes, PROT_READ | PROT_WRITE, MAP_SHARED, artifact_.file().get(),
-    common::math::checked_cast<off_t>(current.block_offset(current.block_index(index)), "compiled mapping offset overflow"));
-   if (address == MAP_FAILED) throw common::io::errno_error("compiled pixel block mmap failed");
-   region.adopt(address, current.pixel_block_bytes);
-   (void)::madvise(address, current.pixel_block_bytes, MADV_HUGEPAGE);
-  }
-  artifact_.allocate_range(current.pixel_offset(index), current.pixel_pitch);
-  const std::lock_guard lock(mutex_);
-  value.pixels = reinterpret_cast<float*>(static_cast<std::byte*>(blocks_[current.block_index(index)].address()) + current.pixel_offset(index) - current.block_offset(current.block_index(index)));
-  value.pixel_ready = true;
- }
- const auto pages = compiled_align_up(label_bytes, PAGE_SIZE) / PAGE_SIZE;
- if (pages > value.label_pages) {
-  artifact_.allocate_range(current.label_offset(index) + value.label_pages * PAGE_SIZE, (pages - value.label_pages) * PAGE_SIZE);
-  value.label_pages = common::math::checked_cast<std::uint8_t>(pages, "compiled label page count overflow");
- }
+ auto& run = run_locked(index);
+ return run.slots[index - run.first];
 }
 void CompiledSlotStorage::prepare_pixels(std::uint32_t index) {
  auto custody = operation(index);
- prepare(index, 0, true);
+ const std::lock_guard preparation(preparation_);
+ std::unique_lock lock(mutex_);
+ auto& run = run_locked(index);
+ auto& value = run.slots[index - run.first];
+ if (value.pixels) return;
+ const auto stride = layout_.image_stride;
+ const auto offset = run.pixel_offset(index, stride);
+ lock.unlock();
+ artifact_.allocate_range(offset, stride);
+ const auto map_start = run.offset & ~(PAGE_SIZE - 1);
+ if (!run.mapping.address()) {
+  const auto bytes = run.offset - map_start + run.bytes;
+  auto* address = ::mmap(nullptr, bytes, PROT_READ | PROT_WRITE, MAP_SHARED, artifact_.file().get(), common::math::checked_cast<off_t>(map_start, "compiled mapping offset overflow"));
+  if (address == MAP_FAILED) throw common::io::errno_error("compiled pixel run mmap failed");
+  run.mapping.adopt(address, bytes);
+  (void)::madvise(address, bytes, MADV_HUGEPAGE);
+ }
+ lock.lock();
+ value.pixels = reinterpret_cast<float*>(static_cast<std::byte*>(run.mapping.address()) + (offset - map_start));
 }
 CompiledSlotStorage::PixelLease::PixelLease(CompiledSlotStorage* owner, Slot* slot, float* data) : owner_(owner), slot_(slot), data_(data) {}
 CompiledSlotStorage::PixelLease::PixelLease(PixelLease&& other) noexcept
@@ -109,7 +117,7 @@ void CompiledSlotStorage::PixelLease::release() noexcept {
 CompiledSlotStorage::PixelLease CompiledSlotStorage::pixels(std::uint32_t index) {
  const std::lock_guard lock(mutex_);
  auto& value = slot_locked(index);
- if (closed_ || !value.pixel_ready || value.pixel_borrowed) throw std::logic_error("compiled pixels lack exclusive prepared custody");
+ if (closed_ || !value.pixels || value.pixel_borrowed) throw std::logic_error("compiled pixels lack exclusive prepared custody");
  value.pixel_borrowed = true;
  ++borrowers_;
  return PixelLease(this, &value, value.pixels);
@@ -125,15 +133,31 @@ CompiledSlotStorage::LabelLease::LabelLease(CompiledSlotStorage& owner, std::uin
     : owner_(&owner), index_(index), custody_(std::move(custody)), lock_(std::move(lock)) {}
 CompiledSlotStorage::LabelLease CompiledSlotStorage::labels(std::uint32_t index) {
  auto custody = operation(index);
- auto& value = slot(index);
+ std::unique_lock lock(mutex_);
+ auto& value = slot_locked(index);
+ lock.unlock();
  return LabelLease(*this, index, std::move(custody), std::unique_lock(value.labels));
 }
-void CompiledSlotStorage::LabelLease::write(const ImageEntry& entry, CompiledLabelWorkspace::OutputLease output, std::uint64_t ordinal_base) {
- owner_->prepare(index_, entry.label_bytes, false);
- write_compiled_annotations(owner_->artifact_.file(), owner_->layout(), index_, entry, {output.labels, output.runs, output.joint_spans, output.joints}, ordinal_base);
+void CompiledSlotStorage::LabelLease::append(ImageEntry& entry, CompiledLabelWorkspace::OutputLease output, std::uint64_t ordinal_base) {
+ {
+  const std::lock_guard lock(owner_->mutex_);
+  owner_->assign_record_locked(index_, entry);
+ }
+ write(entry, std::move(output), ordinal_base);
 }
-void CompiledSlotStorage::LabelLease::settle_ordinals(std::size_t count, std::uint64_t base, bool incomplete) {
- write_compiled_label_ordinals(owner_->artifact_.file(), owner_->layout().label_offset(index_), count, {}, base, incomplete);
+void CompiledSlotStorage::LabelLease::write(const ImageEntry& entry, CompiledLabelWorkspace::OutputLease output, std::uint64_t ordinal_base) {
+ std::unique_lock lock(owner_->mutex_);
+ const auto& layout = owner_->layout_;
+ const auto offset = layout.checked_label_offset(entry);
+ if (entry.pixel_offset != owner_->run_locked(index_).pixel_offset(index_, layout.image_stride)) throw std::logic_error("compiled output addresses a different slot");
+ lock.unlock();
+ if (entry.label_bytes) owner_->artifact_.allocate_range(offset, entry.label_bytes);
+ write_compiled_annotations(owner_->artifact_.file(), entry, {output.labels, output.runs, output.joint_spans, output.joints}, ordinal_base);
+}
+void CompiledSlotStorage::LabelLease::settle_ordinals(const ImageEntry& entry, std::uint64_t base, bool incomplete) {
+ const auto offset = owner_->layout().checked_label_offset(entry);
+ if (entry.num_instances * sizeof(PackedInstance) > entry.label_bytes) throw std::logic_error("compiled ordinal records exceed their selected extent");
+ write_compiled_label_ordinals(owner_->artifact_.file(), offset, entry.num_instances, {}, base, incomplete);
 }
 void CompiledSlotStorage::quiesce() {
  std::unique_lock lock(mutex_);
@@ -141,6 +165,31 @@ void CompiledSlotStorage::quiesce() {
  changed_.wait(lock, [&] { return borrowers_ == 0; });
  lock.unlock();
  const std::lock_guard preparation(preparation_);
- blocks_.clear();
+ for (auto& run : runs_) run->mapping.unmap();
+}
+void CompiledSlotStorage::write_metadata(const FileHeader& header, std::span<const std::byte> catalog, std::span<const ImageEntry> index, common::concurrency::CancellationObservation cancellation) {
+ {
+  const std::lock_guard lock(mutex_);
+  if (!closed_ || borrowers_ || header.num_slots != layout_.num_slots || header.index_offset != layout_.index_offset || header.total_file_size != layout_.total_size)
+   throw std::logic_error("compiled metadata requires a settled payload layout");
+ }
+ const auto sections = validate_compiled_file_sections(header, header.total_file_size);
+ if (index.size_bytes() != sections.expected_index_bytes || catalog.size() != header.catalog_bytes) throw std::logic_error("compiled metadata extent differs");
+ const std::array ranges{common::io::FileHandle::Range{0, sizeof(header) + catalog.size()}, common::io::FileHandle::Range{sections.index_offset, index.size_bytes()}};
+ artifact_.allocate_ranges(ranges, cancellation);
+ artifact_.resize_sparse(header.total_file_size, nullptr, cancellation);
+ auto& file = artifact_.file();
+ {
+  common::logging::ScopedProfile profile{"compiler.write_header"};
+  write_compiled_header(file, header, catalog);
+ }
+ common::logging::ScopedProfile profile{"compiler.write_index"};
+ auto bytes = std::as_bytes(index);
+ for (size_t offset = 0; offset < bytes.size();) {
+  throw_if_compiled_validation_cancelled(0, cancellation);
+  const auto count = std::min(bytes.size() - offset, size_t{16} << 20);
+  file.pwrite_all(bytes.data() + offset, count, sections.index_offset + offset);
+  offset += count;
+ }
 }
 }  // namespace mmltk::backend::data::detail

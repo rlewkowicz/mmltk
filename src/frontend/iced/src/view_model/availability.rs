@@ -408,6 +408,7 @@ impl ApplicationModel {
             || [
                 ApplicationIntentEndpoint::LiveBeginCropEdit,
                 ApplicationIntentEndpoint::LiveApplyCrop,
+                ApplicationIntentEndpoint::LiveUndoCrop,
                 ApplicationIntentEndpoint::LiveCancelCropEdit,
             ]
             .into_iter()
@@ -423,6 +424,14 @@ impl ApplicationModel {
                     && snapshot.capture.source == crate::generated::LiveSource::Screen
                     && snapshot.capture.mode == mode
             })
+    }
+
+    pub(crate) fn live_undo_available(&self) -> bool {
+        self.live_crop_available(crate::generated::LiveCaptureMode::Processing)
+            && self
+                .live_snapshot
+                .as_ref()
+                .is_some_and(|state| state.capture.previouscrop.is_some())
     }
 
     pub(crate) fn live_cancel_available(&self, selected: crate::generated::LiveSource) -> bool {

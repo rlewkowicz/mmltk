@@ -13,6 +13,7 @@ pub enum Edit {
     Width(String),
     Height(String),
     Drag(VisualRegion),
+    Center,
     Reset,
     Apply,
 }
@@ -98,6 +99,12 @@ impl Editor {
                 }
             }
             Edit::Drag(region) if admitted(&region, capture) => self.replace(region),
+            Edit::Center => {
+                region.x = (capture.sourceextent.width - region.width) / 2;
+                region.y = (capture.sourceextent.height - region.height) / 2;
+                let centered = region.clone();
+                self.replace(centered);
+            }
             Edit::Reset => self.replace(capture.defaultcrop.clone()),
             Edit::Apply if self.valid(capture) => return Some(self.crop.clone()),
             _ => {}
@@ -126,8 +133,12 @@ impl Editor {
                     .on_input_maybe(enabled.then_some(move |value| message(Edit::Height(value))))
                     .width(95)
             ],
-            container(button("Reset").on_press_maybe(enabled.then(|| message(Edit::Reset))))
-                .id("live.crop.reset"),
+            container(button("Center").on_press_maybe(enabled.then(|| message(Edit::Center))))
+                .id("live.crop.center"),
+            container(
+                button("Reset to default").on_press_maybe(enabled.then(|| message(Edit::Reset)))
+            )
+            .id("live.crop.reset"),
             container(
                 button("Apply")
                     .style(crate::fluent_theme::button_primary)

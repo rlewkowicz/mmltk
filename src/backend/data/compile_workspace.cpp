@@ -1,7 +1,6 @@
 #include "src/backend/data/detail/compile_workspace.h"
 #include "src/backend/data/detail/compile_pixel_workspace.h"
 #include "src/backend/data/detail/compiled_label_workspace.h"
-#include "src/backend/data/compiled/compiled_file_utils.h"
 #include <stb_image.h>
 #include <array>
 #include "src/backend/data/detail/compile_resources.h"
@@ -24,7 +23,7 @@ using common::system::page_rounded_bytes;
 }  // namespace
 CompileWorkspacePlan compile_workspace_plan(
  std::size_t workers, std::uint32_t resolution, bool perceptual, std::size_t reader_window, std::uint64_t explicit_budget, std::size_t encoded_window, imaging::resample::RgbResizeMethod method) {
- if (explicit_budget) return CompileWorkspacePlan::prepare(workers, {}, 0, 0, explicit_budget);
+ if (explicit_budget) return CompileWorkspacePlan::prepare(workers, {}, 0, explicit_budget);
  constexpr std::array enabled{CompileWorkClass::Acquisition, CompileWorkClass::Extraction, CompileWorkClass::Annotations, CompileWorkClass::Pixels, CompileWorkClass::Gather, CompileWorkClass::Output};
  return compile_workspace_plan(
   workers, {std::max(1U, resolution), std::max(1U, resolution), imaging::resample::ImageResizeMode::Stretch, perceptual, method}, enabled, {reader_window, 0}, encoded_window, 0, reader_window);
@@ -48,14 +47,13 @@ CompileWorkspacePlan compile_workspace_plan(std::size_t workers, CompilePixelPol
   if (index >= profiles.size()) throw std::invalid_argument("invalid enabled compile workspace class");
   profiles[index] = available[index];
  }
- return CompileWorkspacePlan::prepare(workers, profiles, std::max(encoded_window, source_window), COMPILED_COMPACTION_SCRATCH_BYTES);
+ return CompileWorkspacePlan::prepare(workers, profiles, std::max(encoded_window, source_window));
 }
-CompileWorkspacePlan CompileWorkspacePlan::prepare(std::size_t workers, std::span<const CompileWorkspaceProfile> profiles, std::size_t shared, std::size_t compaction, std::uint64_t explicit_budget) {
+CompileWorkspacePlan CompileWorkspacePlan::prepare(std::size_t workers, std::span<const CompileWorkspaceProfile> profiles, std::size_t shared, std::uint64_t explicit_budget) {
  if (!workers || profiles.size() > static_cast<std::size_t>(CompileWorkClass::Count)) throw std::invalid_argument("compile workspace plan requires CPUs and canonical class profiles");
  CompileWorkspacePlan result;
  result.shared_bytes = page_rounded_bytes(shared);
- result.compaction_bytes = page_rounded_bytes(compaction);
- auto reserved = checked_add(result.shared_bytes, result.compaction_bytes, "compile protected workspace overflow");
+ auto reserved = result.shared_bytes;
  for (const auto& profile : profiles) {
   const auto completion = page_rounded_bytes(profile.completion_bytes);
   result.completion.push_back(completion);
@@ -283,7 +281,7 @@ CompileArenaLease::State::~State() {
 CompileArenaBank::CompileArenaBank(const CompileWorkspacePlan& plan, std::span<const int> nodes, std::function<void()> released, bool observe) : state_(std::make_shared<State>()) {
  if (nodes.empty()) throw std::invalid_argument("compile arena has no resolved NUMA placement");
  const auto page = common::system::host_page_size();
- auto protected_bytes = checked_add(plan.shared_bytes, plan.compaction_bytes, "compile protected workspace overflow");
+ auto protected_bytes = plan.shared_bytes;
  for (auto bytes : plan.completion) {
   if (bytes % page) throw std::invalid_argument("compile completion window is not page aligned");
   protected_bytes = checked_add(protected_bytes, bytes, "compile protected workspace overflow");
@@ -295,7 +293,7 @@ CompileArenaBank::CompileArenaBank(const CompileWorkspacePlan& plan, std::span<c
   committed = checked_add(committed, bytes, "compile arena extent overflow");
   largest = std::max(largest, bytes);
  }
- if (!plan.budget || plan.budget > CompileWorkspacePlan::ceiling || plan.budget % page || plan.shared_bytes % page || plan.compaction_bytes % page || protected_bytes != plan.protected_bytes ||
+ if (!plan.budget || plan.budget > CompileWorkspacePlan::ceiling || plan.budget % page || plan.shared_bytes % page || protected_bytes != plan.protected_bytes ||
      committed > plan.budget || plan.contexts != plan.context_capacities.size() || plan.contexts > nodes.size() || largest != plan.context_bytes ||
      plan.completion.size() > static_cast<std::size_t>(CompileWorkClass::Count))
   throw std::invalid_argument("compile arena requires a checked fitting workspace plan");
@@ -353,13 +351,7 @@ CompileArenaBank::CompileArenaBank(const CompileWorkspacePlan& plan, std::span<c
    region(tail.first(bytes), static_cast<CompileWorkClass>(i));
    tail = tail.subspan(bytes);
   }
- for (const auto window : {CompileWorkspaceWindow::SharedSource, CompileWorkspaceWindow::Compaction}) {
-  const auto bytes = window == CompileWorkspaceWindow::SharedSource ? plan.shared_bytes : plan.compaction_bytes;
-  if (bytes) {
-   region(tail.first(bytes), CompileWorkClass::Count, window);
-   tail = tail.subspan(bytes);
-  }
- }
+ if (plan.shared_bytes) region(tail.first(plan.shared_bytes), CompileWorkClass::Count, CompileWorkspaceWindow::SharedSource);
 }
 const CompileWorkspacePlan& CompileArenaBank::plan() const noexcept { return state_->plan; }
 bool CompileArenaBank::fits(std::size_t bytes, bool completion, CompileWorkClass kind, CompileWorkspaceWindow window) const {
@@ -440,8 +432,6 @@ CompileArenaBank::Snapshot CompileArenaBank::snapshot() const {
    const auto occupied = bytes - region.free_bytes;
    if (region.window == CompileWorkspaceWindow::SharedSource)
     value.shared_occupied += occupied;
-   else if (region.window == CompileWorkspaceWindow::Compaction)
-    value.compaction_occupied += occupied;
    else if (region.completion != CompileWorkClass::Count)
     value.completion_occupied += occupied;
    else {

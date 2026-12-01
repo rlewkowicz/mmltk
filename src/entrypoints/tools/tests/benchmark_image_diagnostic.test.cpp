@@ -48,9 +48,9 @@ void rejected(const SubprocessResult& result, const std::string& cause) {
 struct CompiledSampleFixture {
  ScopedTempDir root{"benchmark-diagnostic-compiled"};
  std::filesystem::path path = root.path() / "samples.bin";
- data::FileLayout layout = data::compute_file_layout(66, 4 * 3 * sizeof(float), data::annotation_layout(1, 1).used_bytes);
+ data::FileLayout layout = data::compute_file_layout(66, 4 * 3 * sizeof(float));
  std::array<std::string, 1> classes{"sample"};
- data::FileHeader header = data::make_file_header({.num_images = 2, .width = 2, .height = 2, .channels = 3, .max_instances_per_image = 1, .image_stride = layout.image_stride}, classes, layout);
+ data::FileHeader header{};
  mmltk::common::io::FileHandle file = mmltk::common::io::FileHandle::create_output(path.string(), 0);
  data::ImageEntry entry{
   .status = data::ImageStatus::Eligible, .has_source_image_id = 1, .original_width = 4, .original_height = 3, .source = data::AnnotationSource::CoconutCoco, .source_image_id = 2212
@@ -71,12 +71,15 @@ struct CompiledSampleFixture {
  };
  std::array<data::RLEPair, 1> runs{{{0, 2}}};
  CompiledSampleFixture() {
+  data::set_annotation_extent(entry, 1, runs.size(), "diagnostic fixture");
+  entry.pixel_offset = layout.dense_pixel_offset(65);
+  layout.assign_labels(entry);
+  header = data::make_file_header({.num_images = 2, .width = 2, .height = 2, .channels = 3, .max_instances_per_image = 1, .image_stride = layout.image_stride}, classes, layout);
   file.resize_sparse(layout.total_size);
   write_header();
-  data::set_annotation_extent(entry, 1, runs.size(), "diagnostic fixture");
   write_entry();
-  data::write_compiled_annotations(file, layout, 65, entry, {{&label, 1}, runs});
-  const data::ImageEntry background{.status = data::ImageStatus::Eligible, .original_width = 2, .original_height = 2};
+  data::write_compiled_annotations(file, entry, {{&label, 1}, runs});
+  const data::ImageEntry background{.status = data::ImageStatus::Eligible, .original_width = 2, .original_height = 2, .pixel_offset = layout.dense_pixel_offset(0)};
   file.pwrite_all(&background, sizeof(background), layout.index_offset);
  }
  void write_header() { file.pwrite_all(&header, sizeof(header), 0); }
@@ -146,7 +149,7 @@ TEST_CASE("benchmark image diagnostic rejects holes range errors and malformed c
  SECTION("layout mismatch") {
   ++fixture.header.index_offset;
   fixture.write_header();
-  rejected(fixture.inspect(), "compiled fixed slot layout or file size is invalid");
+  rejected(fixture.inspect(), "compiled index layout or file size is invalid");
  }
  SECTION("eligible population exceeds slots") {
   fixture.header.num_images = fixture.header.num_slots + 1;
@@ -176,7 +179,7 @@ TEST_CASE("benchmark image diagnostic rejects holes range errors and malformed c
  }
  SECTION("invalid mask run") {
   fixture.runs[0].length = 5;
-  data::write_compiled_annotations(fixture.file, fixture.layout, 65, fixture.entry, {{&fixture.label, 1}, fixture.runs});
+  data::write_compiled_annotations(fixture.file, fixture.entry, {{&fixture.label, 1}, fixture.runs});
   CHECK(successful_record(fixture.inspect()).at("instances").front().at("mask_pairs") == 1);
  }
  SECTION("class catalog admission") {

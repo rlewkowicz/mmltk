@@ -932,11 +932,13 @@ per invocation.
 
 | Profile | What the harness verifies |
 | --- | --- |
-| `live-screen` | Continuous shared-memory capture at high DPI. Actual canvas samples verify fitted preview, handles, shade, move/resize, typed dimensions, Reset, Apply, Cancel, source resize and navigation. The same session exercises Native, ONNX and TensorRT on paired crops, source-controlled and half-rate negotiation, and incoming frames during preparation. Stop retains the crop for raw and upscaled Annotation draws. |
+| `live-screen` | Shared-memory and DMA-BUF capture at high DPI. Actual canvas samples verify fitted preview, handles, shade, move/resize, Center, typed dimensions, Reset, Apply, Undo, Cancel, source resize and navigation. The same session exercises Native, ONNX and TensorRT on paired crops, source-controlled and half-rate negotiation, and incoming frames during preparation. Stop followed by Start must close the first session and draw fresh preview and analyzed pixels from the second. Stop retains the crop for raw and upscaled Annotation draws. |
 | `live-screen-masks` | A stationary source and a known segmentation mask yield independently predictable blended pixels. Turning Masks off restores clean pixels for the same capture and model generation in a new displayed product. |
 | `live-screen-permission` | Stop while the desktop holds its Start response closes the pending request and session before a frame is published. |
 | `live-screen-dma` | A GPU producer on the CUDA device's DRM render node renders a 2560 × 1440 XRGB8888 monitor into reusable GBM allocations. It selects a renderable modifier supported by both EGL displays and exports the actual planes. Missing producer capabilities are recorded as skips. A running measurement requires actual DMA-BUF ingress. |
 
+The full workflow samples a changing producer-sequence marker from the rendered
+canvas, waits through buffer reuse, and checks it again before and after restart.
 The audit checks one monitor selection per private session. It joins each
 sampled draw to its settled graphics submission, physical input and applicable
 model generation, and checks every recorded provider call against a processing

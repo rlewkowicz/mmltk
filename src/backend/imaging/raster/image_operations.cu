@@ -6,9 +6,6 @@
 #include "detail/image_operations_cuda.h"
 namespace mmltk::backend::imaging::raster::detail {
 namespace {
-struct AffineMatrix {
- float value[6];
-};
 [[nodiscard]] constexpr std::uint32_t divide_rounding_up(const std::uint32_t value, const std::uint32_t divisor) noexcept { return value / divisor + static_cast<std::uint32_t>(value % divisor != 0); }
 [[nodiscard]] bool bgr_maximum_byte_offset_fits(const std::size_t pitch_bytes, const std::uint32_t width, const std::uint32_t height) noexcept {
  constexpr std::size_t kBytesPerPixel = 3U;
@@ -22,42 +19,36 @@ struct AffineMatrix {
  const auto final_channel_offset = row_bytes - 1U;
  return last_row_offset <= kMaximumOffset - final_channel_offset;
 }
-__global__ void warp_affine_bgr_to_planar_kernel(const std::uint8_t* src, std::size_t src_pitch_bytes, std::uint32_t src_width, std::uint32_t src_height, float* dst, std::uint32_t dst_width,
- std::uint32_t dst_height, AffineMatrix d2s, std::uint32_t edge) {
+__global__ void resize_bgr_to_planar_kernel(const std::uint8_t* src, std::size_t src_pitch_bytes, std::uint32_t src_width, std::uint32_t src_height, float* dst, std::uint32_t dst_width,
+ std::uint32_t dst_height, float scale_x, float scale_y, std::uint32_t edge) {
  const std::uint32_t position = blockDim.x * blockIdx.x + threadIdx.x;
  if (position >= edge) { return; }
  const std::uint32_t dx = position % dst_width;
  const std::uint32_t dy = position / dst_width;
- const float sampled_src_x = d2s.value[0] * static_cast<float>(dx) + d2s.value[1] * static_cast<float>(dy) + d2s.value[2] + 0.5f;
- const float sampled_src_y = d2s.value[3] * static_cast<float>(dx) + d2s.value[4] * static_cast<float>(dy) + d2s.value[5] + 0.5f;
- const float src_x = sampled_src_x;
- const float src_y = sampled_src_y;
- float b = 128.0f;
- float g = 128.0f;
- float r = 128.0f;
- if (src_x >= 0.0f && src_x < static_cast<float>(src_width) && src_y >= 0.0f && src_y < static_cast<float>(src_height)) {
-  const auto x_low = static_cast<std::int32_t>(floorf(src_x));
-  const auto y_low = static_cast<std::int32_t>(floorf(src_y));
-  const std::int32_t x_high = min(x_low + 1, static_cast<std::int32_t>(src_width) - 1);
-  const std::int32_t y_high = min(y_low + 1, static_cast<std::int32_t>(src_height) - 1);
-  const float lx = src_x - static_cast<float>(x_low);
-  const float ly = src_y - static_cast<float>(y_low);
-  const float hx = 1.0f - lx;
-  const float hy = 1.0f - ly;
-  const float w1 = hx * hy;
-  const float w2 = lx * hy;
-  const float w3 = hx * ly;
-  const float w4 = lx * ly;
-  const auto* row0 = src + static_cast<std::size_t>(y_low) * src_pitch_bytes;
-  const auto* row1 = src + static_cast<std::size_t>(y_high) * src_pitch_bytes;
-  const auto* p1 = row0 + static_cast<std::size_t>(x_low) * 3U;
-  const auto* p2 = row0 + static_cast<std::size_t>(x_high) * 3U;
-  const auto* p3 = row1 + static_cast<std::size_t>(x_low) * 3U;
-  const auto* p4 = row1 + static_cast<std::size_t>(x_high) * 3U;
-  b = w1 * static_cast<float>(p1[0]) + w2 * static_cast<float>(p2[0]) + w3 * static_cast<float>(p3[0]) + w4 * static_cast<float>(p4[0]);
-  g = w1 * static_cast<float>(p1[1]) + w2 * static_cast<float>(p2[1]) + w3 * static_cast<float>(p3[1]) + w4 * static_cast<float>(p4[1]);
-  r = w1 * static_cast<float>(p1[2]) + w2 * static_cast<float>(p2[2]) + w3 * static_cast<float>(p3[2]) + w4 * static_cast<float>(p4[2]);
- }
+ // Match prediction's align_corners=false stretch, including edge replication.
+ const float src_x = fmaxf(0.0f, (static_cast<float>(dx) + 0.5f) * scale_x - 0.5f);
+ const float src_y = fmaxf(0.0f, (static_cast<float>(dy) + 0.5f) * scale_y - 0.5f);
+ const auto x_low = min(static_cast<std::uint32_t>(src_x), src_width - 1U);
+ const auto y_low = min(static_cast<std::uint32_t>(src_y), src_height - 1U);
+ const auto x_high = min(x_low + 1U, src_width - 1U);
+ const auto y_high = min(y_low + 1U, src_height - 1U);
+ const float lx = src_x - static_cast<float>(x_low);
+ const float ly = src_y - static_cast<float>(y_low);
+ const float hx = 1.0f - lx;
+ const float hy = 1.0f - ly;
+ const float w1 = hx * hy;
+ const float w2 = lx * hy;
+ const float w3 = hx * ly;
+ const float w4 = lx * ly;
+ const auto* row0 = src + static_cast<std::size_t>(y_low) * src_pitch_bytes;
+ const auto* row1 = src + static_cast<std::size_t>(y_high) * src_pitch_bytes;
+ const auto* p1 = row0 + static_cast<std::size_t>(x_low) * 3U;
+ const auto* p2 = row0 + static_cast<std::size_t>(x_high) * 3U;
+ const auto* p3 = row1 + static_cast<std::size_t>(x_low) * 3U;
+ const auto* p4 = row1 + static_cast<std::size_t>(x_high) * 3U;
+ float b = w1 * static_cast<float>(p1[0]) + w2 * static_cast<float>(p2[0]) + w3 * static_cast<float>(p3[0]) + w4 * static_cast<float>(p4[0]);
+ float g = w1 * static_cast<float>(p1[1]) + w2 * static_cast<float>(p2[1]) + w3 * static_cast<float>(p3[1]) + w4 * static_cast<float>(p4[1]);
+ float r = w1 * static_cast<float>(p1[2]) + w2 * static_cast<float>(p2[2]) + w3 * static_cast<float>(p3[2]) + w4 * static_cast<float>(p4[2]);
  r /= 255.0f;
  g /= 255.0f;
  b /= 255.0f;
@@ -105,21 +96,12 @@ cudaError_t launch_bgr_split_to_planar_float(
  const std::uint8_t* src, std::size_t src_pitch_bytes, std::uint32_t src_width, std::uint32_t src_height, float* dst, std::uint32_t dst_width, std::uint32_t dst_height, cudaStream_t stream) {
  if (src == nullptr || dst == nullptr || src_width == 0U || src_height == 0U || dst_width == 0U || dst_height == 0U) { return cudaErrorInvalidValue; }
  if (validate_bgr_split_to_planar_float_args(src_pitch_bytes, src_width, src_height, dst_width, dst_height, stream) != nullptr) { return cudaErrorInvalidValue; }
- const float scale = fminf(static_cast<float>(dst_width) / static_cast<float>(src_width), static_cast<float>(dst_height) / static_cast<float>(src_height));
- const float inverse_scale = scale > 0.0f ? 1.0f / scale : 0.0f;
- const float translate_x = -scale * static_cast<float>(src_width) * 0.5f + static_cast<float>(dst_width) * 0.5f;
- const float translate_y = -scale * static_cast<float>(src_height) * 0.5f + static_cast<float>(dst_height) * 0.5f;
- AffineMatrix d2s{};
- d2s.value[0] = inverse_scale;
- d2s.value[1] = 0.0f;
- d2s.value[2] = -translate_x * inverse_scale;
- d2s.value[3] = 0.0f;
- d2s.value[4] = inverse_scale;
- d2s.value[5] = -translate_y * inverse_scale;
+ const float scale_x = static_cast<float>(src_width) / static_cast<float>(dst_width);
+ const float scale_y = static_cast<float>(src_height) / static_cast<float>(dst_height);
  const std::uint32_t jobs = dst_width * dst_height;
  constexpr std::uint32_t kThreads = 256;
  const std::uint32_t blocks = divide_rounding_up(jobs, kThreads);
- warp_affine_bgr_to_planar_kernel<<<blocks, kThreads, 0, stream>>>(src, src_pitch_bytes, src_width, src_height, dst, dst_width, dst_height, d2s, jobs);
+ resize_bgr_to_planar_kernel<<<blocks, kThreads, 0, stream>>>(src, src_pitch_bytes, src_width, src_height, dst, dst_width, dst_height, scale_x, scale_y, jobs);
  return cudaPeekAtLastError();
 }
 cudaError_t launch_bgr_vertical_flip_in_place_pitched(std::uint8_t* buffer, std::size_t pitch_bytes, std::uint32_t width, std::uint32_t height, cudaStream_t stream) {

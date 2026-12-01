@@ -91,7 +91,9 @@ LabelBlocks compile_directory_images(const std::filesystem::path& split, std::ui
  std::condition_variable changed;
  std::uint64_t revision = 0;
  std::size_t active = 0, headers_left = count, labels_left = count, pixels_left = count, settled = 0;
- std::uint32_t next = 0;
+ // Grant the first label workspace in input order. A later payload can
+ // never occupy the last ordinary (or exceptional) arena ahead of its predecessor.
+ std::uint32_t next = 0, next_open = 0, next_label_start = 0, next_extent = 0;
  std::exception_ptr failure;
  std::vector<CompileDiagnostic> diagnostics;
  CompileExecution::Readiness readiness(execution, CompileChange::Resources | CompileChange::Records, [&](CompileExecution::Readiness&, CompileExecution::Readiness::Changes) {
@@ -134,6 +136,7 @@ LabelBlocks compile_directory_images(const std::filesystem::path& split, std::ui
     }
     if (!image.occupied) continue;
     if (image.opened == ReadyState::Ready) {
+     if (image.index != next_open) continue;
      CompileExecution::Readiness::Attempt attempt(&readiness);
      if (!image.descriptors) {
       auto allowance = execution.try_reserve(detail::CompileResources::handles(2));
@@ -150,6 +153,8 @@ LabelBlocks compile_directory_images(const std::filesystem::path& split, std::ui
       } catch (const std::exception& error) { throw std::runtime_error("failed to open annotation file: " + annotation_path(split, image.index).string() + ": " + error.what()); }
      }, .service_class = CompileWorkClass::Extraction});
      if (task) {
+      ++next_open;
+      made_ready = true;
       image.opened = ReadyState::Active;
       ++active;
       attempt.commit();
@@ -219,10 +224,16 @@ LabelBlocks compile_directory_images(const std::filesystem::path& split, std::ui
      }
     }
     if (image.labels == ReadyState::Complete && !image.labels_complete) image.labels = ReadyState::Ready;
-    if (image.header_reported && image.labels == ReadyState::Ready) {
+    if (image.header_reported && image.labels == ReadyState::Ready && image.index <= next_label_start) {
      const auto demand = DirectoryLabels::resources(image.plan->header().width, image.maximum_line, config.max_label_bytes, catalog.has_keypoints());
      auto task = execution.try_submit(
-      {.kind = CompileTaskKind::Labels, .resources = demand, .work = [&image, &config, &catalog, category_base, &split, cancellation, label_progress](std::size_t, const CompileAllowance& allowance) {
+      {.kind = CompileTaskKind::Labels, .resources = demand, .work = [&image, &config, &catalog, category_base, &split, cancellation, label_progress, &mutex, &next_label_start, &revision, &changed](std::size_t, const CompileAllowance& allowance) {
+      if (!image.label_custody) {
+       const std::lock_guard admitted(mutex);
+       ++next_label_start;
+       ++revision;
+       changed.notify_all();
+      }
       observe(config, CompileTaskKind::Labels, image.index, false);
       ProgressBatch progress(label_progress);
       if (!image.label_custody) {
@@ -243,7 +254,12 @@ LabelBlocks compile_directory_images(const std::filesystem::path& split, std::ui
       ++active;
      }
     }
-    if (image.labels == ReadyState::Complete && image.labels_complete && image.output == ReadyState::Ready) {
+    if (image.labels == ReadyState::Complete && image.labels_complete && image.output == ReadyState::Ready && image.index <= next_extent) {
+     if (image.index == next_extent) {
+      storage.assign_record(image.index, image.entry);
+      ++next_extent;
+      made_ready = true;
+     }
      auto task =
       files.try_submit({.completed = [&complete, &image](std::exception_ptr error) { complete(image, image.output, CompileTaskKind::CacheWrite, error); }, .work = [&image, &storage, &config] {
       observe(config, CompileTaskKind::CacheWrite, image.index, false);

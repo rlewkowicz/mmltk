@@ -199,7 +199,7 @@ void ScreenProducerGpu::marker(const Image& image, const MonitorPattern& p, std:
  const auto bgr = MonitorPattern::marker_color(sequence);
  glEnable(GL_SCISSOR_TEST);
  const auto position = p.marker_position();
- glScissor(position[0], position[1], 1, 1);
+ glScissor(position[0], position[1], p.marker_size, p.marker_size);
  glClearColor(bgr[2] / 255.0F, bgr[1] / 255.0F, bgr[0] / 255.0F, 1);
  glClear(GL_COLOR_BUFFER_BIT);
  glDisable(GL_SCISSOR_TEST);

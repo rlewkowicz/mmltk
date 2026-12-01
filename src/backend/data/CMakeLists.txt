@@ -82,7 +82,6 @@ mmltk_register_ordinary_sources(mmltk_backend_data
     compile_resources.cpp
     file_work_queue.cpp
     compiled/compiled_file_layout.cpp
-    compiled/compiled_file_compaction.cpp
     compiled/compiled_dataset.cpp
     benchmark/benchmark_json.cpp
     benchmark/benchmark_annotations.cpp
@@ -315,8 +314,7 @@ function(mmltk_add_backend_data_tests)
         ${CMAKE_SOURCE_DIR}/src/backend/data/tests/profile_runner.cpp
         ${CMAKE_SOURCE_DIR}/src/backend/data/tests/profile_support.cpp)
     mmltk_register_ordinary_sources(mmltk_backend_data_profile_runner
-        ${CMAKE_SOURCE_DIR}/src/backend/data/tests/profile_pipeline.cpp
-        ${CMAKE_SOURCE_DIR}/src/backend/data/tests/profile_compaction.cpp)
+        ${CMAKE_SOURCE_DIR}/src/backend/data/tests/profile_pipeline.cpp)
     mmltk_register_private_headers(mmltk_backend_data_profile_runner
         ${CMAKE_SOURCE_DIR}/src/backend/data/tests/profile_support.h)
     target_include_directories(mmltk_backend_data_profile_runner PRIVATE

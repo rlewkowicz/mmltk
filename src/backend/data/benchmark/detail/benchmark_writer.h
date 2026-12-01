@@ -80,8 +80,6 @@ struct BenchmarkWriteRequest {
  // Effect-only preparation observation, called once per checked plan outside locks.
  BenchmarkImageReadObserver pixel_preparing{};
  BenchmarkCompilePipeline* execution = nullptr;
- CompiledCompactionProgress compaction{};
- std::span<std::byte> compaction_scratch{};
  // Effect-only physical preparation observation, outside source/facts locks.
  BenchmarkImageReadObserver extent_preparing{};
  BenchmarkTraceSink trace{};
@@ -133,7 +131,7 @@ public:
  [[nodiscard]] bool image_complete(std::size_t slot) const;
  [[nodiscard]] std::pair<std::uint32_t, std::uint32_t> dimensions(std::size_t slot) const;
  [[nodiscard]] std::size_t completed() const noexcept;
- // Final membership preserves slot IDs while compacting the staged partitions.
+ // Final membership preserves slot IDs and assigned payload addresses.
  [[nodiscard]] BenchmarkSealedSplit seal(const BenchmarkWriteRequest&);
  void finish(const BenchmarkWriteRequest&);
 
@@ -143,6 +141,6 @@ private:
 };
 void write_benchmark_split(const BenchmarkWriteRequest& request);
 // Joins both physical seals before returning either result or propagating an
-// error. Each callback receives admitted pinned compaction scratch.
-[[nodiscard]] std::array<BenchmarkSealedSplit, 2> seal_benchmark_splits(BenchmarkCompilePipeline&, const std::function<BenchmarkSealedSplit(std::size_t, std::span<std::byte>)>&);
+// error.
+[[nodiscard]] std::array<BenchmarkSealedSplit, 2> seal_benchmark_splits(BenchmarkCompilePipeline&, const std::function<BenchmarkSealedSplit(std::size_t)>&);
 }  // namespace mmltk::backend::data::benchmark_internal

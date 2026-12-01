@@ -116,6 +116,7 @@ impl ApplicationModel {
             && self.pending.values().any(|pending| {
                 use ApplicationIntentEndpoint::{
                     LiveApplyCrop, LiveBeginCropEdit, LiveCancelCropEdit, LiveStart, LiveStop,
+                    LiveUndoCrop,
                 };
                 // All correlations settle independently. Cancel can withdraw an
                 // admitted screen edit, and Stop can withdraw the entire run.
@@ -123,7 +124,7 @@ impl ApplicationModel {
                     (expected, pending.endpoint),
                     (
                         LiveStop | LiveCancelCropEdit,
-                        LiveStart | LiveBeginCropEdit | LiveApplyCrop
+                        LiveStart | LiveBeginCropEdit | LiveApplyCrop | LiveUndoCrop
                     ) | (LiveStop, LiveCancelCropEdit)
                 );
                 crate::generated::application_intent_system(pending.endpoint) == owner

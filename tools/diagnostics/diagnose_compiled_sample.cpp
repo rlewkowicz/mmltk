@@ -31,7 +31,7 @@ export int mmltk_tool_diagnose_compiled_sample(int argc, char** argv) try {
  const auto extent = data::annotation_layout(entry.num_instances, entry.num_runs);
  if (entry.label_bytes < extent.used_bytes || entry.label_bytes > header.max_label_bytes) throw std::invalid_argument("compiled label extent differs");
  auto payload = mmltk::common::io::OwnedBuffer<std::byte>::allocate(header.max_label_bytes);
- file.pread_all(payload.data(), entry.label_bytes, sections.layout.label_offset(slot));
+ file.pread_all(payload.data(), entry.label_bytes, sections.layout.checked_label_offset(entry));
  const auto catalog = data::read_compiled_catalog(file, header);
  const auto annotations = data::annotation_view(entry, {payload.data(), entry.label_bytes}, &catalog);
  auto labels = nlohmann::json::array();

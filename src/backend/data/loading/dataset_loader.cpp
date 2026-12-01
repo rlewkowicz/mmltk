@@ -157,29 +157,32 @@ struct DatasetLoader::Impl {
   auto& slot = slots[index];
   if (slot.state == State::Released && !slot.transfer_pending && !slot.consumer_pending) slot.state = State::Free;
   if (submitted == batch_count || slot.state != State::Free) return;
-  slot.batch = submitted;
-  slot.start = batch_start(submitted);
-  slot.count = std::min(config.batch_size, indices().size() - slot.start);
-  slot.lease = next_lease++;
-  slot.reads.clear();
-  bool contiguous = true;
-  for (size_t image = 0; image < slot.count; ++image) {
-   slot.reads.push_back({indices()[slot.start + image], image * source->header().image_stride});
-   contiguous &= source->pixel_offset(indices()[slot.start + image]) == source->pixel_offset(indices()[slot.start]) + image * source->header().image_stride;
-  }
-  slot.host = contiguous ? source->image_pixels(indices()[slot.start]) : nullptr;
-  slot.transfer_pending = true;
-  slot.state = State::Reading;
-  batch_slots[submitted++ % batch_slots.size()] = index;
   try {
+   slot.batch = submitted;
+   slot.start = batch_start(submitted);
+   slot.count = std::min(config.batch_size, indices().size() - slot.start);
+   slot.lease = next_lease++;
+   slot.reads.clear();
+   bool contiguous = true;
+   const auto first = indices()[slot.start];
+   auto adjacent = source->pixel_offset(first);
+   for (size_t image = 0; image < slot.count; ++image) {
+    const auto image_index = indices()[slot.start + image];
+    const auto offset = source->pixel_offset(image_index);
+    contiguous &= offset == adjacent;
+    adjacent = offset + source->header().image_stride;
+    slot.reads.push_back({image_index, image * source->header().image_stride});
+   }
+   slot.host = contiguous ? source->image_pixels(first) : nullptr;
    stream->submit(index, *source, slot.reads, {.context = this, .complete = read_complete}, {.context = this, .complete = transfer_complete});
   } catch (...) {
-   slot.transfer_pending = false;
-   slot.state = State::Released;
    failure = std::current_exception();
    changed.notify_all();
    throw;
   }
+  slot.transfer_pending = true;
+  slot.state = State::Reading;
+  batch_slots[submitted++ % batch_slots.size()] = index;
  }
  void release(const Batch& batch, void* consumer_stream, const bool has_consumer) {
   std::lock_guard lock(mutex);

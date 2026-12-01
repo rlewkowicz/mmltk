@@ -113,7 +113,7 @@ static void run_archive_input_profile(const Options& opts, std::span<const Profi
  const auto path = fixture.path() / "source.tar.gz";
  const auto names = profile_archive_fixture(path, inputs, order, 64U << 20);
  const auto source_hash = mmltk::common::io::sha256_hex(mmltk::common::io::sha256_file(path));
- auto plan = std::make_shared<CompileWorkspacePlan>(CompileWorkspacePlan::prepare(1, {}, 0, 0, 8U << 20));
+ auto plan = std::make_shared<CompileWorkspacePlan>(CompileWorkspacePlan::prepare(1, {}, 0, 8U << 20));
  CompileExecution execution(profile_workers(opts), {}, {.transient_bytes = 32U << 20, .workspace_plan = plan}, {}, observe_compile_execution(trace));
  std::uint64_t copied = 0, reclaimed = 0, pressure_checks = 0;
  const auto started = Clock::now();
@@ -216,10 +216,10 @@ void run_pipeline_profile(const Options& opts, std::span<const ProfileImageFixtu
  const auto annotation_workspace = std::max<std::uint64_t>(label_workspace, native ? native->workspace_bytes() : 0);
  const auto source_workspace = std::max<std::uint64_t>(largest_input, native ? kParquetPoolBytes : 0);
  profiles[static_cast<std::size_t>(CompileWorkClass::Annotations)] = {annotation_workspace, annotation_workspace};
- const auto protected_bytes = math::checked_add<std::uint64_t>(source_workspace, annotation_workspace + COMPILED_COMPACTION_SCRATCH_BYTES, "pipeline protected bytes overflow");
+ const auto protected_bytes = math::checked_add<std::uint64_t>(source_workspace, annotation_workspace, "pipeline protected bytes overflow");
  const auto useful = math::checked_add<std::uint64_t>(protected_bytes, math::checked_multiply<std::uint64_t>(workers, largest_workspace, "pipeline arena overflow"), "pipeline arena overflow");
  auto workspace = std::make_shared<CompileWorkspacePlan>(
-  CompileWorkspacePlan::prepare(workers, profiles, source_workspace, COMPILED_COMPACTION_SCRATCH_BYTES, std::min<std::uint64_t>(512ULL << 20, std::max<std::uint64_t>(64ULL << 20, useful))));
+  CompileWorkspacePlan::prepare(workers, profiles, source_workspace, std::min<std::uint64_t>(512ULL << 20, std::max<std::uint64_t>(64ULL << 20, useful))));
  const auto retained_output = fs::path(opts.test_dir) / "pipeline-last.bin";
  // This explicit profile owns just this last-result name, never a cache tree.
  fs::remove(retained_output);

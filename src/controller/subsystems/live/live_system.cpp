@@ -641,6 +641,7 @@ LiveSnapshot LiveSystem::Start(const LiveStart request) {
 }
 LiveSnapshot LiveSystem::BeginCropEdit() { return impl_->Edit(backend::media::live::BeginLiveCrop{}); }
 LiveSnapshot LiveSystem::ApplyCrop(LiveCrop crop) { return impl_->Edit(crop); }
+LiveSnapshot LiveSystem::UndoCrop(backend::media::live::LiveGeometryIdentity identity) { return impl_->Edit(backend::media::live::UndoLiveCrop{identity}); }
 LiveSnapshot LiveSystem::CancelCropEdit() { return impl_->Edit(backend::media::live::CancelLiveCrop{}); }
 LiveSnapshot LiveSystem::Stop() noexcept {
  // CLEANUP-IGNORE: Live facade forwarding preserves its domain-specific Stop result.

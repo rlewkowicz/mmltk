@@ -25,8 +25,16 @@ void workspace_wayland_workflows() {
   using backend::media::capture::SourceRate;
   const auto dma_rate = profile == "live-screen-dma" ? GENERATE(SourceRate{60000, 1001}, SourceRate{120, 1}) : SourceRate{};
   CAPTURE(dma_rate.numerator, dma_rate.denominator);
-  WaylandSession session{wayland_inputs(false), TerminationMode::SignalInterrupt, profile, true, profile == "live-screen", true, {}, false, nullptr, dma_rate};
-  session.RunScenario(profile == "keypoints" || profile == "scratch" || profile.starts_with("live-screen") ? profile : "workflows", true);
+  const auto run = [&](SourceRate rate) {
+   WaylandSession session{wayland_inputs(false), TerminationMode::SignalInterrupt, profile, true, profile == "live-screen", true, {}, false, nullptr, rate};
+   session.RunScenario(profile == "keypoints" || profile == "scratch" || profile.starts_with("live-screen") ? profile : "workflows", true);
+  };
+  if (profile == "live-screen") {
+   SECTION("shared-memory") { run({}); }
+   SECTION("dma-buf") { run({60000, 1001}); }
+  } else {
+   run(dma_rate);
+  }
  }
 }
 void workspace_wayland_dpi() {

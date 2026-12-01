@@ -641,9 +641,12 @@ WaylandSession::WaylandSession(std::shared_ptr<PreparedWaylandInputs> inputs, co
   if (profile_ == "live-screen-dma") {
    monitor_.stationary = false;
    monitor_.sequence_marker = true;
-   monitor_.rate = dma_rate;
    monitor_.width = 2560;
    monitor_.height = 1440;
+  }
+  if (profile_ == "live-screen-dma" || (profile_ == "live-screen" && dma_rate.numerator)) {
+   monitor_.rate = dma_rate;
+   monitor_.select_modifier = true;
    CUdevice device{};
    char pci[32]{};
    REQUIRE(cuInit(0) == CUDA_SUCCESS);
@@ -656,7 +659,11 @@ WaylandSession::WaylandSession(std::shared_ptr<PreparedWaylandInputs> inputs, co
     SKIP("CUDA device has no matching DRM render node for the DMA-BUF producer");
    }
   }
-  if (profile_ == "live-screen") monitor_.stationary = false;
+  if (profile_ == "live-screen") {
+   monitor_.stationary = false;
+   monitor_.sequence_marker = true;
+   monitor_.marker_size = 8;
+  }
   options.pattern = monitor_;
   try {
    screen_ = std::make_unique<fixture::ScreenCaptureFixture>(std::move(options));
@@ -870,9 +877,10 @@ void WaylandSession::RunWorkflows() {
   if (screen_) {
    REQUIRE(screen_->wait_for_close());
    const auto facts = screen_->observations();
-   REQUIRE(facts.calls == std::array<unsigned, 4>{1, 1, 1, profile_ == "live-screen-permission" ? 0U : 1U});
-   REQUIRE(facts.monitor_selections == 1);
-   REQUIRE(facts.session_closes == 1);
+   const auto sessions = profile_ == "live-screen" ? 2U : 1U;
+   REQUIRE(facts.calls == std::array<unsigned, 4>{sessions, sessions, sessions, profile_ == "live-screen-permission" ? 0U : sessions});
+   REQUIRE(facts.monitor_selections == sessions);
+   REQUIRE(facts.session_closes == sessions);
    if (profile_ == "live-screen-permission") {
     REQUIRE(facts.request_closes == 1);
     REQUIRE(native.live_completed_frames == 0);

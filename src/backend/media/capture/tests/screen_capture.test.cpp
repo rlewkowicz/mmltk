@@ -215,6 +215,18 @@ TEST_CASE("Negotiation preserves the first rejected import across a second uncon
  REQUIRE(facts.monitor_selections == 1);
  REQUIRE(facts.producer_registered);
 }
+TEST_CASE("Screen consumers wait for the producer to select its DMA modifier") {
+ // This negotiation fixture supplies stand-in descriptors; GPU imports belong
+ // to the transfer suite. Only the format-selection handshake is exercised.
+ ScreenCaptureFixture fixture({.pattern = {.width = 16, .height = 12, .offers = FixtureFormats::NegotiationOnly, .select_modifier = true}});
+ ObservedScreen source(fixture, {{DRM_FORMAT_XRGB8888, DRM_FORMAT_MOD_INVALID}, {DRM_FORMAT_XBGR8888, DRM_FORMAT_MOD_INVALID}});
+ const auto first = source.frame();
+ REQUIRE(first.frame().storage == ScreenStorage::DmaBuf);
+ CHECK(first.frame().format.modifier == DRM_FORMAT_MOD_INVALID);
+ const auto facts = fixture.observations();
+ CHECK(facts.format_offers == 1);
+ CHECK(facts.monitor_selections == 1);
+}
 TEST_CASE("Held input rejection preserves an independently completed replacement") {
  enum class Completion { OldOnly, ReplacementBefore, ReplacementAfter };
  const auto order = GENERATE(Completion::OldOnly, Completion::ReplacementBefore, Completion::ReplacementAfter);

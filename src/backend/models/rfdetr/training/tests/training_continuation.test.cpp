@@ -748,7 +748,7 @@ void require_session_trajectory_equal(const r::TrainingSessionAdmission& actual,
  }
 }
 }  // namespace
-TEST_CASE("Original application sessions resume with immutable format ten identities and retained candidates", "[rfdetr][training][continuation][baseline][gpu]") {
+TEST_CASE("Historical sessions retain their candidates and reject incompatible compiled generations", "[rfdetr][training][continuation][baseline][gpu]") {
  namespace io = mmltk::common::io;
  namespace data = mmltk::backend::data;
  const auto* configured = std::getenv("MMLTK_RFDETR_BASELINE_SESSION");
@@ -832,51 +832,38 @@ TEST_CASE("Original application sessions resume with immutable format ten identi
    candidate->require_matches(*saved.manifest().models[model].best);
   }
  }
- const auto source_dataset = data::CompiledDataset::open(saved.manifest().request.train_compiled_path);
  const auto config = r::resolve_admitted_model_artifacts(saved.model(0), original.parent_path() / saved.manifest().models.front().path, saved.manifest().request.preset_name,
-  static_cast<int>(source_dataset.header().image_width), saved.manifest().request.class_layout_path)
-                      .config;
+  saved.manifest().request.resolution, saved.manifest().request.class_layout_path).config;
  const auto signature = r::training_configuration_identity(config, saved.model(0).metadata.class_layout, 1);
  CHECK(signature == evidence.at("configuration_signature").get<std::string>());
  for (const auto& [name, path] : std::array{std::pair{"configuration", saved.manifest().request.train_compiled_path}, std::pair{"validation", saved.manifest().request.val_compiled_path}}) {
-  const auto source = data::CompiledDataset::open(path);
-  CHECK(source.source_header().version == 10);
+  REQUIRE_THROWS_WITH(data::CompiledDataset::open(path), "compiled dataset format 10 is unsupported; expected format 12; recompile the dataset");
   const auto header_file = require_evidence(evidence.at("source_headers").at(name).get<std::string>());
   REQUIRE(std::filesystem::file_size(header_file) == sizeof(data::FileHeader));
-  std::array<char, sizeof(data::FileHeader)> original_header{};
-  std::ifstream header_input(header_file, std::ios::binary);
-  header_input.read(original_header.data(), original_header.size());
-  REQUIRE(header_input.good());
-  CHECK(std::memcmp(original_header.data(), &source.source_header(), original_header.size()) == 0);
-  const auto digest = r::training_dataset_identity(source.source_header(), io::FileSnapshot::Read(path), signature);
-  CHECK(digest == original_manifest.at(name).get<std::string>());
+  data::FileHeader archived{}, persisted{};
+  io::FileHandle::open_readonly(header_file.string()).pread_all(&archived, sizeof(archived), 0);
+  io::FileHandle::open_readonly(std::filesystem::path(path).string()).pread_all(&persisted, sizeof(persisted), 0);
+  REQUIRE(archived.version == 10);
+  CHECK(std::memcmp(&archived, &persisted, sizeof(archived)) == 0);
+  CHECK(r::training_dataset_identity(archived, io::FileSnapshot::Read(path), signature) == original_manifest.at(name).get<std::string>());
  }
- const mmltk::testsupport::ScopedTempDir output("baseline-session-resume");
+ const mmltk::testsupport::ScopedTempDir output("baseline-session-admission");
  auto request = saved.manifest().request;
  request.resume_path = original;
  request.weights_path.clear();
  request.output_dir = output.path() / "resumed";
  request.epochs = expected.manifest().request.epochs;
- const auto result = r::run_training(request);
- r::TrainingSessionAdmission actual(result.checkpoint_path);
- REQUIRE(actual.manifest().identity_schema == 2);
- require_session_trajectory_equal(actual, expected);
- REQUIRE(result.selected);
- CHECK(result.selected->artifact.content == expected_selection.artifact.content);
- CHECK(result.selected->artifact.selection_metric == expected_selection.artifact.selection_metric);
- CHECK(result.selected->method == expected_selection.method);
- REQUIRE(result.test_summary);
- auto changed = request;
- changed.output_dir = output.path() / "changed-recipe";
- changed.recipe.lr *= 2;
- REQUIRE_THROWS(r::run_training(changed));
- const auto changed_data = output.path() / "changed-train.bin";
- std::filesystem::copy_file(request.train_compiled_path, changed_data);
- std::filesystem::last_write_time(changed_data, std::filesystem::last_write_time(request.train_compiled_path) + std::chrono::seconds(1));
- changed = request;
- changed.output_dir = output.path() / "changed-data";
- changed.train_compiled_path = changed_data;
- REQUIRE_THROWS(r::run_training(changed));
+ REQUIRE_THROWS(r::run_training(request));
+ // Recompile the original Directory inputs into a separate private output.
+ data::testsupport::FixtureSpec inputs{.root_dir = (root / "inputs").string(), .width = 64, .height = 64, .num_images = 4, .background_images = 1};
+ auto compiler = data::testsupport::compiler_config(inputs);
+ compiler.output_dir = (output.path() / "rebuilt").string();
+ data::DatasetCompiler::compile(data::DatasetCompiler::prepare(compiler, {inputs.split}), 0);
+ const auto rebuilt_path = std::filesystem::path(compiler.output_dir) / (inputs.split + ".bin");
+ const auto rebuilt = data::CompiledDataset::open(rebuilt_path);
+ CHECK(r::training_dataset_identity(rebuilt.source_header(), io::FileSnapshot::Read(rebuilt_path), signature) != original_manifest.at("configuration").get<std::string>());
+ request.train_compiled_path = request.val_compiled_path = request.test_compiled_path = rebuilt_path;
+ REQUIRE_THROWS(r::run_training(request));
  verify_files();
  saved.require_unchanged();
  expected.require_unchanged();

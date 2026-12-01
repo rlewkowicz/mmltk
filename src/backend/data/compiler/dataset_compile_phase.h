@@ -12,7 +12,7 @@ enum class DatasetCompilePhase : std::uint8_t {
  Extracting,
  Labels,
  Pixels,
- Compacting,
+ Finalizing,
  Syncing,
  Publishing,
 };
@@ -25,7 +25,7 @@ enum class DatasetCompilePhase : std::uint8_t {
   case DatasetCompilePhase::Extracting: return "extracting";
   case DatasetCompilePhase::Labels: return "labels";
   case DatasetCompilePhase::Pixels: return "pixels";
-  case DatasetCompilePhase::Compacting: return "compacting";
+  case DatasetCompilePhase::Finalizing: return "finalizing";
   case DatasetCompilePhase::Syncing: return "syncing";
   case DatasetCompilePhase::Publishing: return "publishing";
  }

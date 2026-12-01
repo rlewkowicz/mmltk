@@ -2358,7 +2358,7 @@ export function mmltkIntegrationScreenPixels(receipt, key, stage, fields, facts,
   crop = Array.from(crop);
   boxes = Array.from(boxes);
   skeletonBounds = Array.from(skeletonBounds);
-  const [analyzed,sw,sh,ox,oy,w,h,scale,preview,bw,bh] = facts;
+  const [analyzed,sw,sh,ox,oy,w,h,scale,preview,bw,bh,markerSize] = facts;
   const current = () => probeCurrent(receipt) && receipt.drawn.key === key;
   if (!current()) { completed('invalidated'); return; }
   const sample = () => {
@@ -2412,6 +2412,11 @@ export function mmltkIntegrationScreenPixels(receipt, key, stage, fields, facts,
           if (preview && (Math.abs(px-cx)<8*scale || Math.abs(px-(cx+cw))<8*scale ||
             Math.abs(py-cy)<8*scale || Math.abs(py-(cy+ch))<8*scale)) continue;
           read(px,py,preview && (px<cx || py<cy || px>cx+cw || py>cy+ch) ? 'shaded' : 'clean');
+        }
+        if (markerSize && ['Initial','Refreshed','Restarted','RestartedRefreshed'].includes(stage)) {
+          const mx = Math.floor(sw / 2) + 2 + markerSize / 2;
+          const my = Math.floor(sh / 2) + 2 + markerSize / 2;
+          read(x + (mx - ox + .5) / w * iw, y + (my - oy + .5) / h * ih, 'marker');
         }
         if (preview) {
           read(cx,cy,'handle');

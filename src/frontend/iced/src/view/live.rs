@@ -32,11 +32,15 @@ pub(crate) fn ready_model<'a>(
 }
 
 fn rate_label(rate: &SourceRate) -> String {
-    if rate.numerator % rate.denominator == 0 {
-        format!("{} fps", rate.numerator / rate.denominator)
-    } else {
-        format!("{}/{} fps", rate.numerator, rate.denominator)
+    let fps = f64::from(rate.numerator) / f64::from(rate.denominator);
+    if fps > 0.0 && fps < 0.01 {
+        return "<0.01 fps".into();
     }
+    let rounded = format!("{fps:.2}");
+    format!(
+        "{} fps",
+        rounded.trim_end_matches('0').trim_end_matches('.')
+    )
 }
 
 fn parse_rate(text: &str) -> Option<SourceRate> {
@@ -72,6 +76,7 @@ pub enum Message {
     Model(crate::view::workflow::model_card::Message),
     Source(LiveSource),
     BeginCrop,
+    UndoCrop,
     Crop(crate::generated::LiveGeometryIdentity, CropEdit),
     CancelCrop,
     AnalysisChanged(bool),
@@ -89,6 +94,7 @@ pub enum Message {
 #[derive(Debug, Clone)]
 pub enum Outcome {
     BeginCrop,
+    UndoCrop,
     Apply(crate::generated::LiveCrop),
     CancelCrop,
     Product(crate::view::image_viewer::ProductAction),
@@ -504,7 +510,8 @@ impl Component {
                     .for_source(crate::generated::PresentationSourceKind::Live, 0, None),
             )
         };
-        let mut workspace = column![workspace].spacing(8);
+        let image = workspace;
+        let mut workspace = column![].spacing(8);
         if let Some((_, capture, editor)) = picker {
             workspace = workspace.push(
                 editor.controls(capture, model.live_crop_available(LiveCaptureMode::Editing)),
@@ -515,16 +522,24 @@ impl Component {
             && capture.mode == LiveCaptureMode::Processing
             && !crop_pending
         {
-            workspace = workspace.push(
-                container(
-                    button("Edit region").on_press_maybe(
-                        model
-                            .live_crop_available(LiveCaptureMode::Processing)
-                            .then_some(Message::BeginCrop),
-                    ),
-                )
-                .id("live.crop.begin"),
-            );
+            workspace =
+                workspace.push(
+                    row![
+                        container(
+                            button("Edit crop").on_press_maybe(
+                                model
+                                    .live_crop_available(LiveCaptureMode::Processing)
+                                    .then_some(Message::BeginCrop),
+                            ),
+                        )
+                        .id("live.crop.begin"),
+                        container(button("Undo crop").on_press_maybe(
+                            model.live_undo_available().then_some(Message::UndoCrop)
+                        ))
+                        .id("live.crop.undo")
+                    ]
+                    .spacing(8),
+                );
         }
         if model.live_cancel_available(self.source) || crop_pending {
             workspace = workspace.push(
@@ -538,6 +553,7 @@ impl Component {
                 .id("live.crop.cancel"),
             );
         }
+        workspace = workspace.push(image);
         if !picker_workspace {
             let actions = crate::view::image_viewer::product_actions(
                 crate::generated::FeatureId::Live,
@@ -587,6 +603,7 @@ impl Component {
                 return Ok(None);
             }
             Message::BeginCrop => Outcome::BeginCrop,
+            Message::UndoCrop => Outcome::UndoCrop,
             Message::CancelCrop => Outcome::CancelCrop,
             Message::Crop(identity, edit) => {
                 let Some((editor, state)) = self.editor.as_mut().zip(model.live_snapshot.as_ref())

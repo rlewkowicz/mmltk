@@ -153,6 +153,7 @@ public:
  [[= contracts::reflection::direct::IntentEndpoint{}]] [[nodiscard]] LiveSnapshot Start(LiveStart);
  [[= contracts::reflection::direct::IntentEndpoint{}]] [[nodiscard]] LiveSnapshot BeginCropEdit();
  [[= contracts::reflection::direct::IntentEndpoint{}]] [[nodiscard]] LiveSnapshot ApplyCrop(LiveCrop);
+ [[= contracts::reflection::direct::IntentEndpoint{}]] [[nodiscard]] LiveSnapshot UndoCrop(backend::media::live::LiveGeometryIdentity);
  [[= contracts::reflection::direct::IntentEndpoint{}]] [[nodiscard]] LiveSnapshot CancelCropEdit();
  // CLEANUP-IGNORE: Live Stop is a distinct reflected endpoint with Live-specific cancellation semantics.
  [[= contracts::reflection::direct::IntentEndpoint{}]] [[nodiscard]] LiveSnapshot Stop() noexcept;

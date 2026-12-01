@@ -215,16 +215,6 @@ void check_available_compile_capacity(CompileExecution& execution, std::size_t h
  CHECK(execution.resource_usage().descriptors == held_descriptors);
  CHECK(execution.try_reserve(available));
 }
-std::array<CompileAllowance, 2> require_protected_compile_windows(CompileExecution& execution, std::size_t bytes) {
- using enum detail::CompileWorkspaceWindow;
- std::array<CompileAllowance, 2> leases;
- for (std::size_t index = 0; const auto window : std::array{SharedSource, Compaction}) {
-  auto lease = execution.try_reserve({.bytes = bytes, .supplied_workspace = true, .workspace_window = window});
-  REQUIRE(lease);
-  leases[index++] = std::move(*lease);
- }
- return leases;
-}
 void wait_benchmark_records(BenchmarkCompilePipeline& execution, std::size_t count) {
  const auto deadline = std::chrono::steady_clock::now() + 2s;
  for (;;) {
@@ -2665,13 +2655,13 @@ TEST_CASE("compile admission traces preserve every requested resource in the fla
   .completion_workspace = true,
   .workspace_class = CompileWorkClass::Output,
   .opaque_bytes = maximum - 1,
-  .workspace_window = CompileWorkspaceWindow::Compaction
+  .workspace_window = CompileWorkspaceWindow::SharedSource
  };
  CompileExecutionSnapshot snapshot;
  snapshot.demands.push_back({CompileTaskKind::Header, CompileResourceDenial::ArenaBusy, requested, maximum - 2, maximum - 3});
  const nlohmann::json expected{
   {"kind", 2}, {"denial", 4}, {"requested_bytes", maximum}, {"descriptors", 7}, {"producer", true}, {"cpu_workers", 3}, {"retained_handles", true}, {"continuation_descriptors", 11},
-  {"supplied_workspace", true}, {"completion_workspace", true}, {"work_class", 5}, {"opaque_bytes", maximum - 1}, {"window", 2}, {"resource_epoch", maximum - 2},
+  {"supplied_workspace", true}, {"completion_workspace", true}, {"work_class", 5}, {"opaque_bytes", maximum - 1}, {"window", 1}, {"resource_epoch", maximum - 2},
   {"largest_eligible_extent", maximum - 3}
  };
  std::size_t deliveries = 0;
@@ -3392,8 +3382,8 @@ TEST_CASE("progressive benchmark pixels survive quarantine without decoding reta
  mmltk::testsupport::ScopedTempDir root("progressive-sparse-slots");
  const auto images = root.path() / "images";
  auto membership = cached_two_color_membership(images);
- // Cross a physical block boundary while decoding only the two survivors.
- const auto count = COMPILED_BLOCK_SLOTS + 2;
+ // Cross a pixel run boundary while decoding only the two survivors.
+ const auto count = COMPILED_PIXEL_RUN_SLOTS + 2;
  membership.images.resize(count, EncodedImageRecord{99, 16, 8, 0, 0});
  for (std::size_t slot = 0; slot < membership.images.size(); ++slot) membership.images[slot].source_image_id = slot + 100;
  membership.images.front().source_image_id = 1;
@@ -3425,7 +3415,7 @@ TEST_CASE("progressive benchmark pixels survive quarantine without decoding reta
  CHECK(std::memcmp(actual.image_pixels(count - 1), reference.image_pixels(1), 3 * sizeof(float)) == 0);
  CHECK(fs::file_size(request.output_path) > fs::file_size(expected.output_path));
 }
-TEST_CASE("dynamic fixed slots publish labels before pixels and admit exactly the usable capacity", "[backend][data][benchmark][writer]") {
+TEST_CASE("dynamic indexed slots publish labels before pixels and admit exactly the usable capacity", "[backend][data][benchmark][writer]") {
  mmltk::testsupport::ScopedTempDir root("dynamic-fixed-slots");
  const auto images = root.path() / "images";
  auto split = cached_two_color_membership(images);
@@ -3450,6 +3440,7 @@ TEST_CASE("dynamic fixed slots publish labels before pixels and admit exactly th
  entry.original_height = 8;
  writer.write_labels(first_slot, entry, {{&label, 1}, runs}, 100);
  CHECK_FALSE(writer.image_complete(first_slot));
+ const auto assigned = writer.entry(first_slot);
  const auto label_allocation = writer.allocated_bytes();
  CHECK(label_allocation >= COMPILED_LABEL_CAPACITY);
  CHECK(label_allocation < 2 * COMPILED_LABEL_CAPACITY);
@@ -3492,17 +3483,17 @@ TEST_CASE("dynamic fixed slots publish labels before pixels and admit exactly th
  };
  const auto before_extents = extents();
  const auto occupied = writer.allocated_bytes();
- for (std::uint32_t slot = 1; slot < COMPILED_BLOCK_SLOTS + 1; ++slot) CHECK(writer.allocate_slot({slot + 100, 16, 8, 0, 0}, split.sources[0]) == slot);
+ for (std::uint32_t slot = 1; slot < COMPILED_PIXEL_RUN_SLOTS + 1; ++slot) CHECK(writer.allocate_slot({slot + 100, 16, 8, 0, 0}, split.sources[0]) == slot);
  const auto after_extents = extents();
  INFO("sparse growth extents before=" << before_extents.dump() << " after=" << after_extents.dump());
  CHECK(writer.allocated_bytes() == occupied);
  const EncodedImageRecord second{2, 16, 8, 0, 0};
  const auto second_slot = writer.allocate_slot(second, split.sources[0]);
- CHECK(second_slot == COMPILED_BLOCK_SLOTS + 1);
+ CHECK(second_slot == COMPILED_PIXEL_RUN_SLOTS + 1);
  writer.write_pixel(second_slot, 0);
  const bool trailing_unprepared = GENERATE(false, true);
- const auto final_slots = trailing_unprepared ? COMPILED_BLOCK_SLOTS * 2 + 1 : COMPILED_BLOCK_SLOTS + 2;
- for (std::uint32_t slot = COMPILED_BLOCK_SLOTS + 2; slot < final_slots; ++slot) CHECK(writer.allocate_slot({slot + 100, 16, 8, 0, 0}, split.sources[0]) == slot);
+ const auto final_slots = trailing_unprepared ? COMPILED_PIXEL_RUN_SLOTS * 2 + 1 : COMPILED_PIXEL_RUN_SLOTS + 2;
+ for (std::uint32_t slot = COMPILED_PIXEL_RUN_SLOTS + 2; slot < final_slots; ++slot) CHECK(writer.allocate_slot({slot + 100, 16, 8, 0, 0}, split.sources[0]) == slot);
  split.images = {second, first};
  writer.finish(request);
  const auto source = CompiledDataset::open(request.output_path);
@@ -3511,6 +3502,8 @@ TEST_CASE("dynamic fixed slots publish labels before pixels and admit exactly th
  CHECK(std::ranges::equal(source.eligible_slots(), std::array{first_slot, second_slot}));
  CHECK_THROWS_AS(source.annotations(1), std::out_of_range);
  CHECK(source.image_entry(first_slot).label_bytes == COMPILED_LABEL_CAPACITY);
+ CHECK(source.image_entry(first_slot).label_offset == assigned.label_offset);
+ CHECK(source.image_entry(first_slot).pixel_offset == assigned.pixel_offset);
  REQUIRE(source.image_labels(first_slot).size() == 1);
  CHECK(source.image_labels(first_slot)[0].source_ordinal == 117);
  CHECK(source.instance_rle(first_slot, source.image_labels(first_slot)[0]).size() == run_count);
@@ -10111,10 +10104,10 @@ TEST_CASE("split sealing admits caller metadata and preserves publication on can
     (void)writer.seal(request);
    }());
   }
-  SECTION("cancel during compaction preserves the published generation") {
+  SECTION("cancel during metadata sync preserves the published generation") {
    writer.write_labels(0, benchmark_entry(split.images[0]), {annotations->labels, annotations->runs});
-   request.compaction = [&](std::size_t done, std::size_t) {
-    if (done) cancelled.store(true);
+   request.trace = [&](std::string_view event, const nlohmann::json&) {
+    if (event == "benchmark.split_sync.started") cancelled.store(true);
    };
    CHECK_THROWS(writer.finish(request));
   }
@@ -11499,7 +11492,7 @@ TEST_CASE("deferred continuations classify their bound completion capacity befor
  const auto page = mmltk::common::system::host_page_size();
  std::array<detail::CompileWorkspaceProfile, 6> profiles{};
  profiles[static_cast<std::size_t>(CompileWorkClass::Pixels)] = {page, page * 2};
- auto plan = std::make_shared<detail::CompileWorkspacePlan>(detail::CompileWorkspacePlan::prepare(1, profiles, 0, 0, page * 3));
+ auto plan = std::make_shared<detail::CompileWorkspacePlan>(detail::CompileWorkspacePlan::prepare(1, profiles, 0, page * 3));
  CompileExecution execution(1, {}, {.workspace_plan = plan});
  REQUIRE(execution.workspace_capacity() == page);
  REQUIRE(execution.workspace_capacity(true, CompileWorkClass::Pixels) == page * 2);
@@ -12679,7 +12672,7 @@ TEST_CASE("compile fixed arenas retain pinning while owned label outputs delay r
 TEST_CASE("pinned arena slices exhaust exact capacity and coalesce across non-FIFO release", "[benchmark][pipeline][resources]") {
  using namespace mmltk::backend::data::detail;
  const auto page = mmltk::common::system::host_page_size();
- const auto plan = CompileWorkspacePlan::prepare(1, {}, 0, 0, page * 4);
+ const auto plan = CompileWorkspacePlan::prepare(1, {}, 0, page * 4);
  const std::array nodes{mmltk::common::system::NumaTopology::Capture().permitted_nodes.front()};
  std::size_t releases = 0;
  CompileArenaBank bank(plan, nodes, [&] { ++releases; }, true);
@@ -12808,7 +12801,7 @@ TEST_CASE("ordinary pinned tail is usable without spending protected completion 
  const bool observing = GENERATE(false, true);
  const auto page = mmltk::common::system::host_page_size();
  const std::array<CompileWorkspaceProfile, 1> profiles{{{page, page}}};
- auto plan = std::make_shared<CompileWorkspacePlan>(CompileWorkspacePlan::prepare(1, profiles, page, page, page * 7));
+ auto plan = std::make_shared<CompileWorkspacePlan>(CompileWorkspacePlan::prepare(1, profiles, page, page * 6));
  detail::CompileExecutionObserver observer;
  if (observing) observer = [](std::string_view, const CompileExecutionSnapshot&) {};
  CompileExecution execution(1, {}, {.workspace_plan = plan}, {}, observer);
@@ -12822,17 +12815,15 @@ TEST_CASE("ordinary pinned tail is usable without spending protected completion 
  CHECK_FALSE(execution.try_reserve({.bytes = 1, .supplied_workspace = true, .completion_workspace = true, .workspace_class = CompileWorkClass::Pixels}));
  auto completion = execution.reserve({.bytes = page, .supplied_workspace = true, .completion_workspace = true, .workspace_class = CompileWorkClass::Acquisition});
  auto source = execution.reserve({.bytes = page, .supplied_workspace = true, .workspace_window = CompileWorkspaceWindow::SharedSource});
- auto compaction = execution.reserve({.bytes = page, .supplied_workspace = true, .workspace_window = CompileWorkspaceWindow::Compaction});
  const auto full = execution.snapshot();
  CHECK(full.normal_locked == plan->budget);
  if (observing) {
   CHECK(full.arena.backing_regions == 1);
-  CHECK(full.arena.live_allocations == 5);
+  CHECK(full.arena.live_allocations == 4);
   CHECK(full.arena.occupied_bytes == plan->budget);
   CHECK(full.arena.ordinary_capacity == page * 4);
   CHECK(full.arena.completion_occupied == page);
   CHECK(full.arena.shared_occupied == page);
-  CHECK(full.arena.compaction_occupied == page);
   CHECK(full.arena.unregistered_bytes == 0);
  } else {
   CHECK(full.arena.live_allocations == 0);
@@ -12878,7 +12869,7 @@ TEST_CASE("scheduled admission observations expose resource predicates and reque
 // CLEANUP-IGNORE: Independent arena cases select the same window parameters and page size; their execution and ownership assertions differ.
 TEST_CASE("one exceptional arena finishes its retained lineage and returns to the fixed bank", "[benchmark][pipeline][resources]") {
  using namespace mmltk::backend::data::detail;
- const auto window = GENERATE(CompileWorkspaceWindow::Task, CompileWorkspaceWindow::SharedSource, CompileWorkspaceWindow::Compaction);
+ const auto window = GENERATE(CompileWorkspaceWindow::Task, CompileWorkspaceWindow::SharedSource);
  CAPTURE(window);
  const auto page = mmltk::common::system::host_page_size();
  CompileExecution execution(1, {}, {.transient_bytes = page});
@@ -12998,8 +12989,8 @@ TEST_CASE("protected compile windows remain available to their completion class"
  using namespace mmltk::backend::data::detail;
  const auto page = mmltk::common::system::host_page_size();
  const std::array<CompileWorkspaceProfile, 6> profiles{{{page, page}, {page, page}, {page, page}, {page, page}, {page, page}, {page, page}}};
- auto plan = std::make_shared<CompileWorkspacePlan>(CompileWorkspacePlan::prepare(1, profiles, page, page, page * 9));
- CHECK(plan->protected_bytes == page * 8);
+ auto plan = std::make_shared<CompileWorkspacePlan>(CompileWorkspacePlan::prepare(1, profiles, page, page * 8));
+ CHECK(plan->protected_bytes == page * 7);
  CHECK(plan->contexts == 1);
  CompileExecution execution(1, {}, {.workspace_plan = plan});
  auto normal = execution.reserve({.bytes = page, .supplied_workspace = true});
@@ -13010,8 +13001,7 @@ TEST_CASE("protected compile windows remain available to their completion class"
  CHECK_FALSE(execution.try_reserve({.bytes = page, .supplied_workspace = true, .completion_workspace = true, .workspace_class = CompileWorkClass::Output}));
  auto annotation = execution.reserve({.bytes = page, .supplied_workspace = true, .completion_workspace = true, .workspace_class = CompileWorkClass::Annotations});
  auto shared = execution.reserve({.bytes = page, .supplied_workspace = true, .workspace_window = CompileWorkspaceWindow::SharedSource});
- auto compaction = execution.reserve({.bytes = page, .supplied_workspace = true, .workspace_window = CompileWorkspaceWindow::Compaction});
- CHECK(shared.workspace().data() != compaction.workspace().data());
+ CHECK(shared.workspace().data() != annotation.workspace().data());
  CHECK(execution.snapshot().normal_locked == plan->budget);
 }
 TEST_CASE("a source larger than its reserve waits for ordinary backing without exceptional commitment", "[benchmark][pipeline][resources]") {
@@ -13023,7 +13013,7 @@ TEST_CASE("a source larger than its reserve waits for ordinary backing without e
  std::array<CompileWorkspaceProfile, 6> profiles{};
  profiles[static_cast<std::size_t>(CompileWorkClass::Extraction)].normal_bytes = page * 8;
  profiles[static_cast<std::size_t>(CompileWorkClass::Output)].completion_bytes = page;
- auto plan = std::make_shared<CompileWorkspacePlan>(CompileWorkspacePlan::prepare(1, profiles, page, page, page * 11));
+ auto plan = std::make_shared<CompileWorkspacePlan>(CompileWorkspacePlan::prepare(1, profiles, page, page * 10));
  std::promise<void> parked;
  std::atomic<bool> observed{false};
  std::atomic<unsigned> calls{0};
@@ -13049,7 +13039,8 @@ TEST_CASE("a source larger than its reserve waits for ordinary backing without e
  CHECK(calls == 0);
  CHECK(execution.snapshot().exceptional_reserved == 0);
  // A normal wait leaves unrelated protected work eligible; an oversized drain would block it.
- auto protected_windows = require_protected_compile_windows(execution, page);
+ auto shared_window = execution.try_reserve({.bytes = page, .supplied_workspace = true, .workspace_window = CompileWorkspaceWindow::SharedSource});
+ REQUIRE(shared_window);
  auto completion = execution.try_reserve({.bytes = page, .supplied_workspace = true, .completion_workspace = true, .workspace_class = CompileWorkClass::Output});
  REQUIRE(completion);
  CHECK(execution.resource_usage().bytes == plan->budget);
@@ -13074,18 +13065,18 @@ TEST_CASE("a source larger than its reserve waits for ordinary backing without e
  CHECK(execution.snapshot().physical_retirements == 0);
 }
 // CLEANUP-IGNORE: Independent concurrent-borrow and lane-reassignment cases only share CPU eligibility and page-size setup.
-TEST_CASE("independent source and compaction tasks borrow ordinary arenas simultaneously", "[benchmark][pipeline][resources]") {
+TEST_CASE("independent source and output tasks borrow ordinary arenas simultaneously", "[benchmark][pipeline][resources]") {
  using namespace mmltk::backend::data::detail;
  if (mmltk::common::system::allowed_cpu_set().size() < 2) SKIP("requires two assigned CPUs");
  const auto page = mmltk::common::system::host_page_size();
  const std::array<CompileWorkspaceProfile, 1> profiles{{{page * 8, 0}}};
- auto plan = std::make_shared<CompileWorkspacePlan>(CompileWorkspacePlan::prepare(2, profiles, page, page, page * 18));
- mmltk::testsupport::TestGate source_entered("ordinary source arena"), compaction_entered("ordinary compaction arena");
+ auto plan = std::make_shared<CompileWorkspacePlan>(CompileWorkspacePlan::prepare(2, profiles, page, page * 17));
+ mmltk::testsupport::TestGate source_entered("ordinary source arena"), output_entered("ordinary output arena");
  std::array<std::byte*, 2> addresses{};
  CompileExecution execution(2, {}, {.workspace_plan = plan});
  const mmltk::testsupport::ScopedTestCleanup release([&] {
   source_entered.Release();
-  compaction_entered.Release();
+  output_entered.Release();
  });
  auto source = execution.submit(
   {.kind = CompileTaskKind::Archive,
@@ -13098,30 +13089,31 @@ TEST_CASE("independent source and compaction tasks borrow ordinary arenas simult
   CHECK(allowance.workspace()[0] == std::byte{11});
  },
    .retain_workspace = false});
- auto compaction = execution.submit(
+ auto output = execution.submit(
   {.kind = CompileTaskKind::Output,
-   .resources = {.bytes = page * 8, .supplied_workspace = true, .workspace_window = CompileWorkspaceWindow::Compaction},
+   .resources = {.bytes = page * 8, .supplied_workspace = true, .workspace_window = CompileWorkspaceWindow::Task},
    .work =
     [&](std::size_t, const CompileAllowance& allowance) {
   addresses[1] = allowance.workspace().data();
   addresses[1][0] = std::byte{29};
-  compaction_entered.receipt().ArriveAndWait();
+  output_entered.receipt().ArriveAndWait();
   CHECK(allowance.workspace()[0] == std::byte{29});
  },
    .retain_workspace = false});
  REQUIRE(source_entered.WaitEntered(2s));
- REQUIRE(compaction_entered.WaitEntered(2s));
+ REQUIRE(output_entered.WaitEntered(2s));
  CHECK(addresses[0] != addresses[1]);
  CHECK(execution.snapshot().active == 2);
  CHECK(execution.snapshot().leased == page * 16);
  CHECK(execution.snapshot().exceptional_reserved == 0);
- auto protected_windows = require_protected_compile_windows(execution, page);
+ auto shared_window = execution.try_reserve({.bytes = page, .supplied_workspace = true, .workspace_window = CompileWorkspaceWindow::SharedSource});
+ REQUIRE(shared_window);
  CHECK_FALSE(execution.try_reserve({.bytes = 1, .supplied_workspace = true}));
  source_entered.Release();
- compaction_entered.Release();
+ output_entered.Release();
  source.wait();
- compaction.wait();
- CHECK(execution.snapshot().leased == page * 2);
+ output.wait();
+ CHECK(execution.snapshot().leased == page);
  CHECK(execution.snapshot().normal_locked == plan->budget);
  CHECK(execution.snapshot().exceptional == 0);
 }
@@ -13155,7 +13147,7 @@ TEST_CASE("cancelled oversized admission leaves live output custody and fixed ba
 // CLEANUP-IGNORE: Independent arena cases select the same window parameters and page size; their execution and ownership assertions differ.
 TEST_CASE("exceptional finite descendants partition one pinned extent until last custody", "[benchmark][pipeline][resources]") {
  using namespace mmltk::backend::data::detail;
- const auto window = GENERATE(CompileWorkspaceWindow::Task, CompileWorkspaceWindow::SharedSource, CompileWorkspaceWindow::Compaction);
+ const auto window = GENERATE(CompileWorkspaceWindow::Task, CompileWorkspaceWindow::SharedSource);
  CAPTURE(window);
  // CLEANUP-IGNORE: The explicit page-sized arena and observation callback configure distinct split and exceptional-descendant resource tests.
  const auto page = mmltk::common::system::host_page_size();
@@ -13900,6 +13892,7 @@ TEST_CASE("file output retains pinned labels until physical completion through c
  const mmltk::testsupport::ScopedTestCleanup release([&] { physical.Release(); });
  auto output = files.submit({.work = [&, payload] {
   physical.receipt().ArriveAndWait();
+  storage.assign_record(0, entry);
   storage.labels(0).write(entry, std::move(*payload));
  }});
  REQUIRE(physical.WaitEntered(2s));
@@ -13912,9 +13905,9 @@ TEST_CASE("file output retains pinned labels until physical completion through c
  output.wait();
  files.join();
  CHECK(backing.expired());
- storage.labels(0).settle_ordinals(1, 11, true);
+ storage.labels(0).settle_ordinals(entry, 11, true);
  PackedInstance stored{};
- stage.file().pread_all(&stored, sizeof(stored), storage.layout().label_offset(0));
+ stage.file().pread_all(&stored, sizeof(stored), entry.label_offset);
  CHECK(stored.source_ordinal == 18);
  CHECK((stored.flags & kAnnotationOrdinalIncomplete) != 0);
  storage.prepare_pixels(0);
@@ -13927,11 +13920,13 @@ TEST_CASE("file output retains pinned labels until physical completion through c
  workspace.labels.push_back(label);
  workspace.runs.push_back({0, 1});
  set_annotation_extent(entry, 1, 1, "replacement labels");
- storage.labels(0).write(entry, workspace.release_output());
- stage.file().pread_all(&stored, sizeof(stored), storage.layout().label_offset(0));
+ const auto previous = entry.label_offset;
+ storage.labels(0).append(entry, workspace.release_output());
+ REQUIRE(entry.label_offset > previous);
+ stage.file().pread_all(&stored, sizeof(stored), entry.label_offset);
  CHECK(stored.source_ordinal == 99);
  RLEPair run{};
- stage.file().pread_all(&run, sizeof(run), storage.layout().label_offset(0) + annotation_layout(1, 1).run_offset);
+ stage.file().pread_all(&run, sizeof(run), entry.label_offset + annotation_layout(1, 1).run_offset);
  CHECK(run.start == 0);
  CHECK(run.length == 1);
  CHECK(pixel.data()[0] == 0.75F);
@@ -13942,16 +13937,14 @@ TEST_CASE("split sealing joins a physical peer before propagating failure", "[ba
  const auto output = root.path() / "published.bin";
  write_text(output, "previous generation");
  const auto previous = mmltk::common::io::sha256_file(output);
- const std::array<detail::CompileWorkspaceProfile, 1> profiles{{{COMPILED_COMPACTION_SCRATCH_BYTES, 0}}};
- auto plan = std::make_shared<detail::CompileWorkspacePlan>(detail::CompileWorkspacePlan::prepare(2, profiles, 0, COMPILED_COMPACTION_SCRATCH_BYTES, COMPILED_COMPACTION_SCRATCH_BYTES * 3));
- BenchmarkCompilePipeline pipeline(2, {}, {.workspace_plan = plan});
+ BenchmarkCompilePipeline pipeline(2);
  detail::StorageReservationPool storage(root.path(), {}, &pipeline.storage());
- mmltk::testsupport::TestGate physical("first seal owns its inode and pinned scratch");
+ mmltk::testsupport::TestGate physical("first seal owns its inode");
  std::promise<void> failed;
  fs::path temporary;
  std::atomic<bool> physically_complete{false};
  auto sealing = std::async(std::launch::async, [&] {
-  return seal_benchmark_splits(pipeline, [&](std::size_t split, std::span<std::byte> scratch) -> BenchmarkSealedSplit {
+  return seal_benchmark_splits(pipeline, [&](std::size_t split) -> BenchmarkSealedSplit {
    if (split) {
     if (!physical.WaitEntered(5s)) throw std::runtime_error("first split seal did not enter");
     failed.set_value();
@@ -13960,10 +13953,8 @@ TEST_CASE("split sealing joins a physical peer before propagating failure", "[ba
    auto artifact = detail::StagedArtifact::create(storage, output, 4096, "held split seal");
    temporary = artifact.path();
    artifact.preallocate(4096);
-   scratch.front() = std::byte{37};
    physical.receipt().ArriveAndWait();
-   if (scratch.front() != std::byte{37}) throw std::runtime_error("split scratch custody changed");
-   artifact.file().pwrite_all(scratch.data(), 1, 0);
+   artifact.file().pwrite_all("x", 1, 0);
    artifact.close();
    physically_complete = true;
    return {std::move(artifact), {}};
@@ -14410,7 +14401,7 @@ TEST_CASE("an exceptional archive pixel releases its normal input and quiesces t
  const std::array<CompileWorkspaceProfile, 1> profiles{{{64U << 10, 0}}};
  auto plan = std::make_shared<CompileWorkspacePlan>(
   below_window ? compile_workspace_plan(1, 128, false, 0, 1, BenchmarkEncodedImage::normal_window_bytes)
-               : CompileWorkspacePlan::prepare(1, profiles, BenchmarkEncodedImage::normal_window_bytes, 0, BenchmarkEncodedImage::normal_window_bytes + (64U << 10)));
+               : CompileWorkspacePlan::prepare(1, profiles, BenchmarkEncodedImage::normal_window_bytes, BenchmarkEncodedImage::normal_window_bytes + (64U << 10)));
  const auto header = BenchmarkImageDecoder{}.read_header(jpeg);
  const auto decoder_bytes = BenchmarkArchive::input_requirement(archive, 0).workspace_bytes;
  BenchmarkCompilePipeline pipeline(1, {}, {.workspace_plan = plan});
@@ -14507,7 +14498,7 @@ TEST_CASE("custom archive admission retires decoder and unaccepted input through
  const auto archive_bytes = BenchmarkArchive::input_requirement(archive, 0).workspace_bytes;
  const std::array<CompileWorkspaceProfile, 1> profiles{{{archive_bytes, 0}}};
  auto plan =
-  std::make_shared<CompileWorkspacePlan>(CompileWorkspacePlan::prepare(3, profiles, BenchmarkEncodedImage::normal_window_bytes, 0, BenchmarkEncodedImage::normal_window_bytes + 3 * archive_bytes));
+  std::make_shared<CompileWorkspacePlan>(CompileWorkspacePlan::prepare(3, profiles, BenchmarkEncodedImage::normal_window_bytes, BenchmarkEncodedImage::normal_window_bytes + 3 * archive_bytes));
  BenchmarkCompilePipeline pipeline(3, {}, {.workspace_plan = plan}, {}, trace);
  std::array<CompileAllowance, 2> occupied{
   pipeline.execution().reserve({.bytes = BenchmarkEncodedImage::normal_window_bytes, .supplied_workspace = true, .workspace_window = CompileWorkspaceWindow::SharedSource}),
@@ -15041,7 +15032,7 @@ TEST_CASE("image workspace admission retries fairness and bypasses a larger bloc
  const BenchmarkTraceSink trace = [&](std::string_view event, const nlohmann::json&) {
   if (event == "compile.continuation.rejected" && first_rejection.exchange(false)) rejected.receipt().ArriveAndWait();
  };
- auto plan = std::make_shared<CompileWorkspacePlan>(CompileWorkspacePlan::prepare(1, {}, 0, 0, budget));
+ auto plan = std::make_shared<CompileWorkspacePlan>(CompileWorkspacePlan::prepare(1, {}, 0, budget));
  BenchmarkCompilePipeline pipeline(3, {}, {.transient_bytes = budget, .descriptors = 16, .workspace_plan = plan}, {}, trace);
  auto request = benchmark_write_request(split, root.path() / "result.bin", 8, {}, &pipeline, true);
  request.pixel_preparing = [&](const auto&, auto id) {
@@ -15117,7 +15108,7 @@ TEST_CASE("image continuations keep record custody while sibling slices advance 
  const auto page = mmltk::common::system::host_page_size();
  const auto budget = input == Input::Exceptional ? page : std::size_t{4U << 20};
  // Keep one ordinary physical region; independent admitted slices may share it.
- auto plan = std::make_shared<CompileWorkspacePlan>(CompileWorkspacePlan::prepare(1, {}, input == Input::Retained ? page : 0, 0, budget));
+ auto plan = std::make_shared<CompileWorkspacePlan>(CompileWorkspacePlan::prepare(1, {}, input == Input::Retained ? page : 0, budget));
  mmltk::testsupport::ScopedTempDir root("image-continuation-records");
  const auto images = root.path() / "images";
  auto split = cached_pixel_membership(images, {{1, 16, 8, 0, 0}, {2, 16, 8, 0, 0}});
@@ -15771,7 +15762,7 @@ TEST_CASE("a finite Workspace pass yields to other owners and reaches a fitting 
   if (fields.at("yielded").get<bool>() && first_yield.exchange(false)) peer->notify();
   if (fields.at("header") == 0 && fields.at("workspace") == count && !fields.at("yielded").get<bool>() && first_park.exchange(false)) mmltk::testsupport::release_test_promise(parked);
  }};
- auto plan = std::make_shared<CompileWorkspacePlan>(CompileWorkspacePlan::prepare(1, {}, 0, 0, budget));
+ auto plan = std::make_shared<CompileWorkspacePlan>(CompileWorkspacePlan::prepare(1, {}, 0, budget));
  BenchmarkCompilePipeline pipeline(3, {}, {.transient_bytes = budget, .workspace_plan = plan}, {}, trace);
  BoundBenchmarkWriter fixture(pipeline, benchmark_write_request(split, root.path() / "result.bin", 8, {}, &pipeline, true));
  peer = std::make_unique<CompileExecution::Readiness>(pipeline.execution(), CompileChange::None, [&](CompileExecution::Readiness&, auto) { mmltk::testsupport::release_test_promise(other_owner); });
@@ -15812,7 +15803,7 @@ TEST_CASE("synthetic profile extents obey their input budget before encoding", "
 TEST_CASE("reclamation uses failed dimensions and live promise ancestry", "[benchmark][pipeline][archive][resources]") {
  using namespace mmltk::backend::data::detail;
  const auto page = mmltk::common::system::host_page_size();
- auto plan = std::make_shared<CompileWorkspacePlan>(CompileWorkspacePlan::prepare(1, {}, 0, 0, page * 4));
+ auto plan = std::make_shared<CompileWorkspacePlan>(CompileWorkspacePlan::prepare(1, {}, 0, page * 4));
  CompileExecution execution(1, {}, {.transient_bytes = page * 32, .descriptors = 8, .workspace_plan = plan});
  auto decoder = execution.reserve({.bytes = page, .descriptors = 1});
  auto arena = execution.reserve({.bytes = page * 4, .supplied_workspace = true});
@@ -15925,7 +15916,7 @@ TEST_CASE("forward publication keeps a decoder for arena pressure and wakes for 
  }
  (void)profile_archive_fixture(path, inputs, order);
  const auto page = mmltk::common::system::host_page_size();
- auto plan = std::make_shared<CompileWorkspacePlan>(CompileWorkspacePlan::prepare(1, {}, 4U << 20, 0, (4U << 20) + page));
+ auto plan = std::make_shared<CompileWorkspacePlan>(CompileWorkspacePlan::prepare(1, {}, 4U << 20, (4U << 20) + page));
  mmltk::testsupport::TestGate held("first accepted publication keeps its physical callback");
  std::promise<void> draining, suspended, peers;
  std::atomic<unsigned> published{0}, suspensions{0};

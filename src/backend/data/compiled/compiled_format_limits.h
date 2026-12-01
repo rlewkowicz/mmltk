@@ -9,6 +9,6 @@ inline constexpr std::size_t COMPILED_LABEL_CAPACITY = 121824;
 // Persisted format admission is independent of the current compiler budget.
 inline constexpr std::size_t COMPILED_LABEL_LIMIT = 500000;
 inline constexpr std::size_t COMPILED_CATALOG_LIMIT = 32U * 1024U * 1024U;
-inline constexpr std::size_t COMPILED_BLOCK_SLOTS = 64;
+inline constexpr std::size_t COMPILED_PIXEL_RUN_SLOTS = 64;
 inline constexpr std::size_t COMPILED_METADATA_CAPACITY = 1000000000;
 }  // namespace mmltk::backend::data

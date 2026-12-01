@@ -333,14 +333,14 @@ void exercise_sparse_capacity(const std::string& path, const bool h2d) {
  for (std::size_t slot = 0; slot < entries.size(); ++slot)
   if (slot != 0 && slot != 13) entries[slot] = {};
  const auto catalog = original.source_metadata_bytes().subspan(sizeof(FileHeader));
- const auto layout = compute_file_layout(header.num_slots, header.image_stride, header.max_label_bytes, catalog.size());
+ const auto layout = validate_compiled_file_sections(header, header.total_file_size).layout;
  {
   const auto file = create_compiled_fixture_file(sparse_path, header, catalog);
   file.pwrite_all(entries.data(), layout.index_size, layout.index_offset);
   for (const auto slot : {0U, 13U}) {
-   file.pwrite_all(original.image_pixels(slot), header.image_stride, layout.pixel_offset(slot));
+   file.pwrite_all(original.image_pixels(slot), header.image_stride, entries[slot].pixel_offset);
    const auto payload = original.label_payload(slot);
-   file.pwrite_all(payload.data(), payload.size(), layout.label_offset(slot));
+   file.pwrite_all(payload.data(), payload.size(), entries[slot].label_offset);
   }
  }
  DatasetLoader::Config config;
@@ -554,7 +554,6 @@ void exercise_used_ranges(const std::string& path) {
  const auto source = CompiledDataset::open(path);
  const auto stride = static_cast<std::size_t>(source.header().image_stride);
  const auto pitch = source.header().max_label_bytes;
- const auto layout = compute_file_layout(source.header().num_slots, stride, pitch);
  const std::array reads{CompiledImageRead{1, stride}, CompiledImageRead{13, 0}, CompiledImageRead{13, 2 * stride}};
  std::vector<std::byte> pixels(3 * stride, std::byte{0x5a}), labels(3 * pitch, std::byte{0x5a});
  auto advice = source.used_ranges(reads, pitch, true);
@@ -569,7 +568,7 @@ void exercise_used_ranges(const std::string& path) {
   } else {
    CHECK_FALSE(saw_pixels);
    advised_labels += range->bytes;
-   CHECK(range->source_offset == layout.label_offset(13));
+   CHECK(range->source_offset == source.image_entry(13).label_offset);
   }
  }
  CHECK(advised_pixels == 2 * stride);
@@ -807,8 +806,7 @@ void exercise_roundtrip_transport(const FixtureSpec& fixture, const bool h2d, cu
  size_t next_expected_idx = 0;
  while (direct_loader.next_batch(batch)) {
   REQUIRE(batch.image_indices[0] == next_expected_idx);
-  const bool contiguous = batch.num_images == 1 || (IMAGE_STRIDE % PAGE_SIZE == 0 && batch.image_indices[0] / COMPILED_BLOCK_SLOTS == batch.image_indices[batch.num_images - 1] / COMPILED_BLOCK_SLOTS);
-  REQUIRE((direct_loader.host_images(batch).data() == direct_loader.image_pixels(batch.image_indices[0])) == contiguous);
+  REQUIRE(direct_loader.host_images(batch).data() == direct_loader.image_pixels(batch.image_indices[0]));
   total += batch.num_images;
   for (size_t i = 0; i < batch.num_images; ++i) {
    const uint32_t idx = batch.image_indices[i];
@@ -1318,7 +1316,7 @@ void exercise_used_read_measurements(const std::string& path) {
    std::printf(
     "compiled_used_read_fixture layout=%s order=%s repetitions=%u pixel_bytes=%llu label_bytes=%llu elapsed_ns=%llu used_bytes_per_second=%.0f pixel_copy_calls=%llu prepared_arena_bytes=%zu "
     "resident_metadata_bytes=%zu mapped_apparent_bytes=%zu cache=warm fixture_only=1 production_baseline=unavailable\n",
-    variant == 0 ? "fixed10" : "packed_algorithm_3b1373b9", shuffled ? "shuffled_seed_1729" : "sequential", repetitions, static_cast<unsigned long long>(value.pixels),
+    variant == 0 ? "indexed12" : "packed_algorithm_3b1373b9", shuffled ? "shuffled_seed_1729" : "sequential", repetitions, static_cast<unsigned long long>(value.pixels),
     static_cast<unsigned long long>(value.labels), static_cast<unsigned long long>(value.ns), throughput, static_cast<unsigned long long>(value.copies),
     pixels.capacity() + labels.capacity() + reads.capacity() * sizeof(CompiledImageRead), source.image_entries().size_bytes(),
     variant == 0 ? static_cast<std::size_t>(source.header().total_file_size) : packed->size());
@@ -1489,6 +1487,38 @@ TEST_CASE("empty compiled datasets retain their format admission failure", "[bac
  config.compiled_path = path.string();
  CHECK_THROWS_AS(DatasetLoader(config), std::runtime_error);
 }
+TEST_CASE("a malformed first pixel locator settles every batch request", "[backend][data][roundtrip][admission][cuda]") {
+ const mmltk::testsupport::ScopedTempDir root("loader-locator-failure");
+ const auto path = root.path() / "damaged.bin";
+ const auto layout = compute_file_layout(2, 12);
+ const std::array<std::string, 1> names{"background"};
+ const auto header = make_file_header({2, 1, 1, 3, 0, 12}, names, layout);
+ std::array<ImageEntry, 2> entries;
+ entries.fill({.status = ImageStatus::Eligible, .original_width = 1, .original_height = 1});
+ entries[0].pixel_offset = header.index_offset;
+ entries[1].pixel_offset = layout.dense_pixel_offset(1);
+ const float marker = 0.75F;
+ const auto file = create_compiled_fixture_file(path, header);
+ file.pwrite_all(entries.data(), sizeof(entries), layout.index_offset);
+ file.pwrite_all(&marker, sizeof(marker), entries[1].pixel_offset);
+ const auto source = std::make_shared<const CompiledDataset>(CompiledDataset::open(path));
+ REQUIRE(source->image_pixels(1)[0] == marker);
+ DatasetLoader loader({.compiled_path = path.string(), .source = source, .batch_size = 1, .shuffle = false, .prefetch_factor = 1, .loading = data_loading_options(true)});
+ const char* error = "compiled payload offset or extent is invalid";
+ const auto require_failed_batch = [&] {
+  std::stop_source stop;
+  auto request = std::async(std::launch::async, [&] {
+   Batch batch;
+   if (loader.next_batch(batch, stop.get_token())) loader.release_batch(batch);
+  });
+  const mmltk::testsupport::ScopedTestCleanup cancel([&] { stop.request_stop(); });
+  REQUIRE_THROWS_WITH(mmltk::testsupport::await_test_future(request, "failed locator batch"), error);
+ };
+ SECTION("explicit epoch admission") { REQUIRE_THROWS_WITH(loader.begin_epoch(), error); }
+ SECTION("automatic epoch admission") { require_failed_batch(); }
+ require_failed_batch();
+ CHECK(source->image_pixels(1)[0] == marker);
+}
 TEST_CASE("compiled opening trusts recorded sample metadata and payloads", "[backend][data][roundtrip][admission]") {
  mmltk::testsupport::ScopedTempDir root("compiled-trusted-metadata");
  const auto path = root.path() / "dataset.bin";
@@ -1530,7 +1560,6 @@ TEST_CASE("compiled opening trusts recorded sample metadata and payloads", "[bac
   labels[0].source_category_id = 0;
  }
  if (bad == "flags") labels[1].flags |= 128;
- if (bad == "label span") ++images[1].label_bytes;
  if (bad == "class") labels[1].class_id = 1;
  if (bad == "zero run") runs[0].length = 0;
  if (bad == "overlap") runs[1].start = 0;
@@ -1538,7 +1567,12 @@ TEST_CASE("compiled opening trusts recorded sample metadata and payloads", "[bac
  if (bad == "coverage") runs.push_back({8, 1});
  if (bad == "coverage") set_annotation_extent(images[0], 1, runs.size(), "0");
  if (bad == "inactive metadata") images[1].status = ImageStatus::Inactive;
- const auto layout = compute_file_layout(images.size(), 4U * 4U * 3U * sizeof(float), annotation_layout(1, runs.size()).used_bytes);
+ auto layout = compute_file_layout(images.size(), 4U * 4U * 3U * sizeof(float));
+ for (std::uint32_t slot = 0; slot < images.size(); ++slot) {
+  images[slot].pixel_offset = layout.dense_pixel_offset(slot);
+  layout.assign_labels(images[slot]);
+ }
+ if (bad == "label span") ++images[1].label_bytes;
  auto header = make_file_header({2, 4, 4, 3, 1, 4U * 4U * 3U * sizeof(float)}, names, layout);
  if (bad == "extent") ++header.total_file_size;
  if (bad == "oversized maximum") header.max_label_bytes = COMPILED_LABEL_LIMIT + 8;
@@ -1550,9 +1584,9 @@ TEST_CASE("compiled opening trusts recorded sample metadata and payloads", "[bac
  const auto file = mmltk::common::io::FileHandle::create_output(path.string(), layout.total_size);
  file.pwrite_all(&header, sizeof(header), 0);
  file.pwrite_all(images.data(), sizeof(images), layout.index_offset);
- file.pwrite_all(&labels[0], sizeof(PackedInstance), layout.label_offset(0));
- file.pwrite_all(&labels[1], sizeof(PackedInstance), layout.label_offset(1));
- file.pwrite_all(runs.data(), runs.size() * sizeof(RLEPair), layout.label_offset(0) + annotation_layout(1, runs.size()).run_offset);
+ file.pwrite_all(&labels[0], sizeof(PackedInstance), images[0].label_offset);
+ file.pwrite_all(&labels[1], sizeof(PackedInstance), images[1].label_offset);
+ file.pwrite_all(runs.data(), runs.size() * sizeof(RLEPair), images[0].label_offset + annotation_layout(1, runs.size()).run_offset);
  if (bad != "none" && bad != "incomplete ordinal") {
   const bool invalid_layout = bad == "extent" || bad == "oversized maximum" || bad == "unaligned maximum";
   if (invalid_layout)
@@ -1585,10 +1619,9 @@ TEST_CASE("compiled opening cancels within admission and reuses its workers", "[
  const auto layout = compute_file_layout(count, 12, 0);
  const std::array<std::string, 1> names{"background"};
  const auto header = make_file_header({count, 1, 1, 3, 0, 12}, names, layout);
- const std::vector<ImageEntry> entries(count, {.status = ImageStatus::Eligible, .original_width = 1, .original_height = 1});
- // CLEANUP-IGNORE: The common file creator writes an explicit header before distinct sparse-layout and cancellation admission payloads.
- const auto file = mmltk::common::io::FileHandle::create_output(path.string(), layout.total_size);
- file.pwrite_all(&header, sizeof(header), 0);
+ std::vector<ImageEntry> entries(count, {.status = ImageStatus::Eligible, .original_width = 1, .original_height = 1});
+ for (std::uint32_t slot = 0; slot < count; ++slot) entries[slot].pixel_offset = layout.dense_pixel_offset(slot);
+ const auto file = create_compiled_fixture_file(path, header);
  file.pwrite_all(entries.data(), entries.size() * sizeof(ImageEntry), layout.index_offset);
  WorkerPool pool(3);
  const bool parallel = GENERATE(false, true);
@@ -1614,6 +1647,8 @@ TEST_CASE("compiled opening cancels within admission and reuses its workers", "[
  CHECK(source->label_count() == 0);
  CHECK(source->run_count() == 0);
  CHECK_FALSE(source->masks_available());
+ CHECK(source->pixel_offset(count - 1) == layout.dense_pixel_offset(count - 1));
+ CHECK(source->image_pixels(count - 1)[2] == 0.F);
  CHECK(pool.enqueue([] { return 17; }).get() == 17);
  CHECK_THROWS(CompiledDataset::open_source(path, count - 1, options));
  CHECK_FALSE(CompiledDataset::open_source(root.path() / "absent.bin", count, options).has_value());
@@ -1664,7 +1699,10 @@ TEST_CASE("Directory metadata construction preserves empty masks offsets and pub
    CHECK(present_empty.mask_rle_offset == result.annotations(image).runs.size_bytes());
   }
   for (std::uint32_t image = 0; image < result.image_entries().size(); ++image)
-   CHECK(result.pixel_offset(image) == compute_file_layout(result.header().num_slots, result.header().image_stride, result.header().max_label_bytes).pixel_offset(image));
+   CHECK(result.pixel_offset(image) == result.header().data_offset + image * result.header().image_stride);
+  CHECK(result.image_entry(1).label_offset == 0);
+  CHECK(result.image_entry(2).label_offset == result.image_entry(0).label_offset + result.image_entry(0).label_bytes);
+  CHECK(result.header().index_offset == result.image_entry(2).label_offset + result.image_entry(2).label_bytes);
   const auto bytes = mmltk::testsupport::read_binary_file(compiled_bin_path(fixture));
   if (baseline.empty())
    baseline = bytes;
@@ -1717,11 +1755,12 @@ TEST_CASE("compiled scatter output checks bounded vectors and partial physical w
   CHECK(file.size() == 57);
  }
  SECTION("short label write reports the later physical limit error") {
-  const auto layout = compute_file_layout(1, 12);
+  auto layout = compute_file_layout(1, 12);
   PackedInstance label{};
   label.source_ordinal = 83;
   ImageEntry entry{};
   set_annotation_extent(entry, 1, 0, "short output");
+  layout.assign_labels(entry);
   struct rlimit original{};
   REQUIRE(::getrlimit(RLIMIT_FSIZE, &original) == 0);
   sigset_t blocked{}, previous{};
@@ -1735,13 +1774,13 @@ TEST_CASE("compiled scatter output checks bounded vectors and partial physical w
    (void)::pthread_sigmask(SIG_SETMASK, &previous, nullptr);
   });
   auto limited = original;
-  limited.rlim_cur = static_cast<rlim_t>(layout.label_offset(0) + 17);
+  limited.rlim_cur = static_cast<rlim_t>(entry.label_offset + 17);
   REQUIRE(limited.rlim_cur <= original.rlim_max);
   REQUIRE(::setrlimit(RLIMIT_FSIZE, &limited) == 0);
-  CHECK_THROWS(write_compiled_annotations(file, layout, 0, entry, {{&label, 1}, {}}));
-  CHECK(file.size() == layout.label_offset(0) + 17);
+  CHECK_THROWS(write_compiled_annotations(file, entry, {{&label, 1}, {}}));
+  CHECK(file.size() == entry.label_offset + 17);
   std::array<std::byte, 17> prefix{};
-  file.pread_all(prefix.data(), prefix.size(), layout.label_offset(0));
+  file.pread_all(prefix.data(), prefix.size(), entry.label_offset);
   CHECK(std::memcmp(prefix.data(), &label, prefix.size()) == 0);
  }
 }
@@ -1839,7 +1878,7 @@ TEST_CASE("Torch compiler methods preserve labels catalog and stored geometry", 
 #endif
  }
 }
-TEST_CASE("compiled keypoint catalogs and contiguous payloads survive resize and compaction", "[backend][data][keypoints]") {
+TEST_CASE("compiled keypoint catalogs and contiguous payloads survive resize and indexed publication", "[backend][data][keypoints]") {
  const mmltk::testsupport::ScopedTempDir root("compiled-keypoints");
  FixtureSpec fixture{.root_dir = root.path().string(), .width = 64, .height = 48, .num_images = 2};
  create_keypoint_dataset(fixture);
@@ -1850,9 +1889,9 @@ TEST_CASE("compiled keypoint catalogs and contiguous payloads survive resize and
  const auto plan = DatasetCompiler::prepare(config, {fixture.split});
  DatasetCompiler::compile(plan, 0);
  const auto source = CompiledDataset::open(compiled_bin_path(fixture));
- REQUIRE(source.header().version == 11);
+ REQUIRE(source.header().version == FORMAT_VERSION);
  REQUIRE(source.header().catalog_version == 1);
- CHECK(source.source_header().version == 11);
+ CHECK(source.source_header().version == FORMAT_VERSION);
  CHECK(source.source_metadata_bytes().size() == sizeof(FileHeader) + source.source_header().catalog_bytes);
  auto malformed_header = source.source_header();
  malformed_header.catalog_version = 2;
@@ -1916,25 +1955,26 @@ TEST_CASE("compiled keypoint catalogs and contiguous payloads survive resize and
  }
  CHECK_THROWS(annotation_view(entry, payload, source.class_catalog().get()));
 }
-TEST_CASE("format ten admission retains exact header identity and eight-bit foreground endpoints", "[backend][data][keypoints][compatibility]") {
- const mmltk::testsupport::ScopedTempDir root("compiled-format-ten");
+TEST_CASE("indexed datasets retain exact header identity and eight-bit foreground endpoints", "[backend][data][keypoints][admission]") {
+ const mmltk::testsupport::ScopedTempDir root("compiled-class-endpoints");
  std::vector<std::string> names;
  for (int index = 0; index != 256; ++index) names.push_back("class-" + std::to_string(index));
- const auto layout = compute_file_layout(1, 12, 120);
- auto header = make_file_header({1, 1, 1, 3, 2, 12}, names, layout);
- header.version = 10;
- const auto path = root.path() / "legacy.bin";
- const auto file = mmltk::common::io::FileHandle::create_output(path.string(), layout.total_size);
+ auto layout = compute_file_layout(1, 12);
+ const auto path = root.path() / "indexed.bin";
  std::array<PackedInstance, 2> labels{};
  labels[1].class_id = 255;
  for (auto& label : labels) label.bbox_x2 = label.bbox_y2 = 1;
  ImageEntry entry{.status = ImageStatus::Eligible, .original_width = 1, .original_height = 1};
- set_annotation_extent(entry, labels.size(), 0, "legacy");
+ set_annotation_extent(entry, labels.size(), 0, "endpoints");
+ entry.pixel_offset = layout.dense_pixel_offset(0);
+ layout.assign_labels(entry);
+ auto header = make_file_header({1, 1, 1, 3, 2, 12}, names, layout);
+ const auto file = mmltk::common::io::FileHandle::create_output(path.string(), layout.total_size);
  file.pwrite_all(&header, sizeof(header), 0);
  file.pwrite_all(&entry, sizeof(entry), layout.index_offset);
- write_compiled_annotations(file, layout, 0, entry, {labels, {}});
+ write_compiled_annotations(file, entry, {labels, {}});
  const auto source = CompiledDataset::open(path);
- CHECK(source.header().version == 11);
+ CHECK(source.header().version == FORMAT_VERSION);
  CHECK(std::memcmp(&source.source_header(), &header, sizeof(header)) == 0);
  CHECK(source.source_metadata_bytes().size() == sizeof(FileHeader));
  CHECK(std::memcmp(source.source_metadata_bytes().data(), &header, sizeof(header)) == 0);

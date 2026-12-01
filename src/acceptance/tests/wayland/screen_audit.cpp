@@ -496,7 +496,11 @@ void ScreenAudit::consume(const Json& record) {
     model_failure_ = "sampled screen revision was committed twice";
   }
  } else if (event == "live.screen.portal_authorized") {
-  REQUIRE(authorized_.is_null());
+  if (!authorized_.is_null()) {
+   const auto previous = portal_evidence(true);
+   previous_portals_.push_back({{"portal", previous.at("portal")}, {"closed", previous.at("closed")}});
+   closed_ = nullptr;
+  }
   authorized_ = record;
  } else if (event == "live.screen.portal_closed") {
   REQUIRE(closed_.is_null());
@@ -586,7 +590,7 @@ Json ScreenAudit::portal_evidence(bool consented) const {
  REQUIRE(closed_.at("connection_closed") == true);
  REQUIRE(authorized_.is_null() == !consented);
  if (consented) REQUIRE(authorized_.at("session_path") == closed_.at("session_path"));
- return {{"portal", authorized_}, {"closed", closed_}};
+ return {{"portal", authorized_}, {"closed", closed_}, {"previous", previous_portals_}};
 }
 auto ScreenAudit::join_failure(const SurfaceAudit& surfaces, bool analysis) const -> std::string_view {
  if (!model_failure_.empty()) return model_failure_;
@@ -635,6 +639,8 @@ void ScreenAudit::check(std::string_view profile, const std::filesystem::path& a
   }
  }
  const auto portal = portal_evidence(!permission);
+ REQUIRE(previous_portals_.size() == (full ? 1U : 0U));
+ if (full) REQUIRE(scalar(previous_portals_.front().at("portal"), "session") != scalar(authorized_, "session"));
  const auto failure = join_failure(surfaces, analysis);
  INFO(failure);
  REQUIRE(failure.empty());
@@ -655,7 +661,10 @@ void ScreenAudit::check(std::string_view profile, const std::filesystem::path& a
   const auto input = scalar(draw, "input");
   const auto physical = publications_.at(input);
   const auto& source = inputs_.at(physical);
-  REQUIRE(portal.at("portal").at("session") == physical.first);
+  const bool restarted =
+   stage == "Restarted" || stage == "RestartedRefreshed" || stage == "RestartedApplied" || stage == "Retained" || stage == "RawAnnotation" || stage == "Upscale" || stage == "DerivedAnnotation";
+  const auto& authorization = full && !restarted ? previous_portals_.front().at("portal") : portal.at("portal");
+  REQUIRE(authorization.at("session") == physical.first);
   const auto& delivered = delivered_.at({physical.first, scalar(source, "sequence")});
   const auto& negotiated = negotiated_.at({physical.first, scalar(delivered, "format_epoch")});
   const auto transport = source.at("transport").get<std::string>();
@@ -691,13 +700,19 @@ void ScreenAudit::check(std::string_view profile, const std::filesystem::path& a
     REQUIRE(y < sampled[1] + sampled[3]);
     const auto kind = sample[2].get<std::string>();
     ++counts[kind];
-    const auto bgr = monitor.pixel(x, y);
+    const auto marker_x = draw.at("extent")[0].get<unsigned>() / 2 + 2;
+    const auto marker_y = draw.at("extent")[1].get<unsigned>() / 2 + 2;
+    const bool marker = monitor.sequence_marker && x >= marker_x && x < marker_x + monitor.marker_size && y >= marker_y && y < marker_y + monitor.marker_size;
+    const auto bgr = marker ? backend::media::capture::test_support::MonitorPattern::marker_color(scalar(delivered, "producer_sequence")) : monitor.pixel(x, y);
     REQUIRE(sample[6] == 255);
     for (unsigned channel = 0; channel < 3; ++channel) {
      const auto actual = sample[3 + channel].get<int>();
      const int expected = bgr[2 - channel];
      CAPTURE(x, y, kind, channel, expected, actual);
-     if (kind == "handle")
+     if (kind == "marker") {
+      REQUIRE(marker);
+      REQUIRE(std::abs(actual - expected) <= 1);
+     } else if (kind == "handle")
       REQUIRE(actual >= 245);
      else if (kind == "shaded") {
       const double srgb = expected / 255.;
@@ -718,6 +733,7 @@ void ScreenAudit::check(std::string_view profile, const std::filesystem::path& a
     }
    }
    REQUIRE(counts["clean"] > 0);
+   if (full && (stage == "Initial" || stage == "Refreshed" || stage == "Restarted" || stage == "RestartedRefreshed")) REQUIRE(counts["marker"] == 1);
    if (preview) {
     REQUIRE(counts["handle"] == 2);
     REQUIRE(counts["shaded"] > 0);
@@ -755,8 +771,8 @@ void ScreenAudit::check(std::string_view profile, const std::filesystem::path& a
  }
  if (full)
   expected.insert(
-   {"Moved", "Edge", "Corner", "Width", "Typed", "Reset", "EditingApplied", "Resized", "ChangedDraft", "Cancelled", "Leaving", "Navigated", "Retained", "RawAnnotation", "Upscale",
-    "DerivedAnnotation"});
+   {"Refreshed", "Moved", "Edge", "Corner", "Centered", "Width", "Typed", "Reset", "Undone", "EditingApplied", "Resized", "ChangedDraft", "Cancelled", "Leaving", "Navigated", "Restarted",
+    "RestartedRefreshed", "RestartedApplied", "Retained", "RawAnnotation", "Upscale", "DerivedAnnotation"});
  REQUIRE(stages == expected);
  if (full) {
   REQUIRE(annotation_opens_.size() == 2);
@@ -845,6 +861,6 @@ void ScreenAudit::check(std::string_view profile, const std::filesystem::path& a
   append_acceptance_record(acceptance_log,
    {{"event", "acceptance.screen.cold"}, {"rate", {monitor.rate.numerator, monitor.rate.denominator}}, {"allocations", allocations_}, {"first_gpu", first_ready_}, {"providers", providers}});
  }
- if (full) REQUIRE(transports == std::set<std::string>{"shm"});
+ if (full) REQUIRE(transports == std::set<std::string>{fixture.dma ? "dma-buf" : "shm"});
 }
 }  // namespace mmltk::acceptance::wayland

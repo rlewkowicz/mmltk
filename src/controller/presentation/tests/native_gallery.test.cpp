@@ -69,16 +69,23 @@ void check_labels(const std::span<const ExploreLabel> actual, const std::span<co
 // CUDA rendering, cache ownership and runtime publication in the test path.
 void write_gallery_artifact(const std::filesystem::path& path, const float red, const std::uint32_t mask_start, const std::uint32_t count = 203U, const std::uint32_t classes = 1U) {
  namespace data = mmltk::backend::data;
- const auto layout = data::compute_file_layout(count, 8U * 8U * 3U * sizeof(float), data::annotation_layout(1, 1).used_bytes);
+ auto layout = data::compute_file_layout(count, 8U * 8U * 3U * sizeof(float));
+ std::vector<data::ImageEntry> entries(count);
  std::vector<std::string> names;
  for (std::uint32_t category = 0; category < classes; ++category) names.push_back("object" + std::to_string(category));
- const auto header = data::make_file_header({count, 8U, 8U, 3U, 1U, layout.image_stride}, names, layout);
- const auto output = data::testsupport::create_compiled_fixture_file(path, header);
  for (std::uint32_t index = 0; index < count; ++index) {
-  data::ImageEntry entry{};
+  auto& entry = entries[index];
   entry.status = data::ImageStatus::Eligible;
   entry.original_width = entry.original_height = 8;
   data::set_annotation_extent(entry, 1, 1, std::to_string(index));
+  entry.pixel_offset = layout.dense_pixel_offset(index);
+  layout.assign_labels(entry);
+ }
+ const auto header = data::make_file_header({count, 8U, 8U, 3U, 1U, layout.image_stride}, names, layout);
+ const auto output = data::testsupport::create_compiled_fixture_file(path, header);
+ output.pwrite_all(entries.data(), layout.index_size, layout.index_offset);
+ for (std::uint32_t index = 0; index < count; ++index) {
+  const auto& entry = entries[index];
   const data::PackedInstance label{
    .class_id = 0, .flags = data::kAnnotationMask, .bbox_x1 = 1, .bbox_y1 = 1, .bbox_x2 = 7, .bbox_y2 = 7, .mask_rle_offset = 0, .mask_rle_pairs = 1, .original_area = 4
   };
@@ -88,9 +95,8 @@ void write_gallery_artifact(const std::filesystem::path& path, const float red, 
    pixels[pixel] = red;
    pixels[64 + pixel] = static_cast<float>(index) / 255.F;
   }
-  output.pwrite_all(&entry, sizeof(entry), layout.index_offset + index * sizeof(entry));
-  output.pwrite_all(pixels.data(), sizeof(pixels), layout.pixel_offset(index));
-  data::write_compiled_annotations(output, layout, index, entry, {{&label, 1}, {&run, 1}});
+  output.pwrite_all(pixels.data(), sizeof(pixels), entry.pixel_offset);
+  data::write_compiled_annotations(output, entry, {{&label, 1}, {&run, 1}});
  }
 }
 struct GalleryEvidence final {

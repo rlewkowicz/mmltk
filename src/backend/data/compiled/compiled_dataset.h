@@ -48,9 +48,8 @@ public:
  [[nodiscard]] const std::filesystem::path& path() const noexcept;
  [[nodiscard]] const mmltk::backend::data::FileHeader& header() const noexcept;
  // Exact source bytes remain authoritative for versioned complete-session identity.
- [[nodiscard]] const FileHeader& source_header() const noexcept { return source_header_; }
+ [[nodiscard]] const FileHeader& source_header() const noexcept { return header_; }
  // Header plus the versioned catalog, borrowed from this immutable mapping.
- // Format 10 is exactly its original header; format 11 also binds joint meaning.
  [[nodiscard]] std::span<const std::byte> source_metadata_bytes() const noexcept;
  [[nodiscard]] std::span<const std::string> class_names() const noexcept;
  [[nodiscard]] const std::shared_ptr<const catalog::ClassCatalog>& class_catalog() const noexcept { return catalog_; }
@@ -64,7 +63,7 @@ public:
  [[nodiscard]] std::size_t run_count() const noexcept { return run_count_; }
  [[nodiscard]] ImageAnnotations annotations(std::uint32_t slot) const;
  [[nodiscard]] std::span<const std::byte> label_payload(std::uint32_t slot) const;
- [[nodiscard]] std::size_t pixel_offset(std::uint32_t slot) const { return layout_.pixel_offset(slot); }
+ [[nodiscard]] std::size_t pixel_offset(std::uint32_t slot) const { return layout_.checked_pixel_offset(image_entry(slot)); }
  [[nodiscard]] bool masks_available() const;
  [[nodiscard]] const mmltk::backend::data::ImageEntry& image_entry(std::uint32_t compiled_index) const;
  [[nodiscard]] std::span<const mmltk::backend::data::PackedInstance> image_labels(std::uint32_t compiled_index) const;
@@ -113,7 +112,6 @@ private:
  std::filesystem::path path_;
  mmltk::common::io::MappedFile mapping_;
  mmltk::backend::data::FileHeader header_{};
- FileHeader source_header_{};
  std::vector<ImageEntry> image_entries_;
  FileLayout layout_;
  std::size_t label_count_ = 0, run_count_ = 0;

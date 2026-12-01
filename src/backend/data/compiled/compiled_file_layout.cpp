@@ -76,39 +76,61 @@ ImageAnnotations annotation_view(const ImageEntry& entry, std::span<const std::b
  result.validate_joints(schema);
  return result;
 }
-FileLayout compute_file_layout(uint32_t slots, size_t stride, size_t label_capacity, size_t catalog_bytes) {
- FileLayout layout;
- layout.num_slots = slots;
- layout.image_stride = stride;
+void FileLayout::set_slot_count(std::uint32_t count) {
+ const auto bytes = checked_multiply(size_t{count}, sizeof(ImageEntry), "compiled index overflow");
+ if (bytes > COMPILED_METADATA_CAPACITY) throw std::runtime_error("compiled resident metadata exceeds 1000000000 bytes");
+ const auto end = checked_add(index_offset, bytes, "compiled file extent overflow");
+ (void)checked_cast<off_t>(end, "compiled file exceeds native offset representation");
+ num_slots = count;
+ index_size = bytes;
+ total_size = end;
+}
+size_t FileLayout::reserve_extent(size_t bytes, size_t alignment) {
+ const auto start = compiled_align_up(index_offset, alignment);
+ const auto end = compiled_align_up(checked_add(start, bytes, "compiled payload extent overflow"), sizeof(RLEPair));
+ const auto total = checked_add(end, index_size, "compiled file extent overflow");
+ (void)checked_cast<off_t>(total, "compiled file exceeds native offset representation");
+ index_offset = end;
+ total_size = total;
+ return start;
+}
+FileLayout compute_file_layout(uint32_t slots, size_t stride, size_t catalog_bytes) {
  if (!stride || stride % sizeof(float)) throw std::invalid_argument("invalid compiled pixel stride");
- if (label_capacity > COMPILED_LABEL_LIMIT || label_capacity % sizeof(RLEPair)) throw std::invalid_argument("invalid compiled label capacity");
- layout.pixel_pitch = compiled_align_up(stride, PAGE_SIZE);
- layout.label_capacity = label_capacity;
- layout.label_pitch = compiled_align_up(label_capacity, PAGE_SIZE);
- layout.pixel_block_bytes = checked_multiply(COMPILED_BLOCK_SLOTS, layout.pixel_pitch, "compiled pixel block overflow");
- layout.block_bytes =
-  compiled_align_up(checked_multiply(COMPILED_BLOCK_SLOTS, checked_add(layout.pixel_pitch, layout.label_pitch, "compiled slot extent overflow"), "compiled block overflow"), HUGE_PAGE_SIZE);
  if (catalog_bytes > COMPILED_CATALOG_LIMIT) throw std::runtime_error("compiled catalog exceeds byte limit");
+ FileLayout layout;
+ layout.image_stride = stride;
  layout.catalog_bytes = catalog_bytes;
  layout.data_offset = compiled_align_up(checked_add(sizeof(FileHeader), catalog_bytes, "compiled metadata overflow"), HUGE_PAGE_SIZE);
- layout.index_size = checked_multiply(size_t{slots}, sizeof(ImageEntry), "compiled index overflow");
- if (layout.index_size > COMPILED_METADATA_CAPACITY) throw std::runtime_error("compiled resident metadata exceeds 1000000000 bytes");
- const auto blocks = layout.block_count();
- layout.index_offset = layout.block_offset(blocks);
- layout.total_size = checked_add(layout.index_offset, layout.index_size, "compiled file extent overflow");
- (void)checked_cast<off_t>(layout.total_size, "compiled file exceeds native offset representation");
+ layout.index_offset = layout.data_offset;
+ layout.set_slot_count(slots);
+ (void)layout.reserve_extent(checked_multiply(size_t{slots}, stride, "compiled dense pixels overflow"), PAGE_SIZE);
  return layout;
 }
-size_t FileLayout::block_offset(size_t block) const { return checked_add(data_offset, checked_multiply(block, block_bytes, "compiled block offset overflow"), "compiled data offset overflow"); }
-size_t FileLayout::pixel_offset(uint32_t slot) const {
- if (slot >= num_slots) throw std::out_of_range("compiled pixel slot");
- return checked_add(block_offset(slot / COMPILED_BLOCK_SLOTS), checked_multiply(size_t{slot} % COMPILED_BLOCK_SLOTS, pixel_pitch, "compiled pixel offset overflow"), "compiled pixel extent overflow");
+size_t FileLayout::dense_pixel_offset(uint32_t slot) const {
+ if (slot >= num_slots) throw std::out_of_range("compiled dense pixel slot");
+ return checked_add(data_offset, checked_multiply(size_t{slot}, image_stride, "compiled pixel offset overflow"), "compiled pixel extent overflow");
 }
-size_t FileLayout::label_offset(uint32_t slot) const {
- if (slot >= num_slots) throw std::out_of_range("compiled label slot");
- const auto prefix = pixel_block_bytes;
- return checked_add(checked_add(block_offset(slot / COMPILED_BLOCK_SLOTS), prefix, "compiled label base overflow"),
-  checked_multiply(size_t{slot} % COMPILED_BLOCK_SLOTS, label_pitch, "compiled label offset overflow"), "compiled label extent overflow");
+void FileLayout::assign_labels(ImageEntry& entry) {
+ if (entry.label_bytes > COMPILED_LABEL_LIMIT || entry.label_bytes % sizeof(RLEPair)) throw std::invalid_argument("invalid compiled label extent");
+ entry.label_offset = entry.label_bytes ? reserve_extent(entry.label_bytes, sizeof(RLEPair)) : 0;
+ max_label_bytes = std::max(max_label_bytes, size_t{entry.label_bytes});
+}
+void FileLayout::check_data_extent(std::uint64_t offset, size_t bytes, size_t alignment) const {
+ if (offset % alignment || offset < data_offset || offset > index_offset || bytes > index_offset - offset) throw std::runtime_error("compiled payload offset or extent is invalid");
+}
+size_t FileLayout::checked_pixel_offset(const ImageEntry& entry) const {
+ check_data_extent(entry.pixel_offset, image_stride, alignof(float));
+ return entry.pixel_offset;
+}
+size_t FileLayout::checked_label_offset(const ImageEntry& entry) const {
+ if (entry.label_bytes > max_label_bytes) throw std::runtime_error("compiled label payload exceeds recorded maximum");
+ if (entry.label_bytes % sizeof(RLEPair)) throw std::runtime_error("unaligned compiled label extent");
+ if (!entry.label_bytes) {
+  if (entry.label_offset) throw std::runtime_error("empty compiled labels have a nonzero offset");
+  return 0;
+ }
+ check_data_extent(entry.label_offset, entry.label_bytes, sizeof(RLEPair));
+ return entry.label_offset;
 }
 FileHeader make_file_header(const FileHeaderInputs& inputs, std::span<const std::string> classes, const FileLayout& layout) {
  FileHeader header{};
@@ -124,7 +146,7 @@ FileHeader make_file_header(const FileHeaderInputs& inputs, std::span<const std:
  header.channels = inputs.channels;
  header.num_classes = checked_cast<uint32_t>(classes.size(), "too many classes for file header");
  header.max_instances_per_image = inputs.max_instances_per_image;
- header.max_label_bytes = checked_cast<uint32_t>(layout.label_capacity, "compiled maximum label size overflow");
+ header.max_label_bytes = checked_cast<uint32_t>(layout.max_label_bytes, "compiled maximum label size overflow");
  header.index_offset = layout.index_offset;
  header.data_offset = layout.data_offset;
  header.total_file_size = layout.total_size;

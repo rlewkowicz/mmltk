@@ -1853,7 +1853,7 @@ for (const revision of [2, 3]) test(`active compile resize presents current nati
 test('screen canvas evidence retains source coordinates and expires with its GPU draw', t => {
   const f = canvasFixture(t, true);
   const control = 'live.crop.preview', image = [20,30,128,96], crop = [50,45,80,64];
-  const facts = [0,1024,768,0,0,1024,768,1,1,160,96];
+  const facts = [0,1024,768,0,0,1024,768,1,1,160,96,8];
   const revision = 2n ** 53n + 1n, previous = revision - 1n;
   const key = `selected draw ${revision}`;
   const fields = `{"session":${revision+1n},"input":${previous},"product":${revision},"presentation":${revision+2n},"coordinates":${revision+3n},"graphics":{"frame_revision":${revision}}}`;
@@ -1903,12 +1903,12 @@ test('screen canvas evidence retains source coordinates and expires with its GPU
   const record = f.reports.find(r => r.event === 'integration.screen.draw');
   assert.ok(f.lines.at(-1).includes(fields.slice(1,-1)));
   assert.equal(f.allocations.copies,2);
-  assert.deepEqual(new Set(record.samples.map(p => p[2])),new Set(['clean','shaded','handle']));
+  assert.deepEqual(new Set(record.samples.map(p => p[2])),new Set(['clean','shaded','marker','handle']));
   for (const [x,y] of record.samples) assert.ok(x>=0 && y>=0 && x<1024 && y<768);
 
   for (const [boxes,joints] of [[[],[40,328,56,344]],[[0,320,160,640],[]]]) {
     browser.mmltkIntegrationScreenPixels(browser.mmltkIntegrationProbe(control),
-      key,'Center',fields,[1,1024,768,192,64,640,640,1,0,160,96],image,crop,
+      key,'Center',fields,[1,1024,768,192,64,640,640,1,0,160,96,0],image,crop,
       boxes,joints,false,(...outcome) => outcomes.push(outcome));
     f.flushFrames();
     assert.equal(outcomes.pop()[0],'observed');

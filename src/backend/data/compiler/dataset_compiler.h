@@ -29,14 +29,12 @@ enum class CompileTaskKind : std::uint8_t;
 struct CompileExecutionSnapshot;
 struct CompilePixelObservation;
 }  // namespace detail
-struct CompiledCompactionObservation;
 // Optional effect-only observations. Callbacks never govern slot identity or admission.
 struct DirectoryCompileObservation {
  void* context = nullptr;
  void (*task)(void*, detail::CompileTaskKind, std::uint32_t, bool completed) = nullptr;
  void (*execution)(void*, std::string_view, const detail::CompileExecutionSnapshot&) = nullptr;
  void (*pixel)(void*, std::uint32_t, const detail::CompilePixelObservation&) = nullptr;
- void (*compaction)(void*, const CompiledCompactionObservation&) = nullptr;
  detail::CompileExecutionObservationDemand execution_demand = detail::CompileExecutionObservationDemand::all();
 };
 namespace compiler_internal {
@@ -52,7 +50,6 @@ struct CompileProgress {
  DatasetCompileTracks tracks{};
  size_t active_workers = 0;
  std::uint64_t dropped_instances = 0;
- std::size_t compacted_bytes = 0, compaction_bytes = 0;
 };
 struct ProgressEstimate final {
  std::uint64_t remaining_seconds = 0U;
@@ -90,7 +87,7 @@ private:
  void begin_pixel_worker() noexcept;
  void end_pixel_worker() noexcept;
  void enter_syncing() noexcept;
- void compacting(std::size_t done, std::size_t total) noexcept;
+ void enter_finalizing() noexcept;
  void enter_publishing() noexcept;
  void set_dropped_instances(std::uint64_t count) noexcept;
  [[nodiscard]] CompileProgress snapshot(DatasetCompilePhase phase) const noexcept;
@@ -98,7 +95,6 @@ private:
  void publish_counter(bool boundary = false) noexcept;
  StageProgress labels_;
  StageProgress pixels_;
- std::atomic<std::size_t> compacted_bytes_{0U}, compaction_bytes_{0U};
  std::atomic<size_t> num_images_{0U};
  std::atomic<DatasetCompilePhase> phase_{DatasetCompilePhase::Planning};
  std::atomic<std::uint64_t> dropped_instances_{0U};

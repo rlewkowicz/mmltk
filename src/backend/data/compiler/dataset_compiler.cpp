@@ -104,13 +104,6 @@ CompileProgress CompileTelemetry::snapshot(DatasetCompilePhase phase) const noex
   };
  };
  if (phase == DatasetCompilePhase::Planning) { return progress(0U); }
- if (phase == DatasetCompilePhase::Compacting) {
-  auto value = progress(label_done + pixel_done);
-  value.compacted_bytes = compacted_bytes_.load(std::memory_order_relaxed);
-  value.compaction_bytes = compaction_bytes_.load(std::memory_order_relaxed);
-  value.active_workers = 1;
-  return value;
- }
  if (phase == DatasetCompilePhase::Syncing || phase == DatasetCompilePhase::Publishing) {
   CompileProgress complete = progress(total);
   complete.active_workers = 0U;
@@ -123,8 +116,6 @@ void CompileTelemetry::reset(const size_t num_images) noexcept {
  labels_.active_workers.store(0U, std::memory_order_relaxed);
  pixels_.done.store(0U, std::memory_order_relaxed);
  pixels_.active_workers.store(0U, std::memory_order_relaxed);
- compacted_bytes_.store(0U, std::memory_order_relaxed);
- compaction_bytes_.store(0U, std::memory_order_relaxed);
  dropped_instances_.store(0U, std::memory_order_relaxed);
  num_images_.store(num_images, std::memory_order_relaxed);
  const Clock::duration::rep started_at_rep = now_().time_since_epoch().count();
@@ -146,13 +137,7 @@ void CompileTelemetry::end_label_worker() noexcept { labels_.active_workers.fetc
 void CompileTelemetry::begin_pixel_worker() noexcept { pixels_.active_workers.fetch_add(1U, std::memory_order_relaxed); }
 void CompileTelemetry::end_pixel_worker() noexcept { pixels_.active_workers.fetch_sub(1U, std::memory_order_relaxed); }
 void CompileTelemetry::enter_syncing() noexcept { publish_semantic(DatasetCompilePhase::Syncing); }
-void CompileTelemetry::compacting(std::size_t done, std::size_t total) noexcept {
- const std::lock_guard lock(publication_mutex_);
- compacted_bytes_.store(done, std::memory_order_relaxed);
- compaction_bytes_.store(total, std::memory_order_relaxed);
- phase_.store(DatasetCompilePhase::Compacting, std::memory_order_relaxed);
- if (delivery_) delivery_->changed(done == 0 || done == total ? DeliveryMode::Boundary : DeliveryMode::Dirty);
-}
+void CompileTelemetry::enter_finalizing() noexcept { publish_semantic(DatasetCompilePhase::Finalizing); }
 void CompileTelemetry::enter_publishing() noexcept { publish_semantic(DatasetCompilePhase::Publishing); }
 void CompileTelemetry::set_dropped_instances(const std::uint64_t count) noexcept {
  dropped_instances_.store(count, std::memory_order_relaxed);
@@ -237,7 +222,7 @@ void DatasetCompiler::compile(const DatasetCompilePlan& plan, const size_t split
  FileLayout layout;
  {
   mmltk::common::logging::ScopedProfile layout_profile{"compiler.compute_file_layout"};
-  layout = compute_file_layout(num_images, image_stride, effective_config.max_label_bytes, catalog_bytes.size());
+  layout = compute_file_layout(num_images, image_stride, catalog_bytes.size());
  }
  mmltk::common::logging::debug([&](spdlog::logger& log) {
   log.debug("[compile] Pixel layout: pixel_offset={} ({:.1f} MB aligned), pixels={:.2f} GB", layout.data_offset, static_cast<double>(layout.data_offset) / (1024.0 * 1024.0),
@@ -269,26 +254,13 @@ void DatasetCompiler::compile(const DatasetCompilePlan& plan, const size_t split
  compiler_internal::check_compilation_cancelled(cancellation);
  files.join();
  storage.quiesce();
- auto compaction = execution.reserve(
-  {.bytes = COMPILED_COMPACTION_SCRATCH_BYTES,
-   .supplied_workspace = true,
-   .completion_workspace = true,
-   .workspace_class = detail::CompileWorkClass::Output,
-   .workspace_window = detail::CompileWorkspaceWindow::Compaction});
+ layout = storage.layout();
+ if (telemetry) telemetry->enter_finalizing();
  files
   .submit(
    {.work =
      [&] {
-  layout = compact_compiled_file(fd, layout, label_blocks.index, cancellation,
-   telemetry ? CompiledCompactionProgress{[&](std::size_t done, std::size_t total) { telemetry->compacting(done, total); }} : CompiledCompactionProgress{},
-   CompiledStorageMutation::for_artifact(staged), compaction.workspace(),
-   effective_config.observation && effective_config.observation->compaction
-    ? CompiledCompactionObserver{[&](const auto& value) { effective_config.observation->compaction(effective_config.observation->context, value); }}
-    : CompiledCompactionObserver{});
   mmltk::common::logging::debug([&](spdlog::logger& log) { log.debug("[compile] Layout: total={:.2f} GB", static_cast<double>(layout.total_size) / (1024.0 * 1024.0 * 1024.0)); });
-  staged.allocate_range(0, compiled_align_up(sizeof(FileHeader) + catalog_bytes.size(), PAGE_SIZE));
-  staged.allocate_range(layout.index_offset, compiled_align_up(layout.index_size, PAGE_SIZE));
-  staged.resize_sparse(layout.total_size);
   const FileHeader header = make_file_header(
    FileHeaderInputs{
     num_images,
@@ -300,19 +272,16 @@ void DatasetCompiler::compile(const DatasetCompilePlan& plan, const size_t split
     effective_config.resize_mode,
    },
    class_catalog.names(), layout);
-  validate_compiled_header(header);
   compiler_internal::check_compilation_cancelled(cancellation);
-  compiler_internal::write_metadata_blocks(fd, layout, header, catalog_bytes, label_blocks, cancellation);
+  storage.write_metadata(header, catalog_bytes, label_blocks.index, cancellation);
   compiler_internal::check_compilation_cancelled(cancellation);
   if (telemetry != nullptr) { telemetry->enter_syncing(); }
   fd.sync_data();
   compiler_internal::check_compilation_cancelled(cancellation);
-  const FileHeader staged_header = read_compiled_header(fd);
-  (void)validate_compiled_file_sections(staged_header, fd.size());
+  verify_compiled_metadata(fd, header, catalog_bytes);
   staged.close();
  }})
   .wait();
- compaction = {};
  compiler_internal::check_compilation_cancelled(cancellation);
  if (telemetry != nullptr) {
   telemetry->enter_publishing();

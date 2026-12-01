@@ -25,11 +25,9 @@ std::expected<CompiledDataset, std::error_code> CompiledDataset::try_open(
  store.mapping_ = std::move(*mapping);
  if (store.mapping_.size() < sizeof(mmltk::backend::data::FileHeader)) { throw std::runtime_error("compiled dataset is smaller than its header"); }
  std::memcpy(&store.header_, store.mapping_.data(), sizeof(store.header_));
- if (store.header_.num_images > image_limit) { throw std::runtime_error("compiled dataset exceeds the caller image limit"); }
  const mmltk::backend::data::CompiledFileSections sections = mmltk::backend::data::validate_compiled_file_sections(store.header_, store.mapping_.size());
+ if (store.header_.num_images > image_limit) throw std::runtime_error("compiled dataset exceeds the caller image limit");
  store.layout_ = sections.layout;
- store.source_header_ = store.header_;
- store.header_.version = FORMAT_VERSION;
  const int advice = access == AccessPattern::Normal ? MADV_NORMAL : access == AccessPattern::Sequential ? MADV_SEQUENTIAL : MADV_RANDOM;
  store.mapping_.advise_aligned_range(store.layout_.data_offset, store.layout_.index_offset - store.layout_.data_offset, advice);
  store.image_entries_.resize(store.header_.num_slots);
@@ -79,7 +77,7 @@ const std::filesystem::path& CompiledDataset::path() const noexcept { return pat
 const mmltk::backend::data::FileHeader& CompiledDataset::header() const noexcept { return header_; }
 std::span<const std::byte> CompiledDataset::source_metadata_bytes() const noexcept {
  if (!catalog_) return {};
- return {reinterpret_cast<const std::byte*>(mapping_.data()), sizeof(FileHeader) + source_header_.catalog_bytes};
+ return {reinterpret_cast<const std::byte*>(mapping_.data()), sizeof(FileHeader) + header_.catalog_bytes};
 }
 std::span<const std::string> CompiledDataset::class_names() const noexcept { return catalog_ ? catalog_->names() : std::span<const std::string>{}; }
 std::span<const mmltk::backend::data::ImageEntry> CompiledDataset::image_entries() const noexcept { return image_entries_; }
@@ -97,15 +95,14 @@ const ImageEntry& CompiledDataset::image_entry(std::uint32_t slot) const {
 }
 std::span<const std::byte> CompiledDataset::label_payload(std::uint32_t slot) const {
  const auto& entry = image_entry(slot);
- if (entry.label_bytes > header_.max_label_bytes) throw std::runtime_error("compiled label payload exceeds recorded maximum");
- return {reinterpret_cast<const std::byte*>(mapping_.data() + layout_.label_offset(slot)), entry.label_bytes};
+ const auto offset = layout_.checked_label_offset(entry);
+ return {reinterpret_cast<const std::byte*>(mapping_.data() + offset), entry.label_bytes};
 }
 ImageAnnotations CompiledDataset::annotations(std::uint32_t slot) const { return annotation_view(image_entry(slot), label_payload(slot), catalog_.get()); }
 std::span<const PackedInstance> CompiledDataset::image_labels(std::uint32_t slot) const { return annotations(slot).labels; }
 std::span<const RLEPair> CompiledDataset::instance_rle(std::uint32_t slot, const PackedInstance& instance) const { return annotations(slot).instance_rle(instance); }
 const float* CompiledDataset::image_pixels(std::uint32_t slot) const {
- (void)image_entry(slot);
- return reinterpret_cast<const float*>(mapping_.data() + layout_.pixel_offset(slot));
+ return reinterpret_cast<const float*>(mapping_.data() + pixel_offset(slot));
 }
 mmltk::backend::imaging::resample::ImageResizeGeometry CompiledDataset::geometry(const std::uint32_t compiled_index) const {
  const mmltk::backend::data::ImageEntry& entry = image_entry(compiled_index);
@@ -138,7 +135,12 @@ void CompiledDataset::UsedRangeCursor::normalize() {
    continue;
   }
   const auto& entry = source_->image_entry(reads_[image_].index);
-  if ((section_ == ReadSection::Labels && entry.label_bytes == 0) || (advice_ && offset_ == 0 && image_ != 0 && reads_[image_ - 1].index == reads_[image_].index)) {
+  if (section_ == ReadSection::Labels && entry.label_bytes == 0) {
+   (void)source_->layout_.checked_label_offset(entry);
+   ++image_;
+   continue;
+  }
+  if (advice_ && offset_ == 0 && image_ != 0 && reads_[image_ - 1].index == reads_[image_].index) {
    ++image_;
    continue;
   }
@@ -151,11 +153,13 @@ std::optional<CompiledDataset::UsedRange> CompiledDataset::UsedRangeCursor::next
  while (source_) {
   const auto& read = reads_[image_];
   const bool labels = section_ == ReadSection::Labels;
-  const auto size = labels ? source_->image_entry(read.index).label_bytes : source_->layout_.image_stride;
-  const auto source_offset = (labels ? source_->layout_.label_offset(read.index) : source_->layout_.pixel_offset(read.index)) + offset_;
-  const auto destination_offset =
-   (labels ? mmltk::common::math::checked_multiply(read.destination_offset / source_->layout_.image_stride, label_pitch_, "compiled label destination overflow") : read.destination_offset) + offset_;
-  if (result && (result->section != section_ || result->source_offset + result->bytes != source_offset || (!advice_ && result->destination_offset + result->bytes != destination_offset))) break;
+  const auto& entry = source_->image_entry(read.index);
+  const auto size = labels ? entry.label_bytes : source_->layout_.image_stride;
+  if (labels && size > label_pitch_) throw std::out_of_range("compiled labels exceed destination pitch");
+  const auto source_offset = (labels ? source_->layout_.checked_label_offset(entry) : source_->layout_.checked_pixel_offset(entry)) + offset_;
+  const auto destination_offset = common::math::checked_add(
+   labels ? mmltk::common::math::checked_multiply(read.destination_offset / source_->layout_.image_stride, label_pitch_, "compiled label destination overflow") : read.destination_offset, offset_, "compiled read destination overflow");
+  if (result && (result->section != section_ || result->source_offset + result->bytes != source_offset || (!advice_ && (result->destination_offset > destination_offset || destination_offset - result->destination_offset != result->bytes)))) break;
   const auto bytes = std::min(size - offset_, limit - (result ? result->bytes : 0U));
   if (result)
    result->bytes += bytes;
@@ -171,10 +175,11 @@ std::optional<CompiledDataset::UsedRange> CompiledDataset::UsedRangeCursor::next
  }
  return result;
 }
-void CompiledDataset::prepare_range(const UsedRange& range, bool prefault) const { mapping_.advise_aligned_range(range.source_offset, range.bytes, prefault ? MADV_POPULATE_READ : MADV_WILLNEED); }
+void CompiledDataset::prepare_range(const UsedRange& range, bool prefault) const { layout_.check_data_extent(range.source_offset, range.bytes, 1); mapping_.advise_aligned_range(range.source_offset, range.bytes, prefault ? MADV_POPULATE_READ : MADV_WILLNEED); }
 void CompiledDataset::gather_range(const UsedRange& range, const ImageDestination destination) const {
  if (!destination.write) throw std::invalid_argument("compiled image destination has no writer");
- if (range.source_offset > mapping_.size() || range.bytes > mapping_.size() - range.source_offset || range.destination_offset > destination.capacity ||
+ layout_.check_data_extent(range.source_offset, range.bytes, 1);
+ if (range.destination_offset > destination.capacity ||
      range.bytes > destination.capacity - range.destination_offset)
   throw std::out_of_range("compiled read exceeds source or destination");
  destination.write(destination.context, range.destination_offset, {reinterpret_cast<const std::byte*>(mapping_.data() + range.source_offset), range.bytes});

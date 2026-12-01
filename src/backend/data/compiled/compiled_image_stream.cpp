@@ -665,7 +665,8 @@ void CompiledImageStream::read_slot(const std::size_t index) noexcept {
  try {
   if (!current.cancelled.load(std::memory_order_acquire) && (!current.observer.before || current.observer.before(current.observer.context, index))) {
    // All physical order and range metadata are ready before touching labels.
-   if (!std::ranges::is_sorted(current.reads, {}, &CompiledImageRead::index)) std::ranges::sort(current.reads, {}, &CompiledImageRead::index);
+   const auto pixel_offset = [&](const CompiledImageRead& read) { return source.pixel_offset(read.index); };
+   if (!std::ranges::is_sorted(current.reads, {}, pixel_offset)) std::ranges::sort(current.reads, {}, pixel_offset);
    const auto labels = current.annotations.empty() ? std::optional<std::size_t>{} : current.label_pitch;
    current.cursor = source.used_ranges(current.reads, labels);
    current.preparation = source.used_ranges(current.reads, labels, true);

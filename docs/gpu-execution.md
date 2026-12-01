@@ -178,7 +178,9 @@ separately. [Live controls](gui-interaction.md#live-capture-and-analysis) · [Ar
 
 PipeWire negotiates packed BGR/RGB formats, including formats with alpha or
 padding. It offers DMA-BUF format/modifier pairs supported by the selected Live
-device, followed by shared memory. Each process callback drains up to the
+device, followed by shared memory. An unresolved modifier choice waits for the
+producer's selected format on the capture worker; it does not restart negotiation
+or block application input. Each process callback drains up to the
 source buffer limit, returns superseded buffers and applies the arrival cap to
 the newest valid candidate. A borrowed frame stays readable while newer buffers
 arrive. Both transfer paths sample the visible rectangle in its negotiated
@@ -230,6 +232,15 @@ keep reading that pair through later frames, crop edits and model replacement.
 [Processing](../src/backend/media/live/live_processing.cpp) · [Analyzer](../src/backend/media/live/live_analyzer_worker.cpp) · [Compositor](../src/backend/media/live/live_compositor.cpp)
 
 The Native provider uses the same RF-DETR inference lane as prediction.
+All three engines prepare Live crops with one GPU bilinear stretch from pitched
+BGR bytes to planar RGB floats in `[0,1]`, using half-pixel centers and clamped
+edges (`align_corners=false`). The shared batch preprocessor applies RGB ImageNet
+normalization without augmentation. Model-sized input storage persists across
+frames. Boxes, keypoints and masks map directly back to the full crop; preprocessing
+adds no letterbox padding. This matches prediction's video resize convention and
+Stretch dataset geometry; compiled datasets can select other resize methods.
+[Input conversion](../src/backend/imaging/raster/image_operations.cu) · [Provider](../src/backend/models/rfdetr/inference/rfdetr_analysis_provider.cpp) · [Normalization](../src/backend/models/rfdetr/core/gpu_batch_preprocessor.cpp)
+
 Native, ONNX and TensorRT use shared code to deliver selected boxes, classes,
 confidences, mask planes and named keypoints into caller-owned storage.
 The lane retains its engine and stream across frames. Reusable output slots

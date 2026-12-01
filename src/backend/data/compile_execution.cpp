@@ -720,7 +720,6 @@ struct CompileExecution::Impl {
    const auto& plan = admission->arenas->plan();
    result.protected_workspace = plan.protected_bytes;
    result.shared_workspace = plan.shared_bytes;
-   result.compaction_workspace = plan.compaction_bytes;
   }
   result.admitted = admitted;
   result.completed = completed;
@@ -1144,7 +1143,7 @@ CompileExecution::CompileExecution(std::size_t workers, std::span<const int> eli
  }
  if (state.record_limit < workers) throw std::invalid_argument("compile record capacity is smaller than its CPU grant");
  state.admission->cpu_capacity = workers;
- const auto workspace_plan = limits.workspace_plan ? *limits.workspace_plan : CompileWorkspacePlan::prepare(workers, {}, 0, 0, limits.transient_bytes);
+ const auto workspace_plan = limits.workspace_plan ? *limits.workspace_plan : CompileWorkspacePlan::prepare(workers, {}, 0, limits.transient_bytes);
  state.admission->target = limits.transient_bytes ? limits.transient_bytes : workspace_plan.budget;
  std::vector<int> nodes;
  nodes.reserve(workers);

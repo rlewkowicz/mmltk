@@ -17,6 +17,7 @@ use crate::view::workspace::STABLE_ID as WORKSPACE;
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) enum Check {
     Initial,
+    Refreshed,
     Center,
     Native,
     Onnx,
@@ -26,16 +27,21 @@ pub(crate) enum Check {
     Moved,
     Edge,
     Corner,
+    Centered,
     Width,
     Typed,
     Reset,
     Applied,
+    Undone,
     EditingApplied,
     Resized,
     ChangedDraft,
     Cancelled,
     Leaving,
     Navigated,
+    Restarted,
+    RestartedRefreshed,
+    RestartedApplied,
     Retained,
     RawAnnotation,
     Upscale,
@@ -64,10 +70,14 @@ impl Check {
         matches!(
             self,
             Self::Initial
+                | Self::Refreshed
+                | Self::Restarted
+                | Self::RestartedRefreshed
                 | Self::Reopened
                 | Self::Moved
                 | Self::Edge
                 | Self::Corner
+                | Self::Centered
                 | Self::Width
                 | Self::Typed
                 | Self::Reset
@@ -106,6 +116,8 @@ pub(crate) enum Stage {
     Field(Check),
     FieldPending(Check),
     Reset(Check),
+    Center,
+    Undo,
     Apply,
     Cancel(Check),
     Leave,
@@ -132,6 +144,8 @@ pub(in crate::integration_control) struct State {
     live_frame: Option<VisualFrame>,
     derived: Option<VisualFrame>,
     reset_done: bool,
+    restarted: bool,
+    refresh_after: u64,
     after_measurement: Option<Stage>,
     retries: u8,
     expected_open: Option<AnnotationOpen>,
@@ -263,9 +277,14 @@ impl State {
             Stage::Initial if permission && model.live_stop_available() => {
                 next(driver, Stage::AwaitFixture(0))
             }
-            Stage::Initial if !permission && model.live_preview_matches() => {
-                next(driver, Stage::Reveal(Check::Initial))
-            }
+            Stage::Initial if !permission && model.live_preview_matches() => next(
+                driver,
+                Stage::Reveal(if self.restarted {
+                    Check::Restarted
+                } else {
+                    Check::Initial
+                }),
+            ),
             Stage::FixtureReady if dma => {
                 if let Some(after) = self.after_measurement.take() {
                     next(driver, after)
@@ -394,6 +413,14 @@ impl State {
                     if check.preview() && !model.live_preview_for(drawn, image) {
                         return Task::none();
                     }
+                    if matches!(check, Check::Refreshed | Check::RestartedRefreshed)
+                        && image.frame.revision <= self.refresh_after
+                    {
+                        return Task::none();
+                    }
+                    if matches!(check, Check::Initial | Check::Restarted) {
+                        self.refresh_after = image.frame.revision + 16;
+                    }
                     if !check.preview() && capture.sampled != state.capture.committed {
                         return Task::none();
                     }
@@ -455,9 +482,7 @@ impl State {
                         driver.fail("Crop edit changed the sharing session");
                         return Task::none();
                     }
-                    if check.engine().is_some() {
-                        self.sampling_generation = image.modelgeneration;
-                    }
+                    self.sampling_generation = image.modelgeneration;
                     self.session = capture.identity.session;
                     self.coordinates = capture.identity.generation;
                     self.extent = [capture.sourceextent.width, capture.sourceextent.height];
@@ -524,7 +549,7 @@ impl State {
                             return Task::none();
                         }
                         let default = region(&state.capture.defaultcrop);
-                        if check == Check::Initial {
+                        if matches!(check, Check::Initial | Check::Restarted) {
                             let [w, h] = self.extent;
                             let width = w.min(640).min(state.capture.maximumcrop.width);
                             let height = h.min(640).min(state.capture.maximumcrop.height);
@@ -592,6 +617,7 @@ impl State {
                     check.preview() as u8 as f64,
                     receipt.bounds.width as f64,
                     receipt.bounds.height as f64,
+                    if full { 8.0 } else { 0.0 },
                 ];
                 let rect = surface::physical_bounds(self.rect, receipt.scale);
                 let image = receipt.image;
@@ -676,6 +702,12 @@ impl State {
                 },
             ),
             Stage::Reset(_) => control(widgets, driver, "live.crop.reset"),
+            Stage::Center => control(widgets, driver, "live.crop.center"),
+            Stage::Undo if model.live_undo_available() => {
+                self.expected =
+                    region(live.unwrap().capture.previouscrop.as_ref().unwrap()).map(|v| v as f32);
+                control(widgets, driver, "live.crop.undo")
+            }
             Stage::Apply if model.live_crop_available(LiveCaptureMode::Editing) => {
                 control(widgets, driver, "live.crop.apply")
             }
@@ -703,7 +735,11 @@ impl State {
                     0,
                     0,
                 );
-                if full {
+                if full && !self.restarted {
+                    self.restarted = true;
+                    self.session = 0;
+                    next(driver, Stage::Start)
+                } else if full {
                     next(driver, Stage::Reveal(Check::Retained))
                 } else {
                     driver.advance_to(Phase::Complete)
@@ -884,7 +920,17 @@ impl State {
             | Stage::Begin(check)
             | Stage::Cancel(check)
             | Stage::Receiver(check) => Stage::Reveal(check),
-            Stage::Apply => Stage::Reveal(Check::Applied),
+            Stage::Center => {
+                self.expected[0] = ((self.extent[0] - self.expected[2] as u32) / 2) as f32;
+                self.expected[1] = ((self.extent[1] - self.expected[3] as u32) / 2) as f32;
+                Stage::Reveal(Check::Centered)
+            }
+            Stage::Undo => Stage::Reveal(Check::Undone),
+            Stage::Apply => Stage::Reveal(if self.restarted {
+                Check::RestartedApplied
+            } else {
+                Check::Applied
+            }),
             Stage::Leave => Stage::Return,
             Stage::Return => Stage::Reveal(Check::Navigated),
             Stage::AfterRaw => Stage::Receiver(Check::Upscale),
@@ -969,14 +1015,16 @@ impl State {
             }
         }
         driver.phase = phase(match check {
-            Check::Initial => Stage::Cancel(Check::Center),
+            Check::Initial if full => Stage::Reveal(Check::Refreshed),
+            Check::Initial | Check::Refreshed => Stage::Cancel(Check::Center),
             Check::Center => Stage::Begin(Check::Reopened),
             Check::Reopened if !full => Stage::Apply,
             Check::Reopened => Stage::Drag(Check::Moved),
             Check::Moved if self.reset_done => Stage::Field(Check::Width),
             Check::Moved => Stage::Drag(Check::Edge),
             Check::Edge => Stage::Drag(Check::Corner),
-            Check::Corner => Stage::Field(Check::Width),
+            Check::Corner => Stage::Center,
+            Check::Centered => Stage::Field(Check::Width),
             Check::Reset => {
                 self.reset_done = true;
                 Stage::Drag(Check::Moved)
@@ -988,7 +1036,9 @@ impl State {
                 Stage::ToggleMasks(false)
             }
             Check::MaskOff => Stage::Stop,
-            Check::Applied if full || driver.viewer_scenario == "live-screen-host" => {
+            Check::Applied if full => Stage::Undo,
+            Check::Undone => Stage::Engine(Check::Native),
+            Check::Applied if driver.viewer_scenario == "live-screen-host" => {
                 Stage::Engine(Check::Native)
             }
             Check::Native if full => Stage::Rate(true),
@@ -1006,6 +1056,9 @@ impl State {
             Check::Cancelled => Stage::Begin(Check::Leaving),
             Check::Leaving => Stage::Leave,
             Check::Navigated => Stage::Stop,
+            Check::Restarted => Stage::Reveal(Check::RestartedRefreshed),
+            Check::RestartedRefreshed => Stage::Apply,
+            Check::RestartedApplied => Stage::Stop,
             Check::Retained => Stage::Receiver(Check::RawAnnotation),
             Check::RawAnnotation => Stage::AfterRaw,
             Check::Upscale => Stage::Receiver(Check::DerivedAnnotation),

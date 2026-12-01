@@ -480,10 +480,10 @@ SourceCompileCount append_source_plan(BenchmarkCompilePipeline& execution, const
  const auto stride = common_math::checked_multiply<std::size_t>(
   common_math::checked_multiply<std::size_t>(resolution, resolution, "benchmark output resolution overflow"), 3U * sizeof(float), "benchmark image stride overflow");
  const auto layout = compute_file_layout(common_math::checked_cast<std::uint32_t>(images, "benchmark image count overflow"), stride);
- const auto pixels = common_math::checked_multiply(images, static_cast<std::uint64_t>(layout.pixel_pitch), "benchmark occupied pixels overflow");
+ const auto pixels = common_math::checked_multiply(images, static_cast<std::uint64_t>(layout.image_stride), "benchmark occupied pixels overflow");
  const auto labels = common_math::checked_add(common_math::checked_multiply(boxes, sizeof(PackedInstance), "benchmark label estimate overflow"),
   common_math::checked_multiply(mask_rle_pairs, sizeof(RLEPair), "benchmark run estimate overflow"), "benchmark annotation estimate overflow");
- const auto padding = common_math::checked_multiply(images, std::uint64_t{PAGE_SIZE + sizeof(RLEPair)}, "benchmark label page estimate overflow");
+ const auto padding = common_math::checked_multiply(images, std::uint64_t{sizeof(RLEPair) - 1}, "benchmark label page estimate overflow");
  return common_math::checked_add(common_math::checked_add(pixels, labels, "benchmark occupied estimate overflow"),
   common_math::checked_add(padding, static_cast<std::uint64_t>(layout.index_size + sizeof(FileHeader) + PAGE_SIZE), "benchmark metadata estimate overflow"), "benchmark output estimate overflow");
 }
@@ -611,7 +611,6 @@ void compile_coconut_sources(const BenchmarkCompilerConfig& config, const Benchm
    config.perceptual_downscale, config.resize_mode, config.resize_method, image_opened, {}, &pipeline
   };
   result.trace = trace;
-  if (progress.pixel_observer_enabled()) result.compaction = [&, val = split.name == "val"](std::size_t done, std::size_t total) { progress.compacting(val ? 1U : 0U, done, total); };
   return result;
  };
  BenchmarkSplitWriter train_writer(request(train), true), validation_writer(request(validation), true);
@@ -902,11 +901,12 @@ void compile_coconut_sources(const BenchmarkCompilerConfig& config, const Benchm
    rejected_objects = common_math::checked_add(rejected_objects, count, "COCONut rejection count overflow");
  }
  progress.rejected(rejected_objects, omitted.size());
- auto sealed_splits = seal_benchmark_splits(pipeline, [&](std::size_t i, std::span<std::byte> scratch) {
+ progress.phase(DatasetCompilePhase::Finalizing, 0, 2);
+ auto sealed_splits = seal_benchmark_splits(pipeline, [&](std::size_t i) {
   auto seal_request = request(i ? validation : train);
-  seal_request.compaction_scratch = scratch;
   return (i ? validation_writer : train_writer).seal_slots(seal_request, selected[i]);
  });
+ progress.phase(DatasetCompilePhase::Finalizing, 2, 2);
  progress.phase(DatasetCompilePhase::Syncing, 0, 3);
  for (auto& sealed : sealed_splits) sealed.artifact.publish(sealed.info.path, cancellation, detail::StagedArtifact::Publication::DurableReplace, false);
  progress.phase(DatasetCompilePhase::Syncing, 1, 3);
@@ -1782,18 +1782,18 @@ void benchmark_internal::compile_benchmark_recipe(BenchmarkCompilerConfig config
    BenchmarkWriteRequest{
     validation, staging_dir / "val.bin", config.resolution, config.num_workers, compile_cpus, false, cancel_requested, {}, config.perceptual_downscale, config.resize_mode, config.resize_method
    });
-  auto sealed_splits = seal_benchmark_splits(pipeline, [&](std::size_t i, std::span<std::byte> scratch) {
+  progress.phase(DatasetCompilePhase::Finalizing, 0, 2);
+  auto sealed_splits = seal_benchmark_splits(pipeline, [&](std::size_t i) {
    auto& product = i == 0 ? train : validation;
    auto& writer = i == 0 ? train_writer : validation_writer;
    BenchmarkWriteRequest seal_request{
     product, staging_dir / (i == 0 ? "train.bin" : "val.bin"), config.resolution, config.num_workers, compile_cpus, false, cancel_requested, {}, config.perceptual_downscale, config.resize_mode,
     config.resize_method
    };
-   if (progress.pixel_observer_enabled()) seal_request.compaction = [&, i](std::size_t done, std::size_t total) { progress.compacting(i, done, total); };
    seal_request.trace = trace;
-   seal_request.compaction_scratch = scratch;
    return writer.seal(seal_request);
   });
+  progress.phase(DatasetCompilePhase::Finalizing, 2, 2);
   for (auto& sealed : sealed_splits) sealed.artifact.publish(sealed.info.path, cancel_requested, detail::StagedArtifact::Publication::DurableReplace, false);
   progress.activity("Finalizing rejected and quarantined records");
   std::ranges::sort(quarantined);

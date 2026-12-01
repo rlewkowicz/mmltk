@@ -30,6 +30,9 @@ capture::Status LiveCaptureFacts::check(const LiveCropCommand& command) const {
     return {capture::StatusCode::kInvalidArgument, "Live crop is stale or outside the admitted bounds"};
   } else if constexpr (std::same_as<T, BeginLiveCrop>) {
    if (mode != LiveCaptureMode::Processing) return {capture::StatusCode::kNotReady, "Live crop editor cannot open in the current capture state"};
+  } else if constexpr (std::same_as<T, UndoLiveCrop>) {
+   if (mode != LiveCaptureMode::Processing || identity != value.identity || !previous_crop)
+    return {capture::StatusCode::kNotReady, "No previous crop is available for this monitor"};
   } else
    static_assert(std::same_as<T, CancelLiveCrop>);
   return {};
@@ -59,6 +62,7 @@ bool LiveScreenRegion::observe(const capture::ScreenGeometry& source) {
  facts_.source_extent = bounds;
  facts_.maximum_crop = maximum;
  facts_.default_crop = centered;
+ facts_.previous_crop.reset();
  mapping_ = source;
  return true;
 }
@@ -68,8 +72,12 @@ capture::Status LiveScreenRegion::edit(const LiveCropCommand& command) {
   if constexpr (std::same_as<T, BeginLiveCrop>) {
    facts_.mode = LiveCaptureMode::Editing;
   } else if constexpr (std::same_as<T, LiveCrop>) {
+   if (facts_.committed != value.region) facts_.previous_crop = facts_.committed;
    facts_.committed = value.region;
    facts_.mode = LiveCaptureMode::Processing;
+  } else if constexpr (std::same_as<T, UndoLiveCrop>) {
+   facts_.committed = *facts_.previous_crop;
+   facts_.previous_crop.reset();
   } else {
    static_assert(std::same_as<T, CancelLiveCrop>);
    if (mapping_)

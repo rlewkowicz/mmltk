@@ -1,5 +1,4 @@
 #pragma once
-#include "src/frameworks/reflection/reflected_field_policy.h"
 #include <memory>
 #include <array>
 #include <cmath>
@@ -42,10 +41,10 @@ struct CompiledDatasetInfo {
 };
 inline void validate_compiled_header(const FileHeader& header) {
  if (header.magic != MAGIC) { throw std::runtime_error("Bad magic in compiled file"); }
- if (header.version != FORMAT_VERSION && header.version != 10) {
+ if (header.version != FORMAT_VERSION) {
   throw std::runtime_error("compiled dataset format " + std::to_string(header.version) + " is unsupported; expected format " + std::to_string(FORMAT_VERSION) + "; recompile the dataset");
  }
- if ((header.version == 10 && (header.catalog_version || header.catalog_bytes)) || (header.catalog_version != 0 && header.catalog_version != 1) ||
+ if ((header.catalog_version != 0 && header.catalog_version != 1) ||
      ((header.catalog_version == 0) != (header.catalog_bytes == 0)) || header.catalog_bytes > COMPILED_CATALOG_LIMIT)
   throw std::runtime_error("invalid compiled catalog region");
  if (!std::ranges::all_of(header._reserved, [](std::uint8_t value) { return value == 0U; })) throw std::runtime_error("compiled header reserved fields are invalid");
@@ -85,10 +84,26 @@ inline void throw_if_compiled_validation_cancelled(const size_t index, mmltk::co
 }
 inline CompiledFileSections validate_compiled_file_sections(const FileHeader& header, size_t file_size) {
  validate_compiled_header(header);
- const auto layout = compute_file_layout(header.num_slots, mmltk::common::math::checked_cast<size_t>(header.image_stride, "image stride overflow"), header.max_label_bytes, header.catalog_bytes);
- if (header.total_file_size != file_size || header.total_file_size != layout.total_size || header.index_offset != layout.index_offset || header.data_offset != layout.data_offset)
-  throw std::runtime_error("compiled fixed slot layout or file size is invalid");
+ auto layout = compute_file_layout(header.num_slots, common::math::checked_cast<size_t>(header.image_stride, "image stride overflow"), header.catalog_bytes);
+ if (header.total_file_size != file_size || header.data_offset != layout.data_offset || header.index_offset < layout.index_offset || header.index_offset % sizeof(RLEPair) ||
+     header.index_offset > file_size || file_size - header.index_offset != layout.index_size)
+  throw std::runtime_error("compiled index layout or file size is invalid");
+ layout.index_offset = header.index_offset;
+ layout.total_size = file_size;
+ layout.max_label_bytes = header.max_label_bytes;
  return {layout.index_offset, layout.index_size, layout};
+}
+inline void verify_compiled_metadata(const common::io::FileHandle& file, const FileHeader& expected, std::span<const std::byte> catalog) {
+ const auto persisted = read_compiled_header(file);
+ (void)validate_compiled_file_sections(persisted, file.size());
+ if (std::memcmp(&persisted, &expected, sizeof(expected)) || catalog.size() != persisted.catalog_bytes) throw std::runtime_error("staged compiled metadata differs");
+ std::array<std::byte, PAGE_SIZE> buffer;
+ for (size_t offset = 0; offset < catalog.size();) {
+  const auto count = std::min(catalog.size() - offset, buffer.size());
+  file.pread_all(buffer.data(), count, sizeof(expected) + offset);
+  if (std::memcmp(buffer.data(), catalog.data() + offset, count)) throw std::runtime_error("staged compiled catalog differs");
+  offset += count;
+ }
 }
 // Producers check fields while copying/encoding. Readers trust published data.
 class CompiledRecordChecks final {
@@ -185,12 +200,13 @@ inline void write_compiled_label_ordinals(
  }
 }
 inline void write_compiled_annotations(
- const mmltk::common::io::FileHandle& file, const FileLayout& layout, std::uint32_t slot, const ImageEntry& entry, ImageAnnotations annotations, std::uint64_t ordinal_base = 0) {
- const auto payload = annotation_layout(entry.num_instances, entry.num_runs, layout.label_capacity, annotations.joints.size());
- if (annotations.labels.size() != entry.num_instances || annotations.runs.size() != entry.num_runs || entry.label_bytes != payload.used_bytes || entry.label_bytes > layout.label_capacity)
+ const mmltk::common::io::FileHandle& file, const ImageEntry& entry, ImageAnnotations annotations, std::uint64_t ordinal_base = 0) {
+ const auto payload = annotation_layout(entry.num_instances, entry.num_runs, COMPILED_LABEL_LIMIT, annotations.joints.size());
+ if (annotations.labels.size() != entry.num_instances || annotations.runs.size() != entry.num_runs || entry.label_bytes != payload.used_bytes)
   throw std::runtime_error("compiled annotation write extent differs");
  annotations.validate_joints();
- const auto offset = layout.label_offset(slot);
+ if (!entry.label_bytes) return;
+ const auto offset = entry.label_offset;
  const std::uint64_t zero = 0;
  if (ordinal_base) write_compiled_label_ordinals(file, offset, annotations.labels.size(), annotations.labels, ordinal_base);
  const std::array spans{
@@ -209,37 +225,6 @@ inline void write_compiled_annotations(
   file.pwritev_all(joint_writes, offset + payload.joint_span_offset - sizeof(joints));
  }
 }
-inline constexpr std::size_t COMPILED_COMPACTION_SCRATCH_BYTES = 4U * 1024U * 1024U;
-namespace detail {
-class StagedArtifact;
-}
-struct CompiledStorageMutation {
- using Ranges = std::span<const common::io::FileHandle::Range>;
- [[nodiscard]] static CompiledStorageMutation for_artifact(detail::StagedArtifact&);
- std::function<void(Ranges, common::concurrency::CancellationObservation, std::uint64_t* syscalls)> allocate{};
- std::function<bool(Ranges, common::concurrency::CancellationObservation, std::uint64_t* syscalls)> reclaim{};
- std::function<void(std::size_t, common::concurrency::CancellationObservation, std::uint64_t* syscalls)> shrink{};
-};
-// Calls/ranges are wrapper requests; syscall counts are actual pread, pwritev,
-// fallocate and ftruncate attempts (including retries), excluding ledger stat
-// probes. Byte counters record completed copy requests, even on a failed run.
-struct CompiledCompactionObservation {
- std::uint64_t live_bytes = 0, moved_bytes = 0, stationary_bytes = 0;
- std::uint64_t read_calls = 0, read_bytes = 0, read_syscalls = 0, read_ns = 0;
- std::uint64_t write_calls = 0, write_bytes = 0, write_syscalls = 0, write_ns = 0;
- std::uint64_t allocation_calls = 0, allocation_ranges = 0, allocation_syscalls = 0, allocation_ns = 0;
- std::uint64_t reclaim_calls = 0, reclaim_ranges = 0, reclaim_syscalls = 0, reclaim_ns = 0;
- std::uint64_t truncate_calls = 0, truncate_syscalls = 0, truncate_ns = 0;
- std::uint64_t scratch_high_water = 0, capacity_fallbacks = 0, duration_ns = 0;
- bool reclaim_supported = true, failed = false;
-};
-MMLTK_REFLECT_FIELDS(CompiledCompactionObservation)
-using CompiledCompactionObserver = std::function<void(const CompiledCompactionObservation&)>;
-using CompiledCompactionProgress = std::function<void(std::size_t completed_bytes, std::size_t total_bytes)>;
-// All pixel/label borrowers must be drained. Compacts this private staged inode;
-// a failed or cancelled compaction is discarded by its existing publication owner.
-[[nodiscard]] FileLayout compact_compiled_file(const mmltk::common::io::FileHandle&, const FileLayout&, std::span<const ImageEntry>, mmltk::common::concurrency::CancellationObservation = {},
- CompiledCompactionProgress = {}, CompiledStorageMutation = {}, std::span<std::byte> scratch = {}, CompiledCompactionObserver = {});
 inline std::vector<std::string> compiled_class_names(const FileHeader& header) {
  std::vector<std::string> names;
  names.reserve(header.num_classes);

@@ -106,5 +106,6 @@ private:
  std::set<Submission> wanted_models_;
  std::map<Submission, nlohmann::json> models_;
  nlohmann::json authorized_, closed_, formats_, rejected_;
+ std::vector<nlohmann::json> previous_portals_;
 };
 }  // namespace mmltk::acceptance::wayland

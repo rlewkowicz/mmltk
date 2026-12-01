@@ -306,6 +306,7 @@ TEST_CASE("Production transfer requires complete core while explicit partial and
 }
 TEST_CASE("Training dataset identity uses bounded metadata without opening image payloads", "[rfdetr][training][session]") {
  mmltk::backend::data::FileHeader header{};
+ header.version = mmltk::backend::data::FORMAT_VERSION;
  header.num_images = 1'000'000;
  header.image_width = header.image_height = 312;
  header.channels = 3;
@@ -320,6 +321,12 @@ TEST_CASE("Training dataset identity uses bounded metadata without opening image
  moved.inode = 4;
  moved.changed_seconds = 5;
  CHECK(r::training_dataset_identity(header, moved, "resolved-model") == identity);
+ auto older = header;
+ --older.version;
+ CHECK(r::training_dataset_identity(older, generation, "resolved-model") != identity);
+ ++generation.bytes;
+ CHECK(r::training_dataset_identity(header, generation, "resolved-model") != identity);
+ --generation.bytes;
  ++generation.modified_nanoseconds;
  CHECK(r::training_dataset_identity(header, generation, "resolved-model") != identity);
  --generation.modified_nanoseconds;

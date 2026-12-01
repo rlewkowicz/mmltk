@@ -86,7 +86,7 @@ void test_vertical_flip_in_place_reverses_rows() {
  CUDA_ASSERT_OK(cudaFree(image.device));
  CUDA_ASSERT_OK(cudaStreamDestroy(stream));
 }
-void test_split_to_planar_preserves_bottom_row_orientation() {
+void test_split_to_planar_preserves_pixels_and_orientation() {
  constexpr std::uint32_t width = 1;
  constexpr std::uint32_t height = 2;
  const std::vector<std::uint8_t> input = {
@@ -106,8 +106,11 @@ void test_split_to_planar_preserves_bottom_row_orientation() {
  std::vector<float> output(static_cast<std::size_t>(3U) * width * height, 0.0f);
  CUDA_ASSERT_OK(cudaMemcpy(output.data(), dst_device, output.size() * sizeof(float), cudaMemcpyDeviceToHost));
  constexpr float kInv255 = 1.0f / 255.0f;
+ CHECK(nearly_equal(output[0], 30.0f * kInv255));
  CHECK(nearly_equal(output[1], 100.0f * kInv255));
+ CHECK(nearly_equal(output[2], 20.0f * kInv255));
  CHECK(nearly_equal(output[3], 150.0f * kInv255));
+ CHECK(nearly_equal(output[4], 10.0f * kInv255));
  CHECK(nearly_equal(output[5], 200.0f * kInv255));
  CUDA_ASSERT_OK(cudaFree(dst_device));
  CUDA_ASSERT_OK(cudaFree(source.device));
@@ -117,7 +120,7 @@ void test_split_to_planar_preserves_bottom_row_orientation() {
 TEST_CASE("CUDA image utilities preserve orientation and planar layout", "[backend][ml][cuda]") {
  if (!has_cuda_device()) { SKIP("no CUDA device available"); }
  test_vertical_flip_in_place_reverses_rows();
- test_split_to_planar_preserves_bottom_row_orientation();
+ test_split_to_planar_preserves_pixels_and_orientation();
 }
 TEST_CASE("Flat mask runs match independent pixel membership through clipped rows and guards", "[backend][cuda][raster]") {
  namespace raster = mmltk::backend::imaging::raster;

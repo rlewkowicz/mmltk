@@ -98,7 +98,6 @@ struct BenchmarkSplitWriter::Impl {
  std::unique_ptr<detail::CompileExecution::Readiness> directory_pressure;
  detail::StagedArtifact staging;
  std::unique_ptr<CompiledSlotStorage> slots_storage;
- FileLayout layout;
  std::uint32_t resolution;
  std::vector<std::string> class_names;
  std::vector<std::byte> catalog_bytes;
@@ -141,12 +140,10 @@ struct BenchmarkSplitWriter::Impl {
    writer_handles = output_execution->reserve(CompileResources::handles(1));
   }
   if (resolution == 0 || resolution > MAX_IMAGE_EXTENT) throw std::runtime_error("benchmark pixel membership is incomplete");
-  layout = compute_file_layout(common_math::checked_cast<std::uint32_t>(images.size(), "benchmark image count overflow"), stride, COMPILED_LABEL_CAPACITY, catalog_bytes.size());
+  const auto layout = compute_file_layout(common_math::checked_cast<std::uint32_t>(images.size(), "benchmark image count overflow"), stride, catalog_bytes.size());
   (void)common_io::ensure_parent_directory(request.output_path);
   detail::StorageReservationPool storage(request.output_path, {}, execution ? &execution->storage() : nullptr);
   staging = detail::StagedArtifact::create(storage, request.output_path, 0, "benchmark sparse staging");
-  // The resident index is written only at seal. Keep the staging EOF aligned
-  // so growth cannot allocate a partial EOF page in the next pixel block.
   slots_storage = std::make_unique<CompiledSlotStorage>(staging, layout);
   entries.resize(images.size());
   input_roots.resize(images.size());
@@ -177,8 +174,7 @@ struct BenchmarkSplitWriter::Impl {
    const auto label_bytes = detail::CompiledLabelWorkspace::required_bytes(0);
    detail::CompileExecutionLimits limits;
    const std::array<detail::CompileWorkspaceProfile, 1> profiles{{{label_bytes, 0}}};
-   limits.workspace_plan = std::make_shared<detail::CompileWorkspacePlan>(detail::CompileWorkspacePlan::prepare(
-    1, profiles, 0, COMPILED_COMPACTION_SCRATCH_BYTES, common_math::checked_add(label_bytes, COMPILED_COMPACTION_SCRATCH_BYTES, "standalone output workspace overflow")));
+   limits.workspace_plan = std::make_shared<detail::CompileWorkspacePlan>(detail::CompileWorkspacePlan::prepare(1, profiles, 0, label_bytes));
    standalone_execution = std::make_unique<detail::CompileExecution>(1, output_cpu ? std::span<const int>(&*output_cpu, 1) : std::span<const int>{}, limits, cancellation);
    standalone_files = std::make_unique<detail::FileWorkQueue>(*standalone_execution, 2);
    output_execution = standalone_execution.get();
@@ -224,7 +220,6 @@ std::uint32_t BenchmarkSplitWriter::allocate_slot(EncodedImageRecord image, cons
  auto& state = *impl_;
  const std::lock_guard lock(state.facts_mutex);
  const auto slot = common_math::checked_cast<std::uint32_t>(state.images.size(), "benchmark slot overflow");
- const auto layout = compute_file_layout(common_math::checked_add(slot, 1U, "benchmark slot overflow"), state.stride, COMPILED_LABEL_CAPACITY, state.catalog_bytes.size());
  auto found = std::ranges::find(state.sources, source.root, &CachedImageSource::root);
  if (found == state.sources.end()) {
   image.source_index = common_math::checked_cast<std::uint16_t>(state.sources.size(), "benchmark source count overflow");
@@ -237,7 +232,6 @@ std::uint32_t BenchmarkSplitWriter::allocate_slot(EncodedImageRecord image, cons
  state.header_known.push_back(0);
  state.entries.emplace_back();
  state.input_roots.emplace_back();
- state.layout = layout;
  return slot;
 }
 void BenchmarkSplitWriter::input_root(std::uint32_t slot, const std::filesystem::path& root) {
@@ -249,6 +243,7 @@ ImageEntry BenchmarkSplitWriter::entry(std::uint32_t slot) const {
  return impl_->entries.at(slot);
 }
 void BenchmarkSplitWriter::invalidate_labels(std::uint32_t slot) {
+ auto custody = impl_->slots_storage->labels(slot);
  const std::lock_guard lock(impl_->facts_mutex);
  impl_->entries.at(slot) = {};
 }
@@ -260,7 +255,7 @@ void BenchmarkSplitWriter::settle_labels(std::span<const LabelSettlement> settle
    if (impl_->cancellation.requested()) throw std::runtime_error("dataset compilation cancelled");
    auto labels = impl_->slots_storage->labels(settlement.slot);
    const auto selected = entry(settlement.slot);
-   labels.settle_ordinals(selected.num_instances, settlement.ordinal_base, settlement.ordinal_incomplete);
+   labels.settle_ordinals(selected, settlement.ordinal_base, settlement.ordinal_incomplete);
   }
  };
  impl_->output().submit({.work = transform}).wait();
@@ -302,7 +297,7 @@ void BenchmarkSplitWriter::write_label_output(std::uint32_t slot, ImageEntry ent
   if (state.images.at(slot).source_image_id != entry.source_image_id) throw std::runtime_error("benchmark label identity or canvas differs from pixels");
  }
  auto labels = state.slots_storage->labels(slot);
- labels.write(entry, std::move(output), ordinal_base);
+ labels.append(entry, std::move(output), ordinal_base);
  {
   const std::lock_guard lock(state.facts_mutex);
   state.entries[slot] = entry;
@@ -610,58 +605,38 @@ BenchmarkSealedSplit BenchmarkSplitWriter::seal_slots(const BenchmarkWriteReques
  if (request.resolution != state.resolution || request.resize_mode != state.resize_mode || request.resize_method != state.resize_method || request.split.class_names != state.class_names)
   throw std::runtime_error("benchmark final geometry or class catalog changed");
  if (slots.empty()) throw std::runtime_error("required benchmark split contains no healthy images: " + request.split.name);
+ state.slots_storage->quiesce();
+ auto layout = state.slots_storage->layout();
+ layout.max_label_bytes = 0;
  std::vector<ImageEntry> index(state.images.size());
  std::uint32_t maximum = 0;
  auto class_catalog = std::make_shared<const catalog::ClassCatalog>(state.class_names, COMPILED_CLASS_NAME_CAPACITY);
- for (const auto slot : slots) {
-  throw_if_compiled_validation_cancelled(slot, request.cancel_requested);
+ for (std::size_t i = 0; i < slots.size(); ++i) {
+  throw_if_compiled_validation_cancelled(i, request.cancel_requested);
+  const auto slot = slots[i];
   const auto& entry = state.entries.at(slot);
   const auto& image = state.images.at(slot);
   if (index[slot].eligible() || !state.complete[slot] || !entry.eligible() || entry.original_width != image.source_width || entry.original_height != image.source_height)
    throw std::runtime_error("benchmark publication has unfinished or contradictory sample " + std::to_string(image.source_image_id));
   index[slot] = entry;
+  layout.max_label_bytes = std::max(layout.max_label_bytes, size_t{entry.label_bytes});
   maximum = std::max<std::uint32_t>(maximum, entry.num_instances);
  }
- state.slots_storage->quiesce();
- // Claimed but never prepared tail slots remain inactive sparse capacity.
- state.staging.resize_sparse(state.layout.index_offset);
  {
   const std::lock_guard lock(state.directory_mutex);
   state.close_directory();
  }
- trace_benchmark_event(request.trace, "benchmark.compaction.started", [&] { return nlohmann::json{{"split", request.split.name}, {"images", slots.size()}, {"bytes", state.layout.total_size}}; });
- BenchmarkCostSpan compaction_cost(
-  request.trace, BenchmarkCostKind::Compaction, [&] { return nlohmann::json{{"split", request.split.name}, {"rows_revisited", index.size()}, {"bytes", state.layout.total_size}}; });
- state.layout =
-  compact_compiled_file(state.staging.file(), state.layout, index, request.cancel_requested, request.compaction, CompiledStorageMutation::for_artifact(state.staging), request.compaction_scratch,
-   request.trace.accepts("benchmark.compaction.summary") ? CompiledCompactionObserver{[&](const auto& value) {
-  trace_benchmark_event(request.trace, "benchmark.compaction.summary", [&] {
-   auto fields = benchmark_observation_fields(value);
-   fields["split"] = request.split.name;
-   return fields;
-  });
- }}
-                                                         : CompiledCompactionObserver{});
- compaction_cost.finish();
- trace_benchmark_event(request.trace, "benchmark.compaction.completed", [&] { return nlohmann::json{{"split", request.split.name}, {"images", slots.size()}, {"bytes", state.layout.total_size}}; });
- state.staging.reconcile();
  const auto header =
   make_file_header({common_math::checked_cast<std::uint32_t>(slots.size(), "benchmark image count overflow"), state.resolution, state.resolution, 3U, maximum, state.stride, state.resize_mode},
-   class_catalog->names(), state.layout);
- state.staging.allocate_range(0, compiled_align_up(sizeof(header) + state.catalog_bytes.size(), PAGE_SIZE));
- state.staging.allocate_range(state.layout.index_offset, compiled_align_up(state.layout.index_size, PAGE_SIZE));
+   class_catalog->names(), layout);
+ state.slots_storage->write_metadata(header, state.catalog_bytes, index, request.cancel_requested);
  auto& output = state.staging.file();
- write_compiled_header(output, header, state.catalog_bytes);
- output.pwrite_all(index.data(), state.layout.index_size, state.layout.index_offset);
- state.staging.resize_sparse(state.layout.total_size);
- trace_benchmark_event(request.trace, "benchmark.split_sync.started", [&] { return nlohmann::json{{"split", request.split.name}, {"bytes", state.layout.total_size}}; });
+ trace_benchmark_event(request.trace, "benchmark.split_sync.started", [&] { return nlohmann::json{{"split", request.split.name}, {"bytes", layout.total_size}}; });
  detail::CompileObservationClock sync_clock{request.trace.accepts("benchmark.split_sync.completed")};
  output.sync_data();
  trace_benchmark_event(
-  request.trace, "benchmark.split_sync.completed", [&] { return nlohmann::json{{"split", request.split.name}, {"bytes", state.layout.total_size}, {"duration_ns", sync_clock.elapsed()}}; });
- const auto persisted = read_compiled_header(output);
- (void)validate_compiled_file_sections(persisted, output.size());
- if (std::memcmp(&persisted, &header, sizeof(header))) throw std::runtime_error("staged benchmark header differs");
+  request.trace, "benchmark.split_sync.completed", [&] { return nlohmann::json{{"split", request.split.name}, {"bytes", layout.total_size}, {"duration_ns", sync_clock.elapsed()}}; });
+ verify_compiled_metadata(output, header, state.catalog_bytes);
  state.staging.close();
  throw_if_benchmark_cancelled(request.cancel_requested);
  CompiledDatasetInfo info{request.output_path, header.num_images, header.image_width, header.image_height, header.channels, header.max_instances_per_image, std::move(class_catalog)};
@@ -669,17 +644,8 @@ BenchmarkSealedSplit BenchmarkSplitWriter::seal_slots(const BenchmarkWriteReques
 }
 void BenchmarkSplitWriter::finish(const BenchmarkWriteRequest& request) {
  auto& files = impl_->output();
- auto scratch = impl_->output_execution->reserve(
-  {.bytes = COMPILED_COMPACTION_SCRATCH_BYTES,
-   .supplied_workspace = true,
-   .completion_workspace = true,
-   .workspace_class = detail::CompileWorkClass::Output,
-   .workspace_window = detail::CompileWorkspaceWindow::Compaction});
  std::optional<BenchmarkSealedSplit> sealed;
- auto seal_request = request;
- seal_request.compaction_scratch = scratch.workspace();
- files.submit({.work = [&] { sealed = seal(seal_request); }}).wait();
- scratch = {};
+ files.submit({.work = [&] { sealed = seal(request); }}).wait();
  sealed->artifact.publish(request.output_path, request.cancel_requested, detail::StagedArtifact::Publication::DurableReplace, request.overwrite);
 }
 void write_benchmark_split(const BenchmarkWriteRequest& request) {
@@ -689,19 +655,13 @@ void write_benchmark_split(const BenchmarkWriteRequest& request) {
  writer.write_remaining(request);
  writer.finish(request);
 }
-std::array<BenchmarkSealedSplit, 2> seal_benchmark_splits(BenchmarkCompilePipeline& pipeline, const std::function<BenchmarkSealedSplit(std::size_t, std::span<std::byte>)>& seal) {
+std::array<BenchmarkSealedSplit, 2> seal_benchmark_splits(BenchmarkCompilePipeline& pipeline, const std::function<BenchmarkSealedSplit(std::size_t)>& seal) {
  std::array<BenchmarkSealedSplit, 2> results{};
  std::array<detail::CompileExecution::Completion, 2> completions;
  std::exception_ptr failure;
  for (std::size_t i = 0; i < results.size(); ++i) {
   try {
-   auto scratch = pipeline.execution().reserve(
-    {.bytes = COMPILED_COMPACTION_SCRATCH_BYTES,
-     .supplied_workspace = true,
-     .completion_workspace = true,
-     .workspace_class = detail::CompileWorkClass::Output,
-     .workspace_window = detail::CompileWorkspaceWindow::Compaction});
-   completions[i] = pipeline.files().submit({.work = [&, i, scratch] { results[i] = seal(i, scratch.workspace()); }});
+   completions[i] = pipeline.files().submit({.work = [&, i] { results[i] = seal(i); }});
   } catch (...) {
    if (!failure) failure = std::current_exception();
    break;

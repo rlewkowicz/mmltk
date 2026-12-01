@@ -5,6 +5,7 @@
 #include "src/backend/media/capture/status.h"
 #include "src/frameworks/reflection/reflected_declarations.h"
 #include <cstdint>
+#include <optional>
 #include <string>
 #include <variant>
 namespace mmltk::backend::media::live {
@@ -30,13 +31,17 @@ struct LiveCrop final {
 };
 struct BeginLiveCrop {};
 struct CancelLiveCrop {};
-using LiveCropCommand = std::variant<BeginLiveCrop, LiveCrop, CancelLiveCrop>;
+struct UndoLiveCrop {
+ LiveGeometryIdentity identity{};
+};
+using LiveCropCommand = std::variant<BeginLiveCrop, LiveCrop, CancelLiveCrop, UndoLiveCrop>;
 struct LiveCaptureFacts final {
  LiveSource source = LiveSource::Screen;
  LiveCaptureMode mode = LiveCaptureMode::Selecting;
  LiveGeometryIdentity identity{};
  VisualExtent source_extent{}, maximum_crop{};
  VisualRegion committed{}, default_crop{};
+ std::optional<VisualRegion> previous_crop{};
  capture::SourceCadence cadence{};
  bool operator==(const LiveCaptureFacts&) const = default;
  static LiveCaptureFacts initial(LiveSource);

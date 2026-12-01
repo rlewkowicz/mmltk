@@ -9,8 +9,6 @@
 #include <string>
 #include <thread>
 #include <vector>
-#include "src/backend/data/compiled/compiled_file_utils.h"
-#include "src/common/io/file_memory.h"
 #include "src/common/system/cpu_affinity.h"
 #include "src/common/system/execution_policy.h"
 // CLEANUP-IGNORE: This layout implementation imports the concrete data and system owners used by its independent unit.
@@ -18,7 +16,6 @@ import mmltk.common.logging.mmltk_logging;
 import mmltk.common.logging.profile_utils;
 #include "src/backend/data/compiler/detail/dataset_compiler_internal.h"
 namespace mmltk::backend::data::compiler_internal {
-using mmltk::common::io::FileHandle;
 using mmltk::common::system::clamp_worker_count_to_cpus;
 int resolve_num_workers(int configured_workers, const std::span<const int> worker_cpus) {
  if (worker_cpus.empty()) { throw std::runtime_error("dataset compilation requires a non-empty CPU execution domain"); }
@@ -32,27 +29,5 @@ int resolve_num_workers(int configured_workers, const std::span<const int> worke
   return clamped;
  }
  return static_cast<int>(allowed.size());
-}
-void write_metadata_blocks(const FileHandle& fd, const FileLayout& layout, const FileHeader& header, std::span<const std::byte> catalog, const LabelBlocks& label_blocks,
- mmltk::common::concurrency::CancellationObservation cancel_requested) {
- constexpr size_t kWriteChunkBytes = size_t{16U} * 1024U * 1024U;
- const auto write_block = [&](const void* source, const size_t bytes, const size_t offset) {
-  const auto* source_bytes = static_cast<const std::uint8_t*>(source);
-  size_t written = 0U;
-  while (written < bytes) {
-   compiler_internal::check_compilation_cancelled(cancel_requested);
-   const size_t chunk = std::min(kWriteChunkBytes, bytes - written);
-   fd.pwrite_all(source_bytes + written, chunk, offset + written);
-   written += chunk;
-  }
- };
- {
-  mmltk::common::logging::ScopedProfile profile{"compiler.write_header"};
-  write_compiled_header(fd, header, catalog);
- }
- {
-  mmltk::common::logging::ScopedProfile profile{"compiler.write_index"};
-  write_block(label_blocks.index.data(), layout.index_size, layout.index_offset);
- }
 }
 }  // namespace mmltk::backend::data::compiler_internal

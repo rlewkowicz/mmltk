@@ -13,10 +13,8 @@
 #include <string>
 #include <vector>
 namespace mmltk::backend::data::testsupport::profile {
-enum class ProfileMode : std::uint8_t { Loader, Compile, Pixels, Resample, Coconut, Pipeline, Compaction };
+enum class ProfileMode : std::uint8_t { Loader, Compile, Pixels, Resample, Coconut, Pipeline };
 MMLTK_REFLECT_ENUM(ProfileMode)
-enum class CompactionCase : std::uint8_t { Dense, Sparse, MixedLabels };
-MMLTK_REFLECT_ENUM(CompactionCase)
 enum class ProfileInputStorage : std::uint8_t { Mapped, Pooled, Archive };
 MMLTK_REFLECT_ENUM(ProfileInputStorage)
 enum class PipelineAnnotations : std::uint8_t { Ready, Gather, DeferredClean, DeferredRecovery };
@@ -41,8 +39,6 @@ struct Options {
  ProfileArchivePressure archive_pressure = ProfileArchivePressure::None;
  bool completion_gaps = false;
  ProfileMode mode = ProfileMode::Loader;
- CompactionCase compaction_case = CompactionCase::MixedLabels;
- bool compaction_cold = false;
  FixtureImageEncoding encoding = FixtureImageEncoding::Png;
  int source_width = 0, source_height = 0;
  bool perceptual = false, mixed_geometry = false, shuffle_geometry = false;
@@ -69,7 +65,5 @@ public:
  ProfileTrace(const std::string&, std::vector<std::string>);
  [[nodiscard]] benchmark_internal::BenchmarkTraceSink sink();
 };
-[[nodiscard]] FileLayout profile_compaction_layout(const Options&);
-void run_compaction_profile(const Options&, const benchmark_internal::BenchmarkTraceSink&);
 void run_pipeline_profile(const Options&, std::span<const ProfileImageFixture>, const benchmark_internal::BenchmarkTraceSink&);
 }  // namespace mmltk::backend::data::testsupport::profile

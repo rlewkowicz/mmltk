@@ -1373,6 +1373,24 @@ impl App {
                 }
             }
             crate::view::live::Outcome::CancelCrop => self.cancel_live_crop(),
+            crate::view::live::Outcome::UndoCrop => {
+                if self.model.live_undo_available() {
+                    let identity = self
+                        .model
+                        .live_snapshot
+                        .as_ref()
+                        .unwrap()
+                        .capture
+                        .identity
+                        .clone();
+                    self.submit_intent(
+                        ApplicationIntentEndpoint::LiveUndoCrop,
+                        move |correlation| {
+                            crate::generated::encode_live_UndoCrop(correlation, identity)
+                        },
+                    );
+                }
+            }
             crate::view::live::Outcome::StopRequested => {
                 self.model
                     .begin_admission(ApplicationIntentEndpoint::LiveStop);

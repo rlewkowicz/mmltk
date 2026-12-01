@@ -13,7 +13,7 @@
 #include "src/backend/data/compiled/compiled_format_limits.h"
 namespace mmltk::backend::data {
 inline constexpr uint64_t MAGIC = 0x46415354'4C445232ULL;
-inline constexpr uint32_t FORMAT_VERSION = 11;
+inline constexpr uint32_t FORMAT_VERSION = 12;
 inline constexpr size_t PAGE_SIZE = 4096;
 inline constexpr size_t HUGE_PAGE_SIZE = size_t{2} * 1024 * 1024;
 using PackedCoordinate = float;
@@ -72,7 +72,7 @@ inline std::string decode_open_images_category(std::uint64_t encoded) {
  return mid;
 }
 static_assert(sizeof(PackedInstance) == 60);
-// Format 11 appends a versioned joint section after the unchanged labels/runs.
+// A versioned joint section follows the local labels and runs.
 // Offsets count joint records, not bytes; the table follows instance order.
 struct PackedJointSpan {
  std::uint32_t offset = 0;
@@ -104,9 +104,11 @@ struct __attribute__((packed)) ImageEntry {
  AnnotationSource source = AnnotationSource::Generic;
  std::array<std::uint8_t, 3> _reserved{};
  std::uint64_t source_image_id = 0;
+ std::uint64_t pixel_offset = 0;
+ std::uint64_t label_offset = 0;
  [[nodiscard]] bool eligible() const noexcept { return status == ImageStatus::Eligible; }
 };
-static_assert(sizeof(ImageEntry) == 32);
+static_assert(sizeof(ImageEntry) == 48);
 struct SourceCategoryIdentity {
  enum class Kind : std::uint8_t { Missing, Numeric, OpenImagesMid };
  Kind kind = Kind::Missing;

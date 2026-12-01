@@ -2,18 +2,20 @@
 #include "src/backend/data/detail/staged_artifact.h"
 #include "src/backend/data/detail/compiled_label_workspace.h"
 #include "src/backend/data/compiled/compiled_file_layout.h"
+#include "src/common/types/cancellation_observation.h"
 #include <condition_variable>
 #include <cstddef>
 #include <cstdint>
 #include <memory>
 #include <mutex>
+#include <span>
 #include <vector>
 namespace mmltk::backend::data::detail {
 // The staged inode is borrowed. Slots are logical facts until a bounded file
 // operation prepares them; only immutable mapping handles escape to CPU writers.
 class CompiledSlotStorage final {
  struct Slot;
- struct SlotBlock;
+ struct PixelRun;
 
 public:
  class PixelLease final {
@@ -40,8 +42,9 @@ public:
   LabelLease& operator=(LabelLease&&) noexcept = default;
   LabelLease(const LabelLease&) = delete;
   LabelLease& operator=(const LabelLease&) = delete;
+  void append(ImageEntry&, CompiledLabelWorkspace::OutputLease, std::uint64_t ordinal_base = 0);
   void write(const ImageEntry&, CompiledLabelWorkspace::OutputLease, std::uint64_t ordinal_base = 0);
-  void settle_ordinals(std::size_t count, std::uint64_t base, bool incomplete);
+  void settle_ordinals(const ImageEntry&, std::uint64_t base, bool incomplete);
 
  private:
   friend class CompiledSlotStorage;
@@ -58,26 +61,29 @@ public:
  // Metadata-only: safe beneath a caller's short source/facts lock.
  [[nodiscard]] std::uint32_t reserve_slot();
  [[nodiscard]] FileLayout layout() const;
+ // Assign physical addresses under the allocator lock, before submitting I/O.
+ void assign_record(std::uint32_t, ImageEntry&);
  // File-service operations, never called beneath source/facts/admission locks.
  void prepare_pixels(std::uint32_t);
  [[nodiscard]] PixelLease pixels(std::uint32_t);
  [[nodiscard]] LabelLease labels(std::uint32_t);
  // No new borrowers after this boundary; joins all physical writers then unmaps.
  void quiesce();
+ void write_metadata(const FileHeader&, std::span<const std::byte> catalog, std::span<const ImageEntry> index, common::concurrency::CancellationObservation);
 
 private:
- [[nodiscard]] Slot& slot(std::uint32_t);
+ [[nodiscard]] PixelRun& run_locked(std::uint32_t);
  [[nodiscard]] Slot& slot_locked(std::uint32_t);
  [[nodiscard]] PixelLease operation(std::uint32_t);
- void prepare(std::uint32_t, std::size_t label_bytes, bool pixels);
+ void assign_record_locked(std::uint32_t, ImageEntry&);
+
  StagedArtifact& artifact_;
  mutable std::mutex mutex_;
  std::condition_variable changed_;
  FileLayout layout_;
- std::vector<std::unique_ptr<SlotBlock>> slots_;
- std::vector<common::io::MappedByteRegion> blocks_;
+ std::vector<std::unique_ptr<PixelRun>> runs_;
+ const std::uint32_t initial_count_;
  std::mutex preparation_;
- std::size_t prepared_length_ = 0;
  std::size_t borrowers_ = 0;
  bool closed_ = false;
 };

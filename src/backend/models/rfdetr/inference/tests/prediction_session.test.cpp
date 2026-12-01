@@ -75,6 +75,7 @@
 #include "src/backend/models/rfdetr/inference/prediction_count.h"
 #include "src/backend/models/rfdetr/inference/prediction_raw_preparation.h"
 #include "src/backend/imaging/resample/image_resize.h"
+#include "src/backend/imaging/raster/image_operations.h"
 import mmltk.backend.models.rfdetr.inference.prediction;
 import mmltk.backend.models.rfdetr.inference.analysis_provider;
 import mmltk.backend.models.rfdetr.inference.runtime_backend;
@@ -422,6 +423,38 @@ TEST_CASE("shared preprocessing normalizes every RGB channel without mutating bo
   invalid.num_images = 1;
   invalid.device_images = nullptr;
   CHECK_THROWS_AS(preprocessor.run(invalid), std::invalid_argument);
+ }
+}
+TEST_CASE("Live preprocessing matches prediction RGB tensors for pitched cropped images", "[model][rfdetr][prediction][gpu]") {
+ const mmltk::testsupport::ScopedTestStream stream(0);
+ const c10::cuda::CUDAStreamGuard guard(c10::cuda::getStreamFromExternal(stream.get(), 0));
+ const std::array<std::array<int, 3>, 8> shapes{{{312, 312, 312}, {640, 640, 312}, {853, 479, 312}, {479, 853, 312}, {17, 9, 32}, {1, 7, 32}, {7, 1, 32}, {5, 3, 1}}};
+ for (const auto [width, height, resolution] : shapes) {
+  CAPTURE(width, height, resolution);
+  const auto pitch = (width + 6) * 3 + 11;
+  const auto offset = 2 * pitch + 3 * 3;
+  const auto indices = torch::arange((height + 4) * pitch, torch::kInt64);
+  const auto host = (indices * 31 + indices.div(7, "floor")).remainder(256).to(at::kByte);
+  const auto source = host.to(torch::kCUDA);
+  // An independent ATen reference uses the same stretch convention as video prediction.
+  // Keep a nonzero crop origin and row padding outside the source image.
+  const auto rgb_bytes = host.as_strided({height, width, 3}, {pitch, 3, 1}, offset).flip({2}).permute({2, 0, 1}).unsqueeze(0);
+  const auto rgb = rgb_bytes.to(at::kFloat) / 255.F;
+  const auto expected = at::upsample_bilinear2d(rgb, {resolution, resolution}, false);
+  auto planar = torch::empty({1, 3, resolution, resolution}, source.options().dtype(at::kFloat));
+  REQUIRE(mmltk::backend::imaging::raster::launch_bgr_split_to_planar_float(
+           source.data_ptr<std::uint8_t>() + offset, pitch, width, height, planar.data_ptr<float>(), resolution, resolution, reinterpret_cast<std::uintptr_t>(stream.get())) == cudaSuccess);
+  const auto actual = planar.cpu();
+  CHECK((actual - expected).abs().max().item<float>() < 8.e-5F);
+  if (width == resolution && height == resolution) CHECK(torch::equal(actual.mul(255.F).round().to(at::kByte), rgb_bytes));
+  const auto normalized = (expected - torch::tensor({.485F, .456F, .406F}).view({1, 3, 1, 1})) / torch::tensor({.229F, .224F, .225F}).view({1, 3, 1, 1});
+  for (const auto type : {at::kFloat, at::kHalf}) {
+   CAPTURE(type);
+   rfdetr::GpuBatchPreprocessor preprocessor(1, resolution, resolution, 0, type);
+   const auto input = preprocessor.run({.num_images = 1, .device_images = planar.data_ptr<float>()});
+   CHECK((input.cpu().to(at::kFloat) - normalized).abs().max().item<float>() < (type == at::kFloat ? 4.e-4F : 3.e-3F));
+  }
+  CHECK(torch::equal(source.cpu(), host));
  }
 }
 TEST_CASE("unfinished prediction output preserves the completed file", "[model][rfdetr][prediction_json]") {

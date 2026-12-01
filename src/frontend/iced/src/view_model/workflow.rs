@@ -982,6 +982,7 @@ impl crate::generated::LiveApplicationProjection<UiError> for ApplicationModel {
             | ApplicationReply::LiveStop(snapshot)
             | ApplicationReply::LiveBeginCropEdit(snapshot)
             | ApplicationReply::LiveApplyCrop(snapshot)
+            | ApplicationReply::LiveUndoCrop(snapshot)
             | ApplicationReply::LiveCancelCropEdit(snapshot) => snapshot,
             _ => unreachable!("generated Live dispatch supplied another system reply"),
         };

@@ -44,7 +44,7 @@ inline void trace_benchmark_event(const BenchmarkTraceSink& sink, const std::str
   // A sink may have delivered before throwing. Never retry it.
  }
 }
-enum class BenchmarkCostKind : std::uint8_t { PhysicalWait, RecoveryDrain, ComponentGather, InventorySeal, Selection, Compaction };
+enum class BenchmarkCostKind : std::uint8_t { PhysicalWait, RecoveryDrain, ComponentGather, InventorySeal, Selection };
 template <class Fields>
 class BenchmarkCostSpan final {
  const BenchmarkTraceSink& sink_;

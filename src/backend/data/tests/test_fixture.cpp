@@ -446,7 +446,8 @@ std::string benchmark_semantics(const std::filesystem::path& path) {
  std::map<std::pair<AnnotationSource, std::uint64_t>, std::string> samples;
  const auto pixel_bytes = std::size_t{dataset.header().image_width} * dataset.header().image_height * 3 * sizeof(float);
  for (const auto slot : dataset.eligible_slots()) {
-  const auto& entry = dataset.image_entry(slot);
+  auto entry = dataset.image_entry(slot);
+  entry.pixel_offset = entry.label_offset = 0;  // Placement may differ across streaming arrival orders.
   std::string value(reinterpret_cast<const char*>(&entry), sizeof(entry));
   const auto payload = dataset.label_payload(slot);
   value.append(reinterpret_cast<const char*>(payload.data()), payload.size());

@@ -197,10 +197,13 @@ Stop Live to switch input sources.
    the rectangle. Drag an edge or corner to resize it.
 2. Enter whole pixels in **Width (px)** and **Height (px)** for an exact size.
    The rectangle stays inside the image. **Apply** requires two valid
-   dimensions. **Reset** restores the centered default in the draft.
+   dimensions. **Center** moves the rectangle to the monitor's center without
+   changing its size. **Reset to default** restores the centered default.
 3. **Apply** processes the selected region. **Cancel** processes the previously
-   committed region, initially the centered default. **Edit region** shows the
-   full monitor again and pauses analysis. These actions keep the same capture
+   committed region, initially the centered default. **Edit crop** shows the
+   full live monitor again and pauses analysis until Apply or Cancel.
+   **Undo crop** restores the previous applied region; a monitor geometry change
+   clears this history. These controls sit above the workspace and keep the same capture
    session. **Stop Live** ends sharing and can also withdraw a pending chooser.
 
 The picker measures oriented monitor pixels. Window size, display scale and
@@ -216,6 +219,7 @@ the preview, keeping captured pixels and model input clean.
 adds buttons for the full rate and half rate. **Set cap** accepts a positive
 integer, decimal or fraction such as `30000/1001`. You can change the cap during
 capture. The card shows the negotiated rate when the source reports one.
+Rate labels use up to two decimal places; capture keeps the exact fraction.
 With no advertised source rate, **Source controlled** and the custom cap
 remain available.
 

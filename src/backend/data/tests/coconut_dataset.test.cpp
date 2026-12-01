@@ -10244,7 +10244,7 @@ TEST_CASE("a legal exceptional native row releases its own pinned Parquet batch"
  using namespace std::chrono_literals;
  ScopedTempDir root("coconut-exceptional-batch");
  const std::array<CompileWorkspaceProfile, 1> profiles{{{64U << 10, 0}}};
- auto plan = std::make_shared<CompileWorkspacePlan>(CompileWorkspacePlan::prepare(1, profiles, kParquetPoolBytes, 0, 320ULL << 20));
+ auto plan = std::make_shared<CompileWorkspacePlan>(CompileWorkspacePlan::prepare(1, profiles, kParquetPoolBytes, 320ULL << 20));
  BenchmarkCompilePipeline pipeline(1, {}, {.descriptors = 13, .workspace_plan = plan});
  const auto locked = pipeline.execution().snapshot().normal_locked;
  auto source = pipeline.execution().reserve(CompileResources::handles(0, false, pipeline.execution().descriptor_limit()));
@@ -10296,7 +10296,7 @@ TEST_CASE("one pinned normalizer context drains every row of a shared Parquet ba
  CoconutNativeWorkspace workspace(CoconutImportLimits{});
  const auto bytes = workspace.decoder_workspace_bytes(png_bytes) + workspace.support_workspace_bytes(record, 1, 1);
  const std::array<CompileWorkspaceProfile, 1> profiles{{{bytes, 0}}};
- auto plan = std::make_shared<CompileWorkspacePlan>(CompileWorkspacePlan::prepare(1, profiles, kParquetPoolBytes, 0));
+ auto plan = std::make_shared<CompileWorkspacePlan>(CompileWorkspacePlan::prepare(1, profiles, kParquetPoolBytes));
  BenchmarkCompilePipeline pipeline(1, {}, {.descriptors = 13, .workspace_plan = plan});
  struct Observation {
   CompileExecution& execution;
@@ -10594,7 +10594,7 @@ namespace {
 BenchmarkCompilePipeline parquet_projection_pipeline() {
  using namespace mmltk::backend::data::detail;
  const std::array<CompileWorkspaceProfile, 1> profiles{{{64U << 10, 0}}};
- auto plan = std::make_shared<CompileWorkspacePlan>(CompileWorkspacePlan::prepare(1, profiles, kParquetPoolBytes, 0));
+ auto plan = std::make_shared<CompileWorkspacePlan>(CompileWorkspacePlan::prepare(1, profiles, kParquetPoolBytes));
  return BenchmarkCompilePipeline(1, {}, {.descriptors = 13, .workspace_plan = std::move(plan)}, {}, [](std::string_view, const Json&) {});
 }
 }  // namespace
@@ -10826,7 +10826,7 @@ TEST_CASE("native staging and arena retirement precede controller settlement", "
  CAPTURE(recovery);
  ScopedTempDir root("coconut-task-staging");
  const std::array<CompileWorkspaceProfile, 1> profiles{{{1U << 20, 0}}};
- auto plan = std::make_shared<CompileWorkspacePlan>(CompileWorkspacePlan::prepare(3, profiles, kParquetPoolBytes, 0, kParquetPoolBytes + (2U << 20)));
+ auto plan = std::make_shared<CompileWorkspacePlan>(CompileWorkspacePlan::prepare(3, profiles, kParquetPoolBytes, kParquetPoolBytes + (2U << 20)));
  REQUIRE(plan->contexts == 2);
  BenchmarkCompilePipeline pipeline(3, {}, {.descriptors = 13, .workspace_plan = plan});
  const std::array physical{coco(1), coco(2)};
@@ -10927,7 +10927,7 @@ TEST_CASE("native pending output keeps its arena while a full file queue leaves 
  CAPTURE(stop);
  ScopedTempDir root("coconut-pending-preparation");
  const std::array<CompileWorkspaceProfile, 1> profiles{{{1U << 20, 0}}};
- auto plan = std::make_shared<CompileWorkspacePlan>(CompileWorkspacePlan::prepare(3, profiles, kParquetPoolBytes, 0, kParquetPoolBytes + (1U << 20)));
+ auto plan = std::make_shared<CompileWorkspacePlan>(CompileWorkspacePlan::prepare(3, profiles, kParquetPoolBytes, kParquetPoolBytes + (1U << 20)));
  REQUIRE(plan->contexts == 1);
  BenchmarkCompilePipeline pipeline(3, {}, {.descriptors = 13, .workspace_plan = plan});
  // CLEANUP-IGNORE: The request and staging preparation already use shared fixtures; separate notification and physical-file-queue scenarios install different gates.
@@ -11210,7 +11210,7 @@ TEST_CASE("native staging retains its record while an image uses another slice o
  if (mmltk::common::system::allowed_cpu_set().size() < 2) SKIP("requires two assigned CPUs");
  ScopedTempDir root("native-copy-record-custody");
  const std::array<CompileWorkspaceProfile, 1> profiles{{{4U << 20, 0}}};
- auto plan = std::make_shared<CompileWorkspacePlan>(CompileWorkspacePlan::prepare(2, profiles, kParquetPoolBytes, 0, kParquetPoolBytes + (4U << 20)));
+ auto plan = std::make_shared<CompileWorkspacePlan>(CompileWorkspacePlan::prepare(2, profiles, kParquetPoolBytes, kParquetPoolBytes + (4U << 20)));
  REQUIRE(plan->contexts == 1);
  mmltk::testsupport::TestGate prepared("native staging has physically prepared its immutable range");
  mmltk::testsupport::TestGate pixels("independent image keeps its admitted slice while native copy resumes");

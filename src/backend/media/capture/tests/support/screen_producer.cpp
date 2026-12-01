@@ -68,6 +68,9 @@ struct ScreenProducer::Impl {
  pw_node* consumer{};
  unsigned consumer_id = PW_ID_ANY, input_port = PW_ID_ANY;
  int relink_sync = -1;
+ int modifier_sync = -1;
+ std::optional<std::uint32_t> consumer_format_flags;
+ unsigned format_offers{};
  bool targeted{};
  std::atomic_bool serial_route{}, registered{};
  spa_source* cadence{};
@@ -84,6 +87,7 @@ struct ScreenProducer::Impl {
  std::unique_ptr<ScreenProducerGpu> renderer;
  std::unique_ptr<Buffer> first_dma;
  std::optional<std::uint64_t> modifier;
+ bool modifier_selected{};
  unsigned plane_count{1}, dma_pitch{};
  std::uint64_t tick{}, allocations{};
  ScopedFd measured;
@@ -128,8 +132,18 @@ struct ScreenProducer::Impl {
   else
    spa_pod_builder_add(&b, SPA_FORMAT_VIDEO_framerate, SPA_POD_CHOICE_RANGE_Fraction(&rate, &low, &rate), 0);
   if (with_modifier) {
-   spa_pod_builder_prop(&b, SPA_FORMAT_VIDEO_modifier, SPA_POD_PROP_FLAG_MANDATORY);
-   spa_pod_builder_long(&b, modifier.value_or(DRM_FORMAT_MOD_LINEAR));
+   const auto selected = modifier.value_or(pattern.select_modifier ? DRM_FORMAT_MOD_INVALID : DRM_FORMAT_MOD_LINEAR);
+   const bool selecting = pattern.select_modifier && !modifier_selected;
+   spa_pod_builder_prop(&b, SPA_FORMAT_VIDEO_modifier, SPA_POD_PROP_FLAG_MANDATORY | (selecting ? SPA_POD_PROP_FLAG_DONT_FIXATE : 0));
+   if (selecting) {
+    spa_pod_frame choice{};
+    spa_pod_builder_push_choice(&b, &choice, SPA_CHOICE_Enum, 0);
+    spa_pod_builder_long(&b, selected);
+    spa_pod_builder_long(&b, selected);
+    spa_pod_builder_pop(&b, &choice);
+   } else {
+    spa_pod_builder_long(&b, selected);
+   }
   }
   return static_cast<const spa_pod*>(spa_pod_builder_pop(&b, &frame));
  }
@@ -155,6 +169,13 @@ struct ScreenProducer::Impl {
   stationary_frame_sent = false;
   spa_video_info_raw raw{};
   check(spa_format_video_raw_parse(param, &raw) >= 0, "read fixture negotiated rate");
+  if (pattern.select_modifier && (raw.flags & SPA_VIDEO_FLAG_MODIFIER_FIXATION_REQUIRED)) {
+   // Finish selection on a later loop dispatch, as a desktop producer does
+   // while allocating its GPU buffers. The consumer must retain its offers.
+   if (modifier_sync == -1) modifier_sync = pw_core_sync(core, PW_ID_CORE, 0);
+   check(modifier_sync >= 0, "schedule fixture modifier selection");
+   return;
+  }
   const auto offered = raw.framerate.num ? raw.framerate : raw.max_framerate;
   negotiated_rate = SourceRate::from(offered.num, offered.denom);
   dma = spa_pod_find_prop(param, nullptr, SPA_FORMAT_VIDEO_modifier) != nullptr;
@@ -255,13 +276,17 @@ struct ScreenProducer::Impl {
   const auto sequence = published.load();
   const auto& p = storage->pattern;
   if (p.sequence_marker) {
+   const auto position = p.marker_position();
+   check(p.marker_size && position[0] < p.width && position[1] < p.height && p.marker_size <= p.width - position[0] && p.marker_size <= p.height - position[1], "invalid sequence marker bounds");
    if (storage->image)
     renderer->marker(*storage->image, p, sequence);
    else {
-    const auto position = p.marker_position();
-    auto* pixel = storage->bytes + 16 + (p.bottom_up ? p.height - 1 - position[1] : position[1]) * storage->pitch + 4 * position[0];
     const auto bgr = MonitorPattern::marker_color(sequence);
-    for (unsigned c = 0; c < 3; ++c) pixel[c] = bgr[p.rgb ? 2 - c : c];
+    for (unsigned y = position[1]; y < position[1] + p.marker_size; ++y) {
+     auto* row = storage->bytes + 16 + (p.bottom_up ? p.height - 1 - y : y) * storage->pitch;
+     for (unsigned x = position[0]; x < position[0] + p.marker_size; ++x)
+      for (unsigned c = 0; c < 3; ++c) row[4 * x + c] = bgr[p.rgb ? 2 - c : c];
+    }
    }
   }
   for (unsigned i = 0; i < spa.n_datas; ++i) {
@@ -343,6 +368,14 @@ struct ScreenProducer::Impl {
     callbacks.version = PW_VERSION_NODE_EVENTS;
     callbacks.info = [](void* data, const pw_node_info* info) {
      handle(data, [&](Impl& s) {
+      if (info->change_mask & PW_NODE_CHANGE_MASK_PARAMS) {
+       for (unsigned i = 0; i < info->n_params; ++i) {
+        const auto& param = info->params[i];
+        if (param.id != SPA_PARAM_EnumFormat || s.consumer_format_flags == param.flags) continue;
+        s.consumer_format_flags = param.flags;
+        ++s.format_offers;
+       }
+      }
       if (!(info->change_mask & PW_NODE_CHANGE_MASK_PROPS) || !info->props) return;
       const char* target = spa_dict_lookup(info->props, PW_KEY_TARGET_OBJECT);
       const char* legacy = spa_dict_lookup(info->props, PW_KEY_NODE_TARGET);
@@ -369,6 +402,7 @@ struct ScreenProducer::Impl {
   if (link) pw_proxy_destroy(std::exchange(link, nullptr));
   if (consumer) pw_proxy_destroy(reinterpret_cast<pw_proxy*>(std::exchange(consumer, nullptr)));
   consumer_id = input_port = PW_ID_ANY;
+  consumer_format_flags.reset();
   targeted = false;
  }
  void start(const std::filesystem::path& dir) {
@@ -409,7 +443,13 @@ struct ScreenProducer::Impl {
    callbacks.version = PW_VERSION_CORE_EVENTS;
    callbacks.done = [](void* data, unsigned core_id, int sequence) {
     handle(data, [&](Impl& s) {
-     if (core_id != PW_ID_CORE || sequence != s.relink_sync) return;
+     if (core_id != PW_ID_CORE) return;
+     if (sequence == s.modifier_sync) {
+      s.modifier_sync = -1;
+      s.modifier_selected = true;
+      check(s.offer(false) >= 0, "publish selected fixture modifier");
+     }
+     if (sequence != s.relink_sync) return;
      s.relink_sync = -1;
      s.link_consumer();
     });
@@ -511,6 +551,7 @@ std::uint64_t ScreenProducer::serial() const {
 }
 void ScreenProducer::observe(ScreenFixtureObservations& out) const {
  LoopLock lock(impl_->loop);
+ out.format_offers = impl_->format_offers;
  out.modifier = impl_->modifier.value_or(DRM_FORMAT_MOD_INVALID);
  out.planes = impl_->dma ? impl_->plane_count : 1;
  out.allocations = impl_->allocations;

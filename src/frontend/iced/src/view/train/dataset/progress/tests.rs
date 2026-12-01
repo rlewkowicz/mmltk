@@ -186,6 +186,7 @@ fn current_work_preserves_phase_counts_and_units_independently_of_tracks() {
     dataset.progress.tracks.labels.total = 345491;
     dataset.progress.tracks.labels.complete = true;
     for (phase, total) in [
+        (DatasetCompilePhase::Finalizing, 2),
         (DatasetCompilePhase::Syncing, 4),
         (DatasetCompilePhase::Publishing, 1),
     ] {
@@ -214,7 +215,6 @@ fn current_work_preserves_phase_counts_and_units_independently_of_tracks() {
     for phase in [
         DatasetCompilePhase::Downloading,
         DatasetCompilePhase::Extracting,
-        DatasetCompilePhase::Compacting,
     ] {
         dataset.progress.phase = phase;
         dataset.progress.completed = 1;

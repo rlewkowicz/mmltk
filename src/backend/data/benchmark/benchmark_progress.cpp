@@ -77,12 +77,6 @@ void ProgressReporter::phase(const DatasetCompilePhase phase, const std::uint64_
  std::unique_lock lock(mutex_);
  phase_unlocked(lock, phase, completed, total);
 }
-void ProgressReporter::compacting(std::size_t split, std::size_t completed, std::size_t total) {
- if (!callback_ && !trace_progress_) return;
- std::unique_lock lock(mutex_);
- compaction_.at(split) = {completed, total};
- phase_unlocked(lock, DatasetCompilePhase::Compacting, compaction_[0].first + compaction_[1].first, compaction_[0].second + compaction_[1].second);
-}
 void ProgressReporter::phase_unlocked(std::unique_lock<std::mutex>& lock, const DatasetCompilePhase phase, const std::uint64_t completed, const std::uint64_t total, bool indexing_facts) {
  flush_pixels_unlocked();
  // A row ledger owns this track for its entire compile. Concurrent original
@@ -112,7 +106,7 @@ void ProgressReporter::phase_unlocked(std::unique_lock<std::mutex>& lock, const 
   state_.tracks.acquisition.complete = false;
   state_.tracks.acquisition.activity = DatasetCompileActivity::Acquiring;
  }
- if (phase == DatasetCompilePhase::Compacting || phase == DatasetCompilePhase::Syncing || phase == DatasetCompilePhase::Publishing) {
+ if (phase == DatasetCompilePhase::Finalizing || phase == DatasetCompilePhase::Syncing || phase == DatasetCompilePhase::Publishing) {
   for (auto* track : {&state_.tracks.acquisition, &state_.tracks.labels, &state_.tracks.pixels}) {
    track->active = false;
    track->complete = true;
@@ -130,8 +124,8 @@ void ProgressReporter::phase_unlocked(std::unique_lock<std::mutex>& lock, const 
   set_activity_unlocked(default_phase_activity(phase));
  }
  emit(
-  lock, ((phase_changed && (phase == DatasetCompilePhase::Planning || phase == DatasetCompilePhase::Compacting || phase == DatasetCompilePhase::Syncing || phase == DatasetCompilePhase::Publishing)) ||
-         ((phase == DatasetCompilePhase::Syncing || phase == DatasetCompilePhase::Publishing) && total != 0 && completed == total))
+  lock, ((phase_changed && (phase == DatasetCompilePhase::Planning || phase == DatasetCompilePhase::Finalizing || phase == DatasetCompilePhase::Syncing || phase == DatasetCompilePhase::Publishing)) ||
+         ((phase == DatasetCompilePhase::Finalizing || phase == DatasetCompilePhase::Syncing || phase == DatasetCompilePhase::Publishing) && total != 0 && completed == total))
          ? DeliveryMode::Lifecycle
         : indexing_started ? DeliveryMode::Boundary
                            : DeliveryMode::Dirty);
@@ -403,7 +397,7 @@ std::string ProgressReporter::default_phase_activity(const DatasetCompilePhase p
   case DatasetCompilePhase::Extracting: return "Acquiring and extracting source images";
   case DatasetCompilePhase::Labels: return "Preparing compiled labels";
   case DatasetCompilePhase::Pixels: return "Compiling image pixels";
-  case DatasetCompilePhase::Compacting: return "Compacting compiled label partitions";
+  case DatasetCompilePhase::Finalizing: return "Writing compiled dataset metadata";
   case DatasetCompilePhase::Syncing: return "Validating and syncing compiled output";
   case DatasetCompilePhase::Publishing: return "Publishing benchmark dataset";
  }
@@ -559,7 +553,7 @@ void ArtifactProgressTotals::images(BenchmarkDatasetSource source, const std::st
  reporter.source_images_unlocked(lock, source, aggregate, source_total, std::move(activity));
 }
 void ProgressReporter::select_work_unlocked() {
- if (state_.phase == DatasetCompilePhase::Idle || state_.phase == DatasetCompilePhase::Planning || state_.phase == DatasetCompilePhase::Compacting || state_.phase == DatasetCompilePhase::Syncing ||
+ if (state_.phase == DatasetCompilePhase::Idle || state_.phase == DatasetCompilePhase::Planning || state_.phase == DatasetCompilePhase::Finalizing || state_.phase == DatasetCompilePhase::Syncing ||
      state_.phase == DatasetCompilePhase::Publishing)
   return;
  const auto& labels = state_.tracks.labels;

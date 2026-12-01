@@ -24,6 +24,7 @@ struct MonitorPattern final {
  unsigned inset = 0;
  InvalidLayout invalid = InvalidLayout::None;
  FixtureFormats offers = FixtureFormats::Packed;
+ bool select_modifier{};
  // An absolute DRM render node requests an actual GPU-rendered DMA-BUF.
  std::string render_node{};
  // Large uniform cells survive preview fitting and GPU texture filtering.
@@ -31,6 +32,7 @@ struct MonitorPattern final {
  SourceRate rate{60000, 1001};
  bool variable_rate{};
  bool sequence_marker{};
+ unsigned marker_size = 1;
  std::array<unsigned, 2> marker_position() const { return {width / 2 + (width > 8 ? 2U : 0U), height / 2 + (height > 8 ? 2U : 0U)}; }
  static std::array<std::uint8_t, 3> marker_color(std::uint64_t sequence) {
   return {static_cast<std::uint8_t>(sequence), static_cast<std::uint8_t>(sequence >> 8), static_cast<std::uint8_t>(sequence >> 16)};
@@ -79,6 +81,7 @@ struct ScreenFixtureObservations final {
  bool dma{}, targeted_by_serial{}, producer_registered{};
  std::uint64_t modifier{}, allocations{};
  unsigned planes{};
+ unsigned format_offers{};
 };
 std::string monitor_render_node(std::string pci_address);
 class ScreenCaptureFixture final {
