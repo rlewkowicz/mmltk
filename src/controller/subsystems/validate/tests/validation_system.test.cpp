@@ -3,7 +3,7 @@
 #include "src/test_support/image_test_utils.hpp"
 #include "src/controller/subsystems/validate/detail/validation_samples.h"
 #include "src/controller/subsystems/validate/detail/validation_sample_output.h"
-#include "src/backend/imaging/raster/detail/checked_png.h"
+#include "src/backend/imaging/raster/checked_png.h"
 #include "src/backend/imaging/raster/caption_raster.h"
 #include "src/test_support/cuda_test_utils.hpp"
 #include <cstdio>
@@ -1051,9 +1051,9 @@ TEST_CASE("validation semantic metrics survive required sample refusal without r
   if (failure == 2U && ++encoded_samples == 2U) {
    auto* full = std::fopen("/dev/full", "wb");
    if (!full) throw std::runtime_error("open validation PNG failure stream");
-   return mmltk::backend::imaging::raster::detail::write_png_stream(full, path, width, height, channels, pixels, stride);
+   return mmltk::backend::imaging::raster::write_png_stream(full, path, width, height, channels, pixels, stride);
   }
-  return mmltk::backend::imaging::raster::detail::write_png_file(path, width, height, channels, pixels, stride);
+  return mmltk::backend::imaging::raster::write_png_file(path, width, height, channels, pixels, stride);
  });
  static_cast<void>(validation.Start({}));
  const auto result = finished.get_future().get();

@@ -26,7 +26,7 @@ mutation remains with the owner.
 | Validation runs, metrics, and retained sample products | Validation system |
 | Model export and engine preparation | Export system |
 | Prediction runs, saved media, and latest image products | Prediction system |
-| Dataset exploration, preview products, and exploration work | Exploration system |
+| Dataset exploration, preview products, and filtered dataset export | Exploration system |
 | Editable annotation documents and editing history | Annotation system |
 | Upscale work and derived image products | Upscale system |
 | Live capture, processing, and image products | Live system |
@@ -91,7 +91,9 @@ and previews survive interruption or failure, and success settles required outpu
 writes.
 
 Validation and exploration share viewers while retaining their own results and
-display policies. Stopping exploration closes its dataset and previews, releasing
+display policies. Explore exports the committed filter selection with clean compiled-resolution
+images and the selected visible classes and annotation types. Export preserves source
+geometry and annotation meaning while browsing continues independently. Stopping exploration closes its dataset and previews, releasing
 their resources after active work and readers settle. Prediction owns incremental
 image/video processing and output policy; native media facilities preserve source
 timing, audio, and interrupted output. Display filtering preserves inference,

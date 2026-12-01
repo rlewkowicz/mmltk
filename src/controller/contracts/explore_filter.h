@@ -8,6 +8,15 @@
 #include "src/backend/data/compiled/compiled_format_limits.h"
 #include "src/controller/contracts/application_boundary.h"
 #include "src/backend/data/catalog/class_catalog.h"
+namespace mmltk::controller::contracts {
+enum class ExploreDatasetSource : std::uint8_t {
+ Train = 0,
+ Validation = 1,
+ Test = 2,
+ Custom = 3,
+};
+MMLTK_REFLECT_ENUM(ExploreDatasetSource)
+}  // namespace mmltk::controller::contracts
 namespace mmltk::controller {
 inline constexpr std::size_t kExploreClassCapacity = mmltk::backend::data::MAX_CLASSES;
 enum class ExploreOrder : std::uint8_t {

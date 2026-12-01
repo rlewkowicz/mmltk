@@ -140,6 +140,20 @@ impl App {
                 self.model.explore.desired_open = true;
                 self.dispatch_explore_desired();
             }
+            crate::view::explore::Outcome::ExportRequested => {
+                let endpoint = ApplicationIntentEndpoint::ExploreStartExport;
+                self.model.begin_admission(endpoint);
+                if !self.settings_unsettled() && self.model.explore_export_available() {
+                    self.submit_intent(endpoint, crate::generated::encode_explore_StartExport);
+                } else {
+                    self.model.report_admission_error(endpoint, UiError::busy("Wait for Explore and its settings to finish updating."));
+                }
+            }
+            crate::view::explore::Outcome::CancelExportRequested => {
+                if self.model.explore_export_cancel_available() {
+                    self.submit_intent(ApplicationIntentEndpoint::ExploreCancelExport, crate::generated::encode_explore_CancelExport);
+                }
+            }
             crate::view::explore::Outcome::StopRequested => {
                 self.model
                     .begin_admission(ApplicationIntentEndpoint::ExploreStop);
@@ -529,6 +543,7 @@ impl App {
             }
             return;
         };
+        let selection = settings.exploresource.selection;
         let compiled_source = settings.exploresource.compiledsource.clone();
         let submitted =
             self.submit_intent(ApplicationIntentEndpoint::ExploreOpen, move |correlation| {
@@ -537,6 +552,7 @@ impl App {
                     ExploreOpen {
                         viewport,
                         compiledsource: compiled_source,
+                        selection,
                     },
                 )
             });

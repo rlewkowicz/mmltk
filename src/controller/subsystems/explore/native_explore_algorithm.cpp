@@ -542,7 +542,7 @@ class NativeExploreAlgorithm final : public ExploreAlgorithm {
   std::vector<explore::ExploreRenderClassDescriptor> classes;
   std::vector<std::uint32_t> annotated_indices;
   ExploreFilter filter{};
-  std::vector<std::uint32_t> order;
+  std::shared_ptr<std::vector<std::uint32_t>> order;
   std::vector<std::uint32_t> inverse{};
   std::vector<std::uint32_t> scratch;
   std::uint64_t shuffle_seed = 0U;
@@ -633,7 +633,7 @@ public:
    .summaries = std::move(summaries),
    .classes = std::move(classes),
    .annotated_indices = {},
-   .order = std::move(order),
+   .order = std::make_shared<std::vector<std::uint32_t>>(std::move(order)),
    .scratch = std::move(scratch),
   };
   candidate.annotated_indices.reserve(candidate.store.header().num_images);
@@ -643,9 +643,9 @@ public:
   }
   candidate.identity = explore_dataset_identity(source, candidate.store.header(), candidate.summaries);
   ExploreOrderFacts order_facts{
-   .matching_count = static_cast<std::uint32_t>(candidate.order.size()),
+   .matching_count = static_cast<std::uint32_t>(candidate.order->size()),
   };
-  order_facts.visible_indices.assign(candidate.order.begin(), candidate.order.begin() + static_cast<std::ptrdiff_t>(std::min(candidate.order.size(), kExploreVisibleItemCapacity)));
+  order_facts.visible_indices.assign(candidate.order->begin(), candidate.order->begin() + static_cast<std::ptrdiff_t>(std::min(candidate.order->size(), kExploreVisibleItemCapacity)));
   open_candidate_ = std::make_shared<DatasetState>(std::move(candidate));
   return {.dataset = std::move(dataset), .order = std::move(order_facts), .dataset_identity = open_candidate_->identity};
  }
@@ -658,11 +658,13 @@ public:
   const auto generation = ++candidate_generation_;
   std::atomic_bool cancelled = false;
   std::stop_callback cancellation{stop, [&cancelled] { cancelled.store(true, std::memory_order_release); }};
-  if (!RebuildOrder(dataset, filter, shuffle_seed != 0U, shuffle_seed, candidate_order_, candidate_scratch_, &cancelled)) return {};
+  if (candidate_order_.use_count() != 1) candidate_order_ = std::make_shared<std::vector<std::uint32_t>>();
+  if (!RebuildOrder(dataset, filter, shuffle_seed != 0U, shuffle_seed, *candidate_order_, candidate_scratch_, &cancelled)) return {};
   candidate_inverse_.assign(dataset.summaries.size(), std::numeric_limits<std::uint32_t>::max());
-  for (std::size_t position = 0; position < candidate_order_.size(); ++position) candidate_inverse_[candidate_order_[position]] = static_cast<std::uint32_t>(position);
+  for (std::size_t position = 0; position < candidate_order_->size(); ++position) candidate_inverse_[(*candidate_order_)[position]] = static_cast<std::uint32_t>(position);
   prepared_generation_ = generation;
   ExploreOrderCandidate candidate{
+   .selection = {std::shared_ptr<const data::CompiledDataset>{open_candidate_ ? open_candidate_ : committed_, &dataset.store}, candidate_order_},
    .filter = filter,
    .order = {.shuffle_seed = shuffle_seed},
    .generation = generation,
@@ -685,7 +687,6 @@ public:
   }
   committed_->inverse.swap(candidate_inverse_);
   candidate_inverse_.clear();
-  candidate_order_.clear();
   candidate_scratch_.clear();
   prepared_generation_ = 0U;
  }
@@ -697,7 +698,6 @@ public:
  void DiscardCandidate() override {
   open_candidate_.reset();
   candidate_inverse_.clear();
-  candidate_order_.clear();
   candidate_scratch_.clear();
   prepared_generation_ = 0U;
  }
@@ -706,7 +706,6 @@ public:
   committed_.reset();
   open_candidate_.reset();
   candidate_inverse_.clear();
-  candidate_order_.clear();
   candidate_scratch_.clear();
   candidate_generation_ = 0U;
   prepared_generation_ = 0U;
@@ -739,7 +738,7 @@ public:
  }
  [[nodiscard]] std::optional<std::uint32_t> Adjacent(const std::uint32_t selected, const std::int64_t offset) const override {
   RequireOpen();
-  const auto& order = committed_->order;
+  const auto& order = *committed_->order;
   if (!Contains(selected)) return {};
   const auto count = static_cast<std::int64_t>(order.size());
   const auto position = static_cast<std::int64_t>(committed_->inverse[selected]);
@@ -810,9 +809,9 @@ public:
 
 private:
  [[nodiscard]] const std::vector<std::uint32_t>& CandidateOrder(const ExploreOrderCandidate* candidate) const {
-  if (candidate == nullptr) return committed_->order;
+  if (candidate == nullptr) return *committed_->order;
   if (candidate->generation == 0U || candidate->generation != prepared_generation_) throw std::logic_error("Explore render candidate is stale");
-  return candidate_order_;
+  return *candidate_order_;
  }
  [[nodiscard]] DatasetState& CandidateDataset() {
   if (open_candidate_) return *open_candidate_;
@@ -862,7 +861,7 @@ private:
  // annotation catalog. Order promotion never invalidates either product.
  std::shared_ptr<DatasetState> committed_;
  std::shared_ptr<DatasetState> open_candidate_;
- std::vector<std::uint32_t> candidate_order_;
+ std::shared_ptr<std::vector<std::uint32_t>> candidate_order_;
  std::vector<std::uint32_t> candidate_inverse_;
  std::vector<std::uint32_t> candidate_scratch_;
  std::uint64_t candidate_generation_ = 0U;

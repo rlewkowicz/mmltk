@@ -575,7 +575,12 @@ constexpr auto export_flat_fields = [](auto& state, const auto& visit) {
  export_fields(state, visit);
 };
 constexpr auto ui_settings_fields = [](auto& state, const auto& visit) { visit_record_fields<UiSettingsState>(state, visit); };
-constexpr auto explore_fields = [](auto& state, const auto& visit) { visit_record_fields<ExploreViewState>(state, visit); };
+constexpr auto explore_fields = [](auto& state, const auto& visit) {
+ visit_record_fields<ExploreViewState>(state, [&](const char* name, auto& field) {
+  if constexpr (std::same_as<std::remove_cvref_t<decltype(field)>, WorkflowOutputSelection>) visit.nested(name, field, output_selection_fields);
+  else visit(name, field);
+ });
+};
 template <typename State, typename Execution, typename ExecutionFields>
 [[nodiscard]] nlohmann::json snapshot_workflow_artifacts_and_execution(
  const State& s, const ModelArtifactsShape& artifacts_shape, const Execution& execution, const ExecutionFields& execution_fields) {

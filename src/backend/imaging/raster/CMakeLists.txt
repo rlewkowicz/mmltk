@@ -15,6 +15,7 @@ mmltk_register_retained_module_implementation_units(
 mmltk_register_ordinary_sources(
     mmltk_backend_imaging_raster
     caption_raster.cpp
+    checked_png.cpp
     rendered_image_writer.cpp
     caption_raster.cu
     image_operations.cpp
@@ -22,10 +23,9 @@ mmltk_register_ordinary_sources(
     chw_image.cu
     raster_cuda.cu
     mask_pack_cuda.cu)
-mmltk_register_public_headers(mmltk_backend_imaging_raster BASE_DIRS ${CMAKE_SOURCE_DIR} FILES native_caption_metrics.h rendered_image_writer.h caption_raster.h chw_image.h image_operations.h image_containment.h)
+mmltk_register_public_headers(mmltk_backend_imaging_raster BASE_DIRS ${CMAKE_SOURCE_DIR} FILES checked_png.h native_caption_metrics.h rendered_image_writer.h caption_raster.h chw_image.h image_operations.h image_containment.h)
 mmltk_register_private_headers(
     mmltk_backend_imaging_raster
-    detail/checked_png.h
     detail/caption_raster_cuda.h
     detail/mask_pack_cuda_abi.h
     detail/raster_math.cuh

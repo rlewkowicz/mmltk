@@ -5,6 +5,7 @@
 #include <array>
 #include <atomic>
 #include <chrono>
+#include <cerrno>
 #include <cmath>
 #include <condition_variable>
 #include <cstdint>
@@ -15,7 +16,9 @@
 #include <mutex>
 #include <optional>
 #include <stdexcept>
+#include <system_error>
 #include <sys/socket.h>
+#include <thread>
 #include <unistd.h>
 #include <utility>
 #include <variant>
@@ -24,11 +27,13 @@
 #include <catch2/catch_test_macros.hpp>
 #include <catch2/generators/catch_generators.hpp>
 #include "src/test_support/filesystem_test_utils.hpp"
+#include "src/test_support/image_test_utils.hpp"
 #include "src/test_support/async_test_utils.hpp"
 #include "src/backend/data/compiled/compiled_file_utils.h"
 #include "src/backend/imaging/explore/tests/explore_dataset_fixture.h"
 #include "src/backend/models/rfdetr/augmentation/tests/copy_paste_fixture.h"
 #include "src/common/io/scoped_fd.h"
+#include "src/common/system/tests/denied_syscall.h"
 #include "src/controller/browser/client_record.h"
 #include "src/controller/services/settings/settings_system.h"
 #include "src/controller/subsystems/explore/explore_system.h"
@@ -1607,6 +1612,151 @@ TEST_CASE("Compiled Explore imports independent masks through both geometries an
  borrowed = {};
  system.Shutdown();
  CHECK_FALSE(fixture.audit.failed());
+}
+TEST_CASE("Explore dataset export freezes the full committed selection while visual work continues", "[acceptance][explore][dataset_export]") {
+ using Status = controller::ExploreExportStatus;
+ enum class Action { Browse, Cancel, Close, Reopen, Shutdown };
+ const auto action = GENERATE(Action::Browse, Action::Cancel, Action::Close, Action::Reopen, Action::Shutdown);
+ mmltk::testsupport::ScopedTempDir root{"explore-export-worker"};
+ const auto compiled = mmltk::testsupport::compile_explore_fixture(root.path(), "source", 3,
+  {.source_width = 8, .source_height = 4, .compiled_width = 16, .compiled_height = 16}, {.export_objects = true}, true);
+ const auto reference = data::CompiledDataset::open(compiled);
+ controller::SettingsSystem settings;
+ load_explore_transport(settings, root.path() / "settings.json", true);
+ const auto output = root.path() / "exports";
+ using Value = mmltk::frameworks::serialization::wire::FlatValue;
+ controller::contracts::SettingsUpdateRequest update;
+ update.updates.push_back({.path = "workflows.explore.output.directory", .value = *Value::text(output.string(), 4096)});
+ static_cast<void>(settings.Update(std::move(update)));
+ NativeExploreAudit audit;
+ mmltk::testsupport::TestGate writing("export-progress");
+ mmltk::testsupport::TestGate delivered("export-terminal");
+ std::atomic_bool held = false;
+ std::atomic<std::thread::id> writing_thread{};
+ const auto parallelism = controller::normalize_explore_parallelism(2);
+ controller::ExploreSystem system{settings, NativeExploreFixture::device, parallelism,
+  controller::make_native_explore_runtime_factory(NativeExploreFixture::device, parallelism, {.loading = data::data_loading_options(true), .diagnostics = audit.diagnostics()}),
+  [&](controller::ExploreSystem::event_type event) {
+   const auto* changed = std::get_if<controller::ExploreChanged>(&event);
+   const bool progress = changed && changed->snapshot.dataset_export.status == Status::Running && changed->snapshot.dataset_export.processed == 1;
+   const bool terminal = changed && changed->snapshot.dataset_export.status == Status::Succeeded;
+   audit.Observe(std::move(event));
+   if (progress && !held.exchange(true)) {
+    writing_thread.store(std::this_thread::get_id());
+    writing.receipt().ArriveAndWait();
+   }
+   if (terminal && writing_thread.load() == std::this_thread::get_id()) {
+    delivered.receipt().ArriveAndWait();
+    throw std::runtime_error("injected terminal observer failure");
+   }
+  }, audit.diagnostics()};
+ std::future<void> shutdown;
+ std::future<bool> refused;
+ std::future<controller::ExploreSnapshot> retry;
+ mmltk::testsupport::ScopedTestCleanup cleanup{[&] { writing.Release(); delivered.Release(); }};
+ const controller::ExploreOpen open{.viewport = {.extent = {16,16}, .columns = 1}, .compiled_source = compiled.string(), .selection = controller::contracts::ExploreDatasetSource::Test};
+ (void)system.Open(open);
+ wait_for_native_gallery(audit, system, 0, 0, 1);
+ auto overlay = system.snapshot().overlay;
+ overlay.show_masks = overlay.show_keypoints = overlay.show_labels = false;
+ overlay.class_selection = {.mode = controller::ExploreClassSelectionMode::Subset, .classes = {1,2}};
+ const auto selection = system.UpdateOverlay(overlay);
+ REQUIRE(audit.Wait([&] { const auto view = system.snapshot(); return view.revision >= selection.revision && !view.render_pending && view.overlay == overlay; }));
+ (void)system.UpdateAugmentation({.enabled = true});
+ const auto settled_gallery = [](const controller::ExploreSnapshot& view) {
+  return !view.busy && !view.render_pending && view.gallery.slots.size() == 1 && view.gallery.slots.front();
+ };
+ REQUIRE(audit.Wait([&] { const auto view = system.snapshot(); return view.augmentation.enabled && settled_gallery(view); }));
+ CHECK(system.snapshot().order.visible_indices == std::vector<std::uint32_t>{0});
+ const auto before = system.ObserveSource();
+ REQUIRE(before.valid());
+ const auto admitted = system.StartExport();
+ REQUIRE(admitted.dataset_export.total == 3);
+ CHECK(system.ObserveSource() == before);
+ REQUIRE(writing.WaitEntered(std::chrono::seconds{3}));
+ CHECK(system.snapshot().revision > admitted.revision);
+ CHECK(system.ObserveSource() == before);
+ CHECK_THROWS_AS(system.StartExport(), controller::contracts::BusyError);
+ auto policy = controller::ExploreFilterUpdate{.filter = system.snapshot().filter, .overlay = overlay};
+ policy.filter.minimum_compiled_index = 1;
+ policy.overlay.class_selection = {.mode = controller::ExploreClassSelectionMode::None};
+ const auto filter = system.UpdateFilter(policy);
+ REQUIRE(audit.Wait([&] { const auto view = system.snapshot(); return settled_gallery(view) && view.revision > filter.revision && view.filter == policy.filter; }));
+ const auto browsed = system.ObserveSource();
+ CHECK(browsed.snapshot_revision > before.snapshot_revision);
+ CHECK(system.snapshot().dataset_export.status == Status::Running);
+ switch (action) {
+  case Action::Browse: std::filesystem::remove(compiled); break;
+  case Action::Cancel:
+   CHECK(system.CancelExport().dataset_export.status == Status::Cancelling);
+   CHECK(system.ObserveSource() == browsed);
+   break;
+  case Action::Close: CHECK(system.Stop().dataset_export.status == Status::Cancelling); break;
+  case Action::Reopen: CHECK(system.Open(open).dataset_export.status == Status::Cancelling); break;
+  case Action::Shutdown:
+   shutdown = std::async(std::launch::async, [&] { system.Shutdown(); });
+   REQUIRE(audit.Wait([&] { return system.snapshot().dataset_export.status == Status::Cancelling; }));
+   break;
+ }
+ writing.Release();
+ if (shutdown.valid()) mmltk::testsupport::await_test_future(shutdown, "Explore export shutdown");
+ REQUIRE(audit.Wait([&] { const auto state = system.snapshot(); return !state.busy && state.dataset_export.status != Status::Running && state.dataset_export.status != Status::Cancelling; }));
+ const auto result = system.snapshot().dataset_export;
+ const auto dataset = output / "run-0001" / "dataset";
+ if (action == Action::Browse || action == Action::Cancel) CHECK(system.ObserveSource() == browsed);
+ if (action == Action::Close || action == Action::Shutdown) CHECK_FALSE(system.ObserveSource().valid());
+ if (action != Action::Browse) {
+  CHECK(result.status == Status::Cancelled);
+  CHECK(result.dataset_path.empty());
+  CHECK_FALSE(std::filesystem::exists(dataset));
+ } else {
+  REQUIRE(result.status == Status::Succeeded);
+  CHECK(result.dataset_path == dataset.string());
+  CHECK(result.written == 2);
+  CHECK(result.processed == 3);
+  REQUIRE(std::filesystem::exists(dataset / "test/000002.png"));
+  const auto manifest = nlohmann::json::parse(mmltk::testsupport::read_text_file(dataset / "export.json"));
+  CHECK(manifest.at("images")[0].at("compiled_index") == 0);
+  CHECK(manifest.at("images")[1].at("compiled_index") == 2);
+  // Read the clean export independently of the augmented foreground generation.
+  const auto png = mmltk::testsupport::read_rgba_image(dataset / "test/000002.png");
+  REQUIRE(png.width == 16);
+  REQUIRE(png.height == 16);
+  const auto* pixels = reference.image_pixels(2);
+  for (std::size_t i = 0; i < 256; ++i)
+   for (std::size_t c = 0; c < 3; ++c) CHECK(png.pixels.get()[4*i+c] == static_cast<std::uint8_t>(pixels[c*256+i] * 255.0F + 0.5F));
+  REQUIRE(delivered.WaitEntered(std::chrono::seconds{3}));
+  const auto visible = system.UpdateOverlay(overlay);
+  REQUIRE(audit.Wait([&] { const auto view = system.snapshot(); return view.revision >= visible.revision && settled_gallery(view) && view.overlay == overlay; }));
+  const auto retry_source = system.ObserveSource();
+  // Only this admitting thread and the candidate export worker inherit denial.
+  // The original terminal observer is still running on its separate thread.
+  refused = std::async(std::launch::async, [&] {
+   if (!mmltk::common::system::test_support::deny_thread_syscall(SYS_ioprio_set)) throw std::runtime_error("cannot install worker policy denial");
+   try {
+    (void)system.StartExport();
+   } catch (const std::system_error& error) { return error.code().value() == EPERM; }
+   return false;
+  });
+  REQUIRE(mmltk::testsupport::await_test_future(refused, "Explore policy refusal"));
+  CHECK(system.snapshot().dataset_export.status == Status::Succeeded);
+  CHECK(system.snapshot().dataset_export.dataset_path == result.dataset_path);
+  CHECK_FALSE(std::filesystem::exists(output / "run-0002"));
+  retry = std::async(std::launch::async, [&] { return system.StartExport(); });
+  CHECK(mmltk::testsupport::await_test_future(retry, "Explore retry with blocked observer").dataset_export.status == Status::Running);
+  REQUIRE(audit.Wait([&] { const auto state = system.snapshot().dataset_export; return state.status == Status::Succeeded && state.dataset_path != result.dataset_path; }));
+  CHECK(system.snapshot().dataset_export.dataset_path == (output / "run-0002" / "dataset").string());
+  controller::contracts::SettingsUpdateRequest invalid;
+  invalid.updates.push_back({.path = "workflows.explore.output.directory", .value = *Value::text((dataset / "export.json").string(), 4096)});
+  static_cast<void>(settings.Update(std::move(invalid)));
+  CHECK(system.StartExport().dataset_export.status == Status::Running);
+  REQUIRE(audit.Wait([&] { return system.snapshot().dataset_export.status == Status::Failed; }));
+  CHECK_FALSE(system.snapshot().dataset_export.failure.empty());
+  CHECK(system.ObserveSource() == retry_source);
+  CHECK(system.Stop().busy);
+  REQUIRE(audit.Wait([&] { return !system.snapshot().busy && !system.snapshot().ready; }));
+  delivered.Release();
+ }
 }
 TEST_CASE("test_compiled_dataset_explore_projection_navigation_and_streaming", "[acceptance][backend-data][explore]") { test_compiled_dataset_explore_projection_navigation_and_streaming(); }
 TEST_CASE("test_compiled_explore_optional_donors_respect_source_capacity", "[acceptance][backend-data][explore][capacity]") { test_compiled_explore_optional_donors_respect_source_capacity(); }

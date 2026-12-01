@@ -38,6 +38,7 @@ struct ExploreSettingsCandidate final {
  mmltk::backend::data::DataLoadingOptions loading;
  int device_id = 0;
  ExploreFilterPreferences preferences{};
+ contracts::WorkflowOutputSelection output{};
  mmltk::backend::models::rfdetr::GpuAugmentationConfig augmentation{};
  bool augmentation_preview_enabled = false;
  bool show_original_dimensions = false;

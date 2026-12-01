@@ -86,6 +86,7 @@ fn quiet_gallery_input_waits_for_the_submitted_open_to_replace_retained_readines
                     crate::generated::ExploreOpen {
                         viewport: submitted_viewport,
                         compiledsource: "/tmp/compiled".into(),
+                        selection: crate::generated::ExploreDatasetSource::Custom,
                     },
                 )
             },

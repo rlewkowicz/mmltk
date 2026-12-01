@@ -20,10 +20,10 @@ mmltk_register_retained_module_implementation_units(
     explore_render_core.cpp
 )
 mmltk_register_ordinary_sources(mmltk_backend_imaging_explore
-    explore_render_core.cu explore_render_storage.cpp)
+    explore_render_core.cu explore_render_storage.cpp compiled_explore_export.cpp)
 mmltk_register_public_headers(mmltk_backend_imaging_explore
     BASE_DIRS ${CMAKE_CURRENT_SOURCE_DIR}
-    FILES detail/explore_render_cuda_abi.h mask_sample.h
+    FILES compiled_explore_export.h detail/explore_render_cuda_abi.h mask_sample.h
         explore_render_storage.h)
 mmltk_register_private_headers(mmltk_backend_imaging_explore
     detail/explore_render_cuda_launch.h)
@@ -76,7 +76,10 @@ function(mmltk_add_backend_imaging_explore_tests)
     mmltk_register_retained_module_importers(
         mmltk_backend_imaging_explore_tests
         ${CMAKE_CURRENT_FUNCTION_LIST_DIR}/tests/explore_priority.test.cpp)
+    mmltk_register_ordinary_sources(mmltk_backend_imaging_explore_tests
+        ${CMAKE_CURRENT_FUNCTION_LIST_DIR}/tests/explore_export.test.cpp)
     target_link_libraries(mmltk_backend_imaging_explore_tests PRIVATE
+        mmltk_backend_imaging_explore_test_support
         mmltk::backend::imaging::primitives
         mmltk_backend_models_rfdetr_augmentation_test_support
         mmltk_test_support

@@ -21,6 +21,9 @@ pub(crate) enum Stage {
     Compiling,
     ExplorePage,
     Open,
+    ExportSelection(bool),
+    ExportResult(bool),
+    ExportMasks,
     Gallery,
     Detail,
     Import(u8),
@@ -345,6 +348,39 @@ impl State {
             {
                 control(widgets, driver, crate::view::explore::OPEN_ID)
             }
+            Stage::ExportSelection(masked) | Stage::ExportResult(masked) => {
+                use crate::view::explore::{DETAILS_SCROLL_ID, EXPORT_ID, EXPORT_STATUS_ID};
+                let Some(snapshot) = model.explore.snapshot.as_ref() else { return Task::none() };
+                let id = if matches!(stage, Stage::ExportSelection(_)) {
+                    if !model.explore_export_available() || snapshot.overlay.showmasks != masked { return Task::none(); }
+                    EXPORT_ID
+                } else {
+                    let result = &snapshot.datasetexport;
+                    if result.status == ExploreExportStatus::Failed {
+                        driver.fail(&format!("Explore dataset export failed: {}", result.failure));
+                        return Task::none();
+                    }
+                    let wanted = if masked { ExploreExportStatus::Empty } else { ExploreExportStatus::Succeeded };
+                    if result.status != wanted { return Task::none(); }
+                    if result.total != snapshot.dataset.imagecount || result.processed != result.total ||
+                        (masked && (result.written != 0 || !result.datasetpath.is_empty())) ||
+                        (!masked && (result.written + 1 != result.total || !result.datasetpath.ends_with("/dataset"))) {
+                        driver.fail("Explore dataset export did not settle all filtered images");
+                        return Task::none();
+                    }
+                    EXPORT_STATUS_ID
+                };
+                if !widgets.begin_location() { return Task::none(); }
+                let generation = driver.generation;
+                widget_ops::measure_control(DETAILS_SCROLL_ID.into()).then(move |pane| {
+                    widget_ops::measure_control(id.into()).then(move |before| {
+                        let scroll = widget_ops::sidebar_reveal_offset(pane.target, before.target)
+                            .map_or_else(Task::none, |offset| iced::widget::operation::scroll_by(DETAILS_SCROLL_ID, offset));
+                        scroll.chain(widget_ops::locate(id.into(), generation))
+                    })
+                })
+            }
+            Stage::ExportMasks => control(widgets, driver, crate::view::explore::GALLERY_MASKS_ID),
             Stage::Gallery => {
                 let Some((display, content)) = surface::gallery::displayed() else {
                     return Task::none();
@@ -1963,7 +1999,14 @@ impl State {
             }
             Stage::Compile => Stage::Compiling,
             Stage::ExplorePage => Stage::Open,
-            Stage::Open => Stage::Gallery,
+            Stage::Open => Stage::ExportSelection(true),
+            Stage::ExportSelection(masked) => Stage::ExportResult(masked),
+            Stage::ExportResult(masked) => {
+                completed(if masked { "explore-export-empty" } else { "explore-export-saved" }, [bounds.x as f64, bounds.y as f64, bounds.width as f64, bounds.height as f64]);
+                driver.phase = Phase::Workflows(Step::Keypoints(if masked { Stage::ExportMasks } else { Stage::Gallery }));
+                return;
+            }
+            Stage::ExportMasks => Stage::ExportSelection(false),
             Stage::Gallery => {
                 input = self.gallery_tile.take().unwrap();
                 Stage::Detail

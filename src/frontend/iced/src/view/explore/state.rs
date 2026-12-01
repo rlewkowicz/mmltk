@@ -404,6 +404,8 @@ impl State {
         self.submitted_filter = None;
     }
 
+    pub fn filter_pending(&self) -> bool { self.submitted_filter.is_some() }
+
     pub fn presented_filter<'a>(
         &'a self,
         snapshot: Option<&'a ExploreSnapshot>,

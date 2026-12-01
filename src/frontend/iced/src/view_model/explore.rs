@@ -222,6 +222,8 @@ impl crate::generated::ExploreApplicationProjection<UiError> for ApplicationMode
             | ApplicationReply::ExploreSelect(snapshot)
             | ApplicationReply::ExploreNavigate(snapshot)
             | ApplicationReply::ExploreCloseDetail(snapshot)
+            | ApplicationReply::ExploreStartExport(snapshot)
+            | ApplicationReply::ExploreCancelExport(snapshot)
             | ApplicationReply::ExploreStop(snapshot) => (snapshot, false),
             _ => unreachable!("generated Explore dispatch supplied another system reply"),
         };
@@ -659,6 +661,9 @@ mod tests {
 impl ApplicationModel {
     pub(super) fn observe_explore(&mut self) {
         if let Some(state) = &self.explore.snapshot {
+            self.notices.condition(Origin::ExploreExport,
+                state.datasetexport.status == crate::generated::ExploreExportStatus::Failed,
+                || failure(format!("Explore dataset export failed: {}", state.datasetexport.failure)));
             self.notices.owned_condition(
                 Origin::Explore,
                 state.dataset.identity,

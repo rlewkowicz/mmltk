@@ -63,6 +63,20 @@ std::filesystem::path compile_explore_fixture(const std::filesystem::path& tempo
    if (!output) throw std::runtime_error("Explore ring fixture write failed");
   }
  }
+ if (annotations.export_objects) {
+  if (num_images != 3) throw std::invalid_argument("Explore export fixture requires three images");
+  const auto root = std::filesystem::path{backend::data::testsupport::dataset_dir(fixture)};
+  std::ofstream(root / "categories.json") << R"({"classes":[{"id":0,"name":"hidden"},{"id":1,"name":"pose","keypoints":["left","right"],"skeleton":[[0,1]],"horizontal_flip":[1,0],"oks_sigmas":[0.1,0.2]},{"id":2,"name":"plain"}]})";
+  const auto dir = root / fixture.split;
+  std::ofstream(dir / "000001.jsonl")
+   << R"({"class":"hidden","bbox_xyxy":[0,0,1,1]})" << '\n'
+   << R"({"class":"pose","bbox_xyxy":[0.25,-0.5,4.75,3],"mask_rle_encoding":"row_major_start_length","mask_rle":"","keypoints":[0,0,0,0,0,0],"area":3.5,"iscrowd":true,"ignore":true,"id":0,"image_id":42,"category_id":91})" << '\n'
+   << R"({"class":"plain","bbox_xyxy":[2,1,6,3],"mask_rle_encoding":"row_major_start_length","mask_rle":"1:1"})" << '\n';
+  std::ofstream(dir / "000002.jsonl") << R"({"class":"hidden","bbox_xyxy":[0,0,1,1]})" << '\n';
+  std::ofstream(dir / "000003.jsonl")
+   << R"({"class":"pose","bbox_xyxy":[0.25,0,4.75,3],"keypoints":[1,2,1,3,1,2]})" << '\n'
+   << R"({"class":"plain","bbox_xyxy":[2,1,6,3],"mask_rle_encoding":"row_major_start_length","mask_rle":"1:1"})" << '\n';
+ }
  if (annotations.independent_masks) {
   if (dimensions.source_width != 8 || dimensions.source_height != 4) throw std::invalid_argument("independent mask fixture requires 8 by 4 images");
   std::ofstream output{std::filesystem::path{backend::data::testsupport::dataset_dir(fixture)} / fixture.split / "000001.jsonl"};

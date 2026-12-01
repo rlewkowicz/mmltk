@@ -1436,6 +1436,8 @@ TEST_CASE("Explore lane read and callback gates preserve the accepted atlas thro
  REQUIRE(probe->Wait([&] { return probe->publications == 1U; }));
  REQUIRE(events.Wait([&] { return explore.snapshot().frame.revision > placeholder_revision; }));
  const auto submitted_revision = explore.snapshot().frame.revision;
+ const auto submitted_source = explore.ObserveSource();
+ REQUIRE(submitted_source.valid());
  CHECK(submitted_revision > placeholder_revision);
  CHECK(explore.snapshot().gallery.slots == std::vector<bool>{false});
  {
@@ -1446,9 +1448,16 @@ TEST_CASE("Explore lane read and callback gates preserve the accepted atlas thro
  probe->CompleteCallbacks();
  REQUIRE(events.Wait([&] { return explore.snapshot().gallery.slots == std::vector<bool>{true}; }));
  CHECK(explore.snapshot().frame.revision == submitted_revision);
+ const auto completed_source = explore.ObserveSource();
+ CHECK(completed_source.frame == submitted_source.frame);
+ CHECK(completed_source.snapshot_revision > submitted_source.snapshot_revision);
+ const auto image = explore.ImageSnapshot(completed_source.frame);
+ REQUIRE(image);
+ CHECK(image->gallery.slots == std::vector<bool>{true});
  REQUIRE(probe->Wait([&] { return probe->assignments.empty(); }));
  explore.Shutdown();
  CHECK(explore.stopped());
+ CHECK_FALSE(explore.ObserveSource().valid());
  CHECK(backend->synchronized >= 1U);
  std::scoped_lock lock(probe->mutex);
  CHECK(probe->quiescences >= 1U);
@@ -1744,9 +1753,15 @@ TEST_CASE("Explore original-content sampling preserves the full native detail pr
  const auto captured_metadata = *captured.image_metadata;
  const auto raw_data = raw.plane(0U).plane().data;
  for (const bool original : {true, false}) {
+  const auto prior_source = explore.ObserveSource();
   admitted = explore.UpdateDetail({.show_original_dimensions = original});
   CHECK(admitted.detail.show_original_dimensions == original);
   CHECK(explore.snapshot().frame == full_frame);
+  const auto updated_source = explore.ObserveSource();
+  CHECK(updated_source.frame == full_frame);
+  CHECK(updated_source.snapshot_revision > prior_source.snapshot_revision);
+  static_cast<void>(explore.UpdateDetail({.show_original_dimensions = original}));
+  CHECK(explore.ObserveSource() == updated_source);
   for (const auto* baseline : {&*gallery_metadata, &*detail_metadata}) {
    auto expected = *baseline;
    expected.detail.show_original_dimensions = original;

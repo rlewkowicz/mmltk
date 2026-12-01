@@ -19,6 +19,7 @@ struct ExploreFixtureAnnotations final {
  bool crowd_only = false;
  bool mixed_crowd = false;
  bool independent_masks = false;
+ bool export_objects = false;
  bool derive_boxes_from_masks = false;
 };
 [[nodiscard]] std::filesystem::path compile_explore_fixture(const std::filesystem::path& temporary_root, std::string_view fixture_name = "fixture", int num_images = 2,

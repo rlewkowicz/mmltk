@@ -34,6 +34,7 @@
 #include <map>
 #include <memory>
 #include <nlohmann/json.hpp>
+#include <format>
 #include <optional>
 #include <ranges>
 #include <set>
@@ -912,7 +913,7 @@ void WaylandSession::RunWorkflows() {
   scratch_->VerifyResume(resumed.at("control").get<std::string>(), resumed.at("detail").get<std::string>());
  } else if (profile_ == "keypoints") {
   CHECK((workflow_steps_ == std::set<std::string>{
-                             "keypoint-compile", "keypoint-explore", "keypoint-explore-edit-save", "keypoint-train-oks", "keypoint-validate-oks", "keypoint-validate", "keypoint-export",
+                             "keypoint-compile", "explore-export-empty", "explore-export-saved", "keypoint-explore", "keypoint-explore-edit-save", "keypoint-train-oks", "keypoint-validate-oks", "keypoint-validate", "keypoint-export",
                              "keypoint-predict", "keypoint-predict-upscale", "keypoint-predict-edit-save", "live-capture-only", "live-production-analysis", "keypoint-live-edit-save",
                              "live-filtered-detections", "live-filtered-document", "live-empty-document", "live-zero-detections", "live-model-failed", "live-new-model-restart", "model-pe-selection",
                              "model-keypoint-selection", "live-preset-selected", "live-failure-raw", "live-upscale", "live-import-clean", "keypoint-live-upscale-edit-save", "catalog-pe-predict",
@@ -922,6 +923,29 @@ void WaylandSession::RunWorkflows() {
                               "keypoint-explore", "keypoint-validate", "keypoint-predict", "keypoint-predict-upscale", "live-capture-only", "live-production-analysis", "live-filtered-detections",
                               "live-zero-detections", "live-new-model-restart", "live-failure-raw", "live-upscale", "live-import-clean", "catalog-pe-image"
                              }));
+  const auto exports = working.path() / "output" / "explore";
+  CHECK_FALSE(std::filesystem::exists(exports / "run-0001" / "dataset"));
+  const auto dataset = exports / "run-0002" / "dataset";
+  REQUIRE(std::filesystem::is_regular_file(dataset / "categories.json"));
+  const auto manifest = nlohmann::json::parse(std::ifstream(dataset / "export.json"));
+  REQUIRE(manifest.at("images").size() == static_cast<std::size_t>(ordinary_fixture_.num_images - 1));
+  CHECK(manifest.at("annotation_types") == nlohmann::json{{"boxes", true}, {"masks", false}, {"skeletons", true}});
+  CHECK(manifest.at("split") == "train");
+  for (const auto& image : manifest.at("images")) {
+   const auto index = image.at("exported_index").get<unsigned>();
+   CHECK(image.at("compiled_index") == index);
+   const auto stem = dataset / "train" / std::format("{:06}", index);
+   REQUIRE(std::filesystem::file_size(stem.string() + ".png") > 32U);
+   std::ifstream labels(stem.string() + ".jsonl");
+   for (const auto name : {"person", "marker"}) {
+    const auto object = mmltk::testsupport::read_json_line(labels);
+    CHECK(object.at("class") == name);
+    CHECK(object.contains("keypoints"));
+    CHECK(object.contains("bbox_xyxy"));
+    CHECK_FALSE(object.contains("mask_rle"));
+   }
+   CHECK(labels.peek() == std::ifstream::traits_type::eof());
+  }
   REQUIRE(browser.keypoint_pixels_complete());
   REQUIRE(browser.keypoint_catalog_complete());
   REQUIRE(native.expected_live_failures == 1);

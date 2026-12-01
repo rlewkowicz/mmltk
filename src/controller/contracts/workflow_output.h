@@ -32,6 +32,7 @@ struct WorkflowOutputFacts final {
   case FeatureId::Validate: return "./output/validate";
   case FeatureId::Predict: return "./output/predict";
   case FeatureId::Export: return "./output/export";
+  case FeatureId::Explore: return "./output/explore";
   default: throw std::invalid_argument("workflow has no run output");
  }
 }

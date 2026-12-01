@@ -1122,7 +1122,7 @@ TEST_CASE("native output dialogs select remembered directories after Auto and pr
   verify(restored, false);
   CHECK(restored.snapshot().settings_state == expected);
  }
- CHECK(outputs == 4U);
+ CHECK(outputs == 5U);
 }
 TEST_CASE("file dialog capability is validated once and later exec failure is typed", "[gui][services]") {
  mmltk::testsupport::ScopedTempDir temporary{"mmltk-file-dialog-capability"};

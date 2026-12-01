@@ -32,6 +32,7 @@ pub enum Origin {
     AnnotationSave,
     Annotation,
     Explore,
+    ExploreExport,
     Presentation,
     Upscale,
     PredictionInspection,

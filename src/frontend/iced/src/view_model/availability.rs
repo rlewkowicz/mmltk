@@ -538,6 +538,38 @@ impl ApplicationModel {
             && !self.has_explore_pending()
     }
 
+    pub fn explore_export_available(&self) -> bool {
+        use crate::generated::{ExploreClassSelectionMode, ExploreExportStatus};
+        self.explore_mutation_available()
+            && self.settings_snapshot.as_ref().is_some_and(|settings| {
+                let output = &settings.settingsstate.workflows.explore.output;
+                output.automatic || !output.directory.is_empty()
+            })
+            && !self.has_explore_pending()
+            && !self.explore.desired_open
+            && !self.explore.desired_reroll
+            && self.explore.desired_filter.is_none()
+            && self.explore.desired_overlay.is_none()
+            && self.explore.snapshot.as_ref().is_some_and(|snapshot| {
+                let overlay = &snapshot.overlay;
+                !snapshot.busy && !snapshot.renderpending
+                    && !matches!(snapshot.datasetexport.status, ExploreExportStatus::Running | ExploreExportStatus::Cancelling)
+                    && !snapshot.dataset.classnames.is_empty()
+                    && match overlay.classselection.mode {
+                        ExploreClassSelectionMode::All => true,
+                        ExploreClassSelectionMode::None => false,
+                        ExploreClassSelectionMode::Subset => !overlay.classselection.classes.is_empty(),
+                    }
+                    && (overlay.showboxes || overlay.showmasks || overlay.showkeypoints)
+            })
+    }
+
+    pub fn explore_export_cancel_available(&self) -> bool {
+        self.connection == ConnectionState::Connected
+            && !self.has_pending(ApplicationIntentEndpoint::ExploreCancelExport)
+            && self.explore.snapshot.as_ref().is_some_and(|snapshot| snapshot.datasetexport.status == crate::generated::ExploreExportStatus::Running)
+    }
+
     pub fn explore_stop_available(&self) -> bool {
         self.connection == ConnectionState::Connected
             && self.explore.snapshot.as_ref().is_some_and(|snapshot| {
@@ -659,6 +691,35 @@ impl ApplicationModel {
 mod tests {
     use super::*;
     use crate::view_model::test_support::*;
+    #[test]
+    fn explore_export_requires_committed_classes_and_types_and_remains_independent_of_browsing() {
+        use crate::generated::{ClassName, ExploreClassSelectionMode, ExploreExportStatus};
+        let mut model = bootstrapped();
+        let snapshot = model.explore.snapshot.as_mut().unwrap();
+        snapshot.ready = true;
+        snapshot.dataset.classnames.push(ClassName { value: "pose".into() });
+        for flags in 0..8 {
+            let overlay = &mut model.explore.snapshot.as_mut().unwrap().overlay;
+            overlay.showboxes = flags & 1 != 0;
+            overlay.showmasks = flags & 2 != 0;
+            overlay.showkeypoints = flags & 4 != 0;
+            overlay.showlabels = true;
+            assert_eq!(model.explore_export_available(), flags != 0);
+        }
+        model.explore.snapshot.as_mut().unwrap().overlay.classselection.mode = ExploreClassSelectionMode::None;
+        assert!(!model.explore_export_available());
+        model.explore.snapshot.as_mut().unwrap().overlay.classselection.mode = ExploreClassSelectionMode::All;
+        model.explore.desired_overlay = Some(model.explore.snapshot.as_ref().unwrap().overlay.clone());
+        assert!(!model.explore_export_available());
+        model.explore.desired_overlay = None;
+        model.explore.snapshot.as_mut().unwrap().datasetexport.status = ExploreExportStatus::Running;
+        assert!(!model.explore_export_available());
+        assert!(model.explore_export_cancel_available());
+        assert!(model.explore_mutation_available());
+        model.explore.snapshot.as_mut().unwrap().datasetexport.status = ExploreExportStatus::Cancelling;
+        assert!(!model.explore_export_cancel_available());
+    }
+
     #[test]
     fn explicit_preparation_keeps_stop_visible_but_cancelled_preparation_cannot_repeat() {
         use crate::view_model::{PendingStart, StartInputs, StartPreparation};

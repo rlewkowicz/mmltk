@@ -7,9 +7,14 @@
 #include <algorithm>
 #include <array>
 #include <bit>
+#include <condition_variable>
+#include <cstdio>
+#include "src/controller/runtime/local_run.h"
+#include "src/controller/services/training/run_output.h"
 #include <exception>
 #include <functional>
 #include <limits>
+#include <list>
 #include <memory>
 #include <mutex>
 #include <optional>
@@ -21,6 +26,7 @@
 #include "src/common/system/cpu_affinity.h"
 #include "src/frameworks/gpu/memory/gdr_mapped_buffer.h"
 namespace mmltk::controller {
+namespace explore = backend::imaging::explore;
 namespace {
 static_assert(std::is_nothrow_move_assignable_v<ExploreSnapshot>);
 static_assert(std::is_nothrow_move_constructible_v<ExploreOrderCandidate>);
@@ -168,7 +174,7 @@ public:
     if (committed_source_.empty() || !state_.ready || state_.busy || worker_.busy() || worker_.stopped() || !runtime_settings_) return;
     reconstruct = runtime_settings_->device_id != selected.device_id || runtime_settings_->loading != selected.loading;
     augmentation_changed = state_.augmentation.enabled && augmentation_config_ != selected.augmentation;
-    request = {.viewport = state_.viewport, .compiled_source = committed_source_};
+    request = {.viewport = state_.viewport, .compiled_source = committed_source_, .selection = committed_split_};
    }
    admission.unlock();
    if (reconstruct)
@@ -261,6 +267,8 @@ public:
      settled.mode = ExploreMode::Gallery;
      settled.selected_image.reset();
      CompleteProduct(settled, *rendered);
+     std::optional<common::system::ExecutionPolicyRequest> export_placement;
+     if (placement) export_placement.emplace(common::system::ExecutionPolicyRequest{placement->placement.cpus, "explore-export", 0, placement->placement.numa_node});
      ExploreSettingsCandidate runtime_settings;
      const auto catalog_identity = settled.dataset.class_catalog_identity;
      auto notification = CommitPreparedProduct(runtime, algorithm, std::move(*rendered), std::move(settled), [&] {
@@ -271,6 +279,9 @@ public:
       }
       runtime_settings = settings_candidate;
      }, [&] noexcept {
+      committed_selection_ = std::move(candidate.selection);
+      committed_split_ = request.selection;
+      export_placement_ = std::move(export_placement);
       algorithm.Commit(std::move(candidate));
       committed_source_ = std::move(request.compiled_source);
       scroll_direction_ = ExploreScrollDirection::Forward;
@@ -292,6 +303,8 @@ public:
      return RestoreCommittedProduct(algorithm, visual_failure_detail(std::current_exception(), "Explore dataset candidate failed"), false, true);
     }
    }, std::move(prior), reconstruct);
+   CancelExportLocked();
+   admitted = state_;
   }
   return admitted;
  }
@@ -403,7 +416,7 @@ public:
    return QueueDesired([&](ExploreSnapshot& desired) { desired.overlay = request; }, 0, true);
   }
   auto refreshed = settings_system_.Update(settings_system_.explore_settings_candidate(), {.preferences = *label_only, .augmentation_enabled = augmentation});
-  return InstallRetainedSetting(transaction, std::move(refreshed), [&](auto& target) { target.overlay.show_labels = request.show_labels; });
+  return InstallRetainedSetting(transaction, std::move(refreshed), request.show_labels, [](auto& target) -> auto& { return target.overlay.show_labels; });
  }
  [[nodiscard]] ExploreSnapshot RerollAugmentation() {
   return QueueDesired([](ExploreSnapshot& desired) {
@@ -414,7 +427,7 @@ public:
  [[nodiscard]] ExploreSnapshot UpdateDetail(const ExploreDetailUpdate request) {
   std::unique_lock transaction(desired_admission_mutex_);
   auto refreshed = settings_system_.Update(settings_system_.explore_settings_candidate(), {.show_original_dimensions = request.show_original_dimensions});
-  return InstallRetainedSetting(transaction, std::move(refreshed), [&](auto& target) { target.detail.show_original_dimensions = request.show_original_dimensions; });
+  return InstallRetainedSetting(transaction, std::move(refreshed), request.show_original_dimensions, [](auto& target) -> auto& { return target.detail.show_original_dimensions; });
  }
  [[nodiscard]] ExploreSnapshot Select(const ExploreSelect request) {
   return QueueDesired([&](ExploreSnapshot& desired) {
@@ -437,6 +450,56 @@ public:
    desired.mode = ExploreMode::Gallery;
   });
  }
+ [[nodiscard]] ExploreSnapshot StartExport() {
+  std::scoped_lock transaction(desired_admission_mutex_);
+  const auto output = settings_system_.explore_settings_candidate().output;
+  const auto root = contracts::workflow_output_root(output, contracts::FeatureId::Explore);
+  if (root.empty()) throw contracts::InvalidIntentError("select an Explore export output directory");
+  ExploreSnapshot admitted;
+  {
+   std::scoped_lock finalization(open_finalization_mutex_);
+   std::scoped_lock lock(mutex_);
+   RequireReady();
+   if (shutting_down_ || export_stop_.stop_possible() || state_.render_pending) throw contracts::BusyError("Explore export or view changes are pending");
+   if (!committed_selection_.dataset || !committed_selection_.order) throw contracts::UnavailableError("Explore has no committed export source");
+   const auto& overlay = state_.overlay;
+   if (overlay.class_selection.mode == ExploreClassSelectionMode::None || !(overlay.show_boxes || overlay.show_masks || overlay.show_keypoints))
+    throw contracts::InvalidIntentError("select visible classes and at least one annotation type");
+   ExportJob job{
+    .selection = committed_selection_,
+    .options = {std::vector<bool>(state_.dataset.class_names.size(), overlay.class_selection.mode == ExploreClassSelectionMode::All), overlay.show_boxes, overlay.show_masks, overlay.show_keypoints},
+    .split = committed_split_ == contracts::ExploreDatasetSource::Validation ? "val" : committed_split_ == contracts::ExploreDatasetSource::Test ? "test" : "train",
+    .root = root,
+   };
+   for (auto id : overlay.class_selection.classes) job.options.visible_classes.at(id) = true;
+   ExploreExportState running{.status = ExploreExportStatus::Running, .total = state_.order.matching_count};
+   admitted = state_;
+   admitted.dataset_export = running;
+   admitted.revision = common::types::advance_monotonic_identity(state_.revision);
+   std::list<direct::LocalRun> candidate(1);
+   auto& run = candidate.front();
+   run.Start({
+    .policy = export_placement_,
+    .prepare = [&] noexcept {
+     export_stop_ = run.CurrentStopSource();
+     state_.dataset_export = std::move(running);
+     state_.revision = admitted.revision;
+     export_workers_.splice(export_workers_.end(), candidate);
+    },
+    .work = [this, job = std::move(job)](std::stop_token stop) mutable -> direct::LocalRun::Notification {
+     RunExport(std::move(job), stop);
+     return {};
+    },
+   });
+  }
+  return admitted;
+ }
+ [[nodiscard]] ExploreSnapshot CancelExport() {
+  std::scoped_lock finalization(open_finalization_mutex_);
+  std::scoped_lock lock(mutex_);
+  CancelExportLocked();
+  return state_;
+ }
  [[nodiscard]] ExploreSnapshot Stop() noexcept {
   std::unique_lock transaction(desired_admission_mutex_);
   std::unique_lock open_finalization_lock(open_finalization_mutex_);
@@ -445,6 +508,7 @@ public:
    std::scoped_lock lock(mutex_);
    if (closing_ || worker_.stopped()) return state_;
    closing_ = true;
+   CancelExportLocked();
    active_gallery_generation_ = 0U;
    latest_generation_->store(ReserveGeneration(), std::memory_order_release);
    pending_discrete_.reset();
@@ -457,7 +521,8 @@ public:
   }
   worker_.Unload([this] {
    {
-    std::scoped_lock lock(mutex_);
+    std::unique_lock lock(mutex_);
+    export_wake_.wait(lock, [this] { return !export_stop_.stop_possible(); });
     ReleaseProductsLocked();
     state_ = UnavailableSnapshotLocked();
    }
@@ -478,12 +543,18 @@ public:
   return result;
  }
  void Shutdown() noexcept {
+  std::list<direct::LocalRun> exports;
   std::uint64_t generation;
   {
    std::scoped_lock lock(mutex_);
+   shutting_down_ = true;
+   CancelExportLocked();
+   exports.splice(exports.end(), export_workers_);
    generation = ReserveGeneration();
    latest_generation_->store(generation, std::memory_order_release);
   }
+  worker_.RequestStop();
+  exports.clear();
   worker_.StopAndWait();
   // A cancelled replacement may restore the incumbent while joining.
   // Reapply the same issued invalidation before releasing the issuer.
@@ -503,6 +574,12 @@ public:
  [[nodiscard]] ExploreSnapshot snapshot() const {
   std::scoped_lock lock(mutex_);
   return state_;
+ }
+ [[nodiscard]] VisualSourceObservation ObserveSource() const {
+  std::scoped_lock lock(mutex_);
+  const auto& retained = state_.mode == ExploreMode::Gallery ? retained_gallery_ : retained_detail_;
+  if (!state_.ready || !retained.metadata || retained.frame != state_.frame) return {};
+  return {retained.frame, retained.observation_revision};
  }
  [[nodiscard]] std::optional<ExploreImageMetadata> ImageSnapshot(const VisualFrame& frame) const {
   std::scoped_lock lock(mutex_);
@@ -535,6 +612,90 @@ public:
  }
 
 private:
+ struct ExportJob final {
+  explore::CompiledExploreSelection selection;
+  explore::ExploreExportOptions options;
+  std::string_view split;
+  std::filesystem::path root;
+  ExploreExportState result{.status = ExploreExportStatus::Failed, .failure = "Explore dataset export failed"};
+ };
+ static_assert(std::is_nothrow_move_constructible_v<ExportJob>);
+ void CancelExportLocked() {
+  if (!publishing_export_ && export_stop_.request_stop()) {
+   state_.dataset_export.status = ExploreExportStatus::Cancelling;
+   AdvanceRevision();
+  }
+ }
+ // An observer may still be inside the previous run. Reap delivered runs
+ // on the new worker so a caller can start again from a terminal notification.
+ void RetireDeliveredExports() {
+  std::list<direct::LocalRun> delivered;
+  {
+   std::scoped_lock lock(mutex_);
+   for (auto it = export_workers_.begin(); it != export_workers_.end();) {
+    auto current = it++;
+    if (!current->active()) delivered.splice(delivered.end(), export_workers_, current);
+   }
+  }
+ }
+ template <class Update>
+ void UpdateExport(Update update) noexcept {
+  static_assert(std::is_nothrow_invocable_v<Update>);
+  try {
+   std::optional<ExploreSnapshot> changed;
+   {
+    std::scoped_lock finalization(open_finalization_mutex_);
+    std::scoped_lock lock(mutex_);
+    update();
+    AdvanceRevision();
+    if (!events_) return;
+    changed.emplace(state_);
+   }
+   Publish(ExploreChanged{std::move(*changed)});
+  } catch (...) {
+   // Custody and logical state are settled before composing an outward event.
+  }
+ }
+ void RunExport(ExportJob job, std::stop_token stop) {
+  auto& result = job.result;
+  result.total = static_cast<std::uint32_t>(job.selection.order->size());
+  try {
+   RetireDeliveredExports();
+   bool published = false;
+   if (!stop.stop_requested() && result.total) {
+    const auto run = services::reserve_run_output(job.root);
+    const auto destination = run / "dataset";
+    result.dataset_path = destination.string();
+    if (result.dataset_path.size() > frameworks::reflection::kMaximumPathBytes) throw std::invalid_argument("Explore export dataset path is too long");
+    published = explore::export_compiled_selection(job.selection, job.options, job.split, destination, stop, [&](explore::ExploreExportProgress progress) {
+     static_cast<explore::ExploreExportProgress&>(result) = progress;
+     if (progress.processed == 1 || progress.processed % std::max(1U, result.total / 100U) == 0)
+      UpdateExport([&] noexcept { static_cast<explore::ExploreExportProgress&>(state_.dataset_export) = progress; });
+    }, [&] {
+     std::scoped_lock lock(mutex_);
+     if (stop.stop_requested()) return false;
+     publishing_export_ = true;
+     return true;
+    });
+   }
+   result.status = published ? ExploreExportStatus::Succeeded : stop.stop_requested() ? ExploreExportStatus::Cancelled : ExploreExportStatus::Empty;
+   result.failure.clear();
+  } catch (...) {
+   try {
+    result.failure = visual_failure_detail(std::current_exception(), result.failure);
+   } catch (...) {} // The fallback was allocated before admission.
+   std::fprintf(stderr, "Explore dataset export failed: %s\n", result.failure.c_str());
+  }
+  if (result.status != ExploreExportStatus::Succeeded) result.dataset_path.clear();
+  job.selection = {};
+  UpdateExport([&] noexcept {
+   if (result.status == ExploreExportStatus::Empty && stop.stop_requested()) result.status = ExploreExportStatus::Cancelled;
+   state_.dataset_export = std::move(result);
+   publishing_export_ = false;
+   export_stop_ = std::stop_source{std::nostopstate};
+   export_wake_.notify_all();
+  });
+ }
  void ReleaseProductsLocked() {
   active_gallery_generation_ = 0U;
   desired_.reset();
@@ -546,22 +707,25 @@ private:
   configured_algorithm_ = nullptr;
   document_.reset();
   committed_source_.clear();
+  committed_selection_ = {};
+  export_placement_.reset();
   runtime_settings_.reset();
   installed_settings_ = {};
   runtime_initialized_ = false;
   atlas_columns_ = atlas_side_ = atlas_rows_ = 0U;
  }
- template <class Update>
- ExploreSnapshot InstallRetainedSetting(std::unique_lock<std::mutex>& transaction, ExploreSettingsCandidate refreshed, Update update) {
+ template <class Field>
+ ExploreSnapshot InstallRetainedSetting(std::unique_lock<std::mutex>& transaction, ExploreSettingsCandidate refreshed, bool value, Field field) {
   ExploreSnapshot changed;
   {
    std::scoped_lock lock(mutex_);
-   RefreshRetainedMetadata(update);
+   const auto revision = common::types::advance_monotonic_identity(state_.revision);
+   RefreshRetainedMetadata(field, value, revision);
    installed_settings_ = std::move(refreshed);
    if (desired_ && desired_->settings) desired_->settings = installed_settings_;
-   update(state_);
-   if (desired_) update(desired_->snapshot);
-   AdvanceRevision();
+   field(state_) = value;
+   if (desired_) field(desired_->snapshot) = value;
+   state_.revision = revision;
    changed = state_;
   }
   transaction.unlock();
@@ -569,17 +733,18 @@ private:
   ExecutionSettingsChanged();
   return changed;
  }
- template <class Update>
- void RefreshRetainedMetadata(Update update) {
+ template <class Field>
+ void RefreshRetainedMetadata(Field field, bool value, std::uint64_t revision) {
   const std::array retained{&retained_gallery_, &retained_detail_};
   std::array<std::shared_ptr<const ExploreImageMetadata>, 2U> replacements;
   for (std::size_t i = 0; i < retained.size(); ++i) {
-   if (!retained[i]->metadata) continue;
+   if (!retained[i]->metadata || field(*retained[i]->metadata) == value) continue;
    auto metadata = std::make_shared<ExploreImageMetadata>(*retained[i]->metadata);
-   update(*metadata);
+   field(*metadata) = value;
    replacements[i] = std::move(metadata);
   }
-  for (std::size_t i = 0; i < retained.size(); ++i) retained[i]->metadata = std::move(replacements[i]);
+  for (std::size_t i = 0; i < retained.size(); ++i)
+   if (replacements[i]) retained[i]->InstallMetadata(std::move(replacements[i]), revision);
  }
  template <class Install, class Persist>
  [[nodiscard]] ExploreSnapshot UpdateRenderSetting(Install install, Persist persist) {
@@ -691,6 +856,7 @@ private:
     CompleteProduct(settled, *rendered);
     std::optional<ExploreSettingsCandidate> refreshed_settings;
     auto notification = CommitPreparedProduct(runtime, algorithm, std::move(*rendered), std::move(settled), [&] { refreshed_settings = persist(execution.settings); }, [&] noexcept {
+     committed_selection_ = std::move(candidate.selection);
      algorithm.Commit(std::move(candidate));
      if (refreshed_settings) installed_settings_ = std::move(*refreshed_settings);
     });
@@ -855,9 +1021,14 @@ private:
   static_assert(std::is_nothrow_invocable_v<Install>);
   // Every allocating projection is prepared while the incumbent is still
   // selected. Stop and finalization share this boundary for every route.
+  std::scoped_lock finalization(open_finalization_mutex_);
+  {
+   std::scoped_lock lock(mutex_);
+   settled.dataset_export = state_.dataset_export;
+   settled.revision = common::types::advance_monotonic_identity(state_.revision);
+  }
   auto notification = ChangedNotification(settled);
   auto metadata = std::make_shared<const ExploreImageMetadata>(ExploreSystem::visual_source::ImageOf(settled));
-  std::scoped_lock finalization(open_finalization_mutex_);
   if (!worker_.TryCompleteActiveWork()) return {};
   persist();
   const bool continue_gallery = product.gallery.generation != 0U;
@@ -878,7 +1049,7 @@ private:
    retained.output = std::move(product.retained);
    retained.frame = product.frame;
    retained.gallery = std::move(product.gallery);
-   retained.metadata = std::move(metadata);
+   retained.InstallMetadata(std::move(metadata), settled.revision);
    install();
    document_ = std::move(product.document);
    active_gallery_generation_ = retained.gallery.generation;
@@ -1104,8 +1275,11 @@ private:
      changed.labels = algorithm.Labels();
      changed.revision = mmltk::common::types::advance_monotonic_identity(changed.revision);
      auto readiness = changed.gallery;
+     auto metadata = std::make_shared<ExploreImageMetadata>(ExploreSystem::visual_source::ImageOf(changed));
+     metadata->revision = retained_gallery_.metadata->revision;
      auto notification = ChangedNotification(changed);
      retained_gallery_.gallery = std::move(readiness);
+     retained_gallery_.InstallMetadata(std::move(metadata), changed.revision);
      state_ = std::move(changed);
      diagnostics_.Emit([&] {
       return VisualDiagnosticFact{
@@ -1442,6 +1616,7 @@ private:
  }
  [[nodiscard]] ExploreSnapshot UnavailableSnapshotLocked() const {
   return {
+   .dataset_export = state_.dataset_export,
    .revision = mmltk::common::types::advance_monotonic_identity(state_.revision),
    .busy = closing_,
    .cancellation_requested = closing_,
@@ -1541,6 +1716,8 @@ private:
    if (!retain_product) {
     active_gallery_generation_ = 0U;
     runtime_initialized_ = false;
+    committed_selection_ = {};
+    export_placement_.reset();
    }
    resume_gallery = retain_product && active_gallery_generation_ != 0U;
   }
@@ -1561,6 +1738,13 @@ private:
  std::atomic_bool closing_{false};
  bool runtime_initialized_ = false;
  std::string committed_source_;
+ contracts::ExploreDatasetSource committed_split_ = contracts::ExploreDatasetSource::Custom;
+ explore::CompiledExploreSelection committed_selection_;
+ std::optional<common::system::ExecutionPolicyRequest> export_placement_;
+ std::stop_source export_stop_{std::nostopstate};
+ std::condition_variable export_wake_;
+ bool shutting_down_ = false, publishing_export_ = false;
+ std::list<direct::LocalRun> export_workers_;
  std::optional<ExploreSettingsCandidate> runtime_settings_;
  SettingsSystem& settings_system_;
  VisualDeviceSettings settings_;
@@ -1592,6 +1776,11 @@ private:
   VisualFrame frame{};
   ExploreGalleryReadiness gallery{};
   std::shared_ptr<const ExploreImageMetadata> metadata{};
+  std::uint64_t observation_revision = 0U;
+  void InstallMetadata(std::shared_ptr<const ExploreImageMetadata> value, std::uint64_t revision) noexcept {
+   metadata = std::move(value);
+   observation_revision = revision;
+  }
  };
  RetainedProduct retained_gallery_, retained_detail_;
  const mmltk::frameworks::gpu::SystemImageRuntime* retained_runtime_ = nullptr;
@@ -1617,6 +1806,9 @@ ExploreSnapshot ExploreSystem::CloseDetail() {
  // CLEANUP-IGNORE: Explore facade forwarding preserves its domain-specific CloseDetail endpoint.
  return impl_->CloseDetail();
 }
+ExploreSnapshot ExploreSystem::StartExport() { return impl_->StartExport(); }
+VisualSourceObservation ExploreSystem::ObserveSource() const { return impl_->ObserveSource(); }
+ExploreSnapshot ExploreSystem::CancelExport() { return impl_->CancelExport(); }
 ExploreSnapshot ExploreSystem::Stop() noexcept {
  // CLEANUP-IGNORE: Explore facade forwarding preserves its typed cancellation snapshot.
  return impl_->Stop();

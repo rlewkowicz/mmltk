@@ -19,6 +19,7 @@
 #include "src/controller/contracts/application_boundary.h"
 #include "src/backend/data/catalog/class_catalog.h"
 #include "src/controller/contracts/explore_filter.h"
+#include "src/backend/imaging/explore/compiled_explore_export.h"
 #include "src/controller/contracts/integration_control.h"
 #include "src/controller/presentation/visual_system_types.h"
 #include "src/controller/presentation/visual_runtime.h"
@@ -60,6 +61,7 @@ struct ExploreViewport final {
 struct ExploreOpen final {
  ExploreViewport viewport{};
  MMLTK_MAX_BYTES(4096U) std::string compiled_source;
+ contracts::ExploreDatasetSource selection = contracts::ExploreDatasetSource::Custom;
 };
 struct ExploreViewportUpdate final {
  ExploreViewport viewport{};
@@ -158,7 +160,15 @@ struct ExploreImageMetadata final {
  contracts::AnnotationSceneContent scene{};
  MMLTK_MAX_ITEMS(kExploreLabelCapacity) std::vector<ExploreLabel> labels {};
 };
+enum class ExploreExportStatus : std::uint8_t { Idle, Running, Cancelling, Succeeded, Empty, Cancelled, Failed };
+struct ExploreExportState final : backend::imaging::explore::ExploreExportProgress {
+ ExploreExportStatus status = ExploreExportStatus::Idle;
+ std::uint32_t total = 0;
+ MMLTK_MAX_PATH_BYTES std::string dataset_path;
+ MMLTK_MAX_BYTES(kVisualFailureByteCapacity) std::string failure;
+};
 struct ExploreSnapshot final {
+ ExploreExportState dataset_export{};
  std::uint64_t revision = 0U;
  bool busy = false;
  // Replaceable display work remains admissible while its current product
@@ -207,6 +217,7 @@ struct ExploreOpened final {
  std::uint64_t dataset_identity = 0U;
 };
 struct ExploreOrderCandidate final {
+ backend::imaging::explore::CompiledExploreSelection selection{};
  ExploreFilter filter{};
  ExploreOrderFacts order{};
  std::uint64_t generation = 0U;
@@ -341,11 +352,14 @@ public:
  [[= contracts::reflection::direct::IntentEndpoint{}]] [[nodiscard]] ExploreSnapshot Navigate(ExploreNavigate);
  [[= contracts::reflection::direct::IntentEndpoint{}]] [[nodiscard]] ExploreSnapshot CloseDetail();
  // CLEANUP-IGNORE: Stop is an independently identified Explore endpoint on the sealed facade.
+ [[= contracts::reflection::direct::IntentEndpoint{}]] [[nodiscard]] ExploreSnapshot StartExport();
+ [[= contracts::reflection::direct::IntentEndpoint{}]] [[nodiscard]] ExploreSnapshot CancelExport();
  [[= contracts::reflection::direct::IntentEndpoint{}]] [[nodiscard]] ExploreSnapshot Stop() noexcept;
  void ExecutionSettingsChanged() noexcept;
  void Shutdown() noexcept;
  [[nodiscard]] bool stopped() const noexcept;
  [[= contracts::reflection::Snapshot{contracts::kAnnotationUiStateByteBudget}]] [[nodiscard]] ExploreSnapshot snapshot() const;
+ [[nodiscard]] VisualSourceObservation ObserveSource() const;
  // CLEANUP-IGNORE: Explore owns its sealed image and workspace API; common behavior is supplied by the existing private runtime.
  [[nodiscard]] std::optional<ExploreImageMetadata> ImageSnapshot(const VisualFrame&) const;
  [[nodiscard]] mmltk::frameworks::gpu::BorrowedImageProductReadView BorrowFrame() const;
@@ -492,6 +506,8 @@ MMLTK_REFLECT_FIELDS(ExploreDetailUpdate)
 MMLTK_REFLECT_FIELDS(ExploreAtlasLayout)
 MMLTK_REFLECT_FIELDS(ExploreGalleryReadiness)
 MMLTK_REFLECT_FIELDS(ExploreImageMetadata)
+MMLTK_REFLECT_ENUM(ExploreExportStatus)
+MMLTK_REFLECT_FIELDS(ExploreExportState)
 MMLTK_REFLECT_FIELDS(ExploreSnapshot)
 MMLTK_REFLECT_FIELDS(ExploreChanged)
 MMLTK_REFLECT_FIELDS(ExploreFailed)

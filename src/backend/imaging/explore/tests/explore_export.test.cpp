@@ -1,0 +1,148 @@
+#include "src/backend/imaging/explore/compiled_explore_export.h"
+#include "src/backend/imaging/explore/tests/explore_dataset_fixture.h"
+#include "src/backend/data/compiled/compiled_dataset.h"
+#include "src/backend/data/compiler/dataset_compiler.h"
+#include "src/test_support/filesystem_test_utils.hpp"
+#include <catch2/catch_test_macros.hpp>
+#include <algorithm>
+#include <fstream>
+#include <nlohmann/json.hpp>
+
+namespace mmltk::backend::imaging::explore {
+namespace {
+namespace fs = std::filesystem;
+using nlohmann::json;
+struct ExportFixture final {
+ testsupport::ScopedTempDir temp{"explore-export"};
+ fs::path path = testsupport::compile_explore_fixture(temp.path(), "source", 3,
+  {.source_width = 8, .source_height = 4, .compiled_width = 16, .compiled_height = 16, .resize_mode = resample::ImageResizeMode::Letterbox}, {.export_objects = true}, true);
+ CompiledExploreSelection selection{std::make_shared<data::CompiledDataset>(data::CompiledDataset::open(path)), std::make_shared<const std::vector<std::uint32_t>>(std::initializer_list<std::uint32_t>{2, 0, 1})};
+ ExploreExportOptions options{{false, true, true}, true, false, false};
+};
+}
+TEST_CASE("Explore export selections round trip clean images, dense classes, geometry and annotation meaning", "[explore][dataset_export]") {
+ ExportFixture fixture;
+ fs::remove(fixture.path);  // An export owns the admitted generation even if replaced on disk.
+ for (unsigned flags = 1; flags < 8; ++flags) {
+  CAPTURE(flags);
+  const bool masks = (flags & 2) != 0, joints = (flags & 4) != 0;
+  const bool conjunction = masks && joints;
+  const auto destination = fixture.temp.path() / std::to_string(flags) / "dataset";
+  auto options = fixture.options;
+  options.boxes = (flags & 1) != 0;
+  options.masks = masks;
+  options.skeletons = joints;
+  ExploreExportProgress counts;
+  REQUIRE(export_compiled_selection(fixture.selection, options, "val", destination, {}, [&](auto progress) { counts = progress; }));
+  REQUIRE(counts.processed == 3);
+  REQUIRE(counts.written == (conjunction ? 1 : 2));
+  const auto manifest = json::parse(std::ifstream(destination / "export.json"));
+  CHECK(manifest.at("source_path") == fixture.path.string());
+  REQUIRE(manifest.at("images").size() == counts.written);
+  CHECK(manifest.at("images")[0].at("compiled_index") == (conjunction ? 0 : 2));
+  CHECK(manifest.at("class_mapping")[0].at("compiled_class") == 1);
+  const auto categories = json::parse(std::ifstream(destination / "categories.json")).at("classes");
+  REQUIRE(categories.size() == 2);
+  CHECK(categories[0].at("id") == 0);
+  CHECK(categories[0].at("name") == "pose");
+  CHECK(categories[0].contains("keypoints") == joints);
+  data::CompilerConfig config;
+  config.source_dir = destination.string();
+  config.output_dir = (destination.parent_path() / "compiled").string();
+  config.split = "val";
+  config.target_width = config.target_height = 16;
+  config.num_workers = 1;
+  const auto plan = data::DatasetCompiler::prepare(config, {config.split});
+  data::DatasetCompiler::compile(plan, 0U);
+  const auto restored = data::CompiledDataset::open(fs::path(config.output_dir) / "val.bin");
+  REQUIRE(restored.eligible_count() == counts.written);
+  const auto& pose = restored.class_catalog()->keypoints(0);
+  if (joints) CHECK(pose == fixture.selection.dataset->class_catalog()->keypoints(1));
+  else CHECK(pose.names.empty());
+  for (std::uint32_t i = 0; i < counts.written; ++i) {
+   const auto slot = manifest.at("images")[i].at("compiled_index").get<unsigned>();
+   const auto* clean = fixture.selection.dataset->image_pixels(slot);
+   CHECK(std::equal(clean, clean + 16 * 16 * 3, restored.image_pixels(i)));
+   const auto original = fixture.selection.dataset->annotations(slot);
+   const auto actual = restored.annotations(i);
+   const auto& before_image = fixture.selection.dataset->image_entry(slot);
+   CHECK(restored.image_entry(i).has_source_image_id == before_image.has_source_image_id);
+   CHECK(restored.image_entry(i).source_image_id == before_image.source_image_id);
+   const auto& origins = manifest.at("images")[i].at("objects");
+   REQUIRE(actual.labels.size() == origins.size());
+   const auto expected = joints ? 1U : (masks && slot == 2 ? 1U : 2U);
+   REQUIRE(actual.labels.size() == expected);
+   for (std::size_t j = 0; j < origins.size(); ++j) {
+    const auto from = origins[j].at("compiled_object").get<unsigned>();
+    const auto& a = original.labels[from];
+    const auto& b = actual.labels[j];
+    CHECK(origins[j].at("source_ordinal") == +a.source_ordinal);
+    CHECK(b.class_id + 1 == a.class_id);
+    CHECK(b.bbox_x1 == a.bbox_x1);
+    CHECK(b.bbox_x2 == a.bbox_x2);
+    CHECK(b.bbox_y1 == a.bbox_y1);
+    CHECK(b.bbox_y2 == a.bbox_y2);
+    CHECK(b.original_area == 4.0 * a.original_area);
+    CHECK(b.is_crowd() == a.is_crowd());
+    CHECK(b.raw_ignore() == a.raw_ignore());
+    CHECK(b.has_annotation_id() == a.has_annotation_id());
+    CHECK(b.annotation_id == a.annotation_id);
+    CHECK(b.source_category_id == a.source_category_id);
+    CHECK(b.has_mask() == masks);
+    if (masks) {
+     const auto before = original.instance_rle(a), after = actual.instance_rle(b);
+     REQUIRE(after.size() == before.size());
+     for (std::size_t k = 0; k < after.size(); ++k) {
+      CHECK(after[k].start == before[k].start);
+      CHECK(after[k].length == before[k].length);
+     }
+    }
+    const auto points = actual.instance_joints(j);
+    if (joints) {
+     const auto before = original.instance_joints(from);
+     REQUIRE(points.size() == before.size());
+     for (std::size_t k = 0; k < points.size(); ++k) {
+      CHECK(points[k].x == before[k].x);
+      CHECK(points[k].y == before[k].y);
+      CHECK(points[k].visibility == before[k].visibility);
+     }
+    } else CHECK(points.empty());
+   }
+  }
+ }
+}
+TEST_CASE("Explore export publishes only complete nonempty selections and preserves occupied destinations", "[explore][dataset_export]") {
+ ExportFixture fixture;
+ auto destination = fixture.temp.path() / "dataset";
+ auto& options = fixture.options;
+ SECTION("no selected type") {
+  options.boxes = false;
+  CHECK_THROWS_AS(export_compiled_selection(fixture.selection, options, "test", destination, {}), std::invalid_argument);
+ }
+ SECTION("no selected class") {
+  options.visible_classes.assign(3, false);
+  CHECK_THROWS_AS(export_compiled_selection(fixture.selection, options, "test", destination, {}), std::invalid_argument);
+ }
+ SECTION("no qualifying object") {
+  options.visible_classes = {true, false, false};
+  options.skeletons = true;
+  CHECK_FALSE(export_compiled_selection(fixture.selection, options, "test", destination, {}));
+ }
+ SECTION("cancel after writing a pair") {
+  std::stop_source cancel;
+  CHECK_FALSE(export_compiled_selection(fixture.selection, options, "test", destination, cancel.get_token(), [&](auto value) { if (value.written) cancel.request_stop(); }));
+ }
+ SECTION("cancel immediately before publication") {
+  CHECK_FALSE(export_compiled_selection(fixture.selection, options, "test", destination, {}, {}, [] { return false; }));
+ }
+ SECTION("existing file wins publication race") {
+  CHECK_THROWS(export_compiled_selection(fixture.selection, options, "test", destination, {}, [&](auto progress) { if (progress.processed == 1) std::ofstream(destination) << "incumbent"; }));
+  std::ifstream input(destination);
+  std::string text;
+  input >> text;
+  CHECK(text == "incumbent");
+  return;
+ }
+ CHECK_FALSE(fs::exists(destination));
+}
+}  // namespace mmltk::backend::imaging::explore

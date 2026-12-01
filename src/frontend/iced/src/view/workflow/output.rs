@@ -21,10 +21,12 @@ pub fn content<'a>(
         FeatureId::Validate => &draft.workflows.validate.output,
         FeatureId::Predict => &draft.workflows.predict.output,
         FeatureId::Export => &draft.workflows.exportstate.output,
+            FeatureId::Explore => &draft.workflows.explore.output,
         _ => unreachable!(),
     });
     let id = match workflow {
         FeatureId::Train => generated::constraint_workflowstrainoutputdirectory().stable_field_id,
+            FeatureId::Explore => generated::constraint_workflowsexploreoutputdirectory().stable_field_id,
         FeatureId::Validate => {
             generated::constraint_workflowsvalidateoutputdirectory().stable_field_id
         }
@@ -104,6 +106,7 @@ fn workflow_name(workflow: FeatureId) -> &'static str {
         FeatureId::Validate => "validate",
         FeatureId::Predict => "predict",
         FeatureId::Export => "export",
+            FeatureId::Explore => "explore",
         _ => unreachable!(),
     }
 }
@@ -119,6 +122,7 @@ pub fn view<'a>(
         FeatureId::Validate => "validate.card.output",
         FeatureId::Predict => "predict.card.output",
         FeatureId::Export => "export.card.output",
+            FeatureId::Explore => "explore.card.output",
         _ => unreachable!(),
     };
     crate::view::shared::identified(
@@ -139,6 +143,7 @@ pub fn automatic(
             FeatureId::Validate => generated::edit_workflowsvalidateoutputautomatic(draft, value),
             FeatureId::Predict => generated::edit_workflowspredictoutputautomatic(draft, value),
             FeatureId::Export => generated::edit_workflowsexportstateoutputautomatic(draft, value),
+            FeatureId::Explore => generated::edit_workflowsexploreoutputautomatic(draft, value),
             _ => unreachable!(),
         },
     )

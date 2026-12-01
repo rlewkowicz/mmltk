@@ -9,7 +9,7 @@
 #include <cctype>
 #include <cmath>
 #include <cstring>
-#include <format>
+#include "src/backend/data/compiler/directory_assets.h"
 #include <fstream>
 #include <limits>
 #include <nlohmann/json.hpp>
@@ -30,7 +30,6 @@ void check_compilation_cancelled(mmltk::common::concurrency::CancellationObserva
  if (cancellation.requested()) throw std::runtime_error("dataset compilation cancelled");
 }
 namespace {
-std::filesystem::path numbered_path(const std::filesystem::path& dir, uint32_t one_based_index, const char* extension) { return dir / std::format("{:06}{}", one_based_index, extension); }
 uint32_t count_sequential_images(const std::filesystem::path& split_dir, mmltk::common::concurrency::CancellationObservation cancel_requested) {
  mmltk::common::logging::ScopedProfile profile{"compiler.scan.count_sequential_images"};
  if (!std::filesystem::exists(split_dir) || !std::filesystem::is_directory(split_dir)) { throw std::runtime_error("split directory not found: " + split_dir.string()); }
@@ -64,8 +63,6 @@ uint32_t count_sequential_images(const std::filesystem::path& split_dir, mmltk::
  return png_count;
 }
 }  // namespace
-std::filesystem::path image_path(const std::filesystem::path& split_dir, uint32_t zero_based_index) { return numbered_path(split_dir, zero_based_index + 1, ".png"); }
-std::filesystem::path annotation_path(const std::filesystem::path& split_dir, uint32_t zero_based_index) { return numbered_path(split_dir, zero_based_index + 1, ".jsonl"); }
 DatasetScan scan_dataset(const CompilerConfig& config, const std::vector<std::string>& splits, const mmltk::common::concurrency::CancellationObservation cancellation) {
  compiler_internal::check_compilation_cancelled(cancellation);
  const std::filesystem::path categories_path = std::filesystem::path(config.source_dir) / "categories.json";
@@ -288,7 +285,7 @@ struct DirectoryLabels::Impl {
    }
    rle = {};
    if (record.mask_rle) {
-    if (!record.mask_rle_encoding || text_value(*record.mask_rle_encoding, "mask_rle requires row_major_start_length string encoding") != "row_major_start_length")
+    if (!record.mask_rle_encoding || text_value(*record.mask_rle_encoding, "mask_rle requires row_major_start_length string encoding") != directory::mask_encoding)
      throw std::runtime_error("mask_rle requires row_major_start_length string encoding");
     rle = text_value(*record.mask_rle, "mask_rle requires row_major_start_length string encoding");
     label.flags |= kAnnotationMask;

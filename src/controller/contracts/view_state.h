@@ -64,12 +64,6 @@ enum class TrainExecutionTarget : std::uint8_t {
  Local = 0,
  Remote = 1,
 };
-enum class ExploreDatasetSource : std::uint8_t {
- Train = 0,
- Validation = 1,
- Test = 2,
- Custom = 3,
-};
 enum class ExploreDetailScaleMode : std::uint8_t {
  Fast = 0,
  Neural = 1,
@@ -246,6 +240,7 @@ struct ExploreViewState : mmltk::backend::data::DataLoadingOptions {
   sample_classes.fill(true);
   overlay_classes.fill(true);
  }
+ WorkflowOutputSelection output{};
  ExploreDatasetSource dataset_source = ExploreDatasetSource::Train;
  MMLTK_MAX_PATH_BYTES[
   [= mmltk::controller::contracts::reflection::FileDialog<"Select compiled dataset", "Compiled datasets", "*.mmltk *.bin">{.mode = mmltk::controller::contracts::FileDialogMode::OpenFile}]] std::string
@@ -356,7 +351,6 @@ MMLTK_REFLECT_FIELDS(ExportViewState)
 MMLTK_REFLECT_FIELDS(ExploreViewState)
 MMLTK_REFLECT_ENUM(SourceKind)
 MMLTK_REFLECT_ENUM(TrainExecutionTarget)
-MMLTK_REFLECT_ENUM(ExploreDatasetSource)
 MMLTK_REFLECT_ENUM(ExploreDetailScaleMode)
 MMLTK_REFLECT_ENUM(WorkspaceAspectRatio)
 struct ExploreSettingsProjection final : mmltk::frameworks::reflection::StaticMemberRelation<

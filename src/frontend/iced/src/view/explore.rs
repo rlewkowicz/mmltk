@@ -52,6 +52,9 @@ pub const RANGE_CONTROL_ID: &str = "explore.dataset.compiled_range";
 pub const OVERLAY_CLASSES_ID: &str = "explore.details.overlay_classes";
 pub const ORDER_SHUFFLED_ID: &str = "explore.dataset.order.shuffled";
 pub const RANGE_START_ONE_ID: &str = "explore.dataset.range.start_one";
+pub const EXPORT_ID: &str = "explore.export.start";
+pub const CANCEL_EXPORT_ID: &str = "explore.export.cancel";
+pub const EXPORT_STATUS_ID: &str = "explore.export.status";
 pub const OVERLAY_NONE_ID: &str = "explore.details.overlay.none";
 
 pub const LEFT_PANE_WIDTH: f32 = 280.0;
@@ -87,6 +90,8 @@ pub enum Message {
 pub enum Outcome {
     OpenRequested,
     StopRequested,
+    ExportRequested,
+    CancelExportRequested,
     DialogRequested(u64),
     SettingsEdited(EditSchedule),
     OpenAnnotationRequested,
@@ -268,9 +273,7 @@ impl Component {
                     detail::Outcome::OverlayUpdated(overlay) => Outcome::OverlayUpdated(overlay),
                 },
             },
-            Message::Details(message) => match details::update(&self.state, model, message)? {
-                details::Outcome::FilterEdited(request) => Outcome::FilterEdited(request),
-            },
+            Message::Details(message) => details::update(&self.state, model, settings, message)?,
         };
         Ok(Some(outcome))
     }

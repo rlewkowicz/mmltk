@@ -73,7 +73,5 @@ inline constexpr std::size_t directory_line_window = 64U << 10;
 LabelBlocks compile_directory_images(const std::filesystem::path&, std::uint32_t images, const CompilerConfig&, const catalog::ClassCatalog&, std::uint8_t category_base, detail::CompiledSlotStorage&,
  detail::CompileExecution&, detail::FileWorkQueue&, ProgressCounter* labels, ProgressCounter* pixels, mmltk::common::concurrency::CancellationObservation);
 int resolve_num_workers(int configured_workers, std::span<const int> worker_cpus);
-std::filesystem::path image_path(const std::filesystem::path& split_dir, uint32_t zero_based_index);
-std::filesystem::path annotation_path(const std::filesystem::path& split_dir, uint32_t zero_based_index);
 DatasetScan scan_dataset(const CompilerConfig& config, const std::vector<std::string>& splits, mmltk::common::concurrency::CancellationObservation cancellation = {});
 }  // namespace mmltk::backend::data::compiler_internal

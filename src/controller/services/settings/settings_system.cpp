@@ -374,6 +374,7 @@ ExploreSettingsCandidate SettingsSystem::explore_settings_candidate() const {
   .loading = loading,
   .device_id = settings.workflows.explore.device_id,
   .preferences = explore_preferences(settings.workflows.explore),
+  .output = settings.workflows.explore.output,
   .augmentation = settings.workflows.train.request.gpu_augmentation,
   .augmentation_preview_enabled = settings.workflows.train.visualize_augmentation_in_explore,
   .show_original_dimensions = settings.workflows.explore.show_original_dimensions,
