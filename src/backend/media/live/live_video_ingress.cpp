@@ -237,8 +237,8 @@ void LiveVideoIngress::publish_ready(DeviceSlot& slot, const ScreenTransferTimin
    log.trace(
     R"({{"event":"live.screen.gpu_ready","session":{},"frame":{},"accepted_ns":{},"callback_ns":{},"settling_ns":{},"settled_ns":{},"ready_ns":{},"import_begin":{},"image_begin":{},"image_created":{},"image_bound":{},"imported":{},"drawn":{},"mapped":{},"arrayed":{},"copied":{},"unmapped":{},"restored":{},"joined":{},"recorded":{},"cuda_ms":[{},{},{}],"slot":{},"slot_count":{}}})",
     slot.metadata.frame.session, slot.metadata.frame.sequence, slot.screen_accepted_ns, slot.screen_callback_ns, timing->settling, timing->settled, published_ns, timing->import_begin,
-    timing->image_begin, timing->image_created, timing->image_bound, timing->imported, timing->drawn, timing->mapped, timing->arrayed, timing->copied, timing->unmapped, timing->restored, timing->joined, timing->recorded,
-    timing->cuda_ms[0], timing->cuda_ms[1], timing->cuda_ms[2], slot.index, slot_count_);
+    timing->image_begin, timing->image_created, timing->image_bound, timing->imported, timing->drawn, timing->mapped, timing->arrayed, timing->copied, timing->unmapped, timing->restored,
+    timing->joined, timing->recorded, timing->cuda_ms[0], timing->cuda_ms[1], timing->cuda_ms[2], slot.index, slot_count_);
   });
  ready_signal_->notify();
 }

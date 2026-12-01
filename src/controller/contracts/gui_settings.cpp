@@ -577,8 +577,10 @@ constexpr auto export_flat_fields = [](auto& state, const auto& visit) {
 constexpr auto ui_settings_fields = [](auto& state, const auto& visit) { visit_record_fields<UiSettingsState>(state, visit); };
 constexpr auto explore_fields = [](auto& state, const auto& visit) {
  visit_record_fields<ExploreViewState>(state, [&](const char* name, auto& field) {
-  if constexpr (std::same_as<std::remove_cvref_t<decltype(field)>, WorkflowOutputSelection>) visit.nested(name, field, output_selection_fields);
-  else visit(name, field);
+  if constexpr (std::same_as<std::remove_cvref_t<decltype(field)>, WorkflowOutputSelection>)
+   visit.nested(name, field, output_selection_fields);
+  else
+   visit(name, field);
  });
 };
 template <typename State, typename Execution, typename ExecutionFields>

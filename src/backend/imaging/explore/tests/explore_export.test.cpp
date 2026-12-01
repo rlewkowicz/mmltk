@@ -7,19 +7,20 @@
 #include <algorithm>
 #include <fstream>
 #include <nlohmann/json.hpp>
-
 namespace mmltk::backend::imaging::explore {
 namespace {
 namespace fs = std::filesystem;
 using nlohmann::json;
 struct ExportFixture final {
  testsupport::ScopedTempDir temp{"explore-export"};
- fs::path path = testsupport::compile_explore_fixture(temp.path(), "source", 3,
-  {.source_width = 8, .source_height = 4, .compiled_width = 16, .compiled_height = 16, .resize_mode = resample::ImageResizeMode::Letterbox}, {.export_objects = true}, true);
- CompiledExploreSelection selection{std::make_shared<data::CompiledDataset>(data::CompiledDataset::open(path)), std::make_shared<const std::vector<std::uint32_t>>(std::initializer_list<std::uint32_t>{2, 0, 1})};
+ fs::path path = testsupport::compile_explore_fixture(
+  temp.path(), "source", 3, {.source_width = 8, .source_height = 4, .compiled_width = 16, .compiled_height = 16, .resize_mode = resample::ImageResizeMode::Letterbox}, {.export_objects = true}, true);
+ CompiledExploreSelection selection{
+  std::make_shared<data::CompiledDataset>(data::CompiledDataset::open(path)), std::make_shared<const std::vector<std::uint32_t>>(std::initializer_list<std::uint32_t>{2, 0, 1})
+ };
  ExploreExportOptions options{{false, true, true}, true, false, false};
 };
-}
+}  // namespace
 TEST_CASE("Explore export selections round trip clean images, dense classes, geometry and annotation meaning", "[explore][dataset_export]") {
  ExportFixture fixture;
  fs::remove(fixture.path);  // An export owns the admitted generation even if replaced on disk.
@@ -57,8 +58,10 @@ TEST_CASE("Explore export selections round trip clean images, dense classes, geo
   const auto restored = data::CompiledDataset::open(fs::path(config.output_dir) / "val.bin");
   REQUIRE(restored.eligible_count() == counts.written);
   const auto& pose = restored.class_catalog()->keypoints(0);
-  if (joints) CHECK(pose == fixture.selection.dataset->class_catalog()->keypoints(1));
-  else CHECK(pose.names.empty());
+  if (joints)
+   CHECK(pose == fixture.selection.dataset->class_catalog()->keypoints(1));
+  else
+   CHECK(pose.names.empty());
   for (std::uint32_t i = 0; i < counts.written; ++i) {
    const auto slot = manifest.at("images")[i].at("compiled_index").get<unsigned>();
    const auto* clean = fixture.selection.dataset->image_pixels(slot);
@@ -106,7 +109,8 @@ TEST_CASE("Explore export selections round trip clean images, dense classes, geo
       CHECK(points[k].y == before[k].y);
       CHECK(points[k].visibility == before[k].visibility);
      }
-    } else CHECK(points.empty());
+    } else
+     CHECK(points.empty());
    }
   }
  }
@@ -130,13 +134,17 @@ TEST_CASE("Explore export publishes only complete nonempty selections and preser
  }
  SECTION("cancel after writing a pair") {
   std::stop_source cancel;
-  CHECK_FALSE(export_compiled_selection(fixture.selection, options, "test", destination, cancel.get_token(), [&](auto value) { if (value.written) cancel.request_stop(); }));
+  CHECK_FALSE(export_compiled_selection(fixture.selection, options, "test", destination, cancel.get_token(), [&](auto value) {
+   if (value.written) cancel.request_stop();
+  }));
  }
  SECTION("cancel immediately before publication") {
   CHECK_FALSE(export_compiled_selection(fixture.selection, options, "test", destination, {}, {}, [] { return false; }));
  }
  SECTION("existing file wins publication race") {
-  CHECK_THROWS(export_compiled_selection(fixture.selection, options, "test", destination, {}, [&](auto progress) { if (progress.processed == 1) std::ofstream(destination) << "incumbent"; }));
+  CHECK_THROWS(export_compiled_selection(fixture.selection, options, "test", destination, {}, [&](auto progress) {
+   if (progress.processed == 1) std::ofstream(destination) << "incumbent";
+  }));
   std::ifstream input(destination);
   std::string text;
   input >> text;

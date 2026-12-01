@@ -39,8 +39,7 @@ inline void validate_compiled_header(const FileHeader& header) {
  if (header.version != FORMAT_VERSION) {
   throw std::runtime_error("compiled dataset format " + std::to_string(header.version) + " is unsupported; expected format " + std::to_string(FORMAT_VERSION) + "; recompile the dataset");
  }
- if ((header.catalog_version != 0 && header.catalog_version != 1) ||
-     ((header.catalog_version == 0) != (header.catalog_bytes == 0)) || header.catalog_bytes > COMPILED_CATALOG_LIMIT)
+ if ((header.catalog_version != 0 && header.catalog_version != 1) || ((header.catalog_version == 0) != (header.catalog_bytes == 0)) || header.catalog_bytes > COMPILED_CATALOG_LIMIT)
   throw std::runtime_error("invalid compiled catalog region");
  if (!std::ranges::all_of(header._reserved, [](std::uint8_t value) { return value == 0U; })) throw std::runtime_error("compiled header reserved fields are invalid");
  if (header.num_images == 0U || header.num_images > header.num_slots || header.image_width == 0U || header.image_height == 0U || header.channels == 0U) {
@@ -194,8 +193,7 @@ inline void write_compiled_label_ordinals(
   first += size;
  }
 }
-inline void write_compiled_annotations(
- const mmltk::common::io::FileHandle& file, const ImageEntry& entry, ImageAnnotations annotations, std::uint64_t ordinal_base = 0) {
+inline void write_compiled_annotations(const mmltk::common::io::FileHandle& file, const ImageEntry& entry, ImageAnnotations annotations, std::uint64_t ordinal_base = 0) {
  const auto payload = annotation_layout(entry.num_instances, entry.num_runs, COMPILED_LABEL_LIMIT, annotations.joints.size());
  if (annotations.labels.size() != entry.num_instances || annotations.runs.size() != entry.num_runs || entry.label_bytes != payload.used_bytes)
   throw std::runtime_error("compiled annotation write extent differs");

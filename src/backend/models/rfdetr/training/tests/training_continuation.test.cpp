@@ -832,8 +832,9 @@ TEST_CASE("Historical sessions retain their candidates and reject incompatible c
    candidate->require_matches(*saved.manifest().models[model].best);
   }
  }
- const auto config = r::resolve_admitted_model_artifacts(saved.model(0), original.parent_path() / saved.manifest().models.front().path, saved.manifest().request.preset_name,
-  saved.manifest().request.resolution, saved.manifest().request.class_layout_path).config;
+ const auto config = r::resolve_admitted_model_artifacts(
+  saved.model(0), original.parent_path() / saved.manifest().models.front().path, saved.manifest().request.preset_name, saved.manifest().request.resolution, saved.manifest().request.class_layout_path)
+                      .config;
  const auto signature = r::training_configuration_identity(config, saved.model(0).metadata.class_layout, 1);
  CHECK(signature == evidence.at("configuration_signature").get<std::string>());
  for (const auto& [name, path] : std::array{std::pair{"configuration", saved.manifest().request.train_compiled_path}, std::pair{"validation", saved.manifest().request.val_compiled_path}}) {

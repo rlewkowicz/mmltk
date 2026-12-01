@@ -31,8 +31,7 @@ capture::Status LiveCaptureFacts::check(const LiveCropCommand& command) const {
   } else if constexpr (std::same_as<T, BeginLiveCrop>) {
    if (mode != LiveCaptureMode::Processing) return {capture::StatusCode::kNotReady, "Live crop editor cannot open in the current capture state"};
   } else if constexpr (std::same_as<T, UndoLiveCrop>) {
-   if (mode != LiveCaptureMode::Processing || identity != value.identity || !previous_crop)
-    return {capture::StatusCode::kNotReady, "No previous crop is available for this monitor"};
+   if (mode != LiveCaptureMode::Processing || identity != value.identity || !previous_crop) return {capture::StatusCode::kNotReady, "No previous crop is available for this monitor"};
   } else
    static_assert(std::same_as<T, CancelLiveCrop>);
   return {};

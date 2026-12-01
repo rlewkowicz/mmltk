@@ -465,11 +465,17 @@ public:
    ExportJob job{
     .selection = committed_selection_,
     .options = {std::vector<bool>(state_.dataset.class_names.size(), overlay.class_selection.mode == ExploreClassSelectionMode::All), overlay.show_boxes, overlay.show_masks, overlay.show_keypoints},
-    .split = committed_split_ == contracts::ExploreDatasetSource::Validation ? "val" : committed_split_ == contracts::ExploreDatasetSource::Test ? "test" : "train",
+    .split = committed_split_ == contracts::ExploreDatasetSource::Validation ? "val"
+             : committed_split_ == contracts::ExploreDatasetSource::Test     ? "test"
+                                                                             : "train",
     .root = root,
    };
+   job.result.status = ExploreExportStatus::Failed;
+   job.result.failure = "Explore dataset export failed";
    for (auto id : overlay.class_selection.classes) job.options.visible_classes.at(id) = true;
-   ExploreExportState running{.status = ExploreExportStatus::Running, .total = state_.order.matching_count};
+   ExploreExportState running{};
+   running.status = ExploreExportStatus::Running;
+   running.total = state_.order.matching_count;
    admitted = state_;
    admitted.dataset_export = running;
    admitted.revision = common::types::advance_monotonic_identity(state_.revision);
@@ -477,16 +483,17 @@ public:
    auto& run = candidate.front();
    run.Start({
     .policy = export_placement_,
-    .prepare = [&] noexcept {
-     export_stop_ = run.CurrentStopSource();
-     state_.dataset_export = std::move(running);
-     state_.revision = admitted.revision;
-     export_workers_.splice(export_workers_.end(), candidate);
-    },
+    .prepare =
+     [&] noexcept {
+    export_stop_ = run.CurrentStopSource();
+    state_.dataset_export = std::move(running);
+    state_.revision = admitted.revision;
+    export_workers_.splice(export_workers_.end(), candidate);
+   },
     .work = [this, job = std::move(job)](std::stop_token stop) mutable -> direct::LocalRun::Notification {
-     RunExport(std::move(job), stop);
-     return {};
-    },
+    RunExport(std::move(job), stop);
+    return {};
+   },
    });
   }
   return admitted;
@@ -614,7 +621,7 @@ private:
   explore::ExploreExportOptions options;
   std::string_view split;
   std::filesystem::path root;
-  ExploreExportState result{.status = ExploreExportStatus::Failed, .failure = "Explore dataset export failed"};
+  ExploreExportState result{};
  };
  static_assert(std::is_nothrow_move_constructible_v<ExportJob>);
  void CancelExportLocked() {
@@ -680,7 +687,7 @@ private:
   } catch (...) {
    try {
     result.failure = visual_failure_detail(std::current_exception(), result.failure);
-   } catch (...) {} // The fallback was allocated before admission.
+   } catch (...) {}  // The fallback was allocated before admission.
    std::fprintf(stderr, "Explore dataset export failed: %s\n", result.failure.c_str());
   }
   if (result.status != ExploreExportStatus::Succeeded) result.dataset_path.clear();

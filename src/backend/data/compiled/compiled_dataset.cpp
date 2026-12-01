@@ -106,9 +106,7 @@ std::span<const std::byte> CompiledDataset::label_payload(std::uint32_t slot) co
 ImageAnnotations CompiledDataset::annotations(std::uint32_t slot) const { return annotation_view(image_entry(slot), label_payload(slot), catalog_.get()); }
 std::span<const PackedInstance> CompiledDataset::image_labels(std::uint32_t slot) const { return annotations(slot).labels; }
 std::span<const RLEPair> CompiledDataset::instance_rle(std::uint32_t slot, const PackedInstance& instance) const { return annotations(slot).instance_rle(instance); }
-const float* CompiledDataset::image_pixels(std::uint32_t slot) const {
- return reinterpret_cast<const float*>(mapping_.data() + pixel_offset(slot));
-}
+const float* CompiledDataset::image_pixels(std::uint32_t slot) const { return reinterpret_cast<const float*>(mapping_.data() + pixel_offset(slot)); }
 mmltk::backend::imaging::resample::ImageResizeGeometry CompiledDataset::geometry(const std::uint32_t compiled_index) const {
  const mmltk::backend::data::ImageEntry& entry = image_entry(compiled_index);
  return mmltk::backend::imaging::resample::compute_image_resize_geometry(entry.original_width, entry.original_height, header_.image_width, header_.image_height, header_.resize_mode);
@@ -163,8 +161,11 @@ std::optional<CompiledDataset::UsedRange> CompiledDataset::UsedRangeCursor::next
   if (labels && size > label_pitch_) throw std::out_of_range("compiled labels exceed destination pitch");
   const auto source_offset = (labels ? source_->layout_.checked_label_offset(entry) : source_->layout_.checked_pixel_offset(entry)) + offset_;
   const auto destination_offset = common::math::checked_add(
-   labels ? mmltk::common::math::checked_multiply(read.destination_offset / source_->layout_.image_stride, label_pitch_, "compiled label destination overflow") : read.destination_offset, offset_, "compiled read destination overflow");
-  if (result && (result->section != section_ || result->source_offset + result->bytes != source_offset || (!advice_ && (result->destination_offset > destination_offset || destination_offset - result->destination_offset != result->bytes)))) break;
+   labels ? mmltk::common::math::checked_multiply(read.destination_offset / source_->layout_.image_stride, label_pitch_, "compiled label destination overflow") : read.destination_offset, offset_,
+   "compiled read destination overflow");
+  if (result && (result->section != section_ || result->source_offset + result->bytes != source_offset ||
+                 (!advice_ && (result->destination_offset > destination_offset || destination_offset - result->destination_offset != result->bytes))))
+   break;
   const auto bytes = std::min(size - offset_, limit - (result ? result->bytes : 0U));
   if (result)
    result->bytes += bytes;
@@ -180,13 +181,14 @@ std::optional<CompiledDataset::UsedRange> CompiledDataset::UsedRangeCursor::next
  }
  return result;
 }
-void CompiledDataset::prepare_range(const UsedRange& range, bool prefault) const { layout_.check_data_extent(range.source_offset, range.bytes, 1); mapping_.advise_aligned_range(range.source_offset, range.bytes, prefault ? MADV_POPULATE_READ : MADV_WILLNEED); }
+void CompiledDataset::prepare_range(const UsedRange& range, bool prefault) const {
+ layout_.check_data_extent(range.source_offset, range.bytes, 1);
+ mapping_.advise_aligned_range(range.source_offset, range.bytes, prefault ? MADV_POPULATE_READ : MADV_WILLNEED);
+}
 void CompiledDataset::gather_range(const UsedRange& range, const ImageDestination destination) const {
  if (!destination.write) throw std::invalid_argument("compiled image destination has no writer");
  layout_.check_data_extent(range.source_offset, range.bytes, 1);
- if (range.destination_offset > destination.capacity ||
-     range.bytes > destination.capacity - range.destination_offset)
-  throw std::out_of_range("compiled read exceeds source or destination");
+ if (range.destination_offset > destination.capacity || range.bytes > destination.capacity - range.destination_offset) throw std::out_of_range("compiled read exceeds source or destination");
  destination.write(destination.context, range.destination_offset, {reinterpret_cast<const std::byte*>(mapping_.data() + range.source_offset), range.bytes});
 }
 bool CompiledDataset::read_images(const std::span<const CompiledImageRead> reads, const std::span<std::byte> destination, const std::atomic<bool>& cancelled, const bool prefault) const {

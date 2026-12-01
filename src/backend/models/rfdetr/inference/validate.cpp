@@ -50,9 +50,9 @@ struct AlignmentSample final {
  std::array<float, 4U> bbox_xyxy{};
 };
 [[nodiscard]] ModelArtifactRequest selected_artifact(const ValidateRequest& request, const ResolvedInferenceArtifact& resolved) { return select_inference_artifact(request, resolved); }
-[[nodiscard]] ValidationBackendResult evaluate_backend(const ValidateRequest& request, const ResolvedInferenceArtifact& artifact, const std::shared_ptr<const mmltk::backend::data::CompiledDataset>& source,
- std::optional<EvaluationDatasetOwner>& dataset, PredictionSession& prediction_session, std::vector<std::optional<AlignmentSample>>* captured_predictions,
- const runtime::BorrowedCommandStream command_stream, const ValidationDelivery& delivery, std::span<const std::uint32_t> samples) {
+[[nodiscard]] ValidationBackendResult evaluate_backend(const ValidateRequest& request, const ResolvedInferenceArtifact& artifact,
+ const std::shared_ptr<const mmltk::backend::data::CompiledDataset>& source, std::optional<EvaluationDatasetOwner>& dataset, PredictionSession& prediction_session,
+ std::vector<std::optional<AlignmentSample>>* captured_predictions, const runtime::BorrowedCommandStream command_stream, const ValidationDelivery& delivery, std::span<const std::uint32_t> samples) {
  PredictRequest predict;
  static_cast<ModelArtifactRequest&>(predict) = selected_artifact(request, artifact);
  static_cast<InferenceExecutionConfig&>(predict) = request;
@@ -196,7 +196,8 @@ struct AlignmentSample final {
    .admitted = delivery.admitted,
    .retirement = delivery.retirement,
    .registered_host_operations = delivery.registered_host_operations,
-  }, source, request.prefetch_factor);
+  },
+  source, request.prefetch_factor);
  ValidationBackendResult result;
  result.artifacts = predictions.artifacts;
  result.model_info.backend = artifact.backend_name;

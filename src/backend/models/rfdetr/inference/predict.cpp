@@ -803,7 +803,8 @@ struct PredictionSession::State final : std::enable_shared_from_this<PredictionS
     lane.decoded.empty() ? nullptr : &lane.decoded[image]);
   pool->ReleaseOldest();
  }
- [[nodiscard]] PredictionRunResult RunResolved(const PredictRequest&, const ResolvedInferenceArtifact&, runtime::BorrowedCommandStream, const PredictionDelivery&, std::shared_ptr<const mmltk::backend::data::CompiledDataset>, std::size_t);
+ [[nodiscard]] PredictionRunResult RunResolved(
+  const PredictRequest&, const ResolvedInferenceArtifact&, runtime::BorrowedCommandStream, const PredictionDelivery&, std::shared_ptr<const mmltk::backend::data::CompiledDataset>, std::size_t);
 };
 PredictionSession::PredictionSession() : state_(std::make_shared<State>()) {}
 PredictionSession::~PredictionSession() {
@@ -896,8 +897,8 @@ PredictionRunResult PredictionSession::Run(const PredictRequest& request, const 
  const auto options = finalize_predict_request(request);
  return RunResolved(options, resolve_inference_artifact(options, options.backend), command_stream, delivery);
 }
-PredictionRunResult PredictionSession::RunResolved(
- const PredictRequest& request, const ResolvedInferenceArtifact& artifact, const runtime::BorrowedCommandStream command_stream, const PredictionDelivery& delivery, std::shared_ptr<const mmltk::backend::data::CompiledDataset> source, std::size_t prefetch_factor) {
+PredictionRunResult PredictionSession::RunResolved(const PredictRequest& request, const ResolvedInferenceArtifact& artifact, const runtime::BorrowedCommandStream command_stream,
+ const PredictionDelivery& delivery, std::shared_ptr<const mmltk::backend::data::CompiledDataset> source, std::size_t prefetch_factor) {
  if (!command_stream) throw std::invalid_argument("RF-DETR prediction command stream is invalid");
  auto options = request;
  if (source) {
@@ -984,9 +985,8 @@ PredictionRunResult PredictionSession::RunAndWrite(const PredictRequest& request
  if (!result.cancelled) writer.Complete();
  return result;
 }
-PredictionRunResult PredictionSession::State::RunResolved(
- const PredictRequest& options, const ResolvedInferenceArtifact& selected_artifact, runtime::BorrowedCommandStream execution_stream, const PredictionDelivery& delivery,
- std::shared_ptr<const mmltk::backend::data::CompiledDataset> compiled, const std::size_t prefetch_factor) {
+PredictionRunResult PredictionSession::State::RunResolved(const PredictRequest& options, const ResolvedInferenceArtifact& selected_artifact, runtime::BorrowedCommandStream execution_stream,
+ const PredictionDelivery& delivery, std::shared_ptr<const mmltk::backend::data::CompiledDataset> compiled, const std::size_t prefetch_factor) {
  const auto execution = mmltk::frameworks::gpu::resolve_device_execution(options.device_id, mmltk::common::system::NumaTopology::Capture(), options.numa_node, options.cpu_affinity);
  const auto& placement = execution.placement;
  mmltk::common::system::ScopedExecutionPolicy policy({placement.cpus, "predict", 0, placement.numa_node, -10, false});
@@ -1036,7 +1036,8 @@ PredictionRunResult PredictionSession::State::RunResolved(
  }
  std::shared_ptr<mmltk::backend::data::DatasetLoader> loader;
  if (compiled) {
-  if (compiled->header().image_width != backend.resolution() || compiled->header().image_height != backend.resolution()) throw std::invalid_argument("compiled dataset resolution does not match RF-DETR artifact");
+  if (compiled->header().image_width != backend.resolution() || compiled->header().image_height != backend.resolution())
+   throw std::invalid_argument("compiled dataset resolution does not match RF-DETR artifact");
   if (delivery.stop.stop_requested()) return cancelled();
   loader = inference_detail::make_loader(compiled, options, batch_size, prefetch_factor, execution, source_retirement);
  }

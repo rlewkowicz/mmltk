@@ -29,6 +29,6 @@ using ExportProgressSink = std::function<void(ExploreExportProgress)>;
 // Returns true only after atomic publication of a nonempty Directory dataset.
 // The admission owner may arbitrate cancellation and entry to the irreversible
 // publication step. No filesystem work is done under its admission lock.
-[[nodiscard]] bool export_compiled_selection(const CompiledExploreSelection&, const ExploreExportOptions&, std::string_view split, const std::filesystem::path& destination,
- std::stop_token, const ExportProgressSink& = {}, const std::function<bool()>& begin_publication = {});
+[[nodiscard]] bool export_compiled_selection(const CompiledExploreSelection&, const ExploreExportOptions&, std::string_view split, const std::filesystem::path& destination, std::stop_token,
+ const ExportProgressSink& = {}, const std::function<bool()>& begin_publication = {});
 }  // namespace mmltk::backend::imaging::explore

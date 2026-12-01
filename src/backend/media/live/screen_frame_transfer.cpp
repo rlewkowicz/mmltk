@@ -163,7 +163,9 @@ public:
  ~ScreenAllocation() {
   auto& h = *handles_;
   cudaError_t failure = cudaSuccess;
-  const auto remember = [&](cudaError_t status) { if (failure == cudaSuccess) failure = status; };
+  const auto remember = [&](cudaError_t status) {
+   if (failure == cudaSuccess) failure = status;
+  };
   frameworks::gpu::CudaContextScope current({&failure, [](void* value) noexcept { *static_cast<cudaError_t*>(value) = cudaErrorUnknown; }});
   try {
    current.Run([&] {
@@ -256,7 +258,11 @@ struct ScreenFrameTransfer::Impl {
  }
  template <class Operation>
  Status with_copy_context(Operation operation) {
-  frameworks::gpu::CudaContextScope current({this, [](void* owner) noexcept { auto& self = *static_cast<Impl*>(owner); self.release_failed = true; self.copy_context->abandon(); }});
+  frameworks::gpu::CudaContextScope current({this, [](void* owner) noexcept {
+   auto& self = *static_cast<Impl*>(owner);
+   self.release_failed = true;
+   self.copy_context->abandon();
+  }});
   try {
    return current.Run([&]() -> Status {
     if (copy_context) {
@@ -537,7 +543,8 @@ struct ScreenFrameTransfer::Impl {
      return graphics_error("retire screen input texture", error);
     }
     it = inputs.erase(it);
-   } else ++it;
+   } else
+    ++it;
   }
   auto& input = inputs.emplace_back(identity, attributes);
   glGenTextures(1, &input.texture);
@@ -739,7 +746,6 @@ struct ScreenFrameTransfer::Impl {
     return {};
    });
    if (!status.ok()) return status;
-
   }
   if (destination_available) {
    status = checked(cudaEventDestroy(destination_available), "release screen destination ordering event");

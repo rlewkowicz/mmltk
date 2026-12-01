@@ -666,8 +666,10 @@ TEST_CASE("compiled payload reads validate selected locators without scanning un
  const auto bytes = labels ? entry.label_bytes : header.image_stride;
  const auto alignment = labels ? sizeof(RLEPair) : alignof(float);
  const std::array<std::uint64_t, 4> offsets{header.data_offset - alignment, header.data_offset + 1, header.index_offset - bytes + alignment, UINT64_MAX - alignment + 1};
- if (labels) entry.label_offset = offsets[defect];
- else entry.pixel_offset = offsets[defect];
+ if (labels)
+  entry.label_offset = offsets[defect];
+ else
+  entry.pixel_offset = offsets[defect];
  const auto path = root.path() / "locators.bin";
  auto file = mutable_compiled_copy(fixture, path);
  file.seekp(static_cast<std::streamoff>(header.index_offset + sizeof(entry)));
@@ -949,7 +951,6 @@ TEST_CASE("pixel mappings retain borrowed addresses across sparse run growth", "
   labels = std::move(incoming);
   await_test_future(peer_sealed, "last label lease releases its original run");
   CHECK_THROWS(peer.labels(0));
-
   PackedInstance label{};
   label.bbox_x2 = label.bbox_y2 = 1;
   label.source_ordinal = 19;
@@ -968,7 +969,6 @@ TEST_CASE("pixel mappings retain borrowed addresses across sparse run growth", "
  CHECK_THROWS(storage.prepare_pixels(0));
  CHECK_THROWS(storage.assign_record(0, record));
  CHECK_THROWS(storage.labels(0));
-
  const auto settled = storage.layout();
  const std::array<std::string, 1> names{"person"};
  const auto header = make_file_header({1, 1, 1, 3, 1, settled.image_stride}, names, settled);

@@ -109,8 +109,8 @@ pub fn automatic(
     workflow: FeatureId,
     value: bool,
 ) -> Result<EditSchedule, String> {
-    let fields =
-        workflow_output_binding(workflow, None).ok_or("Workflow output settings are unavailable")?;
+    let fields = workflow_output_binding(workflow, None)
+        .ok_or("Workflow output settings are unavailable")?;
     settings.edit(EditCadence::Immediate, |draft| {
         (fields.automatic.edit)(draft, value)
     })

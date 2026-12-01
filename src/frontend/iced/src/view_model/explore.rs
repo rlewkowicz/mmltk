@@ -661,9 +661,16 @@ mod tests {
 impl ApplicationModel {
     pub(super) fn observe_explore(&mut self) {
         if let Some(state) = &self.explore.snapshot {
-            self.notices.condition(Origin::ExploreExport,
+            self.notices.condition(
+                Origin::ExploreExport,
                 state.datasetexport.status == crate::generated::ExploreExportStatus::Failed,
-                || failure(format!("Explore dataset export failed: {}", state.datasetexport.failure)));
+                || {
+                    failure(format!(
+                        "Explore dataset export failed: {}",
+                        state.datasetexport.failure
+                    ))
+                },
+            );
             self.notices.owned_condition(
                 Origin::Explore,
                 state.dataset.identity,

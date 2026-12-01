@@ -22,8 +22,8 @@ pub(super) fn update(
     settings: &mut crate::view::settings::SettingsModel,
     message: Message,
 ) -> Result<super::Outcome, String> {
-    use crate::view::workflow::output;
     use super::Outcome;
+    use crate::view::workflow::output;
     match message {
         Message::Export => {
             if state.filter_pending() || settings.has_local_edits() {
@@ -32,7 +32,13 @@ pub(super) fn update(
             return Ok(Outcome::ExportRequested);
         }
         Message::CancelExport => return Ok(Outcome::CancelExportRequested),
-        Message::Output(output::Message::Auto(value)) => return Ok(Outcome::SettingsEdited(output::automatic(settings, crate::generated::FeatureId::Explore, value)?)),
+        Message::Output(output::Message::Auto(value)) => {
+            return Ok(Outcome::SettingsEdited(output::automatic(
+                settings,
+                crate::generated::FeatureId::Explore,
+                value,
+            )?));
+        }
         Message::Output(output::Message::Browse(id)) => return Ok(Outcome::DialogRequested(id)),
         _ => {}
     }
@@ -76,8 +82,14 @@ pub(super) fn view<'a>(
         available,
         Message::ClassToggled,
     );
-    let can_export = !settings.has_local_edits() && !state.filter_pending() && model.explore_export_available();
-    let output = crate::view::workflow::output::content(crate::generated::FeatureId::Explore, model, settings, None);
+    let can_export =
+        !settings.has_local_edits() && !state.filter_pending() && model.explore_export_available();
+    let output = crate::view::workflow::output::content(
+        crate::generated::FeatureId::Explore,
+        model,
+        settings,
+        None,
+    );
     let mut export = column![
         text("Dataset export").size(18),
         status_text("Exports all matching images with a visible-class object that has every checked annotation type. Masks and skeletons include their boxes."),
@@ -88,9 +100,21 @@ pub(super) fn view<'a>(
         use crate::generated::ExploreExportStatus::*;
         let status = match result.status {
             Idle => None,
-            Running | Cancelling => Some(format!("{} · {} of {} checked · {} images written",
-                if result.status == Cancelling { "Cancelling" } else { "Exporting" }, result.processed, result.total, result.written)),
-            Succeeded => Some(format!("Exported {} images to {}", result.written, result.datasetpath)),
+            Running | Cancelling => Some(format!(
+                "{} · {} of {} checked · {} images written",
+                if result.status == Cancelling {
+                    "Cancelling"
+                } else {
+                    "Exporting"
+                },
+                result.processed,
+                result.total,
+                result.written
+            )),
+            Succeeded => Some(format!(
+                "Exported {} images to {}",
+                result.written, result.datasetpath
+            )),
             Empty => Some("No images contain qualifying objects.".into()),
             Cancelled => Some("Export cancelled.".into()),
             Failed => Some(format!("Export failed: {}", result.failure)),
@@ -99,8 +123,16 @@ pub(super) fn view<'a>(
             export = export.push(container(status_text(status)).id(super::EXPORT_STATUS_ID));
         }
         if result.status == Running || result.status == Cancelling {
-            export = export.push(container(iced::widget::button("Cancel export")
-                .on_press_maybe(model.explore_export_cancel_available().then_some(Message::CancelExport))).id(super::CANCEL_EXPORT_ID));
+            export = export.push(
+                container(
+                    iced::widget::button("Cancel export").on_press_maybe(
+                        model
+                            .explore_export_cancel_available()
+                            .then_some(Message::CancelExport),
+                    ),
+                )
+                .id(super::CANCEL_EXPORT_ID),
+            );
         }
     }
     super::sidebar(
@@ -212,8 +244,15 @@ mod tests {
         ];
         model.snapshot = Some(snapshot);
         let state = super::super::state::State::default();
-        let super::super::Outcome::FilterEdited(request) =
-            update(&state, &model, &mut Default::default(), Message::ClassToggled(1)).unwrap() else { panic!("expected filter edit") };
+        let super::super::Outcome::FilterEdited(request) = update(
+            &state,
+            &model,
+            &mut Default::default(),
+            Message::ClassToggled(1),
+        )
+        .unwrap() else {
+            panic!("expected filter edit")
+        };
         assert_eq!(
             request.overlay.classselection.mode,
             crate::generated::ExploreClassSelectionMode::Subset

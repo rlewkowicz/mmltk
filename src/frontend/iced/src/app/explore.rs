@@ -146,12 +146,18 @@ impl App {
                 if !self.settings_unsettled() && self.model.explore_export_available() {
                     self.submit_intent(endpoint, crate::generated::encode_explore_StartExport);
                 } else {
-                    self.model.report_admission_error(endpoint, UiError::busy("Wait for Explore and its settings to finish updating."));
+                    self.model.report_admission_error(
+                        endpoint,
+                        UiError::busy("Wait for Explore and its settings to finish updating."),
+                    );
                 }
             }
             crate::view::explore::Outcome::CancelExportRequested => {
                 if self.model.explore_export_cancel_available() {
-                    self.submit_intent(ApplicationIntentEndpoint::ExploreCancelExport, crate::generated::encode_explore_CancelExport);
+                    self.submit_intent(
+                        ApplicationIntentEndpoint::ExploreCancelExport,
+                        crate::generated::encode_explore_CancelExport,
+                    );
                 }
             }
             crate::view::explore::Outcome::StopRequested => {

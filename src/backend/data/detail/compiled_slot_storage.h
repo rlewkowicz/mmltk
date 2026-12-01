@@ -76,7 +76,6 @@ private:
  [[nodiscard]] Slot& slot_locked(std::uint32_t);
  [[nodiscard]] PixelLease operation(std::uint32_t);
  void assign_record_locked(std::uint32_t, ImageEntry&);
-
  StagedArtifact& artifact_;
  mutable std::mutex mutex_;
  std::condition_variable changed_;

@@ -1332,9 +1332,10 @@ TEST_CASE("Screen measurement joins each producer tick to its original PTS, acce
  const auto publish = [&](std::uint64_t seq, std::uint64_t produced, std::uint64_t usable, bool altered, bool preview = true, unsigned session = 8, bool resample = false) {
   const auto local = seq + 947, frame = seq + 5268 + (resample ? 10000 : 0);
   const auto crop_width = altered && fault == "model-empty-crop" ? 0 : 640;
-  if (!resample) emit(
-   {{"event", "live.screen.delivered"}, {"session", session}, {"sequence", local}, {"has_header", true}, {"has_pts", true}, {"capture_time_from_pts", !(altered && fault == "fallback-clock")},
-    {"producer_sequence", seq}, {"producer_pts", produced + (altered && fault == "wrong-producer")}, {"ingress_ns", produced + 1}});
+  if (!resample)
+   emit(
+    {{"event", "live.screen.delivered"}, {"session", session}, {"sequence", local}, {"has_header", true}, {"has_pts", true}, {"capture_time_from_pts", !(altered && fault == "fallback-clock")},
+     {"producer_sequence", seq}, {"producer_pts", produced + (altered && fault == "wrong-producer")}, {"ingress_ns", produced + 1}});
   emit(
    {{"event", "live.screen.input"}, {"session", session}, {"frame", frame}, {"sequence", local}, {"preview", preview},
     {"sampled", preview ? Json::array({0, 0, 2560, 1440}) : Json::array({960, 400, crop_width, 640})}, {"transport", "dma-buf"}, {"modifier", 45}});
@@ -1356,8 +1357,7 @@ TEST_CASE("Screen measurement joins each producer tick to its original PTS, acce
   window.frames[i] = {53 + i, produced, 91 + i + (altered && fault == "missed-tick")};
   const auto usable = (i < 2 && dropped_leading) || (altered && fault == "missing-ready") ? 0 : produced + 10 + (altered && fault == "late" ? period : 0);
   if (fault != "no-deliveries" && (!altered || fault != "missing-delivery")) publish(53 + i, produced, usable, altered);
-  if ((fault == "guard-resample" && i + 1 == window.frames.size()) || (fault == "interior-resample" && i == 17))
-   publish(53 + i, produced, produced + 20, false, fault != "guard-resample", 8, true);
+  if ((fault == "guard-resample" && i + 1 == window.frames.size()) || (fault == "interior-resample" && i == 17)) publish(53 + i, produced, produced + 20, false, fault != "guard-resample", 8, true);
  }
  screen.record_window(window);
  const bool boundary_model = fault.ends_with("-tail");

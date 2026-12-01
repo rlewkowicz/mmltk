@@ -452,7 +452,7 @@ std::string benchmark_semantics(const std::filesystem::path& path) {
   const auto payload = dataset.label_payload(slot);
   value.append(reinterpret_cast<const char*>(payload.data()), payload.size());
   value.append(reinterpret_cast<const char*>(dataset.image_pixels(slot)), pixel_bytes);
-  if (!samples.emplace(std::pair{entry.source, entry.source_image_id}, std::move(value)).second) throw std::logic_error("duplicate compiled sample identity");
+  if (!samples.emplace(std::pair{AnnotationSource{entry.source}, std::uint64_t{entry.source_image_id}}, std::move(value)).second) throw std::logic_error("duplicate compiled sample identity");
  }
  std::string result;
  for (const auto& name : dataset.class_names()) {

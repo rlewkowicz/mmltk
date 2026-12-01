@@ -46,7 +46,8 @@ bool inspect_input(ImageWork& image, const CompilerConfig& config) {
   try {
    header = decoder.read_header({image.encoded.data(), image.encoded.size()}, detail::CompileImagePolicy::Directory);
   } catch (const detail::CompileImageError& error) {
-   throw std::runtime_error("failed to read image dimensions for " + directory::asset_path(std::filesystem::path(config.source_dir) / config.split, image.index, directory::Asset::Image).string() + ": " + error.what());
+   throw std::runtime_error(
+    "failed to read image dimensions for " + directory::asset_path(std::filesystem::path(config.source_dir) / config.split, image.index, directory::Asset::Image).string() + ": " + error.what());
   }
   // Planning is immutable and complete before either consumer is published.
   image.plan.emplace(detail::compile_pixel_workspace_plan(header, {config.target_width, config.target_height, config.resize_mode, config.perceptual_downscale, config.resize_method}));
@@ -148,10 +149,14 @@ LabelBlocks compile_directory_images(const std::filesystem::path& split, std::ui
       observe(config, CompileTaskKind::Archive, image.index, false);
       try {
        image.encoded = MappedFile::open_readonly(directory::asset_path(split, image.index, directory::Asset::Image).string());
-      } catch (const std::exception& error) { throw std::runtime_error("failed to read image dimensions for " + directory::asset_path(split, image.index, directory::Asset::Image).string() + ": " + error.what()); }
+      } catch (const std::exception& error) {
+       throw std::runtime_error("failed to read image dimensions for " + directory::asset_path(split, image.index, directory::Asset::Image).string() + ": " + error.what());
+      }
       try {
        image.annotations = MappedFile::open_readonly(directory::asset_path(split, image.index, directory::Asset::Annotation).string());
-      } catch (const std::exception& error) { throw std::runtime_error("failed to open annotation file: " + directory::asset_path(split, image.index, directory::Asset::Annotation).string() + ": " + error.what()); }
+      } catch (const std::exception& error) {
+       throw std::runtime_error("failed to open annotation file: " + directory::asset_path(split, image.index, directory::Asset::Annotation).string() + ": " + error.what());
+      }
      }, .service_class = CompileWorkClass::Extraction});
      if (task) {
       ++next_open;
@@ -215,7 +220,8 @@ LabelBlocks compile_directory_images(const std::filesystem::path& split, std::ui
         observer = [&](const detail::CompilePixelObservation& value) { config.observation->pixel(config.observation->context, image.index, value); };
        pixels[lane]->write(*image.plan, encoded, image.plan->header(), memory.subspan(image.encoded_extent), {destination.data(), image.plan->destination()}, +[] {}, observer);
       } catch (const detail::CompileImageError& error) {
-       throw std::runtime_error("failed to load image file: " + directory::asset_path(std::filesystem::path(config.source_dir) / config.split, image.index, directory::Asset::Image).string() + ": " + error.what());
+       throw std::runtime_error(
+        "failed to load image file: " + directory::asset_path(std::filesystem::path(config.source_dir) / config.split, image.index, directory::Asset::Image).string() + ": " + error.what());
       }
       progress.increment();
      }, .finite_consumer = true, .retain_workspace = false, .completed = [&complete, &image](std::exception_ptr error) { complete(image, image.pixels, CompileTaskKind::Pixels, error); }});
@@ -228,7 +234,10 @@ LabelBlocks compile_directory_images(const std::filesystem::path& split, std::ui
     if (image.header_reported && image.labels == ReadyState::Ready && image.index <= next_label_start) {
      const auto demand = DirectoryLabels::resources(image.plan->header().width, image.maximum_line, config.max_label_bytes, catalog.has_keypoints());
      auto task = execution.try_submit(
-      {.kind = CompileTaskKind::Labels, .resources = demand, .work = [&image, &config, &catalog, category_base, &split, cancellation, label_progress, &mutex, &next_label_start, &revision, &changed](std::size_t, const CompileAllowance& allowance) {
+      {.kind = CompileTaskKind::Labels,
+       .resources = demand,
+       .work =
+        [&image, &config, &catalog, category_base, &split, cancellation, label_progress, &mutex, &next_label_start, &revision, &changed](std::size_t, const CompileAllowance& allowance) {
       if (!image.label_custody) {
        const std::lock_guard admitted(mutex);
        ++next_label_start;
@@ -247,9 +256,11 @@ LabelBlocks compile_directory_images(const std::filesystem::path& split, std::ui
        image.entry = image.label_workspace.entry();
        image.payload = image.label_workspace.release_output();
       }
-     }, .allowance = image.label_custody, .finite_consumer = true, .retain_workspace = false, .completed = [&complete, &image](std::exception_ptr error) {
-      complete(image, image.labels, CompileTaskKind::Labels, error);
-     }});
+     },
+       .allowance = image.label_custody,
+       .finite_consumer = true,
+       .retain_workspace = false,
+       .completed = [&complete, &image](std::exception_ptr error) { complete(image, image.labels, CompileTaskKind::Labels, error); }});
      if (task) {
       image.labels = ReadyState::Active;
       ++active;

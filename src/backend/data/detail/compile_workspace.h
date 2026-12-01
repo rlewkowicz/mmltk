@@ -20,8 +20,7 @@ struct CompileWorkspacePlan {
  std::size_t context_bytes = 0, contexts = 0, shared_bytes = 0;
  std::vector<std::size_t> context_capacities;
  std::vector<std::size_t> completion;
- [[nodiscard]] static CompileWorkspacePlan prepare(
-  std::size_t workers, std::span<const CompileWorkspaceProfile>, std::size_t shared_windows, std::uint64_t explicit_budget = 0);
+ [[nodiscard]] static CompileWorkspacePlan prepare(std::size_t workers, std::span<const CompileWorkspaceProfile>, std::size_t shared_windows, std::uint64_t explicit_budget = 0);
 };
 [[nodiscard]] CompileWorkspacePlan compile_workspace_plan(std::size_t workers, std::uint32_t resolution, bool perceptual, std::size_t reader_window = 0, std::uint64_t explicit_budget = 0,
  std::size_t encoded_window = 0, imaging::resample::RgbResizeMethod method = imaging::resample::RgbResizeMethod::Native);

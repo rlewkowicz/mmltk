@@ -143,9 +143,8 @@ namespace {
 template <class Observe>
 auto observe_prediction_log(Observe observe) {
  namespace logging = mmltk::common::logging;
- const auto sink = std::make_shared<spdlog::sinks::callback_sink_mt>([observe = std::move(observe)](const spdlog::details::log_msg& message) {
-  observe(std::string_view(message.payload.data(), message.payload.size()));
- });
+ const auto sink = std::make_shared<spdlog::sinks::callback_sink_mt>(
+  [observe = std::move(observe)](const spdlog::details::log_msg& message) { observe(std::string_view(message.payload.data(), message.payload.size())); });
  const auto previous_level = logging::level();
  logging::set_level(spdlog::level::debug);
  logging::debug([&](auto& logger) { logger.sinks().push_back(sink); });
@@ -375,20 +374,21 @@ TEST_CASE("Compiled prediction reads a full 100-image batch and the limited tail
  std::size_t delivered = 0;
  FirstLaneSourceFence source_fence;
  FirstLaneSourceFence::active = &source_fence;
- const auto result = session.Run(request, {reinterpret_cast<std::uintptr_t>(stream.get()), true}, {
-  .demand = [](std::int64_t index) { return rfdetr::PredictionDemand{.native_pixels = index == 102}; },
-  .begin = [&](const auto&) { REQUIRE(source_fence.waits == 1); }, // Initial model binding has settled.
-  .completed = [&](const auto& record, auto pixels, const auto&) {
-   CHECK(record.dataset_index == static_cast<std::int64_t>(delivered++));
-   if (record.dataset_index != 102) return;
-   check_compiled_prediction_pixels(pixels, source, 102);
-  },
- });
+ const auto result = session.Run(request, {reinterpret_cast<std::uintptr_t>(stream.get()), true},
+  {
+   .demand = [](std::int64_t index) { return rfdetr::PredictionDemand{.native_pixels = index == 102}; },
+   .begin = [&](const auto&) { REQUIRE(source_fence.waits == 1); },  // Initial model binding has settled.
+   .completed = [&](const auto& record, auto pixels, const auto&) {
+  CHECK(record.dataset_index == static_cast<std::int64_t>(delivered++));
+  if (record.dataset_index != 102) return;
+  check_compiled_prediction_pixels(pixels, source, 102);
+ },
+  });
  CHECK(result.processed_images == request.limit_images);
  CHECK(result.source_images == 109);
  CHECK(result.execution.admitted_capacity == 2);
  CHECK(delivered == request.limit_images);
- CHECK(source_fence.waits == 1); // Compiled batches submit forward with stream-scoped source leases.
+ CHECK(source_fence.waits == 1);  // Compiled batches submit forward with stream-scoped source leases.
  CHECK(full == 1);
  CHECK(tail == 1);
  CHECK(observed_slots == 3);
@@ -1520,7 +1520,13 @@ TEST_CASE("compiled prediction batch unwind closes shared source custody without
  const mmltk::testsupport::ScopedTestStream stream_owner(0);
  const auto stream = stream_owner.get();
  const data::DatasetLoader::Config loading{
-  .compiled_path = data::testsupport::compiled_bin_path(fixture), .batch_size = 1U, .shuffle = false, .prefetch_factor = 2, .gather_workers = 1, .stage_annotations = false, .loading = data::data_loading_options(true)
+  .compiled_path = data::testsupport::compiled_bin_path(fixture),
+  .batch_size = 1U,
+  .shuffle = false,
+  .prefetch_factor = 2,
+  .gather_workers = 1,
+  .stage_annotations = false,
+  .loading = data::data_loading_options(true)
  };
  for (const bool unsafe : {false, true})
   for (const bool explicit_release : {false, true}) {
@@ -1818,8 +1824,10 @@ TEST_CASE("Validation binds a consumed ONNX descriptor before TensorRT-only mate
   CHECK(first.summary.bbox.available);
   CHECK_FALSE(first.details.empty());
   const auto& unstarted = interrupted.backends.at("tensorrt");
+  rfdetr::EvalSummary empty_summary{};
+  empty_summary.model_detection_budget = static_cast<std::uint32_t>(mixed.candidate_count);
   CHECK(unstarted.timing.images == 0);
-  CHECK(unstarted.summary == rfdetr::EvalSummary{.model_detection_budget = static_cast<std::uint32_t>(mixed.candidate_count)});
+  CHECK(unstarted.summary == empty_summary);
   CHECK(unstarted.details.empty());
   CHECK_FALSE(unstarted.class_catalog);
  }
@@ -1847,7 +1855,7 @@ TEST_CASE("Validation binds a consumed ONNX descriptor before TensorRT-only mate
   sampled_request.prefetch_factor = depth;
   sampled_request.workers = 1;
   sampled_request.lanes = depth == 1 ? 1 : 3;
-  sampled_request.batch_size = 100; // ONNX declares a static batch of one.
+  sampled_request.batch_size = 100;  // ONNX declares a static batch of one.
   sampled_request.compiled_path = root.path() / "admitted.bin";
   std::filesystem::create_hard_link(request.compiled_path, sampled_request.compiled_path);
   std::array<unsigned, 4> reads{};
@@ -1883,7 +1891,7 @@ TEST_CASE("Validation binds a consumed ONNX descriptor before TensorRT-only mate
    captured.push_back(slot);
   },
    });
-  CHECK(reader_admissions == 1); // One real one-worker ring, including the static-batch override.
+  CHECK(reader_admissions == 1);  // One real one-worker ring, including the static-batch override.
   CHECK(label_ranges == 0);
   CHECK(std::count_if(reads.begin(), reads.end(), [](unsigned count) { return count != 0; }) == depth);
   CHECK(std::accumulate(reads.begin(), reads.end(), 0U) == population);

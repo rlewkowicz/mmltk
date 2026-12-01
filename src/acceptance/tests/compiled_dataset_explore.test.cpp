@@ -1618,8 +1618,8 @@ TEST_CASE("Explore dataset export freezes the full committed selection while vis
  enum class Action { Browse, Cancel, Close, Reopen, Shutdown };
  const auto action = GENERATE(Action::Browse, Action::Cancel, Action::Close, Action::Reopen, Action::Shutdown);
  mmltk::testsupport::ScopedTempDir root{"explore-export-worker"};
- const auto compiled = mmltk::testsupport::compile_explore_fixture(root.path(), "source", 3,
-  {.source_width = 8, .source_height = 4, .compiled_width = 16, .compiled_height = 16}, {.export_objects = true}, true);
+ const auto compiled =
+  mmltk::testsupport::compile_explore_fixture(root.path(), "source", 3, {.source_width = 8, .source_height = 4, .compiled_width = 16, .compiled_height = 16}, {.export_objects = true}, true);
  const auto reference = data::CompiledDataset::open(compiled);
  controller::SettingsSystem settings;
  load_explore_transport(settings, root.path() / "settings.json", true);
@@ -1634,39 +1634,48 @@ TEST_CASE("Explore dataset export freezes the full committed selection while vis
  std::atomic_bool held = false;
  std::atomic<std::thread::id> writing_thread{};
  const auto parallelism = controller::normalize_explore_parallelism(2);
- controller::ExploreSystem system{settings, NativeExploreFixture::device, parallelism,
+ controller::ExploreSystem system{
+  settings, NativeExploreFixture::device, parallelism,
   controller::make_native_explore_runtime_factory(NativeExploreFixture::device, parallelism, {.loading = data::data_loading_options(true), .diagnostics = audit.diagnostics()}),
   [&](controller::ExploreSystem::event_type event) {
-   const auto* changed = std::get_if<controller::ExploreChanged>(&event);
-   const bool progress = changed && changed->snapshot.dataset_export.status == Status::Running && changed->snapshot.dataset_export.processed == 1;
-   const bool terminal = changed && changed->snapshot.dataset_export.status == Status::Succeeded;
-   audit.Observe(std::move(event));
-   if (progress && !held.exchange(true)) {
-    writing_thread.store(std::this_thread::get_id());
-    writing.receipt().ArriveAndWait();
-   }
-   if (terminal && writing_thread.load() == std::this_thread::get_id()) {
-    delivered.receipt().ArriveAndWait();
-    throw std::runtime_error("injected terminal observer failure");
-   }
-  }, audit.diagnostics()};
+  const auto* changed = std::get_if<controller::ExploreChanged>(&event);
+  const bool progress = changed && changed->snapshot.dataset_export.status == Status::Running && changed->snapshot.dataset_export.processed == 1;
+  const bool terminal = changed && changed->snapshot.dataset_export.status == Status::Succeeded;
+  audit.Observe(std::move(event));
+  if (progress && !held.exchange(true)) {
+   writing_thread.store(std::this_thread::get_id());
+   writing.receipt().ArriveAndWait();
+  }
+  if (terminal && writing_thread.load() == std::this_thread::get_id()) {
+   delivered.receipt().ArriveAndWait();
+   throw std::runtime_error("injected terminal observer failure");
+  }
+ }, audit.diagnostics()
+ };
  std::future<void> shutdown;
  std::future<bool> refused;
  std::future<controller::ExploreSnapshot> retry;
- mmltk::testsupport::ScopedTestCleanup cleanup{[&] { writing.Release(); delivered.Release(); }};
- const controller::ExploreOpen open{.viewport = {.extent = {16,16}, .columns = 1}, .compiled_source = compiled.string(), .selection = controller::contracts::ExploreDatasetSource::Test};
+ mmltk::testsupport::ScopedTestCleanup cleanup{[&] {
+  writing.Release();
+  delivered.Release();
+ }};
+ const controller::ExploreOpen open{.viewport = {.extent = {16, 16}, .columns = 1}, .compiled_source = compiled.string(), .selection = controller::contracts::ExploreDatasetSource::Test};
  (void)system.Open(open);
  wait_for_native_gallery(audit, system, 0, 0, 1);
  auto overlay = system.snapshot().overlay;
  overlay.show_masks = overlay.show_keypoints = overlay.show_labels = false;
- overlay.class_selection = {.mode = controller::ExploreClassSelectionMode::Subset, .classes = {1,2}};
+ overlay.class_selection = {.mode = controller::ExploreClassSelectionMode::Subset, .classes = {1, 2}};
  const auto selection = system.UpdateOverlay(overlay);
- REQUIRE(audit.Wait([&] { const auto view = system.snapshot(); return view.revision >= selection.revision && !view.render_pending && view.overlay == overlay; }));
+ REQUIRE(audit.Wait([&] {
+  const auto view = system.snapshot();
+  return view.revision >= selection.revision && !view.render_pending && view.overlay == overlay;
+ }));
  (void)system.UpdateAugmentation({.enabled = true});
- const auto settled_gallery = [](const controller::ExploreSnapshot& view) {
-  return !view.busy && !view.render_pending && view.gallery.slots.size() == 1 && view.gallery.slots.front();
- };
- REQUIRE(audit.Wait([&] { const auto view = system.snapshot(); return view.augmentation.enabled && settled_gallery(view); }));
+ const auto settled_gallery = [](const controller::ExploreSnapshot& view) { return !view.busy && !view.render_pending && view.gallery.slots.size() == 1 && view.gallery.slots.front(); };
+ REQUIRE(audit.Wait([&] {
+  const auto view = system.snapshot();
+  return view.augmentation.enabled && settled_gallery(view);
+ }));
  CHECK(system.snapshot().order.visible_indices == std::vector<std::uint32_t>{0});
  const auto before = system.ObserveSource();
  REQUIRE(before.valid());
@@ -1681,7 +1690,10 @@ TEST_CASE("Explore dataset export freezes the full committed selection while vis
  policy.filter.minimum_compiled_index = 1;
  policy.overlay.class_selection = {.mode = controller::ExploreClassSelectionMode::None};
  const auto filter = system.UpdateFilter(policy);
- REQUIRE(audit.Wait([&] { const auto view = system.snapshot(); return settled_gallery(view) && view.revision > filter.revision && view.filter == policy.filter; }));
+ REQUIRE(audit.Wait([&] {
+  const auto view = system.snapshot();
+  return settled_gallery(view) && view.revision > filter.revision && view.filter == policy.filter;
+ }));
  const auto browsed = system.ObserveSource();
  CHECK(browsed.snapshot_revision > before.snapshot_revision);
  CHECK(system.snapshot().dataset_export.status == Status::Running);
@@ -1700,7 +1712,10 @@ TEST_CASE("Explore dataset export freezes the full committed selection while vis
  }
  writing.Release();
  if (shutdown.valid()) mmltk::testsupport::await_test_future(shutdown, "Explore export shutdown");
- REQUIRE(audit.Wait([&] { const auto state = system.snapshot(); return !state.busy && state.dataset_export.status != Status::Running && state.dataset_export.status != Status::Cancelling; }));
+ REQUIRE(audit.Wait([&] {
+  const auto state = system.snapshot();
+  return !state.busy && state.dataset_export.status != Status::Running && state.dataset_export.status != Status::Cancelling;
+ }));
  const auto result = system.snapshot().dataset_export;
  const auto dataset = output / "run-0001" / "dataset";
  if (action == Action::Browse || action == Action::Cancel) CHECK(system.ObserveSource() == browsed);
@@ -1724,10 +1739,13 @@ TEST_CASE("Explore dataset export freezes the full committed selection while vis
   REQUIRE(png.height == 16);
   const auto* pixels = reference.image_pixels(2);
   for (std::size_t i = 0; i < 256; ++i)
-   for (std::size_t c = 0; c < 3; ++c) CHECK(png.pixels.get()[4*i+c] == static_cast<std::uint8_t>(pixels[c*256+i] * 255.0F + 0.5F));
+   for (std::size_t c = 0; c < 3; ++c) CHECK(png.pixels.get()[4 * i + c] == static_cast<std::uint8_t>(pixels[c * 256 + i] * 255.0F + 0.5F));
   REQUIRE(delivered.WaitEntered(std::chrono::seconds{3}));
   const auto visible = system.UpdateOverlay(overlay);
-  REQUIRE(audit.Wait([&] { const auto view = system.snapshot(); return view.revision >= visible.revision && settled_gallery(view) && view.overlay == overlay; }));
+  REQUIRE(audit.Wait([&] {
+   const auto view = system.snapshot();
+   return view.revision >= visible.revision && settled_gallery(view) && view.overlay == overlay;
+  }));
   const auto retry_source = system.ObserveSource();
   // Only this admitting thread and the candidate export worker inherit denial.
   // The original terminal observer is still running on its separate thread.
@@ -1744,7 +1762,10 @@ TEST_CASE("Explore dataset export freezes the full committed selection while vis
   CHECK_FALSE(std::filesystem::exists(output / "run-0002"));
   retry = std::async(std::launch::async, [&] { return system.StartExport(); });
   CHECK(mmltk::testsupport::await_test_future(retry, "Explore retry with blocked observer").dataset_export.status == Status::Running);
-  REQUIRE(audit.Wait([&] { const auto state = system.snapshot().dataset_export; return state.status == Status::Succeeded && state.dataset_path != result.dataset_path; }));
+  REQUIRE(audit.Wait([&] {
+   const auto state = system.snapshot().dataset_export;
+   return state.status == Status::Succeeded && state.dataset_path != result.dataset_path;
+  }));
   CHECK(system.snapshot().dataset_export.dataset_path == (output / "run-0002" / "dataset").string());
   controller::contracts::SettingsUpdateRequest invalid;
   invalid.updates.push_back({.path = "workflows.explore.output.directory", .value = *Value::text((dataset / "export.json").string(), 4096)});

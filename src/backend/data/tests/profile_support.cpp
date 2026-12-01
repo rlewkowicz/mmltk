@@ -36,8 +36,8 @@ inline constexpr std::array profile_options{
  MMLTK_CLI_OPTION(ProfileOptions, task_records, "Pipeline task records, at most 1024; zero uses production sizing", "Profiling"),
  MMLTK_CLI_OPTION(ProfileOptions, output_cap_mib, "Staging/output cap: Pipeline <=2048 MiB", "Profiling"),
  MMLTK_CLI_OPTION(ProfileOptions, completion_gaps, "Collect bounded completion spacing with profile.pipeline.completed selected", "Profiling"),
- MMLTK_CLI_OPTION(ProfileOptions, mode,
-  "loader, compile (Directory STB), pixels (benchmark decode), resample (retained RGB), coconut (Stock + recovery), pipeline (bounded local benchmark)", "Profiling"),
+ MMLTK_CLI_OPTION(
+  ProfileOptions, mode, "loader, compile (Directory STB), pixels (benchmark decode), resample (retained RGB), coconut (Stock + recovery), pipeline (bounded local benchmark)", "Profiling"),
  MMLTK_CLI_OPTION(ProfileOptions, encoding, "PNG or JPEG synthetic input", "Profiling"),
  MMLTK_CLI_OPTION(ProfileOptions, input_manifest, "Retained JPEG/PNG paths, one per line; pixels/resample only", "Profiling"),
  MMLTK_CLI_OPTION(ProfileOptions, cache_dir, "Retained production benchmark cache; required for coconut", "Profiling"),
@@ -97,7 +97,8 @@ Options parse_options(int argc, char** argv) {
   const auto stride = math::checked_multiply(pixels, 3 * sizeof(float), "pipeline output stride overflow");
   const auto layout = compute_file_layout(static_cast<std::uint32_t>(opts.num_images), stride);
   const auto worst_labels = math::checked_multiply(size_t{layout.num_slots}, COMPILED_LABEL_CAPACITY, "pipeline label estimate overflow");
-  if (math::checked_add(layout.total_size, worst_labels, "pipeline output estimate overflow") > (static_cast<std::uint64_t>(opts.output_cap_mib) << 20)) throw std::length_error("pipeline staging/output exceeds configured cap before fixture creation");
+  if (math::checked_add(layout.total_size, worst_labels, "pipeline output estimate overflow") > (static_cast<std::uint64_t>(opts.output_cap_mib) << 20))
+   throw std::length_error("pipeline staging/output exceeds configured cap before fixture creation");
  }
  return opts;
 }

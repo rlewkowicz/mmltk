@@ -293,9 +293,8 @@ CompileArenaBank::CompileArenaBank(const CompileWorkspacePlan& plan, std::span<c
   committed = checked_add(committed, bytes, "compile arena extent overflow");
   largest = std::max(largest, bytes);
  }
- if (!plan.budget || plan.budget > CompileWorkspacePlan::ceiling || plan.budget % page || plan.shared_bytes % page || protected_bytes != plan.protected_bytes ||
-     committed > plan.budget || plan.contexts != plan.context_capacities.size() || plan.contexts > nodes.size() || largest != plan.context_bytes ||
-     plan.completion.size() > static_cast<std::size_t>(CompileWorkClass::Count))
+ if (!plan.budget || plan.budget > CompileWorkspacePlan::ceiling || plan.budget % page || plan.shared_bytes % page || protected_bytes != plan.protected_bytes || committed > plan.budget ||
+     plan.contexts != plan.context_capacities.size() || plan.contexts > nodes.size() || largest != plan.context_bytes || plan.completion.size() > static_cast<std::size_t>(CompileWorkClass::Count))
   throw std::invalid_argument("compile arena requires a checked fitting workspace plan");
  auto& state = *state_;
  state.plan = plan;

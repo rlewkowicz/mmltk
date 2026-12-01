@@ -992,16 +992,15 @@ private:
    if (borrowed) output_ << ", Option<&'a " << type << ">";
    output_ << ">,\n";
   });
-  output_ << "}\npub fn " << function << "(feature: FeatureId, state: " << (borrowed ? "Option<&GuiSettingsState>" : "&GuiSettingsState") << ") -> Option<"
-          << binding << (borrowed ? "<'_>" : "") << "> { match feature {\n";
+  output_ << "}\npub fn " << function << "(feature: FeatureId, state: " << (borrowed ? "Option<&GuiSettingsState>" : "&GuiSettingsState") << ") -> Option<" << binding << (borrowed ? "<'_>" : "")
+          << "> { match feature {\n";
   std::map<Feature, std::map<std::string, std::string>> paths;
   Schema::VisitApplicationSettingsLeaves([&]<class Owner, class Declaration, class Member>(const auto& fact) {
    if constexpr (std::is_base_of_v<Owner, Group>) {
     if (!fact.mutable_leaf) throw std::logic_error("immutable " + binding + " setting: " + std::string(fact.path));
     const auto member = rust_identifier(reflect::materialized_member_name<Declaration::pointer>(), false);
     for (std::size_t i = 0; i < fact.workflows.count; ++i) {
-     if (!paths[fact.workflows.workflows[i]].emplace(member, fact.path).second)
-      throw std::logic_error("ambiguous " + binding + " setting: " + std::string(fact.path));
+     if (!paths[fact.workflows.workflows[i]].emplace(member, fact.path).second) throw std::logic_error("ambiguous " + binding + " setting: " + std::string(fact.path));
     }
    }
   });

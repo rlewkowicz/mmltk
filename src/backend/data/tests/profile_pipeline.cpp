@@ -218,8 +218,8 @@ void run_pipeline_profile(const Options& opts, std::span<const ProfileImageFixtu
  profiles[static_cast<std::size_t>(CompileWorkClass::Annotations)] = {annotation_workspace, annotation_workspace};
  const auto protected_bytes = math::checked_add<std::uint64_t>(source_workspace, annotation_workspace, "pipeline protected bytes overflow");
  const auto useful = math::checked_add<std::uint64_t>(protected_bytes, math::checked_multiply<std::uint64_t>(workers, largest_workspace, "pipeline arena overflow"), "pipeline arena overflow");
- auto workspace = std::make_shared<CompileWorkspacePlan>(
-  CompileWorkspacePlan::prepare(workers, profiles, source_workspace, std::min<std::uint64_t>(512ULL << 20, std::max<std::uint64_t>(64ULL << 20, useful))));
+ auto workspace =
+  std::make_shared<CompileWorkspacePlan>(CompileWorkspacePlan::prepare(workers, profiles, source_workspace, std::min<std::uint64_t>(512ULL << 20, std::max<std::uint64_t>(64ULL << 20, useful))));
  const auto retained_output = fs::path(opts.test_dir) / "pipeline-last.bin";
  // This explicit profile owns just this last-result name, never a cache tree.
  fs::remove(retained_output);

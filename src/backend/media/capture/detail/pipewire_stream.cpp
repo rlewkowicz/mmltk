@@ -317,9 +317,7 @@ struct PipeWireStream::Impl {
   }
   packed = nullptr;
   if (!param) {
-   common::logging::observe("capture", spdlog::level::debug, [&](auto& log) {
-    log.debug(R"({{"event":"live.screen.format_cleared","session":{},"format_epoch":{}}})", session, format_epoch);
-   });
+   common::logging::observe("capture", spdlog::level::debug, [&](auto& log) { log.debug(R"({{"event":"live.screen.format_cleared","session":{},"format_epoch":{}}})", session, format_epoch); });
    if (changed) changed();
    return;
   }
@@ -336,9 +334,7 @@ struct PipeWireStream::Impl {
    // The producer owns modifier selection. This format still contains a
    // choice, so raw.modifier is not a negotiated value. Re-offering here
    // restarts that selection and can starve the producer's allocation.
-   common::logging::observe("capture", spdlog::level::debug, [&](auto& log) {
-    log.debug(R"({{"event":"live.screen.format_selecting","session":{},"format_epoch":{}}})", session, format_epoch);
-   });
+   common::logging::observe("capture", spdlog::level::debug, [&](auto& log) { log.debug(R"({{"event":"live.screen.format_selecting","session":{},"format_epoch":{}}})", session, format_epoch); });
    if (changed) changed();
    return;
   }
@@ -382,9 +378,8 @@ struct PipeWireStream::Impl {
   buffer->handle = handle;
   buffer->readers = readers;
   const spa_buffer& spa = *handle->buffer;
-  common::logging::observe("capture", spdlog::level::debug, [&](auto& log) {
-   log.debug(R"({{"event":"live.screen.buffer_added","session":{},"format_epoch":{},"planes":{},"buffers":{}}})", session, format_epoch, spa.n_datas, buffers.size());
-  });
+  common::logging::observe("capture", spdlog::level::debug,
+   [&](auto& log) { log.debug(R"({{"event":"live.screen.buffer_added","session":{},"format_epoch":{},"planes":{},"buffers":{}}})", session, format_epoch, spa.n_datas, buffers.size()); });
   buffer->planes = spa.n_datas;
   if (spa.n_datas > buffer->backing.size()) return unsupported_layout("unsupported PipeWire plane or synchronization layout");
   for (unsigned i = 0; i < spa.n_datas; ++i) {

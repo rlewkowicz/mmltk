@@ -579,7 +579,8 @@ void exercise_independent_completions(const std::string& path, const bool h2d) {
  for (const auto& read : reads) CHECK(std::memcmp(received + read.destination_offset, source.image_pixels(read.index), stride) == 0);
  // The loader releases the source after its lane copy. While a later operation
  // on that lane is held, both slots must be available for distinct future batches.
- DatasetLoader loader({.compiled_path = locality_path.string(), .batch_size = 2, .shuffle = false, .prefetch_factor = 2, .limit_images = 7, .stage_annotations = false, .loading = data_loading_options(h2d)});
+ DatasetLoader loader(
+  {.compiled_path = locality_path.string(), .batch_size = 2, .shuffle = false, .prefetch_factor = 2, .limit_images = 7, .stage_annotations = false, .loading = data_loading_options(h2d)});
  loader.begin_epoch();
  {
   Batch current;
@@ -597,9 +598,10 @@ void exercise_independent_completions(const std::string& path, const bool h2d) {
  gpu::ensure_cuda_driver_ok(cuStreamWaitValue32(reinterpret_cast<CUstream>(consumer_stream), gate, 1U, CU_STREAM_WAIT_VALUE_EQ), "hold forward after source copy");
  std::array<Batch, 2> future{};
  const mmltk::testsupport::ScopedTestCleanup release_inputs([&] {
-  for (const auto& input : future) if (input.owner) loader.release_batch(input, reinterpret_cast<void*>(release_stream));
+  for (const auto& input : future)
+   if (input.owner) loader.release_batch(input, reinterpret_cast<void*>(release_stream));
  });
- std::size_t ordinal = 2;
+ std::uint32_t ordinal = 2;
  const auto acquire_next = [&](Batch& input) {
   REQUIRE(loader.next_batch(input));
   REQUIRE(input.num_images == std::min<std::size_t>(2, 7 - ordinal));
@@ -1192,7 +1194,7 @@ void exercise_roundtrip_transport(const FixtureSpec& fixture, const bool h2d, cu
   DatasetLoader unlinked(config);
   config.source.reset();
   REQUIRE(unlinked.compiled_source().get() == original);
-  std::size_t delivered = 0;
+  std::uint32_t delivered = 0;
   std::vector<float> pixels(config.batch_size * STRIDE_FLOATS);
   while (unlinked.next_batch(batch)) {
    const mmltk::testsupport::ScopedTestCleanup release([&] { unlinked.release_batch(batch, compute_stream); });
@@ -1208,7 +1210,7 @@ void exercise_roundtrip_transport(const FixtureSpec& fixture, const bool h2d, cu
   }
   CHECK(delivered == config.limit_images);
   config.source = unlinked.compiled_source();
-  CHECK_NOTHROW(config.source->require_matching_path(bin_path)); // Surviving hard link.
+  CHECK_NOTHROW(config.source->require_matching_path(bin_path));  // Surviving hard link.
   std::ofstream(alias) << "new publication";
   config.compiled_path = alias.string();
   REQUIRE_THROWS_AS(DatasetLoader(config), std::invalid_argument);
@@ -1823,8 +1825,7 @@ TEST_CASE("Directory metadata construction preserves empty masks offsets and pub
    CHECK(result.instance_rle(image, present_empty).empty());
    CHECK(present_empty.mask_rle_offset == result.annotations(image).runs.size_bytes());
   }
-  for (std::uint32_t image = 0; image < result.image_entries().size(); ++image)
-   CHECK(result.pixel_offset(image) == result.header().data_offset + image * result.header().image_stride);
+  for (std::uint32_t image = 0; image < result.image_entries().size(); ++image) CHECK(result.pixel_offset(image) == result.header().data_offset + image * result.header().image_stride);
   CHECK(result.image_entry(1).label_offset == 0);
   CHECK(result.image_entry(2).label_offset == result.image_entry(0).label_offset + result.image_entry(0).label_bytes);
   CHECK(result.header().index_offset == result.image_entry(2).label_offset + result.image_entry(2).label_bytes);

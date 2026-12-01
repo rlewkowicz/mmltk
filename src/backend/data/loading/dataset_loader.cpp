@@ -235,7 +235,8 @@ DatasetLoader::DatasetLoader(const Config& config, std::shared_ptr<mmltk::framew
  if (state.source) {
   state.source->require_matching_path(config.compiled_path);
  } else {
-  state.source = std::make_shared<const CompiledDataset>(CompiledDataset::open(config.compiled_path, config.shuffle ? CompiledDataset::AccessPattern::Normal : CompiledDataset::AccessPattern::Sequential));
+  state.source =
+   std::make_shared<const CompiledDataset>(CompiledDataset::open(config.compiled_path, config.shuffle ? CompiledDataset::AccessPattern::Normal : CompiledDataset::AccessPattern::Sequential));
  }
  if (const auto order_size = state.ordinary_population(); config.shuffle && order_size != 0) {
   state.eligible.reserve(order_size);
@@ -274,8 +275,7 @@ DatasetLoader::DatasetLoader(const Config& config, std::shared_ptr<mmltk::framew
   },
   std::move(retirement));
  const auto stride = static_cast<size_t>(state.source->header().image_stride);
- if (maximum_count > std::numeric_limits<size_t>::max() / stride)
-  throw std::overflow_error("dataset batch storage size overflow");
+ if (maximum_count > std::numeric_limits<size_t>::max() / stride) throw std::overflow_error("dataset batch storage size overflow");
  mmltk::frameworks::gpu::CudaDeviceScope scope(config.device_id);
  if (!scope) { mmltk::frameworks::gpu::ensure_cuda_ok(scope.Finalize(), "dataset loader device binding"); }
  try {

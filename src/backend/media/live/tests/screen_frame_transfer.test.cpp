@@ -97,9 +97,7 @@ std::unique_ptr<ScreenCaptureFixture> dma_fixture(const MonitorPattern& pattern)
   return std::make_unique<ScreenCaptureFixture>(ScreenFixtureOptions{.pattern = pattern});
  } catch (const FixtureDmaUnavailable& unavailable) { SKIP(unavailable.what()); }
 }
-Allocation make_slot(ScreenFrameTransfer& transfer, unsigned width = slot_width, unsigned height = slot_height, unsigned stride = pitch) {
- return transfer.allocate({width, height}, stride);
-}
+Allocation make_slot(ScreenFrameTransfer& transfer, unsigned width = slot_width, unsigned height = slot_height, unsigned stride = pitch) { return transfer.allocate({width, height}, stride); }
 void verify(
  ScreenFrameTransfer& transfer, const Allocation& slot, capture::ScreenFrameLease input, const MonitorPattern& pattern, VisualRegion crop, unsigned width, unsigned height, bool neutral = false) {
  CUcontext caller{}, restored{};
