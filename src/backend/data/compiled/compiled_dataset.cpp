@@ -45,11 +45,12 @@ std::expected<CompiledDataset, std::error_code> CompiledDataset::try_open(
   } catch (...) {}
  };
  const auto summarize = [&](std::size_t begin, std::size_t end) {
-  std::size_t labels = 0, runs = 0, pending = 0;
+  std::size_t eligible = 0, labels = 0, runs = 0, pending = 0;
   for (auto slot = begin; slot != end; ++slot) {
    throw_if_compiled_validation_cancelled(0, options.cancellation);
    const auto& entry = store.image_entries_[slot];
    if (entry.eligible()) {
+    ++eligible;
     labels += entry.num_instances;
     runs += entry.num_runs;
    }
@@ -59,6 +60,7 @@ std::expected<CompiledDataset, std::error_code> CompiledDataset::try_open(
    }
   }
   std::scoped_lock lock(totals_mutex);
+  store.eligible_count_ += eligible;
   store.label_count_ += labels;
   store.run_count_ += runs;
  };

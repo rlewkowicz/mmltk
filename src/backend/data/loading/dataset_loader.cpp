@@ -10,6 +10,7 @@
 #include <numeric>
 #include <random>
 #include <ranges>
+#include <span>
 #include <stdexcept>
 #include <utility>
 #include <vector>
@@ -76,23 +77,27 @@ struct DatasetLoader::Impl {
  enum class State : uint8_t { Free, Reading, Ready, CheckedOut, Released };
  struct Slot {
   State state = State::Free;
-  size_t batch = 0, start = 0, count = 0;
+  size_t batch = 0, start = 0;
   uint64_t lease = 0;
   bool transfer_pending = false, consumer_pending = false;
   const float* host = nullptr;
+  std::vector<uint32_t> sequential_indices;
+  std::span<const uint32_t> indices;
   std::vector<CompiledImageRead> reads;
  };
  Config config;
  std::shared_ptr<const CompiledDataset> source;
  std::unique_ptr<CompiledImageStream> stream;
- std::vector<uint32_t> order;
+ std::vector<uint32_t> shuffled_order;
  std::vector<uint32_t> eligible;
  std::shared_ptr<const DatasetIndexSchedule> explicit_schedule;
  std::size_t resume_offset = 0;
- const std::vector<std::uint32_t>& indices() const { return explicit_schedule ? explicit_schedule->image_indices : order; }
+ size_t ordinary_population() const { return std::min<size_t>(source->eligible_count(), source->header().num_images); }
  size_t limited(size_t count) const { return config.limit_images ? std::min(count, config.limit_images) : count; }
  std::vector<size_t> shuffled_blocks, shuffled_chunks;
- size_t batch_count = 0;
+ size_t scheduled_images = 0, batch_count = 0;
+ uint32_t next_physical_slot = 0;
+ size_t next_eligible_ordinal = 0;
  std::vector<Slot> slots;
  std::vector<size_t> batch_slots;
  size_t submitted = 0, consumed = 0;
@@ -147,13 +152,25 @@ struct DatasetLoader::Impl {
  static void transfer_complete(void* context, const size_t index, std::exception_ptr error) noexcept { static_cast<Impl*>(context)->completed(index, error, false); }
  static void consumer_complete(void* context, const size_t index, std::exception_ptr error) noexcept { static_cast<Impl*>(context)->completed(index, error, true); }
  void rebuild_schedule() {
-  const size_t images = limited(indices().size());
-  const size_t batches = config.drop_last ? images / config.batch_size : images / config.batch_size + (images % config.batch_size != 0);
+  scheduled_images = limited(explicit_schedule ? explicit_schedule->image_indices.size() : ordinary_population());
+  const size_t batches = config.drop_last ? scheduled_images / config.batch_size : scheduled_images / config.batch_size + (scheduled_images % config.batch_size != 0);
   const size_t first = explicit_schedule ? resume_offset / config.batch_size : config.batch_shard_rank;
   const size_t step = explicit_schedule ? 1 : config.batch_shard_count;
   batch_count = first < batches ? (batches - 1 - first) / step + 1 : 0;
  }
  size_t batch_start(size_t batch) const { return explicit_schedule ? resume_offset + batch * config.batch_size : (config.batch_shard_rank + batch * config.batch_shard_count) * config.batch_size; }
+ std::span<const uint32_t> prepare_indices(Slot& slot, size_t count) {
+  if (explicit_schedule) return std::span{explicit_schedule->image_indices}.subspan(slot.start, count);
+  if (config.shuffle) return std::span{shuffled_order}.subspan(slot.start, count);
+  slot.sequential_indices.clear();
+  while (slot.sequential_indices.size() < count) {
+   const auto physical = next_physical_slot++;
+   if (!source->eligible(physical)) continue;
+   if (next_eligible_ordinal >= slot.start) slot.sequential_indices.push_back(physical);
+   ++next_eligible_ordinal;
+  }
+  return slot.sequential_indices;
+ }
  void refill(const size_t index) {
   check_failure();
   auto& slot = slots[index];
@@ -162,14 +179,14 @@ struct DatasetLoader::Impl {
   try {
    slot.batch = submitted;
    slot.start = batch_start(submitted);
-   slot.count = std::min(config.batch_size, limited(indices().size()) - slot.start);
+   slot.indices = prepare_indices(slot, std::min(config.batch_size, scheduled_images - slot.start));
    slot.lease = next_lease++;
    slot.reads.clear();
    bool contiguous = true;
-   const auto first = indices()[slot.start];
+   const auto first = slot.indices.front();
    auto adjacent = source->pixel_offset(first);
-   for (size_t image = 0; image < slot.count; ++image) {
-    const auto image_index = indices()[slot.start + image];
+   for (size_t image = 0; image < slot.indices.size(); ++image) {
+    const auto image_index = slot.indices[image];
     const auto offset = source->pixel_offset(image_index);
     contiguous &= offset == adjacent;
     adjacent = offset + source->header().image_stride;
@@ -220,12 +237,11 @@ DatasetLoader::DatasetLoader(const Config& config, std::shared_ptr<mmltk::framew
  } else {
   state.source = std::make_shared<const CompiledDataset>(CompiledDataset::open(config.compiled_path, config.shuffle ? CompiledDataset::AccessPattern::Normal : CompiledDataset::AccessPattern::Sequential));
  }
- const auto order_size = config.shuffle ? state.source->header().num_images : state.limited(state.source->header().num_images);
- state.order.reserve(order_size);
- for (const auto slot : state.source->eligible_slots() | std::views::take(order_size)) state.order.push_back(slot);
- if (config.shuffle) {
-  state.eligible = state.order;
-  const auto layout = shuffle_layout(state.order.size(), config.batch_size);
+ if (const auto order_size = state.ordinary_population(); config.shuffle && order_size != 0) {
+  state.eligible.reserve(order_size);
+  for (const auto slot : state.source->eligible_slots() | std::views::take(order_size)) state.eligible.push_back(slot);
+  state.shuffled_order.resize(order_size);
+  const auto layout = shuffle_layout(order_size, config.batch_size);
   state.shuffled_blocks.reserve(layout.num_blocks);
   state.shuffled_chunks.reserve(layout.chunks_per_block);
  }
@@ -270,6 +286,7 @@ DatasetLoader::DatasetLoader(const Config& config, std::shared_ptr<mmltk::framew
    state.stream->prepare_reads(index, maximum_count, label_pitch);
    state.stream->prepare_device(index, maximum_count * stride);
    state.slots[index].reads.reserve(maximum_count);
+   if (!config.shuffle) state.slots[index].sequential_indices.reserve(std::min(maximum_count, state.scheduled_images));
   }
  } catch (...) {
   const auto error = std::current_exception();
@@ -323,9 +340,11 @@ void DatasetLoader::begin_epoch(std::shared_ptr<const DatasetIndexSchedule> sche
  impl_->check_failure();
  impl_->explicit_schedule = std::move(schedule);
  impl_->resume_offset = resume_offset;
+ impl_->next_physical_slot = 0;
+ impl_->next_eligible_ordinal = 0;
  if (!impl_->explicit_schedule && impl_->config.shuffle) {
   std::mt19937_64 rng(impl_->config.seed++);
-  build_block_shuffled_order(impl_->order, impl_->eligible, impl_->config.batch_size, rng, impl_->shuffled_blocks, impl_->shuffled_chunks);
+  build_block_shuffled_order(impl_->shuffled_order, impl_->eligible, impl_->config.batch_size, rng, impl_->shuffled_blocks, impl_->shuffled_chunks);
  }
  impl_->rebuild_schedule();
  impl_->submitted = impl_->consumed = 0;
@@ -379,19 +398,19 @@ bool DatasetLoader::next_batch(Batch& out, std::stop_token stop) {
    slot.state = Impl::State::CheckedOut;
    ++impl_->consumed;
    out = {
-    .draw_keys = impl_->explicit_schedule && !impl_->explicit_schedule->draw_keys.empty() ? std::span<const std::uint64_t>{impl_->explicit_schedule->draw_keys}.subspan(slot.start, slot.count)
+    .draw_keys = impl_->explicit_schedule && !impl_->explicit_schedule->draw_keys.empty() ? std::span<const std::uint64_t>{impl_->explicit_schedule->draw_keys}.subspan(slot.start, slot.indices.size())
                                                                                           : std::span<const std::uint64_t>{},
     .microbatch_key = impl_->explicit_schedule && !impl_->explicit_schedule->microbatch_keys.empty() ? impl_->explicit_schedule->microbatch_keys.at(slot.start / impl_->config.batch_size) : 0,
-    .num_images = slot.count,
+    .num_images = slot.indices.size(),
     .device_images = static_cast<const float*>(impl_->stream->device_storage(index).data()),
     .source = impl_->source.get(),
     .annotation_views = impl_->stream->annotations(index).data(),
-    .image_indices = impl_->indices().data() + slot.start,
+    .image_indices = slot.indices.data(),
     .slot_index = index,
     .lease_id = slot.lease,
     .owner = impl_.get(),
     .image_custody = impl_->stream->storage_custody(),
-    .image_capacity_bytes = slot.count * impl_->source->header().image_stride
+    .image_capacity_bytes = slot.indices.size() * impl_->source->header().image_stride
    };
    return true;
   }
@@ -402,13 +421,13 @@ std::span<const float> DatasetLoader::host_images(const Batch& batch) {
  std::lock_guard lock(impl_->mutex);
  auto& slot = impl_->require(batch, "host_images");
  if (!slot.host) {
-  const auto bytes = slot.count * image_stride();
+  const auto bytes = slot.indices.size() * image_stride();
   // Pixel-only GDR reads go straight to mapped GPU storage. Retain a host
   // allocation only if a caller explicitly requests a scattered CPU view.
   if (impl_->stream->host_storage(batch.slot_index).capacity_bytes() < bytes) impl_->stream->prepare_host(batch.slot_index, bytes);
   slot.host = reinterpret_cast<const float*>(impl_->stream->host_images(batch.slot_index).data());
  }
- return {slot.host, slot.count * image_stride() / sizeof(float)};
+ return {slot.host, slot.indices.size() * image_stride() / sizeof(float)};
 }
 void DatasetLoader::wait_batch(const Batch& batch) {
  std::lock_guard lock(impl_->mutex);

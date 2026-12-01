@@ -254,10 +254,11 @@ void exercise_schedule_capacity(const std::string& path, const bool h2d) {
   int prefetch;
   std::uint32_t shards, rank;
   bool drop;
+  std::size_t limit = 0;
  };
  const std::array cases{
   Schedule{32U, 8, 1U, 0U, false}, Schedule{7U, 8, 3U, 2U, false}, Schedule{7U, 8, 4U, 3U, false}, Schedule{32U, 8, 1U, 0U, true}, Schedule{4U, 2, 1U, 0U, false}, Schedule{10U, 2, 1U, 0U, false},
-  Schedule{7U, 8, 1U, 0U, true}
+  Schedule{7U, 8, 1U, 0U, true}, Schedule{2U, 2, 2U, 1U, false, 7U}, Schedule{2U, 2, 2U, 1U, true, 7U}
  };
  for (const auto schedule : cases)
   for (const bool shuffle : {false, true}) {
@@ -271,10 +272,11 @@ void exercise_schedule_capacity(const std::string& path, const bool h2d) {
    config.batch_shard_count = schedule.shards;
    config.batch_shard_rank = schedule.rank;
    config.drop_last = schedule.drop;
+   config.limit_images = schedule.limit;
    config.shuffle = shuffle;
    config.loading.h2d_dataloader = h2d;
    DatasetLoader loader(config);
-   const auto count = source.header().num_images;
+   const auto count = schedule.limit ? std::min<std::size_t>(schedule.limit, source.header().num_images) : source.header().num_images;
    std::vector<std::size_t> starts;
    for (std::size_t start = 0U, ordinal = 0U; start < count; start += schedule.batch, ++ordinal) {
     if (schedule.drop && count - start < schedule.batch) break;
@@ -299,7 +301,7 @@ void exercise_schedule_capacity(const std::string& path, const bool h2d) {
      CHECK(std::memcmp(received.data(), host.data(), batch.image_capacity_bytes) == 0);
      for (std::size_t image = 0U; image < batch.num_images; ++image) {
       const auto index = batch.image_indices[image];
-      CHECK(index < count);
+      CHECK(index < source.header().num_images);
       if (!shuffle) CHECK(index == starts[ordinal] + image);
       REQUIRE(std::memcmp(host.data() + image * source.header().image_stride / sizeof(float), source.image_pixels(index), source.header().image_stride) == 0);
       seen.push_back(index);
@@ -328,17 +330,20 @@ void exercise_sparse_capacity(const std::string& path, const bool h2d) {
  const auto sparse_path = root.path() / "sparse.bin";
  const auto original = CompiledDataset::open(path);
  auto header = original.header();
- header.num_images = 2;
+ const std::array eligible{0U, 13U, 14U, 16U, 17U, 18U, 19U};
+ header.num_images = eligible.size();
  auto entries = std::vector<ImageEntry>(original.image_entries().begin(), original.image_entries().end());
  for (std::size_t slot = 0; slot < entries.size(); ++slot)
-  if (slot != 0 && slot != 13) entries[slot] = {};
+  if (!std::ranges::contains(eligible, slot)) entries[slot] = {};
  const auto catalog = original.source_metadata_bytes().subspan(sizeof(FileHeader));
  const auto layout = validate_compiled_file_sections(header, header.total_file_size);
  {
   const auto file = create_compiled_fixture_file(sparse_path, header, catalog);
   file.pwrite_all(entries.data(), layout.index_size, layout.index_offset);
-  for (const auto slot : {0U, 13U}) {
+  for (const auto slot : eligible) {
    file.pwrite_all(original.image_pixels(slot), header.image_stride, entries[slot].pixel_offset);
+   const float marker = static_cast<float>(slot + 1U) / static_cast<float>(header.num_slots + 1U);
+   file.pwrite_all(&marker, sizeof(marker), entries[slot].pixel_offset);
    const auto payload = original.label_payload(slot);
    file.pwrite_all(payload.data(), payload.size(), entries[slot].label_offset);
   }
@@ -351,13 +356,11 @@ void exercise_sparse_capacity(const std::string& path, const bool h2d) {
  config.loading.h2d_dataloader = h2d;
  DatasetLoader loader(config);
  CHECK(loader.compiled_source()->class_catalog()->ordered_equal(*original.class_catalog()));
- REQUIRE(loader.num_images() == 2);
- CHECK(std::ranges::equal(loader.eligible_slots(), std::array{0U, 13U}));
+ REQUIRE(loader.num_images() == eligible.size());
+ CHECK(std::ranges::equal(loader.eligible_slots(), eligible));
  Batch batch;
  REQUIRE(loader.next_batch(batch));
- REQUIRE(batch.num_images == 2);
- CHECK(batch.image_indices[0] == 0);
- CHECK(batch.image_indices[1] == 13);
+ REQUIRE(std::ranges::equal(std::span{batch.image_indices, batch.num_images}, eligible));
  loader.wait_batch(batch);
  const auto* device = batch.device_images;
  const auto* host = loader.host_images(batch).data();
@@ -379,6 +382,7 @@ void exercise_sparse_capacity(const std::string& path, const bool h2d) {
   std::size_t batches = 0;
   while (loader.next_batch(batch)) {
    REQUIRE(batch.num_images == config.batch_size);
+   CHECK(batch.image_indices == repeated->image_indices.data() + (epoch + batches) * config.batch_size);
    loader.wait_batch(batch);
    CHECK(batch.device_images == device);
    CHECK(batch.annotation_views == views);
@@ -389,7 +393,7 @@ void exercise_sparse_capacity(const std::string& path, const bool h2d) {
     const auto slot = repeated->image_indices[i];
     CHECK(batch.image_indices[i] == slot);
     CHECK(batch.annotations(i).labels.size() == original.image_labels(slot).size());
-    CHECK(std::memcmp(pixels.data() + i * header.image_stride / sizeof(float), original.image_pixels(slot), header.image_stride) == 0);
+    CHECK(std::memcmp(pixels.data() + i * header.image_stride / sizeof(float), loader.image_pixels(slot), header.image_stride) == 0);
     if (slot == 13)
      CHECK(reinterpret_cast<const std::byte*>(batch.annotations(i).labels.data()) - reinterpret_cast<const std::byte*>(labels) == static_cast<std::ptrdiff_t>((i - 1) * header.max_label_bytes));
    }
@@ -399,6 +403,31 @@ void exercise_sparse_capacity(const std::string& path, const bool h2d) {
   CHECK(batches == 3 - epoch);
   loader.synchronize();
  }
+ config.source = loader.compiled_source();
+ config.batch_size = 2;
+ config.batch_shard_count = 2;
+ config.limit_images = 5;
+ DatasetLoader sharded(config);
+ REQUIRE(sharded.num_batches() == 2);
+ sharded.begin_epoch(repeated, config.batch_size);
+ REQUIRE(sharded.next_batch(batch));
+ CHECK(batch.image_indices == repeated->image_indices.data() + config.batch_size);
+ sharded.release_batch(batch);
+ sharded.begin_epoch();
+ const std::array expected{0U, 13U, 17U};
+ std::vector<float> received(config.batch_size * header.image_stride / sizeof(float));
+ std::size_t delivered = 0;
+ while (sharded.next_batch(batch)) {
+  const mmltk::testsupport::ScopedTestCleanup release([&] { sharded.release_batch(batch); });
+  REQUIRE(delivered < expected.size());
+  REQUIRE(batch.num_images == std::min(config.batch_size, expected.size() - delivered));
+  CHECK(std::ranges::equal(std::span{batch.image_indices, batch.num_images}, std::span{expected}.subspan(delivered, batch.num_images)));
+  sharded.wait_batch(batch);
+  ensure_cuda_ok(cudaMemcpy(received.data(), batch.device_images, batch.image_capacity_bytes, cudaMemcpyDeviceToHost), "sparse shard pixels");
+  for (std::size_t i = 0; i < batch.num_images; ++i, ++delivered)
+   CHECK(std::memcmp(received.data() + i * header.image_stride / sizeof(float), loader.image_pixels(expected[delivered]), header.image_stride) == 0);
+ }
+ CHECK(delivered == expected.size());
 }
 void exercise_demanded_host_shutdown(const std::string& path, const bool h2d) {
  DatasetLoader::Config config;
@@ -550,7 +579,7 @@ void exercise_independent_completions(const std::string& path, const bool h2d) {
  for (const auto& read : reads) CHECK(std::memcmp(received + read.destination_offset, source.image_pixels(read.index), stride) == 0);
  // The loader releases the source after its lane copy. While a later operation
  // on that lane is held, both slots must be available for distinct future batches.
- DatasetLoader loader({.compiled_path = locality_path.string(), .batch_size = 2, .shuffle = false, .prefetch_factor = 2, .limit_images = 5, .stage_annotations = false, .loading = data_loading_options(h2d)});
+ DatasetLoader loader({.compiled_path = locality_path.string(), .batch_size = 2, .shuffle = false, .prefetch_factor = 2, .limit_images = 7, .stage_annotations = false, .loading = data_loading_options(h2d)});
  loader.begin_epoch();
  {
   Batch current;
@@ -571,9 +600,9 @@ void exercise_independent_completions(const std::string& path, const bool h2d) {
   for (const auto& input : future) if (input.owner) loader.release_batch(input, reinterpret_cast<void*>(release_stream));
  });
  std::size_t ordinal = 2;
- for (auto& input : future) {
+ const auto acquire_next = [&](Batch& input) {
   REQUIRE(loader.next_batch(input));
-  REQUIRE(input.num_images == std::min<std::size_t>(2, 5 - ordinal));
+  REQUIRE(input.num_images == std::min<std::size_t>(2, 7 - ordinal));
   CHECK(input.annotation_views == nullptr);
   loader.handoff_batch(input, reinterpret_cast<void*>(release_stream));
   auto* readback = static_cast<std::byte*>(stream.metadata_storage(0U).data()) + stride;
@@ -583,8 +612,15 @@ void exercise_independent_completions(const std::string& path, const bool h2d) {
    REQUIRE(input.image_indices[image] == ordinal);
    CHECK(std::memcmp(readback + image * stride, source.image_pixels(ordinal), stride) == 0);
   }
- }
+ };
+ for (auto& input : future) acquire_next(input);
  CHECK(future.front().device_images != future.back().device_images);
+ const auto peer_slot = future.back().slot_index;
+ loader.release_batch(future.back(), reinterpret_cast<void*>(release_stream));
+ future.back() = {};
+ acquire_next(future.back());
+ CHECK(future.back().slot_index == peer_slot);
+ CHECK(std::ranges::equal(std::span{future.front().image_indices, future.front().num_images}, std::array{2U, 3U}));
  CHECK(std::memcmp(received, source.image_pixels(0), stride) == 0);
  CHECK(cudaStreamQuery(consumer_stream) == cudaErrorNotReady);
  Batch end;
@@ -1682,6 +1718,7 @@ TEST_CASE("compiled opening trusts recorded sample metadata and payloads", "[bac
   else {
    const auto source = CompiledDataset::open(path, CompiledDataset::AccessPattern::Random, options);
    CHECK(source.slot_count() == images.size());
+   CHECK(source.eligible_count() == (bad == "inactive metadata" ? 1U : 2U));
    CHECK(source.label_count() == (bad == "inactive metadata" ? 1 : labels.size()));
    CHECK(source.run_count() == runs.size());
    CHECK(source.header().num_images == header.num_images);

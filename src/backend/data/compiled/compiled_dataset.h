@@ -61,6 +61,7 @@ public:
  }
  [[nodiscard]] bool eligible(std::uint32_t slot) const noexcept { return slot < image_entries_.size() && image_entries_[slot].eligible(); }
  [[nodiscard]] std::size_t slot_count() const noexcept { return image_entries_.size(); }
+ [[nodiscard]] std::size_t eligible_count() const noexcept { return eligible_count_; }
  [[nodiscard]] std::size_t label_count() const noexcept { return label_count_; }
  [[nodiscard]] std::size_t run_count() const noexcept { return run_count_; }
  [[nodiscard]] ImageAnnotations annotations(std::uint32_t slot) const;
@@ -116,7 +117,7 @@ private:
  mmltk::backend::data::FileHeader header_{};
  std::vector<ImageEntry> image_entries_;
  FileLayout layout_;
- std::size_t label_count_ = 0, run_count_ = 0;
+ std::size_t eligible_count_ = 0, label_count_ = 0, run_count_ = 0;
  std::shared_ptr<const catalog::ClassCatalog> catalog_;
 };
 }  // namespace mmltk::backend::data
