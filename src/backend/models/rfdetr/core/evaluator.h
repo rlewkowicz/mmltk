@@ -80,7 +80,8 @@ public:
  EvaluationMatchQueue& operator=(const EvaluationMatchQueue&) = delete;
  [[nodiscard]] std::size_t pending() const noexcept { return pending_; }
  [[nodiscard]] std::size_t pending_images() const noexcept { return images_; }
- [[nodiscard]] bool full() const noexcept { return pending_ == receipts_.size(); }
+ [[nodiscard]] std::size_t capacity() const noexcept { return receipts_.size(); }
+ [[nodiscard]] bool full() const noexcept { return pending_ == capacity(); }
  [[nodiscard]] std::size_t next_slot() const;
  void submit(mmltk::common::concurrency::WorkerPool&, std::size_t images, const Match&);
  [[nodiscard]] std::size_t reduce_oldest();

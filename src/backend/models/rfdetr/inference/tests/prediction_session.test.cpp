@@ -3393,6 +3393,13 @@ TEST_CASE("Native keypoint validation maps classes and named joints in both metr
   std::filesystem::last_write_time(path, std::filesystem::last_write_time(path) - std::chrono::seconds{1});
   CHECK_THROWS(rfdetr::MakeRfdetrAnalysisProvider(backend_options));
  }
+ const auto check_joint = [](const rfdetr::PredictedKeypoint& actual, const rfdetr::PredictedKeypoint& reference) {
+  CHECK(std::abs(actual.x - reference.x) < .03F);
+  CHECK(std::abs(actual.y - reference.y) < .03F);
+  CHECK(std::abs(actual.confidence - reference.confidence) < 1e-3F);
+  for (std::size_t channel = 0; channel < reference.precision_cholesky.size(); ++channel)
+   CHECK(std::abs(actual.precision_cholesky[channel] - reference.precision_cholesky[channel]) < 1e-3F);
+ };
  for (const bool tensorrt : {false, true}) {
   auto artifact = predict;
   artifact.weights_path.clear();
@@ -3411,12 +3418,7 @@ TEST_CASE("Native keypoint validation maps classes and named joints in both metr
     CHECK(value.class_reference == reference.class_reference);
     CHECK(std::abs(value.score - reference.score) < 1e-3F);
     REQUIRE(value.keypoints.size() == reference.keypoints.size());
-    for (std::size_t joint = 0; joint < value.keypoints.size(); ++joint) {
-     CHECK(std::abs(value.keypoints[joint].x - reference.keypoints[joint].x) < .03F);
-     CHECK(std::abs(value.keypoints[joint].y - reference.keypoints[joint].y) < .03F);
-     CHECK(std::abs(value.keypoints[joint].confidence - reference.keypoints[joint].confidence) < 1e-3F);
-     for (std::size_t channel = 0; channel < 3; ++channel) CHECK(std::abs(value.keypoints[joint].precision_cholesky[channel] - reference.keypoints[joint].precision_cholesky[channel]) < 1e-3F);
-    }
+    for (std::size_t joint = 0; joint < value.keypoints.size(); ++joint) check_joint(value.keypoints[joint], reference.keypoints[joint]);
    }});
    CHECK(delivered == 2);
    CHECK(actual.processed_images == 2);
@@ -3460,8 +3462,7 @@ TEST_CASE("Native keypoint validation maps classes and named joints in both metr
   REQUIRE(truth.keypoints.size() == 2);
   CHECK(std::ranges::equal(truth.keypoint_visibility, std::array{catalog::KeypointVisibility::Occluded, catalog::KeypointVisibility::Visible}));
   for (std::size_t joint = 0; joint < 2; ++joint) {
-   CHECK(std::abs(delivered.keypoints[joint].x - prediction.keypoints[joint].x) < .03F);
-   CHECK(std::abs(delivered.keypoints[joint].y - prediction.keypoints[joint].y) < .03F);
+   check_joint(delivered.keypoints[joint], prediction.keypoints[joint]);
    CHECK(std::abs(truth.keypoints[joint].x - prediction.keypoints[joint].x) < .001F);
    CHECK(std::abs(truth.keypoints[joint].y - prediction.keypoints[joint].y) < .001F);
   }

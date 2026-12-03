@@ -102,10 +102,22 @@ struct PredictedKeypoint final {
 [[nodiscard]] PredictedKeypoint map_prediction_keypoint(PredictedKeypoint point, double scale_x, double scale_y, double offset_x = 0, double offset_y = 0);
 // Symmetric pixel covariance [xx, xy, yy]; unavailable/degenerate input is NaN.
 [[nodiscard]] std::array<float, 3> keypoint_covariance(const PredictedKeypoint& point);
+// Contiguous x/y pairs per joint; candidate rows may have trailing padding.
 struct KeypointPredictionView final {
+ static constexpr std::ptrdiff_t joint_stride = 2;
  const float* data = nullptr;
  std::ptrdiff_t prediction_stride = 0;
  std::size_t joint_capacity = 0;
+ void validate(std::size_t candidates, const char* invalid_extent) const {
+  if (candidates > kMaximumPredictionCandidates || (candidates && !data) || joint_capacity > mmltk::backend::data::catalog::kKeypointsPerClassCapacity ||
+      prediction_stride < static_cast<std::ptrdiff_t>(joint_capacity) * joint_stride)
+   throw std::invalid_argument(invalid_extent);
+  if (candidates) static_cast<void>(checked_prediction_extent(candidates, prediction_stride, kMaximumPredictionTensorBytes / sizeof(float)));
+ }
+ [[nodiscard]] std::array<float, joint_stride> xy(std::size_t prediction, std::size_t joint) const noexcept {
+  const auto* pair = data + prediction * prediction_stride + joint * joint_stride;
+  return {pair[0], pair[1]};
+ }
 };
 [[nodiscard]] double keypoint_oks(const KeypointPredictionView&, std::size_t prediction, std::span<const mmltk::backend::data::PackedKeypoint> target, std::span<const double> sigmas,
  const std::array<float, 4>& target_box, double target_area, const std::array<double, 2>& source_scale);

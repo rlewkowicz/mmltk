@@ -55,7 +55,7 @@ struct AlignmentSample final {
 struct SemanticPredictions final {
  std::vector<float> scores, boxes;
  std::vector<std::int64_t> labels;
- std::vector<KeypointPrediction> joints;
+ std::vector<float> joint_xy;
  std::vector<EncodedMask> masks;
  void prepare_masks(std::span<const Prediction> detections) {
   masks.resize(detections.size());
@@ -144,7 +144,13 @@ struct SemanticPredictions final {
   input.scores.reserve(record.detections.size());
   input.labels.reserve(record.detections.size());
   input.boxes.reserve(record.detections.size() * 4U);
-  if (keypoints) input.joints.assign(record.detections.size() * joint_capacity, {});
+  std::optional<KeypointPredictionView> points;
+  if (keypoints) {
+   const auto stride = static_cast<std::ptrdiff_t>(joint_capacity) * KeypointPredictionView::joint_stride;
+   const auto count = record.detections.size();
+   input.joint_xy.resize(count && stride ? checked_prediction_extent(count, stride, kMaximumPredictionTensorBytes / sizeof(float)) : 0);
+   points.emplace(input.joint_xy.data(), stride, joint_capacity);
+  }
   if (masks) input.prepare_masks(record.detections);
   std::size_t prediction_index = 0;
   for (const auto& detection : record.detections) {
@@ -154,18 +160,14 @@ struct SemanticPredictions final {
     throw std::invalid_argument("invalid semantic evaluator class reference");
    input.labels.push_back(evaluator_order[detection.class_reference]);
    input.boxes.insert(input.boxes.end(), detection.bbox_xyxy.begin(), detection.bbox_xyxy.end());
-   if (keypoints) {
+   if (points) {
     const auto& mapping = evaluator_joints[detection.class_reference];
     if (detection.keypoints.size() != mapping.size()) throw std::invalid_argument("prediction keypoint names/extent differs from admitted schema");
     for (std::size_t joint = 0; joint < mapping.size(); ++joint) {
      const auto& point = detection.keypoints[joint];
-     auto& destination = input.joints[prediction_index * joint_capacity + mapping[joint]];
-     destination.x = point.x;
-     destination.y = point.y;
-     destination.findable_logit = std::log(point.confidence / (1 - point.confidence));
-     destination.log_l11 = point.precision_cholesky[0];
-     destination.l21 = point.precision_cholesky[1];
-     destination.log_l22 = point.precision_cholesky[2];
+     const auto offset = prediction_index * points->prediction_stride + mapping[joint] * KeypointPredictionView::joint_stride;
+     input.joint_xy[offset] = point.x;
+     input.joint_xy[offset + 1] = point.y;
     }
    }
    if (masks) {
@@ -174,10 +176,8 @@ struct SemanticPredictions final {
    }
    ++prediction_index;
   }
-  matches->submit(workers, 1, [&input, dataset_index = record.dataset_index, image_id = static_cast<int>(record.image_id), evaluation_cap, keypoints, joint_capacity]
+  matches->submit(workers, 1, [&input, dataset_index = record.dataset_index, image_id = static_cast<int>(record.image_id), evaluation_cap, points]
                                (const EvaluationDatasetOwner& evaluator, std::size_t) {
-   const auto points = keypoints ? std::optional{KeypointPredictionView{reinterpret_cast<const float*>(input.joints.data()),
-                                   static_cast<std::ptrdiff_t>(joint_capacity * sizeof(KeypointPrediction) / sizeof(float)), joint_capacity}} : std::nullopt;
    return evaluator.match_predictions(dataset_index, {image_id, input.scores.data(), input.labels.data(), input.boxes.data(), input.scores.size()}, {}, evaluation_cap, input.masks, points);
   });
   if (delivery.sample && is_sample(record.dataset_index)) {

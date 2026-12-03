@@ -1,5 +1,4 @@
 #include "evaluator.h"
-#include "keypoint_layout.h"
 #include "src/backend/data/compiled/compiled_dataset.h"
 #include "src/common/concurrency/worker_pool.h"
 #include "src/common/math/checked_arithmetic.h"
@@ -645,10 +644,9 @@ ImageEvaluationMatches CocoDataset::match_staged_predictions(const std::int64_t 
  if (bbox.image_id != image_ids_[image_index]) { throw std::invalid_argument("staged prediction image ID does not match the image matcher index"); }
  const bool mask_mode = metric_set_ == EvaluationMetricSet::BBoxAndMask;
  const bool keypoint_mode = metric_set_ == EvaluationMetricSet::BBoxAndKeypoint;
- if (keypoint_mode != keypoints.has_value() || (keypoints && ((bbox.count && !keypoints->data) || keypoints->joint_capacity > mmltk::backend::data::catalog::kKeypointsPerClassCapacity ||
-                                                              keypoints->prediction_stride < static_cast<std::ptrdiff_t>(keypoints->joint_capacity * sizeof(KeypointPrediction) / sizeof(float)))))
-  throw std::invalid_argument("keypoint evaluation prediction extent or task differs");
- if (keypoints && bbox.count != 0U) static_cast<void>(checked_prediction_extent(bbox.count, keypoints->prediction_stride, kMaximumPredictionTensorBytes / sizeof(float)));
+ constexpr auto keypoint_extent_error = "keypoint evaluation prediction extent or task differs";
+ if (keypoint_mode != keypoints.has_value()) throw std::invalid_argument(keypoint_extent_error);
+ if (keypoints) keypoints->validate(bbox.count, keypoint_extent_error);
  if ((!mask_mode && (mask || !encoded_masks.empty())) || (mask_mode && bbox.count != 0U && !mask && encoded_masks.size() != bbox.count)) {
   throw std::invalid_argument("staged prediction mask view does not match the dataset metric mode");
  }
@@ -738,14 +736,13 @@ ImageEvaluationMatches CocoDataset::match_staged_predictions(const std::int64_t 
     return keypoint_oks(*keypoints, prediction, ground_truth_joints_[index], schema.oks_sigmas, ground_truth_boxes_[index], ground_truth_areas_[index], image_source_scale_[image_index]);
    }, [&](size_t index) { return annotated(index) ? ground_truth_areas_[span.offset + index] : -1.0; }, [&](size_t index) {
     // COCO keypoint result loading derives area from the active joint bounds.
-    const auto* data = keypoints->data + index * keypoints->prediction_stride;
     float left = std::numeric_limits<float>::infinity(), top = left, right = -left, bottom = -left;
     for (size_t joint = 0; joint < schema.names.size(); ++joint) {
-     const auto point = KeypointPredictionPacket::load(data + joint * KeypointPredictionPacket::size);
-     left = std::min(left, point.x);
-     right = std::max(right, point.x);
-     top = std::min(top, point.y);
-     bottom = std::max(bottom, point.y);
+     const auto [x, y] = keypoints->xy(index, joint);
+     left = std::min(left, x);
+     right = std::max(right, x);
+     top = std::min(top, y);
+     bottom = std::max(bottom, y);
     }
     return static_cast<double>(right - left) * (bottom - top) * image_area_scale_[image_index];
    }, [this, span](size_t index) { return (ground_truth_flags_[span.offset + index] & mmltk::backend::data::kAnnotationCrowd) != 0U; });

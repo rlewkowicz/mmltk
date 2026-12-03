@@ -92,18 +92,6 @@ void capture_sdp_backend_flags(EvaluationProfileRecord& profile) {
  profile.sdp_math_enabled = context.userEnabledMathSDP();
  profile.sdp_cudnn_enabled = context.userEnabledCuDNNSDP();
 }
-void accumulate_prediction_transfer_bytes(EvaluationProfileRecord& profile, const PostprocessedBatch& processed, const size_t image_count) {
- const size_t prediction_count = image_count * static_cast<size_t>(processed.scores.size(1));
- const size_t bbox_bytes =
-  prediction_count * (static_cast<size_t>(processed.scores.element_size()) + static_cast<size_t>(processed.labels.element_size()) + 4U * static_cast<size_t>(processed.boxes.element_size()));
- size_t mask_bytes = 0;
- if (processed.masks.has_value()) {
-  const size_t pixels_per_mask = static_cast<size_t>(processed.masks->size(2)) * static_cast<size_t>(processed.masks->size(3));
-  mask_bytes = prediction_count * ((pixels_per_mask + 7U) / 8U);
- }
- profile.transferred_bytes += (processed.keypoints ? processed.keypoints->nbytes() : 0) + bbox_bytes + mask_bytes + (processed.counts.defined() ? image_count * sizeof(std::int64_t) : 0U);
- profile.mask_transferred_bytes += mask_bytes;
-}
 const char* evaluation_precision_name(const at::ScalarType scalar_type) noexcept {
  switch (scalar_type) {
   case at::kFloat: return "fp32";
@@ -285,6 +273,27 @@ void PinnedPredictionBuffers::ensure_ready_event(int device_id) {
  ensure_cuda_ok(cudaEventCreateWithFlags(&ready_event, kCudaEventDisableTiming), "cudaEventCreateWithFlags for prediction staging slot");
  event_device_id = device_id;
 }
+torch::Tensor PinnedPredictionBuffers::stage_keypoint_xy(const torch::Tensor& source, std::int64_t batch_count, std::int64_t prediction_count) {
+ if (!source.defined() || source.dim() != 4 || source.size(0) < batch_count || source.size(1) != prediction_count ||
+     source.size(2) > mmltk::backend::data::catalog::kKeypointsPerClassCapacity || source.size(3) != KeypointPredictionPacket::size ||
+     !source.is_cuda() || source.get_device() != event_device_id || !source.is_floating_point())
+  throw std::invalid_argument("invalid keypoint staging extent");
+ static_cast<void>(checked_prediction_extent(source.numel(), source.element_size(), kMaximumPredictionTensorBytes));
+ constexpr auto x = KeypointPredictionPacket::index<^^KeypointPrediction::x>();
+ static_assert(KeypointPredictionPacket::index<^^KeypointPrediction::y>() == x + 1);
+ const auto xy = source.narrow(0, 0, batch_count).narrow(-1, x, KeypointPredictionView::joint_stride);
+ const auto count = xy.numel();
+ if (!keypoint_xy_gpu.defined() || keypoint_xy_gpu.numel() < count) {
+  auto gpu = torch::empty({count}, source.options().dtype(torch::kFloat32));
+  keypoint_xy_cpu = mmltk::backend::ml::cuda::numa_empty({count}, torch::kFloat32, event_device_id);
+  keypoint_xy_gpu = std::move(gpu);
+ }
+ const auto packed = keypoint_xy_gpu.narrow(0, 0, count).view(xy.sizes());
+ auto host = keypoint_xy_cpu.narrow(0, 0, count).view(xy.sizes());
+ packed.copy_(xy);
+ host.copy_(packed, true);
+ return host;
+}
 void PinnedPredictionBuffers::transition(const PredictionSlotState expected, const PredictionSlotState next, const char* operation) {
  PredictionSlotState observed = expected;
  if (!state.compare_exchange_strong(observed, next, std::memory_order_acq_rel, std::memory_order_acquire)) {
@@ -339,14 +348,7 @@ StagedPredictionBatch stage_prediction_batch(PostprocessedBatch predictions, siz
   }
   if (batch.keypoints) {
    if (!catalog || catalog->size() != category_count) throw std::invalid_argument("keypoint staging requires an admitted class catalog");
-   const auto& source = *batch.keypoints;
-   if (source.dim() != 4 || source.size(0) < batch_count || source.size(1) != prediction_count || source.size(3) != sizeof(KeypointPrediction) / sizeof(float))
-    throw std::invalid_argument("invalid keypoint staging extent");
-   static_cast<void>(checked_prediction_extent(source.numel(), source.element_size(), kMaximumPredictionTensorBytes));
-   if (!buffers.keypoints_cpu.defined() || buffers.keypoints_cpu.size(0) < batch_count || buffers.keypoints_cpu.size(1) < prediction_count || buffers.keypoints_cpu.size(2) != source.size(2))
-    buffers.keypoints_cpu = mmltk::backend::ml::cuda::numa_empty(source.sizes(), torch::kFloat32, device_id);
-   staged_keypoints = buffers.keypoints_cpu.narrow(0, 0, batch_count).narrow(1, 0, prediction_count);
-   staged_keypoints->copy_(source.narrow(0, 0, batch_count), true);
+   staged_keypoints = buffers.stage_keypoint_xy(*batch.keypoints, batch_count, prediction_count);
   }
   if (batch.masks.has_value()) {
    const torch::Tensor& source_masks = *batch.masks;
@@ -439,9 +441,9 @@ ImageEvaluationMatches match_staged_prediction_image(StagedPredictionBatch& stag
  }
  const auto match_started = profile != nullptr ? std::chrono::steady_clock::now() : std::chrono::steady_clock::time_point{};
  std::optional<KeypointPredictionView> keypoints;
- if (staged.keypoints_cpu)
+ if (staged.keypoint_xy_cpu)
   keypoints = KeypointPredictionView{
-   staged.keypoints_cpu->data_ptr<float>() + image_offset * staged.keypoints_cpu->stride(0), staged.keypoints_cpu->stride(1), static_cast<size_t>(staged.keypoints_cpu->size(2))
+   staged.keypoint_xy_cpu->data_ptr<float>() + image_offset * staged.keypoint_xy_cpu->stride(0), staged.keypoint_xy_cpu->stride(1), static_cast<size_t>(staged.keypoint_xy_cpu->size(2))
   };
  auto matches = dataset.match_predictions(staged.images[image_index].dataset_index, bbox_view, mask_view, staged.max_dets_per_image, {}, keypoints);
  if (profile != nullptr) {
@@ -454,6 +456,13 @@ ImageEvaluationMatches match_staged_prediction_image(StagedPredictionBatch& stag
 }
 }  // namespace
 void enqueue_prediction_batch_matching(EvaluationMatchQueue& matches, mmltk::common::concurrency::WorkerPool& workers, StagedPredictionBatch&& staged, EvaluationProfileRecord* profile) {
+ if (profile && staged.lease.buffers) {
+  const auto mask_bytes = staged.mask ? staged.mask->masks_cpu.nbytes() : 0U;
+  const auto coordinate_bytes = staged.keypoint_xy_cpu ? staged.keypoint_xy_cpu->nbytes() : 0U;
+  const auto count_bytes = staged.lease.buffers->pending_gpu.counts.defined() ? staged.bbox.counts_cpu.nbytes() : 0U;
+  profile->transferred_bytes += staged.bbox.scores_cpu.nbytes() + staged.bbox.labels_cpu.nbytes() + staged.bbox.boxes_cpu.nbytes() + count_bytes + coordinate_bytes + mask_bytes;
+  profile->mask_transferred_bytes += mask_bytes;
+ }
  auto batch = std::make_shared<StagedPredictionBatch>(std::move(staged));
  matches.submit(workers, batch->images.size(), [batch, profile](const EvaluationDatasetOwner& dataset, std::size_t image) {
   return match_staged_prediction_image(*batch, image, profile, dataset);

@@ -1523,15 +1523,15 @@ TEST_CASE("Pinned upstream GroupPose schema losses initializer and OKS boundarie
  namespace data = mmltk::backend::data;
  for (const auto visibility : {data::catalog::KeypointVisibility::Unannotated, data::catalog::KeypointVisibility::Occluded, data::catalog::KeypointVisibility::Visible}) {
   std::array<data::PackedKeypoint, 3> targets{};
-  std::array<rf::KeypointPrediction, 3> predictions{};
+  std::array<float, 6> predictions{};
   for (std::size_t joint = 0; joint < 3; ++joint) {
    targets[joint].x = static_cast<float>(20 + 3 * joint);
    targets[joint].y = static_cast<float>(30 + joint);
    targets[joint].visibility = visibility;
-   predictions[joint].x = static_cast<float>(21 + 3 * joint);
-   predictions[joint].y = static_cast<float>(32 + joint);
+   predictions[joint * 2] = static_cast<float>(21 + 3 * joint);
+   predictions[joint * 2 + 1] = static_cast<float>(32 + joint);
   }
-  const rf::KeypointPredictionView view{reinterpret_cast<const float*>(predictions.data()), 3 * static_cast<std::ptrdiff_t>(rf::KeypointPredictionPacket::size), 3};
+  const rf::KeypointPredictionView view{predictions.data(), 6, 3};
   const auto oks = rf::keypoint_oks(view, 0, targets, std::array<double, 3>{.05, .08, .1}, {10, 10, 60, 70}, 3000, {1, 1});
   comparison.compare(
    "oks/" + std::to_string(static_cast<int>(visibility)), torch::tensor({{oks}}, torch::kFloat64), archive.tensor("oks/" + std::to_string(static_cast<int>(visibility))), Policy::Value);

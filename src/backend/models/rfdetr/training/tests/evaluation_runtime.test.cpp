@@ -106,6 +106,42 @@ TEST_CASE("Training validation owns independent capacity and versioned immutable
  loader_config.loading = data::data_loading_options(true);
  loader_config.drop_last = false;
  loader_config.stage_annotations = false;
+ if (request.precision == ComputePrecision::Float32) {
+  auto profiled = request;
+  profiled.validation_profile = true;
+  for (std::uint32_t batches : {0U, 1U, 5U}) {
+   CAPTURE(batches);
+   auto limited = loader_config;
+   limited.limit_images = batches;
+   if (!batches) {
+    limited.batch_shard_count = 8;
+    limited.batch_shard_rank = 7;
+   }
+   TrainingValidationRuntime pass(profiled, training, std::make_unique<data::DatasetLoader>(limited), 1, EvaluationMetricSet::BBoxAndMask, 3, false);
+   REQUIRE(pass.loader().num_batches() == batches);
+   const auto lanes = batches == 5 ? 4U : 1U;
+   REQUIRE(pass.lane_capacity() == lanes);
+   CHECK(pass.lane_pool().size() == lanes);
+   auto& run = pass.evaluation_run();
+   CHECK(run.encoding_capacity() == std::max(1U, batches));
+   for (std::size_t lane = 0; lane < lanes; ++lane) CHECK(run.prediction_slot_capacity(lane) == (lane == 0 && batches == 5 ? 2U : 1U));
+   pass.begin_pass();
+   if (!batches) {
+    data::Batch empty;
+    CHECK_FALSE(pass.loader().next_batch(empty));
+    pass.finish_pass({});
+    REQUIRE(run.terminal());
+    CHECK(run.terminal()->image_count == 0);
+    CHECK_FALSE(run.terminal()->cancelled);
+    run.begin();
+   }
+   for (std::size_t index = 0; index < std::max(1U, batches); ++index) REQUIRE(run.acquire_timing());
+   CHECK_THROWS_WITH(run.acquire_timing(), "validation CUDA timing pool exhausted");
+   run.cancel();
+   run.begin();
+   CHECK(run.acquire_timing());
+  }
+ }
  TrainingValidationRuntime validation(request, training, std::make_unique<data::DatasetLoader>(loader_config), 1, EvaluationMetricSet::BBoxAndMask, 3, false);
  CHECK(validation.inference_dtype() == selected_precision.autocast_dtype);
  CHECK(validation.amp_enabled() == (request.precision != ComputePrecision::Float32));
@@ -274,9 +310,17 @@ TEST_CASE("Training validation owns independent capacity and versioned immutable
  const auto sample = request.output_dir / "eval_samples" / "epoch_1.png";
  const auto with_masks = mmltk::common::io::sha256_file(sample);
  request.validation_lanes = 1;
- TrainingValidationRuntime serial(request, training, std::make_unique<data::DatasetLoader>(loader_config, nullptr, &ForwardAdmissionObservation::Record), 1, EvaluationMetricSet::BBoxAndMask, 3, false);
+ request.validation_profile = request.precision == ComputePrecision::Float32;
+ auto serial_config = training.config();
+ serial_config.workers = 6;
+ RuntimeContext serial_context(serial_config, ObjectiveWorkspaces::Omitted);
+ TrainingValidationRuntime serial(request, serial_context, std::make_unique<data::DatasetLoader>(loader_config, nullptr, &ForwardAdmissionObservation::Record), 1, EvaluationMetricSet::BBoxAndMask, 3, false);
  serial.bind_model(master, 3, EvaluatedWeights::Ordinary);
  auto& workers = serial.runtime().cpu_pool();
+ REQUIRE(workers.size() == 2);
+ CHECK(serial.loader().num_batches() == 7);
+ CHECK(serial.evaluation_run().prediction_slot_capacity(0) == 3);
+ CHECK(serial.evaluation_run().encoding_capacity() == 2);
  mmltk::testsupport::TestGate held("validation match workers");
  std::vector<std::future<void>> blockers;
  for (std::size_t index = 0; index < workers.size(); ++index) {
@@ -308,6 +352,7 @@ TEST_CASE("Training validation owns independent capacity and versioned immutable
   torch::NoGradGuard guard;
   master.named_parameters()["segmentation_head.bias"].fill_(-1000);
  }
+ request.validation_profile = false;
  request.val_batch_size = 2;
  loader_config.batch_size = 2;
  TrainingValidationRuntime batched(request, training, std::make_unique<data::DatasetLoader>(loader_config), 2, EvaluationMetricSet::BBoxAndMask, 3, false);
@@ -451,7 +496,7 @@ TEST_CASE("Evaluation staging preserves categories beyond the per-category evalu
  const auto stream = c10::cuda::getStreamFromPool(false, 0);
  const c10::cuda::CUDAStreamGuard stream_guard(stream);
  auto dataset = staged_dataset(EvaluationMetricSet::BBoxAndKeypoint);
- auto slots = std::make_shared<PredictionBufferSlotPool>(1, PredictionBufferConfig{1, 4, std::nullopt, 0});
+ auto slots = std::make_shared<PredictionBufferSlotPool>(1, PredictionBufferConfig{2, 4, std::nullopt, 0});
  auto lease = slots->acquire();
  lease.buffers->images.push_back({1, 2});
  const auto device = torch::TensorOptions().device(torch::kCUDA, 0);
@@ -460,15 +505,40 @@ TEST_CASE("Evaluation staging preserves categories beyond the per-category evalu
   torch::tensor({2.F, 2.F, 30.F, 30.F}, device).repeat({4, 1}).view({1, 4, 4}), std::nullopt, torch::full({1}, 3, device.dtype(torch::kInt64))
  };
  const auto joints = static_cast<int64_t>(dataset.class_catalog()->keypoints(0).names.size());
- batch.keypoints = torch::zeros({1, 4, joints, static_cast<int64_t>(KeypointPredictionPacket::size)}, device);
+ // A short final batch can borrow a full physical tensor. Only its first row is admitted.
+ batch.scores = batch.scores.expand({2, 4});
+ batch.labels = batch.labels.expand({2, 4});
+ batch.boxes = batch.boxes.expand({2, 4, 4});
+ batch.counts = batch.counts.expand({2});
+ batch.keypoints = torch::full({2, 4, joints, static_cast<int64_t>(KeypointPredictionPacket::size)}, -100.F, device);
  const auto offset = torch::arange(joints, device);
  KeypointPredictionPacket::select<^^KeypointPrediction::x>(*batch.keypoints, -1).copy_(offset + 4);
  KeypointPredictionPacket::select<^^KeypointPrediction::y>(*batch.keypoints, -1).copy_(offset + 6);
+ const auto rejected = [&](const torch::Tensor& invalid, const char* reason) {
+  auto malformed = batch;
+  malformed.keypoints = invalid;
+  CHECK_THROWS_WITH(stage_prediction_batch(std::move(malformed), dataset.category_count(), 1, std::move(lease), 0, stream.stream(), dataset.class_catalog()), reason);
+  lease = slots->acquire();
+ };
+ rejected(batch.keypoints->narrow(-1, 0, 2), "invalid keypoint staging extent");
+ const auto first_row = batch.keypoints->narrow(0, 0, 1);
+ const auto excess_rows = static_cast<std::int64_t>(kMaximumPredictionTensorBytes / first_row.nbytes() + 1);
+ rejected(first_row.expand({excess_rows, -1, -1, -1}), "RF-DETR prediction extent exceeds supported storage");
  auto staged = stage_prediction_batch(std::move(batch), dataset.category_count(), 1, std::move(lease), 0, stream.stream(), dataset.class_catalog());
+ REQUIRE(staged.keypoint_xy_cpu);
+ CHECK(staged.keypoint_xy_cpu->sizes().vec() == std::vector<std::int64_t>{1, 4, joints, 2});
+ CHECK(staged.keypoint_xy_cpu->is_contiguous());
+ cudaPointerAttributes allocation{};
+ REQUIRE(cudaPointerGetAttributes(&allocation, staged.keypoint_xy_cpu->data_ptr()) == cudaSuccess);
+ CHECK(allocation.type == cudaMemoryTypeHost);
+ EvaluationProfileRecord profile;
  mmltk::common::concurrency::WorkerPool workers(1);
  EvaluationMatchQueue queue(dataset, 1);
- enqueue_prediction_batch_matching(queue, workers, std::move(staged), nullptr);
+ enqueue_prediction_batch_matching(queue, workers, std::move(staged), &profile);
  CHECK(queue.reduce_oldest() == 1);
+ const auto bbox_bytes = 4 * (5 * sizeof(float) + sizeof(std::int64_t)) + sizeof(std::int64_t);
+ CHECK(profile.transferred_bytes == bbox_bytes + 4 * joints * 2 * sizeof(float));
+ CHECK(profile.mask_transferred_bytes == 0);
  CHECK(dataset.facts().prediction_count == 3);
  const auto summary = dataset.evaluate(1, workers, EvaluationDetailRetention::Detailed);
  REQUIRE(summary.keypoint);
@@ -501,11 +571,23 @@ TEST_CASE("Independent readback retains device inputs and pinned slots through a
  const auto* host = buffers->bbox.scores_cpu.data_ptr();
  const auto cuda = torch::TensorOptions().device(torch::kCUDA, 0);
  PostprocessedBatch values{torch::full({1, 1}, .75F, cuda), torch::zeros({1, 1}, cuda.dtype(torch::kInt64)), torch::ones({1, 1, 4}, cuda), std::nullopt};
+ auto dataset = staged_dataset(EvaluationMetricSet::BBoxAndKeypoint);
+ const auto catalog = dataset.class_catalog();
+ const auto joints = static_cast<std::int64_t>(catalog->keypoints(0).names.size());
+ values.keypoints = torch::zeros({1, 1, joints, static_cast<std::int64_t>(KeypointPredictionPacket::size)}, cuda);
+ KeypointPredictionPacket::select<^^KeypointPrediction::x>(*values.keypoints, -1).fill_(3);
+ KeypointPredictionPacket::select<^^KeypointPrediction::y>(*values.keypoints, -1).fill_(7);
  const auto* source = values.scores.data_ptr();
+ const auto* packets = values.keypoints->data_ptr();
+ // Grow the slot before holding the CUDA stream, then reuse both allocations.
+ static_cast<void>(stage_prediction_batch(values, dataset.category_count(), 1, std::move(first), 0, producer.stream(), catalog));
+ first = pool->acquire();
+ REQUIRE(first.buffers == buffers);
+ const auto* coordinate_scratch = buffers->keypoint_xy_gpu.data_ptr();
+ const auto* coordinate_host = buffers->keypoint_xy_cpu.data_ptr();
  at::cuda::CUDAEvent processed;
  processed.record(producer);
  processed.block(consumer);
- auto dataset = staged_dataset(EvaluationMetricSet::BBox);
  EvaluationMatchQueue queue(dataset, 1);
  mmltk::testsupport::TestGate gate("foreign D2H");
  auto receipt = gate.receipt();
@@ -514,12 +596,16 @@ TEST_CASE("Independent readback retains device inputs and pinned slots through a
   gate.Release();
   CUDA_ASSERT_OK(cudaStreamSynchronize(readback.get()));
  });
- auto staged = stage_prediction_batch(std::move(values), dataset.category_count(), 1, std::move(first), 0, readback.get());
+ auto staged = stage_prediction_batch(std::move(values), dataset.category_count(), 1, std::move(first), 0, readback.get(), catalog);
  enqueue_prediction_batch_matching(queue, readers, std::move(staged), nullptr);
  auto second = pool->acquire();
  CHECK(second.buffers != buffers);
  CHECK(cudaEventQuery(buffers->ready_event) == cudaErrorNotReady);
  CHECK(buffers->pending_gpu.scores.data_ptr() == source);
+ REQUIRE(buffers->pending_gpu.keypoints);
+ CHECK(buffers->pending_gpu.keypoints->data_ptr() == packets);
+ CHECK(buffers->keypoint_xy_gpu.data_ptr() == coordinate_scratch);
+ CHECK(buffers->keypoint_xy_cpu.data_ptr() == coordinate_host);
  auto recycled = std::async(std::launch::async, [&] { return pool->acquire(); });
  mmltk::testsupport::ScopedTestCleanup unblock([&] { gate.Release(); });
  CHECK(recycled.wait_for(std::chrono::seconds(0)) != std::future_status::ready);
@@ -531,15 +617,23 @@ TEST_CASE("Independent readback retains device inputs and pinned slots through a
  CHECK(reused.buffers == buffers);
  CHECK(reused.buffers->bbox.scores_cpu.data_ptr() == host);
  CHECK_FALSE(reused.buffers->pending_gpu.scores.defined());
+ CHECK_FALSE(reused.buffers->pending_gpu.keypoints);
+ CHECK(reused.buffers->keypoint_xy_cpu.data_ptr<float>()[0] == 3);
+ CHECK(reused.buffers->keypoint_xy_cpu.data_ptr<float>()[1] == 7);
 }
 
 TEST_CASE("Prediction readback retains partial and unproved copies without recycling their slot", "[rfdetr][evaluation][gpu][custody]") {
  REQUIRE(cudaSetDevice(0) == cudaSuccess);
  const auto stream = c10::cuda::getStreamFromPool(false, 0);
  const c10::cuda::CUDAStreamGuard stream_scope(stream);
- for (bool partial : {false, true}) {
+ auto dataset = staged_dataset(EvaluationMetricSet::BBoxAndKeypoint);
+ const auto catalog = dataset.class_catalog();
+ const auto joints = static_cast<std::int64_t>(catalog->keypoints(0).names.size());
+ enum class Failure { MissingCatalog, AfterCoordinateCopy, ReadbackEvent };
+ for (auto failure : {Failure::MissingCatalog, Failure::AfterCoordinateCopy, Failure::ReadbackEvent}) {
+  CAPTURE(static_cast<int>(failure));
   PredictionBufferConfig config{1, 1, std::nullopt, 0};
-  if (partial) {
+  if (failure != Failure::ReadbackEvent) {
    config.settlement.stream = +[](cudaStream_t pending) {
     const auto status = cudaStreamSynchronize(pending);
     return status == cudaSuccess ? cudaErrorUnknown : status;
@@ -556,14 +650,18 @@ TEST_CASE("Prediction readback retains partial and unproved copies without recyc
   const std::weak_ptr<PinnedPredictionBuffers> custody = lease.buffers;
   const auto cuda = torch::TensorOptions().device(torch::kCUDA, 0);
   PostprocessedBatch values{torch::ones({1, 1}, cuda), torch::zeros({1, 1}, cuda.dtype(torch::kInt64)), torch::ones({1, 1, 4}, cuda), std::nullopt};
+  values.keypoints = torch::ones({1, 1, joints, static_cast<std::int64_t>(KeypointPredictionPacket::size)}, cuda);
   const auto* device_scores = values.scores.data_ptr();
-  if (partial) {
-   values.keypoints = values.scores;
-   CHECK_THROWS_WITH(stage_prediction_batch(std::move(values), 1, 1, std::move(lease), 0, stream.stream()), "keypoint staging requires an admitted class catalog");
+  const auto* device_keypoints = values.keypoints->data_ptr();
+  if (failure == Failure::MissingCatalog) {
+   CHECK_THROWS_WITH(stage_prediction_batch(std::move(values), dataset.category_count(), 1, std::move(lease), 0, stream.stream()), "keypoint staging requires an admitted class catalog");
+  } else if (failure == Failure::AfterCoordinateCopy) {
+   // Mask validation follows the coordinate pack and its asynchronous copy.
+   values.masks = values.scores;
+   CHECK_THROWS_WITH(stage_prediction_batch(std::move(values), dataset.category_count(), 1, std::move(lease), 0, stream.stream(), catalog), "predicted masks must be [batch,num_predictions,height,width]");
   } else {
-   auto batch = stage_prediction_batch(std::move(values), 1, 1, std::move(lease), 0, stream.stream());
+   auto batch = stage_prediction_batch(std::move(values), dataset.category_count(), 1, std::move(lease), 0, stream.stream(), catalog);
    mmltk::common::concurrency::WorkerPool readers(1);
-   auto dataset = staged_dataset(EvaluationMetricSet::BBox);
    EvaluationMatchQueue queue(dataset, 1);
    enqueue_prediction_batch_matching(queue, readers, std::move(batch), nullptr);
    CHECK_THROWS_WITH(queue.reduce_oldest(), std::string("cudaEventSynchronize for prediction staging slot: ") + cudaGetErrorString(cudaErrorUnknown));
@@ -574,6 +672,12 @@ TEST_CASE("Prediction readback retains partial and unproved copies without recyc
   auto retained = custody.lock();
   REQUIRE(retained);
   CHECK(retained->pending_gpu.scores.data_ptr() == device_scores);
+  REQUIRE(retained->pending_gpu.keypoints);
+  CHECK(retained->pending_gpu.keypoints->data_ptr() == device_keypoints);
+  if (failure != Failure::MissingCatalog) {
+   CHECK(retained->keypoint_xy_gpu.numel() == joints * 2);
+   CHECK(retained->keypoint_xy_cpu.numel() == joints * 2);
+  }
   CHECK(retained->settlement_failure == cudaErrorUnknown);
  }
 }

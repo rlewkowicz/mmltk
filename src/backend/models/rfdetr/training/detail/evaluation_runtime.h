@@ -44,8 +44,8 @@ struct EvaluationRunConfig final {
  std::size_t batch_capacity = 1U;
  std::size_t prediction_capacity = 1U;
  std::size_t lane_count = 1U;
- std::size_t slots_per_lane = 1U;
- std::size_t encoding_capacity = 1U;
+ std::size_t admitted_batches = 1U;
+ std::size_t matching_workers = 1U;
  std::uint32_t image_height = 0U;
  std::uint32_t image_width = 0U;
  int device_id = 0;
@@ -108,9 +108,6 @@ struct EvaluationProfileRecord final : EvaluationProfileSetup {
  std::atomic<size_t> mask_task_count{0};
 };
 void capture_sdp_backend_flags(EvaluationProfileRecord& profile);
-// Accounts the device-to-host bytes moved for image_count postprocessed images: packed scores/labels/boxes plus
-// bit-packed masks when present.
-void accumulate_prediction_transfer_bytes(EvaluationProfileRecord& profile, const PostprocessedBatch& processed, size_t image_count);
 const char* evaluation_precision_name(at::ScalarType scalar_type) noexcept;
 class EvaluationCudaBatchTiming final {
 public:
@@ -180,7 +177,7 @@ struct PredictionSettlement {
 struct PinnedPredictionBuffers {
  std::vector<PredictionBatchMetadata> images;
  PinnedBBoxPredictionBuffers bbox;
- torch::Tensor keypoints_cpu;
+ torch::Tensor keypoint_xy_gpu, keypoint_xy_cpu;
  std::optional<PinnedMaskPredictionBuffers> mask;
  cudaEvent_t ready_event = nullptr;
  int event_device_id = -1;
@@ -194,6 +191,7 @@ struct PinnedPredictionBuffers {
  bool allow_mask_reconfiguration = false;
  ~PinnedPredictionBuffers();
  void ensure_ready_event(int device_id);
+ torch::Tensor stage_keypoint_xy(const torch::Tensor& source, std::int64_t batch_count, std::int64_t prediction_count);
  void transition(PredictionSlotState expected, PredictionSlotState next, const char* operation);
 };
 struct PredictionBufferLease {
@@ -212,6 +210,7 @@ class PredictionBufferSlotPool final : public std::enable_shared_from_this<Predi
 public:
  PredictionBufferSlotPool(size_t slot_count, const PredictionBufferConfig& config);
  PredictionBufferLease acquire();
+ [[nodiscard]] std::size_t capacity() const noexcept { return slots_.size(); }
 
 private:
  void release(size_t slot_index) noexcept;
@@ -239,7 +238,7 @@ struct StagedPredictionBatch {
  std::optional<StagedMaskPredictionBatch> mask;
  size_t max_dets_per_image = 0;
  PredictionBufferLease lease;
- std::optional<torch::Tensor> keypoints_cpu;
+ std::optional<torch::Tensor> keypoint_xy_cpu;
 };
 struct EvaluationPredictionLane {
  mmltk::backend::ml::cuda::TorchCudaStream stream;
@@ -266,6 +265,8 @@ public:
  [[nodiscard]] const EvaluationDatasetOwner& dataset() const noexcept;
  [[nodiscard]] std::size_t pending_lane_count() const noexcept;
  [[nodiscard]] std::size_t pending_encoding_count() const noexcept;
+ [[nodiscard]] std::size_t prediction_slot_capacity(std::size_t lane) const;
+ [[nodiscard]] std::size_t encoding_capacity() const noexcept;
  [[nodiscard]] bool encoding_full() const noexcept;
  [[nodiscard]] bool profiling() const noexcept;
  void configure_profile(EvaluationProfileSetup setup);
@@ -273,7 +274,6 @@ public:
  void record_timing_start(EvaluationCudaTimingLease lease, EvaluationCudaBatchTiming::Phase phase, void* stream);
  void record_timing_stop(EvaluationCudaTimingLease lease, EvaluationCudaBatchTiming::Phase phase, void* stream);
  void record_model_output(std::string precision, std::string box_precision, std::size_t query_count, std::size_t class_count);
- void record_prediction_transfer(const PostprocessedBatch& processed, std::size_t image_count);
  [[nodiscard]] EvaluationCudaTimingLease acquire_timing();
  [[nodiscard]] PredictionBufferLease acquire_next_prediction_slot();
  void submit(mmltk::common::concurrency::WorkerPool& lane_pool, EvaluationLaneWork work, EvaluationCudaTimingLease timing);

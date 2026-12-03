@@ -1,7 +1,5 @@
 #include "evaluation.h"
-#include "keypoint_layout.h"
 #include <cmath>
-#include <cstring>
 #include <limits>
 namespace mmltk::backend::models::rfdetr {
 PredictedKeypoint decode_prediction_keypoint(const KeypointPrediction& point) { return {point.x, point.y, 1.0F / (1.0F + std::exp(-point.findable_logit)), {point.log_l11, point.l21, point.log_l22}}; }
@@ -28,20 +26,19 @@ std::array<float, 3> keypoint_covariance(const PredictedKeypoint& point) {
 }
 double keypoint_oks(const KeypointPredictionView& predictions, std::size_t prediction, std::span<const mmltk::backend::data::PackedKeypoint> target, std::span<const double> sigmas,
  const std::array<float, 4>& box, double area, const std::array<double, 2>& scale) {
- if (prediction >= kMaximumPredictionCandidates || target.size() != sigmas.size() || target.size() > predictions.joint_capacity ||
-     predictions.joint_capacity > mmltk::backend::data::catalog::kKeypointsPerClassCapacity ||
-     predictions.prediction_stride < static_cast<std::ptrdiff_t>(predictions.joint_capacity * sizeof(KeypointPrediction) / sizeof(float)) || !predictions.data)
-  throw std::invalid_argument("OKS joint schema/extent differs");
- static_cast<void>(checked_prediction_extent(prediction + 1, predictions.prediction_stride, kMaximumPredictionTensorBytes / sizeof(float)));
+ constexpr auto extent_error = "OKS joint schema/extent differs";
+ if (prediction >= kMaximumPredictionCandidates || target.size() != sigmas.size() || target.size() > predictions.joint_capacity)
+  throw std::invalid_argument(extent_error);
+ predictions.validate(prediction + 1, extent_error);
  const bool annotated = std::ranges::any_of(target, [](const auto& joint) { return joint.visibility != mmltk::backend::data::catalog::KeypointVisibility::Unannotated; });
  const double width = box[2] - box[0], height = box[3] - box[1];
  double total = 0;
  std::size_t count = 0;
  for (std::size_t joint = 0; joint < target.size(); ++joint) {
   if (annotated && target[joint].visibility == mmltk::backend::data::catalog::KeypointVisibility::Unannotated) continue;
-  const auto point = KeypointPredictionPacket::load(predictions.data + prediction * predictions.prediction_stride + joint * KeypointPredictionPacket::size);
-  const double dx = annotated ? point.x - target[joint].x : std::max(0.0, box[0] - width - point.x) + std::max(0.0, point.x - box[2] - width);
-  const double dy = annotated ? point.y - target[joint].y : std::max(0.0, box[1] - height - point.y) + std::max(0.0, point.y - box[3] - height);
+  const auto [x, y] = predictions.xy(prediction, joint);
+  const double dx = annotated ? x - target[joint].x : std::max(0.0, box[0] - width - x) + std::max(0.0, x - box[2] - width);
+  const double dy = annotated ? y - target[joint].y : std::max(0.0, box[1] - height - y) + std::max(0.0, y - box[3] - height);
   const double variance = 4 * sigmas[joint] * sigmas[joint];
   const double error = ((dx * scale[0]) * (dx * scale[0]) + (dy * scale[1]) * (dy * scale[1])) / variance / (area + std::numeric_limits<double>::epsilon()) / 2;
   total += std::exp(-error);

@@ -618,15 +618,19 @@ TEST_CASE("evaluation retained prefixes preserve score bits records and metrics"
 TEST_CASE("OKS uses named-schema sigmas occlusion and source geometry independently of confidence", "[rfdetr][evaluation][keypoints]") {
  using Visibility = data::catalog::KeypointVisibility;
  std::array<data::PackedKeypoint, 3> target{{{10, 20, Visibility::Visible}, {20, 30, Visibility::Occluded}, {0, 0, Visibility::Unannotated}}};
- std::array<r::KeypointPrediction, 3> predictions{{{10, 20}, {20, 30}, {10000, 10000}}};
+ std::array<float, 6> predictions{10, 20, 20, 30, 10000, 10000};
  const std::array<double, 3> sigmas{.1, .2, .3};
- r::KeypointPredictionView view{reinterpret_cast<const float*>(predictions.data()), 3 * sizeof(r::KeypointPrediction) / sizeof(float), 3};
+ r::KeypointPredictionView view{predictions.data(), 6, 3};
  CHECK(r::keypoint_oks(view, 0, target, sigmas, {0, 0, 40, 40}, 1600, {1, 1}) == Approx(1));
- predictions[1].x += 10;
+ predictions[2] += 10;
  CHECK(r::keypoint_oks(view, 0, target, sigmas, {0, 0, 40, 40}, 1600, {2, 1}) == Approx((1 + std::exp(-400. / (.16 * 1600 * 2))) / 2));
  for (auto& point : target) point.visibility = Visibility::Unannotated;
- predictions = {{{0, 0}, {80, 80}, {-40, -40}}};
+ predictions = {0, 0, 80, 80, -40, -40};
  CHECK(r::keypoint_oks(view, 0, target, sigmas, {0, 0, 40, 40}, 1600, {1, 1}) == Approx(1));
+ REQUIRE_THROWS(r::keypoint_oks(view, r::kMaximumPredictionCandidates, target, sigmas, {0, 0, 40, 40}, 1600, {1, 1}));
+ view.prediction_stride = 5;
+ REQUIRE_THROWS(r::keypoint_oks(view, 0, target, sigmas, {0, 0, 40, 40}, 1600, {1, 1}));
+ view.prediction_stride = 6;
  view.joint_capacity = 2;
  REQUIRE_THROWS(r::keypoint_oks(view, 0, target, sigmas, {0, 0, 40, 40}, 1600, {1, 1}));
 }
@@ -639,7 +643,8 @@ TEST_CASE("Native keypoint evaluation retains bbox metrics twenty detections and
  r::EvaluationDatasetOwner owner(dataset, r::EvaluationMetricSet::BBoxAndKeypoint);
  const auto annotations = dataset.annotations(1);
  const std::size_t capacity = dataset.class_catalog()->keypoints(0).names.size();
- std::vector<r::KeypointPrediction> joints(annotations.labels.size() * capacity);
+ const auto stride = static_cast<std::ptrdiff_t>(capacity) * r::KeypointPredictionView::joint_stride + 1;
+ std::vector<float> joints(annotations.labels.size() * stride, -10000.F);
  std::vector<float> scores(annotations.labels.size(), .9F), boxes;
  std::vector<std::int64_t> labels;
  for (std::size_t index = 0; index < annotations.labels.size(); ++index) {
@@ -647,10 +652,14 @@ TEST_CASE("Native keypoint evaluation retains bbox metrics twenty detections and
   labels.push_back(label.class_id);
   boxes.insert(boxes.end(), {float(label.bbox_x1), float(label.bbox_y1), float(label.bbox_x2), float(label.bbox_y2)});
   const auto source = annotations.instance_joints(index);
-  for (std::size_t joint = 0; joint < source.size(); ++joint) joints[index * capacity + joint] = {source[joint].x, source[joint].y};
+  for (std::size_t joint = 0; joint < source.size(); ++joint) {
+   const auto offset = index * stride + joint * r::KeypointPredictionView::joint_stride;
+   joints[offset] = source[joint].x;
+   joints[offset + 1] = source[joint].y;
+  }
  }
  const r::BBoxPredictionView boxes_view{2, scores.data(), labels.data(), boxes.data(), scores.size()};
- const r::KeypointPredictionView joint_view{reinterpret_cast<const float*>(joints.data()), static_cast<std::ptrdiff_t>(capacity * sizeof(r::KeypointPrediction) / sizeof(float)), capacity};
+ const r::KeypointPredictionView joint_view{joints.data(), stride, capacity};
  auto matches = owner.match_predictions(1, boxes_view, {}, 1, {}, joint_view);
  REQUIRE(matches.keypoint);
  CHECK(matches.keypoint->size() == 2);
@@ -697,23 +706,21 @@ TEST_CASE("Keypoint matching retains crowd missing-joint ignores area filters an
  }
  const auto dataset = data::testsupport::compile_fixture_source(spec);
  r::EvaluationDatasetOwner owner(dataset, r::EvaluationMetricSet::BBoxAndKeypoint);
- std::vector<r::KeypointPrediction> joints(30 * 2);
+ std::vector<float> joints(30 * 4);
+ const auto set_joints = [&](std::size_t prediction, float first, float second) {
+  std::ranges::copy(std::array{first, first, second, second}, joints.begin() + prediction * 4);
+ };
  std::vector<float> scores(30), boxes(30 * 4);
  std::vector<std::int64_t> labels(30, 1);
  for (std::size_t prediction = 0; prediction < 30; ++prediction) {
   scores[prediction] = 1.F - static_cast<float>(prediction) / 32;
-  joints[prediction * 2] = {80, 80};
-  joints[prediction * 2 + 1] = {90, 90};
+  set_joints(prediction, 80, 90);
  }
- joints[2] = {20, 20};
- joints[3] = {40, 40};
- joints[4] = {100, 100};
- joints[5] = {110, 110};
- joints[6] = joints[4];
- joints[7] = joints[5];
- joints[8] = {3, 3};
- joints[9] = {4, 4};
- const r::KeypointPredictionView joint_view{reinterpret_cast<const float*>(joints.data()), 2 * sizeof(r::KeypointPrediction) / sizeof(float), 2};
+ set_joints(1, 20, 40);
+ set_joints(2, 100, 110);
+ set_joints(3, 100, 110);
+ set_joints(4, 3, 4);
+ const r::KeypointPredictionView joint_view{joints.data(), 4, 2};
  auto matches = owner.match_predictions(1, {2, scores.data(), labels.data(), boxes.data(), scores.size()}, {}, 1, {}, joint_view);
  REQUIRE(matches.keypoint);
  REQUIRE(matches.keypoint->size() == 20);

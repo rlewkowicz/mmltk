@@ -57,31 +57,41 @@ import mmltk.backend.models.rfdetr.core.dataset_limit_resolution;
 import mmltk.common.logging.profile_utils;
 import mmltk.common.logging.mmltk_logging;
 namespace mmltk::backend::models::rfdetr {
+using mmltk::common::math::checked_add;
 using mmltk::common::math::checked_cast;
 struct TrainingEvaluationRunOwner::Impl final {
  explicit Impl(EvaluationRunConfig value) : config(std::move(value)) {
-  if (config.batch_capacity == 0U || config.prediction_capacity == 0U || config.lane_count == 0U || config.slots_per_lane == 0U || config.encoding_capacity == 0U || config.device_id < 0) {
+  const auto batches = std::max<std::size_t>(1, config.admitted_batches);
+  if (config.batch_capacity == 0U || config.prediction_capacity == 0U || config.lane_count == 0U || config.lane_count > batches || config.matching_workers == 0U || config.device_id < 0) {
    throw std::invalid_argument("evaluation run requires positive fixed capacities and a CUDA device");
   }
   const PredictionBufferConfig buffers{
-   static_cast<std::int64_t>(config.batch_capacity),
-   static_cast<std::int64_t>(config.prediction_capacity),
+   checked_cast<std::int64_t>(config.batch_capacity, "evaluation batch capacity exceeds int64_t"),
+   checked_cast<std::int64_t>(config.prediction_capacity, "evaluation prediction capacity exceeds int64_t"),
    config.metric_set == EvaluationMetricSet::BBoxAndMask ? std::make_optional(std::make_pair(config.image_height, config.image_width)) : std::nullopt,
    config.device_id,
   };
+  const auto matching_slots_per_lane = 1 + (worker_batches() - 1) / config.lane_count;
+  const auto slots_per_lane = checked_add(matching_slots_per_lane, 1, "evaluation readback slot count overflows");
   lanes_.reserve(config.lane_count);
   for (std::size_t lane = 0; lane < config.lane_count; ++lane) {
+   const auto lane_batches = 1 + (batches - 1 - lane) / config.lane_count;
    lanes_.push_back(EvaluationPredictionLane{
     mmltk::backend::ml::cuda::get_priority_cuda_stream(config.device_id, mmltk::frameworks::gpu::current_cuda_highest_stream_priority()),
-    std::make_shared<PredictionBufferSlotPool>(config.slots_per_lane, buffers),
+    std::make_shared<PredictionBufferSlotPool>(std::min(lane_batches, slots_per_lane), buffers),
    });
   }
   if (config.profile) {
    profile_ = std::make_unique<EvaluationProfileRecord>();
-   timing_pool_ = std::make_unique<EvaluationCudaTimingPool>(config.lane_count + config.encoding_capacity);
+   // Admission drains a full set of forward lanes before it takes the current
+   // unsubmitted timing lease. Matching receipts can still hold all their leases.
+   const auto timing_slots = checked_add(config.lane_count, receipt_limit(), "evaluation timing slot count overflows");
+   timing_pool_ = std::make_unique<EvaluationCudaTimingPool>(std::min(batches, timing_slots));
   }
  }
  ~Impl() { cancel_and_drain(); }
+ std::size_t worker_batches() const noexcept { return 1 + (config.matching_workers - 1) / config.batch_capacity; }
+ std::size_t receipt_limit() const noexcept { return std::min(std::max<std::size_t>(1, config.admitted_batches), std::max<std::size_t>(2, worker_batches())); }
  void begin() {
   if (!lane_futures_.empty() || (matches_ && matches_->pending()) || !unsubmitted_timing_.empty() || !lane_timing_.empty() || !encoding_timing_.empty())
    throw std::logic_error("evaluation run cannot restart with outstanding work");
@@ -185,7 +195,7 @@ struct TrainingEvaluationRunOwner::Impl final {
   if (!stream.is_open()) throw std::runtime_error("failed to append RF-DETR validation profile: " + profile_->jsonl_path.string());
   stream << payload.dump() << '\n';
  }
- EvaluationRunConfig config;
+ const EvaluationRunConfig config;
  std::unique_ptr<EvaluationDatasetOwner> dataset_;
  std::vector<EvaluationPredictionLane> lanes_;
  std::deque<std::future<StagedPredictionBatch>> lane_futures_;
@@ -209,13 +219,15 @@ std::optional<EvaluationRunTerminal> TrainingEvaluationRunOwner::terminal() cons
 void TrainingEvaluationRunOwner::load_dataset(const mmltk::backend::data::CompiledDataset& source) {
  if (!impl_->lane_futures_.empty() || (impl_->matches_ && impl_->matches_->pending())) { throw std::logic_error("evaluation dataset cannot change while work is in flight"); }
  auto dataset = std::make_unique<EvaluationDatasetOwner>(source, impl_->config.metric_set);
- impl_->matches_ = std::make_unique<EvaluationMatchQueue>(*dataset, impl_->config.encoding_capacity);
+ impl_->matches_ = std::make_unique<EvaluationMatchQueue>(*dataset, impl_->receipt_limit());
  impl_->dataset_ = std::move(dataset);
 }
 EvaluationDatasetOwner& TrainingEvaluationRunOwner::dataset() noexcept { return *impl_->dataset_; }
 const EvaluationDatasetOwner& TrainingEvaluationRunOwner::dataset() const noexcept { return *impl_->dataset_; }
 std::size_t TrainingEvaluationRunOwner::pending_lane_count() const noexcept { return impl_->lane_futures_.size(); }
 std::size_t TrainingEvaluationRunOwner::pending_encoding_count() const noexcept { return impl_->matches_ ? impl_->matches_->pending() : 0U; }
+std::size_t TrainingEvaluationRunOwner::prediction_slot_capacity(std::size_t lane) const { return impl_->lanes_.at(lane).slot_pool->capacity(); }
+std::size_t TrainingEvaluationRunOwner::encoding_capacity() const noexcept { return impl_->matches_ ? impl_->matches_->capacity() : 0U; }
 bool TrainingEvaluationRunOwner::encoding_full() const noexcept { return impl_->matches_ && impl_->matches_->full(); }
 bool TrainingEvaluationRunOwner::profiling() const noexcept { return impl_->profile_ != nullptr; }
 void TrainingEvaluationRunOwner::configure_profile(EvaluationProfileSetup setup) {
@@ -243,9 +255,6 @@ void TrainingEvaluationRunOwner::record_model_output(std::string precision, std:
  impl_->profile_->query_count = query_count;
  impl_->profile_->backend_query_count = query_count;
  impl_->profile_->class_count = class_count;
-}
-void TrainingEvaluationRunOwner::record_prediction_transfer(const PostprocessedBatch& processed, const std::size_t image_count) {
- if (impl_->profile_) accumulate_prediction_transfer_bytes(*impl_->profile_, processed, image_count);
 }
 EvaluationCudaTimingLease TrainingEvaluationRunOwner::acquire_timing() {
  if (!impl_->timing_pool_) return {};
@@ -339,17 +348,6 @@ void TrainingEvaluationRunOwner::settle(EvalSummary summary) {
  impl_->terminal_ = EvaluationRunTerminal{std::move(summary), impl_->progress_.completed_images, impl_->dataset_->category_count(), impl_->progress_.cancelled};
  impl_->progress_.terminal = true;
 }
-std::size_t prediction_lane_slot_count(const RuntimeSplit& split, const std::size_t batch_size) {
- const auto lanes = static_cast<std::size_t>(std::max(1, split.lane_threads));
- const auto cpus = static_cast<std::size_t>(std::max(1, split.cpu_threads));
- const auto wave = lanes * std::max<std::size_t>(1U, batch_size);
- return std::max<std::size_t>(2U, 1U + (cpus + wave - 1U) / wave);
-}
-std::size_t prediction_cpu_batch_limit(const RuntimeSplit& split, const std::size_t batch_size) {
- const auto cpus = static_cast<std::size_t>(std::max(1, split.cpu_threads));
- const auto images = std::max<std::size_t>(1U, batch_size);
- return std::max<std::size_t>(2U, (cpus + images - 1U) / images);
-}
 PhaseTiming elapsed_timing(const std::chrono::steady_clock::time_point start, const std::size_t images) {
  const double seconds = std::chrono::duration<double>(std::chrono::steady_clock::now() - start).count();
  return {
@@ -380,6 +378,10 @@ RuntimeConfig validation_runtime_config(const TrainRequest& options, const Runti
  config.lanes = options.validation_lanes;
  return config;
 }
+std::size_t validation_lane_capacity(const mmltk::backend::data::DatasetLoader* loader, const RuntimeSplit& split) {
+ if (!loader) throw std::invalid_argument("training validation runtime requires a dataset loader");
+ return std::min({std::max<std::size_t>(1, loader->num_batches()), static_cast<std::size_t>(split.lane_threads), mmltk::backend::ml::cuda::CudaEventPool::max_capacity - 1});
+}
 }  // namespace
 struct TrainingValidationRuntime::Impl {
  struct ForwardLane final {
@@ -394,23 +396,22 @@ public:
      : runtime_(validation_runtime_config(options, runtime), ObjectiveWorkspaces::Omitted),
        loader_(std::move(loader)),
        batch_size_(std::max<size_t>(1, batch_size)),
-       lane_pool_(static_cast<size_t>(runtime_.split().lane_threads), runtime_.lane_cpus(), "rfdtrnlane", 0U, &runtime_.execution().placement, false),
+       lane_pool_(validation_lane_capacity(loader_.get(), runtime_.split()), runtime_.lane_cpus(), "rfdtrnlane", 0U, &runtime_.execution().placement, false),
        query_count_automatic_(query_count_automatic) {}
  void initialize(const TrainRequest& options, EvaluationMetricSet metric_set, std::int64_t prediction_capacity) {
-  if (!loader_) { throw std::invalid_argument("training validation runtime requires a dataset loader"); }
   metric_set = resolve_evaluation_metric_set(*loader_->compiled_source(), metric_set == EvaluationMetricSet::BBoxAndMask, metric_set == EvaluationMetricSet::BBoxAndKeypoint);
   detection_limit_ = resolve_dataset_limit(loader_->max_instances_per_image(), resolve_evaluation_max_dets(options.eval_max_dets));
   detection_limit_.automatic = options.eval_max_dets == 0;
   torch_cuda::TorchCudaDeviceGuard device_guard(torch_cuda::checked_device_index(options.device_id));
   inference_dtype_ = resolve_cuda_precision(options.precision, options.device_id);
   amp_enabled_ = inference_dtype_ != at::kFloat;
-  const auto batch_capacity = static_cast<int64_t>(batch_size_);
-  const auto population_capacity = std::max<std::size_t>(1, (loader_->num_images() + batch_size_ - 1) / batch_size_);
-  const auto capacity = std::min({population_capacity, static_cast<std::size_t>(runtime_.split().lane_threads), mmltk::backend::ml::cuda::CudaEventPool::max_capacity - 1});
+  const auto batch_capacity = checked_cast<std::int64_t>(batch_size_, "evaluation batch capacity exceeds int64_t");
+  const auto batches = loader_->num_batches();
+  const auto capacity = lane_pool_.size();
   facts_ = derive_training_validation_facts(options, 0);
   facts_.admitted_capacity = capacity;
   facts_.effective_batch_per_model = facts_.aggregate_round_images = checked_training_product(batch_size_, capacity);
-  if (capacity < static_cast<std::size_t>(options.validation_lanes)) facts_.limitation = capacity == population_capacity ? ExecutionLimitation::SourceCapacity : ExecutionLimitation::BackendCapacity;
+  if (capacity < static_cast<std::size_t>(options.validation_lanes)) facts_.limitation = capacity == std::max<std::size_t>(1, batches) ? ExecutionLimitation::SourceCapacity : ExecutionLimitation::BackendCapacity;
   compilation_mode_ = options.compilation_mode;
   pool_ = std::make_unique<InferenceLanes>(options.device_id, capacity);
   events_ = std::make_unique<TrainingEventOwner>(options.device_id, capacity);
@@ -422,15 +423,13 @@ public:
    lane.nested_mask = torch::zeros({batch_capacity, loader_->image_height(), loader_->image_width()}, torch::TensorOptions().dtype(torch::kBool).device(torch_cuda::cuda_device(options.device_id)));
    lane.preprocessor = std::make_unique<GpuBatchPreprocessor>(batch_capacity, loader_->image_height(), loader_->image_width(), options.device_id, inference_dtype_);
   }
-  const size_t slot_count = prediction_lane_slot_count(runtime_.split(), batch_size_);
-  const size_t encoding_capacity = prediction_cpu_batch_limit(runtime_.split(), batch_size_);
   evaluation_run_ = std::make_unique<TrainingEvaluationRunOwner>(EvaluationRunConfig{
    metric_set,
    batch_size_,
-   static_cast<size_t>(prediction_capacity),
+   checked_cast<std::size_t>(prediction_capacity, "negative evaluation prediction capacity"),
    capacity,
-   slot_count,
-   encoding_capacity,
+   batches,
+   runtime_.cpu_pool().size(),
    checked_cast<std::uint32_t>(loader_->image_height(), "RF-DETR image height exceeds uint32_t"),
    checked_cast<std::uint32_t>(loader_->image_width(), "RF-DETR image width exceeds uint32_t"),
    options.device_id,
@@ -766,7 +765,6 @@ EvalPassResult evaluate_model(const TrainRequest& options, TrainingValidationRun
   if (sampled_image_pos && *sampled_image_pos < processed_count) validation.sample_outputs(processed, static_cast<int64_t>(*sampled_image_pos));
   if (!metric_masks) processed.masks.reset();
   if (metric_set != EvaluationMetricSet::BBoxAndKeypoint) processed.keypoints.reset();
-  evaluation_run.record_prediction_transfer(processed, processed_count);
   evaluation_run.submit(lane_pool,
    [processed = std::move(processed), processed_ready = std::move(*processed_ready), lease = std::move(prediction_slot), category_count = loader.num_classes(), max_dets = validation.detection_limit(),
     device_id = options.device_id, catalog = model.class_layout()->catalog()](auto& lane) mutable {
