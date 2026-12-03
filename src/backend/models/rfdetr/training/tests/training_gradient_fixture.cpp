@@ -9,6 +9,9 @@
 #include <torch/csrc/distributed/c10d/Store.hpp>
 #include "src/backend/models/rfdetr/core/tests/checkpoint_fixture_support/checkpoint_fixture_support.h"
 #include "src/backend/models/rfdetr/core/tests/training_fixture.h"
+#include "src/backend/models/rfdetr/core/detection_types.h"
+#include "src/backend/ml/runtime/backend_factory.h"
+#include "src/frameworks/gpu/cuda/cuda_error.h"
 #include "src/backend/models/rfdetr/training/detail/training_gradient_reducer.h"
 #include "src/backend/models/rfdetr/training/detail/training_lanes.h"
 #include "src/backend/models/rfdetr/training/detail/training_data_plan.h"
@@ -1516,6 +1519,8 @@ void exercise_prepared_training(const DistributedContext& distributed, int devic
   std::atomic<std::size_t> failures{0};
   TrainingPrecision precision;
   std::atomic<bool> inject_overflow{false};
+  decltype(&cudaEventRecord) record_consumer = &cudaEventRecord;
+  std::function<void(std::exception_ptr)> observe_failure;
   const auto construct = [&](const std::filesystem::path& resume = {}, PreparedBackwardGate** backward_gate = nullptr) {
    trace("construct");
    torch::manual_seed(719);
@@ -1539,8 +1544,9 @@ void exercise_prepared_training(const DistributedContext& distributed, int devic
      return inject_overflow.load() ? torch::full_like(gradient, std::numeric_limits<double>::infinity()) : gradient;
     }));
    auto owner = std::make_unique<TrainingModel>(
-    request, 0, runtime, std::make_unique<data::DatasetLoader>(loader_config), native, plan, draws, distributed, precision, detection, [&](std::uint64_t, std::exception_ptr error) {
+    request, 0, runtime, std::make_unique<data::DatasetLoader>(loader_config, nullptr, record_consumer), native, plan, draws, distributed, precision, detection, [&](std::uint64_t, std::exception_ptr error) {
     ++failures;
+    if (observe_failure) observe_failure(error);
     if (signal) signal->fail(error);
    });
    if (!resume.empty()) {
@@ -1790,6 +1796,54 @@ void exercise_prepared_training(const DistributedContext& distributed, int devic
     (void)mismatch->attempt();
    } catch (const std::logic_error& error) { rejected = std::string_view(error.what()) == "prepared training draw differs from admission"; }
    require(rejected && before == mismatch->schedule(), "training admitted the prospective draw on a different lane");
+  }
+  if (!distributed.enabled && grouped && preset.empty()) {
+   // Lane one can be waiting on the only pixel slot when lane zero fails.
+   // Observe the actual release stream and the first cause reaching the session.
+   struct CheckoutFailure {
+    cudaStream_t lane = nullptr, recorded = nullptr;
+    unsigned calls = 0;
+    std::exception_ptr first;
+    std::once_flag reported;
+   };
+   static thread_local std::weak_ptr<CheckoutFailure> fault;
+   record_consumer = +[](cudaEvent_t event, cudaStream_t stream) {
+    const auto observed = fault.lock();
+    if (!observed) return cudaEventRecord(event, stream);
+    observed->recorded = stream;
+    ++observed->calls;
+    return cudaErrorInvalidResourceHandle;
+   };
+   for (const bool primary : {false, true}) {
+    auto observed = std::make_shared<CheckoutFailure>();
+    observe_failure = [&](std::exception_ptr error) { std::call_once(observed->reported, [&] { observed->first = error; }); };
+    auto model = construct();
+    auto& lanes = TrainingPreparationTestAccess::lanes(*model);
+    TrainingPreparationTestAccess::before_count(lanes, [&](std::size_t lane) {
+     if (lane) return;
+     observed->lane = tc::getCurrentCUDAStream(tc::checked_device_index(device)).stream();
+     fault = observed;
+     if (primary) throw std::runtime_error("training target count publication failed");
+    });
+    bool failed = false;
+    try {
+     (void)model->attempt();
+    } catch (...) { failed = true; }
+    require(failed && observed->first, "failed pixel checkout did not reach the training session");
+    require(observed->calls == 1 && observed->recorded != nullptr, "training pixel checkout did not record its consumer exactly once");
+    require((observed->lane == observed->recorded) == primary, "training checkout used the wrong final augmentation stream");
+    try {
+     std::rethrow_exception(observed->first);
+    } catch (const mmltk::backend::ml::runtime::CudaOperationError& error) {
+     require(!primary && error.status() == cudaErrorInvalidResourceHandle, "training release lost its CUDA status");
+    } catch (const mmltk::frameworks::gpu::CudaError& error) {
+     require(!primary && error.status() == cudaErrorInvalidResourceHandle, "blocked training checkout lost the first physical release failure");
+    } catch (const std::runtime_error& error) {
+     require(primary && std::string_view(error.what()) == "training target count publication failed", "secondary release failure replaced the primary worker error");
+    }
+   }
+   observe_failure = {};
+   record_consumer = &cudaEventRecord;
   }
   if (!distributed.enabled && !grouped && preset.empty()) {
    // Inject a real nonfinite gradient before the reducer hook. A skipped AMP

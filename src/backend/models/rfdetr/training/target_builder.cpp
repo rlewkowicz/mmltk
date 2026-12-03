@@ -14,6 +14,7 @@
 #include <exception>
 #include <filesystem>
 #include <limits>
+#include <optional>
 #include <stdexcept>
 #include <string>
 #include <string_view>
@@ -549,29 +550,6 @@ void TargetConsumerLease::handoff() {
  if (scratch_ == nullptr || handed_off_) { return; }
  scratch_->handoff_pending_copy_to_current_stream(device_id_, slot_);
  handed_off_ = true;
-}
-LoaderBatchGuard::LoaderBatchGuard(mmltk::backend::data::DatasetLoader& loader, const mmltk::backend::data::Batch& batch) noexcept : loader_(&loader), batch_(batch) {}
-void LoaderBatchGuard::handoff(int device_id) {
- auto* stream = torch_cuda::current_torch_cuda_stream_object(torch_cuda::checked_device_index(device_id)).stream();
- loader_->handoff_batch(batch_, stream);
- consumer_stream_ = stream;
-}
-LoaderBatchGuard::~LoaderBatchGuard() noexcept {
- try {
-  release();
- } catch (const std::exception& ex) {
-  log_target_builder_destruction_failure("failed to release dataset batch", ex.what());
-  std::terminate();
- } catch (...) {
-  log_target_builder_destruction_failure("failed to release dataset batch", "unknown exception");
-  std::terminate();
- }
-}
-void LoaderBatchGuard::release() {
- if (loader_ == nullptr) { return; }
- if (consumer_stream_) loader_->release_batch(batch_, *consumer_stream_);
- else loader_->release_batch(batch_);
- loader_ = nullptr;
 }
 torch::Tensor make_size_tensor(int64_t batch_size, int64_t image_height, int64_t image_width, const torch::Device& device) {
  auto sizes = torch::empty({batch_size, 2}, torch::TensorOptions().dtype(torch::kInt64).device(device));

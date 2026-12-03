@@ -6,6 +6,7 @@
 #include "src/backend/models/rfdetr/contract/preset_catalog.h"
 #include "src/backend/models/rfdetr/core/detection_ops.h"
 #include "src/backend/models/rfdetr/core/model.h"
+#include "src/backend/models/rfdetr/core/dataset_batch_lease.h"
 #include "src/backend/models/rfdetr/core/sample_output.h"
 #include "src/frameworks/gpu/image/image_buffer.h"
 #include "src/backend/models/rfdetr/core/keypoint_layout.h"
@@ -225,13 +226,6 @@ TEST_CASE("Training validation owns independent capacity and versioned immutable
    CHECK(checked_out.annotation_views == nullptr);
    CHECK_THROWS_AS(validation.admit_lane(), std::logic_error);
   }
-  inputs.begin_epoch();
-  REQUIRE(inputs.next_batch(checked_out));
-  {
-   LoaderBatchGuard guard(inputs, checked_out);
-   CHECK_THROWS_WITH(guard.handoff(std::numeric_limits<int>::max()), "device id exceeds c10::DeviceIndex range");
-  }
-  inputs.begin_epoch();
   {
    namespace gpu = mmltk::frameworks::gpu;
    gpu::DeviceContext context(0, gpu::cuda_image_copy_backend(), gpu::DeviceContextMode::PrimaryInterop);
@@ -243,10 +237,24 @@ TEST_CASE("Training validation owns independent capacity and versioned immutable
    TrainingGradientReducer reducer(group, 0, c10::cuda::getCurrentCUDAStream(0), {leaf}, {parameter}, lanes.gradient_leaves());
    auto counts = std::make_shared<TrainingTargetCounts>(1, 1, 0, group);
    DetectionConfig detection;
-   REQUIRE(inputs.next_batch(checked_out));
-   auto result = lanes.enqueue(&training, inputs, checked_out, nullptr, 1, 1, 0, detection, std::numeric_limits<int>::max(), 0, 0, 0, 0, false, at::kFloat,
-    TrainingSupervisionRoute::Hungarian, counts, reducer, 0, {});
-   CHECK_THROWS_WITH(result.get(), "device id exceeds c10::DeviceIndex range");
+   for (bool submit : {false, true}) {
+    inputs.begin_epoch();
+    auto checkout = validation.loader_checkout();
+    REQUIRE(inputs.next_batch(checked_out));
+    checkout.Adopt(checked_out);
+    const auto enqueue = [&] {
+     return lanes.enqueue(std::move(checkout), nullptr, 1, 1, 0, detection, std::numeric_limits<int>::max(), 0, 0, 0, 0, false, at::kFloat,
+      TrainingSupervisionRoute::Hungarian, counts, reducer, submit ? 0 : 1, {});
+    };
+    if (submit) {
+     auto result = enqueue();
+     CHECK_THROWS_WITH(result.get(), "device id exceeds c10::DeviceIndex range");
+    } else {
+     CHECK_THROWS_AS(enqueue(), std::out_of_range);
+    }
+    CHECK_NOTHROW(checkout.Release());
+    CHECK_THROWS(inputs.release_batch(checked_out));
+   }
   }
   inputs.begin_epoch();
   std::vector<PredictionBatchMetadata> metadata;

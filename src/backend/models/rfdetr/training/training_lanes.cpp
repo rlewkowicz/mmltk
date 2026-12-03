@@ -1,6 +1,12 @@
 #include "detail/training_step.h"
 #include "src/backend/ml/cuda/torch_cuda_utils.h"
 #include "detail/training_lanes.h"
+#include "detail/training_data_plan.h"
+#include "detail/target_builder_private.h"
+#include "detail/gpu_augment_private.h"
+#include "src/backend/models/rfdetr/core/dataset_batch_lease.h"
+#include <deque>
+#include <limits>
 #include "src/backend/models/rfdetr/core/detection_ops.h"
 #include "src/backend/models/rfdetr/core/detail/matcher_workspace.h"
 #include "src/frameworks/gpu/cuda/cuda_priority.h"
@@ -398,24 +404,30 @@ void TrainingLanes::discard_prepared() {
   lane.input.prepared.reset();
  }
 }
-std::future<TrainLaneResult> TrainingLanes::enqueue(RuntimeContext* runtime, mmltk::backend::data::DatasetLoader& loader, const mmltk::backend::data::Batch& batch,
+std::future<TrainLaneResult> TrainingLanes::enqueue(DatasetBatchLease checkout,
  const mmltk::backend::ml::cuda::CudaEventPool::Lease* params_ready, std::size_t admitted_microbatches, double gradient_scale, size_t parameter_version, const DetectionConfig& detection_config,
  int device_id, std::uint64_t seed, int epoch, int rank, std::uint64_t augmentation_sequence, bool amp_enabled, at::ScalarType autocast_dtype, TrainingSupervisionRoute route,
  std::shared_ptr<TrainingTargetCounts> normalizer, TrainingGradientReducer& reducer, std::size_t lane_index, std::span<const TrainingDonorDescriptor> donors) {
  auto& lane = impl_->lanes.at(lane_index);
- if (impl_->prepared_schedule) require_prepared_batch(batch, lane_index, epoch, rank, augmentation_sequence);
+ auto& loader = *impl_->loader;
+ const auto& admitted_batch = checkout.batch(loader);
+ if (impl_->prepared_schedule) require_prepared_batch(admitted_batch, lane_index, epoch, rank, augmentation_sequence);
  std::unique_lock reservation(lane.input);
  if (!lane.input.prepared) lane.input.donors.assign(donors.begin(), donors.end());
  auto& lane_pool = *impl_->pool;
- auto submitted = lane_pool.enqueue([this, failure = impl_->failure, runtime, &loader, &lane, batch, params_ready, admitted_microbatches, gradient_scale, parameter_version, &detection_config, device_id, seed, epoch,
-                           rank, augmentation_sequence, amp_enabled, autocast_dtype, route, normalizer = std::move(normalizer), &reducer, lane_index, reservation = std::move(reservation)]() mutable {
+ auto submitted = lane_pool.enqueue([this, failure = impl_->failure, runtime = impl_->runtime, &loader, &lane, submitted_checkout = std::move(checkout), params_ready, admitted_microbatches,
+                                     gradient_scale, parameter_version, &detection_config, device_id, seed, epoch, rank, augmentation_sequence, amp_enabled, autocast_dtype, route,
+                                     normalizer = std::move(normalizer), &reducer, lane_index, reservation = std::move(reservation)]() mutable {
+  // The packaged callable can outlive its invocation. Keep the checkout on
+  // the worker stack through first-error publication and release it on return.
+  auto lease = std::move(submitted_checkout);
   try {
    auto scratch = std::move(reservation);
-   LoaderBatchGuard batch_guard(loader, batch);
+   const auto& batch = lease.batch(loader);
    ScopedRuntimeContext worker_scope(runtime, lane_index + 1);
    torch_cuda::TorchCudaDeviceGuard device_guard(torch_cuda::checked_device_index(device_id));
    torch_cuda::TorchCudaStreamGuard stream_guard(lane.stream);
-   batch_guard.handoff(device_id);
+   lease.Handoff(reinterpret_cast<std::uintptr_t>(lane.stream.stream()));
    if (!lane.input.prepared) prepare_training_input(lane, loader, batch, seed, epoch, rank, augmentation_sequence, detection_config.include_masks);
    auto prepared = std::move(*lane.input.prepared);
    lane.input.prepared.reset();
@@ -429,9 +441,9 @@ std::future<TrainLaneResult> TrainingLanes::enqueue(RuntimeContext* runtime, mml
    const auto target_count = prepared_target_count(prepared);
    if (before_count_publication_) before_count_publication_(lane_index);
    normalizer->publish(lane_index, target_count);
-   batch_guard.set_consumer_stream(lane.input.augmenter->prepare_batch_consumer());
+   lease.AdoptOrderedConsumer(reinterpret_cast<std::uintptr_t>(lane.input.augmenter->prepare_batch_consumer()));
    static_cast<void>(lane.input.augmenter->finish_batch(batch));
-   batch_guard.release();
+   lease.Release();
    if (!lane.model) { throw std::runtime_error("parallel RF-DETR train lane is missing its model replica"); }
    if (lane.synced_parameter_version != parameter_version) {
     if (params_ready) { params_ready->wait(reinterpret_cast<std::uintptr_t>(lane.stream.stream()), "wait for parallel train parameter readiness"); }

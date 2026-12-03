@@ -24,7 +24,7 @@ public:
  }
  void Adopt(mmltk::backend::data::Batch batch) noexcept {
   if (active_ || !loader_) std::terminate();
-  batch_ = batch;
+  batch_ = std::move(batch);
   active_ = true;
  }
  void Handoff(std::uintptr_t stream) {
@@ -32,6 +32,15 @@ public:
   loader_->handoff_batch(batch_, reinterpret_cast<void*>(stream));
   // Even stream zero is a consumer once its producer dependency is established.
   stream_ = stream;
+ }
+ // The augmenter has already ordered this stream after the original consumer.
+ void AdoptOrderedConsumer(std::uintptr_t stream) {
+  if (!active_ || !stream_) throw std::logic_error("dataset batch has no producer handoff");
+  stream_ = stream;
+ }
+ [[nodiscard]] const mmltk::backend::data::Batch& batch(const mmltk::backend::data::DatasetLoader& loader) const {
+  if (!active_ || loader_.get() != &loader) throw std::logic_error("dataset checkout does not belong to the admitted loader");
+  return batch_;
  }
  void StopWorkers() {
   if (loader_) loader_->stop_workers();
@@ -43,6 +52,9 @@ public:
    } catch (...) {}
   }
  }
+ DatasetBatchLease(DatasetBatchLease&& other) noexcept
+     : retirement_(std::move(other.retirement_)), retirement_lease_(std::move(other.retirement_lease_)), loader_(std::move(other.loader_)),
+       batch_(std::move(other.batch_)), stream_(std::exchange(other.stream_, std::nullopt)), active_(std::exchange(other.active_, false)) {}
  DatasetBatchLease(const DatasetBatchLease&) = delete;
  DatasetBatchLease& operator=(const DatasetBatchLease&) = delete;
  void Release() {

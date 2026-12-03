@@ -104,8 +104,9 @@ struct DatasetLoader::Impl {
  size_t submitted = 0, consumed = 0;
  uint64_t next_lease = 1;
  bool epoch = false, stopping = false, resetting = false;
- std::exception_ptr failure;
+ std::exception_ptr failure, release_failure;
  std::mutex mutex;
+ std::once_flag workers_stopped;
  std::condition_variable changed;
  void check_failure() const {
   if (failure) std::rethrow_exception(failure);
@@ -207,15 +208,24 @@ struct DatasetLoader::Impl {
  void release(const Batch& batch, void* consumer_stream, const bool has_consumer) {
   std::lock_guard lock(mutex);
   auto& slot = require(batch, "release_batch");
-  if (has_consumer && stopping) {
-   mmltk::frameworks::gpu::CudaDeviceScope scope(config.device_id);
-   mmltk::frameworks::gpu::ensure_cuda_ok(scope.status(), "stopped dataset device binding");
-   const auto settled = cudaStreamSynchronize(reinterpret_cast<cudaStream_t>(consumer_stream));
-   mmltk::frameworks::gpu::ensure_cuda_ok(scope.Finalize(), "stopped dataset caller restoration");
-   mmltk::frameworks::gpu::ensure_cuda_ok(settled, "stopped dataset consumer completion");
-  } else if (has_consumer) {
-   stream->release(batch.slot_index, consumer_stream, {.context = this, .complete = consumer_complete});
-   slot.consumer_pending = true;
+  try {
+   if (has_consumer && stopping) {
+    mmltk::frameworks::gpu::CudaDeviceScope scope(config.device_id);
+    mmltk::frameworks::gpu::ensure_cuda_ok(scope.status(), "stopped dataset device binding");
+    const auto settled = cudaStreamSynchronize(reinterpret_cast<cudaStream_t>(consumer_stream));
+    mmltk::frameworks::gpu::ensure_cuda_ok(scope.Finalize(), "stopped dataset caller restoration");
+    mmltk::frameworks::gpu::ensure_cuda_ok(settled, "stopped dataset consumer completion");
+   } else if (has_consumer) {
+    stream->release(batch.slot_index, consumer_stream, {.context = this, .complete = consumer_complete});
+    slot.consumer_pending = true;
+   }
+  } catch (...) {
+   // Keep this checkout intact. Publish the physical failure under the same
+   // mutex used for admission, before another waiter can take a ready slot.
+   if (!release_failure) release_failure = std::current_exception();
+   if (!failure) failure = release_failure;
+   changed.notify_all();
+   throw;
   }
   slot.state = State::Released;
   if (!failure && !stopping && !resetting) {
@@ -302,7 +312,7 @@ void DatasetLoader::stop_workers() {
   impl_->stopping = true;
  }
  impl_->changed.notify_all();
- impl_->stream->stop_workers();
+ std::call_once(impl_->workers_stopped, [this] { impl_->stream->stop_workers(); });
 }
 DatasetLoader::~DatasetLoader() {
  {
@@ -369,23 +379,23 @@ Batch DatasetLoader::describe_batch(const DatasetIndexSchedule& schedule, std::s
  };
 }
 bool DatasetLoader::next_batch(Batch& out, std::stop_token stop) {
- if (stop.stop_requested()) return false;
  const auto wake = [this] {
   std::lock_guard lock(impl_->mutex);
   impl_->changed.notify_all();
  };
  std::optional<std::stop_callback<decltype(wake)>> cancellation;
  if (stop.stop_possible()) cancellation.emplace(stop, wake);
- {
-  std::lock_guard lock(impl_->mutex);
-  if (impl_->stopping) return false;
- }
- if (!impl_->epoch) begin_epoch();
  std::unique_lock lock(impl_->mutex);
  for (;;) {
-  if (impl_->stopping) return false;
-  impl_->check_failure();
-  if (stop.stop_requested()) return false;
+  if (impl_->release_failure) std::rethrow_exception(impl_->release_failure);
+  if (impl_->stopping || stop.stop_requested()) return false;
+  if (impl_->failure) std::rethrow_exception(impl_->failure);
+  if (!impl_->epoch) {
+   lock.unlock();
+   begin_epoch();
+   lock.lock();
+   continue;
+  }
   if (impl_->consumed == impl_->batch_count) return false;
   if (impl_->consumed == impl_->submitted) {
    impl_->changed.wait(lock);

@@ -68,6 +68,8 @@
 #include <utility>
 #include <vector>
 #include <filesystem>
+#include <future>
+#include <chrono>
 #include <fstream>
 #include <string>
 #include <string_view>
@@ -1698,21 +1700,25 @@ TEST_CASE("compiled prediction batch unwind closes shared source custody without
   .loading = data::data_loading_options(true)
  };
  enum class Release { Success, Status, DriverException };
- enum class Handoff { None, Rejected, Default, Lane };
+ enum class Handoff { None, Rejected, Default, Lane, LaneToDefault, DefaultToLane };
  for (const auto [handoff, failure] : std::array{
        std::pair{Handoff::None, Release::Success}, std::pair{Handoff::Rejected, Release::Success},
        std::pair{Handoff::Lane, Release::Success}, std::pair{Handoff::Default, Release::Success},
-       std::pair{Handoff::Default, Release::Status}, std::pair{Handoff::Lane, Release::DriverException}})
+       std::pair{Handoff::Default, Release::Status}, std::pair{Handoff::Lane, Release::DriverException},
+       std::pair{Handoff::LaneToDefault, Release::Status}, std::pair{Handoff::DefaultToLane, Release::Success}})
   for (const bool explicit_release : {false, true}) {
    CAPTURE(handoff, failure, explicit_release);
    const auto expected_status = failure == Release::Status ? cudaErrorInvalidResourceHandle : failure == Release::DriverException ? cudaErrorUnknown : cudaSuccess;
    const bool unsafe = expected_status != cudaSuccess;
    auto authority = std::make_shared<gpu::TerminalCudaRetirementOwner>(rfdetr::DatasetBatchLease::kSourceRetirementCapacity);
    static thread_local std::optional<cudaStream_t> recorded_consumer;
+   static thread_local unsigned records;
+   records = 0;
    static thread_local Release release;
    release = failure;
    recorded_consumer.reset();
    const auto record = +[](cudaEvent_t event, cudaStream_t value) -> cudaError_t {
+    ++records;
     recorded_consumer = value;
     if (release == Release::DriverException) throw std::runtime_error("compiled driver restoration failure");
     const auto recorded = cudaEventRecord(event, value);
@@ -1749,33 +1755,43 @@ TEST_CASE("compiled prediction batch unwind closes shared source custody without
       CHECK(std::string_view(error.what()).contains("compiled image consumer handoff"));
      }
      CHECK_FALSE(rejected_batch_handoff.has_value());
-    } else if (handoff != Handoff::None)
-     transaction.Handoff(handoff == Handoff::Default ? 0U : reinterpret_cast<std::uintptr_t>(stream));
+    } else if (handoff != Handoff::None) {
+     const auto first = handoff == Handoff::Default || handoff == Handoff::DefaultToLane ? nullptr : stream;
+     transaction.Handoff(reinterpret_cast<std::uintptr_t>(first));
+     if (handoff == Handoff::DefaultToLane || handoff == Handoff::LaneToDefault) {
+      REQUIRE(cudaStreamSynchronize(first) == cudaSuccess);
+      transaction.AdoptOrderedConsumer(handoff == Handoff::LaneToDefault ? 0U : reinterpret_cast<std::uintptr_t>(stream));
+     }
+    }
+    auto checkout = std::move(transaction);
+    CHECK_NOTHROW(transaction.Release());
+    CHECK(checkout.batch(*loader).lease_id == batch.lease_id);
+    if (producer_only) CHECK_THROWS_AS(checkout.AdoptOrderedConsumer(0), std::logic_error);
     if (explicit_release) {
      if (unsafe) {
       try {
-       transaction.Release();
+       checkout.Release();
        FAIL("unsettled consumer returned successfully");
       } catch (const mmltk::backend::ml::runtime::CudaOperationError& error) {
        CHECK(error.status() == expected_status);
        CHECK(std::string_view(error.what()).contains(failure == Release::Status ? "compiled image completion event" : "compiled driver restoration failure"));
       }
      } else
-      transaction.Release();
-     CHECK_NOTHROW(transaction.Release());
+      checkout.Release();
+     CHECK_NOTHROW(checkout.Release());
     }
     throw PrimaryFailure{};
    } catch (const PrimaryFailure&) { primary_preserved = true; }
    REQUIRE(primary_preserved);
-   if (handoff == Handoff::Lane || handoff == Handoff::Default) {
+   CHECK(records == (producer_only ? 0U : 1U));
+   if (!producer_only) {
     REQUIRE(recorded_consumer.has_value());
-    CHECK(*recorded_consumer == (handoff == Handoff::Default ? nullptr : stream));
+    CHECK(*recorded_consumer == (handoff == Handoff::Default || handoff == Handoff::LaneToDefault ? nullptr : stream));
    } else
     CHECK_FALSE(recorded_consumer.has_value());
    mmltk::frameworks::gpu::test_support::check_terminal_occupancy(*authority, unsafe);
    CHECK(authority->fact().first_failure == expected_status);
    CHECK(authority->fact().reservations == 1U);         // exact compiled stream still belongs to loader
-   if (unsafe) CHECK_FALSE(loader->next_batch(batch));  // failed release stopped/joined the live source
    if (producer_only) {
     data::Batch next;
     REQUIRE(loader->next_batch(next));
@@ -1785,8 +1801,17 @@ TEST_CASE("compiled prediction batch unwind closes shared source custody without
     loader->wait_batch(next);
     loader->release_batch(next);
    }
-   loader->stop_workers();                              // idempotent after failed cleanup; settles normal asynchronous release
-   CHECK_FALSE(loader->next_batch(batch));
+   loader->stop_workers();  // Idempotent after failed cleanup.
+   if (failure == Release::Status) {
+    try {
+     (void)loader->next_batch(batch);
+     FAIL("stopped source lost its physical CUDA failure");
+    } catch (const gpu::CudaError& error) { CHECK(error.status() == expected_status); }
+   } else if (failure == Release::DriverException) {
+    CHECK_THROWS_WITH(loader->next_batch(batch), "compiled driver restoration failure");
+   } else {
+    CHECK_FALSE(loader->next_batch(batch));
+   }
    loader.reset();
    CHECK(exact_loader.expired() == !unsafe);
    if (unsafe) {
@@ -1801,6 +1826,57 @@ TEST_CASE("compiled prediction batch unwind closes shared source custody without
     data::DatasetLoader restarted(loading, authority);
    }
   }
+ // Both workers own a reservation before either discovers that its consumer
+ // cannot settle. Either record or the stopped-stream synchronization can fail.
+ {
+  auto authority = std::make_shared<gpu::TerminalCudaRetirementOwner>(2U);
+  static thread_local unsigned records;
+  auto loader = std::make_shared<data::DatasetLoader>(loading, nullptr, +[](cudaEvent_t, cudaStream_t) {
+   ++records;
+   return cudaErrorInvalidResourceHandle;
+  });
+  const std::weak_ptr exact_loader = loader;
+  const std::weak_ptr mapping = loader->compiled_source();
+  mmltk::testsupport::TestGate release("concurrent dataset checkout retirement");
+  std::vector<std::future<std::pair<int, unsigned>>> workers;
+  workers.reserve(2);
+  const mmltk::testsupport::ScopedTestCleanup unblock([&] { release.Release(); });
+  for (unsigned lane = 0; lane < 2; ++lane) {
+   rfdetr::DatasetBatchLease checkout(loader, authority);
+   data::Batch batch;
+   REQUIRE(loader->next_batch(batch));
+   checkout.Adopt(batch);
+   checkout.Handoff(reinterpret_cast<std::uintptr_t>(stream));
+   workers.push_back(std::async(std::launch::async, [lease = std::move(checkout), gate = release.receipt(), stream]() mutable {
+    auto local = std::move(lease);
+    records = 0;
+    NativeInstallationFault stopped{stream, cudaSuccess, cudaErrorInvalidResourceHandle, true};
+    NativeInstallationFault::active = &stopped;
+    const mmltk::testsupport::ScopedTestCleanup clear([] { NativeInstallationFault::active = nullptr; });
+    gate.ArriveAndWait();
+    int status = cudaSuccess;
+    try {
+     local.Release();
+    } catch (const mmltk::backend::ml::runtime::CudaOperationError& error) { status = error.status(); }
+    local.Release();
+    return std::pair{status, records + stopped.synchronizations};
+   }));
+  }
+  mmltk::testsupport::AwaitedTestGate ready(release, std::chrono::seconds{2}, 2);
+  REQUIRE(cudaStreamSynchronize(stream) == cudaSuccess);
+  REQUIRE(authority->fact().reservations == 2U);
+  release.Release();
+  for (auto& worker : workers) {
+   const auto [status, calls] = mmltk::testsupport::await_test_future(worker, "concurrent terminal loader cleanup");
+   CHECK(status == cudaErrorInvalidResourceHandle);
+   CHECK(calls == 1U);
+  }
+  CHECK(authority->fact().occupancy == 2U);
+  CHECK(authority->fact().reservations == 0U);
+  loader.reset();
+  CHECK_FALSE(exact_loader.expired());
+  CHECK_FALSE(mapping.expired());
+ }
 }
 TEST_CASE("ONNX metadata survives simplification and same-path prediction rebind", "[model][rfdetr][layout][gpu]") {
  namespace catalog = mmltk::backend::data::catalog;

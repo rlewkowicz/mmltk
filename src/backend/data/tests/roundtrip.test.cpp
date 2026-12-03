@@ -1045,25 +1045,51 @@ void exercise_roundtrip_transport(const FixtureSpec& fixture, const bool h2d, cu
  REQUIRE(sharded_seen.size() == static_cast<size_t>(NUM_IMAGES));
  for (uint32_t i = 0; i < static_cast<uint32_t>(sharded_seen.size()); ++i) { REQUIRE(sharded_seen[i] == i); }
  printf("Batch sharding: %zu images across %u shards\n", sharded_seen.size(), shard0_cfg.batch_shard_count);
- {
+ for (const bool block_next : {false, true}) {
   auto failed_config = direct_cfg;
-  failed_config.batch_size = static_cast<std::size_t>(NUM_IMAGES) + 1U;
-  failed_config.prefetch_factor = 8;
-  DatasetLoader failed(failed_config, {}, +[](cudaEvent_t, cudaStream_t) { return cudaErrorUnknown; });
+  failed_config.batch_size = block_next ? static_cast<std::size_t>(NUM_IMAGES) - 1U : static_cast<std::size_t>(NUM_IMAGES) + 1U;
+  failed_config.prefetch_factor = block_next ? 1 : 8;
+  DatasetLoader failed(failed_config, {}, +[](cudaEvent_t, cudaStream_t) { return cudaErrorInvalidResourceHandle; });
   Batch retained{};
   REQUIRE(failed.next_batch(retained));
+  std::stop_source cancel;
+  std::promise<void> entered;
+  std::future<bool> waiting;
   const mmltk::testsupport::ScopedTestCleanup release_retained([&] {
+   cancel.request_stop();
    failed.stop_workers();
    failed.release_batch(retained, compute_stream);
   });
   failed.wait_batch(retained);
   failed.handoff_batch(retained, compute_stream);
-  REQUIRE_THROWS(failed.release_batch(retained, compute_stream));
-  CHECK(retained.image_capacity_bytes == static_cast<std::size_t>(NUM_IMAGES) * IMAGE_STRIDE);
+  if (block_next) {
+   waiting = std::async(std::launch::async, [&] {
+    Batch next;
+    entered.set_value();
+    return failed.next_batch(next, cancel.get_token());
+   });
+   mmltk::testsupport::await_test_promise(entered, "checkout waiting behind retained slot");
+   CHECK(waiting.wait_for(std::chrono::seconds{0}) == std::future_status::timeout);
+  }
+  const auto physical_status = [](auto&& operation) {
+   try {
+    operation();
+    return cudaSuccess;
+   } catch (const mmltk::frameworks::gpu::CudaError& error) { return error.status(); }
+  };
+  REQUIRE(physical_status([&] { failed.release_batch(retained, compute_stream); }) == cudaErrorInvalidResourceHandle);
+  if (block_next) CHECK(physical_status([&] { mmltk::testsupport::await_test_future(waiting, "failed checkout wakes blocked acquisition"); }) == cudaErrorInvalidResourceHandle);
+  const auto images = std::min(failed_config.batch_size, static_cast<std::size_t>(NUM_IMAGES));
+  CHECK(retained.image_capacity_bytes == images * IMAGE_STRIDE);
   CHECK_FALSE(retained.image_custody.expired());
-  CHECK(failed.host_images(retained).size() == static_cast<std::size_t>(NUM_IMAGES) * STRIDE_FLOATS);
-  // A refused event record retains the lease; stopped release settles the
-  // exact consumer stream before returning that same slot's custody.
+  CHECK(failed.host_images(retained).size() == images * STRIDE_FLOATS);
+  cancel.request_stop();
+  CHECK(physical_status([&] { (void)failed.next_batch(batch, cancel.get_token()); }) == cudaErrorInvalidResourceHandle);
+  // Stopping permits exact stream settlement of the retained checkout. A new
+  // acquisition still observes the failure that first closed admission.
+  failed.stop_workers();
+  CHECK(physical_status([&] { (void)failed.next_batch(batch); }) == cudaErrorInvalidResourceHandle);
+  CHECK(physical_status([&] { (void)failed.next_batch(batch, cancel.get_token()); }) == cudaErrorInvalidResourceHandle);
  }
  DatasetLoader::Config partial_cfg = direct_cfg;
  partial_cfg.batch_size = 7U;
@@ -1072,10 +1098,15 @@ void exercise_roundtrip_transport(const FixtureSpec& fixture, const bool h2d, cu
  while (partial_loader.next_batch(batch)) {
   batch_sizes.push_back(batch.num_images);
   REQUIRE_THROWS(partial_loader.begin_epoch());
+  auto stale = batch;
+  --stale.lease_id;
+  CHECK_THROWS(partial_loader.release_batch(stale, compute_stream));
+  CHECK_THROWS(direct_loader.release_batch(batch, compute_stream));
   partial_loader.release_batch(batch);
   REQUIRE_THROWS(partial_loader.release_batch(batch));
  }
  partial_loader.synchronize();
+ CHECK_FALSE(direct_loader.next_batch(batch));
  REQUIRE(batch_sizes == std::vector<std::size_t>{7U, 7U, 6U});
  partial_cfg.drop_last = true;
  DatasetLoader dropped_loader(partial_cfg);
@@ -1698,6 +1729,13 @@ TEST_CASE("a malformed first pixel locator settles every batch request", "[backe
  SECTION("automatic epoch admission") { require_failed_batch(); }
  require_failed_batch();
  CHECK(source->image_pixels(1)[0] == marker);
+ std::stop_source cancelled;
+ cancelled.request_stop();
+ Batch stopped;
+ CHECK_FALSE(loader.next_batch(stopped, cancelled.get_token()));
+ loader.stop_workers();
+ CHECK_FALSE(loader.next_batch(stopped));
+ CHECK_FALSE(loader.next_batch(stopped, cancelled.get_token()));
 }
 TEST_CASE("compiled opening trusts recorded sample metadata and payloads", "[backend][data][roundtrip][admission]") {
  mmltk::testsupport::ScopedTempDir root("compiled-trusted-metadata");

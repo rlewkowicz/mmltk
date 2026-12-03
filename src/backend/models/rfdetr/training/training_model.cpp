@@ -12,6 +12,9 @@
 #include "detail/training_artifact.h"
 #include "src/backend/ml/cuda/torch_cuda_utils.h"
 #include "src/backend/models/rfdetr/core/class_layout.h"
+#include "src/backend/models/rfdetr/core/dataset_batch_lease.h"
+#include "src/frameworks/gpu/image/image_buffer.h"
+#include "src/frameworks/gpu/cuda/terminal_cuda_retirement_owner.h"
 #include "src/common/math/checked_arithmetic.h"
 #include <algorithm>
 #include <chrono>
@@ -19,6 +22,7 @@
 #include <limits>
 #include <utility>
 #include <stdexcept>
+#include <vector>
 import mmltk.common.logging.mmltk_logging;
 import mmltk.common.logging.profile_utils;
 namespace mmltk::backend::models::rfdetr {
@@ -60,6 +64,11 @@ struct TrainingModel::Impl final {
     if (options.recipe.optimizer == TrainOptimizerKind::Muon && options.fused_optimizer)
      logger.warn("rfdetr train runtime: model={} optimizer=muon ignores --fused-optimizer and runs with the eager backend only", shard.model_id);
    });
+  // Each physical lane can have one pixel checkout through worker submission.
+  if (rank_slice.count) {
+   checkout_retirement.reserve(lane_capacity);
+   for (int lane = 0; lane < lane_capacity; ++lane) checkout_retirement.push_back(std::make_shared<mmltk::frameworks::gpu::TerminalCudaRetirementOwner>(1U));
+  }
   options.fused_optimizer = precision.fused_optimizer;
   owner->train();
   for (auto& item : owner->named_parameters(true))
@@ -76,7 +85,7 @@ struct TrainingModel::Impl final {
  TrainRequest options;
  const TrainingShard& shard;
  RuntimeContext& runtime;
- std::unique_ptr<mmltk::backend::data::DatasetLoader> loader;
+ std::shared_ptr<mmltk::backend::data::DatasetLoader> loader;
  std::shared_ptr<NativeRfDetrModel> owner;
  const TrainingDataPlan& data_plan;
  std::shared_ptr<const TrainingEpochDraws> draws;
@@ -89,6 +98,7 @@ struct TrainingModel::Impl final {
  // microbatches. Unused per-model lanes would replicate whole model state.
  int lane_capacity;
  TrainingRankSlice rank_slice;
+ std::vector<std::shared_ptr<mmltk::frameworks::gpu::TerminalCudaRetirementOwner>> checkout_retirement;
  TrainingEventOwner events;
  OptimizerBuildResult optimizer_build;
  GradScaler scaler;
@@ -280,33 +290,29 @@ std::uint64_t TrainingModel::attempt() {
      const auto microbatch = p.cursor;
      auto augmentation = p.options.gpu_augmentation;
      if (p.epoch_policy.state().augmentation_disabled) augmentation.enabled = false;
-     mmltk::backend::data::Batch batch{};
-     try {
-      const bool uses_donors = augmentation.enabled && augmentation.copy_paste_probability > 0;
-      std::span<const TrainingDonorDescriptor> current_donors;
-      if (p.lanes->has_prepared())
-       p.lanes->await_preparation();
-      else if (uses_donors)
-       current_donors = p.donors.prepare_draw(*p.loader, *p.draws->schedule, p.rank_slice, microbatch, augmentation);
-      if (p.rank_slice.count) {
-       if (!p.loader->next_batch(batch)) throw std::runtime_error("global training plan ended before its admitted microbatch");
-       if (batch.num_images != p.rank_slice.count) throw std::runtime_error("rank batch differs from admitted slice");
-       wave.add(p.lanes->enqueue(&p.runtime, *p.loader, batch, &*ready, p.contributions, p.scaler.enabled() ? p.scaler.current_scale() : 1.0, p.parameter_version, p.detection, p.options.device_id,
-        p.shard.seed, p.epoch, p.distributed.rank, microbatch, p.precision.autocast_dtype != torch::kFloat32, p.precision.autocast_dtype, supervision_route(p.options.training_supervision), p.counts,
-        *p.reducer, lane, current_donors));
-       batch = {};  // The submitted worker now owns the checkout.
-      } else {
-       p.counts->publish(lane, 0);
-       p.reducer->contribute_empty();
-       p.metrics.accumulate_empty();
-      }
-      if (uses_donors) p.donors.commit();
-      p.clock->consume_microbatch();
-      ++p.cursor;
-     } catch (...) {
-      if (batch.owner) p.loader->release_batch(batch);
-      throw;
+     const bool uses_donors = augmentation.enabled && augmentation.copy_paste_probability > 0;
+     std::span<const TrainingDonorDescriptor> current_donors;
+     if (p.lanes->has_prepared())
+      p.lanes->await_preparation();
+     else if (uses_donors)
+      current_donors = p.donors.prepare_draw(*p.loader, *p.draws->schedule, p.rank_slice, microbatch, augmentation);
+     if (p.rank_slice.count) {
+      DatasetBatchLease checkout(p.loader, p.checkout_retirement[lane]);
+      mmltk::backend::data::Batch batch;
+      if (!p.loader->next_batch(batch)) throw std::runtime_error("global training plan ended before its admitted microbatch");
+      checkout.Adopt(std::move(batch));
+      if (checkout.batch(*p.loader).num_images != p.rank_slice.count) throw std::runtime_error("rank batch differs from admitted slice");
+      wave.add(p.lanes->enqueue(std::move(checkout), &*ready, p.contributions, p.scaler.enabled() ? p.scaler.current_scale() : 1.0, p.parameter_version, p.detection, p.options.device_id,
+       p.shard.seed, p.epoch, p.distributed.rank, microbatch, p.precision.autocast_dtype != torch::kFloat32, p.precision.autocast_dtype, supervision_route(p.options.training_supervision), p.counts,
+       *p.reducer, lane, current_donors));
+     } else {
+      p.counts->publish(lane, 0);
+      p.reducer->contribute_empty();
+      p.metrics.accumulate_empty();
      }
+     if (uses_donors) p.donors.commit();
+     p.clock->consume_microbatch();
+     ++p.cursor;
     }
     contributed += wave_size;
     // Every admitted job, including each count publisher, precedes the

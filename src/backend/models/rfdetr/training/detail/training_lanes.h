@@ -4,11 +4,10 @@
 #include "src/common/concurrency/worker_pool.h"
 #include <atomic>
 #include <cstddef>
-#include <deque>
+#include <cstdint>
 #include <exception>
 #include <future>
 #include <functional>
-#include <limits>
 #include <memory>
 #include <optional>
 #include <span>
@@ -24,10 +23,20 @@
 #include "training_ops_private.h"
 #include "training_scalar_packet.h"
 #include "training_gradient_reducer.h"
-#include "target_builder_private.h"
-#include "gpu_augment_private.h"
-#include "training_data_plan.h"
+namespace mmltk::backend::data {
+struct Batch;
+class DatasetLoader;
+struct DatasetIndexSchedule;
+}
+namespace mmltk::frameworks::gpu {
+class DeviceContext;
+}
 namespace mmltk::backend::models::rfdetr {
+class DatasetBatchLease;
+struct PreparedTargets;
+class TrainingDonorHistory;
+struct TrainingDonorDescriptor;
+struct TrainingRankSlice;
 namespace testsupport {
 struct TrainingPreparationTestAccess;
 }
@@ -92,7 +101,7 @@ public:
  [[nodiscard]] bool has_prepared() const noexcept;
  void discard_prepared();
  // CLEANUP-IGNORE: This API declaration repeats its out-of-line definition's parameter types, not implementation.
- std::future<TrainLaneResult> enqueue(RuntimeContext* runtime, mmltk::backend::data::DatasetLoader& loader, const mmltk::backend::data::Batch& batch,
+ std::future<TrainLaneResult> enqueue(DatasetBatchLease checkout,
   const mmltk::backend::ml::cuda::CudaEventPool::Lease* params_ready, std::size_t admitted_microbatches, double gradient_scale, size_t parameter_version, const DetectionConfig& detection_config,
   int device_id, std::uint64_t seed, int epoch, int rank, std::uint64_t augmentation_sequence, bool amp_enabled, at::ScalarType autocast_dtype, TrainingSupervisionRoute route,
   std::shared_ptr<TrainingTargetCounts> normalizer, TrainingGradientReducer& reducer, std::size_t lane_index, std::span<const TrainingDonorDescriptor> donors);
