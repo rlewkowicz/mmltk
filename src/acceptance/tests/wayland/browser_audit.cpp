@@ -25,6 +25,7 @@ extern "C" {
 #include <optional>
 #include <ranges>
 #include <set>
+#include <span>
 #include <string>
 #include <string_view>
 #include <tuple>
@@ -1116,7 +1117,7 @@ auto BrowserAudit::consume(const nlohmann::json& record) -> void {
    advanced_train_lanes = bounds;
   else if (field_detail == "validation-lanes")
    advanced_validation_lanes = bounds;
-  else if (!indexed("fixed-", advanced_fixed) && !indexed("effective-", advanced_effective) && !indexed("match-free-", advanced_match_free))
+  else if (!indexed("fixed-", advanced_fixed) && !indexed("effective-", advanced_effective) && !indexed("match-free-", advanced_match_free) && !indexed("augmentation-", advanced_augmentation))
    static_cast<void>(indexed("dn-", advanced_denoising));
  } else if (event == "integration.page_region") {
   const std::string control = record.value("control", "");
@@ -2053,7 +2054,7 @@ auto BrowserAudit::readiness_blocker() const -> std::string_view {
  const bool every_region = std::ranges::all_of(pages, [this, &page_prefix, &primary_action](const std::string_view page) {
   const std::string_view prefix = page_prefix(page);
   return std::ranges::all_of(regions,
-          [this, page](const std::string_view region) { return page_bounds.contains(std::string{page} + ":" + std::string{region}) == (page != "Live" || region != "workflow.diagnostics"); }) &&
+          [this, page](const std::string_view region) { return page_bounds.contains(std::string{page} + ":" + std::string{region}); }) &&
          page_bounds.contains(std::string{page} + ":" + primary_action(page)) && !page_bounds.contains(std::string{page} + ":" + prefix + ".status");
  });
  const bool primary_action_clearance = std::ranges::all_of(pages, [&page_bound, &primary_action](const std::string_view page) {
@@ -2083,12 +2084,12 @@ auto BrowserAudit::readiness_blocker() const -> std::string_view {
   }
   return true;
  }();
- const bool output_card_placement = std::ranges::all_of(std::array{"Train", "Validate", "Predict", "Export"}, [&page_bound, &page_prefix](const std::string_view page) {
-  const Bounds* const output = page_bound(page, std::string{page_prefix(page)} + ".card.output");
+ const bool sidebar_card_placement = std::ranges::all_of(std::array{"Train", "Validate", "Predict", "Export", "Live"}, [&page_bound, &page_prefix](const std::string_view page) {
+  const Bounds* const card = page_bound(page, std::string{page_prefix(page)} + (page == "Live" ? ".card.gpu" : ".card.output"));
   const Bounds* const diagnostics = page_bound(page, "workflow.diagnostics");
   const Bounds* const center = page_bound(page, "workflow.workspace_and_advanced");
-  return output && diagnostics && center && output->valid() && diagnostics->valid() && center->valid() && diagnostics->contains(*output) && std::abs(output->y - diagnostics->y) < 1.0 &&
-         std::abs(output->x - diagnostics->x - 10.0) < 1.0 && std::abs(output->width - diagnostics->width + 20.0) < 1.0 && diagnostics->x >= center->x + center->width - 1.0;
+  return card && diagnostics && center && card->valid() && diagnostics->valid() && center->valid() && diagnostics->contains(*card) && std::abs(card->y - diagnostics->y) < 1.0 &&
+         std::abs(card->x - diagnostics->x - 10.0) < 1.0 && std::abs(card->width - diagnostics->width + 20.0) < 1.0 && diagnostics->x >= center->x + center->width - 1.0;
  });
  const bool compile_progress_placement = compile_progress.valid() && compile_action.valid() && compile_progress.y + compile_progress.height <= compile_action.y + 1.0 &&
                                          compile_action.y - compile_progress.y - compile_progress.height <= 5.0;
@@ -2160,9 +2161,18 @@ auto BrowserAudit::readiness_blocker() const -> std::string_view {
  const std::array advanced_general{advanced_train_lanes, advanced_fixed[2], advanced_aggregate_batch};
  const std::array advanced_validation{advanced_fixed[1], advanced_validation_lanes, advanced_effective[1]};
  const std::array advanced_optimizer{advanced_fixed[4], advanced_fixed[5], advanced_fixed[6], advanced_fixed[7]};
+ const bool augmentation_composition = [&] {
+  const auto fields = std::span{advanced_augmentation};
+  for (std::size_t index = 0; index < fields.size(); index += 3U) {
+   const auto group = fields.subspan(index, std::min<std::size_t>(3U, fields.size() - index));
+   if (!aligned_grid(group) || std::abs(group.front().width - advanced_optimizer.front().width) >= 1.0 || (index > 0U && group.front().y < fields[index - 1U].y + fields[index - 1U].height - 1.0))
+    return false;
+  }
+  return true;
+ }();
  const bool advanced_composition =
   aligned_grid(advanced_batch) && aligned_grid(advanced_general) && aligned_grid(advanced_validation) && aligned_grid(advanced_optimizer) && aligned_grid(advanced_match_free) &&
-  aligned_grid(advanced_denoising) && std::abs(advanced_batch.front().width - advanced_general.front().width) < 1.0 &&
+  aligned_grid(advanced_denoising) && augmentation_composition && std::abs(advanced_batch.front().width - advanced_general.front().width) < 1.0 &&
   advanced_general.front().y >= advanced_batch.front().y + advanced_batch.front().height - 1.0 && std::abs(advanced_general.front().width - advanced_optimizer.front().width) < 1.0 &&
   std::abs(advanced_general.front().width - advanced_match_free.front().width) < 1.0 && std::abs(advanced_general.front().width - advanced_denoising.front().width) < 1.0 &&
   advanced_validation.front().y >= advanced_general.front().y + advanced_general.front().height - 1.0 &&
@@ -2221,7 +2231,7 @@ auto BrowserAudit::readiness_blocker() const -> std::string_view {
   bootstrap && fluent && uniform_primary && benchmark_purple && rendered_controls.contains(BENCHMARK_OVERRIDE) &&
    std::ranges::all_of(expected_primary, [this](const std::string_view id) { return shared_primary.contains(id) && rendered_controls.contains(id); }),
   "shell and style", every_region, "ordinary workflow regions", primary_action_clearance, "primary action clearance", primary_action_geometry, "primary action geometry", primary_card_gaps,
-  "primary card gaps match Export", output_card_placement, "Output cards at top of right column", reference_columns, "workflow column geometry", vertical_composition, "workflow vertical composition",
+  "primary card gaps match Export", sidebar_card_placement, "workflow output and Live GPU cards at top of right column", reference_columns, "workflow column geometry", vertical_composition, "workflow vertical composition",
   advanced_composition, "Advanced composition", advanced_compact, "Advanced compact controls", explore_integer_controls.size() == 5U && explore_integer_precision,
   "Explore integer editing and spinner suppression", explore_paste_restored, "Explore clipboard paste persistence and restoration", spinnerless_integer, "integer spinner suppression",
   spinnerless_floating, "floating spinner suppression", advanced_integer_persisted, "Advanced integer persistence", advanced_floating_persisted, "Advanced floating persistence",

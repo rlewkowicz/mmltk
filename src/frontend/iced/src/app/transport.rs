@@ -181,6 +181,7 @@ impl App {
             self.rebase_page(route);
         }
         self.workspace.bootstrap_components(&self.model);
+        self.refresh_live_devices();
         self.reconcile_explore_viewport();
         self.reconcile_presentation(true);
     }

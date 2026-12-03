@@ -14,7 +14,8 @@
 #include "src/backend/media/capture/status.h"
 #include "src/backend/imaging/visual_geometry.h"
 #include "src/backend/media/live/live_capture.h"
-#include "src/backend/media/capture/capture_session.h"
+#include "src/backend/media/capture/video_device_inventory.h"
+#include <filesystem>
 #include <memory>
 #include <optional>
 #include <stop_token>
@@ -41,14 +42,17 @@ using backend::media::live::LiveModelPhase;
 using backend::media::live::LiveModelState;
 using backend::media::live::LiveOutputGeometry;
 using backend::media::live::LiveSource;
-struct LiveStart final {
+struct LiveStart {
  LiveSource source = LiveSource::Screen;
  VisualExtent extent{};
  backend::media::capture::SourceRate rate_cap{};
 };
+struct LiveCaptureStart final : LiveStart {
+ std::string video_device_path;
+};
 struct LiveNativeConfiguration final {
  std::string screen_bus_address{};
- std::string capture_device{"/dev/video0"};
+ std::filesystem::path video_device_directory{"/dev"};
  mmltk::backend::media::capture::CaptureDeviceApi capture_api{};
  std::shared_ptr<void> capture_custody{};
  std::uint32_t capture_width = 1920U;
@@ -68,7 +72,8 @@ struct LiveStopResult final {
 class LiveAlgorithm : public mmltk::frameworks::gpu::SystemImageModel {
 public:
  ~LiveAlgorithm() override = default;
- virtual void Start(const LiveStart&, std::shared_ptr<const LiveAnalysisConfiguration>, std::stop_token) = 0;
+ void Start(const LiveCaptureStart&, std::shared_ptr<const LiveAnalysisConfiguration>, std::stop_token);
+ [[nodiscard]] const LiveStopResult& Stop() noexcept;
  virtual void SetRateCap(backend::media::capture::SourceRate) = 0;
  virtual void ConfigureModel(bool, backend::media::live::LiveDisplaySettings) = 0;
  virtual void RejectModel(std::uint64_t, std::string) = 0;
@@ -82,7 +87,17 @@ public:
  [[nodiscard]] virtual bool Capture(
   mmltk::frameworks::gpu::ImagePlaneView target, mmltk::frameworks::gpu::ImagePlaneView semantic, std::uintptr_t stream, mmltk::backend::media::live::LiveAnalysisProduct&, std::stop_token) = 0;
  virtual void RenderAnalysis(mmltk::frameworks::gpu::ImagePlaneView, std::uintptr_t, const mmltk::backend::media::live::LiveAnalysisProduct&, backend::media::live::LiveDisplaySettings) {}
- [[nodiscard]] virtual LiveStopResult Stop() noexcept = 0;
+protected:
+ virtual void OpenCapture(const LiveCaptureStart&, std::shared_ptr<const LiveAnalysisConfiguration>, std::stop_token) = 0;
+ [[nodiscard]] virtual LiveStopResult CloseCapture() noexcept = 0;
+ [[nodiscard]] virtual Release ReleaseReceiverResources() noexcept { return {}; }
+
+private:
+ void StopIngress() noexcept final;
+ [[nodiscard]] Release ReleaseResources() noexcept final;
+ bool capture_open_ = false;
+ LiveStopResult stopped_{};
+ bool stopped_by_retirement_ = false;
 };
 // A read retains the exact image allocation and its immutable native meaning.
 // The product cannot escape separately and cannot be recycled while this read lives.
@@ -138,8 +153,14 @@ struct[[= contracts::reflection::Event{contracts::reflection::EventDelivery::Cri
  LiveSnapshot snapshot{};
  MMLTK_MAX_BYTES(kVisualFailureByteCapacity) std::string detail;
 };
+struct[[= contracts::reflection::Event{contracts::reflection::EventDelivery::Critical}]] LiveVideoDevicesChanged final {
+ std::uint64_t revision{};
+ bool refreshing{};
+ backend::media::capture::VideoDeviceInventory inventory{};
+};
+using LiveRuntimeFactory = std::function<std::unique_ptr<mmltk::frameworks::gpu::SystemImageRuntime>(VisualDeviceSettings, const LiveNativeConfiguration&, std::shared_ptr<mmltk::frameworks::gpu::ImageProductRevisionSequence>)>;
 // CLEANUP-IGNORE: Live runtime construction, input endpoint, and source projection are independent canonical domain declarations.
-[[nodiscard]] VisualRuntimeFactory make_native_live_runtime_factory(VisualDeviceSettings, LiveNativeConfiguration = {});
+[[nodiscard]] std::unique_ptr<mmltk::frameworks::gpu::SystemImageRuntime> make_native_live_runtime(VisualDeviceSettings, const LiveNativeConfiguration&, std::shared_ptr<mmltk::frameworks::gpu::ImageProductRevisionSequence>);
 class LiveSystem final {
 public:
  [[= contracts::reflection::direct::InteractionEndpoint{}]] void Input(WorkspaceMouse);
@@ -147,9 +168,10 @@ public:
  void SettingsChanged() noexcept;
  using visual_source = VisualSourceProjection<LiveSnapshot, PresentationSourceKind::Live, mmltk::frameworks::reflection::member_path<&LiveSnapshot::frame>,
   mmltk::frameworks::reflection::member_path<&LiveSnapshot::revision>, LiveImageMetadata>;
- using event_type = std::variant<LiveFrameCompleted, LiveChanged, LiveFailed>;
- LiveSystem(VisualDeviceSettings, VisualRuntimeFactory, SystemEventSink<event_type> = {}, VisualDiagnosticSink = {}, SettingsSystem* = nullptr, ModelSystem* = nullptr);
+ using event_type = std::variant<LiveFrameCompleted, LiveChanged, LiveFailed, LiveVideoDevicesChanged>;
+ LiveSystem(VisualDeviceSettings, LiveRuntimeFactory, SystemEventSink<event_type> = {}, VisualDiagnosticSink = {}, SettingsSystem* = nullptr, ModelSystem* = nullptr, LiveNativeConfiguration = {});
  ~LiveSystem();
+ [[= contracts::reflection::direct::IntentEndpoint{}]] [[nodiscard]] LiveVideoDevicesChanged RefreshVideoDevices();
  [[= contracts::reflection::direct::IntentEndpoint{}]] [[nodiscard]] LiveSnapshot Start(LiveStart);
  [[= contracts::reflection::direct::IntentEndpoint{}]] [[nodiscard]] LiveSnapshot BeginCropEdit();
  [[= contracts::reflection::direct::IntentEndpoint{}]] [[nodiscard]] LiveSnapshot ApplyCrop(LiveCrop);
@@ -176,6 +198,7 @@ private:
  class Impl;
  std::unique_ptr<Impl> impl_;
 };
+MMLTK_REFLECT_FIELDS(LiveVideoDevicesChanged)
 MMLTK_REFLECT_FIELDS(LiveStart)
 MMLTK_REFLECT_FIELDS(LiveSnapshot)
 MMLTK_REFLECT_FIELDS(LiveImageMetadata)

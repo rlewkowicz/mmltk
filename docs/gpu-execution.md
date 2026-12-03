@@ -9,7 +9,7 @@ owns producer/raw/display inventories, redraw, and presentation settlement.
 
 ## Workflow device selection
 
-Train, Validate, Export, and Predict share the [GPU selector](gui-interaction.md#gpu-selection)
+Train, Validate, Export, Predict, and Live share the [GPU selector](gui-interaction.md#gpu-selection)
 and retain independent persisted choices:
 
 | Workflow | Setting |
@@ -18,6 +18,7 @@ and retain independent persisted choices:
 | Validate | `workflows.validate.request.device_id` |
 | Predict | `workflows.predict.request.device_id` |
 | Export | `workflows.export_state.device_id` |
+| Live | `workflows.live.request.device_id` |
 
 [CudaDeviceFact](../src/frameworks/gpu/cuda/device_inventory.h) supplies CUDA
 ordinal/name/total VRAM. Shell discovers process-visible inventory once;
@@ -35,8 +36,10 @@ weight/ONNX inspection remains reusable.
 
 Train preserves rank/device/NUMA order in child commands, including one remaining
 rank. Remote-provider requests retain their own policy. Desktop `--gpu`
-(`--device-id`) selects native visual execution, including Live capture transfers
-and inference. Firefox's graphics device follows the Wayland session.
+(`--device-id`) selects the desktop visual device. Live resolves GPU locality
+from its own saved ordinal at Start. Capture transfers, model acquisition,
+engine preparation, inference, and receiver buffers share that choice for the
+run. A GPU change takes effect on restart. Firefox's graphics device follows the Wayland session.
 [Workspace interoperability](#shared-workspace-interoperability)
 handles differing producer/receiver/graphics devices. [Training](rfdetr-training.md#logical-lanes-and-global-batch)
 owns DDP replication, per-GPU memory, logical lanes/batches, and physical capacity.

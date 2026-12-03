@@ -896,6 +896,10 @@ TEST_CASE("Live selection and display settings persist independently of Predict 
  auto settings = default_gui_settings_state();
  const auto defaults = snapshot_gui_settings(settings);
  auto& live = settings.workflows.live;
+ CHECK(live.request.device_id == 0);
+ CHECK(live.video_device_path == "/dev/video0");
+ live.request.device_id = 3;
+ live.video_device_path = "/dev/video72";
  CHECK_FALSE(live.enable_model);
  CHECK(live.engine == mmltk::backend::models::rfdetr::InferenceArtifactKind::Weights);
  live.rate_cap = {60000, 1001};

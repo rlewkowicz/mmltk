@@ -22,7 +22,16 @@ pub(crate) fn bootstrapped() -> ApplicationModel {
     let snapshots = crate::generated::application_snapshot_defaults()
         .expect("generated application defaults")
         .into_iter()
-        .map(|fact| fact.value)
+        .map(|mut fact| {
+            if let crate::generated::ApplicationSnapshot::Settings(settings) = &mut fact.value {
+                settings.cudadevices = vec![crate::generated::CudaDeviceFact {
+                    ordinal: 0,
+                    name: "Fixture GPU".into(),
+                    totalvram: 1 << 30,
+                }];
+            }
+            fact.value
+        })
         .collect();
     model
         .install_bootstrap(crate::generated::SCHEMA_FINGERPRINT, snapshots)

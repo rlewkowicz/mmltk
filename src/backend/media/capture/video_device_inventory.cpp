@@ -1,0 +1,91 @@
+#include "video_device_inventory.h"
+#include "src/common/io/scoped_fd.h"
+#include "src/common/types/utf8.h"
+#include <algorithm>
+#include <cerrno>
+#include <cstring>
+#include <fcntl.h>
+#include <linux/videodev2.h>
+#include <sys/ioctl.h>
+#include <string_view>
+#include <utility>
+namespace mmltk::backend::media::capture {
+namespace {
+int query(int fd, CaptureDeviceApi api, unsigned long operation, void* argument) {
+ int result;
+ do {
+  result = api.ioctl ? api.ioctl(api.context, fd, operation, argument) : ::ioctl(fd, operation, argument);
+ } while (result < 0 && errno == EINTR);
+ return result;
+}
+VideoDeviceAvailability failed_query(int error) {
+ return error == EACCES || error == EPERM ? VideoDeviceAvailability::PermissionDenied : VideoDeviceAvailability::Unavailable;
+}
+}  // namespace
+bool video_device_node(const std::filesystem::path& path, const std::filesystem::path& directory) {
+ const auto name = path.filename().string();
+ return path.parent_path() == directory && name.starts_with("video") && name.size() > 5 && name.find_first_not_of("0123456789", 5) == std::string::npos;
+}
+VideoDeviceFact inspect_video_device(int fd, std::string path, CaptureDeviceApi api, std::stop_token stop) {
+ VideoDeviceFact fact{.path = std::move(path)};
+ v4l2_capability capability{};
+ if (query(fd, api, VIDIOC_QUERYCAP, &capability) < 0) {
+  fact.availability = errno == ENOTTY ? VideoDeviceAvailability::NotCapture : failed_query(errno);
+  return fact;
+ }
+ const auto* card = reinterpret_cast<const char*>(capability.card);
+ const std::string_view name{card, strnlen(card, sizeof(capability.card))};
+ if (common::types::valid_utf8(name)) fact.name = name;
+ const auto caps = capability.capabilities & V4L2_CAP_DEVICE_CAPS ? capability.device_caps : capability.capabilities;
+ if (!(caps & V4L2_CAP_VIDEO_CAPTURE)) {
+  fact.availability = caps & V4L2_CAP_VIDEO_CAPTURE_MPLANE ? VideoDeviceAvailability::MultiplanarOnly : VideoDeviceAvailability::NotCapture;
+ } else if (!(caps & V4L2_CAP_STREAMING)) {
+  fact.availability = VideoDeviceAvailability::NoStreaming;
+ } else {
+  v4l2_fmtdesc format{};
+  format.type = V4L2_BUF_TYPE_VIDEO_CAPTURE;
+  for (; !stop.stop_requested(); ++format.index) {
+   if (query(fd, api, VIDIOC_ENUM_FMT, &format) < 0) {
+    fact.availability = errno == EINVAL ? VideoDeviceAvailability::NoBgr3 : failed_query(errno);
+    break;
+   }
+   if (format.pixelformat == V4L2_PIX_FMT_BGR24) {
+    fact.availability = VideoDeviceAvailability::Available;
+    break;
+   }
+  }
+ }
+ return fact;
+}
+namespace {
+VideoDeviceFact probe(const std::filesystem::path& path, CaptureDeviceApi api, std::stop_token stop) {
+ common::io::ScopedFd fd(::open(path.c_str(), O_RDWR | O_NONBLOCK | O_CLOEXEC));
+ if (fd.get() >= 0) return inspect_video_device(fd.get(), path.string(), api, stop);
+ const auto unavailable = failed_query(errno);
+ return {.path = path.string(), .availability = unavailable};
+}
+}  // namespace
+VideoDeviceInventory discover_video_devices(const std::filesystem::path& directory, CaptureDeviceApi api, std::stop_token stop, const std::filesystem::path& selected) {
+ VideoDeviceInventory inventory;
+ std::error_code error;
+ for (std::filesystem::directory_iterator it(directory, error), end; !error && it != end && !stop.stop_requested(); it.increment(error)) {
+  const auto& path = it->path();
+  if (!video_device_node(path, directory)) continue;
+  auto fact = probe(path, api, stop);
+  if (fact.availability == VideoDeviceAvailability::NotCapture) continue;
+  if (inventory.devices.size() == kVideoDeviceCapacity) {
+   inventory.truncated = true;
+   break;
+  }
+  inventory.devices.push_back(std::move(fact));
+ }
+ if (inventory.truncated && !stop.stop_requested() && video_device_node(selected, directory) &&
+     std::ranges::none_of(inventory.devices, [&](const auto& device) { return device.path == selected.native(); })) {
+  auto saved = probe(selected, api, stop);
+  if (saved.availability != VideoDeviceAvailability::NotCapture) inventory.devices.back() = std::move(saved);
+ }
+ if (error) inventory.error = error.message();
+ std::ranges::sort(inventory.devices, [](const auto& a, const auto& b) { return a.path.size() != b.path.size() ? a.path.size() < b.path.size() : a.path < b.path; });
+ return inventory;
+}
+}  // namespace mmltk::backend::media::capture

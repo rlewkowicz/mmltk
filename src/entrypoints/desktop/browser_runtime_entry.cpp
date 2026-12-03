@@ -203,8 +203,8 @@ int main(int argc, char** argv) {
    }
    config.file_dialog_launch_directory = integration_file_dialog_root;
    if (const char* scenario = std::getenv("MMLTK_RUN_WORKSPACE_WAYLAND_VIEWER_SCENARIO"); scenario && std::string_view{scenario} == "keypoints") {
-    auto input = std::make_shared<mmltk::backend::media::live::test_support::LiveCaptureFixture>(std::filesystem::path{integration_file_dialog_root} / "live-capture.fifo");
-    config.live.capture_device = input->path();
+    auto input = std::make_shared<mmltk::backend::media::live::test_support::LiveCaptureFixture>(std::filesystem::path{integration_file_dialog_root} / "video42");
+    config.live.video_device_directory = integration_file_dialog_root;
     config.live.capture_api = input->api();
     config.live.capture_custody = std::move(input);
    }

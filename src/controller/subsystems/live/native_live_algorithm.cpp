@@ -34,13 +34,15 @@ public:
  NativeLiveAlgorithm(const VisualDeviceSettings settings, LiveNativeConfiguration configuration, gpu::DeviceExecution execution)
      : settings_(settings), execution_(std::move(execution)), configuration_(std::move(configuration)), owner_thread_(std::this_thread::get_id()) {}
  ~NativeLiveAlgorithm() override { static_cast<void>(Stop()); }
- void Start(const LiveStart& request, std::shared_ptr<const LiveAnalysisConfiguration> analysis, std::stop_token stop) override {
+ void OpenCapture(const LiveCaptureStart& request, std::shared_ptr<const LiveAnalysisConfiguration> analysis, std::stop_token stop) override {
   if (plane_) throw std::logic_error("Live data plane is already active");
   media::LiveDataPlaneConfig config{};
   config.source = request.source;
   config.screen_bus_address = configuration_.screen_bus_address;
   config.output_capacity = {settings_.maximum_width, settings_.maximum_height};
-  config.capture.device_path = configuration_.capture_device;
+  if (request.source == LiveSource::VideoDevice && !capture::video_device_node(request.video_device_path, configuration_.video_device_directory))
+   throw contracts::InvalidIntentError("Invalid Live video device path: " + request.video_device_path);
+  config.capture.device_path = request.video_device_path;
   config.capture.device_api = configuration_.capture_api;
   config.capture.cuda_device_index = settings_.device;
   config.capture.execution = execution_;
@@ -69,28 +71,23 @@ public:
   });
   analysis_ = std::move(analysis);
   auto factory = ProviderFactory();
-  try {
-   const auto started = plane_->start(factory, stop);
-   if (!started.running()) {
-    const auto failure = "Live capture session failed to start: " + started.status.message + " (status " + std::to_string(std::to_underlying(started.status.code)) + ")";
-    if (started.valid() && !started.has_custody() && (stop.stop_requested())) {
-     // NoCustody is published after PhysicalResources destruction. Joining also
-     // settles callbacks. The media owner independently records every CUDA
-     // cleanup failure; the first operation cause is never its safety proof.
-     static_cast<void>(plane_->stop());
-     const auto settlement = plane_->no_custody_start_settlement();
-     if (settlement.ok() && !failed_.load(std::memory_order_acquire)) {
-      plane_.reset();
-      analysis_.reset();
-      return;
-     }
-     if (!settlement.ok()) throw std::runtime_error(failure + "; " + settlement.message);
+  const auto started = plane_->start(factory, stop);
+  if (!started.running()) {
+   const auto failure = "Live capture session failed to start: " + started.status.message + " (status " + std::to_string(std::to_underlying(started.status.code)) + ")";
+   if (started.valid() && !started.has_custody() && (stop.stop_requested())) {
+    // NoCustody is published after PhysicalResources destruction. Joining also
+    // settles callbacks. The media owner independently records every CUDA
+    // cleanup failure; the first operation cause is never its safety proof.
+    static_cast<void>(plane_->stop());
+    const auto settlement = plane_->no_custody_start_settlement();
+    if (settlement.ok() && !failed_.load(std::memory_order_acquire)) {
+     plane_.reset();
+     analysis_.reset();
+     return;
     }
-    throw std::runtime_error(failure);
+    if (!settlement.ok()) throw std::runtime_error(failure + "; " + settlement.message);
    }
-  } catch (...) {
-   static_cast<void>(Stop());
-   throw;
+   throw std::runtime_error(failure);
   }
  }
  void SetRateCap(capture::SourceRate rate) override { plane_->set_rate_cap(rate); }
@@ -184,13 +181,13 @@ public:
     static_cast<cudaError_t>(raster::raster_projected_skeleton(target, static_cast<const std::uint32_t*>(geometry_device_.active()), skeleton, {stream}, display.skeletons, display.uncertainty)),
     "render Live skeletons");
  }
- Release ReleaseResources() noexcept override {
+ Release ReleaseReceiverResources() noexcept override {
   const auto device = geometry_device_.ReleaseAll([](void* value) { return cudaFree(value); });
   const auto host = geometry_host_ ? geometry_host_->ReleaseSettled() : CUDA_SUCCESS;
   if (!device.released() || host != CUDA_SUCCESS) return {.all_released = false, .failure = release_failure_};
   return {};
  }
- LiveStopResult Stop() noexcept override {
+ LiveStopResult CloseCapture() noexcept override {
   if (!plane_) return {};
   if (receiver_read_started_)
    lease_ = {};
@@ -200,8 +197,12 @@ public:
   LiveStopResult stopped{.operation = plane_->stop()};
   const auto terminal = plane_->admitted_run_terminal();
   stopped.retirement = terminal ? terminal->cleanup_status() : plane_->no_custody_start_settlement();
-  plane_.reset();
-  analysis_.reset();
+  if (!terminal && stopped.retirement.ok() && failed_.load(std::memory_order_acquire))
+   stopped.retirement = {capture::StatusCode::kCudaError, "Live CUDA command owner failed during startup"};
+  if (stopped.retirement.ok()) {
+   plane_.reset();
+   analysis_.reset();
+  }
   failed_.store(true, std::memory_order_release);
   return stopped;
  }
@@ -272,9 +273,8 @@ private:
  const std::exception_ptr release_failure_ = std::make_exception_ptr(std::runtime_error("Live skeleton release failed"));
 };
 }  // namespace
-VisualRuntimeFactory make_native_live_runtime_factory(const VisualDeviceSettings settings, LiveNativeConfiguration configuration) {
- if (!settings.valid()) throw contracts::InvalidIntentError("Live device settings are invalid");
- return [settings, execution = resolve_visual_device_execution(settings), configuration = std::move(configuration)](auto revisions) {
+std::unique_ptr<gpu::SystemImageRuntime> make_native_live_runtime(VisualDeviceSettings settings, const LiveNativeConfiguration& configuration, std::shared_ptr<gpu::ImageProductRevisionSequence> revisions) {
+  const auto execution = resolve_visual_device_execution(settings);
   mmltk::frameworks::gpu::SystemImageRuntimeConfig config{
    .device = settings.device,
    .model = std::make_unique<NativeLiveAlgorithm>(settings, configuration, execution),
@@ -287,6 +287,5 @@ VisualRuntimeFactory make_native_live_runtime_factory(const VisualDeviceSettings
    .product_revisions = std::move(revisions),
   };
   return make_visual_runtime(std::move(config));
- };
 }
 }  // namespace mmltk::controller

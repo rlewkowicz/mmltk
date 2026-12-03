@@ -90,6 +90,7 @@ pub(crate) fn selected_gpu_ordinals(
         FeatureId::Validate => std::slice::from_ref(&state.workflows.validate.request.deviceid),
         FeatureId::Predict => std::slice::from_ref(&state.workflows.predict.request.deviceid),
         FeatureId::Export => std::slice::from_ref(&state.workflows.exportstate.deviceid),
+        FeatureId::Live => std::slice::from_ref(&state.workflows.live.request.deviceid),
         _ => unreachable!(),
     }
 }
@@ -113,6 +114,7 @@ impl ApplicationModel {
             FeatureId::Validate,
             FeatureId::Predict,
             FeatureId::Export,
+            FeatureId::Live,
         ] {
             let selected = super::selected_gpu_ordinals(feature, &state.settingsstate);
             let unavailable = |ordinal: &&i32| {

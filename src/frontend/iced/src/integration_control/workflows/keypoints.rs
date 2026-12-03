@@ -75,6 +75,8 @@ pub(crate) enum Stage {
     LiveResizeReady,
     LivePage(u8),
     VideoDevice(u8),
+    RefreshVideoDevices,
+    SelectCamera,
     StartLive(u8),
     LiveFrame(u8),
     StopLive(u8),
@@ -921,6 +923,15 @@ impl State {
             ),
             Stage::VideoDevice(_) if active == FeatureId::Live => {
                 control(widgets, driver, crate::view::live::VIDEO_DEVICE_ID)
+            }
+            Stage::RefreshVideoDevices if !model.has_pending(crate::generated::ApplicationIntentEndpoint::LiveRefreshVideoDevices) && model.live_video_devices.as_ref().is_some_and(|state| !state.refreshing) => {
+                control(widgets, driver, "live.video.refresh")
+            }
+            Stage::SelectCamera if !model.has_pending(crate::generated::ApplicationIntentEndpoint::LiveRefreshVideoDevices) => {
+                let Some(device) = model.live_video_devices.as_ref().filter(|state| !state.refreshing)
+                    .and_then(|state| state.inventory.devices.iter().find(|device| device.name == "Live fixture camera" && device.availability == crate::generated::VideoDeviceAvailability::Available))
+                else { return Task::none(); };
+                control(widgets, driver, crate::view::live::video_devices::device_id(&device.path))
             }
             Stage::StartLive(_)
                 if active == FeatureId::Live
@@ -2123,6 +2134,9 @@ impl State {
             Stage::StartPredict => Stage::Predicting,
             Stage::UpscalePredict => Stage::UpscaledPredict,
             Stage::LivePage(index) => Stage::VideoDevice(index),
+            Stage::VideoDevice(0) => Stage::RefreshVideoDevices,
+            Stage::RefreshVideoDevices => Stage::SelectCamera,
+            Stage::SelectCamera => Stage::StartLive(0),
             Stage::VideoDevice(index) => {
                 if index == 4 {
                     Stage::FailedStart

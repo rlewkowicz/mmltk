@@ -5,6 +5,7 @@ use crate::view::shared::{CardHeading, card_section};
 use crate::view::workflow::fields;
 use iced::widget::{button, column, container, row, text};
 
+mod augmentation;
 mod supervision;
 
 const DIVIDER_SPACING: f32 = 10.0;
@@ -19,6 +20,7 @@ pub enum Message {
     Recipe(TrainRecipeSettingsEdit),
     Ema(bool),
     Augmentation(bool),
+    AugmentationScalar(augmentation::ScalarEdit, f32),
     PerceptualDownscale(bool),
     FreezeEncoder(bool),
     UnfreezeLast(i32),
@@ -75,6 +77,7 @@ pub fn update(model: &mut SettingsModel, message: Message) -> Result<Option<Edit
         Message::Augmentation(value) => model.edit(cadence, |draft| {
             crate::generated::edit_workflowstrainrequestgpuaugmentationenabled(draft, value)
         }),
+        Message::AugmentationScalar(edit, value) => model.edit(cadence, |draft| edit(draft, value)),
         Message::PerceptualDownscale(value) => model.edit(cadence, |draft| {
             crate::generated::edit_workflowstrainrequestgpuaugmentationperceptualdownscale(
                 draft, value,
@@ -383,6 +386,7 @@ pub fn view<'a>(
             fields::number_i32("Disable augmentation: final epochs", request.disableaugmentationlastepochs, crate::generated::constraint_workflowstrainrequestdisableaugmentationlastepochs(), enabled, Message::DisableAugmentationLast),
             container(fields::toggle("Perceptual augmentation downscaling", request.gpuaugmentation.perceptualdownscale, enabled, Message::PerceptualDownscale))
                 .id(crate::generated::constraint_workflowstrainrequestgpuaugmentationperceptualdownscale().stable_field_id.to_string()),
+            augmentation::view(&request.gpuaugmentation, enabled),
             ].spacing(crate::view::workflow::FIELD_SPACING)),
             divider(),
             card_section("Task loss weights", CardHeading::H2, losses),
@@ -469,6 +473,39 @@ mod tests {
                 .gpuaugmentation
                 .perceptualdownscale
         );
+    }
+
+    #[test]
+    fn augmentation_scalars_share_start_capture_coalescing_and_execution_lock() {
+        use crate::generated::{
+            FeatureId, edit_workflowstrainrequestgpuaugmentationcopypasteprobability,
+        };
+        use crate::view_model::StartInputs;
+
+        let mut model = installed_settings_model();
+        let captured =
+            StartInputs::capture(model.draft.as_ref().unwrap(), FeatureId::Train).unwrap();
+        let edit = edit_workflowstrainrequestgpuaugmentationcopypasteprobability;
+        for value in [0.0, 0.1234] {
+            update(&mut model, Message::AugmentationScalar(edit, value)).unwrap();
+        }
+        assert!(!captured.matches(model.draft.as_ref().unwrap()));
+        update(&mut model, Message::Augmentation(false)).unwrap();
+        update(&mut model, Message::Augmentation(true)).unwrap();
+        let request = &model.draft.as_ref().unwrap().workflows.train.request;
+        assert_eq!(request.gpuaugmentation.copypasteprobability, 0.1234);
+        let edits = model.take_request([true; 3]).unwrap();
+        assert_eq!(edits.updates.len(), 2);
+        assert_eq!(
+            edits.updates[0],
+            crate::generated::update_workflowstrainrequestgpuaugmentationcopypasteprobability(
+                0.1234
+            )
+        );
+        let before = model.draft.clone();
+        model.execution_edit_locked[0] = true;
+        assert!(update(&mut model, Message::AugmentationScalar(edit, 1.0)).is_err());
+        assert_eq!(model.draft, before);
     }
 
     #[test]

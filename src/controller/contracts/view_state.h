@@ -186,12 +186,14 @@ struct PredictViewState {
  ModelSelectionSource model_source = ModelSelectionSource::Canonical;
  ModelArtifactInputKind model_input = ModelArtifactInputKind::Weights;
 };
+struct LiveModelRequest : backend::models::rfdetr::ModelArtifactRequest, backend::models::rfdetr::DeviceExecutionConfig {};
 struct LiveViewState {
  LiveViewState() {
   request.preset_name = kDefaultModelPresetName;
   request.resolution = kDefaultModelResolution;
  }
- backend::models::rfdetr::ModelArtifactRequest request;
+ LiveModelRequest request;
+ MMLTK_MAX_PATH_BYTES std::string video_device_path = "/dev/video0";
  ModelSelectionSource model_source = ModelSelectionSource::Canonical;
  ModelArtifactInputKind model_input = ModelArtifactInputKind::Weights;
  backend::models::rfdetr::InferenceArtifactKind engine = backend::models::rfdetr::InferenceArtifactKind::Weights;
@@ -345,6 +347,7 @@ MMLTK_REFLECT_FIELDS(TrainExecutionPaneState)
 MMLTK_REFLECT_FIELDS(TrainViewState)
 MMLTK_REFLECT_FIELDS(ValidateViewState)
 MMLTK_REFLECT_FIELDS(PredictViewState)
+MMLTK_REFLECT_FIELDS(LiveModelRequest)
 MMLTK_REFLECT_FIELDS(LiveViewState)
 MMLTK_REFLECT_FIELDS(AnnotateViewState)
 MMLTK_REFLECT_FIELDS(ExportViewState)

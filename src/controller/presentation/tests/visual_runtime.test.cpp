@@ -542,6 +542,35 @@ TEST_CASE("staged completion wins late stop before promotion and publishes its e
  CHECK(followup_cancelled.load() == cancel_followup);
  owner.StopAndWait();
 }
+TEST_CASE("Only explicitly admitted device startup promotes a runtime before its first frame") {
+ const bool admit = GENERATE(false, true);
+ auto backend = std::make_shared<FakeImageBackend>();
+ int device = 0;
+ std::promise<void> initial;
+ std::promise<bool> startup;
+ std::promise<int> installed;
+ detail::VisualRuntimeOwner owner{[&](auto revisions) { return RuntimeFactory(device, backend)(std::move(revisions)); }, {}};
+ const auto revision = submit_completed_revision(owner, initial);
+ auto retained = owner.Borrow();
+ device = 1;
+ REQUIRE(owner.SubmitDiscrete([&](auto&, std::stop_token) {
+  const bool claimed = admit && owner.TryCompleteActiveWork();
+  return detail::VisualRuntimeOwner::Notification{[&, claimed] { startup.set_value(claimed); }};
+ }, {}, false, device));
+ REQUIRE(testsupport::await_test_promise(startup, "device startup disposition") == admit);
+ CHECK(retained.plane(0).revision() == revision);
+ CHECK(retained.plane(0).device() == 0);
+ if (admit) {
+  CHECK_FALSE(owner.Borrow().valid());
+ } else {
+  CHECK(borrowed_visual_revision(owner) == revision);
+ }
+ REQUIRE(owner.SubmitOrdered([&](auto& runtime, std::stop_token) {
+  const auto selected = runtime.device();
+  return detail::VisualRuntimeOwner::Notification{[&, selected] { installed.set_value(selected); }};
+ }));
+ CHECK(testsupport::await_test_promise(installed, "installed GPU") == (admit ? 1 : 0));
+}
 TEST_CASE("runtime construction does not hold scheduler admission while stop is requested") {
  auto backend = std::make_shared<FakeImageBackend>();
  auto captures = std::make_shared<std::atomic<std::uint64_t>>(0U);

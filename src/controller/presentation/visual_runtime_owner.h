@@ -9,6 +9,7 @@
 #include <optional>
 #include <stop_token>
 #include <variant>
+#include <vector>
 #include "src/frameworks/gpu/runtime/system_image_runtime.h"
 #include "src/frameworks/gpu/runtime/product_revision_sequence.h"
 #include "src/frameworks/gpu/runtime/system_image_worker.h"
@@ -45,7 +46,7 @@ public:
  using ActivityObservation = std::move_only_function<void(ActivityStage, std::uint64_t) const noexcept>;
  // Claim the active operation's terminal boundary before committing producer
  // state. A winning stop rejects completion; a winning completion makes later
- // stops inert for this operation. Staged work also claims it on return.
+ // stops inert for this operation. Reconstruction also claims it on return.
  [[nodiscard]] bool TryCompleteActiveWork() noexcept;
  VisualRuntimeOwner(RuntimeFactory, FailureSink, ActivityObservation = {});
  ~VisualRuntimeOwner();
@@ -53,7 +54,9 @@ public:
  VisualRuntimeOwner& operator=(const VisualRuntimeOwner&) = delete;
  // One unfinished discrete operation at a time. After completion is claimed,
  // its successor may queue while the owner finishes the current operation.
- [[nodiscard]] bool SubmitDiscrete(Work, Notification cancellation = {}, bool reconstruct = false);
+ // A requested device stages a replacement only when the current GPU differs.
+ // A device switch requires an explicit completion claim, even before its first frame arrives.
+ [[nodiscard]] bool SubmitDiscrete(Work, Notification cancellation = {}, bool reconstruct = false, std::optional<int> requested_device = {});
  [[nodiscard]] bool SubmitOrdered(Work);
  void RegisterOrderedDrain(Work);
  [[nodiscard]] bool NotifyOrderedDrain();
@@ -83,9 +86,10 @@ public:
  void FinishStoppedRetirement() noexcept;
  // On the owner worker, or after it has stopped, finish notified retirement
  // after domain products release. The caller owns failure publication.
- [[nodiscard]] std::exception_ptr FinishDeferredRetirement() noexcept;
+ [[nodiscard]] std::exception_ptr FinishDeferredRetirement(bool* device_failure = nullptr) noexcept;
  [[nodiscard]] bool stopped() const noexcept;
  [[nodiscard]] bool busy() const noexcept;
+ [[nodiscard]] bool HasRuntime() const noexcept;
  [[nodiscard]] mmltk::frameworks::gpu::BorrowedImageProductReadView Borrow() const;
  // Select a retained product for both raw reads and workspace preparation.
  // Selection changes no pixels and leaves an active candidate independent.
@@ -104,6 +108,7 @@ private:
   bool discrete = false;
   bool terminal_barrier = false;
   bool reconstruct = false;
+  std::optional<int> requested_device{};
  };
  using RetainedRuntime = std::variant<std::monostate, Runtime::UnsafeCustody>;
  class StagedReplacement final {
@@ -112,7 +117,7 @@ private:
   ~StagedReplacement();
   StagedReplacement(const StagedReplacement&) = delete;
   StagedReplacement& operator=(const StagedReplacement&) = delete;
-  [[nodiscard]] std::exception_ptr Finish(bool promote) noexcept;
+  [[nodiscard]] std::exception_ptr Finish(bool promote, bool device_switch = false) noexcept;
 
  private:
   VisualRuntimeOwner* owner_;
@@ -120,10 +125,11 @@ private:
  void Run(std::stop_token);
  void Failed(std::exception_ptr) noexcept;
  void ReportFailure(std::exception_ptr) noexcept;
- [[nodiscard]] std::exception_ptr FinishRuntimeReplacement(bool) noexcept;
- [[nodiscard]] std::exception_ptr RetireOwned(std::unique_ptr<Runtime>) noexcept;
+ [[nodiscard]] std::exception_ptr FinishRuntimeReplacement(bool, bool) noexcept;
+ [[nodiscard]] std::exception_ptr RetireOwned(std::unique_ptr<Runtime>, bool device_switch = false) noexcept;
  void ServiceWorkspace();
  void RestorePolicy();
+ [[nodiscard]] bool RetirementBlocksAdmission() const noexcept;
  void NotifyReaders() const;
  void RetireRuntime();
  void FlushLatest();
@@ -165,6 +171,13 @@ private:
  const std::shared_ptr<mmltk::frameworks::gpu::ImageProductRevisionSequence> product_revision_sequence_{std::make_shared<mmltk::frameworks::gpu::ImageProductRevisionSequence>()};
  std::optional<mmltk::common::system::ScopedExecutionPolicy> execution_policy_;
  RetainedRuntime retained_;
+ // Healthy old-device products may remain borrowed while the new capture runs.
+ struct RetiredDevice final {
+  Runtime::UnsafeCustody custody;
+  bool failure_reported{};
+ };
+ std::vector<RetiredDevice> retired_devices_;
+ std::size_t blocked_devices_{};
  std::stop_source active_stop_{std::nostopstate};
  enum class ActiveOutcome : std::uint8_t { Running, Cancelled, Completed };
  ActiveOutcome active_outcome_ = ActiveOutcome::Running;

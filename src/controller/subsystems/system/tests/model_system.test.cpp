@@ -612,10 +612,11 @@ TEST_CASE("ModelSystem records the CUDA ordinal used to inspect TensorRT", "[con
  live.model_source = contracts::ModelSelectionSource::Custom;
  live.model_input = contracts::ModelArtifactInputKind::TensorRt;
  live.request.tensorrt_path = "/tmp/live.engine";
+ live.request.device_id = 11;
  const auto projection = contracts::model_settings_projection(draft, contracts::FeatureId::Live);
  REQUIRE(projection);
- CHECK_FALSE(projection->inspection_device);
- const auto acquired = model.Acquire(*projection, 11, {}, [](const auto&) {});
+ CHECK(projection->inspection_device == 11);
+ const auto acquired = model.Acquire(*projection, live.request.device_id, {}, [](const auto&) {});
  CHECK(acquired.artifact == live.request.tensorrt_path.string());
  CHECK(model.selection().key.workflow == contracts::FeatureId::Validate);
  CHECK(devices == std::vector<int>{3, 7, 11});

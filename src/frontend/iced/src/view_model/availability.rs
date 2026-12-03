@@ -379,9 +379,24 @@ impl ApplicationModel {
             && !self.has_pending(ApplicationIntentEndpoint::TrainingStop)
     }
 
+    pub(crate) fn live_video_available(&self, path: &str) -> bool {
+        self.live_video_devices.as_ref().is_some_and(|state| {
+            !state.refreshing
+                && state.inventory.devices.iter().any(|device| {
+                    device.path == path
+                        && device.availability == crate::generated::VideoDeviceAvailability::Available
+                })
+        })
+    }
+
     pub fn live_start_available(&self, source: crate::generated::LiveSource) -> bool {
         self.connection == ConnectionState::Connected
-            && self.settings_snapshot.is_some()
+            && self.settings_snapshot.as_ref().is_some_and(|installed| {
+                let live = &installed.settingsstate.workflows.live;
+                installed.cudadevices.iter().any(|gpu| gpu.ordinal == live.request.deviceid)
+                    && (source == crate::generated::LiveSource::Screen
+                        || self.live_video_available(&live.videodevicepath))
+            })
             && !self.native_settings_unsettled()
             && (source == crate::generated::LiveSource::Screen
                 || (self.window_width != 0 && self.window_height != 0))
@@ -389,7 +404,10 @@ impl ApplicationModel {
                 .live_snapshot
                 .as_ref()
                 .is_some_and(|snapshot| !snapshot.running && !snapshot.cancellationrequested)
-            && !self.has_system_pending(crate::generated::ApplicationSystem::Live)
+            && !self.pending.values().any(|pending| {
+                crate::generated::application_intent_system(pending.endpoint) == crate::generated::ApplicationSystem::Live
+                    && (pending.endpoint != ApplicationIntentEndpoint::LiveRefreshVideoDevices || source == crate::generated::LiveSource::VideoDevice)
+            })
     }
 
     pub fn live_stop_available(&self) -> bool {

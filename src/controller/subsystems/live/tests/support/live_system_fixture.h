@@ -25,7 +25,7 @@ public:
  void RejectModel(std::uint64_t, std::string) override {}
  void ReplaceModel(std::shared_ptr<const LiveAnalysisConfiguration>) override {}
  LiveModelState ModelState() const override { return {}; }
- void Start(const LiveStart& request, std::shared_ptr<const LiveAnalysisConfiguration>, std::stop_token) override { extent_ = request.extent; }
+ void OpenCapture(const LiveCaptureStart& request, std::shared_ptr<const LiveAnalysisConfiguration>, std::stop_token) override { extent_ = request.extent; }
  std::optional<LiveCaptureFacts> CaptureFacts() const override { return LiveCaptureFacts{.source = LiveSource::VideoDevice, .mode = LiveCaptureMode::Processing}; }
  backend::media::capture::Status Edit(LiveCropCommand, std::stop_token) override { return {backend::media::capture::StatusCode::kNotReady, "Camera has no crop editor"}; }
  std::optional<LiveOutputGeometry> AcquireOutput(LiveFrameId*) override {
@@ -54,7 +54,7 @@ public:
   ready_();
   return true;
  }
- LiveStopResult Stop() noexcept override { return {}; }
+ LiveStopResult CloseCapture() noexcept override { return {}; }
 
 private:
  std::shared_ptr<std::atomic<std::uint64_t>> captures_;
@@ -62,6 +62,12 @@ private:
  std::optional<std::stop_token> first_stop_;
  std::function<void()> ready_;
 };
+[[nodiscard]] inline LiveRuntimeFactory fixture_live_factory(std::shared_ptr<FakeImageBackend> backend, std::function<std::unique_ptr<frameworks::gpu::SystemImageModel>()> model,
+ std::size_t count = 1, frameworks::gpu::ImageWorkspaceFinalize finalize = {}) {
+ return [backend = std::move(backend), model = std::move(model), count, finalize = std::move(finalize)](VisualDeviceSettings device, const LiveNativeConfiguration&, auto revisions) {
+  return RuntimeFactory(device.device, backend, frameworks::gpu::ImageProductLayout::CleanAndSemantic, model, count, finalize)(std::move(revisions));
+ };
+}
 [[nodiscard]] inline VisualRuntimeFactory test_live_runtime_factory(
  std::shared_ptr<FakeImageBackend> backend, std::shared_ptr<std::atomic<std::uint64_t>> captures, std::shared_ptr<std::atomic_bool> token_changed = {}, const std::size_t output_buffer_count = 2U) {
  return RuntimeFactory(0, std::move(backend), mmltk::frameworks::gpu::ImageProductLayout::CleanAndSemantic,

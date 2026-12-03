@@ -190,6 +190,7 @@ struct BrowserAudit final {
  std::array<Bounds, 3> advanced_match_free;
  Bounds advanced_denoising_toggle;
  std::array<Bounds, 4> advanced_denoising;
+ std::array<Bounds, 19> advanced_augmentation;
  Bounds annotation_sidebar;
  Bounds annotation_timeline;
  Bounds annotation_operation;

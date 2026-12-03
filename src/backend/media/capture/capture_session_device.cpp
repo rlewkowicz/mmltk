@@ -48,8 +48,11 @@ int CaptureSession::Impl::DeviceIoctl(const unsigned long request, void* const a
  return config.device_api.ioctl != nullptr ? config.device_api.ioctl(config.device_api.context, fd_, request, argument) : Xioctl(fd_, request, argument);
 }
 Status CaptureSession::Impl::OpenDevice() {
- fd_ = open(config.device_path.c_str(), O_RDWR | O_NONBLOCK);
- if (fd_ < 0) { return MakeErrnoStatus(StatusCode::kNoDevice, "open"); }
+ fd_ = open(config.device_path.c_str(), O_RDWR | O_NONBLOCK | O_CLOEXEC);
+ if (fd_ < 0) {
+  const auto error = errno;
+  return MakeErrnoStatus(error == EACCES || error == EPERM ? StatusCode::kPermissionDenied : StatusCode::kNoDevice, ("open " + config.device_path).c_str(), error);
+ }
  return Status::Ok();
 }
 Status CaptureSession::Impl::CloseDevice() {
@@ -60,6 +63,9 @@ Status CaptureSession::Impl::CloseDevice() {
  return Status::Ok();
 }
 Status CaptureSession::Impl::ConfigureDevice() {
+ const auto device = inspect_video_device(fd_, config.device_path, config.device_api);
+ if (device.availability != VideoDeviceAvailability::Available)
+  return MakeStatus(StatusCode::kUnsupported, config.device_path + " does not provide accessible single-plane BGR3 streaming capture");
  Status status = ConfigureCaptureFormat();
  if (!status.ok()) { return status; }
  return ConfigureFrameRateAndBuffers();

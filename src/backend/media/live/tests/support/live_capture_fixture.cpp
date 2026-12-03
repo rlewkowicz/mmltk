@@ -1,6 +1,7 @@
 #include "live_capture_fixture.h"
 #include <cerrno>
 #include <chrono>
+#include <cstring>
 #include <stdexcept>
 #include <system_error>
 #include <utility>
@@ -26,6 +27,22 @@ int LiveCaptureFixture::Signal(int fd) noexcept {
 }
 int LiveCaptureFixture::Invoke(int fd, unsigned long request, void* argument) noexcept {
  switch (request) {
+  case VIDIOC_QUERYCAP: {
+   auto& caps = *static_cast<v4l2_capability*>(argument);
+   std::memcpy(caps.card, "Live fixture camera", sizeof("Live fixture camera"));
+   caps.device_caps = V4L2_CAP_STREAMING | V4L2_CAP_VIDEO_CAPTURE;
+   caps.capabilities = caps.device_caps | V4L2_CAP_DEVICE_CAPS;
+   return 0;
+  }
+  case VIDIOC_ENUM_FMT: {
+   auto& format = *static_cast<v4l2_fmtdesc*>(argument);
+   if (format.type == V4L2_BUF_TYPE_VIDEO_CAPTURE && format.index == 0) {
+    format.pixelformat = V4L2_PIX_FMT_BGR24;
+    return 0;
+   }
+   errno = EINVAL;
+   return -1;
+  }
   case VIDIOC_S_FMT: {
    const auto& format = static_cast<v4l2_format*>(argument)->fmt.pix;
    if (format.width == 0 || format.height == 0 || format.width > 4096 || format.height > 4096 || format.pixelformat != V4L2_PIX_FMT_BGR24) {

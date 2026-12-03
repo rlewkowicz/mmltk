@@ -163,6 +163,78 @@ struct AnalysisAllocationProbe final {
   return {::operator new(bytes), [](void* address) { ::operator delete(address); }};
  }
 };
+TEST_CASE("Video discovery reads capture capabilities and formats without starting or configuring the camera") {
+ using capture::VideoDeviceAvailability;
+ struct Driver {
+  std::uint32_t capabilities = V4L2_CAP_VIDEO_CAPTURE | V4L2_CAP_STREAMING;
+  std::uint32_t format = V4L2_PIX_FMT_BGR24;
+  int denied{};
+  unsigned queries{}, formats{}, unexpected{};
+  static int Query(void* context, int, unsigned long op, void* data) noexcept {
+   auto& driver = *static_cast<Driver*>(context);
+   if (op == VIDIOC_QUERYCAP) {
+    ++driver.queries;
+    if (driver.denied) {
+     errno = driver.denied;
+     return -1;
+    }
+    auto& cap = *static_cast<v4l2_capability*>(data);
+    cap.capabilities = V4L2_CAP_DEVICE_CAPS | V4L2_CAP_VIDEO_CAPTURE | V4L2_CAP_STREAMING;
+    cap.device_caps = driver.capabilities;
+    std::memcpy(cap.card, "Studio", 7);
+    return 0;
+   }
+   if (op == VIDIOC_ENUM_FMT) {
+    ++driver.formats;
+    auto& fmt = *static_cast<v4l2_fmtdesc*>(data);
+    if (fmt.type == V4L2_BUF_TYPE_VIDEO_CAPTURE && fmt.index == 0) {
+     fmt.pixelformat = driver.format;
+     return 0;
+    }
+    errno = EINVAL;
+    return -1;
+   }
+   ++driver.unexpected;
+   errno = EINVAL;
+   return -1;
+  }
+ } driver;
+ mmltk::testsupport::ScopedTempDir root{"capture-inventory"};
+ mmltk::testsupport::write_text_file(root.path() / "video7", "");
+ mmltk::testsupport::write_text_file(root.path() / "video7-meta", "");
+ const auto scan = [&] {
+  auto result = capture::discover_video_devices(root.path(), {&driver, Driver::Query, nullptr}, {});
+  CHECK(driver.unexpected == 0);
+  CHECK(result.error.empty());
+  CHECK_FALSE(result.truncated);
+  return result.devices;
+ };
+ const auto check = [&](VideoDeviceAvailability availability) {
+  const auto devices = scan();
+  REQUIRE(devices.size() == 1);
+  CHECK(devices.front().path == (root.path() / "video7").string());
+  CHECK(devices.front().availability == availability);
+ };
+ const auto entries = scan();
+ REQUIRE(entries.size() == 1);
+ CHECK(entries.front().name == "Studio");
+ CHECK(entries.front().availability == VideoDeviceAvailability::Available);
+ CHECK(driver.queries == 1);
+ CHECK(driver.formats == 1);
+ driver.format = V4L2_PIX_FMT_MJPEG;
+ check(VideoDeviceAvailability::NoBgr3);
+ driver.capabilities = V4L2_CAP_VIDEO_CAPTURE;
+ check(VideoDeviceAvailability::NoStreaming);
+ driver.capabilities = V4L2_CAP_VIDEO_CAPTURE_MPLANE | V4L2_CAP_STREAMING;
+ check(VideoDeviceAvailability::MultiplanarOnly);
+ driver.capabilities = V4L2_CAP_META_CAPTURE;
+ CHECK(scan().empty());
+ driver.denied = EACCES;
+ check(VideoDeviceAvailability::PermissionDenied);
+ driver.denied = ENODEV;
+ check(VideoDeviceAvailability::Unavailable);
+}
+
 TEST_CASE("Live completed semantic copies retain named mixed joints independently of provider storage") {
  LiveAnalysisFixture source;
  auto catalog = source.catalog;
@@ -1580,18 +1652,21 @@ TEST_CASE("Live media leases keep capture clean beside masks boxes and manual al
 }
 TEST_CASE("Live capture custody and pending physical release cannot prove no-custody recovery", "[live][cuda][startup]") {
  StartupOwner owner;
+ testsupport::ScopedTempDir directory("live-pending-release");
+ test_support::LiveCaptureFixture camera(directory.path() / "capture.fifo");
  struct Capture {
+  capture::CaptureDeviceApi device;
   mmltk::testsupport::TestGate release{"Live capture host release"};
   std::atomic_uint released{0};
- } capture;
- auto config = owner.Configuration();
- config.capture.device_path = "/dev/null";
- config.capture.device_api = {&capture, [](void*, int, unsigned long request, void*) noexcept {
+ } capture{camera.api()};
+ auto config = owner.Configuration(&camera);
+ config.capture.device_api = {&capture, [](void* context, int fd, unsigned long request, void* argument) noexcept {
   if (request == VIDIOC_STREAMON) {
    errno = EIO;
    return -1;
   }
-  return 0;
+  const auto& device = static_cast<Capture*>(context)->device;
+  return device.ioctl(device.context, fd, request, argument);
  }, [](void* context, std::uint32_t slot) noexcept {
   auto& state = *static_cast<Capture*>(context);
   if (slot == 0) state.release.receipt().ArriveAndWait();

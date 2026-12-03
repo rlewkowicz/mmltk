@@ -7,6 +7,7 @@
 #include "src/controller/subsystems/live/live_system.h"
 #include "src/controller/subsystems/live/live_receiver_copy.h"
 #include "src/backend/media/live/tests/support/live_analysis_fixture.h"
+#include "src/backend/media/live/tests/support/live_capture_fixture.h"
 #include "src/controller/presentation/visual_runtime_owner.h"
 #include "src/test_support/async_test_utils.hpp"
 #include "src/frameworks/gpu/tests/fake_image_backend.h"
@@ -204,6 +205,7 @@ struct ControlledLiveCapture final {
  std::atomic_size_t acquisitions{0U}, captures{0U};
  bool result = true;
  std::function<void()> after_capture;
+ std::string started_path;
  std::function<void(std::shared_ptr<const LiveAnalysisConfiguration>, std::stop_token)> on_start;
  std::function<void(std::shared_ptr<const LiveAnalysisConfiguration>)> on_replace;
  std::function<void(LiveCaptureFacts&)> observe_capture;
@@ -212,6 +214,7 @@ struct ControlledLiveCapture final {
  std::atomic_bool model_failed{false};
  std::atomic_uint64_t ready_generation{};
  std::atomic_size_t stops{0};
+ std::function<void()> on_stop;
  mmltk::backend::media::capture::Status stop_status = mmltk::backend::media::capture::Status::Ok();
  std::function<void(media::LiveAnalysisProduct&, std::uint64_t)> fill_analysis;
  void Offer() {
@@ -253,8 +256,9 @@ public:
   return facts;
  }
  explicit ControlledLiveAlgorithm(std::shared_ptr<ControlledLiveCapture> state) : state_(std::move(state)) {}
- void Start(const LiveStart& request, std::shared_ptr<const LiveAnalysisConfiguration> configuration, std::stop_token stop) override {
-  CameraTestAlgorithm::Start(request, configuration, stop);
+ void OpenCapture(const LiveCaptureStart& request, std::shared_ptr<const LiveAnalysisConfiguration> configuration, std::stop_token stop) override {
+  CameraTestAlgorithm::OpenCapture(request, configuration, stop);
+  state_->started_path = request.video_device_path;
   if (state_->on_start) state_->on_start(std::move(configuration), stop);
  }
  void SetOutputAvailableSink(std::function<void()> wake) override {
@@ -291,24 +295,64 @@ public:
   if (after) after();
   return result;
  }
- LiveStopResult Stop() noexcept override {
+ LiveStopResult CloseCapture() noexcept override {
   ++state_->stops;
+  if (state_->on_stop) state_->on_stop();
   return {.retirement = state_->stop_status};
  }
 
 private:
  std::shared_ptr<ControlledLiveCapture> state_;
 };
+TEST_CASE("Video inventory refresh coalesces on the capture query worker and reports disconnection") {
+ testsupport::ScopedTempDir directory{"live-video-inventory"};
+ auto camera = std::make_unique<media::test_support::LiveCaptureFixture>(directory.path() / "video7");
+ struct Query {
+  backend::media::capture::CaptureDeviceApi camera;
+  testsupport::TestGate entered{"video inventory query"};
+  static int Invoke(void* context, int fd, unsigned long operation, void* argument) noexcept {
+   auto& self = *static_cast<Query*>(context);
+   if (operation == VIDIOC_QUERYCAP) self.entered.receipt().ArriveAndWait();
+   return self.camera.ioctl(self.camera.context, fd, operation, argument);
+  }
+ } query{camera->api()};
+ std::promise<LiveVideoDevicesChanged> connected, removed;
+ LiveSystem live{kDevice, fixture_live_factory(std::make_shared<FakeImageBackend>(), {}), [&](LiveSystem::event_type event) {
+  if (auto* change = std::get_if<LiveVideoDevicesChanged>(&event))
+   (change->inventory.devices.empty() ? removed : connected).set_value(std::move(*change));
+ }, {}, nullptr, nullptr, {.video_device_directory = directory.path(), .capture_api = {&query, Query::Invoke}}};
+ const testsupport::ScopedTestCleanup release([&] { query.entered.Release(); });
+ const auto admitted = live.RefreshVideoDevices();
+ REQUIRE(admitted.refreshing);
+ REQUIRE(query.entered.WaitEntered(2s));
+ CHECK(live.RefreshVideoDevices().revision == admitted.revision);
+ CHECK(live.snapshot().revision == 0);
+ query.entered.Release();
+ const auto found = testsupport::await_test_promise(connected, "video discovery");
+ REQUIRE_FALSE(found.refreshing);
+ REQUIRE(found.inventory.devices.size() == 1);
+ CHECK(found.inventory.devices[0].path == camera->path());
+ CHECK(found.inventory.devices[0].availability == backend::media::capture::VideoDeviceAvailability::Available);
+ camera.reset();
+ CHECK(live.RefreshVideoDevices().revision > found.revision);
+ const auto empty = testsupport::await_test_promise(removed, "unplugged video device");
+ CHECK_FALSE(empty.refreshing);
+ CHECK(empty.inventory.devices.empty());
+ CHECK(empty.revision > found.revision);
+ CHECK(live.snapshot().revision == 0);
+}
 TEST_CASE("Live installs its own selection during capture and cancels partial starts without replacing retained products") {
  using backend::models::rfdetr::ClassArtifactAdmission;
  using backend::models::rfdetr::ModelTask;
  std::atomic<testsupport::TestGate*> hold_acquisition{};
+ std::atomic_int acquired_device{-1};
  class PreparedModel final : public ModelRuntime {
  public:
-  explicit PreparedModel(std::atomic<testsupport::TestGate*>& hold) : hold_(hold) {}
+  PreparedModel(std::atomic<testsupport::TestGate*>& hold, std::atomic_int& device) : hold_(hold), device_(device) {}
   ModelArtifactAdmission Acquire(
-   const contracts::ModelSelectionKey& key, const std::filesystem::path& artifact, int, std::stop_token, const std::function<void(const contracts::ModelProgress&)>&) override {
+   const contracts::ModelSelectionKey& key, const std::filesystem::path& artifact, int device, std::stop_token, const std::function<void(const contracts::ModelProgress&)>&) override {
    if (key.workflow != contracts::FeatureId::Live) return {.artifact = artifact.string()};
+   device_ = device;
    if (auto* gate = hold_.exchange(nullptr)) gate->receipt().ArriveAndWait();
    return {
     .artifact = artifact.string(), .task = artifact.filename() == "independent-live.onnx" ? ModelTask::Keypoints : ModelTask::Segmentation, .proof = std::make_shared<ClassArtifactAdmission>(artifact)
@@ -317,6 +361,7 @@ TEST_CASE("Live installs its own selection during capture and cancels partial st
 
  private:
   std::atomic<testsupport::TestGate*>& hold_;
+  std::atomic_int& device_;
  };
  mmltk::testsupport::ScopedTempDir root{"live-admitted-settings"};
  const auto original = (root.path() / "independent-live.onnx").string();
@@ -332,13 +377,15 @@ TEST_CASE("Live installs its own selection during capture and cancels partial st
  draft.workflows.live.model_source = contracts::ModelSelectionSource::Custom;
  draft.workflows.live.model_input = contracts::ModelArtifactInputKind::Onnx;
  draft.workflows.live.request.onnx_path = original;
+ draft.workflows.live.request.device_id = 1;
+ draft.workflows.live.video_device_path = "/dev/video23";
  draft.workflows.live.engine = backend::models::rfdetr::InferenceArtifactKind::Onnx;
  const services::SettingsLocation location{(root.path() / "settings.json").string()};
  REQUIRE(services::SettingsStore::save(location.value(), draft, 1).succeeded());
- SettingsSystem settings;
+ SettingsSystem settings{{}, {{.ordinal = 0, .name = "First GPU"}, {.ordinal = 1, .name = "Second GPU"}}};
  REQUIRE(settings.Load(location).applied());
  EventGate events;
- ModelSystem model{settings, [&] { return std::make_unique<PreparedModel>(hold_acquisition); }, [&](ModelSystem::event_type) { events.Advance(); }};
+ ModelSystem model{settings, [&] { return std::make_unique<PreparedModel>(hold_acquisition, acquired_device); }, [&](ModelSystem::event_type) { events.Advance(); }};
  const auto prepare = [&] {
   static_cast<void>(model.Select({.workflow = contracts::FeatureId::Predict}));
   REQUIRE(events.Wait([&] { return !model.snapshot().active; }));
@@ -385,10 +432,21 @@ TEST_CASE("Live installs its own selection during capture and cancels partial st
   ++replacements;
   events.Advance();
  };
+ auto launch = kDevice;
+ launch.numa_node = 4;
+ std::atomic_int numa_node{-2};
+ std::promise<LiveFailed> unplugged;
+ auto factory = fixture_live_factory(backend, [state] { return std::make_unique<ControlledLiveAlgorithm>(state); }, 2);
  LiveSystem live{
-  kDevice, RuntimeFactory(0, backend, mmltk::frameworks::gpu::ImageProductLayout::CleanAndSemantic, [state] { return std::make_unique<ControlledLiveAlgorithm>(state); }, 2),
+  launch, [&](auto device, const auto& config, auto revisions) {
+   numa_node = device.numa_node;
+   return factory(device, config, std::move(revisions));
+  },
   [&](LiveSystem::event_type event) {
-  if (std::holds_alternative<LiveFailed>(event)) failed = true;
+  if (const auto* failure = std::get_if<LiveFailed>(&event)) {
+   failed = true;
+   if (failure->detail == "open /dev/video72: device disconnected") unplugged.set_value(*failure);
+  }
   if (const auto* change = std::get_if<LiveChanged>(&event); change && change->snapshot.capture.cadence.negotiated == backend::media::capture::SourceRate{60, 1}) {
    std::lock_guard lock(observation_mutex);
    if (!first_capture_change) first_capture_change = change->snapshot;
@@ -416,6 +474,9 @@ TEST_CASE("Live installs its own selection during capture and cancels partial st
  REQUIRE(events.Wait([&] { return live.snapshot().completed_frames == 1; }));
  CHECK(state->applied_rate.load() == backend::media::capture::SourceRate{30, 1});
  CHECK(state->rate_sets == 1);
+ CHECK(state->started_path == "/dev/video23");
+ CHECK(live.BorrowFrame().plane(0).device() == 1);
+ CHECK(numa_node == -1);
  {
   std::scoped_lock lock(admitted_mutex);
   CHECK_FALSE(admitted);
@@ -426,7 +487,10 @@ TEST_CASE("Live installs its own selection during capture and cancels partial st
   std::lock_guard lock(admitted_mutex);
   return admitted;
  };
+ edit("workflows.live.request.device_id", std::int64_t{0});
+ edit("workflows.live.video_device_path", mmltk::frameworks::serialization::wire::FlatValue::text("/dev/video72", mmltk::frameworks::reflection::kMaximumPathBytes).value());
  REQUIRE(current_configuration()->prepare({}, {}).proof);
+ CHECK(acquired_device == 1);
  state->ready_generation = 4;
  state->Offer();
  const auto retained = await_frame(live, events, 2);
@@ -498,9 +562,17 @@ TEST_CASE("Live installs its own selection during capture and cancels partial st
  REQUIRE(events.Wait([&] { return live.snapshot().completed_frames > retained.completed_frames; }));
  CHECK(live.snapshot().running);
  CHECK(live.snapshot().model_phase == LiveModelPhase::Failed);
+ CHECK(state->started_path == "/dev/video72");
+ CHECK(live.BorrowFrame().plane(0).device() == 0);
+ CHECK(numa_node == launch.numa_node);
+ CHECK(read.pixels.plane(0).device() == 1);
  CHECK_FALSE(live.snapshot().admitted_model);
  stop();
  const auto last_raw = live.snapshot();
+ edit("workflows.live.request.device_id", std::int64_t{9});
+ CHECK_THROWS_AS(live.Start({}), contracts::UnavailableError);
+ CHECK(live.snapshot().frame == last_raw.frame);
+ edit("workflows.live.request.device_id", std::int64_t{0});
  {
   std::scoped_lock lock(admitted_mutex);
   CHECK(admitted->model.selection.artifact == original);
@@ -509,6 +581,26 @@ TEST_CASE("Live installs its own selection during capture and cancels partial st
  CHECK(read.valid());
  read = {};
  state->model_failed = false;
+ auto held = live.BorrowDocument(last_raw.frame);
+ REQUIRE(held.valid());
+ const auto check_stopped_product = [&] {
+  CHECK(live.snapshot().frame == last_raw.frame);
+  CHECK(live.snapshot().document == last_raw.document);
+  auto current = live.BorrowDocument(last_raw.frame);
+  REQUIRE(current.valid());
+  CHECK(current.document == held.document);
+  REQUIRE(current.image_metadata);
+  REQUIRE(held.image_metadata);
+  CHECK(*current.image_metadata == *held.image_metadata);
+  CHECK(current.pixels.plane(0).plane().data == held.pixels.plane(0).plane().data);
+ };
+ state->on_start = [](auto, auto) { throw std::runtime_error("open /dev/video72: device disconnected"); };
+ static_cast<void>(live.Start({.source = LiveSource::VideoDevice, .extent = {7, 3}}));
+ const auto refusal = testsupport::await_test_promise(unplugged, "recoverable camera startup refusal");
+ CHECK_FALSE(refusal.snapshot.running);
+ CHECK(refusal.snapshot.capture.mode == LiveCaptureMode::Failed);
+ check_stopped_product();
+ edit("workflows.live.request.device_id", std::int64_t{1});
  state->on_start = [&](std::shared_ptr<const LiveAnalysisConfiguration>, std::stop_token cancellation) {
   entered = true;
   events.Advance();
@@ -521,9 +613,10 @@ TEST_CASE("Live installs its own selection during capture and cancels partial st
  start();
  stop();
  CHECK(live.snapshot().completed_frames == completed);
- CHECK(live.snapshot().frame == last_raw.frame);
- CHECK(live.snapshot().document == last_raw.document);
+ check_stopped_product();
+ held = {};
  state->on_start = {};
+ edit("workflows.live.request.device_id", std::int64_t{0});
  const auto select_model = [&](const std::string& path) {
   edit("workflows.live.request.onnx_path", mmltk::frameworks::serialization::wire::FlatValue::text(path, mmltk::frameworks::reflection::kMaximumPathBytes).value());
  };
@@ -550,13 +643,73 @@ TEST_CASE("Live installs its own selection during capture and cancels partial st
  CHECK(latest.task == ModelTask::Keypoints);
  live.Shutdown();
 }
+TEST_CASE("Live joins a started replacement before reporting incumbent GPU retirement failure") {
+ const bool old_released = GENERATE(false, true);
+ const bool replacement_released = GENERATE(false, true);
+ const bool borrowed_incumbent = GENERATE(false, true);
+ class RetiringCamera final : public ControlledLiveAlgorithm {
+ public:
+  RetiringCamera(std::shared_ptr<ControlledLiveCapture> state, bool safe)
+      : ControlledLiveAlgorithm(std::move(state)), result_{safe, std::make_exception_ptr(std::runtime_error("previous GPU retirement failed"))} {}
+  Release ReleaseReceiverResources() noexcept override { return result_; }
+
+ private:
+  Release result_;
+ };
+ testsupport::ScopedTempDir root{"live-retiring-gpu"};
+ const services::SettingsLocation location{(root.path() / "settings.json").string()};
+ REQUIRE(services::SettingsStore::save(location.value(), contracts::default_gui_settings_state(), 1).succeeded());
+ SettingsSystem settings{{}, {{.ordinal = 0, .name = "First GPU"}, {.ordinal = 1, .name = "Second GPU"}}};
+ REQUIRE(settings.Load(location).applied());
+ auto backend = std::make_shared<FakeImageBackend>();
+ auto original = std::make_shared<ControlledLiveCapture>();
+ auto replacement = std::make_shared<ControlledLiveCapture>();
+ if (!replacement_released) replacement->stop_status = {backend::media::capture::StatusCode::kCudaError, "replacement camera cleanup unproved"};
+ auto incumbent = fixture_live_factory(backend, [=] { return std::make_unique<RetiringCamera>(original, old_released); }, 2);
+ auto next = fixture_live_factory(backend, [=] { return std::make_unique<ControlledLiveAlgorithm>(replacement); }, 2);
+ EventGate events;
+ std::promise<LiveFailed> failure;
+ LiveSystem live{kDevice, [&](auto device, const auto& config, auto revisions) { return (device.device == 0 ? incumbent : next)(device, config, std::move(revisions)); },
+  [&](LiveSystem::event_type event) {
+   if (auto* failed = std::get_if<LiveFailed>(&event)) failure.set_value(std::move(*failed));
+   events.Advance();
+  }, {}, &settings};
+ start_camera_frame(live, *original, {7, 3});
+ const auto first = await_frame(live, events, 1);
+ stop_and_wait(live, events);
+ if (borrowed_incumbent) {
+  auto held = std::make_shared<VisualDocumentRead>(live.BorrowDocument(first.frame));
+  REQUIRE(held->valid());
+  // The incumbent retires first. Release its reader as the new capture joins.
+  replacement->on_stop = [held] { *held = {}; };
+ }
+ contracts::SettingsUpdateRequest request;
+ request.updates.push_back({.path = "workflows.live.request.device_id", .value = std::int64_t{1}});
+ REQUIRE(settings.Update(std::move(request)).settings_state.workflows.live.request.device_id == 1);
+ start_camera_frame(live, *replacement, {7, 3});
+ const auto failed = testsupport::await_test_promise(failure, "failed GPU handoff");
+ CHECK_FALSE(failed.snapshot.running);
+ CHECK_FALSE(failed.snapshot.frame.valid());
+ CHECK(failed.snapshot.completed_frames == first.completed_frames);
+ CHECK(failed.detail.find("previous GPU retirement failed") != std::string::npos);
+ CHECK(original->stops == 1);
+ CHECK(replacement->stops == 1);
+ CHECK(replacement->captures == 0);
+ if (old_released && replacement_released) {
+  start_camera_frame(live, *replacement, {7, 3});
+  static_cast<void>(await_frame(live, events, 2));
+  stop_and_wait(live, events);
+ } else {
+  CHECK_THROWS_AS(live.Start({.source = LiveSource::VideoDevice, .extent = {7, 3}}), contracts::BusyError);
+ }
+}
 TEST_CASE("Live complete frames alternate native output slots without preparation copies") {
  auto backend = std::make_shared<FakeImageBackend>();
  backend->pitch_padding_bytes = 17U;
  auto state = std::make_shared<ControlledLiveCapture>();
  EventGate events;
  LiveSystem live{
-  kDevice, RuntimeFactory(0, backend, mmltk::frameworks::gpu::ImageProductLayout::CleanAndSemantic, [state] { return std::make_unique<ControlledLiveAlgorithm>(state); }, 2U),
+  kDevice, fixture_live_factory(backend, [state] { return std::make_unique<ControlledLiveAlgorithm>(state); }, 2U),
   [&](LiveSystem::event_type) { events.Advance(); }
  };
  const auto check = [](const auto& read, const std::size_t value) {
@@ -611,7 +764,7 @@ TEST_CASE("Live rejected or stopped complete captures never report frame progres
  state->result = stop_after_capture;
  EventGate events;
  LiveSystem live{
-  kDevice, RuntimeFactory(0, backend, mmltk::frameworks::gpu::ImageProductLayout::CleanAndSemantic, [state] { return std::make_unique<ControlledLiveAlgorithm>(state); }, 2U),
+  kDevice, fixture_live_factory(backend, [state] { return std::make_unique<ControlledLiveAlgorithm>(state); }, 2U),
   [&](LiveSystem::event_type) { events.Advance(); }
  };
  if (stop_after_capture) state->after_capture = [&] { static_cast<void>(live.Stop()); };
@@ -637,7 +790,7 @@ TEST_CASE("Live keeps its selected frame when a retained reader occupies the onl
   std::atomic_uint64_t selected{};
  } pressure;
  LiveSystem live{
-  kDevice, RuntimeFactory(0, backend, mmltk::frameworks::gpu::ImageProductLayout::CleanAndSemantic, [state] { return std::make_unique<ControlledLiveAlgorithm>(state); }, 2U),
+  kDevice, fixture_live_factory(backend, [state] { return std::make_unique<ControlledLiveAlgorithm>(state); }, 2U),
   [&](LiveSystem::event_type) { events.Advance(); }, {.context = &pressure, .write = [](void* context, VisualDiagnosticFact fact) noexcept {
   if (fact.operation != VisualDiagnosticOperation::FrameOutputBusy) return;
   auto& blocked = *static_cast<Pressure*>(context);
@@ -681,7 +834,7 @@ TEST_CASE("Live receiver publication failure does not commit a captured candidat
  EventGate events;
  std::atomic_bool failed{false};
  LiveSystem live{
-  kDevice, RuntimeFactory(0, backend, mmltk::frameworks::gpu::ImageProductLayout::CleanAndSemantic, [state] { return std::make_unique<ControlledLiveAlgorithm>(state); }, 2U),
+  kDevice, fixture_live_factory(backend, [state] { return std::make_unique<ControlledLiveAlgorithm>(state); }, 2U),
   [&](LiveSystem::event_type event) {
   if (std::holds_alternative<LiveFailed>(event)) failed = true;
   events.Advance();
@@ -707,7 +860,7 @@ TEST_CASE("Live exact-frame analysis reads retain image and schema across reuse 
  };
  EventGate events;
  LiveSystem live{
-  kDevice, RuntimeFactory(0, backend, mmltk::frameworks::gpu::ImageProductLayout::CleanAndSemantic, [state] { return std::make_unique<ControlledLiveAlgorithm>(state); }, 2),
+  kDevice, fixture_live_factory(backend, [state] { return std::make_unique<ControlledLiveAlgorithm>(state); }, 2),
   [&](LiveSystem::event_type) { events.Advance(); }
  };
  const auto await_frame = [&](std::uint64_t count) { REQUIRE(events.Wait([&] { return live.snapshot().completed_frames == count; })); };
@@ -767,7 +920,7 @@ TEST_CASE("Live failed and cancelled replacements preserve a retained completed 
  EventGate events;
  std::atomic_bool failed{false};
  LiveSystem live{
-  kDevice, RuntimeFactory(0, backend, mmltk::frameworks::gpu::ImageProductLayout::CleanAndSemantic, [state] { return std::make_unique<ControlledLiveAlgorithm>(state); }, 2),
+  kDevice, fixture_live_factory(backend, [state] { return std::make_unique<ControlledLiveAlgorithm>(state); }, 2),
   [&](LiveSystem::event_type event) {
   if (std::holds_alternative<LiveFailed>(event)) failed = true;
   events.Advance();
@@ -839,7 +992,7 @@ TEST_CASE("Live metadata refusal isolates its generation, resumes raw capture an
  EventGate events;
  std::promise<std::string> physical_failure;
  LiveSystem live{
-  kDevice, RuntimeFactory(0, backend, mmltk::frameworks::gpu::ImageProductLayout::CleanAndSemantic, [&] { return std::make_unique<Model>(state, generation, refused); }, 4),
+  kDevice, fixture_live_factory(backend, [&] { return std::make_unique<Model>(state, generation, refused); }, 4),
   [&](LiveSystem::event_type event) {
   if (auto* failure = std::get_if<LiveFailed>(&event); failure && !failure->snapshot.running) physical_failure.set_value(failure->detail);
   events.Advance();
@@ -908,7 +1061,7 @@ TEST_CASE("Live joins source loss during Stop before selecting the retained crop
    const VisualRegion sampled = preview ? VisualRegion{0, 0, 8, 8} : facts_.committed;
    return LiveOutputGeometry{{sampled.width, sampled.height}, {LiveSource::Screen, facts_.identity, facts_.source_extent, sampled, preview}};
   }
-  LiveStopResult Stop() noexcept override {
+  LiveStopResult CloseCapture() noexcept override {
    loss_.joining.receipt().ArriveAndWait();
    return loss_.result;
   }
@@ -922,7 +1075,7 @@ TEST_CASE("Live joins source loss during Stop before selecting the retained crop
  EventGate events;
  std::promise<LiveFailed> refused, model_failed, failed;
  LiveSystem live{
-  kDevice, RuntimeFactory(0, backend, mmltk::frameworks::gpu::ImageProductLayout::CleanAndSemantic, [capture, &loss] { return std::make_unique<Screen>(capture, loss); }, 3), [&](auto event) {
+  kDevice, fixture_live_factory(backend, [capture, &loss] { return std::make_unique<Screen>(capture, loss); }, 3), [&](auto event) {
   if (const auto* failure = std::get_if<LiveFailed>(&event)) {
    auto& outcome = !failure->snapshot.running ? failed : failure->detail == "provider admission failed" ? model_failed : refused;
    outcome.set_value(*failure);
@@ -1026,7 +1179,7 @@ TEST_CASE("Departure withdraws an admitted crop while its same-coordinate replac
  auto backend = std::make_shared<FakeImageBackend>();
  LiveSystem live{
   kDevice,
-  RuntimeFactory(0, backend, mmltk::frameworks::gpu::ImageProductLayout::CleanAndSemantic,
+  fixture_live_factory(backend,
    [capture, &input, &starts] {
   ++starts;
   return std::make_unique<Screen>(capture, input);
@@ -1070,7 +1223,7 @@ TEST_CASE("Departure withdraws an admitted crop while its same-coordinate replac
 TEST_CASE("Live skeletons recover smaller pinned staging after a refused growth while a reader remains held", "[live][cuda]") {
  if (!testsupport::checked_cuda_device_count()) SKIP("CUDA unavailable");
  namespace gpu = frameworks::gpu;
- auto runtime = make_native_live_runtime_factory({.device = 0, .maximum_width = 16, .maximum_height = 16})(std::make_shared<gpu::ImageProductRevisionSequence>());
+ auto runtime = make_native_live_runtime({.device = 0, .maximum_width = 16, .maximum_height = 16}, {}, std::make_shared<gpu::ImageProductRevisionSequence>());
  runtime->BeginWork();
  auto& algorithm = dynamic_cast<LiveAlgorithm&>(*runtime->model());
  const auto render = [&](const media::LiveAnalysisProduct& product, bool refuse) {
@@ -1115,13 +1268,13 @@ TEST_CASE("Live monitor selection responds to Stop, navigation and replacement b
  EventGate events;
  std::string failure;
  std::mutex failures;
- LiveSystem live(device, make_native_live_runtime_factory(device, {.screen_bus_address = desktop.bus_address()}), [&](auto event) {
+ LiveSystem live(device, make_native_live_runtime, [&](auto event) {
   if (const auto* failed = std::get_if<LiveFailed>(&event)) {
    std::scoped_lock lock(failures);
    failure = failed->detail;
   }
   events.Advance();
- });
+ }, {}, nullptr, nullptr, {.screen_bus_address = desktop.bus_address()});
  const testsupport::ScopedTestCleanup shutdown([&] { live.Shutdown(); });
  live.SetInputPeer(1);
  testsupport::console_output::ScopedStderrCapture console;
@@ -1217,7 +1370,7 @@ public:
  bool Capture(mmltk::frameworks::gpu::ImagePlaneView, mmltk::frameworks::gpu::ImagePlaneView, std::uintptr_t, mmltk::backend::media::live::LiveAnalysisProduct&, std::stop_token) override {
   throw std::runtime_error("deterministic Live capture failure");
  }
- LiveStopResult Stop() noexcept override { return {}; }
+ LiveStopResult CloseCapture() noexcept override { return {}; }
 };
 TEST_CASE("Live queued discrete cancellation settles without running obsolete work") {
  // CLEANUP-IGNORE: Independent visual scenarios use the same backend, counter, and promise primitives; ordering and cancellation stay with their different runtime owners.
@@ -1256,7 +1409,7 @@ TEST_CASE("Live failure publishes its newer settled snapshot") {
  auto backend = std::make_shared<FakeImageBackend>();
  std::promise<LiveFailed> failure;
  LiveSystem live{
-  kDevice, RuntimeFactory(0, backend, mmltk::frameworks::gpu::ImageProductLayout::CleanAndSemantic, [] { return std::make_unique<FailingLiveAlgorithm>(); }), [&failure](LiveSystem::event_type event) {
+  kDevice, fixture_live_factory(backend, [] { return std::make_unique<FailingLiveAlgorithm>(); }), [&failure](LiveSystem::event_type event) {
   if (auto* failed = std::get_if<LiveFailed>(&event)) failure.set_value(std::move(*failed));
  }
  };

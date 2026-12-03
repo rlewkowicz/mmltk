@@ -143,6 +143,19 @@ are independent, zero-disabled edits, never implicit starts. Inference lanes are
 separate for Validate/Predict/training validation; native admission may reduce
 physical capacity, and single-image prediction admits one.
 
+### Augmentation controls
+
+Train's Advanced **Data sampling and augmentation** section exposes Geometry,
+Resize, Color, Noise, Blur and Occlusion, each with Probability, Minimum strength
+and Maximum strength. Copy-paste has a separate Probability field. Values use
+the native unit interval; probability 0 disables an effect and 1 always applies
+it. Strength edits keep the minimum at or below the maximum.
+
+The **GPU augmentation** switch bypasses the effects while retaining their
+settings. Perceptual downscaling and the final-epoch disable count remain
+independent controls. All edits use the shared saved training settings and lock
+during admitted training. [Augmentation semantics](rfdetr-training.md#augmentation-preparation-and-transfer)
+
 ### Precision selection
 
 Train, Validate, and Predict show **FP32**, **AMP FP16**, and **AMP BF16** radios
@@ -157,7 +170,7 @@ owns execution precision; the native-weight choice remains saved.
 ### GPU selection
 
 The [GPU card](../src/frontend/iced/src/view/workflow/gpu.rs) shows native CUDA
-ordinal/name/total GiB. Validate/Export/Predict select one. Train edits an ordered
+ordinal/name/total GiB. Validate, Export, Predict, and Live select one GPU. Train edits an ordered
 checkbox list with **Rank order**: add appends, remove preserves remaining order/
 NUMA choices, and one GPU must remain. Edits use ordinary generated settings,
 preserve pending drafts and disable while the primary action/settings are busy.
@@ -207,9 +220,15 @@ through the shared transition. Late progress cannot revive work or undo cancella
 Live defaults to **Screen**, **Source controlled** frame rate and **Enable model**
 off. **Start Live** opens the desktop chooser for one monitor with its cursor
 hidden. After consent, the whole monitor appears in the Live workspace, where
-you select the region. For a V4L2 camera, choose **Video device** before Start.
-It requests the viewport dimensions and opens directly in the processing view.
-Stop Live to switch input sources.
+you select the region. Choose the Live GPU in the right column before starting either source.
+The saved GPU defaults to CUDA 0 and handles capture even with the model disabled.
+
+For a camera, choose **Video device**. Live lists V4L2 capture nodes by name and
+path. **Refresh devices** repeats discovery after connecting a camera or changing
+permissions. The saved path defaults to `/dev/video0` and remains visible when
+missing or incompatible. Choose an available single-plane BGR3 streaming device,
+then start capture at the requested viewport dimensions. Stop Live before changing
+the GPU, camera, or input source.
 
 1. The initial screen crop is centered and measures 640 × 640 pixels. Each dimension
    clamps to the monitor and the capture capacity. Drag the interior to move

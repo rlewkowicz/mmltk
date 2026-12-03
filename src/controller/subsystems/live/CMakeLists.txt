@@ -46,6 +46,7 @@ function(mmltk_add_controller_live_tests)
     target_link_libraries(mmltk_controller_live_tests PRIVATE
         mmltk_controller_live_test_support
         mmltk_screen_capture_fixture
+        mmltk_backend_media_live_capture_fixture
         mmltk::controller::data_compute_systems
         mmltk_backend_media_live_test_support)
     target_link_options(mmltk_controller_live_tests PRIVATE "LINKER:--wrap=cuMemHostRegister_v2")

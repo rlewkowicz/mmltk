@@ -88,6 +88,7 @@ pub fn update(
         FeatureId::Validate => generated::edit_workflowsvalidaterequestdeviceid(draft, device),
         FeatureId::Predict => generated::edit_workflowspredictrequestdeviceid(draft, device),
         FeatureId::Export => generated::edit_workflowsexportstatedeviceid(draft, device),
+        FeatureId::Live => generated::edit_workflowsliverequestdeviceid(draft, device),
         _ => unreachable!(),
     })
 }
@@ -102,6 +103,7 @@ pub fn view<'a>(
         FeatureId::Validate => "validate",
         FeatureId::Predict => "predict",
         FeatureId::Export => "export",
+        FeatureId::Live => "live",
         _ => unreachable!(),
     };
     let selection = settings
@@ -116,6 +118,9 @@ pub fn view<'a>(
         .unwrap_or_default();
     let enabled = model.settings_edit_available() && !model.primary_action_active(feature);
     let mut content = column![].spacing(super::FIELD_SPACING);
+    if inventory.is_empty() {
+        content = content.push(text("No CUDA GPUs available"));
+    }
     for device in inventory {
         let chosen = selection.contains(&device.ordinal);
         let editable =
@@ -261,7 +266,7 @@ mod tests {
         assert_eq!(train.numanodes, vec![2, -1]);
         assert_eq!(train.numanode, -1);
         assert_eq!(train.batchsize, 2);
-        for feature in [FeatureId::Validate, FeatureId::Predict, FeatureId::Export] {
+        for feature in [FeatureId::Validate, FeatureId::Predict, FeatureId::Export, FeatureId::Live] {
             update(feature, &mut settings, Message::Device(5)).unwrap();
             assert_eq!(
                 selected_gpu_ordinals(feature, settings.draft.as_ref().unwrap()),
@@ -311,6 +316,7 @@ mod tests {
             (FeatureId::Validate, "validate"),
             (FeatureId::Predict, "predict"),
             (FeatureId::Export, "export"),
+            (FeatureId::Live, "live"),
         ] {
             for active in [false, true] {
                 for width in [160.0, 360.0] {
@@ -337,6 +343,7 @@ mod tests {
                         FeatureId::Predict => {
                             model.predict_snapshot.as_mut().unwrap().operation.active = active
                         }
+                        FeatureId::Live => model.live_snapshot.as_mut().unwrap().running = active,
                         FeatureId::Export => {
                             model.workflow.export.as_mut().unwrap().active = active
                         }

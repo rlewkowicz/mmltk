@@ -26,7 +26,7 @@ pub enum Region {
     Diagnostics,
     PrimaryAction,
     PrimaryCard,
-    OutputCard,
+    FirstDiagnosticsCard,
 }
 
 const SHELL_REGIONS: [Region; 3] = [Region::Setup, Region::Center, Region::Diagnostics];
@@ -38,8 +38,8 @@ const AUDIT_REGIONS: [Region; 8] = [
     Region::Advanced,
     Region::PrimaryAction,
     Region::Diagnostics,
+    Region::FirstDiagnosticsCard,
     Region::PrimaryCard,
-    Region::OutputCard,
 ];
 pub fn ordinary_pages() -> impl Iterator<Item = crate::generated::FeatureId> {
     crate::view::navigation::ORDER
@@ -90,7 +90,7 @@ impl Composition {
 
     pub fn audit_regions(self) -> &'static [Region] {
         match self.page {
-            crate::generated::FeatureId::Live => &AUDIT_REGIONS[..5],
+            crate::generated::FeatureId::Live => &AUDIT_REGIONS[..7],
             crate::generated::FeatureId::Annotate => &AUDIT_REGIONS[..6],
             _ => &AUDIT_REGIONS,
         }
@@ -110,12 +110,13 @@ impl Composition {
                 crate::generated::FeatureId::Export => "export.card.formats",
                 _ => panic!("this workflow does not audit a preceding primary card"),
             },
-            Region::OutputCard => match self.page {
+            Region::FirstDiagnosticsCard => match self.page {
                 crate::generated::FeatureId::Train => "train.card.output",
                 crate::generated::FeatureId::Validate => "validate.card.output",
                 crate::generated::FeatureId::Predict => "predict.card.output",
                 crate::generated::FeatureId::Export => "export.card.output",
-                _ => panic!("this workflow does not have an Output card"),
+                crate::generated::FeatureId::Live => "live.card.gpu",
+                _ => panic!("this workflow does not audit a diagnostics card"),
             },
             Region::PrimaryAction => match self.page {
                 crate::generated::FeatureId::Train => "train.primary",
@@ -371,8 +372,8 @@ mod tests {
                 Region::Advanced,
                 Region::PrimaryAction,
                 Region::Diagnostics,
+                Region::FirstDiagnosticsCard,
                 Region::PrimaryCard,
-                Region::OutputCard,
             ]
         );
     }
@@ -397,15 +398,12 @@ mod tests {
             assert_eq!(
                 composition.audit_regions().len(),
                 match page {
-                    crate::generated::FeatureId::Live => 5,
+                    crate::generated::FeatureId::Live => 7,
                     crate::generated::FeatureId::Annotate => 6,
                     _ => 8,
                 }
             );
-            assert_eq!(
-                composition.audit_regions().contains(&Region::Diagnostics),
-                page != crate::generated::FeatureId::Live
-            );
+            assert!(composition.audit_regions().contains(&Region::Diagnostics));
             for region in composition.audit_regions() {
                 assert!(!composition.stable_id(*region).is_empty());
             }

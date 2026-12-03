@@ -46,7 +46,7 @@ VisualRuntimeOwner::~VisualRuntimeOwner() {
   retained_.emplace<std::monostate>();
  }
 }
-bool VisualRuntimeOwner::SubmitDiscrete(Work work, Notification cancellation, const bool reconstruct) {
+bool VisualRuntimeOwner::SubmitDiscrete(Work work, Notification cancellation, const bool reconstruct, std::optional<int> requested_device) {
  if (!work) throw std::invalid_argument("visual discrete work is empty");
  {
   std::scoped_lock lock(mutex_);
@@ -60,6 +60,7 @@ bool VisualRuntimeOwner::SubmitDiscrete(Work work, Notification cancellation, co
    .stop = std::stop_source{},
    .discrete = true,
    .reconstruct = reconstruct,
+   .requested_device = requested_device,
   });
   discrete_queued_ = true;
  }
@@ -293,6 +294,10 @@ void VisualRuntimeOwner::FinishStoppedRetirement() noexcept {
  if (auto failure = FinishDeferredRetirement()) ReportFailure(failure);
 }
 bool VisualRuntimeOwner::stopped() const noexcept { return worker_.stopped(); }
+bool VisualRuntimeOwner::HasRuntime() const noexcept {
+ std::scoped_lock lock(mutex_);
+ return runtime_ != nullptr;
+}
 bool VisualRuntimeOwner::busy() const noexcept {
  std::scoped_lock lock(mutex_);
  return !stopping_ && (discrete_queued_ || (active_discrete_ && active_outcome_ != ActiveOutcome::Completed));
@@ -473,7 +478,7 @@ VisualRuntimeOwner::Runtime* VisualRuntimeOwner::RuntimeForWork(std::stop_token 
   });
   {
    std::scoped_lock lock(mutex_);
-   if (!stopping_ && !stopped()) destination = std::move(created);
+   if (replacement_active_ || (!stopping_ && !stopped())) destination = std::move(created);
   }
   if (created) {
    if (auto failure = RetireOwned(std::move(created))) std::rethrow_exception(failure);
@@ -494,7 +499,14 @@ void VisualRuntimeOwner::Observe(const ActivityStage stage, const std::uint64_t 
 }
 void VisualRuntimeOwner::Run(const std::stop_token worker_stop) {
  Observe(ActivityStage::CycleEntered);
- if (auto failure = FinishDeferredRetirement()) ReportFailure(failure);
+ bool device_failure = false;
+ if (auto failure = FinishDeferredRetirement(&device_failure)) {
+  if (device_failure) {
+   Failed(failure);
+   return;
+  }
+  ReportFailure(failure);
+ }
  if (completion_) {
   if (!completion_ready_.load(std::memory_order_acquire)) return;
   completion_runtime_->CompleteWork();
@@ -574,27 +586,44 @@ void VisualRuntimeOwner::Run(const std::stop_token worker_stop) {
  } else if (worker_stop.stop_requested() || operation_stop.stop_requested()) {
   notification = {};
  } else if (ordered_work) {
-  if (ordered_work->reconstruct) {
+  const bool device_switch = ordered_work->requested_device && runtime_ && runtime_->device() != *ordered_work->requested_device;
+  if (ordered_work->reconstruct || device_switch) {
    StagedReplacement replacement(*this);
    try {
+    if (device_switch) retired_devices_.reserve(retired_devices_.size() + 1);
     if (auto* runtime = RuntimeForWork(worker_stop, operation_stop); runtime && !worker_stop.stop_requested() && !operation_stop.stop_requested())
      notification = ordered_work->run(*runtime, operation_stop);
-    const bool completed = TryCompleteActiveWork();
-    const bool promote = completed && replacement_ && replacement_->OutputFacts().revision != 0U;
-    if (!completed) notification = std::move(ordered_work->cancellation);
+    bool completed;
+    if (device_switch) {
+     std::scoped_lock lock(mutex_);
+     completed = active_outcome_ == ActiveOutcome::Completed;
+    } else {
+     completed = TryCompleteActiveWork();
+    }
+    const bool promote = completed && replacement_ && (device_switch || replacement_->OutputFacts().revision != 0U);
+    if (!completed && (!device_switch || !notification)) notification = std::move(ordered_work->cancellation);
     Observe(ActivityStage::StagedCompletionLatched, completed ? 1U : 0U);
-    if (auto failure = replacement.Finish(promote)) {
-     ReportFailure(failure);
+    if (auto failure = replacement.Finish(promote, device_switch)) {
+     if (promote && device_switch)
+      Failed(failure);
+     else
+      ReportFailure(failure);
      return;
     }
    } catch (...) {
     auto failure = std::current_exception();
     if (auto custody = Runtime::UnsafeConstruction(failure)) {
      failure = custody->failure();
+     if (device_switch && custody->deferred()) custody->SetRetirementSink(retirement_sink_);
      std::scoped_lock lock(mutex_);
-     retained_.emplace<Runtime::UnsafeCustody>(std::move(*custody));
+     if (device_switch) {
+      retired_devices_.push_back({std::move(*custody), true});
+      ++blocked_devices_;
+     } else {
+      retained_.emplace<Runtime::UnsafeCustody>(std::move(*custody));
+     }
     }
-    failure = combine_image_failures(failure, replacement.Finish(false));
+    failure = combine_image_failures(failure, replacement.Finish(false, device_switch));
     ReportFailure(failure);
     return;
    }
@@ -668,7 +697,7 @@ void VisualRuntimeOwner::ReportFailure(std::exception_ptr failure) noexcept {
   active_stop_ = std::stop_source{std::nostopstate};
   active_discrete_ = false;
   active_preserves_input_ = false;
-  runtime_retirement_blocked_ = stopping_ || retained_.index() != 0U || execution_policy_.has_value();
+  runtime_retirement_blocked_ = RetirementBlocksAdmission();
   if (continuation_ && !runtime_retirement_blocked_ && !unloading_) continuation_state_.store(kContinuationEnabled, std::memory_order_release);
  }
  NotifyReaders();
@@ -677,13 +706,14 @@ void VisualRuntimeOwner::ReportFailure(std::exception_ptr failure) noexcept {
   failures_(failure);
  } catch (...) { failures_ = {}; }
 }
+bool VisualRuntimeOwner::RetirementBlocksAdmission() const noexcept { return stopping_ || blocked_devices_ != 0 || retained_.index() != 0U || execution_policy_.has_value(); }
 void VisualRuntimeOwner::RestorePolicy() {
  if (execution_policy_) {
   execution_policy_->Restore();
   execution_policy_.reset();
  }
 }
-std::exception_ptr VisualRuntimeOwner::RetireOwned(std::unique_ptr<Runtime> retired) noexcept {
+std::exception_ptr VisualRuntimeOwner::RetireOwned(std::unique_ptr<Runtime> retired, bool device_switch) noexcept {
  Observe(ActivityStage::RetirementStarted);
  std::function<void()> workspace_ready;
  {
@@ -713,7 +743,13 @@ std::exception_ptr VisualRuntimeOwner::RetireOwned(std::unique_ptr<Runtime> reti
   if (!safe) {
    if (retirement.custody.deferred()) retirement.custody.SetRetirementSink(retirement_sink_);
    std::scoped_lock lock(mutex_);
-   retained_.emplace<Runtime::UnsafeCustody>(std::move(retirement.custody));
+   if (device_switch) {
+    const bool blocked = failure || !retirement.custody.deferred();
+    retired_devices_.push_back({std::move(retirement.custody), blocked});
+    if (blocked) ++blocked_devices_;
+   } else {
+    retained_.emplace<Runtime::UnsafeCustody>(std::move(retirement.custody));
+   }
   }
   retired.reset();
  }
@@ -722,7 +758,7 @@ std::exception_ptr VisualRuntimeOwner::RetireOwned(std::unique_ptr<Runtime> reti
  } catch (...) { failure = combine_image_failures(failure, std::current_exception()); }
  {
   std::scoped_lock lock(mutex_);
-  runtime_retirement_blocked_ = stopping_ || retained_.index() != 0U || execution_policy_.has_value();
+  runtime_retirement_blocked_ = RetirementBlocksAdmission();
  }
  Observe(ActivityStage::RetirementCompleted, safe ? 1U : 0U);
  if (workspace_ready) {
@@ -732,13 +768,38 @@ std::exception_ptr VisualRuntimeOwner::RetireOwned(std::unique_ptr<Runtime> reti
  }
  return failure;
 }
-std::exception_ptr VisualRuntimeOwner::FinishDeferredRetirement() noexcept {
+std::exception_ptr VisualRuntimeOwner::FinishDeferredRetirement(bool* failed_device) noexcept {
+ if (failed_device) *failed_device = false;
  if (!retirement_ready_.exchange(false, std::memory_order_acq_rel)) return {};
+ std::exception_ptr device_failure;
+ std::erase_if(retired_devices_, [&](RetiredDevice& device) {
+  if (!device.custody.deferred()) return false;
+  const auto result = device.custody.FinishRetirement();
+  if (!result.completion_reached && device.custody.deferred()) return false;
+  std::scoped_lock lock(mutex_);
+  if (!device.failure_reported) {
+   device_failure = combine_image_failures(device_failure, result.failure);
+   if (!result.completion_reached) {
+    device.failure_reported = true;
+    ++blocked_devices_;
+    runtime_retirement_blocked_ = true;
+   }
+  } else if (result.completion_reached) {
+   --blocked_devices_;
+   runtime_retirement_blocked_ = RetirementBlocksAdmission();
+   if (continuation_ && !runtime_retirement_blocked_ && !unloading_) continuation_state_.fetch_or(kContinuationEnabled, std::memory_order_release);
+  } else {
+   // An already reported operation error can be followed by unsafe physical release.
+   device_failure = combine_image_failures(device_failure, result.failure);
+  }
+  return result.completion_reached;
+ });
+ if (failed_device) *failed_device = static_cast<bool>(device_failure);
  Runtime::UnsafeCustody custody;
  {
   std::scoped_lock lock(mutex_);
   auto* retained = std::get_if<Runtime::UnsafeCustody>(&retained_);
-  if (!retained || !retained->deferred()) return {};
+  if (!retained || !retained->deferred()) return device_failure;
   custody = std::move(*retained);
  }
  const auto settled = custody.FinishRetirement();
@@ -746,13 +807,13 @@ std::exception_ptr VisualRuntimeOwner::FinishDeferredRetirement() noexcept {
   std::scoped_lock lock(mutex_);
   if (settled.completion_reached) {
    retained_.emplace<std::monostate>();
-   runtime_retirement_blocked_ = stopping_ || execution_policy_.has_value();
+   runtime_retirement_blocked_ = RetirementBlocksAdmission();
    if (continuation_ && !runtime_retirement_blocked_ && !unloading_) continuation_state_.fetch_or(kContinuationEnabled, std::memory_order_release);
   } else {
    retained_.emplace<Runtime::UnsafeCustody>(std::move(custody));
   }
  }
- return settled.failure;
+ return combine_image_failures(device_failure, settled.failure);
 }
 VisualRuntimeOwner::StagedReplacement::StagedReplacement(VisualRuntimeOwner& owner) : owner_(&owner) {
  if (owner.replacement_active_) throw std::logic_error("visual runtime replacement is already active");
@@ -765,11 +826,11 @@ VisualRuntimeOwner::StagedReplacement::~StagedReplacement() {
   if (auto failure = Finish(false)) owner->ReportFailure(failure);
  }
 }
-std::exception_ptr VisualRuntimeOwner::StagedReplacement::Finish(bool promote) noexcept {
+std::exception_ptr VisualRuntimeOwner::StagedReplacement::Finish(bool promote, bool device_switch) noexcept {
  if (!owner_) return {};
- return std::exchange(owner_, nullptr)->FinishRuntimeReplacement(promote);
+ return std::exchange(owner_, nullptr)->FinishRuntimeReplacement(promote, device_switch);
 }
-std::exception_ptr VisualRuntimeOwner::FinishRuntimeReplacement(bool promote) noexcept {
+std::exception_ptr VisualRuntimeOwner::FinishRuntimeReplacement(bool promote, bool device_switch) noexcept {
  SetOutputRetry(false);
  std::unique_ptr<Runtime> retired;
  {
@@ -782,7 +843,7 @@ std::exception_ptr VisualRuntimeOwner::FinishRuntimeReplacement(bool promote) no
   }
   replacement_active_ = false;
  }
- return RetireOwned(std::move(retired));
+ return RetireOwned(std::move(retired), device_switch);
 }
 void VisualRuntimeOwner::RetireRuntime() {
  std::unique_ptr<Runtime> retired;

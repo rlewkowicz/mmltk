@@ -127,8 +127,11 @@ impl ApplicationModel {
                         LiveStart | LiveBeginCropEdit | LiveApplyCrop | LiveUndoCrop
                     ) | (LiveStop, LiveCancelCropEdit)
                 );
+                let inventory = ApplicationIntentEndpoint::LiveRefreshVideoDevices;
+                let independent_query = (expected == inventory) != (pending.endpoint == inventory);
                 crate::generated::application_intent_system(pending.endpoint) == owner
                     && !supersedes
+                    && !independent_query
             })
         {
             let detail = match owner {

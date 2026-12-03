@@ -10,12 +10,8 @@
 #include "src/backend/media/capture/capture_types.h"
 #include "src/backend/media/capture/live_video_source.h"
 #include "src/backend/media/capture/status.h"
+#include "src/backend/media/capture/video_device_inventory.h"
 namespace mmltk::backend::media::capture {
-struct CaptureDeviceApi final {
- void* context = nullptr;
- int (*ioctl)(void*, int, unsigned long, void*) noexcept = nullptr;
- void (*host_storage_released)(void*, std::uint32_t) noexcept = nullptr;
-};
 struct CaptureConfig final : LiveVideoSourceOptions {
  int cuda_device_index = 0;
  CaptureDeviceApi device_api{};

@@ -2003,7 +2003,7 @@ impl State {
                 None
             }
             Phase::AdvancedLayout(index) => {
-                driver.phase = if index < 23 {
+                driver.phase = if index + 1 < 24 + AUGMENTATION_FIELDS.len() {
                     Phase::AdvancedLayout(index + 1)
                 } else {
                     Phase::TriggerError
@@ -2222,6 +2222,28 @@ pub(super) fn perceptual_control_values(train: &crate::generated::TrainViewState
     ]
 }
 
+const AUGMENTATION_FIELDS: [crate::generated::SettingsLeafConstraint; 19] = [
+    crate::generated::constraint_workflowstrainrequestgpuaugmentationgeometryprobability(),
+    crate::generated::constraint_workflowstrainrequestgpuaugmentationgeometryminstrength(),
+    crate::generated::constraint_workflowstrainrequestgpuaugmentationgeometrymaxstrength(),
+    crate::generated::constraint_workflowstrainrequestgpuaugmentationresizeprobability(),
+    crate::generated::constraint_workflowstrainrequestgpuaugmentationresizeminstrength(),
+    crate::generated::constraint_workflowstrainrequestgpuaugmentationresizemaxstrength(),
+    crate::generated::constraint_workflowstrainrequestgpuaugmentationcolorprobability(),
+    crate::generated::constraint_workflowstrainrequestgpuaugmentationcolorminstrength(),
+    crate::generated::constraint_workflowstrainrequestgpuaugmentationcolormaxstrength(),
+    crate::generated::constraint_workflowstrainrequestgpuaugmentationnoiseprobability(),
+    crate::generated::constraint_workflowstrainrequestgpuaugmentationnoiseminstrength(),
+    crate::generated::constraint_workflowstrainrequestgpuaugmentationnoisemaxstrength(),
+    crate::generated::constraint_workflowstrainrequestgpuaugmentationblurprobability(),
+    crate::generated::constraint_workflowstrainrequestgpuaugmentationblurminstrength(),
+    crate::generated::constraint_workflowstrainrequestgpuaugmentationblurmaxstrength(),
+    crate::generated::constraint_workflowstrainrequestgpuaugmentationocclusionprobability(),
+    crate::generated::constraint_workflowstrainrequestgpuaugmentationocclusionminstrength(),
+    crate::generated::constraint_workflowstrainrequestgpuaugmentationocclusionmaxstrength(),
+    crate::generated::constraint_workflowstrainrequestgpuaugmentationcopypasteprobability(),
+];
+
 pub(super) fn advanced_layout_field(index: usize) -> (String, String) {
     match index {
         0 => ("train.card.advanced".into(), "container".into()),
@@ -2256,7 +2278,10 @@ pub(super) fn advanced_layout_field(index: usize) -> (String, String) {
                 .to_string(),
             "validation-lanes".into(),
         ),
-        _ => unreachable!("Advanced layout has twenty-four measured controls"),
+        _ => (
+            AUGMENTATION_FIELDS[index - 24].stable_field_id.to_string(),
+            format!("augmentation-{}", index - 24),
+        ),
     }
 }
 

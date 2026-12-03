@@ -453,6 +453,9 @@ impl App {
         }
         self.model.set_foreground_feature(feature);
         self.workspace.rebase(feature, &mut self.model);
+        if prior != feature {
+            self.refresh_live_devices();
+        }
     }
 
     pub(super) fn reconcile_viewer(&mut self) {
@@ -551,6 +554,7 @@ impl App {
         self.workspace.select(feature);
         self.model.set_foreground_feature(feature);
         self.workspace.sync_workflows(&mut self.model);
+        self.refresh_live_devices();
         self.reconcile_surface_frame();
         if let Some(frame) = self.model.presentation_refresh() {
             self.select_presentation(frame);

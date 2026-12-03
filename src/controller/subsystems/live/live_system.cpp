@@ -14,6 +14,7 @@
 #include "src/frameworks/gpu/image/image_failure.h"
 #include "src/frameworks/gpu/runtime/system_image_runtime.h"
 #include <condition_variable>
+#include <thread>
 #include <algorithm>
 #include <iterator>
 #include <limits>
@@ -105,7 +106,46 @@ std::shared_ptr<const VisualDocument> live_document(const VisualFrame& frame, st
  };
  return document;
 }
+std::string describe_capture_status(const backend::media::capture::Status& status) {
+ if (status.ok()) return {};
+ return status.message + " (status " + std::to_string(std::to_underlying(status.code)) + ")";
+}
+std::string describe_capture_stop(const LiveStopResult& stopped) {
+ auto detail = describe_capture_status(stopped.operation);
+ const auto retirement = describe_capture_status(stopped.retirement);
+ if (!retirement.empty() && detail != retirement) {
+  if (!detail.empty()) detail += "; ";
+  detail += retirement;
+ }
+ return detail;
+}
 }  // namespace
+void LiveAlgorithm::Start(const LiveCaptureStart& request, std::shared_ptr<const LiveAnalysisConfiguration> analysis, std::stop_token stop) {
+ if (capture_open_ || !stopped_.retirement.ok()) throw std::logic_error("Live capture has outstanding custody");
+ stopped_ = {};
+ stopped_by_retirement_ = false;
+ capture_open_ = true;
+ OpenCapture(request, std::move(analysis), stop);
+}
+const LiveStopResult& LiveAlgorithm::Stop() noexcept {
+ if (std::exchange(capture_open_, false)) stopped_ = CloseCapture();
+ return stopped_;
+}
+void LiveAlgorithm::StopIngress() noexcept {
+ if (capture_open_) {
+  stopped_by_retirement_ = true;
+  static_cast<void>(Stop());
+ }
+}
+LiveAlgorithm::Release LiveAlgorithm::ReleaseResources() noexcept {
+ auto released = ReleaseReceiverResources();
+ if (!stopped_.retirement.ok() || (stopped_by_retirement_ && !stopped_.operation.ok())) {
+  released.all_released = released.all_released && stopped_.retirement.ok();
+  try { throw std::runtime_error(describe_capture_stop(stopped_)); }
+  catch (...) { released.failure = frameworks::gpu::combine_image_failures(released.failure, std::current_exception()); }
+ }
+ return released;
+}
 LiveAnalysisRead::LiveAnalysisRead(
  VisualFrame frame, mmltk::frameworks::gpu::BorrowedImageProductReadView image, std::shared_ptr<const mmltk::backend::media::live::LiveAnalysisProduct> analysis) noexcept
     : frame_(frame), analysis_(std::move(analysis)), image_(std::move(image)) {}
@@ -113,45 +153,138 @@ class LiveSystem::Impl final {
  WorkspaceInput input_;
 
 public:
- Impl(const VisualDeviceSettings settings, VisualRuntimeFactory factory, SystemEventSink<event_type> events, VisualDiagnosticSink diagnostics, SettingsSystem* application_settings, ModelSystem* model)
+ Impl(const VisualDeviceSettings settings, LiveRuntimeFactory factory, SystemEventSink<event_type> events, VisualDiagnosticSink diagnostics, SettingsSystem* application_settings, ModelSystem* model, LiveNativeConfiguration configuration)
      : settings_(settings),
        application_settings_(application_settings),
        model_(model),
        events_(std::move(events)),
        diagnostics_(diagnostics),
-       worker_(std::move(factory), [this](const std::exception_ptr failure) { Settle(mmltk::frameworks::gpu::combine_image_failures(failure, worker_.FinishDeferredRetirement()), true); }) {
+       configuration_(std::move(configuration)),
+       admitted_device_(settings.device),
+       worker_([this, factory = std::move(factory)](auto revisions) {
+        auto device = settings_;
+        {
+         std::scoped_lock lock(mutex_);
+         device.device = admitted_device_;
+        }
+        if (device.device != settings_.device) device.numa_node = -1;
+        return factory(device, configuration_, std::move(revisions));
+       }, [this](const std::exception_ptr failure) {
+        Settle(failure, !worker_.HasRuntime());
+       }),
+       discovery_([this](std::stop_token stop) { Discover(stop); }) {
   if (!settings_.valid()) throw contracts::InvalidIntentError("Live device settings are invalid");
   worker_.RegisterContinuation([this](auto& runtime, const std::stop_token stop) { return Capture(runtime, stop); }, {}, true);
  }
  ~Impl() { Shutdown(); }
+ LiveVideoDevicesChanged RefreshVideoDevices() {
+  std::scoped_lock lock(mutex_);
+  if (shutting_down_) throw contracts::UnavailableError("Live device discovery is stopped");
+  if (!devices_.refreshing && !state_.running) {
+   ++devices_.revision;
+   devices_.refreshing = true;
+   discovery_ready_.notify_one();
+  }
+  return devices_;
+ }
+ void Discover(std::stop_token stop) {
+  std::unique_lock lock(mutex_);
+  while (discovery_ready_.wait(lock, stop, [this] { return devices_.refreshing; }) && !stop.stop_requested()) {
+   lock.unlock();
+   backend::media::capture::VideoDeviceInventory inventory;
+   try {
+    const auto selected = application_settings_ ? application_settings_->snapshot().settings_state.workflows.live.video_device_path : std::string{};
+    inventory = backend::media::capture::discover_video_devices(configuration_.video_device_directory, configuration_.capture_api, stop, selected);
+   } catch (const std::exception& error) {
+    inventory.error = std::string_view{error.what()}.substr(0, frameworks::reflection::kMaximumNameBytes);
+   }
+   lock.lock();
+   if (stop.stop_requested()) return;
+   devices_.inventory = std::move(inventory);
+   devices_.refreshing = false;
+   ++devices_.revision;
+   auto result = devices_;
+   lock.unlock();
+   Publish(std::move(result));
+   lock.lock();
+  }
+ }
  LiveSnapshot Start(LiveStart request) {
   if ((request.source == LiveSource::VideoDevice && (!request.extent.valid() || request.extent.width > settings_.maximum_width || request.extent.height > settings_.maximum_height)) ||
       !request.rate_cap.denominator)
    throw contracts::InvalidIntentError("Live capture settings are invalid");
   request.rate_cap = request.rate_cap.normalized_cap();
+  auto device = settings_.device;
+  contracts::LiveViewState live_settings;
+  if (application_settings_) {
+   application_settings_->require_loaded();
+   auto installed = application_settings_->snapshot();
+   live_settings = std::move(installed.settings_state.workflows.live);
+   device = live_settings.request.device_id;
+   if (std::ranges::none_of(installed.cuda_devices, [device](const auto& gpu) { return gpu.ordinal == device; }))
+    throw contracts::UnavailableError("Live CUDA GPU " + std::to_string(device) + " is unavailable");
+  }
+  LiveCaptureStart capture{request, std::move(live_settings.video_device_path)};
   const auto initial_capture = LiveCaptureFacts::initial(request.source);
   std::scoped_lock state_lock(mutex_);
+  if (shutting_down_) throw contracts::UnavailableError("Live is shutting down");
   if (state_.running) throw contracts::BusyError("Live is already running");
   const auto admitted_revision = contracts::next_compute_generation(state_.revision);
   if (!admitted_revision) throw contracts::FailedError("Live observation revision exhausted");
   std::stop_source next_stop;
-  if (!worker_.SubmitDiscrete([this, request, stop = next_stop.get_token()](mmltk::frameworks::gpu::SystemImageRuntime& runtime, const std::stop_token) -> detail::VisualRuntimeOwner::Notification {
+  if (!worker_.SubmitDiscrete([this, request = std::move(capture), device, stop = next_stop.get_token()](mmltk::frameworks::gpu::SystemImageRuntime& runtime, const std::stop_token) -> detail::VisualRuntimeOwner::Notification {
+   if (runtime.device() != device) throw std::runtime_error("Live runtime does not own the admitted GPU");
    auto* const algorithm = dynamic_cast<LiveAlgorithm*>(runtime.model());
    if (algorithm == nullptr) throw std::runtime_error("Live capture data plane is unavailable");
    algorithm->SetOutputAvailableSink([this] { static_cast<void>(worker_.NotifyContinuation()); });
+   if (stop.stop_requested()) return [this] { Settle(); };
    try {
-    if (!stop.stop_requested()) algorithm->Start(request, {}, stop);
+    algorithm->Start(request, {}, stop);
    } catch (...) {
-    static_cast<void>(algorithm->Stop());
-    throw;
+    const auto failure = std::current_exception();
+    const auto& stopped = algorithm->Stop();
+    if (!stopped.retirement.ok()) throw std::runtime_error(visual_failure_detail(failure, "Live startup failed") + "; " + describe_capture_status(stopped.retirement));
+    return [this, failure] { Settle(failure); };
    }
    if (stop.stop_requested()) return FinishCapture(runtime, *algorithm, FinishReason::Stop);
+   bool migrated_frame = false;
+   if (selected_output_.valid() && !runtime.Completed().valid()) {
+    // Preserve the stopped image in the new pool so it can still be displayed
+    // or restored by the crop editor before the next processed frame arrives.
+    static_cast<void>(runtime.CopyFrom(selected_output_.Borrow()));
+    auto migrated = runtime.Completed();
+    auto metadata = preview_metadata_.value_or(committed_metadata_);
+    metadata.frame.revision = migrated.revision();
+    std::shared_ptr<VisualDocument> document;
+    if (!preview_metadata_ && committed_document_) {
+     document = std::make_shared<VisualDocument>(*committed_document_);
+     document->BindResource(contracts::WorkspaceResource::From("live://frame", metadata.frame.revision));
+     metadata.document = document->facts();
+    }
+    if (!ClaimStartup()) return FinishCapture(runtime, *algorithm, FinishReason::Stop);
+    std::scoped_lock lock(mutex_);
+    selected_output_ = std::move(migrated);
+    state_.frame = metadata.frame;
+    state_.document = metadata.document;
+    if (preview_metadata_)
+     preview_metadata_ = std::move(metadata);
+    else {
+     committed_metadata_ = std::move(metadata);
+     committed_document_ = std::move(document);
+    }
+    AdvanceRevision();
+    migrated_frame = true;
+   } else if (!ClaimStartup()) {
+    return FinishCapture(runtime, *algorithm, FinishReason::Stop);
+   }
    rate_cap_ = request.rate_cap;
    static_cast<void>(worker_.NotifyContinuation());
+   if (migrated_frame) return [this] { Publish(LiveChanged{snapshot()}); };
    return {};
-  }, [this] { Settle(); })) {
+  }, [this] { Settle(); }, false, device)) {
    throw contracts::BusyError("Live is already running");
   }
+  admitted_device_ = device;
   state_.running = true;
   settings_changed_ = true;
   state_.capture = initial_capture;
@@ -162,6 +295,10 @@ public:
   state_.cancellation_requested = false;
   state_.revision = *admitted_revision;
   return state_;
+ }
+ bool ClaimStartup() noexcept {
+  std::scoped_lock lock(mutex_);
+  return !state_.cancellation_requested && worker_.TryCompleteActiveWork();
  }
  LiveSnapshot Edit(LiveCropCommand command) {
   std::scoped_lock lock(mutex_);
@@ -206,7 +343,13 @@ public:
   return result;
  }
  void Shutdown() noexcept {
+  {
+   std::scoped_lock lock(mutex_);
+   shutting_down_ = true;
+  }
+  if (discovery_.joinable()) discovery_.request_stop();
   static_cast<void>(Stop());
+  if (discovery_.joinable()) discovery_.join();
   {
    std::unique_lock lock(mutex_);
    settled_.wait(lock, [this] { return !state_.running; });
@@ -229,11 +372,14 @@ public:
   if (retired) {
    retained_crop_ = {};
    selected_output_ = {};
+   failure = frameworks::gpu::combine_image_failures(failure, worker_.FinishDeferredRetirement());
   }
   LiveSnapshot settled;
+  int device;
   {
    std::scoped_lock lock(mutex_);
-   if (!state_.running) return;
+   if (!state_.running && !(retired && state_.frame.valid())) return;
+   device = admitted_device_;
    state_.running = false;
    if (failure) state_.capture.mode = LiveCaptureMode::Failed;
    if (retired) {
@@ -252,7 +398,7 @@ public:
   if (failure) {
    auto detail = visual_failure_detail(failure, "Live operation failed");
    common::logging::report_fatal("Live capture", detail);
-   report_visual_worker_failure(diagnostics_, contracts::DiagnosticOwner::Live, settings_.device, detail);
+   report_visual_worker_failure(diagnostics_, contracts::DiagnosticOwner::Live, device, detail);
    Publish(event_type{LiveFailed{std::move(settled), std::move(detail)}});
   } else
    Publish(event_type{LiveChanged{std::move(settled)}});
@@ -263,13 +409,14 @@ public:
   settings_changed_ = true;
   static_cast<void>(worker_.NotifyContinuation());
  }
- void ApplySettings(LiveAlgorithm& algorithm) {
+ void ApplySettings(LiveAlgorithm& algorithm, int device) {
   if (!application_settings_) return;
   {
    std::scoped_lock lock(mutex_);
    if (!std::exchange(settings_changed_, false)) return;
   }
-  const auto settings = application_settings_->snapshot().settings_state;
+  auto settings = application_settings_->snapshot().settings_state;
+  settings.workflows.live.request.device_id = device;
   const auto& live = settings.workflows.live;
   if (const auto cap = live.rate_cap.normalized_cap(); rate_cap_ != cap) {
    algorithm.SetRateCap(cap);
@@ -284,11 +431,10 @@ public:
    if (live.enable_model) {
     next = std::make_shared<LiveAnalysisConfiguration>();
     next->model = {selected, live.engine};
-    next->prepare = [this, weak = std::weak_ptr<const LiveAnalysisConfiguration>{next}](backend::ml::runtime::BorrowedCommandStream stream, std::stop_token stop) {
+    next->prepare = [this, device, weak = std::weak_ptr<const LiveAnalysisConfiguration>{next}](backend::ml::runtime::BorrowedCommandStream stream, std::stop_token stop) {
      const auto current = weak.lock();
      if (!current) throw std::runtime_error("Live model configuration expired");
      const auto& request = current->model;
-     const auto device = settings_.device;
      if (!model_) throw std::runtime_error("Live model acquisition is unavailable");
      const auto current_preparation = [&] { return !stop.stop_requested() && state_.running && !state_.cancellation_requested && current == installed_; };
      const auto progress = [&](const contracts::ModelProgress& value) {
@@ -372,21 +518,13 @@ private:
  enum class FinishReason { Stop, SourceEnded, MetadataRefusal };
  detail::VisualRuntimeOwner::Notification FinishCapture(mmltk::frameworks::gpu::SystemImageRuntime& runtime, LiveAlgorithm& algorithm, FinishReason reason) {
   worker_.SetOutputRetry(false);
-  const auto stopped = algorithm.Stop();
+  const auto& stopped = algorithm.Stop();
   LiveSource source;
   {
    std::scoped_lock lock(mutex_);
    source = state_.capture.source;
   }
-  auto describe = [](const backend::media::capture::Status& status) {
-   if (status.ok()) return std::string{};
-   return status.message + " (status " + std::to_string(std::to_underlying(status.code)) + ")";
-  };
-  std::string detail = describe(stopped.operation);
-  if (!stopped.retirement.ok() && describe(stopped.retirement) != detail) {
-   if (!detail.empty()) detail += "; ";
-   detail += describe(stopped.retirement);
-  }
+  std::string detail = describe_capture_stop(stopped);
   if (detail.empty() && reason == FinishReason::SourceEnded) detail = "Live capture ended";
   if (!stopped.retirement.ok() || (source == LiveSource::VideoDevice && (!stopped.operation.ok() || reason == FinishReason::SourceEnded))) {
    if (reason == FinishReason::MetadataRefusal) detail = "Live metadata refusal cleanup failed: " + detail;
@@ -414,7 +552,7 @@ private:
   }
   std::stop_callback stopping(worker_stop, [stop_source]() mutable { static_cast<void>(stop_source.request_stop()); });
   if (run_stop.stop_requested()) return FinishCapture(runtime, *algorithm, FinishReason::Stop);
-  ApplySettings(*algorithm);
+  ApplySettings(*algorithm, runtime.device());
   std::optional<LiveCropCommand> command;
   std::stop_source editing{std::nostopstate};
   {
@@ -461,7 +599,7 @@ private:
   }
   if (capture_update || model_update) {
    static_cast<void>(worker_.NotifyContinuation());
-   return [this, capture_update = std::move(capture_update), model_update = std::move(model_update), status = std::move(status), withdrawn = editing.get_token(), model] {
+   return [this, capture_update = std::move(capture_update), model_update = std::move(model_update), status = std::move(status), withdrawn = editing.get_token(), model, device = runtime.device()] {
     if (capture_update && !withdrawn.stop_requested()) {
      if (!status.ok())
       Publish(event_type{LiveFailed{*capture_update, visual_failure_detail({}, status.message)}});
@@ -471,7 +609,7 @@ private:
     if (model_update) {
      if (model.phase == LiveModelPhase::Failed) {
       common::logging::report_fatal("Live model", model.error);
-      report_visual_worker_failure(diagnostics_, contracts::DiagnosticOwner::Live, settings_.device, model.error);
+      report_visual_worker_failure(diagnostics_, contracts::DiagnosticOwner::Live, device, model.error);
       Publish(event_type{LiveFailed{*model_update, visual_failure_detail({}, model.error)}});
      } else
       Publish(event_type{LiveChanged{*model_update}});
@@ -491,7 +629,7 @@ private:
     return VisualDiagnosticFact{
      .system = contracts::DiagnosticOwner::Live,
      .operation = VisualDiagnosticOperation::FrameOutputBusy,
-     .device = settings_.device,
+     .device = runtime.device(),
      .generation = runtime.OutputFacts().revision,
      .detail = facts.identity.session
     };
@@ -586,7 +724,7 @@ private:
    return VisualDiagnosticFact{
     .system = contracts::DiagnosticOwner::Live,
     .operation = VisualDiagnosticOperation::FrameCompleted,
-    .device = settings_.device,
+    .device = runtime.device(),
     .generation = runtime.OutputFacts().revision,
     .value = observed_screen_frame.sequence,
     .detail = observed_screen_frame.session
@@ -628,12 +766,19 @@ private:
  // Keep the selected image immutable even when a configured pool has one slot.
  mmltk::frameworks::gpu::SystemImageRuntime::CompletedOutput selected_output_, retained_crop_;
  backend::media::capture::SourceRate rate_cap_{};
+ LiveNativeConfiguration configuration_;
+ int admitted_device_;
+ bool shutting_down_{};
+ LiveVideoDevicesChanged devices_;
+ std::condition_variable_any discovery_ready_;
  detail::VisualRuntimeOwner worker_;
+ std::jthread discovery_;
 };
 LiveSystem::LiveSystem(
- const VisualDeviceSettings settings, VisualRuntimeFactory factory, SystemEventSink<event_type> events, VisualDiagnosticSink diagnostics, SettingsSystem* application_settings, ModelSystem* model)
-    : impl_(std::make_unique<Impl>(settings, std::move(factory), std::move(events), diagnostics, application_settings, model)) {}
+ const VisualDeviceSettings settings, LiveRuntimeFactory factory, SystemEventSink<event_type> events, VisualDiagnosticSink diagnostics, SettingsSystem* application_settings, ModelSystem* model, LiveNativeConfiguration configuration)
+    : impl_(std::make_unique<Impl>(settings, std::move(factory), std::move(events), diagnostics, application_settings, model, std::move(configuration))) {}
 LiveSystem::~LiveSystem() = default;
+LiveVideoDevicesChanged LiveSystem::RefreshVideoDevices() { return impl_->RefreshVideoDevices(); }
 void LiveSystem::SettingsChanged() noexcept { impl_->SettingsChanged(); }
 LiveSnapshot LiveSystem::Start(const LiveStart request) {
  // CLEANUP-IGNORE: Live facade forwarding preserves its domain-specific Start endpoint.

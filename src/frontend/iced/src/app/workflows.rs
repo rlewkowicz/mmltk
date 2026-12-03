@@ -1287,8 +1287,18 @@ impl App {
         }
     }
 
+    pub(super) fn refresh_live_devices(&mut self) {
+        if self.workspace.active() == FeatureId::Live
+            && self.workspace.live_source() == crate::generated::LiveSource::VideoDevice
+            && !self.model.has_pending(ApplicationIntentEndpoint::LiveRefreshVideoDevices)
+        {
+            self.submit_intent(ApplicationIntentEndpoint::LiveRefreshVideoDevices, crate::generated::encode_live_RefreshVideoDevices);
+        }
+    }
+
     pub(super) fn on_live(&mut self, outcome: crate::view::live::Outcome) -> Task<Message> {
         match outcome {
+            crate::view::live::Outcome::RefreshDevices => self.refresh_live_devices(),
             crate::view::live::Outcome::Product(action) => {
                 if self.workspace.active() == FeatureId::Live {
                     return self.on_product_action(action);
@@ -1691,6 +1701,20 @@ mod tests {
                 }
             };
             drop(app.on_workspace(handled(crate::view::live::Message::Source(source))));
+            if source == LiveSource::VideoDevice {
+                let refresh = next_intent(&mut capture, ApplicationIntentEndpoint::LiveRefreshVideoDevices);
+                let result = crate::generated::LiveVideoDevicesChanged {
+                    revision: 2, refreshing: false,
+                    inventory: crate::generated::VideoDeviceInventory {
+                        devices: vec![crate::generated::VideoDeviceFact {
+                            path: app.settings.draft().unwrap().workflows.live.videodevicepath.clone(),
+                            name: "Fixture camera".into(),
+                            availability: crate::generated::VideoDeviceAvailability::Available,
+                        }], error: String::new(), truncated: false,
+                    },
+                };
+                app.model.reduce_reply(refresh.correlation, Ok(crate::generated::ApplicationReply::LiveRefreshVideoDevices(result)));
+            }
             drop(app.on_workspace(handled(crate::view::live::Message::StartRequested)));
             let intent = next_intent(&mut capture, ApplicationIntentEndpoint::LiveStart);
             assert_eq!(
