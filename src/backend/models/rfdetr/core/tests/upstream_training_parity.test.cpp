@@ -10,6 +10,7 @@
 #include "src/backend/models/rfdetr/core/detail/detection_sampling.h"
 #include "src/backend/models/rfdetr/core/detail/detection_geometry.h"
 #include "src/backend/models/rfdetr/core/detail/modules_technical.h"
+#include "src/backend/models/rfdetr/core/model.h"
 #include "src/backend/models/rfdetr/core/detail/segmentation_depthwise.h"
 #include "src/backend/ml/cuda/torch_autocast_scope.h"
 #include "src/test_support/cuda_test_utils.hpp"

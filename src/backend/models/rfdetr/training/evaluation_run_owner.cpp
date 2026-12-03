@@ -682,13 +682,14 @@ EvalPassResult evaluate_model(const TrainRequest& options, TrainingValidationRun
   auto& prediction_metadata = prediction_slot.buffers->images;
   prepare_prediction_batch_metadata(prediction_metadata, batch, image_ids);
   batch_guard.release();
+  const bool request_masks = model.config().has_masks() && (metric_masks || sampled_image_pos.has_value());
   ModelOutputs outputs;
   {
    mmltk::common::logging::ScopedProfile profile_rfdetr_train_eval_forward{"rfdetr.train.eval.forward"};
    if (batch_timing) { evaluation_run.record_timing_start(batch_timing, EvaluationCudaBatchTiming::Phase::ModelForward, evaluation_stream); }
    {
     mmltk::backend::ml::cuda::TorchAutocastScope autocast_guard(amp_enabled, autocast_dtype);
-    outputs = forward_model.forward({inference_input, validation.nested_mask()}, model.config().has_masks() && (metric_masks || sampled_image_pos.has_value()), ModelOutputSelection::Final);
+    outputs = forward_model.forward({inference_input, validation.nested_mask()}, request_masks, ModelOutputSelection::Final);
    }
    assert_inference_output_dtype(outputs.main, autocast_dtype, "RF-DETR training validation");
    validation.record_preprocess_consumer(torch_cuda::current_torch_cuda_stream_object(torch_cuda::checked_device_index(options.device_id)).stream());
@@ -699,23 +700,15 @@ EvalPassResult evaluate_model(const TrainRequest& options, TrainingValidationRun
    if (batch_timing) { evaluation_run.record_timing_stop(batch_timing, EvaluationCudaBatchTiming::Phase::ModelForward, evaluation_stream); }
   }
   const auto real_count = static_cast<int64_t>(batch.num_images);
-  if (outputs.main.pred_logits.size(0) < real_count) { throw std::runtime_error("RF-DETR validation output batch is smaller than the input batch"); }
-  auto& main = outputs.main;
-  if (main.pred_logits.size(0) != real_count) {
-   RfdetrOutputProjection::visit(main, [&]<RfdetrOutputRole>(RfdetrOutputPolicy, auto& tensor) {
-    if constexpr (requires { tensor.has_value(); }) {
-     if (tensor) tensor = tensor->narrow(0, 0, real_count);
-    } else {
-     tensor = tensor.narrow(0, 0, real_count);
-    }
-   });
-  }
+  const auto physical_count = outputs.main.pred_logits.size(0);
+  if (physical_count < real_count) { throw std::runtime_error("RF-DETR validation output batch is smaller than the input batch"); }
+  const auto slice = physical_count > real_count ? std::optional{RfdetrOutputProjection::BatchSlice{0, real_count}} : std::nullopt;
+  const auto tensors = RfdetrOutputProjection::batch_view(outputs.main, slice, request_masks, model.config().keypoints_per_class);
   PostprocessedBatch processed = [&]() {
    mmltk::common::logging::ScopedProfile profile_rfdetr_train_eval_postprocess{"rfdetr.train.eval.postprocess"};
    if (batch_timing) { evaluation_run.record_timing_start(batch_timing, EvaluationCudaBatchTiming::Phase::Postprocess, evaluation_stream); }
-   PostprocessedBatch postprocessed = postprocess_output_batch_fixed_size(
-    OutputTensors{main.pred_logits, main.pred_boxes, main.pred_masks, main.pred_keypoints, model.config().keypoints_per_class},
-    static_cast<int64_t>(loader.image_height()), static_cast<int64_t>(loader.image_width()), model.config().num_select, &evaluation_postprocess);
+   PostprocessedBatch postprocessed =
+    postprocess_output_batch_fixed_size(tensors, static_cast<int64_t>(loader.image_height()), static_cast<int64_t>(loader.image_width()), model.config().num_select, &evaluation_postprocess);
    for (std::size_t image = 0; image < batch.num_images; ++image) {
     const auto geometry = loader.geometry(static_cast<std::uint32_t>(prediction_metadata[image].dataset_index));
     clip_prediction_boxes_(postprocessed.boxes[image], geometry.offset_x, geometry.offset_y, geometry.offset_x + geometry.resized_width, geometry.offset_y + geometry.resized_height);

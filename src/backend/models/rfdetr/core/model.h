@@ -30,7 +30,6 @@ struct FreshTransferQueryRetention {
  SupervisedQueryLayout source_layout{0, 0};
  bool explicit_source_count = false;
 };
-enum class ModelOutputSelection : std::uint8_t { Full, Final };
 class NativeRfDetrModel final {
 public:
  explicit NativeRfDetrModel(const NativeRfDetrConfig& config = {}, ModelClassLayout layout = {});

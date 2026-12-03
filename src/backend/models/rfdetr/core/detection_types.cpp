@@ -1,6 +1,25 @@
 
 #include "src/backend/models/rfdetr/core/detection_types.h"
+#include <stdexcept>
+#include <string>
 namespace mmltk::backend::models::rfdetr {
+OutputTensors RfdetrOutputProjection::batch_view(const OutputLayer& layer, std::optional<BatchSlice> slice, bool include_masks, std::span<const std::uint16_t> keypoints_per_class) {
+ OutputTensors result;
+ result.keypoints_per_class = keypoints_per_class;
+ const auto view = [&](const torch::Tensor& tensor) { return slice ? tensor.narrow(0, slice->start, slice->count) : tensor; };
+ visit(layer, [&]<RfdetrOutputRole Role>(RfdetrOutputPolicy, const auto& source) {
+  if constexpr (Role == RfdetrOutputRole::Masks) {
+   if (!include_masks) return;
+  }
+  constexpr auto member = detail::kOutputTensorRoleMembers[RfdetrOutputSchema::index<Role>()];
+  if constexpr (requires { source.has_value(); }) {
+   if (source) result.[:member:] = view(*source);
+  } else {
+   result.[:member:] = view(source);
+  }
+ });
+ return result;
+}
 void assert_inference_output_dtype(const OutputLayer& output, const at::ScalarType expected_dtype, const char* context) {
  const auto& pred_logits = output.pred_logits;
  const auto& pred_boxes = output.pred_boxes;

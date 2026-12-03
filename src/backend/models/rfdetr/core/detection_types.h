@@ -130,6 +130,7 @@ struct DenoisingOutputs {
  int64_t queries_per_group = 0;
  std::uint64_t mask_sampling_seed = 0;
 };
+enum class ModelOutputSelection : std::uint8_t { Full, Final };
 struct OutputLayer {
  torch::Tensor pred_logits;
  torch::Tensor pred_boxes;
@@ -220,6 +221,12 @@ inline constexpr auto kOutputLayerRoleMembers = output_role_members<OutputLayer>
 inline constexpr auto kOutputTensorRoleMembers = output_role_members<OutputTensors>();
 }  // namespace detail
 struct RfdetrOutputProjection final {
+ struct BatchSlice {
+  std::int64_t start;
+  std::int64_t count;
+ };
+ // Tensor views share the layer's storage. The counts borrow the model configuration.
+ [[nodiscard]] static OutputTensors batch_view(const OutputLayer& layer, std::optional<BatchSlice> slice, bool include_masks, std::span<const std::uint16_t> keypoints_per_class);
  template <class Self, class Visitor>
  static void visit(Self&& output, Visitor&& visitor) {
   using Owner = std::remove_cvref_t<Self>;

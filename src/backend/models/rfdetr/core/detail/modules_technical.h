@@ -7,7 +7,7 @@
 #include <utility>
 #include <vector>
 #include "src/backend/models/rfdetr/core/detection_types.h"
-#include "src/backend/models/rfdetr/core/model.h"
+#include "src/backend/models/rfdetr/core/model_fwd.h"
 namespace torch::jit {
 struct Graph;
 }

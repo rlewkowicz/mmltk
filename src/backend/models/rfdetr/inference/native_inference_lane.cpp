@@ -4,6 +4,7 @@
 #include "prediction_count.h"
 #include "src/backend/models/rfdetr/contract/workflow_requests.h"
 #include "src/backend/models/rfdetr/core/class_artifact.h"
+#include "src/backend/models/rfdetr/core/detection_types.h"
 #include "src/backend/models/rfdetr/core/execution_precision.h"
 #include "src/backend/models/rfdetr/core/model.h"
 #include "src/backend/models/rfdetr/core/model_state.h"
@@ -51,12 +52,8 @@ struct NativeInferenceLane::State {
    }
    const auto row = static_cast<std::int64_t>(index);
    const bool select_masks = request_masks && (!selections.empty() || output.masks.address);
-   auto selected = select_output_batch_fixed_size({.pred_logits = outputs.main.pred_logits.narrow(0, row, 1),
-                                                   .pred_boxes = outputs.main.pred_boxes.narrow(0, row, 1),
-                                                   .pred_masks = select_masks && outputs.main.pred_masks ? std::optional{outputs.main.pred_masks->narrow(0, row, 1)} : std::nullopt,
-                                                   .pred_keypoints = outputs.main.pred_keypoints ? std::optional{outputs.main.pred_keypoints->narrow(0, row, 1)} : std::nullopt,
-                                                   .keypoints_per_class = artifacts.config.keypoints_per_class},
-    output.source_region.height, output.source_region.width, static_cast<std::int64_t>(limit), select_masks, postprocess.get());
+   const auto tensors = RfdetrOutputProjection::batch_view(outputs.main, RfdetrOutputProjection::BatchSlice{row, 1}, select_masks, artifacts.config.keypoints_per_class);
+   auto selected = select_output_batch_fixed_size(tensors, output.source_region.height, output.source_region.width, static_cast<std::int64_t>(limit), select_masks, postprocess.get());
    deliver_analysis_output(selected, layout, output, stream, *counts, index, !selections.empty(), threshold);
    if (!selections.empty()) selections[index] = std::move(selected);
   }

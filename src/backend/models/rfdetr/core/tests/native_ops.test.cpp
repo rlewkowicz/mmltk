@@ -29,6 +29,7 @@
 #include <c10/cuda/CUDAStream.h>
 #include <unistd.h>
 #include "src/backend/models/rfdetr/core/detection_ops.h"
+#include "src/backend/models/rfdetr/core/detection_types.h"
 #include "src/backend/models/rfdetr/core/detail/keypoint_head.h"
 #include "src/backend/models/rfdetr/core/keypoint_layout.h"
 #include "src/backend/ml/cuda/torch_autocast_scope.h"
@@ -585,9 +586,57 @@ void require_postprocess_geometries(const GeometrySelections& selections) {
   CHECK_FALSE(selected.mask_logits.has_value());
  }
 }
+void require_postprocess_batch_views(const mmltk::backend::models::rfdetr::OutputLayer& first) {
+ namespace rf = mmltk::backend::models::rfdetr;
+ using Projection = rf::RfdetrOutputProjection;
+ using Slice = Projection::BatchSlice;
+ const auto offsets = torch::arange(3, first.pred_logits.options()).view({3, 1, 1});
+ rf::OutputLayer batch;
+ batch.pred_logits = first.pred_logits + offsets;
+ batch.pred_boxes = first.pred_boxes + offsets * .05F;
+ auto segmentation = batch;
+ segmentation.pred_masks = offsets.to(torch::kFloat16).unsqueeze(-1).expand({3, 2, 2, 2});
+ auto pose = batch;
+ const std::array<std::uint16_t, 2> counts{1, 2};
+ pose.pred_keypoints = offsets.unsqueeze(-1).expand({3, 2, rf::KeypointTensorLayout(counts).padded_count(), static_cast<std::int64_t>(rf::KeypointPredictionPacket::size)});
+ for (const auto slice : std::array<std::optional<Slice>, 3>{std::nullopt, Slice{1, 1}, Slice{0, 2}}) {
+  const auto check_view = [&](const torch::Tensor& projected, const torch::Tensor& source) {
+   REQUIRE(source.size(0) == 3);
+   CHECK(projected.scalar_type() == source.scalar_type());
+   CHECK(projected.device() == source.device());
+   if (slice) {
+    CHECK(projected.is_alias_of(source));
+    CHECK(projected.equal(source.slice(0, slice->start, slice->start + slice->count)));
+   } else {
+    CHECK(projected.is_same(source));
+   }
+  };
+  const auto masks = Projection::batch_view(segmentation, slice, true, {});
+  check_view(masks.pred_logits, segmentation.pred_logits);
+  check_view(masks.pred_boxes, segmentation.pred_boxes);
+  REQUIRE(masks.pred_masks);
+  check_view(*masks.pred_masks, *segmentation.pred_masks);
+  CHECK_FALSE(masks.pred_keypoints);
+  CHECK_FALSE(Projection::batch_view(segmentation, slice, false, {}).pred_masks);
+  const auto joints = Projection::batch_view(pose, slice, false, counts);
+  REQUIRE(joints.pred_keypoints);
+  check_view(*joints.pred_keypoints, *pose.pred_keypoints);
+  CHECK(joints.keypoints_per_class.data() == counts.data());
+  CHECK(joints.keypoints_per_class.size() == counts.size());
+  const auto selected = rf::select_output_batch_fixed_size(joints, 100, 100, 2);
+  REQUIRE(selected.keypoints);
+  CHECK(selected.keypoint_counts[0].equal(torch::tensor({2, 1}, torch::kInt32)));
+ }
+ const auto missing_masks = Projection::batch_view(batch, Slice{1, 1}, true, {});
+ REQUIRE_THROWS_WITH(rf::select_output_batch_fixed_size(missing_masks, 100, 100, 2, true), "RF-DETR requested masks are absent");
+ batch.pred_boxes = torch::cat({batch.pred_boxes, first.pred_boxes});
+ const auto malformed = Projection::batch_view(batch, std::nullopt, false, {});
+ REQUIRE_THROWS_WITH(rf::postprocess_output_batch_fixed_size(malformed, 100, 100, 2), "invalid RF-DETR postprocessing shapes or selection limit");
+}
 void test_postprocess() {
+ namespace rf = mmltk::backend::models::rfdetr;
  const auto outputs = make_outputs();
- const auto result = mmltk::backend::models::rfdetr::postprocess_output_batch_fixed_size({outputs.main.pred_logits, outputs.main.pred_boxes, outputs.main.pred_masks}, 100, 100, 2);
+ const auto result = rf::postprocess_output_batch_fixed_size(rf::RfdetrOutputProjection::batch_view(outputs.main, std::nullopt, true, {}), 100, 100, 2);
  REQUIRE(result.size() == 1);
  REQUIRE(result.counts[0].item<int64_t>() == 2);
  REQUIRE(result.scores.size(1) == 2);
@@ -600,6 +649,7 @@ void test_postprocess() {
  REQUIRE(std::fabs(box_values[0][1] - 40.0f) < 1e-4f);
  REQUIRE(std::fabs(box_values[0][2] - 60.0f) < 1e-4f);
  REQUIRE(std::fabs(box_values[0][3] - 60.0f) < 1e-4f);
+ require_postprocess_batch_views(outputs.main);
  require_postprocess_geometries(select_postprocess_geometries(torch::kCPU));
 }
 void test_postprocess_cuda_stream_replacement() {
