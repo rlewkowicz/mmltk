@@ -1,7 +1,14 @@
 #include "src/backend/models/rfdetr/core/evaluator.h"
 #include <catch2/catch_test_macros.hpp>
 #include <catch2/catch_approx.hpp>
+#include <catch2/matchers/catch_matchers.hpp>
 #include <array>
+#include <atomic>
+#include <chrono>
+#include <future>
+#include "src/common/concurrency/worker_pool.h"
+#include "src/frameworks/gpu/cuda/device_execution.h"
+#include "src/test_support/async_test_utils.hpp"
 #include <cmath>
 #include <bit>
 #include <algorithm>
@@ -95,16 +102,18 @@ public:
 private:
  mmltk::testsupport::ScopedTempDir root_;
 };
-r::EvaluationDatasetOwner::ImageMatches match(r::EvaluationDatasetOwner& owner, std::int64_t image, const std::vector<r::Prediction>& predictions, std::size_t cap, bool masks = false) {
+r::EvaluationDatasetOwner::ImageMatches match(const r::EvaluationDatasetOwner& owner, std::int64_t image, const std::vector<r::Prediction>& predictions, std::size_t cap, bool masks = false) {
  std::vector<float> scores, boxes;
  std::vector<std::int64_t> labels;
+ std::vector<r::EncodedMask> encoded;
  for (const auto& prediction : predictions) {
+  if (masks) encoded.push_back(prediction.mask);
   scores.push_back(prediction.score);
   labels.push_back(prediction.class_reference);
   boxes.insert(boxes.end(), prediction.bbox_xyxy.begin(), prediction.bbox_xyxy.end());
  }
  return owner.match_predictions(image, {static_cast<int>(image + 1), scores.data(), labels.data(), boxes.data(), scores.size()}, std::nullopt, cap,
-  masks ? std::span<const r::Prediction>{predictions} : std::span<const r::Prediction>{});
+  encoded);
 }
 const r::EvaluationMetricDetail& row(
  const std::vector<r::EvaluationMetricDetail>& rows, r::EvaluationArea area, std::optional<std::uint32_t> category, r::EvaluationMetricKind kind = r::EvaluationMetricKind::Box) {
@@ -153,6 +162,111 @@ TEST_CASE("evaluation matches eligible physical slots across inactive holes", "[
  CHECK(result.bbox.ap == Approx(1.0));
  REQUIRE(result.mask);
  CHECK(result.mask->ap == Approx(1.0));
+}
+TEST_CASE("Evaluation receipts bound admission and reduce held and empty images in order", "[rfdetr][evaluation][receipts][gpu]") {
+ const auto prediction = box(0, {4, 4, 16, 16});
+ EvaluationFixture fixture({{prediction}, {}});
+ r::EvaluationDatasetOwner owner(*fixture.source, r::EvaluationMetricSet::BBoxAndMask);
+ auto reference = owner;
+ const auto execution = mmltk::frameworks::gpu::resolve_device_execution(0, mmltk::common::system::NumaTopology::Capture());
+ mmltk::common::concurrency::WorkerPool workers(2, execution.placement.cpus, "match-test", 2, &execution.placement, false);
+ mmltk::testsupport::TestGate held("older image");
+ std::promise<void> younger;
+ r::EvaluationMatchQueue queue(owner, 2);
+ // Unblock before the queue joins on any assertion failure.
+ mmltk::testsupport::ScopedTestCleanup release([&] { held.Release(); });
+ queue.submit(workers, 1, [&](const auto& dataset, auto) {
+  held.receipt().ArriveAndWait();
+  return match(dataset, 0, {prediction}, 1, true);
+ });
+ queue.submit(workers, 1, [&](const auto& dataset, auto) {
+  auto matches = match(dataset, 1, {}, 1, true);
+  younger.set_value();
+  return matches;
+ });
+ mmltk::testsupport::await_test_promise(younger, "younger matching receipt");
+ CHECK(queue.full());
+ CHECK(queue.pending_images() == 2);
+ CHECK_THROWS_AS(queue.next_slot(), std::logic_error);
+ CHECK(owner.facts().prediction_count == 0);
+ held.Release();
+ CHECK(queue.reduce_oldest() == 1);
+ CHECK(owner.facts().prediction_count == 1);
+ CHECK(queue.next_slot() == 0);
+ CHECK(queue.reduce_oldest() == 1);
+ CHECK_FALSE(queue.pending());
+ reference.merge_matches(match(reference, 0, {prediction}, 1, true));
+ reference.merge_matches(match(reference, 1, {}, 1, true));
+ CHECK(reference.evaluate(1, r::EvaluationDetailRetention::Detailed) == owner.evaluate(1, workers, r::EvaluationDetailRetention::Detailed));
+ const auto expected = reference.take_details();
+ const auto actual = owner.take_details();
+ REQUIRE(actual.size() == expected.size());
+ for (std::size_t index = 0; index < expected.size(); ++index) {
+  const auto lhs = mmltk::frameworks::serialization::reflected_value(actual[index]);
+  const auto rhs = mmltk::frameworks::serialization::reflected_value(expected[index]);
+  REQUIRE(lhs);
+  REQUIRE(rhs);
+  CHECK(*lhs == *rhs);
+ }
+}
+TEST_CASE("Evaluation joins partially admitted and failed receipts before releasing their inputs", "[rfdetr][evaluation][receipts][gpu]") {
+ EvaluationFixture fixture(std::vector<std::vector<r::Prediction>>(1));
+ r::EvaluationDatasetOwner owner(*fixture.source, r::EvaluationMetricSet::BBox);
+ mmltk::common::concurrency::WorkerPool workers(2);
+ r::EvaluationMatchQueue queue(owner, 1);
+ struct Admission {
+  int& copies;
+  std::atomic<int>& finished;
+  Admission(int& copy_count, std::atomic<int>& completed) : copies(copy_count), finished(completed) {}
+  Admission(Admission&&) = default;
+  Admission(const Admission& other) : copies(other.copies), finished(other.finished) {
+   if (++copies == 2) throw std::runtime_error("second admission failed");
+  }
+  r::EvaluationDatasetOwner::ImageMatches operator()(const r::EvaluationDatasetOwner&, std::size_t) const {
+   ++finished;
+   throw std::runtime_error("sibling task failed");
+  }
+ };
+ int copies = 0;
+ std::atomic<int> finished = 0;
+ r::EvaluationMatchQueue::Match task = Admission(copies, finished);
+ CHECK_THROWS_WITH(queue.submit(workers, 3, task), "second admission failed");
+ CHECK(finished.load() == 1);
+ CHECK(queue.pending() == 0);
+ for (std::size_t first : {0U, 1U, 2U}) {
+  finished = 0;
+  auto borrow = std::make_shared<int>(0);
+  std::weak_ptr<int> lifetime = borrow;
+  queue.submit(workers, 3, [&, borrow](const auto&, std::size_t image) -> r::EvaluationDatasetOwner::ImageMatches {
+   ++finished;
+   if (image == first) throw std::runtime_error("first image");
+   if (image > first) throw std::runtime_error("later image");
+   return {};
+  });
+  borrow.reset();
+  CHECK_THROWS_WITH(queue.reduce_oldest(), "first image");
+  CHECK(finished.load() == 3);
+  CHECK(lifetime.expired());
+ }
+ mmltk::testsupport::TestGate sibling("matching sibling during cancellation");
+ std::promise<void> failure;
+ queue.submit(workers, 2, [&](const auto& dataset, std::size_t image) {
+  if (!image) {
+   failure.set_value();
+   throw std::runtime_error("cancelled image");
+  }
+  sibling.receipt().ArriveAndWait();
+  return match(dataset, 0, {box(0, {1, 1, 3, 3})}, 1);
+ });
+ mmltk::testsupport::AwaitedTestGate running(sibling, std::chrono::seconds(20));
+ mmltk::testsupport::await_test_promise(failure, "cancelled match");
+ auto cancelled = std::async(std::launch::async, [&] { queue.cancel(); });
+ mmltk::testsupport::ScopedTestCleanup unblock([&] { sibling.Release(); });
+ CHECK(cancelled.wait_for(std::chrono::seconds(0)) != std::future_status::ready);
+ sibling.Release();
+ cancelled.get();
+ CHECK(queue.pending_images() == 0);
+ CHECK(owner.facts().prediction_count == 0);
 }
 TEST_CASE("evaluation uses the 101-point envelope and all ten inclusive IoU thresholds", "[rfdetr][evaluation][gpu]") {
  EvaluationFixture fixture({{box(0, {0, 0, 32, 32}), box(0, {64, 64, 96, 96})}});

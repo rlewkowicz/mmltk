@@ -389,10 +389,11 @@ std::future<TrainLaneResult> TrainingLanes::enqueue(RuntimeContext* runtime, mml
  return lane_pool.enqueue([failure = impl_->failure, runtime, &loader, &lane, batch, params_ready, admitted_microbatches, gradient_scale, parameter_version, &detection_config, device_id, seed, epoch,
                            rank, augmentation_sequence, amp_enabled, autocast_dtype, route, normalizer = std::move(normalizer), &reducer, lane_index]() mutable {
   try {
+   LoaderBatchGuard batch_guard(loader, batch);
    ScopedRuntimeContext worker_scope(runtime, lane_index + 1);
    torch_cuda::TorchCudaDeviceGuard device_guard(torch_cuda::checked_device_index(device_id));
    torch_cuda::TorchCudaStreamGuard stream_guard(lane.stream);
-   LoaderBatchGuard batch_guard(loader, batch, device_id);
+   batch_guard.handoff(device_id);
    if (!lane.prepared) prepare_training_input(lane, loader, batch, seed, epoch, rank, augmentation_sequence, detection_config.include_masks);
    auto prepared = std::move(*lane.prepared);
    lane.prepared.reset();

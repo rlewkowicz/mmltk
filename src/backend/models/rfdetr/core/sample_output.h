@@ -6,7 +6,9 @@
 #include <filesystem>
 #include <memory>
 #include "src/backend/data/catalog/class_catalog.h"
+#include "src/frameworks/gpu/cuda/cuda_device_scope.h"
 namespace mmltk::backend::models::rfdetr {
+namespace testsupport { struct EvaluationSampleTestAccess; }
 struct RenderSampleOptions final {
  std::filesystem::path output_path;
  int num_classes = 6;
@@ -26,6 +28,10 @@ public:
  void Flush();
 
 private:
+ friend struct testsupport::EvaluationSampleTestAccess;
+ const at::Tensor& host_storage() const;
+ decltype(&cudaStreamSynchronize) synchronize_ = &cudaStreamSynchronize;
+ mmltk::frameworks::gpu::CudaDeviceApi device_api_ = mmltk::frameworks::gpu::cuda_runtime_device_api();
  struct Impl;
  std::unique_ptr<Impl> impl_;
 };

@@ -3,6 +3,7 @@
 #include <cstddef>
 #include <cuda_runtime.h>
 #include <span>
+#include <optional>
 #include <memory>
 #include "src/backend/ml/cuda/numa_host_tensor.h"
 #include <string>
@@ -139,7 +140,8 @@ private:
 };
 class LoaderBatchGuard {
 public:
- LoaderBatchGuard(mmltk::backend::data::DatasetLoader& loader, const mmltk::backend::data::Batch& batch, int device_id);
+ LoaderBatchGuard(mmltk::backend::data::DatasetLoader& loader, const mmltk::backend::data::Batch& batch) noexcept;
+ void handoff(int device_id);
  ~LoaderBatchGuard() noexcept;
  LoaderBatchGuard(const LoaderBatchGuard&) = delete;
  LoaderBatchGuard& operator=(const LoaderBatchGuard&) = delete;
@@ -149,8 +151,7 @@ public:
 private:
  mmltk::backend::data::DatasetLoader* loader_ = nullptr;
  mmltk::backend::data::Batch batch_{};
- int device_id_ = 0;
- void* consumer_stream_ = nullptr;
+ std::optional<void*> consumer_stream_;
 };
 torch::Tensor make_size_tensor(int64_t batch_size, int64_t image_height, int64_t image_width, const torch::Device& device);
 torch::Tensor make_device_batch_tensor(const mmltk::backend::data::Batch& batch, int device_id, int64_t image_height, int64_t image_width);

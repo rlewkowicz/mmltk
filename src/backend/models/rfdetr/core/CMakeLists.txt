@@ -62,6 +62,7 @@ mmltk_register_public_headers(
         detection_ops.h
         sample_output.h
         execution_precision.h
+        dataset_batch_lease.h
         inference_lanes.h
         postprocess.h
         gpu_batch_preprocessor.h)

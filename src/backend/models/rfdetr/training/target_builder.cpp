@@ -550,11 +550,11 @@ void TargetConsumerLease::handoff() {
  scratch_->handoff_pending_copy_to_current_stream(device_id_, slot_);
  handed_off_ = true;
 }
-LoaderBatchGuard::LoaderBatchGuard(mmltk::backend::data::DatasetLoader& loader, const mmltk::backend::data::Batch& batch, int device_id) : loader_(&loader), batch_(batch), device_id_(device_id) {
- const auto device_index = mmltk::backend::ml::cuda::checked_device_index(device_id_);
- torch_cuda::TorchCudaDeviceGuard device_guard(device_index);
- consumer_stream_ = reinterpret_cast<void*>(torch_cuda::current_torch_cuda_stream_object(device_index).stream());
- loader_->handoff_batch(batch_, consumer_stream_);
+LoaderBatchGuard::LoaderBatchGuard(mmltk::backend::data::DatasetLoader& loader, const mmltk::backend::data::Batch& batch) noexcept : loader_(&loader), batch_(batch) {}
+void LoaderBatchGuard::handoff(int device_id) {
+ auto* stream = torch_cuda::current_torch_cuda_stream_object(torch_cuda::checked_device_index(device_id)).stream();
+ loader_->handoff_batch(batch_, stream);
+ consumer_stream_ = stream;
 }
 LoaderBatchGuard::~LoaderBatchGuard() noexcept {
  try {
@@ -569,8 +569,8 @@ LoaderBatchGuard::~LoaderBatchGuard() noexcept {
 }
 void LoaderBatchGuard::release() {
  if (loader_ == nullptr) { return; }
- torch_cuda::TorchCudaDeviceGuard device_guard(mmltk::backend::ml::cuda::checked_device_index(device_id_));
- loader_->release_batch(batch_, consumer_stream_);
+ if (consumer_stream_) loader_->release_batch(batch_, *consumer_stream_);
+ else loader_->release_batch(batch_);
  loader_ = nullptr;
 }
 torch::Tensor make_size_tensor(int64_t batch_size, int64_t image_height, int64_t image_width, const torch::Device& device) {

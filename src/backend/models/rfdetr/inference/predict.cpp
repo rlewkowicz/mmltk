@@ -13,7 +13,7 @@ module;
 #include "src/common/math/checked_arithmetic.h"
 #include "src/frameworks/gpu/cuda/device_execution.h"
 #include "src/frameworks/gpu/cuda/terminal_cuda_retirement_owner.h"
-#include "dataset_batch_lease.h"
+#include "src/backend/models/rfdetr/core/dataset_batch_lease.h"
 #include "src/backend/models/rfdetr/core/inference_lanes.h"
 #include <algorithm>
 #include <array>

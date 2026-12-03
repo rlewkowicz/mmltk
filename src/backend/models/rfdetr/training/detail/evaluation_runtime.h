@@ -28,16 +28,17 @@
 #include "src/backend/ml/cuda/torch_cuda_utils.h"
 #include "src/backend/models/rfdetr/core/postprocess.h"
 #include "src/backend/models/rfdetr/core/evaluator.h"
+#include "src/backend/models/rfdetr/core/dataset_batch_lease.h"
 #include "src/common/concurrency/worker_pool.h"
 namespace mmltk::backend::models::rfdetr {
-class EvaluationSampleWriter;
+struct RenderSampleOptions;
+namespace testsupport { struct EvaluationSampleTestAccess; }
 class TrainingEventOwner;
 struct PredictionBatchMetadata {
  std::int64_t dataset_index = 0;
  std::int64_t image_id = 0;
- std::string source_name;
 };
-void prepare_prediction_batch_metadata(std::vector<PredictionBatchMetadata>& metadata, const mmltk::backend::data::Batch& batch, const std::vector<int>& image_ids);
+void prepare_prediction_batch_metadata(std::vector<PredictionBatchMetadata>& metadata, const mmltk::backend::data::Batch& batch);
 struct EvaluationRunConfig final {
  EvaluationMetricSet metric_set = EvaluationMetricSet::BBox;
  std::size_t batch_capacity = 1U;
@@ -172,6 +173,10 @@ enum class PredictionSlotState : std::uint8_t {
  D2HPending,
  CpuMatching,
 };
+struct PredictionSettlement {
+ decltype(&cudaEventSynchronize) event = &cudaEventSynchronize;
+ decltype(&cudaStreamSynchronize) stream = &cudaStreamSynchronize;
+};
 struct PinnedPredictionBuffers {
  std::vector<PredictionBatchMetadata> images;
  PinnedBBoxPredictionBuffers bbox;
@@ -181,6 +186,11 @@ struct PinnedPredictionBuffers {
  int event_device_id = -1;
  std::atomic<PredictionSlotState> state{PredictionSlotState::Free};
  std::mutex consume_mutex;
+ PostprocessedBatch pending_gpu;
+ PredictionSettlement settlement;
+ cudaError_t settlement_failure = cudaSuccess;
+ cudaError_t wait_for_readback() noexcept;
+ void settle_copy(cudaStream_t partial_stream) noexcept;
  bool allow_mask_reconfiguration = false;
  ~PinnedPredictionBuffers();
  void ensure_ready_event(int device_id);
@@ -196,6 +206,7 @@ struct PredictionBufferConfig {
  std::optional<std::pair<uint32_t, uint32_t>> mask_shape;
  int device_id = -1;
  bool allow_mask_reconfiguration = false;
+ PredictionSettlement settlement{};
 };
 class PredictionBufferSlotPool final : public std::enable_shared_from_this<PredictionBufferSlotPool> {
 public:
@@ -203,15 +214,13 @@ public:
  PredictionBufferLease acquire();
 
 private:
- void release(size_t slot_index);
+ void release(size_t slot_index) noexcept;
+ mmltk::frameworks::gpu::TerminalCudaRetirementOwner retirement_{1};
+ mmltk::frameworks::gpu::TerminalCudaRetirementLease terminal_ = mmltk::frameworks::gpu::ReserveTerminalCudaLease(retirement_);
  std::mutex mutex_;
  std::condition_variable cv_;
  std::vector<std::shared_ptr<PinnedPredictionBuffers>> slots_;
- std::deque<size_t> free_slots_;
-};
-struct PredictionBatchItem : PredictionBatchMetadata {
- std::vector<Prediction> predictions;
- std::optional<ImageEvaluationMatches> evaluation_matches;
+ std::vector<size_t> free_slots_;
 };
 struct StagedBBoxPredictionBatch {
  torch::Tensor scores_cpu;
@@ -228,16 +237,9 @@ struct StagedPredictionBatch {
  std::span<PredictionBatchMetadata> images;
  StagedBBoxPredictionBatch bbox;
  std::optional<StagedMaskPredictionBatch> mask;
- PostprocessedBatch pending_gpu;
- size_t category_count = 0;
  size_t max_dets_per_image = 0;
- size_t active_image_count = 0;
  PredictionBufferLease lease;
  std::optional<torch::Tensor> keypoints_cpu;
- std::shared_ptr<const mmltk::backend::data::catalog::ClassCatalog> class_catalog;
-};
-struct PendingPredictionBatchEncoding {
- std::vector<std::future<PredictionBatchItem>> images;
 };
 struct EvaluationPredictionLane {
  mmltk::backend::ml::cuda::TorchCudaStream stream;
@@ -246,9 +248,7 @@ struct EvaluationPredictionLane {
 using EvaluationLaneWork = std::move_only_function<StagedPredictionBatch(EvaluationPredictionLane&)>;
 StagedPredictionBatch stage_prediction_batch(PostprocessedBatch batch, size_t category_count, size_t max_dets_per_image, PredictionBufferLease lease, int device_id, void* stream_handle,
  std::shared_ptr<const mmltk::backend::data::catalog::ClassCatalog> catalog = {});
-PendingPredictionBatchEncoding enqueue_prediction_batch_encoding(
- mmltk::common::concurrency::WorkerPool& cpu_pool, StagedPredictionBatch&& staged, EvaluationProfileRecord* profile = nullptr, const EvaluationDatasetOwner* evaluation_dataset = nullptr);
-std::vector<PredictionBatchItem> collect_prediction_batch_encoding(PendingPredictionBatchEncoding&& pending);
+void enqueue_prediction_batch_matching(EvaluationMatchQueue&, mmltk::common::concurrency::WorkerPool&, StagedPredictionBatch&&, EvaluationProfileRecord*);
 class TrainingEvaluationRunOwner final {
 public:
  explicit TrainingEvaluationRunOwner(EvaluationRunConfig config);
@@ -261,12 +261,12 @@ public:
  void cancel() noexcept;
  [[nodiscard]] EvaluationRunProgress progress() const noexcept;
  [[nodiscard]] std::optional<EvaluationRunTerminal> terminal() const;
- [[nodiscard]] std::vector<int> image_ids() const;
  void load_dataset(const mmltk::backend::data::CompiledDataset& source);
  [[nodiscard]] EvaluationDatasetOwner& dataset() noexcept;
  [[nodiscard]] const EvaluationDatasetOwner& dataset() const noexcept;
  [[nodiscard]] std::size_t pending_lane_count() const noexcept;
  [[nodiscard]] std::size_t pending_encoding_count() const noexcept;
+ [[nodiscard]] bool encoding_full() const noexcept;
  [[nodiscard]] bool profiling() const noexcept;
  void configure_profile(EvaluationProfileSetup setup);
  void record_loader_wait(double seconds) noexcept;
@@ -315,18 +315,23 @@ public:
  RuntimeContext& runtime();
  size_t batch_size() const;
  mmltk::backend::data::DatasetLoader& loader();
- const std::vector<int>& image_ids() const;
+ [[nodiscard]] DatasetBatchLease loader_checkout();
  bool amp_enabled() const noexcept;
  at::ScalarType inference_dtype() const noexcept;
  torch::Tensor nested_mask() const;
  mmltk::common::concurrency::WorkerPool& lane_pool();
  TrainingEvaluationRunOwner& evaluation_run() noexcept;
- EvaluationSampleWriter& sample_writer() noexcept;
+ void sample_pixels(const mmltk::backend::data::Batch&, std::int64_t row);
+ void sample_outputs(const PostprocessedBatch&, std::int64_t row);
+ void draw_sample(const RenderSampleOptions&);
+ void finish_pass(EvalSummary);
  std::size_t detection_limit() const noexcept;
  bool automatic_detection_limit() const noexcept;
  bool query_count_automatic() const noexcept;
 
 private:
+ friend struct testsupport::EvaluationSampleTestAccess;
+ decltype(&cudaStreamSynchronize) settle_filter_ = &cudaStreamSynchronize;
  struct Impl;
  mmltk::frameworks::gpu::TerminalCudaRetirementOwner retirement_{1U};
  mmltk::frameworks::gpu::TerminalCudaRetirementLease lease_ = mmltk::frameworks::gpu::ReserveTerminalCudaLease(retirement_);

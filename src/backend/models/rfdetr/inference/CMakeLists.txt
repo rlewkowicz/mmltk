@@ -36,7 +36,7 @@ mmltk_register_retained_module_importers(
     evaluation.cpp
     native_inference_lane.cpp)
 mmltk_register_ordinary_sources(mmltk_backend_models_rfdetr_inference prediction_count.cpp analysis_delivery.cpp)
-mmltk_register_private_headers(mmltk_backend_models_rfdetr_inference analysis_delivery.h native_inference_lane.h prediction_count.h prediction_capacity.h prediction_raw_preparation.h dataset_batch_lease.h)
+mmltk_register_private_headers(mmltk_backend_models_rfdetr_inference analysis_delivery.h native_inference_lane.h prediction_count.h prediction_capacity.h prediction_raw_preparation.h)
 mmltk_register_header_isolation(mmltk_backend_models_rfdetr_inference)
 target_include_directories(mmltk_backend_models_rfdetr_inference PRIVATE
     ${CMAKE_CURRENT_SOURCE_DIR}

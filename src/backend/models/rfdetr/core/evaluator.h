@@ -4,6 +4,9 @@
 #include <cstddef>
 #include <cstdint>
 #include <memory>
+#include <functional>
+#include <future>
+#include <exception>
 #include <optional>
 #include <vector>
 #include "src/backend/models/rfdetr/core/evaluation.h"
@@ -52,7 +55,7 @@ public:
   std::size_t mask_rle_pair_count = 0U;
  };
  [[nodiscard]] ImageMatches match_predictions(std::int64_t dataset_index, BBoxPredictionView predictions, std::optional<PackedMaskPredictionView> masks, std::size_t max_dets_per_image,
-  std::span<const Prediction> encoded_masks = {}, std::optional<KeypointPredictionView> keypoints = {}) const;
+  std::span<const EncodedMask> encoded_masks = {}, std::optional<KeypointPredictionView> keypoints = {}) const;
  void merge_matches(ImageMatches matches);
  [[nodiscard]] EvalSummary evaluate(std::size_t max_dets_per_image, EvaluationDetailRetention retention) const;
  [[nodiscard]] EvalSummary evaluate(std::size_t max_dets_per_image, mmltk::common::concurrency::WorkerPool& worker_pool, EvaluationDetailRetention retention) const;
@@ -66,5 +69,31 @@ public:
 private:
  struct Impl;
  std::unique_ptr<Impl> impl_;
+};
+// Active matching belongs to a pass, separately from its copyable dataset.
+class EvaluationMatchQueue final {
+public:
+ using Match = std::function<EvaluationDatasetOwner::ImageMatches(const EvaluationDatasetOwner&, std::size_t)>;
+ EvaluationMatchQueue(EvaluationDatasetOwner& dataset, std::size_t capacity);
+ ~EvaluationMatchQueue();
+ EvaluationMatchQueue(const EvaluationMatchQueue&) = delete;
+ EvaluationMatchQueue& operator=(const EvaluationMatchQueue&) = delete;
+ [[nodiscard]] std::size_t pending() const noexcept { return pending_; }
+ [[nodiscard]] std::size_t pending_images() const noexcept { return images_; }
+ [[nodiscard]] bool full() const noexcept { return pending_ == receipts_.size(); }
+ [[nodiscard]] std::size_t next_slot() const;
+ void submit(mmltk::common::concurrency::WorkerPool&, std::size_t images, const Match&);
+ [[nodiscard]] std::size_t reduce_oldest();
+ void cancel() noexcept;
+
+private:
+ struct Receipt {
+  std::vector<std::future<void>> readers;
+  std::vector<EvaluationDatasetOwner::ImageMatches> matches;
+  std::exception_ptr join(std::exception_ptr first = {}) noexcept;
+ };
+ EvaluationDatasetOwner& dataset_;
+ std::vector<Receipt> receipts_;
+ std::size_t head_ = 0, pending_ = 0, images_ = 0;
 };
 }  // namespace mmltk::backend::models::rfdetr

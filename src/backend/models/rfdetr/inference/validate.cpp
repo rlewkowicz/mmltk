@@ -1,4 +1,5 @@
 #include "src/backend/models/rfdetr/core/evaluator.h"
+#include "src/common/concurrency/worker_pool.h"
 #include "src/backend/models/rfdetr/contract/preset_catalog.h"
 #include "src/backend/data/compiled/compiled_dataset.h"
 #include "src/backend/data/compiler/dataset_compiler.h"
@@ -16,12 +17,14 @@
 #include <cuda_runtime_api.h>
 #include <algorithm>
 #include <array>
+#include <chrono>
 #include <cmath>
 #include <cstring>
 #include <cstdint>
 #include <filesystem>
 #include <fstream>
 #include <iostream>
+#include <limits>
 #include <memory>
 #include <meta>
 #include <type_traits>
@@ -49,9 +52,30 @@ struct AlignmentSample final {
  float score = 0.0F;
  std::array<float, 4U> bbox_xyxy{};
 };
+struct SemanticPredictions final {
+ std::vector<float> scores, boxes;
+ std::vector<std::int64_t> labels;
+ std::vector<KeypointPrediction> joints;
+ std::vector<EncodedMask> masks;
+ void prepare_masks(std::span<const Prediction> detections) {
+  masks.resize(detections.size());
+  std::size_t retained = 0;
+  for (std::size_t index = 0; index < detections.size(); ++index) {
+   const auto required = std::max(masks[index].runs.capacity(), detections[index].mask.runs.size());
+   if (required > kMaximumPredictionMaskRuns - retained) {
+    // Previous high-water capacities can belong to different detections on
+    // consecutive images. Drop them together before crossing the image budget.
+    masks.clear();
+    masks.resize(detections.size());
+    break;
+   }
+   retained += required;
+  }
+ }
+};
 [[nodiscard]] ModelArtifactRequest selected_artifact(const ValidateRequest& request, const ResolvedInferenceArtifact& resolved) { return select_inference_artifact(request, resolved); }
 [[nodiscard]] ValidationBackendResult evaluate_backend(const ValidateRequest& request, const ResolvedInferenceArtifact& artifact,
- const std::shared_ptr<const mmltk::backend::data::CompiledDataset>& source, std::optional<EvaluationDatasetOwner>& dataset, PredictionSession& prediction_session,
+ const std::shared_ptr<const mmltk::backend::data::CompiledDataset>& source, std::optional<EvaluationDatasetOwner>& dataset, PredictionSession& prediction_session, mmltk::common::concurrency::WorkerPool& workers,
  std::vector<std::optional<AlignmentSample>>* captured_predictions, const runtime::BorrowedCommandStream command_stream, const ValidationDelivery& delivery, std::span<const std::uint32_t> samples) {
  PredictRequest predict;
  static_cast<ModelArtifactRequest&>(predict) = selected_artifact(request, artifact);
@@ -67,16 +91,13 @@ struct AlignmentSample final {
  predict.limit_images = request.limit_images;
  predict.include_masks = false;
  std::vector<std::uint32_t> evaluator_order, model_order;
- std::vector<float> scores;
- std::vector<std::int64_t> labels;
- std::vector<float> boxes;
+ std::unique_ptr<SemanticPredictions[]> receipts;
+ std::optional<EvaluationMatchQueue> matches;
  std::vector<std::vector<mmltk::backend::data::catalog::JointIndex>> evaluator_joints, model_joints;
- std::vector<KeypointPrediction> joint_values;
  std::size_t joint_capacity = 0;
  bool keypoints = false;
  std::vector<Prediction> ground_truth;
  bool masks = false;
- bool evaluator_admitted = false;
  const auto is_sample = [&](std::int64_t index) { return std::in_range<std::uint32_t>(index) && std::ranges::binary_search(samples, static_cast<std::uint32_t>(index)); };
  const auto predictions = prediction_session.RunResolved(predict, artifact, command_stream,
   {
@@ -109,31 +130,36 @@ struct AlignmentSample final {
    model_joints[destination] = mmltk::backend::data::catalog::keypoint_permutation(dataset->class_catalog()->keypoints(destination), result.class_catalog->keypoints(category));
    joint_capacity = std::max(joint_capacity, evaluator_joints[category].size());
   }
-  evaluator_admitted = true;
+  const auto capacity = std::max<std::size_t>(1, std::min({dataset->image_count(), workers.size() + 1, std::max<std::size_t>(request.prefetch_factor, result.execution.aggregate_round_images)}));
+  receipts = std::make_unique<SemanticPredictions[]>(capacity);
+  matches.emplace(*dataset, capacity);
  },
    .completed =
     [&](const PredictionRecord& record, PredictionPixels pixels, const runtime::AnalysisAnnotationStorage& annotations) {
-  scores.clear();
-  labels.clear();
-  boxes.clear();
-  scores.reserve(record.detections.size());
-  labels.reserve(record.detections.size());
-  boxes.reserve(record.detections.size() * 4U);
-  if (keypoints) joint_values.assign(record.detections.size() * joint_capacity, {});
+  if (matches->full()) static_cast<void>(matches->reduce_oldest());
+  auto& input = receipts[matches->next_slot()];
+  input.scores.clear();
+  input.labels.clear();
+  input.boxes.clear();
+  input.scores.reserve(record.detections.size());
+  input.labels.reserve(record.detections.size());
+  input.boxes.reserve(record.detections.size() * 4U);
+  if (keypoints) input.joints.assign(record.detections.size() * joint_capacity, {});
+  if (masks) input.prepare_masks(record.detections);
   std::size_t prediction_index = 0;
   for (const auto& detection : record.detections) {
-   scores.push_back(detection.score);
+   input.scores.push_back(detection.score);
    if (detection.class_domain != mmltk::backend::data::catalog::ClassReferenceDomain::Foreground || detection.class_reference < 0 ||
        static_cast<std::size_t>(detection.class_reference) >= evaluator_order.size())
     throw std::invalid_argument("invalid semantic evaluator class reference");
-   labels.push_back(evaluator_order[detection.class_reference]);
-   boxes.insert(boxes.end(), detection.bbox_xyxy.begin(), detection.bbox_xyxy.end());
+   input.labels.push_back(evaluator_order[detection.class_reference]);
+   input.boxes.insert(input.boxes.end(), detection.bbox_xyxy.begin(), detection.bbox_xyxy.end());
    if (keypoints) {
     const auto& mapping = evaluator_joints[detection.class_reference];
     if (detection.keypoints.size() != mapping.size()) throw std::invalid_argument("prediction keypoint names/extent differs from admitted schema");
     for (std::size_t joint = 0; joint < mapping.size(); ++joint) {
      const auto& point = detection.keypoints[joint];
-     auto& destination = joint_values[prediction_index * joint_capacity + mapping[joint]];
+     auto& destination = input.joints[prediction_index * joint_capacity + mapping[joint]];
      destination.x = point.x;
      destination.y = point.y;
      destination.findable_logit = std::log(point.confidence / (1 - point.confidence));
@@ -142,15 +168,18 @@ struct AlignmentSample final {
      destination.log_l22 = point.precision_cholesky[2];
     }
    }
+   if (masks) {
+    if (!detection.has_mask) throw std::invalid_argument("encoded evaluation masks do not match compiled geometry");
+    input.masks[prediction_index] = detection.mask;
+   }
    ++prediction_index;
   }
-  dataset->merge_matches(dataset->match_predictions(record.dataset_index,
-   {.image_id = static_cast<int>(record.image_id), .scores = scores.data(), .labels_zero_based = labels.data(), .boxes_xyxy = boxes.data(), .count = scores.size()}, std::nullopt, evaluation_cap,
-   masks ? std::span<const Prediction>{record.detections} : std::span<const Prediction>{},
-   keypoints ? std::optional{KeypointPredictionView{
-                reinterpret_cast<const float*>(joint_values.data()), static_cast<std::ptrdiff_t>(joint_capacity * sizeof(KeypointPrediction) / sizeof(float)), joint_capacity
-               }}
-             : std::nullopt));
+  matches->submit(workers, 1, [&input, dataset_index = record.dataset_index, image_id = static_cast<int>(record.image_id), evaluation_cap, keypoints, joint_capacity]
+                               (const EvaluationDatasetOwner& evaluator, std::size_t) {
+   const auto points = keypoints ? std::optional{KeypointPredictionView{reinterpret_cast<const float*>(input.joints.data()),
+                                   static_cast<std::ptrdiff_t>(joint_capacity * sizeof(KeypointPrediction) / sizeof(float)), joint_capacity}} : std::nullopt;
+   return evaluator.match_predictions(dataset_index, {image_id, input.scores.data(), input.labels.data(), input.boxes.data(), input.scores.size()}, {}, evaluation_cap, input.masks, points);
+  });
   if (delivery.sample && is_sample(record.dataset_index)) {
    ground_truth.clear();
    const auto sample_index = static_cast<std::uint32_t>(record.dataset_index);
@@ -199,21 +228,27 @@ struct AlignmentSample final {
   },
   source, request.prefetch_factor);
  ValidationBackendResult result;
+ result.timing = predictions.timing;
+ if (matches && matches->pending()) {
+  const auto started = std::chrono::steady_clock::now();
+  do { static_cast<void>(matches->reduce_oldest()); } while (matches->pending());
+  result.timing.seconds += std::chrono::duration<double>(std::chrono::steady_clock::now() - started).count();
+  result.timing.img_per_s = result.timing.seconds > 0 ? static_cast<double>(result.timing.images) / result.timing.seconds : 0;
+ }
  result.artifacts = predictions.artifacts;
  result.model_info.backend = artifact.backend_name;
  result.model_info.model_path = artifact.path.string();
  result.model_info.num_queries = predictions.artifacts.config.num_queries;
  result.model_info.num_classes = predictions.artifacts.config.num_classes;
  result.model_info.class_layout = predictions.artifacts.class_layout;
- if (evaluator_admitted) {
+ if (matches) {
   if (predictions.cancelled) dataset->limit_images(predictions.processed_images);
-  result.summary = dataset->evaluate(evaluation_cap, EvaluationDetailRetention::Detailed);
+  result.summary = dataset->evaluate(evaluation_cap, workers, EvaluationDetailRetention::Detailed);
   result.details = dataset->take_details();
   result.class_catalog = dataset->class_catalog();
  } else if (!predictions.cancelled)
   throw std::logic_error("validation did not admit an evaluator");
  result.summary.model_detection_budget = static_cast<std::uint32_t>(predictions.candidate_count);
- result.timing = predictions.timing;
  return result;
 }
 // The report is a genuinely distinct external JSON form. Derive its fields
@@ -472,6 +507,7 @@ ValidationRunResult ValidationSession::State::Run(ValidateRequest& options, cons
  result.limits.eval_max_dets_automatic = options.eval_max_dets == 0U;
  std::vector<std::optional<AlignmentSample>> onnx_predictions;
  std::vector<std::optional<AlignmentSample>> tensorrt_predictions;
+ std::optional<mmltk::common::concurrency::WorkerPool> workers;
  for (auto& prepared : artifacts) {
   if (delivery.stop.stop_requested()) break;
   admit(prepared);
@@ -487,7 +523,15 @@ ValidationRunResult ValidationSession::State::Run(ValidateRequest& options, cons
    case InferenceArtifactKind::TensorRt: captured_result = &tensorrt_predictions; break;
    default: throw std::invalid_argument("invalid RF-DETR inference artifact kind");
   }
-  result.backends.emplace(artifact.backend_name, evaluate_backend(backend_request, artifact, source, dataset, For(artifact.kind), captured_result, command_stream, delivery, samples));
+  if (!workers) {
+   // Size CPU matching from the useful prefetch depth. Admission of the
+   // requested loader depth remains with the compiled inference loader.
+   const auto useful_prefetch = std::min<std::size_t>({population, options.prefetch_factor, std::numeric_limits<int>::max() - 1U});
+   const auto config = resolve_runtime_config(options.workers, options.lanes, static_cast<int>(useful_prefetch), options.cpu_affinity, options.device_id, options.numa_node);
+   const auto cpu_threads = std::min<std::size_t>(split_runtime_workers(config).cpu_threads, std::max<std::size_t>({1U, population, source->header().num_classes}));
+   workers.emplace(cpu_threads, config.cpu_affinity, "rfdvalmatch", 0, &config.execution.placement, false);
+  }
+  result.backends.emplace(artifact.backend_name, evaluate_backend(backend_request, artifact, source, dataset, For(artifact.kind), *workers, captured_result, command_stream, delivery, samples));
   result.limits.resolved_candidate_count = result.backends.at(artifact.backend_name).summary.model_detection_budget;
  }
  if (const auto onnx = result.backends.find("onnx"); onnx != result.backends.end()) {

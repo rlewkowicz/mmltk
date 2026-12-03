@@ -619,10 +619,13 @@ void exercise_independent_completions(const std::string& path, const bool h2d) {
  for (auto& input : future) acquire_next(input);
  CHECK(future.front().device_images != future.back().device_images);
  const auto peer_slot = future.back().slot_index;
+ const auto* peer_pixels = future.back().device_images;
  loader.release_batch(future.back(), reinterpret_cast<void*>(release_stream));
  future.back() = {};
  acquire_next(future.back());
  CHECK(future.back().slot_index == peer_slot);
+ CHECK(future.back().device_images == peer_pixels);
+ CHECK(future.back().num_images == 1U);
  CHECK(std::ranges::equal(std::span{future.front().image_indices, future.front().num_images}, std::array{2U, 3U}));
  CHECK(std::memcmp(received, source.image_pixels(0), stride) == 0);
  CHECK(cudaStreamQuery(consumer_stream) == cudaErrorNotReady);

@@ -28,6 +28,7 @@
 #include <future>
 #include <memory>
 #include <mutex>
+#include <meta>
 #include <nlohmann/json.hpp>
 #include <optional>
 #include <span>
@@ -42,6 +43,7 @@
 #include "src/backend/models/rfdetr/core/evaluation.h"
 #include "src/common/concurrency/concurrency.h"
 #include "src/frameworks/gpu/cuda/cuda_priority.h"
+#include "src/frameworks/gpu/cuda/cuda_error.h"
 #include <torch/types.h>
 #include <torch/serialize.h>
 #include "detail/evaluation_runtime.h"
@@ -49,6 +51,7 @@
 #include "detail/training_lanes.h"
 #include "src/backend/models/rfdetr/core/model.h"
 #include "src/backend/models/rfdetr/core/inference_lanes.h"
+#include "src/backend/models/rfdetr/core/dataset_batch_lease.h"
 import mmltk.backend.ml.cuda.gpu_quiescence;
 import mmltk.backend.models.rfdetr.core.dataset_limit_resolution;
 import mmltk.common.logging.profile_utils;
@@ -80,7 +83,7 @@ struct TrainingEvaluationRunOwner::Impl final {
  }
  ~Impl() { cancel_and_drain(); }
  void begin() {
-  if (!lane_futures_.empty() || !encoding_queue_.empty() || !unsubmitted_timing_.empty() || !lane_timing_.empty() || !encoding_timing_.empty())
+  if (!lane_futures_.empty() || (matches_ && matches_->pending()) || !unsubmitted_timing_.empty() || !lane_timing_.empty() || !encoding_timing_.empty())
    throw std::logic_error("evaluation run cannot restart with outstanding work");
   if (!dataset_) throw std::logic_error("evaluation run requires a loaded dataset");
   dataset_->clear_predictions();
@@ -116,13 +119,7 @@ struct TrainingEvaluationRunOwner::Impl final {
     static_cast<void>(future.get());
    } catch (...) {}
   }
-  while (!encoding_queue_.empty()) {
-   PendingPredictionBatchEncoding pending = std::move(encoding_queue_.front());
-   encoding_queue_.pop_front();
-   try {
-    static_cast<void>(collect_prediction_batch_encoding(std::move(pending)));
-   } catch (...) {}
-  }
+  if (matches_) matches_->cancel();
   if (timing_pool_) {
    for (auto& lease : unsubmitted_timing_) timing_pool_->release(lease);
    for (auto& lease : lane_timing_) timing_pool_->release(lease);
@@ -137,10 +134,9 @@ struct TrainingEvaluationRunOwner::Impl final {
  }
  void update_profile_peaks() noexcept {
   if (!profile_) return;
-  std::size_t task_count = lane_futures_.size();
-  for (const PendingPredictionBatchEncoding& pending : encoding_queue_) task_count += pending.images.size();
+  const auto task_count = lane_futures_.size() + matches_->pending_images();
   profile_->peak_in_flight_tasks = std::max(profile_->peak_in_flight_tasks, task_count);
-  profile_->peak_in_flight_slots = std::max(profile_->peak_in_flight_slots, lane_futures_.size() + encoding_queue_.size());
+  profile_->peak_in_flight_slots = std::max(profile_->peak_in_flight_slots, lane_futures_.size() + matches_->pending());
  }
  void write_profile() const {
   const EvaluationDatasetOwner::Facts facts = dataset_->facts();
@@ -193,7 +189,7 @@ struct TrainingEvaluationRunOwner::Impl final {
  std::unique_ptr<EvaluationDatasetOwner> dataset_;
  std::vector<EvaluationPredictionLane> lanes_;
  std::deque<std::future<StagedPredictionBatch>> lane_futures_;
- std::deque<PendingPredictionBatchEncoding> encoding_queue_;
+ std::unique_ptr<EvaluationMatchQueue> matches_;
  std::unique_ptr<EvaluationCudaTimingPool> timing_pool_;
  std::deque<EvaluationCudaTimingLease> unsubmitted_timing_;
  std::deque<EvaluationCudaTimingLease> lane_timing_;
@@ -210,15 +206,17 @@ void TrainingEvaluationRunOwner::begin() { impl_->begin(); }
 void TrainingEvaluationRunOwner::cancel() noexcept { impl_->cancel_and_drain(); }
 EvaluationRunProgress TrainingEvaluationRunOwner::progress() const noexcept { return impl_->progress_; }
 std::optional<EvaluationRunTerminal> TrainingEvaluationRunOwner::terminal() const { return impl_->terminal_; }
-std::vector<int> TrainingEvaluationRunOwner::image_ids() const { return impl_->dataset_ ? impl_->dataset_->image_ids() : std::vector<int>{}; }
 void TrainingEvaluationRunOwner::load_dataset(const mmltk::backend::data::CompiledDataset& source) {
- if (!impl_->lane_futures_.empty() || !impl_->encoding_queue_.empty()) { throw std::logic_error("evaluation dataset cannot change while work is in flight"); }
- impl_->dataset_ = std::make_unique<EvaluationDatasetOwner>(source, impl_->config.metric_set);
+ if (!impl_->lane_futures_.empty() || (impl_->matches_ && impl_->matches_->pending())) { throw std::logic_error("evaluation dataset cannot change while work is in flight"); }
+ auto dataset = std::make_unique<EvaluationDatasetOwner>(source, impl_->config.metric_set);
+ impl_->matches_ = std::make_unique<EvaluationMatchQueue>(*dataset, impl_->config.encoding_capacity);
+ impl_->dataset_ = std::move(dataset);
 }
 EvaluationDatasetOwner& TrainingEvaluationRunOwner::dataset() noexcept { return *impl_->dataset_; }
 const EvaluationDatasetOwner& TrainingEvaluationRunOwner::dataset() const noexcept { return *impl_->dataset_; }
 std::size_t TrainingEvaluationRunOwner::pending_lane_count() const noexcept { return impl_->lane_futures_.size(); }
-std::size_t TrainingEvaluationRunOwner::pending_encoding_count() const noexcept { return impl_->encoding_queue_.size(); }
+std::size_t TrainingEvaluationRunOwner::pending_encoding_count() const noexcept { return impl_->matches_ ? impl_->matches_->pending() : 0U; }
+bool TrainingEvaluationRunOwner::encoding_full() const noexcept { return impl_->matches_ && impl_->matches_->full(); }
 bool TrainingEvaluationRunOwner::profiling() const noexcept { return impl_->profile_ != nullptr; }
 void TrainingEvaluationRunOwner::configure_profile(EvaluationProfileSetup setup) {
  if (!impl_->profile_) throw std::logic_error("evaluation profiling is disabled");
@@ -267,6 +265,7 @@ PredictionBufferLease TrainingEvaluationRunOwner::acquire_next_prediction_slot()
  return impl_->lanes_[lane_index].slot_pool->acquire();
 }
 void TrainingEvaluationRunOwner::submit(mmltk::common::concurrency::WorkerPool& lane_pool, EvaluationLaneWork work, EvaluationCudaTimingLease timing) {
+ if (pending_lane_count() == impl_->lanes_.size()) throw std::logic_error("evaluation readback submission capacity exhausted");
  const std::size_t lane_index = impl_->progress_.submitted_batches % impl_->lanes_.size();
  EvaluationPredictionLane& lane = impl_->lanes_[lane_index];
  if (static_cast<bool>(timing) != profiling() ||
@@ -298,21 +297,13 @@ void TrainingEvaluationRunOwner::submit(mmltk::common::concurrency::WorkerPool& 
  impl_->update_profile_peaks();
 }
 void TrainingEvaluationRunOwner::drain_lane(mmltk::common::concurrency::WorkerPool& cpu_pool) {
- impl_->encoding_queue_.emplace_back();
+ if (!pending_lane_count() || encoding_full()) throw std::logic_error("no evaluation readback can enter matching");
+ if (impl_->profile_) impl_->encoding_timing_.push_back(impl_->lane_timing_.front());
  try {
-  if (impl_->profile_) impl_->encoding_timing_.push_back(impl_->lane_timing_.front());
+  auto staged = impl_->lane_futures_.front().get();
+  enqueue_prediction_batch_matching(*impl_->matches_, cpu_pool, std::move(staged), impl_->profile_.get());
  } catch (...) {
-  impl_->encoding_queue_.pop_back();
-  throw;
- }
- try {
-  StagedPredictionBatch staged = impl_->lane_futures_.front().get();
-  impl_->encoding_queue_.back() = enqueue_prediction_batch_encoding(cpu_pool, std::move(staged), impl_->profile_.get(), &dataset());
- } catch (...) {
-  // Admission settles any partial image batch before it throws. The lane
-  // timing remains with the original lane receipt for cancellation.
   if (impl_->profile_) impl_->encoding_timing_.pop_back();
-  impl_->encoding_queue_.pop_back();
   throw;
  }
  impl_->lane_futures_.pop_front();
@@ -320,21 +311,16 @@ void TrainingEvaluationRunOwner::drain_lane(mmltk::common::concurrency::WorkerPo
  impl_->update_profile_peaks();
 }
 std::size_t TrainingEvaluationRunOwner::drain_encoding() {
- std::vector<PredictionBatchItem> completed = collect_prediction_batch_encoding(std::move(impl_->encoding_queue_.front()));
+ const auto completed = impl_->matches_->reduce_oldest();
  if (impl_->profile_) {
   EvaluationCudaTimingLease& timing = impl_->encoding_timing_.front();
   timing.timing->accumulate(*impl_->profile_);
   impl_->timing_pool_->release(timing);
   impl_->encoding_timing_.pop_front();
  }
- impl_->encoding_queue_.pop_front();
- for (auto& image : completed) {
-  if (!image.evaluation_matches) throw std::logic_error("validation image task omitted compact evaluation matches");
-  dataset().merge_matches(std::move(*image.evaluation_matches));
- }
- impl_->progress_.completed_images += completed.size();
+ impl_->progress_.completed_images += completed;
  if (impl_->progress_.in_flight_batches != 0U) --impl_->progress_.in_flight_batches;
- return completed.size();
+ return completed;
 }
 EvalSummary TrainingEvaluationRunOwner::evaluate(const std::size_t max_dets_per_image, mmltk::common::concurrency::WorkerPool& cpu_pool) {
  const auto started = impl_->profile_ ? std::chrono::steady_clock::now() : std::chrono::steady_clock::time_point{};
@@ -347,7 +333,7 @@ EvalSummary TrainingEvaluationRunOwner::evaluate(const std::size_t max_dets_per_
  return summary;
 }
 void TrainingEvaluationRunOwner::settle(EvalSummary summary) {
- if (!impl_->lane_futures_.empty() || !impl_->encoding_queue_.empty() || !impl_->unsubmitted_timing_.empty() || !impl_->lane_timing_.empty() || !impl_->encoding_timing_.empty())
+ if (!impl_->lane_futures_.empty() || (impl_->matches_ && impl_->matches_->pending()) || !impl_->unsubmitted_timing_.empty() || !impl_->lane_timing_.empty() || !impl_->encoding_timing_.empty())
   throw std::logic_error("evaluation run cannot settle with outstanding work");
  if (impl_->terminal_) throw std::logic_error("evaluation run already reached a terminal outcome");
  impl_->terminal_ = EvaluationRunTerminal{std::move(summary), impl_->progress_.completed_images, impl_->dataset_->category_count(), impl_->progress_.cancelled};
@@ -373,11 +359,20 @@ PhaseTiming elapsed_timing(const std::chrono::steady_clock::time_point start, co
  };
 }
 struct CapturedEvalSample {
- torch::Tensor image;
- torch::Tensor boxes;
- torch::Tensor labels;
- torch::Tensor masks;
- torch::Tensor keypoints;
+ struct Rows {
+  torch::Tensor boxes, labels, masks, keypoints;
+  template<class Transform>
+  void assign(const Rows& source, Transform&& transform) {
+   template for (constexpr auto member : std::define_static_array(std::meta::nonstatic_data_members_of(^^Rows, std::meta::access_context::current()))) {
+    if (source.[:member:].defined()) this->[:member:] = transform(source.[:member:]);
+   }
+  }
+ };
+ std::size_t lane = 0;
+ torch::Tensor image, scores, indices;
+ Rows raw, filtered;
+ // Release whole-batch inputs as soon as the chosen row has finished copying.
+ std::optional<PostprocessedBatch> copying;
 };
 namespace {
 RuntimeConfig validation_runtime_config(const TrainRequest& options, const RuntimeContext& training) {
@@ -390,7 +385,7 @@ struct TrainingValidationRuntime::Impl {
  struct ForwardLane final {
   std::shared_ptr<NativeRfDetrModel> model;
   std::unique_ptr<PostprocessLane> postprocess;
-  torch::Tensor nested_mask;
+  torch::Tensor nested_mask, sample_pixels;
   std::unique_ptr<GpuBatchPreprocessor> preprocessor;
  };
 
@@ -442,7 +437,6 @@ public:
    options.validation_profile,
   });
   evaluation_run_->load_dataset(*loader_->compiled_source());
-  image_ids_ = evaluation_run_->image_ids();
  }
  void begin_pass() {
   evaluation_run_->begin();
@@ -453,13 +447,17 @@ public:
  RuntimeContext& runtime() { return runtime_; }
  size_t batch_size() const { return batch_size_; }
  mmltk::backend::data::DatasetLoader& loader() { return *loader_; }
- const std::vector<int>& image_ids() const { return image_ids_; }
  bool amp_enabled() const noexcept { return amp_enabled_; }
  at::ScalarType inference_dtype() const noexcept { return inference_dtype_; }
  torch::Tensor nested_mask() const { return forward_.at(active_)->nested_mask; }
  mmltk::common::concurrency::WorkerPool& lane_pool() { return lane_pool_; }
  TrainingEvaluationRunOwner& evaluation_run() noexcept { return *evaluation_run_; }
- EvaluationSampleWriter& sample_writer() noexcept { return sample_writer_; }
+ void settle_lanes() {
+  const auto status = pool_ ? pool_->Drain() : mmltk::backend::ml::runtime::kRuntimeSuccess;
+  if (status != mmltk::backend::ml::runtime::kRuntimeSuccess) throw mmltk::backend::ml::runtime::CudaOperationError(status, "training validation reader retirement");
+  sample_.reset();
+  for (auto& lane : forward_) lane->sample_pixels = torch::Tensor{};
+ }
  const ResolvedDatasetLimit& detection_limit() const noexcept { return detection_limit_; }
  bool query_count_automatic() const noexcept { return query_count_automatic_; }
 
@@ -474,11 +472,12 @@ public:
  EvaluatedWeights weights_ = EvaluatedWeights::Ordinary;
  CompilationMode compilation_mode_ = CompilationMode::kNone;
  ExecutionFacts facts_;
- std::unique_ptr<mmltk::backend::data::DatasetLoader> loader_;
+ std::shared_ptr<mmltk::backend::data::DatasetLoader> loader_;
+ std::shared_ptr<mmltk::frameworks::gpu::TerminalCudaRetirementOwner> checkout_retirement_ = std::make_shared<mmltk::frameworks::gpu::TerminalCudaRetirementOwner>(1U);
  size_t batch_size_ = 1;
  std::unique_ptr<TrainingEvaluationRunOwner> evaluation_run_;
+ std::optional<CapturedEvalSample> sample_;
  EvaluationSampleWriter sample_writer_;
- std::vector<int> image_ids_;
  mmltk::common::concurrency::WorkerPool lane_pool_;
  ResolvedDatasetLimit detection_limit_;
  at::ScalarType inference_dtype_ = at::kFloat;
@@ -498,15 +497,17 @@ TrainingValidationRuntime::TrainingValidationRuntime(const TrainRequest& options
 TrainingValidationRuntime::~TrainingValidationRuntime() { cancel(); }
 void TrainingValidationRuntime::cancel() noexcept {
  if (!impl_) return;
+ try { impl_->sample_writer_.Flush(); } catch (...) {}
  try {
   drain();
+ } catch (const mmltk::backend::ml::runtime::CudaOperationError& error) {
+  std::move(lease_).Install(mmltk::frameworks::gpu::TerminalCudaCustody::Share(std::move(impl_)), static_cast<cudaError_t>(error.status()));
  } catch (...) { std::move(lease_).Install(mmltk::frameworks::gpu::TerminalCudaCustody::Share(std::move(impl_)), cudaErrorUnknown); }
 }
 void TrainingValidationRuntime::drain() {
  if (!impl_) throw std::runtime_error("training validation has terminal CUDA custody");
  if (impl_->evaluation_run_) impl_->evaluation_run_->cancel();
- const auto status = impl_->pool_ ? impl_->pool_->Drain() : mmltk::backend::ml::runtime::kRuntimeSuccess;
- if (status != mmltk::backend::ml::runtime::kRuntimeSuccess) throw mmltk::backend::ml::runtime::CudaOperationError(status, "training validation reader retirement");
+ impl_->settle_lanes();
 }
 std::size_t TrainingValidationRuntime::lane_capacity() const noexcept { return impl_->pool_->capacity(); }
 ExecutionFacts TrainingValidationRuntime::execution_facts() const { return impl_->facts_; }
@@ -517,8 +518,10 @@ PostprocessLane& TrainingValidationRuntime::active_postprocess() { return *impl_
 TrainingEventOwner& TrainingValidationRuntime::events() { return *impl_->events_; }
 void TrainingValidationRuntime::submitted() { impl_->pool_->Submitted(impl_->active_); }
 void TrainingValidationRuntime::release_oldest() {
- static_cast<void>(impl_->pool_->WaitOldest());
+ const auto lane = impl_->pool_->WaitOldest();
  impl_->pool_->ReleaseOldest();
+ if (impl_->sample_ && impl_->sample_->lane == lane) impl_->sample_->copying.reset();
+ impl_->forward_[lane]->sample_pixels = torch::Tensor{};
 }
 void TrainingValidationRuntime::bind_model(const NativeRfDetrModel& model, std::optional<std::uint64_t> version, EvaluatedWeights weights) {
  drain();
@@ -550,13 +553,52 @@ void TrainingValidationRuntime::record_preprocess_consumer(cudaStream_t stream) 
 RuntimeContext& TrainingValidationRuntime::runtime() { return impl_->runtime(); }
 size_t TrainingValidationRuntime::batch_size() const { return impl_->batch_size(); }
 mmltk::backend::data::DatasetLoader& TrainingValidationRuntime::loader() { return impl_->loader(); }
-const std::vector<int>& TrainingValidationRuntime::image_ids() const { return impl_->image_ids(); }
+DatasetBatchLease TrainingValidationRuntime::loader_checkout() { return {impl_->loader_, std::nullopt, impl_->checkout_retirement_}; }
 bool TrainingValidationRuntime::amp_enabled() const noexcept { return impl_->amp_enabled(); }
 at::ScalarType TrainingValidationRuntime::inference_dtype() const noexcept { return impl_->inference_dtype(); }
 torch::Tensor TrainingValidationRuntime::nested_mask() const { return impl_->nested_mask(); }
 mmltk::common::concurrency::WorkerPool& TrainingValidationRuntime::lane_pool() { return impl_->lane_pool(); }
 TrainingEvaluationRunOwner& TrainingValidationRuntime::evaluation_run() noexcept { return impl_->evaluation_run(); }
-EvaluationSampleWriter& TrainingValidationRuntime::sample_writer() noexcept { return impl_->sample_writer(); }
+void TrainingValidationRuntime::sample_pixels(const mmltk::backend::data::Batch& batch, std::int64_t row) {
+ auto& p = *impl_;
+ p.forward_[p.active_]->sample_pixels = make_device_batch_tensor(batch, p.runtime_.execution().device, p.loader_->image_height(), p.loader_->image_width()).select(0, row).clone();
+}
+void TrainingValidationRuntime::sample_outputs(const PostprocessedBatch& output, std::int64_t row) {
+ auto& p = *impl_;
+ if (p.sample_ && p.sample_->copying) {
+  // A new reservoir winner can arrive before the preceding lane is drained.
+  // Finish its outstanding row copy before replacing the one retained image.
+  const auto previous = p.pool_->stream(p.sample_->lane);
+  mmltk::frameworks::gpu::ensure_cuda_ok(cudaStreamSynchronize(reinterpret_cast<cudaStream_t>(previous.native_handle)), "retire superseded sample row");
+ }
+ auto& sample = p.sample_.emplace();
+ sample.lane = p.active_;
+ sample.image = std::move(p.forward_[p.active_]->sample_pixels);
+ sample.copying = output;
+ const auto retain = [row](const torch::Tensor& tensor) {
+  auto image = tensor.select(0, row);
+  return tensor.size(0) == 1 ? image : image.clone();
+ };
+ sample.scores = retain(output.scores);
+ sample.raw.assign({output.boxes, output.labels, output.masks.value_or(torch::Tensor{}), output.keypoints.value_or(torch::Tensor{})}, retain);
+}
+void TrainingValidationRuntime::draw_sample(const RenderSampleOptions& options) {
+ auto& p = *impl_;
+ if (!p.sample_) return;
+ auto& sample = *p.sample_;
+ const auto stream = reinterpret_cast<cudaStream_t>(p.pool_->stream(sample.lane).native_handle);
+ torch_cuda::TorchCudaStreamGuard producer(torch_cuda::getStreamFromExternal(stream, torch_cuda::checked_device_index(p.runtime_.execution().device)));
+ sample.indices = sample.scores.gt(0.35F).logical_and(sample.raw.labels.ge(0)).nonzero().squeeze(1);
+ sample.filtered.assign(sample.raw, [&](const torch::Tensor& tensor) { return tensor.index_select(0, sample.indices); });
+ mmltk::frameworks::gpu::ensure_cuda_ok(settle_filter_(stream), "settle selected evaluation sample");
+ p.sample_writer_.Draw(sample.image, sample.filtered.boxes, sample.filtered.labels, sample.filtered.masks, options, &sample.filtered.keypoints);
+ p.sample_.reset();
+}
+void TrainingValidationRuntime::finish_pass(EvalSummary summary) {
+ impl_->sample_writer_.Flush();
+ impl_->settle_lanes();
+ impl_->evaluation_run_->settle(std::move(summary));
+}
 std::size_t TrainingValidationRuntime::detection_limit() const noexcept { return impl_->detection_limit().as_size; }
 bool TrainingValidationRuntime::automatic_detection_limit() const noexcept { return impl_->detection_limit().automatic; }
 bool TrainingValidationRuntime::query_count_automatic() const noexcept { return impl_->query_count_automatic(); }
@@ -569,7 +611,6 @@ EvalPassResult evaluate_model(const TrainRequest& options, TrainingValidationRun
  auto& event_owner = validation.events();
  ScopedRuntimeContext evaluation_context(&runtime);
  mmltk::backend::data::DatasetLoader& loader = validation.loader();
- const std::vector<int>& image_ids = validation.image_ids();
  EvalPassResult result;
  c10::InferenceMode inference_mode;
  struct RestoreMode final {
@@ -584,7 +625,8 @@ EvalPassResult evaluate_model(const TrainRequest& options, TrainingValidationRun
  TrainingEvaluationRunOwner& evaluation_run = validation.evaluation_run();
  const bool amp_enabled = validation.amp_enabled();
  const at::ScalarType autocast_dtype = validation.inference_dtype();
- const bool metric_masks = evaluation_run.dataset().facts().metric_set == EvaluationMetricSet::BBoxAndMask;
+ const auto metric_set = evaluation_run.dataset().facts().metric_set;
+ const bool metric_masks = metric_set == EvaluationMetricSet::BBoxAndMask;
  const auto started_at = std::chrono::steady_clock::now();
  const bool profiling = evaluation_run.profiling();
  if (profiling) {
@@ -609,7 +651,6 @@ EvalPassResult evaluate_model(const TrainRequest& options, TrainingValidationRun
  }
  size_t image_count = 0;
  size_t seen_images = 0;
- std::optional<CapturedEvalSample> captured_sample;
  std::unique_ptr<spdmon::ProgressBar> progress;
  if (options.progress_bar) {
   auto label = purpose == EvaluationPurpose::FinalTest             ? std::string("test")
@@ -622,21 +663,25 @@ EvalPassResult evaluate_model(const TrainRequest& options, TrainingValidationRun
  mmltk::common::concurrency::WorkerPool& lane_pool = validation.lane_pool();
  mmltk::common::concurrency::WorkerPool& cpu_pool = runtime.cpu_pool();
  torch_cuda::TorchCudaDeviceGuard device_guard(torch_cuda::checked_device_index(options.device_id));
- const size_t max_cpu_futures = prediction_cpu_batch_limit(runtime.split(), validation.batch_size());
  auto drain_cpu = [&]() {
   const size_t completed_count = evaluation_run.drain_encoding();
-  validation.release_oldest();
   image_count += completed_count;
   if (progress) { progress->add(completed_count); }
   if (report_progress) report_progress(elapsed_timing(started_at, image_count), loader.num_images());
  };
+ const auto release_forward = [&] {
+  if (evaluation_run.encoding_full()) drain_cpu();
+  evaluation_run.drain_lane(cpu_pool);
+  // The readback stream has its dependency and owns its source tensors.
+  // Settle only the producer's scratch; CPU readers retain their own slot.
+  validation.release_oldest();
+ };
  mmltk::backend::data::Batch batch{};
  while (true) {
-  while (evaluation_run.progress().in_flight_batches >= validation.lane_capacity()) {
-   if (evaluation_run.pending_lane_count()) evaluation_run.drain_lane(cpu_pool);
-   drain_cpu();
-  }
+  if (evaluation_run.pending_lane_count() == validation.lane_capacity()) release_forward();
+  auto batch_guard = validation.loader_checkout();
   if (!loader.next_batch(batch)) break;
+  batch_guard.Adopt(batch);
   const auto lane_index = validation.admit_lane();
   ScopedRuntimeContext lane_context(&runtime, lane_index);
   const auto forward_stream = validation.active_stream();
@@ -652,7 +697,7 @@ EvalPassResult evaluate_model(const TrainRequest& options, TrainingValidationRun
     evaluation_run.record_loader_wait(std::chrono::duration<double>(std::chrono::steady_clock::now() - phase_started).count());
    }
   }
-  LoaderBatchGuard batch_guard(loader, batch, options.device_id);
+  batch_guard.Handoff(forward_stream);
   mmltk::common::logging::profile_add_value("rfdetr.train.eval.images", batch.num_images);
   EvaluationCudaTimingLease batch_timing;
   cudaStream_t evaluation_stream = nullptr;
@@ -668,21 +713,18 @@ EvalPassResult evaluate_model(const TrainRequest& options, TrainingValidationRun
   }
   if (batch_timing) { evaluation_run.record_timing_stop(batch_timing, EvaluationCudaBatchTiming::Phase::Preprocessing, evaluation_stream); }
   std::optional<size_t> sampled_image_pos;
-  torch::Tensor sampled_image;
   if (capture_eval_sample) {
    for (size_t image_pos = 0; image_pos < batch.num_images; ++image_pos) {
     ++seen_images;
     std::uniform_int_distribution<size_t> select_current(0, seen_images - 1);
-    if (select_current(sample_rng) == 0) {
-     sampled_image_pos = image_pos;
-     sampled_image = make_device_batch_tensor(batch, options.device_id, loader.image_height(), loader.image_width()).select(0, static_cast<int64_t>(image_pos)).clone();
-    }
+    if (select_current(sample_rng) == 0) sampled_image_pos = image_pos;
    }
   }
+  if (sampled_image_pos) validation.sample_pixels(batch, static_cast<int64_t>(*sampled_image_pos));
   auto prediction_slot = evaluation_run.acquire_next_prediction_slot();
   auto& prediction_metadata = prediction_slot.buffers->images;
-  prepare_prediction_batch_metadata(prediction_metadata, batch, image_ids);
-  batch_guard.release();
+  prepare_prediction_batch_metadata(prediction_metadata, batch);
+  batch_guard.Release();
   const bool request_masks = model.config().has_masks() && (metric_masks || sampled_image_pos.has_value());
   ModelOutputs outputs;
   {
@@ -721,25 +763,9 @@ EvalPassResult evaluate_model(const TrainRequest& options, TrainingValidationRun
   if (!processed_ready.has_value()) { throw std::runtime_error("training event pool is unavailable for evaluation"); }
   const size_t processed_count = std::min(static_cast<size_t>(processed.size()), static_cast<size_t>(batch.num_images));
   prediction_metadata.resize(processed_count);
-  if (sampled_image_pos.has_value() && *sampled_image_pos < processed_count) {
-   const auto image_index = static_cast<int64_t>(*sampled_image_pos);
-   const auto scores = processed.scores[image_index];
-   const auto labels = processed.labels[image_index];
-   const auto boxes = processed.boxes[image_index];
-   const torch::Tensor masks = processed.masks.has_value() ? (*processed.masks)[image_index] : torch::Tensor();
-   const auto keep = scores.gt(0.35f).logical_and(labels.ge(0));
-   const auto keep_indices = keep.nonzero().squeeze(1);
-   torch::Tensor filtered_masks;
-   if (masks.defined()) { filtered_masks = masks.index_select(0, keep_indices).clone(); }
-   captured_sample = CapturedEvalSample{
-    std::move(sampled_image),
-    boxes.index_select(0, keep_indices).clone(),
-    labels.index_select(0, keep_indices).clone(),
-    std::move(filtered_masks),
-    processed.keypoints ? (*processed.keypoints)[image_index].index_select(0, keep_indices).clone() : torch::Tensor{},
-   };
-  }
+  if (sampled_image_pos && *sampled_image_pos < processed_count) validation.sample_outputs(processed, static_cast<int64_t>(*sampled_image_pos));
   if (!metric_masks) processed.masks.reset();
+  if (metric_set != EvaluationMetricSet::BBoxAndKeypoint) processed.keypoints.reset();
   evaluation_run.record_prediction_transfer(processed, processed_count);
   evaluation_run.submit(lane_pool,
    [processed = std::move(processed), processed_ready = std::move(*processed_ready), lease = std::move(prediction_slot), category_count = loader.num_classes(), max_dets = validation.detection_limit(),
@@ -753,20 +779,15 @@ EvalPassResult evaluate_model(const TrainRequest& options, TrainingValidationRun
   },
    batch_timing);
   validation.submitted();
-  while (evaluation_run.pending_lane_count() >= validation.lane_capacity()) { evaluation_run.drain_lane(cpu_pool); }
-  while (evaluation_run.pending_encoding_count() >= max_cpu_futures) { drain_cpu(); }
  }
- while (evaluation_run.pending_lane_count() != 0U) {
-  evaluation_run.drain_lane(cpu_pool);
-  while (evaluation_run.pending_encoding_count() >= max_cpu_futures) { drain_cpu(); }
- }
+ while (evaluation_run.pending_lane_count() != 0U) release_forward();
  while (evaluation_run.pending_encoding_count() != 0U) { drain_cpu(); }
- if (capture_eval_sample && captured_sample.has_value()) {
+ if (capture_eval_sample) {
   RenderSampleOptions render_options;
   render_options.num_classes = static_cast<int>(model.class_layout()->catalog()->size());
   render_options.output_path = options.output_dir / "eval_samples" / std::format("epoch_{}.png", *current_epoch + 1);
   render_options.class_catalog = model.class_layout()->catalog();
-  validation.sample_writer().Draw(captured_sample->image, captured_sample->boxes, captured_sample->labels, captured_sample->masks, render_options, &captured_sample->keypoints);
+  validation.draw_sample(render_options);
  }
  if (progress) { progress->close(); }
  {
@@ -774,9 +795,7 @@ EvalPassResult evaluate_model(const TrainRequest& options, TrainingValidationRun
   result.summary = evaluation_run.evaluate(validation.detection_limit(), cpu_pool);
   result.summary.model_detection_budget = checked_cast<std::uint32_t>(model.config().num_select, "training model detection budget exceeds uint32_t");
  }
- evaluation_run.settle(result.summary);
- validation.sample_writer().Flush();
- validation.drain();
+ validation.finish_pass(result.summary);
  static_cast<void>(cancel_unsettled_run.release());
  result.timing = elapsed_timing(started_at, image_count);
  return result;

@@ -38,6 +38,7 @@
 #include "src/common/concurrency/concurrency.h"
 #include "src/common/math/checked_arithmetic.h"
 #include "src/frameworks/gpu/cuda/cuda_error.h"
+#include "src/frameworks/gpu/cuda/cuda_device_scope.h"
 #include <torch/types.h>
 #include <torch/serialize.h>
 #include "src/backend/ml/cuda/torch_cuda_utils.h"
@@ -59,7 +60,6 @@ using ::cudaEventSynchronize;
 using ::cudaGetDevice;
 using ::cudaSetDevice;
 using ::cudaStream_t;
-using ::cudaStreamSynchronize;
 using ::cudaSuccess;
 using ::c10::cuda::getStreamFromExternal;
 using ::mmltk::backend::ml::cuda::checked_device_index;
@@ -80,7 +80,6 @@ using evaluator_detail::CudaGuard;
 using evaluator_detail::cudaSetDevice;
 using evaluator_detail::cudaStream_t;
 using evaluator_detail::CudaStreamGuard;
-using evaluator_detail::cudaStreamSynchronize;
 using evaluator_detail::cudaSuccess;
 using evaluator_detail::DeviceIndex;
 using evaluator_detail::getStreamFromExternal;
@@ -168,34 +167,6 @@ void EvaluationCudaTimingPool::release(EvaluationCudaTimingLease& lease) {
  free_slots_.push_back(lease.slot_index);
  lease = {};
 }
-namespace {
-struct SelectedPredictions {
- std::vector<Prediction> predictions;
- std::vector<int64_t> mask_source_indices;
-};
-SelectedPredictions select_predictions(int image_id, const torch::Tensor& scores, const torch::Tensor& labels, const torch::Tensor& boxes, size_t category_count) {
- mmltk::common::logging::ScopedProfile profile_rfdetr_native_eval_select_predictions{"rfdetr.native.eval.select_predictions"};
- const auto* score_ptr = scores.data_ptr<float>();
- const auto* label_ptr = labels.data_ptr<int64_t>();
- const auto* box_ptr = boxes.data_ptr<float>();
- const int64_t total = scores.size(0);
- SelectedPredictions out;
- out.predictions.reserve(static_cast<size_t>(total));
- out.mask_source_indices.reserve(out.predictions.capacity());
- for (int64_t index = 0; index < total; ++index) {
-  const int64_t label = label_ptr[index];
-  if (label < 0 || label >= static_cast<int64_t>(category_count)) { continue; }
-  Prediction prediction;
-  prediction.image_id = image_id;
-  prediction.class_reference = static_cast<int>(label);
-  prediction.score = score_ptr[index];
-  prediction.bbox_xyxy = ordered_xyxy(box_ptr + index * 4);
-  out.predictions.push_back(std::move(prediction));
-  out.mask_source_indices.push_back(index);
- }
- return out;
-}
-}  // namespace
 PredictionBufferSlotPool::PredictionBufferSlotPool(const size_t slot_count, const PredictionBufferConfig& config) {
  if (slot_count == 0) { throw std::runtime_error("prediction buffer slot pool requires at least one slot"); }
  if (config.batch_capacity <= 0 || config.prediction_capacity <= 0 || config.device_id < 0) {
@@ -203,10 +174,13 @@ PredictionBufferSlotPool::PredictionBufferSlotPool(const size_t slot_count, cons
  }
  if (config.mask_shape && (config.mask_shape->first == 0 || config.mask_shape->second == 0)) { throw std::invalid_argument("prediction mask buffer configuration requires positive dimensions"); }
  CudaGuard device_guard(checked_device_index(config.device_id));
+ if (!config.settlement.event || !config.settlement.stream) throw std::invalid_argument("missing validation readback settlement operation");
  slots_.reserve(slot_count);
+ free_slots_.reserve(slot_count);
  const auto& mask_shape = config.mask_shape;
  for (size_t slot_index = 0; slot_index < slot_count; ++slot_index) {
   auto slot = std::make_shared<PinnedPredictionBuffers>();
+  slot->settlement = config.settlement;
   slot->allow_mask_reconfiguration = config.allow_mask_reconfiguration;
   slot->bbox.ensure_capacity(config.batch_capacity, config.prediction_capacity);
   if (mask_shape) {
@@ -215,32 +189,57 @@ PredictionBufferSlotPool::PredictionBufferSlotPool(const size_t slot_count, cons
   }
   slot->ensure_ready_event(config.device_id);
   slots_.push_back(std::move(slot));
-  free_slots_.push_back(slot_index);
+  free_slots_.push_back(slot_count - slot_index - 1U);
  }
 }
 PredictionBufferLease PredictionBufferSlotPool::acquire() {
  std::unique_lock<std::mutex> lock(mutex_);
- cv_.wait(lock, [this] { return !free_slots_.empty(); });
- const size_t slot_index = free_slots_.front();
- free_slots_.pop_front();
+ cv_.wait(lock, [this] { return !free_slots_.empty() || !retirement_.admission_open(); });
+ if (!retirement_.admission_open()) ensure_cuda_ok(retirement_.fact().first_failure, "validation readback pool is retired");
+ const size_t slot_index = free_slots_.back();
+ free_slots_.pop_back();
+ lock.unlock();
  PredictionBufferLease lease;
  lease.buffers = slots_.at(slot_index);
  lease.buffers->transition(PredictionSlotState::Free, PredictionSlotState::GpuFilling, "prediction slot acquisition");
  lease.release_guard = std::shared_ptr<void>(nullptr, [pool = shared_from_this(), slot_index](void*) { pool->release(slot_index); });
  return lease;
 }
-void PredictionBufferSlotPool::release(size_t slot_index) {
- const std::shared_ptr<PinnedPredictionBuffers>& slot = slots_.at(slot_index);
- if (slot->state.load(std::memory_order_acquire) == PredictionSlotState::D2HPending && slot->ready_event != nullptr) {
-  CudaGuard device_guard(checked_device_index(slot->event_device_id));
-  static_cast<void>(cudaEventSynchronize(slot->ready_event));
+void PinnedPredictionBuffers::settle_copy(cudaStream_t partial_stream) noexcept {
+ if (settlement_failure != cudaSuccess) return;
+ mmltk::frameworks::gpu::CudaDeviceScope scope(mmltk::frameworks::gpu::CudaDeviceOwner{
+  event_device_id, this, [](void* context, cudaError_t status) noexcept { static_cast<PinnedPredictionBuffers*>(context)->settlement_failure = status; }
+ });
+ const auto status = scope ? (partial_stream ? settlement.stream(partial_stream) : settlement.event(ready_event)) : scope.status();
+ settlement_failure = scope.FinalizeStatus(status);
+}
+cudaError_t PinnedPredictionBuffers::wait_for_readback() noexcept {
+ if (settlement_failure != cudaSuccess) return settlement_failure;
+ if (state.load(std::memory_order_acquire) == PredictionSlotState::D2HPending) {
+  settle_copy(nullptr);
+  if (settlement_failure == cudaSuccess) {
+   pending_gpu = {};
+   state.store(PredictionSlotState::CpuMatching, std::memory_order_release);
+  }
  }
- slot->state.store(PredictionSlotState::Free, std::memory_order_release);
+ return settlement_failure;
+}
+void PredictionBufferSlotPool::release(size_t slot_index) noexcept {
+ auto& slot = *slots_[slot_index];
+ // The last borrow may retire an unconsumed batch during cancellation.
+ const auto status = slot.wait_for_readback();
  {
-  std::lock_guard<std::mutex> lock(mutex_);
-  free_slots_.push_back(slot_index);
+  std::lock_guard lock(mutex_);
+  if (status != cudaSuccess) {
+   if (terminal_) std::move(terminal_).Install(mmltk::frameworks::gpu::TerminalCudaCustody::Share(shared_from_this()), status);
+  } else {
+   slot.pending_gpu = {};
+   slot.state.store(PredictionSlotState::Free, std::memory_order_release);
+   free_slots_.push_back(slot_index);
+  }
  }
- cv_.notify_one();
+ if (status == cudaSuccess) cv_.notify_one();
+ else cv_.notify_all();
 }
 PinnedPredictionBuffers::~PinnedPredictionBuffers() {
  if (ready_event != nullptr) {
@@ -293,10 +292,13 @@ void PinnedPredictionBuffers::transition(const PredictionSlotState expected, con
  }
 }
 // NOLINTBEGIN(clang-analyzer-cplusplus.NewDeleteLeaks)
-StagedPredictionBatch stage_prediction_batch(PostprocessedBatch batch, size_t category_count, size_t max_dets_per_image, PredictionBufferLease lease, int device_id, void* stream_handle,
+StagedPredictionBatch stage_prediction_batch(PostprocessedBatch predictions, size_t category_count, size_t max_dets_per_image, PredictionBufferLease lease, int device_id, void* stream_handle,
  std::shared_ptr<const mmltk::backend::data::catalog::ClassCatalog> catalog) {
  mmltk::common::logging::ScopedProfile profile_rfdetr_native_eval_stage_prediction_batch{"rfdetr.native.eval.stage_prediction_batch"};
  if (!lease.buffers) { throw std::runtime_error("stage_prediction_batch requires a valid prediction buffer lease"); }
+ auto& buffers = *lease.buffers;
+ buffers.pending_gpu = std::move(predictions);
+ const auto& batch = buffers.pending_gpu;
  if (!batch.scores.defined() || batch.scores.dim() != 2 || !batch.labels.defined() || batch.labels.dim() != 2 || !batch.boxes.defined() || batch.boxes.dim() != 3 || batch.boxes.size(2) != 4) {
   throw std::runtime_error("staged prediction tensors must be scores[B,K], labels[B,K], and boxes[B,K,4]");
  }
@@ -307,7 +309,6 @@ StagedPredictionBatch stage_prediction_batch(PostprocessedBatch batch, size_t ca
      batch.boxes.size(1) != prediction_count) {
   throw std::runtime_error("prediction metadata and staged tensor shapes are not aligned");
  }
- PinnedPredictionBuffers& buffers = *lease.buffers;
  if (buffers.bbox.batch_capacity < batch_count || buffers.bbox.prediction_capacity < prediction_count || !buffers.bbox.scores_cpu.defined() || !buffers.bbox.labels_cpu.defined() ||
      !buffers.bbox.boxes_cpu.defined()) {
   throw std::runtime_error("prediction batch exceeds the configured bbox staging capacity");
@@ -377,20 +378,16 @@ StagedPredictionBatch stage_prediction_batch(PostprocessedBatch batch, size_t ca
   ensure_cuda_ok(cudaEventRecord(buffers.ready_event, stream), "cudaEventRecord for prediction staging slot");
   buffers.transition(PredictionSlotState::GpuFilling, PredictionSlotState::D2HPending, "prediction D2H submission");
  } catch (...) {
-  static_cast<void>(cudaStreamSynchronize(stream));
+  buffers.settle_copy(stream);
   throw;
  }
  return StagedPredictionBatch{
   std::move(images),
   StagedBBoxPredictionBatch{score_view, label_view, box_view, count_view},
   std::move(staged_mask),
-  std::move(batch),
-  category_count,
   max_dets_per_image,
-  static_cast<size_t>(batch_count),
   std::move(lease),
   std::move(staged_keypoints),
-  std::move(catalog),
  };
 }
 // NOLINTEND(clang-analyzer-cplusplus.NewDeleteLeaks)
@@ -405,157 +402,73 @@ void synchronize_staged_prediction_batch(StagedPredictionBatch& staged, Evaluati
  PinnedPredictionBuffers& buffers = *staged.lease.buffers;
  std::lock_guard<std::mutex> consume_lock(buffers.consume_mutex);
  if (buffers.state.load(std::memory_order_acquire) == PredictionSlotState::CpuMatching) { return; }
- CudaGuard device_guard(checked_device_index(buffers.event_device_id));
  const auto started = profile != nullptr ? std::chrono::steady_clock::now() : std::chrono::steady_clock::time_point{};
- ensure_cuda_ok(cudaEventSynchronize(buffers.ready_event), "cudaEventSynchronize for prediction staging slot");
- buffers.transition(PredictionSlotState::D2HPending, PredictionSlotState::CpuMatching, "prediction CPU consumption");
+ ensure_cuda_ok(buffers.wait_for_readback(), "cudaEventSynchronize for prediction staging slot");
  record_profile_duration(profile, &EvaluationProfileRecord::d2h_wait_nanoseconds, started);
- staged.pending_gpu = {};
 }
-PredictionBatchItem encode_staged_prediction_image(StagedPredictionBatch& staged, const size_t image_index, EvaluationProfileRecord* profile, const EvaluationDatasetOwner* evaluation_dataset) {
- mmltk::common::logging::ScopedNvtxRange nvtx_encode_staged_prediction_image{"encode_staged_prediction_image", mmltk::common::logging::nvtx_color_orange};
- mmltk::common::logging::ScopedProfile profile_rfdetr_native_eval_consume_staged_image{"rfdetr.native.eval.consume_staged_image"};
- if (image_index >= staged.active_image_count || image_index >= staged.images.size()) { throw std::out_of_range("staged prediction image index exceeds the active image count"); }
+int64_t settled_prediction_count(StagedPredictionBatch& staged, std::size_t image_index, EvaluationProfileRecord* profile) {
+ if (image_index >= staged.images.size()) { throw std::out_of_range("staged prediction image index exceeds the active image count"); }
  synchronize_staged_prediction_batch(staged, profile);
  const auto count = staged.bbox.counts_cpu[image_index].item<int64_t>();
  if (count < 0 || count > staged.bbox.scores_cpu.size(1)) throw std::runtime_error("invalid settled prediction count");
- PredictionBatchItem result;
- result.dataset_index = staged.images[image_index].dataset_index;
- result.image_id = staged.images[image_index].image_id;
- result.source_name = std::move(staged.images[image_index].source_name);
- if (evaluation_dataset != nullptr) {
-  const auto image_offset = static_cast<int64_t>(image_index);
-  const BBoxPredictionView bbox_view{
-   static_cast<int>(result.image_id),
-   staged.bbox.scores_cpu.data_ptr<float>() + image_offset * staged.bbox.scores_cpu.stride(0),
-   staged.bbox.labels_cpu.data_ptr<std::int64_t>() + image_offset * staged.bbox.labels_cpu.stride(0),
-   staged.bbox.boxes_cpu.data_ptr<float>() + image_offset * staged.bbox.boxes_cpu.stride(0),
-   static_cast<size_t>(count),
-   staged.bbox.scores_cpu.stride(1),
-   staged.bbox.labels_cpu.stride(1),
-   staged.bbox.boxes_cpu.stride(1),
+ return count;
+}
+ImageEvaluationMatches match_staged_prediction_image(StagedPredictionBatch& staged, std::size_t image_index, EvaluationProfileRecord* profile, const EvaluationDatasetOwner& dataset) {
+ mmltk::common::logging::ScopedNvtxRange range{"encode_staged_prediction_image", mmltk::common::logging::nvtx_color_orange};
+ mmltk::common::logging::ScopedProfile consume{"rfdetr.native.eval.consume_staged_image"};
+ const auto count = settled_prediction_count(staged, image_index, profile);
+ const auto image_offset = static_cast<int64_t>(image_index);
+ const BBoxPredictionView bbox_view{
+  static_cast<int>(staged.images[image_index].image_id),
+  staged.bbox.scores_cpu.data_ptr<float>() + image_offset * staged.bbox.scores_cpu.stride(0),
+  staged.bbox.labels_cpu.data_ptr<std::int64_t>() + image_offset * staged.bbox.labels_cpu.stride(0),
+  staged.bbox.boxes_cpu.data_ptr<float>() + image_offset * staged.bbox.boxes_cpu.stride(0),
+  static_cast<size_t>(count),
+  staged.bbox.scores_cpu.stride(1),
+  staged.bbox.labels_cpu.stride(1),
+  staged.bbox.boxes_cpu.stride(1),
+ };
+ std::optional<PackedMaskPredictionView> mask_view;
+ if (staged.mask) {
+  mask_view = PackedMaskPredictionView{
+   staged.mask->masks_cpu.data_ptr<std::uint8_t>() + image_offset * staged.mask->masks_cpu.stride(0),
+   staged.mask->masks_cpu.stride(1),
+   staged.mask->height,
+   staged.mask->width,
   };
-  std::optional<PackedMaskPredictionView> mask_view;
-  if (staged.mask) {
-   mask_view = PackedMaskPredictionView{
-    staged.mask->masks_cpu.data_ptr<std::uint8_t>() + image_offset * staged.mask->masks_cpu.stride(0),
-    staged.mask->masks_cpu.stride(1),
-    staged.mask->height,
-    staged.mask->width,
-   };
-  }
-  const auto match_started = profile != nullptr ? std::chrono::steady_clock::now() : std::chrono::steady_clock::time_point{};
-  std::optional<KeypointPredictionView> keypoints;
-  if (staged.keypoints_cpu)
-   keypoints = KeypointPredictionView{
-    staged.keypoints_cpu->data_ptr<float>() + image_offset * staged.keypoints_cpu->stride(0), staged.keypoints_cpu->stride(1), static_cast<size_t>(staged.keypoints_cpu->size(2))
-   };
-  result.evaluation_matches = evaluation_dataset->match_predictions(result.dataset_index, bbox_view, mask_view, staged.max_dets_per_image, {}, keypoints);
-  if (profile != nullptr) {
-   record_profile_duration(profile, &EvaluationProfileRecord::cpu_match_nanoseconds, match_started);
-   profile->iou_candidate_count.fetch_add(result.evaluation_matches->bbox_iou_candidate_count + result.evaluation_matches->mask_iou_candidate_count, std::memory_order_relaxed);
-   profile->mask_iou_candidate_count.fetch_add(result.evaluation_matches->mask_iou_candidate_count, std::memory_order_relaxed);
-   if (mask_view) profile->mask_task_count.fetch_add(1U, std::memory_order_relaxed);
-  }
-  return result;
  }
- const bool has_masks = staged.mask.has_value();
- const std::uint8_t* mask_values = has_masks ? staged.mask->masks_cpu.data_ptr<std::uint8_t>() : nullptr;
- const int64_t mask_batch_stride = has_masks ? staged.mask->masks_cpu.stride(0) : 0;
- const int64_t mask_prediction_stride = has_masks ? staged.mask->masks_cpu.stride(1) : 0;
- const auto started = profile != nullptr ? std::chrono::steady_clock::now() : std::chrono::steady_clock::time_point{};
- SelectedPredictions selected = select_predictions(static_cast<int>(staged.images[image_index].image_id), staged.bbox.scores_cpu.select(0, static_cast<int64_t>(image_index)).narrow(0, 0, count),
-  staged.bbox.labels_cpu.select(0, static_cast<int64_t>(image_index)).narrow(0, 0, count), staged.bbox.boxes_cpu.select(0, static_cast<int64_t>(image_index)).narrow(0, 0, count),
-  staged.category_count);
- if (staged.keypoints_cpu) {
-  if (!staged.class_catalog) throw std::invalid_argument("keypoint sample omitted its catalog");
-  for (size_t index = 0; index < selected.predictions.size(); ++index) {
-   auto& prediction = selected.predictions[index];
-   const auto joint_count = staged.class_catalog->keypoints(prediction.class_reference).names.size();
-   const auto& tensor = *staged.keypoints_cpu;
-   if (joint_count > static_cast<size_t>(tensor.size(2))) throw std::invalid_argument("keypoint sample schema exceeds staged capacity");
-   const auto* source = tensor.data_ptr<float>() + image_index * tensor.stride(0) + selected.mask_source_indices[index] * tensor.stride(1);
-   prediction.keypoints.reserve(joint_count);
-   for (size_t joint = 0; joint < joint_count; ++joint) {
-    const auto point = KeypointPredictionPacket::load(source + joint * KeypointPredictionPacket::size);
-    prediction.keypoints.push_back(decode_prediction_keypoint(point));
-   }
-  }
+ const auto match_started = profile != nullptr ? std::chrono::steady_clock::now() : std::chrono::steady_clock::time_point{};
+ std::optional<KeypointPredictionView> keypoints;
+ if (staged.keypoints_cpu)
+  keypoints = KeypointPredictionView{
+   staged.keypoints_cpu->data_ptr<float>() + image_offset * staged.keypoints_cpu->stride(0), staged.keypoints_cpu->stride(1), static_cast<size_t>(staged.keypoints_cpu->size(2))
+  };
+ auto matches = dataset.match_predictions(staged.images[image_index].dataset_index, bbox_view, mask_view, staged.max_dets_per_image, {}, keypoints);
+ if (profile != nullptr) {
+  record_profile_duration(profile, &EvaluationProfileRecord::cpu_match_nanoseconds, match_started);
+  profile->iou_candidate_count.fetch_add(matches.bbox_iou_candidate_count + matches.mask_iou_candidate_count, std::memory_order_relaxed);
+  profile->mask_iou_candidate_count.fetch_add(matches.mask_iou_candidate_count, std::memory_order_relaxed);
+  if (mask_view) profile->mask_task_count.fetch_add(1U, std::memory_order_relaxed);
  }
- if (has_masks) {
-  for (size_t prediction_index = 0; prediction_index < selected.predictions.size(); ++prediction_index) {
-   const int64_t source_index = selected.mask_source_indices[prediction_index];
-   const std::uint8_t* source = mask_values + static_cast<int64_t>(image_index) * mask_batch_stride + source_index * mask_prediction_stride;
-   selected.predictions[prediction_index].mask = encode_mask_from_packed_data(source, staged.mask->height, staged.mask->width);
-   selected.predictions[prediction_index].has_mask = true;
-  }
- }
- result.predictions = std::move(selected.predictions);
- record_profile_duration(profile, &EvaluationProfileRecord::cpu_encode_nanoseconds, started);
- return result;
+ return matches;
 }
 }  // namespace
-namespace {
-std::vector<PredictionBatchItem> settle_prediction_batch_encoding(PendingPredictionBatchEncoding& pending, std::exception_ptr failure = {}) {
- std::vector<PredictionBatchItem> results;
- if (!failure) {
-  try {
-   results.reserve(pending.images.size());
-  } catch (...) { failure = std::current_exception(); }
- }
- for (auto& image : pending.images) {
-  // A previous collection may already have consumed this receipt.
-  if (!image.valid()) continue;
-  try {
-   auto result = image.get();
-   if (!failure) results.push_back(std::move(result));
-  } catch (...) {
-   if (!failure) failure = std::current_exception();
-  }
- }
- if (failure) std::rethrow_exception(failure);
- return results;
+void enqueue_prediction_batch_matching(EvaluationMatchQueue& matches, mmltk::common::concurrency::WorkerPool& workers, StagedPredictionBatch&& staged, EvaluationProfileRecord* profile) {
+ auto batch = std::make_shared<StagedPredictionBatch>(std::move(staged));
+ matches.submit(workers, batch->images.size(), [batch, profile](const EvaluationDatasetOwner& dataset, std::size_t image) {
+  return match_staged_prediction_image(*batch, image, profile, dataset);
+ });
 }
-}  // namespace
-PendingPredictionBatchEncoding enqueue_prediction_batch_encoding(
- mmltk::common::concurrency::WorkerPool& cpu_pool, StagedPredictionBatch&& staged, EvaluationProfileRecord* profile, const EvaluationDatasetOwner* evaluation_dataset) {
- auto shared_staged = std::make_shared<StagedPredictionBatch>(std::move(staged));
- PendingPredictionBatchEncoding pending;
- pending.images.reserve(shared_staged->active_image_count);
- try {
-  for (size_t image_index = 0; image_index < shared_staged->active_image_count; ++image_index) {
-   // Capacity is reserved and future movement cannot throw after admission.
-   pending.images.push_back(cpu_pool.enqueue([shared_staged, image_index, profile, evaluation_dataset]() mutable {
-    // Release staging custody before packaged_task makes its future ready.
-    auto staged_owner = std::move(shared_staged);
-    return encode_staged_prediction_image(*staged_owner, image_index, profile, evaluation_dataset);
-   }));
-  }
- } catch (...) {
-  // Preserve the admission failure even if an admitted image also failed.
-  static_cast<void>(settle_prediction_batch_encoding(pending, std::current_exception()));
-  throw;
- }
- return pending;
-}
-std::vector<PredictionBatchItem> collect_prediction_batch_encoding(PendingPredictionBatchEncoding&& pending) { return settle_prediction_batch_encoding(pending); }
-inline int64_t image_id_for_dataset_index(const std::vector<int>& image_ids, int64_t dataset_index) {
- if (dataset_index < 0 || dataset_index >= std::numeric_limits<int>::max() || !std::binary_search(image_ids.begin(), image_ids.end(), static_cast<int>(dataset_index + 1)))
-  throw std::out_of_range("prediction dataset slot is not eligible");
- return dataset_index + 1;
-}
-// Projects a loader batch onto the per-image metadata every prediction and evaluation path consumes.
-// Batch slot -> dataset index -> image id is one mapping; it lives here rather than being rebuilt at
-// each call site.
-void prepare_prediction_batch_metadata(std::vector<PredictionBatchMetadata>& metadata, const mmltk::backend::data::Batch& batch, const std::vector<int>& image_ids) {
+void prepare_prediction_batch_metadata(std::vector<PredictionBatchMetadata>& metadata, const mmltk::backend::data::Batch& batch) {
+ if (!batch.source || (batch.num_images && !batch.image_indices)) throw std::invalid_argument("prediction batch lacks its compiled index");
  metadata.clear();
  metadata.reserve(batch.num_images);
  for (size_t image_index = 0; image_index < batch.num_images; ++image_index) {
-  const auto dataset_index = static_cast<int64_t>(batch.image_indices[image_index]);
+  const auto dataset_index = batch.image_indices[image_index];
+  if (dataset_index >= std::numeric_limits<int>::max() || !batch.source->eligible(dataset_index)) throw std::out_of_range("prediction dataset slot is not eligible");
   metadata.push_back(PredictionBatchMetadata{
    dataset_index,
-   image_id_for_dataset_index(image_ids, dataset_index),
-   {},
+   static_cast<int64_t>(dataset_index) + 1,
   });
  }
 }

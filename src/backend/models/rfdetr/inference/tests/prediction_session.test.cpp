@@ -49,7 +49,7 @@
 #include "src/backend/data/compiled/compiled_dataset.h"
 #include "src/common/system/cpu_affinity.h"
 #include "src/common/system/execution_policy.h"
-#include "src/backend/models/rfdetr/inference/dataset_batch_lease.h"
+#include "src/backend/models/rfdetr/core/dataset_batch_lease.h"
 #include <spdlog/sinks/callback_sink.h>
 #include <array>
 #include <limits>
@@ -60,6 +60,7 @@
 #include <span>
 #include <set>
 #include <memory>
+#include <meta>
 #include <cstdint>
 #include <stop_token>
 #include <utility>
@@ -1528,15 +1529,20 @@ TEST_CASE("compiled prediction batch unwind closes shared source custody without
   .stage_annotations = false,
   .loading = data::data_loading_options(true)
  };
- for (const bool unsafe : {false, true})
+ enum class Release { Success, Status, DriverException };
+ for (const auto failure : {Release::Success, Release::Status, Release::DriverException})
   for (const bool explicit_release : {false, true}) {
+   const bool unsafe = failure != Release::Success;
    auto authority = std::make_shared<gpu::TerminalCudaRetirementOwner>(rfdetr::DatasetBatchLease::kSourceRetirementCapacity);
-   auto loader = std::make_shared<data::DatasetLoader>(loading, authority, unsafe ? +[](cudaEvent_t event, cudaStream_t value) -> cudaError_t {
+   auto record = &cudaEventRecord;
+   if (failure == Release::Status) record = +[](cudaEvent_t event, cudaStream_t value) -> cudaError_t {
     const auto recorded = cudaEventRecord(event, value);
     if (recorded != cudaSuccess) return recorded;
     const auto status = cudaStreamSynchronize(value);
-    return status == cudaSuccess ? cudaErrorUnknown : status;
-   } : &cudaEventRecord);
+    return status == cudaSuccess ? cudaErrorInvalidResourceHandle : status;
+   };
+   if (failure == Release::DriverException) record = +[](cudaEvent_t, cudaStream_t) -> cudaError_t { throw std::runtime_error("compiled driver restoration failure"); };
+   auto loader = std::make_shared<data::DatasetLoader>(loading, authority, record);
    std::weak_ptr<data::DatasetLoader> exact_loader = loader;
    data::Batch batch{};
    struct PrimaryFailure final : std::runtime_error {
@@ -1553,9 +1559,15 @@ TEST_CASE("compiled prediction batch unwind closes shared source custody without
     transaction.Adopt(batch);
     loader->handoff_batch(batch, stream);
     if (explicit_release) {
-     if (unsafe)
-      CHECK_THROWS_AS(transaction.Release(), mmltk::backend::ml::runtime::CudaOperationError);
-     else
+     if (unsafe) {
+      try {
+       transaction.Release();
+       FAIL("unsettled consumer returned successfully");
+      } catch (const mmltk::backend::ml::runtime::CudaOperationError& error) {
+       CHECK(error.status() == (failure == Release::Status ? cudaErrorInvalidResourceHandle : cudaErrorUnknown));
+       if (failure == Release::DriverException) CHECK(std::string_view(error.what()).contains("compiled driver restoration failure"));
+      }
+     } else
       transaction.Release();
      CHECK_NOTHROW(transaction.Release());
     }
@@ -1917,6 +1929,17 @@ TEST_CASE("Validation binds a consumed ONNX descriptor before TensorRT-only mate
  CHECK(partial.processed_images == 1U);
  CHECK(partial.backends.at("onnx").timing.images == 1U);
  request.limit_images = 1U;
+ auto prefix_request = request;
+ prefix_request.save_engine_path.clear();
+ const auto prefix = session.Run(prefix_request, command);
+ const auto& accepted = partial.backends.at("onnx");
+ const auto& expected = prefix.backends.at("onnx");
+ CHECK(accepted.summary == expected.summary);
+ REQUIRE(accepted.details.size() == expected.details.size());
+ for (std::size_t index = 0; index < expected.details.size(); ++index) {
+  CHECK(accepted.details[index].ground_truth_count == expected.details[index].ground_truth_count);
+  CHECK(accepted.details[index].precision_curve == expected.details[index].precision_curve);
+ }
  CHECK(io::sha256_file(descriptor) == selected_digest);
  const auto preserved = io::sha256_file(request.save_engine_path);
  auto unrelated = rfdetr::decode_class_descriptor(encoded);
@@ -3201,7 +3224,9 @@ TEST_CASE("Native keypoint validation maps classes and named joints in both metr
  static_cast<rfdetr::ModelArtifactRequest&>(request) = predict;
  static_cast<rfdetr::InferenceExecutionConfig&>(request) = predict;
  request.compiled_path = predict.compiled_path;
- request.eval_order = "weights";
+ request.onnx_path = exported.output_path;
+ request.tensorrt_path = engine.output_path;
+ request.eval_order = "weights,onnx,tensorrt";
  request.candidate_count = request.eval_max_dets = 1;
  request.batch_size = 2;
  request.write_report_json = false;
@@ -3209,7 +3234,11 @@ TEST_CASE("Native keypoint validation maps classes and named joints in both metr
  std::size_t samples = 0;
  rfdetr::ValidationSession validator;
  const auto result = validator.Run(request, command, {.sample = [&](rfdetr::ValidationSampleView sample) {
-  ++samples;
+  CHECK(sample.prediction.dataset_index == static_cast<std::int64_t>(samples++ % expected.size()));
+  REQUIRE(sample.prediction.detections.size() == 1);
+  const auto& delivered = sample.prediction.detections.front();
+  CHECK(delivered.class_reference == 0);
+  REQUIRE(delivered.keypoints.size() == 2);
   REQUIRE(sample.ground_truth.size() == 1);
   const auto& truth = sample.ground_truth.front();
   const auto& prediction = expected.at(sample.prediction.dataset_index);
@@ -3217,16 +3246,56 @@ TEST_CASE("Native keypoint validation maps classes and named joints in both metr
   REQUIRE(truth.keypoints.size() == 2);
   CHECK(std::ranges::equal(truth.keypoint_visibility, std::array{catalog::KeypointVisibility::Occluded, catalog::KeypointVisibility::Visible}));
   for (std::size_t joint = 0; joint < 2; ++joint) {
+   CHECK(std::abs(delivered.keypoints[joint].x - prediction.keypoints[joint].x) < .03F);
+   CHECK(std::abs(delivered.keypoints[joint].y - prediction.keypoints[joint].y) < .03F);
    CHECK(std::abs(truth.keypoints[joint].x - prediction.keypoints[joint].x) < .001F);
    CHECK(std::abs(truth.keypoints[joint].y - prediction.keypoints[joint].y) < .001F);
   }
  }});
- CHECK(samples == 2);
- const auto& summary = result.backends.at("weights").summary;
- REQUIRE(summary.keypoint);
- CHECK(std::abs(summary.keypoint->ap - 1) < 1e-9);
- CHECK(std::abs(summary.bbox.ap - 1) < 1e-9);
- CHECK(summary.keypoint->available);
+ REQUIRE(result.eval_order == std::vector<std::string>{"weights", "onnx", "tensorrt"});
+ CHECK(samples == expected.size() * result.eval_order.size());
+ CHECK(result.processed_images == samples);
+ const auto& baseline = result.backends.at("weights");
+ const auto width = original.names.size() + 1U;
+ for (const auto& backend : result.eval_order) {
+  CAPTURE(backend);
+  const auto& measured = result.backends.at(backend);
+  CHECK(measured.timing.images == expected.size());
+  REQUIRE(measured.class_catalog);
+  CHECK(measured.class_catalog->record() == original);
+  REQUIRE(measured.summary.keypoint);
+  CHECK(measured.summary.keypoint->available);
+  CHECK(std::abs(measured.summary.keypoint->ap - 1) < 1e-9);
+  CHECK(std::abs(measured.summary.bbox.ap - 1) < 1e-9);
+  REQUIRE(measured.details.size() == 2U * rfdetr::kEvaluationAreaCount * width);
+  REQUIRE(measured.details.size() == baseline.details.size());
+  for (std::size_t index = 0; index < measured.details.size(); ++index) {
+   const auto& row = measured.details[index];
+   const auto column = index % width;
+   const auto keypoints = index >= rfdetr::kEvaluationAreaCount * width;
+   const auto area = static_cast<rfdetr::EvaluationArea>((index / width) % rfdetr::kEvaluationAreaCount);
+   CHECK(row.kind == (keypoints ? rfdetr::EvaluationMetricKind::Keypoint : rfdetr::EvaluationMetricKind::Box));
+   CHECK(row.area == area);
+   CHECK(row.category == (column ? std::optional{static_cast<std::uint32_t>(column - 1)} : std::nullopt));
+   const std::uint32_t cap = keypoints ? 20U : 1U;
+   CHECK(row.detection_limits == std::array{cap, cap, cap});
+   if (area == rfdetr::EvaluationArea::All) {
+    const bool present = !row.category || original.names[*row.category].value == "marker";
+    CHECK(row.ground_truth_count == (present ? expected.size() : 0U));
+    CHECK(row.available == present);
+    if (present) {
+     const auto perfect = [](double value) { return std::abs(value - 1) < 1e-9; };
+     CHECK(std::ranges::all_of(row.average_precision, perfect));
+     for (const auto& recall : row.average_recall) CHECK(std::ranges::all_of(recall, perfect));
+     for (const auto& curve : row.precision_curve) CHECK(std::ranges::all_of(curve, perfect));
+    }
+   }
+   const auto& reference = baseline.details[index];
+   template for (constexpr auto member : std::define_static_array(std::meta::nonstatic_data_members_of(^^rfdetr::EvaluationMetricDetail, std::meta::access_context::current()))) {
+    CHECK(row.[:member:] == reference.[:member:]);
+   }
+  }
+ }
 }
 TEST_CASE("Caller-owned selected planes preserve coordinates covariance query order and reuse", "[model][rfdetr][analysis][keypoints][gpu]") {
  namespace runtime = mmltk::backend::ml::runtime;

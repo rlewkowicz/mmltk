@@ -246,7 +246,7 @@ TrainRunResult TrainingRuntimeOwner::Impl::run() {
   std::shared_ptr<mmltk::common::concurrency::WorkerPool> reader_pool;
   const auto training_file = std::ranges::find(admitted_files, std::filesystem::absolute(options.train_compiled_path), &AdmittedFile::path);
   if (training_file == admitted_files.end()) throw std::logic_error("training source lacks admitted file metadata");
-  auto make_loader_config_for = [&](const std::filesystem::path& compiled_path, size_t loader_batch_size, int prefetch_factor, bool shard_batches, bool drop_last) {
+  auto make_loader_config_for = [&](const std::filesystem::path& compiled_path, size_t loader_batch_size, int prefetch_factor, bool training) {
    auto config = make_loader_config(compiled_path.string(), loader_batch_size, false, prefetch_factor, train_runtime.split().gather_threads, train_runtime.loader_affinity_string(), options.device_id,
     static_cast<uint64_t>(options.seed));
    config.loading = options;
@@ -267,11 +267,8 @@ TrainRunResult TrainingRuntimeOwner::Impl::run() {
     admitted->dataset = shared != admitted_files.end() ? shared->dataset : std::make_shared<const Dataset>(Dataset::open(admitted->path, access, {.workers = reader_pool.get()}));
    }
    config.source = admitted->dataset;
-   config.drop_last = drop_last;
-   if (distributed.enabled && shard_batches) {
-    config.batch_shard_rank = static_cast<uint32_t>(distributed.rank);
-    config.batch_shard_count = static_cast<uint32_t>(distributed.world_size);
-   }
+   config.drop_last = training;
+   config.stage_annotations = training;
    return config;
   };
   const size_t val_batch_size = options.val_batch_size > 0 ? options.val_batch_size : options.batch_size;
@@ -279,7 +276,7 @@ TrainRunResult TrainingRuntimeOwner::Impl::run() {
   reader_pool = std::make_shared<mmltk::common::concurrency::WorkerPool>(std::max(1, train_runtime.split().gather_threads), train_runtime.loader_cpus(), "rfdetr-read",
    static_cast<std::size_t>(options.prefetch_factor) * (options.lane_configuration.models.size() + 3U), &placement, true);
   auto admission_loader =
-   std::make_unique<mmltk::backend::data::DatasetLoader>(make_loader_config_for(options.train_compiled_path, std::max<std::size_t>(1, local_batch_size), options.prefetch_factor, false, true));
+   std::make_unique<mmltk::backend::data::DatasetLoader>(make_loader_config_for(options.train_compiled_path, std::max<std::size_t>(1, local_batch_size), options.prefetch_factor, true));
   auto& train_loader = *admission_loader;
   preparation.Stage(TrainingPreparationStage::Sampling);
   TrainingDataPlan data_plan(train_loader, options, reader_pool.get());
@@ -288,7 +285,7 @@ TrainRunResult TrainingRuntimeOwner::Impl::run() {
   for (std::size_t model_index = 1; model_index < data_plan.shards().size(); ++model_index) (void)data_plan.epoch(model_index, 0);
   std::unique_ptr<mmltk::backend::data::DatasetLoader> val_loader;
   preparation.Stage(TrainingPreparationStage::Dataset);
-  if (main_process) { val_loader = std::make_unique<mmltk::backend::data::DatasetLoader>(make_loader_config_for(options.val_compiled_path, val_batch_size, options.prefetch_factor, false, false)); }
+  if (main_process) { val_loader = std::make_unique<mmltk::backend::data::DatasetLoader>(make_loader_config_for(options.val_compiled_path, val_batch_size, options.prefetch_factor, false)); }
   const std::uint32_t val_max_instances = val_loader ? val_loader->max_instances_per_image() : mmltk::backend::data::inspect_compiled_dataset(options.val_compiled_path).max_instances_per_image;
   std::optional<mmltk::backend::data::CompiledDatasetInfo> test_info;
   if (!options.test_compiled_path.empty()) { test_info = mmltk::backend::data::inspect_compiled_dataset(options.test_compiled_path); }
@@ -540,7 +537,7 @@ TrainRunResult TrainingRuntimeOwner::Impl::run() {
     // seeds are used only by each trajectory's immutable logical data identities.
     auto native = index == 0 ? common : make_train_lane_model(*common, options.device_id);
     native->configure_supervision_timing(SupervisionTimingSetup{mmltk::backend::ml::cuda::cuda_device(options.device_id), admitted_microbatches, mmltk::common::logging::profile_enabled()});
-    auto loader_config = make_loader_config_for(options.train_compiled_path, std::max<std::size_t>(1, local_batch_size), options.prefetch_factor, false, true);
+    auto loader_config = make_loader_config_for(options.train_compiled_path, std::max<std::size_t>(1, local_batch_size), options.prefetch_factor, true);
     auto loader = index == 0 ? std::move(admission_loader) : std::make_unique<mmltk::backend::data::DatasetLoader>(loader_config);
     models.push_back(std::make_unique<TrainingModel>(options, index, train_runtime, std::move(loader), std::move(native), data_plan, distributed, precision, detection, report_failure));
     if (resumed) {
@@ -827,7 +824,7 @@ TrainRunResult TrainingRuntimeOwner::Impl::run() {
     };
     result.selected = select_training_artifact(candidates, effective_final_policy(options.lane_configuration), artifacts.config.task, options.output_dir, evaluate_native);
     if (!options.test_compiled_path.empty()) {
-     auto test_loader = std::make_unique<mmltk::backend::data::DatasetLoader>(make_loader_config_for(options.test_compiled_path, val_batch_size, options.prefetch_factor, false, false));
+     auto test_loader = std::make_unique<mmltk::backend::data::DatasetLoader>(make_loader_config_for(options.test_compiled_path, val_batch_size, options.prefetch_factor, false));
      validate_loader(*test_loader, "test");
      TrainingValidationRuntime test(options, train_runtime, std::move(test_loader), val_batch_size,
       artifacts.config.has_keypoints() ? EvaluationMetricSet::BBoxAndKeypoint

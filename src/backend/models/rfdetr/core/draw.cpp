@@ -5,7 +5,6 @@
 #include <c10/cuda/CUDAStream.h>
 #include <stb_image_write.h>
 #include <torch/torch.h>
-#include <atomic>
 #include <cstring>
 #include "src/backend/models/rfdetr/core/evaluation.h"
 #include "src/backend/imaging/raster/skeleton_projection.h"
@@ -16,6 +15,7 @@
 #include <stdexcept>
 #include <string>
 #include <utility>
+#include <ATen/cuda/CUDAEvent.h>
 #include <vector>
 #include "src/common/concurrency/concurrency.h"
 #include "src/common/types/string_utils.h"
@@ -23,49 +23,78 @@
 #include "src/frameworks/gpu/cuda/cuda_error.h"
 #include "src/frameworks/gpu/cuda/cuda_priority.h"
 #include "src/frameworks/gpu/cuda/terminal_cuda_retirement_owner.h"
-#include "src/backend/ml/cuda/torch_cuda_utils.h"
-#include "src/backend/ml/cuda/shared_cuda_event.h"
+
 import mmltk.backend.imaging.raster;
-import mmltk.backend.ml.cuda.gpu_quiescence;
+
 namespace mmltk::backend::models::rfdetr {
-using mmltk::backend::ml::cuda::get_priority_cuda_stream;
 using mmltk::frameworks::gpu::ensure_cuda_ok;
 namespace {
 struct PendingEvalSampleWrite {
+ explicit PendingEvalSampleWrite(int device) : device_id(device) {}
+ void RecordFailure(cudaError_t status) noexcept { if (failure == cudaSuccess) failure = status; }
+ auto owner() noexcept { return mmltk::frameworks::gpu::make_cuda_device_owner<PendingEvalSampleWrite, &PendingEvalSampleWrite::RecordFailure>(this, device_id); }
+ int device_id;
+ cudaError_t failure = cudaSuccess;
+ cudaStream_t stream = nullptr;
  std::string output_path;
- int width = 0;
- int height = 0;
+ int width = 0, height = 0;
+ at::cuda::CUDAEvent inputs_ready;
+ struct {
+  torch::Tensor image, boxes, labels, masks, joints;
+  torch::Tensor image_hwc, image_u8, boxes_t, masks_t, colors_gpu, labels_gpu, overlay, rgba, composed;
+ } tensors;
  torch::Tensor image_host;
- mmltk::backend::ml::cuda::CudaEventPool::Lease ready_event;
+ torch::Tensor skeleton_host, skeleton_device;
 };
 }  // namespace
 struct EvaluationSampleWriter::Impl final {
-public:
- explicit Impl(const int device)
-     : device_id(device), retirement_owner(1U), event_pool(mmltk::frameworks::gpu::make_cuda_device_owner<Impl, &Impl::record_failure>(this, device), 1U, retirement_owner) {
-  mmltk::frameworks::gpu::CudaDeviceScope scope(device);
-  ensure_cuda_ok(scope ? scope.FinalizeStatus(cudaStreamCreateWithFlags(&settlement_stream, cudaStreamNonBlocking)) : scope.Finalize(), "create eval sample settlement stream");
+ Impl(int device, decltype(&cudaStreamSynchronize) synchronize, mmltk::frameworks::gpu::CudaDeviceApi device_api)
+     : pending(std::make_shared<PendingEvalSampleWrite>(device)), synchronize(synchronize), device_api(device_api) {}
+ void Initialize() {
+  namespace gpu = mmltk::frameworks::gpu;
+  gpu::CudaDeviceScope scope(pending->owner(), device_api);
+  const auto status = scope ? scope.FinalizeStatus(gpu::cuda_stream_create_with_highest_priority(&pending->stream, cudaStreamNonBlocking)) : scope.Finalize();
+  RetireFailed(status);
+  ensure_cuda_ok(status, "create eval sample draw stream");
  }
- ~Impl() noexcept {
+ ~Impl() {
   pool.wait_idle();
-  if (settlement_stream != nullptr) {
-   mmltk::frameworks::gpu::CudaDeviceScope scope(device_id);
-   const cudaError_t status = scope ? cudaStreamDestroy(settlement_stream) : scope.status();
-   static_cast<void>(scope.FinalizeStatus(status));
-  }
+  if (pending) static_cast<void>(Settle(true));
  }
- void Enqueue(PendingEvalSampleWrite pending);
- void record_failure(const cudaError_t status) noexcept { mmltk::frameworks::gpu::record_first_cuda_failure(first_failure, status); }
- int device_id = -1;
+ void Enqueue();
+ // The caller and the file worker hold exclusive, successive access to this
+ // single transfer. An unproved stream keeps exactly its physical resources.
+ cudaError_t Settle(bool close = false) noexcept {
+  namespace gpu = mmltk::frameworks::gpu;
+  gpu::CudaDeviceScope scope(pending->owner(), device_api);
+  auto status = scope.status();
+  if (scope) {
+   status = synchronize(pending->stream);
+   scope.RecordFailure(status);
+   if (close && status == cudaSuccess) {
+    status = cudaStreamDestroy(pending->stream);
+    scope.RecordFailure(status);
+    if (status == cudaSuccess) pending->stream = nullptr;
+   }
+   status = scope.FinalizeStatus(status);
+  } else {
+   status = scope.Finalize();
+  }
+  RetireFailed(status);
+  return status;
+ }
+ void RetireFailed(cudaError_t status) noexcept {
+  if (status != cudaSuccess) std::move(lease).Install(mmltk::frameworks::gpu::TerminalCudaCustody::Share(std::move(pending)), status);
+ }
+ mmltk::frameworks::gpu::TerminalCudaRetirementOwner retirement{1U};
+ mmltk::frameworks::gpu::TerminalCudaRetirementLease lease = mmltk::frameworks::gpu::ReserveTerminalCudaLease(retirement);
+ std::shared_ptr<PendingEvalSampleWrite> pending;
+ decltype(&cudaStreamSynchronize) synchronize;
+ mmltk::frameworks::gpu::CudaDeviceApi device_api;
  mmltk::common::concurrency::WorkerPool pool{1, {}, "rfdwrite"};
  std::future<void> future;
- std::atomic<cudaError_t> first_failure{cudaSuccess};
- mmltk::frameworks::gpu::TerminalCudaRetirementOwner retirement_owner;
- mmltk::backend::ml::cuda::CudaEventPool event_pool;
- cudaStream_t settlement_stream = nullptr;
  std::vector<std::uint32_t> skeleton_words;
  std::vector<mmltk::backend::imaging::raster::SkeletonProjection> skeletons;
- torch::Tensor skeleton_host, skeleton_device;
 };
 namespace {
 void write_eval_sample_image(const PendingEvalSampleWrite& pending) {
@@ -81,26 +110,16 @@ void write_eval_sample_image(const PendingEvalSampleWrite& pending) {
  }
 }
 }  // namespace
-void EvaluationSampleWriter::Impl::Enqueue(PendingEvalSampleWrite pending) {
- future = pool.enqueue([this, pending = std::move(pending)]() mutable {
-  mmltk::frameworks::gpu::CudaDeviceScope scope(device_id);
-  cudaError_t status = scope.status();
-  if (scope) {
-   try {
-    pending.ready_event.wait(reinterpret_cast<std::uintptr_t>(settlement_stream), "wait for eval sample draw completion");
-    status = cudaStreamSynchronize(settlement_stream);
-   } catch (...) {
-    static_cast<void>(scope.Finalize());
-    throw;
-   }
-  }
-  ensure_cuda_ok(scope.FinalizeStatus(status), "settle eval sample draw completion");
-  pending.ready_event.retire();
-  write_eval_sample_image(pending);
+void EvaluationSampleWriter::Impl::Enqueue() {
+ future = pool.enqueue([this] {
+  ensure_cuda_ok(Settle(), "settle eval sample draw completion");
+  pending->tensors = {};
+  write_eval_sample_image(*pending);
  });
 }
 EvaluationSampleWriter::EvaluationSampleWriter() = default;
 EvaluationSampleWriter::~EvaluationSampleWriter() = default;
+const at::Tensor& EvaluationSampleWriter::host_storage() const { return impl_->pending->image_host; }
 void build_instance_colors_async(const std::int32_t* labels, const std::size_t count, const int num_classes, std::uint8_t* colors_rgb, const cudaStream_t stream) {
  if (count == 0U) { return; }
  if (labels == nullptr || colors_rgb == nullptr || stream == nullptr) { throw std::invalid_argument("RF-DETR instance color generation requires device buffers and a stream"); }
@@ -111,11 +130,16 @@ void EvaluationSampleWriter::Draw(
  if (image_chw.numel() == 0) { return; }
  const auto device = image_chw.device();
  if (!device.is_cuda()) throw std::invalid_argument("eval sample writer requires a CUDA image");
- if (!impl_) impl_ = std::make_unique<Impl>(device.index());
- if (impl_->device_id != device.index()) throw std::invalid_argument("eval sample writer cannot change its owning CUDA device");
+ if (!impl_) {
+  impl_ = std::make_unique<Impl>(device.index(), synchronize_, device_api_);
+  impl_->Initialize();
+ }
  Flush();
+ if (!impl_->pending) throw std::runtime_error("evaluation sample draw has terminal CUDA custody");
+ auto& pending = *impl_->pending;
+ if (pending.device_id != device.index()) throw std::invalid_argument("eval sample writer cannot change its owning CUDA device");
  c10::cuda::CUDAGuard guard(device.index());
- const auto draw_stream = get_priority_cuda_stream(device.index(), mmltk::frameworks::gpu::current_cuda_highest_stream_priority());
+ const auto draw_stream = c10::cuda::getStreamFromExternal(pending.stream, device.index());
  const int height = static_cast<int>(image_chw.size(1));
  const int width = static_cast<int>(image_chw.size(2));
  const auto labels_t = result_labels.to(torch::kCPU, torch::kInt64).contiguous();
@@ -125,38 +149,42 @@ void EvaluationSampleWriter::Draw(
  for (int i = 0; i < num_instances; ++i) { labels_int[static_cast<std::size_t>(i)] = static_cast<int>(label_data[i]); }
  std::vector<uint8_t> colors = mmltk::backend::imaging::raster::category_colors(labels_int, options.num_classes);
  std::filesystem::create_directories(options.output_path.parent_path());
- torch::Tensor image_hwc;
- torch::Tensor image_u8;
- torch::Tensor boxes_t;
- torch::Tensor masks_t;
- torch::Tensor colors_gpu;
- torch::Tensor labels_gpu;
- torch::Tensor image_host;
- {
+ pending.output_path = options.output_path.string();
+ pending.width = width;
+ pending.height = height;
+ auto& tensors = pending.tensors;
+ tensors.image = image_chw;
+ tensors.boxes = result_boxes;
+ tensors.labels = result_labels;
+ tensors.masks = result_masks;
+ tensors.joints = keypoints ? *keypoints : torch::Tensor{};
+ try {
+  pending.inputs_ready.record(c10::cuda::getCurrentCUDAStream(device.index()));
+  pending.inputs_ready.block(draw_stream);
   c10::cuda::CUDAStreamGuard stream_guard(draw_stream);
-  image_hwc = image_chw.permute({1, 2, 0}).contiguous();
-  const auto image_max = image_hwc.max().item<double>();
+  tensors.image_hwc = image_chw.permute({1, 2, 0}).contiguous();
+  const auto image_max = tensors.image_hwc.max().item<double>();
   if (image_max <= 1.0) {
-   image_u8 = image_hwc.mul(255.0f).clamp(0, 255).to(torch::kUInt8);
+   tensors.image_u8 = tensors.image_hwc.mul(255.0f).clamp(0, 255).to(torch::kUInt8);
   } else {
-   image_u8 = image_hwc.clamp(0, 255).to(torch::kUInt8);
+   tensors.image_u8 = tensors.image_hwc.clamp(0, 255).to(torch::kUInt8);
   }
-  boxes_t = result_boxes.to(device, torch::kFloat32).contiguous();
+  tensors.boxes_t = result_boxes.to(device, torch::kFloat32).contiguous();
   if (result_masks.defined()) {
-   masks_t = result_masks.to(device, torch::kBool).contiguous();
+   tensors.masks_t = result_masks.to(device, torch::kBool).contiguous();
   } else {
-   masks_t = torch::zeros({num_instances, height, width}, torch::TensorOptions().dtype(torch::kBool).device(device));
+   tensors.masks_t = torch::zeros({num_instances, height, width}, torch::TensorOptions().dtype(torch::kBool).device(device));
   }
-  colors_gpu = torch::tensor(colors, torch::TensorOptions().dtype(torch::kUInt8).device(device));
-  labels_gpu = torch::tensor(labels_int, torch::TensorOptions().dtype(torch::kInt32).device(device));
+  tensors.colors_gpu = torch::tensor(colors, torch::TensorOptions().dtype(torch::kUInt8).device(device));
+  tensors.labels_gpu = torch::tensor(labels_int, torch::TensorOptions().dtype(torch::kInt32).device(device));
   if (num_instances > 0) {
    ensure_cuda_ok(static_cast<cudaError_t>(mmltk::backend::imaging::raster::raster_mask_boxes_rgb({
-                   {image_u8.data_ptr<uint8_t>(), width, height},
+                   {tensors.image_u8.data_ptr<uint8_t>(), width, height},
                    {
-                    masks_t.data_ptr<bool>(),
-                    boxes_t.data_ptr<float>(),
-                    colors_gpu.data_ptr<uint8_t>(),
-                    labels_gpu.data_ptr<int>(),
+                    tensors.masks_t.data_ptr<bool>(),
+                    tensors.boxes_t.data_ptr<float>(),
+                    tensors.colors_gpu.data_ptr<uint8_t>(),
+                    tensors.labels_gpu.data_ptr<int>(),
                     num_instances,
                    },
                    options.mask_alpha,
@@ -185,50 +213,36 @@ void EvaluationSampleWriter::Draw(
     impl_->skeletons.push_back(projection);
    }
    const auto words = static_cast<int64_t>(impl_->skeleton_words.size());
-   if (words && (!impl_->skeleton_host.defined() || impl_->skeleton_host.numel() < words)) {
-    impl_->skeleton_host = mmltk::backend::ml::cuda::numa_empty({words}, torch::kInt32, device.index());
-    impl_->skeleton_device = torch::empty({words}, torch::TensorOptions().dtype(torch::kInt32).device(device));
+   if (words && (!pending.skeleton_host.defined() || pending.skeleton_host.numel() < words)) {
+    pending.skeleton_host = mmltk::backend::ml::cuda::numa_empty({words}, torch::kInt32, device.index());
+    pending.skeleton_device = torch::empty({words}, torch::TensorOptions().dtype(torch::kInt32).device(device));
    }
-   auto overlay = torch::zeros({height, width, 4}, image_u8.options());
-   auto rgba = torch::cat({image_u8, torch::full({height, width, 1}, 255, image_u8.options())}, -1);
+   tensors.overlay = torch::zeros({height, width, 4}, tensors.image_u8.options());
+   tensors.rgba = torch::cat({tensors.image_u8, torch::full({height, width, 1}, 255, tensors.image_u8.options())}, -1);
    if (words) {
-    std::memcpy(impl_->skeleton_host.data_ptr(), impl_->skeleton_words.data(), words * sizeof(uint32_t));
-    impl_->skeleton_device.narrow(0, 0, words).copy_(impl_->skeleton_host.narrow(0, 0, words), true);
-    const raster::MutableBytes surface{overlay.data_ptr<uint8_t>(), static_cast<size_t>(width) * 4U, width, height};
+    std::memcpy(pending.skeleton_host.data_ptr(), impl_->skeleton_words.data(), words * sizeof(uint32_t));
+    pending.skeleton_device.narrow(0, 0, words).copy_(pending.skeleton_host.narrow(0, 0, words), true);
+    const raster::MutableBytes surface{tensors.overlay.data_ptr<uint8_t>(), static_cast<size_t>(width) * 4U, width, height};
     for (const auto& skeleton : impl_->skeletons)
      ensure_cuda_ok(static_cast<cudaError_t>(raster::raster_projected_skeleton(
-                     surface, reinterpret_cast<const uint32_t*>(impl_->skeleton_device.data_ptr<int>()), skeleton, draw_stream.stream(), options.keypoints, options.uncertainty)),
+                     surface, reinterpret_cast<const uint32_t*>(pending.skeleton_device.data_ptr<int>()), skeleton, draw_stream.stream(), options.keypoints, options.uncertainty)),
       "RF-DETR sample skeleton raster");
-    impl_->skeleton_device.record_stream(draw_stream);
    }
    ensure_cuda_ok(static_cast<cudaError_t>(mmltk::backend::imaging::raster::composite_rgba(
-                   {mmltk::backend::imaging::raster::pitched_rgba_target(rgba.data_ptr<uint8_t>(), static_cast<size_t>(width) * 4U, width, height),
-                    {overlay.data_ptr<uint8_t>(), static_cast<size_t>(width) * 4U, width, height}, draw_stream.stream()})),
+                   {mmltk::backend::imaging::raster::pitched_rgba_target(tensors.rgba.data_ptr<uint8_t>(), static_cast<size_t>(width) * 4U, width, height),
+                    {tensors.overlay.data_ptr<uint8_t>(), static_cast<size_t>(width) * 4U, width, height}, draw_stream.stream()})),
     "RF-DETR sample joint composition");
-   image_u8 = rgba.narrow(-1, 0, 3).contiguous();
-   keypoints->record_stream(draw_stream);
-   overlay.record_stream(draw_stream);
-   rgba.record_stream(draw_stream);
+   tensors.composed = tensors.rgba.narrow(-1, 0, 3).contiguous();
   }
-  image_host = mmltk::backend::ml::cuda::numa_empty({height, width, 3}, torch::kUInt8, device.index());
-  image_host.copy_(image_u8, true);
-  image_chw.record_stream(draw_stream);
-  image_hwc.record_stream(draw_stream);
-  image_u8.record_stream(draw_stream);
-  boxes_t.record_stream(draw_stream);
-  masks_t.record_stream(draw_stream);
-  colors_gpu.record_stream(draw_stream);
-  labels_gpu.record_stream(draw_stream);
+  if (!pending.image_host.defined() || pending.image_host.size(0) != height || pending.image_host.size(1) != width) {
+   pending.image_host = mmltk::backend::ml::cuda::numa_empty({height, width, 3}, torch::kUInt8, device.index());
+  }
+  pending.image_host.copy_(tensors.composed.defined() ? tensors.composed : tensors.image_u8, true);
+  impl_->Enqueue();
+ } catch (...) {
+  if (impl_->Settle() == cudaSuccess) pending.tensors = {};
+  throw;
  }
- auto ready_event = impl_->event_pool.record(reinterpret_cast<std::uintptr_t>(draw_stream.stream()), "record eval sample write event");
- if (!ready_event) throw std::runtime_error("eval sample writer CUDA event capacity is exhausted");
- impl_->Enqueue(PendingEvalSampleWrite{
-  options.output_path.string(),
-  width,
-  height,
-  std::move(image_host),
-  std::move(*ready_event),
- });
 }
 void EvaluationSampleWriter::Flush() {
  if (impl_ && impl_->future.valid()) impl_->future.get();

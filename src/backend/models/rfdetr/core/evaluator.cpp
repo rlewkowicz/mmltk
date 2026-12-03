@@ -46,7 +46,7 @@ public:
  void limit_images(size_t limit);
  bool has_image(int image_id) const;
  [[nodiscard]] ImageEvaluationMatches match_staged_predictions(std::int64_t dataset_index, const BBoxPredictionView& bbox, const std::optional<PackedMaskPredictionView>& mask,
-  size_t max_dets_per_image, std::span<const Prediction> encoded_masks = {}, std::optional<KeypointPredictionView> keypoints = {}) const;
+  size_t max_dets_per_image, std::span<const EncodedMask> encoded_masks = {}, std::optional<KeypointPredictionView> keypoints = {}) const;
  void merge_matches(ImageEvaluationMatches&& matches);
  void clear_predictions();
  EvalSummary evaluate(size_t max_dets_per_image, EvaluationDetailRetention retention, mmltk::common::concurrency::WorkerPool* worker_pool = nullptr) const;
@@ -634,7 +634,7 @@ void CocoDataset::limit_images(const size_t limit) {
 }
 bool CocoDataset::has_image(int image_id) const { return image_id_to_index_.contains(image_id); }
 ImageEvaluationMatches CocoDataset::match_staged_predictions(const std::int64_t dataset_index, const BBoxPredictionView& bbox, const std::optional<PackedMaskPredictionView>& mask,
- const size_t max_dets_per_image, const std::span<const Prediction> encoded_masks, const std::optional<KeypointPredictionView> keypoints) const {
+ const size_t max_dets_per_image, const std::span<const EncodedMask> encoded_masks, const std::optional<KeypointPredictionView> keypoints) const {
  if (dataset_index < 0 || dataset_index >= std::numeric_limits<int>::max() || !image_id_to_index_.contains(static_cast<int>(dataset_index + 1)))
   throw std::out_of_range("staged prediction image index is outside the evaluation dataset");
  if (max_dets_per_image == 0 || bbox.count > std::numeric_limits<std::uint32_t>::max() ||
@@ -696,11 +696,11 @@ ImageEvaluationMatches CocoDataset::match_staged_predictions(const std::int64_t 
     for (const std::uint32_t index : category_predictions)
      encode_mask_from_packed_data_into(mask->data + static_cast<std::ptrdiff_t>(index) * mask->prediction_stride, mask->height, mask->width, scratch.staged_masks[index]);
   } else {
-   for (const auto& prediction : encoded_masks)
-    if (!prediction.has_mask || prediction.mask.height != ground_truth_mask_height_ || prediction.mask.width != ground_truth_mask_width_)
+   for (const auto& encoded : encoded_masks)
+    if (encoded.height != ground_truth_mask_height_ || encoded.width != ground_truth_mask_width_)
      throw std::invalid_argument("encoded evaluation masks do not match compiled geometry");
   }
-  const auto prediction_mask_at = [&](size_t index) -> const EncodedMask& { return mask ? scratch.staged_masks[index] : encoded_masks[index].mask; };
+  const auto prediction_mask_at = [&](size_t index) -> const EncodedMask& { return mask ? scratch.staged_masks[index] : encoded_masks[index]; };
   const auto& masks = *ground_truth_masks_;
   const auto& runs = *ground_truth_mask_runs_;
   for (size_t category_index = 0; category_index < category_count; ++category_index) {
@@ -954,7 +954,7 @@ void EvaluationDatasetOwner::merge_bbox_predictions(const std::int64_t dataset_i
  impl_->dataset.merge_matches(impl_->dataset.match_staged_predictions(dataset_index, predictions, std::nullopt, max_dets_per_image));
 }
 EvaluationDatasetOwner::ImageMatches EvaluationDatasetOwner::match_predictions(const std::int64_t dataset_index, const BBoxPredictionView predictions,
- const std::optional<PackedMaskPredictionView> masks, const std::size_t max_dets_per_image, const std::span<const Prediction> encoded_masks,
+ const std::optional<PackedMaskPredictionView> masks, const std::size_t max_dets_per_image, const std::span<const EncodedMask> encoded_masks,
  const std::optional<KeypointPredictionView> keypoints) const {
  return impl_->dataset.match_staged_predictions(dataset_index, predictions, masks, max_dets_per_image, encoded_masks, keypoints);
 }
@@ -975,5 +975,65 @@ EvaluationDatasetOwner::Facts EvaluationDatasetOwner::facts() const noexcept {
   impl_->dataset.ground_truth_count(),
   impl_->dataset.mask_rle_pair_count(),
  };
+}
+EvaluationMatchQueue::EvaluationMatchQueue(EvaluationDatasetOwner& dataset, std::size_t capacity) : dataset_(dataset), receipts_(capacity) {
+ if (!capacity) throw std::invalid_argument("evaluation matching requires positive receipt capacity");
+}
+EvaluationMatchQueue::~EvaluationMatchQueue() { cancel(); }
+std::size_t EvaluationMatchQueue::next_slot() const {
+ if (full()) throw std::logic_error("evaluation matching capacity exhausted");
+ return (head_ + pending_) % receipts_.size();
+}
+std::exception_ptr EvaluationMatchQueue::Receipt::join(std::exception_ptr first) noexcept {
+ for (auto& reader : readers) {
+  try {
+   reader.get();
+  } catch (...) {
+   if (!first) first = std::current_exception();
+  }
+ }
+ readers.clear();
+ return first;
+}
+void EvaluationMatchQueue::submit(mmltk::common::concurrency::WorkerPool& pool, std::size_t images, const Match& match) {
+ if (!images) throw std::invalid_argument("evaluation receipt requires at least one image");
+ auto& receipt = receipts_[next_slot()];
+ receipt.readers.reserve(images);
+ receipt.matches.resize(images);
+ try {
+  for (std::size_t index = 0; index < images; ++index) {
+   receipt.readers.push_back(pool.enqueue([this, &receipt, match = Match(match), index]() mutable {
+    // Drop the last staged input borrow before the future signals readiness.
+    auto reader = std::move(match);
+    receipt.matches[index] = reader(dataset_, index);
+   }));
+  }
+ } catch (...) {
+  std::rethrow_exception(receipt.join(std::current_exception()));
+ }
+ ++pending_;
+ images_ += images;
+}
+std::size_t EvaluationMatchQueue::reduce_oldest() {
+ if (!pending_) throw std::logic_error("no evaluation receipt to reduce");
+ auto& receipt = receipts_[head_];
+ const auto images = receipt.matches.size();
+ auto failure = receipt.join();
+ head_ = (head_ + 1) % receipts_.size();
+ --pending_;
+ images_ -= images;
+ if (failure) std::rethrow_exception(failure);
+ for (auto& matches : receipt.matches) dataset_.merge_matches(std::move(matches));
+ return images;
+}
+void EvaluationMatchQueue::cancel() noexcept {
+ while (pending_) {
+  auto& receipt = receipts_[head_];
+  static_cast<void>(receipt.join());
+  receipt.matches.clear();
+  head_ = (head_ + 1) % receipts_.size();
+  --pending_;
+ }
+ images_ = 0;
 }
 }  // namespace mmltk::backend::models::rfdetr
