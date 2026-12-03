@@ -536,9 +536,9 @@ std::optional<std::size_t> training_progress_case(const nlohmann::json& bar, std
  const auto index = progress_integer(bar, "case");
  if (!index || *index >= capacity) return std::nullopt;
  const bool evaluation = *index % 2U != 0U;
- if (textual(bar, "phase") != (evaluation ? "Validate" : "Train") || textual(bar, "purpose") != (evaluation ? "ScheduledValidation" : "None") ||
-     textual(bar, "scope") != "Model" || textual(bar, "weights") != (evaluation ? "Ema" : "Ordinary") || progress_integer(bar, "model") != 0U ||
-     !progress_integer(bar, "generation").value_or(0) || !progress_integer(bar, "sequence").value_or(0))
+ if (textual(bar, "phase") != (evaluation ? "Validate" : "Train") || textual(bar, "purpose") != (evaluation ? "ScheduledValidation" : "None") || textual(bar, "scope") != "Model" ||
+     textual(bar, "weights") != (evaluation ? "Ema" : "Ordinary") || progress_integer(bar, "model") != 0U || !progress_integer(bar, "generation").value_or(0) ||
+     !progress_integer(bar, "sequence").value_or(0))
   return std::nullopt;
  const auto saved = bar.find("saved"), dark = bar.find("dark");
  if (saved == bar.end() || !saved->is_boolean() || saved->get<bool>() != (*index == 2U || *index == 3U) || dark == bar.end() || !dark->is_boolean() || dark->get<bool>() != (*index >= 4U))
@@ -551,7 +551,8 @@ std::optional<std::size_t> training_progress_case(const nlohmann::json& bar, std
  }
  const auto completed = progress_integer(bar, "completed").value_or(0), total = progress_integer(bar, "total").value_or(0);
  const auto width = progress_integer(bar, "canvas_width").value_or(0), fill = progress_integer(bar, "filled").value_or(0);
- if (!completed || completed >= total || !fill || fill >= width || std::abs(static_cast<double>(fill) - static_cast<double>(width) * completed / total) > 2.5) return std::nullopt;
+ if (!completed || completed >= total || !fill || fill >= width || std::abs(static_cast<double>(fill) - static_cast<double>(width) * static_cast<double>(completed) / static_cast<double>(total)) > 2.5)
+  return std::nullopt;
  return static_cast<std::size_t>(*index);
 }
 std::string dataset_count(std::uint64_t value) {
@@ -2369,7 +2370,7 @@ bool BrowserAudit::training_progress_complete() const {
   const auto& native = training_progress_bars[i % 2];
   for (const auto* key : {"phase", "purpose", "scope", "weights", "model", "generation", "sequence", "completed", "total"})
    if (bar.at(key) != native.at(key)) return false;
-  if (i >= 2 && evaluation && (bar.at("width") != training_progress_bars[i-1].at("width") || bar.at("height") != training_progress_bars[i-1].at("height"))) return false;
+  if (i >= 2 && evaluation && (bar.at("width") != training_progress_bars[i - 1].at("width") || bar.at("height") != training_progress_bars[i - 1].at("height"))) return false;
  }
  const auto& train = training_progress_bars[0];
  const auto& validation = training_progress_bars[1];

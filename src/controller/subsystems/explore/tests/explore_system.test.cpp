@@ -41,6 +41,7 @@
 #include <stop_token>
 #include <string>
 #include <string_view>
+#include <type_traits>
 #include <utility>
 #include <variant>
 #include <vector>
@@ -555,9 +556,13 @@ public:
                  probe.runtimes.fetch_add(1U, std::memory_order_release);
                  return std::make_unique<CapacityExploreAlgorithm>(probe);
                 }, [this](ExploreSystem::event_type event) {
-                 std::scoped_lock lock(observation_mutex);
-                 const bool failed = std::holds_alternative<ExploreFailed>(event);
-                 observations.push_back({std::visit([](auto& value) { return std::move(value.snapshot); }, event), probe.runtimes.load(std::memory_order_acquire), failed});
+                 std::visit([this](auto& value) {
+                  using Event = std::remove_cvref_t<decltype(value)>;
+                  if constexpr (!std::is_same_v<Event, ExploreExportChanged>) {
+                   std::scoped_lock lock(observation_mutex);
+                   observations.push_back({std::move(value.snapshot), probe.runtimes.load(std::memory_order_acquire), std::is_same_v<Event, ExploreFailed>});
+                  }
+                 }, event);
                 }, probe.sink()} {}
  ~ExplorePressureFixture() {
   if (probe.render_gate) mmltk::testsupport::release_test_promise(probe.render_gate->release);

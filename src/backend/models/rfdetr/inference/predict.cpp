@@ -857,9 +857,7 @@ runtime::RuntimeStatus PredictionSession::State::Close() noexcept {
  // This synchronous boundary retains State until Run has finalized the scope.
  // Select the available driver status before transferring terminal custody.
  mmltk::frameworks::gpu::CudaContextScope context({nullptr, nullptr});
- const auto fail = [&](runtime::RuntimeStatus status = cudaErrorUnknown) noexcept {
-  return Fail(context.status() == CUDA_SUCCESS ? status : static_cast<runtime::RuntimeStatus>(context.status()));
- };
+ const auto fail = [&](runtime::RuntimeStatus status = cudaErrorUnknown) noexcept { return Fail(context.status() == CUDA_SUCCESS ? status : static_cast<runtime::RuntimeStatus>(context.status())); };
  try {
   return context.Run([&]() -> runtime::RuntimeStatus {
    if (pool) {
@@ -905,9 +903,9 @@ runtime::RuntimeStatus PredictionSession::State::Close() noexcept {
    if (!source_retirement->admission_open()) return Fail();
    return runtime::kRuntimeSuccess;
   });
- } catch (const runtime::CudaOperationError& error) { return fail(error.status()); }
- catch (const mmltk::frameworks::gpu::CudaError& error) { return fail(error.status()); }
- catch (...) { return fail(); }
+ } catch (const runtime::CudaOperationError& error) { return fail(error.status()); } catch (const mmltk::frameworks::gpu::CudaError& error) {
+  return fail(error.status());
+ } catch (...) { return fail(); }
 }
 PredictRequest finalize_predict_request(PredictRequest request) {
  validate_predict_request(request);

@@ -32,7 +32,9 @@
 #include "src/common/concurrency/worker_pool.h"
 namespace mmltk::backend::models::rfdetr {
 struct RenderSampleOptions;
-namespace testsupport { struct EvaluationSampleTestAccess; }
+namespace testsupport {
+struct EvaluationSampleTestAccess;
+}
 class TrainingEventOwner;
 struct PredictionBatchMetadata {
  std::int64_t dataset_index = 0;
@@ -293,8 +295,8 @@ struct EvalPassResult {
 PhaseTiming elapsed_timing(std::chrono::steady_clock::time_point start, std::size_t images);
 class TrainingValidationRuntime final {
 public:
- TrainingValidationRuntime(const TrainRequest& options, RuntimeContext& runtime, std::unique_ptr<mmltk::backend::data::DatasetLoader> loader, size_t batch_size,
-  EvaluationMetricSet metric_set, int64_t prediction_capacity, bool query_count_automatic);
+ TrainingValidationRuntime(const TrainRequest& options, RuntimeContext& runtime, std::unique_ptr<mmltk::backend::data::DatasetLoader> loader, size_t batch_size, EvaluationMetricSet metric_set,
+  int64_t prediction_capacity, bool query_count_automatic);
  ~TrainingValidationRuntime();
  void begin_pass();
  void bind_model(const NativeRfDetrModel&, std::optional<std::uint64_t> version, EvaluatedWeights);
@@ -337,8 +339,8 @@ private:
  mmltk::frameworks::gpu::TerminalCudaRetirementLease lease_ = mmltk::frameworks::gpu::ReserveTerminalCudaLease(retirement_);
  std::shared_ptr<Impl> impl_;
 };
-EvalPassResult evaluate_model(const TrainRequest& options, TrainingValidationRuntime& validation, NativeRfDetrModel& model, EvaluationPurpose purpose, EvaluatedWeights evaluated_weights, std::optional<int> current_epoch,
- std::optional<std::uint64_t> parameter_version = std::nullopt, const std::function<void(const PhaseTiming&, std::size_t)>& progress = {});
+EvalPassResult evaluate_model(const TrainRequest& options, TrainingValidationRuntime& validation, NativeRfDetrModel& model, EvaluationPurpose purpose, EvaluatedWeights evaluated_weights,
+ std::optional<int> current_epoch, std::optional<std::uint64_t> parameter_version = std::nullopt, const std::function<void(const PhaseTiming&, std::size_t)>& progress = {});
 mmltk::backend::data::DatasetLoader::Config make_loader_config(const std::string& compiled_path, size_t batch_size, bool shuffle, int prefetch_factor, int gather_workers,
  const std::string& cpu_affinity, int device_id, uint64_t seed, uint32_t batch_shard_rank = 0, uint32_t batch_shard_count = 1);
 }  // namespace mmltk::backend::models::rfdetr

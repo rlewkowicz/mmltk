@@ -711,13 +711,18 @@ impl State {
         if let Some(card) = self.progress.fixture_card() {
             let mut page = iced::widget::column![card].align_x(iced::Center);
             if let Some(fixture) = &self.source_fixture {
-                page = page.push(fixture.metrics.view(820.0, 820.0, 265.0).map(move |message| {
-                    RootMessage::Integration(super::Message::Scoped {
-                        generation,
-                        receipt: None,
-                        message: Box::new(super::Message::TrainingFixture(message)),
-                    })
-                }));
+                page = page.push(
+                    fixture
+                        .metrics
+                        .view(820.0, 820.0, 265.0)
+                        .map(move |message| {
+                            RootMessage::Integration(super::Message::Scoped {
+                                generation,
+                                receipt: None,
+                                message: Box::new(super::Message::TrainingFixture(message)),
+                            })
+                        }),
+                );
             }
             return iced::widget::container(page).center(iced::Fill).into();
         }
@@ -1985,9 +1990,15 @@ mod tests {
         controller.workflows.primary_pixels[0] = true;
         controller.driver.phase = Phase::Workflows(Step::Training);
         advance_workflow(controller, &model, Step::Training, FeatureId::Train);
-        assert_eq!(controller.driver.phase, Phase::Workflows(Step::TrainingResize));
+        assert_eq!(
+            controller.driver.phase,
+            Phase::Workflows(Step::TrainingResize)
+        );
         advance_workflow(controller, &model, Step::TrainingResize, FeatureId::Train);
-        assert_eq!(controller.driver.phase, Phase::Workflows(Step::Pixels(Picture::Progress, 0)));
+        assert_eq!(
+            controller.driver.phase,
+            Phase::Workflows(Step::Pixels(Picture::Progress, 0))
+        );
         model
     }
 
@@ -1996,7 +2007,10 @@ mod tests {
         let _ = controller.update(Message::Scoped {
             generation: controller.driver.generation,
             receipt: None,
-            message: Box::new(Message::Located { control: super::BAR_ID.into(), bounds }),
+            message: Box::new(Message::Located {
+                control: super::BAR_ID.into(),
+                bounds,
+            }),
         });
     }
 
@@ -2004,7 +2018,11 @@ mod tests {
         Message::Scoped {
             generation,
             receipt: None,
-            message: Box::new(Message::WorkflowPixels { picture: Picture::Progress, index, outcome }),
+            message: Box::new(Message::WorkflowPixels {
+                picture: Picture::Progress,
+                index,
+                outcome,
+            }),
         }
     }
 
@@ -2014,7 +2032,12 @@ mod tests {
             let mut fixture = crate::integration_control::ProbeFixture::new("workflows");
             let controller = &mut fixture.controller;
             let mut model = capture_training(controller);
-            advance_workflow(controller, &model, Step::Pixels(Picture::Progress, 0), FeatureId::Train);
+            advance_workflow(
+                controller,
+                &model,
+                Step::Pixels(Picture::Progress, 0),
+                FeatureId::Train,
+            );
             locate_bar(controller, fixture.bounds);
             let awaiting = Step::AwaitPixels(Picture::Progress, 0);
             assert_eq!(controller.driver.phase, Phase::Workflows(awaiting));
@@ -2027,19 +2050,29 @@ mod tests {
                 4 => record.evaluatedweights = crate::generated::EvaluatedWeights::Ema,
                 5 => train.local.active = false,
                 6 => train.local.generationfrontier += 1,
-                7 => train.local.terminal.outcome = crate::generated::ComputeOperationOutcome::CancellationRequested,
+                7 => {
+                    train.local.terminal.outcome =
+                        crate::generated::ComputeOperationOutcome::CancellationRequested
+                }
                 8 => record.sequence += 1,
                 9 => record.progress.elapsedseconds += 1.0,
                 _ => {}
             }
             advance_workflow(controller, &model, awaiting, FeatureId::Train);
             assert_eq!(controller.driver.phase, Phase::Workflows(awaiting));
-            let _ = controller.update(bar_pixels(controller.driver.generation, 0, ProbeOutcome::Observed(256, 0)));
-            assert_eq!(controller.driver.phase, if change == 0 {
-                Phase::Failed
-            } else {
-                Phase::Workflows(Step::Training)
-            });
+            let _ = controller.update(bar_pixels(
+                controller.driver.generation,
+                0,
+                ProbeOutcome::Observed(256, 0),
+            ));
+            assert_eq!(
+                controller.driver.phase,
+                if change == 0 {
+                    Phase::Failed
+                } else {
+                    Phase::Workflows(Step::Training)
+                }
+            );
         }
     }
 
@@ -2059,25 +2092,51 @@ mod tests {
             let mut settings = crate::view::settings::installed_settings_model();
             let mut advance = |controller: &mut Controller, dark| {
                 settings.draft.as_mut().unwrap().ui.darkmode = dark;
-                let Phase::Workflows(step) = controller.driver.phase else { panic!("expected workflow") };
-                let _ = controller.workflows.advance_workflows(&mut controller.widgets,
-                    &mut controller.driver, step, &model, &settings, FeatureId::Train, None,
-                    &crate::view::router::Router::default());
+                let Phase::Workflows(step) = controller.driver.phase else {
+                    panic!("expected workflow")
+                };
+                let _ = controller.workflows.advance_workflows(
+                    &mut controller.widgets,
+                    &mut controller.driver,
+                    step,
+                    &model,
+                    &settings,
+                    FeatureId::Train,
+                    None,
+                    &crate::view::router::Router::default(),
+                );
             };
-            let old = iced::Rectangle { width: 200.0, height: 12.0, ..Default::default() };
-            let fresh = iced::Rectangle { x: 8.0, width: 160.0, ..old };
+            let old = iced::Rectangle {
+                width: 200.0,
+                height: 12.0,
+                ..Default::default()
+            };
+            let fresh = iced::Rectangle {
+                x: 8.0,
+                width: 160.0,
+                ..old
+            };
             advance(controller, true); // Mount the retained card.
             advance(controller, true);
             locate_bar(controller, old);
             assert_eq!(controller.driver.phase, awaiting);
             advance(controller, false);
             advance(controller, recover);
-            let _ = controller.update(bar_pixels(generation - 1, 4, ProbeOutcome::Observed(200, 50)));
+            let _ = controller.update(bar_pixels(
+                generation - 1,
+                4,
+                ProbeOutcome::Observed(200, 50),
+            ));
             assert_eq!(controller.driver.phase, awaiting);
             assert!(!controller.widgets.location_pending());
             let _ = controller.update(bar_pixels(generation, 4, ProbeOutcome::Observed(200, 50)));
             assert_eq!(controller.driver.phase, pixels);
-            assert!(!capture.records().iter().any(|r| r.0 == "integration.workflow.progress"));
+            assert!(
+                !capture
+                    .records()
+                    .iter()
+                    .any(|r| r.0 == "integration.workflow.progress")
+            );
 
             if recover {
                 for final_bounds in [old, fresh] {
@@ -2085,18 +2144,28 @@ mod tests {
                     advance(controller, true);
                     locate_bar(controller, fresh);
                     assert_eq!(controller.driver.phase, awaiting);
-                    let _ = controller.update(bar_pixels(generation, 4, ProbeOutcome::Observed(160, 40)));
+                    let _ = controller.update(bar_pixels(
+                        generation,
+                        4,
+                        ProbeOutcome::Observed(160, 40),
+                    ));
                     assert_eq!(controller.driver.phase, verify);
                     advance(controller, true);
                     locate_bar(controller, final_bounds);
-                    assert_eq!(controller.driver.phase, if final_bounds == old {
-                        pixels.clone()
-                    } else {
-                        Phase::Workflows(Step::Pixels(Picture::Progress, 5))
-                    });
+                    assert_eq!(
+                        controller.driver.phase,
+                        if final_bounds == old {
+                            pixels.clone()
+                        } else {
+                            Phase::Workflows(Step::Pixels(Picture::Progress, 5))
+                        }
+                    );
                 }
-                let records: Vec<_> = capture.records().into_iter()
-                    .filter(|r| r.0 == "integration.workflow.progress").collect();
+                let records: Vec<_> = capture
+                    .records()
+                    .into_iter()
+                    .filter(|r| r.0 == "integration.workflow.progress")
+                    .collect();
                 assert_eq!(records.len(), 1);
                 assert_eq!(records[0].3, [10.0, 40.0, 160.0, 40.0]);
             } else {
@@ -2107,8 +2176,16 @@ mod tests {
                     locate_bar(controller, fresh);
                 }
                 assert_eq!(controller.driver.phase, Phase::Failed);
-                assert_eq!(controller.driver.failure, "Training progress capture remained invalidated");
-                assert!(!capture.records().iter().any(|r| r.0 == "integration.workflow.progress"));
+                assert_eq!(
+                    controller.driver.failure,
+                    "Training progress capture remained invalidated"
+                );
+                assert!(
+                    !capture
+                        .records()
+                        .iter()
+                        .any(|r| r.0 == "integration.workflow.progress")
+                );
             }
         }
     }
@@ -2224,7 +2301,10 @@ impl State {
         }
         let control = control.into();
         if self.source_fixture.is_some()
-            || matches!(driver.phase, Phase::Workflows(Step::VerifyProgress(_) | Step::Pixels(Picture::Progress, 2..)))
+            || matches!(
+                driver.phase,
+                Phase::Workflows(Step::VerifyProgress(_) | Step::Pixels(Picture::Progress, 2..))
+            )
             || matches!(
                 driver.phase,
                 Phase::Workflows(
@@ -2378,7 +2458,9 @@ impl State {
         }
         if let Step::VerifyProgress(index) = step {
             if !self.progress.verify(driver, index, control, bounds, || {
-                self.source_fixture.as_ref().is_some_and(|f| f.metrics.retained_run_facts().0)
+                self.source_fixture
+                    .as_ref()
+                    .is_some_and(|f| f.metrics.retained_run_facts().0)
             }) {
                 return;
             }
@@ -2388,7 +2470,10 @@ impl State {
                     super::restore_canvas_size_js();
                     Step::LeaveTrain
                 }
-                1 => { self.validation_bar_seen = true; Step::Trained }
+                1 => {
+                    self.validation_bar_seen = true;
+                    Step::Trained
+                }
                 2 | 4 | 6 => Step::Pixels(Picture::Progress, index + 1),
                 3 => Step::TrainingFixture(7),
                 5 => Step::Narrow,
@@ -2675,7 +2760,8 @@ impl State {
                         outcome,
                     });
                 });
-                let expected_bar = (picture == Picture::Progress).then(|| self.progress.expected_pixels(index));
+                let expected_bar =
+                    (picture == Picture::Progress).then(|| self.progress.expected_pixels(index));
                 workflow_pixels_js(
                     control,
                     &[
@@ -3097,10 +3183,13 @@ impl State {
             }
         }
         if let Step::Pixels(Picture::Progress, index)
-            | Step::AwaitPixels(Picture::Progress, index)
-            | Step::VerifyProgress(index) = step
+        | Step::AwaitPixels(Picture::Progress, index)
+        | Step::VerifyProgress(index) = step
         {
-            let dark = settings.draft.as_ref().is_some_and(|draft| draft.ui.darkmode);
+            let dark = settings
+                .draft
+                .as_ref()
+                .is_some_and(|draft| draft.ui.darkmode);
             if let Some(task) = self.progress.observe(driver, index, live_record, dark) {
                 return task;
             }
@@ -3248,7 +3337,8 @@ impl State {
                 self.workflow_step(driver, Step::ReturnTrain)
             }
             Step::Trained
-                if active == FeatureId::Train && !self.validation_bar_seen
+                if active == FeatureId::Train
+                    && !self.validation_bar_seen
                     && self.progress.retain_validation(live_record) =>
             {
                 self.workflow_step(driver, Step::Pixels(Picture::Progress, 1))

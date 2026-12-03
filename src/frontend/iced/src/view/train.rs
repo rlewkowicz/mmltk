@@ -393,11 +393,19 @@ impl Component {
             crate::generated::WorkspaceAspectRatio::Widescreen,
             |draft| draft.ui.workspaceaspectratio,
         );
-        let active_training = model.workflow.training.as_ref().filter(|run| run.local.active);
+        let active_training = model
+            .workflow
+            .training
+            .as_ref()
+            .filter(|run| run.local.active);
         let available_height = (body_height
             - self.metrics.controls_height(chart_width)
             - 64.0
-            - if active_training.is_some() { 220.0 } else { 0.0 })
+            - if active_training.is_some() {
+                220.0
+            } else {
+                0.0
+            })
         .max(1.0);
         let toolbar_width = chart_width;
         let (chart_width, chart_height) =

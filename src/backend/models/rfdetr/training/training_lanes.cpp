@@ -304,8 +304,8 @@ void TrainingLanes::reconfigure(NativeRfDetrModel& source, const std::vector<std
   lane.synced_parameter_version = std::numeric_limits<size_t>::max();
  }
 }
-void TrainingLanes::prepare_next(std::size_t lane_index, TrainingDonorHistory& history, std::shared_ptr<const mmltk::backend::data::DatasetIndexSchedule> schedule, TrainingRankSlice slice, std::uint64_t seed, int epoch,
- int rank, std::uint64_t microbatch, bool include_masks) {
+void TrainingLanes::prepare_next(std::size_t lane_index, TrainingDonorHistory& history, std::shared_ptr<const mmltk::backend::data::DatasetIndexSchedule> schedule, TrainingRankSlice slice,
+ std::uint64_t seed, int epoch, int rank, std::uint64_t microbatch, bool include_masks) {
  auto& p = *impl_;
  if (p.prepared_schedule || p.preparation.valid()) throw std::logic_error("training already has a prepared draw");
  if (!schedule || !slice.count || lane_index >= p.lanes.size() || !p.pool) throw std::logic_error("training lookahead requires a nonempty destination lane");
@@ -371,11 +371,12 @@ void TrainingLanes::await_preparation() {
 }
 void TrainingLanes::require_prepared_batch(const mmltk::backend::data::Batch& batch, std::size_t lane_index, int epoch, int rank, std::uint64_t microbatch) const {
  const auto& p = *impl_;
- if (lane_index != p.prepared_lane || epoch != p.prepared_epoch || rank != p.prepared_rank || microbatch != p.prepared_microbatch) throw std::logic_error("prepared training draw differs from admission");
+ if (lane_index != p.prepared_lane || epoch != p.prepared_epoch || rank != p.prepared_rank || microbatch != p.prepared_microbatch)
+  throw std::logic_error("prepared training draw differs from admission");
  if (!p.prepared_schedule || p.preparation.valid() || p.preparation_failure || !p.lanes[p.prepared_lane].input.prepared) throw std::logic_error("training preparation has not completed successfully");
  const auto& expected = p.prepared_batch;
- if (!batch.owner || !batch.device_images || batch.source != expected.source || batch.num_images != expected.num_images || batch.microbatch_key != expected.microbatch_key || !std::ranges::equal(batch.draw_keys, expected.draw_keys) ||
-     !std::ranges::equal(std::span{batch.image_indices, batch.num_images}, std::span{expected.image_indices, expected.num_images}))
+ if (!batch.owner || !batch.device_images || batch.source != expected.source || batch.num_images != expected.num_images || batch.microbatch_key != expected.microbatch_key ||
+     !std::ranges::equal(batch.draw_keys, expected.draw_keys) || !std::ranges::equal(std::span{batch.image_indices, batch.num_images}, std::span{expected.image_indices, expected.num_images}))
   throw std::logic_error("acquired training batch differs from its prepared draw");
 }
 bool TrainingLanes::has_prepared() const noexcept { return impl_->prepared_schedule != nullptr; }
@@ -404,10 +405,10 @@ void TrainingLanes::discard_prepared() {
   lane.input.prepared.reset();
  }
 }
-std::future<TrainLaneResult> TrainingLanes::enqueue(DatasetBatchLease checkout,
- const mmltk::backend::ml::cuda::CudaEventPool::Lease* params_ready, std::size_t admitted_microbatches, double gradient_scale, size_t parameter_version, const DetectionConfig& detection_config,
- int device_id, std::uint64_t seed, int epoch, int rank, std::uint64_t augmentation_sequence, bool amp_enabled, at::ScalarType autocast_dtype, TrainingSupervisionRoute route,
- std::shared_ptr<TrainingTargetCounts> normalizer, TrainingGradientReducer& reducer, std::size_t lane_index, std::span<const TrainingDonorDescriptor> donors) {
+std::future<TrainLaneResult> TrainingLanes::enqueue(DatasetBatchLease checkout, const mmltk::backend::ml::cuda::CudaEventPool::Lease* params_ready, std::size_t admitted_microbatches,
+ double gradient_scale, size_t parameter_version, const DetectionConfig& detection_config, int device_id, std::uint64_t seed, int epoch, int rank, std::uint64_t augmentation_sequence,
+ bool amp_enabled, at::ScalarType autocast_dtype, TrainingSupervisionRoute route, std::shared_ptr<TrainingTargetCounts> normalizer, TrainingGradientReducer& reducer, std::size_t lane_index,
+ std::span<const TrainingDonorDescriptor> donors) {
  auto& lane = impl_->lanes.at(lane_index);
  auto& loader = *impl_->loader;
  const auto& admitted_batch = checkout.batch(loader);

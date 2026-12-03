@@ -1,6 +1,8 @@
 //! Native observations and the measurements of their rendered training bar.
 use super::{BAR_ID, Driver, Phase, Picture, RootMessage, Step, reporting};
-use crate::generated::{ComputeOperationOutcome, ComputeUiState, EvaluationPurpose, TrainingPhase, TrainingRecord};
+use crate::generated::{
+    ComputeOperationOutcome, ComputeUiState, EvaluationPurpose, TrainingPhase, TrainingRecord,
+};
 use crate::integration_control::pixel_checks::ProbeOutcome;
 use iced::{Rectangle, Task};
 
@@ -19,7 +21,11 @@ struct Attempt {
 enum Measurement {
     Locating,
     Reading(Rectangle),
-    Measured { bounds: Rectangle, width: u32, fill: u32 },
+    Measured {
+        bounds: Rectangle,
+        width: u32,
+        fill: u32,
+    },
 }
 
 #[derive(Default)]
@@ -37,10 +43,17 @@ impl State {
     ) -> Option<u64> {
         let (local, record) = live?;
         let p = &record.progress;
-        if !local.active || p.completedimages == 0 || p.completedimages >= p.totalimages || !eligible(record) {
+        if !local.active
+            || p.completedimages == 0
+            || p.completedimages >= p.totalimages
+            || !eligible(record)
+        {
             return None;
         }
-        *slot = Some(Observation { local: local.clone(), record: record.clone() });
+        *slot = Some(Observation {
+            local: local.clone(),
+            record: record.clone(),
+        });
         Some(record.sequence)
     }
 
@@ -57,9 +70,14 @@ impl State {
         })
     }
 
-    pub(super) fn retain_validation(&mut self, live: Option<(&ComputeUiState, &TrainingRecord)>) -> bool {
+    pub(super) fn retain_validation(
+        &mut self,
+        live: Option<(&ComputeUiState, &TrainingRecord)>,
+    ) -> bool {
         let [training, validation] = &mut self.observations;
-        let Some(training) = training.as_ref() else { return false };
+        let Some(training) = training.as_ref() else {
+            return false;
+        };
         let fraction = |record: &TrainingRecord| {
             let p = &record.progress;
             crate::view::workflow::progress::fraction(p.completedimages, p.totalimages)
@@ -69,23 +87,30 @@ impl State {
             p.phase == TrainingPhase::Validate
                 && p.evaluationpurpose == Some(EvaluationPurpose::ScheduledValidation)
                 && (fraction(record) - fraction(&training.record)).abs() >= 0.05
-        }).is_some()
+        })
+        .is_some()
     }
 
     fn observation(&self, index: u8) -> Option<&Observation> {
         self.observations[usize::from(index % 2)].as_ref()
     }
 
-    pub(super) fn fixture_card(&self) -> Option<crate::fluent_theme::Element<'static, RootMessage>> {
+    pub(super) fn fixture_card(
+        &self,
+    ) -> Option<crate::fluent_theme::Element<'static, RootMessage>> {
         let index = self.attempt.as_ref()?.index;
         if index < 2 {
             return None;
         }
         let observation = self.observation(index)?;
-        Some(iced::widget::container(crate::view::train::progress::view(
-            &observation.local,
-            Some(&observation.record),
-        )).width(if index >= 6 { 224 } else { 420 }).into())
+        Some(
+            iced::widget::container(crate::view::train::progress::view(
+                &observation.local,
+                Some(&observation.record),
+            ))
+            .width(if index >= 6 { 224 } else { 420 })
+            .into(),
+        )
     }
 
     // Recheck on each application update. Once an attempt changes underneath a
@@ -107,22 +132,33 @@ impl State {
             valid: true,
             measurement: Measurement::Locating,
         });
-        let current = || live.is_some_and(|(local, record)| {
-            local.active
-                && local.progress.sequence != 0
-                && !matches!(
-                    local.terminal.outcome,
-                    ComputeOperationOutcome::CancellationRequested | ComputeOperationOutcome::Failed
-                )
-                && local.generationfrontier == observation.local.generationfrontier
-                && record == &observation.record
-        });
+        let current = || {
+            live.is_some_and(|(local, record)| {
+                local.active
+                    && local.progress.sequence != 0
+                    && !matches!(
+                        local.terminal.outcome,
+                        ComputeOperationOutcome::CancellationRequested
+                            | ComputeOperationOutcome::Failed
+                    )
+                    && local.generationfrontier == observation.local.generationfrontier
+                    && record == &observation.record
+            })
+        };
         if attempt.valid && (dark != (index >= 4) || (index < 2 && !current())) {
-            reporting::emit(|sink| sink.record(
-                "integration.workflow.progress_invalidated", BAR_ID, "observation changed",
-                [u64::from(index), observation.record.sequence,
-                 live.map_or(0, |(_, record)| record.sequence), 0],
-            ));
+            reporting::emit(|sink| {
+                sink.record(
+                    "integration.workflow.progress_invalidated",
+                    BAR_ID,
+                    "observation changed",
+                    [
+                        u64::from(index),
+                        observation.record.sequence,
+                        live.map_or(0, |(_, record)| record.sequence),
+                        0,
+                    ],
+                )
+            });
             attempt.valid = false;
         }
         mounting.then(|| driver.advance_to(driver.phase.clone()))
@@ -161,7 +197,8 @@ impl State {
             return false;
         }
         attempt.measurement = Measurement::Reading(crate::presentation_surface::physical_bounds(
-            bounds, driver.input_scale,
+            bounds,
+            driver.input_scale,
         ));
         true
     }
@@ -174,14 +211,22 @@ impl State {
         let track = theme.tokens().neutral_background6;
         [
             p.completedimages as f64 / p.totalimages as f64,
-            f64::from(ink.r), f64::from(ink.g), f64::from(ink.b),
-            f64::from(track.r), f64::from(track.g), f64::from(track.b),
+            f64::from(ink.r),
+            f64::from(ink.g),
+            f64::from(ink.b),
+            f64::from(track.r),
+            f64::from(track.g),
+            f64::from(track.b),
         ]
     }
 
     pub(super) fn pixels(&mut self, driver: &mut Driver, index: u8, outcome: ProbeOutcome) {
-        let Some(attempt) = &mut self.attempt else { return };
-        let Measurement::Reading(bounds) = attempt.measurement else { return };
+        let Some(attempt) = &mut self.attempt else {
+            return;
+        };
+        let Measurement::Reading(bounds) = attempt.measurement else {
+            return;
+        };
         if attempt.index != index {
             return;
         }
@@ -189,7 +234,11 @@ impl State {
             _ if !attempt.valid => self.retry(driver, index),
             ProbeOutcome::Invalidated => self.retry(driver, index),
             ProbeOutcome::Observed(width, fill) if fill > 0 && fill < width => {
-                attempt.measurement = Measurement::Measured { bounds, width, fill };
+                attempt.measurement = Measurement::Measured {
+                    bounds,
+                    width,
+                    fill,
+                };
                 driver.phase = Phase::Workflows(Step::VerifyProgress(index));
             }
             _ => driver.fail("Progress bar pixels differ from the current pass"),
@@ -204,14 +253,25 @@ impl State {
         logical: Rectangle,
         saved_history: impl FnOnce() -> bool,
     ) -> bool {
-        let Some(Attempt { index: captured, valid, measurement: Measurement::Measured { bounds, width, fill } }) =
-            self.attempt.take()
+        let Some(Attempt {
+            index: captured,
+            valid,
+            measurement:
+                Measurement::Measured {
+                    bounds,
+                    width,
+                    fill,
+                },
+        }) = self.attempt.take()
         else {
             driver.fail("Missing progress bar canvas read");
             return false;
         };
-        if !valid || index != captured || control != BAR_ID
-            || crate::presentation_surface::physical_bounds(logical, driver.input_scale) != bounds {
+        if !valid
+            || index != captured
+            || control != BAR_ID
+            || crate::presentation_surface::physical_bounds(logical, driver.input_scale) != bounds
+        {
             self.retry(driver, index);
             return false;
         }
@@ -220,16 +280,44 @@ impl State {
             let record = &observation.record;
             let p = &record.progress;
             let source = record.metric_source();
-            let purpose = p.evaluationpurpose.map_or("None".to_owned(), |purpose| format!("{purpose:?}"));
+            let purpose = p
+                .evaluationpurpose
+                .map_or("None".to_owned(), |purpose| format!("{purpose:?}"));
             let detail = format!(
                 r#"{{"case":{index},"saved":{},"phase":"{:?}","purpose":"{purpose}","scope":"{:?}","model":{},"weights":"{:?}","generation":{},"sequence":{},"dark":{},"width":{},"height":{}}}"#,
-                saved_history(), p.phase, source.scope, source.modelid, source.weights,
-                observation.local.generationfrontier, record.sequence, index >= 4, logical.width, logical.height,
+                saved_history(),
+                p.phase,
+                source.scope,
+                source.modelid,
+                source.weights,
+                observation.local.generationfrontier,
+                record.sequence,
+                index >= 4,
+                logical.width,
+                logical.height,
             );
-            sink.record("integration.workflow.progress", control, &detail,
-                [p.completedimages as f64, p.totalimages as f64, f64::from(width), f64::from(fill)]);
-            sink.record("integration.workflow.pixels", control, "progress",
-                [observation.local.generationfrontier, record.sequence, u64::from(width), u64::from(fill)]);
+            sink.record(
+                "integration.workflow.progress",
+                control,
+                &detail,
+                [
+                    p.completedimages as f64,
+                    p.totalimages as f64,
+                    f64::from(width),
+                    f64::from(fill),
+                ],
+            );
+            sink.record(
+                "integration.workflow.pixels",
+                control,
+                "progress",
+                [
+                    observation.local.generationfrontier,
+                    record.sequence,
+                    u64::from(width),
+                    u64::from(fill),
+                ],
+            );
         });
         self.retries = 0;
         true

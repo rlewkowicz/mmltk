@@ -4,13 +4,11 @@
 #include <optional>
 #include <span>
 #include <vector>
-
 namespace mmltk::backend::data {
 struct DatasetIndexSchedule final {
  std::vector<std::uint32_t> image_indices;
  std::vector<std::uint64_t> draw_keys;
  std::vector<std::uint64_t> microbatch_keys;
-
  struct Occurrences {
   std::span<const std::uint32_t> image_indices;
   std::span<const std::uint64_t> draw_keys;

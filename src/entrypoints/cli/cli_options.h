@@ -53,12 +53,9 @@ inline constexpr std::array kInfoOptions{MMLTK_CLI_NAMED(Info, compiled_path, "-
 inline constexpr std::array kDatasetExportOptions{
  MMLTK_CLI_NAMED(DatasetExport, compiled_path, "--compiled", "Compiled dataset binary", "Dataset", {}, {}, true),
  MMLTK_CLI_NAMED(DatasetExport, output_dir, "--output", "New Directory dataset destination", "Dataset", {}, {}, true),
- MMLTK_CLI_NAMED(DatasetExport, class_name, "--class", "Exact class name to retain", "Dataset", {}, {}, true),
- MMLTK_CLI_OPTION(DatasetExport, split, "Output split: train, val or test", "Dataset"),
- MMLTK_CLI_OPTION(DatasetExport, boxes, "Include bounding boxes", "Annotations"),
- MMLTK_CLI_OPTION(DatasetExport, masks, "Require and include masks", "Annotations"),
- MMLTK_CLI_OPTION(DatasetExport, skeletons, "Require and include skeletons", "Annotations"),
- MMLTK_CLI_OPTION(DatasetExport, workers, "CPU workers (0: eligible CPUs minus two)", "Execution")
+ MMLTK_CLI_NAMED(DatasetExport, class_name, "--class", "Exact class name to retain", "Dataset", {}, {}, true), MMLTK_CLI_OPTION(DatasetExport, split, "Output split: train, val or test", "Dataset"),
+ MMLTK_CLI_OPTION(DatasetExport, boxes, "Include bounding boxes", "Annotations"), MMLTK_CLI_OPTION(DatasetExport, masks, "Require and include masks", "Annotations"),
+ MMLTK_CLI_OPTION(DatasetExport, skeletons, "Require and include skeletons", "Annotations"), MMLTK_CLI_OPTION(DatasetExport, workers, "CPU workers (0: eligible CPUs minus two)", "Execution")
 };
 inline constexpr std::array kCompileUnexposed{reflection::unexposed<data::CompilerConfig, &data::CompilerConfig::worker_cpus>(
  "execution resolves the concrete CPU set from the container "

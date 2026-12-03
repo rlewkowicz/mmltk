@@ -1,5 +1,6 @@
 #include "src/backend/ml/torch/tests/catch_support.h"
 #include "src/backend/models/rfdetr/inference/analysis_delivery.h"
+#include "src/frameworks/reflection/reflected_field_policy.h"
 #include "src/backend/models/rfdetr/inference/native_inference_lane.h"
 #include "src/backend/models/rfdetr/core/postprocess.h"
 #include "src/backend/ml/runtime/analysis_provider.h"
@@ -218,7 +219,6 @@ void check_delivery_retirement(Run&& run, std::string_view refused_operation) {
  CHECK_THROWS_AS(deliver([](rfdetr::PredictionPixels) { throw std::domain_error("delivery failed"); }), std::domain_error);
  CHECK(session.Close() == runtime::kRuntimeSuccess);
  REQUIRE(authority->admission_open());
-
  auto lease = gpu::ReserveTerminalCudaLease(*authority);
  std::weak_ptr<void> retained;
  constexpr auto status = cudaErrorInvalidResourceHandle;
@@ -1086,8 +1086,8 @@ TEST_CASE("prediction delivers bounded ordered images masks and receiver-owned p
  CHECK(poisoned.HasUnsafeCustody());
  CHECK(poisoned.Close() != mmltk::backend::ml::runtime::kRuntimeSuccess);
  CHECK(poisoned.HasUnsafeCustody());
- check_delivery_retirement<rfdetr::PredictionSession>([&](auto& active, const auto& authority, auto completed) {
-  active.Run(request, command, {.source_pixels = true, .completed = [&](const auto&, auto pixels, const auto&) { completed(std::move(pixels)); }, .retirement = authority});
+ check_delivery_retirement<rfdetr::PredictionSession>([&](auto& active, const auto& authority, auto on_completed) {
+  active.Run(request, command, {.source_pixels = true, .completed = [&](const auto&, auto pixels, const auto&) { on_completed(std::move(pixels)); }, .retirement = authority});
  }, "prediction session has unobservable CUDA custody");
 }
 TEST_CASE("prediction output commit reports a destination failure and removes temporary data", "[model][rfdetr][prediction_json]") {
@@ -1702,10 +1702,10 @@ TEST_CASE("compiled prediction batch unwind closes shared source custody without
  enum class Release { Success, Status, DriverException };
  enum class Handoff { None, Rejected, Default, Lane, LaneToDefault, DefaultToLane };
  for (const auto [handoff, failure] : std::array{
-       std::pair{Handoff::None, Release::Success}, std::pair{Handoff::Rejected, Release::Success},
-       std::pair{Handoff::Lane, Release::Success}, std::pair{Handoff::Default, Release::Success},
-       std::pair{Handoff::Default, Release::Status}, std::pair{Handoff::Lane, Release::DriverException},
-       std::pair{Handoff::LaneToDefault, Release::Status}, std::pair{Handoff::DefaultToLane, Release::Success}})
+       std::pair{Handoff::None, Release::Success}, std::pair{Handoff::Rejected, Release::Success}, std::pair{Handoff::Lane, Release::Success}, std::pair{Handoff::Default, Release::Success},
+       std::pair{Handoff::Default, Release::Status}, std::pair{Handoff::Lane, Release::DriverException}, std::pair{Handoff::LaneToDefault, Release::Status},
+       std::pair{Handoff::DefaultToLane, Release::Success}
+      })
   for (const bool explicit_release : {false, true}) {
    CAPTURE(handoff, failure, explicit_release);
    const auto expected_status = failure == Release::Status ? cudaErrorInvalidResourceHandle : failure == Release::DriverException ? cudaErrorUnknown : cudaSuccess;
@@ -1791,7 +1791,7 @@ TEST_CASE("compiled prediction batch unwind closes shared source custody without
     CHECK_FALSE(recorded_consumer.has_value());
    mmltk::frameworks::gpu::test_support::check_terminal_occupancy(*authority, unsafe);
    CHECK(authority->fact().first_failure == expected_status);
-   CHECK(authority->fact().reservations == 1U);         // exact compiled stream still belongs to loader
+   CHECK(authority->fact().reservations == 1U);  // exact compiled stream still belongs to loader
    if (producer_only) {
     data::Batch next;
     REQUIRE(loader->next_batch(next));
@@ -3473,8 +3473,7 @@ TEST_CASE("Native keypoint validation maps classes and named joints in both metr
   CHECK(std::abs(actual.x - reference.x) < .03F);
   CHECK(std::abs(actual.y - reference.y) < .03F);
   CHECK(std::abs(actual.confidence - reference.confidence) < 1e-3F);
-  for (std::size_t channel = 0; channel < reference.precision_cholesky.size(); ++channel)
-   CHECK(std::abs(actual.precision_cholesky[channel] - reference.precision_cholesky[channel]) < 1e-3F);
+  for (std::size_t channel = 0; channel < reference.precision_cholesky.size(); ++channel) CHECK(std::abs(actual.precision_cholesky[channel] - reference.precision_cholesky[channel]) < 1e-3F);
  };
  for (const bool tensorrt : {false, true}) {
   auto artifact = predict;
@@ -3582,9 +3581,10 @@ TEST_CASE("Native keypoint validation maps classes and named joints in both metr
     }
    }
    const auto& reference = baseline.details[index];
-   template for (constexpr auto member : std::define_static_array(std::meta::nonstatic_data_members_of(^^rfdetr::EvaluationMetricDetail, std::meta::access_context::current()))) {
-    CHECK(row.[:member:] == reference.[:member:]);
-   }
+   mmltk::frameworks::reflection::visit_materialized_members<rfdetr::EvaluationMetricDetail>([&]<class Declaration>(const auto& field) {
+    CAPTURE(field.member_name);
+    CHECK(row.*Declaration::pointer == reference.*Declaration::pointer);
+   });
   }
  }
 }

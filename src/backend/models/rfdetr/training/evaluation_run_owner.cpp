@@ -359,7 +359,7 @@ PhaseTiming elapsed_timing(const std::chrono::steady_clock::time_point start, co
 struct CapturedEvalSample {
  struct Rows {
   torch::Tensor boxes, labels, masks, keypoints;
-  template<class Transform>
+  template <class Transform>
   void assign(const Rows& source, Transform&& transform) {
    template for (constexpr auto member : std::define_static_array(std::meta::nonstatic_data_members_of(^^Rows, std::meta::access_context::current()))) {
     if (source.[:member:].defined()) this->[:member:] = transform(source.[:member:]);
@@ -411,7 +411,8 @@ public:
   facts_ = derive_training_validation_facts(options, 0);
   facts_.admitted_capacity = capacity;
   facts_.effective_batch_per_model = facts_.aggregate_round_images = checked_training_product(batch_size_, capacity);
-  if (capacity < static_cast<std::size_t>(options.validation_lanes)) facts_.limitation = capacity == std::max<std::size_t>(1, batches) ? ExecutionLimitation::SourceCapacity : ExecutionLimitation::BackendCapacity;
+  if (capacity < static_cast<std::size_t>(options.validation_lanes))
+   facts_.limitation = capacity == std::max<std::size_t>(1, batches) ? ExecutionLimitation::SourceCapacity : ExecutionLimitation::BackendCapacity;
   compilation_mode_ = options.compilation_mode;
   pool_ = std::make_unique<InferenceLanes>(options.device_id, capacity);
   events_ = std::make_unique<TrainingEventOwner>(options.device_id, capacity);
@@ -496,7 +497,9 @@ TrainingValidationRuntime::TrainingValidationRuntime(const TrainRequest& options
 TrainingValidationRuntime::~TrainingValidationRuntime() { cancel(); }
 void TrainingValidationRuntime::cancel() noexcept {
  if (!impl_) return;
- try { impl_->sample_writer_.Flush(); } catch (...) {}
+ try {
+  impl_->sample_writer_.Flush();
+ } catch (...) {}
  try {
   drain();
  } catch (const mmltk::backend::ml::runtime::CudaOperationError& error) {
@@ -508,9 +511,7 @@ void TrainingValidationRuntime::drain() {
  if (impl_->evaluation_run_) impl_->evaluation_run_->cancel();
  impl_->settle_lanes();
 }
-std::size_t TrainingValidationRuntime::admitted_images() const noexcept {
- return std::min(impl_->evaluation_run_->dataset().image_count(), impl_->loader_->admitted_images());
-}
+std::size_t TrainingValidationRuntime::admitted_images() const noexcept { return std::min(impl_->evaluation_run_->dataset().image_count(), impl_->loader_->admitted_images()); }
 std::size_t TrainingValidationRuntime::lane_capacity() const noexcept { return impl_->pool_->capacity(); }
 ExecutionFacts TrainingValidationRuntime::execution_facts() const { return impl_->facts_; }
 std::size_t TrainingValidationRuntime::admit_lane() { return impl_->active_ = impl_->pool_->Admit(); }
@@ -604,8 +605,8 @@ void TrainingValidationRuntime::finish_pass(EvalSummary summary) {
 std::size_t TrainingValidationRuntime::detection_limit() const noexcept { return impl_->detection_limit().as_size; }
 bool TrainingValidationRuntime::automatic_detection_limit() const noexcept { return impl_->detection_limit().automatic; }
 bool TrainingValidationRuntime::query_count_automatic() const noexcept { return impl_->query_count_automatic(); }
-EvalPassResult evaluate_model(const TrainRequest& options, TrainingValidationRuntime& validation, NativeRfDetrModel& model, EvaluationPurpose purpose, EvaluatedWeights evaluated_weights, std::optional<int> current_epoch, std::optional<std::uint64_t> parameter_version,
- const std::function<void(const PhaseTiming&, std::size_t)>& report_progress) {
+EvalPassResult evaluate_model(const TrainRequest& options, TrainingValidationRuntime& validation, NativeRfDetrModel& model, EvaluationPurpose purpose, EvaluatedWeights evaluated_weights,
+ std::optional<int> current_epoch, std::optional<std::uint64_t> parameter_version, const std::function<void(const PhaseTiming&, std::size_t)>& report_progress) {
  const bool capture_eval_sample = purpose == EvaluationPurpose::ScheduledValidation;
  if (capture_eval_sample && !current_epoch) throw std::logic_error("scheduled validation requires its epoch");
  mmltk::common::logging::ScopedProfile profile_rfdetr_train_eval_total{"rfdetr.train.eval.total"};
@@ -789,7 +790,8 @@ EvalPassResult evaluate_model(const TrainRequest& options, TrainingValidationRun
  while (evaluation_run.pending_lane_count() != 0U) release_forward();
  while (evaluation_run.pending_encoding_count() != 0U) { drain_cpu(); }
  const auto reduced = evaluation_run.progress();
- if (reduced.completed_images != total_images || reduced.submitted_batches != total_batches || reduced.in_flight_batches != 0) throw std::runtime_error("evaluation matched counts differ from the admitted pass");
+ if (reduced.completed_images != total_images || reduced.submitted_batches != total_batches || reduced.in_flight_batches != 0)
+  throw std::runtime_error("evaluation matched counts differ from the admitted pass");
  if (capture_eval_sample) {
   RenderSampleOptions render_options;
   render_options.num_classes = static_cast<int>(model.class_layout()->catalog()->size());

@@ -288,7 +288,8 @@ TEST_CASE("saved requests normalize strided bytes while nested continuation reco
  }
  constexpr auto capacity = mmltk::frameworks::serialization::reflected_maximum_cbor_bytes<r::TrainRequest>();
  for (const auto& invalid :
-  {torch::empty({0}, torch::kUInt8), torch::zeros({1, 1}, torch::kUInt8), torch::zeros({1}, torch::kFloat32), torch::zeros({static_cast<int64_t>(capacity + sizeof("validation_loss") + 2U)}, torch::kUInt8)}) {
+  {torch::empty({0}, torch::kUInt8), torch::zeros({1, 1}, torch::kUInt8), torch::zeros({1}, torch::kFloat32),
+   torch::zeros({static_cast<int64_t>(capacity + sizeof("validation_loss") + 2U)}, torch::kUInt8)}) {
   auto input = corrupted_continuation("training_configuration_cbor", invalid);
   REQUIRE_THROWS_WITH(r::detail::read_training_configuration(input), "invalid checkpoint training configuration");
  }
@@ -581,7 +582,7 @@ TEST_CASE("Continuation donor admission validates every descriptor before changi
  r::TrainingDonorHistory empty_rank(2, 2);
  CHECK(empty_rank.prepare_draw(loader, schedule, {2, 0}, 1, augmentation).empty());
  empty_rank.commit();
- CHECK(empty_rank.state() == std::vector<r::TrainingDonorDescriptor>{{}, {}, accepted[0], accepted[1]});
+ CHECK((empty_rank.state() == std::vector<r::TrainingDonorDescriptor>{{}, {}, accepted[0], accepted[1]}));
  REQUIRE_THROWS_AS(empty_rank.prepare_draw(loader, schedule, {2, 1}, 1, augmentation), std::invalid_argument);
  schedule.draw_keys.clear();
  REQUIRE_THROWS_AS(empty_rank.prepare_draw(loader, schedule, {2, 0}, 1, augmentation), std::invalid_argument);
@@ -972,7 +973,6 @@ TEST_CASE("PE Base and keypoint sessions retain shared independent and averaged 
      request.precision = mmltk::backend::models::rfdetr::ComputePrecision::Float32;
      request.fused_optimizer = request.progress_bar = false;
      request.use_ema = true;
-
      request.freeze_encoder = true;
      request.lane_configuration.mode = mode;
      r::resize_training_models(request.lane_configuration, mode == r::TrainLaneMode::SharedGradients ? 1 : 2, request.recipe, request.seed);

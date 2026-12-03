@@ -4,7 +4,9 @@ use iced::Fill;
 use iced::widget::{column, container, progress_bar};
 
 pub fn fraction(completed: u64, total: u64) -> f32 {
-    if total == 0 { return 0.0; }
+    if total == 0 {
+        return 0.0;
+    }
     (completed.min(total) as f64 / total as f64) as f32
 }
 

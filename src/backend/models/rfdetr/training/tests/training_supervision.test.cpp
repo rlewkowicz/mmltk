@@ -1528,23 +1528,19 @@ void test_all_supervision_routes_execute_fixture_backed_training() {
     const auto& selected = result.selected->artifact;
     switch (purpose) {
      case rfdetr::EvaluationPurpose::ScheduledValidation:
-      REQUIRE(identity == rfdetr::TrainingMetricSource{rfdetr::TrainingRecordScope::Model, result.history.front().model_id,
-       request.use_ema ? rfdetr::EvaluatedWeights::Ema : rfdetr::EvaluatedWeights::Ordinary});
+      REQUIRE(identity ==
+              rfdetr::TrainingMetricSource{rfdetr::TrainingRecordScope::Model, result.history.front().model_id, request.use_ema ? rfdetr::EvaluatedWeights::Ema : rfdetr::EvaluatedWeights::Ordinary});
       break;
-     case rfdetr::EvaluationPurpose::SelectionValidation:
-      REQUIRE(identity == rfdetr::TrainingMetricSource{rfdetr::TrainingRecordScope::Session, 0, rfdetr::EvaluatedWeights::Soup});
-      break;
-     case rfdetr::EvaluationPurpose::FinalTest:
-      REQUIRE(identity == rfdetr::TrainingMetricSource{rfdetr::TrainingRecordScope::SelectedOutput, selected.model_id, selected.weights});
-      break;
+     case rfdetr::EvaluationPurpose::SelectionValidation: REQUIRE(identity == rfdetr::TrainingMetricSource{rfdetr::TrainingRecordScope::Session, 0, rfdetr::EvaluatedWeights::Soup}); break;
+     case rfdetr::EvaluationPurpose::FinalTest: REQUIRE(identity == rfdetr::TrainingMetricSource{rfdetr::TrainingRecordScope::SelectedOutput, selected.model_id, selected.weights}); break;
     }
     REQUIRE_FALSE(progress.val_loss);
     REQUIRE_FALSE(progress.distribution);
     REQUIRE(progress.global_optimizer_step == 0);
     REQUIRE(progress.train_loss == 0);
-    REQUIRE(progress.total_images == fixture.num_images);
+    REQUIRE(std::cmp_equal(progress.total_images, fixture.num_images));
     REQUIRE(progress.completed_images <= progress.total_images);
-    REQUIRE(progress.total_batches == (fixture.num_images + request.val_batch_size - 1) / request.val_batch_size);
+    REQUIRE(std::cmp_equal(progress.total_batches, (fixture.num_images + request.val_batch_size - 1) / request.val_batch_size));
     REQUIRE_FALSE(progress.scalars.total.has_value());
     if (progress.completed_images == 0) {
      pass_started[index] = true;
@@ -1628,7 +1624,6 @@ void test_all_supervision_routes_execute_fixture_backed_training() {
    request.compilation_mode = lanes == 2 ? rfdetr::CompilationMode::kSelective : rfdetr::CompilationMode::kNone;
    request.precision = mmltk::backend::models::rfdetr::ComputePrecision::Float32;
    request.progress_bar = false;
-
    request.recipe.optimizer = route_index == 0 && lanes == 1 ? rfdetr::TrainOptimizerKind::Muon : rfdetr::TrainOptimizerKind::AdamW;
    request.use_ema = route_index == routes.size() - 1 && lanes == 2;
    if ((route_index == 0 && lanes == 1) || request.use_ema) request.test_compiled_path = request.val_compiled_path;
@@ -1791,7 +1786,6 @@ void test_all_supervision_routes_execute_fixture_backed_training() {
     resume_request.output_dir = root / (request.use_ema ? "active-ema-resume" : "active-ordinary-resume");
     resume_request.epochs = 2;
     resume_request.progress_bar = true;
-
     const auto resumed = rfdetr::run_training(resume_request);
     require_selected_evaluation(resume_request, resumed);
     REQUIRE(resumed.history.size() == 1);
@@ -1851,7 +1845,7 @@ void test_all_supervision_routes_execute_fixture_backed_training() {
     const auto& pass = record.progress;
     if (pass.evaluation_purpose != rfdetr::EvaluationPurpose::SelectionValidation) continue;
     REQUIRE(rfdetr::training_metric_source(record) == rfdetr::TrainingMetricSource{rfdetr::TrainingRecordScope::Session, 0, rfdetr::EvaluatedWeights::Soup});
-    REQUIRE(pass.total_images == fixture.num_images);
+    REQUIRE(std::cmp_equal(pass.total_images, fixture.num_images));
     if (pass.completed_images == 0) {
      CHECK(beginnings == finishes);
      CHECK(pass.elapsed_seconds == 0);
@@ -1975,7 +1969,6 @@ void test_all_supervision_routes_execute_fixture_backed_training() {
      request.compilation_mode = rfdetr::CompilationMode::kSelective;
      request.precision = mmltk::backend::models::rfdetr::ComputePrecision::Float32;
      request.progress_bar = false;
-
      request.training_supervision = distributed_route;
      if (route_index < 2) {
       request.lanes = 3;

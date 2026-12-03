@@ -116,7 +116,8 @@ TrainRequest read_training_configuration(torch::serialize::InputArchive& archive
  constexpr auto members = serialization::reflected_cbor_member_count<TrainRequest>();
  static_assert(serialization::wire::head_size(members) == serialization::wire::head_size(members + 1U));
  constexpr auto input_limits = serialization::wire::Limits{
-  .max_bytes = limits.max_bytes + serialization::wire::head_size(retired_field.size()) + retired_field.size() + 1U, .max_items = limits.max_items, .max_depth = limits.max_depth};
+  .max_bytes = limits.max_bytes + serialization::wire::head_size(retired_field.size()) + retired_field.size() + 1U, .max_items = limits.max_items, .max_depth = limits.max_depth
+ };
  configuration = archive_serialization::admit_cbor_tensor(std::move(configuration), input_limits.max_bytes, "invalid checkpoint training configuration");
  const auto bytes_in = std::span(reinterpret_cast<const std::byte*>(configuration.const_data_ptr()), static_cast<std::size_t>(configuration.numel()));
  auto document = serialization::json_from_cbor({bytes_in, {}}, input_limits);

@@ -38,7 +38,8 @@ TrainRequest model_request(TrainRequest value, const TrainingShard& shard) {
 }  // namespace
 struct TrainingModel::Impl final {
  Impl(TrainRequest request, std::size_t index, RuntimeContext& context, std::unique_ptr<mmltk::backend::data::DatasetLoader> data, std::shared_ptr<NativeRfDetrModel> native,
-  const TrainingDataPlan& plan, std::shared_ptr<const TrainingEpochDraws> admitted, DistributedContext group, TrainingPrecision selected_precision, DetectionConfig criterion, std::function<void(std::uint64_t, std::exception_ptr)> report_failure)
+  const TrainingDataPlan& plan, std::shared_ptr<const TrainingEpochDraws> admitted, DistributedContext group, TrainingPrecision selected_precision, DetectionConfig criterion,
+  std::function<void(std::uint64_t, std::exception_ptr)> report_failure)
      : options(model_request(std::move(request), plan.shards().at(index))),
        shard(plan.shards().at(index)),
        runtime(context),
@@ -127,8 +128,10 @@ struct TrainingModel::Impl final {
  bool policy_installed = false;
 };
 TrainingModel::TrainingModel(TrainRequest request, std::size_t index, RuntimeContext& runtime, std::unique_ptr<mmltk::backend::data::DatasetLoader> loader, std::shared_ptr<NativeRfDetrModel> model,
- const TrainingDataPlan& plan, std::shared_ptr<const TrainingEpochDraws> admitted, DistributedContext group, TrainingPrecision precision, DetectionConfig criterion, std::function<void(std::uint64_t, std::exception_ptr)> failure)
-    : impl_(std::make_unique<Impl>(std::move(request), index, runtime, std::move(loader), std::move(model), plan, std::move(admitted), std::move(group), precision, std::move(criterion), std::move(failure))) {}
+ const TrainingDataPlan& plan, std::shared_ptr<const TrainingEpochDraws> admitted, DistributedContext group, TrainingPrecision precision, DetectionConfig criterion,
+ std::function<void(std::uint64_t, std::exception_ptr)> failure)
+    : impl_(std::make_unique<Impl>(
+       std::move(request), index, runtime, std::move(loader), std::move(model), plan, std::move(admitted), std::move(group), precision, std::move(criterion), std::move(failure))) {}
 TrainingModel::~TrainingModel() = default;
 TrainingLanes& TrainingModel::test_lanes() { return *impl_->lanes; }
 void TrainingModel::stage_resume(const DecodedNativeModelState& state, const detail::TrainingContinuation& saved, std::shared_ptr<const TrainingEpochDraws> admitted) {
@@ -302,9 +305,9 @@ std::uint64_t TrainingModel::attempt() {
       if (!p.loader->next_batch(batch)) throw std::runtime_error("global training plan ended before its admitted microbatch");
       checkout.Adopt(std::move(batch));
       if (checkout.batch(*p.loader).num_images != p.rank_slice.count) throw std::runtime_error("rank batch differs from admitted slice");
-      wave.add(p.lanes->enqueue(std::move(checkout), &*ready, p.contributions, p.scaler.enabled() ? p.scaler.current_scale() : 1.0, p.parameter_version, p.detection, p.options.device_id,
-       p.shard.seed, p.epoch, p.distributed.rank, microbatch, p.precision.autocast_dtype != torch::kFloat32, p.precision.autocast_dtype, supervision_route(p.options.training_supervision), p.counts,
-       *p.reducer, lane, current_donors));
+      wave.add(p.lanes->enqueue(std::move(checkout), &*ready, p.contributions, p.scaler.enabled() ? p.scaler.current_scale() : 1.0, p.parameter_version, p.detection, p.options.device_id, p.shard.seed,
+       p.epoch, p.distributed.rank, microbatch, p.precision.autocast_dtype != torch::kFloat32, p.precision.autocast_dtype, supervision_route(p.options.training_supervision), p.counts, *p.reducer,
+       lane, current_donors));
      } else {
       p.counts->publish(lane, 0);
       p.reducer->contribute_empty();

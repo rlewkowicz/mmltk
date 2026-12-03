@@ -284,9 +284,13 @@ impl Component {
     pub(crate) fn source_label(source: &crate::generated::TrainingMetricSource) -> String {
         use crate::generated::TrainingRecordScope;
         match source.scope {
-            TrainingRecordScope::SynchronizedSession => format!("Synchronized · {:?}", source.weights),
+            TrainingRecordScope::SynchronizedSession => {
+                format!("Synchronized · {:?}", source.weights)
+            }
             TrainingRecordScope::Session => format!("Session · {:?}", source.weights),
-            TrainingRecordScope::SelectedOutput | TrainingRecordScope::Model => format!("Model {} · {:?}", source.modelid, source.weights),
+            TrainingRecordScope::SelectedOutput | TrainingRecordScope::Model => {
+                format!("Model {} · {:?}", source.modelid, source.weights)
+            }
         }
     }
     fn source_widths(&self) -> Vec<f32> {

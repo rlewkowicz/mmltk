@@ -23,15 +23,15 @@
 #include "src/frameworks/gpu/cuda/cuda_error.h"
 #include "src/frameworks/gpu/cuda/cuda_priority.h"
 #include "src/frameworks/gpu/cuda/terminal_cuda_retirement_owner.h"
-
 import mmltk.backend.imaging.raster;
-
 namespace mmltk::backend::models::rfdetr {
 using mmltk::frameworks::gpu::ensure_cuda_ok;
 namespace {
 struct PendingEvalSampleWrite {
  explicit PendingEvalSampleWrite(int device) : device_id(device) {}
- void RecordFailure(cudaError_t status) noexcept { if (failure == cudaSuccess) failure = status; }
+ void RecordFailure(cudaError_t status) noexcept {
+  if (failure == cudaSuccess) failure = status;
+ }
  auto owner() noexcept { return mmltk::frameworks::gpu::make_cuda_device_owner<PendingEvalSampleWrite, &PendingEvalSampleWrite::RecordFailure>(this, device_id); }
  int device_id;
  cudaError_t failure = cudaSuccess;
@@ -48,8 +48,8 @@ struct PendingEvalSampleWrite {
 };
 }  // namespace
 struct EvaluationSampleWriter::Impl final {
- Impl(int device, decltype(&cudaStreamSynchronize) synchronize, mmltk::frameworks::gpu::CudaDeviceApi device_api)
-     : pending(std::make_shared<PendingEvalSampleWrite>(device)), synchronize(synchronize), device_api(device_api) {}
+ Impl(int device, decltype(&cudaStreamSynchronize) synchronize_fn, mmltk::frameworks::gpu::CudaDeviceApi api)
+     : pending(std::make_shared<PendingEvalSampleWrite>(device)), synchronize(synchronize_fn), device_api(api) {}
  void Initialize() {
   namespace gpu = mmltk::frameworks::gpu;
   gpu::CudaDeviceScope scope(pending->owner(), device_api);

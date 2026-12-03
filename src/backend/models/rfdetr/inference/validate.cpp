@@ -75,8 +75,9 @@ struct SemanticPredictions final {
 };
 [[nodiscard]] ModelArtifactRequest selected_artifact(const ValidateRequest& request, const ResolvedInferenceArtifact& resolved) { return select_inference_artifact(request, resolved); }
 [[nodiscard]] ValidationBackendResult evaluate_backend(const ValidateRequest& request, const ResolvedInferenceArtifact& artifact,
- const std::shared_ptr<const mmltk::backend::data::CompiledDataset>& source, std::optional<EvaluationDatasetOwner>& dataset, PredictionSession& prediction_session, mmltk::common::concurrency::WorkerPool& workers,
- std::vector<std::optional<AlignmentSample>>* captured_predictions, const runtime::BorrowedCommandStream command_stream, const ValidationDelivery& delivery, std::span<const std::uint32_t> samples) {
+ const std::shared_ptr<const mmltk::backend::data::CompiledDataset>& source, std::optional<EvaluationDatasetOwner>& dataset, PredictionSession& prediction_session,
+ mmltk::common::concurrency::WorkerPool& workers, std::vector<std::optional<AlignmentSample>>* captured_predictions, const runtime::BorrowedCommandStream command_stream,
+ const ValidationDelivery& delivery, std::span<const std::uint32_t> samples) {
  PredictRequest predict;
  static_cast<ModelArtifactRequest&>(predict) = selected_artifact(request, artifact);
  static_cast<InferenceExecutionConfig&>(predict) = request;
@@ -176,8 +177,8 @@ struct SemanticPredictions final {
    }
    ++prediction_index;
   }
-  matches->submit(workers, 1, [&input, dataset_index = record.dataset_index, image_id = static_cast<int>(record.image_id), evaluation_cap, points]
-                               (const EvaluationDatasetOwner& evaluator, std::size_t) {
+  matches->submit(
+   workers, 1, [&input, dataset_index = record.dataset_index, image_id = static_cast<int>(record.image_id), evaluation_cap, points](const EvaluationDatasetOwner& evaluator, std::size_t) {
    return evaluator.match_predictions(dataset_index, {image_id, input.scores.data(), input.labels.data(), input.boxes.data(), input.scores.size()}, {}, evaluation_cap, input.masks, points);
   });
   if (delivery.sample && is_sample(record.dataset_index)) {

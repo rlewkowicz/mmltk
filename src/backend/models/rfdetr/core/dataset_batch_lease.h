@@ -53,15 +53,21 @@ public:
   }
  }
  DatasetBatchLease(DatasetBatchLease&& other) noexcept
-     : retirement_(std::move(other.retirement_)), retirement_lease_(std::move(other.retirement_lease_)), loader_(std::move(other.loader_)),
-       batch_(std::move(other.batch_)), stream_(std::exchange(other.stream_, std::nullopt)), active_(std::exchange(other.active_, false)) {}
+     : retirement_(std::move(other.retirement_)),
+       retirement_lease_(std::move(other.retirement_lease_)),
+       loader_(std::move(other.loader_)),
+       batch_(std::move(other.batch_)),
+       stream_(std::exchange(other.stream_, std::nullopt)),
+       active_(std::exchange(other.active_, false)) {}
  DatasetBatchLease(const DatasetBatchLease&) = delete;
  DatasetBatchLease& operator=(const DatasetBatchLease&) = delete;
  void Release() {
   if (!active_) return;
   try {
-   if (stream_) loader_->release_batch(batch_, reinterpret_cast<void*>(*stream_));
-   else loader_->release_batch(batch_);
+   if (stream_)
+    loader_->release_batch(batch_, reinterpret_cast<void*>(*stream_));
+   else
+    loader_->release_batch(batch_);
   } catch (const mmltk::frameworks::gpu::CudaError& error) {
    Retire(error.status());
    throw mmltk::backend::ml::runtime::CudaOperationError{error.status(), error.what()};

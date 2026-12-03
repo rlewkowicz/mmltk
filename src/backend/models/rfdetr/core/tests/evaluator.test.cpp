@@ -112,8 +112,7 @@ r::EvaluationDatasetOwner::ImageMatches match(const r::EvaluationDatasetOwner& o
   labels.push_back(prediction.class_reference);
   boxes.insert(boxes.end(), prediction.bbox_xyxy.begin(), prediction.bbox_xyxy.end());
  }
- return owner.match_predictions(image, {static_cast<int>(image + 1), scores.data(), labels.data(), boxes.data(), scores.size()}, std::nullopt, cap,
-  encoded);
+ return owner.match_predictions(image, {static_cast<int>(image + 1), scores.data(), labels.data(), boxes.data(), scores.size()}, std::nullopt, cap, encoded);
 }
 const r::EvaluationMetricDetail& row(
  const std::vector<r::EvaluationMetricDetail>& rows, r::EvaluationArea area, std::optional<std::uint32_t> category, r::EvaluationMetricKind kind = r::EvaluationMetricKind::Box) {
@@ -707,9 +706,7 @@ TEST_CASE("Keypoint matching retains crowd missing-joint ignores area filters an
  const auto dataset = data::testsupport::compile_fixture_source(spec);
  r::EvaluationDatasetOwner owner(dataset, r::EvaluationMetricSet::BBoxAndKeypoint);
  std::vector<float> joints(30 * 4);
- const auto set_joints = [&](std::size_t prediction, float first, float second) {
-  std::ranges::copy(std::array{first, first, second, second}, joints.begin() + prediction * 4);
- };
+ const auto set_joints = [&](std::size_t prediction, float first, float second) { std::ranges::copy(std::array{first, first, second, second}, joints.begin() + prediction * 4); };
  std::vector<float> scores(30), boxes(30 * 4);
  std::vector<std::int64_t> labels(30, 1);
  for (std::size_t prediction = 0; prediction < 30; ++prediction) {

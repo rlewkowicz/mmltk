@@ -453,8 +453,9 @@ std::optional<TrainProcessProgress> TrainProcessClient::read_progress() {
    case r::TrainingPhase::Starting: status = "starting"; break;
    case r::TrainingPhase::Train: status = "training"; break;
    case r::TrainingPhase::Validate:
-    status = facts.evaluation_purpose == r::EvaluationPurpose::FinalTest ? "testing selected output" :
-             facts.evaluation_purpose == r::EvaluationPurpose::SelectionValidation ? "evaluating selection candidate" : "validating";
+    status = facts.evaluation_purpose == r::EvaluationPurpose::FinalTest             ? "testing selected output"
+             : facts.evaluation_purpose == r::EvaluationPurpose::SelectionValidation ? "evaluating selection candidate"
+                                                                                     : "validating";
     break;
    case r::TrainingPhase::EpochComplete: status = "epoch complete"; break;
    case r::TrainingPhase::Completed: status = "completed"; break;

@@ -695,8 +695,7 @@ ImageEvaluationMatches CocoDataset::match_staged_predictions(const std::int64_t 
      encode_mask_from_packed_data_into(mask->data + static_cast<std::ptrdiff_t>(index) * mask->prediction_stride, mask->height, mask->width, scratch.staged_masks[index]);
   } else {
    for (const auto& encoded : encoded_masks)
-    if (encoded.height != ground_truth_mask_height_ || encoded.width != ground_truth_mask_width_)
-     throw std::invalid_argument("encoded evaluation masks do not match compiled geometry");
+    if (encoded.height != ground_truth_mask_height_ || encoded.width != ground_truth_mask_width_) throw std::invalid_argument("encoded evaluation masks do not match compiled geometry");
   }
   const auto prediction_mask_at = [&](size_t index) -> const EncodedMask& { return mask ? scratch.staged_masks[index] : encoded_masks[index]; };
   const auto& masks = *ground_truth_masks_;
@@ -1005,9 +1004,7 @@ void EvaluationMatchQueue::submit(mmltk::common::concurrency::WorkerPool& pool, 
     receipt.matches[index] = reader(dataset_, index);
    }));
   }
- } catch (...) {
-  std::rethrow_exception(receipt.join(std::current_exception()));
- }
+ } catch (...) { std::rethrow_exception(receipt.join(std::current_exception())); }
  ++pending_;
  images_ += images;
 }

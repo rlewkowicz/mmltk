@@ -545,7 +545,8 @@ TrainRunResult TrainingRuntimeOwner::Impl::run() {
     native->configure_supervision_timing(SupervisionTimingSetup{mmltk::backend::ml::cuda::cuda_device(options.device_id), admitted_microbatches, mmltk::common::logging::profile_enabled()});
     auto loader_config = make_loader_config_for(options.train_compiled_path, std::max<std::size_t>(1, local_batch_size), options.prefetch_factor, true);
     auto loader = index == 0 ? std::move(admission_loader) : std::make_unique<mmltk::backend::data::DatasetLoader>(loader_config);
-    models.push_back(std::make_unique<TrainingModel>(options, index, train_runtime, std::move(loader), std::move(native), data_plan, schedules[index], distributed, precision, detection, report_failure));
+    models.push_back(
+     std::make_unique<TrainingModel>(options, index, train_runtime, std::move(loader), std::move(native), data_plan, schedules[index], distributed, precision, detection, report_failure));
     if (resumed) {
      const auto& saved = resumed->continuation(index);
      models.back()->stage_resume(resumed->model(index), saved, admit_schedule(index, saved.values.epoch));
@@ -857,13 +858,15 @@ TrainRunResult TrainingRuntimeOwner::Impl::run() {
      candidates.push_back({model->best()->artifact, coefficient, model->best()->admission});
     }
     const auto evaluate_deployment = [&](TrainingValidationRuntime& runtime, EvaluationPurpose purpose, TrainingMetricSource source, const std::filesystem::path& path) {
-     return evaluate_pass(runtime, purpose, source, [&](const auto& report) {
+     return evaluate_pass(runtime, purpose, source,
+      [&](const auto& report) {
       NativeRfDetrModel candidate(deployment_config, artifacts.class_layout);
       candidate.to(mmltk::backend::ml::cuda::cuda_device(options.device_id));
       load_model_weights(candidate, path, false);
       candidate.optimize_for_inference(checked_inference_batch_size(val_batch_size), false, options.compilation_mode);
       return evaluate_model(options, runtime, candidate, purpose, source.weights, std::nullopt, std::nullopt, report);
-     }).summary;
+     })
+      .summary;
     };
     const auto evaluate_native = [&](const std::filesystem::path& path) {
      return evaluate_deployment(*validation, EvaluationPurpose::SelectionValidation, {TrainingRecordScope::Session, 0, EvaluatedWeights::Soup}, path);

@@ -173,8 +173,7 @@ struct TrainingMetricSource final {
  bool operator==(const TrainingMetricSource&) const = default;
 };
 MMLTK_REFLECT_FIELDS(TrainingMetricSource)
-using TrainingMetricSourceRelation = frameworks::reflection::StaticMemberRelation<
- TrainingRecord, TrainingMetricSource, frameworks::reflection::field_declarations<TrainingMetricSource>().size(),
+using TrainingMetricSourceRelation = frameworks::reflection::StaticMemberRelation<TrainingRecord, TrainingMetricSource, frameworks::reflection::field_declarations<TrainingMetricSource>().size(),
  frameworks::reflection::MemberRelationEntry<frameworks::reflection::member_path<&TrainingRecord::progress, &TrainingMetricProgress::scope>, &TrainingMetricSource::scope>,
  frameworks::reflection::MemberRelationEntry<frameworks::reflection::member_path<&TrainingRecord::progress, &TrainingMetricProgress::model_id>, &TrainingMetricSource::model_id>,
  frameworks::reflection::MemberRelationEntry<&TrainingRecord::evaluated_weights, &TrainingMetricSource::weights>>;

@@ -31,9 +31,7 @@ std::optional<TrainingProgressDocument> decode_training_progress_document_json(s
  nlohmann::json document;
  try {
   document = serial::parse_bounded_json(text, limits);
- } catch (const nlohmann::json::parse_error&) {
-  return std::nullopt;
- }
+ } catch (const nlohmann::json::parse_error&) { return std::nullopt; }
  if (!document.is_object()) return std::nullopt;
  migrate_attempt_configuration(document.at("record"));
  return serial::decode_reflected_json<TrainingProgressDocument>(document.dump(), limits);
@@ -121,9 +119,9 @@ void validate_training_progress_document(const TrainingProgressDocument& documen
          current.progress.session_id == current.run_id && document.sources.catalog == catalog);
  if (const auto purpose = current.progress.evaluation_purpose) {
   const auto& pass = current.progress;
-  require(pass.phase == TrainingPhase::Validate && (current.role == TrainingRecordRole::Live || current.role == TrainingRecordRole::Boundary) &&
-          !pass.val_loss && !pass.distribution && !pass.scalars.total && pass.completed_batches >= 0 && pass.total_batches >= 0 &&
-          (!pass.total_batches || pass.completed_batches <= pass.total_batches) && (!pass.total_images || pass.completed_images <= pass.total_images));
+  require(pass.phase == TrainingPhase::Validate && (current.role == TrainingRecordRole::Live || current.role == TrainingRecordRole::Boundary) && !pass.val_loss && !pass.distribution &&
+          !pass.scalars.total && pass.completed_batches >= 0 && pass.total_batches >= 0 && (!pass.total_batches || pass.completed_batches <= pass.total_batches) &&
+          (!pass.total_images || pass.completed_images <= pass.total_images));
   const auto source = training_metric_source(current);
   switch (*purpose) {
    case EvaluationPurpose::ScheduledValidation: require(std::ranges::find(catalog.available, source) != catalog.available.end()); break;

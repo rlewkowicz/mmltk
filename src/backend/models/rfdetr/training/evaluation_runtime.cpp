@@ -28,6 +28,7 @@
 #include <stdexcept>
 #include <string>
 #include <unordered_map>
+#include <utility>
 #include <vector>
 #include "src/backend/models/rfdetr/core/detection_types.h"
 #include "src/backend/models/rfdetr/core/keypoint_layout.h"
@@ -195,9 +196,8 @@ PredictionBufferLease PredictionBufferSlotPool::acquire() {
 }
 void PinnedPredictionBuffers::settle_copy(cudaStream_t partial_stream) noexcept {
  if (settlement_failure != cudaSuccess) return;
- mmltk::frameworks::gpu::CudaDeviceScope scope(mmltk::frameworks::gpu::CudaDeviceOwner{
-  event_device_id, this, [](void* context, cudaError_t status) noexcept { static_cast<PinnedPredictionBuffers*>(context)->settlement_failure = status; }
- });
+ mmltk::frameworks::gpu::CudaDeviceScope scope(
+  mmltk::frameworks::gpu::CudaDeviceOwner{event_device_id, this, [](void* context, cudaError_t status) noexcept { static_cast<PinnedPredictionBuffers*>(context)->settlement_failure = status; }});
  const auto status = scope ? (partial_stream ? settlement.stream(partial_stream) : settlement.event(ready_event)) : scope.status();
  settlement_failure = scope.FinalizeStatus(status);
 }
@@ -226,8 +226,10 @@ void PredictionBufferSlotPool::release(size_t slot_index) noexcept {
    free_slots_.push_back(slot_index);
   }
  }
- if (status == cudaSuccess) cv_.notify_one();
- else cv_.notify_all();
+ if (status == cudaSuccess)
+  cv_.notify_one();
+ else
+  cv_.notify_all();
 }
 PinnedPredictionBuffers::~PinnedPredictionBuffers() {
  if (ready_event != nullptr) {
@@ -275,8 +277,8 @@ void PinnedPredictionBuffers::ensure_ready_event(int device_id) {
 }
 torch::Tensor PinnedPredictionBuffers::stage_keypoint_xy(const torch::Tensor& source, std::int64_t batch_count, std::int64_t prediction_count) {
  if (!source.defined() || source.dim() != 4 || source.size(0) < batch_count || source.size(1) != prediction_count ||
-     source.size(2) > mmltk::backend::data::catalog::kKeypointsPerClassCapacity || source.size(3) != KeypointPredictionPacket::size ||
-     !source.is_cuda() || source.get_device() != event_device_id || !source.is_floating_point())
+     std::cmp_greater(source.size(2), mmltk::backend::data::catalog::kKeypointsPerClassCapacity) || source.size(3) != KeypointPredictionPacket::size || !source.is_cuda() ||
+     source.get_device() != event_device_id || !source.is_floating_point())
   throw std::invalid_argument("invalid keypoint staging extent");
  static_cast<void>(checked_prediction_extent(source.numel(), source.element_size(), kMaximumPredictionTensorBytes));
  constexpr auto x = KeypointPredictionPacket::index<^^KeypointPrediction::x>();
@@ -464,9 +466,7 @@ void enqueue_prediction_batch_matching(EvaluationMatchQueue& matches, mmltk::com
   profile->mask_transferred_bytes += mask_bytes;
  }
  auto batch = std::make_shared<StagedPredictionBatch>(std::move(staged));
- matches.submit(workers, batch->images.size(), [batch, profile](const EvaluationDatasetOwner& dataset, std::size_t image) {
-  return match_staged_prediction_image(*batch, image, profile, dataset);
- });
+ matches.submit(workers, batch->images.size(), [batch, profile](const EvaluationDatasetOwner& dataset, std::size_t image) { return match_staged_prediction_image(*batch, image, profile, dataset); });
 }
 void prepare_prediction_batch_metadata(std::vector<PredictionBatchMetadata>& metadata, const mmltk::backend::data::Batch& batch) {
  if (!batch.source || (batch.num_images && !batch.image_indices)) throw std::invalid_argument("prediction batch lacks its compiled index");

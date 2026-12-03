@@ -1540,11 +1540,10 @@ void exercise_prepared_training(const DistributedContext& distributed, int devic
    };
    if (backward_gate && !grouped) install_backward_hold(*native);
    if (precision.autocast_dtype == at::kHalf)
-    static_cast<void>(native->named_parameters(true)["backbone.0.projector.stages.0.0.cv1.conv.weight"].register_hook([&](const torch::Tensor& gradient) {
-     return inject_overflow.load() ? torch::full_like(gradient, std::numeric_limits<double>::infinity()) : gradient;
-    }));
-   auto owner = std::make_unique<TrainingModel>(
-    request, 0, runtime, std::make_unique<data::DatasetLoader>(loader_config, nullptr, record_consumer), native, plan, draws, distributed, precision, detection, [&](std::uint64_t, std::exception_ptr error) {
+    static_cast<void>(native->named_parameters(true)["backbone.0.projector.stages.0.0.cv1.conv.weight"].register_hook(
+     [&](const torch::Tensor& gradient) { return inject_overflow.load() ? torch::full_like(gradient, std::numeric_limits<double>::infinity()) : gradient; }));
+   auto owner = std::make_unique<TrainingModel>(request, 0, runtime, std::make_unique<data::DatasetLoader>(loader_config, nullptr, record_consumer), native, plan, draws, distributed, precision,
+    detection, [&](std::uint64_t, std::exception_ptr error) {
     ++failures;
     if (observe_failure) observe_failure(error);
     if (signal) signal->fail(error);
@@ -1576,9 +1575,7 @@ void exercise_prepared_training(const DistributedContext& distributed, int devic
   };
   std::vector<TrainingScheduleState> clocks;
   std::vector<double> losses;
-  const auto rng_state = [&] {
-   return std::pair{at::detail::getDefaultCPUGenerator().get_state(), at::cuda::detail::getDefaultCUDAGenerator(device).get_state()};
-  };
+  const auto rng_state = [&] { return std::pair{at::detail::getDefaultCPUGenerator().get_state(), at::cuda::detail::getDefaultCUDAGenerator(tc::checked_device_index(device)).get_state()}; };
   std::vector<std::pair<torch::Tensor, torch::Tensor>> random;
   detail::TrainingContinuationValues admitted;
   std::vector<NormalizedModelStateEntry> expected;
@@ -1867,7 +1864,8 @@ void exercise_prepared_training(const DistributedContext& distributed, int devic
     require(saved.ema_completed_updates == 2 && saved.grad_scaler_scale < GradScaler::kInitialScale, "overflow lost the EMA or scaler decision");
     if (control) {
      require(saved.data == control->data && saved.schedule == control->schedule && saved.grad_scaler_scale == control->grad_scaler_scale &&
-              saved.grad_scaler_growth_tracker == control->grad_scaler_growth_tracker, "lookahead changed overflow continuation");
+              saved.grad_scaler_growth_tracker == control->grad_scaler_growth_tracker,
+      "lookahead changed overflow continuation");
      equal_training_state(host_training_state(*owner), control_weights, "overflow successor", absolute_roundoff);
     } else {
      control = saved;

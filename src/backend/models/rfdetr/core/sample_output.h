@@ -8,7 +8,9 @@
 #include "src/backend/data/catalog/class_catalog.h"
 #include "src/frameworks/gpu/cuda/cuda_device_scope.h"
 namespace mmltk::backend::models::rfdetr {
-namespace testsupport { struct EvaluationSampleTestAccess; }
+namespace testsupport {
+struct EvaluationSampleTestAccess;
+}
 struct RenderSampleOptions final {
  std::filesystem::path output_path;
  int num_classes = 6;

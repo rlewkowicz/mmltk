@@ -27,8 +27,7 @@ std::array<float, 3> keypoint_covariance(const PredictedKeypoint& point) {
 double keypoint_oks(const KeypointPredictionView& predictions, std::size_t prediction, std::span<const mmltk::backend::data::PackedKeypoint> target, std::span<const double> sigmas,
  const std::array<float, 4>& box, double area, const std::array<double, 2>& scale) {
  constexpr auto extent_error = "OKS joint schema/extent differs";
- if (prediction >= kMaximumPredictionCandidates || target.size() != sigmas.size() || target.size() > predictions.joint_capacity)
-  throw std::invalid_argument(extent_error);
+ if (prediction >= kMaximumPredictionCandidates || target.size() != sigmas.size() || target.size() > predictions.joint_capacity) throw std::invalid_argument(extent_error);
  predictions.validate(prediction + 1, extent_error);
  const bool annotated = std::ranges::any_of(target, [](const auto& joint) { return joint.visibility != mmltk::backend::data::catalog::KeypointVisibility::Unannotated; });
  const double width = box[2] - box[0], height = box[3] - box[1];

@@ -27,7 +27,7 @@ namespace mmltk::backend::data {
 struct Batch;
 class DatasetLoader;
 struct DatasetIndexSchedule;
-}
+}  // namespace mmltk::backend::data
 namespace mmltk::frameworks::gpu {
 class DeviceContext;
 }
@@ -95,16 +95,16 @@ public:
  // the next admission, never to the optimizer attempt currently completing.
  // The committed wave is already dispatched. Only its destination lane must
  // release host input scratch. The worker never checks out future pixels.
- void prepare_next(
-  std::size_t lane_index, TrainingDonorHistory&, std::shared_ptr<const mmltk::backend::data::DatasetIndexSchedule>, TrainingRankSlice, std::uint64_t seed, int epoch, int rank, std::uint64_t microbatch, bool include_masks);
+ void prepare_next(std::size_t lane_index, TrainingDonorHistory&, std::shared_ptr<const mmltk::backend::data::DatasetIndexSchedule>, TrainingRankSlice, std::uint64_t seed, int epoch, int rank,
+  std::uint64_t microbatch, bool include_masks);
  void await_preparation();
  [[nodiscard]] bool has_prepared() const noexcept;
  void discard_prepared();
  // CLEANUP-IGNORE: This API declaration repeats its out-of-line definition's parameter types, not implementation.
- std::future<TrainLaneResult> enqueue(DatasetBatchLease checkout,
-  const mmltk::backend::ml::cuda::CudaEventPool::Lease* params_ready, std::size_t admitted_microbatches, double gradient_scale, size_t parameter_version, const DetectionConfig& detection_config,
-  int device_id, std::uint64_t seed, int epoch, int rank, std::uint64_t augmentation_sequence, bool amp_enabled, at::ScalarType autocast_dtype, TrainingSupervisionRoute route,
-  std::shared_ptr<TrainingTargetCounts> normalizer, TrainingGradientReducer& reducer, std::size_t lane_index, std::span<const TrainingDonorDescriptor> donors);
+ std::future<TrainLaneResult> enqueue(DatasetBatchLease checkout, const mmltk::backend::ml::cuda::CudaEventPool::Lease* params_ready, std::size_t admitted_microbatches, double gradient_scale,
+  size_t parameter_version, const DetectionConfig& detection_config, int device_id, std::uint64_t seed, int epoch, int rank, std::uint64_t augmentation_sequence, bool amp_enabled,
+  at::ScalarType autocast_dtype, TrainingSupervisionRoute route, std::shared_ptr<TrainingTargetCounts> normalizer, TrainingGradientReducer& reducer, std::size_t lane_index,
+  std::span<const TrainingDonorDescriptor> donors);
  void settle(TrainLaneResult&, int device_id);
  [[nodiscard]] std::vector<std::vector<torch::Tensor>> gradient_leaves() const;
  void reconfigure(NativeRfDetrModel&, const std::vector<std::string>& active_names, const GpuAugmentationConfig&, int batch_size, CompilationMode);

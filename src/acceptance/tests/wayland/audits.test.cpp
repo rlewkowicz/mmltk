@@ -764,11 +764,15 @@ TEST_CASE("training progress joins native pass and measured bar across themes an
  for (unsigned index = 0; index < captures.size(); ++index) {
   const bool val = index % 2 != 0;
   const unsigned width = index >= 6 ? 200 : 400, completed = val ? 6 : 4, total = val ? 8 : 16;
-  nlohmann::json facts{{"case", index}, {"saved", index == 2 || index == 3}, {"phase", val ? "Validate" : "Train"}, {"purpose", val ? "ScheduledValidation" : "None"}, {"weights", val ? "Ema" : "Ordinary"},
-                       {"scope", "Model"}, {"model", 0}, {"generation", 1}, {"sequence", val ? 9 : 3}, {"dark", index >= 4}, {"width", width}, {"height", 30}};
+  nlohmann::json facts{
+   {"case", index}, {"saved", index == 2 || index == 3}, {"phase", val ? "Validate" : "Train"}, {"purpose", val ? "ScheduledValidation" : "None"}, {"weights", val ? "Ema" : "Ordinary"},
+   {"scope", "Model"}, {"model", 0}, {"generation", 1}, {"sequence", val ? 9 : 3}, {"dark", index >= 4}, {"width", width}, {"height", 30}
+  };
   auto& capture = captures[index];
-  capture = {{"event", "integration.workflow.progress"}, {"control", "train.progress.bar"}, {"detail", facts.dump()},
-             {"a", completed}, {"b", static_cast<int>(total)}, {"c", width}, {"d", width * completed / total}};
+  capture = {
+   {"event", "integration.workflow.progress"}, {"control", "train.progress.bar"}, {"detail", facts.dump()}, {"a", completed}, {"b", static_cast<int>(total)}, {"c", width},
+   {"d", width * completed / total}
+  };
   if (val) {
    for (const auto* field : {"a", "b", "c", "d"}) capture[field] = capture[field].dump();
   }
@@ -810,7 +814,6 @@ TEST_CASE("training progress joins native pass and measured bar across themes an
   CHECK_FALSE(audit.training_progress_complete());
  }
 }
-
 TEST_CASE("workflow deadlines advance only for new native progress in the waiting step", "[workspace][audit]") {
  BrowserAudit audit;
  audit.consume({{"event", "integration.phase_progress"}, {"control", "work"}, {"detail", "Workflows(Trained)"}});
