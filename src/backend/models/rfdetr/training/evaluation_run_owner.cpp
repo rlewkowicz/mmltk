@@ -553,7 +553,7 @@ void TrainingValidationRuntime::record_preprocess_consumer(cudaStream_t stream) 
 RuntimeContext& TrainingValidationRuntime::runtime() { return impl_->runtime(); }
 size_t TrainingValidationRuntime::batch_size() const { return impl_->batch_size(); }
 mmltk::backend::data::DatasetLoader& TrainingValidationRuntime::loader() { return impl_->loader(); }
-DatasetBatchLease TrainingValidationRuntime::loader_checkout() { return {impl_->loader_, std::nullopt, impl_->checkout_retirement_}; }
+DatasetBatchLease TrainingValidationRuntime::loader_checkout() { return {impl_->loader_, impl_->checkout_retirement_}; }
 bool TrainingValidationRuntime::amp_enabled() const noexcept { return impl_->amp_enabled(); }
 at::ScalarType TrainingValidationRuntime::inference_dtype() const noexcept { return impl_->inference_dtype(); }
 torch::Tensor TrainingValidationRuntime::nested_mask() const { return impl_->nested_mask(); }

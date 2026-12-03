@@ -54,6 +54,7 @@
 #include <array>
 #include <limits>
 #include <numeric>
+#include <optional>
 #include <atomic>
 #include <cmath>
 #include <algorithm>
@@ -63,6 +64,7 @@
 #include <meta>
 #include <cstdint>
 #include <stop_token>
+#include <stdexcept>
 #include <utility>
 #include <vector>
 #include <filesystem>
@@ -106,10 +108,38 @@ struct FirstLaneSourceFence {
  }
 };
 thread_local FirstLaneSourceFence* FirstLaneSourceFence::active{};
+thread_local std::optional<cudaStream_t> rejected_batch_handoff;
+struct CloseContextFault {
+ bool capture{};
+ unsigned restore_call{}, restores{};
+ bool injected{};
+ static thread_local CloseContextFault* active;
+};
+thread_local CloseContextFault* CloseContextFault::active{};
 }  // namespace
+extern "C" CUresult __real_cuCtxGetCurrent(CUcontext*);
+extern "C" CUresult __real_cuCtxSetCurrent(CUcontext);
+extern "C" CUresult __wrap_cuCtxGetCurrent(CUcontext* context) {
+ auto* fault = CloseContextFault::active;
+ if (fault && fault->capture && !std::exchange(fault->injected, true)) return CUDA_ERROR_DEINITIALIZED;
+ return __real_cuCtxGetCurrent(context);
+}
+extern "C" CUresult __wrap_cuCtxSetCurrent(CUcontext context) {
+ auto* fault = CloseContextFault::active;
+ if (fault && ++fault->restores == fault->restore_call && !std::exchange(fault->injected, true)) return CUDA_ERROR_DEINITIALIZED;
+ return __real_cuCtxSetCurrent(context);
+}
 extern "C" cudaError_t __real_cudaEventCreateWithFlags(cudaEvent_t*, unsigned);
 extern "C" cudaError_t __real_cudaEventSynchronize(cudaEvent_t);
 extern "C" cudaError_t __real_cudaStreamSynchronize(cudaStream_t);
+extern "C" cudaError_t __real_cudaStreamWaitEvent(cudaStream_t, cudaEvent_t, unsigned);
+extern "C" cudaError_t __wrap_cudaStreamWaitEvent(cudaStream_t stream, cudaEvent_t event, unsigned flags) {
+ if (rejected_batch_handoff == stream) {
+  rejected_batch_handoff.reset();
+  return cudaErrorInvalidResourceHandle;
+ }
+ return __real_cudaStreamWaitEvent(stream, event, flags);
+}
 extern "C" cudaError_t __wrap_cudaEventCreateWithFlags(cudaEvent_t* event, unsigned flags) {
  auto* fault = NativeInstallationFault::active;
  if (fault && !fault->injected && flags == cudaEventDisableTiming) {
@@ -165,6 +195,115 @@ void check_compiled_prediction_pixels(const rfdetr::PredictionPixels& pixels, co
  REQUIRE(cudaMemcpyAsync(actual.data(), pixels.chw, bytes, cudaMemcpyDeviceToHost, lane) == cudaSuccess);
  REQUIRE(cudaStreamSynchronize(lane) == cudaSuccess);
  CHECK(std::ranges::equal(actual, std::span(source.image_pixels(slot), actual.size())));
+}
+template <class Run>
+void check_cuda_operation(Run&& run, cudaError_t status, std::string_view operation) {
+ try {
+  run();
+  FAIL("failed CUDA operation returned successfully");
+ } catch (const mmltk::backend::ml::runtime::CudaOperationError& error) {
+  CHECK(error.status() == status);
+  CHECK(std::string_view(error.what()) == mmltk::backend::ml::runtime::CudaOperationError(status, operation).what());
+ }
+}
+template <class Session, class Run>
+void check_delivery_retirement(Run&& run, std::string_view refused_operation) {
+ namespace gpu = mmltk::frameworks::gpu;
+ namespace runtime = mmltk::backend::ml::runtime;
+ auto authority = std::make_shared<gpu::TerminalCudaRetirementOwner>(16);
+ Session session;
+ const auto deliver = [&](auto completed) { run(session, authority, completed); };
+ CHECK_THROWS_AS(deliver([](rfdetr::PredictionPixels) { throw std::domain_error("delivery failed"); }), std::domain_error);
+ CHECK(session.Close() == runtime::kRuntimeSuccess);
+ REQUIRE(authority->admission_open());
+
+ auto lease = gpu::ReserveTerminalCudaLease(*authority);
+ std::weak_ptr<void> retained;
+ constexpr auto status = cudaErrorInvalidResourceHandle;
+ constexpr auto operation = "source consumer completion";
+ check_cuda_operation([&] {
+  deliver([&](rfdetr::PredictionPixels pixels) {
+   REQUIRE(pixels.custody);
+   retained = pixels.custody;
+   std::move(lease).Install(gpu::TerminalCudaCustody::Share(std::move(pixels.custody)), status);
+   throw runtime::CudaOperationError{status, operation};
+  });
+ }, status, operation);
+ REQUIRE_FALSE(retained.expired());
+ CHECK(authority->fact().first_failure == status);
+ for (unsigned attempt = 0; attempt < 2; ++attempt) {
+  check_cuda_operation([&] { deliver([](rfdetr::PredictionPixels) { FAIL("terminal session delivered another image"); }); }, status, refused_operation);
+  CHECK(session.Close() == status);
+ }
+ CHECK_FALSE(retained.expired());
+ // Measure the final restoration of this exact Close path; nested resource scopes
+ // finish first. Arm only during Close, and fail only that final driver call.
+ unsigned final_restore = 0;
+ for (const unsigned mode : {0U, 1U, 2U}) {
+  Session closing;
+  auto close_authority = std::make_shared<gpu::TerminalCudaRetirementOwner>(16);
+  run(closing, close_authority, [](auto) {});
+  CUcontext caller{};
+  REQUIRE(cuCtxGetCurrent(&caller) == CUDA_SUCCESS);
+  REQUIRE(cudaDeviceSynchronize() == cudaSuccess);
+  CloseContextFault fault{.capture = mode == 1U, .restore_call = mode == 2U ? final_restore : 0U};
+  const mmltk::testsupport::ScopedTestCleanup restore{[&] {
+   CloseContextFault::active = nullptr;
+   static_cast<void>(cuCtxSetCurrent(caller));
+  }};
+  CloseContextFault::active = &fault;
+  const auto closed = closing.Close();
+  CloseContextFault::active = nullptr;
+  REQUIRE(cuCtxSetCurrent(caller) == CUDA_SUCCESS);
+  if (mode == 0U) {
+   REQUIRE(closed == runtime::kRuntimeSuccess);
+   REQUIRE(fault.restores > 0U);
+   final_restore = fault.restores;
+  } else {
+   REQUIRE(fault.injected);
+   if (mode == 2U) CHECK(fault.restores == final_restore);
+   const auto driver_status = static_cast<cudaError_t>(CUDA_ERROR_DEINITIALIZED);
+   CHECK(closed == driver_status);
+   CHECK(close_authority->fact().first_failure == driver_status);
+   for (unsigned attempt = 0; attempt < 2; ++attempt) {
+    CHECK(closing.Close() == driver_status);
+    check_cuda_operation([&] { run(closing, close_authority, [](auto) { FAIL("terminal session delivered another image"); }); }, driver_status, refused_operation);
+   }
+  }
+ }
+ for (const bool recorded : {false, true})
+  for (const auto drain_status : {status, cudaErrorInvalidValue}) {
+   auto drain_authority = std::make_shared<gpu::TerminalCudaRetirementOwner>(16);
+   auto source_lease = gpu::ReserveTerminalCudaLease(*drain_authority);
+   Session draining;
+   std::weak_ptr<void> source;
+   NativeInstallationFault fault{};
+   const mmltk::testsupport::ScopedTestCleanup clear{[] { NativeInstallationFault::active = nullptr; }};
+   check_cuda_operation([&] {
+    run(draining, drain_authority, [&](rfdetr::PredictionPixels pixels) {
+     REQUIRE(pixels.custody);
+     if (recorded) {
+      source = pixels.custody;
+      std::move(source_lease).Install(gpu::TerminalCudaCustody::Share(std::move(pixels.custody)), status);
+     }
+     fault.stream = reinterpret_cast<cudaStream_t>(pixels.stream);
+     REQUIRE(cudaStreamSynchronize(fault.stream) == cudaSuccess);
+     fault.settle = drain_status;
+     fault.injected = true;
+     NativeInstallationFault::active = &fault;
+     throw runtime::CudaOperationError{status, operation};
+    });
+   }, drain_status, "prediction exceptional retirement");
+   NativeInstallationFault::active = nullptr;
+   CHECK(fault.synchronizations > 0U);
+   const auto first = recorded ? status : drain_status;
+   CHECK(drain_authority->fact().first_failure == first);
+   for (unsigned attempt = 0; attempt < 2; ++attempt) {
+    check_cuda_operation([&] { run(draining, drain_authority, [](auto) { FAIL("terminal session delivered another image"); }); }, first, refused_operation);
+    CHECK(draining.Close() == first);
+   }
+   if (recorded) CHECK_FALSE(source.expired());
+  }
 }
 rfdetr::DecodedNativeModelState native_checkpoint(std::vector<rfdetr::NormalizedModelStateEntry> entries, const rfdetr::NativeRfDetrConfig& config, const rfdetr::ModelClassLayout& layout) {
  rfdetr::DecodedNativeModelState checkpoint(std::move(entries));
@@ -945,6 +1084,9 @@ TEST_CASE("prediction delivers bounded ordered images masks and receiver-owned p
  CHECK(poisoned.HasUnsafeCustody());
  CHECK(poisoned.Close() != mmltk::backend::ml::runtime::kRuntimeSuccess);
  CHECK(poisoned.HasUnsafeCustody());
+ check_delivery_retirement<rfdetr::PredictionSession>([&](auto& active, const auto& authority, auto completed) {
+  active.Run(request, command, {.source_pixels = true, .completed = [&](const auto&, auto pixels, const auto&) { completed(std::move(pixels)); }, .retirement = authority});
+ }, "prediction session has unobservable CUDA custody");
 }
 TEST_CASE("prediction output commit reports a destination failure and removes temporary data", "[model][rfdetr][prediction_json]") {
  const auto root = std::filesystem::temp_directory_path() / ("prediction-output-failure-" + std::to_string(::getpid()));
@@ -1140,6 +1282,32 @@ TEST_CASE("prediction close releases batch counts and readbacks while borrowed t
  }
  CHECK(retirement->admission_open() == (failure == 0));
  if (failure != 0) CHECK_THROWS(session.Run(request, stream, delivery));
+}
+TEST_CASE("prediction exceptional close reports failed lane settlement", "[model][rfdetr][prediction][gpu][custody]") {
+ namespace gpu = mmltk::frameworks::gpu;
+ namespace runtime = mmltk::backend::ml::runtime;
+ const mmltk::testsupport::ScopedTempDir root("prediction-exceptional-close");
+ const auto request = rfdetr::test_support::prediction_image_fixture(root.path());
+ const PredictionStream stream{true};
+ const runtime::BorrowedCommandStream command{reinterpret_cast<std::uintptr_t>(stream.get()), true};
+ static thread_local bool reject_unregister = false;
+ const mmltk::testsupport::ScopedTestCleanup clear{[] { reject_unregister = false; }};
+ gpu::PinnedHostBuffer::Operations operations;
+ operations.unregister = [](void*, void* address) { return reject_unregister ? CUDA_ERROR_INVALID_HANDLE : cuMemHostUnregister(address); };
+ auto authority = std::make_shared<gpu::TerminalCudaRetirementOwner>(16);
+ rfdetr::PredictionSession session;
+ constexpr auto status = cudaErrorInvalidResourceHandle;
+ check_cuda_operation([&] {
+  session.Run(request, command, {.source_pixels = true, .completed = [&](const auto&, auto, const auto&) {
+   reject_unregister = true;
+   // Even an identical status is a different cause when unregister fails for the first time in Close.
+   throw runtime::CudaOperationError{status, "delivery callback"};
+  }, .retirement = authority, .registered_host_operations = operations});
+ }, status, "prediction exceptional retirement");
+ CHECK(authority->fact().first_failure == status);
+ CHECK(session.HasUnsafeCustody());
+ CHECK(session.Close() == status);
+ CHECK(session.Close() == status);
 }
 TEST_CASE("RF artifact startup cancellation keeps its pre-runtime stage and existing cancellation contract", "[model][rfdetr][runtime][cancellation]") {
  std::stop_source stop;
@@ -1530,19 +1698,32 @@ TEST_CASE("compiled prediction batch unwind closes shared source custody without
   .loading = data::data_loading_options(true)
  };
  enum class Release { Success, Status, DriverException };
- for (const auto failure : {Release::Success, Release::Status, Release::DriverException})
+ enum class Handoff { None, Rejected, Default, Lane };
+ for (const auto [handoff, failure] : std::array{
+       std::pair{Handoff::None, Release::Success}, std::pair{Handoff::Rejected, Release::Success},
+       std::pair{Handoff::Lane, Release::Success}, std::pair{Handoff::Default, Release::Success},
+       std::pair{Handoff::Default, Release::Status}, std::pair{Handoff::Lane, Release::DriverException}})
   for (const bool explicit_release : {false, true}) {
-   const bool unsafe = failure != Release::Success;
+   CAPTURE(handoff, failure, explicit_release);
+   const auto expected_status = failure == Release::Status ? cudaErrorInvalidResourceHandle : failure == Release::DriverException ? cudaErrorUnknown : cudaSuccess;
+   const bool unsafe = expected_status != cudaSuccess;
    auto authority = std::make_shared<gpu::TerminalCudaRetirementOwner>(rfdetr::DatasetBatchLease::kSourceRetirementCapacity);
-   auto record = &cudaEventRecord;
-   if (failure == Release::Status) record = +[](cudaEvent_t event, cudaStream_t value) -> cudaError_t {
+   static thread_local std::optional<cudaStream_t> recorded_consumer;
+   static thread_local Release release;
+   release = failure;
+   recorded_consumer.reset();
+   const auto record = +[](cudaEvent_t event, cudaStream_t value) -> cudaError_t {
+    recorded_consumer = value;
+    if (release == Release::DriverException) throw std::runtime_error("compiled driver restoration failure");
     const auto recorded = cudaEventRecord(event, value);
-    if (recorded != cudaSuccess) return recorded;
+    if (release == Release::Success || recorded != cudaSuccess) return recorded;
     const auto status = cudaStreamSynchronize(value);
     return status == cudaSuccess ? cudaErrorInvalidResourceHandle : status;
    };
-   if (failure == Release::DriverException) record = +[](cudaEvent_t, cudaStream_t) -> cudaError_t { throw std::runtime_error("compiled driver restoration failure"); };
-   auto loader = std::make_shared<data::DatasetLoader>(loading, authority, record);
+   auto config = loading;
+   const bool producer_only = handoff == Handoff::None || handoff == Handoff::Rejected;
+   if (producer_only) config.prefetch_factor = 1;
+   auto loader = std::make_shared<data::DatasetLoader>(config, authority, record);
    std::weak_ptr<data::DatasetLoader> exact_loader = loader;
    data::Batch batch{};
    struct PrimaryFailure final : std::runtime_error {
@@ -1550,22 +1731,34 @@ TEST_CASE("compiled prediction batch unwind closes shared source custody without
    };
    bool primary_preserved = false;
    try {
-    rfdetr::DatasetBatchLease transaction(loader, reinterpret_cast<std::uintptr_t>(stream), authority);
+    rfdetr::DatasetBatchLease transaction(loader, authority);
     CHECK_NOTHROW(transaction.Release());
     CHECK(authority->fact().reservations == 2U);
     CHECK(authority->admission_open());
     loader->begin_epoch();
     REQUIRE(loader->next_batch(batch));
     transaction.Adopt(batch);
-    loader->handoff_batch(batch, stream);
+    if (handoff == Handoff::Rejected) {
+     rejected_batch_handoff = stream;
+     const mmltk::testsupport::ScopedTestCleanup clear{[] { rejected_batch_handoff.reset(); }};
+     try {
+      transaction.Handoff(reinterpret_cast<std::uintptr_t>(stream));
+      FAIL("compiled consumer handoff succeeded after its wait failed");
+     } catch (const gpu::CudaError& error) {
+      CHECK(error.status() == cudaErrorInvalidResourceHandle);
+      CHECK(std::string_view(error.what()).contains("compiled image consumer handoff"));
+     }
+     CHECK_FALSE(rejected_batch_handoff.has_value());
+    } else if (handoff != Handoff::None)
+     transaction.Handoff(handoff == Handoff::Default ? 0U : reinterpret_cast<std::uintptr_t>(stream));
     if (explicit_release) {
      if (unsafe) {
       try {
        transaction.Release();
        FAIL("unsettled consumer returned successfully");
       } catch (const mmltk::backend::ml::runtime::CudaOperationError& error) {
-       CHECK(error.status() == (failure == Release::Status ? cudaErrorInvalidResourceHandle : cudaErrorUnknown));
-       if (failure == Release::DriverException) CHECK(std::string_view(error.what()).contains("compiled driver restoration failure"));
+       CHECK(error.status() == expected_status);
+       CHECK(std::string_view(error.what()).contains(failure == Release::Status ? "compiled image completion event" : "compiled driver restoration failure"));
       }
      } else
       transaction.Release();
@@ -1574,9 +1767,24 @@ TEST_CASE("compiled prediction batch unwind closes shared source custody without
     throw PrimaryFailure{};
    } catch (const PrimaryFailure&) { primary_preserved = true; }
    REQUIRE(primary_preserved);
+   if (handoff == Handoff::Lane || handoff == Handoff::Default) {
+    REQUIRE(recorded_consumer.has_value());
+    CHECK(*recorded_consumer == (handoff == Handoff::Default ? nullptr : stream));
+   } else
+    CHECK_FALSE(recorded_consumer.has_value());
    mmltk::frameworks::gpu::test_support::check_terminal_occupancy(*authority, unsafe);
+   CHECK(authority->fact().first_failure == expected_status);
    CHECK(authority->fact().reservations == 1U);         // exact compiled stream still belongs to loader
    if (unsafe) CHECK_FALSE(loader->next_batch(batch));  // failed release stopped/joined the live source
+   if (producer_only) {
+    data::Batch next;
+    REQUIRE(loader->next_batch(next));
+    CHECK(next.slot_index == batch.slot_index);
+    CHECK(next.lease_id != batch.lease_id);
+    CHECK(next.image_indices[0] == 1U);
+    loader->wait_batch(next);
+    loader->release_batch(next);
+   }
    loader->stop_workers();                              // idempotent after failed cleanup; settles normal asynchronous release
    CHECK_FALSE(loader->next_batch(batch));
    loader.reset();
@@ -1796,6 +2004,12 @@ TEST_CASE("Validation binds a consumed ONNX descriptor before TensorRT-only mate
   CHECK_THROWS(session.Run(compile_request, command));
  }
  const auto only = session.Run(request, command);
+ auto single_backend = request;
+ single_backend.eval_order = "onnx";
+ single_backend.save_engine_path.clear();
+ check_delivery_retirement<rfdetr::ValidationSession>([&](auto& active, const auto& authority, auto completed) {
+  active.Run(single_backend, command, {.sample = [&](rfdetr::ValidationSampleView sample) { completed(std::move(sample.pixels)); }, .retirement = authority});
+ }, "validation session retirement failed");
  CHECK(only.eval_order == std::vector<std::string>{"tensorrt"});
  CHECK(only.limits.resolved_candidate_count == 2);
  CHECK(only.limits.resolved_eval_max_dets == 2);

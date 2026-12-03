@@ -15,8 +15,8 @@ class DatasetBatchLease final {
 public:
  // One compiled stream and one checked-out batch transaction coexist.
  static constexpr std::size_t kSourceRetirementCapacity = 2U;
- DatasetBatchLease(std::shared_ptr<mmltk::backend::data::DatasetLoader> loader, std::optional<std::uintptr_t> stream, std::shared_ptr<mmltk::frameworks::gpu::TerminalCudaRetirementOwner> retirement)
-     : retirement_(std::move(retirement)), loader_(std::move(loader)), stream_(stream) {
+ DatasetBatchLease(std::shared_ptr<mmltk::backend::data::DatasetLoader> loader, std::shared_ptr<mmltk::frameworks::gpu::TerminalCudaRetirementOwner> retirement)
+     : retirement_(std::move(retirement)), loader_(std::move(loader)) {
   if (!retirement_ || !loader_) throw std::invalid_argument("prediction batch custody is unavailable");
   auto lease = retirement_->Reserve();
   if (!lease) throw std::runtime_error("prediction source retirement admission failed");
@@ -30,6 +30,7 @@ public:
  void Handoff(std::uintptr_t stream) {
   if (!active_ || stream_) throw std::logic_error("invalid dataset batch stream handoff");
   loader_->handoff_batch(batch_, reinterpret_cast<void*>(stream));
+  // Even stream zero is a consumer once its producer dependency is established.
   stream_ = stream;
  }
  void StopWorkers() {
@@ -63,6 +64,7 @@ public:
    throw mmltk::backend::ml::runtime::CudaOperationError{cudaErrorUnknown, "prediction dataset source release"};
   }
   active_ = false;
+  stream_.reset();
  }
 
 private:

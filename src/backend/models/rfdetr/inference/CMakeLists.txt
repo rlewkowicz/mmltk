@@ -103,7 +103,8 @@ function(mmltk_add_backend_models_rfdetr_inference_tests)
         nlohmann_json)
     target_link_options(mmltk_backend_models_rfdetr_inference_tests PRIVATE
         "LINKER:--wrap=cudaEventCreateWithFlags" "LINKER:--wrap=cudaEventSynchronize"
-        "LINKER:--wrap=cudaStreamSynchronize")
+        "LINKER:--wrap=cudaStreamSynchronize" "LINKER:--wrap=cudaStreamWaitEvent"
+        "LINKER:--wrap=cuCtxGetCurrent" "LINKER:--wrap=cuCtxSetCurrent")
     mmltk_target_cuda_architectures(
         mmltk_backend_models_rfdetr_inference_tests)
     if(BUILD_RFDETR_PYTHON_CHECKPOINT_LOADER)

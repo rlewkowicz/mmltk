@@ -84,6 +84,7 @@ public:
 private:
  struct State;
  std::shared_ptr<State> state_;
+ mmltk::backend::ml::runtime::RuntimeStatus failure_ = mmltk::backend::ml::runtime::kRuntimeSuccess;
 };
 [[nodiscard]] ValidateRequest finalize_validate_request(ValidateRequest request);
 ValidationRunResult run_validation(const ValidateRequest& request);

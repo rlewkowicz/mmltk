@@ -297,18 +297,26 @@ struct ValidationSession::State final {
  // At most three selected artifacts and one consumed source; no batch-time I/O.
  std::array<std::shared_ptr<const ClassArtifactAdmission>, 4U> admissions;
  [[nodiscard]] PredictionSession& For(const InferenceArtifactKind kind) noexcept { return predictions[static_cast<std::size_t>(kind)]; }
+ [[nodiscard]] PredictionSession* UnsafeChild() noexcept {
+  for (auto& prediction : predictions)
+   if (prediction.HasUnsafeCustody()) return &prediction;
+  return nullptr;
+ }
  [[nodiscard]] ValidationRunResult Run(ValidateRequest& options, runtime::BorrowedCommandStream command_stream, const ValidationDelivery& delivery);
 };
 ValidationSession::ValidationSession() : state_(std::make_shared<State>()) {}
 ValidationSession::~ValidationSession() { static_cast<void>(Close()); }
 mmltk::backend::ml::runtime::RuntimeStatus ValidationSession::Close() noexcept {
- if (!state_) return static_cast<runtime::RuntimeStatus>(cudaErrorUnknown);
+ if (!state_) return failure_;
+ auto* failed = state_->UnsafeChild();
  for (auto& prediction : state_->predictions) {
   const auto status = prediction.Close();
   if (status == runtime::kRuntimeSuccess) continue;
+  // A sibling's cleanup may also fail after a child has already retired.
+  failure_ = failed && failed != &prediction ? failed->Close() : status;
   auto lease = std::move(state_->lease);
-  std::move(lease).Install(mmltk::frameworks::gpu::TerminalCudaCustody::Share(std::move(state_)), cudaErrorUnknown);
-  return status;
+  std::move(lease).Install(mmltk::frameworks::gpu::TerminalCudaCustody::Share(std::move(state_)), static_cast<cudaError_t>(failure_));
+  return failure_;
  }
  return runtime::kRuntimeSuccess;
 }
@@ -329,7 +337,8 @@ ValidationRunResult run_validation(const ValidateRequest& request) {
  return session.Run(request, {.native_handle = stream, .valid = true});
 }
 ValidationRunResult ValidationSession::Run(const ValidateRequest& request, const runtime::BorrowedCommandStream command_stream, const ValidationDelivery& delivery) {
- if (!state_) throw runtime::CudaOperationError{cudaErrorUnknown, "validation session retirement failed"};
+ if (state_ && state_->UnsafeChild()) static_cast<void>(Close());
+ if (!state_) throw runtime::CudaOperationError{failure_, "validation session retirement failed"};
  if (delivery.stop.stop_requested()) return {.cancelled = true};
  if (!command_stream) throw std::invalid_argument("RF-DETR validation command stream is invalid");
  auto options = finalize_validate_request(request);

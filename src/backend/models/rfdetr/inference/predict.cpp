@@ -5,6 +5,7 @@ module;
 #include "src/backend/models/rfdetr/core/class_artifact.h"
 #include "src/backend/models/rfdetr/core/detail/class_artifact_files.h"
 #include "src/frameworks/gpu/cuda/cuda_context_scope.h"
+#include "src/frameworks/gpu/cuda/cuda_error.h"
 #include "src/backend/ml/cuda/numa_host_tensor.h"
 #include "src/backend/ml/cuda/torch_cuda_utils.h"
 #include <cuda_runtime.h>
@@ -732,13 +733,45 @@ struct PredictionSession::State final : std::enable_shared_from_this<PredictionS
  std::uintptr_t command_stream = 0U;
  CompilationMode compilation_mode = CompilationMode::kNone;
  ComputePrecision precision = ComputePrecision::Float16;
- bool poisoned = false, authority_adopted = false;
+ runtime::RuntimeStatus failure = runtime::kRuntimeSuccess;
+ runtime::RuntimeStatus source_drain_failure = runtime::kRuntimeSuccess;
+ bool authority_adopted = false;
  mmltk::frameworks::gpu::PinnedHostBuffer::Operations operations;
  [[nodiscard]] runtime::RuntimeStatus Close() noexcept;
- [[nodiscard]] runtime::RuntimeStatus Fail(runtime::RuntimeStatus status) noexcept {
-  poisoned = true;
-  if (source_lease) std::move(source_lease).Install(mmltk::frameworks::gpu::TerminalCudaCustody::Share(shared_from_this()), static_cast<cudaError_t>(status));
-  return status;
+ [[nodiscard]] runtime::RuntimeStatus UnsafeStatus(runtime::RuntimeStatus fallback = runtime::kRuntimeSuccess) const noexcept {
+  if (failure != runtime::kRuntimeSuccess) return failure;
+  const auto recorded = [&](const auto& owner) -> runtime::RuntimeStatus {
+   if (owner.admission_open()) return runtime::kRuntimeSuccess;
+   if (fallback == runtime::kRuntimeSuccess) fallback = cudaErrorUnknown;
+   return owner.fact().first_failure;
+  };
+  if (const auto status = recorded(*source_retirement); status != runtime::kRuntimeSuccess) return status;
+  for (const auto& lane : lanes)
+   if (const auto status = recorded(*lane->retirement); status != runtime::kRuntimeSuccess) return status;
+  return fallback;
+ }
+ void RequireSafeCustody(const char* operation) const {
+  const auto status = UnsafeStatus();
+  if (status != runtime::kRuntimeSuccess) throw runtime::CudaOperationError{status, operation};
+ }
+ [[nodiscard]] runtime::RuntimeStatus Fail(runtime::RuntimeStatus status = cudaErrorUnknown) noexcept {
+  failure = UnsafeStatus(status == runtime::kRuntimeSuccess ? cudaErrorUnknown : status);
+  if (source_lease) std::move(source_lease).Install(mmltk::frameworks::gpu::TerminalCudaCustody::Share(shared_from_this()), static_cast<cudaError_t>(failure));
+  return failure;
+ }
+ void CloseAfterFailure(const runtime::CudaOperationError* cause = nullptr) {
+  // A guard drain is a distinct operation even if its status equals the source failure.
+  if (source_drain_failure != runtime::kRuntimeSuccess) throw runtime::CudaOperationError{source_drain_failure, "prediction exceptional retirement"};
+  // Close may report the originating source failure again, or discover a separate failed settlement.
+  const auto recorded = cause ? UnsafeStatus() : runtime::kRuntimeSuccess;
+  auto status = Close();
+  if (status == runtime::kRuntimeSuccess) {
+   if (!cause) return;
+   status = Fail(cause->status());
+   if (status == cause->status()) return;
+  } else if (cause && status == recorded && status == cause->status())
+   return;
+  throw runtime::CudaOperationError{status, "prediction exceptional retirement"};
  }
  void Bind(const PredictRequest& options, const ResolvedInferenceArtifact& selected, runtime::BorrowedCommandStream stream, std::stop_token stop, int node, std::size_t population) {
   if (selected.admission) {
@@ -808,22 +841,26 @@ struct PredictionSession::State final : std::enable_shared_from_this<PredictionS
 };
 PredictionSession::PredictionSession() : state_(std::make_shared<State>()) {}
 PredictionSession::~PredictionSession() {
- static_cast<void>(Close());
- if (HasUnsafeCustody()) {
+ auto status = Close();
+ if (status == runtime::kRuntimeSuccess) status = state_->UnsafeStatus();
+ if (status != runtime::kRuntimeSuccess) {
   auto state = std::move(state_);
   auto lease = std::move(state->retirement_lease);
-  std::move(lease).Install(mmltk::frameworks::gpu::TerminalCudaCustody::Share(std::move(state)), cudaErrorUnknown);
+  std::move(lease).Install(mmltk::frameworks::gpu::TerminalCudaCustody::Share(std::move(state)), static_cast<cudaError_t>(status));
  }
 }
-bool PredictionSession::HasUnsafeCustody() const noexcept {
- return state_->poisoned || !state_->source_retirement->admission_open() || std::ranges::any_of(state_->lanes, [](const auto& lane) { return lane && !lane->retirement->admission_open(); });
-}
+bool PredictionSession::HasUnsafeCustody() const noexcept { return state_->UnsafeStatus() != runtime::kRuntimeSuccess; }
 mmltk::backend::ml::runtime::RuntimeStatus PredictionSession::Close() noexcept { return state_->Close(); }
 runtime::RuntimeStatus PredictionSession::State::Close() noexcept {
- if (poisoned || !source_retirement->admission_open()) return static_cast<runtime::RuntimeStatus>(cudaErrorUnknown);
+ if (failure != runtime::kRuntimeSuccess || !source_retirement->admission_open()) return UnsafeStatus();
  if (!pool && lanes.empty() && !delivery_indices) return runtime::kRuntimeSuccess;
+ // This synchronous boundary retains State until Run has finalized the scope.
+ // Select the available driver status before transferring terminal custody.
+ mmltk::frameworks::gpu::CudaContextScope context({nullptr, nullptr});
+ const auto fail = [&](runtime::RuntimeStatus status = cudaErrorUnknown) noexcept {
+  return Fail(context.status() == CUDA_SUCCESS ? status : static_cast<runtime::RuntimeStatus>(context.status()));
+ };
  try {
-  mmltk::frameworks::gpu::CudaContextScope context({this, [](void* value) noexcept { static_cast<void>(static_cast<State*>(value)->Fail(cudaErrorUnknown)); }});
   return context.Run([&]() -> runtime::RuntimeStatus {
    if (pool) {
     const auto status = pool->Drain();
@@ -832,7 +869,7 @@ runtime::RuntimeStatus PredictionSession::State::Close() noexcept {
    for (std::size_t index = 0; index < lanes.size(); ++index) {
     auto& lane = lanes[index];
     c10::cuda::CUDAStreamGuard stream_guard(c10::cuda::getStreamFromExternal(reinterpret_cast<cudaStream_t>(pool->stream(index).native_handle), torch_cuda::checked_device_index(device)));
-    if (!lane->retirement->admission_open()) { return Fail(static_cast<runtime::RuntimeStatus>(cudaErrorUnknown)); }
+    if (!lane->retirement->admission_open()) return Fail();
     lane->annotations = {};
     if (lane->backend) {
      const auto status = lane->backend->Close();
@@ -853,6 +890,7 @@ runtime::RuntimeStatus PredictionSession::State::Close() noexcept {
      if (status != CUDA_SUCCESS) return Fail(static_cast<runtime::RuntimeStatus>(status));
     }
    }
+   if (const auto status = UnsafeStatus(); status != runtime::kRuntimeSuccess) return Fail(status);
    lanes.clear();
    if (delivery_indices) {
     const auto status = delivery_indices->ReleaseSettled();
@@ -864,10 +902,12 @@ runtime::RuntimeStatus PredictionSession::State::Close() noexcept {
     if (status != runtime::kRuntimeSuccess) return Fail(status);
     pool.reset();
    }
-   if (!source_retirement->admission_open()) return Fail(static_cast<runtime::RuntimeStatus>(cudaErrorUnknown));
+   if (!source_retirement->admission_open()) return Fail();
    return runtime::kRuntimeSuccess;
   });
- } catch (...) { return Fail(static_cast<runtime::RuntimeStatus>(cudaErrorUnknown)); }
+ } catch (const runtime::CudaOperationError& error) { return fail(error.status()); }
+ catch (const mmltk::frameworks::gpu::CudaError& error) { return fail(error.status()); }
+ catch (...) { return fail(); }
 }
 PredictRequest finalize_predict_request(PredictRequest request) {
  validate_predict_request(request);
@@ -906,7 +946,7 @@ PredictionRunResult PredictionSession::RunResolved(const PredictRequest& request
   options.compiled_path = source->path();
  }
  options = finalize_predict_request(std::move(options));
- if (HasUnsafeCustody()) throw runtime::CudaOperationError{cudaErrorUnknown, "prediction session has unobservable CUDA custody"};
+ state_->RequireSafeCustody("prediction session has unobservable CUDA custody");
  PredictionRunResult result;
  if (delivery.stop.stop_requested()) {
   result.cancelled = true;
@@ -917,9 +957,7 @@ PredictionRunResult PredictionSession::RunResolved(const PredictRequest& request
   state_->source_retirement = delivery.retirement;
  }
  state_->authority_adopted = true;
- if (!state_->source_lease) state_->source_lease = mmltk::frameworks::gpu::ReserveTerminalCudaLease(*state_->source_retirement);
- if (state_->lanes.empty()) state_->operations = delivery.registered_host_operations;
- if (HasUnsafeCustody()) throw runtime::CudaOperationError{cudaErrorUnknown, "prediction delivery custody is unproved"};
+ state_->RequireSafeCustody("prediction delivery custody is unproved");
  struct BoundPredictionCall final {
   State* state;
   const PredictRequest* options;
@@ -942,28 +980,30 @@ PredictionRunResult PredictionSession::RunResolved(const PredictRequest& request
   .prefetch_factor = prefetch_factor,
  };
  try {
+  if (!state_->source_lease) state_->source_lease = mmltk::frameworks::gpu::ReserveTerminalCudaLease(*state_->source_retirement);
+  if (state_->lanes.empty()) state_->operations = delivery.registered_host_operations;
   torch_cuda::run_on_torch_cuda_stream(options.device_id, command_stream.native_handle, &call, [](void* opaque) {
    auto& bound = *static_cast<BoundPredictionCall*>(opaque);
    *bound.result = bound.state->RunResolved(*bound.options, *bound.artifact, bound.command_stream, *bound.delivery, std::move(bound.source), bound.prefetch_factor);
   });
- } catch (...) {
-  const auto failure = std::current_exception();
-  const auto status = state_->Close();
-  if (status != runtime::kRuntimeSuccess) throw runtime::CudaOperationError{status, "prediction exceptional retirement"};
-  try {
-   std::rethrow_exception(failure);
-  } catch (const ArtifactPublicationCancelled&) { result.cancelled = true; } catch (const mmltk::frameworks::gpu::CudaContextFailure& error) {
-   if (error.terminal()) {
-    static_cast<void>(state_->Fail(cudaErrorUnknown));
-    throw runtime::CudaOperationError{cudaErrorUnknown, "prediction video caller context"};
-   }
-   throw;
-  } catch (const runtime::CudaOperationError& error) {
-   static_cast<void>(state_->Fail(error.status()));
-   throw;
+ } catch (const runtime::CudaOperationError& error) {
+  state_->CloseAfterFailure(&error);
+  throw;
+ } catch (const ArtifactPublicationCancelled&) {
+  state_->CloseAfterFailure();
+  result.cancelled = true;
+ } catch (const mmltk::frameworks::gpu::CudaContextFailure& error) {
+  state_->CloseAfterFailure();
+  if (error.terminal()) {
+   const auto status = state_->Fail(cudaErrorUnknown);
+   throw runtime::CudaOperationError{status, "prediction video caller context"};
   }
+  throw;
+ } catch (...) {
+  state_->CloseAfterFailure();
+  throw;
  }
- if (HasUnsafeCustody()) throw runtime::CudaOperationError{cudaErrorUnknown, "prediction source teardown"};
+ state_->RequireSafeCustody("prediction source teardown");
  return result;
 }
 PredictionRunResult PredictionSession::RunAndWrite(const PredictRequest& request, const runtime::BorrowedCommandStream command_stream, const PredictionDelivery& delivery) {
@@ -1051,6 +1091,7 @@ PredictionRunResult PredictionSession::State::RunResolved(const PredictRequest& 
    if (settled) return;
    const auto status = state.pool->Drain();
    if (status == runtime::kRuntimeSuccess) return;
+   state.source_drain_failure = status;
    // This guard runs before the source local is destroyed, including failure
    // between an asynchronous raw-frame read and its source completion event.
    if (loader) {
@@ -1084,14 +1125,14 @@ PredictionRunResult PredictionSession::State::RunResolved(const PredictRequest& 
   torch::Tensor input;
   if (loader) {
    const auto& header = compiled->header();
-   DatasetBatchLease lease(loader, stream.native_handle, source_retirement);
+   DatasetBatchLease lease(loader, source_retirement);
    mmltk::backend::data::Batch batch{};
    if (!loader->next_batch(batch, delivery.stop)) {
     ended = true;
     break;
    }
    lease.Adopt(batch);
-   loader->handoff_batch(batch, reinterpret_cast<void*>(stream.native_handle));
+   lease.Handoff(stream.native_handle);
    if (delivery.stop.stop_requested()) {
     lease.Release();
     break;
