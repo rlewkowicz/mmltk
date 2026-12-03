@@ -1,8 +1,8 @@
 #pragma once
 #include "src/backend/data/loading/data_loading_options.h"
+#include <cstddef>
 #include <cstdint>
 #include <span>
-#include <vector>
 #include <cuda_runtime_api.h>
 #include <memory>
 #include <string>
@@ -17,11 +17,7 @@ namespace mmltk::frameworks::gpu {
 class TerminalCudaRetirementOwner;
 }
 namespace mmltk::backend::data {
-struct DatasetIndexSchedule final {
- std::vector<std::uint32_t> image_indices;
- std::vector<std::uint64_t> draw_keys;
- std::vector<std::uint64_t> microbatch_keys;
-};
+struct DatasetIndexSchedule;
 struct Batch {
  std::span<const std::uint64_t> draw_keys{};
  std::uint64_t microbatch_key = 0;

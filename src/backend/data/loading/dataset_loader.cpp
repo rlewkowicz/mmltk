@@ -15,6 +15,7 @@
 #include <utility>
 #include <vector>
 #include "src/backend/data/compiled/compiled_image_stream.h"
+#include "src/backend/data/loading/dataset_index_schedule.h"
 #include "src/common/system/cpu_affinity.h"
 #include "src/frameworks/gpu/cuda/cuda_device_scope.h"
 #include "src/frameworks/gpu/cuda/cuda_error.h"
@@ -355,18 +356,16 @@ void DatasetLoader::begin_epoch(std::shared_ptr<const DatasetIndexSchedule> sche
 }
 bool DatasetLoader::next_batch(Batch& out) { return next_batch(out, {}); }
 Batch DatasetLoader::describe_batch(const DatasetIndexSchedule& schedule, std::size_t microbatch, std::size_t global_batch, std::size_t begin, std::size_t count) const {
- if (!global_batch || begin > global_batch || count > global_batch - begin || microbatch >= schedule.image_indices.size() / global_batch ||
-     schedule.draw_keys.size() != schedule.image_indices.size() || microbatch >= schedule.microbatch_keys.size())
-  throw std::invalid_argument("scheduled annotation batch shape differs");
- const auto offset = microbatch * global_batch + begin;
- for (const auto image : std::span{schedule.image_indices}.subspan(offset, count))
+ const auto draw = schedule.draw_range(microbatch, global_batch, begin, count);
+ if (!draw || microbatch >= schedule.microbatch_keys.size()) throw std::invalid_argument("scheduled annotation batch shape differs");
+ for (const auto image : draw->local.image_indices)
   if (!impl_->source->eligible(image)) throw std::invalid_argument("scheduled annotation image is outside dataset");
  return {
-  .draw_keys = std::span{schedule.draw_keys}.subspan(offset, count),
+  .draw_keys = draw->local.draw_keys,
   .microbatch_key = schedule.microbatch_keys[microbatch],
-  .num_images = count,
+  .num_images = draw->local.image_indices.size(),
   .source = impl_->source.get(),
-  .image_indices = schedule.image_indices.data() + offset,
+  .image_indices = draw->local.image_indices.data(),
  };
 }
 bool DatasetLoader::next_batch(Batch& out, std::stop_token stop) {

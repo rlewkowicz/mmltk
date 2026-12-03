@@ -28,6 +28,7 @@
 #include "detail/model_ema.h"
 #include "detail/training_continuation.h"
 #include "detail/training_data_plan.h"
+#include "src/backend/data/loading/dataset_index_schedule.h"
 #include "src/backend/data/loading/dataset_loader.h"
 #include "src/common/concurrency/worker_pool.h"
 #include "src/backend/models/rfdetr/augmentation/annotation_support.h"
@@ -568,7 +569,7 @@ TEST_CASE("Continuation donor admission validates every descriptor before changi
  CHECK((history.state() == resumed.state()));
  // Restoring a nonzero microbatch offsets both occurrence keys and image
  // identities. Even an empty local slice must commit the global replacements.
- const data::DatasetIndexSchedule schedule{{1, 0, 0, 1}, {43, 44, keys[0], keys[1]}, {10, 11}};
+ data::DatasetIndexSchedule schedule{{1, 0, 0, 1}, {43, 44, keys[0], keys[1]}, {}};
  for (auto slice : {r::TrainingRankSlice{1, 1}, r::TrainingRankSlice{2, 0}}) {
   resumed.restore(loader, accepted);
   CHECK(std::ranges::equal(resumed.prepare_draw(loader, schedule, slice, 1, augmentation), std::span{future_donors}.subspan(slice.begin, slice.count)));
@@ -576,6 +577,14 @@ TEST_CASE("Continuation donor admission validates every descriptor before changi
   resumed.commit();
   CHECK((resumed.state() == history.state()));
  }
+ // With no prior donors, the empty rank must still populate both replacements in stream one.
+ r::TrainingDonorHistory empty_rank(2, 2);
+ CHECK(empty_rank.prepare_draw(loader, schedule, {2, 0}, 1, augmentation).empty());
+ empty_rank.commit();
+ CHECK(empty_rank.state() == std::vector<r::TrainingDonorDescriptor>{{}, {}, accepted[0], accepted[1]});
+ REQUIRE_THROWS_AS(empty_rank.prepare_draw(loader, schedule, {2, 1}, 1, augmentation), std::invalid_argument);
+ schedule.draw_keys.clear();
+ REQUIRE_THROWS_AS(empty_rank.prepare_draw(loader, schedule, {2, 0}, 1, augmentation), std::invalid_argument);
  history.restore(loader, accepted);
  (void)history.prepare(loader, 0, keys, images, augmentation);
  history.discard();

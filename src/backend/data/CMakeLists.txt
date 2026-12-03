@@ -70,6 +70,7 @@ mmltk_register_public_headers(
         compiler/dataset_compile_progress.h
         compiler/dataset_compiler.h
         compiler/directory_assets.h
+        loading/dataset_index_schedule.h
         loading/dataset_loader.h
         loading/data_loading_options.h
         compiled/compiled_file_utils.h

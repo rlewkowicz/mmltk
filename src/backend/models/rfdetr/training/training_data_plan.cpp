@@ -1,4 +1,5 @@
 #include "detail/training_data_plan.h"
+#include "src/backend/data/loading/dataset_index_schedule.h"
 #include "src/backend/data/loading/dataset_loader.h"
 #include "src/backend/models/rfdetr/contract/workflow_requests.h"
 #include "src/pch_std.h"
@@ -167,14 +168,15 @@ std::shared_ptr<const mmltk::backend::data::DatasetIndexSchedule> TrainingDataPl
  auto local = std::make_shared<mmltk::backend::data::DatasetIndexSchedule>();
  if (!count) return local;
  local->microbatch_keys = global.schedule->microbatch_keys;
- local->image_indices.reserve(global.microbatches * count);
- local->draw_keys.reserve(global.microbatches * count);
- for (std::size_t batch = 0; batch < global.microbatches; ++batch)
-  for (std::size_t image = 0; image < count; ++image) {
-   const auto index = batch * batch_ + begin + image;
-   local->image_indices.push_back(global.schedule->image_indices[index]);
-   local->draw_keys.push_back(global.schedule->draw_keys[index]);
-  }
+ const auto local_size = checked_training_product(global.microbatches, count);
+ local->image_indices.reserve(local_size);
+ local->draw_keys.reserve(local_size);
+ for (std::size_t batch = 0; batch < global.microbatches; ++batch) {
+  const auto draw = global.schedule->draw_range(batch, batch_, begin, count);
+  if (!draw) throw std::invalid_argument("training rank draw differs from its global batch");
+  local->image_indices.append_range(draw->local.image_indices);
+  local->draw_keys.append_range(draw->local.draw_keys);
+ }
  return local;
 }
 TrainingDonorHistory::TrainingDonorHistory(std::size_t streams, std::size_t batch) : batch_(batch) {
@@ -248,11 +250,10 @@ std::span<const TrainingDonorDescriptor> TrainingDonorHistory::prepare(
 }
 std::span<const TrainingDonorDescriptor> TrainingDonorHistory::prepare_draw(const mmltk::backend::data::DatasetLoader& loader, const mmltk::backend::data::DatasetIndexSchedule& schedule,
  TrainingRankSlice slice, std::uint64_t microbatch, const GpuAugmentationConfig& augmentation) {
- if (microbatch >= schedule.image_indices.size() / batch_ || schedule.draw_keys.size() != schedule.image_indices.size() || slice.begin > batch_ || slice.count > batch_ - slice.begin)
-  throw std::invalid_argument("logical donor draw differs from its global batch");
- const auto offset = microbatch * batch_;
+ const auto draw = schedule.draw_range(microbatch, batch_, slice.begin, slice.count);
+ if (!draw) throw std::invalid_argument("logical donor draw differs from its global batch");
  const auto stream = microbatch % (slots_.size() / batch_);
- return prepare(loader, stream, std::span{schedule.draw_keys}.subspan(offset, batch_), std::span{schedule.image_indices}.subspan(offset, batch_), augmentation).subspan(slice.begin, slice.count);
+ return prepare(loader, stream, draw->global.draw_keys, draw->global.image_indices, augmentation).subspan(slice.begin, slice.count);
 }
 void TrainingDonorHistory::commit() {
  if (!prepared_stream_) throw std::logic_error("logical donor commit requires a prepared draw");

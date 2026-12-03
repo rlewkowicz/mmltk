@@ -1,6 +1,6 @@
 #include "src/backend/ml/torch/tests/catch_support.h"
 #include "detail/training_data_plan.h"
-#include "src/backend/data/loading/dataset_loader.h"
+#include "src/backend/data/loading/dataset_index_schedule.h"
 #include "detail/training_epoch_policy.h"
 #include "detail/training_schedule.h"
 #include "src/backend/models/rfdetr/contract/workflow_requests.h"
@@ -11,6 +11,7 @@
 #include <cmath>
 #include <limits>
 #include <set>
+#include <span>
 #include <catch2/catch_approx.hpp>
 namespace {
 namespace r = mmltk::backend::models::rfdetr;
@@ -216,20 +217,24 @@ TEST_CASE("Repeated global windows rank slicing and semantic keys survive physic
    ranks.push_back(plan.rank_schedule(*epoch, rank, world));
    const auto slice = plan.rank_slice(rank, world);
    CHECK((ranks.back() == epoch->schedule) == (slice.begin == 0 && slice.count == request.batch_size));
-   CHECK(ranks.back()->image_indices.size() == epoch->microbatches * slice.count);
+   REQUIRE(ranks.back()->image_indices.size() == epoch->microbatches * slice.count);
+   REQUIRE(ranks.back()->draw_keys.size() == ranks.back()->image_indices.size());
    if (slice.count)
     CHECK(ranks.back()->microbatch_keys == epoch->schedule->microbatch_keys);
    else
     CHECK(ranks.back()->microbatch_keys.empty());
   }
+  std::vector<std::uint32_t> ordered_images;
+  std::vector<std::uint64_t> ordered_keys;
   for (std::size_t batch = 0; batch < epoch->microbatches; ++batch) {
-   std::vector<std::uint64_t> keys;
    for (const auto& rank : ranks) {
     const auto count = rank->draw_keys.size() / epoch->microbatches;
-    keys.insert(keys.end(), rank->draw_keys.begin() + batch * count, rank->draw_keys.begin() + (batch + 1) * count);
+    ordered_images.append_range(std::span{rank->image_indices}.subspan(batch * count, count));
+    ordered_keys.append_range(std::span{rank->draw_keys}.subspan(batch * count, count));
    }
-   CHECK(keys == std::vector<std::uint64_t>(epoch->schedule->draw_keys.begin() + batch * 3, epoch->schedule->draw_keys.begin() + (batch + 1) * 3));
   }
+  CHECK(ordered_images == epoch->schedule->image_indices);
+  CHECK(ordered_keys == epoch->schedule->draw_keys);
  }
  REQUIRE_THROWS(plan.rank_schedule(*epoch, 1, 1));
  request.data_policy.balancing = r::TrainBalancing::Off;

@@ -40,6 +40,7 @@
 #include "src/frameworks/gpu/image/image_buffer.h"
 #include "src/frameworks/gpu/cuda/terminal_cuda_retirement_owner.h"
 #include "src/backend/data/compiler/dataset_compiler.h"
+#include "src/backend/data/loading/dataset_index_schedule.h"
 #include "src/backend/data/loading/dataset_loader.h"
 #include "src/common/concurrency/concurrency.h"
 #include "src/backend/data/tests/test_fixture.h"
@@ -1098,15 +1099,47 @@ void exercise_roundtrip_transport(const FixtureSpec& fixture, const bool h2d, cu
  schedule->draw_keys = {11, 12, 13, 14, 15, 16, 17, 18, 19, 20, 21, 22};
  schedule->microbatch_keys = {101, 102, 103};
  std::weak_ptr<const DatasetIndexSchedule> lifetime = schedule;
- planned_loader.begin_epoch(schedule, 4);
- CHECK(planned_loader.num_batches() == 2);
- schedule.reset();
- REQUIRE(planned_loader.next_batch(batch));
- CHECK_FALSE(lifetime.expired());
- CHECK(batch.num_images == 4);
- CHECK(std::vector<std::uint32_t>(batch.image_indices, batch.image_indices + batch.num_images) == std::vector<std::uint32_t>{2, 4, 2, 6});
- CHECK(std::vector<std::uint64_t>(batch.draw_keys.begin(), batch.draw_keys.end()) == std::vector<std::uint64_t>{15, 16, 17, 18});
- CHECK(batch.microbatch_key == 102);
+ {
+  const auto draw = schedule->draw_range(1, 4, 1, 2);
+  REQUIRE(draw);
+  CHECK(draw->global.image_indices.data() == schedule->image_indices.data() + 4);
+  CHECK(draw->global.draw_keys.data() == schedule->draw_keys.data() + 4);
+  CHECK(draw->global.image_indices.size() == 4);
+  CHECK(draw->global.draw_keys.size() == 4);
+  CHECK(draw->local.image_indices.data() == schedule->image_indices.data() + 5);
+  CHECK(draw->local.draw_keys.data() == schedule->draw_keys.data() + 5);
+  CHECK(draw->local.image_indices.size() == 2);
+  CHECK(draw->local.draw_keys.size() == 2);
+  const auto empty_suffix = planned_loader.describe_batch(*schedule, 2, 4, 4, 0);
+  CHECK(empty_suffix.num_images == 0);
+  CHECK(empty_suffix.draw_keys.empty());
+  CHECK(empty_suffix.image_indices == schedule->image_indices.data() + schedule->image_indices.size());
+  CHECK(empty_suffix.draw_keys.data() == schedule->draw_keys.data() + schedule->draw_keys.size());
+  CHECK(empty_suffix.microbatch_key == 103);
+  const auto maximum = std::numeric_limits<std::size_t>::max();
+  CHECK_FALSE(schedule->draw_range(0, 0, 0, 0));
+  CHECK_FALSE(schedule->draw_range(maximum, 4, 0, 1));
+  CHECK_FALSE(schedule->draw_range(0, 4, 5, 0));
+  CHECK_FALSE(schedule->draw_range(0, 4, 1, maximum));
+  const auto annotations = planned_loader.describe_batch(*schedule, 1, 4, 0, 4);
+  CHECK(annotations.owner == nullptr);
+  CHECK(annotations.device_images == nullptr);
+  CHECK(annotations.image_custody.expired());
+  planned_loader.begin_epoch(schedule, 4);
+  CHECK(planned_loader.num_batches() == 2);
+  schedule.reset();
+  REQUIRE(planned_loader.next_batch(batch));
+  CHECK_FALSE(lifetime.expired());
+  CHECK(batch.num_images == 4);
+  CHECK(std::vector<std::uint32_t>(batch.image_indices, batch.image_indices + batch.num_images) == std::vector<std::uint32_t>{2, 4, 2, 6});
+  CHECK(std::vector<std::uint64_t>(batch.draw_keys.begin(), batch.draw_keys.end()) == std::vector<std::uint64_t>{15, 16, 17, 18});
+  CHECK(batch.microbatch_key == 102);
+  CHECK(batch.source == annotations.source);
+  CHECK(batch.num_images == annotations.num_images);
+  CHECK(batch.image_indices == annotations.image_indices);
+  CHECK(batch.draw_keys.data() == annotations.draw_keys.data());
+  CHECK(batch.microbatch_key == annotations.microbatch_key);
+ }
  // CLEANUP-IGNORE: Loader wait, host view and destination allocation belong to independent scheduled-batch and explicit-order copy oracles.
  planned_loader.wait_batch(batch);
  const auto planned_pixels = planned_loader.host_images(batch);
@@ -1139,6 +1172,23 @@ void exercise_roundtrip_transport(const FixtureSpec& fixture, const bool h2d, cu
  invalid->draw_keys.clear();
  REQUIRE_THROWS(planned_loader.begin_epoch(invalid, 1));
  REQUIRE_THROWS(planned_loader.begin_epoch(invalid, 8));
+ invalid->image_indices.push_back(2);
+ planned_loader.begin_epoch(invalid, 4);
+ REQUIRE(planned_loader.next_batch(batch));
+ CHECK(batch.num_images == 1);
+ CHECK(batch.image_indices[0] == 2);
+ CHECK(batch.draw_keys.empty());
+ CHECK(batch.microbatch_key == 0);
+ planned_loader.release_batch(batch);
+ CHECK_FALSE(planned_loader.next_batch(batch));
+ DatasetIndexSchedule keyed{{0, 1, 2, static_cast<std::uint32_t>(NUM_IMAGES), 3}, {11, 12, 13, 14, 15}, {}};
+ REQUIRE_THROWS_AS(planned_loader.describe_batch(keyed, 0, 4, 0, 1), std::invalid_argument);
+ keyed.microbatch_keys = {101, 102};
+ CHECK(planned_loader.describe_batch(keyed, 0, 4, 0, 1).num_images == 1);
+ REQUIRE_THROWS_AS(planned_loader.describe_batch(keyed, 0, 4, 3, 1), std::invalid_argument);
+ REQUIRE_THROWS_AS(planned_loader.describe_batch(keyed, 1, 4, 0, 1), std::invalid_argument);
+ keyed.draw_keys.clear();
+ REQUIRE_THROWS_AS(planned_loader.describe_batch(keyed, 0, 4, 0, 1), std::invalid_argument);
  planned_loader.begin_epoch();
  CHECK(lifetime.expired());
  while (planned_loader.next_batch(batch)) planned_loader.release_batch(batch);
