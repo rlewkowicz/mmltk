@@ -167,7 +167,7 @@ TrainRunResult TrainingRuntimeOwner::Impl::run() {
  const int requested_train_lanes = effective_train_lanes(options);
  auto runtime_config = resolve_runtime_config(options.workers, requested_train_lanes, options.prefetch_factor, options.cpu_affinity, options.device_id, options.numa_node);
  runtime_config.h2d_dataloader = options.h2d_dataloader;
- RuntimeContext train_runtime(runtime_config);
+ RuntimeContext train_runtime(runtime_config, ObjectiveWorkspaces::Required);
  const auto& placement = train_runtime.execution().placement;
  mmltk::common::system::ScopedExecutionPolicy boundary_policy({train_runtime.lane_cpus(), {}, 0, placement.numa_node, -10, false});
  preparation.Stage(TrainingPreparationStage::Distributed);

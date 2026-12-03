@@ -11,6 +11,7 @@
 #include "src/common/concurrency/worker_pool.h"
 #include "src/common/system/cpu_affinity.h"
 #include "src/common/system/execution_policy.h"
+#include "src/common/system/numa_memory.h"
 #include "src/backend/models/rfdetr/core/detail/lsap_scratch.h"
 #include "src/backend/models/rfdetr/core/detail/matcher_workspace.h"
 #include "runtime.h"
@@ -41,6 +42,18 @@ std::string join_cpu_list(const std::vector<int>& cpus) {
  return value;
 }
 }  // namespace
+struct RuntimeContext::TrainingWorkspaces {
+ TrainingWorkspaces(const RuntimeConfig& config, const RuntimeSplit& split) : solver_memory(config.execution.placement.numa_node) {
+  const auto matcher_count = static_cast<std::size_t>(split.lane_threads) + 1;  // Coordinator and physical training lanes.
+  matchers.reserve(matcher_count);
+  for (std::size_t lane = 0; lane < matcher_count; ++lane) matchers.push_back(std::make_unique<MatcherWorkspace>(solver_memory.node(), config.h2d_dataloader));
+  solvers.reserve(static_cast<std::size_t>(split.cpu_threads));
+  for (int worker = 0; worker < split.cpu_threads; ++worker) solvers.emplace_back(&solver_memory);
+ }
+ mmltk::common::system::NumaMemoryResource solver_memory;
+ std::vector<LsapScratch> solvers;
+ std::vector<std::unique_ptr<MatcherWorkspace>> matchers;
+};
 ScopedRuntimeContext::ScopedRuntimeContext(RuntimeContext* const runtime, std::size_t lane, MatcherWorkspace* workspace) noexcept
     : previous_(g_runtime_context), previous_lane_(g_runtime_lane), previous_workspace_(g_matcher_workspace) {
  g_runtime_context = runtime;
@@ -53,8 +66,16 @@ ScopedRuntimeContext::~ScopedRuntimeContext() {
  g_matcher_workspace = previous_workspace_;
 }
 RuntimeContext* active_runtime_context() noexcept { return g_runtime_context; }
-MatcherWorkspace* active_matcher_workspace() { return g_matcher_workspace ? g_matcher_workspace : (g_runtime_context ? &g_runtime_context->matcher_workspace() : nullptr); }
-MatcherWorkspace& RuntimeContext::matcher_workspace() { return *matcher_workspaces_.at(g_runtime_lane); }
+MatcherWorkspace* active_matcher_workspace() {
+ if (g_matcher_workspace) return g_matcher_workspace;
+ return g_runtime_context && g_runtime_context->has_objective_workspaces() ? &g_runtime_context->matcher_workspace() : nullptr;
+}
+RuntimeContext::TrainingWorkspaces& RuntimeContext::require_objective_workspaces() {
+ if (!workspaces_) throw std::logic_error("RF-DETR runtime has no objective workspaces");
+ return *workspaces_;
+}
+MatcherWorkspace& RuntimeContext::matcher_workspace() { return *require_objective_workspaces().matchers.at(g_runtime_lane); }
+LsapScratch& RuntimeContext::solver_workspace() { return require_objective_workspaces().solvers.at(cpu_pool_->current_worker_index()); }
 RuntimeConfig resolve_runtime_config(int requested_workers, int requested_lanes, int loader_prefetch_factor, const std::string& cpu_affinity_value, int device, int numa_node) {
  if (loader_prefetch_factor < 0 || loader_prefetch_factor == std::numeric_limits<int>::max()) { throw std::runtime_error("RF-DETR runtime loader prefetch factor is out of range"); }
  RuntimeConfig config;
@@ -110,10 +131,8 @@ RuntimeSplit split_runtime_workers(const RuntimeConfig& config) {
  }
  return split;
 }
-RuntimeContext::RuntimeContext(const RuntimeConfig& config) : config_(config), split_(split_runtime_workers(config)), solver_memory_(config.execution.placement.numa_node) {
- for (int lane = 0; lane <= split_.lane_threads; ++lane) matcher_workspaces_.push_back(std::make_unique<MatcherWorkspace>(config.execution.placement.numa_node, config.h2d_dataloader));
- solver_workspaces_.reserve(static_cast<std::size_t>(split_.cpu_threads));
- for (int worker = 0; worker < split_.cpu_threads; ++worker) solver_workspaces_.push_back(std::make_unique<LsapScratch>(&solver_memory_));
+RuntimeContext::RuntimeContext(const RuntimeConfig& config, ObjectiveWorkspaces objectives) : config_(config), split_(split_runtime_workers(config)) {
+ if (objectives == ObjectiveWorkspaces::Required) workspaces_ = std::make_unique<TrainingWorkspaces>(config, split_);
  // Library helper teams initialize once with the owner's pre-pinning process
  // eligibility. Product solver work remains on the native runtime pool.
  static std::once_flag initialized;

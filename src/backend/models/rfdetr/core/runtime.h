@@ -1,11 +1,11 @@
 #pragma once
 #include <memory>
 #include <cstddef>
+#include <cstdint>
 #include <string>
 #include <vector>
-#include "src/common/concurrency/concurrency.h"
+#include "src/common/concurrency/worker_pool.h"
 #include "src/frameworks/gpu/cuda/device_execution.h"
-#include "src/common/system/numa_memory.h"
 #include "src/backend/models/rfdetr/core/detail/runtime_workspace_fwd.h"
 namespace mmltk::backend::models::rfdetr {
 struct RuntimeConfig {
@@ -40,12 +40,14 @@ private:
 };
 [[nodiscard]] RuntimeContext* active_runtime_context() noexcept;
 [[nodiscard]] MatcherWorkspace* active_matcher_workspace();
+enum class ObjectiveWorkspaces : std::uint8_t { Required, Omitted };
 class RuntimeContext {
 public:
- explicit RuntimeContext(const RuntimeConfig& config);
+ RuntimeContext(const RuntimeConfig& config, ObjectiveWorkspaces objectives);
  ~RuntimeContext();
+ [[nodiscard]] bool has_objective_workspaces() const noexcept { return static_cast<bool>(workspaces_); }
  [[nodiscard]] MatcherWorkspace& matcher_workspace();
- [[nodiscard]] LsapScratch& solver_workspace() { return *solver_workspaces_.at(cpu_pool_->current_worker_index()); }
+ [[nodiscard]] LsapScratch& solver_workspace();
  [[nodiscard]] const RuntimeConfig& config() const { return config_; }
  [[nodiscard]] const mmltk::frameworks::gpu::DeviceExecution& execution() const { return config_.execution; }
  [[nodiscard]] const RuntimeSplit& split() const { return split_; }
@@ -58,14 +60,14 @@ public:
  [[nodiscard]] std::string cpu_affinity_string() const;
 
 private:
+ struct TrainingWorkspaces;
+ [[nodiscard]] TrainingWorkspaces& require_objective_workspaces();
  RuntimeConfig config_;
  RuntimeSplit split_;
  std::vector<int> loader_cpus_;
  std::vector<int> lane_cpus_;
  std::vector<int> cpu_cpus_;
- mmltk::common::system::NumaMemoryResource solver_memory_;
- std::vector<std::unique_ptr<LsapScratch>> solver_workspaces_;
- std::vector<std::unique_ptr<MatcherWorkspace>> matcher_workspaces_;
+ std::unique_ptr<TrainingWorkspaces> workspaces_;
  std::shared_ptr<mmltk::common::concurrency::WorkerPool> cpu_pool_;
 };
 }  // namespace mmltk::backend::models::rfdetr

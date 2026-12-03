@@ -3,8 +3,11 @@
 #include "src/backend/models/rfdetr/training/detail/training_distributed.h"
 #include "src/backend/ml/torch/tests/catch_support.h"
 #include "src/backend/models/rfdetr/contract/preset_catalog.h"
+#include "src/backend/models/rfdetr/core/detection_ops.h"
 #include "src/backend/models/rfdetr/core/model.h"
 #include "src/backend/models/rfdetr/core/keypoint_layout.h"
+#include "src/backend/models/rfdetr/core/runtime.h"
+#include "src/backend/models/rfdetr/core/tests/training_fixture.h"
 #include <catch2/matchers/catch_matchers.hpp>
 #include <c10/cuda/CUDAGuard.h>
 #include <c10/cuda/CUDAStream.h>
@@ -67,7 +70,10 @@ TEST_CASE("Training validation owns independent capacity and versioned immutable
  request.compilation_mode = CompilationMode::kNone;
  auto runtime_config = resolve_runtime_config(12, 1, 2, {}, 0);
  runtime_config.workers = 12;
- RuntimeContext training(runtime_config);
+ RuntimeContext training(runtime_config, ObjectiveWorkspaces::Required);
+ ScopedRuntimeContext training_scope(&training);
+ auto* const coordinator = &training.matcher_workspace();
+ REQUIRE(active_matcher_workspace() == coordinator);
  auto loader_config = make_loader_config(data::testsupport::compiled_bin_path(fixture), 1U, false, 1, 3, {}, 0, 42U);
  loader_config.loading = data::data_loading_options(true);
  loader_config.drop_last = false;
@@ -79,6 +85,46 @@ TEST_CASE("Training validation owns independent capacity and versioned immutable
  REQUIRE(validation.lane_capacity() == 4);
  CHECK(validation.execution_facts().configured_capacity == 4);
  CHECK(validation.execution_facts().admitted_capacity == 4);
+ {
+  auto& evaluation = validation.runtime();
+  const auto targets = testsupport::one_image_targets(torch::full({1, 4}, 0.25F), torch::zeros({1}, torch::kInt64));
+  ModelOutputs output;
+  output.main.pred_logits = torch::zeros({1, 1, 1});
+  output.main.pred_boxes = torch::full({1, 1, 4}, 0.5F);
+  DetectionConfig detection;
+  detection.num_classes = 1;
+  const auto criterion_loss = [&] { return detection_loss_terms(output, targets, detection, true, 1.0).at({CriterionTerm::l1}).item<float>(); };
+  {
+   ScopedRuntimeContext standalone(nullptr);
+   CHECK(criterion_loss() == 1.0F);
+   CHECK(active_matcher_workspace() == nullptr);
+  }
+  ScopedRuntimeContext training_lane(&training, 1);
+  auto* const lane_matcher = &training.matcher_workspace();
+  REQUIRE(lane_matcher != coordinator);
+  CHECK(active_matcher_workspace() == lane_matcher);
+  CHECK(criterion_loss() == 1.0F);
+  CHECK_THROWS_AS(training.solver_workspace(), std::logic_error);
+  CHECK_THROWS_WITH(evaluation.cpu_pool().enqueue([&] { (void)evaluation.solver_workspace(); }).get(), "RF-DETR runtime has no objective workspaces");
+  const auto criterion_in_evaluation = [&] {
+   const auto last_lane = validation.lane_capacity() - 1;
+   ScopedRuntimeContext evaluation_lane(&evaluation, last_lane);
+   CHECK(active_runtime_context() == &evaluation);
+   CHECK(active_matcher_workspace() == nullptr);
+   CHECK_THROWS_WITH(evaluation.matcher_workspace(), "RF-DETR runtime has no objective workspaces");
+   {
+    ScopedRuntimeContext supplied_matcher(&evaluation, last_lane, coordinator);
+    CHECK(active_matcher_workspace() == coordinator);
+    CHECK(criterion_loss() == 1.0F);
+   }
+   CHECK(active_matcher_workspace() == nullptr);
+   return criterion_loss();
+  };
+  CHECK_THROWS_WITH(criterion_in_evaluation(), "RF-DETR criterion requires an objective workspace in the active runtime");
+  CHECK(active_runtime_context() == &training);
+  CHECK(active_matcher_workspace() == lane_matcher);
+ }
+ CHECK(active_matcher_workspace() == coordinator);
  auto config = native_config_from_preset(model_presets().front());
  config.task = ModelTask::Segmentation;
  config.resolution = 64;
@@ -125,6 +171,7 @@ TEST_CASE("Training validation owns independent capacity and versioned immutable
  validation.drain();
  std::vector<PhaseTiming> updates;
  const auto observe = [&](const PhaseTiming& timing, std::size_t total) {
+  CHECK(active_matcher_workspace() == nullptr);
   CHECK(total == 7);
   CHECK(timing.images <= total);
   CHECK(std::isfinite(timing.seconds));
@@ -141,6 +188,8 @@ TEST_CASE("Training validation owns independent capacity and versioned immutable
   updates.push_back(timing);
  };
  const auto evaluated = evaluate_model(request, validation, master, EvaluationPurpose::ScheduledValidation, EvaluatedWeights::Ordinary, 0, 2, observe);
+ CHECK(active_runtime_context() == &training);
+ CHECK(active_matcher_workspace() == coordinator);
  REQUIRE(updates.size() == 8);
  CHECK(updates.back().images == 7);
  CHECK(evaluated.timing.images == 7);

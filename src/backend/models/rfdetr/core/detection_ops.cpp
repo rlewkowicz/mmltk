@@ -62,6 +62,7 @@ public:
    workspace_ = workspace;
    return;
   }
+  if (active_runtime_context()) throw std::logic_error("RF-DETR criterion requires an objective workspace in the active runtime");
   const auto topology = mmltk::common::system::NumaTopology::Capture();
   const auto placement =
    device.is_cuda() ? mmltk::frameworks::gpu::resolve_device_execution(device.index(), topology, mmltk::common::system::bound_memory_node(mmltk::common::system::capture_memory_policy())).placement
@@ -528,8 +529,9 @@ std::vector<MatchIndices> compute_matcher_indices_for_layers(const std::vector<c
  }
  const int64_t task_count = static_cast<int64_t>(layers.size()) * bs;
  auto* const runtime = active_runtime_context();
+ auto* const worker_pool = runtime && runtime->has_objective_workspaces() ? &runtime->cpu_pool() : nullptr;
  auto solve_tasks = [&](int64_t begin, int64_t end) {
-  auto& scratch = runtime ? runtime->solver_workspace() : workspace.solver();
+  auto& scratch = worker_pool ? runtime->solver_workspace() : workspace.solver();
   for (int64_t task = begin; task < end; ++task) {
    const size_t layer_index = static_cast<size_t>(task / bs);
    const size_t batch_index = static_cast<size_t>(task % bs);
@@ -544,7 +546,6 @@ std::vector<MatchIndices> compute_matcher_indices_for_layers(const std::vector<c
    solve_matcher_indices_for_batch_cpu(batch_cost_cpu, group_detr, scratch, all_indices[layer_index][batch_index]);
   }
  };
- auto* const worker_pool = runtime ? &runtime->cpu_pool() : nullptr;
  if (worker_pool != nullptr) {
   worker_pool->parallel_for<int64_t>(0, task_count, static_cast<int>(worker_pool->size()), solve_tasks);
  } else {

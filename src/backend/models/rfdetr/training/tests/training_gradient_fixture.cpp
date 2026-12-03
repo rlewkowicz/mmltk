@@ -16,6 +16,7 @@
 #include "src/backend/models/rfdetr/training/detail/training_model.h"
 #include "src/backend/models/rfdetr/training/detail/training_snapshot.h"
 #include "src/backend/models/rfdetr/core/detection_ops.h"
+#include "src/backend/models/rfdetr/core/runtime.h"
 #include "src/backend/models/rfdetr/core/class_layout.h"
 #include "src/backend/data/loading/dataset_loader.h"
 #include "src/backend/data/tests/test_fixture.h"
@@ -1455,7 +1456,7 @@ void exercise_prepared_training(const DistributedContext& distributed, int devic
   fixture.pixel_evidence = true;
   data::testsupport::create_compiled_fixture(fixture, config.has_keypoints());
   auto runtime_config = resolve_runtime_config(4, 1, 2, {}, device);
-  RuntimeContext runtime(runtime_config);
+  RuntimeContext runtime(runtime_config, ObjectiveWorkspaces::Required);
   ScopedRuntimeContext runtime_scope(&runtime);
   auto workers = std::make_shared<mmltk::common::concurrency::WorkerPool>(1, runtime.lane_cpus(), "preparefixture", 0, &runtime.execution().placement, false);
   data::DatasetLoader::Config loader_config;

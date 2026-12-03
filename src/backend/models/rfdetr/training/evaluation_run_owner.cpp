@@ -1,6 +1,7 @@
 #include "src/backend/models/rfdetr/core/gpu_batch_preprocessor.h"
 #include "src/backend/ml/cuda/torch_cuda_utils.h"
 #include "src/backend/models/rfdetr/core/execution_precision.h"
+#include "src/backend/models/rfdetr/core/runtime.h"
 #include "src/backend/models/rfdetr/core/sample_output.h"
 #include "src/backend/ml/cuda/torch_autocast_scope.h"
 #include "src/common/math/checked_arithmetic.h"
@@ -395,7 +396,7 @@ struct TrainingValidationRuntime::Impl {
 
 public:
  Impl(const TrainRequest& options, RuntimeContext& runtime, std::unique_ptr<mmltk::backend::data::DatasetLoader> loader, size_t batch_size, const bool query_count_automatic)
-     : runtime_(validation_runtime_config(options, runtime)),
+     : runtime_(validation_runtime_config(options, runtime), ObjectiveWorkspaces::Omitted),
        loader_(std::move(loader)),
        batch_size_(std::max<size_t>(1, batch_size)),
        lane_pool_(static_cast<size_t>(runtime_.split().lane_threads), runtime_.lane_cpus(), "rfdtrnlane", 0U, &runtime_.execution().placement, false),
