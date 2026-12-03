@@ -116,6 +116,15 @@ Augmentation uses the same constants. Borrowed/preview pixels remain raw;
 separate reusable model-input storage waits for consumers before reuse. Native,
 ONNX and TensorRT share preparation for compiled, image and video inputs.
 
+The native model has two output selections. Training requests the decoder,
+encoder and task outputs needed by its objective. Native inference requests
+final predictions. It still runs the encoder proposal selection, decoder
+refinement and segmentation spatial blocks needed for those predictions.
+Atto uses its encoder prediction directly. For segmentation, mask metrics or
+sample demand can request a final mask, including when a box-only pass selects
+a sample. [Model](../src/backend/models/rfdetr/core/model.cpp)
+· [Native inference lane](../src/backend/models/rfdetr/inference/native_inference_lane.cpp)
+
 Ordinary image files Stretch to model resolution using selected [RGB resize](datasets.md#rgb-resampling-methods),
 default Native, before normalization. CLI `predict --resize-method` and GUI image
 radios select it; compiled pixels/video preparation are unaffected. File lanes
@@ -345,19 +354,32 @@ Start can proceed; a path/history manifest alone cannot authorize Resume.
 
 ## Live training progress
 
-Startup separates compiled opening from sampling-plan preparation. [Trusted
-loading](datasets.md#loading-a-compiled-file) shares mappings/readers; sampling
-still reads class support for schedules/continuation. The live card follows the
-active local run even while charts show saved history, and disappears at terminal
-settlement. Model preparation stays in the weights card.
+Startup reports compiled opening and sampling preparation separately. Loaders
+share mappings and readers, while sampling reads class support to establish
+the schedule and continuation state. [Compiled loading](datasets.md#loading-a-compiled-file)
 
-Train progress uses native current-epoch `completed_images`/`total_images`:
-global logical images per reported source, not steps or multiplied rank-local
-counts. Complete windows define totals; unused tails are separate. GUI never
-reconstructs counts from editable settings. Positive known total enables a bar.
-Elapsed time/images per second are native; ETA uses remaining images/rate.
-Loss/rate/ETA require available finite observations and positive elapsed/rate;
-other phases show phase without stale bars/losses.
+During training, `completed_images` and `total_images` count global logical
+images for the reported model's current epoch. Complete accumulation windows
+define the total. The distribution record reports unused tails separately.
+
+Each training-session evaluation starts with zero completed images and batches.
+Its totals come from the admitted split and loader, including a partial last
+batch. The session reports completed images and batches after CPU matches merge
+in order. Intermediate updates are limited to one per second. The final update
+includes metric reduction, required sample output and settlement of the borrowed
+weights. Elapsed time and rates start afresh for each pass. The native record
+identifies what is running. [Session](../src/backend/models/rfdetr/training/train.cpp)
+
+| `evaluation_purpose` | Source of the evaluated weights |
+| --- | --- |
+| `ScheduledValidation` | The admitted model and `Ordinary` or `Ema` weights, or the periodic session's synchronized `Ordinary` weights |
+| `SelectionValidation` | A session-level `Soup` candidate being scored on validation data |
+| `FinalTest` | The frozen selected output, with its model ID and weight kind, on the optional test split |
+
+Completed epoch and successful terminal records keep training-pass quantities
+for history. The GUI
+uses the live record's counts and rate to display progress and estimate time
+remaining. [Dashboard behavior](gui-interaction.md#training-and-validation-progress)
 
 ## Saved history and plots
 
@@ -365,6 +387,12 @@ History format **3** is independent of [continuation/artifact formats](model-mer
 Unsupported history versions are rejected. Canonical [metric declarations](../src/backend/models/rfdetr/contract/training_metrics.h)
 include source/session/model identity, execution/query/data facts, round/merge,
 distribution and selected-output metadata.
+
+Bounded readers accept older saved configurations containing a boolean
+`validation_loss` and discard that setting on load. A stored `val_loss`
+observation remains readable. Current passes record evaluation metrics only.
+Older records can omit `evaluation_purpose`. [Request migration](../src/backend/models/rfdetr/contract/workflow_requests.cpp)
+· [Checkpoint reader](../src/backend/models/rfdetr/training/training_continuation.cpp)
 
 | File | Contents |
 | --- | --- |
@@ -396,12 +424,15 @@ Auxiliary/DN are separate weighted groups; correspondence overlaps. Only total
 is the complete optimized objective: displayed components must not be summed.
 
 Saved history pages contain at most 32 records. Generation/byte cursors reject
-replacement/truncation and wait at incomplete trailing appends. A valid manifest
-and metrics stream are required; neither present means empty history. Sources
-are `(scope,model_id,weights)`: model/synchronized-session/selected-output/session
-and Ordinary/Ema/Soup. Shared ID is zero; other modes retain IDs. Periodic ordinary
-validation has synchronized scope. Default source prefers selected weight kind,
-then lowest ID; live/saved selections remain independent.
+replacement/truncation and wait at incomplete trailing appends. A saved run
+requires both a valid manifest and a metrics stream. A directory containing
+neither opens with an empty history. A metric source combines scope, model ID
+and evaluated weights. The chart catalog offers
+scheduled model trajectories and, for periodic averaging, the synchronized
+Ordinary trajectory. Shared gradients uses model ID zero. The default source
+prefers the configured weight kind, then the lowest ID. A transient selection
+trial or final-test record describes its own source on the live card. Live
+and saved chart selections remain independent.
 
 Scheduled evaluation contributes one observation/source/epoch, without duplicate
 latest values from live/terminal records. Missing measurements remain gaps.
@@ -416,9 +447,12 @@ GUI Validate and CLI `evaluate` select one backend. CLI `validate` retains order
 multi-backend comparisons/reports. Validation opens the compiled split once
 and shares its immutable catalog, mapping and index with sample selection,
 ground truth and each selected backend. Compatible backends reuse the ground
-truth and reset their prediction matches. Each backend pass reads the ordered
-prefix through a GPU prefetch ring. `rfdetr validate --prefetch-factor N`
-sets its depth (default **2**). [Inference lanes](gpu-execution.md#inference-lanes-and-borrowed-inputs)
+truth and reset their prediction matches. Each backend reads the ordered pixel
+prefix through its prepared loader. Training-session and standalone evaluation
+both compare final predictions to ground truth. Training-session evaluation
+retains compact summaries, and standalone Validate also retains metric detail.
+[Evaluation readback and matching](gpu-execution.md#evaluation-readback-and-matching)
+· [CLI settings](commands.md#native-cli)
 
 [Evaluator](../src/backend/models/rfdetr/core/evaluator.cpp)
 and [metric declarations](../src/backend/models/rfdetr/contract/evaluation_metrics.h)
@@ -481,11 +515,12 @@ that payload; later edits/pan/zoom/browser availability cannot change saving.
 Required PNG writes settle before success. Save failure retains metrics/report/
 completed PNGs and reports image-output cause; interactive adoption is optional.
 
-Training evaluation separately writes `eval_samples/epoch_N.png` (one-based N),
-under run root for Shared or `model-<ID>/ordinary|ema/` otherwise. Its retained
-per-runtime writer lazily owns CUDA device/worker/stream/event; one pending
-future bounds output, Flush propagates errors, destruction settles custody.
-These numeric-category mosaics do not reserve standalone Validate output.
+Scheduled training validation writes `eval_samples/epoch_N.png` (one-based N),
+under run root for Shared or `model-<ID>/ordinary|ema/` otherwise. It renders
+the sampled predictions with numeric category labels. Its retained writer
+permits one outstanding PNG, reuses pinned image storage and finishes the
+write before the pass completes. Selection trials and final test compute metrics
+without creating an epoch PNG. [Sample writer](../src/backend/models/rfdetr/core/draw.cpp)
 
 ## Incremental prediction
 

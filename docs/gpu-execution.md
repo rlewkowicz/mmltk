@@ -152,11 +152,39 @@ A fixed-shape backend can pad its forward input and delivers only real rows.
 
 Video frames borrowed until decoder advance copy
 into lane input; decoder stream waits before advancing. Pause stops admission;
-Stop/errors/partial setup/callback failure drain work before release. Training
-validation drains before weight restoration/mutation/merge/checkpoint.
-[EvaluationRunOwner](../src/backend/models/rfdetr/training/evaluation_run_owner.cpp)
-destroys matcher/runtime tensors before lane pool because allocator retirement
-can still reference its streams.
+Stop/errors/partial setup/callback failure drain work before release.
+
+## Evaluation readback and matching
+
+A training-session forward lane normalizes a pixel batch, runs the model and
+postprocesses its final predictions. A separate CUDA stream waits on prediction
+readiness and copies selected outputs to a reusable pinned slot. The slot keeps
+the source tensors until copy completion. Once the readback has its dependency
+and the forward lane has settled its own work, another forward can run while
+CPU workers match the previous batch. Rebinding a different source, parameter
+version or weight kind drains outstanding work and prepares inference clones
+for the new weights. Hungarian assignment and other objective workspaces stay
+with training. [Evaluation runtime owner](../src/backend/models/rfdetr/training/evaluation_run_owner.cpp)
+
+Readback slots retain counts, scores, labels and boxes. Mask evaluation also
+copies bit-packed masks. OKS matching transfers only the joint coordinates
+into reusable device and pinned host buffers. A selected sample retains the
+full task output it needs for display. Capacity follows admitted batches,
+forward lanes and CPU matching workers. Reuse waits for both transfer
+completion and the last CPU reader. A failed CUDA settlement seals the pool
+and retains the unsettled storage with its first failure. [Prediction staging](../src/backend/models/rfdetr/training/evaluation_runtime.cpp)
+
+Standalone Validate copies each delivered prediction's metric fields into a
+bounded set of reusable CPU buffers before its borrowed callback returns.
+Samples consume their paired pixels and annotations within that callback.
+Both paths submit per-image matching to the evaluator and merge completed
+results in submission and image order. When the queue fills, the caller waits
+for the oldest batch. Cancellation and partial submission join outstanding
+readers before releasing their inputs. Global score ordering, COCO limits
+and OKS matching still apply across the evaluated images.
+[Standalone Validate](../src/backend/models/rfdetr/inference/validate.cpp)
+· [Evaluator and matching queue](../src/backend/models/rfdetr/core/evaluator.cpp)
+· [Metric semantics](rfdetr-workflows.md#evaluation-metrics-and-retained-samples)
 
 ## Prediction preview storage
 

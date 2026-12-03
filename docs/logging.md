@@ -283,6 +283,19 @@ native kernel probes and direct CUDA samples are independent. Optional Firefox
 direct-image probes require completion and valid markers; undefined alias
 samples prove no contents. [GPU tracing](gpu-execution.md) owns other variables.
 
+## Training-session evaluation profiles
+
+With `rfdetr train --validation-profile`, the evaluator appends an
+`rfdetr.validation.pass` record to `validation_profile.jsonl` in the pass's
+output directory. It records the admitted batch, precision and metric set,
+image and prediction counts, transferred bytes, peak in-flight work, and time
+in loader wait, preprocessing, forward, postprocessing, readback wait, CPU
+matching and final AP reduction. Worker times can overlap. Use
+`phases.total_wall_seconds` for the elapsed interval measured by the profile.
+The [pass counters](rfdetr-workflows.md#live-training-progress) in normal
+training telemetry are available independently of profiling.
+[Profile writer](../src/backend/models/rfdetr/training/evaluation_run_owner.cpp)
+
 ## Native selective compilation
 
 Native `debug` logging enables [tensor-trace diagnostics](../src/backend/models/rfdetr/core/tensor_trace.cpp)
@@ -856,8 +869,9 @@ record UI interaction and pixels separately from physical resource custody:
 | `integration.annotation_layout`, `integration.annotation_reachable`, `integration.annotation_tail` | Shared columns, wide/narrow viewport behavior, fully revealed controls, and long-list final entries |
 | `integration.annotation_pixel` | Native geometry/palette expectation and actual canvas pixel at the current image scale |
 | `integration.workflow.completed` | Typed Train, dashboard interaction/aspect, Validate, compiled/image/video Predict, Stop, theme, and narrow-layout stage completion |
-| `integration.workflow.pixels` | Actual sampled/visible canvas pixel counts for charts, the live progress bar, validation atlas/detail, direct Validate-to-Explore return, and prediction stages; image captures retain the expected source/presentation revisions |
-| `integration.workflow.progress` | Native completed/total image counts and epoch facts at the live progress capture |
+| `integration.workflow.pixels` | Chart, progress, validation atlas/detail, direct Validate-to-Explore return, and prediction canvas measurements. For `detail: "progress"`, fields `a`–`d` carry operation generation, record sequence, measured width and filled pixels. |
+| `integration.workflow.progress` | Completed images, total images, measured bar width and filled pixels in `a`–`d`. JSON `detail` identifies the phase, purpose, scope, model, weights, generation, sequence, history selection, theme and logical dimensions. |
+| `integration.workflow.progress_invalidated` | Observation or theme changed during bar capture. The driver retires the attempt before retrying. |
 | `integration.scratch.prepared` | Prepared encoder path in `control`, source SHA-256 in `detail`, model generation in `a`, and zero detector class outputs in `c` |
 | `integration.scratch.fresh-session`, `.resumed-session` | Saved checkpoint in `control`, output directory in `detail`, operation generation in `a`; resumed `b` is the completed optimizer step. Native artifact admission separately verifies saved state and source independence |
 | `integration.keypoint.catalog` | Preset in `control`, prepared/completed stage in `detail`; `a`/`b` are model/operation generations, `c` is resolution, `d` is catalog row |
@@ -873,7 +887,7 @@ record UI interaction and pixels separately from physical resource custody:
 | `integration.metric_projection` | Finite sample count, connected-segment count, and total projected entries for a Train curve |
 | `integration.metric_values` | First and last finite projected points for the named curve |
 | `integration.chart_view` | Settled camera ranges at retained-view interaction stages |
-| `integration.workflow.plot_evidence`, `integration.workflow.progress_evidence` | On failed curve/bar visibility, a bounded 64×36 RGBA overview from the same captured canvas snapshot |
+| `integration.workflow.plot_evidence`, `integration.workflow.progress_evidence` | Failed chart probes retain a bounded canvas overview. A mismatched bar reports expected and observed fill, measured width and CSS bounds. |
 
 ```bash
 ./mmltk --logs --family latest-wayland-test \
@@ -889,11 +903,21 @@ record UI interaction and pixels separately from physical resource custody:
   -q '@event:integration.status.' --format timeline --limit 80
 ```
 
+The bar probe samples the center row of `train.progress.bar`, compares the
+theme's fill and track colors, and checks the fill edge against
+`width × completed_images / total_images` within two physical pixels. The
+first two captures use live Train and scheduled EMA validation records. The
+driver retains those same native observations for the saved-chart, dark and
+narrow layouts. A change during measurement invalidates the capture. The
+packaged test joins both live observations to their exact `metrics.jsonl`
+records. [Progress driver](../src/frontend/iced/src/integration_control/workflows/progress.rs)
+· [Pixel probe](../src/frontend/iced/src/integration_control/browser.mjs)
+· [Native record check](../src/acceptance/tests/wayland/session.cpp)
+
 Chart probes count saturated curve pixels in a middle strip clear of legend/Y
-axis. Progress probes sample the isolated bar's full extent and require visible
-saturated fill, including partial progress. Widget samples wait for post-layout
-presentation opportunities. Image samples require current draw identity, paired
-metadata, and visible geometry, retrying stale asynchronous captures within the
+axis. Widget samples wait for post-layout presentation opportunities. Image
+samples require current draw identity, paired metadata, and visible geometry,
+retrying stale asynchronous captures within the
 driver bound. Semantic completion, finite metrics, or buffers alone cannot prove
 drawing. Missing records may leave finite chart markers without connected
 segments; the chart preserves those gaps.

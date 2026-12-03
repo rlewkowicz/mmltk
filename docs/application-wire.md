@@ -50,6 +50,12 @@ path and inspection device remain separate projected facts; a draft projection
 does not authorize a prepared model. Iced compares the complete generated identity
 when retaining preparation, continuation and pending actions.
 
+Training records carry the pass purpose and evaluated weights. A reflected
+member relation projects record scope, model ID and weights into the same
+metric source in C++ and generated Rust. Live progress and chart history use
+that identity independently. [Metric contract](../src/backend/models/rfdetr/contract/training_metrics.h)
+· [Pass records and history](rfdetr-workflows.md#live-training-progress)
+
 The generator also derives workflow-specific loading and Output controls from
 their native settings groups. Each bound field carries its value, constraint
 and typed edit. The Output binding borrows values from an available settings
@@ -205,6 +211,13 @@ native revision for transport coalescing. `DatasetChanged` remains a critical
 full snapshot. Bootstrap and operation replies also carry full state; progress
 does not copy inspection products. Dataset revisions advance for accepted
 compile, changed progress, cancellation request, and terminal settlement.
+
+Explore exports advance their own operation revision. `ExploreExportChanged`
+carries the export state as LatestState. The Rust reducer admits export and
+visual revisions independently when a full Explore snapshot arrives. This
+keeps newer export counts and retains the displayed preview during updates.
+[Explore events](../src/controller/subsystems/explore/explore_system.h)
+· [Reducer](../src/frontend/iced/src/view_model/reduction.rs)
 
 [DatasetCompileTrack](../src/backend/data/compiler/dataset_compile_progress.h)
 includes its canonical `DatasetCompileUnit` (`Items`, `Bytes`, `Images`, or

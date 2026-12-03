@@ -135,8 +135,10 @@ defines exact behavior.
 [GpuBatchPreprocessor](../src/backend/models/rfdetr/core/gpu_batch_preprocessor.h)
 owns reusable normalized inference input; [postprocess](../src/backend/models/rfdetr/core/postprocess.h)
 owns physical ranking, class projection and query-aligned outputs;
-[evaluator](../src/backend/models/rfdetr/core/evaluator.h) owns box/mask/OKS
-accumulation. [Input and selection](rfdetr-workflows.md#model-input-and-detection-selection)
+[evaluator](../src/backend/models/rfdetr/core/evaluator.h) owns indexed ground
+truth, per-image box/mask/OKS matching and ordered metric accumulation. Both
+training validation and standalone Validate use its bounded matching queue.
+[Input and selection](rfdetr-workflows.md#model-input-and-detection-selection)
 distinguishes model candidate defaults from evaluation limits. Immutable class
 and joint meaning comes from the [data catalog](../src/backend/data/catalog/class_catalog.h).
 

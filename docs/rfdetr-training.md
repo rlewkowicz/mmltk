@@ -253,8 +253,10 @@ waits for the final consumer event. Full rings wait for one DMA, not the device.
 Each `TargetConsumerLease` orders upload before DN forward or criterion and
 survives loss, backward/gradient harvesting and matcher completion. Retirement
 records the actual consumer stream. Partial upload failure cannot authorize
-reuse, and stale aliases cannot authorize replacement-storage reuse. Loader
-pixels independently release after augmentation's last source read.
+reuse, and stale aliases cannot authorize replacement-storage reuse. The
+training worker holds the checked-out loader batch through handoff and
+augmentation, then releases it on the stream ordered after its last source
+read. [Compiled batch lifetime](datasets.md#loading-a-compiled-file)
 
 [Target counts](../src/backend/models/rfdetr/training/training_ops.cpp) publish
 one int64 per global microbatch in logical order, independent of wave packing.
@@ -281,23 +283,28 @@ training boundaries can still synchronize.
 
 ### Bounded next-batch preparation
 
-[TrainingModel](../src/backend/models/rfdetr/training/training_model.cpp) may
-prepare exactly one future batch on the existing worker pool after submitting
-current backward, before metric settlement. Eligibility: Shared gradients,
-`K=1`, nonempty local rank and a next batch in the same epoch. It reads immutable
-annotations/prospective donors, constructs augmentation and uploads targets;
-it holds no future loader pixels and performs no future forward or collective.
+After dispatching every contribution in a wave, the model may queue one
+parameter-independent preparation for the first draw of the next wave. Every
+mode allows this within a multi-wave attempt. The Shared gradients mode also
+allows it across attempts within the same epoch. It requires a nonempty rank
+slice and another scheduled draw. Work goes to the existing pool after the admitted
+count publishers. Only the destination lane's input scratch must become
+available. [Model scheduler](../src/backend/models/rfdetr/training/training_model.cpp)
+· [Lane workers](../src/backend/models/rfdetr/training/training_lanes.cpp)
 
-Admission verifies epoch/rank/microbatch, draw keys, image IDs and shape against
-the acquired batch. Only then are donor history/clocks/cursors committed and
-counts/forward submitted against current parameters; future pixel augmentation
-and selected donor uploads also wait. Exceptions surface only if that batch is
-admitted. Discard joins/retire storage without replacing the current result
-with an unadmitted failure. Epoch changes, Resume, reconfiguration and failures
-discard pending preparation first. Checkpoints record only committed state;
-transient preparation is reconstructed. Cancellation closes admission and wakes
-count consumers; submitted GPU/collective resources remain held through proven
-physical completion.
+Preparation borrows scheduled indices, reads annotations and prospective donor
+descriptors, plans augmentation and uploads targets. Admission checks the
+lane, epoch, rank, microbatch, source, image IDs, count and draw keys against
+the actual pixel batch. Pixel checkout and augmentation, selected donor
+uploads, donor-history and cursor advances, count publication and forward all
+belong to committed work. Forward uses the required parameter version and
+collective order.
+
+A preparation failure surfaces if that draw is admitted. Discard joins the
+worker and retires the prepared targets before reuse. Epoch changes, Resume,
+reconfiguration and failure settle pending preparation. Checkpoints contain
+only committed state. Cancellation wakes count consumers and retains submitted
+GPU and collective resources until physical completion.
 
 ## Accumulation, optimizer and EMA
 
@@ -461,9 +468,15 @@ thinning enforces the budget, then shuffle/complete-window admission reports
 tails. Support, exposure, missing shard classes and tails are distinct facts;
 repeats cannot create missing support.
 
-Loaders consume schedules/Resume offsets without reshuffling. Draw/microbatch
-identity governs augmentation, DN noise and mask samples independently of rank,
-worker, completion or padding. Copy-paste donors use retained logical descriptors;
+The session retains one immutable admitted epoch schedule per model. Initial
+admission, model construction, epoch entry and Resume validation reuse it for
+the same epoch. A rank covering the full global batch borrows that schedule
+directly. Other nonempty ranks project only their image IDs and draw keys and
+retain the global microbatch keys. Loaders, donor planning and annotation-only
+preparation use the same checked draw ranges. Loaders start at the saved
+Resume offset. Draw/microbatch identity governs augmentation, DN noise and
+mask samples independently of rank, worker, completion or padding.
+Copy-paste donors use retained logical descriptors;
 physical caches supply selected pixels. Checkpoints retain/reconstruct identities,
 cursors and donor history.
 
@@ -600,8 +613,9 @@ remain ordinary CPU policy. Hungarian retains CPU assignment after GPU costs;
 Match-Free replaces assignment, not orchestration. Neither tracing nor future
 preparation captures an entire training step.
 
-Training admits complete effective batches. Its evaluation pads to configured
-batch with zero inactive images, then trims predictions before metrics/losses.
+Training admits complete effective batches. Its evaluation pads to the
+configured batch with zero inactive images, then trims final predictions to
+the real rows before postprocessing and matching.
 Standalone native prediction/evaluation carries compilation mode to construction;
 short batches use guarded fallback. GUI prediction is batch one. ONNX/TensorRT
 use independent engines. CLI selection is `--compile-mode none|selective|full`.
@@ -609,10 +623,11 @@ use independent engines. CLI selection is `--compile-mode none|selective|full`.
 ### FullTrace and export
 
 FullTrace shares first-real-forward recording, live aliases, transactional mode
-slots and fallback. Specialization includes input-mask presence and requested
-mask outputs. Reflected output traversal retains the complete decoder/encoder/
-sparse-mask tensor inventory. Target-dependent DN/Match-Free capture is rejected;
-those extensions use None or Selective.
+slots and fallback. Specialization includes input-mask presence, requested
+mask outputs and full versus final output selection. Reflected traversal
+records the tensor inventory produced by that selection. The full training
+inventory includes decoder, encoder and sparse-mask outputs where applicable.
+Target-dependent DN and Match-Free training use None or Selective.
 
 ONNX export uses an independent inference clone with private mode/caches/graphs.
 Mutable sources copy weights; sealed immutable sources may share immutable

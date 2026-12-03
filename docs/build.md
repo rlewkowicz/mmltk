@@ -228,6 +228,10 @@ normalized paths, dependencies, and notices. Its selected closure includes
 NCCL and Torch's CPU MKL libraries; ONNX Runtime is packaged separately.
 Image and staged-output fingerprints govern reuse of the final runtime.
 
+The Ubuntu runtime base supplies GTK 3 and its
+`libcanberra-gtk3-module` and `packagekit-gtk3-module` packages for the
+packaged desktop. [Runtime package list](../docker/Dockerfile.runtime-base)
+
 ONNX Runtime 1.27.1 is built by
 [Dockerfile.onnxruntime](../docker/Dockerfile.onnxruntime). Its
 [CUDA graph capture patch](../docker/patches/onnxruntime-1.27.1-cuda-graph-capture.patch)

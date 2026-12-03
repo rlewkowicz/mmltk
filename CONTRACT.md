@@ -115,9 +115,11 @@ the same capture session. Stopping Live preserves the last processed image and
 its paired annotations for editing and upscaling.
 
 Rust/Iced provides responsive themed workflows, retained interaction state, and
-operation-local progress. A bounded history in frontend memory retains warnings
-and errors across reconnects while preserving active work. Settings and Status
-remain reachable, and browser recovery remains available if Iced cannot render.
+operation-local progress. The Train dashboard shows the active training or
+evaluation pass independently of the history selected for its charts. A bounded
+history in frontend memory retains warnings and errors across reconnects while
+preserving active work. Settings and Status remain reachable, and browser
+recovery remains available if Iced cannot render.
 [Workflow behavior and artifacts](docs/rfdetr-workflows.md) and
 [GUI interaction](docs/gui-interaction.md) have their detailed references.
 
@@ -146,6 +148,9 @@ Model weights → native average → every model on every GPU
 Fresh task models may initialize from a pretrained base encoder with new detector
 weights. Models share a verified initialization while retaining independent
 trajectories.
+The session shares each model's admitted epoch schedule across its consumers.
+Workers may prepare the next input while committed work runs. Model execution
+follows the admitted draw order, parameter version and distributed dependencies.
 Logical batches and training semantics survive changes in physical concurrency.
 Periodic averaging weights models by images in successful updates. Validation
 and final selection use a common evaluation context independently of merge
@@ -174,7 +179,10 @@ Weights selected from a saved run offer Transfer from those weights or Resume
 from that run's latest complete session, with the continuation source visible.
 
 Inference workflows own bounded parallel lanes with ordered delivery. Immutable
-weights may be shared; each lane retains its mutable execution and storage.
+weights may be shared and each lane retains its mutable execution and storage.
+Evaluation overlaps forward execution, prediction transfers and per-image
+matching. The evaluator owns indexed ground truth and merges matches in source
+order. Each stage retains borrowed storage through its last physical use.
 Readers settle before model weights change or lane pools retire.
 
 ## Data and model meaning

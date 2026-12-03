@@ -95,6 +95,11 @@ Builds, tests, other checkouts, and unrelated processes are excluded. Raw apps
 may coexist; new raw execution and `--prepare-gui-container` are refused while
 the GUI occupies runtime.
 
+`./mmltk --exec PROGRAM [ARGS...]` uses the same raw runtime admission.
+Supply a program name from the container's `PATH` or an absolute path inside
+the image. The wrapper applies its ordinary host-path translation to the
+arguments. For the invocation syntax, use `./mmltk --exec --help`.
+
 ### Process snapshots
 
 ```bash
@@ -206,10 +211,10 @@ Export a class from an existing compiled dataset without opening the GUI:
   --class person --boxes --masks
 ```
 
-This uses the same parallel Directory exporter as Explore. `--workers 0` (default)
-uses eligible CPUs minus two, with at least one worker. `--split` selects `train`,
-`val`, or `test`; `--skeletons` additionally requires skeleton annotations.
-The destination must be new. Only images with a qualifying object are published.
+Use the exact compiled class name. `--split` selects `train`, `val`, or `test`.
+`--skeletons` additionally requires skeleton annotations. The destination
+must be new. `--workers 0` selects the automatic pool size. Explore uses the
+same parallel writer and publication rules. [Directory export](datasets.md#directory-datasets-exported-by-explore)
 
 For example, with existing input artifacts:
 
@@ -238,7 +243,7 @@ Key option groups (required fields and defaults remain in command help):
 | `rfdetr train` | Independent `--aug-perceptual-downscale`, `--use-ema`/`--no-ema`, `--resume`, `--output-dir`; `--test-compiled` is optional, train/validation required |
 | Model-input commands | `--class-layout` supplies a [digest-bound descriptor](rfdetr-workflows.md#class-identity-and-model-admission) |
 | `rfdetr predict` | Repeatable `--image` or `--compiled`, CLI `--batch-size`; `--resize-method Native\|TorchBilinear\|TorchBilinearAntialias` applies to image files; local video is GUI-only |
-| `rfdetr evaluate`, `validate` | Single-backend or ordered multi-backend reporting with independent `--candidate-count` and `--eval-max-dets`. On `validate`, `--prefetch-factor` sets the [compiled batch ring depth](rfdetr-workflows.md#evaluation-metrics-and-retained-samples). |
+| `rfdetr evaluate`, `validate` | Single-backend or ordered multi-backend metrics from final predictions. `--candidate-count` and `--eval-max-dets` select independent budgets. On `validate`, `--prefetch-factor` sets the [pixel ring depth](gpu-execution.md#inference-lanes-and-borrowed-inputs), default 2. |
 | Train / Predict counts | Train exposes `--eval-max-dets`; Predict uses `--max-dets-per-image`; [count semantics and zero defaults](rfdetr-workflows.md#model-input-and-detection-selection) |
 
 Both compile routes share `--workers` across live work classes and file/Curl
@@ -285,7 +290,12 @@ path is not saved in reusable requests.
 
 `rfdetr train --batch-size` counts **global microbatch** images;
 `--grad-accum-steps` and logical `--lanes` determine effective batch.
-`--validation-lanes` is independent. See [batch equations/admission](rfdetr-training.md#logical-lanes-and-global-batch).
+`--val-batch-size` selects evaluation batch size (zero uses `--batch-size`).
+`--validation-lanes` selects independent evaluation lanes (default 1), and
+`--prefetch-factor` selects the prepared loader depth (default 2).
+[Batch equations and admission](rfdetr-training.md#logical-lanes-and-global-batch)
+· [Evaluation readback and matching](gpu-execution.md#evaluation-readback-and-matching)
+
 Recipe flags are `--optimizer adamw|muon|sgd`,
 `--lr-scheduler step|cosine|ultralytics-linear` (last choice requires SGD),
 `--nesterov`/`--no-nesterov`, and `--warmup-bias-lr`. Final-epoch flags are

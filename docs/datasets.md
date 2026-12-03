@@ -380,6 +380,15 @@ if every joint is unannotated. Both types include the object's supporting box.
 The Labels display toggle affects captions only. Images with no qualifying
 objects are skipped. [Export controls](gui-interaction.md#export-visible-classes)
 
+The exporter uses one worker per in-flight image, bounded by the number of
+selected images and eligible CPUs. Automatic sizing leaves two eligible CPUs
+free where possible and uses at least one worker for a nonempty selection.
+Each worker reuses selection and RGB buffers. Workers assign dense output
+numbers in selection order, then write the pairs in parallel. The writer
+collects provenance in the same order and publishes the staged directory
+after all writes finish. The CLI selects one named class across eligible
+physical slots. [CLI invocation](commands.md#native-cli)
+
 | Output | Contents |
 | --- | --- |
 | `train/`, `val/` or `test/` | Consecutive PNG/JSONL pairs from `000001` in filtered order. Validation and Test use their corresponding split. Train and Custom use `train`. |
@@ -498,6 +507,13 @@ Handoff waits for transfer on the consumer stream, without device-wide sync.
 Release records consumer completion; refill waits for it. Every checked-out
 lease must release; stale/foreign leases fail.
 
+RF-DETR training, training-session evaluation and compiled prediction/Validate
+reserve a move-only batch lease before checkout. It owns the batch through
+worker submission, handoff and release on the last consumer stream. An error
+before handoff releases producer-side custody. If release cannot establish safe
+reuse, the lease stops the loader workers and transfers the loader to terminal
+CUDA custody with the failure status. [Dataset batch lease](../src/backend/models/rfdetr/core/dataset_batch_lease.h)
+
 Sequential epochs walk eligible physical IDs using a cursor and keep only the
 current ring slots' indices. An image limit caps the ordered prefix before
 read-ahead. Ordinary shuffled epochs use
@@ -540,10 +556,14 @@ image limit. Device pixel capacity is that count × `image_stride`.
 H2D prepares reusable pinned host pixels. Loaders that stage annotations also
 prepare host pixels and use `header.max_label_bytes` as their in-memory label
 pitch. They copy only each entry's used label bytes. A background-only split
-needs no label arena. Compiled inference stages pixels alone. A pixel-only GDR
-loader allocates host pixels on demand if a caller requests a scattered CPU
-view. Delivered `image_capacity_bytes` is the active count × stride, including
-the partial final batch. [Inference lanes and borrowed inputs](gpu-execution.md#inference-lanes-and-borrowed-inputs)
+needs no label arena. Training uses labeled slots. Every validation pass and
+compiled Predict use pixel-only slots, including when validation shares a file
+with training. The evaluator and standalone sample capture read ground truth
+directly from the immutable source. Indexed eligibility checks preserve the
+physical slot IDs across gaps. A pixel-only GDR loader allocates host pixels
+on demand for a scattered CPU view. Delivered `image_capacity_bytes` is the
+active count × stride, including the partial final batch.
+[Inference lanes and borrowed inputs](gpu-execution.md#inference-lanes-and-borrowed-inputs)
 
 ## Why compiled loading is fast
 

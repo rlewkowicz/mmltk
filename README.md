@@ -73,9 +73,12 @@ session before Start. Training supports shared gradients, independent models,
 periodic averaging, per-model recipes, and final model selection. GUI presets
 enable EMA. Independent/periodic modes and model soups are experimental.
 
-Validate presents metrics and retained samples in the shared viewer. Predict
-accepts compiled data, an image, or local video; video supports Pause/Resume/Stop,
-sample saving, full annotated H.264/MKV output, and partial media after interruption.
+During training, the live card shows how many images the current training,
+validation or final-test pass has completed, even when the charts show a saved
+run. Validate computes metrics from final predictions and presents retained
+samples in the shared viewer. Predict accepts compiled data, an image, or
+local video. Video supports Pause/Resume/Stop, sample saving, full annotated
+H.264/MKV output, and partial media after interruption.
 Export writes ONNX, TensorRT, or both. Local failures report their cause and exit
 status; restarting is explicit. See the [workflow guide](docs/rfdetr-workflows.md),
 [training reference](docs/rfdetr-training.md), and
