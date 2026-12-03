@@ -545,21 +545,35 @@ TEST_CASE("staged completion wins late stop before promotion and publishes its e
 TEST_CASE("Only explicitly admitted device startup promotes a runtime before its first frame") {
  const bool admit = GENERATE(false, true);
  auto backend = std::make_shared<FakeImageBackend>();
- int device = 0;
+ std::vector<std::pair<int, std::shared_ptr<frameworks::gpu::ImageProductRevisionSequence>>> constructions;
  std::promise<void> initial;
- std::promise<bool> startup;
+ std::promise<bool> first_start, same_device_start, replacement_start;
  std::promise<int> installed;
- detail::VisualRuntimeOwner owner{[&](auto revisions) { return RuntimeFactory(device, backend)(std::move(revisions)); }, {}};
+ detail::VisualRuntimeOwner owner{0, [&](int device, auto revisions) {
+  constructions.emplace_back(device, revisions);
+  return RuntimeFactory(device, backend)(std::move(revisions));
+ }, {}};
+ const auto start = [&](int device, bool accept, std::promise<bool>& startup) {
+  REQUIRE(owner.SubmitDiscrete([&owner, &startup, accept](auto&, std::stop_token) {
+   const bool claimed = accept && owner.TryCompleteActiveWork();
+   return detail::VisualRuntimeOwner::Notification{[&startup, claimed] { startup.set_value(claimed); }};
+  }, {}, false, device));
+  REQUIRE(testsupport::await_test_promise(startup, "device startup disposition") == accept);
+ };
+ start(1, true, first_start);
  const auto revision = submit_completed_revision(owner, initial);
- auto retained = owner.Borrow();
- device = 1;
- REQUIRE(owner.SubmitDiscrete([&](auto&, std::stop_token) {
-  const bool claimed = admit && owner.TryCompleteActiveWork();
-  return detail::VisualRuntimeOwner::Notification{[&, claimed] { startup.set_value(claimed); }};
- }, {}, false, device));
- REQUIRE(testsupport::await_test_promise(startup, "device startup disposition") == admit);
+ start(1, true, same_device_start);
+ CHECK(borrowed_visual_revision(owner) == revision);
+ auto retained = mmltk::testsupport::require_borrowed_image(owner, revision);
+ start(0, admit, replacement_start);
+ REQUIRE(constructions.size() == 2U);
+ CHECK(constructions[0].first == 1);
+ CHECK(constructions[1].first == 0);
+ REQUIRE(constructions[0].second);
+ CHECK(constructions[1].second == constructions[0].second);
  CHECK(retained.plane(0).revision() == revision);
- CHECK(retained.plane(0).device() == 0);
+ CHECK(retained.plane(0).device() == 1);
+ retained = {};
  if (admit) {
   CHECK_FALSE(owner.Borrow().valid());
  } else {
@@ -569,7 +583,7 @@ TEST_CASE("Only explicitly admitted device startup promotes a runtime before its
   const auto selected = runtime.device();
   return detail::VisualRuntimeOwner::Notification{[&, selected] { installed.set_value(selected); }};
  }));
- CHECK(testsupport::await_test_promise(installed, "installed GPU") == (admit ? 1 : 0));
+ CHECK(testsupport::await_test_promise(installed, "installed GPU") == (admit ? 0 : 1));
 }
 TEST_CASE("runtime construction does not hold scheduler admission while stop is requested") {
  auto backend = std::make_shared<FakeImageBackend>();

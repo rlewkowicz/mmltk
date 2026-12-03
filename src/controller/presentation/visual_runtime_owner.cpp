@@ -1,6 +1,7 @@
 #include "src/controller/presentation/visual_runtime_owner.h"
 #include <algorithm>
 #include <stdexcept>
+#include <string>
 #include <utility>
 #include "src/controller/presentation/visual_diagnostics.h"
 #include "src/frameworks/gpu/image/image_failure.h"
@@ -17,7 +18,11 @@ struct VisualRuntimeOwner::OutputWake final {
  bool retry_armed = false;
 };
 VisualRuntimeOwner::VisualRuntimeOwner(RuntimeFactory factory, FailureSink failures, ActivityObservation activity)
-    : factory_(std::move(factory)),
+    : VisualRuntimeOwner(-1, factory ? DeviceRuntimeFactory{[fixed = std::move(factory)](int, auto revisions) { return fixed(std::move(revisions)); }} : nullptr,
+       std::move(failures), std::move(activity)) {}
+VisualRuntimeOwner::VisualRuntimeOwner(int initial_device, DeviceRuntimeFactory factory, FailureSink failures, ActivityObservation activity)
+    : initial_device_(initial_device),
+      factory_(std::move(factory)),
       failures_(std::move(failures)),
       activity_(std::move(activity)),
       worker_([this](const std::stop_token stop) { Run(stop); }, [this](const std::exception_ptr failure) { Failed(failure); }, [this] { RetireRuntime(); }) {
@@ -454,13 +459,14 @@ void VisualRuntimeOwner::NotifyReaders() const {
  }
  available.Notify();
 }
-VisualRuntimeOwner::Runtime* VisualRuntimeOwner::RuntimeForWork(std::stop_token worker_stop, std::stop_token operation_stop) {
+VisualRuntimeOwner::Runtime* VisualRuntimeOwner::RuntimeForWork(std::stop_token worker_stop, std::stop_token operation_stop, std::optional<int> requested_device) {
  const auto stopped = [&] { return worker_stop.stop_requested() || operation_stop.stop_requested(); };
  if (stopped()) return nullptr;
  auto& destination = replacement_active_ ? replacement_ : runtime_;
  if (!destination) {
   if (replacement_active_) RestorePolicy();
-  auto created = factory_(product_revision_sequence_);
+  const auto device = requested_device.value_or(runtime_ ? runtime_->device() : initial_device_);
+  auto created = factory_(device, product_revision_sequence_);
   if (!created) throw std::runtime_error("visual runtime factory returned no runtime");
   created->SetOutputAvailableSink([wake = std::weak_ptr{output_wake_}] {
    if (const auto gate = wake.lock()) {
@@ -484,6 +490,8 @@ VisualRuntimeOwner::Runtime* VisualRuntimeOwner::RuntimeForWork(std::stop_token 
    if (auto failure = RetireOwned(std::move(created))) std::rethrow_exception(failure);
    return nullptr;
   }
+  if ((requested_device || initial_device_ >= 0) && destination->device() != device)
+   throw std::runtime_error("visual runtime factory returned GPU " + std::to_string(destination->device()) + " for requested GPU " + std::to_string(device));
  }
  if (stopped()) return nullptr;
  if (!execution_policy_) {
@@ -591,7 +599,7 @@ void VisualRuntimeOwner::Run(const std::stop_token worker_stop) {
    StagedReplacement replacement(*this);
    try {
     if (device_switch) retired_devices_.reserve(retired_devices_.size() + 1);
-    if (auto* runtime = RuntimeForWork(worker_stop, operation_stop); runtime && !worker_stop.stop_requested() && !operation_stop.stop_requested())
+    if (auto* runtime = RuntimeForWork(worker_stop, operation_stop, ordered_work->requested_device); runtime && !worker_stop.stop_requested() && !operation_stop.stop_requested())
      notification = ordered_work->run(*runtime, operation_stop);
     bool completed;
     if (device_switch) {
@@ -628,7 +636,7 @@ void VisualRuntimeOwner::Run(const std::stop_token worker_stop) {
     return;
    }
   } else {
-   if (auto* runtime = RuntimeForWork(worker_stop, operation_stop); runtime && !worker_stop.stop_requested() && !operation_stop.stop_requested())
+   if (auto* runtime = RuntimeForWork(worker_stop, operation_stop, ordered_work->requested_device); runtime && !worker_stop.stop_requested() && !operation_stop.stop_requested())
     notification = ordered_work->ordered_drain ? ordered_drain_(*runtime, operation_stop) : ordered_work->run(*runtime, operation_stop);
    else
     notification = std::move(ordered_work->cancellation);

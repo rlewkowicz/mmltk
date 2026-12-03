@@ -1,9 +1,11 @@
 #pragma once
 #include <atomic>
 #include <chrono>
-#include <functional>
+#include <cstddef>
 #include <cstdint>
 #include <deque>
+#include <exception>
+#include <functional>
 #include <memory>
 #include <mutex>
 #include <optional>
@@ -39,6 +41,7 @@ public:
  };
  using Runtime = mmltk::frameworks::gpu::SystemImageRuntime;
  using RuntimeFactory = VisualRuntimeFactory;
+ using DeviceRuntimeFactory = std::move_only_function<std::unique_ptr<Runtime>(int, std::shared_ptr<mmltk::frameworks::gpu::ImageProductRevisionSequence>)>;
  using Notification = std::move_only_function<void()>;
  using DispatchObservation = std::move_only_function<void() noexcept>;
  using Work = std::move_only_function<Notification(Runtime&, std::stop_token)>;
@@ -49,6 +52,7 @@ public:
  // stops inert for this operation. Reconstruction also claims it on return.
  [[nodiscard]] bool TryCompleteActiveWork() noexcept;
  VisualRuntimeOwner(RuntimeFactory, FailureSink, ActivityObservation = {});
+ VisualRuntimeOwner(int initial_device, DeviceRuntimeFactory, FailureSink, ActivityObservation = {});
  ~VisualRuntimeOwner();
  VisualRuntimeOwner(const VisualRuntimeOwner&) = delete;
  VisualRuntimeOwner& operator=(const VisualRuntimeOwner&) = delete;
@@ -134,7 +138,7 @@ private:
  void RetireRuntime();
  void FlushLatest();
  void Observe(ActivityStage, std::uint64_t value = 0U) const noexcept;
- [[nodiscard]] Runtime* RuntimeForWork(std::stop_token worker_stop, std::stop_token operation_stop);
+ [[nodiscard]] Runtime* RuntimeForWork(std::stop_token worker_stop, std::stop_token operation_stop, std::optional<int> requested_device = {});
  struct OutputWake;
  std::shared_ptr<OutputWake> output_wake_;
  std::shared_ptr<const std::function<void()>> retirement_sink_;
@@ -145,7 +149,8 @@ private:
  bool unloading_ = false;
  Runtime* completion_runtime_ = nullptr;
  std::atomic_bool completion_ready_{false};
- RuntimeFactory factory_;
+ const int initial_device_;
+ DeviceRuntimeFactory factory_;
  FailureSink failures_;
  ActivityObservation activity_;
  mutable std::mutex mutex_;

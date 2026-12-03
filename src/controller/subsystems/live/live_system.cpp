@@ -161,13 +161,10 @@ public:
        diagnostics_(diagnostics),
        configuration_(std::move(configuration)),
        admitted_device_(settings.device),
-       worker_([this, factory = std::move(factory)](auto revisions) {
+       worker_(settings.device, [this, factory = std::move(factory)](int ordinal, auto revisions) {
         auto device = settings_;
-        {
-         std::scoped_lock lock(mutex_);
-         device.device = admitted_device_;
-        }
-        if (device.device != settings_.device) device.numa_node = -1;
+        device.device = ordinal;
+        if (ordinal != settings_.device) device.numa_node = -1;
         return factory(device, configuration_, std::move(revisions));
        }, [this](const std::exception_ptr failure) {
         Settle(failure, !worker_.HasRuntime());
@@ -232,8 +229,7 @@ public:
   const auto admitted_revision = contracts::next_compute_generation(state_.revision);
   if (!admitted_revision) throw contracts::FailedError("Live observation revision exhausted");
   std::stop_source next_stop;
-  if (!worker_.SubmitDiscrete([this, request = std::move(capture), device, stop = next_stop.get_token()](mmltk::frameworks::gpu::SystemImageRuntime& runtime, const std::stop_token) -> detail::VisualRuntimeOwner::Notification {
-   if (runtime.device() != device) throw std::runtime_error("Live runtime does not own the admitted GPU");
+  if (!worker_.SubmitDiscrete([this, request = std::move(capture), stop = next_stop.get_token()](mmltk::frameworks::gpu::SystemImageRuntime& runtime, const std::stop_token) -> detail::VisualRuntimeOwner::Notification {
    auto* const algorithm = dynamic_cast<LiveAlgorithm*>(runtime.model());
    if (algorithm == nullptr) throw std::runtime_error("Live capture data plane is unavailable");
    algorithm->SetOutputAvailableSink([this] { static_cast<void>(worker_.NotifyContinuation()); });
