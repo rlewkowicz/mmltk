@@ -577,11 +577,11 @@ TrainRunResult TrainingRuntimeOwner::Impl::run() {
    std::unique_ptr<TrainingValidationRuntime> validation;
    if (main_process) {
     checkpoint = std::make_unique<TrainingSessionCheckpoint>(options.output_dir);
-    validation = std::make_unique<TrainingValidationRuntime>(options, train_runtime, std::move(val_loader), val_batch_size, options.validation_loss,
+    validation = std::make_unique<TrainingValidationRuntime>(options, train_runtime, std::move(val_loader), val_batch_size,
      artifacts.config.has_keypoints() ? EvaluationMetricSet::BBoxAndKeypoint
      : detection.include_masks        ? EvaluationMetricSet::BBoxAndMask
                                       : EvaluationMetricSet::BBox,
-     artifacts.config.num_select, "val", dataset_limits.automatic);
+     artifacts.config.num_select, dataset_limits.automatic);
     TrainingRun run;
     run.run_id = session.session_id;
     run.configuration = session.request;
@@ -649,9 +649,8 @@ TrainRunResult TrainingRuntimeOwner::Impl::run() {
     if (result.history.size() == result.history.capacity()) result.history.erase(result.history.begin());
     result.history.push_back(progress);
     mmltk::common::logging::info([&](auto& logger) {
-     logger.info("epoch {} model {} weights {} stats: train_loss={:.6f} val_loss={} bbox_ap={:.4f} mask_ap={}", progress.epoch + 1, progress.model_id,
-      progress.artifact->weights == EvaluatedWeights::Ema ? "ema" : "ordinary", progress.train_loss, progress.val_loss ? std::format("{:.6f}", *progress.val_loss) : "unavailable",
-      progress.val->bbox.ap, formatted_mask_ap(*progress.val));
+     logger.info("epoch {} model {} weights {} stats: train_loss={:.6f} bbox_ap={:.4f} mask_ap={}", progress.epoch + 1, progress.model_id,
+      progress.artifact->weights == EvaluatedWeights::Ema ? "ema" : "ordinary", progress.train_loss, progress.val->bbox.ap, formatted_mask_ap(*progress.val));
     });
     ++history_size;
    };
@@ -731,20 +730,21 @@ TrainRunResult TrainingRuntimeOwner::Impl::run() {
      for (auto& model : models) {
       active_model = model->id();
       publications.push_back(model->begin_publication());
+      const auto report_validation = [&](const TrainingMetricProgress& state) {
+       latest = state;
+       latest.session_id = session.session_id;
+       submit(latest, state.completed_images == 0 || state.completed_images == state.total_images ? TrainingRecordRole::Boundary : TrainingRecordRole::Live);
+      };
       const auto update_evaluated_progress = [&](const auto& artifact, const auto& evaluated) {
        latest = model->progress(TrainingPhase::EpochComplete);
        latest.session_id = session.session_id;
        latest.artifact = artifact.artifact;
        latest.val = evaluated.summary;
-       latest.val_loss = evaluated.loss;
       };
       if (!periodic && options.use_ema) model->save_ordinary_epoch(metadata, options.output_dir);
       if (!periodic || !synchronized) {
        const auto kind = !periodic && options.use_ema ? EvaluatedWeights::Ema : EvaluatedWeights::Ordinary;
-       latest = model->progress(TrainingPhase::Validate);
-       latest.session_id = session.session_id;
-       submit(latest, TrainingRecordRole::Boundary);
-       const auto evaluated = model->evaluate(*validation, kind);
+       const auto evaluated = model->evaluate(*validation, kind, report_validation);
        auto artifact =
         model->save_candidate(metadata, options.output_dir, session.session_id, initialization, session.configuration, validation_fingerprint, merge_schedule.state().merge, kind, evaluated.summary);
        update_evaluated_progress(artifact, evaluated);
@@ -766,7 +766,7 @@ TrainRunResult TrainingRuntimeOwner::Impl::run() {
        model->remember_candidate(std::move(same));
       }
       if (periodic && options.use_ema) {
-       const auto evaluated = model->evaluate(*validation, EvaluatedWeights::Ema);
+       const auto evaluated = model->evaluate(*validation, EvaluatedWeights::Ema, report_validation);
        auto artifact = model->save_candidate(
         metadata, options.output_dir, session.session_id, initialization, session.configuration, validation_fingerprint, merge_schedule.state().merge, EvaluatedWeights::Ema, evaluated.summary);
        update_evaluated_progress(artifact, evaluated);
@@ -823,22 +823,22 @@ TrainRunResult TrainingRuntimeOwner::Impl::run() {
      candidate.to(mmltk::backend::ml::cuda::cuda_device(options.device_id));
      load_model_weights(candidate, path, false);
      candidate.optimize_for_inference(checked_inference_batch_size(val_batch_size), false, options.compilation_mode);
-     return evaluate_model(options, *validation, candidate, detection, false, EvaluationPurpose::SelectionValidation, EvaluatedWeights::Soup, std::nullopt).summary;
+     return evaluate_model(options, *validation, candidate, EvaluationPurpose::SelectionValidation, EvaluatedWeights::Soup, std::nullopt).summary;
     };
     result.selected = select_training_artifact(candidates, effective_final_policy(options.lane_configuration), artifacts.config.task, options.output_dir, evaluate_native);
     if (!options.test_compiled_path.empty()) {
      auto test_loader = std::make_unique<mmltk::backend::data::DatasetLoader>(make_loader_config_for(options.test_compiled_path, val_batch_size, options.prefetch_factor, false, false));
      validate_loader(*test_loader, "test");
-     TrainingValidationRuntime test(options, train_runtime, std::move(test_loader), val_batch_size, false,
+     TrainingValidationRuntime test(options, train_runtime, std::move(test_loader), val_batch_size,
       artifacts.config.has_keypoints() ? EvaluationMetricSet::BBoxAndKeypoint
       : detection.include_masks        ? EvaluationMetricSet::BBoxAndMask
                                        : EvaluationMetricSet::BBox,
-      artifacts.config.num_select, "test", dataset_limits.automatic);
+      artifacts.config.num_select, dataset_limits.automatic);
      NativeRfDetrModel selected(deployment_config, artifacts.class_layout);
      selected.to(mmltk::backend::ml::cuda::cuda_device(options.device_id));
      load_model_weights(selected, result.selected->artifact.path, false);
      selected.optimize_for_inference(checked_inference_batch_size(val_batch_size), false, options.compilation_mode);
-     result.test_summary = evaluate_model(options, test, selected, detection, false, EvaluationPurpose::FinalTest, result.selected->artifact.weights, std::nullopt).summary;
+     result.test_summary = evaluate_model(options, test, selected, EvaluationPurpose::FinalTest, result.selected->artifact.weights, std::nullopt).summary;
     }
     latest = models.front()->progress(TrainingPhase::Completed);
     latest.session_id = session.session_id;
@@ -904,7 +904,6 @@ void print_training_summary(const TrainRequest& options, const TrainRunResult& r
   const auto& observation = result.history.back();
   const auto model = observation.scope == TrainingRecordScope::SynchronizedSession && observation.artifact ? observation.artifact->model_id : observation.model_id;
   summary += std::format(" last_observed_model={} train_loss={:.6f}", model, observation.train_loss);
-  if (observation.val_loss) summary += std::format(" model_val_loss={:.6f}", *observation.val_loss);
  }
  if (mmltk::common::logging::enabled(spdlog::level::info)) {
   mmltk::common::logging::info([&](auto& logger) { logger.info("{}", summary); });

@@ -729,6 +729,16 @@ TEST_CASE("materialized event publisher preserves transient and essential failur
  ApplicationEventPublisher<&ApplicationSystems::annotation> annotation(absent, {}, [&](const PresentationSourceIdentity source) { notified = source; });
  annotation(AnnotationSystem::event_type{AnnotationFrameChanged{}});
  CHECK((notified == std::optional{PresentationSourceIdentity{PresentationSourceKind::Annotation, 1U}}));
+ notified.reset();
+ ApplicationEventPublisher<&ApplicationSystems::explore> explore(presentation_sink, {}, [&](const PresentationSourceIdentity source) { notified = source; });
+ ExploreExportChanged export_progress;
+ export_progress.snapshot.revision = 4U;
+ explore(ExploreSystem::event_type{export_progress});
+ CHECK_FALSE(notified);
+ CHECK(published.delivery == contracts::reflection::EventDelivery::LatestState);
+ CHECK(published.state_revision == 4U);
+ explore(ExploreSystem::event_type{ExploreChanged{}});
+ CHECK((notified == std::optional{PresentationSourceIdentity{PresentationSourceKind::Explore, 1U}}));
 }
 TEST_CASE("clean identity preserves semantic updates and distinguishes geometry and legacy products", "[controller][browser][reflection]") {
  const std::array kinds{

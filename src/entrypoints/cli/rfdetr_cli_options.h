@@ -241,7 +241,7 @@ inline constexpr std::array kTrainOptions{
  MMLTK_CLI_OPTION(Recipe, lr_min_factor, "Minimum LR multiplier", "Optimization"), MMLTK_CLI_OPTION(Recipe, warmup_epochs, "Warmup duration", "Optimization"),
  MMLTK_CLI_OPTION(Recipe, warmup_momentum, "Warmup momentum", "Optimization"), MMLTK_CLI_OPTION(Train, clip_max_norm, "Gradient clipping norm", "Optimization"),
  MMLTK_CLI_OPTION(Train, fused_optimizer, "Use fused AdamW backend (AdamW only)", "Optimization", {}, "--no-fused-optimizer"),
- MMLTK_CLI_OPTION(Train, use_ema, "Maintain EMA", "Optimization", {}, "--no-ema"), MMLTK_CLI_OPTION(Train, validation_loss, "Calculate validation loss", "Optimization", {}, "--no-validation-loss"),
+ MMLTK_CLI_OPTION(Train, use_ema, "Maintain EMA", "Optimization", {}, "--no-ema"),
  MMLTK_CLI_OPTION(Train, validation_profile, "Write validation profile", "Optimization", {}, "--no-validation-profile"), MMLTK_CLI_OPTION(Train, ema_decay, "EMA decay", "Optimization"),
  MMLTK_CLI_OPTION(Train, ema_tau, "EMA tau", "Optimization"), MMLTK_CLI_OPTION(Train, eval_max_dets, "Detection cap", "Optimization"),
  MMLTK_CLI_OPTION(Supervision, assignment, "hungarian or match-free", "Supervision"), MMLTK_CLI_NAMED(MatchFree, rho, "--match-free-rho", "Sparse correspondence threshold", "Supervision"),

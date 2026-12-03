@@ -401,11 +401,7 @@ struct DirectoryLabels::Impl {
    throw std::runtime_error("instance keypoints must match the class schema as flattened x,y,visibility triples");
   const auto joint_begin = required_joints;
   required_joints = checked_add(required_joints, joint_count, "compiled joint count overflow");
-  if (required_joints) {
-   try {
-    (void)annotation_layout(count, required_runs, output.capacity(), required_joints);
-   } catch (const std::runtime_error&) { exceeded = true; }
-  }
+  if (annotation_layout(count, required_runs, required_joints).used_bytes > output.capacity()) exceeded = true;
   if (!exceeded && output.joint_spans.capacity()) {
    output.joint_spans.push_back({checked_cast<std::uint32_t>(joint_begin, "joint offset overflow"), checked_cast<std::uint16_t>(joint_count, "joint count overflow"), 0});
   }
@@ -465,12 +461,12 @@ detail::CompileResources DirectoryLabels::resources(std::uint32_t width, std::si
  };
 }
 void DirectoryLabels::begin(std::uint32_t image_index, detail::CompileAllowance allowance, std::span<const std::uint8_t> input, std::size_t maximum_line, const detail::CompileImageHeader& header,
- const CompilerConfig& config, const catalog::ClassCatalog& catalog, std::uint8_t category_base, std::filesystem::path annotation, std::filesystem::path image) {
+ const CompilerConfig& config, const catalog::ClassCatalog& catalog, std::uint8_t category_base, std::filesystem::path annotation, std::filesystem::path image, std::size_t label_capacity) {
  impl_ = std::make_unique<Impl>();
  auto& value = *impl_;
  value.custody = allowance;
- value.output.prepare(header.width, allowance, config.max_label_bytes, catalog.has_keypoints());
- auto memory = allowance.workspace().subspan(detail::CompiledLabelWorkspace::required_bytes(header.width, config.max_label_bytes, catalog.has_keypoints()));
+ value.output.prepare(header.width, allowance, label_capacity, catalog.has_keypoints());
+ auto memory = allowance.workspace().subspan(detail::CompiledLabelWorkspace::required_bytes(header.width, label_capacity, catalog.has_keypoints()));
  const auto padded = padded_line_bytes(maximum_line);
  value.line_buffer = {reinterpret_cast<char*>(memory.data()), padded};
  memory = memory.subspan(padded);
@@ -508,7 +504,8 @@ bool DirectoryLabels::step(mmltk::common::concurrency::CancellationObservation c
   compiler_internal::check_compilation_cancelled(cancellation);
   if (!value.record_active) {
    if (value.cursor == value.input.size()) {
-    set_annotation_extent(value.result, value.labels, value.required_runs, value.image.string(), value.output.capacity(), value.required_joints);
+    set_annotation_extent(value.result, value.labels, value.required_runs, value.image.string(), value.required_joints);
+    if (value.result.label_bytes > value.output.capacity()) return true;
     FileHeader checks{};
     checks.num_classes = checked_cast<std::uint32_t>(value.catalog->size(), "class count overflow");
     checks.max_instances_per_image = UINT16_MAX;

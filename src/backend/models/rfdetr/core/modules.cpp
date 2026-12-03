@@ -316,22 +316,26 @@ torch::Tensor SegmentationHeadImpl::resize_spatial_features(const torch::Tensor&
 }
 template <typename Output, typename MakeOutput>
 std::vector<Output> SegmentationHeadImpl::collect_head_outputs(
- const torch::Tensor& spatial_features, const std::vector<torch::Tensor>& query_features, const std::pair<int64_t, int64_t> image_size, const bool skip_blocks, MakeOutput&& make_output) {
+ const torch::Tensor& spatial_features, const std::vector<torch::Tensor>& query_features, const std::pair<int64_t, int64_t> image_size, const bool skip_blocks, ModelOutputSelection selection, MakeOutput&& make_output) {
  auto resized_features = resize_spatial_features(spatial_features, image_size);
  std::vector<Output> outputs;
  outputs.reserve(query_features.size());
  if (!skip_blocks) {
-  if (query_features.size() != blocks->size()) { throw std::runtime_error("SegmentationHead query_features size must match block count"); }
-  for (int64_t index = 0; index < static_cast<int64_t>(query_features.size()); ++index) {
+  const bool final_only = selection == ModelOutputSelection::Final;
+  if (query_features.size() != (final_only ? 1U : blocks->size())) { throw std::runtime_error("SegmentationHead query_features size must match block count"); }
+  for (size_t index = 0; index < blocks->size(); ++index) {
    auto* block = blocks[index]->as<DepthwiseConvBlock>();
    auto convolved = segmentation_depthwise(resized_features, block->dwconv->weight, block->dwconv->bias);
-   auto stage = spatial_regions_[static_cast<size_t>(index)]->invoke(
+   const bool project = !final_only || index + 1 == blocks->size();
+   auto stage = spatial_regions_[index]->invoke(
     is_training(), {resized_features, convolved}, {block, spatial_features_proj ? static_cast<torch::nn::Module*>(spatial_features_proj.get()) : nullptr}, [&](const auto& inputs) {
     auto next = block->pointwise_tail(inputs[0], inputs[1]);
-    return detail::SelectiveTensorRegion::Tensors{next, project_spatial_features(next)};
-   });
+    detail::SelectiveTensorRegion::Tensors stage_outputs{next};
+    if (project) stage_outputs.push_back(project_spatial_features(next));
+    return stage_outputs;
+   }, project);
    resized_features = stage[0];
-   outputs.push_back(make_output(stage[1], project_query_features(query_features[static_cast<size_t>(index)])));
+   if (project) outputs.push_back(make_output(stage[1], project_query_features(query_features[outputs.size()])));
   }
   return outputs;
  }
@@ -340,13 +344,13 @@ std::vector<Output> SegmentationHeadImpl::collect_head_outputs(
  return outputs;
 }
 std::vector<torch::Tensor> SegmentationHeadImpl::forward(
- const torch::Tensor& spatial_features, const std::vector<torch::Tensor>& query_features, std::pair<int64_t, int64_t> image_size, bool skip_blocks) {
+ const torch::Tensor& spatial_features, const std::vector<torch::Tensor>& query_features, std::pair<int64_t, int64_t> image_size, bool skip_blocks, ModelOutputSelection selection) {
  return collect_head_outputs<torch::Tensor>(
-  spatial_features, query_features, image_size, skip_blocks, [this](const torch::Tensor& spatial, const torch::Tensor& queries) { return torch::einsum("bchw,bnc->bnhw", {spatial, queries}) + bias; });
+  spatial_features, query_features, image_size, skip_blocks, selection, [this](const torch::Tensor& spatial, const torch::Tensor& queries) { return torch::einsum("bchw,bnc->bnhw", {spatial, queries}) + bias; });
 }
 std::vector<SparsePredMasks> SegmentationHeadImpl::sparse_forward(
  const torch::Tensor& spatial_features, const std::vector<torch::Tensor>& query_features, std::pair<int64_t, int64_t> image_size, bool skip_blocks) {
  return collect_head_outputs<SparsePredMasks>(
-  spatial_features, query_features, image_size, skip_blocks, [this](torch::Tensor spatial, torch::Tensor queries) { return SparsePredMasks{std::move(spatial), std::move(queries), bias}; });
+  spatial_features, query_features, image_size, skip_blocks, ModelOutputSelection::Full, [this](torch::Tensor spatial, torch::Tensor queries) { return SparsePredMasks{std::move(spatial), std::move(queries), bias}; });
 }
 }  // namespace mmltk::backend::models::rfdetr

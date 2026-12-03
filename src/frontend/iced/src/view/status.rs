@@ -86,6 +86,7 @@ pub enum Message {
     #[cfg(target_arch = "wasm32")]
     Environment(environment::State),
     SelectDetail(NoticeId, iced::widget::text_editor::Action),
+    CopyDetail(NoticeId),
 }
 #[derive(Debug, Clone)]
 struct Detail {
@@ -184,6 +185,14 @@ impl Component {
             detail.content.perform(action);
             self.focus = Some(Control::Detail(id));
         }
+    }
+    pub fn copy_detail(&self, id: NoticeId) -> Option<String> {
+        self.details.get(&id).map(|detail| {
+            detail
+                .content
+                .selection()
+                .unwrap_or_else(|| detail.content.text())
+        })
     }
     pub fn close(&mut self) {
         self.open = false;
@@ -348,7 +357,7 @@ impl Component {
                 column![
                     text(notice.title).size(18),
                     controls,
-                    overlay::detail_text(notice.id, detail)
+                    overlay::detail_text(notice.id, notice.presentation().clone(), detail)
                 ]
                 .spacing(8),
             )

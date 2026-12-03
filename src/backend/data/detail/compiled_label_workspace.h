@@ -18,10 +18,20 @@ class CompiledLabelWorkspace final {
  CompileAllowance custody_;
  std::shared_ptr<Memory> owned_;
  bool prepared_ = false;
- std::size_t capacity_ = COMPILED_LABEL_CAPACITY;
+ std::size_t capacity_ = initial_capacity;
  dataset::MaskResizeScratch scratch_;
 
 public:
+ // Initial reusable storage, never an annotation admission limit. Larger
+ // records request their complete measured extent through normal admission.
+ static constexpr std::size_t initial_capacity = 128U * 1024U;
+ class GrowthRequired final : public std::length_error {
+  std::size_t bytes_;
+
+ public:
+  explicit GrowthRequired(std::size_t bytes) : std::length_error("annotation workspace requires growth"), bytes_(bytes) {}
+  [[nodiscard]] std::size_t bytes() const noexcept { return bytes_; }
+ };
  common::types::WorkspaceBuffer<PackedInstance> labels;
  common::types::WorkspaceBuffer<RLEPair> runs;
  common::types::WorkspaceBuffer<PackedJointSpan> joint_spans;
@@ -39,8 +49,8 @@ public:
   OutputLease(const OutputLease&) = delete;
   OutputLease& operator=(const OutputLease&) = delete;
  };
- [[nodiscard]] static std::size_t required_bytes(std::uint32_t source_width, std::size_t capacity = COMPILED_LABEL_CAPACITY, bool keypoints = false) {
-  if (capacity > COMPILED_LABEL_LIMIT || capacity % sizeof(RLEPair)) throw std::invalid_argument("invalid compiled label capacity");
+ [[nodiscard]] static std::size_t required_bytes(std::uint32_t source_width, std::size_t capacity = initial_capacity, bool keypoints = false) {
+  if (capacity % sizeof(RLEPair)) throw std::invalid_argument("invalid annotation workspace alignment");
   const auto intervals = common::math::checked_multiply<std::size_t>((std::uint64_t{source_width} + 1) / 2, sizeof(std::pair<std::uint32_t, std::uint32_t>), "mask interval workspace overflow");
   return common::math::checked_add(keypoints ? common::math::checked_add(aligned(capacity / sizeof(PackedInstance) * sizeof(PackedJointSpan)),
                                                 aligned(capacity / sizeof(PackedKeypoint) * sizeof(PackedKeypoint)), "joint workspace overflow")
@@ -49,7 +59,7 @@ public:
     common::math::checked_add(aligned(capacity / sizeof(RLEPair) * sizeof(RLEPair)), aligned(intervals), "label workspace overflow"), "label workspace overflow"),
    "joint workspace overflow");
  }
- void prepare(std::uint32_t width, CompileAllowance custody = {}, std::size_t capacity = COMPILED_LABEL_CAPACITY, bool keypoints = false) {
+ void prepare(std::uint32_t width, CompileAllowance custody = {}, std::size_t capacity = initial_capacity, bool keypoints = false) {
   const auto bytes = required_bytes(width, capacity, keypoints);
   std::span<std::byte> storage;
   if (custody) {
@@ -74,6 +84,10 @@ public:
   capacity_ = capacity;
  }
  [[nodiscard]] std::size_t capacity() const noexcept { return capacity_; }
+ [[nodiscard]] bool supplied() const noexcept { return bool(custody_); }
+ void require(std::size_t bytes) const {
+  if (bytes > capacity_) throw GrowthRequired(bytes);
+ }
  [[nodiscard]] dataset::MaskResizeScratch& scratch() noexcept { return scratch_; }
  [[nodiscard]] std::size_t retained_bytes() const noexcept { return custody_ ? custody_.bytes() : owned_ ? owned_->capacity_bytes() : 0; }
  void release_borrow() noexcept {

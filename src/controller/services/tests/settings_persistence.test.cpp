@@ -145,10 +145,13 @@ TEST_CASE("scratch Train choice persists with legacy off and ordinary Resume res
  CHECK(resume.request.weights_path == "/saved/session.json");
  CHECK(resume.model_source == contracts::ModelSelectionSource::Custom);
  auto document = contracts::snapshot_gui_settings(restored.settings.snapshot().settings_state);
+ CHECK_FALSE(document["workflows"]["train"]["training"].contains("validation_loss"));
+ document["workflows"]["train"]["training"]["validation_loss"] = true;
  document["workflows"]["train"]["training"].erase("from_scratch");
  auto legacy = contracts::default_gui_settings_state();
  contracts::apply_gui_settings(document, legacy);
  CHECK_FALSE(legacy.workflows.train.request.from_scratch);
+ CHECK_FALSE(contracts::snapshot_gui_settings(legacy)["workflows"]["train"]["training"].contains("validation_loss"));
 }
 TEST_CASE("prediction source saving choices persist independently", "[controller][systems][settings][prediction]") {
  const auto root = mmltk::testsupport::make_temp_root("prediction-saving-settings");

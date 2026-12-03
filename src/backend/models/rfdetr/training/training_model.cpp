@@ -440,7 +440,7 @@ TrainingMetricProgress TrainingModel::progress(TrainingPhase phase) const {
  if (p.epoch_closed) value.epoch_global_loss = p.metrics.epoch_average();
  return value;
 }
-EvalPassResult TrainingModel::evaluate(TrainingValidationRuntime& validation, EvaluatedWeights kind) {
+EvalPassResult TrainingModel::evaluate(TrainingValidationRuntime& validation, EvaluatedWeights kind, const std::function<void(const TrainingMetricProgress&)>& report_progress) {
  auto& p = *impl_;
  validation.drain();
  std::optional<ModelEma::Selection> selection;
@@ -451,7 +451,20 @@ EvalPassResult TrainingModel::evaluate(TrainingValidationRuntime& validation, Ev
  auto evaluation_options = p.options;
  if (p.options.lane_configuration.mode != TrainLaneMode::SharedGradients)
   evaluation_options.output_dir /= "model-" + std::to_string(p.shard.model_id) + (kind == EvaluatedWeights::Ema ? "/ema" : "/ordinary");
- auto result = evaluate_model(evaluation_options, validation, *p.owner, p.detection, p.options.validation_loss, EvaluationPurpose::ScheduledValidation, kind, p.epoch, &p.metrics, p.parameter_version);
+ auto state = progress(TrainingPhase::Validate);
+ state.scalars = {};
+ const auto report = [&](const PhaseTiming& timing, std::size_t total) {
+  state.completed_images = timing.images;
+  state.total_images = total;
+  const auto batch_size = validation.batch_size();
+  state.completed_batches = timing.images / batch_size + (timing.images % batch_size != 0);
+  state.total_batches = total / batch_size + (total % batch_size != 0);
+  state.elapsed_seconds = timing.seconds;
+  state.images_per_second = timing.img_per_s;
+  state.batches_per_second = timing.seconds > 0 ? static_cast<double>(state.completed_batches) / timing.seconds : 0;
+  report_progress(state);
+ };
+ auto result = evaluate_model(evaluation_options, validation, *p.owner, EvaluationPurpose::ScheduledValidation, kind, p.epoch, p.parameter_version, report);
  validation.drain();
  if (selection) selection->restore();
  p.owner->train();

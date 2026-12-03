@@ -162,6 +162,7 @@ struct ExploreImageMetadata final {
 };
 enum class ExploreExportStatus : std::uint8_t { Idle, Running, Cancelling, Succeeded, Empty, Cancelled, Failed };
 struct ExploreExportState final : backend::imaging::explore::ExploreExportProgress {
+ std::uint64_t revision = 0U;
  ExploreExportStatus status = ExploreExportStatus::Idle;
  std::uint32_t total = 0;
  MMLTK_MAX_PATH_BYTES std::string dataset_path;
@@ -315,6 +316,9 @@ public:
 struct[[= contracts::reflection::Event{contracts::reflection::EventDelivery::LatestState}]] ExploreChanged final {
  ExploreSnapshot snapshot{};
 };
+struct[[= contracts::reflection::Event{contracts::reflection::EventDelivery::LatestState}]] ExploreExportChanged final {
+ ExploreExportState snapshot{};
+};
 struct[[= contracts::reflection::Event{contracts::reflection::EventDelivery::Critical}]] ExploreFailed final {
  ExploreSnapshot snapshot{};
  // CLEANUP-IGNORE: Explore failure fields and its direct source registration are canonical domain declarations, independent of Upscale.
@@ -327,7 +331,7 @@ public:
  void SetInputPeer(std::uint64_t);
  using visual_source = VisualSourceProjection<ExploreSnapshot, PresentationSourceKind::Explore, mmltk::frameworks::reflection::member_path<&ExploreSnapshot::frame>,
   mmltk::frameworks::reflection::member_path<&ExploreSnapshot::revision>, ExploreImageMetadata>;
- using event_type = std::variant<ExploreChanged, ExploreFailed>;
+ using event_type = std::variant<ExploreChanged, ExploreExportChanged, ExploreFailed>;
  // CLEANUP-IGNORE: Explore construction retains its own generated system identity and runtime dependencies.
  ExploreSystem(SettingsSystem&, VisualDeviceSettings, std::size_t nproc, VisualRuntimeFactory, SystemEventSink<event_type> = {}, VisualDiagnosticSink = {});
  ~ExploreSystem();
@@ -346,8 +350,8 @@ public:
  [[= contracts::reflection::direct::IntentEndpoint{}]] [[nodiscard]] ExploreSnapshot Navigate(ExploreNavigate);
  [[= contracts::reflection::direct::IntentEndpoint{}]] [[nodiscard]] ExploreSnapshot CloseDetail();
  // CLEANUP-IGNORE: Stop is an independently identified Explore endpoint on the sealed facade.
- [[= contracts::reflection::direct::IntentEndpoint{}]] [[nodiscard]] ExploreSnapshot StartExport();
- [[= contracts::reflection::direct::IntentEndpoint{}]] [[nodiscard]] ExploreSnapshot CancelExport();
+ [[= contracts::reflection::direct::IntentEndpoint{}]] [[nodiscard]] ExploreExportState StartExport();
+ [[= contracts::reflection::direct::IntentEndpoint{}]] [[nodiscard]] ExploreExportState CancelExport();
  [[= contracts::reflection::direct::IntentEndpoint{}]] [[nodiscard]] ExploreSnapshot Stop() noexcept;
  void ExecutionSettingsChanged() noexcept;
  void Shutdown() noexcept;
@@ -504,5 +508,6 @@ MMLTK_REFLECT_ENUM(ExploreExportStatus)
 MMLTK_REFLECT_FIELDS(ExploreExportState)
 MMLTK_REFLECT_FIELDS(ExploreSnapshot)
 MMLTK_REFLECT_FIELDS(ExploreChanged)
+MMLTK_REFLECT_FIELDS(ExploreExportChanged)
 MMLTK_REFLECT_FIELDS(ExploreFailed)
 }  // namespace mmltk::controller

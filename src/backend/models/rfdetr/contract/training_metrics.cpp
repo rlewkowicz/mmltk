@@ -3,6 +3,11 @@
 #include <stdexcept>
 #include "src/frameworks/serialization/reflected_json.h"
 namespace mmltk::backend::models::rfdetr {
+namespace {
+void migrate_attempt_configuration(nlohmann::json& record) {
+ if (auto config = record.find("attempt_configuration"); config != record.end() && !config->is_null()) migrate_train_request_record(*config);
+}
+}  // namespace
 TrainingRun decode_training_run_json(std::string_view text) {
  namespace serial = mmltk::frameworks::serialization;
  constexpr serial::wire::Limits limits{.max_bytes = kTrainingManifestBytes, .max_items = 65536, .max_depth = 32};
@@ -16,8 +21,22 @@ TrainingRecord decode_training_record_json(std::string_view text) {
  namespace serial = mmltk::frameworks::serialization;
  constexpr serial::wire::Limits limits{.max_bytes = kTrainingRecordBytes, .max_items = 8192, .max_depth = 32};
  auto document = serial::parse_bounded_json(text, limits);
- if (document.contains("attempt_configuration") && !document.at("attempt_configuration").is_null()) migrate_train_request_record(document.at("attempt_configuration"));
+ migrate_attempt_configuration(document);
  return serial::decode_reflected_json<TrainingRecord>(document.dump(), limits);
+}
+std::optional<TrainingProgressDocument> decode_training_progress_document_json(std::string_view text) {
+ namespace serial = mmltk::frameworks::serialization;
+ constexpr serial::wire::Limits limits{.max_bytes = kTrainingProgressDocumentBytes, .max_items = 131072, .max_depth = 32};
+ if (text.empty()) return std::nullopt;
+ nlohmann::json document;
+ try {
+  document = serial::parse_bounded_json(text, limits);
+ } catch (const nlohmann::json::parse_error&) {
+  return std::nullopt;
+ }
+ if (!document.is_object()) return std::nullopt;
+ migrate_attempt_configuration(document.at("record"));
+ return serial::decode_reflected_json<TrainingProgressDocument>(document.dump(), limits);
 }
 TrainingSourceCatalog training_source_catalog(const TrainRequest& request) {
  TrainingSourceCatalog result;

@@ -674,12 +674,7 @@ void exercise_gradient_trajectory(const DistributedContext& distributed, int dev
      }
     }
     require(std::abs(metrics.epoch_average() - epoch_loss / (4 * k)) < 2e-5, "final temporal mean differs");
-    const auto settled_mean = metrics.epoch_average();
     const auto options = working.begin()->value().options().requires_grad(false);
-    metrics.begin_validation();
-    metrics.accumulate_validation(torch::full({}, 7.0, options));
-    require(metrics.epoch_average() == settled_mean, "validation work changed the authoritative settled epoch mean");
-    require(metrics.validation_average(1) == 7 && metrics.epoch_average() == settled_mean, "validation handoff changed the settled epoch mean");
     // MatchFree has no Hungarian statistics. Empty rank slices still take part
     // in every collective without manufacturing class/cardinality availability.
     metrics.reset_epoch();

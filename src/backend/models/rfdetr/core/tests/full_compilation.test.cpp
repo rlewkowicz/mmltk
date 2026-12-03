@@ -163,6 +163,68 @@ TEST_CASE("Full CUDA traces preserve every prediction head and fixed-vector deri
   }
  }
 }
+TEST_CASE("Final inference projections preserve full predictions across compilation modes and batch tails", "[rfdetr][compilation][gpu]") {
+ if (!mmltk::testsupport::checked_cuda_device_count()) SKIP("CUDA unavailable");
+ const fixture::FullMatrixPrecision precision;
+ torch::NoGradGuard no_grad;
+ for (const auto preset : {"rf-detr-nano", "rf-detr-seg-nano", "rf-detr-keypoint-preview", "rf-detr-atto"}) {
+  auto config = rf::native_config_from_preset(*rf::find_preset_catalog_entry(preset));
+  config.resolution = config.patch_size * config.num_windows * 2;
+  config.num_queries = config.num_select = 3;
+  config.group_detr = 2;
+  config.aux_loss = true;
+  if (config.dec_layers > 0) config.dec_layers = 2;
+  if (config.has_keypoints()) {
+   config.num_classes = 4;
+   config.keypoints_per_class = {2, 0, 1};
+  }
+  if (config.has_masks()) config.lite_refpoint_refine = false;
+  rf::NativeRfDetrModel model(config);
+  // Nonzero refinements make using the wrong layer's reference observable.
+  model.named_parameters()["bbox_embed.layers.2.bias"].fill_(.08);
+  if (config.has_keypoints()) model.named_parameters()["keypoint_embed.layers.2.weight"].normal_(0., .02);
+  model.to(torch::Device(torch::kCUDA, 0));
+  model.eval();
+  const auto images = torch::rand({2, 3, config.resolution, config.resolution}, torch::TensorOptions().device(torch::kCUDA));
+  const auto full = model.forward({images, {}}, config.has_masks());
+  const auto tail = images.narrow(0, 0, 1);
+  const auto tail_full = model.forward({tail, {}}, config.has_masks());
+  const auto verify = [&](const torch::Tensor& input, rf::ModelOutputSelection selection, bool masks, const rf::ModelOutputs& reference) {
+   const auto actual = model.forward({input, {}}, masks, selection);
+   auto expected = reference;
+   if (selection == rf::ModelOutputSelection::Final) {
+    expected.aux_outputs.clear();
+    expected.enc_outputs.reset();
+    CHECK_FALSE(actual.main.query_features);
+    CHECK_FALSE(actual.main.query_layout);
+   }
+   if (!masks) expected.main.pred_masks.reset();
+   CHECK_FALSE(actual.denoising);
+   CHECK(actual.aux_outputs.size() == expected.aux_outputs.size());
+   CHECK(actual.enc_outputs.has_value() == expected.enc_outputs.has_value());
+   const auto predictions = prediction_tensors(actual), values = prediction_tensors(expected);
+   REQUIRE(predictions.size() == values.size());
+   for (std::size_t index = 0; index < values.size(); ++index) compare_tensor(predictions[index], values[index], torch::kFloat32);
+  };
+  using Selection = rf::ModelOutputSelection;
+  for (const auto mode : {rf::CompilationMode::kNone, rf::CompilationMode::kSelective, rf::CompilationMode::kFullTrace}) {
+   CAPTURE(preset, mode);
+   model.optimize_for_inference(2, false, mode);
+   verify(images, Selection::Full, config.has_masks(), full);
+   verify(images, Selection::Final, config.has_masks(), full);
+   verify(images, Selection::Full, config.has_masks(), full);
+   // Arm a final-output trace as the admitted signature, then exercise both
+   // its replay and incompatible mask/output/partial-batch layouts.
+   model.invalidate_compilation();
+   verify(images, Selection::Final, config.has_masks(), full);
+   if (mode == rf::CompilationMode::kFullTrace) REQUIRE(Access::graph(model, false));
+   if (config.has_masks()) verify(images, Selection::Final, false, full);
+   verify(tail, Selection::Final, config.has_masks(), tail_full);
+   verify(images, Selection::Full, config.has_masks(), full);
+   verify(images, Selection::Final, config.has_masks(), full);
+  }
+ }
+}
 TEST_CASE("Full model admission retains mode tails live weights and ordinary geometry errors", "[rfdetr][compilation][gpu]") {
  if (!mmltk::testsupport::checked_cuda_device_count()) SKIP("CUDA unavailable; full trace guards remain unverified");
  const fixture::FullMatrixPrecision precision;

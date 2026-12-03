@@ -58,7 +58,7 @@ public:
  // synchronous archive callback. Temporary EMA evaluation uses frozen values.
  [[nodiscard]] TrainingSnapshotPublication begin_publication();
  [[nodiscard]] TrainingMetricProgress progress(TrainingPhase) const;
- [[nodiscard]] EvalPassResult evaluate(TrainingValidationRuntime&, EvaluatedWeights);
+ [[nodiscard]] EvalPassResult evaluate(TrainingValidationRuntime&, EvaluatedWeights, const std::function<void(const TrainingMetricProgress&)>&);
  [[nodiscard]] TrainingArtifactCandidate save_candidate(const NativeCheckpointMetadata&, const std::filesystem::path&, std::string_view session, std::string_view initialization,
   std::string_view configuration, std::string_view validation, std::uint64_t merge, EvaluatedWeights, const EvalSummary&);
  void remember_candidate(TrainingArtifactCandidate);

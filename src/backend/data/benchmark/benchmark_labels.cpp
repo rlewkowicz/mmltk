@@ -62,12 +62,13 @@ void project_labels(const NormalizedAnnotationReadView& index, std::size_t posit
   label.mask_rle_pairs = common_math::checked_cast<std::uint16_t>(chunk.runs.size() - begin, "benchmark instance mask run count overflow");
   chunk.labels.push_back(label);
  }
- set_annotation_extent(extent, box_count, required_runs, identity, capacity);
+ set_annotation_extent(extent, box_count, required_runs, identity);
+ workspace.output().require(extent.label_bytes);
 }
 }  // namespace
 BenchmarkLabelChunk compile_benchmark_image_labels(const NormalizedAnnotationReadView& index, std::size_t position, std::pair<std::uint32_t, std::uint32_t> dimensions, std::uint32_t resolution,
  mmltk::backend::imaging::resample::ImageResizeMode mode, BenchmarkLabelWorkspace& workspace, mmltk::common::concurrency::CancellationObservation cancellation) {
- workspace.prepare(dimensions.first);
+ workspace.prepare(dimensions.first, {}, workspace.output().capacity());
  const auto view = compile_benchmark_image_labels_reused(index, position, dimensions, resolution, mode, workspace, cancellation);
  return {view.width, view.height, view.dropped, {view.labels.begin(), view.labels.end()}, {view.runs.begin(), view.runs.end()}};
 }
@@ -80,7 +81,15 @@ BenchmarkLabelView compile_benchmark_image_labels_reused(const NormalizedAnnotat
   common::types::WorkspaceBuffer<PackedInstance>& labels;
   common::types::WorkspaceBuffer<RLEPair>& runs;
  } result{.labels = workspace.output().labels, .runs = workspace.output().runs};
- project_labels(index, position, dimensions, resolution, mode, workspace, result, cancellation);
+ for (;;) {
+  try {
+   project_labels(index, position, dimensions, resolution, mode, workspace, result, cancellation);
+   break;
+  } catch (const detail::CompiledLabelWorkspace::GrowthRequired& growth) {
+   if (workspace.output().supplied()) throw;
+   workspace.prepare(dimensions.first, {}, growth.bytes());
+  }
+ }
  return {result.width, result.height, result.dropped, {result.labels.data(), result.labels.size()}, {result.runs.data(), result.runs.size()}};
 }
 PackedInstance benchmark_canvas_box(

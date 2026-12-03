@@ -30,6 +30,7 @@ struct FreshTransferQueryRetention {
  SupervisedQueryLayout source_layout{0, 0};
  bool explicit_source_count = false;
 };
+enum class ModelOutputSelection : std::uint8_t { Full, Final };
 class NativeRfDetrModel final {
 public:
  explicit NativeRfDetrModel(const NativeRfDetrConfig& config = {}, ModelClassLayout layout = {});
@@ -47,7 +48,7 @@ public:
  [[nodiscard]] std::shared_ptr<NativeRfDetrModel> make_inference_clone(std::int32_t batch_size, CompilationMode mode) const;
  void invalidate_compilation();
  void optimize_for_inference(std::int32_t batch_size = 1, bool for_training = false, CompilationMode mode = CompilationMode::kSelective);
- [[nodiscard]] ModelOutputs forward(const NestedTensor& batch, bool include_masks);
+ [[nodiscard]] ModelOutputs forward(const NestedTensor& batch, bool include_masks, ModelOutputSelection selection = ModelOutputSelection::Full);
  // Eager numerical observation only: borrows the actual encoder top-k tensors,
  // in group order. Rejects compilation rather than claiming replay evidence.
  [[nodiscard]] ModelOutputs forward_observed(const NestedTensor& batch, bool include_masks, std::vector<torch::Tensor>& encoder_indices);

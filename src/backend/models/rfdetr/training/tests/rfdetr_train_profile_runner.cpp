@@ -144,7 +144,7 @@ TrainRun run_train_iteration(const Options& options, const std::string& compiled
  train_options.print_freq = 1;
  train_options.progress_bar = false;
  train_options.precision = mmltk::backend::models::rfdetr::ComputePrecision::Float16;
- train_options.validation_loss = false;
+
  train_options.validation_profile = true;
  const auto started = std::chrono::steady_clock::now();
  const TrainRunResult result = mmltk::backend::models::rfdetr::run_training(train_options);

@@ -96,7 +96,8 @@ Options parse_options(int argc, char** argv) {
   const auto pixels = math::checked_multiply<std::size_t>(opts.width, opts.height, "pipeline output extent overflow");
   const auto stride = math::checked_multiply(pixels, 3 * sizeof(float), "pipeline output stride overflow");
   const auto layout = compute_file_layout(static_cast<std::uint32_t>(opts.num_images), stride);
-  const auto worst_labels = math::checked_multiply(size_t{layout.num_slots}, COMPILED_LABEL_CAPACITY, "pipeline label estimate overflow");
+  // Ready fixtures have at most one box; native fixtures add one full-canvas mask run.
+  const auto worst_labels = math::checked_multiply(size_t{layout.num_slots}, annotation_layout(1, 1).used_bytes, "pipeline label estimate overflow");
   if (math::checked_add(layout.total_size, worst_labels, "pipeline output estimate overflow") > (static_cast<std::uint64_t>(opts.output_cap_mib) << 20))
    throw std::length_error("pipeline staging/output exceeds configured cap before fixture creation");
  }

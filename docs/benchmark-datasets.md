@@ -589,9 +589,10 @@ input/edition/normalization. Strings are ≤4,096 bytes. Encoding seals once for
 identity/size/publication. Invalid/incompatible caches rebuild from admitted
 inputs, never reinterpret.
 
-[Packed limits](datasets.md#instances-and-masks) and the smaller
-[per-image workspace](datasets.md#payload-placement-and-publication) admit exact masks,
-counts/coordinates/extents before publication. Final maximum uses eligible complete
+[Packed limits](datasets.md#instances-and-masks) validate exact masks,
+counts, coordinates and extents before publication. The
+[per-image workspace](datasets.md#payload-placement-and-publication) grows through
+ordinary resource admission when required. Final maximum uses eligible complete
 payloads, including alignment; all-background uses zero. Recompilation preserves
 reusable source caches. [Bounded functional tests](validation.md#benchmark-compilation-evidence)
 establish conversion/reuse, not every full-release resolution's capacity or live

@@ -399,6 +399,70 @@ mod tests {
     use super::*;
 
     #[test]
+    fn export_events_update_drawn_progress_without_a_new_preview() {
+        use crate::generated::{ApplicationEvent, ExploreExportChanged, ExploreExportStatus};
+        use iced::advanced::Renderer as _;
+        use iced::advanced::renderer::Headless;
+        use iced::advanced::{Layout, layout, mouse, renderer, widget};
+        use iced::{Color, Rectangle, Size};
+        let mut renderer = iced::futures::executor::block_on(<iced::Renderer as Headless>::new(
+            Default::default(),
+            Some("wgpu"),
+        ))
+        .expect("Explore progress requires the container renderer");
+        let mut model = crate::view_model::test_support::bootstrapped();
+        let original = model.explore.snapshot.clone().unwrap();
+        let state = state::State::default();
+        let settings = SettingsModel::default();
+        let bounds = Rectangle::with_size(Size::new(300.0, 1800.0));
+        let viewport =
+            iced::widget::shader::Viewport::with_physical_size(Size::new(300, 1800), 1.0);
+        let mut images = Vec::new();
+        for (revision, completed) in [(1, 1), (2, 200)] {
+            let mut progress = original.datasetexport.clone();
+            progress.revision = revision;
+            progress.status = ExploreExportStatus::Running;
+            progress.total = 400;
+            progress.processed = completed;
+            progress.written = completed;
+            model.reduce_event(ApplicationEvent::ExploreExploreExportChanged(
+                ExploreExportChanged { snapshot: progress },
+            ));
+            let current = model.explore.snapshot.as_ref().unwrap();
+            assert_eq!(current.revision, original.revision);
+            assert_eq!(current.frame, original.frame);
+            let mut view = details::view(&state, &model, &settings);
+            let mut tree = widget::Tree::new(&view);
+            tree.diff(view.as_widget_mut());
+            let node = view.as_widget_mut().layout(
+                &mut tree,
+                &renderer,
+                &layout::Limits::new(Size::ZERO, bounds.size()),
+            );
+            renderer.reset(bounds);
+            view.as_widget().draw(
+                &tree,
+                &mut renderer,
+                &crate::fluent_theme::app_theme(false),
+                &renderer::Style::default(),
+                Layout::new(&node),
+                mouse::Cursor::Unavailable,
+                &bounds,
+            );
+            images.push(renderer.screenshot(&viewport, Color::WHITE));
+        }
+        assert!(
+            images[0]
+                .iter()
+                .zip(&images[1])
+                .filter(|(a, b)| a != b)
+                .count()
+                > 20,
+            "Completion events must change the drawn export counter"
+        );
+    }
+
+    #[test]
     fn graphics_first_detail_composes_with_its_paired_identity_without_logical_detail() {
         for logical in 0..3 {
             crate::presentation_surface::reset_test_releases();

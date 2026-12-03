@@ -1,6 +1,7 @@
 #pragma once
 #include "src/controller/contracts/application_systems.h"
 #include <functional>
+#include <concepts>
 #include <type_traits>
 #include <utility>
 #include <variant>
@@ -21,9 +22,14 @@ public:
     using Descriptor = ApplicationEventDescriptor<Composition, Member, Event>;
     try {
      using System = std::remove_pointer_t<std::remove_cvref_t<decltype(std::declval<Composition>().*Member)>>;
-     if constexpr (requires { typename System::visual_source; }) {
+     // Operation progress has no image observation and must not wake rendering.
+     // Full snapshots and compact frame events carry the canonical VisualFrame.
+     if constexpr (requires { typename System::visual_source; value.snapshot; }) {
       using Projection = typename System::visual_source;
-      if (source_) source_({Projection::kind, 1U});
+      if constexpr (std::same_as<std::remove_cvref_t<decltype(value.snapshot)>, typename Projection::snapshot_type> ||
+                    requires { { value.snapshot.frame } -> std::same_as<const VisualFrame&>; }) {
+       if (source_) source_({Projection::kind, 1U});
+      }
      }
      if (sink_) sink_(encode_system_event<Member, Event, Composition>(value));
     } catch (...) {

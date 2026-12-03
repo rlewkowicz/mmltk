@@ -87,6 +87,10 @@ fn detail_selection_is_retained_read_only_and_replaced_only_with_its_content_ver
     });
     let id = notices.latest().unwrap().id;
     component.sync(&notices);
+    assert_eq!(
+        component.copy_detail(id).as_deref(),
+        Some("first\n\nmiddle\nlast")
+    );
     component.select_detail(id, iced::widget::text_editor::Action::SelectAll);
     assert_eq!(
         component.details[&id].content.selection().as_deref(),
@@ -108,9 +112,19 @@ fn detail_selection_is_retained_read_only_and_replaced_only_with_its_content_ver
     notices.terminal(Origin::Provider, 0, 1, || Some(failure("updated")));
     component.sync(&notices);
     assert_eq!(component.details[&id].content.text(), "updated");
+    component.select_detail(
+        id,
+        iced::widget::text_editor::Action::Move(iced::widget::text_editor::Motion::DocumentStart),
+    );
+    component.select_detail(
+        id,
+        iced::widget::text_editor::Action::Select(iced::widget::text_editor::Motion::Right),
+    );
+    assert_eq!(component.copy_detail(id).as_deref(), Some("u"));
     notices.dismiss(id);
     component.sync(&notices);
     assert!(component.details.is_empty());
+    assert!(component.copy_detail(id).is_none());
 }
 
 #[test]

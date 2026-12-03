@@ -152,6 +152,9 @@ impl crate::generated::ExploreApplicationProjection<UiError> for ApplicationMode
 
     fn project_explore_event(&mut self, event: ApplicationEvent) {
         match event {
+            ApplicationEvent::ExploreExploreExportChanged(value) => {
+                self.install_explore_export(value.snapshot);
+            }
             ApplicationEvent::ExploreExploreChanged(value) => {
                 match self.install_explore_snapshot(value.snapshot, false) {
                     Err(error) => {
@@ -201,6 +204,11 @@ impl crate::generated::ExploreApplicationProjection<UiError> for ApplicationMode
     fn project_explore_reply(&mut self, correlation: u64, reply: ApplicationReply) {
         let endpoint = self.pending_intent(correlation);
         let (snapshot, bootstrap) = match reply {
+            ApplicationReply::ExploreStartExport(state)
+            | ApplicationReply::ExploreCancelExport(state) => {
+                self.install_explore_export(state);
+                return;
+            }
             ApplicationReply::ExploreOpen(snapshot) => (snapshot, true),
             ApplicationReply::ExploreUpdateFilter(snapshot) => {
                 if endpoint != Some(ApplicationIntentEndpoint::ExploreUpdateFilter) {
@@ -222,8 +230,6 @@ impl crate::generated::ExploreApplicationProjection<UiError> for ApplicationMode
             | ApplicationReply::ExploreSelect(snapshot)
             | ApplicationReply::ExploreNavigate(snapshot)
             | ApplicationReply::ExploreCloseDetail(snapshot)
-            | ApplicationReply::ExploreStartExport(snapshot)
-            | ApplicationReply::ExploreCancelExport(snapshot)
             | ApplicationReply::ExploreStop(snapshot) => (snapshot, false),
             _ => unreachable!("generated Explore dispatch supplied another system reply"),
         };
@@ -344,6 +350,67 @@ impl crate::generated::UpscaleApplicationProjection<UiError> for ApplicationMode
 mod tests {
     use super::*;
     use crate::view_model::test_support::{bootstrapped, explore_snapshot, visual_frame};
+
+    #[test]
+    fn export_events_preserve_visual_state_and_survive_delayed_snapshots_and_replies() {
+        use crate::generated::{ExploreExportChanged, ExploreExportStatus};
+        let mut model = bootstrapped();
+        let original = explore_snapshot();
+        model
+            .install_explore_snapshot(original.clone(), true)
+            .unwrap();
+        let mut progress = original.datasetexport.clone();
+        progress.revision += 2;
+        progress.status = ExploreExportStatus::Running;
+        progress.total = 400;
+        progress.processed = 2;
+        progress.written = 2;
+        model.reduce_event(ApplicationEvent::ExploreExploreExportChanged(
+            ExploreExportChanged {
+                snapshot: progress.clone(),
+            },
+        ));
+        let installed = model.explore.snapshot.as_ref().unwrap();
+        assert_eq!(installed.revision, original.revision);
+        assert_eq!(installed.frame, original.frame);
+        assert_eq!(installed.datasetexport, progress);
+
+        model
+            .install_explore_snapshot(original.clone(), false)
+            .unwrap();
+        assert_eq!(
+            model.explore.snapshot.as_ref().unwrap().datasetexport,
+            progress
+        );
+        let correlation = model
+            .begin_intent(ApplicationIntentEndpoint::ExploreStartExport)
+            .unwrap();
+        let mut admitted = progress.clone();
+        admitted.revision -= 1;
+        admitted.processed = 0;
+        admitted.written = 0;
+        model.reduce_reply(
+            correlation,
+            Ok(ApplicationReply::ExploreStartExport(admitted)),
+        );
+        assert_eq!(
+            model.explore.snapshot.as_ref().unwrap().datasetexport,
+            progress
+        );
+
+        let mut browsed = original.clone();
+        browsed.revision += 1;
+        model.install_explore_snapshot(browsed, false).unwrap();
+        progress.revision += 1;
+        progress.status = ExploreExportStatus::Succeeded;
+        let mut delayed = original;
+        delayed.datasetexport = progress.clone();
+        model.install_explore_snapshot(delayed, false).unwrap();
+        assert_eq!(
+            model.explore.snapshot.as_ref().unwrap().datasetexport,
+            progress
+        );
+    }
 
     #[test]
     fn gallery_progress_counts_only_the_current_exact_visible_readiness() {
@@ -659,6 +726,20 @@ mod tests {
 }
 
 impl ApplicationModel {
+    fn install_explore_export(&mut self, state: crate::generated::ExploreExportState) {
+        let Some(snapshot) = self.explore.snapshot.as_mut() else {
+            return;
+        };
+        if let Err(error) = super::reduction::merge_record(
+            &mut snapshot.datasetexport,
+            state,
+            |value| value.revision,
+            "Explore export",
+        ) {
+            self.report_error(Origin::Protocol, error);
+        }
+        self.observe_explore();
+    }
     pub(super) fn observe_explore(&mut self) {
         if let Some(state) = &self.explore.snapshot {
             self.notices.condition(

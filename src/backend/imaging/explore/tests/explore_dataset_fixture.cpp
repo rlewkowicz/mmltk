@@ -98,7 +98,6 @@ std::filesystem::path compile_explore_fixture(const std::filesystem::path& tempo
  config.num_workers = 1U;
  // Explore accepts the full persisted format, including files produced with
  // a larger compiler budget than the current default.
- if (annotations.objects) config.max_label_bytes = backend::data::COMPILED_LABEL_LIMIT;
  const mmltk::backend::data::DatasetCompilePlan plan = mmltk::backend::data::DatasetCompiler::prepare(config, {config.split});
  mmltk::backend::data::DatasetCompiler::compile(plan, 0U);
  return backend::data::testsupport::compiled_bin_path(fixture);
@@ -135,7 +134,7 @@ std::filesystem::path corrupt_explore_label_index(const std::filesystem::path& s
  mmltk::backend::data::ImageEntry entry{};
  file.seekg(static_cast<std::streamoff>(header.index_offset));
  file.read(reinterpret_cast<char*>(&entry), sizeof(entry));
- entry.label_bytes = mmltk::backend::data::COMPILED_LABEL_CAPACITY + 1U;
+ entry.label_bytes = header.max_label_bytes + 1U;
  file.seekp(static_cast<std::streamoff>(header.index_offset));
  file.write(reinterpret_cast<const char*>(&entry), sizeof(entry));
  if (!file) throw std::runtime_error("failed to mutate Explore corruption fixture");

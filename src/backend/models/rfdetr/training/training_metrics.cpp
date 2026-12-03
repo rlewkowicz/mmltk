@@ -6,7 +6,7 @@
 namespace mmltk::backend::models::rfdetr {
 namespace torch_cuda = mmltk::backend::ml::cuda;
 struct TrainingMetricHandoff::Impl {
- static constexpr std::int64_t scalar_offset = 9;
+ static constexpr std::int64_t scalar_offset = 8;
  static constexpr std::int64_t packet_size = scalar_offset + static_cast<std::int64_t>(TrainingScalarPacket::size);
  static constexpr std::int64_t attempt_size = 3 + 2 * static_cast<std::int64_t>(TrainingScalarPacket::size);
  static constexpr std::int64_t control_size = 2;
@@ -127,15 +127,6 @@ public:
   return snapshot;
  }
  [[nodiscard]] double epoch_average() const { return epoch_state_.microbatches ? epoch_state_.loss_sum / static_cast<double>(epoch_state_.microbatches) : 0.0; }
- void begin_validation() {
-  check();
-  device_values_.select(0, 8).zero_();
- }
- void accumulate_validation(const torch::Tensor& loss) { device_values_.select(0, 8).add_(loss.detach()); }
- [[nodiscard]] double validation_average(std::size_t count) {
-  const auto* values = complete_values();
-  return count ? static_cast<double>(values[8]) / static_cast<double>(count) : 0.0;
- }
 
 private:
  const float* complete_values() {
@@ -195,7 +186,4 @@ TrainingMetricSnapshot TrainingMetricHandoff::complete_step(const torch::Tensor&
  return impl_->complete_step(found_inf, attempt_micro_batches, epoch_micro_batches, distributed);
 }
 double TrainingMetricHandoff::epoch_average() const { return impl_->epoch_average(); }
-void TrainingMetricHandoff::begin_validation() { impl_->begin_validation(); }
-void TrainingMetricHandoff::accumulate_validation(const torch::Tensor& loss) { impl_->accumulate_validation(loss); }
-double TrainingMetricHandoff::validation_average(std::size_t count) { return impl_->validation_average(count); }
 }  // namespace mmltk::backend::models::rfdetr

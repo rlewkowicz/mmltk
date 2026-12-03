@@ -1513,6 +1513,8 @@ void test_all_supervision_routes_execute_fixture_backed_training() {
   std::string line;
   bool starting = false;
   bool completed = false;
+  bool validation_started = false;
+  bool validation_completed = false;
   // The fixture has one rank; usable full microbatches exclude its tail.
   const auto expected_images = (fixture.num_images / request.batch_size) * request.batch_size;
   while (std::getline(metrics, line)) {
@@ -1520,6 +1522,24 @@ void test_all_supervision_routes_execute_fixture_backed_training() {
    const auto& progress = record.progress;
    REQUIRE(record.format_version == 3);
    if (progress.scope == rfdetr::TrainingRecordScope::Session && progress.phase != rfdetr::TrainingPhase::Starting) continue;
+   if (progress.phase == rfdetr::TrainingPhase::Validate) {
+    REQUIRE_FALSE(progress.val_loss);
+    REQUIRE(progress.total_images == fixture.num_images);
+    REQUIRE(progress.completed_images <= progress.total_images);
+    REQUIRE(progress.total_batches == (fixture.num_images + request.val_batch_size - 1) / request.val_batch_size);
+    REQUIRE_FALSE(progress.scalars.total.has_value());
+    if (progress.completed_images == 0) {
+     validation_started = true;
+     REQUIRE(progress.elapsed_seconds == 0);
+     REQUIRE(progress.images_per_second == 0);
+    } else {
+     REQUIRE(validation_started);
+     REQUIRE(progress.elapsed_seconds > 0);
+     REQUIRE(progress.images_per_second > 0);
+    }
+    validation_completed |= progress.completed_images == progress.total_images;
+    continue;
+   }
    REQUIRE(progress.total_images == expected_images);
    REQUIRE(progress.total_images == progress.total_batches * request.batch_size);
    REQUIRE(progress.completed_images == progress.completed_batches * request.batch_size);
@@ -1538,11 +1558,12 @@ void test_all_supervision_routes_execute_fixture_backed_training() {
   }
   REQUIRE(starting);
   REQUIRE(completed);
+  REQUIRE(validation_started);
+  REQUIRE(validation_completed);
   REQUIRE(result.history.size() == 1);
   const auto& epoch = result.history.front();
   REQUIRE((epoch.artifact->weights == rfdetr::EvaluatedWeights::Ema) == request.use_ema);
-  REQUIRE(epoch.val_loss.has_value() == request.validation_loss);
-  if (epoch.val_loss) REQUIRE(std::isfinite(*epoch.val_loss));
+  REQUIRE_FALSE(epoch.val_loss);
   REQUIRE(epoch.val->bbox.available);
   const auto expected_selection = rfdetr::effective_final_policy(request.lane_configuration) == rfdetr::TrainFinalPolicy::Uniform ? rfdetr::EvaluatedWeights::Soup
                                   : request.use_ema                                                                               ? rfdetr::EvaluatedWeights::Ema
@@ -1585,7 +1606,7 @@ void test_all_supervision_routes_execute_fixture_backed_training() {
    request.compilation_mode = lanes == 2 ? rfdetr::CompilationMode::kSelective : rfdetr::CompilationMode::kNone;
    request.precision = mmltk::backend::models::rfdetr::ComputePrecision::Float32;
    request.progress_bar = false;
-   request.validation_loss = true;
+
    request.recipe.optimizer = route_index == 0 && lanes == 1 ? rfdetr::TrainOptimizerKind::Muon : rfdetr::TrainOptimizerKind::AdamW;
    request.use_ema = route_index == routes.size() - 1 && lanes == 2;
    if ((route_index == 0 && lanes == 1) || request.use_ema) request.test_compiled_path = request.val_compiled_path;
@@ -1646,7 +1667,7 @@ void test_all_supervision_routes_execute_fixture_backed_training() {
    REQUIRE_FALSE(inspection.attempt_id.empty());
    REQUIRE(result.history.size() == 1);
    REQUIRE(std::isfinite(result.history.front().train_loss));
-   REQUIRE(result.history.front().val_loss.has_value());
+   REQUIRE_FALSE(result.history.front().val_loss);
    REQUIRE(result.selected.has_value());
    const auto selected_inspection = rfdetr::inspect_training_checkpoint(result.selected->artifact.path).checkpoint();
    REQUIRE(selected_inspection.resumable);
@@ -1748,7 +1769,7 @@ void test_all_supervision_routes_execute_fixture_backed_training() {
     resume_request.output_dir = root / (request.use_ema ? "active-ema-resume" : "active-ordinary-resume");
     resume_request.epochs = 2;
     resume_request.progress_bar = true;
-    resume_request.validation_loss = false;
+
     const auto resumed = rfdetr::run_training(resume_request);
     require_selected_evaluation(resume_request, resumed);
     REQUIRE(resumed.history.size() == 1);
@@ -1887,7 +1908,7 @@ void test_all_supervision_routes_execute_fixture_backed_training() {
      request.compilation_mode = rfdetr::CompilationMode::kSelective;
      request.precision = mmltk::backend::models::rfdetr::ComputePrecision::Float32;
      request.progress_bar = false;
-     request.validation_loss = true;
+
      request.training_supervision = distributed_route;
      if (route_index < 2) {
       request.lanes = 3;

@@ -1,8 +1,11 @@
 #pragma once
-#include "src/backend/models/rfdetr/training/train.h"
+#include "src/backend/data/loading/dataset_loader.h"
+#include "src/backend/models/rfdetr/contract/training_metrics.h"
+#include "src/backend/models/rfdetr/contract/workflow_requests.h"
+#include "src/backend/models/rfdetr/core/evaluation.h"
+#include "src/backend/models/rfdetr/core/model_fwd.h"
 #include "src/backend/models/rfdetr/core/runtime.h"
-#include "training_lanes.h"
-#include "training_metrics.h"
+#include "src/frameworks/gpu/cuda/terminal_cuda_retirement_owner.h"
 #include <array>
 #include <span>
 #include <atomic>
@@ -26,11 +29,9 @@
 #include "src/backend/models/rfdetr/core/postprocess.h"
 #include "src/backend/models/rfdetr/core/evaluator.h"
 #include "src/common/concurrency/worker_pool.h"
-namespace mmltk::backend::data {
-struct Batch;
-}
 namespace mmltk::backend::models::rfdetr {
 class EvaluationSampleWriter;
+class TrainingEventOwner;
 struct PredictionBatchMetadata {
  std::int64_t dataset_index = 0;
  std::int64_t image_id = 0;
@@ -286,7 +287,6 @@ private:
  std::unique_ptr<Impl> impl_;
 };
 struct EvalPassResult {
- std::optional<double> loss;
  EvalSummary summary;
  PhaseTiming timing;
 };
@@ -294,8 +294,8 @@ enum class EvaluationPurpose : std::uint8_t { ScheduledValidation, SelectionVali
 PhaseTiming elapsed_timing(std::chrono::steady_clock::time_point start, std::size_t images);
 class TrainingValidationRuntime final {
 public:
- TrainingValidationRuntime(const TrainRequest& options, RuntimeContext& runtime, std::unique_ptr<mmltk::backend::data::DatasetLoader> loader, size_t batch_size, bool enable_loss,
-  EvaluationMetricSet metric_set, const int64_t prediction_capacity, std::string split_name, const bool query_count_automatic);
+ TrainingValidationRuntime(const TrainRequest& options, RuntimeContext& runtime, std::unique_ptr<mmltk::backend::data::DatasetLoader> loader, size_t batch_size,
+  EvaluationMetricSet metric_set, int64_t prediction_capacity, bool query_count_automatic);
  ~TrainingValidationRuntime();
  void begin_pass();
  void bind_model(const NativeRfDetrModel&, std::optional<std::uint64_t> version, EvaluatedWeights);
@@ -319,11 +319,9 @@ public:
  bool amp_enabled() const noexcept;
  at::ScalarType inference_dtype() const noexcept;
  torch::Tensor nested_mask() const;
- TargetScratch& target_scratch();
  mmltk::common::concurrency::WorkerPool& lane_pool();
  TrainingEvaluationRunOwner& evaluation_run() noexcept;
  EvaluationSampleWriter& sample_writer() noexcept;
- std::string_view split_name() const noexcept;
  std::size_t detection_limit() const noexcept;
  bool automatic_detection_limit() const noexcept;
  bool query_count_automatic() const noexcept;
@@ -334,9 +332,8 @@ private:
  mmltk::frameworks::gpu::TerminalCudaRetirementLease lease_ = mmltk::frameworks::gpu::ReserveTerminalCudaLease(retirement_);
  std::shared_ptr<Impl> impl_;
 };
-EvalPassResult evaluate_model(const TrainRequest& options, TrainingValidationRuntime& validation, NativeRfDetrModel& model, const DetectionConfig& detection_config, bool calculate_loss,
- EvaluationPurpose purpose, EvaluatedWeights evaluated_weights, std::optional<int> current_epoch, TrainingMetricHandoff* metrics = nullptr,
- std::optional<std::uint64_t> parameter_version = std::nullopt);
+EvalPassResult evaluate_model(const TrainRequest& options, TrainingValidationRuntime& validation, NativeRfDetrModel& model, EvaluationPurpose purpose, EvaluatedWeights evaluated_weights, std::optional<int> current_epoch,
+ std::optional<std::uint64_t> parameter_version = std::nullopt, const std::function<void(const PhaseTiming&, std::size_t)>& progress = {});
 mmltk::backend::data::DatasetLoader::Config make_loader_config(const std::string& compiled_path, size_t batch_size, bool shuffle, int prefetch_factor, int gather_workers,
  const std::string& cpu_affinity, int device_id, uint64_t seed, uint32_t batch_shard_rank = 0, uint32_t batch_shard_count = 1);
 }  // namespace mmltk::backend::models::rfdetr

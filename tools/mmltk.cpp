@@ -303,6 +303,7 @@ class Wrapper {
  std::string shiftlut_source, shiftlut_operation, declaration_operation, cleanup_profile, io_path, gpu_image = "runtime", suite, test_config = "release", test_executable;
  Args original, passthrough, rewritten, test_args, test_environment, debugger_commands, declaration_args, nvidia_args, nvidia_configuration;
  Args mounts, groups, execution_args, container_command, active_container_names;
+ std::string runtime_program;
  std::string gui_platform, gui_runtime = "/tmp/mmltk-gui-runtime", wayland_host, wayland_container, dbus_host, dbus_container, runtime_label;
  std::string trace_file, ccache_stats, sccache_stats, container_trace, container_ccache_stats, container_sccache_stats, firefox_trace, container_firefox_trace;
  std::string operation_log, test_registration, runtime_registration;
@@ -1474,7 +1475,7 @@ class Wrapper {
   Args environment;
   native_environment(environment);
   append(environment, {"-e", "MMLTK_RFDETR_TEST_CACHE_DIR=/host" + cache + "/tests/rfdetr", "-e", "MMLTK_BENCHMARK_DATASET_CACHE_ROOT=/host" + cache + "/benchmark-dataset/v1"});
-  logging_environment(environment, "exec", rewritten);
+  logging_environment(environment, "exec", runtime_program.empty() ? rewritten : Args{});
   if (gui) {
    resolve_gui();
    append_gui_environment(environment);
@@ -1491,7 +1492,7 @@ class Wrapper {
   append(execution_args, environment);
   append(execution_args, {"-w", "/host" + host_workdir, container_name});
   container_command = tty ? Args{} : Args{"stdbuf", "-oL", "-eL"};
-  container_command.push_back(gui ? "/opt/mmltk/bin/mmltk-browser-host" : "/opt/mmltk/bin/mmltk");
+  container_command.push_back(runtime_program.empty() ? (gui ? "/opt/mmltk/bin/mmltk-browser-host" : "/opt/mmltk/bin/mmltk") : runtime_program);
   append(container_command, rewritten);
   if (gui) quiet_log("using packaged browser host and GUI bundle");
  }
@@ -3385,7 +3386,17 @@ public:
    mode = "diagnose-rfdetr-upstream";
    return oracle(arguments);
   }
-  parse();
+  if (initial == "--exec") {
+   if (arguments.empty() || first(arguments) == "--help" || first(arguments) == "-h") {
+    std::cout << "Usage: ./mmltk --exec PROGRAM [ARGS...]\nRun a program from the runtime container, with normal mounts, user, runtime admission, and cleanup.\n"
+                 "PROGRAM is a container executable or PATH name; host path arguments use normal wrapper translation.\n";
+    return arguments.empty() ? 2 : 0;
+   }
+   runtime_program = first(arguments);
+   require(!runtime_program.empty(), "--exec requires a container program");
+   passthrough = tail(arguments);
+  } else
+   parse();
   if (export_shiftlut) {
    require(passthrough.size() == 3, "--export-shiftlut requires --source PATH and --export-only or --verify-only");
    require(passthrough[0] == "--source", "ShiftLUT requires --source PATH");

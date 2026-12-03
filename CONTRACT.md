@@ -149,7 +149,9 @@ trajectories.
 Logical batches and training semantics survive changes in physical concurrency.
 Periodic averaging weights models by images in successful updates. Validation
 and final selection use a common evaluation context independently of merge
-cadence; individual artifacts survive selection or export failure.
+cadence. Each validation pass runs inference and computes evaluation metrics from
+final predictions and dataset annotations. Individual artifacts survive selection
+or export failure.
 
 ```text
 TRAINING PRODUCTS

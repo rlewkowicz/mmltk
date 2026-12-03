@@ -316,6 +316,7 @@ struct BenchmarkCompilePipeline::Impl : std::enable_shared_from_this<Impl> {
   Label* previous = nullptr;
   Label* next = nullptr;
   bool waiting = false, retired = false;
+  std::size_t capacity = detail::CompiledLabelWorkspace::initial_capacity;
   LabelWork* active = nullptr;
   CompileExecution::CompletionSource completion;
   CompileExecution::Producer producer;
@@ -333,6 +334,7 @@ struct BenchmarkCompilePipeline::Impl : std::enable_shared_from_this<Impl> {
   Slot* target = nullptr;
   std::shared_ptr<BenchmarkLabelChunk> product;
   detail::CompiledLabelWorkspace::OutputLease output;
+  std::size_t required_capacity = 0;
  };
  struct Source {
   std::filesystem::path root;
@@ -1657,7 +1659,7 @@ bool BenchmarkCompilePipeline::Impl::ImageState::admit_labels(std::size_t& probe
   const auto weak = execution.weak_from_this();
   auto task = record->try_submit(
    {.kind = CompileTaskKind::Labels,
-    .resources = {.bytes = BenchmarkLabelWorkspace::required_bytes(work->width), .supplied_workspace = true, .completion_workspace = true},
+    .resources = {.bytes = BenchmarkLabelWorkspace::required_bytes(work->width, label.capacity), .supplied_workspace = true, .completion_workspace = true},
     .work =
      [weak, work](std::size_t lane, const CompileAllowance&) {
    if (auto owner = weak.lock()) owner->run_label(*work, lane);
@@ -1709,7 +1711,6 @@ bool BenchmarkCompilePipeline::Impl::label_retired(const LabelWork& work) const 
 }
 void BenchmarkCompilePipeline::Impl::finish_label(const std::shared_ptr<LabelWork>& work, std::exception_ptr error) noexcept {
  auto* owner = this;
- work->input.reset();
  work->output = {};
  work->continuation = {};
  auto& product = *work->label;
@@ -1732,9 +1733,16 @@ void BenchmarkCompilePipeline::Impl::finish_label(const std::shared_ptr<LabelWor
   --owner->pending;
   --owner->pending_labels;
   product.active = nullptr;
-  producer = std::move(product.producer);
+  if (!error && work->required_capacity) {
+   product.capacity = work->required_capacity;
+   product.input = std::move(work->input);
+   owner->images.ready_labels(product);
+  } else {
+   producer = std::move(product.producer);
+  }
  }
- completion.settle(error);
+ work->input.reset();
+ if (error || !work->required_capacity) completion.settle(error);
  owner->wake();
  owner->changed.notify_all();
 }
@@ -1758,7 +1766,7 @@ void BenchmarkCompilePipeline::Impl::run_label(LabelWork& label, std::size_t lan
   if (stopping || label.label->retired || label.label->image->retiring || label.label->image->source->retiring) std::rethrow_exception(retired_failure);
  }
  throw_if_benchmark_cancelled(cancellation);
- label_workspaces[lane].prepare(label.width, execution.current_allowance());
+ label_workspaces[lane].prepare(label.width, execution.current_allowance(), label.label->capacity);
  struct ReleaseBorrow {
   BenchmarkLabelWorkspace& workspace;
   ~ReleaseBorrow() { workspace.finish(); }
@@ -1773,7 +1781,13 @@ void BenchmarkCompilePipeline::Impl::run_label(LabelWork& label, std::size_t lan
   if (image.source->incremental_writer) target = images.bind_image(*image.source, image.image_id);
  }
  auto product = std::make_shared<BenchmarkLabelChunk>();
- const auto projected = compile_benchmark_image_labels_reused(input.index(), input.position(), {label.width, label.height}, label_resolution, label_resize_mode, label_workspaces[lane], cancellation);
+ BenchmarkLabelView projected;
+ try {
+  projected = compile_benchmark_image_labels_reused(input.index(), input.position(), {label.width, label.height}, label_resolution, label_resize_mode, label_workspaces[lane], cancellation);
+ } catch (const detail::CompiledLabelWorkspace::GrowthRequired& growth) {
+  label.required_capacity = growth.bytes();
+  return;
+ }
  product->width = projected.width;
  product->height = projected.height;
  product->dropped = projected.dropped;

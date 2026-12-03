@@ -4,7 +4,7 @@ use crate::{
     generated::{ComputeOperationOutcome, TrainingPhase, TrainingSnapshot},
     view_model::ApplicationModel,
 };
-use iced::widget::{column, container, progress_bar, text};
+use iced::widget::{column, container, text};
 
 pub(super) fn active(model: &ApplicationModel) -> bool {
     model
@@ -88,10 +88,12 @@ impl Presentation {
             (p.epoch + 1).min(p.totalepochs).max(1),
             p.totalepochs
         );
-        // These native counts/rates describe the training pass even when copied
-        // into a validation boundary. Only the active Train phase can expose them.
         let training = !stopping && p.phase == TrainingPhase::Train;
-        result.images = Some(if training && p.totalimages > 0 {
+        let validating = !stopping && p.phase == TrainingPhase::Validate;
+        if !training && !validating {
+            return Some(result);
+        }
+        result.images = Some(if p.totalimages > 0 {
             let fraction = (p.completedimages as f64 / p.totalimages as f64).clamp(0.0, 1.0);
             result.fraction = Some(fraction as f32);
             format!(
@@ -100,15 +102,13 @@ impl Presentation {
                 p.totalimages,
                 fraction * 100.0
             )
-        } else if training {
-            format!("{} images · image total unavailable", p.completedimages)
         } else {
-            "Image progress unavailable in this phase".into()
+            format!("{} images · image total unavailable", p.completedimages)
         });
         // An accumulated batch can precede the first reported optimizer result.
         // Optional total, not numeric default storage or batch count, proves loss
         // availability. A measured but nonfinite value remains explicitly invalid.
-        let observed = training && p.scalars.total.is_some();
+        let observed = if validating { p.completedimages > 0 } else { p.scalars.total.is_some() };
         let measured_rate = observed
             && p.completedimages > 0
             && p.elapsedseconds.is_finite()
@@ -120,18 +120,16 @@ impl Presentation {
         } else {
             "Unavailable".into()
         };
+        let pass = if validating { "Validation" } else { "Epoch" };
         result.timing = Some(format!(
-            "Elapsed {} · Epoch ETA {eta}",
-            duration(p.elapsedseconds)
+            "Elapsed {} · {pass} ETA {eta}", duration(p.elapsedseconds)
         ));
-        result.rate = Some(if training && !observed {
+        result.rate = Some(if !observed {
             "Warming up".into()
         } else if measured_rate {
             format!("{:.1} images/sec", p.imagespersecond)
-        } else if training {
-            "Rate unavailable".into()
         } else {
-            "Rate unavailable in this phase".into()
+            "Rate unavailable".into()
         });
         if let Some(total) = p.scalars.total.filter(|_| training) {
             let value = |v: f64| {
@@ -166,8 +164,7 @@ pub(super) fn view(model: &ApplicationModel) -> Element<'_, super::Message> {
         content = content.push(text(images));
     }
     if let Some(fraction) = facts.fraction {
-        content =
-            content.push(container(progress_bar(0.0..=1.0, fraction)).id("train.progress.bar"));
+        content = content.push(crate::view::workflow::progress::bar(fraction, Some("train.progress.bar")));
     }
     for label in [facts.timing, facts.rate, facts.losses]
         .into_iter()
@@ -210,10 +207,7 @@ mod tests {
         let facts = Presentation::from_snapshot(&snapshot).unwrap();
         assert_eq!(facts.heading, "Preparing · Epoch 2 / 3");
         assert!(facts.fraction.is_none() && facts.losses.is_none());
-        assert_eq!(
-            facts.images.as_deref(),
-            Some("Image progress unavailable in this phase")
-        );
+        assert!(facts.images.is_none());
         for outcome in [
             ComputeOperationOutcome::Idle,
             ComputeOperationOutcome::Succeeded,
@@ -289,47 +283,47 @@ mod tests {
             facts.losses.as_deref(),
             Some("Classification 0.2500 · Box 0.5000 · Total 1.0000")
         );
+        {
+            let p = &mut snapshot.metrics.as_mut().unwrap().progress;
+            p.phase = TrainingPhase::Validate;
+            p.totalimages = 10;
+            p.scalars.total = None;
+        }
+        let facts = Presentation::from_snapshot(&snapshot).unwrap();
+        assert_eq!(facts.heading, "Validating · Epoch 2 / 3");
+        assert_eq!(facts.images.as_deref(), Some("4 / 10 images · 40.0%"));
+        assert_eq!(facts.fraction, Some(0.4));
+        assert_eq!(facts.rate.as_deref(), Some("2.0 images/sec"));
+        assert_eq!(facts.timing.as_deref(), Some("Elapsed 0:00:05 · Validation ETA 0:00:03"));
+        assert!(facts.losses.is_none());
+        {
+            let p = &mut snapshot.metrics.as_mut().unwrap().progress;
+            p.completedimages = 0;
+            p.elapsedseconds = 0.0;
+            p.imagespersecond = 0.0;
+        }
+        let facts = Presentation::from_snapshot(&snapshot).unwrap();
+        assert_eq!(facts.fraction, Some(0.0));
+        assert_eq!(facts.rate.as_deref(), Some("Warming up"));
         for phase in [
-            TrainingPhase::Validate,
             TrainingPhase::EpochComplete,
             TrainingPhase::Completed,
             TrainingPhase::Error,
+            TrainingPhase::Merge,
         ] {
             let p = &mut snapshot.metrics.as_mut().unwrap().progress;
             p.phase = phase;
             p.completedimages = p.totalimages;
             let facts = Presentation::from_snapshot(&snapshot).unwrap();
-            assert_eq!(
-                facts.images.as_deref(),
-                Some("Image progress unavailable in this phase")
-            );
-            assert_eq!(
-                facts.rate.as_deref(),
-                Some("Rate unavailable in this phase")
-            );
-            assert_eq!(
-                facts.timing.as_deref(),
-                Some("Elapsed 0:00:05 · Epoch ETA Unavailable")
-            );
+            assert!(facts.images.is_none() && facts.rate.is_none() && facts.timing.is_none());
             assert!(facts.fraction.is_none() && facts.losses.is_none());
         }
         snapshot.metrics.as_mut().unwrap().progress.phase = TrainingPhase::Train;
         snapshot.local.terminal.outcome = ComputeOperationOutcome::CancellationRequested;
         let facts = Presentation::from_snapshot(&snapshot).unwrap();
         assert_eq!(facts.heading, "Stopping · Epoch 2 / 3");
-        assert_eq!(
-            facts.images.as_deref(),
-            Some("Image progress unavailable in this phase")
-        );
-        assert_eq!(
-            facts.rate.as_deref(),
-            Some("Rate unavailable in this phase")
-        );
+        assert!(facts.images.is_none() && facts.rate.is_none() && facts.timing.is_none());
         assert!(facts.fraction.is_none() && facts.losses.is_none());
-        assert_eq!(
-            facts.timing.as_deref(),
-            Some("Elapsed 0:00:05 · Epoch ETA Unavailable")
-        );
     }
 
     #[test]

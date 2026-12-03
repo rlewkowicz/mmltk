@@ -156,10 +156,10 @@ TEST_CASE("benchmark image diagnostic rejects holes range errors and malformed c
   fixture.write_header();
   rejected(fixture.inspect(), "compiled file has invalid image dimensions");
  }
- SECTION("label counts exceed capacity") {
+ SECTION("label counts exceed record representation") {
   fixture.entry.num_runs = std::numeric_limits<std::uint32_t>::max();
   fixture.write_entry();
-  rejected(fixture.inspect(), "compiled label capacity exceeded");
+  rejected(fixture.inspect(), "compiled label size overflow");
  }
  SECTION("used label extent mismatch") {
   ++fixture.entry.label_bytes;

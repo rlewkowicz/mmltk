@@ -3,6 +3,8 @@
 #include "src/backend/models/rfdetr/training/detail/training_distributed.h"
 #include "src/backend/ml/torch/tests/catch_support.h"
 #include "src/backend/models/rfdetr/contract/preset_catalog.h"
+#include "src/backend/models/rfdetr/core/model.h"
+#include "src/backend/models/rfdetr/core/keypoint_layout.h"
 #include <catch2/matchers/catch_matchers.hpp>
 #include <c10/cuda/CUDAGuard.h>
 #include <c10/cuda/CUDAStream.h>
@@ -13,6 +15,8 @@
 #include <exception>
 #include <filesystem>
 #include <future>
+#include <fstream>
+#include "src/common/io/file_digest.h"
 #include <memory>
 #include <stdexcept>
 #include "src/backend/models/rfdetr/training/detail/evaluation_runtime.h"
@@ -45,6 +49,10 @@ TEST_CASE("Training validation owns independent capacity and versioned immutable
  const mmltk::testsupport::ScopedTempDir root("validation-forward-lanes");
  const data::testsupport::FixtureSpec fixture{.root_dir = root.path().string(), .width = 64, .height = 64, .num_images = 7, .background_images = 1};
  data::testsupport::create_synthetic_dataset(fixture);
+ // One missing mask admits bbox metrics, while sampled model predictions
+ // still need dense masks for their retained overlays.
+ std::ofstream(std::filesystem::path(data::testsupport::dataset_dir(fixture)) / fixture.split / "000002.jsonl")
+  << R"({"class":"person","bbox_xyxy":[10,10,30,30],"image_size_wh":[64,64]})" << '\n';
  data::testsupport::compile_existing_fixture(fixture);
  REQUIRE(cudaSetDevice(0) == cudaSuccess);
  TrainRequest request;
@@ -55,6 +63,7 @@ TEST_CASE("Training validation owns independent capacity and versioned immutable
  if (!precision_supported(request.precision, at::cuda::getDeviceProperties(0)->major)) SKIP("Requested precision unavailable on this GPU");
  const auto selected_precision = agree_training_precision(DistributedContext{}, 0, request.precision, false);
  request.progress_bar = false;
+ request.output_dir = root.path();
  request.compilation_mode = CompilationMode::kNone;
  auto runtime_config = resolve_runtime_config(12, 1, 2, {}, 0);
  runtime_config.workers = 12;
@@ -62,7 +71,8 @@ TEST_CASE("Training validation owns independent capacity and versioned immutable
  auto loader_config = make_loader_config(data::testsupport::compiled_bin_path(fixture), 1U, false, 1, 3, {}, 0, 42U);
  loader_config.loading = data::data_loading_options(true);
  loader_config.drop_last = false;
- TrainingValidationRuntime validation(request, training, std::make_unique<data::DatasetLoader>(loader_config), 1, true, EvaluationMetricSet::BBox, 3, "validation", false);
+ loader_config.stage_annotations = false;
+ TrainingValidationRuntime validation(request, training, std::make_unique<data::DatasetLoader>(loader_config), 1, EvaluationMetricSet::BBoxAndMask, 3, false);
  CHECK(validation.inference_dtype() == selected_precision.autocast_dtype);
  CHECK(validation.amp_enabled() == (request.precision != ComputePrecision::Float32));
  REQUIRE(training.split().lane_threads == 1);
@@ -70,12 +80,18 @@ TEST_CASE("Training validation owns independent capacity and versioned immutable
  CHECK(validation.execution_facts().configured_capacity == 4);
  CHECK(validation.execution_facts().admitted_capacity == 4);
  auto config = native_config_from_preset(model_presets().front());
+ config.task = ModelTask::Segmentation;
  config.resolution = 64;
  config.num_classes = 7;
  config.num_queries = config.num_select = 3;
  NativeRfDetrModel master(config, native_training_class_layout(data::catalog::ClassCatalog({"person", "ret", "scope", "iron_sight", "anchor_dot", "glint"})));
  master.to(torch::Device(torch::kCUDA, 0));
  master.eval();
+ {
+  torch::NoGradGuard guard;
+  master.named_parameters()["class_embed.bias"].fill_(4);
+  master.named_parameters()["segmentation_head.bias"].fill_(1000);
+ }
  validation.bind_model(master, 1, EvaluatedWeights::Ordinary);
  std::set<std::uintptr_t> streams;
  torch::Tensor first;
@@ -107,22 +123,44 @@ TEST_CASE("Training validation owns independent capacity and versioned immutable
  CHECK(validation.admit_lane() == 0);
  CHECK(validation.active_model().named_parameters()["class_embed.bias"].data_ptr() != changed.data_ptr());
  validation.drain();
- DetectionConfig detection;
- detection.num_classes = config.num_classes;
- detection.num_select = config.num_select;
- populate_default_detection_weights(detection);
- TrainingMetricHandoff metrics(0);
- const auto evaluated = evaluate_model(request, validation, master, detection, true, EvaluationPurpose::SelectionValidation, EvaluatedWeights::Ordinary, std::nullopt, &metrics, 2);
+ std::vector<PhaseTiming> updates;
+ const auto observe = [&](const PhaseTiming& timing, std::size_t total) {
+  CHECK(total == 7);
+  CHECK(timing.images <= total);
+  CHECK(std::isfinite(timing.seconds));
+  CHECK(std::isfinite(timing.img_per_s));
+  if (updates.empty()) {
+   CHECK(timing.images == 0);
+   CHECK(timing.seconds == 0);
+   CHECK(timing.img_per_s == 0);
+  } else {
+   CHECK(timing.images == updates.back().images + 1);
+   CHECK(timing.seconds >= updates.back().seconds);
+   CHECK(timing.img_per_s > 0);
+  }
+  updates.push_back(timing);
+ };
+ const auto evaluated = evaluate_model(request, validation, master, EvaluationPurpose::ScheduledValidation, EvaluatedWeights::Ordinary, 0, 2, observe);
+ REQUIRE(updates.size() == 8);
+ CHECK(updates.back().images == 7);
  CHECK(evaluated.timing.images == 7);
  CHECK(validation.execution_facts().admitted_capacity == 4);
+ REQUIRE_FALSE(evaluated.summary.mask);
+ const auto sample = request.output_dir / "eval_samples" / "epoch_1.png";
+ const auto with_masks = mmltk::common::io::sha256_file(sample);
+ {
+  torch::NoGradGuard guard;
+  master.named_parameters()["segmentation_head.bias"].fill_(-1000);
+ }
  request.validation_lanes = 1;
- TrainingValidationRuntime serial(request, training, std::make_unique<data::DatasetLoader>(loader_config), 1, true, EvaluationMetricSet::BBox, 3, "validation", false);
- const auto reference = evaluate_model(request, serial, master, detection, true, EvaluationPurpose::SelectionValidation, EvaluatedWeights::Ordinary, std::nullopt, &metrics, 2);
+ TrainingValidationRuntime serial(request, training, std::make_unique<data::DatasetLoader>(loader_config), 1, EvaluationMetricSet::BBoxAndMask, 3, false);
+ updates.clear();
+ const auto reference = evaluate_model(request, serial, master, EvaluationPurpose::ScheduledValidation, EvaluatedWeights::Ordinary, 0, 3, observe);
+ REQUIRE(updates.size() == 8);
+ CHECK(updates.back().images == 7);
  CHECK(reference.timing.images == evaluated.timing.images);
- REQUIRE(evaluated.loss);
- REQUIRE(reference.loss);
- CHECK(std::isfinite(*evaluated.loss));
- CHECK(std::abs(*evaluated.loss - *reference.loss) <= 1e-5 * std::max(1.0, std::abs(*reference.loss)));
+ CHECK_FALSE(reference.summary.mask);
+ CHECK(mmltk::common::io::sha256_file(sample) != with_masks);
  CHECK(evaluated.summary.bbox.ap == reference.summary.bbox.ap);
 }
 TEST_CASE("Evaluation encoding collection preserves image order", "[rfdetr][evaluation][settlement]") {

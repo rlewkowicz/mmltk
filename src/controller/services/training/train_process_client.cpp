@@ -401,10 +401,25 @@ std::optional<TrainProcessProgress> TrainProcessClient::read_progress() {
   end.event = "training.progress.read.end";
   return std::pair{begin, end};
  });
- const auto progress = nlohmann::json::parse(bounded_file(state_->output_directory / "progress.json"), nullptr, false);
- const auto result = progress.is_object() ? nlohmann::json{} : nlohmann::json::parse(bounded_file(state_->output_directory / "results.json"), nullptr, false);
  namespace r = mmltk::backend::models::rfdetr;
- if (!progress.is_object() && !result.is_object() && !state_->persistence_failed) {
+ std::optional<r::TrainingProgressDocument> document;
+ try {
+  for (const auto* name : {"progress.json", "results.json"}) {
+   document = r::decode_training_progress_document_json(bounded_file(state_->output_directory / name));
+   if (document) break;
+  }
+  if (document) {
+   r::validate_training_progress_document(*document, state_->source_catalog);
+   if (!state_->observed_run.empty() && (document->record.run_id != state_->observed_run || document->record.attempt_id != state_->observed_attempt))
+    throw std::runtime_error("foreign training progress source");
+   state_->observed_run = document->record.run_id;
+   state_->observed_attempt = document->record.attempt_id;
+  }
+ } catch (...) {
+  state_->persistence_failed = true;
+  throw;
+ }
+ if (!document && !state_->persistence_failed) {
   const auto text = bounded_file(state_->output_directory / r::kTrainingPreparationFile, 1024);
   if (text.empty() || !state_->observed_run.empty()) return std::nullopt;
   const auto preparation = mmltk::frameworks::serialization::decode_reflected_json<r::TrainingPreparationProgress>(text, {.max_bytes = 1024, .max_items = 16, .max_depth = 4});
@@ -425,21 +440,6 @@ std::optional<TrainProcessProgress> TrainProcessClient::read_progress() {
   TrainProcessProgress update{.progress = {.sequence = ++state_->progress_sequence, .status = std::move(status)}};
   update.sources.catalog = state_->source_catalog;
   return update;
- }
- std::optional<r::TrainingProgressDocument> document;
- try {
-  const auto& source = progress.is_object() ? progress : result;
-  if (source.is_object()) {
-   document = mmltk::frameworks::serialization::decode_reflected_json<r::TrainingProgressDocument>(source.dump(), {.max_bytes = kProgressDocumentLimit, .max_items = 131072, .max_depth = 32});
-   r::validate_training_progress_document(*document, state_->source_catalog);
-   if (!state_->observed_run.empty() && (document->record.run_id != state_->observed_run || document->record.attempt_id != state_->observed_attempt))
-    throw std::runtime_error("foreign training progress source");
-   state_->observed_run = document->record.run_id;
-   state_->observed_attempt = document->record.attempt_id;
-  }
- } catch (...) {
-  state_->persistence_failed = true;
-  throw;
  }
  std::string status = "training";
  std::uint64_t completed = 0, total = 0;

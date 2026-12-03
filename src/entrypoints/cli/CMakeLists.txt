@@ -12,6 +12,7 @@ target_include_directories(mmltk_entrypoints_cli PRIVATE
 )
 target_link_libraries(mmltk_entrypoints_cli PRIVATE
     mmltk::backend::data
+    mmltk::backend::imaging::explore
     mmltk::common::logging
     mmltk::common::system
     mmltk::controller::contracts
@@ -77,6 +78,7 @@ function(mmltk_add_entrypoints_cli_tests)
         mmltk_test_support
         mmltk_entrypoints_cli_test_support
         mmltk_backend_data_test_support
+        mmltk_backend_imaging_explore_test_support
         mmltk::frameworks::reflection
     )
     catch_discover_tests(

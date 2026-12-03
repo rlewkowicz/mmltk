@@ -1,5 +1,6 @@
 #include "src/backend/data/benchmark/detail/benchmark_trace.h"
 #include "src/backend/data/detail/compile_workspace.h"
+#include "src/backend/data/detail/compiled_label_workspace.h"
 #include "src/backend/data/detail/compile_execution.h"
 #include "src/common/system/numa_memory.h"
 #include "src/common/system/numa_topology.h"
@@ -879,11 +880,10 @@ TEST_CASE("compiled layout checks alignment and arithmetic without storage", "[b
  CHECK_THROWS(compute_file_layout(static_cast<std::uint32_t>(COMPILED_METADATA_CAPACITY / sizeof(ImageEntry) + 1U), 12U));
  CHECK_THROWS(annotation_layout(maximum, 0U));
  CHECK_THROWS(annotation_layout(0U, maximum));
- CHECK(annotation_layout(0U, COMPILED_LABEL_LIMIT / sizeof(RLEPair)).used_bytes == COMPILED_LABEL_LIMIT);
- CHECK(annotation_layout(1U, (COMPILED_LABEL_LIMIT - 64U) / sizeof(RLEPair)).used_bytes == COMPILED_LABEL_LIMIT);
- CHECK_THROWS(annotation_layout(1U, (COMPILED_LABEL_LIMIT - 64U) / sizeof(RLEPair) + 1U));
- CHECK(annotation_layout(0U, COMPILED_LABEL_CAPACITY / sizeof(RLEPair), COMPILED_LABEL_CAPACITY).used_bytes == COMPILED_LABEL_CAPACITY);
- CHECK_THROWS(annotation_layout(0U, COMPILED_LABEL_CAPACITY / sizeof(RLEPair) + 1U, COMPILED_LABEL_CAPACITY));
+ constexpr auto maximum_record = std::numeric_limits<std::uint32_t>::max() & ~std::uint32_t{7};
+ CHECK(annotation_layout(0U, maximum_record / sizeof(RLEPair)).used_bytes == maximum_record);
+ CHECK_THROWS(annotation_layout(0U, maximum_record / sizeof(RLEPair) + 1U));
+ CHECK(annotation_layout(1U, 62500U).used_bytes == 500064U);
  const std::vector<std::string> names{"person"};
  for (const auto mode : {mmltk::backend::imaging::resample::ImageResizeMode::Stretch, mmltk::backend::imaging::resample::ImageResizeMode::Letterbox}) {
   const auto header = make_file_header({1U, 1U, 1U, 3U, 1U, 12U, mode}, names, layout);
@@ -1721,30 +1721,31 @@ TEST_CASE("Directory annotations preserve external JSON presence and last-key in
  CHECK_THROWS(compile());
  CHECK(CompiledDataset::open(compiled_bin_path(fixture)).image_labels(0).size() == 3);
 }
-TEST_CASE("Directory counts complete oversized label output without retaining excess", "[backend][data][compiler]") {
+TEST_CASE("Directory grows admitted annotation storage and preserves ordered publication", "[backend][data][compiler]") {
  const mmltk::testsupport::ScopedTempDir root("directory-complete-label-extent");
- // CLEANUP-IGNORE: One-image geometry is an explicit shared input; category overflow and oversized labels exercise independent compiler paths.
- const FixtureSpec fixture{.root_dir = root.path().string(), .width = 8, .height = 8, .num_images = 1};
+ const FixtureSpec fixture{.root_dir = root.path().string(), .width = 8, .height = 8, .num_images = 3};
  create_synthetic_dataset(fixture);
  const auto path = fs::path(dataset_dir(fixture)) / "train/000001.jsonl";
- constexpr auto count = COMPILED_LABEL_CAPACITY / sizeof(PackedInstance) + 17;
+ constexpr auto count = 9000U;
  {
   std::ofstream file(path, std::ios::trunc);
   for (std::size_t i = 0; i < count; ++i) file << R"({"class":"person","bbox_xyxy":[0,0,1,1],"mask_rle_encoding":"row_major_start_length","mask_rle":"0:1"})" << '\n';
+  std::ofstream sibling(fs::path(dataset_dir(fixture)) / "train/000002.jsonl", std::ios::trunc);
+  sibling << R"({"class":"person","bbox_xyxy":[0,0,1,1]})" << '\n';
  }
  auto config = compiler_config(fixture);
- config.num_workers = 1;
- try {
-  DatasetCompiler::compile(DatasetCompiler::prepare(config, {"train"}), 0);
-  FAIL("oversized image output was accepted");
- } catch (const std::runtime_error& error) {
-  const std::string message = error.what();
-  const auto bytes = compiled_align_up(count * sizeof(PackedInstance), sizeof(RLEPair)) + count * sizeof(RLEPair);
-  CHECK(message.find("000001.png") != std::string::npos);
-  CHECK(message.find("required " + std::to_string(bytes) + " bytes") != std::string::npos);
-  CHECK(message.find("capacity " + std::to_string(COMPILED_LABEL_CAPACITY)) != std::string::npos);
- }
- CHECK_FALSE(fs::exists(compiled_bin_path(fixture)));
+ config.num_workers = GENERATE(1, 3);
+ DatasetCompiler::compile(DatasetCompiler::prepare(config, {"train"}), 0);
+ const auto source = CompiledDataset::open(compiled_bin_path(fixture));
+ const auto expected = annotation_layout(count, count).used_bytes;
+ REQUIRE(source.image_labels(0).size() == count);
+ CHECK(source.image_entry(0).label_bytes == expected);
+ CHECK(source.header().max_label_bytes == expected);
+ CHECK(expected > 500000U);
+ CHECK(source.image_labels(1).size() == 1);
+ CHECK(source.image_entry(1).label_offset == source.image_entry(0).label_offset + expected);
+ CHECK(source.image_entry(2).label_offset == 0);
+ for (const auto& label : source.image_labels(0)) CHECK(source.instance_rle(0, label).size() == 1);
 }
 TEST_CASE("Directory large source masks may compile to a small bounded payload", "[backend][data][compiler][mask]") {
  const mmltk::testsupport::ScopedTempDir root("directory-source-mask-workspace");
@@ -1752,7 +1753,7 @@ TEST_CASE("Directory large source masks may compile to a small bounded payload",
  create_synthetic_dataset(fixture);
  const auto path = fs::path(dataset_dir(fixture)) / "train/000001.jsonl";
  constexpr auto source_runs = 512U * 512U / 2U;
- static_assert(source_runs * sizeof(RLEPair) > COMPILED_LABEL_CAPACITY);
+ static_assert(source_runs * sizeof(RLEPair) > mmltk::backend::data::detail::CompiledLabelWorkspace::initial_capacity);
  {
   std::ofstream file(path, std::ios::trunc);
   file << R"({"class":"person","bbox_xyxy":[0,0,512,512],"mask_rle_encoding":"row_major_start_length","mask_rle":")";
@@ -1782,10 +1783,7 @@ TEST_CASE("Directory large source masks may compile to a small bounded payload",
   FAIL("oversized projected mask was accepted");
  } catch (const std::runtime_error& error) {
   const std::string message = error.what();
-  const auto bytes = compiled_align_up(sizeof(PackedInstance), sizeof(RLEPair)) + source_runs * sizeof(RLEPair);
-  CHECK(message.find("000001.png") != std::string::npos);
-  CHECK(message.find("required " + std::to_string(bytes) + " bytes") != std::string::npos);
-  CHECK(message.find("capacity " + std::to_string(COMPILED_LABEL_CAPACITY)) != std::string::npos);
+  CHECK(message.find("too many RLE pairs for one instance") != std::string::npos);
  }
  CHECK(mmltk::testsupport::read_binary_file(compiled_bin_path(fixture)) == baseline);
 }

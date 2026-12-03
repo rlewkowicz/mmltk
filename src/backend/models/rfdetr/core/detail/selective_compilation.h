@@ -18,7 +18,7 @@ public:
  SelectiveTensorRegion& operator=(const SelectiveTensorRegion&) = delete;
  void prepare(bool training, bool enabled, std::int64_t batch_size);
  void invalidate();
- Tensors invoke(bool training, const Tensors& inputs, std::initializer_list<torch::nn::Module*> owners, Operation ordinary);
+ Tensors invoke(bool training, const Tensors& inputs, std::initializer_list<torch::nn::Module*> owners, Operation ordinary, std::uint64_t specialization = 0);
  [[nodiscard]] const void* identity(bool training) const noexcept;
 
 private:

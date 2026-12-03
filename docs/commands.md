@@ -19,6 +19,7 @@ container-visible. Runtime containers are repository-labeled and stream app outp
 | `./mmltk --build-gui` | Format/check Iced and rebuild the canonical browser bundle in the GUI graph |
 | `./mmltk --gui` | Replace the current runtime session and launch the packaged browser host |
 | `./mmltk --prepare-gui-container` | Prepare the GUI runtime container without starting the app |
+| `./mmltk --exec PROGRAM [ARGS...]` | Run a runtime-container program with normal mounts, user, admission, path translation, and cleanup |
 | `./mmltk --generate-application-bindings` | Generate bindings, marker, graphics ABI, and cross-language fixtures in the dedicated generation graph |
 | `./mmltk --generate-protocol` | Generate the same artifacts in the shared Release graph |
 | `./mmltk --update-gui-lock` | Refresh the Cargo lock inputs for browser tests |
@@ -176,6 +177,7 @@ wrapper operations. Commands expose their own reflected argument help:
 ./mmltk compile --help
 ./mmltk info --help
 ./mmltk bench --help
+./mmltk export-dataset --help
 ./mmltk rfdetr --help
 ./mmltk rfdetr train --help
 ./mmltk rfdetr predict --help
@@ -189,13 +191,25 @@ The wrapper prevents raw native CLI invocation while its GUI is active,
 including `--help`. Close that GUI before invoking the native CLI. Command
 declarations remain available in the source links below.
 
-Root compile/info/bench options come from [cli_options.h](../src/entrypoints/cli/cli_options.h).
+Root compile/info/bench/export-dataset options come from [cli_options.h](../src/entrypoints/cli/cli_options.h).
 RF-DETR exposes `compile`, `info`, `build-engine`, `export-onnx`, `predict`,
 `evaluate`, `validate`, `train`, and `normalize-weights`, declared in
 [rfdetr_cli_options.h](../src/entrypoints/cli/rfdetr_cli_options.h). Execution
 stays with corresponding `.cpp` owners. Command help owns required fields and
 defaults; [declaration authoring](reflection.md#compact-cli-declarations) covers
 names, exceptions, aliases, negation, and exposure audits.
+
+Export a class from an existing compiled dataset without opening the GUI:
+
+```bash
+./mmltk export-dataset --compiled compiled/train.bin --output output/person \
+  --class person --boxes --masks
+```
+
+This uses the same parallel Directory exporter as Explore. `--workers 0` (default)
+uses eligible CPUs minus two, with at least one worker. `--split` selects `train`,
+`val`, or `test`; `--skeletons` additionally requires skeleton annotations.
+The destination must be new. Only images with a qualifying object are published.
 
 For example, with existing input artifacts:
 

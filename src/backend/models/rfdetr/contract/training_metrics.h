@@ -95,6 +95,8 @@ struct TrainingMetricProgress final {
  std::optional<TrainingDistributionFacts> distribution;
  int epoch = 0;
  int total_epochs = 1;
+ // Live Train/Validate counts and timing describe the active pass. Epoch and
+ // terminal records retain the completed training pass for saved history.
  std::int64_t completed_batches = 0;
  std::int64_t total_batches = 0;
  std::uint64_t completed_images = 0;
@@ -293,5 +295,8 @@ struct TrainingProgressDocument final {
  std::optional<TrainingFinalFacts> final;
 };
 MMLTK_REFLECT_FIELDS(TrainingProgressDocument)
+// Empty, non-object or syntactically incomplete files allow the process reader
+// to try its other persisted document. Invalid records and exceeded bounds fail.
+[[nodiscard]] std::optional<TrainingProgressDocument> decode_training_progress_document_json(std::string_view);
 void validate_training_progress_document(const TrainingProgressDocument&, const TrainingSourceCatalog&);
 }  // namespace mmltk::backend::models::rfdetr

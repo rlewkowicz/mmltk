@@ -201,11 +201,12 @@ can appear between pixel runs. Inactive slots, unused run capacity and
 superseded records can leave unused space in a benchmark file. The published
 index identifies the selected extents.
 
-The default per-image annotation workspace admits **121,824 bytes** of
-instances, alignment, runs and joints. Directory's `--max-label-bytes` accepts
-multiples of eight up to the format limit of **500,000 bytes**.
-Exceeding the configured capacity fails with the image identity and required
-and available sizes. The file stores only the used record length.
+Annotation records have no configurable byte cap. Both compilers begin with
+reusable pinned storage and measure the complete record when it outgrows that
+storage. They release the smaller workspace, admit the required extent and
+replay the retained immutable input. Other ready work can continue during
+admission. The file stores only the used record length. Integer representation,
+checked allocation sizes and the session's memory admission still apply.
 
 Once writers settle, the compiler publishes the header, catalog and flat index
 at their final addresses. Pixels and annotations stay where they were written.
@@ -234,7 +235,7 @@ Packed `FileHeader` is 8,320 bytes; offsets are absolute:
 | 68 | `char[256][32]` | `class_names` | NUL-terminated class names indexed by normalized class ID |
 | 8,260 | `uint32` | `max_instances_per_image` | Maximum instance count in an eligible image |
 | 8,264 | `uint8` | `resize_mode` | `0`: Stretch; `1`: Letterbox |
-| 8,265 | `uint32` | `max_label_bytes` | Exact maximum eligible payload bytes, including internal alignment; at most 500,000 |
+| 8,265 | `uint32` | `max_label_bytes` | Measured maximum eligible payload bytes, including internal alignment; used to size reader buffers |
 | 8,269 | `uint32` | `catalog_version` | `0`: absent; `1`: encoded ordered class catalog |
 | 8,273 | `uint32` | `catalog_bytes` | Catalog bytes immediately after the header; at most 32 MiB |
 | 8,277 | `uint8[43]` | reserved | Zero |
@@ -335,7 +336,7 @@ identifier bytes after `/m/` little-endian in `uint64`, zero-padded, reversibly;
 source kind selects interpretation. Category mapping does not erase identity.
 
 Limits: 256 classes; axes ≤32,767; instances/image and runs/instance fit `uint16`;
-complete labels ≤500,000 bytes; run offsets stay sample-local `uint64`.
+record lengths fit `uint32`; run offsets stay sample-local `uint64`.
 Split storage may exceed 4 GiB. Boxes must remain finite/strictly ordered after
 float32 conversion. Producers reject unrepresentable values before publication.
 

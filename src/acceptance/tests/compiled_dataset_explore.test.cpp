@@ -1613,6 +1613,71 @@ TEST_CASE("Compiled Explore imports independent masks through both geometries an
  system.Shutdown();
  CHECK_FALSE(fixture.audit.failed());
 }
+TEST_CASE("Explore export reports completions independently of visual revisions", "[acceptance][explore][dataset_export]") {
+ using Status = controller::ExploreExportStatus;
+ mmltk::testsupport::ScopedTempDir root{"explore-export-progress"};
+ const auto compiled =
+  mmltk::testsupport::compile_explore_fixture(root.path(), "source", 410, {.source_width = 8, .source_height = 8, .compiled_width = 16, .compiled_height = 16}, {.objects = 1}, true);
+ controller::SettingsSystem settings;
+ load_explore_transport(settings, root.path() / "settings.json", true);
+ controller::contracts::SettingsUpdateRequest output;
+ output.updates.push_back({.path = "workflows.explore.output.directory", .value = *mmltk::frameworks::serialization::wire::FlatValue::text((root.path() / "exports").string(), 4096)});
+ static_cast<void>(settings.Update(std::move(output)));
+ NativeExploreAudit audit;
+ mmltk::testsupport::TestGate first{"first export progress"}, next{"next export progress"};
+ std::atomic_bool first_held{false}, next_held{false};
+ std::atomic_uint32_t processed{0}, written{0};
+ const auto parallelism = controller::normalize_explore_parallelism(2);
+ controller::ExploreSystem system{
+  settings, NativeExploreFixture::device, parallelism,
+  controller::make_native_explore_runtime_factory(NativeExploreFixture::device, parallelism, {.loading = data::data_loading_options(true), .diagnostics = audit.diagnostics()}),
+  [&](controller::ExploreSystem::event_type event) {
+  const auto* changed = std::get_if<controller::ExploreExportChanged>(&event);
+  const auto progress = changed ? changed->snapshot : controller::ExploreExportState{};
+  audit.Observe(std::move(event));
+  if (progress.status != Status::Running || !progress.processed) return;
+  if (progress.processed == 1) {
+   if (!first_held.exchange(true)) { first.receipt().ArriveAndWait(); }
+  } else if (!next_held.exchange(true)) {
+   processed = progress.processed;
+   written = progress.written;
+   next.receipt().ArriveAndWait();
+  }
+ }, audit.diagnostics()
+ };
+ mmltk::testsupport::ScopedTestCleanup release{[&] {
+  first.Release();
+  next.Release();
+ }};
+ (void)system.Open({.viewport = {.extent = {16, 16}, .columns = 1}, .compiled_source = compiled.string()});
+ wait_for_native_gallery(audit, system, 0, 0, 1);
+ auto policy = controller::ExploreFilterUpdate{.filter = system.snapshot().filter, .overlay = system.snapshot().overlay};
+ policy.filter.minimum_compiled_index = 10;
+ policy.overlay.show_masks = policy.overlay.show_keypoints = false;
+ const auto placeholders = audit.placeholder_count();
+ const auto tiles = audit.tile_count();
+ const auto selected = system.UpdateFilter(policy);
+ REQUIRE(audit.Wait([&] {
+  const auto view = system.snapshot();
+  return view.revision > selected.revision && !view.busy && !view.render_pending;
+ }));
+ wait_for_native_gallery(audit, system, placeholders, tiles, 1);
+ const auto visual_revision = system.snapshot().revision;
+ REQUIRE(system.StartExport().total == 400);
+ REQUIRE(first.WaitEntered(std::chrono::seconds{3}));
+ first.Release();
+ const bool progressed = next.WaitEntered(std::chrono::seconds{3});
+ const auto current = system.snapshot().dataset_export;
+ INFO("Export status " << static_cast<unsigned>(current.status) << ", checked " << current.processed << ", written " << current.written << ", failure " << current.failure);
+ REQUIRE(progressed);
+ CHECK(processed.load() == 2);
+ CHECK(written.load() == 2);
+ CHECK(system.snapshot().revision == visual_revision);
+ CHECK(system.CancelExport().status == Status::Cancelling);
+ next.Release();
+ REQUIRE(audit.Wait([&] { return system.snapshot().dataset_export.status == Status::Cancelled; }));
+ CHECK_FALSE(std::filesystem::exists(root.path() / "exports/run-0001/dataset"));
+}
 TEST_CASE("Explore dataset export freezes the full committed selection while visual work continues", "[acceptance][explore][dataset_export]") {
  using Status = controller::ExploreExportStatus;
  enum class Action { Browse, Cancel, Close, Reopen, Shutdown };
@@ -1638,9 +1703,9 @@ TEST_CASE("Explore dataset export freezes the full committed selection while vis
   settings, NativeExploreFixture::device, parallelism,
   controller::make_native_explore_runtime_factory(NativeExploreFixture::device, parallelism, {.loading = data::data_loading_options(true), .diagnostics = audit.diagnostics()}),
   [&](controller::ExploreSystem::event_type event) {
-  const auto* changed = std::get_if<controller::ExploreChanged>(&event);
-  const bool progress = changed && changed->snapshot.dataset_export.status == Status::Running && changed->snapshot.dataset_export.processed == 1;
-  const bool terminal = changed && changed->snapshot.dataset_export.status == Status::Succeeded;
+  const auto* changed = std::get_if<controller::ExploreExportChanged>(&event);
+  const bool progress = changed && changed->snapshot.status == Status::Running && changed->snapshot.processed == 1;
+  const bool terminal = changed && changed->snapshot.status == Status::Succeeded;
   audit.Observe(std::move(event));
   if (progress && !held.exchange(true)) {
    writing_thread.store(std::this_thread::get_id());
@@ -1654,7 +1719,7 @@ TEST_CASE("Explore dataset export freezes the full committed selection while vis
  };
  std::future<void> shutdown;
  std::future<bool> refused;
- std::future<controller::ExploreSnapshot> retry;
+ std::future<controller::ExploreExportState> retry;
  mmltk::testsupport::ScopedTestCleanup cleanup{[&] {
   writing.Release();
   delivered.Release();
@@ -1680,10 +1745,10 @@ TEST_CASE("Explore dataset export freezes the full committed selection while vis
  const auto before = system.ObserveSource();
  REQUIRE(before.valid());
  const auto admitted = system.StartExport();
- REQUIRE(admitted.dataset_export.total == 3);
+ REQUIRE(admitted.total == 3);
  CHECK(system.ObserveSource() == before);
  REQUIRE(writing.WaitEntered(std::chrono::seconds{3}));
- CHECK(system.snapshot().revision > admitted.revision);
+ CHECK(system.snapshot().dataset_export.revision > admitted.revision);
  CHECK(system.ObserveSource() == before);
  CHECK_THROWS_AS(system.StartExport(), controller::contracts::BusyError);
  auto policy = controller::ExploreFilterUpdate{.filter = system.snapshot().filter, .overlay = overlay};
@@ -1700,7 +1765,7 @@ TEST_CASE("Explore dataset export freezes the full committed selection while vis
  switch (action) {
   case Action::Browse: std::filesystem::remove(compiled); break;
   case Action::Cancel:
-   CHECK(system.CancelExport().dataset_export.status == Status::Cancelling);
+   CHECK(system.CancelExport().status == Status::Cancelling);
    CHECK(system.ObserveSource() == browsed);
    break;
   case Action::Close: CHECK(system.Stop().dataset_export.status == Status::Cancelling); break;
@@ -1761,7 +1826,7 @@ TEST_CASE("Explore dataset export freezes the full committed selection while vis
   CHECK(system.snapshot().dataset_export.dataset_path == result.dataset_path);
   CHECK_FALSE(std::filesystem::exists(output / "run-0002"));
   retry = std::async(std::launch::async, [&] { return system.StartExport(); });
-  CHECK(mmltk::testsupport::await_test_future(retry, "Explore retry with blocked observer").dataset_export.status == Status::Running);
+  CHECK(mmltk::testsupport::await_test_future(retry, "Explore retry with blocked observer").status == Status::Running);
   REQUIRE(audit.Wait([&] {
    const auto state = system.snapshot().dataset_export;
    return state.status == Status::Succeeded && state.dataset_path != result.dataset_path;
@@ -1770,7 +1835,7 @@ TEST_CASE("Explore dataset export freezes the full committed selection while vis
   controller::contracts::SettingsUpdateRequest invalid;
   invalid.updates.push_back({.path = "workflows.explore.output.directory", .value = *Value::text((dataset / "export.json").string(), 4096)});
   static_cast<void>(settings.Update(std::move(invalid)));
-  CHECK(system.StartExport().dataset_export.status == Status::Running);
+  CHECK(system.StartExport().status == Status::Running);
   REQUIRE(audit.Wait([&] { return system.snapshot().dataset_export.status == Status::Failed; }));
   CHECK_FALSE(system.snapshot().dataset_export.failure.empty());
   CHECK(system.ObserveSource() == retry_source);

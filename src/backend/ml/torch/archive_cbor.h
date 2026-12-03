@@ -31,9 +31,12 @@ void write_cbor_record(torch::serialize::OutputArchive& archive, const char* key
  archive_cbor_detail::write_bytes(archive, key, bytes);
 }
 // Migration readers retain this owning tensor throughout byte-view use.
+[[nodiscard]] inline torch::Tensor admit_cbor_tensor(torch::Tensor tensor, std::size_t capacity, const char* error, CborTensorPolicy policy = {}) {
+ return archive_cbor_detail::admit_tensor(std::move(tensor), capacity, policy, error);
+}
 template <class T>
 [[nodiscard]] torch::Tensor admit_cbor_tensor(torch::Tensor tensor, const char* error, CborTensorPolicy policy = {}) {
- return archive_cbor_detail::admit_tensor(std::move(tensor), mmltk::frameworks::serialization::reflected_maximum_cbor_bytes<T>(), policy, error);
+ return admit_cbor_tensor(std::move(tensor), mmltk::frameworks::serialization::reflected_maximum_cbor_bytes<T>(), error, policy);
 }
 template <class T>
 [[nodiscard]] T read_cbor_record(torch::Tensor tensor, CborArchiveBudget budget, const char* tensor_error, const char* decode_error, CborTensorPolicy policy = {}) {

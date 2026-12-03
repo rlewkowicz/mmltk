@@ -6,10 +6,16 @@
 #include "src/common/io/json_file.h"
 #include "src/common/io/path_publication.h"
 #include "src/common/io/staging_directory.h"
+#include "src/common/concurrency/worker_pool.h"
+#include "src/common/system/cpu_affinity.h"
 #include <algorithm>
 #include <cmath>
+#include <condition_variable>
 #include <fstream>
+#include <limits>
+#include <mutex>
 #include <optional>
+#include <semaphore>
 #include <stdexcept>
 #include <string>
 #include <utility>
@@ -79,9 +85,128 @@ json directory_object(
  }
  return object;
 }
+// Only one lane per worker is in flight. Classification assigns dense output
+// identities in selection order; expensive JSON/PNG writes run independently.
+// The caller drains completed lanes in order and streams the manifest directly.
+class ExportPipeline final {
+ struct Lane final {
+  std::binary_semaphore ready{0};
+  std::uint32_t ordinal = 0;
+  std::optional<std::uint32_t> output;
+  std::vector<std::size_t> selected;
+  std::vector<std::uint8_t> rgb;
+  json provenance;
+  std::exception_ptr failure;
+ };
+ struct ForwardStop final {
+  std::stop_source& stop;
+  void operator()() const noexcept { stop.request_stop(); }
+ };
+ const CompiledExploreSelection& selection_;
+ const ExploreExportOptions& options_;
+ const std::filesystem::path& images_;
+ const std::size_t count_;
+ std::unique_ptr<Lane[]> lanes_;
+ std::stop_source stop_;
+ std::stop_callback<ForwardStop> cancellation_;
+ std::mutex assignment_mutex_;
+ std::condition_variable_any assignment_changed_;
+ std::uint32_t assigned_ = 0, written_ = 0;
+ // Destroy/join workers before any storage they borrow.
+ common::concurrency::WorkerPool workers_;
+ void Write(Lane& lane) {
+  const auto stop = stop_.get_token();
+  if (stop.stop_requested()) return;
+  const auto& source = *selection_.dataset;
+  const auto slot = selection_.order->at(lane.ordinal);
+  const auto& image = source.image_entry(slot);
+  const auto annotations = source.annotations(slot);
+  for (std::size_t index = 0; index < annotations.labels.size(); ++index) {
+   if (stop.stop_requested()) return;
+   const auto& label = annotations.labels[index];
+   if (!options_.visible_classes.at(label.class_id) || (options_.masks && !label.has_mask())) continue;
+   if (options_.skeletons) {
+    const auto joints = annotations.instance_joints(index);
+    if (joints.empty() || joints.size() != source.class_catalog()->keypoints(label.class_id).names.size()) continue;
+   }
+   lane.selected.push_back(index);
+  }
+  {
+   std::unique_lock lock(assignment_mutex_);
+   if (!assignment_changed_.wait(lock, stop, [&] { return assigned_ == lane.ordinal; })) return;
+   if (!lane.selected.empty()) lane.output = written_++;
+   ++assigned_;
+  }
+  assignment_changed_.notify_all();
+  if (!lane.output || stop.stop_requested()) return;
+  const auto geometry = source.geometry(slot);
+  const double scale = double(geometry.resized_width) / image.original_width * (double(geometry.resized_height) / image.original_height);
+  auto labels = open_output(data::directory::asset_path(images_, *lane.output, data::directory::Asset::Annotation));
+  auto origins = json::array();
+  for (auto index : lane.selected) {
+   if (stop.stop_requested()) return;
+   const auto& label = annotations.labels[index];
+   labels << directory_object(source, image, annotations, index, scale, options_) << '\n';
+   json origin{{"compiled_object", index}, {"source_ordinal", +label.source_ordinal}, {"complete_ordinal", label.has_complete_source_ordinal()}};
+   const auto category = data::source_category_identity(image, label);
+   if (category.kind == data::SourceCategoryIdentity::Kind::OpenImagesMid) origin["source_category_mid"] = data::decode_open_images_category(category.value);
+   origins.push_back(std::move(origin));
+  }
+  labels.close();
+  if (stop.stop_requested()) return;
+  write_clean_image(source, slot, lane.rgb, data::directory::asset_path(images_, *lane.output, data::directory::Asset::Image));
+  lane.provenance = json{
+   {"exported_index", *lane.output + 1U}, {"compiled_index", slot}, {"source", static_cast<unsigned>(image.source)}, {"original_size_wh", {+image.original_width, +image.original_height}},
+   {"content_xywh", {geometry.offset_x, geometry.offset_y, geometry.resized_width, geometry.resized_height}}, {"objects", std::move(origins)}
+  };
+ }
+ static void Process(void* context, std::size_t index) noexcept {
+  auto& self = *static_cast<ExportPipeline*>(context);
+  auto& lane = self.lanes_[index];
+  try {
+   self.Write(lane);
+  } catch (...) {
+   lane.failure = std::current_exception();
+   self.stop_.request_stop();
+  }
+  lane.ready.release();
+ }
+
+public:
+ ExportPipeline(const CompiledExploreSelection& selection, const ExploreExportOptions& options, const std::filesystem::path& images, std::stop_token stop, std::size_t count, std::vector<int> cpus,
+  const common::system::ExecutionPlacement* placement)
+     : selection_(selection),
+       options_(options),
+       images_(images),
+       count_(count),
+       lanes_(std::make_unique<Lane[]>(count)),
+       cancellation_(stop, ForwardStop{stop_}),
+       workers_(count, std::move(cpus), "dataset-export", count, placement) {}
+ ~ExportPipeline() { stop_.request_stop(); }
+ void Submit(std::uint32_t ordinal) {
+  auto& lane = lanes_[ordinal % count_];
+  lane.ordinal = ordinal;
+  lane.output.reset();
+  lane.selected.clear();
+  lane.provenance = nullptr;
+  workers_.enqueue_borrowed(this, ordinal % count_, &Process);
+ }
+ [[nodiscard]] const json& Take(std::uint32_t ordinal) {
+  auto& lane = lanes_[ordinal % count_];
+  lane.ready.acquire();
+  if (lane.failure) std::rethrow_exception(lane.failure);
+  return lane.provenance;
+ }
+ [[nodiscard]] bool cancelled() const noexcept { return stop_.stop_requested(); }
+ void Finish() {
+  workers_.wait_idle();
+  for (std::size_t index = 0; index < count_; ++index)
+   if (lanes_[index].failure) std::rethrow_exception(lanes_[index].failure);
+ }
+};
 }  // namespace
 bool export_compiled_selection(const CompiledExploreSelection& selection, const ExploreExportOptions& options, std::string_view split, const std::filesystem::path& destination, std::stop_token stop,
- const ExportProgressSink& progress, const std::function<bool()>& begin_publication) {
+ const ExportProgressSink& progress, const std::function<bool()>& begin_publication, const common::system::ExecutionPlacement* placement, std::size_t requested_workers) {
  if (!selection.dataset || !selection.order) throw std::invalid_argument("Explore export has no compiled selection");
  const auto& source = *selection.dataset;
  if ((!options.boxes && !options.masks && !options.skeletons) || options.visible_classes.size() != source.class_names().size() ||
@@ -105,41 +230,26 @@ bool export_compiled_selection(const CompiledExploreSelection& selection, const 
           << "],\"resize_mode\":" << json(header.resize_mode == resample::ImageResizeMode::Letterbox ? "Letterbox" : "Stretch") << ",\"split\":" << json(split)
           << ",\"annotation_types\":" << json{{"boxes", options.boxes}, {"masks", options.masks}, {"skeletons", options.skeletons}} << ",\"class_mapping\":" << mapping << ",\"images\":[";
  ExploreExportProgress counts;
- std::vector<std::uint8_t> rgb;
- for (auto slot : *selection.order) {
-  if (stop.stop_requested()) return false;
-  const auto& image = source.image_entry(slot);
-  const auto annotations = source.annotations(slot);
-  const auto geometry = source.geometry(slot);
-  const double scale = double(geometry.resized_width) / image.original_width * (double(geometry.resized_height) / image.original_height);
-  std::optional<std::ofstream> labels;
-  auto provenance = json::array();
-  for (std::size_t index = 0; index < annotations.labels.size(); ++index) {
-   if (stop.stop_requested()) return false;
-   const auto& label = annotations.labels[index];
-   if (!options.visible_classes.at(label.class_id) || (options.masks && !label.has_mask())) continue;
-   if (options.skeletons) {
-    const auto joints = annotations.instance_joints(index);
-    if (joints.empty() || joints.size() != source.class_catalog()->keypoints(label.class_id).names.size()) continue;
+ {
+  auto cpus = placement ? placement->cpus : common::system::allowed_cpu_set();
+  const auto requested = requested_workers == 0 ? std::numeric_limits<int>::max() : static_cast<int>(std::min(requested_workers, static_cast<std::size_t>(std::numeric_limits<int>::max())));
+  const auto workers = std::min(selection.order->size(), static_cast<std::size_t>(common::system::clamp_worker_count_to_cpus(requested, cpus.size(), requested_workers == 0 ? 2 : 0)));
+  ExportPipeline pipeline(selection, options, images, stop, workers, std::move(cpus), placement);
+  for (std::uint32_t ordinal = 0; ordinal < workers; ++ordinal) pipeline.Submit(ordinal);
+  for (std::uint32_t ordinal = 0; ordinal < selection.order->size(); ++ordinal) {
+   const auto& provenance = pipeline.Take(ordinal);
+   if (pipeline.cancelled()) break;
+   if (!provenance.is_null()) {
+    if (counts.written++ != 0) manifest << ',';
+    manifest << provenance;
    }
-   if (!labels) { labels.emplace(open_output(data::directory::asset_path(images, counts.written, data::directory::Asset::Annotation))); }
-   *labels << directory_object(source, image, annotations, index, scale, options) << '\n';
-   json origin{{"compiled_object", index}, {"source_ordinal", +label.source_ordinal}, {"complete_ordinal", label.has_complete_source_ordinal()}};
-   const auto category = data::source_category_identity(image, label);
-   if (category.kind == data::SourceCategoryIdentity::Kind::OpenImagesMid) origin["source_category_mid"] = data::decode_open_images_category(category.value);
-   provenance.push_back(std::move(origin));
+   ++counts.processed;
+   if (progress) progress(counts);
+   if (pipeline.cancelled()) break;
+   if (const auto next = ordinal + workers; next < selection.order->size()) pipeline.Submit(static_cast<std::uint32_t>(next));
   }
-  if (labels) {
-   labels->close();
-   write_clean_image(source, slot, rgb, data::directory::asset_path(images, counts.written, data::directory::Asset::Image));
-   if (counts.written != 0) manifest << ',';
-   manifest << json{
-    {"exported_index", ++counts.written}, {"compiled_index", slot}, {"source", static_cast<unsigned>(image.source)}, {"original_size_wh", {+image.original_width, +image.original_height}},
-    {"content_xywh", {geometry.offset_x, geometry.offset_y, geometry.resized_width, geometry.resized_height}}, {"objects", std::move(provenance)}
-   };
-  }
-  ++counts.processed;
-  if (progress) progress(counts);
+  pipeline.Finish();
+  if (pipeline.cancelled()) return false;
  }
  manifest << "]}\n";
  manifest.close();

@@ -2,6 +2,7 @@ use super::*;
 use crate::message::Message as AppMessage;
 use iced::advanced::Renderer as _;
 use iced::advanced::{Layout, Shell, Widget, layout, mouse, overlay, renderer, widget};
+use iced::widget::overlay::menu;
 use iced::{Color, Event, Length, Point, Rectangle, Size, Vector};
 
 pub fn warning_icon<'a>() -> Element<'a, Message> {
@@ -579,6 +580,19 @@ struct Popup<'a, 'b> {
     trigger: Rectangle,
 }
 impl overlay::Overlay<AppMessage, Theme, iced::Renderer> for Popup<'_, '_> {
+    fn overlay<'a>(
+        &'a mut self,
+        layout: Layout<'a>,
+        renderer: &iced::Renderer,
+    ) -> Option<overlay::Element<'a, AppMessage, Theme, iced::Renderer>> {
+        self.content.as_widget_mut().overlay(
+            self.tree,
+            layout,
+            renderer,
+            &self.viewport,
+            Vector::ZERO,
+        )
+    }
     fn layout(&mut self, renderer: &iced::Renderer, bounds: Size) -> layout::Node {
         self.viewport = Rectangle::with_size(bounds);
         let rect = panel_bounds(
@@ -645,28 +659,36 @@ impl overlay::Overlay<AppMessage, Theme, iced::Renderer> for Popup<'_, '_> {
         let inside = point.is_some_and(|point| {
             trigger.contains(point) || panel.contains(point) || gap.contains(point)
         });
-        if let Some(message) = self.pointer_region.observe(event, inside) {
+        let menu_open = self
+            .content
+            .as_widget_mut()
+            .overlay(self.tree, layout, renderer, &self.viewport, Vector::ZERO)
+            .is_some();
+        if !menu_open && let Some(message) = self.pointer_region.observe(event, inside) {
             shell.publish(AppMessage::Status(message));
         }
-        if activation(event)
+        if !menu_open
+            && activation(event)
             && !point.is_some_and(|point| panel.contains(point) || trigger.contains(point))
         {
             shell.publish(AppMessage::Status(Message::Outside));
             shell.capture_event();
             return;
         }
-        if matches!(
-            event,
-            Event::Keyboard(iced::keyboard::Event::KeyPressed {
-                key: iced::keyboard::Key::Named(iced::keyboard::key::Named::Escape),
-                ..
-            })
-        ) {
+        if !menu_open
+            && matches!(
+                event,
+                Event::Keyboard(iced::keyboard::Event::KeyPressed {
+                    key: iced::keyboard::Key::Named(iced::keyboard::key::Named::Escape),
+                    ..
+                })
+            )
+        {
             shell.publish(AppMessage::Status(Message::Close));
             shell.capture_event();
             return;
         }
-        if self.component.focus.is_some() && traverse_status(event, shell) {
+        if !menu_open && self.component.focus.is_some() && traverse_status(event, shell) {
             return;
         }
         self.content.as_widget_mut().update(
@@ -702,7 +724,31 @@ impl overlay::Overlay<AppMessage, Theme, iced::Renderer> for Popup<'_, '_> {
 
 struct DetailText<'a> {
     id: NoticeId,
+    presentation: Presentation,
     content: Element<'a, Message>,
+    menu_class: <Theme as menu::Catalog>::Class<'a>,
+}
+#[derive(Default)]
+struct DetailState {
+    focused: bool,
+    presentation: Option<Presentation>,
+    position: Option<Point>,
+    menu: menu::State,
+    hovered: Option<usize>,
+}
+#[derive(Clone, Copy)]
+enum DetailAction {
+    Copy,
+    SelectAll,
+}
+impl DetailAction {
+    fn label(&self) -> String {
+        match self {
+            Self::Copy => "Copy",
+            Self::SelectAll => "Select All",
+        }
+        .into()
+    }
 }
 #[derive(Default)]
 struct DetailFocus {
@@ -721,20 +767,34 @@ impl widget::Operation for DetailFocus {
         self.focused |= state.is_focused();
     }
 }
-pub(super) fn detail_text(id: NoticeId, content: Element<'_, Message>) -> Element<'_, Message> {
-    Element::new(DetailText { id, content })
+pub(super) fn detail_text(
+    id: NoticeId,
+    presentation: Presentation,
+    content: Element<'_, Message>,
+) -> Element<'_, Message> {
+    Element::new(DetailText {
+        id,
+        presentation,
+        content,
+        menu_class: <Theme as menu::Catalog>::default(),
+    })
 }
 impl Widget<Message, Theme, iced::Renderer> for DetailText<'_> {
     fn size(&self) -> Size<Length> {
         self.content.as_widget().size()
     }
     fn tag(&self) -> widget::tree::Tag {
-        widget::tree::Tag::of::<DetailFocus>()
+        widget::tree::Tag::of::<DetailState>()
     }
     fn state(&self) -> widget::tree::State {
-        widget::tree::State::new(DetailFocus::default())
+        widget::tree::State::new(DetailState::default())
     }
     fn diff(&mut self, tree: &mut widget::Tree) {
+        let state = tree.state.downcast_mut::<DetailState>();
+        if state.presentation.as_ref() != Some(&self.presentation) {
+            state.presentation = Some(self.presentation.clone());
+            state.position = None;
+        }
         // CLEANUP-IGNORE: DetailText owns one child and Host owns two; following layout/operate signatures are required by Iced.
         tree.diff_children(std::slice::from_mut(&mut self.content));
     }
@@ -773,6 +833,39 @@ impl Widget<Message, Theme, iced::Renderer> for DetailText<'_> {
         shell: &mut Shell<'_, Message>,
         viewport: &Rectangle,
     ) {
+        let state = tree.state.downcast_mut::<DetailState>();
+        if state.position.is_some() {
+            if activation(event)
+                || matches!(
+                    event,
+                    Event::Keyboard(iced::keyboard::Event::KeyPressed { .. })
+                        | Event::Window(
+                            iced::window::Event::Unfocused | iced::window::Event::Resized(_)
+                        )
+                        | Event::Mouse(mouse::Event::WheelScrolled { .. })
+                )
+            {
+                state.position = None;
+                shell.invalidate_layout();
+                shell.request_redraw();
+                shell.capture_event();
+            }
+            return;
+        }
+        if matches!(
+            event,
+            Event::Mouse(mouse::Event::ButtonPressed(mouse::Button::Right))
+        ) && cursor.is_over(layout.bounds())
+            && cursor.is_over(*viewport)
+        {
+            state.position = cursor.position();
+            state.hovered = None;
+            shell.publish(Message::Activate(Control::Detail(self.id), Opening::Mouse));
+            shell.invalidate_layout();
+            shell.request_redraw();
+            shell.capture_event();
+            return;
+        }
         // The outer list owns scrolling. Read-only text still handles selection and copying.
         if !matches!(event, Event::Mouse(mouse::Event::WheelScrolled { .. })) {
             self.content.as_widget_mut().update(
@@ -789,11 +882,47 @@ impl Widget<Message, Theme, iced::Renderer> for DetailText<'_> {
         self.content
             .as_widget_mut()
             .operate(&mut tree.children[0], layout, renderer, &mut focus);
-        let state = tree.state.downcast_mut::<DetailFocus>();
+        let state = tree.state.downcast_mut::<DetailState>();
         if state.focused != focus.focused {
             state.focused = focus.focused;
             shell.publish(Message::Focused(Control::Detail(self.id), focus.focused));
         }
+    }
+    fn overlay<'a>(
+        &'a mut self,
+        tree: &'a mut widget::Tree,
+        _layout: Layout<'a>,
+        _renderer: &iced::Renderer,
+        viewport: &Rectangle,
+        translation: Vector,
+    ) -> Option<overlay::Element<'a, Message, Theme, iced::Renderer>> {
+        let state = tree.state.downcast_mut::<DetailState>();
+        let position = state.position?;
+        let menu_position = &mut state.position;
+        let id = self.id;
+        Some(
+            menu::Menu::new(
+                &mut state.menu,
+                &[DetailAction::Copy, DetailAction::SelectAll],
+                &mut state.hovered,
+                &DetailAction::label,
+                move |action| {
+                    *menu_position = None;
+                    match action {
+                        DetailAction::Copy => Message::CopyDetail(id),
+                        DetailAction::SelectAll => {
+                            Message::SelectDetail(id, iced::widget::text_editor::Action::SelectAll)
+                        }
+                    }
+                },
+                None,
+                &self.menu_class,
+            )
+            .width(124.0)
+            .padding([5, 9])
+            .text_size(14)
+            .overlay(position + translation, *viewport, 0.0, Length::Shrink),
+        )
     }
     // CLEANUP-IGNORE: Iced fixes this draw signature and child rendering call; message and retained state belong to DetailText.
     fn draw(
@@ -837,6 +966,122 @@ impl Widget<Message, Theme, iced::Renderer> for DetailText<'_> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn error_detail_offers_a_rendered_context_menu() {
+        use iced::advanced::renderer::Headless;
+        let mut renderer = iced::futures::executor::block_on(<iced::Renderer as Headless>::new(
+            Default::default(),
+            Some("wgpu"),
+        ))
+        .expect("Status menu requires the container renderer");
+        let content = iced::widget::text_editor::Content::with_text("Complete error detail");
+        let id = NoticeId(17);
+        let mut detail = detail_text(
+            id,
+            Presentation::default(),
+            iced::widget::text_editor(&content)
+                .on_action(move |action| Message::SelectDetail(id, action))
+                .into(),
+        )
+        .map(AppMessage::Status);
+        let bounds = Rectangle::with_size(Size::new(420.0, 220.0));
+        let mut tree = widget::Tree::new(&detail);
+        tree.diff(detail.as_widget_mut());
+        let window = iced::window::Headless;
+        let component = Component {
+            open: true,
+            ..Default::default()
+        };
+        let mut pointer_region = PointerRegion::default();
+        let mut popup = overlay::Nested::new(overlay::Element::new(Box::new(Popup {
+            content: &mut detail,
+            tree: &mut tree,
+            pointer_region: &mut pointer_region,
+            component: &component,
+            viewport: bounds,
+            trigger: Rectangle::new(Point::new(80.0, 0.0), Size::new(192.0, 34.0)),
+        })));
+        for action in 0..3 {
+            let node = popup.layout(&renderer, bounds.size());
+            let position = node.children()[0].bounds().position() + Vector::new(12.0, 12.0);
+            let cursor = mouse::Cursor::Available(position);
+            let mut messages = Vec::new();
+            popup.update(
+                &Event::Mouse(mouse::Event::ButtonPressed(mouse::Button::Right)),
+                Layout::new(&node),
+                cursor,
+                &renderer,
+                &mut Shell::new(
+                    &window,
+                    iced_runtime::core::shell::Waker::noop(),
+                    &mut messages,
+                ),
+            );
+            let node = popup.layout(&renderer, bounds.size());
+            assert_eq!(
+                node.children().len(),
+                2,
+                "Error details must expose a nested text menu"
+            );
+            let menu_bounds = node.children()[1].children()[0].bounds();
+            renderer.reset(bounds);
+            popup.draw(
+                &mut renderer,
+                &crate::fluent_theme::app_theme(false),
+                &renderer::Style::default(),
+                Layout::new(&node),
+                cursor,
+            );
+            let viewport =
+                iced::widget::shader::Viewport::with_physical_size(Size::new(420, 220), 1.0);
+            let pixels = renderer.screenshot(&viewport, Color::WHITE);
+            let painted = pixels
+                .chunks_exact(4)
+                .enumerate()
+                .filter(|(i, pixel)| {
+                    menu_bounds.contains(Point::new((i % 420) as f32, (i / 420) as f32))
+                        && pixel[..3].iter().any(|channel| *channel < 160)
+                })
+                .count();
+            assert!(painted > 30, "The menu must paint readable content");
+            messages.clear();
+            let selection = if action == 2 {
+                Point::ORIGIN
+            } else {
+                menu_bounds.position()
+                    + Vector::new(12.0, menu_bounds.height * (action as f32 + 0.5) / 2.0)
+            };
+            for event in [
+                Event::Mouse(mouse::Event::CursorMoved {
+                    position: selection,
+                }),
+                Event::Mouse(mouse::Event::ButtonPressed(mouse::Button::Left)),
+            ] {
+                popup.update(
+                    &event,
+                    Layout::new(&node),
+                    mouse::Cursor::Available(selection),
+                    &renderer,
+                    &mut Shell::new(
+                        &window,
+                        iced_runtime::core::shell::Waker::noop(),
+                        &mut messages,
+                    ),
+                );
+            }
+            match action {
+                0 => assert!(messages.iter().any(|m| matches!(m, AppMessage::Status(Message::CopyDetail(found)) if *found == id))),
+                1 => assert!(messages.iter().any(|m| matches!(m, AppMessage::Status(Message::SelectDetail(found, iced::widget::text_editor::Action::SelectAll)) if *found == id))),
+                _ => {}
+            }
+            assert!(!messages.iter().any(|m| matches!(
+                m,
+                AppMessage::Status(Message::Close | Message::Outside | Message::Hover(false))
+            )));
+            assert_eq!(popup.layout(&renderer, bounds.size()).children().len(), 1);
+        }
+    }
 
     #[test]
     fn healthy_trigger_pointer_exit_removes_outline_without_losing_keyboard_focus() {

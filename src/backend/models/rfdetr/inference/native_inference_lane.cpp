@@ -37,7 +37,7 @@ struct NativeInferenceLane::State {
  void Execute(const torch::Tensor& input, std::span<runtime::AnalysisAnnotationStorage> planes, std::span<PostprocessedSelection> selections, bool masks, float threshold) {
   if (!nested_mask.defined() || nested_mask.size(0) != input.size(0)) nested_mask = torch::zeros({input.size(0), input.size(2), input.size(3)}, input.options().dtype(torch::kBool));
   const bool request_masks = capacity.candidates && masks && (!selections.empty() || std::ranges::any_of(planes, [](const auto& output) { return output.masks.address != 0; }));
-  const auto outputs = model->forward(NestedTensor{input, nested_mask}, request_masks);
+  const auto outputs = model->forward(NestedTensor{input, nested_mask}, request_masks, ModelOutputSelection::Final);
   assert_inference_output_dtype(outputs.main, input_type, "native RF-DETR inference");
   if (capacity.candidates) PredictionCountStorage::Prepare(counts, planes.size(), device, retirement, operations);
   const auto& layout = *model->class_layout();

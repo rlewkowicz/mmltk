@@ -4,6 +4,7 @@
 #include <cstdint>
 #include <cstdio>
 #include <exception>
+#include <memory>
 #include <span>
 #include <spdlog/spdlog.h>
 #include <stdexcept>
@@ -16,6 +17,8 @@
 #include "spdmon/spdmon.hpp"
 #include "src/backend/data/compiled/compiled_file_utils.h"
 #include "src/backend/data/compiled/compiled_format.h"
+#include "src/backend/data/compiled/compiled_dataset.h"
+#include "src/backend/imaging/explore/compiled_explore_export.h"
 #include "src/backend/data/compiler/dataset_compiler.h"
 #include "src/backend/data/loading/dataset_loader.h"
 import mmltk.common.logging.mmltk_logging;
@@ -164,6 +167,38 @@ int handle_info(const std::span<const std::string_view> arguments, const logging
  run_info(parse_info_request(arguments).compiled_path);
  return 0;
 }
+int handle_dataset_export(const std::span<const std::string_view> arguments, const logging::CliOverrides&, const bool help_requested) {
+ if (help_requested) {
+  std::puts(reflection::help("mmltk export-dataset [options]", "Export a class from a compiled dataset", kDatasetExportOptions).c_str());
+  return 0;
+ }
+ auto parsed = reflection::parse<DatasetExportRequest>(arguments, kDatasetExportOptions);
+ if (!parsed) throw parsed.error();
+ const auto& request = parsed->request;
+ namespace explore = mmltk::backend::imaging::explore;
+ auto source = std::make_shared<data::CompiledDataset>(data::CompiledDataset::open(request.compiled_path));
+ const auto names = source->class_names();
+ const auto found = std::ranges::find(names, request.class_name);
+ if (found == names.end()) throw std::invalid_argument("compiled dataset has no class named " + request.class_name);
+ explore::ExploreExportOptions options{std::vector<bool>(names.size(), false), request.boxes, request.masks, request.skeletons};
+ options.visible_classes[static_cast<std::size_t>(found - names.begin())] = true;
+ auto order = std::make_shared<std::vector<std::uint32_t>>();
+ order->reserve(source->eligible_count());
+ for (auto slot : source->eligible_slots()) order->push_back(slot);
+ spdmon::ProgressBar bar("export", order->size(), "img");
+ explore::ExploreExportProgress last;
+ const bool published = explore::export_compiled_selection({source, order}, options, request.split, request.output_dir, {}, [&](auto progress) {
+  bar.add(progress.processed - last.processed);
+  last = progress;
+  bar.set_postfix(std::to_string(last.written) + " images written");
+ }, {}, nullptr, request.workers);
+ bar.close();
+ if (published)
+  std::printf("Exported %u images to %s\n", last.written, request.output_dir.c_str());
+ else
+  std::puts("No images contain qualifying objects.");
+ return 0;
+}
 #if MMLTK_BUILD_RFDETR_NATIVE
 int handle_rfdetr(const std::span<const std::string_view> arguments, const logging::CliOverrides& logging_options, bool) {
  return mmltk::entrypoints::cli::handle_rfdetr_cli(arguments, logging_options);
@@ -173,6 +208,7 @@ inline constexpr std::array kRootCommands{
  RootCommand{"compile", "Compile a raw dataset split", &handle_compile},
  RootCommand{"bench", "Benchmark a compiled dataset", &handle_bench},
  RootCommand{"info", "Inspect compiled metadata", &handle_info},
+ RootCommand{"export-dataset", "Export a class and annotation types from a compiled dataset", &handle_dataset_export},
 #if MMLTK_BUILD_RFDETR_NATIVE
  RootCommand{"rfdetr", "RF-DETR model tooling, inference, evaluation, and training", &handle_rfdetr},
 #endif

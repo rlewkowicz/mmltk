@@ -3422,7 +3422,7 @@ TEST_CASE("progressive benchmark pixels survive quarantine without decoding reta
  CHECK(std::memcmp(actual.image_pixels(count - 1), reference.image_pixels(1), 3 * sizeof(float)) == 0);
  CHECK(fs::file_size(request.output_path) > fs::file_size(expected.output_path));
 }
-TEST_CASE("dynamic indexed slots publish labels before pixels and admit exactly the usable capacity", "[backend][data][benchmark][writer]") {
+TEST_CASE("dynamic indexed slots publish labels before pixels and reject unreferenced mask runs", "[backend][data][benchmark][writer]") {
  mmltk::testsupport::ScopedTempDir root("dynamic-fixed-slots");
  const auto images = root.path() / "images";
  auto split = cached_two_color_membership(images);
@@ -3437,7 +3437,7 @@ TEST_CASE("dynamic indexed slots publish labels before pixels and admit exactly 
  label.bbox_x2 = label.bbox_y2 = 512;
  label.flags = kAnnotationMask;
  label.source_ordinal = 17;
- const auto run_count = (COMPILED_LABEL_CAPACITY - annotation_layout(1, 0).run_offset) / sizeof(RLEPair);
+ const auto run_count = (mmltk::backend::data::detail::CompiledLabelWorkspace::initial_capacity - annotation_layout(1, 0).run_offset) / sizeof(RLEPair);
  label.mask_rle_pairs = static_cast<std::uint16_t>(run_count);
  auto runs = mmltk::backend::data::testsupport::alternating_mask_runs(run_count);
  ImageEntry entry{};
@@ -3449,17 +3449,15 @@ TEST_CASE("dynamic indexed slots publish labels before pixels and admit exactly 
  CHECK_FALSE(writer.image_complete(first_slot));
  const auto assigned = writer.entry(first_slot);
  const auto label_allocation = writer.allocated_bytes();
- CHECK(label_allocation >= COMPILED_LABEL_CAPACITY);
- CHECK(label_allocation < 2 * COMPILED_LABEL_CAPACITY);
+ CHECK(label_allocation >= mmltk::backend::data::detail::CompiledLabelWorkspace::initial_capacity);
+ CHECK(label_allocation < 2 * mmltk::backend::data::detail::CompiledLabelWorkspace::initial_capacity);
  runs.push_back({static_cast<std::uint32_t>(2 * run_count), 1});
  try {
   writer.write_labels(first_slot, entry, {{&label, 1}, runs});
-  FAIL("oversized per-image payload was accepted");
+  FAIL("unreferenced mask run was accepted");
  } catch (const std::runtime_error& error) {
   const std::string message = error.what();
-  CHECK(message.find("image 1") != std::string::npos);
-  CHECK(message.find("required " + std::to_string(COMPILED_LABEL_CAPACITY + sizeof(RLEPair))) != std::string::npos);
-  CHECK(message.find("capacity " + std::to_string(COMPILED_LABEL_CAPACITY)) != std::string::npos);
+  CHECK(message.find("unreferenced mask runs") != std::string::npos);
  }
  runs.pop_back();
  writer.write_pixel(first_slot, 0);
@@ -3508,7 +3506,7 @@ TEST_CASE("dynamic indexed slots publish labels before pixels and admit exactly 
  REQUIRE(source.slot_count() == final_slots);
  CHECK(std::ranges::equal(source.eligible_slots(), std::array{first_slot, second_slot}));
  CHECK_THROWS_AS(source.annotations(1), std::out_of_range);
- CHECK(source.image_entry(first_slot).label_bytes == COMPILED_LABEL_CAPACITY);
+ CHECK(source.image_entry(first_slot).label_bytes == mmltk::backend::data::detail::CompiledLabelWorkspace::initial_capacity);
  CHECK(source.image_entry(first_slot).label_offset == assigned.label_offset);
  CHECK(source.image_entry(first_slot).pixel_offset == assigned.pixel_offset);
  REQUIRE(source.image_labels(first_slot).size() == 1);
@@ -9912,12 +9910,11 @@ TEST_CASE("reused label output preserves immutable results and bounds complete m
   FAIL("oversized complete mask must fail compilation");
  } catch (const std::runtime_error& error) {
   const std::string reason(error.what());
-  CHECK(reason.find("image 99") != std::string::npos);
-  CHECK(reason.find("required 560144 bytes") != std::string::npos);
-  CHECK(reason.find("capacity " + std::to_string(COMPILED_LABEL_CAPACITY)) != std::string::npos);
+  CHECK(reason.find("instance mask run count overflow") != std::string::npos);
  }
- CHECK(growths == prepared_growths);
- CHECK(workspace.retained_bytes() == mmltk::common::system::page_rounded_bytes(BenchmarkLabelWorkspace::required_bytes(512)));
+ CHECK(growths == prepared_growths + 2);
+ CHECK(workspace.output().capacity() == 560144U);
+ CHECK(workspace.retained_bytes() == mmltk::common::system::page_rounded_bytes(BenchmarkLabelWorkspace::required_bytes(512, workspace.output().capacity())));
  const auto& restored = compile_benchmark_image_labels_reused(input, 0, {8, 2}, 16, mode, workspace);
  REQUIRE(restored.runs.size() == reference.runs.size());
  CHECK(std::memcmp(restored.runs.data(), reference.runs.data(), restored.runs.size() * sizeof(RLEPair)) == 0);
@@ -9925,7 +9922,41 @@ TEST_CASE("reused label output preserves immutable results and bounds complete m
  workspace.clear();
  CHECK(workspace.retained_bytes() == locked);
  (void)compile_benchmark_image_labels_reused(input, 0, {8, 2}, 16, mode, workspace);
- CHECK(growths == prepared_growths);
+ CHECK(growths == prepared_growths + 2);
+}
+TEST_CASE("benchmark annotation growth retires smaller storage before replay and publication", "[benchmark][pipeline][labels][writer][resources]") {
+ mmltk::testsupport::ScopedTempDir temporary("growing-benchmark-labels");
+ const auto images = temporary.path() / "images";
+ BenchmarkCompilePipeline execution(2);
+ execution.label_configuration(8, mmltk::backend::imaging::resample::ImageResizeMode::Stretch);
+ LiveBenchmarkWriter fixture(execution, temporary.path(), AnnotationSource::Coco);
+ NormalizedAnnotationBuilder annotations;
+ constexpr std::uint32_t count = 9000;
+ annotations.images.push_back({7, 0, count, 16, 8, 0, 0});
+ NormalizedBox box;
+ box.x2 = box.y2 = 1;
+ box.flags = kAnnotationCategory;
+ box.source_category_id = 1;
+ for (std::uint32_t i = 0; i < count; ++i) {
+  box.source_ordinal = i;
+  annotations.boxes.push_back(box);
+ }
+ const NormalizedAnnotationReadView input(fixture_index(annotations));
+ const auto source = execution.source_publication(images, {});
+ REQUIRE(execution.labels_ready(source, 7, BenchmarkLabelInput(input, 0), "labels"));
+ REQUIRE(execution.wait_image_labels(images, 7, "labels"));
+ const auto slot = execution.image_slot(images, 7);
+ REQUIRE(slot);
+ CHECK(fixture.writer.entry(*slot).label_bytes == annotation_layout(count, 0).used_bytes);
+ CHECK(fixture.writer.entry(*slot).label_bytes > 500000U);
+ prepare_cached_image_directory(images);
+ BenchmarkEncodedImage::publish(cached_image_path(images, 7), make_jpeg(20, 30, 40), {});
+ source({7});
+ execution.wait_image(images, 7);
+ const std::array selected{*slot};
+ const auto compiled = fixture.publish_selected(selected);
+ REQUIRE(compiled.image_labels(*slot).size() == count);
+ CHECK(compiled.image_labels(*slot).back().source_ordinal == count - 1);
 }
 TEST_CASE("label projection preserves geometry provenance and present-empty masks", "[benchmark][labels][masks]") {
  auto input = label_projection_fixture(7);
@@ -10640,7 +10671,8 @@ TEST_CASE("dynamic benchmark slots write labels before pixels and replace one de
  REQUIRE(execution.labels_ready(source, 7, BenchmarkLabelInput(large, 0), "Large", 0, 2));
  REQUIRE(execution.wait_image_labels(images, 7, "Large"));
  CHECK(retained_before_projection[0] == BenchmarkLabelWorkspace::required_bytes(annotations.images[0].width));
- CHECK(retained_before_projection[1] >= (COMPILED_LABEL_CAPACITY / sizeof(PackedInstance)) * sizeof(PackedInstance) + COMPILED_LABEL_CAPACITY);
+ CHECK(retained_before_projection[1] >= (mmltk::backend::data::detail::CompiledLabelWorkspace::initial_capacity / sizeof(PackedInstance)) * sizeof(PackedInstance) +
+                                         mmltk::backend::data::detail::CompiledLabelWorkspace::initial_capacity);
  CHECK_FALSE(execution.has_image_labels(images, 7, "XL"));
  CHECK(execution.has_image_labels(images, 7, "Large"));
  CHECK(writer.entry(*slot).num_instances == 1);

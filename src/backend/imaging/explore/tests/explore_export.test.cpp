@@ -153,4 +153,38 @@ TEST_CASE("Explore export publishes only complete nonempty selections and preser
  }
  CHECK_FALSE(fs::exists(destination));
 }
+TEST_CASE("Explore export reuses parallel lanes while preserving dense selected order", "[explore][dataset_export]") {
+ testsupport::ScopedTempDir root{"parallel-dataset-export"};
+ const auto path = testsupport::compile_explore_fixture(root.path(), "source", 24, {.source_width = 8, .source_height = 8, .compiled_width = 16, .compiled_height = 16}, {.objects = 1}, true);
+ auto source = std::make_shared<data::CompiledDataset>(data::CompiledDataset::open(path));
+ auto order = std::make_shared<std::vector<std::uint32_t>>();
+ for (std::uint32_t index = 24; index != 0; --index) order->push_back(index - 1);
+ for (const std::size_t workers : {1U, 2U, 4U}) {
+  const auto output = root.path() / std::to_string(workers);
+  ExploreExportProgress last;
+  const bool published = export_compiled_selection({source, order}, {std::vector<bool>(source->class_names().size(), true), true, false, false}, "train", output, {}, [&](auto progress) {
+   CHECK(progress.processed == last.processed + 1U);
+   CHECK(progress.written >= last.written);
+   last = progress;
+  }, {}, nullptr, workers);
+  REQUIRE(published);
+  CHECK(last.processed == 24);
+  CHECK(last.written == 14);
+  const auto images = json::parse(std::ifstream(output / "export.json")).at("images");
+  REQUIRE(images.size() == 14);
+  for (std::uint32_t index = 0; index < 14; ++index) {
+   CHECK(images[index].at("compiled_index") == 23 - index);
+   CHECK(images[index].at("exported_index") == index + 1);
+  }
+ }
+ const auto failed = root.path() / "failed";
+ CHECK_THROWS(export_compiled_selection({source, order}, {std::vector<bool>(source->class_names().size(), true), true, false, false}, "train", failed, {}, [&](auto progress) {
+  if (progress.processed != 1) return;
+  // With two lanes, the third write has not been admitted at this callback.
+  for (const auto& entry : fs::directory_iterator(root.path()))
+   if (entry.path().filename().string().starts_with(".failed.tmp.")) fs::create_directory(entry.path() / "train/000003.png");
+ }, {}, nullptr, 2));
+ CHECK_FALSE(fs::exists(failed));
+ for (const auto& entry : fs::directory_iterator(root.path())) CHECK_FALSE(entry.path().filename().string().starts_with(".failed.tmp."));
+}
 }  // namespace mmltk::backend::imaging::explore

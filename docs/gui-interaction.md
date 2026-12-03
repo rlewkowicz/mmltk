@@ -57,6 +57,10 @@ Unknown totals stay indeterminate. Video controls share pending-system admission
 including events before replies. Progress stays in setup except Train's live card;
 card-to-action gaps remain empty. Preparation reports GPU connection, compiled
 opening, sampling, initialization and optimizer setup before measurements exist.
+Train's live card uses the shared progress bar for training and validation.
+Each validation pass resets to its own image total and publishes completed batches
+through the existing telemetry path, with its own elapsed time, rate and ETA.
+Training losses remain specific to the training pass.
 Validate/Predict retain saving options captured at Start through preparation;
 later viewer edits do not change them. Prediction inspection replies use the
 same revision-aware reduction as events and cannot overwrite newer source facts.
@@ -269,7 +273,10 @@ hover-opened panel. Explicit close/Escape inside latches closed until leave/
 reentry or activation. Root-overlay placement avoids page/sidebar clipping;
 width is bounded by 60% of page/viewport with 12 px margins, rows scroll. Complete
 selectable read-only title/detail text wraps; Copy emits title, two newlines,
-detail exactly. Rows support Dismiss, without clear-all.
+detail exactly. Right-clicking detail text opens **Copy** and **Select All**.
+The menu copies the selection, or the complete detail when nothing is selected;
+the text remains read-only. Escape dismisses the menu first; clicking outside
+the menu also dismisses it. Rows support Dismiss, without clear-all.
 
 Status remains available over file dialogs while navigation is disabled.
 It captures pointer/scroll/keyboard so underlying pages/modals/viewers/shortcuts
@@ -754,8 +761,14 @@ even while fallback is displayed.
 
 Explore freezes the full matching order, visible classes and annotation choices
 at admission. Later filter edits, scrolling, viewport changes and augmentation
-affect the gallery while the worker reads the original selection. Progress shows matches
-checked and images written. Success displays the published dataset path.
+affect the gallery while the worker reads the original selection. Progress shows
+matches checked and images written through image-completion callbacks. Export
+events carry independent operation revisions and use the shared latest-state
+transport coalescing; they do not advance preview revisions or wake rendering.
+The shared worker pool defaults to eligible CPUs minus two (at least one), with
+bounded in-flight images and reusable buffers per worker. Parallel writes retain
+the selected order and dense output filenames. Completion displays the published
+dataset path on success.
 **Cancel export** withdraws work before publication. An empty result produces
 no dataset. Opening another dataset also requests cancellation. **Stop** starts
 asynchronous closure. Explore releases its dataset and previews after export

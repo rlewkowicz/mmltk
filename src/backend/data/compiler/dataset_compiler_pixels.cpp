@@ -25,6 +25,7 @@ struct ImageWork {
  explicit ImageWork(CompileExecution& execution) : label_workspace(execution) {}
  std::uint32_t index = 0;
  bool occupied = false, geometry_ready = false, header_complete = false, labels_complete = false, header_reported = false, pixel_reported = false, label_reported = false;
+ bool label_admitted = false, extent_ready = false, extent_assigned = false;
  ReadyState opened = ReadyState::Ready, header = ReadyState::Ready, prepared = ReadyState::Ready, pixels = ReadyState::Ready, labels = ReadyState::Ready, output = ReadyState::Ready;
  // Each mapping retains the opened generation. No whole input cache is pinned.
  // Descriptor custody covers both maps until their consumers have retired.
@@ -32,6 +33,7 @@ struct ImageWork {
  MappedFile encoded, annotations;
  std::optional<detail::CompilePixelWorkspacePlan> plan;
  std::size_t scan_cursor = 0, line_bytes = 0, maximum_line = 0, encoded_extent = 0;
+ std::size_t label_capacity = detail::CompiledLabelWorkspace::initial_capacity;
  DirectoryLabels label_workspace;
  detail::CompiledLabelWorkspace::OutputLease payload;
  ImageEntry entry{};
@@ -230,16 +232,36 @@ LabelBlocks compile_directory_images(const std::filesystem::path& split, std::ui
       ++active;
      }
     }
-    if (image.labels == ReadyState::Complete && !image.labels_complete) image.labels = ReadyState::Ready;
+    if (image.labels == ReadyState::Complete) {
+     // A measured record can receive its permanent address before a larger
+     // workspace is admitted. Later records may then write and release their
+     // arenas while this image waits, preserving numbered layout without a
+     // resource cycle behind the earlier image.
+     if (image.extent_ready && !image.extent_assigned && image.index == next_extent) {
+      storage.assign_record(image.index, image.entry);
+      image.extent_assigned = true;
+      ++next_extent;
+      made_ready = true;
+     }
+     if (!image.labels_complete) {
+      if (image.extent_ready && image.entry.label_bytes > image.label_capacity) {
+       image.label_workspace.reset();
+       image.label_custody = {};
+       image.label_capacity = image.entry.label_bytes;
+      }
+      image.labels = ReadyState::Ready;
+     }
+    }
     if (image.header_reported && image.labels == ReadyState::Ready && image.index <= next_label_start) {
-     const auto demand = DirectoryLabels::resources(image.plan->header().width, image.maximum_line, config.max_label_bytes, catalog.has_keypoints());
+     const auto demand = DirectoryLabels::resources(image.plan->header().width, image.maximum_line, image.label_capacity, catalog.has_keypoints());
      auto task = execution.try_submit(
       {.kind = CompileTaskKind::Labels,
        .resources = demand,
        .work =
         [&image, &config, &catalog, category_base, &split, cancellation, label_progress, &mutex, &next_label_start, &revision, &changed](std::size_t, const CompileAllowance& allowance) {
-      if (!image.label_custody) {
+      if (!image.label_admitted) {
        const std::lock_guard admitted(mutex);
+       image.label_admitted = true;
        ++next_label_start;
        ++revision;
        changed.notify_all();
@@ -248,13 +270,19 @@ LabelBlocks compile_directory_images(const std::filesystem::path& split, std::ui
       ProgressBatch progress(label_progress);
       if (!image.label_custody) {
        image.label_workspace.begin(image.index, allowance, {image.annotations.data(), image.annotations.size()}, image.maximum_line, image.plan->header(), config, catalog, category_base,
-        directory::asset_path(split, image.index, directory::Asset::Annotation), directory::asset_path(split, image.index, directory::Asset::Image));
+        directory::asset_path(split, image.index, directory::Asset::Annotation), directory::asset_path(split, image.index, directory::Asset::Image), image.label_capacity);
        image.label_custody = allowance;
       }
-      image.labels_complete = image.label_workspace.step(cancellation);
-      if (image.labels_complete) {
-       image.entry = image.label_workspace.entry();
-       image.payload = image.label_workspace.release_output();
+      if (image.label_workspace.step(cancellation)) {
+       const auto& entry = image.label_workspace.entry();
+       if (!image.extent_ready) {
+        image.entry = entry;
+        image.extent_ready = true;
+       } else if (entry.label_bytes != image.entry.label_bytes || entry.num_instances != image.entry.num_instances || entry.num_runs != image.entry.num_runs) {
+        throw std::runtime_error("annotation source changed during workspace growth");
+       }
+       image.labels_complete = entry.label_bytes <= image.label_capacity;
+       if (image.labels_complete) image.payload = image.label_workspace.release_output();
       }
      },
        .allowance = image.label_custody,
@@ -266,12 +294,7 @@ LabelBlocks compile_directory_images(const std::filesystem::path& split, std::ui
       ++active;
      }
     }
-    if (image.labels == ReadyState::Complete && image.labels_complete && image.output == ReadyState::Ready && image.index <= next_extent) {
-     if (image.index == next_extent) {
-      storage.assign_record(image.index, image.entry);
-      ++next_extent;
-      made_ready = true;
-     }
+    if (image.labels == ReadyState::Complete && image.labels_complete && image.output == ReadyState::Ready && image.extent_assigned) {
      auto task =
       files.try_submit({.completed = [&complete, &image](std::exception_ptr error) { complete(image, image.output, CompileTaskKind::CacheWrite, error); }, .work = [&image, &storage, &config] {
       observe(config, CompileTaskKind::CacheWrite, image.index, false);
@@ -314,6 +337,8 @@ LabelBlocks compile_directory_images(const std::filesystem::path& split, std::ui
      image.header_reported = false;
      image.pixel_reported = false;
      image.label_reported = false;
+     image.label_admitted = image.extent_ready = image.extent_assigned = false;
+     image.label_capacity = detail::CompiledLabelWorkspace::initial_capacity;
      image.entry = {};
      image.payload = {};
      image.opened = image.header = image.prepared = image.pixels = image.labels = image.output = ReadyState::Ready;

@@ -110,8 +110,17 @@ TrainRequest read_training_configuration(torch::serialize::InputArchive& archive
  torch::Tensor configuration;
  if (!archive.try_read("training_configuration_cbor", configuration)) throw std::runtime_error("full checkpoint is missing current saved training configuration");
  constexpr auto limits = archive_serialization::cbor_archive_limits<TrainRequest>(kTrainingConfigurationCborBudget);
- configuration = archive_serialization::admit_cbor_tensor<TrainRequest>(std::move(configuration), "invalid checkpoint training configuration");
- auto document = serialization::json_from_cbor({std::span(reinterpret_cast<const std::byte*>(configuration.const_data_ptr()), static_cast<std::size_t>(configuration.numel())), {}}, limits);
+ // The historical request used the same map header and item/depth budgets.
+ // Its extra CBOR member is a short text key followed by one boolean byte.
+ constexpr std::string_view retired_field = "validation_loss";
+ constexpr auto members = serialization::reflected_cbor_member_count<TrainRequest>();
+ static_assert(serialization::wire::head_size(members) == serialization::wire::head_size(members + 1U));
+ constexpr auto input_limits = serialization::wire::Limits{
+  .max_bytes = limits.max_bytes + serialization::wire::head_size(retired_field.size()) + retired_field.size() + 1U, .max_items = limits.max_items, .max_depth = limits.max_depth};
+ configuration = archive_serialization::admit_cbor_tensor(std::move(configuration), input_limits.max_bytes, "invalid checkpoint training configuration");
+ const auto bytes_in = std::span(reinterpret_cast<const std::byte*>(configuration.const_data_ptr()), static_cast<std::size_t>(configuration.numel()));
+ auto document = serialization::json_from_cbor({bytes_in, {}}, input_limits);
+ if (bytes_in.size() > limits.max_bytes && !document.contains(retired_field)) throw std::runtime_error("invalid checkpoint training configuration");
  migrate_train_request_record(document);
  auto migration_limits = limits;
  migration_limits.max_bytes *= 6U;

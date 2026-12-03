@@ -14,8 +14,7 @@ size_t compiled_align_up(size_t value, size_t alignment) {
  if (!alignment || (alignment & (alignment - 1U))) throw std::invalid_argument("compiled alignment must be a power of two");
  return checked_add(value, alignment - 1U, "compiled alignment overflow") & ~(alignment - 1U);
 }
-AnnotationLayout annotation_layout(size_t labels, size_t runs, size_t capacity, size_t joints) {
- if (capacity > COMPILED_LABEL_LIMIT || capacity % sizeof(RLEPair)) throw std::invalid_argument("invalid compiled label capacity");
+AnnotationLayout annotation_layout(size_t labels, size_t runs, size_t joints) {
  AnnotationLayout layout;
  layout.run_offset = compiled_align_up(checked_multiply(labels, sizeof(PackedInstance), "compiled labels overflow"), sizeof(RLEPair));
  auto bytes = checked_add(layout.run_offset, checked_multiply(runs, sizeof(RLEPair), "compiled runs overflow"), "compiled label payload overflow");
@@ -24,7 +23,7 @@ AnnotationLayout annotation_layout(size_t labels, size_t runs, size_t capacity, 
   layout.joint_offset = checked_add(layout.joint_span_offset, checked_multiply(labels, sizeof(PackedJointSpan), "compiled joint spans overflow"), "compiled joint offset overflow");
   bytes = compiled_align_up(checked_add(layout.joint_offset, checked_multiply(joints, sizeof(PackedKeypoint), "compiled joints overflow"), "compiled joint extent overflow"), sizeof(RLEPair));
  }
- if (bytes > capacity) throw std::runtime_error("compiled label capacity exceeded: required " + std::to_string(bytes) + " bytes, capacity " + std::to_string(capacity));
+ (void)checked_cast<std::uint32_t>(bytes, "compiled label size overflow");
  layout.used_bytes = bytes;
  return layout;
 }
@@ -68,7 +67,7 @@ ImageAnnotations annotation_view(const ImageEntry& entry, std::span<const std::b
   PackedJointHeader header;
   std::memcpy(&header, payload.data() + layout.used_bytes, sizeof(header));
   if (header.version != 1 || !header.count) throw std::runtime_error("invalid compiled joint header");
-  layout = annotation_layout(entry.num_instances, entry.num_runs, COMPILED_LABEL_LIMIT, header.count);
+  layout = annotation_layout(entry.num_instances, entry.num_runs, header.count);
   if (entry.label_bytes != layout.used_bytes) throw std::runtime_error("compiled joint payload extent differs");
   result.joint_spans = {reinterpret_cast<const PackedJointSpan*>(payload.data() + layout.joint_span_offset), entry.num_instances};
   result.joints = {reinterpret_cast<const PackedKeypoint*>(payload.data() + layout.joint_offset), header.count};
@@ -111,7 +110,7 @@ size_t FileLayout::dense_pixel_offset(uint32_t slot) const {
  return checked_add(data_offset, checked_multiply(size_t{slot}, image_stride, "compiled pixel offset overflow"), "compiled pixel extent overflow");
 }
 void FileLayout::assign_labels(ImageEntry& entry) {
- if (entry.label_bytes > COMPILED_LABEL_LIMIT || entry.label_bytes % sizeof(RLEPair)) throw std::invalid_argument("invalid compiled label extent");
+ if (entry.label_bytes % sizeof(RLEPair)) throw std::invalid_argument("invalid compiled label extent");
  entry.label_offset = entry.label_bytes ? reserve_extent(entry.label_bytes, sizeof(RLEPair)) : 0;
  max_label_bytes = std::max(max_label_bytes, size_t{entry.label_bytes});
 }

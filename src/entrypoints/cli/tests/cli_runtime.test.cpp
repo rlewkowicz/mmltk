@@ -29,6 +29,8 @@
 #include "src/test_support/filesystem_test_utils.hpp"
 #include "src/backend/data/tests/test_fixture.h"
 #include "src/backend/data/compiled/compiled_dataset.h"
+#include "src/backend/imaging/explore/tests/explore_dataset_fixture.h"
+#include <nlohmann/json.hpp>
 #if defined(MMLTK_TEST_TORCH_RGB_RESIZE)
 #include "src/backend/models/rfdetr/training/tests/encoder_training_fixture.h"
 #endif
@@ -819,6 +821,29 @@ void test_wrapper_gui_tmpfs_uses_target_uid_gid() {
 }
 }  // namespace
 TEST_CASE("test_subprocess_capture_keeps_stdout_and_stderr_separate", "[core][cli][subprocess]") { test_subprocess_capture_keeps_stdout_and_stderr_separate(); }
+TEST_CASE("CLI dataset export uses the shared class and annotation selection", "[core][cli][dataset_export]") {
+ ScopedTempDir root{"cli-dataset-export"};
+ const auto compiled = compile_explore_fixture(root.path(), "source", 3, {.source_width = 8, .source_height = 4, .compiled_width = 16, .compiled_height = 16}, {.export_objects = true}, true);
+ const auto output = root.path() / "person-dataset";
+ const std::vector<std::string> command{mmltk_cli_path(), "export-dataset", "--compiled", compiled.string(), "--output", output.string(), "--class", "pose", "--boxes", "--masks", "--workers", "2"};
+ const auto result = run_subprocess_capture_output(command);
+ INFO(result.stderr_text);
+ REQUIRE(result.exit_code == 0);
+ CHECK(result.stdout_text.find("Exported 1 images") != std::string::npos);
+ const auto classes = nlohmann::json::parse(std::ifstream(output / "categories.json")).at("classes");
+ REQUIRE(classes.size() == 1);
+ CHECK(classes[0].at("name") == "pose");
+ const auto records = read_text_lines(output / "train/000001.jsonl");
+ REQUIRE(records.size() == 1);
+ const auto annotation = nlohmann::json::parse(records[0]);
+ CHECK(annotation.contains("bbox_xyxy"));
+ CHECK(annotation.contains("mask_rle"));
+ CHECK_FALSE(annotation.contains("keypoints"));
+ CHECK(fs::exists(output / "train/000001.png"));
+ CHECK_FALSE(fs::exists(output / "train/000002.png"));
+ CHECK(run_subprocess_capture_output(command).exit_code != 0);
+ CHECK(fs::exists(output / "train/000001.png"));
+}
 TEST_CASE("test_reflected_cli_inheritance_preserves_identity_order_exclusions_and_presence", "[core][cli][reflected][inheritance]") {
  test_reflected_cli_inheritance_preserves_identity_order_exclusions_and_presence();
 }
@@ -836,6 +861,18 @@ TEST_CASE("test_invalid_log_level_env_reports_error_on_stderr", "[core][cli][log
 TEST_CASE("test_wrapper_env_logging_overrides_are_forwarded_to_docker_exec", "[core][cli][logging][wrapper]") { test_wrapper_env_logging_overrides_are_forwarded_to_docker_exec(); }
 TEST_CASE("test_wrapper_cli_logging_flags_are_forwarded_to_container_command", "[core][cli][logging][wrapper]") { test_wrapper_cli_logging_flags_are_forwarded_to_container_command(); }
 TEST_CASE("test_wrapper_gui_tmpfs_uses_target_uid_gid", "[core][cli][wrapper][gui]") { test_wrapper_gui_tmpfs_uses_target_uid_gid(); }
+TEST_CASE("wrapper exec preserves the container program and forwards translated arguments", "[core][cli][wrapper][container_exec]") {
+ const ScopedTempDir root{"mmltk-wrapper-exec"};
+ const auto state = root.path() / "state";
+ prepare_fake_docker_state(root.path(), state);
+ const auto script = root.path() / "merge.py";
+ std::ofstream(script) << "pass\n";
+ const auto arguments = capture_wrapper_logging_arguments(root.path(), state, {}, {"--exec", "/usr/bin/python3", script.string(), "--build", "literal argument"});
+ REQUIRE(std::find(arguments.begin(), arguments.end(), "/opt/mmltk/bin/mmltk") == arguments.end());
+ const std::vector<std::string> expected{"/usr/bin/python3", "/host" + script.string(), "--build", "literal argument"};
+ REQUIRE(arguments.size() >= expected.size());
+ CHECK(std::equal(expected.rbegin(), expected.rend(), arguments.rbegin()));
+}
 TEST_CASE("negative reflected flags preserve canonical defaults and round trip polarity", "[cli][reflection]") {
  namespace reflection = mmltk::frameworks::reflection;
  constexpr std::array descriptors{reflection::negative_flag<ParserRequest, &ParserRequest::enabled>("--disable", "Disable the canonical boolean")};
@@ -1104,6 +1141,16 @@ TEST_CASE("scoped required options accept environment defaults and enforce prese
  CHECK(std::string_view(rejected.error().what()) == "command descriptor capacity exceeded");
 }
 #if defined(MMLTK_TEST_TORCH_RGB_RESIZE)
+TEST_CASE("Train CLI exposes inference-only validation", "[core][cli][rfdetr]") {
+ const auto help = run_subprocess_capture_output({mmltk_cli_path(), "rfdetr", "train", "--help"});
+ REQUIRE(help.exit_code == 0);
+ for (const auto* flag : {"--validation-loss", "--no-validation-loss"}) {
+  CHECK(help.stdout_text.find(flag) == std::string::npos);
+  const auto removed = run_subprocess_capture_output({mmltk_cli_path(), "rfdetr", "train", flag});
+  CHECK(removed.exit_code != 0);
+  CHECK(removed.stderr_text.find("unknown option") != std::string::npos);
+ }
+}
 TEST_CASE("CLI rejects ambiguous scratch sources before acquisition", "[core][cli][rfdetr][encoder_pretraining]") {
  for (const auto& extra : std::vector<std::vector<std::string>>{
        {"--preset", "unknown"}, {"--preset", "rf-detr-atto", "--weights", "/missing/detector.pt"}, {"--preset", "rf-detr-atto", "--resume", "/missing/session.json"},

@@ -376,9 +376,7 @@ impl ApplicationModel {
             .as_ref()
             .is_some_and(|previous| previous.selectedimage == snapshot.selectedimage);
         let observation = merge_explore_snapshot(&mut self.explore.snapshot, snapshot)?;
-        if observation != Observation::Stale {
-            self.observe_explore();
-        }
+        self.observe_explore();
         if observation == Observation::Installed {
             let snapshot = self.explore.snapshot.as_ref().expect("installed snapshot");
             if let Some(request) = self
@@ -493,6 +491,15 @@ pub(super) fn merge_observation<T: PartialEq>(
         *target = Some(incoming);
         return Ok(Observation::Installed);
     };
+    merge_record(installed, incoming, revision, family)
+}
+
+pub(super) fn merge_record<T: PartialEq>(
+    installed: &mut T,
+    incoming: T,
+    revision: impl Fn(&T) -> u64,
+    family: &'static str,
+) -> Result<Observation, UiError> {
     let installed_revision = revision(installed);
     let incoming_revision = revision(&incoming);
     if incoming_revision < installed_revision {
@@ -560,8 +567,23 @@ pub(super) fn merge_presentation_snapshot(
 
 pub(super) fn merge_explore_snapshot(
     target: &mut Option<crate::generated::ExploreSnapshot>,
-    incoming: crate::generated::ExploreSnapshot,
+    mut incoming: crate::generated::ExploreSnapshot,
 ) -> Result<Observation, UiError> {
+    // Export and visual state advance independently. A delayed visual snapshot
+    // cannot undo newer export progress, and export does not invalidate pixels.
+    let export = if let Some(installed) = target.as_ref() {
+        let mut export = installed.datasetexport.clone();
+        merge_record(
+            &mut export,
+            incoming.datasetexport,
+            |value| value.revision,
+            "Explore export",
+        )?;
+        incoming.datasetexport = installed.datasetexport.clone();
+        Some(export)
+    } else {
+        None
+    };
     if crate::integration_control::reporting_enabled()
         && let Some(installed) = target.as_ref()
         && installed.revision == incoming.revision
@@ -576,7 +598,14 @@ pub(super) fn merge_explore_snapshot(
         });
         crate::integration_control::report_snapshot_conflict("Explore", incoming.revision, &fields);
     }
-    merge_observation(target, incoming, |value| value.revision, "Explore")
+    let observation = merge_observation(target, incoming, |value| value.revision, "Explore")?;
+    if let Some(export) = export {
+        target
+            .as_mut()
+            .expect("installed Explore snapshot")
+            .datasetexport = export;
+    }
+    Ok(observation)
 }
 
 pub(super) fn merge_compute_state(

@@ -64,7 +64,6 @@ struct NativeRfDetrModel::Impl final : torch::nn::Module {
  void require_mutable() const {
   if (immutable_weights_) throw std::logic_error("immutable inference weights cannot be mutated");
  }
- ModelOutputs forward(const NestedTensor& batch, bool include_masks = true);
  ModelOutputs forward_for_match_free(const NestedTensor& batch);
  void initialize_training_supervision(std::uint64_t request_seed);
  TrainingLoss supervision_loss(const ModelOutputs& outputs, const PreparedTargets& targets, const DeviceLossNormalizer& normalizer, bool training_mode);
@@ -89,9 +88,9 @@ struct NativeRfDetrModel::Impl final : torch::nn::Module {
  TrainingSupervisionRuntimeState export_training_supervision_runtime() const;
  void import_training_supervision_runtime(const TrainingSupervisionRuntimeState& state);
  [[nodiscard]] std::vector<detail::ClassTensorAxis> class_axes() const;
- ModelOutputs forward_impl(const NestedTensor& batch, bool include_masks, bool capture_match_free_features, const DenoisingQueryBatch* denoising = nullptr);
+ ModelOutputs forward_impl(const NestedTensor& batch, bool include_masks, ModelOutputSelection selection, bool capture_match_free_features, const DenoisingQueryBatch* denoising = nullptr);
  ModelOutputs forward_ordinary(
-  const NestedTensor& batch, bool include_masks, bool capture_match_free_features, const DenoisingQueryBatch* denoising, std::vector<torch::Tensor>* encoder_indices = nullptr);
+  const NestedTensor& batch, bool include_masks, ModelOutputSelection selection, bool capture_match_free_features, const DenoisingQueryBatch* denoising, std::vector<torch::Tensor>* encoder_indices = nullptr);
  ModelOutputs forward_with_denoising(const NestedTensor& batch, const PreparedTargets& targets, const TrainingStepIdentity& identity);
  NativeRfDetrConfig config_;
  const KeypointTensorLayout keypoint_layout_;
@@ -106,6 +105,8 @@ struct NativeRfDetrModel::Impl final : torch::nn::Module {
  torch::Tensor keypoint_active_mask_;
  std::shared_ptr<TrainingSupervisionImpl> training_supervision_;
  detail::TensorTrace full_trace_{"full_model"};
+ // Each mode retains the layout of its one admitted TensorTrace signature.
+ // Mismatched masks or output selections execute ordinary code without replacing it.
  std::array<ModelOutputs, 2> full_output_layout_;
  detail::SelectiveTensorRegion backbone_region_{"backbone"};
  std::array<CompilationMode, 2> observation_modes_{CompilationMode::kNone, CompilationMode::kNone};
@@ -403,15 +404,18 @@ public:
  void set_bbox_embed(const std::shared_ptr<RfDetrMlpImpl>& bbox_embed) { bbox_embed_ = bbox_embed; }
  std::pair<torch::Tensor, torch::Tensor> forward(const torch::Tensor& tgt, const torch::Tensor& memory, const torch::Tensor& memory_key_padding_mask, const torch::Tensor& pos,
   const torch::Tensor& refpoints_unsigmoid, const FeatureLayout& feature_layout, const torch::Tensor& valid_ratios, const DecoderQueryLayout& query_layout, torch::Tensor keypoints,
-  torch::Tensor& keypoint_states, const torch::Tensor& keypoint_memory) {
+  torch::Tensor& keypoint_states, const torch::Tensor& keypoint_memory, ModelOutputSelection selection) {
+  const bool final_only = selection == ModelOutputSelection::Final;
   auto output = tgt;
   std::vector<torch::Tensor> intermediate_keypoints;
   const auto positions = keypoints.defined() ? keypoint_pos_embed.unsqueeze(0).unsqueeze(0).expand_as(keypoints) : torch::Tensor{};
   auto refpoints = refpoints_unsigmoid;
   std::vector<torch::Tensor> intermediate;
-  intermediate.reserve(static_cast<size_t>(num_layers_));
   std::vector<torch::Tensor> hs_refpoints_unsigmoid;
-  hs_refpoints_unsigmoid.push_back(refpoints_unsigmoid);
+  if (!final_only) {
+   intermediate.reserve(static_cast<size_t>(num_layers_));
+   hs_refpoints_unsigmoid.push_back(refpoints_unsigmoid);
+  }
   auto refine = [&](const torch::Tensor& base, const torch::Tensor& delta) {
    if (bbox_reparam_) { return reparam_box_refine(base, delta); }
    return base + delta;
@@ -430,13 +434,17 @@ public:
    if (!lite_refpoint_refine_) { std::tie(refpoints_input, query_pos) = get_reference(bbox_reparam_ ? refpoints : refpoints.sigmoid()); }
    output = layers[layer_id]->as<NativeDecoderLayer>()->forward(
     output, memory, memory_key_padding_mask, query_pos, refpoints_input, feature_layout, query_layout, keypoints.defined() ? &keypoints : nullptr, positions, keypoint_class_mask, keypoint_memory);
-   if (keypoints.defined()) intermediate_keypoints.push_back(keypoints);
+   if (final_only && layer_id + 1 == num_layers_) {
+    if (keypoints.defined()) keypoint_states = keypoints.unsqueeze(0);
+    return {norm->forward(output).unsqueeze(0), refpoints.unsqueeze(0)};
+   }
+   if (!final_only && keypoints.defined()) intermediate_keypoints.push_back(keypoints);
    if (!lite_refpoint_refine_ && bbox_embed_) {
     auto new_refpoints = refine(refpoints, bbox_embed_->forward(output));
-    if (layer_id != num_layers_ - 1) { hs_refpoints_unsigmoid.push_back(new_refpoints); }
+    if (!final_only && layer_id != num_layers_ - 1) { hs_refpoints_unsigmoid.push_back(new_refpoints); }
     refpoints = new_refpoints.detach();
    }
-   intermediate.push_back(norm->forward(output));
+   if (!final_only) intermediate.push_back(norm->forward(output));
    (void)pos;
   }
   if (!intermediate_keypoints.empty()) keypoint_states = torch::stack(intermediate_keypoints);
@@ -574,7 +582,7 @@ public:
   return torch::cat(logits, 1);
  }
  NativeTransformerOutput forward(const std::vector<torch::Tensor>& srcs, const std::vector<torch::Tensor>& masks, const std::vector<torch::Tensor>& pos_embeds, const torch::Tensor& refpoint_embed,
-  const torch::Tensor& query_feat, bool training_mode, const DenoisingQueryBatch* denoising, TrainingSupervisionImpl* supervision, const torch::Tensor& keypoint_features,
+  const torch::Tensor& query_feat, bool training_mode, const DenoisingQueryBatch* denoising, TrainingSupervisionImpl* supervision, const torch::Tensor& keypoint_features, ModelOutputSelection selection,
   std::vector<torch::Tensor>* encoder_indices = nullptr) {
   mmltk::common::logging::ScopedProfile profile_rfdetr_model_transformer{"rfdetr.model.transformer"};
   if (srcs.empty()) { throw std::runtime_error("RF-DETR transformer requires at least one source feature"); }
@@ -624,6 +632,7 @@ public:
   torch::Tensor decoder_refpoints;
   torch::Tensor keypoint_hidden_states, enc_keypoints;
   const auto keypoint_memory = keypoint_features.defined() ? keypoint_features.flatten(2).transpose(1, 2) : torch::Tensor{};
+  const bool emit_encoder = selection == ModelOutputSelection::Full || config_.dec_layers == 0;
   if (config_.two_stage) {
    mmltk::common::logging::ScopedProfile profile_rfdetr_model_transformer_two_stage{"rfdetr.model.transformer.two_stage"};
    auto [output_memory, output_proposals] = gen_encoder_output_proposals(memory, mask_flatten_tensor, layout.spatial_shapes(), !config_.bbox_reparam);
@@ -657,7 +666,7 @@ public:
     const auto merge_groups = [&](const torch::Tensor& value) { return value.permute({1, 0, 2, 3}).reshape({batch, groups * topk, value.size(-1)}); };
     enc_memory = merge_groups(selected_memory);
     const auto boxes = merge_groups(gathered_boxes);
-    enc_boxes = config_.bbox_reparam ? boxes : boxes.sigmoid();
+    if (emit_encoder) enc_boxes = config_.bbox_reparam ? boxes : boxes.sigmoid();
     topk_refs = merge_groups(gathered_boxes.detach());
     enc_logits = merge_groups(all_logits.gather(2, topk_indices.unsqueeze(-1).expand({groups, batch, topk, all_logits.size(-1)})));
    } else {
@@ -675,7 +684,7 @@ public:
     const auto coord_delta = enc_out_bbox_embed->at<RfDetrMlpImpl>(0).forward(enc_memory);
     const auto boxes = config_.bbox_reparam ? reparam_box_refine(selected_proposals, coord_delta) : coord_delta + selected_proposals;
     topk_refs = boxes.detach();
-    enc_boxes = config_.bbox_reparam ? boxes : boxes.sigmoid();
+    if (emit_encoder) enc_boxes = config_.bbox_reparam ? boxes : boxes.sigmoid();
    }
    if (config_.dec_layers > 0) {
     decoder_refpoints = refpoint_embed.unsqueeze(0).repeat({batch, 1, 1});
@@ -692,7 +701,7 @@ public:
   } else if (config_.dec_layers > 0) {
    decoder_refpoints = refpoint_embed.unsqueeze(0).repeat({batch, 1, 1});
   }
-  if (keypoint_initializer_enc) {
+  if (emit_encoder && keypoint_initializer_enc) {
    const auto queries = keypoint_initializer_enc->forward(enc_memory);
    const int64_t groups = training_mode ? config_.group_detr : 1;
    const auto query_groups = queries.chunk(groups, 1), box_groups = enc_boxes.chunk(groups, 1);
@@ -718,7 +727,7 @@ public:
    if (denoising != nullptr) { supervision->begin_denoising_decoder_timing(); }
    try {
     std::tie(hidden_states, refs_unsigmoid) = decoder->forward(tgt, memory, mask_flatten_tensor, lvl_pos_embed_flatten, decoder_refpoints, layout, valid_ratios_tensor.to(memory.dtype()), query_layout,
-     keypoint_initializer ? keypoint_initializer->forward(tgt) : torch::Tensor{}, keypoint_hidden_states, keypoint_memory);
+     keypoint_initializer ? keypoint_initializer->forward(tgt) : torch::Tensor{}, keypoint_hidden_states, keypoint_memory, selection);
    } catch (...) {
     if (denoising != nullptr) { supervision->end_denoising_decoder_timing(); }
     throw;
@@ -827,12 +836,11 @@ torch::Tensor test_support::DecoderTailTestAccess::invoke(torch::nn::Module& mod
  layer.prepare_selective(layer.is_training(), selective, residual.size(0));
  return layer.post_cross_attention(residual, cross);
 }
-ModelOutputs NativeRfDetrModel::Impl::forward(const NestedTensor& batch, bool include_masks) { return forward_impl(batch, include_masks, false); }
 ModelOutputs NativeRfDetrModel::Impl::forward_for_match_free(const NestedTensor& batch) {
  if (!training_supervision_ || !training_supervision_->match_free_enabled() || !training_supervision_->initialized()) {
   throw std::runtime_error("Match-Free forward requires active initialized supervision");
  }
- return forward_impl(batch, config_.has_masks(), true);
+ return forward_impl(batch, config_.has_masks(), ModelOutputSelection::Full, true);
 }
 ModelOutputs NativeRfDetrModel::Impl::forward_with_denoising(const NestedTensor& batch, const PreparedTargets& targets, const TrainingStepIdentity& identity) {
  if (!is_training() || !training_supervision_ || !training_supervision_->denoising_enabled() || !training_supervision_->initialized()) {
@@ -840,7 +848,7 @@ ModelOutputs NativeRfDetrModel::Impl::forward_with_denoising(const NestedTensor&
  }
  if (full_trace_.enabled(true)) { throw std::runtime_error("full-trace RF-DETR cannot consume target-dependent DN queries"); }
  auto denoising = training_supervision_->prepare_denoising(targets, identity, batch.tensors.device(), query_feat->weight.scalar_type());
- return forward_impl(batch, config_.has_masks(), training_supervision_->match_free_enabled(), denoising ? &*denoising : nullptr);
+ return forward_impl(batch, config_.has_masks(), ModelOutputSelection::Full, training_supervision_->match_free_enabled(), denoising ? &*denoising : nullptr);
 }
 void NativeRfDetrModel::Impl::initialize_training_supervision(const std::uint64_t request_seed) {
  if (training_supervision_) { training_supervision_->initialize(request_seed); }
@@ -909,9 +917,10 @@ void visit_output_tensors(Value& value, Visitor&& visitor) {
  }
 }
 }  // namespace
-ModelOutputs NativeRfDetrModel::Impl::forward_impl(const NestedTensor& batch, bool include_masks, bool capture_match_free_features, const DenoisingQueryBatch* denoising) {
+ModelOutputs NativeRfDetrModel::Impl::forward_impl(const NestedTensor& batch, bool include_masks, ModelOutputSelection selection, bool capture_match_free_features, const DenoisingQueryBatch* denoising) {
  const bool training = is_training();
- if (!full_trace_.enabled(training)) return forward_ordinary(batch, include_masks, capture_match_free_features, denoising);
+ if (training && selection == ModelOutputSelection::Final) throw std::logic_error("final prediction output requires evaluation mode");
+ if (!full_trace_.enabled(training)) return forward_ordinary(batch, include_masks, selection, capture_match_free_features, denoising);
  if (capture_match_free_features) throw std::runtime_error("full-trace RF-DETR cannot capture Match-Free query features");
  if (denoising) throw std::runtime_error("full-trace RF-DETR cannot consume target-dependent DN queries");
  // Missing masks remain missing in the signature; the ordinary path supplies
@@ -921,7 +930,7 @@ ModelOutputs NativeRfDetrModel::Impl::forward_impl(const NestedTensor& batch, bo
  std::optional<ModelOutputs> ordinary_outputs;
  std::optional<ModelOutputs> candidate_layout;
  const auto values = full_trace_.invoke(training, {inputs.data(), inputs.size()}, {this}, [&](std::span<const torch::Tensor> arguments) {
-  ordinary_outputs = forward_ordinary({arguments.front(), arguments.size() == 2 ? arguments[1] : torch::Tensor{}}, include_masks, false, nullptr);
+  ordinary_outputs = forward_ordinary({arguments.front(), arguments.size() == 2 ? arguments[1] : torch::Tensor{}}, include_masks, selection, false, nullptr);
   candidate_layout = *ordinary_outputs;
   std::vector<c10::IValue> packed;
   visit_output_tensors(*candidate_layout, [&](torch::Tensor& tensor) {
@@ -930,7 +939,7 @@ ModelOutputs NativeRfDetrModel::Impl::forward_impl(const NestedTensor& batch, bo
    tensor = torch::Tensor{};
   });
   return c10::IValue(c10::ivalue::Tuple::create(std::move(packed)));
- }, include_masks ? 1U : 0U);
+ }, (static_cast<std::uint64_t>(selection) << 1) | static_cast<std::uint64_t>(include_masks));
  if (ordinary_outputs) {
   if (values.recorded && candidate_layout) full_output_layout_[training] = std::move(*candidate_layout);
   return std::move(*ordinary_outputs);
@@ -946,7 +955,7 @@ ModelOutputs NativeRfDetrModel::Impl::forward_impl(const NestedTensor& batch, bo
  return output;
 }
 ModelOutputs NativeRfDetrModel::Impl::forward_ordinary(
- const NestedTensor& batch, const bool include_masks, const bool capture_match_free_features, const DenoisingQueryBatch* denoising, std::vector<torch::Tensor>* encoder_indices) {
+ const NestedTensor& batch, const bool include_masks, ModelOutputSelection selection, const bool capture_match_free_features, const DenoisingQueryBatch* denoising, std::vector<torch::Tensor>* encoder_indices) {
  const bool is_train = is_training();
  mmltk::common::logging::ScopedProfile profile_rfdetr_model_forward{"rfdetr.model.forward"};
  if (!batch.tensors.defined()) { throw std::runtime_error("NativeRfDetrModel::forward requires batch.tensors"); }
@@ -990,7 +999,7 @@ ModelOutputs NativeRfDetrModel::Impl::forward_ordinary(
  NativeTransformerOutput transformed;
  {
   mmltk::common::logging::ScopedProfile profile_rfdetr_model_forward_transformer{"rfdetr.model.forward.transformer"};
-  transformed = transformer->forward(srcs, feature_masks, poss, ref_weights, query_weights, is_training(), denoising, training_supervision_.get(), keypoint_features, encoder_indices);
+  transformed = transformer->forward(srcs, feature_masks, poss, ref_weights, query_weights, is_training(), denoising, training_supervision_.get(), keypoint_features, selection, encoder_indices);
  }
  std::vector<torch::Tensor> combined_query_features;
  std::vector<torch::Tensor> decoder_query_features;
@@ -1009,7 +1018,7 @@ ModelOutputs NativeRfDetrModel::Impl::forward_ordinary(
   if (is_training() || capture_match_free_features) {
    sparse_masks = segmentation_head->sparse_forward(features.front().tensors, combined_query_features, {samples.tensors.size(2), samples.tensors.size(3)});
   } else {
-   dense_masks = segmentation_head->forward(features.front().tensors, decoder_query_features, {samples.tensors.size(2), samples.tensors.size(3)});
+   dense_masks = segmentation_head->forward(features.front().tensors, decoder_query_features, {samples.tensors.size(2), samples.tensors.size(3)}, false, selection);
   }
  }
  ModelOutputs outputs;
@@ -1452,11 +1461,11 @@ void NativeRfDetrModel::replicate_training_supervision_runtime_from(const Native
  impl_->require_mutable();
  impl_->import_training_supervision_runtime(source.impl_->export_training_supervision_runtime());
 }
-[[nodiscard]] ModelOutputs NativeRfDetrModel::forward(const NestedTensor& batch, bool include_masks) { return impl_->forward(batch, include_masks); }
+[[nodiscard]] ModelOutputs NativeRfDetrModel::forward(const NestedTensor& batch, bool include_masks, ModelOutputSelection selection) { return impl_->forward_impl(batch, include_masks, selection, false); }
 ModelOutputs NativeRfDetrModel::forward_observed(const NestedTensor& batch, bool include_masks, std::vector<torch::Tensor>& encoder_indices) {
  if (impl_->observation_modes_[impl_->is_training()] != CompilationMode::kNone) throw std::runtime_error("encoder selection observation requires eager RF-DETR execution");
  encoder_indices.clear();
- return impl_->forward_ordinary(batch, include_masks, false, nullptr, &encoder_indices);
+ return impl_->forward_ordinary(batch, include_masks, ModelOutputSelection::Full, false, nullptr, &encoder_indices);
 }
 [[nodiscard]] ModelOutputs NativeRfDetrModel::forward_for_match_free(const NestedTensor& batch) { return impl_->forward_for_match_free(batch); }
 [[nodiscard]] ModelOutputs NativeRfDetrModel::forward_with_denoising(const NestedTensor& batch, const PreparedTargets& targets, const TrainingStepIdentity& identity) {

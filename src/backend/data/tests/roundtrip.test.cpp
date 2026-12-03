@@ -1,4 +1,5 @@
 #include <cuda_runtime.h>
+#include "src/backend/data/detail/compiled_label_workspace.h"
 #include <nlohmann/json.hpp>
 #include <cuda.h>
 #include <sys/mman.h>
@@ -108,7 +109,7 @@ void exercise_compiled_stream(const std::string& path, bool h2d) {
  auto* const labels = static_cast<std::byte*>(stream.label_storage(0).data());
  const auto label_capacity = stream.label_storage(0).capacity_bytes();
  REQUIRE(label_capacity >= maximum_batch * source.header().max_label_bytes);
- CHECK(label_capacity < maximum_batch * COMPILED_LABEL_CAPACITY);
+ CHECK(label_capacity < maximum_batch * mmltk::backend::data::detail::CompiledLabelWorkspace::initial_capacity);
  std::memset(labels, 0x5a, 2U * source.header().max_label_bytes);
  const std::array reads{CompiledImageRead{13U, 0U}, CompiledImageRead{1U, stride}};
  const auto caller_policy = capture_execution_policy_snapshot();
@@ -1701,7 +1702,7 @@ TEST_CASE("compiled opening trusts recorded sample metadata and payloads", "[bac
  if (bad == "label span") ++images[1].label_bytes;
  auto header = make_file_header({2, 4, 4, 3, 1, 4U * 4U * 3U * sizeof(float)}, names, layout);
  if (bad == "extent") ++header.total_file_size;
- if (bad == "oversized maximum") header.max_label_bytes = COMPILED_LABEL_LIMIT + 8;
+ if (bad == "oversized maximum") header.max_label_bytes = 500008;
  if (bad == "undersized maximum") header.max_label_bytes -= 8;
  if (bad == "unaligned maximum") ++header.max_label_bytes;
  if (bad == "population") --header.num_images;
@@ -1714,7 +1715,7 @@ TEST_CASE("compiled opening trusts recorded sample metadata and payloads", "[bac
  file.pwrite_all(&labels[1], sizeof(PackedInstance), images[1].label_offset);
  file.pwrite_all(runs.data(), runs.size() * sizeof(RLEPair), images[0].label_offset + annotation_layout(1, runs.size()).run_offset);
  if (bad != "none" && bad != "incomplete ordinal") {
-  const bool invalid_layout = bad == "extent" || bad == "oversized maximum" || bad == "unaligned maximum";
+  const bool invalid_layout = bad == "extent" || bad == "unaligned maximum";
   if (invalid_layout)
    CHECK_THROWS(CompiledDataset::open(path, CompiledDataset::AccessPattern::Random, options));
   else {
@@ -2061,7 +2062,7 @@ TEST_CASE("compiled keypoint catalogs and contiguous payloads survive resize and
  auto payload = std::vector<std::byte>(source.label_payload(1).begin(), source.label_payload(1).end());
  const auto entry = source.image_entry(1);
  CHECK_THROWS(annotation_view(entry, std::span{payload}.first(payload.size() - 1)));
- const auto layout = annotation_layout(entry.num_instances, entry.num_runs, COMPILED_LABEL_LIMIT, annotations.joints.size());
+ const auto layout = annotation_layout(entry.num_instances, entry.num_runs, annotations.joints.size());
  const auto corrupt = GENERATE(0, 1, 2, 3, 4, 5, 6, 7);
  if (corrupt == 0) {
   PackedJointHeader header{1, UINT32_MAX};

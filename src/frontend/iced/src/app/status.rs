@@ -42,11 +42,21 @@ impl App {
                     self.status.select_detail(id, action);
                 }
             }
-            StatusMessage::Activate(Control::Copy(id), _) => {
-                if let Some((token, payload)) = notices.begin_copy(id) {
-                    self.status.focus = Some(Control::Copy(id));
+            StatusMessage::Activate(Control::Copy(id), _) | StatusMessage::CopyDetail(id) => {
+                let detail_only = matches!(message, StatusMessage::CopyDetail(_));
+                if let Some((token, mut payload)) = notices.begin_copy(id) {
+                    let control = if detail_only {
+                        let Some(detail) = self.status.copy_detail(id) else {
+                            return Task::none();
+                        };
+                        payload = detail;
+                        Control::Detail(id)
+                    } else {
+                        Control::Copy(id)
+                    };
+                    self.status.focus = Some(control);
                     return Task::batch([
-                        iced::widget::operation::focus(Control::Copy(id).id()),
+                        iced::widget::operation::focus(control.id()),
                         iced::clipboard::write(payload).map(move |result| {
                             Message::Status(StatusMessage::CopyResolved { token, result })
                         }),

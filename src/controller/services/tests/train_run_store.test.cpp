@@ -292,6 +292,7 @@ TEST_CASE("legacy history reopens and appends with owned request migration", "[g
   legacy = nlohmann::json::parse(input);
  }
  legacy.erase("encoder_pretraining");
+ legacy["configuration"]["validation_loss"] = true;
  legacy["configuration"].erase("from_scratch");
  legacy["configuration"].erase("encoder_weights_path");
  const auto write = [&](const auto& document) { std::ofstream(root.path() / "run.json", std::ios::trunc) << document.dump(); };
@@ -303,9 +304,11 @@ TEST_CASE("legacy history reopens and appends with owned request migration", "[g
   while (std::getline(history, line)) {
    auto record = nlohmann::json::parse(line);
    if (record.contains("attempt_configuration") && !record["attempt_configuration"].is_null()) {
+    record["attempt_configuration"]["validation_loss"] = false;
     record["attempt_configuration"].erase("from_scratch");
     record["attempt_configuration"].erase("encoder_weights_path");
    }
+   if (record["role"] == "Terminal") record["progress"]["val_loss"] = 2.75;
    records.push_back(std::move(record));
   }
  }
@@ -323,7 +326,24 @@ TEST_CASE("legacy history reopens and appends with owned request migration", "[g
  REQUIRE(page.records.size() == records.size());
  REQUIRE(page.records.front().attempt_configuration);
  CHECK_FALSE(page.records.front().attempt_configuration->from_scratch);
- for (const auto* name : {"from_scratch", "encoder_weights_path"}) {
+ REQUIRE(page.records.back().progress.val_loss == 2.75);
+ // progress.json and results.json use the same envelope. Starting contains a
+ // saved configuration; terminal history can contain a recorded loss.
+ for (const auto* name : {"progress.json", "results.json"}) {
+  std::ifstream input(root.path() / name);
+  auto document = nlohmann::json::parse(input);
+  for (const auto& record : records) {
+   document["record"] = record;
+   const auto decoded = r::decode_training_progress_document_json(document.dump());
+   REQUIRE(decoded);
+   CHECK(decoded->record == r::decode_training_record_json(record.dump()));
+  }
+  document["record"] = records.front();
+  document["record"]["attempt_configuration"]["validation_loss"] = 1;
+  CHECK_THROWS(r::decode_training_progress_document_json(document.dump()));
+  CHECK_THROWS(r::decode_training_record_json(document["record"].dump()));
+ }
+ for (const auto* name : {"from_scratch", "encoder_weights_path", "validation_loss"}) {
   auto malformed = legacy;
   malformed["configuration"][name] = nullptr;
   write(malformed);

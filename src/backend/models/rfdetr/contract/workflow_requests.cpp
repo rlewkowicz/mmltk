@@ -94,6 +94,10 @@ std::string encode_train_request_json(const TrainRequest& request) {
 }
 void migrate_train_request_record(nlohmann::json& record) {
  if (!record.is_object()) throw std::invalid_argument("training request must be an object");
+ if (const auto legacy = record.find("validation_loss"); legacy != record.end()) {
+  if (!legacy->is_boolean()) throw std::invalid_argument("historical validation_loss must be boolean");
+  record.erase(legacy);
+ }
  if (const auto legacy = record.find("amp"); legacy != record.end()) {
   if (!record.contains("precision")) record["precision"] = legacy->get<bool>() ? "Float16" : "Float32";
   record.erase("amp");

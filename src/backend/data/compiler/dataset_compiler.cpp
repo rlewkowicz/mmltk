@@ -234,7 +234,8 @@ void DatasetCompiler::compile(const DatasetCompilePlan& plan, const size_t split
  auto& fd = staged.file();
  detail::CompiledSlotStorage storage(staged, layout);
  constexpr std::array classes{detail::CompileWorkClass::Extraction, detail::CompileWorkClass::Annotations, detail::CompileWorkClass::Pixels, detail::CompileWorkClass::Output};
- const auto label_window = compiler_internal::DirectoryLabels::resources(2048, compiler_internal::directory_line_window, effective_config.max_label_bytes, class_catalog.has_keypoints()).bytes;
+ const auto label_window =
+  compiler_internal::DirectoryLabels::resources(2048, compiler_internal::directory_line_window, detail::CompiledLabelWorkspace::initial_capacity, class_catalog.has_keypoints()).bytes;
  detail::CompileExecutionLimits limits;
  limits.workspace_plan = std::make_shared<detail::CompileWorkspacePlan>(
   detail::compile_workspace_plan(static_cast<std::size_t>(configured_workers), {width, height, effective_config.resize_mode, effective_config.perceptual_downscale, effective_config.resize_method},

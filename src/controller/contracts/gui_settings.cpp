@@ -368,7 +368,6 @@ constexpr auto train_training_fields = [](auto& state, const auto& visit) {
  visit("clip_max_norm", request.clip_max_norm);
  visit("ema_decay", request.ema_decay);
  visit("use_ema", request.use_ema);
- visit("validation_loss", request.validation_loss);
  visit("validation_profile", request.validation_profile);
  visit("precision", request.precision);
  visit("freeze_encoder", request.freeze_encoder);

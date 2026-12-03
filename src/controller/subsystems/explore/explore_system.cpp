@@ -447,20 +447,19 @@ public:
    desired.mode = ExploreMode::Gallery;
   });
  }
- [[nodiscard]] ExploreSnapshot StartExport() {
+ [[nodiscard]] ExploreExportState StartExport() {
   std::scoped_lock transaction(desired_admission_mutex_);
   const auto output = settings_system_.explore_settings_candidate().output;
   const auto root = contracts::workflow_output_root(output, contracts::FeatureId::Explore);
   if (root.empty()) throw contracts::InvalidIntentError("select an Explore export output directory");
-  ExploreSnapshot admitted;
+  ExploreExportState admitted;
   {
    std::scoped_lock finalization(open_finalization_mutex_);
    std::scoped_lock lock(mutex_);
    RequireReady();
    // Viewport, navigation and augmentation work cannot change this immutable
    // selection. Only pending annotation choices can invalidate its export policy.
-   if (shutting_down_ || export_stop_.stop_possible() || (desired_ && desired_->snapshot.overlay != state_.overlay))
-    throw contracts::BusyError("Explore export or annotation choices are pending");
+   if (shutting_down_ || export_stop_.stop_possible() || (desired_ && desired_->snapshot.overlay != state_.overlay)) throw contracts::BusyError("Explore export or annotation choices are pending");
    if (!committed_selection_.dataset || !committed_selection_.order) throw contracts::UnavailableError("Explore has no committed export source");
    const auto& overlay = state_.overlay;
    if (overlay.class_selection.mode == ExploreClassSelectionMode::None || !(overlay.show_boxes || overlay.show_masks || overlay.show_keypoints))
@@ -473,15 +472,15 @@ public:
                                                                              : "train",
     .root = root,
    };
+   if (export_placement_) job.placement.emplace(common::system::ExecutionPlacement{.numa_node = export_placement_->numa_node, .cpus = export_placement_->cpu_affinity});
    job.result.status = ExploreExportStatus::Failed;
    job.result.failure = "Explore dataset export failed";
    for (auto id : overlay.class_selection.classes) job.options.visible_classes.at(id) = true;
    ExploreExportState running{};
+   running.revision = common::types::advance_monotonic_identity(state_.dataset_export.revision);
    running.status = ExploreExportStatus::Running;
    running.total = state_.order.matching_count;
-   admitted = state_;
-   admitted.dataset_export = running;
-   admitted.revision = common::types::advance_monotonic_identity(state_.revision);
+   admitted = running;
    std::list<direct::LocalRun> candidate(1);
    auto& run = candidate.front();
    run.Start({
@@ -490,7 +489,6 @@ public:
      [&] noexcept {
     export_stop_ = run.CurrentStopSource();
     state_.dataset_export = std::move(running);
-    state_.revision = admitted.revision;
     export_workers_.splice(export_workers_.end(), candidate);
    },
     .work = [this, job = std::move(job)](std::stop_token stop) mutable -> direct::LocalRun::Notification {
@@ -501,11 +499,11 @@ public:
   }
   return admitted;
  }
- [[nodiscard]] ExploreSnapshot CancelExport() {
+ [[nodiscard]] ExploreExportState CancelExport() {
   std::scoped_lock finalization(open_finalization_mutex_);
   std::scoped_lock lock(mutex_);
   CancelExportLocked();
-  return state_;
+  return state_.dataset_export;
  }
  [[nodiscard]] ExploreSnapshot Stop() noexcept {
   std::unique_lock transaction(desired_admission_mutex_);
@@ -624,13 +622,14 @@ private:
   explore::ExploreExportOptions options;
   std::string_view split;
   std::filesystem::path root;
+  std::optional<common::system::ExecutionPlacement> placement{};
   ExploreExportState result{};
  };
  static_assert(std::is_nothrow_move_constructible_v<ExportJob>);
  void CancelExportLocked() {
   if (!publishing_export_ && export_stop_.request_stop()) {
    state_.dataset_export.status = ExploreExportStatus::Cancelling;
-   AdvanceRevision();
+   state_.dataset_export.revision = common::types::advance_monotonic_identity(state_.dataset_export.revision);
   }
  }
  // An observer may still be inside the previous run. Reap delivered runs
@@ -649,16 +648,17 @@ private:
  void UpdateExport(Update update) noexcept {
   static_assert(std::is_nothrow_invocable_v<Update>);
   try {
-   std::optional<ExploreSnapshot> changed;
+   std::optional<ExploreExportState> changed;
    {
     std::scoped_lock finalization(open_finalization_mutex_);
     std::scoped_lock lock(mutex_);
+    const auto revision = common::types::advance_monotonic_identity(state_.dataset_export.revision);
     update();
-    AdvanceRevision();
+    state_.dataset_export.revision = revision;
     if (!events_) return;
-    changed.emplace(state_);
+    changed.emplace(state_.dataset_export);
    }
-   Publish(ExploreChanged{std::move(*changed)});
+   Publish(ExploreExportChanged{std::move(*changed)});
   } catch (...) {
    // Custody and logical state are settled before composing an outward event.
   }
@@ -676,14 +676,13 @@ private:
     if (result.dataset_path.size() > frameworks::reflection::kMaximumPathBytes) throw std::invalid_argument("Explore export dataset path is too long");
     published = explore::export_compiled_selection(job.selection, job.options, job.split, destination, stop, [&](explore::ExploreExportProgress progress) {
      static_cast<explore::ExploreExportProgress&>(result) = progress;
-     if (progress.processed == 1 || progress.processed % std::max(1U, result.total / 100U) == 0)
-      UpdateExport([&] noexcept { static_cast<explore::ExploreExportProgress&>(state_.dataset_export) = progress; });
+     UpdateExport([&] noexcept { static_cast<explore::ExploreExportProgress&>(state_.dataset_export) = progress; });
     }, [&] {
      std::scoped_lock lock(mutex_);
      if (stop.stop_requested()) return false;
      publishing_export_ = true;
      return true;
-    });
+    }, job.placement ? &*job.placement : nullptr);
    }
    result.status = published ? ExploreExportStatus::Succeeded : stop.stop_requested() ? ExploreExportStatus::Cancelled : ExploreExportStatus::Empty;
    result.failure.clear();
@@ -1810,9 +1809,9 @@ ExploreSnapshot ExploreSystem::CloseDetail() {
  // CLEANUP-IGNORE: Explore facade forwarding preserves its domain-specific CloseDetail endpoint.
  return impl_->CloseDetail();
 }
-ExploreSnapshot ExploreSystem::StartExport() { return impl_->StartExport(); }
+ExploreExportState ExploreSystem::StartExport() { return impl_->StartExport(); }
 VisualSourceObservation ExploreSystem::ObserveSource() const { return impl_->ObserveSource(); }
-ExploreSnapshot ExploreSystem::CancelExport() { return impl_->CancelExport(); }
+ExploreExportState ExploreSystem::CancelExport() { return impl_->CancelExport(); }
 ExploreSnapshot ExploreSystem::Stop() noexcept {
  // CLEANUP-IGNORE: Explore facade forwarding preserves its typed cancellation snapshot.
  return impl_->Stop();

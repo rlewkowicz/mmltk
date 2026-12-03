@@ -32,6 +32,7 @@ RUN apt-get update \
         libgl1 \
         libgfortran5 \
         libgtk-3-0t64 \
+        libcanberra-gtk3-module packagekit-gtk3-module \
         libssl3t64 \
         libturbojpeg \
         libdbus-1-3 \

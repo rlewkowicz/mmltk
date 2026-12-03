@@ -1,7 +1,15 @@
 use crate::fluent_theme::Element;
 use crate::view::shared::status_text;
 use iced::Fill;
-use iced::widget::{column, progress_bar};
+use iced::widget::{column, container, progress_bar};
+
+pub fn bar<Message: 'static>(fraction: f32, id: Option<&'static str>) -> Element<'static, Message> {
+    let mut bar = container(progress_bar(0.0..=1.0, fraction.clamp(0.0, 1.0)));
+    if let Some(id) = id {
+        bar = bar.id(id);
+    }
+    bar.into()
+}
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum Presentation {
@@ -132,10 +140,7 @@ fn facts<Message: 'static>(
     } else {
         content
             .push(status_text(format!("{completed} / {total}")).size(12))
-            .push(progress_bar(
-                0.0..=total as f32,
-                completed.min(total) as f32,
-            ))
+            .push(bar((completed.min(total) as f64 / total as f64) as f32, None))
     };
     content.into()
 }

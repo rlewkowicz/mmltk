@@ -115,6 +115,14 @@ void test_current_continuation_required_fields() {
  auto input = weights_only_fixture();
  REQUIRE_FALSE(r::detail::read_training_continuation(input).has_value());
 }
+torch::Tensor saved_request_bytes(const nlohmann::json& document) {
+ namespace serial = mmltk::frameworks::serialization;
+ constexpr auto limit = serial::reflected_maximum_cbor_bytes<r::TrainRequest>();
+ const auto bytes = serial::json_to_cbor(document.dump(), {.max_bytes = 6U * limit, .max_items = 4096, .max_depth = 32});
+ auto tensor = torch::empty({static_cast<int64_t>(bytes.size())}, torch::kUInt8);
+ std::memcpy(tensor.data_ptr(), bytes.data(), bytes.size());
+ return tensor;
+}
 template <class Value>
 auto corrupted_continuation(const std::string& key, Value value) {
  auto source = continuation_fixture(saved_request());
@@ -279,10 +287,23 @@ TEST_CASE("saved requests normalize strided bytes while nested continuation reco
  }
  constexpr auto capacity = mmltk::frameworks::serialization::reflected_maximum_cbor_bytes<r::TrainRequest>();
  for (const auto& invalid :
-  {torch::empty({0}, torch::kUInt8), torch::zeros({1, 1}, torch::kUInt8), torch::zeros({1}, torch::kFloat32), torch::zeros({static_cast<int64_t>(capacity + 1)}, torch::kUInt8)}) {
+  {torch::empty({0}, torch::kUInt8), torch::zeros({1, 1}, torch::kUInt8), torch::zeros({1}, torch::kFloat32), torch::zeros({static_cast<int64_t>(capacity + sizeof("validation_loss") + 2U)}, torch::kUInt8)}) {
   auto input = corrupted_continuation("training_configuration_cbor", invalid);
   REQUIRE_THROWS_WITH(r::detail::read_training_configuration(input), "invalid checkpoint training configuration");
  }
+ // Inside the historical raw allowance an oversized field must still fail
+ // current typed admission after its valid retired boolean is consumed.
+ auto oversized = nlohmann::json::parse(r::encode_train_request_json(request));
+ oversized["validation_loss"] = true;
+ oversized["output_dir"] = std::string(capacity, 'p');
+ const auto initial_bytes = static_cast<std::size_t>(saved_request_bytes(oversized).numel());
+ constexpr auto historical_capacity = capacity + sizeof("validation_loss") + 1U;
+ oversized["output_dir"].get_ref<std::string&>().resize(capacity - (initial_bytes - historical_capacity));
+ auto near_bound = saved_request_bytes(oversized);
+ REQUIRE(static_cast<std::size_t>(near_bound.numel()) > capacity);
+ REQUIRE(static_cast<std::size_t>(near_bound.numel()) <= historical_capacity);
+ auto too_long = corrupted_continuation("training_configuration_cbor", near_bound);
+ REQUIRE_THROWS_WITH(r::detail::read_training_configuration(too_long), "invalid checkpoint training configuration values");
  auto malformed = corrupted_continuation("training_configuration_cbor", torch::full({1}, 255, torch::kUInt8));
  REQUIRE_THROWS(r::detail::read_training_configuration(malformed));
 }
@@ -422,7 +443,16 @@ TEST_CASE("Resolved current Resume preserves recipe optimizer EMA and an unfinis
  built.optimizer.save(optimizer_archive, readback, state.entries().size() + 1);
  archive.write("optimizer", optimizer_archive);
  readback.Complete();
- r::detail::publish_native_checkpoint_archive(archive, path);
+ SECTION("current configuration") { r::detail::publish_native_checkpoint_archive(archive, path); }
+ SECTION("historical loss-enabled configuration") {
+  auto current = r::testsupport::checkpoint_input(archive);
+  torch::serialize::OutputArchive historical;
+  r::testsupport::copy_checkpoint_archive(current, historical, "training_configuration_cbor");
+  auto document = nlohmann::json::parse(r::encode_train_request_json(request));
+  document["validation_loss"] = true;
+  historical.write("training_configuration_cbor", saved_request_bytes(document));
+  r::detail::publish_native_checkpoint_archive(historical, path);
+ }
  auto admitted = r::resolve_model_state(path, {}, 0);
  auto active = request;
  active.resume_path = path;
@@ -916,7 +946,7 @@ TEST_CASE("PE Base and keypoint sessions retain shared independent and averaged 
      request.precision = mmltk::backend::models::rfdetr::ComputePrecision::Float32;
      request.fused_optimizer = request.progress_bar = false;
      request.use_ema = true;
-     request.validation_loss = true;
+
      request.freeze_encoder = true;
      request.lane_configuration.mode = mode;
      r::resize_training_models(request.lane_configuration, mode == r::TrainLaneMode::SharedGradients ? 1 : 2, request.recipe, request.seed);
@@ -924,6 +954,15 @@ TEST_CASE("PE Base and keypoint sessions retain shared independent and averaged 
      const auto initial = r::run_training(request);
      REQUIRE(initial.selected);
      REQUIRE(initial.test_summary);
+     if (mode == r::TrainLaneMode::SharedGradients) {
+      auto manifest = nlohmann::json::parse(std::ifstream(initial.checkpoint_path));
+      REQUIRE(manifest["format_version"] == 1);
+      manifest["request"]["validation_loss"] = true;
+      std::ofstream(initial.checkpoint_path, std::ios::trunc) << manifest.dump();
+      const auto inspected = r::inspect_training_checkpoint(initial.checkpoint_path).checkpoint();
+      REQUIRE(inspected.resumable);
+      CHECK(inspected.configuration == r::reusable_train_request(request));
+     }
      request.resume_path = initial.checkpoint_path;
      request.weights_path.clear();
      request.epochs = 2;
@@ -944,22 +983,29 @@ TEST_CASE("PE Base and keypoint sessions retain shared independent and averaged 
     }
   }
 }
-TEST_CASE("legacy checkpoint requests migrate only absent encoder launch fields", "[rfdetr][training][continuation][encoder_pretraining]") {
- namespace serial = mmltk::frameworks::serialization;
+TEST_CASE("legacy checkpoint requests migrate encoder launch fields and the retired validation loss flag", "[rfdetr][training][continuation][encoder_pretraining]") {
  auto request = saved_request();
  auto legacy = nlohmann::json::parse(r::encode_train_request_json(request));
  legacy.erase("from_scratch");
  legacy.erase("encoder_weights_path");
  const auto read = [&](const nlohmann::json& document) {
-  const auto bytes = serial::json_to_cbor(document.dump(), {.max_bytes = r::kMaximumTrainRequestJsonBytes, .max_items = 4096, .max_depth = 32});
-  auto tensor = torch::empty({static_cast<int64_t>(bytes.size())}, torch::kUInt8);
-  std::memcpy(tensor.data_ptr(), bytes.data(), bytes.size());
   torch::serialize::OutputArchive output;
-  output.write("training_configuration_cbor", tensor);
+  output.write("training_configuration_cbor", saved_request_bytes(document));
   auto input = r::testsupport::checkpoint_input(output);
   return r::detail::read_training_configuration(input);
  };
  CHECK(read(legacy) == request);
+ for (const bool enabled : {false, true}) {
+  legacy["validation_loss"] = enabled;
+  CHECK(read(legacy) == request);
+  CHECK(r::decode_train_request_json(legacy.dump()) == request);
+ }
+ for (const auto& malformed : {nlohmann::json(nullptr), nlohmann::json(1), nlohmann::json("true")}) {
+  auto invalid = legacy;
+  invalid["validation_loss"] = malformed;
+  CHECK_THROWS(read(invalid));
+  CHECK_THROWS(r::decode_train_request_json(invalid.dump()));
+ }
  for (const auto* name : {"from_scratch", "encoder_weights_path"}) {
   auto partially_current = nlohmann::json::parse(r::encode_train_request_json(request));
   partially_current.erase(name);

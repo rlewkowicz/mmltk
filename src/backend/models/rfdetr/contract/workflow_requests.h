@@ -192,7 +192,6 @@ struct TrainRequest : mmltk::backend::data::DataLoadingOptions, TrainHyperparame
  MMLTK_MINIMUM(int, 0) int disable_augmentation_last_epochs = 0;
  GpuAugmentationConfig gpu_augmentation;
  TrainingSupervisionConfig training_supervision;
- bool validation_loss = false;
  bool validation_profile = false;
  bool progress_bar = true;
  bool distributed_worker = false;
