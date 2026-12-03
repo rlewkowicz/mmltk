@@ -27,6 +27,8 @@
 #include "src/backend/ml/cuda/torch_cuda_utils.h"
 #include "src/backend/ml/cuda/tensor_readback.h"
 #include <ATen/cuda/CUDAEvent.h>
+#include <ATen/cuda/CUDAGeneratorImpl.h>
+#include <ATen/CPUGeneratorImpl.h>
 #include <ATen/Context.h>
 #include <torch/csrc/autograd/custom_function.h>
 #include <chrono>
@@ -55,6 +57,8 @@ namespace mmltk::backend::models::rfdetr::testsupport {
 namespace tc = mmltk::backend::ml::cuda;
 struct TrainingPreparationTestAccess final {
  static TrainingLanes& lanes(TrainingModel& model) { return model.test_lanes(); }
+ static NativeRfDetrModel& model(TrainingLanes& lanes, std::size_t lane) { return lanes.test_model(lane); }
+ static void before_count(TrainingLanes& lanes, std::function<void(std::size_t)> observer) { lanes.before_count_publication_ = std::move(observer); }
  static void observe(TrainingLanes& lanes, TrainingLanes::PreparationObserver observer) { lanes.preparation_completed_ = std::move(observer); }
 };
 DistributedContext TrainingDistributedTestAccess::backend(c10::intrusive_ptr<c10d::Backend> value, int rank, int device) { return DistributedContext::from_backend(rank, 2, device, std::move(value)); }
@@ -1409,7 +1413,7 @@ void equal_training_state(const std::vector<NormalizedModelStateEntry>& actual, 
   require(actual[i].name == expected[i].name, "prepared training parameter identity differs");
   require(actual[i].tensor.scalar_type() == expected[i].tensor.scalar_type() && actual[i].tensor.sizes() == expected[i].tensor.sizes(), "prepared training parameter type or shape differs");
   if (torch::equal(actual[i].tensor, expected[i].tensor)) continue;
-  if (actual[i].tensor.scalar_type() == torch::kFloat32 && torch::allclose(actual[i].tensor, expected[i].tensor, kPreparationRelativeRoundoff, absolute_roundoff)) continue;
+  if (absolute_roundoff > 0 && actual[i].tensor.scalar_type() == torch::kFloat32 && torch::allclose(actual[i].tensor, expected[i].tensor, kPreparationRelativeRoundoff, absolute_roundoff)) continue;
   std::ostringstream message;
   message.precision(17);
   message << transition << " changed the parameter trajectory beyond Float32 rounding: " << actual[i].name
@@ -1418,7 +1422,8 @@ void equal_training_state(const std::vector<NormalizedModelStateEntry>& actual, 
  }
 }
 }  // namespace
-void exercise_prepared_training(const DistributedContext& distributed, int device, std::string_view preset) {
+void exercise_prepared_training(const DistributedContext& distributed, int device, std::string_view preset, bool grouped) {
+ const int lanes_per_attempt = grouped ? 2 : 1;
  namespace data = mmltk::backend::data;
  const auto* diagnostic = std::getenv("MMLTK_TEST_TRAINING_PREPARATION_TRACE");
  const bool tracing = diagnostic && std::string_view(diagnostic) == "1";
@@ -1451,18 +1456,19 @@ void exercise_prepared_training(const DistributedContext& distributed, int devic
   auto config = native_config_from_preset(preset.empty() ? model_presets().front() : *find_preset_catalog_entry(preset));
   config.resolution = preset.empty() ? 64 : config.patch_size * config.num_windows * 2;
   fixture.width = fixture.height = config.resolution;
-  fixture.num_images = static_cast<int>(4 * batches[batch_case] + 1);
+  fixture.num_images = static_cast<int>(4 * lanes_per_attempt * batches[batch_case] + 1);
   fixture.background_images = 0;
   fixture.pixel_evidence = true;
   data::testsupport::create_compiled_fixture(fixture, config.has_keypoints());
-  auto runtime_config = resolve_runtime_config(4, 1, 2, {}, device);
+  const int prefetch = grouped ? 1 : 2;
+  auto runtime_config = resolve_runtime_config(4, lanes_per_attempt, prefetch, {}, device);
   RuntimeContext runtime(runtime_config, ObjectiveWorkspaces::Required);
   ScopedRuntimeContext runtime_scope(&runtime);
-  auto workers = std::make_shared<mmltk::common::concurrency::WorkerPool>(1, runtime.lane_cpus(), "preparefixture", 0, &runtime.execution().placement, false);
+  auto workers = std::make_shared<mmltk::common::concurrency::WorkerPool>(lanes_per_attempt, runtime.lane_cpus(), "preparefixture", 0, &runtime.execution().placement, false);
   data::DatasetLoader::Config loader_config;
   loader_config.compiled_path = data::testsupport::compiled_bin_path(fixture);
   loader_config.batch_size = std::max<std::uint64_t>(1, training_rank_slice(batches[batch_case], distributed.rank, distributed.world_size).count);
-  loader_config.prefetch_factor = 2;
+  loader_config.prefetch_factor = prefetch;
   loader_config.device_id = device;
   loader_config.execution = runtime.execution();
   auto catalog_loader = std::make_unique<data::DatasetLoader>(loader_config);
@@ -1475,7 +1481,8 @@ void exercise_prepared_training(const DistributedContext& distributed, int devic
   request.batch_size = batches[batch_case];
   request.device_id = device;
   request.epochs = 1;
-  request.lanes = request.grad_accum_steps = 1;
+  request.lanes = lanes_per_attempt;
+  request.grad_accum_steps = 1;
   request.compilation_mode = CompilationMode::kNone;
   request.precision = mmltk::backend::models::rfdetr::ComputePrecision::Float32;
   request.fused_optimizer = request.use_ema = false;
@@ -1489,8 +1496,9 @@ void exercise_prepared_training(const DistributedContext& distributed, int devic
   TrainingDataPlan plan(*catalog_loader, request);
   const auto draws = plan.epoch(0, 0);
   const auto slice = plan.rank_slice(distributed.rank, distributed.world_size);
-  const auto initial_draws = *draws.schedule;
-  const auto annotations = catalog_loader->describe_batch(*draws.schedule, 0, request.batch_size, slice.begin, slice.count);
+  const auto initial_draws = *draws->schedule;
+  const auto attempt_images = request.batch_size * lanes_per_attempt;
+  const auto annotations = catalog_loader->describe_batch(*draws->schedule, 0, request.batch_size, slice.begin, slice.count);
   require(!annotations.owner && !annotations.device_images && annotations.image_custody.expired(), "annotation preparation fabricated a raw-image lease");
   config.num_classes = static_cast<int>(catalog_loader->num_classes()) + 1;
   config.num_queries = config.num_select = config.has_keypoints() ? 4 : 2;
@@ -1505,27 +1513,32 @@ void exercise_prepared_training(const DistributedContext& distributed, int devic
   populate_default_detection_weights(detection);
   std::shared_ptr<PreparedUploadSignal> signal;
   std::atomic<std::size_t> failures{0};
+  TrainingPrecision precision;
+  std::atomic<bool> inject_overflow{false};
   const auto construct = [&](const std::filesystem::path& resume = {}, PreparedBackwardGate** backward_gate = nullptr) {
    trace("construct");
    torch::manual_seed(719);
    auto native = std::make_shared<NativeRfDetrModel>(config, native_training_class_layout(*catalog_loader->class_catalog()));
    native->initialize_training_supervision(request.seed);
    native->to(tc::cuda_device(device));
-   // Exercise the production CUDA attention path for preparation and Resume.
-   if (backward_gate) {
-    // Register before TrainingModel's reducer hooks. The first projector's
-    // convolution produces a late gradient, whose real reducer copy must stay
-    // behind the hold without filling CUDA's queue with the remaining graph.
-    static_cast<void>(native->named_parameters(true)["backbone.0.projector.stages.0.0.cv1.conv.weight"].register_hook([backward_gate, &trace](const torch::Tensor& gradient) {
+   const auto install_backward_hold = [&](NativeRfDetrModel& model) {
+    // The first projector produces a late convolution gradient. The gate holds
+    // real device work while the worker remains free to submit the next input.
+    static_cast<void>(model.named_parameters(true)["backbone.0.projector.stages.0.0.cv1.conv.weight"].register_hook([backward_gate, &trace](const torch::Tensor& gradient) {
      if (!*backward_gate) return gradient;
      trace("backward_hold_begin", 2);
      auto retained = (*backward_gate)->hold(gradient);
      trace("backward_hold_enqueued", 2);
      return retained;
     }));
-   }
+   };
+   if (backward_gate && !grouped) install_backward_hold(*native);
+   if (precision.autocast_dtype == at::kHalf)
+    static_cast<void>(native->named_parameters(true)["backbone.0.projector.stages.0.0.cv1.conv.weight"].register_hook([&](const torch::Tensor& gradient) {
+     return inject_overflow.load() ? torch::full_like(gradient, std::numeric_limits<double>::infinity()) : gradient;
+    }));
    auto owner = std::make_unique<TrainingModel>(
-    request, 0, runtime, std::make_unique<data::DatasetLoader>(loader_config), native, plan, distributed, TrainingPrecision{}, detection, [&](std::uint64_t, std::exception_ptr error) {
+    request, 0, runtime, std::make_unique<data::DatasetLoader>(loader_config), native, plan, draws, distributed, precision, detection, [&](std::uint64_t, std::exception_ptr error) {
     ++failures;
     if (signal) signal->fail(error);
    });
@@ -1533,11 +1546,16 @@ void exercise_prepared_training(const DistributedContext& distributed, int devic
     auto state = decode_model_state(resume);
     const auto saved = detail::read_training_continuation(*state.admitted_archive());
     require(saved.has_value(), "prepared training checkpoint lost continuation");
-    owner->stage_resume(state, *saved);
+    owner->stage_resume(state, *saved, draws);
     owner->commit_resume();
    }
    owner->start(workers);
-   owner->begin_epoch(0, plan.epoch(0, 0));
+   if (backward_gate && grouped && slice.count) {
+    auto& lanes = TrainingPreparationTestAccess::lanes(*owner);
+    require(lanes.gradient_leaves().size() == 2, "grouped preparation requires two physical lanes");
+    install_backward_hold(TrainingPreparationTestAccess::model(lanes, 0));
+   }
+   owner->begin_epoch(draws);
    trace("constructed");
    return owner;
   };
@@ -1551,18 +1569,23 @@ void exercise_prepared_training(const DistributedContext& distributed, int devic
   };
   std::vector<TrainingScheduleState> clocks;
   std::vector<double> losses;
+  const auto rng_state = [&] {
+   return std::pair{at::detail::getDefaultCPUGenerator().get_state(), at::cuda::detail::getDefaultCUDAGenerator(device).get_state()};
+  };
+  std::vector<std::pair<torch::Tensor, torch::Tensor>> random;
   detail::TrainingContinuationValues admitted;
   std::vector<NormalizedModelStateEntry> expected;
   {
    auto immediate = construct();
    while (!immediate->exhausted()) {
     trace("immediate_attempt_begin", clocks.size());
-    require(immediate->attempt() == request.batch_size, "immediate training skipped a finite update");
+    require(immediate->attempt() == attempt_images, "immediate training skipped a finite update");
     trace("immediate_attempt_completed", clocks.size());
     // Exercise normal admission with the very same owner, seed, and schedule.
     // Discarding ephemeral work changes neither RNG nor saved donor history.
     TrainingPreparationTestAccess::lanes(*immediate).discard_prepared();
     clocks.push_back(immediate->schedule());
+    random.push_back(rng_state());
     losses.push_back(immediate->progress(TrainingPhase::Train).step_loss);
     if (clocks.size() == 3) admitted = save(*immediate, root.path() / "immediate.pt");
    }
@@ -1589,7 +1612,7 @@ void exercise_prepared_training(const DistributedContext& distributed, int devic
    // CUDA reductions. This diagnostic never supplies acceptance expectations.
    auto repeated = construct();
    while (!repeated->exhausted()) {
-    require(repeated->attempt() == request.batch_size, "immediate control skipped an update");
+    require(repeated->attempt() == attempt_images, "immediate control skipped an update");
     TrainingPreparationTestAccess::lanes(*repeated).discard_prepared();
    }
    repeated->end_epoch();
@@ -1615,6 +1638,12 @@ void exercise_prepared_training(const DistributedContext& distributed, int devic
      lanes.discard_prepared();
      PreparedBackwardGate gate(device);
      held_backward = &gate;
+     const auto next_draw = (step + 1) * lanes_per_attempt;
+     mmltk::testsupport::TestGate delayed_count("second contribution count");
+     if (grouped)
+      TrainingPreparationTestAccess::before_count(lanes, [receipt = delayed_count.receipt()](std::size_t lane) {
+       if (lane == 1) receipt.ArriveAndWait();
+      });
      const mmltk::testsupport::ScopedTestCleanup clear_gate([&] { held_backward = nullptr; });
      signal = std::make_shared<PreparedUploadSignal>();
      auto uploaded = signal->uploaded.get_future();
@@ -1632,7 +1661,7 @@ void exercise_prepared_training(const DistributedContext& distributed, int devic
        trace("future_upload_sync_completed", step);
        require(!gate.armed.load() && !gate.complete.query(), "next targets did not finish uploading during held backward");
        auto identities = targets->all_image_ids.cpu();
-       require(targets->microbatch_key == draws.schedule->microbatch_keys[3], "prepared target draw key differs");
+       require(targets->microbatch_key == draws->schedule->microbatch_keys[next_draw], "prepared target draw key differs");
        if (!signal->delivered.exchange(true)) signal->uploaded.set_value(std::move(identities));
        trace("future_upload_published", step);
        signal->release_worker.acquire();
@@ -1648,21 +1677,23 @@ void exercise_prepared_training(const DistributedContext& distributed, int devic
       return prepared->attempt();
      });
      try {
+      if (grouped) require(delayed_count.WaitEntered(std::chrono::seconds{20}), "second contribution did not hold its count and loader slot");
       const auto identities = mmltk::testsupport::await_test_future(uploaded, "prepared target upload during held backward", std::chrono::seconds{20});
       trace("received_future_upload", step);
       for (std::size_t image = 0; image < slice.count; ++image)
-       require(identities[image].item<std::int64_t>() == draws.schedule->image_indices[3 * request.batch_size + slice.begin + image] + 1,
+       require(identities[image].item<std::int64_t>() == draws->schedule->image_indices[next_draw * request.batch_size + slice.begin + image] + 1,
         "prepared target identities differ from the exact future rank slice");
       TrainingDonorHistory extra(1, request.batch_size);
       bool duplicate_rejected = false;
       try {
-       lanes.prepare_next(extra, draws.schedule, slice, request.seed, 0, distributed.rank, 4, false);
+       lanes.prepare_next(0, extra, draws->schedule, slice, request.seed, 0, distributed.rank, next_draw + 1, false);
       } catch (const std::logic_error&) { duplicate_rejected = true; }
       require(duplicate_rejected, "training admitted a second future preparation");
       trace("backward_release_begin", step);
+      delayed_count.Release();
       gate.release();
       trace("backward_released", step);
-      require(attempt.get() == request.batch_size, "held training update was lost");
+      require(mmltk::testsupport::await_test_future(attempt, "committed update while the next preparation is held", std::chrono::seconds{20}) == attempt_images, "held training update was lost");
       trace("held_attempt_completed", step);
       // The worker is still holding only the completed future preparation.
       // Publication must freeze the admitted trajectory without waiting for it.
@@ -1672,29 +1703,34 @@ void exercise_prepared_training(const DistributedContext& distributed, int devic
       require(saved.data == admitted.data && saved.schedule == admitted.schedule, "speculative preparation entered saved donor or sampler state");
       signal->release_worker.release();
       TrainingPreparationTestAccess::observe(lanes, {});
+      TrainingPreparationTestAccess::before_count(lanes, {});
       workers->wait_idle();
       signal.reset();
      } catch (...) {
       trace("held_attempt_unwinding", step);
+      delayed_count.Release();
       gate.release();
       signal->release_worker.release();
       if (attempt.valid()) try {
         (void)attempt.get();
        } catch (...) {}
       TrainingPreparationTestAccess::observe(lanes, {});
+      TrainingPreparationTestAccess::before_count(lanes, {});
       workers->wait_idle();
       signal.reset();
       throw;
      }
     } else {
      trace("prepared_attempt_begin", step);
-     require(prepared->attempt() == request.batch_size, "prepared training skipped a finite update");
+     require(prepared->attempt() == attempt_images, "prepared training skipped a finite update");
      trace("prepared_attempt_completed", step);
      if (step == 2) {
       const auto saved = save(*prepared, checkpoint);
       require(saved.data == admitted.data && saved.schedule == admitted.schedule, "empty rank preparation changed continuation");
      }
     }
+    const auto [cpu, cuda] = rng_state();
+    require(torch::equal(cpu, random.at(step).first) && torch::equal(cuda, random.at(step).second), "lookahead advanced a global random generator");
     require(prepared->schedule() == clocks.at(step), "lookahead changed the optimizer clock");
     const auto actual_loss = prepared->progress(TrainingPhase::Train).step_loss;
     require(std::isfinite(actual_loss) && std::abs(actual_loss - losses.at(step)) <= kPreparationLossFloor + kPreparationRelativeRoundoff * std::abs(losses.at(step)),
@@ -1708,7 +1744,7 @@ void exercise_prepared_training(const DistributedContext& distributed, int devic
   {
    auto resumed = construct(checkpoint);
    require(resumed->schedule() == admitted.schedule, "Resume restored speculative progress");
-   while (!resumed->exhausted()) require(resumed->attempt() == request.batch_size, "resumed training skipped a finite update");
+   while (!resumed->exhausted()) require(resumed->attempt() == attempt_images, "resumed training skipped a finite update");
    resumed->end_epoch();
    equal_training_state(host_training_state(*resumed), expected, "resume", absolute_roundoff);
   }
@@ -1716,21 +1752,25 @@ void exercise_prepared_training(const DistributedContext& distributed, int devic
   if (!distributed.enabled) {
    TrainingDonorHistory history(1, request.batch_size);
    auto cancelled = construct();
-   require(cancelled->attempt() == request.batch_size, "deferred-failure fixture lost its initial update");
    auto& lanes = TrainingPreparationTestAccess::lanes(*cancelled);
+   TrainingPreparationTestAccess::observe(lanes, [](const PreparedTargets*, std::uintptr_t, std::exception_ptr) { throw std::runtime_error("unadmitted preparation error"); });
+   require(cancelled->attempt() == attempt_images, "deferred-failure fixture lost its initial update");
+   workers->wait_idle();
+   require(failures == 0, "unadmitted preparation error reached the preceding attempt");
+   TrainingPreparationTestAccess::observe(lanes, {});
    const auto prepare_invalid = [&] {
     lanes.discard_prepared();
     const auto before = cancelled->schedule();
-    auto invalid = std::make_shared<data::DatasetIndexSchedule>(*draws.schedule);
+    auto invalid = std::make_shared<data::DatasetIndexSchedule>(*draws->schedule);
     invalid->image_indices[before.consumed_microbatches * request.batch_size] = static_cast<std::uint32_t>(catalog_loader->num_images());
-    lanes.prepare_next(history, invalid, slice, request.seed, 0, 0, before.consumed_microbatches, false);
+    lanes.prepare_next(0, history, invalid, slice, request.seed, 0, 0, before.consumed_microbatches, false);
     workers->wait_idle();
     require(failures == 0 && cancelled->schedule() == before, "future preparation failure cancelled an admitted update");
     return before;
    };
    (void)prepare_invalid();
    lanes.discard_prepared();
-   require(cancelled->attempt() == request.batch_size, "discarded future failure leaked into normal admission");
+   require(cancelled->attempt() == attempt_images, "discarded future failure leaked into normal admission");
    const auto before = prepare_invalid();
    bool original_failure = false;
    try {
@@ -1738,7 +1778,49 @@ void exercise_prepared_training(const DistributedContext& distributed, int devic
    } catch (const std::invalid_argument& error) { original_failure = std::string_view(error.what()) == "scheduled annotation image is outside dataset"; }
    require(original_failure && failures > 0 && cancelled->schedule() == before, "future failure lost its original cause or advanced admission");
   }
-  require(draws.schedule->image_indices == initial_draws.image_indices && draws.schedule->draw_keys == initial_draws.draw_keys && draws.schedule->microbatch_keys == initial_draws.microbatch_keys,
+  if (!distributed.enabled && grouped) {
+   TrainingDonorHistory history(request.lanes, request.batch_size);
+   auto mismatch = construct();
+   auto& lanes = TrainingPreparationTestAccess::lanes(*mismatch);
+   const auto before = mismatch->schedule();
+   lanes.prepare_next(1, history, draws->schedule, slice, request.seed, 0, 0, before.consumed_microbatches, false);
+   bool rejected = false;
+   try {
+    (void)mismatch->attempt();
+   } catch (const std::logic_error& error) { rejected = std::string_view(error.what()) == "prepared training draw differs from admission"; }
+   require(rejected && before == mismatch->schedule(), "training admitted the prospective draw on a different lane");
+  }
+  if (!distributed.enabled && !grouped && preset.empty()) {
+   // Inject a real nonfinite gradient before the reducer hook. A skipped AMP
+   // update still consumes its donors, scheduler position and EMA age. The
+   // prepared successor must use the reduced scale and the unchanged weights.
+   precision.autocast_dtype = at::kHalf;
+   request.precision = ComputePrecision::Float16;
+   request.use_ema = true;
+   std::optional<detail::TrainingContinuationValues> control;
+   std::vector<NormalizedModelStateEntry> control_weights;
+   for (bool carry_preparation : {false, true}) {
+    auto owner = construct();
+    const auto initial = host_training_state(*owner);
+    inject_overflow.store(true);
+    require(owner->attempt() == 0 && owner->schedule().consumed_attempts == 1 && owner->schedule().successful_updates == 0, "AMP overflow advanced the optimizer");
+    equal_training_state(host_training_state(*owner), initial, "overflow skip", 0);
+    inject_overflow.store(false);
+    if (!carry_preparation) TrainingPreparationTestAccess::lanes(*owner).discard_prepared();
+    (void)owner->attempt();
+    const auto saved = save(*owner, root.path() / (carry_preparation ? "prepared-overflow.pt" : "immediate-overflow.pt"));
+    require(saved.ema_completed_updates == 2 && saved.grad_scaler_scale < GradScaler::kInitialScale, "overflow lost the EMA or scaler decision");
+    if (control) {
+     require(saved.data == control->data && saved.schedule == control->schedule && saved.grad_scaler_scale == control->grad_scaler_scale &&
+              saved.grad_scaler_growth_tracker == control->grad_scaler_growth_tracker, "lookahead changed overflow continuation");
+     equal_training_state(host_training_state(*owner), control_weights, "overflow successor", absolute_roundoff);
+    } else {
+     control = saved;
+     control_weights = host_training_state(*owner);
+    }
+   }
+  }
+  require(draws->schedule->image_indices == initial_draws.image_indices && draws->schedule->draw_keys == initial_draws.draw_keys && draws->schedule->microbatch_keys == initial_draws.microbatch_keys,
    "preparation mutated the immutable sampler");
  }
 }

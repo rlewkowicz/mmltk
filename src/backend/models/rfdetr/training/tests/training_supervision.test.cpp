@@ -2912,6 +2912,7 @@ TEST_CASE("Target slots prime independent uploads and protect delayed backward i
 }
 TEST_CASE("Shared training prepares the next draw with exact continuation and live parameter versions", "[rfdetr][training_supervision][cuda]") {
  if (mmltk::testsupport::checked_cuda_device_count() == 0) SKIP("CUDA unavailable; shared training preparation unexecuted");
+ SECTION("grouped contributions with a delayed count and one loader slot") { rfdetr::testsupport::exercise_prepared_training({}, 0, {}, true); }
  for (const std::string_view preset : {"", "rf-detr-femto", "rf-detr-xlarge", "rf-detr-keypoint-preview"}) DYNAMIC_SECTION((preset.empty() ? "default" : preset)) {
    rfdetr::testsupport::exercise_prepared_training({}, 0, preset);
   }

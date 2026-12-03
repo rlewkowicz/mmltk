@@ -40,14 +40,14 @@ struct TrainingContinuation;
 class TrainingModel final {
 public:
  TrainingModel(TrainRequest, std::size_t model_index, RuntimeContext&, std::unique_ptr<mmltk::backend::data::DatasetLoader>, std::shared_ptr<NativeRfDetrModel>, const TrainingDataPlan&,
-  DistributedContext, TrainingPrecision, DetectionConfig, std::function<void(std::uint64_t, std::exception_ptr)> failure);
+  std::shared_ptr<const TrainingEpochDraws>, DistributedContext, TrainingPrecision, DetectionConfig, std::function<void(std::uint64_t, std::exception_ptr)> failure);
  ~TrainingModel();
  TrainingModel(const TrainingModel&) = delete;
  TrainingModel& operator=(const TrainingModel&) = delete;
- void stage_resume(const DecodedNativeModelState&, const detail::TrainingContinuation&);
+ void stage_resume(const DecodedNativeModelState&, const detail::TrainingContinuation&, std::shared_ptr<const TrainingEpochDraws>);
  void commit_resume();
  void start(std::shared_ptr<mmltk::common::concurrency::WorkerPool>);
- void begin_epoch(std::uint64_t epoch, TrainingEpochDraws);
+ void begin_epoch(std::shared_ptr<const TrainingEpochDraws>);
  [[nodiscard]] bool exhausted() const;
  // Returns successful global image count; an overflow consumes the attempt but
  // contributes zero merge weight. Admitted numerical work is complete at the

@@ -281,8 +281,14 @@ TrainRunResult TrainingRuntimeOwner::Impl::run() {
   preparation.Stage(TrainingPreparationStage::Sampling);
   TrainingDataPlan data_plan(train_loader, options, reader_pool.get());
   // Admit every logical model before training publishes or updates any state.
-  auto epoch_draws = data_plan.epoch(0, 0);
-  for (std::size_t model_index = 1; model_index < data_plan.shards().size(); ++model_index) (void)data_plan.epoch(model_index, 0);
+  std::vector<std::shared_ptr<const TrainingEpochDraws>> schedules(data_plan.shards().size());
+  const auto admit_schedule = [&](std::size_t index, std::uint64_t epoch) -> const std::shared_ptr<const TrainingEpochDraws>& {
+   auto& draws = schedules.at(index);
+   if (!draws || draws->epoch != epoch) draws = data_plan.epoch(index, epoch);
+   return draws;
+  };
+  for (std::size_t index = 0; index < schedules.size(); ++index) admit_schedule(index, 0);
+  const auto initial_microbatches = schedules.front()->microbatches;
   std::unique_ptr<mmltk::backend::data::DatasetLoader> val_loader;
   preparation.Stage(TrainingPreparationStage::Dataset);
   if (main_process) { val_loader = std::make_unique<mmltk::backend::data::DatasetLoader>(make_loader_config_for(options.val_compiled_path, val_batch_size, options.prefetch_factor, false)); }
@@ -404,7 +410,7 @@ TrainRunResult TrainingRuntimeOwner::Impl::run() {
   const auto resolved_signature = training_configuration_identity(artifacts.config, artifacts.class_layout, 2);
   const auto admitted_signature = resumed && resumed->manifest().identity_schema == 1 ? training_configuration_identity(artifacts.config, artifacts.class_layout, 1) : resolved_signature;
   agree_training_text(distributed, "resolved-model", resolved_signature);
-  agree_training_text(distributed, "data-plan", std::to_string(data_plan.hash()) + ":" + std::to_string(epoch_draws.microbatches));
+  agree_training_text(distributed, "data-plan", std::to_string(data_plan.hash()) + ":" + std::to_string(initial_microbatches));
   preparation.Stage(TrainingPreparationStage::Model);
   auto common = std::make_shared<NativeRfDetrModel>(artifacts.config, artifacts.class_layout);
   common->initialize_training_supervision(static_cast<std::uint64_t>(options.seed));
@@ -539,9 +545,10 @@ TrainRunResult TrainingRuntimeOwner::Impl::run() {
     native->configure_supervision_timing(SupervisionTimingSetup{mmltk::backend::ml::cuda::cuda_device(options.device_id), admitted_microbatches, mmltk::common::logging::profile_enabled()});
     auto loader_config = make_loader_config_for(options.train_compiled_path, std::max<std::size_t>(1, local_batch_size), options.prefetch_factor, true);
     auto loader = index == 0 ? std::move(admission_loader) : std::make_unique<mmltk::backend::data::DatasetLoader>(loader_config);
-    models.push_back(std::make_unique<TrainingModel>(options, index, train_runtime, std::move(loader), std::move(native), data_plan, distributed, precision, detection, report_failure));
+    models.push_back(std::make_unique<TrainingModel>(options, index, train_runtime, std::move(loader), std::move(native), data_plan, schedules[index], distributed, precision, detection, report_failure));
     if (resumed) {
-     models.back()->stage_resume(resumed->model(index), resumed->continuation(index));
+     const auto& saved = resumed->continuation(index);
+     models.back()->stage_resume(resumed->model(index), saved, admit_schedule(index, saved.values.epoch));
      if (const auto& best = session.models[index].best) models.back()->remember_candidate(TrainingArtifactCandidate{*best, resumed->best_admission(index)});
     }
    }
@@ -597,8 +604,8 @@ TrainRunResult TrainingRuntimeOwner::Impl::run() {
     session.attempt_id = writer->attempt_id();
     latest.epoch = start_epoch;
     latest.total_epochs = options.epochs;
-    latest.total_batches = epoch_draws.microbatches;
-    latest.total_images = checked_training_product(epoch_draws.microbatches, options.batch_size);
+    latest.total_batches = initial_microbatches;
+    latest.total_images = checked_training_product(initial_microbatches, options.batch_size);
     submit(latest, TrainingRecordRole::Boundary);
    }
    const bool periodic = options.lane_configuration.mode == TrainLaneMode::PeriodicAveraging;
@@ -656,12 +663,11 @@ TrainRunResult TrainingRuntimeOwner::Impl::run() {
     result.last_epoch = epoch;
     session.epoch = epoch;
     // Admit every model's complete window before entering any model's epoch.
-    std::vector<TrainingEpochDraws> schedules;
-    for (std::size_t i = 0; i < models.size(); ++i) schedules.push_back(data_plan.epoch(i, epoch));
+    for (std::size_t i = 0; i < models.size(); ++i) admit_schedule(i, epoch);
     for (std::size_t i = 0; i < models.size(); ++i) {
      active_model = models[i]->id();
-     agree_training_text(distributed, "epoch-model", std::to_string(active_model) + ":" + std::to_string(schedules[i].microbatches));
-     models[i]->begin_epoch(epoch, std::move(schedules[i]));
+     agree_training_text(distributed, "epoch-model", std::to_string(active_model) + ":" + std::to_string(schedules[i]->microbatches));
+     models[i]->begin_epoch(schedules[i]);
     }
     std::unique_ptr<spdmon::ProgressBar> progress;
     if (main_process && options.progress_bar) {

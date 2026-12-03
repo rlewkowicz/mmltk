@@ -16,6 +16,7 @@
 #include <chrono>
 #include <cmath>
 #include <limits>
+#include <utility>
 #include <stdexcept>
 import mmltk.common.logging.mmltk_logging;
 import mmltk.common.logging.profile_utils;
@@ -32,14 +33,14 @@ TrainRequest model_request(TrainRequest value, const TrainingShard& shard) {
 }  // namespace
 struct TrainingModel::Impl final {
  Impl(TrainRequest request, std::size_t index, RuntimeContext& context, std::unique_ptr<mmltk::backend::data::DatasetLoader> data, std::shared_ptr<NativeRfDetrModel> native,
-  const TrainingDataPlan& plan, DistributedContext group, TrainingPrecision selected_precision, DetectionConfig criterion, std::function<void(std::uint64_t, std::exception_ptr)> report_failure)
+  const TrainingDataPlan& plan, std::shared_ptr<const TrainingEpochDraws> admitted, DistributedContext group, TrainingPrecision selected_precision, DetectionConfig criterion, std::function<void(std::uint64_t, std::exception_ptr)> report_failure)
      : options(model_request(std::move(request), plan.shards().at(index))),
        shard(plan.shards().at(index)),
-       shard_index(index),
        runtime(context),
        loader(std::move(data)),
        owner(std::move(native)),
        data_plan(plan),
+       draws(std::move(admitted)),
        distributed(std::move(group)),
        precision(selected_precision),
        detection(std::move(criterion)),
@@ -63,7 +64,8 @@ struct TrainingModel::Impl final {
   for (auto& item : owner->named_parameters(true))
    if (options.freeze_encoder && is_encoder_param(item.key())) item.value().set_requires_grad(false);
   optimizer_build = build_optimizer(owner->named_optimizer_parameters(), options, owner->config().backbone);
-  clock = std::make_unique<TrainingSchedule>(options.recipe, optimizer_build.base_lrs, optimizer_build.roles, options.epochs, plan.epoch(index, 0).microbatches, contributions);
+  if (!draws || draws->model_id != shard.model_id || draws->epoch != 0) throw std::logic_error("training schedule requires the admitted initial epoch");
+  clock = std::make_unique<TrainingSchedule>(options.recipe, optimizer_build.base_lrs, optimizer_build.roles, options.epochs, draws->microbatches, contributions);
   continuation.data.model_id = shard.model_id;
   continuation.data.plan_hash = plan.hash();
   continuation.execution = derive_execution_facts(options, 0);
@@ -72,11 +74,11 @@ struct TrainingModel::Impl final {
  }
  TrainRequest options;
  const TrainingShard& shard;
- std::size_t shard_index;
  RuntimeContext& runtime;
  std::unique_ptr<mmltk::backend::data::DatasetLoader> loader;
  std::shared_ptr<NativeRfDetrModel> owner;
  const TrainingDataPlan& data_plan;
+ std::shared_ptr<const TrainingEpochDraws> draws;
  DistributedContext distributed;
  TrainingPrecision precision;
  DetectionConfig detection;
@@ -104,11 +106,9 @@ struct TrainingModel::Impl final {
  std::optional<detail::NormalizedModelStateCandidate> staged_model;
  std::optional<ResumeState> staged_resume;
  std::optional<TrainingArtifactCandidate> best;
- TrainingEpochDraws draws;
  TrainingDistributionFacts distribution;
  TrainingMetricSnapshot last_metrics;
  TrainingLossReport losses;
- std::vector<TrainingDonorDescriptor> current_donors;
  int epoch = 0;
  std::uint64_t cursor = 0, resume_cursor = 0, waves = 0, parameter_version = 0;
  std::chrono::steady_clock::time_point epoch_started;
@@ -116,16 +116,17 @@ struct TrainingModel::Impl final {
  bool policy_installed = false;
 };
 TrainingModel::TrainingModel(TrainRequest request, std::size_t index, RuntimeContext& runtime, std::unique_ptr<mmltk::backend::data::DatasetLoader> loader, std::shared_ptr<NativeRfDetrModel> model,
- const TrainingDataPlan& plan, DistributedContext group, TrainingPrecision precision, DetectionConfig criterion, std::function<void(std::uint64_t, std::exception_ptr)> failure)
-    : impl_(std::make_unique<Impl>(std::move(request), index, runtime, std::move(loader), std::move(model), plan, std::move(group), precision, std::move(criterion), std::move(failure))) {}
+ const TrainingDataPlan& plan, std::shared_ptr<const TrainingEpochDraws> admitted, DistributedContext group, TrainingPrecision precision, DetectionConfig criterion, std::function<void(std::uint64_t, std::exception_ptr)> failure)
+    : impl_(std::make_unique<Impl>(std::move(request), index, runtime, std::move(loader), std::move(model), plan, std::move(admitted), std::move(group), precision, std::move(criterion), std::move(failure))) {}
 TrainingModel::~TrainingModel() = default;
 TrainingLanes& TrainingModel::test_lanes() { return *impl_->lanes; }
-void TrainingModel::stage_resume(const DecodedNativeModelState& state, const detail::TrainingContinuation& saved) {
+void TrainingModel::stage_resume(const DecodedNativeModelState& state, const detail::TrainingContinuation& saved, std::shared_ptr<const TrainingEpochDraws> admitted) {
  auto& p = *impl_;
  p.snapshot.require_inactive();
  if (p.lanes) p.lanes->discard_prepared();
  detail::require_active_training_continuation(saved, p.options);
  if (saved.values.data.model_id != p.shard.model_id || saved.values.data.plan_hash != p.data_plan.hash()) throw std::invalid_argument("resume model/data identity differs");
+ if (!admitted || admitted->model_id != p.shard.model_id || !std::cmp_equal(admitted->epoch, saved.values.epoch)) throw std::invalid_argument("resume schedule epoch differs");
  p.donors.restore(*p.loader, saved.values.data.donors);
  p.clock->restore(saved.values.schedule);
  p.epoch_policy = TrainingEpochPolicy(p.options.unfreeze_encoder_last_epochs, p.options.disable_augmentation_last_epochs, saved.values.epoch_policy);
@@ -152,9 +153,9 @@ void TrainingModel::stage_resume(const DecodedNativeModelState& state, const det
   throw std::invalid_argument("saved gradient scaler requires the admitted FP16 precision");
  p.continuation = saved.values;
  p.epoch = mmltk::common::math::checked_cast<int>(saved.values.epoch, "checkpoint epoch exceeds request range");
- p.draws = p.data_plan.epoch(p.shard_index, p.epoch);
+ p.draws = std::move(admitted);
  p.epoch_closed = saved.values.data.epoch > static_cast<std::uint64_t>(p.epoch);
- p.cursor = p.epoch_closed ? p.draws.microbatches : saved.values.data.next_microbatch;
+ p.cursor = p.epoch_closed ? p.draws->microbatches : saved.values.data.next_microbatch;
  p.resume_cursor = p.cursor;
  p.metrics.restore_epoch(saved.values.epoch_metrics);
  p.epoch_started = std::chrono::steady_clock::now();
@@ -201,7 +202,9 @@ void TrainingModel::start(std::shared_ptr<mmltk::common::concurrency::WorkerPool
    p.optimizer_build.optimizer.parameter_names(), p.optimizer_build.optimizer.parameters(), p.lanes->gradient_leaves());
  p.counts = std::make_shared<TrainingTargetCounts>(p.lane_capacity, p.contributions, p.options.device_id, p.distributed);
 }
-void TrainingModel::begin_epoch(std::uint64_t epoch, TrainingEpochDraws draws) {
+void TrainingModel::begin_epoch(std::shared_ptr<const TrainingEpochDraws> draws) {
+ if (!draws || draws->model_id != impl_->shard.model_id) throw std::invalid_argument("training epoch requires its model's admitted schedule");
+ const auto epoch = draws->epoch;
  auto& p = *impl_;
  p.snapshot.require_inactive();
  p.lanes->discard_prepared();
@@ -212,13 +215,13 @@ void TrainingModel::begin_epoch(std::uint64_t epoch, TrainingEpochDraws draws) {
   .model_id = p.shard.model_id,
   .epoch = epoch,
   .unique_images = p.shard.images.size(),
-  .scheduled_draws = mmltk::common::math::checked_add(static_cast<std::uint64_t>(p.draws.schedule->image_indices.size()), p.draws.unused_tail, "training draw count overflow"),
+  .scheduled_draws = mmltk::common::math::checked_add(static_cast<std::uint64_t>(p.draws->schedule->image_indices.size()), p.draws->unused_tail, "training draw count overflow"),
   .missing_classes = p.shard.missing_classes.size(),
-  .unused_tail = p.draws.unused_tail
+  .unused_tail = p.draws->unused_tail
  };
  for (const auto support : p.shard.unique_support)
   p.distribution.unique_class_support = mmltk::common::math::checked_add(p.distribution.unique_class_support, support, "training class support overflow");
- for (const auto exposure : p.draws.repeated_exposure)
+ for (const auto exposure : p.draws->repeated_exposure)
   p.distribution.repeated_class_exposure = mmltk::common::math::checked_add(p.distribution.repeated_class_exposure, exposure, "training class exposure overflow");
  const auto previous = p.epoch_policy.state();
  const auto policy = p.epoch_policy.enter(p.epoch, p.options.epochs);
@@ -243,8 +246,8 @@ void TrainingModel::begin_epoch(std::uint64_t epoch, TrainingEpochDraws draws) {
  p.cursor = p.continuation.data.epoch == epoch ? p.continuation.data.next_microbatch : 0;
  p.resume_cursor = p.cursor;
  p.waves = 0;
- if (p.cursor % p.contributions || p.cursor > p.draws.microbatches) throw std::runtime_error("Resume cursor is outside a complete model attempt");
- p.loader->begin_epoch(p.data_plan.rank_schedule(p.draws, p.distributed.rank, p.distributed.world_size), checked_training_product(p.cursor, p.rank_slice.count));
+ if (p.cursor % p.contributions || p.cursor > p.draws->microbatches) throw std::runtime_error("Resume cursor is outside a complete model attempt");
+ p.loader->begin_epoch(p.data_plan.rank_schedule(*p.draws, p.distributed.rank, p.distributed.world_size), checked_training_product(p.cursor, p.rank_slice.count));
  if (p.cursor)
   p.metrics.restore_epoch(p.continuation.epoch_metrics);
  else
@@ -253,7 +256,7 @@ void TrainingModel::begin_epoch(std::uint64_t epoch, TrainingEpochDraws draws) {
  optimizer.zero_grad(true);
  p.epoch_started = std::chrono::steady_clock::now();
 }
-bool TrainingModel::exhausted() const { return impl_->cursor == impl_->draws.microbatches; }
+bool TrainingModel::exhausted() const { return impl_->cursor == impl_->draws->microbatches; }
 std::uint64_t TrainingModel::attempt() {
  auto& p = *impl_;
  try {
@@ -267,7 +270,6 @@ std::uint64_t TrainingModel::attempt() {
   if (!ready) throw std::runtime_error("training event capacity exhausted");
   auto& losses = p.losses;
   losses.begin_attempt();
-  auto& current_donors = p.current_donors;
   std::size_t contributed = 0;
   while (contributed < p.contributions) {
    const auto wave_size = std::min(static_cast<std::size_t>(p.lane_capacity), p.contributions - contributed);
@@ -275,49 +277,44 @@ std::uint64_t TrainingModel::attempt() {
    try {
     for (std::size_t lane = 0; lane < wave_size; ++lane) {
      const auto microbatch = p.cursor;
-     const auto offset = checked_training_product(microbatch, p.options.batch_size);
      auto augmentation = p.options.gpu_augmentation;
      if (p.epoch_policy.state().augmentation_disabled) augmentation.enabled = false;
      mmltk::backend::data::Batch batch{};
      try {
-      const bool prepared = p.lanes->has_prepared();
-      const auto acquire = [&] {
+      const bool uses_donors = augmentation.enabled && augmentation.copy_paste_probability > 0;
+      std::span<const TrainingDonorDescriptor> current_donors;
+      if (p.lanes->has_prepared())
+       p.lanes->await_preparation();
+      else if (uses_donors)
+       current_donors = p.donors.prepare_draw(*p.loader, *p.draws->schedule, p.rank_slice, microbatch, augmentation);
+      if (p.rank_slice.count) {
        if (!p.loader->next_batch(batch)) throw std::runtime_error("global training plan ended before its admitted microbatch");
        if (batch.num_images != p.rank_slice.count) throw std::runtime_error("rank batch differs from admitted slice");
-      };
-      if (prepared) {
-       p.lanes->await_preparation(p.epoch, p.distributed.rank, microbatch);
-       acquire();
-       p.lanes->admit_prepared(batch);
-      }
-      current_donors.clear();
-      if (augmentation.enabled && augmentation.copy_paste_probability > 0) {
-       if (!prepared) {
-        const auto donors = p.donors.prepare(*p.loader, microbatch % (p.options.lane_configuration.mode == TrainLaneMode::SharedGradients ? p.options.lanes : 1),
-         std::span{p.draws.schedule->draw_keys}.subspan(offset, p.options.batch_size), std::span{p.draws.schedule->image_indices}.subspan(offset, p.options.batch_size), augmentation);
-        current_donors.assign(donors.begin() + p.rank_slice.begin, donors.begin() + p.rank_slice.begin + p.rank_slice.count);
-       }
-       p.donors.commit();
-      }
-      p.clock->consume_microbatch();
-      ++p.cursor;
-      if (!p.rank_slice.count) {
-       p.counts->publish(lane, 0);
-       p.reducer->contribute_empty();
-       p.metrics.accumulate_empty();
-      } else {
-       if (!prepared) acquire();
        wave.add(p.lanes->enqueue(&p.runtime, *p.loader, batch, &*ready, p.contributions, p.scaler.enabled() ? p.scaler.current_scale() : 1.0, p.parameter_version, p.detection, p.options.device_id,
         p.shard.seed, p.epoch, p.distributed.rank, microbatch, p.precision.autocast_dtype != torch::kFloat32, p.precision.autocast_dtype, supervision_route(p.options.training_supervision), p.counts,
         *p.reducer, lane, current_donors));
+       batch = {};  // The submitted worker now owns the checkout.
+      } else {
+       p.counts->publish(lane, 0);
+       p.reducer->contribute_empty();
+       p.metrics.accumulate_empty();
       }
+      if (uses_donors) p.donors.commit();
+      p.clock->consume_microbatch();
+      ++p.cursor;
      } catch (...) {
       if (batch.owner) p.loader->release_batch(batch);
       throw;
      }
     }
-    wave.resolve_counts();
     contributed += wave_size;
+    // Every admitted job, including each count publisher, precedes the
+    // prospective job in the shared pool. The first draw of each wave uses
+    // physical lane zero, even after a partial final wave.
+    const bool owns_next_wave = contributed < p.contributions || p.options.lane_configuration.mode == TrainLaneMode::SharedGradients;
+    if (owns_next_wave && p.rank_slice.count && p.cursor < p.draws->microbatches)
+     p.lanes->prepare_next(0, p.donors, p.draws->schedule, p.rank_slice, p.shard.seed, p.epoch, p.distributed.rank, p.cursor, p.detection.include_masks);
+    wave.resolve_counts();
     if (contributed == p.contributions) p.reducer->enable_gradient_launch_after_counts();
     wave.settle([&](TrainLaneResult& value) {
      p.lanes->settle(value, p.options.device_id);
@@ -335,8 +332,6 @@ std::uint64_t TrainingModel::attempt() {
   const auto& gradients = p.reducer->finish_attempt();
   mmltk::common::logging::ScopedProfile profile_optimizer{"rfdetr.train.optimizer"};
   const auto found_inf = p.scaler.check_and_unscale_gradients_(gradients, optimizer.parameters().front().device());
-  if (p.options.lane_configuration.mode == TrainLaneMode::SharedGradients && p.contributions == 1 && p.rank_slice.count && p.cursor < p.draws.microbatches)
-   p.lanes->prepare_next(p.donors, p.draws.schedule, p.rank_slice, p.shard.seed, p.epoch, p.distributed.rank, p.cursor, p.detection.include_masks);
   p.last_metrics = p.metrics.complete_step(found_inf, p.contributions, p.cursor, p.distributed);
   p.counts->finalize_attempt();
   p.reducer->finalize_attempt();
@@ -374,6 +369,7 @@ std::uint64_t TrainingModel::attempt() {
   try {
    p.lanes->discard_prepared();
   } catch (...) {}
+  p.donors.discard();
   std::rethrow_exception(error);
  }
 }
@@ -408,13 +404,13 @@ TrainingMetricProgress TrainingModel::progress(TrainingPhase phase) const {
  value.total_epochs = p.options.epochs;
  value.distribution = p.distribution;
  value.completed_batches = p.cursor;
- value.total_batches = p.draws.microbatches;
+ value.total_batches = p.draws->microbatches;
  value.completed_images = checked_training_product(p.cursor, p.options.batch_size);
- value.total_images = checked_training_product(p.draws.microbatches, p.options.batch_size);
+ value.total_images = checked_training_product(p.draws->microbatches, p.options.batch_size);
  value.completed_waves = p.waves;
  value.optimizer_steps = p.cursor / p.contributions;
  value.global_optimizer_step = p.clock->state().consumed_attempts;
- value.steps_per_epoch = p.draws.attempts;
+ value.steps_per_epoch = p.draws->attempts;
  value.train_lanes = p.lane_capacity;
  value.rank_local = false;
  value.elapsed_seconds = std::chrono::duration<double>(std::chrono::steady_clock::now() - p.epoch_started).count();

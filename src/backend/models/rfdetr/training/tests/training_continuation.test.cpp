@@ -566,6 +566,16 @@ TEST_CASE("Continuation donor admission validates every descriptor before changi
  history.commit();
  resumed.commit();
  CHECK((history.state() == resumed.state()));
+ // Restoring a nonzero microbatch offsets both occurrence keys and image
+ // identities. Even an empty local slice must commit the global replacements.
+ const data::DatasetIndexSchedule schedule{{1, 0, 0, 1}, {43, 44, keys[0], keys[1]}, {10, 11}};
+ for (auto slice : {r::TrainingRankSlice{1, 1}, r::TrainingRankSlice{2, 0}}) {
+  resumed.restore(loader, accepted);
+  CHECK(std::ranges::equal(resumed.prepare_draw(loader, schedule, slice, 1, augmentation), std::span{future_donors}.subspan(slice.begin, slice.count)));
+  CHECK((resumed.state() == accepted));
+  resumed.commit();
+  CHECK((resumed.state() == history.state()));
+ }
  history.restore(loader, accepted);
  (void)history.prepare(loader, 0, keys, images, augmentation);
  history.discard();
@@ -617,9 +627,9 @@ TEST_CASE("Logical donor admission preserves original RLE support and empty-mask
  CHECK((parallel_plan.shards() == serial_plan.shards()));
  const auto serial_epoch = serial_plan.epoch(0, 0);
  const auto parallel_epoch = parallel_plan.epoch(0, 0);
- CHECK(parallel_epoch.schedule->image_indices == serial_epoch.schedule->image_indices);
- CHECK(parallel_epoch.schedule->draw_keys == serial_epoch.schedule->draw_keys);
- CHECK(parallel_epoch.repeated_exposure == serial_epoch.repeated_exposure);
+ CHECK(parallel_epoch->schedule->image_indices == serial_epoch->schedule->image_indices);
+ CHECK(parallel_epoch->schedule->draw_keys == serial_epoch->schedule->draw_keys);
+ CHECK(parallel_epoch->repeated_exposure == serial_epoch->repeated_exposure);
  const r::TrainingDonorDescriptor masked{0, 0, true}, box{1, 0, true}, empty{2, 0, true};
  const auto source = r::resolve_training_donor(loader, masked);
  const auto image_annotations = loader.annotations(0);
@@ -940,6 +950,13 @@ TEST_CASE("PE Base and keypoint sessions retain shared independent and averaged 
      request.num_queries = config.num_queries;
      request.lanes = 2;
      request.workers = 4;
+     if (mode != r::TrainLaneMode::SharedGradients && std::string_view(preset) == "rf-detr-femto") {
+      SECTION("one contribution per model turn") { request.grad_accum_steps = 1; }
+      SECTION("two accumulation waves on one worker per model turn") {
+       request.grad_accum_steps = 2;
+       request.workers = 3;
+      }
+     }
      request.batch_size = 1;
      request.val_batch_size = 3;
      request.compilation_mode = r::CompilationMode::kNone;
@@ -971,6 +988,13 @@ TEST_CASE("PE Base and keypoint sessions retain shared independent and averaged 
      request.output_dir = request.output_dir.parent_path() / "resumed-b";
      const auto b = r::run_training(request);
      r::TrainingSessionAdmission left(a.checkpoint_path), right(b.checkpoint_path);
+     if (request.grad_accum_steps == 2) {
+      for (std::size_t index = 0; index < left.model_count(); ++index) {
+       const auto& values = left.continuation(index).values;
+       CHECK(values.execution.admitted_capacity == 1);
+       CHECK(values.schedule.consumed_microbatches == 2 * values.schedule.consumed_attempts);
+      }
+     }
      require_session_trajectory_equal(left, right, SessionTensorComparison::ContinuedFloat32);
      REQUIRE(a.selected);
      REQUIRE(a.test_summary);

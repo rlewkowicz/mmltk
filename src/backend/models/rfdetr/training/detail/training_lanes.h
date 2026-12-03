@@ -84,11 +84,11 @@ public:
  TrainingLanes& operator=(const TrainingLanes&) = delete;
  // One annotation-only job on the existing lane worker. Its errors belong to
  // the next admission, never to the optimizer attempt currently completing.
- // The caller drains current CPU lane jobs and admits counts/gradients first.
+ // The committed wave is already dispatched. Only its destination lane must
+ // release host input scratch. The worker never checks out future pixels.
  void prepare_next(
-  TrainingDonorHistory&, std::shared_ptr<const mmltk::backend::data::DatasetIndexSchedule>, TrainingRankSlice, std::uint64_t seed, int epoch, int rank, std::uint64_t microbatch, bool include_masks);
- void await_preparation(int epoch, int rank, std::uint64_t microbatch);
- void admit_prepared(const mmltk::backend::data::Batch&);
+  std::size_t lane_index, TrainingDonorHistory&, std::shared_ptr<const mmltk::backend::data::DatasetIndexSchedule>, TrainingRankSlice, std::uint64_t seed, int epoch, int rank, std::uint64_t microbatch, bool include_masks);
+ void await_preparation();
  [[nodiscard]] bool has_prepared() const noexcept;
  void discard_prepared();
  // CLEANUP-IGNORE: This API declaration repeats its out-of-line definition's parameter types, not implementation.
@@ -107,6 +107,9 @@ private:
  // An unset fixture seam performs no observation or synchronization.
  using PreparationObserver = std::function<void(const PreparedTargets*, std::uintptr_t, std::exception_ptr)>;
  PreparationObserver preparation_completed_;
+ std::function<void(std::size_t)> before_count_publication_;
+ [[nodiscard]] NativeRfDetrModel& test_model(std::size_t lane);
+ void require_prepared_batch(const mmltk::backend::data::Batch&, std::size_t lane, int epoch, int rank, std::uint64_t microbatch) const;
  void retire() noexcept;
  struct Impl;
  mmltk::frameworks::gpu::TerminalCudaRetirementOwner retirement_{1U};

@@ -186,7 +186,7 @@ TEST_CASE("Sparse training shards preserve empty images distinct support and sta
  CHECK(std::ranges::find(holes.shards()[0].images, 6) == holes.shards()[0].images.end());
  CHECK(holes.shards()[0].unique_support == std::vector<std::uint64_t>{3, 1, 2, 0});
  const auto draws = holes.epoch(0, 0);
- CHECK(std::ranges::all_of(draws.schedule->image_indices, [&](auto slot) { return sparse[slot].eligible; }));
+ CHECK(std::ranges::all_of(draws->schedule->image_indices, [&](auto slot) { return sparse[slot].eligible; }));
  for (auto& image : sparse) image.eligible = false;
  CHECK_THROWS(r::TrainingDataPlan(sparse, 4, request));
 }
@@ -202,39 +202,40 @@ TEST_CASE("Repeated global windows rank slicing and semantic keys survive physic
  for (std::uint32_t image = 0; image < 12; ++image) images[image].classes.push_back(image);
  r::TrainingDataPlan plan(images, 13, request);
  const auto epoch = plan.epoch(0, 2);
- CHECK(epoch.schedule->image_indices.size() == 18);
- CHECK(epoch.microbatches == 6);
- CHECK(epoch.attempts == 3);
- CHECK(epoch.unused_tail == 0);
- CHECK(std::set<std::uint32_t>(epoch.schedule->image_indices.begin(), epoch.schedule->image_indices.end()).size() == 12);
- CHECK(epoch.repeated_exposure[12] == 0);
- CHECK(plan.epoch(0, 2).schedule->draw_keys == epoch.schedule->draw_keys);
- CHECK(plan.epoch(0, 3).schedule->draw_keys != epoch.schedule->draw_keys);
+ CHECK(epoch->schedule->image_indices.size() == 18);
+ CHECK(epoch->microbatches == 6);
+ CHECK(epoch->attempts == 3);
+ CHECK(epoch->unused_tail == 0);
+ CHECK(std::set<std::uint32_t>(epoch->schedule->image_indices.begin(), epoch->schedule->image_indices.end()).size() == 12);
+ CHECK(epoch->repeated_exposure[12] == 0);
+ CHECK(plan.epoch(0, 2)->schedule->draw_keys == epoch->schedule->draw_keys);
+ CHECK(plan.epoch(0, 3)->schedule->draw_keys != epoch->schedule->draw_keys);
  for (const std::uint32_t world : {1, 2, 4}) {
   std::vector<std::shared_ptr<const mmltk::backend::data::DatasetIndexSchedule>> ranks;
   for (std::uint32_t rank = 0; rank < world; ++rank) {
-   ranks.push_back(plan.rank_schedule(epoch, rank, world));
+   ranks.push_back(plan.rank_schedule(*epoch, rank, world));
    const auto slice = plan.rank_slice(rank, world);
-   CHECK(ranks.back()->image_indices.size() == epoch.microbatches * slice.count);
+   CHECK((ranks.back() == epoch->schedule) == (slice.begin == 0 && slice.count == request.batch_size));
+   CHECK(ranks.back()->image_indices.size() == epoch->microbatches * slice.count);
    if (slice.count)
-    CHECK(ranks.back()->microbatch_keys == epoch.schedule->microbatch_keys);
+    CHECK(ranks.back()->microbatch_keys == epoch->schedule->microbatch_keys);
    else
     CHECK(ranks.back()->microbatch_keys.empty());
   }
-  for (std::size_t batch = 0; batch < epoch.microbatches; ++batch) {
+  for (std::size_t batch = 0; batch < epoch->microbatches; ++batch) {
    std::vector<std::uint64_t> keys;
    for (const auto& rank : ranks) {
-    const auto count = rank->draw_keys.size() / epoch.microbatches;
+    const auto count = rank->draw_keys.size() / epoch->microbatches;
     keys.insert(keys.end(), rank->draw_keys.begin() + batch * count, rank->draw_keys.begin() + (batch + 1) * count);
    }
-   CHECK(keys == std::vector<std::uint64_t>(epoch.schedule->draw_keys.begin() + batch * 3, epoch.schedule->draw_keys.begin() + (batch + 1) * 3));
+   CHECK(keys == std::vector<std::uint64_t>(epoch->schedule->draw_keys.begin() + batch * 3, epoch->schedule->draw_keys.begin() + (batch + 1) * 3));
   }
  }
- REQUIRE_THROWS(plan.rank_schedule(epoch, 1, 1));
+ REQUIRE_THROWS(plan.rank_schedule(*epoch, 1, 1));
  request.data_policy.balancing = r::TrainBalancing::Off;
  request.batch_size = 5;
  r::TrainingDataPlan tail(images, 13, request);
- CHECK(tail.epoch(0, 0).unused_tail == 2);
+ CHECK(tail.epoch(0, 0)->unused_tail == 2);
  request.batch_size = 13;
  r::TrainingDataPlan empty(images, 13, request);
  REQUIRE_THROWS(empty.epoch(0, 0));
@@ -251,10 +252,15 @@ TEST_CASE("Maximum rare repeats preserve base draws under tight deterministic ca
   request.data_policy.maximum_draw_multiplier = multiplier;
   r::TrainingDataPlan plan(images, 1, request);
   const auto admitted = plan.epoch(0, 0);
-  const auto reused = admitted.schedule;
-  CHECK(admitted.schedule->image_indices.size() == 4096 + std::min<std::size_t>(63, static_cast<std::size_t>(std::floor(multiplier * 4096)) - 4096));
+  const auto reused = plan.rank_schedule(*admitted, 0, 2);
+  REQUIRE(reused == admitted->schedule);
+  const auto empty = plan.rank_schedule(*admitted, 1, 2);
+  CHECK(empty->image_indices.empty());
+  CHECK(empty->draw_keys.empty());
+  CHECK(empty->microbatch_keys.empty());
+  CHECK(admitted->schedule->image_indices.size() == 4096 + std::min<std::size_t>(63, static_cast<std::size_t>(std::floor(multiplier * 4096)) - 4096));
   CHECK(std::set<std::uint32_t>(reused->image_indices.begin(), reused->image_indices.end()).size() == 4096);
-  CHECK(plan.epoch(0, 0).schedule->image_indices == reused->image_indices);
+  CHECK(plan.epoch(0, 0)->schedule->image_indices == reused->image_indices);
  }
 }
 TEST_CASE("Empty membership and base-only repeat policy retain deterministic task-sized schedules", "[rfdetr][training][data_plan]") {
@@ -268,16 +274,16 @@ TEST_CASE("Empty membership and base-only repeat policy retain deterministic tas
  // CLEANUP-IGNORE: Empty-membership and base-only policies independently verify schedule cardinality before different repeat and uniqueness assertions.
  r::TrainingDataPlan empty(images, 1, request);
  const auto baseline = empty.epoch(0, 0);
- CHECK(baseline.schedule->image_indices.size() == images.size());
- CHECK(empty.epoch(0, 0).schedule->image_indices == baseline.schedule->image_indices);
+ CHECK(baseline->schedule->image_indices.size() == images.size());
+ CHECK(empty.epoch(0, 0)->schedule->image_indices == baseline->schedule->image_indices);
  request.data_policy.maximum_draw_multiplier = 1;
  images.front().classes = {0};
  // CLEANUP-IGNORE: Empty-membership and base-only policies independently verify schedule cardinality before different repeat and uniqueness assertions.
  r::TrainingDataPlan base_only(images, 1, request);
  const auto draws = base_only.epoch(0, 0);
- CHECK(draws.schedule->image_indices.size() == images.size());
- CHECK(std::set<std::uint32_t>(draws.schedule->image_indices.begin(), draws.schedule->image_indices.end()).size() == images.size());
- CHECK(base_only.epoch(0, 0).schedule->draw_keys == draws.schedule->draw_keys);
+ CHECK(draws->schedule->image_indices.size() == images.size());
+ CHECK(std::set<std::uint32_t>(draws->schedule->image_indices.begin(), draws->schedule->image_indices.end()).size() == images.size());
+ CHECK(base_only.epoch(0, 0)->schedule->draw_keys == draws->schedule->draw_keys);
 }
 TEST_CASE("Logical donor history separates streams excludes self and retains invalid replacements", "[rfdetr][training][data_plan]") {
  r::TrainingDonorHistory history(2, 2);

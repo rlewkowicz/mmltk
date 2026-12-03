@@ -10,37 +10,52 @@
 #include "src/common/math/checked_arithmetic.h"
 #include <stdexcept>
 #include <sstream>
+#include <mutex>
+#include <semaphore>
 #include <cmath>
 import mmltk.common.logging.profile_utils;
 namespace mmltk::backend::models::rfdetr {
 using mmltk::common::math::checked_cast;
+// A reservation crosses from the submitting thread to the lane worker. The
+// next annotation job can claim these buffers after the host finishes queuing
+// their consumers. Target staging events still govern physical GPU reuse.
+class TrainLaneInput final {
+public:
+ explicit TrainLaneInput(std::size_t depth) : targets(depth) {}
+ void lock() { available_.acquire(); }
+ void unlock() noexcept { available_.release(); }
+ std::unique_ptr<GpuBatchAugmenter> augmenter;
+ TargetScratch targets;
+ std::vector<TrainingDonorDescriptor> donors;
+ std::optional<PreparedTargets> prepared;
+
+private:
+ std::binary_semaphore available_{1};
+};
 struct TrainLaneContext {
- TrainLaneContext(torch_cuda::TorchCudaStream lane_stream, const std::size_t staging_depth) : stream(std::move(lane_stream)), target_scratch(staging_depth) {}
+ TrainLaneContext(torch_cuda::TorchCudaStream lane_stream, const std::size_t staging_depth) : stream(std::move(lane_stream)), input(staging_depth) {}
  torch_cuda::TorchCudaStream stream;
  at::cuda::CUDAEvent ready;
- std::unique_ptr<GpuBatchAugmenter> augmenter;
- TargetScratch target_scratch;
+ TrainLaneInput input;
  std::shared_ptr<NativeRfDetrModel> model;
  std::vector<torch::Tensor> grad_params;
  std::vector<torch::Tensor> copy_sources, copy_destinations;
- std::vector<TrainingDonorDescriptor> donors;
- std::optional<PreparedTargets> prepared;
  size_t synced_parameter_version = std::numeric_limits<size_t>::max();
 };
 namespace {
 void prepare_training_input(TrainLaneContext& lane, const mmltk::backend::data::DatasetLoader& loader, const mmltk::backend::data::Batch& batch, std::uint64_t seed, int epoch, int rank,
  std::uint64_t sequence, bool include_masks) {
- if (!lane.augmenter) throw std::runtime_error("parallel RF-DETR train lane is missing its GPU augmenter");
+ if (!lane.input.augmenter) throw std::runtime_error("parallel RF-DETR train lane is missing its GPU augmenter");
  {
   mmltk::common::logging::ScopedProfile profile_augment{"rfdetr.train.parallel.augment"};
   mmltk::common::logging::ScopedProfile profile_augmentation{"benchmark.rfdetr.train.augmentation"};
-  lane.augmenter->prepare(batch, seed, epoch, rank, sequence, &loader, lane.donors);
+  lane.input.augmenter->prepare(batch, seed, epoch, rank, sequence, &loader, lane.input.donors);
  }
  {
   mmltk::common::logging::ScopedProfile profile_targets{"rfdetr.train.parallel.targets"};
   const auto& config = lane.model->config();
-  lane.prepared = build_targets(batch, loader.image_height(), loader.image_width(), include_masks, include_masks, lane.stream.device_index(), lane.target_scratch, "train", config.num_queries,
-   config.training_supervision, static_cast<int>(lane.model->class_layout()->catalog()->size()), &lane.augmenter->batch_plan());
+  lane.input.prepared = build_targets(batch, loader.image_height(), loader.image_width(), include_masks, include_masks, lane.stream.device_index(), lane.input.targets, "train", config.num_queries,
+   config.training_supervision, static_cast<int>(lane.model->class_layout()->catalog()->size()), &lane.input.augmenter->batch_plan());
  }
 }
 }  // namespace
@@ -178,12 +193,14 @@ struct TrainingLanes::Impl {
  RuntimeContext* runtime = nullptr;
  mmltk::backend::data::DatasetLoader* loader = nullptr;
  GpuAugmentationConfig augmentation;
- std::size_t global_batch = 0, donor_streams = 0;
+ std::size_t global_batch = 0;
  std::future<void> preparation;
+ std::atomic<bool> cancel_preparation{false};
  std::exception_ptr preparation_failure;
  std::shared_ptr<const mmltk::backend::data::DatasetIndexSchedule> prepared_schedule;
  mmltk::backend::data::Batch prepared_batch;
  TrainingDonorHistory* prepared_history = nullptr;
+ std::size_t prepared_lane = 0;
  int prepared_epoch = 0, prepared_rank = 0;
  std::uint64_t prepared_microbatch = 0;
 };
@@ -197,7 +214,6 @@ TrainingLanes::TrainingLanes(const TrainRequest& options, RuntimeContext& train_
  impl_->loader = &train_loader;
  impl_->augmentation = options.gpu_augmentation;
  impl_->global_batch = options.batch_size;
- impl_->donor_streams = options.lane_configuration.mode == TrainLaneMode::SharedGradients ? options.lanes : 1;
  auto& train_lane_pool = impl_->pool;
  auto& train_lanes = impl_->lanes;
  try {
@@ -214,8 +230,8 @@ TrainingLanes::TrainingLanes(const TrainRequest& options, RuntimeContext& train_
    train_lanes.emplace_back(torch_cuda::get_priority_cuda_stream(options.device_id, mmltk::frameworks::gpu::current_cuda_highest_stream_priority()), target_staging_depth(options.grad_accum_steps));
   }
   for (auto& lane : train_lanes) {
-   lane.donors.reserve(local_batch);
-   lane.augmenter = std::make_unique<GpuBatchAugmenter>(
+   lane.input.donors.reserve(local_batch);
+   lane.input.augmenter = std::make_unique<GpuBatchAugmenter>(
     options.gpu_augmentation, static_cast<std::int64_t>(local_batch), static_cast<int>(train_loader.image_height()), static_cast<int>(train_loader.image_width()), augmentation_context);
    lane.model = train_lane_count == 1 ? model_owner : make_train_lane_model(model, options.device_id);
    if (train_lane_count > 1) {
@@ -241,8 +257,10 @@ TrainingLanes::TrainingLanes(const TrainRequest& options, RuntimeContext& train_
  }
 }
 TrainingLanes::~TrainingLanes() { retire(); }
+NativeRfDetrModel& TrainingLanes::test_model(std::size_t lane) { return *impl_->lanes.at(lane).model; }
 void TrainingLanes::retire() noexcept {
  if (!impl_) return;
+ impl_->cancel_preparation.store(true, std::memory_order_relaxed);
  if (impl_->pool) {
   try {
    impl_->pool->wait_idle();
@@ -276,15 +294,17 @@ void TrainingLanes::reconfigure(NativeRfDetrModel& source, const std::vector<std
   lane.grad_params = lane_grad_parameters(*lane.model, names);
   lane.model->invalidate_compilation();
   lane.model->optimize_for_inference(batch_size, true, mode);
-  if (lane.augmenter) lane.augmenter->reconfigure(augmentation);
+  if (lane.input.augmenter) lane.input.augmenter->reconfigure(augmentation);
   lane.synced_parameter_version = std::numeric_limits<size_t>::max();
  }
 }
-void TrainingLanes::prepare_next(TrainingDonorHistory& history, std::shared_ptr<const mmltk::backend::data::DatasetIndexSchedule> schedule, TrainingRankSlice slice, std::uint64_t seed, int epoch,
+void TrainingLanes::prepare_next(std::size_t lane_index, TrainingDonorHistory& history, std::shared_ptr<const mmltk::backend::data::DatasetIndexSchedule> schedule, TrainingRankSlice slice, std::uint64_t seed, int epoch,
  int rank, std::uint64_t microbatch, bool include_masks) {
  auto& p = *impl_;
- if (p.prepared_schedule || p.preparation.valid() || p.lanes.front().prepared) throw std::logic_error("training already has a prepared draw");
- if (!schedule || !slice.count || p.lanes.size() != 1 || !p.pool) throw std::logic_error("training lookahead requires one nonempty lane");
+ if (p.prepared_schedule || p.preparation.valid()) throw std::logic_error("training already has a prepared draw");
+ if (!schedule || !slice.count || lane_index >= p.lanes.size() || !p.pool) throw std::logic_error("training lookahead requires a nonempty destination lane");
+ p.cancel_preparation.store(false, std::memory_order_relaxed);
+ p.prepared_lane = lane_index;
  p.prepared_schedule = std::move(schedule);
  p.prepared_history = &history;
  p.prepared_epoch = epoch;
@@ -299,24 +319,26 @@ void TrainingLanes::prepare_next(TrainingDonorHistory& history, std::shared_ptr<
  // All preparation failures, including admission to the worker, are retained
  // until this draw is admitted. No peer failure callback runs in this job.
  try {
-  p.preparation = p.pool->enqueue([&p, &history, slice, seed, epoch, rank, microbatch, include_masks, completed = preparation_completed_, notify_failure] {
-   auto& lane = p.lanes.front();
+  p.preparation = p.pool->enqueue([&p, &history, lane_index, slice, seed, epoch, rank, microbatch, include_masks, completed = preparation_completed_, notify_failure] {
+   auto& lane = p.lanes[lane_index];
    bool observer_called = false;
    try {
-    ScopedRuntimeContext worker_scope(p.runtime, 1);
+    std::lock_guard scratch(lane.input);
+    if (p.cancel_preparation.load(std::memory_order_relaxed)) return;
+    if (lane.input.prepared) throw std::logic_error("training input already has a prepared draw");
+    ScopedRuntimeContext worker_scope(p.runtime, lane_index + 1);
     torch_cuda::TorchCudaDeviceGuard device_guard(lane.stream.device_index());
     torch_cuda::TorchCudaStreamGuard stream_guard(lane.stream);
     p.prepared_batch = p.loader->describe_batch(*p.prepared_schedule, microbatch, p.global_batch, slice.begin, slice.count);
-    lane.donors.clear();
+    lane.input.donors.clear();
     if (p.augmentation.enabled && p.augmentation.copy_paste_probability > 0) {
-     const auto offset = microbatch * p.global_batch;
-     const auto donors = history.prepare(*p.loader, microbatch % p.donor_streams, std::span{p.prepared_schedule->draw_keys}.subspan(offset, p.global_batch),
-      std::span{p.prepared_schedule->image_indices}.subspan(offset, p.global_batch), p.augmentation);
-     lane.donors.assign(donors.begin() + slice.begin, donors.begin() + slice.begin + slice.count);
+     const auto donors = history.prepare_draw(*p.loader, *p.prepared_schedule, slice, microbatch, p.augmentation);
+     lane.input.donors.assign(donors.begin(), donors.end());
     }
+    if (p.cancel_preparation.load(std::memory_order_relaxed)) return;
     prepare_training_input(lane, *p.loader, p.prepared_batch, seed, epoch, rank, microbatch, include_masks);
     observer_called = true;
-    if (completed) completed(&*lane.prepared, lane.target_scratch.copy_stream_handle(), {});
+    if (completed) completed(&*lane.input.prepared, lane.input.targets.copy_stream_handle(), {});
    } catch (...) {
     if (!observer_called) notify_failure(completed, std::current_exception());
     throw;
@@ -329,10 +351,9 @@ void TrainingLanes::prepare_next(TrainingDonorHistory& history, std::shared_ptr<
   notify_failure(preparation_completed_, p.preparation_failure);
  }
 }
-void TrainingLanes::await_preparation(int epoch, int rank, std::uint64_t microbatch) {
+void TrainingLanes::await_preparation() {
  auto& p = *impl_;
  if (!p.prepared_schedule) throw std::logic_error("training has no prepared draw to admit");
- if (epoch != p.prepared_epoch || rank != p.prepared_rank || microbatch != p.prepared_microbatch) throw std::logic_error("prepared training draw differs from admission");
  if (p.preparation_failure) std::rethrow_exception(p.preparation_failure);
  if (!p.preparation.valid()) throw std::logic_error("prepared training draw was already admitted");
  try {
@@ -342,21 +363,20 @@ void TrainingLanes::await_preparation(int epoch, int rank, std::uint64_t microba
   throw;
  }
 }
-void TrainingLanes::admit_prepared(const mmltk::backend::data::Batch& batch) {
- auto& p = *impl_;
- if (!p.prepared_schedule || p.preparation.valid() || p.preparation_failure || !p.lanes.front().prepared) throw std::logic_error("training preparation has not completed successfully");
+void TrainingLanes::require_prepared_batch(const mmltk::backend::data::Batch& batch, std::size_t lane_index, int epoch, int rank, std::uint64_t microbatch) const {
+ const auto& p = *impl_;
+ if (lane_index != p.prepared_lane || epoch != p.prepared_epoch || rank != p.prepared_rank || microbatch != p.prepared_microbatch) throw std::logic_error("prepared training draw differs from admission");
+ if (!p.prepared_schedule || p.preparation.valid() || p.preparation_failure || !p.lanes[p.prepared_lane].input.prepared) throw std::logic_error("training preparation has not completed successfully");
  const auto& expected = p.prepared_batch;
- if (!batch.owner || !batch.device_images || batch.num_images != expected.num_images || batch.microbatch_key != expected.microbatch_key || !std::ranges::equal(batch.draw_keys, expected.draw_keys) ||
+ if (!batch.owner || !batch.device_images || batch.source != expected.source || batch.num_images != expected.num_images || batch.microbatch_key != expected.microbatch_key || !std::ranges::equal(batch.draw_keys, expected.draw_keys) ||
      !std::ranges::equal(std::span{batch.image_indices, batch.num_images}, std::span{expected.image_indices, expected.num_images}))
   throw std::logic_error("acquired training batch differs from its prepared draw");
- p.prepared_batch = {};
- p.prepared_schedule.reset();
- p.prepared_history = nullptr;
 }
 bool TrainingLanes::has_prepared() const noexcept { return impl_->prepared_schedule != nullptr; }
 void TrainingLanes::discard_prepared() {
  auto& p = *impl_;
  if (p.preparation.valid()) {
+  p.cancel_preparation.store(true, std::memory_order_relaxed);
   // Discarded work never entered the logical trajectory. Join it without
   // promoting an unadmitted batch error to a previous successful update.
   try {
@@ -369,13 +389,13 @@ void TrainingLanes::discard_prepared() {
  p.prepared_batch = {};
  p.prepared_schedule.reset();
  for (auto& lane : p.lanes) {
-  if (!lane.prepared) continue;
+  if (!lane.input.prepared) continue;
   torch_cuda::TorchCudaDeviceGuard device_guard(lane.stream.device_index());
-  const auto copy_stream = torch_cuda::external_torch_cuda_stream(lane.target_scratch.copy_stream_handle(), lane.stream.device_index());
+  const auto copy_stream = torch_cuda::external_torch_cuda_stream(lane.input.targets.copy_stream_handle(), lane.stream.device_index());
   torch_cuda::TorchCudaStreamGuard stream_guard(copy_stream);
-  TargetConsumerLease consumer(lane.target_scratch, *lane.prepared, lane.stream.device_index());
+  TargetConsumerLease consumer(lane.input.targets, *lane.input.prepared, lane.stream.device_index());
   consumer.retire();
-  lane.prepared.reset();
+  lane.input.prepared.reset();
  }
 }
 std::future<TrainLaneResult> TrainingLanes::enqueue(RuntimeContext* runtime, mmltk::backend::data::DatasetLoader& loader, const mmltk::backend::data::Batch& batch,
@@ -383,31 +403,34 @@ std::future<TrainLaneResult> TrainingLanes::enqueue(RuntimeContext* runtime, mml
  int device_id, std::uint64_t seed, int epoch, int rank, std::uint64_t augmentation_sequence, bool amp_enabled, at::ScalarType autocast_dtype, TrainingSupervisionRoute route,
  std::shared_ptr<TrainingTargetCounts> normalizer, TrainingGradientReducer& reducer, std::size_t lane_index, std::span<const TrainingDonorDescriptor> donors) {
  auto& lane = impl_->lanes.at(lane_index);
- if (impl_->prepared_schedule) throw std::logic_error("training prepared draw has not been admitted");
- if (!lane.prepared) lane.donors.assign(donors.begin(), donors.end());
+ if (impl_->prepared_schedule) require_prepared_batch(batch, lane_index, epoch, rank, augmentation_sequence);
+ std::unique_lock reservation(lane.input);
+ if (!lane.input.prepared) lane.input.donors.assign(donors.begin(), donors.end());
  auto& lane_pool = *impl_->pool;
- return lane_pool.enqueue([failure = impl_->failure, runtime, &loader, &lane, batch, params_ready, admitted_microbatches, gradient_scale, parameter_version, &detection_config, device_id, seed, epoch,
-                           rank, augmentation_sequence, amp_enabled, autocast_dtype, route, normalizer = std::move(normalizer), &reducer, lane_index]() mutable {
+ auto submitted = lane_pool.enqueue([this, failure = impl_->failure, runtime, &loader, &lane, batch, params_ready, admitted_microbatches, gradient_scale, parameter_version, &detection_config, device_id, seed, epoch,
+                           rank, augmentation_sequence, amp_enabled, autocast_dtype, route, normalizer = std::move(normalizer), &reducer, lane_index, reservation = std::move(reservation)]() mutable {
   try {
+   auto scratch = std::move(reservation);
    LoaderBatchGuard batch_guard(loader, batch);
    ScopedRuntimeContext worker_scope(runtime, lane_index + 1);
    torch_cuda::TorchCudaDeviceGuard device_guard(torch_cuda::checked_device_index(device_id));
    torch_cuda::TorchCudaStreamGuard stream_guard(lane.stream);
    batch_guard.handoff(device_id);
-   if (!lane.prepared) prepare_training_input(lane, loader, batch, seed, epoch, rank, augmentation_sequence, detection_config.include_masks);
-   auto prepared = std::move(*lane.prepared);
-   lane.prepared.reset();
-   TargetConsumerLease target_consumer(lane.target_scratch, prepared, device_id);
+   if (!lane.input.prepared) prepare_training_input(lane, loader, batch, seed, epoch, rank, augmentation_sequence, detection_config.include_masks);
+   auto prepared = std::move(*lane.input.prepared);
+   lane.input.prepared.reset();
+   TargetConsumerLease target_consumer(lane.input.targets, prepared, device_id);
    torch::Tensor normalized;
    {
     mmltk::common::logging::ScopedProfile profile_augment{"rfdetr.train.parallel.augment"};
     mmltk::common::logging::ScopedProfile profile_augmentation{"benchmark.rfdetr.train.augmentation"};
-    normalized = lane.augmenter->run_prepared(batch, &loader, lane.donors);
+    normalized = lane.input.augmenter->run_prepared(batch, &loader, lane.input.donors);
    }
    const auto target_count = prepared_target_count(prepared);
+   if (before_count_publication_) before_count_publication_(lane_index);
    normalizer->publish(lane_index, target_count);
-   batch_guard.set_consumer_stream(lane.augmenter->prepare_batch_consumer());
-   static_cast<void>(lane.augmenter->finish_batch(batch));
+   batch_guard.set_consumer_stream(lane.input.augmenter->prepare_batch_consumer());
+   static_cast<void>(lane.input.augmenter->finish_batch(batch));
    batch_guard.release();
    if (!lane.model) { throw std::runtime_error("parallel RF-DETR train lane is missing its model replica"); }
    if (lane.synced_parameter_version != parameter_version) {
@@ -470,6 +493,7 @@ std::future<TrainLaneResult> TrainingLanes::enqueue(RuntimeContext* runtime, mml
     loss_terms.for_each([](CriterionKey, torch::Tensor& value) { value = value.detach(); });
    }
    lane.ready.record(lane.stream);
+   scratch.unlock();
    return TrainLaneResult{
     std::move(detached_loss),
     std::move(detached_class_loss),
@@ -490,6 +514,12 @@ std::future<TrainLaneResult> TrainingLanes::enqueue(RuntimeContext* runtime, mml
    throw;
   }
  });
+ if (impl_->prepared_schedule) {
+  impl_->prepared_batch = {};
+  impl_->prepared_schedule.reset();
+  impl_->prepared_history = nullptr;
+ }
+ return submitted;
 }
 void TrainingLanes::settle(TrainLaneResult& result, int device_id) {
  wait_for_lane_result(result, device_id);
@@ -506,6 +536,6 @@ void TrainingLanes::harvest_timing() {
 }
 void TrainingLanes::settle_targets() {
  discard_prepared();
- for (auto& lane : impl_->lanes) lane.target_scratch.wait_for_pending_copy();
+ for (auto& lane : impl_->lanes) lane.input.targets.wait_for_pending_copy();
 }
 }  // namespace mmltk::backend::models::rfdetr

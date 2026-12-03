@@ -104,7 +104,7 @@ TrainingDataPlan::TrainingDataPlan(std::vector<TrainingImageClasses> images, std
   }
  }
 }
-TrainingEpochDraws TrainingDataPlan::epoch(std::size_t model, std::uint64_t epoch_number) const {
+std::shared_ptr<const TrainingEpochDraws> TrainingDataPlan::epoch(std::size_t model, std::uint64_t epoch_number) const {
  const auto& shard = shards_.at(model);
  auto schedule = std::make_shared<mmltk::backend::data::DatasetIndexSchedule>();
  auto& draws = schedule->image_indices;
@@ -148,7 +148,7 @@ TrainingEpochDraws TrainingDataPlan::epoch(std::size_t model, std::uint64_t epoc
  const auto window = checked_training_product(batch_, contributions_);
  const auto usable = draws.size() / window * window;
  if (!usable) throw std::invalid_argument("training model has zero complete global accumulation windows");
- TrainingEpochDraws result{schedule, std::vector<std::uint64_t>(support_.size()), draws.size() - usable, usable / batch_, usable / window};
+ TrainingEpochDraws result{shard.model_id, epoch_number, schedule, std::vector<std::uint64_t>(support_.size()), draws.size() - usable, usable / batch_, usable / window};
  draws.resize(usable);
  schedule->draw_keys.reserve(usable);
  schedule->microbatch_keys.reserve(result.microbatches);
@@ -158,14 +158,15 @@ TrainingEpochDraws TrainingDataPlan::epoch(std::size_t model, std::uint64_t epoc
   for (auto cls : membership_[draws[occurrence]].classes) ++result.repeated_exposure[cls];
   schedule->draw_keys.push_back(training_stochastic_key(shard.seed, shard.model_id, epoch_number, occurrence, draws[occurrence]));
  }
- return result;
+ return std::make_shared<const TrainingEpochDraws>(std::move(result));
 }
 TrainingRankSlice TrainingDataPlan::rank_slice(std::uint32_t rank, std::uint32_t world) const { return training_rank_slice(batch_, rank, world); }
 std::shared_ptr<const mmltk::backend::data::DatasetIndexSchedule> TrainingDataPlan::rank_schedule(const TrainingEpochDraws& global, std::uint32_t rank, std::uint32_t world) const {
- if (!world || rank >= world) throw std::invalid_argument("invalid training rank slice");
- auto local = std::make_shared<mmltk::backend::data::DatasetIndexSchedule>();
  const auto [begin, count] = rank_slice(rank, world);
- if (count) local->microbatch_keys = global.schedule->microbatch_keys;
+ if (begin == 0 && count == batch_) return global.schedule;
+ auto local = std::make_shared<mmltk::backend::data::DatasetIndexSchedule>();
+ if (!count) return local;
+ local->microbatch_keys = global.schedule->microbatch_keys;
  local->image_indices.reserve(global.microbatches * count);
  local->draw_keys.reserve(global.microbatches * count);
  for (std::size_t batch = 0; batch < global.microbatches; ++batch)
@@ -244,6 +245,14 @@ std::span<const TrainingDonorDescriptor> TrainingDonorHistory::prepare(
  }
  prepared_stream_ = stream;
  return donors;
+}
+std::span<const TrainingDonorDescriptor> TrainingDonorHistory::prepare_draw(const mmltk::backend::data::DatasetLoader& loader, const mmltk::backend::data::DatasetIndexSchedule& schedule,
+ TrainingRankSlice slice, std::uint64_t microbatch, const GpuAugmentationConfig& augmentation) {
+ if (microbatch >= schedule.image_indices.size() / batch_ || schedule.draw_keys.size() != schedule.image_indices.size() || slice.begin > batch_ || slice.count > batch_ - slice.begin)
+  throw std::invalid_argument("logical donor draw differs from its global batch");
+ const auto offset = microbatch * batch_;
+ const auto stream = microbatch % (slots_.size() / batch_);
+ return prepare(loader, stream, std::span{schedule.draw_keys}.subspan(offset, batch_), std::span{schedule.image_indices}.subspan(offset, batch_), augmentation).subspan(slice.begin, slice.count);
 }
 void TrainingDonorHistory::commit() {
  if (!prepared_stream_) throw std::logic_error("logical donor commit requires a prepared draw");
