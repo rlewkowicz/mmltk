@@ -1111,10 +1111,28 @@ test('workflow chart proof includes flat boundary curves and excludes neutral ax
     f.sampling.raster = (x, y) =>
       x < 25 || (curveY !== null && y >= curveY && y < curveY + 2)
         ? [20, 180, 40, 255] : [128, 128, 128, 255];
-    browser.mmltkIntegrationWorkflowPixels('train.metrics.plot', [0, 0, 100, 80], true, false,
+    browser.mmltkIntegrationWorkflowPixels('train.metrics.plot', [0, 0, 100, 80], true, [],
       0, 0, -1, 0, [], (...values) => outcomes.push(values), [], [], false);
     f.flushFrames();
     assert.deepEqual(outcomes.at(-1), ['observed', 13 * 80, curveY === null ? 0 : 26]);
+  }
+});
+
+test('workflow progress pixels match the current count, theme ink and measured rectangle', t => {
+  const fixture = canvasFixture(t, true);
+  const ink = [20, 100, 180], track = [50, 50, 50];
+  fixture.sampling.raster = (x, y) => [...(y < 30 ? (x < 25 ? ink : track) : [255, 255, 255]), 255];
+  const capture = (fraction, top = 0, color = ink) => {
+    const outcomes = [];
+    browser.mmltkIntegrationWorkflowPixels('train.progress.bar', [0, top, 100, 30], false,
+      [fraction, ...[...color, ...track].map(value => value / 255)], 0, 0, -1, 0, [],
+      (...result) => outcomes.push(result), [], [], false);
+    fixture.flushFrames();
+    return outcomes.at(-1);
+  };
+  assert.deepEqual(capture(0.25), ['observed', 100, 25]);
+  for (const stale of [capture(0.75), capture(0.25, 40), capture(0.25, 0, [180, 100, 20])]) {
+    assert.deepEqual(stale, ['invalidated', 0, 0]);
   }
 });
 
@@ -1125,7 +1143,7 @@ test('workflow gallery proof requires a ready tile, exact receipt and image pixe
     const outcomes = [];
     f.sampling.raster = raster;
     browser.mmltkIntegrationReceipt(control, 'gallery-proof', largeSource, largePresentation);
-    browser.mmltkIntegrationWorkflowPixels(control, [0, 0, 100, 80], false, false,
+    browser.mmltkIntegrationWorkflowPixels(control, [0, 0, 100, 80], false, [],
       largeSource, largePresentation, -1, 0, [], (...values) => outcomes.push(values), tile, [], false);
     if (stale) browser.mmltkIntegrationReceipt(control, 'replaced-gallery', largeSource, largePresentation + 1n);
     f.flushFrames();
@@ -1153,7 +1171,7 @@ test('restored validation cells reject black and tinted atlas placeholders', t =
     const outcomes = [];
     f.sampling.raster = () => rgb;
     browser.mmltkIntegrationReceipt('validate.samples.atlas', 'restored', 7, 11);
-    browser.mmltkIntegrationWorkflowPixels('validate.samples.atlas', [0, 0, 100, 80], false, false,
+    browser.mmltkIntegrationWorkflowPixels('validate.samples.atlas', [0, 0, 100, 80], false, [],
       7, 11, -1, 0, [], (...values) => outcomes.push(values), [], [], true);
     f.flushFrames();
     assert.equal(outcomes.at(-1)[0], expected);
@@ -1176,7 +1194,7 @@ function captionRaster(stage, broken = false) {
 }
 function workflowCaption(fixture, stage, results, patches = captionPatch, caseIndex = 6) {
   browser.mmltkIntegrationReceipt(validationWorkspace, `caption-geometry-${stage}`, 7 + stage, 11 + stage);
-  browser.mmltkIntegrationWorkflowPixels(validationWorkspace, [0, 0, 100, 80], false, false,
+  browser.mmltkIntegrationWorkflowPixels(validationWorkspace, [0, 0, 100, 80], false, [],
     7 + stage, 11 + stage, stage, caseIndex, patches, (...values) => results.push(values), [], [], false);
   fixture.flushFrames();
 }
@@ -1210,14 +1228,14 @@ test('workflow caption oracle rejects GT glyphs surviving the Det background', t
 test('workflow caption probes keep invalidation and disabled execution independent of evidence', t => {
   const f = canvasFixture(t, true), results = [];
   browser.mmltkIntegrationReceipt(validationWorkspace, 'before', 7, 11);
-  browser.mmltkIntegrationWorkflowPixels(validationWorkspace, [0, 0, 100, 80], false, false,
+  browser.mmltkIntegrationWorkflowPixels(validationWorkspace, [0, 0, 100, 80], false, [],
     7, 11, 1, 6, captionPatch, (...values) => results.push(values), [], [], false);
   browser.mmltkIntegrationReceipt(validationWorkspace, 'after', 8, 12);
   f.flushFrames();
   assert.deepEqual(results, [['invalidated', 0, 0]]);
   assert.equal(f.allocations.reads, 0);
   browser.mmltkIntegrationInitialize(false);
-  browser.mmltkIntegrationWorkflowPixels(validationWorkspace, [0, 0, 100, 80], false, false,
+  browser.mmltkIntegrationWorkflowPixels(validationWorkspace, [0, 0, 100, 80], false, [],
     8, 12, 1, 6, { [Symbol.iterator]() { throw new Error('disabled caption collection'); } },
     (...values) => results.push(values), [], [], false);
   assert.equal(f.allocations.reads, 0);

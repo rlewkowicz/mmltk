@@ -453,6 +453,12 @@ void DatasetLoader::release_batch(const Batch& batch, void* stream) { impl_->rel
 void DatasetLoader::synchronize() { impl_->stream->synchronize(); }
 size_t DatasetLoader::num_images() const { return impl_->source->header().num_images; }
 size_t DatasetLoader::num_batches() const { return impl_->batch_count; }
+size_t DatasetLoader::admitted_images() const noexcept {
+ const auto& schedule = *impl_;
+ if (!schedule.batch_count) return 0;
+ const auto last = schedule.batch_count - 1;
+ return last * schedule.config.batch_size + std::min(schedule.config.batch_size, schedule.scheduled_images - schedule.batch_start(last));
+}
 uint32_t DatasetLoader::image_width() const { return impl_->source->header().image_width; }
 mmltk::backend::imaging::resample::ImageResizeMode DatasetLoader::resize_mode() const { return impl_->source->header().resize_mode; }
 const ImageEntry& DatasetLoader::image_entry(std::uint32_t index) const {

@@ -766,11 +766,15 @@ export function mmltkIntegrationScratchPixels(control, cssBounds, stage, index, 
   }));
 }
 
-export function mmltkIntegrationWorkflowPixels(control, cssBounds, chart, progress, source, presentation,
+export function mmltkIntegrationWorkflowPixels(control, cssBounds, chart, progressFacts, source, presentation,
   captionStage, captionCase, captionPatches, completed, galleryTile, confidence, restoredAtlas = false) {
   completed = integrationCompletion(completed);
   const owner = integrationState;
   if (!owner || !integrationDriver) { completed('failed'); return; }
+  // Wasm slices are borrowed only for this synchronous call.
+  progressFacts = Array.from(progressFacts);
+  const progress = progressFacts.length !== 0;
+  const measuredCanvas = progress ? canvasGeometry() : undefined;
   const widget = chart || progress;
   const receipt = widget ? undefined : mmltkIntegrationProbe(control);
   cssBounds = Array.from(cssBounds);
@@ -781,6 +785,7 @@ export function mmltkIntegrationWorkflowPixels(control, cssBounds, chart, progre
   // after two presentation opportunities, with bounded retries owned by Rust.
   integrationFrame(() => integrationFrame(() => {
     if (integrationState !== owner) { completed('invalidated'); return; }
+    if (progress && !sameGeometry(measuredCanvas, canvasGeometry())) { completed('invalidated'); return; }
     if (!widget) {
       const draw = owner.integrationSurfaceDraws.get(control);
       if (!probeCurrent(receipt) || !matchesFrame(draw, source, presentation)) {
@@ -821,6 +826,29 @@ export function mmltkIntegrationWorkflowPixels(control, cssBounds, chart, progre
       const bottom = Math.min(canvas.height, Math.floor(y + h * (widget ? 1 : 0.88)));
       if (right <= left || bottom <= top) throw new Error('workflow canvas region is not visible');
       const snapshot = canvasSnapshot(canvas);
+      if (progress) {
+        if (progressFacts.length !== 7 || !progressFacts.every(Number.isFinite) ||
+            left !== Math.ceil(x) || right !== Math.floor(x + w) || top !== Math.ceil(y) || bottom !== Math.floor(y + h)) {
+          completed('invalidated'); return;
+        }
+        const width = right - left, fraction = progressFacts[0];
+        const row = snapshot.getImageData(left, Math.floor((top + bottom) / 2), width, 1).data;
+        const expected = Math.round(width * fraction);
+        const near = (col, first) => [0, 1, 2].every(channel =>
+          Math.abs(row[4 * col + channel] - 255 * progressFacts[first + channel]) <= 8);
+        let filled = 0, matched = fraction > 0 && fraction < 1;
+        for (let col = 0; col < width; ++col) {
+          const ink = near(col, 1);
+          if (ink) ++filled;
+          // Subpixel coverage at the fill edge is renderer-dependent.
+          if (col < expected - 2 && !ink || col >= expected + 2 && !near(col, 4)) matched = false;
+        }
+        matched &&= filled > 0 && filled < width && Math.abs(filled - expected) <= 2;
+        if (!matched) report({event:'integration.workflow.progress_evidence', control, expected, filled, width, css_bounds:cssBounds});
+        if (matched) completed('observed', width, filled);
+        else completed('invalidated');
+        return;
+      }
       if (confidence.length) {
         if (confidence.length !== 7 || !confidence.every(Number.isFinite) || confidence[1] <= 0
             || confidence[2] < 0 || confidence[3] >= 1 || confidence[4] <= 0 || confidence[5] <= 0) {
@@ -862,14 +890,14 @@ export function mmltkIntegrationWorkflowPixels(control, cssBounds, chart, progre
         const r=pixels[offset], g=pixels[offset+1], b=pixels[offset+2];
         visible += Number(widget ? Math.max(r,g,b)-Math.min(r,g,b)>45 : r+g+b>60);
       }
-      if (widget && visible < 12) {
+      if (chart && visible < 12) {
         // Bounded failure evidence from the same CPU snapshot; no second
         // canvas readback or production rendering dependency.
         const overview = new OffscreenCanvas(64, 36);
         const context = overview.getContext('2d');
         context.drawImage(owner.canvasScratch, x, y, w, h, 0, 0, 64, 36);
         const rgba = context.getImageData(0, 0, 64, 36).data;
-        report({event: progress ? 'integration.workflow.progress_evidence' : 'integration.workflow.plot_evidence', control,
+        report({event: 'integration.workflow.plot_evidence', control,
           sampled: pixels.length / 4, visible, width: 64, height: 36,
           rgba_base64: btoa(String.fromCharCode(...rgba))});
       }

@@ -1,7 +1,7 @@
 //! Live operation facts remain independent of the chart's selected saved run.
 use crate::{
     fluent_theme::Element,
-    generated::{ComputeOperationOutcome, TrainingPhase, TrainingSnapshot},
+    generated::{ComputeOperationOutcome, EvaluationPurpose, TrainingPhase, TrainingSnapshot},
     view_model::ApplicationModel,
 };
 use iced::widget::{column, container, text};
@@ -29,6 +29,7 @@ fn duration(seconds: f64) -> String {
 // Formatted presentation only; the borrowed native snapshot remains authoritative.
 struct Presentation {
     heading: String,
+    source: Option<String>,
     images: Option<String>,
     fraction: Option<f32>,
     timing: Option<String>,
@@ -48,6 +49,7 @@ impl Presentation {
             .filter(|_| snapshot.local.progress.sequence != 0);
         let mut result = Self {
             heading: String::new(),
+            source: None,
             images: None,
             fraction: None,
             timing: None,
@@ -76,26 +78,41 @@ impl Presentation {
             match p.phase {
                 TrainingPhase::Starting => "Preparing",
                 TrainingPhase::Train => "Training",
-                TrainingPhase::Validate => "Validating",
+                TrainingPhase::Validate => match p.evaluationpurpose {
+                    Some(EvaluationPurpose::SelectionValidation) => "Evaluating selection candidate",
+                    Some(EvaluationPurpose::FinalTest) => "Testing selected output",
+                    _ => "Validating",
+                },
                 TrainingPhase::EpochComplete => "Epoch complete",
                 TrainingPhase::Completed => "Finishing",
-                TrainingPhase::Error | TrainingPhase::Cancelled => "Finishing",
+                TrainingPhase::Error => "Training failed",
+                TrainingPhase::Cancelled => "Cancelled",
                 TrainingPhase::Merge => "Averaging models",
             }
         };
-        result.heading = format!(
-            "{phase} · Epoch {} / {}",
-            (p.epoch + 1).min(p.totalepochs).max(1),
-            p.totalepochs
-        );
+        let has_epoch = match p.phase {
+            TrainingPhase::Validate => p.evaluationpurpose == Some(EvaluationPurpose::ScheduledValidation),
+            TrainingPhase::Starting | TrainingPhase::Train | TrainingPhase::EpochComplete | TrainingPhase::Merge => true,
+            _ => false,
+        };
+        result.heading = if has_epoch && p.totalepochs > 0 && (0..p.totalepochs).contains(&p.epoch) {
+            format!("{phase} · Epoch {} / {}", p.epoch + 1, p.totalepochs)
+        } else {
+            phase.into()
+        };
         let training = !stopping && p.phase == TrainingPhase::Train;
-        let validating = !stopping && p.phase == TrainingPhase::Validate;
+        let validating = !stopping && p.phase == TrainingPhase::Validate && p.evaluationpurpose.is_some();
         if !training && !validating {
             return Some(result);
         }
+        if validating {
+            result.source = Some(crate::view::metrics::Component::source_label(&crate::generated::TrainingMetricSource {
+                scope: p.scope, modelid: p.modelid, weights: record.evaluatedweights,
+            }));
+        }
         result.images = Some(if p.totalimages > 0 {
-            let fraction = (p.completedimages as f64 / p.totalimages as f64).clamp(0.0, 1.0);
-            result.fraction = Some(fraction as f32);
+            let fraction = crate::view::workflow::progress::fraction(p.completedimages, p.totalimages);
+            result.fraction = Some(fraction);
             format!(
                 "{} / {} images · {:.1}%",
                 p.completedimages,
@@ -120,10 +137,17 @@ impl Presentation {
         } else {
             "Unavailable".into()
         };
-        let pass = if validating { "Validation" } else { "Epoch" };
-        result.timing = Some(format!(
-            "Elapsed {} · {pass} ETA {eta}", duration(p.elapsedseconds)
-        ));
+        let pass = match (validating, p.evaluationpurpose) {
+            (true, Some(EvaluationPurpose::FinalTest)) => "Test",
+            (true, _) => "Validation",
+            _ => "Epoch",
+        };
+        let elapsed = duration(p.elapsedseconds);
+        result.timing = Some(if validating && p.totalimages == 0 {
+            format!("Elapsed {elapsed}")
+        } else {
+            format!("Elapsed {elapsed} · {pass} ETA {eta}")
+        });
         result.rate = Some(if !observed {
             "Warming up".into()
         } else if measured_rate {
@@ -150,16 +174,15 @@ impl Presentation {
     }
 }
 
-pub(super) fn view(model: &ApplicationModel) -> Element<'_, super::Message> {
-    let Some(facts) = model
-        .workflow
-        .training
-        .as_ref()
-        .and_then(Presentation::from_snapshot)
+pub(crate) fn view<Message: 'static>(snapshot: Option<&TrainingSnapshot>) -> Element<'static, Message> {
+    let Some(facts) = snapshot.and_then(Presentation::from_snapshot)
     else {
         return column![].into();
     };
     let mut content = column![text(facts.heading)].spacing(crate::view::workflow::FIELD_SPACING);
+    if let Some(source) = facts.source {
+        content = content.push(text(source));
+    }
     if let Some(images) = facts.images {
         content = content.push(text(images));
     }
@@ -286,6 +309,7 @@ mod tests {
         {
             let p = &mut snapshot.metrics.as_mut().unwrap().progress;
             p.phase = TrainingPhase::Validate;
+            p.evaluationpurpose = Some(EvaluationPurpose::ScheduledValidation);
             p.totalimages = 10;
             p.scalars.total = None;
         }
@@ -324,6 +348,32 @@ mod tests {
         assert_eq!(facts.heading, "Stopping · Epoch 2 / 3");
         assert!(facts.images.is_none() && facts.rate.is_none() && facts.timing.is_none());
         assert!(facts.fraction.is_none() && facts.losses.is_none());
+    }
+
+    #[test]
+    fn historical_validation_and_post_epoch_passes_use_only_certified_counts() {
+        let mut snapshot = snapshot();
+        snapshot.metrics.as_mut().unwrap().progress.phase = TrainingPhase::Validate;
+        let legacy = Presentation::from_snapshot(&snapshot).unwrap();
+        assert_eq!(legacy.heading, "Validating");
+        assert!(legacy.images.is_none() && legacy.rate.is_none() && legacy.fraction.is_none());
+        for (purpose, title) in [
+            (EvaluationPurpose::SelectionValidation, "Evaluating selection candidate"),
+            (EvaluationPurpose::FinalTest, "Testing selected output"),
+        ] {
+            let p = &mut snapshot.metrics.as_mut().unwrap().progress;
+            p.evaluationpurpose = Some(purpose);
+            p.totalimages = 0;
+            let facts = Presentation::from_snapshot(&snapshot).unwrap();
+            assert_eq!(facts.heading, title);
+            assert_eq!(facts.images.as_deref(), Some("4 images · image total unavailable"));
+            assert!(facts.fraction.is_none() && facts.losses.is_none());
+            snapshot.local.terminal.outcome = ComputeOperationOutcome::CancellationRequested;
+            let facts = Presentation::from_snapshot(&snapshot).unwrap();
+            assert_eq!(facts.heading, "Stopping");
+            assert!(facts.images.is_none() && facts.rate.is_none());
+            snapshot.local.terminal.outcome = ComputeOperationOutcome::Idle;
+        }
     }
 
     #[test]

@@ -383,7 +383,7 @@ auto AtlasDrawAudit::consume(const nlohmann::json& record) -> void {
   stage(record);
   return;
  }
- if (record.value("control", "") != kExploreGalleryControl) return;
+ if (textual(record, "control") != kExploreGalleryControl) return;
  if (event == "iced.surface.sample_draw_clipped" || event == "iced.surface.sample_draw_rejected") {
   clear_last_draw(record);
   return;
@@ -525,6 +525,35 @@ auto BrowserAudit::consume_gallery_generation(const nlohmann::json& record) -> v
  }
 }
 namespace {
+std::optional<std::uint64_t> progress_integer(const nlohmann::json& facts, const char* field) {
+ const auto found = facts.find(field);
+ if (found == facts.end() || !found->is_number_integer()) return std::nullopt;
+ if (!found->is_number_unsigned() && found->get<std::int64_t>() < 0) return std::nullopt;
+ return found->get<std::uint64_t>();
+}
+std::optional<std::size_t> training_progress_case(const nlohmann::json& bar, std::size_t capacity) {
+ if (!bar.is_object()) return std::nullopt;
+ const auto index = progress_integer(bar, "case");
+ if (!index || *index >= capacity) return std::nullopt;
+ const bool evaluation = *index % 2U != 0U;
+ if (textual(bar, "phase") != (evaluation ? "Validate" : "Train") || textual(bar, "purpose") != (evaluation ? "ScheduledValidation" : "None") ||
+     textual(bar, "scope") != "Model" || textual(bar, "weights") != (evaluation ? "Ema" : "Ordinary") || progress_integer(bar, "model") != 0U ||
+     !progress_integer(bar, "generation").value_or(0) || !progress_integer(bar, "sequence").value_or(0))
+  return std::nullopt;
+ const auto saved = bar.find("saved"), dark = bar.find("dark");
+ if (saved == bar.end() || !saved->is_boolean() || saved->get<bool>() != (*index == 2U || *index == 3U) || dark == bar.end() || !dark->is_boolean() || dark->get<bool>() != (*index >= 4U))
+  return std::nullopt;
+ for (const auto* field : {"width", "height"}) {
+  const auto dimension = bar.find(field);
+  if (dimension == bar.end() || !dimension->is_number()) return std::nullopt;
+  const auto value = dimension->get<double>();
+  if (!std::isfinite(value) || value <= 0.0) return std::nullopt;
+ }
+ const auto completed = progress_integer(bar, "completed").value_or(0), total = progress_integer(bar, "total").value_or(0);
+ const auto width = progress_integer(bar, "canvas_width").value_or(0), fill = progress_integer(bar, "filled").value_or(0);
+ if (!completed || completed >= total || !fill || fill >= width || std::abs(static_cast<double>(fill) - static_cast<double>(width) * completed / total) > 2.5) return std::nullopt;
+ return static_cast<std::size_t>(*index);
+}
 std::string dataset_count(std::uint64_t value) {
  std::string result = std::to_string(value);
  for (std::size_t position = result.size(); position > 3U;) {
@@ -834,6 +863,20 @@ auto BrowserAudit::consume(const nlohmann::json& record) -> void {
   validate_to_explore_pixels = record.value("control", "") == kExploreGalleryControl && scalar(record, "a") != 0U && scalar(record, "b") != 0U && record.value("ready_tile", false) &&
                                record.value("matched", false) && record.contains("compiled_index") && width > 0U && width <= 8U && height > 0U && height <= 8U && sampled == width * height &&
                                colored >= 12U && colored <= sampled && colored * 2U >= sampled;
+ } else if (event == "integration.workflow.progress") {
+  auto bar = nlohmann::json::parse(textual(record, "detail"), nullptr, false);
+  if (bar.is_object()) {
+   constexpr std::pair<const char*, const char*> fields[]{{"a", "completed"}, {"b", "total"}, {"c", "canvas_width"}, {"d", "filled"}};
+   for (const auto& [measurement, field] : fields) {
+    const auto value = record.find(measurement);
+    bar[field] = value != record.end() && value->is_string() ? scalar(record, measurement) : progress_integer(record, measurement).value_or(0);
+   }
+  }
+  const auto index = training_progress_case(bar, training_progress_bars.size());
+  if (textual(record, "control") != "train.progress.bar" || !index || !training_progress_bars[*index].is_null())
+   invalid_progress_bar = true;
+  else
+   training_progress_bars[*index] = std::move(bar);
  } else if (event == "integration.training_source_run" && record.value("control", "") == "train.metrics.plot" && record.value("detail", "") == "retained-pixels") {
   training_source_runs.push_back({numeric(record, "a", -1), numeric(record, "b", -1), numeric(record, "c", -1), numeric(record, "d", -1)});
  } else if (event == "integration.training_sources" && record.value("control", "") == "train.metrics.plot" && record.value("detail", "") == "retained-pixels") {
@@ -2316,6 +2359,23 @@ bool BrowserAudit::benchmark_choices_complete() const {
   previous_enabled = enabled;
  }
  return true;
+}
+bool BrowserAudit::training_progress_complete() const {
+ if (invalid_progress_bar) return false;
+ for (std::size_t i = 0; i < training_progress_bars.size(); ++i) {
+  const auto& bar = training_progress_bars[i];
+  if (training_progress_case(bar, training_progress_bars.size()) != i) return false;
+  const bool evaluation = i % 2 != 0;
+  const auto& native = training_progress_bars[i % 2];
+  for (const auto* key : {"phase", "purpose", "scope", "weights", "model", "generation", "sequence", "completed", "total"})
+   if (bar.at(key) != native.at(key)) return false;
+  if (i >= 2 && evaluation && (bar.at("width") != training_progress_bars[i-1].at("width") || bar.at("height") != training_progress_bars[i-1].at("height"))) return false;
+ }
+ const auto& train = training_progress_bars[0];
+ const auto& validation = training_progress_bars[1];
+ return train.at("generation") == validation.at("generation") && train.at("sequence") < validation.at("sequence") && train.at("total") != validation.at("total") &&
+        training_progress_bars[2].at("width") == training_progress_bars[4].at("width") && training_progress_bars[6].at("width") < training_progress_bars[4].at("width") &&
+        training_progress_bars[6].at("filled") != training_progress_bars[7].at("filled");
 }
 bool BrowserAudit::validation_samples_complete() const {
  if (validation_saved_samples.size() != 6U || validation_progressive.size() != 2U || validation_restored_tiles.size() != 6U) return false;

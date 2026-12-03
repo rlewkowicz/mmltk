@@ -458,7 +458,7 @@ extern "C" {
         control: &str,
         css_bounds: &[f64],
         chart: bool,
-        progress: bool,
+        progress: &[f64],
         source: u64,
         presentation: u64,
         caption_stage: i32,

@@ -977,6 +977,31 @@ void WaylandSession::RunWorkflows() {
                         "chart_wheel_expanded_1", "chart_wheel_expanded_2", "chart_wheel_expanded_3", "chart_wheel_expanded_4", "chart_wheel_expanded_5", "performance_chart_0", "performance_chart_1"
                        }));
   CHECK((workflow_pixels_ == std::set<std::string>{"progress", "train", "performance", "validation", "validate-to-explore", "detail", "compiled", "image", "video", "stop", "theme", "narrow"}));
+  INFO(browser.training_progress_bars);
+  REQUIRE(browser.training_progress_complete());
+  std::array<bool, 2> matched_pass{};
+  std::ifstream metrics(working.path() / "training" / "metrics.jsonl");
+  REQUIRE(metrics.good());
+  std::string metric_line;
+  while (std::getline(metrics, metric_line)) {
+   const auto record = nlohmann::json::parse(metric_line);
+   for (std::size_t index = 0; index < matched_pass.size(); ++index) {
+    const auto& bar = browser.training_progress_bars[index];
+    if (record.at("sequence") != bar.at("sequence")) continue;
+    const auto& pass = record.at("progress");
+    const auto purpose = pass.value("evaluation_purpose", nlohmann::json{});
+    REQUIRE(pass.at("phase") == bar.at("phase"));
+    REQUIRE((purpose.is_null() ? nlohmann::json("None") : purpose) == bar.at("purpose"));
+    REQUIRE(pass.at("scope") == bar.at("scope"));
+    REQUIRE(pass.at("model_id") == bar.at("model"));
+    REQUIRE(record.at("evaluated_weights") == bar.at("weights"));
+    REQUIRE(pass.at("completed_images") == bar.at("completed"));
+    REQUIRE(pass.at("total_images") == bar.at("total"));
+    matched_pass[index] = true;
+   }
+  }
+  REQUIRE(matched_pass[0]);
+  REQUIRE(matched_pass[1]);
   CHECK(browser.validate_to_explore_pixels);
   const auto prediction_output_blocker = browser.prediction_output_blocker();
   if (logging && !prediction_output_blocker.empty() && browser.prediction_failure.record().is_null())

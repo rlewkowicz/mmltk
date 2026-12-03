@@ -1513,33 +1513,54 @@ void test_all_supervision_routes_execute_fixture_backed_training() {
   std::string line;
   bool starting = false;
   bool completed = false;
-  bool validation_started = false;
-  bool validation_completed = false;
+  std::array<bool, 3> pass_started{}, pass_completed{};
   // The fixture has one rank; usable full microbatches exclude its tail.
   const auto expected_images = (fixture.num_images / request.batch_size) * request.batch_size;
   while (std::getline(metrics, line)) {
    const auto record = mmltk::frameworks::serialization::decode_reflected_json<rfdetr::TrainingRecord>(line, {.max_bytes = rfdetr::kTrainingRecordBytes, .max_items = 8192, .max_depth = 32});
    const auto& progress = record.progress;
    REQUIRE(record.format_version == 3);
-   if (progress.scope == rfdetr::TrainingRecordScope::Session && progress.phase != rfdetr::TrainingPhase::Starting) continue;
    if (progress.phase == rfdetr::TrainingPhase::Validate) {
+    REQUIRE(progress.evaluation_purpose);
+    const auto purpose = *progress.evaluation_purpose;
+    const auto index = static_cast<std::size_t>(purpose);
+    const auto identity = rfdetr::training_metric_source(record);
+    const auto& selected = result.selected->artifact;
+    switch (purpose) {
+     case rfdetr::EvaluationPurpose::ScheduledValidation:
+      REQUIRE(identity == rfdetr::TrainingMetricSource{rfdetr::TrainingRecordScope::Model, result.history.front().model_id,
+       request.use_ema ? rfdetr::EvaluatedWeights::Ema : rfdetr::EvaluatedWeights::Ordinary});
+      break;
+     case rfdetr::EvaluationPurpose::SelectionValidation:
+      REQUIRE(identity == rfdetr::TrainingMetricSource{rfdetr::TrainingRecordScope::Session, 0, rfdetr::EvaluatedWeights::Soup});
+      break;
+     case rfdetr::EvaluationPurpose::FinalTest:
+      REQUIRE(identity == rfdetr::TrainingMetricSource{rfdetr::TrainingRecordScope::SelectedOutput, selected.model_id, selected.weights});
+      break;
+    }
     REQUIRE_FALSE(progress.val_loss);
+    REQUIRE_FALSE(progress.distribution);
+    REQUIRE(progress.global_optimizer_step == 0);
+    REQUIRE(progress.train_loss == 0);
     REQUIRE(progress.total_images == fixture.num_images);
     REQUIRE(progress.completed_images <= progress.total_images);
     REQUIRE(progress.total_batches == (fixture.num_images + request.val_batch_size - 1) / request.val_batch_size);
     REQUIRE_FALSE(progress.scalars.total.has_value());
     if (progress.completed_images == 0) {
-     validation_started = true;
+     pass_started[index] = true;
+     REQUIRE(record.role == rfdetr::TrainingRecordRole::Boundary);
      REQUIRE(progress.elapsed_seconds == 0);
      REQUIRE(progress.images_per_second == 0);
     } else {
-     REQUIRE(validation_started);
+     REQUIRE(pass_started[index]);
      REQUIRE(progress.elapsed_seconds > 0);
      REQUIRE(progress.images_per_second > 0);
     }
-    validation_completed |= progress.completed_images == progress.total_images;
+    pass_completed[index] |= progress.completed_images == progress.total_images;
     continue;
    }
+   REQUIRE_FALSE(progress.evaluation_purpose);
+   if (progress.scope == rfdetr::TrainingRecordScope::Session && progress.phase != rfdetr::TrainingPhase::Starting) continue;
    REQUIRE(progress.total_images == expected_images);
    REQUIRE(progress.total_images == progress.total_batches * request.batch_size);
    REQUIRE(progress.completed_images == progress.completed_batches * request.batch_size);
@@ -1558,8 +1579,9 @@ void test_all_supervision_routes_execute_fixture_backed_training() {
   }
   REQUIRE(starting);
   REQUIRE(completed);
-  REQUIRE(validation_started);
-  REQUIRE(validation_completed);
+  const std::array expected_passes{true, rfdetr::effective_final_policy(request.lane_configuration) == rfdetr::TrainFinalPolicy::Uniform, !request.test_compiled_path.empty()};
+  REQUIRE(pass_started == expected_passes);
+  REQUIRE(pass_completed == expected_passes);
   REQUIRE(result.history.size() == 1);
   const auto& epoch = result.history.front();
   REQUIRE((epoch.artifact->weights == rfdetr::EvaluatedWeights::Ema) == request.use_ema);
@@ -1813,6 +1835,51 @@ void test_all_supervision_routes_execute_fixture_backed_training() {
    recipe.lr_scheduler = rfdetr::TrainLrSchedulerKind::Step;
   }
   const auto trained = rfdetr::run_training(mixed);
+  if (mode == rfdetr::TrainLaneMode::Independent) {
+   auto greedy = mixed;
+   greedy.output_dir = root / "greedy-pass-counts";
+   greedy.lane_configuration.final_policy = rfdetr::TrainFinalPolicy::ValidationGreedy;
+   greedy.lanes = 3;
+   rfdetr::resize_training_models(greedy.lane_configuration, greedy.lanes, greedy.recipe, greedy.seed);
+   const auto selected = rfdetr::run_training(greedy);
+   REQUIRE(selected.selected);
+   std::ifstream history(greedy.output_dir / "metrics.jsonl");
+   std::string line;
+   std::size_t beginnings = 0, finishes = 0;
+   while (std::getline(history, line)) {
+    const auto record = rfdetr::decode_training_record_json(line);
+    const auto& pass = record.progress;
+    if (pass.evaluation_purpose != rfdetr::EvaluationPurpose::SelectionValidation) continue;
+    REQUIRE(rfdetr::training_metric_source(record) == rfdetr::TrainingMetricSource{rfdetr::TrainingRecordScope::Session, 0, rfdetr::EvaluatedWeights::Soup});
+    REQUIRE(pass.total_images == fixture.num_images);
+    if (pass.completed_images == 0) {
+     CHECK(beginnings == finishes);
+     CHECK(pass.elapsed_seconds == 0);
+     CHECK(pass.completed_batches == 0);
+     ++beginnings;
+    } else if (pass.completed_images == pass.total_images) {
+     CHECK(pass.completed_batches == pass.total_batches);
+     CHECK(pass.elapsed_seconds > 0);
+     ++finishes;
+    }
+   }
+   CHECK(beginnings == 2);
+   CHECK(finishes == beginnings);
+  }
+  {
+   const auto expected_sources = rfdetr::training_source_catalog(mixed);
+   std::vector<rfdetr::TrainingMetricSource> starts;
+   std::ifstream history(mixed.output_dir / "metrics.jsonl");
+   std::string line;
+   while (std::getline(history, line)) {
+    const auto record = rfdetr::decode_training_record_json(line);
+    if (record.progress.evaluation_purpose != rfdetr::EvaluationPurpose::ScheduledValidation) continue;
+    const auto source = rfdetr::training_metric_source(record);
+    REQUIRE(std::ranges::find(expected_sources.available, source) != expected_sources.available.end());
+    if (record.progress.completed_images == 0) starts.push_back(source);
+   }
+   CHECK(std::ranges::is_permutation(starts, expected_sources.available));
+  }
   rfdetr::TrainingSessionAdmission saved(trained.checkpoint_path);
   REQUIRE(saved.model_count() == 5);
   REQUIRE(saved.manifest().models.size() == 5);

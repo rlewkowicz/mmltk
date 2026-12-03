@@ -193,9 +193,9 @@ TrainRunResult TrainingRuntimeOwner::Impl::run() {
  };
  std::unique_ptr<TrainingTelemetryWriter> writer;
  TrainingMetricProgress latest;
- const auto submit = [&](TrainingMetricProgress progress, TrainingRecordRole role) {
+ const auto submit = [&](TrainingMetricProgress progress, TrainingRecordRole role, EvaluatedWeights weights = EvaluatedWeights::Ordinary) {
   progress.full_checkpoint_path = last_checkpoint_path;
-  writer->Submit(std::move(progress), role);
+  writer->Submit(std::move(progress), role, weights);
  };
  TrainRunResult result;
  std::uint64_t active_model = 0;
@@ -602,6 +602,7 @@ TrainRunResult TrainingRuntimeOwner::Impl::run() {
     run.resume_optimizer_step = models.front()->schedule().consumed_attempts;
     writer = std::make_unique<TrainingTelemetryWriter>(std::move(run), options.resume_path);
     session.attempt_id = writer->attempt_id();
+    latest.session_id = session.session_id;
     latest.epoch = start_epoch;
     latest.total_epochs = options.epochs;
     latest.total_batches = initial_microbatches;
@@ -646,6 +647,43 @@ TrainRunResult TrainingRuntimeOwner::Impl::run() {
      event.merge_boundary = reason;
      submit(std::move(event), TrainingRecordRole::Boundary);
     }
+   };
+   const auto evaluate_pass = [&](TrainingValidationRuntime& runtime, EvaluationPurpose purpose, TrainingMetricSource source, auto&& evaluate) {
+    TrainingMetricProgress pass;
+    pass.phase = TrainingPhase::Validate;
+    pass.evaluation_purpose = purpose;
+    pass.session_id = session.session_id;
+    pass.scope = source.scope;
+    pass.model_id = source.model_id;
+    pass.round = merge_schedule.state().round;
+    pass.merge = merge_schedule.state().merge;
+    // Retained observations still belong to this last epoch. The purpose identifies post-epoch work.
+    pass.epoch = result.last_epoch;
+    pass.total_epochs = options.epochs;
+    pass.rank_local = false;
+    pass.total_images = runtime.admitted_images();
+    pass.total_batches = mmltk::common::math::checked_cast<std::int64_t>(runtime.loader().num_batches(), "evaluation batch count exceeds progress range");
+    const auto started_at = std::chrono::steady_clock::now();
+    submit(pass, TrainingRecordRole::Boundary, source.weights);
+    const auto publish = [&](std::size_t images, std::size_t batches) {
+     const auto timing = elapsed_timing(started_at, images);
+     pass.completed_images = timing.images;
+     pass.completed_batches = static_cast<std::int64_t>(batches);
+     pass.elapsed_seconds = timing.seconds;
+     pass.images_per_second = timing.img_per_s;
+     pass.batches_per_second = timing.seconds > 0 ? static_cast<double>(batches) / timing.seconds : 0;
+     submit(pass, TrainingRecordRole::Live, source.weights);
+    };
+    double next_report = 0;
+    auto evaluated = evaluate([&](const PhaseTiming& timing, std::size_t batches) {
+     if (batches != 0 && std::cmp_less(batches, pass.total_batches) && timing.seconds >= next_report) {
+      publish(timing.images, batches);
+      next_report = timing.seconds + 1.0;
+     }
+    });
+    // Evaluation has joined matching, metrics, sample writes, lanes and the borrowed weight scope.
+    publish(evaluated.timing.images, runtime.loader().num_batches());
+    return evaluated;
    };
    const TrainingPlanState immutable_plan{data_plan.hash(), data_plan.shards()};
    std::uint64_t history_size = 0;
@@ -733,11 +771,6 @@ TrainRunResult TrainingRuntimeOwner::Impl::run() {
      for (auto& model : models) {
       active_model = model->id();
       publications.push_back(model->begin_publication());
-      const auto report_validation = [&](const TrainingMetricProgress& state) {
-       latest = state;
-       latest.session_id = session.session_id;
-       submit(latest, state.completed_images == 0 || state.completed_images == state.total_images ? TrainingRecordRole::Boundary : TrainingRecordRole::Live);
-      };
       const auto update_evaluated_progress = [&](const auto& artifact, const auto& evaluated) {
        latest = model->progress(TrainingPhase::EpochComplete);
        latest.session_id = session.session_id;
@@ -747,7 +780,8 @@ TrainRunResult TrainingRuntimeOwner::Impl::run() {
       if (!periodic && options.use_ema) model->save_ordinary_epoch(metadata, options.output_dir);
       if (!periodic || !synchronized) {
        const auto kind = !periodic && options.use_ema ? EvaluatedWeights::Ema : EvaluatedWeights::Ordinary;
-       const auto evaluated = model->evaluate(*validation, kind, report_validation);
+       const TrainingMetricSource source{periodic ? TrainingRecordScope::SynchronizedSession : TrainingRecordScope::Model, periodic ? 0 : model->id(), kind};
+       const auto evaluated = evaluate_pass(*validation, EvaluationPurpose::ScheduledValidation, source, [&](const auto& report) { return model->evaluate(*validation, kind, report); });
        auto artifact =
         model->save_candidate(metadata, options.output_dir, session.session_id, initialization, session.configuration, validation_fingerprint, merge_schedule.state().merge, kind, evaluated.summary);
        update_evaluated_progress(artifact, evaluated);
@@ -769,7 +803,8 @@ TrainRunResult TrainingRuntimeOwner::Impl::run() {
        model->remember_candidate(std::move(same));
       }
       if (periodic && options.use_ema) {
-       const auto evaluated = model->evaluate(*validation, EvaluatedWeights::Ema, report_validation);
+       const auto evaluated = evaluate_pass(*validation, EvaluationPurpose::ScheduledValidation, {TrainingRecordScope::Model, model->id(), EvaluatedWeights::Ema},
+        [&](const auto& report) { return model->evaluate(*validation, EvaluatedWeights::Ema, report); });
        auto artifact = model->save_candidate(
         metadata, options.output_dir, session.session_id, initialization, session.configuration, validation_fingerprint, merge_schedule.state().merge, EvaluatedWeights::Ema, evaluated.summary);
        update_evaluated_progress(artifact, evaluated);
@@ -821,12 +856,17 @@ TrainRunResult TrainingRuntimeOwner::Impl::run() {
      if (options.lane_configuration.mode != TrainLaneMode::SharedGradients) coefficient = std::ranges::find(options.lane_configuration.models, model->id(), &TrainModelSettings::model_id)->coefficient;
      candidates.push_back({model->best()->artifact, coefficient, model->best()->admission});
     }
+    const auto evaluate_deployment = [&](TrainingValidationRuntime& runtime, EvaluationPurpose purpose, TrainingMetricSource source, const std::filesystem::path& path) {
+     return evaluate_pass(runtime, purpose, source, [&](const auto& report) {
+      NativeRfDetrModel candidate(deployment_config, artifacts.class_layout);
+      candidate.to(mmltk::backend::ml::cuda::cuda_device(options.device_id));
+      load_model_weights(candidate, path, false);
+      candidate.optimize_for_inference(checked_inference_batch_size(val_batch_size), false, options.compilation_mode);
+      return evaluate_model(options, runtime, candidate, purpose, source.weights, std::nullopt, std::nullopt, report);
+     }).summary;
+    };
     const auto evaluate_native = [&](const std::filesystem::path& path) {
-     NativeRfDetrModel candidate(deployment_config, artifacts.class_layout);
-     candidate.to(mmltk::backend::ml::cuda::cuda_device(options.device_id));
-     load_model_weights(candidate, path, false);
-     candidate.optimize_for_inference(checked_inference_batch_size(val_batch_size), false, options.compilation_mode);
-     return evaluate_model(options, *validation, candidate, EvaluationPurpose::SelectionValidation, EvaluatedWeights::Soup, std::nullopt).summary;
+     return evaluate_deployment(*validation, EvaluationPurpose::SelectionValidation, {TrainingRecordScope::Session, 0, EvaluatedWeights::Soup}, path);
     };
     result.selected = select_training_artifact(candidates, effective_final_policy(options.lane_configuration), artifacts.config.task, options.output_dir, evaluate_native);
     if (!options.test_compiled_path.empty()) {
@@ -837,11 +877,8 @@ TrainRunResult TrainingRuntimeOwner::Impl::run() {
       : detection.include_masks        ? EvaluationMetricSet::BBoxAndMask
                                        : EvaluationMetricSet::BBox,
       artifacts.config.num_select, dataset_limits.automatic);
-     NativeRfDetrModel selected(deployment_config, artifacts.class_layout);
-     selected.to(mmltk::backend::ml::cuda::cuda_device(options.device_id));
-     load_model_weights(selected, result.selected->artifact.path, false);
-     selected.optimize_for_inference(checked_inference_batch_size(val_batch_size), false, options.compilation_mode);
-     result.test_summary = evaluate_model(options, test, selected, EvaluationPurpose::FinalTest, result.selected->artifact.weights, std::nullopt).summary;
+     const auto& artifact = result.selected->artifact;
+     result.test_summary = evaluate_deployment(test, EvaluationPurpose::FinalTest, {TrainingRecordScope::SelectedOutput, artifact.model_id, artifact.weights}, artifact.path);
     }
     latest = models.front()->progress(TrainingPhase::Completed);
     latest.session_id = session.session_id;

@@ -23,6 +23,8 @@ inline constexpr std::size_t kTrainingProgressWireBytes = 4U * 1024U * 1024U;
 inline constexpr std::size_t kTrainingManifestBytes = 4U * 1024U * 1024U;
 inline constexpr std::string_view kTrainingPersistenceFailureLine = "\nMMLTK_TRAIN_PERSISTENCE_FAILED_V1\n";
 enum class TrainingPhase : std::uint8_t { Starting, Train, Validate, EpochComplete, Completed, Error, Cancelled, Merge };
+enum class EvaluationPurpose : std::uint8_t { ScheduledValidation, SelectionValidation, FinalTest };
+MMLTK_REFLECT_ENUM(EvaluationPurpose)
 enum class TrainingRecordRole : std::uint8_t { Live, Boundary, Epoch, Terminal };
 enum class TrainingPreparationStage : std::uint8_t { Runtime, Distributed, Dataset, Model, Optimizers, Checkpoint, Weights, Synchronization, Sampling };
 MMLTK_REFLECT_ENUM(TrainingPreparationStage)
@@ -84,6 +86,7 @@ MMLTK_REFLECT_FIELDS(TrainingDistributionFacts)
 struct TrainingMetricProgress final {
  bool operator==(const TrainingMetricProgress&) const = default;
  TrainingPhase phase = TrainingPhase::Starting;
+ std::optional<EvaluationPurpose> evaluation_purpose;
  TrainingRecordScope scope = TrainingRecordScope::Model;
  MMLTK_MAX_BYTES(64) std::string session_id;
  std::uint64_t model_id = 0;

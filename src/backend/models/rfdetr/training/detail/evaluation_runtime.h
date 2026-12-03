@@ -290,7 +290,6 @@ struct EvalPassResult {
  EvalSummary summary;
  PhaseTiming timing;
 };
-enum class EvaluationPurpose : std::uint8_t { ScheduledValidation, SelectionValidation, FinalTest };
 PhaseTiming elapsed_timing(std::chrono::steady_clock::time_point start, std::size_t images);
 class TrainingValidationRuntime final {
 public:
@@ -299,6 +298,7 @@ public:
  ~TrainingValidationRuntime();
  void begin_pass();
  void bind_model(const NativeRfDetrModel&, std::optional<std::uint64_t> version, EvaluatedWeights);
+ [[nodiscard]] std::size_t admitted_images() const noexcept;
  [[nodiscard]] std::size_t lane_capacity() const noexcept;
  [[nodiscard]] ExecutionFacts execution_facts() const;
  [[nodiscard]] std::size_t admit_lane();

@@ -308,7 +308,18 @@ TEST_CASE("legacy history reopens and appends with owned request migration", "[g
     record["attempt_configuration"].erase("from_scratch");
     record["attempt_configuration"].erase("encoder_weights_path");
    }
+   record["progress"].erase("evaluation_purpose");
    if (record["role"] == "Terminal") record["progress"]["val_loss"] = 2.75;
+   if (record["role"] == "Boundary") {
+    auto old_validation = record;
+    old_validation["role"] = "Live";
+    old_validation["progress"]["phase"] = "Validate";
+    old_validation["progress"]["completed_images"] = 32;
+    old_validation["progress"]["total_images"] = 32;
+    old_validation.erase("attempt_configuration");
+    records.push_back(std::move(record));
+    record = std::move(old_validation);
+   }
    records.push_back(std::move(record));
   }
  }
@@ -327,6 +338,9 @@ TEST_CASE("legacy history reopens and appends with owned request migration", "[g
  REQUIRE(page.records.front().attempt_configuration);
  CHECK_FALSE(page.records.front().attempt_configuration->from_scratch);
  REQUIRE(page.records.back().progress.val_loss == 2.75);
+ REQUIRE(page.records[1].progress.phase == r::TrainingPhase::Validate);
+ CHECK_FALSE(page.records[1].progress.evaluation_purpose);
+ CHECK(page.records[1].progress.completed_images == 32);
  // progress.json and results.json use the same envelope. Starting contains a
  // saved configuration; terminal history can contain a recorded loss.
  for (const auto* name : {"progress.json", "results.json"}) {

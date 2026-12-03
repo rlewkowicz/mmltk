@@ -108,6 +108,21 @@ TEST_CASE("Training validation owns independent capacity and versioned immutable
  loader_config.drop_last = false;
  loader_config.stage_annotations = false;
  if (request.precision == ComputePrecision::Float32) {
+  auto sharded = loader_config;
+  sharded.batch_size = 2;
+  sharded.batch_shard_count = 2;
+  sharded.batch_shard_rank = 1;
+  data::DatasetLoader subset(sharded);
+  REQUIRE(subset.num_batches() == 2);
+  CHECK(subset.admitted_images() == 3);
+  subset.begin_epoch();
+  data::Batch slice{};
+  std::size_t delivered = 0;
+  while (subset.next_batch(slice)) {
+   delivered += slice.num_images;
+   subset.release_batch(slice);
+  }
+  CHECK(delivered == subset.admitted_images());
   auto profiled = request;
   profiled.validation_profile = true;
   for (std::uint32_t batches : {0U, 1U, 5U}) {
@@ -120,6 +135,8 @@ TEST_CASE("Training validation owns independent capacity and versioned immutable
    }
    TrainingValidationRuntime pass(profiled, training, std::make_unique<data::DatasetLoader>(limited), 1, EvaluationMetricSet::BBoxAndMask, 3, false);
    REQUIRE(pass.loader().num_batches() == batches);
+   CHECK(pass.admitted_images() == batches);
+   CHECK(pass.loader().num_images() == 7);
    const auto lanes = batches == 5 ? 4U : 1U;
    REQUIRE(pass.lane_capacity() == lanes);
    CHECK(pass.lane_pool().size() == lanes);
@@ -290,20 +307,24 @@ TEST_CASE("Training validation owns independent capacity and versioned immutable
  CHECK(validation.active_model().named_parameters()["class_embed.bias"].data_ptr() != changed.data_ptr());
  validation.drain();
  std::vector<PhaseTiming> updates;
- const auto observe = [&](const PhaseTiming& timing, std::size_t total) {
+ const auto observe = [&](const PhaseTiming& timing, std::size_t completed_batches) {
   CHECK(active_matcher_workspace() == nullptr);
-  CHECK(total == 7);
-  CHECK(timing.images <= total);
+  CHECK(completed_batches == updates.size());
+  CHECK(timing.images == completed_batches);
+  CHECK(timing.images <= validation.admitted_images());
   CHECK(std::isfinite(timing.seconds));
   CHECK(std::isfinite(timing.img_per_s));
   if (updates.empty()) {
-   CHECK(timing.images == 0);
    CHECK(timing.seconds == 0);
    CHECK(timing.img_per_s == 0);
   } else {
-   CHECK(timing.images == updates.back().images + 1);
    CHECK(timing.seconds >= updates.back().seconds);
    CHECK(timing.img_per_s > 0);
+  }
+  if (timing.images == validation.admitted_images()) {
+   REQUIRE(validation.evaluation_run().terminal());
+   CHECK_FALSE(validation.evaluation_run().terminal()->cancelled);
+   CHECK(std::filesystem::is_regular_file(request.output_dir / "eval_samples" / "epoch_1.png"));
   }
   updates.push_back(timing);
  };
@@ -366,7 +387,7 @@ TEST_CASE("Training validation owns independent capacity and versioned immutable
  TrainingValidationRuntime batched(request, training, std::make_unique<data::DatasetLoader>(loader_config), 2, EvaluationMetricSet::BBoxAndMask, 3, false);
  std::vector<std::size_t> prefix;
  const auto tail = evaluate_model(request, batched, master, EvaluationPurpose::ScheduledValidation, EvaluatedWeights::Ordinary, 0, 4,
-  [&](const PhaseTiming& timing, std::size_t) { prefix.push_back(timing.images); });
+  [&](const PhaseTiming& timing, std::size_t batches) { CHECK(batches == prefix.size()); prefix.push_back(timing.images); });
  CHECK(prefix == std::vector<std::size_t>{0, 2, 4, 6, 7});
  CHECK(tail.timing.images == 7);
  CHECK_FALSE(tail.summary.mask);
@@ -374,7 +395,10 @@ TEST_CASE("Training validation owns independent capacity and versioned immutable
  if (request.precision == ComputePrecision::Float32) {
   REQUIRE(std::filesystem::remove(sample));
   REQUIRE(std::filesystem::create_directory(sample));
-  const auto rerun = [&] { return evaluate_model(request, batched, master, EvaluationPurpose::ScheduledValidation, EvaluatedWeights::Ordinary, 0, 4); };
+  const auto rerun = [&] {
+   return evaluate_model(request, batched, master, EvaluationPurpose::ScheduledValidation, EvaluatedWeights::Ordinary, 0, 4,
+    [&](const PhaseTiming& timing, std::size_t) { CHECK(timing.images < batched.admitted_images()); });
+  };
   CHECK_THROWS_WITH(rerun(), "failed to write eval sample image: " + sample.string());
   REQUIRE(batched.evaluation_run().terminal());
   CHECK(batched.evaluation_run().terminal()->cancelled);

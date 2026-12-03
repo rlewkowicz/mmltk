@@ -194,12 +194,15 @@ void test_telemetry_boundary_pressure_reserves_epoch_and_terminal() {
  HeldHistory held(temp.path());
  r::TrainingMetricProgress progress;
  progress.phase = r::TrainingPhase::Validate;
+ progress.evaluation_purpose = r::EvaluationPurpose::SelectionValidation;
+ progress.scope = r::TrainingRecordScope::Session;
  // With persistence held, these cannot drain. Later boundary attempts must
  // reject rather than replacing any earlier accepted non-live observation.
  for (int index = 0; index < 32; ++index) {
-  progress.optimizer_steps = index;
-  held.writer->Submit(progress, r::TrainingRecordRole::Boundary);
+  progress.completed_images = index;
+  held.writer->Submit(progress, r::TrainingRecordRole::Boundary, r::EvaluatedWeights::Soup);
  }
+ progress.evaluation_purpose.reset();
  progress.phase = r::TrainingPhase::EpochComplete;
  progress.full_checkpoint_path = temp.path() / "checkpoint.pt";
  held.writer->Submit(progress, r::TrainingRecordRole::Epoch);
@@ -215,7 +218,9 @@ void test_telemetry_boundary_pressure_reserves_epoch_and_terminal() {
  for (std::size_t index = 0; index + 2 < records.size(); ++index) {
   REQUIRE(records[index].role == r::TrainingRecordRole::Boundary);
   REQUIRE(records[index].sequence == index);
-  REQUIRE(records[index].progress.optimizer_steps == static_cast<std::int64_t>(index));
+  REQUIRE(records[index].progress.completed_images == index);
+  REQUIRE(records[index].evaluated_weights == r::EvaluatedWeights::Soup);
+  REQUIRE(records[index].progress.evaluation_purpose == r::EvaluationPurpose::SelectionValidation);
  }
  REQUIRE(records[records.size() - 2].role == r::TrainingRecordRole::Epoch);
  REQUIRE(records[records.size() - 2].sequence == 32);

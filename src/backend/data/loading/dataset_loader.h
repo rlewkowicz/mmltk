@@ -87,6 +87,8 @@ public:
  void stop_workers();
  [[nodiscard]] size_t num_images() const;
  [[nodiscard]] size_t num_batches() const;
+ // Images in this rank's admitted batches, including its actual tail.
+ [[nodiscard]] size_t admitted_images() const noexcept;
  [[nodiscard]] uint32_t image_width() const;
  [[nodiscard]] uint32_t image_height() const;
  [[nodiscard]] uint32_t num_classes() const;

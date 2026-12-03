@@ -281,11 +281,12 @@ impl Component {
         }
         rows
     }
-    fn source_label(source: &crate::generated::TrainingMetricSource) -> String {
-        if source.scope == crate::generated::TrainingRecordScope::SynchronizedSession {
-            "Synchronized · Ordinary".into()
-        } else {
-            format!("Model {} · {:?}", source.modelid, source.weights)
+    pub(crate) fn source_label(source: &crate::generated::TrainingMetricSource) -> String {
+        use crate::generated::TrainingRecordScope;
+        match source.scope {
+            TrainingRecordScope::SynchronizedSession => format!("Synchronized · {:?}", source.weights),
+            TrainingRecordScope::Session => format!("Session · {:?}", source.weights),
+            TrainingRecordScope::SelectedOutput | TrainingRecordScope::Model => format!("Model {} · {:?}", source.modelid, source.weights),
         }
     }
     fn source_widths(&self) -> Vec<f32> {
@@ -635,6 +636,7 @@ pub(crate) mod tests {
             evaluatedweights: EvaluatedWeights::Ordinary,
             attemptconfiguration: None,
             progress: TrainingMetricProgress {
+                evaluationpurpose: None,
                 phase: TrainingPhase::Train,
                 scope: TrainingRecordScope::Model,
                 sessionid: "session".into(),

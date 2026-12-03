@@ -9,7 +9,7 @@ mod advanced;
 pub(crate) mod dataset;
 mod lanes;
 pub mod output;
-mod progress;
+pub(crate) mod progress;
 
 use crate::view_model::ContinuationMode;
 
@@ -415,7 +415,7 @@ impl Component {
         .spacing(crate::view::workflow::SECTION_SPACING)
         .align_x(iced::Center);
         if active {
-            center = center.push(progress::view(model));
+            center = center.push(progress::view(model.workflow.training.as_ref()));
         }
         let workspace = center.into();
         let editable = execution_edit_available;

@@ -108,6 +108,9 @@ struct BrowserAudit final {
  bool keypoint_catalog_invalid = false;
  [[nodiscard]] bool keypoint_catalog_complete() const;
  [[nodiscard]] bool keypoint_pixels_complete() const;
+ std::array<nlohmann::json, 8> training_progress_bars;
+ bool invalid_progress_bar = false;
+ [[nodiscard]] bool training_progress_complete() const;
  bool validate_to_explore_pixels = false;
  std::vector<nlohmann::json> validation_saved_samples;
  std::vector<nlohmann::json> validation_progressive, validation_restored_tiles;

@@ -213,7 +213,10 @@ void WorkflowWaylandInputs::Configure(contracts::GuiSettingsState& settings, con
  train.request.resolution = 64;
  train.request.num_queries = 6;
  train.request.eval_max_dets = 6;
- train.request.batch_size = 2;
+ // The ordinary workflow has 256 eligible images. Its training tail is excluded,
+ // while validation includes all eligible images and uses a different total.
+ if (!keypoints_) train.request.use_ema = true;
+ train.request.batch_size = keypoints_ ? 2 : 3;
  train.request.val_batch_size = 2;
  train.request.epochs = keypoints_ ? 1 : 8;
  train.request.workers = 2;

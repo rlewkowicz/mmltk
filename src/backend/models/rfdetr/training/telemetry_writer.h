@@ -23,7 +23,7 @@ public:
  TrainingTelemetryWriter(const TrainingTelemetryWriter&) = delete;
  TrainingTelemetryWriter& operator=(const TrainingTelemetryWriter&) = delete;
  [[nodiscard]] const std::string& attempt_id() const noexcept;
- void Submit(TrainingMetricProgress, TrainingRecordRole) noexcept;
+ void Submit(TrainingMetricProgress, TrainingRecordRole, EvaluatedWeights = EvaluatedWeights::Ordinary) noexcept;
  void Finish(TrainingMetricProgress, TrainingFinalFacts) noexcept;
  void Fail(TrainingMetricProgress) noexcept;
  void Close() noexcept;

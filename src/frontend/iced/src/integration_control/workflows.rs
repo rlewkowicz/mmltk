@@ -231,6 +231,7 @@ pub(super) enum Step {
     NarrowReady,
     Pixels(Picture, u8),
     AwaitPixels(Picture, u8),
+    VerifyProgress(u8),
 }
 
 #[derive(Default)]
@@ -258,7 +259,14 @@ pub(super) struct State {
     pixel_source: u64,
     pixel_presentation: u64,
     pixel_attempts: u8,
-    progress_epoch: Option<u64>,
+    // Keep one native observation per phase for the later theme and width captures.
+    progress_snapshots: [Option<crate::generated::TrainingSnapshot>; 2],
+    progress_fixture: Option<u8>,
+    progress_valid: bool,
+    validation_bar_seen: bool,
+    progress_dark: bool,
+    progress_bounds: Rectangle,
+    progress_read: Option<(u32, u32)>,
     validation_layer: u8,
     progressive_opened: bool,
     progressive_selection: Option<crate::generated::ValidationSampleIdentity>,
@@ -704,6 +712,22 @@ impl State {
         content: crate::fluent_theme::Element<'a, RootMessage>,
         generation: u64,
     ) -> crate::fluent_theme::Element<'a, RootMessage> {
+        if let Some(index) = self.progress_fixture {
+            let snapshot = self.progress_snapshots[usize::from(index % 2)].as_ref();
+            let card = iced::widget::container(crate::view::train::progress::view(snapshot))
+                .width(if index >= 6 { 224 } else { 420 });
+            let mut page = iced::widget::column![card].align_x(iced::Center);
+            if let Some(fixture) = &self.source_fixture {
+                page = page.push(fixture.metrics.view(820.0, 820.0, 265.0).map(move |message| {
+                    RootMessage::Integration(super::Message::Scoped {
+                        generation,
+                        receipt: None,
+                        message: Box::new(super::Message::TrainingFixture(message)),
+                    })
+                }));
+            }
+            return iced::widget::container(page).center(iced::Fill).into();
+        }
         let Some(fixture) = &self.source_fixture else {
             return content;
         };
@@ -1957,8 +1981,8 @@ mod tests {
     }
 
     #[test]
-    fn progress_capture_rejects_a_training_phase_change_without_accepting_blank_pixels() {
-        for changed in [false, true] {
+    fn progress_capture_rejects_changed_passes_and_counts_without_accepting_blank_pixels() {
+        for change in 0..6 {
             let mut fixture = crate::integration_control::ProbeFixture::new("workflows");
             let controller = &mut fixture.controller;
             controller.driver.phase = Phase::Workflows(Step::AwaitPixels(Picture::Progress, 0));
@@ -1966,10 +1990,16 @@ mod tests {
             let train = model.workflow.training.as_mut().unwrap();
             train.local.active = true;
             train.metrics = Some(crate::view::metrics::tests::record());
+            controller.workflows.progress_snapshots[0] = Some(train.clone());
+            controller.workflows.progress_valid = true;
             let progress = &mut train.metrics.as_mut().unwrap().progress;
-            controller.workflows.progress_epoch = Some(progress.epoch as u64);
-            if changed {
-                progress.phase = crate::generated::TrainingPhase::Validate;
+            match change {
+                1 => progress.phase = crate::generated::TrainingPhase::Validate,
+                2 => progress.completedimages += 1,
+                3 => progress.modelid += 1,
+                4 => train.metrics.as_mut().unwrap().evaluatedweights = crate::generated::EvaluatedWeights::Ema,
+                5 => train.local.active = false,
+                _ => {}
             }
             let _ = controller.workflows.advance_workflows(
                 &mut controller.widgets,
@@ -1989,7 +2019,7 @@ mod tests {
             );
             assert_eq!(
                 controller.driver.phase,
-                if changed {
+                if change != 0 {
                     Phase::Workflows(Step::Training)
                 } else {
                     Phase::Failed
@@ -2108,7 +2138,8 @@ impl State {
             return Task::none();
         }
         let control = control.into();
-        if self.source_fixture.is_some()
+        if self.source_fixture.is_some() || self.progress_fixture.is_some()
+            || matches!(driver.phase, Phase::Workflows(Step::VerifyProgress(_)))
             || matches!(
                 driver.phase,
                 Phase::Workflows(
@@ -2154,8 +2185,16 @@ impl State {
         if driver.phase != Phase::Workflows(Step::AwaitPixels(picture, index)) {
             return;
         }
-        if picture == Picture::Progress && self.progress_epoch.is_none() {
-            self.retry_progress_capture(driver);
+        if picture == Picture::Progress {
+            match outcome {
+                _ if !self.progress_valid => self.retry_progress_capture(driver, index),
+                ProbeOutcome::Invalidated => self.retry_progress_capture(driver, index),
+                ProbeOutcome::Observed(width, fill) if fill > 0 && fill < width => {
+                    self.progress_read = Some((width, fill));
+                    driver.phase = Phase::Workflows(Step::VerifyProgress(index));
+                }
+                _ => driver.fail("Progress bar pixels differ from the current pass"),
+            }
             return;
         }
         match outcome {
@@ -2204,13 +2243,10 @@ impl State {
                     Picture::Keypoints => unreachable!("keypoints owns its completion"),
                     Picture::Confidence if index < 8 => Step::ConfidenceEdit(index + 1),
                     Picture::Confidence => Step::ConfidenceLayer(true),
-                    Picture::Progress => {
-                        #[cfg(target_arch = "wasm32")]
-                        super::restore_canvas_size_js();
-                        Step::LeaveTrain
-                    },
+                    Picture::Progress => unreachable!(),
                     Picture::Train => Step::TrainingFixtureSelector,
                     Picture::Performance => Step::PerformanceBack(index),
+                    Picture::Sources if index == 6 => Step::Pixels(Picture::Progress, 2),
                     Picture::Sources if index < 9 => Step::TrainingFixture(index + 1),
                     Picture::Sources => { self.source_fixture = None; Step::NoImageWorkspace },
                     Picture::Validation if index < 5 => Step::Pixels(picture, index + 1),
@@ -2228,15 +2264,8 @@ impl State {
                     Picture::Image => Step::Source(2),
                     Picture::Video => Step::Restart,
                     Picture::Stop => Step::Export,
-                    Picture::Theme => Step::Narrow,
-                    Picture::Narrow => {
-                        completed(
-                            "narrow",
-                            [f64::from(self.narrow_scale), 0.0, 0.0, 0.0],
-                        );
-                        driver.phase = Phase::Complete;
-                        return;
-                    }
+                    Picture::Theme => Step::Pixels(Picture::Progress, 4),
+                    Picture::Narrow => Step::Pixels(Picture::Progress, 6),
                 });
             }
             _ => driver.fail(&format!(
@@ -2244,10 +2273,15 @@ impl State {
             )),
         }
     }
-    fn retry_progress_capture(&mut self, driver: &mut Driver) {
+    fn retry_progress_capture(&mut self, driver: &mut Driver, index: u8) {
+        self.progress_read = None;
         if self.pixel_attempts < 32 {
             self.pixel_attempts += 1;
-            driver.phase = Phase::Workflows(Step::Training);
+            driver.phase = Phase::Workflows(match index {
+                0 => Step::Training,
+                1 => Step::Trained,
+                _ => Step::Pixels(Picture::Progress, index),
+            });
         } else {
             driver.fail("Training progress capture remained invalidated");
         }
@@ -2273,8 +2307,55 @@ impl State {
             self.keypoints.located(driver, stage, control, bounds);
             return;
         }
-        if matches!(step, Step::Pixels(Picture::Progress, _)) && self.progress_epoch.is_none() {
-            self.retry_progress_capture(driver);
+        if let Step::Pixels(Picture::Progress, index) | Step::VerifyProgress(index) = step
+            && !self.progress_valid {
+            self.retry_progress_capture(driver, index);
+            return;
+        }
+        if let Step::VerifyProgress(index) = step {
+            let measured = crate::presentation_surface::physical_bounds(bounds, driver.input_scale);
+            if measured != self.progress_bounds || control != "train.progress.bar" {
+                self.retry_progress_capture(driver, index);
+                return;
+            }
+            let Some((width, fill)) = self.progress_read.take() else {
+                driver.fail("Missing progress bar canvas read");
+                return;
+            };
+            let snapshot = self.progress_snapshots[usize::from(index % 2)].as_ref().unwrap();
+            let record = snapshot.metrics.as_ref().unwrap();
+            let p = &record.progress;
+            reporting::emit(|sink| {
+                let purpose = p.evaluationpurpose.map_or("None".to_owned(), |purpose| format!("{purpose:?}"));
+                let saved_history = self.source_fixture.as_ref().is_some_and(|f| f.metrics.retained_run_facts().0);
+                let detail = format!(
+                    r#"{{"case":{index},"saved":{saved_history},"phase":"{:?}","purpose":"{purpose}","scope":"{:?}","model":{},"weights":"{:?}","generation":{},"sequence":{},"dark":{},"width":{},"height":{}}}"#,
+                    p.phase, p.scope, p.modelid, record.evaluatedweights, snapshot.local.generationfrontier,
+                    record.sequence, self.progress_dark, bounds.width, bounds.height,
+                );
+                sink.record("integration.workflow.progress", control, &detail,
+                    [p.completedimages as f64, p.totalimages as f64, f64::from(width), f64::from(fill)]);
+                sink.record("integration.workflow.pixels", control, "progress",
+                    [snapshot.local.generationfrontier, record.sequence, u64::from(width), u64::from(fill)]);
+            });
+            self.pixel_attempts = 0;
+            self.progress_fixture = None;
+            driver.phase = Phase::Workflows(match index {
+                0 => {
+                    #[cfg(target_arch = "wasm32")]
+                    super::restore_canvas_size_js();
+                    Step::LeaveTrain
+                }
+                1 => { self.validation_bar_seen = true; Step::Trained }
+                2 | 4 | 6 => Step::Pixels(Picture::Progress, index + 1),
+                3 => Step::TrainingFixture(7),
+                5 => Step::Narrow,
+                _ => {
+                    completed("narrow", [f64::from(self.narrow_scale), 0.0, 0.0, 0.0]);
+                    driver.phase = Phase::Complete;
+                    return;
+                }
+            });
             return;
         }
         if matches!(step, Step::NoImageWorkspace | Step::NoValidationAspect) {
@@ -2524,6 +2605,9 @@ impl State {
             return;
         }
         if let Step::Pixels(picture, index) = step {
+            if picture == Picture::Progress {
+                self.progress_bounds = input;
+            }
             if matches!(
                 picture,
                 Picture::Validation | Picture::Detail | Picture::Confidence | Picture::Gallery
@@ -2561,7 +2645,17 @@ impl State {
                         f64::from(input.height),
                     ],
                     picture.chart(),
-                    picture == Picture::Progress,
+                    &if picture == Picture::Progress {
+                        let record = self.progress_snapshots[usize::from(index % 2)].as_ref().unwrap().metrics.as_ref().unwrap();
+                        let theme = crate::fluent_theme::app_theme(self.progress_dark);
+                        let ink = theme.tokens().compound_brand_background;
+                        let track = theme.tokens().neutral_background6;
+                        vec![
+                            record.progress.completedimages as f64 / record.progress.totalimages as f64,
+                            f64::from(ink.r), f64::from(ink.g), f64::from(ink.b),
+                            f64::from(track.r), f64::from(track.g), f64::from(track.b),
+                        ]
+                    } else { Vec::new() },
                     self.pixel_source,
                     self.pixel_presentation,
                     if matches!(picture, Picture::Validation | Picture::Detail) {
@@ -2971,33 +3065,38 @@ impl State {
                 }
             }
         }
-        if matches!(
-            step,
-            Step::Pixels(Picture::Progress, _) | Step::AwaitPixels(Picture::Progress, _)
-        ) && self.progress_epoch.is_some()
-            && !(train.is_some_and(|value| value.local.active)
-                && record.is_some_and(|value| {
-                    value.progress.phase == crate::generated::TrainingPhase::Train
-                        && Some(value.progress.epoch as u64) == self.progress_epoch
-                }))
-        {
-            // A native phase transition can remove the bar between widget
-            // measurement and the asynchronous canvas read. Retire that request;
-            // never interpret pixels from its old rectangle as current evidence.
-            reporting::emit(|sink| {
-                sink.record(
-                    "integration.workflow.progress_invalidated",
-                    "train.progress.bar",
-                    "native phase changed before canvas completion",
-                    [
-                        self.progress_epoch.unwrap() as f64,
-                        record.map_or(-1.0, |value| value.progress.epoch as f64),
-                        0.0,
-                        0.0,
-                    ],
-                )
+        if let Step::Pixels(Picture::Progress, index) | Step::AwaitPixels(Picture::Progress, index) | Step::VerifyProgress(index) = step {
+            if index >= 2 && self.progress_fixture != Some(index) {
+                if self.progress_snapshots[usize::from(index % 2)].is_none() {
+                    driver.fail("Missing retained native pass for progress layout capture");
+                    return Task::none();
+                }
+                self.progress_fixture = Some(index);
+                self.progress_valid = true;
+                return self.workflow_step(driver, step);
+            }
+            let dark = settings.draft.as_ref().is_some_and(|draft| draft.ui.darkmode);
+            let current = index >= 2 || self.progress_snapshots[usize::from(index)].as_ref().zip(train).is_some_and(|(captured, now)| {
+                now.local.active && now.local.terminal.outcome != ComputeOperationOutcome::CancellationRequested &&
+                captured.local.generationfrontier == now.local.generationfrontier && captured.metrics == now.metrics
             });
-            self.progress_epoch = None;
+            if self.progress_valid && (!current || dark != (index >= 4)) {
+                reporting::emit(|sink| sink.record(
+                    "integration.workflow.progress_invalidated", "train.progress.bar", "observation changed",
+                    [u64::from(index), self.progress_snapshots[usize::from(index % 2)].as_ref()
+                        .and_then(|s| s.metrics.as_ref()).map_or(0, |r| r.sequence),
+                     record.map_or(0, |r| r.sequence), 0],
+                ));
+                self.progress_valid = false;
+            }
+            if !self.progress_valid && matches!(step, Step::Pixels(..)) && !widgets.location_pending() {
+                self.retry_progress_capture(driver, index);
+                return driver.advance_to(driver.phase.clone());
+            }
+            self.progress_dark = dark;
+            if matches!(step, Step::VerifyProgress(_)) {
+                return self.workflow_control(widgets, driver, Picture::Progress.control(index));
+            }
         }
         let success = |value: &crate::generated::ComputeUiState| {
             !value.active && value.terminal.outcome == ComputeOperationOutcome::Succeeded
@@ -3089,24 +3188,12 @@ impl State {
                         value.progress.globaloptimizerstep > 0
                             && value.progress.phase == crate::generated::TrainingPhase::Train
                             && value.progress.completedimages > 0
+                            && (driver.viewer_scenario == "workflows-oom" || value.progress.completedimages > value.progress.totalimages / 8)
                             && value.progress.completedimages < value.progress.totalimages
                     }) =>
             {
-                let progress = &record.unwrap().progress;
-                self.progress_epoch = Some(progress.epoch as u64);
-                reporting::emit(|sink| {
-                    sink.record(
-                        "integration.workflow.progress",
-                        "train.progress.bar",
-                        "native-image-counts",
-                        [
-                            progress.completedimages as f64,
-                            progress.totalimages as f64,
-                            progress.epoch as f64,
-                            progress.totalepochs as f64,
-                        ],
-                    )
-                });
+                self.progress_snapshots[0] = train.cloned();
+                self.progress_valid = true;
                 #[cfg(target_arch = "wasm32")]
                 if !super::canvas_size_js(1234.0, 1000.0) {
                     driver.fail("Cannot resize during active training");
@@ -3157,10 +3244,29 @@ impl State {
             {
                 self.workflow_step(driver, Step::ReturnTrain)
             }
+            Step::Trained if active == FeatureId::Train && !self.validation_bar_seen &&
+                train.is_some_and(|value| value.local.active) && record.is_some_and(|value| {
+                    let p = &value.progress;
+                    p.phase == crate::generated::TrainingPhase::Validate
+                        && p.evaluationpurpose == Some(crate::generated::EvaluationPurpose::ScheduledValidation)
+                        && p.completedimages > 0 && p.completedimages < p.totalimages
+                        && self.progress_snapshots[0].as_ref().and_then(|s| s.metrics.as_ref()).is_some_and(|trained| {
+                            let fraction = crate::view::workflow::progress::fraction;
+                            (fraction(p.completedimages, p.totalimages) - fraction(trained.progress.completedimages, trained.progress.totalimages)).abs() >= 0.05
+                        })
+                }) => {
+                    self.progress_snapshots[1] = train.cloned();
+                    self.progress_valid = true;
+                    self.workflow_step(driver, Step::Pixels(Picture::Progress, 1))
+            }
             Step::Trained
                 if active == FeatureId::Train
                     && train.is_some_and(|value| success(&value.local)) =>
             {
+                if !self.validation_bar_seen {
+                    driver.fail("Training finished before a scheduled validation bar was observed");
+                    return Task::none();
+                }
                 let Some(record) = record else {
                     driver.fail("Completed training has no metric history");
                     return Task::none();

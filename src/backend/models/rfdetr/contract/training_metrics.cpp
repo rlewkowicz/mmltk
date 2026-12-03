@@ -115,6 +115,18 @@ void validate_training_progress_document(const TrainingProgressDocument& documen
  const auto& current = document.record;
  require(document.format_version == kTrainingRunFormat && current.format_version == kTrainingRunFormat && !current.run_id.empty() && !current.attempt_id.empty() &&
          current.progress.session_id == current.run_id && document.sources.catalog == catalog);
+ if (const auto purpose = current.progress.evaluation_purpose) {
+  const auto& pass = current.progress;
+  require(pass.phase == TrainingPhase::Validate && (current.role == TrainingRecordRole::Live || current.role == TrainingRecordRole::Boundary) &&
+          !pass.val_loss && !pass.distribution && !pass.scalars.total && pass.completed_batches >= 0 && pass.total_batches >= 0 &&
+          (!pass.total_batches || pass.completed_batches <= pass.total_batches) && (!pass.total_images || pass.completed_images <= pass.total_images));
+  const auto source = training_metric_source(current);
+  switch (*purpose) {
+   case EvaluationPurpose::ScheduledValidation: require(std::ranges::find(catalog.available, source) != catalog.available.end()); break;
+   case EvaluationPurpose::SelectionValidation: require(source == TrainingMetricSource{TrainingRecordScope::Session, 0, EvaluatedWeights::Soup}); break;
+   case EvaluationPurpose::FinalTest: require(source.scope == TrainingRecordScope::SelectedOutput); break;
+  }
+ }
  validate_training_sources(document.sources, current);
  if (document.final) { require(current.role == TrainingRecordRole::Terminal && current.progress.phase == TrainingPhase::Completed && document.final->selected == document.sources.selected); }
  if (document.sources.selected) {

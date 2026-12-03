@@ -452,16 +452,21 @@ std::optional<TrainProcessProgress> TrainProcessClient::read_progress() {
   switch (facts.phase) {
    case r::TrainingPhase::Starting: status = "starting"; break;
    case r::TrainingPhase::Train: status = "training"; break;
-   case r::TrainingPhase::Validate: status = "validating"; break;
+   case r::TrainingPhase::Validate:
+    status = facts.evaluation_purpose == r::EvaluationPurpose::FinalTest ? "testing selected output" :
+             facts.evaluation_purpose == r::EvaluationPurpose::SelectionValidation ? "evaluating selection candidate" : "validating";
+    break;
    case r::TrainingPhase::EpochComplete: status = "epoch complete"; break;
    case r::TrainingPhase::Completed: status = "completed"; break;
    case r::TrainingPhase::Error: status = "failed"; break;
    case r::TrainingPhase::Cancelled: status = "cancelled"; break;
    case r::TrainingPhase::Merge: status = "averaging models"; break;
   }
-  completed = facts.completed_images;
-  total = facts.total_images;
-  if (!total && facts.total_epochs > 0) {
+  if (facts.phase != r::TrainingPhase::Validate || facts.evaluation_purpose) {
+   completed = facts.completed_images;
+   total = facts.total_images;
+  }
+  if (!total && facts.total_epochs > 0 && facts.phase != r::TrainingPhase::Validate && facts.phase != r::TrainingPhase::Train) {
    total = facts.total_epochs;
    completed = std::min<std::uint64_t>(std::max(0, facts.epoch + 1), total);
   }

@@ -838,6 +838,17 @@ fn validate_server_fixture() -> Result<(), Box<dyn std::error::Error>> {
             && training_page.records == [training],
         "bounded training history did not survive both codecs",
     )?;
+    let pass = generated::TrainingRecord::from_application_value(model_reference(704)?)
+        .map_err(io::Error::other)?;
+    require(
+        pass == generated::TrainingRecord::from_application_transport_value(model_reference(705)?)
+            .map_err(io::Error::other)?
+            && pass.progress.evaluationpurpose == Some(generated::EvaluationPurpose::SelectionValidation)
+            && pass.progress.scope == generated::TrainingRecordScope::Session
+            && pass.evaluatedweights == generated::EvaluatedWeights::Soup
+            && (pass.progress.completedimages, pass.progress.totalimages) == (3, 7),
+        "active evaluation pass identity or counts changed across native/Rust transport",
+    )?;
     let history = generated::encode_training_History(
         1,
         generated::TrainingHistoryQuery {

@@ -109,7 +109,7 @@ struct TrainingTelemetryWriter::Impl final {
  std::vector<std::byte> manifest_scratch = std::vector<std::byte>(kTrainingManifestBytes);
  bool reported_failure = false;
  const int uncaught = std::uncaught_exceptions();
- TrainingMetricProgress last_progress;
+ TrainingRecord last_record;
  bool finished = false;
  std::optional<mmltk::frameworks::gpu::CudaDeviceMonitor> device_monitor;
  std::jthread worker;
@@ -122,7 +122,15 @@ struct TrainingTelemetryWriter::Impl final {
   degraded.store(true);
   Wake();
  }
- void Complete(TrainingMetricProgress progress, std::optional<TrainingFinalFacts> facts) noexcept {
+ static TrainingRecord Record(TrainingMetricProgress progress, TrainingRecordRole role, EvaluatedWeights weights, std::uint64_t sequence) {
+  TrainingRecord record;
+  record.sequence = sequence;
+  record.role = role;
+  record.evaluated_weights = progress.artifact ? progress.artifact->weights : weights;
+  record.progress = std::move(progress);
+  return record;
+ }
+ void Complete(TrainingMetricProgress progress, std::optional<TrainingFinalFacts> facts, EvaluatedWeights weights = EvaluatedWeights::Ordinary) noexcept {
   const auto next = sequence.fetch_add(1);
   try {
    // Training has ended. Only this bounded publication lock may wait;
@@ -141,12 +149,9 @@ struct TrainingTelemetryWriter::Impl final {
     progress.phase = TrainingPhase::Error;
     facts.reset();
    }
-   TrainingRecord record;
-   record.sequence = next;
-   record.dropped_before = dropped.load();
-   record.role = TrainingRecordRole::Terminal;
-   record.progress = std::move(progress);
-   terminal = std::move(record);
+   progress.evaluation_purpose.reset();
+   terminal = Record(std::move(progress), TrainingRecordRole::Terminal, weights, next);
+   terminal->dropped_before = dropped.load();
    final = std::move(facts);
    finished = true;
    Wake();
@@ -196,7 +201,6 @@ struct TrainingTelemetryWriter::Impl final {
   }
   record.run_id = run.run_id;
   record.attempt_id = run.attempt_id;
-  record.evaluated_weights = record.progress.artifact ? record.progress.artifact->weights : EvaluatedWeights::Ordinary;
   if (record.progress.phase == TrainingPhase::Starting) record.attempt_configuration = run.configuration;
   const auto directory = run.configuration.output_dir;
   auto record_json = serial::reflected_json(record, std::span{scratch}.first(record_bytes), limits);
@@ -276,25 +280,22 @@ struct TrainingTelemetryWriter::Impl final {
 TrainingTelemetryWriter::TrainingTelemetryWriter(TrainingRun run, std::filesystem::path resume_path) : impl_(std::make_unique<Impl>(std::move(run), std::move(resume_path))) {}
 TrainingTelemetryWriter::~TrainingTelemetryWriter() noexcept {
  if (!impl_->finished && std::uncaught_exceptions() > impl_->uncaught) {
-  auto progress = std::move(impl_->last_progress);
+  auto progress = std::move(impl_->last_record.progress);
   progress.phase = TrainingPhase::Error;
-  impl_->Complete(std::move(progress), std::nullopt);
+  impl_->Complete(std::move(progress), std::nullopt, impl_->last_record.evaluated_weights);
  }
  Close();
 }
 const std::string& TrainingTelemetryWriter::attempt_id() const noexcept { return impl_->run.attempt_id; }
-void TrainingTelemetryWriter::Submit(TrainingMetricProgress progress, TrainingRecordRole role) noexcept {
+void TrainingTelemetryWriter::Submit(TrainingMetricProgress progress, TrainingRecordRole role, EvaluatedWeights weights) noexcept {
  const auto next = impl_->sequence.fetch_add(1);
  try {
   if (!bounded_paths(progress) || (role != TrainingRecordRole::Live && role != TrainingRecordRole::Boundary && role != TrainingRecordRole::Epoch)) {
    impl_->Drop();
    return;
   }
-  TrainingRecord record;
-  record.sequence = next;
-  impl_->last_progress = progress;
-  record.role = role;
-  record.progress = std::move(progress);
+  auto record = Impl::Record(std::move(progress), role, weights, next);
+  impl_->last_record = record;
   std::unique_lock lock(impl_->mutex, std::try_to_lock);
   if (!lock.owns_lock() || impl_->finished || impl_->stopping.load()) {
    impl_->Drop();

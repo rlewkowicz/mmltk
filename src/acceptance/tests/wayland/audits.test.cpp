@@ -758,6 +758,59 @@ TEST_CASE("browser audit exposes distinct integration phases for progress deadli
  audit.consume({{"event", "integration.phase_progress"}, {"control", "unbounded"}, {"detail", "Unknown"}});
  CHECK_FALSE(audit.bounds_valid);
 }
+TEST_CASE("training progress joins native pass and measured bar across themes and widths", "[workspace][audit]") {
+ BrowserAudit audit;
+ std::array<nlohmann::json, 8> captures;
+ for (unsigned index = 0; index < captures.size(); ++index) {
+  const bool val = index % 2 != 0;
+  const unsigned width = index >= 6 ? 200 : 400, completed = val ? 6 : 4, total = val ? 8 : 16;
+  nlohmann::json facts{{"case", index}, {"saved", index == 2 || index == 3}, {"phase", val ? "Validate" : "Train"}, {"purpose", val ? "ScheduledValidation" : "None"}, {"weights", val ? "Ema" : "Ordinary"},
+                       {"scope", "Model"}, {"model", 0}, {"generation", 1}, {"sequence", val ? 9 : 3}, {"dark", index >= 4}, {"width", width}, {"height", 30}};
+  auto& capture = captures[index];
+  capture = {{"event", "integration.workflow.progress"}, {"control", "train.progress.bar"}, {"detail", facts.dump()},
+             {"a", completed}, {"b", static_cast<int>(total)}, {"c", width}, {"d", width * completed / total}};
+  if (val) {
+   for (const auto* field : {"a", "b", "c", "d"}) capture[field] = capture[field].dump();
+  }
+  audit.consume(capture);
+ }
+ REQUIRE(audit.training_progress_complete());
+ SECTION("malformed raw capture") {
+  auto& capture = captures.front();
+  auto facts = nlohmann::json::parse(capture.at("detail").get_ref<const std::string&>());
+  SECTION("missing dark") { facts.erase("dark"); }
+  SECTION("missing saved") { facts.erase("saved"); }
+  SECTION("numeric flag") { facts["saved"] = 0; }
+  SECTION("fractional case") { facts["case"] = 0.5; }
+  SECTION("case larger than a 32-bit index") { facts["case"] = std::uint64_t{1} << 32; }
+  SECTION("negative case") { facts["case"] = -1; }
+  SECTION("wrong label type") { facts["phase"] = false; }
+  SECTION("wrong geometry type") { facts["height"] = "30"; }
+  SECTION("zero geometry") { facts["width"] = 0; }
+  SECTION("wrong identity type") { facts["sequence"] = "3"; }
+  SECTION("fractional identity") { facts["model"] = 0.5; }
+  SECTION("negative identity") { facts["generation"] = -1; }
+  SECTION("non-object detail") { facts = nlohmann::json::array(); }
+  SECTION("wrong control type") { capture["control"] = true; }
+  SECTION("fractional measurement") { capture["a"] = 4.5; }
+  SECTION("malformed decimal measurement") { capture["c"] = "400px"; }
+  capture["detail"] = facts.dump();
+  BrowserAudit rejected;
+  for (const auto& record : captures) REQUIRE_NOTHROW(rejected.consume(record));
+  CHECK(rejected.invalid_progress_bar);
+  CHECK(rejected.training_progress_bars.front().is_null());
+  CHECK_FALSE(rejected.training_progress_complete());
+ }
+ SECTION("stale capture") {
+  SECTION("another pass") { audit.training_progress_bars[3]["sequence"] = 10; }
+  SECTION("stale rectangle") { audit.training_progress_bars[7]["width"] = 400; }
+  SECTION("old pixels") { audit.training_progress_bars[5]["filled"] = 100; }
+  SECTION("missing purpose") { audit.training_progress_bars[1]["purpose"] = "None"; }
+  SECTION("wrong weights") { audit.training_progress_bars[5]["weights"] = "Ordinary"; }
+  CHECK_FALSE(audit.training_progress_complete());
+ }
+}
+
 TEST_CASE("workflow deadlines advance only for new native progress in the waiting step", "[workspace][audit]") {
  BrowserAudit audit;
  audit.consume({{"event", "integration.phase_progress"}, {"control", "work"}, {"detail", "Workflows(Trained)"}});

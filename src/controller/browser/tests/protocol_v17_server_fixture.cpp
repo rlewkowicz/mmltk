@@ -311,6 +311,14 @@ int main(const int argument_count, char* const* const arguments) {
  training_page.next_cursor = 123;
  training_page.records.push_back(training_record);
  if (!append_validation(training_record) || !append_validation(training_page)) return EXIT_FAILURE;
+ rfdetr::TrainingRecord pass;
+ pass.progress.phase = rfdetr::TrainingPhase::Validate;
+ pass.progress.evaluation_purpose = rfdetr::EvaluationPurpose::SelectionValidation;
+ pass.progress.scope = rfdetr::TrainingRecordScope::Session;
+ pass.evaluated_weights = rfdetr::EvaluatedWeights::Soup;
+ pass.progress.completed_images = 3;
+ pass.progress.total_images = 7;
+ if (!append_validation(pass)) return EXIT_FAILURE;
  for (const std::uint32_t count : {0U, static_cast<std::uint32_t>(rfdetr::kTrainingHistoryPageSize + 1U)}) {
   auto invalid_query = *mmltk::frameworks::serialization::reflected_value(rfdetr::TrainingHistoryQuery{});
   named_member(invalid_query, "count").storage = static_cast<std::uint64_t>(count);

@@ -1157,6 +1157,7 @@ void exercise_roundtrip_transport(const FixtureSpec& fixture, const bool h2d, cu
   CHECK(annotations.device_images == nullptr);
   CHECK(annotations.image_custody.expired());
   planned_loader.begin_epoch(schedule, 4);
+  CHECK(planned_loader.admitted_images() == 8);
   CHECK(planned_loader.num_batches() == 2);
   schedule.reset();
   REQUIRE(planned_loader.next_batch(batch));
@@ -1191,6 +1192,7 @@ void exercise_roundtrip_transport(const FixtureSpec& fixture, const bool h2d, cu
  // A global training microbatch may have no images on this rank. Its loader
  // receives an empty physical schedule; logical keys remain with the session.
  planned_loader.begin_epoch(std::make_shared<DatasetIndexSchedule>());
+ CHECK(planned_loader.admitted_images() == 0);
  CHECK(planned_loader.num_batches() == 0);
  CHECK_FALSE(planned_loader.next_batch(batch));
  planned_loader.synchronize();

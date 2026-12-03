@@ -508,6 +508,9 @@ void TrainingValidationRuntime::drain() {
  if (impl_->evaluation_run_) impl_->evaluation_run_->cancel();
  impl_->settle_lanes();
 }
+std::size_t TrainingValidationRuntime::admitted_images() const noexcept {
+ return std::min(impl_->evaluation_run_->dataset().image_count(), impl_->loader_->admitted_images());
+}
 std::size_t TrainingValidationRuntime::lane_capacity() const noexcept { return impl_->pool_->capacity(); }
 ExecutionFacts TrainingValidationRuntime::execution_facts() const { return impl_->facts_; }
 std::size_t TrainingValidationRuntime::admit_lane() { return impl_->active_ = impl_->pool_->Admit(); }
@@ -648,25 +651,30 @@ EvalPassResult evaluate_model(const TrainRequest& options, TrainingValidationRun
    started_at,
   });
  }
- size_t image_count = 0;
+ // Each receipt covers one admitted batch, independently of forward and matching capacities.
+ const auto total_images = validation.admitted_images();
+ const auto total_batches = loader.num_batches();
+ if (report_progress) report_progress({}, 0);
  size_t seen_images = 0;
  std::unique_ptr<spdmon::ProgressBar> progress;
  if (options.progress_bar) {
   auto label = purpose == EvaluationPurpose::FinalTest             ? std::string("test")
                : purpose == EvaluationPurpose::SelectionValidation ? std::string("selection validation")
                                                                    : std::format("{} {}/{}", evaluated_weights == EvaluatedWeights::Ema ? "ema" : "val", *current_epoch + 1, options.epochs);
-  progress = std::make_unique<spdmon::ProgressBar>(std::move(label), loader.num_images(), "img");
+  progress = std::make_unique<spdmon::ProgressBar>(std::move(label), total_images, "img");
  }
- if (report_progress) report_progress({}, loader.num_images());
  std::mt19937_64 sample_rng(static_cast<uint64_t>(options.seed) ^ (current_epoch.has_value() ? (0x9e3779b97f4a7c15ULL + static_cast<uint64_t>(*current_epoch + 1)) : 0xd1b54a32d192ed03ULL));
  mmltk::common::concurrency::WorkerPool& lane_pool = validation.lane_pool();
  mmltk::common::concurrency::WorkerPool& cpu_pool = runtime.cpu_pool();
  torch_cuda::TorchCudaDeviceGuard device_guard(torch_cuda::checked_device_index(options.device_id));
  auto drain_cpu = [&]() {
   const size_t completed_count = evaluation_run.drain_encoding();
-  image_count += completed_count;
   if (progress) { progress->add(completed_count); }
-  if (report_progress) report_progress(elapsed_timing(started_at, image_count), loader.num_images());
+  if (report_progress) {
+   const auto reduced = evaluation_run.progress();
+   const auto completed_batches = reduced.submitted_batches - reduced.in_flight_batches;
+   if (completed_batches < total_batches) report_progress(elapsed_timing(started_at, reduced.completed_images), completed_batches);
+  }
  };
  const auto release_forward = [&] {
   if (evaluation_run.encoding_full()) drain_cpu();
@@ -780,6 +788,8 @@ EvalPassResult evaluate_model(const TrainRequest& options, TrainingValidationRun
  }
  while (evaluation_run.pending_lane_count() != 0U) release_forward();
  while (evaluation_run.pending_encoding_count() != 0U) { drain_cpu(); }
+ const auto reduced = evaluation_run.progress();
+ if (reduced.completed_images != total_images || reduced.submitted_batches != total_batches || reduced.in_flight_batches != 0) throw std::runtime_error("evaluation matched counts differ from the admitted pass");
  if (capture_eval_sample) {
   RenderSampleOptions render_options;
   render_options.num_classes = static_cast<int>(model.class_layout()->catalog()->size());
@@ -787,7 +797,6 @@ EvalPassResult evaluate_model(const TrainRequest& options, TrainingValidationRun
   render_options.class_catalog = model.class_layout()->catalog();
   validation.draw_sample(render_options);
  }
- if (progress) { progress->close(); }
  {
   mmltk::common::logging::ScopedProfile profile_rfdetr_train_eval_metric{"rfdetr.train.eval.metric"};
   result.summary = evaluation_run.evaluate(validation.detection_limit(), cpu_pool);
@@ -795,7 +804,9 @@ EvalPassResult evaluate_model(const TrainRequest& options, TrainingValidationRun
  }
  validation.finish_pass(result.summary);
  static_cast<void>(cancel_unsettled_run.release());
- result.timing = elapsed_timing(started_at, image_count);
+ result.timing = elapsed_timing(started_at, reduced.completed_images);
+ if (report_progress) report_progress(result.timing, reduced.submitted_batches);
+ if (progress) progress->close();
  return result;
 }
 }  // namespace mmltk::backend::models::rfdetr
