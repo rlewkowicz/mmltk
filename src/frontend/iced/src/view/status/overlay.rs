@@ -500,6 +500,7 @@ impl Widget<AppMessage, Theme, iced::Renderer> for Host<'_> {
             // CLEANUP-IGNORE: CPD joins this Tab action to required Iced draw/mouse methods; DetailText publishes a distinct focus observation.
             traverse_status(event, shell);
         }
+        // CLEANUP-IGNORE: CPD joins the update terminator to required draw/mouse trait forwarding; Host and DetailText own distinct messages and state.
     }
     // CLEANUP-IGNORE: Required Iced draw and mouse methods forward this host's child; DetailText has a distinct message and state owner.
     fn draw(

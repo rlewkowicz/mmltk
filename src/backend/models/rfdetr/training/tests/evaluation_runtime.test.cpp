@@ -413,18 +413,33 @@ TEST_CASE("Training validation owns independent capacity and versioned immutable
   CHECK(batched.evaluation_run().terminal()->cancelled);
  }
 }
+namespace {
+struct SampleWriterFixture {
+ explicit SampleWriterFixture(const std::filesystem::path& root) : options{.output_path = root / "sample.png", .class_catalog = {}} {}
+ torch::Tensor Prime(EvaluationSampleWriter& writer) const {
+  writer.Draw(image, boxes, labels, {}, options);
+  writer.Flush();
+  return testsupport::EvaluationSampleTestAccess::host(writer);
+ }
+ void CheckPartialFailure(EvaluationSampleWriter& writer) const {
+  auto invalid = torch::zeros({1}, device);
+  CHECK_THROWS_WITH(writer.Draw(image, boxes, labels, {}, options, &invalid), "sample keypoints require their admitted class schema");
+ }
+ const c10::cuda::CUDAGuard device_guard{0};
+ const torch::TensorOptions device = torch::TensorOptions().device(torch::kCUDA, 0);
+ torch::Tensor image = torch::ones({3, 4, 4}, device);
+ torch::Tensor boxes = torch::ones({1, 4}, device);
+ torch::Tensor labels = torch::zeros({1}, device.dtype(torch::kInt64));
+ RenderSampleOptions options;
+};
+}  // namespace
 TEST_CASE("Sample writer retains the exact uncertain stream inputs and registered host transfer", "[rfdetr][evaluation][gpu][custody]") {
- REQUIRE(cudaSetDevice(0) == cudaSuccess);
  const mmltk::testsupport::ScopedTempDir root("validation-sample-retirement");
- const auto device = torch::TensorOptions().device(torch::kCUDA, 0);
- auto image = torch::ones({3, 4, 4}, device);
- auto boxes = torch::ones({1, 4}, device);
- auto labels = torch::zeros({1}, device.dtype(torch::kInt64));
- RenderSampleOptions options{.output_path = root.path() / "sample.png", .class_catalog = {}};
+ SampleWriterFixture fixture(root.path());
  static std::atomic<bool> reject{false};
  for (bool partial : {false, true}) {
   torch::Tensor host;
-  const auto prior_readers = image.use_count();
+  const auto prior_readers = fixture.image.use_count();
   {
    EvaluationSampleWriter writer;
    reject = false;
@@ -432,32 +447,24 @@ TEST_CASE("Sample writer retains the exact uncertain stream inputs and registere
     const auto result = cudaStreamSynchronize(stream);
     return result == cudaSuccess && reject ? cudaErrorInvalidResourceHandle : result;
    });
-   writer.Draw(image, boxes, labels, {}, options);
-   writer.Flush();
-   host = testsupport::EvaluationSampleTestAccess::host(writer);
+   host = fixture.Prime(writer);
    CHECK(host.use_count() == 2);
    reject = true;
    if (partial) {
-    auto invalid = torch::zeros({1}, device);
-    CHECK_THROWS_WITH(writer.Draw(image, boxes, labels, {}, options, &invalid), "sample keypoints require their admitted class schema");
+    fixture.CheckPartialFailure(writer);
    } else {
-    writer.Draw(image, boxes, labels, {}, options);
+    writer.Draw(fixture.image, fixture.boxes, fixture.labels, {}, fixture.options);
     CHECK_THROWS_WITH(writer.Flush(), std::string("settle eval sample draw completion: ") + cudaGetErrorString(cudaErrorInvalidResourceHandle));
    }
-   CHECK_THROWS_WITH(writer.Draw(image, boxes, labels, {}, options), "evaluation sample draw has terminal CUDA custody");
+   CHECK_THROWS_WITH(writer.Draw(fixture.image, fixture.boxes, fixture.labels, {}, fixture.options), "evaluation sample draw has terminal CUDA custody");
   }
-  CHECK(image.use_count() > prior_readers);
+  CHECK(fixture.image.use_count() > prior_readers);
   CHECK(host.use_count() == 2);
  }
 }
 TEST_CASE("Sample writer owns failed device selection and restoration on unbound callers", "[rfdetr][evaluation][gpu][custody]") {
- REQUIRE(cudaSetDevice(0) == cudaSuccess);
  const mmltk::testsupport::ScopedTempDir root("validation-sample-device-custody");
- const auto device = torch::TensorOptions().device(torch::kCUDA, 0);
- auto image = torch::ones({3, 4, 4}, device);
- auto boxes = torch::ones({1, 4}, device);
- auto labels = torch::zeros({1}, device.dtype(torch::kInt64));
- const RenderSampleOptions options{.output_path = root.path() / "sample.png", .class_catalog = {}};
+ SampleWriterFixture fixture(root.path());
  enum class Boundary { Initialize, Worker, Destroy, Partial };
  for (auto boundary : {Boundary::Initialize, Boundary::Worker, Boundary::Destroy, Boundary::Partial})
   for (bool selection : {false, true}) {
@@ -482,48 +489,55 @@ TEST_CASE("Sample writer owns failed device selection and restoration on unbound
     return state.selection ? cudaSuccess : cudaErrorInvalidValue;
    }};
    torch::Tensor host;
-   const auto prior_readers = image.use_count();
+   const auto prior_readers = fixture.image.use_count();
    {
     EvaluationSampleWriter writer;
     testsupport::EvaluationSampleTestAccess::devices(writer, api);
-    if (boundary != Boundary::Initialize) {
-     writer.Draw(image, boxes, labels, {}, options);
-     writer.Flush();
-     host = testsupport::EvaluationSampleTestAccess::host(writer);
-    }
+    if (boundary != Boundary::Initialize) { host = fixture.Prime(writer); }
     failure.armed = true;
     const auto cause = std::string(cudaGetErrorString(selection ? cudaErrorInvalidDevice : cudaErrorInvalidValue));
     if (boundary == Boundary::Initialize) {
-     CHECK_THROWS_WITH(writer.Draw(image, boxes, labels, {}, options), "create eval sample draw stream: " + cause);
+     CHECK_THROWS_WITH(writer.Draw(fixture.image, fixture.boxes, fixture.labels, {}, fixture.options), "create eval sample draw stream: " + cause);
     } else if (boundary == Boundary::Worker) {
-     writer.Draw(image, boxes, labels, {}, options);
+     writer.Draw(fixture.image, fixture.boxes, fixture.labels, {}, fixture.options);
      CHECK_THROWS_WITH(writer.Flush(), "settle eval sample draw completion: " + cause);
     } else if (boundary == Boundary::Partial) {
-     auto invalid = torch::zeros({1}, device);
-     CHECK_THROWS_WITH(writer.Draw(image, boxes, labels, {}, options, &invalid), "sample keypoints require their admitted class schema");
+     fixture.CheckPartialFailure(writer);
     }
-    if (boundary != Boundary::Destroy) CHECK_THROWS_WITH(writer.Draw(image, boxes, labels, {}, options), "evaluation sample draw has terminal CUDA custody");
+    if (boundary != Boundary::Destroy) CHECK_THROWS_WITH(writer.Draw(fixture.image, fixture.boxes, fixture.labels, {}, fixture.options), "evaluation sample draw has terminal CUDA custody");
    }
    CHECK(failure.selections.load() == (selection ? 2U : 3U));
    if (host.defined()) CHECK(host.use_count() == 2);
-   if (boundary == Boundary::Worker || boundary == Boundary::Partial) CHECK(image.use_count() > prior_readers);
+   if (boundary == Boundary::Worker || boundary == Boundary::Partial) CHECK(fixture.image.use_count() > prior_readers);
    REQUIRE(cudaDeviceSynchronize() == cudaSuccess);
   }
 }
 namespace {
-EvaluationDatasetOwner staged_dataset(EvaluationMetricSet metrics) {
+EvaluationDatasetOwner staged_dataset() {
  namespace data = mmltk::backend::data;
  const mmltk::testsupport::ScopedTempDir root("staged-match-images");
  const data::testsupport::FixtureSpec spec{.root_dir = root.path().string(), .width = 32, .height = 32, .num_images = 2};
  data::testsupport::create_keypoint_dataset(spec);
- return EvaluationDatasetOwner(data::testsupport::compile_fixture_source(spec), metrics);
+ return EvaluationDatasetOwner(data::testsupport::compile_fixture_source(spec), EvaluationMetricSet::BBoxAndKeypoint);
+}
+struct PredictionStagingFixture {
+ const c10::cuda::CUDAGuard device_guard{0};
+ const c10::cuda::CUDAStream stream = c10::cuda::getStreamFromPool(false, 0);
+ const c10::cuda::CUDAStreamGuard stream_guard{stream};
+ EvaluationDatasetOwner dataset = staged_dataset();
+ const std::shared_ptr<const mmltk::backend::data::catalog::ClassCatalog> catalog = dataset.class_catalog();
+ const std::int64_t joints = static_cast<std::int64_t>(catalog->keypoints(0).names.size());
+};
+void check_prediction_sources(const PinnedPredictionBuffers& buffers, const void* scores, const void* keypoints) {
+ CHECK(buffers.pending_gpu.scores.data_ptr() == scores);
+ REQUIRE(buffers.pending_gpu.keypoints);
+ CHECK(buffers.pending_gpu.keypoints->data_ptr() == keypoints);
 }
 }  // namespace
 TEST_CASE("Evaluation staging preserves categories beyond the per-category evaluator cap", "[rfdetr][evaluation][gpu]") {
- REQUIRE(cudaSetDevice(0) == cudaSuccess);
- const auto stream = c10::cuda::getStreamFromPool(false, 0);
- const c10::cuda::CUDAStreamGuard stream_guard(stream);
- auto dataset = staged_dataset(EvaluationMetricSet::BBoxAndKeypoint);
+ PredictionStagingFixture fixture;
+ auto& dataset = fixture.dataset;
+ const auto stream = fixture.stream;
  auto slots = std::make_shared<PredictionBufferSlotPool>(1, PredictionBufferConfig{2, 4, std::nullopt, 0});
  auto lease = slots->acquire();
  lease.buffers->images.push_back({1, 2});
@@ -585,9 +599,8 @@ TEST_CASE("Evaluation staging preserves categories beyond the per-category evalu
  CHECK(categories == 6);
 }
 TEST_CASE("Independent readback retains device inputs and pinned slots through a delayed foreign stream", "[rfdetr][evaluation][gpu][custody]") {
- REQUIRE(cudaSetDevice(0) == cudaSuccess);
- const auto producer = c10::cuda::getStreamFromPool(false, 0);
- const c10::cuda::CUDAStreamGuard produce(producer);
+ PredictionStagingFixture fixture;
+ const auto producer = fixture.stream;
  const mmltk::testsupport::ScopedTestStream readback(0);
  const auto consumer = c10::cuda::getStreamFromExternal(readback.get(), 0);
  mmltk::common::concurrency::WorkerPool readers(1);
@@ -598,9 +611,9 @@ TEST_CASE("Independent readback retains device inputs and pinned slots through a
  const auto* host = buffers->bbox.scores_cpu.data_ptr();
  const auto cuda = torch::TensorOptions().device(torch::kCUDA, 0);
  PostprocessedBatch values{torch::full({1, 1}, .75F, cuda), torch::zeros({1, 1}, cuda.dtype(torch::kInt64)), torch::ones({1, 1, 4}, cuda), std::nullopt};
- auto dataset = staged_dataset(EvaluationMetricSet::BBoxAndKeypoint);
- const auto catalog = dataset.class_catalog();
- const auto joints = static_cast<std::int64_t>(catalog->keypoints(0).names.size());
+ auto& dataset = fixture.dataset;
+ const auto& catalog = fixture.catalog;
+ const auto joints = fixture.joints;
  values.keypoints = torch::zeros({1, 1, joints, static_cast<std::int64_t>(KeypointPredictionPacket::size)}, cuda);
  KeypointPredictionPacket::select<^^KeypointPrediction::x>(*values.keypoints, -1).fill_(3);
  KeypointPredictionPacket::select<^^KeypointPrediction::y>(*values.keypoints, -1).fill_(7);
@@ -628,12 +641,11 @@ TEST_CASE("Independent readback retains device inputs and pinned slots through a
  auto second = pool->acquire();
  CHECK(second.buffers != buffers);
  CHECK(cudaEventQuery(buffers->ready_event) == cudaErrorNotReady);
- CHECK(buffers->pending_gpu.scores.data_ptr() == source);
- REQUIRE(buffers->pending_gpu.keypoints);
- CHECK(buffers->pending_gpu.keypoints->data_ptr() == packets);
+ check_prediction_sources(*buffers, source, packets);
  CHECK(buffers->keypoint_xy_gpu.data_ptr() == coordinate_scratch);
  CHECK(buffers->keypoint_xy_cpu.data_ptr() == coordinate_host);
  auto recycled = std::async(std::launch::async, [&] { return pool->acquire(); });
+ // CLEANUP-IGNORE: This gate proves buffer checkout waits for a D2H reader; the evaluator case gates cancellation of a CPU matching sibling.
  mmltk::testsupport::ScopedTestCleanup unblock([&] { gate.Release(); });
  CHECK(recycled.wait_for(std::chrono::seconds(0)) != std::future_status::ready);
  gate.Release();
@@ -649,12 +661,11 @@ TEST_CASE("Independent readback retains device inputs and pinned slots through a
  CHECK(reused.buffers->keypoint_xy_cpu.data_ptr<float>()[1] == 7.F);
 }
 TEST_CASE("Prediction readback retains partial and unproved copies without recycling their slot", "[rfdetr][evaluation][gpu][custody]") {
- REQUIRE(cudaSetDevice(0) == cudaSuccess);
- const auto stream = c10::cuda::getStreamFromPool(false, 0);
- const c10::cuda::CUDAStreamGuard stream_scope(stream);
- auto dataset = staged_dataset(EvaluationMetricSet::BBoxAndKeypoint);
- const auto catalog = dataset.class_catalog();
- const auto joints = static_cast<std::int64_t>(catalog->keypoints(0).names.size());
+ PredictionStagingFixture fixture;
+ const auto stream = fixture.stream;
+ auto& dataset = fixture.dataset;
+ const auto& catalog = fixture.catalog;
+ const auto joints = fixture.joints;
  enum class Failure { MissingCatalog, AfterCoordinateCopy, ReadbackEvent };
  for (auto failure : {Failure::MissingCatalog, Failure::AfterCoordinateCopy, Failure::ReadbackEvent}) {
   CAPTURE(static_cast<int>(failure));
@@ -698,9 +709,7 @@ TEST_CASE("Prediction readback retains partial and unproved copies without recyc
   pool.reset();
   auto retained = custody.lock();
   REQUIRE(retained);
-  CHECK(retained->pending_gpu.scores.data_ptr() == device_scores);
-  REQUIRE(retained->pending_gpu.keypoints);
-  CHECK(retained->pending_gpu.keypoints->data_ptr() == device_keypoints);
+  check_prediction_sources(*retained, device_scores, device_keypoints);
   if (failure != Failure::MissingCatalog) {
    CHECK(retained->keypoint_xy_gpu.numel() == joints * 2);
    CHECK(retained->keypoint_xy_cpu.numel() == joints * 2);
