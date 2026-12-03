@@ -1,18 +1,12 @@
 //! Live operation facts remain independent of the chart's selected saved run.
 use crate::{
     fluent_theme::Element,
-    generated::{ComputeOperationOutcome, EvaluationPurpose, TrainingPhase, TrainingSnapshot},
-    view_model::ApplicationModel,
+    generated::{ComputeOperationOutcome, ComputeUiState, EvaluationPurpose, TrainingPhase, TrainingRecord},
 };
 use iced::widget::{column, container, text};
 
-pub(super) fn active(model: &ApplicationModel) -> bool {
-    model
-        .workflow
-        .training
-        .as_ref()
-        .is_some_and(|s| s.local.active)
-}
+pub(crate) const BAR_ID: &str = "train.progress.bar";
+
 fn duration(seconds: f64) -> String {
     if !seconds.is_finite() || seconds < 0.0 {
         return "—".into();
@@ -26,7 +20,7 @@ fn duration(seconds: f64) -> String {
     )
 }
 
-// Formatted presentation only; the borrowed native snapshot remains authoritative.
+// Formatted presentation only; the borrowed native facts remain authoritative.
 struct Presentation {
     heading: String,
     source: Option<String>,
@@ -37,16 +31,13 @@ struct Presentation {
     losses: Option<String>,
 }
 impl Presentation {
-    fn from_snapshot(snapshot: &TrainingSnapshot) -> Option<Self> {
-        if !snapshot.local.active {
+    fn from_operation(local: &ComputeUiState, record: Option<&TrainingRecord>) -> Option<Self> {
+        if !local.active {
             return None;
         }
         let stopping =
-            snapshot.local.terminal.outcome == ComputeOperationOutcome::CancellationRequested;
-        let current = snapshot
-            .metrics
-            .as_ref()
-            .filter(|_| snapshot.local.progress.sequence != 0);
+            local.terminal.outcome == ComputeOperationOutcome::CancellationRequested;
+        let current = record.filter(|_| local.progress.sequence != 0);
         let mut result = Self {
             heading: String::new(),
             source: None,
@@ -56,12 +47,12 @@ impl Presentation {
             rate: None,
             losses: None,
         };
-        if snapshot.local.terminal.outcome == ComputeOperationOutcome::Failed {
-            result.heading = format!("Training failed: {}", snapshot.local.terminal.detail);
+        if local.terminal.outcome == ComputeOperationOutcome::Failed {
+            result.heading = format!("Training failed: {}", local.terminal.detail);
             return Some(result);
         }
         let Some(record) = current else {
-            let progress = &snapshot.local.progress;
+            let progress = &local.progress;
             result.heading = if stopping {
                 "Stopping".into()
             } else if progress.sequence != 0 && !progress.status.is_empty() {
@@ -174,9 +165,11 @@ impl Presentation {
     }
 }
 
-pub(crate) fn view<Message: 'static>(snapshot: Option<&TrainingSnapshot>) -> Element<'static, Message> {
-    let Some(facts) = snapshot.and_then(Presentation::from_snapshot)
-    else {
+pub(crate) fn view<Message: 'static>(
+    local: &ComputeUiState,
+    record: Option<&TrainingRecord>,
+) -> Element<'static, Message> {
+    let Some(facts) = Presentation::from_operation(local, record) else {
         return column![].into();
     };
     let mut content = column![text(facts.heading)].spacing(crate::view::workflow::FIELD_SPACING);
@@ -187,7 +180,7 @@ pub(crate) fn view<Message: 'static>(snapshot: Option<&TrainingSnapshot>) -> Ele
         content = content.push(text(images));
     }
     if let Some(fraction) = facts.fraction {
-        content = content.push(crate::view::workflow::progress::bar(fraction, Some("train.progress.bar")));
+        content = content.push(crate::view::workflow::progress::bar(fraction, Some(BAR_ID)));
     }
     for label in [facts.timing, facts.rate, facts.losses]
         .into_iter()
@@ -203,7 +196,7 @@ pub(crate) fn view<Message: 'static>(snapshot: Option<&TrainingSnapshot>) -> Ele
 mod tests {
     use super::*;
 
-    fn snapshot() -> TrainingSnapshot {
+    fn snapshot() -> crate::generated::TrainingSnapshot {
         let mut model = crate::view_model::test_support::bootstrapped();
         let mut snapshot = model.workflow.training.take().unwrap();
         snapshot.local.active = true;
@@ -221,13 +214,13 @@ mod tests {
     fn preparation_and_inactive_states_do_not_expose_old_measurements() {
         let mut snapshot = snapshot();
         snapshot.local.progress.sequence = 0;
-        let facts = Presentation::from_snapshot(&snapshot).unwrap();
+        let facts = Presentation::from_operation(&snapshot.local, snapshot.metrics.as_ref()).unwrap();
         assert_eq!(facts.heading, "Preparing training");
         assert!(facts.images.is_none() && facts.fraction.is_none());
         assert!(facts.rate.is_none() && facts.losses.is_none() && facts.timing.is_none());
         snapshot.local.progress.sequence = 1;
         snapshot.metrics.as_mut().unwrap().progress.phase = TrainingPhase::Starting;
-        let facts = Presentation::from_snapshot(&snapshot).unwrap();
+        let facts = Presentation::from_operation(&snapshot.local, snapshot.metrics.as_ref()).unwrap();
         assert_eq!(facts.heading, "Preparing · Epoch 2 / 3");
         assert!(facts.fraction.is_none() && facts.losses.is_none());
         assert!(facts.images.is_none());
@@ -239,7 +232,7 @@ mod tests {
         ] {
             snapshot.local.active = false;
             snapshot.local.terminal.outcome = outcome;
-            assert!(Presentation::from_snapshot(&snapshot).is_none());
+            assert!(Presentation::from_operation(&snapshot.local, snapshot.metrics.as_ref()).is_none());
         }
     }
 
@@ -248,12 +241,12 @@ mod tests {
         let mut snapshot = snapshot();
         snapshot.metrics = None;
         snapshot.local.progress.status = "Synchronizing training GPUs and session".into();
-        let facts = Presentation::from_snapshot(&snapshot).unwrap();
+        let facts = Presentation::from_operation(&snapshot.local, snapshot.metrics.as_ref()).unwrap();
         assert_eq!(facts.heading, "Synchronizing training GPUs and session");
         assert!(facts.images.is_none() && facts.fraction.is_none());
         assert!(facts.rate.is_none() && facts.losses.is_none() && facts.timing.is_none());
         snapshot.local.terminal.outcome = ComputeOperationOutcome::CancellationRequested;
-        let facts = Presentation::from_snapshot(&snapshot).unwrap();
+        let facts = Presentation::from_operation(&snapshot.local, snapshot.metrics.as_ref()).unwrap();
         assert_eq!(facts.heading, "Stopping");
         assert!(facts.fraction.is_none());
     }
@@ -263,7 +256,7 @@ mod tests {
         let mut snapshot = snapshot();
         snapshot.local.terminal.outcome = ComputeOperationOutcome::Failed;
         snapshot.local.terminal.detail = "training source lacks admitted file metadata".into();
-        let facts = Presentation::from_snapshot(&snapshot).unwrap();
+        let facts = Presentation::from_operation(&snapshot.local, snapshot.metrics.as_ref()).unwrap();
         assert_eq!(
             facts.heading,
             "Training failed: training source lacks admitted file metadata"
@@ -280,7 +273,7 @@ mod tests {
         p.trainloss = 0.0;
         p.classloss = 0.0;
         p.boxloss = 0.0;
-        let facts = Presentation::from_snapshot(&snapshot).unwrap();
+        let facts = Presentation::from_operation(&snapshot.local, snapshot.metrics.as_ref()).unwrap();
         assert_eq!(facts.images.as_deref(), Some("4 / 40 images · 10.0%"));
         assert_eq!(facts.fraction, Some(0.1));
         assert_eq!(facts.rate.as_deref(), Some("Warming up"));
@@ -294,7 +287,7 @@ mod tests {
     #[test]
     fn measured_progress_and_phase_changes_use_only_current_phase_facts() {
         let mut snapshot = snapshot();
-        let facts = Presentation::from_snapshot(&snapshot).unwrap();
+        let facts = Presentation::from_operation(&snapshot.local, snapshot.metrics.as_ref()).unwrap();
         assert_eq!(facts.heading, "Training · Epoch 2 / 3");
         assert_eq!(facts.images.as_deref(), Some("4 / 40 images · 10.0%"));
         assert_eq!(facts.rate.as_deref(), Some("2.0 images/sec"));
@@ -313,7 +306,7 @@ mod tests {
             p.totalimages = 10;
             p.scalars.total = None;
         }
-        let facts = Presentation::from_snapshot(&snapshot).unwrap();
+        let facts = Presentation::from_operation(&snapshot.local, snapshot.metrics.as_ref()).unwrap();
         assert_eq!(facts.heading, "Validating · Epoch 2 / 3");
         assert_eq!(facts.images.as_deref(), Some("4 / 10 images · 40.0%"));
         assert_eq!(facts.fraction, Some(0.4));
@@ -326,7 +319,7 @@ mod tests {
             p.elapsedseconds = 0.0;
             p.imagespersecond = 0.0;
         }
-        let facts = Presentation::from_snapshot(&snapshot).unwrap();
+        let facts = Presentation::from_operation(&snapshot.local, snapshot.metrics.as_ref()).unwrap();
         assert_eq!(facts.fraction, Some(0.0));
         assert_eq!(facts.rate.as_deref(), Some("Warming up"));
         for phase in [
@@ -338,13 +331,13 @@ mod tests {
             let p = &mut snapshot.metrics.as_mut().unwrap().progress;
             p.phase = phase;
             p.completedimages = p.totalimages;
-            let facts = Presentation::from_snapshot(&snapshot).unwrap();
+            let facts = Presentation::from_operation(&snapshot.local, snapshot.metrics.as_ref()).unwrap();
             assert!(facts.images.is_none() && facts.rate.is_none() && facts.timing.is_none());
             assert!(facts.fraction.is_none() && facts.losses.is_none());
         }
         snapshot.metrics.as_mut().unwrap().progress.phase = TrainingPhase::Train;
         snapshot.local.terminal.outcome = ComputeOperationOutcome::CancellationRequested;
-        let facts = Presentation::from_snapshot(&snapshot).unwrap();
+        let facts = Presentation::from_operation(&snapshot.local, snapshot.metrics.as_ref()).unwrap();
         assert_eq!(facts.heading, "Stopping · Epoch 2 / 3");
         assert!(facts.images.is_none() && facts.rate.is_none() && facts.timing.is_none());
         assert!(facts.fraction.is_none() && facts.losses.is_none());
@@ -354,7 +347,7 @@ mod tests {
     fn historical_validation_and_post_epoch_passes_use_only_certified_counts() {
         let mut snapshot = snapshot();
         snapshot.metrics.as_mut().unwrap().progress.phase = TrainingPhase::Validate;
-        let legacy = Presentation::from_snapshot(&snapshot).unwrap();
+        let legacy = Presentation::from_operation(&snapshot.local, snapshot.metrics.as_ref()).unwrap();
         assert_eq!(legacy.heading, "Validating");
         assert!(legacy.images.is_none() && legacy.rate.is_none() && legacy.fraction.is_none());
         for (purpose, title) in [
@@ -364,12 +357,12 @@ mod tests {
             let p = &mut snapshot.metrics.as_mut().unwrap().progress;
             p.evaluationpurpose = Some(purpose);
             p.totalimages = 0;
-            let facts = Presentation::from_snapshot(&snapshot).unwrap();
+            let facts = Presentation::from_operation(&snapshot.local, snapshot.metrics.as_ref()).unwrap();
             assert_eq!(facts.heading, title);
             assert_eq!(facts.images.as_deref(), Some("4 images · image total unavailable"));
             assert!(facts.fraction.is_none() && facts.losses.is_none());
             snapshot.local.terminal.outcome = ComputeOperationOutcome::CancellationRequested;
-            let facts = Presentation::from_snapshot(&snapshot).unwrap();
+            let facts = Presentation::from_operation(&snapshot.local, snapshot.metrics.as_ref()).unwrap();
             assert_eq!(facts.heading, "Stopping");
             assert!(facts.images.is_none() && facts.rate.is_none());
             snapshot.local.terminal.outcome = ComputeOperationOutcome::Idle;
@@ -390,7 +383,7 @@ mod tests {
             let p = &mut snapshot.metrics.as_mut().unwrap().progress;
             p.imagespersecond = rate;
             p.elapsedseconds = elapsed;
-            let facts = Presentation::from_snapshot(&snapshot).unwrap();
+            let facts = Presentation::from_operation(&snapshot.local, snapshot.metrics.as_ref()).unwrap();
             assert_eq!(facts.rate.as_deref(), Some("Rate unavailable"));
             assert!(
                 facts
@@ -405,7 +398,7 @@ mod tests {
         p.totalimages = 0;
         p.scalars.total = Some(f64::NAN);
         p.classloss = f64::INFINITY;
-        let facts = Presentation::from_snapshot(&snapshot).unwrap();
+        let facts = Presentation::from_operation(&snapshot.local, snapshot.metrics.as_ref()).unwrap();
         assert_eq!(
             facts.images.as_deref(),
             Some("4 images · image total unavailable")
