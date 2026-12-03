@@ -1,3 +1,4 @@
+#include "src/backend/models/rfdetr/contract/training_metrics.h"
 #include "src/controller/contracts/application_systems.h"
 #include "src/controller/browser/application_schema.h"
 #include "src/controller/browser/application_materializer.h"
@@ -276,6 +277,7 @@ int main(const int argument_count, char* const* const arguments) {
  training_record.role = rfdetr::TrainingRecordRole::Epoch;
  training_record.evaluated_weights = rfdetr::EvaluatedWeights::Ema;
  training_record.progress.phase = rfdetr::TrainingPhase::EpochComplete;
+ training_record.progress.model_id = 23;
  training_record.progress.scalars.total = 1.25;
  training_record.progress.scalars.learning_rate = 0.0001;
  training_record.progress.scalars.learning_rate_min = 0.00001;
@@ -310,6 +312,7 @@ int main(const int argument_count, char* const* const arguments) {
  training_page.generation = 9;
  training_page.next_cursor = 123;
  training_page.records.push_back(training_record);
+ if (rfdetr::training_metric_source(training_record) != rfdetr::TrainingMetricSource{rfdetr::TrainingRecordScope::Model, 23, rfdetr::EvaluatedWeights::Ema}) return EXIT_FAILURE;
  if (!append_validation(training_record) || !append_validation(training_page)) return EXIT_FAILURE;
  rfdetr::TrainingRecord pass;
  pass.progress.phase = rfdetr::TrainingPhase::Validate;
@@ -318,6 +321,7 @@ int main(const int argument_count, char* const* const arguments) {
  pass.evaluated_weights = rfdetr::EvaluatedWeights::Soup;
  pass.progress.completed_images = 3;
  pass.progress.total_images = 7;
+ if (rfdetr::training_metric_source(pass) != rfdetr::TrainingMetricSource{rfdetr::TrainingRecordScope::Session, 0, rfdetr::EvaluatedWeights::Soup}) return EXIT_FAILURE;
  if (!append_validation(pass)) return EXIT_FAILURE;
  for (const std::uint32_t count : {0U, static_cast<std::uint32_t>(rfdetr::kTrainingHistoryPageSize + 1U)}) {
   auto invalid_query = *mmltk::frameworks::serialization::reflected_value(rfdetr::TrainingHistoryQuery{});

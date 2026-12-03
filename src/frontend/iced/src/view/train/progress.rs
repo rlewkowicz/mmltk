@@ -106,9 +106,9 @@ impl Presentation {
             return Some(result);
         }
         if validating {
-            result.source = Some(crate::view::metrics::Component::source_label(&crate::generated::TrainingMetricSource {
-                scope: p.scope, modelid: p.modelid, weights: record.evaluatedweights,
-            }));
+            result.source = Some(crate::view::metrics::Component::source_label(
+                &record.metric_source(),
+            ));
         }
         result.images = Some(if p.totalimages > 0 {
             let fraction = crate::view::workflow::progress::fraction(p.completedimages, p.totalimages);

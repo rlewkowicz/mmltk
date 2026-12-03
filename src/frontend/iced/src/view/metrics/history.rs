@@ -106,8 +106,7 @@ impl Curve {
 
 use super::catalog::{Metric, Source};
 use crate::generated::{
-    EvaluatedWeights, TrainingMetricSource, TrainingPhase, TrainingRecord, TrainingRecordRole,
-    TrainingRecordScope,
+    TrainingMetricSource, TrainingPhase, TrainingRecord, TrainingRecordRole, TrainingRecordScope,
 };
 
 /// One source's retained curves and evaluation identity. Run custody lives in SourceHistories.
@@ -115,15 +114,7 @@ pub(super) struct History {
     pub(super) curves: Vec<Curve>,
     pub(super) source: Option<TrainingMetricSource>,
     pub(super) omitted: u64,
-    last_evaluation: Option<(
-        String,
-        i32,
-        TrainingRecordScope,
-        u64,
-        EvaluatedWeights,
-        String,
-        String,
-    )>,
+    last_evaluation: Option<(String, i32, TrainingMetricSource, String, String)>,
 }
 impl History {
     pub(super) fn new(metrics: &[Metric]) -> Self {
@@ -166,36 +157,21 @@ impl History {
         let Some(artifact) = &progress.artifact else {
             return false;
         };
+        let source = record.metric_source();
         if record.role != TrainingRecordRole::Epoch
             || progress.val.is_none()
-            || artifact.weights != record.evaluatedweights
-            || self.source.as_ref().is_none_or(|source| {
-                source.weights != artifact.weights
-                    || source.scope != progress.scope
-                    || source.modelid != progress.modelid
-            })
+            || artifact.weights != source.weights
+            || self.source.as_ref() != Some(&source)
         {
             return false;
         }
         if self.last_evaluation.as_ref().is_some_and(
-            |(attempt, epoch, scope, model, weights, path, digest)| {
-                (
-                    attempt.as_str(),
-                    *epoch,
-                    *scope,
-                    *model,
-                    *weights,
-                    path.as_str(),
-                    digest.as_str(),
-                ) == (
-                    record.attemptid.as_str(),
-                    progress.epoch,
-                    progress.scope,
-                    progress.modelid,
-                    artifact.weights,
-                    artifact.path.as_str(),
-                    artifact.sha256.as_str(),
-                )
+            |(attempt, epoch, prior_source, path, digest)| {
+                *attempt == record.attemptid
+                    && *epoch == progress.epoch
+                    && *prior_source == source
+                    && *path == artifact.path
+                    && *digest == artifact.sha256
             },
         ) {
             return false;
@@ -203,9 +179,7 @@ impl History {
         self.last_evaluation = Some((
             record.attemptid.clone(),
             progress.epoch,
-            progress.scope,
-            progress.modelid,
-            artifact.weights,
+            source,
             artifact.path.clone(),
             artifact.sha256.clone(),
         ));
@@ -215,18 +189,15 @@ impl History {
         self.last_evaluation = None;
     }
     pub(super) fn matches_scalars(&self, record: &TrainingRecord) -> bool {
+        let observed = record.metric_source();
         self.source.as_ref().is_some_and(|source| {
             source.scope == TrainingRecordScope::Model
-                && record.progress.scope == TrainingRecordScope::Model
-                && source.modelid == record.progress.modelid
+                && source.scope == observed.scope
+                && source.modelid == observed.modelid
         })
     }
     pub(super) fn matches_evaluation(&self, record: &TrainingRecord) -> bool {
-        self.source.as_ref().is_some_and(|source| {
-            source.scope == record.progress.scope
-                && source.modelid == record.progress.modelid
-                && source.weights == record.evaluatedweights
-        })
+        self.source.as_ref() == Some(&record.metric_source())
     }
     // A retained scheduled record keeps its original sequence. Only the run owner
     // admits records and advances continuity; replay here touches evaluation alone.
@@ -355,6 +326,7 @@ impl History {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::generated::EvaluatedWeights;
     #[test]
     fn bookkeeping_and_other_models_never_change_the_selected_curves() {
         let metrics = super::super::catalog::catalog();

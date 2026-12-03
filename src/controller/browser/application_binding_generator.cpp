@@ -1,4 +1,5 @@
 #include "src/backend/data/loading/data_loading_options.h"
+#include "src/backend/models/rfdetr/contract/training_metrics.h"
 #include "src/controller/contracts/application_systems.h"
 #include "src/controller/contracts/workflow_output.h"
 #include "src/controller/contracts/workspace_input.h"
@@ -10,6 +11,7 @@
 #include <array>
 #include <cctype>
 #include <cmath>
+#include <concepts>
 #include <cstdio>
 #include <cstdlib>
 #include <filesystem>
@@ -422,6 +424,7 @@ public:
   EmitWorkflowSettingsBinding<mmltk::backend::data::DataLoadingOptions>("DataLoadingBinding", "data_loading_binding", DraftAccess::Copy);
   EmitWorkflowSettingsBinding<mmltk::controller::contracts::WorkflowOutputSelection>("WorkflowOutputBinding", "workflow_output_binding", DraftAccess::BorrowOptional);
   EmitCatalogs();
+  EmitTrainingMetricSource();
   EmitScalarProjection<mmltk::backend::models::rfdetr::TrainingScalars>();
   EmitScalarProjection<mmltk::backend::models::rfdetr::MetricSummary>();
  }
@@ -804,6 +807,18 @@ private:
   std::ostringstream output;
   emit_rust_field_access(output, path.view(), false);
   return std::move(output).str();
+ }
+ void EmitTrainingMetricSource() {
+  using Relation = mmltk::backend::models::rfdetr::TrainingMetricSourceRelation;
+  const auto record = rust_type<Relation::source_type>();
+  const auto source = rust_type<Relation::destination_type>();
+  symbols_.Reserve("impl " + record, "metric_source", "canonical training metric source");
+  output_ << "impl " << record << " { pub fn metric_source(&self) -> " << source << " { " << source << " {\n";
+  Relation::VisitMembers([&]<class Entry>() {
+   static_assert(std::same_as<typename Entry::transform, reflect::ExactMemberTransform>);
+   output_ << RustMemberPath<Relation::destination_type, Entry::destination>() << ": self." << RustMemberPath<Relation::source_type, Entry::source>() << ",\n";
+  });
+  output_ << "} } }\n";
  }
  template <auto Destination>
  static consteval bool ModelFieldHasConstant() {

@@ -1,7 +1,9 @@
 #pragma once
 #include "encoder_pretraining.h"
+#include "mmltk/frameworks/reflection/member_relation.h"
 #include "src/frameworks/reflection/reflected_declarations.h"
 #include "src/frameworks/gpu/cuda/device_telemetry.h"
+#include <cstddef>
 #include <cstdint>
 #include <filesystem>
 #include <optional>
@@ -171,6 +173,12 @@ struct TrainingMetricSource final {
  bool operator==(const TrainingMetricSource&) const = default;
 };
 MMLTK_REFLECT_FIELDS(TrainingMetricSource)
+using TrainingMetricSourceRelation = frameworks::reflection::StaticMemberRelation<
+ TrainingRecord, TrainingMetricSource, frameworks::reflection::field_declarations<TrainingMetricSource>().size(),
+ frameworks::reflection::MemberRelationEntry<frameworks::reflection::member_path<&TrainingRecord::progress, &TrainingMetricProgress::scope>, &TrainingMetricSource::scope>,
+ frameworks::reflection::MemberRelationEntry<frameworks::reflection::member_path<&TrainingRecord::progress, &TrainingMetricProgress::model_id>, &TrainingMetricSource::model_id>,
+ frameworks::reflection::MemberRelationEntry<&TrainingRecord::evaluated_weights, &TrainingMetricSource::weights>>;
+static_assert(TrainingMetricSourceRelation::valid());
 struct TrainingSourceCatalog final {
  std::optional<TrainingMetricSource> default_source;
  MMLTK_MAX_ITEMS(kTrainingSourceCapacity) std::vector<TrainingMetricSource> available;

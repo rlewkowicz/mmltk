@@ -57,7 +57,11 @@ TrainingSourceCatalog training_source_catalog(const TrainRequest& request) {
  }
  return result;
 }
-TrainingMetricSource training_metric_source(const TrainingRecord& record) noexcept { return {record.progress.scope, record.progress.model_id, record.evaluated_weights}; }
+TrainingMetricSource training_metric_source(const TrainingRecord& record) noexcept {
+ TrainingMetricSource source;
+ TrainingMetricSourceRelation::Project(record, source);
+ return source;
+}
 namespace {
 void require(bool valid) {
  if (!valid) throw std::invalid_argument("invalid retained training sources");

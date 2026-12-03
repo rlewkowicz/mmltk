@@ -772,11 +772,7 @@ pub(crate) mod tests {
     ) {
         let training = model.workflow.training.as_mut().unwrap();
         training.metrics = Some(current);
-        let source = TrainingMetricSource {
-            scope: observation.progress.scope,
-            modelid: observation.progress.modelid,
-            weights: observation.evaluatedweights,
-        };
+        let source = observation.metric_source();
         training.sources.catalog.defaultsource = Some(source.clone());
         training.sources.catalog.available = vec![source];
         training.sources.observations = vec![observation];
@@ -910,13 +906,9 @@ pub(crate) mod tests {
             observation.progress.scope = TrainingRecordScope::Model;
             observation.progress.modelid = 5;
             observation.progress.artifact.as_mut().unwrap().modelid = 5;
-            training.sources.catalog.defaultsource = Some(crate::generated::TrainingMetricSource {
-                scope: observation.progress.scope,
-                modelid: observation.progress.modelid,
-                weights: observation.evaluatedweights,
-            });
-            training.sources.catalog.available =
-                vec![training.sources.catalog.defaultsource.clone().unwrap()];
+            let source = observation.metric_source();
+            training.sources.catalog.defaultsource = Some(source.clone());
+            training.sources.catalog.available = vec![source];
             let current = training.metrics.as_mut().unwrap();
             current.attemptid = "next-attempt".into();
             current.sequence = 1;

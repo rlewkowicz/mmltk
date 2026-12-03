@@ -717,9 +717,16 @@ fn validate_server_fixture() -> Result<(), Box<dyn std::error::Error>> {
     let training_transport =
         generated::TrainingRecord::from_application_transport_value(model_reference(701)?)
             .map_err(io::Error::other)?;
+    let ema_source = generated::TrainingMetricSource {
+        scope: generated::TrainingRecordScope::Model,
+        modelid: 23,
+        weights: generated::EvaluatedWeights::Ema,
+    };
     require(
         training == training_transport
-            && training.evaluatedweights == generated::EvaluatedWeights::Ema
+            && training.metric_source() == ema_source
+            && training_transport.metric_source() == ema_source
+            && training.progress.evaluationpurpose.is_none()
             && training.progress.scalars.total == Some(1.25)
             && training.progress.scalars.classification.is_none()
             && training
@@ -840,12 +847,20 @@ fn validate_server_fixture() -> Result<(), Box<dyn std::error::Error>> {
     )?;
     let pass = generated::TrainingRecord::from_application_value(model_reference(704)?)
         .map_err(io::Error::other)?;
+    let pass_transport =
+        generated::TrainingRecord::from_application_transport_value(model_reference(705)?)
+            .map_err(io::Error::other)?;
+    let selection_source = generated::TrainingMetricSource {
+        scope: generated::TrainingRecordScope::Session,
+        modelid: 0,
+        weights: generated::EvaluatedWeights::Soup,
+    };
     require(
-        pass == generated::TrainingRecord::from_application_transport_value(model_reference(705)?)
-            .map_err(io::Error::other)?
-            && pass.progress.evaluationpurpose == Some(generated::EvaluationPurpose::SelectionValidation)
-            && pass.progress.scope == generated::TrainingRecordScope::Session
-            && pass.evaluatedweights == generated::EvaluatedWeights::Soup
+        pass == pass_transport
+            && pass.metric_source() == selection_source
+            && pass_transport.metric_source() == selection_source
+            && pass.progress.evaluationpurpose
+                == Some(generated::EvaluationPurpose::SelectionValidation)
             && (pass.progress.completedimages, pass.progress.totalimages) == (3, 7),
         "active evaluation pass identity or counts changed across native/Rust transport",
     )?;
