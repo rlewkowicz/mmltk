@@ -358,10 +358,10 @@ owns cache reuse, output/cache overlap rejection, and publication behavior.
 ```
 
 Desktop startup accepts `--gpu` (also `--device-id`), `--numa-node`, and `--gdrcopy`.
-Its device option selects native visual execution. The Train, Validate,
-Export, and Predict cards retain their own compute selections; Firefox's
-graphics device follows the Wayland session. The
-[GPU execution guide](gpu-execution.md) explains selection, locality, and transport.
+Its device option selects the desktop visual device. Train, Validate, Export,
+Predict, and Live each use their own saved compute selection. Firefox's graphics
+device follows the Wayland session. [Workflow device selection](gpu-execution.md#workflow-device-selection)
+
 The wrapper discovers the active Wayland socket and forwards the matching
 runtime/session paths. `XDG_RUNTIME_DIR`, `WAYLAND_DISPLAY`, and, when needed,
 `__NV_PRIME_RENDER_OFFLOAD` can be supplied from the same working host session.

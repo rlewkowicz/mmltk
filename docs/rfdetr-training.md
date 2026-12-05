@@ -486,7 +486,8 @@ cursors and donor history.
 resize, color, noise, blur and occlusion each use probability 0.25 and strengths
 0.0375–0.375. Strength scales signed effects about zero and size/contrast/
 saturation about one. Copy-paste probability is 0.80, donor scale 0.625–1.375.
-Saved overrides retain full precision and authority.
+Train's Advanced controls save probability and strength overrides at full
+precision. [Augmentation controls](gui-interaction.md#augmentation-controls)
 
 The [training augmenter](../src/backend/models/rfdetr/training/gpu_augment.cpp)
 resolves plans before submission. Only selected donors differing from the

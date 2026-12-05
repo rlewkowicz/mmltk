@@ -18,7 +18,7 @@
 | [Source ownership](architecture.md) | Systems, components, dependencies, and source locations |
 | [Reflection](reflection.md) | Canonical declarations, schema authoring, and native projections |
 | [Application wire](application-wire.md) | Generated Rust, protocol records, validation, and transport |
-| [GUI interaction](gui-interaction.md) | Iced controls, [Explore export](gui-interaction.md#export-visible-classes), Live capture and model setup, crop editing, viewers, and rendering |
+| [GUI interaction](gui-interaction.md) | Iced controls, [Train augmentation](gui-interaction.md#augmentation-controls), [Explore export](gui-interaction.md#export-visible-classes), [Live devices, models and crops](gui-interaction.md#live-capture-and-analysis), viewers, and rendering |
 
 ## Data and backend systems
 

@@ -849,7 +849,7 @@ ordinary actions/viewers, sibling CLI, and product systems:
 | Confidence / captions | Exact `0.437`, invalid/blank retention, inert arrows/wheel, settled `0→1→0`; [pixel oracle](logging.md#rendered-ui-acceptance-evidence) retains raw detections/clean identity/evaluation generation. Groundtruth/Detections below preview, 20 px spacing, narrow wrap, Advanced text. Seven atlas/detail caption cases cycle GT/Det; actual glyphs and Det-over-GT pixels required |
 | Workflow fixture | Real six-query detector calibrated against selected proposals to overlap captions; Validation FP32 matches calibration, Train still updates actual model. Native completion/caption cache alone proves no drawing |
 | Predict / outputs | Saving-control state, compiled/image samples, completed video, playable cancelled partial; disabled media/report leaves only empty `.mmltk-run-claim` with unchanged processing. [Failure records](logging.md#prediction-media-acceptance) distinguish invalid from missing evidence; native media tests own timestamps/audio/write faults/shortfall/crash-prefix recovery |
-| Explore return / layout | Direct Validate→Explore with paired ready-tile pixels, model workflow Output cards atop right columns, left cards before actions, and retained Predict saving controls |
+| Explore return / layout | Direct Validate→Explore with paired ready-tile pixels. Rendered bounds place workflow Output cards and the Live GPU card at the top of their right columns, setup cards before actions, and Train's augmentation fields in their Advanced groups. Predict retains its saving controls. |
 | Charts | Browser pan/legend settles through expansion/grid/hide/reveal/navigation; wheel over plot/axes/legend with modifiers leaves camera unchanged. Train aspect selector present, Train native workspace/Validate aspect selector absent; sparse gaps stay gaps, axes/legend cannot replace curve pixels |
 | Gallery | Measured N/N+1/N rows, forward/reverse demand, exact cached cells, held visible miss, known pending selection/hover, drawn compiled identity before/after release. Native controlled fixtures separately establish disk/GPU priority |
 | Detail resize | Repeated layout changes each orientation while retaining gallery measurements; ordinary close requires reconciled viewport, paired atlas draw, ready/new lower rows. Temporary inline canvas sizes invoke normal observer and are restored |
@@ -862,14 +862,22 @@ The [keypoint driver](../src/frontend/iced/src/integration_control/workflows/key
 also exercises dataset compilation, named-joint Explore/Annotate edits and saved
 imports, training/validation OKS, ONNX export, Predict, and Upscale. Its Explore
 export first requires masks and skeletons on the same object and checks the
-empty result. Clearing Masks produces a published Directory dataset. It selects
-**Video device** explicitly for Live. A confidence-filtered image retains its
-objects when opened in Annotation. A model with no foreground output slots
-produces a genuinely empty editable document. The same driver checks raw and
-analyzed frames, a model failure followed by fresh raw frames, replacement
+empty result. Clearing Masks produces a published Directory dataset.
+
+For Live, the driver selects **Video device**, clicks **Refresh devices**, waits
+for a newer completed inventory, selects the named fixture camera and checks
+the saved path before Start. It uses the same selection on restart. A
+confidence-filtered image retains its objects in Annotation. A model with no
+foreground output slots produces an empty editable document. The driver checks
+raw and analyzed frames, model failure followed by fresh raw frames, replacement
 models, and clean or upscaled imports. Pixel checks require the current drawn
-frame, document epoch, and scene revision; model/settings admission settles
-before each dependent operation.
+frame, document epoch and scene revision. The driver waits for settings and model
+admission before each dependent operation. Run the case with the `keypoints`
+section filter.
+
+```bash
+./mmltk --test workspace-wayland --headless-compositor -- workspace_wayland_workflows -c keypoints
+```
 
 Every row in the [model catalog](../src/backend/models/rfdetr/contract/preset_catalog.h)
 is prepared and operated: detection/segmentation models predict, and the keypoint
@@ -1047,9 +1055,9 @@ sessions retain ordinary clipboard permissions.
 | `mmltk_frameworks_transport_tests` | Peer replacement, reconnect, output continuity, ring wrap, and transport custody |
 | `mmltk_controller_explore_tests` | Explore domain admission, settings/filter persistence, thumbnail identity, viewport priority, augmentation refresh, staged replacement, cancellation, and failure |
 | `mmltk_controller_upscale_tests` | Exact receiver copies, complete retained writes, semantic-only clean preservation, checked output geometry, paired source extent, retained derived results, once-only warm admission, provider readiness/fallback, activation, cancellation, and resource retirement |
-| `mmltk_controller_live_tests` | Complete retained capture writes, receiver completion/failure, held readers, queued cancellation, settled snapshots and [screen edit and Stop admission](#live-screen-capture) |
-| `mmltk_backend_media_live_tests` | [Screen capture, transfer and processing](#live-screen-capture), analysis products, composite leases and physical retirement |
-| `mmltk_controller_visual_systems_tests` | Shared visual runtime, presentation protocol/custody, native gallery cache/priority/atlas integration, acceptance gates, and cross-system workspace behavior |
+| `mmltk_controller_live_tests` | Coalesced camera refresh and disconnection, GPU and path captured at Start, model preparation on that GPU, complete retained capture writes, held readers across a device change, receiver completion/failure, queued cancellation, settled snapshots and [screen edit and Stop admission](#live-screen-capture) |
+| `mmltk_backend_media_live_tests` | Query-only camera discovery, capability and permission results, [screen capture, transfer and processing](#live-screen-capture), analysis products, composite leases and physical retirement |
+| `mmltk_controller_visual_systems_tests` | First-start device selection, same-GPU runtime reuse, replacement and cancellation before the first frame, presentation protocol/custody, native gallery cache/priority/atlas integration, acceptance gates, and cross-system workspace behavior |
 | `mmltk_frameworks_gpu_tests` | Independent raw-product/display storage, late workspace admission and availability wakes, Vulkan-owned CUDA import and backing lifetime, complete receiver/device transfers, sparse display coverage/coarsening/history recovery and scratch custody, acquisition/release/settlement, pressure, failure, and retirement |
 | `mmltk_acceptance` | Compiled Explore integration, frozen export order across browsing and filters, clean offscreen PNGs and provenance, retained residency, projection, control-reader settlement, independent prepared/released artifacts, and bounded fatal reporting with disabled/uninitialized/failed sinks and broken pipes |
 | `mmltk_entrypoints_cli_tests` and `mmltk_entrypoints_tools_tests` | Reflected CLI names/aliases/negation, canonical member presence and width-only square compilation, GPU selection for bounded streaming and training-option exclusivity, scalar/item/fixed-capacity error precedence and unchanged rejected destinations; CLI/ONNX fatal stderr, logging overrides and named file identities, and command exit behavior |

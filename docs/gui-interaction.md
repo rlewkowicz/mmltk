@@ -151,10 +151,9 @@ and Maximum strength. Copy-paste has a separate Probability field. Values use
 the native unit interval; probability 0 disables an effect and 1 always applies
 it. Strength edits keep the minimum at or below the maximum.
 
-The **GPU augmentation** switch bypasses the effects while retaining their
-settings. Perceptual downscaling and the final-epoch disable count remain
-independent controls. All edits use the shared saved training settings and lock
-during admitted training. [Augmentation semantics](rfdetr-training.md#augmentation-preparation-and-transfer)
+Turning **GPU augmentation** off bypasses the effects and keeps their values
+editable. Perceptual downscaling and the final-epoch disable count have their
+own settings. Edits lock during admitted training. [Advanced controls](../src/frontend/iced/src/view/train/advanced/augmentation.rs) · [Augmentation defaults and semantics](rfdetr-training.md#augmentation-preparation-and-transfer)
 
 ### Precision selection
 
@@ -169,15 +168,15 @@ owns execution precision; the native-weight choice remains saved.
 
 ### GPU selection
 
-The [GPU card](../src/frontend/iced/src/view/workflow/gpu.rs) shows native CUDA
-ordinal/name/total GiB. Validate, Export, Predict, and Live select one GPU. Train edits an ordered
-checkbox list with **Rank order**: add appends, remove preserves remaining order/
-NUMA choices, and one GPU must remain. Edits use ordinary generated settings,
-preserve pending drafts and disable while the primary action/settings are busy.
-Missing saved devices remain **unavailable**; empty inventory shows **No CUDA GPUs
-available**, without replacement selection. Native preparation/admission uses
-settled choices; [GPU execution](gpu-execution.md#workflow-device-selection)
-owns persistence/locality/retirement and independent display-device selection.
+The **GPU** card lists each CUDA ordinal, name and total memory in GiB. Validate,
+Export, Predict, and Live select one GPU. On Train, checking a GPU appends it to
+**Rank order**. Removing a GPU preserves the order and NUMA settings of the
+remaining ranks. At least one training GPU must remain selected.
+
+Device edits preserve other pending settings and lock while the primary action
+or settings are busy. A missing saved device stays selected and marked
+**unavailable**. An empty inventory shows **No CUDA GPUs available**. Native
+preparation and execution use the settled selection. [GPU card](../src/frontend/iced/src/view/workflow/gpu.rs) · [Workflow device selection](gpu-execution.md#workflow-device-selection)
 
 ### Dataset compilation controls
 
@@ -218,17 +217,22 @@ through the shared transition. Late progress cannot revive work or undo cancella
 ## Live capture and analysis
 
 Live defaults to **Screen**, **Source controlled** frame rate and **Enable model**
-off. **Start Live** opens the desktop chooser for one monitor with its cursor
-hidden. After consent, the whole monitor appears in the Live workspace, where
-you select the region. Choose the Live GPU in the right column before starting either source.
-The saved GPU defaults to CUDA 0 and handles capture even with the model disabled.
+off. Choose the GPU at the top of the right column before starting either source.
+It defaults to CUDA 0 and handles capture even with the model disabled. Stop Live
+to change the GPU, camera or input source. [GPU selection](#gpu-selection)
 
-For a camera, choose **Video device**. Live lists V4L2 capture nodes by name and
-path. **Refresh devices** repeats discovery after connecting a camera or changing
-permissions. The saved path defaults to `/dev/video0` and remains visible when
-missing or incompatible. Choose an available single-plane BGR3 streaming device,
-then start capture at the requested viewport dimensions. Stop Live before changing
-the GPU, camera, or input source.
+For a camera, choose **Video device**. Live scans in the background and lists
+V4L2 cameras by device path and, when available, driver-reported name. Choose
+a camera that supports single-plane BGR3 streaming. Live saves its path, which
+defaults to `/dev/video0`. A missing path stays visible. An incompatible or
+inaccessible camera shows the reason. Use **Refresh devices** after connecting
+a camera or changing permissions. **Start Live** becomes available when the scan
+finishes and the saved GPU and camera are available. Camera capture requests
+the viewport dimensions and opens directly in the processing view.
+[Video device controls](../src/frontend/iced/src/view/live/video_devices.rs)
+
+For **Screen**, click **Start Live** and choose one monitor in the desktop
+prompt. The preview shows the whole monitor with its cursor hidden.
 
 1. The initial screen crop is centered and measures 640 × 640 pixels. Each dimension
    clamps to the monitor and the capture capacity. Drag the interior to move

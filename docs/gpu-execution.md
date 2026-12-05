@@ -12,7 +12,7 @@ owns producer/raw/display inventories, redraw, and presentation settlement.
 Train, Validate, Export, Predict, and Live share the [GPU selector](gui-interaction.md#gpu-selection)
 and retain independent persisted choices:
 
-| Workflow | Setting |
+| Workflow | Reflected settings field |
 | --- | --- |
 | Train | `workflows.train.request.device_ids`, ordered ranks |
 | Validate | `workflows.validate.request.device_id` |
@@ -35,14 +35,14 @@ Device-dependent TensorRT inspection requires reinspection after device change;
 weight/ONNX inspection remains reusable.
 
 Train preserves rank/device/NUMA order in child commands, including one remaining
-rank. Remote-provider requests retain their own policy. Desktop `--gpu`
-(`--device-id`) selects the desktop visual device. Live resolves GPU locality
-from its own saved ordinal at Start. Capture transfers, model acquisition,
-engine preparation, inference, and receiver buffers share that choice for the
-run. A GPU change takes effect on restart. Firefox's graphics device follows the Wayland session.
-[Workspace interoperability](#shared-workspace-interoperability)
-handles differing producer/receiver/graphics devices. [Training](rfdetr-training.md#logical-lanes-and-global-batch)
-owns DDP replication, per-GPU memory, logical lanes/batches, and physical capacity.
+rank. Remote-provider requests retain their own policy. [Training lanes and global batch](rfdetr-training.md#logical-lanes-and-global-batch)
+
+Desktop `--gpu` (`--device-id`) selects the desktop visual device. Live reads its
+own saved ordinal at Start. If it matches the desktop device, Live keeps the
+desktop NUMA setting. For another GPU it resolves that GPU's locality. Capture
+transfers, model acquisition, engine preparation, Native/ONNX/TensorRT inference
+and Live receiver buffers use that device for the run. Firefox's graphics device
+follows the Wayland session. [Native Live adapter](../src/controller/subsystems/live/native_live_algorithm.cpp) · [Workspace interoperability](#shared-workspace-interoperability)
 
 ## Device and NUMA placement
 
@@ -128,6 +128,15 @@ shares retirement authority across receivers, flushes saved-image writes before
 changed headless replacement, and keeps valid graphics receivers fixed. Frames
 retain context/storage independently of pools; [sample lifecycle](rfdetr-workflows.md#evaluation-metrics-and-retained-samples)
 progresses without rendering.
+
+Live's visual worker creates its image runtime on the admitted GPU and reuses it
+when restarting on the same GPU. When the GPU changes, the worker stages a new
+runtime, copies any retained image into its pool and updates the paired metadata.
+Only a successful startup installs the replacement and admits new frames. A
+cancelled start with settled cleanup preserves the previous output. Existing
+readers can finish on the old GPU while capture proceeds on the new one. The
+worker retires the old storage when physical use and borrowed reads settle.
+[Live startup](../src/controller/subsystems/live/live_system.cpp) · [Visual runtime owner](../src/controller/presentation/visual_runtime_owner.cpp)
 
 ## Inference lanes and borrowed inputs
 

@@ -152,12 +152,19 @@ CUDA stream. Changing the selection replaces that provider while capture continu
 The Export page owns its separate user-requested jobs and output publications.
 [Live system](../src/controller/subsystems/live/live_system.cpp) · [Native adapter](../src/controller/subsystems/live/native_live_algorithm.cpp) · [Shared model and engine cache](build.md#model-asset-cache)
 
-Video device uses a V4L2 session. Screen has a separate capture session with
-a dedicated thread and cancellable desktop request. The portal client obtains
-the authorized monitor node and PipeWire remote FD. The stream lends the latest
-buffer with its backing and negotiated geometry. Stop can interrupt any portal
-stage. Closure, denial, and stream loss retain their cause while outstanding
-reads settle. [V4L2 session](../src/backend/media/capture/capture_session.h) · [Screen session](../src/backend/media/capture/screen_capture_session.cpp) · [Portal client](../src/backend/media/capture/detail/screencast_portal.cpp) · [PipeWire stream](../src/backend/media/capture/detail/pipewire_stream.cpp)
+Live runs camera discovery on a separate worker and coalesces overlapping
+refresh requests. The capture backend scans numbered `/dev/video*` nodes using
+only V4L2 capability and format queries. At Start, the capture session opens
+the selected path, rechecks its capabilities, then negotiates the single-plane
+BGR3 format and USERPTR buffers.
+[Device discovery](../src/backend/media/capture/video_device_inventory.cpp) · [V4L2 session](../src/backend/media/capture/capture_session_device.cpp) · [Inventory delivery](application-wire.md#live-capture-and-frame-geometry)
+
+Screen has a separate capture session with a dedicated thread and cancellable
+desktop request. The portal client obtains the authorized monitor node and
+PipeWire remote FD. The stream lends the latest buffer with its backing and
+negotiated geometry. Stop can interrupt any portal stage. Closure, denial,
+and stream loss retain their cause while outstanding reads settle.
+[Screen session](../src/backend/media/capture/screen_capture_session.cpp) · [Portal client](../src/backend/media/capture/detail/screencast_portal.cpp) · [PipeWire stream](../src/backend/media/capture/detail/pipewire_stream.cpp)
 
 The media data plane owns ingress, independent analysis and composition. Its
 worker keeps the monitor and prepared engine across crop edits, reserves storage

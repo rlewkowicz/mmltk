@@ -49,14 +49,17 @@ packages the CLI, browser host, Firefox runtime, and Iced WebAssembly interface.
 See [build and cache details](docs/build.md) for prerequisites, tool ownership,
 generated bindings, and reusable state.
 
-To capture your screen, open **Live**, click **Start Live** and choose a monitor
-in the desktop prompt. In the Live preview, drag or resize the centered crop
-and click **Apply**. To run detection, choose a pretrained model and engine
-and turn on **Enable model**. You can keep watching the raw capture while the
-model gets ready. If inference runs more slowly than capture, the detections
-stay paired with the image the model saw. Choose **Video device** before
-starting to use a camera. The [Live guide](docs/gui-interaction.md#live-capture-and-analysis)
-covers frame rate, overlays and opening the last processed image in Annotate.
+Open **Live** and choose the GPU for capture and inference. For your screen,
+click **Start Live**, choose a monitor in the desktop prompt, then drag or
+resize the centered crop and click **Apply**. For a camera, choose
+**Video device**, select the camera by name and device path, then click **Start Live**.
+Stop Live to change devices.
+
+To run detection, choose a pretrained model and engine and turn on
+**Enable model**. You can keep watching the raw capture while the model gets
+ready. If inference runs more slowly than capture, the detections stay paired
+with the image the model saw. See the guide for frame rate, overlays and opening
+the last processed image in Annotate. [Live capture and analysis](docs/gui-interaction.md#live-capture-and-analysis)
 
 ## Training, validation, and prediction
 

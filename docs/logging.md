@@ -832,9 +832,10 @@ ordinary settings settlement, `integration.workflow_gpu_layout` for the shared
 Output/GPU bounds, and `integration.workflow.operation_admitted` from
 native-backed operation snapshots. The independent audit joins admitted
 generations and actual execution in both directions, including cancellation
-before progress. All four cards have light-layout evidence; Train additionally
-has dark and narrow layout evidence. Native/controller fixtures separately
-cover ordered multi-rank selection and missing devices.
+before progress. Train, Validate, Predict, and Export have light-layout records.
+Train also has dark and narrow captures. Native/controller fixtures cover
+ordered multi-rank selection and missing devices. The packaged layout audit
+checks placement of the Live GPU card. [Wayland acceptance](validation.md#packaged-wayland-acceptance)
 
 ```bash
 ./mmltk --logs --family latest-wayland-test --run ARCHIVE_ID \

@@ -165,10 +165,21 @@ owns ordering and retained component behavior.
 
 ## Live capture and frame geometry
 
-`LiveStart` projects a source choice, requested extent and rational rate cap.
-A zero numerator leaves cadence with the source. `Screen`
-gets its dimensions from the authorized stream. `VideoDevice` requires a valid
-requested extent. `LiveSnapshot` reports source and negotiated cadence separately.
+`LiveStart` carries the source, requested extent and rational rate cap. A zero
+numerator leaves cadence with the source. `Screen` takes its dimensions from the
+authorized stream. `VideoDevice` requires a valid requested extent. Start reads
+the GPU ordinal and `workflows.live.video_device_path` from one settings snapshot.
+Loading a settings document that omits either field preserves its native default.
+[Live settings](../src/controller/contracts/view_state.h) · [Workflow GPU settings](gpu-execution.md#workflow-device-selection)
+
+`RefreshVideoDevices` returns `LiveVideoDevicesChanged` with an inventory
+revision, a `refreshing` flag and the latest inventory. Completion publishes the
+same type as a critical event. `VideoDeviceInventory` holds up to 64 entries with
+path, name and availability, plus an error string and a truncation flag. Rust
+installs only a newer inventory revision, independently of frame events.
+[Inventory declaration](../src/backend/media/capture/video_device_inventory.h) · [Live endpoints and events](../src/controller/subsystems/live/live_system.h) · [Rust reducer](../src/frontend/iced/src/view_model/workflow.rs)
+
+`LiveSnapshot` reports source and negotiated cadence separately.
 Its capture facts include Selecting, WaitingForSource, Editing, Processing and
 Failed modes, the session and coordinate generation, oriented source extent,
 maximum crop size, default and committed rectangles, and an optional previous
@@ -180,7 +191,7 @@ fields. `BeginCropEdit`, `ApplyCrop`, `CancelCropEdit` and `UndoCrop` are
 ordinary intents. Apply carries the rectangle and its session/generation.
 Undo carries that geometry identity and consumes the saved previous rectangle.
 A stale identity or out-of-bounds rectangle preserves the committed crop.
-[Live endpoints and snapshots](../src/controller/subsystems/live/live_system.h) · [Capture declarations](../src/backend/media/live/live_capture.h)
+[Capture declarations](../src/backend/media/live/live_capture.h)
 
 The graphics channel pairs each completed image with `LiveImageMetadata`.
 Its `analyzed` flag distinguishes completed analysis with zero detections
