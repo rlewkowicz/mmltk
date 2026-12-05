@@ -77,6 +77,7 @@ pub(crate) enum Stage {
     VideoDevice(u8),
     RefreshVideoDevices,
     SelectCamera,
+    CameraSelected,
     StartLive(u8),
     LiveFrame(u8),
     StopLive(u8),
@@ -151,6 +152,8 @@ pub(super) struct State {
     oks_bounds: Option<Rectangle>,
     live_revision: u64,
     live_completed_frames: u64,
+    video_devices_revision: u64,
+    video_device_path: String,
     model_row: usize,
     catalog_prediction_index: usize,
     gallery_tile: Option<Rectangle>,
@@ -921,17 +924,71 @@ impl State {
                 driver,
                 crate::view::navigation::stable_id(FeatureId::Live),
             ),
-            Stage::VideoDevice(_) if active == FeatureId::Live => {
+            Stage::VideoDevice(0) if active == FeatureId::Live => {
                 control(widgets, driver, crate::view::live::VIDEO_DEVICE_ID)
             }
-            Stage::RefreshVideoDevices if !model.has_pending(crate::generated::ApplicationIntentEndpoint::LiveRefreshVideoDevices) && model.live_video_devices.as_ref().is_some_and(|state| !state.refreshing) => {
+            Stage::VideoDevice(index) if active == FeatureId::Live && settled => {
+                // The chosen source survives navigation and Stop. Re-selecting it
+                // would start another discovery while Start is being located.
+                phase(
+                    driver,
+                    if index == 4 {
+                        Stage::FailedStart
+                    } else {
+                        Stage::StartLive(index)
+                    },
+                )
+            }
+            Stage::RefreshVideoDevices
+                if !model.has_pending(
+                    crate::generated::ApplicationIntentEndpoint::LiveRefreshVideoDevices,
+                ) && model
+                    .live_video_devices
+                    .as_ref()
+                    .is_some_and(|state| !state.refreshing) =>
+            {
+                self.video_devices_revision = model
+                    .live_video_devices
+                    .as_ref()
+                    .map_or(0, |state| state.revision);
                 control(widgets, driver, "live.video.refresh")
             }
-            Stage::SelectCamera if !model.has_pending(crate::generated::ApplicationIntentEndpoint::LiveRefreshVideoDevices) => {
-                let Some(device) = model.live_video_devices.as_ref().filter(|state| !state.refreshing)
-                    .and_then(|state| state.inventory.devices.iter().find(|device| device.name == "Live fixture camera" && device.availability == crate::generated::VideoDeviceAvailability::Available))
-                else { return Task::none(); };
-                control(widgets, driver, crate::view::live::video_devices::device_id(&device.path))
+            Stage::SelectCamera
+                if !model.has_pending(
+                    crate::generated::ApplicationIntentEndpoint::LiveRefreshVideoDevices,
+                ) =>
+            {
+                let Some(device) = model
+                    .live_video_devices
+                    .as_ref()
+                    .filter(|state| {
+                        !state.refreshing && state.revision > self.video_devices_revision
+                    })
+                    .and_then(|state| {
+                        state.inventory.devices.iter().find(|device| {
+                            device.name == "Live fixture camera"
+                                && device.availability
+                                    == crate::generated::VideoDeviceAvailability::Available
+                        })
+                    })
+                else {
+                    return Task::none();
+                };
+                self.video_device_path = device.path.clone();
+                control(
+                    widgets,
+                    driver,
+                    crate::view::live::video_devices::device_id(&device.path),
+                )
+            }
+            Stage::CameraSelected
+                if settled
+                    && model.settings_snapshot.as_ref().is_some_and(|snapshot| {
+                        snapshot.settingsstate.workflows.live.videodevicepath
+                            == self.video_device_path
+                    }) =>
+            {
+                phase(driver, Stage::StartLive(0))
             }
             Stage::StartLive(_)
                 if active == FeatureId::Live
@@ -2136,14 +2193,7 @@ impl State {
             Stage::LivePage(index) => Stage::VideoDevice(index),
             Stage::VideoDevice(0) => Stage::RefreshVideoDevices,
             Stage::RefreshVideoDevices => Stage::SelectCamera,
-            Stage::SelectCamera => Stage::StartLive(0),
-            Stage::VideoDevice(index) => {
-                if index == 4 {
-                    Stage::FailedStart
-                } else {
-                    Stage::StartLive(index)
-                }
-            }
+            Stage::SelectCamera => Stage::CameraSelected,
             Stage::StartLive(index) => Stage::LiveFrame(index),
             Stage::StopLive(index) => Stage::StoppedLive(index),
             Stage::EnableAnalysis => {

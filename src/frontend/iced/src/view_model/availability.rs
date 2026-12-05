@@ -384,7 +384,8 @@ impl ApplicationModel {
             !state.refreshing
                 && state.inventory.devices.iter().any(|device| {
                     device.path == path
-                        && device.availability == crate::generated::VideoDeviceAvailability::Available
+                        && device.availability
+                            == crate::generated::VideoDeviceAvailability::Available
                 })
         })
     }
@@ -393,7 +394,10 @@ impl ApplicationModel {
         self.connection == ConnectionState::Connected
             && self.settings_snapshot.as_ref().is_some_and(|installed| {
                 let live = &installed.settingsstate.workflows.live;
-                installed.cudadevices.iter().any(|gpu| gpu.ordinal == live.request.deviceid)
+                installed
+                    .cudadevices
+                    .iter()
+                    .any(|gpu| gpu.ordinal == live.request.deviceid)
                     && (source == crate::generated::LiveSource::Screen
                         || self.live_video_available(&live.videodevicepath))
             })
@@ -405,8 +409,10 @@ impl ApplicationModel {
                 .as_ref()
                 .is_some_and(|snapshot| !snapshot.running && !snapshot.cancellationrequested)
             && !self.pending.values().any(|pending| {
-                crate::generated::application_intent_system(pending.endpoint) == crate::generated::ApplicationSystem::Live
-                    && (pending.endpoint != ApplicationIntentEndpoint::LiveRefreshVideoDevices || source == crate::generated::LiveSource::VideoDevice)
+                crate::generated::application_intent_system(pending.endpoint)
+                    == crate::generated::ApplicationSystem::Live
+                    && (pending.endpoint != ApplicationIntentEndpoint::LiveRefreshVideoDevices
+                        || source == crate::generated::LiveSource::VideoDevice)
             })
     }
 

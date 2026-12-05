@@ -19,7 +19,14 @@ pub(crate) fn physical_surface(
 
 pub(crate) fn bootstrapped() -> ApplicationModel {
     let mut model = ApplicationModel::default();
-    let snapshots = crate::generated::application_snapshot_defaults()
+    model
+        .install_bootstrap(crate::generated::SCHEMA_FINGERPRINT, bootstrap_snapshots())
+        .expect("typed bootstrap");
+    model
+}
+
+pub(crate) fn bootstrap_snapshots() -> Vec<crate::generated::ApplicationSnapshot> {
+    crate::generated::application_snapshot_defaults()
         .expect("generated application defaults")
         .into_iter()
         .map(|mut fact| {
@@ -32,11 +39,7 @@ pub(crate) fn bootstrapped() -> ApplicationModel {
             }
             fact.value
         })
-        .collect();
-    model
-        .install_bootstrap(crate::generated::SCHEMA_FINGERPRINT, snapshots)
-        .expect("typed bootstrap");
-    model
+        .collect()
 }
 
 pub(crate) fn explore_snapshot() -> crate::generated::ExploreSnapshot {

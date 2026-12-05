@@ -1,6 +1,6 @@
 use super::*;
 use crate::generated::*;
-use crate::view_model::test_support::bootstrapped;
+use crate::view_model::test_support::{bootstrap_snapshots, bootstrapped};
 
 #[test]
 fn retention_acknowledges_eviction_and_overflow_without_replaying_conditions() {
@@ -247,11 +247,7 @@ fn bootstrap_is_atomic_seeds_history_and_preserves_reconnect_frontiers() {
     let before = model.settings_snapshot.clone();
     assert!(model.install_bootstrap([0, 0], Vec::new()).is_err());
     assert_eq!(model.settings_snapshot, before);
-    let mut snapshots: Vec<_> = application_snapshot_defaults()
-        .unwrap()
-        .into_iter()
-        .map(|fact| fact.value)
-        .collect();
+    let mut snapshots: Vec<_> = bootstrap_snapshots();
     for snapshot in &mut snapshots {
         if let ApplicationSnapshot::Training(state) = snapshot {
             state.revision += 1;
@@ -575,11 +571,7 @@ fn disconnect_retires_pending_requests_and_keeps_recent_fingerprints() {
         ..reply.clone()
     }));
     assert!(model.notices.is_empty());
-    let defaults = application_snapshot_defaults()
-        .unwrap()
-        .into_iter()
-        .map(|fact| fact.value)
-        .collect();
+    let defaults = bootstrap_snapshots();
     model
         .install_bootstrap(SCHEMA_FINGERPRINT, defaults)
         .unwrap();
@@ -594,11 +586,7 @@ fn disconnect_retires_pending_requests_and_keeps_recent_fingerprints() {
 #[test]
 fn bootstrap_failed_save_seeds_its_terminal_ui_revision() {
     let mut model = super::super::ApplicationModel::default();
-    let mut snapshots: Vec<_> = application_snapshot_defaults()
-        .unwrap()
-        .into_iter()
-        .map(|fact| fact.value)
-        .collect();
+    let mut snapshots: Vec<_> = bootstrap_snapshots();
     let failed = snapshots
         .iter_mut()
         .find_map(|snapshot| match snapshot {
@@ -726,10 +714,9 @@ fn reconnect_and_eviction_preserve_save_detail_and_acknowledgement() {
     });
     model.reduce_event(event.clone());
     let id = model.notices.latest().unwrap().id;
-    let snapshots = application_snapshot_defaults()
-        .unwrap()
+    let snapshots = bootstrap_snapshots()
         .into_iter()
-        .map(|fact| match fact.value {
+        .map(|value| match value {
             ApplicationSnapshot::Annotation(_) => ApplicationSnapshot::Annotation(failed.clone()),
             other => other,
         })
@@ -833,11 +820,7 @@ fn failed_bootstrap_keeps_every_installed_source_cursor_atomic() {
     };
     let before = frontiers(&model.notices);
     let settings = model.settings_snapshot.clone();
-    let mut snapshots: Vec<_> = application_snapshot_defaults()
-        .unwrap()
-        .into_iter()
-        .map(|fact| fact.value)
-        .collect();
+    let mut snapshots: Vec<_> = bootstrap_snapshots();
     let annotation_index = snapshots
         .iter()
         .position(|snapshot| matches!(snapshot, ApplicationSnapshot::Annotation(_)))
@@ -912,11 +895,7 @@ fn event_only_sources_seed_and_rebase_through_their_snapshot_owners() {
     model.notices.dismiss_all();
     fail(&mut model, &live, &upscale, &presentation);
     assert!(model.notices.is_empty());
-    let baseline: Vec<_> = application_snapshot_defaults()
-        .unwrap()
-        .into_iter()
-        .map(|fact| fact.value)
-        .collect();
+    let baseline: Vec<_> = bootstrap_snapshots();
     model
         .install_bootstrap(SCHEMA_FINGERPRINT, baseline)
         .unwrap();
@@ -1182,11 +1161,9 @@ fn training_active_at_bootstrap_reports_its_later_input_failure() {
                 }));
                 model.notices.dismiss_all();
             }
-            let snapshots = application_snapshot_defaults()
-                .unwrap()
+            let snapshots = bootstrap_snapshots()
                 .into_iter()
-                .map(|fact| {
-                    let mut snapshot = fact.value;
+                .map(|mut snapshot| {
                     if let ApplicationSnapshot::Training(state) = &mut snapshot {
                         state.revision = 1;
                         state.activity = TrainingActivity::Local;
@@ -1275,10 +1252,9 @@ fn model_status_retains_process_status_and_advice_without_hiding_independent_pro
             snapshot: snapshot.clone(),
         }));
         assert_eq!(model.notices.presentation(), &presentation);
-        let snapshots = application_snapshot_defaults()
-            .unwrap()
+        let snapshots = bootstrap_snapshots()
             .into_iter()
-            .map(|fact| match fact.value {
+            .map(|value| match value {
                 ApplicationSnapshot::Training(_) => ApplicationSnapshot::Training(snapshot.clone()),
                 other => other,
             })

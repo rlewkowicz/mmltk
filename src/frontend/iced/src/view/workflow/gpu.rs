@@ -266,7 +266,12 @@ mod tests {
         assert_eq!(train.numanodes, vec![2, -1]);
         assert_eq!(train.numanode, -1);
         assert_eq!(train.batchsize, 2);
-        for feature in [FeatureId::Validate, FeatureId::Predict, FeatureId::Export, FeatureId::Live] {
+        for feature in [
+            FeatureId::Validate,
+            FeatureId::Predict,
+            FeatureId::Export,
+            FeatureId::Live,
+        ] {
             update(feature, &mut settings, Message::Device(5)).unwrap();
             assert_eq!(
                 selected_gpu_ordinals(feature, settings.draft.as_ref().unwrap()),

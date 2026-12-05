@@ -928,7 +928,11 @@ impl crate::generated::PredictApplicationProjection<UiError> for ApplicationMode
 
 impl ApplicationModel {
     fn install_video_devices(&mut self, value: crate::generated::LiveVideoDevicesChanged) {
-        if self.live_video_devices.as_ref().is_none_or(|previous| previous.revision < value.revision) {
+        if self
+            .live_video_devices
+            .as_ref()
+            .is_none_or(|previous| previous.revision < value.revision)
+        {
             self.live_video_devices = Some(value);
         }
     }
@@ -962,7 +966,9 @@ impl crate::generated::LiveApplicationProjection<UiError> for ApplicationModel {
                     Ok(Observation::Current | Observation::Stale) => {}
                 }
             }
-            ApplicationEvent::LiveLiveVideoDevicesChanged(value) => self.install_video_devices(value),
+            ApplicationEvent::LiveLiveVideoDevicesChanged(value) => {
+                self.install_video_devices(value)
+            }
             ApplicationEvent::LiveLiveFailed(value) => {
                 let generation = value.snapshot.revision;
                 match self.install_live_snapshot(value.snapshot) {
@@ -987,7 +993,9 @@ impl crate::generated::LiveApplicationProjection<UiError> for ApplicationModel {
     fn project_live_reply(&mut self, _correlation: u64, reply: ApplicationReply) {
         let cancelling = matches!(&reply, ApplicationReply::LiveCancelCropEdit(_));
         let snapshot = match reply {
-            ApplicationReply::LiveRefreshVideoDevices(value) => return self.install_video_devices(value),
+            ApplicationReply::LiveRefreshVideoDevices(value) => {
+                return self.install_video_devices(value);
+            }
             ApplicationReply::LiveStart(snapshot)
             | ApplicationReply::LiveStop(snapshot)
             | ApplicationReply::LiveBeginCropEdit(snapshot)

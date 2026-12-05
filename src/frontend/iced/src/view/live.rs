@@ -591,7 +591,14 @@ impl Component {
             setup,
             workspace.into(),
             advanced,
-            Some(crate::view::workflow::gpu::view(crate::generated::FeatureId::Live, model, settings).map(Message::Gpu)),
+            Some(
+                crate::view::workflow::gpu::view(
+                    crate::generated::FeatureId::Live,
+                    model,
+                    settings,
+                )
+                .map(Message::Gpu),
+            ),
         )
         // CLEANUP-IGNORE: This match crosses the completed shared compositor call and the independent page reducer signature.
         .render(width)
@@ -616,7 +623,9 @@ impl Component {
                 return Ok(None);
             }
             Message::RefreshDevices => {
-                if self.source != LiveSource::VideoDevice || model.primary_action_active(crate::generated::FeatureId::Live) {
+                if self.source != LiveSource::VideoDevice
+                    || model.primary_action_active(crate::generated::FeatureId::Live)
+                {
                     return Ok(None);
                 }
                 Outcome::RefreshDevices
@@ -629,9 +638,11 @@ impl Component {
                 {
                     return Ok(None);
                 }
-                Outcome::SettingsEdited(settings.edit(crate::view::settings::EditCadence::Immediate, |draft| {
-                    crate::generated::edit_workflowslivevideodevicepath(draft, path)
-                })?)
+                Outcome::SettingsEdited(
+                    settings.edit(crate::view::settings::EditCadence::Immediate, |draft| {
+                        crate::generated::edit_workflowslivevideodevicepath(draft, path)
+                    })?,
+                )
             }
             Message::Gpu(message) => {
                 let feature = crate::generated::FeatureId::Live;
@@ -641,12 +652,16 @@ impl Component {
                 let crate::view::workflow::gpu::Message::Device(device) = message else {
                     return Ok(None);
                 };
-                if !model.settings_snapshot.as_ref().is_some_and(|state| {
-                    state.cudadevices.iter().any(|gpu| gpu.ordinal == device)
-                }) {
+                if !model
+                    .settings_snapshot
+                    .as_ref()
+                    .is_some_and(|state| state.cudadevices.iter().any(|gpu| gpu.ordinal == device))
+                {
                     return Ok(None);
                 }
-                Outcome::SettingsEdited(crate::view::workflow::gpu::update(feature, settings, message)?)
+                Outcome::SettingsEdited(crate::view::workflow::gpu::update(
+                    feature, settings, message,
+                )?)
             }
             Message::BeginCrop => Outcome::BeginCrop,
             Message::UndoCrop => Outcome::UndoCrop,
@@ -854,31 +869,80 @@ mod tests {
 
     #[test]
     fn video_inventory_keeps_saved_paths_and_guards_device_edits() {
-        use crate::generated::{LiveVideoDevicesChanged, VideoDeviceAvailability, VideoDeviceFact, VideoDeviceInventory};
+        use crate::generated::{
+            LiveVideoDevicesChanged, VideoDeviceAvailability, VideoDeviceFact, VideoDeviceInventory,
+        };
         let mut model = crate::view_model::test_support::bootstrapped();
         let mut settings = crate::view::settings::installed_settings_model();
         let mut component = Component::default();
         let mut tree = LiveTree::new();
-        assert!(matches!(component.update(&model, &mut settings, Message::Source(LiveSource::VideoDevice)), Ok(Some(Outcome::RefreshDevices))));
-        let original = settings.draft.as_ref().unwrap().workflows.live.videodevicepath.clone();
+        assert!(matches!(
+            component.update(
+                &model,
+                &mut settings,
+                Message::Source(LiveSource::VideoDevice)
+            ),
+            Ok(Some(Outcome::RefreshDevices))
+        ));
+        let original = settings
+            .draft
+            .as_ref()
+            .unwrap()
+            .workflows
+            .live
+            .videodevicepath
+            .clone();
         model.live_video_devices = Some(LiveVideoDevicesChanged {
-            revision: 2, refreshing: false,
-            inventory: VideoDeviceInventory { devices: vec![VideoDeviceFact {
-                name: "Camera".into(), path: "/dev/video7".into(), availability: VideoDeviceAvailability::Available,
-            }], error: String::new(), truncated: false },
+            revision: 2,
+            refreshing: false,
+            inventory: VideoDeviceInventory {
+                devices: vec![VideoDeviceFact {
+                    name: "Camera".into(),
+                    path: "/dev/video7".into(),
+                    availability: VideoDeviceAvailability::Available,
+                }],
+                error: String::new(),
+                truncated: false,
+            },
         });
         model.window_width = 640;
         model.window_height = 480;
         assert!(!model.live_start_available(LiveSource::VideoDevice));
-        assert_eq!(settings.draft.as_ref().unwrap().workflows.live.videodevicepath, original);
+        assert_eq!(
+            settings
+                .draft
+                .as_ref()
+                .unwrap()
+                .workflows
+                .live
+                .videodevicepath,
+            original
+        );
         let controls = tree.visit(component.view(&model, &settings, None, 1280.0), false);
         assert!(controls.camera && controls.gpu && controls.refresh);
         let select = || Message::VideoDevice("/dev/video7".into());
         model.live_snapshot.as_mut().unwrap().running = true;
-        assert!(component.update(&model, &mut settings, select()).unwrap().is_none());
+        assert!(
+            component
+                .update(&model, &mut settings, select())
+                .unwrap()
+                .is_none()
+        );
         model.live_snapshot.as_mut().unwrap().running = false;
-        assert!(matches!(component.update(&model, &mut settings, select()), Ok(Some(Outcome::SettingsEdited(_)))));
-        assert_eq!(settings.draft.as_ref().unwrap().workflows.live.videodevicepath, "/dev/video7");
+        assert!(matches!(
+            component.update(&model, &mut settings, select()),
+            Ok(Some(Outcome::SettingsEdited(_)))
+        ));
+        assert_eq!(
+            settings
+                .draft
+                .as_ref()
+                .unwrap()
+                .workflows
+                .live
+                .videodevicepath,
+            "/dev/video7"
+        );
     }
 
     #[test]

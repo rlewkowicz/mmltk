@@ -282,6 +282,7 @@ public:
   }
   admitted_device_ = device;
   state_.running = true;
+  capture_started_ = false;
   settings_changed_ = true;
   state_.capture = initial_capture;
   ClearModel();
@@ -294,7 +295,9 @@ public:
  }
  bool ClaimStartup() noexcept {
   std::scoped_lock lock(mutex_);
-  return !state_.cancellation_requested && worker_.TryCompleteActiveWork();
+  if (state_.cancellation_requested || !worker_.TryCompleteActiveWork()) return false;
+  capture_started_ = true;
+  return true;
  }
  LiveSnapshot Edit(LiveCropCommand command) {
   std::scoped_lock lock(mutex_);
@@ -377,6 +380,7 @@ public:
    if (!state_.running && !(retired && state_.frame.valid())) return;
    device = admitted_device_;
    state_.running = false;
+   capture_started_ = false;
    if (failure) state_.capture.mode = LiveCaptureMode::Failed;
    if (retired) {
     state_.frame = {};
@@ -542,7 +546,7 @@ private:
   std::stop_source stop_source{std::nostopstate};
   {
    std::scoped_lock lock(mutex_);
-   if (!state_.running) return {};
+   if (!state_.running || !capture_started_) return {};
    run_stop = run_stop_.get_token();
    stop_source = run_stop_;
   }
@@ -750,6 +754,7 @@ private:
  VisualDiagnosticSink diagnostics_{};
  mutable std::mutex mutex_;
  LiveSnapshot state_;
+ bool capture_started_ = false;
  std::string model_error_;
  contracts::ModelProgress preparation_progress_;
  std::optional<backend::models::rfdetr::ModelTask> prepared_task_;

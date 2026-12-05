@@ -586,13 +586,19 @@ TEST_CASE("Live installs its own selection during capture and cancels partial st
  const auto check_stopped_product = [&] {
   CHECK(live.snapshot().frame == last_raw.frame);
   CHECK(live.snapshot().document == last_raw.document);
+  REQUIRE(held.valid());
+  const auto document = held.document;
+  const auto metadata = held.image_metadata;
+  const auto address = held.pixels.plane(0).plane().data;
+  held = {};
   auto current = live.BorrowDocument(last_raw.frame);
   REQUIRE(current.valid());
-  CHECK(current.document == held.document);
+  CHECK(current.document == document);
   REQUIRE(current.image_metadata);
-  REQUIRE(held.image_metadata);
-  CHECK(*current.image_metadata == *held.image_metadata);
-  CHECK(current.pixels.plane(0).plane().data == held.pixels.plane(0).plane().data);
+  REQUIRE(metadata);
+  CHECK(*current.image_metadata == *metadata);
+  CHECK(current.pixels.plane(0).plane().data == address);
+  held = std::move(current);
  };
  state->on_start = [](auto, auto) { throw std::runtime_error("open /dev/video72: device disconnected"); };
  static_cast<void>(live.Start({.source = LiveSource::VideoDevice, .extent = {7, 3}}));

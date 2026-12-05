@@ -268,7 +268,8 @@ void WorkflowWaylandInputs::Configure(contracts::GuiSettingsState& settings, con
   auto& live = settings.workflows.live;
   live.model_source = predict.model_source;
   live.model_input = predict.model_input;
-  live.request = static_cast<const rfdetr::ModelArtifactRequest&>(predict.request);
+  static_cast<rfdetr::ModelArtifactRequest&>(live.request) = static_cast<const rfdetr::ModelArtifactRequest&>(predict.request);
+  static_cast<rfdetr::DeviceExecutionConfig&>(live.request) = static_cast<const rfdetr::DeviceExecutionConfig&>(predict.request);
   live.engine = rfdetr::InferenceArtifactKind::Onnx;
   live.display.confidence = 0.F;
  }

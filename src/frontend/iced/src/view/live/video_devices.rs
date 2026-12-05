@@ -25,7 +25,10 @@ pub(super) fn view<'a>(
     }
     if let Some(inventory) = result.map(|result| &result.inventory) {
         if !inventory.error.is_empty() {
-            controls = controls.push(status_text(format!("Video device discovery failed · {}", inventory.error)));
+            controls = controls.push(status_text(format!(
+                "Video device discovery failed · {}",
+                inventory.error
+            )));
         } else if inventory.devices.is_empty() && !refreshing {
             controls = controls.push(status_text("No video capture devices found"));
         }
@@ -60,7 +63,13 @@ pub(super) fn view<'a>(
         }
     }
     if let Some(path) = selected.filter(|path| {
-        result.is_none_or(|result| result.inventory.devices.iter().all(|device| device.path != *path))
+        result.is_none_or(|result| {
+            result
+                .inventory
+                .devices
+                .iter()
+                .all(|device| device.path != *path)
+        })
     }) {
         controls = controls.push(status_text(if result.is_some() && !refreshing {
             format!("Saved video device unavailable · {path}")
