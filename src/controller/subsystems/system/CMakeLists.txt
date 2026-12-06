@@ -62,6 +62,8 @@ target_link_libraries(mmltk_controller_data_compute_systems
         mmltk::frameworks::gpu
         mmltk::frameworks::reflection
     PRIVATE
+        mmltk::backend::data
+        mmltk::common::io
         mmltk::common::logging
         mmltk::common::concurrency
         mmltk::backend::models::rfdetr::inference

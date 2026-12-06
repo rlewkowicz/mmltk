@@ -323,7 +323,7 @@ impl State {
                         return Task::none();
                     }
                 } else if active != FeatureId::Live
-                    || model.live_picker_workspace(LiveSource::Screen)
+                    || model.live_picker_workspace()
                     || requested.and_then(surface::drawable_prediction).is_none()
                 {
                     return Task::none();
@@ -711,7 +711,7 @@ impl State {
             Stage::Apply if model.live_crop_available(LiveCaptureMode::Editing) => {
                 control(widgets, driver, "live.crop.apply")
             }
-            Stage::Cancel(_) if model.live_cancel_available(LiveSource::Screen) => {
+            Stage::Cancel(_) if model.live_cancel_available() => {
                 control(widgets, driver, "live.crop.cancel")
             }
             Stage::Leave if model.live_preview_matches() => {

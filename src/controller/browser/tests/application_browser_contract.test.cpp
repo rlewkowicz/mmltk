@@ -1891,3 +1891,58 @@ TEST_CASE("Dataset progress projects the canonical revisioned compile state with
  CHECK(settled.delivery == contracts::reflection::EventDelivery::Critical);
 }
 }  // namespace mmltk::controller::browser
+
+namespace mmltk::controller::browser {
+TEST_CASE("Live policy edits and complete settings fit their independent wire envelopes", "[browser][live][settings][capacity]") {
+ namespace live = backend::media::live;
+ namespace serial = frameworks::serialization;
+ live::LiveAssistLayer layer{.id = {1}, .target = live::LiveClassKey{1, {"red"}}, .binding = live::LiveSpatialBinding{live::LiveSource::VideoDevice, {1, 1}, {90, 60}, {0, 0, 90, 60}}};
+ layer.recipe.connected = true;
+ layer.recipe.color.enabled = true;
+ layer.recipe.seeds.resize(backend::imaging::kAssistSeedCapacity);
+ live::LiveLayerEdit insert;
+ insert.value = layer;
+ live::LivePolicyEdit edit{1, live::LiveEditDelivery::Commit, insert};
+ const auto request = serial::measure(edit, {.max_bytes = kMaxIntentValueBytes, .max_items = kMaxIntentValueItems});
+ REQUIRE(request);
+ contracts::SettingsUiState settings;
+ settings.settings_state = contracts::default_gui_settings_state();
+ auto& configured = settings.settings_state.workflows.live;
+ while (configured.policy.layers.size() < live::kLiveLayerCapacity) {
+  auto candidate = configured;
+  layer.id.value = static_cast<std::uint32_t>(candidate.policy.layers.size() + 1);
+  candidate.policy.layers.push_back(layer);
+  if (!serial::measure(candidate, contracts::kLiveSettingsPersistenceLimits)) break;
+  configured = std::move(candidate);
+ }
+ REQUIRE_FALSE(configured.policy.layers.empty());
+ REQUIRE(configured.policy.layers.size() < live::kLiveLayerCapacity);
+ auto excessive = settings.settings_state;
+ ++layer.id.value;
+ excessive.workflows.live.policy.layers.push_back(layer);
+ CHECK_FALSE(contracts::gui_settings_valid(excessive));
+ auto name_heavy = settings.settings_state;
+ auto& names = name_heavy.workflows.live.policy;
+ names = {};
+ for (std::uint64_t catalog = 1; catalog <= backend::data::catalog::kClassCatalogCapacity; ++catalog)
+  names.classes.push_back({{catalog, {std::string(backend::data::catalog::kClassNameCapacity, 'x')}}, .25F});
+ CHECK_FALSE(serial::measure(name_heavy.workflows.live, contracts::kLiveSettingsPersistenceLimits));
+ CHECK_FALSE(contracts::gui_settings_valid(name_heavy));
+ const auto saved = serial::measure(configured, contracts::kLiveSettingsPersistenceLimits);
+ REQUIRE(saved);
+ REQUIRE(serial::measure_transport(settings, {.max_bytes = contracts::kSettingsUiStateByteBudget, .max_items = kMaxOutputValueItems}));
+ Bootstrap bootstrap{.schema_fingerprint = application_schema_fingerprint<ApplicationSystems>().words, .input_epoch = 1};
+ ApplicationSchema<ApplicationSystems>::VisitSnapshotDefaults([&]<class Cell, class Value>(const Value& value) {
+  auto projected = [&] {
+   if constexpr (std::same_as<Value, contracts::SettingsUiState>) return application_materializer_detail::reflected_value(settings);
+   else return application_materializer_detail::reflected_value(value);
+  }();
+  REQUIRE(projected);
+  bootstrap.snapshots.push_back({.system_id = Cell::stable_id, .value = std::move(*projected)});
+ });
+ wire::ByteBuffer encoded;
+ REQUIRE(encode_server_record(ServerRecord{std::move(bootstrap)}, encoded));
+ INFO("Complete bootstrap " << encoded.size() << " bytes, named Live settings " << *saved << " bytes, edit " << *request << " bytes");
+ CHECK(encoded.size() <= kMaxRecordWireBytes);
+}
+}  // namespace mmltk::controller::browser

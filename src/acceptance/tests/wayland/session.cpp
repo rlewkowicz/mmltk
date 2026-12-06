@@ -916,7 +916,7 @@ void WaylandSession::RunWorkflows() {
                              "keypoint-compile", "explore-export-empty", "explore-export-saved", "keypoint-explore", "keypoint-explore-edit-save", "keypoint-train-oks", "keypoint-validate-oks",
                              "keypoint-validate", "keypoint-export", "keypoint-predict", "keypoint-predict-upscale", "keypoint-predict-edit-save", "live-capture-only", "live-production-analysis",
                              "keypoint-live-edit-save", "live-filtered-detections", "live-filtered-document", "live-empty-document", "live-zero-detections", "live-model-failed",
-                             "live-new-model-restart", "model-pe-selection", "model-keypoint-selection", "live-preset-selected", "live-failure-raw", "live-upscale", "live-import-clean",
+                             "live-ttd", "live-new-model-restart", "model-pe-selection", "model-keypoint-selection", "live-preset-selected", "live-failure-raw", "live-upscale", "live-import-clean",
                              "keypoint-live-upscale-edit-save", "catalog-pe-predict", "catalog-pe-image", "catalog-keypoint-train-oks", "model-catalog-selection", "catalog-predict"
                             }));
   CHECK((workflow_pixels_ == std::set<std::string>{

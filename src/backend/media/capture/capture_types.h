@@ -21,6 +21,10 @@ struct CaptureFormatInfo {
  std::uint32_t width = 0;
  std::uint32_t height = 0;
  std::uint32_t bytes_per_line = 0;
+ std::uint32_t pixel_format = 0;
+ std::uint32_t colorspace = 0;
+ std::uint32_t ycbcr_encoding = 0;
+ std::uint32_t quantization = 0;
  SourceCadence cadence{};
 };
 class FilledCaptureSlotLease final {
@@ -41,11 +45,12 @@ public:
  [[nodiscard]] std::uint32_t pixel_format() const noexcept { return pixel_format_; }
  [[nodiscard]] CaptureRegion region() const noexcept { return region_; }
  [[nodiscard]] std::uint64_t capture_ns() const noexcept { return capture_ns_; }
+ [[nodiscard]] std::uint64_t produced_ns() const noexcept { return produced_ns_; }
  [[nodiscard]] bool short_frame() const noexcept { return short_frame_; }
 
 private:
  FilledCaptureSlotLease(CaptureSessionIdentity identity, std::uint32_t slot, std::uint64_t sequence, const std::uint8_t* data, std::size_t bytes, std::size_t stride_bytes, std::uint32_t pixel_format,
-  CaptureRegion region, std::uint64_t capture_ns, bool short_frame) noexcept;
+  CaptureRegion region, std::uint64_t capture_ns, bool short_frame, std::uint64_t produced_ns = 0) noexcept;
  void reset() noexcept;
  CaptureSessionIdentity identity_{};
  std::uint32_t slot_ = 0;
@@ -56,13 +61,14 @@ private:
  std::uint32_t pixel_format_ = 0;
  CaptureRegion region_{};
  std::uint64_t capture_ns_ = 0U;
+ std::uint64_t produced_ns_ = 0U;
  bool short_frame_ = false;
  friend class FilledCaptureSlotLeaseAuthority;
 };
 class FilledCaptureSlotLeaseAuthority final {
 public:
  [[nodiscard]] static FilledCaptureSlotLease Create(CaptureSessionIdentity identity, std::uint32_t slot, std::uint64_t sequence, const std::uint8_t* data, std::size_t bytes, std::size_t stride_bytes,
-  std::uint32_t pixel_format, CaptureRegion region, std::uint64_t capture_ns, bool short_frame) noexcept;
+  std::uint32_t pixel_format, CaptureRegion region, std::uint64_t capture_ns, bool short_frame, std::uint64_t produced_ns = 0) noexcept;
  static void Consume(FilledCaptureSlotLease& lease) noexcept;
 };
 struct CaptureStats {

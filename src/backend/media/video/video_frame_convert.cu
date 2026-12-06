@@ -1,6 +1,7 @@
 #include "video_frame_convert.h"
 #include <cuda_runtime.h>
 #include <algorithm>
+#include <type_traits>
 namespace mmltk::backend::media::video {
 namespace {
 __device__ float sample(VideoPlane plane, unsigned x, unsigned y) {
@@ -8,16 +9,18 @@ __device__ float sample(VideoPlane plane, unsigned x, unsigned y) {
  const auto value = plane.depth + plane.shift > 8 ? *reinterpret_cast<const std::uint16_t*>(address) : *address;
  return static_cast<float>(value >> plane.shift) / static_cast<float>((1U << plane.depth) - 1U);
 }
-__global__ void convert(VideoColorConversion input, unsigned width, unsigned height, float* target) {
+template <class Output>
+__global__ void convert(VideoColorConversion input, unsigned width, unsigned height, Output* target, std::size_t pitch) {
  const auto x = blockIdx.x * blockDim.x + threadIdx.x;
  if (x >= width) return;
  // The capped grid covers tall admitted frames without a second launch.
  // One final increment stays below UINT_MAX for the source's int heights.
  const auto row_stride = blockDim.y * gridDim.y;
  for (auto y = blockIdx.y * blockDim.y + threadIdx.y; y < height; y += row_stride) {
-  float first = sample(input.planes[0], x, y);
-  float second = sample(input.planes[1], x >> input.chroma_x, y >> input.chroma_y);
-  float third = sample(input.planes[2], x >> input.chroma_x, y >> input.chroma_y);
+  const auto source_x = x + input.source_x, source_y = y + input.source_y;
+  float first = sample(input.planes[0], source_x, source_y);
+  float second = sample(input.planes[1], source_x >> input.chroma_x, source_y >> input.chroma_y);
+  float third = sample(input.planes[2], source_x >> input.chroma_x, source_y >> input.chroma_y);
   if (!input.rgb) {
    const auto scale = static_cast<float>(1U << (input.planes[0].depth - 8));
    const auto maximum = static_cast<float>((1U << input.planes[0].depth) - 1U);
@@ -46,16 +49,30 @@ __global__ void convert(VideoColorConversion input, unsigned width, unsigned hei
     break;
    default: break;
   }
-  const auto offset = static_cast<std::size_t>(target_y) * target_width + target_x;
-  const auto plane = static_cast<std::size_t>(width) * height;
-  target[offset] = fminf(1.0F, fmaxf(0.0F, first));
-  target[plane + offset] = fminf(1.0F, fmaxf(0.0F, second));
-  target[2U * plane + offset] = fminf(1.0F, fmaxf(0.0F, third));
+  first = fminf(1.0F, fmaxf(0.0F, first));
+  second = fminf(1.0F, fmaxf(0.0F, second));
+  third = fminf(1.0F, fmaxf(0.0F, third));
+  if constexpr (std::is_same_v<Output, float>) {
+   const auto offset = static_cast<std::size_t>(target_y) * target_width + target_x;
+   const auto plane = static_cast<std::size_t>(width) * height;
+   target[offset] = first;
+   target[plane + offset] = second;
+   target[2U * plane + offset] = third;
+  } else {
+   const auto offset = static_cast<std::size_t>(target_y) * pitch + static_cast<std::size_t>(target_x) * 3;
+   target[offset] = static_cast<std::uint8_t>(roundf(third * 255));
+   target[offset + 1] = static_cast<std::uint8_t>(roundf(second * 255));
+   target[offset + 2] = static_cast<std::uint8_t>(roundf(first * 255));
+  }
  }
 }
 }  // namespace
 int convert_video_chw(VideoColorConversion input, std::uint32_t width, std::uint32_t height, float* target, cudaStream_t stream) noexcept {
- convert<<<dim3((width + 15U) / 16U, std::min((height + 15U) / 16U, 65535U)), dim3(16, 16), 0, stream>>>(input, width, height, target);
+ convert<<<dim3((width + 15U) / 16U, std::min((height + 15U) / 16U, 65535U)), dim3(16, 16), 0, stream>>>(input, width, height, target, 0);
+ return cudaGetLastError();
+}
+int convert_video_bgr(VideoColorConversion input, std::uint32_t width, std::uint32_t height, std::uint8_t* target, std::size_t pitch, cudaStream_t stream) noexcept {
+ convert<<<dim3((width + 15U) / 16U, std::min((height + 15U) / 16U, 65535U)), dim3(16, 16), 0, stream>>>(input, width, height, target, pitch);
  return cudaGetLastError();
 }
 }  // namespace mmltk::backend::media::video

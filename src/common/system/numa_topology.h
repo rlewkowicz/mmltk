@@ -22,6 +22,8 @@ struct NumaTopology final {
  std::vector<int> permitted_nodes;
  std::vector<CpuTopology> cpus;
  std::vector<MemoryNode> nodes;
+ // Linux's hybrid performance-core PMU mask; empty on machines without it.
+ std::vector<int> performance_cpus{};
  [[nodiscard]] static NumaTopology Capture();
 };
 struct ExecutionPlacement final {
@@ -32,4 +34,7 @@ struct ExecutionPlacement final {
 };
 [[nodiscard]] ExecutionPlacement resolve_placement(const NumaTopology&, int local_node, int requested_node = -1, std::span<const int> eligible_cpus = {});
 [[nodiscard]] std::vector<int> physical_core_order(const NumaTopology&, std::span<const int> eligible);
+// Select one physical core and its eligible SMT siblings, preferring the
+// performance-core mask when Linux exposes it. Eligibility is already admitted.
+[[nodiscard]] std::vector<int> performance_core_cpus(const NumaTopology&, std::span<const int> eligible);
 }  // namespace mmltk::common::system

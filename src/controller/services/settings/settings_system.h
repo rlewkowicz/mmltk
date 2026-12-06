@@ -33,6 +33,10 @@ namespace mmltk::controller {
 struct[[= contracts::reflection::Event{contracts::reflection::EventDelivery::Critical}]] SettingsChanged final {
  contracts::SettingsUiState snapshot{};
 };
+struct LivePolicyCandidate final {
+ std::uint64_t version{};
+ backend::media::live::LiveDetectionPolicy policy{};
+};
 struct ExploreSettingsCandidate final {
  std::uint64_t version = 0U;
  mmltk::backend::data::DataLoadingOptions loading;
@@ -67,6 +71,8 @@ public:
  [[nodiscard]] contracts::SettingsMaterializationFacts materialization_facts() const;
  [[nodiscard]] contracts::ProviderPreferences provider_preferences() const;
  void RestoreTrainingCheckpoint(mmltk::backend::models::rfdetr::TrainRequest, const std::filesystem::path&);
+ [[nodiscard]] LivePolicyCandidate live_policy_candidate() const;
+ [[nodiscard]] LivePolicyCandidate CommitLivePolicy(std::uint64_t version, const backend::media::live::LivePolicyMutation&);
  [[nodiscard]] ExploreSettingsCandidate explore_settings_candidate() const;
  [[nodiscard]] ExploreSettingsCandidate Update(const ExploreSettingsCandidate&, const ExploreSettingsEdit&);
 

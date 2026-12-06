@@ -284,8 +284,7 @@ pub(crate) fn install(
             if snapshot.frame == metadata.frame
                 && valid_content(&snapshot.frame)
                 && (!snapshot.capture.preview
-                    || (snapshot.capture.source == generated::LiveSource::Screen
-                        && snapshot.capture.sampled.x == 0
+                    || (snapshot.capture.sampled.x == 0
                         && snapshot.capture.sampled.y == 0
                         && snapshot.capture.sampled.width
                             == snapshot.capture.sourceextent.width

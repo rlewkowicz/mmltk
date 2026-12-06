@@ -25,6 +25,12 @@ NumaTopology NumaTopology::Capture() {
  NumaTopology result;
  result.permitted_cpus = allowed_cpu_set();
  result.permitted_nodes = status_list("Mems_allowed_list");
+ std::ifstream performance("/sys/bus/event_source/devices/cpu_core/cpus");
+ if (performance) {
+  std::string cpus;
+  std::getline(performance, cpus);
+  if (!cpus.empty()) result.performance_cpus = parse_cpu_list(cpus);
+ }
  const std::filesystem::path root("/sys/devices/system");
  for (int node : parse_cpu_list(read(root / "node/online"))) {
   const auto directory = root / "node" / ("node" + std::to_string(node));
@@ -56,6 +62,21 @@ std::vector<int> physical_core_order(const NumaTopology& topology, std::span<con
  }
  first.insert(first.end(), siblings.begin(), siblings.end());
  return first;
+}
+std::vector<int> performance_core_cpus(const NumaTopology& topology, std::span<const int> eligible) {
+ const CpuTopology* selected = nullptr;
+ for (const auto& cpu : topology.cpus) {
+  if (std::ranges::find(eligible, cpu.cpu) == eligible.end()) continue;
+  if (!topology.performance_cpus.empty() && std::ranges::find(topology.performance_cpus, cpu.cpu) == topology.performance_cpus.end()) continue;
+  // Keep the capture pair away from the first core used by ordinary workers.
+  if (!selected || cpu.cpu > selected->cpu) selected = &cpu;
+ }
+ if (!selected) throw std::invalid_argument("capture has no eligible performance core");
+ std::vector<int> result;
+ for (const auto& cpu : topology.cpus)
+  if (cpu.package == selected->package && cpu.core == selected->core && std::ranges::find(eligible, cpu.cpu) != eligible.end()) result.push_back(cpu.cpu);
+ std::ranges::sort(result);
+ return result;
 }
 ExecutionPlacement resolve_placement(const NumaTopology& topology, int local_node, int requested_node, std::span<const int> eligible) {
  if (requested_node < -1 || local_node < -1) throw std::invalid_argument("invalid NUMA node");

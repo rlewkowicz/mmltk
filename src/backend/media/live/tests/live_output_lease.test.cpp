@@ -7,7 +7,7 @@
 #include "src/backend/media/live/tests/support/live_release_fault.h"
 #include "src/backend/media/capture/tests/support/observed_screen.h"
 #include "src/frameworks/gpu/cuda/terminal_cuda_retirement_owner.h"
-#include "src/backend/media/live/detail/live_screen_region.h"
+#include "src/backend/media/live/detail/live_region.h"
 #include "src/backend/media/live/tests/support/live_capture_fixture.h"
 #include "src/backend/media/capture/tests/support/screen_capture_fixture.h"
 #include "src/test_support/filesystem_test_utils.hpp"
@@ -21,6 +21,9 @@
 #include <cstring>
 #include <cerrno>
 #include <linux/videodev2.h>
+#include <sched.h>
+#include <sys/ioctl.h>
+#include <cstdlib>
 #include <new>
 #include "src/backend/media/live/live_session_controller.h"
 #include "src/backend/media/capture/capture_session.h"
@@ -221,8 +224,10 @@ TEST_CASE("Video discovery reads capture capabilities and formats without starti
  CHECK(entries.front().availability == VideoDeviceAvailability::Available);
  CHECK(driver.queries == 1);
  CHECK(driver.formats == 1);
- driver.format = V4L2_PIX_FMT_MJPEG;
- check(VideoDeviceAvailability::NoBgr3);
+ driver.format = V4L2_PIX_FMT_NV12;
+ check(VideoDeviceAvailability::Available);
+ driver.format = V4L2_PIX_FMT_YUYV;
+ check(VideoDeviceAvailability::NoSupportedFormat);
  driver.capabilities = V4L2_CAP_VIDEO_CAPTURE;
  check(VideoDeviceAvailability::NoStreaming);
  driver.capabilities = V4L2_CAP_VIDEO_CAPTURE_MPLANE | V4L2_CAP_STREAMING;
@@ -234,7 +239,6 @@ TEST_CASE("Video discovery reads capture capabilities and formats without starti
  driver.denied = ENODEV;
  check(VideoDeviceAvailability::Unavailable);
 }
-
 TEST_CASE("Live completed semantic copies retain named mixed joints independently of provider storage") {
  LiveAnalysisFixture source;
  auto catalog = source.catalog;
@@ -622,6 +626,7 @@ TEST_CASE("Camera source and cap changes preserve the driver's admitted fraction
  plane.set_revision_listener({&changed, &testsupport::TestNotification::Notify});
  REQUIRE(plane.start({}).running());
  const testsupport::ScopedTestCleanup stop([&] { static_cast<void>(plane.stop()); });
+ REQUIRE(plane.edit(CancelLiveCrop{}));
  const auto wait = [&](capture::SourceRate expected, unsigned sets) {
   REQUIRE(changed.Wait([&] {
    const auto cadence = plane.capture_facts().cadence;
@@ -665,6 +670,288 @@ TEST_CASE("Camera source and cap changes preserve the driver's admitted fraction
  CHECK(held.view().analysis->frame() == held.frame_revision().frame);
  std::move(held).Complete();
 }
+TEST_CASE("Live telemetry averages the last fifteen frames and separates consumer drops", "[live][telemetry]") {
+ LivePerformanceTracker metrics;
+ for (std::uint64_t i = 1; i <= 20; ++i) {
+  metrics.captured(1, 1 + i * 400'000, 1 + i * 1'000'000);
+  metrics.detected(1, 1 + i * 1'000'000, 1 + i * 3'000'000);
+ }
+ metrics.capture_dropped(3);
+ metrics.ingress_dropped();
+ metrics.model_dropped();
+ const auto measured = metrics.snapshot();
+ CHECK(measured.window_size == 15);
+ CHECK(measured.capture_samples == 15);
+ CHECK(measured.inference_samples == 15);
+ CHECK(measured.total_samples == 15);
+ CHECK(measured.capture_ms == 13.0);
+ CHECK(measured.source_ms == 5.2);
+ CHECK(measured.upload_ms == 7.8);
+ CHECK(measured.inference_ms == 26.0);
+ CHECK(measured.total_ms == 39.0);
+ CHECK(measured.capture_fps == 1000.0);
+ CHECK(measured.detection_fps == 1'000.0 / 3.0);
+ CHECK(measured.capture_dropped == 3);
+ CHECK(measured.ingress_dropped == 1);
+ CHECK(measured.model_dropped == 1);
+ metrics.captured(0, 50, 100);
+ CHECK(metrics.snapshot().capture_samples == 14);
+ CHECK(metrics.snapshot().capture_ms == 13.5);
+ metrics.reset_model();
+ CHECK(metrics.snapshot().inference_samples == 0);
+ CHECK(metrics.snapshot().total_samples == 0);
+ CHECK(metrics.snapshot().capture_samples == 14);
+ CHECK(metrics.snapshot().detection_fps == 0.0);
+ CHECK(metrics.snapshot().capture_fps == 1000.0);
+ metrics.reset();
+ CHECK(metrics.snapshot() == LivePerformance{});
+ // An overlapping pipeline can finish one frame every 8 ms with 16 ms latency.
+ // The fifteen-completion window must exclude the earlier, faster cadence.
+ for (std::uint64_t i = 1; i <= 20; ++i) {
+  const auto ready = 1'000'000'000ULL + (i <= 5 ? i * 1'000'000 : 5'000'000 + (i - 5) * 8'000'000);
+  metrics.captured(ready - 8'000'000, ready - 1'000'000, ready);
+  metrics.detected(ready - 8'000'000, ready, ready + 8'000'000);
+ }
+ CHECK(metrics.snapshot().total_ms == 16.0);
+ CHECK(metrics.snapshot().capture_fps == 125.0);
+ CHECK(metrics.snapshot().detection_fps == 125.0);
+ CHECK(metrics.snapshot().model_dropped == 0);
+}
+TEST_CASE("NV12 capture negotiates the fastest mode and reuses pinned USERPTRs through GPU conversion", "[live][cuda][cadence]") {
+ if (!testsupport::checked_cuda_device_count()) SKIP("CUDA unavailable");
+ testsupport::ScopedTempDir directory("live-nv12");
+ test_support::LiveCaptureFixture camera(directory.path() / "capture.fifo", 0, V4L2_PIX_FMT_NV12);
+ struct Driver {
+  capture::CaptureDeviceApi api;
+  std::array<unsigned long, 16> addresses{};
+  std::array<unsigned, 16> lengths{};
+  std::atomic<bool> stable{true}, pinned{true}, realtime{true};
+  std::atomic<unsigned> reused{}, returned{};
+  std::atomic<capture::SourceRate> rate{};
+ } driver{camera.api()};
+ StartupOwner owner;
+ auto config = owner.Configuration(&camera);
+ config.capture.device_api = {&driver, [](void* context, int fd, unsigned long op, void* arg) noexcept {
+  auto& d = *static_cast<Driver*>(context);
+  if (op == VIDIOC_S_PARM) {
+   const auto interval = static_cast<v4l2_streamparm*>(arg)->parm.capture.timeperframe;
+   d.rate = capture::SourceRate::from(interval.denominator, interval.numerator);
+  }
+  if (op == VIDIOC_QBUF) {
+   const auto& buffer = *static_cast<v4l2_buffer*>(arg);
+   if (buffer.index >= d.addresses.size()) {
+    errno = EINVAL;
+    return -1;
+   }
+   auto& address = d.addresses[buffer.index];
+   auto& length = d.lengths[buffer.index];
+   if (address) {
+    if (address != buffer.m.userptr || length != buffer.length) d.stable = false;
+    ++d.reused;
+   } else {
+    address = buffer.m.userptr;
+    length = buffer.length;
+    cudaPointerAttributes attributes{};
+    if (cudaPointerGetAttributes(&attributes, reinterpret_cast<void*>(address)) != cudaSuccess || attributes.type != cudaMemoryTypeHost) d.pinned = false;
+   }
+   sched_param priority{};
+   if (::sched_getscheduler(0) != SCHED_RR || ::sched_getparam(0, &priority) != 0 || priority.sched_priority != 10) d.realtime = false;
+  }
+  return d.api.ioctl(d.api.context, fd, op, arg);
+ }, [](void* context, std::uint32_t) noexcept { ++static_cast<Driver*>(context)->returned; }};
+ LiveMediaDataPlane plane(config);
+ testsupport::TestNotification changed;
+ plane.set_revision_listener({&changed, &testsupport::TestNotification::Notify});
+ REQUIRE(plane.start({}).running());
+ const testsupport::ScopedTestCleanup stop([&] { static_cast<void>(plane.stop()); });
+ REQUIRE(plane.edit(CancelLiveCrop{}));
+ LiveCompositeOutputLease held;
+ REQUIRE(changed.Wait([&] {
+  const auto revision = plane.newest_revision();
+  return revision && driver.reused > 0 && plane.try_acquire_output(*revision, &held);
+ }, std::chrono::seconds(10)));
+ CHECK(driver.rate.load() == capture::SourceRate{120, 1});
+ CHECK(plane.capture_facts().cadence.source == capture::SourceRate{120, 1});
+ CHECK(plane.capture_facts().cadence.negotiated == capture::SourceRate{120, 1});
+ CHECK(driver.stable);
+ CHECK(driver.pinned);
+ CHECK(driver.realtime);
+ CHECK(driver.returned == 0);
+ const auto metrics = plane.model_state().performance;
+ CHECK(metrics.capture_samples > 0);
+ CHECK(metrics.capture_samples <= 15);
+ CHECK(metrics.capture_ms > 0);
+ std::array<std::uint8_t, 32 * 32 * 3> pixels{};
+ std::promise<std::size_t> copied;
+ REQUIRE(
+  plane.request_raw_readback({.frame = held.frame_revision().frame, .destination = pixels, .context = &copied, .complete = [](void* context, LiveFrameId, std::size_t bytes, bool completed) noexcept {
+  static_cast<std::promise<std::size_t>*>(context)->set_value(completed ? bytes : 0);
+ }}));
+ REQUIRE(testsupport::await_test_promise(copied, "NV12 BGR conversion", std::chrono::seconds(10)) == pixels.size());
+ for (std::size_t pixel = 0; pixel < pixels.size(); pixel += 3) {
+  CHECK(pixels[pixel] <= 2);
+  CHECK(pixels[pixel + 1] <= 2);
+  CHECK(pixels[pixel + 2] >= 253);
+ }
+ std::move(held).Complete();
+ REQUIRE(plane.stop().ok());
+ CHECK(driver.returned == config.capture.v4l2_buffer_count);
+}
+TEST_CASE("Live hardware camera delivers 1080p120 NV12 through restart", "[.hardware][live][cuda][camera]") {
+ const auto* path = std::getenv("MMLTK_LIVE_CAMERA_PATH");
+ if (!path || !*path) SKIP("Set MMLTK_LIVE_CAMERA_PATH to an idle NV12 1080p120 capture device");
+ REQUIRE(testsupport::checked_cuda_device_count());
+ StartupOwner owner;
+ auto config = owner.Configuration();
+ config.capture.device_path = path;
+ config.capture.width = 1920;
+ config.capture.height = 1080;
+ config.capture.rate_cap = {120, 1};
+ std::atomic<std::uint32_t> format{};
+ config.capture.device_api = {&format, [](void* context, int fd, unsigned long op, void* arg) noexcept {
+  int result;
+  do { result = ::ioctl(fd, op, arg); } while (result < 0 && errno == EINTR);
+  if (result == 0 && op == VIDIOC_S_FMT) *static_cast<std::atomic<std::uint32_t>*>(context) = static_cast<v4l2_format*>(arg)->fmt.pix.pixelformat;
+  return result;
+ }, nullptr};
+ LiveMediaDataPlane plane(config);
+ testsupport::TestNotification changed;
+ plane.set_revision_listener({&changed, &testsupport::TestNotification::Notify});
+ for (int run = 0; run < 2; ++run) {
+  REQUIRE(plane.start({}).running());
+  const testsupport::ScopedTestCleanup stop([&] { static_cast<void>(plane.stop()); });
+  LiveCompositeOutputLease frame;
+  REQUIRE(changed.Wait([&] {
+   const auto revision = plane.newest_revision();
+   return revision && plane.try_acquire_output(*revision, &frame);
+  }, std::chrono::seconds(15)));
+  CHECK(format == V4L2_PIX_FMT_NV12);
+  CHECK(plane.capture_facts().source_extent == VisualExtent{1920, 1080});
+  CHECK(plane.capture_facts().cadence.negotiated == capture::SourceRate{120, 1});
+  std::move(frame).Complete();
+  REQUIRE(plane.stop().ok());
+ }
+}
+TEST_CASE("Camera crop edits preserve pinned capture and exact GPU pixels", "[live][cuda][camera][crop]") {
+ if (!testsupport::checked_cuda_device_count()) SKIP("CUDA unavailable");
+ const auto format = GENERATE(V4L2_PIX_FMT_NV12, V4L2_PIX_FMT_BGR24);
+ testsupport::ScopedTempDir directory("live-camera-crop");
+ test_support::LiveCaptureFixture camera(directory.path() / "capture.fifo", 0, format);
+ struct Driver {
+  capture::CaptureDeviceApi api;
+  std::uint32_t format;
+  std::array<unsigned long, 16> addresses{};
+  std::atomic_bool stable{true};
+  std::atomic_uint starts{}, reused{};
+ } driver{camera.api(), format};
+ StartupOwner owner;
+ auto config = owner.Configuration(&camera);
+ config.capture.width = 80;
+ config.capture.height = 64;
+ config.capture.device_api = {&driver, [](void* context, int fd, unsigned long op, void* arg) noexcept {
+  auto& d = *static_cast<Driver*>(context);
+  if (op == VIDIOC_STREAMON) ++d.starts;
+  if (op == VIDIOC_QBUF) {
+   const auto& buffer = *static_cast<v4l2_buffer*>(arg);
+   auto& address = d.addresses.at(buffer.index);
+   if (address) {
+    if (address != buffer.m.userptr) d.stable = false;
+    ++d.reused;
+   } else {
+    address = buffer.m.userptr;
+    cudaPointerAttributes attributes{};
+    if (cudaPointerGetAttributes(&attributes, reinterpret_cast<void*>(address)) != cudaSuccess || attributes.type != cudaMemoryTypeHost) d.stable = false;
+   }
+  }
+  const auto result = d.api.ioctl(d.api.context, fd, op, arg);
+  if (result == 0 && op == VIDIOC_DQBUF && d.format == V4L2_PIX_FMT_NV12) {
+   auto* pixels = reinterpret_cast<std::uint8_t*>(static_cast<v4l2_buffer*>(arg)->m.userptr);
+   constexpr std::size_t pitch = 96;
+   for (unsigned y = 0; y < 64; ++y)
+    for (unsigned x = 0; x < 80; ++x) pixels[y * pitch + x] = static_cast<std::uint8_t>(40 + (x + y * 3) % 160);
+   for (unsigned y = 0; y < 32; ++y)
+    for (unsigned x = 0; x < 80; x += 2) {
+     pixels[(64 + y) * pitch + x] = static_cast<std::uint8_t>(80 + (x + y * 2) % 96);
+     pixels[(64 + y) * pitch + x + 1] = static_cast<std::uint8_t>(80 + (x * 2 + y) % 96);
+    }
+  }
+  return result;
+ }, nullptr};
+ LiveMediaDataPlane plane(config);
+ testsupport::TestNotification changed;
+ std::atomic_uint installations{}, calls{};
+ plane.set_revision_listener({&changed, &testsupport::TestNotification::Notify});
+ REQUIRE(plane
+   .start([&](auto stream, std::stop_token) {
+  ++installations;
+  return std::make_shared<PlaneTestProvider>(stream.native_handle, false, &calls);
+ }).running());
+ const testsupport::ScopedTestCleanup stop([&] { static_cast<void>(plane.stop()); });
+ const auto output = [&] {
+  LiveCompositeOutputLease lease;
+  REQUIRE(changed.Wait([&] {
+   const auto revision = plane.newest_revision();
+   if (!revision || !plane.try_acquire_output(*revision, &lease)) return false;
+   const auto facts = plane.capture_facts();
+   const bool preview = facts.mode == LiveCaptureMode::Editing;
+   if (lease.view().capture.identity == facts.identity && lease.view().capture.preview == preview &&
+       (preview || (lease.view().capture.sampled == facts.committed && lease.view().analysis->analyzed())))
+    return true;
+   std::move(lease).Complete();
+   return false;
+  }, std::chrono::seconds(10)));
+  return lease;
+ };
+ const auto pixels = [](const LiveCompositeOutputLease& frame) {
+  const auto& view = frame.view();
+  REQUIRE(cudaEventSynchronize(reinterpret_cast<cudaEvent_t>(view.ready_event)) == cudaSuccess);
+  std::vector<std::uint8_t> rgba(std::size_t{view.width} * view.height * 4);
+  REQUIRE(cudaMemcpy2D(rgba.data(), view.width * 4, reinterpret_cast<const void*>(view.clean), view.clean_pitch_bytes, view.width * 4, view.height, cudaMemcpyDeviceToHost) == cudaSuccess);
+  return rgba;
+ };
+ auto preview = output();
+ const auto full = pixels(preview);
+ const auto facts = plane.capture_facts();
+ CHECK(facts.source == LiveSource::VideoDevice);
+ CHECK(facts.mode == LiveCaptureMode::Editing);
+ CHECK(facts.committed == VisualRegion{0, 0, 80, 64});
+ CHECK(calls == 0);
+ REQUIRE(plane.edit(LiveCrop{facts.identity, {5, 7, 31, 27}}));
+ const auto check_crop = [&] {
+  auto frame = output();
+  const auto rgba = pixels(frame);
+  const auto region = plane.capture_facts().committed;
+  CHECK(frame.view().width == region.width);
+  CHECK(frame.view().height == region.height);
+  for (unsigned y = 0; y < region.height; ++y) {
+   const auto first = full.begin() + ((region.y + y) * 80 + region.x) * 4;
+   CHECK(std::equal(first, first + region.width * 4, rgba.begin() + y * region.width * 4));
+  }
+  std::move(frame).Complete();
+ };
+ check_crop();
+ CHECK(pixels(preview) == full);
+ REQUIRE(plane.edit(BeginLiveCrop{}));
+ auto editing = output();
+ CHECK(pixels(editing) == full);
+ std::move(editing).Complete();
+ REQUIRE(plane.edit(CancelLiveCrop{}));
+ check_crop();
+ REQUIRE(plane.edit(BeginLiveCrop{}));
+ REQUIRE(plane.edit(LiveCrop{facts.identity, {1, 1, 47, 39}}));
+ check_crop();
+ REQUIRE(plane.edit(UndoLiveCrop{facts.identity}));
+ CHECK(plane.capture_facts().committed == VisualRegion{5, 7, 31, 27});
+ check_crop();
+ CHECK(installations == 1);
+ CHECK(calls > 0);
+ CHECK(driver.starts == 1);
+ CHECK(driver.reused > 0);
+ CHECK(driver.stable);
+ CHECK(pixels(preview) == full);
+ std::move(preview).Complete();
+ REQUIRE(plane.stop().ok());
+}
 TEST_CASE("Capture advances through provider preparation, slow submission, and replacement", "[live][cuda][planes]") {
  if (!testsupport::checked_cuda_device_count()) SKIP("CUDA unavailable");
  CameraDataPlaneFixture fixture("live-async-provider");
@@ -698,6 +985,7 @@ TEST_CASE("Capture advances through provider preparation, slow submission, and r
   third.Release();
   static_cast<void>(plane.stop());
  });
+ REQUIRE(plane.edit(CancelLiveCrop{}));
  auto await_output = [&](auto predicate) {
   LiveCompositeOutputLease output;
   REQUIRE(changed.Wait([&] {
@@ -733,6 +1021,11 @@ TEST_CASE("Capture advances through provider preparation, slow submission, and r
  const auto generation = analyzed.view().model_generation;
  REQUIRE(generation != 0);
  CHECK(plane.model_state().generation == generation);
+ const auto metrics = plane.model_state().performance;
+ CHECK(metrics.inference_samples > 0);
+ CHECK(metrics.total_samples > 0);
+ CHECK(metrics.total_ms >= metrics.inference_ms);
+ CHECK(metrics.model_dropped > 0);
  std::move(analyzed).Complete();
  const LiveDisplaySettings display{.confidence = 1.0F, .labels = false, .masks = false, .boxes = false, .skeletons = false};
  plane.configure_model(true, display);
@@ -908,6 +1201,7 @@ TEST_CASE("A completed invalid survivor count rejects only the input's current g
   issuing.Release();
   static_cast<void>(plane.stop());
  });
+ REQUIRE(plane.edit(CancelLiveCrop{}));
  REQUIRE(issuing.WaitEntered(std::chrono::seconds(10)));
  if (stale) {
   plane.configure_model(false, {});
@@ -938,15 +1232,33 @@ TEST_CASE("A completed invalid survivor count rejects only the input's current g
 }
 TEST_CASE("Bad completed model classes fall back to raw and replacement analyzes the same capture", "[live][cuda][planes]") {
  if (!testsupport::checked_cuda_device_count()) SKIP("CUDA unavailable");
- CameraDataPlaneFixture fixture("live-bad-model-class", 1);
- auto& plane = fixture.plane;
+ testsupport::ScopedTempDir directory("live-bad-model-class");
+ test_support::LiveCaptureFixture camera(directory.path() / "capture.fifo", 1);
+ testsupport::TestGate first_frame("first processing camera frame");
+ struct Driver {
+  capture::CaptureDeviceApi api;
+  testsupport::TestGate& gate;
+ } driver{camera.api(), first_frame};
+ StartupOwner owner;
+ auto config = owner.Configuration(&camera);
+ config.capture.device_api = {&driver, [](void* context, int fd, unsigned long op, void* arg) noexcept {
+  auto& d = *static_cast<Driver*>(context);
+  if (op == VIDIOC_DQBUF) d.gate.receipt().ArriveAndWait();
+  return d.api.ioctl(d.api.context, fd, op, arg);
+ }, nullptr};
+ LiveMediaDataPlane plane(config);
  testsupport::TestNotification changed;
  plane.set_revision_listener({&changed, &testsupport::TestNotification::Notify});
  REQUIRE(plane
    .start([](auto stream, std::stop_token) {
   return std::make_shared<PlaneTestProvider>(stream.native_handle, false, nullptr, false, std::function<void(LiveFrameId)>{}, std::function<void(const ml::runtime::AnalysisAnnotationStorage&)>{}, 1);
  }).running());
- testsupport::ScopedTestCleanup stop([&] { static_cast<void>(plane.stop()); });
+ testsupport::ScopedTestCleanup stop([&] {
+  first_frame.Release();
+  static_cast<void>(plane.stop());
+ });
+ REQUIRE(plane.edit(CancelLiveCrop{}));
+ first_frame.Release();
  REQUIRE(changed.Wait([&] { return plane.model_state().phase == LiveModelPhase::Failed; }, std::chrono::seconds(10)));
  CHECK(plane.model_state().error == "Live completed class reference exceeds its catalog");
  CHECK(plane.first_failure().ok());
@@ -1028,6 +1340,7 @@ TEST_CASE("Warmed Live inference reuses bounded task-sized device results", "[li
   });
  }).running());
  testsupport::ScopedTestCleanup stop([&] { static_cast<void>(plane.stop()); });
+ REQUIRE(plane.edit(CancelLiveCrop{}));
  std::unique_lock lock(mutex);
  REQUIRE(changed.wait_for(lock, std::chrono::seconds(20), [&] { return calls >= 32; }));
  CHECK(task_sized);
@@ -1274,7 +1587,7 @@ TEST_CASE("Stationary manual revisions preserve reader pixels through reversed c
  REQUIRE(fixture.transfer.close().ok());
 }
 TEST_CASE("Monitor coordinate identity follows the selected source and its oriented pixels") {
- LiveScreenRegion region({800, 700});
+ LiveRegion region({800, 700});
  capture::ScreenGeometry source{{17, 1}, 1920, 1080, {0, 0, 1920, 1080}, 0};
  REQUIRE(region.observe(source));
  CHECK(region.facts().default_crop == VisualRegion{640, 220, 640, 640});
@@ -1311,6 +1624,36 @@ TEST_CASE("Monitor coordinate identity follows the selected source and its orien
  REQUIRE(region.observe(source));
  CHECK(region.facts().committed == region.facts().default_crop);
  CHECK_FALSE(region.edit(LiveCrop{previous, {0, 0, 2, 2}}));
+}
+TEST_CASE("Camera regions start centered and invalidate drafts when the source changes", "[live][camera][crop]") {
+ LiveRegion region({1920, 1080}, LiveSource::VideoDevice);
+ CHECK(region.facts().mode == LiveCaptureMode::WaitingForSource);
+ REQUIRE(region.observe({17, 1}, {1920, 1080}));
+ CHECK(region.facts().mode == LiveCaptureMode::Editing);
+ CHECK(region.facts().default_crop == VisualRegion{640, 220, 640, 640});
+ CHECK(region.output().extent == VisualExtent{1920, 1080});
+ CHECK(region.output().capture.source == LiveSource::VideoDevice);
+ const auto original = region.facts().identity;
+ CHECK_FALSE(region.observe({17, 2}, {1920, 1080}));
+ REQUIRE(region.edit(LiveCrop{original, {901, 221, 641, 479}}));
+ CHECK(region.output().extent == VisualExtent{641, 479});
+ CHECK_FALSE(region.output().capture.preview);
+ CHECK(region.facts().previous_crop == region.facts().default_crop);
+ REQUIRE(region.observe({17, 3}, {800, 600}));
+ CHECK(region.facts().committed == VisualRegion{159, 121, 641, 479});
+ CHECK_FALSE(region.facts().previous_crop);
+ REQUIRE(region.edit(BeginLiveCrop{}));
+ CHECK_FALSE(region.edit(LiveCrop{original, {0, 0, 100, 100}}));
+ REQUIRE(region.observe({18, 1}, {1920, 1080}));
+ CHECK(region.facts().mode == LiveCaptureMode::Editing);
+ CHECK(region.facts().committed == VisualRegion{640, 220, 640, 640});
+}
+TEST_CASE("Live centers the preferred crop within each source and receiver dimension", "[live][crop]") {
+ LiveRegion region({120, 220}, LiveSource::VideoDevice, {300, 90});
+ REQUIRE(region.observe({8, 1}, {100, 300}));
+ CHECK(region.facts().default_crop == VisualRegion{0, 105, 100, 90});
+ REQUIRE(region.observe({9, 1}, {200, 70}));
+ CHECK(region.facts().committed == VisualRegion{40, 0, 120, 70});
 }
 TEST_CASE("Live screen leases preserve one permission and exact preview and crop-local analysis", "[live][cuda][screen]") {
  if (!testsupport::checked_cuda_device_count()) SKIP("CUDA unavailable for Live screen processing");

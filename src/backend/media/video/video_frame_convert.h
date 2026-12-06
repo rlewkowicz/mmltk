@@ -13,6 +13,7 @@ struct VideoPlane final {
 };
 struct VideoColorConversion final {
  VideoPlane planes[3]{};
+ unsigned source_x = 0U, source_y = 0U;
  unsigned clockwise_quarters = 0U;
  int chroma_x = 1;
  int chroma_y = 1;
@@ -22,6 +23,7 @@ struct VideoColorConversion final {
  float kb = 0.114F;
 };
 [[nodiscard]] int convert_video_chw(VideoColorConversion, std::uint32_t width, std::uint32_t height, float* target, cudaStream_t stream) noexcept;
+[[nodiscard]] int convert_video_bgr(VideoColorConversion, std::uint32_t width, std::uint32_t height, std::uint8_t* target, std::size_t pitch, cudaStream_t stream) noexcept;
 }  // namespace mmltk::backend::media::video
 namespace mmltk::backend::media::video {
 [[nodiscard]] int convert_video_nv12(

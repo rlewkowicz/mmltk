@@ -17,6 +17,10 @@ struct WorkflowPathDialog final {
 template <auto Path>
 [[nodiscard]] consteval std::optional<WorkflowPathDialog> workflow_path_dialog() {
  using mmltk::frameworks::reflection::member_path;
+ constexpr auto live_bin = member_path<&GuiSettingsState::workflows, &WorkflowSettingsState::live, &LiveViewState::samples, &backend::media::live::LiveSampleSettings::bin_override>;
+ constexpr auto live_destination = member_path<&GuiSettingsState::workflows, &WorkflowSettingsState::live, &LiveViewState::samples, &backend::media::live::LiveSampleSettings::destination>;
+ if constexpr (std::same_as<std::remove_cv_t<decltype(live_bin)>, std::remove_cv_t<decltype(Path)>>) return WorkflowPathDialog{"Select Live reference dataset", "Compiled datasets", "*.mmltk *.bin", FileDialogMode::OpenFile};
+ if constexpr (std::same_as<std::remove_cv_t<decltype(live_destination)>, std::remove_cv_t<decltype(Path)>>) return WorkflowPathDialog{"Select Live sample directory", "Directories", "*", FileDialogMode::OpenFolder};
  // CLEANUP-IGNORE: Typed dataset paths and descriptor paths select different controller metadata.
  if constexpr (std::same_as<std::remove_cv_t<decltype(Path)>, std::remove_cv_t<decltype(member_path<&GuiSettingsState::workflows, &WorkflowSettingsState::validate, &ValidateViewState::request,
                                                                &mmltk::backend::models::rfdetr::ValidateRequest::compiled_path>)>> ||

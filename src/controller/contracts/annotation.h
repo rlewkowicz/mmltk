@@ -1,6 +1,7 @@
 #pragma once
 #include "src/frameworks/reflection/reflected_declarations.h"
 #include "src/controller/contracts/annotation_limits.h"
+#include "src/backend/imaging/image_assist_settings.h"
 #include <algorithm>
 #include <array>
 #include <cmath>
@@ -100,15 +101,7 @@ struct AnnotationBox final {
  [[nodiscard]] bool valid() const noexcept { return first.finite() && second.finite() && first.x <= second.x && first.y <= second.y; }
  auto operator<=>(const AnnotationBox&) const = default;
 };
-struct AnnotationColor final {
- float hue = 0.0F;
- float saturation = 0.0F;
- float value = 0.0F;
- [[nodiscard]] bool valid() const noexcept {
-  return std::isfinite(hue) && std::isfinite(saturation) && std::isfinite(value) && hue >= 0.0F && hue <= 360.0F && saturation >= 0.0F && saturation <= 1.0F && value >= 0.0F && value <= 1.0F;
- }
- auto operator<=>(const AnnotationColor&) const = default;
-};
+using backend::imaging::AnnotationColor;
 struct AnnotationColorRange final {
  AnnotationColor center{};
  AnnotationColor minus{};
@@ -342,7 +335,6 @@ struct AnnotationUiState final {
 MMLTK_REFLECT_FIELDS(AnnotationText)
 MMLTK_REFLECT_FIELDS(AnnotationPoint)
 MMLTK_REFLECT_FIELDS(AnnotationBox)
-MMLTK_REFLECT_FIELDS(AnnotationColor)
 MMLTK_REFLECT_FIELDS(AnnotationColorRange)
 MMLTK_REFLECT_FIELDS(AnnotationSplineHandle)
 MMLTK_REFLECT_FIELDS(AnnotationSplineKnot)

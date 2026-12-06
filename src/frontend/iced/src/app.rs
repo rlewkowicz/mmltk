@@ -1,10 +1,12 @@
 use iced::{Subscription, Task};
 
 use crate::fluent_theme::{Element, Theme};
+#[cfg(test)]
+use crate::generated::VisualExtent;
 use crate::generated::{
     AnnotationOpen, AnnotationSave, ExploreNavigate, ExploreNavigation, ExploreOpen, ExploreSelect,
     ExploreViewportUpdate, FeatureId, FileDialogOpen, LiveStart, SettingsResetRequest, Train,
-    VisualExtent, VisualFrame,
+    VisualFrame,
 };
 use crate::message::Message;
 use crate::presentation_surface::{FrameReady, Surface};

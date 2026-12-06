@@ -1276,10 +1276,7 @@ impl App {
     }
 
     pub(super) fn cancel_live_crop(&mut self) {
-        if self
-            .model
-            .live_cancel_available(self.workspace.live_source())
-        {
+        if self.model.live_cancel_available() {
             self.submit_intent(
                 ApplicationIntentEndpoint::LiveCancelCropEdit,
                 crate::generated::encode_live_CancelCropEdit,
@@ -1323,16 +1320,8 @@ impl App {
                     );
                     return Task::none();
                 }
-                let extent = match source {
-                    crate::generated::LiveSource::VideoDevice => VisualExtent {
-                        width: self.model.window_width,
-                        height: self.model.window_height,
-                    },
-                    crate::generated::LiveSource::Screen => {
-                        crate::generated::default_request_liveStartextent()
-                            .expect("generated screen request extent")
-                    }
-                };
+                let extent = crate::generated::default_request_liveStartextent()
+                    .expect("generated capture request extent");
                 let Some(ratecap) = self
                     .settings
                     .draft()
@@ -1351,7 +1340,7 @@ impl App {
                             },
                         )
                     });
-                if started && source == crate::generated::LiveSource::Screen {
+                if started {
                     self.reconcile_presentation(false);
                 }
             }
@@ -1686,7 +1675,7 @@ mod tests {
     }
 
     #[test]
-    fn live_source_choice_encodes_camera_viewport_or_screen_default() {
+    fn live_source_choice_uses_native_capture_defaults_independently_of_window_size() {
         use crate::generated::{
             LiveSource, default_request_liveStartextent, default_request_liveStartratecap,
         };
@@ -1694,17 +1683,9 @@ mod tests {
             let (mut app, mut capture) = start_app();
             app.workspace.select(FeatureId::Live);
             let handled = |message| crate::view::router::Message::Live(message);
-            let extent = match source {
-                LiveSource::Screen => default_request_liveStartextent().unwrap(),
-                LiveSource::VideoDevice => {
-                    app.model.window_width = 704;
-                    app.model.window_height = 519;
-                    VisualExtent {
-                        width: 704,
-                        height: 519,
-                    }
-                }
-            };
+            app.model.window_width = 7680;
+            app.model.window_height = 4320;
+            let extent = default_request_liveStartextent().unwrap();
             drop(app.on_workspace(handled(crate::view::live::Message::Source(source))));
             if source == LiveSource::VideoDevice {
                 let refresh = next_intent(
@@ -1885,16 +1866,17 @@ mod tests {
             live_product(&mut app, crate::view::image_viewer::ProductAction::Annotate);
             assert_eq!(app.workspace.active(), FeatureId::Live);
             assert!(capture.try_recv().is_err());
-            assert_live_upscale(
-                &mut app,
-                &mut capture,
-                state.frame.clone(),
-                state.document.clone(),
-            );
+            assert!(!app.model.upscale_start_available());
             let camera = live_image(&state, 12, false);
             let current = live_surface(&camera, 2);
             app.present_native_frame(current.frame.unwrap());
             let _camera_read = encode_live_draw(&mut app, current, Placement::Contain);
+            assert_live_upscale(
+                &mut app,
+                &mut capture,
+                camera.frame.clone(),
+                camera.document.clone(),
+            );
             let expected = current.annotation_request(&camera.frame);
             live_product(&mut app, crate::view::image_viewer::ProductAction::Annotate);
             let open = next_intent(&mut capture, ApplicationIntentEndpoint::AnnotationOpen);

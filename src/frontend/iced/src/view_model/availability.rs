@@ -402,8 +402,6 @@ impl ApplicationModel {
                         || self.live_video_available(&live.videodevicepath))
             })
             && !self.native_settings_unsettled()
-            && (source == crate::generated::LiveSource::Screen
-                || (self.window_width != 0 && self.window_height != 0))
             && self
                 .live_snapshot
                 .as_ref()
@@ -443,11 +441,10 @@ impl ApplicationModel {
         self.live_stop_available()
             && !self.has_pending(ApplicationIntentEndpoint::LiveStart)
             && !self.live_crop_changing()
-            && self.live_snapshot.as_ref().is_some_and(|snapshot| {
-                snapshot.running
-                    && snapshot.capture.source == crate::generated::LiveSource::Screen
-                    && snapshot.capture.mode == mode
-            })
+            && self
+                .live_snapshot
+                .as_ref()
+                .is_some_and(|snapshot| snapshot.running && snapshot.capture.mode == mode)
     }
 
     pub(crate) fn live_undo_available(&self) -> bool {
@@ -458,16 +455,14 @@ impl ApplicationModel {
                 .is_some_and(|state| state.capture.previouscrop.is_some())
     }
 
-    pub(crate) fn live_cancel_available(&self, selected: crate::generated::LiveSource) -> bool {
-        use crate::generated::{LiveCaptureMode, LiveSource};
+    pub(crate) fn live_cancel_available(&self) -> bool {
+        use crate::generated::LiveCaptureMode;
         self.live_stop_available()
             && !self.has_pending(ApplicationIntentEndpoint::LiveCancelCropEdit)
             && !self.workflow.cancelling_live_crop
-            && ((self.has_pending(ApplicationIntentEndpoint::LiveStart)
-                && selected == LiveSource::Screen)
+            && (self.has_pending(ApplicationIntentEndpoint::LiveStart)
                 || self.live_snapshot.as_ref().is_some_and(|snapshot| {
                     snapshot.running
-                        && snapshot.capture.source == LiveSource::Screen
                         && (snapshot.capture.mode != LiveCaptureMode::Processing
                             || self.live_crop_changing())
                 }))

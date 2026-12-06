@@ -38,6 +38,7 @@ public:
   if (plane_) throw std::logic_error("Live data plane is already active");
   media::LiveDataPlaneConfig config{};
   config.source = request.source;
+  config.preferred_crop = request.preferred_crop;
   config.screen_bus_address = configuration_.screen_bus_address;
   config.output_capacity = {settings_.maximum_width, settings_.maximum_height};
   if (request.source == LiveSource::VideoDevice && !capture::video_device_node(request.video_device_path, configuration_.video_device_directory))

@@ -13,6 +13,8 @@
 #include <string_view>
 #include <type_traits>
 #include <tuple>
+#include <unordered_set>
+#include <unordered_map>
 #include <utility>
 #include <variant>
 #include <vector>
@@ -219,9 +221,74 @@ template <class Request>
                                                                              : artifacts.source == ModelSelectionSource::Custom && artifacts.input != ModelArtifactInputKind::None;
  return valid_model_selection_draft(artifacts, compatible);
 }
+namespace live = backend::media::live;
+[[nodiscard]] bool valid_live_policy(const live::LiveDetectionPolicy& policy) {
+ if (frameworks::reflection::validate_reflected_fields(policy)) return false;
+ std::unordered_map<std::uint64_t, std::unordered_set<std::string_view>> classes;
+ for (const auto& entry : policy.classes)
+  if (!entry.key.valid() || !classes[entry.key.catalog].insert(entry.key.name.value).second) return false;
+ std::unordered_set<std::uint32_t> rules, layers;
+ const auto within_sample = [](const backend::imaging::VisualRegion area, const live::LiveSpatialBinding& binding) {
+  if (area.x < binding.sampled.x || area.y < binding.sampled.y) return false;
+  const backend::imaging::VisualRegion local{area.x - binding.sampled.x, area.y - binding.sampled.y, area.width, area.height};
+  return binding.valid() && local.fits_within({binding.sampled.width, binding.sampled.height});
+ };
+ for (const auto& entry : policy.regions) {
+  if (!entry.id.value || !rules.insert(entry.id.value).second || !within_sample(entry.area, entry.binding) ||
+      (entry.target ? !entry.target->valid() : entry.kind == live::LiveRuleKind::Allowed)) return false;
+ }
+ for (const auto& layer : policy.layers) {
+  if (!layer.id.value || !layers.insert(layer.id.value).second || !layer.recipe.valid() || (layer.target && !layer.target->valid())) return false;
+  if (layer.binding && !layer.binding->valid()) return false;
+  if (layer.domain && (!layer.binding || !within_sample(*layer.domain, *layer.binding))) return false;
+  for (const auto& seed : layer.recipe.seeds)
+   if (!layer.binding || seed.x >= layer.binding->sampled.width || seed.y >= layer.binding->sampled.height) return false;
+ }
+ return true;
+}
+template <class Sequence, class Edit>
+bool apply_ordered_edit(Sequence& entries, const Edit& edit, std::size_t capacity) {
+ using live::LiveListOperation;
+ const auto index = edit.index;
+ if (edit.value.has_value() != (edit.operation == LiveListOperation::Insert || edit.operation == LiveListOperation::Replace)) return false;
+ switch (edit.operation) {
+  case LiveListOperation::Insert:
+   if (index > entries.size() || entries.size() == capacity) return false;
+   entries.insert(entries.begin() + index, *edit.value);
+   break;
+  case LiveListOperation::Replace:
+   if (index >= entries.size()) return false;
+   if constexpr (requires { edit.value->id; }) { if (entries[index].id != edit.value->id) return false; }
+   if constexpr (requires { edit.value->key; }) { if (entries[index].key != edit.value->key) return false; }
+   entries[index] = *edit.value;
+   break;
+  case LiveListOperation::Remove:
+   if (index >= entries.size()) return false;
+   entries.erase(entries.begin() + index);
+   break;
+  case LiveListOperation::Move: {
+   const auto to = edit.destination;
+   if (index >= entries.size() || to >= entries.size()) return false;
+   auto first = entries.begin() + std::min(index, to), last = entries.begin() + std::max(index, to) + 1;
+   std::rotate(first, index < to ? first + 1 : last - 1, last);
+   break;
+  }
+  case LiveListOperation::Reset: entries.clear(); break;
+  default: return false;
+ }
+ return true;
+}
+[[nodiscard]] bool valid_live_settings(const LiveViewState& live_settings) noexcept {
+ try {
+  const auto& samples = live_settings.samples;
+  return live_settings.capture_crop.valid() && samples.custom.valid() && !samples.destination.empty() &&
+         samples.destination.find('\0') == std::string::npos && samples.bin_override.find('\0') == std::string::npos &&
+         valid_live_policy(live_settings.policy) && live_settings_fit_persistence(live_settings);
+ } catch (...) { return false; }
+}
 [[nodiscard]] bool valid_settings(const GuiSettingsState& state) noexcept {
  return !mmltk::frameworks::reflection::validate_reflected_fields(state).has_value() && valid_train(state.workflows.train) && valid_validate(state.workflows.validate) &&
-        valid_predict(state.workflows.predict) && valid_source(state.workflows.annotate.source) && state.workflows.explore.min_instances <= state.workflows.explore.max_instances &&
+        valid_predict(state.workflows.predict) && valid_live_settings(state.workflows.live) && valid_source(state.workflows.annotate.source) && state.workflows.explore.min_instances <= state.workflows.explore.max_instances &&
         state.workflows.explore.min_compiled_index <= state.workflows.explore.max_compiled_index && valid_annotation_model_selection(model_artifacts(state.workflows.annotate)) &&
         valid_model_selection_relations(state);
 }
@@ -301,6 +368,28 @@ std::expected<void, SettingsMutationError> apply_gui_settings_values(GuiSettings
  if (validate && !valid_settings(candidate)) return std::unexpected(SettingsMutationError::CrossFieldViolation);
  state = std::move(candidate);
  return {};
+}
+bool apply_live_policy_edit(live::LiveDetectionPolicy& installed, const live::LivePolicyMutation& mutation) {
+ auto candidate = installed;
+ const bool applied = std::visit([&]<class Edit>(const Edit& edit) {
+  if constexpr (std::same_as<Edit, live::LiveClassEdit>) return apply_ordered_edit(candidate.classes, edit, backend::data::catalog::kClassCatalogCapacity);
+  else if constexpr (std::same_as<Edit, live::LiveRegionEdit>) return apply_ordered_edit(candidate.regions, edit, live::kLiveRegionCapacity);
+  else if constexpr (std::same_as<Edit, live::LiveLayerEdit>) return apply_ordered_edit(candidate.layers, edit, live::kLiveLayerCapacity);
+  else if constexpr (std::same_as<Edit, live::LiveSeedEdit>) {
+   const auto layer = std::ranges::find(candidate.layers, edit.layer, &live::LiveAssistLayer::id);
+   return layer != candidate.layers.end() && apply_ordered_edit(layer->recipe.seeds, edit, backend::imaging::kAssistSeedCapacity);
+  } else if constexpr (std::same_as<Edit, live::LiveGainEdit>) { candidate.gain = edit.gain; return true; }
+  else { static_assert(std::same_as<Edit, live::LivePolicyReset>); candidate = {}; return true; }
+ }, mutation);
+ if (!applied || !valid_live_policy(candidate) || !frameworks::serialization::measure(candidate, kLiveSettingsPersistenceLimits)) return false;
+ installed = std::move(candidate);
+ return true;
+}
+LiveSaveSelection live_save_selection(const GuiSettingsState& settings, backend::imaging::VisualExtent crop) {
+ const auto& samples = settings.workflows.live.samples;
+ const bool explicit_bin = !samples.bin_override.empty();
+ auto source = explicit_bin ? ExploreSourceFact{ExploreDatasetSource::Custom, samples.bin_override, true} : resolve_explore_source(settings);
+ return {samples, std::move(source), explicit_bin, crop};
 }
 bool gui_settings_valid(const GuiSettingsState& state) noexcept { return valid_settings(state); }
 std::filesystem::path resolve_validation_source(const GuiSettingsState& state) {

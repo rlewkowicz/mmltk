@@ -29,7 +29,7 @@ mutation remains with the owner.
 | Dataset exploration, preview products, and filtered dataset export | Exploration system |
 | Editable annotation documents and editing history | Annotation system |
 | Upscale work and derived image products | Upscale system |
-| Live capture, processing, and image products | Live system |
+| Live capture, inference policy, sample collection, and image products | Live system |
 | Foreground source routing, workspace admission, and graphics connection lifetime | Presentation system |
 | Navigation, drafts, modal visibility, scroll, selection, and typed event reduction | Rust presentation model and the component owning each UI fact |
 | Widgets, view transforms, styling, image metadata interpretation, and retained redraw images | Owning Rust/Iced components |
@@ -111,7 +111,18 @@ For continuous monitor capture at a known cadence, Live targets a usable GPU
 frame within one source period of production. Raw frames provide the preview
 until an enabled model publishes a result. Each analyzed image retains the exact
 source pixels paired with its detections.
-Editing a monitor region previews the whole screen and pauses inference while
+Screen and camera capture start with a centered crop editor at the saved size,
+bounded by the source and receiver. Live keeps capture mode, sampled region and
+training image dimensions independent. Dataset supplies the selected compiled
+artifact’s validated image geometry. Live resolves the save size and resize
+policy from those facts, the sampled region and explicit user choices.
+Settings persists ordered class, region and assist preferences. Live owns the
+effective policy and gesture previews. Class rules retain catalog meaning,
+and spatial recipes apply only to their admitted capture mapping. Shared
+imaging defines color, edge and connected-selection meaning for Live and
+Annotation. Original confidence and clean source pixels remain available
+alongside assisted decisions. Annotation owns reviewed edits and their history.
+Editing a capture region previews the full source and pauses inference while
 retaining the model. Applying or cancelling resumes crop-local products on
 the same capture session. Stopping Live preserves the last processed image and
 its paired annotations for editing and upscaling. Readers retain their images

@@ -1,4 +1,5 @@
 mod crop_editor;
+mod performance;
 pub(crate) mod video_devices;
 pub use crop_editor::Edit as CropEdit;
 
@@ -153,9 +154,7 @@ impl Component {
         }
         crop_editor::Editor::sync(
             &mut self.editor,
-            capture.filter(|capture| {
-                capture.source == LiveSource::Screen && capture.mode == LiveCaptureMode::Editing
-            }),
+            capture.filter(|capture| capture.mode == LiveCaptureMode::Editing),
         );
     }
 
@@ -194,7 +193,7 @@ impl Component {
             _ if model.live_crop_changing() => "Updating capture region…",
             Some(state) => match state.capture.mode {
                 LiveCaptureMode::Selecting => "Selecting monitor…",
-                LiveCaptureMode::WaitingForSource => "Waiting for monitor frames…",
+                LiveCaptureMode::WaitingForSource => "Waiting for capture frames…",
                 LiveCaptureMode::Editing => "Editing capture region",
                 LiveCaptureMode::Processing => "Capturing",
                 LiveCaptureMode::Failed => "Capture failed",
@@ -409,10 +408,20 @@ impl Component {
                         }),
                         status_text(match self.source {
                             LiveSource::Screen => "Select a monitor at Start".to_owned(),
-                            LiveSource::VideoDevice => format!(
-                                "Requested viewport · {} × {}",
-                                model.window_width, model.window_height
-                            ),
+                            LiveSource::VideoDevice => model
+                                .live_snapshot
+                                .as_ref()
+                                .filter(
+                                    |state| state.running && state.capture.sourceextent.width > 0
+                                )
+                                .map_or_else(
+                                    || "Capture resolution · native default".to_owned(),
+                                    |state| format!(
+                                        "Capture resolution · {} × {}",
+                                        state.capture.sourceextent.width,
+                                        state.capture.sourceextent.height
+                                    )
+                                ),
                         }),
                         crate::view::shared::identified(
                             "live.analysis.enabled",
@@ -463,7 +472,7 @@ impl Component {
         });
         let picker =
             preview.and_then(|(surface, capture)| Some((surface, capture, self.editor.as_ref()?)));
-        let picker_workspace = model.live_picker_workspace(self.source);
+        let picker_workspace = model.live_picker_workspace();
         let workspace = if picker_workspace {
             let aspect = settings.draft.as_ref().map_or(
                 crate::generated::WorkspaceAspectRatio::Widescreen,
@@ -528,7 +537,6 @@ impl Component {
             );
         }
         if let Some(capture) = capture
-            && capture.source == LiveSource::Screen
             && capture.mode == LiveCaptureMode::Processing
             && !crop_pending
         {
@@ -551,17 +559,14 @@ impl Component {
                     .spacing(8),
                 );
         }
-        if model.live_cancel_available(self.source) || crop_pending {
-            workspace = workspace.push(
-                container(
-                    button("Cancel").on_press_maybe(
-                        model
-                            .live_cancel_available(self.source)
-                            .then_some(Message::CancelCrop),
-                    ),
-                )
-                .id("live.crop.cancel"),
-            );
+        if model.live_cancel_available() || crop_pending {
+            workspace =
+                workspace.push(
+                    container(button("Cancel").on_press_maybe(
+                        model.live_cancel_available().then_some(Message::CancelCrop),
+                    ))
+                    .id("live.crop.cancel"),
+                );
         }
         workspace = workspace.push(image);
         if !picker_workspace {
@@ -592,12 +597,17 @@ impl Component {
             workspace.into(),
             advanced,
             Some(
-                crate::view::workflow::gpu::view(
-                    crate::generated::FeatureId::Live,
-                    model,
-                    settings,
-                )
-                .map(Message::Gpu),
+                column![
+                    crate::view::workflow::gpu::view(
+                        crate::generated::FeatureId::Live,
+                        model,
+                        settings,
+                    )
+                    .map(Message::Gpu),
+                    performance::view(model.live_snapshot.as_ref()),
+                ]
+                .spacing(crate::view::workflow::SECTION_SPACING)
+                .into(),
             ),
         )
         // CLEANUP-IGNORE: This match crosses the completed shared compositor call and the independent page reducer signature.
@@ -779,6 +789,7 @@ mod tests {
         skeletons: bool,
         uncertainty: bool,
         gpu: bool,
+        ttd: bool,
         camera: bool,
         refresh: bool,
     }
@@ -797,6 +808,7 @@ mod tests {
             self.skeletons |= id == Some(&widget::Id::from("live.keypoints"));
             self.uncertainty |= id == Some(&widget::Id::from("live.uncertainty"));
             self.gpu |= id == Some(&widget::Id::from("live.card.gpu"));
+            self.ttd |= id == Some(&widget::Id::from("live.card.ttd"));
             self.camera |= id == Some(&widget::Id::from(video_devices::device_id("/dev/video7")));
             self.refresh |= id == Some(&widget::Id::from("live.video.refresh"));
         }
@@ -919,7 +931,7 @@ mod tests {
             original
         );
         let controls = tree.visit(component.view(&model, &settings, None, 1280.0), false);
-        assert!(controls.camera && controls.gpu && controls.refresh);
+        assert!(controls.camera && controls.gpu && controls.refresh && controls.ttd);
         let select = || Message::VideoDevice("/dev/video7".into());
         model.live_snapshot.as_mut().unwrap().running = true;
         assert!(
@@ -1104,10 +1116,7 @@ mod tests {
             let pending = model
                 .begin_intent(ApplicationIntentEndpoint::LiveStart)
                 .unwrap();
-            tree.assert_workspace(
-                component.view(&model, &settings, None, 1280.0),
-                source == LiveSource::Screen,
-            );
+            tree.assert_workspace(component.view(&model, &settings, None, 1280.0), true);
             let stopped = model.live_snapshot.clone().unwrap();
             model.reduce_reply(
                 pending,

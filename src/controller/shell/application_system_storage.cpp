@@ -105,7 +105,7 @@ ApplicationSystemStorage::ApplicationSystemStorage(ApplicationSystemConfiguratio
  annotation_ = std::make_unique<AnnotationSystem>(configuration.output_visual, make_native_annotation_runtime_factory(configuration.output_visual), borrow_exact,
   browser::ApplicationEventPublisher<&ApplicationSystems::annotation>(events_, continuity_, source_changed), diagnostics);
  live_ = std::make_unique<LiveSystem>(configuration.base_visual, make_native_live_runtime,
-  browser::ApplicationEventPublisher<&ApplicationSystems::live>(events_, continuity_, source_changed), diagnostics, settings_.get(), model_.get(), std::move(configuration.live));
+  browser::ApplicationEventPublisher<&ApplicationSystems::live>(events_, continuity_, source_changed), diagnostics, settings_.get(), model_.get(), std::move(configuration.live), dataset_.get());
  systems_.settings = settings_.get();
  systems_.file_dialog = file_dialog_.get();
  systems_.dataset = dataset_.get();

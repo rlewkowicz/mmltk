@@ -1,5 +1,6 @@
 #pragma once
 #include "analysis_frame.h"
+#include "live_performance.h"
 #include "src/backend/media/live/live_session_controller.h"
 #include "src/frameworks/gpu/cuda/device_execution.h"
 #include <condition_variable>
@@ -10,7 +11,7 @@
 namespace mmltk::backend::media::live {
 class LiveAnalyzerWorker final {
 public:
- LiveAnalyzerWorker(const LiveDataPlaneConfig&, std::function<void()> changed, gpu::CudaDeviceOwner);
+ LiveAnalyzerWorker(const LiveDataPlaneConfig&, std::function<void()> changed, gpu::CudaDeviceOwner, LivePerformanceTracker* performance = nullptr);
  ~LiveAnalyzerWorker();
  void replace(LiveAnalysisProviderFactory, std::shared_ptr<LiveCudaReleaseStatus>);
  bool reject(std::uint64_t generation, std::string error);
@@ -28,6 +29,7 @@ private:
  const LiveDataPlaneConfig& config_;
  std::function<void()> changed_;
  gpu::CudaDeviceOwner device_;
+ LivePerformanceTracker* performance_;
  mutable std::mutex mutex_;
  std::condition_variable_any work_;
  std::stop_source installation_;

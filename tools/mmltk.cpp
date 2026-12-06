@@ -1240,7 +1240,7 @@ class Wrapper {
   }
  }
  static void execution_policy(Args& args) {
-  append(args, {"--cap-add", "SYS_NICE", "--cap-add", "IPC_LOCK", "--ulimit", "memlock=-1:-1", "--ulimit", "nice=40:40"});
+  append(args, {"--cap-add", "SYS_NICE", "--cap-add", "IPC_LOCK", "--ulimit", "memlock=-1:-1", "--ulimit", "nice=40:40", "--ulimit", "rtprio=10:10"});
   struct stat info{};
   if (!stat("/dev/gdrdrv", &info) && S_ISCHR(info.st_mode)) append(args, {"--device", "/dev/gdrdrv"});
  }

@@ -423,7 +423,7 @@ struct PipeWireStream::Impl {
   const auto* header = static_cast<const spa_meta_header*>(spa_buffer_find_meta_data(&spa, SPA_META_Header, sizeof(spa_meta_header)));
   if (header && (header->flags & SPA_META_HEADER_FLAG_CORRUPTED)) return skipped("corrupted header");
   frame.neutral = header && (header->flags & SPA_META_HEADER_FLAG_GAP);
-  if (header && header->pts > 0) frame.capture_ns = static_cast<std::uint64_t>(header->pts);
+  if (header && header->pts > 0) frame.produced_ns = frame.capture_ns = static_cast<std::uint64_t>(header->pts);
   auto& g = frame.geometry;
   g.buffer_width = raw.size.width;
   g.buffer_height = raw.size.height;

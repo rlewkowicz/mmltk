@@ -22,6 +22,7 @@ namespace mmltk::backend::media::live {
 struct LiveDataPlaneConfig final {
  LiveSource source = LiveSource::Screen;
  VisualExtent output_capacity{};
+ VisualExtent preferred_crop = kDefaultLiveCrop;
  std::string screen_bus_address;
  mmltk::backend::media::capture::CaptureConfig capture{};
  mmltk::frameworks::gpu::ResourceOwnerWorkerCapability resource_worker{};

@@ -30,7 +30,7 @@ LiveMediaDataPlane::Impl::Processing::Processing(Impl& run, LivePhysicalCudaCont
       owner(run),
       capacity(size),
       cuda(context),
-      ingress(camera, size, ingress_capacity(run.config_, editing), cuda, screen_transfer),
+      ingress(camera, size, ingress_capacity(run.config_, editing), cuda, screen_transfer, &run.performance_),
       raw_cache(editing ? 0 : run.config_.raw_history_slots, cuda, [&run] { run.wake(); }),
       manual_overlay(!editing ? std::make_unique<LiveManualOverlayWorker>(
                                  run.manual_document_, run.config_.manual_overlay_slots, size.width, size.height, run.config_.maximum_manual_instances, run.config_.manual_overlay_uploads, cuda)
@@ -86,7 +86,7 @@ LiveMediaDataPlane::Impl::PhysicalResources::PhysicalResources(Impl& run, const 
     : owner(run),
       commands(config.resource_worker),
       cuda(commands.binding(), {.device = config.capture.cuda_device_index, .context = &run, .record_failure = &Impl::RecordCudaFailure}, config.device_api),
-      region(config.output_capacity) {
+      region(config.output_capacity, config.source, config.preferred_crop) {
  retired.reserve(config.composite_slots);
 }
 LiveMediaDataPlane::Impl::PhysicalResources::~PhysicalResources() {
@@ -125,7 +125,6 @@ capture::CaptureSessionStartResult LiveMediaDataPlane::Impl::PhysicalResources::
  camera = std::make_unique<capture::CaptureSession>(config.capture);
  camera->set_state_listener([this] { owner.wake(); });
  camera->set_filled_frame_listener([this] { owner.wake(); });
- if (auto status = activate({{config.capture.width, config.capture.height}, {}}); !status.ok()) return {capture::CaptureSessionStartPhase::NoCustody, std::move(status), {}};
  auto result = camera->start();
  identity = result.identity;
  return result;
@@ -174,6 +173,7 @@ capture::Status LiveMediaDataPlane::Impl::PhysicalResources::activate(LiveOutput
    return status;
   }
  }
+ if (withdrawn.stop_requested()) return {capture::StatusCode::kNotReady, "Live crop change was superseded"};
  deactivate();
  if (candidate) {
   collect_retired();
@@ -312,8 +312,8 @@ bool LiveMediaDataPlane::Impl::Processing::drain() {
  owner.deliver(std::move(raw_delivery));
  return progressed;
 }
-void LiveMediaDataPlane::Impl::PhysicalResources::screen_step() {
- if (screen->stopping()) {
+void LiveMediaDataPlane::Impl::PhysicalResources::capture_step() {
+ if (screen && screen->stopping()) {
   close_admission();
   return;
  }
@@ -334,16 +334,23 @@ void LiveMediaDataPlane::Impl::PhysicalResources::screen_step() {
  }
  // Edits reacquire the actual retained input, even on a stationary monitor.
  // While PipeWire is replacing a rejected offer, wait for its next buffer.
- auto lease = screen->acquire(command ? 0 : last_input);
- const bool authorized = region.facts().mode == LiveCaptureMode::Selecting && screen->authorized();
+ auto lease = screen ? screen->acquire(command ? 0 : last_input) : capture::ScreenFrameLease{};
+ const bool authorized = screen && region.facts().mode == LiveCaptureMode::Selecting && screen->authorized();
  if (authorized) region.authorize();
  auto next = region;
- const bool geometry_changed = lease && next.observe(lease.frame().geometry);
+ bool geometry_changed = false;
+ if (screen) {
+  geometry_changed = lease && next.observe(lease.frame().geometry);
+ } else {
+  if (!camera->snapshot_stats().running) return;
+  const auto format = camera->snapshot_format();
+  geometry_changed = next.observe(identity, {format.width, format.height});
+ }
  bool retry_geometry = false, prepared_output = false;
  auto status = command ? next.edit(*command) : capture::Status{};
  if (next.facts() != region.facts()) {
-  if (!lease) return;
-  auto prepared = activate(next.output(), &lease.frame(), command && !geometry_changed && current, withdrawn);
+  if (screen && !lease) return;
+  auto prepared = activate(next.output(), lease ? &lease.frame() : nullptr, command && !geometry_changed && current, withdrawn);
   prepared_output = prepared.ok();
   if (!prepared.ok()) {
    next = region;
@@ -355,14 +362,14 @@ void LiveMediaDataPlane::Impl::PhysicalResources::screen_step() {
  if (authorized || geometry_changed || command) {
   common::logging::observe("live", spdlog::level::debug, [&](auto& log) {
    const auto& f = region.facts();
-   log.debug("Live screen session={} coordinates={} editing={} source={}x{} crop=({},{}) {}x{} command_accepted={}", f.identity.session, f.identity.generation, f.mode == LiveCaptureMode::Editing,
+   log.debug("Live capture session={} coordinates={} editing={} source={}x{} crop=({},{}) {}x{} command_accepted={}", f.identity.session, f.identity.generation, f.mode == LiveCaptureMode::Editing,
     f.source_extent.width, f.source_extent.height, f.committed.x, f.committed.y, f.committed.width, f.committed.height, command && status.ok());
   });
   {
    std::lock_guard lock(owner.lifecycle_);
-   if (owner.stop_requested_ || !owner.first_failure_.ok() || screen->stopping()) return;
+   if (owner.stop_requested_ || !owner.first_failure_.ok() || (screen && screen->stopping())) return;
    owner.facts_ = region.facts();
-   owner.facts_.cadence = screen->rates();
+   owner.facts_.cadence = screen ? screen->rates() : camera->snapshot_format().cadence;
    if (command) {
     owner.pending_edit_->result = std::move(status);
     owner.pending_edit_ = nullptr;
@@ -371,6 +378,7 @@ void LiveMediaDataPlane::Impl::PhysicalResources::screen_step() {
   owner.wake_condition_.notify_all();
   owner.publish_revision();
  }
+ if (!screen) return;
  // Reconfiguration may outlive the input borrowed to establish its geometry.
  // Prefer the latest compatible buffer; a stationary monitor keeps its retained
  // image so an edit can still produce pixels without another desktop update.
@@ -403,6 +411,11 @@ void LiveMediaDataPlane::Impl::PhysicalResources::screen_step() {
  if (current->ingress.ingest_screen(std::move(lease), *transfer, region.output(), {identity.session, frame})) {
   next_frame = frame;
   last_input = sequence;
+  if (sequence > last_sampled_screen) {
+   screen_dropped += sequence - last_sampled_screen - 1;
+   last_sampled_screen = sequence;
+   owner.performance_.capture_dropped(screen_dropped);
+  }
  }
 }
 void LiveMediaDataPlane::Impl::PhysicalResources::drain() {
@@ -427,14 +440,18 @@ void LiveMediaDataPlane::Impl::PhysicalResources::drain() {
  if (changed) owner.publish_revision();
  if (screen) {
   if (current) current->ingress.complete_screen(*transfer);
-  screen_step();
+ }
+ capture_step();
+ if (camera) {
+  const auto stats = camera->snapshot_stats();
+  owner.performance_.capture_dropped(stats.replaced_filled_frames + stats.active_occupancy_drops);
  }
  if (current) {
   if (camera) {
    current->ingress.complete_camera();
    // Leave time for ready slots and control even if the producer recycles
    // camera buffers as quickly as this worker returns them.
-   for (std::uint32_t i = 0; i < owner.config_.capture.v4l2_buffer_count && current->ingress.ingest_camera(); ++i) {}
+   for (std::uint32_t i = 0; i < owner.config_.capture.v4l2_buffer_count && current->ingress.ingest_camera(region.output()); ++i) {}
   }
   current->drain();
  }

@@ -1,0 +1,106 @@
+#pragma once
+#include <algorithm>
+#include <cstddef>
+#include <cstdint>
+#include <optional>
+#include <variant>
+#include <vector>
+#include "live_capture_geometry.h"
+#include "live_display_settings.h"
+#include "src/backend/data/catalog/class_catalog.h"
+#include "src/backend/imaging/image_assist_settings.h"
+#include "src/frameworks/reflection/reflected_declarations.h"
+
+namespace mmltk::backend::media::live {
+struct LiveClassKey final {
+ // Identity of the named class/joint meaning, independent of frame or model generation.
+ std::uint64_t catalog{};
+ data::catalog::ClassName name{};
+ [[nodiscard]] bool valid() const noexcept { return catalog != 0 && name.valid(); }
+ bool operator==(const LiveClassKey&) const = default;
+};
+struct LiveRuleId final {
+ std::uint32_t value{};
+ bool operator==(const LiveRuleId&) const = default;
+};
+struct LiveLayerId final {
+ std::uint32_t value{};
+ bool operator==(const LiveLayerId&) const = default;
+};
+struct LiveClassOverride final {
+ LiveClassKey key{};
+ MMLTK_FINITE MMLTK_MINIMUM(float, 0) MMLTK_MAXIMUM(float, 1) float threshold = kDefaultLiveConfidence;
+ bool operator==(const LiveClassOverride&) const = default;
+};
+enum class LiveRuleKind : std::uint8_t { Allowed, Background };
+struct LivePolicyRegion final {
+ LiveRuleId id{};
+ LiveRuleKind kind = LiveRuleKind::Allowed;
+ bool enabled = true;
+ // An allowed region requires a class. A background region may designate all classes.
+ std::optional<LiveClassKey> target{};
+ LiveSpatialBinding binding{};
+ imaging::VisualRegion area{};  // Source coordinates
+ bool operator==(const LivePolicyRegion&) const = default;
+};
+struct LiveAssistLayer final {
+ LiveLayerId id{};
+ bool enabled = true;
+ std::optional<LiveClassKey> target{};
+ std::optional<LiveSpatialBinding> binding{};
+ std::optional<imaging::VisualRegion> domain{};  // Source coordinates, absent for the full image
+ imaging::AssistPolarity polarity = imaging::AssistPolarity::Amplify;
+ bool inverted = false;
+ MMLTK_FINITE MMLTK_MINIMUM(float, 0) MMLTK_MAXIMUM(float, 1) float strength = 1;
+ imaging::ImageAssistRecipe recipe{};  // Seeds are local to the sampled crop.
+ bool operator==(const LiveAssistLayer&) const = default;
+};
+inline constexpr std::size_t kLiveRegionCapacity = 64, kLiveLayerCapacity = 16;
+struct LiveDetectionPolicy final {
+ MMLTK_FINITE MMLTK_MINIMUM(float, 0) MMLTK_MAXIMUM(float, 8) float gain = 2;
+ MMLTK_MAX_ITEMS(data::catalog::kClassCatalogCapacity) std::vector<LiveClassOverride> classes{};
+ MMLTK_MAX_ITEMS(kLiveRegionCapacity) std::vector<LivePolicyRegion> regions{};
+ MMLTK_MAX_ITEMS(kLiveLayerCapacity) std::vector<LiveAssistLayer> layers{};
+ bool operator==(const LiveDetectionPolicy&) const = default;
+};
+// Positions refer to the expected policy revision. Moves specify the final index.
+enum class LiveListOperation : std::uint8_t { Insert, Replace, Remove, Move, Reset };
+struct LiveOrderedEdit {
+ LiveListOperation operation = LiveListOperation::Insert;
+ std::uint16_t index{}, destination{};
+};
+struct LiveClassEdit final : LiveOrderedEdit { std::optional<LiveClassOverride> value{}; };
+struct LiveRegionEdit final : LiveOrderedEdit { std::optional<LivePolicyRegion> value{}; };
+struct LiveLayerEdit final : LiveOrderedEdit { std::optional<LiveAssistLayer> value{}; };
+struct LiveSeedEdit final : LiveOrderedEdit {
+ LiveLayerId layer{};
+ std::optional<imaging::AssistSeed> value{};
+};
+struct LiveGainEdit final { float gain = 2; };
+struct LivePolicyReset final {};
+using LivePolicyMutation = std::variant<LiveClassEdit, LiveRegionEdit, LiveLayerEdit, LiveSeedEdit, LiveGainEdit, LivePolicyReset>;
+enum class LiveEditDelivery : std::uint8_t { Preview, Commit, Cancel };
+struct LivePolicyEdit final {
+ std::uint64_t version{};
+ LiveEditDelivery delivery = LiveEditDelivery::Commit;
+ LivePolicyMutation mutation{};
+};
+MMLTK_REFLECT_FIELDS(LiveClassKey)
+MMLTK_REFLECT_FIELDS(LiveRuleId)
+MMLTK_REFLECT_FIELDS(LiveLayerId)
+MMLTK_REFLECT_FIELDS(LiveClassOverride)
+MMLTK_REFLECT_ENUM(LiveRuleKind)
+MMLTK_REFLECT_FIELDS(LivePolicyRegion)
+MMLTK_REFLECT_FIELDS(LiveAssistLayer)
+MMLTK_REFLECT_FIELDS(LiveDetectionPolicy)
+MMLTK_REFLECT_ENUM(LiveListOperation)
+MMLTK_REFLECT_FIELDS(LiveOrderedEdit)
+MMLTK_REFLECT_FIELDS(LiveClassEdit)
+MMLTK_REFLECT_FIELDS(LiveRegionEdit)
+MMLTK_REFLECT_FIELDS(LiveLayerEdit)
+MMLTK_REFLECT_FIELDS(LiveSeedEdit)
+MMLTK_REFLECT_FIELDS(LiveGainEdit)
+MMLTK_REFLECT_FIELDS(LivePolicyReset)
+MMLTK_REFLECT_ENUM(LiveEditDelivery)
+MMLTK_REFLECT_FIELDS(LivePolicyEdit)
+}  // namespace mmltk::backend::media::live

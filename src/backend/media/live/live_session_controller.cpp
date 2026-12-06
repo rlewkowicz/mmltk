@@ -54,7 +54,9 @@ void LiveMediaDataPlane::set_admitted_run_terminal_listener(const LiveAdmittedRu
 void LiveMediaDataPlane::publish_manual_overlay(ManualOverlayDocumentSnapshot snapshot) { impl_->publish_manual_overlay(std::move(snapshot)); }
 void LiveMediaDataPlane::clear_manual_overlay(const std::uint32_t width, const std::uint32_t height) { impl_->clear_manual_overlay(width, height); }
 LiveDataPlaneConfig LiveMediaDataPlane::Impl::Validate(LiveDataPlaneConfig config) {
+ if (!config.preferred_crop.valid()) throw std::invalid_argument("Live capture crop dimensions must be positive");
  if (config.source == LiveSource::Screen && !config.output_capacity.valid()) throw std::invalid_argument("Live Screen requires a receiver capacity");
+ if (config.source == LiveSource::VideoDevice && !config.output_capacity.valid()) config.output_capacity = {config.capture.width, config.capture.height};
  if (!config.resource_worker.valid() || config.capture.cuda_device_index < 0 || config.ingress_slots == 0U || config.raw_history_slots == 0U || config.analysis_slots == 0U ||
      config.composite_slots == 0U || config.manual_overlay_slots == 0U || config.maximum_manual_instances == 0U || !config.manual_overlay_uploads.valid())
   throw std::invalid_argument("Live data plane requires a worker, device, and fixed storage");
@@ -62,11 +64,13 @@ LiveDataPlaneConfig LiveMediaDataPlane::Impl::Validate(LiveDataPlaneConfig confi
   config.capture.execution = gpu::resolve_device_execution(
    config.capture.cuda_device_index, mmltk::common::system::NumaTopology::Capture(), mmltk::common::system::bound_memory_node(mmltk::common::system::capture_memory_policy()));
  if (config.capture.execution->device != config.capture.cuda_device_index) throw std::invalid_argument("Live placement device mismatch");
+ if (config.source == LiveSource::VideoDevice)
+  config.capture.pipeline_cpus = mmltk::common::system::performance_core_cpus(mmltk::common::system::NumaTopology::Capture(), config.capture.execution->placement.cpus);
  return config;
 }
 LiveMediaDataPlane::Impl::Impl(LiveDataPlaneConfig config)
     : config_(Validate(std::move(config))),
-      analyzer_(config_, [this] { publish_revision(); }, {.device = config_.capture.cuda_device_index, .context = this, .record_failure = &Impl::RecordCudaFailure}),
+      analyzer_(config_, [this] { publish_revision(); }, {.device = config_.capture.cuda_device_index, .context = this, .record_failure = &Impl::RecordCudaFailure}, &performance_),
       output_callbacks_(config_.composite_slots, this, &Impl::WakeOutputCallback) {}
 LiveMediaDataPlane::Impl::~Impl() {
  static_cast<void>(stop());
@@ -88,7 +92,7 @@ capture::Status LiveMediaDataPlane::Impl::edit(LiveCropCommand command, std::sto
  // Construct before taking lifecycle_: an already withdrawn token calls back inline.
  std::stop_callback cancellation(withdrawn, [this] { wake(); });
  std::unique_lock lock(lifecycle_);
- if (config_.source != LiveSource::Screen || phase_ != PhysicalPhase::Running || stop_requested_) return {capture::StatusCode::kNotRunning, "Live screen capture is unavailable"};
+ if (phase_ != PhysicalPhase::Running || stop_requested_) return {capture::StatusCode::kNotRunning, "Live capture is unavailable"};
  if (pending_edit_) return {capture::StatusCode::kNotReady, "Live crop change is pending"};
  PendingEdit pending{std::move(command), withdrawn, {}};
  pending_edit_ = &pending;
@@ -96,7 +100,7 @@ capture::Status LiveMediaDataPlane::Impl::edit(LiveCropCommand command, std::sto
  wake_condition_.notify_all();
  wake_condition_.wait(lock, [this, &pending] { return pending_edit_ != &pending || phase_ != PhysicalPhase::Running || stop_requested_; });
  if (pending_edit_ == &pending) pending_edit_ = nullptr;
- if (phase_ != PhysicalPhase::Running || stop_requested_) return first_failure_.ok() ? capture::Status{capture::StatusCode::kNotRunning, "Live screen capture stopped"} : first_failure_;
+ if (phase_ != PhysicalPhase::Running || stop_requested_) return first_failure_.ok() ? capture::Status{capture::StatusCode::kNotRunning, "Live capture stopped"} : first_failure_;
  return std::move(pending.result);
 }
 capture::CaptureSessionStartResult LiveMediaDataPlane::Impl::start(const LiveAnalysisProviderFactory provider_factory, std::stop_token stop) {
@@ -104,6 +108,7 @@ capture::CaptureSessionStartResult LiveMediaDataPlane::Impl::start(const LiveAna
  if (ingestion_thread_.joinable() || phase_ == PhysicalPhase::Starting || phase_ == PhysicalPhase::Running || phase_ == PhysicalPhase::Closing) {
   return {capture::CaptureSessionStartPhase::NoCustody, {capture::StatusCode::kAlreadyRunning, "Live physical data plane is already active"}, {}};
  }
+ performance_.reset();
  facts_ = LiveCaptureFacts::initial(config_.source);
  pending_provider_factory_ = provider_factory;
  completed_frames_.clear();
@@ -431,7 +436,9 @@ void LiveMediaDataPlane::Impl::run(const std::stop_token stop) noexcept {
  bool admission_closing = false;
  try {
   const auto& placement = config_.capture.execution->placement;
-  policy.emplace(mmltk::common::system::ExecutionPolicyRequest{placement.cpus, "live-ingress", 0, placement.numa_node, -10, false});
+  const bool camera = config_.source == LiveSource::VideoDevice;
+  policy.emplace(
+   mmltk::common::system::ExecutionPolicyRequest{camera ? config_.capture.pipeline_cpus : placement.cpus, "live-ingress", camera ? 1U : 0U, placement.numa_node, -10, false, camera ? 10 : 0});
   resources_.emplace(*this, config_);
   LiveAnalysisProviderFactory provider_factory;
   {

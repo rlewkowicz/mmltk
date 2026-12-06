@@ -2,6 +2,7 @@
 #include "src/frameworks/gpu/cuda/cuda_priority.h"
 #include "src/frameworks/gpu/cuda/cuda_error.h"
 #include <cuda_runtime_api.h>
+#include <linux/videodev2.h>
 #include <atomic>
 #include <cstddef>
 #include <cstdint>
@@ -21,14 +22,45 @@ void observe_screen_transfer(const LiveFrameId& frame, const char* stage, const 
  common::logging::observe("live", spdlog::level::trace,
   [&](auto& log) { log.trace(R"({{"event":"live.screen.transfer","session":{},"frame":{},"stage":"{}","code":{}}})", frame.session, frame.sequence, stage, static_cast<unsigned>(status.code)); });
 }
+video::VideoColorConversion camera_color(const capture::CaptureFormatInfo& format) {
+ video::VideoColorConversion conversion;
+ const auto colorspace =
+  format.colorspace ? format.colorspace : static_cast<std::uint32_t>(V4L2_MAP_COLORSPACE_DEFAULT(format.width <= 720 && format.height <= 576, format.width >= 1280 && format.height >= 720));
+ const auto encoding = format.ycbcr_encoding ? format.ycbcr_encoding : static_cast<std::uint32_t>(V4L2_MAP_YCBCR_ENC_DEFAULT(colorspace));
+ switch (encoding) {
+  case V4L2_YCBCR_ENC_601:
+  case V4L2_YCBCR_ENC_XV601:
+  case V4L2_YCBCR_ENC_SYCC: break;
+  case V4L2_YCBCR_ENC_709:
+  case V4L2_YCBCR_ENC_XV709:
+   conversion.kr = 0.2126F;
+   conversion.kb = 0.0722F;
+   break;
+  case V4L2_YCBCR_ENC_BT2020:
+   conversion.kr = 0.2627F;
+   conversion.kb = 0.0593F;
+   break;
+  case V4L2_YCBCR_ENC_SMPTE240M:
+   conversion.kr = 0.212F;
+   conversion.kb = 0.087F;
+   break;
+  default: throw std::runtime_error("unsupported camera YCbCr color matrix");
+ }
+ const auto quantization = format.quantization ? format.quantization : static_cast<std::uint32_t>(V4L2_MAP_QUANTIZATION_DEFAULT(false, colorspace, encoding));
+ conversion.full_range = quantization == V4L2_QUANTIZATION_FULL_RANGE;
+ return conversion;
+}
 }  // namespace
-LiveVideoIngress::LiveVideoIngress(capture::CaptureSession* camera, VisualExtent capacity, const std::uint32_t count, LivePhysicalCudaContext cuda, ScreenFrameTransfer* screen_transfer)
-    : capacity_(capacity), cuda_(std::move(cuda)), camera_(camera), slots_(count ? std::make_shared_for_overwrite<DeviceSlot[]>(count) : nullptr), slot_count_(count) {
+LiveVideoIngress::LiveVideoIngress(
+ capture::CaptureSession* camera, VisualExtent capacity, const std::uint32_t count, LivePhysicalCudaContext cuda, ScreenFrameTransfer* screen_transfer, LivePerformanceTracker* performance)
+    : capacity_(capacity), cuda_(std::move(cuda)), camera_(camera), performance_(performance), slots_(count ? std::make_shared_for_overwrite<DeviceSlot[]>(count) : nullptr), slot_count_(count) {
  if (count == 0U || !cuda_.valid() || bool(camera) == bool(screen_transfer)) throw std::invalid_argument("Live ingress requires fixed slots and a CUDA owner");
  try {
   auto scope = cuda_.scope();
   if (!scope) throw std::runtime_error("enter Live ingress CUDA scope");
   const auto allocating = !camera && common::logging::enabled(spdlog::level::trace) ? system::steady_clock_now_ns() : 0;
+  const bool nv12 = camera && camera->snapshot_format().pixel_format == V4L2_PIX_FMT_NV12;
+  if (nv12) camera_color_ = camera_color(camera->snapshot_format());
   for (std::uint32_t index = 0; index < count; ++index) {
    DeviceSlot& slot = slots_[index];
    slot.completed = ready_signal_;
@@ -46,6 +78,16 @@ LiveVideoIngress::LiveVideoIngress(capture::CaptureSession* camera, VisualExtent
     if (scope.Record(handles.allocation.PromoteCandidate([](void* address) { return cudaFree(address); }).failure) != cudaSuccess) throw std::runtime_error("install Live ingress slot");
     slot.pixels = reinterpret_cast<CUdeviceptr>(handles.allocation.active());
     slot.published->allocation = slot.storage;
+    if (nv12) {
+     slot.staging = std::make_shared<LiveRetainedCudaStorage>(cuda_.device(), cuda_.release_status());
+     auto& staging = slot.staging->handles().allocation;
+     // Admit the chroma cell surrounding an odd crop origin or extent.
+     const auto aligned_width = (std::size_t{capacity.width} + 2) & ~std::size_t{1};
+     const auto aligned_height = (std::size_t{capacity.height} + 2) & ~std::size_t{1};
+     const auto prepared = staging.AllocateCandidate([&](void*& address) { return cudaMallocPitch(&address, &slot.staging_pitch, aligned_width, aligned_height + aligned_height / 2); });
+     if (scope.Allocation(prepared.failure) != cudaSuccess) throw std::runtime_error("allocate Live NV12 upload slot");
+     if (scope.Record(staging.PromoteCandidate([](void* address) { return cudaFree(address); }).failure) != cudaSuccess) throw std::runtime_error("install Live NV12 upload slot");
+    }
    } else {
     slot.pitch_bytes = (std::size_t(capacity.width) * 3 + 255) & ~std::size_t{255};
     try {
@@ -101,9 +143,11 @@ LiveVideoIngress::DeviceSlot* LiveVideoIngress::reserve() noexcept {
   auto& slot = slots_[i];
   if (slot.published.use_count() == 1 && transition_slot_state(slot.state, SlotState::Acquired, SlotState::Uploading)) return &slot;
  }
- return reserve_live_slot(slots_.get(), slot_count_, &latest_).slot;
+ const auto reserved = reserve_live_slot(slots_.get(), slot_count_, &latest_);
+ if (reserved.replaced && performance_) performance_->ingress_dropped();
+ return reserved.slot;
 }
-bool LiveVideoIngress::ingest_camera() {
+bool LiveVideoIngress::ingest_camera(LiveOutputGeometry output) {
  if (!running()) return false;
  capture::FilledCaptureSlotLease lease;
  const capture::Status status = camera_->try_take_filled(&lease);
@@ -113,20 +157,23 @@ bool LiveVideoIngress::ingest_camera() {
  }
  DeviceSlot* slot = reserve();
  if (slot == nullptr) {
+  if (performance_) performance_->ingress_dropped();
   const capture::Status returned = camera_->return_after_h2d(std::move(lease));
   if (!returned.ok()) publish_failure(returned);
   return true;
  }
- const auto region = lease.region();
- if (region.width > capacity_.width || region.height > capacity_.height) {
+ const auto region = output.capture.sampled;
+ const auto format = camera_->snapshot_format();
+ if (!region.fits_within({format.width, format.height}) || region.width > capacity_.width || region.height > capacity_.height || output.extent != VisualExtent{region.width, region.height} ||
+     output.capture.identity.session != lease.identity().session) {
   const auto returned = camera_->return_after_h2d(std::move(lease));
   publish_slot(*slot, SlotState::Free);
   publish_failure(returned.ok() ? capture::Status{capture::StatusCode::kUnsupported, "Live camera negotiated an extent larger than its receiver"} : returned);
   return false;
  }
  slot->metadata = DeviceFrameMetadata::Captured(lease);
- const auto format = camera_->snapshot_format();
- slot->metadata.capture = {LiveSource::VideoDevice, {lease.identity().session, lease.identity().generation}, {format.width, format.height}, {region.x, region.y, region.width, region.height}, false};
+ slot->metadata.region = {0, 0, region.width, region.height};
+ slot->metadata.capture = output.capture;
  slot->lease = std::move(lease);
  auto scope = cuda_.scope();
  if (!scope) {
@@ -135,13 +182,38 @@ bool LiveVideoIngress::ingest_camera() {
   publish_slot(*slot, SlotState::Free);
   return false;
  }
- const std::size_t row_bytes = static_cast<std::size_t>(slot->metadata.region.width) * 3U;
- const std::uint8_t* const source = slot->lease.data() + static_cast<std::size_t>(slot->metadata.region.y) * slot->lease.stride_bytes() + static_cast<std::size_t>(slot->metadata.region.x) * 3U;
- cudaError_t failure = scope.Record(
-  cudaMemcpy2DAsync(reinterpret_cast<void*>(slot->pixels), slot->pitch_bytes, source, slot->lease.stride_bytes(), row_bytes, slot->metadata.region.height, cudaMemcpyHostToDevice, slot->stream));
- if (failure == cudaSuccess) failure = scope.Record(cudaEventRecord(slot->ready, slot->stream));
+ cudaError_t failure = cudaSuccess;
  capture::Status capture_failure = capture::Status::Ok();
- if (failure == cudaSuccess) capture_failure = camera_->mark_h2d_completion_pending(slot->lease);
+ if (slot->staging) {
+  auto* staging = static_cast<std::uint8_t*>(slot->staging->handles().allocation.active());
+  auto conversion = camera_color_;
+  conversion.source_x = region.x & 1U;
+  conversion.source_y = region.y & 1U;
+  const auto width = (region.width + conversion.source_x + 1U) & ~1U;
+  const auto height = (region.height + conversion.source_y + 1U) & ~1U;
+  const auto x = region.x - conversion.source_x, y = region.y - conversion.source_y;
+  const auto pitch = slot->lease.stride_bytes();
+  const auto* source = slot->lease.data();
+  auto* chroma = staging + slot->staging_pitch * height;
+  if (region == VisualRegion{0, 0, format.width, format.height}) {
+   failure = scope.Record(cudaMemcpy2DAsync(staging, slot->staging_pitch, source, pitch, width, height + height / 2, cudaMemcpyHostToDevice, slot->stream));
+  } else {
+   failure = scope.Record(cudaMemcpy2DAsync(staging, slot->staging_pitch, source + std::size_t{y} * pitch + x, pitch, width, height, cudaMemcpyHostToDevice, slot->stream));
+   if (failure == cudaSuccess)
+    failure = scope.Record(cudaMemcpy2DAsync(chroma, slot->staging_pitch, source + (std::size_t{format.height} + y / 2) * pitch + x, pitch, width, height / 2, cudaMemcpyHostToDevice, slot->stream));
+  }
+  conversion.planes[0] = {staging, slot->staging_pitch, 1, 0, 0, 8};
+  conversion.planes[1] = {chroma, slot->staging_pitch, 2, 0, 0, 8};
+  conversion.planes[2] = {chroma, slot->staging_pitch, 2, 1, 0, 8};
+  if (failure == cudaSuccess) failure = scope.Record(video::convert_video_bgr(conversion, region.width, region.height, reinterpret_cast<std::uint8_t*>(slot->pixels), slot->pitch_bytes, slot->stream));
+ } else {
+  const std::size_t row_bytes = static_cast<std::size_t>(region.width) * 3U;
+  const std::uint8_t* const source = slot->lease.data() + static_cast<std::size_t>(region.y) * slot->lease.stride_bytes() + static_cast<std::size_t>(region.x) * 3U;
+  failure = scope.Record(
+   cudaMemcpy2DAsync(reinterpret_cast<void*>(slot->pixels), slot->pitch_bytes, source, slot->lease.stride_bytes(), row_bytes, slot->metadata.region.height, cudaMemcpyHostToDevice, slot->stream));
+ }
+ if (failure == cudaSuccess && capture_failure.ok()) failure = scope.Record(cudaEventRecord(slot->ready, slot->stream));
+ if (failure == cudaSuccess && capture_failure.ok()) capture_failure = camera_->mark_h2d_completion_pending(slot->lease);
  if (failure == cudaSuccess && capture_failure.ok()) failure = scope.Record(cudaLaunchHostFunc(slot->stream, CompleteSlot, slot));
  if (failure != cudaSuccess || !capture_failure.ok()) {
   fail_upload(*slot, failure, std::move(capture_failure));
@@ -155,7 +227,14 @@ bool LiveVideoIngress::ingest_screen(capture::ScreenFrameLease lease, ScreenFram
  if (!slot) return false;
  const auto& source = lease.frame();
  const auto extent = output.extent;
- slot->metadata = {.frame = frame, .capture_identity = source.geometry.identity, .region = {0, 0, extent.width, extent.height}, .capture = output.capture, .captured_ns = source.capture_ns};
+ slot->metadata = {
+  .frame = frame,
+  .capture_identity = source.geometry.identity,
+  .region = {0, 0, extent.width, extent.height},
+  .capture = output.capture,
+  .captured_ns = source.capture_ns,
+  .produced_ns = source.produced_ns
+ };
  auto scope = cuda_.scope();
  if (!scope) {
   publish_slot(*slot, SlotState::Terminal);
@@ -204,7 +283,7 @@ void LiveVideoIngress::complete_screen(ScreenFrameTransfer& transfer) {
 void CUDART_CB LiveVideoIngress::CompleteSlot(void* context) noexcept {
  auto& slot = *static_cast<DeviceSlot*>(context);
  // The slot and its detached wake route survive unconfirmed callbacks.
- if (slot.screen_accepted_ns) slot.screen_callback_ns = system::steady_clock_now_ns();
+ slot.gpu_ready_ns = system::steady_clock_now_ns();
  if (transition_slot_state(slot.state, SlotState::Uploading, SlotState::Completing)) slot.completed->notify();
 }
 void LiveVideoIngress::complete_camera() {
@@ -224,21 +303,33 @@ void LiveVideoIngress::publish_ready(DeviceSlot& slot, const ScreenTransferTimin
  {
   std::lock_guard lock(publication_mutex_);
   if (!running_.load(std::memory_order_acquire) || slot.metadata.frame.sequence <= newest_sequence_) {
+   if (running_.load(std::memory_order_relaxed) && performance_) performance_->ingress_dropped();
    publish_slot(slot, SlotState::Free);
    return;
   }
   newest_sequence_ = slot.metadata.frame.sequence;
+  const auto previous = latest_.load(std::memory_order_acquire);
+  if (previous >= 0 && previous != static_cast<int>(slot.index) && claim_live_slot(slots_[previous].state, SlotState::Published)) {
+   if (performance_) performance_->ingress_dropped();
+   publish_slot(slots_[previous], SlotState::Free);
+  }
   publish_live_slot_state(slot.state, SlotState::Published);
   latest_.store(static_cast<int>(slot.index), std::memory_order_release);
   if (timing) published_ns = system::steady_clock_now_ns();
  }
+ const auto received_ns = slot.metadata.capture.source == LiveSource::VideoDevice ? slot.metadata.captured_ns : 0;
+ if (performance_) performance_->captured(slot.metadata.produced_ns, received_ns, slot.gpu_ready_ns);
+ common::logging::observe("live", spdlog::level::trace, [&](auto& log) {
+  log.trace(R"({{"event":"live.performance.capture","session":{},"frame":{},"produced_ns":{},"received_ns":{},"gpu_ready_ns":{}}})", slot.metadata.frame.session, slot.metadata.frame.sequence,
+   slot.metadata.produced_ns, received_ns, slot.gpu_ready_ns);
+ });
  if (timing)
   common::logging::observe("live", spdlog::level::trace, [&](auto& log) {
    log.trace(
     R"({{"event":"live.screen.gpu_ready","session":{},"frame":{},"accepted_ns":{},"callback_ns":{},"settling_ns":{},"settled_ns":{},"ready_ns":{},"import_begin":{},"image_begin":{},"image_created":{},"image_bound":{},"imported":{},"drawn":{},"mapped":{},"arrayed":{},"copied":{},"unmapped":{},"restored":{},"joined":{},"recorded":{},"cuda_ms":[{},{},{}],"slot":{},"slot_count":{}}})",
-    slot.metadata.frame.session, slot.metadata.frame.sequence, slot.screen_accepted_ns, slot.screen_callback_ns, timing->settling, timing->settled, published_ns, timing->import_begin,
-    timing->image_begin, timing->image_created, timing->image_bound, timing->imported, timing->drawn, timing->mapped, timing->arrayed, timing->copied, timing->unmapped, timing->restored,
-    timing->joined, timing->recorded, timing->cuda_ms[0], timing->cuda_ms[1], timing->cuda_ms[2], slot.index, slot_count_);
+    slot.metadata.frame.session, slot.metadata.frame.sequence, slot.screen_accepted_ns, slot.gpu_ready_ns, timing->settling, timing->settled, published_ns, timing->import_begin, timing->image_begin,
+    timing->image_created, timing->image_bound, timing->imported, timing->drawn, timing->mapped, timing->arrayed, timing->copied, timing->unmapped, timing->restored, timing->joined, timing->recorded,
+    timing->cuda_ms[0], timing->cuda_ms[1], timing->cuda_ms[2], slot.index, slot_count_);
   });
  ready_signal_->notify();
 }

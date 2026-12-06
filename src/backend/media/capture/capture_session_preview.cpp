@@ -62,7 +62,7 @@ CaptureSession::Impl::CaptureReadyResult CaptureSession::Impl::WaitForCaptureRea
  }
  return (camera & (POLLIN | POLLPRI)) != 0 ? CaptureReadyResult::kFrameReady : CaptureReadyResult::kCameraError;
 }
-CaptureSession::Impl::DequeueResult CaptureSession::Impl::TryDequeueBuffer(v4l2_buffer* const output, Status* const error) {
+CaptureSession::Impl::DequeueResult CaptureSession::Impl::TryDequeueBuffer(v4l2_buffer* const output, Status* const error, std::uint64_t& received_ns) {
  if (output == nullptr) {
   if (error != nullptr) *error = MakeStatus(StatusCode::kInvalidArgument, "capture dequeue output is null");
   return DequeueResult::kCameraError;
@@ -78,6 +78,7 @@ CaptureSession::Impl::DequeueResult CaptureSession::Impl::TryDequeueBuffer(v4l2_
   frames_dropped_.fetch_add(1U, std::memory_order_relaxed);
   return DequeueResult::kCameraError;
  }
+ received_ns = NowNs();
  dequeued_v4l2_buffers_.fetch_add(1U, std::memory_order_relaxed);
  bytes_captured_.fetch_add(output->bytesused, std::memory_order_relaxed);
  UpdateSequenceStats(output->sequence);
@@ -117,10 +118,11 @@ CaptureSession::Impl::CaptureLoopResult CaptureSession::Impl::CaptureLoop() {
    return {.kind = CaptureStopKind::kCameraError, .status = MakeStatus(StatusCode::kInternalError, last_error()), .teardown = CaptureTeardownDisposition::kNoStreamOrDeviceLost};
   v4l2_buffer buffer{};
   Status error = Status::Ok();
-  const DequeueResult dequeued = TryDequeueBuffer(&buffer, &error);
+  std::uint64_t received_ns{};
+  const DequeueResult dequeued = TryDequeueBuffer(&buffer, &error, received_ns);
   if (dequeued == DequeueResult::kNotReady) continue;
   if (dequeued == DequeueResult::kCameraError) return {.kind = CaptureStopKind::kCameraError, .status = std::move(error), .teardown = CaptureTeardownDisposition::kNoStreamOrDeviceLost};
-  const Status handled = HandleDequeuedBuffer(buffer);
+  const Status handled = HandleDequeuedBuffer(buffer, received_ns);
   if (!handled.ok())
    return {
     .kind = camera_fault_.load(std::memory_order_acquire) ? CaptureStopKind::kCameraError : CaptureStopKind::kOwnerFailure,
@@ -129,7 +131,7 @@ CaptureSession::Impl::CaptureLoopResult CaptureSession::Impl::CaptureLoop() {
    };
  }
 }
-Status CaptureSession::Impl::HandleDequeuedBuffer(const v4l2_buffer& buffer) {
+Status CaptureSession::Impl::HandleDequeuedBuffer(const v4l2_buffer& buffer, const std::uint64_t received_ns) {
  const auto index = ResolveHostSlotIndex(buffer);
  if (!index.has_value()) {
   const Status failure = MakeStatus(StatusCode::kInternalError, "unable to match dequeued USERPTR buffer");
@@ -155,9 +157,22 @@ Status CaptureSession::Impl::HandleDequeuedBuffer(const v4l2_buffer& buffer) {
   frames_dropped_.fetch_add(1U, std::memory_order_relaxed);
   return QueueV4l2Buffer(*index, true);
  }
+ if ((buffer.flags & V4L2_BUF_FLAG_ERROR) != 0 || buffer.bytesused > size_image_) {
+  frames_dropped_.fetch_add(1U, std::memory_order_relaxed);
+  return QueueV4l2Buffer(*index, true);
+ }
  const bool short_frame = valid < size_image_;
  if (short_frame) {
   short_frames_.fetch_add(1U, std::memory_order_relaxed);
+  if (published_pixel_format_.load(std::memory_order_acquire) == V4L2_PIX_FMT_NV12) {
+   const auto width = published_width_.load(std::memory_order_acquire);
+   const auto height = published_height_.load(std::memory_order_acquire);
+   const auto required = bytes_per_line_ * (height + height / 2 - 1) + width;
+   if (valid < required) {
+    frames_dropped_.fetch_add(1U, std::memory_order_relaxed);
+    return QueueV4l2Buffer(*index, true);
+   }
+  }
   ZeroFillShortFrame(slot, valid);
  }
  std::unique_lock lock(filled_mutex_);
@@ -187,7 +202,17 @@ Status CaptureSession::Impl::HandleDequeuedBuffer(const v4l2_buffer& buffer) {
   }
  }
  slot.sequence = next_frame_id_++;
- slot.capture_ns = NowNs();
+ slot.capture_ns = received_ns;
+ slot.produced_ns = 0;
+ if ((buffer.flags & V4L2_BUF_FLAG_TIMESTAMP_MASK) == V4L2_BUF_FLAG_TIMESTAMP_MONOTONIC && buffer.timestamp.tv_sec >= 0 && buffer.timestamp.tv_usec >= 0 && buffer.timestamp.tv_usec < 1'000'000) {
+  const auto seconds = static_cast<std::uint64_t>(buffer.timestamp.tv_sec);
+  // Reject missing, future, or unrepresentable timestamps rather than inventing
+  // a capture duration from the time userspace happened to dequeue the frame.
+  if (seconds <= slot.capture_ns / 1'000'000'000ULL) {
+   const auto stamp = seconds * 1'000'000'000ULL + static_cast<std::uint64_t>(buffer.timestamp.tv_usec) * 1000;
+   if (stamp && stamp <= slot.capture_ns) slot.produced_ns = stamp;
+  }
+ }
  slot.short_frame = short_frame;
  slot.region = CaptureRegion{.width = published_width_.load(std::memory_order_acquire), .height = published_height_.load(std::memory_order_acquire)};
  slot.phase.store(CaptureSlotPhaseValue(CaptureSlotPhase::kReplaceableFilled), std::memory_order_release);
@@ -262,7 +287,7 @@ Status CaptureSession::Impl::try_take_filled(FilledCaptureSlotLease* const outpu
   return MakeStatus(StatusCode::kNotReady, "filled capture slot was replaced");
  replaceable_filled_index_ = -1;
  *output = CaptureSession::MakeFilledSlotLease(active_identity(), slot.slot_index, slot.sequence, static_cast<const std::uint8_t*>(slot.capture_buffer.data), size_image_, bytes_per_line_,
-  kBgr3V4l2PixelFormat, slot.region, slot.capture_ns, slot.short_frame);
+  published_pixel_format_.load(std::memory_order_acquire), slot.region, slot.capture_ns, slot.short_frame, slot.produced_ns);
  h2d_frames_admitted_.fetch_add(1U, std::memory_order_relaxed);
  return Status::Ok();
 }

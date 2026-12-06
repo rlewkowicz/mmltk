@@ -91,7 +91,8 @@ target_include_directories(mmltk_controller_contracts PRIVATE
     ${CMAKE_SOURCE_DIR}/src
 )
 target_link_libraries(mmltk_controller_contracts
-    PUBLIC mmltk::backend::media::declarations
+    PUBLIC mmltk::backend::imaging::primitives
+        mmltk::backend::media::declarations
         mmltk::backend::data::catalog
         mmltk::backend::data
         mmltk::controller::application_boundary
@@ -100,7 +101,6 @@ target_link_libraries(mmltk_controller_contracts
         mmltk::common::types
         mmltk::frameworks::reflection
     PRIVATE
-        mmltk::backend::imaging::primitives
         mmltk::common::io
         mmltk::common::logging
         mmltk::frameworks::serialization

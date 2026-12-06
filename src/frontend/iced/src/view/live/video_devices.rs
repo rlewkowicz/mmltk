@@ -39,7 +39,7 @@ pub(super) fn view<'a>(
                 VideoDeviceAvailability::NotCapture => Some("No capture input"),
                 VideoDeviceAvailability::MultiplanarOnly => Some("Requires multi-plane capture"),
                 VideoDeviceAvailability::NoStreaming => Some("Streaming unavailable"),
-                VideoDeviceAvailability::NoBgr3 => Some("BGR3 capture unavailable"),
+                VideoDeviceAvailability::NoSupportedFormat => Some("NV12 or BGR capture required"),
                 VideoDeviceAvailability::PermissionDenied => Some("Permission denied"),
                 VideoDeviceAvailability::Unavailable => Some("Unavailable"),
             };
@@ -52,7 +52,7 @@ pub(super) fn view<'a>(
                 label.push_str(" · ");
                 label.push_str(reason);
             }
-            let enabled = editable && !refreshing && !chosen && reason.is_none();
+            let enabled = editable && !refreshing && reason.is_none();
             let choice = checkbox(chosen).label(label).on_toggle_maybe(
                 enabled.then_some(move |_| Message::VideoDevice(device.path.clone())),
             );

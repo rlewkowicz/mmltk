@@ -39,7 +39,7 @@ void set_scheduler(int policy, int priority) {
  sched_param parameter{};
  parameter.sched_priority = priority;
  const int error = ::pthread_setschedparam(::pthread_self(), policy, &parameter);
- if (error) throw std::system_error(error, std::generic_category(), "required normal worker scheduler denied");
+ if (error) throw std::system_error(error, std::generic_category(), "required worker scheduler denied");
 }
 void capture_affinity(std::vector<unsigned long>& mask) {
  if (::sched_getaffinity(0, mask.size() * sizeof(unsigned long), reinterpret_cast<cpu_set_t*>(mask.data())) != 0) throw std::system_error(errno, std::generic_category(), "capture thread affinity");
@@ -79,6 +79,7 @@ struct PreparedExecutionPolicy::Impl {
        previous_memory(capture_memory_policy()),
        observed_memory(previous_memory) {
   if (request.target_nice < -20 || request.target_nice > -10) throw std::invalid_argument("boundary worker nice priority must be -10 or better");
+  if (request.realtime_priority < 0 || request.realtime_priority > ::sched_get_priority_max(SCHED_RR)) throw std::invalid_argument("invalid real-time worker priority");
   constexpr auto word_bits = sizeof(unsigned long) * 8U;
   if (!request.cpu_affinity.empty()) {
    const auto cpu = request.cpu_affinity[request.worker_index % request.cpu_affinity.size()];
@@ -124,13 +125,15 @@ void PreparedExecutionPolicy::Apply() {
    capture_memory_policy(state.observed_memory);
    if (bound_memory_node(state.observed_memory) != request.numa_node) throw std::runtime_error("worker NUMA policy verification failed");
   }
-  set_scheduler(SCHED_OTHER, 0);
+  const int requested_scheduler = request.realtime_priority ? SCHED_RR : SCHED_OTHER;
+  set_scheduler(requested_scheduler, request.realtime_priority);
   const auto target = std::min(state.previous_nice, request.target_nice);
   set_nice(target);
   if (request.storage_worker) set_io(IOPRIO_PRIO_VALUE(IOPRIO_CLASS_BE, 0));
   int scheduler = 0, priority = 0;
   capture_scheduler(scheduler, priority);
-  if (get_current_nice_value() != target || scheduler != SCHED_OTHER || (request.storage_worker && current_io() != IOPRIO_PRIO_VALUE(IOPRIO_CLASS_BE, 0)))
+  if (get_current_nice_value() != target || scheduler != requested_scheduler || priority != request.realtime_priority ||
+      (request.storage_worker && current_io() != IOPRIO_PRIO_VALUE(IOPRIO_CLASS_BE, 0)))
    throw std::runtime_error("required worker execution policy verification failed");
  } catch (...) {
   const auto error = std::current_exception();
@@ -141,6 +144,9 @@ void PreparedExecutionPolicy::Apply() {
 void PreparedExecutionPolicy::Restore() {
  auto& state = *impl_;
  if (!state.active) return;
+ int scheduler = 0, priority = 0;
+ capture_scheduler(scheduler, priority);
+ if (scheduler != state.previous_scheduler || priority != state.previous_priority) set_scheduler(state.previous_scheduler, state.previous_priority);
  capture_affinity(state.observed_affinity);
  if (state.observed_affinity != state.previous_affinity) {
   set_affinity(state.previous_affinity);
@@ -149,9 +155,6 @@ void PreparedExecutionPolicy::Restore() {
  }
  capture_memory_policy(state.observed_memory);
  if (state.observed_memory.mode != state.previous_memory.mode || state.observed_memory.mask != state.previous_memory.mask) restore_memory_policy(state.previous_memory);
- int scheduler = 0, priority = 0;
- capture_scheduler(scheduler, priority);
- if (scheduler != state.previous_scheduler || priority != state.previous_priority) set_scheduler(state.previous_scheduler, state.previous_priority);
  set_nice(state.previous_nice);
  if (current_io() != state.previous_io) set_io(state.previous_io);
  std::array<char, 16> name{};

@@ -1,5 +1,10 @@
 #include "src/controller/subsystems/system/dataset_system.h"
 #include <atomic>
+#include <cerrno>
+#include <fcntl.h>
+#include <system_error>
+#include "src/backend/data/compiled/compiled_file_utils.h"
+#include "src/common/io/file_memory.h"
 #include <limits>
 #include <stdexcept>
 #include <utility>
@@ -168,6 +173,18 @@ contracts::ArtifactUiState DatasetSystem::Stop() noexcept {
 void DatasetSystem::Shutdown() noexcept {
  static_cast<void>(Stop());
  run_.StopAndJoin();
+}
+std::optional<CompiledImageGeometry> DatasetSystem::ReadImageGeometry(const std::filesystem::path& path) const {
+ if (path.empty()) return {};
+ common::io::FileHandle file(::open(path.c_str(), O_RDONLY | O_CLOEXEC | O_NONBLOCK));
+ if (file.get() < 0) {
+  const int error = errno;
+  if (error == ENOENT || error == ENOTDIR) return {};
+  throw std::system_error(error, std::generic_category(), "open compiled dataset " + path.string());
+ }
+ const auto header = backend::data::read_compiled_header(file);
+ (void)backend::data::validate_compiled_file_sections(header, file.size());
+ return CompiledImageGeometry{{header.image_width, header.image_height}, header.resize_mode};
 }
 contracts::ArtifactInspection DatasetSystem::Inspect(
  std::array<std::filesystem::path, contracts::kArtifactSplitCapacity> paths, std::string preset, const std::uint32_t resolution, const std::stop_token stop) {

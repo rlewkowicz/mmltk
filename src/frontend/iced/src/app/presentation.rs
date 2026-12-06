@@ -685,9 +685,7 @@ impl App {
         if self.workspace.active() == FeatureId::Live
             && (self.model.requested_upscale.is_some()
                 || self.model.foreground_visual() != Some(PresentationSourceKind::Live))
-            && self
-                .model
-                .live_picker_workspace(self.workspace.live_source())
+            && self.model.live_picker_workspace()
         {
             self.abandon_viewer();
         }

@@ -18,12 +18,16 @@
 #include <condition_variable>
 #include "src/controller/subsystems/live/live_analysis_configuration.h"
 #include "src/backend/models/rfdetr/core/class_artifact.h"
+#include "src/backend/data/tests/test_fixture.h"
+#include "src/backend/data/compiled/compiled_file_layout.h"
+#include "src/controller/subsystems/system/dataset_system.h"
 #include "src/controller/subsystems/system/model_system.h"
 #include "src/controller/services/settings/settings_system.h"
 #include "src/controller/services/settings/settings_store.h"
 #include "src/controller/contracts/default_state.h"
 #include "src/test_support/filesystem_test_utils.hpp"
 #include <catch2/catch_test_macros.hpp>
+#include <catch2/matchers/catch_matchers.hpp>
 #include <catch2/generators/catch_generators.hpp>
 #include <mutex>
 #include <chrono>
@@ -37,6 +41,7 @@
 #include <new>
 #include <stdexcept>
 #include <stop_token>
+#include <thread>
 #include <utility>
 #include <variant>
 namespace {
@@ -206,6 +211,7 @@ struct ControlledLiveCapture final {
  bool result = true;
  std::function<void()> after_capture;
  std::string started_path;
+ VisualExtent started_crop{};
  std::function<void(std::shared_ptr<const LiveAnalysisConfiguration>, std::stop_token)> on_start;
  std::function<void(std::shared_ptr<const LiveAnalysisConfiguration>)> on_replace;
  std::function<void(LiveCaptureFacts&)> observe_capture;
@@ -259,6 +265,7 @@ public:
  void OpenCapture(const LiveCaptureStart& request, std::shared_ptr<const LiveAnalysisConfiguration> configuration, std::stop_token stop) override {
   CameraTestAlgorithm::OpenCapture(request, configuration, stop);
   state_->started_path = request.video_device_path;
+  state_->started_crop = request.preferred_crop;
   if (state_->on_start) state_->on_start(std::move(configuration), stop);
  }
  void SetOutputAvailableSink(std::function<void()> wake) override {
@@ -318,8 +325,7 @@ TEST_CASE("Video inventory refresh coalesces on the capture query worker and rep
  } query{camera->api()};
  std::promise<LiveVideoDevicesChanged> connected, removed;
  LiveSystem live{kDevice, fixture_live_factory(std::make_shared<FakeImageBackend>(), {}), [&](LiveSystem::event_type event) {
-  if (auto* change = std::get_if<LiveVideoDevicesChanged>(&event))
-   (change->inventory.devices.empty() ? removed : connected).set_value(std::move(*change));
+  if (auto* change = std::get_if<LiveVideoDevicesChanged>(&event)) (change->inventory.devices.empty() ? removed : connected).set_value(std::move(*change));
  }, {}, nullptr, nullptr, {.video_device_directory = directory.path(), .capture_api = {&query, Query::Invoke}}};
  const testsupport::ScopedTestCleanup release([&] { query.entered.Release(); });
  const auto admitted = live.RefreshVideoDevices();
@@ -379,6 +385,7 @@ TEST_CASE("Live installs its own selection during capture and cancels partial st
  draft.workflows.live.request.onnx_path = original;
  draft.workflows.live.request.device_id = 1;
  draft.workflows.live.video_device_path = "/dev/video23";
+ draft.workflows.live.capture_crop = {240, 190};
  draft.workflows.live.engine = backend::models::rfdetr::InferenceArtifactKind::Onnx;
  const services::SettingsLocation location{(root.path() / "settings.json").string()};
  REQUIRE(services::SettingsStore::save(location.value(), draft, 1).succeeded());
@@ -437,12 +444,10 @@ TEST_CASE("Live installs its own selection during capture and cancels partial st
  std::atomic_int numa_node{-2};
  std::promise<LiveFailed> unplugged;
  auto factory = fixture_live_factory(backend, [state] { return std::make_unique<ControlledLiveAlgorithm>(state); }, 2);
- LiveSystem live{
-  launch, [&](auto device, const auto& config, auto revisions) {
-   numa_node = device.numa_node;
-   return factory(device, config, std::move(revisions));
-  },
-  [&](LiveSystem::event_type event) {
+ LiveSystem live{launch, [&](auto device, const auto& config, auto revisions) {
+  numa_node = device.numa_node;
+  return factory(device, config, std::move(revisions));
+ }, [&](LiveSystem::event_type event) {
   if (const auto* failure = std::get_if<LiveFailed>(&event)) {
    failed = true;
    if (failure->detail == "open /dev/video72: device disconnected") unplugged.set_value(*failure);
@@ -452,8 +457,21 @@ TEST_CASE("Live installs its own selection during capture and cancels partial st
    if (!first_capture_change) first_capture_change = change->snapshot;
   }
   events.Advance();
- }, {}, &settings, &model
- };
+ }, {}, &settings, &model};
+ const auto policy_version = settings.live_policy_candidate().version;
+ const media::LivePolicyEdit preview{policy_version, media::LiveEditDelivery::Preview, media::LiveGainEdit{3}};
+ const auto previewed = live.EditPolicy(preview);
+ CHECK(previewed.policy_revision != 0);
+ const auto effective = live.EffectivePolicy();
+ CHECK(effective.edit_revision == previewed.policy_revision);
+ CHECK(effective.settings_version == policy_version);
+ CHECK(effective.policy.gain == 3);
+ CHECK(settings.live_policy_candidate().policy.gain == 2);
+ CHECK(live.EditPolicy({policy_version, media::LiveEditDelivery::Cancel, {}}).policy_revision > previewed.policy_revision);
+ CHECK(live.EffectivePolicy().policy.gain == 2);
+ (void)live.EditPolicy({policy_version, media::LiveEditDelivery::Commit, preview.mutation});
+ CHECK(live.EffectivePolicy().policy.gain == 3);
+ CHECK_THROWS_AS(live.EditPolicy(preview), contracts::BusyError);
  const auto start = [&] {
   entered = false;
   start_camera_frame(live, *state, {7, 3});
@@ -475,6 +493,7 @@ TEST_CASE("Live installs its own selection during capture and cancels partial st
  CHECK(state->applied_rate.load() == backend::media::capture::SourceRate{30, 1});
  CHECK(state->rate_sets == 1);
  CHECK(state->started_path == "/dev/video23");
+ CHECK(state->started_crop == VisualExtent{240, 190});
  CHECK(live.BorrowFrame().plane(0).device() == 1);
  CHECK(numa_node == -1);
  {
@@ -649,6 +668,117 @@ TEST_CASE("Live installs its own selection during capture and cancels partial st
  CHECK(latest.task == ModelTask::Keypoints);
  live.Shutdown();
 }
+TEST_CASE("Live reads one effective policy across preview persistence and invalidation", "[controller][live][settings]") {
+ testsupport::ScopedTempDir root{"live-effective-policy"};
+ testsupport::TestGate notifying{"Settings installed during Live policy commit"};
+ std::atomic_bool pause_notification = false;
+ LiveSystem* receiver = nullptr;
+ SettingsSystem settings{[&](SettingsSystem::event_type) {
+  if (receiver) receiver->SettingsChanged();
+  if (pause_notification.exchange(false)) notifying.receipt().ArriveAndWait();
+ }};
+ REQUIRE(settings.Load(services::SettingsLocation{(root.path() / "settings.json").string()}).applied());
+ LiveSystem live{kDevice, fixture_live_factory(std::make_shared<FakeImageBackend>(), {}), {}, {}, &settings};
+ receiver = &live;
+ const auto base = settings.live_policy_candidate();
+ REQUIRE(base.policy.gain == 2);
+ const auto preview = live.EditPolicy({base.version, media::LiveEditDelivery::Preview, media::LiveGainEdit{3}});
+ std::promise<LivePolicyRead> initial_read, installed_read;
+ std::atomic_bool mixed = false;
+ std::jthread reader{[&](std::stop_token stopped) {
+  initial_read.set_value(live.EffectivePolicy());
+  bool installed_seen = false;
+  while (!stopped.stop_requested()) {
+   auto read = live.EffectivePolicy();
+   if (read.policy.gain != 3 || read.edit_revision < preview.policy_revision ||
+       (read.settings_version == base.version && read.edit_revision != preview.policy_revision)) mixed = true;
+   if (!installed_seen && read.settings_version != base.version) {
+    installed_read.set_value(std::move(read));
+    installed_seen = true;
+   }
+  }
+ }};
+ const auto before = testsupport::await_test_promise(initial_read, "effective preview");
+ REQUIRE(before.policy.gain == 3);
+ REQUIRE(before.settings_version == base.version);
+ REQUIRE(before.edit_revision == preview.policy_revision);
+ pause_notification = true;
+ auto commit = std::async(std::launch::async, [&] { return live.EditPolicy({base.version, media::LiveEditDelivery::Commit, media::LiveGainEdit{3}}); });
+ {
+  testsupport::AwaitedTestGate held{notifying, 2s};
+  const auto during = testsupport::await_test_promise(installed_read, "read while commit notification is held");
+  CHECK(during.settings_version == settings.live_policy_candidate().version);
+  CHECK(during.edit_revision == preview.policy_revision);
+  CHECK(during.policy.gain == 3);
+ }
+ const auto committed = testsupport::await_test_future(commit, "Live policy commit");
+ const auto after = live.EffectivePolicy();
+ reader.request_stop();
+ reader.join();
+ CHECK_FALSE(mixed);
+ REQUIRE(after.policy.gain == 3);
+ REQUIRE(after.settings_version > base.version);
+ REQUIRE(after.edit_revision == committed.policy_revision);
+ REQUIRE(after.edit_revision > preview.policy_revision);
+
+ const auto editing = live.EditPolicy({after.settings_version, media::LiveEditDelivery::Preview, media::LiveGainEdit{6}});
+ REQUIRE(live.EffectivePolicy().policy.gain == 6);
+ live.SetInputPeer(72);
+ const auto detached = live.EffectivePolicy();
+ CHECK(detached.settings_version == after.settings_version);
+ CHECK(detached.edit_revision > editing.policy_revision);
+ CHECK(detached.policy.gain == 3);
+ const auto last_preview = live.EditPolicy({after.settings_version, media::LiveEditDelivery::Preview, media::LiveGainEdit{5}});
+ const auto replacement = settings.CommitLivePolicy(after.settings_version, media::LiveGainEdit{1});
+ const auto changed = live.EffectivePolicy();
+ CHECK(changed.settings_version == replacement.version);
+ CHECK(changed.edit_revision == last_preview.policy_revision);
+ CHECK(changed.policy == replacement.policy);
+}
+TEST_CASE("Live save geometry resolves the selected bin and falls back independently of capture", "[controller][live][geometry]") {
+ namespace data = backend::data;
+ using backend::imaging::resample::ImageResizeMode;
+ testsupport::ScopedTempDir root{"live-save-geometry"};
+ SettingsSystem settings;
+ DatasetSystem dataset{settings, [] { return std::make_unique<ArtifactDatasetRuntime>(); }};
+ LiveSystem live{kDevice, fixture_live_factory(std::make_shared<FakeImageBackend>(), {}), {}, {}, nullptr, nullptr, {}, &dataset};
+ auto draft = contracts::default_gui_settings_state();
+ draft.workflows.train.request.train_compiled_path = root.path() / "missing.bin";
+ auto selection = contracts::live_save_selection(draft, {120, 87});
+ CHECK(live.ResolveSaveGeometry(selection).phase == LiveSaveGeometryPhase::Failed);
+ selection.format.size = media::LiveSaveSize::Capture;
+ auto resolved = live.ResolveSaveGeometry(selection);
+ CHECK(resolved.phase == LiveSaveGeometryPhase::Ready);
+ CHECK(resolved.extent == selection.crop);
+ CHECK(resolved.resize == backend::imaging::resample::ImageResizeMode::Letterbox);
+ selection.crop = {};
+ CHECK(live.ResolveSaveGeometry(selection).phase == LiveSaveGeometryPhase::Pending);
+ selection.format.size = media::LiveSaveSize::Custom;
+ selection.format.custom = {55, 99};
+ selection.format.resize = media::LiveResizePreference::Stretch;
+ resolved = live.ResolveSaveGeometry(selection);
+ CHECK(resolved.extent == selection.format.custom);
+ CHECK(resolved.resize == backend::imaging::resample::ImageResizeMode::Stretch);
+ const auto path = root.path() / "reference.bin";
+ const auto layout = data::compute_file_layout(1, 29 * 41 * 3 * sizeof(float));
+ const std::array<std::string, 1> names{"red"};
+ const auto header = data::make_file_header({1, 29, 41, 3, 0, layout.image_stride, ImageResizeMode::Stretch}, names, layout);
+ (void)data::testsupport::create_compiled_fixture_file(path, header);
+ draft.workflows.live.samples.bin_override = path.string();
+ selection = contracts::live_save_selection(draft, {120, 87});
+ resolved = live.ResolveSaveGeometry(selection);
+ CHECK(resolved.phase == LiveSaveGeometryPhase::Ready);
+ CHECK(resolved.explicit_bin);
+ CHECK(resolved.source.compiled_source == path.string());
+ CHECK(resolved.extent == VisualExtent{29, 41});
+ CHECK(resolved.bin_extent == resolved.extent);
+ CHECK(resolved.resize == ImageResizeMode::Stretch);
+ std::filesystem::resize_file(path, std::filesystem::file_size(path) - 1);
+ resolved = live.ResolveSaveGeometry(selection);
+ CHECK(resolved.phase == LiveSaveGeometryPhase::Failed);
+ CHECK_FALSE(resolved.detail.empty());
+ CHECK_FALSE(live.snapshot().running);
+}
 TEST_CASE("Live joins a started replacement before reporting incumbent GPU retirement failure") {
  const bool old_released = GENERATE(false, true);
  const bool replacement_released = GENERATE(false, true);
@@ -675,11 +805,12 @@ TEST_CASE("Live joins a started replacement before reporting incumbent GPU retir
  auto next = fixture_live_factory(backend, [=] { return std::make_unique<ControlledLiveAlgorithm>(replacement); }, 2);
  EventGate events;
  std::promise<LiveFailed> failure;
- LiveSystem live{kDevice, [&](auto device, const auto& config, auto revisions) { return (device.device == 0 ? incumbent : next)(device, config, std::move(revisions)); },
-  [&](LiveSystem::event_type event) {
-   if (auto* failed = std::get_if<LiveFailed>(&event)) failure.set_value(std::move(*failed));
-   events.Advance();
-  }, {}, &settings};
+ LiveSystem live{kDevice, [&](auto device, const auto& config, auto revisions) {
+  return (device.device == 0 ? incumbent : next)(device, config, std::move(revisions));
+ }, [&](LiveSystem::event_type event) {
+  if (auto* failed = std::get_if<LiveFailed>(&event)) failure.set_value(std::move(*failed));
+  events.Advance();
+ }, {}, &settings};
  start_camera_frame(live, *original, {7, 3});
  const auto first = await_frame(live, events, 1);
  stop_and_wait(live, events);
@@ -714,10 +845,9 @@ TEST_CASE("Live complete frames alternate native output slots without preparatio
  backend->pitch_padding_bytes = 17U;
  auto state = std::make_shared<ControlledLiveCapture>();
  EventGate events;
- LiveSystem live{
-  kDevice, fixture_live_factory(backend, [state] { return std::make_unique<ControlledLiveAlgorithm>(state); }, 2U),
-  [&](LiveSystem::event_type) { events.Advance(); }
- };
+ LiveSystem live{kDevice, fixture_live_factory(backend, [state] { return std::make_unique<ControlledLiveAlgorithm>(state); }, 2U), [&](LiveSystem::event_type) {
+  events.Advance();
+ }, {}, nullptr, nullptr, {.capture_width = 7U, .capture_height = 3U}};
  const auto check = [](const auto& read, const std::size_t value) {
   REQUIRE(read.valid());
   const auto plane = read.plane(0U).plane();
@@ -725,13 +855,22 @@ TEST_CASE("Live complete frames alternate native output slots without preparatio
    for (std::uint32_t x = 0U; x != plane.descriptor.row_bytes(); ++x)
     CHECK(*(reinterpret_cast<const std::uint8_t*>(plane.data) + y * plane.descriptor.pitch_bytes + x) == static_cast<std::uint8_t>(value * 31U + y * 7U + x));
  };
- static_cast<void>(live.Start({.source = LiveSource::VideoDevice, .extent = {7U, 3U}, .rate_cap = {240, 1}}));
+ CHECK_THROWS_WITH(live.Start({.source = LiveSource::VideoDevice, .extent = {7U, 0U}}), "Live camera width and height must both be positive");
+ CHECK_THROWS_WITH(live.Start({.source = LiveSource::VideoDevice, .extent = {7680U, 4320U}}), "Live camera size 7680x4320 exceeds capture capacity 1024x1024");
+ CHECK_THROWS_WITH(live.Start({.source = LiveSource::VideoDevice, .rate_cap = {60, 0}}), "Live frame-rate denominator must be positive");
+ VisualExtent requested{7U, 3U};
+ SECTION("Explicit camera dimensions") {}
+ SECTION("Native default camera dimensions") { requested = {}; }
+ static_cast<void>(live.Start({.source = LiveSource::VideoDevice, .extent = requested, .rate_cap = {240, 1}}));
  REQUIRE(state->changed.Wait([&] { return state->acquisitions.load() != 0U; }));
  CHECK(state->captures == 0U);
  CHECK(live.snapshot().completed_frames == 0U);
  state->Offer();
  REQUIRE(events.Wait([&] { return live.snapshot().completed_frames == 1U; }));
  auto first = live.BorrowFrame();
+ REQUIRE(first.valid());
+ CHECK(first.plane(0U).plane().descriptor.width == 7U);
+ CHECK(first.plane(0U).plane().descriptor.height == 3U);
  check(first, 1U);
  const auto first_pointer = first.plane(0U).plane().data;
  state->Offer();
@@ -769,10 +908,7 @@ TEST_CASE("Live rejected or stopped complete captures never report frame progres
  auto state = std::make_shared<ControlledLiveCapture>();
  state->result = stop_after_capture;
  EventGate events;
- LiveSystem live{
-  kDevice, fixture_live_factory(backend, [state] { return std::make_unique<ControlledLiveAlgorithm>(state); }, 2U),
-  [&](LiveSystem::event_type) { events.Advance(); }
- };
+ LiveSystem live{kDevice, fixture_live_factory(backend, [state] { return std::make_unique<ControlledLiveAlgorithm>(state); }, 2U), [&](LiveSystem::event_type) { events.Advance(); }};
  if (stop_after_capture) state->after_capture = [&] { static_cast<void>(live.Stop()); };
  state->Offer();
  static_cast<void>(live.Start({.source = LiveSource::VideoDevice, .extent = {7U, 3U}, .rate_cap = {240, 1}}));
@@ -795,15 +931,14 @@ TEST_CASE("Live keeps its selected frame when a retained reader occupies the onl
   EventGate changed;
   std::atomic_uint64_t selected{};
  } pressure;
- LiveSystem live{
-  kDevice, fixture_live_factory(backend, [state] { return std::make_unique<ControlledLiveAlgorithm>(state); }, 2U),
-  [&](LiveSystem::event_type) { events.Advance(); }, {.context = &pressure, .write = [](void* context, VisualDiagnosticFact fact) noexcept {
+ LiveSystem live{kDevice, fixture_live_factory(backend, [state] { return std::make_unique<ControlledLiveAlgorithm>(state); }, 2U), [&](LiveSystem::event_type) {
+  events.Advance();
+ }, {.context = &pressure, .write = [](void* context, VisualDiagnosticFact fact) noexcept {
   if (fact.operation != VisualDiagnosticOperation::FrameOutputBusy) return;
   auto& blocked = *static_cast<Pressure*>(context);
   blocked.selected = fact.generation;
   blocked.changed.Advance();
- }}
- };
+ }}};
  start_camera_frame(live, *state, {4, 4});
  auto [first, reader] = await_document(live, events, 1);
  state->Offer();
@@ -839,13 +974,10 @@ TEST_CASE("Live receiver publication failure does not commit a captured candidat
  state->after_capture = [backend, point] { backend->FailAfter(point); };
  EventGate events;
  std::atomic_bool failed{false};
- LiveSystem live{
-  kDevice, fixture_live_factory(backend, [state] { return std::make_unique<ControlledLiveAlgorithm>(state); }, 2U),
-  [&](LiveSystem::event_type event) {
+ LiveSystem live{kDevice, fixture_live_factory(backend, [state] { return std::make_unique<ControlledLiveAlgorithm>(state); }, 2U), [&](LiveSystem::event_type event) {
   if (std::holds_alternative<LiveFailed>(event)) failed = true;
   events.Advance();
- }
- };
+ }};
  state->Offer();
  static_cast<void>(live.Start({.source = LiveSource::VideoDevice, .extent = {7U, 3U}, .rate_cap = {240, 1}}));
  REQUIRE(events.Wait([&] { return failed.load(); }));
@@ -865,10 +997,7 @@ TEST_CASE("Live exact-frame analysis reads retain image and schema across reuse 
   fixture->Deliver(product, {1, sequence});
  };
  EventGate events;
- LiveSystem live{
-  kDevice, fixture_live_factory(backend, [state] { return std::make_unique<ControlledLiveAlgorithm>(state); }, 2),
-  [&](LiveSystem::event_type) { events.Advance(); }
- };
+ LiveSystem live{kDevice, fixture_live_factory(backend, [state] { return std::make_unique<ControlledLiveAlgorithm>(state); }, 2), [&](LiveSystem::event_type) { events.Advance(); }};
  const auto await_frame = [&](std::uint64_t count) { REQUIRE(events.Wait([&] { return live.snapshot().completed_frames == count; })); };
  const auto stop = [&] { stop_and_wait(live, events); };
  start_camera_frame(live, *state, {7, 3});
@@ -925,13 +1054,10 @@ TEST_CASE("Live failed and cancelled replacements preserve a retained completed 
  state->fill_analysis = [fixture](media::LiveAnalysisProduct& product, std::uint64_t sequence) { fixture->Deliver(product, {1, sequence}); };
  EventGate events;
  std::atomic_bool failed{false};
- LiveSystem live{
-  kDevice, fixture_live_factory(backend, [state] { return std::make_unique<ControlledLiveAlgorithm>(state); }, 2),
-  [&](LiveSystem::event_type event) {
+ LiveSystem live{kDevice, fixture_live_factory(backend, [state] { return std::make_unique<ControlledLiveAlgorithm>(state); }, 2), [&](LiveSystem::event_type event) {
   if (std::holds_alternative<LiveFailed>(event)) failed = true;
   events.Advance();
- }
- };
+ }};
  start_camera_frame(live, *state, {7, 3});
  REQUIRE(events.Wait([&] { return live.snapshot().completed_frames == 1; }));
  auto retained = live.ReadAnalysis(live.snapshot().frame);
@@ -997,13 +1123,10 @@ TEST_CASE("Live metadata refusal isolates its generation, resumes raw capture an
  };
  EventGate events;
  std::promise<std::string> physical_failure;
- LiveSystem live{
-  kDevice, fixture_live_factory(backend, [&] { return std::make_unique<Model>(state, generation, refused); }, 4),
-  [&](LiveSystem::event_type event) {
+ LiveSystem live{kDevice, fixture_live_factory(backend, [&] { return std::make_unique<Model>(state, generation, refused); }, 4), [&](LiveSystem::event_type event) {
   if (auto* failure = std::get_if<LiveFailed>(&event); failure && !failure->snapshot.running) physical_failure.set_value(failure->detail);
   events.Advance();
- }
- };
+ }};
  start_camera_frame(live, *state, {4, 4});
  auto [first, held] = await_document(live, events, 1);
  const auto check_held = [&] {
@@ -1080,15 +1203,13 @@ TEST_CASE("Live joins source loss during Stop before selecting the retained crop
  auto capture = std::make_shared<ControlledLiveCapture>();
  EventGate events;
  std::promise<LiveFailed> refused, model_failed, failed;
- LiveSystem live{
-  kDevice, fixture_live_factory(backend, [capture, &loss] { return std::make_unique<Screen>(capture, loss); }, 3), [&](auto event) {
+ LiveSystem live{kDevice, fixture_live_factory(backend, [capture, &loss] { return std::make_unique<Screen>(capture, loss); }, 3), [&](auto event) {
   if (const auto* failure = std::get_if<LiveFailed>(&event)) {
    auto& outcome = !failure->snapshot.running ? failed : failure->detail == "provider admission failed" ? model_failed : refused;
    outcome.set_value(*failure);
   }
   events.Advance();
- }
- };
+ }};
  const testsupport::ScopedTestCleanup cleanup([&] {
   loss.joining.Release();
   live.Shutdown();
@@ -1154,11 +1275,13 @@ TEST_CASE("Live joins source loss during Stop before selecting the retained crop
 TEST_CASE("Departure withdraws an admitted crop while its same-coordinate replacement is unavailable") {
  enum class Departure { Cancel, Peer, Stop };
  const auto departure = GENERATE(Departure::Cancel, Departure::Peer, Departure::Stop);
+ const auto source = GENERATE(LiveSource::Screen, LiveSource::VideoDevice);
  struct Replacement {
   std::promise<void> apply_entered, abandoned, cancel_entered;
   testsupport::StopGate pixels;
-  const LiveCaptureFacts initial{LiveSource::Screen, LiveCaptureMode::Editing, {7, 1}, {8, 8}, {8, 8}, {2, 2, 4, 4}, {2, 2, 4, 4}};
+  LiveCaptureFacts initial{LiveSource::Screen, LiveCaptureMode::Editing, {7, 1}, {8, 8}, {8, 8}, {2, 2, 4, 4}, {2, 2, 4, 4}};
  } input;
+ input.initial.source = source;
  class Screen final : public ControlledLiveAlgorithm {
  public:
   Screen(std::shared_ptr<ControlledLiveCapture> capture, Replacement& input) : ControlledLiveAlgorithm(std::move(capture)), input_(input), facts_(input.initial) {}
@@ -1200,7 +1323,7 @@ TEST_CASE("Departure withdraws an admitted crop while its same-coordinate replac
   live.Shutdown();
  });
  live.SetInputPeer(1);
- static_cast<void>(live.Start({}));
+ static_cast<void>(live.Start({.source = source, .extent = {8, 8}}));
  REQUIRE(events.Wait([&] { return live.snapshot().capture == input.initial; }));
  REQUIRE(live.ApplyCrop({input.initial.identity, {0, 0, 8, 8}}).crop_pending);
  testsupport::await_test_promise(input.apply_entered, "Apply awaiting replacement");
@@ -1414,11 +1537,9 @@ TEST_CASE("Live queued discrete cancellation settles without running obsolete wo
 TEST_CASE("Live failure publishes its newer settled snapshot") {
  auto backend = std::make_shared<FakeImageBackend>();
  std::promise<LiveFailed> failure;
- LiveSystem live{
-  kDevice, fixture_live_factory(backend, [] { return std::make_unique<FailingLiveAlgorithm>(); }), [&failure](LiveSystem::event_type event) {
+ LiveSystem live{kDevice, fixture_live_factory(backend, [] { return std::make_unique<FailingLiveAlgorithm>(); }), [&failure](LiveSystem::event_type event) {
   if (auto* failed = std::get_if<LiveFailed>(&event)) failure.set_value(std::move(*failed));
- }
- };
+ }};
  const auto admitted = live.Start({.source = LiveSource::VideoDevice, .extent = {80U, 45U}, .rate_cap = {120, 1}});
  const auto failed = failure.get_future().get();
  CHECK_FALSE(failed.snapshot.running);

@@ -17,9 +17,17 @@ struct ExploreSourceFact final {
  bool available = false;
  bool operator==(const ExploreSourceFact&) const = default;
 };
+struct LiveSaveSelection final {
+ backend::media::live::LiveSaveFormat format{};
+ ExploreSourceFact source{};
+ bool explicit_bin = false;
+ backend::imaging::VisualExtent crop{};
+ bool operator==(const LiveSaveSelection&) const = default;
+};
 struct SettingsUiState final {
  MMLTK_MAX_ITEMS(mmltk::frameworks::gpu::kCudaDeviceCapacity) std::vector<mmltk::frameworks::gpu::CudaDeviceFact> cuda_devices {};
  std::uint64_t revision = 0U;
+ std::uint64_t live_policy_version = 0U;
  GuiSettingsState settings_state{};
  mmltk::backend::models::rfdetr::ExecutionFacts train_execution{};
  mmltk::backend::models::rfdetr::TrainingBatchDistribution training_batch_distribution{};

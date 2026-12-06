@@ -1,4 +1,4 @@
-#include "detail/live_screen_region.h"
+#include "detail/live_region.h"
 #include "src/common/types/generation.h"
 #include <algorithm>
 #include <concepts>
@@ -9,7 +9,7 @@ LiveCaptureFacts LiveCaptureFacts::initial(LiveSource source) {
  constexpr auto mode = [](LiveSource value) constexpr {
   switch (value) {
    case LiveSource::Screen: return LiveCaptureMode::Selecting;
-   case LiveSource::VideoDevice: return LiveCaptureMode::Processing;
+   case LiveSource::VideoDevice: return LiveCaptureMode::WaitingForSource;
   }
   throw "Declare the initial capture mode of this Live source";
  };
@@ -31,23 +31,32 @@ capture::Status LiveCaptureFacts::check(const LiveCropCommand& command) const {
   } else if constexpr (std::same_as<T, BeginLiveCrop>) {
    if (mode != LiveCaptureMode::Processing) return {capture::StatusCode::kNotReady, "Live crop editor cannot open in the current capture state"};
   } else if constexpr (std::same_as<T, UndoLiveCrop>) {
-   if (mode != LiveCaptureMode::Processing || identity != value.identity || !previous_crop) return {capture::StatusCode::kNotReady, "No previous crop is available for this monitor"};
+   if (mode != LiveCaptureMode::Processing || identity != value.identity || !previous_crop) return {capture::StatusCode::kNotReady, "No previous crop is available for this source"};
   } else
    static_assert(std::same_as<T, CancelLiveCrop>);
   return {};
  }, command);
 }
-bool LiveScreenRegion::observe(const capture::ScreenGeometry& source) {
+bool LiveRegion::observe(const capture::ScreenGeometry& source) {
  if (!source.identity.valid() || !source.width() || !source.height()) return false;
  const bool replacement = !mapping_ || mapping_->identity.session != source.identity.session;
  if (!replacement && mapping_->visible == source.visible && mapping_->transform == source.transform) return false;
- const VisualExtent bounds{source.width(), source.height()};
+ update(source.identity.session, {source.width(), source.height()});
+ mapping_ = source;
+ return true;
+}
+bool LiveRegion::observe(capture::CaptureSessionIdentity identity, VisualExtent bounds) {
+ if (!identity.valid() || !bounds.valid() || (facts_.identity.session == identity.session && facts_.source_extent == bounds)) return false;
+ update(identity.session, bounds);
+ return true;
+}
+void LiveRegion::update(std::uint64_t session, VisualExtent bounds) {
  const VisualExtent maximum{std::min(bounds.width, capacity_.width), std::min(bounds.height, capacity_.height)};
- const auto width = std::min(640U, maximum.width);
- const auto height = std::min(640U, maximum.height);
+ const auto width = std::min(preferred_.width, maximum.width);
+ const auto height = std::min(preferred_.height, maximum.height);
  const VisualRegion centered{(bounds.width - width) / 2, (bounds.height - height) / 2, width, height};
- if (replacement) {
-  facts_.identity = {source.identity.session, 1};
+ if (facts_.identity.session != session) {
+  facts_.identity = {session, 1};
   facts_.mode = initial_edit_ ? LiveCaptureMode::Editing : LiveCaptureMode::Processing;
   facts_.committed = centered;
  } else {
@@ -62,10 +71,8 @@ bool LiveScreenRegion::observe(const capture::ScreenGeometry& source) {
  facts_.maximum_crop = maximum;
  facts_.default_crop = centered;
  facts_.previous_crop.reset();
- mapping_ = source;
- return true;
 }
-capture::Status LiveScreenRegion::edit(const LiveCropCommand& command) {
+capture::Status LiveRegion::edit(const LiveCropCommand& command) {
  if (auto status = facts_.check(command); !status.ok()) return status;
  std::visit([this]<class T>(const T& value) {
   if constexpr (std::same_as<T, BeginLiveCrop>) {
@@ -79,7 +86,7 @@ capture::Status LiveScreenRegion::edit(const LiveCropCommand& command) {
    facts_.previous_crop.reset();
   } else {
    static_assert(std::same_as<T, CancelLiveCrop>);
-   if (mapping_)
+   if (facts_.identity.session)
     facts_.mode = LiveCaptureMode::Processing;
    else
     initial_edit_ = false;
@@ -87,7 +94,7 @@ capture::Status LiveScreenRegion::edit(const LiveCropCommand& command) {
  }, command);
  return {};
 }
-LiveOutputGeometry LiveScreenRegion::output() const noexcept {
+LiveOutputGeometry LiveRegion::output() const noexcept {
  const auto source = facts_.source_extent;
  const bool preview = facts_.mode == LiveCaptureMode::Editing;
  const auto sampled = preview ? VisualRegion{0, 0, source.width, source.height} : facts_.committed;

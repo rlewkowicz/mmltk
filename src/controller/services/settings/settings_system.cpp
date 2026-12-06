@@ -35,6 +35,10 @@ void SettingsSystem::RestoreTrainingCheckpoint(mmltk::backend::models::rfdetr::T
  if (!result.applied()) throw contracts::FailedError(result.detail);
 }
 namespace {
+[[nodiscard]] bool same_live_model(const contracts::GuiSettingsState& left, const contracts::GuiSettingsState& right) {
+ return left.workflows.live.engine == right.workflows.live.engine &&
+        contracts::model_settings_projection(left, contracts::FeatureId::Live) == contracts::model_settings_projection(right, contracts::FeatureId::Live);
+}
 [[nodiscard]] bool same_training_configuration(const contracts::TrainViewState& left, const contracts::TrainViewState& right) {
  namespace reflection = mmltk::frameworks::reflection;
  const auto compare = []<class T>(this auto&& self, const T& before, const T& after) -> bool {
@@ -136,6 +140,21 @@ void select_data_loading(contracts::GuiSettingsState& state, const bool h2d) {
   }
  });
 }
+contracts::SettingsUiState project_settings(contracts::SettingsUiState result, const std::optional<bool> override_loading) {
+ if (override_loading) select_data_loading(result.settings_state, *override_loading);
+ result.validation_source = contracts::resolve_validation_source(result.settings_state).native();
+ result.explore_source = contracts::resolve_explore_source(result.settings_state);
+ result.train_execution = mmltk::backend::models::rfdetr::derive_execution_facts(result.settings_state.workflows.train.request, result.revision);
+ result.training_batch_distribution = mmltk::backend::models::rfdetr::derive_training_batch_distribution(result.settings_state.workflows.train.request);
+ result.training_validation_execution = mmltk::backend::models::rfdetr::derive_training_validation_facts(result.settings_state.workflows.train.request, result.revision);
+ result.validation_execution = mmltk::backend::models::rfdetr::derive_execution_facts(result.settings_state.workflows.validate.request, result.revision);
+ result.prediction_execution = mmltk::backend::models::rfdetr::derive_execution_facts(result.settings_state.workflows.predict.request, result.revision);
+ return result;
+}
+bool snapshot_fits(contracts::SettingsUiState candidate, const std::optional<bool> override_loading) {
+ const auto projected = project_settings(std::move(candidate), override_loading);
+ return frameworks::serialization::measure_transport(projected, {.max_bytes = contracts::kSettingsUiStateByteBudget, .max_items = contracts::kSettingsUiStateByteBudget}).has_value();
+}
 }  // namespace
 SettingsSystem::SettingsSystem(SystemEventSink<event_type> events, std::vector<mmltk::frameworks::gpu::CudaDeviceFact> devices) : events_(std::move(events)) {
  if (devices.size() > mmltk::frameworks::gpu::kCudaDeviceCapacity) throw std::invalid_argument("CUDA device inventory exceeds capacity");
@@ -152,7 +171,12 @@ services::SettingsMutationResult SettingsSystem::Load(services::SettingsLocation
    result = terminal_;
   } else {
    auto loaded = services::SettingsStore::load(location.value());
-   const auto* value = loaded.settings.get();
+   auto* value = loaded.settings.get();
+   // A saved pixel mapping cannot authorize a new capture session after a settings reload.
+   if (value) {
+    for (auto& region : value->workflows.live.policy.regions) region.binding.geometry = {};
+    for (auto& layer : value->workflows.live.policy.layers) if (layer.binding) layer.binding->geometry = {};
+   }
    std::scoped_lock lock(mutex_);
    if (candidate_version_ == std::numeric_limits<std::uint64_t>::max()) {
     loaded_ = false;
@@ -164,9 +188,24 @@ services::SettingsMutationResult SettingsSystem::Load(services::SettingsLocation
     ++candidate_version_;
     terminal_ = {services::SettingsTerminal::PersistenceFailed, state_.revision, contracts::bounded_compute_error(loaded.detail)};
    } else {
-    state_.settings_state = *value;
+    contracts::SettingsUiState candidate{.cuda_devices = state_.cuda_devices};
+    candidate.settings_state = std::move(*value);
+    candidate.revision = std::max<std::uint64_t>(1U, std::max(state_.revision, loaded.revision_frontier));
+    if (loaded_ && candidate.revision == state_.revision) {
+     const auto next = contracts::next_compute_generation(state_.revision);
+     if (!next) return {services::SettingsTerminal::PersistenceFailed, state_.revision, "settings revision exhausted"};
+     candidate.revision = *next;
+    }
+    candidate.live_policy_version = candidate_version_ + 1;
+    if (!snapshot_fits(candidate, h2d_dataloader_override)) {
+     ++candidate_version_;
+     loaded_ = false;
+     retryable_ = false;
+     terminal_ = {services::SettingsTerminal::Rejected, state_.revision, "settings exceed the snapshot budget"};
+     return terminal_;
+    }
+    state_ = std::move(candidate);
     h2d_dataloader_override_ = h2d_dataloader_override;
-    state_.revision = std::max<std::uint64_t>(1U, std::max(state_.revision, loaded.revision_frontier));
     location_ = std::move(location);
     loaded_ = true;
     retryable_ = false;
@@ -276,7 +315,9 @@ services::SettingsMutationResult SettingsSystem::persist(contracts::GuiSettingsS
  services::SettingsMutationResult result;
  services::SettingsLocation location{std::string_view{}};
  std::uint64_t revision = 0;
- std::uint64_t candidate_version = 0U;
+ std::uint64_t candidate_version = 0U, live_version = 0U;
+ contracts::SettingsUiState proposed_snapshot;
+ std::optional<bool> loading_override;
  {
   std::scoped_lock lock(mutex_);
   // All mutation entries converge here after applying native derivations. The
@@ -295,10 +336,18 @@ services::SettingsMutationResult SettingsSystem::persist(contracts::GuiSettingsS
    location = location_;
    revision = state_.revision + 1U;
    candidate_version = candidate_version_ + 1U;
+   const bool live_changed = state_.settings_state.workflows.live.policy != candidate.workflows.live.policy || !same_live_model(state_.settings_state, candidate);
+   live_version = live_changed ? candidate_version : state_.live_policy_version;
+   proposed_snapshot.cuda_devices = state_.cuda_devices;
+   loading_override = h2d_dataloader_override_;
+   proposed_snapshot.live_policy_version = live_version;
+   proposed_snapshot.revision = revision;
   }
   result = terminal_;
  }
  if (revision == 0) return result;
+ proposed_snapshot.settings_state = candidate;
+ if (!snapshot_fits(std::move(proposed_snapshot), loading_override)) throw contracts::InvalidIntentError("settings exceed the snapshot budget");
  const auto saved = services::SettingsStore::save(location.value(), candidate, revision);
  {
   std::scoped_lock lock(mutex_);
@@ -312,6 +361,7 @@ services::SettingsMutationResult SettingsSystem::persist(contracts::GuiSettingsS
   } else {
    state_.settings_state = std::move(candidate);
    state_.revision = revision;
+   state_.live_policy_version = live_version;
    retry_snapshot_ = {};
    retryable_ = false;
    candidate_version_ = candidate_version;
@@ -325,17 +375,14 @@ void SettingsSystem::publish(const services::SettingsMutationResult& result) noe
  if (result.applied()) direct::PublishLazyNoexcept(events_, [this] { return event_type{SettingsChanged{snapshot()}}; });
 }
 contracts::SettingsUiState SettingsSystem::snapshot() const {
- std::scoped_lock lock(mutex_);
- auto result = state_;
- if (h2d_dataloader_override_) select_data_loading(result.settings_state, *h2d_dataloader_override_);
- result.validation_source = contracts::resolve_validation_source(result.settings_state).native();
- result.explore_source = contracts::resolve_explore_source(result.settings_state);
- result.train_execution = mmltk::backend::models::rfdetr::derive_execution_facts(result.settings_state.workflows.train.request, result.revision);
- result.training_batch_distribution = mmltk::backend::models::rfdetr::derive_training_batch_distribution(result.settings_state.workflows.train.request);
- result.training_validation_execution = mmltk::backend::models::rfdetr::derive_training_validation_facts(result.settings_state.workflows.train.request, result.revision);
- result.validation_execution = mmltk::backend::models::rfdetr::derive_execution_facts(result.settings_state.workflows.validate.request, result.revision);
- result.prediction_execution = mmltk::backend::models::rfdetr::derive_execution_facts(result.settings_state.workflows.predict.request, result.revision);
- return result;
+ contracts::SettingsUiState installed;
+ std::optional<bool> loading_override;
+ {
+  std::scoped_lock lock(mutex_);
+  installed = state_;
+  loading_override = h2d_dataloader_override_;
+ }
+ return project_settings(std::move(installed), loading_override);
 }
 contracts::ValidationDisplaySettings SettingsSystem::validation_display_settings() const {
  std::scoped_lock lock(mutex_);
@@ -362,6 +409,40 @@ contracts::ProviderPreferences SettingsSystem::provider_preferences() const {
   if (train.remote_family_enabled[index])
    if (const auto family = contracts::provider_gpu_family_from_index(index)) result.families.push_back(*family);
  return result;
+}
+LivePolicyCandidate SettingsSystem::live_policy_candidate() const {
+ std::scoped_lock lock(mutex_);
+ if (!loaded_) throw contracts::UnavailableError("settings are not loaded");
+ return {state_.live_policy_version, state_.settings_state.workflows.live.policy};
+}
+LivePolicyCandidate SettingsSystem::CommitLivePolicy(const std::uint64_t version, const backend::media::live::LivePolicyMutation& edit) {
+ constexpr auto pending_conflict = "a different Live policy or model is pending persistence";
+ services::SettingsMutationResult result;
+ LivePolicyCandidate accepted;
+ {
+  std::scoped_lock mutation_lock(mutation_mutex_);
+  contracts::GuiSettingsState candidate;
+  std::optional<backend::media::live::LiveDetectionPolicy> pending_policy;
+  {
+   std::scoped_lock lock(mutex_);
+   if (!loaded_) throw contracts::UnavailableError("settings are not loaded");
+   if (version != state_.live_policy_version) throw contracts::BusyError("Live policy edit is stale");
+   const auto& installed = state_.settings_state;
+   if (retryable_ && !same_live_model(retry_snapshot_, installed)) throw contracts::BusyError(pending_conflict);
+   candidate = retryable_ ? retry_snapshot_ : installed;
+   // Ordered positions belong to the installed version, including on resubmission.
+   if (retryable_ && candidate.workflows.live.policy != installed.workflows.live.policy)
+    pending_policy = std::exchange(candidate.workflows.live.policy, installed.workflows.live.policy);
+  }
+  const bool valid = contracts::apply_live_policy_edit(candidate.workflows.live.policy, edit);
+  if (pending_policy && (!valid || *pending_policy != candidate.workflows.live.policy)) throw contracts::BusyError(pending_conflict);
+  if (!valid || !contracts::gui_settings_valid(candidate)) throw contracts::InvalidIntentError("Live policy edit is invalid or exceeds its budget");
+  result = persist(std::move(candidate));
+  if (result.applied()) accepted = live_policy_candidate();
+ }
+ publish(result);
+ if (!result.applied()) throw contracts::FailedError(result.detail);
+ return accepted;
 }
 ExploreSettingsCandidate SettingsSystem::explore_settings_candidate() const {
  std::scoped_lock lock(mutex_);

@@ -13,14 +13,10 @@ namespace mmltk::backend::media::capture {
 namespace {
 int query(int fd, CaptureDeviceApi api, unsigned long operation, void* argument) {
  int result;
- do {
-  result = api.ioctl ? api.ioctl(api.context, fd, operation, argument) : ::ioctl(fd, operation, argument);
- } while (result < 0 && errno == EINTR);
+ do { result = api.ioctl ? api.ioctl(api.context, fd, operation, argument) : ::ioctl(fd, operation, argument); } while (result < 0 && errno == EINTR);
  return result;
 }
-VideoDeviceAvailability failed_query(int error) {
- return error == EACCES || error == EPERM ? VideoDeviceAvailability::PermissionDenied : VideoDeviceAvailability::Unavailable;
-}
+VideoDeviceAvailability failed_query(int error) { return error == EACCES || error == EPERM ? VideoDeviceAvailability::PermissionDenied : VideoDeviceAvailability::Unavailable; }
 }  // namespace
 bool video_device_node(const std::filesystem::path& path, const std::filesystem::path& directory) {
  const auto name = path.filename().string();
@@ -46,10 +42,10 @@ VideoDeviceFact inspect_video_device(int fd, std::string path, CaptureDeviceApi 
   format.type = V4L2_BUF_TYPE_VIDEO_CAPTURE;
   for (; !stop.stop_requested(); ++format.index) {
    if (query(fd, api, VIDIOC_ENUM_FMT, &format) < 0) {
-    fact.availability = errno == EINVAL ? VideoDeviceAvailability::NoBgr3 : failed_query(errno);
+    fact.availability = errno == EINVAL ? VideoDeviceAvailability::NoSupportedFormat : failed_query(errno);
     break;
    }
-   if (format.pixelformat == V4L2_PIX_FMT_BGR24) {
+   if (format.pixelformat == V4L2_PIX_FMT_BGR24 || format.pixelformat == V4L2_PIX_FMT_NV12) {
     fact.availability = VideoDeviceAvailability::Available;
     break;
    }

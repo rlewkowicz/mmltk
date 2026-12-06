@@ -79,7 +79,17 @@ pub(crate) enum Stage {
     SelectCamera,
     CameraSelected,
     StartLive(u8),
+    CameraCrop(u8),
+    EditCameraCrop,
+    CameraCropWidth,
+    CenterCameraCrop,
+    ApplyCameraCrop,
+    UndoCameraCrop,
+    CancelCameraCrop,
     LiveFrame(u8),
+    InspectTiming(u8),
+    RevealLive(u8),
+    RetainedLive(u8),
     StopLive(u8),
     StoppedLive(u8),
     EnableAnalysis,
@@ -91,6 +101,7 @@ pub(crate) enum Stage {
     AwaitMutation(u32),
     MutationReady(u32),
     FailedStart,
+    FailedCrop,
     Failed,
     ModelPage,
     SelectPe,
@@ -152,6 +163,8 @@ pub(super) struct State {
     oks_bounds: Option<Rectangle>,
     live_revision: u64,
     live_completed_frames: u64,
+    camera_crop_checks: u8,
+    camera_crop_identity: Option<LiveGeometryIdentity>,
     video_devices_revision: u64,
     video_device_path: String,
     model_row: usize,
@@ -996,7 +1009,48 @@ impl State {
             {
                 self.live_revision = live.map_or(0, |value| value.revision);
                 self.live_completed_frames = live.map_or(0, |value| value.completedframes);
+                self.camera_crop_checks = 0;
                 control(widgets, driver, primary(FeatureId::Live))
+            }
+            Stage::CameraCrop(_) | Stage::FailedCrop if model.live_preview_matches() => {
+                let snapshot = live.unwrap();
+                let capture = &snapshot.capture;
+                if capture.source != LiveSource::VideoDevice
+                    || capture.sourceextent
+                        != (VisualExtent {
+                            width: 1920,
+                            height: 1080,
+                        })
+                    || capture.committed
+                        != (VisualRegion {
+                            x: 640,
+                            y: 220,
+                            width: 640,
+                            height: 640,
+                        })
+                    || snapshot.performance.inferencesamples != 0
+                {
+                    driver.fail(
+                        "Camera Start did not open the centered 640×640 preview before inference",
+                    );
+                    return Task::none();
+                }
+                self.camera_crop_identity = Some(capture.identity.clone());
+                control(widgets, driver, "live.crop.apply")
+            }
+            Stage::EditCameraCrop if model.live_crop_available(LiveCaptureMode::Processing) => {
+                control(widgets, driver, "live.crop.begin")
+            }
+            Stage::CameraCropWidth if model.live_preview_matches() => {
+                control(widgets, driver, "live.crop.width")
+            }
+            Stage::CenterCameraCrop => control(widgets, driver, "live.crop.center"),
+            Stage::ApplyCameraCrop => control(widgets, driver, "live.crop.apply"),
+            Stage::UndoCameraCrop if model.live_undo_available() => {
+                control(widgets, driver, "live.crop.undo")
+            }
+            Stage::CancelCameraCrop if model.live_preview_matches() => {
+                control(widgets, driver, "live.crop.cancel")
             }
             Stage::LiveFrame(index) => {
                 let Some(snapshot) = live.filter(|value| {
@@ -1010,6 +1064,33 @@ impl State {
                     return Task::none();
                 };
                 if content.frame() != &snapshot.frame {
+                    return Task::none();
+                }
+                if model.live_picker_workspace() {
+                    return Task::none();
+                }
+                let expected = if index == 0 && self.camera_crop_checks == 1 {
+                    VisualRegion {
+                        x: 799,
+                        y: 220,
+                        width: 321,
+                        height: 640,
+                    }
+                } else {
+                    VisualRegion {
+                        x: 640,
+                        y: 220,
+                        width: 640,
+                        height: 640,
+                    }
+                };
+                if Some(&snapshot.capture.identity) != self.camera_crop_identity.as_ref()
+                    || snapshot.capture.committed != expected
+                    || snapshot.frame.extent.width != expected.width
+                    || snapshot.frame.extent.height != expected.height
+                {
+                    driver
+                        .fail("Camera crop edit changed the session or published the wrong region");
                     return Task::none();
                 }
                 if index != 0 && content.analyzed() == Some(false) {
@@ -1038,37 +1119,81 @@ impl State {
                     driver.fail("New Live run reused prior model outputs");
                     return Task::none();
                 }
+                let timing = &snapshot.performance;
+                if timing.capturesamples < 2 || (index != 0 && timing.inferencesamples < 2) {
+                    return Task::none();
+                }
+                if timing.windowsize != 15
+                    || timing.capturesamples > timing.windowsize
+                    || timing.inferencesamples > timing.windowsize
+                    || timing.capturems <= 0.0
+                    || timing.capturefps <= 0.0
+                    || timing.uploadsamples == 0
+                    || timing.uploadms <= 0.0
+                    || (index != 0
+                        && (timing.totalsamples == 0
+                            || timing.totalms < timing.inferencems
+                            || timing.detectionfps <= 0.0))
+                {
+                    driver.fail("Live TTD does not describe completed capture and model frames");
+                    return Task::none();
+                }
+                if index == 0 {
+                    let next = match self.camera_crop_checks {
+                        0 => Some(Stage::EditCameraCrop),
+                        1 => Some(Stage::UndoCameraCrop),
+                        2 => Some(Stage::EditCameraCrop),
+                        _ => None,
+                    };
+                    if let Some(next) = next {
+                        self.camera_crop_checks += 1;
+                        return phase(driver, next);
+                    }
+                }
+                completed(
+                    "live-ttd",
+                    [
+                        timing.capturems,
+                        timing.inferencems,
+                        timing.totalms,
+                        (timing.capturedropped + timing.ingressdropped + timing.modeldropped)
+                            as f64,
+                    ],
+                );
                 phase(driver, Stage::StopLive(index))
             }
+            Stage::InspectTiming(_) => control(widgets, driver, "live.card.ttd"),
+            Stage::RevealLive(_) => control(widgets, driver, crate::view::workspace::STABLE_ID),
             Stage::StopLive(_) => control(widgets, driver, primary(FeatureId::Live)),
             Stage::StoppedLive(index)
                 if live.is_some_and(|value| !value.running && !value.cancellationrequested) =>
             {
                 self.retained_frame = live.map(|value| value.frame.clone());
                 self.retained_document = live.map(|value| value.document.clone());
-                self.object_pixels(
-                    driver,
-                    requested,
-                    match index {
-                        0 => "live-capture-only",
-                        1 => "live-production-analysis",
-                        2 => "live-filtered-detections",
-                        5 => "live-zero-detections",
-                        4 => "live-failure-raw",
-                        _ => "live-new-model-restart",
-                    },
-                    index != 1 && index != 3,
-                    match index {
-                        0 => Stage::EnableAnalysis,
-                        1 => Stage::Import(2),
-                        2 => Stage::Import(4),
-                        3 => Stage::Mutate(3),
-                        5 => Stage::Import(5),
-                        4 => Stage::Mutate(1),
-                        _ => Stage::ModelPage,
-                    },
-                )
+                phase(driver, Stage::InspectTiming(index))
             }
+            Stage::RetainedLive(index) => self.object_pixels(
+                driver,
+                requested,
+                match index {
+                    0 => "live-capture-only",
+                    1 => "live-production-analysis",
+                    2 => "live-filtered-detections",
+                    5 => "live-zero-detections",
+                    4 => "live-failure-raw",
+                    _ => "live-new-model-restart",
+                },
+                index != 1 && index != 3,
+                match index {
+                    0 => Stage::EnableAnalysis,
+                    1 => Stage::Import(2),
+                    2 => Stage::Import(4),
+                    3 => Stage::Mutate(3),
+                    5 => Stage::Import(5),
+                    4 => Stage::Mutate(1),
+                    _ => Stage::ModelPage,
+                },
+            ),
             Stage::EnableAnalysis => control(widgets, driver, "live.analysis.enabled"),
             Stage::AnalysisEnabled
                 if settled
@@ -1870,8 +1995,9 @@ impl State {
             return Task::none();
         };
         // Full-color joint evidence needs a visible raster interior. Live's
-        // canvas-sized source can otherwise minify its three-pixel joint radius
-        // below two screen pixels. Exercise the normal viewer zoom first.
+        // native capture size can minify its three-pixel joint radius below two
+        // screen pixels. Zoom to a measured scale without pushing the fixture's
+        // quarter-width joints outside the viewport with a fixed wheel step.
         let input = content.input_frame();
         let display_scale = (receipt.image.width / input.extent.width as f32)
             .min(receipt.image.height / input.extent.height as f32);
@@ -1882,7 +2008,7 @@ impl State {
                 if crate::integration_control::wheel_js(
                     receipt.bounds.center_x() as f64,
                     receipt.bounds.center_y() as f64,
-                    -400.0,
+                    -((0.72 / f64::from(display_scale)) - 1.0) / 0.002,
                     false,
                     true,
                 ) != 1
@@ -1946,7 +2072,9 @@ impl State {
         });
         self.pixel_analyzed = content.analyzed() == Some(true);
         if empty != content.objects().is_empty() || (!empty && self.patches.is_empty()) {
-            driver.fail("Completed Live/Predict product does not match its detection evidence");
+            driver.fail(&format!("Completed Live/Predict product does not match its detection evidence: {name}, objects={}, patches={}, input={:?}, image={:?}, clip={:?}, joint={:?}",
+                content.objects().len(), self.patches.len() / 7, input.extent, receipt.image, receipt.clip,
+                content.objects().first().and_then(|object| object.skeleton.joints.first())));
             return Task::none();
         }
         self.begin_pixels(
@@ -2194,7 +2322,28 @@ impl State {
             Stage::VideoDevice(0) => Stage::RefreshVideoDevices,
             Stage::RefreshVideoDevices => Stage::SelectCamera,
             Stage::SelectCamera => Stage::CameraSelected,
-            Stage::StartLive(index) => Stage::LiveFrame(index),
+            Stage::StartLive(index) => Stage::CameraCrop(index),
+            Stage::CameraCrop(index) => Stage::LiveFrame(index),
+            Stage::EditCameraCrop => {
+                if self.camera_crop_checks == 1 {
+                    Stage::CameraCropWidth
+                } else {
+                    Stage::CancelCameraCrop
+                }
+            }
+            Stage::CameraCropWidth => {
+                driver.phase = Phase::Workflows(Step::Keypoints(Stage::CenterCameraCrop));
+                if !widget_ops::replace_number_input(input, "321", 32) {
+                    driver.fail("Camera crop width input failed");
+                }
+                return;
+            }
+            Stage::CenterCameraCrop => Stage::ApplyCameraCrop,
+            Stage::ApplyCameraCrop | Stage::UndoCameraCrop | Stage::CancelCameraCrop => {
+                Stage::LiveFrame(0)
+            }
+            Stage::InspectTiming(index) => Stage::RevealLive(index),
+            Stage::RevealLive(index) => Stage::RetainedLive(index),
             Stage::StopLive(index) => Stage::StoppedLive(index),
             Stage::EnableAnalysis => {
                 input.width = input.width.min(input.height);
@@ -2208,7 +2357,8 @@ impl State {
                 }
                 return;
             }
-            Stage::FailedStart => Stage::Failed,
+            Stage::FailedStart => Stage::FailedCrop,
+            Stage::FailedCrop => Stage::Failed,
             Stage::ModelPage => Stage::SelectPe,
             Stage::PosePage => Stage::SelectPose,
             Stage::PeSource => Stage::PeSourceReady,

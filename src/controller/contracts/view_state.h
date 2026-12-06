@@ -2,6 +2,8 @@
 #include "src/frameworks/reflection/reflected_declarations.h"
 #include "prediction_output.h"
 #include "src/backend/media/live/live_display_settings.h"
+#include "src/backend/media/live/live_detection_policy.h"
+#include "src/backend/media/live/live_sample_settings.h"
 #include "src/backend/media/capture/source_rate.h"
 #include "src/backend/data/benchmark/benchmark_dataset_options.h"
 #include <array>
@@ -200,6 +202,9 @@ struct LiveViewState {
  backend::media::capture::SourceRate rate_cap{};
  bool enable_model = false;
  backend::media::live::LiveDisplaySettings display{};
+ backend::imaging::VisualExtent capture_crop = backend::media::live::kDefaultLiveCrop;
+ backend::media::live::LiveSampleSettings samples{};
+ backend::media::live::LiveDetectionPolicy policy{};
 };
 struct AnnotateViewState : WorkflowModelSelectionState {
  AnnotateViewState() { source.kind = SourceKind::ImageFolder; }

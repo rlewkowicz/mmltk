@@ -11,6 +11,7 @@
 #include "src/backend/data/benchmark/detail/benchmark_progress.h"
 #include "src/backend/data/tests/benchmark_http_fixture.h"
 #include "src/backend/data/tests/test_fixture.h"
+#include "src/backend/data/compiled/compiled_file_layout.h"
 #include "src/common/io/file_digest.h"
 #include <vector>
 #include <nlohmann/json.hpp>
@@ -697,6 +698,32 @@ TEST_CASE("benchmark materialization retains each admitted selection after later
    settings.workflows.train.compile_benchmark_dataset_override = true;
   }
  }
+}
+TEST_CASE("Dataset geometry pins the selected non-square file and checks its complete sections", "[controller][dataset][live]") {
+ namespace data = backend::data;
+ using backend::imaging::resample::ImageResizeMode;
+ testsupport::ScopedTempDir root{"dataset-save-geometry"};
+ SettingsSystem settings;
+ DatasetSystem dataset{settings, [] { return std::make_unique<ArtifactDatasetRuntime>(); }};
+ const auto path = root.path() / "selected.bin";
+ CHECK_FALSE(dataset.ReadImageGeometry(path));
+ const auto replace = [&](std::uint32_t width, std::uint32_t height, ImageResizeMode mode) {
+  const std::size_t stride = width * height * 3 * sizeof(float);
+  const auto layout = data::compute_file_layout(1, stride);
+  const std::array<std::string, 1> names{"object"};
+  const auto header = data::make_file_header({1, width, height, 3, 0, stride, mode}, names, layout);
+  const auto replacement = root.path() / "replacement.bin";
+  (void)data::testsupport::create_compiled_fixture_file(replacement, header);
+  std::filesystem::rename(replacement, path);
+ };
+ replace(33, 19, ImageResizeMode::Letterbox);
+ CHECK(dataset.ReadImageGeometry(path) == CompiledImageGeometry{{33, 19}, ImageResizeMode::Letterbox});
+ replace(11, 21, ImageResizeMode::Stretch);
+ CHECK(dataset.ReadImageGeometry(path) == CompiledImageGeometry{{11, 21}, ImageResizeMode::Stretch});
+ std::filesystem::resize_file(path, std::filesystem::file_size(path) - 1);
+ CHECK_THROWS(dataset.ReadImageGeometry(path));
+ std::filesystem::resize_file(path, sizeof(data::FileHeader) - 1);
+ CHECK_THROWS(dataset.ReadImageGeometry(path));
 }
 }  // namespace
 }  // namespace mmltk::controller

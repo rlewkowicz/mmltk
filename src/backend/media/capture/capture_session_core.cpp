@@ -120,7 +120,8 @@ void CaptureSession::Impl::capture_owner_main() {
                                            : mmltk::frameworks::gpu::resolve_device_execution(config.cuda_device_index, mmltk::common::system::NumaTopology::Capture(),
                                               mmltk::common::system::bound_memory_node(mmltk::common::system::capture_memory_policy()));
    if (execution.device != config.cuda_device_index) throw std::invalid_argument("capture placement device mismatch");
-   placement_policy.emplace(mmltk::common::system::ExecutionPolicyRequest{execution.placement.cpus, "capture", 0, execution.placement.numa_node, -10, false});
+   if (config.pipeline_cpus.empty()) config.pipeline_cpus = mmltk::common::system::performance_core_cpus(mmltk::common::system::NumaTopology::Capture(), execution.placement.cpus);
+   placement_policy.emplace(mmltk::common::system::ExecutionPolicyRequest{config.pipeline_cpus, "capture", 0, execution.placement.numa_node, -10, false, 10});
   }
   advance_startup(&Impl::OpenDevice);
   advance_startup(&Impl::ConfigureDevice);
@@ -220,6 +221,10 @@ CaptureFormatInfo CaptureSession::Impl::snapshot_format() const {
   .width = published_width_.load(std::memory_order_acquire),
   .height = published_height_.load(std::memory_order_acquire),
   .bytes_per_line = published_bytes_per_line_.load(std::memory_order_acquire),
+  .pixel_format = published_pixel_format_.load(std::memory_order_acquire),
+  .colorspace = published_colorspace_.load(std::memory_order_acquire),
+  .ycbcr_encoding = published_ycbcr_encoding_.load(std::memory_order_acquire),
+  .quantization = published_quantization_.load(std::memory_order_acquire),
   .cadence = {.source = source_rate_.load(), .negotiated = negotiated_rate_.load()},
  };
 }
@@ -264,6 +269,10 @@ void CaptureSession::Impl::ResetRuntimeState() {
  published_width_.store(config.width, std::memory_order_release);
  published_height_.store(config.height, std::memory_order_release);
  published_bytes_per_line_.store(0U, std::memory_order_release);
+ published_pixel_format_.store(0U, std::memory_order_release);
+ published_colorspace_.store(0U, std::memory_order_release);
+ published_ycbcr_encoding_.store(0U, std::memory_order_release);
+ published_quantization_.store(0U, std::memory_order_release);
  {
   std::lock_guard lock(filled_mutex_);
   replaceable_filled_index_ = -1;
@@ -431,8 +440,9 @@ void CaptureSession::Impl::set_rate_cap(SourceRate rate) {
 void CaptureSession::set_rate_cap(SourceRate rate) { owner_->state->set_rate_cap(rate); }
 CaptureFormatInfo CaptureSession::snapshot_format() const { return owner_->state->snapshot_format(); }
 FilledCaptureSlotLease CaptureSession::MakeFilledSlotLease(const CaptureSessionIdentity identity, const std::uint32_t slot, const std::uint64_t sequence, const std::uint8_t* const data,
- const std::size_t bytes, const std::size_t stride_bytes, const std::uint32_t pixel_format, const CaptureRegion region, const std::uint64_t capture_ns, const bool short_frame) noexcept {
- return FilledCaptureSlotLeaseAuthority::Create(identity, slot, sequence, data, bytes, stride_bytes, pixel_format, region, capture_ns, short_frame);
+ const std::size_t bytes, const std::size_t stride_bytes, const std::uint32_t pixel_format, const CaptureRegion region, const std::uint64_t capture_ns, const bool short_frame,
+ const std::uint64_t produced_ns) noexcept {
+ return FilledCaptureSlotLeaseAuthority::Create(identity, slot, sequence, data, bytes, stride_bytes, pixel_format, region, capture_ns, short_frame, produced_ns);
 }
 void CaptureSession::ConsumeFilledSlotLease(FilledCaptureSlotLease& lease) noexcept { FilledCaptureSlotLeaseAuthority::Consume(lease); }
 Status CaptureSession::try_take_filled(FilledCaptureSlotLease* out_lease) { return owner_->state->try_take_filled(out_lease); }

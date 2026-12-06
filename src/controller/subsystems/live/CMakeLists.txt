@@ -24,12 +24,15 @@ target_link_libraries(mmltk_controller_live_system
         mmltk::frameworks::gpu
     PRIVATE
         mmltk::controller::data_compute_systems
+        mmltk::controller::direct_services
         mmltk::backend::models::rfdetr::inference
         mmltk::common::logging
         mmltk::controller::visual_runtime
         mmltk::backend::imaging::raster)
 mmltk_link_declarations(mmltk_controller_live_system PUBLIC
-    mmltk::controller::visual_runtime)
+    mmltk::controller::visual_runtime
+    mmltk::controller::contracts)
+mmltk_link_declarations(mmltk_controller_live_system PRIVATE mmltk::backend::data)
 mmltk_register_header_isolation(mmltk_controller_live_system)
 
 add_library(mmltk_controller_live_test_support INTERFACE)
@@ -48,7 +51,8 @@ function(mmltk_add_controller_live_tests)
         mmltk_screen_capture_fixture
         mmltk_backend_media_live_capture_fixture
         mmltk::controller::data_compute_systems
-        mmltk_backend_media_live_test_support)
+        mmltk_backend_media_live_test_support
+        mmltk_backend_data_test_support)
     target_link_options(mmltk_controller_live_tests PRIVATE "LINKER:--wrap=cuMemHostRegister_v2")
     catch_discover_tests(mmltk_controller_live_tests
         TEST_PREFIX "controller::live::" DISCOVERY_MODE PRE_TEST ADD_TAGS_AS_LABELS)

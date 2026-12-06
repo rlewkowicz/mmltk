@@ -23,6 +23,7 @@ mmltk_register_private_headers(
     mmltk_backend_media_live
     ../screen_egl.h
     detail/live_analyzer_worker.h
+    detail/live_performance.h
     detail/analysis_frame.h
     detail/live_compositor_owner.h
     detail/live_device_types.h
@@ -31,7 +32,7 @@ mmltk_register_private_headers(
     detail/live_output_callback_lifetime.h
     detail/live_physical_retirement.h
     detail/live_state_signal.h
-    detail/live_screen_region.h
+    detail/live_region.h
     detail/live_session_owner.h
     detail/live_slot_state.h
     detail/screen_frame_transfer.h
@@ -49,6 +50,7 @@ target_link_libraries(mmltk_backend_media_live
     PRIVATE
         PkgConfig::MMLTK_SCREEN_GL
         CUDA::cudart
+        mmltk::backend::media::video
         Threads::Threads
         mmltk::backend::imaging::raster
         mmltk::common::logging

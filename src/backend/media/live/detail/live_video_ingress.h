@@ -5,6 +5,7 @@
 #include "src/backend/media/capture/capture_types.h"
 #include "src/backend/media/capture/status.h"
 #include "live_slot_state.h"
+#include "live_performance.h"
 #include "screen_frame_transfer.h"
 #include <cuda.h>
 #include <cuda_runtime_api.h>
@@ -17,19 +18,21 @@
 #include <string>
 #include "live_device_types.h"
 #include "live_state_signal.h"
+#include "src/backend/media/video/video_frame_convert.h"
 #include "src/frameworks/gpu/cuda/terminal_cuda_retirement_owner.h"
 namespace mmltk::backend::media::live {
 namespace capture = mmltk::backend::media::capture;
 class LiveVideoIngress final {
 public:
  using FailureListener = std::function<void(capture::Status)>;
- LiveVideoIngress(capture::CaptureSession* camera, VisualExtent capacity, std::uint32_t slot_count, LivePhysicalCudaContext cuda, ScreenFrameTransfer* screen_transfer);
+ LiveVideoIngress(
+  capture::CaptureSession* camera, VisualExtent capacity, std::uint32_t slot_count, LivePhysicalCudaContext cuda, ScreenFrameTransfer* screen_transfer, LivePerformanceTracker* performance = nullptr);
  ~LiveVideoIngress();
  LiveVideoIngress(const LiveVideoIngress&) = delete;
  LiveVideoIngress& operator=(const LiveVideoIngress&) = delete;
  void start() noexcept { running_.store(true); }
  void settle() noexcept;
- [[nodiscard]] bool ingest_camera();
+ [[nodiscard]] bool ingest_camera(LiveOutputGeometry);
  [[nodiscard]] bool ingest_screen(capture::ScreenFrameLease, ScreenFrameTransfer&, LiveOutputGeometry, LiveFrameId);
  void complete_screen(ScreenFrameTransfer&);
  void complete_camera();
@@ -47,6 +50,8 @@ private:
  struct DeviceSlot final {
   std::shared_ptr<PublishedFrame> published;
   std::shared_ptr<LiveRetainedCudaStorage> storage;
+  std::shared_ptr<LiveRetainedCudaStorage> staging;
+  std::size_t staging_pitch = 0U;
   std::shared_ptr<const ScreenCopyTarget::Allocation> target;
   std::atomic<std::uint32_t> state{slot_state_value(SlotState::Free)};
   capture::FilledCaptureSlotLease lease{};
@@ -56,7 +61,7 @@ private:
   cudaEvent_t ready = nullptr;
   DeviceFrameMetadata metadata{};
   std::shared_ptr<LiveStateSignal> completed;
-  std::uint64_t screen_accepted_ns{}, screen_callback_ns{};
+  std::uint64_t screen_accepted_ns{}, gpu_ready_ns{};
   std::uint32_t index = 0U;
  };
  static void CUDART_CB CompleteSlot(void* context) noexcept;
@@ -70,6 +75,8 @@ private:
  VisualExtent capacity_;
  LivePhysicalCudaContext cuda_{};
  capture::CaptureSession* camera_;
+ LivePerformanceTracker* performance_;
+ video::VideoColorConversion camera_color_{};
  gpu::TerminalCudaRetirementOwner retirement_{1};
  gpu::TerminalCudaRetirementLease custody_ = gpu::ReserveTerminalCudaLease(retirement_);
  std::shared_ptr<DeviceSlot[]> slots_;

@@ -24,6 +24,11 @@ TEST_CASE("GPU placement honors sparse node IDs, SMT and explicit eligibility", 
  auto facts = topology();
  CHECK(resolve_placement(facts, 0).cpus == std::vector<int>{2, 19, 7});
  CHECK(resolve_placement(facts, 3).cpus == std::vector<int>{31, 42});
+ CHECK(performance_core_cpus(facts, facts.permitted_cpus) == std::vector<int>{42});
+ facts.performance_cpus = {2, 7};
+ CHECK(performance_core_cpus(facts, facts.permitted_cpus) == std::vector<int>{2, 7});
+ CHECK_THROWS_AS(performance_core_cpus(facts, std::vector<int>{19, 31}), std::invalid_argument);
+ CHECK(performance_core_cpus(facts, std::vector<int>{7}) == std::vector<int>{7});
  CHECK_THROWS_AS(resolve_placement(facts, -1), std::invalid_argument);
  CHECK(resolve_placement(facts, -1, 3).numa_node == 3);
  CHECK_THROWS_AS(resolve_placement(facts, 0, 3), std::invalid_argument);
@@ -48,19 +53,25 @@ TEST_CASE("Scoped boundary verifies effective placement and restores caller poli
  const auto cpu = selected.cpu;
  const auto node = selected.node;
  const auto before = capture_execution_policy_snapshot();
+ int realtime = 0;
+ SECTION("Ordinary worker") {}
+ SECTION("Real-time capture worker") { realtime = 10; }
  {
-  ScopedExecutionPolicy policy({{cpu}, {}, 0, node, -10, true});
+  ScopedExecutionPolicy policy({{cpu}, {}, 0, node, -10, true, realtime});
   const auto active = capture_execution_policy_snapshot();
   CHECK(active.affinity == std::vector<int>{cpu});
   CHECK(active.numa_node == node);
   CHECK(active.nice_value <= -10);
-  CHECK(active.scheduler_policy == SCHED_OTHER);
+  CHECK(active.scheduler_policy == (realtime ? SCHED_RR : SCHED_OTHER));
+  CHECK(active.scheduler_priority == realtime);
   CHECK(active.io_class == IOPRIO_CLASS_BE);
   CHECK(active.io_priority_data == 0);
  }
  const auto after = capture_execution_policy_snapshot();
  CHECK(after.affinity == before.affinity);
  CHECK(after.nice_value == before.nice_value);
+ CHECK(after.scheduler_policy == before.scheduler_policy);
+ CHECK(after.scheduler_priority == before.scheduler_priority);
  // CLEANUP-IGNORE: Dataset-reader restoration independently verifies NUMA policy against the execution-policy unit oracle.
  CHECK(after.memory_policy.mode == before.memory_policy.mode);
  CHECK(after.memory_policy.mask == before.memory_policy.mask);
@@ -68,7 +79,7 @@ TEST_CASE("Scoped boundary verifies effective placement and restores caller poli
  CHECK(after.io_priority_data == before.io_priority_data);
 }
 TEST_CASE("Denied priority and NUMA policy fail required worker startup", "[common][system][policy]") {
- for (const int call : {SYS_setpriority, SYS_set_mempolicy, SYS_ioprio_set}) {
+ for (const int call : {SYS_setpriority, SYS_set_mempolicy, SYS_ioprio_set, SYS_sched_setscheduler}) {
   CHECK(test_support::with_denied_syscall(call, [] {
    const auto facts = NumaTopology::Capture();
    const auto selected = mmltk::common::system::test_support::first_permitted_cpu(facts);

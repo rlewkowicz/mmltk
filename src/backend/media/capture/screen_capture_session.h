@@ -40,7 +40,7 @@ struct ScreenPlane final {
 };
 struct ScreenFrame final {
  ScreenGeometry geometry{};
- std::uint64_t sequence{}, capture_ns{};
+ std::uint64_t sequence{}, capture_ns{}, produced_ns{};
  ScreenStorage storage{};
  std::uint64_t format_epoch{};
  ScreenDmaFormat format{};

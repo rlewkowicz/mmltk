@@ -7,6 +7,7 @@
 #include <cstdlib>
 #include <filesystem>
 #include <fstream>
+#include <future>
 #include <limits>
 #include <nlohmann/json.hpp>
 #include <optional>
@@ -34,6 +35,7 @@
 #include "mmltk/frameworks/reflection/member_path.h"
 #include "src/frameworks/reflection/reflected_field_policy.h"
 #include "src/frameworks/serialization/serialization.h"
+#include "src/frameworks/serialization/reflected_json.h"
 namespace {
 using namespace mmltk::controller::contracts;
 using namespace mmltk::controller::services;
@@ -1844,3 +1846,211 @@ TEST_CASE("Workflow precision persists explicit choices and migrates prior AMP f
   check_precision(restored, expected);
  }
 }
+
+namespace mmltk::controller {
+TEST_CASE("Live policy edits preserve independent settings and bind class and pixel meaning", "[gui][settings][live]") {
+ namespace live = backend::media::live;
+ testsupport::ScopedTempDir root{"live-policy-settings"};
+ test_support::LoadedSettingsFixture fixture{services::SettingsLocation{(root.path() / "settings.json").string()}};
+ auto& settings = fixture.settings;
+ const auto materialized = settings.materialization_facts();
+ auto selection_state = materialized.settings;
+ const auto selected = contracts::live_save_selection(selection_state, {47, 35});
+ CHECK_FALSE(selected.explicit_bin);
+ CHECK(selected.source == contracts::resolve_explore_source(selection_state));
+ selection_state.workflows.live.samples.bin_override = "/other/custom.bin";
+ const auto explicit_source = contracts::live_save_selection(selection_state, {47, 35});
+ CHECK(explicit_source.explicit_bin);
+ CHECK(explicit_source.source.compiled_source == selection_state.workflows.live.samples.bin_override);
+ CHECK(explicit_source.source.selection == contracts::ExploreDatasetSource::Custom);
+ const auto original = settings.live_policy_candidate();
+ const live::LiveClassOverride first{{7, {"red"}}, .42F};
+ const live::LiveClassOverride second{{8, {"red"}}, .84F};
+ live::LiveClassEdit insert;
+ insert.value = first;
+ auto unrelated = std::async(std::launch::async, [&] {
+  contracts::SettingsUpdateRequest request;
+  request.updates.push_back({"workflows.live.capture_crop.width", std::uint64_t{909}});
+  return settings.Update(std::move(request));
+ });
+ auto accepted = settings.CommitLivePolicy(original.version, insert);
+ (void)unrelated.get();
+ CHECK(settings.snapshot().settings_state.workflows.live.capture_crop.width == 909);
+ CHECK_THROWS_AS(settings.CommitLivePolicy(original.version, insert), contracts::BusyError);
+ CHECK_THROWS_AS(settings.CommitLivePolicy(accepted.version, insert), contracts::InvalidIntentError);
+ insert.index = 1;
+ insert.value = second;
+ accepted = settings.CommitLivePolicy(accepted.version, insert);
+ CHECK(accepted.policy.classes == std::vector<live::LiveClassOverride>{first, second});
+ live::LiveRegionEdit region;
+ region.value = live::LivePolicyRegion{.id = {4}, .target = first.key, .binding = {live::LiveSource::Screen, {9, 3}, {400, 300}, {25, 60, 120, 90}}, .area = {25, 65, 12, 13}};
+ accepted = settings.CommitLivePolicy(accepted.version, region);
+ const auto binding = region.value->binding;
+ auto moved_crop = binding;
+ ++moved_crop.sampled.x;
+ CHECK_FALSE(binding.matches(moved_crop));
+ live::LiveAssistLayer layer{.id = {12}, .target = first.key, .binding = binding};
+ layer.recipe.connected = true;
+ layer.recipe.color.enabled = true;
+ live::LiveLayerEdit add_layer;
+ add_layer.value = layer;
+ accepted = settings.CommitLivePolicy(accepted.version, add_layer);
+ live::LiveSeedEdit seed;
+ seed.layer = layer.id;
+ seed.value = backend::imaging::AssistSeed{backend::imaging::AssistSeedOperation::Add, 6, 14};
+ accepted = settings.CommitLivePolicy(accepted.version, seed);
+ seed.index = 1;
+ seed.value = backend::imaging::AssistSeed{backend::imaging::AssistSeedOperation::Subtract, 11, 18};
+ accepted = settings.CommitLivePolicy(accepted.version, seed);
+ seed.value.reset();
+ seed.operation = live::LiveListOperation::Move;
+ accepted = settings.CommitLivePolicy(accepted.version, seed);
+ CHECK(accepted.policy.layers.front().recipe.seeds.front().operation == backend::imaging::AssistSeedOperation::Subtract);
+ const auto saved = services::SettingsStore::load(fixture.location.value());
+ REQUIRE(saved.succeeded());
+ CHECK(saved.settings->workflows.live.policy == accepted.policy);
+ SettingsSystem restarted;
+ REQUIRE(restarted.Load(fixture.location).applied());
+ const auto restored = restarted.live_policy_candidate();
+ REQUIRE(restored.policy.regions.size() == 1);
+ CHECK(restored.policy.classes == accepted.policy.classes);
+ CHECK_FALSE(restored.policy.regions.front().binding.matches(binding));
+ CHECK_FALSE(restored.policy.layers.front().binding->matches(binding));
+ CHECK(restored.policy.layers.front().recipe == accepted.policy.layers.front().recipe);
+ contracts::SettingsUpdateRequest model;
+ model.updates.push_back({"workflows.live.engine", static_cast<std::uint64_t>(backend::models::rfdetr::InferenceArtifactKind::Onnx)});
+ (void)settings.Update(std::move(model));
+ CHECK_THROWS_AS(settings.CommitLivePolicy(accepted.version, live::LivePolicyReset{}), contracts::BusyError);
+ accepted = settings.live_policy_candidate();
+ const auto before = accepted;
+ add_layer.operation = live::LiveListOperation::Replace;
+ add_layer.value->recipe.seeds.resize(backend::imaging::kAssistSeedCapacity + 1);
+ CHECK_THROWS_AS(settings.CommitLivePolicy(accepted.version, add_layer), contracts::InvalidIntentError);
+ CHECK_THROWS_AS(settings.CommitLivePolicy(accepted.version, live::LiveGainEdit{std::numeric_limits<float>::quiet_NaN()}), contracts::InvalidIntentError);
+ CHECK(settings.live_policy_candidate().version == before.version);
+ CHECK(settings.live_policy_candidate().policy == before.policy);
+ const auto reset = settings.CommitLivePolicy(accepted.version, live::LivePolicyReset{});
+ CHECK(reset.policy == live::LiveDetectionPolicy{});
+}
+TEST_CASE("Live accepts the last reloadable escaped preference and preserves the file after overflow", "[gui][settings][live]") {
+ namespace live = backend::media::live;
+ namespace serial = frameworks::serialization;
+ testsupport::ScopedTempDir root{"live-policy-json-bound"};
+ const auto path = root.path() / "settings.json";
+ const services::SettingsLocation location{path.string()};
+ auto draft = contracts::default_gui_settings_state();
+ draft.ui.dark_mode = !draft.ui.dark_mode;
+ auto& record = draft.workflows.live;
+ const auto limits = contracts::kLiveSettingsPersistenceLimits;
+ std::vector<std::byte> scratch(limits.max_bytes);
+ const auto encoded_json_size = [&] { return serial::reflected_json(record, scratch, limits).dump().size(); };
+ const std::string escaped_name(backend::data::catalog::kClassNameCapacity, '\1');
+ live::LiveClassOverride next;
+ for (std::uint64_t catalog = 1; catalog <= 48; ++catalog) {
+  next = {{catalog, {escaped_name}}, .5F};
+  record.policy.classes.push_back(next);
+  if (encoded_json_size() > limits.max_bytes) break;
+ }
+ REQUIRE(encoded_json_size() > limits.max_bytes);
+ REQUIRE(serial::measure(record, limits));
+ record.policy.classes.pop_back();
+ REQUIRE_FALSE(record.policy.classes.empty());
+ const auto last = record.policy.classes.back();
+ record.policy.classes.pop_back();
+ REQUIRE(services::SettingsStore::save(location.value(), draft, 1).succeeded());
+ std::size_t published = 0;
+ SettingsSystem settings{[&](auto) { ++published; }};
+ REQUIRE(settings.Load(location).applied());
+ auto candidate = settings.live_policy_candidate();
+ live::LiveClassEdit insert;
+ insert.index = static_cast<std::uint16_t>(candidate.policy.classes.size());
+ insert.value = last;
+ candidate = settings.CommitLivePolicy(candidate.version, insert);
+ const auto accepted = settings.snapshot();
+ const auto before = testsupport::read_text_file(path);
+ const auto events = published;
+ ++insert.index;
+ insert.value = next;
+ CHECK_THROWS_AS(settings.CommitLivePolicy(candidate.version, insert), contracts::InvalidIntentError);
+ CHECK(published == events);
+ CHECK(settings.snapshot() == accepted);
+ CHECK(testsupport::read_text_file(path) == before);
+ SettingsSystem reopened;
+ REQUIRE(reopened.Load(location).applied());
+ CHECK(reopened.snapshot().settings_state == accepted.settings_state);
+ CHECK(reopened.snapshot().settings_state.ui.dark_mode == draft.ui.dark_mode);
+ CHECK(testsupport::read_text_file(path) == before);
+}
+TEST_CASE("A Live edit preserves independently pending settings and refuses an incompatible retry base", "[gui][settings][live]") {
+ namespace live = backend::media::live;
+ testsupport::ScopedTempDir root{"live-policy-retry"};
+ const services::SettingsLocation location{(root.path() / "settings.json").string()};
+ const live::LiveClassOverride first{{1, {"red"}}, .4F}, last{{1, {"blue"}}, .8F};
+ auto initial = contracts::default_gui_settings_state();
+ initial.workflows.live.policy.classes = {first, last};
+ REQUIRE(services::SettingsStore::save(location.value(), initial, 1).succeeded());
+ std::size_t published = 0;
+ SettingsSystem settings{[&](auto) { ++published; }};
+ REQUIRE(settings.Load(location).applied());
+ const auto load_events = published;
+ const auto original = settings.live_policy_candidate();
+ auto expected = original.policy;
+ const auto blocked = root.path() / "settings.json.tmp";
+ REQUIRE(std::filesystem::create_directory(blocked));
+ testsupport::write_text_file(blocked / "occupied", "preserve the simulated failure across attempts");
+ const auto unblock = [&] { REQUIRE(std::filesystem::remove_all(blocked) == 2); };
+ contracts::SettingsUpdateRequest pending;
+ pending.updates.push_back({"workflows.live.capture_crop.width", std::uint64_t{781}});
+ SECTION("unrelated fields survive a successful merged commit") {
+  REQUIRE_THROWS_AS(settings.Update(std::move(pending)), contracts::FailedError);
+  CHECK(settings.snapshot().settings_state.workflows.live.capture_crop.width != 781);
+  unblock();
+  CHECK(settings.CommitLivePolicy(original.version, live::LiveGainEdit{4}).policy.gain == 4);
+  expected.gain = 4;
+ }
+ SECTION("an ordered edit recovers through identical resubmission") {
+  live::LiveClassEdit edit;
+  SECTION("insert between two entries") {
+   const live::LiveClassOverride middle{{1, {"green"}}, .6F};
+   edit.index = 1;
+   edit.value = middle;
+   expected.classes = {first, middle, last};
+  }
+  SECTION("move the first entry to the end") {
+   edit.operation = live::LiveListOperation::Move;
+   edit.destination = 1;
+   expected.classes = {last, first};
+  }
+  REQUIRE_THROWS_AS(settings.Update(std::move(pending)), contracts::FailedError);
+  REQUIRE_THROWS_AS(settings.CommitLivePolicy(original.version, edit), contracts::FailedError);
+  REQUIRE_THROWS_AS(settings.CommitLivePolicy(original.version, edit), contracts::FailedError);
+  CHECK(settings.live_policy_candidate().policy == original.policy);
+  CHECK(settings.live_policy_candidate().version == original.version);
+  unblock();
+  REQUIRE_THROWS_AS(settings.CommitLivePolicy(original.version, live::LiveGainEdit{6}), contracts::BusyError);
+  CHECK(published == load_events);
+  const auto recovered = settings.CommitLivePolicy(original.version, edit);
+  CHECK(recovered.policy == expected);
+  CHECK(recovered.version > original.version);
+  CHECK_THROWS_AS(settings.CommitLivePolicy(original.version, edit), contracts::BusyError);
+ }
+ SECTION("a pending model selection keeps its policy base") {
+  const auto selected = backend::models::rfdetr::InferenceArtifactKind::Onnx;
+  pending.updates.push_back({"workflows.live.engine", static_cast<std::uint64_t>(selected)});
+  REQUIRE_THROWS_AS(settings.Update(std::move(pending)), contracts::FailedError);
+  unblock();
+  REQUIRE_THROWS_AS(settings.CommitLivePolicy(original.version, live::LiveGainEdit{6}), contracts::BusyError);
+  REQUIRE_THROWS_AS(settings.CommitLivePolicy(original.version, live::LiveGainEdit{original.policy.gain}), contracts::BusyError);
+  REQUIRE(settings.Retry().applied());
+  CHECK(settings.snapshot().settings_state.workflows.live.engine == selected);
+ }
+ const auto applied = settings.snapshot();
+ CHECK(published == load_events + 1);
+ CHECK(applied.live_policy_version > original.version);
+ CHECK(applied.settings_state.workflows.live.capture_crop.width == 781);
+ CHECK(applied.settings_state.workflows.live.policy == expected);
+ SettingsSystem reopened;
+ REQUIRE(reopened.Load(location).applied());
+ CHECK(reopened.snapshot().settings_state == applied.settings_state);
+}
+}  // namespace mmltk::controller

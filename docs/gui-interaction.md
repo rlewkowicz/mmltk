@@ -223,37 +223,44 @@ to change the GPU, camera or input source. [GPU selection](#gpu-selection)
 
 For a camera, choose **Video device**. Live scans in the background and lists
 V4L2 cameras by device path and, when available, driver-reported name. Choose
-a camera that supports single-plane BGR3 streaming. Live saves its path, which
+a camera that supports single-plane NV12 or BGR3 streaming. Live saves its path, which
 defaults to `/dev/video0`. A missing path stays visible. An incompatible or
 inaccessible camera shows the reason. Use **Refresh devices** after connecting
 a camera or changing permissions. **Start Live** becomes available when the scan
-finishes and the saved GPU and camera are available. Camera capture requests
-the viewport dimensions and opens directly in the processing view.
+finishes and the saved GPU and camera are available. Camera capture negotiates
+the native capture configuration independently of the application window size
+and opens the crop editor before processing.
+The default camera size is 1920 × 1080. NV12 is preferred and **Source controlled**
+requests the fastest advertised rate for the negotiated size and format. An
+explicit FPS requests that rate; the displayed negotiated rate is what the
+driver accepted. Available modes depend on the USB connection and camera.
 [Video device controls](../src/frontend/iced/src/view/live/video_devices.rs)
 
 For **Screen**, click **Start Live** and choose one monitor in the desktop
 prompt. The preview shows the whole monitor with its cursor hidden.
 
-1. The initial screen crop is centered and measures 640 × 640 pixels. Each dimension
-   clamps to the monitor and the capture capacity. Drag the interior to move
+Both screen and video-device capture use the same crop editor:
+
+1. The initial crop is centered and measures 640 × 640 pixels. Each dimension
+   clamps to the source and the capture capacity. Drag the interior to move
    the rectangle. Drag an edge or corner to resize it.
 2. Enter whole pixels in **Width (px)** and **Height (px)** for an exact size.
    The rectangle stays inside the image. **Apply** requires two valid
-   dimensions. **Center** moves the rectangle to the monitor's center without
+   dimensions. **Center** moves the rectangle to the source's center without
    changing its size. **Reset to default** restores the centered default.
 3. **Apply** processes the selected region. **Cancel** processes the previously
    committed region, initially the centered default. **Edit crop** shows the
-   full live monitor again and pauses analysis until Apply or Cancel.
+   full live source again and pauses analysis until Apply or Cancel.
    **Undo crop** restores the previous region once after a changed crop is
-   applied. A monitor geometry change clears that saved region. These controls
+   applied. A source geometry change clears that saved region. These controls
    sit above the workspace and keep the same capture session. **Stop Live**
    ends sharing and can also withdraw a pending chooser.
 
-The picker measures oriented monitor pixels. Window size, display scale and
+The picker measures source pixels (after orientation for screen capture). Window size, display scale and
 letterboxing affect where the rectangle is drawn. The handles become active
-when the preview on screen matches the current monitor geometry. A geometry
+when the preview on screen matches the current source geometry. A geometry
 change clamps the committed region and starts a fresh draft. Leaving the
-picker for another page discards the draft. A new sharing session starts
+picker for another page discards the draft. A new capture session starts
 with its own centered crop. Iced draws the shade, border and handles over
 the preview, keeping captured pixels and model input clean.
 [Live page](../src/frontend/iced/src/view/live.rs) · [Crop editor](../src/frontend/iced/src/view/live/crop_editor.rs)
@@ -295,6 +302,18 @@ last processed crop. An accepted Upscale result stays selected while the
 matching Live frame and document are retained, including between browser draws.
 [Product selection](../src/frontend/iced/src/view_model/presentation.rs)
 · [Native capture ownership](architecture.md#live-capture)
+
+
+The right-hand **TTD** card shows rolling averages over the last 15 captured or
+completed model frames: source timestamp to GPU-ready pixels, model inference,
+and source timestamp to completed detection. Capture and Detection FPS measure
+actual completions across that window; they are not the reciprocal of latency.
+For cameras, Source → host and Host → GPU split driver delivery from application-side work.
+The frame budget follows the
+negotiated rate. Consumer drops are cumulative since Start, separated into
+capture, GPU ingress and model queue pressure; intentional FPS-cap skips are
+excluded. A missing or invalid source timestamp leaves capture/total timing
+unavailable. Hovering the card explains the measurement boundaries.
 
 ## Session Status
 

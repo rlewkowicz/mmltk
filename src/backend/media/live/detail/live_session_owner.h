@@ -7,7 +7,7 @@
 #include "src/backend/media/capture/status.h"
 #include "src/frameworks/gpu/cuda/resource_owner_command_authority.h"
 #include "live_analyzer_worker.h"
-#include "live_screen_region.h"
+#include "live_region.h"
 #include "screen_frame_transfer.h"
 #include "src/backend/media/capture/screen_capture_session.h"
 #include <functional>
@@ -54,7 +54,11 @@ public:
  void configure_model(bool enabled, LiveDisplaySettings display) { analyzer_.configure(enabled, display); }
  bool reject_model(std::uint64_t generation, std::string error) { return analyzer_.reject(generation, std::move(error)); }
  void replace_provider(LiveAnalysisProviderFactory factory);
- [[nodiscard]] LiveModelState model_state() const { return analyzer_.state(); }
+ [[nodiscard]] LiveModelState model_state() const {
+  auto state = analyzer_.state();
+  state.performance = performance_.snapshot();
+  return state;
+ }
  void set_revision_listener(LiveRevisionListener listener);
  void set_admitted_run_terminal_listener(LiveAdmittedRunTerminalListener listener);
  void publish_manual_overlay(ManualOverlayDocumentSnapshot snapshot);
@@ -116,7 +120,7 @@ private:
   void collect_retired();
   void close_transfer() noexcept;
   capture::Status activate(LiveOutputGeometry, const capture::ScreenFrame* = nullptr, bool permit_capacity_refusal = false, std::stop_token withdrawn = {});
-  void screen_step();
+  void capture_step();
   void drain();
   Impl& owner;
   gpu::ResourceOwnerCommandAuthority commands;
@@ -125,11 +129,11 @@ private:
   gpu::TerminalCudaRetirementOwner retirement{1};
   std::unique_ptr<ScreenFrameTransfer> transfer;
   std::unique_ptr<capture::ScreenCaptureSession> screen;
-  LiveScreenRegion region;
+  LiveRegion region;
   std::unique_ptr<Processing> preview, cropped;
   std::vector<std::unique_ptr<Processing>> retired;
   Processing* current{};
-  std::uint64_t last_input{}, next_frame{};
+  std::uint64_t last_input{}, next_frame{}, last_sampled_screen{}, screen_dropped{};
   capture::CaptureSessionIdentity identity{};
  };
  static LiveDataPlaneConfig Validate(LiveDataPlaneConfig config);
@@ -148,6 +152,7 @@ private:
  void publish_revision() noexcept;
  void publish_terminal(std::shared_ptr<const mmltk::backend::media::capture::CaptureStopTerminal> capture_terminal) noexcept;
  const LiveDataPlaneConfig config_;
+ LivePerformanceTracker performance_;
  LiveAnalyzerWorker analyzer_;
  LiveOutputCallbackLifetime output_callbacks_;
  mutable std::mutex lifecycle_;

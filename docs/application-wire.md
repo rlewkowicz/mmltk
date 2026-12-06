@@ -167,7 +167,8 @@ owns ordering and retained component behavior.
 
 `LiveStart` carries the source, requested extent and rational rate cap. A zero
 numerator leaves cadence with the source. `Screen` takes its dimensions from the
-authorized stream. `VideoDevice` requires a valid requested extent. Start reads
+authorized stream. An empty `VideoDevice` extent selects the native capture
+configuration; explicit dimensions must be positive and fit its capacity. Start reads
 the GPU ordinal and `workflows.live.video_device_path` from one settings snapshot.
 Loading a settings document that omits either field preserves its native default.
 [Live settings](../src/controller/contracts/view_state.h) · [Workflow GPU settings](gpu-execution.md#workflow-device-selection)
@@ -197,10 +198,10 @@ The graphics channel pairs each completed image with `LiveImageMetadata`.
 Its `analyzed` flag distinguishes completed analysis with zero detections
 from raw capture. The model generation identifies the analysis attached to
 the image. Its `capture` member records which source, session, coordinate generation and
-oriented monitor rectangle supplied those pixels. A preview samples the full
-monitor and can fit it into a smaller output. A processed screen frame has
+source rectangle supplied those pixels. A preview samples the full source;
+screen previews can fit it into a smaller output. A processed capture frame has
 crop-sized `VisualFrame.extent` and zero-origin content. Labels, masks,
-keypoints and receiver geometry use those local coordinates. The monitor origin
+keypoints and receiver geometry use those local coordinates. The source origin
 stays in `capture.sampled`. The native and generated Rust extent/region types
 derive checked scaling from the same reflected imaging declarations. Upscale
 carries the original Live metadata alongside its own output metadata. Iced

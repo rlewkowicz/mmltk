@@ -31,6 +31,8 @@ pub(crate) fn bootstrap_snapshots() -> Vec<crate::generated::ApplicationSnapshot
         .into_iter()
         .map(|mut fact| {
             if let crate::generated::ApplicationSnapshot::Settings(settings) = &mut fact.value {
+                // A loaded Settings owner supplies the version for ordered Live edits.
+                settings.livepolicyversion = 1;
                 settings.cudadevices = vec![crate::generated::CudaDeviceFact {
                     ordinal: 0,
                     name: "Fixture GPU".into(),

@@ -9,6 +9,7 @@
 #include <string_view>
 #include <type_traits>
 #include <utility>
+#include <memory>
 #include "src/backend/models/rfdetr/contract/model_config.h"
 #include "src/backend/models/rfdetr/contract/preset_catalog.h"
 #include "src/backend/models/rfdetr/contract/workflow_requests.h"
@@ -132,19 +133,29 @@ template <class T>
 constexpr auto record_limits = [] {
  using Limits = frameworks::serialization::wire::Limits;
  if constexpr (std::same_as<T, LiveViewState>)
-  return Limits{.max_bytes = 64U * 1024U, .max_items = 4096, .max_depth = 32};
+  return kLiveSettingsPersistenceLimits;
  else if constexpr (std::same_as<T, rfdetr::TrainRecipeSettings> || std::same_as<T, rfdetr::TrainLaneConfiguration> || std::same_as<T, rfdetr::TrainDataPolicy>)
   return Limits{.max_bytes = rfdetr::kMaximumTrainRequestJsonBytes, .max_items = 4096, .max_depth = 32};
  else
   return Limits{.max_bytes = 0};
 }();
+template <class T>
+nlohmann::json persisted_record(const T& value) {
+ const auto scratch = std::make_unique_for_overwrite<std::byte[]>(record_limits<T>.max_bytes);
+ auto record = mmltk::frameworks::serialization::reflected_json(value, {scratch.get(), record_limits<T>.max_bytes}, record_limits<T>);
+ if constexpr (std::same_as<T, LiveViewState>) {
+  // Reload parses this compact JSON after merging legacy defaults. Escaped text
+  // can be considerably larger than its already bounded named CBOR projection.
+  if (record.dump().size() > record_limits<T>.max_bytes) throw std::runtime_error("Live settings exceed the JSON persistence budget");
+ }
+ return record;
+}
 struct JsonFieldWriter {
  nlohmann::json& json;
  template <typename T>
  void operator()(const char* key, const T& value) const {
   if constexpr (record_limits<T>.max_bytes != 0) {
-   std::array<std::byte, record_limits<T>.max_bytes> scratch;
-   json[key] = mmltk::frameworks::serialization::reflected_json(value, scratch, record_limits<T>);
+   json[key] = persisted_record(value);
   } else if constexpr (std::is_enum_v<T>) {
    json[key] = static_cast<int>(value);
   } else {
@@ -183,8 +194,7 @@ struct JsonFieldReader {
   if constexpr (record_limits<T>.max_bytes != 0) {
    const auto found = json.find(key);
    if (found != json.end()) {
-    std::array<std::byte, record_limits<T>.max_bytes> scratch;
-    auto candidate = mmltk::frameworks::serialization::reflected_json(value, scratch, record_limits<T>);
+    auto candidate = persisted_record(value);
     apply_known_json_fields(candidate, *found);
     value = mmltk::frameworks::serialization::decode_reflected_json<T>(candidate.dump(), record_limits<T>);
    }
@@ -652,6 +662,12 @@ nlohmann::json normalize_gui_settings_document_impl(const nlohmann::json& j) {
  return normalized;
 }
 }  // namespace
+bool live_settings_fit_persistence(const LiveViewState& settings) noexcept {
+ try {
+  (void)persisted_record(settings);
+  return true;
+ } catch (...) { return false; }
+}
 namespace settings_json_detail {
 void convert(JsonWrite<SourceSelectionState> value) {
  auto& j = value.json;

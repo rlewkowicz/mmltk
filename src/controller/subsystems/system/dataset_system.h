@@ -1,5 +1,7 @@
 #pragma once
 #include <array>
+#include "src/backend/imaging/visual_geometry.h"
+#include "src/backend/imaging/resample/image_resize.h"
 #include <cstdint>
 #include <filesystem>
 #include <functional>
@@ -39,6 +41,11 @@ private:
  services::ArtifactStore store_;
  services::RuntimeDiagnosticTarget diagnostics_{};
 };
+struct CompiledImageGeometry final {
+ backend::imaging::VisualExtent extent{};
+ backend::imaging::resample::ImageResizeMode resize{};
+ bool operator==(const CompiledImageGeometry&) const = default;
+};
 class DatasetSystem final {
 public:
  using event_type = std::variant<DatasetProgress, DatasetChanged>;
@@ -49,6 +56,9 @@ public:
  [[= contracts::reflection::direct::IntentEndpoint{}]] [[nodiscard]] contracts::ArtifactUiState Compile(contracts::WorkflowIntent<contracts::FeatureId::Train>);
  [[= contracts::reflection::direct::IntentEndpoint{}]] [[nodiscard]] contracts::ArtifactUiState Stop() noexcept;
  void Shutdown() noexcept;
+ // A fresh descriptor pins one artifact throughout header and section validation.
+ // A missing path returns no geometry; malformed and inaccessible artifacts report the cause.
+ [[nodiscard]] std::optional<CompiledImageGeometry> ReadImageGeometry(const std::filesystem::path&) const;
  [[nodiscard]] contracts::ArtifactInspection Inspect(std::array<std::filesystem::path, contracts::kArtifactSplitCapacity>, std::string, std::uint32_t, std::stop_token = {});
  [[= contracts::reflection::Snapshot{contracts::kArtifactUiStateByteBudget}]] [[nodiscard]] contracts::ArtifactUiState snapshot() const;
 

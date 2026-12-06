@@ -4,19 +4,21 @@
 #include "src/backend/media/capture/screen_capture_session.h"
 #include <optional>
 namespace mmltk::backend::media::live {
-// Coordinate revisions belong to a selected monitor. PipeWire format generations
-// may change without changing its pixel coordinate system.
-class LiveScreenRegion final {
+// Coordinate revisions belong to the source's pixel coordinate system, independently
+// of the capture transport's physical buffer generations.
+class LiveRegion final {
 public:
- explicit LiveScreenRegion(VisualExtent capacity) : capacity_(capacity) {}
+ explicit LiveRegion(VisualExtent capacity, LiveSource source = LiveSource::Screen, VisualExtent preferred = kDefaultLiveCrop) : capacity_(capacity), preferred_(preferred), facts_(LiveCaptureFacts::initial(source)) {}
  void authorize() noexcept { facts_.mode = LiveCaptureMode::WaitingForSource; }
  bool observe(const capture::ScreenGeometry&);
+ bool observe(capture::CaptureSessionIdentity, VisualExtent);
  capture::Status edit(const LiveCropCommand&);
  const LiveCaptureFacts& facts() const noexcept { return facts_; }
  LiveOutputGeometry output() const noexcept;
 
 private:
- VisualExtent capacity_{};
+ void update(std::uint64_t session, VisualExtent bounds);
+ VisualExtent capacity_{}, preferred_{};
  std::optional<capture::ScreenGeometry> mapping_;
  LiveCaptureFacts facts_{};
  bool initial_edit_ = true;

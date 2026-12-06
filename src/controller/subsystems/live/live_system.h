@@ -4,6 +4,8 @@
 #include "src/backend/media/live/live_frame_id.h"
 #include "src/controller/contracts/workspace_input.h"
 #include "src/controller/contracts/model.h"
+#include "src/controller/contracts/settings.h"
+#include "src/backend/media/live/live_detection_policy.h"
 #include "live_model_selection.h"
 #include "src/controller/presentation/visual_source_projection.h"
 #include "src/controller/presentation/visual_document.h"
@@ -13,6 +15,7 @@
 #include <vector>
 #include "src/backend/media/capture/status.h"
 #include "src/backend/imaging/visual_geometry.h"
+#include "src/backend/imaging/resample/image_resize.h"
 #include "src/backend/media/live/live_capture.h"
 #include "src/backend/media/capture/video_device_inventory.h"
 #include <filesystem>
@@ -31,6 +34,7 @@
 namespace mmltk::controller {
 class SettingsSystem;
 class ModelSystem;
+class DatasetSystem;
 struct LiveAnalysisConfiguration;
 using backend::media::live::LiveCaptureFacts;
 using backend::media::live::LiveCaptureMode;
@@ -44,11 +48,13 @@ using backend::media::live::LiveOutputGeometry;
 using backend::media::live::LiveSource;
 struct LiveStart {
  LiveSource source = LiveSource::Screen;
+ // An empty camera extent selects the native capture configuration; screen geometry comes from its stream.
  VisualExtent extent{};
  backend::media::capture::SourceRate rate_cap{};
 };
 struct LiveCaptureStart final : LiveStart {
  std::string video_device_path;
+ VisualExtent preferred_crop = backend::media::live::kDefaultLiveCrop;
 };
 struct LiveNativeConfiguration final {
  std::string screen_bus_address{};
@@ -118,15 +124,34 @@ private:
  mmltk::frameworks::gpu::BorrowedImageProductReadView image_;
  friend class LiveSystem;
 };
+struct LivePolicyRead final {
+ std::uint64_t settings_version{}, edit_revision{};
+ backend::media::live::LiveDetectionPolicy policy{};
+};
+enum class LiveSaveGeometryPhase : std::uint8_t { Pending, Ready, Failed };
+struct LiveSaveGeometry final {
+ LiveSaveGeometryPhase phase = LiveSaveGeometryPhase::Pending;
+ contracts::ExploreSourceFact source{};
+ bool explicit_bin = false;
+ std::optional<VisualExtent> bin_extent{};
+ backend::media::live::LiveSaveSize size = backend::media::live::LiveSaveSize::MatchDataset;
+ VisualExtent extent{};
+ backend::imaging::resample::ImageResizeMode resize = backend::imaging::resample::ImageResizeMode::Letterbox;
+ MMLTK_MAX_BYTES(kVisualFailureByteCapacity) std::string detail;
+};
+MMLTK_REFLECT_ENUM(LiveSaveGeometryPhase)
+MMLTK_REFLECT_FIELDS(LiveSaveGeometry)
 struct LiveSnapshot final {
  std::uint64_t revision = 0U;
  bool running = false;
  bool cancellation_requested = false;
  LiveCaptureFacts capture{};
+ backend::media::live::LivePerformance performance{};
  LiveModelPhase model_phase = LiveModelPhase::Disabled;
  contracts::ModelProgress model_progress{};
  std::optional<LiveReadyModel> admitted_model{};
  bool crop_pending = false;
+ std::uint64_t policy_revision{};
  std::uint64_t completed_frames = 0U;
  // CLEANUP-IGNORE: Live's frame and typed events are independent declarations, not shared execution.
  VisualFrame frame{};
@@ -169,10 +194,13 @@ public:
  using visual_source = VisualSourceProjection<LiveSnapshot, PresentationSourceKind::Live, mmltk::frameworks::reflection::member_path<&LiveSnapshot::frame>,
   mmltk::frameworks::reflection::member_path<&LiveSnapshot::revision>, LiveImageMetadata>;
  using event_type = std::variant<LiveFrameCompleted, LiveChanged, LiveFailed, LiveVideoDevicesChanged>;
- LiveSystem(VisualDeviceSettings, LiveRuntimeFactory, SystemEventSink<event_type> = {}, VisualDiagnosticSink = {}, SettingsSystem* = nullptr, ModelSystem* = nullptr, LiveNativeConfiguration = {});
+ LiveSystem(VisualDeviceSettings, LiveRuntimeFactory, SystemEventSink<event_type> = {}, VisualDiagnosticSink = {}, SettingsSystem* = nullptr, ModelSystem* = nullptr, LiveNativeConfiguration = {}, DatasetSystem* = nullptr);
  ~LiveSystem();
  [[= contracts::reflection::direct::IntentEndpoint{}]] [[nodiscard]] LiveVideoDevicesChanged RefreshVideoDevices();
  [[= contracts::reflection::direct::IntentEndpoint{}]] [[nodiscard]] LiveSnapshot Start(LiveStart);
+ [[= contracts::reflection::direct::IntentEndpoint{}]] [[nodiscard]] LiveSnapshot EditPolicy(backend::media::live::LivePolicyEdit);
+ [[nodiscard]] LivePolicyRead EffectivePolicy() const;
+ [[nodiscard]] LiveSaveGeometry ResolveSaveGeometry(const contracts::LiveSaveSelection&) const;
  [[= contracts::reflection::direct::IntentEndpoint{}]] [[nodiscard]] LiveSnapshot BeginCropEdit();
  [[= contracts::reflection::direct::IntentEndpoint{}]] [[nodiscard]] LiveSnapshot ApplyCrop(LiveCrop);
  [[= contracts::reflection::direct::IntentEndpoint{}]] [[nodiscard]] LiveSnapshot UndoCrop(backend::media::live::LiveGeometryIdentity);

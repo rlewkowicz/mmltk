@@ -17,7 +17,7 @@ enum class VideoDeviceAvailability : std::uint8_t {
  NotCapture,
  MultiplanarOnly,
  NoStreaming,
- NoBgr3,
+ NoSupportedFormat,
  PermissionDenied,
  Unavailable,
 };

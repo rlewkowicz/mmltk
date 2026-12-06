@@ -156,7 +156,8 @@ Live runs camera discovery on a separate worker and coalesces overlapping
 refresh requests. The capture backend scans numbered `/dev/video*` nodes using
 only V4L2 capability and format queries. At Start, the capture session opens
 the selected path, rechecks its capabilities, then negotiates the single-plane
-BGR3 format and USERPTR buffers.
+NV12 format (BGR3 for devices without it), its advertised frame intervals,
+and persistent CUDA-pinned USERPTR buffers.
 [Device discovery](../src/backend/media/capture/video_device_inventory.cpp) · [V4L2 session](../src/backend/media/capture/capture_session_device.cpp) · [Inventory delivery](application-wire.md#live-capture-and-frame-geometry)
 
 Screen has a separate capture session with a dedicated thread and cancellable
@@ -167,12 +168,15 @@ and stream loss retain their cause while outstanding reads settle.
 [Screen session](../src/backend/media/capture/screen_capture_session.cpp) · [Portal client](../src/backend/media/capture/detail/screencast_portal.cpp) · [PipeWire stream](../src/backend/media/capture/detail/pipewire_stream.cpp)
 
 The media data plane owns ingress, independent analysis and composition. Its
-worker keeps the monitor and prepared engine across crop edits, reserves storage
-before applying a region, and can resample a stationary monitor. A fitted
-full-monitor preview bypasses inference. In processing mode the compositor
+worker keeps the capture session and prepared engine across crop edits, reserves storage
+before applying a region, and can resample a stationary monitor. Both sources open
+the shared crop editor on Start. A full-source preview bypasses inference.
+Camera processing uploads only the crop from its persistent pinned buffers;
+NV12 crops include the chroma cells needed for odd pixel origins and extents.
+In processing mode the compositor
 selects the latest raw input or a completed analysis with its exact input.
 Live retains the processed product for Annotation and Upscale, including when
-Stop closes the monitor during editing.
+Stop closes capture during editing.
 [Media data plane](../src/backend/media/live/live_processing.cpp) · [Input and result storage](gpu-execution.md#live-inference-and-retained-results) · [Frame and crop facts](application-wire.md#live-capture-and-frame-geometry)
 
 The screen transfer and the private test producer share the media helpers for

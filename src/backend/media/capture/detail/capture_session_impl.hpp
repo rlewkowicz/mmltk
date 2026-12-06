@@ -79,6 +79,7 @@ struct CaptureSession::Impl {
   std::atomic<std::uint32_t> phase{capture_internal::CaptureSlotPhaseValue(capture_internal::CaptureSlotPhase::kHardwareQueued)};
   std::uint64_t sequence = 0;
   std::uint64_t capture_ns = 0;
+  std::uint64_t produced_ns = 0;
   bool short_frame = false;
   CaptureRegion region{};
  };
@@ -123,6 +124,7 @@ private:
  Status CloseDevice();
  Status ConfigureDevice();
  Status ConfigureCaptureFormat();
+ Status ReadMaximumRate(const v4l2_format&, SourceRate*);
  Status ConfigureFrameRateAndBuffers();
  Status ApplyRateCap(SourceRate);
  Status StartStreaming();
@@ -133,7 +135,7 @@ private:
  [[nodiscard]] int TryQueueV4l2Buffer(std::uint32_t slot_index) noexcept;
  Status QueueV4l2Buffer(std::uint32_t slot_index, bool record_requeue_failure);
  CaptureReadyResult WaitForCaptureReady();
- DequeueResult TryDequeueBuffer(v4l2_buffer* out, Status* error);
+ DequeueResult TryDequeueBuffer(v4l2_buffer* out, Status* error, std::uint64_t& received_ns);
  void UpdateSequenceStats(std::uint32_t sequence);
  std::optional<std::uint32_t> ResolveHostSlotIndex(const v4l2_buffer& buf) const;
  CaptureLoopResult CaptureLoop();
@@ -142,7 +144,7 @@ private:
  [[nodiscard]] Status FirstFailure() const;
  Status RequeueCompletedSlots(CaptureTeardownDisposition* teardown);
  Status SettleSlotsBeforeTeardown(CaptureTeardownDisposition* teardown);
- Status HandleDequeuedBuffer(const v4l2_buffer& buf);
+ Status HandleDequeuedBuffer(const v4l2_buffer& buf, std::uint64_t received_ns);
  void ZeroFillShortFrame(HostSlotRuntime& host_slot, std::size_t valid_bytes) const;
  void NotifyFilledFramePublished();
  void ResetStats();
@@ -164,6 +166,8 @@ private:
  std::atomic<std::uint32_t> published_width_{0};
  std::atomic<std::uint32_t> published_height_{0};
  std::atomic<std::uint32_t> published_bytes_per_line_{0};
+ std::atomic<std::uint32_t> published_pixel_format_{0};
+ std::atomic<std::uint32_t> published_colorspace_{0}, published_ycbcr_encoding_{0}, published_quantization_{0};
  std::vector<std::unique_ptr<HostSlotRuntime>> host_slots_;
  mutable std::mutex error_mutex_;
  std::string last_error_;

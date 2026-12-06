@@ -1,5 +1,6 @@
 #pragma once
 #include "live_display_settings.h"
+#include "live_capture_geometry.h"
 #include "src/backend/media/capture/source_rate.h"
 #include "src/backend/imaging/visual_geometry.h"
 #include "src/backend/media/capture/status.h"
@@ -12,19 +13,23 @@ namespace mmltk::backend::media::live {
 using imaging::VisualExtent;
 using imaging::VisualRegion;
 enum class LiveModelPhase : std::uint8_t { Disabled, Preparing, Ready, Failed };
+struct LivePerformance final {
+ std::uint32_t window_size = 15;
+ std::uint32_t capture_samples{}, source_samples{}, upload_samples{}, inference_samples{}, total_samples{};
+ double capture_ms{}, source_ms{}, upload_ms{}, inference_ms{}, total_ms{};
+ double capture_fps{}, detection_fps{};
+ std::uint64_t capture_dropped{}, ingress_dropped{}, model_dropped{};
+ bool operator==(const LivePerformance&) const = default;
+};
 struct LiveModelState {
  LiveModelPhase phase = LiveModelPhase::Disabled;
  std::string error{};
  bool has_masks{}, has_keypoints{};
  std::uint64_t generation{};
+ LivePerformance performance{};
  bool operator==(const LiveModelState&) const = default;
 };
-enum class LiveSource : std::uint8_t { Screen, VideoDevice };
 enum class LiveCaptureMode : std::uint8_t { Selecting, Editing, Processing, WaitingForSource, Failed };
-struct LiveGeometryIdentity final {
- std::uint64_t session{}, generation{};
- bool operator==(const LiveGeometryIdentity&) const = default;
-};
 struct LiveCrop final {
  LiveGeometryIdentity identity{};
  VisualRegion region{};
@@ -62,9 +67,8 @@ struct LiveOutputGeometry final {
  LiveDisplaySettings display{};
 };
 MMLTK_REFLECT_ENUM(LiveModelPhase)
-MMLTK_REFLECT_ENUM(LiveSource)
+MMLTK_REFLECT_FIELDS(LivePerformance)
 MMLTK_REFLECT_ENUM(LiveCaptureMode)
-MMLTK_REFLECT_FIELDS(LiveGeometryIdentity)
 MMLTK_REFLECT_FIELDS(LiveCrop)
 MMLTK_REFLECT_FIELDS(LiveCaptureFacts)
 MMLTK_REFLECT_FIELDS(LiveFrameGeometry)

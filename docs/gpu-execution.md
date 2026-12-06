@@ -215,11 +215,65 @@ preserves receiver allocation/source. Frames expose actual receiver device.
 analysis-mask writers backward to the last matching writer; blended masks and
 Validation additive GT/Det preserve forward composition.
 
+## Live camera input
+
+Camera startup queries V4L2 formats and frame intervals on its worker, preferring
+NV12 at the requested dimensions and retaining BGR3 for cameras without it.
+The driver-returned dimensions, strides, buffer sizes, color matrix and range
+govern allocation and conversion. Source-controlled mode requests the maximum
+advertised rate; explicit caps request a driver interval and retain arrival
+limiting when the driver cannot change cadence while streaming.
+
+The capture session allocates its USERPTR ring once from NUMA-local,
+CUDA-registered host pages. Addresses and capacities stay fixed until capture
+and GPU reads settle. The Linux UVC driver assembles USB payloads into those
+buffers; this is pinned host memory, not direct USB DMA into GPU VRAM. Live adds
+no intermediate CPU frame copy. Reusable device staging receives the full NV12
+preview with one asynchronous 2D upload. Processing copies the selected luma
+and chroma rectangles separately, including the enclosing chroma cells for odd
+origins and extents. The shared video kernel converts the negotiated YCbCr
+matrix and range to crop-local pitched BGR on the GPU. BGR sources upload the
+selected rectangle directly. The capture ring stays fixed across crop edits;
+preview and processing device storage are reused and grow only when needed.
+Incomplete NV12 planes are dropped. CUDA completion releases each host slot
+back to the capture owner; slow consumers retain only bounded completed products.
+
+Capture and upload workers use SCHED_RR priority 10 and the eligible logical CPUs
+of one physical performance core on the selected GPU's NUMA node. Linux's hybrid
+performance-core PMU mask identifies P-cores where available. On other CPUs the
+admitted physical topology selects one core. This is worker affinity, not an
+OS-wide isolated CPU reservation. Required scheduling failures reject startup;
+scoped policies restore the previous scheduler, affinity and NUMA policy.
+The wrapper grants an `RLIMIT_RTPRIO` ceiling of 10 to its unprivileged container
+user so the capture pair can enter the required scheduling policy.
+[Capture owner](../src/backend/media/capture/capture_session_device.cpp) · [GPU ingress](../src/backend/media/live/live_video_ingress.cpp) · [Shared video conversion](../src/backend/media/video/video_frame_convert.cu)
+
+## Live timing
+
+Live timing uses driver monotonic timestamps (V4L2) or producer PTS (PipeWire),
+then the existing CUDA completion callback for GPU readiness. Timestamp meaning
+is supplied by the driver; HDMI source presentation and internal card delay
+before that timestamp are not independently measurable. Missing, future or
+incompatible timestamps are not substituted with dequeue time. Callback dispatch
+can add a small observation delay. Model time spans the provider call through
+physical completion, including its preprocessing and output processing; total
+detection time ends there, before compositor/display work. Fixed 15-entry rings
+update sums in O(1), without extra CUDA synchronization, transfers or timing
+queries. Model/crop changes reset detection averages; a new capture resets all
+averages and drop counters. Observed capture and detection FPS use the interval
+from the oldest to the newest of the last 15 completion timestamps. Throughput
+is independent of latency because capture and inference overlap. Camera delivery
+is timestamped immediately after successful DQBUF; the source-to-host and
+host-to-GPU averages separate driver delivery from application scheduling, upload,
+conversion and completion-callback dispatch. [Native timing traces](logging.md#live-pipeline-timing-evidence)
+use the same timestamps and snapshots. Screen capture drops count admitted
+frames skipped by Live; they do not estimate losses inside the compositor or
+capture hardware.
+
 ## Live screen input
 
-PipeWire inspects the authorized monitor's advertised rates. V4L2 reads the
-device's frame interval. A cap can change on the same running session. Each
-source first requests the rate and limits arrivals if the reported rate exceeds
+PipeWire inspects the authorized monitor's advertised rates. A cap can change on
+the same running session. Each source first requests the rate and limits arrivals if the reported rate exceeds
 the cap or remains unknown. The UI reports source and negotiated cadence
 separately. [Live controls](gui-interaction.md#live-capture-and-analysis) · [Arrival rate handling](../src/backend/media/capture/detail/arrival_rate_limit.h)
 

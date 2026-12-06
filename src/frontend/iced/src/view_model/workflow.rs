@@ -998,6 +998,7 @@ impl crate::generated::LiveApplicationProjection<UiError> for ApplicationModel {
             }
             ApplicationReply::LiveStart(snapshot)
             | ApplicationReply::LiveStop(snapshot)
+            | ApplicationReply::LiveEditPolicy(snapshot)
             | ApplicationReply::LiveBeginCropEdit(snapshot)
             | ApplicationReply::LiveApplyCrop(snapshot)
             | ApplicationReply::LiveUndoCrop(snapshot)
@@ -1021,6 +1022,24 @@ impl crate::generated::LiveApplicationProjection<UiError> for ApplicationModel {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn live_policy_acknowledges_the_preview_without_replacing_persisted_preferences() {
+        use crate::generated::LiveApplicationProjection;
+        let mut model = super::super::test_support::bootstrapped();
+        let persisted = model.settings_snapshot.clone().unwrap();
+        let live = &persisted.settingsstate.workflows.live;
+        assert_eq!((live.capturecrop.width, live.capturecrop.height), (640, 640));
+        assert_eq!(live.samples.size, crate::generated::LiveSaveSize::MatchDataset);
+        assert_eq!(live.policy.gain, 2.0);
+        assert!(persisted.livepolicyversion > 0);
+        let mut preview = model.live_snapshot.clone().unwrap();
+        preview.revision += 1;
+        preview.policyrevision = preview.revision;
+        model.project_live_reply(1, ApplicationReply::LiveEditPolicy(preview.clone()));
+        assert_eq!(model.live_snapshot.as_ref(), Some(&preview));
+        assert_eq!(model.settings_snapshot.as_ref(), Some(&persisted));
+    }
 
     #[test]
     fn validation_start_tracks_only_its_effective_dataset_source() {

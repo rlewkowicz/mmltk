@@ -11,7 +11,7 @@ namespace mmltk::backend::media::live::test_support {
 // USERPTR allocations, queueing, completion-driven recycling, and shutdown.
 class LiveCaptureFixture final {
 public:
- explicit LiveCaptureFixture(std::filesystem::path, std::uint64_t frame_limit = 0);
+ explicit LiveCaptureFixture(std::filesystem::path, std::uint64_t frame_limit = 0, std::uint32_t pixel_format = V4L2_PIX_FMT_BGR24);
  ~LiveCaptureFixture();
  LiveCaptureFixture(const LiveCaptureFixture&) = delete;
  LiveCaptureFixture& operator=(const LiveCaptureFixture&) = delete;
@@ -26,6 +26,8 @@ private:
  std::array<v4l2_buffer, 16> queued_{};
  std::size_t first_ = 0, count_ = 0;
  std::uint32_t width_ = 0, height_ = 0, sequence_ = 0;
+ std::uint32_t pixel_format_;
+ std::uint32_t stride_ = 0;
  std::uint64_t frame_limit_ = 0, signaled_ = 0;
  bool streaming_ = false;
 };

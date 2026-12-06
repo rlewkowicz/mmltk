@@ -745,6 +745,26 @@ waits for paired zero-match atlas draw before consuming notice. [FPS](gui-intera
 is a separate opt-in product meter; its submissions do not replace custody or
 the separately activated async canvas probe.
 
+## Live pipeline timing evidence
+
+The TTD card works with routine diagnostics disabled. Detailed
+`live.performance.capture`, `live.performance.detection`, and
+`live.performance.summary` records use the native logger at trace level;
+`MMLTK_GUI_TRACE_FILE` alone does not enable them.
+
+```bash
+MMLTK_LOG_LEVEL=trace MMLTK_LOG_FILE=.mmltk-data/logs/live-native.log ./mmltk --gui
+./mmltk --logs '.mmltk-data/logs/live-native*' --last-lines 100000 \
+  -q '@event:live.performance' --tail --limit 20 --format jsonl
+```
+
+Capture records join the session/frame to `produced_ns`, camera `received_ns`
+immediately after DQBUF, and `gpu_ready_ns`. Screen records leave `received_ns`
+zero. Detection records retain the same input identity, start, physical
+completion and terminal outcome. Summaries expose current rolling averages,
+observed completion FPS, sample counts and cumulative consumer drops.
+[Timing boundaries and window semantics](gpu-execution.md#live-timing)
+
 ## Live screen capture evidence
 
 Find the packaged session in the Wayland log families, then use its run ID to

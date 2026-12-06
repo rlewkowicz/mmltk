@@ -13,6 +13,8 @@ struct ExecutionPolicyRequest {
  int numa_node = -1;
  int target_nice = -10;
  bool storage_worker = true;
+ // Zero uses the ordinary scheduler. Positive priorities request SCHED_RR.
+ int realtime_priority = 0;
 };
 struct ExecutionPolicySnapshot {
  std::vector<int> affinity;

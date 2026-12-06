@@ -89,8 +89,8 @@ void observe_input(const DeviceFrameView& frame, runtime::AnalysisTerminal termi
  });
 }
 }  // namespace
-LiveAnalyzerWorker::LiveAnalyzerWorker(const LiveDataPlaneConfig& config, std::function<void()> changed, gpu::CudaDeviceOwner device)
-    : config_(config), changed_(std::move(changed)), device_(device) {}
+LiveAnalyzerWorker::LiveAnalyzerWorker(const LiveDataPlaneConfig& config, std::function<void()> changed, gpu::CudaDeviceOwner device, LivePerformanceTracker* performance)
+    : config_(config), changed_(std::move(changed)), device_(device), performance_(performance) {}
 LiveAnalyzerWorker::~LiveAnalyzerWorker() { stop(); }
 void LiveAnalyzerWorker::replace(LiveAnalysisProviderFactory factory, std::shared_ptr<LiveCudaReleaseStatus> release) {
  std::jthread finished;
@@ -102,6 +102,7 @@ void LiveAnalyzerWorker::replace(LiveAnalysisProviderFactory factory, std::share
   if (worker_finished_) finished = std::move(worker_);
   previous = std::exchange(installation_, std::stop_source{});
   ++generation_;
+  if (performance_) performance_->reset_model();
   completed_ = {};
   paired_ = false;
   factory_ = std::move(factory);
@@ -144,6 +145,7 @@ bool LiveAnalyzerWorker::reject(std::uint64_t generation, std::string error) {
   if (generation != generation_ || state_.phase != LiveModelPhase::Ready) return false;
   cancelled = installation_;
   ++generation_;
+  if (performance_) performance_->reset_model();
   state_ = {LiveModelPhase::Failed, std::move(error)};
   completed_ = {};
   pending_.reset();
@@ -162,6 +164,7 @@ void LiveAnalyzerWorker::configure(bool enabled, LiveDisplaySettings display) {
   if (enabled_ == enabled && display_ == display) return;
   if (enabled_ != enabled) {
    ++generation_;
+   if (performance_) performance_->reset_model();
    paired_ = false;
    completed_ = {};
    pending_ = enabled && state_.phase != LiveModelPhase::Failed ? latest_ : nullptr;
@@ -176,6 +179,7 @@ void LiveAnalyzerWorker::configure(bool enabled, LiveDisplaySettings display) {
 void LiveAnalyzerWorker::reset_input() {
  std::lock_guard lock(mutex_);
  ++generation_;
+ if (performance_) performance_->reset_model();
  completed_ = {};
  latest_.reset();
  pending_.reset();
@@ -187,6 +191,7 @@ void LiveAnalyzerWorker::offer(DeviceFrameLease frame) {
   if (release_ && release_->status() != cudaSuccess) return;
   latest_ = frame;
   if (!enabled_ || state_.phase == LiveModelPhase::Disabled || state_.phase == LiveModelPhase::Failed) return;
+  if (pending_ && performance_) performance_->model_dropped();
   if (pending_)
    common::logging::observe("live", spdlog::level::trace, [&](auto& log) {
     const auto id = pending_->frame;
@@ -331,7 +336,9 @@ void LiveAnalyzerWorker::run(std::stop_token stop, const std::shared_ptr<LiveCud
     auto available = std::ranges::find_if(lane->pool, [](const auto& p) { return p.use_count() == 1; });
     if (available == lane->pool.end()) {
      if (lane->pool.size() == std::size_t(config_.analysis_slots) + config_.composite_slots + config_.retained_analysis_slots) {
+      if (performance_) performance_->model_dropped();
       lane->input.reset();
+      changed_();
       continue;
      }
      lane->pool.push_back(std::make_shared<AnalysisStorage>(device, release));
@@ -350,7 +357,7 @@ void LiveAnalyzerWorker::run(std::stop_token stop, const std::shared_ptr<LiveCud
      .annotations = {&output, 1},
      .cancellation = cancelled
     };
-    const auto started = input.capture.source == LiveSource::Screen && common::logging::enabled(spdlog::level::trace) ? common::system::steady_clock_now_ns() : 0;
+    const auto started = common::system::steady_clock_now_ns();
     if (started)
      common::logging::observe("live", spdlog::level::trace, [&](auto& log) {
       log.trace(
@@ -367,12 +374,13 @@ void LiveAnalyzerWorker::run(std::stop_token stop, const std::shared_ptr<LiveCud
      physical = cudaStreamSynchronize(lane->stream);
      if (physical != runtime::kRuntimeSuccess) terminal = runtime::AnalysisTerminal::ExecutionFailure;
     }
-    const auto ended = started ? common::system::steady_clock_now_ns() : 0;
+    const auto ended = common::system::steady_clock_now_ns();
     bool cold = false, published = false;
     if (terminal == runtime::AnalysisTerminal::Completed) {
      output.count.SetKnown(output.count.value(), output.value_capacity);
      cold = std::exchange(first_success, false);
      std::lock_guard lock(mutex_);
+     if (performance_ && generation_ == generation && !replace_ && !cancelled.stop_requested() && !stop.stop_requested()) performance_->detected(input.produced_ns, started, ended);
      const bool newer_pending = pending_ && pending_->frame.session == input.frame.session && pending_->frame.sequence > input.frame.sequence;
      if (generation_ == generation && !replace_ && !cancelled.stop_requested() && !stop.stop_requested() && !(cold && newer_pending)) {
       completed_ = {lane->input, {lane->output, &output}, generation};
@@ -385,6 +393,10 @@ void LiveAnalyzerWorker::run(std::stop_token stop, const std::shared_ptr<LiveCud
        R"({{"event":"live.analysis.terminal","session":{},"frame":{},"generation":{},"installation":{},"terminal":{},"physical_status":{},"cold":{},"published":{},"started_ns":{},"ended_ns":{}}})",
        input.frame.session, input.frame.sequence, generation, installed, std::to_underlying(terminal), physical, cold, published, started, ended);
      });
+    common::logging::observe("live", spdlog::level::trace, [&](auto& log) {
+     log.trace(R"({{"event":"live.performance.detection","session":{},"frame":{},"produced_ns":{},"started_ns":{},"completed_ns":{},"terminal":{}}})", input.frame.session, input.frame.sequence,
+      input.produced_ns, started, ended, std::to_underlying(terminal));
+    });
     observe_input(input, terminal, generation, lane->pool.size(), lane->output->capacity);
     if (physical != runtime::kRuntimeSuccess) {
      physical_failure(static_cast<cudaError_t>(physical));

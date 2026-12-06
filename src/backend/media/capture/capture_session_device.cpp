@@ -65,29 +65,90 @@ Status CaptureSession::Impl::CloseDevice() {
 Status CaptureSession::Impl::ConfigureDevice() {
  const auto device = inspect_video_device(fd_, config.device_path, config.device_api);
  if (device.availability != VideoDeviceAvailability::Available)
-  return MakeStatus(StatusCode::kUnsupported, config.device_path + " does not provide accessible single-plane BGR3 streaming capture");
+  return MakeStatus(StatusCode::kUnsupported, config.device_path + " does not provide accessible single-plane NV12 or BGR streaming capture");
  Status status = ConfigureCaptureFormat();
  if (!status.ok()) { return status; }
  return ConfigureFrameRateAndBuffers();
 }
 Status CaptureSession::Impl::ConfigureCaptureFormat() {
+ // Prefer NV12 at the requested geometry: half the transfer bytes of BGR with
+ // no compressed-image decoder. Retain BGR for devices without that mode.
+ v4l2_format best{};
+ SourceRate best_rate{};
+ bool best_exact = false;
+ for (const auto pixel_format : {V4L2_PIX_FMT_NV12, kBgr3V4l2PixelFormat}) {
+  v4l2_format candidate{};
+  candidate.type = V4L2_BUF_TYPE_VIDEO_CAPTURE;
+  candidate.fmt.pix.width = config.width;
+  candidate.fmt.pix.height = config.height;
+  candidate.fmt.pix.pixelformat = pixel_format;
+  candidate.fmt.pix.field = V4L2_FIELD_NONE;
+  if (DeviceIoctl(VIDIOC_TRY_FMT, &candidate) < 0) {
+   if (errno == EINVAL || errno == ENOTTY) continue;
+   return MakeErrnoStatus(StatusCode::kUnsupported, "VIDIOC_TRY_FMT");
+  }
+  if (candidate.fmt.pix.pixelformat != pixel_format || !candidate.fmt.pix.width || !candidate.fmt.pix.height) continue;
+  SourceRate rate{};
+  if (auto status = ReadMaximumRate(candidate, &rate); !status.ok()) return status;
+  const bool exact = candidate.fmt.pix.width == config.width && candidate.fmt.pix.height == config.height;
+  const auto cap = requested_rate_.load();
+  const auto limited = [cap](SourceRate value) { return cap.numerator && faster_rate(value, cap) ? cap : value; };
+  if (!best.type || (exact && !best_exact) || (exact == best_exact && cap.numerator && faster_rate(limited(rate), limited(best_rate)))) {
+   best = candidate;
+   best_rate = rate;
+   best_exact = exact;
+  }
+ }
+ // Some fixed-format capture drivers omit TRY_FMT. S_FMT remains authoritative.
  v4l2_format format{};
  format.type = V4L2_BUF_TYPE_VIDEO_CAPTURE;
  format.fmt.pix.width = config.width;
  format.fmt.pix.height = config.height;
  format.fmt.pix.pixelformat = kBgr3V4l2PixelFormat;
  format.fmt.pix.field = V4L2_FIELD_NONE;
+ if (best.type) format = best;
+ const auto requested_format = format.fmt.pix.pixelformat;
  if (DeviceIoctl(VIDIOC_S_FMT, &format) == -1) { return MakeErrnoStatus(StatusCode::kUnsupported, "VIDIOC_S_FMT"); }
- if (format.fmt.pix.pixelformat != kBgr3V4l2PixelFormat) { return MakeStatus(StatusCode::kUnsupported, "driver negotiated a different pixel format than requested BGR3"); }
+ if (format.fmt.pix.pixelformat != requested_format) return MakeStatus(StatusCode::kUnsupported, "driver changed the selected capture pixel format");
  const std::uint32_t capture_width = format.fmt.pix.width;
  const std::uint32_t capture_height = format.fmt.pix.height;
- const std::size_t minimum_line_bytes = static_cast<std::size_t>(capture_width) * kBgr3BytesPerPixel;
+ if (!capture_width || !capture_height || capture_width > config.width || capture_height > config.height)
+  return MakeStatus(StatusCode::kUnsupported, "camera negotiated dimensions outside the fixed capture buffer capacity");
+ const bool nv12 = requested_format == V4L2_PIX_FMT_NV12;
+ if (nv12 && ((capture_width | capture_height) & 1U)) return MakeStatus(StatusCode::kUnsupported, "NV12 capture requires even dimensions");
+ const std::size_t minimum_line_bytes = static_cast<std::size_t>(capture_width) * (nv12 ? 1 : kBgr3BytesPerPixel);
  bytes_per_line_ = std::max<std::size_t>(format.fmt.pix.bytesperline, minimum_line_bytes);
- size_image_ = std::max<std::size_t>(format.fmt.pix.sizeimage, bytes_per_line_ * static_cast<std::size_t>(capture_height));
+ size_image_ = std::max<std::size_t>(format.fmt.pix.sizeimage, bytes_per_line_ * (static_cast<std::size_t>(capture_height) + (nv12 ? capture_height / 2 : 0)));
+ if (!size_image_) return MakeStatus(StatusCode::kUnsupported, "camera returned an empty capture buffer capacity");
+ SourceRate maximum{};
+ if (auto status = ReadMaximumRate(format, &maximum); !status.ok()) return status;
+ source_rate_.store(maximum);
  published_width_.store(capture_width, std::memory_order_release);
  published_height_.store(capture_height, std::memory_order_release);
  published_bytes_per_line_.store(static_cast<std::uint32_t>(bytes_per_line_), std::memory_order_release);
+ published_pixel_format_.store(requested_format, std::memory_order_release);
+ published_colorspace_.store(format.fmt.pix.colorspace, std::memory_order_release);
+ published_ycbcr_encoding_.store(format.fmt.pix.ycbcr_enc, std::memory_order_release);
+ published_quantization_.store(format.fmt.pix.quantization, std::memory_order_release);
  return Status::Ok();
+}
+Status CaptureSession::Impl::ReadMaximumRate(const v4l2_format& format, SourceRate* maximum) {
+ *maximum = {};
+ v4l2_frmivalenum interval{};
+ interval.pixel_format = format.fmt.pix.pixelformat;
+ interval.width = format.fmt.pix.width;
+ interval.height = format.fmt.pix.height;
+ for (; !stop_requested_.load(std::memory_order_acquire); ++interval.index) {
+  if (DeviceIoctl(VIDIOC_ENUM_FRAMEINTERVALS, &interval) < 0) {
+   if (errno == EINVAL || errno == ENOTTY) return {};
+   return MakeErrnoStatus(StatusCode::kUnsupported, "VIDIOC_ENUM_FRAMEINTERVALS");
+  }
+  const auto fraction = interval.type == V4L2_FRMIVAL_TYPE_DISCRETE ? interval.discrete : interval.stepwise.min;
+  const auto rate = SourceRate::from(fraction.denominator, fraction.numerator);
+  if (faster_rate(rate, *maximum)) *maximum = rate;
+  if (interval.type != V4L2_FRMIVAL_TYPE_DISCRETE) break;
+ }
+ return {};
 }
 Status CaptureSession::Impl::ApplyRateCap(SourceRate cap) {
  const auto source = source_rate_.load();
@@ -112,15 +173,17 @@ Status CaptureSession::Impl::ConfigureFrameRateAndBuffers() {
  current.type = V4L2_BUF_TYPE_VIDEO_CAPTURE;
  if (DeviceIoctl(VIDIOC_G_PARM, &current) == 0) {
   const auto interval = current.parm.capture.timeperframe;
-  source_rate_.store(SourceRate::from(interval.denominator, interval.numerator));
+  const auto rate = SourceRate::from(interval.denominator, interval.numerator);
+  negotiated_rate_.store(rate);
+  if (!source_rate_.load().numerator) source_rate_.store(rate);
  } else if (errno != EINVAL && errno != ENOTTY)
   return MakeErrnoStatus(StatusCode::kUnsupported, "VIDIOC_G_PARM");
- negotiated_rate_.store(source_rate_.load());
  applied_rate_ = {};
  rate_limit_.configure({}, {});
- if (const auto cap = requested_rate_.load(); cap.numerator) {
+ const auto cap = requested_rate_.load();
+ const auto target = cap.numerator ? cap : source_rate_.load();
+ if (cap.numerator || (target.numerator && target != negotiated_rate_.load()))
   if (auto status = ApplyRateCap(cap); !status.ok()) return status;
- }
  v4l2_requestbuffers req{};
  req.count = config.v4l2_buffer_count;
  req.type = V4L2_BUF_TYPE_VIDEO_CAPTURE;
