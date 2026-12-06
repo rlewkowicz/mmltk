@@ -42,6 +42,8 @@ MMLTK_REFLECT_ENUM(AssistMorphology)
 MMLTK_REFLECT_ENUM(AssistPolarity)
 struct AssistColorSelection final {
  bool enabled = false;
+ // Asymmetric channel distances from the swatch. Hue follows signed circular
+ // degrees; an achromatic pixel or swatch uses the saturation and value axes.
  AnnotationColor swatch{}, core_minus{}, core_plus{}, outer_minus{}, outer_plus{};
  [[nodiscard]] bool valid() const noexcept {
   const auto ordered = [](const AnnotationColor& core, const AnnotationColor& outer) {
@@ -53,7 +55,8 @@ struct AssistColorSelection final {
 };
 struct AssistEdgeSelection final {
  AssistEdgeAlgorithm algorithm = AssistEdgeAlgorithm::Bypass;
- // Gaussian prefilter radius in pixels. Thresholds use normalized luminance-gradient magnitude.
+ // Gaussian prefilter radius in pixels. Thresholds are fractions of the selected
+ // derivative's full-contrast axial step. Canny uses both, Sobel/Scharr use high.
  MMLTK_MINIMUM(std::uint8_t, 0) MMLTK_MAXIMUM(std::uint8_t, 8) std::uint8_t smoothing = 0;
  std::uint8_t kernel = 3;
  MMLTK_FINITE MMLTK_MINIMUM(float, 0) MMLTK_MAXIMUM(float, 1) float low = 0.1F;
@@ -79,6 +82,7 @@ struct ImageAssistRecipe final {
  bool connected = false;
  AssistConnectivity connectivity = AssistConnectivity::Four;
  MMLTK_MAX_ITEMS(kAssistSeedCapacity) std::vector<AssistSeed> seeds{};
+ // Grow/shrink/close use a square pixel radius and replicate the active domain border.
  AssistMorphology morphology = AssistMorphology::None;
  MMLTK_MINIMUM(std::uint16_t, 0) MMLTK_MAXIMUM(std::uint16_t, 64) std::uint16_t radius = 0;
  [[nodiscard]] bool valid() const noexcept;

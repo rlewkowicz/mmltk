@@ -1,0 +1,137 @@
+#pragma once
+#include <array>
+#include <concepts>
+#include <cstddef>
+#include <cstdint>
+#include <functional>
+#include <memory>
+#include <optional>
+#include <span>
+#include <stop_token>
+#include <utility>
+#include "src/backend/imaging/image_assist_settings.h"
+#include "src/backend/imaging/visual_geometry.h"
+#include "src/frameworks/gpu/image/image_buffer.h"
+
+namespace mmltk::backend::imaging::raster {
+enum class AssistPixelFormat { Bgr8, Rgba8 };
+// Create, copy and release leases on the serialized borrowing worker, including
+// workspace destruction. Allocation owners retain physical storage/events only.
+// Use Read for owners with logical producer access. Their Quarantine operation
+// must detach every such read without CUDA calls, even with no usable context.
+// An optional noexcept Complete releases counted access on normal last release.
+class AssistLease final {
+public:
+ AssistLease() = default;
+ [[nodiscard]] static AssistLease Allocation(std::shared_ptr<const void> storage) { return {std::move(storage), nullptr}; }
+ template<class Owner, class... Args>
+ requires requires(Owner& owner) { { owner.Quarantine() } noexcept -> std::same_as<void>; }
+ [[nodiscard]] static AssistLease Read(Args&&... args) {
+  using State = Borrow<Owner>;
+  return {std::make_shared<State>(std::forward<Args>(args)...), &State::Quarantine};
+ }
+ [[nodiscard]] explicit operator bool() const noexcept { return bool(storage_); }
+ [[nodiscard]] bool operator==(const AssistLease& other) const noexcept { return !storage_.owner_before(other.storage_) && !other.storage_.owner_before(storage_); }
+ void Quarantine() const noexcept { if (storage_ && quarantine_) quarantine_(storage_.get()); }
+
+private:
+ template<class Owner> struct Borrow {
+  template<class... Args> explicit Borrow(Args&&... args) : owner(std::forward<Args>(args)...) {}
+  ~Borrow() {
+   if constexpr (requires { { owner.Complete() } noexcept -> std::same_as<void>; }) {
+    if (!terminal) owner.Complete();
+   }
+  }
+  static void Quarantine(const void* storage) noexcept {
+   const auto& read = *static_cast<const Borrow*>(storage);
+   if (!std::exchange(read.terminal, true)) read.owner.Quarantine();
+  }
+  mutable Owner owner;
+  mutable bool terminal{};
+ };
+ using Terminal = void(*)(const void*) noexcept;
+ AssistLease(std::shared_ptr<const void> storage, Terminal retire) : storage_(std::move(storage)), quarantine_(retire) {}
+ std::shared_ptr<const void> storage_;
+ Terminal quarantine_{};
+};
+// Pixels must be accessible in the workspace context. The immutable lease retains
+// both the physical source allocation and the producer event.
+// A zero event means that the producer has already physically completed.
+struct AssistImage {
+ const std::uint8_t* pixels{};
+ std::size_t pitch_bytes{}, allocation_bytes{};
+ VisualExtent extent{};
+ VisualRegion crop{};
+ AssistPixelFormat format{};
+ int device{};
+ std::uintptr_t ready_event{};
+ AssistLease custody;
+};
+// Supply the layers applicable to this class, in recipe order, with a null
+// recipe for a disabled layer when preserving preview indices. Domain, seeds,
+// mask placement and continuous boxes are in crop-local pixels.
+struct AssistLayer {
+ const ImageAssistRecipe* recipe{};
+ std::optional<VisualRegion> domain;
+ float signed_weight = 1;
+ bool inverted = false;
+};
+enum class AssistMaskFormat { Binary8, Logits16, Logits32 };
+struct AssistInstance {
+ std::array<float, 4> box{}; // [left,right) x [top,bottom), XYXY, tested at pixel centres
+ const void* mask{};        // One contiguous device plane. Binary masks are at their native placement resolution.
+ std::size_t mask_bytes{};
+ AssistMaskFormat format{};
+ VisualExtent mask_extent{};
+ VisualRegion placement{};
+};
+struct AssistPreview {
+ std::optional<std::size_t> layer; // No layer requests the combined signed field.
+ float opacity = 1;
+ bool heatmap = false;
+ bool selection = false; // One layer's post-inversion support (membership > 0).
+};
+struct AssistDeviceResult {
+ VisualExtent extent{};
+ const std::uint8_t* heatmap_rgba{}; // Tightly packed straight-alpha RGBA
+ const std::uint8_t* selection{};    // Tightly packed 0/255
+};
+struct AssistSubmission {
+ AssistLease custody;
+ std::uintptr_t ready_event{}; // Candidate masks and consumer destinations ready for access, or already complete.
+};
+class AssistFrame final {
+ friend class ImageAssistWorkspace;
+ std::weak_ptr<const void> workspace_;
+ std::uint64_t revision_{};
+};
+// Serialized worker API. Bind establishes a new immutable frame even when a
+// producer recycled the same address. Evaluate borrows device outputs only in
+// consume, which enqueues every use on the supplied stream. The submission lease
+// must hold any borrowed candidate masks and asynchronous consumer resources.
+// Compact evidence copies complete before return. Device-only consumers remain
+// asynchronous until frame replacement, changing custody, Wait or destruction.
+class ImageAssistWorkspace final {
+public:
+ using Consumer = std::function<void(AssistDeviceResult, std::uintptr_t)>;
+ ImageAssistWorkspace(frameworks::gpu::DeviceContext, std::size_t device_byte_budget);
+ ~ImageAssistWorkspace();
+ ImageAssistWorkspace(const ImageAssistWorkspace&) = delete;
+ ImageAssistWorkspace& operator=(const ImageAssistWorkspace&) = delete;
+ [[nodiscard]] AssistFrame Bind(AssistImage);
+ // Drop the immutable frame after its last read and keep allocated workspace capacity.
+ void ReleaseFrame(const AssistFrame&);
+ [[nodiscard]] AnnotationColor Pick(const AssistFrame&, std::uint32_t x, std::uint32_t y);
+ // Supply one output scalar per instance. A bypass fills it with exact zero.
+ // Returns false on cancellation before delivery. Failed submissions settle any enqueued reads.
+ [[nodiscard]] bool Evaluate(const AssistFrame&, std::span<const AssistLayer>, std::span<const AssistInstance>, std::span<float> evidence, AssistPreview = {},
+  AssistSubmission submission = {}, const Consumer& consume = {}, std::stop_token = {});
+ void Wait();
+ [[nodiscard]] std::size_t device_capacity_bytes() const noexcept;
+
+private:
+ void check_frame(const AssistFrame&) const;
+ struct Impl;
+ std::shared_ptr<Impl> impl_;
+};
+}  // namespace mmltk::backend::imaging::raster
