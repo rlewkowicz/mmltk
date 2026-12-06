@@ -9,6 +9,8 @@
 #include <span>
 #include <stop_token>
 #include <utility>
+#include <vector>
+#include "src/backend/data/mask_run.h"
 #include "src/backend/imaging/image_assist_settings.h"
 #include "src/backend/imaging/visual_geometry.h"
 
@@ -107,10 +109,17 @@ struct AssistSeedQuery {
  std::uint32_t x{}, y{};
  bool eligible{};
 };
+struct AssistCompactSelection {
+ std::size_t maximum_runs{}; // The first additional disjoint run raises std::length_error.
+ std::vector<data::RLEPair> runs; // Native crop, row-major. A run can span adjacent rows.
+};
 struct AssistSubmission {
  AssistLease custody;
  std::uintptr_t ready_event{}; // Candidate masks and consumer destinations ready for access, or already complete.
  AssistSeedQuery* seed{};     // Optional synchronous result. Inactive and non-connected layers refuse the click.
+ // Select the layer with AssistPreview::layer. Replace runs only on success,
+ // after the exact post-inversion selection and any consumer work have settled.
+ AssistCompactSelection* compact_selection{};
 };
 class AssistFrame final {
  friend class ImageAssistWorkspace;

@@ -14,6 +14,7 @@ mmltk_register_retained_module_implementation_units(
     mmltk_backend_imaging_raster raster.cpp)
 mmltk_register_ordinary_sources(
     mmltk_backend_imaging_raster
+    compact_mask_read.cpp
     training_sample_image.cpp
     training_sample_image.cu
     caption_raster.cpp
@@ -30,6 +31,7 @@ mmltk_register_public_headers(mmltk_backend_imaging_raster BASE_DIRS ${CMAKE_SOU
 mmltk_register_private_headers(
     mmltk_backend_imaging_raster
     detail/caption_raster_cuda.h
+    detail/compact_mask_read.h
     detail/mask_pack_cuda_abi.h
     detail/raster_math.cuh
     detail/assist_image_views.h
@@ -42,14 +44,15 @@ target_include_directories(mmltk_backend_imaging_raster PRIVATE
     ${CMAKE_CURRENT_SOURCE_DIR}
     ${CMAKE_CURRENT_BINARY_DIR}
 )
+mmltk_link_declarations(mmltk_backend_imaging_raster PUBLIC mmltk::backend::data)
 target_link_libraries(mmltk_backend_imaging_raster
     PUBLIC
-        mmltk::backend::data
         mmltk::backend::data::catalog
         mmltk::frameworks::gpu
         CUDA::cudart
         mmltk::backend::imaging::primitives
     PRIVATE
+        mmltk::backend::imaging::resample
         mmltk::common::io
         mmltk::common::system
         stb
@@ -77,7 +80,7 @@ function(mmltk_add_backend_imaging_raster_tests)
         ${CMAKE_CURRENT_FUNCTION_LIST_DIR}/tests/image_operations.test.cpp
         ${CMAKE_CURRENT_FUNCTION_LIST_DIR}/tests/validation_overlay.test.cpp)
     target_link_libraries(mmltk_backend_imaging_raster_tests PRIVATE
-        stb mmltk_test_support mmltk_frameworks_gpu_test_support mmltk::backend::imaging::raster)
+        mmltk::backend::data stb mmltk_test_support mmltk_frameworks_gpu_test_support mmltk::backend::imaging::raster)
     mmltk_enable_native_runtime_rpath(mmltk_backend_imaging_raster_tests)
     catch_discover_tests(mmltk_backend_imaging_raster_tests
         TEST_PREFIX "backend::imaging::raster::" DISCOVERY_MODE PRE_TEST ADD_TAGS_AS_LABELS)

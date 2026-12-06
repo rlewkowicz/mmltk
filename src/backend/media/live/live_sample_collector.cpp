@@ -1,4 +1,5 @@
 #include "live_sample_collector.h"
+#include "src/backend/data/sample_geometry.h"
 #include "src/backend/data/directory_writer.h"
 #include "src/common/io/checked_png.h"
 #include "src/backend/imaging/raster/training_sample_image.h"

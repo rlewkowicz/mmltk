@@ -1,4 +1,5 @@
 #include "directory_writer.h"
+#include "compiled/compiled_format.h"
 #include "compiler/directory_assets.h"
 #include "src/backend/imaging/mask_rle_text.h"
 #include "src/common/io/checked_png.h"

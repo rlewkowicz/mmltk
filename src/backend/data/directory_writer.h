@@ -1,6 +1,6 @@
 #pragma once
 #include "catalog/class_catalog.h"
-#include "compiled/compiled_format.h"
+#include "mask_run.h"
 #include "src/common/io/staging_directory.h"
 #include "src/common/io/file_digest.h"
 #include "src/common/io/scoped_fd.h"

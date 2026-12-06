@@ -1,4 +1,5 @@
 #include "src/common/system/execution_policy.h"
+#include "src/backend/data/sample_geometry.h"
 #include <sys/syscall.h>
 #include <unistd.h>
 #include <catch2/catch_test_macros.hpp>
@@ -7,6 +8,7 @@
 #include <limits>
 #include <cstdint>
 #include <vector>
+#include <cuda_fp16.h>
 #include "src/test_support/cuda_test_utils.hpp"
 #include "src/backend/imaging/raster/image_operations.h"
 #include "src/backend/imaging/raster/training_sample_image.h"
@@ -241,6 +243,12 @@ TEST_CASE("Training preparation accounts for both perceptual planes and retained
  const auto bytes=imaging::raster::TrainingSampleImage::WorkspaceBytes(transform);
  CHECK(bytes>256U*1024*1024);
  CHECK(bytes<320U*1024*1024);
+ const auto identity_bytes = [](unsigned width) {
+  return imaging::raster::TrainingSampleImage::WorkspaceBytes({{width, 1}, {width, 1}, imaging::resample::ImageResizeMode::Stretch});
+ };
+ CHECK(identity_bytes(32) - identity_bytes(31) == 2 * 3);
+ // The device and pinned buffers each gain one RGB pixel and an offset/bit word.
+ CHECK(identity_bytes(33) - identity_bytes(32) == 2 * (3 + 2 * sizeof(unsigned)));
 }
 
 TEST_CASE("Training RGB uses the whole pitched crop for identity, shrink, mixed-axis stretch and letterbox", "[raster][cuda][collection]") {
@@ -265,6 +273,23 @@ TEST_CASE("Training RGB uses the whole pitched crop for identity, shrink, mixed-
  const auto original_node=system::bound_memory_node(system::capture_memory_policy());
  context.Bind();
  raster::TrainingSampleImage slot(context);
+ struct MaskInputs {
+  float logits[4]{1, -1, -1, 1};
+  __half half[4]{__float2half(1), __float2half(-1), __float2half(-1), __float2half(1)};
+  std::uint8_t binary[8]{255, 1, 0, 0, 0, 0, 1, 255};
+  std::uint8_t empty[8]{};
+ };
+ const MaskInputs values;
+ auto supports = std::shared_ptr<MaskInputs>(mmltk::testsupport::allocate_cuda_test_object<MaskInputs>());
+ CUDA_ASSERT_OK(cudaMemcpy(supports.get(), &values, sizeof(values), cudaMemcpyHostToDevice));
+ const image::VisualRegion placement{1, 0, 4, 2};
+ const std::array masks{
+  raster::AssistInstance{.mask = supports->binary, .mask_bytes = sizeof(values.binary), .mask_extent = {4, 2}, .placement = placement},
+  raster::AssistInstance{.mask = supports->half, .mask_bytes = sizeof(values.half), .format = raster::AssistMaskFormat::Logits16, .mask_extent = {2, 2}, .placement = placement},
+  raster::AssistInstance{.mask = supports->logits, .mask_bytes = sizeof(values.logits), .format = raster::AssistMaskFormat::Logits32, .mask_extent = {2, 2}, .placement = placement},
+  raster::AssistInstance{.mask = supports->empty, .mask_bytes = sizeof(values.empty), .mask_extent = {4, 2}, .placement = placement},
+  raster::AssistInstance{}};
+ const std::array<mmltk::backend::data::RLEPair, 2> crop_runs{{{1, 2}, {9, 2}}};
  for (auto format:{raster::AssistPixelFormat::Bgr8,raster::AssistPixelFormat::Rgba8}) {
   const unsigned channels=format==raster::AssistPixelFormat::Bgr8?3:4;
   const std::size_t pitch=8*channels+11;
@@ -281,9 +306,18 @@ TEST_CASE("Training RGB uses the whole pitched crop for identity, shrink, mixed-
   CUDA_ASSERT_OK(cudaMemcpy(bytes,host.data(),host.size(),cudaMemcpyHostToDevice));
   raster::AssistImage input{bytes,pitch,host.size(),{8,4},{1,1,6,2},format,device,0,raster::AssistLease::Allocation(custody)};
   for(auto mode:{image::resample::ImageResizeMode::Stretch,image::resample::ImageResizeMode::Letterbox}) {
-   for(auto target:{image::VisualExtent{6,2},image::VisualExtent{3,1},image::VisualExtent{3,5}}) {
+   for(auto target:{image::VisualExtent{6,2},image::VisualExtent{3,1},image::VisualExtent{3,5},image::VisualExtent{5,3}}) {
     mmltk::backend::data::SampleGeometry transform({6,2},target,mode);
-    const auto result=slot.Prepare(input,transform);
+    const auto result=slot.Prepare(input,transform,masks,raster::AssistLease::Allocation(supports));
+    REQUIRE(result.masks.size() == masks.size());
+    const auto expected = transform.ProjectMask(crop_runs);
+    for (std::size_t i = 0; i < 3; ++i) {
+     REQUIRE(result.masks[i].has_value());
+     CHECK(std::ranges::equal(std::as_bytes(std::span(*result.masks[i])), std::as_bytes(std::span(expected))));
+    }
+    REQUIRE(result.masks[3].has_value());
+    CHECK(result.masks[3]->empty());
+    CHECK_FALSE(result.masks[4].has_value());
     CHECK(system::bound_memory_node(system::capture_memory_policy())==original_node);
     void* page=const_cast<std::uint8_t*>(result.rgb.data());
     int actual_node=-1;

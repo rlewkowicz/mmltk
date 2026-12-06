@@ -57,6 +57,7 @@ mmltk_register_public_headers(
     mmltk_backend_data
     BASE_DIRS ${CMAKE_SOURCE_DIR}
     FILES
+        mask_run.h
         directory_writer.h
         sample_geometry.h
         compile_trace_selection.h

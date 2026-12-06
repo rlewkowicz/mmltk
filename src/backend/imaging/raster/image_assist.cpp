@@ -1,5 +1,6 @@
 #include "image_assist.h"
 #include "detail/assist_image_views.h"
+#include "detail/compact_mask_read.h"
 #include "src/common/math/checked_arithmetic.h"
 #include "src/common/types/exception_message.h"
 #include "src/frameworks/gpu/cuda/cuda_context_scope.h"
@@ -107,6 +108,7 @@ struct Components {
 struct CompactResult {
  std::span<const float> evidence;
  bool seed_eligible{};
+ std::vector<data::RLEPair> runs;
 };
 struct Slot {
  std::size_t offset = 0, bytes = 0;
@@ -126,6 +128,7 @@ struct Layout {
 };
 struct Work : Layout {
  Slot luma, smooth, edge, horiz, vert, npp_scratch, selected, morph, closing, mask, sum, single, selection, rgba, partials, evidence;
+ Slot compact;
 };
 struct Buffer {
  void* data{};
@@ -215,11 +218,11 @@ struct ImageAssistWorkspace::Impl : std::enable_shared_from_this<Impl> {
    ensure_cuda_ok(cudaStreamGetFlags(native(), &npp_context.nStreamFlags), "query image assist NPP stream");
   } catch (...) { stream.reset(); throw; }
  }
- void settle() {
+ void settle(bool keep_submission = false) {
   if (!dirty) return;
   const auto outcome = stream->Settle();
   if (!outcome.completion_reached) seal(outcome.failure);
-  if (outcome.completion_reached) { dirty = false; submitted = {}; }
+  if (outcome.completion_reached && (!keep_submission || outcome.failure)) { dirty = false; submitted = {}; }
   if (outcome.failure) std::rethrow_exception(outcome.failure);
   if (!outcome.completion_reached) throw std::runtime_error("image assist CUDA completion unproved");
  }
@@ -432,6 +435,13 @@ struct ImageAssistWorkspace::Impl : std::enable_shared_from_this<Impl> {
   require(!consume || custody, "image assist device consumer requires submission custody");
   if (stop.stop_requested()) return std::nullopt;
   const auto extent = this->extent();
+  const bool device_selection = preview.selection;
+  std::optional<detail::CompactMaskRead> compact;
+  const device::Rect full{0, 0, extent.width, extent.height};
+  if (submission.compact_selection) {
+   preview.selection = true;
+   compact.emplace(device::Canvas{extent.width, extent.height, full});
+  }
   const auto* seed = submission.seed;
   if (seed) {
    require(seed->layer < layers.size() && seed->x < extent.width && seed->y < extent.height, "image assist seed query refers to an invalid layer or crop pixel");
@@ -442,11 +452,14 @@ struct ImageAssistWorkspace::Impl : std::enable_shared_from_this<Impl> {
   const auto count = needs.combined ? instances.size() : 0;
   if (!count && !preview.heatmap && !preview.selection && !seed) return CompactResult{};
   auto w = layout(needs, preview, count);
+  if (compact) w.compact = w.take(compact->bytes());
   const auto stride = (checked_multiply<std::size_t>(pixels(), sizeof(unsigned) + 1, overflow) + 255) & ~std::size_t(255);
   const auto fold_bytes = checked_multiply(needs.folds, stride, overflow);
   reserve(w.bytes, checked_add(fold_bytes, needs.query_only ? std::size_t(pixels()) : 0, overflow));
-  if (count || seed) host_bytes(checked_add(w.evidence.bytes, std::size_t(seed != nullptr), overflow));
-  auto* host_eligible = seed ? static_cast<std::uint8_t*>(pinned->data()) + w.evidence.bytes : nullptr;
+  const auto read_bytes = checked_add(checked_add(w.compact.bytes, w.evidence.bytes, overflow), std::size_t(seed != nullptr), overflow);
+  if (read_bytes) host_bytes(read_bytes);
+  auto* host_evidence = read_bytes ? static_cast<std::uint8_t*>(pinned->data()) + w.compact.bytes : nullptr;
+  auto* host_eligible = seed ? host_evidence + w.evidence.bytes : nullptr;
   if (submitted && submitted != custody) settle();
   const auto slots = needs.folds + needs.query_only;
   if (components.size() < slots) components.resize(slots);
@@ -500,19 +513,26 @@ struct ImageAssistWorkspace::Impl : std::enable_shared_from_this<Impl> {
   }
   auto* rgba = w.rgba.at(scratch.data);
   if (rgba) ensure_cuda_ok(device::heatmap(pixels(), preview.layer ? single : sum, preview.opacity, rgba, native()), "render image assist heatmap");
-  if (count) enqueue_read(pinned->data(), evidence, w.evidence.bytes);
-  if (count || seed) settle();
+  if (count) enqueue_read(host_evidence, evidence, w.evidence.bytes);
+  CompactResult result;
+  if (compact) {
+   result.runs = compact->Read({.binary = selection, .placement = full}, extent.width, extent.height, native(), [this] { settle(true); },
+    w.compact.at(scratch.data), pinned->data(), submission.compact_selection->maximum_runs, "Image assist");
+   // The count and all occupied words have completed on this stream.
+   dirty = false;
+   submitted = {};
+  } else if (count || seed) settle();
   if (stop.stop_requested()) return std::nullopt;
   if (consume) {
    submitted = custody;
    dirty = true;
    consuming = true;
-   try { consume({extent, rgba, selection}, stream->native_handle()); }
+   try { consume({extent, rgba, device_selection ? selection : nullptr}, stream->native_handle()); }
    catch (...) { consuming = false; throw; }
    consuming = false;
+   if (compact) settle();
   }
-  CompactResult result;
-  if (count) result.evidence = {static_cast<const float*>(pinned->data()), count};
+  if (count) result.evidence = {reinterpret_cast<const float*>(host_evidence), count};
   result.seed_eligible = host_eligible && *host_eligible;
   return result;
  }
@@ -585,17 +605,18 @@ AnnotationColor ImageAssistWorkspace::Pick(const AssistFrame& frame, unsigned x,
 bool ImageAssistWorkspace::Evaluate(const AssistFrame& frame, std::span<const AssistLayer> layers, std::span<const AssistInstance> instances, std::span<float> result, AssistPreview preview, AssistSubmission submission,
  const Consumer& consume, std::stop_token stop) {
  check_frame(frame);
- const auto delivered = impl_->run([&] {
+ auto delivered = impl_->run([&] {
   try {
    require(instances.size() == result.size(), "image assist requires bound pixels and one evidence value per candidate");
    return impl_->evaluate(layers, instances, preview, submission, consume, stop);
   }
   catch (...) { impl_->fail(std::current_exception()); }
  });
- if (!delivered) return false;
+ if (!delivered || (submission.compact_selection && stop.stop_requested())) return false;
  if (delivered->evidence.empty()) std::ranges::fill(result, 0.F);
  else std::memcpy(result.data(), delivered->evidence.data(), delivered->evidence.size_bytes());
  if (submission.seed) submission.seed->eligible = delivered->seed_eligible;
+ if (submission.compact_selection) submission.compact_selection->runs = std::move(delivered->runs);
  return true;
 }
 void ImageAssistWorkspace::Wait() { impl_->run([&] { impl_->settle(); }); }

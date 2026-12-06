@@ -1,5 +1,7 @@
 #include "training_sample_image.h"
+#include "src/backend/data/sample_geometry.h"
 #include "detail/assist_image_views.h"
+#include "detail/compact_mask_read.h"
 #include "detail/training_sample_image_cuda.h"
 #include "src/backend/imaging/resample/image_resize_cuda.h"
 #include "src/frameworks/gpu/cuda/cuda_error.h"
@@ -11,7 +13,6 @@
 #include "src/common/system/execution_policy.h"
 #include <algorithm>
 #include <tuple>
-#include <bit>
 #include <cstdio>
 #include <utility>
 namespace mmltk::backend::imaging::raster {
@@ -22,6 +23,11 @@ bool shrink_only(const data::SampleGeometry& g) {
  const auto r=g.content;
  return r.resized_width<=g.source.width && r.resized_height<=g.source.height &&
         (r.resized_width<g.source.width || r.resized_height<g.source.height);
+}
+detail::assist::Canvas sample_canvas(const data::SampleGeometry& geometry) {
+ const auto& [width, height] = geometry.target;
+ const auto& r = geometry.content;
+ return {width, height, {r.offset_x, r.offset_y, r.resized_width, r.resized_height}};
 }
 struct Allocation {
  std::uint8_t* bytes{};
@@ -93,7 +99,7 @@ std::size_t TrainingSampleImage::WorkspaceBytes(const data::SampleGeometry& g) {
  const auto pixels=std::size_t(g.target.width)*g.target.height;
  common::io::validate_png_extent(g.target.width,g.target.height,3,0,"training sample");
  const auto rgb=pixels*3;
- const auto words=sizeof(unsigned)+(pixels+31)/32*sizeof(detail::MaskWord);
+ const auto words=detail::CompactMaskRead(sample_canvas(g)).bytes();
  // The same geometry can gain masks later. Reserve both device and pinned
  // high-water buffers at their possible size, plus page rounding.
  auto bytes=2*(rgb+words)+6*65536U;
@@ -132,7 +138,8 @@ TrainingSampleImage::Read TrainingSampleImage::Prepare(AssistImage image,const d
  common::io::validate_png_extent(t.width,t.height,3,0,"training sample");
  const auto pixels=std::size_t(t.width)*t.height,bytes=pixels*3;
  const auto from=geometry.source;
- const detail::SampleCanvas canvas{t.width,t.height,{g.offset_x,g.offset_y,g.resized_width,g.resized_height}};
+ const auto canvas=sample_canvas(geometry);
+ const detail::CompactMaskRead compact(canvas);
  const auto native=reinterpret_cast<cudaStream_t>(s.stream->native_handle());
  s.target.Reserve(bytes);
  s.pinned->ensure_bytes(bytes);
@@ -162,39 +169,12 @@ TrainingSampleImage::Read TrainingSampleImage::Prepare(AssistImage image,const d
    if(!instance.mask) continue;
    if(!s.masks) throw std::invalid_argument("Training mask custody is missing");
    const auto mask=detail::candidate(instance,from);
-   const auto capacity=(pixels+31)/32;
-   const auto size=sizeof(unsigned)+capacity*sizeof(detail::MaskWord);
-   s.words.Reserve(size);
+   s.words.Reserve(compact.bytes());
    if (!s.compact) s.compact=s.NewPinned();
-   s.compact->ensure_bytes(size);
-   auto* count=reinterpret_cast<unsigned*>(s.words.bytes);
-   auto* device_words=reinterpret_cast<detail::MaskWord*>(count+1);
-   auto* host_count=static_cast<unsigned*>(s.compact->data());
-   auto* host_words=reinterpret_cast<detail::MaskWord*>(host_count+1);
-   ensure_cuda_ok(cudaMemsetAsync(count,0,sizeof(unsigned),native),"reset training mask count");
-   ensure_cuda_ok(detail::pack_training_mask(mask,from.width,from.height,canvas,count,device_words,native),"project training mask");
-   ensure_cuda_ok(cudaMemcpyAsync(host_count,count,sizeof(unsigned),cudaMemcpyDeviceToHost,native),"read training mask count");
-   s.stream->Synchronize();
-   const auto n=*host_count;
-   if(n>capacity) throw std::runtime_error("Training mask count exceeds canvas");
-   runs.emplace();
-   if (!n) continue;
-   ensure_cuda_ok(cudaMemcpyAsync(host_words,device_words,n*sizeof(*host_words),cudaMemcpyDeviceToHost,native),"read occupied training mask words");
-   s.stream->Synchronize();
-   std::ranges::sort(std::span(host_words,n),{},&detail::MaskWord::offset);
-   for(const auto word:std::span(host_words,n)) {
-    auto bits=word.bits;
-    while(bits) {
-     const unsigned begin=std::countr_zero(bits),length=std::countr_one(bits>>begin);
-     const auto start=word.offset+begin;
-     if (!runs->empty() && runs->back().start+runs->back().length==start) runs->back().length+=length;
-     else {
-      if (runs->size()==UINT16_MAX || ++total_runs>maximum_mask_runs) throw std::length_error("Training mask run capacity exceeded");
-      runs->push_back({start,length});
-     }
-     bits=begin+length==32 ? 0U : bits & (~0U<<(begin+length));
-    }
-   }
+   s.compact->ensure_bytes(compact.bytes());
+   const auto remaining=std::min<std::size_t>(UINT16_MAX,maximum_mask_runs-total_runs);
+   runs=compact.Read(mask,from.width,from.height,native,[&] { s.stream->Synchronize(); },s.words.bytes,s.compact->data(),remaining,"Training");
+   total_runs+=runs->size();
   }
   s.stream->Synchronize();
   if(shrink) s.scale->finish();

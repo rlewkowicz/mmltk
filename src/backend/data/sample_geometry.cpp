@@ -1,4 +1,5 @@
 #include "sample_geometry.h"
+#include "compiled/compiled_format_limits.h"
 #include "detail/mask_rle_utils.h"
 #include <algorithm>
 #include <cmath>

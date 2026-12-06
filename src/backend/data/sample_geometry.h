@@ -1,6 +1,6 @@
 #pragma once
 #include "catalog/keypoint_schema.h"
-#include "compiled/compiled_format.h"
+#include "mask_run.h"
 #include "src/backend/imaging/visual_geometry.h"
 #include "src/backend/imaging/resample/image_resize.h"
 #include <array>

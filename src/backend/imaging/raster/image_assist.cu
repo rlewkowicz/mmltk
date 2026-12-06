@@ -47,7 +47,6 @@ __device__ float color_membership(const Color& c, Hsv sample) {
  return fminf(hue, fminf(axis(sample.saturation - c.swatch.saturation, c.core_minus.saturation, c.core_plus.saturation, c.outer_minus.saturation, c.outer_plus.saturation),
                          axis(sample.value - c.swatch.value, c.core_minus.value, c.core_plus.value, c.outer_minus.value, c.outer_plus.value)));
 }
-__device__ bool inside(Rect r, unsigned x, unsigned y) { return x >= r.x && y >= r.y && x - r.x < r.width && y - r.y < r.height; }
 __device__ float criteria(const Layer& layer, unsigned i, unsigned x, unsigned y) {
  const float color = layer.use_color ? color_membership(layer.color, hsv(rgb(layer.image, x, y))) : 1;
  if (!layer.edges) return color;
@@ -71,7 +70,7 @@ __global__ void eligibility_kernel(Layer layer, std::uint8_t* out) {
  const unsigned i = pixel_index();
  if (i >= layer.image.width * layer.image.height) return;
  const unsigned x = i % layer.image.width, y = i / layer.image.width;
- out[i] = inside(layer.domain, x, y) && criteria(layer, i, x, y) > 0 ? 255 : 0;
+ out[i] = layer.domain.contains(x, y) && criteria(layer, i, x, y) > 0 ? 255 : 0;
 }
 struct SeedPacket { int positions[seed_packet_capacity]; };
 __global__ void fold_kernel(int pixels, const std::uint8_t* eligible, const unsigned* labels, SeedPacket packet, int count, bool first, float* selected) {
@@ -101,7 +100,7 @@ __global__ void accumulate_kernel(Layer layer, const float* selected, bool inver
  if (i >= layer.image.width * layer.image.height) return;
  const unsigned x = i % layer.image.width, y = i / layer.image.width;
  float membership = 0;
- if (inside(layer.domain, x, y)) {
+ if (layer.domain.contains(x, y)) {
   membership = selected ? selected[i] : criteria(layer, i, x, y);
   if (inverted) membership = 1 - membership;
  }
@@ -135,16 +134,11 @@ __global__ void partial_kernel(Image image, const float* field, const __grid_con
  for (unsigned pidx = pixel_index(); pidx < size; pidx += gridDim.x * threads) {
   const unsigned x = scan.x + pidx % scan.width, y = scan.y + pidx / scan.width, i = y * image.width + x;
   const float e = fminf(1.F, fmaxf(-1.F, field[i]));
-  if (inside(candidate.box, x, y)) {
+  if (candidate.box.contains(x, y)) {
    p.box_sum += e;
    ++p.box_count;
   }
-  const auto r = candidate.placement;
-  if (inside(r, x, y)) {
-   const unsigned px = x - r.x, py = y - r.y;
-   const bool member = candidate.binary ? candidate.binary[std::size_t(py) * r.width + px] != 0 : candidate.logits.contains(0, px, py, r.width, r.height);
-   if (member) { p.mask_sum += e; ++p.mask_count; }
-  }
+  if (candidate.mask_contains(x, y)) { p.mask_sum += e; ++p.mask_count; }
  }
  const auto result = reduce(p);
  if (threadIdx.x == 0) partials[blockIdx.y * gridDim.x + blockIdx.x] = result;

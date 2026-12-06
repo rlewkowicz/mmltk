@@ -12,6 +12,13 @@ struct Image {
 };
 struct Rect {
  unsigned x, y, width, height;
+ [[nodiscard]] __host__ __device__ bool contains(unsigned px, unsigned py) const noexcept {
+  return px >= x && py >= y && px - x < width && py - y < height;
+ }
+};
+struct Canvas {
+ unsigned width, height;
+ Rect content;
 };
 struct Hsv { float hue, saturation, value; };
 struct Color { Hsv swatch, core_minus, core_plus, outer_minus, outer_plus; };
@@ -33,6 +40,11 @@ struct Candidate {
  const std::uint8_t* binary;
  MaskLogits logits;
  Rect placement, scan;
+ [[nodiscard]] __host__ __device__ bool mask_contains(unsigned x, unsigned y) const noexcept {
+  if (!placement.contains(x, y)) return false;
+  const unsigned px = x - placement.x, py = y - placement.y;
+  return binary ? binary[std::size_t(py) * placement.width + px] != 0 : logits.contains(0, px, py, placement.width, placement.height);
+ }
 };
 // Small by-value packets avoid host descriptor DMA and frame-sized partial
 // reductions. Each block reduces a disjoint stride for one candidate.

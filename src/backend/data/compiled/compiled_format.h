@@ -9,6 +9,7 @@
 #include <string_view>
 #include <type_traits>
 #include "src/backend/data/catalog/keypoint_visibility.h"
+#include "src/backend/data/mask_run.h"
 #include "src/backend/imaging/resample/image_resize.h"
 #include "src/backend/data/compiled/compiled_format_limits.h"
 namespace mmltk::backend::data {
@@ -140,9 +141,4 @@ struct __attribute__((packed)) FileHeader {
 };
 inline constexpr std::size_t COMPILED_CLASS_NAME_CAPACITY = FileHeader{}.class_names[0].size() - 1U;
 static_assert(sizeof(FileHeader) == 8320, "Compiled header identity layout changed");
-struct __attribute__((packed)) RLEPair {
- uint32_t start;
- uint32_t length;
-};
-static_assert(sizeof(RLEPair) == 8, "RLEPair must be 8 bytes");
 }  // namespace mmltk::backend::data
