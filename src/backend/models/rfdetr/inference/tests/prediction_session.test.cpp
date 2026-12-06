@@ -112,13 +112,17 @@ struct NativeInstallationFault {
  static thread_local NativeInstallationFault* active;
 };
 thread_local NativeInstallationFault* NativeInstallationFault::active{};
-// Observe the real session-owned arena reference and its release around a refused
-// post-session wait. All ORT calls, including allocator creation and release, run normally.
+// Observe the actual session and arena, with optional refusals at specific admission steps.
 struct OrtAllocatorObservation {
  const OrtSession* session{};
  OrtAllocator* allocator{};
+ unsigned allocator_attempts{}, refuse_allocations{};
+ bool refuse_placement{};
+ std::size_t pinned_bytes{};
+ void* pinned{};
  bool session_released{};
  bool allocator_released{};
+ unsigned waits_at_allocator_release{};
  std::function<void()> after_session;
  std::exception_ptr callback_failure;
  static thread_local OrtAllocatorObservation* active;
@@ -168,16 +172,29 @@ extern "C" const OrtApiBase* __wrap_OrtGetApiBase() noexcept {
    static const OrtApi observed = [real] {
     auto api = *real;
     api.CreateAllocator = [](const OrtSession* session, const OrtMemoryInfo* info, OrtAllocator** out) noexcept {
-     const auto status = real_ort_api().CreateAllocator(session, info, out);
-     if (auto* watch = OrtAllocatorObservation::active; watch && !status) {
+     auto* watch = OrtAllocatorObservation::active;
+     if (watch) {
       watch->session = session;
+      if (++watch->allocator_attempts <= watch->refuse_allocations) return real_ort_api().CreateStatus(ORT_FAIL, "refused session allocator");
+     }
+     const auto status = real_ort_api().CreateAllocator(session, info, out);
+     if (watch && !status) {
       watch->allocator = *out;
+      if (watch->pinned_bytes) {
+       try { Ort::ThrowOnError(real_ort_api().AllocatorAlloc(*out, watch->pinned_bytes, &watch->pinned)); }
+       catch (...) { watch->callback_failure = std::current_exception(); }
+      }
      }
      return status;
     };
+    api.SessionGetMemoryInfoForInputs = [](const OrtSession* session, const OrtMemoryInfo** placements, std::size_t count) noexcept {
+     if (auto* watch = OrtAllocatorObservation::active; watch && watch->refuse_placement && watch->session == session)
+      return real_ort_api().CreateStatus(ORT_FAIL, "refused input placement");
+     return real_ort_api().SessionGetMemoryInfoForInputs(session, placements, count);
+    };
     api.ReleaseSession = [](OrtSession* session) noexcept {
      real_ort_api().ReleaseSession(session);
-     if (auto* watch = OrtAllocatorObservation::active; watch && watch->session == session) {
+     if (auto* watch = OrtAllocatorObservation::active; session && watch && watch->session == session) {
       watch->session_released = true;
       if (watch->after_session) {
        try { watch->after_session(); } catch (...) { watch->callback_failure = std::current_exception(); }
@@ -185,7 +202,10 @@ extern "C" const OrtApiBase* __wrap_OrtGetApiBase() noexcept {
      }
     };
     api.ReleaseAllocator = [](OrtAllocator* allocator) noexcept {
-     if (auto* watch = OrtAllocatorObservation::active; watch && watch->allocator == allocator) watch->allocator_released = true;
+     if (auto* watch = OrtAllocatorObservation::active; allocator && watch && watch->allocator == allocator) {
+      watch->allocator_released = true;
+      if (auto* wait = NativeInstallationFault::active) watch->waits_at_allocator_release = wait->synchronizations;
+     }
      real_ort_api().ReleaseAllocator(allocator);
     };
     return api;
@@ -1446,6 +1466,84 @@ TEST_CASE("RF cancellation after admitted runtime construction is not a pre-runt
  CHECK(cancelled);
  REQUIRE(cudaStreamSynchronize(stream.get()) == cudaSuccess);
 }
+TEST_CASE("ONNX lane admission retires partial sessions and preserves the rejection", "[model][rfdetr][runtime][gpu]") {
+ if (!mmltk::testsupport::checked_cuda_device_count()) SKIP("CUDA unavailable");
+ const mmltk::testsupport::ScopedTempDir root("onnx-lane-admission");
+ const mmltk::testsupport::ScopedTestStream stream(0);
+ const auto path = root.path() / "cast.onnx";
+ const auto open = [&] {
+  return runtime::make_runtime_backend({.model_path = path, .device = 0, .command_stream = {reinterpret_cast<std::uintptr_t>(stream.get()), true}});
+ };
+ using Tensor = mmltk_onnx::TensorProto;
+ const auto write_model = [&](int input_type, int output_type, std::size_t outputs) {
+  mmltk_onnx::ModelProto model;
+  model.set_ir_version(8);
+  model.add_opset_import()->set_version(13);
+  auto* graph = model.mutable_graph();
+  graph->set_name("cast");
+  auto* input = graph->add_input();
+  input->set_name("x");
+  auto* tensor = input->mutable_type()->mutable_tensor_type();
+  tensor->set_elem_type(input_type);
+  tensor->mutable_shape()->add_dim()->set_dim_value(1);
+  for (std::size_t i = 0; i < outputs; ++i) {
+   auto* output = graph->add_output();
+   *output = *input;
+   output->set_name("y" + std::to_string(i));
+   output->mutable_type()->mutable_tensor_type()->set_elem_type(output_type);
+   auto* cast = graph->add_node();
+   cast->set_op_type("Cast");
+   cast->add_input(input->name());
+   cast->add_output(output->name());
+   auto* to = cast->add_attribute();
+   to->set_name("to");
+   to->set_type(mmltk_onnx::AttributeProto::INT);
+   to->set_i(output_type);
+  }
+  std::ofstream file(path, std::ios::binary);
+  REQUIRE(model.SerializeToOstream(&file));
+ };
+ // A missing model never acquires a session or needs a post-session wait.
+ {
+  NativeInstallationFault wait{.stream = stream.get(), .injected = true};
+  NativeInstallationFault::active = &wait;
+  const mmltk::testsupport::ScopedTestCleanup clear{[] { NativeInstallationFault::active = nullptr; }};
+  CHECK_THROWS_AS(open(), Ort::Exception);
+  CHECK(wait.synchronizations == 0);
+ }
+ const auto check_rejection = [&](const char* cause, unsigned allocator_refusals = 0) {
+  OrtAllocatorObservation watch{.refuse_allocations = allocator_refusals};
+  NativeInstallationFault wait{.stream = stream.get(), .injected = true};
+  watch.after_session = [&] { NativeInstallationFault::active = &wait; };
+  OrtAllocatorObservation::active = &watch;
+  const mmltk::testsupport::ScopedTestCleanup clear{[] { OrtAllocatorObservation::active = nullptr; NativeInstallationFault::active = nullptr; }};
+  CHECK_THROWS_WITH(open(), cause);
+  REQUIRE(watch.session);
+  REQUIRE(watch.allocator);
+  CHECK(watch.allocator_attempts == allocator_refusals + 1);
+  CHECK(watch.session_released);
+  CHECK(watch.allocator_released);
+  CHECK(watch.waits_at_allocator_release == 1);
+ };
+ write_model(Tensor::UINT8, Tensor::FLOAT, 1);
+ check_rejection("unsupported ONNX Runtime tensor element type");
+ write_model(Tensor::FLOAT, Tensor::UINT8, 1);
+ check_rejection("unsupported ONNX Runtime tensor element type");
+ write_model(Tensor::FLOAT, Tensor::FLOAT, runtime::kMaximumRuntimeOutputs + 1);
+ check_rejection("model output count exceeds the public runtime bound");
+ write_model(Tensor::FLOAT, Tensor::FLOAT, 1);
+ check_rejection("refused session allocator", 1);
+
+ OrtAllocatorObservation watch{.refuse_allocations = std::numeric_limits<unsigned>::max()};
+ OrtAllocatorObservation::active = &watch;
+ const mmltk::testsupport::ScopedTestCleanup clear{[] { OrtAllocatorObservation::active = nullptr; }};
+ check_cuda_operation([&] { static_cast<void>(runtime::make_runtime_backend({.model_path = path, .device = 0})); },
+                      cudaErrorUnknown, "ONNX lane admission cleanup after refused session allocator");
+ REQUIRE(watch.session);
+ CHECK(watch.allocator_attempts >= 2);
+ CHECK_FALSE(watch.session_released);
+ CHECK_FALSE(watch.allocator);
+}
 TEST_CASE("Runtime lanes bind the requested device tensors across changed addresses and resolved shapes", "[model][rfdetr][runtime][gpu]") {
  const auto devices = std::min(2, mmltk::testsupport::checked_cuda_device_count());
  if (!devices) SKIP("CUDA unavailable");
@@ -1715,47 +1813,69 @@ TEST_CASE("Runtime lanes bind the requested device tensors across changed addres
      }
     }
     if (kind == runtime::RuntimeBackendKind::Onnx) {
-     // ReleaseSession can issue deferred frees. Exercise a real outstanding read into
-     // memory from its pinned arena at exactly that boundary, then refuse the final wait.
-     for (const bool refuse : {false, true}) {
-      CAPTURE(refuse);
-      mmltk::testsupport::CudaTestGate pending;
-      OrtAllocatorObservation watch;
-      OrtAllocatorObservation::active = &watch;
-      const mmltk::testsupport::ScopedTestCleanup clear{[] { OrtAllocatorObservation::active = nullptr; }};
-      auto trial = lane->MakeLane(command);
-      OrtAllocatorObservation::active = nullptr;
-      REQUIRE(watch.session);
-      REQUIRE(watch.allocator);
-      void* pinned{};
-      if (refuse) {
-       Ort::ThrowOnError(Ort::GetApi().AllocatorAlloc(watch.allocator, input.element_size(), &pinned));
-       watch.after_session = [&] {
-        pending.hold(stream.get());
-        mmltk::frameworks::gpu::ensure_cuda_ok(cudaMemcpyAsync(pinned, input.data_ptr(), input.element_size(), cudaMemcpyDeviceToHost, stream.get()), "pending ORT pinned read");
-       };
-      }
-      auto shutdown = std::async(std::launch::async, [&, trial = std::move(trial)]() mutable {
-       NativeInstallationFault refused{.stream = stream.get(), .settle = refuse ? cudaErrorIllegalAddress : cudaSuccess, .injected = true};
-       NativeInstallationFault::active = &refused;
-       OrtAllocatorObservation::active = &watch;
-       const mmltk::testsupport::ScopedTestCleanup disarm{[] { NativeInstallationFault::active = nullptr; OrtAllocatorObservation::active = nullptr; }};
-       const auto explicit_close = refuse ? trial->Close() : runtime::kRuntimeSuccess;
-       trial.reset();
-       return std::pair{explicit_close, refused.synchronizations};
-      });
-      const mmltk::testsupport::ScopedTestCleanup unblock{[&] { pending.release(); }};
-      const auto [closed, waits] = mmltk::testsupport::await_test_future(shutdown, "ONNX final pinned allocator release", std::chrono::seconds{10});
-      CHECK(closed == (refuse ? cudaErrorIllegalAddress : cudaSuccess));
-      CHECK(waits >= (refuse ? 2U : 1U));
-      if (watch.callback_failure) std::rethrow_exception(watch.callback_failure);
-      REQUIRE(watch.session_released);
-      REQUIRE(watch.allocator_released == !refuse);
-      if (refuse) {
-       pending.release();
-       REQUIRE(cudaStreamSynchronize(stream.get()) == cudaSuccess);
-       CHECK(static_cast<float>(*static_cast<at::Half*>(pinned)) == input[0].item<float>());
-       Ort::ThrowOnError(Ort::GetApi().AllocatorFree(watch.allocator, pinned));
+     // Both a published clone and a clone refused during placement own their
+     // actual arena until work issued at session destruction physically settles.
+     const mmltk::testsupport::ScopedTestStream clone_stream(device);
+     REQUIRE(cudaStreamSynchronize(stream.get()) == cudaSuccess);
+     for (const bool reject_admission : {false, true}) {
+      for (const bool refuse_wait : {false, true}) {
+       CAPTURE(reject_admission, refuse_wait);
+       const auto borrowed = reject_admission ? clone_stream.get() : stream.get();
+       mmltk::testsupport::CudaTestGate pending;
+       OrtAllocatorObservation watch{.refuse_placement = reject_admission, .pinned_bytes = refuse_wait ? static_cast<std::size_t>(input.element_size()) : 0U};
+       std::exception_ptr rejection;
+       auto shutdown = std::async(std::launch::async, [&] {
+        NativeInstallationFault wait{.stream = borrowed, .settle = refuse_wait ? cudaErrorIllegalAddress : cudaSuccess, .injected = true};
+        watch.after_session = [&] {
+         NativeInstallationFault::active = &wait;
+         if (watch.pinned && !watch.allocator_released) {
+          pending.hold(borrowed);
+          mmltk::frameworks::gpu::ensure_cuda_ok(cudaMemcpyAsync(watch.pinned, input.data_ptr(), watch.pinned_bytes, cudaMemcpyDeviceToHost, borrowed), "pending ORT pinned read");
+         }
+        };
+        OrtAllocatorObservation::active = &watch;
+        const mmltk::testsupport::ScopedTestCleanup disarm{[&] { NativeInstallationFault::active = nullptr; OrtAllocatorObservation::active = nullptr; watch.after_session = {}; }};
+        auto closed = runtime::kRuntimeSuccess;
+        try {
+         auto trial = lane->MakeLane({reinterpret_cast<std::uintptr_t>(borrowed), true});
+         if (refuse_wait) closed = trial->Close();
+         trial.reset();
+        } catch (...) { rejection = std::current_exception(); }
+        return std::pair{closed, wait.synchronizations};
+       });
+       const mmltk::testsupport::ScopedTestCleanup unblock{[&] { pending.release(); }};
+       const auto [closed, waits] = mmltk::testsupport::await_test_future(shutdown, "ONNX pinned allocator release", std::chrono::seconds{10});
+       if (watch.callback_failure) std::rethrow_exception(watch.callback_failure);
+       REQUIRE(watch.session);
+       REQUIRE(watch.allocator);
+       REQUIRE(watch.session_released);
+       REQUIRE(watch.allocator_released == !refuse_wait);
+       CHECK(waits >= (refuse_wait ? 2U : 1U));
+       if (reject_admission) {
+        REQUIRE(rejection);
+        if (refuse_wait) check_cuda_operation([&] { std::rethrow_exception(rejection); }, cudaErrorIllegalAddress, "ONNX lane admission cleanup after refused input placement");
+        else {
+         try { std::rethrow_exception(rejection); }
+         catch (const Ort::Exception& error) {
+          CHECK(error.GetOrtErrorCode() == ORT_FAIL);
+          CHECK(std::string_view(error.what()) == "refused input placement");
+         }
+        }
+       } else {
+        CHECK_FALSE(rejection);
+        CHECK(closed == (refuse_wait ? cudaErrorIllegalAddress : cudaSuccess));
+       }
+       if (refuse_wait) {
+        REQUIRE(watch.pinned);
+        CHECK(cudaStreamQuery(borrowed) == cudaErrorNotReady);
+        pending.release();
+        REQUIRE(cudaStreamSynchronize(borrowed) == cudaSuccess);
+        CHECK(static_cast<float>(*static_cast<at::Half*>(watch.pinned)) == input[0].item<float>());
+        Ort::ThrowOnError(Ort::GetApi().AllocatorFree(watch.allocator, watch.pinned));
+       } else {
+        CHECK(watch.waits_at_allocator_release == 1);
+        if (reject_admission) run(2);
+       }
       }
      }
      // Use Torch's actual binding exception and the same classification as RF-DETR's output hook.

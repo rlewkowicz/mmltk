@@ -228,7 +228,6 @@ private:
  std::uint64_t generation_ = 0U;
  std::optional<ActiveSubmission> active_submission_;
  friend class RuntimeSubmission;
- friend std::shared_ptr<RuntimeBackend> make_onnx_runtime_backend(const RuntimeBackendOptions&);
  friend std::shared_ptr<RuntimeBackend> make_runtime_backend(const RuntimeBackendOptions&);
 };
 inline RuntimeSubmission::~RuntimeSubmission() noexcept { Abandon(); }

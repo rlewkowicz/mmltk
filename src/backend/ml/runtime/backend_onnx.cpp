@@ -3,17 +3,17 @@
 #include <algorithm>
 #include <array>
 #include <cstdint>
+#include <exception>
 #include <filesystem>
 #include <memory>
+#include <optional>
 #include <span>
 #include <stdexcept>
 #include <string>
 #include <utility>
 #include <vector>
-#include "src/backend/ml/runtime/analysis_provider.h"
 #include "src/backend/ml/runtime/backend_factory.h"
 #include "src/backend/ml/runtime/onnx_environment.h"
-#include "src/backend/ml/runtime/tensorrt_runtime.h"
 import mmltk.common.logging.mmltk_logging;
 namespace mmltk::backend::ml::runtime {
 namespace {
@@ -62,8 +62,26 @@ struct BoundTensor final {
 };
 class OnnxRuntimeBackend final : public RuntimeBackend {
 public:
+ [[nodiscard]] static std::shared_ptr<RuntimeBackend> Create(RuntimeBackendOptions options) {
+  auto native = std::unique_ptr<OnnxRuntimeBackend>(new OnnxRuntimeBackend(std::move(options)));
+  auto& backend = *native;
+  auto owner = Own(std::move(native));
+  try {
+   backend.Admit();
+  } catch (const std::exception& error) {
+   const auto status = owner->Close();
+   if (status != kRuntimeSuccess) throw CudaOperationError{status, std::string("ONNX lane admission cleanup after ") + error.what()};
+   throw;
+  }
+  return owner;
+ }
+
+private:
  explicit OnnxRuntimeBackend(RuntimeBackendOptions options)
-     : RuntimeBackend(options.device, options.command_stream), environment_(ORT_LOGGING_LEVEL_WARNING, "mmltk_runtime"), options_(std::move(options)), cuda_memory_("Cuda", OrtArenaAllocator, options_.device, OrtMemTypeDefault) {
+     : RuntimeBackend(options.device, options.command_stream), environment_(ORT_LOGGING_LEVEL_WARNING, "mmltk_runtime"), options_(std::move(options)),
+       cuda_memory_("Cuda", OrtArenaAllocator, options_.device, OrtMemTypeDefault), pinned_memory_("CudaPinned", OrtArenaAllocator, options_.device, OrtMemTypeCPUOutput) {}
+ void RetainPinnedAllocator() { pinned_allocator_.emplace(*session_, pinned_memory_); }
+ void Admit() {
   if (options_.model_path.empty()) { throw std::invalid_argument("ONNX runtime model path is empty"); }
   session_options_.SetGraphOptimizationLevel(GraphOptimizationLevel::ORT_ENABLE_ALL);
   session_options_.SetIntraOpNumThreads(1);
@@ -78,8 +96,10 @@ public:
   Ort::ThrowOnError(api.UpdateCUDAProviderOptions(cuda_options.get(), keys.data(), values.data(), keys.size()));
   Ort::ThrowOnError(api.UpdateCUDAProviderOptionsWithValue(cuda_options.get(), "user_compute_stream", reinterpret_cast<void*>(cuda_lane().native_stream())));
   session_options_.AppendExecutionProvider_CUDA_V2(*cuda_options);
-  session_ = std::make_unique<Ort::Session>(environment_.get(), options_.model_path.string().c_str(), session_options_);
-  binding_ = std::make_unique<Ort::IoBinding>(*session_);
+  run_options_.AddConfigEntry("disable_synchronize_execution_providers", "1");
+  session_.emplace(environment_.get(), options_.model_path.c_str(), session_options_);
+  RetainPinnedAllocator();
+  binding_.emplace(*session_);
   ReadModelInfo();
   // BindInput may copy the pixels when a graph consumes its input on another device.
   // Refresh that feed even when the caller reuses the same CUDA tensor.
@@ -89,9 +109,6 @@ public:
    input_on_device_ = input.GetDeviceType() == cuda_memory_.GetDeviceType() && input.GetVendorId() == cuda_memory_.GetVendorId() &&
                       input.GetDeviceId() == options_.device && input.GetDeviceMemoryType() == cuda_memory_.GetDeviceMemoryType();
   }
-  run_options_.AddConfigEntry("disable_synchronize_execution_providers", "1");
-  const Ort::MemoryInfo pinned_memory("CudaPinned", OrtArenaAllocator, options_.device, OrtMemTypeCPUOutput);
-  pinned_allocator_ = std::make_unique<Ort::Allocator>(*session_, pinned_memory);
  }
  [[nodiscard]] const RuntimeModelInfo& model_info() const noexcept override { return info_; }
  [[nodiscard]] RawSubmission Submit(const RuntimeTensorBuffer& input, const std::span<RuntimeTensorBuffer> outputs, const RuntimeContinuation continuation) override {
@@ -99,7 +116,7 @@ public:
   if (!std::exchange(bindings_valid_, false)) {
    // Run only re-admits this lane after the failed submission physically settled.
    ClearBindings();
-   binding_ = std::make_unique<Ort::IoBinding>(*session_);
+   binding_.emplace(*session_);
   }
   if (input_binding_.Update(input, cuda_memory_) || !input_on_device_) {
    // A CPU-only plan may copy on the default stream. A mixed plan may copy
@@ -117,12 +134,20 @@ public:
   return cuda_lane().Receipt(outputs.size());
  }
  [[nodiscard]] RuntimeStatus ReleaseBackendResources() noexcept override {
-  mmltk::common::logging::trace([&](auto& logger) {
-   logger.trace("event=onnx.runtime.release phase=before_session stream={} status={} last_error={}", cuda_lane().native_stream(),
-    static_cast<int>(cudaStreamQuery(reinterpret_cast<cudaStream_t>(cuda_lane().native_stream()))), static_cast<int>(cudaPeekAtLastError()));
-  });
-  ClearBindings();
-  session_.reset();
+  if (session_) {
+   if (!pinned_allocator_) {
+    // Admission may have failed on its first attempt to retain the session's arena.
+    try { RetainPinnedAllocator(); }
+    catch (...) { return cudaErrorUnknown; }  // ORT exposes no CUDA status for a refused allocator.
+   }
+   mmltk::common::logging::trace([&](auto& logger) {
+    logger.trace("event=onnx.runtime.release phase=before_session stream={} status={} last_error={}", cuda_lane().native_stream(),
+     static_cast<int>(cudaStreamQuery(reinterpret_cast<cudaStream_t>(cuda_lane().native_stream()))), static_cast<int>(cudaPeekAtLastError()));
+   });
+   ClearBindings();
+   session_.reset();
+  }
+  if (!pinned_allocator_) return kRuntimeSuccess;
   // Session destruction can enqueue deferred CPU frees. Keep its actual arena
   // alive until those callbacks finish, so its final cudaFreeHost runs here.
   const auto settled = cudaStreamSynchronize(reinterpret_cast<cudaStream_t>(cuda_lane().native_stream()));
@@ -137,11 +162,10 @@ public:
  [[nodiscard]] std::shared_ptr<RuntimeBackend> MakeLane(BorrowedCommandStream command_stream) const override {
   auto options = options_;
   options.command_stream = command_stream;
-  return Own(std::make_unique<OnnxRuntimeBackend>(options));
+  return Create(std::move(options));
  }
  void SaveCompiledModel(const std::filesystem::path&) const override { throw std::logic_error("ONNX Runtime does not produce a compiled model artifact"); }
 
-private:
  void ClearBindings() noexcept {
   binding_.reset();
   input_binding_ = {};
@@ -159,8 +183,9 @@ private:
    .shape = runtime_shape(input_type.GetShape()),
    .element_type = runtime_element_type(input_type.GetElementType()),
   };
-  info_.output_count = session_->GetOutputCount();
-  if (info_.output_count > kMaximumRuntimeOutputs) { throw std::runtime_error("model output count exceeds the public runtime bound"); }
+  const auto output_count = session_->GetOutputCount();
+  if (output_count > info_.outputs.size()) { throw std::runtime_error("model output count exceeds the public runtime bound"); }
+  info_.output_count = output_count;
   for (std::size_t index = 0U; index < info_.output_count; ++index) {
    const auto name = session_->GetOutputNameAllocated(index, allocator);
    const auto output_info = session_->GetOutputTypeInfo(index);
@@ -177,15 +202,16 @@ private:
  RuntimeModelInfo info_;
  Ort::SessionOptions session_options_;
  Ort::MemoryInfo cuda_memory_;
+ Ort::MemoryInfo pinned_memory_;
  Ort::RunOptions run_options_;
- std::unique_ptr<Ort::Allocator> pinned_allocator_;
- std::unique_ptr<Ort::Session> session_;
+ std::optional<Ort::Allocator> pinned_allocator_;
+ std::optional<Ort::Session> session_;
  bool input_on_device_{};
  bool bindings_valid_ = true;
  BoundTensor input_binding_;
  std::array<BoundTensor, kMaximumRuntimeOutputs> output_bindings_{};
- std::unique_ptr<Ort::IoBinding> binding_;
+ std::optional<Ort::IoBinding> binding_;
 };
 }  // namespace
-[[nodiscard]] std::shared_ptr<RuntimeBackend> make_onnx_runtime_backend(const RuntimeBackendOptions& options) { return RuntimeBackend::Own(std::make_unique<OnnxRuntimeBackend>(options)); }
+[[nodiscard]] std::shared_ptr<RuntimeBackend> make_onnx_runtime_backend(const RuntimeBackendOptions& options) { return OnnxRuntimeBackend::Create(options); }
 }  // namespace mmltk::backend::ml::runtime
