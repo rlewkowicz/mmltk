@@ -109,6 +109,7 @@ struct NativeInstallationFault {
  cudaError_t record{};
  cudaError_t observe{};
  unsigned observations{};
+ mmltk::testsupport::TestGate* at_record{};
  static thread_local NativeInstallationFault* active;
 };
 thread_local NativeInstallationFault* NativeInstallationFault::active{};
@@ -218,7 +219,10 @@ extern "C" const OrtApiBase* __wrap_OrtGetApiBase() noexcept {
 }
 extern "C" cudaError_t __real_cudaEventRecord(cudaEvent_t, cudaStream_t);
 extern "C" cudaError_t __wrap_cudaEventRecord(cudaEvent_t event, cudaStream_t stream) {
- if (auto* fault = NativeInstallationFault::active; fault && fault->event == event && fault->record != cudaSuccess) return fault->record;
+ if (auto* fault = NativeInstallationFault::active; fault && fault->event == event) {
+  if (fault->at_record) fault->at_record->receipt().ArriveAndWait();
+  if (fault->record != cudaSuccess) return fault->record;
+ }
  return __real_cudaEventRecord(event, stream);
 }
 extern "C" cudaError_t __real_cudaEventCreateWithFlags(cudaEvent_t*, unsigned);
@@ -1960,17 +1964,19 @@ TEST_CASE("bbox-only runtime consumers do not turn mask capacity into demand", "
   CHECK(labels[0].item<int>() == 0);
   CHECK(labels[1].item<int>() == 1);
  };
+ const auto view = [&](const runtime::RuntimeTensorBuffer& buffer, at::ScalarType dtype) {
+  return torch::from_blob(buffer.device_data, at::IntArrayRef(buffer.shape.extents.data(), buffer.shape.rank), cuda.dtype(dtype));
+ };
+ const auto check_selected = [&](const rfdetr::RfdetrOutputSelection& selection) {
+  REQUIRE(selection.custody);
+  REQUIRE(selection.mask_logits);
+  CHECK(torch::equal(view(selection.query_indices, at::kLong).cpu(), torch::tensor({{0L, 1L}}, at::kLong)));
+  const auto logits = view(*selection.mask_logits, at::kFloat).cpu();
+  CHECK(logits[0][0].eq(1.F).all().item<bool>());
+  CHECK(logits[0][1].eq(-1.F).all().item<bool>());
+ };
  SECTION("direct writes accept a leading extent larger than their writable prefix") {
   for (auto* plane : {&annotations[0].boxes_xyxy, &annotations[0].class_references, &annotations[0].confidences, &annotations[0].masks}) plane->shape.extents[0] = 5;
- }
- SECTION("direct writes reject malformed trailing extents and undersized color storage") {
-  auto& output = annotations[0];
-  ++output.boxes_xyxy.shape.extents[1];
-  CHECK_THROWS_AS(backend->Run(input_buffer, annotations), std::invalid_argument);
-  --output.boxes_xyxy.shape.extents[1];
-  output.colors_rgb = {reinterpret_cast<std::uintptr_t>(labels.data_ptr()), 5, {2, {2, 3}}, runtime::AnalysisElementType::Uint8};
-  CHECK_THROWS_AS(backend->Run(input_buffer, annotations), std::invalid_argument);
-  output.colors_rgb = {};
  }
  SECTION("large source regions without a mask destination do not allocate expanded masks") {
   auto& output = annotations[0];
@@ -2005,25 +2011,317 @@ TEST_CASE("bbox-only runtime consumers do not turn mask capacity into demand", "
   CHECK(first_count.device_view() != annotations[0].count.device_view());
   first_count.SettleAfterCompletion(2);
   CHECK(first_count.value() == 2);
-  const auto view = [&](const runtime::RuntimeTensorBuffer& buffer, at::ScalarType dtype) {
-   return torch::from_blob(buffer.device_data, at::IntArrayRef(buffer.shape.extents.data(), buffer.shape.rank), cuda.dtype(dtype));
-  };
   CHECK(torch::equal(view(first.query_indices, at::kLong), view(separate[0].query_indices, at::kLong)));
   CHECK(torch::equal(view(*first.mask_logits, at::kFloat), view(*separate[0].mask_logits, at::kFloat)));
   annotations[0].masks.shape.extents[2] = 2;
  }
- SECTION("abandonment settles the pending count before releasing submission custody") {
+ SECTION("refused submissions preserve the pending receipt and distinct completed destinations") {
+  AnalysisTestFrame other(stream);
+  other.Reserve(annotations[0].source_region, {2, 0, 2, 2});
+  std::array<rfdetr::RfdetrOutputSelection, 1> previous, current;
+  auto prior = backend->Run(input_buffer, {&other.output, 1}, previous, true, 1.F);
+  backend->ReleaseAfterCompletion(std::move(prior));
+  const auto* previous_count = other.output.count.device_view();
+  const auto previous_selection = previous[0];
+  auto pending = backend->Run(input_buffer, annotations, current, true);
+  const auto* active_count = annotations[0].count.device_view();
+  const auto active_selection = current[0];
+  REQUIRE(active_count);
+  REQUIRE(previous_count);
+  REQUIRE(active_count != previous_count);
+  CHECK_THROWS_AS(backend->Run(input_buffer, annotations, current, false, 1.F), std::logic_error);
+  CHECK_THROWS_AS(backend->Run(input_buffer, {&other.output, 1}, previous, false), std::logic_error);
+  CHECK(annotations[0].count.pending());
+  CHECK(annotations[0].count.device_view() == active_count);
+  CHECK(current[0].custody == active_selection.custody);
+  CHECK(current[0].mask_logits == active_selection.mask_logits);
+  CHECK(current[0].query_indices == active_selection.query_indices);
+  CHECK(other.output.proposals_available);
+  CHECK(other.output.count.device_view() == previous_count);
+  CHECK(previous[0].custody == previous_selection.custody);
+  backend->ReleaseAfterCompletion(std::move(pending));
+  annotations[0].count.SettleAfterCompletion(2);
+  other.output.count.SettleAfterCompletion(2);
+  CHECK(annotations[0].count.value() == 2);
+  CHECK(other.output.count.value() == 0);
+  CHECK(labels[0].item<int>() == 0);
+  CHECK(labels[1].item<int>() == 1);
+  check_selected(current[0]);
+  check_selected(previous[0]);
+ }
+ SECTION("abandonment settles independently retained counts and selections after wrapper destruction") {
   auto last = rfdetr::make_rfdetr_runtime_backend(model_options);
   std::weak_ptr<const rfdetr::ClassArtifactAdmission> admitted = last->class_artifact();
+  std::array<rfdetr::RfdetrOutputSelection, 1> selections;
+  auto first = last->Run(input_buffer, annotations, selections, true);
+  last->ReleaseAfterCompletion(std::move(first));
+  auto first_count = annotations[0].count;
+  const auto first_selection = selections[0];
   {
-   auto abandoned = last->Run(input_buffer, annotations, {}, false);
+   auto abandoned = last->Run(input_buffer, annotations, selections, true, 1.F);
    last.reset();
    CHECK_FALSE(admitted.expired());
    CHECK(annotations[0].count.pending());
   }
   CHECK(admitted.expired());
-  annotations[0].count.SettleAfterCompletion(annotations[0].value_capacity);
+  annotations[0].count.SettleAfterCompletion(2);
+  first_count.SettleAfterCompletion(2);
+  CHECK(annotations[0].count.value() == 0);
+  CHECK(first_count.value() == 2);
+  REQUIRE(selections[0].mask_logits);
+  REQUIRE(first_selection.mask_logits);
+  CHECK(first_selection.mask_logits->device_data != selections[0].mask_logits->device_data);
+  check_selected(first_selection);
+  check_selected(selections[0]);
+ }
+ SECTION("two-region destination admission and delivery") {
+  auto pair_options = model_options;
+  pair_options.artifacts.onnx_path = root / "pair.onnx";
+  write_prediction_model(pair_options.artifacts.onnx_path, 2, true, {}, 2);
+  auto batch_lane = rfdetr::make_rfdetr_runtime_backend(pair_options);
+  auto pair_tensor = input.repeat({2, 1, 1, 1});
+  const runtime::RuntimeTensorBuffer pair_input{pair_tensor.data_ptr(), pair_tensor.nbytes(), {4, {2, 3, 8, 8}}, input_buffer.element_type};
+  AnalysisTestFrame first(stream), second(stream);
+  for (auto* frame : {&first, &second}) frame->Reserve(annotations[0].source_region, {2, 0, 2, 2});
+  std::array outputs{first.output, second.output};
+  std::array<rfdetr::RfdetrOutputSelection, 2> separate;
+  SECTION("direct writes reject malformed regions, trailing extents and undersized color storage before admission") {
+   auto prior = batch_lane->Run(pair_input, outputs, separate, true);
+   const auto generation = prior.generation();
+   batch_lane->ReleaseAfterCompletion(std::move(prior));
+   for (auto& output : outputs) output.count.SettleAfterCompletion(2);
+   const std::array counts{outputs[0].count.device_view(), outputs[1].count.device_view()};
+   const auto retained = separate;
+   NativeInstallationFault fault{.stream = stream, .settle = cudaErrorIllegalAddress, .injected = true};
+   {
+    NativeInstallationFault::active = &fault;
+    const mmltk::testsupport::ScopedTestCleanup clear{[] { NativeInstallationFault::active = nullptr; }};
+    const auto reject = [&](std::string_view reason) {
+     try {
+      static_cast<void>(batch_lane->Run(pair_input, outputs, separate, true));
+      FAIL("invalid RF-DETR destinations produced a receipt");
+     } catch (const std::invalid_argument& error) { CHECK(std::string_view(error.what()) == reason); }
+     CHECK(fault.synchronizations == 0);
+     for (std::size_t i = 0; i < outputs.size(); ++i) {
+      CHECK(outputs[i].count.device_view() == counts[i]);
+      CHECK(outputs[i].count.value() == 2);
+      CHECK(outputs[i].proposals_available);
+      CHECK(separate[i].custody == retained[i].custody);
+      CHECK(separate[i].mask_logits == retained[i].mask_logits);
+      CHECK(separate[i].query_indices == retained[i].query_indices);
+     }
+    };
+    for (auto& output : outputs) {
+     const auto width = output.source_region.width;
+     output.source_region.width = 0;
+     reject("RF-DETR prediction extent exceeds supported storage");
+     output.source_region.width = std::numeric_limits<std::uint32_t>::max();
+     reject("RF-DETR prediction extent exceeds supported storage");
+     output.source_region.width = width;
+     output.value_capacity = 0;
+     reject("RF-DETR candidate limit exceeds supported signed indexing");
+     output.value_capacity = 2;
+     ++output.boxes_xyxy.shape.extents[1];
+     reject("RF-DETR incompatible annotation plane: boxes_xyxy");
+     --output.boxes_xyxy.shape.extents[1];
+     --output.colors_rgb.capacity_bytes;
+     reject("RF-DETR incompatible annotation plane: colors_rgb");
+     ++output.colors_rgb.capacity_bytes;
+    }
+   }
+   for (const auto& selection : separate) check_selected(selection);
+   auto retry = batch_lane->Run(pair_input, outputs, separate, true, 1.F);
+   CHECK(retry.generation() == generation + 1);
+   batch_lane->ReleaseAfterCompletion(std::move(retry));
+   for (auto& output : outputs) {
+    output.count.SettleAfterCompletion(2);
+    CHECK(output.count.value() == 0);
+   }
+  }
+  SECTION("a later region's delivery failure withdraws the partial batch before retry") {
+   for (bool deferred : {false, true}) {
+    auto selections = deferred ? std::span<rfdetr::RfdetrOutputSelection>(separate) : std::span<rfdetr::RfdetrOutputSelection>{};
+    --outputs[1].proposals_xyxy.capacity_bytes;
+    CHECK_THROWS_WITH(batch_lane->Run(pair_input, outputs, selections, true), Catch::Matchers::ContainsSubstring("proposal storage"));
+    for (const auto& output : outputs) {
+     CHECK(output.count.empty());
+     CHECK_FALSE(output.proposals_available);
+     CHECK_FALSE(output.masks_available);
+    }
+    for (const auto& selection : selections) {
+     CHECK_FALSE(selection.custody);
+     CHECK_FALSE(selection.mask_logits);
+     CHECK(selection.query_indices.device_data == nullptr);
+    }
+    ++outputs[1].proposals_xyxy.capacity_bytes;
+    auto retry = batch_lane->Run(pair_input, outputs, selections, true);
+    batch_lane->ReleaseAfterCompletion(std::move(retry));
+    for (auto& output : outputs) {
+     output.count.SettleAfterCompletion(2);
+     CHECK(output.count.value() == 2);
+     CHECK(output.proposals_available);
+     CHECK(output.masks_available == !deferred);
+    }
+    for (const auto& selection : selections) check_selected(selection);
+   }
+  }
+  CHECK(batch_lane->Close() == runtime::kRuntimeSuccess);
+ }
+ SECTION("an issuing run orders a competing submission or close at the completion record") {
+  const bool closing = GENERATE(false, true);
+  auto trial = rfdetr::make_rfdetr_runtime_backend(model_options);
+  std::array<rfdetr::RfdetrOutputSelection, 1> selections;
+  auto first = trial->Run(input_buffer, annotations, selections, true);
+  const auto event = reinterpret_cast<cudaEvent_t>(first.completion_event());
+  trial->ReleaseAfterCompletion(std::move(first));
+  mmltk::testsupport::TestGate recording("RF-DETR completion record");
+  const auto deadline = std::chrono::seconds{10};
+  auto issuing = std::async(std::launch::async, [&] {
+   NativeInstallationFault fault{.stream = stream, .injected = true, .event = event, .record = closing ? cudaSuccess : cudaErrorInvalidResourceHandle, .at_record = &recording};
+   NativeInstallationFault::active = &fault;
+   const mmltk::testsupport::ScopedTestCleanup clear{[] { NativeInstallationFault::active = nullptr; }};
+   return trial->Run(input_buffer, annotations, selections, true);
+  });
+  const mmltk::testsupport::AwaitedTestGate entered(recording, deadline);
+  REQUIRE(annotations[0].count.pending());
+  REQUIRE(selections[0].mask_logits);
+  std::promise<void> competing;
+  auto next = std::async(std::launch::async, [&]() -> runtime::RuntimeStatus {
+   competing.set_value();
+   if (closing) return trial->Close();
+   auto retry = trial->Run(input_buffer, annotations, selections, true, 1.F);
+   trial->ReleaseAfterCompletion(std::move(retry));
+   return runtime::kRuntimeSuccess;
+  });
+  const mmltk::testsupport::ScopedTestCleanup release{[&] { recording.Release(); }};
+  mmltk::testsupport::await_test_promise(competing, "competing RF-DETR operation", deadline);
+  recording.Release();
+  if (closing) {
+   auto receipt = mmltk::testsupport::await_test_future(issuing, "issuing RF-DETR run", deadline);
+   // Keep the receipt active for the concurrent Close.
+   REQUIRE(mmltk::testsupport::await_test_future(next, "RF-DETR close during issue", deadline) == runtime::kRuntimeSuccess);
+   receipt.Abandon();
+  } else {
+   check_cuda_operation([&] { static_cast<void>(mmltk::testsupport::await_test_future(issuing, "failed RF-DETR record", deadline)); }, cudaErrorInvalidResourceHandle, "cudaEventRecord");
+   REQUIRE(mmltk::testsupport::await_test_future(next, "RF-DETR retry following failed issue", deadline) == runtime::kRuntimeSuccess);
+  }
+  trial.reset();
+  annotations[0].count.SettleAfterCompletion(2);
+  CHECK(annotations[0].count.value() == (closing ? 2U : 0U));
+  check_selected(selections[0]);
+ }
+ SECTION("unregister serializes concurrent close and refuses reentry and new submissions") {
+  struct CountRelease {
+   mmltk::testsupport::TestGate gate{"RF-DETR count unregister"};
+   rfdetr::RfdetrRuntimeBackend* lane{};
+   std::atomic<unsigned> calls{};
+   runtime::RuntimeStatus reentered{};
+  } release;
+  auto options = model_options;
+  options.registered_host_operations.context.context = &release;
+  options.registered_host_operations.unregister = [](void* opaque, void* address) {
+   auto& release = *static_cast<CountRelease*>(opaque);
+   if (++release.calls == 1) {
+    release.reentered = release.lane->Close();
+    release.gate.receipt().ArriveAndWait();
+   }
+   return cuMemHostUnregister(address);
+  };
+  auto trial = rfdetr::make_rfdetr_runtime_backend(options);
+  release.lane = trial.get();
+  run(*trial, false);
+  annotations[0].count.Reset();
+  // The second lane lends live destinations to the already-closing one.
+  std::array<rfdetr::RfdetrOutputSelection, 1> selections;
+  auto active = backend->Run(input_buffer, annotations, selections, true);
+  const auto* count = annotations[0].count.device_view();
+  const auto selection = selections[0];
+  const auto deadline = std::chrono::seconds{10};
+  auto first = std::async(std::launch::async, [&] { return trial->Close(); });
+  const mmltk::testsupport::AwaitedTestGate entered(release.gate, deadline);
+  CHECK(release.reentered == cudaErrorNotReady);
+  CHECK_THROWS(trial->Run(input_buffer, annotations, selections, false));
+  std::promise<void> competing;
+  auto second = std::async(std::launch::async, [&] {
+   competing.set_value();
+   return trial->Close();
+  });
+  const mmltk::testsupport::ScopedTestCleanup unblock{[&] { release.gate.Release(); }};
+  mmltk::testsupport::await_test_promise(competing, "second RF-DETR close", deadline);
+  release.gate.Release();
+  CHECK(mmltk::testsupport::await_test_future(first, "RF-DETR count cleanup", deadline) == runtime::kRuntimeSuccess);
+  CHECK(mmltk::testsupport::await_test_future(second, "duplicate RF-DETR close", deadline) == runtime::kRuntimeSuccess);
+  CHECK(release.calls.load() == 1);
+  CHECK_THROWS(trial->Run(input_buffer, annotations, selections, false));
+  CHECK(annotations[0].count.device_view() == count);
+  CHECK(selections[0].custody == selection.custody);
+  backend->ReleaseAfterCompletion(std::move(active));
+  annotations[0].count.SettleAfterCompletion(2);
   CHECK(annotations[0].count.value() == 2);
+  check_selected(selections[0]);
+ }
+ SECTION("failed physical observations preserve active storage and the first cause through close retry") {
+  auto trial = rfdetr::make_rfdetr_runtime_backend(model_options);
+  std::array<rfdetr::RfdetrOutputSelection, 1> selections;
+  auto pending = trial->Run(input_buffer, annotations, selections, true);
+  const auto* count = annotations[0].count.device_view();
+  const auto selection = selections[0];
+  NativeInstallationFault fault{.stream = stream, .injected = true, .event = reinterpret_cast<cudaEvent_t>(pending.completion_event()), .observe = cudaErrorIllegalAddress};
+  NativeInstallationFault::active = &fault;
+  const mmltk::testsupport::ScopedTestCleanup clear{[] { NativeInstallationFault::active = nullptr; }};
+  check_cuda_operation([&] { trial->ReleaseAfterCompletion(std::move(pending)); }, cudaErrorIllegalAddress, "runtime submission completion observation failed");
+  fault.observe = cudaErrorLaunchFailure;
+  CHECK(trial->Close() == cudaErrorIllegalAddress);
+  check_cuda_operation([&] { static_cast<void>(trial->Run(input_buffer, annotations, selections, false)); }, cudaErrorIllegalAddress, "unsettled runtime submission");
+  CHECK(annotations[0].count.device_view() == count);
+  CHECK(selections[0].custody == selection.custody);
+  CHECK(fault.observations == 2);
+  NativeInstallationFault::active = nullptr;
+  REQUIRE(trial->Close() == runtime::kRuntimeSuccess);
+  trial.reset();
+  annotations[0].count.SettleAfterCompletion(2);
+  CHECK(annotations[0].count.value() == 2);
+  check_selected(selections[0]);
+ }
+ SECTION("a refused completion record retains issued count and selected mask reads through terminal settlement") {
+  auto trial = rfdetr::make_rfdetr_runtime_backend(model_options);
+  std::weak_ptr<const rfdetr::ClassArtifactAdmission> admitted = trial->class_artifact();
+  std::array<rfdetr::RfdetrOutputSelection, 1> selections;
+  auto warm = trial->Run(input_buffer, annotations, selections, true);
+  const auto event = reinterpret_cast<cudaEvent_t>(warm.completion_event());
+  trial->ReleaseAfterCompletion(std::move(warm));
+  mmltk::testsupport::TestGate recording("terminal RF-DETR record");
+  mmltk::testsupport::CudaTestGate pending;
+  const auto received_count = torch::empty({1}, cuda.dtype(at::kLong));
+  const auto received_mask = torch::empty({1}, cuda);
+  const auto deadline = std::chrono::seconds{10};
+  NativeInstallationFault fault{.stream = stream, .injected = true, .event = event, .record = cudaErrorLaunchFailure, .at_record = &recording};
+  auto issuing = std::async(std::launch::async, [&] {
+   NativeInstallationFault::active = &fault;
+   const mmltk::testsupport::ScopedTestCleanup clear{[] { NativeInstallationFault::active = nullptr; }};
+   return trial->Run(input_buffer, annotations, selections, true);
+  });
+  const mmltk::testsupport::AwaitedTestGate entered(recording, deadline);
+  REQUIRE(annotations[0].count.device_view());
+  REQUIRE(selections[0].mask_logits);
+  pending.hold(stream);
+  const mmltk::testsupport::ScopedTestCleanup unblock{[&] { pending.release(); }};
+  REQUIRE(cudaMemcpyAsync(received_count.data_ptr(), annotations[0].count.device_view(), sizeof(std::int64_t), cudaMemcpyDeviceToDevice, stream) == cudaSuccess);
+  REQUIRE(cudaMemcpyAsync(received_mask.data_ptr(), selections[0].mask_logits->device_data, sizeof(float), cudaMemcpyDeviceToDevice, stream) == cudaSuccess);
+  fault.settle = cudaErrorIllegalAddress;
+  recording.Release();
+  check_cuda_operation([&] { static_cast<void>(mmltk::testsupport::await_test_future(issuing, "unsettled RF-DETR record", deadline)); }, cudaErrorLaunchFailure, "cudaEventRecord");
+  CHECK(annotations[0].count.empty());
+  CHECK_FALSE(selections[0].custody);
+  CHECK_FALSE(selections[0].mask_logits);
+  CHECK(trial->Close() == cudaErrorLaunchFailure);
+  trial.reset();
+  CHECK_FALSE(admitted.expired());
+  REQUIRE(cudaStreamQuery(stream) == cudaErrorNotReady);
+  pending.release();
+  REQUIRE(cudaStreamSynchronize(stream) == cudaSuccess);
+  CHECK(received_count.item<std::int64_t>() == 2);
+  CHECK(received_mask.item<float>() == 1.F);
  }
  SECTION("failure after count publication retires storage and allows retry") {
   annotations[0].masks.shape.extents[2] = 3;
@@ -4044,8 +4342,10 @@ TEST_CASE("Native keypoint validation maps classes and named joints in both metr
     .allow_fp16 = false});
   const runtime::RuntimeTensorBuffer input_buffer{input.data_ptr(), input.nbytes(), {4, {1, 3, config.resolution, config.resolution}}, runtime::RuntimeElementType::Float32};
   torch::Tensor original_scores;
+  cudaEvent_t completion{};
   for (const float threshold : {0.F, 1.F, 0.F}) {
    auto submitted = backend->Run(input_buffer, annotations, {}, false, threshold);
+   completion = reinterpret_cast<cudaEvent_t>(submitted.completion_event());
    backend->ReleaseAfterCompletion(std::move(submitted));
    REQUIRE(cudaStreamSynchronize(stream.get()) == cudaSuccess);
    annotations[0].count.SettleAfterCompletion(candidates);
@@ -4058,6 +4358,22 @@ TEST_CASE("Native keypoint validation maps classes and named joints in both metr
    else
     CHECK(torch::equal(original_scores, scores.to(torch::kCPU)));
   }
+  std::array<rfdetr::RfdetrOutputSelection, 1> selections;
+  NativeInstallationFault fault{.stream = stream.get(), .injected = true, .event = completion, .record = cudaErrorInvalidResourceHandle};
+  NativeInstallationFault::active = &fault;
+  const mmltk::testsupport::ScopedTestCleanup clear{[] { NativeInstallationFault::active = nullptr; }};
+  check_cuda_operation([&] { static_cast<void>(backend->Run(input_buffer, annotations, selections)); }, fault.record, "cudaEventRecord");
+  CHECK(annotations[0].count.empty());
+  CHECK_FALSE(annotations[0].keypoints_available);
+  CHECK_FALSE(selections[0].keypoints);
+  CHECK_FALSE(selections[0].keypoint_counts);
+  CHECK_FALSE(selections[0].custody);
+  NativeInstallationFault::active = nullptr;
+  auto retry = backend->Run(input_buffer, annotations, selections);
+  backend->ReleaseAfterCompletion(std::move(retry));
+  CHECK(annotations[0].keypoints_available);
+  CHECK(selections[0].keypoints.has_value());
+  CHECK(selections[0].keypoint_counts.has_value());
   CHECK(backend->Close() == runtime::kRuntimeSuccess);
  }
  rfdetr::BuildEngineRequest engine;

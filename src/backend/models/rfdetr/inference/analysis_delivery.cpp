@@ -76,13 +76,15 @@ void write_analysis_masks(const PostprocessedSelection& selected, Storage& outpu
  output.masks_available = true;
 }
 }  // namespace
-void prepare_analysis_output(Storage& output, const ResolvedClassLayout& layout, std::size_t candidates) {
+void reset_analysis_output(Storage& output, const ResolvedClassLayout& layout) noexcept {
  output.count.Reset();
  output.proposals_available = false;
  output.class_catalog = layout.catalog();
  output.class_domain = layout.domain();
  output.masks_available = false;
  output.keypoints_available = false;
+}
+void validate_analysis_output(const Storage& output, std::size_t candidates) {
  if (candidates == 0) return;
  const runtime::AnalysisOutputCapacity needed{mmltk::common::math::checked_cast<std::uint32_t>(candidates, "invalid RF-DETR output capacity")};
  runtime::visit_analysis_planes(output, [&]<std::meta::info Member>(runtime::AnalysisPlaneRule rule, const runtime::AnalysisDeviceBuffer& plane) {
@@ -92,6 +94,10 @@ void prepare_analysis_output(Storage& output, const ResolvedClassLayout& layout,
     throw std::invalid_argument(std::string("RF-DETR incompatible annotation plane: ") + std::define_static_string(std::meta::identifier_of(Member)));
   }
  });
+}
+void prepare_analysis_output(Storage& output, const ResolvedClassLayout& layout, std::size_t candidates) {
+ reset_analysis_output(output, layout);
+ validate_analysis_output(output, candidates);
 }
 void deliver_analysis_output(const PostprocessedSelection& selected, const ResolvedClassLayout& layout, Storage& output, runtime::BorrowedCommandStream stream, PredictionCountStorage& counts,
  std::size_t image, bool defer_masks, float confidence_threshold) {

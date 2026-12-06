@@ -12,6 +12,7 @@ module;
 #include <exception>
 #include <algorithm>
 #include <array>
+#include <atomic>
 #include <cctype>
 #include <cstddef>
 #include <cstdint>
@@ -21,6 +22,7 @@ module;
 #include "src/backend/models/rfdetr/core/artifact_publication.h"
 #include "src/common/io/file_digest.h"
 #include "src/common/math/checked_arithmetic.h"
+#include <mutex>
 #include <optional>
 #include <stdexcept>
 #include <stop_token>
@@ -233,16 +235,12 @@ ResolvedModelArtifacts describe_inference_artifact(const ModelArtifactRequest& r
  result.source_num_select = result.config.num_select;
  return result;
 }
-struct OutputStorage final {
- std::vector<torch::Tensor> tensors;
- std::vector<runtime::RuntimeTensorBuffer> buffers;
- std::shared_ptr<PredictionCountStorage> counts;
- std::vector<std::shared_ptr<PostprocessedSelection>> selections;
-};
 struct RfdetrRuntimeBackend::State final {
+ enum class Cleanup : std::uint8_t { Pending, Releasing, Closed };
  std::shared_ptr<mmltk::frameworks::gpu::TerminalCudaRetirementOwner> retirement;
  mmltk::frameworks::gpu::PinnedHostBuffer::Operations operations;
- bool closed = false;
+ std::recursive_mutex cleanup_mutex;
+ std::atomic<Cleanup> cleanup{Cleanup::Pending};
  std::shared_ptr<const ResolvedClassLayout> layout;
  RfdetrOutputContract output_contract;
  std::vector<RfdetrNamedOutputRole> output_roles;
@@ -250,7 +248,13 @@ struct RfdetrRuntimeBackend::State final {
  std::shared_ptr<const ClassArtifactAdmission> admission;
  std::unique_ptr<PostprocessLane> postprocess;
  RfdetrOutputRoles resolved_roles;
- std::shared_ptr<OutputStorage> outputs;
+ // Sized once. A prospective Run can form this span while another call closes the lane.
+ std::vector<runtime::RuntimeTensorBuffer> buffers;
+ struct OutputWorkspace {
+  std::vector<torch::Tensor> tensors;
+  std::shared_ptr<PredictionCountStorage> counts;
+  std::vector<std::shared_ptr<PostprocessedSelection>> selections;
+ } outputs;
  runtime::AnalysisOutputCapacity analysis_capacity;
 };
 RfdetrRuntimeBackend::RfdetrRuntimeBackend(std::shared_ptr<runtime::RuntimeBackend> lane, std::string backend_name, std::uint32_t static_resolution, std::size_t maximum_detections,
@@ -303,9 +307,8 @@ RfdetrRuntimeBackend::RfdetrRuntimeBackend(std::shared_ptr<runtime::RuntimeBacke
   capacity.mask_width = mmltk::common::math::checked_cast<std::uint32_t>(masks.shape.extents[3], "invalid RF-DETR mask width");
   capacity.mask_type = masks.element_type == runtime::RuntimeElementType::Float16 ? runtime::AnalysisElementType::Float16 : runtime::AnalysisElementType::Float32;
  }
- state_->outputs = std::make_shared<OutputStorage>();
- state_->outputs->tensors.resize(model.output_count);
- state_->outputs->buffers.resize(model.output_count);
+ state_->outputs.tensors.resize(model.output_count);
+ state_->buffers.resize(model.output_count);
 }
 RfdetrRuntimeBackend::~RfdetrRuntimeBackend() = default;
 RfdetrRuntimeBackend::RfdetrRuntimeBackend(RfdetrRuntimeBackend&&) noexcept = default;
@@ -331,26 +334,28 @@ runtime::RuntimeSubmission RfdetrRuntimeBackend::Run(
  }
  if (!selections.empty() && selections.size() != annotations.size()) throw std::invalid_argument("RF-DETR selection count must equal the input batch");
  const std::int64_t batch = input.shape.extents[0];
- const auto output_storage = state_->outputs;
- if (state_->closed || !state_->retirement->admission_open()) throw std::runtime_error("RF-DETR runtime storage is retired");
- for (auto& annotation : annotations) {
-  const auto& logits = lane_->model_info().outputs[*state_->resolved_roles.index<RfdetrOutputRole::Logits>()];
+ if (state_->cleanup.load() != State::Cleanup::Pending || !state_->retirement->admission_open()) throw std::runtime_error("RF-DETR runtime storage is retired");
+ const auto& logits = model_info().outputs[*state_->resolved_roles.index<RfdetrOutputRole::Logits>()];
+ for (const auto& annotation : annotations) {
   const auto capacity = PredictionCapacity::Resolve(std::min(maximum_detections_, annotation.value_capacity), static_cast<std::size_t>(batch), logits.shape.extents[1], logits.shape.extents[2],
    annotation.source_region.width, annotation.source_region.height,
-   include_masks && selections.empty() && annotation.masks.address && annotation.masks.element_type == runtime::AnalysisElementType::Uint8, state_->layout->eligible_count())
-                         .candidates;
-  if (!annotation.source_region.valid()) { throw std::invalid_argument("RF-DETR annotation region or capacity is invalid"); }
-  prepare_analysis_output(annotation, *state_->layout, capacity);
+   include_masks && selections.empty() && annotation.masks.address && annotation.masks.element_type == runtime::AnalysisElementType::Uint8, state_->layout->eligible_count());
+  if (!annotation.source_region.valid()) throw std::invalid_argument("RF-DETR annotation region or capacity is invalid");
+  validate_analysis_output(annotation, capacity.candidates);
  }
  struct Context final {
   RfdetrRuntimeBackend* owner;
-  OutputStorage* outputs;
   std::int64_t batch;
   std::span<runtime::AnalysisAnnotationStorage> annotations;
   std::span<RfdetrOutputSelection> selections;
   bool include_masks;
   float confidence_threshold;
- } context{this, output_storage.get(), batch, annotations, selections, include_masks, confidence_threshold};
+  bool prepared = false;
+  void ResetProducts() const noexcept {
+   for (auto& annotation : annotations) reset_analysis_output(annotation, *owner->state_->layout);
+   std::ranges::fill(selections, RfdetrOutputSelection{});
+  }
+ } context{this, batch, annotations, selections, include_masks, confidence_threshold};
  const runtime::RuntimeOutputBinding binding{
   .context = &context,
   .bind = [](void* opaque, std::int32_t device, std::uintptr_t stream_value, std::span<runtime::RuntimeTensorBuffer> buffers) {
@@ -359,9 +364,12 @@ runtime::RuntimeSubmission RfdetrRuntimeBackend::Run(
   if (device != owner.lane_->device() || stream_value != owner.lane_->command_stream().native_handle || buffers.size() != owner.model_info().output_count) {
    throw std::runtime_error("RF-DETR output binding received the wrong lane");
   }
-  // Binding runs only after the lane claims a new submission. Recycle unborrowed
-  // selection slots and release their view of the previous mask binding.
-  auto& slots = call.outputs->selections;
+  auto& state = *owner.state_;
+  if (!state.retirement->admission_open()) throw std::runtime_error("RF-DETR runtime storage is retired");
+  call.ResetProducts();
+  call.prepared = true;
+  // A separately borrowed selection keeps its view of the previous mask binding.
+  auto& slots = state.outputs.selections;
   slots.resize(call.selections.size());
   for (auto& slot : slots) {
    if (slot && slot.use_count() == 1) slot->mask_logits.reset();
@@ -373,9 +381,9 @@ runtime::RuntimeSubmission RfdetrRuntimeBackend::Run(
    const auto type = owner.model_info().outputs[index].element_type;
    const auto count = checked_element_count(shape, element_bytes(type));
    const at::IntArrayRef extents(shape.extents.data(), shape.rank);
-   auto& tensor = call.outputs->tensors[index];
+   auto& tensor = state.outputs.tensors[index];
    // A deferred per-image mask view keeps this exact binding across later submissions.
-   const bool retained_mask = owner.state_->resolved_roles.index<RfdetrOutputRole::Masks>() == index && tensor.defined() && tensor.storage().use_count() > 1;
+   const bool retained_mask = state.resolved_roles.index<RfdetrOutputRole::Masks>() == index && tensor.defined() && tensor.storage().use_count() > 1;
    if (!tensor.defined() || retained_mask) {
     tensor = torch::empty(extents, options.dtype(torch_type(type)));
    } else {
@@ -389,6 +397,10 @@ runtime::RuntimeSubmission RfdetrRuntimeBackend::Run(
    };
   }
  },
+  .discard = [](void* opaque) noexcept {
+   auto& call = *static_cast<Context*>(opaque);
+   if (call.prepared) call.ResetProducts();
+  },
  };
  const runtime::RuntimeContinuation continuation{
   .context = &context,
@@ -401,16 +413,14 @@ runtime::RuntimeSubmission RfdetrRuntimeBackend::Run(
    auto& bound_owner = *bound_call.owner;
    const auto bound_device = bound_owner.lane_->device();
    const auto bound_stream = bound_owner.lane_->command_stream();
-   if (bound_owner.state_->analysis_capacity.candidates)
-    PredictionCountStorage::Prepare(bound_call.outputs->counts, bound_call.annotations.size(), bound_device, bound_owner.state_->retirement, bound_owner.state_->operations);
-   const auto& roles = bound_owner.state_->resolved_roles;
+   auto& state = *bound_owner.state_;
+   if (state.analysis_capacity.candidates)
+    PredictionCountStorage::Prepare(state.outputs.counts, bound_call.annotations.size(), bound_device, state.retirement, state.operations);
+   const auto& roles = state.resolved_roles;
    for (std::size_t index = 0U; index < bound_call.annotations.size(); ++index) {
     auto& annotation = bound_call.annotations[index];
-    const auto limit = std::min<std::size_t>(bound_owner.state_->analysis_capacity.candidates, annotation.value_capacity);
-    if (limit == 0) {
-     if (!bound_call.selections.empty()) bound_call.selections[index] = {};
-     continue;
-    }
+    const auto limit = std::min<std::size_t>(state.analysis_capacity.candidates, annotation.value_capacity);
+    if (limit == 0) continue;
     const auto& region = annotation.source_region;
     const bool defer_masks = !bound_call.selections.empty();
     OutputTensors tensors;
@@ -418,12 +428,12 @@ runtime::RuntimeSubmission RfdetrRuntimeBackend::Run(
      if constexpr (Role == RfdetrOutputRole::Masks) {
       if (!bound_call.include_masks) return;
      }
-     if (const auto resolved = roles.index<Role>()) tensor = bound_call.outputs->tensors[*resolved].narrow(0, static_cast<std::int64_t>(index), 1);
+     if (const auto resolved = roles.index<Role>()) tensor = state.outputs.tensors[*resolved].narrow(0, static_cast<std::int64_t>(index), 1);
     });
-    tensors.keypoints_per_class = bound_owner.state_->output_contract.keypoints_per_class;
+    tensors.keypoints_per_class = state.output_contract.keypoints_per_class;
     auto selected = select_output_batch_fixed_size(
-     tensors, region.height, region.width, static_cast<std::int64_t>(limit), bound_call.include_masks, bound_owner.state_->postprocess.get(), annotation.proposals_xyxy.address != 0);
-    deliver_analysis_output(selected, *bound_owner.state_->layout, annotation, bound_stream, *bound_call.outputs->counts, index, defer_masks, bound_call.confidence_threshold);
+     tensors, region.height, region.width, static_cast<std::int64_t>(limit), bound_call.include_masks, state.postprocess.get(), annotation.proposals_xyxy.address != 0);
+    deliver_analysis_output(selected, *state.layout, annotation, bound_stream, *state.outputs.counts, index, defer_masks, bound_call.confidence_threshold);
     if (defer_masks) {
      RfdetrOutputSelection destination{
       .query_indices = {
@@ -449,13 +459,13 @@ runtime::RuntimeSubmission RfdetrRuntimeBackend::Run(
       };
      }
      if (selected.mask_logits) {
-      auto mask_buffer = bound_call.outputs->buffers[*roles.index<RfdetrOutputRole::Masks>()];
+      auto mask_buffer = state.buffers[*roles.index<RfdetrOutputRole::Masks>()];
       mask_buffer.device_data = selected.mask_logits->data_ptr();
       mask_buffer.shape.extents[0] = 1;
       mask_buffer.capacity_bytes = selected.mask_logits->numel() * selected.mask_logits->element_size();
       destination.mask_logits = mask_buffer;
      }
-     auto& slot = bound_call.outputs->selections[index];
+     auto& slot = state.outputs.selections[index];
      if (!slot || slot.use_count() != 1) slot = std::make_shared<PostprocessedSelection>();
      *slot = std::move(selected);
      destination.custody = slot;
@@ -465,36 +475,36 @@ runtime::RuntimeSubmission RfdetrRuntimeBackend::Run(
   });
  },
  };
- try {
-  // A receipt can outlive this wrapper. It also owns the postprocessing lane used by its continuation.
-  return lane_->Run(input, output_storage->buffers, binding, continuation, state_, rfdetr_physical_failure);
- } catch (...) {
-  for (auto& annotation : annotations) {
-   annotation.count.Reset();
-   annotation.masks_available = false;
-   annotation.keypoints_available = false;
-  }
-  throw;
- }
+ // A receipt can outlive this wrapper. It also owns the postprocessing lane used by its continuation.
+ return lane_->Run(input, state_->buffers, binding, continuation, state_, rfdetr_physical_failure);
 }
 void RfdetrRuntimeBackend::ReleaseAfterCompletion(runtime::RuntimeSubmission&& submission) { lane_->ReleaseAfterCompletion(std::move(submission)); }
 runtime::RuntimeStatus RfdetrRuntimeBackend::Close() noexcept {
- if (!state_->retirement->admission_open()) {
+ const auto retirement_failure = [&] {
   const auto status = state_->retirement->fact().first_failure;
   return static_cast<runtime::RuntimeStatus>(status == cudaSuccess ? cudaErrorUnknown : status);
- }
- if (state_->closed) return runtime::kRuntimeSuccess;
+ };
+ if (!state_->retirement->admission_open()) return retirement_failure();
  const auto status = lane_->Close();
  if (status != runtime::kRuntimeSuccess) return status;
- try {
-  if (state_->outputs && state_->outputs->counts) {
-   const auto released = state_->outputs->counts->ReleaseSettled();
-   if (released != CUDA_SUCCESS && released != CUDA_ERROR_NOT_READY) return static_cast<runtime::RuntimeStatus>(released);
+ // The native lane is now closed to submissions. Serialize the remaining RF
+ // cleanup, including synchronous reentry from a registered-page release.
+ std::lock_guard lock(state_->cleanup_mutex);
+ if (!state_->retirement->admission_open()) return retirement_failure();
+ if (state_->cleanup == State::Cleanup::Releasing) return cudaErrorNotReady;
+ if (state_->cleanup == State::Cleanup::Closed) return runtime::kRuntimeSuccess;
+ state_->cleanup = State::Cleanup::Releasing;
+ if (state_->outputs.counts) {
+  const auto released = state_->outputs.counts->ReleaseSettled();
+  if (!state_->retirement->admission_open() || (released != CUDA_SUCCESS && released != CUDA_ERROR_NOT_READY)) {
+   state_->cleanup = State::Cleanup::Pending;
+   return state_->retirement->admission_open() ? static_cast<runtime::RuntimeStatus>(released) : retirement_failure();
   }
-  state_->outputs.reset();
-  state_->postprocess.reset();
-  state_->closed = true;
- } catch (...) { return static_cast<runtime::RuntimeStatus>(cudaErrorUnknown); }
+ }
+ std::ranges::fill(state_->buffers, runtime::RuntimeTensorBuffer{});
+ state_->outputs = {};
+ state_->postprocess.reset();
+ state_->cleanup = State::Cleanup::Closed;
  return runtime::kRuntimeSuccess;
 }
 std::span<const RfdetrNamedOutputRole> RfdetrRuntimeBackend::output_roles() const noexcept { return state_->output_roles; }

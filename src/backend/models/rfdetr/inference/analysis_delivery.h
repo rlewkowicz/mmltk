@@ -6,7 +6,10 @@ namespace mmltk::backend::models::rfdetr {
 class PredictionCountStorage;
 class ResolvedClassLayout;
 struct PostprocessedSelection;
-// Admit the writable prefix and initialize the result, including an empty class layout.
+// Check the caller's writable prefix using only supplied plane descriptors.
+void validate_analysis_output(const ml::runtime::AnalysisAnnotationStorage&, std::size_t candidates);
+void reset_analysis_output(ml::runtime::AnalysisAnnotationStorage&, const ResolvedClassLayout&) noexcept;
+// Native initializes each result before checking its writable prefix.
 void prepare_analysis_output(ml::runtime::AnalysisAnnotationStorage&, const ResolvedClassLayout&, std::size_t candidates);
 // Called on the borrowed inference stream. Deferred selections keep model-resolution masks.
 void deliver_analysis_output(const PostprocessedSelection&, const ResolvedClassLayout&, ml::runtime::AnalysisAnnotationStorage&, ml::runtime::BorrowedCommandStream, PredictionCountStorage&,

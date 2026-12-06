@@ -87,6 +87,9 @@ struct RuntimeOutputBinding final {
  using Bind = void (*)(void*, std::int32_t, std::uintptr_t, std::span<RuntimeTensorBuffer>);
  void* context = nullptr;
  Bind bind = nullptr;
+ // Withdraw logical products before releasing a failed claim. Issued work
+ // has settled or its physical storage remains in the lane's custody.
+ void (*discard)(void*) noexcept = nullptr;
  void Invoke(const std::int32_t device, const std::uintptr_t stream, const std::span<RuntimeTensorBuffer> outputs) const {
   if (bind != nullptr) { bind(context, device, stream, outputs); }
  }

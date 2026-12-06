@@ -107,6 +107,7 @@ RuntimeSubmission RuntimeBackend::Run(
   }
   return RuntimeSubmission{std::move(owner), generation, submitted.device, submitted.stream, submitted.completion_event, submitted.output_count};
  } catch (...) {
+  RuntimeStatus retirement_failure = kRuntimeSuccess;
   if (state_ == LaneState::Issuing) {
    const RawSubmission issued{.device = device(), .stream = command_stream()};
    const auto settled = may_have_work ? lane_.Retire(issued) : kRuntimeSuccess;
@@ -115,11 +116,11 @@ RuntimeSubmission RuntimeBackend::Run(
     active_submission_.emplace(ActiveSubmission{.receipt = issued, .retained_storage = std::move(retained_storage)});
     state_ = LaneState::Terminal;
     first_failure_ = primary != kRuntimeSuccess ? primary : settled;
-    if (primary != kRuntimeSuccess) throw;
-    throw CudaOperationError{settled, "unsettled runtime submission"};
-   }
-   state_ = LaneState::Idle;
+    if (primary == kRuntimeSuccess) retirement_failure = settled;
+   } else state_ = LaneState::Idle;
   }
+  if (output_binding.discard) output_binding.discard(output_binding.context);
+  if (retirement_failure != kRuntimeSuccess) throw CudaOperationError{retirement_failure, "unsettled runtime submission"};
   throw;
  }
 }
