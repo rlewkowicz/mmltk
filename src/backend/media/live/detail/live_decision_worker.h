@@ -21,6 +21,10 @@ private:
  const gpu::DeviceExecution& execution_;
  std::shared_ptr<LiveCudaReleaseStatus> release_;
  std::vector<std::shared_ptr<LiveAssistPlane>> previews_;
+ struct GroupedCandidate { std::size_t ordinal; std::uint16_t layers; };
+ std::vector<GroupedCandidate> grouped_;
+ std::vector<imaging::raster::AssistInstance> instances_;
+ std::vector<float> evidence_;
  std::unique_ptr<imaging::raster::ImageAssistWorkspace> workspace_;
 };
 }  // namespace mmltk::backend::media::live

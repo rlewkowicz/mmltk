@@ -1612,8 +1612,16 @@ TEST_CASE("native image and Annotation measurements agree with emitted complete 
   .capture = {LiveSource::Screen, {17, 2}, {1920, 1080}, {390, 211, 64, 64}, false},
   .frame = visual_frame({PresentationSourceKind::Live, 1U}, {64U, 64U}, 2U),
   .analyzed = true,
+  .decisions = {{.candidate=0, .raw=.875F, .adjusted=.875F, .evidence_available=true},
+                {.candidate=1, .raw=.875F, .adjusted=.875F, .evidence_available=false},
+                {.candidate=2, .raw=.4F, .evidence=.5F, .adjusted=.65F, .evidence_available=true}},
   .labels = prediction.labels
  };
+ const auto candidate_facts = serial::reflected_value(live.decisions);
+ REQUIRE(candidate_facts);
+ decltype(live.decisions) decoded_decisions;
+ REQUIRE(serial::decode_into(decoded_decisions, *candidate_facts));
+ CHECK(decoded_decisions == live.decisions);
  ValidationImageMetadata validation;
  validation.frame = visual_frame({PresentationSourceKind::Validation, 1U}, {128U, 64U}, 3U);
  validation.content_identity = 1U;

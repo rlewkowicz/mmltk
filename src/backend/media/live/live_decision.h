@@ -42,6 +42,8 @@ struct LiveDecision final {
  std::int32_t class_reference{};
  float raw{}, evidence{}, adjusted{}, threshold{};
  bool allowed{}, background{}, overlap{}, display{}, training{}, collect{};
+ bool evidence_available{};
+ bool operator==(const LiveDecision&) const = default;
 };
 MMLTK_REFLECT_FIELDS(LiveDecision)
 struct LiveClassPolicy final {
@@ -58,7 +60,7 @@ public:
  const ml::runtime::AnalysisCatalog catalog;
  const LiveSpatialBinding binding;
  [[nodiscard]] const LiveClassPolicy& Class(std::int32_t reference) const;
- [[nodiscard]] LiveDecision Decide(std::int32_t reference, const std::array<float,4>& proposal, float raw, float evidence) const;
+ [[nodiscard]] LiveDecision Decide(std::int32_t reference, const std::array<float,4>& proposal, float raw, std::optional<float> evidence) const;
  [[nodiscard]] std::span<const imaging::VisualRegion> Clip() const { return clip_; }
  [[nodiscard]] static LiveClassKey Key(const data::catalog::ClassCatalog&, std::size_t);
 private:

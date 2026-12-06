@@ -114,12 +114,15 @@ std::shared_ptr<const LiveCompiledPolicy> LivePolicyCompiler::Resolve(const std:
 const LiveClassPolicy& LiveCompiledPolicy::Class(std::int32_t reference) const {
  return reference >= 0 && static_cast<std::size_t>(reference) < classes_.size() ? classes_[reference] : fallback_;
 }
-LiveDecision LiveCompiledPolicy::Decide(std::int32_t reference, const std::array<float,4>& box, float raw, float evidence) const {
+LiveDecision LiveCompiledPolicy::Decide(std::int32_t reference, const std::array<float,4>& box, float raw, std::optional<float> evidence) const {
  const auto& row = Class(reference);
- LiveDecision d{.class_reference = reference, .raw = raw, .evidence = evidence, .adjusted = raw, .threshold = row.threshold};
- if (!std::isfinite(raw) || raw < 0 || raw > 1 || !std::isfinite(evidence) || !std::ranges::all_of(box, [](float x){return std::isfinite(x);}) || box[2] <= box[0] || box[3] <= box[1]) return d;
- if (row.layers && evidence && meaning_->policy.gain && raw > 0 && raw < 1) {
-  const auto ratio = std::exp(double(meaning_->policy.gain) * std::clamp(evidence,-1.F,1.F));
+ LiveDecision d{.class_reference = reference, .raw = raw, .adjusted = raw, .threshold = row.threshold};
+ // A bypass has known zero evidence. A failed assisted reduction uses raw confidence.
+ d.evidence_available = !row.layers || (evidence && std::isfinite(*evidence));
+ if (row.layers && d.evidence_available) d.evidence = *evidence;
+ if (!std::isfinite(raw) || raw < 0 || raw > 1 || !std::ranges::all_of(box, [](float x){return std::isfinite(x);}) || box[2] <= box[0] || box[3] <= box[1]) return d;
+ if (d.evidence && meaning_->policy.gain && raw > 0 && raw < 1) {
+  const auto ratio = std::exp(double(meaning_->policy.gain) * std::clamp(d.evidence,-1.F,1.F));
   d.adjusted = static_cast<float>(raw * ratio / ((1.0 - raw) + raw * ratio));
  }
  d.allowed = row.allowed.empty() || std::ranges::any_of(row.allowed, [&](auto r){ return contains(r,box); });

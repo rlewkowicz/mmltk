@@ -1205,6 +1205,77 @@ TEST_CASE("Live keeps its selected frame when a retained reader occupies the onl
  CHECK(*reinterpret_cast<const std::uint8_t*>(current.pixels.plane(0).plane().data) == 62);
  CHECK(live.snapshot().completed_frames == 2);
 }
+TEST_CASE("Following Live output reports capacity recovery before resuming compact frame events") {
+ auto backend = std::make_shared<FakeImageBackend>();
+ auto state = std::make_shared<ControlledLiveCapture>();
+ state->ready_generation = 1;
+ state->fill_analysis = [](media::LiveAnalysisProduct&, std::uint64_t sequence) {
+  if (sequence == 2) throw std::length_error("Live candidate storage occupied");
+ };
+ EventGate events;
+ std::promise<LiveSnapshot> refused, recovered;
+ std::promise<LiveFrameCompleted> ordinary;
+ LiveSystem live{kDevice, fixture_live_factory(backend, [state] { return std::make_unique<ControlledLiveAlgorithm>(state); }, 2), [&](LiveSystem::event_type event) {
+  if (const auto* failure = std::get_if<LiveFailed>(&event); failure && !failure->snapshot.view_failure.empty())
+   refused.set_value(failure->snapshot);
+  if (const auto* changed = std::get_if<LiveChanged>(&event); changed && changed->snapshot.running && changed->snapshot.completed_frames == 2)
+   recovered.set_value(changed->snapshot);
+  if (const auto* frame = std::get_if<LiveFrameCompleted>(&event); frame && frame->completed_frames == 3)
+   ordinary.set_value(*frame);
+  events.Advance();
+ }};
+ start_camera_frame(live, *state, {4, 4});
+ auto [first, original] = await_document(live, events, 1);
+ state->Offer();
+ const auto failure = testsupport::await_test_promise(refused, "following capacity refusal");
+ REQUIRE(failure.view_failure == "Live candidate storage occupied");
+ REQUIRE(failure.frame == first.frame);
+ REQUIRE(failure.hold == LiveHoldPhase::Following);
+ REQUIRE(failure.completed_frames == first.completed_frames);
+ REQUIRE(live.snapshot().completed_frames == first.completed_frames);
+ {
+  const auto pixels = live.BorrowFrame();
+  const auto paired = live.BorrowDocument(first.frame);
+  REQUIRE(pixels.valid());
+  REQUIRE(paired.valid());
+  CHECK(paired.document == original.document);
+  CHECK(failure.document == original.document->facts());
+  CHECK(pixels.plane(0).plane().data == original.pixels.plane(0).plane().data);
+  CHECK(paired.pixels.plane(0).revision() == first.frame.revision);
+ }
+ state->Offer();
+ const auto recovery = testsupport::await_test_promise(recovered, "following recovery lifecycle");
+ CHECK(recovery.view_failure.empty());
+ CHECK(recovery.lifecycle_revision > failure.lifecycle_revision);
+ CHECK(recovery.frame != failure.frame);
+ CHECK(recovery.hold == failure.hold);
+ CHECK(recovery.view == failure.view);
+ CHECK(recovery.model_phase == LiveModelPhase::Ready);
+ CHECK(recovery.model_phase == failure.model_phase);
+ CHECK(recovery.catalog.revision == failure.catalog.revision);
+ CHECK(recovery.capture == failure.capture);
+ {
+  const auto installed = live.snapshot();
+  const auto pixels = live.BorrowFrame();
+  const auto paired = live.BorrowDocument(recovery.frame);
+  REQUIRE(pixels.valid());
+  REQUIRE(paired.valid());
+  CHECK(recovery.revision == installed.revision);
+  CHECK(recovery.frame == installed.frame);
+  CHECK(recovery.completed_frames == first.completed_frames + 1);
+  CHECK(recovery.completed_frames == installed.completed_frames);
+  CHECK(recovery.document == paired.document->facts());
+  CHECK(pixels.plane(0).revision() == recovery.frame.revision);
+  CHECK(pixels.plane(0).plane().data == paired.pixels.plane(0).plane().data);
+  check_retained_raw_pixel(original);
+ }
+ original = {};
+ state->Offer();
+ const auto next = testsupport::await_test_promise(ordinary, "compact frame after recovery");
+ CHECK(next.lifecycle_revision == recovery.lifecycle_revision);
+ CHECK(next.revision > recovery.revision);
+ stop_and_wait(live, events);
+}
 TEST_CASE("Live receiver publication failure does not commit a captured candidate") {
  const auto point = GENERATE(FakeImageBackend::FailurePoint::RecordEvent, FakeImageBackend::FailurePoint::SynchronizeStream);
  auto backend = std::make_shared<FakeImageBackend>();

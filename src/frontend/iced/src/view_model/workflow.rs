@@ -1091,6 +1091,48 @@ mod tests {
     }
 
     #[test]
+    fn following_capacity_recovery_clears_the_drawn_error_across_compact_frames() {
+        use crate::generated::{LiveChanged, LiveFailed, LiveFrameCompleted, LiveHoldPhase};
+        let mut model = super::super::test_support::bootstrapped();
+        let mut failure = model.live_snapshot.clone().unwrap();
+        failure.running = true;
+        failure.revision += 1;
+        failure.lifecyclerevision = failure.revision;
+        failure.modelphase = crate::generated::LiveModelPhase::Ready;
+        failure.viewfailure = "Live candidate storage occupied".into();
+        assert_eq!(failure.hold, LiveHoldPhase::Following);
+        model.reduce_event(ApplicationEvent::LiveLiveFailed(LiveFailed {
+            detail: failure.viewfailure.clone(),
+            snapshot: failure.clone(),
+        }));
+        let mut progress = LiveFrameCompleted::from(&failure);
+        progress.revision += 1;
+        progress.performance.inferencesamples += 1;
+        model.reduce_event(ApplicationEvent::LiveLiveFrameCompleted(progress.clone()));
+        let installed = model.live_snapshot.as_ref().unwrap();
+        assert_eq!(installed.viewfailure, failure.viewfailure);
+        assert_eq!(installed.performance, progress.performance);
+
+        let mut recovered = installed.clone();
+        recovered.revision += 1;
+        recovered.lifecyclerevision = recovered.revision;
+        recovered.completedframes += 1;
+        recovered.viewfailure.clear();
+        let mut next = LiveFrameCompleted::from(&recovered);
+        next.revision += 1;
+        next.completedframes += 1;
+        model.reduce_event(ApplicationEvent::LiveLiveFrameCompleted(next.clone()));
+        assert_eq!(model.live_snapshot.as_ref().unwrap().viewfailure, failure.viewfailure);
+        model.reduce_event(ApplicationEvent::LiveLiveChanged(LiveChanged { snapshot: recovered }));
+        let installed = model.live_snapshot.as_ref().unwrap();
+        assert!(installed.viewfailure.is_empty());
+        assert_eq!(installed.revision, next.revision);
+        assert_eq!(installed.completedframes, next.completedframes);
+        assert_eq!(installed.modelphase, failure.modelphase);
+        assert_eq!(installed.hold, failure.hold);
+    }
+
+    #[test]
     fn live_reconnect_hydrates_only_the_current_catalog_and_frame_lifecycle() {
         use crate::generated::{ClassKeypointSchema, LiveCatalogPage};
         let mut model = super::super::test_support::bootstrapped();

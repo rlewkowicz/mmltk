@@ -17,6 +17,7 @@
 #include <condition_variable>
 #include <array>
 #include <string>
+#include <string_view>
 #include <vector>
 #include <mutex>
 #include "src/backend/media/live/tests/support/live_analysis_fixture.h"
@@ -27,6 +28,8 @@
 #include <sys/ioctl.h>
 #include <cstdlib>
 #include <new>
+#include <limits>
+#include <numeric>
 #include "src/backend/media/live/live_session_controller.h"
 #include "src/backend/media/capture/capture_session.h"
 #include "src/backend/media/capture/status.h"
@@ -508,27 +511,32 @@ class PlaneTestProvider final : public mmltk::backend::ml::runtime::AnalysisProv
  std::function<void(ml::runtime::AnalysisAnnotationStorage&)> allocation_;
  const std::array<float, 4> box_{4, 4, 26, 26};
  const std::array<std::uint8_t, 3> color_{255, 0, 0};
- const int category_ = 0;
+ std::vector<std::int32_t> categories_;
  const float confidence_ = .9F;
- std::shared_ptr<const mmltk::backend::data::catalog::ClassCatalog> catalog_ = std::make_shared<const mmltk::backend::data::catalog::ClassCatalog>(std::vector<std::string>{"object"});
+ std::shared_ptr<const mmltk::backend::data::catalog::ClassCatalog> catalog_;
 
 public:
  PlaneTestProvider(std::uintptr_t stream, bool empty, std::atomic_uint* calls = nullptr, bool fail_release = false, std::function<void(LiveFrameId)> submitted = {},
-  std::function<void(ml::runtime::AnalysisAnnotationStorage&)> allocation = {}, int category = 0)
+  std::function<void(ml::runtime::AnalysisAnnotationStorage&)> allocation = {}, int category = 0, std::vector<std::string> names = {"object"}, std::vector<std::int32_t> categories = {})
      : stream_(reinterpret_cast<cudaStream_t>(stream)),
        empty_(empty),
        fail_release_(fail_release),
        calls_(calls),
        submitted_(std::move(submitted)),
        allocation_(std::move(allocation)),
-       category_(category) {
+       categories_(std::move(categories)),
+       catalog_(std::make_shared<const data::catalog::ClassCatalog>(std::move(names))) {
+  if (categories_.empty()) {
+   categories_.resize(catalog_->size());
+   std::iota(categories_.begin(), categories_.end(), category);
+  }
   if (cudaEventCreateWithFlags(&event_, cudaEventDisableTiming) != cudaSuccess) throw std::runtime_error("fixture event");
  }
  ~PlaneTestProvider() override {
   if (event_) static_cast<void>(cudaEventDestroy(event_));
  }
- ml::runtime::AnalysisCatalog catalog() const noexcept override { return {catalog_, data::catalog::ClassReferenceDomain::Foreground, 1}; }
- ml::runtime::AnalysisOutputCapacity capacity(ml::runtime::AnalysisRegion region) const noexcept override { return {.candidates = 1, .mask_width = region.width, .mask_height = region.height}; }
+ ml::runtime::AnalysisCatalog catalog() const noexcept override { return {catalog_, data::catalog::ClassReferenceDomain::Foreground, static_cast<std::uint32_t>(catalog_->size())}; }
+ ml::runtime::AnalysisOutputCapacity capacity(ml::runtime::AnalysisRegion region) const noexcept override { return {.candidates = static_cast<std::uint32_t>(categories_.size()), .mask_width = region.width, .mask_height = region.height}; }
  ProviderWorkResult DoAnalyze(const Runtime& request) noexcept override {
   using namespace mmltk::backend::ml::runtime;
   if (calls_) ++*calls_;
@@ -538,19 +546,19 @@ public:
    const auto copy = [&](std::uintptr_t destination, const void* source, std::size_t bytes) {
     if (status == cudaSuccess) status = cudaMemcpyAsync(reinterpret_cast<void*>(destination), source, bytes, cudaMemcpyHostToDevice, stream_);
    };
-   copy(output.boxes_xyxy.address, box_.data(), sizeof(box_));
-   if (output.proposals_xyxy.address) {
-    copy(output.proposals_xyxy.address, box_.data(), sizeof(box_));
-    output.proposals_available = true;
+   for (std::size_t i = 0; i < categories_.size(); ++i) {
+    copy(output.boxes_xyxy.address + i * sizeof(box_), box_.data(), sizeof(box_));
+    if (output.proposals_xyxy.address) copy(output.proposals_xyxy.address + i * sizeof(box_), box_.data(), sizeof(box_));
+    copy(output.colors_rgb.address + i * sizeof(color_), color_.data(), sizeof(color_));
+    copy(output.confidences.address + i * sizeof(confidence_), &confidence_, sizeof(confidence_));
    }
-   copy(output.colors_rgb.address, color_.data(), sizeof(color_));
-   copy(output.class_references.address, &category_, sizeof(category_));
-   copy(output.confidences.address, &confidence_, sizeof(confidence_));
-   if (status == cudaSuccess) status = cudaMemsetAsync(reinterpret_cast<void*>(output.masks.address), 1, output.source_region.width * output.source_region.height, stream_);
+   output.proposals_available = output.proposals_xyxy.address != 0;
+   copy(output.class_references.address, categories_.data(), categories_.size() * sizeof(categories_[0]));
+   if (status == cudaSuccess) status = cudaMemsetAsync(reinterpret_cast<void*>(output.masks.address), 1, categories_.size() * output.source_region.width * output.source_region.height, stream_);
    output.class_catalog = catalog_;
    output.class_domain = mmltk::backend::data::catalog::ClassReferenceDomain::Foreground;
    output.masks_available = true;
-   output.count.SetKnown(empty_ ? 0 : 1, output.value_capacity);
+   output.count.SetKnown(empty_ ? 0 : categories_.size(), output.value_capacity);
    if (allocation_) allocation_(output);
   }
   if (status == cudaSuccess) status = cudaEventRecord(event_, stream_);
@@ -1010,7 +1018,15 @@ TEST_CASE("Live decides against full proposals, class meaning and signed evidenc
  CHECK(changed->revision!=original->revision);
  CHECK(compiler.Resolve(policy,compiled.catalog,binding)==original);
  const std::array<float,4> inside{11,11,25,20};
- CHECK(compiled.Decide(0,inside,.5F,0).display);
+ const auto zero = compiled.Decide(0,inside,.5F,0);
+ REQUIRE(zero.display);
+ CHECK(zero.evidence_available);
+ for (const auto unavailable : {std::numeric_limits<float>::infinity(), std::numeric_limits<float>::quiet_NaN()}) {
+  auto fallback = zero;
+  fallback.evidence_available = false;
+  CHECK(compiled.Decide(0,inside,.5F,unavailable) == fallback);
+ }
+ CHECK(compiled.Decide(0,inside,.5F,1).evidence_available);
  CHECK(compiled.Decide(0,inside,.5F,-1).adjusted < .5F);
  CHECK(compiled.Decide(0,inside,.5F,1).adjusted > .5F);
  CHECK(compiled.Decide(0,inside,0,1).adjusted == 0);
@@ -1222,6 +1238,140 @@ TEST_CASE("Capture advances through provider preparation, slow submission, and r
  CHECK(held_read.decisions()->candidates.front().evidence>0);
  CHECK(held_read.decisions()->policy->catalog==retained.decisions()->policy->catalog);
  CHECK(retained.frame().sequence == next.load());
+}
+TEST_CASE("A retained Live frame keeps class evidence through preview and recipe refusals", "[live][cuda][policy]") {
+ if (!testsupport::checked_cuda_device_count()) SKIP("CUDA unavailable");
+ CameraDataPlaneFixture fixture("live-class-evidence");
+ auto& plane = fixture.plane;
+ testsupport::TestNotification changed;
+ plane.set_revision_listener({&changed, &testsupport::TestNotification::Notify});
+ const std::vector<std::int32_t> categories{0, 1, 2, 0, 1};
+ REQUIRE(plane.start([categories](auto stream, std::stop_token) {
+  return std::make_shared<PlaneTestProvider>(stream.native_handle, false, nullptr, false, std::function<void(LiveFrameId)>{},
+   std::function<void(ml::runtime::AnalysisAnnotationStorage&)>{}, 0, std::vector<std::string>{"amplified", "suppressed", "raw"}, categories);
+ }).running());
+ const testsupport::ScopedTestCleanup stop([&] { static_cast<void>(plane.stop()); });
+ REQUIRE(plane.edit(CancelLiveCrop{}));
+ LiveAnalysisProduct selected;
+ REQUIRE(changed.Wait([&] {
+  LiveCompositeOutputLease lease;
+  const auto revision = plane.newest_revision();
+  if (!revision || !plane.try_acquire_output(*revision, &lease)) return false;
+  const auto* analysis = lease.view().analysis;
+  if (analysis && analysis->decisions()) selected.CopyFrom(*analysis);
+  std::move(lease).Complete();
+  return bool(selected.decisions());
+ }, std::chrono::seconds(15)));
+ REQUIRE(plane.stop().ok());
+
+ const auto completion = selected.completion();
+ REQUIRE(completion);
+ const auto initial = completion->initial();
+ REQUIRE(initial);
+ REQUIRE(initial->candidates.size() == categories.size());
+ const auto& geometry = completion->capture();
+ const LiveSpatialBinding binding{geometry.source, geometry.identity, geometry.source_extent, geometry.sampled};
+ auto policy = std::make_shared<LivePolicyRead>();
+ const auto first = LiveCompiledPolicy::Key(*completion->catalog().catalog, 0);
+ const auto second = LiveCompiledPolicy::Key(*completion->catalog().catalog, 1);
+ LiveAssistLayer layer{.id={1}, .target=first};
+ layer.recipe.color.enabled = true;
+ layer.recipe.color.core_minus = layer.recipe.color.outer_minus = {360, 1, 1};
+ layer.recipe.color.core_plus = layer.recipe.color.outer_plus = {360, 1, 1};
+ policy->policy.layers.push_back(layer);
+ layer.id = {2};
+ layer.target = second;
+ layer.polarity = imaging::AssistPolarity::Suppress;
+ policy->policy.layers.push_back(layer);
+ policy->policy.classes = {{first, .95F}, {second, .8F}};
+ policy->policy.regions.push_back({{1}, LiveRuleKind::Background, true, second, binding, geometry.sampled});
+
+ LiveHeldRenderer renderer;
+ LiveAnalysisProduct current;
+ std::uint64_t revision{};
+ const auto render = [&](const auto& recipe, LiveAssistPreview preview, LiveAnalysisProduct& result) {
+  LiveViewRequest view{++revision, std::move(preview)};
+  REQUIRE(renderer.Render(selected, result, recipe, view, {}, {}).valid());
+  REQUIRE(result.completion() == completion);
+  REQUIRE(result.decisions());
+  REQUIRE(result.decisions()->view == view);
+  REQUIRE(result.decisions()->candidates.size() == categories.size());
+  return result.decisions();
+ };
+ const auto off = render(policy, {}, current);
+ REQUIRE(off->assist_failure.empty());
+ CHECK_FALSE(off->preview_applied);
+ const auto& baseline = off->candidates;
+ CHECK(baseline[0].evidence > 0);
+ CHECK(baseline[0].adjusted > baseline[0].raw);
+ CHECK(baseline[0].training);
+ CHECK(baseline[0].display);
+ CHECK(baseline[1].evidence < 0);
+ CHECK(baseline[1].adjusted < baseline[1].threshold);
+ CHECK(baseline[1].background);
+ CHECK(baseline[1].collect);
+ CHECK_FALSE(baseline[1].training);
+ CHECK(baseline[2].raw == baseline[2].adjusted);
+ CHECK(baseline[2].evidence == 0);
+ CHECK(baseline[2].display);
+ for (std::size_t i = 0; i < baseline.size(); ++i) {
+  CHECK(baseline[i].region == initial->candidates[i].region);
+  CHECK(baseline[i].candidate == initial->candidates[i].candidate);
+  CHECK(baseline[i].candidate == i);
+  CHECK(baseline[i].class_reference == categories[i]);
+  CHECK(baseline[i].evidence_available);
+ }
+
+ for (std::size_t i = 3; i < categories.size(); ++i) {
+  auto repeated = baseline[categories[i]];
+  repeated.candidate = i;
+  CHECK(baseline[i] == repeated);
+ }
+
+ const LiveAssistPreview show{LiveAssistView::Layer, first, {1}};
+ const auto refused_preview = [&](LiveAssistPreview preview, std::string_view reason) {
+  const auto rejected = render(policy, preview, current);
+  CHECK_FALSE(rejected->preview_applied);
+  CHECK(rejected->assist_failure == reason);
+  CHECK(rejected->candidates == baseline);
+ };
+ refused_preview({LiveAssistView::Combined, LiveClassKey{99, {"absent"}}}, "Requested Live preview class is unavailable");
+ refused_preview({LiveAssistView::Layer, first, {2}}, "Requested Live preview layer is unavailable");
+ // Refusal inside the combined workspace submission also retries evidence by itself.
+ refused_preview({LiveAssistView::Layer, first, {1}, 2.F}, "invalid image assist preview");
+ std::array<LiveAnalysisProduct, 4> pins;
+ for (auto& pin : pins) {
+  const auto displayed = render(policy, show, pin);
+  REQUIRE(displayed->preview_applied);
+  CHECK(displayed->candidates == baseline);
+ }
+ refused_preview(show, "Live assist preview capacity is occupied");
+ pins.front().Reset();
+ REQUIRE(render(policy, show, current)->preview_applied);
+ current.Reset();
+
+ for (std::size_t failed = 0; failed < 2; ++failed) {
+  auto invalid = std::make_shared<LivePolicyRead>(*policy);
+  invalid->policy.layers[failed].recipe.color.swatch.saturation = 2;
+  const auto& healthy = policy->policy.layers[1 - failed];
+  const auto result = render(invalid, {LiveAssistView::Layer, healthy.target, healthy.id}, current);
+  REQUIRE(result->preview_applied);
+  CHECK_FALSE(result->assist_failure.empty());
+  for (std::size_t i = 0; i < categories.size(); ++i) {
+   auto expected = baseline[i];
+   if (expected.class_reference == static_cast<std::int32_t>(failed)) {
+    expected.evidence_available = false;
+    expected.evidence = 0;
+    expected.adjusted = expected.raw;
+    expected.display = expected.training = false;
+   }
+   CHECK(result->candidates[i] == expected);
+  }
+  current.Reset();
+ }
+ CHECK(completion->initial() == initial);
+ CHECK(initial->candidates[0].adjusted == initial->candidates[0].raw);
+ CHECK(initial->candidates[1].adjusted == initial->candidates[1].raw);
 }
 TEST_CASE("Model warm-up follows the installed provider across stationary input, display changes and replacement", "[live][cuda][planes]") {
  if (!testsupport::checked_cuda_device_count()) SKIP("CUDA unavailable");
@@ -2254,6 +2404,7 @@ TEST_CASE("Live media leases keep capture clean beside masks boxes and manual al
   }
   const auto& clipped = *updated.view().analysis->decisions();
   REQUIRE(clipped.candidates.size() == 1);
+  CHECK_FALSE(clipped.candidates.front().evidence_available);
   CHECK(clipped.candidates.front().overlap);
   CHECK(clipped.candidates.front().training);
   CHECK(clipped.candidates.front().raw == clipped.candidates.front().adjusted);
@@ -2275,6 +2426,7 @@ TEST_CASE("Live media leases keep capture clean beside masks boxes and manual al
   CHECK(projected.decisions()->policy==active_policy);
   CHECK(projected.decisions()->view==requested);
   CHECK_FALSE(projected.decisions()->preview_applied);
+  CHECK_FALSE(projected.decisions()->candidates.front().evidence_available);
   CHECK_FALSE(projected.decisions()->assist_failure.empty());
   CHECK(projected.decisions()->candidates.front().adjusted==projected.decisions()->candidates.front().raw);
   CHECK(projected.decisions()->candidates.front().training);
@@ -2296,6 +2448,7 @@ TEST_CASE("Live media leases keep capture clean beside masks boxes and manual al
   CHECK(retried.valid());
   CHECK(projected.decisions()->view==requested);
   CHECK(projected.decisions()->preview_applied);
+  CHECK(projected.decisions()->candidates.front().evidence_available);
   CHECK(projected.decisions()->assist_failure.empty());
   plane.configure_policy(recovered);
   for (;;) {
