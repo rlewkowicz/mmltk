@@ -245,6 +245,9 @@ void SystemImageRuntime::Publish(OutputCandidate& candidate, const std::uint32_t
 }
 SystemImageRuntime::CompletedOutput SystemImageRuntime::CommitOutput(OutputCandidate&& candidate) {
  ActiveState().output->FinalizeWorkspace(candidate, {});
+ return CommitFinalizedOutput(std::move(candidate));
+}
+SystemImageRuntime::CompletedOutput SystemImageRuntime::CommitFinalizedOutput(OutputCandidate&& candidate) {
  return ActiveState().output->Commit(std::move(candidate));
 }
 void SystemImageRuntime::PublishRetained(OutputCandidate& candidate, const std::uint32_t width, const std::uint32_t height, ImageProductBuffer::ProductSubmit submit, ImageSubmission submission) {

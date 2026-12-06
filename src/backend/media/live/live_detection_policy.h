@@ -69,18 +69,32 @@ enum class LiveListOperation : std::uint8_t { Insert, Replace, Remove, Move, Res
 struct LiveOrderedEdit {
  LiveListOperation operation = LiveListOperation::Insert;
  std::uint16_t index{}, destination{};
+ bool operator==(const LiveOrderedEdit&) const = default;
 };
-struct LiveClassEdit final : LiveOrderedEdit { std::optional<LiveClassOverride> value{}; };
-struct LiveRegionEdit final : LiveOrderedEdit { std::optional<LivePolicyRegion> value{}; };
-struct LiveLayerEdit final : LiveOrderedEdit { std::optional<LiveAssistLayer> value{}; };
+struct LiveClassEdit final : LiveOrderedEdit {
+ std::optional<LiveClassOverride> value{};
+ bool operator==(const LiveClassEdit&) const = default;
+};
+struct LiveRegionEdit final : LiveOrderedEdit {
+ std::optional<LivePolicyRegion> value{};
+ bool operator==(const LiveRegionEdit&) const = default;
+};
+struct LiveLayerEdit final : LiveOrderedEdit {
+ std::optional<LiveAssistLayer> value{};
+ bool operator==(const LiveLayerEdit&) const = default;
+};
 struct LiveSeedEdit final : LiveOrderedEdit {
  LiveLayerId layer{};
  std::optional<imaging::AssistSeed> value{};
+ bool operator==(const LiveSeedEdit&) const = default;
 };
-struct LiveGainEdit final { float gain = kDefaultLiveGain; };
-struct LivePolicyReset final {};
+struct LiveGainEdit final {
+ float gain = kDefaultLiveGain;
+ bool operator==(const LiveGainEdit&) const = default;
+};
+struct LivePolicyReset final { bool operator==(const LivePolicyReset&) const = default; };
 using LivePolicyMutation = std::variant<LiveClassEdit, LiveRegionEdit, LiveLayerEdit, LiveSeedEdit, LiveGainEdit, LivePolicyReset>;
-enum class LiveEditDelivery : std::uint8_t { Preview, Commit, Cancel };
+enum class LiveEditDelivery : std::uint8_t { Preview, Commit, Cancel, Apply };
 struct LivePolicyEdit final {
  std::uint64_t version{};
  LiveEditDelivery delivery = LiveEditDelivery::Commit;

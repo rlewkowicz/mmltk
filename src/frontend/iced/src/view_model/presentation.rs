@@ -835,9 +835,7 @@ mod tests {
         live.frame = visual_frame(PresentationSourceKind::Live, 1);
         let first = model
             .reduce_event(ApplicationEvent::LiveLiveFrameCompleted(
-                crate::generated::LiveFrameCompleted {
-                    snapshot: live.clone(),
-                },
+                (&live).into(),
             ))
             .unwrap();
         let selection = model
@@ -860,7 +858,7 @@ mod tests {
         live.frame = visual_frame(PresentationSourceKind::Live, 2);
         assert_eq!(
             model.reduce_event(ApplicationEvent::LiveLiveFrameCompleted(
-                crate::generated::LiveFrameCompleted { snapshot: live },
+                (&live).into(),
             )),
             Some(visual_frame(PresentationSourceKind::Live, 2))
         );
@@ -1234,9 +1232,7 @@ mod tests {
             live.completedframes += 1;
             live.frame.revision = revision;
             let refresh = model.reduce_event(ApplicationEvent::LiveLiveFrameCompleted(
-                crate::generated::LiveFrameCompleted {
-                    snapshot: live.clone(),
-                },
+                (&live).into(),
             ));
             assert_eq!(refresh.is_some(), revision == 1);
             assert_eq!(

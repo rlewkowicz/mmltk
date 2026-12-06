@@ -3052,6 +3052,19 @@ TEST_CASE("Model-taking export isolates eager selective and full source executio
   }
  }
 }
+TEST_CASE("RF-DETR selects unclipped proposals and visible boxes in one candidate order", "[model][rfdetr][analysis]") {
+ rfdetr::OutputTensors outputs;
+ outputs.pred_logits = torch::tensor({1.F, 3.F}).reshape({1,2,1});
+ outputs.pred_boxes = torch::tensor({.5F,.5F,.2F,.2F, .125F,.75F,.5F,1.F}).reshape({1,2,4});
+ auto ordinary = rfdetr::select_output_batch_fixed_size(outputs,10,20,2);
+ auto selected = rfdetr::select_output_batch_fixed_size(outputs,10,20,2,false,nullptr,true);
+ CHECK_FALSE(ordinary.proposals.defined());
+ CHECK(torch::equal(ordinary.boxes,selected.boxes));
+ CHECK(torch::equal(ordinary.query_indices,selected.query_indices));
+ CHECK(selected.query_indices[0][0].item<int64_t>() == 1);
+ CHECK(torch::allclose(selected.proposals[0][0],torch::tensor({-2.5F,2.5F,7.5F,12.5F})));
+ CHECK(torch::allclose(selected.boxes[0][0],torch::tensor({0.F,2.5F,7.5F,10.F})));
+}
 TEST_CASE("Segmentation providers deliver the requested planes at crop and model sizes", "[model][rfdetr][analysis][gpu]") {
  if (!mmltk::testsupport::checked_cuda_device_count()) SKIP("CUDA unavailable");
  namespace catalog = mmltk::backend::data::catalog;
@@ -3104,6 +3117,14 @@ TEST_CASE("Segmentation providers deliver the requested planes at crop and model
    CHECK_FALSE(frame.output.keypoints_available);
   };
   auto provider = rfdetr::MakeRfdetrAnalysisProvider(options);
+  const auto ready = provider->catalog();
+  REQUIRE(ready.catalog);
+  CHECK(ready.catalog->record() == layout.foreground);
+  CHECK(ready.domain == catalog::ClassReferenceDomain::Foreground);
+  CHECK(ready.output_slots == 2);
+  REQUIRE(ready.artifact);
+  CHECK(ready.artifact->path == artifact.path);
+  REQUIRE(ready.artifact->file);
   const auto admitted = provider->capacity(region);
   REQUIRE(admitted.candidates == (empty ? 0 : 2));
   REQUIRE(admitted.mask_width != region.width);
@@ -3122,6 +3143,7 @@ TEST_CASE("Segmentation providers deliver the requested planes at crop and model
    auto& out = frame.output;
    CHECK(out.count.value() == (empty ? 0 : 2));
    CHECK(out.masks_available == !empty);
+   CHECK(out.proposals_available == !empty);
    if (empty) {
     CHECK(out.count.empty());
     for (const auto& backing : frame.planes) CHECK(backing.eq(255).all().item<bool>());
@@ -3130,6 +3152,11 @@ TEST_CASE("Segmentation providers deliver the requested planes at crop and model
    const auto boxes = frame.Read(out.boxes_xyxy, at::kFloat);
    const auto scores = frame.Read(out.confidences, at::kFloat);
    const auto classes = frame.Read(out.class_references, at::kInt);
+   const auto proposals = frame.Read(out.proposals_xyxy, at::kFloat).narrow(0, 0, 2);
+   const auto clipped = proposals.clone();
+   clipped.slice(1,0,4,2).clamp_(0, region.width);
+   clipped.slice(1,1,4,2).clamp_(0, region.height);
+   CHECK(torch::allclose(clipped, boxes.narrow(0, 0, 2)));
    CHECK(torch::isfinite(boxes.narrow(0, 0, 2)).all().item<bool>());
    CHECK(torch::isfinite(scores.narrow(0, 0, 2)).all().item<bool>());
    CHECK(classes.narrow(0, 0, 2).eq(0).all().item<bool>());
@@ -3163,7 +3190,9 @@ TEST_CASE("Segmentation providers deliver the requested planes at crop and model
   boxes_only.candidates = 4;
   boxes_only.mask_width = boxes_only.mask_height = 0;
   frame.Reserve(region, boxes_only);
+  frame.output.proposals_xyxy = {};
   run(*provider);
+  CHECK_FALSE(frame.output.proposals_available);
   CHECK(frame.output.count.value() == (empty ? 0 : 2));
   CHECK_FALSE(frame.output.masks_available);
   CHECK(provider->Shutdown());

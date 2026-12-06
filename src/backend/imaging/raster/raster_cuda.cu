@@ -460,12 +460,19 @@ __global__ void draw_polyline_rgba_pitched_kernel(const draw_launch::PolylineRgb
   if (store_segment_hit_rgba_pixel(overlay, x, y, coverage, points.points_xy, segment_index, (segment_index + 1) % points.point_count, launch.color)) { return; }
  }
 }
+__device__ bool pixel_excluded(draw_launch::ExcludedRects areas, int x, int y) {
+ for (unsigned i = 0; i < areas.count; ++i) {
+  const auto* r = areas.xywh + 4*i;
+  if (unsigned(x) - r[0] < r[2] && unsigned(y) - r[1] < r[3]) return true;
+ }
+ return false;
+}
 __global__ void draw_points_rgba_pitched_kernel(const draw_launch::PointsRgbaPitchedLaunch launch) {
  const auto& overlay = launch.overlay;
  const auto& points = launch.points;
  int x = 0;
  int y = 0;
- if (!clipped_pixel_xy_in_bounds(overlay, launch.clip, x, y) || points.points_xy == nullptr || points.point_count <= 0) { return; }
+ if (!clipped_pixel_xy_in_bounds(overlay, launch.clip, x, y) || pixel_excluded(launch.excluded,x,y) || points.points_xy == nullptr || points.point_count <= 0) { return; }
  const float px = static_cast<float>(x) + 0.5f;
  const float py = static_cast<float>(y) + 0.5f;
  const auto max_distance_sq = static_cast<float>(launch.radius * launch.radius);
@@ -484,7 +491,7 @@ __global__ void draw_skeleton_rgba_pitched_kernel(const draw_launch::SkeletonRgb
  const auto& edges = launch.edges;
  int x = 0;
  int y = 0;
- if (!clipped_pixel_xy_in_bounds(overlay, launch.clip, x, y) || points.points_xy == nullptr || edges.edge_indices == nullptr || points.point_count <= 0 || edges.edge_count <= 0) { return; }
+ if (!clipped_pixel_xy_in_bounds(overlay, launch.clip, x, y) || pixel_excluded(launch.excluded,x,y) || points.points_xy == nullptr || edges.edge_indices == nullptr || points.point_count <= 0 || edges.edge_count <= 0) { return; }
  const SegmentCoverage coverage{x, y, launch.thickness};
  for (int edge_index = 0; edge_index < edges.edge_count; ++edge_index) {
   const int pair_index = edge_index * 2;

@@ -5,7 +5,7 @@
 #include "src/controller/contracts/workspace_input.h"
 #include "src/controller/contracts/model.h"
 #include "src/controller/contracts/explore_filter.h"
-#include "src/backend/media/live/live_detection_policy.h"
+#include "src/backend/media/live/live_decision.h"
 #include "src/backend/media/live/live_sample_settings.h"
 #include "live_model_selection.h"
 #include "src/controller/presentation/visual_source_projection.h"
@@ -23,6 +23,7 @@
 #include <memory>
 #include <optional>
 #include <stop_token>
+#include <stdexcept>
 #include <string>
 #include <variant>
 #include "src/controller/contracts/application_boundary.h"
@@ -68,12 +69,14 @@ struct LiveNativeConfiguration final {
  std::uint32_t capture_width = 1920U;
  std::uint32_t capture_height = 1080U;
  std::uint32_t capture_buffers = 4U;
+ std::shared_ptr<backend::media::live::LivePolicyCompiler> policies = std::make_shared<backend::media::live::LivePolicyCompiler>();
  std::uint32_t ingress_slots = 3U;
  std::uint32_t raw_history_slots = 3U;
  std::uint32_t analysis_slots = 2U;
  std::uint32_t composite_slots = 3U;
  std::uint32_t manual_overlay_slots = 2U;
  std::uint32_t maximum_manual_instances = 256U;
+ std::function<void(const backend::media::live::LiveAnalyzedInput&)> detection_completed;
 };
 struct LiveStopResult final {
  backend::media::capture::Status operation{};
@@ -85,6 +88,12 @@ public:
  void Start(const LiveCaptureStart&, std::shared_ptr<const LiveAnalysisConfiguration>, std::stop_token);
  [[nodiscard]] const LiveStopResult& Stop() noexcept;
  virtual void SetRateCap(backend::media::capture::SourceRate) = 0;
+ virtual frameworks::gpu::BorrowedImageProductReadView RenderHeld(const backend::media::live::LiveAnalysisProduct&,backend::media::live::LiveAnalysisProduct&,
+  std::shared_ptr<const backend::media::live::LivePolicyRead>,backend::media::live::LiveViewRequest,backend::media::live::LiveDisplaySettings,std::stop_token) {
+  throw std::invalid_argument("Selected Live source has no retained decision input");
+ }
+ virtual void RefreshFollowing() = 0;
+ virtual void ConfigurePolicy(std::shared_ptr<const backend::media::live::LivePolicyRead>) {}
  virtual void ConfigureModel(bool, backend::media::live::LiveDisplaySettings) = 0;
  virtual void RejectModel(std::uint64_t, std::string) = 0;
  virtual void ReplaceModel(std::shared_ptr<const LiveAnalysisConfiguration>) = 0;
@@ -93,6 +102,8 @@ public:
  [[nodiscard]] virtual std::optional<LiveCaptureFacts> CaptureFacts() const = 0;
  [[nodiscard]] virtual backend::media::capture::Status Edit(LiveCropCommand, std::stop_token withdrawn) = 0;
  [[nodiscard]] virtual std::optional<LiveOutputGeometry> AcquireOutput(LiveFrameId* observed_screen_frame) = 0;
+ // Return a settled, unconsumed producer lease after receiver capacity refusal.
+ virtual void DiscardOutput() noexcept {}
  // Success replaces all active pixels and analysis, and settles receiver reads before returning.
  [[nodiscard]] virtual bool Capture(
   mmltk::frameworks::gpu::ImagePlaneView target, mmltk::frameworks::gpu::ImagePlaneView semantic, std::uintptr_t stream, mmltk::backend::media::live::LiveAnalysisProduct&, std::stop_token) = 0;
@@ -118,21 +129,22 @@ public:
  LiveAnalysisRead& operator=(LiveAnalysisRead&&) noexcept = default;
  [[nodiscard]] bool valid() const noexcept { return image_.valid() && analysis_ && analysis_->ready(); }
  [[nodiscard]] const VisualFrame& frame() const noexcept { return frame_; }
+ [[nodiscard]] const std::optional<LiveReadyModel>& model() const noexcept { return model_; }
+ [[nodiscard]] const std::shared_ptr<const backend::media::live::LiveFrameDecisions>& selection() const noexcept { return selection_; }
  [[nodiscard]] const mmltk::backend::media::live::LiveAnalysisProduct& analysis() const { return *analysis_; }
  [[nodiscard]] const mmltk::frameworks::gpu::BorrowedImageProductReadView& image() const noexcept { return image_; }
 
 private:
- LiveAnalysisRead(VisualFrame, mmltk::frameworks::gpu::BorrowedImageProductReadView, std::shared_ptr<const mmltk::backend::media::live::LiveAnalysisProduct>) noexcept;
+ LiveAnalysisRead(VisualFrame, mmltk::frameworks::gpu::BorrowedImageProductReadView, std::shared_ptr<const mmltk::backend::media::live::LiveAnalysisProduct>,
+  std::shared_ptr<const backend::media::live::LiveFrameDecisions>, std::optional<LiveReadyModel>) noexcept;
  VisualFrame frame_{};
  std::shared_ptr<const mmltk::backend::media::live::LiveAnalysisProduct> analysis_;
+ std::shared_ptr<const backend::media::live::LiveFrameDecisions> selection_;
+ std::optional<LiveReadyModel> model_;
  mmltk::frameworks::gpu::BorrowedImageProductReadView image_;
  friend class LiveSystem;
 };
-struct LivePolicyRead final {
- std::uint64_t settings_version{}, edit_revision{};
- float inherited_confidence = backend::media::live::kDefaultLiveConfidence;
- backend::media::live::LiveDetectionPolicy policy{};
-};
+using backend::media::live::LivePolicyRead;
 enum class LiveSaveGeometryPhase : std::uint8_t { Pending, Ready, Failed };
 struct LiveSaveGeometry final {
  LiveSaveGeometryPhase phase = LiveSaveGeometryPhase::Pending;
@@ -146,22 +158,74 @@ struct LiveSaveGeometry final {
 };
 MMLTK_REFLECT_ENUM(LiveSaveGeometryPhase)
 MMLTK_REFLECT_FIELDS(LiveSaveGeometry)
-struct LiveSnapshot final {
- std::uint64_t revision = 0U;
+struct LiveCatalogFact final {
+ std::uint64_t revision{};
+ backend::data::catalog::ClassReferenceDomain domain = backend::data::catalog::ClassReferenceDomain::RawOutputSlot;
+ std::uint32_t rows{};
+};
+struct LiveCatalogCursor final {
+ std::uint64_t revision{};
+ std::uint32_t row{}, offset{};
+};
+struct LiveCatalogPage final {
+ LiveCatalogCursor cursor{};
+ std::optional<LiveCatalogCursor> next;
+ std::optional<backend::media::live::LiveClassKey> key;
+ backend::data::catalog::ClassKeypointSchema schema{};
+};
+enum class LiveHoldPhase : std::uint8_t { Following, Next, Held };
+struct LiveHoldRequest final { std::optional<VisualFrame> frame; };
+struct LivePreviewRequest final {
+ VisualFrame frame{};
+ std::uint64_t edit_revision{};
+ backend::media::live::LiveAssistPreview preview{};
+};
+MMLTK_REFLECT_FIELDS(LivePreviewRequest)
+struct LiveAssistClick final {
+ VisualFrame frame{};
+ backend::media::live::LiveLayerId layer{};
+ std::uint64_t policy_version{}, edit_revision{};
+ std::uint32_t x{}, y{};
+ std::optional<backend::imaging::AssistSeedOperation> seed;
+};
+struct LiveAssistClickResult final {
+ LiveAssistClick request{};
+ std::optional<backend::imaging::AnnotationColor> swatch;
+ bool eligible{};
+ MMLTK_MAX_BYTES(kVisualFailureByteCapacity) std::string detail;
+};
+MMLTK_REFLECT_FIELDS(LiveCatalogFact)
+MMLTK_REFLECT_FIELDS(LiveCatalogCursor)
+MMLTK_REFLECT_FIELDS(LiveCatalogPage)
+MMLTK_REFLECT_ENUM(LiveHoldPhase)
+MMLTK_REFLECT_FIELDS(LiveHoldRequest)
+MMLTK_REFLECT_FIELDS(LiveAssistClick)
+MMLTK_REFLECT_FIELDS(LiveAssistClickResult)
+struct[[= contracts::reflection::Event{contracts::reflection::EventDelivery::Transient}]] LiveFrameCompleted {
+ std::uint64_t revision{}, lifecycle_revision{}, completed_frames{};
+ backend::media::live::LivePerformance performance{};
+ VisualFrame frame{};
+ VisualDocumentFacts document{};
+};
+MMLTK_REFLECT_FIELDS(LiveFrameCompleted)
+struct LiveSnapshot final : LiveFrameCompleted {
  bool running = false;
  bool cancellation_requested = false;
  LiveCaptureFacts capture{};
- backend::media::live::LivePerformance performance{};
  LiveModelPhase model_phase = LiveModelPhase::Disabled;
  contracts::ModelProgress model_progress{};
  std::optional<LiveReadyModel> admitted_model{};
+ LiveCatalogFact catalog{};
+ LiveSaveGeometry save_geometry{};
+ LiveHoldPhase hold = LiveHoldPhase::Following;
+ std::optional<VisualFrame> held_frame;
+ std::optional<LiveCatalogFact> held_catalog;
+ backend::media::live::LiveViewRequest view{};
+ MMLTK_MAX_BYTES(kVisualFailureByteCapacity) std::string view_failure;
+ bool assist_pending{};
+ std::optional<LiveAssistClickResult> assist_result;
  bool crop_pending = false;
  std::uint64_t policy_revision{};
- std::uint64_t completed_frames = 0U;
- // CLEANUP-IGNORE: Live's frame and typed events are independent declarations, not shared execution.
- VisualFrame frame{};
- VisualDocumentFacts document{};
- // CLEANUP-IGNORE: LiveSnapshot is a distinct reflected snapshot even where its closing shape matches peers.
 };
 struct LiveImageMetadata final {
  LiveFrameGeometry capture{};
@@ -169,12 +233,14 @@ struct LiveImageMetadata final {
  VisualDocumentFacts document{};
  bool analyzed = false;
  std::uint64_t model_generation{};
+ LiveFrameId capture_frame{};
+ std::uint64_t decision_revision{};
+ bool preview_applied{};
+ backend::media::live::LiveViewRequest view{};
+ MMLTK_MAX_BYTES(kVisualFailureByteCapacity) std::string assist_failure;
+ MMLTK_MAX_ITEMS(backend::media::live::kLiveRegionCapacity) std::vector<VisualRegion> background;
+ MMLTK_MAX_ITEMS(contracts::kAnnotationObjectCapacity) std::vector<backend::media::live::LiveDecision> decisions;
  MMLTK_MAX_ITEMS(contracts::kAnnotationObjectCapacity) std::vector<VisualObjectLabel> labels {};
-};
-struct[[= contracts::reflection::Event{contracts::reflection::EventDelivery::Transient}]] LiveFrameCompleted final {
- // CLEANUP-IGNORE: Frame completion is a distinct transient event in the generated Live vocabulary.
- LiveSnapshot snapshot{};
- // CLEANUP-IGNORE: The transient Live event terminator intentionally mirrors other one-snapshot events.
 };
 struct[[= contracts::reflection::Event{contracts::reflection::EventDelivery::Critical}]] LiveChanged final {
  LiveSnapshot snapshot{};
@@ -198,6 +264,7 @@ public:
  void SettingsChanged() noexcept;
  using visual_source = VisualSourceProjection<LiveSnapshot, PresentationSourceKind::Live, mmltk::frameworks::reflection::member_path<&LiveSnapshot::frame>,
   mmltk::frameworks::reflection::member_path<&LiveSnapshot::revision>, LiveImageMetadata>;
+ using progress_type = LiveFrameCompleted;
  using event_type = std::variant<LiveFrameCompleted, LiveChanged, LiveFailed, LiveVideoDevicesChanged>;
  LiveSystem(VisualDeviceSettings, LiveRuntimeFactory, SystemEventSink<event_type> = {}, VisualDiagnosticSink = {}, SettingsSystem* = nullptr, ModelSystem* = nullptr, LiveNativeConfiguration = {}, DatasetSystem* = nullptr);
  ~LiveSystem();
@@ -206,6 +273,11 @@ public:
  [[= contracts::reflection::direct::IntentEndpoint{}]] [[nodiscard]] LiveSnapshot EditPolicy(backend::media::live::LivePolicyEdit);
  [[nodiscard]] LivePolicyRead EffectivePolicy() const;
  [[nodiscard]] LiveSaveGeometry ResolveSaveGeometry(const contracts::LiveSaveSelection&) const;
+ [[= contracts::reflection::direct::IntentEndpoint{}]] [[nodiscard]] LiveCatalogPage ReadCatalog(LiveCatalogCursor) const;
+ [[= contracts::reflection::direct::IntentEndpoint{}]] [[nodiscard]] LiveSnapshot Hold(LiveHoldRequest);
+ [[= contracts::reflection::direct::IntentEndpoint{}]] [[nodiscard]] LiveSnapshot Resume();
+ [[= contracts::reflection::direct::IntentEndpoint{}]] [[nodiscard]] LiveSnapshot PreviewAssist(LivePreviewRequest);
+ [[= contracts::reflection::direct::IntentEndpoint{}]] [[nodiscard]] LiveSnapshot AssistClick(LiveAssistClick);
  [[= contracts::reflection::direct::IntentEndpoint{}]] [[nodiscard]] LiveSnapshot BeginCropEdit();
  [[= contracts::reflection::direct::IntentEndpoint{}]] [[nodiscard]] LiveSnapshot ApplyCrop(LiveCrop);
  [[= contracts::reflection::direct::IntentEndpoint{}]] [[nodiscard]] LiveSnapshot UndoCrop(backend::media::live::LiveGeometryIdentity);
@@ -235,7 +307,6 @@ MMLTK_REFLECT_FIELDS(LiveVideoDevicesChanged)
 MMLTK_REFLECT_FIELDS(LiveStart)
 MMLTK_REFLECT_FIELDS(LiveSnapshot)
 MMLTK_REFLECT_FIELDS(LiveImageMetadata)
-MMLTK_REFLECT_FIELDS(LiveFrameCompleted)
 MMLTK_REFLECT_FIELDS(LiveChanged)
 MMLTK_REFLECT_FIELDS(LiveFailed)
 }  // namespace mmltk::controller

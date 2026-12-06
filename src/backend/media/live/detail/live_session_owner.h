@@ -51,6 +51,8 @@ public:
  [[nodiscard]] bool try_acquire_output(PhysicalFrameRevision revision, LiveCompositeOutputLease* output);
  [[nodiscard]] bool request_raw_readback(LiveRawFrameReadback request);
  void set_rate_cap(capture::SourceRate);
+ void refresh_output();
+ void configure_policy(std::shared_ptr<const LivePolicyRead> policy) { analyzer_.configure_policy(std::move(policy)); }
  void configure_model(bool enabled, LiveDisplaySettings display) { analyzer_.configure(enabled, display); }
  bool reject_model(std::uint64_t generation, std::string error) { return analyzer_.reject(generation, std::move(error)); }
  void replace_provider(LiveAnalysisProviderFactory factory);
@@ -87,11 +89,12 @@ private:
   struct CompositionWake {
    std::mutex mutex;
    std::condition_variable_any work;
-   bool dirty{};
-   void notify() {
+   bool dirty{}, refresh{};
+   void notify(bool redraw=false) {
     {
      std::lock_guard lock(mutex);
      dirty = true;
+     refresh |= redraw;
     }
     work.notify_one();
    }

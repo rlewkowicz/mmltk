@@ -1,3 +1,4 @@
+#include "src/frameworks/gpu/cuda/cuda_error.h"
 #include "detail/live_compositor_owner.h"
 #include <cuda.h>
 #include <cuda_runtime_api.h>
@@ -96,7 +97,9 @@ void LiveCompositor::stop() noexcept {
 }
 LiveCompositor::CompositeSlot* LiveCompositor::reserve() noexcept { return reserve_live_slot(slots_.get(), slot_count_).slot; }
 bool LiveCompositor::process(LiveAnalyzedInput input) {
- if (!running_.load(std::memory_order_acquire) || !input.source || (analyzer_ && !analyzer_->display(input.generation))) return false;
+ if (!running_.load(std::memory_order_acquire) || !input.source || (analyzer_ && !analyzer_->display(input))) return false;
+ if (input.source->width > width_ || input.source->height > height_ || (input.origin && input.origin->device != cuda_.device()))
+  throw std::logic_error("Live compositor input does not belong to this target");
  const auto manual = manual_overlay_ ? manual_overlay_->latest() : LiveManualOverlayWorker::Revision{};
  if (input.source->frame == submitted_frame_ && input.generation == submitted_model_ && manual.generation == submitted_manual_ && input.display_revision == submitted_display_) return false;
  OverlayView overlay;
@@ -120,80 +123,70 @@ bool LiveCompositor::process(LiveAnalyzedInput input) {
  }
  if (annotations) {
   std::string refusal;
+  bool invalid=false;
   try {
-   slot->analysis.PrepareDevice(source.frame, source.width, source.height, std::span{annotations.get(), 1}, {annotations, cuda_.device()});
-  } catch (const std::invalid_argument& error) { refusal = error.what(); } catch (const std::bad_alloc&) {
+   slot->drawing.Prepare(slot->input);
+   if (slot->input.raw && manual_overlay.has_content) {
+    if (!retained_manual_ || retained_manual_->view.generation != manual_overlay.generation) {
+     // One immutable copy per published manual change, shared across completed
+     // analyses even after this capture graph or its writable slots retire.
+     auto retained=std::make_shared<LiveManualLayer>(cuda_.device(),cuda_.release_status());
+     auto& view=retained->view;
+     view.generation=manual_overlay.generation;
+     view.width=manual_overlay.width;
+     view.height=manual_overlay.height;
+     view.has_content=true;
+     auto& handles=retained->storage.handles();
+     gpu::ensure_cuda_ok(handles.allocation.AllocateCandidate([&](void*& p){return cudaMallocPitch(&p,&view.pitch_bytes,view.width*4ULL,view.height);}).failure,"allocate retained Live manual overlay");
+     gpu::ensure_cuda_ok(handles.allocation.PromoteCandidate(cudaFree).failure,"admit retained Live manual overlay");
+     view.rgba=reinterpret_cast<CUdeviceptr>(handles.allocation.active());
+     gpu::ensure_cuda_ok(cudaEventCreateWithFlags(&handles.event,cudaEventDisableTiming),"create retained Live overlay event");
+     view.ready=handles.event;
+     // Keep the destination with this slot until its stream settles.
+     slot->input.manual=retained;
+     gpu::ensure_cuda_ok(cudaStreamWaitEvent(slot->stream,manual_overlay.ready,0),"await Live manual overlay");
+     gpu::ensure_cuda_ok(cudaMemcpy2DAsync(reinterpret_cast<void*>(view.rgba),view.pitch_bytes,reinterpret_cast<const void*>(manual_overlay.rgba),manual_overlay.pitch_bytes,
+      view.width*4ULL,view.height,cudaMemcpyDeviceToDevice,slot->stream),"retain Live manual overlay");
+     gpu::ensure_cuda_ok(cudaEventRecord(view.ready,slot->stream),"publish retained Live manual overlay");
+     retained_manual_=std::move(retained);
+    }
+    slot->input.manual=retained_manual_;
+   } else if (!manual_overlay.has_content) retained_manual_.reset();
+   if (slot->input.raw) {
+    slot->analysis.CopyFrom(*slot->input.raw);
+    slot->analysis.BindAnalysis(std::make_shared<const LiveAnalyzedInput>(slot->input));
+   } else {
+    slot->analysis.PrepareDevice(source.frame, source.width, source.height, std::span{annotations.get(), 1}, {annotations, cuda_.device()});
+   }
+  } catch (const gpu::CudaError& e) {
+   if (e.status() != cudaErrorMemoryAllocation) {
+    cuda_.Record(e.status());
+    release_manual(*slot,false);
+    publish_slot(*slot,SlotState::Terminal);
+    return false;
+   }
+   refusal = e.what();
+  } catch (const std::invalid_argument& error) { refusal = error.what(); invalid=true; } catch (const std::bad_alloc&) {
    refusal = "Live compact result exceeds available host storage";
   } catch (...) {
-   release_manual(*slot, true);
-   publish_slot(*slot, SlotState::Free);
+   const bool settled=!slot->input.manual || scope.Record(cudaStreamSynchronize(slot->stream))==cudaSuccess;
+   release_manual(*slot,settled);
+   publish_slot(*slot,settled ? SlotState::Free : SlotState::Terminal);
    throw;
   }
   if (!refusal.empty()) {
-   if (analyzer_->reject(slot->input.generation, std::move(refusal))) submitted_frame_ = {};
-   release_manual(*slot, true);
-   publish_slot(*slot, SlotState::Free);
+   if (invalid) static_cast<void>(analyzer_->reject(slot->input.generation,std::move(refusal)));
+   else analyzer_->refuse(slot->input.generation,std::move(refusal));
+   const bool settled=!slot->input.manual || scope.Record(cudaStreamSynchronize(slot->stream))==cudaSuccess;
+   release_manual(*slot,settled);
+   publish_slot(*slot,settled ? SlotState::Free : SlotState::Terminal);
    return false;
   }
  }
- cudaError_t status = scope.Record(cudaStreamWaitEvent(slot->stream, source.ready, 0U));
- if (status == cudaSuccess) {
-  const raster::CopyBgrToRgbaWork copy{
-   .source_bgr = {reinterpret_cast<const std::uint8_t*>(source.pixels), source.pitch_bytes, static_cast<int>(source.width), static_cast<int>(source.height)},
-   .target_rgba = raster::pitched_rgba_target(reinterpret_cast<std::uint8_t*>(slot->rgba), slot->rgba_pitch, static_cast<int>(source.width), static_cast<int>(source.height)),
-   .stream = slot->stream
-  };
-  status = scope.Record(static_cast<cudaError_t>(raster::copy_bgr_to_rgba(copy)));
- }
- if (status == cudaSuccess)
-  status = scope.Record(cudaMemset2DAsync(reinterpret_cast<void*>(slot->overlay), slot->overlay_pitch, 0, static_cast<std::size_t>(source.width) * 4U, source.height, slot->stream));
- if (status == cudaSuccess && annotations) {
-  auto regions = std::span{annotations.get(), 1};
-  status = scope.Record(slot->analysis.EnqueueDeviceCopy(reinterpret_cast<std::uintptr_t>(slot->stream)));
-  const auto& display = slot->input.display;
-  for (const auto& annotation : regions) {
-   const auto capacity = annotation.count.device_view() ? annotation.value_capacity : annotation.count.value();
-   if (status != cudaSuccess || capacity == 0U || !(display.boxes || display.masks || display.labels)) continue;
-   const raster::InstanceOverlayRgbaWork inference_overlay{
-    .overlay = {reinterpret_cast<std::uint8_t*>(slot->overlay), slot->overlay_pitch, static_cast<int>(source.width), static_cast<int>(source.height)},
-    .instances =
-     {reinterpret_cast<const float*>(annotation.boxes_xyxy.address), reinterpret_cast<const std::uint8_t*>(annotation.colors_rgb.address),
-      reinterpret_cast<const int*>(annotation.class_references.address), static_cast<int>(capacity), annotation.count.device_view()},
-    .masks =
-     display.masks && annotation.masks_available && annotation.masks.element_type == ml::runtime::AnalysisElementType::Uint8 ? reinterpret_cast<const bool*>(annotation.masks.address) : nullptr,
-    .mask_alpha = 115U,
-    .box_thickness = display.boxes ? 2 : 0,
-    .stream = slot->stream,
-    .labels = display.labels,
-    .confidences = reinterpret_cast<const float*>(annotation.confidences.address),
-    .confidence_threshold = display.confidence,
-    .mask_logits = {
-     display.masks && annotation.masks_available && annotation.masks.element_type != ml::runtime::AnalysisElementType::Uint8 ? reinterpret_cast<const void*>(annotation.masks.address) : nullptr,
-     annotation.masks.shape.extents[2], annotation.masks.shape.extents[1], annotation.masks.element_type == ml::runtime::AnalysisElementType::Float16
-    }
-   };
-   status = scope.Record(static_cast<cudaError_t>(raster::raster_instance_overlay_rgba(inference_overlay)));
-  }
- }
- if (status == cudaSuccess && manual_overlay.has_content) {
-  const std::uint64_t right = static_cast<std::uint64_t>(source.region.x) + source.width;
-  const std::uint64_t bottom = static_cast<std::uint64_t>(source.region.y) + source.height;
-  if (right > manual_overlay.width || bottom > manual_overlay.height) {
-   status = scope.Record(cudaErrorInvalidValue);
-  } else {
-   status = scope.Record(cudaStreamWaitEvent(slot->stream, manual_overlay.ready, 0U));
-  }
-  if (status == cudaSuccess) {
-   const CUdeviceptr manual_region = manual_overlay.rgba + static_cast<std::size_t>(source.region.y) * manual_overlay.pitch_bytes + static_cast<std::size_t>(source.region.x) * 4U;
-   const raster::CompositeRgbaWork composite{
-    .base_rgba = raster::pitched_rgba_target(reinterpret_cast<std::uint8_t*>(slot->overlay), slot->overlay_pitch, static_cast<int>(source.width), static_cast<int>(source.height)),
-    .overlay_rgba = {reinterpret_cast<const std::uint8_t*>(manual_region), manual_overlay.pitch_bytes, static_cast<int>(source.width), static_cast<int>(source.height)},
-    .stream = slot->stream,
-    .preserve_alpha = true
-   };
-   status = scope.Record(static_cast<cudaError_t>(raster::composite_rgba(composite)));
-  }
- }
+ cudaError_t status = cudaSuccess;
+ if (annotations && !slot->input.raw) status = scope.Record(slot->analysis.EnqueueDeviceCopy(reinterpret_cast<std::uintptr_t>(slot->stream)));
+ if (status == cudaSuccess) status = scope.Record(slot->drawing.Enqueue(slot->input,slot->rgba,slot->rgba_pitch,slot->overlay,slot->overlay_pitch,slot->stream));
+ if (status == cudaSuccess) status=scope.Record(LiveInstanceDrawing::DrawManual(source,manual_overlay,slot->overlay,slot->overlay_pitch,slot->stream));
  if (status == cudaSuccess) {
   slot->metadata = DeviceFrameMetadata::From(source);
   status = scope.Record(cudaEventRecord(slot->ready, slot->stream));
@@ -259,7 +252,7 @@ void LiveCompositor::complete(CompositeSlot& slot) noexcept {
   log.trace(R"({{"event":"live.composite.completed","session":{},"frame":{},"model_generation":{},"submission":{},"slot":{},"valid_analysis":{},"stale":{},"running":{}}})",
    slot.metadata.frame.session, slot.metadata.frame.sequence, slot.input.generation, slot.submission, slot.index, valid_analysis, stale, running_.load(std::memory_order_acquire));
  });
- if (!valid_analysis || !running_.load(std::memory_order_acquire) || stale || (analyzer_ && !analyzer_->display(slot.input.generation, true))) {
+ if (!valid_analysis || !running_.load(std::memory_order_acquire) || stale || (analyzer_ && !analyzer_->display(slot.input, true))) {
   if (!valid_analysis) dropped_.fetch_add(1U, std::memory_order_relaxed);
   publish_slot(slot, SlotState::Free);
   return;
@@ -279,7 +272,7 @@ bool LiveCompositor::try_acquire(const PhysicalFrameRevision revision, LiveCompo
  CompositeSlot& slot = slots_[revision.slot];
  if (!transition_slot_state(slot.state, SlotState::Published, SlotState::Acquired)) return false;
  if (slot.revision != revision.revision || slot.metadata.frame != revision.frame || reinterpret_cast<std::uintptr_t>(slot.ready) != revision.ready_event || !slot.analysis.ready() ||
-     slot.analysis.frame() != revision.frame || (analyzer_ && !analyzer_->display(slot.input.generation))) {
+     slot.analysis.frame() != revision.frame || (analyzer_ && !analyzer_->display(slot.input))) {
   publish_live_slot_state(slot.state, SlotState::Published);
   return false;
  }
@@ -371,6 +364,7 @@ void LiveCompositor::destroy() noexcept {
    settled = false;
    continue;
   }
+  static_cast<void>(scope.Record(slot.drawing.gate.ReleaseAll([](void* ptr){ return cudaFree(ptr); }).failure));
   destroy_live_cuda_event(scope, slot.ready);
   destroy_live_cuda_stream(scope, slot.stream);
   free_live_cuda_allocation(scope, slot.rgba);

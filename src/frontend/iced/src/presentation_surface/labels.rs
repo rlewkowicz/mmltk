@@ -214,6 +214,37 @@ impl PredictionContent {
             ObjectMetadata::Prediction(_) => None,
         }
     }
+    fn live_caption_clip(
+        &self,
+        live: &crate::generated::LiveImageMetadata,
+        glyphs: Size,
+        bounds: Rectangle,
+        clip: Rectangle,
+        geometry: PlacementGeometry,
+        region: [u32; 4],
+    ) -> Option<Rectangle> {
+        let footprint = Rectangle {
+            width: bounds.width.max(glyphs.width + 6.0),
+            height: bounds.height.max(glyphs.height),
+            ..bounds
+        }.intersection(&clip)?;
+        let scale_x = self.frame().extent.width as f32 / live.frame.extent.width as f32;
+        let scale_y = self.frame().extent.height as f32 / live.frame.extent.height as f32;
+        for area in &live.background {
+            let x = area.x as f32 * scale_x - region[0] as f32;
+            let y = area.y as f32 * scale_y - region[1] as f32;
+            let excluded = Rectangle {
+                x: geometry.x + x * geometry.width / region[2] as f32,
+                y: geometry.y + y * geometry.height / region[3] as f32,
+                width: area.width as f32 * scale_x * geometry.width / region[2] as f32,
+                height: area.height as f32 * scale_y * geometry.height / region[3] as f32,
+            };
+            if footprint.intersects(&excluded) {
+                return None;
+            }
+        }
+        Some(footprint)
+    }
     pub(crate) fn analyzed(&self) -> Option<bool> {
         match &self.metadata {
             ObjectMetadata::Live(value) => Some(value.analyzed),
@@ -700,6 +731,20 @@ impl<Message> Labelled<'_, Message> {
                         let Some(background) = rect.intersection(&label_clip) else {
                             return;
                         };
+                        let mut glyph_clip = label_clip;
+                        if let Source::Prediction(content) = &source
+                            && let Some(live) = content.live_metadata()
+                            && !live.background.is_empty()
+                        {
+                            // Constrain the actual paragraph draw and its background to
+                            // the same footprint, including overhanging/fallback glyphs.
+                            let Some(clipped) = content.live_caption_clip(
+                                live, cached.paragraph.min_bounds(), rect, label_clip, geometry, region,
+                            ) else {
+                                return;
+                            };
+                            glyph_clip = clipped;
+                        }
                         let color = cached.background;
                         renderer.fill_quad(
                             renderer::Quad {
@@ -717,7 +762,7 @@ impl<Message> Labelled<'_, Message> {
                             &cached.paragraph,
                             position,
                             cached.foreground,
-                            label_clip,
+                            glyph_clip,
                         );
                         if crate::integration_control::reporting_enabled()
                             && let Some(frame) = self.surface.frame
@@ -758,6 +803,19 @@ pub(crate) fn class_color(color: &crate::generated::AnnotationColor) -> Color {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn live_caption_clip_excludes_glyphs_extending_into_a_background_region() {
+        use crate::view_model::test_support::{live_image, screen_editing};
+        let mut metadata = live_image(&screen_editing(), 1, false);
+        metadata.background.push(crate::generated::VisualRegion { x: 30, y: 10, width: 4, height: 4 });
+        let metadata = std::sync::Arc::new(metadata);
+        let content = PredictionContent::from_live(metadata.clone());
+        let canvas = Rectangle { x: 0.0, y: 0.0, width: 100.0, height: 100.0 };
+        let label = Rectangle { x: 0.0, y: 4.0, width: 22.0, height: 19.0 };
+        assert!(content.live_caption_clip(&metadata, Size::new(36.0, 19.0), label, canvas, canvas, [0,0,100,100]).is_none());
+        assert!(content.live_caption_clip(&metadata, Size::new(10.0, 19.0), label, canvas, canvas, [0,0,100,100]).is_some());
+    }
 
     #[test]
     fn cached_colors_keep_exact_conversion_and_strict_contrast() {

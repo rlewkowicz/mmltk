@@ -11,7 +11,11 @@
 #include "src/controller/contracts/model_selection.h"
 #include "src/controller/presentation/annotation_palette.h"
 #include "src/frameworks/serialization/reflected_cbor.h"
+#include "src/backend/imaging/raster/image_assist.h"
+#include "src/frameworks/gpu/cuda/cuda_error.h"
+#include "src/frameworks/gpu/cuda/cuda_context_scope.h"
 #include <cmath>
+#include <concepts>
 #include <spdlog/spdlog.h>
 #include "src/controller/presentation/visual_runtime_owner.h"
 #include "src/frameworks/gpu/image/image_failure.h"
@@ -28,9 +32,19 @@
 #include "src/controller/contracts/compute.h"
 import mmltk.common.logging.mmltk_logging;
 namespace mmltk::controller {
+namespace live = backend::media::live;
 namespace {
 std::optional<LiveImageMetadata> project_live_metadata(const VisualFrame& frame, const mmltk::backend::media::live::LiveAnalysisProduct& analysis) {
- LiveImageMetadata metadata{.frame = frame, .analyzed = analysis.analyzed()};
+ LiveImageMetadata metadata{.frame = frame, .analyzed = analysis.analyzed(), .capture_frame = analysis.frame()};
+ if (const auto& decisions = analysis.decisions()) {
+  metadata.view = decisions->view;
+  metadata.preview_applied = decisions->preview_applied;
+  metadata.decision_revision = decisions->policy->revision;
+  metadata.background.assign_range(decisions->policy->Clip());
+  metadata.assist_failure = decisions->assist_failure.substr(0,kVisualFailureByteCapacity);
+  if (decisions->candidates.size() > contracts::kAnnotationObjectCapacity) return std::nullopt;
+  metadata.decisions = decisions->candidates;
+ }
  for (const auto& region : analysis.regions()) {
   const auto palette = annotation_class_palette(region.class_catalog ? region.class_catalog->size() : 0U);
   for (std::size_t index = 0; index < region.count; ++index) {
@@ -151,8 +165,9 @@ LiveAlgorithm::Release LiveAlgorithm::ReleaseResources() noexcept {
  return released;
 }
 LiveAnalysisRead::LiveAnalysisRead(
- VisualFrame frame, mmltk::frameworks::gpu::BorrowedImageProductReadView image, std::shared_ptr<const mmltk::backend::media::live::LiveAnalysisProduct> analysis) noexcept
-    : frame_(frame), analysis_(std::move(analysis)), image_(std::move(image)) {}
+ VisualFrame frame, mmltk::frameworks::gpu::BorrowedImageProductReadView image, std::shared_ptr<const mmltk::backend::media::live::LiveAnalysisProduct> analysis,
+ std::shared_ptr<const live::LiveFrameDecisions> selection, std::optional<LiveReadyModel> model) noexcept
+    : frame_(frame), analysis_(std::move(analysis)), selection_(std::move(selection)), model_(std::move(model)), image_(std::move(image)) {}
 class LiveSystem::Impl final {
  WorkspaceInput input_;
 
@@ -174,8 +189,13 @@ public:
          if (ordinal != settings_.device) device.numa_node = -1;
          return factory(device, configuration_, std::move(revisions));
         }, [this](const std::exception_ptr failure) { Settle(failure, !worker_.HasRuntime()); }),
-       discovery_([this](std::stop_token stop) { Discover(stop); }) {
+       discovery_([this](std::stop_token stop) { Discover(stop); }),
+       geometry_worker_([this](std::stop_token stop) { ResolveGeometryChanges(stop); }) {
   if (!settings_.valid()) throw contracts::InvalidIntentError("Live device settings are invalid");
+  if (application_settings_) {
+   std::lock_guard lock(mutex_);
+   ScheduleGeometry();
+  }
   worker_.RegisterContinuation([this](auto& runtime, const std::stop_token stop) { return Capture(runtime, stop); }, {}, true);
  }
  ~Impl() { Shutdown(); }
@@ -275,7 +295,9 @@ public:
      preview_metadata_ = std::move(metadata);
     else {
      committed_metadata_ = std::move(metadata);
+     committed_output_ = selected_output_;
      committed_document_ = std::move(document);
+     if (held_) PinCommitted(false);
     }
     AdvanceRevision();
     migrated_frame = true;
@@ -289,18 +311,26 @@ public:
   }, [this] { Settle(); }, false, device)) {
    throw contracts::BusyError("Live is already running");
   }
+  ReleaseHold();
+  following_refresh_=false;
   admitted_device_ = device;
   state_.running = true;
   capture_started_ = false;
   settings_changed_ = true;
   state_.capture = initial_capture;
+  if (application_settings_) {
+   const auto selected = contracts::live_save_selection(application_settings_->snapshot().settings_state, {});
+   state_.save_geometry = {.source = selected.source, .explicit_bin = selected.explicit_bin, .size = selected.format.size};
+   reset_geometry_ = true;
+   ScheduleGeometry();
+  }
   state_.performance = {};
   ClearModel();
   state_.crop_pending = false;
   edit_.reset();
   run_stop_ = std::move(next_stop);
   state_.cancellation_requested = false;
-  state_.revision = *admitted_revision;
+  state_.lifecycle_revision = state_.revision = *admitted_revision;
   return state_;
  }
  bool ClaimStartup() noexcept {
@@ -327,6 +357,7 @@ public:
   edit_stop_ = std::move(next);
   edit_ = std::move(command);
   state_.crop_pending = true;
+  RequestView();
   AdvanceRevision();
   static_cast<void>(worker_.NotifyContinuation());
  }
@@ -337,9 +368,10 @@ public:
   {
    std::scoped_lock lock(mutex_);
    if (state_.running && !state_.cancellation_requested) {
+    ReleaseHold();
     state_.cancellation_requested = true;
     ClearModel();
-    if (const auto next = contracts::next_compute_generation(state_.revision)) state_.revision = *next;
+    if (const auto next = contracts::next_compute_generation(state_.revision)) state_.lifecycle_revision = state_.revision = *next;
     request_stop = true;
     stop = run_stop_;
    }
@@ -356,6 +388,7 @@ public:
    std::scoped_lock lock(mutex_);
    shutting_down_ = true;
   }
+  if (geometry_worker_.joinable()) { geometry_worker_.request_stop(); geometry_worker_.join(); }
   if (discovery_.joinable()) discovery_.request_stop();
   static_cast<void>(Stop());
   if (discovery_.joinable()) discovery_.join();
@@ -364,8 +397,8 @@ public:
    settled_.wait(lock, [this] { return !state_.running; });
   }
   worker_.StopAndWait();
-  selected_output_ = {};
   retained_crop_ = {};
+  { std::lock_guard lock(mutex_); ReleaseHold(); committed_output_ = {}; selected_output_ = {}; }
   worker_.FinishStoppedRetirement();
  }
  bool settings_changed_{};
@@ -376,11 +409,15 @@ public:
   return state_;
  }
  void Publish(event_type event) noexcept { publish_visual_event_noexcept(events_, std::move(event)); }
- void PublishFrame() noexcept { Publish(event_type{LiveFrameCompleted{snapshot()}}); }
+ void PublishFrame() noexcept {
+  LiveFrameCompleted event;
+  { std::lock_guard lock(mutex_); event = state_; }
+  Publish(std::move(event));
+ }
  void Settle(std::exception_ptr failure = {}, bool retired = false) noexcept {
   if (retired) {
+   { std::lock_guard lock(mutex_); ReleaseHold(); committed_output_ = {}; selected_output_ = {}; }
    retained_crop_ = {};
-   selected_output_ = {};
    failure = frameworks::gpu::combine_image_failures(failure, worker_.FinishDeferredRetirement());
   }
   LiveSnapshot settled;
@@ -389,6 +426,7 @@ public:
    std::scoped_lock lock(mutex_);
    if (!state_.running && !(retired && state_.frame.valid())) return;
    device = admitted_device_;
+   ReleaseHold();
    state_.running = false;
    capture_started_ = false;
    if (failure) state_.capture.mode = LiveCaptureMode::Failed;
@@ -401,7 +439,7 @@ public:
    state_.crop_pending = false;
    edit_.reset();
    state_.cancellation_requested = false;
-   if (const auto next = contracts::next_compute_generation(state_.revision)) state_.revision = *next;
+   if (const auto next = contracts::next_compute_generation(state_.revision)) state_.lifecycle_revision = state_.revision = *next;
    settled = state_;
   }
   settled_.notify_all();
@@ -415,17 +453,86 @@ public:
  }
  void SettingsChanged() noexcept {
   std::scoped_lock lock(mutex_);
+  if (shutting_down_) return;
+  ScheduleGeometry();
   if (!state_.running) return;
+  settings_changed_ = true;
+  if (held_ && application_settings_) {
+   const auto current=application_settings_->snapshot();
+   if (current.settings_state.workflows.live.display != desired_display_ || (held_->original && current.live_policy_version != sampled_settings_version_)) {
+    desired_display_=current.settings_state.workflows.live.display;
+    sampled_settings_version_=current.live_policy_version;
+    AdvanceRevision();
+    RequestView();
+   }
+  }
+  static_cast<void>(worker_.NotifyContinuation());
+ }
+ void InstallPolicyReceipt(std::optional<LivePolicyCandidate> preview) {
+  AdvanceRevision();
+  if (!preview) last_preview_edit_.reset();
+  preview_policy_ = std::move(preview);
+  state_.policy_revision = state_.revision;
+  RequestView();
   settings_changed_ = true;
   static_cast<void>(worker_.NotifyContinuation());
  }
+ void ScheduleGeometry() noexcept {
+  if (!application_settings_) return;
+  ++geometry_request_;
+  geometry_ready_.notify_one();
+ }
+ void ResolveGeometryChanges(std::stop_token stop) {
+  std::unique_lock lock(mutex_);
+  std::uint64_t observed{};
+  std::optional<contracts::LiveSaveSelection> previous;
+  while (geometry_ready_.wait(lock,stop,[&]{return geometry_request_ != observed;}) && !stop.stop_requested()) {
+   observed = geometry_request_;
+   if (std::exchange(reset_geometry_,false)) previous.reset();
+   const auto crop = state_.capture.committed;
+   lock.unlock();
+   const auto selected = contracts::live_save_selection(application_settings_->snapshot().settings_state,{crop.width,crop.height});
+   if (previous && selected == *previous) { lock.lock(); continue; }
+   lock.lock();
+   if (stop.stop_requested() || observed != geometry_request_) continue;
+   previous.reset();
+   state_.save_geometry = {.source = selected.source, .explicit_bin = selected.explicit_bin, .size = selected.format.size};
+   AdvanceRevision();
+   auto pending = state_;
+   lock.unlock();
+   Publish(LiveChanged{std::move(pending)});
+   auto geometry = ResolveSaveGeometry(selected);
+   lock.lock();
+   if (stop.stop_requested() || observed != geometry_request_) continue;
+   const auto active_crop = state_.capture.committed;
+   if (contracts::live_save_selection(application_settings_->snapshot().settings_state, {active_crop.width,active_crop.height}) != selected) {
+    ScheduleGeometry();
+    continue;
+   }
+   previous = selected;
+   state_.save_geometry = std::move(geometry);
+   AdvanceRevision();
+   auto update = state_;
+   lock.unlock();
+   Publish(LiveChanged{std::move(update)});
+   lock.lock();
+  }
+ }
+ LivePolicyRead EffectivePolicy() const;
+ // Called under the Live lock with one coherent installed Settings sample.
+ LivePolicyRead PolicyFromInstalled(LivePolicyCandidate installed) const {
+  const bool preview=preview_policy_ && preview_policy_->version==installed.version;
+  return {installed.version,state_.policy_revision,installed.inherited_confidence,preview ? preview_policy_->policy : std::move(installed.policy)};
+ }
+ LiveSaveGeometry ResolveSaveGeometry(const contracts::LiveSaveSelection&) const;
  void ApplySettings(LiveAlgorithm& algorithm, int device) {
   if (!application_settings_) return;
   {
    std::scoped_lock lock(mutex_);
    if (!std::exchange(settings_changed_, false)) return;
   }
-  auto settings = application_settings_->snapshot().settings_state;
+  auto installed_settings = application_settings_->snapshot();
+  auto& settings = installed_settings.settings_state;
   settings.workflows.live.request.device_id = device;
   const auto& live = settings.workflows.live;
   if (const auto cap = live.rate_cap.normalized_cap(); rate_cap_ != cap) {
@@ -476,12 +583,31 @@ public:
    }
    algorithm.ReplaceModel(std::move(next));
   }
-  algorithm.ConfigureModel(live.enable_model, live.display);
+  const auto display = live.display;
+  std::shared_ptr<const LivePolicyRead> effective;
+  {
+   std::lock_guard lock(mutex_);
+   const auto version=installed_settings.live_policy_version;
+   const auto edit=state_.policy_revision;
+   if (held_ && applied_policy_ && (applied_policy_->edit_revision != edit || applied_policy_->settings_version != version ||
+       desired_display_ != display) && held_->attempted == state_.view.revision) RequestView();
+   desired_display_=display;
+   sampled_settings_version_=version;
+   applied_display_=display;
+   applied_enabled_=live.enable_model;
+   if (!applied_policy_ || applied_policy_->settings_version != version || applied_policy_->edit_revision != edit || applied_policy_->inherited_confidence != display.confidence) {
+    applied_policy_=std::make_shared<const LivePolicyRead>(PolicyFromInstalled({version,display.confidence,std::move(settings.workflows.live.policy)}));
+   }
+   effective=applied_policy_;
+  }
+  algorithm.ConfigurePolicy(std::move(effective));
+  algorithm.ConfigureModel(live.enable_model, display);
  }
- void AdvanceRevision() {
+ void AdvanceRevision(bool lifecycle = true) {
   const auto next = contracts::next_compute_generation(state_.revision);
   if (!next) throw std::overflow_error("Live observation revision exhausted");
   state_.revision = *next;
+  if (lifecycle) state_.lifecycle_revision = *next;
  }
 
 private:
@@ -489,10 +615,16 @@ private:
  void ClearModel() {
   state_.model_phase = LiveModelPhase::Disabled;
   state_.admitted_model.reset();
+  state_.catalog = {};
+  catalog_ = {};
   state_.model_progress = {};
   prepared_task_.reset();
   preparation_progress_ = {};
   model_error_.clear();
+ }
+ [[nodiscard]] LiveCatalogFact CatalogFact(const backend::ml::runtime::AnalysisCatalog& catalog) {
+  const auto rows = catalog.domain == backend::data::catalog::ClassReferenceDomain::Foreground && catalog.catalog ? catalog.catalog->size() : catalog.output_slots;
+  return {++catalog_revision_, catalog.domain, static_cast<std::uint32_t>(rows)};
  }
  bool UpdateModel(const LiveModelState& model) {
   const bool ready = model.phase == LiveModelPhase::Ready && installed_ && prepared_task_;
@@ -500,12 +632,18 @@ private:
   const bool admission_changed =
    ready ? !admitted || admitted->generation != model.generation || admitted->task != *prepared_task_ || admitted->has_masks != model.has_masks || admitted->has_keypoints != model.has_keypoints
          : admitted.has_value();
-  if (!admission_changed && state_.model_phase == model.phase && model_error_ == model.error && (model.phase != LiveModelPhase::Preparing || state_.model_progress == preparation_progress_))
+  if (!admission_changed && (!ready || catalog_ == model.catalog) && state_.model_phase == model.phase && model_error_ == model.error && (model.phase != LiveModelPhase::Preparing || state_.model_progress == preparation_progress_))
    return false;
   if (ready) {
+   if (!admitted || admitted->generation != model.generation || catalog_ != model.catalog) {
+    catalog_ = model.catalog;
+    state_.catalog = CatalogFact(catalog_);
+   }
    state_.admitted_model = LiveReadyModel{installed_->model, *prepared_task_, model.generation, model.has_masks, model.has_keypoints};
   } else {
    state_.admitted_model.reset();
+   state_.catalog = {};
+   catalog_ = {};
    if (model.phase == LiveModelPhase::Failed) prepared_task_.reset();
   }
   state_.model_phase = model.phase;
@@ -513,12 +651,20 @@ private:
   model_error_ = model.error;
   return true;
  }
+ void PublishModel(LiveSnapshot observed,const std::string& error,int device) {
+  if (observed.model_phase==LiveModelPhase::Failed) {
+   common::logging::report_fatal("Live model",error);
+   report_visual_worker_failure(diagnostics_,contracts::DiagnosticOwner::Live,device,error);
+  }
+  if (observed.model_phase==LiveModelPhase::Failed || !error.empty()) Publish(LiveFailed{std::move(observed),visual_failure_detail({},error)});
+  else Publish(LiveChanged{std::move(observed)});
+ }
  void RestoreCrop(mmltk::frameworks::gpu::SystemImageRuntime& runtime) {
   if (!retained_crop_.valid()) return;
   runtime.SelectOutput(retained_crop_);
-  selected_output_ = retained_crop_;
   {
    std::scoped_lock lock(mutex_);
+   selected_output_ = retained_crop_;
    state_.frame = committed_metadata_.frame;
    state_.document = committed_metadata_.document;
    preview_metadata_.reset();
@@ -593,6 +739,8 @@ private:
    }
    const bool capture_changed = state_.capture != facts || command;
    if (capture_changed) {
+    if (held_ && facts.mode != state_.capture.mode && (facts.mode==LiveCaptureMode::Editing || state_.capture.mode==LiveCaptureMode::Editing)) RequestView();
+    if (facts.committed != state_.capture.committed && application_settings_) ScheduleGeometry();
     state_.capture = facts;
     state_.crop_pending = edit_.has_value();
    }
@@ -620,21 +768,14 @@ private:
    });
   if (capture_update || model_update) {
    static_cast<void>(worker_.NotifyContinuation());
-   return [this, capture_update = std::move(capture_update), model_update = std::move(model_update), status = std::move(status), withdrawn = editing.get_token(), model, device = runtime.device()] {
+   return [this, capture_update = std::move(capture_update), model_update = std::move(model_update), status = std::move(status), withdrawn = editing.get_token(), error=model.error, device = runtime.device()]() mutable {
     if (capture_update && !withdrawn.stop_requested()) {
      if (!status.ok())
       Publish(event_type{LiveFailed{*capture_update, visual_failure_detail({}, status.message)}});
      else
       Publish(event_type{LiveChanged{*capture_update}});
     }
-    if (model_update) {
-     if (model.phase == LiveModelPhase::Failed) {
-      common::logging::report_fatal("Live model", model.error);
-      report_visual_worker_failure(diagnostics_, contracts::DiagnosticOwner::Live, device, model.error);
-      Publish(event_type{LiveFailed{*model_update, visual_failure_detail({}, model.error)}});
-     } else
-      Publish(event_type{LiveChanged{*model_update}});
-    }
+    if (model_update) PublishModel(std::move(*model_update),error,device);
    };
   }
   if (facts.mode != LiveCaptureMode::Processing && !retained_crop_.valid()) {
@@ -643,14 +784,24 @@ private:
   }
   const auto performance_update = [&]() -> detail::VisualRuntimeOwner::Notification {
    if (!performance_changed) return {};
-   LiveSnapshot snapshot;
+   LiveFrameCompleted event;
    {
     std::scoped_lock lock(mutex_);
-    AdvanceRevision();
-    snapshot = state_;
+    AdvanceRevision(false);
+    event = static_cast<const LiveFrameCompleted&>(state_);
    }
-   return [this, snapshot = std::move(snapshot)] { Publish(event_type{LiveFrameCompleted{snapshot}}); };
+   return [this,event] { Publish(event); };
   };
+  std::uint64_t selection_epoch;
+  bool refresh_following{};
+  bool hidden{};
+  {
+   std::lock_guard lock(mutex_);
+   selection_epoch=selection_epoch_;
+   hidden=held_ && facts.mode != LiveCaptureMode::Editing && !state_.crop_pending && held_->attempted == state_.view.revision;
+   if (!held_ && facts.mode == LiveCaptureMode::Processing) refresh_following=following_refresh_;
+  }
+  if (hidden) return performance_update();
   // Live writes both planes from scratch. Giving the pool the selected image as
   // a writable baseline could replace it in place while every other slot is held.
   mmltk::frameworks::gpu::SystemImageRuntime::CompletedOutput no_baseline;
@@ -668,10 +819,43 @@ private:
    return performance_update();
   }
   LiveFrameId observed_screen_frame{};
-  const auto output = algorithm->AcquireOutput(facts.source == LiveSource::Screen && diagnostics_.valid() ? &observed_screen_frame : nullptr);
+  std::shared_ptr<const live::LiveAnalysisProduct> selected;
+  std::shared_ptr<const LivePolicyRead> rendered_policy;
+  live::LiveViewRequest request;
+  std::optional<LiveOutputGeometry> output;
+  {
+   std::lock_guard lock(mutex_);
+   if (selection_epoch != selection_epoch_) return {};
+   if (held_ && facts.mode != LiveCaptureMode::Editing && !state_.crop_pending && held_->attempted != state_.view.revision) {
+    selected=held_->analysis;
+    rendered_policy=applied_policy_ ? applied_policy_ : (held_->original ? held_->original->request : nullptr);
+    request=state_.view;
+    held_->attempted=request.revision;
+    output=LiveOutputGeometry{held_->metadata.frame.extent,held_->metadata.capture,held_->metadata.model_generation,desired_display_};
+   }
+  }
+  if (!selected) output = algorithm->AcquireOutput(facts.source == LiveSource::Screen && diagnostics_.valid() ? &observed_screen_frame : nullptr);
+  if (refresh_following) {
+   {
+    std::lock_guard lock(mutex_);
+    refresh_following=selection_epoch==selection_epoch_ && std::exchange(following_refresh_,false);
+   }
+   if (refresh_following && !output) algorithm->RefreshFollowing();
+  }
   if (!output) return performance_update();
   const auto extent = output->extent;
   if (!extent.valid() || extent.width > settings_.maximum_width || extent.height > settings_.maximum_height) throw std::runtime_error("Live output exceeds receiver capacity");
+  const auto refuse_capacity=[&](std::string_view reason) -> detail::VisualRuntimeOwner::Notification {
+   if (!selected) algorithm->DiscardOutput();
+   std::lock_guard lock(mutex_);
+   if (state_.cancellation_requested || (selected && (!held_ || state_.view != request || held_->analysis != selected))) return {};
+   if (state_.view_failure==reason) return {};
+   AdvanceRevision();
+   state_.view_failure=reason.substr(0,kVisualFailureByteCapacity);
+   auto event=LiveFailed{state_,state_.view_failure};
+   return [this,event=std::move(event)] { Publish(event); };
+  };
+  try {
   // Every retained semantic read holds an image slot. Thus this reusable pool
   // grows only with the image slots actually owned by this runtime and readers,
   // plus the unpublished replacement; it never accumulates per-frame products.
@@ -684,12 +868,23 @@ private:
   analysis->Reset();
   bool captured = false;
   std::string render_refusal;
-  runtime.PublishRetained(candidate, extent.width, extent.height, [&](const auto target, const auto semantic, const auto stream) {
+  if (selected) {
+   try {
+    if (!rendered_policy) return refuse_capacity("Selected Live analysis has no policy");
+    auto pixels=algorithm->RenderHeld(*selected,*analysis,rendered_policy,request,output->display,run_stop);
+    if (!pixels.valid()) return refuse_capacity("Held Live render unavailable");
+    static_cast<void>(runtime.CopyFrom(candidate,std::move(pixels)));
+    captured=true;
+   } catch (const frameworks::gpu::ImageStreamExecutionFailure&) { throw; }
+   catch (const frameworks::gpu::CudaContextFailure&) { throw; }
+   catch (const frameworks::gpu::CudaError& e) { if (e.shared_failure()) throw; return refuse_capacity(e.what()); }
+   catch (const std::exception& e) { return refuse_capacity(e.what()); }
+  } else runtime.PublishRetained(candidate, extent.width, extent.height, [&](const auto target, const auto semantic, const auto stream) {
    captured = algorithm->Capture(target, semantic, stream, *analysis, run_stop);
    if (captured && !output->capture.preview) {
     try {
      algorithm->RenderAnalysis(semantic, stream, *analysis, output->display);
-    } catch (const std::length_error& error) { render_refusal = error.what(); } catch (const std::invalid_argument& error) {
+    } catch (const std::invalid_argument& error) {
      render_refusal = error.what();
     }
    }
@@ -702,6 +897,7 @@ private:
   auto frame = visual_frame({PresentationSourceKind::Live, 1U}, extent, candidate.revision());
   frame.content = {0U, 0U, extent.width, extent.height};
   const auto refuse = [&](std::string reason) -> detail::VisualRuntimeOwner::Notification {
+   if (selected) return refuse_capacity(std::move(reason));
    if (!output->model_generation) return FinishCapture(runtime, *algorithm, FinishReason::MetadataRefusal);
    algorithm->RejectModel(output->model_generation, std::move(reason));
    static_cast<void>(worker_.NotifyContinuation());
@@ -723,16 +919,58 @@ private:
   } catch (const contracts::InvalidIntentError& failure) { return refuse(failure.what()); }
   if (!metadata || !visual_metadata_admitted(*metadata)) return refuse("Live image metadata exceeds the aggregate publication capacity");
   const auto display = output->display;
-  if (!display.labels)
+  if (!display.labels) {
    metadata->labels.clear();
-  else
-   std::erase_if(metadata->labels, [&](const auto& label) { return label.confidence < display.confidence; });
-  selected_output_ = runtime.CommitOutput(std::move(candidate));
+  } else {
+   std::size_t ordinal{};
+   std::erase_if(metadata->labels, [&](const auto& label) {
+    return analysis->decisions() ? !metadata->decisions.at(ordinal++).display : label.confidence < display.confidence;
+   });
+  }
+  runtime.FinalizeWorkspace(candidate,{});
+  const auto latest_model = !selected && output->model_generation ? algorithm->ModelState() : LiveModelState{};
+  bool selection_changed = false;
   {
    std::scoped_lock lock(mutex_);
+   const bool held = state_.hold == LiveHoldPhase::Held;
+   // While the receiver is holding a selection only an updated decision for
+   // those exact source pixels may replace its displayed image. Crop previews
+   // still use the independent editing surface.
+   if (state_.cancellation_requested || (state_.crop_pending && !output->capture.preview)) return {};
+   if (selection_epoch != selection_epoch_) {
+    if (!held_) { following_refresh_=true; static_cast<void>(worker_.NotifyContinuation()); }
+    return {};
+   }
+   if (selected && (!held || state_.capture.mode == LiveCaptureMode::Editing || held_->analysis != selected || state_.view != request ||
+       metadata->view != request || metadata->capture_frame != selected->frame() || !analysis->decisions() || analysis->decisions()->request != rendered_policy)) return {};
+   if (held && !output->capture.preview && !selected) return {};
+   if (!selected && output->model_generation && (latest_model.phase != LiveModelPhase::Ready || latest_model.generation != output->model_generation)) return {};
+   const auto commit=[&] {
+    // Readiness may advance after this continuation's initial observation. Install
+    // the verified admission before recording or pinning its first analyzed image.
+    if (!selected && output->model_generation && UpdateModel(latest_model)) {
+     AdvanceRevision();
+     model_update=state_;
+    }
+    selected_output_=runtime.CommitFinalizedOutput(std::move(candidate));
+   };
+   if (application_settings_) {
+    const auto& decisions=analysis->decisions();
+    const bool matching=applied_policy_ && applied_policy_->edit_revision==state_.policy_revision &&
+       (!(decisions || output->model_generation) || output->display==applied_display_) &&
+       (!decisions || (decisions->request && decisions->request->SameReceipt(*applied_policy_)));
+    if (!matching || !application_settings_->PublishForLiveSettings(applied_policy_->settings_version,applied_display_,applied_enabled_,commit)) {
+     settings_changed_=true;
+     if (selected) RequestView();
+     else following_refresh_=true;
+     static_cast<void>(worker_.NotifyContinuation());
+     return {};
+    }
+   } else commit();
+   state_.view_failure = selected && request.preview.view != live::LiveAssistView::Off && !metadata->preview_applied ? metadata->assist_failure : std::string{};
    if (state_.completed_frames == std::numeric_limits<std::uint64_t>::max()) throw std::overflow_error("Live completed-frame counter exhausted");
    ++state_.completed_frames;
-   AdvanceRevision();
+   AdvanceRevision(false);
    state_.frame = frame;
    state_.document = metadata->document;
    if (output->capture.preview)
@@ -743,6 +981,17 @@ private:
     committed_metadata_ = std::move(*metadata);
     committed_document_ = std::move(document);
     committed_analysis_ = std::move(analysis);
+    committed_output_ = selected_output_;
+    if (!selected) {
+     committed_original_=committed_analysis_->decisions();
+     committed_model_ = output->model_generation ? state_.admitted_model : std::nullopt;
+    }
+    committed_display_ = output->display;
+    if (held || (state_.hold == LiveHoldPhase::Next && committed_analysis_->analyzed())) {
+     PinCommitted(!held);
+     selection_changed = true;
+     AdvanceRevision();
+    }
    }
   }
   if (observed_screen_frame.session)
@@ -761,7 +1010,18 @@ private:
     .detail = observed_screen_frame.session
    };
   });
-  return [this] { PublishFrame(); };
+  const auto publish_frame=[this,selection_changed] {
+   if (selection_changed) Publish(LiveChanged{snapshot()});
+   else PublishFrame();
+  };
+  if (!model_update) return publish_frame;
+  return [this,ready=std::move(*model_update),error=latest_model.error,device=runtime.device(),publish_frame]() mutable {
+   PublishModel(std::move(ready),error,device);
+   publish_frame();
+  };
+  } catch (const std::bad_alloc&) { return refuse_capacity("Live output storage is occupied"); }
+  catch (const std::length_error& e) { return refuse_capacity(e.what()); }
+  catch (const frameworks::gpu::CudaError& e) { if(e.status()!=cudaErrorMemoryAllocation) throw; return refuse_capacity(e.what()); }
  }
  // CLEANUP-IGNORE: This system captures its own locked frame before calling the shared borrow_matching_visual_product; runtime borrowing must occur outside that lock.
  [[nodiscard]] mmltk::frameworks::gpu::BorrowedImageProductReadView BorrowFrame() const {
@@ -774,6 +1034,66 @@ private:
   }
   return borrow_matching_visual_product(committed, worker_);
  }
+ struct Held {
+  frameworks::gpu::SystemImageRuntime::CompletedOutput pixels;
+  LiveImageMetadata metadata;
+  std::shared_ptr<const live::LiveAnalysisProduct> analysis;
+  std::shared_ptr<const VisualDocument> document;
+  std::shared_ptr<const live::LiveFrameDecisions> original;
+  std::optional<LiveReadyModel> model;
+  std::uint64_t attempted{};
+ };
+ void PinCommitted(bool initial) {
+  auto original = initial ? committed_original_ : held_->original;
+  auto model = initial ? committed_model_ : held_->model;
+  if (model && model->generation != committed_metadata_.model_generation) model.reset();
+  held_.emplace(Held{committed_output_,committed_metadata_,committed_analysis_,committed_document_,std::move(original),std::move(model),committed_metadata_.view.revision});
+  state_.hold = LiveHoldPhase::Held;
+  state_.held_frame = held_->metadata.frame;
+  if (initial) {
+   if (!application_settings_) desired_display_=committed_display_;
+   if (held_->original) {
+    const auto& catalog = held_->original->policy->catalog;
+    state_.held_catalog = state_.catalog.revision && catalog_ == catalog ? state_.catalog : CatalogFact(catalog);
+   }
+   state_.view=committed_metadata_.view;
+   const bool reset_preview=state_.view.preview.view != live::LiveAssistView::Off;
+   state_.view.preview={};
+   if (reset_preview || (application_settings_ && held_->original && held_->original->request && (committed_display_ != desired_display_ ||
+       held_->original->request->settings_version != sampled_settings_version_ ||
+       held_->original->request->edit_revision != state_.policy_revision))) RequestView();
+   static_cast<void>(worker_.NotifyContinuation());
+  }
+ }
+ void ReleaseHold() {
+  following_refresh_ |= held_.has_value();
+  held_.reset();
+  state_.hold = LiveHoldPhase::Following;
+  state_.view = {};
+  state_.view_failure.clear();
+  state_.held_frame.reset();
+  state_.held_catalog.reset();
+  state_.assist_result.reset();
+  state_.assist_pending = false;
+  ++selection_epoch_;
+ }
+ void RequestView() {
+  if (!held_) return;
+  const auto next=contracts::next_compute_generation(view_sequence_);
+  if (!next) throw std::overflow_error("Live view revision exhausted");
+  state_.view.revision = view_sequence_ = *next;
+  state_.view_failure.clear();
+  static_cast<void>(worker_.NotifyContinuation());
+ }
+ std::optional<Held> held_;
+ std::uint64_t view_sequence_{}, sampled_settings_version_{};
+ std::shared_ptr<const LivePolicyRead> applied_policy_;
+ live::LiveDisplaySettings desired_display_{}, committed_display_{}, applied_display_{};
+ bool applied_enabled_{}, following_refresh_{};
+ std::optional<LiveReadyModel> committed_model_;
+ std::shared_ptr<const live::LiveFrameDecisions> committed_original_;
+ std::uint64_t selection_epoch_{};
+ frameworks::gpu::SystemImageRuntime::CompletedOutput committed_output_;
  std::vector<std::shared_ptr<mmltk::backend::media::live::LiveAnalysisProduct>> analysis_slots_;
  std::shared_ptr<const mmltk::backend::media::live::LiveAnalysisProduct> committed_analysis_;
  std::shared_ptr<const VisualDocument> committed_document_;
@@ -784,6 +1104,37 @@ private:
  DatasetSystem* dataset_ = nullptr;
  std::mutex policy_edits_;
  std::optional<LivePolicyCandidate> preview_policy_;
+ std::optional<live::LivePolicyMutation> last_preview_edit_;
+ std::vector<live::LiveAssistLayer> confirmed_layers_;
+ std::uint64_t confirmed_version_{};
+ void ConfirmedVersion(const LivePolicyCandidate& installed) {
+  if (confirmed_version_ != installed.version) {
+   confirmed_layers_ = installed.policy.layers;
+   confirmed_version_ = installed.version;
+  }
+ }
+ bool AdmitsSeeds(const live::LiveDetectionPolicy& draft, const live::LiveDetectionPolicy& next) const {
+  for (const auto& layer : next.layers) {
+   if (layer.recipe.seeds.empty()) continue;
+   const auto allowed = [&](const auto& history,bool restoring) {
+    const auto found = std::ranges::find(history, layer.id, &live::LiveAssistLayer::id);
+    if (found == history.end() || found->binding != layer.binding) return false;
+    if (restoring && (found->domain != layer.domain || found->recipe.color != layer.recipe.color || found->recipe.edge != layer.recipe.edge ||
+        found->recipe.connectivity != layer.recipe.connectivity || found->recipe.connected != layer.recipe.connected)) return false;
+    // Removal and ordered restoration are allowed only within this layer's
+    // established recipe. Extra, reordered, or transferred clicks need a pick.
+    auto pos = found->recipe.seeds.begin();
+    for (const auto& seed : layer.recipe.seeds) {
+     pos = std::find(pos, found->recipe.seeds.end(), seed);
+     if (pos == found->recipe.seeds.end()) return false;
+     ++pos;
+    }
+    return true;
+   };
+   if (!allowed(draft.layers,false) && !allowed(confirmed_layers_,true)) return false;
+  }
+  return true;
+ }
  SystemEventSink<event_type> events_;
  VisualDiagnosticSink diagnostics_{};
  mutable std::mutex mutex_;
@@ -808,6 +1159,11 @@ private:
  std::condition_variable_any discovery_ready_;
  detail::VisualRuntimeOwner worker_;
  std::jthread discovery_;
+ std::condition_variable_any geometry_ready_;
+ bool reset_geometry_{};
+ std::uint64_t geometry_request_{}, catalog_revision_{};
+ backend::ml::runtime::AnalysisCatalog catalog_;
+ std::jthread geometry_worker_;
 };
 LiveSystem::LiveSystem(const VisualDeviceSettings settings, LiveRuntimeFactory factory, SystemEventSink<event_type> events, VisualDiagnosticSink diagnostics, SettingsSystem* application_settings,
  ModelSystem* model, LiveNativeConfiguration configuration, DatasetSystem* dataset)
@@ -831,40 +1187,61 @@ LiveSnapshot LiveSystem::EditPolicy(backend::media::live::LivePolicyEdit edit) {
    if (impl_->shutting_down_) throw contracts::UnavailableError("Live is shutting down");
    peer = impl_->peer_;
   }
-  std::optional<LivePolicyCandidate> preview;
-  if (edit.delivery == live::LiveEditDelivery::Commit) {
-   (void)impl_->application_settings_->CommitLivePolicy(edit.version, edit.mutation);
-  } else {
-   auto installed = impl_->application_settings_->live_policy_candidate();
-   if (edit.version != installed.version) throw contracts::BusyError("Live policy edit is stale");
-   if (edit.delivery == live::LiveEditDelivery::Preview) {
-    if (!contracts::apply_live_policy_edit(installed.policy, edit.mutation)) throw contracts::InvalidIntentError("Live policy preview is invalid");
-    preview = std::move(installed);
-   } else if (edit.delivery != live::LiveEditDelivery::Cancel) {
-    throw contracts::InvalidIntentError("invalid Live policy delivery");
+  auto installed = impl_->application_settings_->live_policy_candidate();
+  if (edit.version != installed.version) throw contracts::BusyError("Live policy edit is stale");
+  const bool preview = edit.delivery == live::LiveEditDelivery::Preview;
+  const bool commit = edit.delivery == live::LiveEditDelivery::Commit || edit.delivery == live::LiveEditDelivery::Apply;
+  if (!preview && !commit && edit.delivery != live::LiveEditDelivery::Cancel) throw contracts::InvalidIntentError("Invalid Live policy delivery");
+  auto candidate = installed;
+  {
+   std::scoped_lock lock(impl_->mutex_);
+   impl_->ConfirmedVersion(installed);
+   const bool drafted = impl_->preview_policy_ && impl_->preview_policy_->version == installed.version;
+   if (drafted) candidate.policy = impl_->preview_policy_->policy;
+   const bool release = drafted && edit.delivery == live::LiveEditDelivery::Commit && impl_->last_preview_edit_ == edit.mutation;
+   if ((preview || edit.delivery == live::LiveEditDelivery::Commit) && !release) {
+    const auto& prior = drafted ? impl_->preview_policy_->policy : installed.policy;
+    auto mutation=edit.mutation;
+    if (drafted && commit && impl_->last_preview_edit_) {
+     std::visit([&]<class Edit>(Edit& releasing) {
+      if constexpr (std::derived_from<Edit,live::LiveOrderedEdit>) {
+       const auto* previous=std::get_if<Edit>(&*impl_->last_preview_edit_);
+       if (!previous || previous->operation != releasing.operation || previous->index != releasing.index) return;
+       if constexpr (std::same_as<Edit,live::LiveSeedEdit>) if (previous->layer != releasing.layer) return;
+       if (releasing.operation==live::LiveListOperation::Move) releasing.index=previous->destination;
+       if (releasing.operation==live::LiveListOperation::Insert && previous->value && releasing.value) {
+        if constexpr (requires { releasing.value->id; }) { if (previous->value->id != releasing.value->id) return; }
+        if constexpr (requires { releasing.value->key; }) { if (previous->value->key != releasing.value->key) return; }
+        releasing.operation=live::LiveListOperation::Replace;
+       }
+      }
+     },mutation);
+    }
+    if (!contracts::apply_live_policy_edit(candidate.policy, mutation) || !impl_->AdmitsSeeds(prior, candidate.policy))
+     throw contracts::InvalidIntentError("Live policy requires a valid edit and confirmed seeds");
    }
   }
+  if (commit) installed = impl_->application_settings_->PublishLivePolicy(candidate);
   std::scoped_lock lock(impl_->mutex_);
-  if (edit.delivery == live::LiveEditDelivery::Preview && peer != impl_->peer_) throw contracts::BusyError("Live preview peer changed");
-  impl_->AdvanceRevision();
-  impl_->preview_policy_ = std::move(preview);
-  impl_->state_.policy_revision = impl_->state_.revision;
+  if (preview && peer != impl_->peer_) throw contracts::BusyError("Live preview peer changed");
+  if (preview) impl_->last_preview_edit_ = std::move(edit.mutation);
+  else if (commit) impl_->confirmed_version_ = installed.version;
+  else impl_->confirmed_layers_ = installed.policy.layers;
+  impl_->InstallPolicyReceipt(preview ? std::optional{std::move(candidate)} : std::nullopt);
   result = impl_->state_;
  }
  impl_->Publish(LiveChanged{result});
  return result;
 }
-LivePolicyRead LiveSystem::EffectivePolicy() const {
- if (!impl_->application_settings_) return {};
+LivePolicyRead LiveSystem::Impl::EffectivePolicy() const {
+ if (!application_settings_) return {};
  // Freeze the preview and its revision while sampling installed Settings.
  // This read only takes the Settings state lock. Persistence and notification
  // run outside that lock, so a writer can finish or notify Live independently.
- std::scoped_lock lock(impl_->mutex_);
- auto installed = impl_->application_settings_->live_policy_candidate();
- const bool preview = impl_->preview_policy_ && impl_->preview_policy_->version == installed.version;
- return {installed.version, impl_->state_.policy_revision, installed.inherited_confidence, preview ? impl_->preview_policy_->policy : std::move(installed.policy)};
+ std::scoped_lock lock(mutex_);
+ return PolicyFromInstalled(application_settings_->live_policy_candidate());
 }
-LiveSaveGeometry LiveSystem::ResolveSaveGeometry(const contracts::LiveSaveSelection& selected) const {
+LiveSaveGeometry LiveSystem::Impl::ResolveSaveGeometry(const contracts::LiveSaveSelection& selected) const {
  namespace live = backend::media::live;
  using backend::imaging::resample::ImageResizeMode;
  const auto& preferences = selected.format;
@@ -874,11 +1251,15 @@ LiveSaveGeometry LiveSystem::ResolveSaveGeometry(const contracts::LiveSaveSelect
   result.detail = why.substr(0, kVisualFailureByteCapacity);
   return result;
  };
+ if (preferences.size == live::LiveSaveSize::Capture && !selected.crop.valid()) {
+  result.detail="Waiting for a committed capture crop";
+  return result;
+ }
  std::optional<CompiledImageGeometry> bin;
  if (selected.source.available) {
   try {
-   if (!impl_->dataset_) throw contracts::UnavailableError("Compiled dataset inspection is unavailable");
-   bin = impl_->dataset_->ReadImageGeometry(selected.source.compiled_source);
+   if (!dataset_) throw contracts::UnavailableError("Compiled dataset inspection is unavailable");
+   bin = dataset_->ReadImageGeometry(selected.source.compiled_source);
   } catch (const std::exception& error) {
    if (preferences.size == live::LiveSaveSize::MatchDataset || preferences.resize == live::LiveResizePreference::MatchDataset) return fail(error.what());
    result.detail = std::string_view(error.what()).substr(0, kVisualFailureByteCapacity);
@@ -896,7 +1277,6 @@ LiveSaveGeometry LiveSystem::ResolveSaveGeometry(const contracts::LiveSaveSelect
    result.extent = bin->extent;
    break;
   case live::LiveSaveSize::Capture:
-   if (!selected.crop.valid()) { result.detail = "Waiting for a committed capture crop"; return result; }
    result.extent = selected.crop;
    break;
   case live::LiveSaveSize::Custom: result.extent = preferences.custom; break;
@@ -905,6 +1285,166 @@ LiveSaveGeometry LiveSystem::ResolveSaveGeometry(const contracts::LiveSaveSelect
   return fail("Save dimensions are outside the compiled dataset range");
  result.phase = LiveSaveGeometryPhase::Ready;
  return result;
+}
+LivePolicyRead LiveSystem::EffectivePolicy() const { return impl_->EffectivePolicy(); }
+LiveSaveGeometry LiveSystem::ResolveSaveGeometry(const contracts::LiveSaveSelection& selected) const { return impl_->ResolveSaveGeometry(selected); }
+LiveCatalogPage LiveSystem::ReadCatalog(LiveCatalogCursor cursor) const {
+ LiveCatalogFact fact;
+ std::shared_ptr<const backend::data::catalog::ClassCatalog> admitted;
+ {
+  std::lock_guard lock(impl_->mutex_);
+  if (impl_->state_.held_catalog && impl_->state_.held_catalog->revision == cursor.revision) {
+   fact = *impl_->state_.held_catalog;
+   admitted = impl_->held_->original->policy->catalog.catalog;
+  } else {
+   fact = impl_->state_.catalog;
+   admitted = impl_->catalog_.catalog;
+  }
+ }
+ if (!cursor.revision || cursor.revision != fact.revision) throw contracts::BusyError("Live catalog revision expired");
+ if (cursor.row >= fact.rows) throw contracts::InvalidIntentError("Live catalog row outside admission");
+ LiveCatalogPage page{.cursor=cursor};
+ std::uint32_t end{};
+ if (fact.domain == backend::data::catalog::ClassReferenceDomain::Foreground) {
+  const auto& catalog = *admitted;
+  const auto& schema = catalog.keypoints(cursor.row);
+  page.key = live::LiveCompiledPolicy::Key(catalog,cursor.row);
+  // At most 16 UTF-8 names plus 16 values from each other canonical schema column.
+  // A maximum-width individual class can span any number of replies.
+  frameworks::reflection::visit_materialized_members<backend::data::catalog::ClassKeypointSchema>([&]<class Member>(const auto&) {
+   const auto& values = schema.*Member::pointer;
+   end = std::max(end,static_cast<std::uint32_t>(values.size()));
+   if (cursor.offset < values.size()) {
+    auto& part = page.schema.*Member::pointer;
+    part.assign(values.begin()+cursor.offset,values.begin()+std::min<std::size_t>(values.size(),cursor.offset+16));
+   }
+  });
+ }
+ if (cursor.offset && (cursor.offset >= end || cursor.offset % 16)) throw contracts::InvalidIntentError("Invalid Live schema page offset");
+ if (cursor.offset+16 < end) page.next = LiveCatalogCursor{cursor.revision,cursor.row,cursor.offset+16};
+ else if (cursor.row+1 < fact.rows) page.next = LiveCatalogCursor{cursor.revision,cursor.row+1,0};
+ return page;
+}
+LiveSnapshot LiveSystem::Hold(LiveHoldRequest request) {
+ std::lock_guard lock(impl_->mutex_);
+ if (impl_->shutting_down_ || !impl_->state_.running || impl_->state_.cancellation_requested) throw contracts::UnavailableError("Live capture must be active to hold a sample");
+ if (request.frame) {
+  if (!request.frame->valid() || impl_->state_.frame != *request.frame || impl_->committed_metadata_.frame != *request.frame ||
+      !impl_->committed_output_.valid() || !impl_->committed_analysis_ || !impl_->committed_analysis_->analyzed())
+   throw contracts::BusyError("The drawn Live analysis has expired");
+  impl_->ReleaseHold();
+  impl_->PinCommitted(true);
+ } else {
+  impl_->ReleaseHold();
+  impl_->state_.hold = LiveHoldPhase::Next;
+ }
+ impl_->AdvanceRevision();
+ static_cast<void>(impl_->worker_.NotifyContinuation());
+ return impl_->state_;
+}
+LiveSnapshot LiveSystem::Resume() {
+ std::lock_guard lock(impl_->mutex_);
+ impl_->ReleaseHold();
+ impl_->AdvanceRevision();
+ static_cast<void>(impl_->worker_.NotifyContinuation());
+ return impl_->state_;
+}
+LiveSnapshot LiveSystem::PreviewAssist(LivePreviewRequest request) {
+ std::scoped_lock lock(impl_->mutex_);
+ if (!impl_->held_ || impl_->held_->metadata.frame != request.frame || impl_->state_.frame != request.frame || impl_->state_.policy_revision != request.edit_revision)
+  throw contracts::BusyError("Live preview selection expired");
+ if (impl_->state_.view.preview != request.preview || !impl_->state_.view_failure.empty()) {
+  impl_->state_.view.preview = std::move(request.preview);
+  impl_->RequestView();
+  impl_->AdvanceRevision();
+  static_cast<void>(impl_->worker_.NotifyContinuation());
+ }
+ return impl_->state_;
+}
+LiveSnapshot LiveSystem::AssistClick(LiveAssistClick click) {
+ namespace raster = backend::imaging::raster;
+ if (!impl_->application_settings_) throw contracts::UnavailableError("Live policy settings unavailable");
+ std::scoped_lock ordered(impl_->policy_edits_);
+ const auto read = EffectivePolicy();
+ const auto found = std::ranges::find(read.policy.layers,click.layer,&live::LiveAssistLayer::id);
+ if (click.policy_version != read.settings_version || click.edit_revision != read.edit_revision || found == read.policy.layers.end())
+  throw contracts::BusyError("Live assist layer or draft expired");
+ std::lock_guard lock(impl_->mutex_);
+ if (impl_->shutting_down_ || !impl_->held_ || impl_->state_.frame != click.frame || impl_->held_->metadata.frame != click.frame || impl_->held_->metadata.view != impl_->state_.view ||
+     (impl_->state_.view.preview.view != live::LiveAssistView::Off && !impl_->held_->metadata.preview_applied))
+  throw contracts::BusyError("Live assist requires the drawn held sample");
+ if (impl_->state_.assist_pending) throw contracts::BusyError("Live assist click pending");
+ const auto epoch = impl_->selection_epoch_;
+ const auto& capture = impl_->held_->metadata.capture;
+ const live::LiveSpatialBinding binding{capture.source,capture.identity,capture.source_extent,capture.sampled};
+ if (click.x >= click.frame.extent.width || click.y >= click.frame.extent.height || (found->binding && !found->binding->matches(binding)))
+  throw contracts::InvalidIntentError("Live assist click is outside its bound crop");
+ auto pixels = impl_->held_->pixels;
+ if (!impl_->worker_.SubmitOrdered([this,click,epoch,binding,pixels=std::move(pixels),layer=*found](auto&,std::stop_token stop) mutable -> detail::VisualRuntimeOwner::Notification {
+  LiveAssistClickResult result{.request=click};
+  try {
+   auto image = pixels.Borrow();
+   if (!image.valid()) throw contracts::BusyError("Held Live image expired");
+   const auto& plane = image.plane(0);
+   const auto view = plane.plane();
+   const auto w = view.descriptor.width, h=view.descriptor.height;
+   const auto device = plane.device();
+   raster::ImageAssistWorkspace assist(plane.context(),128U<<20);
+   auto frame = assist.Bind({reinterpret_cast<const std::uint8_t*>(view.data),view.descriptor.pitch_bytes,view.descriptor.pitch_bytes*h,{w,h},{0,0,w,h},
+    raster::AssistPixelFormat::Rgba8,device,0,raster::AssistLease::Read<frameworks::gpu::ImageProductReadCompletion>(std::move(image))});
+   if (!click.seed) result.swatch = assist.Pick(frame,click.x,click.y);
+   else {
+    auto domain = layer.domain;
+    if (domain) { domain->x -= binding.sampled.x; domain->y -= binding.sampled.y; }
+    const raster::AssistLayer selected{layer.enabled ? &layer.recipe : nullptr,domain};
+    raster::AssistSeedQuery query{0,click.x,click.y};
+    result.eligible = assist.Evaluate(frame,std::span{&selected,1},{},{},{},{.seed=&query},{},stop) && query.eligible;
+    if (!result.eligible) result.detail = "Seed is outside eligible connected support";
+   }
+   assist.ReleaseFrame(frame);
+  } catch (const frameworks::gpu::ImageStreamExecutionFailure&) { throw; }
+  catch (const frameworks::gpu::CudaContextFailure&) { throw; }
+  catch (const frameworks::gpu::CudaError& e) { if (e.shared_failure()) throw; result.detail=e.what(); }
+  catch (const std::exception& e) { result.detail=e.what(); }
+  std::scoped_lock ordered(impl_->policy_edits_);
+  std::lock_guard guard(impl_->mutex_);
+  if (impl_->selection_epoch_ != epoch) return {};
+  impl_->state_.assist_pending=false;
+  auto installed = impl_->application_settings_->live_policy_candidate();
+  const bool current = impl_->held_ && impl_->held_->metadata.frame == click.frame && impl_->state_.frame == click.frame && installed.version == click.policy_version &&
+                       impl_->state_.policy_revision == click.edit_revision && impl_->held_->metadata.view == impl_->state_.view;
+  if (!current) { result.eligible=false; result.swatch.reset(); result.detail="Held sample or assist draft changed"; }
+  if (current && result.eligible) {
+   impl_->ConfirmedVersion(installed);
+   if (impl_->preview_policy_ && impl_->preview_policy_->version == installed.version) installed.policy = impl_->preview_policy_->policy;
+   const auto target = std::ranges::find(installed.policy.layers,click.layer,&live::LiveAssistLayer::id);
+   if (target == installed.policy.layers.end()) throw std::logic_error("Validated Live assist layer disappeared");
+   target->binding=binding;
+   live::LiveSeedEdit seed;
+   seed.layer=click.layer;
+   seed.index=static_cast<std::uint16_t>(target->recipe.seeds.size());
+   seed.value=backend::imaging::AssistSeed{*click.seed,click.x,click.y};
+   if (contracts::apply_live_policy_edit(installed.policy,seed)) {
+    const auto& confirmed = *std::ranges::find(installed.policy.layers, click.layer, &live::LiveAssistLayer::id);
+    auto history = std::ranges::find(impl_->confirmed_layers_, click.layer, &live::LiveAssistLayer::id);
+    if (history == impl_->confirmed_layers_.end()) {
+     std::erase_if(impl_->confirmed_layers_, [&](const auto& item) { return std::ranges::find(installed.policy.layers,item.id,&live::LiveAssistLayer::id) == installed.policy.layers.end(); });
+     impl_->confirmed_layers_.push_back(confirmed);
+    } else *history = confirmed;
+    impl_->last_preview_edit_.reset();
+    impl_->InstallPolicyReceipt(std::move(installed));
+   } else { result.eligible=false; result.detail="Live assist seed capacity reached"; }
+  }
+  if (result.detail.size()>kVisualFailureByteCapacity) result.detail.resize(kVisualFailureByteCapacity);
+  impl_->state_.assist_result=std::move(result);
+  impl_->AdvanceRevision();
+  auto snapshot=impl_->state_;
+  return [this,snapshot=std::move(snapshot)] { impl_->Publish(LiveChanged{snapshot}); };
+ })) throw contracts::UnavailableError("Live assist worker unavailable");
+ impl_->state_.assist_pending=true;
+ impl_->state_.assist_result.reset();
+ impl_->AdvanceRevision();
+ return impl_->state_;
 }
 LiveSnapshot LiveSystem::BeginCropEdit() { return impl_->Edit(backend::media::live::BeginLiveCrop{}); }
 LiveSnapshot LiveSystem::ApplyCrop(LiveCrop crop) { return impl_->Edit(crop); }
@@ -919,11 +1459,12 @@ bool LiveSystem::stopped() const noexcept { return impl_->stopped(); }
 LiveSnapshot LiveSystem::snapshot() const { return impl_->snapshot(); }
 // CLEANUP-IGNORE: Live forwards its sealed source API to its own owner and the existing shared renderer.
 std::optional<LiveImageMetadata> LiveSystem::ImageSnapshot(const VisualFrame& frame) const {
- if (!frame.valid() || !borrow_matching_visual_product(frame, impl_->worker_).valid()) return {};
+ if (!frame.valid()) return {};
  std::scoped_lock lock(impl_->mutex_);
- if (impl_->state_.frame != frame) return {};
+ if (impl_->held_ && impl_->held_->metadata.frame == frame && impl_->held_->pixels.valid()) return impl_->held_->metadata;
+ if (impl_->state_.frame != frame || !impl_->selected_output_.valid()) return {};
  if (impl_->preview_metadata_ && impl_->preview_metadata_->frame == frame) return impl_->preview_metadata_;
- if (impl_->committed_metadata_.frame == frame) return impl_->committed_metadata_;
+ if (impl_->committed_metadata_.frame == frame && impl_->committed_output_.valid()) return impl_->committed_metadata_;
  return {};
 }
 VisualDocumentRead LiveSystem::BorrowDocument(const VisualFrame& frame) const {
@@ -933,9 +1474,10 @@ VisualDocumentRead LiveSystem::BorrowDocument(const VisualFrame& frame) const {
  std::optional<mmltk::frameworks::serialization::wire::Value> value;
  {
   std::scoped_lock lock(impl_->mutex_);
-  if (impl_->committed_metadata_.frame != frame) return {};
-  document = impl_->committed_document_;
-  auto encoded = mmltk::frameworks::serialization::reflected_transport_value(impl_->committed_metadata_);
+  const bool held = impl_->held_ && impl_->held_->metadata.frame == frame;
+  if (!held && impl_->committed_metadata_.frame != frame) return {};
+  document = held ? impl_->held_->document : impl_->committed_document_;
+  auto encoded = mmltk::frameworks::serialization::reflected_transport_value(held ? impl_->held_->metadata : impl_->committed_metadata_);
   if (!encoded) throw contracts::InvalidIntentError("Live image meaning cannot be encoded");
   value.emplace(std::move(*encoded));
  }
@@ -944,17 +1486,30 @@ VisualDocumentRead LiveSystem::BorrowDocument(const VisualFrame& frame) const {
 }
 mmltk::frameworks::gpu::BorrowedImageProductReadView LiveSystem::BorrowFrame() const { return impl_->BorrowFrame(); }
 LiveAnalysisRead LiveSystem::ReadAnalysis(const VisualFrame& frame) const {
- std::shared_ptr<const mmltk::backend::media::live::LiveAnalysisProduct> analysis;
+ if (!frame.valid()) return {};
+ std::shared_ptr<const live::LiveAnalysisProduct> analysis;
+ std::shared_ptr<const live::LiveFrameDecisions> selection;
+ std::optional<LiveReadyModel> model;
+ frameworks::gpu::SystemImageRuntime::CompletedOutput pixels;
  {
   std::scoped_lock lock(impl_->mutex_);
-  if (!frame.valid() || impl_->state_.frame != frame || impl_->committed_metadata_.frame != frame || !impl_->committed_analysis_ ||
-      (impl_->state_.running && impl_->state_.capture.mode == LiveCaptureMode::Editing))
-   return {};
-  analysis = impl_->committed_analysis_;
+  if (impl_->held_ && impl_->held_->metadata.frame == frame) {
+   pixels = impl_->held_->pixels;
+   analysis = impl_->held_->analysis;
+   selection = impl_->held_->original;
+   model = impl_->held_->model;
+  } else {
+   if (impl_->state_.frame != frame || impl_->committed_metadata_.frame != frame || !impl_->committed_analysis_ ||
+       (impl_->state_.running && impl_->state_.capture.mode == LiveCaptureMode::Editing)) return {};
+   analysis = impl_->committed_analysis_;
+   selection = impl_->committed_original_;
+   model = impl_->committed_model_;
+   pixels = impl_->committed_output_;
+  }
  }
- auto image = borrow_matching_visual_product(frame, impl_->worker_);
+ auto image = borrow_matching_visual_product(frame,pixels.Borrow());
  if (!image.valid()) return {};
- return {frame, std::move(image), std::move(analysis)};
+ return {frame, std::move(image), std::move(analysis), std::move(selection), std::move(model)};
 }
 mmltk::frameworks::gpu::BorrowedImageWorkspace LiveSystem::BorrowWorkspace() const { return impl_->worker_.BorrowWorkspace(); }
 mmltk::frameworks::gpu::ImageWorkspaceObservation LiveSystem::ObserveWorkspace() const { return impl_->worker_.ObserveWorkspace(); }
@@ -967,14 +1522,23 @@ void LiveSystem::Input(WorkspaceMouse mouse) {
  impl_->input_.Accept(std::move(mouse), PresentationSourceKind::Live);
 }
 void LiveSystem::SetInputPeer(std::uint64_t epoch) {
- std::scoped_lock lock(impl_->mutex_);
- const auto previous = std::exchange(impl_->peer_, epoch);
- impl_->input_.SetPeer(epoch);
- if (previous != epoch && impl_->preview_policy_) {
-  impl_->AdvanceRevision();
-  impl_->preview_policy_.reset();
-  impl_->state_.policy_revision = impl_->state_.revision;
+ std::optional<LiveSnapshot> update;
+ {
+  std::scoped_lock lock(impl_->mutex_);
+  const auto previous = std::exchange(impl_->peer_, epoch);
+  impl_->input_.SetPeer(epoch);
+  if (previous == epoch) return;
+  ++impl_->selection_epoch_;
+  const bool view_changed=impl_->held_ && (impl_->state_.view.preview.view != live::LiveAssistView::Off || impl_->state_.view!=impl_->held_->metadata.view);
+  if (view_changed) { impl_->state_.view.preview={}; impl_->RequestView(); }
+  const bool invalidated = view_changed || impl_->preview_policy_ || impl_->state_.assist_pending || impl_->state_.assist_result;
+  impl_->state_.assist_pending = false;
+  impl_->state_.assist_result.reset();
+  if (impl_->preview_policy_) { impl_->confirmed_version_=0; impl_->confirmed_layers_.clear(); impl_->InstallPolicyReceipt(std::nullopt); }
+  else if (invalidated) impl_->AdvanceRevision();
+  if (previous && impl_->state_.running && !impl_->state_.cancellation_requested) impl_->QueueEdit(backend::media::live::CancelLiveCrop{});
+  if (invalidated) update = impl_->state_;
  }
- if (previous && previous != epoch && impl_->state_.running && !impl_->state_.cancellation_requested) impl_->QueueEdit(backend::media::live::CancelLiveCrop{});
+ if (update) impl_->Publish(LiveChanged{std::move(*update)});
 }
 }  // namespace mmltk::controller

@@ -128,7 +128,9 @@ impl ApplicationModel {
                     ) | (LiveStop, LiveCancelCropEdit)
                 );
                 let inventory = ApplicationIntentEndpoint::LiveRefreshVideoDevices;
-                let independent_query = (expected == inventory) != (pending.endpoint == inventory);
+                let catalog = ApplicationIntentEndpoint::LiveReadCatalog;
+                let independent_query = (expected == inventory) != (pending.endpoint == inventory)
+                    || (expected == catalog) != (pending.endpoint == catalog);
                 crate::generated::application_intent_system(pending.endpoint) == owner
                     && !supersedes
                     && !independent_query

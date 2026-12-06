@@ -2,6 +2,9 @@
 #include "src/backend/data/catalog/class_catalog.h"
 #include "src/backend/ml/runtime/analysis_value_count.h"
 #include "src/frameworks/reflection/reflection_metadata.h"
+#include "src/common/io/file_digest.h"
+#include <filesystem>
+#include <optional>
 #include <cstddef>
 #include <cstdint>
 #include <limits>
@@ -76,7 +79,19 @@ struct AnalysisOutputCapacity final {
  std::uint32_t mask_width = 0, mask_height = 0;
  AnalysisElementType mask_type = AnalysisElementType::Uint8;
 };
-enum class AnalysisPlaneHead : std::uint8_t { Required, Colors, Masks, Keypoints };
+struct AnalysisArtifact final {
+ std::filesystem::path path;
+ std::shared_ptr<const common::io::FileDigests> file;
+ std::optional<common::io::Sha256Digest> companion, descriptor;
+};
+struct AnalysisCatalog final {
+ std::shared_ptr<const data::catalog::ClassCatalog> catalog;
+ data::catalog::ClassReferenceDomain domain = data::catalog::ClassReferenceDomain::RawOutputSlot;
+ std::uint32_t output_slots{};
+ std::shared_ptr<const AnalysisArtifact> artifact;
+ bool operator==(const AnalysisCatalog&) const = default;
+};
+enum class AnalysisPlaneHead : std::uint8_t { Required, Colors, Masks, Keypoints, Proposals };
 enum class AnalysisPlaneAxes : std::uint8_t { Values, BoxCoordinates, RgbChannels, MaskPixels, JointPackets };
 struct AnalysisPlaneRule final {
  AnalysisElementType scalar;
@@ -105,6 +120,8 @@ struct AnalysisAnnotationStorage final {
  std::size_t value_capacity = 0U;
  AnalysisValueCount count{};
  [[= AnalysisPlaneRule{AnalysisElementType::Float32, AnalysisPlaneAxes::BoxCoordinates}]] AnalysisDeviceBuffer boxes_xyxy{};
+ [[= AnalysisPlaneRule{AnalysisElementType::Float32, AnalysisPlaneAxes::BoxCoordinates, AnalysisPlaneHead::Proposals}]] AnalysisDeviceBuffer proposals_xyxy{};
+ bool proposals_available = false;
  [[= AnalysisPlaneRule{AnalysisElementType::Int32}]] AnalysisDeviceBuffer class_references{};
  [[= AnalysisPlaneRule{AnalysisElementType::Float32}]] AnalysisDeviceBuffer confidences{};
  [[= AnalysisPlaneRule{AnalysisElementType::Uint8, AnalysisPlaneAxes::RgbChannels, AnalysisPlaneHead::Colors}]] AnalysisDeviceBuffer colors_rgb{};
@@ -130,7 +147,7 @@ constexpr void visit_analysis_planes(Storage& storage, Visitor&& visitor) {
 inline bool AnalysisAnnotationStorage::valid_planes(AnalysisPlaneUse use) const noexcept {
  const bool include_reserved = use == AnalysisPlaneUse::Supplied;
  if (value_capacity > std::numeric_limits<std::uint32_t>::max() || ((value_capacity || !include_reserved) && keypoint_capacity > data::catalog::kKeypointsPerClassCapacity) ||
-     (masks_available && (!value_capacity || !masks.address)) || (keypoints_available && (!value_capacity || !keypoint_capacity)))
+     (proposals_available && (!value_capacity || !proposals_xyxy.address)) || (masks_available && (!value_capacity || !masks.address)) || (keypoints_available && (!value_capacity || !keypoint_capacity)))
   return false;
  const bool dense = masks.element_type == AnalysisElementType::Uint8;
  const AnalysisOutputCapacity capacity{
@@ -142,6 +159,7 @@ inline bool AnalysisAnnotationStorage::valid_planes(AnalysisPlaneUse use) const 
    if (include_reserved && plane.capacity_bytes) valid = false;
    return;
   }
+  if (rule.head == AnalysisPlaneHead::Proposals && !(include_reserved ? plane.address != 0 : proposals_available)) return;
   if (rule.head == AnalysisPlaneHead::Masks && !masks_available && (!include_reserved || !plane.address)) {
    if (include_reserved && plane.capacity_bytes) valid = false;
    return;

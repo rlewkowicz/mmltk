@@ -1,5 +1,6 @@
 #pragma once
 #include "src/backend/media/live/live_capture.h"
+#include "live_decision.h"
 #include <cstddef>
 #include <functional>
 #include <cstdint>
@@ -19,6 +20,9 @@
 #include "src/backend/media/capture/live_video_source.h"
 #include "src/backend/media/capture/status.h"
 namespace mmltk::backend::media::live {
+struct LiveAnalyzedInput;
+struct LivePolicyRead;
+struct LiveAssistPreview;
 struct LiveDataPlaneConfig final {
  LiveSource source = LiveSource::Screen;
  VisualExtent output_capacity{};
@@ -27,6 +31,7 @@ struct LiveDataPlaneConfig final {
  mmltk::backend::media::capture::CaptureConfig capture{};
  mmltk::frameworks::gpu::ResourceOwnerWorkerCapability resource_worker{};
  mmltk::frameworks::gpu::CudaDeviceApi device_api = mmltk::frameworks::gpu::cuda_runtime_device_api();
+ std::shared_ptr<LivePolicyCompiler> policies = std::make_shared<LivePolicyCompiler>();
  std::uint32_t ingress_slots = 3U;
  std::uint32_t raw_history_slots = 3U;
  std::uint32_t analysis_slots = 2U;
@@ -35,6 +40,9 @@ struct LiveDataPlaneConfig final {
  std::uint32_t manual_overlay_slots = 2U;
  std::uint32_t maximum_manual_instances = 256U;
  LiveManualOverlayUploadLimits manual_overlay_uploads{};
+ // Runs once per completed detection before presentation coalescing. Consumers
+ // can retain the shared source, candidate and decision products independently.
+ std::function<void(const LiveAnalyzedInput&)> detection_completed;
 };
 struct LiveRevisionListener final {
  void* context = nullptr;
@@ -80,6 +88,8 @@ public:
  LiveMediaDataPlane& operator=(const LiveMediaDataPlane&) = delete;
  [[nodiscard]] mmltk::backend::media::capture::CaptureSessionStartResult start(LiveAnalysisProviderFactory provider_factory = {}, std::stop_token = {});
  void set_rate_cap(capture::SourceRate);
+ void refresh_output();
+ void configure_policy(std::shared_ptr<const LivePolicyRead>);
  void configure_model(bool enabled, LiveDisplaySettings);
  bool reject_model(std::uint64_t generation, std::string error);
  void replace_provider(LiveAnalysisProviderFactory);

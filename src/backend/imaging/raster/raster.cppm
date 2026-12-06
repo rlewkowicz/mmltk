@@ -33,6 +33,7 @@ struct RgbaTargetView {
 }
 using RgbColor = detail::draw_launch::RgbColorU8;
 using RgbaColor = detail::draw_launch::RgbaColorU8;
+using ExcludedRects = detail::draw_launch::ExcludedRects;
 using IntRect = detail::draw_launch::IntRect;
 using PointBuffer = detail::draw_launch::PointBuffer;
 using EdgeBuffer = detail::draw_launch::EdgeBuffer;
@@ -157,6 +158,7 @@ struct PointsRgbaWork final {
  RgbaColor color{};
  NativeStream stream{};
  IntRect clip{0, 0, 2147483647, 2147483647};
+ ExcludedRects excluded{};
 };
 struct SkeletonRgbaWork final {
  MutableBytes overlay{};
@@ -166,6 +168,7 @@ struct SkeletonRgbaWork final {
  int thickness = 1;
  NativeStream stream{};
  IntRect clip{0, 0, 2147483647, 2147483647};
+ ExcludedRects excluded{};
 };
 struct BoolMaskPackWork final {
  const bool* masks = nullptr;
@@ -193,6 +196,6 @@ struct BoolMaskPackWork final {
 [[nodiscard]] std::int32_t raster_points_rgba(const PointsRgbaWork& work) noexcept;
 [[nodiscard]] std::int32_t raster_skeleton_rgba(const SkeletonRgbaWork& work) noexcept;
 [[nodiscard]] std::int32_t raster_projected_skeleton(
- MutableBytes, const std::uint32_t* words, const SkeletonProjection&, NativeStream, bool joints = true, bool uncertainty = false, bool complementary = false) noexcept;
+ MutableBytes, const std::uint32_t* words, const SkeletonProjection&, NativeStream, bool joints = true, bool uncertainty = false, bool complementary = false, ExcludedRects excluded = {}) noexcept;
 [[nodiscard]] std::int32_t pack_bool_masks(const BoolMaskPackWork& work) noexcept;
 }  // namespace mmltk::backend::imaging::raster

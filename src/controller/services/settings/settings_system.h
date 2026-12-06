@@ -1,6 +1,7 @@
 #pragma once
 #include <cstdint>
 #include <filesystem>
+#include <functional>
 #include <mutex>
 #include <optional>
 #include <string>
@@ -78,6 +79,11 @@ public:
  [[nodiscard]] ExploreSettingsCandidate Update(const ExploreSettingsCandidate&, const ExploreSettingsEdit&);
 
 private:
+ friend class LiveSystem;
+ // Installation and receiver selection share the same linearization point.
+ [[nodiscard]] bool PublishForLiveSettings(std::uint64_t version, const backend::media::live::LiveDisplaySettings&, bool enabled, std::function_ref<void()> publish) const;
+ [[nodiscard]] LivePolicyCandidate PublishLivePolicy(const LivePolicyCandidate&);
+ [[nodiscard]] LivePolicyCandidate PersistLivePolicy(const LivePolicyCandidate&, bool valid);
  [[nodiscard]] contracts::GuiSettingsState mutation_candidate() const;
  [[nodiscard]] services::SettingsMutationResult persist(contracts::GuiSettingsState, bool preserve_retry_on_failure = false);
  void publish(const services::SettingsMutationResult&) noexcept;

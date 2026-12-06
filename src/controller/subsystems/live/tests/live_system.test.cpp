@@ -1,3 +1,6 @@
+#include "src/backend/media/live/live_held_renderer.h"
+#include "src/backend/media/live/detail/analysis_frame.h"
+#include "src/frameworks/gpu/cuda/cuda_error.h"
 #include "src/test_support/console_output.h"
 #include "src/frameworks/gpu/runtime/system_image_runtime.h"
 #include "src/frameworks/gpu/runtime/product_revision_sequence.h"
@@ -219,6 +222,7 @@ struct ControlledLiveCapture final {
  std::atomic<backend::media::capture::SourceRate> applied_rate{};
  std::atomic_bool model_failed{false};
  std::atomic_uint64_t ready_generation{};
+ backend::ml::runtime::AnalysisCatalog catalog;
  std::atomic_size_t stops{0};
  std::function<void()> on_stop;
  mmltk::backend::media::capture::Status stop_status = mmltk::backend::media::capture::Status::Ok();
@@ -249,7 +253,7 @@ public:
  LiveModelState ModelState() const override {
   if (state_->model_failed) return {LiveModelPhase::Failed, "provider admission failed"};
   const auto generation = state_->ready_generation.load();
-  return generation ? LiveModelState{.phase = LiveModelPhase::Ready, .generation = generation} : LiveModelState{};
+  return generation ? LiveModelState{.phase = LiveModelPhase::Ready, .generation = generation, .catalog = state_->catalog} : LiveModelState{};
  }
  std::optional<LiveCaptureFacts> CaptureFacts() const override {
   auto facts = CameraTestAlgorithm::CaptureFacts();
@@ -348,6 +352,7 @@ TEST_CASE("Video inventory refresh coalesces on the capture query worker and rep
  CHECK(live.snapshot().revision == 0);
 }
 TEST_CASE("Live installs its own selection during capture and cancels partial starts without replacing retained products") {
+ const bool hold_next=GENERATE(false,true);
  using backend::models::rfdetr::ClassArtifactAdmission;
  using backend::models::rfdetr::ModelTask;
  std::atomic<testsupport::TestGate*> hold_acquisition{};
@@ -407,6 +412,34 @@ TEST_CASE("Live installs its own selection during capture and cancels partial st
  std::atomic_bool entered{false}, failed{false};
  std::atomic_uint replacements{};
  std::atomic_uint64_t capture_generation{};
+ struct Admission {
+  media::LivePolicyCompiler compiler;
+  std::shared_ptr<const LivePolicyRead> policy;
+  std::atomic<testsupport::TestGate*> acquiring{};
+ } admission;
+ class Provider final : public ControlledLiveAlgorithm {
+ public:
+  Provider(std::shared_ptr<ControlledLiveCapture> state,Admission& admission):ControlledLiveAlgorithm(std::move(state)),admission_(admission) {}
+  void ReplaceModel(std::shared_ptr<const LiveAnalysisConfiguration> model) override {
+   configured_=static_cast<bool>(model);
+   ControlledLiveAlgorithm::ReplaceModel(std::move(model));
+  }
+  LiveModelState ModelState() const override {
+   auto state=ControlledLiveAlgorithm::ModelState();
+   if (configured_ && state.phase==LiveModelPhase::Disabled) state.phase=LiveModelPhase::Preparing;
+   return state;
+  }
+  void ConfigurePolicy(std::shared_ptr<const LivePolicyRead> policy) override { admission_.policy=std::move(policy); }
+  std::optional<LiveOutputGeometry> AcquireOutput(LiveFrameId* id) override {
+   if (auto* gate=admission_.acquiring.exchange(nullptr)) gate->receipt().ArriveAndWait();
+   return ControlledLiveAlgorithm::AcquireOutput(id);
+  }
+ private:
+  Admission& admission_;
+  bool configured_{};
+ };
+ std::uint64_t ready_event{},first_frame_event{};
+ bool ready_before_frame{};
  std::mutex observation_mutex;
  std::optional<LiveSnapshot> first_capture_change;
  state->observe_capture = [capture = state.get(), &capture_generation](LiveCaptureFacts& facts) {
@@ -415,11 +448,19 @@ TEST_CASE("Live installs its own selection during capture and cancels partial st
    capture->ready_generation = generation;
   }
  };
- state->fill_analysis = [capture = state.get()](media::LiveAnalysisProduct& product, std::uint64_t value) {
+ state->fill_analysis = [capture = state.get(),&admission](media::LiveAnalysisProduct& product, std::uint64_t value) {
   if (capture->ready_generation && !capture->model_failed) {
    LiveAnalysisFixture::RuntimeAnnotation region{.source_region = {0, 0, 4, 3}};
    region.count.SetKnown(0, 0);
    LiveAnalysisFixture::DeliverAnnotations(product, {1, value}, std::span{&region, 1});
+   auto decisions=std::make_shared<media::LiveFrameDecisions>();
+   decisions->frame=product.frame();
+   decisions->model=capture->ready_generation;
+   decisions->request=admission.policy;
+   decisions->policy=admission.compiler.Resolve(admission.policy,capture->catalog,{LiveSource::VideoDevice,{1,1},{7,3},{0,0,7,3}});
+   auto input=std::make_shared<media::LiveAnalyzedInput>();
+   input->decisions=std::move(decisions);
+   product.BindAnalysis(std::move(input));
   }
  };
  state->on_start = [&](auto, std::stop_token stop) {
@@ -443,7 +484,7 @@ TEST_CASE("Live installs its own selection during capture and cancels partial st
  launch.numa_node = 4;
  std::atomic_int numa_node{-2};
  std::promise<LiveFailed> unplugged;
- auto factory = fixture_live_factory(backend, [state] { return std::make_unique<ControlledLiveAlgorithm>(state); }, 2);
+ auto factory = fixture_live_factory(backend, [state,&admission] { return std::make_unique<Provider>(state,admission); }, 2);
  LiveSystem live{launch, [&](auto device, const auto& config, auto revisions) {
   numa_node = device.numa_node;
   return factory(device, config, std::move(revisions));
@@ -452,9 +493,20 @@ TEST_CASE("Live installs its own selection during capture and cancels partial st
    failed = true;
    if (failure->detail == "open /dev/video72: device disconnected") unplugged.set_value(*failure);
   }
-  if (const auto* change = std::get_if<LiveChanged>(&event); change && change->snapshot.capture.cadence.negotiated == backend::media::capture::SourceRate{60, 1}) {
+  {
    std::lock_guard lock(observation_mutex);
-   if (!first_capture_change) first_capture_change = change->snapshot;
+   const auto record_frame=[&](const LiveFrameCompleted& frame) {
+    if (frame.completed_frames==2 && !first_frame_event) {
+     first_frame_event=frame.revision;
+     ready_before_frame=ready_event!=0;
+    }
+   };
+   if (const auto* change=std::get_if<LiveChanged>(&event)) {
+    const auto& observed=change->snapshot;
+    if (!first_capture_change && observed.capture.cadence.negotiated==backend::media::capture::SourceRate{60,1}) first_capture_change=observed;
+    if (!ready_event && observed.admitted_model && observed.admitted_model->generation==4 && observed.completed_frames==1) ready_event=observed.revision;
+    record_frame(observed);
+   } else if (const auto* frame=std::get_if<LiveFrameCompleted>(&event)) record_frame(*frame);
   }
   events.Advance();
  }, {}, &settings, &model};
@@ -508,11 +560,61 @@ TEST_CASE("Live installs its own selection during capture and cancels partial st
  };
  edit("workflows.live.request.device_id", std::int64_t{0});
  edit("workflows.live.video_device_path", mmltk::frameworks::serialization::wire::FlatValue::text("/dev/video72", mmltk::frameworks::reflection::kMaximumPathBytes).value());
- REQUIRE(current_configuration()->prepare({}, {}).proof);
+ const auto prepared=current_configuration()->prepare({}, {});
+ REQUIRE(prepared.proof);
  CHECK(acquired_device == 1);
+ namespace catalog = backend::data::catalog;
+ catalog::OrderedClassCatalog record{.names={{"large"}}, .keypoints=std::vector<catalog::ClassKeypointSchema>(1)};
+ auto& joints = record.keypoints->front();
+ for (catalog::JointIndex n=0; n<catalog::kKeypointsPerClassCapacity; ++n) {
+  auto name = std::to_string(n);
+  name.resize(catalog::kKeypointNameCapacity,'x');
+  joints.names.push_back(std::move(name));
+  joints.horizontal_flip.push_back(n);
+  joints.oks_sigmas.push_back(1);
+  if (n) joints.skeleton.push_back({static_cast<catalog::JointIndex>(n-1),n});
+ }
+ REQUIRE(events.Wait([&]{return live.snapshot().model_phase==LiveModelPhase::Preparing;}));
+ if (hold_next) REQUIRE(live.Hold({}).hold==LiveHoldPhase::Next);
+ testsupport::TestGate acquiring_first{"first Ready output after observed Preparing"};
+ const testsupport::ScopedTestCleanup unblock([&]{acquiring_first.Release();});
+ admission.acquiring=&acquiring_first;
+ live.SettingsChanged();
+ REQUIRE(acquiring_first.WaitEntered(5s));
+ const auto artifact=std::make_shared<const backend::ml::runtime::AnalysisArtifact>(
+  prepared.proof->artifact_path(),prepared.proof->file(),prepared.proof->companion_digest(),prepared.proof->descriptor_digest());
+ state->catalog = {std::make_shared<const catalog::ClassCatalog>(record),catalog::ClassReferenceDomain::Foreground,1,artifact};
  state->ready_generation = 4;
  state->Offer();
+ acquiring_first.Release();
  const auto retained = await_frame(live, events, 2);
+ REQUIRE(events.Wait([&] { std::lock_guard lock(observation_mutex); return ready_event && first_frame_event; }));
+ {
+  std::lock_guard lock(observation_mutex);
+  CHECK(ready_before_frame);
+  CHECK(ready_event<first_frame_event);
+ }
+ REQUIRE(retained.admitted_model);
+ REQUIRE(retained.model_phase==LiveModelPhase::Ready);
+ CHECK(retained.admitted_model->generation==4);
+ CHECK(retained.admitted_model->task==ModelTask::Keypoints);
+ CHECK(retained.admitted_model->model==current_configuration()->model);
+ if (hold_next) {
+  REQUIRE(retained.held_frame==retained.frame);
+  REQUIRE(retained.held_catalog);
+  CHECK(retained.held_catalog->revision==retained.catalog.revision);
+ } else CHECK(retained.hold==LiveHoldPhase::Following);
+ auto original_read=live.ReadAnalysis(retained.frame);
+ REQUIRE(original_read.valid());
+ REQUIRE(original_read.model());
+ REQUIRE(original_read.selection());
+ CHECK(original_read.selection()==original_read.analysis().decisions());
+ CHECK(original_read.selection()->frame==original_read.analysis().frame());
+ CHECK(original_read.selection()->model==original_read.model()->generation);
+ CHECK(original_read.selection()->policy->catalog.artifact==artifact);
+ CHECK(original_read.selection()->policy->catalog.catalog==state->catalog.catalog);
+ CHECK(original_read.model()->model==current_configuration()->model);
+ CHECK(original_read.model()->task==ModelTask::Keypoints);
  // CLEANUP-OFF: This caller-owned paired read retains GPU custody through its independent Live lifecycle assertions.
  auto read = live.BorrowDocument(retained.frame);
  REQUIRE(read.valid());
@@ -542,6 +644,21 @@ TEST_CASE("Live installs its own selection during capture and cancels partial st
   return *snapshot.admitted_model;
  };
  const auto first_ready = ready(4);
+ const auto observed_catalog = live.snapshot().catalog;
+ REQUIRE(observed_catalog.rows == 1);
+ std::optional<LiveCatalogCursor> page_cursor = LiveCatalogCursor{observed_catalog.revision};
+ catalog::ClassKeypointSchema assembled;
+ while (page_cursor) {
+  const auto page = live.ReadCatalog(*page_cursor);
+  REQUIRE(page.key == media::LiveCompiledPolicy::Key(*state->catalog.catalog,0));
+  REQUIRE(page.schema.names.size() <= 16);
+  frameworks::reflection::visit_materialized_members<catalog::ClassKeypointSchema>([&]<class Member>(const auto&) {
+   (assembled.*Member::pointer).append_range(page.schema.*Member::pointer);
+  });
+  page_cursor = page.next;
+ }
+ CHECK(assembled == joints);
+ CHECK_THROWS_AS(live.ReadCatalog({observed_catalog.revision,0,1}),contracts::InvalidIntentError);
  CHECK(first_ready.model == current_configuration()->model);
  CHECK(first_ready.task == ModelTask::Keypoints);
  CHECK_FALSE(first_ready.has_masks);
@@ -560,15 +677,31 @@ TEST_CASE("Live installs its own selection during capture and cancels partial st
   std::lock_guard lock(observation_mutex);
   REQUIRE(first_capture_change->admitted_model);
   CHECK(first_capture_change->admitted_model->generation == 5);
+  if (hold_next) CHECK(live.ReadCatalog({observed_catalog.revision}).key==media::LiveCompiledPolicy::Key(*state->catalog.catalog,0));
+  else CHECK_THROWS_AS(live.ReadCatalog({observed_catalog.revision}),contracts::BusyError);
   CHECK(first_capture_change->admitted_model->task == first_ready.task);
   CHECK(first_capture_change->frame == retained.frame);
  }
  const auto old_image = live.ImageSnapshot(retained.frame);
  REQUIRE(old_image);
  CHECK(old_image->model_generation == 4);
+ REQUIRE(live.Hold({retained.frame}).held_frame==retained.frame);
+ auto pinned=live.ReadAnalysis(retained.frame);
+ REQUIRE(pinned.valid());
+ REQUIRE(pinned.model());
+ CHECK(pinned.selection()==original_read.selection());
+ CHECK(pinned.model()->generation==4);
+ CHECK(original_read.model()->generation==4);
+ CHECK(original_read.model()->model==first_ready.model);
+ (void)live.Resume();
+ pinned={};
  CHECK(read.valid());
  capture_generation = 0;
  stop();
+ CHECK(original_read.valid());
+ CHECK(original_read.model()->model.selection.artifact==original);
+ CHECK(original_read.model()->task==ModelTask::Keypoints);
+ CHECK(original_read.selection()->policy->catalog.artifact->file==prepared.proof->file());
  {
   std::scoped_lock lock(admitted_mutex);
   CHECK(admitted_stop.stop_requested());
@@ -598,6 +731,7 @@ TEST_CASE("Live installs its own selection during capture and cancels partial st
   CHECK(model.selection().key.workflow == contracts::FeatureId::Predict);
  }
  CHECK(read.valid());
+ original_read={};
  read = {};
  state->model_failed = false;
  auto held = live.BorrowDocument(last_raw.frame);
@@ -743,10 +877,28 @@ TEST_CASE("Live reads one effective policy across preview persistence and invali
  CHECK(detached.policy.gain == 3);
  CHECK(detached.inherited_confidence == adjusted.inherited_confidence);
  const auto last_preview = live.EditPolicy({after.settings_version, media::LiveEditDelivery::Preview, media::LiveGainEdit{5}});
+ media::LiveLayerEdit add;
+ add.value=media::LiveAssistLayer{.id={53}};
+ auto authoring=*add.value;
+ authoring.binding=media::LiveSpatialBinding{LiveSource::Screen,{1,1},{4,4},{0,0,4,4}};
+ authoring.recipe.connected=true;
+ authoring.recipe.color.enabled=true;
+ add.value=authoring;
+ (void)live.EditPolicy({after.settings_version,media::LiveEditDelivery::Preview,add});
+ media::LiveSeedEdit injected;
+ injected.layer=authoring.id;
+ injected.value=backend::imaging::AssistSeed{backend::imaging::AssistSeedOperation::Add,2,2};
+ CHECK_THROWS_AS(live.EditPolicy({after.settings_version,media::LiveEditDelivery::Commit,injected}),contracts::InvalidIntentError);
+ auto replace_layer=add;
+ replace_layer.operation=media::LiveListOperation::Replace;
+ replace_layer.value->recipe.seeds.push_back(*injected.value);
+ CHECK_THROWS_AS(live.EditPolicy({after.settings_version,media::LiveEditDelivery::Preview,replace_layer}),contracts::InvalidIntentError);
+ (void)live.EditPolicy({after.settings_version,media::LiveEditDelivery::Cancel});
+ (void)live.EditPolicy({after.settings_version,media::LiveEditDelivery::Preview,media::LiveGainEdit{5}});
  const auto replacement = settings.CommitLivePolicy(after.settings_version, media::LiveGainEdit{1});
  const auto changed = live.EffectivePolicy();
  CHECK(changed.settings_version == replacement.version);
- CHECK(changed.edit_revision == last_preview.policy_revision);
+ CHECK(changed.edit_revision > last_preview.policy_revision);
  CHECK(changed.policy == replacement.policy);
  media::LiveClassEdit reset;
  reset.operation = media::LiveListOperation::Reset;
@@ -800,6 +952,59 @@ TEST_CASE("Live save geometry resolves the selected bin and falls back independe
  CHECK(resolved.extent == VisualExtent{29, 41});
  CHECK(resolved.bin_extent == resolved.extent);
  CHECK(resolved.resize == ImageResizeMode::Stretch);
+ const services::SettingsLocation location{(root.path() / "settings.json").string()};
+ REQUIRE(services::SettingsStore::save(location.value(), draft, 1).succeeded());
+ SettingsSystem installed{{},{{.ordinal=0,.name="test"}}};
+ REQUIRE(installed.Load(location).applied());
+ EventGate events;
+ auto camera=std::make_shared<ControlledLiveCapture>();
+ testsupport::TestGate resolving{"previous Live geometry request"};
+ std::atomic_bool hold_resolution{}, stale_geometry{};
+ const auto obsolete=(root.path()/"old-selection.bin").string();
+ LiveSystem stopped{kDevice, fixture_live_factory(std::make_shared<FakeImageBackend>(), [camera]{return std::make_unique<ControlledLiveAlgorithm>(camera);}), [&](LiveSystem::event_type event) {
+  if (auto changed=std::get_if<LiveChanged>(&event); changed && changed->snapshot.save_geometry.source.compiled_source==obsolete) {
+   if (changed->snapshot.save_geometry.phase==LiveSaveGeometryPhase::Pending && hold_resolution.exchange(false)) resolving.receipt().ArriveAndWait();
+   else if (changed->snapshot.save_geometry.phase!=LiveSaveGeometryPhase::Pending) stale_geometry=true;
+  }
+  events.Advance();
+ }, {}, &installed, nullptr, {}, &dataset};
+ const testsupport::ScopedTestCleanup resolve_release([&]{resolving.Release();});
+ REQUIRE(events.Wait([&] {
+  const auto snapshot = stopped.snapshot();
+  return !snapshot.running && snapshot.save_geometry.phase == LiveSaveGeometryPhase::Ready && snapshot.save_geometry.extent == VisualExtent{29,41};
+ }));
+ const auto select_bin=[&](const std::string& name) {
+  contracts::SettingsUpdateRequest request;
+  request.updates.push_back({"workflows.live.samples.bin_override",frameworks::serialization::wire::FlatValue::text(name,frameworks::reflection::kMaximumPathBytes).value()});
+  (void)installed.Update(std::move(request));
+  stopped.SettingsChanged();
+ };
+ hold_resolution=true;
+ select_bin(obsolete);
+ REQUIRE(resolving.WaitEntered(2s));
+ select_bin(path.string());
+ resolving.Release();
+ REQUIRE(events.Wait([&]{auto g=stopped.snapshot().save_geometry; return g.source.compiled_source==path.string() && g.phase==LiveSaveGeometryPhase::Ready;}));
+ CHECK_FALSE(stale_geometry);
+ contracts::SettingsUpdateRequest capture_geometry;
+ capture_geometry.updates.push_back({"workflows.live.samples.size",static_cast<std::uint64_t>(media::LiveSaveSize::Capture)});
+ (void)installed.Update(std::move(capture_geometry));
+ stopped.SettingsChanged();
+ camera->observe_capture=[](auto& facts){ facts.committed={0,0,7,3}; };
+ start_camera_frame(stopped,*camera,{7,3});
+ REQUIRE(events.Wait([&]{return stopped.snapshot().save_geometry.extent==VisualExtent{7,3};}));
+ stop_and_wait(stopped,events);
+ testsupport::TestGate chooser{"new monitor selection"};
+ const testsupport::ScopedTestCleanup chooser_release([&]{chooser.Release();});
+ camera->on_start=[&](auto,auto){ chooser.receipt().ArriveAndWait(); };
+ camera->observe_capture=[](auto& facts){facts.source=LiveSource::Screen;facts.mode=LiveCaptureMode::Selecting;};
+ auto choosing=stopped.Start({.source=LiveSource::Screen});
+ REQUIRE(choosing.save_geometry.phase==LiveSaveGeometryPhase::Pending);
+ CHECK_FALSE(choosing.save_geometry.extent.valid());
+ REQUIRE(chooser.WaitEntered(2s));
+ CHECK(stopped.snapshot().save_geometry.phase==LiveSaveGeometryPhase::Pending);
+ chooser.Release();
+ stop_and_wait(stopped,events);
  std::filesystem::resize_file(path, std::filesystem::file_size(path) - 1);
  resolved = live.ResolveSaveGeometry(selection);
  CHECK(resolved.phase == LiveSaveGeometryPhase::Failed);
@@ -1018,7 +1223,7 @@ TEST_CASE("Live exact-frame analysis reads retain image and schema across reuse 
  auto fixture = std::make_shared<LiveAnalysisFixture>();
  const auto catalog = fixture->catalog;
  state->fill_analysis = [fixture](media::LiveAnalysisProduct& product, std::uint64_t sequence) {
-  if (sequence == 4) return;  // Capture's Reset supplies an explicit no-analysis frame.
+  if (sequence >= 4) return;  // Capture's Reset supplies an explicit no-analysis frame.
   *fixture->count = sequence == 2 ? 0 : 2;
   fixture->joints[0].x = static_cast<float>(sequence);
   fixture->Deliver(product, {1, sequence});
@@ -1045,6 +1250,13 @@ TEST_CASE("Live exact-frame analysis reads retain image and schema across reuse 
  CHECK(first.analysis().regions()[0].count == 2);
  CHECK(first.analysis().regions()[0].keypoints[0].x == 1.F);
  CHECK_FALSE(live.ReadAnalysis(first_frame).valid());
+ CHECK_THROWS_AS(live.Hold({first_frame}), contracts::BusyError);
+ REQUIRE(live.Hold({second.frame()}).held_frame == second.frame());
+ REQUIRE(live.ImageSnapshot(second.frame()));
+ CHECK_THROWS_AS(live.PreviewAssist({.frame=first_frame}),contracts::BusyError);
+ CHECK_THROWS_AS(live.PreviewAssist({.frame=second.frame(),.edit_revision=live.snapshot().policy_revision+1}),contracts::BusyError);
+ CHECK(live.Resume().hold == LiveHoldPhase::Following);
+ REQUIRE(live.Hold({}).hold == LiveHoldPhase::Next);
  const auto image = first.image().plane(0).plane();
  CHECK(*reinterpret_cast<const std::uint8_t*>(image.data) == 31);
  state->Offer();
@@ -1054,8 +1266,14 @@ TEST_CASE("Live exact-frame analysis reads retain image and schema across reuse 
  CHECK(second.analysis().frame() == media::LiveFrameId{1, 2});
  CHECK(second.analysis().regions()[0].count == 0);
  second = {};
+ REQUIRE(live.snapshot().hold == LiveHoldPhase::Held);
+ REQUIRE(live.snapshot().held_frame == live.snapshot().frame);
  auto third = live.ReadAnalysis(live.snapshot().frame);
+ state->Offer();
+ CHECK(state->captures == 3);
+ CHECK(live.snapshot().frame == third.frame());
  stop();
+ CHECK(live.snapshot().hold == LiveHoldPhase::Following);
  CHECK(third.valid());
  CHECK(third.analysis().regions()[0].keypoints[0].x == 3.F);
  CHECK(live.ReadAnalysis(third.frame()).valid());
@@ -1126,7 +1344,7 @@ TEST_CASE("Live metadata refusal isolates its generation, resumes raw capture an
   Model(std::shared_ptr<ControlledLiveCapture> camera, std::atomic_uint64_t& generation, std::atomic_bool& refused)
       : ControlledLiveAlgorithm(std::move(camera)), generation_(generation), refused_(refused) {}
   LiveModelState ModelState() const override {
-   return refused_ ? LiveModelState{LiveModelPhase::Failed, "Live image metadata exceeds the aggregate publication capacity"} : LiveModelState{LiveModelPhase::Ready, {}};
+   return refused_ ? LiveModelState{LiveModelPhase::Failed, "Live image metadata exceeds the aggregate publication capacity"} : LiveModelState{.phase=LiveModelPhase::Ready,.generation=generation_.load()};
   }
   std::optional<LiveOutputGeometry> AcquireOutput(LiveFrameId* frame) override {
    auto output = ControlledLiveAlgorithm::AcquireOutput(frame);
@@ -1375,6 +1593,273 @@ TEST_CASE("Departure withdraws an admitted crop while its same-coordinate replac
  CHECK(live.snapshot().capture.identity == input.initial.identity);
  CHECK(failures == 0);
  CHECK(starts == 1);
+}
+TEST_CASE("Held Live previews and connected clicks keep their exact source and ordered recipe", "[controller][live][cuda]") {
+ if (!testsupport::checked_cuda_device_count()) SKIP("CUDA unavailable");
+ namespace gpu=frameworks::gpu;
+ namespace imaging=backend::imaging;
+ testsupport::TestGate first_preview{"older held preview completed"}, second_preview{"current held preview completed"};
+ auto state=std::make_shared<ControlledLiveCapture>();
+ struct Following {
+  testsupport::TestGate first{"following copy"}, second{"pending Hold Next copy"};
+  std::atomic<testsupport::TestGate*> gate{&first};
+  std::atomic_uint64_t sequence{1};
+  std::atomic_uint materializations{};
+ } following;
+ struct Sample : ControlledLiveAlgorithm {
+  Sample(std::shared_ptr<ControlledLiveCapture> state,gpu::DeviceExecution execution,testsupport::TestGate& first,testsupport::TestGate& second,Following& following,std::shared_ptr<media::LivePolicyCompiler> compiler)
+   : ControlledLiveAlgorithm(state),execution(std::move(execution)),first(first),second(second),following(following),capture(std::move(state)),compiler(std::move(compiler)) {}
+  gpu::DeviceExecution execution;
+  testsupport::TestGate& first;
+  testsupport::TestGate& second;
+  Following& following;
+  std::shared_ptr<ControlledLiveCapture> capture;
+  std::shared_ptr<media::LivePolicyCompiler> compiler;
+  media::LiveHeldRenderer renderer;
+  media::LiveAnalyzedInput latest;
+  backend::ml::runtime::AnalysisCatalog catalog;
+  media::LiveDisplaySettings display;
+  void ConfigureModel(bool,media::LiveDisplaySettings next) override { display=next; }
+  LiveModelState ModelState() const override {
+   auto state=ControlledLiveAlgorithm::ModelState();
+   state.performance.inference_samples=static_cast<std::uint32_t>(following.sequence.load());
+   return state;
+  }
+  void RefreshFollowing() override { if (latest.source) capture->Offer(); }
+  std::optional<LiveOutputGeometry> AcquireOutput(LiveFrameId* frame) override {
+   auto available=ControlledLiveAlgorithm::AcquireOutput(frame);
+   if (available) available->display=display;
+   return available;
+  }
+  std::shared_ptr<const LivePolicyRead> policy;
+  void ConfigurePolicy(std::shared_ptr<const LivePolicyRead> value) override { policy=std::move(value); }
+  bool Capture(gpu::ImagePlaneView clean,gpu::ImagePlaneView semantic,std::uintptr_t stream,media::LiveAnalysisProduct& analysis,std::stop_token) override {
+   const auto w=clean.descriptor.width,h=clean.descriptor.height;
+   const auto device_stream=reinterpret_cast<cudaStream_t>(stream);
+   const auto sequence=following.sequence.load();
+   if (!latest.source || latest.source->frame.sequence!=sequence) {
+    struct Pixels {
+     Pixels(int device,std::shared_ptr<media::LiveCudaReleaseStatus> release):storage(device,std::move(release)) {}
+     media::LiveRetainedCudaStorage storage;
+     media::DeviceFrameView frame;
+    };
+    auto release=std::make_shared<media::LiveCudaReleaseStatus>(gpu::CudaDeviceOwner{execution.device});
+    auto origin=std::make_shared<media::LiveAnalysisOrigin>(execution.device,execution,release,compiler);
+    auto source=std::make_shared<Pixels>(execution.device,release);
+    auto& handles=source->storage.handles();
+    const auto bytes=std::size_t(w)*h*3;
+    gpu::ensure_cuda_ok(handles.allocation.AllocateCandidate([&](auto& p){return cudaMalloc(&p,bytes);}).failure,"allocate test BGR");
+    gpu::ensure_cuda_ok(handles.allocation.PromoteCandidate(cudaFree).failure,"admit test BGR");
+    auto* bgr=static_cast<std::uint8_t*>(handles.allocation.active());
+    gpu::ensure_cuda_ok(cudaMemsetAsync(bgr,0,bytes,device_stream),"clear test BGR");
+    gpu::ensure_cuda_ok(cudaMemsetAsync(bgr,255,3,device_stream),"write white test pixel");
+    gpu::ensure_cuda_ok(cudaEventCreateWithFlags(&handles.event,cudaEventDisableTiming),"create test event");
+    gpu::ensure_cuda_ok(cudaEventRecord(handles.event,device_stream),"record test event");
+    auto& view=source->frame;
+    view.frame={1,sequence}; view.capture_identity={1,1}; view.capture={LiveSource::VideoDevice,{1,1},{w,h},{0,0,w,h},false};
+    view.width=w; view.height=h; view.pitch_bytes=w*3; view.pixels=reinterpret_cast<CUdeviceptr>(bgr); view.ready=handles.event;
+    LiveAnalysisFixture fixture;
+    *fixture.count=0;
+    auto raw=std::make_shared<media::LiveAnalysisProduct>();
+    fixture.Deliver(*raw,view.frame);
+    latest.source={source,&source->frame};
+    latest.origin=std::move(origin);
+    latest.raw=std::move(raw);
+    catalog={fixture.catalog,backend::data::catalog::ClassReferenceDomain::Foreground,2};
+    ++following.materializations;
+   }
+   gpu::ensure_cuda_ok(cudaMemset2DAsync(reinterpret_cast<void*>(clean.data),clean.descriptor.pitch_bytes,0,w*4,h,device_stream),"clear test image");
+   gpu::ensure_cuda_ok(cudaMemsetAsync(reinterpret_cast<void*>(clean.data),255,4,device_stream),"write white test source");
+   gpu::ensure_cuda_ok(cudaMemset2DAsync(reinterpret_cast<void*>(semantic.data),semantic.descriptor.pitch_bytes,0,w*4,h,device_stream),"clear test semantics");
+   const auto& source=*latest.source;
+   const auto& geometry=source.capture;
+   auto compiled=compiler->Resolve(policy,catalog,{geometry.source,geometry.identity,{w,h},geometry.sampled});
+   auto d=std::make_shared<media::LiveFrameDecisions>();
+   d->frame=source.frame; d->policy=std::move(compiled); d->request=policy;
+   auto input=std::make_shared<media::LiveAnalyzedInput>(latest);
+   input->decisions=std::move(d);
+   analysis.CopyFrom(*input->raw);
+   analysis.BindAnalysis(input);
+   if (auto* gate=following.gate.exchange(nullptr)) gate->receipt().ArriveAndWait();
+   return true;
+  }
+  gpu::BorrowedImageProductReadView RenderHeld(const media::LiveAnalysisProduct& source,media::LiveAnalysisProduct& output,
+   std::shared_ptr<const LivePolicyRead> policy,media::LiveViewRequest view,media::LiveDisplaySettings display,std::stop_token stop) override {
+   auto pixels=renderer.Render(source,output,std::move(policy),view,display,stop);
+   if (view.preview.opacity==.25F) first.receipt().ArriveAndWait();
+   if (view.preview.opacity==.75F) second.receipt().ArriveAndWait();
+   return pixels;
+  }
+ };
+ EventGate events;
+ testsupport::ScopedTempDir root{"live-confirmed-geometry"};
+ services::SettingsLocation path{(root.path()/"settings.json").string()};
+ LiveSystem* receiver{};
+ auto devices=gpu::discover_cuda_devices();
+ REQUIRE(!devices.empty());
+ std::atomic_bool notify_settings{true};
+ SettingsSystem settings{[&](auto){ if (receiver && notify_settings) receiver->SettingsChanged(); },devices};
+ REQUIRE(settings.Load(path).applied());
+ LiveSystem live{kDevice,[&](VisualDeviceSettings device,const auto& config,auto revisions) {
+  auto execution=resolve_visual_device_execution(device);
+  return make_visual_runtime({.device=device.device,.model=std::make_unique<Sample>(state,execution,first_preview,second_preview,following,config.policies),
+   .context_mode=gpu::DeviceContextMode::PrimaryInterop,.output_layout=gpu::ImageProductLayout::CleanAndSemantic,.output_buffer_count=5,.execution=execution,.product_revisions=std::move(revisions)});
+ },[&](auto){events.Advance();},{},&settings};
+ receiver=&live;
+ const testsupport::ScopedTestCleanup unblock([&]{following.first.Release();following.second.Release();first_preview.Release();second_preview.Release();});
+ media::LiveLayerEdit insert;
+ insert.value=media::LiveAssistLayer{.id={1}};
+ insert.value->recipe.color.enabled=true;
+ insert.value->recipe.connected=true;
+ auto version=live.EffectivePolicy().settings_version;
+ (void)live.EditPolicy({version,media::LiveEditDelivery::Preview,insert});
+ (void)live.EditPolicy({version,media::LiveEditDelivery::Commit,insert});
+ version=live.EffectivePolicy().settings_version;
+ start_camera_frame(live,*state,{8,4});
+ REQUIRE(following.first.WaitEntered(5s));
+ notify_settings=false;
+ contracts::SettingsUpdateRequest confidence;
+ confidence.updates.push_back({"workflows.live.display.confidence",.75});
+ REQUIRE(settings.Update(std::move(confidence)).live_policy_version==version);
+ following.first.Release();
+ const auto first_frame=await_frame(live,events,1);
+ auto acknowledged=live.ReadAnalysis(first_frame.frame);
+ REQUIRE(acknowledged.valid());
+ CHECK(acknowledged.analysis().decisions()->request->inherited_confidence==.75F);
+ notify_settings=true;
+ live.SettingsChanged();
+ REQUIRE(live.Hold({}).hold==LiveHoldPhase::Next);
+ following.gate=&following.second;
+ state->Offer();
+ REQUIRE(following.second.WaitEntered(5s));
+ const auto revised=live.EditPolicy({version,media::LiveEditDelivery::Preview,media::LiveGainEdit{4}});
+ following.second.Release();
+ const auto selected=await_frame(live,events,2);
+ REQUIRE(selected.hold==LiveHoldPhase::Held);
+ auto next=live.ReadAnalysis(selected.frame);
+ REQUIRE(next.valid());
+ CHECK(next.analysis().decisions()->request->edit_revision==revised.policy_revision);
+ CHECK(next.analysis().decisions()->policy->revision!=acknowledged.analysis().decisions()->policy->revision);
+ CHECK(following.materializations==1);
+ acknowledged={};
+ next={};
+ auto borrowed=live.BorrowDocument(selected.frame);
+ REQUIRE(borrowed.valid());
+ const auto preview=[&](float opacity) {
+  return live.PreviewAssist({selected.frame,live.snapshot().policy_revision,{media::LiveAssistView::Selection,{},{1},opacity}});
+ };
+ (void)preview(.25F);
+ REQUIRE(first_preview.WaitEntered(5s));
+ auto newest=preview(.75F);
+ first_preview.Release();
+ REQUIRE(second_preview.WaitEntered(5s));
+ CHECK(live.snapshot().frame==selected.frame);
+ CHECK(live.ImageSnapshot(selected.frame)->view!=newest.view);
+ second_preview.Release();
+ const auto drawn=[&] {
+  REQUIRE(events.Wait([&] { auto s=live.snapshot(); auto image=live.ImageSnapshot(s.frame); return image && image->view==s.view && !s.assist_pending; }));
+  return live.snapshot();
+ };
+ auto current=drawn();
+ CHECK(current.view==newest.view);
+ const auto click=[&](std::uint32_t x,std::uint32_t y,std::optional<imaging::AssistSeedOperation> op) {
+  auto s=drawn();
+  auto r=live.AssistClick({s.frame,{1},version,s.policy_revision,x,y,op});
+  REQUIRE(r.assist_pending);
+  REQUIRE(events.Wait([&] { auto v=live.snapshot(); return v.assist_result && !v.assist_pending; }));
+  return *live.snapshot().assist_result;
+ };
+ CHECK_THROWS_AS(live.AssistClick({selected.frame,{1},version,current.policy_revision,1,1,imaging::AssistSeedOperation::Add}),contracts::BusyError);
+ CHECK(click(0,0,{}).swatch->value==1.F);
+ CHECK_FALSE(click(0,0,imaging::AssistSeedOperation::Add).eligible);
+ CHECK(click(1,1,imaging::AssistSeedOperation::Add).eligible);
+ (void)live.EditPolicy({version,media::LiveEditDelivery::Preview,media::LiveGainEdit{3}});
+ CHECK(click(2,1,imaging::AssistSeedOperation::Subtract).eligible);
+ const auto recipe=live.EffectivePolicy().policy;
+ REQUIRE(recipe.layers.size()==1);
+ REQUIRE(recipe.layers[0].recipe.seeds.size()==2);
+ media::LiveSeedEdit undo;
+ undo.operation=media::LiveListOperation::Remove; undo.index=1; undo.layer={1};
+ (void)live.EditPolicy({version,media::LiveEditDelivery::Preview,undo});
+ undo.operation=media::LiveListOperation::Insert; undo.value=recipe.layers[0].recipe.seeds.back();
+ (void)live.EditPolicy({version,media::LiveEditDelivery::Preview,undo});
+ (void)live.EditPolicy({version,media::LiveEditDelivery::Apply});
+ SettingsSystem reloaded;
+ REQUIRE(reloaded.Load(path).applied());
+ CHECK(reloaded.live_policy_candidate().policy==recipe);
+ CHECK(borrowed.valid());
+ auto previous=drawn();
+ auto failed=live.PreviewAssist({previous.frame,previous.policy_revision,{media::LiveAssistView::Layer,{},{99},.5F}});
+ previous=drawn();
+ CHECK(previous.view==failed.view);
+ CHECK_FALSE(previous.view_failure.empty());
+ auto fallback=live.ImageSnapshot(previous.frame);
+ REQUIRE(fallback);
+ CHECK_FALSE(fallback->preview_applied);
+ CHECK(fallback->assist_failure==previous.view_failure);
+ CHECK_THROWS_AS(live.AssistClick({previous.frame,{1},version,previous.policy_revision,0,0,{}}),contracts::BusyError);
+ auto retry=live.PreviewAssist({previous.frame,previous.policy_revision,failed.view.preview});
+ CHECK(retry.view.revision>failed.view.revision);
+ (void)drawn();
+ for (bool newer : {false,true}) {
+  const auto current=live.snapshot();
+  (void)live.PreviewAssist({current.frame,current.policy_revision,{media::LiveAssistView::Combined,{},{},.6F}});
+  auto held=drawn();
+  REQUIRE(live.ImageSnapshot(held.frame)->preview_applied);
+  auto reader=live.ReadAnalysis(held.frame);
+  if (newer) {
+   ++following.sequence;
+   state->Offer();
+   REQUIRE(events.Wait([&]{return live.snapshot().performance.inference_samples==2;}));
+   CHECK(live.snapshot().frame==held.frame);
+   CHECK(following.materializations==1);  // No receiver copy of the newer, hidden completion.
+  }
+  (void)live.Resume();
+  REQUIRE(events.Wait([&] {
+   const auto frame=live.snapshot().frame;
+   const auto image=live.ImageSnapshot(frame);
+   return frame!=held.frame && image && image->view.preview.view==media::LiveAssistView::Off && image->capture_frame.sequence==following.sequence.load();
+  }));
+  auto active=live.ReadAnalysis(live.snapshot().frame);
+  REQUIRE(active.valid());
+  const auto layer=active.image().plane(1).plane();
+  std::array<std::uint8_t,4> pixel{};
+  REQUIRE(cudaMemcpy(pixel.data(),reinterpret_cast<const void*>(layer.data),4,cudaMemcpyDeviceToHost)==cudaSuccess);
+  CHECK(pixel==std::array<std::uint8_t,4>{});
+  CHECK(following.materializations==(newer ? 2 : 1));
+  CHECK(live.snapshot().performance.inference_samples==following.sequence.load());
+  CHECK(reader.analysis().frame().sequence==1);
+  if (!newer) REQUIRE(live.Hold({active.frame()}).held_frame==active.frame());
+ }
+ stop_and_wait(live,events);
+ CHECK(borrowed.valid());
+ const auto destination=devices.size()>1 ? devices[1].ordinal : devices.front().ordinal;
+ contracts::SettingsUpdateRequest switch_device;
+ switch_device.updates.push_back({"workflows.live.request.device_id",std::int64_t{destination}});
+ (void)settings.Update(std::move(switch_device));
+ state->observe_capture=[](auto& facts){facts.committed={0,0,4,8};};
+ (void)live.Start({.source=LiveSource::VideoDevice,.extent={4,8}});
+ REQUIRE(events.Wait([&]{return live.snapshot().capture.committed==VisualRegion{0,0,4,8};}));
+ auto migrated=live.snapshot().frame;
+ CHECK(migrated.extent==VisualExtent{8,4});
+ REQUIRE(live.Hold({migrated}).held_frame==migrated);
+ auto pinned=drawn();
+ auto newer=live.PreviewAssist({pinned.frame,pinned.policy_revision,{media::LiveAssistView::Combined,{},{},.6F}});
+ const auto redrawn=drawn();
+ CHECK(redrawn.view==newer.view);
+ auto exact=live.ReadAnalysis(redrawn.frame);
+ REQUIRE(exact.valid());
+ CHECK(exact.frame().extent==VisualExtent{8,4});
+ CHECK(exact.image().plane(0).device()==destination);
+ CHECK(borrowed.pixels.plane(0).device()==0);
+ CHECK(exact.analysis().decisions()->view==newer.view);
+ (void)live.Resume();
+ stop_and_wait(live,events);
+ CHECK(exact.valid());
+ CHECK(borrowed.valid());
+ exact={};
+ borrowed={};
+ receiver=nullptr;
 }
 TEST_CASE("Live skeletons recover smaller pinned staging after a refused growth while a reader remains held", "[live][cuda]") {
  if (!testsupport::checked_cuda_device_count()) SKIP("CUDA unavailable");

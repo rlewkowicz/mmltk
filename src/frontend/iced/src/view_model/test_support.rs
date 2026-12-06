@@ -581,6 +581,13 @@ pub(crate) fn live_image(
         document: state.document.clone(),
         analyzed: false,
         modelgeneration: 0,
+        captureframe: crate::generated::LiveFrameId { session: 0, sequence: 0 },
+        decisions: Vec::new(),
+        decisionrevision: 0,
+        previewapplied: false,
+        view: state.view.clone(),
+        background: Vec::new(),
+        assistfailure: String::new(),
         labels: Vec::new(),
     }
 }

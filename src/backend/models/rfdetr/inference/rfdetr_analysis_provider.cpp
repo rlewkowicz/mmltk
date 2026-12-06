@@ -17,6 +17,7 @@ module;
 #include <utility>
 #include "src/backend/imaging/raster/image_operations.h"
 #include "src/backend/models/rfdetr/core/gpu_batch_preprocessor.h"
+#include "src/backend/models/rfdetr/core/class_artifact.h"
 #include "src/backend/models/rfdetr/core/postprocess.h"
 #include "native_inference_lane.h"
 #include "src/backend/models/rfdetr/contract/artifacts.h"
@@ -37,6 +38,7 @@ public:
  explicit RfdetrAnalysisProvider(const RfdetrRuntimeBackendOptions& options, float confidence_threshold);
  ~RfdetrAnalysisProvider() override;
  void Initialize(const RfdetrRuntimeBackendOptions&);
+ [[nodiscard]] runtime::AnalysisCatalog catalog() const noexcept override;
  [[nodiscard]] runtime::AnalysisOutputCapacity capacity(runtime::AnalysisRegion) const noexcept override;
 
 protected:
@@ -95,6 +97,11 @@ struct RfdetrAnalysisProvider::Impl final {
    half = backend->input_element_type() == runtime::RuntimeElementType::Float16;
    if (!resolution || (!half && backend->input_element_type() != runtime::RuntimeElementType::Float32)) throw std::invalid_argument("RF-DETR analysis requires a static float runtime lane");
   }
+  const auto& layout = native ? native->class_layout() : backend->class_layout();
+  const auto& admission = native ? native->class_artifact() : backend->class_artifact();
+  meaning = {layout->catalog(), layout->domain(), static_cast<std::uint32_t>(layout->output_width())};
+  if (admission) meaning.artifact = std::make_shared<const runtime::AnalysisArtifact>(
+   runtime::AnalysisArtifact{admission->artifact_path(), admission->file(), admission->companion_digest(), admission->descriptor_digest()});
  }
  runtime::RuntimeStatus Close() noexcept {
   if (const auto status = cudaStreamSynchronize(stream); status != cudaSuccess) return status;
@@ -128,6 +135,7 @@ struct RfdetrAnalysisProvider::Impl final {
  std::shared_ptr<RfdetrRuntimeBackend> backend;
  std::unique_ptr<NativeInferenceLane> native;
  cudaEvent_t ready{};
+ runtime::AnalysisCatalog meaning;
  runtime::AnalysisOutputCapacity limits;
  bool half{};
  torch::Tensor input_float;
@@ -137,6 +145,7 @@ struct RfdetrAnalysisProvider::Impl final {
  void ClearCounts() noexcept {
   for (auto& annotation : active_annotations) {
    annotation.count.Reset();
+   annotation.proposals_available = false;
    annotation.masks_available = false;
    annotation.keypoints_available = false;
   }
@@ -165,6 +174,9 @@ RfdetrAnalysisProvider::~RfdetrAnalysisProvider() {
   const auto failure = physical_status();
   std::move(custody_).Install(frameworks::gpu::TerminalCudaCustody::Share(std::move(impl_)), failure == runtime::kRuntimeSuccess ? cudaErrorUnknown : static_cast<cudaError_t>(failure));
  }
+}
+runtime::AnalysisCatalog RfdetrAnalysisProvider::catalog() const noexcept {
+ return impl_->meaning;
 }
 runtime::AnalysisOutputCapacity RfdetrAnalysisProvider::capacity(runtime::AnalysisRegion) const noexcept { return impl_->limits; }
 std::shared_ptr<runtime::AnalysisProvider> MakeRfdetrAnalysisProvider(const RfdetrRuntimeBackendOptions& options, float confidence_threshold) {

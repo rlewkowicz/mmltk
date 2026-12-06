@@ -13,24 +13,24 @@ module;
 module mmltk.backend.imaging.raster;
 namespace mmltk::backend::imaging::raster {
 std::int32_t raster_projected_skeleton(
- MutableBytes overlay, const std::uint32_t* words, const SkeletonProjection& span, NativeStream stream, bool joints, bool uncertainty, bool complementary) noexcept {
+ MutableBytes overlay, const std::uint32_t* words, const SkeletonProjection& span, NativeStream stream, bool joints, bool uncertainty, bool complementary, ExcludedRects excluded) noexcept {
  if (!words) return cudaErrorInvalidValue;
  auto color = span.color;
  if (complementary)
   for (auto& channel : color) channel = 255U - channel;
  const PointBuffer points{reinterpret_cast<const int*>(words + span.points), static_cast<int>(span.point_count)};
  if (joints && span.point_count) {
-  const auto status = raster_points_rgba({overlay, points, 3, {color[0], color[1], color[2], 255U}, stream});
+  const auto status = raster_points_rgba({overlay, points, 3, {color[0], color[1], color[2], 255U}, stream, {0,0,2147483647,2147483647}, excluded});
   if (status != cudaSuccess) return status;
   if (span.edge_count) {
-   const auto edges = raster_skeleton_rgba({overlay, points, {words + span.edges, static_cast<int>(span.edge_count)}, {color[0], color[1], color[2]}, 2, stream});
+   const auto edges = raster_skeleton_rgba({overlay, points, {words + span.edges, static_cast<int>(span.edge_count)}, {color[0], color[1], color[2]}, 2, stream, {0,0,2147483647,2147483647}, excluded});
    if (edges != cudaSuccess) return edges;
   }
  }
  if (uncertainty && span.uncertainty_edge_count)
   return raster_skeleton_rgba(
    {overlay, {reinterpret_cast<const int*>(words + span.uncertainty_points), static_cast<int>(span.uncertainty_point_count)},
-    {words + span.uncertainty_edges, static_cast<int>(span.uncertainty_edge_count)}, {color[0], color[1], color[2]}, 1, stream});
+    {words + span.uncertainty_edges, static_cast<int>(span.uncertainty_edge_count)}, {color[0], color[1], color[2]}, 1, stream, {0,0,2147483647,2147483647}, excluded});
  return cudaSuccess;
 }
 std::int32_t probe_rgba(const ConstBytes source, std::uint32_t* samples, const std::span<const std::uint32_t, 50> coordinates, const std::uintptr_t stream) noexcept {
@@ -225,15 +225,15 @@ std::int32_t raster_polyline_rgba(const PolylineRgbaWork& work) noexcept {
 }
 std::int32_t raster_points_rgba(const PointsRgbaWork& work) noexcept {
  // CLEANUP-IGNORE: Point and polyline entry points preserve distinct typed work contracts and CUDA launches.
- if (!drawable_points(work.overlay, work.points, 1, work.radius, work.stream)) { return cudaErrorInvalidValue; }
- return detail::launch_draw_points_rgba_pitched({work.overlay, work.points, work.radius, work.color, as_stream(work.stream), work.clip});
+ if (!work.excluded.valid() || !drawable_points(work.overlay, work.points, 1, work.radius, work.stream)) { return cudaErrorInvalidValue; }
+ return detail::launch_draw_points_rgba_pitched({work.overlay, work.points, work.radius, work.color, as_stream(work.stream), work.clip, work.excluded});
 }
 std::int32_t raster_skeleton_rgba(const SkeletonRgbaWork& work) noexcept {
- if (!drawable_points(work.overlay, work.points, 1, work.thickness, work.stream) || work.edges.edge_indices == nullptr || work.edges.edge_count <= 0 ||
+ if (!work.excluded.valid() || !drawable_points(work.overlay, work.points, 1, work.thickness, work.stream) || work.edges.edge_indices == nullptr || work.edges.edge_count <= 0 ||
      work.edges.edge_count > std::numeric_limits<int>::max() / 2) {
   return cudaErrorInvalidValue;
  }
- return detail::launch_draw_skeleton_rgba_pitched({work.overlay, work.points, work.edges, work.color, work.thickness, as_stream(work.stream), work.clip});
+ return detail::launch_draw_skeleton_rgba_pitched({work.overlay, work.points, work.edges, work.color, work.thickness, as_stream(work.stream), work.clip, work.excluded});
 }
 std::int32_t pack_bool_masks(const BoolMaskPackWork& work) noexcept {
  if (work.mask_count == 0) return cudaSuccess;

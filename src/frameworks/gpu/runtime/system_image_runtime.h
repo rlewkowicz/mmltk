@@ -89,6 +89,8 @@ public:
  void NotifyWorkCompletion(std::function<void()>);
  void CompleteWork();
  CompletedOutput CommitOutput(OutputCandidate&&);
+ // Select a completed candidate after its workspace has been finalized on the worker.
+ CompletedOutput CommitFinalizedOutput(OutputCandidate&&);
  void FinalizeWorkspace(OutputCandidate&, ImageWorkspaceCoverage = {});
  void CompleteWorkspaces();
  [[nodiscard]] bool PrepareDisplay(std::uint64_t revision, const std::shared_ptr<ImageWorkspace>&);

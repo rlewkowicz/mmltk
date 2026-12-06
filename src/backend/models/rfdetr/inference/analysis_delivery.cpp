@@ -78,6 +78,7 @@ void write_analysis_masks(const PostprocessedSelection& selected, Storage& outpu
 }  // namespace
 void prepare_analysis_output(Storage& output, const ResolvedClassLayout& layout, std::size_t candidates) {
  output.count.Reset();
+ output.proposals_available = false;
  output.class_catalog = layout.catalog();
  output.class_domain = layout.domain();
  output.masks_available = false;
@@ -105,6 +106,12 @@ void deliver_analysis_output(const PostprocessedSelection& selected, const Resol
   auto options = values.options().dtype(scalar == runtime::AnalysisElementType::Int32 ? at::kInt : at::kFloat);
   torch::from_blob(reinterpret_cast<void*>(output.[:Member:].address), values.sizes(), options).copy_(values);
  };
+ if (output.proposals_xyxy.address) {
+  if (!selected.proposals.defined() || !output.proposals_xyxy.covers(runtime::analysis_plane_rule<^^Storage::proposals_xyxy>.describe({count}), runtime::AnalysisExtent::Prefix))
+   throw std::invalid_argument("RF-DETR proposal storage differs from selected output");
+  write.template operator()<^^Storage::proposals_xyxy>(selected.proposals[0]);
+  output.proposals_available = true;
+ }
  write.template operator()<^^Storage::boxes_xyxy>(selected.boxes[0]);
  write.template operator()<^^Storage::class_references>(selected.labels[0]);
  write.template operator()<^^Storage::confidences>(selected.scores[0]);

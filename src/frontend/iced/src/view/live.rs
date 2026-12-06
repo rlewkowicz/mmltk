@@ -377,6 +377,9 @@ impl Component {
                 LiveModelPhase::Ready => "Model ready",
                 LiveModelPhase::Failed => "Model failed",
             }));
+            if !snapshot.viewfailure.is_empty() {
+                options = options.push(status_text(snapshot.viewfailure.as_str()));
+            }
         }
         let setup: Element<'a, Message> = column![
             crate::view::shared::identified(

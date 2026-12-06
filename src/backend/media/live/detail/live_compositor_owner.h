@@ -13,6 +13,7 @@
 #include <memory>
 #include <optional>
 #include "analysis_frame.h"
+#include "live_instance_drawing.h"
 #include "src/frameworks/gpu/cuda/terminal_cuda_retirement_owner.h"
 #include "live_manual_overlay_worker.h"
 #include "workspace_frame_signal.h"
@@ -37,6 +38,7 @@ public:
  void start() noexcept;
  void close_admission() noexcept;
  void stop() noexcept;
+ void invalidate_submission() noexcept { submitted_frame_={}; }
  [[nodiscard]] bool process(LiveAnalyzedInput);
  [[nodiscard]] bool drain_completions();
  [[nodiscard]] bool settled() const noexcept;
@@ -66,6 +68,7 @@ private:
   std::uint64_t submission{};
   std::uint32_t index = 0U;
   LiveAnalyzedInput input;
+  LiveInstanceDrawing drawing;
   OverlayView manual;
   std::atomic<bool> producer_complete{false};
   std::shared_ptr<LiveStateSignal> completed;
@@ -78,6 +81,7 @@ private:
  void complete(CompositeSlot& slot) noexcept;
  void release_manual(CompositeSlot&, bool settled) noexcept;
  void destroy() noexcept;
+ std::shared_ptr<const LiveManualLayer> retained_manual_;
  LiveFrameId submitted_frame_{};
  std::uint64_t submitted_model_{}, submitted_manual_{}, submitted_display_{}, submission_{}, published_submission_{};
  LiveAnalyzerWorker* analyzer_ = nullptr;

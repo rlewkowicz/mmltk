@@ -1896,6 +1896,14 @@ namespace mmltk::controller::browser {
 TEST_CASE("Live policy edits and complete settings fit their independent wire envelopes", "[browser][live][settings][capacity]") {
  namespace live = backend::media::live;
  namespace serial = frameworks::serialization;
+ LiveFrameCompleted frame;
+ REQUIRE(serial::measure_transport(frame, {.max_bytes = 4096, .max_items = kMaxOutputValueItems}));
+ LiveCatalogPage page{.cursor={1,0,0}, .next=LiveCatalogCursor{1,0,16}};
+ page.schema.names.resize(16,std::string(backend::data::catalog::kKeypointNameCapacity,'x'));
+ page.schema.skeleton.resize(16);
+ page.schema.horizontal_flip.resize(16);
+ page.schema.oks_sigmas.resize(16);
+ REQUIRE(serial::measure_transport(page, {.max_bytes = 16384, .max_items = kMaxOutputValueItems}));
  live::LiveAssistLayer layer{.id = {1}, .target = live::LiveClassKey{1, {"red"}}, .binding = live::LiveSpatialBinding{live::LiveSource::VideoDevice, {1, 1}, {90, 60}, {0, 0, 90, 60}}};
  layer.recipe.connected = true;
  layer.recipe.color.enabled = true;

@@ -927,6 +927,47 @@ impl crate::generated::PredictApplicationProjection<UiError> for ApplicationMode
 }
 
 impl ApplicationModel {
+    fn install_live_frame(&mut self, frame: crate::generated::LiveFrameCompleted) {
+        let Some(state) = self.live_snapshot.as_mut() else { return };
+        if frame.revision <= state.revision || frame.lifecyclerevision < state.lifecyclerevision {
+            return;
+        }
+        if frame.lifecyclerevision > state.lifecyclerevision {
+            if self.waiting_live_frame.as_ref().is_none_or(|prior| prior.revision < frame.revision) {
+                self.waiting_live_frame = Some(frame);
+            }
+            return;
+        }
+        frame.apply_to(state);
+        if self.presentation_model.foreground() == Some(PresentationSourceKind::Live) {
+            self.set_foreground_visual(Some(PresentationSourceKind::Live));
+        }
+    }
+    pub(crate) fn next_live_catalog_page(&self) -> Option<crate::generated::LiveCatalogCursor> {
+        if self.pending.len() >= super::MAX_PENDING_INTENTS || self.live_catalog_requested == self.live_catalog_cursor {
+            return None;
+        }
+        self.live_catalog_cursor.clone()
+    }
+    pub(crate) fn live_catalog_page_submitted(&mut self, cursor: crate::generated::LiveCatalogCursor) {
+        self.live_catalog_requested = Some(cursor);
+    }
+    fn install_live_catalog_page(&mut self, page: crate::generated::LiveCatalogPage) {
+        if self.live_catalog_cursor.as_ref() != Some(&page.cursor) {
+            return;
+        }
+        self.live_catalog_cursor = page.next.clone();
+        let complete = page.next.as_ref().is_none_or(|next| next.row != page.cursor.row);
+        if page.cursor.offset == 0 {
+            self.live_catalog_partial = Some(page);
+        } else if let Some(row) = self.live_catalog_partial.as_mut() {
+            row.schema.append_page(page.schema);
+            row.next = page.next;
+        }
+        if complete && let Some(row) = self.live_catalog_partial.take() {
+            self.live_catalog_rows.push(row);
+        }
+    }
     fn install_video_devices(&mut self, value: crate::generated::LiveVideoDevicesChanged) {
         if self
             .live_video_devices
@@ -948,10 +989,10 @@ impl crate::generated::LiveApplicationProjection<UiError> for ApplicationModel {
 
     fn project_live_event(&mut self, event: ApplicationEvent) {
         match event {
-            ApplicationEvent::LiveLiveFrameCompleted(crate::generated::LiveFrameCompleted {
-                snapshot,
-            })
-            | ApplicationEvent::LiveLiveChanged(crate::generated::LiveChanged { snapshot }) => {
+            ApplicationEvent::LiveLiveFrameCompleted(frame) => {
+                self.install_live_frame(frame);
+            }
+            ApplicationEvent::LiveLiveChanged(crate::generated::LiveChanged { snapshot }) => {
                 match self.install_live_snapshot(snapshot) {
                     Err(error) => {
                         self.report_error(crate::view_model::notices::Origin::Protocol, error)
@@ -996,7 +1037,15 @@ impl crate::generated::LiveApplicationProjection<UiError> for ApplicationModel {
             ApplicationReply::LiveRefreshVideoDevices(value) => {
                 return self.install_video_devices(value);
             }
-            ApplicationReply::LiveStart(snapshot)
+            ApplicationReply::LiveReadCatalog(page) => {
+                self.install_live_catalog_page(page);
+                return;
+            }
+            ApplicationReply::LiveAssistClick(snapshot)
+            | ApplicationReply::LivePreviewAssist(snapshot)
+            | ApplicationReply::LiveHold(snapshot)
+            | ApplicationReply::LiveResume(snapshot)
+            | ApplicationReply::LiveStart(snapshot)
             | ApplicationReply::LiveStop(snapshot)
             | ApplicationReply::LiveEditPolicy(snapshot)
             | ApplicationReply::LiveBeginCropEdit(snapshot)
@@ -1039,6 +1088,81 @@ mod tests {
         model.project_live_reply(1, ApplicationReply::LiveEditPolicy(preview.clone()));
         assert_eq!(model.live_snapshot.as_ref(), Some(&preview));
         assert_eq!(model.settings_snapshot.as_ref(), Some(&persisted));
+    }
+
+    #[test]
+    fn live_reconnect_hydrates_only_the_current_catalog_and_frame_lifecycle() {
+        use crate::generated::{ClassKeypointSchema, LiveCatalogPage};
+        let mut model = super::super::test_support::bootstrapped();
+        let mut ready = model.live_snapshot.clone().unwrap();
+        ready.revision += 1;
+        ready.lifecyclerevision = ready.revision;
+        ready.catalog.revision = 3;
+        ready.catalog.rows = 1;
+        model.install_live_snapshot(ready.clone()).unwrap();
+        use super::super::{MAX_PENDING_INTENTS, PendingDetail, PendingRequest};
+        for id in 1..=MAX_PENDING_INTENTS as u64 {
+            model.pending.insert(id, PendingRequest { endpoint: crate::generated::ApplicationIntentEndpoint::DatasetStop, detail: PendingDetail::None });
+        }
+        assert!(model.next_live_catalog_page().is_none());
+        model.abandon_intent(1);
+        let first = model.next_live_catalog_page().unwrap();
+        assert_eq!(model.next_live_catalog_page(), Some(first.clone()));
+        model.live_catalog_page_submitted(first.clone());
+        assert!(model.next_live_catalog_page().is_none());
+        let mut last = None;
+        for offset in (0..256).step_by(16) {
+            let mut cursor = first.clone();
+            cursor.offset = offset;
+            let next = (offset < 240).then(|| {
+                let mut next = cursor.clone();
+                next.offset += 16;
+                next
+            });
+            let page = LiveCatalogPage {
+                cursor: cursor.clone(), next, key: None,
+                schema: ClassKeypointSchema {
+                    names: (offset..offset+16).map(|i| format!("joint-{i:03}{}", "x".repeat(247))).collect(),
+                    skeleton: vec![], horizontalflip: vec![], okssigmas: vec![],
+                },
+            };
+            if offset != 0 {
+                assert_eq!(model.next_live_catalog_page(), Some(cursor.clone()));
+                model.live_catalog_page_submitted(cursor);
+            }
+            assert!(model.live_catalog_rows.is_empty());
+            model.install_live_catalog_page(page.clone());
+            last = Some(page);
+        }
+        assert_eq!(model.live_catalog_rows[0].schema.names.len(), 256);
+        let page = last.unwrap();
+        let mut reconnect = super::super::test_support::bootstrap_snapshots();
+        for snapshot in &mut reconnect {
+            if let crate::generated::ApplicationSnapshot::Live(live) = snapshot {
+                *live = ready.clone();
+            }
+        }
+        model.install_bootstrap(crate::generated::SCHEMA_FINGERPRINT, reconnect).unwrap();
+        assert!(model.live_catalog_rows.is_empty());
+        assert_eq!(model.next_live_catalog_page(), Some(first.clone()));
+        model.live_catalog_page_submitted(first.clone());
+        // The outstanding receipt remains blocked on a server error. A new
+        // catalog or bootstrap owns a fresh cursor even if an old reply arrives.
+        assert!(model.next_live_catalog_page().is_none());
+        let mut later = ready.clone();
+        later.revision += 3;
+        later.lifecyclerevision = later.revision;
+        later.catalog.revision += 1;
+        let mut frame = crate::generated::LiveFrameCompleted::from(&later);
+        frame.revision += 1;
+        frame.completedframes = 15;
+        model.install_live_frame(frame.clone());
+        assert_eq!(model.live_snapshot.as_ref(), Some(&ready));
+        model.install_live_snapshot(later).unwrap();
+        model.install_live_catalog_page(page);
+        assert!(model.live_catalog_rows.is_empty());
+        assert_eq!(model.live_snapshot.as_ref().unwrap().revision, frame.revision);
+        assert_eq!(model.live_snapshot.as_ref().unwrap().completedframes, 15);
     }
 
     #[test]
@@ -1803,7 +1927,24 @@ impl ApplicationModel {
         &mut self,
         value: crate::generated::LiveSnapshot,
     ) -> Result<Observation, UiError> {
+        fn displayed_catalog(state: &crate::generated::LiveSnapshot) -> &crate::generated::LiveCatalogFact {
+            state.heldcatalog.as_ref().unwrap_or(&state.catalog)
+        }
+        let previous_catalog = self.live_snapshot.as_ref().map(|state| displayed_catalog(state).revision);
         let observation = merge_live_snapshot(&mut self.live_snapshot, value)?;
+        if let Some(catalog) = self.live_snapshot.as_ref().map(displayed_catalog)
+            && previous_catalog != Some(catalog.revision)
+        {
+            self.live_catalog_rows.clear();
+            self.live_catalog_partial = None;
+            self.live_catalog_requested = None;
+            self.live_catalog_cursor = (catalog.rows != 0).then_some(crate::generated::LiveCatalogCursor {
+                revision: catalog.revision, row: 0, offset: 0,
+            });
+        }
+        if let Some(frame) = self.waiting_live_frame.take() {
+            self.install_live_frame(frame);
+        }
         if observation != Observation::Stale {
             let state = self
                 .live_snapshot

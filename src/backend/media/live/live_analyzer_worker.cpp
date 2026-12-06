@@ -1,4 +1,5 @@
 #include "detail/live_analyzer_worker.h"
+#include "detail/live_decision_worker.h"
 #include "src/backend/ml/runtime/analysis_provider.h"
 #include "src/backend/ml/runtime/backend_factory.h"
 #include "src/common/system/execution_policy.h"
@@ -11,6 +12,7 @@
 #include <algorithm>
 #include <array>
 #include <cstdlib>
+#include "src/frameworks/gpu/image/image_failure.h"
 #include <iterator>
 #include <limits>
 #include <span>
@@ -69,6 +71,7 @@ struct AnalysisLane {
  DeviceFrameLease input;
  std::shared_ptr<AnalysisStorage> output;
  std::vector<std::shared_ptr<AnalysisStorage>> pool;
+ std::vector<std::shared_ptr<LiveAnalysisProduct>> raw_pool;
 };
 void observe_input(const DeviceFrameView& frame, runtime::AnalysisTerminal terminal, std::uint64_t generation, std::size_t pool_size, std::size_t output_bytes) noexcept {
  if (frame.capture.source != LiveSource::Screen) return;
@@ -154,9 +157,27 @@ bool LiveAnalyzerWorker::reject(std::uint64_t generation, std::string error) {
   replace_ = true;
  }
  cancelled.request_stop();
- work_.notify_one();
+ work_.notify_all();
  changed_();
  return true;
+}
+void LiveAnalyzerWorker::refuse(std::uint64_t generation,std::string detail) {
+ {
+  std::lock_guard lock(mutex_);
+  if (generation != generation_ || state_.error == detail) return;
+  state_.error=std::move(detail);
+ }
+ changed_();
+}
+void LiveAnalyzerWorker::configure_policy(std::shared_ptr<const LivePolicyRead> next) {
+ if (!next) throw std::invalid_argument("Live decision policy is absent");
+ {
+  std::lock_guard lock(mutex_);
+  if (policy_ == next || *policy_ == *next) return;
+  policy_ = std::move(next);
+  revisit_ = true;
+ }
+ work_.notify_all();
 }
 void LiveAnalyzerWorker::configure(bool enabled, LiveDisplaySettings display) {
  {
@@ -169,11 +190,17 @@ void LiveAnalyzerWorker::configure(bool enabled, LiveDisplaySettings display) {
    completed_ = {};
    pending_ = enabled && state_.phase != LiveModelPhase::Failed ? latest_ : nullptr;
   }
+  if (display.confidence != display_.confidence && display.confidence != policy_->inherited_confidence) {
+   auto next = std::make_shared<LivePolicyRead>(*policy_);
+   next->inherited_confidence = display.confidence;
+   policy_ = std::move(next);
+   revisit_ = true;
+  }
   enabled_ = enabled;
   display_ = display;
   ++display_revision_;
  }
- work_.notify_one();
+ work_.notify_all();
  changed_();
 }
 void LiveAnalyzerWorker::reset_input() {
@@ -199,7 +226,7 @@ void LiveAnalyzerWorker::offer(DeviceFrameLease frame) {
    });
   pending_ = std::move(frame);
  }
- work_.notify_one();
+ work_.notify_all();
 }
 LiveModelState LiveAnalyzerWorker::state() const {
  std::lock_guard lock(mutex_);
@@ -208,16 +235,18 @@ LiveModelState LiveAnalyzerWorker::state() const {
  if (result.phase == LiveModelPhase::Ready) result.generation = generation_;
  return result;
 }
-bool LiveAnalyzerWorker::display(std::uint64_t generation, bool publish) {
+bool LiveAnalyzerWorker::display(const LiveAnalyzedInput& input, bool publish) {
  std::lock_guard lock(mutex_);
- if (!generation) return !paired_;
- if (!enabled_ || generation_ != generation || state_.phase != LiveModelPhase::Ready) return false;
+ if (!input.generation) return !paired_;
+ if (input.display_revision != display_revision_ || (input.decisions && input.decisions->request != policy_)) return false;
+ if (!enabled_ || generation_ != input.generation || state_.phase != LiveModelPhase::Ready) return false;
  if (publish) paired_ = true;
  return true;
 }
 LiveAnalyzedInput LiveAnalyzerWorker::latest_completed() const {
  std::lock_guard lock(mutex_);
  auto input = completed_;
+ if (input.decisions && input.decisions->request != policy_) return {};
  input.display_revision = display_revision_;
  input.display = display_;
  return input;
@@ -241,6 +270,79 @@ void LiveAnalyzerWorker::stop() {
  release_.reset();
  replace_ = false;
  factory_ = {};
+}
+struct LiveAnalyzerWorker::DecisionQueue {
+ struct Initial {
+  LiveAnalyzedInput& frame;
+  runtime::AnalysisCatalog catalog;
+  std::stop_token cancel;
+  std::shared_ptr<const LivePolicyRead> policy;
+ };
+ Initial* initial{};
+ std::exception_ptr failure;
+};
+void LiveAnalyzerWorker::evaluate_decisions(DecisionQueue& queue, std::stop_token finish, const std::shared_ptr<LiveCudaReleaseStatus>& release) {
+ const auto& placement = config_.capture.execution->placement;
+ try {
+  gpu::ResourceOwnerCommandAuthority decision_commands(config_.resource_worker);
+  LivePhysicalCudaContext physical(decision_commands.binding(), device_, config_.device_api, release);
+  auto context = physical.scope();
+  if (!context) throw std::runtime_error("Live decision context unavailable");
+  common::system::ScopedExecutionPolicy placement_policy({placement.cpus, "live-decision", 0, placement.numa_node, -10, false});
+  LiveDecisionWorker evaluator(device_.device, *config_.capture.execution, release);
+  for (;;) {
+   DecisionQueue::Initial* initial;
+   LiveAnalyzedInput retained;
+   std::shared_ptr<const LivePolicyRead> policy;
+   {
+    std::unique_lock lock(mutex_);
+    work_.wait(lock, finish, [&] { return queue.initial || (revisit_ && completed_.source); });
+    if (finish.stop_requested()) return;
+    policy = policy_;
+    initial = queue.initial;
+    if (!initial) {
+     revisit_ = false;
+     retained = completed_;
+    }
+   }
+   auto& frame = initial ? initial->frame : retained;
+   std::string refusal;
+   try {
+    evaluator.Evaluate(frame,policy,initial ? initial->catalog : retained.decisions->policy->catalog,initial ? initial->cancel : finish);
+   } catch (const gpu::ImageStreamExecutionFailure&) { throw; }
+   catch (const gpu::CudaContextFailure&) { throw; }
+   catch (const gpu::CudaError& error) { if (error.shared_failure()) throw; refusal=error.what(); }
+   catch (const std::exception& error) { refusal=error.what(); }
+   {
+    std::lock_guard lock(mutex_);
+    if (frame.generation == generation_ && policy == policy_ && state_.phase == LiveModelPhase::Ready) state_.error=refusal;
+    if (initial) {
+     initial->frame.decision_failure=std::move(refusal);
+     initial->policy=std::move(policy);
+     queue.initial=nullptr;
+     work_.notify_all();
+    } else if (refusal.empty() && policy == policy_ && completed_.raw == retained.raw) {
+     completed_=std::move(retained);
+     ++display_revision_;
+    }
+   }
+   changed_();
+  }
+ } catch (...) {
+  auto error = std::current_exception();
+  try { std::rethrow_exception(error); }
+  catch (const gpu::CudaError& failure) { if (failure.shared_failure()) release->record(failure.status()); }
+  catch (const gpu::CudaContextFailure&) { release->record(cudaErrorUnknown); }
+  catch (const gpu::ImageStreamExecutionFailure&) { release->record(cudaErrorUnknown); }
+  catch (...) {}
+  {
+   std::lock_guard lock(mutex_);
+   queue.failure = error;
+   queue.initial = nullptr;
+  }
+  work_.notify_all();
+  changed_();
+ }
 }
 void LiveAnalyzerWorker::run(std::stop_token stop, const std::shared_ptr<LiveCudaReleaseStatus>& release) {
  if (stop.stop_requested() || release->status() != cudaSuccess) return;
@@ -268,6 +370,7 @@ void LiveAnalyzerWorker::run(std::stop_token stop, const std::shared_ptr<LiveCud
    return false;
   }
   lane->provider.reset();
+  lane->raw_pool.clear();
   lane->pool.clear();
   return true;
  };
@@ -278,6 +381,9 @@ void LiveAnalyzerWorker::run(std::stop_token stop, const std::shared_ptr<LiveCud
    physical_failure(status);
    return;
   }
+  const auto origin = std::make_shared<const LiveAnalysisOrigin>(device,*config_.capture.execution,release,config_.policies);
+  DecisionQueue decisions;
+  std::jthread decision_thread([&](std::stop_token finish) { evaluate_decisions(decisions, finish, release); });
   bool first_success = true;
   std::uint64_t installed{};
   for (;;) {
@@ -287,8 +393,9 @@ void LiveAnalyzerWorker::run(std::stop_token stop, const std::shared_ptr<LiveCud
    bool replace;
    {
     std::unique_lock lock(mutex_);
-    work_.wait(lock, stop, [&] { return replace_ || (pending_ && lane->provider); });
+    work_.wait(lock, stop, [&] { return decisions.failure || replace_ || (lane->provider && pending_) || release->status() != cudaSuccess; });
     if (stop.stop_requested() || release->status() != cudaSuccess) break;
+    if (decisions.failure) std::rethrow_exception(decisions.failure);
     replace = std::exchange(replace_, false);
     if (replace)
      factory = std::move(factory_);
@@ -322,17 +429,23 @@ void LiveAnalyzerWorker::run(std::stop_token stop, const std::shared_ptr<LiveCud
       physical_failure(static_cast<cudaError_t>(status));
       return;
      }
+     const auto catalog = lane->provider->catalog();
+     if (catalog.domain == data::catalog::ClassReferenceDomain::Foreground && !catalog.catalog)
+      throw std::invalid_argument("Live foreground model has no admitted catalog");
      {
       std::lock_guard lock(mutex_);
       if (!cancelled.stop_requested() && !replace_) {
        const auto capacity = lane->provider->capacity({0, 0, 1, 1});
        state_ = {LiveModelPhase::Ready, {}, capacity.mask_width != 0, capacity.joints != 0};
+       state_.catalog = catalog;
       }
      }
      changed_();
      continue;
     }
     auto& input = *lane->input;
+    for (auto& raw : lane->raw_pool)
+     if (raw.use_count() == 1 && raw->ready()) raw->Reset();
     auto available = std::ranges::find_if(lane->pool, [](const auto& p) { return p.use_count() == 1; });
     if (available == lane->pool.end()) {
      if (lane->pool.size() == std::size_t(config_.analysis_slots) + config_.composite_slots + config_.retained_analysis_slots) {
@@ -375,15 +488,59 @@ void LiveAnalyzerWorker::run(std::stop_token stop, const std::shared_ptr<LiveCud
      if (physical != runtime::kRuntimeSuccess) terminal = runtime::AnalysisTerminal::ExecutionFailure;
     }
     const auto ended = common::system::steady_clock_now_ns();
+    std::uint64_t decided{};
     bool cold = false, published = false;
     if (terminal == runtime::AnalysisTerminal::Completed) {
+     const auto current=[&]{ return generation_ == generation && !replace_ && !cancelled.stop_requested() && !stop.stop_requested(); };
+     {
+      std::lock_guard lock(mutex_);
+      if (performance_ && current()) performance_->inferred(started,ended);
+     }
      output.count.SetKnown(output.count.value(), output.value_capacity);
      cold = std::exchange(first_success, false);
+     LiveAnalyzedInput initial{lane->input,{lane->output,&output},generation};
+     initial.origin=origin;
+     try {
+     auto free_raw = std::ranges::find_if(lane->raw_pool,[](const auto& slot){ return slot.use_count() == 1; });
+     if (free_raw == lane->raw_pool.end()) {
+      lane->raw_pool.push_back(std::make_shared<LiveAnalysisProduct>(LiveAnalysisProduct::Storage::Pinned));
+      free_raw = std::prev(lane->raw_pool.end());
+     }
+     auto& raw = **free_raw;
+     raw.PrepareDevice(input.frame,input.width,input.height,std::span{&output,1},{initial.annotations,device});
+     gpu::ensure_cuda_ok(raw.EnqueueDeviceCopy(reinterpret_cast<std::uintptr_t>(lane->stream)),"read completed Live candidates");
+     if (!settle()) return;
+     raw.CompleteDeviceCopy();
+     initial.raw = *free_raw;
+     } catch (const std::bad_alloc&) { initial.decision_failure="Live compact decision storage is unavailable"; }
+     catch (const std::length_error& e) { initial.decision_failure=e.what(); }
+     catch (const gpu::CudaError& e) { if (e.status()!=cudaErrorMemoryAllocation) throw; initial.decision_failure=e.what(); }
+     if (!initial.raw) {
+      if (!settle()) return;
+      for (const auto& raw : lane->raw_pool) if (raw.use_count()==1) raw->SettleDeviceCopy();
+      refuse(generation,initial.decision_failure);
+     }
+     DecisionQueue::Initial decision_request{initial, lane->provider->catalog(), cancelled};
+     if (initial.raw) {
+      std::unique_lock lock(mutex_);
+      if (decisions.failure) std::rethrow_exception(decisions.failure);
+      decisions.initial = &decision_request;
+      work_.notify_all();
+      work_.wait(lock, [&] { return decisions.initial != &decision_request; });
+      if (decisions.failure) std::rethrow_exception(decisions.failure);
+     }
+     if (initial.decisions) {
+      decided = common::system::steady_clock_now_ns();
+      std::lock_guard lock(mutex_);
+      if (performance_ && current()) performance_->detected(input.produced_ns,decided);
+     }
+     if (!stop.stop_requested() && !cancelled.stop_requested() && config_.detection_completed) config_.detection_completed(initial);
      std::lock_guard lock(mutex_);
-     if (performance_ && generation_ == generation && !replace_ && !cancelled.stop_requested() && !stop.stop_requested()) performance_->detected(input.produced_ns, started, ended);
      const bool newer_pending = pending_ && pending_->frame.session == input.frame.session && pending_->frame.sequence > input.frame.sequence;
-     if (generation_ == generation && !replace_ && !cancelled.stop_requested() && !stop.stop_requested() && !(cold && newer_pending)) {
-      completed_ = {lane->input, {lane->output, &output}, generation};
+     if (initial.decisions && current() && !(cold && newer_pending)) {
+      completed_ = std::move(initial);
+      revisit_ |= policy_ != decision_request.policy;
+      if (revisit_) work_.notify_all();
       published = true;
      }
     }
@@ -394,8 +551,8 @@ void LiveAnalyzerWorker::run(std::stop_token stop, const std::shared_ptr<LiveCud
        input.frame.session, input.frame.sequence, generation, installed, std::to_underlying(terminal), physical, cold, published, started, ended);
      });
     common::logging::observe("live", spdlog::level::trace, [&](auto& log) {
-     log.trace(R"({{"event":"live.performance.detection","session":{},"frame":{},"produced_ns":{},"started_ns":{},"completed_ns":{},"terminal":{}}})", input.frame.session, input.frame.sequence,
-      input.produced_ns, started, ended, std::to_underlying(terminal));
+     log.trace(R"({{"event":"live.performance.detection","session":{},"frame":{},"produced_ns":{},"started_ns":{},"inference_completed_ns":{},"completed_ns":{},"terminal":{}}})", input.frame.session, input.frame.sequence,
+      input.produced_ns, started, ended, decided, std::to_underlying(terminal));
     });
     observe_input(input, terminal, generation, lane->pool.size(), lane->output->capacity);
     if (physical != runtime::kRuntimeSuccess) {
@@ -411,24 +568,37 @@ void LiveAnalyzerWorker::run(std::stop_token stop, const std::shared_ptr<LiveCud
     changed_();
    } catch (...) {
     auto error = std::current_exception();
+    bool refused=false;
     try {
      std::rethrow_exception(error);
-    } catch (const gpu::CudaError& failure) {
+    } catch (const std::bad_alloc&) { refused=true; }
+    catch (const gpu::CudaError& failure) {
+     refused=failure.status()==cudaErrorMemoryAllocation;
      if (failure.shared_failure()) {
       physical_failure(failure.status());
       return;
      }
     } catch (const runtime::CudaOperationError& failure) {
      const auto status = static_cast<cudaError_t>(failure.status());
-     if (status != cudaErrorMemoryAllocation) {
+     refused=status==cudaErrorMemoryAllocation;
+     if (!refused) {
       physical_failure(status);
       return;
      }
+    } catch (const gpu::ImageStreamExecutionFailure&) {
+     physical_failure(cudaErrorUnknown);
+     return;
     } catch (const gpu::CudaContextFailure&) {
      physical_failure(cudaErrorUnknown);
      return;
     } catch (...) {}
     if (!settle()) return;
+    if (refused && !replace) {
+     refuse(generation,std::string(common::types::exception_message(error,"Live analysis capacity unavailable","Live allocation refused")));
+     lane->output.reset();
+     lane->input.reset();
+     continue;
+    }
     bool retire = false;
     {
      std::lock_guard lock(mutex_);
@@ -455,6 +625,7 @@ void LiveAnalyzerWorker::run(std::stop_token stop, const std::shared_ptr<LiveCud
   }
   changed_();
  }
+ if (release->status() != cudaSuccess) { physical_failure(release->status()); return; }
  if (!settle() || !retire_provider()) return;
  if (lane->stream) {
   const auto status = cudaStreamDestroy(lane->stream);

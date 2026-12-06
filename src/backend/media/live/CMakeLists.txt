@@ -6,9 +6,11 @@ mmltk_configure_component(mmltk_backend_media_live PUBLIC_DECLARATIONS)
 
 mmltk_register_public_headers(mmltk_backend_media_live
     BASE_DIRS ${CMAKE_SOURCE_DIR}
-    FILES live_capture.h live_frame_id.h live_types.h live_analysis_product.h manual_overlay_document.h live_session_controller.h)
+    FILES live_held_renderer.h live_skeleton_drawing.h live_decision.h live_capture.h live_frame_id.h live_types.h live_analysis_product.h manual_overlay_document.h live_session_controller.h)
 mmltk_register_ordinary_sources(
     mmltk_backend_media_live
+    live_held_renderer.cpp
+    live_detection_policy.cpp
     live_capture.cpp
     live_types.cpp
     live_analysis_product.cpp
@@ -18,10 +20,12 @@ mmltk_register_ordinary_sources(
     live_raw_frame_cache.cpp
 )
 mmltk_register_retained_module_importers(mmltk_backend_media_live
-    live_device_types.cpp screen_frame_transfer.cpp live_analyzer_worker.cpp live_compositor.cpp live_manual_overlay_worker.cpp live_processing.cpp live_session_controller.cpp live_video_ingress.cpp)
+    live_instance_drawing.cpp live_skeleton_drawing.cpp live_decision_worker.cpp live_device_types.cpp screen_frame_transfer.cpp live_analyzer_worker.cpp live_compositor.cpp live_manual_overlay_worker.cpp live_processing.cpp live_session_controller.cpp live_video_ingress.cpp)
 mmltk_register_private_headers(
     mmltk_backend_media_live
     ../screen_egl.h
+    detail/live_instance_drawing.h
+    detail/live_decision_worker.h
     detail/live_analyzer_worker.h
     detail/live_performance.h
     detail/analysis_frame.h
@@ -42,6 +46,7 @@ mmltk_register_private_headers(
 target_include_directories(mmltk_backend_media_live PRIVATE ${CMAKE_CURRENT_SOURCE_DIR})
 target_link_libraries(mmltk_backend_media_live
     PUBLIC mmltk::backend::media::declarations
+        mmltk::backend::imaging::raster
         mmltk::backend::imaging::annotation
         mmltk::backend::imaging::primitives
         mmltk::backend::media::capture
@@ -52,7 +57,6 @@ target_link_libraries(mmltk_backend_media_live
         CUDA::cudart
         mmltk::backend::media::video
         Threads::Threads
-        mmltk::backend::imaging::raster
         mmltk::common::logging
         mmltk::common::system
         mmltk::common::types

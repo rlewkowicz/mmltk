@@ -182,6 +182,7 @@ impl App {
         }
         self.workspace.bootstrap_components(&self.model);
         self.refresh_live_devices();
+        self.read_live_catalog();
         self.reconcile_explore_viewport();
         self.reconcile_presentation(true);
     }
@@ -252,6 +253,7 @@ impl App {
             self.settle_presentation_select(reply.correlation, decoded.is_ok());
         }
         let _ = self.model.reduce_reply(reply.correlation, decoded);
+        self.read_live_catalog();
         self.workspace.sync_workflows(&mut self.model);
         let installed_settings = self
             .model
@@ -306,7 +308,9 @@ impl App {
         );
         let reconcile_explore = system == crate::generated::ApplicationSystem::Explore;
         let explore_failed = Self::explore_event_failed(&event.event);
+        let live_lifecycle = matches!(&event.event, crate::generated::ApplicationEvent::LiveLiveChanged(_) | crate::generated::ApplicationEvent::LiveLiveFailed(_));
         let _ = self.model.reduce_event(event.event);
+        if live_lifecycle { self.read_live_catalog(); }
         self.workspace.sync_workflows(&mut self.model);
         if install_component_snapshots {
             self.workspace.install_authoritative_components(&self.model);
@@ -344,6 +348,16 @@ impl App {
             }
         }
         self.reconcile_presentation(false);
+    }
+
+    fn read_live_catalog(&mut self) {
+        let endpoint = ApplicationIntentEndpoint::LiveReadCatalog;
+        if !self.model.has_pending(endpoint)
+            && let Some(page) = self.model.next_live_catalog_page()
+            && self.submit_intent(endpoint, |id| crate::generated::encode_live_ReadCatalog(id, page.clone()))
+        {
+            self.model.live_catalog_page_submitted(page);
+        }
     }
 
     pub(super) fn submit_intent(

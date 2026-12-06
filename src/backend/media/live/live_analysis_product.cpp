@@ -1,4 +1,5 @@
 #include "live_analysis_product.h"
+#include "detail/analysis_frame.h"
 #include "src/frameworks/gpu/memory/pinned_host_buffer.h"
 #include <algorithm>
 #include "src/backend/imaging/raster/mask_logits.h"
@@ -147,7 +148,13 @@ struct LiveAnalysisProduct::Impl final {
 };
 LiveAnalysisProduct::LiveAnalysisProduct(Storage storage, Allocate allocation) : impl_(std::make_unique<Impl>(storage, allocation)) {}
 LiveAnalysisProduct::~LiveAnalysisProduct() = default;
+void LiveAnalysisProduct::BindAnalysis(std::shared_ptr<const LiveAnalyzedInput> input) {
+ input_ = std::move(input);
+ decisions_ = input_ ? input_->decisions : nullptr;
+}
 void LiveAnalysisProduct::Reset(LiveFrameId frame) noexcept {
+ input_.reset();
+ decisions_.reset();
  impl_->frame = frame;
  impl_->ready = frame.valid();
  impl_->analyzed = false;
@@ -196,6 +203,8 @@ void LiveAnalysisProduct::PrepareDevice(LiveFrameId frame, std::uint32_t width, 
       destination.view.[:target:] = {plane, mask_storage};
      }
     } else {
+     if constexpr (head == runtime::AnalysisPlaneHead::Proposals)
+      if (!annotation.proposals_available) return;
      if constexpr (head == runtime::AnalysisPlaneHead::Keypoints)
       if (!annotation.keypoints_available) return;
      impl_->plane(plane, destination.view.[:target:], capacity);
@@ -282,6 +291,8 @@ void LiveAnalysisProduct::CopyFrom(const LiveAnalysisProduct& source) {
  impl_->building.clear();
  impl_->plans.clear();
  impl_->prepared = impl_->submitted = false;
+ input_ = source.input_;
+ decisions_ = source.decisions_;
  impl_->frame = source.frame();
  impl_->ready = true;
  impl_->pages = std::move(replacement);

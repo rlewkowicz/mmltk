@@ -10,6 +10,8 @@
 #include <span>
 #include <cuda_runtime_api.h>
 namespace mmltk::backend::media::live {
+struct LiveFrameDecisions;
+struct LiveAnalyzedInput;
 // Completed host projection of one region. Spans are borrowed from the owning
 // product, retain canonical joint values, and contain only the initialized prefix.
 struct LiveMaskRead {
@@ -38,6 +40,7 @@ struct LiveAnalysisRegion final {
  std::uint32_t keypoint_capacity = 0;
  bool masks_available = false, keypoints_available = false;
  std::span<const std::array<float, 4>> boxes_xyxy{};
+ std::span<const std::array<float, 4>> proposals_xyxy{};
  std::span<const std::int32_t> class_references{};
  std::span<const float> confidences{};
  std::span<const std::array<std::uint8_t, 3>> colors_rgb{};
@@ -64,6 +67,9 @@ public:
  // Failure/Stop may discard a product after the same stream has settled.
  void SettleDeviceCopy() noexcept;
  void CopyFrom(const LiveAnalysisProduct&);
+ void BindAnalysis(std::shared_ptr<const LiveAnalyzedInput>);
+ [[nodiscard]] const std::shared_ptr<const LiveAnalyzedInput>& retained_input() const noexcept { return input_; }
+ [[nodiscard]] const std::shared_ptr<const LiveFrameDecisions>& decisions() const noexcept { return decisions_; }
  [[nodiscard]] LiveFrameId frame() const noexcept;
  [[nodiscard]] bool ready() const noexcept;
  [[nodiscard]] bool analyzed() const noexcept;
@@ -71,6 +77,8 @@ public:
  [[nodiscard]] std::size_t capacity_bytes() const noexcept;
 
 private:
+ std::shared_ptr<const LiveAnalyzedInput> input_;
+ std::shared_ptr<const LiveFrameDecisions> decisions_;
  struct Impl;
  std::unique_ptr<Impl> impl_;
 };

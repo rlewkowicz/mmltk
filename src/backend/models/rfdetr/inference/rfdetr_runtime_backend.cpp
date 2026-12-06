@@ -412,7 +412,7 @@ runtime::RuntimeSubmission RfdetrRuntimeBackend::Run(
      if (const auto resolved = roles.index<Role>()) tensor = bound_call.outputs->tensors[*resolved].narrow(0, static_cast<std::int64_t>(index), 1);
     });
     tensors.keypoints_per_class = bound_owner.state_->output_contract.keypoints_per_class;
-    auto selected = select_output_batch_fixed_size(tensors, region.height, region.width, static_cast<std::int64_t>(limit), bound_call.include_masks, bound_owner.state_->postprocess.get());
+    auto selected = select_output_batch_fixed_size(tensors, region.height, region.width, static_cast<std::int64_t>(limit), bound_call.include_masks, bound_owner.state_->postprocess.get(), annotation.proposals_xyxy.address != 0);
     deliver_analysis_output(selected, *bound_owner.state_->layout, annotation, bound_stream, *bound_call.outputs->counts, index, defer_masks, bound_call.confidence_threshold);
     if (defer_masks) {
      RfdetrOutputSelection destination{

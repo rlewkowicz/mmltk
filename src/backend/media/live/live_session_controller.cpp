@@ -36,6 +36,12 @@ void LiveMediaDataPlane::Impl::set_rate_cap(capture::SourceRate rate) {
  }
  wake_condition_.notify_all();
 }
+void LiveMediaDataPlane::refresh_output() { impl_->refresh_output(); }
+void LiveMediaDataPlane::Impl::refresh_output() {
+ std::lock_guard lock(lifecycle_);
+ if (phase_ == PhysicalPhase::Running && published_processing_) published_processing_->signal->notify(true);
+}
+void LiveMediaDataPlane::configure_policy(std::shared_ptr<const LivePolicyRead> policy) { impl_->configure_policy(std::move(policy)); }
 void LiveMediaDataPlane::configure_model(bool enabled, LiveDisplaySettings display) { impl_->configure_model(enabled, display); }
 bool LiveMediaDataPlane::reject_model(std::uint64_t generation, std::string error) { return impl_->reject_model(generation, std::move(error)); }
 void LiveMediaDataPlane::replace_provider(LiveAnalysisProviderFactory factory) { impl_->replace_provider(std::move(factory)); }
@@ -57,7 +63,7 @@ LiveDataPlaneConfig LiveMediaDataPlane::Impl::Validate(LiveDataPlaneConfig confi
  if (!config.preferred_crop.valid()) throw std::invalid_argument("Live capture crop dimensions must be positive");
  if (config.source == LiveSource::Screen && !config.output_capacity.valid()) throw std::invalid_argument("Live Screen requires a receiver capacity");
  if (config.source == LiveSource::VideoDevice && !config.output_capacity.valid()) config.output_capacity = {config.capture.width, config.capture.height};
- if (!config.resource_worker.valid() || config.capture.cuda_device_index < 0 || config.ingress_slots == 0U || config.raw_history_slots == 0U || config.analysis_slots == 0U ||
+ if (!config.policies || !config.resource_worker.valid() || config.capture.cuda_device_index < 0 || config.ingress_slots == 0U || config.raw_history_slots == 0U || config.analysis_slots == 0U ||
      config.composite_slots == 0U || config.manual_overlay_slots == 0U || config.maximum_manual_instances == 0U || !config.manual_overlay_uploads.valid())
   throw std::invalid_argument("Live data plane requires a worker, device, and fixed storage");
  if (!config.capture.execution)

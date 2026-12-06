@@ -19,7 +19,7 @@ namespace {
 // Occupied source allocations can belong to completed compositor slots, the
 // historical cache, an active or waiting result, and an explicit readback.
 std::uint32_t ingress_capacity(const LiveDataPlaneConfig& config, bool preview) {
- const auto total = std::uint64_t(config.ingress_slots) + config.composite_slots + (preview ? 1 : std::uint64_t(config.raw_history_slots) + 3);
+ const auto total = std::uint64_t(config.ingress_slots) + config.composite_slots + (preview ? 1 : std::uint64_t(config.raw_history_slots) + config.retained_analysis_slots + 4);
  if (total > UINT32_MAX) throw std::invalid_argument("Live ingress capacity exceeds its slot range");
  return static_cast<std::uint32_t>(total);
 }
@@ -60,20 +60,25 @@ void LiveMediaDataPlane::Impl::Processing::compose(std::stop_token stop) {
   if (!primary || !delegated) throw std::runtime_error("Live composition worker lacks command authority");
   while (!stop.stop_requested()) {
    DeviceFrameLease raw;
+   bool refresh;
    {
     std::unique_lock lock(signal->mutex);
     signal->work.wait(lock, stop, [this] { return signal->dirty; });
     if (stop.stop_requested()) break;
     signal->dirty = false;
+    refresh=std::exchange(signal->refresh,false);
     raw = latest;
    }
+   if (refresh) compositor.invalidate_submission();
    static_cast<void>(compositor.drain_completions());
    if (manual_overlay) static_cast<void>(manual_overlay->render_pending());
    auto input = preview ? LiveAnalyzedInput{} : owner.analyzer_.latest_completed();
-   if (!input.source || !owner.analyzer_.display(input.generation)) {
-    if (!raw || (!preview && !owner.analyzer_.display(0))) continue;
+   if (!input.source || !owner.analyzer_.display(input)) {
+    if (!raw || (!preview && !owner.analyzer_.display({}))) continue;
     input.source = std::move(raw);
     input.annotations.reset();
+    input.raw.reset();
+    input.decisions.reset();
     input.generation = 0;
    }
    static_cast<void>(compositor.process(std::move(input)));

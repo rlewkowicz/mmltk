@@ -61,11 +61,14 @@ public:
   upload_.add(elapsed(received, ready));
   capture_rate_.add(ready);
  }
- void detected(std::uint64_t produced, std::uint64_t started, std::uint64_t finished) {
+ void inferred(std::uint64_t started, std::uint64_t finished) {
   std::lock_guard lock(mutex_);
   inference_.add(elapsed(started, finished));
-  total_.add(elapsed(produced, finished));
-  detection_rate_.add(finished);
+ }
+ void detected(std::uint64_t produced,std::uint64_t decision_ready) {
+  std::lock_guard lock(mutex_);
+  total_.add(elapsed(produced, decision_ready));
+  detection_rate_.add(decision_ready);
  }
  void capture_dropped(std::uint64_t count) {
   std::lock_guard lock(mutex_);

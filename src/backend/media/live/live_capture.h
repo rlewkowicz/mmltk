@@ -1,5 +1,6 @@
 #pragma once
 #include "live_display_settings.h"
+#include "src/backend/ml/runtime/analysis_storage.h"
 #include "live_capture_geometry.h"
 #include "src/backend/media/capture/source_rate.h"
 #include "src/backend/imaging/visual_geometry.h"
@@ -27,6 +28,7 @@ struct LiveModelState {
  bool has_masks{}, has_keypoints{};
  std::uint64_t generation{};
  LivePerformance performance{};
+ ml::runtime::AnalysisCatalog catalog{};
  bool operator==(const LiveModelState&) const = default;
 };
 enum class LiveCaptureMode : std::uint8_t { Selecting, Editing, Processing, WaitingForSource, Failed };

@@ -410,6 +410,13 @@ contracts::ProviderPreferences SettingsSystem::provider_preferences() const {
    if (const auto family = contracts::provider_gpu_family_from_index(index)) result.families.push_back(*family);
  return result;
 }
+bool SettingsSystem::PublishForLiveSettings(std::uint64_t version,const backend::media::live::LiveDisplaySettings& display,bool enabled,std::function_ref<void()> publish) const {
+ std::lock_guard lock(mutex_);
+ const auto& live=state_.settings_state.workflows.live;
+ if (version != state_.live_policy_version || display != live.display || enabled != live.enable_model) return false;
+ publish();
+ return true;
+}
 LivePolicyCandidate SettingsSystem::live_policy_candidate() const {
  std::scoped_lock lock(mutex_);
  if (!loaded_) throw contracts::UnavailableError("settings are not loaded");
@@ -417,6 +424,15 @@ LivePolicyCandidate SettingsSystem::live_policy_candidate() const {
  return {state_.live_policy_version, live.display.confidence, live.policy};
 }
 LivePolicyCandidate SettingsSystem::CommitLivePolicy(const std::uint64_t version, const backend::media::live::LivePolicyMutation& edit) {
+ auto candidate = live_policy_candidate();
+ if (candidate.version != version) throw contracts::BusyError("Live policy edit is stale");
+ const bool valid = contracts::apply_live_policy_edit(candidate.policy, edit);
+ return PersistLivePolicy(candidate, valid);
+}
+LivePolicyCandidate SettingsSystem::PublishLivePolicy(const LivePolicyCandidate& policy) {
+ return PersistLivePolicy(policy, true);
+}
+LivePolicyCandidate SettingsSystem::PersistLivePolicy(const LivePolicyCandidate& next, bool valid) {
  constexpr auto pending_conflict = "a different Live policy or model is pending persistence";
  services::SettingsMutationResult result;
  LivePolicyCandidate accepted;
@@ -427,7 +443,7 @@ LivePolicyCandidate SettingsSystem::CommitLivePolicy(const std::uint64_t version
   {
    std::scoped_lock lock(mutex_);
    if (!loaded_) throw contracts::UnavailableError("settings are not loaded");
-   if (version != state_.live_policy_version) throw contracts::BusyError("Live policy edit is stale");
+   if (next.version != state_.live_policy_version) throw contracts::BusyError("Live policy edit is stale");
    const auto& installed = state_.settings_state;
    if (retryable_ && !same_live_model(retry_snapshot_, installed)) throw contracts::BusyError(pending_conflict);
    candidate = retryable_ ? retry_snapshot_ : installed;
@@ -435,7 +451,7 @@ LivePolicyCandidate SettingsSystem::CommitLivePolicy(const std::uint64_t version
    if (retryable_ && candidate.workflows.live.policy != installed.workflows.live.policy)
     pending_policy = std::exchange(candidate.workflows.live.policy, installed.workflows.live.policy);
   }
-  const bool valid = contracts::apply_live_policy_edit(candidate.workflows.live.policy, edit);
+  candidate.workflows.live.policy = next.policy;
   if (pending_policy && (!valid || *pending_policy != candidate.workflows.live.policy)) throw contracts::BusyError(pending_conflict);
   if (!valid || !contracts::gui_settings_valid(candidate)) throw contracts::InvalidIntentError("Live policy edit is invalid or exceeds its budget");
   result = persist(std::move(candidate));

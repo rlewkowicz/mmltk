@@ -212,6 +212,11 @@ struct PolylineRgbaPitchedLaunch {
  cudaStream_t stream = nullptr;
  IntRect clip{0, 0, 2147483647, 2147483647};
 };
+struct ExcludedRects {
+ const std::uint32_t* xywh = nullptr;
+ std::uint32_t count{};
+ [[nodiscard]] constexpr bool valid() const noexcept { return !count || xywh; }
+};
 struct PointsRgbaPitchedLaunch {
  MutableSurfaceU8 overlay;
  PointBuffer points;
@@ -219,6 +224,7 @@ struct PointsRgbaPitchedLaunch {
  RgbaColorU8 color;
  cudaStream_t stream = nullptr;
  IntRect clip{0, 0, 2147483647, 2147483647};
+ ExcludedRects excluded{};
 };
 struct SkeletonRgbaPitchedLaunch {
  MutableSurfaceU8 overlay;
@@ -228,6 +234,7 @@ struct SkeletonRgbaPitchedLaunch {
  int thickness = 1;
  cudaStream_t stream = nullptr;
  IntRect clip{0, 0, 2147483647, 2147483647};
+ ExcludedRects excluded{};
 };
 }  // namespace draw_launch
 #define MMLTK_RASTER_CUDA_LAUNCHER(name, type) [[nodiscard]] cudaError_t name(const draw_launch::type& launch) noexcept;

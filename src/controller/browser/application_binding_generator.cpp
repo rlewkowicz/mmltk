@@ -3,6 +3,7 @@
 #include "src/backend/media/live/live_detection_policy.h"
 #include "src/backend/models/rfdetr/contract/training_metrics.h"
 #include "src/controller/contracts/application_systems.h"
+#include "src/controller/subsystems/live/live_system.h"
 #include "src/controller/contracts/workflow_output.h"
 #include "src/controller/contracts/workspace_input.h"
 #include "src/controller/browser/application_outer_routing_emitter.h"
@@ -509,6 +510,15 @@ private:
     ++output_field_count;
    });
    output_ << "}\n";
+   if constexpr (std::same_as<Type, decltype(mmltk::controller::LiveCatalogPage::schema)>) {
+    symbols_.Reserve("impl " + name, "append_page", NativeSource<Type>() + " paged catalog columns");
+    output_ << "impl " << name << " { pub fn append_page(&mut self, page: Self) {\n";
+    VisitRustFields<Type>([&]<class Field, class>(const auto&, const std::string& member) {
+     static_assert(schema::Sequence<Field>::value, "paged schema columns must be sequences");
+     output_ << "self." << member << ".extend(page." << member << ");\n";
+    });
+    output_ << "} }\n";
+   }
    if constexpr (reflect::fixed_text_annotation_count<Type>() == 1U) {
     constexpr auto policy = reflect::fixed_text_policy_of<Type>();
     output_ << "impl TryFrom<&str> for " << name << " { type Error = String; fn try_from(value: &str) -> Result<Self, Self::Error> {\n"

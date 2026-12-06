@@ -27,13 +27,14 @@ struct PostprocessCore {
  torch::Tensor physical_labels;
  torch::Tensor keypoint_counts;
  torch::Tensor counts;
+ torch::Tensor proposals;
 };
 torch::Tensor fixed_box_scale(const torch::Tensor& boxes, const int64_t height, const int64_t width, PostprocessLane* lane) {
  if (lane) return lane->BoxScale(boxes, height, width);
  thread_local detail::FixedBoxScale cache;
  return cache.Resolve(boxes, height, width);
 }
-PostprocessCore postprocess_core(const OutputTensors& outputs, int64_t target_height, int64_t target_width, int64_t num_select, PostprocessLane* lane) {
+PostprocessCore postprocess_core(const OutputTensors& outputs, int64_t target_height, int64_t target_width, int64_t num_select, PostprocessLane* lane, bool retain_proposals) {
  mmltk::common::logging::ScopedProfile profile_rfdetr_native_postprocess_total{"rfdetr.native.postprocess.total"};
  const auto out_logits = (lane ? lane->ValidateLogits(outputs.pred_logits) : outputs.pred_logits).to(torch::kFloat32);
  const auto out_bbox = outputs.pred_boxes.to(torch::kFloat32);
@@ -85,7 +86,9 @@ PostprocessCore postprocess_core(const OutputTensors& outputs, int64_t target_he
  }
  {
   mmltk::common::logging::ScopedProfile profile_rfdetr_native_postprocess_scale_boxes{"rfdetr.native.postprocess.scale_boxes"};
-  core.boxes = core.boxes.clamp(0, 1) * fixed_box_scale(core.boxes, target_height, target_width, lane);
+  const auto scale = fixed_box_scale(core.boxes, target_height, target_width, lane);
+  if (retain_proposals) core.proposals = core.boxes * scale;
+  core.boxes = core.boxes.clamp(0, 1) * scale;
  }
  return core;
 }
@@ -179,9 +182,9 @@ torch::Tensor PostprocessLane::References(const torch::Tensor& indices) const {
  return references_.index_select(0, indices.flatten()).view(indices.sizes());
 }
 torch::Tensor PostprocessLane::BoxScale(const torch::Tensor& boxes, int64_t height, int64_t width) { return box_scale_.Resolve(boxes, height, width); }
-PostprocessedSelection select_output_batch_fixed_size(const OutputTensors& outputs, int64_t height, int64_t width, int64_t count, bool require_masks, PostprocessLane* lane) {
+PostprocessedSelection select_output_batch_fixed_size(const OutputTensors& outputs, int64_t height, int64_t width, int64_t count, bool require_masks, PostprocessLane* lane, bool retain_proposals) {
  if (require_masks && !outputs.pred_masks) throw std::runtime_error("RF-DETR requested masks are absent");
- auto core = postprocess_core(outputs, height, width, count, lane);
+ auto core = postprocess_core(outputs, height, width, count, lane, retain_proposals);
  if (outputs.pred_masks &&
      (outputs.pred_masks->dim() != 4 || outputs.pred_masks->size(0) != outputs.pred_logits.size(0) || outputs.pred_masks->size(1) != outputs.pred_logits.size(1) || outputs.pred_masks->size(2) <= 0 ||
       outputs.pred_masks->size(3) <= 0 || !outputs.pred_masks->is_floating_point() || outputs.pred_masks->device() != outputs.pred_logits.device()))
@@ -190,7 +193,7 @@ PostprocessedSelection select_output_batch_fixed_size(const OutputTensors& outpu
  auto keypoints = postprocess_keypoints(outputs, core, height, width, lane);
  return {
   std::move(core.scores), std::move(core.labels), std::move(core.boxes), std::move(core.query_indices), outputs.pred_masks, std::move(core.counts), std::move(keypoints),
-  std::move(core.keypoint_counts)
+  std::move(core.keypoint_counts), std::move(core.proposals)
  };
 }
 SelectedMaskCapacity SelectedMaskWorkspace::RetainedCapacity(std::size_t host_bytes) const {

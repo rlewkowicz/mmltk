@@ -70,6 +70,25 @@ TEST_CASE("validation adds completed layers once with unchanged alpha and ordina
  CHECK(draw(false, true) == std::array<std::uint8_t, 16>{70, 80, 90, 96, 70, 80, 90, 96, 0, 0, 0, 0, 70, 80, 90, 96});
  input.count = 0;
  CHECK(draw(false, true) == std::array<std::uint8_t, 16>{});
+ SECTION("Crossing skeleton strokes and joint discs preserve excluded pixels") {
+  struct Drawing {
+   std::array<std::uint8_t, 16*8*4> pixels{};
+   int points[4]{4,4,12,4};
+   std::uint32_t edge[2]{0,1}, area[4]{3,0,5,8};
+  } drawing;
+  auto device = mmltk::testsupport::allocate_cuda_test_object<Drawing>();
+  REQUIRE(cudaMemcpyAsync(device.get(),&drawing,sizeof(drawing),cudaMemcpyHostToDevice,stream.get()) == cudaSuccess);
+  const raster::MutableBytes target{reinterpret_cast<std::uint8_t*>(device.get()),64,16,8};
+  const raster::PointBuffer points{device->points,2};
+  const raster::ExcludedRects excluded{device->area,1};
+  REQUIRE(raster::raster_points_rgba({.overlay=target,.points=points,.radius=3,.color={1,2,3,255},.stream={stream.get()},.excluded=excluded}) == cudaSuccess);
+  REQUIRE(raster::raster_skeleton_rgba({.overlay=target,.points=points,.edges={device->edge,1},.color={1,2,3},.thickness=2,.stream={stream.get()},.excluded=excluded}) == cudaSuccess);
+  REQUIRE(cudaMemcpyAsync(&drawing,device.get(),sizeof(drawing),cudaMemcpyDeviceToHost,stream.get()) == cudaSuccess);
+  REQUIRE(cudaStreamSynchronize(stream.get()) == cudaSuccess);
+  for (int y=0; y<8; ++y)
+   for (int x=3; x<8; ++x) CHECK(drawing.pixels[(y*16+x)*4+3] == 0);
+  CHECK(drawing.pixels[(4*16+10)*4+3] == 255);
+ }
  SECTION("4K boxes and compact masks admit the static capacity with an empty device count") {
   constexpr int width = 3840, height = 2160, candidates = 259;
   using Pixels = std::array<std::uint8_t, std::size_t(width) * height * 4>;
