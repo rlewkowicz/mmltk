@@ -9,6 +9,8 @@
 #include <sched.h>
 #include <signal.h>
 #include <sys/inotify.h>
+#include <sys/stat.h>
+#include "src/backend/data/compiler/directory_assets.h"
 #include <sys/timerfd.h>
 #include <sys/types.h>
 #include <sys/socket.h>
@@ -49,6 +51,9 @@
 #include <cuda.h>
 #include <catch2/catch_test_macros.hpp>
 #include "src/test_support/filesystem_test_utils.hpp"
+#include "src/test_support/image_test_utils.hpp"
+#include "src/backend/data/compiled/compiled_dataset.h"
+#include "src/backend/imaging/resample/image_resize.h"
 #include "src/test_support/linux_process_test_utils.hpp"
 #include "src/acceptance/tests/workflow_wayland_inputs.h"
 #include "src/backend/data/compiled/compiled_file_utils.h"
@@ -665,6 +670,7 @@ WaylandSession::WaylandSession(std::shared_ptr<PreparedWaylandInputs> inputs, co
    monitor_.sequence_marker = true;
    monitor_.marker_size = 8;
   }
+  monitor_.review_pattern = profile_ == "live-screen-masks";
   options.pattern = monitor_;
   try {
    screen_ = std::make_unique<fixture::ScreenCaptureFixture>(std::move(options));
@@ -720,6 +726,17 @@ void WaylandSession::ConsumeRecords(const bool final) {
    REQUIRE(profile_ == "workflows-oom");
    graphics_recovery_visible_ = true;
   }
+  if (event == "integration.live.segment") {
+   const auto origin = record.value("detail", "");
+   REQUIRE((origin == "kept" || origin == "reviewed"));
+   auto root = std::filesystem::path(record.at("control").template get<std::string>());
+   if (root.is_relative()) root = working.path() / root;
+   const auto ordinal = static_cast<std::uint32_t>(scalar(record, "c"));
+   const auto segment = scalar(record, "d");
+   REQUIRE(ordinal != 0);
+   REQUIRE(segment != 0);
+   REQUIRE(live_samples_.emplace(origin, PublishedSample{std::move(root), ordinal, segment}).second);
+  }
   if (event == "integration.workflow.completed") workflow_steps_.insert(record.value("detail", ""));
   if (event == "integration.workflow.pixels") workflow_pixels_.insert(record.value("detail", ""));
   report_consumed_record(record, "firefox");
@@ -733,17 +750,137 @@ void WaylandSession::ConsumeRecords(const bool final) {
   native.join_gallery_publication(generation, evidence.slots);
  }
 }
-int WaylandSession::PollEvents(std::array<pollfd, 5U>& events) const {
+void WaylandSession::ArmSampleWriter() {
+ const auto& sample=live_samples_.at("kept");
+ const auto staging=sample.root.parent_path()/("."+sample.root.filename().string());
+ REQUIRE(std::filesystem::is_regular_file(sample.root/"categories.json"));
+ REQUIRE(std::filesystem::is_directory(staging));
+ REQUIRE(sample_fifo_.empty());
+ // The next ordinal cannot join the published prefix until its staged labels
+ // are durable. A FIFO blocks the actual writer open until the UI sees pressure.
+ auto gate=backend::data::directory::asset_path(staging,sample.ordinal,backend::data::directory::Asset::Annotation);
+ REQUIRE(::mkfifo(gate.c_str(),S_IRUSR|S_IWUSR)==0);
+ sample_fifo_=std::move(gate);
+}
+void WaylandSession::ReleaseSampleWriter() noexcept {
+ if(!sample_fifo_.empty() && sample_reader_.get()<0)
+  sample_reader_.reset(::open(sample_fifo_.c_str(),O_RDWR|O_NONBLOCK|O_CLOEXEC));
+}
+int WaylandSession::PollEvents(std::array<pollfd, 6U>& events) const {
  events = {{
   {.fd = process_->pidfd(), .events = POLLIN, .revents = 0},
   {.fd = notifications_->descriptor(), .events = POLLIN, .revents = 0},
   {.fd = process_->control_fd(), .events = POLLIN, .revents = 0},
   {.fd = deadline.get(), .events = POLLIN, .revents = 0},
   {.fd = screen_ ? screen_->measurement_fd() : -1, .events = POLLIN, .revents = 0},
+  {.fd = sample_reader_.get(), .events = POLLIN, .revents = 0},
  }};
  // CLEANUP-IGNORE: Wayland waits on its own artifact and control descriptors and returns status; subprocess capture has different failure policy.
  const int ready = mmltk::common::io::poll_descriptors(events);
+ if (ready>0 && (events[5].revents&POLLIN)) {
+  std::array<char,4096> payload;
+  while(::read(sample_reader_.get(),payload.data(),payload.size())>0) {}
+ }
  return ready;
+}
+void WaylandSession::VerifyLiveSamples() const {
+ using namespace backend::data;
+ namespace resize = backend::imaging::resample;
+ REQUIRE(live_samples_.size() == 2);
+ const auto& kept = live_samples_.at("kept");
+ const auto& reviewed = live_samples_.at("reviewed");
+ REQUIRE(kept.root != reviewed.root);
+ REQUIRE(workflow_steps_.contains("live-reviewed-directory"));
+ REQUIRE(workflow_steps_.contains("live-writer-pressure"));
+ REQUIRE(workflow_steps_.contains("live-writer-failure"));
+ std::optional<nlohmann::json> original;
+ std::vector<std::uint8_t> clean;
+ constexpr unsigned width = 320, height = 256;
+ for (const auto& [origin, sample] : live_samples_) {
+  const auto stem = sample.root / "train" / std::format("{:06}", sample.ordinal);
+  const auto png = mmltk::testsupport::read_rgba_image(stem.string() + ".png");
+  REQUIRE(png.width == width);
+  REQUIRE(png.height == height);
+  const std::span<const std::uint8_t> rgba(png.pixels.get(), 4 * width * height);
+  if (clean.empty()) clean.assign(rgba.begin(), rgba.end());
+  else REQUIRE(std::ranges::equal(clean, rgba));
+  const auto provenance = nlohmann::json::parse(std::ifstream(stem.string() + ".provenance.json"));
+  REQUIRE(provenance.at("ordinal") == sample.ordinal);
+  const auto segment = nlohmann::json::parse(std::ifstream(sample.root / "segment.json"));
+  REQUIRE(segment.at("segment") == sample.segment);
+  const auto& objects = provenance.at("objects");
+  std::vector<nlohmann::json> lines;
+  std::ifstream labels(stem.string() + ".jsonl");
+  REQUIRE(labels.good());
+  while (labels.peek() != std::char_traits<char>::eof()) lines.push_back(mmltk::testsupport::read_json_line(labels));
+  REQUIRE(lines.size() == objects.size());
+  const auto output = working.path() / ("compiled-live-" + origin);
+  const CompilerConfig config{.source_dir = sample.root.string(), .output_dir = output.string(), .split = "train",
+                              .target_width = width, .target_height = height, .num_workers = 1};
+  DatasetCompiler::compile(DatasetCompiler::prepare(config, {"train"}), 0);
+  const auto compiled = CompiledDataset::open(output / "train.bin");
+  REQUIRE(compiled.header().image_width == width);
+  REQUIRE(compiled.header().image_height == height);
+  const auto slot = sample.ordinal - 1;
+  REQUIRE(compiled.eligible(slot));
+  const auto instances = compiled.image_labels(slot);
+  REQUIRE(instances.size() == lines.size());
+  for (std::size_t i = 0; i < instances.size(); ++i) {
+   REQUIRE(instances[i].class_id < compiled.class_names().size());
+   CHECK(lines[i].at("class") == compiled.class_names()[instances[i].class_id]);
+   CHECK(lines[i].contains("mask_rle") == instances[i].has_mask());
+  }
+  if (origin == "kept") {
+   REQUIRE(provenance.at("origin") == "Kept");
+   REQUIRE_FALSE(provenance.at("candidates").empty());
+   original = provenance;
+   continue;
+  }
+  REQUIRE(original);
+  REQUIRE(provenance.at("origin") == "Reviewed");
+  const auto& source = provenance.at("source");
+  REQUIRE(source.at("frame").at("session") == original->at("session"));
+  REQUIRE(source.at("frame").at("sequence") == original->at("frame"));
+  REQUIRE(source.at("model") == original->at("model_generation"));
+  REQUIRE(provenance.at("candidates").size() == original->at("candidates").size());
+  for (std::size_t i = 0; i < provenance.at("candidates").size(); ++i) {
+   const auto& before = original->at("candidates")[i];
+   const auto& after = provenance.at("candidates")[i];
+   for (const auto field : {"region", "candidate", "class_reference", "raw"})
+    CHECK(before.at("decision").at(field) == after.at("decision").at(field));
+  }
+  const auto manual = std::ranges::find_if(objects, [](const auto& entry) { return entry.at("manual") == true; });
+  REQUIRE(manual != objects.end());
+  const auto line = manual->at("line").get<unsigned>();
+  REQUIRE(line > 0);
+  REQUIRE(line <= instances.size());
+  const auto& mask = instances[line - 1];
+  REQUIRE(mask.has_mask());
+  const auto runs = compiled.instance_rle(slot, mask);
+  REQUIRE_FALSE(runs.empty());
+  const auto& capture = source.at("capture");
+  const auto& roi = capture.at("sampled");
+  const auto sw = roi.at("width").get<unsigned>(), sh = roi.at("height").get<unsigned>();
+  const int x = capture.at("source_extent").at("width").get<int>() / 2 - 96 - roi.at("x").get<int>();
+  const int y = capture.at("source_extent").at("height").get<int>() / 2 - 80 - roi.at("y").get<int>();
+  const auto geometry = resize::compute_image_resize_geometry(sw, sh, width, height,
+    source.at("resize") == "Letterbox" ? resize::ImageResizeMode::Letterbox : resize::ImageResizeMode::Stretch);
+  for (const auto [dx, dy, selected] : std::array<std::tuple<int, int, bool>, 5>{{{0,0,true},{-20,0,true},{0,20,true},{52,0,false},{20,20,false}}}) {
+   const auto px = geometry.offset_x + static_cast<unsigned>((x + dx + 0.5) * geometry.resized_width / sw);
+   const auto py = geometry.offset_y + static_cast<unsigned>((y + dy + 0.5) * geometry.resized_height / sh);
+   REQUIRE(px < width);
+   REQUIRE(py < height);
+   const auto pixel = py * width + px;
+   const bool covered = std::ranges::any_of(runs, [pixel](const auto run) { return run.start <= pixel && pixel - run.start < run.length; });
+   CHECK(covered == selected);
+   if (selected || dx == 52) {
+    const auto rgb = compiled.image_pixels(slot);
+    CHECK(rgb[pixel] > 0.8F);
+    CHECK(rgb[width * height + pixel] < 0.2F);
+    CHECK(rgb[2 * width * height + pixel] < 0.2F);
+   }
+  }
+ }
 }
 void WaylandSession::RunWorkflows() {
  surface_audit.stream_history = profile_.starts_with("live-screen");
@@ -781,7 +918,7 @@ void WaylandSession::RunWorkflows() {
                                               : kWaylandInteractionDeadline,
     "workflow phase progress");
   }
-  std::array<pollfd, 5U> waits;
+  std::array<pollfd, 6U> waits;
   const int ready = PollEvents(waits);
   REQUIRE(ready >= 0);
   if (waits[1].revents) notifications_->consume();
@@ -806,7 +943,24 @@ void WaylandSession::RunWorkflows() {
    REQUIRE(event->generation == scenario_sequence_);
    using Kind = mmltk::controller::contracts::IntegrationControlKind;
    const auto kind = static_cast<Kind>(event->slot);
-   if (kind == Kind::ArtifactMutationRequested && profile_ == "live-screen-dma") {
+   const bool mask_review=profile_=="live-screen-masks";
+   const unsigned writer_start=mask_review ? 1U : 0U;
+   if (kind==Kind::ArtifactMutationRequested && (profile_=="keypoints" || mask_review) && event->compiled_index<writer_start+2) {
+    ConsumeRecords();
+    if (mask_review && event->compiled_index==0) {
+     REQUIRE(screen_);
+     REQUIRE(monitor_.stationary);
+     REQUIRE(monitor_.review_pattern);
+     REQUIRE(screen_->observations().monitor_selections==1);
+     monitor_.stationary=false;
+     screen_->change(monitor_);
+    } else if (event->compiled_index==writer_start) ArmSampleWriter();
+    else {
+     ReleaseSampleWriter();
+     REQUIRE(sample_reader_.get()>=0);
+    }
+    REQUIRE(process.command_explore(static_cast<std::uint8_t>(Command::ArtifactMutationReady)));
+   } else if (kind == Kind::ArtifactMutationRequested && profile_ == "live-screen-dma") {
     REQUIRE(event->compiled_index == measured_screen_windows);
     REQUIRE(screen_->observations().dma);
     screen_->begin_measurement();
@@ -831,7 +985,9 @@ void WaylandSession::RunWorkflows() {
     REQUIRE(process.command_explore(static_cast<std::uint8_t>(Command::ArtifactMutationReady)));
    } else if (kind == Kind::ArtifactMutationRequested) {
     REQUIRE(artifacts);
-    const auto index = static_cast<std::uint32_t>(event->compiled_index);
+    REQUIRE(profile_=="keypoints");
+    REQUIRE(event->compiled_index>=2);
+    const auto index = static_cast<std::uint32_t>(event->compiled_index-2);
     if (index == 0) REQUIRE(native.ArmLiveArtifactFailure(artifacts->artifact().string()));
     if (index == 1) {
      ConsumeRecords();
@@ -873,6 +1029,7 @@ void WaylandSession::RunWorkflows() {
   }
  }
  CHECK(display_adapter_seen_);
+ if (profile_ == "keypoints" || profile_ == "live-screen-masks") VerifyLiveSamples();
  if (profile_.starts_with("live-screen")) {
   REQUIRE(workflow_steps_.contains("screen-stopped"));
   if (screen_) {
@@ -913,7 +1070,7 @@ void WaylandSession::RunWorkflows() {
   scratch_->VerifyResume(resumed.at("control").get<std::string>(), resumed.at("detail").get<std::string>());
  } else if (profile_ == "keypoints") {
   CHECK((workflow_steps_ == std::set<std::string>{
-                             "keypoint-compile", "explore-export-empty", "explore-export-saved", "keypoint-explore", "keypoint-explore-edit-save", "keypoint-train-oks", "keypoint-validate-oks",
+                             "live-reviewed-directory", "live-writer-pressure", "live-writer-failure", "keypoint-compile", "explore-export-empty", "explore-export-saved", "keypoint-explore", "keypoint-explore-edit-save", "keypoint-train-oks", "keypoint-validate-oks",
                              "keypoint-validate", "keypoint-export", "keypoint-predict", "keypoint-predict-upscale", "keypoint-predict-edit-save", "live-capture-only", "live-production-analysis",
                              "keypoint-live-edit-save", "live-filtered-detections", "live-filtered-document", "live-empty-document", "live-zero-detections", "live-model-failed",
                              "live-ttd", "live-new-model-restart", "model-pe-selection", "model-keypoint-selection", "live-preset-selected", "live-failure-raw", "live-upscale", "live-import-clean",
@@ -1410,7 +1567,7 @@ void WaylandSession::RunScenario(const std::string& viewer_scenario, const bool 
    process.terminate();
    FAIL("workspace Wayland browser terminal evidence is incomplete");
   }
-  std::array<pollfd, 5U> descriptors;
+  std::array<pollfd, 6U> descriptors;
   const int ready = PollEvents(descriptors);
   if (ready < 0) {
    std::cerr << "workspace-wayland failed to poll product evidence: " << std::strerror(errno);
@@ -2013,5 +2170,8 @@ void WaylandSession::AdvanceScenario() {
  }
  return inputs;
 }
-WaylandSession::~WaylandSession() = default;
+WaylandSession::~WaylandSession() {
+ ReleaseSampleWriter();
+ if (!sample_fifo_.empty()) static_cast<void>(::unlink(sample_fifo_.c_str()));
+}
 }  // namespace mmltk::acceptance::wayland

@@ -4,6 +4,7 @@
 #include "src/backend/models/rfdetr/contract/training_metrics.h"
 #include "src/controller/contracts/application_systems.h"
 #include "src/controller/subsystems/live/live_system.h"
+#include "src/controller/subsystems/annotation/annotation_system.h"
 #include "src/controller/contracts/workflow_output.h"
 #include "src/controller/contracts/workspace_input.h"
 #include "src/controller/browser/application_outer_routing_emitter.h"
@@ -1593,6 +1594,8 @@ private:
   EmitValueConstraints<live::LiveDetectionPolicy>();
   EmitValueConstraints<live::LiveClassOverride>();
   EmitValueConstraints<live::LiveAssistLayer>();
+  EmitValueConstraints<live::LiveAssistPreview>();
+  EmitValueConstraints<mmltk::controller::AnnotationAssistRequest>();
   EmitValueConstraints<imaging::AnnotationColor>();
   EmitValueConstraints<imaging::AssistEdgeSelection>();
   EmitValueConstraints<imaging::ImageAssistRecipe>();

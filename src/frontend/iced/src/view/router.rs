@@ -91,6 +91,11 @@ impl Router {
     ) -> Option<crate::view::metrics::ChartView> {
         self.train.chart_view(chart)
     }
+    pub(crate) fn review_editor(&mut self)->&mut annotation::Component {&mut self.annotation}
+    pub(crate) fn live(&self) -> &live::Component {
+        &self.live
+    }
+    pub(crate) fn live_editor(&mut self)->&mut live::Component {&mut self.live}
     pub(crate) fn live_source(&self) -> crate::generated::LiveSource {
         self.live.source()
     }
@@ -129,6 +134,8 @@ impl Router {
 
     pub fn reset_transport(&mut self, model: &ApplicationModel) {
         self.active = FeatureId::Train;
+        self.live.disconnect_policy();
+        self.annotation.assist_disconnected();
         self.live.discard_crop();
         self.train.reset(true);
         self.validate = validate::Component::default();

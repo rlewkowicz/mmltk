@@ -1160,6 +1160,9 @@ impl State {
                             as f64,
                     ],
                 );
+                if index == 1 {
+                    return driver.advance_to(super::live_review::start());
+                }
                 phase(driver, Stage::StopLive(index))
             }
             Stage::InspectTiming(_) => control(widgets, driver, "live.card.ttd"),

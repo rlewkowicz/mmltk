@@ -250,13 +250,11 @@ private:
   damage_ = {clip.x1, clip.y1, clip.x2, clip.y2};
   full_damage_ = initialize || preview_changed;
   if (clip.x1 >= clip.x2 || clip.y1 >= clip.y2) return;
-  if(description.assist_preview) {
-   const auto heatmap=description.assist_preview->Borrow();
-   const auto plane=heatmap.plane();
-   mmltk::frameworks::gpu::ensure_cuda_ok(cudaMemcpy2DAsync(reinterpret_cast<void*>(semantic.data+clip.y1*semantic.descriptor.pitch_bytes+clip.x1*4U),semantic.descriptor.pitch_bytes,
-    reinterpret_cast<const void*>(plane.data+clip.y1*plane.descriptor.pitch_bytes+clip.x1*4U),plane.descriptor.pitch_bytes,(clip.x2-clip.x1)*4U,clip.y2-clip.y1,cudaMemcpyDeviceToDevice,stream),"render Annotation assist");
-  } else if (cudaMemset2DAsync(reinterpret_cast<void*>(semantic.data + clip.y1 * semantic.descriptor.pitch_bytes + clip.x1 * 4U), semantic.descriptor.pitch_bytes, 0,
-       static_cast<std::size_t>(clip.x2 - clip.x1) * 4U, static_cast<std::size_t>(clip.y2 - clip.y1), stream) != cudaSuccess)
+  const auto damaged_width = clip.x2 - clip.x1;
+  const auto damaged_height = clip.y2 - clip.y1;
+  const auto damage_start = [&](const auto& plane) { return plane.data + clip.y1 * plane.descriptor.pitch_bytes + clip.x1 * 4U; };
+  if (cudaMemset2DAsync(reinterpret_cast<void*>(damage_start(semantic)), semantic.descriptor.pitch_bytes, 0,
+       static_cast<std::size_t>(damaged_width) * 4U, damaged_height, stream) != cudaSuccess)
    throw std::runtime_error("Annotation semantic damage preparation failed");
   const auto& scene = *description.scene;
   // Reuse pinned staging only after its prior transfer has consumed it;
@@ -462,6 +460,15 @@ private:
    mmltk::frameworks::gpu::ensure_cuda_ok(
     static_cast<cudaError_t>(raster::raster_box_outline_rgba({.overlay = overlay, .box = outline, .color = color, .thickness = 2, .stream = native_stream, .clip = object_clip})),
     "Annotation semantic rendering failed");
+  }
+  if (description.assist_preview) {
+   const auto heatmap = description.assist_preview->Borrow();
+   const auto plane = heatmap.plane();
+   const raster::CompositeRgbaWork work{
+    .base_rgba = raster::pitched_rgba_target(reinterpret_cast<std::uint8_t*>(damage_start(semantic)), semantic.descriptor.pitch_bytes, damaged_width, damaged_height),
+    .overlay_rgba = {reinterpret_cast<const std::uint8_t*>(damage_start(plane)), plane.descriptor.pitch_bytes, damaged_width, damaged_height},
+    .stream = {reinterpret_cast<void*>(stream_value)}, .preserve_alpha = true};
+   mmltk::frameworks::gpu::ensure_cuda_ok(static_cast<cudaError_t>(raster::composite_rgba(work)), "render Annotation assist");
   }
   retained.epoch = description.document_epoch;
   retained.identity = clean.allocation.identity;

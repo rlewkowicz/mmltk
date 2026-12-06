@@ -1,0 +1,117 @@
+use super::{Message, Outcome};
+use crate::fluent_theme::Element;
+use crate::generated::*;
+use crate::view::settings::{EditCadence, SettingsModel};
+use crate::view::shared::{image_assist::choice, status_text};
+use crate::view_model::ApplicationModel;
+use iced::widget::{column, container, row, text};
+
+#[derive(Debug, Clone)]
+pub enum Edit {
+    Size(LiveSaveSize), Resize(LiveResizePreference), Width(u32), Height(u32), CaptureWidth(u32), CaptureHeight(u32), ResetBin,
+}
+
+pub(super) fn edit(settings: &mut SettingsModel, edit: Edit) -> Result<Outcome,String> {
+    let cadence = match edit {
+        Edit::Width(_) | Edit::Height(_) | Edit::CaptureWidth(_) | Edit::CaptureHeight(_) => EditCadence::Debounced,
+        _ => EditCadence::Immediate,
+    };
+    settings.edit(cadence, |draft| match edit {
+        Edit::Size(v)=>edit_workflowslivesamplessize(draft,v), Edit::Resize(v)=>edit_workflowslivesamplesresize(draft,v),
+        Edit::Width(v)=>edit_workflowslivesamplescustomwidth(draft,v), Edit::Height(v)=>edit_workflowslivesamplescustomheight(draft,v),
+        Edit::CaptureWidth(v)=>edit_workflowslivecapturecropwidth(draft,v), Edit::CaptureHeight(v)=>edit_workflowslivecapturecropheight(draft,v),
+        Edit::ResetBin=>edit_workflowslivesamplesbinoverride(draft,String::new()),
+    }).map(Outcome::SettingsEdited)
+}
+
+fn dimension(label:&'static str,value:u32,fact:SettingsLeafConstraint, available:bool, change:fn(u32)->Edit) -> Element<'static,Message> {
+    let input = move |v| Message::SampleEdit(change(v));
+    let low = fact.minimum.map_or(1, |v| v as u32);
+    let high = fact.maximum.map_or(u32::MAX, |v| v as u32);
+    column![text(label), iced_aw::number_input(&value, low..=high, input)
+        .id(fact.stable_field_id.to_string()).ignore_scroll(true).ignore_buttons(true)
+        .on_input_maybe(available.then_some(input))].into()
+}
+
+pub(super) fn drawn(model:&ApplicationModel) -> Option<std::sync::Arc<LiveImageMetadata>> {
+    let (_,product,image)=crate::presentation_surface::drawn_live()?;
+    let source=model.viewer_annotation_request(FeatureId::Live)?.source;
+    (product==source && image.frame==source).then_some(image)
+}
+pub(super) fn held(model:&ApplicationModel) -> Option<std::sync::Arc<LiveImageMetadata>> {
+    let state=model.live_snapshot.as_ref()?;
+    let image=drawn(model)?;
+    (state.hold==LiveHoldPhase::Held && state.heldframe.as_ref()==Some(&image.frame) && image.analyzed && image.frame==state.frame && state.heldselection!=0).then_some(image)
+}
+
+pub(super) fn retention(model: &ApplicationModel) -> Element<'_, Message> {
+    let Some(state) = &model.live_snapshot else { return column![].into() };
+    let drawn = drawn(model);
+    let held = held(model);
+    let following = state.hold == LiveHoldPhase::Following;
+    let available = model.live_edit_dispatch_available();
+    let hold = available && following && state.running && !state.cancellationrequested
+        && state.capture.mode == LiveCaptureMode::Processing && state.admittedmodel.is_some();
+    let destination=model.settings_snapshot.as_ref().is_some_and(|s|!s.settingsstate.workflows.live.samples.destination.is_empty());
+    let keep = held.as_ref().filter(|_| available && destination && state.heldcatalog.as_ref().is_some_and(|catalog| catalog.revision!=0 && catalog.saveerror.is_empty()) && state.savegeometry.phase == LiveSaveGeometryPhase::Ready
+        && matches!(state.collection.phase, LiveCollectionPhase::Idle | LiveCollectionPhase::Collecting));
+    let review = model.annotation.snapshot.as_ref().filter(|a| !a.busy && !model.has_pending(ApplicationIntentEndpoint::AnnotationRefine));
+    let refine = held.as_ref().zip(review).map(|(image, annotation)| Message::Refine(AnnotationRefineRequest {
+        source:image.frame.clone(), epoch:annotation.inputdocumentepoch, hold:state.heldselection,
+    }));
+    let button = |id:&str, label:&str, action| choice(format!("live.sample.{id}"),label,false,action);
+    let actions = row![
+        button("hold","Hold drawn frame",drawn.filter(|i|hold && i.analyzed).map(|i|Message::Command(super::Command::Hold(Some(i.frame.clone()))))),
+        button("next","Hold next analysis",hold.then_some(Message::Command(super::Command::Hold(None)))),
+        button("resume","Resume",(available && !following).then_some(Message::Command(super::Command::Resume))),
+        button("keep","Keep",keep.map(|i|Message::Command(super::Command::Keep(i.frame.clone())))),
+        button("refine","Refine in Annotation",refine)
+    ].spacing(5).wrap();
+    let status = if state.hold == LiveHoldPhase::Next { "Waiting for the next analyzed frame" }
+        else if !following && held.is_none() { "Waiting for the held frame to be drawn" }
+        else if !available { "Waiting for the current Live operation" }
+        else if following && state.admittedmodel.is_none() { "Enable a model to hold an analyzed frame" }
+        else if following { "Hold an analyzed frame to keep or refine it" }
+        else if !destination {"Choose a destination to keep this sample"}
+        else if let Some(catalog)=state.heldcatalog.as_ref().filter(|c|!c.saveerror.is_empty()){catalog.saveerror.as_str()}
+        else if state.heldcatalog.is_none() { "Waiting for the held sample catalog" }
+        else if state.collection.phase==LiveCollectionPhase::Failed && !state.collection.detail.is_empty(){state.collection.detail.as_str()}
+        else if !matches!(state.collection.phase,LiveCollectionPhase::Idle|LiveCollectionPhase::Collecting){"Wait for the sample writer to become available"}
+        else if keep.is_none() { "Wait for a resolved save destination to keep this frame" }
+        else if review.is_none() { "Waiting for the Annotation document" }
+        else { "Editing held pixels · capture continues" };
+    column![actions,status_text(status)].spacing(4).into()
+}
+
+pub(super) fn view<'a>(model:&'a ApplicationModel, live:&'a LiveViewState, enabled:bool) -> Element<'a,Message> {
+    let Some(s)=&model.live_snapshot else {return status_text("Waiting for capture settings").into()};
+    let settings=&live.samples;
+    let geometry=&s.savegeometry;
+    let collection=&s.collection;
+    let mut fields=column![text("Preferred capture crop (px)"),row![dimension("Width",live.capturecrop.width,constraint_workflowslivecapturecropwidth(),enabled,Edit::CaptureWidth),dimension("Height",live.capturecrop.height,constraint_workflowslivecapturecropheight(),enabled,Edit::CaptureHeight)].spacing(5),
+        status_text(format!("Negotiated source {} × {} · capture crop {} × {} at ({}, {})",s.capture.sourceextent.width,s.capture.sourceextent.height,s.capture.committed.width,s.capture.committed.height,s.capture.committed.x,s.capture.committed.y)),text("Saved image size")].spacing(7);
+    fields=fields.push(LIVE_SAVE_SIZE_VALUES.iter().fold(row![].spacing(4),|row,&v|row.push(choice(format!("live.samples.size.{v:?}"),match v {LiveSaveSize::MatchDataset=>"Match compiled dataset",LiveSaveSize::Capture=>"Capture size",LiveSaveSize::Custom=>"Custom"},settings.size==v, enabled.then_some(Message::SampleEdit(Edit::Size(v)))))).wrap());
+    if settings.size==LiveSaveSize::Custom {
+        fields=fields.push(row![dimension("Saved width",settings.custom.width,constraint_workflowslivesamplescustomwidth(),enabled,Edit::Width),dimension("Saved height",settings.custom.height,constraint_workflowslivesamplescustomheight(),enabled,Edit::Height)].spacing(5));
+    }
+    fields=fields.push(text("Resize geometry")).push(LIVE_RESIZE_PREFERENCE_VALUES.iter().fold(row![].spacing(4),|row,&v|row.push(choice(format!("live.samples.resize.{v:?}"), match v {LiveResizePreference::MatchDataset=>"Match dataset",LiveResizePreference::Letterbox=>"Letterbox",LiveResizePreference::Stretch=>"Stretch"},settings.resize==v,enabled.then_some(Message::SampleEdit(Edit::Resize(v)))))).wrap());
+    let dialog=|fact:SettingsLeafConstraint,label:&str| { let id=fact.stable_field_id; let available=FILE_DIALOGS.iter().find(|f|f.stable_field_id==id).is_some_and(|f| model.file_dialog_open_available(f,FeatureId::Live));choice(format!("dialog.{id}"),label,false,(available && enabled).then_some(Message::Dialog(id))) };
+    fields=fields.push(status_text(format!("Compiled bin · {}{}",if geometry.source.compiledsource.is_empty(){"None"}else{&geometry.source.compiledsource},geometry.binextent.as_ref().map_or(String::new(),|e|format!(" · {} × {}",e.width,e.height)))))
+        .push(row![dialog(constraint_workflowslivesamplesbinoverride(),"Select bin"),choice("live.samples.bin.reset".into(),"Use selected dataset",false,(enabled && !settings.binoverride.is_empty()).then_some(Message::SampleEdit(Edit::ResetBin)))].spacing(4).wrap())
+        .push(status_text(format!("Destination · {}",settings.destination))).push(dialog(constraint_workflowslivesamplesdestination(),"Choose destination"));
+    let available=model.live_edit_dispatch_available();
+    let active=matches!(collection.phase,LiveCollectionPhase::Preparing|LiveCollectionPhase::Collecting);
+    let reason=if !available {"Waiting for the current Live operation"} else if settings.destination.is_empty() {"Choose a destination for the samples"} else if !s.running || s.capture.mode!=LiveCaptureMode::Processing {"Apply a capture crop to collect samples"} else if s.admittedmodel.is_none(){"Enable a model and wait for readiness"} else if s.catalog.revision==0{"Waiting for the active model catalog"} else if !s.catalog.saveerror.is_empty(){s.catalog.saveerror.as_str()} else if geometry.phase!=LiveSaveGeometryPhase::Ready {if geometry.detail.is_empty(){"Resolving saved image geometry"}else{&geometry.detail}} else if collection.phase==LiveCollectionPhase::Draining {"Finishing previously admitted samples"}else{""};
+    fields=fields.push(status_text(if geometry.phase==LiveSaveGeometryPhase::Ready {format!("Saved images · {} × {} · {:?}",geometry.extent.width,geometry.extent.height,geometry.resize)} else {format!("Save size {:?} · {}",geometry.phase,geometry.detail)}))
+        .push(row![choice("live.samples.start".into(),"Start collection",false,(!active && reason.is_empty()).then_some(Message::Command(super::Command::StartCollection))),choice("live.samples.stop".into(),"Stop collection",false,(active && available).then_some(Message::Command(super::Command::StopCollection)))].spacing(4))
+        .push(container(status_text(format!("{:?} · {} published · {} pending · {} failed",collection.phase,collection.saved,collection.pending,collection.failed))).id("live.samples.pending"));
+    if !reason.is_empty(){fields=fields.push(status_text(reason));}
+    if collection.pressure{fields=fields.push(container(status_text("Storage pressure · model submissions waiting")).id("live.samples.pressure"));}
+    if !collection.detail.is_empty(){fields=fields.push(container(status_text(collection.detail.as_str())).id("live.samples.failure"));}
+    if !collection.segmentpath.is_empty() {fields=fields.push(status_text(format!("Compilable segment · {}",collection.segmentpath)));}
+    if let Some(last)=&collection.last {
+        fields=fields.push(status_text(format!("Last frame {}/{} · {:?} · segment {} #{} · {:?}",last.frame.session,last.frame.sequence,last.origin,last.segment,last.ordinal,last.disposition)));
+    }
+    for item in &collection.outstanding {fields=fields.push(status_text(format!("Frame {}/{} · segment {} #{} · {:?}",item.frame.session,item.frame.sequence,item.segment,item.ordinal,item.disposition)));}
+    container(fields).id("live.samples").into()
+}

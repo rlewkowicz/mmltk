@@ -1,11 +1,16 @@
 use super::*;
 
 impl App {
+    pub(super) fn drain_review_preview(&mut self) {
+        if let Some(req)=self.workspace.review_editor().next_assist(&self.model) {self.submit_annotation_review(crate::view::annotation::ReviewAction::Assist(req));}
+    }
     pub(super) fn on_annotation(
         &mut self,
         outcome: crate::view::annotation::Outcome,
     ) -> Task<Message> {
         match outcome {
+            crate::view::annotation::Outcome::ReturnLive=>return self.transition_page(FeatureId::Live),
+            crate::view::annotation::Outcome::PreviewQueued=>self.drain_review_preview(),
             crate::view::annotation::Outcome::ShortcutRequested(shortcut) => {
                 if self.status.open || self.modal_active() {
                     return Task::none();
@@ -160,9 +165,13 @@ impl App {
                 {
                     self.model.report_admission_error(ApplicationIntentEndpoint::AnnotationAssist,
                         UiError::presentation("Wait for the requested Annotation image and selection to be drawn."));
+                    self.workspace.review_editor().assist_sent(None);
                     return false;
                 }
-                self.submit_intent(ApplicationIntentEndpoint::AnnotationAssist, move |id| encode_annotation_Assist(id,request))
+                let mut correlation=0;
+                let ok=self.submit_intent(ApplicationIntentEndpoint::AnnotationAssist, |id|{correlation=id;encode_annotation_Assist(id,request)});
+                self.workspace.review_editor().assist_sent(ok.then_some(correlation));
+                ok
             }
             ReviewAction::Inspect(request) => {
                 self.model.annotation.select_candidate(request.clone());

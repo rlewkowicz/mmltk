@@ -175,7 +175,6 @@ VisualTrainingDocument refine_document(const live::LiveTrainingSample& sample, V
  meaning.source.class_domain=completion.catalog().domain;
  if(meaning.source.class_domain==backend::data::catalog::ClassReferenceDomain::Foreground && completion.catalog().catalog)
   document.SetCatalog(*completion.catalog().catalog);
- else meaning.source.save_error="Training publication requires an identified foreground catalog";
  document.scene.palette=annotation_class_palette(document.scene.categories.size());
  document.scene.frame_width=static_cast<std::uint16_t>(crop.width);
  document.scene.frame_height=static_cast<std::uint16_t>(crop.height);
@@ -810,7 +809,10 @@ private:
  }
  [[nodiscard]] static LiveCatalogFact CatalogFact(const backend::ml::runtime::AnalysisCatalog& catalog, std::uint64_t& revision) {
   const auto rows = catalog.domain == backend::data::catalog::ClassReferenceDomain::Foreground && catalog.catalog ? catalog.catalog->size() : catalog.output_slots;
-  return {++revision, catalog.domain, static_cast<std::uint32_t>(rows)};
+  LiveCatalogFact fact{++revision, catalog.domain, static_cast<std::uint32_t>(rows)};
+  try { live::LiveSampleCollector::RequireCatalog(catalog); }
+  catch (const std::invalid_argument& error) { fact.save_error = std::string_view(error.what()).substr(0,kVisualFailureByteCapacity); }
+  return fact;
  }
  std::optional<LiveSnapshot> ObserveModel(const LiveModelState& model, std::uint64_t& catalog_revision) const {
   const bool ready = model.phase == LiveModelPhase::Ready && installed_ && prepared_task_;
@@ -1731,6 +1733,7 @@ VisualTrainingDocumentRead LiveSystem::BorrowHeldTrainingDocument(const VisualFr
     .destination = impl_->review_destination_, .bin = geometry.bin_extent ? geometry.source.compiled_source : std::string{}, .size = geometry.size,
     .target = geometry.size == live::LiveSaveSize::Capture ? VisualExtent{capture.sampled.width, capture.sampled.height} : geometry.extent, .resize = geometry.resize,
     .save_error = geometry.phase == LiveSaveGeometryPhase::Ready ? std::string{} : geometry.detail.empty() ? "Save geometry is unavailable" : geometry.detail};
+   if (const auto& catalog=impl_->state_.held_catalog; catalog && !catalog->save_error.empty()) facts.save_error=catalog->save_error;
    facts.save_error.resize(std::min<std::size_t>(512, facts.save_error.size()));
    result.materialize = [completion, selection, facts=std::move(facts), match_resize=impl_->review_match_resize_ && geometry.bin_extent.has_value()](std::uint64_t hold) {
     if (!hold || hold != facts.hold) throw contracts::InvalidIntentError("The held training selection changed");

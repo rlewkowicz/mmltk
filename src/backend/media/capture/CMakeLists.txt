@@ -58,7 +58,7 @@ mmltk_register_header_isolation(mmltk_backend_media_capture)
 add_library(mmltk_screen_capture_fixture STATIC EXCLUDE_FROM_ALL)
 mmltk_configure_component(mmltk_screen_capture_fixture PUBLIC_DECLARATIONS)
 mmltk_register_public_headers(mmltk_screen_capture_fixture
-    BASE_DIRS ${CMAKE_SOURCE_DIR} FILES tests/support/screen_capture_fixture.h)
+    BASE_DIRS ${CMAKE_SOURCE_DIR} FILES tests/support/screen_capture_fixture.h tests/support/live_review_pattern.h)
 mmltk_register_private_headers(mmltk_screen_capture_fixture
     ../screen_egl.h tests/support/screen_producer.h tests/support/screen_producer_gpu.h)
 mmltk_register_ordinary_sources(mmltk_screen_capture_fixture

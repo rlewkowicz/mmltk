@@ -390,6 +390,14 @@ impl ApplicationModel {
         })
     }
 
+    pub(crate) fn live_edit_dispatch_available(&self) -> bool {
+        self.connection == ConnectionState::Connected && self.pending.values().all(|pending| {
+            use ApplicationIntentEndpoint::{LiveReadCatalog, LiveRefreshVideoDevices};
+            crate::generated::application_intent_system(pending.endpoint) != crate::generated::ApplicationSystem::Live
+                || matches!(pending.endpoint, LiveReadCatalog | LiveRefreshVideoDevices)
+        })
+    }
+
     pub fn live_start_available(&self, source: crate::generated::LiveSource) -> bool {
         self.connection == ConnectionState::Connected
             && self.settings_snapshot.as_ref().is_some_and(|installed| {

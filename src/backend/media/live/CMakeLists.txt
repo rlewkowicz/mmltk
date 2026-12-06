@@ -80,6 +80,7 @@ mmltk_register_ordinary_sources(mmltk_backend_media_live_capture_fixture
     tests/support/live_capture_fixture.cpp)
 target_link_libraries(mmltk_backend_media_live_capture_fixture PUBLIC
     mmltk::backend::media::capture)
+mmltk_link_declarations(mmltk_backend_media_live_capture_fixture PRIVATE mmltk_screen_capture_fixture)
 mmltk_register_header_isolation(mmltk_backend_media_live_capture_fixture)
 
 add_library(mmltk_backend_media_live_test_support INTERFACE)

@@ -294,6 +294,7 @@ impl State {
                 }
             }
             Stage::FixtureReady if permission => next(driver, Stage::Stop),
+            Stage::FixtureReady if masks => driver.advance_to(super::live_review::start()),
             Stage::FixtureReady
                 if analysis
                     && live.is_some_and(|s| {
@@ -1013,6 +1014,12 @@ impl State {
                 driver.phase = phase(Stage::AwaitFixture(index));
                 return;
             }
+        }
+        if check == Check::MaskOff && driver.viewer_scenario == "live-screen-masks" {
+            // Applied and MaskOff sampled one stationary source publication.
+            // Hold-next needs another capture from this same monitor.
+            driver.phase = phase(Stage::AwaitFixture(0));
+            return;
         }
         driver.phase = phase(match check {
             Check::Initial if full => Stage::Reveal(Check::Refreshed),

@@ -41,11 +41,6 @@ thread_local std::vector<std::byte> persistence_scratch(512U<<10);
 template<class T> json record(const T& value) {
  return frameworks::serialization::reflected_json(value,persistence_scratch,{persistence_scratch.size(),65536});
 }
-void require_catalog(const ml::runtime::AnalysisCatalog& c) {
- if (c.domain!=data::catalog::ClassReferenceDomain::Foreground || !c.catalog)
-  throw std::invalid_argument("Collection needs an identified foreground catalog");
- data::directory::validate_catalog(*c.catalog);
-}
 json artifact(const ml::runtime::AnalysisCatalog& c) {
  if(!c.artifact) return nullptr;
  const auto& a=*c.artifact;
@@ -72,7 +67,7 @@ struct Segment final {
  Segment(std::uint64_t identity,const LiveSampleDestination& target,const LiveDetectionCompletion& source,std::function<void()> verify)
   : id(identity),model(source.generation()),destination(target),capture(source.capture()),catalog(source.catalog()),
     geometry({capture.sampled.width,capture.sampled.height},target.size==LiveSaveSize::Capture ? VisualExtent{capture.sampled.width,capture.sampled.height} : target.extent,target.resize),revalidate(std::move(verify)) {
-  require_catalog(catalog);
+  LiveSampleCollector::RequireCatalog(catalog);
   if(raster::TrainingSampleImage::WorkspaceBytes(geometry)>preparation_bytes)
    throw std::length_error("Training sample exceeds the CUDA and pinned preparation budget");
   const auto to=geometry.target;
@@ -386,6 +381,11 @@ public:
   return id;
  }
 };
+void LiveSampleCollector::RequireCatalog(const ml::runtime::AnalysisCatalog& c) {
+ if (c.domain!=data::catalog::ClassReferenceDomain::Foreground || !c.catalog)
+  throw std::invalid_argument("Collection needs an identified foreground catalog");
+ data::directory::validate_catalog(*c.catalog);
+}
 LiveSampleCollector::LiveSampleCollector(Changed changed):impl_(std::make_unique<Impl>(std::move(changed))){}
 LiveSampleCollector::~LiveSampleCollector(){Shutdown();}
 void LiveSampleCollector::Configure(std::optional<LiveSampleDestination> config,std::string error,std::function<void()> revalidate) {
@@ -410,7 +410,7 @@ void LiveSampleCollector::PrepareStart() {
 }
 void LiveSampleCollector::Reject(std::string_view reason) {auto& s=*impl_;std::lock_guard lock(s.mutex);s.Fail(reason);}
 void LiveSampleCollector::Start(const ml::runtime::AnalysisCatalog& catalog) {
- require_catalog(catalog);
+ LiveSampleCollector::RequireCatalog(catalog);
  auto& s=*impl_;std::lock_guard lock(s.mutex);
  if(s.closed || !s.config || !s.pending.empty() || s.active) throw std::runtime_error("Collection cannot start while unavailable, active or draining");
  s.active=true;s.starting=false;s.verified=catalog;s.Retire();s.NewRun(LiveCollectionPhase::Collecting);
@@ -448,7 +448,7 @@ void LiveSampleCollector::Complete(const Completion& source) {
  try {
   const auto decisions=source->initial();
   if(!decisions) throw std::invalid_argument(source->refusal().empty()?"Missing initial Live collection decision":source->refusal());
-  if(s.verified!=source->catalog()) {require_catalog(source->catalog());s.verified=source->catalog();}
+  if(s.verified!=source->catalog()) {LiveSampleCollector::RequireCatalog(source->catalog());s.verified=source->catalog();}
   if(!std::ranges::any_of(decisions->candidates,&LiveDecision::collect)) return;
   (void)s.Admit(source,decisions,LiveSampleOrigin::Automatic);
  } catch(const std::exception& e) {

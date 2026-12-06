@@ -3,6 +3,7 @@
 #include "src/test_support/image_test_utils.hpp"
 #include "src/backend/media/live/live_types.h"
 #include "src/backend/media/live/live_sample_collector.h"
+#include "src/backend/data/compiled/compiled_format.h"
 #include "src/backend/media/live/live_training_sample.h"
 #include "src/common/system/cpu_affinity.h"
 #include "src/common/system/execution_policy.h"
@@ -1550,6 +1551,15 @@ TEST_CASE("Model warm-up follows the installed provider across stationary input,
  CHECK(observations[6] == 1);
  CHECK(observations[7] >= 1);  // The newly installed provider's cold result was display-skipped.
  CHECK(observations[8] == 1);
+}
+TEST_CASE("Live publication checks the admitted Directory catalog independently of detection count", "[live][collection][catalog]") {
+ ml::runtime::AnalysisCatalog catalog;
+ CHECK_THROWS_AS(LiveSampleCollector::RequireCatalog(catalog),std::invalid_argument);
+ catalog.domain=data::catalog::ClassReferenceDomain::Foreground;
+ catalog.catalog=std::make_shared<const data::catalog::ClassCatalog>(std::vector<std::string>{"foreground"});
+ CHECK_NOTHROW(LiveSampleCollector::RequireCatalog(catalog));
+ catalog.catalog=std::make_shared<const data::catalog::ClassCatalog>(std::vector<std::string>{std::string(data::COMPILED_CLASS_NAME_CAPACITY+1,'x')});
+ CHECK_THROWS_AS(LiveSampleCollector::RequireCatalog(catalog),std::invalid_argument);
 }
 TEST_CASE("Live collects a cold in-flight completion and accounts for writer pressure before sampling the latest pending source", "[live][cuda][collection]") {
  if(!testsupport::checked_cuda_device_count()) SKIP("CUDA unavailable");

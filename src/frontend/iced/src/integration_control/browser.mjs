@@ -2472,3 +2472,161 @@ export function mmltkIntegrationScreenPixels(receipt, key, stage, fields, facts,
   // A replacement receipt invalidates the observation instead of relabelling it.
   integrationFrame(sample);
 }
+
+// One acknowledged pointer gesture. Image points are backing pixels from the
+// physical draw receipt. Control locations use the driver's CSS input scale.
+export function mmltkIntegrationReviewInput(receipt, key, points, delivered) {
+  const coords = Array.from(points);
+  if (coords.length===4 && key==='visible-text' && integrationDriver && coords.every(Number.isFinite)) {
+    const done=integrationCompletion(result=>delivered(result==='observed'));
+    integrationFrame(()=>{
+      try {
+        const canvas=document.querySelector('canvas');
+        const css=canvas.getBoundingClientRect();
+        const sx=canvas.width/css.width, sy=canvas.height/css.height;
+        const [x,y,w,h]=coords;
+        const left=Math.max(0,Math.floor(x*sx)), top=Math.max(0,Math.floor(y*sy));
+        const width=Math.min(canvas.width-left,Math.floor(w*sx)),height=Math.min(canvas.height-top,Math.floor(h*sy));
+        if(width<3 || height<3){done('failed');return;}
+        const pixels=canvasSnapshot(canvas).getImageData(left,top,width,height).data;
+        let low=255,high=0;
+        for(let i=0;i<pixels.length;i+=4){
+          const value=(pixels[i]+pixels[i+1]+pixels[i+2])/3;
+          low=Math.min(value,low);high=Math.max(value,high);
+        }
+        done(high-low>30 ? 'observed' : 'failed');
+      } catch {done('failed');}
+    });
+    return 1;
+  }
+  if (coords.length !== 4 || !coords.every(Number.isFinite) || !integrationDriver) return 0;
+  const done = integrationCompletion(status => delivered(status === 'observed'));
+  integrationMicrotask(() => {
+    if (key && (!probeCurrent(receipt) || receipt.drawn.key !== key)) {
+      done('invalidated');
+      return;
+    }
+    const canvas = document.querySelector('canvas');
+    if (!canvas) { done('failed'); return; }
+    const rect = canvas.getBoundingClientRect();
+    const [x0,y0,x1,y1] = coords.map((v,i) => key ? v*(i%2 ? rect.height/canvas.height : rect.width/canvas.width) : v);
+    try {
+      if (x0===x1 && y0===y1) {
+        integrationClick(canvas,rect,x0,y0);
+      } else {
+        canvas.dispatchEvent(integrationPointer(rect,x0,y0,'pointermove',0));
+        canvas.dispatchEvent(integrationPointer(rect,x0,y0,'pointerdown',1));
+        canvas.dispatchEvent(integrationPointer(rect,x1,y1,'pointermove',1));
+        canvas.dispatchEvent(integrationPointer(rect,x1,y1,'pointerup',0));
+      }
+      done('observed');
+    } catch { done('failed'); }
+  });
+  return 1;
+}
+
+export function mmltkIntegrationReviewPixels(receipt,key,stage,points,completed) {
+  const done=integrationCompletion(completed);
+  const coords=Array.from(points);
+  const current=()=>probeCurrent(receipt) && receipt.drawn.key===key;
+  if (!current()) {done('invalidated');return;}
+  integrationFrame(()=>{
+    if (!current()) {done('invalidated');return;}
+    try {
+      const canvas=receipt.drawn.geometry.canvas;
+      const reader=canvasSnapshot(canvas);
+      if (['CaptionGeometry','NoCaption','Caption','Crossed'].includes(stage)) {
+        const [x,y,w,h]=coords.map(Math.floor);
+        const pixels=reader.getImageData(x,y,w,h).data;
+        if(stage==='CaptionGeometry') {
+          receipt.owner.reviewEnabledCaption=pixels;
+          done('observed',1,1);
+          return;
+        }
+        if(stage==='NoCaption') {
+          receipt.owner.reviewPlainCaption=pixels;
+          done('observed',1,1);
+          return;
+        }
+        const before=receipt.owner.reviewPlainCaption;
+        if(!before || before.length!==pixels.length) throw new Error('caption viewport changed');
+        let different=0;
+        for(let i=0;i<pixels.length;i+=4) {
+          if(Math.max(Math.abs(before[i]-pixels[i]),Math.abs(before[i+1]-pixels[i+1]),Math.abs(before[i+2]-pixels[i+2]))>12) ++different;
+        }
+        if(stage==='Caption') {
+          const enabled=receipt.owner.reviewEnabledCaption;
+          if(!enabled || enabled.length!==pixels.length || pixels.some((v,i)=>Math.abs(v-enabled[i])>12))
+            throw new Error('Re-enabled proposal caption differs from its first physical draw');
+          receipt.owner.reviewCaptionChanges=different;
+        }
+        const matches=stage==='Caption' ? different>4 : different<receipt.owner.reviewCaptionChanges/2;
+        report({event:'integration.live.review_pixels',control:receipt.control,detail:stage,a:different,b:pixels.length/4});
+        done('observed',1,Number(matches));
+        return;
+      }
+      if (['Proposals','Filtered','Inherited','Contained','Excluded'].includes(stage)) {
+        const [x,y,w,h]=coords.map(Math.floor);
+        if(w<1 || h<1) throw new Error('missing rendered proposal bounds');
+        const pixels=reader.getImageData(x,y,w,h).data;
+        const areaKey=(stage==='Contained'||stage==='Excluded') ? 'reviewAllowed' : 'reviewProposals';
+        if(stage==='Proposals'||stage==='Contained') {
+          receipt.owner[areaKey]={w,h,pixels};
+          done('observed',1,1);
+        } else {
+          const before=receipt.owner[areaKey];
+          if(!before || before.w!==w || before.h!==h) throw new Error('held proposal viewport changed');
+          let changed=0;
+          for(let i=0;i<pixels.length;i+=4) {
+            if(Math.max(...[0,1,2].map(c=>Math.abs(pixels[i+c]-before.pixels[i+c])))>12) ++changed;
+          }
+          const expectChange=stage==='Excluded' || (stage==='Filtered' && coords[4]===1);
+          const match=expectChange ? changed>8 : changed<8;
+          report({event:'integration.live.review_pixels',control:receipt.control,detail:stage,a:changed,b:w*h});
+          done('observed',1,Number(match));
+        }
+        return;
+      }
+      const pixels=[];
+      for(let i=0;i<coords.length;i+=2) {
+        const x=Math.floor(coords[i]),y=Math.floor(coords[i+1]);
+        if(x<0 || y<0 || x>=canvas.width || y>=canvas.height) throw new Error('review pixel outside canvas');
+        pixels.push(Array.from(reader.getImageData(x,y,1,1).data).slice(0,3));
+      }
+      if(pixels.length!==5) throw new Error('missing source samples');
+      if(stage==='AnnotationBase') {
+        receipt.owner.reviewAnnotation=pixels;
+        done('observed',pixels.length,pixels.length);
+        return;
+      }
+      const clean=stage.startsWith('Annotation') ? receipt.owner.reviewAnnotation : receipt.owner.reviewClean;
+      let checks;
+      if(stage==='Clean') {
+        checks=pixels.map(([r,g,b],i)=>i===4 ? Math.max(r,g,b)<64 : r>210 && g<40 && b<40);
+        if(checks.every(Boolean)) receipt.owner.reviewClean=pixels;
+      } else {
+        if(!clean) throw new Error('clean receipt missing');
+        checks=pixels.map((rgb,i)=>{
+          const [r,g,b]=rgb;
+          const [baseR,baseG,baseB]=clean[i];
+          const selected=i<3;
+          const close=Math.max(...rgb.map((v,c)=>Math.abs(v-clean[i][c])))<=9;
+          switch(stage) {
+            case 'Subtract': case 'Redo': case 'AnnotationRestored': return close;
+            case 'Amplify': case 'Undo': return selected ? g>baseG+10 && r>180 && b<50 : close;
+            case 'Annotation': case 'AnnotationAgain': return selected ? Math.abs(r-255)+Math.abs(g-80)+b < Math.abs(baseR-255)+Math.abs(baseG-80)+baseB-8 : close;
+            case 'Suppress': return selected ? b>baseB+18 && r<baseR-12 : close;
+            case 'Invert': return selected ? close : b>baseB+16;
+            default: return false;
+          }
+        });
+      }
+      report({event:'integration.live.review_pixels',control:receipt.control,detail:stage,
+        a:checks.length,b:checks.filter(Boolean).length,pixels,source:String(receipt.drawn.sourceRevision)});
+      done('observed',checks.length,checks.filter(Boolean).length);
+    } catch(error) {
+      report({event:'integration.failure',detail:String(error)});
+      done('failed');
+    }
+  });
+}

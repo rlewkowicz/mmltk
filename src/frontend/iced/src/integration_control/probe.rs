@@ -506,17 +506,20 @@ impl Requests {
                         Some(_)
                             if matches!(
                                 message,
-                                Message::WorkspaceFpsPixels(_) | Message::ScreenPixels(..)
+                                Message::WorkspaceFpsPixels(_) | Message::ScreenPixels(..) | Message::ReviewPixels(..)
                             ) =>
                         {
                             true
                         }
+                        #[cfg(any(target_arch = "wasm32", test))]
+                        Some(_) if matches!(message,Message::ReviewDelivered(..)) => true,
                         Some(receipt) => current_receipt(receipt.control).as_ref() == Some(receipt),
                         #[cfg(any(target_arch = "wasm32", test))]
                         None if matches!(
                             message,
                             Message::ConfidenceInputDelivered(..)
                                 | Message::ScreenInputDelivered(..)
+                                | Message::ReviewDelivered(..)
                                 | Message::ScreenSettled(..)
                         ) =>
                         {

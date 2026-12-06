@@ -165,6 +165,7 @@ struct LiveCatalogFact final {
  std::uint64_t revision{};
  backend::data::catalog::ClassReferenceDomain domain = backend::data::catalog::ClassReferenceDomain::RawOutputSlot;
  std::uint32_t rows{};
+ MMLTK_MAX_BYTES(kVisualFailureByteCapacity) std::string save_error{};
 };
 struct LiveCatalogCursor final {
  std::uint64_t revision{};

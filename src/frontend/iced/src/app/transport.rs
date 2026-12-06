@@ -14,6 +14,9 @@ impl App {
         }
         self.workspace.set_workspace_connection(None);
         self.connection = None;
+        // Preserve authored edits that were waiting for a held click. The
+        // disconnect below discards admissions before any queue can dispatch.
+        self.workspace.live_editor().finish_deferred(&self.model);
         self.model.peer_disconnected(error);
         self.settings.reset_transport();
         self.workspace.reset_transport(&self.model);
@@ -252,7 +255,22 @@ impl App {
         if context == Some(ApplicationIntentEndpoint::PresentationSelect) {
             self.settle_presentation_select(reply.correlation, decoded.is_ok());
         }
+        if context==Some(ApplicationIntentEndpoint::AnnotationAssist) {
+            let admission=match &decoded {Ok(crate::generated::ApplicationReply::AnnotationAssist(s))=>Some(s.uirevision),_=>None};
+            self.workspace.review_editor().assist_reply(reply.correlation,admission);
+        }
+        if context==Some(ApplicationIntentEndpoint::LiveEditPolicy){self.workspace.live_editor().policy_reply(reply.correlation,decoded.is_ok());}
+        if context == Some(ApplicationIntentEndpoint::LivePreviewAssist) {
+            self.workspace.live_editor().preview_reply(decoded.is_ok());
+        }
+        if context == Some(ApplicationIntentEndpoint::LiveAssistClick) {
+            let admission=match &decoded {Ok(crate::generated::ApplicationReply::LiveAssistClick(s))=>Some(s.revision),_=>None};
+            self.workspace.live_editor().click_reply(reply.correlation,admission);
+        }
         let _ = self.model.reduce_reply(reply.correlation, decoded);
+        self.workspace.live_editor().sync_policy(&self.model);
+        self.drain_live_policy();
+        self.drain_live_preview();
         self.read_live_catalog();
         self.workspace.sync_workflows(&mut self.model);
         let installed_settings = self
@@ -281,6 +299,7 @@ impl App {
         }) {
             self.workspace.install_authoritative_components(&self.model);
         }
+        if context==Some(ApplicationIntentEndpoint::AnnotationAssist){self.drain_review_preview();}
         self.settle_settings_reply(context, settings_mutation_succeeded, installed_settings);
         self.reconcile_presentation(false);
     }
@@ -311,7 +330,9 @@ impl App {
         let live_lifecycle = matches!(&event.event, crate::generated::ApplicationEvent::LiveLiveChanged(_) | crate::generated::ApplicationEvent::LiveLiveFailed(_));
         let _ = self.model.reduce_event(event.event);
         if live_lifecycle { self.read_live_catalog(); }
+        if live_lifecycle || system==crate::generated::ApplicationSystem::Settings {self.workspace.live_editor().sync_policy(&self.model);self.drain_live_policy();self.drain_live_preview();}
         self.workspace.sync_workflows(&mut self.model);
+        if install_component_snapshots && system==crate::generated::ApplicationSystem::Annotation {self.drain_review_preview();}
         if install_component_snapshots {
             self.workspace.install_authoritative_components(&self.model);
         }

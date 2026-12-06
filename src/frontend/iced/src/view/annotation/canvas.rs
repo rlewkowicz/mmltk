@@ -11,7 +11,9 @@ impl Component {
         &self,
         model: &crate::view_model::ApplicationModel,
         radius: u16,
+        review: bool,
     ) -> crate::workspace_input::Binding {
+        if review { return self.input.clone(); }
         self.input.for_source(
             crate::generated::PresentationSourceKind::Annotation,
             model
@@ -43,6 +45,7 @@ pub(super) fn view(
     settings_available: bool,
     width: f32,
     input: crate::workspace_input::Binding,
+    assist_frame:Option<crate::generated::VisualFrame>,
     keyboard: std::sync::Arc<std::sync::atomic::AtomicBool>,
     show_fps: bool,
 ) -> crate::fluent_theme::Element<'static, super::Message> {
@@ -57,6 +60,7 @@ pub(super) fn view(
                 surface: surface.unwrap_or_else(crate::presentation_surface::Surface::empty),
                 publish: None,
                 local: Some(std::sync::Arc::new(move |gesture| {
+                    if let Some(frame)=&assist_frame {return Some(super::Message::AssistGesture(frame.clone(),gesture));}
                     if gesture.kind == crate::presentation_surface::SurfaceGestureKind::Pointer {
                         keyboard.store(true, std::sync::atomic::Ordering::Relaxed);
                     }

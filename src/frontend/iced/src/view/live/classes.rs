@@ -1,0 +1,290 @@
+use super::Message;
+use crate::fluent_theme::Element;
+use crate::generated::*;
+use crate::view::shared::{image_assist::{bounds,choice,scalar},status_text};
+use crate::view_model::ApplicationModel;
+use iced::widget::{column,container,keyed_column,row,text};
+use std::collections::VecDeque;
+
+pub(super) use crate::generated::LiveClassEditOrLiveRegionEditOrLiveLayerEditOrLiveSeedEditOrLiveGainEditOrLivePolicyResetVariant as Mutation;
+
+#[derive(Debug,Clone)]
+pub enum Edit {
+    Class(LiveClassKey, Option<f32>, LiveEditDelivery),
+    ReleaseClass(LiveClassKey),
+    Mutation(Mutation,LiveEditDelivery), Apply, Cancel, Retry,
+}
+
+struct Queued { mutation:Mutation, delivery:LiveEditDelivery, committed:Option<LiveDetectionPolicy> }
+struct AdmittedClick {
+    correlation:u64, admission:Option<u64>, request:LiveAssistClick, hold:u64, binding:LiveSpatialBinding,
+}
+#[derive(Default)]
+pub(super) struct Draft {
+    authored:Option<LiveDetectionPolicy>, queue:VecDeque<Queued>, sent:Option<u64>, awaiting:Option<LiveDetectionPolicy>,
+    refused:bool, disconnected:bool, version:Option<u64>,
+    click:Option<AdmittedClick>,
+    dragging_class:Option<LiveClassKey>,
+}
+
+fn list<T:Clone>(items:&mut Vec<T>,operation:LiveListOperation,index:u16,destination:u16,value:&Option<T>) -> bool {
+    let i=usize::from(index); let d=usize::from(destination);
+    match operation {
+        LiveListOperation::Insert if i<=items.len() && value.is_some()=>items.insert(i,value.as_ref().unwrap().clone()),
+        LiveListOperation::Replace if i<items.len() && value.is_some()=>items[i]=value.as_ref().unwrap().clone(),
+        LiveListOperation::Remove if i<items.len()=>{items.remove(i);},
+        LiveListOperation::Move if i<items.len() && d<items.len()=>{let v=items.remove(i);items.insert(d,v);},
+        LiveListOperation::Reset=>items.clear(), _=>return false,
+    }
+    true
+}
+fn reflect_edit(policy:&mut LiveDetectionPolicy, mutation:&Mutation) -> bool {
+    match mutation {
+        Mutation::LiveClassEdit(e)=>list(&mut policy.classes,e.operation,e.index,e.destination,&e.value),
+        Mutation::LiveRegionEdit(e)=>list(&mut policy.regions,e.operation,e.index,e.destination,&e.value),
+        Mutation::LiveLayerEdit(e)=>list(&mut policy.layers,e.operation,e.index,e.destination,&e.value),
+        Mutation::LiveGainEdit(e)=>{policy.gain=e.gain;true},
+        Mutation::LiveSeedEdit(e)=>policy.layers.iter_mut().find(|l|l.id==e.layer).is_some_and(|l|list(&mut l.recipe.seeds,e.operation,e.index,e.destination,&e.value)),
+        Mutation::LivePolicyReset(_)=>false,
+    }
+}
+fn replaces(a:&Mutation,b:&Mutation) -> bool {
+    match (a,b) {
+        (Mutation::LiveClassEdit(a),Mutation::LiveClassEdit(b))=>a.operation==LiveListOperation::Replace && a.operation==b.operation && a.index==b.index,
+        (Mutation::LiveRegionEdit(a),Mutation::LiveRegionEdit(b))=>a.operation==LiveListOperation::Replace && a.operation==b.operation && a.index==b.index,
+        (Mutation::LiveLayerEdit(a),Mutation::LiveLayerEdit(b))=>a.operation==LiveListOperation::Replace && a.operation==b.operation && a.index==b.index,
+        (Mutation::LiveGainEdit(_),Mutation::LiveGainEdit(_))=>true, _=>false,
+    }
+}
+impl Draft {
+    pub(super) fn policy<'a>(&'a self, live:&'a LiveViewState)->&'a LiveDetectionPolicy {self.authored.as_ref().unwrap_or(&live.policy)}
+    pub(super) fn pending(&self)->bool { self.click.is_some() || !self.queue.is_empty() || self.awaiting.is_some() }
+    pub(super) fn active(&self)->bool { self.authored.is_some() }
+    pub(super) fn queue(&mut self,edit:Edit,installed:&LiveDetectionPolicy) {
+        let edit = if let Edit::ReleaseClass(key) = edit {
+            if self.dragging_class.take().as_ref()!=Some(&key) {return;}
+            Edit::Apply
+        } else {edit};
+        if matches!(edit,Edit::Apply) && self.authored.is_none() {return;}
+        if matches!(edit,Edit::Retry) { if !self.disconnected { self.refused=false; } return; }
+        if matches!(edit,Edit::Cancel) && self.sent.is_none() {self.queue.clear();self.refused=false; self.disconnected=false; self.awaiting=None;}
+        if self.disconnected || self.refused {return;}
+        let draft=self.authored.get_or_insert_with(||installed.clone());
+        let edit = match edit {
+            Edit::Class(key, threshold, delivery) => {
+                self.dragging_class=(delivery==LiveEditDelivery::Preview).then(||key.clone());
+                let index = draft.classes.iter().position(|row| row.key == key);
+                let (operation, value) = if let Some(threshold) = threshold {
+                    let mut row = default_liveclassoverride().expect("native class override");
+                    row.key = key;
+                    row.threshold = threshold;
+                    (if index.is_some() { LiveListOperation::Replace } else { LiveListOperation::Insert }, Some(row))
+                } else {
+                    if index.is_none() { return; }
+                    (LiveListOperation::Remove, None)
+                };
+                Edit::Mutation(Mutation::LiveClassEdit(LiveClassEdit {
+                    operation, index: index.unwrap_or(draft.classes.len()) as u16, destination: 0, value,
+                }), delivery)
+            }
+            other => other,
+        };
+        let (mutation,delivery)=match edit {
+            Edit::Mutation(m,d)=>{if !reflect_edit(draft,&m){return;}(m,d)},
+            Edit::Apply=>(Mutation::LivePolicyReset(LivePolicyReset{}),LiveEditDelivery::Apply),
+            Edit::Cancel=>{*draft=installed.clone(); (Mutation::LivePolicyReset(LivePolicyReset{}),LiveEditDelivery::Cancel)}, Edit::Retry|Edit::Class(..)|Edit::ReleaseClass(_)=>unreachable!(),
+        };
+        if delivery==LiveEditDelivery::Preview && self.queue.len()>usize::from(self.sent.is_some()) && self.queue.back().is_some_and(|q|q.delivery==delivery && replaces(&q.mutation,&mutation)) {self.queue.pop_back();}
+        self.queue.push_back(Queued {mutation,delivery,committed:matches!(delivery,LiveEditDelivery::Commit|LiveEditDelivery::Apply).then(||draft.clone())});
+    }
+    pub(super) fn next(&self,model:&ApplicationModel)->Option<LivePolicyEdit> {
+        if self.click.is_some() || !model.live_edit_dispatch_available() || self.refused || self.disconnected || self.sent.is_some() || self.awaiting.is_some() {return None;}
+        let q=self.queue.front()?;
+        Some(LivePolicyEdit{version:model.settings_snapshot.as_ref()?.livepolicyversion,delivery:q.delivery,mutation:q.mutation.clone()})
+    }
+    pub(super) fn sent(&mut self,id:Option<u64>) {self.sent=id; self.refused=id.is_none();}
+    pub(super) fn settle(&mut self,id:u64,ok:bool) {
+        if self.sent!=Some(id) {return;}
+        self.sent=None;
+        if !ok {self.refused=true;return;}
+        if let Some(q)=self.queue.pop_front() {
+            self.awaiting=q.committed;
+            if q.delivery==LiveEditDelivery::Cancel && self.queue.is_empty(){self.authored=None;}
+        }
+    }
+    pub(super) fn reconnect(&mut self) {
+        self.queue.clear(); self.awaiting=None;self.sent=None;self.refused=false;self.disconnected=self.authored.is_some();self.click=None;self.version=None;self.dragging_class=None;
+    }
+    pub(super) fn click_pending(&self)->bool {self.click.is_some()}
+    pub(super) fn admit_click(&mut self, correlation:u64, request:LiveAssistClick, hold:u64, binding:LiveSpatialBinding) {
+        debug_assert!(self.click.is_none());
+        self.click=Some(AdmittedClick{correlation,request,hold,binding,admission:None});
+    }
+    pub(super) fn click_reply(&mut self,id:u64,admission:Option<u64>) {
+        let Some(click)=self.click.as_mut().filter(|c|c.correlation==id) else{return};
+        if admission.is_some(){click.admission=admission;}else{self.click=None;}
+    }
+
+    /// A confirmed Seed was already applied natively. Its matching receipt
+    /// updates the displayed draft once and never generates another mutation.
+    pub(super) fn sync(&mut self, model: &ApplicationModel) -> Option<u32> {
+        let Some(settings) = &model.settings_snapshot else { return None };
+        let installed = &settings.settingsstate.workflows.live.policy;
+        let committed = self.awaiting.as_ref() == Some(installed);
+        let publishing = self.sent.is_some() && self.queue.front().is_some_and(|q| q.committed.as_ref() == Some(installed));
+        if self.version.is_some_and(|v| v != settings.livepolicyversion) && self.authored.is_some() && !committed && !publishing {
+            self.reconnect();
+        }
+        self.version = Some(settings.livepolicyversion);
+        if committed {
+            self.awaiting = None;
+            if self.queue.is_empty() && self.authored.as_ref() == Some(installed) { self.authored = None; }
+        }
+        if self.disconnected && self.authored.as_ref() == Some(installed) {
+            self.authored = None;
+            self.disconnected = false;
+        }
+        let click=self.click.as_ref()?;
+        let live=model.live_snapshot.as_ref()?;
+        if live.heldselection!=click.hold || live.hold!=LiveHoldPhase::Held {
+            self.click=None;
+            return None;
+        }
+        let admission=click.admission?;
+        let result=live.assistresult.as_ref().filter(|r|r.request==click.request && live.revision>admission && !live.assistpending)?;
+        let AdmittedClick {request,binding,..}=self.click.take().unwrap();
+        if !result.eligible || self.disconnected {return None;}
+        let operation=request.seed?;
+        let draft = self.authored.get_or_insert_with(|| installed.clone());
+        let Some(layer) = draft.layers.iter_mut().find(|l| l.id == request.layer) else { return None };
+        layer.binding = Some(binding);
+        layer.recipe.seeds.push(AssistSeed { operation, x:request.x, y:request.y });
+        Some(layer.id.value)
+    }
+    pub(super) fn recovery(&self)->Element<'static,Message>{
+        if self.disconnected || self.refused {column![status_text(if self.disconnected {"The connection changed. The draft is retained for inspection. Cancel to return to the installed policy."}else{"Policy delivery failed. Retry this edit or cancel the draft."}),row![choice("live.policy.retry".into(),"Retry",false,(!self.disconnected).then_some(Message::Policy(Edit::Retry))),choice("live.policy.cancel".into(),"Cancel draft",false,Some(Message::Policy(Edit::Cancel)))].spacing(4)].into()} else {column![].into()}
+    }
+}
+
+pub(crate) fn decision(d:&LiveDecision)->String {
+    format!("Raw confidence {:.3} · Evidence {} · Adjusted score {:.3} · threshold {:.3}",d.raw,if d.evidenceavailable {format!("{:+.3}",d.evidence)} else {"unavailable (raw fallback)".into()},d.adjusted,d.threshold)
+}
+
+fn paired_catalog(state:&LiveSnapshot,frame:&VisualFrame,generation:u64)->Option<u64>{
+    if state.hold==LiveHoldPhase::Held {
+        return state.heldcatalog.as_ref().filter(|_|state.heldselection!=0 && state.heldframe.as_ref()==Some(frame) && state.frame==*frame).map(|c|c.revision);
+    }
+    state.admittedmodel.as_ref().filter(|m|m.generation==generation).map(|_|state.catalog.revision)
+}
+
+pub(super) fn view<'a>(model:&'a ApplicationModel,policy:&'a LiveDetectionPolicy,global:f32,editable:bool)->Element<'a,Message> {
+    let image=super::samples::drawn(model);
+    let mut by_class = vec![Vec::new(); model.live_catalog_rows.len()];
+    let paired=image.as_ref().filter(|image| image.analyzed && model.live_snapshot.as_ref()
+        .and_then(|s|paired_catalog(s,&image.frame,image.modelgeneration)).is_some_and(|r|r!=0 && model.live_catalog_rows.first().is_some_and(|row|row.cursor.revision==r)));
+    if let Some(image) = paired {
+        for decision in &image.decisions {
+            if let Some(group) = usize::try_from(decision.classreference).ok().and_then(|i| by_class.get_mut(i)) {
+                group.push(decision);
+            }
+        }
+    }
+    let rows=model.live_catalog_rows.iter().zip(by_class).map(|(page, decisions)| {
+        let reference=page.cursor.row;
+        let prefix=format!("live.class.{}.{}",page.cursor.revision,reference);
+        let mut field=column![].spacing(4);
+        if let Some(key)=&page.key {
+            let entry=policy.classes.iter().enumerate().find(|(_,c)|c.key==*key);
+            let threshold=entry.map_or(global,|(_,c)|c.threshold);
+            let change = move |value, delivery| Message::Policy(Edit::Class(key.clone(), Some(value), delivery));
+            field=field.push(text(key.name.value.as_str())).push(status_text(if entry.is_some(){"Class override"}else{"Inherits global confidence"}));
+            if editable {field=field.push(scalar(format!("{prefix}.threshold"),"Confidence",threshold,bounds(constraint_liveclassoverridethreshold()),0.01,move|v|change(v,LiveEditDelivery::Preview),Message::Policy(Edit::ReleaseClass(key.clone()))));} else {field=field.push(text(format!("Confidence {threshold:.2}")));}
+            if entry.is_some() {
+                field=field.push(choice(format!("{prefix}.reset"), "Inherit global", false,
+                    editable.then(||Message::Policy(Edit::Class(key.clone(), None, LiveEditDelivery::Commit)))));
+            } else {
+                field=field.push(choice(format!("{prefix}.override"),format!("Override {global:.2}"),false,(editable && policy.classes.len()<constraint_livedetectionpolicyclasses().maximum_items as usize).then(||change(global,LiveEditDelivery::Commit))));
+            }
+        }else{field=field.push(text(format!("Raw output slot {reference}")));}
+        if !decisions.iter().any(|d|d.display) {
+            field=field.push(container(status_text(if decisions.is_empty(){"No paired detections"}else{"No displayed detections"})).id(format!("{prefix}.empty")));
+        }
+        for d in decisions { field=field.push(container(status_text(format!("Proposal {}/{} · {}",d.region,d.candidate,decision(d)))).id(format!("{prefix}.proposal.{}.{}",d.region,d.candidate))); }
+        ((page.cursor.revision,reference),container(field).id(prefix).into())
+    });
+    if model.live_catalog_rows.is_empty(){status_text("Enable a model to load its class catalog").into()}else{keyed_column(rows).spacing(8).into()}
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn retained_frames_keep_their_own_catalog_meaning() {
+        let mut model=crate::view_model::test_support::bootstrapped();
+        let s=model.live_snapshot.as_mut().unwrap();
+        let settings=&model.settings_snapshot.as_ref().unwrap().settingsstate;
+        s.admittedmodel=Some(LiveReadyModel{
+            model:LiveModelSelection{selection:project_model_settings(settings,FeatureId::Live).unwrap(),engine:settings.workflows.live.engine},
+            task:ModelTask::Keypoints,generation:5,hasmasks:false,haskeypoints:true,
+        });
+        s.catalog.revision=12;
+        let frame=s.frame.clone();
+        assert_eq!(paired_catalog(s,&frame,4),None);
+        assert_eq!(paired_catalog(s,&frame,5),Some(12));
+        s.hold=LiveHoldPhase::Held;s.heldselection=9;s.heldframe=Some(frame.clone());
+        let mut held=s.catalog.clone();held.revision=11;s.heldcatalog=Some(held);
+        assert_eq!(paired_catalog(s,&frame,4),Some(11));
+        s.heldselection=0;
+        assert_eq!(paired_catalog(s,&frame,4),None);
+    }
+
+    #[test]
+    fn class_gesture_keeps_the_latest_value_and_waits_for_commit_settings() {
+        let mut model=crate::view_model::test_support::bootstrapped();
+        let mut draft=Draft::default();
+        let mut row=default_liveclassoverride().unwrap();
+        row.key.catalog=22;
+        row.key.name.value="tool".to_owned();
+        let installed=model.settings_snapshot.as_ref().unwrap().settingsstate.workflows.live.policy.clone();
+        for threshold in [0.4,0.5,0.7] {
+            row.threshold=threshold;
+            draft.queue(Edit::Class(row.key.clone(),Some(threshold),LiveEditDelivery::Preview), &installed);
+        }
+        draft.queue(Edit::ReleaseClass(row.key.clone()),&installed);
+        let expected=draft.authored.clone().unwrap();
+        assert_eq!(expected.classes.len(),1);
+        assert_eq!(expected.classes[0].threshold,0.7);
+        for (id,delivery) in [(10,LiveEditDelivery::Preview),(11,LiveEditDelivery::Preview),(12,LiveEditDelivery::Apply)] {
+            assert_eq!(draft.next(&model).unwrap().delivery,delivery);
+            draft.sent(Some(id));
+            draft.settle(id-1,true);
+            assert!(draft.next(&model).is_none());
+            draft.settle(id,true);
+        }
+        assert!(draft.pending());
+        let snapshot=model.settings_snapshot.as_mut().unwrap();
+        snapshot.settingsstate.workflows.live.policy=expected;
+        snapshot.livepolicyversion+=1;
+        draft.sync(&model);
+        assert!(!draft.pending() && !draft.active());
+    }
+
+    #[test]
+    fn refusal_keeps_the_edit_and_bootstrap_never_replays_it() {
+        let model=crate::view_model::test_support::bootstrapped();
+        let installed=&model.settings_snapshot.as_ref().unwrap().settingsstate.workflows.live.policy;
+        let edit=Edit::Mutation(Mutation::LiveGainEdit(LiveGainEdit{gain:2.0}),LiveEditDelivery::Preview);
+        let mut draft=Draft::default();
+        draft.queue(edit,installed);
+        draft.sent(None);
+        assert!(draft.active() && draft.next(&model).is_none());
+        draft.queue(Edit::Retry,installed);
+        assert!(draft.next(&model).is_some());
+        draft.reconnect();
+        draft.sync(&model);
+        assert!(draft.active() && draft.next(&model).is_none());
+        draft.queue(Edit::Cancel,installed);
+        assert_eq!(draft.next(&model).unwrap().delivery,LiveEditDelivery::Cancel);
+    }
+}

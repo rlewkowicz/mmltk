@@ -1,5 +1,6 @@
 #pragma once
 #include "src/backend/media/capture/source_rate.h"
+#include "live_review_pattern.h"
 #include <array>
 #include <chrono>
 #include <cstddef>
@@ -29,6 +30,7 @@ struct MonitorPattern final {
  std::string render_node{};
  // Large uniform cells survive preview fitting and GPU texture filtering.
  bool tiled = false;
+ bool review_pattern = false;
  SourceRate rate{60000, 1001};
  bool variable_rate{};
  bool sequence_marker{};
@@ -37,7 +39,10 @@ struct MonitorPattern final {
  static std::array<std::uint8_t, 3> marker_color(std::uint64_t sequence) {
   return {static_cast<std::uint8_t>(sequence), static_cast<std::uint8_t>(sequence >> 8), static_cast<std::uint8_t>(sequence >> 16)};
  }
- std::array<std::uint8_t, 3> pixel(unsigned x, unsigned y) const { return tiled ? bgr(17 * (x / 32) + 5, 13 * (y / 32) + 7) : bgr(x, y); }
+ std::array<std::uint8_t, 3> pixel(unsigned x, unsigned y) const {
+  const auto base=tiled ? bgr(17 * (x / 32) + 5, 13 * (y / 32) + 7) : bgr(x, y);
+  return review_pattern ? review_pattern_pixel(width,height,x,y,base) : base;
+ }
  static std::array<std::uint8_t, 4> rgba(unsigned x, unsigned y) {
   const auto color = bgr(x, y);
   return {color[2], color[1], color[0], 255};

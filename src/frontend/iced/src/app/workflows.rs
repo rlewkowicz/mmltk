@@ -1298,10 +1298,45 @@ impl App {
         }
     }
 
+    pub(super) fn drain_live_preview(&mut self) {
+        if self.workspace.active()!=crate::generated::FeatureId::Live {return;}
+        if let Some(request)=self.workspace.live_editor().next_preview(&self.model)
+            && !self.submit_intent(ApplicationIntentEndpoint::LivePreviewAssist, move |id| crate::generated::encode_live_PreviewAssist(id,request))
+        {
+            self.workspace.live_editor().preview_reply(false);
+        }
+    }
+
+    pub(super) fn drain_live_policy(&mut self) {
+        let Some(edit)=self.workspace.live_editor().next_policy(&self.model) else{return};
+        let mut correlation=0;
+        let submitted=self.submit_intent(ApplicationIntentEndpoint::LiveEditPolicy, |id|{correlation=id;crate::generated::encode_live_EditPolicy(id,edit)});
+        self.workspace.live_editor().policy_sent(submitted.then_some(correlation));
+    }
+
     pub(super) fn on_live(&mut self, outcome: crate::view::live::Outcome) -> Task<Message> {
+        use crate::view::live::Command;
+        use crate::generated::*;
         match outcome {
+            crate::view::live::Outcome::PolicyQueued=>self.drain_live_policy(),
+            crate::view::live::Outcome::PreviewQueued=>self.drain_live_preview(),
+            crate::view::live::Outcome::Dialog(id)=>{self.open_dialog(id);},
+            crate::view::live::Outcome::Command(command)=>{match command {
+                Command::StartCollection=>self.submit_intent(ApplicationIntentEndpoint::LiveStartCollection,encode_live_StartCollection),
+                Command::StopCollection=>self.submit_intent(ApplicationIntentEndpoint::LiveStopCollection,encode_live_StopCollection),
+                Command::Hold(frame)=>self.submit_intent(ApplicationIntentEndpoint::LiveHold,move|id|encode_live_Hold(id,LiveHoldRequest{frame})),
+                Command::Resume=>self.submit_intent(ApplicationIntentEndpoint::LiveResume,encode_live_Resume),
+                Command::Keep(frame)=>self.submit_intent(ApplicationIntentEndpoint::LiveKeep,move|id|encode_live_Keep(id,frame)),
+                Command::AssistClick(click,hold,binding)=>{
+                    let mut correlation=0;
+                    let ok=self.submit_intent(ApplicationIntentEndpoint::LiveAssistClick,|id|{correlation=id;encode_live_AssistClick(id,click.clone())});
+                    if ok {self.workspace.live_editor().admit_click(correlation,click,hold,binding);}
+                    ok
+                },
+            };}
+
             crate::view::live::Outcome::Refine(frame) => {
-                self.submit_annotation_review(crate::view::annotation::ReviewAction::Refine(frame));
+                if self.submit_annotation_review(crate::view::annotation::ReviewAction::Refine(frame)) {return self.transition_page(FeatureId::Annotate); }
             }
             crate::view::live::Outcome::RefreshDevices => self.refresh_live_devices(),
             crate::view::live::Outcome::Product(action) => {

@@ -195,6 +195,9 @@ pub enum Message {
     #[cfg(any(target_arch = "wasm32", test))]
     ConfidenceInputDelivered(u8, bool),
     ScreenPixels(workflows::live_screen::Check, ProbeOutcome),
+    ReviewPixels(workflows::live_review::Pixel, ProbeOutcome),
+    #[cfg(any(target_arch = "wasm32", test))]
+    ReviewDelivered(workflows::live_review::Stage, bool),
     #[cfg(any(target_arch = "wasm32", test))]
     ScreenSettled(workflows::live_screen::Check, bool),
     #[cfg(any(target_arch = "wasm32", test))]
@@ -431,6 +434,10 @@ extern "C" {
     );
     #[wasm_bindgen::prelude::wasm_bindgen(js_name = mmltkIntegrationReport)]
     fn completed_ids_js(event: &str, control: &str, detail: &str, a: u64, b: u64, c: u64, d: u64);
+    #[wasm_bindgen::prelude::wasm_bindgen(js_name = mmltkIntegrationReviewInput)]
+    fn review_input_js(receipt: &wasm_bindgen::JsValue, key: &str, points: &[f32], completed: &wasm_bindgen::JsValue) -> u32;
+    #[wasm_bindgen::prelude::wasm_bindgen(js_name = mmltkIntegrationReviewPixels)]
+    fn review_pixels_js(receipt: &wasm_bindgen::JsValue, key: &str, stage: &str, points: &[f32], completed: &wasm_bindgen::JsValue);
     #[wasm_bindgen::prelude::wasm_bindgen(js_name = mmltkIntegrationScreenPixels)]
     fn screen_pixels_js(
         receipt: &wasm_bindgen::JsValue,
@@ -1469,6 +1476,11 @@ impl Controller {
                 return Err("invalid capacity control identity");
             }
             if receipt.kind == Kind::ArtifactMutationReady {
+                if let Phase::Workflows(workflows::Step::Review(workflows::live_review::Stage::AwaitWriter(gate)))=self.driver.phase
+                    && gate.index(&self.driver.viewer_scenario)==receipt.compiledindex {
+                    self.driver.phase=Phase::Workflows(workflows::Step::Review(gate.ready()));
+                    return Ok(());
+                }
                 if let Phase::Workflows(workflows::Step::Screen(
                     workflows::live_screen::Stage::AwaitFixture(index),
                 )) = self.driver.phase
@@ -1490,18 +1502,14 @@ impl Controller {
                     ));
                     return Ok(());
                 }
-                if self.driver.phase
-                    != Phase::Workflows(workflows::Step::Keypoints(
-                        workflows::keypoints::Stage::AwaitMutation(receipt.compiledindex),
-                    ))
-                {
-                    self.driver
-                        .fail("Uncorrelated artifact mutation completion");
+                let Phase::Workflows(workflows::Step::Keypoints(workflows::keypoints::Stage::AwaitMutation(index)))=self.driver.phase else{
+                    return Err("unexpected artifact mutation completion");
+                };
+                if index.checked_add(2)!=Some(receipt.compiledindex) {
+                    self.driver.fail("Uncorrelated artifact mutation completion");
                     return Err("artifact mutation order");
                 }
-                self.driver.phase = Phase::Workflows(workflows::Step::Keypoints(
-                    workflows::keypoints::Stage::MutationReady(receipt.compiledindex),
-                ));
+                self.driver.phase=Phase::Workflows(workflows::Step::Keypoints(workflows::keypoints::Stage::MutationReady(index)));
                 return Ok(());
             }
             if receipt.kind == Kind::GalleryReadCompletionHeld {
@@ -1617,6 +1625,7 @@ impl Controller {
         use crate::generated::IntegrationControlKind as Kind;
         let kind = match self.driver.phase {
             Phase::Disabled => return,
+            Phase::Workflows(workflows::Step::Review(workflows::live_review::Stage::AwaitWriter(_)))=>Kind::ArtifactMutationRequested,
             Phase::Workflows(workflows::Step::Screen(
                 workflows::live_screen::Stage::AwaitFixture(_),
             )) => Kind::ArtifactMutationRequested,
@@ -1656,13 +1665,14 @@ impl Controller {
                 _ => 0,
             },
             compiledindex: match self.driver.phase {
+                Phase::Workflows(workflows::Step::Review(workflows::live_review::Stage::AwaitWriter(gate)))=>gate.index(&self.driver.viewer_scenario),
                 Phase::AwaitVisibleReadArm(index) | Phase::VisibleReadRelease(index, _) => index,
                 Phase::Workflows(workflows::Step::Screen(
                     workflows::live_screen::Stage::AwaitFixture(index),
                 )) => index,
                 Phase::Workflows(workflows::Step::Keypoints(
                     workflows::keypoints::Stage::AwaitMutation(index),
-                )) => index,
+                )) => index+2,
                 _ => 0,
             },
             failure: self.driver.failure.clone(),
@@ -1983,6 +1993,15 @@ impl Controller {
             }
             Message::TrainingFixture(message) => {
                 self.workflows.fixture_update(message);
+                return None;
+            }
+            Message::ReviewPixels(check, outcome) => {
+                self.workflows.review.observed(&mut self.driver, check, outcome,request_receipt);
+                return None;
+            }
+            #[cfg(any(target_arch = "wasm32", test))]
+            Message::ReviewDelivered(stage, delivered) => {
+                self.workflows.review.delivered(&mut self.driver, stage, delivered,request_receipt);
                 return None;
             }
             Message::ScreenPixels(check, outcome) => {

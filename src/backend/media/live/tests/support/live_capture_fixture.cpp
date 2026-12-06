@@ -1,4 +1,5 @@
 #include "live_capture_fixture.h"
+#include "src/backend/media/capture/tests/support/live_review_pattern.h"
 #include <cerrno>
 #include <chrono>
 #include <cstring>
@@ -8,8 +9,8 @@
 #include <sys/stat.h>
 #include <unistd.h>
 namespace mmltk::backend::media::live::test_support {
-LiveCaptureFixture::LiveCaptureFixture(std::filesystem::path path, std::uint64_t frame_limit, std::uint32_t pixel_format)
-    : path_(std::move(path)), pixel_format_(pixel_format), frame_limit_(frame_limit) {
+LiveCaptureFixture::LiveCaptureFixture(std::filesystem::path path, std::uint64_t frame_limit, std::uint32_t pixel_format, bool review_pattern)
+    : path_(std::move(path)), pixel_format_(pixel_format), frame_limit_(frame_limit), review_pattern_(review_pattern) {
  if (::mkfifo(path_.c_str(), S_IRUSR | S_IWUSR) != 0) throw std::system_error(errno, std::generic_category(), "Live acceptance input FIFO");
 }
 LiveCaptureFixture::~LiveCaptureFixture() { static_cast<void>(::unlink(path_.c_str())); }
@@ -143,9 +144,9 @@ int LiveCaptureFixture::Invoke(int fd, unsigned long request, void* argument) no
     for (std::uint32_t y = 0; y < height_; ++y)
      for (std::uint32_t x = 0; x < width_; ++x) {
       const auto offset = (std::size_t(y) * width_ + x) * 3;
-      pixels[offset] = ((x / 16 + y / 16) % 2) ? 48 : 96;
-      pixels[offset + 1] = 24;
-      pixels[offset + 2] = 16;
+      std::array<std::uint8_t,3> bgr{static_cast<std::uint8_t>(((x / 16 + y / 16) % 2) ? 48 : 96),24,16};
+      if(review_pattern_) bgr=capture::test_support::review_pattern_pixel(width_,height_,x,y,bgr);
+      std::memcpy(pixels+offset,bgr.data(),bgr.size());
      }
    }
    buffer.bytesused = stride_ * (height_ + (pixel_format_ == V4L2_PIX_FMT_NV12 ? height_ / 2 : 0));

@@ -388,6 +388,7 @@ pub(crate) enum Source {
     Gallery(std::sync::Arc<GalleryContent>, bool),
     Detail(super::DetailContent, bool),
     Prediction(std::sync::Arc<PredictionContent>),
+    LiveRegions(std::sync::Arc<PredictionContent>,Vec<([u32;4],bool,bool)>),
     Validation(std::sync::Arc<ValidationContent>, bool, bool),
     Hidden,
 }
@@ -395,6 +396,7 @@ pub(crate) enum Source {
 impl Source {
     fn caption_layers(&self) -> [Self; 2] {
         match self {
+            Self::LiveRegions(content,_)=>[Self::Prediction(content.clone()),Self::Hidden],
             Self::Validation(content, gt, det) => [
                 if *gt && content.metadata.overlays.groundtruthlayer {
                     Self::Validation(content.clone(), true, false)
@@ -710,6 +712,22 @@ impl<Message> Labelled<'_, Message> {
         if matches!(self.source, Source::Gallery(..)) {
             let extent = placement.logical_extent(self.surface.content_extent());
             region = [0, 0, extent.0, extent.1];
+        }
+        if let Source::LiveRegions(_,rectangles)=&self.source {
+            renderer.with_layer(clip,|renderer| for (rect,selected,enabled) in rectangles {
+                let bounds=cell_bounds(geometry,region,*rect);
+                let color=if *selected {Color::WHITE} else if *enabled {Color::from_rgb8(60,190,225)} else {Color::from_rgb8(130,130,130)};
+                renderer.fill_quad(renderer::Quad { bounds, border: iced::Border {color, width:if *selected {2.0} else {1.0}, ..Default::default()}, ..Default::default()}, Color::TRANSPARENT);
+                if *selected {
+                    let source = Rectangle { x:0.0, y:0.0, width:rect[2] as f32, height:rect[3] as f32 };
+                    let scale_x = bounds.width/source.width;
+                    let scale_y = bounds.height/source.height;
+                    for h in crate::view::live::handle_rectangles(source) {
+                        let mark = Rectangle { x:bounds.x+h.x*scale_x,y:bounds.y+h.y*scale_y,width:h.width*scale_x,height:h.height*scale_y };
+                        renderer.fill_quad(renderer::Quad { bounds:mark, ..Default::default() }, color);
+                    }
+                }
+            });
         }
         // Separate Iced layers keep Det backgrounds above GT glyphs too:
         // the renderer batches a layer's quads before its text.

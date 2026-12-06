@@ -37,6 +37,7 @@ public:
  void PrepareStart();
  void ResolveDestination();
  void Reject(std::string_view reason);
+ static void RequireCatalog(const ml::runtime::AnalysisCatalog&);
  void Start(const ml::runtime::AnalysisCatalog&);
  void Stop() noexcept;
  void Shutdown() noexcept;

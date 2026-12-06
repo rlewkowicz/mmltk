@@ -188,7 +188,7 @@ enum Edge {
 use Edge::{Far, Middle, Near};
 
 #[derive(Clone, Copy, Debug, PartialEq)]
-struct Handle(Edge, Edge);
+pub(super) struct Handle(Edge, Edge);
 
 const HANDLES: [(Handle, &str); 8] = [
     (Handle(Near, Near), "live.crop.handle.nw"),
@@ -202,6 +202,10 @@ const HANDLES: [(Handle, &str); 8] = [
 ];
 const MOVE: Handle = Handle(Middle, Middle);
 const HANDLE_RADIUS: f32 = 4.0;
+
+pub(crate) fn handle_rectangles(crop: Rectangle) -> impl Iterator<Item = Rectangle> {
+    HANDLES.into_iter().map(move |(handle, _)| handle.bounds(crop))
+}
 
 impl Edge {
     fn position(self, origin: f32, size: f32) -> f32 {
@@ -262,7 +266,7 @@ impl Handle {
         }
     }
 
-    fn hit(rect: Rectangle, point: Point) -> Option<Self> {
+    pub(super) fn hit(rect: Rectangle, point: Point) -> Option<Self> {
         let edge = |position: f32, start: f32, length: f32| {
             let near = (position - start).abs();
             let far = (position - start - length).abs();
@@ -297,7 +301,7 @@ impl Handle {
     }
 }
 
-struct Drag {
+pub(super) struct Drag {
     identity: LiveGeometryIdentity,
     handle: Handle,
     origin: (f32, f32),
@@ -305,22 +309,26 @@ struct Drag {
 }
 
 impl Drag {
-    fn region_at(&self, point: (f32, f32), facts: &LiveCaptureFacts) -> VisualRegion {
+    pub(super) fn new(identity: LiveGeometryIdentity, handle: Handle, origin:(f32,f32), region:VisualRegion) -> Self { Self{identity, handle, origin,region} }
+    fn region_at(&self, point: (f32, f32), facts:&LiveCaptureFacts) -> VisualRegion {
+        self.bounded_region(point, &facts.sourceextent, &facts.maximumcrop)
+    }
+    pub(super) fn bounded_region(&self, point: (f32, f32), extent:&crate::generated::VisualExtent, maximum:&crate::generated::VisualExtent) -> VisualRegion {
         let moving = self.handle == MOVE;
         let (x, width) = self.handle.0.adjust(
             moving,
             self.region.x,
             self.region.width,
-            facts.sourceextent.width,
-            facts.maximumcrop.width,
+            extent.width,
+            maximum.width,
             (point.0 - self.origin.0).round() as i64,
         );
         let (y, height) = self.handle.1.adjust(
             moving,
             self.region.y,
             self.region.height,
-            facts.sourceextent.height,
-            facts.maximumcrop.height,
+            extent.height,
+            maximum.height,
             (point.1 - self.origin.1).round() as i64,
         );
         VisualRegion {

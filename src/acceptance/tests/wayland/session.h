@@ -5,6 +5,7 @@
 #include <exception>
 #include <filesystem>
 #include <memory>
+#include <map>
 #include <set>
 #include <span>
 #include <string>
@@ -71,7 +72,12 @@ private:
  void AdvanceScenario();
  void ConsumeRecords(bool final = false);
  void RunWorkflows();
- int PollEvents(std::array<pollfd, 5U>& events) const;
+ void VerifyLiveSamples() const;
+ int PollEvents(std::array<pollfd, 6U>& events) const;
+ void ArmSampleWriter();
+ void ReleaseSampleWriter() noexcept;
+ std::filesystem::path sample_fifo_;
+ ScopedFd sample_reader_;
  std::shared_ptr<PreparedWaylandInputs> inputs_;
  const mmltk::backend::data::testsupport::FixtureSpec& ordinary_fixture_;
  TerminationMode termination;
@@ -110,6 +116,12 @@ private:
  bool display_adapter_seen_ = false;
  bool canvas_allocation_failed_ = false;
  bool graphics_recovery_visible_ = false;
+ struct PublishedSample {
+  std::filesystem::path root;
+  std::uint32_t ordinal;
+  std::uint64_t segment;
+ };
+ std::map<std::string, PublishedSample> live_samples_;
  std::set<std::string> workflow_steps_;
  std::set<std::string> workflow_pixels_;
 };
