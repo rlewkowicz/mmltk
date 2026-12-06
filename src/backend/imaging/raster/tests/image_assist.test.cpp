@@ -653,7 +653,9 @@ struct ObservedProductRead {
 
 TEST_CASE("assist retires counted image access and retains unproved physical reads", "[raster][assist][cuda][resources]") {
  if (!mmltk::testsupport::checked_cuda_device_count()) SKIP("no CUDA device available");
- bool terminal = false, shared_read = false, query = false, read_selection = false;
+ bool terminal = false, shared_read = false, query = false, read_selection = false, completed_rgba = false;
+ SECTION("completed RGBA product releases its clean plane after consumer settlement") { completed_rgba = true; }
+ SECTION("completed RGBA product quarantines its clean plane after terminal failure") { completed_rgba = terminal = true; }
  SECTION("completed consumer failure releases the borrow normally") {}
  SECTION("terminal source and submission release independent reader counts") { terminal = true; }
  SECTION("one read shared by source and submission detaches once") { terminal = shared_read = true; }
@@ -690,8 +692,20 @@ TEST_CASE("assist retires counted image access and retains unproved physical rea
   auto view = producer->Borrow();
   const auto plane = view.plane(0).plane();
   const auto pitch = plane.descriptor.pitch_bytes;
-  raster::AssistImage image{reinterpret_cast<const std::uint8_t*>(plane.data), pitch, pitch * 8, {8, 8}, {0, 0, 8, 8}, raster::AssistPixelFormat::Rgba8, 0, 0,
-   raster::AssistLease::Read<ObservedProductRead>(std::move(view), source_read)};
+  const auto extent = img::VisualExtent{8,8};
+  const auto crop = img::VisualRegion{0,0,8,8};
+  const auto device_id = view.plane(0).device();
+  auto image = completed_rgba ? raster::AssistImage::FromCompletedRgba(std::move(view)) :
+   raster::AssistImage{reinterpret_cast<const std::uint8_t*>(plane.data), pitch, pitch * 8, extent, crop, raster::AssistPixelFormat::Rgba8, device_id, 0,
+                       raster::AssistLease::Read<ObservedProductRead>(std::move(view), source_read)};
+  CHECK(image.pixels == reinterpret_cast<const std::uint8_t*>(plane.data));
+  CHECK(image.pitch_bytes == pitch);
+  CHECK(image.allocation_bytes == pitch * 8);
+  CHECK(image.extent == extent);
+  CHECK(image.crop == crop);
+  CHECK(image.device == device_id);
+  CHECK(image.ready_event == 0);
+  CHECK(image.format == raster::AssistPixelFormat::Rgba8);
   raster::AssistSubmission submission{shared_read ? image.custody : raster::AssistLease::Read<ObservedProductRead>(producer->Borrow(), submission_read)};
   const auto binding = workspace.Bind(std::move(image));
   auto recipe = red_recipe();
@@ -730,6 +744,7 @@ TEST_CASE("assist retires counted image access and retains unproved physical rea
  }
  REQUIRE(cudaEventSynchronize(marker) == cudaSuccess);
  for (const auto& facts : {source_read, submission_read}) {
+  if (completed_rgba && facts == source_read) continue;
   CHECK(facts->completed == unsigned(!terminal));
   CHECK(facts->quarantined == unsigned(terminal));
   REQUIRE((!facts->access || !facts->access->pending()));

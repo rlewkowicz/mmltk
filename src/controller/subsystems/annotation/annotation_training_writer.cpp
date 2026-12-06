@@ -1,4 +1,7 @@
 #include "detail/annotation_training_writer.h"
+#include "annotation_system.h"
+#include "src/controller/presentation/visual_training_document.h"
+#include "src/backend/imaging/raster/image_assist.h"
 #include "detail/annotation_mask.h"
 #include "src/backend/data/directory_writer.h"
 #include "src/backend/data/sample_geometry.h"
@@ -22,14 +25,6 @@ namespace data=backend::data;
 namespace live=backend::media::live;
 namespace gpu=frameworks::gpu;
 using nlohmann::json;
-raster::AssistImage borrow_training_image(gpu::BorrowedImageProductReadView read) {
- if(!read.valid()) throw std::invalid_argument("Reviewed pixels are unavailable");
- const auto& plane=read.plane(0);
- const auto view=plane.plane();
- const VisualExtent size{view.descriptor.width,view.descriptor.height};
- return {reinterpret_cast<const std::uint8_t*>(view.data),view.descriptor.pitch_bytes,view.descriptor.pitch_bytes*size.height,size,{0,0,size.width,size.height},
-  raster::AssistPixelFormat::Rgba8,plane.device(),0,raster::AssistLease::Read<gpu::ImageProductReadCompletion>(std::move(read))};
-}
 namespace {
 thread_local std::vector<std::byte> scratch(512U<<10);
 template<class T> json record(const T& value) {
@@ -105,7 +100,7 @@ public:
     context=placed;
    }
    try {
-    rgb=image->Prepare(borrow_training_image(std::move(pixels)),geometry).rgb;
+    rgb=image->Prepare(raster::AssistImage::FromCompletedRgba(std::move(pixels)),geometry).rgb;
    } catch (...) {
     image.reset();
     throw;

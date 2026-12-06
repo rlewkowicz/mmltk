@@ -10,6 +10,7 @@
 #include <mutex>
 #include <optional>
 #include <stop_token>
+#include <string>
 #include <variant>
 #include <vector>
 #include "src/frameworks/gpu/runtime/system_image_runtime.h"
@@ -45,6 +46,12 @@ public:
  using Notification = std::move_only_function<void()>;
  using DispatchObservation = std::move_only_function<void() noexcept>;
  using Work = std::move_only_function<Notification(Runtime&, std::stop_token)>;
+ // On promotion, old receiver products can remain independently borrowed.
+ // On refusal, the incumbent keeps its pending workspace requests.
+ struct RetainedReceiver final {
+  std::size_t maximum_retired;
+  std::string busy_message;
+ };
  // A staged receiver may classify a safely retired preparation refusal. Empty
  // notification leaves the ordinary failure path in control.
  using StagedRefusal = std::move_only_function<Notification(std::exception_ptr)>;
@@ -63,7 +70,8 @@ public:
  // its successor may queue while the owner finishes the current operation.
  // A requested device stages a replacement only when the current GPU differs.
  // A device switch requires an explicit completion claim, even before its first frame arrives.
- [[nodiscard]] bool SubmitDiscrete(Work, Notification cancellation = {}, bool reconstruct = false, std::optional<int> requested_device = {}, StagedRefusal = {});
+ [[nodiscard]] bool SubmitDiscrete(Work, Notification cancellation = {}, bool reconstruct = false, std::optional<int> requested_device = {},
+                                   std::optional<RetainedReceiver> retained_receiver = {}, StagedRefusal = {});
  [[nodiscard]] bool SubmitOrdered(Work);
  void RegisterOrderedDrain(Work);
  [[nodiscard]] bool NotifyOrderedDrain();
@@ -111,6 +119,7 @@ private:
   Notification cancellation;
   DispatchObservation dispatched;
   std::stop_source stop;
+  std::optional<RetainedReceiver> retained_receiver{};
   StagedRefusal refused{};
   bool ordered_drain = false;
   bool discrete = false;
@@ -121,14 +130,16 @@ private:
  using RetainedRuntime = std::variant<std::monostate, Runtime::UnsafeCustody>;
  class StagedReplacement final {
  public:
-  explicit StagedReplacement(VisualRuntimeOwner&);
+  StagedReplacement(VisualRuntimeOwner&, bool device_switch, bool retained_receiver);
   ~StagedReplacement();
   StagedReplacement(const StagedReplacement&) = delete;
   StagedReplacement& operator=(const StagedReplacement&) = delete;
-  [[nodiscard]] std::exception_ptr Finish(bool promote, bool independent_retirement = false, bool preserve_workspace = false) noexcept;
+  [[nodiscard]] std::exception_ptr Finish(bool promote) noexcept;
 
  private:
   VisualRuntimeOwner* owner_;
+  const bool device_switch_;
+  const bool retained_receiver_;
  };
  void Run(std::stop_token);
  void Failed(std::exception_ptr) noexcept;

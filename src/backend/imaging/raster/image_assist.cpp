@@ -39,6 +39,18 @@ void npp(NppStatus status, const char* operation) {
 device::Hsv hsv(AnnotationColor v) { return {v.hue, v.saturation, v.value}; }
 device::Rect rect(VisualRegion r) { return {r.x, r.y, r.width, r.height}; }
 }
+AssistImage AssistImage::FromCompletedRgba(gpu::BorrowedImageProductReadView read) {
+ require(read.valid(), "Completed assist image is unavailable");
+ const auto& clean = read.plane(0);
+ const auto view = clean.plane();
+ require(view.valid() && view.descriptor.kind == gpu::ImagePlaneKind::Clean, "Completed assist image requires a clean RGBA plane");
+ const VisualExtent extent{view.descriptor.width, view.descriptor.height};
+ const auto pitch = view.descriptor.pitch_bytes;
+ const auto bytes = checked_multiply(pitch, std::size_t(extent.height), overflow);
+ return {reinterpret_cast<const std::uint8_t*>(view.data), pitch, bytes, extent, {0, 0, extent.width, extent.height},
+         AssistPixelFormat::Rgba8, clean.device(), 0, AssistLease::Read<gpu::ImageProductReadCompletion>(std::move(read))};
+}
+
 namespace detail {
 device::Image plane(const AssistImage& source, int device_id) {
  require(source.device == device_id && source.custody && source.pixels && source.crop.fits_within(source.extent), "image assist source custody, device or crop is invalid");

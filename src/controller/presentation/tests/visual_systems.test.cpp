@@ -1,5 +1,6 @@
 #include "src/test_support/async_test_utils.hpp"
 #include <algorithm>
+#include "src/controller/presentation/visual_training_document.h"
 #include "src/controller/presentation/tests/support/visual_runtime_fixture.h"
 #include "src/controller/presentation/tests/support/visual_system_fixture.h"
 #include "src/controller/subsystems/annotation/tests/support/annotation_system_fixture.h"
@@ -153,7 +154,7 @@ TEST_CASE("Explore viewport and Annotation pointer work preserve their intended 
  EventGate annotation_events;
  std::atomic_uint64_t failures{0U};
  auto probe = std::make_shared<AnnotationRenderProbe>();
- AnnotationSystem annotation{kDevice, TestAnnotationAlgorithm::CreateRuntime(backend, probe), borrow_exactly_from(explore), [&](AnnotationSystem::event_type event) {
+ AnnotationSystem annotation{kDevice, TestAnnotationAlgorithm::CreateRuntime(backend, probe), borrow_exactly_from(explore), {}, [&](AnnotationSystem::event_type event) {
   if (std::holds_alternative<AnnotationFailed>(event)) failures.fetch_add(1U);
   annotation_events.Advance();
  }, mmltk::testsupport::annotation_render_evidence()};
@@ -407,7 +408,7 @@ TEST_CASE("Explore Annotation Live and Upscale endpoints complete retained works
   kDevice,
   RuntimeFactory(
    0, backend, gpu::ImageProductLayout::CleanAndSemantic, [annotation_work] { return std::make_unique<TestAnnotationAlgorithm>(annotation_work); }, 3U, fixture::FakeWorkspaceFinalizer(backend)),
-  borrow_exactly_from(explore), [&](AnnotationSystem::event_type) { annotation_events.Advance(); }, mmltk::testsupport::annotation_render_evidence()
+  borrow_exactly_from(explore), {}, [&](AnnotationSystem::event_type) { annotation_events.Advance(); }, mmltk::testsupport::annotation_render_evidence()
  };
  mmltk::testsupport::open_annotation(annotation, annotation_events, explore.snapshot().frame);
  auto captures = std::make_shared<std::atomic<std::uint64_t>>(0U);
@@ -533,10 +534,14 @@ TEST_CASE("Retained Annotation saves corrected clean pixels and labels through t
  paired->BindResource(contracts::WorkspaceResource::From("live://frame",frame.revision));
  const media::LiveFrameId id{12,14};
  EventGate events;
- AnnotationSystem annotation{kDevice,make_native_annotation_runtime_factory(kDevice),[&](const VisualFrame& asked){
-  if(asked!=frame) return VisualDocumentRead{};
-  VisualDocumentRead read{source.Borrow(),paired};
-  read.refine=[&](std::uint64_t hold){
+ const auto borrow_exact=[&](const VisualFrame& asked) -> VisualDocumentRead {
+  if(asked!=frame) return {};
+  return {source.Borrow(),paired};
+ };
+ AnnotationSystem annotation{kDevice,make_native_annotation_runtime_factory(kDevice),borrow_exact,[&](const VisualFrame& asked){
+  VisualTrainingDocumentRead read{borrow_exact(asked)};
+  if (!read.exact.valid()) return read;
+  read.materialize=[&](std::uint64_t hold){
    if(hold!=1) throw contracts::InvalidIntentError("Expired held selection");
    VisualTrainingDocument value;
    value.meaning.source={.document=paired->facts(),.frame=id,.model=2,.hold=hold,.policy_revision=3,.capture={LiveSource::VideoDevice,{12,1},size,{0,0,16,8}},

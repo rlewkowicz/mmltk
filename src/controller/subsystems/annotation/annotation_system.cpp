@@ -3,8 +3,10 @@
 #include <stop_token>
 #include <type_traits>
 #include "detail/annotation_training_writer.h"
+#include "src/backend/imaging/raster/image_assist.h"
 #include "src/frameworks/gpu/cuda/cuda_error.h"
 #include "src/frameworks/gpu/cuda/cuda_context_scope.h"
+#include "src/controller/presentation/visual_training_document.h"
 #include "src/controller/presentation/workspace_input.h"
 #include "src/controller/subsystems/annotation/annotation_system.h"
 #include "src/controller/subsystems/annotation/detail/annotation_document.h"
@@ -43,9 +45,10 @@ class AnnotationSystem::Impl final {
  using Completion = std::move_only_function<void()>;
 
 public:
- Impl(const VisualDeviceSettings settings, VisualRuntimeFactory factory, ExactVisualDocumentBorrower borrow_source, SystemEventSink<event_type> events, const VisualDiagnosticSink diagnostics)
+ Impl(const VisualDeviceSettings settings, VisualRuntimeFactory factory, ExactVisualDocumentBorrower borrow_source, HeldVisualTrainingBorrower borrow_training, SystemEventSink<event_type> events, const VisualDiagnosticSink diagnostics)
      : settings_(settings),
        borrow_source_(std::move(borrow_source)),
+       borrow_training_(std::move(borrow_training)),
        events_(std::move(events)),
        diagnostics_(diagnostics),
        writer_([this](AnnotationTrainingSave receipt) {
@@ -494,7 +497,7 @@ private:
     auto read=product.Borrow();
     if(!read.valid()) throw std::runtime_error("Annotation assist image expired");
     auto context=read.plane(0).context();
-    auto image=document::borrow_training_image(std::move(read));
+    auto image=raster::AssistImage::FromCompletedRgba(std::move(read));
     const auto size=image.extent;
     if(!assist_workspace_ || !assist_stream_ || assist_context_!=context) {
      assist_stream_.reset();
@@ -645,7 +648,7 @@ private:
   }
   Publish(AnnotationChanged{std::move(next.event)});
  }
- detail::VisualRuntimeOwner::Notification StageRefinement(Runtime& runtime,VisualDocumentRead source,AnnotationOpen request,
+ detail::VisualRuntimeOwner::Notification StageRefinement(Runtime& runtime,VisualTrainingDocumentRead source,AnnotationOpen request,
    std::unique_ptr<document::AnnotationDocument> prepared,std::shared_ptr<const VisualTrainingMeaning> training,
    std::optional<VisualTrainingSource> source_facts,std::stop_token stop) {
   try {
@@ -654,7 +657,7 @@ private:
    { std::scoped_lock lock(mutex_); first.document_epoch = common::types::advance_monotonic_identity(state_.input_document_epoch); }
    first.generation = common::types::advance_monotonic_identity(render_generation_);
    const auto target = request.target;
-   const auto paths=runtime.CopyInputFrom(std::move(source.pixels));
+   const auto paths=runtime.CopyInputFrom(std::move(source.exact.pixels));
    source={};
    diagnostics_.Emit([&]{return VisualDiagnosticFact{.system=contracts::DiagnosticOwner::Annotation,.operation=VisualDiagnosticOperation::CopyCompleted,.device=settings_.device,.copy_path=paths[0]};});
    const auto input=runtime.BorrowInput();
@@ -724,20 +727,25 @@ private:
    if (stop.stop_requested() || CancelRequested()) return [this] { Post([this] { FinishCancelled(); }); };
    const auto crop=request.crop;
    const auto target=request.target;
-   VisualDocumentRead source;
+   VisualDocumentRead ordinary;
+   VisualTrainingDocumentRead held;
+   auto& source = refine ? held.exact : ordinary;
    std::unique_ptr<document::AnnotationDocument> prepared;
    std::shared_ptr<const VisualTrainingMeaning> training;
    std::optional<VisualTrainingSource> source_facts;
    try {
-    source=borrow_source_(request.source);
+    if (refine) {
+     if (request.source.source.kind != PresentationSourceKind::Live || !borrow_training_) throw contracts::InvalidIntentError("Refine requires the selected held inference frame");
+     held = borrow_training_(request.source);
+    } else ordinary = borrow_source_(request.source);
     if(!source.valid() || !visual_product_matches_frame(request.source,source.pixels)) throw contracts::InvalidIntentError("Annotation source image is unavailable");
     const auto descriptor=source.pixels.plane(0U).plane().descriptor;
     if(descriptor.width>settings_.maximum_width || descriptor.height>settings_.maximum_height || !crop.fits_within(request.source.extent) ||
        !target.valid() || target.width>crop.width || target.height>crop.height || target.width>settings_.maximum_width || target.height>settings_.maximum_height)
      throw contracts::InvalidIntentError("Annotation import geometry is invalid or exceeds device bounds");
     if (refine) {
-     if(request.source.source.kind!=PresentationSourceKind::Live || !source.refine) throw contracts::InvalidIntentError("Refine requires the selected held inference frame");
-     auto snapshot=source.refine(*refine);
+     if(!held.materialize) throw contracts::InvalidIntentError("Refine requires the selected held inference frame");
+     auto snapshot=held.materialize(*refine);
      if(!*refine || snapshot.meaning.source.hold!=*refine || snapshot.meaning.source.document!=source.document->facts() ||
         snapshot.meaning.source.document.resource!=snapshot.scene.document ||
         snapshot.meaning.source.capture.sampled.width!=target.width || snapshot.meaning.source.capture.sampled.height!=target.height ||
@@ -774,7 +782,7 @@ private:
     return [this,detail=std::string(error.what())]{Post([this,detail]{FinishRejected(detail);});};
    }
    if (stop.stop_requested() || CancelRequested()) return [this] { Post([this] { FinishCancelled(); }); };
-   if(refine) return StageRefinement(runtime,std::move(source),request,std::move(prepared),std::move(training),std::move(source_facts),stop);
+   if(refine) return StageRefinement(runtime,std::move(held),request,std::move(prepared),std::move(training),std::move(source_facts),stop);
    {
     std::scoped_lock lock(render_mutex_);
     pending_render_ = false;
@@ -819,6 +827,7 @@ private:
     });
    };
   }, [this] { Post([this] { FinishCancelled(); }); },refine.has_value(),{},
+      refine ? std::optional{detail::VisualRuntimeOwner::RetainedReceiver{2, "Previous editable images are still in use"}} : std::nullopt,
       refine ? detail::VisualRuntimeOwner::StagedRefusal{[this](std::exception_ptr failure){return RefineRefusal(failure);}} : detail::VisualRuntimeOwner::StagedRefusal{}))
    FinishRejected("Annotation renderer is unavailable");
  }
@@ -1049,6 +1058,7 @@ private:
  }
  VisualDeviceSettings settings_;
  ExactVisualDocumentBorrower borrow_source_;
+ HeldVisualTrainingBorrower borrow_training_;
  SystemEventSink<event_type> events_;
  VisualDiagnosticSink diagnostics_;
  mutable std::mutex mutex_;
@@ -1087,8 +1097,8 @@ private:
  mmltk::frameworks::gpu::SystemImageWorker input_worker_;
 };
 AnnotationSystem::AnnotationSystem(
- VisualDeviceSettings settings, VisualRuntimeFactory factory, ExactVisualDocumentBorrower borrow_source, SystemEventSink<event_type> events, VisualDiagnosticSink diagnostics)
-    : impl_(std::make_unique<Impl>(settings, std::move(factory), std::move(borrow_source), std::move(events), diagnostics)) {}
+ VisualDeviceSettings settings, VisualRuntimeFactory factory, ExactVisualDocumentBorrower borrow_source, HeldVisualTrainingBorrower borrow_training, SystemEventSink<event_type> events, VisualDiagnosticSink diagnostics)
+    : impl_(std::make_unique<Impl>(settings, std::move(factory), std::move(borrow_source), std::move(borrow_training), std::move(events), diagnostics)) {}
 AnnotationSystem::~AnnotationSystem() = default;
 AnnotationSnapshot AnnotationSystem::Open(AnnotationOpen request) { return impl_->Open(std::move(request)); }
 AnnotationSnapshot AnnotationSystem::Refine(AnnotationRefineRequest request) {

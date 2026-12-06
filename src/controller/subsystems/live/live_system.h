@@ -12,6 +12,7 @@
 #include "live_model_selection.h"
 #include "src/controller/presentation/visual_source_projection.h"
 #include "src/controller/presentation/visual_document.h"
+#include "src/controller/presentation/visual_training_document.h"
 #include <chrono>
 #include <cstdint>
 #include <functional>
@@ -140,6 +141,7 @@ public:
  [[nodiscard]] const mmltk::frameworks::gpu::BorrowedImageProductReadView& image() const noexcept { return image_; }
 
 private:
+ [[nodiscard]] VisualDocumentRead TakeDocument() &&;
  LiveAnalysisRead(std::shared_ptr<const LivePublishedSample>, frameworks::gpu::BorrowedImageProductReadView) noexcept;
  std::shared_ptr<const LivePublishedSample> sample_;
  mmltk::frameworks::gpu::BorrowedImageProductReadView image_;
@@ -303,6 +305,7 @@ public:
  // CLEANUP-IGNORE: Live exposes a sealed image and workspace API; the existing private runtime already supplies shared behavior.
  [[nodiscard]] std::optional<LiveImageMetadata> ImageSnapshot(const VisualFrame&) const;
  [[nodiscard]] VisualDocumentRead BorrowDocument(const VisualFrame&) const;
+ [[nodiscard]] VisualTrainingDocumentRead BorrowHeldTrainingDocument(const VisualFrame&) const;
  // CLEANUP-IGNORE: Live exposes raw and display reads through its own public API; shared implementation remains private.
  [[nodiscard]] mmltk::frameworks::gpu::BorrowedImageProductReadView BorrowFrame() const;
  [[nodiscard]] LiveAnalysisRead ReadAnalysis(const VisualFrame&) const;

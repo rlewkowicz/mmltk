@@ -1,4 +1,5 @@
 #include <new>
+#include "src/controller/presentation/visual_training_document.h"
 #include "src/controller/subsystems/annotation/tests/support/annotation_system_fixture.h"
 #include "src/controller/subsystems/explore/tests/support/explore_system_fixture.h"
 #include "src/controller/presentation/tests/support/visual_system_fixture.h"
@@ -37,7 +38,7 @@ struct AnnotationRenderHold final {
  std::future<void> entered = hold->committed.get_future();
 };
 [[nodiscard]] AnnotationSystem make_test_annotation(const std::shared_ptr<FakeImageBackend>& backend, ExploreSystem& source, EventGate& events) {
- return AnnotationSystem{kDevice, TestAnnotationAlgorithm::CreateRuntime(backend), borrow_exactly_from(source), [&events](AnnotationSystem::event_type) {
+ return AnnotationSystem{kDevice, TestAnnotationAlgorithm::CreateRuntime(backend), borrow_exactly_from(source), {}, [&events](AnnotationSystem::event_type) {
   events.Advance();
  }, mmltk::testsupport::annotation_render_evidence()};
 }
@@ -69,7 +70,7 @@ std::shared_ptr<VisualDocument> annotation_mask_document(std::string_view resour
  document->scene.objects = {{.name = contracts::AnnotationText::From("mask"), .shape = contracts::AnnotationShape::Mask, .box = {{1, 1}, {16, 16}}}};
  return document;
 }
-TEST_CASE("Annotation imports Validation ground truth and retains receiver pixels after source release") {
+TEST_CASE("Annotation imports the ordinary paired document and retains receiver pixels after source release") {
  auto backend = std::make_shared<FakeImageBackend>();
  std::optional<MutableVisualSource> source(std::in_place, backend, VisualExtent{16U, 16U}, 37U);
  auto document = annotation_mask_document("validation://sample");
@@ -78,15 +79,24 @@ TEST_CASE("Annotation imports Validation ground truth and retains receiver pixel
  document->mask_bounds = {{{0.25F, 0.25F, 0.5F, 0.5F}}};
  document->read_mask = [](std::size_t object, VisualDocument::MaskScratch&) { return [object](float x, float y) { return object == 0U && x >= 0.25F && x < 0.5F && y >= 0.25F && y < 0.5F; }; };
  auto frame = source->frame();
- frame.source.kind = PresentationSourceKind::Validation;
+ frame.source.kind = GENERATE(PresentationSourceKind::Validation, PresentationSourceKind::Live);
+ std::atomic_uint exact_reads{}, training_reads{};
+ HeldVisualTrainingBorrower held;
+ if (frame.source.kind == PresentationSourceKind::Live && GENERATE(false, true)) {
+  held = [&](const VisualFrame&) { ++training_reads; return VisualTrainingDocumentRead{}; };
+ }
  EventGate events;
  AnnotationSystem annotation{kDevice, TestAnnotationAlgorithm::CreateRuntime(backend), [&](const VisualFrame& requested) {
+  ++exact_reads;
   if (!source || requested != frame) return VisualDocumentRead{};
   auto result = source->BorrowExact(source->frame());
   result.document = document;
   return result;
- }, [&events](AnnotationSystem::event_type) { events.Advance(); }, mmltk::testsupport::annotation_render_evidence()};
+ }, std::move(held), [&events](AnnotationSystem::event_type) { events.Advance(); }, mmltk::testsupport::annotation_render_evidence()};
  mmltk::testsupport::open_annotation(annotation, events, frame);
+ REQUIRE(exact_reads.load() == 1);
+ CHECK(training_reads.load() == 0);
+ CHECK_FALSE(annotation.snapshot().training_source);
  const auto scene = annotation.snapshot().ui.scene;
  REQUIRE(scene.objects.size() == 1U);
  CHECK(scene.categories[0].value == "ground truth");
@@ -128,7 +138,7 @@ TEST_CASE("Annotation renderer failure retires resources and allows source resta
  auto probe = std::make_shared<AnnotationRenderProbe>();
  EventGate events;
  std::atomic_uint64_t failures{0U};
- AnnotationSystem annotation{kDevice, TestAnnotationAlgorithm::CreateRuntime(backend, probe), borrow_exactly_from(source.system()), [&](AnnotationSystem::event_type event) {
+ AnnotationSystem annotation{kDevice, TestAnnotationAlgorithm::CreateRuntime(backend, probe), borrow_exactly_from(source.system()), {}, [&](AnnotationSystem::event_type event) {
   if (std::holds_alternative<AnnotationFailed>(event)) ++failures;
   events.Advance();
  }, mmltk::testsupport::annotation_render_evidence()};
@@ -162,7 +172,7 @@ TEST_CASE("Annotation unavailable source settles ordered input and commands befo
  std::mutex observations_mutex;
  std::vector<AnnotationFailed> failures;
  std::vector<std::uint64_t> failure_render_counts;
- AnnotationSystem annotation{kDevice, TestAnnotationAlgorithm::CreateRuntime(backend, render.probe), source.WithDocument(semantic), [&](AnnotationSystem::event_type event) {
+ AnnotationSystem annotation{kDevice, TestAnnotationAlgorithm::CreateRuntime(backend, render.probe), source.WithDocument(semantic), {}, [&](AnnotationSystem::event_type event) {
   if (const auto* failure = std::get_if<AnnotationFailed>(&event)) {
    std::scoped_lock lock(observations_mutex);
    failures.push_back(*failure);
@@ -258,7 +268,7 @@ TEST_CASE("Annotation rejects an unavailable or oversized incoming document and 
   auto borrowed = source.BorrowExact(frame);
   if (reject_incoming) borrowed.document = rejected_document;
   return borrowed;
- }, [&events](AnnotationSystem::event_type) { events.Advance(); }, mmltk::testsupport::annotation_render_evidence()};
+ }, {}, [&events](AnnotationSystem::event_type) { events.Advance(); }, mmltk::testsupport::annotation_render_evidence()};
  mmltk::testsupport::open_annotation(annotation, events, source.frame());
  static_cast<void>(annotation.Edit({.edit = {.value = AnnotationCategoryEdit{contracts::AnnotationText::From("kept category")}}}));
  REQUIRE(events.Wait([&] { return !annotation.snapshot().busy; }));
@@ -295,7 +305,7 @@ TEST_CASE("Annotation reduces input and settles commands while rendering is held
  EventGate events;
  std::atomic_uint64_t held_scene{0U};
  std::atomic_bool older_completed{false};
- AnnotationSystem annotation{kDevice, TestAnnotationAlgorithm::CreateRuntime(backend, render.probe), borrow_exactly_from(source.system()), [&](AnnotationSystem::event_type) {
+ AnnotationSystem annotation{kDevice, TestAnnotationAlgorithm::CreateRuntime(backend, render.probe), borrow_exactly_from(source.system()), {}, [&](AnnotationSystem::event_type) {
   events.Advance();
  }, mmltk::testsupport::annotation_render_evidence()};
  // CLEANUP-IGNORE: The existing cancellation guard and opening helper retain independent renderer lifetimes for different annotation scenarios.
@@ -338,7 +348,7 @@ TEST_CASE("Annotation Open consumes retained prior-document input and accepts th
  std::atomic_uint64_t failures{0U};
  std::mutex observations_mutex;
  std::vector<AnnotationSnapshot> replacements;
- AnnotationSystem annotation{kDevice, TestAnnotationAlgorithm::CreateRuntime(backend, render.probe), borrow_exactly_from(source.system()), [&](AnnotationSystem::event_type event) {
+ AnnotationSystem annotation{kDevice, TestAnnotationAlgorithm::CreateRuntime(backend, render.probe), borrow_exactly_from(source.system()), {}, [&](AnnotationSystem::event_type event) {
   if (std::holds_alternative<AnnotationFailed>(event)) ++failures;
   if (const auto* changed = std::get_if<AnnotationChanged>(&event); changed && changed->snapshot.input_document_epoch == 2U) {
    std::scoped_lock lock(observations_mutex);
@@ -391,7 +401,7 @@ TEST_CASE("Annotation color sampling completes before following document command
  auto sample = std::make_shared<MutationCommitProbe>();
  auto entered = sample->committed.get_future();
  EventGate events;
- AnnotationSystem annotation{kDevice, TestAnnotationAlgorithm::CreateRuntime(backend, probe), source.WithDocument(semantic), [&](AnnotationSystem::event_type) {
+ AnnotationSystem annotation{kDevice, TestAnnotationAlgorithm::CreateRuntime(backend, probe), source.WithDocument(semantic), {}, [&](AnnotationSystem::event_type) {
   events.Advance();
  }, mmltk::testsupport::annotation_render_evidence()};
  auto release = settle_annotation_on_exit(annotation, sample->release);
@@ -465,11 +475,16 @@ TEST_CASE("Refine preserves receiver pixels and journal through input and first-
  EventGate events;
  std::mutex observations;
  std::optional<AnnotationSnapshot> promoted;
- AnnotationSystem editor{kDevice,TestAnnotationAlgorithm::CreateRuntime(backend, render.probe),[&](const VisualFrame& f) {
-  if(f!=frame()) return VisualDocumentRead{};
-  auto read=live.BorrowExact(live.frame());
-  read.document=meaning;
-  read.refine=[&,f](std::uint64_t hold) {
+ const auto borrow_exact = [&](const VisualFrame& f) -> VisualDocumentRead {
+  if (f != frame()) return {};
+  auto read = live.BorrowExact(live.frame());
+  read.document = meaning;
+  return read;
+ };
+ AnnotationSystem editor{kDevice,TestAnnotationAlgorithm::CreateRuntime(backend, render.probe), borrow_exact, [&](const VisualFrame& f) {
+  VisualTrainingDocumentRead read{borrow_exact(f)};
+  if (!read.exact.valid()) return read;
+  read.materialize=[&,f](std::uint64_t hold) {
    VisualTrainingDocument doc;
    const auto size=f.extent;
    doc.meaning.source={.document=meaning->facts(),.frame={2,f.revision},.model=1,.hold=hold,

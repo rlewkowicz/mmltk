@@ -5,6 +5,7 @@
 #include <utility>
 #include "src/controller/presentation/visual_diagnostics.h"
 #include "src/frameworks/gpu/image/image_failure.h"
+#include "src/frameworks/gpu/cuda/cuda_context_scope.h"
 namespace mmltk::controller {
 mmltk::frameworks::gpu::BorrowedImageProductReadView borrow_matching_visual_product(const VisualFrame& frame, const detail::VisualRuntimeOwner& owner) {
  return borrow_matching_visual_product(frame, owner.Borrow());
@@ -51,8 +52,9 @@ VisualRuntimeOwner::~VisualRuntimeOwner() {
   retained_.emplace<std::monostate>();
  }
 }
-bool VisualRuntimeOwner::SubmitDiscrete(Work work, Notification cancellation, const bool reconstruct, std::optional<int> requested_device, StagedRefusal refused) {
- if (!work || (refused && !reconstruct)) throw std::invalid_argument("invalid visual discrete work or staged refusal");
+bool VisualRuntimeOwner::SubmitDiscrete(Work work, Notification cancellation, const bool reconstruct, std::optional<int> requested_device,
+                                        std::optional<RetainedReceiver> retained_receiver, StagedRefusal refused) {
+ if (!work || ((refused || retained_receiver) && !reconstruct)) throw std::invalid_argument("invalid visual discrete work or staging options");
  {
   std::scoped_lock lock(mutex_);
   const std::size_t required = 1U + static_cast<std::size_t>(latest_.has_value());
@@ -63,6 +65,7 @@ bool VisualRuntimeOwner::SubmitDiscrete(Work work, Notification cancellation, co
    .cancellation = std::move(cancellation),
    .dispatched = {},
    .stop = std::stop_source{},
+   .retained_receiver = std::move(retained_receiver),
    .refused = std::move(refused),
    .discrete = true,
    .reconstruct = reconstruct,
@@ -597,13 +600,12 @@ void VisualRuntimeOwner::Run(const std::stop_token worker_stop) {
  } else if (ordered_work) {
   const bool device_switch = ordered_work->requested_device && runtime_ && runtime_->device() != *ordered_work->requested_device;
   if (ordered_work->reconstruct || device_switch) {
-   StagedReplacement replacement(*this);
-   const bool independent = static_cast<bool>(ordered_work->refused);
+   const auto& retained = ordered_work->retained_receiver;
+   std::optional<StagedReplacement> replacement;
    try {
-    // The editing receiver can keep the previous displayed image and one
-    // independently captured writer revision. Refuse a third pinned receiver.
-    if (independent && retired_devices_.size() >= 2) throw std::length_error("Previous editable images are still in use");
-    if (device_switch || independent) retired_devices_.reserve(retired_devices_.size() + 1);
+    if (retained && retired_devices_.size() >= retained->maximum_retired) throw std::length_error(retained->busy_message);
+    if (device_switch || retained) retired_devices_.reserve(retired_devices_.size() + 1);
+    replacement.emplace(*this, device_switch, retained.has_value());
     if (auto* runtime = RuntimeForWork(worker_stop, operation_stop, ordered_work->requested_device); runtime && !worker_stop.stop_requested() && !operation_stop.stop_requested())
      notification = ordered_work->run(*runtime, operation_stop);
     bool completed;
@@ -616,8 +618,8 @@ void VisualRuntimeOwner::Run(const std::stop_token worker_stop) {
     const bool promote = completed && replacement_ && (device_switch || replacement_->OutputFacts().revision != 0U);
     if (!completed && (!device_switch || !notification)) notification = std::move(ordered_work->cancellation);
     Observe(ActivityStage::StagedCompletionLatched, completed ? 1U : 0U);
-    if (auto failure = replacement.Finish(promote, device_switch || (independent && promote), independent && !promote)) {
-     if (promote && (device_switch || independent))
+    if (auto failure = replacement->Finish(promote)) {
+     if (promote && (device_switch || retained))
       Failed(failure);
      else
       ReportFailure(failure);
@@ -638,8 +640,9 @@ void VisualRuntimeOwner::Run(const std::stop_token worker_stop) {
       retained_.emplace<Runtime::UnsafeCustody>(std::move(*custody));
      }
     }
-    const auto retirement = replacement.Finish(false, device_switch, independent);
-    if (independent && !custody && !retirement && !mmltk::frameworks::gpu::is_image_execution_failure(failure))
+    const auto retirement = replacement ? replacement->Finish(false) : RetireOwned({}, false, retained.has_value());
+    if (ordered_work->refused && !custody && !retirement && !frameworks::gpu::is_image_execution_failure(failure) &&
+        !frameworks::gpu::find_image_failure<frameworks::gpu::CudaContextFailure>(failure))
      notification = ordered_work->refused(failure);
     if (!notification) {
      ReportFailure(combine_image_failures(failure,retirement));
@@ -732,7 +735,7 @@ void VisualRuntimeOwner::RestorePolicy() {
   execution_policy_.reset();
  }
 }
-std::exception_ptr VisualRuntimeOwner::RetireOwned(std::unique_ptr<Runtime> retired, bool device_switch, bool preserve_workspace) noexcept {
+std::exception_ptr VisualRuntimeOwner::RetireOwned(std::unique_ptr<Runtime> retired, bool independent_retirement, bool preserve_workspace) noexcept {
  Observe(ActivityStage::RetirementStarted);
  std::function<void()> workspace_ready;
  if (!preserve_workspace) {
@@ -762,7 +765,7 @@ std::exception_ptr VisualRuntimeOwner::RetireOwned(std::unique_ptr<Runtime> reti
   if (!safe) {
    if (retirement.custody.deferred()) retirement.custody.SetRetirementSink(retirement_sink_);
    std::scoped_lock lock(mutex_);
-   if (device_switch) {
+   if (independent_retirement) {
     const bool blocked = failure || !retirement.custody.deferred();
     retired_devices_.push_back({std::move(retirement.custody), blocked});
     if (blocked) ++blocked_devices_;
@@ -834,7 +837,8 @@ std::exception_ptr VisualRuntimeOwner::FinishDeferredRetirement(bool* failed_dev
  }
  return combine_image_failures(device_failure, settled.failure);
 }
-VisualRuntimeOwner::StagedReplacement::StagedReplacement(VisualRuntimeOwner& owner) : owner_(&owner) {
+VisualRuntimeOwner::StagedReplacement::StagedReplacement(VisualRuntimeOwner& owner, bool device_switch, bool retained_receiver)
+    : owner_(&owner), device_switch_(device_switch), retained_receiver_(retained_receiver) {
  if (owner.replacement_active_) throw std::logic_error("visual runtime replacement is already active");
  owner.SetOutputRetry(false);
  owner.replacement_active_ = true;
@@ -845,11 +849,11 @@ VisualRuntimeOwner::StagedReplacement::~StagedReplacement() {
   if (auto failure = Finish(false)) owner->ReportFailure(failure);
  }
 }
-std::exception_ptr VisualRuntimeOwner::StagedReplacement::Finish(bool promote, bool device_switch, bool preserve_workspace) noexcept {
+std::exception_ptr VisualRuntimeOwner::StagedReplacement::Finish(bool promote) noexcept {
  if (!owner_) return {};
- return std::exchange(owner_, nullptr)->FinishRuntimeReplacement(promote, device_switch, preserve_workspace);
+ return std::exchange(owner_, nullptr)->FinishRuntimeReplacement(promote, device_switch_ || (promote && retained_receiver_), !promote && retained_receiver_);
 }
-std::exception_ptr VisualRuntimeOwner::FinishRuntimeReplacement(bool promote, bool device_switch, bool preserve_workspace) noexcept {
+std::exception_ptr VisualRuntimeOwner::FinishRuntimeReplacement(bool promote, bool independent_retirement, bool preserve_workspace) noexcept {
  SetOutputRetry(false);
  std::unique_ptr<Runtime> retired;
  {
@@ -862,7 +866,7 @@ std::exception_ptr VisualRuntimeOwner::FinishRuntimeReplacement(bool promote, bo
   }
   replacement_active_ = false;
  }
- return RetireOwned(std::move(retired), device_switch, preserve_workspace);
+ return RetireOwned(std::move(retired), independent_retirement, preserve_workspace);
 }
 void VisualRuntimeOwner::RetireRuntime() {
  std::unique_ptr<Runtime> retired;

@@ -2,12 +2,18 @@
 #include <functional>
 #include <memory>
 #include <vector>
-#include "src/controller/subsystems/annotation/annotation_system.h"
 #include "src/frameworks/gpu/runtime/system_image_runtime.h"
-#include "src/backend/imaging/raster/image_assist.h"
+
+namespace mmltk::controller {
+struct AnnotationTrainingSave;
+struct VisualTrainingMeaning;
+namespace contracts {
+struct AnnotationSceneContent;
+struct AnnotationObjectIdentity;
+}
+}
 
 namespace mmltk::controller::subsystems::annotation {
-[[nodiscard]] backend::imaging::raster::AssistImage borrow_training_image(frameworks::gpu::BorrowedImageProductReadView);
 // One independent admitted revision. The CPU write and GPU workspace share a
 // worker so neither can overwrite pinned RGB while DirectoryWriter encodes it.
 class AnnotationTrainingWriter final {

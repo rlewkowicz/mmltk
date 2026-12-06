@@ -7,6 +7,7 @@
 #include "src/test_support/console_output.h"
 #include "src/frameworks/gpu/runtime/system_image_runtime.h"
 #include "src/frameworks/gpu/runtime/product_revision_sequence.h"
+#include "src/controller/presentation/visual_training_document.h"
 #include "src/controller/presentation/tests/support/visual_runtime_fixture.h"
 #include "src/controller/subsystems/live/tests/support/live_system_fixture.h"
 #include "src/controller/presentation/tests/support/visual_system_fixture.h"
@@ -48,6 +49,7 @@
 #include <stdexcept>
 #include <stop_token>
 #include <thread>
+#include <tuple>
 #include <utility>
 #include <variant>
 namespace {
@@ -705,11 +707,14 @@ TEST_CASE("Live installs its own selection during capture and cancels partial st
  REQUIRE(original_read.model());
  REQUIRE(original_read.selection());
  REQUIRE(native_samples);
+ const auto original_selection = original_read.selection();
+ const auto original_model = *original_read.model();
  if(inspection) {
+  original_read = {};
   REQUIRE(events.Wait([&]{return live.snapshot().save_geometry.bin_extent==VisualExtent{7,3};}));
-  auto paired=live.BorrowDocument(retained.frame);
-  REQUIRE(paired.refine);
-  const auto review=paired.refine(retained.held_selection);
+  auto materialize=live.BorrowHeldTrainingDocument(retained.frame).materialize;
+  REQUIRE(materialize);
+  const auto review=materialize(retained.held_selection);
   REQUIRE(review.meaning.candidates.size()==2);
   CHECK(review.meaning.source.class_domain==state->catalog.domain);
   CHECK_FALSE(review.meaning.candidates[1].decision.training);
@@ -729,7 +734,7 @@ TEST_CASE("Live installs its own selection during capture and cancels partial st
    CHECK(live.snapshot().collection.saved==0);
   }
   std::filesystem::remove(bin_path);
-  const auto after=paired.refine(retained.held_selection);
+  const auto after=materialize(retained.held_selection);
   CHECK(after.meaning.bin_identity==std::nullopt);
   CHECK(after.meaning.source.save_error.empty()==(!raw_slots && !match_bin));
   stop();
@@ -747,16 +752,17 @@ TEST_CASE("Live installs its own selection during capture and cancels partial st
   CHECK(reconnected.phase==media::LiveCollectionPhase::Idle);
   CHECK(reconnected==native_samples->state());
   collecting_event.Release();
-  const auto& completion=original_read.analysis().completion();
+  const auto completion=original_read.analysis().completion();
   REQUIRE(completion);
   REQUIRE(original_read.analysis().analyzed());
+  original_read = {};
   const auto candidate_count=populated_keep?2U:0U;
   REQUIRE(completion->initial()->candidates.size()==candidate_count);
   if (populated_keep) {
-   REQUIRE(completion->initial()->policy->revision!=original_read.selection()->policy->revision);
+   REQUIRE(completion->initial()->policy->revision!=original_selection->policy->revision);
    CHECK_FALSE(completion->initial()->candidates[0].training);
-  } else CHECK(completion->initial()==original_read.selection());
-  const media::LiveTrainingSample training(completion,original_read.selection());
+  } else CHECK(completion->initial()==original_selection);
+  const media::LiveTrainingSample training(completion,original_selection);
   const backend::data::SampleGeometry native({7,3},{7,3},backend::imaging::resample::ImageResizeMode::Stretch);
   std::vector<media::LiveCandidateOrigin> origins;
   std::size_t visited=0;
@@ -775,25 +781,35 @@ TEST_CASE("Live installs its own selection during capture and cancels partial st
   CHECK(terminal.revision==missed_revision);
   CHECK(terminal==*delivered_collection.load());
   CHECK(terminal==native_samples->state());
-  const auto saved=live.SavedIdentity(original_read);
+  const auto saved=live.SavedIdentity(live.ReadAnalysis(retained.frame));
   REQUIRE(saved);
   CHECK(terminal.last==saved);
   CHECK(saved->ordinal==1);
   CHECK(saved->disposition==media::LiveSampleDisposition::Published);
   {
-   auto paired=live.BorrowDocument(retained.frame);
-   REQUIRE(paired.refine);
-   CHECK_THROWS_AS(paired.refine(retained.held_selection+1),contracts::InvalidIntentError);
-   auto reviewed=paired.refine(retained.held_selection);
-   CHECK(reviewed.meaning.source.document==paired.document->facts());
+   auto paired=live.BorrowHeldTrainingDocument(retained.frame);
+   REQUIRE(paired.materialize);
+   CHECK_THROWS_AS(paired.materialize(retained.held_selection+1),contracts::InvalidIntentError);
+   auto reviewed=paired.materialize(retained.held_selection);
+   REQUIRE(paired.exact.valid());
+   const auto allocation=paired.exact.pixels.plane(0).plane().allocation;
+   paired.exact.pixels={};
+   auto ordinary=live.BorrowDocument(retained.frame);
+   REQUIRE(ordinary.valid());
+   CHECK(ordinary.document==paired.exact.document);
+   REQUIRE(ordinary.image_metadata);
+   REQUIRE(paired.exact.image_metadata);
+   CHECK(*ordinary.image_metadata==*paired.exact.image_metadata);
+   CHECK(ordinary.pixels.plane(0).plane().allocation==allocation);
+   CHECK(reviewed.meaning.source.document==paired.exact.document->facts());
    CHECK(reviewed.meaning.source.original==saved);
-   CHECK(reviewed.meaning.source.policy_revision==original_read.selection()->policy->revision);
-   CHECK(reviewed.meaning.source.model==original_read.model()->generation);
+   CHECK(reviewed.meaning.source.policy_revision==original_selection->policy->revision);
+   CHECK(reviewed.meaning.source.model==original_model.generation);
    CHECK(reviewed.origins==origins);
    CHECK(reviewed.scene.objects.size()==origins.size());
    REQUIRE(reviewed.meaning.candidates.size()==candidate_count);
    if(populated_keep) {
-    CHECK(reviewed.meaning.candidates.back().decision==original_read.selection()->candidates.back());
+    CHECK(reviewed.meaning.candidates.back().decision==original_selection->candidates.back());
     CHECK_FALSE(reviewed.meaning.candidates.back().decision.training);
     REQUIRE(reviewed.scene.objects.front().skeleton_nodes.size()==2);
     CHECK(reviewed.scene.objects.front().skeleton_nodes[0].point==contracts::AnnotationPoint{2.25F,2.5F});
@@ -808,10 +824,10 @@ TEST_CASE("Live installs its own selection during capture and cancels partial st
   REQUIRE(image.height==3);
   for(int i=0;i<21;++i) for(int c=0;c<3;++c) CHECK(image.pixels.get()[i*4+c]==(i==0?255:0));
   const auto frame=nlohmann::json::parse(testsupport::read_text_file(std::filesystem::path(saved->path)/"train/000001.provenance.json"));
-  CHECK(frame.at("policy_revision")==original_read.selection()->policy->revision);
-  CHECK(frame.at("frame")==original_read.selection()->frame.sequence);
-  CHECK(frame.at("session")==original_read.selection()->frame.session);
-  CHECK(frame.at("model_generation")==original_read.model()->generation);
+  CHECK(frame.at("policy_revision")==original_selection->policy->revision);
+  CHECK(frame.at("frame")==original_selection->frame.sequence);
+  CHECK(frame.at("session")==original_selection->frame.session);
+  CHECK(frame.at("model_generation")==original_model.generation);
   const auto labels=std::filesystem::path(saved->path)/"train/000001.jsonl";
   if (populated_keep) {
    const auto index=origins.front().index;
@@ -828,25 +844,22 @@ TEST_CASE("Live installs its own selection during capture and cancels partial st
    CHECK(frame.at("objects")==nlohmann::json::array());
   }
   {
-   const auto before=live.BorrowDocument(retained.frame);
+   const auto before=live.BorrowHeldTrainingDocument(retained.frame).materialize;
    const auto held_again=live.Hold({retained.frame});
    REQUIRE(held_again.held_frame==retained.frame);
    REQUIRE(held_again.held_selection!=retained.held_selection);
-   const auto after=live.BorrowDocument(retained.frame);
-   REQUIRE(before.refine);
-   REQUIRE(after.refine);
-   CHECK_THROWS_AS(after.refine(retained.held_selection),contracts::InvalidIntentError);
-   CHECK_THROWS_AS(before.refine(held_again.held_selection),contracts::InvalidIntentError);
-   CHECK(before.refine(retained.held_selection).meaning.source.hold==retained.held_selection);
-   CHECK(after.refine(held_again.held_selection).meaning.source.hold==held_again.held_selection);
+   const auto after=live.BorrowHeldTrainingDocument(retained.frame).materialize;
+   REQUIRE(before);
+   REQUIRE(after);
+   CHECK_THROWS_AS(before(0),contracts::InvalidIntentError);
+   CHECK_THROWS_AS(after(retained.held_selection),contracts::InvalidIntentError);
+   CHECK_THROWS_AS(before(held_again.held_selection),contracts::InvalidIntentError);
+   CHECK(before(retained.held_selection).meaning.source.hold==retained.held_selection);
+   CHECK(after(held_again.held_selection).meaning.source.hold==held_again.held_selection);
   }
   stop();
   return;
  }
- CHECK_THROWS_AS(live.Keep(retained.frame),contracts::UnavailableError);
- CHECK(live.StopCollection().collection.phase==media::LiveCollectionPhase::Idle);
- CHECK(live.snapshot().collection.saved==0);
- CHECK_FALSE(std::filesystem::exists(draft.workflows.live.samples.destination));
  CHECK(original_read.selection()==original_read.analysis().decisions());
  CHECK(original_read.selection()->frame==original_read.analysis().frame());
  CHECK(original_read.selection()->model==original_read.model()->generation);
@@ -854,13 +867,30 @@ TEST_CASE("Live installs its own selection during capture and cancels partial st
  CHECK(original_read.selection()->policy->catalog.catalog==state->catalog.catalog);
  CHECK(original_read.model()->model==current_configuration()->model);
  CHECK(original_read.model()->task==ModelTask::Keypoints);
- // CLEANUP-OFF: This caller-owned paired read retains GPU custody through its independent Live lifecycle assertions.
- auto read = live.BorrowDocument(retained.frame);
- REQUIRE(read.valid());
- REQUIRE(read.image_metadata);
- // CLEANUP-ON
- CHECK(std::holds_alternative<mmltk::frameworks::serialization::wire::Value::Array>(read.image_metadata->storage));
- CHECK(read.document->facts() == retained.document);
+ const auto original_allocation = original_read.image().plane(0).plane().allocation;
+ original_read = {};
+ CHECK_THROWS_AS(live.Keep(retained.frame),contracts::UnavailableError);
+ CHECK(live.StopCollection().collection.phase==media::LiveCollectionPhase::Idle);
+ CHECK(live.snapshot().collection.saved==0);
+ CHECK_FALSE(std::filesystem::exists(draft.workflows.live.samples.destination));
+ // Each worker owns its raw read until the capture has stopped and restarted on another GPU.
+ testsupport::TestGate retained_analysis("original model and selection through capture restart");
+ auto analysis_reader = std::async(std::launch::async, [&] {
+  const auto read = live.ReadAnalysis(retained.frame);
+  retained_analysis.receipt().ArriveAndWait();
+  testsupport::require_condition(read.valid(), "Original analysis expired during capture restart");
+  return std::tuple{read.image().plane(0).plane().allocation, read.model(), read.selection()};
+ });
+ testsupport::AwaitedTestGate analysis_acquired(retained_analysis, 2s);
+ testsupport::TestGate retained_document("paired document through capture restart");
+ auto document_reader = std::async(std::launch::async, [&] {
+  const auto read = live.BorrowDocument(retained.frame);
+  retained_document.receipt().ArriveAndWait();
+  testsupport::require_condition(read.valid(), "Original paired image expired during capture restart");
+  const auto& clean = read.pixels.plane(0);
+  return std::tuple{clean.plane().allocation, clean.device(), read.document->facts(), read.image_metadata};
+ });
+ testsupport::AwaitedTestGate document_acquired(retained_document, 2s);
  edit("workflows.predict.request.threshold", 1.0);
  {
   std::scoped_lock lock(admitted_mutex);
@@ -928,19 +958,15 @@ TEST_CASE("Live installs its own selection during capture and cancels partial st
  auto pinned=live.ReadAnalysis(retained.frame);
  REQUIRE(pinned.valid());
  REQUIRE(pinned.model());
- CHECK(pinned.selection()==original_read.selection());
+ CHECK(pinned.selection()==original_selection);
  CHECK(pinned.model()->generation==4);
- CHECK(original_read.model()->generation==4);
- CHECK(original_read.model()->model==first_ready.model);
+ CHECK(original_model.generation==4);
+ CHECK(original_model.model==first_ready.model);
  (void)live.Resume();
+ CHECK(pinned.valid());
  pinned={};
- CHECK(read.valid());
  capture_generation = 0;
  stop();
- CHECK(original_read.valid());
- CHECK(original_read.model()->model.selection.artifact==original);
- CHECK(original_read.model()->task==ModelTask::Keypoints);
- CHECK(original_read.selection()->policy->catalog.artifact->file==prepared.proof->file());
  {
   std::scoped_lock lock(admitted_mutex);
   CHECK(admitted_stop.stop_requested());
@@ -956,7 +982,6 @@ TEST_CASE("Live installs its own selection during capture and cancels partial st
  CHECK(state->started_path == "/dev/video72");
  CHECK(live.BorrowFrame().plane(0).device() == 0);
  CHECK(numa_node == launch.numa_node);
- CHECK(read.pixels.plane(0).device() == 1);
  CHECK_FALSE(live.snapshot().admitted_model);
  stop();
  const auto last_raw = live.snapshot();
@@ -969,9 +994,24 @@ TEST_CASE("Live installs its own selection during capture and cancels partial st
   CHECK(admitted->model.selection.artifact == original);
   CHECK(model.selection().key.workflow == contracts::FeatureId::Predict);
  }
- CHECK(read.valid());
- original_read={};
- read = {};
+ retained_document.Release();
+ retained_analysis.Release();
+ const auto [image_allocation, source_device, document_facts, paired_metadata] = testsupport::await_test_future(document_reader, "retained document observations");
+ CHECK(image_allocation == original_allocation);
+ CHECK(source_device == 1);
+ CHECK(document_facts == retained.document);
+ REQUIRE(paired_metadata);
+ CHECK(std::holds_alternative<mmltk::frameworks::serialization::wire::Value::Array>(paired_metadata->storage));
+ const auto [analysis_allocation, model_facts, selection] = testsupport::await_test_future(analysis_reader, "retained analysis observations");
+ CHECK(analysis_allocation == original_allocation);
+ REQUIRE(model_facts);
+ CHECK(model_facts->generation == 4);
+ CHECK(model_facts->model == first_ready.model);
+ CHECK(model_facts->model.selection.artifact == original);
+ CHECK(model_facts->task == ModelTask::Keypoints);
+ REQUIRE(selection);
+ CHECK(selection == original_selection);
+ CHECK(selection->policy->catalog.artifact->file == prepared.proof->file());
  state->model_failed = false;
  auto held = live.BorrowDocument(last_raw.frame);
  REQUIRE(held.valid());

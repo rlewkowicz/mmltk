@@ -70,8 +70,8 @@ private:
  std::unique_ptr<PredictSystem> predict_;
  std::unique_ptr<UpscaleSystem> upscale_;
  std::unique_ptr<ExploreSystem> explore_;
- std::unique_ptr<AnnotationSystem> annotation_;
  std::unique_ptr<LiveSystem> live_;
+ std::unique_ptr<AnnotationSystem> annotation_;
  std::array<VisualSourceReader, browser::ApplicationSchema<ApplicationSystems>::VisualSourceCount()> source_readers_{};
  std::unique_ptr<PresentationSystem> presentation_;
  ApplicationSystems systems_{};

@@ -1,4 +1,5 @@
 #include "src/backend/media/live/live_sample_collector.h"
+#include "src/controller/presentation/visual_training_document.h"
 #include "src/controller/subsystems/system/compute_intent_materializer.h"
 #include "src/controller/presentation/workspace_input.h"
 #include "src/controller/subsystems/live/live_system.h"
@@ -269,6 +270,12 @@ const std::shared_ptr<const live::LiveFrameDecisions>& LiveAnalysisRead::selecti
  return sample_ ? sample_->selection : empty;
 }
 const live::LiveAnalysisProduct& LiveAnalysisRead::analysis() const { return *sample_->analysis; }
+VisualDocumentRead LiveAnalysisRead::TakeDocument() && {
+ if (!valid()) return {};
+ auto encoded = frameworks::serialization::reflected_transport_value(sample_->metadata);
+ if (!encoded || !sample_->document) throw contracts::InvalidIntentError("Live image meaning cannot be encoded");
+ return {std::move(image_), sample_->document, std::make_shared<const frameworks::serialization::wire::Value>(std::move(*encoded))};
+}
 class LiveSystem::Impl final {
  WorkspaceInput input_;
 
@@ -1615,13 +1622,8 @@ LiveSnapshot LiveSystem::AssistClick(LiveAssistClick click) {
   try {
    auto image = pixels.Borrow();
    if (!image.valid()) throw contracts::BusyError("Held Live image expired");
-   const auto& plane = image.plane(0);
-   const auto view = plane.plane();
-   const auto w = view.descriptor.width, h=view.descriptor.height;
-   const auto device = plane.device();
-   raster::ImageAssistWorkspace assist(plane.context(),128U<<20);
-   auto frame = assist.Bind({reinterpret_cast<const std::uint8_t*>(view.data),view.descriptor.pitch_bytes,view.descriptor.pitch_bytes*h,{w,h},{0,0,w,h},
-    raster::AssistPixelFormat::Rgba8,device,0,raster::AssistLease::Read<frameworks::gpu::ImageProductReadCompletion>(std::move(image))});
+   raster::ImageAssistWorkspace assist(image.plane(0).context(),128U<<20);
+   auto frame = assist.Bind(raster::AssistImage::FromCompletedRgba(std::move(image)));
    if (!click.seed) result.swatch = assist.Pick(frame,click.x,click.y);
    else {
     auto domain = layer.domain;
@@ -1703,34 +1705,34 @@ std::optional<LiveImageMetadata> LiveSystem::ImageSnapshot(const VisualFrame& fr
  if (sample && sample->metadata.frame == frame && sample->pixels.valid()) return sample->metadata;
  return {};
 }
-VisualDocumentRead LiveSystem::BorrowDocument(const VisualFrame& frame) const {
+VisualDocumentRead LiveSystem::BorrowDocument(const VisualFrame& frame) const { return ReadAnalysis(frame).TakeDocument(); }
+VisualTrainingDocumentRead LiveSystem::BorrowHeldTrainingDocument(const VisualFrame& frame) const {
  auto read = ReadAnalysis(frame);
  if (!read.valid()) return {};
- auto encoded = frameworks::serialization::reflected_transport_value(read.sample_->metadata);
- if (!encoded || !read.sample_->document) throw contracts::InvalidIntentError("Live image meaning cannot be encoded");
- VisualDocumentRead result{{},read.sample_->document,std::make_shared<const frameworks::serialization::wire::Value>(std::move(*encoded))};
- const auto& completion=read.analysis().completion();
- if (read.model() && completion && read.selection() && read.selection()->policy && read.selection()->request && read.model()->generation==completion->generation()) {
+ VisualTrainingDocumentRead result;
+ const auto& completion = read.analysis().completion();
+ const auto& selection = read.selection();
+ if (read.sample_->document && read.model() && completion && read.model()->generation == completion->generation() && selection && selection->policy && selection->request) {
   std::lock_guard lock(impl_->mutex_);
-  if (read.sample_==impl_->held_) {
-   const auto& capture=completion->capture();
-   const auto& geometry=impl_->state_.save_geometry;
-   const auto& selection=*read.selection();
-   VisualTrainingSource facts{.document=result.document->facts(),.frame=completion->frame(),.model=completion->generation(),.hold=impl_->state_.held_selection,
-    .policy_revision=selection.policy->revision,.settings_version=selection.request->settings_version,.edit_revision=selection.request->edit_revision,
-    .capture={capture.source,capture.identity,capture.source_extent,capture.sampled},.original=SavedIdentity(read),
-    .artifact=completion->catalog().artifact ? completion->catalog().artifact->path.string() : std::string{},
-    .destination=impl_->review_destination_,.bin=geometry.bin_extent ? geometry.source.compiled_source : std::string{},.size=geometry.size,
-    .target=geometry.size==live::LiveSaveSize::Capture ? VisualExtent{capture.sampled.width,capture.sampled.height} : geometry.extent,.resize=geometry.resize,
-    .save_error=geometry.phase==LiveSaveGeometryPhase::Ready ? std::string{} : geometry.detail.empty() ? "Save geometry is unavailable" : geometry.detail};
-   facts.save_error.resize(std::min<std::size_t>(512,facts.save_error.size()));
-   result.refine=[completion,selected=read.selection(),facts=std::move(facts),bin=geometry.bin_extent,match_resize=impl_->review_match_resize_](std::uint64_t hold) {
-    if(!hold || hold!=facts.hold) throw contracts::InvalidIntentError("The held training selection changed");
-    return refine_document(live::LiveTrainingSample(completion,selected),facts,bin,match_resize);
+  if (read.sample_ == impl_->held_ && impl_->state_.held_selection) {
+   const auto& capture = completion->capture();
+   const auto& geometry = impl_->state_.save_geometry;
+   VisualTrainingSource facts{
+    .document = read.sample_->document->facts(), .frame = completion->frame(), .model = completion->generation(), .hold = impl_->state_.held_selection,
+    .policy_revision = selection->policy->revision, .settings_version = selection->request->settings_version, .edit_revision = selection->request->edit_revision,
+    .capture = {capture.source, capture.identity, capture.source_extent, capture.sampled}, .original = SavedIdentity(read),
+    .artifact = completion->catalog().artifact ? completion->catalog().artifact->path.string() : std::string{},
+    .destination = impl_->review_destination_, .bin = geometry.bin_extent ? geometry.source.compiled_source : std::string{}, .size = geometry.size,
+    .target = geometry.size == live::LiveSaveSize::Capture ? VisualExtent{capture.sampled.width, capture.sampled.height} : geometry.extent, .resize = geometry.resize,
+    .save_error = geometry.phase == LiveSaveGeometryPhase::Ready ? std::string{} : geometry.detail.empty() ? "Save geometry is unavailable" : geometry.detail};
+   facts.save_error.resize(std::min<std::size_t>(512, facts.save_error.size()));
+   result.materialize = [completion, selection, facts=std::move(facts), bin=geometry.bin_extent, match_resize=impl_->review_match_resize_](std::uint64_t hold) {
+    if (!hold || hold != facts.hold) throw contracts::InvalidIntentError("The held training selection changed");
+    return refine_document(live::LiveTrainingSample(completion, selection), facts, bin, match_resize);
    };
   }
  }
- result.pixels=std::move(read.image_);
+ result.exact = std::move(read).TakeDocument();
  return result;
 }
 mmltk::frameworks::gpu::BorrowedImageProductReadView LiveSystem::BorrowFrame() const { return impl_->BorrowFrame(); }

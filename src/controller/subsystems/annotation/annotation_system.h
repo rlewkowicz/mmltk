@@ -19,6 +19,10 @@
 #include "src/frameworks/gpu/image/image_types.h"
 #include "src/frameworks/gpu/runtime/system_image_model.h"
 #include "src/controller/presentation/visual_document.h"
+#include "src/controller/presentation/visual_training_document.h"
+#include "src/backend/media/live/live_candidate_facts.h"
+#include "src/backend/media/live/live_collection_state.h"
+#include "src/backend/imaging/image_assist_settings.h"
 namespace mmltk::controller {
 struct AnnotationRenderState;
 struct AnnotationPointer final {
@@ -232,7 +236,7 @@ public:
  using visual_source = VisualSourceProjection<AnnotationSnapshot, PresentationSourceKind::Annotation, mmltk::frameworks::reflection::member_path<&AnnotationSnapshot::frame>,
   mmltk::frameworks::reflection::member_path<&AnnotationSnapshot::revision>, AnnotationImageMetadata>;
  using event_type = std::variant<AnnotationChanged, AnnotationFrameChanged, AnnotationFailed>;
- AnnotationSystem(VisualDeviceSettings, VisualRuntimeFactory, ExactVisualDocumentBorrower, SystemEventSink<event_type> = {}, VisualDiagnosticSink = {});
+ AnnotationSystem(VisualDeviceSettings, VisualRuntimeFactory, ExactVisualDocumentBorrower, HeldVisualTrainingBorrower, SystemEventSink<event_type> = {}, VisualDiagnosticSink = {});
  ~AnnotationSystem();
  [[= contracts::reflection::direct::IntentEndpoint{}]] [[nodiscard]] AnnotationSnapshot Open(AnnotationOpen);
  [[= contracts::reflection::direct::IntentEndpoint{}]] [[nodiscard]] AnnotationSnapshot Refine(AnnotationRefineRequest);

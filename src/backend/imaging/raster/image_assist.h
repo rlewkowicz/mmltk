@@ -16,6 +16,7 @@
 
 namespace mmltk::frameworks::gpu {
 class DeviceContext;
+class BorrowedImageProductReadView;
 }
 
 namespace mmltk::backend::imaging::raster {
@@ -63,6 +64,8 @@ private:
 // both the physical source allocation and the producer event.
 // A zero event means that the producer has already physically completed.
 struct AssistImage {
+ // Takes the counted read on the borrowing worker after producer completion.
+ [[nodiscard]] static AssistImage FromCompletedRgba(frameworks::gpu::BorrowedImageProductReadView);
  const std::uint8_t* pixels{};
  std::size_t pitch_bytes{}, allocation_bytes{};
  VisualExtent extent{};

@@ -267,7 +267,7 @@ TEST_CASE("Visual workspace retirement resumes queued work only after its delaye
   runtime.Publish(4U, 3U, [](auto, auto, auto) {});
   staged_gate.receipt().ArriveAndWait();
   return detail::VisualRuntimeOwner::Notification{[&] { staged_completed.set_value(); }};
- }, {}, true));
+ }, {}, true, {}, {}, [](std::exception_ptr) -> detail::VisualRuntimeOwner::Notification { return {}; }));
  mmltk::testsupport::ScopedTestCleanup release_stage{[&] { staged_gate.Release(); }};
  REQUIRE(staged_gate.WaitEntered(2s));
  REQUIRE(owner.SubmitOrdered([&](auto&, std::stop_token) { return detail::VisualRuntimeOwner::Notification{[&] { queued_completed.set_value(); }}; }));
@@ -294,6 +294,64 @@ TEST_CASE("Visual workspace retirement resumes queued work only after its delaye
  }
  owner.StopAndWait();
  CHECK(constructions.load() == 2U);
+}
+TEST_CASE("Retained receiver staging preserves a captured writer revision and a refused workspace request", "[workspace]") {
+ using Owner = detail::VisualRuntimeOwner;
+ namespace gpu = frameworks::gpu;
+ namespace fixture = gpu::test_support;
+ auto backend = fixture::ResetImageBackend();
+ std::atomic_uint constructions{};
+ Owner owner{[&](auto revisions) {
+  ++constructions;
+  return std::make_unique<gpu::SystemImageRuntime>(fixture::WorkspaceRuntimeConfig(backend, std::move(revisions)));
+ }, {}};
+ std::promise<gpu::SystemImageRuntime::CompletedOutput> captured;
+ submit_visual_workspace(owner, backend, captured);
+ auto writer = testsupport::await_test_promise(captured, "captured writer revision");
+ const auto writer_revision = writer.revision();
+ const Owner::RetainedReceiver one_retired{1, "Writer retains the previous receiver"};
+ auto promote = [&] {
+  std::promise<std::uint64_t> committed;
+  REQUIRE(owner.SubmitDiscrete([&](auto& runtime, std::stop_token) {
+   runtime.Publish(4, 3, [](auto plane, auto, auto) { Fill(plane, 82); });
+   return Owner::Notification{[&, revision=runtime.OutputFacts().revision] { committed.set_value(revision); }};
+  }, {}, true, {}, one_retired));
+  return testsupport::await_test_promise(committed, "independently retained receiver promotion");
+ };
+ const auto current = promote();
+ REQUIRE(current > writer_revision);
+ const auto refusal = [](std::promise<std::exception_ptr>& receipt) {
+  return [&receipt](std::exception_ptr failure) -> Owner::Notification { return [&receipt, failure] { receipt.set_value(failure); }; };
+ };
+ std::promise<std::exception_ptr> busy;
+ REQUIRE(owner.SubmitDiscrete(no_op_visual_work, {}, true, {}, one_retired, refusal(busy)));
+ const auto capacity = testsupport::await_test_promise(busy, "receiver capacity refusal");
+ CHECK_THROWS_WITH(std::rethrow_exception(capacity), one_retired.busy_message);
+ CHECK(constructions == 2);
+ REQUIRE(writer.Borrow().plane(0).revision() == writer_revision);
+
+ // The display asks for the incumbent after a new preparation starts. Its
+ // readiness must come from the actual completed pixels after refusal.
+ std::promise<std::exception_ptr> rejected;
+ testsupport::TestGate preparing("refused receiver preparation");
+ ProducerWorkspaceRequest display{.workspace=fixture::ImageWorkspaceTestAccess::CreateAdmitted(backend, fixture::ImageWorkspaceTestAccess::Layout(0))};
+ const auto error = std::make_exception_ptr(std::invalid_argument("receiver geometry refused"));
+ REQUIRE(owner.SubmitDiscrete([&, gate=preparing.receipt()](auto&, std::stop_token) -> Owner::Notification {
+  gate.ArriveAndWait();
+  std::rethrow_exception(error);
+ }, {}, true, {}, Owner::RetainedReceiver{2, "No free receiver"}, refusal(rejected)));
+ testsupport::AwaitedTestGate release(preparing, 2s);
+ display.Request(owner);
+ preparing.Release();
+ CHECK(testsupport::await_test_promise(rejected, "safe receiver refusal") == error);
+ display.CheckCompleted(owner);
+ CHECK(borrowed_visual_revision(owner) == current);
+ CHECK(writer.Borrow().plane(0).revision() == writer_revision);
+ writer = {};
+ std::promise<void> released;
+ REQUIRE(owner.SubmitOrdered([&](auto&, std::stop_token) { return Owner::Notification{[&] { released.set_value(); }}; }));
+ testsupport::await_test_promise(released, "writer release dispatched");
+ CHECK(promote() > current);
 }
 TEST_CASE("Visual owner destruction detaches a healthy deferred workspace wake", "[workspace]") {
  using mmltk::frameworks::gpu::SystemImageRuntime;
@@ -553,11 +611,17 @@ TEST_CASE("Only explicitly admitted device startup promotes a runtime before its
   constructions.emplace_back(device, revisions);
   return RuntimeFactory(device, backend)(std::move(revisions));
  }, {}};
- const auto start = [&](int device, bool accept, std::promise<bool>& startup) {
-  REQUIRE(owner.SubmitDiscrete([&owner, &startup, accept](auto&, std::stop_token) {
+ const auto start = [&](int device, bool accept, std::promise<bool>& startup, bool late_stop = false) {
+  testsupport::TestGate completion("device admission before promotion");
+  REQUIRE(owner.SubmitDiscrete([&owner, &startup, accept, late_stop, gate=completion.receipt()](auto&, std::stop_token) {
    const bool claimed = accept && owner.TryCompleteActiveWork();
+   if (late_stop) gate.ArriveAndWait();
    return detail::VisualRuntimeOwner::Notification{[&startup, claimed] { startup.set_value(claimed); }};
   }, {}, false, device));
+  if (late_stop) {
+   testsupport::AwaitedTestGate release(completion, 2s);
+   CHECK_FALSE(owner.RequestActiveStop());
+  }
   REQUIRE(testsupport::await_test_promise(startup, "device startup disposition") == accept);
  };
  start(1, true, first_start);
@@ -565,7 +629,7 @@ TEST_CASE("Only explicitly admitted device startup promotes a runtime before its
  start(1, true, same_device_start);
  CHECK(borrowed_visual_revision(owner) == revision);
  auto retained = mmltk::testsupport::require_borrowed_image(owner, revision);
- start(0, admit, replacement_start);
+ start(0, admit, replacement_start, admit);
  REQUIRE(constructions.size() == 2U);
  CHECK(constructions[0].first == 1);
  CHECK(constructions[1].first == 0);
@@ -992,7 +1056,7 @@ TEST_CASE("visual runtime failures retain initiating execution and model retirem
  owner.StopAndWait();
 }
 void check_visual_construction_custody(
- const FakeImageBackend::FailurePoint failure_point, const std::string_view expected_failure, const std::uint64_t expected_contexts, const std::uint64_t expected_release_calls) {
+ const FakeImageBackend::FailurePoint failure_point, const std::string_view expected_failure, const std::uint64_t expected_contexts, const std::uint64_t expected_release_calls, bool retained_receiver = false) {
  auto backend = std::make_shared<FakeImageBackend>();
  auto destroyed = std::make_shared<std::atomic_bool>(false);
  auto release_calls = std::make_shared<std::atomic_uint64_t>(0U);
@@ -1021,8 +1085,13 @@ void check_visual_construction_custody(
    failed.set_value();
   }};
   backend->FailAfter(failure_point, 0U, construction_failure);
-  REQUIRE(owner.SubmitOrdered(no_op_visual_work));
+  std::atomic_bool classified{};
+  if (retained_receiver) {
+   REQUIRE(owner.SubmitDiscrete(no_op_visual_work, {}, true, {}, detail::VisualRuntimeOwner::RetainedReceiver{2, "receiver limit"},
+    [&](std::exception_ptr) -> detail::VisualRuntimeOwner::Notification { classified = true; return [] {}; }));
+  } else REQUIRE(owner.SubmitOrdered(no_op_visual_work));
   check_failed_visual_owner(owner, failed);
+  CHECK_FALSE(classified.load());
   CHECK(reported_typed_failure.load(std::memory_order_acquire));
   CHECK(constructions.load(std::memory_order_acquire) == 1U);
   CHECK(release_calls->load(std::memory_order_acquire) == expected_release_calls);
@@ -1035,7 +1104,7 @@ void check_visual_construction_custody(
  CHECK(backend->contexts_destroyed == 0U);
 }
 TEST_CASE("visual runtime owner retains unsafe factory construction and blocks reconstruction") {
- check_visual_construction_custody(FakeImageBackend::FailurePoint::CreateStream, "injected image backend failure", 1U, 1U);
+ check_visual_construction_custody(FakeImageBackend::FailurePoint::CreateStream, "injected image backend failure", 1U, 1U, GENERATE(false, true));
 }
 TEST_CASE("visual runtime retirement preserves the model and context while release remains incomplete") {
  auto backend = std::make_shared<FakeImageBackend>();

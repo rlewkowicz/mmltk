@@ -259,7 +259,7 @@ public:
         document->scene.document = contracts::WorkspaceResource::From("test://image", 1U);
         document->scene.categories.push_back({.value = "object"});
         return VisualDocumentRead{borrow_matching_visual_product(frame, source_->Borrow()), std::move(document)};
-       }, [this](AnnotationSystem::event_type event) {
+       }, {}, [this](AnnotationSystem::event_type event) {
         {
          std::scoped_lock lock(mutex_);
          if (const auto* failed = std::get_if<AnnotationFailed>(&event)) failure_ = failed->detail;
