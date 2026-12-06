@@ -238,6 +238,10 @@ public:
  std::vector<Lane> lanes;
  std::unique_ptr<common::concurrency::WorkerPool> workers;
  std::jthread notify;
+ void ReturnCredit() noexcept {
+  --reserved;
+  credits.notify_all();
+ }
  void Retire() {
   if (current) {
    retired.push_back(std::move(current));
@@ -567,10 +571,9 @@ LiveSampleCollector::Credit LiveSampleCollector::Reserve(std::stop_token stop) {
  return Credit(impl_);
 }
 void LiveSampleCollector::Credit::Release() noexcept {
- if (auto owner = std::move(owner_)) {
+ if (auto owner = std::exchange(owner_, {}).lock()) {
   std::lock_guard lock(owner->mutex);
-  --owner->reserved;
-  owner->credits.notify_all();
+  owner->ReturnCredit();
  }
 }
 LiveSampleCollector::Credit::~Credit() { Release(); }
@@ -582,12 +585,12 @@ LiveSampleCollector::Credit& LiveSampleCollector::Credit::operator=(Credit&& oth
  return *this;
 }
 void LiveSampleCollector::Credit::Complete(const Completion& source) && {
- auto owner = std::move(owner_);
- if (!owner) throw std::logic_error("Live sample reservation already released");
+ if (!*this) throw std::logic_error("Live sample reservation already released");
+ const auto owner = std::exchange(owner_, {}).lock();
+ if (!owner) return;
  auto& s = *owner;
  std::lock_guard lock(s.mutex);
- --s.reserved;
- s.credits.notify_all();
+ s.ReturnCredit();
  if (!s.active) return;
  try {
   const auto decisions = source->initial();

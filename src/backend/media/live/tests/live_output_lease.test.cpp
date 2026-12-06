@@ -8,6 +8,7 @@
 #include "src/common/system/cpu_affinity.h"
 #include "src/common/system/execution_policy.h"
 #include <nlohmann/json.hpp>
+#include <filesystem>
 #include <fstream>
 #include "src/backend/media/live/detail/live_analyzer_worker.h"
 #include "src/backend/media/live/detail/live_performance.h"
@@ -2768,6 +2769,64 @@ TEST_CASE("Live collects a cold in-flight completion and accounts for writer pre
   analyzer.offer(single_pixel_input(stream, ++sequence));
   REQUIRE(wait([&] { return completed.load() == sequence; }));
   CHECK(samples->state().failed == failure.failed);
+ }
+}
+TEST_CASE("Live collector destruction drains accepted writes while unused reservations survive", "[live][cuda][collection]") {
+ if (!testsupport::checked_cuda_device_count()) SKIP("CUDA unavailable");
+ testsupport::ScopedTempDir root("live-collector-lifetime");
+ testsupport::ScopedTestStream stream(0);
+ const auto execution = gpu::resolve_device_execution(0, common::system::NumaTopology::Capture());
+ const auto compiler = std::make_shared<LivePolicyCompiler>();
+ const auto policy = std::make_shared<LivePolicyRead>();
+ const ml::runtime::AnalysisCatalog catalog{LiveAnalysisFixture::MakeCatalog(), data::catalog::ClassReferenceDomain::Foreground, 2};
+ const auto frame = [&](std::uint64_t sequence) { return LiveAnalysisFixture::WhitePixelCompletion({1, sequence}, {4, 4}, stream.get(), execution, compiler, policy, 1, catalog); };
+ const auto first = frame(17), second = frame(18);
+ std::weak_ptr<testsupport::TestNotification> sink;
+ std::filesystem::path segment;
+ LiveSampleCollector::Credit late, unused;
+ {
+  auto changed = std::make_shared<testsupport::TestNotification>();
+  sink = changed;
+  LiveSampleCollector samples([changed](auto) { testsupport::TestNotification::Notify(changed.get()); });
+  samples.Configure(LiveSampleDestination{.directory = root.path().string(), .size = LiveSaveSize::Capture});
+  REQUIRE(samples.Keep(first, first->initial()).ordinal == 1);
+  REQUIRE(changed->Wait([&] {
+   const auto state = samples.state();
+   return state.saved || state.failed;
+  }, std::chrono::seconds(10)));
+  const auto published = samples.Find(first);
+  REQUIRE(published);
+  REQUIRE(published->disposition == LiveSampleDisposition::Published);
+  segment = published->path;
+  changed.reset();
+  REQUIRE_FALSE(sink.expired());
+  late = samples.Reserve({});
+  unused = samples.Reserve({});
+  REQUIRE(samples.Keep(second, second->initial()).ordinal == 2);
+ }
+ REQUIRE(sink.expired());
+ for (const auto& entry : std::filesystem::directory_iterator(root.path())) CHECK(entry.path() == segment);
+ REQUIRE(late);
+ REQUIRE(unused);
+ {
+  auto moved = std::move(late);
+  CHECK_FALSE(late);
+  CHECK_THROWS_AS(std::move(late).Complete(second), std::logic_error);
+  CHECK_NOTHROW(std::move(moved).Complete(second));
+  CHECK_FALSE(moved);
+  CHECK_THROWS_AS(std::move(moved).Complete(second), std::logic_error);
+  moved = std::move(unused);
+  CHECK_FALSE(unused);
+  REQUIRE(moved);
+ }
+ CHECK(nlohmann::json::parse(std::ifstream(segment / "categories.json")).at("splits").at("train").at("total") == 2);
+ for (const auto& [ordinal, source] : {std::pair{1, first}, std::pair{2, second}}) {
+  const auto base = segment / "train" / std::format("{:06}", ordinal);
+  REQUIRE(std::filesystem::is_regular_file(base.string() + ".png"));
+  CHECK(std::filesystem::file_size(base.string() + ".jsonl") == 0);
+  const auto provenance = nlohmann::json::parse(std::ifstream(base.string() + ".provenance.json"));
+  CHECK(provenance.at("ordinal") == ordinal);
+  CHECK(provenance.at("frame") == source->frame().sequence);
  }
 }
 TEST_CASE("Live reports current model and decision worker placement failures", "[live][cuda][startup]") {

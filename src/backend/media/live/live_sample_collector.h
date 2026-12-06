@@ -9,7 +9,6 @@
 #include <stop_token>
 #include <string>
 #include <string_view>
-#include <utility>
 #include <stdexcept>
 namespace mmltk::backend::ml::runtime {
 struct AnalysisCatalog;
@@ -40,13 +39,17 @@ public:
   Credit(Credit&&) noexcept = default;
   Credit& operator=(Credit&&) noexcept;
   ~Credit();
-  [[nodiscard]] explicit operator bool() const noexcept { return bool(owner_); }
+  [[nodiscard]] explicit operator bool() const noexcept {
+   // An issued reservation retains its ownership identity even after the collector expires.
+   const std::weak_ptr<Impl> empty;
+   return owner_.owner_before(empty) || empty.owner_before(owner_);
+  }
   void Complete(const std::shared_ptr<const LiveDetectionCompletion>&) &&;
 
  private:
-  explicit Credit(std::shared_ptr<Impl> owner) : owner_(std::move(owner)) {}
+  explicit Credit(const std::shared_ptr<Impl>& owner) noexcept : owner_(owner) {}
   void Release() noexcept;
-  std::shared_ptr<Impl> owner_;
+  std::weak_ptr<Impl> owner_;
   friend class LiveSampleCollector;
  };
  using Changed = std::function<void(LiveCollectionState)>;
