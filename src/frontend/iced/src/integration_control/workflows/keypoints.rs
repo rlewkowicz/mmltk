@@ -82,6 +82,7 @@ pub(crate) enum Stage {
     CameraCrop(u8),
     EditCameraCrop,
     CameraCropWidth,
+    CameraCropWidthPending,
     CenterCameraCrop,
     ApplyCameraCrop,
     UndoCameraCrop,
@@ -142,7 +143,7 @@ pub(crate) enum Stage {
     Done,
 }
 #[derive(Default)]
-pub(super) struct State {
+pub(in crate::integration_control) struct State {
     next_pixel: Option<Stage>,
     receipt: Option<probe::ProbeReceipt>,
     patches: Vec<f64>,
@@ -2135,6 +2136,22 @@ impl State {
             ]);
         }
     }
+    #[cfg(any(target_arch = "wasm32", test))]
+    pub(in crate::integration_control) fn camera_crop_input_delivered(
+        &mut self,
+        driver: &mut Driver,
+        delivered: bool,
+    ) {
+        if driver.phase != Phase::Workflows(Step::Keypoints(Stage::CameraCropWidthPending)) {
+            return;
+        }
+        if delivered {
+            driver.phase = Phase::Workflows(Step::Keypoints(Stage::CenterCameraCrop));
+        } else {
+            driver.fail("Camera crop width input delivery failed");
+        }
+    }
+
     pub(super) fn located(
         &mut self,
         driver: &mut Driver,
@@ -2335,9 +2352,15 @@ impl State {
                 }
             }
             Stage::CameraCropWidth => {
-                driver.phase = Phase::Workflows(Step::Keypoints(Stage::CenterCameraCrop));
-                if !widget_ops::replace_number_input(input, "321", 32) {
-                    driver.fail("Camera crop width input failed");
+                driver.phase = Phase::Workflows(Step::Keypoints(Stage::CameraCropWidthPending));
+                #[cfg(target_arch = "wasm32")]
+                if !widget_ops::replace_number_input_then(
+                    input,
+                    "321",
+                    32,
+                    crate::integration_control::Message::CameraCropInputDelivered,
+                ) {
+                    driver.fail("Camera crop width input dispatch failed");
                 }
                 return;
             }

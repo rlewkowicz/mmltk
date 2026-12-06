@@ -1,6 +1,7 @@
 #include "live_capture_fixture.h"
 #include "src/backend/media/capture/tests/support/live_review_pattern.h"
 #include <cerrno>
+#include <fcntl.h>
 #include <chrono>
 #include <cstring>
 #include <stdexcept>
@@ -15,6 +16,16 @@ LiveCaptureFixture::LiveCaptureFixture(std::filesystem::path path, std::uint64_t
 }
 LiveCaptureFixture::~LiveCaptureFixture() { static_cast<void>(::unlink(path_.c_str())); }
 mmltk::backend::media::capture::CaptureDeviceApi LiveCaptureFixture::api() noexcept { return {this, &Ioctl, nullptr}; }
+void LiveCaptureFixture::emit() const {
+ const auto fd = ::open(path_.c_str(), O_WRONLY | O_NONBLOCK | O_CLOEXEC);
+ if (fd < 0) throw std::system_error(errno, std::generic_category(), "open Live camera fixture");
+ const char ready = 1;
+ ssize_t written;
+ do { written = ::write(fd, &ready, 1); } while (written < 0 && errno == EINTR);
+ const int failure = written == 1 ? 0 : errno;
+ ::close(fd);
+ if (failure) throw std::system_error(failure, std::generic_category(), "emit Live camera frame");
+}
 int LiveCaptureFixture::Ioctl(void* context, int fd, unsigned long request, void* argument) noexcept { return static_cast<LiveCaptureFixture*>(context)->Invoke(fd, request, argument); }
 int LiveCaptureFixture::Signal(int fd) noexcept {
  if (frame_limit_ && signaled_ >= frame_limit_) return 0;

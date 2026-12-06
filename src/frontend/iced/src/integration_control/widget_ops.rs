@@ -497,6 +497,38 @@ pub(super) fn replace_number_input(
     value: &str,
     selection_length: usize,
 ) -> bool {
+    dispatch_number_input(
+        bounds,
+        value,
+        selection_length,
+        &wasm_bindgen::JsValue::UNDEFINED,
+    )
+}
+
+#[cfg(target_arch = "wasm32")]
+pub(super) fn replace_number_input_then(
+    bounds: Rectangle,
+    value: &str,
+    selection_length: usize,
+    message: impl FnOnce(bool) -> Message + 'static,
+) -> bool {
+    let Some(mut output) = scenario_output() else {
+        return false;
+    };
+    output.receipt = None;
+    let completed = wasm_bindgen::closure::Closure::once_into_js(move |delivered: bool| {
+        output.send(message(delivered));
+    });
+    dispatch_number_input(bounds, value, selection_length, &completed)
+}
+
+#[cfg(target_arch = "wasm32")]
+fn dispatch_number_input(
+    bounds: Rectangle,
+    value: &str,
+    selection_length: usize,
+    completed: &wasm_bindgen::JsValue,
+) -> bool {
     let Ok(selection_length) = u32::try_from(selection_length) else {
         return false;
     };
@@ -505,7 +537,7 @@ pub(super) fn replace_number_input(
         f64::from(bounds.y + bounds.height * 0.5),
         value,
         selection_length,
-        &wasm_bindgen::JsValue::UNDEFINED,
+        completed,
     ) == 1
 }
 

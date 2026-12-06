@@ -7,7 +7,9 @@
 #include "src/backend/media/live/live_capture.h"
 #include <cuda.h>
 #include <cuda_runtime_api.h>
+#include "src/common/math/checked_arithmetic.h"
 #include <atomic>
+#include <limits>
 #include <mutex>
 #include "src/frameworks/gpu/cuda/terminal_cuda_retirement_owner.h"
 #include <cstddef>
@@ -150,7 +152,7 @@ struct DeviceFrameMetadata {
  LiveFrameId frame{};
  capture::CaptureSessionIdentity capture_identity{};
  std::uint32_t capture_slot = 0U;
- std::uint32_t pixel_format = 0U;
+ std::uint32_t capture_pixel_format = 0U;
  capture::CaptureRegion region{};
  LiveFrameGeometry capture{};
  std::uint64_t captured_ns = 0U;
@@ -158,9 +160,12 @@ struct DeviceFrameMetadata {
  bool short_frame = false;
  [[nodiscard]] static DeviceFrameMetadata Captured(const capture::FilledCaptureSlotLease& lease) noexcept;
  [[nodiscard]] static DeviceFrameMetadata From(const DeviceFrameView& view) noexcept;
- [[nodiscard]] DeviceFrameView View(std::uint32_t slot, CUdeviceptr pixels, std::size_t pitch_bytes, cudaEvent_t ready, cudaStream_t stream) const noexcept;
+ [[nodiscard]] DeviceFrameView View(std::uint32_t slot, CUdeviceptr pixels, std::size_t pitch_bytes, VisualExtent allocation, std::size_t bytes, cudaEvent_t ready, cudaStream_t stream) const noexcept;
 };
+// Clean interleaved BGR8. The allocation starts at the initialized image's
+// top left; capture.sampled maps its visible pixels back to the full source.
 struct DeviceFrameView final : DeviceFrameMetadata {
+ static constexpr std::size_t channels = 3;
  std::uint32_t slot = 0U;
  CUdeviceptr pixels = 0U;
  std::size_t pitch_bytes = 0U;
@@ -168,15 +173,54 @@ struct DeviceFrameView final : DeviceFrameMetadata {
  std::uint32_t height = 0U;
  cudaEvent_t ready = nullptr;
  cudaStream_t stream = nullptr;
- [[nodiscard]] inline bool valid() const noexcept { return frame.valid() && capture_identity.valid() && pixels != 0U && pitch_bytes != 0U && width != 0U && height != 0U && ready != nullptr; }
+ CUdeviceptr allocation_base{};
+ VisualExtent allocation_extent{}, initialized_extent{};
+ std::size_t allocation_bytes{};
+ [[nodiscard]] std::size_t remaining_bytes() const noexcept {
+  if (pixels < allocation_base || pixels - allocation_base >= allocation_bytes) return 0;
+  return allocation_bytes - static_cast<std::size_t>(pixels - allocation_base);
+ }
+ [[nodiscard]] bool valid() const noexcept {
+  if (!frame.valid() || !capture_identity.valid() || !allocation_base || !ready || !pitch_bytes || !width || !height ||
+      !capture.sampled.fits_within(capture.source_extent) || initialized_extent.width > allocation_extent.width || initialized_extent.height > allocation_extent.height ||
+      std::size_t{allocation_extent.width} * channels > pitch_bytes) return false;
+  const auto span = common::math::pitched_span_bytes(height, pitch_bytes, std::size_t{width} * channels);
+  if (!span || span > remaining_bytes() || span - 1 > std::numeric_limits<CUdeviceptr>::max() - pixels) return false;
+  const auto offset = pixels - allocation_base;
+  const auto col = offset % pitch_bytes;
+  return col % channels == 0 && col / channels + width <= initialized_extent.width && offset / pitch_bytes + height <= initialized_extent.height;
+ }
 };
 using DeviceFrameLease = std::shared_ptr<const DeviceFrameView>;
+// An ROI borrows the original product slot through its final reader. The source
+// mapping of an unscaled clean BGR image is one-to-one, including a crop origin.
+[[nodiscard]] inline DeviceFrameLease crop_device_frame(DeviceFrameLease source, VisualRegion sampled) {
+ if (!source || !source->valid()) return {};
+ const auto parent = source->capture.sampled;
+ if (parent.width != source->width || parent.height != source->height || sampled.x < parent.x || sampled.y < parent.y) return {};
+ const VisualRegion local{sampled.x - parent.x, sampled.y - parent.y, sampled.width, sampled.height};
+ if (!local.fits_within({source->width, source->height})) return {};
+ if (parent == sampled && !source->capture.preview) return source;
+ struct Read {
+  DeviceFrameView view;
+  DeviceFrameLease source;
+ };
+ auto cropped = std::make_shared<Read>(Read{*source, source});
+ auto& view = cropped->view;
+ view.pixels += local.y * view.pitch_bytes + std::size_t{local.x} * DeviceFrameView::channels;
+ view.capture.sampled = sampled;
+ view.capture.preview = false;
+ view.region = {0, 0, local.width, local.height};
+ view.width = local.width;
+ view.height = local.height;
+ return {std::move(cropped), &view};
+}
 inline DeviceFrameMetadata DeviceFrameMetadata::Captured(const capture::FilledCaptureSlotLease& lease) noexcept {
  return {
   .frame = {lease.identity().session, lease.sequence()},
   .capture_identity = lease.identity(),
   .capture_slot = lease.slot(),
-  .pixel_format = lease.pixel_format(),
+  .capture_pixel_format = lease.pixel_format(),
   .region = lease.region(),
   .captured_ns = lease.capture_ns(),
   .produced_ns = lease.produced_ns(),
@@ -184,11 +228,15 @@ inline DeviceFrameMetadata DeviceFrameMetadata::Captured(const capture::FilledCa
  };
 }
 inline DeviceFrameMetadata DeviceFrameMetadata::From(const DeviceFrameView& view) noexcept { return static_cast<const DeviceFrameMetadata&>(view); }
-inline DeviceFrameView DeviceFrameMetadata::View(const std::uint32_t slot, const CUdeviceptr pixels, const std::size_t pitch_bytes, const cudaEvent_t ready, const cudaStream_t stream) const noexcept {
+inline DeviceFrameView DeviceFrameMetadata::View(const std::uint32_t slot, const CUdeviceptr pixels, const std::size_t pitch_bytes, VisualExtent allocation, std::size_t bytes,
+ const cudaEvent_t ready, const cudaStream_t stream) const noexcept {
  DeviceFrameView view;
  static_cast<DeviceFrameMetadata&>(view) = *this;
  view.slot = slot;
- view.pixels = pixels;
+ view.pixels = view.allocation_base = pixels;
+ view.allocation_extent = allocation;
+ view.allocation_bytes = bytes;
+ view.initialized_extent = {region.width, region.height};
  view.pitch_bytes = pitch_bytes;
  view.width = region.width;
  view.height = region.height;

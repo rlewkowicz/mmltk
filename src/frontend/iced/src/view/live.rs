@@ -1493,11 +1493,7 @@ mod tests {
 
     fn held_pick_model(
         seed: Option<crate::generated::AssistSeedOperation>,
-    ) -> (
-        ApplicationModel,
-        crate::generated::LiveAssistLayer,
-        crate::generated::LiveAssistClick,
-    ) {
+    ) -> (ApplicationModel, crate::generated::LiveAssistClick) {
         use crate::generated::*;
         let mut model = crate::view_model::test_support::bootstrapped();
         let layer = install_layer(&mut model, 3);
@@ -1513,7 +1509,7 @@ mod tests {
             y: 3,
             seed,
         };
-        (model, layer, click)
+        (model, click)
     }
 
     struct LivePage {
@@ -1554,7 +1550,7 @@ mod tests {
     #[test]
     fn admitted_click_settles_before_layer_edit_and_apply() {
         use crate::generated::*;
-        let (mut model, layer, click) = held_pick_model(Some(AssistSeedOperation::Add));
+        let (mut model, click) = held_pick_model(Some(AssistSeedOperation::Add));
         let mut settings = crate::view::settings::installed_settings_model();
         let mut ui = Component::default();
 
@@ -1880,7 +1876,7 @@ mod tests {
     fn deferred_policy_availability_retires_with_the_pick_context() {
         use crate::generated::*;
         for replace_hold in [false, true] {
-            let (mut model, _layer, click) = held_pick_model(None);
+            let (mut model, click) = held_pick_model(None);
             let mut settings = crate::view::settings::installed_settings_model();
             let mut ui = Component::default();
 

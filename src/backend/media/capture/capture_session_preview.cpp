@@ -101,12 +101,14 @@ std::optional<std::uint32_t> CaptureSession::Impl::ResolveHostSlotIndex(const v4
 }
 CaptureSession::Impl::CaptureLoopResult CaptureSession::Impl::CaptureLoop() {
  for (;;) {
+  if (stop_requested_.load(std::memory_order_acquire)) return StopRequestedResult();
   if (const auto cap = requested_rate_.load(); cap != applied_rate_) {
    if (auto status = ApplyRateCap(cap); !status.ok()) return {.kind = CaptureStopKind::kCameraError, .status = std::move(status), .teardown = CaptureTeardownDisposition::kRequeueThenStreamOff};
   }
   const CaptureReadyResult ready = WaitForCaptureReady();
   if (ready == CaptureReadyResult::kCompletionReady) {
    CaptureTeardownDisposition teardown = CaptureTeardownDisposition::kRequeueThenStreamOff;
+   returns_pending_.store(false, std::memory_order_release);
    const Status requeued = RequeueCompletedSlots(&teardown);
    if (!requeued.ok()) return {.kind = CaptureStopKind::kOwnerFailure, .status = requeued, .teardown = teardown};
    continue;
@@ -116,19 +118,23 @@ CaptureSession::Impl::CaptureLoopResult CaptureSession::Impl::CaptureLoop() {
    return {.kind = CaptureStopKind::kCameraHangup, .status = MakeStatus(StatusCode::kNoDevice, last_error()), .teardown = CaptureTeardownDisposition::kNoStreamOrDeviceLost};
   if (ready == CaptureReadyResult::kCameraError)
    return {.kind = CaptureStopKind::kCameraError, .status = MakeStatus(StatusCode::kInternalError, last_error()), .teardown = CaptureTeardownDisposition::kNoStreamOrDeviceLost};
-  v4l2_buffer buffer{};
-  Status error = Status::Ok();
-  std::uint64_t received_ns{};
-  const DequeueResult dequeued = TryDequeueBuffer(&buffer, &error, received_ns);
-  if (dequeued == DequeueResult::kNotReady) continue;
-  if (dequeued == DequeueResult::kCameraError) return {.kind = CaptureStopKind::kCameraError, .status = std::move(error), .teardown = CaptureTeardownDisposition::kNoStreamOrDeviceLost};
-  const Status handled = HandleDequeuedBuffer(buffer, received_ns);
-  if (!handled.ok())
-   return {
-    .kind = camera_fault_.load(std::memory_order_acquire) ? CaptureStopKind::kCameraError : CaptureStopKind::kOwnerFailure,
-    .status = handled,
-    .teardown = camera_fault_.load(std::memory_order_acquire) ? CaptureTeardownDisposition::kNoStreamOrDeviceLost : CaptureTeardownDisposition::kOwnerRetainThenStreamOff
-   };
+  for (std::size_t index = 0; index < host_slots_.size(); ++index) {
+   if (stop_requested_.load(std::memory_order_acquire)) return StopRequestedResult();
+   if (returns_pending_.load(std::memory_order_acquire) || requested_rate_.load() != applied_rate_) break;
+   v4l2_buffer buffer{};
+   Status error = Status::Ok();
+   std::uint64_t received_ns{};
+   const DequeueResult dequeued = TryDequeueBuffer(&buffer, &error, received_ns);
+   if (dequeued == DequeueResult::kNotReady) break;
+   if (dequeued == DequeueResult::kCameraError) return {.kind = CaptureStopKind::kCameraError, .status = std::move(error), .teardown = CaptureTeardownDisposition::kNoStreamOrDeviceLost};
+   const Status handled = HandleDequeuedBuffer(buffer, received_ns);
+   if (!handled.ok())
+    return {
+     .kind = camera_fault_.load(std::memory_order_acquire) ? CaptureStopKind::kCameraError : CaptureStopKind::kOwnerFailure,
+     .status = handled,
+     .teardown = camera_fault_.load(std::memory_order_acquire) ? CaptureTeardownDisposition::kNoStreamOrDeviceLost : CaptureTeardownDisposition::kOwnerRetainThenStreamOff
+    };
+  }
  }
 }
 Status CaptureSession::Impl::HandleDequeuedBuffer(const v4l2_buffer& buffer, const std::uint64_t received_ns) {
@@ -315,6 +321,7 @@ Status CaptureSession::Impl::return_after_h2d(FilledCaptureSlotLease&& lease) no
   }
  }
  CaptureSession::ConsumeFilledSlotLease(lease);
+ returns_pending_.store(true, std::memory_order_release);
  if (newly_completed) h2d_frames_completed_.fetch_add(1U, std::memory_order_relaxed);
  if (!mmltk::common::io::signal_event_fd(completion_event_fd_)) {
   Status failure{StatusCode::kInternalError, "failed to signal completed capture slot"};

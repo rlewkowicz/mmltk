@@ -1706,69 +1706,79 @@ mod tests {
             (app, receiver)
         };
 
-        let (mut generic, _generic_receiver) = ready();
-        assert!(
-            generic.submit_intent(ApplicationIntentEndpoint::DatasetStop, |correlation| {
-                crate::generated::encode_dataset_Stop(correlation)
-            })
-        );
-        assert_eq!(
-            generic.model.pending_endpoint(1),
-            Some(crate::generated::ENDPOINT_Dataset_Stop)
-        );
-        assert_eq!(generic.model.pending_count(), 1);
-
-        let (mut optional_settings, _settings_receiver) = ready();
-        optional_settings
-            .settings
-            .state_mut()
-            .edit(EditCadence::Immediate, |draft| {
-                crate::generated::edit_currentview(draft, crate::generated::FeatureId::Train)
-            })
-            .unwrap();
-        optional_settings.flush_settings_edits();
-        assert_eq!(
-            optional_settings.model.pending_endpoint(1),
-            Some(crate::generated::ENDPOINT_Settings_Update)
-        );
-        assert_eq!(optional_settings.model.pending_count(), 1);
-        assert!(optional_settings.model.notices.is_empty());
-
-        let (mut explore_filter, _explore_receiver) = ready();
-        let explore = explore_filter.model.explore.snapshot.as_mut().unwrap();
-        explore.ready = true;
-        explore.busy = false;
-        explore.frame =
-            crate::view_model::test_support::visual_frame(PresentationSourceKind::Explore, 1);
-        drop(
-            explore_filter.on_workspace(crate::view::router::Message::Explore(
-                crate::view::explore::Message::Dataset(
-                    crate::view::explore::dataset::Message::MinimumInstancesChanged(3),
-                ),
-            )),
-        );
-        assert_eq!(
-            explore_filter.model.pending_endpoint(1),
-            Some(crate::generated::ENDPOINT_Explore_UpdateFilter)
-        );
-        assert_eq!(explore_filter.model.pending_count(), 1);
-        assert_eq!(explore_filter.settings.state().queued_len(), 0);
-        assert!(!explore_filter.settings.state().update_in_flight());
-
-        let (mut presentation, _presentation_receiver) = ready();
-        presentation.select_presentation(crate::view_model::invalid_visual_frame());
-        assert_eq!(
-            presentation.model.pending_endpoint(1),
-            Some(crate::generated::ENDPOINT_Presentation_Select)
-        );
-        assert_eq!(presentation.model.pending_count(), 1);
-        assert!(presentation.model.notices.is_empty());
-
-        let (mut interaction, _interaction_receiver) = ready();
-        let _ = interaction.request_explore_viewport(ExploreViewportUpdate {
-            viewport: crate::generated::default_request_exploreUpdateViewportviewport().unwrap(),
-        });
-        assert_eq!(interaction.model.pending_count(), 0);
+        // Each independent producer needs one application, not five simultaneous
+        // complete presentation models on the test thread's stack.
+        for case in 0..5 {
+            let (mut app, _receiver) = ready();
+            match case {
+                0 => {
+                    assert!(app.submit_intent(
+                        ApplicationIntentEndpoint::DatasetStop,
+                        crate::generated::encode_dataset_Stop,
+                    ));
+                    assert_eq!(
+                        app.model.pending_endpoint(1),
+                        Some(crate::generated::ENDPOINT_Dataset_Stop)
+                    );
+                    assert_eq!(app.model.pending_count(), 1);
+                }
+                1 => {
+                    app.settings
+                        .state_mut()
+                        .edit(EditCadence::Immediate, |draft| {
+                            crate::generated::edit_currentview(
+                                draft,
+                                crate::generated::FeatureId::Train,
+                            )
+                        })
+                        .unwrap();
+                    app.flush_settings_edits();
+                    assert_eq!(
+                        app.model.pending_endpoint(1),
+                        Some(crate::generated::ENDPOINT_Settings_Update)
+                    );
+                    assert_eq!(app.model.pending_count(), 1);
+                    assert!(app.model.notices.is_empty());
+                }
+                2 => {
+                    let explore = app.model.explore.snapshot.as_mut().unwrap();
+                    explore.ready = true;
+                    explore.busy = false;
+                    explore.frame = crate::view_model::test_support::visual_frame(
+                        PresentationSourceKind::Explore,
+                        1,
+                    );
+                    drop(app.on_workspace(crate::view::router::Message::Explore(
+                        crate::view::explore::Message::Dataset(
+                            crate::view::explore::dataset::Message::MinimumInstancesChanged(3),
+                        ),
+                    )));
+                    assert_eq!(
+                        app.model.pending_endpoint(1),
+                        Some(crate::generated::ENDPOINT_Explore_UpdateFilter)
+                    );
+                    assert_eq!(app.model.pending_count(), 1);
+                    assert_eq!(app.settings.state().queued_len(), 0);
+                    assert!(!app.settings.state().update_in_flight());
+                }
+                3 => {
+                    app.select_presentation(crate::view_model::invalid_visual_frame());
+                    assert_eq!(
+                        app.model.pending_endpoint(1),
+                        Some(crate::generated::ENDPOINT_Presentation_Select)
+                    );
+                    assert_eq!(app.model.pending_count(), 1);
+                    assert!(app.model.notices.is_empty());
+                }
+                _ => {
+                    let _ = app.request_explore_viewport(ExploreViewportUpdate {
+                        viewport: crate::generated::default_request_exploreUpdateViewportviewport()
+                            .unwrap(),
+                    });
+                    assert_eq!(app.model.pending_count(), 0);
+                }
+            }
+        }
     }
 
     #[test]

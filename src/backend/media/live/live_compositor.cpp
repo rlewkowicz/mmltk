@@ -262,19 +262,18 @@ bool LiveCompositor::try_acquire(const PhysicalFrameRevision revision, LiveCompo
   publish_live_slot_state(slot.state, SlotState::Published);
   return false;
  }
- const DeviceFrameView view = slot.metadata.View(slot.index, slot.rgba, slot.rgba_pitch, slot.ready, slot.stream);
  *output = LiveCompositeOutputLease::Create(callback_owner, on_complete, abandon,
-  {.clean = static_cast<std::uintptr_t>(view.pixels),
-   .clean_pitch_bytes = view.pitch_bytes,
+  {.clean = static_cast<std::uintptr_t>(slot.rgba),
+   .clean_pitch_bytes = slot.rgba_pitch,
    .semantic = static_cast<std::uintptr_t>(slot.overlay),
    .semantic_pitch_bytes = slot.overlay_pitch,
-   .width = view.width,
-   .height = view.height,
-   .ready_event = reinterpret_cast<std::uintptr_t>(view.ready),
-   .capture = view.capture,
+   .width = slot.metadata.region.width,
+   .height = slot.metadata.region.height,
+   .ready_event = reinterpret_cast<std::uintptr_t>(slot.ready),
+   .capture = slot.metadata.capture,
    .model_generation = slot.input().generation(),
    .display = slot.input().display,
-   .analysis = view.capture.preview ? nullptr : &slot.analysis},
+   .analysis = slot.metadata.capture.preview ? nullptr : &slot.analysis},
   revision);
  return true;
 }

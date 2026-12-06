@@ -386,16 +386,29 @@ TEST_CASE("connected operations respect eligible components domains polarity and
 TEST_CASE("luminance derivatives expose thin Canny hysteresis and connected barriers", "[raster][assist][cuda]") {
  if (!mmltk::testsupport::checked_cuda_device_count()) SKIP("no CUDA device available");
  Fixture f;
+ bool transpose = false, inverted = false;
+ SECTION("vertical rising edges") {}
+ SECTION("horizontal rising edges") { transpose = true; }
+ SECTION("vertical falling edges") { inverted = true; }
+ SECTION("horizontal falling edges") { transpose = inverted = true; }
  constexpr unsigned w = 64, h = 49;
- f.bind(w, h, [](unsigned x, unsigned y) {
-  const std::uint8_t v = (x >= 14 && x < 32) ? (y < 21 || y > 26 ? 240 : 90) : (x >= 47 && x < 54 ? 70 : 0);
+ f.bind(transpose ? h : w, transpose ? w : h, [&](unsigned x, unsigned y) {
+  if (transpose) std::swap(x, y);
+  std::uint8_t v = (x >= 14 && x < 32) ? (y < 21 || y > 26 ? 240 : 90) : (x >= 47 && x < 54 ? 70 : 0);
+  if (inverted) v = 255 - v;
   return Rgb{v, v, v};
  });
  img::ImageAssistRecipe recipe;
  recipe.edge = {.algorithm = img::AssistEdgeAlgorithm::Canny, .low = .12F, .high = .65F};
  const std::array layers{raster::AssistLayer{&recipe}};
  const auto mask = [&] { return f.evaluate(layers, selected).mask; };
- const auto count = [](const auto& pixels, unsigned y, unsigned a, unsigned b) { return std::count(pixels.begin() + y * w + a, pixels.begin() + y * w + b, 255); };
+ const auto at = [&](unsigned x, unsigned y) { return transpose ? x * h + y : y * w + x; };
+ const auto count = [&](const auto& pixels, unsigned y, unsigned a, unsigned b) {
+  unsigned n = 0;
+  for (auto x = a; x < b; ++x) n += pixels[at(x, y)] == 255;
+  return n;
+ };
+ const auto eligible = [&](unsigned x, unsigned y) { return f.eligible(layers, 0, transpose ? y : x, transpose ? x : y); };
  const auto thin = mask();
  CHECK(count(thin, 10, 8, 22) == 1);
  CHECK(count(thin, 23, 10, 18) > 0);
@@ -416,21 +429,21 @@ TEST_CASE("luminance derivatives expose thin Canny hysteresis and connected barr
  }
  recipe.edge = {.algorithm = img::AssistEdgeAlgorithm::Sobel, .high = .2F};
  recipe.connected = true;
- recipe.seeds = {{img::AssistSeedOperation::Add, 4, 10}};
+ recipe.seeds = {{img::AssistSeedOperation::Add, transpose ? 10U : 4U, transpose ? 4U : 10U}};
  auto side = mask();
- CHECK(side[10 * w + 3] == 255);
- CHECK(side[10 * w + 25] == 0);
- recipe.seeds[0].x = 14;
+ CHECK(side[at(3, 10)] == 255);
+ CHECK(side[at(25, 10)] == 0);
+ (transpose ? recipe.seeds[0].y : recipe.seeds[0].x) = 14;
  CHECK(std::ranges::count(mask(), 255) == 0);
- CHECK_FALSE(f.eligible(layers, 0, 14, 10));
- CHECK(f.eligible(layers, 0, 4, 10));
+ CHECK_FALSE(eligible(14, 10));
+ CHECK(eligible(4, 10));
  recipe.color.enabled = true;
- recipe.color.swatch = {0, 0, 0};
- recipe.seeds[0].x = 4;
+ recipe.color.swatch = {0, 0, inverted ? 1.F : 0.F};
+ (transpose ? recipe.seeds[0].y : recipe.seeds[0].x) = 4;
  side = mask();
- CHECK(side[10 * w + 3] == 255);
- CHECK(side[10 * w + 35] == 0);
- CHECK_FALSE(f.eligible(layers, 0, 25, 10));  // Off the barrier, outside the color tolerance.
+ CHECK(side[at(3, 10)] == 255);
+ CHECK(side[at(35, 10)] == 0);
+ CHECK_FALSE(eligible(25, 10));  // Off the barrier, outside the color tolerance.
 }
 TEST_CASE("binary and model mask support take precedence over continuous clipped boxes", "[raster][assist][cuda]") {
  if (!mmltk::testsupport::checked_cuda_device_count()) SKIP("no CUDA device available");

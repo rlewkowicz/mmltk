@@ -61,6 +61,31 @@ __global__ void magnitude_kernel(int pixels, const short* h, const short* v, flo
  const float m = fminf(1.F, hypotf(h[i], v[i]) / scale);
  out[i] = m > 0 && m >= threshold ? max(1U, __float2uint_rn(255 * m)) : 0;
 }
+__device__ float gradient_squared(const short* h, const short* v, unsigned i) {
+ const float x = v[i], y = h[i];
+ return x * x + y * y;
+}
+__global__ void canny_maxima_kernel(int width, int height, const short* h, const short* v, float threshold, std::uint8_t* out) {
+ const unsigned i = pixel_index();
+ if (i >= width * height) return;
+ const int x = static_cast<int>(i % width), y = static_cast<int>(i / width);
+ const float dx = v[i], dy = h[i], ax = fabsf(dx), ay = fabsf(dy);
+ const int sx = ay > 2.41421356F * ax ? 0 : 1;
+ const int sy = ay < .41421356F * ax ? 0 : (dx * dy < 0 ? -1 : 1);
+ const auto before = static_cast<unsigned>(max(0, min(height - 1, y - sy)) * width + max(0, x - sx));
+ const auto after = static_cast<unsigned>(max(0, min(height - 1, y + sy)) * width + min(width - 1, x + sx));
+ const float m = gradient_squared(h, v, i);
+ // An asymmetric tie retains one pixel of a flat gradient ridge.
+ out[i] = m > 0 && m >= threshold * threshold && m >= gradient_squared(h, v, before) && m > gradient_squared(h, v, after) ? 255 : 0;
+}
+__global__ void canny_strong_kernel(int pixels, const short* h, const short* v, float threshold, const unsigned* labels, unsigned* strong, const std::uint8_t* out) {
+ const unsigned i = pixel_index();
+ if (i < pixels && out[i] && gradient_squared(h, v, i) >= threshold * threshold) atomicOr(strong + labels[i], 1U);
+}
+__global__ void canny_connected_kernel(int pixels, const unsigned* labels, const unsigned* strong, std::uint8_t* out) {
+ const unsigned i = pixel_index();
+ if (i < pixels) out[i] = out[i] && strong[labels[i]] ? 255 : 0;
+}
 // CLEANUP-IGNORE: Independent kernels share only launch-index bounds and coordinates; eligibility and accumulation have different outputs and membership semantics.
 __global__ void eligibility_kernel(Layer layer, std::uint8_t* out) {
  const unsigned i = pixel_index();
@@ -159,6 +184,17 @@ cudaError_t luminance(Image image, std::uint8_t* out, cudaStream_t stream) {
 }
 cudaError_t magnitude(int n, const short* h, const short* v, float scale, float threshold, std::uint8_t* out, cudaStream_t stream) {
  magnitude_kernel<<<blocks(n), threads, 0, stream>>>(n, h, v, scale, threshold, out);
+ return cudaGetLastError();
+}
+cudaError_t canny_maxima(int width, int height, const short* h, const short* v, float threshold, std::uint8_t* out, cudaStream_t stream) {
+ canny_maxima_kernel<<<blocks(width * height), threads, 0, stream>>>(width, height, h, v, threshold, out);
+ return cudaGetLastError();
+}
+cudaError_t canny_hysteresis(int n, const short* h, const short* v, float threshold, const unsigned* labels, unsigned* strong, std::uint8_t* out, cudaStream_t stream) {
+ if (const auto status = cudaMemsetAsync(strong, 0, (std::size_t(n) + 1) * sizeof(unsigned), stream); status != cudaSuccess) return status;
+ canny_strong_kernel<<<blocks(n), threads, 0, stream>>>(n, h, v, threshold, labels, strong, out);
+ if (const auto status = cudaGetLastError(); status != cudaSuccess) return status;
+ canny_connected_kernel<<<blocks(n), threads, 0, stream>>>(n, labels, strong, out);
  return cudaGetLastError();
 }
 cudaError_t eligibility(Layer layer, std::uint8_t* out, cudaStream_t stream) {

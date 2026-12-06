@@ -16,6 +16,8 @@ public:
  LiveCaptureFixture(const LiveCaptureFixture&) = delete;
  LiveCaptureFixture& operator=(const LiveCaptureFixture&) = delete;
  [[nodiscard]] mmltk::backend::media::capture::CaptureDeviceApi api() noexcept;
+ // Deliver one additional completed buffer after an initial finite burst.
+ void emit() const;
  [[nodiscard]] std::string path() const { return path_.string(); }
 
 private:

@@ -869,7 +869,7 @@ TEST_CASE("Annotation large committed scenes reuse bounded immutable storage acr
  CHECK(held.ObjectCount() == scene.objects.size());
  CHECK(pending.preview == first_preview);
 }
-TEST_CASE("Annotation four immutable backings admit editor facts while document custody is exhausted") {
+TEST_CASE("Annotation five immutable backings admit editor facts while document custody is exhausted") {
  namespace c = mmltk::controller;
  namespace d = c::subsystems::annotation;
  d::AnnotationDocument editor;
@@ -878,7 +878,7 @@ TEST_CASE("Annotation four immutable backings admit editor facts while document 
  // CLEANUP-IGNORE: Distinct annotation scenes are opened and selected before different custody and mask-cleanup mutations.
  REQUIRE(editor.Open(scene).outcome == d::DocumentOutcome::Applied);
  REQUIRE(editor.Edit({.value = c::AnnotationObjectEdit{0U}}).outcome == d::DocumentOutcome::Applied);
- std::array<c::AnnotationRenderState, 4U> held;
+ std::array<c::AnnotationRenderState, 5U> held;
  editor.CaptureRender(held[0]);
  for (std::size_t index = 1U; index != held.size(); ++index) {
   REQUIRE(editor.Edit({.value = c::AnnotationSelectedObjectEdit{0U, index % 2U == 0U}}).outcome == d::DocumentOutcome::Applied);
@@ -890,17 +890,18 @@ TEST_CASE("Annotation four immutable backings admit editor facts while document 
  CHECK(scratch.scene == held.back().scene);
  CHECK(scratch.editor.hold_save);
  CHECK_FALSE(held.back().editor.hold_save);
- REQUIRE(editor.Edit({.value = c::AnnotationSelectedObjectEdit{0U, true}}).outcome == d::DocumentOutcome::Applied);
+ REQUIRE(editor.Edit({.value = c::AnnotationSelectedObjectEdit{0U, false}}).outcome == d::DocumentOutcome::Applied);
  CHECK_THROWS_AS(editor.CaptureRender(scratch), std::logic_error);
  const auto reusable = held[0].scene.get();
  held[0].scene.reset();
  held[0].identities.reset();
  editor.CaptureRender(scratch);
  CHECK(scratch.scene.get() == reusable);
- CHECK(scratch.scene->objects[0].enabled);
+ CHECK_FALSE(scratch.scene->objects[0].enabled);
  CHECK_FALSE(held[1].scene->objects[0].enabled);
  CHECK(held[2].scene->objects[0].enabled);
  CHECK_FALSE(held[3].scene->objects[0].enabled);
+ CHECK(held[4].scene->objects[0].enabled);
 }
 TEST_CASE("Annotation source replacement invalidates retained content even when scene revisions coincide") {
  namespace c = mmltk::controller;
@@ -2047,7 +2048,7 @@ TEST_CASE("Training object identities carry distinct origins through equal shape
  doc::AnnotationDocument editor;
  auto scene = test_scene("live://paired");
  scene.categories.push_back({"corrected"});
- scene.objects.assign(2, contracts::AnnotationObject{.box = {{1, 1}, {8, 8}}});
+ scene.objects.assign(2, contracts::AnnotationObject{.name = contracts::AnnotationText::From("object"), .box = {{1, 1}, {8, 8}}});
  const std::array<backend::media::live::LiveCandidateOrigin, 2> origins{{{{4, 7}, 3, {0, 1}}, {{4, 7}, 3, {0, 2}}}};
  REQUIRE(editor.Open(scene, origins).outcome == Applied::Applied);
  const auto first = editor.identities()[0].object, second = editor.identities()[1].object;
@@ -2099,7 +2100,9 @@ TEST_CASE("Annotation reorder history preserves mask storage, selected elements 
  namespace doc = subsystems::annotation;
  const bool skeleton = GENERATE(false, true);
  auto scene = test_scene("live://reorder-history");
- contracts::AnnotationObject mask{.shape = contracts::AnnotationShape::Mask, .box = {{1, 1}, {12, 12}}, .mask = {.runs = {{3, 2, 10}, {4, 2, 10}}, .present = true}};
+ contracts::AnnotationObject mask{
+  .name = contracts::AnnotationText::From("object"), .shape = contracts::AnnotationShape::Mask, .box = {{1, 1}, {12, 12}}, .mask = {.runs = {{3, 2, 10}, {4, 2, 10}}, .present = true}
+ };
  auto selected = mask;
  if (skeleton) {
   selected.shape = contracts::AnnotationShape::Skeleton;
@@ -2209,8 +2212,9 @@ TEST_CASE("Annotation reorder history preserves mask storage, selected elements 
 }
 TEST_CASE("Assist Add and Subtract edit a named skeleton in one history entry and preserve other objects") {
  auto scene = test_scene("live://skeleton-selection");
- scene.objects.push_back({.shape = contracts::AnnotationShape::Skeleton, .box = {{1, 1}, {8, 8}}, .skeleton_nodes = {{"nose", {2, 3}, backend::data::catalog::KeypointVisibility::Visible}}});
- scene.objects.push_back({.box = {{8, 8}, {10, 10}}});
+ scene.objects.push_back({.name = contracts::AnnotationText::From("skeleton"), .shape = contracts::AnnotationShape::Skeleton, .box = {{1, 1}, {8, 8}},
+  .skeleton_nodes = {{"nose", {2, 3}, backend::data::catalog::KeypointVisibility::Visible}}});
+ scene.objects.push_back({.name = contracts::AnnotationText::From("box"), .box = {{8, 8}, {10, 10}}});
  subsystems::annotation::AnnotationDocument editor;
  open_and_select_first(editor, scene);
  const auto target = editor.identities()[0].object;
@@ -2242,9 +2246,9 @@ TEST_CASE("Assist composes authored contour support and journals the selected su
  const bool skeleton = GENERATE(false, true);
  auto scene = test_scene("live://authored-support");
  if (skeleton)
-  scene.objects.push_back({.shape = contracts::AnnotationShape::Skeleton, .box = {{1, 1}, {7, 7}}, .skeleton_nodes = {{"joint", {1, 1}}}});
+  scene.objects.push_back({.name = contracts::AnnotationText::From("object"), .shape = contracts::AnnotationShape::Skeleton, .box = {{1, 1}, {7, 7}}, .skeleton_nodes = {{"joint", {1, 1}}}});
  else
-  scene.objects.push_back({.shape = contracts::AnnotationShape::Spline, .spline_knots = {{{1, 1}}, {{5, 1}}, {{5, 5}}, {{1, 5}}}, .spline_closed = true});
+  scene.objects.push_back({.name = contracts::AnnotationText::From("object"), .shape = contracts::AnnotationShape::Spline, .spline_knots = {{{1, 1}}, {{5, 1}}, {{5, 5}}, {{1, 5}}}, .spline_closed = true});
  const std::array<backend::media::live::LiveCandidateOrigin, 1> origin{{{{2, 1}, 3, {0, 0}}}};
  doc::AnnotationDocument editor;
  REQUIRE(editor.Open(scene, origin).outcome == doc::DocumentOutcome::Applied);
@@ -2290,12 +2294,13 @@ TEST_CASE("Selection capacity is checked after row splitting and across the pros
  scene.frame_width = 512;
  scene.frame_height = 256;
  contracts::AnnotationObject occupied;
+ occupied.name = contracts::AnnotationText::From("occupied");
  occupied.shape = contracts::AnnotationShape::Mask;
  occupied.mask.present = true;
  for (std::uint16_t y = 0; y < 128; ++y)
   for (std::uint16_t x = 0; x < 512; x += 2) occupied.mask.runs.push_back({y, x, x});
  scene.objects.push_back(std::move(occupied));
- scene.objects.emplace_back().box = {{1, 1}, {4, 4}};
+ scene.objects.push_back({.name = contracts::AnnotationText::From("target"), .box = {{1, 1}, {4, 4}}});
  doc::AnnotationDocument editor;
  REQUIRE(editor.Open(scene).outcome == doc::DocumentOutcome::Applied);
  REQUIRE(editor.Edit({AnnotationObjectEdit{1}}).outcome == doc::DocumentOutcome::Applied);

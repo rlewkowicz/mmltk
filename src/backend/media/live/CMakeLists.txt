@@ -61,6 +61,7 @@ target_link_libraries(mmltk_backend_media_live
         mmltk::backend::data
         mmltk::frameworks::serialization
         mmltk::common::io
+        mmltk::common::math
         mmltk::common::concurrency
         PkgConfig::MMLTK_SCREEN_GL
         CUDA::cudart
@@ -112,7 +113,7 @@ function(mmltk_add_backend_media_live_tests)
         mmltk_backend_media_live_test_support
         mmltk_backend_media_live_capture_fixture
         mmltk::backend::imaging::raster
-        CUDA::cudart)
+        CUDA::cudart CUDA::cuda_driver)
     target_link_options(mmltk_backend_media_live_tests PRIVATE
         "LINKER:--wrap=pw_stream_dequeue_buffer"
         "LINKER:--wrap=cudaEventSynchronize" "LINKER:--wrap=cudaEventDestroy"
@@ -120,6 +121,7 @@ function(mmltk_add_backend_media_live_tests)
         "LINKER:--wrap=cudaGraphicsGLRegisterImage" "LINKER:--wrap=cudaGraphicsUnregisterResource"
         "LINKER:--wrap=eglMakeCurrent" "LINKER:--wrap=eglGetProcAddress"
         "LINKER:--wrap=glCheckFramebufferStatus" "LINKER:--wrap=cudaLaunchHostFunc" "LINKER:--wrap=cudaStreamSynchronize"
+        "LINKER:--wrap=cudaStreamWaitEvent" "LINKER:--wrap=cudaMemcpy2DAsync" "LINKER:--wrap=cudaLaunchKernel"
         "LINKER:--wrap=lstat" "LINKER:--wrap=cudaMemcpyAsync" "LINKER:--wrap=cuMemHostRegister_v2" "LINKER:--wrap=cudaMallocPitch" "LINKER:--wrap=cuMemSetAccess")
     catch_discover_tests(
         mmltk_backend_media_live_tests

@@ -89,6 +89,9 @@ public:
  [[nodiscard]] Status set_capture_region(CaptureRegion region);
  [[nodiscard]] CaptureRegion snapshot_capture_region() const;
  [[nodiscard]] CaptureFormatInfo snapshot_format() const;
+ [[nodiscard]] SourceCadence cadence() const noexcept;
+ [[nodiscard]] bool running() const noexcept;
+ [[nodiscard]] std::uint64_t consumer_drops() const noexcept;
  void set_rate_cap(SourceRate);
  [[nodiscard]] Status try_take_filled(FilledCaptureSlotLease* out_lease);
  [[nodiscard]] Status mark_h2d_completion_pending(const FilledCaptureSlotLease& lease);

@@ -14,6 +14,8 @@ struct VideoPlane final {
 struct VideoColorConversion final {
  VideoPlane planes[3]{};
  unsigned source_x = 0U, source_y = 0U;
+ // Optional nearest-neighbor source window for a reduced display image.
+ unsigned source_width = 0U, source_height = 0U;
  unsigned clockwise_quarters = 0U;
  int chroma_x = 1;
  int chroma_y = 1;

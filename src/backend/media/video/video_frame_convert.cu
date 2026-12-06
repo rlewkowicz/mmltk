@@ -9,7 +9,7 @@ __device__ float sample(VideoPlane plane, unsigned x, unsigned y) {
  const auto value = plane.depth + plane.shift > 8 ? *reinterpret_cast<const std::uint16_t*>(address) : *address;
  return static_cast<float>(value >> plane.shift) / static_cast<float>((1U << plane.depth) - 1U);
 }
-template <class Output>
+template <bool Scale = false, class Output>
 __global__ void convert(VideoColorConversion input, unsigned width, unsigned height, Output* target, std::size_t pitch) {
  const auto x = blockIdx.x * blockDim.x + threadIdx.x;
  if (x >= width) return;
@@ -17,7 +17,8 @@ __global__ void convert(VideoColorConversion input, unsigned width, unsigned hei
  // One final increment stays below UINT_MAX for the source's int heights.
  const auto row_stride = blockDim.y * gridDim.y;
  for (auto y = blockIdx.y * blockDim.y + threadIdx.y; y < height; y += row_stride) {
-  const auto source_x = x + input.source_x, source_y = y + input.source_y;
+  const auto source_x = input.source_x + (Scale ? static_cast<unsigned long long>(x) * input.source_width / width : x);
+  const auto source_y = input.source_y + (Scale ? static_cast<unsigned long long>(y) * input.source_height / height : y);
   float first = sample(input.planes[0], source_x, source_y);
   float second = sample(input.planes[1], source_x >> input.chroma_x, source_y >> input.chroma_y);
   float third = sample(input.planes[2], source_x >> input.chroma_x, source_y >> input.chroma_y);
@@ -72,8 +73,12 @@ int convert_video_chw(VideoColorConversion input, std::uint32_t width, std::uint
  return cudaGetLastError();
 }
 int convert_video_bgr(VideoColorConversion input, std::uint32_t width, std::uint32_t height, std::uint8_t* target, std::size_t pitch, cudaStream_t stream) noexcept {
- convert<<<dim3((width + 15U) / 16U, std::min((height + 15U) / 16U, 65535U)), dim3(16, 16), 0, stream>>>(input, width, height, target, pitch);
- return cudaGetLastError();
+ const dim3 grid((width + 15U) / 16U, std::min((height + 15U) / 16U, 65535U));
+ const auto kernel = input.source_width && input.source_height ? convert<true, std::uint8_t> : convert<false, std::uint8_t>;
+ void* arguments[] = {&input, &width, &height, &target, &pitch};
+ const auto submitted = cudaLaunchKernel(reinterpret_cast<const void*>(kernel), grid, dim3(16, 16), arguments, 0, stream);
+ const auto status = cudaGetLastError();
+ return submitted == cudaSuccess ? status : submitted;
 }
 }  // namespace mmltk::backend::media::video
 namespace mmltk::backend::media::video {

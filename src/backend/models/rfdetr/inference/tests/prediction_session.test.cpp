@@ -2494,8 +2494,9 @@ TEST_CASE("Analysis providers distinguish empty known and pending counts", "[mod
  }
  SECTION("exact provider input with pitched image storage") {
   request.source.pitch_bytes = 8;
+  request.source.pixels.capacity_bytes = 2;
   CHECK(provider->Analyze(request).terminal() == runtime::AnalysisTerminal::InvalidInput);
-  request.source.pixels.capacity_bytes = 8;
+  request.source.pixels.capacity_bytes = 3;
   ++output.boxes_xyxy.shape.extents[0];
   CHECK(provider->Analyze(request).terminal() == runtime::AnalysisTerminal::InvalidInput);
   --output.boxes_xyxy.shape.extents[0];
@@ -2509,7 +2510,7 @@ TEST_CASE("Analysis providers distinguish empty known and pending counts", "[mod
   request.source.height = 2;
   request.source.pixels.shape.extents[0] = 2;
   request.source.pitch_bytes = 8;
-  request.source.pixels.capacity_bytes = 16;
+  request.source.pixels.capacity_bytes = 11;
   const auto last_address = std::numeric_limits<std::uintptr_t>::max();
   // Six packed bytes fit, but the second active row does not.
   request.source.pixels.address = last_address - 5;
@@ -2518,6 +2519,9 @@ TEST_CASE("Analysis providers distinguish empty known and pending counts", "[mod
   CHECK(output.count.empty());
   // Eleven accessed bytes fit; unused padding in the final row is not read.
   request.source.pixels.address = last_address - 10;
+  --request.source.pixels.capacity_bytes;
+  CHECK(provider->Analyze(request).terminal() == runtime::AnalysisTerminal::InvalidInput);
+  ++request.source.pixels.capacity_bytes;
   auto result = analyze_completed();
   CHECK(provider->calls == 1);
   CHECK(provider->ReleaseAfterCompletion(std::move(result)));
@@ -3685,6 +3689,7 @@ TEST_CASE("Caller-owned selected planes preserve coordinates covariance query or
  frame.Reserve({0, 0, 5, 7}, {3, 0, 3, 2, runtime::AnalysisElementType::Float16});
  rfdetr::PostprocessedSelection masks;
  masks.boxes = torch::zeros({1, 3, 4}, options);
+ masks.proposals = masks.boxes;
  masks.scores = torch::ones({1, 3}, options);
  masks.labels = torch::zeros({1, 3}, options.dtype(at::kLong));
  masks.counts = torch::full({1}, 3, options.dtype(at::kLong));
@@ -3692,6 +3697,8 @@ TEST_CASE("Caller-owned selected planes preserve coordinates covariance query or
  masks.mask_logits = torch::arange(12, options).reshape({1, 2, 2, 3});
  rfdetr::prepare_analysis_output(frame.output, layout, 3);
  rfdetr::deliver_analysis_output(masks, layout, frame.output, {reinterpret_cast<std::uintptr_t>(frame.stream), true}, *pinned, 0, false, 0.0F);
+ CHECK(frame.output.proposals_available);
+ CHECK(torch::equal(frame.Read(frame.output.proposals_xyxy, at::kFloat), masks.proposals[0]));
  CHECK(frame.output.masks_available);
  const auto expected_masks = torch::tensor({{{6, 7, 8}, {9, 10, 11}}, {{0, 1, 2}, {3, 4, 5}}, {{6, 7, 8}, {9, 10, 11}}}, torch::kFloat16);
  CHECK(torch::equal(frame.Read(frame.output.masks, at::kHalf), expected_masks));

@@ -84,6 +84,18 @@ extern "C" cudaError_t __wrap_cudaFree(void* allocation) {
 namespace {
 // Interpose the callback receipt only. CUDA performs the actual copies and
 // kernels. An optional synchronization refusal exercises unproved custody.
+struct CameraSubmission {
+ struct Copy { void* destination; const void* source; std::size_t pitch, source_pitch, width, rows; };
+ static inline thread_local CameraSubmission* active{};
+ std::array<Copy, 2> copies{};
+ unsigned count{}, waits{}, kernels{}, callbacks{}, fail_copy{}, fail_callback{};
+ cudaStream_t upload{}, conversion{};
+ bool refuse_settlement{};
+ CUdeviceptr gate{}, copy_gate{};
+ CameraSubmission() { active = this; }
+ ~CameraSubmission() { active = nullptr; }
+ void next() { count = waits = kernels = callbacks = 0; }
+};
 struct DelayedLiveCallback {
  static inline std::mutex mutex;
  static inline DelayedLiveCallback* active{};
@@ -112,7 +124,33 @@ struct DelayedLiveCallback {
  }
 };
 }  // namespace
+extern "C" cudaError_t __real_cudaMemcpy2DAsync(void*, std::size_t, const void*, std::size_t, std::size_t, std::size_t, cudaMemcpyKind, cudaStream_t);
+extern "C" cudaError_t __wrap_cudaMemcpy2DAsync(void* dst, std::size_t pitch, const void* src, std::size_t source_pitch, std::size_t width, std::size_t rows, cudaMemcpyKind kind, cudaStream_t stream) {
+ if (auto* trace = CameraSubmission::active; trace && kind == cudaMemcpyHostToDevice) {
+  trace->upload = stream;
+  if (trace->count < trace->copies.size()) trace->copies[trace->count] = {dst, src, pitch, source_pitch, width, rows};
+  if (++trace->count == trace->fail_copy) return cudaErrorInvalidValue;
+  if (trace->copy_gate && cuStreamWaitValue32(stream, trace->copy_gate, 1, CU_STREAM_WAIT_VALUE_EQ) != CUDA_SUCCESS) return cudaErrorUnknown;
+ }
+ return __real_cudaMemcpy2DAsync(dst, pitch, src, source_pitch, width, rows, kind, stream);
+}
+extern "C" cudaError_t __real_cudaLaunchKernel(const void*, dim3, dim3, void**, std::size_t, cudaStream_t);
+extern "C" cudaError_t __wrap_cudaLaunchKernel(const void* kernel, dim3 grid, dim3 block, void** args, std::size_t shared, cudaStream_t stream) {
+ if (auto* trace = CameraSubmission::active) ++trace->kernels;
+ return __real_cudaLaunchKernel(kernel, grid, block, args, shared, stream);
+}
+extern "C" cudaError_t __real_cudaStreamWaitEvent(cudaStream_t, cudaEvent_t, unsigned);
+extern "C" cudaError_t __wrap_cudaStreamWaitEvent(cudaStream_t stream, cudaEvent_t event, unsigned flags) {
+ const auto waited = __real_cudaStreamWaitEvent(stream, event, flags);
+ if (auto* trace = CameraSubmission::active; trace && waited == cudaSuccess) {
+  ++trace->waits;
+  trace->conversion = stream;
+  if (trace->gate && cuStreamWaitValue32(stream, trace->gate, 1, CU_STREAM_WAIT_VALUE_EQ) != CUDA_SUCCESS) return cudaErrorUnknown;
+ }
+ return waited;
+}
 extern "C" cudaError_t __wrap_cudaLaunchHostFunc(cudaStream_t stream, cudaHostFn_t callback, void* data) {
+ if (auto* trace = CameraSubmission::active; trace && ++trace->callbacks == trace->fail_callback) return cudaErrorInvalidValue;
  {
   std::lock_guard lock(DelayedLiveCallback::mutex);
   auto* delay = DelayedLiveCallback::active;
@@ -127,6 +165,7 @@ extern "C" cudaError_t __wrap_cudaLaunchHostFunc(cudaStream_t stream, cudaHostFn
  return __real_cudaLaunchHostFunc(stream, callback, data);
 }
 extern "C" cudaError_t __wrap_cudaStreamSynchronize(cudaStream_t stream) {
+ if (auto* trace = CameraSubmission::active; trace && trace->refuse_settlement && trace->upload == stream) return cudaErrorLaunchFailure;
  {
   std::lock_guard lock(DelayedLiveCallback::mutex);
   auto* delay = DelayedLiveCallback::active;
@@ -143,7 +182,7 @@ extern "C" cudaError_t __wrap_cudaStreamSynchronize(cudaStream_t stream) {
 namespace {
 enum class RefuseAllocation { None, Graph, Transfer, PortableHost };
 std::atomic<RefuseAllocation> refuse_allocation{};
-std::atomic<mmltk::testsupport::TestGate*> registering_transfer{};
+std::atomic<mmltk::testsupport::TestGate*> registering_transfer{}, preparing_camera_crop{};
 }  // namespace
 namespace {
 std::atomic<mmltk::testsupport::TestGate*> sample_copy_gate{};
@@ -163,6 +202,7 @@ extern "C" cudaError_t __wrap_cudaMemcpyAsync(void* destination, const void* sou
 }
 extern "C" cudaError_t __real_cudaMallocPitch(void**, std::size_t*, std::size_t, std::size_t);
 extern "C" cudaError_t __wrap_cudaMallocPitch(void** address, std::size_t* pitch, std::size_t width, std::size_t height) {
+ if (auto* gate = preparing_camera_crop.exchange(nullptr)) gate->receipt().ArriveAndWait();
  auto expected = RefuseAllocation::Graph;
  if (refuse_allocation.compare_exchange_strong(expected, RefuseAllocation::None)) return cudaErrorMemoryAllocation;
  return __real_cudaMallocPitch(address, pitch, width, height);
@@ -645,7 +685,9 @@ DeviceFrameLease single_pixel_input(std::shared_ptr<testsupport::ScopedTestStrea
  view.capture.source_extent = {1, 1};
  view.width = view.height = view.region.width = view.region.height = 1;
  view.pitch_bytes = 3;
- view.pixels = reinterpret_cast<CUdeviceptr>(source->pixels.get());
+ view.allocation_extent = view.initialized_extent = {1, 1};
+ view.allocation_bytes = 3;
+ view.pixels = view.allocation_base = reinterpret_cast<CUdeviceptr>(source->pixels.get());
  if (bgr)
   for (std::size_t channel = 0; channel < 3; ++channel) REQUIRE(cudaMemsetAsync(reinterpret_cast<void*>(view.pixels + channel), (*bgr)[channel], 1, view.stream) == cudaSuccess);
  REQUIRE(cudaEventCreateWithFlags(&view.ready, cudaEventDisableTiming) == cudaSuccess);
@@ -812,9 +854,38 @@ TEST_CASE("NV12 capture negotiates the fastest mode and reuses pinned USERPTRs t
   std::atomic<bool> stable{true}, pinned{true}, realtime{true};
   std::atomic<unsigned> reused{}, returned{};
   std::atomic<capture::SourceRate> rate{};
+  std::vector<int> core, ordinary;
+  int node = -1;
+  std::atomic_bool capture_policy{}, ingress_policy{}, compose_policy{};
+  bool placed(bool critical, std::size_t index) const noexcept {
+   try {
+    const auto state = common::system::capture_execution_policy_snapshot();
+    const auto& cpus = critical ? core : ordinary;
+    return state.affinity == std::vector<int>{cpus[index % cpus.size()]} && state.numa_node == node && state.nice_value <= -10 &&
+           state.scheduler_policy == (critical ? SCHED_RR : SCHED_OTHER) && state.scheduler_priority == (critical ? 10 : 0);
+   } catch (...) { return false; }
+  }
  } driver{camera.api()};
  StartupOwner owner;
  auto config = owner.Configuration(&camera);
+ const auto topology = common::system::NumaTopology::Capture();
+ config.capture.execution = gpu::resolve_device_execution(0, topology);
+ auto ordinary = config.capture.execution->placement;
+ driver.core = common::system::performance_core_cpus(topology, ordinary.cpus);
+ common::system::exclude_reserved_cpus(ordinary, driver.core);
+ driver.ordinary = ordinary.cpus;
+ driver.node = ordinary.numa_node;
+ config.device_api = {&driver, [](void* context, int* device) noexcept {
+  auto& d = *static_cast<Driver*>(context);
+  if (!d.ingress_policy || !d.compose_policy) {
+   char name[16]{};
+   if (::pthread_getname_np(::pthread_self(), name, sizeof(name)) == 0) {
+    if (std::string_view(name) == "live-ingress") d.ingress_policy = d.placed(true, 1);
+    if (std::string_view(name) == "live-compose") d.compose_policy = d.placed(false, 0);
+   }
+  }
+  return cudaGetDevice(device);
+ }, [](void*, int device) noexcept { return cudaSetDevice(device); }};
  config.capture.device_api = {&driver, [](void* context, int fd, unsigned long op, void* arg) noexcept {
   auto& d = *static_cast<Driver*>(context);
   if (op == VIDIOC_S_PARM) {
@@ -838,6 +909,7 @@ TEST_CASE("NV12 capture negotiates the fastest mode and reuses pinned USERPTRs t
     cudaPointerAttributes attributes{};
     if (cudaPointerGetAttributes(&attributes, reinterpret_cast<void*>(address)) != cudaSuccess || attributes.type != cudaMemoryTypeHost) d.pinned = false;
    }
+   if (!d.capture_policy) d.capture_policy = d.placed(true, 0);
    sched_param priority{};
    if (::sched_getscheduler(0) != SCHED_RR || ::sched_getparam(0, &priority) != 0 || priority.sched_priority != 10) d.realtime = false;
   }
@@ -858,6 +930,9 @@ TEST_CASE("NV12 capture negotiates the fastest mode and reuses pinned USERPTRs t
  CHECK(driver.stable);
  CHECK(driver.pinned);
  CHECK(driver.realtime);
+ CHECK(driver.capture_policy);
+ CHECK(driver.ingress_policy);
+ CHECK(driver.compose_policy);
  CHECK(driver.returned == 0);
  const auto metrics = plane.model_state().performance;
  CHECK(metrics.capture_samples > 0);
@@ -878,6 +953,452 @@ TEST_CASE("NV12 capture negotiates the fastest mode and reuses pinned USERPTRs t
  std::move(held).Complete();
  REQUIRE(plane.stop().ok());
  CHECK(driver.returned == config.capture.v4l2_buffer_count);
+}
+TEST_CASE("Camera upload credits retire independently of conversion and retained BGR readers", "[live][camera][cuda][ingress]") {
+ const int devices = testsupport::checked_cuda_device_count();
+ if (!devices) SKIP("CUDA unavailable");
+ const auto input = GENERATE(0, 1, 2);  // Limited NV12, full-range NV12, native BGR.
+ const bool nv12 = input != 2;
+ constexpr auto timeout = std::chrono::seconds(10);
+ testsupport::ScopedTempDir directory("live-camera-transfers");
+ test_support::LiveCaptureFixture fixture(directory.path() / "capture.fifo", 1, nv12 ? V4L2_PIX_FMT_NV12 : V4L2_PIX_FMT_BGR24);
+ testsupport::TestNotification changed;
+ const auto wake = [&] { testsupport::TestNotification::Notify(&changed); };
+ unsigned credits = 1;
+ unsigned fail_copy = 0, fail_callback = 0, cutover_failure = 0;
+ bool unconfirmed = false, graph_change = false, deny_upload_stream = false;
+ SECTION("Single credit") {}
+ SECTION("Independent double buffering") { credits = 2; }
+ if (nv12) {
+  SECTION("A recorded last-plane event returns the page when the upload callback cannot be queued") {
+   fail_callback = 1;
+   deny_upload_stream = true;
+  }
+  SECTION("Graph and issue retirement return both pages before a blocked conversion") {
+   credits = 2;
+   graph_change = true;
+   cutover_failure = GENERATE(0U, 1U, 2U);  // Graph change, partial chroma upload, destination callback failure.
+  }
+ }
+ SECTION("Failed plane enqueue settles the partial upload") { fail_copy = nv12 ? 2 : 1; }
+ SECTION("Unconfirmed partial upload quarantines its source and destination") {
+  if (nv12) fail_copy = 2;
+  else fail_callback = 1;
+  unconfirmed = true;
+ }
+ SECTION("Failed output callback settles all issued reads") { fail_callback = nv12 ? 2 : 1; }
+ unsigned direct_host_slots = 0;
+ bool smaller_receiver = false;
+ if (!nv12) {
+  SECTION("Direct BGR uploads use the configured credits and the granted host pages") {
+   credits = 3;
+   direct_host_slots = GENERATE(4U, 3U);
+   smaller_receiver = GENERATE(false, true);
+  }
+ }
+ struct Driver {
+  capture::CaptureDeviceApi api;
+  testsupport::TestNotification& changed;
+  bool full_range;
+  unsigned host_limit;
+  std::atomic<unsigned> queues{}, empty{};
+ } driver{fixture.api(), changed, input == 1, direct_host_slots};
+ StartupOwner worker;
+ auto config = worker.Configuration(&fixture);
+ const auto device = devices - 1;
+ int previous{};
+ REQUIRE(cudaGetDevice(&previous) == cudaSuccess);
+ const testsupport::ScopedTestCleanup restore([&] { static_cast<void>(cudaSetDevice(previous)); });
+ testsupport::ScopedTestStream releaser(device);
+ config.capture.cuda_device_index = device;
+ if (direct_host_slots) config.capture.v4l2_buffer_count = 4;
+ config.capture.device_api = {&driver, [](void* state, int fd, unsigned long op, void* arg) noexcept {
+  auto& d = *static_cast<Driver*>(state);
+  if (op == VIDIOC_REQBUFS && d.host_limit) {
+   auto& requested = static_cast<v4l2_requestbuffers*>(arg)->count;
+   requested = std::min(requested, d.host_limit);
+  }
+  const int result = d.api.ioctl(d.api.context, fd, op, arg);
+  if (op == VIDIOC_S_FMT && result == 0 && d.full_range) static_cast<v4l2_format*>(arg)->fmt.pix.quantization = V4L2_QUANTIZATION_FULL_RANGE;
+  if (op == VIDIOC_DQBUF) {
+   if (result == 0) {
+    auto& buffer = *static_cast<v4l2_buffer*>(arg);
+    buffer.timestamp = {};  // A MONOTONIC flag alone does not supply production time.
+    buffer.index = UINT32_MAX;  // The driver-provided USERPTR and length still identify the slot.
+   } else if (errno == EAGAIN) {
+    ++d.empty;
+   }
+  }
+  if (op == VIDIOC_QBUF && result == 0) {
+   ++d.queues;
+   testsupport::TestNotification::Notify(&d.changed);
+  }
+  return result;
+ }, nullptr};
+ capture::CaptureSession camera(config.capture);
+ camera.set_filled_frame_listener(wake);
+ camera.set_state_listener(wake);
+ const auto start = camera.start();
+ REQUIRE(start.running());
+ const testsupport::ScopedTestCleanup stop([&] {
+  static_cast<void>(camera.request_stop(start.identity));
+  std::shared_ptr<const capture::CaptureStopTerminal> terminal;
+  if (changed.Wait([&] { return bool(terminal = camera.try_take_stop_terminal()); }, timeout)) static_cast<void>(camera.finalize_stop(terminal));
+ });
+ std::uint64_t arrivals = 0;
+ const auto next = [&] {
+  if (arrivals++) fixture.emit();
+  REQUIRE(changed.Wait([&] { return camera.snapshot_stats().filled_frames_published == arrivals; }, timeout));
+ };
+ next();
+ gpu::ResourceOwnerCommandAuthority commands(config.resource_worker);
+ cudaError_t physical = cudaSuccess;
+ LivePhysicalCudaContext cuda(commands.binding(), {device, &physical, [](void* p, cudaError_t status) noexcept { *static_cast<cudaError_t*>(p) = status; }}, gpu::cuda_runtime_device_api());
+ const VisualExtent bounds{32, 32};
+ LiveVideoIngress::CameraTransfers transfers(camera, cuda, credits, smaller_receiver ? VisualExtent{16, 16} : bounds, wake);
+ CHECK(transfers.format.registered_bytes_per_slot >= transfers.format.size_image);
+ CHECK(transfers.format.host_slots == (direct_host_slots ? direct_host_slots : config.capture.v4l2_buffer_count));
+ LivePerformanceTracker metrics;
+ LiveVideoIngress ingress(&transfers, bounds, direct_host_slots ? 3 : 2, cuda, nullptr, &metrics);
+ ingress.set_ready_listener(wake);
+ ingress.start();
+ const auto geometry = [&](VisualRegion crop) -> LiveOutputGeometry { return {{crop.width, crop.height}, {LiveSource::VideoDevice, start.identity, bounds, crop, false}}; };
+ const auto acquire = [&](LiveVideoIngress& graph) {
+  DeviceFrameLease frame;
+  REQUIRE(changed.Wait([&] {
+   graph.complete_camera();
+   frame = graph.take_latest();
+   return bool(frame);
+  }, timeout));
+  CHECK(frame->valid());
+  CHECK(frame->produced_ns == 0);
+  return frame;
+ };
+ CameraSubmission trace;
+ if (fail_copy || fail_callback) {
+  trace.fail_copy = fail_copy;
+  trace.fail_callback = fail_callback;
+  trace.refuse_settlement = unconfirmed || deny_upload_stream;
+  REQUIRE_FALSE(ingress.ingest_camera(geometry({25, 27, 7, 5})));
+  CHECK(physical == cudaErrorInvalidValue);
+  CHECK_FALSE(ingress.take_latest());
+  CHECK(trace.count == unsigned(nv12 ? 2 : 1));
+  if (unconfirmed) {
+   CHECK(camera.snapshot_stats().h2d_frames_completed == 0);
+   CHECK(driver.queues == transfers.format.host_slots);
+   CHECK_FALSE(ingress.ingest_camera(geometry({0, 0, 32, 32})));
+  } else {
+   CHECK(changed.Wait([&] { return driver.queues > transfers.format.host_slots; }, timeout));
+   CHECK(camera.snapshot_stats().h2d_frames_completed == 1);
+  }
+  return;
+ }
+ auto gate = testsupport::allocate_cuda_test_object<unsigned>();
+ REQUIRE(cudaMemsetAsync(gate.get(), 0, sizeof(unsigned), releaser.get()) == cudaSuccess);
+ REQUIRE(cudaStreamSynchronize(releaser.get()) == cudaSuccess);
+ const auto unblock = [&] {
+  trace.gate = trace.copy_gate = 0;
+  static_cast<void>(cuStreamWriteValue32(releaser.get(), reinterpret_cast<CUdeviceptr>(gate.get()), 1, CU_STREAM_WRITE_VALUE_DEFAULT));
+ };
+ const testsupport::ScopedTestCleanup release(unblock);
+ if (nv12) trace.gate = reinterpret_cast<CUdeviceptr>(gate.get());
+ const auto full = geometry({0, 0, 32, 32});
+ if (direct_host_slots) {
+  trace.copy_gate = reinterpret_cast<CUdeviceptr>(gate.get());
+  const auto admitted = direct_host_slots - 1;
+  const auto region = smaller_receiver ? geometry({13, 14, 16, 16}) : full;
+  std::set<void*> destinations;
+  std::set<const void*> sources;
+  for (unsigned frame = 0; frame < admitted; ++frame) {
+   if (frame) next();
+   trace.next();
+   REQUIRE(ingress.ingest_camera(region));
+   REQUIRE(trace.count == 1);
+   CHECK(trace.kernels == 0);
+   CHECK(trace.waits == 0);
+   CHECK(trace.copies.front().width == region.extent.width * 3);
+   CHECK(trace.copies.front().rows == region.extent.height);
+   CHECK(cudaStreamQuery(trace.upload) == cudaErrorNotReady);
+   destinations.insert(trace.copies.front().destination);
+   sources.insert(trace.copies.front().source);
+  }
+  CHECK(destinations.size() == admitted);
+  CHECK(sources.size() == admitted);
+  CHECK(driver.queues == direct_host_slots);
+  CHECK(camera.snapshot_stats().h2d_frames_admitted == admitted);
+  CHECK(camera.snapshot_stats().h2d_frames_completed == 0);
+  CHECK(camera.snapshot_stats().active_occupancy_drops == 0);
+  CHECK(metrics.snapshot().ingress_dropped == 0);
+  CHECK_FALSE(ingress.take_latest());
+  if (direct_host_slots < config.capture.v4l2_buffer_count) {
+   fixture.emit();  // The capture owner retains its one standing hardware page.
+   REQUIRE(changed.Wait([&] { return driver.queues == direct_host_slots + 1; }, timeout));
+   CHECK(camera.snapshot_stats().active_occupancy_drops == 1);
+   CHECK_FALSE(ingress.ingest_camera(region));
+  }
+  const auto queued = driver.queues.load();
+  unblock();
+  REQUIRE(cudaDeviceSynchronize() == cudaSuccess);
+  auto newest = acquire(ingress);
+  CHECK(newest->frame.sequence == admitted);
+  CHECK(newest->pixels == reinterpret_cast<CUdeviceptr>(trace.copies.front().destination));
+  CHECK(newest->capture.sampled == region.capture.sampled);
+  CHECK(camera.snapshot_stats().h2d_frames_completed == admitted);
+  CHECK(changed.Wait([&] { return driver.queues == queued + admitted; }, timeout));
+  CHECK(physical == cudaSuccess);
+  return;
+ }
+ REQUIRE(ingress.ingest_camera(full));
+ REQUIRE(trace.count == 1);
+ const auto first_copy = trace.copies.front();
+ CHECK(first_copy.width == (nv12 ? 32 : 96));
+ CHECK(first_copy.rows == (nv12 ? 48 : 32));
+ CHECK(first_copy.source_pitch == (nv12 ? 48 : 96));
+ CHECK(trace.waits == unsigned(nv12));
+ CHECK(trace.kernels == unsigned(nv12));
+ cudaPointerAttributes attributes{};
+ REQUIRE(cudaPointerGetAttributes(&attributes, first_copy.destination) == cudaSuccess);
+ CHECK(attributes.type == cudaMemoryTypeDevice);
+ CHECK(attributes.device == device);
+ if (graph_change) {
+  const auto blocked_conversion = trace.conversion;
+  next();
+  trace.next();
+  if (cutover_failure == 1) trace.fail_copy = 2;
+  if (cutover_failure == 2) trace.fail_callback = 2;
+  // The graph owner handles settlement. The observer releases both conversions
+  // only after seeing both physical QBUFs, or after its failure deadline.
+  auto observed = std::async(std::launch::async, [&] {
+   const bool both_returned = changed.Wait([&] { return driver.queues == transfers.format.host_slots + 2; }, timeout);
+   const auto selected = cudaSetDevice(device);
+   const auto pending = cudaStreamQuery(blocked_conversion);
+   const auto released = cuStreamWriteValue32(releaser.get(), reinterpret_cast<CUdeviceptr>(gate.get()), 1, CU_STREAM_WRITE_VALUE_DEFAULT);
+   return both_returned && selected == cudaSuccess && pending == cudaErrorNotReady && released == CUDA_SUCCESS;
+  });
+  CHECK(ingress.ingest_camera(geometry({25, 27, 7, 5})) == (cutover_failure == 0));
+  CHECK(trace.count == 2);
+  CHECK(trace.copies.front().destination != first_copy.destination);
+  CHECK_FALSE(ingress.take_latest());
+  ingress.settle();
+  REQUIRE(observed.get());
+  CHECK(camera.snapshot_stats().h2d_frames_completed == 2);
+  trace.gate = 0;
+  if (cutover_failure) {
+   CHECK(physical == cudaErrorInvalidValue);
+   return;
+  }
+  LiveVideoIngress replacement(&transfers, bounds, 1, cuda, nullptr, &metrics);
+  replacement.set_ready_listener(wake);
+  replacement.start();
+  next();
+  trace.next();
+  REQUIRE(replacement.ingest_camera(full));
+  REQUIRE(trace.count == 1);
+  CHECK(trace.copies.front().destination == first_copy.destination);
+  auto product = acquire(replacement);
+  CHECK(product->frame.sequence == arrivals);
+  CHECK(product->initialized_extent == bounds);
+  CHECK(physical == cudaSuccess);
+  return;
+ }
+ // Real owner-thread QBUF after the H2D, with the CUDA conversion still held.
+ if (nv12) {
+  REQUIRE(changed.Wait([&] {
+   ingress.complete_camera();
+   return driver.queues > transfers.format.host_slots;
+  }, timeout));
+  CHECK_FALSE(ingress.take_latest());
+  next();
+  trace.next();
+  REQUIRE(ingress.ingest_camera(full));
+  CHECK(trace.count == (credits == 2 ? 1 : 0));
+  CHECK(trace.kernels == trace.count);
+  if (credits == 2) {
+   CHECK(trace.copies.front().destination != first_copy.destination);
+   REQUIRE(changed.Wait([&] {
+    ingress.complete_camera();
+    return driver.queues >= transfers.format.host_slots + 2;
+   }, timeout));
+   CHECK_FALSE(ingress.take_latest());
+   next();
+   trace.next();
+   REQUIRE(ingress.ingest_camera(full));
+   CHECK(trace.count == 0);
+  }
+  unblock();
+  // Both ready products may complete in either order; fanout acquires the newest.
+  REQUIRE(cudaDeviceSynchronize() == cudaSuccess);
+ }
+ auto first = acquire(ingress);
+ CHECK(first->initialized_extent == bounds);
+ const auto edge = geometry({25, 27, 7, 5});
+ auto roi = crop_device_frame(first, edge.capture.sampled);
+ REQUIRE(roi);
+ CHECK(roi->valid());
+ CHECK(roi->pixels == first->pixels + 27 * first->pitch_bytes + 25 * 3);
+ CHECK(roi->remaining_bytes() == first->allocation_bytes - (roi->pixels - first->pixels));
+ CHECK_FALSE(crop_device_frame(roi, {24, 27, 8, 5}));
+ auto exact = *roi;
+ exact.allocation_bytes = exact.pixels - exact.allocation_base + 4 * exact.pitch_bytes + 21;
+ CHECK(exact.valid());
+ --exact.allocation_bytes;
+ CHECK_FALSE(exact.valid());
+ next();
+ trace.next();
+ REQUIRE(ingress.ingest_camera(edge));
+ REQUIRE(trace.count == (nv12 ? 2 : 1));
+ CHECK(trace.waits == unsigned(nv12));
+ CHECK(trace.kernels == unsigned(nv12));
+ if (nv12) {
+  CHECK(trace.copies[0].width == 8);
+  CHECK(trace.copies[0].rows == 6);
+  CHECK(trace.copies[1].width == 8);
+  CHECK(trace.copies[1].rows == 3);
+  CHECK(trace.copies[0].destination == first_copy.destination);
+  CHECK(static_cast<const std::uint8_t*>(trace.copies[1].source) - static_cast<const std::uint8_t*>(trace.copies[0].source) == (32 + 13 - 26) * 48);
+ } else {
+  CHECK(trace.copies[0].width == 21);
+  CHECK(trace.copies[0].rows == 5);
+ }
+ auto second = acquire(ingress);
+ CHECK(second->pixels != first->pixels);
+ CHECK(second->capture.sampled == edge.capture.sampled);
+ CHECK_FALSE(crop_device_frame(second, {24, 27, 8, 5}));
+ std::array<std::uint8_t, 3> full_pixel{}, crop_pixel{};
+ REQUIRE(cudaMemcpy(full_pixel.data(), reinterpret_cast<const void*>(roi->pixels), 3, cudaMemcpyDeviceToHost) == cudaSuccess);
+ REQUIRE(cudaMemcpy(crop_pixel.data(), reinterpret_cast<const void*>(second->pixels), 3, cudaMemcpyDeviceToHost) == cudaSuccess);
+ CHECK(crop_pixel == full_pixel);
+ if (input == 0) CHECK(crop_pixel == std::array<std::uint8_t, 3>{0, 1, 255});
+ if (input == 1) CHECK(crop_pixel == std::array<std::uint8_t, 3>{15, 15, 239});
+ next();
+ trace.next();
+ REQUIRE(ingress.ingest_camera(edge));
+ CHECK(trace.count == 0);
+ CHECK_FALSE(ingress.take_latest());
+ second.reset();
+ next();
+ trace.next();
+ REQUIRE(ingress.ingest_camera(edge));
+ auto recycled = acquire(ingress);
+ CHECK(recycled->pixels != first->pixels);
+ const auto stats = metrics.snapshot();
+ CHECK(stats.capture_samples == 0);
+ CHECK(stats.source_samples == 0);
+ CHECK(stats.upload_samples > 0);
+ CHECK(stats.ingress_dropped > 0);
+ CHECK(driver.empty > 0);
+ ingress.settle();
+ LiveVideoIngress replacement(&transfers, {7, 5}, 1, cuda, nullptr, &metrics);
+ replacement.set_ready_listener(wake);
+ replacement.start();
+ next();
+ trace.next();
+ REQUIRE(replacement.ingest_camera(edge));
+ auto replaced = acquire(replacement);
+ if (nv12) CHECK(trace.copies[0].destination == first_copy.destination);
+ CHECK(replaced->allocation_extent == VisualExtent{7, 5});
+ CHECK(replaced->pixels != first->pixels);
+ REQUIRE(cudaMemcpy(crop_pixel.data(), reinterpret_cast<const void*>(roi->pixels), 3, cudaMemcpyDeviceToHost) == cudaSuccess);
+ CHECK(crop_pixel == full_pixel);
+ CHECK(physical == cudaSuccess);
+}
+TEST_CASE("A finite camera frame displays the whole source at receiver capacity", "[live][camera][cuda][crop]") {
+ if (!testsupport::checked_cuda_device_count()) SKIP("CUDA unavailable");
+ const auto format = GENERATE(V4L2_PIX_FMT_NV12, V4L2_PIX_FMT_BGR24);
+ const bool reduced = GENERATE(false, true);
+ std::optional<DelayedLiveCallback> pending;
+ if (!reduced && format == V4L2_PIX_FMT_BGR24) {
+  SECTION("The full preview has already reached a reader") {}
+  SECTION("The sole full camera completion arrives while Apply prepares its graph") { pending.emplace(false); }
+ }
+ testsupport::ScopedTempDir directory("live-finite-preview");
+ test_support::LiveCaptureFixture camera(directory.path() / "capture.fifo", 1, format);
+ StartupOwner owner;
+ auto config = owner.Configuration(&camera);
+ config.capture.height = 24;
+ config.output_capacity = reduced ? VisualExtent{8, 6} : VisualExtent{32, 24};
+ LiveMediaDataPlane plane(config);
+ testsupport::TestNotification changed;
+ const auto stop = start_scoped_plane(plane, &changed);
+ const auto acquire = [&](bool editing) {
+  LiveCompositeOutputLease output;
+  REQUIRE(changed.Wait([&] {
+   const auto revision = plane.newest_revision();
+   if (!revision || !plane.try_acquire_output(*revision, &output)) return false;
+   if (output.view().capture.preview == editing) return true;
+   std::move(output).Complete();
+   return false;
+  }, std::chrono::seconds(10)));
+  return output;
+ };
+ if (pending) {
+  REQUIRE(pending->wait());
+  const auto facts = plane.capture_facts();
+  REQUIRE(facts.source_extent == VisualExtent{32, 24});
+  REQUIRE_FALSE(plane.newest_revision());
+  const VisualRegion crop{14, 13, 7, 5};
+  testsupport::TestGate preparing("camera crop destination preparation");
+  preparing_camera_crop = &preparing;
+  const testsupport::ScopedTestCleanup disarm([&] { preparing_camera_crop = nullptr; preparing.Release(); });
+  auto applied = std::async(std::launch::async, [&] { return plane.edit(LiveCrop{facts.identity, crop}); });
+  {
+   const testsupport::AwaitedTestGate arrived(preparing, std::chrono::seconds(10));
+   pending->complete();
+  }
+  REQUIRE(testsupport::await_test_future(applied, "camera crop", std::chrono::seconds(10)).ok());
+  auto committed = acquire(false);
+  CHECK(committed.frame_revision().frame == LiveFrameId{facts.identity.session, 1});
+  const auto& cropped = committed.view();
+  CHECK(cropped.capture.identity == facts.identity);
+  CHECK(cropped.capture.sampled == crop);
+  REQUIRE(VisualExtent{cropped.width, cropped.height} == VisualExtent{7, 5});
+  std::array<std::uint8_t, 7 * 5 * 4> pixels{};
+  REQUIRE(cudaMemcpy2D(pixels.data(), 28, reinterpret_cast<const void*>(cropped.clean), cropped.clean_pitch_bytes, 28, 5, cudaMemcpyDeviceToHost) == cudaSuccess);
+  for (unsigned y = 0; y < 5; ++y)
+   for (unsigned x = 0; x < 7; ++x)
+    CHECK(pixels[(y * 7 + x) * 4 + 2] == ((((crop.x + x) / 16 + (crop.y + y) / 16) % 2) ? 48 : 96));
+  std::move(committed).Complete();
+  CHECK(plane.stop().ok());
+  return;
+ }
+ auto preview = acquire(true);
+ const auto& view = preview.view();
+ REQUIRE(view.capture.sampled == VisualRegion{0, 0, 32, 24});
+ REQUIRE(VisualExtent{view.width, view.height} == config.output_capacity);
+ std::vector<std::uint8_t> rgba(view.width * view.height * 4);
+ REQUIRE(cudaMemcpy2D(rgba.data(), view.width * 4, reinterpret_cast<const void*>(view.clean), view.clean_pitch_bytes, view.width * 4, view.height, cudaMemcpyDeviceToHost) == cudaSuccess);
+ for (unsigned y = 0; y < view.height; ++y)
+  for (unsigned x = 0; x < view.width; ++x) {
+   const auto pixel = (y * view.width + x) * 4;
+   if (format == V4L2_PIX_FMT_BGR24) {
+    const auto sx = x * 32 / view.width, sy = y * 24 / view.height;
+    CHECK(rgba[pixel + 2] == (((sx / 16 + sy / 16) % 2) ? 48 : 96));
+   } else {
+    CHECK(rgba[pixel] == 255);
+    CHECK(rgba[pixel + 1] <= 2);
+    CHECK(rgba[pixel + 2] == 0);
+   }
+  }
+ if (!reduced) {
+  // The camera has stopped supplying new frames. Its full, initialized BGR
+  // allocation supplies a bottom-right subview to the newly admitted graph.
+  const VisualRegion crop{25, 19, 7, 5};
+  REQUIRE(plane.edit(LiveCrop{view.capture.identity, crop}));
+  auto committed = acquire(false);
+  CHECK(committed.frame_revision().frame == preview.frame_revision().frame);
+  CHECK(committed.view().capture.sampled == crop);
+  CHECK(committed.view().width == 7);
+  CHECK(committed.view().height == 5);
+  std::array<std::uint8_t, 7 * 5 * 4> pixels{};
+  REQUIRE(cudaMemcpy2D(pixels.data(), 28, reinterpret_cast<const void*>(committed.view().clean), committed.view().clean_pitch_bytes, 28, 5, cudaMemcpyDeviceToHost) == cudaSuccess);
+  for (unsigned y = 0; y < 5; ++y) {
+   const auto begin = rgba.begin() + ((19 + y) * 32 + 25) * 4;
+   CHECK(std::equal(begin, begin + 28, pixels.begin() + y * 28));
+  }
+  std::move(committed).Complete();
+ }
+ std::move(preview).Complete();
+ CHECK(plane.stop().ok());
 }
 TEST_CASE("Live hardware camera delivers 1080p120 NV12 through restart", "[.hardware][live][cuda][camera]") {
  const auto* path = std::getenv("MMLTK_LIVE_CAMERA_PATH");
@@ -1019,7 +1540,16 @@ TEST_CASE("Camera crop edits preserve pinned capture and exact GPU pixels", "[li
  REQUIRE(plane.edit(CancelLiveCrop{}));
  check_crop();
  REQUIRE(plane.edit(BeginLiveCrop{}));
- REQUIRE(plane.edit(LiveCrop{facts.identity, {1, 1, 47, 39}}));
+ const LiveCrop larger{facts.identity, {1, 1, 47, 39}};
+ {
+  const testsupport::ScopedTestCleanup disarm([] { refuse_allocation = RefuseAllocation::None; });
+  refuse_allocation = RefuseAllocation::Graph;
+  CHECK(plane.edit(larger).code == capture::StatusCode::kCapacityRefused);
+ }
+ CHECK(plane.capture_facts().mode == LiveCaptureMode::Editing);
+ CHECK(plane.capture_facts().committed == VisualRegion{5, 7, 31, 27});
+ CHECK(pixels(preview) == full);
+ REQUIRE(plane.edit(larger));
  check_crop();
  REQUIRE(plane.edit(UndoLiveCrop{facts.identity}));
  CHECK(plane.capture_facts().committed == VisualRegion{5, 7, 31, 27});
@@ -1902,9 +2432,14 @@ TEST_CASE("Queued model replacement cannot acquire another stream after physical
  if (!testsupport::checked_cuda_device_count()) SKIP("CUDA unavailable");
  StartupOwner commands;
  auto config = commands.AnalyzerConfiguration();
- std::atomic_uint entries{};
+ struct Entries {
+  std::atomic_uint count{};
+  testsupport::TestNotification changed;
+ } entries;
  config.device_api = {&entries, [](void* context, int* device) noexcept {
-  ++*static_cast<std::atomic_uint*>(context);
+  auto& observed = *static_cast<Entries*>(context);
+  ++observed.count;
+  testsupport::TestNotification::Notify(&observed.changed);
   return cudaGetDevice(device);
  }, [](void*, int device) noexcept { return cudaSetDevice(device); }};
  std::atomic<cudaError_t> physical{cudaSuccess};
@@ -1935,6 +2470,8 @@ TEST_CASE("Queued model replacement cannot acquire another stream after physical
  const std::weak_ptr<const DeviceFrameView> source = input;
  analyzer.offer(std::move(input));
  REQUIRE(issuing.WaitEntered(std::chrono::seconds{10}));
+ // Inference and decision workers each enter once before the injected failure.
+ REQUIRE(entries.changed.Wait([&] { return entries.count.load() == 2; }, std::chrono::seconds{10}));
  const LiveAnalysisProviderFactory queued = [&](auto, std::stop_token) -> std::shared_ptr<ml::runtime::AnalysisProvider> {
   ++preparations;
   throw std::runtime_error("queued model entered preparation after CUDA failure");
@@ -1944,7 +2481,7 @@ TEST_CASE("Queued model replacement cannot acquire another stream after physical
  testsupport::await_test_promise(finished, "analyzer terminal exit before Stop", std::chrono::seconds{10});
  CHECK(physical.load() == cudaErrorIllegalAddress);
  CHECK(release->status() == cudaErrorIllegalAddress);
- CHECK(entries.load() == 1);
+ CHECK(entries.count.load() == 2);
  CHECK(preparations.load() == 0);
  const auto prior_notifications = caller_notifications;
  analyzer.replace(queued, release);
@@ -1953,7 +2490,7 @@ TEST_CASE("Queued model replacement cannot acquire another stream after physical
  REQUIRE_FALSE(original.expired());
  CHECK(original.lock()->physical_status() == cudaErrorIllegalAddress);
  CHECK_FALSE(source.expired());
- CHECK(entries.load() == 1);
+ CHECK(entries.count.load() == 2);
  CHECK(preparations.load() == 0);
 }
 TEST_CASE("A completed invalid survivor count rejects only the input's current generation", "[live][cuda][planes]") {
@@ -2733,6 +3270,7 @@ TEST_CASE("Live media leases keep capture clean beside masks boxes and manual al
  if (mode) factory = [mode](ml::runtime::BorrowedCommandStream stream, std::stop_token) { return std::make_shared<PlaneTestProvider>(stream.native_handle, mode == 1); };
  REQUIRE(plane.start(factory).running());
  const mmltk::testsupport::ScopedTestCleanup cleanup([&] { static_cast<void>(plane.stop()); });
+ REQUIRE(plane.edit(CancelLiveCrop{}).ok());
  LiveCompositeOutputLease held;
  std::array<std::uint8_t, 32 * 32 * 4> clean{}, semantic{};
  std::uint64_t observed = 0;

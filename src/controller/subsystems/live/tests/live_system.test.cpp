@@ -421,6 +421,7 @@ TEST_CASE("Live installs its own selection during capture and cancels partial st
  draft.workflows.live.video_device_path = "/dev/video23";
  draft.workflows.live.capture_crop = {240, 190};
  draft.workflows.live.samples.size = media::LiveSaveSize::Custom;
+ draft.workflows.live.samples.resize = media::LiveResizePreference::Letterbox;
  draft.workflows.live.samples.custom = {7, 3};
  draft.workflows.live.samples.destination = (root.path() / "collected").string();
  draft.workflows.live.engine = backend::models::rfdetr::InferenceArtifactKind::Onnx;
@@ -2268,9 +2269,13 @@ TEST_CASE("Held Live previews and connected clicks keep their exact source and o
  undo.value = recipe.layers[0].recipe.seeds.back();
  (void)live.EditPolicy({version, media::LiveEditDelivery::Preview, undo});
  (void)live.EditPolicy({version, media::LiveEditDelivery::Apply});
+ CHECK(settings.live_policy_candidate().policy == recipe);
  SettingsSystem reloaded;
  REQUIRE(reloaded.Load(path).applied());
- CHECK(reloaded.live_policy_candidate().policy == recipe);
+ auto restored_recipe = recipe;
+ for (auto& layer : restored_recipe.layers)
+  if (layer.binding) layer.binding->geometry = {};
+ CHECK(reloaded.live_policy_candidate().policy == restored_recipe);
  CHECK(borrowed.valid());
  auto previous = drawn();
  auto failed = live.PreviewAssist({previous.frame, previous.policy_revision, {media::LiveAssistView::Layer, {}, {99}, .5F}});

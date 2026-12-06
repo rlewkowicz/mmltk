@@ -1,4 +1,5 @@
 #pragma once
+#include "src/common/math/checked_arithmetic.h"
 #include <cstddef>
 #include <cstdint>
 #include <limits>
@@ -207,11 +208,7 @@ private:
   auto accessed = AnalysisDeviceBuffer::describe(image, AnalysisElementType::Uint8);
   if (!accessed.capacity_bytes) return false;
   const std::size_t row_bytes = static_cast<std::size_t>(request.source.width) * request.source.channels;
-  if (request.source.pitch_bytes < row_bytes || request.source.height > std::numeric_limits<std::size_t>::max() / request.source.pitch_bytes ||
-      request.source.pixels.capacity_bytes < request.source.pitch_bytes * request.source.height) {
-   return false;
-  }
-  accessed.capacity_bytes = request.source.pitch_bytes * (request.source.height - 1U) + row_bytes;
+  accessed.capacity_bytes = common::math::pitched_span_bytes(request.source.height, request.source.pitch_bytes, row_bytes);
   if (!request.source.pixels.covers(accessed)) return false;
   for (std::size_t index = 0U; index < request.regions.size(); ++index) {
    const AnalysisRegion& region = request.regions[index];

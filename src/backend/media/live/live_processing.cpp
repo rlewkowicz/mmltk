@@ -24,7 +24,7 @@ std::uint32_t ingress_capacity(const LiveDataPlaneConfig& config, bool preview) 
  return static_cast<std::uint32_t>(total);
 }
 }  // namespace
-LiveMediaDataPlane::Impl::Processing::Processing(Impl& run, LivePhysicalCudaContext context, capture::CaptureSession* camera, ScreenFrameTransfer* screen_transfer, VisualExtent size, bool editing)
+LiveMediaDataPlane::Impl::Processing::Processing(Impl& run, LivePhysicalCudaContext context, LiveVideoIngress::CameraTransfers* camera, ScreenFrameTransfer* screen_transfer, VisualExtent size, bool editing)
     : preview(editing),
       acquired(run.config_.composite_slots),
       owner(run),
@@ -49,7 +49,6 @@ void LiveMediaDataPlane::Impl::Processing::start() {
  compositor.start();
  thread = std::jthread([this](std::stop_token stop) { compose(stop); });
 }
-void LiveMediaDataPlane::Impl::Processing::wake_compositor() { signal->notify(); }
 void LiveMediaDataPlane::Impl::Processing::compose(std::stop_token stop) {
  try {
   auto& placement = owner.config_.capture.execution->placement;
@@ -99,6 +98,7 @@ LiveMediaDataPlane::Impl::PhysicalResources::~PhysicalResources() {
  retired.clear();
  preview.reset();
  cropped.reset();
+ camera_transfers.reset();
  cuda.release_status()->detach();
 }
 capture::CaptureSessionStartResult LiveMediaDataPlane::Impl::PhysicalResources::start(LiveAnalysisProviderFactory factory) {
@@ -147,16 +147,22 @@ void LiveMediaDataPlane::Impl::PhysicalResources::collect_retired() {
  // Each retained graph owns at least one of the run's bounded output leases.
  // Destroy the graph on the issuing worker, outside the lifecycle lock.
  std::erase_if(retired, [this](const auto& graph) {
-  std::lock_guard lock(owner.lifecycle_);
-  return graph->readers == 0;
+  {
+   std::lock_guard lock(owner.lifecycle_);
+   if (graph->readers) return false;
+  }
+  if (current) current->ingress.settle_camera_hosts();
+  return true;
  });
 }
 capture::Status LiveMediaDataPlane::Impl::PhysicalResources::activate(LiveOutputGeometry output, const capture::ScreenFrame* frame, bool permit_capacity_refusal, std::stop_token withdrawn) {
  auto& cached = output.capture.preview ? preview : cropped;
  std::unique_ptr<Processing> candidate;
+ DeviceFrameLease retained;
+ if (current) current->ingress.settle_camera_hosts();
  if (!cached || cached->capacity.width < output.extent.width || cached->capacity.height < output.extent.height) {
   try {
-   candidate = std::make_unique<Processing>(owner, permit_capacity_refusal ? cuda.for_crop_preparation() : cuda, camera.get(), transfer.get(), output.extent, output.capture.preview);
+   candidate = std::make_unique<Processing>(owner, permit_capacity_refusal ? cuda.for_crop_preparation() : cuda, camera_transfers.get(), transfer.get(), output.extent, output.capture.preview);
   } catch (const std::bad_alloc&) {
    if (!permit_capacity_refusal) throw;
    // Candidate destruction reports physical errors directly to the run.
@@ -166,6 +172,20 @@ capture::Status LiveMediaDataPlane::Impl::PhysicalResources::activate(LiveOutput
    owner.record_failure({capture::StatusCode::kCudaError, failure.what()});
    cuda.Record(cudaErrorUnknown);
    throw;
+  }
+ }
+ if (camera && current && current->preview && !output.capture.preview) {
+  // A stationary camera can commit an already converted full-size preview.
+  // Acquire its allocation before deactivation releases the old graph.
+  try {
+   current->ingress.complete_camera(true);
+   if (auto newest = current->ingress.take_latest()) current->offer(std::move(newest));
+   std::lock_guard lock(current->signal->mutex);
+   if (current->latest && current->latest->capture.identity == output.capture.identity)
+    retained = crop_device_frame(current->latest, output.capture.sampled);
+  } catch (const std::bad_alloc&) {
+   if (!permit_capacity_refusal) throw;
+   return {capture::StatusCode::kCapacityRefused, "Insufficient memory for the requested Live crop view"};
   }
  }
  if (frame) {
@@ -187,13 +207,16 @@ capture::Status LiveMediaDataPlane::Impl::PhysicalResources::activate(LiveOutput
   }
   cached = std::move(candidate);
  }
- std::lock_guard lock(owner.lifecycle_);
- if (!owner.first_failure_.ok()) return owner.first_failure_;
- if (owner.stop_requested_ || (screen && screen->stopping())) return {capture::StatusCode::kNotRunning, "Live capture stopped"};
- current = cached.get();
- current->start();
- last_input = 0;
- owner.published_processing_ = current;
+ {
+  std::lock_guard lock(owner.lifecycle_);
+  if (!owner.first_failure_.ok()) return owner.first_failure_;
+  if (owner.stop_requested_ || (screen && screen->stopping())) return {capture::StatusCode::kNotRunning, "Live capture stopped"};
+  current = cached.get();
+  current->start();
+  last_input = 0;
+  owner.published_processing_ = current;
+ }
+ if (retained) current->offer(std::move(retained));
  return {};
 }
 void LiveMediaDataPlane::Impl::PhysicalResources::close_transfer() noexcept {
@@ -212,6 +235,7 @@ void LiveMediaDataPlane::Impl::PhysicalResources::close_transfer() noexcept {
  }
 }
 void LiveMediaDataPlane::Impl::PhysicalResources::close_admission() noexcept {
+ if (current) current->ingress.settle_camera_hosts();
  owner.close_sample_admission();
  {
   std::lock_guard changes(owner.model_changes_);
@@ -238,6 +262,7 @@ void LiveMediaDataPlane::Impl::PhysicalResources::close_admission() noexcept {
  if (screen) screen->request_stop();
 }
 void LiveMediaDataPlane::Impl::Processing::settle() noexcept {
+ ingress.settle_camera_hosts();
  std::optional<RawReadbackDelivery> raw_delivery;
  bool raw_active = false;
  {
@@ -268,6 +293,16 @@ void LiveMediaDataPlane::Impl::Processing::settle() noexcept {
  }
  if (raw_result.has_value()) raw_delivery = owner.finish_raw_readback(std::move(*raw_result));
  owner.deliver(std::move(raw_delivery));
+}
+void LiveMediaDataPlane::Impl::Processing::offer(DeviceFrameLease frame) {
+ raw_cache.store(frame);
+ if (!preview) owner.analyzer_.offer(frame);
+ {
+  std::lock_guard lock(signal->mutex);
+  latest = std::move(frame);
+  signal->dirty = true;
+ }
+ signal->work.notify_one();
 }
 bool LiveMediaDataPlane::Impl::Processing::drain() {
  bool progressed = false;
@@ -300,16 +335,10 @@ bool LiveMediaDataPlane::Impl::Processing::drain() {
     }
    }
    if (auto frame = ingress.take_latest()) {
-    raw_cache.store(frame);
-    if (!preview) owner.analyzer_.offer(frame);
-    {
-     std::lock_guard lock(signal->mutex);
-     latest = std::move(frame);
-    }
+    offer(std::move(frame));
     progressed = true;
-    owner.wake();
+    if (owner.config_.source == LiveSource::Screen) owner.wake();
    }
-   wake_compositor();
   }
  }
  if (raw_result.has_value()) raw_delivery = owner.finish_raw_readback(std::move(*raw_result));
@@ -347,8 +376,10 @@ void LiveMediaDataPlane::Impl::PhysicalResources::capture_step() {
  if (screen) {
   geometry_changed = lease && next.observe(lease.frame().geometry);
  } else {
-  if (!camera->snapshot_stats().running) return;
-  const auto format = camera->snapshot_format();
+  if (!camera->running()) return;
+  if (!camera_transfers)
+   camera_transfers = std::make_unique<LiveVideoIngress::CameraTransfers>(*camera, cuda, owner.config_.ingress_slots, owner.config_.output_capacity, [this] { owner.wake(); });
+  const auto& format = camera_transfers->format;
   geometry_changed = next.observe(identity, {format.width, format.height});
  }
  bool retry_geometry = false, prepared_output = false;
@@ -374,7 +405,7 @@ void LiveMediaDataPlane::Impl::PhysicalResources::capture_step() {
    std::lock_guard lock(owner.lifecycle_);
    if (owner.stop_requested_ || !owner.first_failure_.ok() || (screen && screen->stopping())) return;
    owner.facts_ = region.facts();
-   owner.facts_.cadence = screen ? screen->rates() : camera->snapshot_format().cadence;
+   owner.facts_.cadence = screen ? screen->rates() : camera->cadence();
    if (command) {
     owner.pending_edit_->result = std::move(status);
     owner.pending_edit_ = nullptr;
@@ -436,27 +467,26 @@ void LiveMediaDataPlane::Impl::PhysicalResources::drain() {
   else if (camera)
    camera->set_rate_cap(*cap);
  }
- const auto rates = screen ? screen->rates() : camera->snapshot_format().cadence;
+ const auto rates = screen ? screen->rates() : camera->cadence();
  bool changed;
  {
   std::lock_guard lock(owner.lifecycle_);
   changed = std::exchange(owner.facts_.cadence, rates) != rates;
  }
  if (changed) owner.publish_revision();
- if (screen) {
-  if (current) current->ingress.complete_screen(*transfer);
+ if (current) {
+  if (screen)
+   current->ingress.complete_screen(*transfer);
+  else
+   current->ingress.complete_camera();
  }
  capture_step();
- if (camera) {
-  const auto stats = camera->snapshot_stats();
-  owner.performance_.capture_dropped(stats.replaced_filled_frames + stats.active_occupancy_drops);
- }
+ if (camera) owner.performance_.capture_dropped(camera->consumer_drops());
  if (current) {
   if (camera) {
-   current->ingress.complete_camera();
    // Leave time for ready slots and control even if the producer recycles
    // camera buffers as quickly as this worker returns them.
-   for (std::uint32_t i = 0; i < owner.config_.capture.v4l2_buffer_count && current->ingress.ingest_camera(region.output()); ++i) {}
+   for (std::uint32_t i = 0; i < camera_transfers->format.host_slots && current->ingress.ingest_camera(region.output()); ++i) {}
   }
   current->drain();
  }

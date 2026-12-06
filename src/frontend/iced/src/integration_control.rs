@@ -202,6 +202,8 @@ pub enum Message {
     ScreenSettled(workflows::live_screen::Check, bool),
     #[cfg(any(target_arch = "wasm32", test))]
     ScreenInputDelivered(workflows::live_screen::Check, bool),
+    #[cfg(any(target_arch = "wasm32", test))]
+    CameraCropInputDelivered(bool),
     ScratchPixels {
         stage: u8,
         index: u8,
@@ -2053,6 +2055,13 @@ impl Controller {
                 self.workflows
                     .screen
                     .input_delivered(&mut self.driver, check, delivered);
+                return None;
+            }
+            #[cfg(any(target_arch = "wasm32", test))]
+            Message::CameraCropInputDelivered(delivered) => {
+                self.workflows
+                    .keypoints
+                    .camera_crop_input_delivered(&mut self.driver, delivered);
                 return None;
             }
             Message::ScratchPixels {

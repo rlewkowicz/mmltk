@@ -891,25 +891,16 @@ impl State {
                 };
                 #[cfg(target_arch = "wasm32")]
                 {
-                    let Some(mut output) = probe::scenario_output() else {
-                        driver.fail("Missing screen input owner");
-                        return;
-                    };
-                    output.receipt = None;
-                    let completed =
-                        wasm_bindgen::closure::Closure::once_into_js(move |delivered: bool| {
-                            output.send(crate::integration_control::Message::ScreenInputDelivered(
-                                check, delivered,
-                            ));
-                        });
-                    if crate::integration_control::replace_number_js(
-                        input.center_x() as f64,
-                        input.center_y() as f64,
+                    if !widget_ops::replace_number_input_then(
+                        input,
                         &value.to_string(),
-                        self.expected[axis].round().to_string().len() as u32,
-                        &completed,
-                    ) != 1
-                    {
+                        self.expected[axis].round().to_string().len(),
+                        move |delivered| {
+                            crate::integration_control::Message::ScreenInputDelivered(
+                                check, delivered,
+                            )
+                        },
+                    ) {
                         driver.fail("Screen crop keyboard dispatch failed");
                         return;
                     }

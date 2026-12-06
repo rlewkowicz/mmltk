@@ -1,9 +1,15 @@
 #pragma once
+#include <cstddef>
 #include <cstdint>
 #include <limits>
 #include <stdexcept>
 #include <type_traits>
 namespace mmltk::common::math {
+// Last byte touched by a 2D operation, including inter-row padding only.
+[[nodiscard]] constexpr std::size_t pitched_span_bytes(std::size_t rows, std::size_t pitch, std::size_t row_bytes) noexcept {
+ if (!rows || !row_bytes || pitch < row_bytes || rows - 1 > (std::numeric_limits<std::size_t>::max() - row_bytes) / pitch) return 0;
+ return (rows - 1) * pitch + row_bytes;
+}
 template <typename T, typename U>
 [[nodiscard]] T checked_cast(const U value, const char* const context) {
  static_assert(std::is_integral_v<T>, "checked_cast target must be an integer type");

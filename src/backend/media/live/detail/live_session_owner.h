@@ -81,11 +81,11 @@ private:
   [[nodiscard]] inline bool valid() const noexcept { return request.valid() && result.valid() && request.frame == result.frame; }
  };
  struct Processing final {
-  Processing(Impl&, LivePhysicalCudaContext, capture::CaptureSession*, ScreenFrameTransfer*, VisualExtent, bool preview);
+  Processing(Impl&, LivePhysicalCudaContext, LiveVideoIngress::CameraTransfers*, ScreenFrameTransfer*, VisualExtent, bool preview);
   void start();
   void settle() noexcept;
   bool drain();
-  void wake_compositor();
+  void offer(DeviceFrameLease);
   void compose(std::stop_token);
   struct CompositionWake {
    std::mutex mutex;
@@ -130,6 +130,7 @@ private:
   gpu::ResourceOwnerCommandAuthority commands;
   LivePhysicalCudaContext cuda;
   std::unique_ptr<capture::CaptureSession> camera;
+  std::unique_ptr<LiveVideoIngress::CameraTransfers> camera_transfers;
   gpu::TerminalCudaRetirementOwner retirement{1};
   std::unique_ptr<ScreenFrameTransfer> transfer;
   std::unique_ptr<capture::ScreenCaptureSession> screen;
@@ -146,6 +147,7 @@ private:
  void record_cuda_failure(cudaError_t failure) noexcept;
  void record_failure(mmltk::backend::media::capture::Status failure) noexcept;
  void record_failure_locked(mmltk::backend::media::capture::Status failure) noexcept;
+ void notify_compositor() noexcept;
  void wake() noexcept;
  [[nodiscard]] RawReadbackDelivery cancel_pending_raw_readback() noexcept;
  [[nodiscard]] std::optional<RawReadbackDelivery> finish_raw_readback(LiveRawFrameReadbackResult result) noexcept;

@@ -37,4 +37,6 @@ struct ExecutionPlacement final {
 // Select one physical core and its eligible SMT siblings, preferring the
 // performance-core mask when Linux exposes it. Eligibility is already admitted.
 [[nodiscard]] std::vector<int> performance_core_cpus(const NumaTopology&, std::span<const int> eligible);
+// Preserve the admitted order and the original placement when a core is all that is available.
+void exclude_reserved_cpus(ExecutionPlacement&, std::span<const int> reserved);
 }  // namespace mmltk::common::system

@@ -160,7 +160,9 @@ struct LiveAnalysisFixture final {
   view.width = w;
   view.height = h;
   view.pitch_bytes = w * 3;
-  view.pixels = reinterpret_cast<CUdeviceptr>(bgr);
+  view.allocation_extent = view.initialized_extent = {w, h};
+  view.allocation_bytes = bytes;
+  view.pixels = view.allocation_base = reinterpret_cast<CUdeviceptr>(bgr);
   view.ready = handles.event;
   view.stream = stream;
   LiveAnalysisFixture fixture;

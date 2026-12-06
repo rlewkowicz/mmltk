@@ -27,6 +27,12 @@ TEST_CASE("GPU placement honors sparse node IDs, SMT and explicit eligibility", 
  CHECK(performance_core_cpus(facts, facts.permitted_cpus) == std::vector<int>{42});
  facts.performance_cpus = {2, 7};
  CHECK(performance_core_cpus(facts, facts.permitted_cpus) == std::vector<int>{2, 7});
+ auto other = resolve_placement(facts, 0);
+ exclude_reserved_cpus(other, performance_core_cpus(facts, other.cpus));
+ CHECK(other.cpus == std::vector<int>{19});
+ other.cpus = {7, 2};
+ exclude_reserved_cpus(other, performance_core_cpus(facts, other.cpus));
+ CHECK(other.cpus == std::vector<int>{7, 2});
  CHECK_THROWS_AS(performance_core_cpus(facts, std::vector<int>{19, 31}), std::invalid_argument);
  CHECK(performance_core_cpus(facts, std::vector<int>{7}) == std::vector<int>{7});
  CHECK_THROWS_AS(resolve_placement(facts, -1), std::invalid_argument);

@@ -139,6 +139,9 @@ void CaptureSession::Impl::capture_owner_main() {
    if (!streaming_.load(std::memory_order_acquire)) result.teardown = CaptureTeardownDisposition::kNoStreamOrDeviceLost;
   } else {
    setup_complete = true;
+   published_host_slots_.store(actual_v4l2_buffer_count_);
+   published_size_image_.store(size_image_);
+   published_registered_bytes_.store(host_slots_.front()->capture_buffer.bytes);
    running_.store(true, std::memory_order_release);
    NotifyState();
    result = CaptureLoop();
@@ -225,7 +228,10 @@ CaptureFormatInfo CaptureSession::Impl::snapshot_format() const {
   .colorspace = published_colorspace_.load(std::memory_order_acquire),
   .ycbcr_encoding = published_ycbcr_encoding_.load(std::memory_order_acquire),
   .quantization = published_quantization_.load(std::memory_order_acquire),
-  .cadence = {.source = source_rate_.load(), .negotiated = negotiated_rate_.load()},
+  .cadence = cadence(),
+  .host_slots = published_host_slots_.load(),
+  .size_image = published_size_image_.load(),
+  .registered_bytes_per_slot = published_registered_bytes_.load(),
  };
 }
 CaptureStats CaptureSession::Impl::snapshot_stats() const {
@@ -260,6 +266,10 @@ Status CaptureSession::Impl::ValidateConfig() const {
 }
 void CaptureSession::Impl::ResetRuntimeState() {
  streaming_.store(false, std::memory_order_release);
+ returns_pending_.store(false);
+ published_host_slots_.store(0);
+ published_size_image_.store(0);
+ published_registered_bytes_.store(0);
  actual_v4l2_buffer_count_ = 0;
  bytes_per_line_ = 0;
  size_image_ = 0;
@@ -437,6 +447,9 @@ void CaptureSession::Impl::set_rate_cap(SourceRate rate) {
  rate = rate.normalized_cap();
  if (requested_rate_.exchange(rate) != rate) static_cast<void>(common::io::signal_event_fd(completion_event_fd_));
 }
+SourceCadence CaptureSession::cadence() const noexcept { return owner_->state->cadence(); }
+bool CaptureSession::running() const noexcept { return owner_->state->running(); }
+std::uint64_t CaptureSession::consumer_drops() const noexcept { return owner_->state->consumer_drops(); }
 void CaptureSession::set_rate_cap(SourceRate rate) { owner_->state->set_rate_cap(rate); }
 CaptureFormatInfo CaptureSession::snapshot_format() const { return owner_->state->snapshot_format(); }
 FilledCaptureSlotLease CaptureSession::MakeFilledSlotLease(const CaptureSessionIdentity identity, const std::uint32_t slot, const std::uint64_t sequence, const std::uint8_t* const data,

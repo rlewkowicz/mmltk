@@ -521,6 +521,7 @@ impl Requests {
                             message,
                             Message::ConfidenceInputDelivered(..)
                                 | Message::ScreenInputDelivered(..)
+                                | Message::CameraCropInputDelivered(..)
                                 | Message::ReviewDelivered(..)
                                 | Message::ScreenSettled(..)
                         ) =>

@@ -71,13 +71,18 @@ LiveDataPlaneConfig LiveMediaDataPlane::Impl::Validate(LiveDataPlaneConfig confi
   config.capture.execution = gpu::resolve_device_execution(
    config.capture.cuda_device_index, mmltk::common::system::NumaTopology::Capture(), mmltk::common::system::bound_memory_node(mmltk::common::system::capture_memory_policy()));
  if (config.capture.execution->device != config.capture.cuda_device_index) throw std::invalid_argument("Live placement device mismatch");
- if (config.source == LiveSource::VideoDevice)
+ if (config.source == LiveSource::VideoDevice) {
   config.capture.pipeline_cpus = mmltk::common::system::performance_core_cpus(mmltk::common::system::NumaTopology::Capture(), config.capture.execution->placement.cpus);
+  common::system::exclude_reserved_cpus(config.capture.execution->placement, config.capture.pipeline_cpus);
+ }
  return config;
 }
 LiveMediaDataPlane::Impl::Impl(LiveDataPlaneConfig config)
     : config_(Validate(std::move(config))),
-      analyzer_(config_, [this] { publish_revision(); }, {.device = config_.capture.cuda_device_index, .context = this, .record_failure = &Impl::RecordCudaFailure}, &performance_),
+      analyzer_(config_, [this] {
+       notify_compositor();
+       publish_revision();
+      }, {.device = config_.capture.cuda_device_index, .context = this, .record_failure = &Impl::RecordCudaFailure}, &performance_),
       output_callbacks_(config_.composite_slots, this, &Impl::WakeOutputCallback) {}
 LiveMediaDataPlane::Impl::~Impl() {
  static_cast<void>(stop());
@@ -247,11 +252,15 @@ void LiveMediaDataPlane::Impl::set_admitted_run_terminal_listener(const LiveAdmi
 }
 void LiveMediaDataPlane::Impl::publish_manual_overlay(ManualOverlayDocumentSnapshot snapshot) {
  manual_document_.publish_snapshot(std::move(snapshot));
- wake();
+ notify_compositor();
 }
 void LiveMediaDataPlane::Impl::clear_manual_overlay(const std::uint32_t width, const std::uint32_t height) {
  manual_document_.clear(width, height);
- wake();
+ notify_compositor();
+}
+void LiveMediaDataPlane::Impl::notify_compositor() noexcept {
+ std::lock_guard lock(lifecycle_);
+ if (published_processing_) published_processing_->signal->notify();
 }
 void LiveMediaDataPlane::Impl::RecordCudaFailure(void* context, const cudaError_t failure) noexcept {
  if (context != nullptr) static_cast<Impl*>(context)->record_cuda_failure(failure);

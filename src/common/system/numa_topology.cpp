@@ -78,6 +78,10 @@ std::vector<int> performance_core_cpus(const NumaTopology& topology, std::span<c
  std::ranges::sort(result);
  return result;
 }
+void exclude_reserved_cpus(ExecutionPlacement& placement, std::span<const int> reserved) {
+ const auto excluded = [&](int cpu) { return std::ranges::find(reserved, cpu) != reserved.end(); };
+ if (!std::ranges::all_of(placement.cpus, excluded)) std::erase_if(placement.cpus, excluded);
+}
 ExecutionPlacement resolve_placement(const NumaTopology& topology, int local_node, int requested_node, std::span<const int> eligible) {
  if (requested_node < -1 || local_node < -1) throw std::invalid_argument("invalid NUMA node");
  if (local_node < 0 && topology.nodes.size() == 1) local_node = topology.nodes.front().node;

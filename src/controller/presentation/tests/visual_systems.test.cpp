@@ -647,6 +647,7 @@ TEST_CASE("Retained Annotation saves corrected clean pixels and labels through t
      value.origins.push_back({id, 2, {0, candidate}});
     }
    }
+   for (std::size_t i = 0; i < value.scene.objects.size(); ++i) value.scene.objects[i].name = contracts::AnnotationText::From("object " + std::to_string(i + 1));
    return value;
   };
   return read;

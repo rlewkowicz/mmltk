@@ -496,7 +496,7 @@ void LiveAnalyzerWorker::run(std::stop_token stop, const std::shared_ptr<LiveCud
     runtime::AnalysisRequest request{
      .identity = {input.frame.sequence, input.frame.session},
      .captured_ns = input.captured_ns,
-     .source = {{input.pixels, input.pitch_bytes * input.height, {3, {input.height, input.width, 3}}, runtime::AnalysisElementType::Uint8}, input.pitch_bytes, input.width, input.height, 3, device},
+     .source = {{input.pixels, input.remaining_bytes(), {3, {input.height, input.width, DeviceFrameView::channels}}, runtime::AnalysisElementType::Uint8}, input.pitch_bytes, input.width, input.height, DeviceFrameView::channels, device},
      .source_ready = {device, reinterpret_cast<std::uintptr_t>(input.ready), reinterpret_cast<std::uintptr_t>(input.stream)},
      .regions = {&region, 1},
      .annotations = {&output, 1},

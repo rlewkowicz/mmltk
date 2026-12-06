@@ -117,9 +117,21 @@ struct Job final {
 };
 struct Lane {
  std::optional<gpu::DeviceExecution> execution;
+ std::unique_ptr<common::system::PreparedExecutionPolicy> placement;
  std::unique_ptr<raster::TrainingSampleImage> image;
 };
-void write_sample(Job& job, Lane& lane, std::size_t worker) {
+void write_sample(Job& job, Lane& lane, std::size_t worker, const common::system::ExecutionPlacement& pool_placement) {
+ const auto& execution = job.sample.source()->execution();
+ if (!lane.execution || *lane.execution != execution) {
+  Lane replacement;
+  replacement.execution = execution;
+  if (execution.placement != pool_placement)
+   replacement.placement = std::make_unique<common::system::PreparedExecutionPolicy>(
+    common::system::ExecutionPolicyRequest{execution.placement.cpus, "live-sample", worker, execution.placement.numa_node, -10, true});
+  lane = std::move(replacement);
+ }
+ std::optional<common::system::ScopedExecutionPolicy> placement;
+ if (lane.placement) placement.emplace(*lane.placement);
  const auto& segment = *job.segment;
  std::vector<json> labels;
  std::span<const std::uint8_t> rgb;
@@ -156,13 +168,8 @@ void write_sample(Job& job, Lane& lane, std::size_t worker) {
   // Packed pairs and the growing decimal "start:length" strings coexist per run.
   charge(maximum_runs * 96);
   auto source = sample.source()->image();
-  const auto& execution = sample.source()->execution();
-  if (!lane.execution || *lane.execution != execution) {
-   Lane replacement;
-   replacement.execution = execution;
-   replacement.image = std::make_unique<raster::TrainingSampleImage>(gpu::DeviceContext(source.device, gpu::cuda_image_copy_backend(), gpu::DeviceContextMode::PrimaryInterop, -1, execution), worker);
-   lane = std::move(replacement);
-  }
+  if (!lane.image)
+   lane.image = std::make_unique<raster::TrainingSampleImage>(gpu::DeviceContext(source.device, gpu::cuda_image_copy_backend(), gpu::DeviceContextMode::PrimaryInterop, -1, execution), worker);
   const auto pixels = lane.image->Prepare(std::move(source), geometry, masks, raster::AssistLease::Allocation(sample.source()));
   rgb = pixels.rgb;
   auto origins = json::array();
@@ -195,8 +202,7 @@ class LiveSampleCollector::Impl final {
 public:
  explicit Impl(Changed sink)
      : changed(std::move(sink)),
-       cpus(common::system::allowed_cpu_set()),
-       capacity(static_cast<std::size_t>(common::system::clamp_worker_count_to_cpus(kLiveSampleSlots - 1, cpus.size(), 2))),
+       capacity(static_cast<std::size_t>(common::system::clamp_worker_count_to_cpus(kLiveSampleSlots - 1, common::system::allowed_cpu_set().size(), 2))),
        notify([this](std::stop_token stop) { Notify(stop); }) {}
  struct Receipt {
   std::weak_ptr<const LiveDetectionCompletion> source;
@@ -225,7 +231,7 @@ public:
  std::shared_ptr<Outcome> last, refusal = std::make_shared<Outcome>();
  std::shared_ptr<const std::string> published_path;
  std::array<char, 513> detail{};
- const std::vector<int> cpus;
+ common::system::ExecutionPlacement pool_placement;
  const std::size_t capacity;
  std::vector<std::shared_ptr<Job>> waiting;
  std::vector<Lane> lanes;
@@ -262,12 +268,14 @@ public:
    if (!waiting.empty()) {
     // The first Keep may come from the application worker. Start the workers here
     // without holding admission, capture, or settings locks.
+    const auto first = waiting.front()->sample.source();
     lock.unlock();
     std::unique_ptr<common::concurrency::WorkerPool> opened;
     std::exception_ptr failure;
     try {
      lanes.resize(capacity);
-     opened = std::make_unique<common::concurrency::WorkerPool>(capacity, cpus, "live-sample", capacity + 1);
+     pool_placement = first->execution().placement;
+     opened = std::make_unique<common::concurrency::WorkerPool>(capacity, pool_placement.cpus, "live-sample", capacity + 1, &pool_placement);
     } catch (...) { failure = std::current_exception(); }
     lock.lock();
     workers = std::move(opened);
@@ -388,7 +396,7 @@ public:
    std::uint32_t prefix{};
    try {
     const auto worker = workers->current_worker_index();
-    write_sample(*job, lanes[worker], worker);
+    write_sample(*job, lanes[worker], worker, pool_placement);
     prefix = job->segment->writer->published();
    } catch (const data::directory::DirectoryPublicationUncertain& e) {
     std::lock_guard lock(mutex);

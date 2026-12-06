@@ -145,7 +145,7 @@ struct Layout {
 };
 struct Work : Layout {
  Slot luma, smooth, edge, horiz, vert, npp_scratch, selected, morph, closing, mask, sum, single, selection, rgba, partials, evidence;
- Slot compact;
+ Slot compact, edge_labels, edge_strong;
 };
 struct Buffer {
  void* data{};
@@ -162,7 +162,7 @@ struct Buffer {
  }
 };
 struct Needs {
- bool combined{}, single{}, canny{}, gradient{}, edges{};
+ bool combined{}, single{}, canny{}, edges{};
  unsigned smooth{}, radius{};
  bool close{}, query_only{};
  std::size_t folds{};
@@ -187,7 +187,7 @@ struct ImageAssistWorkspace::Impl : std::enable_shared_from_this<Impl> {
  Buffer scratch, markers;
  std::unique_ptr<gpu::PinnedHostBuffer> pinned;
  std::vector<Components> components;
- int canny_bytes = -1, uf_bytes = -1;
+ int uf_bytes = -1;
  cudaStream_t native() const { return reinterpret_cast<cudaStream_t>(stream->native_handle()); }
  int pixels() const { return image.width * image.height; }
  VisualExtent extent() const { return {unsigned(image.width), unsigned(image.height)}; }
@@ -294,12 +294,12 @@ struct ImageAssistWorkspace::Impl : std::enable_shared_from_this<Impl> {
   }
  }
  void enqueue_read(void* dest, const void* src, std::size_t bytes) { ensure_cuda_ok(cudaMemcpyAsync(dest, src, bytes, cudaMemcpyDeviceToHost, native()), "copy compact image assist result"); }
- int query(bool canny) {
-  auto& bytes = canny ? canny_bytes : uf_bytes;
+ int query() {
+  auto& bytes = uf_bytes;
   if (bytes < 0) {
    int value = 0;
    const NppiSize size{image.width, image.height};
-   npp(canny ? nppiFilterCannyBorderGetBufferSize(size, &value) : nppiLabelMarkersUFGetBufferSize_32u_C1R(size, &value), "scratch size query");
+   npp(nppiLabelMarkersUFGetBufferSize_32u_C1R(size, &value), "scratch size query");
    require(value >= 0, "invalid image assist NPP scratch size");
    bytes = value;
   }
@@ -315,14 +315,16 @@ struct ImageAssistWorkspace::Impl : std::enable_shared_from_this<Impl> {
   w.luma = w.take(needs.edges ? n : 0);
   w.smooth = w.take(needs.smooth ? n : 0);
   w.edge = w.take(needs.edges ? n : 0);
-  w.horiz = w.take<short>(needs.gradient ? n : 0);
-  w.vert = w.take<short>(needs.gradient ? n : 0);
+  w.horiz = w.take<short>(needs.edges ? n : 0);
+  w.vert = w.take<short>(needs.edges ? n : 0);
+  w.edge_labels = w.take<unsigned>(needs.canny ? n : 0);
+  w.edge_strong = w.take<unsigned>(needs.canny ? n + 1 : 0);
   w.selected = w.take<float>((needs.folds || needs.radius) ? n : 0);
   w.morph = w.take<float>(needs.radius ? n : 0);
   w.closing = w.take<float>(needs.close ? n : 0);
   const auto side = 2 * needs.radius + 1;
   w.mask = w.take(needs.radius ? side * side : 0);
-  w.npp_scratch = w.take(std::max(needs.canny ? query(true) : 0, needs.folds ? query(false) : 0));
+  w.npp_scratch = w.take(needs.canny || needs.folds ? query() : 0);
   if (count) {
    const auto tiles = device::evidence_tiles(pixels());
    w.partials = w.take<device::Partial>(tiles * std::min<std::size_t>(device::candidate_batch, count));
@@ -353,22 +355,25 @@ struct ImageAssistWorkspace::Impl : std::enable_shared_from_this<Impl> {
   const auto kernel = edge.kernel == 3 ? NPP_MASK_SIZE_3_X_3 : NPP_MASK_SIZE_5_X_5;
   // Full contrast axial step responses: Sobel 3x3 = 4*255, Sobel 5x5 = 48*255, Scharr = 16*255.
   const float scale = 255.F * (edge.algorithm == AssistEdgeAlgorithm::Scharr ? 16 : edge.kernel == 5 ? 48 : 4);
-  if (edge.algorithm == AssistEdgeAlgorithm::Canny) {
-   const auto threshold = [scale](float level) { return static_cast<Npp16s>(std::lround(level * scale)); };
-   npp(nppiFilterCannyBorder_8u_C1R_Ctx(input, size.width, size, {}, out, size.width, size, NPP_FILTER_SOBEL, kernel, threshold(edge.low), threshold(edge.high), nppiNormL2, NPP_BORDER_REPLICATE,
-        w.npp_scratch.at(scratch.data), npp_context),
-    "Canny");
+  auto* horizontal = w.horiz.at<short>(scratch.data);
+  auto* vertical = w.vert.at<short>(scratch.data);
+  const int stride = size.width * sizeof(short);
+  if (edge.algorithm == AssistEdgeAlgorithm::Scharr) {
+   npp(nppiFilterScharrHorizBorder_8u16s_C1R_Ctx(input, size.width, size, {}, horizontal, stride, size, NPP_BORDER_REPLICATE, npp_context), "horizontal Scharr");
+   npp(nppiFilterScharrVertBorder_8u16s_C1R_Ctx(input, size.width, size, {}, vertical, stride, size, NPP_BORDER_REPLICATE, npp_context), "vertical Scharr");
   } else {
-   auto* horizontal = w.horiz.at<short>(scratch.data);
-   auto* vertical = w.vert.at<short>(scratch.data);
-   const int stride = size.width * sizeof(short);
-   if (edge.algorithm == AssistEdgeAlgorithm::Scharr) {
-    npp(nppiFilterScharrHorizBorder_8u16s_C1R_Ctx(input, size.width, size, {}, horizontal, stride, size, NPP_BORDER_REPLICATE, npp_context), "horizontal Scharr");
-    npp(nppiFilterScharrVertBorder_8u16s_C1R_Ctx(input, size.width, size, {}, vertical, stride, size, NPP_BORDER_REPLICATE, npp_context), "vertical Scharr");
-   } else {
-    npp(nppiFilterSobelHorizBorder_8u16s_C1R_Ctx(input, size.width, size, {}, horizontal, stride, size, kernel, NPP_BORDER_REPLICATE, npp_context), "horizontal Sobel");
-    npp(nppiFilterSobelVertBorder_8u16s_C1R_Ctx(input, size.width, size, {}, vertical, stride, size, kernel, NPP_BORDER_REPLICATE, npp_context), "vertical Sobel");
-   }
+   npp(nppiFilterSobelHorizBorder_8u16s_C1R_Ctx(input, size.width, size, {}, horizontal, stride, size, kernel, NPP_BORDER_REPLICATE, npp_context), "horizontal Sobel");
+   npp(nppiFilterSobelVertBorder_8u16s_C1R_Ctx(input, size.width, size, {}, vertical, stride, size, kernel, NPP_BORDER_REPLICATE, npp_context), "vertical Sobel");
+  }
+  if (edge.algorithm == AssistEdgeAlgorithm::Canny) {
+   // NPP Canny accepts adjacent weak pixels without a strong component and
+   // retains tied ridges. Share its Sobel derivatives and union-find instead:
+   // nonmaximum suppression, then eight-connected components with a strong seed.
+   auto* labels = w.edge_labels.at<unsigned>(scratch.data);
+   ensure_cuda_ok(device::canny_maxima(size.width, size.height, horizontal, vertical, edge.low * scale, out, native()), "Canny nonmaximum suppression");
+   npp(nppiLabelMarkersUF_8u32u_C1R_Ctx(out, size.width, labels, size.width * sizeof(unsigned), size, nppiNormInf, w.npp_scratch.at(scratch.data), npp_context), "Canny edge components");
+   ensure_cuda_ok(device::canny_hysteresis(pixels(), horizontal, vertical, edge.high * scale, labels, w.edge_strong.at<unsigned>(scratch.data), out, native()), "Canny hysteresis");
+  } else {
    ensure_cuda_ok(device::magnitude(pixels(), horizontal, vertical, scale, edge.high, out, native()), "image assist gradient magnitude");
   }
   return out;
@@ -453,7 +458,6 @@ struct ImageAssistWorkspace::Impl : std::enable_shared_from_this<Impl> {
    needs.canny |= r.edge.algorithm == AssistEdgeAlgorithm::Canny;
    const bool edge = r.edge.algorithm != AssistEdgeAlgorithm::Bypass;
    needs.edges |= edge;
-   needs.gradient |= edge && r.edge.algorithm != AssistEdgeAlgorithm::Canny;
    if (edge) needs.smooth = std::max<unsigned>(needs.smooth, r.edge.smoothing);
    if (field && r.morphology != AssistMorphology::None) needs.radius = std::max<unsigned>(needs.radius, r.radius);
    needs.close |= field && r.morphology == AssistMorphology::Close;
@@ -606,7 +610,7 @@ AssistFrame ImageAssistWorkspace::Bind(AssistImage source) {
     impl_->stream->AwaitEvent(source.ready_event);
    } catch (...) { impl_->fail(std::current_exception()); }
   }
-  if (image.width != impl_->image.width || image.height != impl_->image.height) impl_->canny_bytes = impl_->uf_bytes = -1;
+  if (image.width != impl_->image.width || image.height != impl_->image.height) impl_->uf_bytes = -1;
   impl_->invalidate_labels();
   impl_->source = std::move(source);
   impl_->submitted = {};

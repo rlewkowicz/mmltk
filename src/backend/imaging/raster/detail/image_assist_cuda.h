@@ -61,6 +61,8 @@ struct Partial {
 cudaError_t pick(Image, int x, int y, Hsv*, cudaStream_t);
 cudaError_t luminance(Image, std::uint8_t*, cudaStream_t);
 cudaError_t magnitude(int pixels, const short* horizontal, const short* vertical, float scale, float threshold, std::uint8_t*, cudaStream_t);
+cudaError_t canny_maxima(int width, int height, const short* horizontal, const short* vertical, float threshold, std::uint8_t*, cudaStream_t);
+cudaError_t canny_hysteresis(int pixels, const short* horizontal, const short* vertical, float threshold, const unsigned* labels, unsigned* strong, std::uint8_t*, cudaStream_t);
 cudaError_t eligibility(Layer, std::uint8_t*, cudaStream_t);
 cudaError_t fold(int pixels, const std::uint8_t* eligible, const unsigned* labels, Seeds, float* selected, cudaStream_t);
 cudaError_t accumulate(Layer, const float* selected, bool inverted, float weight, float* sum, float* preview, std::uint8_t* selection, cudaStream_t);

@@ -98,6 +98,9 @@ struct CaptureSession::Impl {
  Status set_capture_region(CaptureRegion region);
  CaptureRegion snapshot_capture_region() const;
  CaptureFormatInfo snapshot_format() const;
+ SourceCadence cadence() const noexcept { return {source_rate_.load(), negotiated_rate_.load()}; }
+ bool running() const noexcept { return running_.load(std::memory_order_acquire); }
+ std::uint64_t consumer_drops() const noexcept { return replaced_filled_frames_.load(std::memory_order_relaxed) + active_occupancy_drops_.load(std::memory_order_relaxed); }
  void set_rate_cap(SourceRate);
  Status try_take_filled(FilledCaptureSlotLease* out_lease);
  Status mark_h2d_completion_pending(const FilledCaptureSlotLease& lease);
@@ -163,6 +166,9 @@ private:
  std::uint32_t actual_v4l2_buffer_count_ = 0;
  std::size_t bytes_per_line_ = 0;
  std::size_t size_image_ = 0;
+ std::atomic<std::uint32_t> published_host_slots_{};
+ std::atomic<std::size_t> published_size_image_{}, published_registered_bytes_{};
+ std::atomic<bool> returns_pending_{};
  std::atomic<std::uint32_t> published_width_{0};
  std::atomic<std::uint32_t> published_height_{0};
  std::atomic<std::uint32_t> published_bytes_per_line_{0};

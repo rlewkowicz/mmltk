@@ -240,7 +240,7 @@ pub(super) enum Step {
 
 #[derive(Default)]
 pub(super) struct State {
-    keypoints: keypoints::State,
+    pub(super) keypoints: keypoints::State,
     pub(super) screen: live_screen::State,
     pub(super) review: live_review::State,
     pub(super) scratch: scratch::State,
@@ -1911,6 +1911,46 @@ mod tests {
         controller.driver.phase = pending;
         let _ = controller.update(screen(generation, Check::Width, false));
         assert_eq!(controller.driver.phase, Phase::Failed);
+
+        use super::keypoints::Stage as CameraStage;
+        let camera = |stage| Phase::Workflows(Step::Keypoints(stage));
+        let camera_pending = camera(CameraStage::CameraCropWidthPending);
+        let centered = camera(CameraStage::CenterCameraCrop);
+        for (stage, owner, success, expected) in [
+            (
+                CameraStage::CameraCropWidth,
+                generation,
+                true,
+                camera(CameraStage::CameraCropWidth),
+            ),
+            (
+                CameraStage::CameraCropWidthPending,
+                generation.wrapping_sub(1),
+                true,
+                camera_pending.clone(),
+            ),
+            (
+                CameraStage::CameraCropWidthPending,
+                generation,
+                true,
+                centered.clone(),
+            ),
+            (CameraStage::CenterCameraCrop, generation, false, centered),
+            (
+                CameraStage::CameraCropWidthPending,
+                generation,
+                false,
+                Phase::Failed,
+            ),
+        ] {
+            controller.driver.phase = camera(stage);
+            let _ = controller.update(Message::Scoped {
+                generation: owner,
+                receipt: None,
+                message: Box::new(Message::CameraCropInputDelivered(success)),
+            });
+            assert_eq!(controller.driver.phase, expected);
+        }
 
         let pending = Phase::Workflows(Step::Screen(Stage::Settling(Check::Initial)));
         let settled = |generation, check, success| Message::Scoped {
