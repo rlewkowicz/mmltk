@@ -1,7 +1,9 @@
+#include <cmath>
 #include <format>
 #include "src/test_support/image_test_utils.hpp"
 #include "src/backend/media/live/live_types.h"
 #include "src/backend/media/live/live_sample_collector.h"
+#include "src/backend/media/live/live_training_sample.h"
 #include "src/common/system/cpu_affinity.h"
 #include "src/common/system/execution_policy.h"
 #include <nlohmann/json.hpp>
@@ -43,6 +45,7 @@
 #include "src/backend/media/capture/status.h"
 #include <atomic>
 #include <catch2/catch_test_macros.hpp>
+#include <catch2/matchers/catch_matchers.hpp>
 #include <catch2/generators/catch_generators.hpp>
 #include <chrono>
 #include <cstddef>
@@ -536,7 +539,7 @@ class PlaneTestProvider final : public mmltk::backend::ml::runtime::AnalysisProv
  std::function<void(LiveFrameId)> submitted_;
  std::function<void(ml::runtime::AnalysisAnnotationStorage&)> allocation_;
  const std::array<float, 4> box_{4, 4, 26, 26};
- std::vector<std::array<float,4>> boxes_;
+ std::vector<std::array<float,4>> boxes_, proposals_;
  const std::array<std::uint8_t, 3> color_{255, 0, 0};
  std::vector<std::int32_t> categories_;
  const float confidence_ = .9F;
@@ -544,7 +547,7 @@ class PlaneTestProvider final : public mmltk::backend::ml::runtime::AnalysisProv
 
 public:
  PlaneTestProvider(std::uintptr_t stream, bool empty, std::atomic_uint* calls = nullptr, bool fail_release = false, std::function<void(LiveFrameId)> submitted = {},
-  std::function<void(ml::runtime::AnalysisAnnotationStorage&)> allocation = {}, int category = 0, std::vector<std::string> names = {"object"}, std::vector<std::int32_t> categories = {},std::vector<std::array<float,4>> boxes = {})
+  std::function<void(ml::runtime::AnalysisAnnotationStorage&)> allocation = {}, int category = 0, std::vector<std::string> names = {"object"}, std::vector<std::int32_t> categories = {},std::vector<std::array<float,4>> boxes = {}, std::vector<std::array<float,4>> proposals = {})
      : stream_(reinterpret_cast<cudaStream_t>(stream)),
        empty_(empty),
        fail_release_(fail_release),
@@ -552,13 +555,15 @@ public:
        submitted_(std::move(submitted)),
        allocation_(std::move(allocation)),
        boxes_(std::move(boxes)),
+       proposals_(std::move(proposals)),
        categories_(std::move(categories)),
        catalog_(std::make_shared<const data::catalog::ClassCatalog>(std::move(names))) {
   if (categories_.empty()) {
    categories_.resize(catalog_->size());
    std::iota(categories_.begin(), categories_.end(), category);
   }
-  if(!boxes_.empty() && boxes_.size()!=categories_.size()) throw std::invalid_argument("fixture boxes and classes differ");
+  for (const auto* coordinates : {&boxes_, &proposals_})
+   if (!coordinates->empty() && coordinates->size()!=categories_.size()) throw std::invalid_argument("fixture boxes and classes differ");
   if (cudaEventCreateWithFlags(&event_, cudaEventDisableTiming) != cudaSuccess) throw std::runtime_error("fixture event");
  }
  ~PlaneTestProvider() override {
@@ -578,7 +583,8 @@ public:
    for (std::size_t i = 0; i < categories_.size(); ++i) {
     const auto& box=boxes_.empty()?box_:boxes_[i];
     copy(output.boxes_xyxy.address + i * sizeof(box), box.data(), sizeof(box));
-    if (output.proposals_xyxy.address) copy(output.proposals_xyxy.address + i * sizeof(box), box.data(), sizeof(box));
+    const auto& proposal=proposals_.empty()?box:proposals_[i];
+    if (output.proposals_xyxy.address) copy(output.proposals_xyxy.address + i * sizeof(proposal), proposal.data(), sizeof(proposal));
     copy(output.colors_rgb.address + i * sizeof(color_), color_.data(), sizeof(color_));
     copy(output.confidences.address + i * sizeof(confidence_), &confidence_, sizeof(confidence_));
    }
@@ -1589,12 +1595,20 @@ TEST_CASE("Live collects a cold in-flight completion and accounts for writer pre
  testsupport::ScopedTestCleanup cleanup([&]{sample_copy_gate=nullptr;copying.Release();before_forward.Release();storage.Release();samples->Stop();analyzer.stop();samples->Shutdown();});
  auto policy=std::make_shared<LivePolicyRead>();
  policy->policy.regions.push_back({.id={1},.kind=LiveRuleKind::Background,.binding={LiveSource::VideoDevice,{1,1},{1,1},{0,0,1,1}},.area={0,0,1,1}});
+ const std::vector<std::string> names{"background-hit","other","low"};
+ const data::catalog::ClassCatalog catalog(names);
+ const auto binding=policy->policy.regions.front().binding;
+ policy->policy.regions.push_back({.id={2},.target=LiveCompiledPolicy::Key(catalog,1),.binding=binding,.area={0,0,1,1}});
+ policy->policy.classes.push_back({LiveCompiledPolicy::Key(catalog,2),.95F});
  analyzer.configure_policy(policy);
- const std::vector<std::array<float,4>> boxes{{0,0,1,1},{-.5F,0,.5F,1}};
+ const std::array<float,4> crossing{-.5F,0,.5F,1};
+ const std::array<float,4> clipped{0,0,.5F,1};
+ const std::vector<std::array<float,4>> proposals{{0,0,1,1},crossing,crossing,{2,0,3,1},crossing,crossing};
+ const std::vector<std::array<float,4>> boxes{proposals[0],clipped,clipped,{1,0,1,1},{std::numeric_limits<float>::quiet_NaN(),0,.5F,1},{1,0,1,1}};
  analyzer.replace([&](auto executor,std::stop_token){
   return std::make_shared<PlaneTestProvider>(executor.native_handle,false,nullptr,false,
    [&](LiveFrameId id){if(id.sequence==1) before_forward.receipt().ArriveAndWait();},std::function<void(ml::runtime::AnalysisAnnotationStorage&)>{},
-   0,std::vector<std::string>{"background-hit","other"},std::vector<std::int32_t>{0,1},boxes);
+   0,names,std::vector<std::int32_t>{0,1,1,1,2,1},boxes,proposals);
  },release);
  analyzer.offer(single_pixel_input(stream,1));
  REQUIRE(before_forward.WaitEntered(std::chrono::seconds(10)));
@@ -1619,8 +1633,51 @@ TEST_CASE("Live collects a cold in-flight completion and accounts for writer pre
  REQUIRE(storage.WaitEntered(std::chrono::seconds(10)));
  REQUIRE(wait([&]{return completed.load()>=2;}));
  REQUIRE(first->initial());
- REQUIRE(first->initial()->candidates.size()==2);
- CHECK(first->initial()->candidates[1].overlap);
+ REQUIRE(first->initial()->candidates.size()==boxes.size());
+ {
+  const auto foreign=LiveAnalysisFixture::CopyCompletion(*first);
+  REQUIRE(foreign->frame()==first->frame());
+  REQUIRE(foreign->generation()==first->generation());
+  REQUIRE(foreign->initial()->candidates==first->initial()->candidates);
+  CHECK_THROWS_AS(samples->Keep(first,foreign->initial()),std::invalid_argument);
+  auto changed=std::make_shared<LiveFrameDecisions>(*first->initial());
+  const std::shared_ptr<const LiveCandidateProduct> alias(foreign,first->candidates().get());
+  changed->source=alias;
+  CHECK_THROWS_AS(samples->Keep(first,changed),std::invalid_argument);
+  changed->source=first->candidates();
+  std::swap(changed->candidates[1],changed->candidates[2]);
+  CHECK_THROWS_AS(LiveTrainingSample(first,changed).VisitCandidates([](auto){}),std::invalid_argument);
+ }
+ const auto& decisions=first->initial()->candidates;
+ CHECK(decisions[0].collect);
+ CHECK(decisions[1].training);
+ CHECK(decisions[1].overlap);
+ CHECK_FALSE(decisions[1].display);
+ CHECK_FALSE(decisions[3].training);
+ CHECK(decisions[4].adjusted<decisions[4].threshold);
+ const data::SampleGeometry native({1,1},{1,1},destination.resize);
+ std::vector<LiveCandidateOrigin> origins;
+ std::vector<LiveTrainingCandidateFacts> facts;
+ LiveTrainingSample(first,first->initial()).VisitCandidates([&](LiveTrainingSample::Candidate candidate) {
+  facts.push_back(candidate.facts());
+  const std::array<data::RLEPair,1> support{{{0,1}}};
+  const auto object=candidate.Project(native,std::span{support});
+  if (object) origins.push_back(object->origin);
+  if (candidate.decision.candidate==5) {
+   REQUIRE(candidate.decision.training);
+   CHECK_THROWS_WITH(candidate.Project(native,std::span<const data::RLEPair>{}),"Positive training candidate has no representable intersecting geometry");
+   return;
+  }
+  const auto empty=candidate.Project(native,std::span<const data::RLEPair>{});
+  if (candidate.decision.training) {
+   REQUIRE(empty);
+   CHECK(empty->shape.area==0);
+  } else CHECK_FALSE(empty);
+ });
+ const std::array<std::uint32_t,4> kept_indices{1,2,3,5};
+ REQUIRE(origins.size()==kept_indices.size());
+ for (std::size_t i=0;i<origins.size();++i)
+  CHECK(origins[i]==LiveCandidateOrigin{first->frame(),first->generation(),{0,kept_indices[i]}});
  const auto original=samples->Keep(first,first->initial());
  CHECK(original.ordinal==1);
  CHECK(original.origin==LiveSampleOrigin::Automatic);
@@ -1646,14 +1703,49 @@ TEST_CASE("Live collects a cold in-flight completion and accounts for writer pre
  REQUIRE(finished.phase!=LiveCollectionPhase::Failed);
  CHECK(finished.saved==capacity+(stop_under_pressure?0:1));
  const auto path=std::filesystem::path(finished.segment_path);
- const auto json=nlohmann::json::parse(std::ifstream(path/"train/000001.jsonl"));
- CHECK(json.at("class")=="other");
- CHECK(json.at("bbox_xyxy")==nlohmann::json::array({0,0,.5,1}));
- CHECK(json.at("mask_rle")=="0:1");
+ const auto check_rows=[&](const std::filesystem::path& segment,int side) {
+  std::ifstream rows(segment/"train/000001.jsonl");
+  const int area=side*side;
+  nlohmann::json expected{{"class","other"},{"bbox_xyxy",{0,0,.5*side,side}},{"area",area},
+   {"iscrowd",false},{"ignore",false},{"mask_rle_encoding","row_major_start_length"},{"mask_rle",std::format("0:{}",area)}};
+  CHECK(testsupport::read_json_line(rows)==expected);
+  CHECK(testsupport::read_json_line(rows)==expected);
+  expected["bbox_xyxy"]={0,0,side,side};
+  CHECK(testsupport::read_json_line(rows)==expected);
+  CHECK(testsupport::read_json_line(rows)==expected);
+  CHECK(rows.peek()==std::char_traits<char>::eof());
+ };
+ check_rows(path,1);
  const auto provenance=nlohmann::json::parse(std::ifstream(path/"train/000001.provenance.json"));
- CHECK(provenance.at("frame")==1);
- CHECK(provenance.at("objects")[0].at("candidate")==1);
- CHECK(provenance.at("candidates")[1].at("decision").at("evidence_available")==true);
+ CHECK(provenance.at("frame")==first->frame().sequence);
+ REQUIRE(provenance.at("objects").size()==origins.size());
+ for (std::size_t i=0;i<origins.size();++i) {
+  const auto& index=origins[i].index;
+  CHECK(provenance.at("objects")[i]==nlohmann::json{{"line",i+1},{"region",index.region},{"candidate",index.candidate}});
+ }
+ REQUIRE(provenance.at("candidates").size()==facts.size());
+ for (std::size_t i=0;i<facts.size();++i) {
+  const auto& candidate=provenance.at("candidates")[i];
+  CHECK(candidate.at("proposal_xyxy")==proposals[i]);
+  for (std::size_t axis=0;axis<4;++axis) {
+   const auto coordinate=facts[i].visible_xyxy[axis];
+   const auto& saved=candidate.at("visible_xyxy")[axis];
+   if (std::isfinite(boxes[i][axis])) {
+    CHECK(coordinate==boxes[i][axis]);
+    CHECK(saved==boxes[i][axis]);
+   } else {
+    CHECK_FALSE(coordinate);
+    CHECK(saved.is_null());
+   }
+  }
+  CHECK(candidate.at("region_xywh")==facts[i].region_xywh);
+  const auto& decision=candidate.at("decision");
+  CHECK(decision.at("candidate")==i);
+  CHECK(decision.at("training")==facts[i].decision.training);
+  CHECK(decision.at("background")==facts[i].decision.background);
+  CHECK(decision.at("threshold")==facts[i].decision.threshold);
+  CHECK(decision.at("evidence_available")==true);
+ }
  const auto saved=samples->Keep(first,first->initial());
  CHECK(saved.disposition==LiveSampleDisposition::Published);
  CHECK(saved.ordinal==original.ordinal);
@@ -1706,7 +1798,7 @@ TEST_CASE("Live collects a cold in-flight completion and accounts for writer pre
    CHECK_FALSE(facts.contains("edit_revision"));
    CHECK_FALSE(facts.contains("settings_version"));
    CHECK(facts.at("inherited_confidence")==current->inherited_confidence);
-   CHECK(facts.at("policy").at("classes").at(0).at("threshold")==a.policy.classes[0].threshold);
+   CHECK(facts.at("policy").at("classes").at(1).at("threshold")==a.policy.classes[1].threshold);
   }
   CHECK(revisions[0]==revisions[1]);
   CHECK(revisions[0]!=revisions[2]);
@@ -1719,6 +1811,7 @@ TEST_CASE("Live collects a cold in-flight completion and accounts for writer pre
   CHECK(samples->state().segment_path!=path.string());
   CHECK(samples->state().last->ordinal==1);
   const auto resized=samples->state();
+  check_rows(resized.segment_path,3);
   analyzer.replace([](auto executor,std::stop_token){
    return std::make_shared<PlaneTestProvider>(executor.native_handle,false,nullptr,false,
     std::function<void(LiveFrameId)>{},std::function<void(ml::runtime::AnalysisAnnotationStorage&)>{},

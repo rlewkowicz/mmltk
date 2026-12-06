@@ -1,5 +1,6 @@
 #pragma once
 #include "src/backend/media/live/detail/analysis_frame.h"
+#include "src/backend/media/live/detail/live_decision_worker.h"
 #include "src/frameworks/gpu/cuda/cuda_error.h"
 #include "src/backend/data/catalog/tests/keypoint_schema_fixture.h"
 #include <array>
@@ -111,8 +112,8 @@ struct LiveAnalysisFixture final {
  static LiveMaskStorage HostMasks(std::shared_ptr<const void> owner) {
   return {std::move(owner), 0, [](int, const void* data, std::size_t, std::unique_ptr<frameworks::gpu::PinnedHostBuffer>&) { return data; }};
  }
- static void DeliverAnnotations(LiveCandidateProduct& product, LiveFrameId frame, std::span<const RuntimeAnnotation> annotations, std::shared_ptr<const void> masks = {}) {
-  product.PrepareDevice(frame, 4, 4, annotations, HostMasks(std::move(masks)));
+ static void DeliverAnnotations(LiveCandidateProduct& product, LiveFrameId frame, std::span<const RuntimeAnnotation> annotations, std::shared_ptr<const void> masks = {}, VisualExtent extent = {4,4}) {
+  product.PrepareDevice(frame, extent.width, extent.height, annotations, HostMasks(std::move(masks)));
   if (product.EnqueueDeviceCopy(1, &Copy) != cudaSuccess) throw std::runtime_error("fixture copy failed");
   product.CompleteDeviceCopy();
  }
@@ -132,7 +133,7 @@ struct LiveAnalysisFixture final {
  }
  static std::shared_ptr<const LiveDetectionCompletion> WhitePixelCompletion(LiveFrameId frame, VisualExtent extent, cudaStream_t stream,
   const gpu::DeviceExecution& execution, std::shared_ptr<LivePolicyCompiler> compiler, std::shared_ptr<const LivePolicyRead> policy,
-  std::uint64_t generation=0,ml::runtime::AnalysisCatalog source_catalog={}) {
+  std::uint64_t generation=0,ml::runtime::AnalysisCatalog source_catalog={}, std::span<const RuntimeAnnotation> annotations={}) {
   struct Pixels {
    LiveRetainedCudaStorage storage;
    DeviceFrameView frame;
@@ -162,24 +163,33 @@ struct LiveAnalysisFixture final {
   else source_catalog={fixture.catalog,data::catalog::ClassReferenceDomain::Foreground,2};
   *fixture.count=0;
   auto candidates=std::make_shared<LiveCandidateProduct>();
-  fixture.Deliver(*candidates,frame);
+  if (annotations.empty()) fixture.Deliver(*candidates,frame);
+  else DeliverAnnotations(*candidates,frame,annotations,{},extent);
   auto origin=std::make_shared<LiveAnalysisOrigin>(execution.device,execution,release,std::move(compiler));
   auto completion=std::shared_ptr<LiveDetectionCompletion>(new LiveDetectionCompletion({storage,&view},{},origin,generation,std::move(source_catalog)));
   completion->candidates_=std::move(candidates);
-  completion->initial_=DisplayDecision(*completion,std::move(policy));
+  completion->initial_=DisplayDecision(completion,std::move(policy));
   return completion;
  }
+ static std::shared_ptr<const LiveDetectionCompletion> CopyCompletion(const LiveDetectionCompletion& original) {
+  auto product=std::make_shared<LiveCandidateProduct>();
+  product->CopyFrom(*original.candidates());
+  auto copy=std::make_shared<LiveDetectionCompletion>(original);
+  copy->candidates_=std::move(product);
+  copy->initial_=DisplayDecision(copy,original.initial()->request);
+  return copy;
+ }
  static void Display(LiveAnalysisProduct& product, std::shared_ptr<const LiveDetectionCompletion> completion,std::shared_ptr<const LivePolicyRead> policy) {
-  auto decision=completion->initial()->request == policy ? completion->initial() : DisplayDecision(*completion,std::move(policy));
+  auto decision=completion->initial()->request == policy ? completion->initial() : DisplayDecision(completion,std::move(policy));
   product.Bind(std::make_shared<const LiveAnalyzedInput>(LiveAnalyzedInput{.completion=std::move(completion),.decisions=std::move(decision)}));
  }
 private:
- static std::shared_ptr<const LiveFrameDecisions> DisplayDecision(const LiveDetectionCompletion& completion,std::shared_ptr<const LivePolicyRead> policy) {
-  const auto& geometry=completion.capture();
-  auto compiled=completion.origin_->policies->Resolve(policy,completion.catalog(),{geometry.source,geometry.identity,geometry.source_extent,geometry.sampled});
-  auto decision=std::make_shared<LiveFrameDecisions>(LiveFrameDecisions{completion.frame(),completion.generation(),std::move(compiled)});
-  decision->request=std::move(policy);
-  return decision;
+ static std::shared_ptr<const LiveFrameDecisions> DisplayDecision(std::shared_ptr<const LiveDetectionCompletion> completion,std::shared_ptr<const LivePolicyRead> policy) {
+  LiveAnalyzedInput input{.completion=std::move(completion)};
+  const auto& origin=*input.origin();
+  LiveDecisionWorker evaluator(origin.device,origin.execution,origin.release);
+  evaluator.Evaluate(input,std::move(policy),{});
+  return std::move(input.decisions);
  }
 
 };

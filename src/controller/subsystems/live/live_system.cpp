@@ -1,3 +1,4 @@
+#include "src/backend/media/live/live_sample_collector.h"
 #include "src/controller/subsystems/system/compute_intent_materializer.h"
 #include "src/controller/presentation/workspace_input.h"
 #include "src/controller/subsystems/live/live_system.h"

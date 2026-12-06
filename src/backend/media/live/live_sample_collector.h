@@ -1,14 +1,20 @@
 #pragma once
-#include "live_detection_completion.h"
+#include "live_collection_state.h"
+#include "src/backend/imaging/visual_geometry.h"
 #include "live_sample_settings.h"
 #include "src/backend/imaging/resample/image_resize.h"
 #include <functional>
 #include <memory>
+#include <optional>
 #include <stop_token>
+#include <string>
 #include <string_view>
 #include <stdexcept>
 
+namespace mmltk::backend::ml::runtime { struct AnalysisCatalog; }
 namespace mmltk::backend::media::live {
+class LiveDetectionCompletion;
+struct LiveFrameDecisions;
 struct LiveSampleDestination final {
  std::string directory,bin;
  LiveSaveSize size{};

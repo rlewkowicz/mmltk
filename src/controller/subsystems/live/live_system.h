@@ -1,6 +1,6 @@
 #pragma once
 #include "src/backend/media/live/live_detection_completion.h"
-#include "src/backend/media/live/live_sample_collector.h"
+#include "src/backend/media/live/live_collection_state.h"
 #include "src/frameworks/reflection/reflected_declarations.h"
 #include "src/backend/media/live/live_analysis_product.h"
 #include "src/backend/media/live/live_frame_id.h"
@@ -35,6 +35,7 @@
 #include "src/frameworks/gpu/image/image_types.h"
 #include "src/frameworks/gpu/image/image_buffer.h"
 #include "src/frameworks/gpu/runtime/system_image_model.h"
+namespace mmltk::backend::media::live { class LiveSampleCollector; }
 namespace mmltk::controller {
 namespace contracts {
 struct LiveSaveSelection;

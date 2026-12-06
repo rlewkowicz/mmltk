@@ -1,7 +1,12 @@
 #pragma once
+#include "live_candidate_facts.h"
 #include "live_detection_policy.h"
 #include "live_frame_id.h"
 #include "src/backend/ml/runtime/analysis_catalog.h"
+#include "src/backend/data/catalog/class_catalog.h"
+#include "src/backend/imaging/visual_geometry.h"
+#include "src/frameworks/reflection/reflected_declarations.h"
+#include <cstddef>
 #include <array>
 #include <memory>
 #include <mutex>
@@ -37,15 +42,6 @@ struct LiveViewRequest final {
 MMLTK_REFLECT_ENUM(LiveAssistView)
 MMLTK_REFLECT_FIELDS(LiveAssistPreview)
 MMLTK_REFLECT_FIELDS(LiveViewRequest)
-struct LiveDecision final {
- std::uint32_t region{}, candidate{};
- std::int32_t class_reference{};
- float raw{}, evidence{}, adjusted{}, threshold{};
- bool allowed{}, background{}, overlap{}, display{}, training{}, collect{};
- bool evidence_available{};
- bool operator==(const LiveDecision&) const = default;
-};
-MMLTK_REFLECT_FIELDS(LiveDecision)
 struct LiveClassPolicy final {
  float threshold{};
  std::vector<imaging::VisualRegion> allowed, background;
@@ -82,10 +78,12 @@ private:
  std::shared_ptr<const LivePolicyRead> recent_request_;
  ml::runtime::AnalysisCatalog recent_catalog_;
 };
+class LiveCandidateProduct;
 struct LiveFrameDecisions final {
  LiveFrameId frame{};
  std::uint64_t model{};
  std::shared_ptr<const LiveCompiledPolicy> policy;
+ std::weak_ptr<const LiveCandidateProduct> source;
  std::vector<LiveDecision> candidates;
  std::string assist_failure;
  LiveViewRequest view{};

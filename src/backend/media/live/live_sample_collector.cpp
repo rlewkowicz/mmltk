@@ -1,4 +1,6 @@
 #include "live_sample_collector.h"
+#include "live_detection_completion.h"
+#include "live_training_sample.h"
 #include "src/backend/data/sample_geometry.h"
 #include "src/backend/data/directory_writer.h"
 #include "src/common/io/checked_png.h"
@@ -13,7 +15,9 @@
 #include <array>
 #include <cstring>
 #include <exception>
-#include <cmath>
+#include <span>
+#include <utility>
+#include <vector>
 #include <condition_variable>
 #include <cstdio>
 #include <limits>
@@ -106,107 +110,81 @@ struct Outcome final {
 struct Job final {
  std::shared_ptr<Outcome> outcome;
  std::shared_ptr<Segment> segment;
- Completion source;
- Decisions decisions;
+ LiveTrainingSample sample;
 };
 struct Lane {
  std::optional<gpu::DeviceExecution> execution;
  std::unique_ptr<raster::TrainingSampleImage> image;
 };
 void write_sample(Job& job,Lane& lane,std::size_t worker) {
- const auto& s=*job.segment;
- const auto& decision=*job.decisions;
- const auto regions=job.source->candidates()->regions();
- std::size_t budget=encoding_bytes-s.fixed_encoding_bytes;
- const auto charge=[&](std::size_t bytes) {
-  if(bytes>budget) throw std::length_error("Training candidate annotations exceed the encoding budget");
-  budget-=bytes;
- };
- // Includes retained JSON nodes/keys, row vectors, candidate and mask descriptors.
- if(decision.candidates.size()>budget/16384) throw std::length_error("Training candidate metadata exceeds slot capacity");
- charge(decision.candidates.size()*16384);
- std::size_t maximum_runs{};
- const auto canvas=std::size_t(s.geometry.target.width)*s.geometry.target.height;
-
- std::vector<raster::AssistInstance> masks;
- std::vector<const LiveDecision*> positives;
- auto candidates=json::array();
- std::size_t index{};
- for (std::size_t r=0;r<regions.size();++r) {
-  const auto& region=regions[r];
-  for(std::size_t i=0;i<region.count;++i,++index) {
-   if(index>=decision.candidates.size()) throw std::invalid_argument("Training candidate is missing a decision");
-   const auto& d=decision.candidates[index];
-   if(d.region!=r || d.candidate!=i || d.class_reference!=region.class_references[i] || d.class_reference<0 ||
-      std::size_t(d.class_reference)>=s.catalog.catalog->size() || !std::isfinite(d.raw) || d.raw<0 || d.raw>1)
-    throw std::invalid_argument("Training candidate identity or class cannot be resolved");
-   const auto box=region.boxes_xyxy[i];
-   const auto proposal=region.proposals_xyxy.empty()?box:region.proposals_xyxy[i];
-   if(!std::ranges::all_of(proposal,[](float v){return std::isfinite(v);}) || proposal[2]<=proposal[0] || proposal[3]<=proposal[1])
-    throw std::invalid_argument("Training proposal geometry cannot be resolved");
-   candidates.push_back({{"decision",record(d)},{"region_xywh",{region.source_region.x,region.source_region.y,region.source_region.width,region.source_region.height}},
-                         {"proposal_xyxy",proposal},{"visible_xyxy",box}});
-   if(!d.training && (d.background || d.adjusted<d.threshold || !region.masks_available)) continue;
-   charge(s.catalog.catalog->keypoints(d.class_reference).names.size()*192);
-   if(region.masks_available)
-    maximum_runs=std::min(raster::TrainingSampleImage::maximum_mask_runs,maximum_runs+std::min<std::size_t>(UINT16_MAX,(canvas+1)/2));
-   positives.push_back(&d);
-   masks.push_back(region.Instance(i));
-  }
- }
- if(index!=decision.candidates.size()) throw std::invalid_argument("Training decisions differ from the source candidates");
- // At most two capacities of packed pairs and growing decimal "start:length"
- // storage (including old/new string allocations) coexist per emitted run.
- charge(maximum_runs*96);
- auto source=job.source->image();
- const auto& execution=job.source->execution();
- if(!lane.execution || *lane.execution!=execution) {
-  Lane replacement;
-  replacement.execution=execution;
-  replacement.image=std::make_unique<raster::TrainingSampleImage>(
-   gpu::DeviceContext(source.device,gpu::cuda_image_copy_backend(),gpu::DeviceContextMode::PrimaryInterop,-1,execution),worker);
-  lane=std::move(replacement);
- }
- auto pixels=lane.image->Prepare(std::move(source),s.geometry,masks,raster::AssistLease::Allocation(job.source));
- auto origins=json::array();
+ const auto& segment = *job.segment;
  std::vector<json> labels;
- for(std::size_t p=0;p<positives.size();++p) {
-  const auto& d=*positives[p];
-  const auto& region=regions[d.region];
-  const auto i=d.candidate;
-  const auto schema=s.catalog.catalog->keypoints(d.class_reference).names.size();
-  std::vector<data::catalog::KeypointAnnotation> joints;
-  if(region.keypoints_available) {
-   const auto count=region.keypoint_counts[i];
-   if(count<0 || (count!=0 && std::size_t(count)!=schema)) throw std::invalid_argument("Training joints disagree with the class schema");
-   for(int j=0;j<count;++j) {
-    const auto& point=region.keypoints[i*region.keypoint_capacity+j];
-    using Visibility=data::catalog::KeypointVisibility;
-    if(std::isfinite(point.x) && std::isfinite(point.y) && std::isfinite(point.confidence) && point.confidence>=.5F)
-     joints.push_back({point.x+static_cast<float>(region.source_region.x),point.y+static_cast<float>(region.source_region.y),Visibility::Visible});
-    else joints.emplace_back();
-   }
+ std::span<const std::uint8_t> rgb;
+ json provenance;
+ const auto revision = job.sample.selection().policy->revision;
+ const auto policy_read = job.sample.selection().request;
+ {
+  // Leave only pinned RGB, serialized records and the policy receipt for I/O.
+  auto sample = std::move(job.sample);
+  const auto count = sample.selection().candidates.size();
+  std::size_t budget = encoding_bytes - segment.fixed_encoding_bytes;
+  const auto charge = [&](std::size_t bytes) {
+   if (bytes > budget) throw std::length_error("Training candidate annotations exceed the encoding budget");
+   budget -= bytes;
+  };
+  // Includes retained JSON nodes/keys, row vectors, candidate and mask descriptors.
+  if (count > budget / 16384) throw std::length_error("Training candidate metadata exceeds slot capacity");
+  charge(count * 16384);
+  const auto& geometry = segment.geometry;
+  const auto canvas = std::size_t(geometry.target.width) * geometry.target.height;
+  std::size_t maximum_runs{};
+  std::vector<raster::AssistInstance> masks;
+  std::vector<LiveTrainingSample::Candidate> positives;
+  auto candidates = json::array();
+  sample.VisitCandidates([&](LiveTrainingSample::Candidate candidate) {
+   candidates.push_back(record(candidate.facts()));
+   if (!candidate.needs_projection()) return;
+   charge(candidate.joint_slots() * 192);
+   if (candidate.region.masks_available)
+    maximum_runs = std::min(raster::TrainingSampleImage::maximum_mask_runs, maximum_runs + std::min<std::size_t>(UINT16_MAX,(canvas+1)/2));
+   positives.push_back(candidate);
+   masks.push_back(candidate.region.Instance(candidate.decision.candidate));
+  });
+  // Packed pairs and the growing decimal "start:length" strings coexist per run.
+  charge(maximum_runs * 96);
+  auto source = sample.source()->image();
+  const auto& execution = sample.source()->execution();
+  if (!lane.execution || *lane.execution != execution) {
+   Lane replacement;
+   replacement.execution = execution;
+   replacement.image = std::make_unique<raster::TrainingSampleImage>(
+    gpu::DeviceContext(source.device,gpu::cuda_image_copy_backend(),gpu::DeviceContextMode::PrimaryInterop,-1,execution),worker);
+   lane = std::move(replacement);
   }
-  const auto b=masks[p].box;
-  const std::optional<std::span<const data::RLEPair>> runs=pixels.masks[p] ? std::optional{std::span<const data::RLEPair>(*pixels.masks[p])} : std::nullopt;
-  const auto shape=s.geometry.Project({b[0],b[1],b[2],b[3]},runs,joints,schema);
-  if(!d.training && (!runs || runs->empty())) continue;
-  if(!shape) throw std::invalid_argument("Positive training candidate has no representable intersecting geometry");
-  data::directory::Instance instance{.name=s.catalog.catalog->names()[d.class_reference],.box=shape->box,.area=shape->area,.mask=runs};
-  if(schema) instance.joints=shape->joints;
-  labels.push_back(data::directory::object(instance));
-  origins.push_back({{"line",labels.size()},{"region",d.region},{"candidate",i}});
+  const auto pixels = lane.image->Prepare(std::move(source),geometry,masks,raster::AssistLease::Allocation(sample.source()));
+  rgb = pixels.rgb;
+  auto origins = json::array();
+  for (std::size_t p = 0; p < positives.size(); ++p) {
+   const auto& candidate = positives[p];
+   const std::optional<std::span<const data::RLEPair>> runs = pixels.masks[p];
+   const auto object = candidate.Project(geometry,runs);
+   if (!object) continue;
+   const auto& shape = object->shape;
+   data::directory::Instance instance{.name=candidate.catalog.names()[candidate.decision.class_reference],.box=shape.box,.area=shape.area,.mask=runs};
+   if (!shape.joints.empty()) instance.joints = shape.joints;
+   labels.push_back(data::directory::object(instance));
+   auto origin = record(object->origin.index);
+   origin["line"] = labels.size();
+   origins.push_back(std::move(origin));
+  }
+  const auto& id = job.outcome->identity;
+  provenance = {{"session",id.frame.session},{"frame",id.frame.sequence},{"origin",record(id.origin)},{"ordinal",id.ordinal},
+   {"model_generation",id.model},{"policy_revision",revision},{"settings_version",policy_read->settings_version},{"edit_revision",policy_read->edit_revision},
+   {"candidates",std::move(candidates)},{"objects",std::move(origins)},{"assist_failure",sample.selection().assist_failure}};
  }
- const auto revision=decision.policy->revision;
- const auto policy_read=decision.request;
- const auto policy=[&]()->json{return {{"revision",revision},
-                   {"inherited_confidence",policy_read->inherited_confidence},{"policy",record(policy_read->policy)}};};
- const json provenance{{"session",job.outcome->identity.frame.session},{"frame",job.outcome->identity.frame.sequence},{"origin",record(job.outcome->identity.origin)},{"ordinal",job.outcome->identity.ordinal},
-   {"model_generation",job.outcome->identity.model},{"policy_revision",revision},{"settings_version",policy_read->settings_version},{"edit_revision",policy_read->edit_revision},{"candidates",std::move(candidates)},{"objects",std::move(origins)},{"assist_failure",decision.assist_failure}};
- job.source.reset();
- job.decisions.reset();
+ const auto policy = [&]()->json {return {{"revision",revision},{"inherited_confidence",policy_read->inherited_confidence},{"policy",record(policy_read->policy)}};};
  job.segment->Open();
- s.writer->Write(job.outcome->identity.ordinal,s.geometry.target.width,s.geometry.target.height,pixels.rgb,labels,provenance,revision,policy);
+ segment.writer->Write(job.outcome->identity.ordinal,segment.geometry.target.width,segment.geometry.target.height,rgb,labels,provenance,revision,policy);
 }
 }
 class LiveSampleCollector::Impl final {
@@ -374,8 +352,7 @@ public:
   });
  }
  LiveSampleIdentity Admit(Completion source,Decisions decisions,LiveSampleOrigin origin) {
-  if(!source || !decisions || !decisions->policy || !decisions->request || !source->candidates() || !source->candidates()->ready() ||
-     decisions->frame!=source->frame() || decisions->model!=source->generation()) throw std::invalid_argument("Live training decisions are unavailable for this frame");
+  LiveTrainingSample sample(source,std::move(decisions));
   if(auto existing=Find(source);existing!=receipts.end()) {last=existing->outcome;Change();return last->Read();}
   if(origin==LiveSampleOrigin::Kept && (starting || resolving)) throw LiveSampleBusy("Live is preparing the sample destination");
   if(origin==LiveSampleOrigin::Kept && stopping) throw LiveSampleBusy("Live is draining previously admitted samples");
@@ -392,7 +369,7 @@ public:
   LiveSampleIdentity id{source->frame(),source->generation(),segment->id,segment->assigned+1,origin};
   std::erase_if(receipts,[](const Receipt& r){return r.source.expired();});
   auto outcome=std::make_shared<Outcome>(id,nullptr);
-  auto job=std::make_shared<Job>(outcome,segment,source,std::move(decisions));
+  auto job=std::make_shared<Job>(outcome,segment,std::move(sample));
   receipts.push_back({source,outcome});
   try {pending.push_back({segment,outcome});}
   catch (...) {receipts.pop_back();throw;}
