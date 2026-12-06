@@ -179,6 +179,15 @@ void LiveCandidateProduct::Reset(LiveFrameId frame) noexcept {
  impl_->building.clear();
  impl_->views.clear();
 }
+void LiveCandidateProduct::ReserveReadback(const runtime::AnalysisAnnotationStorage& output) {
+ if (!*impl_->settled) throw std::logic_error("Live analysis readback still has physical custody");
+ Reset();
+ impl_->reserve(sizeof(std::int64_t));
+ runtime::visit_analysis_planes(output, [&]<std::meta::info>(runtime::AnalysisPlaneRule rule, const runtime::AnalysisDeviceBuffer& plane) {
+  if (rule.head != runtime::AnalysisPlaneHead::Masks && plane.capacity_bytes) impl_->reserve(plane.capacity_bytes);
+ });
+ impl_->ensure();
+}
 void LiveCandidateProduct::PrepareDevice(LiveFrameId frame, std::uint32_t width, std::uint32_t height, std::span<const runtime::AnalysisAnnotationStorage> source, LiveMaskStorage mask_storage) {
  if (!*impl_->settled) throw std::logic_error("Live analysis readback still has physical custody");
  Reset(frame);
@@ -323,12 +332,17 @@ void LiveAnalysisProduct::Reset(LiveFrameId frame) noexcept {
 }
 void LiveAnalysisProduct::CopyFrom(const LiveAnalysisProduct& source) {
  if (&source == this) throw std::invalid_argument("Live receiver requires independent storage");
+ if (source.rendering_ && source.completion() && source.values_ == source.completion()->candidates().get()) {
+  Bind(source.rendering_);
+  return;
+ }
  owned_.CopyFrom(*source.values_);
  values_ = &owned_;
  rendering_ = source.rendering_;
 }
 void LiveAnalysisProduct::Bind(std::shared_ptr<const LiveAnalyzedInput> input) {
  if (!input || !input->completion || !input->completion->candidates() || !input->completion->candidates()->ready()) throw std::invalid_argument("Live rendered analysis requires completed candidates");
+ owned_.Reset();
  values_ = input->completion->candidates().get();
  rendering_ = std::move(input);
 }

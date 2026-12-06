@@ -233,6 +233,7 @@ public:
  std::array<char, 513> detail{};
  common::system::ExecutionPlacement pool_placement;
  const std::size_t capacity;
+ std::size_t reserved{};
  std::vector<std::shared_ptr<Job>> waiting;
  std::vector<Lane> lanes;
  std::unique_ptr<common::concurrency::WorkerPool> workers;
@@ -425,8 +426,10 @@ public:
   if (origin == LiveSampleOrigin::Kept && (starting || resolving)) throw LiveSampleBusy("Live is preparing the sample destination");
   if (origin == LiveSampleOrigin::Kept && stopping) throw LiveSampleBusy("Live is draining previously admitted samples");
   if (!config || closed || state.phase == LiveCollectionPhase::Failed) throw std::invalid_argument("Live sample destination is unavailable");
-  // One extra potential completion is reserved even if Start races an existing forward.
-  if (pending.size() >= capacity + (origin == LiveSampleOrigin::Automatic ? 1U : 0U)) throw LiveSampleBusy("Live sample writers are occupied");
+  // The automatic caller has consumed its reservation under this lock.
+  // Manual Keep can fill the ordinary slots while leaving room for all
+  // decisions already admitted, including those issued before Start.
+  if (origin == LiveSampleOrigin::Kept && (pending.size() >= capacity || (active && pending.size() + reserved >= capacity + 1))) throw LiveSampleBusy("Live sample writers are occupied");
   if (!current || current->model != source->generation() || current->catalog != source->catalog() || current->capture != source->capture() || current->destination != *config) {
    auto next = std::make_shared<Segment>(++serial, *config, *source, revalidate);
    Retire();
@@ -466,7 +469,7 @@ void LiveSampleCollector::RequireCatalog(const ml::runtime::AnalysisCatalog& c) 
  if (c.domain != data::catalog::ClassReferenceDomain::Foreground || !c.catalog) throw std::invalid_argument("Collection needs an identified foreground catalog");
  data::directory::validate_catalog(*c.catalog);
 }
-LiveSampleCollector::LiveSampleCollector(Changed changed) : impl_(std::make_unique<Impl>(std::move(changed))) {}
+LiveSampleCollector::LiveSampleCollector(Changed changed) : impl_(std::make_shared<Impl>(std::move(changed))) {}
 LiveSampleCollector::~LiveSampleCollector() { Shutdown(); }
 void LiveSampleCollector::Configure(std::optional<LiveSampleDestination> config, std::string error, std::function<void()> revalidate) {
  auto& s = *impl_;
@@ -543,21 +546,48 @@ bool LiveSampleCollector::active() const {
  std::lock_guard lock(impl_->mutex);
  return impl_->active;
 }
-bool LiveSampleCollector::WaitForCredit(std::stop_token stop) {
+LiveSampleCollector::Credit LiveSampleCollector::Reserve(std::stop_token stop) {
  auto& s = *impl_;
  std::unique_lock lock(s.mutex);
- if (s.active && (s.resolving || s.pending.size() >= s.capacity + 1)) {
-  s.state.pressure = !s.resolving;
+ const auto available = [&] {
+  // Start requires an empty writer queue. Count even inactive forwards so
+  // activation can admit both pipeline stages within the one extra slot.
+  if (s.closed) return true;
+  return s.active ? !s.resolving && s.pending.size() + s.reserved < s.capacity + 1 : s.reserved < s.capacity + 1;
+ };
+ if (!available()) {
+  s.state.pressure = s.active && !s.resolving;
   s.Change();
-  s.credits.wait(lock, stop, [&] { return !s.active || (!s.resolving && s.pending.size() < s.capacity + 1); });
+  s.credits.wait(lock, stop, available);
   s.state.pressure = false;
   s.Change();
  }
- return !stop.stop_requested();
+ if (stop.stop_requested() || s.closed) return {};
+ ++s.reserved;
+ return Credit(impl_);
 }
-void LiveSampleCollector::Complete(const Completion& source) {
- auto& s = *impl_;
+void LiveSampleCollector::Credit::Release() noexcept {
+ if (auto owner = std::move(owner_)) {
+  std::lock_guard lock(owner->mutex);
+  --owner->reserved;
+  owner->credits.notify_all();
+ }
+}
+LiveSampleCollector::Credit::~Credit() { Release(); }
+LiveSampleCollector::Credit& LiveSampleCollector::Credit::operator=(Credit&& other) noexcept {
+ if (this != &other) {
+  Release();
+  owner_ = std::move(other.owner_);
+ }
+ return *this;
+}
+void LiveSampleCollector::Credit::Complete(const Completion& source) && {
+ auto owner = std::move(owner_);
+ if (!owner) throw std::logic_error("Live sample reservation already released");
+ auto& s = *owner;
  std::lock_guard lock(s.mutex);
+ --s.reserved;
+ s.credits.notify_all();
  if (!s.active) return;
  try {
   const auto decisions = source->initial();

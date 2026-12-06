@@ -32,7 +32,7 @@ public:
 
 private:
  struct DecisionQueue;
- void evaluate_decisions(DecisionQueue&, std::stop_token, const std::shared_ptr<LiveCudaReleaseStatus>&);
+ void evaluate_decisions(DecisionQueue&, std::stop_token, std::stop_token, const std::shared_ptr<LiveCudaReleaseStatus>&);
  void run(std::stop_token, const std::shared_ptr<LiveCudaReleaseStatus>&);
  const LiveDataPlaneConfig& config_;
  std::function<void()> changed_;

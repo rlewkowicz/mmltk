@@ -800,7 +800,16 @@ TEST_CASE("Live installs its own selection during capture and cancels partial st
   const auto completion = original_read.analysis().completion();
   REQUIRE(completion);
   REQUIRE(original_read.analysis().analyzed());
+  REQUIRE(completion->candidates());
+  CHECK(original_read.analysis().regions().data() == completion->candidates()->regions().data());
+  media::LiveAnalysisProduct retained_copy{media::LiveAnalysisProduct::Storage::Host,
+   [](std::size_t, media::LiveAnalysisProduct::Storage) -> std::shared_ptr<void> { throw std::bad_alloc{}; }};
+  retained_copy.CopyFrom(original_read.analysis());
   original_read = {};
+  CHECK(retained_copy.completion() == completion);
+  CHECK(retained_copy.regions().data() == completion->candidates()->regions().data());
+  retained_copy.Reset();
+  CHECK(completion->candidates()->ready());
   const auto candidate_count = populated_keep ? 2U : 0U;
   REQUIRE(completion->initial()->candidates.size() == candidate_count);
   if (populated_keep) {

@@ -584,7 +584,7 @@ TEST_CASE("Retained Annotation saves corrected clean pixels and labels through t
   media::LiveSampleCollector collector([&](auto) { events.Advance(); });
   collector.Configure(media::LiveSampleDestination{.directory = (temp.path() / "automatic").string(), .size = media::LiveSaveSize::Capture, .extent = size, .resize = ImageResizeMode::Stretch});
   collector.Start(completion->catalog());
-  collector.Complete(completion);
+  collector.Reserve({}).Complete(completion);
   REQUIRE(events.Wait([&] { return collector.state().saved || collector.state().failed; }, 5s));
   const auto sample = collector.Find(completion);
   REQUIRE(sample);

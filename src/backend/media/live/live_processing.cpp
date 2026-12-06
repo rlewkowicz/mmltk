@@ -52,7 +52,7 @@ void LiveMediaDataPlane::Impl::Processing::start() {
 void LiveMediaDataPlane::Impl::Processing::compose(std::stop_token stop) {
  try {
   auto& placement = owner.config_.capture.execution->placement;
-  common::system::ScopedExecutionPolicy policy({placement.cpus, "live-compose", 0, placement.numa_node, -10, false});
+  common::system::ScopedExecutionPolicy policy({placement.cpus, "live-compose", 2, placement.numa_node, -10, false});
   gpu::ResourceOwnerCommandAuthority commands(owner.config_.resource_worker);
   auto primary = commands.binding().EnterMandatedOwnerThread();
   auto delegated = cuda.delegate(commands.binding());

@@ -65,9 +65,11 @@ public:
  LiveCandidateProduct(const LiveCandidateProduct&) = delete;
  LiveCandidateProduct& operator=(const LiveCandidateProduct&) = delete;
  void Reset(LiveFrameId = {}) noexcept;
+ // Size reusable host pages for one admitted device output before submission.
+ void ReserveReadback(const ml::runtime::AnalysisAnnotationStorage&);
  void PrepareDevice(LiveFrameId, std::uint32_t width, std::uint32_t height, std::span<const mmltk::backend::ml::runtime::AnalysisAnnotationStorage>, LiveMaskStorage masks = {});
  [[nodiscard]] cudaError_t EnqueueDeviceCopy(std::uintptr_t stream, DeviceCopy = nullptr) noexcept;
- // Called on the existing physical completion boundary, before analyzer release.
+ // Publish initialized spans after the compact transfer has physically completed.
  void CompleteDeviceCopy();
  // Failure/Stop may discard a product after the same stream has settled.
  void SettleDeviceCopy() noexcept;
@@ -82,8 +84,7 @@ private:
  struct Impl;
  std::unique_ptr<Impl> impl_;
 };
-// A rendered read may borrow the analyzer's immutable candidates. A receiver
-// copies compact values into its own reusable storage before returning the lease.
+// A receiver shares the bound immutable candidates or copies independently owned values.
 class LiveAnalysisProduct final {
 public:
  using Storage = LiveCandidateProduct::Storage;

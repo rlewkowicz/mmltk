@@ -9,6 +9,7 @@
 #include <stop_token>
 #include <string>
 #include <string_view>
+#include <utility>
 #include <stdexcept>
 namespace mmltk::backend::ml::runtime {
 struct AnalysisCatalog;
@@ -27,13 +28,32 @@ class LiveSampleBusy final : public std::runtime_error {
 public:
  using std::runtime_error::runtime_error;
 };
-// Completion and manual Keep share the segment allocator. Only the single analyzer
-// calls WaitForCredit. Capture producers and UI workers never wait on writer storage.
+// Forward reservations and manual Keep share bounded writer capacity.
+// Only the analyzer waits for an automatic reservation.
 class LiveSampleCollector final {
+ class Impl;
+
 public:
+ class Credit final {
+ public:
+  Credit() = default;
+  Credit(Credit&&) noexcept = default;
+  Credit& operator=(Credit&&) noexcept;
+  ~Credit();
+  [[nodiscard]] explicit operator bool() const noexcept { return bool(owner_); }
+  void Complete(const std::shared_ptr<const LiveDetectionCompletion>&) &&;
+
+ private:
+  explicit Credit(std::shared_ptr<Impl> owner) : owner_(std::move(owner)) {}
+  void Release() noexcept;
+  std::shared_ptr<Impl> owner_;
+  friend class LiveSampleCollector;
+ };
  using Changed = std::function<void(LiveCollectionState)>;
  explicit LiveSampleCollector(Changed = {});
  ~LiveSampleCollector();
+ LiveSampleCollector(const LiveSampleCollector&) = delete;
+ LiveSampleCollector& operator=(const LiveSampleCollector&) = delete;
  void Configure(std::optional<LiveSampleDestination>, std::string error = {}, std::function<void()> revalidate = {});
  void PrepareStart();
  void ResolveDestination();
@@ -43,14 +63,13 @@ public:
  void Stop() noexcept;
  void Shutdown() noexcept;
  [[nodiscard]] bool active() const;
- [[nodiscard]] bool WaitForCredit(std::stop_token);
- void Complete(const std::shared_ptr<const LiveDetectionCompletion>&);
+ // Cancellation or permanent collector shutdown returns an empty reservation.
+ [[nodiscard]] Credit Reserve(std::stop_token);
  [[nodiscard]] LiveSampleIdentity Keep(std::shared_ptr<const LiveDetectionCompletion>, std::shared_ptr<const LiveFrameDecisions>);
  [[nodiscard]] std::optional<LiveSampleIdentity> Find(const std::shared_ptr<const LiveDetectionCompletion>&) const;
  [[nodiscard]] LiveCollectionState state() const;
 
 private:
- class Impl;
- std::unique_ptr<Impl> impl_;
+ std::shared_ptr<Impl> impl_;
 };
 }  // namespace mmltk::backend::media::live
