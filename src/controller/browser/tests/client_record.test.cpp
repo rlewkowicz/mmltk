@@ -127,6 +127,15 @@ struct FixtureApplicationSystems final {
  CHECK(intent.protocol_version == kBrowserProtocolVersion);
  return intent;
 }
+template <class Endpoint>
+[[nodiscard]] typename Endpoint::request_type materialize_intent_fixture(const std::vector<ClientFixture>& fixtures, std::string_view name, std::uint64_t correlation) {
+ const auto intent = decode_intent_fixture(fixture_named(fixtures, name));
+ CHECK(intent.correlation == correlation);
+ REQUIRE(intent.endpoint_id == Endpoint::stable_id);
+ auto request = application_materializer_detail::materialize_request<ApplicationSchema<ApplicationSystems>, Endpoint>(intent.fields);
+ REQUIRE(request);
+ return std::move(*request);
+}
 void check_integration_round_trip(const IntegrationControl& source, const bool expected_server, wire::ByteBuffer& encoded) {
  REQUIRE((expected_server ? encode_server_record(source, encoded) : encode_client_record(source, encoded)));
  const wire::ByteSegments bytes{.first = encoded, .second = {}};
@@ -198,7 +207,7 @@ TEST_CASE("Rust Protocol-17 client fixtures are accepted by native codec", "[con
  STATIC_REQUIRE(kBrowserProtocolVersion == 17U);
  const auto fixtures = protocol_client_fixtures();
  constexpr auto annotation_alternatives = std::variant_size_v<decltype(AnnotationEdit::value)>;
- REQUIRE(std::ranges::count_if(fixtures, [](const auto& fixture) { return !fixture.kind.starts_with("IntegrationControl:"); }) == 6U + annotation_alternatives);
+ REQUIRE(std::ranges::count_if(fixtures, [](const auto& fixture) { return !fixture.kind.starts_with("IntegrationControl:"); }) == 9U + annotation_alternatives);
  for (const auto* name : {"IntegrationControl:capacity", "IntegrationControl:visible-arm", "IntegrationControl:visible-release"}) {
   const auto decoded = decode_client_record({.first = fixture_named(fixtures, name).bytes, .second = {}});
   // CLEANUP-IGNORE: Each decoded protocol alternative is explicitly checked before dereferencing its distinct fixture-specific receipt fields.
@@ -264,6 +273,39 @@ TEST_CASE("Rust Protocol-17 client fixtures are accepted by native codec", "[con
  REQUIRE(settings.latest.updates.size() == 1U);
  // CLEANUP-IGNORE: Settings and file-dialog fixtures prove separate generated endpoints and native dispatch paths.
  CHECK(mmltk::controller::contracts::gui_settings_valid(settings.state));
+ namespace live = backend::media::live;
+ namespace imaging = backend::imaging;
+ using LiveEndpoint = ReflectedEndpoint<ReflectedSystem<ApplicationSystems, ^^ApplicationSystems::live>, ^^LiveSystem::EditPolicy>;
+ using MaskEndpoint = ReflectedEndpoint<ReflectedSystem<ApplicationSystems, ^^ApplicationSystems::annotation>, ^^AnnotationSystem::Edit>;
+ const auto mask_edit = materialize_intent_fixture<MaskEndpoint>(fixtures, "Intent:annotation.Edit.invalid-hue", 149);
+ const auto* colors = std::get_if<AnnotationMaskColorsEdit>(&mask_edit.edit.value);
+ REQUIRE(colors);
+ CHECK(colors->sup.center.hue == 361);
+ const auto invalid = materialize_intent_fixture<LiveEndpoint>(fixtures, "Intent:live.EditPolicy.invalid-hue", 29);
+ const auto* invalid_layer = std::get_if<live::LiveLayerEdit>(&invalid.mutation);
+ REQUIRE(invalid_layer);
+ REQUIRE(invalid_layer->value);
+ CHECK(invalid_layer->value->recipe.color.swatch.hue == 361);
+ const live::LiveDetectionPolicy installed{.gain = 4};
+ auto policy = installed;
+ CHECK_FALSE(contracts::apply_live_policy_edit(policy, invalid.mutation));
+ CHECK(policy == installed);
+ const auto policy_edit = materialize_intent_fixture<LiveEndpoint>(fixtures, "Intent:live.EditPolicy", 29);
+ CHECK(policy_edit.version == 7);
+ CHECK(policy_edit.delivery == live::LiveEditDelivery::Commit);
+ const auto* insert = std::get_if<live::LiveLayerEdit>(&policy_edit.mutation);
+ REQUIRE(insert);
+ CHECK(insert->operation == live::LiveListOperation::Insert);
+ CHECK(insert->index == 0);
+ live::LiveAssistLayer expected{.id = {17}, .target = live::LiveClassKey{8, {"red"}}, .binding = live::LiveSpatialBinding{live::LiveSource::Screen, {9, 3}, {400, 300}, {25, 60, 120, 90}}};
+ expected.recipe.color.enabled = true;
+ expected.recipe.color.swatch.hue = 359;
+ expected.recipe.edge.algorithm = imaging::AssistEdgeAlgorithm::Sobel;
+ expected.recipe.edge.kernel = 5;
+ expected.recipe.connected = true;
+ expected.recipe.seeds = {{imaging::AssistSeedOperation::Add, 6, 14}, {imaging::AssistSeedOperation::Subtract, 11, 18}};
+ REQUIRE(contracts::apply_live_policy_edit(policy, policy_edit.mutation));
+ CHECK(policy.layers == std::vector{expected});
  // CLEANUP-IGNORE: Intent and interaction codec paths independently guard decoded variants before accessing different typed contracts.
  const auto interaction_record = decode_client_record(wire::ByteSegments{.first = interaction_fixture.bytes, .second = {}});
  REQUIRE(interaction_record);

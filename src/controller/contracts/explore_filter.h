@@ -4,6 +4,7 @@
 #include <cstdint>
 #include <limits>
 #include <span>
+#include <string>
 #include <vector>
 #include "src/backend/data/compiled/compiled_format_limits.h"
 #include "src/controller/contracts/application_boundary.h"
@@ -16,6 +17,13 @@ enum class ExploreDatasetSource : std::uint8_t {
  Custom = 3,
 };
 MMLTK_REFLECT_ENUM(ExploreDatasetSource)
+struct ExploreSourceFact final {
+ ExploreDatasetSource selection = ExploreDatasetSource::Train;
+ MMLTK_MAX_PATH_BYTES std::string compiled_source;
+ bool available = false;
+ bool operator==(const ExploreSourceFact&) const = default;
+};
+MMLTK_REFLECT_FIELDS(ExploreSourceFact)
 }  // namespace mmltk::controller::contracts
 namespace mmltk::controller {
 inline constexpr std::size_t kExploreClassCapacity = mmltk::backend::data::MAX_CLASSES;

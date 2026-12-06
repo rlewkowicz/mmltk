@@ -335,7 +335,10 @@ impl Component {
             engine_choices,
             crate::view::workflow::fields::decimal_f32(
                 "Confidence",
-                draft.map_or(0.25, |s| s.display.confidence),
+                draft.map_or_else(
+                    || crate::generated::default_workflowslivedisplayconfidence().expect("native Live confidence default"),
+                    |s| s.display.confidence,
+                ),
                 crate::generated::constraint_workflowslivedisplayconfidence(),
                 settings_edit_available,
                 Message::Confidence

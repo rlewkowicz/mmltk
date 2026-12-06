@@ -17,7 +17,6 @@ inline constexpr uint32_t FORMAT_VERSION = 12;
 inline constexpr size_t PAGE_SIZE = 4096;
 inline constexpr size_t HUGE_PAGE_SIZE = size_t{2} * 1024 * 1024;
 using PackedCoordinate = float;
-inline constexpr std::uint32_t MAX_IMAGE_EXTENT = 32767U;
 inline constexpr std::uint8_t kAnnotationMask = 1U, kAnnotationCrowd = 2U, kAnnotationIgnore = 4U, kAnnotationId = 8U, kAnnotationCategory = 16U;
 // The retained ordinal is local to its known source extent when an earlier
 // annotation extent is unavailable. Its identity remains meaningful.

@@ -1848,6 +1848,55 @@ TEST_CASE("Workflow precision persists explicit choices and migrates prior AMP f
 }
 
 namespace mmltk::controller {
+TEST_CASE("Live authoring bounds admit the native limits and preserve recipe ordering", "[gui][settings][live]") {
+ namespace live = backend::media::live;
+ namespace imaging = backend::imaging;
+ using frameworks::reflection::policy_of_member;
+ STATIC_REQUIRE(policy_of_member<&live::LiveDetectionPolicy::classes>().maximum_items == backend::data::catalog::kClassCatalogCapacity);
+ STATIC_REQUIRE(policy_of_member<&live::LiveDetectionPolicy::regions>().maximum_items == live::kLiveRegionCapacity);
+ STATIC_REQUIRE(policy_of_member<&live::LiveDetectionPolicy::layers>().maximum_items == live::kLiveLayerCapacity);
+ STATIC_REQUIRE(policy_of_member<&imaging::ImageAssistRecipe::seeds>().maximum_items == imaging::kAssistSeedCapacity);
+ live::LiveDetectionPolicy policy;
+ CHECK(policy.gain == live::LiveGainEdit{}.gain);
+ constexpr auto gain = policy_of_member<&live::LiveDetectionPolicy::gain>();
+ for (const auto bound : {gain.minimum, gain.maximum}) CHECK(contracts::apply_live_policy_edit(policy, live::LiveGainEdit{static_cast<float>(bound)}));
+ CHECK_FALSE(contracts::apply_live_policy_edit(policy, live::LiveGainEdit{static_cast<float>(gain.maximum) + 1}));
+
+ imaging::ImageAssistRecipe recipe;
+ using Color = imaging::AnnotationColor;
+ const auto check_channel = [&]<float Color::*Channel>(float maximum) {
+  auto& value = recipe.color.swatch.*Channel;
+  for (const float bound : {0.0F, maximum}) {
+   value = bound;
+   CHECK(recipe.valid());
+  }
+  for (const float invalid : {-1.0F, maximum + 1, std::numeric_limits<float>::quiet_NaN(), std::numeric_limits<float>::infinity()}) {
+   value = invalid;
+   CHECK_FALSE(recipe.valid());
+  }
+  value = maximum;
+ };
+ check_channel.template operator()<&Color::hue>(360);
+ check_channel.template operator()<&Color::saturation>(1);
+ check_channel.template operator()<&Color::value>(1);
+ recipe.color.swatch = {};
+ recipe.color.core_minus.value = .5F;
+ CHECK_FALSE(recipe.valid());
+ recipe.color.outer_minus.value = .5F;
+ CHECK(recipe.valid());
+ for (const auto entry : frameworks::reflection::enum_entries<imaging::AssistEdgeAlgorithm>()) {
+  recipe.edge.algorithm = entry.value;
+  const auto choices = imaging::AssistEdgeSelection::kernels(entry.value);
+  for (const auto kernel : {1, 3, 5, 7}) {
+   recipe.edge.kernel = static_cast<std::uint8_t>(kernel);
+   CHECK(recipe.valid() == std::ranges::contains(choices, kernel));
+  }
+ }
+ recipe.edge = {.algorithm = imaging::AssistEdgeAlgorithm::Canny, .low = .8F, .high = .5F};
+ CHECK_FALSE(recipe.valid());
+ recipe.edge.high = recipe.edge.low;
+ CHECK(recipe.valid());
+}
 TEST_CASE("Live policy edits preserve independent settings and bind class and pixel meaning", "[gui][settings][live]") {
  namespace live = backend::media::live;
  testsupport::ScopedTempDir root{"live-policy-settings"};
@@ -1864,6 +1913,7 @@ TEST_CASE("Live policy edits preserve independent settings and bind class and pi
  CHECK(explicit_source.source.compiled_source == selection_state.workflows.live.samples.bin_override);
  CHECK(explicit_source.source.selection == contracts::ExploreDatasetSource::Custom);
  const auto original = settings.live_policy_candidate();
+ CHECK(original.inherited_confidence == live::kDefaultLiveConfidence);
  const live::LiveClassOverride first{{7, {"red"}}, .42F};
  const live::LiveClassOverride second{{8, {"red"}}, .84F};
  live::LiveClassEdit insert;
@@ -1878,6 +1928,15 @@ TEST_CASE("Live policy edits preserve independent settings and bind class and pi
  CHECK(settings.snapshot().settings_state.workflows.live.capture_crop.width == 909);
  CHECK_THROWS_AS(settings.CommitLivePolicy(original.version, insert), contracts::BusyError);
  CHECK_THROWS_AS(settings.CommitLivePolicy(accepted.version, insert), contracts::InvalidIntentError);
+ contracts::SettingsUpdateRequest threshold;
+ threshold.updates.push_back({"workflows.live.display.confidence", .625});
+ const auto updated = settings.Update(std::move(threshold));
+ CHECK(updated.live_policy_version == accepted.version);
+ const auto inherited = settings.live_policy_candidate();
+ CHECK(inherited.version == accepted.version);
+ CHECK(inherited.policy == accepted.policy);
+ CHECK(inherited.inherited_confidence == .625F);
+ CHECK(accepted.inherited_confidence == original.inherited_confidence);
  insert.index = 1;
  insert.value = second;
  accepted = settings.CommitLivePolicy(accepted.version, insert);
@@ -1895,6 +1954,12 @@ TEST_CASE("Live policy edits preserve independent settings and bind class and pi
  live::LiveLayerEdit add_layer;
  add_layer.value = layer;
  accepted = settings.CommitLivePolicy(accepted.version, add_layer);
+ auto invalid_layer = add_layer;
+ invalid_layer.value->id.value += 1;
+ invalid_layer.value->recipe.color.swatch.hue = 361;
+ CHECK_THROWS_AS(settings.CommitLivePolicy(original.version, invalid_layer), contracts::BusyError);
+ CHECK_THROWS_AS(settings.CommitLivePolicy(accepted.version, invalid_layer), contracts::InvalidIntentError);
+ CHECK(settings.live_policy_candidate().policy == accepted.policy);
  live::LiveSeedEdit seed;
  seed.layer = layer.id;
  seed.value = backend::imaging::AssistSeed{backend::imaging::AssistSeedOperation::Add, 6, 14};
@@ -1912,6 +1977,7 @@ TEST_CASE("Live policy edits preserve independent settings and bind class and pi
  SettingsSystem restarted;
  REQUIRE(restarted.Load(fixture.location).applied());
  const auto restored = restarted.live_policy_candidate();
+ CHECK(restored.inherited_confidence == inherited.inherited_confidence);
  REQUIRE(restored.policy.regions.size() == 1);
  CHECK(restored.policy.classes == accepted.policy.classes);
  CHECK_FALSE(restored.policy.regions.front().binding.matches(binding));
@@ -1931,6 +1997,7 @@ TEST_CASE("Live policy edits preserve independent settings and bind class and pi
  CHECK(settings.live_policy_candidate().policy == before.policy);
  const auto reset = settings.CommitLivePolicy(accepted.version, live::LivePolicyReset{});
  CHECK(reset.policy == live::LiveDetectionPolicy{});
+ CHECK(reset.inherited_confidence == inherited.inherited_confidence);
 }
 TEST_CASE("Live accepts the last reloadable escaped preference and preserves the file after overflow", "[gui][settings][live]") {
  namespace live = backend::media::live;
@@ -2001,9 +2068,11 @@ TEST_CASE("A Live edit preserves independently pending settings and refuses an i
  const auto unblock = [&] { REQUIRE(std::filesystem::remove_all(blocked) == 2); };
  contracts::SettingsUpdateRequest pending;
  pending.updates.push_back({"workflows.live.capture_crop.width", std::uint64_t{781}});
+ pending.updates.push_back({"workflows.live.display.confidence", .75});
  SECTION("unrelated fields survive a successful merged commit") {
   REQUIRE_THROWS_AS(settings.Update(std::move(pending)), contracts::FailedError);
   CHECK(settings.snapshot().settings_state.workflows.live.capture_crop.width != 781);
+  CHECK(settings.live_policy_candidate().inherited_confidence == original.inherited_confidence);
   unblock();
   CHECK(settings.CommitLivePolicy(original.version, live::LiveGainEdit{4}).policy.gain == 4);
   expected.gain = 4;
@@ -2026,6 +2095,7 @@ TEST_CASE("A Live edit preserves independently pending settings and refuses an i
   REQUIRE_THROWS_AS(settings.CommitLivePolicy(original.version, edit), contracts::FailedError);
   CHECK(settings.live_policy_candidate().policy == original.policy);
   CHECK(settings.live_policy_candidate().version == original.version);
+  CHECK(settings.live_policy_candidate().inherited_confidence == original.inherited_confidence);
   unblock();
   REQUIRE_THROWS_AS(settings.CommitLivePolicy(original.version, live::LiveGainEdit{6}), contracts::BusyError);
   CHECK(published == load_events);
@@ -2048,6 +2118,7 @@ TEST_CASE("A Live edit preserves independently pending settings and refuses an i
  CHECK(published == load_events + 1);
  CHECK(applied.live_policy_version > original.version);
  CHECK(applied.settings_state.workflows.live.capture_crop.width == 781);
+ CHECK(settings.live_policy_candidate().inherited_confidence == .75F);
  CHECK(applied.settings_state.workflows.live.policy == expected);
  SettingsSystem reopened;
  REQUIRE(reopened.Load(location).applied());

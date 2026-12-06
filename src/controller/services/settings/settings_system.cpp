@@ -413,7 +413,8 @@ contracts::ProviderPreferences SettingsSystem::provider_preferences() const {
 LivePolicyCandidate SettingsSystem::live_policy_candidate() const {
  std::scoped_lock lock(mutex_);
  if (!loaded_) throw contracts::UnavailableError("settings are not loaded");
- return {state_.live_policy_version, state_.settings_state.workflows.live.policy};
+ const auto& live = state_.settings_state.workflows.live;
+ return {state_.live_policy_version, live.display.confidence, live.policy};
 }
 LivePolicyCandidate SettingsSystem::CommitLivePolicy(const std::uint64_t version, const backend::media::live::LivePolicyMutation& edit) {
  constexpr auto pending_conflict = "a different Live policy or model is pending persistence";

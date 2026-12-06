@@ -4,8 +4,9 @@
 #include "src/backend/media/live/live_frame_id.h"
 #include "src/controller/contracts/workspace_input.h"
 #include "src/controller/contracts/model.h"
-#include "src/controller/contracts/settings.h"
+#include "src/controller/contracts/explore_filter.h"
 #include "src/backend/media/live/live_detection_policy.h"
+#include "src/backend/media/live/live_sample_settings.h"
 #include "live_model_selection.h"
 #include "src/controller/presentation/visual_source_projection.h"
 #include "src/controller/presentation/visual_document.h"
@@ -32,6 +33,9 @@
 #include "src/frameworks/gpu/image/image_buffer.h"
 #include "src/frameworks/gpu/runtime/system_image_model.h"
 namespace mmltk::controller {
+namespace contracts {
+struct LiveSaveSelection;
+}
 class SettingsSystem;
 class ModelSystem;
 class DatasetSystem;
@@ -126,6 +130,7 @@ private:
 };
 struct LivePolicyRead final {
  std::uint64_t settings_version{}, edit_revision{};
+ float inherited_confidence = backend::media::live::kDefaultLiveConfidence;
  backend::media::live::LiveDetectionPolicy policy{};
 };
 enum class LiveSaveGeometryPhase : std::uint8_t { Pending, Ready, Failed };

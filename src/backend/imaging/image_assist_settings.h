@@ -1,7 +1,10 @@
 #pragma once
+#include <algorithm>
+#include <array>
 #include <compare>
 #include <cstddef>
 #include <cstdint>
+#include <span>
 #include <vector>
 #include "src/frameworks/reflection/reflected_declarations.h"
 
@@ -11,12 +14,22 @@ struct AnnotationColor final {
  float hue = 0.0F;
  float saturation = 0.0F;
  float value = 0.0F;
- [[nodiscard]] bool valid() const noexcept {
-  return hue >= 0.0F && hue <= 360.0F && saturation >= 0.0F && saturation <= 1.0F && value >= 0.0F && value <= 1.0F;
+ // Semantic admission belongs to the ordered edit owner after the request is decoded.
+ template <float AnnotationColor::*Channel>
+ [[nodiscard]] static consteval frameworks::reflection::FieldConstraint authoring_bounds() {
+  return {.finite = true, .has_minimum = true, .has_maximum = true, .minimum = 0, .maximum = Channel == &AnnotationColor::hue ? 360.0L : 1.0L};
  }
+ [[nodiscard]] bool valid() const noexcept;
  auto operator<=>(const AnnotationColor&) const = default;
 };
 MMLTK_REFLECT_FIELDS(AnnotationColor)
+inline bool AnnotationColor::valid() const noexcept {
+ bool valid = true;
+ frameworks::reflection::visit_materialized_members<AnnotationColor>([&]<class Channel>(const auto&) {
+  valid = valid && frameworks::reflection::satisfies(this->*Channel::pointer, authoring_bounds<Channel::pointer>());
+ });
+ return valid;
+}
 enum class AssistEdgeAlgorithm : std::uint8_t { Bypass, Canny, Sobel, Scharr };
 enum class AssistConnectivity : std::uint8_t { Four, Eight };
 enum class AssistSeedOperation : std::uint8_t { Add, Subtract };
@@ -41,12 +54,16 @@ struct AssistColorSelection final {
 struct AssistEdgeSelection final {
  AssistEdgeAlgorithm algorithm = AssistEdgeAlgorithm::Bypass;
  // Gaussian prefilter radius in pixels. Thresholds use normalized luminance-gradient magnitude.
- MMLTK_MAXIMUM(std::uint8_t, 8) std::uint8_t smoothing = 0;
+ MMLTK_MINIMUM(std::uint8_t, 0) MMLTK_MAXIMUM(std::uint8_t, 8) std::uint8_t smoothing = 0;
  std::uint8_t kernel = 3;
  MMLTK_FINITE MMLTK_MINIMUM(float, 0) MMLTK_MAXIMUM(float, 1) float low = 0.1F;
  MMLTK_FINITE MMLTK_MINIMUM(float, 0) MMLTK_MAXIMUM(float, 1) float high = 0.3F;
+ [[nodiscard]] static constexpr std::span<const std::uint8_t> kernels(AssistEdgeAlgorithm algorithm) noexcept {
+  static constexpr std::array<std::uint8_t, 2> sizes{3, 5};
+  return std::span{sizes}.first(algorithm == AssistEdgeAlgorithm::Sobel ? sizes.size() : 1);
+ }
  [[nodiscard]] bool valid() const noexcept {
-  return (kernel == 3 || (kernel == 5 && algorithm == AssistEdgeAlgorithm::Sobel)) && (algorithm != AssistEdgeAlgorithm::Canny || low <= high);
+  return std::ranges::contains(kernels(algorithm), kernel) && (algorithm != AssistEdgeAlgorithm::Canny || low <= high);
  }
  bool operator==(const AssistEdgeSelection&) const = default;
 };
@@ -63,7 +80,7 @@ struct ImageAssistRecipe final {
  AssistConnectivity connectivity = AssistConnectivity::Four;
  MMLTK_MAX_ITEMS(kAssistSeedCapacity) std::vector<AssistSeed> seeds{};
  AssistMorphology morphology = AssistMorphology::None;
- MMLTK_MAXIMUM(std::uint16_t, 64) std::uint16_t radius = 0;
+ MMLTK_MINIMUM(std::uint16_t, 0) MMLTK_MAXIMUM(std::uint16_t, 64) std::uint16_t radius = 0;
  [[nodiscard]] bool valid() const noexcept;
  [[nodiscard]] bool has_criteria() const noexcept { return color.enabled || edge.algorithm != AssistEdgeAlgorithm::Bypass; }
  bool operator==(const ImageAssistRecipe&) const = default;

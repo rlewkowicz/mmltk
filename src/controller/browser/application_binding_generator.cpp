@@ -1,4 +1,6 @@
 #include "src/backend/data/loading/data_loading_options.h"
+#include "src/backend/imaging/image_assist_settings.h"
+#include "src/backend/media/live/live_detection_policy.h"
 #include "src/backend/models/rfdetr/contract/training_metrics.h"
 #include "src/controller/contracts/application_systems.h"
 #include "src/controller/contracts/workflow_output.h"
@@ -1404,16 +1406,34 @@ private:
   output_ << "]) }\n";
  }
  template <class Value>
+ void EmitDefaultFunction(const std::string& function, const std::string& source, const Value& value) {
+  auto encoded = mmltk::frameworks::serialization::reflected_value(value);
+  if (!encoded) throw std::logic_error("unsupported " + source);
+  symbols_.Reserve("module", function, source);
+  output_ << "pub fn " << function << "() -> Result<" << rust_type<Value>() << ", String> { FromApplicationValue::from_application_value(";
+  emit_rust_value(output_, *encoded);
+  output_ << ") }\n";
+ }
+ template <class Value>
+ void EmitAuthoringDefault() {
+  const auto type = rust_type<Value>();
+  EmitDefaultFunction("default_" + rust_relation_identifier(type), "native authoring default " + type, Value{});
+ }
+ template <class Value>
  void EmitValueConstraints() {
   const auto owner = rust_type<Value>();
   reflect::visit_materialized_members<Value>([&]<class Declaration>(const auto& fact) {
    using Member = typename Declaration::member_type;
-   if constexpr (std::is_arithmetic_v<Member>) {
+   constexpr auto policy = [] {
+    if constexpr (requires { Value::template authoring_bounds<Declaration::pointer>(); }) return Value::template authoring_bounds<Declaration::pointer>();
+    else return reflect::policy_of_member<Declaration::pointer>();
+   }();
+   if constexpr ((std::is_arithmetic_v<Member> && !std::same_as<Member, bool>) || policy.maximum_items != 0) {
     const auto function = "constraint_" + rust_relation_identifier(owner + std::string(fact.member_name));
     symbols_.Reserve("module", function, "native value constraint " + owner + "." + std::string(fact.member_name));
     output_ << "pub const fn " << function << "() -> SettingsLeafConstraint { SettingsLeafConstraint { stable_field_id: " << mmltk::controller::browser::application_stable_id(owner, fact.member_name)
             << ", ";
-    EmitConstraintFields(reflect::policy_of_member<Declaration::pointer>());
+    EmitConstraintFields(policy);
     output_ << " } }\n";
    }
   });
@@ -1554,6 +1574,27 @@ private:
   });
   EmitValueConstraints<mmltk::backend::models::rfdetr::TrainModelSettings>();
   EmitValueConstraints<mmltk::backend::models::rfdetr::TrainLaneConfiguration>();
+  namespace live = mmltk::backend::media::live;
+  namespace imaging = mmltk::backend::imaging;
+  EmitAuthoringDefault<live::LiveClassOverride>();
+  EmitAuthoringDefault<live::LivePolicyRegion>();
+  EmitAuthoringDefault<live::LiveAssistLayer>();
+  EmitAuthoringDefault<imaging::ImageAssistRecipe>();
+  EmitValueConstraints<live::LiveDetectionPolicy>();
+  EmitValueConstraints<live::LiveClassOverride>();
+  EmitValueConstraints<live::LiveAssistLayer>();
+  EmitValueConstraints<imaging::AnnotationColor>();
+  EmitValueConstraints<imaging::AssistEdgeSelection>();
+  EmitValueConstraints<imaging::ImageAssistRecipe>();
+  const auto algorithm = rust_type<imaging::AssistEdgeAlgorithm>();
+  symbols_.Reserve("module", "assist_edge_kernels", "native edge kernel admission");
+  output_ << "pub const fn assist_edge_kernels(algorithm: " << algorithm << ") -> &'static [u8] { match algorithm {\n";
+  for (const auto entry : reflect::enum_entries<imaging::AssistEdgeAlgorithm>()) {
+   output_ << algorithm << "::" << rust_identifier(entry.name, true) << " => &[";
+   for (const auto kernel : imaging::AssistEdgeSelection::kernels(entry.value)) output_ << static_cast<unsigned>(kernel) << ",";
+   output_ << "],\n";
+  }
+  output_ << "} }\n";
  }
  void EmitRequestDefaults() {
   ReserveGeneratedStruct("RequestDefaultFact", "canonical request defaults", {"endpoint_id", "field_id", "path", "value"});
@@ -1575,16 +1616,8 @@ private:
              "pub value: RequestDefault }\n";
   Schema::VisitEndpoints([&]<class Endpoint>() {
    Schema::template VisitRequestDefaults<Endpoint>([&]<class Owner, class Declaration, class Member>(const auto& fact, const Member& value) {
-    auto encoded = mmltk::frameworks::serialization::reflected_value(value);
     const std::string path = std::string(Endpoint::system_cell::name) + "." + std::string(Endpoint::name) + "." + std::string(fact.name);
-    if (!encoded) throw std::logic_error("unsupported request default at `" + path + "`");
-    const auto function = "default_request_" + rust_identifier(path, false);
-    symbols_.Reserve("module", function, "request default " + path);
-    output_ << "pub fn " << function << "() -> Result<" << rust_type<Member>()
-            << ", String> { "
-               "FromApplicationValue::from_application_value(";
-    emit_rust_value(output_, *encoded);
-    output_ << ") }\n";
+    EmitDefaultFunction("default_request_" + rust_identifier(path, false), "request default " + path, value);
    });
   });
   output_ << "pub fn application_request_defaults() "
@@ -1614,15 +1647,7 @@ private:
              "pub struct SettingsDefaultFact { pub stable_field_id: u64, "
              "pub path: &'static str, pub value: SettingsDefault }\n";
   Schema::VisitApplicationSettingsDefaults([&]<class Owner, class Declaration, class Member>(const mmltk::controller::browser::ApplicationSettingsDefaultFact& fact, const Member& value) {
-   auto encoded = mmltk::frameworks::serialization::reflected_value(value);
-   if (!encoded) throw std::logic_error("unsupported settings default at `" + std::string(fact.path) + "`");
-   const auto function = "default_" + rust_identifier(fact.path, false);
-   symbols_.Reserve("module", function, "settings default " + std::string(fact.path));
-   output_ << "pub fn " << function << "() -> Result<" << rust_type<Member>()
-           << ", String> { "
-              "FromApplicationValue::from_application_value(";
-   emit_rust_value(output_, *encoded);
-   output_ << ") }\n";
+   EmitDefaultFunction("default_" + rust_identifier(fact.path, false), "settings default " + std::string(fact.path), value);
   });
   output_ << "pub fn application_settings_defaults() "
              "-> Result<Vec<SettingsDefaultFact>, String> { Ok(vec![\n";

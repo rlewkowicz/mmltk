@@ -680,7 +680,9 @@ TEST_CASE("Live reads one effective policy across preview persistence and invali
  REQUIRE(settings.Load(services::SettingsLocation{(root.path() / "settings.json").string()}).applied());
  LiveSystem live{kDevice, fixture_live_factory(std::make_shared<FakeImageBackend>(), {}), {}, {}, &settings};
  receiver = &live;
- const auto base = settings.live_policy_candidate();
+ media::LiveClassEdit insert;
+ insert.value = media::LiveClassOverride{{3, {"selected"}}, .375F};
+ const auto base = settings.CommitLivePolicy(settings.live_policy_candidate().version, insert);
  REQUIRE(base.policy.gain == 2);
  const auto preview = live.EditPolicy({base.version, media::LiveEditDelivery::Preview, media::LiveGainEdit{3}});
  std::promise<LivePolicyRead> initial_read, installed_read;
@@ -690,8 +692,9 @@ TEST_CASE("Live reads one effective policy across preview persistence and invali
   bool installed_seen = false;
   while (!stopped.stop_requested()) {
    auto read = live.EffectivePolicy();
-   if (read.policy.gain != 3 || read.edit_revision < preview.policy_revision ||
-       (read.settings_version == base.version && read.edit_revision != preview.policy_revision)) mixed = true;
+   if (read.policy.gain != 3 || read.policy.classes != base.policy.classes || read.edit_revision < preview.policy_revision ||
+       (read.settings_version == base.version && read.edit_revision != preview.policy_revision) ||
+       (read.inherited_confidence != .75F && (read.inherited_confidence != base.inherited_confidence || read.settings_version != base.version))) mixed = true;
    if (!installed_seen && read.settings_version != base.version) {
     installed_read.set_value(std::move(read));
     installed_seen = true;
@@ -702,6 +705,15 @@ TEST_CASE("Live reads one effective policy across preview persistence and invali
  REQUIRE(before.policy.gain == 3);
  REQUIRE(before.settings_version == base.version);
  REQUIRE(before.edit_revision == preview.policy_revision);
+ contracts::SettingsUpdateRequest confidence;
+ confidence.updates.push_back({"workflows.live.display.confidence", .75});
+ REQUIRE(settings.Update(std::move(confidence)).live_policy_version == base.version);
+ const auto adjusted = live.EffectivePolicy();
+ CHECK(adjusted.edit_revision == before.edit_revision);
+ CHECK(adjusted.settings_version == before.settings_version);
+ CHECK(adjusted.inherited_confidence == .75F);
+ CHECK(adjusted.policy == before.policy);
+ CHECK(before.inherited_confidence == media::kDefaultLiveConfidence);
  pause_notification = true;
  auto commit = std::async(std::launch::async, [&] { return live.EditPolicy({base.version, media::LiveEditDelivery::Commit, media::LiveGainEdit{3}}); });
  {
@@ -710,6 +722,7 @@ TEST_CASE("Live reads one effective policy across preview persistence and invali
   CHECK(during.settings_version == settings.live_policy_candidate().version);
   CHECK(during.edit_revision == preview.policy_revision);
   CHECK(during.policy.gain == 3);
+  CHECK(during.inherited_confidence == adjusted.inherited_confidence);
  }
  const auto committed = testsupport::await_test_future(commit, "Live policy commit");
  const auto after = live.EffectivePolicy();
@@ -728,12 +741,26 @@ TEST_CASE("Live reads one effective policy across preview persistence and invali
  CHECK(detached.settings_version == after.settings_version);
  CHECK(detached.edit_revision > editing.policy_revision);
  CHECK(detached.policy.gain == 3);
+ CHECK(detached.inherited_confidence == adjusted.inherited_confidence);
  const auto last_preview = live.EditPolicy({after.settings_version, media::LiveEditDelivery::Preview, media::LiveGainEdit{5}});
  const auto replacement = settings.CommitLivePolicy(after.settings_version, media::LiveGainEdit{1});
  const auto changed = live.EffectivePolicy();
  CHECK(changed.settings_version == replacement.version);
  CHECK(changed.edit_revision == last_preview.policy_revision);
  CHECK(changed.policy == replacement.policy);
+ media::LiveClassEdit reset;
+ reset.operation = media::LiveListOperation::Reset;
+ (void)live.EditPolicy({changed.settings_version, media::LiveEditDelivery::Preview, reset});
+ const auto inheriting = live.EffectivePolicy();
+ CHECK(inheriting.policy.classes.empty());
+ CHECK(inheriting.inherited_confidence == adjusted.inherited_confidence);
+ contracts::SettingsUpdateRequest model;
+ model.updates.push_back({"workflows.live.engine", static_cast<std::uint64_t>(backend::models::rfdetr::InferenceArtifactKind::Onnx)});
+ REQUIRE(settings.Update(std::move(model)).live_policy_version > inheriting.settings_version);
+ const auto rebound = live.EffectivePolicy();
+ CHECK(rebound.policy.classes == base.policy.classes);
+ CHECK(rebound.inherited_confidence == inheriting.inherited_confidence);
+ CHECK(inheriting.policy.classes.empty());
 }
 TEST_CASE("Live save geometry resolves the selected bin and falls back independently of capture", "[controller][live][geometry]") {
  namespace data = backend::data;

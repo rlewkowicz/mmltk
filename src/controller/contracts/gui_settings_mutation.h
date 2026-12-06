@@ -3,6 +3,7 @@
 #include <expected>
 #include <filesystem>
 #include <span>
+#include "src/frameworks/serialization/cbor_wire.h"
 #include "src/controller/contracts/gui_settings_states.h"
 #include "src/controller/contracts/settings.h"
 #include "src/controller/contracts/settings_commands.h"

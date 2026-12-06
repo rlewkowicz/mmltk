@@ -3,9 +3,10 @@
 #include "src/controller/subsystems/live/live_system.h"
 #include "src/controller/subsystems/live/live_analysis_configuration.h"
 #include "src/controller/services/settings/settings_system.h"
+#include "src/controller/contracts/settings.h"
 #include "src/controller/subsystems/system/model_system.h"
 #include "src/controller/subsystems/system/dataset_system.h"
-#include "src/backend/data/compiled/compiled_format.h"
+#include "src/backend/data/compiled/compiled_format_limits.h"
 #include "src/controller/subsystems/export/export_system.h"
 #include "src/controller/contracts/model_selection.h"
 #include "src/controller/presentation/annotation_palette.h"
@@ -860,9 +861,8 @@ LivePolicyRead LiveSystem::EffectivePolicy() const {
  // run outside that lock, so a writer can finish or notify Live independently.
  std::scoped_lock lock(impl_->mutex_);
  auto installed = impl_->application_settings_->live_policy_candidate();
- if (impl_->preview_policy_ && impl_->preview_policy_->version == installed.version)
-  return {installed.version, impl_->state_.policy_revision, impl_->preview_policy_->policy};
- return {installed.version, impl_->state_.policy_revision, std::move(installed.policy)};
+ const bool preview = impl_->preview_policy_ && impl_->preview_policy_->version == installed.version;
+ return {installed.version, impl_->state_.policy_revision, installed.inherited_confidence, preview ? impl_->preview_policy_->policy : std::move(installed.policy)};
 }
 LiveSaveGeometry LiveSystem::ResolveSaveGeometry(const contracts::LiveSaveSelection& selected) const {
  namespace live = backend::media::live;

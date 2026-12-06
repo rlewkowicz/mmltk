@@ -35,6 +35,7 @@ struct[[= contracts::reflection::Event{contracts::reflection::EventDelivery::Cri
 };
 struct LivePolicyCandidate final {
  std::uint64_t version{};
+ float inherited_confidence = backend::media::live::kDefaultLiveConfidence;
  backend::media::live::LiveDetectionPolicy policy{};
 };
 struct ExploreSettingsCandidate final {

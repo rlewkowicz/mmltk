@@ -56,8 +56,9 @@ struct LiveAssistLayer final {
  bool operator==(const LiveAssistLayer&) const = default;
 };
 inline constexpr std::size_t kLiveRegionCapacity = 64, kLiveLayerCapacity = 16;
+inline constexpr float kDefaultLiveGain = 2;
 struct LiveDetectionPolicy final {
- MMLTK_FINITE MMLTK_MINIMUM(float, 0) MMLTK_MAXIMUM(float, 8) float gain = 2;
+ MMLTK_FINITE MMLTK_MINIMUM(float, 0) MMLTK_MAXIMUM(float, 8) float gain = kDefaultLiveGain;
  MMLTK_MAX_ITEMS(data::catalog::kClassCatalogCapacity) std::vector<LiveClassOverride> classes{};
  MMLTK_MAX_ITEMS(kLiveRegionCapacity) std::vector<LivePolicyRegion> regions{};
  MMLTK_MAX_ITEMS(kLiveLayerCapacity) std::vector<LiveAssistLayer> layers{};
@@ -76,7 +77,7 @@ struct LiveSeedEdit final : LiveOrderedEdit {
  LiveLayerId layer{};
  std::optional<imaging::AssistSeed> value{};
 };
-struct LiveGainEdit final { float gain = 2; };
+struct LiveGainEdit final { float gain = kDefaultLiveGain; };
 struct LivePolicyReset final {};
 using LivePolicyMutation = std::variant<LiveClassEdit, LiveRegionEdit, LiveLayerEdit, LiveSeedEdit, LiveGainEdit, LivePolicyReset>;
 enum class LiveEditDelivery : std::uint8_t { Preview, Commit, Cancel };

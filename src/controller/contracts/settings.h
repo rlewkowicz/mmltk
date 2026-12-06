@@ -6,17 +6,13 @@
 #include <string>
 #include <type_traits>
 #include "mmltk/frameworks/reflection/materializer.h"
+#include "src/backend/media/live/live_sample_settings.h"
+#include "src/controller/contracts/explore_filter.h"
 #include "src/controller/contracts/gui_settings_states.h"
 #include "src/controller/contracts/view_state.h"
 #include "src/controller/contracts/workflows.h"
 namespace mmltk::controller::contracts {
 inline constexpr std::size_t kSettingsUiStateByteBudget = 64U * 1024U;
-struct ExploreSourceFact final {
- ExploreDatasetSource selection = ExploreDatasetSource::Train;
- MMLTK_MAX_PATH_BYTES std::string compiled_source;
- bool available = false;
- bool operator==(const ExploreSourceFact&) const = default;
-};
 struct LiveSaveSelection final {
  backend::media::live::LiveSaveFormat format{};
  ExploreSourceFact source{};
@@ -46,7 +42,6 @@ struct SettingsMaterializationFacts final {
  bool loaded = false;
  bool operator==(const SettingsMaterializationFacts&) const = default;
 };
-MMLTK_REFLECT_FIELDS(ExploreSourceFact)
 MMLTK_REFLECT_FIELDS(SettingsUiState)
 MMLTK_REFLECT_FIELDS(SettingsMaterializationFacts)
 }  // namespace mmltk::controller::contracts
