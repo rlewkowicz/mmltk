@@ -2,7 +2,7 @@ use super::Message;
 use crate::fluent_theme::Element;
 use crate::generated::*;
 use crate::view::shared::{image_assist::{bounds,choice,scalar},status_text};
-use crate::view_model::ApplicationModel;
+use crate::view_model::{ApplicationModel, LiveDraw};
 use iced::widget::{column,container,keyed_column,row,text};
 use std::collections::VecDeque;
 
@@ -12,10 +12,12 @@ pub(super) use crate::generated::LiveClassEditOrLiveRegionEditOrLiveLayerEditOrL
 pub enum Edit {
     Class(LiveClassKey, Option<f32>, LiveEditDelivery),
     ReleaseClass(LiveClassKey),
+    FirstRegionPreview(LiveRegionEdit),
+    AbortRegion(u32),
     Mutation(Mutation,LiveEditDelivery), Apply, Cancel, Retry,
 }
 
-struct Queued { mutation:Mutation, delivery:LiveEditDelivery, committed:Option<LiveDetectionPolicy> }
+struct Queued { mutation:Mutation, delivery:LiveEditDelivery, committed:Option<LiveDetectionPolicy>, begins_region:bool }
 struct AdmittedClick {
     correlation:u64, admission:Option<u64>, request:LiveAssistClick, hold:u64, binding:LiveSpatialBinding,
 }
@@ -25,6 +27,7 @@ pub(super) struct Draft {
     refused:bool, disconnected:bool, version:Option<u64>,
     click:Option<AdmittedClick>,
     dragging_class:Option<LiveClassKey>,
+    region_inherits_preview:bool,
 }
 
 fn list<T:Clone>(items:&mut Vec<T>,operation:LiveListOperation,index:u16,destination:u16,value:&Option<T>) -> bool {
@@ -60,7 +63,46 @@ impl Draft {
     pub(super) fn policy<'a>(&'a self, live:&'a LiveViewState)->&'a LiveDetectionPolicy {self.authored.as_ref().unwrap_or(&live.policy)}
     pub(super) fn pending(&self)->bool { self.click.is_some() || !self.queue.is_empty() || self.awaiting.is_some() }
     pub(super) fn active(&self)->bool { self.authored.is_some() }
+    pub(super) fn accepts_edits(&self)->bool { !self.disconnected && !self.refused }
+    fn has_open_preview(&self) -> bool {
+        self.queue.back().map_or(self.active() && self.awaiting.is_none(), |q| q.delivery == LiveEditDelivery::Preview)
+    }
+    fn abort_region(&mut self, id: u32, installed: &LiveDetectionPolicy) {
+        if self.disconnected || self.authored.is_none() { return; }
+        // A sent or refused head belongs to its correlation or explicit Retry.
+        let protected = usize::from(self.sent.is_some() || self.refused);
+        let mut entirely_unsent = false;
+        while self.queue.len() > protected && self.queue.back().is_some_and(|q|
+            q.delivery == LiveEditDelivery::Preview && matches!(&q.mutation, Mutation::LiveRegionEdit(r)
+                if r.value.as_ref().is_some_and(|r| r.id.value == id)))
+        {
+            if self.queue.pop_back().unwrap().begins_region {
+                entirely_unsent = true;
+                break;
+            }
+        }
+        let released = self.queue.iter().rev().find_map(|q| q.committed.as_ref()).or(self.awaiting.as_ref()).unwrap_or(installed);
+        let draft = self.authored.as_mut().unwrap();
+        let Some(index) = draft.regions.iter().position(|r| r.id.value == id) else { return };
+        let original = released.regions.iter().find(|r| r.id.value == id).cloned();
+        let undo = Mutation::LiveRegionEdit(LiveRegionEdit {
+            operation: if original.is_some() { LiveListOperation::Replace } else { LiveListOperation::Remove },
+            index: index as u16, destination: 0, value: original,
+        });
+        reflect_edit(draft, &undo);
+        let keep_preview = self.region_inherits_preview || &*draft != released;
+        if entirely_unsent {
+            if !keep_preview && self.queue.is_empty() && self.awaiting.is_none() { self.authored = None; }
+        } else {
+            // Native Cancel returns the entire preview to installed Settings. An
+            // earlier open preview needs just this region's inverse mutation.
+            let (mutation, delivery) = if keep_preview { (undo, LiveEditDelivery::Preview) }
+                else { (Mutation::LivePolicyReset(LivePolicyReset{}), LiveEditDelivery::Cancel) };
+            self.queue.push_back(Queued { mutation, delivery, committed: None, begins_region: false });
+        }
+    }
     pub(super) fn queue(&mut self,edit:Edit,installed:&LiveDetectionPolicy) {
+        if let Edit::AbortRegion(id) = edit { self.abort_region(id, installed); return; }
         let edit = if let Edit::ReleaseClass(key) = edit {
             if self.dragging_class.take().as_ref()!=Some(&key) {return;}
             Edit::Apply
@@ -68,9 +110,12 @@ impl Draft {
         if matches!(edit,Edit::Apply) && self.authored.is_none() {return;}
         if matches!(edit,Edit::Retry) { if !self.disconnected { self.refused=false; } return; }
         if matches!(edit,Edit::Cancel) && self.sent.is_none() {self.queue.clear();self.refused=false; self.disconnected=false; self.awaiting=None;}
-        if self.disconnected || self.refused {return;}
+        if !self.accepts_edits() {return;}
+        let mut begins_region = matches!(edit, Edit::FirstRegionPreview(_));
+        if begins_region { self.region_inherits_preview = self.has_open_preview(); }
         let draft=self.authored.get_or_insert_with(||installed.clone());
         let edit = match edit {
+            Edit::FirstRegionPreview(edit) => Edit::Mutation(Mutation::LiveRegionEdit(edit), LiveEditDelivery::Preview),
             Edit::Class(key, threshold, delivery) => {
                 self.dragging_class=(delivery==LiveEditDelivery::Preview).then(||key.clone());
                 let index = draft.classes.iter().position(|row| row.key == key);
@@ -92,10 +137,12 @@ impl Draft {
         let (mutation,delivery)=match edit {
             Edit::Mutation(m,d)=>{if !reflect_edit(draft,&m){return;}(m,d)},
             Edit::Apply=>(Mutation::LivePolicyReset(LivePolicyReset{}),LiveEditDelivery::Apply),
-            Edit::Cancel=>{*draft=installed.clone(); (Mutation::LivePolicyReset(LivePolicyReset{}),LiveEditDelivery::Cancel)}, Edit::Retry|Edit::Class(..)|Edit::ReleaseClass(_)=>unreachable!(),
+            Edit::Cancel=>{*draft=installed.clone(); (Mutation::LivePolicyReset(LivePolicyReset{}),LiveEditDelivery::Cancel)}, Edit::Retry|Edit::Class(..)|Edit::ReleaseClass(_)|Edit::FirstRegionPreview(_)|Edit::AbortRegion(_)=>unreachable!(),
         };
-        if delivery==LiveEditDelivery::Preview && self.queue.len()>usize::from(self.sent.is_some()) && self.queue.back().is_some_and(|q|q.delivery==delivery && replaces(&q.mutation,&mutation)) {self.queue.pop_back();}
-        self.queue.push_back(Queued {mutation,delivery,committed:matches!(delivery,LiveEditDelivery::Commit|LiveEditDelivery::Apply).then(||draft.clone())});
+        if !begins_region && delivery==LiveEditDelivery::Preview && self.queue.len()>usize::from(self.sent.is_some()) && self.queue.back().is_some_and(|q|q.delivery==delivery && replaces(&q.mutation,&mutation)) {
+            begins_region |= self.queue.pop_back().unwrap().begins_region;
+        }
+        self.queue.push_back(Queued {mutation,delivery,begins_region,committed:matches!(delivery,LiveEditDelivery::Commit|LiveEditDelivery::Apply).then(||draft.clone())});
     }
     pub(super) fn next(&self,model:&ApplicationModel)->Option<LivePolicyEdit> {
         if self.click.is_some() || !model.live_edit_dispatch_available() || self.refused || self.disconnected || self.sent.is_some() || self.awaiting.is_some() {return None;}
@@ -170,18 +217,20 @@ pub(crate) fn decision(d:&LiveDecision)->String {
     format!("Raw confidence {:.3} · Evidence {} · Adjusted score {:.3} · threshold {:.3}",d.raw,if d.evidenceavailable {format!("{:+.3}",d.evidence)} else {"unavailable (raw fallback)".into()},d.adjusted,d.threshold)
 }
 
-fn paired_catalog(state:&LiveSnapshot,frame:&VisualFrame,generation:u64)->Option<u64>{
-    if state.hold==LiveHoldPhase::Held {
-        return state.heldcatalog.as_ref().filter(|_|state.heldselection!=0 && state.heldframe.as_ref()==Some(frame) && state.frame==*frame).map(|c|c.revision);
-    }
-    state.admittedmodel.as_ref().filter(|m|m.generation==generation).map(|_|state.catalog.revision)
+fn catalog_image<'a>(state: &LiveSnapshot, draw: &'a LiveDraw<'_>, revision: u64) -> Option<&'a LiveImageMetadata> {
+    let (image, catalog) = if state.hold == LiveHoldPhase::Held {
+        (draw.held()?, state.heldcatalog.as_ref()?)
+    } else {
+        let image = draw.native()?;
+        if state.admittedmodel.as_ref()?.generation != image.modelgeneration { return None; }
+        (image, &state.catalog)
+    };
+    (image.analyzed && revision != 0 && catalog.revision == revision).then_some(image)
 }
 
-pub(super) fn view<'a>(model:&'a ApplicationModel,policy:&'a LiveDetectionPolicy,global:f32,editable:bool)->Element<'a,Message> {
-    let image=super::samples::drawn(model);
+pub(super) fn view<'a>(model:&'a ApplicationModel,policy:&'a LiveDetectionPolicy,global:f32,editable:bool,draw: Option<&LiveDraw<'_>>)->Element<'a,Message> {
     let mut by_class = vec![Vec::new(); model.live_catalog_rows.len()];
-    let paired=image.as_ref().filter(|image| image.analyzed && model.live_snapshot.as_ref()
-        .and_then(|s|paired_catalog(s,&image.frame,image.modelgeneration)).is_some_and(|r|r!=0 && model.live_catalog_rows.first().is_some_and(|row|row.cursor.revision==r)));
+    let paired = draw.and_then(|draw| catalog_image(model.live_snapshot.as_ref()?, draw, model.live_catalog_rows.first()?.cursor.revision));
     if let Some(image) = paired {
         for decision in &image.decisions {
             if let Some(group) = usize::try_from(decision.classreference).ok().and_then(|i| by_class.get_mut(i)) {
@@ -221,22 +270,47 @@ mod tests {
 
     #[test]
     fn retained_frames_keep_their_own_catalog_meaning() {
-        let mut model=crate::view_model::test_support::bootstrapped();
-        let s=model.live_snapshot.as_mut().unwrap();
-        let settings=&model.settings_snapshot.as_ref().unwrap().settingsstate;
-        s.admittedmodel=Some(LiveReadyModel{
-            model:LiveModelSelection{selection:project_model_settings(settings,FeatureId::Live).unwrap(),engine:settings.workflows.live.engine},
-            task:ModelTask::Keypoints,generation:5,hasmasks:false,haskeypoints:true,
+        use crate::presentation_surface as surface;
+        use crate::view_model::test_support::{bootstrapped, draw_live_image, live_image, screen_editing};
+        surface::reset_test_releases();
+        let mut model = bootstrapped();
+        let mut state = screen_editing();
+        state.capture.mode = LiveCaptureMode::Processing;
+        let settings = &model.settings_snapshot.as_ref().unwrap().settingsstate;
+        state.admittedmodel = Some(LiveReadyModel {
+            model: LiveModelSelection { selection: project_model_settings(settings,FeatureId::Live).unwrap(), engine: settings.workflows.live.engine },
+            task: ModelTask::Keypoints, generation: 5, hasmasks: false, haskeypoints: true,
         });
-        s.catalog.revision=12;
-        let frame=s.frame.clone();
-        assert_eq!(paired_catalog(s,&frame,4),None);
-        assert_eq!(paired_catalog(s,&frame,5),Some(12));
-        s.hold=LiveHoldPhase::Held;s.heldselection=9;s.heldframe=Some(frame.clone());
-        let mut held=s.catalog.clone();held.revision=11;s.heldcatalog=Some(held);
-        assert_eq!(paired_catalog(s,&frame,4),Some(11));
-        s.heldselection=0;
-        assert_eq!(paired_catalog(s,&frame,4),None);
+        state.catalog.revision = 12;
+        let mut image = live_image(&state, 4, false);
+        image.analyzed = true;
+        image.modelgeneration = 5;
+        state.frame = image.frame.clone();
+        model.live_snapshot = Some(state);
+        let read = draw_live_image(&mut model, &image, 1);
+        let paired = |model: &ApplicationModel, revision| {
+            let draw = model.live_draw().unwrap();
+            catalog_image(model.live_snapshot.as_ref().unwrap(), &draw, revision) == Some(&image)
+        };
+        assert!(paired(&model, 12));
+        assert!(!paired(&model, 11));
+        model.live_snapshot.as_mut().unwrap().admittedmodel.as_mut().unwrap().generation += 1;
+        assert!(!paired(&model, 12));
+
+        let state = model.live_snapshot.as_mut().unwrap();
+        state.hold = LiveHoldPhase::Held;
+        state.heldselection = 9;
+        state.heldframe = Some(image.frame.clone());
+        let mut held = state.catalog.clone();
+        held.revision = 11;
+        state.heldcatalog = Some(held);
+        assert!(paired(&model, 11));
+        assert!(!paired(&model, 12));
+        model.live_snapshot.as_mut().unwrap().heldselection = 0;
+        assert!(!paired(&model, 11));
+        drop(read);
+        assert!(model.live_draw().is_none());
+        surface::reset_test_releases();
     }
 
     #[test]
@@ -286,5 +360,61 @@ mod tests {
         assert!(draft.active() && draft.next(&model).is_none());
         draft.queue(Edit::Cancel,installed);
         assert_eq!(draft.next(&model).unwrap().delivery,LiveEditDelivery::Cancel);
+    }
+
+    #[test]
+    fn aborting_a_region_respects_policy_publication_and_other_open_previews() {
+        let mut model = crate::view_model::test_support::bootstrapped();
+        let installed = model.settings_snapshot.as_ref().unwrap().settingsstate.workflows.live.policy.clone();
+        let mut region = default_livepolicyregion().unwrap();
+        region.id.value = 8;
+        let insert = LiveRegionEdit { operation: LiveListOperation::Insert, index: installed.regions.len() as u16,
+            destination: 0, value: Some(region) };
+        let gain = Edit::Mutation(Mutation::LiveGainEdit(LiveGainEdit { gain: 2.0 }), LiveEditDelivery::Preview);
+        let mut draft = Draft::default();
+        draft.sync(&model);
+        draft.queue(gain.clone(), &installed);
+        draft.queue(Edit::Apply, &installed);
+        let released = draft.authored.clone().unwrap();
+        draft.sent(Some(1)); draft.settle(1, true);
+        assert_eq!(draft.next(&model).unwrap().delivery, LiveEditDelivery::Apply);
+        draft.sent(Some(2));
+        draft.queue(Edit::FirstRegionPreview(insert.clone()), &installed);
+        draft.queue(Edit::AbortRegion(8), &installed);
+        assert_eq!(draft.authored.as_ref(), Some(&released));
+        // Native Settings may publish the Apply before its correlated reply.
+        let mut snapshot = model.settings_snapshot.clone().unwrap();
+        snapshot.revision += 1;
+        snapshot.livepolicyversion += 1;
+        snapshot.settingsstate.workflows.live.policy = released.clone();
+        model.reduce_event(ApplicationEvent::SettingsSettingsChanged(SettingsChanged { snapshot }));
+        draft.sync(&model);
+        assert!(draft.pending());
+        draft.settle(2, true);
+        draft.sync(&model);
+        assert!(!draft.pending() && !draft.active());
+
+        // Even a previously accepted Preview equal to installed Settings owns
+        // a native draft. Retry preserves its region preview and ordered undo.
+        draft.queue(gain, &released);
+        draft.sent(Some(3)); draft.settle(3, true);
+        assert!(draft.has_open_preview());
+        draft.queue(Edit::FirstRegionPreview(insert.clone()), &released);
+        draft.sent(Some(4)); draft.settle(4, false);
+        draft.queue(Edit::AbortRegion(8), &released);
+        assert_eq!(draft.authored.as_ref(), Some(&released));
+        assert!(draft.next(&model).is_none());
+        draft.queue(Edit::Retry, &released);
+        assert_eq!(draft.next(&model).unwrap().mutation, Mutation::LiveRegionEdit(insert.clone()));
+        draft.sent(Some(5)); draft.settle(5, true);
+        let undo = draft.next(&model).unwrap();
+        assert_eq!(undo.delivery, LiveEditDelivery::Preview);
+        assert_eq!(undo.mutation, Mutation::LiveRegionEdit(LiveRegionEdit {
+            operation: LiveListOperation::Remove, value: None, ..insert
+        }));
+        draft.sent(Some(6)); draft.settle(6, true);
+        assert!(draft.has_open_preview());
+        draft.queue(Edit::Cancel, &released);
+        assert_eq!(draft.next(&model).unwrap().delivery, LiveEditDelivery::Cancel);
     }
 }

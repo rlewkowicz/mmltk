@@ -638,6 +638,38 @@ pub(crate) fn live_surface(
     )
 }
 
+pub(crate) fn live_upscale_surface(
+    model: &ApplicationModel, image: &crate::generated::LiveImageMetadata, transfer: u64,
+) -> crate::presentation_surface::Surface {
+    use crate::generated::{ApplicationSystem, UpscaleImageMetadata};
+    use crate::presentation_surface::metadata::encode_product;
+    let mut frame = image.frame.clone();
+    frame.source.kind = PresentationSourceKind::Upscale;
+    frame.extent = frame.extent.checked_scale(UpscaleImageMetadata::OUTPUT_SCALE).unwrap();
+    frame.content = frame.content.checked_scale(UpscaleImageMetadata::OUTPUT_SCALE).unwrap();
+    let derived = UpscaleImageMetadata {
+        frame: frame.clone(), input: image.frame.clone(), preparedextent: image.frame.extent.clone(),
+        preparedcontent: image.frame.content.clone(), scene: model.annotation.snapshot.as_ref().unwrap().ui.scene.clone(),
+    };
+    product_surface(&frame, encode_product(ApplicationSystem::Upscale, derived),
+        Some(encode_product(ApplicationSystem::Live, image.clone())), transfer)
+}
+
+pub(crate) fn draw_live_image(
+    model: &mut ApplicationModel,
+    image: &crate::generated::LiveImageMetadata,
+    transfer: u64,
+) -> impl Drop + use<> {
+    use crate::presentation_surface as surface;
+    let offered = live_surface(image, transfer);
+    let frame = offered.frame.unwrap();
+    assert!(surface::accept_publication(frame));
+    let read = surface::test_sample_read(frame);
+    model.set_drawable_live(Some(offered));
+    surface::record_workspace_draw(offered, surface::Placement::Contain);
+    read
+}
+
 pub(crate) fn product_surface(
     product: &VisualFrame,
     encoded: crate::generated::SystemSnapshot,

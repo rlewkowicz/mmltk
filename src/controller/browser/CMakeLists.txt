@@ -92,6 +92,7 @@ mmltk_configure_component(
 target_link_libraries(
     mmltk_application_binding_generator
     PRIVATE
+        mmltk::backend::media::declarations
         mmltk::controller::application_systems_projection
         mmltk::frameworks::serialization)
 add_custom_command(

@@ -1,5 +1,6 @@
 #include "src/backend/data/loading/data_loading_options.h"
 #include "src/backend/imaging/image_assist_settings.h"
+#include "src/backend/media/live/live_capture_geometry.h"
 #include "src/backend/media/live/live_detection_policy.h"
 #include "src/backend/models/rfdetr/contract/training_metrics.h"
 #include "src/controller/contracts/application_systems.h"
@@ -428,7 +429,8 @@ public:
   EmitWorkflowSettingsBinding<mmltk::backend::data::DataLoadingOptions>("DataLoadingBinding", "data_loading_binding", DraftAccess::Copy);
   EmitWorkflowSettingsBinding<mmltk::controller::contracts::WorkflowOutputSelection>("WorkflowOutputBinding", "workflow_output_binding", DraftAccess::BorrowOptional);
   EmitCatalogs();
-  EmitTrainingMetricSource();
+  EmitExactMemberProjection<mmltk::backend::models::rfdetr::TrainingMetricSourceRelation>("metric_source");
+  EmitExactMemberProjection<mmltk::backend::media::live::LiveSpatialBindingRelation>("spatial_binding");
   EmitScalarProjection<mmltk::backend::models::rfdetr::TrainingScalars>();
   EmitScalarProjection<mmltk::backend::models::rfdetr::MetricSummary>();
  }
@@ -821,15 +823,20 @@ private:
   emit_rust_field_access(output, path.view(), false);
   return std::move(output).str();
  }
- void EmitTrainingMetricSource() {
-  using Relation = mmltk::backend::models::rfdetr::TrainingMetricSourceRelation;
-  const auto record = rust_type<Relation::source_type>();
-  const auto source = rust_type<Relation::destination_type>();
-  symbols_.Reserve("impl " + record, "metric_source", "canonical training metric source");
-  output_ << "impl " << record << " { pub fn metric_source(&self) -> " << source << " { " << source << " {\n";
+ template <class Relation>
+ void EmitExactMemberProjection(std::string_view method) {
+  using Source = typename Relation::source_type;
+  using Destination = typename Relation::destination_type;
+  const auto record = rust_type<Source>();
+  const auto result = rust_type<Destination>();
+  symbols_.Reserve("impl " + record, std::string(method), NativeSource<Destination>() + " exact member projection");
+  output_ << "impl " << record << " { pub fn " << method << "(&self) -> " << result << " { " << result << " {\n";
   Relation::VisitMembers([&]<class Entry>() {
    static_assert(std::same_as<typename Entry::transform, reflect::ExactMemberTransform>);
-   output_ << RustMemberPath<Relation::destination_type, Entry::destination>() << ": self." << RustMemberPath<Relation::source_type, Entry::source>() << ",\n";
+   using Field = reflect::accessor_value_t<Source, Entry::source>;
+   output_ << RustMemberPath<Destination, Entry::destination>() << ": self." << RustMemberPath<Source, Entry::source>();
+   if constexpr (!std::is_enum_v<Field> && !std::is_arithmetic_v<Field>) output_ << ".clone()";
+   output_ << ",\n";
   });
   output_ << "} } }\n";
  }

@@ -1,12 +1,12 @@
-use super::{Message,Outcome,Command,classes::{Edit,Mutation},regions,samples};
+use super::{Message,Outcome,Command,classes::{Edit,Mutation},regions};
 use crate::fluent_theme::Element;
 use crate::generated::*;
 use crate::view::shared::{image_assist::{self,ClickTool,bounds,choice,scalar},status_text};
-use crate::view_model::ApplicationModel;
+use crate::view_model::{ApplicationModel, LiveDraw};
 use iced::widget::{checkbox,column,container,keyed_column,row,text};
 
 #[derive(Debug,Clone)]
-pub enum Action { Add,Select(u32),Delete,Move(i8),Reset,Enabled(bool),Target(Option<LiveClassKey>),Domain(Option<VisualRegion>),Polarity(AssistPolarity),Strength(f32),Gain(f32),Editor(image_assist::Message),Preview(LiveAssistView),Apply,Cancel,UseSwatch(AnnotationColor) }
+pub enum Action { Add,Select(u32),Delete,Move(i8),Reset,Enabled(bool),Target(Option<LiveClassKey>),Domain(Option<(LiveSpatialBinding, VisualRegion)>),Polarity(AssistPolarity),Strength(f32),Gain(f32),Editor(image_assist::Message),Preview(LiveAssistView),Apply,Cancel,UseSwatch(AnnotationColor) }
 #[derive(Default)]
 pub(super) struct Editor { layer:Option<u32>, tool:ClickTool, pressed:bool, history:std::collections::BTreeMap<u32,LiveAssistLayer>, held:Option<u64>, click:Option<LiveAssistClick>,
     preview:Option<LiveAssistPreview>, sent_preview:Option<LiveAssistPreview>, refused_preview:bool,
@@ -16,6 +16,10 @@ pub(super) enum Result { Edit(Edit), Preview }
 fn layer_edit(op:LiveListOperation,index:usize,destination:usize,value:Option<LiveAssistLayer>)->Edit {
     Edit::Mutation(Mutation::LiveLayerEdit(LiveLayerEdit{operation:op,index:index as u16,destination:destination as u16,value}),LiveEditDelivery::Preview)
 }
+fn applied_view(image: &LiveImageMetadata, state: &LiveSnapshot) -> bool {
+    image.view == state.view && (state.view.preview.view == LiveAssistView::Off || image.previewapplied)
+}
+
 impl Editor {
     fn selected<'a>(&self,p:&'a LiveDetectionPolicy)->Option<(usize,&'a LiveAssistLayer)> {p.layers.iter().enumerate().find(|(_,l)|Some(l.id.value)==self.layer)}
     pub(super) fn disconnect(&mut self) {
@@ -30,7 +34,8 @@ impl Editor {
         let preview = self.preview.as_ref()?;
         let state = model.live_snapshot.as_ref()?;
         if self.held != Some(state.heldselection) || state.assistpending {return None;}
-        let image = samples::held(model)?;
+        let draw = model.live_draw()?;
+        let image = draw.held()?;
         let request = LivePreviewRequest { frame:image.frame.clone(), editrevision:state.policyrevision, preview:preview.clone() };
         self.sent_preview=Some(preview.clone());
         Some(request)
@@ -53,18 +58,18 @@ impl Editor {
     pub(super) fn layer_id(&self) -> Option<u32> { self.layer }
     pub(super) fn captures(&self)->bool {self.tool!=ClickTool::Navigate}
     pub(super) fn sync(&mut self,model:&ApplicationModel) {let hold=model.live_snapshot.as_ref().map(|s|s.heldselection);if hold!=self.held {self.held=hold;self.preview=None;self.sent_preview=None;self.refused_preview=false;self.click=None;self.tool=ClickTool::Navigate;self.pressed=false;self.history.clear();}}
-    pub(super) fn click(&mut self,model:&ApplicationModel,p:&LiveDetectionPolicy,g:crate::presentation_surface::SurfaceGesture)->Option<Outcome> {
+    pub(super) fn click(&mut self,model:&ApplicationModel,p:&LiveDetectionPolicy,draw:&LiveDraw<'_>,g:crate::presentation_surface::SurfaceGesture)->Option<Outcome> {
         if !g.sample.pressed || g.kind==crate::presentation_surface::SurfaceGestureKind::Cancel {self.pressed=false;return None;}
         if g.kind!=crate::presentation_surface::SurfaceGestureKind::Pointer || std::mem::replace(&mut self.pressed,true) {return None;}
-        let s=model.live_snapshot.as_ref()?;let image=samples::held(model)?;
-        if !model.live_edit_dispatch_available() || image.view!=s.view || (s.view.preview.view!=LiveAssistView::Off && !image.previewapplied) || s.assistpending {return None;}
+        let s=model.live_snapshot.as_ref()?;let image=draw.held()?;
+        if !model.live_edit_dispatch_available() || !applied_view(image,s) || s.assistpending {return None;}
         let seed=match self.tool {ClickTool::Pick=>None,ClickTool::Seed(op)=>Some(op),ClickTool::Navigate=>return None};
         let (_,layer)=self.selected(p)?;
         if seed.is_some() && (!layer.recipe.connected ||
             (!layer.recipe.color.enabled && layer.recipe.edge.algorithm==AssistEdgeAlgorithm::Bypass) ||
             layer.recipe.seeds.len()>=constraint_imageassistrecipeseeds().maximum_items as usize){return None;}
         let click=LiveAssistClick{frame:image.frame.clone(),layer:layer.id.clone(),policyversion:model.settings_snapshot.as_ref()?.livepolicyversion,editrevision:s.policyrevision,x:g.sample.content_x as u32,y:g.sample.content_y as u32,seed};
-        Some(Outcome::Command(Command::AssistClick(click,s.heldselection,regions::binding(&image.capture))))
+        Some(Outcome::Command(Command::AssistClick(click,s.heldselection,image.capture.spatial_binding())))
     }
     pub(super) fn update(&mut self,model:&ApplicationModel,p:&LiveDetectionPolicy,owner:Option<u32>,a:Action)->Option<Result> {
         use Action::*;use image_assist::Message as Input;
@@ -96,7 +101,17 @@ impl Editor {
             Delete=>{if self.layer==owner{self.layer=None;self.tool=ClickTool::Navigate;}self.history.remove(&l.id.value);return Some(Result::Edit(layer_edit(LiveListOperation::Remove,i,0,None)));},
             Move(by)=>return Some(Result::Edit(layer_edit(LiveListOperation::Move,i,i.checked_add_signed(isize::from(by))?,None))),
             Reset=>{l=default_liveassistlayer().ok()?;l.id=layer.id.clone();self.history.remove(&l.id.value);},
-            Enabled(v)=>l.enabled=v, Target(t)=>l.target=t, Domain(d)=>{l.binding=d.as_ref().map(|_|samples::drawn(model).map(|img|regions::binding(&img.capture))).flatten().or_else(||(!l.recipe.seeds.is_empty()).then(||layer.binding.clone()).flatten());l.domain=d;},
+            Enabled(v)=>l.enabled=v, Target(t)=>l.target=t, Domain(Some((binding, area))) => {
+                let draw = model.live_draw()?;
+                if draw.native()?.capture.spatial_binding() != binding
+                    || (!l.recipe.seeds.is_empty() && l.binding.as_ref() != Some(&binding)) { return None; }
+                l.binding = Some(binding);
+                l.domain = Some(area);
+            }
+            Domain(None) => {
+                l.domain = None;
+                if l.recipe.seeds.is_empty() { l.binding = None; }
+            }
             Polarity(v)=>l.polarity=v,Strength(v)=>l.strength=v,UseSwatch(v)=>{l.recipe.color.swatch=v;l.recipe.color.enabled=true;},
             Editor(Input::Edit(image_assist::Change::Recipe(change)))=>change.apply(&mut l.recipe),
             Editor(Input::Edit(image_assist::Change::Invert(value)))=>l.inverted=value,
@@ -123,9 +138,9 @@ impl Editor {
         }
         Some(Result::Edit(layer_edit(LiveListOperation::Replace,i,0,Some(l))))
     }
-    pub(super) fn view<'a>(&self,model:&'a ApplicationModel,p:&'a LiveDetectionPolicy,pending:bool,dirty:bool)->Element<'a,Message> {
+    pub(super) fn view<'a>(&self,model:&'a ApplicationModel,p:&'a LiveDetectionPolicy,pending:bool,dirty:bool,draw:Option<&LiveDraw<'_>>)->Element<'a,Message> {
         let Some(s)=&model.live_snapshot else{return status_text("Waiting for Live").into()};
-        let held=samples::held(model);let paired=held.as_ref().is_some_and(|img|img.view==s.view && (s.view.preview.view==LiveAssistView::Off || img.previewapplied));
+        let held=draw.and_then(LiveDraw::held);let paired=held.is_some_and(|image| applied_view(image, s));
         let selected_layer=self.layer;
         let dispatch=move |action| match (selected_layer, &action) {
             (_,Action::Add|Action::Select(_)|Action::Gain(_)|Action::Apply|Action::Cancel|Action::Preview(LiveAssistView::Off)) | (None,_) => Message::Assist(action),
@@ -138,7 +153,18 @@ impl Editor {
             let mut scopes=row![select(format!("{id}.all"),"All classes".into(),l.target.is_none(),Some(Action::Target(None)))].spacing(4);
             for key in model.live_catalog_rows.iter().filter_map(|r|r.key.as_ref()) {scopes=scopes.push(select(format!("{id}.class.{}.{}",key.catalog,key.name.value),key.name.value.clone(),l.target.as_ref()==Some(key),Some(Action::Target(Some(key.clone())))));}
             let mut domain=row![select(format!("{id}.whole"),"Whole image".into(),l.domain.is_none(),Some(Action::Domain(None)))].spacing(4);
-            if let Some(img)=samples::drawn(model) {let b=regions::binding(&img.capture); for r in p.regions.iter().filter(|r| r.binding==b) { domain=domain.push(select(format!("{id}.domain.{}",r.id.value),format!("Region {}",r.id.value),l.domain.as_ref()==Some(&r.area),Some(Action::Domain(Some(r.area.clone()))))); }}
+            if let Some(image) = draw.and_then(LiveDraw::native) {
+                let binding = image.capture.spatial_binding();
+                for region in p.regions.iter().filter(|region| region.binding == binding) {
+                    let same_binding = l.binding.as_ref() == Some(&region.binding);
+                    let action = (l.recipe.seeds.is_empty() || same_binding)
+                        .then(|| Action::Domain(Some((region.binding.clone(), region.area.clone()))));
+                    domain = domain.push(select(
+                        format!("{id}.domain.{}", region.id.value), format!("Region {}", region.id.value),
+                        same_binding && l.domain.as_ref() == Some(&region.area), action,
+                    ));
+                }
+            }
             let mut polarity=row![].spacing(4);for &v in ASSIST_POLARITY_VALUES {polarity=polarity.push(select(format!("{id}.{v:?}"),format!("{v:?}"),l.polarity==v,Some(Action::Polarity(v))));}
             fields=fields.push(container(checkbox(l.enabled).label("Enable layer").on_toggle(move |v|Message::AssistLayer(id,Action::Enabled(v)))).id(format!("{prefix}.enabled")))
                 .push(row![select(format!("{id}.up"),"Move up".into(),false,(i>0).then_some(Action::Move(-1))),select(format!("{id}.down"),"Move down".into(),false,(i+1<p.layers.len()).then_some(Action::Move(1))),select(format!("{id}.reset"),"Reset layer".into(),false,Some(Action::Reset)),select(format!("{id}.delete"),"Delete".into(),false,Some(Action::Delete))].spacing(4).wrap())

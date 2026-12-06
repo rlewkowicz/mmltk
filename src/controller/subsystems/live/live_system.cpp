@@ -1621,7 +1621,7 @@ LiveSnapshot LiveSystem::AssistClick(LiveAssistClick click) {
  if (impl_->state_.assist_pending) throw contracts::BusyError("Live assist click pending");
  const auto epoch = impl_->selection_epoch_;
  const auto& capture = impl_->held_->metadata.capture;
- const live::LiveSpatialBinding binding{capture.source,capture.identity,capture.source_extent,capture.sampled};
+ const auto binding = spatial_binding(capture);
  if (click.x >= click.frame.extent.width || click.y >= click.frame.extent.height || (found->binding && !found->binding->matches(binding)))
   throw contracts::InvalidIntentError("Live assist click is outside its bound crop");
  auto pixels = impl_->held_->pixels;
@@ -1728,7 +1728,7 @@ VisualTrainingDocumentRead LiveSystem::BorrowHeldTrainingDocument(const VisualFr
    VisualTrainingSource facts{
     .document = read.sample_->document->facts(), .frame = completion->frame(), .model = completion->generation(), .hold = impl_->state_.held_selection,
     .policy_revision = selection->policy->revision, .settings_version = selection->request->settings_version, .edit_revision = selection->request->edit_revision,
-    .capture = {capture.source, capture.identity, capture.source_extent, capture.sampled}, .original = SavedIdentity(read),
+    .capture = spatial_binding(capture), .original = SavedIdentity(read),
     .artifact = completion->catalog().artifact ? completion->catalog().artifact->path.string() : std::string{},
     .destination = impl_->review_destination_, .bin = geometry.bin_extent ? geometry.source.compiled_source : std::string{}, .size = geometry.size,
     .target = geometry.size == live::LiveSaveSize::Capture ? VisualExtent{capture.sampled.width, capture.sampled.height} : geometry.extent, .resize = geometry.resize,

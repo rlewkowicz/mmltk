@@ -446,7 +446,7 @@ impl App {
             .map_or(self.workspace.active(), |suspended| suspended.route);
         if prior != feature {
             if prior == FeatureId::Live {
-                self.cancel_live_crop();
+                self.leave_live_workspace();
             }
             self.abandon_viewer();
             self.presentation.retire_frame();
@@ -549,7 +549,7 @@ impl App {
         self.status.close();
         self.status.focus = None;
         if self.workspace.active() == FeatureId::Live {
-            self.cancel_live_crop();
+            self.leave_live_workspace();
         }
         self.abandon_viewer();
         self.presentation.retire_frame();
@@ -684,12 +684,14 @@ impl App {
                 .surface()
                 .filter(|_| self.workspace.active() == FeatureId::Live),
         );
-        if self.workspace.active() == FeatureId::Live
-            && (self.model.requested_upscale.is_some()
-                || self.model.foreground_visual() != Some(PresentationSourceKind::Live))
-            && self.model.live_picker_workspace()
-        {
-            self.abandon_viewer();
+        if self.workspace.active() == FeatureId::Live && self.model.live_picker_workspace() {
+            if self.workspace.live_editor().finish_spatial_input(&self.model).is_some() {
+                self.drain_live_policy();
+            }
+            if self.model.requested_upscale.is_some()
+                || self.model.foreground_visual() != Some(PresentationSourceKind::Live) {
+                self.abandon_viewer();
+            }
         }
         self.model
             .set_gallery_presentation(self.presentation.gallery_presentation());

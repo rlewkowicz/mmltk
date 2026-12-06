@@ -672,10 +672,11 @@ impl ApplicationModel {
     }
 
     pub fn upscale_start_available(&self) -> bool {
-        self.connection == ConnectionState::Connected
-            && self
-                .viewer_base_source()
-                .is_some_and(|(source, _)| Self::valid_visual_source(source).is_some())
+        self.upscale_available_for(self.viewer_base_source().map(|(source, _)| source))
+    }
+
+    pub(crate) fn upscale_available_for(&self, source: Option<&VisualFrame>) -> bool {
+        self.connection == ConnectionState::Connected && source.and_then(Self::valid_visual_source).is_some()
     }
 
     pub fn annotation_save_available(&self) -> bool {

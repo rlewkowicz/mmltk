@@ -19,12 +19,12 @@ fn label_bounds(
     }
 }
 
-fn cell_bounds(geometry: PlacementGeometry, region: [u32; 4], cell: [u32; 4]) -> Rectangle {
+fn viewport_bounds(geometry: PlacementGeometry, region: [u32; 4], area: [f32; 4]) -> Rectangle {
     Rectangle {
-        x: geometry.x + (cell[0] as f32 - region[0] as f32) * geometry.width / region[2] as f32,
-        y: geometry.y + (cell[1] as f32 - region[1] as f32) * geometry.height / region[3] as f32,
-        width: cell[2] as f32 * geometry.width / region[2] as f32,
-        height: cell[3] as f32 * geometry.height / region[3] as f32,
+        x: geometry.x + (area[0] - region[0] as f32) * geometry.width / region[2] as f32,
+        y: geometry.y + (area[1] - region[1] as f32) * geometry.height / region[3] as f32,
+        width: area[2] * geometry.width / region[2] as f32,
+        height: area[3] * geometry.height / region[3] as f32,
     }
 }
 
@@ -214,6 +214,22 @@ impl PredictionContent {
             ObjectMetadata::Prediction(_) => None,
         }
     }
+    fn input_region_bounds(
+        &self,
+        geometry: PlacementGeometry,
+        viewport: [u32; 4],
+        area: &crate::generated::VisualRegion,
+    ) -> Rectangle {
+        let input = &self.input_frame().extent;
+        let product = &self.frame().extent;
+        let scale_x = product.width as f32 / input.width as f32;
+        let scale_y = product.height as f32 / input.height as f32;
+        viewport_bounds(geometry, viewport, [
+            area.x as f32 * scale_x, area.y as f32 * scale_y,
+            area.width as f32 * scale_x, area.height as f32 * scale_y,
+        ])
+    }
+
     fn live_caption_clip(
         &self,
         live: &crate::generated::LiveImageMetadata,
@@ -228,17 +244,8 @@ impl PredictionContent {
             height: bounds.height.max(glyphs.height),
             ..bounds
         }.intersection(&clip)?;
-        let scale_x = self.frame().extent.width as f32 / live.frame.extent.width as f32;
-        let scale_y = self.frame().extent.height as f32 / live.frame.extent.height as f32;
         for area in &live.background {
-            let x = area.x as f32 * scale_x - region[0] as f32;
-            let y = area.y as f32 * scale_y - region[1] as f32;
-            let excluded = Rectangle {
-                x: geometry.x + x * geometry.width / region[2] as f32,
-                y: geometry.y + y * geometry.height / region[3] as f32,
-                width: area.width as f32 * scale_x * geometry.width / region[2] as f32,
-                height: area.height as f32 * scale_y * geometry.height / region[3] as f32,
-            };
+            let excluded = self.input_region_bounds(geometry, region, area);
             if footprint.intersects(&excluded) {
                 return None;
             }
@@ -388,7 +395,11 @@ pub(crate) enum Source {
     Gallery(std::sync::Arc<GalleryContent>, bool),
     Detail(super::DetailContent, bool),
     Prediction(std::sync::Arc<PredictionContent>),
-    LiveRegions(std::sync::Arc<PredictionContent>,Vec<([u32;4],bool,bool)>),
+    LiveRegions {
+        content: std::sync::Arc<PredictionContent>,
+        rectangles: Vec<(crate::generated::VisualRegion, bool, bool)>,
+        continue_drag: Option<bool>,
+    },
     Validation(std::sync::Arc<ValidationContent>, bool, bool),
     Hidden,
 }
@@ -396,7 +407,7 @@ pub(crate) enum Source {
 impl Source {
     fn caption_layers(&self) -> [Self; 2] {
         match self {
-            Self::LiveRegions(content,_)=>[Self::Prediction(content.clone()),Self::Hidden],
+            Self::LiveRegions { content, .. }=>[Self::Prediction(content.clone()),Self::Hidden],
             Self::Validation(content, gt, det) => [
                 if *gt && content.metadata.overlays.groundtruthlayer {
                     Self::Validation(content.clone(), true, false)
@@ -592,6 +603,10 @@ impl<Message> Widget<Message, Theme, iced::Renderer> for Labelled<'_, Message> {
         shell: &mut Shell<'_, Message>,
         viewport: &Rectangle,
     ) {
+        if let Source::LiveRegions { continue_drag: Some(compatible), .. } = &self.source {
+            let state = tree.children[0].state.downcast_mut::<WorkspaceViewport>();
+            state.viewport.rebind_pointer(self.surface, *compatible);
+        }
         self.child.as_widget_mut().update(
             &mut tree.children[0],
             event,
@@ -713,16 +728,16 @@ impl<Message> Labelled<'_, Message> {
             let extent = placement.logical_extent(self.surface.content_extent());
             region = [0, 0, extent.0, extent.1];
         }
-        if let Source::LiveRegions(_,rectangles)=&self.source {
+        if let Source::LiveRegions { content, rectangles, .. } = &self.source {
             renderer.with_layer(clip,|renderer| for (rect,selected,enabled) in rectangles {
-                let bounds=cell_bounds(geometry,region,*rect);
+                let bounds = content.input_region_bounds(geometry, region, rect);
                 let color=if *selected {Color::WHITE} else if *enabled {Color::from_rgb8(60,190,225)} else {Color::from_rgb8(130,130,130)};
                 renderer.fill_quad(renderer::Quad { bounds, border: iced::Border {color, width:if *selected {2.0} else {1.0}, ..Default::default()}, ..Default::default()}, Color::TRANSPARENT);
                 if *selected {
-                    let source = Rectangle { x:0.0, y:0.0, width:rect[2] as f32, height:rect[3] as f32 };
+                    let source = Rectangle { x:0.0, y:0.0, width:rect.width as f32, height:rect.height as f32 };
                     let scale_x = bounds.width/source.width;
                     let scale_y = bounds.height/source.height;
-                    for h in crate::view::live::handle_rectangles(source) {
+                    for h in super::geometry::handle_rectangles(source) {
                         let mark = Rectangle { x:bounds.x+h.x*scale_x,y:bounds.y+h.y*scale_y,width:h.width*scale_x,height:h.height*scale_y };
                         renderer.fill_quad(renderer::Quad { bounds:mark, ..Default::default() }, color);
                     }
@@ -742,7 +757,7 @@ impl<Message> Labelled<'_, Message> {
                     |category, bounds, _name, _color, catalog_count, overlay, cached| {
                         let rect = label_bounds(geometry, region, bounds, cached.width);
                         let Some(label_clip) = cached.cell.map_or(Some(clip), |cell| {
-                            cell_bounds(geometry, region, cell).intersection(&clip)
+                            viewport_bounds(geometry, region, cell.map(|v| v as f32)).intersection(&clip)
                         }) else {
                             return;
                         };
@@ -828,11 +843,32 @@ mod tests {
         let mut metadata = live_image(&screen_editing(), 1, false);
         metadata.background.push(crate::generated::VisualRegion { x: 30, y: 10, width: 4, height: 4 });
         let metadata = std::sync::Arc::new(metadata);
-        let content = PredictionContent::from_live(metadata.clone());
+        let original = PredictionContent::from_live(metadata.clone());
+        let frame = &metadata.frame;
+        let mut enlarged = frame.clone();
+        let factor = crate::generated::UpscaleImageMetadata::OUTPUT_SCALE;
+        enlarged.source.kind = crate::generated::PresentationSourceKind::Upscale;
+        enlarged.extent = frame.extent.checked_scale(factor).unwrap();
+        enlarged.content = frame.content.checked_scale(factor).unwrap();
+        let derived = PredictionContent::from_live(metadata.clone()).with_upscale(std::sync::Arc::new(
+            crate::generated::UpscaleImageMetadata {
+                input: frame.clone(), preparedextent: frame.extent.clone(), preparedcontent: frame.content.clone(),
+                frame: enlarged, scene: crate::view_model::test_support::bootstrapped().annotation.snapshot.unwrap().ui.scene,
+            }
+        ));
         let canvas = Rectangle { x: 0.0, y: 0.0, width: 100.0, height: 100.0 };
         let label = Rectangle { x: 0.0, y: 4.0, width: 22.0, height: 19.0 };
-        assert!(content.live_caption_clip(&metadata, Size::new(36.0, 19.0), label, canvas, canvas, [0,0,100,100]).is_none());
-        assert!(content.live_caption_clip(&metadata, Size::new(10.0, 19.0), label, canvas, canvas, [0,0,100,100]).is_some());
+        for (content, scale) in [(original, 1), (derived, factor)] {
+            let viewport = [0, 0, 100 * scale, 100 * scale];
+            let region = &metadata.background[0];
+            assert_eq!(content.input_region_bounds(canvas, viewport, region),
+                Rectangle { x: 30.0, y: 10.0, width: 4.0, height: 4.0 });
+            assert!(content.live_caption_clip(&metadata, Size::new(36.0, 19.0), label, canvas, canvas, viewport).is_none());
+            assert!(content.live_caption_clip(&metadata, Size::new(10.0, 19.0), label, canvas, canvas, viewport).is_some());
+            let cropped = [10 * scale, 5 * scale, 50 * scale, 50 * scale];
+            assert_eq!(content.input_region_bounds(canvas, cropped, region),
+                Rectangle { x: 40.0, y: 10.0, width: 8.0, height: 8.0 });
+        }
     }
 
     #[test]

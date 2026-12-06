@@ -147,8 +147,8 @@ impl App {
         match action {
             ReviewAction::Refine(request) => {
                 let source = &request.source;
-                if self.model.live_snapshot.as_ref().is_none_or(|live| live.heldframe.as_ref() != Some(source) || live.heldselection != request.hold)
-                    || self.model.viewer_annotation_request(FeatureId::Live).as_ref().map(|request| &request.source) != Some(source)
+                if self.model.live_snapshot.as_ref().is_none_or(|live| live.heldselection != request.hold)
+                    || self.model.live_draw().as_ref().and_then(|draw| draw.held()).is_none_or(|image| &image.frame != source)
                 {
                     self.model.report_admission_error(ApplicationIntentEndpoint::AnnotationRefine,
                         UiError::presentation("Refine requires the drawn held frame."));

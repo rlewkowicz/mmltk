@@ -94,7 +94,7 @@ void LiveDecisionWorker::Evaluate(LiveAnalyzedInput& input, std::shared_ptr<cons
  const auto regions = input.completion->candidates()->regions();
  const auto& source = *input.source();
  const auto& geometry = source.capture;
- const LiveSpatialBinding binding{geometry.source,geometry.identity,geometry.source_extent,geometry.sampled};
+ const auto binding = spatial_binding(geometry);
  auto compiled=input.origin()->policies->Resolve(policy,catalog,binding);
  auto decision = std::make_shared<LiveFrameDecisions>(LiveFrameDecisions{source.frame,input.generation(),compiled,input.completion->candidates()});
  decision->request=std::move(policy);

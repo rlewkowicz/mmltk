@@ -235,8 +235,10 @@ impl Component {
             workspace,
             crate::view::image_viewer::product_actions(
                 crate::generated::FeatureId::Predict,
-                model,
-                model.annotation_import_available(),
+                model.annotation_import_available() && model.viewer_annotation_request(crate::generated::FeatureId::Predict).is_some(),
+                model.displayed_upscale_kernel(),
+                model.requested_upscale.as_ref().map(|request| request.kernel),
+                model.upscale_start_available(),
             )
             .map(Message::Product)
         ]

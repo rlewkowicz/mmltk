@@ -1371,12 +1371,14 @@ fn live_layer_fixture(hue: f32) -> Result<Vec<u8>, Box<dyn std::error::Error>> {
     let mut layer = default_liveassistlayer()?;
     layer.id.value = 17;
     layer.target = Some(LiveClassKey { catalog: 8, name: ClassName { value: "red".into() } });
-    layer.binding = Some(LiveSpatialBinding {
+    let capture = LiveFrameGeometry {
+        preview: false,
         source: LiveSource::Screen,
-        geometry: LiveGeometryIdentity { session: 9, generation: 3 },
+        identity: LiveGeometryIdentity { session: 9, generation: 3 },
         sourceextent: VisualExtent { width: 400, height: 300 },
         sampled: VisualRegion { x: 25, y: 60, width: 120, height: 90 },
-    });
+    };
+    layer.binding = Some(capture.spatial_binding());
     let mut recipe = default_imageassistrecipe()?;
     recipe.color.enabled = true;
     recipe.color.swatch.hue = hue;

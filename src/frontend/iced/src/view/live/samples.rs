@@ -3,7 +3,7 @@ use crate::fluent_theme::Element;
 use crate::generated::*;
 use crate::view::settings::{EditCadence, SettingsModel};
 use crate::view::shared::{image_assist::choice, status_text};
-use crate::view_model::ApplicationModel;
+use crate::view_model::{ApplicationModel, LiveDraw};
 use iced::widget::{column, container, row, text};
 
 #[derive(Debug, Clone)]
@@ -33,30 +33,19 @@ fn dimension(label:&'static str,value:u32,fact:SettingsLeafConstraint, available
         .on_input_maybe(available.then_some(input))].into()
 }
 
-pub(super) fn drawn(model:&ApplicationModel) -> Option<std::sync::Arc<LiveImageMetadata>> {
-    let (_,product,image)=crate::presentation_surface::drawn_live()?;
-    let source=model.viewer_annotation_request(FeatureId::Live)?.source;
-    (product==source && image.frame==source).then_some(image)
-}
-pub(super) fn held(model:&ApplicationModel) -> Option<std::sync::Arc<LiveImageMetadata>> {
-    let state=model.live_snapshot.as_ref()?;
-    let image=drawn(model)?;
-    (state.hold==LiveHoldPhase::Held && state.heldframe.as_ref()==Some(&image.frame) && image.analyzed && image.frame==state.frame && state.heldselection!=0).then_some(image)
-}
-
-pub(super) fn retention(model: &ApplicationModel) -> Element<'_, Message> {
+pub(super) fn retention<'a>(model: &'a ApplicationModel, draw: Option<&LiveDraw<'_>>) -> Element<'a, Message> {
     let Some(state) = &model.live_snapshot else { return column![].into() };
-    let drawn = drawn(model);
-    let held = held(model);
+    let drawn = draw.and_then(LiveDraw::native);
+    let held = draw.and_then(LiveDraw::held);
     let following = state.hold == LiveHoldPhase::Following;
     let available = model.live_edit_dispatch_available();
     let hold = available && following && state.running && !state.cancellationrequested
         && state.capture.mode == LiveCaptureMode::Processing && state.admittedmodel.is_some();
     let destination=model.settings_snapshot.as_ref().is_some_and(|s|!s.settingsstate.workflows.live.samples.destination.is_empty());
-    let keep = held.as_ref().filter(|_| available && destination && state.heldcatalog.as_ref().is_some_and(|catalog| catalog.revision!=0 && catalog.saveerror.is_empty()) && state.savegeometry.phase == LiveSaveGeometryPhase::Ready
+    let keep = held.filter(|_| available && destination && state.heldcatalog.as_ref().is_some_and(|catalog| catalog.revision!=0 && catalog.saveerror.is_empty()) && state.savegeometry.phase == LiveSaveGeometryPhase::Ready
         && matches!(state.collection.phase, LiveCollectionPhase::Idle | LiveCollectionPhase::Collecting));
     let review = model.annotation.snapshot.as_ref().filter(|a| !a.busy && !model.has_pending(ApplicationIntentEndpoint::AnnotationRefine));
-    let refine = held.as_ref().zip(review).map(|(image, annotation)| Message::Refine(AnnotationRefineRequest {
+    let refine = held.zip(review).map(|(image, annotation)| Message::Refine(AnnotationRefineRequest {
         source:image.frame.clone(), epoch:annotation.inputdocumentepoch, hold:state.heldselection,
     }));
     let button = |id:&str, label:&str, action| choice(format!("live.sample.{id}"),label,false,action);

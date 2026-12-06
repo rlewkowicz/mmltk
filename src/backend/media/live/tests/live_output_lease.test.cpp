@@ -1032,6 +1032,15 @@ TEST_CASE("Live decides against full proposals, class meaning and signed evidenc
  auto classes = std::make_shared<const ClassCatalog>(std::vector<std::string>{"one","two"});
  const auto key = LiveCompiledPolicy::Key(*classes, 0);
  const LiveSpatialBinding binding{LiveSource::Screen, {1,2}, {96,64}, {10,10,50,30}};
+ LiveFrameGeometry capture{LiveSource::Screen, {1,2}, {96,64}, {10,10,50,30}};
+ CHECK(spatial_binding(capture) == binding);
+ capture.preview = true;
+ CHECK(spatial_binding(capture) == binding);
+ ++capture.sampled.x;
+ CHECK_FALSE(binding.matches(spatial_binding(capture)));
+ --capture.sampled.x;
+ ++capture.identity.session;
+ CHECK_FALSE(binding.matches(spatial_binding(capture)));
  auto policy = std::make_shared<LivePolicyRead>();
  policy->inherited_confidence = .25F;
  policy->policy.classes.push_back({key,.5F});
@@ -1309,7 +1318,7 @@ TEST_CASE("A retained Live frame keeps class evidence through preview and recipe
  REQUIRE(initial);
  REQUIRE(initial->candidates.size() == categories.size());
  const auto& geometry = completion->capture();
- const LiveSpatialBinding binding{geometry.source, geometry.identity, geometry.source_extent, geometry.sampled};
+ const auto binding = spatial_binding(geometry);
  auto policy = std::make_shared<LivePolicyRead>();
  const auto first = LiveCompiledPolicy::Key(*completion->catalog().catalog, 0);
  const auto second = LiveCompiledPolicy::Key(*completion->catalog().catalog, 1);
@@ -2752,7 +2761,7 @@ TEST_CASE("Live media leases keep capture clean beside masks boxes and manual al
   CHECK(semantic[(4 * 32 + 3) * 4 + 3] == 255);
   CHECK(semantic[(4 * 32 + 4) * 4 + 3] == 115);
   const auto& geometry = held.view().capture;
-  const LiveSpatialBinding binding{geometry.source,geometry.identity,geometry.source_extent,geometry.sampled};
+  const auto binding = spatial_binding(geometry);
   auto policy = std::make_shared<LivePolicyRead>();
   policy->policy.regions.push_back({{1},LiveRuleKind::Background,true,{},binding,{geometry.sampled.x+3,geometry.sampled.y+3,12,12}});
   LiveAssistLayer invalid{.id={1}};

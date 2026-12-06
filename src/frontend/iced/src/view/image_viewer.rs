@@ -147,8 +147,10 @@ pub enum ProductAction {
 }
 pub fn product_actions<'a>(
     page: crate::generated::FeatureId,
-    model: &crate::view_model::ApplicationModel,
     annotation_available: bool,
+    active: Option<crate::generated::UpscaleKernel>,
+    requested: Option<crate::generated::UpscaleKernel>,
+    upscale_available: bool,
 ) -> Element<'a, ProductAction> {
     let (annotate, upscale) = match page {
         crate::generated::FeatureId::Live => (
@@ -168,26 +170,22 @@ pub fn product_actions<'a>(
             ],
         ),
     };
-    let pending = model
-        .requested_upscale
-        .as_ref()
-        .map(|request| request.kernel)
-        .filter(|kernel| Some(*kernel) != model.displayed_upscale_kernel());
+    let pending = requested.filter(|kernel| Some(*kernel) != active);
     column![
         row![
             text("Upscale"),
             upscale_controls(
                 upscale,
-                model.displayed_upscale_kernel(),
+                active,
                 pending,
-                model.upscale_start_available(),
+                upscale_available,
                 ProductAction::Upscale
             )
         ]
         .spacing(7),
         container(
             button("Open in Annotation").on_press_maybe(
-                (annotation_available && model.viewer_annotation_request(page).is_some())
+                annotation_available
                     .then_some(ProductAction::Annotate)
             )
         )

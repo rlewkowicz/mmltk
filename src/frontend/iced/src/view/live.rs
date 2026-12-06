@@ -6,7 +6,6 @@ mod samples;
 mod performance;
 pub(crate) mod video_devices;
 pub use crop_editor::Edit as CropEdit;
-pub(crate) use crop_editor::handle_rectangles;
 
 use crate::fluent_theme::Element;
 use crate::generated::{ApplicationIntentEndpoint, LiveCaptureMode, LiveSource};
@@ -16,7 +15,7 @@ use crate::generated::{
 use crate::presentation_surface::{self, Surface};
 use crate::view::shared::status_text;
 use crate::view::workflow::overlay_controls;
-use crate::view_model::ApplicationModel;
+use crate::view_model::{ApplicationModel, LiveDraw};
 use iced::widget::{button, column, container, row};
 
 pub(crate) const VIDEO_DEVICE_ID: &str = "live.source.video_device";
@@ -89,7 +88,12 @@ pub enum Command {
 #[derive(Debug, Clone)]
 pub enum Message {
     Panel(Panel), Policy(classes::Edit), Region(regions::Action), Assist(assist::Action), AssistLayer(u32,assist::Action), SampleEdit(samples::Edit), Command(Command), Dialog(u64),
-    ImageGesture(crate::generated::LiveSpatialBinding,crate::generated::VisualFrame,crate::presentation_surface::SurfaceGesture),
+    ImageGesture {
+        panel: Panel,
+        mapping: Option<(crate::generated::LiveSpatialBinding, crate::generated::VisualFrame)>,
+        begin: bool,
+        gesture: presentation_surface::SurfaceGesture,
+    },
     Refine(crate::generated::AnnotationRefineRequest),
     Product(crate::view::image_viewer::ProductAction),
     Model(crate::view::workflow::model_card::Message),
@@ -175,6 +179,7 @@ impl Component {
     pub(crate) fn policy_reply(&mut self,id:u64,ok:bool){self.policy.settle(id,ok);}
     pub(crate) fn sync_policy(&mut self,model:&ApplicationModel){
         let Some(live)=model.settings_snapshot.as_ref().map(|s|&s.settingsstate.workflows.live) else{return};
+        if model.live_picker_workspace() { self.finish_spatial_input(model); }
         if let Some(id)=self.policy.sync(model)
             && let Some(layer)=self.policy.policy(live).layers.iter().find(|l|l.id.value==id) {
             self.assist.accepted_seed(layer);
@@ -213,13 +218,26 @@ impl Component {
             }
         }
     }
+    pub(crate) fn finish_spatial_input(&mut self, model: &ApplicationModel) -> Option<Outcome> {
+        self.assist.end_pointer();
+        let edit = self.regions.cancel_stroke()?;
+        let live = &model.settings_snapshot.as_ref()?.settingsstate.workflows.live;
+        self.policy.queue(edit, &live.policy);
+        Some(Outcome::PolicyQueued)
+    }
+
     pub(crate) fn admit_click(&mut self,id:u64,request:crate::generated::LiveAssistClick,hold:u64,binding:crate::generated::LiveSpatialBinding){
         self.assist_dirty|=request.seed.is_some();
         self.assist.admitted_click(request.clone());
         self.policy.admit_click(id,request,hold,binding);
     }
     pub(crate) fn click_reply(&mut self,id:u64,admission:Option<u64>){self.policy.click_reply(id,admission);}
-    pub(crate) fn disconnect_policy(&mut self){self.policy.reconnect();self.assist.disconnect();self.deferred_assist.clear();}
+    pub(crate) fn disconnect_policy(&mut self){
+        let _ = self.regions.cancel_stroke();
+        self.policy.reconnect();
+        self.assist.disconnect();
+        self.deferred_assist.clear();
+    }
     pub(crate) fn next_preview(&mut self,model:&ApplicationModel)->Option<crate::generated::LivePreviewRequest> {
         if self.policy.pending() {return None;}
         self.assist.next_preview(model)
@@ -562,6 +580,8 @@ impl Component {
         let picker =
             preview.and_then(|(surface, capture)| Some((surface, capture, self.editor.as_ref()?)));
         let picker_workspace = model.live_picker_workspace();
+        let draw = model.live_draw();
+        let native_binding = draw.as_ref().and_then(LiveDraw::native).map(|image| image.capture.spatial_binding());
         let workspace = if picker_workspace {
             let aspect = settings.draft.as_ref().map_or(
                 crate::generated::WorkspaceAspectRatio::Widescreen,
@@ -602,23 +622,53 @@ impl Component {
                 .style(crate::fluent_theme::container_workspace)
                 .into()
         } else {
-            let editor_on = (self.panel==Panel::Regions && !self.assist_dirty) || self.panel==Panel::Assist && self.assist.captures();
-            let bound=paired.as_ref().and_then(|(_,objects)|objects.live_metadata()).filter(|image|!image.capture.preview).map(|image|(regions::binding(&image.capture),image.frame.clone()));
-            let labels=paired.map_or(presentation_surface::labels::Source::Hidden,|(_,objects)|{
-                if self.panel==Panel::Regions && let Some((binding,_))=&bound && let Some(live)=draft {
-                    let policy=self.policy.policy(live);
-                    let selected=self.regions.selected(policy).map(|(_,r)|r.id.value);
-                    let rectangles=policy.regions.iter().filter(|r|r.binding==*binding).map(|r|([r.area.x-binding.sampled.x,r.area.y-binding.sampled.y,r.area.width,r.area.height],Some(r.id.value)==selected,r.enabled)).collect();
-                    return presentation_surface::labels::Source::LiveRegions(objects,rectangles);
+            let editor_on = (self.panel == Panel::Regions && !self.assist_dirty)
+                || (self.panel == Panel::Assist && self.assist.captures());
+            let mut gesture_source = None;
+            let stroke_binding = self.regions.stroke_binding();
+            let panel = self.panel;
+            let labels = paired.map_or(presentation_surface::labels::Source::Hidden, |(_, objects)| {
+                if let Some(image) = objects.live_metadata().filter(|image| !image.capture.preview) {
+                    let binding = image.capture.spatial_binding();
+                    if editor_on && objects.frame() == &image.frame && native_binding.as_ref() == Some(&binding) {
+                        gesture_source = Some((binding.clone(), image.frame.clone()));
+                    }
+                    if self.panel == Panel::Regions && let Some(live) = draft {
+                        let policy = self.policy.policy(live);
+                        let selected = self.regions.selected(policy).map(|(_, r)| r.id.value);
+                        let rectangles = policy.regions.iter().filter(|r| r.binding == binding).map(|r| {
+                            let local = crate::generated::VisualRegion {
+                                x: r.area.x - binding.sampled.x,
+                                y: r.area.y - binding.sampled.y,
+                                ..r.area.clone()
+                            };
+                            (local, Some(r.id.value) == selected, r.enabled)
+                        }).collect();
+                        let continue_drag = stroke_binding.map(|original| {
+                            gesture_source.as_ref().is_some_and(|(current, _)| current == original)
+                        });
+                        return presentation_surface::labels::Source::LiveRegions { content: objects, rectangles, continue_drag };
+                    }
                 }
                 presentation_surface::labels::Source::Prediction(objects)
             });
-            let aspect=settings.draft.as_ref().map_or(crate::generated::WorkspaceAspectRatio::Widescreen,|s|s.ui.workspaceaspectratio);
-            crate::view::workspace::view(surface,labels,aspect,settings_edit_available,crate::view::workflow::Composition::new(crate::generated::FeatureId::Live,width).center_width(),
-                if editor_on { self.input.clone() } else { self.input.for_source(crate::generated::PresentationSourceKind::Live,0,None) },crate::workspace_fps::enabled(settings)).map(move|m|{
-                    if editor_on && let crate::view::workspace::Message::Gesture(g)=&m && let Some((binding,frame))=&bound { return Message::ImageGesture(binding.clone(),frame.clone(),*g); }
-                    Message::Workspace(m)
-                })
+            crate::view::workflow::workspace(
+                surface, labels, settings, settings_edit_available, crate::generated::FeatureId::Live, width,
+                move |message| {
+                    use crate::view::workspace::Message as Workspace;
+                    let (begin, gesture) = match &message {
+                        Workspace::PointerPressed(gesture) => (true, *gesture),
+                        Workspace::Gesture(gesture) => (false, *gesture),
+                        _ => return Message::Workspace(message),
+                    };
+                    let terminal = !gesture.sample.pressed && gesture.kind != presentation_surface::SurfaceGestureKind::Viewport;
+                    if editor_on || (terminal && matches!(panel, Panel::Regions | Panel::Assist)) {
+                        return Message::ImageGesture { panel, mapping: gesture_source.clone(), begin, gesture };
+                    }
+                    Message::Workspace(message)
+                },
+                if editor_on { self.input.clone() } else { self.input.for_source(crate::generated::PresentationSourceKind::Live, 0, None) },
+            )
         };
         let image = workspace;
         let mut workspace = column![].spacing(8);
@@ -663,20 +713,25 @@ impl Component {
         if !picker_workspace {
             let actions = crate::view::image_viewer::product_actions(
                 crate::generated::FeatureId::Live,
-                model,
-                model.annotation_import_available() && !settings.has_local_edits(),
+                model.annotation_import_available() && !settings.has_local_edits() && draw.is_some(),
+                draw.as_ref().and_then(|d| {
+                    let (source, document) = d.base_source();
+                    model.upscale_kernel_for_draw(source, document, d.surface)
+                }),
+                model.requested_upscale.as_ref().map(|request| request.kernel),
+                model.upscale_available_for(draw.as_ref().map(|d| d.base_source().0)),
             );
             workspace = workspace.push(actions.map(Message::Product));
         }
-        if !picker_workspace {workspace=workspace.push(samples::retention(model));}
+        if !picker_workspace {workspace=workspace.push(samples::retention(model, draw.as_ref()));}
         let panels=[(Panel::Classes,"Classes"),(Panel::Regions,"Regions"),(Panel::Assist,"Assist"),(Panel::Samples,"Samples")].into_iter().fold(row![].spacing(5),|r,(panel,label)|r.push(crate::view::shared::image_assist::choice(format!("live.panel.{label}"),label,self.panel==panel,Some(Message::Panel(panel)))));
         let mut advanced=column![panels.wrap(),self.policy.recovery()].spacing(8);
         if self.assist_dirty && matches!(self.panel,Panel::Classes|Panel::Regions) {
             advanced=advanced.push(status_text("Apply or cancel the pending Assist recipe before changing other policy settings."));
         }
         if let Some(live)=draft {let policy=self.policy.policy(live);advanced=advanced.push(match self.panel {
-            Panel::Classes=>classes::view(model,policy,live.display.confidence,!self.assist_dirty), Panel::Regions=>self.regions.view(policy,&model.live_catalog_rows,!self.assist_dirty,samples::drawn(model).as_ref().map(|img|regions::binding(&img.capture)).as_ref()),
-            Panel::Assist=>self.assist.view(model,policy,self.policy.pending(),self.policy.active() || self.assist_dirty), Panel::Samples=>samples::view(model,live,settings_edit_available),
+            Panel::Classes=>classes::view(model,policy,live.display.confidence,!self.assist_dirty,draw.as_ref()), Panel::Regions=>self.regions.view(policy,&model.live_catalog_rows,!self.assist_dirty,native_binding.as_ref()),
+            Panel::Assist=>self.assist.view(model,policy,self.policy.pending(),self.policy.active() || self.assist_dirty,draw.as_ref()), Panel::Samples=>samples::view(model,live,settings_edit_available),
         });}
         let advanced=column![advanced,button("Stop Live").on_press_maybe(model.live_stop_available().then_some(Message::StopRequested))].spacing(8).into();
         crate::view::workflow::Regions::new(
@@ -711,30 +766,59 @@ impl Component {
         message: Message,
     ) -> Result<Option<Outcome>, String> {
         let outcome = match message {
-            Message::Panel(v)=>{self.panel=v;return Ok(None);}
+            Message::Panel(v) => {
+                let settled = if self.panel != v { self.finish_spatial_input(model) } else { None };
+                self.panel = v;
+                return Ok(settled);
+            }
+            Message::Command(Command::Hold(Some(ref frame))) if model.live_draw().as_ref()
+                .and_then(LiveDraw::native).is_none_or(|image| !image.analyzed || &image.frame != frame) => return Ok(None),
+            Message::Command(Command::Keep(ref frame)) if model.live_draw().as_ref()
+                .and_then(LiveDraw::held).is_none_or(|image| &image.frame != frame) => return Ok(None),
             Message::Command(c)=>Outcome::Command(c), Message::Dialog(id)=>Outcome::Dialog(id),
             Message::SampleEdit(e)=>samples::edit(settings,e)?,
             Message::Policy(classes::Edit::Class(..)|classes::Edit::ReleaseClass(_)) if self.assist_dirty=>return Ok(None),
             Message::Policy(e)=>{if let Some(s)=&model.settings_snapshot {self.policy.queue(e,&s.settingsstate.workflows.live.policy);} Outcome::PolicyQueued}
             Message::Region(a) if self.assist_dirty && !matches!(a,regions::Action::Select(_))=>return Ok(None),
-            Message::Region(a)=>{let Some(s)=&model.settings_snapshot else{return Ok(None)};let l=&s.settingsstate.workflows.live;
-                let Some(e)=self.regions.update(self.policy.policy(l),a) else{return Ok(None)};self.policy.queue(e,&l.policy);Outcome::PolicyQueued}
+            Message::Region(action) => {
+                let settled = self.finish_spatial_input(model);
+                let Some(settings) = &model.settings_snapshot else { return Ok(settled) };
+                let live = &settings.settingsstate.workflows.live;
+                let Some(edit) = self.regions.update(self.policy.policy(live), action) else { return Ok(settled) };
+                self.policy.queue(edit, &live.policy);
+                Outcome::PolicyQueued
+            }
             Message::Assist(action)=>return Ok(self.assist_input(model,None,action)),
             Message::AssistLayer(id,action)=>return Ok(self.assist_input(model,Some(id),action)),
-            Message::ImageGesture(b,frame,g)=>{
-                if self.panel==Panel::Assist && (!g.sample.pressed || g.kind==presentation_surface::SurfaceGestureKind::Cancel) {
-                    self.assist.end_pointer();
-                    return Ok(None);
+            Message::ImageGesture { panel, mapping, begin, gesture } => {
+                use presentation_surface::SurfaceGestureKind::{Cancel, Viewport};
+                if self.panel != panel || gesture.kind == Viewport { return Ok(None); }
+                if gesture.kind == Cancel || (panel == Panel::Assist && !gesture.sample.pressed) {
+                    return Ok(self.finish_spatial_input(model));
                 }
-                let Some(s)=&model.settings_snapshot else{return Ok(None)};
-                let l=&s.settingsstate.workflows.live;
-                let Some(image)=samples::drawn(model).filter(|img| regions::binding(&img.capture)==b) else{return Ok(None)};
-                match self.panel {
-                    Panel::Regions=>{let Some(e)=self.regions.gesture(self.policy.policy(l),&b,g) else{return Ok(None)}; self.policy.queue(e,&l.policy);Outcome::PolicyQueued},
-                    Panel::Assist if frame==image.frame && !self.policy.pending()=>{
-                        return Ok(self.assist.click(model,self.policy.policy(l),g));
-                    },_=>return Ok(None)
-                }}
+                // Only the physical button press can start editing. A later motion
+                // retains this stroke, even if the accepted image revision changes.
+                if !begin && (panel == Panel::Assist || self.regions.stroke_binding().is_none()) { return Ok(None); }
+                let draw = model.live_draw();
+                let admitted = mapping.as_ref().zip(draw.as_ref()).filter(|((bound, _), draw)| {
+                    draw.native().is_some_and(|image| image.capture.spatial_binding() == *bound)
+                });
+                let Some(((binding, frame), draw)) = admitted else { return Ok(self.finish_spatial_input(model)); };
+                let Some(settings) = &model.settings_snapshot else { return Ok(None); };
+                let live = &settings.settingsstate.workflows.live;
+                match panel {
+                    Panel::Regions => {
+                        if !self.policy.accepts_edits() { return Ok(self.finish_spatial_input(model)); }
+                        let Some(edit) = self.regions.gesture(self.policy.policy(live), binding, begin, gesture) else { return Ok(None); };
+                        self.policy.queue(edit, &live.policy);
+                        Outcome::PolicyQueued
+                    }
+                    Panel::Assist if draw.product == *frame && !self.policy.pending() => {
+                        return Ok(self.assist.click(model, self.policy.policy(live), draw, gesture));
+                    }
+                    _ => return Ok(None),
+                }
+            }
             Message::Source(source) => {
                 if !model.primary_action_active(crate::generated::FeatureId::Live)
                     && model.live_snapshot.is_some()
@@ -887,6 +971,9 @@ impl Component {
 }
 
 #[cfg(test)]
+pub(crate) use tests::LiveTree;
+
+#[cfg(test)]
 mod tests {
     use super::*;
 
@@ -897,6 +984,7 @@ mod tests {
         ids: Vec<widget::Id>,
         labels: Vec<String>,
         workspace: bool,
+        workspace_bounds: Option<iced::Rectangle>,
         aspect: bool,
         preview: bool,
         rectangle: bool,
@@ -916,9 +1004,12 @@ mod tests {
             operate(self);
         }
 
-        fn container(&mut self, id: Option<&widget::Id>, _: iced::Rectangle) {
+        fn container(&mut self, id: Option<&widget::Id>, bounds: iced::Rectangle) {
             self.ids.extend(id.cloned());
-            self.workspace |= id == Some(&widget::Id::from(crate::view::workspace::STABLE_ID));
+            if id == Some(&widget::Id::from(crate::view::workspace::STABLE_ID)) {
+                self.workspace = true;
+                self.workspace_bounds = Some(bounds);
+            }
             self.aspect |= id == Some(&widget::Id::from("workflow.workspace.aspect"));
             self.preview |= id == Some(&widget::Id::from(crop_editor::PREVIEW_ID));
             self.rectangle |= id == Some(&widget::Id::from("live.crop.rectangle"));
@@ -950,13 +1041,13 @@ mod tests {
         }
     }
 
-    struct LiveTree {
+    pub(crate) struct LiveTree {
         renderer: iced::Renderer,
         tree: widget::Tree,
     }
 
     impl LiveTree {
-        fn new() -> Self {
+        pub(crate) fn new() -> Self {
             Self {
                 renderer: iced::futures::executor::block_on(<iced::Renderer as Headless>::new(
                     Default::default(),
@@ -985,6 +1076,25 @@ mod tests {
                 &mut controls,
             );
             controls
+        }
+
+        pub(crate) fn pointer(&mut self, mut page: Element<'_, Message>, event: iced::mouse::Event, offset: f32) -> Option<Message> {
+            self.tree.diff(&mut page);
+            let size = iced::Size::new(1280.0, 1500.0);
+            let node = page.as_widget_mut().layout(&mut self.tree, &self.renderer, &layout::Limits::new(iced::Size::ZERO, size));
+            let mut controls = LiveControls::default();
+            page.as_widget_mut().operate(&mut self.tree, Layout::new(&node), &self.renderer, &mut controls);
+            let bounds = controls.workspace_bounds.expect("Live viewer workspace");
+            let position = iced::Point::new(bounds.center_x() + offset, bounds.center_y());
+            let event = if matches!(event, iced::mouse::Event::CursorMoved { .. }) {
+                iced::mouse::Event::CursorMoved { position }
+            } else { event };
+            let mut messages = Vec::new();
+            page.as_widget_mut().update(&mut self.tree, &iced::Event::Mouse(event), Layout::new(&node),
+                iced::mouse::Cursor::Available(position), &self.renderer,
+                &mut iced::advanced::Shell::new(&iced::window::Headless, iced_runtime::core::shell::Waker::new(|| {}), &mut messages),
+                &iced::Rectangle::with_size(size));
+            messages.into_iter().find(|m| matches!(m, Message::ImageGesture { .. }))
         }
 
         fn assert_workspace(&mut self, page: Element<'_, Message>, picker: bool) {
@@ -1050,6 +1160,295 @@ mod tests {
         assert_eq!(edited.recipe.edge.smoothing,2);
         ui.policy_sent(Some(45));ui.policy_reply(45,true);
         assert_eq!(ui.next_policy(&model).unwrap().delivery,LiveEditDelivery::Apply);
+    }
+
+    #[test]
+    fn queued_region_choices_follow_their_original_capture() {
+        use crate::generated::*;
+        use crate::presentation_surface as surface;
+        use crate::view_model::test_support::{bootstrapped, draw_live_image, live_image, screen_editing};
+
+        for source in LIVE_SOURCE_VALUES {
+            for (move_crop, new_session) in [(false, false), (true, false), (false, true)] {
+                surface::reset_test_releases();
+                let mut model = bootstrapped();
+                let mut state = screen_editing();
+                state.capture.source = *source;
+                state.capture.mode = LiveCaptureMode::Processing;
+                let first = live_image(&state, 5, false);
+                let binding = first.capture.spatial_binding();
+                let mut layer = default_liveassistlayer().unwrap();
+                layer.id.value = 9;
+                layer.binding = Some(binding.clone());
+                layer.recipe.seeds.push(AssistSeed { operation: AssistSeedOperation::Add, x: 4, y: 6 });
+                let area = VisualRegion { x: binding.sampled.x + 3, y: binding.sampled.y + 5, width: 15, height: 17 };
+                let installed = &mut model.settings_snapshot.as_mut().unwrap().settingsstate.workflows.live;
+                installed.policy.layers.push(layer.clone());
+                let mut region = default_livepolicyregion().unwrap();
+                region.binding = binding.clone();
+                region.area = area.clone();
+                installed.policy.regions.push(region);
+                state.frame = first.frame.clone();
+                model.live_snapshot = Some(state.clone());
+                let first_read = draw_live_image(&mut model, &first, 1);
+
+                let mut ui = Component::default();
+                let mut settings = crate::view::settings::installed_settings_model();
+                let click = LiveAssistClick { frame: first.frame.clone(), layer: layer.id.clone(),
+                    policyversion: 1, editrevision: 1, x: 2, y: 3, seed: None };
+                ui.admit_click(93, click, state.heldselection, binding.clone());
+                let choice = |binding: &LiveSpatialBinding| Message::AssistLayer(layer.id.value,
+                    assist::Action::Domain(Some((binding.clone(), area.clone()))));
+                assert!(ui.update(&model, &mut settings, choice(&binding)).unwrap().is_none());
+                drop(first_read);
+                if move_crop { state.capture.committed.x += 1; }
+                if new_session { state.capture.identity.session += 1; }
+                let later = live_image(&state, 6, false);
+                state.frame = later.frame.clone();
+                model.live_snapshot = Some(state);
+                let later_read = draw_live_image(&mut model, &later, 2);
+                ui.click_reply(93, None);
+                ui.finish_deferred(&model);
+                let live = &model.settings_snapshot.as_ref().unwrap().settingsstate.workflows.live;
+                let edited = &ui.displayed_policy(live).layers[0];
+                let unchanged_mapping = !move_crop && !new_session;
+                if unchanged_mapping {
+                    assert_eq!(edited.domain.as_ref(), Some(&area));
+                    assert_eq!(edited.recipe.seeds, layer.recipe.seeds);
+                    assert_eq!(edited.binding, layer.binding);
+                    ui.update(&model, &mut settings, Message::AssistLayer(layer.id.value, assist::Action::Domain(None))).unwrap();
+                    assert_eq!(ui.displayed_policy(live).layers[0], layer);
+                } else {
+                    assert_eq!(edited, &layer);
+                    // Even a freshly drawn region cannot relocate existing connected seeds.
+                    assert!(ui.update(&model, &mut settings, choice(&later.capture.spatial_binding())).unwrap().is_none());
+                    assert_eq!(ui.displayed_policy(live).layers[0], layer);
+                }
+                drop(later_read);
+                assert!(ui.update(&model, &mut settings, choice(&binding)).unwrap().is_none());
+            }
+        }
+        surface::reset_test_releases();
+    }
+
+    #[test]
+    fn workspace_pointer_owns_region_release_and_assist_click_across_draw_changes() {
+        use crate::generated::*;
+        use crate::presentation_surface as surface;
+        use crate::view::shared::image_assist::{ClickTool, Message as AssistInput};
+        use crate::view_model::test_support::{bootstrapped, draw_live_image, live_image, live_upscale_surface, screen_editing};
+        use iced::mouse::{Button, Event as Mouse};
+
+        surface::reset_test_releases();
+        let mut model = bootstrapped();
+        let mut state = screen_editing();
+        state.capture.mode = LiveCaptureMode::Processing;
+        let first = live_image(&state, 5, false);
+        state.frame = first.frame.clone();
+        model.live_snapshot = Some(state.clone());
+        let first_read = draw_live_image(&mut model, &first, 1);
+        let native = model.live_draw().unwrap().surface;
+        let mut ui = Component::default();
+        let mut settings = crate::view::settings::installed_settings_model();
+        let mut tree = LiveTree::new();
+        let press = || Mouse::ButtonPressed(Button::Left);
+        let release = || Mouse::ButtonReleased(Button::Left);
+        let motion = || Mouse::CursorMoved { position: iced::Point::ORIGIN };
+        let new_region = || Message::Region(regions::Action::New(LiveRuleKind::Background));
+        // Every message below passes through the actual Iced shader, workspace mapper and page reducer.
+        let pointer = |tree: &mut LiveTree, ui: &mut Component, model: &ApplicationModel,
+                       settings: &mut crate::view::settings::SettingsModel, displayed, event, offset| {
+            let m = tree.pointer(ui.view(model, settings, Some(displayed), 1280.0), event, offset)?;
+            ui.update(model, settings, m).unwrap()
+        };
+        ui.update(&model, &mut settings, Message::Panel(Panel::Regions)).unwrap();
+        ui.update(&model, &mut settings, new_region()).unwrap();
+        let gate = model.begin_intent(ApplicationIntentEndpoint::LiveResume).unwrap();
+        assert!(pointer(&mut tree, &mut ui, &model, &mut settings, native, press(), 0.0).is_some());
+        let mut later = live_image(&state, 6, false);
+        later.analyzed = true;
+        state.frame = later.frame.clone();
+        model.live_snapshot = Some(state.clone());
+        let later_read = draw_live_image(&mut model, &later, 2);
+        let current = model.live_draw().unwrap().surface;
+        drop(first_read);
+        assert!(pointer(&mut tree, &mut ui, &model, &mut settings, current, motion(), 17.0).is_some());
+        assert!(pointer(&mut tree, &mut ui, &model, &mut settings, current, release(), 22.0).is_some());
+        assert!(ui.regions.stroke_binding().is_none());
+        let live = model.settings_snapshot.as_ref().unwrap().settingsstate.workflows.live.clone();
+        let released = ui.displayed_policy(&live).clone();
+        assert!(released.regions.last().unwrap().area.width > 1);
+        assert!(ui.next_policy(&model).is_none());
+        // Selecting a handle without moving it cannot apply or cancel the queued release.
+        assert!(pointer(&mut tree, &mut ui, &model, &mut settings, current, press(), 0.0).is_none());
+        assert!(pointer(&mut tree, &mut ui, &model, &mut settings, current, release(), 0.0).is_none());
+        assert!(pointer(&mut tree, &mut ui, &model, &mut settings, current, press(), 0.0).is_none());
+        assert!(ui.regions.stroke_binding().is_some());
+        let untouched = tree.pointer(ui.view(&model, &settings, Some(current), 1280.0), release(), 0.0).unwrap();
+        model.set_drawable_live(None);
+        assert!(ui.update(&model, &mut settings, untouched).unwrap().is_none());
+        assert!(ui.regions.stroke_binding().is_none());
+        model.set_drawable_live(Some(current));
+        surface::record_workspace_draw(current, surface::Placement::Contain);
+
+        ui.update(&model, &mut settings, new_region()).unwrap();
+        assert!(pointer(&mut tree, &mut ui, &model, &mut settings, current, press(), 0.0).is_some());
+        assert_eq!(ui.displayed_policy(&live).regions.len(), released.regions.len() + 1);
+        // The shader has finished this pointer before its release reaches the reducer.
+        let terminal = tree.pointer(ui.view(&model, &settings, Some(current), 1280.0), release(), 10.0).unwrap();
+        drop(later_read);
+        assert!(ui.update(&model, &mut settings, terminal).unwrap().is_some());
+        assert!(ui.regions.stroke_binding().is_none());
+        assert_eq!(ui.displayed_policy(&live), &released);
+        assert!(ui.next_policy(&model).is_none());
+        model.reduce_reply(gate, Ok(ApplicationReply::LiveResume(state.clone())));
+        for (id, delivery, operation) in [
+            (61, LiveEditDelivery::Preview, LiveListOperation::Insert),
+            (62, LiveEditDelivery::Preview, LiveListOperation::Replace),
+            (63, LiveEditDelivery::Commit, LiveListOperation::Replace),
+        ] {
+            let command = ui.next_policy(&model).unwrap();
+            assert_eq!(command.delivery, delivery);
+            let classes::Mutation::LiveRegionEdit(edit) = command.mutation else { panic!("expected region") };
+            assert_eq!(edit.index as usize, live.policy.regions.len());
+            assert_eq!(edit.operation, operation);
+            if delivery == LiveEditDelivery::Commit { assert_eq!(edit.value.as_ref(), released.regions.last()); }
+            ui.policy_sent(Some(id)); ui.policy_reply(id - 1, true);
+            assert!(ui.next_policy(&model).is_none());
+            ui.policy_reply(id, true);
+            assert_eq!(ui.displayed_policy(&live), &released);
+        }
+        assert!(ui.next_policy(&model).is_none());
+
+        let read = draw_live_image(&mut model, &later, 3);
+        let current = model.live_draw().unwrap().surface;
+        // The earlier Commit is now acknowledged, but still awaits Settings.
+        assert!(pointer(&mut tree, &mut ui, &model, &mut settings, current, press(), 0.0).is_some());
+        let terminal = tree.pointer(ui.view(&model, &settings, Some(current), 1280.0), release(), 0.0).unwrap();
+        model.set_drawable_live(None);
+        ui.update(&model, &mut settings, terminal).unwrap();
+        assert!(ui.edit_pending());
+        assert_eq!(ui.displayed_policy(&live), &released);
+        let mut snapshot = model.settings_snapshot.clone().unwrap();
+        snapshot.revision += 1;
+        snapshot.livepolicyversion += 1;
+        snapshot.settingsstate.workflows.live.policy = released.clone();
+        model.reduce_event(ApplicationEvent::SettingsSettingsChanged(SettingsChanged { snapshot }));
+        ui.sync_policy(&model);
+        assert_eq!(model.settings_snapshot.as_ref().unwrap().settingsstate.workflows.live.policy, released);
+        assert!(!ui.edit_pending());
+        model.set_drawable_live(Some(current));
+        surface::record_workspace_draw(current, surface::Placement::Contain);
+        // Keep the original read alive. A different source or an equal-sized
+        // crop at a new origin still invalidates the release.
+        for (index, switch_source) in [false, true].into_iter().enumerate() {
+            assert!(pointer(&mut tree, &mut ui, &model, &mut settings, current, press(), 0.0).is_some());
+            let classes::Mutation::LiveRegionEdit(insert) = ui.next_policy(&model).unwrap().mutation else { panic!("expected insertion") };
+            assert_eq!(insert.operation, LiveListOperation::Insert);
+            assert_eq!(insert.index as usize, released.regions.len());
+            let sent = 74 + index as u64;
+            ui.policy_sent(Some(sent));
+            let mut changed = state.clone();
+            if switch_source { changed.capture.source = LiveSource::VideoDevice; }
+            else { changed.capture.committed.x += 1; }
+            let image = live_image(&changed, 7 + index as u64, false);
+            changed.frame = image.frame.clone();
+            model.live_snapshot = Some(changed);
+            let other_read = draw_live_image(&mut model, &image, 4 + index as u64 * 2);
+            let other = model.live_draw().unwrap().surface;
+            assert!(pointer(&mut tree, &mut ui, &model, &mut settings, other, release(), 5.0).is_some());
+            assert!(ui.regions.stroke_binding().is_none());
+            assert_eq!(ui.displayed_policy(&live), &released);
+            assert!(ui.next_policy(&model).is_none());
+            ui.policy_reply(sent, true);
+            assert_eq!(ui.next_policy(&model).unwrap().delivery, LiveEditDelivery::Cancel);
+            let id = 80 + index as u64;
+            ui.policy_sent(Some(id)); ui.policy_reply(id, true);
+            assert!(ui.next_policy(&model).is_none());
+            drop(other_read);
+            model.live_snapshot = Some(state.clone());
+            model.set_drawable_live(Some(current));
+            surface::record_workspace_draw(current, surface::Placement::Contain);
+        }
+        // Replacing the widget with the crop picker cancels the preview
+        // even while the physical button remains down.
+        assert!(pointer(&mut tree, &mut ui, &model, &mut settings, current, press(), 0.0).is_some());
+        ui.policy_sent(Some(70)); ui.policy_reply(70, true);
+        model.live_snapshot.as_mut().unwrap().capture.mode = LiveCaptureMode::Editing;
+        ui.sync(&model);
+        tree.visit(ui.view(&model, &settings, Some(current), 1280.0), false);
+        assert!(ui.regions.stroke_binding().is_none());
+        assert_eq!(ui.next_policy(&model).unwrap().delivery, LiveEditDelivery::Cancel);
+        ui.policy_sent(Some(72)); ui.policy_reply(72, true);
+        model.live_snapshot.as_mut().unwrap().capture.mode = LiveCaptureMode::Processing;
+        ui.sync(&model);
+        assert!(pointer(&mut tree, &mut ui, &model, &mut settings, current, motion(), 0.0).is_none());
+        assert!(ui.next_policy(&model).is_none());
+
+        // A derived product and its native input share viewer identity. A press
+        // that started on the enlargement must stay ineligible on later motion.
+        let derived = live_upscale_surface(&model, &later, 8);
+        assert!(surface::accept_publication(derived.frame.unwrap()));
+        let derived_read = surface::test_sample_read(derived.frame.unwrap());
+        model.set_drawable_live(Some(derived));
+        surface::record_workspace_draw(derived, surface::Placement::Contain);
+        assert!(pointer(&mut tree, &mut ui, &model, &mut settings, derived, press(), 0.0).is_none());
+        model.set_drawable_live(Some(current));
+        surface::record_workspace_draw(current, surface::Placement::Contain);
+        assert!(pointer(&mut tree, &mut ui, &model, &mut settings, current, motion(), 5.0).is_none());
+        assert!(pointer(&mut tree, &mut ui, &model, &mut settings, current, release(), 5.0).is_none());
+        assert!(ui.regions.stroke_binding().is_none());
+        assert!(pointer(&mut tree, &mut ui, &model, &mut settings, current, press(), 0.0).is_some());
+        // A same-input enlargement retires this region gesture on its real release.
+        ui.policy_sent(Some(71)); ui.policy_reply(71, true);
+        model.set_drawable_live(Some(derived));
+        surface::record_workspace_draw(derived, surface::Placement::Contain);
+        assert!(pointer(&mut tree, &mut ui, &model, &mut settings, derived, release(), 5.0).is_some());
+        assert_eq!(ui.next_policy(&model).unwrap().delivery, LiveEditDelivery::Cancel);
+        ui.policy_sent(Some(73)); ui.policy_reply(73, true);
+
+        let mut layer = default_liveassistlayer().unwrap();
+        layer.id.value = 1;
+        model.settings_snapshot.as_mut().unwrap().settingsstate.workflows.live.policy.layers.push(layer);
+        let state = model.live_snapshot.as_mut().unwrap();
+        state.hold = LiveHoldPhase::Held;
+        state.heldselection = 9;
+        state.heldframe = Some(later.frame.clone());
+        model.set_drawable_live(Some(current));
+        surface::record_workspace_draw(current, surface::Placement::Contain);
+        ui.sync(&model);
+        ui.update(&model, &mut settings, Message::Panel(Panel::Assist)).unwrap();
+        ui.update(&model, &mut settings, Message::Assist(assist::Action::Select(1))).unwrap();
+        ui.update(&model, &mut settings, Message::AssistLayer(1, assist::Action::Editor(AssistInput::ClickTool(ClickTool::Pick)))).unwrap();
+        let picked = |out| matches!(out, Some(Outcome::Command(Command::AssistClick(..))));
+        assert!(picked(pointer(&mut tree, &mut ui, &model, &mut settings, current, press(), 0.0)));
+        model.set_drawable_live(Some(derived));
+        surface::record_workspace_draw(derived, surface::Placement::Contain);
+        pointer(&mut tree, &mut ui, &model, &mut settings, derived, release(), 0.0);
+        assert!(!picked(pointer(&mut tree, &mut ui, &model, &mut settings, derived, press(), 0.0)));
+        model.set_drawable_live(Some(current));
+        surface::record_workspace_draw(current, surface::Placement::Contain);
+        assert!(!picked(pointer(&mut tree, &mut ui, &model, &mut settings, current, motion(), 2.0)));
+        pointer(&mut tree, &mut ui, &model, &mut settings, current, release(), 2.0);
+        assert!(picked(pointer(&mut tree, &mut ui, &model, &mut settings, current, press(), 0.0)));
+        assert!(ui.finish_spatial_input(&model).is_none());
+        let mut returned = LiveTree::new();
+        assert!(picked(pointer(&mut returned, &mut ui, &model, &mut settings, current, press(), 0.0)));
+        pointer(&mut returned, &mut ui, &model, &mut settings, current, release(), 0.0);
+        ui.update(&model, &mut settings, Message::Panel(Panel::Regions)).unwrap();
+        ui.update(&model, &mut settings, new_region()).unwrap();
+        assert!(pointer(&mut returned, &mut ui, &model, &mut settings, current, press(), 0.0).is_some());
+        let old_release = returned.pointer(ui.view(&model, &settings, Some(current), 1280.0), release(), 8.0).unwrap();
+        let live = &model.settings_snapshot.as_ref().unwrap().settingsstate.workflows.live;
+        let uncertain = ui.displayed_policy(live).clone();
+        ui.policy_sent(Some(90));
+        ui.disconnect_policy();
+        assert!(ui.regions.stroke_binding().is_none());
+        assert!(ui.update(&model, &mut settings, old_release).unwrap().is_none());
+        assert_eq!(ui.displayed_policy(live), &uncertain);
+        assert!(!ui.edit_pending() && ui.next_policy(&model).is_none());
+        drop((read, derived_read));
+        surface::reset_test_releases();
     }
 
     #[test]

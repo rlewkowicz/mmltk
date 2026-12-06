@@ -13,8 +13,20 @@ pub fn aspect_id(aspect: crate::generated::WorkspaceAspectRatio) -> &'static str
 
 #[derive(Debug, Clone)]
 pub enum Message {
+    PointerPressed(SurfaceGesture),
     Gesture(SurfaceGesture),
     AspectSelected(crate::generated::WorkspaceAspectRatio),
+}
+
+impl Message {
+    fn from_surface(gesture: SurfaceGesture, event: &iced::Event) -> Self {
+        if gesture.kind == crate::presentation_surface::SurfaceGestureKind::Pointer && gesture.sample.pressed
+            && matches!(event, iced::Event::Mouse(iced::mouse::Event::ButtonPressed(iced::mouse::Button::Left))) {
+            Self::PointerPressed(gesture)
+        } else {
+            Self::Gesture(gesture)
+        }
+    }
 }
 
 #[derive(Debug, Clone)]
@@ -25,7 +37,7 @@ pub enum Outcome {
 
 pub fn update(message: Message) -> Outcome {
     match message {
-        Message::Gesture(gesture) => Outcome::Gesture(gesture),
+        Message::PointerPressed(gesture) | Message::Gesture(gesture) => Outcome::Gesture(gesture),
         Message::AspectSelected(aspect) => Outcome::AspectSelected(aspect),
     }
 }
@@ -63,7 +75,7 @@ pub fn view(
             input: Some(input),
             local: None,
             surface: surface.unwrap_or_else(Surface::empty),
-            publish: Some(Message::Gesture),
+            publish: Some(Message::from_surface),
             placement: crate::presentation_surface::Placement::Contain,
             control_id: STABLE_ID,
         },

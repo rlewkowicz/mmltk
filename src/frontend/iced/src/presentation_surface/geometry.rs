@@ -1,6 +1,150 @@
 use super::{Surface, gallery};
+use crate::generated::{VisualExtent, VisualRegion};
 use iced::widget::shader;
 use iced::{Event, Point, Rectangle, mouse};
+
+#[derive(Clone, Copy, Debug, PartialEq)]
+enum Edge {
+    Near,
+    Middle,
+    Far,
+}
+use Edge::{Far, Middle, Near};
+
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub(crate) struct Handle(Edge, Edge);
+
+/// Clockwise from the upper-left corner, interleaving corners and edge centers.
+pub(crate) const HANDLES: [Handle; 8] = [
+    Handle(Near, Near), Handle(Middle, Near), Handle(Far, Near), Handle(Far, Middle),
+    Handle(Far, Far), Handle(Middle, Far), Handle(Near, Far), Handle(Near, Middle),
+];
+pub(crate) const MOVE: Handle = Handle(Middle, Middle);
+const HANDLE_RADIUS: f32 = 4.0;
+
+pub(crate) fn handle_rectangles(crop: Rectangle) -> impl Iterator<Item = Rectangle> {
+    HANDLES.into_iter().map(move |handle| handle.bounds(crop))
+}
+
+impl Edge {
+    fn position(self, origin: f32, size: f32) -> f32 {
+        match self {
+            Near => origin,
+            Middle => origin + size / 2.0,
+            Far => origin + size,
+        }
+    }
+
+    fn adjust(
+        self,
+        moving: bool,
+        start: u32,
+        length: u32,
+        extent: u32,
+        maximum: u32,
+        delta: i64,
+    ) -> (u32, u32) {
+        let (start, length, extent, maximum) = (
+            i64::from(start),
+            i64::from(length),
+            i64::from(extent),
+            i64::from(maximum),
+        );
+        let end = start + length;
+        let (start, length) = match self {
+            Near => {
+                let next = (start + delta).clamp((end - maximum).max(0), end - 1);
+                (next, end - next)
+            }
+            Far => (
+                start,
+                (length + delta).clamp(1, maximum.min(extent - start)),
+            ),
+            Middle if moving => ((start + delta).clamp(0, extent - length), length),
+            Middle => (start, length),
+        };
+        (start as u32, length as u32)
+    }
+}
+
+impl Handle {
+    pub(crate) fn point(self, rect: Rectangle) -> Point {
+        Point::new(
+            self.0.position(rect.x, rect.width),
+            self.1.position(rect.y, rect.height),
+        )
+    }
+
+    pub(crate) fn bounds(self, crop: Rectangle) -> Rectangle {
+        let point = self.point(crop);
+        Rectangle {
+            x: point.x - HANDLE_RADIUS,
+            y: point.y - HANDLE_RADIUS,
+            width: HANDLE_RADIUS * 2.0,
+            height: HANDLE_RADIUS * 2.0,
+        }
+    }
+
+    pub(crate) fn hit(rect: Rectangle, point: Point) -> Option<Self> {
+        let edge = |position: f32, start: f32, length: f32| {
+            let near = (position - start).abs();
+            let far = (position - start - length).abs();
+            // Keep the interior reachable even for tiny on-screen rectangles.
+            let radius = (length * 0.25).min(HANDLE_RADIUS + 2.0);
+            if near <= radius && near <= far {
+                Near
+            } else if far <= radius {
+                Far
+            } else {
+                Middle
+            }
+        };
+        if !rect.expand(HANDLE_RADIUS + 2.0).contains(point) {
+            return None;
+        }
+        let part = Self(
+            edge(point.x, rect.x, rect.width),
+            edge(point.y, rect.y, rect.height),
+        );
+        (part != MOVE || rect.contains(point)).then_some(part)
+    }
+
+    pub(crate) fn bounded_region(self, region: &VisualRegion, extent: &VisualExtent, maximum: &VisualExtent, delta: (i64, i64)) -> VisualRegion {
+        let moving = self == MOVE;
+        let (x, width) = self.0.adjust(
+            moving,
+            region.x,
+            region.width,
+            extent.width,
+            maximum.width,
+            delta.0,
+        );
+        let (y, height) = self.1.adjust(
+            moving,
+            region.y,
+            region.height,
+            extent.height,
+            maximum.height,
+            delta.1,
+        );
+        VisualRegion {
+            x,
+            y,
+            width,
+            height,
+        }
+    }
+
+    pub(crate) fn interaction(self) -> mouse::Interaction {
+        match self {
+            Self(Middle, Middle) => mouse::Interaction::Grab,
+            Self(Middle, _) => mouse::Interaction::ResizingVertically,
+            Self(_, Middle) => mouse::Interaction::ResizingHorizontally,
+            Self(Near, Near) | Self(Far, Far) => mouse::Interaction::ResizingDiagonallyDown,
+            _ => mouse::Interaction::ResizingDiagonallyUp,
+        }
+    }
+}
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) enum Placement {
@@ -93,6 +237,18 @@ impl ViewportOwner {
         match surface.transform_identity() {
             Some(session) if self.content_session != Some(session) => ViewTransform::FIT,
             _ => self.transform(),
+        }
+    }
+
+    /// The gesture owner can continue its pressed pointer across products that
+    /// share the original coordinate space. Other view changes still reset fit.
+    pub(super) fn rebind_pointer(&mut self, surface: Surface, compatible: bool) {
+        if !self.pointer_active { return; }
+        let next = surface.transform_identity();
+        if !compatible {
+            self.content_session = None;
+        } else if self.content_session.zip(next).is_some_and(|(a, b)| a.0 == b.0 && a.2 == b.2) {
+            self.content_session = next;
         }
     }
 
@@ -604,6 +760,38 @@ mod tests {
         );
         assert_eq!(viewport.content_session, Some((2, 0, 0)));
         assert_eq!(viewport.transform().zoom, 1.0);
+    }
+
+    #[test]
+    fn pressed_pointer_continues_across_compatible_frames_and_cancels_on_a_changed_mapping() {
+        let mut viewport = ViewportOwner::default();
+        let mut surface = surface_for_content_session(1);
+        let bounds = Rectangle::with_size(iced::Size::new(640.0, 480.0));
+        let cursor = mouse::Cursor::Available(Point::new(32.0, 40.0));
+        let gestures = std::cell::RefCell::new(Vec::new());
+        let publish = |g: SurfaceGesture| {
+            gestures.borrow_mut().push((g.kind, g.sample.pressed));
+            shader::Action::<()>::capture()
+        };
+        let press = Event::Mouse(mouse::Event::ButtonPressed(mouse::Button::Left));
+        let motion = Event::Mouse(mouse::Event::CursorMoved { position: Point::new(32.0, 40.0) });
+        let release = Event::Mouse(mouse::Event::ButtonReleased(mouse::Button::Left));
+        surface.viewer_identity = Some((1, 8));
+        viewport.update(&press, bounds, cursor, surface, Placement::Contain, Some(&publish));
+        viewport.zoom = 2.0;
+        surface.viewer_identity = Some((1, 9));
+        viewport.rebind_pointer(surface, true);
+        viewport.update(&motion, bounds, cursor, surface, Placement::Contain, Some(&publish));
+        assert!(viewport.pointer_active);
+        assert_eq!(viewport.zoom, 2.0);
+        viewport.update(&release, bounds, cursor, surface, Placement::Contain, Some(&publish));
+        assert!(!viewport.pointer_active);
+        viewport.update(&press, bounds, cursor, surface, Placement::Contain, Some(&publish));
+        viewport.rebind_pointer(surface, false);
+        viewport.update(&motion, bounds, cursor, surface, Placement::Contain, Some(&publish));
+        assert!(!viewport.pointer_active);
+        use SurfaceGestureKind::{Cancel, Pointer};
+        assert_eq!(*gestures.borrow(), [(Pointer,true), (Pointer,true), (Pointer,false), (Pointer,true), (Cancel,false)]);
     }
 
     #[test]
@@ -1562,5 +1750,73 @@ mod tests {
         );
         assert_eq!(contain.gallery, 0);
         assert_eq!(contain.grid, [0, 0]);
+    }
+}
+
+#[cfg(test)]
+mod handle_tests {
+    use super::*;
+
+    #[test]
+    fn eight_handles_anchor_the_opposing_boundary_and_moving_preserves_size() {
+        let capture = crate::view_model::test_support::screen_editing().capture;
+        let rect = capture.committed.clone();
+        let bounds = Rectangle {
+            x: rect.x as f32,
+            y: rect.y as f32,
+            width: rect.width as f32,
+            height: rect.height as f32,
+        };
+        for handle in HANDLES.into_iter().chain([MOVE]) {
+            assert_eq!(Handle::hit(bounds, handle.point(bounds)), Some(handle));
+            let adjusted = |delta| handle.bounded_region(&rect, &capture.sourceextent, &capture.maximumcrop, delta);
+            let result = adjusted((17, -9));
+            let left = if handle.0 == Near || handle == MOVE {
+                17
+            } else {
+                0
+            };
+            let right = if handle.0 == Far || handle == MOVE {
+                17
+            } else {
+                0
+            };
+            let top = if handle.1 == Near || handle == MOVE {
+                9
+            } else {
+                0
+            };
+            let bottom = if handle.1 == Far || handle == MOVE {
+                9
+            } else {
+                0
+            };
+            assert_eq!((result.x, result.y), (rect.x + left, rect.y - top));
+            assert_eq!(
+                (result.x + result.width, result.y + result.height),
+                (rect.x + rect.width + right, rect.y + rect.height - bottom)
+            );
+            assert_eq!(adjusted((0, 0)), rect);
+            for extreme in [(-10, i64::from(u32::MAX)), (i64::from(u32::MAX), -10)] {
+                let result = adjusted(extreme);
+                assert!(crate::presentation_surface::metadata::valid_region(
+                    &result,
+                    &capture.sourceextent
+                ));
+                assert!(
+                    result.width <= capture.maximumcrop.width
+                        && result.height <= capture.maximumcrop.height
+                );
+            }
+        }
+        assert_eq!(
+            Near.adjust(false, u32::MAX - 10, 10, u32::MAX, 100, 900),
+            (u32::MAX - 1, 1)
+        );
+        assert_eq!(Far.adjust(false, 20, 10, u32::MAX, u32::MAX, -900), (20, 1));
+        assert_eq!(
+            Middle.adjust(true, 8, 10, u32::MAX, 100, i64::from(u32::MAX)),
+            (u32::MAX - 10, 10)
+        );
     }
 }

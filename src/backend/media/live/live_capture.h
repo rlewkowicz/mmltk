@@ -54,14 +54,6 @@ struct LiveCaptureFacts final {
  static LiveCaptureFacts initial(LiveSource);
  [[nodiscard]] capture::Status check(const LiveCropCommand&) const;
 };
-struct LiveFrameGeometry final {
- LiveSource source = LiveSource::VideoDevice;
- LiveGeometryIdentity identity{};
- VisualExtent source_extent{};
- VisualRegion sampled{};
- bool preview = false;
- bool operator==(const LiveFrameGeometry&) const = default;
-};
 struct LiveOutputGeometry final {
  VisualExtent extent{};
  LiveFrameGeometry capture{};
@@ -73,5 +65,4 @@ MMLTK_REFLECT_FIELDS(LivePerformance)
 MMLTK_REFLECT_ENUM(LiveCaptureMode)
 MMLTK_REFLECT_FIELDS(LiveCrop)
 MMLTK_REFLECT_FIELDS(LiveCaptureFacts)
-MMLTK_REFLECT_FIELDS(LiveFrameGeometry)
 }  // namespace mmltk::backend::media::live

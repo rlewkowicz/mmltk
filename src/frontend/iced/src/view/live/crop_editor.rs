@@ -1,11 +1,15 @@
 use super::Message;
 use crate::fluent_theme::{Element, Theme};
 use crate::generated::{LiveCaptureFacts, LiveCrop, LiveGeometryIdentity, VisualRegion};
-use crate::presentation_surface::{self, Surface};
+use crate::presentation_surface::{self, Surface, geometry::{Handle, HANDLES, MOVE}};
 use iced::advanced::{Layout, Renderer as _, Shell, Widget, layout, mouse, renderer, widget};
 use iced::widget::{button, column, container, row, text, text_input};
-use iced::{Border, Color, Event, Fill, Length, Point, Rectangle, Size};
+use iced::{Border, Color, Event, Fill, Length, Rectangle, Size};
 
+const HANDLE_IDS: [&str; 8] = [
+    "live.crop.handle.nw", "live.crop.handle.n", "live.crop.handle.ne", "live.crop.handle.e",
+    "live.crop.handle.se", "live.crop.handle.s", "live.crop.handle.sw", "live.crop.handle.w",
+];
 pub(crate) const PREVIEW_ID: &str = "live.crop.preview";
 
 #[derive(Debug, Clone)]
@@ -179,128 +183,6 @@ fn dimension(text: &str, maximum: u32, extent: u32) -> Option<u32> {
         .filter(|value| (1..=maximum.min(extent)).contains(value))
 }
 
-#[derive(Clone, Copy, Debug, PartialEq)]
-enum Edge {
-    Near,
-    Middle,
-    Far,
-}
-use Edge::{Far, Middle, Near};
-
-#[derive(Clone, Copy, Debug, PartialEq)]
-pub(super) struct Handle(Edge, Edge);
-
-const HANDLES: [(Handle, &str); 8] = [
-    (Handle(Near, Near), "live.crop.handle.nw"),
-    (Handle(Middle, Near), "live.crop.handle.n"),
-    (Handle(Far, Near), "live.crop.handle.ne"),
-    (Handle(Far, Middle), "live.crop.handle.e"),
-    (Handle(Far, Far), "live.crop.handle.se"),
-    (Handle(Middle, Far), "live.crop.handle.s"),
-    (Handle(Near, Far), "live.crop.handle.sw"),
-    (Handle(Near, Middle), "live.crop.handle.w"),
-];
-const MOVE: Handle = Handle(Middle, Middle);
-const HANDLE_RADIUS: f32 = 4.0;
-
-pub(crate) fn handle_rectangles(crop: Rectangle) -> impl Iterator<Item = Rectangle> {
-    HANDLES.into_iter().map(move |(handle, _)| handle.bounds(crop))
-}
-
-impl Edge {
-    fn position(self, origin: f32, size: f32) -> f32 {
-        match self {
-            Near => origin,
-            Middle => origin + size / 2.0,
-            Far => origin + size,
-        }
-    }
-
-    fn adjust(
-        self,
-        moving: bool,
-        start: u32,
-        length: u32,
-        extent: u32,
-        maximum: u32,
-        delta: i64,
-    ) -> (u32, u32) {
-        let (start, length, extent, maximum) = (
-            i64::from(start),
-            i64::from(length),
-            i64::from(extent),
-            i64::from(maximum),
-        );
-        let end = start + length;
-        let (start, length) = match self {
-            Near => {
-                let next = (start + delta).clamp((end - maximum).max(0), end - 1);
-                (next, end - next)
-            }
-            Far => (
-                start,
-                (length + delta).clamp(1, maximum.min(extent - start)),
-            ),
-            Middle if moving => ((start + delta).clamp(0, extent - length), length),
-            Middle => (start, length),
-        };
-        (start as u32, length as u32)
-    }
-}
-
-impl Handle {
-    fn point(self, rect: Rectangle) -> Point {
-        Point::new(
-            self.0.position(rect.x, rect.width),
-            self.1.position(rect.y, rect.height),
-        )
-    }
-
-    fn bounds(self, crop: Rectangle) -> Rectangle {
-        let point = self.point(crop);
-        Rectangle {
-            x: point.x - HANDLE_RADIUS,
-            y: point.y - HANDLE_RADIUS,
-            width: HANDLE_RADIUS * 2.0,
-            height: HANDLE_RADIUS * 2.0,
-        }
-    }
-
-    pub(super) fn hit(rect: Rectangle, point: Point) -> Option<Self> {
-        let edge = |position: f32, start: f32, length: f32| {
-            let near = (position - start).abs();
-            let far = (position - start - length).abs();
-            // Keep the interior reachable even for tiny on-screen rectangles.
-            let radius = (length * 0.25).min(HANDLE_RADIUS + 2.0);
-            if near <= radius && near <= far {
-                Near
-            } else if far <= radius {
-                Far
-            } else {
-                Middle
-            }
-        };
-        if !rect.expand(HANDLE_RADIUS + 2.0).contains(point) {
-            return None;
-        }
-        let part = Self(
-            edge(point.x, rect.x, rect.width),
-            edge(point.y, rect.y, rect.height),
-        );
-        (part != MOVE || rect.contains(point)).then_some(part)
-    }
-
-    fn interaction(self) -> mouse::Interaction {
-        match self {
-            Self(Middle, Middle) => mouse::Interaction::Grab,
-            Self(Middle, _) => mouse::Interaction::ResizingVertically,
-            Self(_, Middle) => mouse::Interaction::ResizingHorizontally,
-            Self(Near, Near) | Self(Far, Far) => mouse::Interaction::ResizingDiagonallyDown,
-            _ => mouse::Interaction::ResizingDiagonallyUp,
-        }
-    }
-}
-
 pub(super) struct Drag {
     identity: LiveGeometryIdentity,
     handle: Handle,
@@ -314,29 +196,8 @@ impl Drag {
         self.bounded_region(point, &facts.sourceextent, &facts.maximumcrop)
     }
     pub(super) fn bounded_region(&self, point: (f32, f32), extent:&crate::generated::VisualExtent, maximum:&crate::generated::VisualExtent) -> VisualRegion {
-        let moving = self.handle == MOVE;
-        let (x, width) = self.handle.0.adjust(
-            moving,
-            self.region.x,
-            self.region.width,
-            extent.width,
-            maximum.width,
-            (point.0 - self.origin.0).round() as i64,
-        );
-        let (y, height) = self.handle.1.adjust(
-            moving,
-            self.region.y,
-            self.region.height,
-            extent.height,
-            maximum.height,
-            (point.1 - self.origin.1).round() as i64,
-        );
-        VisualRegion {
-            x,
-            y,
-            width,
-            height,
-        }
+        let delta = ((point.0 - self.origin.0).round() as i64, (point.1 - self.origin.1).round() as i64);
+        self.handle.bounded_region(&self.region, extent, maximum, delta)
     }
 }
 
@@ -469,7 +330,7 @@ impl Widget<Message, Theme, iced::Renderer> for Overlay<'_> {
         if let Some((image, crop)) = self.rectangles(layout.bounds()) {
             operation.container(Some(&widget::Id::from("live.crop.image")), image);
             operation.container(Some(&widget::Id::from("live.crop.rectangle")), crop);
-            for (handle, id) in HANDLES {
+            for (handle, id) in HANDLES.into_iter().zip(HANDLE_IDS) {
                 operation.container(Some(&widget::Id::from(id)), handle.bounds(crop));
             }
         }
@@ -589,7 +450,7 @@ impl Widget<Message, Theme, iced::Renderer> for Overlay<'_> {
                 },
                 Color::TRANSPARENT,
             );
-            for (handle, _) in HANDLES {
+            for handle in HANDLES {
                 let bounds = handle.bounds(crop);
                 renderer.fill_quad(
                     renderer::Quad {
@@ -611,75 +472,8 @@ impl Widget<Message, Theme, iced::Renderer> for Overlay<'_> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use iced::Point;
     use crate::view_model::test_support::{physical_frame, physical_surface, screen_editing};
-
-    #[test]
-    fn eight_handles_anchor_the_opposing_boundary_and_moving_preserves_size() {
-        let capture = screen_editing().capture;
-        let rect = capture.committed.clone();
-        let bounds = Rectangle {
-            x: rect.x as f32,
-            y: rect.y as f32,
-            width: rect.width as f32,
-            height: rect.height as f32,
-        };
-        for handle in HANDLES.into_iter().map(|(handle, _)| handle).chain([MOVE]) {
-            assert_eq!(Handle::hit(bounds, handle.point(bounds)), Some(handle));
-            let drag = Drag {
-                identity: capture.identity.clone(),
-                handle,
-                origin: (10.0, 10.0),
-                region: rect.clone(),
-            };
-            let result = drag.region_at((27.0, 1.0), &capture);
-            let left = if handle.0 == Near || handle == MOVE {
-                17
-            } else {
-                0
-            };
-            let right = if handle.0 == Far || handle == MOVE {
-                17
-            } else {
-                0
-            };
-            let top = if handle.1 == Near || handle == MOVE {
-                9
-            } else {
-                0
-            };
-            let bottom = if handle.1 == Far || handle == MOVE {
-                9
-            } else {
-                0
-            };
-            assert_eq!((result.x, result.y), (rect.x + left, rect.y - top));
-            assert_eq!(
-                (result.x + result.width, result.y + result.height),
-                (rect.x + rect.width + right, rect.y + rect.height - bottom)
-            );
-            assert_eq!(drag.region_at(drag.origin, &capture), rect);
-            for extreme in [(0.0, u32::MAX as f32), (u32::MAX as f32, 0.0)] {
-                let result = drag.region_at(extreme, &capture);
-                assert!(presentation_surface::metadata::valid_region(
-                    &result,
-                    &capture.sourceextent
-                ));
-                assert!(
-                    result.width <= capture.maximumcrop.width
-                        && result.height <= capture.maximumcrop.height
-                );
-            }
-        }
-        assert_eq!(
-            Near.adjust(false, u32::MAX - 10, 10, u32::MAX, 100, 900),
-            (u32::MAX - 1, 1)
-        );
-        assert_eq!(Far.adjust(false, 20, 10, u32::MAX, u32::MAX, -900), (20, 1));
-        assert_eq!(
-            Middle.adjust(true, 8, 10, u32::MAX, 100, i64::from(u32::MAX)),
-            (u32::MAX - 10, 10)
-        );
-    }
 
     #[test]
     fn exact_sizes_reset_and_identity_follow_native_geometry() {
@@ -834,7 +628,7 @@ mod tests {
             assert!((pixels.y - image.y * scale).abs() < 0.001);
             for (logical_handle, physical_handle) in HANDLES
                 .iter()
-                .map(|(handle, _)| (handle.point(region), handle.point(rect)))
+                .map(|handle| (handle.point(region), handle.point(rect)))
             {
                 let logical = presentation_surface::source_boundary(image, logical_handle, extent);
                 let physical =
@@ -846,7 +640,7 @@ mod tests {
             }
         }
         let (x, y) =
-            presentation_surface::source_boundary(image, Handle(Near, Near).point(region), extent);
+            presentation_surface::source_boundary(image, Point::new(region.x, region.y), extent);
         assert_eq!(
             (x.round() as u32, y.round() as u32),
             (capture.committed.x, capture.committed.y)

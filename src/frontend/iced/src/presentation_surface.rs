@@ -1,7 +1,7 @@
 use iced::widget::shader;
 use iced::{Event, Rectangle, mouse};
 pub(crate) mod gallery;
-mod geometry;
+pub(crate) mod geometry;
 pub(crate) mod labels;
 pub(crate) mod metadata;
 pub(crate) mod pixel_trace;
@@ -178,7 +178,7 @@ pub(crate) struct Program<Message> {
     pub show_fps: bool,
     pub input: Option<crate::workspace_input::Binding>,
     pub surface: Surface,
-    pub publish: Option<fn(SurfaceGesture) -> Message>,
+    pub publish: Option<fn(SurfaceGesture, &Event) -> Message>,
     pub local: Option<std::sync::Arc<dyn Fn(SurfaceGesture) -> Option<Message> + Send + Sync>>,
     pub placement: Placement,
     pub control_id: &'static str,
@@ -226,7 +226,7 @@ impl<Message> shader::Program<Message> for Program<Message> {
         }
         let dispatch = |gesture| {
             let message = self.local.as_ref().map_or_else(
-                || self.publish.map(|publish| publish(gesture)),
+                || self.publish.map(|publish| publish(gesture, event)),
                 |local| local(gesture),
             );
             message.map_or_else(shader::Action::capture, shader::Action::publish)

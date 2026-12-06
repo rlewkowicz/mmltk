@@ -1,16 +1,15 @@
 use super::{Message,classes::{Edit,Mutation},crop_editor};
 use crate::fluent_theme::Element;
 use crate::generated::*;
-use crate::presentation_surface::{SurfaceGesture,SurfaceGestureKind};
+use crate::presentation_surface::{SurfaceGesture,SurfaceGestureKind,geometry::Handle};
 use crate::view::shared::{image_assist::choice,status_text};
 use iced::widget::{column,keyed_column,row,text};
 
-pub(super) fn binding(capture:&LiveFrameGeometry)->LiveSpatialBinding { LiveSpatialBinding{source:capture.source,geometry:capture.identity.clone(),sourceextent:capture.sourceextent.clone(),sampled:capture.sampled.clone()} }
 pub(super) fn next_id(ids:impl Iterator<Item=u32>)->Option<u32> {ids.max().unwrap_or(0).checked_add(1)}
 
 #[derive(Debug,Clone)]
 pub enum Action { Select(u32), New(LiveRuleKind), Target(Option<LiveClassKey>), Kind(LiveRuleKind), Toggle, Delete }
-struct Stroke { binding:LiveSpatialBinding, start:(u32,u32), handle:Option<crop_editor::Drag>, fresh:bool }
+struct Stroke { binding:LiveSpatialBinding, start:(u32,u32), handle:Option<crop_editor::Drag>, previewed_region:Option<u32> }
 #[derive(Default)]
 pub(super) struct Editor {selected:Option<u32>,new:Option<LiveRuleKind>,target:Option<LiveClassKey>,stroke:Option<Stroke>}
 
@@ -18,10 +17,15 @@ fn change(operation:LiveListOperation,index:usize,value:Option<LivePolicyRegion>
     Edit::Mutation(Mutation::LiveRegionEdit(LiveRegionEdit{operation,index:index as u16,destination:0,value}),delivery)
 }
 impl Editor {
+    pub(super) fn stroke_binding(&self) -> Option<&LiveSpatialBinding> {
+        self.stroke.as_ref().map(|stroke| &stroke.binding)
+    }
+    pub(super) fn cancel_stroke(&mut self) -> Option<Edit> {
+        self.stroke.take()?.previewed_region.map(Edit::AbortRegion)
+    }
     pub(super) fn active(&self)->bool {self.selected.is_some() || self.new.is_some()}
     pub(super) fn selected<'a>(&self,policy:&'a LiveDetectionPolicy)->Option<(usize,&'a LivePolicyRegion)> {policy.regions.iter().enumerate().find(|(_,r)|Some(r.id.value)==self.selected)}
     pub(super) fn update(&mut self,policy:&LiveDetectionPolicy,action:Action)->Option<Edit> {
-        self.stroke=None;
         match action {
             Action::Select(id)=>{self.selected=Some(id);self.new=None;None}, Action::New(kind)=>{self.new=Some(kind);self.selected=None;None},
             Action::Target(target) if self.selected.is_none()=>{self.target=target;None},
@@ -51,33 +55,37 @@ impl Editor {
         }
         fields.into()
     }
-    pub(super) fn gesture(&mut self,policy:&LiveDetectionPolicy,b:&LiveSpatialBinding,g:SurfaceGesture)->Option<Edit> {
-        if g.kind==SurfaceGestureKind::Cancel {return self.stroke.take().map(|_|Edit::Cancel); }
+    pub(super) fn gesture(&mut self,policy:&LiveDetectionPolicy,b:&LiveSpatialBinding,begin:bool,g:SurfaceGesture)->Option<Edit> {
+        if g.kind==SurfaceGestureKind::Cancel {return self.cancel_stroke(); }
         if g.kind==SurfaceGestureKind::Viewport{return None;}
         let (x,y)=(g.sample.content_x.floor().clamp(0.0,(b.sampled.width-1) as f32) as u32,g.sample.content_y.floor().clamp(0.0,(b.sampled.height-1) as f32) as u32);
-        if self.stroke.as_ref().is_some_and(|s|s.binding!=*b){self.stroke=None;return None;}
+        if self.stroke_binding().is_some_and(|original| original != b) { return self.cancel_stroke(); }
         if self.stroke.is_none(){
-            if g.kind!=SurfaceGestureKind::Pointer || !g.sample.pressed {return None;}
+            if !begin || g.kind!=SurfaceGestureKind::Pointer || !g.sample.pressed {return None;}
             if let Some(kind)=self.new {
                 if kind==LiveRuleKind::Allowed && self.target.is_none(){return None;}
-                self.stroke=Some(Stroke{binding:b.clone(),start:(x,y),handle:None,fresh:true});
+                self.stroke=Some(Stroke{binding:b.clone(),start:(x,y),handle:None,previewed_region:None});
             }else{
-                let hit=|r:&LivePolicyRegion| {if r.binding!=*b{return None;} let area=iced::Rectangle{x:(r.area.x-b.sampled.x)as f32,y:(r.area.y-b.sampled.y)as f32,width:r.area.width as f32,height:r.area.height as f32};crop_editor::Handle::hit(area,iced::Point::new(x as f32,y as f32))};
+                let hit=|r:&LivePolicyRegion| {if r.binding!=*b{return None;} let area=iced::Rectangle{x:(r.area.x-b.sampled.x)as f32,y:(r.area.y-b.sampled.y)as f32,width:r.area.width as f32,height:r.area.height as f32};Handle::hit(area,iced::Point::new(x as f32,y as f32))};
                 let (r,h)=self.selected(policy).and_then(|(_,r)|Some((r,hit(r)?))).or_else(||policy.regions.iter().rev().find_map(|r|Some((r,hit(r)?))))?;
                 self.selected=Some(r.id.value);
                 let area=VisualRegion{x:r.area.x-b.sampled.x,y:r.area.y-b.sampled.y,width:r.area.width,height:r.area.height};
-                self.stroke=Some(Stroke{binding:b.clone(),start:(x,y),handle:Some(crop_editor::Drag::new(b.geometry.clone(),h,(x as f32,y as f32),area)),fresh:false});return None;
+                self.stroke=Some(Stroke{binding:b.clone(),start:(x,y),handle:Some(crop_editor::Drag::new(b.geometry.clone(),h,(x as f32,y as f32),area)),previewed_region:None});return None;
             }
         }
         let stroke=self.stroke.as_ref()?;
         let local=if let Some(drag)=&stroke.handle {let e=VisualExtent{width:b.sampled.width,height:b.sampled.height};drag.bounded_region((x as f32,y as f32),&e,&e)}else{VisualRegion{x:stroke.start.0.min(x),y:stroke.start.1.min(y),width:stroke.start.0.abs_diff(x)+1,height:stroke.start.1.abs_diff(y)+1}};
         let area=VisualRegion{x:local.x+b.sampled.x,y:local.y+b.sampled.y,..local};
-        let (index,mut region,operation)=if stroke.fresh {let mut r=default_livepolicyregion().ok()?;r.id.value=next_id(policy.regions.iter().map(|r|r.id.value))?;r.kind=self.new?;r.target=self.target.clone();r.binding=b.clone();(policy.regions.len(),r,LiveListOperation::Insert)} else {let (i,r)=self.selected(policy)?;(i,r.clone(),LiveListOperation::Replace)};
+        let previewed=stroke.previewed_region.is_some();
+        let (index,mut region,operation)=if stroke.handle.is_none() && !previewed {let mut r=default_livepolicyregion().ok()?;r.id.value=next_id(policy.regions.iter().map(|r|r.id.value))?;r.kind=self.new?;r.target=self.target.clone();r.binding=b.clone();(policy.regions.len(),r,LiveListOperation::Insert)} else {let (i,r)=self.selected(policy)?;(i,r.clone(),LiveListOperation::Replace)};
         self.selected=Some(region.id.value);
         let end=g.kind==SurfaceGestureKind::End || !g.sample.pressed;
-        if end {self.stroke=None;self.new=None;}else if let Some(stroke)=&mut self.stroke {stroke.fresh=false;}
-        if operation==LiveListOperation::Replace && region.area==area {return end.then_some(Edit::Apply);}
+        if end {self.stroke=None;self.new=None;}
+        if operation==LiveListOperation::Replace && region.area==area {return (end && previewed).then_some(Edit::Apply);}
         region.area=area;
+        if let Some(stroke) = &mut self.stroke && stroke.previewed_region.replace(region.id.value).is_none() {
+            return Some(Edit::FirstRegionPreview(LiveRegionEdit{operation,index:index as u16,destination:0,value:Some(region)}));
+        }
         Some(change(operation,index,Some(region),if end{LiveEditDelivery::Commit}else{LiveEditDelivery::Preview}))
     }
 }
@@ -99,14 +107,14 @@ mod tests {
         }};
         let mut editor=Editor::default();
         editor.update(&policy,Action::New(LiveRuleKind::Background));
-        let Some(Edit::Mutation(Mutation::LiveRegionEdit(first),LiveEditDelivery::Preview))=editor.gesture(&policy,&geometry,point(8.5,9.5,true)) else {panic!("missing insertion")};
+        let Some(Edit::FirstRegionPreview(first))=editor.gesture(&policy,&geometry,true,point(8.5,9.5,true)) else {panic!("missing insertion")};
         let first=first.value.unwrap();
         assert_eq!(first.binding,geometry);
         assert_eq!((first.area.x,first.area.y),(48,59));
         policy.regions.push(first);
-        let Some(Edit::Mutation(Mutation::LiveRegionEdit(end),LiveEditDelivery::Commit))=editor.gesture(&policy,&geometry,point(19.5,29.5,false)) else {panic!("missing release")};
+        let Some(Edit::Mutation(Mutation::LiveRegionEdit(end),LiveEditDelivery::Commit))=editor.gesture(&policy,&geometry,false,point(19.5,29.5,false)) else {panic!("missing release")};
         let area=end.value.unwrap().area;
         assert_eq!(area,VisualRegion{x:48,y:59,width:12,height:21});
-        assert!(editor.gesture(&policy,&geometry,point(19.5,29.5,false)).is_none());
+        assert!(editor.gesture(&policy,&geometry,false,point(19.5,29.5,false)).is_none());
     }
 }
