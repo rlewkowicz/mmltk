@@ -43,6 +43,7 @@
 #include <numeric>
 #include "src/backend/media/live/live_session_controller.h"
 #include "src/backend/media/capture/capture_session.h"
+#include "src/backend/media/capture/capture_types.h"
 #include "src/backend/media/capture/status.h"
 #include <atomic>
 #include <catch2/catch_test_macros.hpp>
@@ -955,6 +956,7 @@ TEST_CASE("NV12 capture negotiates the fastest mode and reuses pinned USERPTRs t
  CHECK(driver.returned == config.capture.v4l2_buffer_count);
 }
 TEST_CASE("Camera upload credits retire independently of conversion and retained BGR readers", "[live][camera][cuda][ingress]") {
+ static_assert(capture::maximum_host_reads(0U) == 0U);
  const int devices = testsupport::checked_cuda_device_count();
  if (!devices) SKIP("CUDA unavailable");
  const auto input = GENERATE(0, 1, 2);  // Limited NV12, full-range NV12, native BGR.
@@ -987,22 +989,33 @@ TEST_CASE("Camera upload credits retire independently of conversion and retained
   unconfirmed = true;
  }
  SECTION("Failed output callback settles all issued reads") { fail_callback = nv12 ? 2 : 1; }
- unsigned direct_host_slots = 0;
- bool smaller_receiver = false;
+ struct Grant {
+  unsigned pages, reads;
+ };
+ Grant direct{};
+ bool smaller_receiver = false, check_returns = false, stop_before_quarantine = false;
  if (!nv12) {
   SECTION("Direct BGR uploads use the configured credits and the granted host pages") {
    credits = 3;
-   direct_host_slots = GENERATE(4U, 3U);
+   direct = GENERATE(Grant{1, 1}, Grant{2, 1}, Grant{3, 2}, Grant{4, 3});
    smaller_receiver = GENERATE(false, true);
   }
+  SECTION("A repeated return and a stale lease leave the active page with its reader") {
+   direct = {1, 1};
+   check_returns = true;
+   stop_before_quarantine = GENERATE(false, true);
+  }
  }
+ testsupport::TestGate first_return("first confirmed capture QBUF");
  struct Driver {
   capture::CaptureDeviceApi api;
   testsupport::TestNotification& changed;
   bool full_range;
   unsigned host_limit;
-  std::atomic<unsigned> queues{}, empty{};
- } driver{fixture.api(), changed, input == 1, direct_host_slots};
+  testsupport::TestGate* first_return;
+  std::atomic<unsigned> queues{}, empty{}, released{};
+  std::atomic<std::uint32_t> last_dequeued{}, last_queued{};
+ } driver{fixture.api(), changed, input == 1, direct.pages, check_returns ? &first_return : nullptr};
  StartupOwner worker;
  auto config = worker.Configuration(&fixture);
  const auto device = devices - 1;
@@ -1011,18 +1024,24 @@ TEST_CASE("Camera upload credits retire independently of conversion and retained
  const testsupport::ScopedTestCleanup restore([&] { static_cast<void>(cudaSetDevice(previous)); });
  testsupport::ScopedTestStream releaser(device);
  config.capture.cuda_device_index = device;
- if (direct_host_slots) config.capture.v4l2_buffer_count = 4;
+ if (direct.pages) config.capture.v4l2_buffer_count = 4;
  config.capture.device_api = {&driver, [](void* state, int fd, unsigned long op, void* arg) noexcept {
   auto& d = *static_cast<Driver*>(state);
   if (op == VIDIOC_REQBUFS && d.host_limit) {
    auto& requested = static_cast<v4l2_requestbuffers*>(arg)->count;
    requested = std::min(requested, d.host_limit);
   }
+  if (op == VIDIOC_QBUF && d.first_return && d.queues == 1) d.first_return->receipt().ArriveAndWait();
   const int result = d.api.ioctl(d.api.context, fd, op, arg);
   if (op == VIDIOC_S_FMT && result == 0 && d.full_range) static_cast<v4l2_format*>(arg)->fmt.pix.quantization = V4L2_QUANTIZATION_FULL_RANGE;
   if (op == VIDIOC_DQBUF) {
    if (result == 0) {
     auto& buffer = *static_cast<v4l2_buffer*>(arg);
+    d.last_dequeued = buffer.index;
+    if (d.host_limit) {
+     auto* bgr = reinterpret_cast<std::uint8_t*>(buffer.m.userptr);
+     for (std::size_t green = 1; green < buffer.bytesused; green += 3) bgr[green] = static_cast<std::uint8_t>(buffer.sequence + 1);
+    }
     buffer.timestamp = {};  // A MONOTONIC flag alone does not supply production time.
     buffer.index = UINT32_MAX;  // The driver-provided USERPTR and length still identify the slot.
    } else if (errno == EAGAIN) {
@@ -1030,18 +1049,20 @@ TEST_CASE("Camera upload credits retire independently of conversion and retained
    }
   }
   if (op == VIDIOC_QBUF && result == 0) {
+   d.last_queued = static_cast<v4l2_buffer*>(arg)->index;
    ++d.queues;
    testsupport::TestNotification::Notify(&d.changed);
   }
   return result;
- }, nullptr};
+ }, [](void* state, std::uint32_t) noexcept { ++static_cast<Driver*>(state)->released; }};
  capture::CaptureSession camera(config.capture);
  camera.set_filled_frame_listener(wake);
  camera.set_state_listener(wake);
- const auto start = camera.start();
+ auto start = camera.start();
  REQUIRE(start.running());
  const testsupport::ScopedTestCleanup stop([&] {
-  static_cast<void>(camera.request_stop(start.identity));
+  first_return.Release();
+  if (!camera.request_stop(start.identity).ok()) return;
   std::shared_ptr<const capture::CaptureStopTerminal> terminal;
   if (changed.Wait([&] { return bool(terminal = camera.try_take_stop_terminal()); }, timeout)) static_cast<void>(camera.finalize_stop(terminal));
  });
@@ -1051,15 +1072,98 @@ TEST_CASE("Camera upload credits retire independently of conversion and retained
   REQUIRE(changed.Wait([&] { return camera.snapshot_stats().filled_frames_published == arrivals; }, timeout));
  };
  next();
+ if (check_returns) {
+  capture::FilledCaptureSlotLease read;
+  const testsupport::ScopedTestCleanup return_read([&] {
+   first_return.Release();
+   if (read.valid()) static_cast<void>(camera.return_after_h2d(std::move(read)));
+  });
+  REQUIRE(camera.try_take_filled(&read).ok());
+  const auto receipt = [&] {
+   return capture::FilledCaptureSlotLeaseAuthority::Create(read.identity(), read.slot(), read.sequence(), read.data(), read.bytes(), read.stride_bytes(), read.pixel_format(), read.region(),
+    read.capture_ns(), read.short_frame(), read.produced_ns());
+  };
+  auto duplicate = receipt();
+  auto stale = receipt();
+  const testsupport::ScopedTestCleanup discard_receipts([&] {
+   capture::FilledCaptureSlotLeaseAuthority::Consume(duplicate);
+   capture::FilledCaptureSlotLeaseAuthority::Consume(stale);
+  });
+  CHECK(read.data()[1] == 1);
+  REQUIRE(camera.mark_h2d_completion_pending(read).ok());
+  CHECK(camera.mark_h2d_completion_pending(read).code == capture::StatusCode::kNotReady);
+  REQUIRE(camera.return_after_h2d(std::move(read)).ok());
+  REQUIRE(first_return.WaitEntered(timeout));
+  CHECK(camera.return_after_h2d(std::move(duplicate)).ok());
+  CHECK_FALSE(duplicate.valid());
+  CHECK(camera.snapshot_stats().h2d_frames_completed == 1);
+  first_return.Release();
+  REQUIRE(changed.Wait([&] { return driver.queues == 2; }, timeout));
+  next();
+  REQUIRE(camera.try_take_filled(&read).ok());
+  CHECK(read.slot() == stale.slot());
+  CHECK(read.sequence() != stale.sequence());
+  CHECK(read.data()[1] == 2);
+  CHECK(camera.return_after_h2d(std::move(stale)).code == capture::StatusCode::kInvalidArgument);
+  CHECK(camera.retire_unconfirmed_h2d(std::move(stale), cudaErrorLaunchFailure).code == capture::StatusCode::kInvalidArgument);
+  CHECK(camera.mark_h2d_completion_pending(stale).code == capture::StatusCode::kInvalidArgument);
+  CHECK(camera.retire_unconfirmed_h2d(std::move(read), cudaSuccess).code == capture::StatusCode::kInvalidArgument);
+  REQUIRE(camera.mark_h2d_completion_pending(read).ok());
+  std::future<capture::Status> retiring;
+  if (stop_before_quarantine) {
+   REQUIRE(camera.request_stop(start.identity).ok());
+   CHECK_FALSE(camera.try_take_stop_terminal());
+   retiring = std::async(std::launch::async, [&] { return camera.retire_unconfirmed_h2d(std::move(read), cudaErrorLaunchFailure); });
+  } else {
+   REQUIRE(camera.retire_unconfirmed_h2d(std::move(read), cudaErrorLaunchFailure).ok());
+  }
+  const auto await_terminal = [&] {
+   std::shared_ptr<const capture::CaptureStopTerminal> result;
+   REQUIRE(changed.Wait([&] { return bool(result = camera.try_take_stop_terminal()); }, timeout));
+   CHECK(result->identity == start.identity);
+   return result;
+  };
+  const auto terminal = await_terminal();
+  CHECK(terminal->kind == capture::CaptureStopKind::kOwnerFailure);
+  CHECK(terminal->status.code == capture::StatusCode::kCudaError);
+  CHECK(terminal->status.message == std::string("unconfirmed camera H2D failed: ") + cudaGetErrorString(cudaErrorLaunchFailure));
+  CHECK(terminal->final_stats.h2d_frames_admitted == 2);
+  CHECK(terminal->final_stats.h2d_frames_completed == 1);
+  CHECK(terminal->final_stats.queued_v4l2_buffers == 2);
+  CHECK(driver.released == 0);
+  REQUIRE(camera.finalize_stop(terminal).ok());
+  start = camera.start();
+  REQUIRE(start.running());
+  if (retiring.valid()) REQUIRE(testsupport::await_test_future(retiring, "old camera read retirement", timeout).ok());
+  arrivals = 0;
+  next();
+  REQUIRE(camera.try_take_filled(&read).ok());
+  CHECK(read.identity().generation != stale.identity().generation);
+  CHECK(read.sequence() == stale.sequence());
+  CHECK(read.data() != stale.data());
+  CHECK(read.data()[1] == 3);
+  CHECK(camera.return_after_h2d(std::move(stale)).code == capture::StatusCode::kInvalidArgument);
+  REQUIRE(camera.return_after_h2d(std::move(read)).ok());
+  REQUIRE(changed.Wait([&] { return driver.queues == 4; }, timeout));
+  CHECK(camera.snapshot_stats().h2d_frames_admitted == 1);
+  CHECK(camera.snapshot_stats().h2d_frames_completed == 1);
+  REQUIRE(camera.request_stop(start.identity).ok());
+  const auto restarted_terminal = await_terminal();
+  CHECK(restarted_terminal->kind == capture::CaptureStopKind::kRequested);
+  CHECK(restarted_terminal->status.ok());
+  CHECK(driver.released == 1);
+  REQUIRE(camera.finalize_stop(restarted_terminal).ok());
+  return;
+ }
  gpu::ResourceOwnerCommandAuthority commands(config.resource_worker);
  cudaError_t physical = cudaSuccess;
  LivePhysicalCudaContext cuda(commands.binding(), {device, &physical, [](void* p, cudaError_t status) noexcept { *static_cast<cudaError_t*>(p) = status; }}, gpu::cuda_runtime_device_api());
  const VisualExtent bounds{32, 32};
  LiveVideoIngress::CameraTransfers transfers(camera, cuda, credits, smaller_receiver ? VisualExtent{16, 16} : bounds, wake);
  CHECK(transfers.format.registered_bytes_per_slot >= transfers.format.size_image);
- CHECK(transfers.format.host_slots == (direct_host_slots ? direct_host_slots : config.capture.v4l2_buffer_count));
+ CHECK(transfers.format.host_slots == (direct.pages ? direct.pages : config.capture.v4l2_buffer_count));
  LivePerformanceTracker metrics;
- LiveVideoIngress ingress(&transfers, bounds, direct_host_slots ? 3 : 2, cuda, nullptr, &metrics);
+ LiveVideoIngress ingress(&transfers, bounds, direct.pages ? 3 : 2, cuda, nullptr, &metrics);
  ingress.set_ready_listener(wake);
  ingress.start();
  const auto geometry = [&](VisualRegion crop) -> LiveOutputGeometry { return {{crop.width, crop.height}, {LiveSource::VideoDevice, start.identity, bounds, crop, false}}; };
@@ -1093,24 +1197,27 @@ TEST_CASE("Camera upload credits retire independently of conversion and retained
   }
   return;
  }
- auto gate = testsupport::allocate_cuda_test_object<unsigned>();
- REQUIRE(cudaMemsetAsync(gate.get(), 0, sizeof(unsigned), releaser.get()) == cudaSuccess);
+ auto gates = testsupport::allocate_cuda_test_object<std::array<unsigned, 2>>();
+ const auto gate = reinterpret_cast<CUdeviceptr>(gates.get());
+ const auto first_copy_gate = gate + sizeof(unsigned);
+ REQUIRE(cudaMemsetAsync(gates.get(), 0, sizeof(*gates), releaser.get()) == cudaSuccess);
  REQUIRE(cudaStreamSynchronize(releaser.get()) == cudaSuccess);
  const auto unblock = [&] {
   trace.gate = trace.copy_gate = 0;
-  static_cast<void>(cuStreamWriteValue32(releaser.get(), reinterpret_cast<CUdeviceptr>(gate.get()), 1, CU_STREAM_WRITE_VALUE_DEFAULT));
+  static_cast<void>(cuStreamWriteValue32(releaser.get(), first_copy_gate, 1, CU_STREAM_WRITE_VALUE_DEFAULT));
+  static_cast<void>(cuStreamWriteValue32(releaser.get(), gate, 1, CU_STREAM_WRITE_VALUE_DEFAULT));
  };
  const testsupport::ScopedTestCleanup release(unblock);
- if (nv12) trace.gate = reinterpret_cast<CUdeviceptr>(gate.get());
+ if (nv12) trace.gate = gate;
  const auto full = geometry({0, 0, 32, 32});
- if (direct_host_slots) {
-  trace.copy_gate = reinterpret_cast<CUdeviceptr>(gate.get());
-  const auto admitted = direct_host_slots - 1;
+ if (direct.pages) {
+  CAPTURE(direct.pages, direct.reads, smaller_receiver);
   const auto region = smaller_receiver ? geometry({13, 14, 16, 16}) : full;
   std::set<void*> destinations;
   std::set<const void*> sources;
-  for (unsigned frame = 0; frame < admitted; ++frame) {
+  for (unsigned frame = 0; frame < direct.reads; ++frame) {
    if (frame) next();
+   trace.copy_gate = frame == 0 ? first_copy_gate : gate;
    trace.next();
    REQUIRE(ingress.ingest_camera(region));
    REQUIRE(trace.count == 1);
@@ -1122,29 +1229,61 @@ TEST_CASE("Camera upload credits retire independently of conversion and retained
    destinations.insert(trace.copies.front().destination);
    sources.insert(trace.copies.front().source);
   }
-  CHECK(destinations.size() == admitted);
-  CHECK(sources.size() == admitted);
-  CHECK(driver.queues == direct_host_slots);
-  CHECK(camera.snapshot_stats().h2d_frames_admitted == admitted);
+  CHECK(destinations.size() == direct.reads);
+  CHECK(sources.size() == direct.reads);
+  CHECK(driver.queues == direct.pages);
+  CHECK(camera.snapshot_stats().h2d_frames_admitted == direct.reads);
   CHECK(camera.snapshot_stats().h2d_frames_completed == 0);
   CHECK(camera.snapshot_stats().active_occupancy_drops == 0);
   CHECK(metrics.snapshot().ingress_dropped == 0);
   CHECK_FALSE(ingress.take_latest());
-  if (direct_host_slots < config.capture.v4l2_buffer_count) {
+  if (direct.pages > 1) {
    fixture.emit();  // The capture owner retains its one standing hardware page.
-   REQUIRE(changed.Wait([&] { return driver.queues == direct_host_slots + 1; }, timeout));
+   REQUIRE(changed.Wait([&] { return driver.queues == direct.pages + 1; }, timeout));
+   CHECK(driver.last_queued.load() == driver.last_dequeued.load());
    CHECK(camera.snapshot_stats().active_occupancy_drops == 1);
    CHECK_FALSE(ingress.ingest_camera(region));
   }
+  const auto before_return = driver.queues.load();
+  REQUIRE(cuStreamWriteValue32(releaser.get(), first_copy_gate, 1, CU_STREAM_WRITE_VALUE_DEFAULT) == CUDA_SUCCESS);
+  auto first = acquire(ingress);
+  CHECK(first->frame.sequence == 1);
+  CHECK(first->capture.sampled == region.capture.sampled);
+  REQUIRE(changed.Wait([&] { return driver.queues == before_return + 1; }, timeout));
+  CHECK(driver.last_queued.load() == first->capture_slot);
+  first.reset();
+  CHECK(camera.snapshot_stats().h2d_frames_completed == 1);
+  next();  // The sole page, or one credit with the remaining original reads still blocked.
+  if (direct.pages > 1) {
+   const auto unclaimed = driver.last_dequeued.load();
+   next();  // Replace the unclaimed filled frame before the next host read.
+   CHECK(driver.queues == before_return + 2);
+   CHECK(driver.last_queued.load() == unclaimed);
+  }
+  trace.next();
+  trace.copy_gate = gate;
+  REQUIRE(ingress.ingest_camera(region));
+  REQUIRE(trace.count == 1);
+  CHECK(camera.snapshot_stats().h2d_frames_admitted == direct.reads + 1);
+  CHECK(camera.snapshot_stats().h2d_frames_completed == 1);
   const auto queued = driver.queues.load();
   unblock();
   REQUIRE(cudaDeviceSynchronize() == cudaSuccess);
   auto newest = acquire(ingress);
-  CHECK(newest->frame.sequence == admitted);
+  CHECK(newest->frame.sequence == arrivals);
   CHECK(newest->pixels == reinterpret_cast<CUdeviceptr>(trace.copies.front().destination));
   CHECK(newest->capture.sampled == region.capture.sampled);
-  CHECK(camera.snapshot_stats().h2d_frames_completed == admitted);
-  CHECK(changed.Wait([&] { return driver.queues == queued + admitted; }, timeout));
+  std::array<std::uint8_t, 3> pixel{};
+  REQUIRE(cudaMemcpy(pixel.data(), reinterpret_cast<const void*>(newest->pixels), pixel.size(), cudaMemcpyDeviceToHost) == cudaSuccess);
+  const auto stamp = static_cast<std::uint8_t>(direct.pages == 1 ? 2 : direct.reads + 3);
+  CHECK(pixel == std::array<std::uint8_t, 3>{96, stamp, 16});
+  const auto stats = camera.snapshot_stats();
+  CHECK(stats.h2d_frames_completed == direct.reads + 1);
+  CHECK(stats.empty_frames_dropped == 0);
+  CHECK(stats.active_occupancy_drops == (direct.pages > 1 ? 1 : 0));
+  CHECK(stats.replaced_filled_frames == (direct.pages > 1 ? 1 : 0));
+  CHECK(stats.frames_dropped == (direct.pages > 1 ? 2 : 0));
+  CHECK(changed.Wait([&] { return driver.queues == queued + direct.reads; }, timeout));
   CHECK(physical == cudaSuccess);
   return;
  }
@@ -1172,7 +1311,7 @@ TEST_CASE("Camera upload credits retire independently of conversion and retained
    const bool both_returned = changed.Wait([&] { return driver.queues == transfers.format.host_slots + 2; }, timeout);
    const auto selected = cudaSetDevice(device);
    const auto pending = cudaStreamQuery(blocked_conversion);
-   const auto released = cuStreamWriteValue32(releaser.get(), reinterpret_cast<CUdeviceptr>(gate.get()), 1, CU_STREAM_WRITE_VALUE_DEFAULT);
+   const auto released = cuStreamWriteValue32(releaser.get(), gate, 1, CU_STREAM_WRITE_VALUE_DEFAULT);
    return both_returned && selected == cudaSuccess && pending == cudaErrorNotReady && released == CUDA_SUCCESS;
   });
   CHECK(ingress.ingest_camera(geometry({25, 27, 7, 5})) == (cutover_failure == 0));

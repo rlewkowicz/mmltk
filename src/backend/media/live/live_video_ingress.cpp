@@ -1,4 +1,6 @@
 #include "detail/live_video_ingress.h"
+#include "src/backend/media/capture/capture_types.h"
+#include "src/common/math/checked_arithmetic.h"
 #include "src/frameworks/gpu/cuda/cuda_priority.h"
 #include "src/frameworks/gpu/cuda/cuda_error.h"
 #include <cuda_runtime_api.h>
@@ -24,7 +26,7 @@ void observe_screen_transfer(const LiveFrameId& frame, const char* stage, const 
 }
 constexpr std::uint32_t maximum_camera_staging = 2;
 std::uint32_t camera_credit_count(const capture::CaptureFormatInfo& format, std::uint32_t requested) noexcept {
- const auto available = std::min(requested, format.host_slots > 1 ? format.host_slots - 1 : format.host_slots);
+ const auto available = std::min(requested, capture::maximum_host_reads(format.host_slots));
  return format.pixel_format == V4L2_PIX_FMT_NV12 ? std::min(available, maximum_camera_staging) : available;
 }
 video::VideoColorConversion camera_color(const capture::CaptureFormatInfo& format) {

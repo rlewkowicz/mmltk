@@ -29,6 +29,7 @@ struct CaptureFormatInfo {
  std::uint32_t host_slots{};
  std::size_t size_image{}, registered_bytes_per_slot{};
 };
+[[nodiscard]] constexpr std::uint32_t maximum_host_reads(std::uint32_t granted_slots) noexcept { return granted_slots > 1U ? granted_slots - 1U : granted_slots; }
 class FilledCaptureSlotLease final {
 public:
  FilledCaptureSlotLease() = default;

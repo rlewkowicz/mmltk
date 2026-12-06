@@ -7,6 +7,7 @@
 #include <linux/videodev2.h>
 #include <atomic>
 #include <chrono>
+#include <condition_variable>
 #include <cstddef>
 #include <cstdint>
 #include <functional>
@@ -25,6 +26,7 @@ enum class CaptureSlotPhase : std::uint8_t {
  kCompletionPending,
  kRequeuePending,
  kOwnerRetained,
+ kQuarantining,
  kQuarantined,
 };
 inline constexpr std::uint32_t kBgr3V4l2PixelFormat = V4L2_PIX_FMT_BGR24;
@@ -148,6 +150,7 @@ private:
  Status RequeueCompletedSlots(CaptureTeardownDisposition* teardown);
  Status SettleSlotsBeforeTeardown(CaptureTeardownDisposition* teardown);
  Status HandleDequeuedBuffer(const v4l2_buffer& buf, std::uint64_t received_ns);
+ [[nodiscard]] HostSlotRuntime* FindLeaseSlot(const FilledCaptureSlotLease&) const noexcept;  // Requires filled_mutex_.
  void ZeroFillShortFrame(HostSlotRuntime& host_slot, std::size_t valid_bytes) const;
  void NotifyFilledFramePublished();
  void ResetStats();
@@ -197,7 +200,11 @@ private:
  std::shared_ptr<CaptureStopTerminal> terminal_storage_;
  std::atomic<std::uint64_t> packed_region_{0};
  mutable std::mutex filled_mutex_;
+ std::condition_variable settlement_changed_;
+ // Lease operations can access host_slots_ from allocation through shutdown settlement.
+ bool lease_slots_available_ = false;
  int replaceable_filled_index_ = -1;
+ std::uint32_t checked_out_host_slots_ = 0;
  // CLEANUP-IGNORE: The capture completion descriptor and atomic telemetry are unrelated to Explore render-work vectors.
  int completion_event_fd_ = -1;
  // CLEANUP-IGNORE: Capture I/O telemetry is unrelated to Explore's typed render-work storage.

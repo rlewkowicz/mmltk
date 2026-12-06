@@ -139,6 +139,10 @@ void CaptureSession::Impl::capture_owner_main() {
    if (!streaming_.load(std::memory_order_acquire)) result.teardown = CaptureTeardownDisposition::kNoStreamOrDeviceLost;
   } else {
    setup_complete = true;
+   {
+    std::lock_guard lock(filled_mutex_);
+    lease_slots_available_ = true;
+   }
    published_host_slots_.store(actual_v4l2_buffer_count_);
    published_size_image_.store(size_image_);
    published_registered_bytes_.store(host_slots_.front()->capture_buffer.bytes);
@@ -161,6 +165,10 @@ void CaptureSession::Impl::capture_owner_main() {
  CloseFilledAdmission();
  RetainFirstFailure(active_identity(), result.status);
  const Status settlement = SettleSlotsBeforeTeardown(&result.teardown);
+ {
+  std::lock_guard lock(filled_mutex_);
+  lease_slots_available_ = false;
+ }
  RetainFirstFailure(active_identity(), settlement);
  const Status teardown_status = TeardownSession(result.teardown);
  RetainFirstFailure(active_identity(), teardown_status);
@@ -286,6 +294,7 @@ void CaptureSession::Impl::ResetRuntimeState() {
  {
   std::lock_guard lock(filled_mutex_);
   replaceable_filled_index_ = -1;
+  checked_out_host_slots_ = 0;
  }
  last_sequence_.reset();
  next_frame_id_ = 1;
