@@ -736,13 +736,8 @@ mod tests {
         surface::reset_test_releases();
     }
 
-    #[test]
-    fn class_gesture_keeps_the_latest_value_and_waits_for_commit_settings() {
-        let mut model = crate::view_model::test_support::bootstrapped();
-        let mut draft = Draft::default();
-        let mut row = default_liveclassoverride().unwrap();
-        row.key.catalog = 22;
-        row.key.name.value = "tool".to_owned();
+    fn policy_model() -> (ApplicationModel, LiveDetectionPolicy) {
+        let model = crate::view_model::test_support::bootstrapped();
         let installed = model
             .settings_snapshot
             .as_ref()
@@ -752,6 +747,16 @@ mod tests {
             .live
             .policy
             .clone();
+        (model, installed)
+    }
+
+    #[test]
+    fn class_gesture_keeps_the_latest_value_and_waits_for_commit_settings() {
+        let (mut model, installed) = policy_model();
+        let mut draft = Draft::default();
+        let mut row = default_liveclassoverride().unwrap();
+        row.key.catalog = 22;
+        row.key.name.value = "tool".to_owned();
         for threshold in [0.4, 0.5, 0.7] {
             row.threshold = threshold;
             draft.queue(
@@ -818,16 +823,7 @@ mod tests {
         for delivery in [LiveEditDelivery::Commit, LiveEditDelivery::Apply] {
             for sent_before_cancel in [false, true] {
                 for settings_first in [false, true] {
-                    let mut model = crate::view_model::test_support::bootstrapped();
-                    let installed = model
-                        .settings_snapshot
-                        .as_ref()
-                        .unwrap()
-                        .settingsstate
-                        .workflows
-                        .live
-                        .policy
-                        .clone();
+                    let (mut model, installed) = policy_model();
                     let mut draft = Draft::default();
                     draft.sync(&model);
                     let gain = |gain, delivery| {
@@ -883,16 +879,7 @@ mod tests {
 
     #[test]
     fn aborting_a_region_respects_policy_publication_and_other_open_previews() {
-        let mut model = crate::view_model::test_support::bootstrapped();
-        let installed = model
-            .settings_snapshot
-            .as_ref()
-            .unwrap()
-            .settingsstate
-            .workflows
-            .live
-            .policy
-            .clone();
+        let (mut model, installed) = policy_model();
         let mut region = default_livepolicyregion().unwrap();
         region.id.value = 8;
         let insert = LiveRegionEdit {

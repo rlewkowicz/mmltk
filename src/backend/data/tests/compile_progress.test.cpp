@@ -590,6 +590,7 @@ TEST_CASE("Directory sample publication preserves old and new compiler prefixes 
  CompilerConfig thin_config{
   .source_dir = thin_writer.root().string(), .output_dir = (temp.path() / "thin-compiled").string(), .split = "train", .target_width = 100, .target_height = 4, .num_workers = 1
  };
+ // CLEANUP-IGNORE: Thin-mask and complete-prefix cases independently compile and reopen their own artifacts through the existing shared compiler and reader APIs.
  DatasetCompiler::compile(DatasetCompiler::prepare(thin_config, {"train"}), 0);
  const auto compiled_thin = CompiledDataset::open(fs::path(thin_config.output_dir) / "train.bin");
  REQUIRE(compiled_thin.annotations(0).labels.size() == 1);

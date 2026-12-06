@@ -122,6 +122,11 @@ bool LiveCompositor::process(LiveAnalyzedInput input) {
  if (slot->pending.completion) {
   std::string refusal;
   bool invalid = false;
+  const auto retire_refused = [&] {
+   const bool settled = !slot->input().manual || scope.Record(cudaStreamSynchronize(slot->stream)) == cudaSuccess;
+   release_manual(*slot, settled);
+   publish_slot(*slot, settled ? SlotState::Free : SlotState::Terminal);
+  };
   try {
    slot->drawing.Prepare(slot->pending);
    if (manual_overlay.has_content) {
@@ -167,9 +172,7 @@ bool LiveCompositor::process(LiveAnalyzedInput input) {
    refusal = error.what();
    invalid = true;
   } catch (const std::bad_alloc&) { refusal = "Live compact result exceeds available host storage"; } catch (...) {
-   const bool settled = !slot->input().manual || scope.Record(cudaStreamSynchronize(slot->stream)) == cudaSuccess;
-   release_manual(*slot, settled);
-   publish_slot(*slot, settled ? SlotState::Free : SlotState::Terminal);
+   retire_refused();
    throw;
   }
   if (!refusal.empty()) {
@@ -177,9 +180,7 @@ bool LiveCompositor::process(LiveAnalyzedInput input) {
     static_cast<void>(analyzer_->reject(slot->input().generation(), std::move(refusal)));
    else
     analyzer_->refuse(slot->input().generation(), std::move(refusal));
-   const bool settled = !slot->input().manual || scope.Record(cudaStreamSynchronize(slot->stream)) == cudaSuccess;
-   release_manual(*slot, settled);
-   publish_slot(*slot, settled ? SlotState::Free : SlotState::Terminal);
+   retire_refused();
    return false;
   }
  }

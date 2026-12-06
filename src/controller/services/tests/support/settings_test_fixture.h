@@ -1,5 +1,6 @@
 #pragma once
 #include <filesystem>
+#include <cstddef>
 #include <catch2/catch_test_macros.hpp>
 #include "src/controller/contracts/gui_settings_mutation.h"
 #include "src/controller/services/settings/settings_store.h"
@@ -11,6 +12,19 @@ struct LoadedSettingsFixture {
  const services::SettingsLocation location;
  SettingsSystem settings;
  explicit LoadedSettingsFixture(services::SettingsLocation input) : location(std::move(input)) { REQUIRE(settings.Load(location).applied()); }
+};
+[[nodiscard]] inline services::SettingsLocation install_settings(const std::filesystem::path& root, const contracts::GuiSettingsState& settings) {
+ const services::SettingsLocation location{(root / "settings.json").string()};
+ REQUIRE(services::SettingsStore::save(location.value(), settings, 1U).succeeded());
+ return location;
+}
+struct ObservedSettingsFixture {
+ std::size_t published = 0;
+ SettingsSystem settings{[this](auto) { ++published; }};
+ ObservedSettingsFixture(const services::SettingsLocation& location, const contracts::GuiSettingsState& initial) {
+  REQUIRE(services::SettingsStore::save(location.value(), initial, 1U).succeeded());
+  REQUIRE(settings.Load(location).applied());
+ }
 };
 [[nodiscard]] inline services::SettingsLocation install_settings(const std::filesystem::path& root) {
  auto settings = contracts::default_gui_settings_state();
@@ -41,8 +55,6 @@ struct LoadedSettingsFixture {
  settings.workflows.export_state.model_source = contracts::ModelSelectionSource::Custom;
  settings.workflows.export_state.model_input = contracts::ModelArtifactInputKind::Weights;
  REQUIRE(contracts::gui_settings_valid(settings));
- const services::SettingsLocation location{(root / "settings.json").string()};
- REQUIRE(services::SettingsStore::save(location.value(), settings, 1U).succeeded());
- return location;
+ return install_settings(root, settings);
 }
 }  // namespace mmltk::controller::test_support

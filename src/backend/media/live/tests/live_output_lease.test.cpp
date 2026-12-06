@@ -517,6 +517,15 @@ struct StartupOwner final {
   return config;
  }
 };
+[[nodiscard]] auto start_scoped_plane(
+ LiveMediaDataPlane& plane, testsupport::TestNotification* notification = nullptr, LiveAnalysisProviderFactory factory = {}, std::function<void()> before_stop = {}) {
+ if (notification) plane.set_revision_listener({notification, &testsupport::TestNotification::Notify});
+ REQUIRE(plane.start(std::move(factory)).running());
+ return testsupport::ScopedTestCleanup([&plane, before_stop = std::move(before_stop)] {
+  if (before_stop) before_stop();
+  static_cast<void>(plane.stop());
+ });
+}
 struct CameraDataPlaneFixture final {
  testsupport::ScopedTempDir directory;
  test_support::LiveCaptureFixture camera;
@@ -689,9 +698,7 @@ TEST_CASE("Camera source and cap changes preserve the driver's admitted fraction
  std::array<std::uint8_t, 32 * 32 * 3> pixels{};
  std::promise<std::size_t> copied;
  LiveMediaDataPlane plane(config);
- plane.set_revision_listener({&changed, &testsupport::TestNotification::Notify});
- REQUIRE(plane.start({}).running());
- const testsupport::ScopedTestCleanup stop([&] { static_cast<void>(plane.stop()); });
+ const auto stop = start_scoped_plane(plane, &changed);
  REQUIRE(plane.edit(CancelLiveCrop{}));
  const auto wait = [&](capture::SourceRate expected, unsigned sets) {
   REQUIRE(changed.Wait([&] {
@@ -838,9 +845,7 @@ TEST_CASE("NV12 capture negotiates the fastest mode and reuses pinned USERPTRs t
  }, [](void* context, std::uint32_t) noexcept { ++static_cast<Driver*>(context)->returned; }};
  LiveMediaDataPlane plane(config);
  testsupport::TestNotification changed;
- plane.set_revision_listener({&changed, &testsupport::TestNotification::Notify});
- REQUIRE(plane.start({}).running());
- const testsupport::ScopedTestCleanup stop([&] { static_cast<void>(plane.stop()); });
+ const auto stop = start_scoped_plane(plane, &changed);
  REQUIRE(plane.edit(CancelLiveCrop{}));
  LiveCompositeOutputLease held;
  REQUIRE(changed.Wait([&] {
@@ -895,8 +900,7 @@ TEST_CASE("Live hardware camera delivers 1080p120 NV12 through restart", "[.hard
  testsupport::TestNotification changed;
  plane.set_revision_listener({&changed, &testsupport::TestNotification::Notify});
  for (int run = 0; run < 2; ++run) {
-  REQUIRE(plane.start({}).running());
-  const testsupport::ScopedTestCleanup stop([&] { static_cast<void>(plane.stop()); });
+  const auto stop = start_scoped_plane(plane);
   LiveCompositeOutputLease frame;
   REQUIRE(changed.Wait([&] {
    const auto revision = plane.newest_revision();
@@ -1297,12 +1301,10 @@ TEST_CASE("A retained Live frame keeps class evidence through preview and recipe
  testsupport::TestNotification changed;
  plane.set_revision_listener({&changed, &testsupport::TestNotification::Notify});
  const std::vector<std::int32_t> categories{0, 1, 2, 0, 1};
- REQUIRE(plane
-   .start([categories](auto stream, std::stop_token) {
+ const auto stop = start_scoped_plane(plane, nullptr, [categories](auto stream, std::stop_token) {
   return std::make_shared<PlaneTestProvider>(stream.native_handle, false, nullptr, false, std::function<void(LiveFrameId)>{}, std::function<void(ml::runtime::AnalysisAnnotationStorage&)>{}, 0,
    std::vector<std::string>{"amplified", "suppressed", "raw"}, categories);
- }).running());
- const testsupport::ScopedTestCleanup stop([&] { static_cast<void>(plane.stop()); });
+ });
  REQUIRE(plane.edit(CancelLiveCrop{}));
  LiveAnalysisProduct selected;
  REQUIRE(changed.Wait([&] {
@@ -1789,15 +1791,17 @@ TEST_CASE("Live collects a cold in-flight completion and accounts for writer pre
   CHECK(samples->state().phase == LiveCollectionPhase::Preparing);
   CHECK_FALSE(samples->Find(held));
   samples->Start(held->catalog());
-  const auto kept = samples->Keep(held, held->initial());
-  CHECK(kept.origin == LiveSampleOrigin::Kept);
-  CHECK(kept.ordinal == 1);
+  const auto keep_first = [&] {
+   const auto receipt = samples->Keep(held, held->initial());
+   CHECK(receipt.origin == LiveSampleOrigin::Kept);
+   CHECK(receipt.ordinal == 1);
+   return receipt;
+  };
+  (void)keep_first();
   analyzer.offer(single_pixel_input(stream, capacity + 3));
   samples->Complete(held);
   REQUIRE(wait([&] { return samples->state().saved == 2 && !samples->state().pending; }));
-  const auto again = samples->Keep(held, held->initial());
-  CHECK(again.origin == LiveSampleOrigin::Kept);
-  CHECK(again.ordinal == 1);
+  const auto again = keep_first();
   const auto root_path = std::filesystem::path(again.path);
   const auto saved_image = testsupport::read_rgba_image(root_path / "train/000001.png");
   REQUIRE(saved_image.width == 1);
@@ -1962,8 +1966,7 @@ TEST_CASE("A completed invalid survivor count rejects only the input's current g
  plane.set_revision_listener({&changed, &testsupport::TestNotification::Notify});
  std::atomic_uint calls{}, installations{};
  auto bad = std::make_shared<std::int64_t>(2);
- REQUIRE(plane
-   .start([&](auto stream, std::stop_token) {
+ const auto stop = start_scoped_plane(plane, nullptr, [&](auto stream, std::stop_token) {
   ++installations;
   return std::make_shared<PlaneTestProvider>(stream.native_handle, false, nullptr, false, std::function<void(LiveFrameId)>{}, [&](auto& output) {
    if (++calls == 1) {
@@ -1971,11 +1974,7 @@ TEST_CASE("A completed invalid survivor count rejects only the input's current g
     issuing.receipt().ArriveAndWait();
    }
   });
- }).running());
- testsupport::ScopedTestCleanup stop([&] {
-  issuing.Release();
-  static_cast<void>(plane.stop());
- });
+ }, [&] { issuing.Release(); });
  REQUIRE(plane.edit(CancelLiveCrop{}));
  REQUIRE(issuing.WaitEntered(std::chrono::seconds(10)));
  if (stale) {
@@ -2029,17 +2028,12 @@ TEST_CASE("Bad completed model classes fall back to raw and replacement analyzes
  }, nullptr};
  LiveMediaDataPlane plane(config);
  plane.set_revision_listener({&changed, &testsupport::TestNotification::Notify});
- REQUIRE(plane
-   .start([mismatch](auto stream, std::stop_token) {
+ const auto stop = start_scoped_plane(plane, nullptr, [mismatch](auto stream, std::stop_token) {
   return std::make_shared<PlaneTestProvider>(stream.native_handle, false, nullptr, false, std::function<void(LiveFrameId)>{}, [mismatch](auto& output) {
    if (mismatch == 1) output.class_domain = data::catalog::ClassReferenceDomain::RawOutputSlot;
    if (mismatch == 2) output.class_catalog = std::make_shared<const data::catalog::ClassCatalog>(std::vector<std::string>{"different"});
   }, mismatch ? 0 : 1);
- }).running());
- testsupport::ScopedTestCleanup stop([&] {
-  first_frame.Release();
-  static_cast<void>(plane.stop());
- });
+ }, [&] { first_frame.Release(); });
  REQUIRE(plane.edit(CancelLiveCrop{}));
  REQUIRE(changed.Wait([&] { return plane.model_state().phase == LiveModelPhase::Ready; }, std::chrono::seconds(10)));
  samples->Start(plane.model_state().catalog);
@@ -2743,14 +2737,19 @@ TEST_CASE("Live media leases keep capture clean beside masks boxes and manual al
  std::array<std::uint8_t, 32 * 32 * 4> clean{}, semantic{};
  std::uint64_t observed = 0;
  const auto deadline = std::chrono::steady_clock::now() + std::chrono::seconds{20};
- for (;;) {
-  {
-   std::unique_lock lock(mutex);
-   REQUIRE(changed.wait_until(lock, deadline, [&] { return generation != observed; }));
-   observed = generation;
+ const auto acquire_next = [&](LiveCompositeOutputLease& output) {
+  for (;;) {
+   {
+    std::unique_lock lock(mutex);
+    REQUIRE(changed.wait_until(lock, deadline, [&] { return generation != observed; }));
+    observed = generation;
+   }
+   const auto revision = plane.newest_revision();
+   if (revision && plane.try_acquire_output(*revision, &output)) return;
   }
-  const auto revision = plane.newest_revision();
-  if (!revision || !plane.try_acquire_output(*revision, &held)) continue;
+ };
+ for (;;) {
+  acquire_next(held);
   const auto view = held.view();
   REQUIRE(cudaEventSynchronize(reinterpret_cast<cudaEvent_t>(view.ready_event)) == cudaSuccess);
   REQUIRE(cudaMemcpy2D(clean.data(), 128, reinterpret_cast<void*>(view.clean), view.clean_pitch_bytes, 128, 32, cudaMemcpyDeviceToHost) == cudaSuccess);
@@ -2789,13 +2788,7 @@ TEST_CASE("Live media leases keep capture clean beside masks boxes and manual al
   plane.configure_policy(policy);
   LiveCompositeOutputLease updated;
   for (;;) {
-   {
-    std::unique_lock lock(mutex);
-    REQUIRE(changed.wait_until(lock, deadline, [&] { return generation != observed; }));
-    observed = generation;
-   }
-   const auto revision = plane.newest_revision();
-   if (!revision || !plane.try_acquire_output(*revision, &updated)) continue;
+   acquire_next(updated);
    const auto decision = updated.view().analysis->decisions();
    if (decision && !decision->assist_failure.empty()) break;
    std::move(updated).Complete();
@@ -2828,14 +2821,15 @@ TEST_CASE("Live media leases keep capture clean beside masks boxes and manual al
   CHECK_FALSE(projected.decisions()->assist_failure.empty());
   CHECK(projected.decisions()->candidates.front().adjusted == projected.decisions()->candidates.front().raw);
   CHECK(projected.decisions()->candidates.front().training);
-  auto fresh_clean = clean;
-  auto held_clean = drawn.plane(0).plane();
-  REQUIRE(cudaMemcpy2D(fresh_clean.data(), 128, reinterpret_cast<const void*>(held_clean.data), held_clean.descriptor.pitch_bytes, 128, 32, cudaMemcpyDeviceToHost) == cudaSuccess);
-  CHECK(fresh_clean == clean);
-  auto held_semantic = drawn.plane(1).plane();
-  auto fresh_ink = semantic;
-  REQUIRE(cudaMemcpy2D(fresh_ink.data(), 128, reinterpret_cast<const void*>(held_semantic.data), held_semantic.descriptor.pitch_bytes, 128, 32, cudaMemcpyDeviceToHost) == cudaSuccess);
-  CHECK(fresh_ink == clipped_ink);
+  const auto check_plane = [&](std::size_t index, const auto& expected) {
+   auto actual = expected;
+   const auto plane_view = drawn.plane(index).plane();
+   REQUIRE(cudaMemcpy2D(actual.data(), 128, reinterpret_cast<const void*>(plane_view.data), plane_view.descriptor.pitch_bytes, 128, 32, cudaMemcpyDeviceToHost) == cudaSuccess);
+   CHECK(actual == expected);
+  };
+  check_plane(0, clean);
+  check_plane(1, clipped_ink);
+  const auto held_semantic = drawn.plane(1).plane();
   std::array<std::uint8_t, 4> ink{};
   REQUIRE(cudaMemcpy(ink.data(), reinterpret_cast<const void*>(held_semantic.data + 10 * held_semantic.descriptor.pitch_bytes + 40), 4, cudaMemcpyDeviceToHost) == cudaSuccess);
   CHECK(ink[3] == 128);
@@ -2850,13 +2844,7 @@ TEST_CASE("Live media leases keep capture clean beside masks boxes and manual al
   CHECK(projected.decisions()->assist_failure.empty());
   plane.configure_policy(recovered);
   for (;;) {
-   {
-    std::unique_lock lock(mutex);
-    REQUIRE(changed.wait_until(lock, deadline, [&] { return generation != observed; }));
-    observed = generation;
-   }
-   const auto revision = plane.newest_revision();
-   if (!revision || !plane.try_acquire_output(*revision, &updated)) continue;
+   acquire_next(updated);
    const auto decision = updated.view().analysis->decisions();
    std::move(updated).Complete();
    if (decision && decision->request == recovered && decision->assist_failure.empty()) {

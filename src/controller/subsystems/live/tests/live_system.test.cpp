@@ -1,3 +1,4 @@
+#include "src/controller/services/tests/support/settings_test_fixture.h"
 #include "src/backend/media/live/live_sample_collector.h"
 #include "src/backend/media/live/live_training_sample.h"
 #include "src/test_support/image_test_utils.hpp"
@@ -437,8 +438,8 @@ TEST_CASE("Live installs its own selection during capture and cancels partial st
   draft.workflows.live.samples.resize = match_resize ? media::LiveResizePreference::MatchDataset : media::LiveResizePreference::Letterbox;
   if (match_extent) draft.workflows.live.samples.size = media::LiveSaveSize::MatchDataset;
  }
- const services::SettingsLocation location{(root.path() / "settings.json").string()};
- REQUIRE(services::SettingsStore::save(location.value(), draft, 1).succeeded());
+ const auto location = test_support::install_settings(root.path(), draft);
+ // CLEANUP-IGNORE: Independent migration and failed-retirement scenarios construct their own Settings owner with the same two-device inventory.
  SettingsSystem settings{{}, {{.ordinal = 0, .name = "First GPU"}, {.ordinal = 1, .name = "Second GPU"}}};
  REQUIRE(settings.Load(location).applied());
  EventGate events;
@@ -719,6 +720,7 @@ TEST_CASE("Live installs its own selection during capture and cancels partial st
   CHECK(retained.held_catalog->revision == retained.catalog.revision);
  } else
   CHECK(retained.hold == LiveHoldPhase::Following);
+ // CLEANUP-IGNORE: This scenario must hold and verify its own exact analysis lifetime; ReadAnalysis already owns the shared acquisition behavior.
  auto original_read = live.ReadAnalysis(retained.frame);
  REQUIRE(original_read.valid());
  REQUIRE(original_read.model());
@@ -1003,6 +1005,7 @@ TEST_CASE("Live installs its own selection during capture and cancels partial st
  REQUIRE(old_image);
  CHECK(old_image->model_generation == 4);
  REQUIRE(live.Hold({retained.frame}).held_frame == retained.frame);
+ // CLEANUP-IGNORE: This scenario must hold and verify its own exact analysis lifetime; ReadAnalysis already owns the shared acquisition behavior.
  auto pinned = live.ReadAnalysis(retained.frame);
  REQUIRE(pinned.valid());
  REQUIRE(pinned.model());
@@ -1279,8 +1282,7 @@ TEST_CASE("Live save geometry resolves the selected bin and falls back independe
  CHECK(resolved.extent == VisualExtent{29, 41});
  CHECK(resolved.bin_extent == resolved.extent);
  CHECK(resolved.resize == ImageResizeMode::Stretch);
- const services::SettingsLocation location{(root.path() / "settings.json").string()};
- REQUIRE(services::SettingsStore::save(location.value(), draft, 1).succeeded());
+ const auto location = test_support::install_settings(root.path(), draft);
  SettingsSystem installed{{}, {{.ordinal = 0, .name = "test"}}};
  REQUIRE(installed.Load(location).applied());
  EventGate events;
@@ -1362,8 +1364,8 @@ TEST_CASE("Live joins a started replacement before reporting incumbent GPU retir
   Release result_;
  };
  testsupport::ScopedTempDir root{"live-retiring-gpu"};
- const services::SettingsLocation location{(root.path() / "settings.json").string()};
- REQUIRE(services::SettingsStore::save(location.value(), contracts::default_gui_settings_state(), 1).succeeded());
+ const auto location = test_support::install_settings(root.path(), contracts::default_gui_settings_state());
+ // CLEANUP-IGNORE: Independent migration and failed-retirement scenarios construct their own Settings owner with the same two-device inventory.
  SettingsSystem settings{{}, {{.ordinal = 0, .name = "First GPU"}, {.ordinal = 1, .name = "Second GPU"}}};
  REQUIRE(settings.Load(location).applied());
  auto backend = std::make_shared<FakeImageBackend>();
@@ -1436,6 +1438,8 @@ TEST_CASE("Live complete frames alternate native output slots without preparatio
  CHECK(live.snapshot().completed_frames == 0U);
  state->Offer();
  REQUIRE(events.Wait([&] { return live.snapshot().completed_frames == 1U; }));
+ // CLEANUP-IGNORE: This capture test retains the first physical reader across subsequent frames; Predict independently acquires a workspace receiver. The shared borrowing API already owns the
+ // implementation.
  auto first = live.BorrowFrame();
  REQUIRE(first.valid());
  CHECK(first.plane(0U).plane().descriptor.width == 7U);
@@ -2142,6 +2146,7 @@ TEST_CASE("Held Live previews and connected clicks keep their exact source and o
  REQUIRE(settings.Update(std::move(confidence)).live_policy_version == version);
  following.first.Release();
  const auto first_frame = await_frame(live, events, 1);
+ // CLEANUP-IGNORE: This scenario must hold and verify its own exact analysis lifetime; ReadAnalysis already owns the shared acquisition behavior.
  auto acknowledged = live.ReadAnalysis(first_frame.frame);
  REQUIRE(acknowledged.valid());
  CHECK(acknowledged.analysis().decisions()->request->inherited_confidence == .75F);
@@ -2155,6 +2160,7 @@ TEST_CASE("Held Live previews and connected clicks keep their exact source and o
  following.second.Release();
  const auto selected = await_frame(live, events, 2);
  REQUIRE(selected.hold == LiveHoldPhase::Held);
+ // CLEANUP-IGNORE: This scenario must hold and verify its own exact analysis lifetime; ReadAnalysis already owns the shared acquisition behavior.
  auto next = live.ReadAnalysis(selected.frame);
  REQUIRE(next.valid());
  CHECK(next.analysis().decisions()->request->edit_revision == revised.policy_revision);
@@ -2189,7 +2195,9 @@ TEST_CASE("Held Live previews and connected clicks keep their exact source and o
  auto current = drawn();
  auto expected_selection = selection;
  for (bool resume : {false, true}) {
+  // CLEANUP-IGNORE: Preview continuity and cross-device held-frame migration independently verify a view revision before reading their retained image.
   CHECK(current.view == newest.view);
+  // CLEANUP-IGNORE: This scenario must hold and verify its own exact analysis lifetime; ReadAnalysis already owns the shared acquisition behavior.
   auto preview_read = live.ReadAnalysis(current.frame);
   REQUIRE(preview_read.valid());
   CHECK(preview_read.analysis().completion() == completion);
@@ -2336,7 +2344,9 @@ TEST_CASE("Held Live previews and connected clicks keep their exact source and o
  auto pinned = drawn();
  auto newer = live.PreviewAssist({pinned.frame, pinned.policy_revision, {media::LiveAssistView::Combined, {}, {}, .6F}});
  const auto redrawn = drawn();
+ // CLEANUP-IGNORE: Preview continuity and cross-device held-frame migration independently verify a view revision before reading their retained image.
  CHECK(redrawn.view == newer.view);
+ // CLEANUP-IGNORE: This scenario must hold and verify its own exact analysis lifetime; ReadAnalysis already owns the shared acquisition behavior.
  auto exact = live.ReadAnalysis(redrawn.frame);
  REQUIRE(exact.valid());
  CHECK(exact.frame().extent == VisualExtent{8, 4});

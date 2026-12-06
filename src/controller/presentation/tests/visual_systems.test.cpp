@@ -693,6 +693,7 @@ TEST_CASE("Retained Annotation saves corrected clean pixels and labels through t
    else
     annotation.Shutdown();
   });
+  // CLEANUP-IGNORE: The FIFO shutdown scenario and stale-save scenario submit distinct targets; their asynchronous waiting is already shared by await_annotation_command.
   const auto admission = annotation.SaveTrainingSample(imported.review_target);
   testsupport::await_annotation_command(annotation, events, admission.revision);
   REQUIRE(annotation.snapshot().training_save.generation > imported.training_save.generation);

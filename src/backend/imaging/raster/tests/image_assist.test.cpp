@@ -302,6 +302,10 @@ TEST_CASE("connected operations respect eligible components domains polarity and
  CHECK(std::ranges::count(mask, 255) == 13);
  CHECK(mask[at(10, 7)] == 0);
  const auto bytes = f.workspace.device_capacity_bytes();
+ const auto check_island = [&] {
+  CHECK(std::ranges::count(mask, 255) == 1);
+  CHECK(mask[at(19, 7)] == 255);
+ };
  recipe.seeds.push_back(seed(6, 6));
  CHECK(eligible(6, 6));
  CHECK(run() == mask);
@@ -309,8 +313,7 @@ TEST_CASE("connected operations respect eligible components domains polarity and
  recipe.seeds.push_back(seed(19, 7));
  recipe.seeds.push_back(seed(6, 6, img::AssistSeedOperation::Subtract));
  mask = run();
- CHECK(std::ranges::count(mask, 255) == 1);
- CHECK(mask[at(19, 7)] == 255);
+ check_island();
  recipe.seeds.push_back(seed(6, 6, img::AssistSeedOperation::Subtract));
  CHECK(eligible(6, 6));
  CHECK(run() == mask);
@@ -332,8 +335,7 @@ TEST_CASE("connected operations respect eligible components domains polarity and
  recipe.seeds.front() = seed(19, 7);
  recipe.seeds.back() = seed(6, 6, img::AssistSeedOperation::Subtract);
  mask = run();
- CHECK(std::ranges::count(mask, 255) == 1);
- CHECK(mask[at(19, 7)] == 255);
+ check_island();
  recipe.connectivity = img::AssistConnectivity::Eight;
  recipe.seeds = {seed(6, 6)};
  mask = run();

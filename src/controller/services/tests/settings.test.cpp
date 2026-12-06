@@ -1800,6 +1800,7 @@ TEST_CASE("workflow GPU preferences persist independently of immutable CUDA inve
  CHECK(changed.cuda_devices == devices);
  CHECK(changed.settings_state.workflows.validate.request.device_id == 7);
  mmltk::controller::SettingsSystem reloaded;
+ // CLEANUP-IGNORE: Independent persistence scenarios verify their own expected state after reopening; loading already belongs to the shared Settings owner.
  REQUIRE(reloaded.Load(location).applied());
  CHECK(reloaded.snapshot().settings_state == changed.settings_state);
  CHECK(reloaded.snapshot().cuda_devices.empty());
@@ -2022,10 +2023,9 @@ TEST_CASE("Live accepts the last reloadable escaped preference and preserves the
  REQUIRE_FALSE(record.policy.classes.empty());
  const auto last = record.policy.classes.back();
  record.policy.classes.pop_back();
- REQUIRE(services::SettingsStore::save(location.value(), draft, 1).succeeded());
- std::size_t published = 0;
- SettingsSystem settings{[&](auto) { ++published; }};
- REQUIRE(settings.Load(location).applied());
+ test_support::ObservedSettingsFixture fixture{location, draft};
+ auto& settings = fixture.settings;
+ const auto& published = fixture.published;
  auto candidate = settings.live_policy_candidate();
  live::LiveClassEdit insert;
  insert.index = static_cast<std::uint16_t>(candidate.policy.classes.size());
@@ -2053,10 +2053,9 @@ TEST_CASE("A Live edit preserves independently pending settings and refuses an i
  const live::LiveClassOverride first{{1, {"red"}}, .4F}, last{{1, {"blue"}}, .8F};
  auto initial = contracts::default_gui_settings_state();
  initial.workflows.live.policy.classes = {first, last};
- REQUIRE(services::SettingsStore::save(location.value(), initial, 1).succeeded());
- std::size_t published = 0;
- SettingsSystem settings{[&](auto) { ++published; }};
- REQUIRE(settings.Load(location).applied());
+ test_support::ObservedSettingsFixture fixture{location, initial};
+ auto& settings = fixture.settings;
+ const auto& published = fixture.published;
  const auto load_events = published;
  const auto original = settings.live_policy_candidate();
  auto expected = original.policy;

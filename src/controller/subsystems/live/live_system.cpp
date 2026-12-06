@@ -1277,10 +1277,9 @@ private:
    if (e.status() != cudaErrorMemoryAllocation) throw;
    return refuse_capacity(e.what());
   }
+  // CLEANUP-OFF: Live and Predict separately snapshot their own mutex-protected state; borrowing is already shared. The detector span includes this preceding closing delimiter.
  }
- // CLEANUP-IGNORE: This system captures its own locked frame before calling the shared borrow_matching_visual_product; runtime borrowing must occur outside that lock.
  [[nodiscard]] mmltk::frameworks::gpu::BorrowedImageProductReadView BorrowFrame() const {
-  // CLEANUP-IGNORE: Each system snapshots its own locked frame before using the shared matching-product borrow API outside the lock.
   VisualFrame committed;
   {
    std::scoped_lock lock(mutex_);
@@ -1289,6 +1288,7 @@ private:
   }
   return borrow_matching_visual_product(committed, worker_);
  }
+ // CLEANUP-ON
  static void AdvanceView(LiveSnapshot& state, std::uint64_t& sequence) {
   const auto next = contracts::next_compute_generation(sequence);
   if (!next) throw std::overflow_error("Live view revision exhausted");
@@ -1759,6 +1759,7 @@ bool LiveSystem::stopped() const noexcept { return impl_->stopped(); }
 LiveSnapshot LiveSystem::snapshot() const { return impl_->snapshot(); }
 // CLEANUP-IGNORE: Live forwards its sealed source API to its own owner and the existing shared renderer.
 std::optional<LiveImageMetadata> LiveSystem::ImageSnapshot(const VisualFrame& frame) const {
+ // CLEANUP-OFF: Image metadata admits a CropPreview; analysis admits only retained inference samples. Only the held lookup and owner lock are shared scaffolding.
  if (!frame.valid()) return {};
  std::shared_ptr<const LivePublishedSample> sample;
  {
@@ -1766,6 +1767,7 @@ std::optional<LiveImageMetadata> LiveSystem::ImageSnapshot(const VisualFrame& fr
   if (impl_->held_ && impl_->held_->metadata.frame == frame)
    sample = impl_->held_;
   else {
+   // CLEANUP-ON
    if (impl_->state_.frame != frame) return {};
    if (impl_->preview_ && impl_->preview_->metadata.frame == frame && impl_->preview_->pixels.valid()) return impl_->preview_->metadata;
    sample = impl_->committed_;

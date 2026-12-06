@@ -124,6 +124,7 @@ void exercise_compiled_stream(const std::string& path, bool h2d) {
  // CLEANUP-IGNORE: Dataset-reader restoration independently verifies NUMA policy against the execution-policy unit oracle.
  CHECK(restored_policy.memory_policy.mode == caller_policy.memory_policy.mode);
  CHECK(restored_policy.memory_policy.mask == caller_policy.memory_policy.mask);
+ // CLEANUP-IGNORE: This integration oracle independently verifies restoration after a dataset read; the execution-policy unit test exercises its own scope and failure boundaries.
  CHECK(restored_policy.nice_value == caller_policy.nice_value);
  CHECK(restored_policy.scheduler_policy == caller_policy.scheduler_policy);
  CHECK(restored_policy.scheduler_priority == caller_policy.scheduler_priority);

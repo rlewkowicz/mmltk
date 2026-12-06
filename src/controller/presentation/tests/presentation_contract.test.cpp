@@ -61,6 +61,11 @@ PresentationSnapshot await_completed_presentation(PresentationSystem& presentati
  REQUIRE(events.Wait([&] { return presentation.snapshot().completed.revision == revision; }));
  return presentation.snapshot();
 }
+void await_preserved_product(PresentationSystem& presentation, EventGate& events, TestPresentationWriterState& writer, const PresentationSnapshot& prior) {
+ writer.SignalReadiness();
+ REQUIRE(events.Wait([&] { return presentation.snapshot().presentation_revision > prior.presentation_revision; }));
+ CHECK(presentation.snapshot().completed == prior.completed);
+}
 TEST_CASE("Graphics signal publishes exact bounded image metadata with its physical transfer", "[presentation][metadata]") {
  namespace graphics = presentation::detail;
  auto owned = presentation::WorkspaceSurfaceFrameSignal::create();
@@ -1221,10 +1226,7 @@ TEST_CASE("Presentation republishes an unchanged completed product after scoped 
  static_cast<void>(presentation.Select(source.identity()));
  const auto prior = await_completed_presentation(presentation, events, 1U);
  writer->retire_binding.store(true, std::memory_order_release);
- // CLEANUP-IGNORE: Binding retirement and source reselection signal different presentation transitions and independently check completed-product continuity.
- writer->SignalReadiness();
- REQUIRE(events.Wait([&] { return presentation.snapshot().presentation_revision > prior.presentation_revision; }));
- CHECK(presentation.snapshot().completed == prior.completed);
+ await_preserved_product(presentation, events, *writer, prior);
  CHECK(presentation.snapshot().selected == prior.selected);
 }
 TEST_CASE("Presentation carries its submitted observation through metadata changes and reselection") {
@@ -1244,10 +1246,7 @@ TEST_CASE("Presentation carries its submitted observation through metadata chang
  CHECK(completed.completed_source_revision == 1U);
  CHECK(source.sources().front().observe().snapshot_revision == 2U);
  static_cast<void>(presentation.Select(source.identity()));
- // CLEANUP-IGNORE: Binding retirement and source reselection signal different presentation transitions and independently check completed-product continuity.
- writer->SignalReadiness();
- REQUIRE(events.Wait([&] { return presentation.snapshot().presentation_revision > completed.presentation_revision; }));
- CHECK(presentation.snapshot().completed == completed.completed);
+ await_preserved_product(presentation, events, *writer, completed);
  CHECK(presentation.snapshot().completed_source_revision == 2U);
  CHECK(shutdown_presentation(presentation) == PresentationShutdownResult::Stopped);
 }

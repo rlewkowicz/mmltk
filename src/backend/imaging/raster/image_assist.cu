@@ -61,6 +61,7 @@ __global__ void magnitude_kernel(int pixels, const short* h, const short* v, flo
  const float m = fminf(1.F, hypotf(h[i], v[i]) / scale);
  out[i] = m > 0 && m >= threshold ? max(1U, __float2uint_rn(255 * m)) : 0;
 }
+// CLEANUP-IGNORE: Independent kernels share only launch-index bounds and coordinates; eligibility and accumulation have different outputs and membership semantics.
 __global__ void eligibility_kernel(Layer layer, std::uint8_t* out) {
  const unsigned i = pixel_index();
  if (i >= layer.image.width * layer.image.height) return;
