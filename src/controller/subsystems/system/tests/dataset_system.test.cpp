@@ -12,6 +12,7 @@
 #include "src/backend/data/tests/benchmark_http_fixture.h"
 #include "src/backend/data/tests/test_fixture.h"
 #include "src/backend/data/compiled/compiled_file_layout.h"
+#include "src/backend/data/compiled/compiled_image_geometry.h"
 #include "src/common/io/file_digest.h"
 #include <vector>
 #include <nlohmann/json.hpp>
@@ -707,6 +708,11 @@ TEST_CASE("Dataset geometry pins the selected non-square file and checks its com
  DatasetSystem dataset{settings, [] { return std::make_unique<ArtifactDatasetRuntime>(); }};
  const auto path = root.path() / "selected.bin";
  CHECK_FALSE(dataset.ReadImageGeometry(path));
+ CHECK_FALSE(dataset.ReadImageGeometry({}));
+ CHECK_THROWS(dataset.ReadImageGeometry(root.path()));
+ const auto link = root.path() / "selected-link.bin";
+ std::filesystem::create_symlink(path, link);
+ CHECK_FALSE(dataset.ReadImageGeometry(link));
  const auto replace = [&](std::uint32_t width, std::uint32_t height, ImageResizeMode mode) {
   const std::size_t stride = width * height * 3 * sizeof(float);
   const auto layout = data::compute_file_layout(1, stride);
@@ -717,9 +723,18 @@ TEST_CASE("Dataset geometry pins the selected non-square file and checks its com
   std::filesystem::rename(replacement, path);
  };
  replace(33, 19, ImageResizeMode::Letterbox);
- CHECK(dataset.ReadImageGeometry(path) == CompiledImageGeometry{{33, 19}, ImageResizeMode::Letterbox});
+ const auto first = data::read_compiled_image_geometry(link);
+ REQUIRE(first);
+ CHECK(first->geometry == data::CompiledImageGeometry{{33, 19}, ImageResizeMode::Letterbox});
+ CHECK(first->identity == common::io::FileSnapshot::ReadIfRegular(path));
+ CHECK(dataset.ReadImageGeometry(link) == first->geometry);
+ replace(33, 19, ImageResizeMode::Letterbox);
+ const auto second = data::read_compiled_image_geometry(link);
+ REQUIRE(second);
+ CHECK(second->geometry == first->geometry);
+ CHECK(second->identity.inode != first->identity.inode);
  replace(11, 21, ImageResizeMode::Stretch);
- CHECK(dataset.ReadImageGeometry(path) == CompiledImageGeometry{{11, 21}, ImageResizeMode::Stretch});
+ CHECK(dataset.ReadImageGeometry(path) == data::CompiledImageGeometry{{11, 21}, ImageResizeMode::Stretch});
  std::filesystem::resize_file(path, std::filesystem::file_size(path) - 1);
  CHECK_THROWS(dataset.ReadImageGeometry(path));
  std::filesystem::resize_file(path, sizeof(data::FileHeader) - 1);

@@ -9,6 +9,7 @@
 #include "src/controller/subsystems/system/model_system.h"
 #include "src/controller/subsystems/system/dataset_system.h"
 #include "src/backend/data/compiled/compiled_format_limits.h"
+#include "src/backend/data/compiled/compiled_image_geometry.h"
 #include "src/controller/subsystems/export/export_system.h"
 #include "src/controller/contracts/model_selection.h"
 #include "src/controller/presentation/annotation_palette.h"
@@ -129,7 +130,7 @@ std::shared_ptr<const VisualDocument> live_document(const VisualFrame& frame, st
  };
  return document;
 }
-VisualTrainingDocument refine_document(const live::LiveTrainingSample& sample, VisualTrainingSource source, std::optional<VisualExtent> bin_extent,bool match_resize) {
+VisualTrainingDocument refine_document(const live::LiveTrainingSample& sample, VisualTrainingSource source, bool match_resize) {
  const auto& completion = *sample.source();
  const auto& selected = sample.selection();
  const auto& crop = completion.capture().sampled;
@@ -146,13 +147,18 @@ VisualTrainingDocument refine_document(const live::LiveTrainingSample& sample, V
   meaning.descriptor_digest=artifact->descriptor;meaning.companion_digest=artifact->companion;
  }
  const bool match_extent=meaning.source.size==live::LiveSaveSize::MatchDataset;
- if (bin_extent && (match_extent || match_resize) && meaning.source.save_error.empty()) {
-  if(match_extent) meaning.bin_extent=bin_extent;
-  if(match_resize) meaning.bin_resize=meaning.source.resize;
+ if ((match_extent || match_resize) && meaning.source.save_error.empty()) {
   try {
-   meaning.bin_identity=common::io::FileSnapshot::ReadIfRegular(meaning.source.bin);
-   if(!meaning.bin_identity) meaning.source.save_error="Compiled save geometry is no longer available";
-  } catch(const std::exception& e){meaning.source.save_error=std::string_view(e.what()).substr(0,512);}
+   const auto read = backend::data::read_compiled_image_geometry(meaning.source.bin);
+   if (!read) throw std::runtime_error("Compiled save geometry is no longer available");
+   VisualTrainingMatchedSource matched{.identity = read->identity};
+   if (match_extent) matched.extent = meaning.source.target;
+   if (match_resize) matched.resize = meaning.source.resize;
+   if (!matched.matches(read->geometry.extent, read->geometry.resize)) throw std::runtime_error("Compiled save geometry changed before review");
+   meaning.matched_source = matched;
+  } catch (const std::exception& error) {
+   meaning.source.save_error = std::string_view(error.what()).substr(0, 512);
+  }
  }
  std::vector<live::LiveTrainingSample::Candidate> positives;
  std::vector<backend::imaging::raster::AssistInstance> instances;
@@ -1466,7 +1472,7 @@ LiveSaveGeometry LiveSystem::Impl::ResolveSaveGeometry(const contracts::LiveSave
   result.detail="Waiting for a committed capture crop";
   return result;
  }
- std::optional<CompiledImageGeometry> bin;
+ std::optional<backend::data::CompiledImageGeometry> bin;
  if (selected.source.available) {
   try {
    if (!dataset_) throw contracts::UnavailableError("Compiled dataset inspection is unavailable");
@@ -1726,9 +1732,9 @@ VisualTrainingDocumentRead LiveSystem::BorrowHeldTrainingDocument(const VisualFr
     .target = geometry.size == live::LiveSaveSize::Capture ? VisualExtent{capture.sampled.width, capture.sampled.height} : geometry.extent, .resize = geometry.resize,
     .save_error = geometry.phase == LiveSaveGeometryPhase::Ready ? std::string{} : geometry.detail.empty() ? "Save geometry is unavailable" : geometry.detail};
    facts.save_error.resize(std::min<std::size_t>(512, facts.save_error.size()));
-   result.materialize = [completion, selection, facts=std::move(facts), bin=geometry.bin_extent, match_resize=impl_->review_match_resize_](std::uint64_t hold) {
+   result.materialize = [completion, selection, facts=std::move(facts), match_resize=impl_->review_match_resize_ && geometry.bin_extent.has_value()](std::uint64_t hold) {
     if (!hold || hold != facts.hold) throw contracts::InvalidIntentError("The held training selection changed");
-    return refine_document(live::LiveTrainingSample(completion, selection), facts, bin, match_resize);
+    return refine_document(live::LiveTrainingSample(completion, selection), facts, match_resize);
    };
   }
  }

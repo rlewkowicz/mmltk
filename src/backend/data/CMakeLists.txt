@@ -64,6 +64,7 @@ mmltk_register_public_headers(
         benchmark/benchmark_dataset_compiler.h
         benchmark/benchmark_dataset_options.h
         compiled/compiled_image_stream.h
+        compiled/compiled_image_geometry.h
         compiled/compiled_dataset.h
         compiled/compiled_file_layout.h
         compiled_file.h
@@ -89,6 +90,7 @@ mmltk_register_ordinary_sources(mmltk_backend_data
     compile_resources.cpp
     file_work_queue.cpp
     compiled/compiled_file_layout.cpp
+    compiled/compiled_image_geometry.cpp
     compiled/compiled_dataset.cpp
     benchmark/benchmark_json.cpp
     benchmark/benchmark_annotations.cpp

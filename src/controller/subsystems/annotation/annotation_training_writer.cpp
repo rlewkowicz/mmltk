@@ -5,10 +5,11 @@
 #include "detail/annotation_mask.h"
 #include "src/backend/data/directory_writer.h"
 #include "src/backend/data/sample_geometry.h"
-#include "src/backend/data/compiled/compiled_file_utils.h"
+#include "src/backend/data/compiled/compiled_image_geometry.h"
+#include "src/backend/media/live/live_sample_policy_json.h"
 #include "src/backend/imaging/raster/training_sample_image.h"
 #include "src/common/io/checked_png.h"
-#include "src/common/io/file_memory.h"
+#include "src/common/io/file_digest.h"
 #include "src/frameworks/serialization/reflected_json.h"
 #include <algorithm>
 #include <cmath>
@@ -143,14 +144,11 @@ public:
    associations.push_back({{"line",labels.size()},{"object",identity.object},{"manual",!identity.candidate},{"candidate",identity.candidate?record(*identity.candidate):json(nullptr)}});
   }
   auto candidates=[&]{auto facts=json::array();for(const auto& item:meaning.candidates) facts.push_back(record(item));return facts;}();
-  if(meaning.bin_identity) {
-   const auto file=common::io::FileHandle::open_readonly(source.bin);
-   if(common::io::FileSnapshot::Read(file.get())!=meaning.bin_identity) throw std::runtime_error("Reviewed compiled source was replaced");
-   const auto header=data::read_compiled_header(file);
-   (void)data::validate_compiled_file_sections(header,file.size());
-   if((meaning.bin_extent && *meaning.bin_extent!=VisualExtent{header.image_width,header.image_height}) || (meaning.bin_resize && header.resize_mode!=*meaning.bin_resize))
+  if (const auto& matched = meaning.matched_source) {
+   const auto read = data::read_compiled_image_geometry(source.bin);
+   if (!read || read->identity != matched->identity) throw std::runtime_error("Reviewed compiled source was removed or replaced");
+   if (!matched->matches(read->geometry.extent, read->geometry.resize))
     throw std::runtime_error("Reviewed compiled image geometry changed");
-   meaning.bin_identity->RequireUnchanged(source.bin);
   }
   json segment{{"source",record(source)},{"review_revision",receipt.revision},{"segment",receipt.sample.segment}};
   if(meaning.artifact_digest) segment["artifact_sha256"]=common::io::sha256_hex(*meaning.artifact_digest);
@@ -160,7 +158,7 @@ public:
   receipt.sample.path=writer->root().string();
   const json provenance{{"origin",record(live::LiveSampleOrigin::Reviewed)},{"ordinal",receipt.sample.ordinal},{"document_epoch",receipt.epoch},
    {"document_revision",receipt.revision},{"source",record(source)},{"candidates",std::move(candidates)},{"objects",std::move(associations)}};
-  const auto policy=[&]()->json{return {{"policy",record(meaning.policy)},{"inherited_confidence",meaning.inherited_confidence},{"revision",source.policy_revision}};};
+  const auto policy = [&] { return live::live_sample_policy_json(source.policy_revision, meaning.inherited_confidence, record(meaning.policy)); };
   try {writer->Write(receipt.sample.ordinal,source.target.width,source.target.height,rgb,labels,provenance,source.policy_revision,policy);}
   catch(const data::directory::DirectoryPublicationUncertain&) {uncertain=std::move(writer);throw;}
  }

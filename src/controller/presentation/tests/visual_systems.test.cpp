@@ -11,7 +11,6 @@
 #include "src/controller/subsystems/explore/explore_system.h"
 #include "src/controller/subsystems/upscale/upscale_system.h"
 #include "src/controller/subsystems/live/live_system.h"
-#include "src/test_support/async_test_utils.hpp"
 #include "src/test_support/filesystem_test_utils.hpp"
 #include "src/frameworks/gpu/tests/fake_image_backend.h"
 #include "src/controller/subsystems/annotation/tests/support/annotation_test_utils.hpp"
@@ -22,7 +21,15 @@
 #include <array>
 #include <catch2/generators/catch_generators.hpp>
 #include "src/backend/data/compiled/compiled_dataset.h"
+#include "src/backend/data/compiled/compiled_file_layout.h"
+#include "src/backend/data/compiled/compiled_image_geometry.h"
+#include "src/backend/data/tests/test_fixture.h"
 #include "src/backend/data/compiler/dataset_compiler.h"
+#include "src/backend/media/live/live_sample_collector.h"
+#include "src/backend/media/live/tests/support/live_analysis_fixture.h"
+#include "src/common/io/file_digest.h"
+#include "src/common/io/scoped_fd.h"
+#include "src/test_support/cuda_test_utils.hpp"
 #include "src/frameworks/gpu/cuda/cuda_error.h"
 #include "src/test_support/image_test_utils.hpp"
 #include <atomic>
@@ -33,12 +40,17 @@
 #include <cstdint>
 #include <cuda.h>
 #include <filesystem>
+#include <fcntl.h>
 #include <fstream>
 #include <future>
 #include <limits>
 #include <memory>
+#include <nlohmann/json.hpp>
+#include <optional>
 #include <ranges>
 #include <span>
+#include <string>
+#include <sys/stat.h>
 #include <variant>
 #include <vector>
 // CLEANUP-IGNORE: Namespace and using declarations provide test-local names; the fixture algorithms already have shared owners.
@@ -512,11 +524,22 @@ TEST_CASE("Retained Annotation saves corrected clean pixels and labels through t
  namespace gpu=frameworks::gpu;
  namespace data=backend::data;
  namespace media=backend::media::live;
+ using backend::imaging::resample::ImageResizeMode;
  testsupport::ScopedTempDir temp{"reviewed-annotation"};
  const bool reviewed_shapes=GENERATE(false,true);
- const bool matched_bin=reviewed_shapes && GENERATE(false,true);
+ enum class Reference { ExplicitRemoved, Matched, ExtentOnly, ResizeOnly, Replaced, Truncated, Unlinked, Fifo };
+ const auto reference = reviewed_shapes ? GENERATE(Reference::ExplicitRemoved, Reference::Matched, Reference::ExtentOnly, Reference::ResizeOnly,
+  Reference::Replaced, Reference::Truncated, Reference::Unlinked, Reference::Fifo) : Reference::ExplicitRemoved;
+ const bool shutdown_after_handoff = reference == Reference::Fifo && GENERATE(false,true);
  const auto compiled_reference=temp.path()/"temporary-reference.bin";
- testsupport::write_text_file(compiled_reference,"original compiled identity");
+ const auto destination = temp.path()/"reviewed";
+ const VisualExtent bin_extent = reference == Reference::ResizeOnly ? VisualExtent{9,4} : VisualExtent{32,16};
+ const auto bin_resize = reference == Reference::ExtentOnly ? ImageResizeMode::Letterbox : ImageResizeMode::Stretch;
+ const auto layout = data::compute_file_layout(1, bin_extent.width * bin_extent.height * 3 * sizeof(float));
+ const auto header = data::make_file_header({1,bin_extent.width,bin_extent.height,3,0,layout.image_stride,bin_resize}, std::array<std::string,1>{"reference"}, layout);
+ (void)data::testsupport::create_compiled_fixture_file(compiled_reference, header);
+ const auto checked = data::read_compiled_image_geometry(compiled_reference);
+ REQUIRE(checked);
  const VisualExtent size{16,8};
  gpu::SystemImageRuntime source({.device=0,.backend=gpu::cuda_image_copy_backend(),.context_mode=gpu::DeviceContextMode::PrimaryInterop});
  const auto publish=[&](std::uint8_t red) {
@@ -534,6 +557,33 @@ TEST_CASE("Retained Annotation saves corrected clean pixels and labels through t
  paired->BindResource(contracts::WorkspaceResource::From("live://frame",frame.revision));
  const media::LiveFrameId id{12,14};
  EventGate events;
+ auto policy = std::make_shared<media::LivePolicyRead>();
+ policy->inherited_confidence = 0.F;
+ std::uint64_t policy_revision = 3;
+ std::optional<nlohmann::json> automatic_policy;
+ if (reference == Reference::Matched) {
+  using media::test_support::LiveAnalysisFixture;
+  const media::LiveSpatialBinding binding{LiveSource::VideoDevice, {1,1}, size, {0,0,size.width,size.height}};
+  policy->inherited_confidence = .375F;
+  policy->policy.regions.push_back({.id={1}, .kind=media::LiveRuleKind::Background, .binding=binding, .area=binding.sampled});
+  testsupport::ScopedTestStream stream(0);
+  LiveAnalysisFixture raw;
+  auto region = raw.Annotation(false);
+  region.masks_available = false;
+  const auto execution = gpu::resolve_device_execution(0,common::system::NumaTopology::Capture());
+  const auto completion = LiveAnalysisFixture::WhitePixelCompletion(id,size,stream.get(),execution,std::make_shared<media::LivePolicyCompiler>(),policy,2,{},std::span{&region,1});
+  policy_revision = completion->initial()->policy->revision;
+  media::LiveSampleCollector collector([&](auto){events.Advance();});
+  collector.Configure(media::LiveSampleDestination{.directory=(temp.path()/"automatic").string(), .size=media::LiveSaveSize::Capture, .extent=size, .resize=ImageResizeMode::Stretch});
+  collector.Start(completion->catalog());
+  collector.Complete(completion);
+  REQUIRE(events.Wait([&]{return collector.state().saved || collector.state().failed;},5s));
+  const auto sample = collector.Find(completion);
+  REQUIRE(sample);
+  REQUIRE(sample->disposition==media::LiveSampleDisposition::Published);
+  CHECK(sample->origin==media::LiveSampleOrigin::Automatic);
+  automatic_policy = nlohmann::json::parse(std::ifstream(std::filesystem::path(sample->path)/("policy-"+std::to_string(policy_revision)+".json")));
+ }
  const auto borrow_exact=[&](const VisualFrame& asked) -> VisualDocumentRead {
   if(asked!=frame) return {};
   return {source.Borrow(),paired};
@@ -544,9 +594,11 @@ TEST_CASE("Retained Annotation saves corrected clean pixels and labels through t
   read.materialize=[&](std::uint64_t hold){
    if(hold!=1) throw contracts::InvalidIntentError("Expired held selection");
    VisualTrainingDocument value;
-   value.meaning.source={.document=paired->facts(),.frame=id,.model=2,.hold=hold,.policy_revision=3,.capture={LiveSource::VideoDevice,{12,1},size,{0,0,16,8}},
+   value.meaning.source={.document=paired->facts(),.frame=id,.model=2,.hold=hold,.policy_revision=policy_revision,.capture={LiveSource::VideoDevice,{12,1},size,{0,0,16,8}},
     .original=media::LiveSampleIdentity{id,2,1,4,media::LiveSampleOrigin::Kept,media::LiveSampleDisposition::Published,"original"},
-    .destination=temp.path().string(),.size=media::LiveSaveSize::Capture,.target=size,.resize=backend::imaging::resample::ImageResizeMode::Stretch};
+    .destination=destination.string(),.size=media::LiveSaveSize::Capture,.target=size,.resize=ImageResizeMode::Stretch};
+   value.meaning.policy = policy->policy;
+   value.meaning.inherited_confidence = policy->inherited_confidence;
    value.meaning.source.bin=compiled_reference.string();
    value.meaning.candidates={{{.region=0,.candidate=0,.training=true}},{{.region=0,.candidate=1}}};
    value.origins={{id,2,{0,0}}};
@@ -554,10 +606,14 @@ TEST_CASE("Retained Annotation saves corrected clean pixels and labels through t
    if(reviewed_shapes) {
     value.meaning.source.size=media::LiveSaveSize::Custom;
     value.meaning.source.target={32,16};
-    if(matched_bin) {
-     value.meaning.source.size=media::LiveSaveSize::MatchDataset;
-     value.meaning.bin_extent=value.meaning.source.target;
-     value.meaning.bin_identity=common::io::FileSnapshot::Read(compiled_reference);
+    if (reference != Reference::ExplicitRemoved) {
+     auto& matched = value.meaning.matched_source.emplace();
+     matched.identity = checked->identity;
+     if (reference != Reference::ResizeOnly) {
+      value.meaning.source.size = media::LiveSaveSize::MatchDataset;
+      matched.extent = value.meaning.source.target;
+     }
+     if (reference != Reference::ExtentOnly) matched.resize = value.meaning.source.resize;
     }
     value.scene.keypoint_schemas={{},{.names={"nose"},.horizontal_flip={0},.oks_sigmas={1}}};
     value.scene.objects.push_back({.shape=contracts::AnnotationShape::Mask,.box={{1,1},{4,4}},.mask={.present=true}});
@@ -582,19 +638,91 @@ TEST_CASE("Retained Annotation saves corrected clean pixels and labels through t
  REQUIRE(events.Wait([&]{return annotation.snapshot().ready && annotation.snapshot().frame.valid();}));
  const auto imported=annotation.snapshot();
  if(reviewed_shapes) {
-  REQUIRE(std::filesystem::remove(compiled_reference));
-  auto admission=annotation.SaveTrainingSample(imported.review_target);
+  const auto candidates = [&](const AnnotationSnapshot& state) {
+   std::vector<media::LiveTrainingCandidateFacts> facts;
+   facts.reserve(state.candidate_count);
+   for (std::uint32_t i = 0; i < state.candidate_count; ++i)
+    facts.push_back(annotation.ReadCandidate({state.input_document_epoch,state.review_target.meaning,i}).candidate);
+   return facts;
+  };
+  const auto before_save = candidates(imported);
+  const auto no_prefix = [&] { return !std::filesystem::exists(destination) || std::filesystem::is_empty(destination); };
+  switch (reference) {
+   case Reference::Replaced: {
+    const auto replacement = temp.path()/"replacement.bin";
+    std::filesystem::copy_file(compiled_reference,replacement);
+    std::filesystem::rename(replacement,compiled_reference);
+    REQUIRE(common::io::FileSnapshot::Read(compiled_reference).inode != checked->identity.inode);
+    break;
+   }
+   case Reference::Truncated: std::filesystem::resize_file(compiled_reference,sizeof(data::FileHeader)-1); break;
+   case Reference::ExplicitRemoved:
+   case Reference::Unlinked: REQUIRE(std::filesystem::remove(compiled_reference)); break;
+   case Reference::Fifo:
+    REQUIRE(std::filesystem::remove(compiled_reference));
+    REQUIRE(::mkfifo(compiled_reference.c_str(),0600)==0);
+    break;
+   case Reference::Matched:
+   case Reference::ExtentOnly:
+   case Reference::ResizeOnly: break;
+  }
+  std::future<void> stopping;
+  bool awaiting_fifo = reference == Reference::Fifo;
+  const testsupport::ScopedTestCleanup release_on_failure([&] {
+   if (!awaiting_fifo) return;
+   // Only a failed observation opens a peer. Keep it alive through the writer join.
+   const common::io::ScopedFd peer(::open(compiled_reference.c_str(),O_RDWR|O_NONBLOCK|O_CLOEXEC));
+   if (stopping.valid()) stopping.wait();
+   else annotation.Shutdown();
+  });
+  const auto admission=annotation.SaveTrainingSample(imported.review_target);
   testsupport::await_annotation_command(annotation,events,admission.revision);
-  REQUIRE(events.Wait([&] {return annotation.snapshot().training_save.sample.disposition!=media::LiveSampleDisposition::Pending;}));
-  const auto receipt=annotation.snapshot().training_save;
+  REQUIRE(annotation.snapshot().training_save.generation > imported.training_save.generation);
+  if (shutdown_after_handoff) {
+   stopping = std::async(std::launch::async,[&]{annotation.Shutdown();});
+   testsupport::await_test_future(stopping,"reviewed writer shutdown with an unpaired FIFO",5s);
+   awaiting_fifo = false;
+   CHECK(annotation.stopped());
+   CHECK(no_prefix());
+   return;
+  }
+  REQUIRE(events.Wait([&] {
+   const auto receipt = annotation.snapshot().training_save;
+   return receipt.generation && receipt.sample.disposition!=media::LiveSampleDisposition::Pending;
+  },5s));
+  awaiting_fifo = false;
+  const auto settled = annotation.snapshot();
+  const auto& receipt = settled.training_save;
   INFO(receipt.detail);
-  if(matched_bin) {
+  if (reference == Reference::Replaced || reference == Reference::Truncated || reference == Reference::Unlinked || reference == Reference::Fifo) {
    CHECK(receipt.sample.disposition==media::LiveSampleDisposition::Failed);
-   CHECK(annotation.snapshot().ui.scene==imported.ui.scene);
+   CHECK_FALSE(receipt.detail.empty());
+   CHECK(receipt.sample.path.empty());
+   CHECK(no_prefix());
+   CHECK(settled.ui.scene == imported.ui.scene);
+   CHECK(candidates(settled) == before_save);
+   CHECK(settled.frame == imported.frame);
+   {
+    const auto image = annotation.BorrowFrame();
+    REQUIRE(image.valid());
+    CHECK(image.plane(0).revision() == imported.frame.revision);
+   }
+   const auto category = contracts::AnnotationText::From("another category");
+   (void)testsupport::edit_annotation(annotation,events,{.edit={.value=AnnotationCategoryEdit{category}}});
+   const auto edited = annotation.snapshot();
+   CHECK(edited.ui.document_revision > imported.ui.document_revision);
+   CHECK(std::ranges::contains(edited.ui.scene.categories,category.view(),&data::catalog::ClassName::value));
    return;
   }
   REQUIRE(receipt.sample.disposition==media::LiveSampleDisposition::Published);
   const auto root=std::filesystem::path(receipt.sample.path);
+  if (automatic_policy) {
+   const auto reviewed_policy = nlohmann::json::parse(std::ifstream(root/("policy-"+std::to_string(policy_revision)+".json")));
+   CHECK(reviewed_policy == *automatic_policy);
+   CHECK(reviewed_policy.at("revision") == policy_revision);
+   CHECK(reviewed_policy.at("inherited_confidence") == policy->inherited_confidence);
+   CHECK(reviewed_policy.at("policy").at("regions").size() == 1);
+  }
   std::ifstream labels(root/"train/000001.jsonl");
   std::vector<nlohmann::json> rows;
   for(std::string line;std::getline(labels,line);) rows.push_back(nlohmann::json::parse(line));

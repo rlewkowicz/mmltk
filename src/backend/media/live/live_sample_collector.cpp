@@ -1,4 +1,5 @@
 #include "live_sample_collector.h"
+#include "live_sample_policy_json.h"
 #include "live_detection_completion.h"
 #include "live_training_sample.h"
 #include "src/backend/data/sample_geometry.h"
@@ -183,7 +184,7 @@ void write_sample(Job& job,Lane& lane,std::size_t worker) {
    {"model_generation",id.model},{"policy_revision",revision},{"settings_version",policy_read->settings_version},{"edit_revision",policy_read->edit_revision},
    {"candidates",std::move(candidates)},{"objects",std::move(origins)},{"assist_failure",sample.selection().assist_failure}};
  }
- const auto policy = [&]()->json {return {{"revision",revision},{"inherited_confidence",policy_read->inherited_confidence},{"policy",record(policy_read->policy)}};};
+ const auto policy = [&] { return live_sample_policy_json(revision, policy_read->inherited_confidence, record(policy_read->policy)); };
  job.segment->Open();
  segment.writer->Write(job.outcome->identity.ordinal,segment.geometry.target.width,segment.geometry.target.height,rgb,labels,provenance,revision,policy);
 }

@@ -1,7 +1,6 @@
 #pragma once
 #include <array>
-#include "src/backend/imaging/visual_geometry.h"
-#include "src/backend/imaging/resample/image_resize.h"
+#include "src/backend/data/compiled/compiled_image_geometry.h"
 #include <cstdint>
 #include <filesystem>
 #include <functional>
@@ -41,11 +40,6 @@ private:
  services::ArtifactStore store_;
  services::RuntimeDiagnosticTarget diagnostics_{};
 };
-struct CompiledImageGeometry final {
- backend::imaging::VisualExtent extent{};
- backend::imaging::resample::ImageResizeMode resize{};
- bool operator==(const CompiledImageGeometry&) const = default;
-};
 class DatasetSystem final {
 public:
  using event_type = std::variant<DatasetProgress, DatasetChanged>;
@@ -58,7 +52,7 @@ public:
  void Shutdown() noexcept;
  // A fresh descriptor pins one artifact throughout header and section validation.
  // A missing path returns no geometry; malformed and inaccessible artifacts report the cause.
- [[nodiscard]] std::optional<CompiledImageGeometry> ReadImageGeometry(const std::filesystem::path&) const;
+ [[nodiscard]] std::optional<backend::data::CompiledImageGeometry> ReadImageGeometry(const std::filesystem::path&) const;
  [[nodiscard]] contracts::ArtifactInspection Inspect(std::array<std::filesystem::path, contracts::kArtifactSplitCapacity>, std::string, std::uint32_t, std::stop_token = {});
  [[= contracts::reflection::Snapshot{contracts::kArtifactUiStateByteBudget}]] [[nodiscard]] contracts::ArtifactUiState snapshot() const;
 

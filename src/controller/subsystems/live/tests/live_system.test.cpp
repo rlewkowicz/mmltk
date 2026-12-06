@@ -368,13 +368,16 @@ TEST_CASE("Video inventory refresh coalesces on the capture query worker and rep
  CHECK(live.snapshot().revision == 0);
 }
 TEST_CASE("Live installs its own selection during capture and cancels partial starts without replacing retained products") {
- enum class SelectionCase { Following, Held, KeepEmpty, KeepPopulated, InspectRaw, InspectRejected, InspectRejectedMatched };
- const auto selection_case=GENERATE(SelectionCase::Following,SelectionCase::Held,SelectionCase::KeepEmpty,SelectionCase::KeepPopulated,SelectionCase::InspectRaw,SelectionCase::InspectRejected,SelectionCase::InspectRejectedMatched);
+ using backend::imaging::resample::ImageResizeMode;
+ enum class SelectionCase { Following, Held, KeepEmpty, KeepPopulated, InspectRaw, InspectRejected, MatchExtent, MatchResize, MatchBoth };
+ const auto selection_case=GENERATE(SelectionCase::Following,SelectionCase::Held,SelectionCase::KeepEmpty,SelectionCase::KeepPopulated,SelectionCase::InspectRaw,
+  SelectionCase::InspectRejected,SelectionCase::MatchExtent,SelectionCase::MatchResize,SelectionCase::MatchBoth);
  const bool hold_next=selection_case!=SelectionCase::Following;
  const bool populated_keep=selection_case==SelectionCase::KeepPopulated;
  const bool raw_slots=selection_case==SelectionCase::InspectRaw;
- const bool match_bin=selection_case==SelectionCase::InspectRejectedMatched;
- const bool inspection=raw_slots || match_bin || selection_case==SelectionCase::InspectRejected;
+ const bool match_extent = selection_case==SelectionCase::MatchExtent || selection_case==SelectionCase::MatchBoth;
+ const bool match_resize = selection_case==SelectionCase::MatchResize || selection_case==SelectionCase::MatchBoth;
+ const bool inspection=raw_slots || match_extent || match_resize || selection_case==SelectionCase::InspectRejected;
  const bool real_keep=selection_case==SelectionCase::KeepEmpty || populated_keep;
  const bool gpu_source=inspection || real_keep;
  if(gpu_source && !testsupport::checked_cuda_device_count()) SKIP("CUDA unavailable for retained Keep");
@@ -421,14 +424,18 @@ TEST_CASE("Live installs its own selection during capture and cancels partial st
  draft.workflows.live.samples.destination=(root.path()/"collected").string();
  draft.workflows.live.engine = backend::models::rfdetr::InferenceArtifactKind::Onnx;
  const auto bin_path=root.path()/"review-reference.bin";
- if(inspection) {
-  const auto layout=backend::data::compute_file_layout(1,7*3*3*sizeof(float));
+ const VisualExtent bin_extent{9,4};
+ const auto write_bin = [&](VisualExtent extent, ImageResizeMode resize) {
+  const auto layout=backend::data::compute_file_layout(1,extent.width*extent.height*3*sizeof(float));
   const std::array<std::string,1> names{"review"};
-  const auto header=backend::data::make_file_header({1,7,3,3,0,layout.image_stride,backend::imaging::resample::ImageResizeMode::Stretch},names,layout);
+  const auto header=backend::data::make_file_header({1,extent.width,extent.height,3,0,layout.image_stride,resize},names,layout);
   (void)backend::data::testsupport::create_compiled_fixture_file(bin_path,header);
+ };
+ if(inspection) {
+  write_bin(bin_extent, ImageResizeMode::Stretch);
   draft.workflows.live.samples.bin_override=bin_path.string();
-  draft.workflows.live.samples.resize=media::LiveResizePreference::Stretch;
-  if(match_bin) draft.workflows.live.samples.size=media::LiveSaveSize::MatchDataset;
+  draft.workflows.live.samples.resize=match_resize ? media::LiveResizePreference::MatchDataset : media::LiveResizePreference::Letterbox;
+  if(match_extent) draft.workflows.live.samples.size=media::LiveSaveSize::MatchDataset;
  }
  const services::SettingsLocation location{(root.path() / "settings.json").string()};
  REQUIRE(services::SettingsStore::save(location.value(), draft, 1).succeeded());
@@ -711,7 +718,7 @@ TEST_CASE("Live installs its own selection during capture and cancels partial st
  const auto original_model = *original_read.model();
  if(inspection) {
   original_read = {};
-  REQUIRE(events.Wait([&]{return live.snapshot().save_geometry.bin_extent==VisualExtent{7,3};}));
+  REQUIRE(events.Wait([&]{return live.snapshot().save_geometry.bin_extent==bin_extent;}));
   auto materialize=live.BorrowHeldTrainingDocument(retained.frame).materialize;
   REQUIRE(materialize);
   const auto review=materialize(retained.held_selection);
@@ -720,7 +727,15 @@ TEST_CASE("Live installs its own selection during capture and cancels partial st
   CHECK_FALSE(review.meaning.candidates[1].decision.training);
   CHECK(review.meaning.candidates[1].proposal_xyxy[0]==review.meaning.candidates[1].proposal_xyxy[2]);
   CHECK(review.meaning.source.bin==bin_path.string());
-  CHECK(review.meaning.bin_identity.has_value()==match_bin);
+  const auto& matched = review.meaning.matched_source;
+  REQUIRE(matched.has_value() == (match_extent || match_resize));
+  CHECK(review.meaning.source.target == (match_extent ? bin_extent : draft.workflows.live.samples.custom));
+  CHECK(review.meaning.source.resize == (match_resize ? ImageResizeMode::Stretch : ImageResizeMode::Letterbox));
+  if (matched) {
+   CHECK(matched->identity == common::io::FileSnapshot::ReadIfRegular(bin_path));
+   CHECK(matched->extent == (match_extent ? std::optional{bin_extent} : std::nullopt));
+   CHECK(matched->resize == (match_resize ? std::optional{ImageResizeMode::Stretch} : std::nullopt));
+  }
   if(raw_slots) {
    CHECK(review.meaning.candidates[0].decision.class_reference==7);
    CHECK(review.origins.empty());
@@ -733,10 +748,27 @@ TEST_CASE("Live installs its own selection during capture and cancels partial st
    REQUIRE(events.Wait([&]{return live.snapshot().collection.failed>0;}));
    CHECK(live.snapshot().collection.saved==0);
   }
-  std::filesystem::remove(bin_path);
+  if (matched) {
+   if (match_extent != match_resize) {
+    write_bin(match_extent ? bin_extent : VisualExtent{10,6}, match_resize ? ImageResizeMode::Stretch : ImageResizeMode::Letterbox);
+    const auto independent = materialize(retained.held_selection);
+    CHECK(independent.meaning.source.save_error.empty());
+    REQUIRE(independent.meaning.matched_source);
+    CHECK(independent.meaning.matched_source->identity == common::io::FileSnapshot::ReadIfRegular(bin_path));
+   }
+   write_bin({10,6}, ImageResizeMode::Letterbox);
+   const auto changed = materialize(retained.held_selection);
+   CHECK_FALSE(changed.meaning.source.save_error.empty());
+   CHECK_FALSE(changed.meaning.matched_source);
+   CHECK(changed.scene == review.scene);
+   CHECK(changed.meaning.candidates == review.meaning.candidates);
+  }
+  REQUIRE(std::filesystem::remove(bin_path));
   const auto after=materialize(retained.held_selection);
-  CHECK(after.meaning.bin_identity==std::nullopt);
-  CHECK(after.meaning.source.save_error.empty()==(!raw_slots && !match_bin));
+  CHECK_FALSE(after.meaning.matched_source);
+  CHECK(after.meaning.source.save_error.empty()==(!raw_slots && !matched));
+  CHECK(after.scene == review.scene);
+  CHECK(after.meaning.candidates == review.meaning.candidates);
   stop();
   return;
  }
@@ -803,6 +835,8 @@ TEST_CASE("Live installs its own selection during capture and cancels partial st
    CHECK(ordinary.pixels.plane(0).plane().allocation==allocation);
    CHECK(reviewed.meaning.source.document==paired.exact.document->facts());
    CHECK(reviewed.meaning.source.original==saved);
+   CHECK_FALSE(reviewed.meaning.matched_source);
+   CHECK(reviewed.meaning.source.resize==ImageResizeMode::Letterbox);
    CHECK(reviewed.meaning.source.policy_revision==original_selection->policy->revision);
    CHECK(reviewed.meaning.source.model==original_model.generation);
    CHECK(reviewed.origins==origins);

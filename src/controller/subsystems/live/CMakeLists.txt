@@ -23,6 +23,7 @@ target_link_libraries(mmltk_controller_live_system
         mmltk::backend::media::capture
         mmltk::frameworks::gpu
     PRIVATE
+        mmltk::backend::data
         mmltk::controller::data_compute_systems
         mmltk::controller::direct_services
         mmltk::backend::models::rfdetr::inference
@@ -32,7 +33,6 @@ target_link_libraries(mmltk_controller_live_system
 mmltk_link_declarations(mmltk_controller_live_system PUBLIC
     mmltk::controller::visual_runtime
     mmltk::controller::contracts)
-mmltk_link_declarations(mmltk_controller_live_system PRIVATE mmltk::backend::data)
 mmltk_register_header_isolation(mmltk_controller_live_system)
 
 add_library(mmltk_controller_live_test_support INTERFACE)
