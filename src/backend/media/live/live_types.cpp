@@ -3,9 +3,7 @@
 #include <limits>
 #include <utility>
 namespace mmltk::backend::media::live {
-bool LiveOutputFrame::matches_analysis(LiveFrameId frame) const noexcept {
- return !analysis || (!capture.preview && analysis->ready() && analysis->frame() == frame);
-}
+bool LiveOutputFrame::matches_analysis(LiveFrameId frame) const noexcept { return !analysis || (!capture.preview && analysis->ready() && analysis->frame() == frame); }
 bool LiveManualOverlayUploadLimits::valid() const noexcept {
  return mask_bytes != 0U && run_values != 0U && point_values != 0U && edge_values != 0U && brush_values >= kManualOverlayBrushValueCount &&
         run_values <= std::numeric_limits<std::size_t>::max() / sizeof(std::uint32_t) && point_values <= std::numeric_limits<std::size_t>::max() / sizeof(int) &&

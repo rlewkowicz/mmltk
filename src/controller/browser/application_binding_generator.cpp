@@ -1437,9 +1437,7 @@ private:
   const auto type = rust_type<Value>();
   EmitDefaultFunction("default_" + rust_relation_identifier(type), "native authoring default " + type, Value{});
  }
- static std::string ValueConstraintFunction(const std::string& owner, std::string_view member) {
-  return "constraint_" + rust_relation_identifier(owner + std::string(member));
- }
+ static std::string ValueConstraintFunction(const std::string& owner, std::string_view member) { return "constraint_" + rust_relation_identifier(owner + std::string(member)); }
  template <class Record, class Member>
  void EmitAuthoringSelector(const std::string& selector) {
   const auto record = rust_type<Record>();
@@ -1461,10 +1459,11 @@ private:
   });
   output_ << "#[derive(Debug, Clone, Copy, PartialEq, Eq)]\npub enum " << selector << " { " << variants.str() << "}\n"
           << "impl " << selector << " {\npub const ALL: &'static [Self] = &[" << all.str() << "];\n"
-          << "pub fn get(self, record: &" << record << ") -> &" << value << " { match self {\n" << reads.str() << "} }\n"
-          << "pub fn get_mut(self, record: &mut " << record << ") -> &mut " << value << " { match self {\n" << writes.str() << "} }\n";
-  if constexpr (std::is_arithmetic_v<Member>)
-   output_ << "pub const fn constraint(self) -> SettingsLeafConstraint { match self {\n" << constraints.str() << "} }\n";
+          << "pub fn get(self, record: &" << record << ") -> &" << value << " { match self {\n"
+          << reads.str() << "} }\n"
+          << "pub fn get_mut(self, record: &mut " << record << ") -> &mut " << value << " { match self {\n"
+          << writes.str() << "} }\n";
+  if constexpr (std::is_arithmetic_v<Member>) output_ << "pub const fn constraint(self) -> SettingsLeafConstraint { match self {\n" << constraints.str() << "} }\n";
   output_ << "}\n";
  }
  template <class Value>
@@ -1473,8 +1472,10 @@ private:
   reflect::visit_materialized_members<Value>([&]<class Declaration>(const auto& fact) {
    using Member = typename Declaration::member_type;
    constexpr auto policy = [] {
-    if constexpr (requires { Value::template authoring_bounds<Declaration::pointer>(); }) return Value::template authoring_bounds<Declaration::pointer>();
-    else return reflect::policy_of_member<Declaration::pointer>();
+    if constexpr (requires { Value::template authoring_bounds<Declaration::pointer>(); })
+     return Value::template authoring_bounds<Declaration::pointer>();
+    else
+     return reflect::policy_of_member<Declaration::pointer>();
    }();
    if constexpr ((std::is_arithmetic_v<Member> && !std::same_as<Member, bool>) || policy.maximum_items != 0) {
     const auto function = ValueConstraintFunction(owner, fact.member_name);

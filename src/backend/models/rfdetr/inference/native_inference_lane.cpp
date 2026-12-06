@@ -53,7 +53,8 @@ struct NativeInferenceLane::State {
    const auto row = static_cast<std::int64_t>(index);
    const bool select_masks = request_masks && (!selections.empty() || output.masks.address);
    const auto tensors = RfdetrOutputProjection::batch_view(outputs.main, RfdetrOutputProjection::BatchSlice{row, 1}, select_masks, artifacts.config.keypoints_per_class);
-   auto selected = select_output_batch_fixed_size(tensors, output.source_region.height, output.source_region.width, static_cast<std::int64_t>(limit), select_masks, postprocess.get(), output.proposals_xyxy.address != 0);
+   auto selected = select_output_batch_fixed_size(
+    tensors, output.source_region.height, output.source_region.width, static_cast<std::int64_t>(limit), select_masks, postprocess.get(), output.proposals_xyxy.address != 0);
    deliver_analysis_output(selected, layout, output, stream, *counts, index, !selections.empty(), threshold);
    if (!selections.empty()) selections[index] = std::move(selected);
   }

@@ -489,9 +489,14 @@ impl App {
         }
     }
     pub(super) fn on_presentation(&mut self, message: Message) -> Task<crate::message::Message> {
-        let drawn=matches!(&message,Message::Surface(crate::presentation_surface::Notification::Drawn));
+        let drawn = matches!(
+            &message,
+            Message::Surface(crate::presentation_surface::Notification::Drawn)
+        );
         let update = self.presentation.update(message, &self.model);
-        if drawn { self.drain_live_preview(); }
+        if drawn {
+            self.drain_live_preview();
+        }
         if let Some((frame, surface)) = update.native {
             if let Some(integration) = self.integration.as_mut() {
                 integration.observe_reporting(|reporting| {
@@ -685,11 +690,17 @@ impl App {
                 .filter(|_| self.workspace.active() == FeatureId::Live),
         );
         if self.workspace.active() == FeatureId::Live && self.model.live_picker_workspace() {
-            if self.workspace.live_editor().finish_spatial_input(&self.model).is_some() {
+            if self
+                .workspace
+                .live_editor()
+                .finish_spatial_input(&self.model)
+                .is_some()
+            {
                 self.drain_live_policy();
             }
             if self.model.requested_upscale.is_some()
-                || self.model.foreground_visual() != Some(PresentationSourceKind::Live) {
+                || self.model.foreground_visual() != Some(PresentationSourceKind::Live)
+            {
                 self.abandon_viewer();
             }
         }

@@ -39,17 +39,17 @@ void validate_png_extent(std::size_t width, std::size_t height, std::size_t chan
  const auto compressed_bound = filtered + (filtered + 7U) / 8U + 64U;
  if (compressed_bound + 57U > (limit - 1U) / 2U) invalid();
 }
-std::size_t png_encode_workspace_bytes(std::uint32_t width,std::uint32_t height,unsigned channels) {
- validate_png_extent(width,height,channels,0,"PNG workspace");
+std::size_t png_encode_workspace_bytes(std::uint32_t width, std::uint32_t height, unsigned channels) {
+ validate_png_extent(width, height, channels, 0, "PNG workspace");
  // The checked stb implementation holds a filtered image, a filter row, growing
  // deflate output (including old and new allocations), and the assembled PNG.
- const auto filtered=(std::size_t(width)*channels+1)*height;
- constexpr std::size_t buckets=16384;
- const auto quality=static_cast<std::size_t>(std::max(5,stbi_write_png_compression_level));
+ const auto filtered = (std::size_t(width) * channels + 1) * height;
+ constexpr std::size_t buckets = 16384;
+ const auto quality = static_cast<std::size_t>(std::max(5, stbi_write_png_compression_level));
  // Each of stb's hash buckets keeps at most 2*quality pointers. Its growing
  // arrays can double, including a transient old allocation at replacement.
- const auto pointers=std::min(filtered,buckets*2*quality);
- return filtered*8+6*pointers*sizeof(void*)+buckets*64+65536;
+ const auto pointers = std::min(filtered, buckets * 2 * quality);
+ return filtered * 8 + 6 * pointers * sizeof(void*) + buckets * 64 + 65536;
 }
 int write_png_stream(std::FILE* stream, const char* path, int width, int height, int channels, const void* pixels, int stride) {
  // Own the stream immediately, including exceptional encoder exit. The callback

@@ -3,7 +3,6 @@
 #include <optional>
 #include <vector>
 #include "src/backend/media/live/live_candidate_facts.h"
-
 namespace mmltk::controller::subsystems::annotation {
 struct AnnotationObjectIdentity final {
  std::uint64_t object = 0U;

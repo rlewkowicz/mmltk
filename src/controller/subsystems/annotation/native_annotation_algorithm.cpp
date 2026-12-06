@@ -240,8 +240,8 @@ private:
     if (current) damage(bounds);
    }
   }
-  const bool preview_changed=retained.assist_revision!=description.assist_revision;
-  retained.assist_revision=description.assist_revision;
+  const bool preview_changed = retained.assist_revision != description.assist_revision;
+  retained.assist_revision = description.assist_revision;
   if (initialize || preview_changed) clip = {0, 0, static_cast<int>(clean.descriptor.width), static_cast<int>(clean.descriptor.height)};
   clip.x1 = std::max(0, clip.x1);
   clip.y1 = std::max(0, clip.y1);
@@ -253,8 +253,7 @@ private:
   const auto damaged_width = clip.x2 - clip.x1;
   const auto damaged_height = clip.y2 - clip.y1;
   const auto damage_start = [&](const auto& plane) { return plane.data + clip.y1 * plane.descriptor.pitch_bytes + clip.x1 * 4U; };
-  if (cudaMemset2DAsync(reinterpret_cast<void*>(damage_start(semantic)), semantic.descriptor.pitch_bytes, 0,
-       static_cast<std::size_t>(damaged_width) * 4U, damaged_height, stream) != cudaSuccess)
+  if (cudaMemset2DAsync(reinterpret_cast<void*>(damage_start(semantic)), semantic.descriptor.pitch_bytes, 0, static_cast<std::size_t>(damaged_width) * 4U, damaged_height, stream) != cudaSuccess)
    throw std::runtime_error("Annotation semantic damage preparation failed");
   const auto& scene = *description.scene;
   // Reuse pinned staging only after its prior transfer has consumed it;
@@ -298,7 +297,7 @@ private:
      };
      if (object.shape == domain::AnnotationShape::Point) point(description.DrawingPoint(index));
      if (object.shape == domain::AnnotationShape::Spline && !object.spline_knots.empty()) {
-      visit_annotation_spline(object.spline_knots.size(),object.spline_closed,[&](auto k){return description.DrawingKnot(index,k);},point);
+      visit_annotation_spline(object.spline_knots.size(), object.spline_closed, [&](auto k) { return description.DrawingKnot(index, k); }, point);
      }
      if (object.shape == domain::AnnotationShape::Skeleton) {
       for (std::size_t node = 0; node < object.skeleton_nodes.size(); ++node)
@@ -467,7 +466,9 @@ private:
    const raster::CompositeRgbaWork work{
     .base_rgba = raster::pitched_rgba_target(reinterpret_cast<std::uint8_t*>(damage_start(semantic)), semantic.descriptor.pitch_bytes, damaged_width, damaged_height),
     .overlay_rgba = {reinterpret_cast<const std::uint8_t*>(damage_start(plane)), plane.descriptor.pitch_bytes, damaged_width, damaged_height},
-    .stream = {reinterpret_cast<void*>(stream_value)}, .preserve_alpha = true};
+    .stream = {reinterpret_cast<void*>(stream_value)},
+    .preserve_alpha = true
+   };
    mmltk::frameworks::gpu::ensure_cuda_ok(static_cast<cudaError_t>(raster::composite_rgba(work)), "render Annotation assist");
   }
   retained.epoch = description.document_epoch;

@@ -103,8 +103,8 @@ ApplicationSystemStorage::ApplicationSystemStorage(ApplicationSystemConfiguratio
  upscale_ = std::make_unique<UpscaleSystem>(configuration.output_visual, make_native_upscale_runtime_factory(configuration.output_visual, std::move(upscale_checkpoint)), borrow_exact,
   browser::ApplicationEventPublisher<&ApplicationSystems::upscale>(events_, continuity_, source_changed), diagnostics);
  explore_ = make_shell_explore_system(*settings_, configuration, *compute.execution, make_explore_upscale_event_sink(events_, *upscale_, continuity_, source_changed), diagnostics);
- live_ = std::make_unique<LiveSystem>(configuration.base_visual, make_native_live_runtime,
-  browser::ApplicationEventPublisher<&ApplicationSystems::live>(events_, continuity_, source_changed), diagnostics, settings_.get(), model_.get(), std::move(configuration.live), dataset_.get());
+ live_ = std::make_unique<LiveSystem>(configuration.base_visual, make_native_live_runtime, browser::ApplicationEventPublisher<&ApplicationSystems::live>(events_, continuity_, source_changed),
+  diagnostics, settings_.get(), model_.get(), std::move(configuration.live), dataset_.get());
  annotation_ = std::make_unique<AnnotationSystem>(configuration.output_visual, make_native_annotation_runtime_factory(configuration.output_visual), borrow_exact,
   [live = live_.get()](const VisualFrame& frame) { return live->BorrowHeldTrainingDocument(frame); },
   browser::ApplicationEventPublisher<&ApplicationSystems::annotation>(events_, continuity_, source_changed), diagnostics);

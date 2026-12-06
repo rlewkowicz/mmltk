@@ -39,7 +39,14 @@ pub enum ReviewAction {
 
 #[derive(Debug, Clone)]
 pub enum Message {
-    AssistEdit(crate::view::shared::image_assist::Message), AssistGesture(crate::generated::VisualFrame,crate::presentation_surface::SurfaceGesture), ReturnLive,CancelAssist,RetryAssist,
+    AssistEdit(crate::view::shared::image_assist::Message),
+    AssistGesture(
+        crate::generated::VisualFrame,
+        crate::presentation_surface::SurfaceGesture,
+    ),
+    ReturnLive,
+    CancelAssist,
+    RetryAssist,
     Review(ReviewAction),
     Shortcut(Shortcut),
     ShortcutResolved {
@@ -62,7 +69,8 @@ pub enum Message {
 
 #[derive(Debug, Clone)]
 pub enum Outcome {
-    ReturnLive,PreviewQueued,
+    ReturnLive,
+    PreviewQueued,
     Review(ReviewAction),
     ShortcutRequested(Shortcut),
     OpenRequested,
@@ -76,7 +84,7 @@ pub enum Outcome {
 
 #[derive(Default)]
 pub struct Component {
-    review:review::Editor,
+    review: review::Editor,
     sidebar: sidebar::Component,
     canvas: canvas::Component,
     timeline: timeline::Component,
@@ -90,13 +98,26 @@ impl Component {
     }
     pub fn rebase(&mut self, model: &ApplicationModel) {
         self.sidebar.rebase(&model.annotation);
-        if let Some(s)=&model.annotation.snapshot {self.review.sync(s);}
+        if let Some(s) = &model.annotation.snapshot {
+            self.review.sync(s);
+        }
     }
 
-    pub(crate) fn next_assist(&mut self,model:&ApplicationModel)->Option<crate::generated::AnnotationAssistRequest>{self.review.next(model.annotation.snapshot.as_ref()?)}
-    pub(crate) fn assist_sent(&mut self,id:Option<u64>){self.review.submitted(id);}
-    pub(crate) fn assist_reply(&mut self,id:u64,admission:Option<u64>){self.review.reply(id,admission);}
-    pub(crate) fn assist_disconnected(&mut self){self.review.disconnect();}
+    pub(crate) fn next_assist(
+        &mut self,
+        model: &ApplicationModel,
+    ) -> Option<crate::generated::AnnotationAssistRequest> {
+        self.review.next(model.annotation.snapshot.as_ref()?)
+    }
+    pub(crate) fn assist_sent(&mut self, id: Option<u64>) {
+        self.review.submitted(id);
+    }
+    pub(crate) fn assist_reply(&mut self, id: u64, admission: Option<u64>) {
+        self.review.reply(id, admission);
+    }
+    pub(crate) fn assist_disconnected(&mut self) {
+        self.review.disconnect();
+    }
 
     pub fn update(
         &mut self,
@@ -112,11 +133,32 @@ impl Component {
                 .store(false, std::sync::atomic::Ordering::Relaxed);
         }
         let outcome = match message {
-            Message::ReturnLive=>Outcome::ReturnLive,
-            Message::CancelAssist=>{let Some(s)=&application.annotation.snapshot else{return Ok(None)};return Ok(self.review.cancel(s));},
-            Message::RetryAssist=>return Ok(self.review.retry()),
-            Message::AssistEdit(edit)=>{let Some(s)=&application.annotation.snapshot else{return Ok(None)};if matches!(&edit,crate::view::shared::image_assist::Message::ClickTool(_)){self.canvas.cancel(application);}return Ok(self.review.edit(s,edit));},
-            Message::AssistGesture(frame,g)=>{let Some(s)=&application.annotation.snapshot else{return Ok(None)};return Ok(self.review.gesture(s,&frame,g));},
+            Message::ReturnLive => Outcome::ReturnLive,
+            Message::CancelAssist => {
+                let Some(s) = &application.annotation.snapshot else {
+                    return Ok(None);
+                };
+                return Ok(self.review.cancel(s));
+            }
+            Message::RetryAssist => return Ok(self.review.retry()),
+            Message::AssistEdit(edit) => {
+                let Some(s) = &application.annotation.snapshot else {
+                    return Ok(None);
+                };
+                if matches!(
+                    &edit,
+                    crate::view::shared::image_assist::Message::ClickTool(_)
+                ) {
+                    self.canvas.cancel(application);
+                }
+                return Ok(self.review.edit(s, edit));
+            }
+            Message::AssistGesture(frame, g) => {
+                let Some(s) = &application.annotation.snapshot else {
+                    return Ok(None);
+                };
+                return Ok(self.review.gesture(s, &frame, g));
+            }
             Message::TextFocused => {
                 self.keyboard_canvas
                     .store(false, std::sync::atomic::Ordering::Relaxed);
@@ -164,9 +206,11 @@ impl Component {
                 self.canvas.cancel(application);
                 return Ok(None);
             }
-            Message::Review(ReviewAction::Assist(r))=>{
-                let Some(s)=&application.annotation.snapshot else{return Ok(None)};
-                return Ok(self.review.enqueue(s,r));
+            Message::Review(ReviewAction::Assist(r)) => {
+                let Some(s) = &application.annotation.snapshot else {
+                    return Ok(None);
+                };
+                return Ok(self.review.enqueue(s, r));
             }
             Message::Review(action) => Outcome::Review(action),
             Message::OpenRequested => Outcome::OpenRequested,
@@ -179,7 +223,9 @@ impl Component {
                 })?,
             ),
             Message::Sidebar(message) => {
-                if matches!(&message,sidebar::Message::ToolSelected(_)){self.review.release_pointer();}
+                if matches!(&message, sidebar::Message::ToolSelected(_)) {
+                    self.review.release_pointer();
+                }
                 let Some(outcome) = self.sidebar.update(&application.annotation, message)? else {
                     return Ok(None);
                 };
@@ -328,7 +374,15 @@ impl Component {
             crate::generated::WorkspaceAspectRatio::Widescreen,
             |draft| draft.ui.workspaceaspectratio,
         );
-        let review_frame = model.annotation.snapshot.as_ref().filter(|s|s.trainingsource.is_some() && self.review.tool!=crate::view::shared::image_assist::ClickTool::Navigate).map(|s|s.frame.clone());
+        let review_frame = model
+            .annotation
+            .snapshot
+            .as_ref()
+            .filter(|s| {
+                s.trainingsource.is_some()
+                    && self.review.tool != crate::view::shared::image_assist::ClickTool::Navigate
+            })
+            .map(|s| s.frame.clone());
         let workspace: Element<'a, Message> = container(canvas::view(
             surface,
             aspect,
@@ -375,7 +429,9 @@ impl Component {
             crate::generated::FeatureId::Annotate,
             setup,
             image.into(),
-            column![self.review.view(model),text("Advanced"), advanced].spacing(8).into(),
+            column![self.review.view(model), text("Advanced"), advanced]
+                .spacing(8)
+                .into(),
             diagnostics,
         )
         .render(width)
@@ -404,20 +460,40 @@ mod tests {
 
     #[test]
     fn ordinary_sidebar_and_keyboard_tools_reclaim_the_review_canvas() {
-        use crate::generated::{AnnotationEdit,AnnotationTool,AssistSeedOperation};
+        use crate::generated::{AnnotationEdit, AnnotationTool, AssistSeedOperation};
         use crate::view::shared::image_assist::ClickTool;
-        let mut model=ready_model();
-        let mut settings=crate::view::settings::installed_settings_model();
-        let mut ui=Component::default();
-        for (previous,tool,keyboard) in [(ClickTool::Seed(AssistSeedOperation::Add),AnnotationTool::MaskPaint,false),
-                                         (ClickTool::Pick,AnnotationTool::MaskErase,true)] {
-            ui.review.tool=previous;
-            ui.keyboard_canvas.store(true,std::sync::atomic::Ordering::Relaxed);
-            let msg=if keyboard {Message::ShortcutResolved{shortcut:Shortcut::Tool(tool),interaction_revision:1,focused:false}}
-                else{Message::Sidebar(sidebar::Message::ToolSelected(tool))};
-            let Some(Outcome::EditRequested(request))=ui.update(&mut model,&mut settings,msg).unwrap() else{panic!("ordinary tool edit missing")};
-            assert!(matches!(request.edit,AnnotationEdit::AnnotationToolEdit(edit) if edit.tool==tool));
-            assert_eq!(ui.review.tool,ClickTool::Navigate);
+        let mut model = ready_model();
+        let mut settings = crate::view::settings::installed_settings_model();
+        let mut ui = Component::default();
+        for (previous, tool, keyboard) in [
+            (
+                ClickTool::Seed(AssistSeedOperation::Add),
+                AnnotationTool::MaskPaint,
+                false,
+            ),
+            (ClickTool::Pick, AnnotationTool::MaskErase, true),
+        ] {
+            ui.review.tool = previous;
+            ui.keyboard_canvas
+                .store(true, std::sync::atomic::Ordering::Relaxed);
+            let msg = if keyboard {
+                Message::ShortcutResolved {
+                    shortcut: Shortcut::Tool(tool),
+                    interaction_revision: 1,
+                    focused: false,
+                }
+            } else {
+                Message::Sidebar(sidebar::Message::ToolSelected(tool))
+            };
+            let Some(Outcome::EditRequested(request)) =
+                ui.update(&mut model, &mut settings, msg).unwrap()
+            else {
+                panic!("ordinary tool edit missing")
+            };
+            assert!(
+                matches!(request.edit,AnnotationEdit::AnnotationToolEdit(edit) if edit.tool==tool)
+            );
+            assert_eq!(ui.review.tool, ClickTool::Navigate);
         }
     }
 

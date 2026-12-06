@@ -36,7 +36,9 @@
 #include "src/frameworks/gpu/image/image_types.h"
 #include "src/frameworks/gpu/image/image_buffer.h"
 #include "src/frameworks/gpu/runtime/system_image_model.h"
-namespace mmltk::backend::media::live { class LiveSampleCollector; }
+namespace mmltk::backend::media::live {
+class LiveSampleCollector;
+}
 namespace mmltk::controller {
 namespace contracts {
 struct LiveSaveSelection;
@@ -80,8 +82,8 @@ struct LiveNativeConfiguration final {
  std::uint32_t composite_slots = 3U;
  std::uint32_t manual_overlay_slots = 2U;
  std::uint32_t maximum_manual_instances = 256U;
- std::shared_ptr<backend::media::live::LiveSampleCollector> samples;
- backend::media::live::LiveDetectionCallback detection_completed;
+ std::shared_ptr<backend::media::live::LiveSampleCollector> samples{};
+ backend::media::live::LiveDetectionCallback detection_completed{};
 };
 struct LiveStopResult final {
  backend::media::capture::Status operation{};
@@ -93,8 +95,8 @@ public:
  void Start(const LiveCaptureStart&, std::shared_ptr<const LiveAnalysisConfiguration>, std::stop_token);
  [[nodiscard]] const LiveStopResult& Stop() noexcept;
  virtual void SetRateCap(backend::media::capture::SourceRate) = 0;
- virtual frameworks::gpu::BorrowedImageProductReadView RenderHeld(const backend::media::live::LiveAnalysisProduct&,backend::media::live::LiveAnalysisProduct&,
-  std::shared_ptr<const backend::media::live::LivePolicyRead>,backend::media::live::LiveViewRequest,backend::media::live::LiveDisplaySettings,std::stop_token) {
+ virtual frameworks::gpu::BorrowedImageProductReadView RenderHeld(const backend::media::live::LiveAnalysisProduct&, backend::media::live::LiveAnalysisProduct&,
+  std::shared_ptr<const backend::media::live::LivePolicyRead>, backend::media::live::LiveViewRequest, backend::media::live::LiveDisplaySettings, std::stop_token) {
   throw std::invalid_argument("Selected Live source has no retained decision input");
  }
  virtual void RefreshFollowing() = 0;
@@ -113,6 +115,7 @@ public:
  [[nodiscard]] virtual bool Capture(
   mmltk::frameworks::gpu::ImagePlaneView target, mmltk::frameworks::gpu::ImagePlaneView semantic, std::uintptr_t stream, mmltk::backend::media::live::LiveAnalysisProduct&, std::stop_token) = 0;
  virtual void RenderAnalysis(mmltk::frameworks::gpu::ImagePlaneView, std::uintptr_t, const mmltk::backend::media::live::LiveAnalysisProduct&, backend::media::live::LiveDisplaySettings) {}
+
 protected:
  virtual void OpenCapture(const LiveCaptureStart&, std::shared_ptr<const LiveAnalysisConfiguration>, std::stop_token) = 0;
  [[nodiscard]] virtual LiveStopResult CloseCapture() noexcept = 0;
@@ -157,7 +160,7 @@ struct LiveSaveGeometry final {
  backend::media::live::LiveSaveSize size = backend::media::live::LiveSaveSize::MatchDataset;
  VisualExtent extent{};
  backend::imaging::resample::ImageResizeMode resize = backend::imaging::resample::ImageResizeMode::Letterbox;
- MMLTK_MAX_BYTES(kVisualFailureByteCapacity) std::string detail;
+ MMLTK_MAX_BYTES(kVisualFailureByteCapacity) std::string detail {};
 };
 MMLTK_REFLECT_ENUM(LiveSaveGeometryPhase)
 MMLTK_REFLECT_FIELDS(LiveSaveGeometry)
@@ -165,7 +168,7 @@ struct LiveCatalogFact final {
  std::uint64_t revision{};
  backend::data::catalog::ClassReferenceDomain domain = backend::data::catalog::ClassReferenceDomain::RawOutputSlot;
  std::uint32_t rows{};
- MMLTK_MAX_BYTES(kVisualFailureByteCapacity) std::string save_error{};
+ MMLTK_MAX_BYTES(kVisualFailureByteCapacity) std::string save_error {};
 };
 struct LiveCatalogCursor final {
  std::uint64_t revision{};
@@ -173,12 +176,14 @@ struct LiveCatalogCursor final {
 };
 struct LiveCatalogPage final {
  LiveCatalogCursor cursor{};
- std::optional<LiveCatalogCursor> next;
- std::optional<backend::media::live::LiveClassKey> key;
+ std::optional<LiveCatalogCursor> next{};
+ std::optional<backend::media::live::LiveClassKey> key{};
  backend::data::catalog::ClassKeypointSchema schema{};
 };
 enum class LiveHoldPhase : std::uint8_t { Following, Next, Held };
-struct LiveHoldRequest final { std::optional<VisualFrame> frame; };
+struct LiveHoldRequest final {
+ std::optional<VisualFrame> frame;
+};
 struct LivePreviewRequest final {
  VisualFrame frame{};
  std::uint64_t edit_revision{};
@@ -194,9 +199,9 @@ struct LiveAssistClick final {
 };
 struct LiveAssistClickResult final {
  LiveAssistClick request{};
- std::optional<backend::imaging::AnnotationColor> swatch;
+ std::optional<backend::imaging::AnnotationColor> swatch{};
  bool eligible{};
- MMLTK_MAX_BYTES(kVisualFailureByteCapacity) std::string detail;
+ MMLTK_MAX_BYTES(kVisualFailureByteCapacity) std::string detail {};
 };
 MMLTK_REFLECT_FIELDS(LiveCatalogFact)
 MMLTK_REFLECT_FIELDS(LiveCatalogCursor)
@@ -243,9 +248,9 @@ struct LiveImageMetadata final {
  std::uint64_t decision_revision{};
  bool preview_applied{};
  backend::media::live::LiveViewRequest view{};
- MMLTK_MAX_BYTES(kVisualFailureByteCapacity) std::string assist_failure;
- MMLTK_MAX_ITEMS(backend::media::live::kLiveRegionCapacity) std::vector<VisualRegion> background;
- MMLTK_MAX_ITEMS(contracts::kAnnotationObjectCapacity) std::vector<backend::media::live::LiveDecision> decisions;
+ MMLTK_MAX_BYTES(kVisualFailureByteCapacity) std::string assist_failure {};
+ MMLTK_MAX_ITEMS(backend::media::live::kLiveRegionCapacity) std::vector<VisualRegion> background {};
+ MMLTK_MAX_ITEMS(contracts::kAnnotationObjectCapacity) std::vector<backend::media::live::LiveDecision> decisions {};
  MMLTK_MAX_ITEMS(contracts::kAnnotationObjectCapacity) std::vector<VisualObjectLabel> labels {};
 };
 struct[[= contracts::reflection::Event{contracts::reflection::EventDelivery::Critical}]] LiveCollectionChanged final {
@@ -264,9 +269,11 @@ struct[[= contracts::reflection::Event{contracts::reflection::EventDelivery::Cri
  bool refreshing{};
  backend::media::capture::VideoDeviceInventory inventory{};
 };
-using LiveRuntimeFactory = std::function<std::unique_ptr<mmltk::frameworks::gpu::SystemImageRuntime>(VisualDeviceSettings, const LiveNativeConfiguration&, std::shared_ptr<mmltk::frameworks::gpu::ImageProductRevisionSequence>)>;
+using LiveRuntimeFactory = std::function<std::unique_ptr<mmltk::frameworks::gpu::SystemImageRuntime>(
+ VisualDeviceSettings, const LiveNativeConfiguration&, std::shared_ptr<mmltk::frameworks::gpu::ImageProductRevisionSequence>)>;
 // CLEANUP-IGNORE: Live runtime construction, input endpoint, and source projection are independent canonical domain declarations.
-[[nodiscard]] std::unique_ptr<mmltk::frameworks::gpu::SystemImageRuntime> make_native_live_runtime(VisualDeviceSettings, const LiveNativeConfiguration&, std::shared_ptr<mmltk::frameworks::gpu::ImageProductRevisionSequence>);
+[[nodiscard]] std::unique_ptr<mmltk::frameworks::gpu::SystemImageRuntime> make_native_live_runtime(
+ VisualDeviceSettings, const LiveNativeConfiguration&, std::shared_ptr<mmltk::frameworks::gpu::ImageProductRevisionSequence>);
 class LiveSystem final {
 public:
  [[= contracts::reflection::direct::InteractionEndpoint{}]] void Input(WorkspaceMouse);
@@ -276,7 +283,8 @@ public:
   mmltk::frameworks::reflection::member_path<&LiveSnapshot::revision>, LiveImageMetadata>;
  using progress_type = LiveFrameCompleted;
  using event_type = std::variant<LiveFrameCompleted, LiveChanged, LiveFailed, LiveVideoDevicesChanged, LiveCollectionChanged>;
- LiveSystem(VisualDeviceSettings, LiveRuntimeFactory, SystemEventSink<event_type> = {}, VisualDiagnosticSink = {}, SettingsSystem* = nullptr, ModelSystem* = nullptr, LiveNativeConfiguration = {}, DatasetSystem* = nullptr);
+ LiveSystem(VisualDeviceSettings, LiveRuntimeFactory, SystemEventSink<event_type> = {}, VisualDiagnosticSink = {}, SettingsSystem* = nullptr, ModelSystem* = nullptr, LiveNativeConfiguration = {},
+  DatasetSystem* = nullptr);
  ~LiveSystem();
  [[= contracts::reflection::direct::IntentEndpoint{}]] [[nodiscard]] LiveVideoDevicesChanged RefreshVideoDevices();
  [[= contracts::reflection::direct::IntentEndpoint{}]] [[nodiscard]] LiveSnapshot Start(LiveStart);

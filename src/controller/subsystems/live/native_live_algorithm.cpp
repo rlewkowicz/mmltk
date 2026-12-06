@@ -91,9 +91,9 @@ public:
   }
  }
  void SetRateCap(capture::SourceRate rate) override { plane_->set_rate_cap(rate); }
- gpu::BorrowedImageProductReadView RenderHeld(const media::LiveAnalysisProduct& selected,media::LiveAnalysisProduct& output,std::shared_ptr<const media::LivePolicyRead> policy,
-  media::LiveViewRequest request,media::LiveDisplaySettings display,std::stop_token stop) override {
-  return held_.Render(selected,output,std::move(policy),std::move(request),display,stop);
+ gpu::BorrowedImageProductReadView RenderHeld(const media::LiveAnalysisProduct& selected, media::LiveAnalysisProduct& output, std::shared_ptr<const media::LivePolicyRead> policy,
+  media::LiveViewRequest request, media::LiveDisplaySettings display, std::stop_token stop) override {
+  return held_.Render(selected, output, std::move(policy), std::move(request), display, stop);
  }
  void RefreshFollowing() override { plane_->refresh_output(); }
  void ConfigurePolicy(std::shared_ptr<const media::LivePolicyRead> policy) override { plane_->configure_policy(std::move(policy)); }
@@ -144,12 +144,12 @@ public:
   if (status != cudaSuccess) throw std::runtime_error(std::string{"Live composite receiver copy failed: "} + cudaGetErrorString(status) + " (" + std::to_string(static_cast<int>(status)) + ")");
   return true;
  }
- void RenderAnalysis(gpu::ImagePlaneView semantic,std::uintptr_t stream,const media::LiveAnalysisProduct& product,media::LiveDisplaySettings display) override {
+ void RenderAnalysis(gpu::ImagePlaneView semantic, std::uintptr_t stream, const media::LiveAnalysisProduct& product, media::LiveDisplaySettings display) override {
   skeleton_.Draw(semantic, stream, product, display);
  }
  Release ReleaseReceiverResources() noexcept override {
-  const bool held_released=held_.Close();
-  if (!skeleton_.Release() || !held_released) return {.all_released=false,.failure=release_failure_};
+  const bool held_released = held_.Close();
+  if (!skeleton_.Release() || !held_released) return {.all_released = false, .failure = release_failure_};
   return {};
  }
  LiveStopResult CloseCapture() noexcept override {
@@ -162,8 +162,7 @@ public:
   LiveStopResult stopped{.operation = plane_->stop()};
   const auto terminal = plane_->admitted_run_terminal();
   stopped.retirement = terminal ? terminal->cleanup_status() : plane_->no_custody_start_settlement();
-  if (!terminal && stopped.retirement.ok() && failed_.load(std::memory_order_acquire))
-   stopped.retirement = {capture::StatusCode::kCudaError, "Live CUDA command owner failed during startup"};
+  if (!terminal && stopped.retirement.ok() && failed_.load(std::memory_order_acquire)) stopped.retirement = {capture::StatusCode::kCudaError, "Live CUDA command owner failed during startup"};
   if (stopped.retirement.ok()) {
    plane_.reset();
    analysis_.reset();
@@ -235,19 +234,20 @@ private:
  const std::exception_ptr release_failure_ = std::make_exception_ptr(std::runtime_error("Live skeleton release failed"));
 };
 }  // namespace
-std::unique_ptr<gpu::SystemImageRuntime> make_native_live_runtime(VisualDeviceSettings settings, const LiveNativeConfiguration& configuration, std::shared_ptr<gpu::ImageProductRevisionSequence> revisions) {
-  const auto execution = resolve_visual_device_execution(settings);
-  mmltk::frameworks::gpu::SystemImageRuntimeConfig config{
-   .device = settings.device,
-   .model = std::make_unique<NativeLiveAlgorithm>(settings, configuration, execution),
-   .output_layout = gpu::ImageProductLayout::CleanAndSemantic,
-   // During crop edits one reader may still own an older product. Keep a
-   // committed crop, a drawable preview and an unpublished replacement as well.
-   .output_buffer_count = kLiveReceiverSlots,
-   .numa_node = settings.numa_node,
-   .execution = execution,
-   .product_revisions = std::move(revisions),
-  };
-  return make_visual_runtime(std::move(config));
+std::unique_ptr<gpu::SystemImageRuntime> make_native_live_runtime(
+ VisualDeviceSettings settings, const LiveNativeConfiguration& configuration, std::shared_ptr<gpu::ImageProductRevisionSequence> revisions) {
+ const auto execution = resolve_visual_device_execution(settings);
+ mmltk::frameworks::gpu::SystemImageRuntimeConfig config{
+  .device = settings.device,
+  .model = std::make_unique<NativeLiveAlgorithm>(settings, configuration, execution),
+  .output_layout = gpu::ImageProductLayout::CleanAndSemantic,
+  // During crop edits one reader may still own an older product. Keep a
+  // committed crop, a drawable preview and an unpublished replacement as well.
+  .output_buffer_count = kLiveReceiverSlots,
+  .numa_node = settings.numa_node,
+  .execution = execution,
+  .product_revisions = std::move(revisions),
+ };
+ return make_visual_runtime(std::move(config));
 }
 }  // namespace mmltk::controller

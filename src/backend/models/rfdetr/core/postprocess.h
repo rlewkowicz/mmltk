@@ -73,7 +73,8 @@ struct PostprocessedSelection {
  torch::Tensor keypoint_counts{};
  torch::Tensor proposals{};
 };
-PostprocessedSelection select_output_batch_fixed_size(const OutputTensors&, int64_t height, int64_t width, int64_t count, bool require_masks = false, PostprocessLane* lane = nullptr, bool retain_proposals = false);
+PostprocessedSelection select_output_batch_fixed_size(
+ const OutputTensors&, int64_t height, int64_t width, int64_t count, bool require_masks = false, PostprocessLane* lane = nullptr, bool retain_proposals = false);
 // Complete concurrently live scratch: gathered logits, expanded logits, device
 // bools, and host bools. Dense preview storage and encoded records are separate.
 struct SelectedMaskCapacity final {

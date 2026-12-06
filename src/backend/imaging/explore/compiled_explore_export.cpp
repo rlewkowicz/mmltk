@@ -49,17 +49,18 @@ json directory_object(
  const auto& label = annotations.labels[index];
  const auto area = label.original_area * area_scale;
  if (!std::isfinite(area)) throw std::overflow_error("Explore annotation area exceeds the output canvas range");
- data::directory::Instance instance{.name=source.class_names()[label.class_id],
-  .box={+label.bbox_x1,+label.bbox_y1,+label.bbox_x2,+label.bbox_y2},.area=area,.crowd=label.is_crowd(),.ignore=label.raw_ignore()};
- if (image.has_source_image_id) instance.image_id=+image.source_image_id;
- if (label.has_annotation_id()) instance.annotation_id=+label.annotation_id;
- const auto category=data::source_category_identity(image,label);
- if (category.kind==data::SourceCategoryIdentity::Kind::Numeric) instance.category_id=category.value;
- if (options.masks) instance.mask=annotations.instance_rle(label);
+ data::directory::Instance instance{
+  .name = source.class_names()[label.class_id], .box = {+label.bbox_x1, +label.bbox_y1, +label.bbox_x2, +label.bbox_y2}, .area = area, .crowd = label.is_crowd(), .ignore = label.raw_ignore()
+ };
+ if (image.has_source_image_id) instance.image_id = +image.source_image_id;
+ if (label.has_annotation_id()) instance.annotation_id = +label.annotation_id;
+ const auto category = data::source_category_identity(image, label);
+ if (category.kind == data::SourceCategoryIdentity::Kind::Numeric) instance.category_id = category.value;
+ if (options.masks) instance.mask = annotations.instance_rle(label);
  std::vector<data::catalog::KeypointAnnotation> joints;
  if (options.skeletons) {
-  for (const auto p:annotations.instance_joints(index)) joints.push_back({p.x,p.y,p.visibility});
-  instance.joints=joints;
+  for (const auto p : annotations.instance_joints(index)) joints.push_back({p.x, p.y, p.visibility});
+  instance.joints = joints;
  }
  return data::directory::object(instance);
 }
@@ -233,7 +234,7 @@ bool export_compiled_selection(const CompiledExploreSelection& selection, const 
  manifest.close();
  if (counts.written == 0 || stop.stop_requested()) return false;
  const auto path = staging.path() / "categories.json";
- io::throw_on_json_write_failure(io::write_json_file_atomic(path, data::directory::categories(std::move(classes),split,counts.written)), path, "Explore categories");
+ io::throw_on_json_write_failure(io::write_json_file_atomic(path, data::directory::categories(std::move(classes), split, counts.written)), path, "Explore categories");
  if (stop.stop_requested() || (begin_publication && !begin_publication())) return false;
  (void)io::publish_staged_path_atomically(staging.path(), destination, false);
  staging.published();

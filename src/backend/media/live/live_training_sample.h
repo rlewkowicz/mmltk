@@ -11,16 +11,13 @@
 #include <memory>
 #include <optional>
 #include <span>
-
 namespace mmltk::backend::media::live {
 class LiveDetectionCompletion;
-
 class LiveTrainingSample final {
 public:
  LiveTrainingSample(std::shared_ptr<const LiveDetectionCompletion>, std::shared_ptr<const LiveFrameDecisions>);
  [[nodiscard]] const std::shared_ptr<const LiveDetectionCompletion>& source() const noexcept { return source_; }
  [[nodiscard]] const LiveFrameDecisions& selection() const noexcept { return *selection_; }
-
  struct Object final {
   LiveCandidateOrigin origin;
   data::SampleGeometry::Shape shape;
@@ -30,9 +27,8 @@ public:
   const LiveDetectionCompletion& source;
   const LiveAnalysisRegion& region;
   const LiveDecision& decision;
-  const std::array<float,4>& proposal;
+  const std::array<float, 4>& proposal;
   [[nodiscard]] const data::catalog::ClassCatalog& RequireLabel() const;
-
   [[nodiscard]] LiveCandidateOrigin origin() const;
   [[nodiscard]] LiveTrainingCandidateFacts facts() const;
   [[nodiscard]] bool needs_projection() const noexcept;

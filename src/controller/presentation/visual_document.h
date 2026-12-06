@@ -84,8 +84,8 @@ struct VisualDocumentRead final {
  std::shared_ptr<const mmltk::frameworks::serialization::wire::Value> image_metadata{};
  [[nodiscard]] bool valid() const noexcept { return pixels.valid() && document != nullptr; }
 };
-[[nodiscard]] std::vector<contracts::AnnotationMaskRun> split_selection_rows(std::span<const backend::data::RLEPair>,std::uint32_t width,std::uint32_t height,
- std::size_t maximum=contracts::kAnnotationMaskRunCapacity);
+[[nodiscard]] std::vector<contracts::AnnotationMaskRun> split_selection_rows(
+ std::span<const backend::data::RLEPair>, std::uint32_t width, std::uint32_t height, std::size_t maximum = contracts::kAnnotationMaskRunCapacity);
 using ExactVisualDocumentBorrower = std::function<VisualDocumentRead(const VisualFrame&)>;
 [[nodiscard]] contracts::AnnotationSceneContent materialize_visual_document(const VisualDocument&, VisualExtent, VisualRegion, VisualExtent target = {}, VisualDocument::MaskScratch* = nullptr);
 [[nodiscard]] std::shared_ptr<const VisualDocument> scale_visual_document(const std::shared_ptr<const VisualDocument>&, VisualExtent source_extent, VisualExtent target_extent);

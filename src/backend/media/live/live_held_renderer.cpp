@@ -8,8 +8,11 @@
 namespace mmltk::backend::media::live {
 struct LiveHeldRenderer::Resources {
  explicit Resources(std::shared_ptr<const LiveAnalysisOrigin> source)
-  : origin(std::move(source)), context(origin->device,gpu::cuda_image_copy_backend(),gpu::DeviceContextMode::PrimaryInterop,-1,origin->execution),
-    stream(context), image(context,gpu::ImageProductLayout::CleanAndSemantic), evaluator(origin->device,origin->execution,origin->release) {}
+     : origin(std::move(source)),
+       context(origin->device, gpu::cuda_image_copy_backend(), gpu::DeviceContextMode::PrimaryInterop, -1, origin->execution),
+       stream(context),
+       image(context, gpu::ImageProductLayout::CleanAndSemantic),
+       evaluator(origin->device, origin->execution, origin->release) {}
  std::shared_ptr<const LiveAnalysisOrigin> origin;
  gpu::DeviceContext context;
  gpu::ImageStream stream;
@@ -27,56 +30,69 @@ bool LiveHeldRenderer::Close() noexcept {
 void LiveHeldRenderer::Quarantine(cudaError_t status) noexcept {
  if (!resources_) return;
  resources_->origin->release->record(status);
- std::move(custody_).Install(gpu::TerminalCudaCustody::Share(std::move(resources_)),status);
+ std::move(custody_).Install(gpu::TerminalCudaCustody::Share(std::move(resources_)), status);
 }
 void LiveHeldRenderer::Release() noexcept {
  if (!resources_) return;
  try {
-  gpu::CudaContextScope scope({this,[](void* state) noexcept { static_cast<LiveHeldRenderer*>(state)->Quarantine(cudaErrorUnknown); }});
+  gpu::CudaContextScope scope({this, [](void* state) noexcept { static_cast<LiveHeldRenderer*>(state)->Quarantine(cudaErrorUnknown); }});
   scope.Run([&] {
    resources_->context.Bind();
-   gpu::ensure_cuda_ok(resources_->instances.gate.ReleaseAll(cudaFree).failure,"release held Live decision gates");
+   gpu::ensure_cuda_ok(resources_->instances.gate.ReleaseAll(cudaFree).failure, "release held Live decision gates");
    if (!resources_->skeletons.Release()) throw std::runtime_error("release held Live skeletons");
    resources_.reset();
   });
  } catch (...) { Quarantine(cudaErrorUnknown); }
 }
-gpu::BorrowedImageProductReadView LiveHeldRenderer::Render(const LiveAnalysisProduct& selected,LiveAnalysisProduct& result,
- std::shared_ptr<const LivePolicyRead> policy,LiveViewRequest request,LiveDisplaySettings display,std::stop_token stop) {
+gpu::BorrowedImageProductReadView LiveHeldRenderer::Render(
+ const LiveAnalysisProduct& selected, LiveAnalysisProduct& result, std::shared_ptr<const LivePolicyRead> policy, LiveViewRequest request, LiveDisplaySettings display, std::stop_token stop) {
  const auto& original = selected.rendering_;
- if (!original || !original->completion || !original->origin() || !original->origin()->policies || !original->source() || !original->completion->candidates() || !original->decisions) throw std::invalid_argument("Selected Live source has no retained decision input");
+ if (!original || !original->completion || !original->origin() || !original->origin()->policies || !original->source() || !original->completion->candidates() || !original->decisions)
+  throw std::invalid_argument("Selected Live source has no retained decision input");
  const auto& origin = original->origin();
- if (!retirement_.admission_open() || origin->release->status()!=cudaSuccess) throw std::invalid_argument("Selected Live producer is unavailable");
+ if (!retirement_.admission_open() || origin->release->status() != cudaSuccess) throw std::invalid_argument("Selected Live producer is unavailable");
  if (resources_ && resources_->origin != origin) Release();
  if (!retirement_.admission_open()) throw gpu::CudaContextFailure(true);
- gpu::CudaContextScope scope({this,[](void* state) noexcept { static_cast<LiveHeldRenderer*>(state)->Quarantine(cudaErrorUnknown); }});
+ gpu::CudaContextScope scope({this, [](void* state) noexcept { static_cast<LiveHeldRenderer*>(state)->Quarantine(cudaErrorUnknown); }});
  return scope.Run([&] {
-  if (!resources_) resources_=std::make_shared<Resources>(origin);
-  auto& r=*resources_;
+  if (!resources_) resources_ = std::make_shared<Resources>(origin);
+  auto& r = *resources_;
   r.context.Bind();
-  r.submitting=std::make_shared<LiveAnalyzedInput>(*original);
+  r.submitting = std::make_shared<LiveAnalyzedInput>(*original);
   try {
-   auto& input=*r.submitting;
-   input.display=display;
-   r.evaluator.Evaluate(input,std::move(policy),stop,request);
+   auto& input = *r.submitting;
+   input.display = display;
+   r.evaluator.Evaluate(input, std::move(policy), stop, request);
    if (stop.stop_requested()) throw std::invalid_argument("Held Live render cancelled");
    r.instances.Prepare(input);
    result.Bind(r.submitting);
-   const auto& source=*input.source();
-   r.image.Publish(r.stream,source.width,source.height,[&](auto clean, auto semantic, auto stream) {
-    gpu::ensure_cuda_ok(r.instances.Enqueue(input,clean.data,clean.descriptor.pitch_bytes,semantic.data,semantic.descriptor.pitch_bytes,reinterpret_cast<cudaStream_t>(stream)),"render held Live decisions");
-    if (input.manual) gpu::ensure_cuda_ok(LiveInstanceDrawing::DrawManual(source,input.manual->view,semantic.data,semantic.descriptor.pitch_bytes,reinterpret_cast<cudaStream_t>(stream)),"render retained Live manual overlay");
-    r.skeletons.Draw(semantic,stream,result,display);
+   const auto& source = *input.source();
+   r.image.Publish(r.stream, source.width, source.height, [&](auto clean, auto semantic, auto stream) {
+    gpu::ensure_cuda_ok(
+     r.instances.Enqueue(input, clean.data, clean.descriptor.pitch_bytes, semantic.data, semantic.descriptor.pitch_bytes, reinterpret_cast<cudaStream_t>(stream)), "render held Live decisions");
+    if (input.manual)
+     gpu::ensure_cuda_ok(
+      LiveInstanceDrawing::DrawManual(source, input.manual->view, semantic.data, semantic.descriptor.pitch_bytes, reinterpret_cast<cudaStream_t>(stream)), "render retained Live manual overlay");
+    r.skeletons.Draw(semantic, stream, result, display);
    });
    r.stream.Synchronize();
-  } catch (const gpu::ImageStreamExecutionFailure&) { Quarantine(cudaErrorUnknown); throw; }
-  catch (const gpu::CudaContextFailure&) { Quarantine(cudaErrorUnknown); throw; }
-  catch (...) {
-   auto failure=std::current_exception();
-   try { std::rethrow_exception(failure); } catch (const gpu::CudaError& error) {
-    if (error.shared_failure()) { Quarantine(error.status()); throw; }
+  } catch (const gpu::ImageStreamExecutionFailure&) {
+   Quarantine(cudaErrorUnknown);
+   throw;
+  } catch (const gpu::CudaContextFailure&) {
+   Quarantine(cudaErrorUnknown);
+   throw;
+  } catch (...) {
+   auto failure = std::current_exception();
+   try {
+    std::rethrow_exception(failure);
+   } catch (const gpu::CudaError& error) {
+    if (error.shared_failure()) {
+     Quarantine(error.status());
+     throw;
+    }
    } catch (...) {}
-   auto settled=r.stream.Settle();
+   auto settled = r.stream.Settle();
    if (!settled.completion_reached || settled.failure) {
     Quarantine(cudaErrorUnknown);
     throw gpu::CudaContextFailure(true);

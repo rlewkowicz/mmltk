@@ -5,8 +5,7 @@ use crate::fluent_theme::{Element, Theme};
 use crate::generated::VisualExtent;
 use crate::generated::{
     AnnotationOpen, AnnotationSave, ExploreNavigate, ExploreNavigation, ExploreOpen, ExploreSelect,
-    ExploreViewportUpdate, FeatureId, FileDialogOpen, LiveStart, SettingsResetRequest, Train,
-    VisualFrame,
+    ExploreViewportUpdate, FeatureId, FileDialogOpen, SettingsResetRequest, Train, VisualFrame,
 };
 use crate::message::Message;
 use crate::presentation_surface::{FrameReady, Surface};

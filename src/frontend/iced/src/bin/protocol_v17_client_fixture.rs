@@ -1295,9 +1295,12 @@ fn annotation_edit_fixtures() -> Result<
         ),
         (
             "Intent:annotation.Edit.17",
-            generated::AnnotationEdit::AnnotationMoveObjectEdit(generated::AnnotationMoveObjectEdit {
-                object: 1, destination: 0,
-            }),
+            generated::AnnotationEdit::AnnotationMoveObjectEdit(
+                generated::AnnotationMoveObjectEdit {
+                    object: 1,
+                    destination: 0,
+                },
+            ),
         ),
     ])
 }
@@ -1306,26 +1309,75 @@ fn validate_live_controls() -> io::Result<()> {
     use mmltk_browser_app::generated::*;
 
     let constraints = [
-        ("LiveClassOverride", "threshold", constraint_liveclassoverridethreshold()),
-        ("LiveAssistLayer", "strength", constraint_liveassistlayerstrength()),
-        ("LiveDetectionPolicy", "gain", constraint_livedetectionpolicygain()),
-        ("AssistEdgeSelection", "smoothing", constraint_assistedgeselectionsmoothing()),
-        ("AssistEdgeSelection", "low", constraint_assistedgeselectionlow()),
-        ("AssistEdgeSelection", "high", constraint_assistedgeselectionhigh()),
-        ("ImageAssistRecipe", "radius", constraint_imageassistreciperadius()),
-        ("LiveDetectionPolicy", "classes", constraint_livedetectionpolicyclasses()),
-        ("LiveDetectionPolicy", "regions", constraint_livedetectionpolicyregions()),
-        ("LiveDetectionPolicy", "layers", constraint_livedetectionpolicylayers()),
-        ("ImageAssistRecipe", "seeds", constraint_imageassistrecipeseeds()),
+        (
+            "LiveClassOverride",
+            "threshold",
+            constraint_liveclassoverridethreshold(),
+        ),
+        (
+            "LiveAssistLayer",
+            "strength",
+            constraint_liveassistlayerstrength(),
+        ),
+        (
+            "LiveDetectionPolicy",
+            "gain",
+            constraint_livedetectionpolicygain(),
+        ),
+        (
+            "AssistEdgeSelection",
+            "smoothing",
+            constraint_assistedgeselectionsmoothing(),
+        ),
+        (
+            "AssistEdgeSelection",
+            "low",
+            constraint_assistedgeselectionlow(),
+        ),
+        (
+            "AssistEdgeSelection",
+            "high",
+            constraint_assistedgeselectionhigh(),
+        ),
+        (
+            "ImageAssistRecipe",
+            "radius",
+            constraint_imageassistreciperadius(),
+        ),
+        (
+            "LiveDetectionPolicy",
+            "classes",
+            constraint_livedetectionpolicyclasses(),
+        ),
+        (
+            "LiveDetectionPolicy",
+            "regions",
+            constraint_livedetectionpolicyregions(),
+        ),
+        (
+            "LiveDetectionPolicy",
+            "layers",
+            constraint_livedetectionpolicylayers(),
+        ),
+        (
+            "ImageAssistRecipe",
+            "seeds",
+            constraint_imageassistrecipeseeds(),
+        ),
     ];
     let mut identities = BTreeSet::new();
     for (owner, member, constraint) in constraints {
         require(
-            constraint.stable_field_id != 0 && identities.insert(constraint.stable_field_id)
-                && (constraint.maximum_items > 0 || constraint.minimum.zip(constraint.maximum).is_some())
+            constraint.stable_field_id != 0
+                && identities.insert(constraint.stable_field_id)
+                && (constraint.maximum_items > 0
+                    || constraint.minimum.zip(constraint.maximum).is_some())
                 && REFLECTED_FIELD_FACTS.iter().any(|fact| {
-                    fact.owner == owner && fact.name == member && fact.finite == constraint.finite
-                        && fact.minimum == constraint.minimum && fact.maximum == constraint.maximum
+                    fact.owner == owner
+                        && fact.name == member
+                        && fact.finite == constraint.finite
+                        && fact.minimum == constraint.minimum
+                        && fact.maximum == constraint.maximum
                         && fact.max_items == constraint.maximum_items
                 }),
             "Live authoring constraints differ from the reflected declaration",
@@ -1339,11 +1391,17 @@ fn validate_live_controls() -> io::Result<()> {
         };
         let constraint = channel.constraint();
         require(
-            constraint.stable_field_id != 0 && identities.insert(constraint.stable_field_id)
-                && constraint.finite && constraint.minimum == Some(0.0) && constraint.maximum == Some(maximum)
+            constraint.stable_field_id != 0
+                && identities.insert(constraint.stable_field_id)
+                && constraint.finite
+                && constraint.minimum == Some(0.0)
+                && constraint.maximum == Some(maximum)
                 && REFLECTED_FIELD_FACTS.iter().any(|fact| {
-                    fact.owner == "AnnotationColor" && fact.name == member && !fact.finite
-                        && fact.minimum.is_none() && fact.maximum.is_none()
+                    fact.owner == "AnnotationColor"
+                        && fact.name == member
+                        && !fact.finite
+                        && fact.minimum.is_none()
+                        && fact.maximum.is_none()
                 }),
             "HSV authoring bounds or wire admission changed",
         )?;
@@ -1366,41 +1424,70 @@ fn validate_live_controls() -> io::Result<()> {
         };
         let marker = (index + 1) as f32;
         let actual = member.get(&selection);
-        require(actual == expected && (expected.hue, expected.saturation, expected.value) == (marker, marker / 8.0, marker / 16.0)
-            && AnnotationColorChannel::ALL.iter().map(|channel| *channel.get(actual)).eq([expected.hue, expected.saturation, expected.value]),
-            "color authoring selectors changed their native fields")?;
+        require(
+            actual == expected
+                && (expected.hue, expected.saturation, expected.value)
+                    == (marker, marker / 8.0, marker / 16.0)
+                && AnnotationColorChannel::ALL
+                    .iter()
+                    .map(|channel| *channel.get(actual))
+                    .eq([expected.hue, expected.saturation, expected.value]),
+            "color authoring selectors changed their native fields",
+        )?;
     }
     for &algorithm in ASSIST_EDGE_ALGORITHM_VALUES {
         let expected: &[u8] = match algorithm {
             AssistEdgeAlgorithm::Sobel => &[3, 5],
-            AssistEdgeAlgorithm::Bypass | AssistEdgeAlgorithm::Canny | AssistEdgeAlgorithm::Scharr => &[3],
+            AssistEdgeAlgorithm::Bypass
+            | AssistEdgeAlgorithm::Canny
+            | AssistEdgeAlgorithm::Scharr => &[3],
         };
-        require(assist_edge_kernels(algorithm) == expected, "invalid edge kernel choices")?;
+        require(
+            assist_edge_kernels(algorithm) == expected,
+            "invalid edge kernel choices",
+        )?;
     }
     let class = default_liveclassoverride().map_err(io::Error::other)?;
     let region = default_livepolicyregion().map_err(io::Error::other)?;
     let layer = default_liveassistlayer().map_err(io::Error::other)?;
     require(
         class.threshold == default_workflowslivedisplayconfidence().map_err(io::Error::other)?
-            && region.enabled && region.target.is_none()
+            && region.enabled
+            && region.target.is_none()
             && layer.recipe == default_imageassistrecipe().map_err(io::Error::other)?,
         "inconsistent native authoring defaults",
     )
 }
 
 fn live_layer_fixture(hue: f32) -> Result<Vec<u8>, Box<dyn std::error::Error>> {
-    use mmltk_browser_app::generated::*;
     use LiveClassEditOrLiveRegionEditOrLiveLayerEditOrLiveSeedEditOrLiveGainEditOrLivePolicyResetVariant as Mutation;
+    use mmltk_browser_app::generated::*;
 
     let mut layer = default_liveassistlayer()?;
     layer.id.value = 17;
-    layer.target = Some(LiveClassKey { catalog: 8, name: ClassName { value: "red".into() } });
+    layer.target = Some(LiveClassKey {
+        catalog: 8,
+        name: ClassName {
+            value: "red".into(),
+        },
+    });
     let capture = LiveFrameGeometry {
         preview: false,
         source: LiveSource::Screen,
-        identity: LiveGeometryIdentity { session: 9, generation: 3 },
-        sourceextent: VisualExtent { width: 400, height: 300 },
-        sampled: VisualRegion { x: 25, y: 60, width: 120, height: 90 },
+        identity: LiveGeometryIdentity {
+            session: 9,
+            generation: 3,
+        },
+        sourceextent: VisualExtent {
+            width: 400,
+            height: 300,
+        },
+        sampled: VisualRegion {
+            x: 25,
+            y: 60,
+            width: 120,
+            height: 90,
+        },
     };
     layer.binding = Some(capture.spatial_binding());
     let mut recipe = default_imageassistrecipe()?;
@@ -1410,17 +1497,33 @@ fn live_layer_fixture(hue: f32) -> Result<Vec<u8>, Box<dyn std::error::Error>> {
     recipe.edge.kernel = 5;
     recipe.connected = true;
     recipe.seeds = vec![
-        AssistSeed { operation: AssistSeedOperation::Add, x: 6, y: 14 },
-        AssistSeed { operation: AssistSeedOperation::Subtract, x: 11, y: 18 },
+        AssistSeed {
+            operation: AssistSeedOperation::Add,
+            x: 6,
+            y: 14,
+        },
+        AssistSeed {
+            operation: AssistSeedOperation::Subtract,
+            x: 11,
+            y: 18,
+        },
     ];
     layer.recipe = recipe;
-    Ok(encode_live_EditPolicy(29, LivePolicyEdit {
-        version: 7,
-        delivery: LiveEditDelivery::Commit,
-        mutation: Mutation::LiveLayerEdit(LiveLayerEdit {
-            operation: LiveListOperation::Insert, index: 0, destination: 0, value: Some(layer),
-        }),
-    }).record.encode()?)
+    Ok(encode_live_EditPolicy(
+        29,
+        LivePolicyEdit {
+            version: 7,
+            delivery: LiveEditDelivery::Commit,
+            mutation: Mutation::LiveLayerEdit(LiveLayerEdit {
+                operation: LiveListOperation::Insert,
+                index: 0,
+                destination: 0,
+                value: Some(layer),
+            }),
+        },
+    )
+    .record
+    .encode()?)
 }
 
 fn application_record_fixtures() -> Result<Vec<(&'static str, Vec<u8>)>, Box<dyn std::error::Error>>
@@ -1448,7 +1551,10 @@ fn application_record_fixtures() -> Result<Vec<(&'static str, Vec<u8>)>, Box<dyn
     let batch_encoded = generated::encode_workspace_mouse(mouse)?.encode()?;
     Ok(vec![
         ("Intent:live.EditPolicy", live_layer_fixture(359.0)?),
-        ("Intent:live.EditPolicy.invalid-hue", live_layer_fixture(361.0)?),
+        (
+            "Intent:live.EditPolicy.invalid-hue",
+            live_layer_fixture(361.0)?,
+        ),
         (
             "Intent:settings.Update",
             generated::encode_settings_Update(
@@ -1528,7 +1634,9 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
                 "Intent:annotation.Edit.invalid-hue",
                 generated::encode_annotation_Edit(
                     149,
-                    generated::AnnotationEditRequest { edit: generated::AnnotationEdit::AnnotationMaskColorsEdit(colors) },
+                    generated::AnnotationEditRequest {
+                        edit: generated::AnnotationEdit::AnnotationMaskColorsEdit(colors),
+                    },
                 )
                 .record
                 .encode()?,

@@ -1,6 +1,5 @@
 #pragma once
 #include <cstdint>
-
 namespace mmltk::backend::data {
 struct __attribute__((packed)) RLEPair {
  std::uint32_t start;

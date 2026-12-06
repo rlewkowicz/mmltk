@@ -1,14 +1,23 @@
 use super::Message;
 use crate::fluent_theme::{Element, Theme};
 use crate::generated::{LiveCaptureFacts, LiveCrop, LiveGeometryIdentity, VisualRegion};
-use crate::presentation_surface::{self, Surface, geometry::{Handle, HANDLES, MOVE}};
+use crate::presentation_surface::{
+    self, Surface,
+    geometry::{HANDLES, Handle, MOVE},
+};
 use iced::advanced::{Layout, Renderer as _, Shell, Widget, layout, mouse, renderer, widget};
 use iced::widget::{button, column, container, row, text, text_input};
 use iced::{Border, Color, Event, Fill, Length, Rectangle, Size};
 
 const HANDLE_IDS: [&str; 8] = [
-    "live.crop.handle.nw", "live.crop.handle.n", "live.crop.handle.ne", "live.crop.handle.e",
-    "live.crop.handle.se", "live.crop.handle.s", "live.crop.handle.sw", "live.crop.handle.w",
+    "live.crop.handle.nw",
+    "live.crop.handle.n",
+    "live.crop.handle.ne",
+    "live.crop.handle.e",
+    "live.crop.handle.se",
+    "live.crop.handle.s",
+    "live.crop.handle.sw",
+    "live.crop.handle.w",
 ];
 pub(crate) const PREVIEW_ID: &str = "live.crop.preview";
 
@@ -191,13 +200,34 @@ pub(super) struct Drag {
 }
 
 impl Drag {
-    pub(super) fn new(identity: LiveGeometryIdentity, handle: Handle, origin:(f32,f32), region:VisualRegion) -> Self { Self{identity, handle, origin,region} }
-    fn region_at(&self, point: (f32, f32), facts:&LiveCaptureFacts) -> VisualRegion {
+    pub(super) fn new(
+        identity: LiveGeometryIdentity,
+        handle: Handle,
+        origin: (f32, f32),
+        region: VisualRegion,
+    ) -> Self {
+        Self {
+            identity,
+            handle,
+            origin,
+            region,
+        }
+    }
+    fn region_at(&self, point: (f32, f32), facts: &LiveCaptureFacts) -> VisualRegion {
         self.bounded_region(point, &facts.sourceextent, &facts.maximumcrop)
     }
-    pub(super) fn bounded_region(&self, point: (f32, f32), extent:&crate::generated::VisualExtent, maximum:&crate::generated::VisualExtent) -> VisualRegion {
-        let delta = ((point.0 - self.origin.0).round() as i64, (point.1 - self.origin.1).round() as i64);
-        self.handle.bounded_region(&self.region, extent, maximum, delta)
+    pub(super) fn bounded_region(
+        &self,
+        point: (f32, f32),
+        extent: &crate::generated::VisualExtent,
+        maximum: &crate::generated::VisualExtent,
+    ) -> VisualRegion {
+        let delta = (
+            (point.0 - self.origin.0).round() as i64,
+            (point.1 - self.origin.1).round() as i64,
+        );
+        self.handle
+            .bounded_region(&self.region, extent, maximum, delta)
     }
 }
 
@@ -472,8 +502,8 @@ impl Widget<Message, Theme, iced::Renderer> for Overlay<'_> {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use iced::Point;
     use crate::view_model::test_support::{physical_frame, physical_surface, screen_editing};
+    use iced::Point;
 
     #[test]
     fn exact_sizes_reset_and_identity_follow_native_geometry() {

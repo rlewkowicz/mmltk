@@ -391,11 +391,13 @@ impl ApplicationModel {
     }
 
     pub(crate) fn live_edit_dispatch_available(&self) -> bool {
-        self.connection == ConnectionState::Connected && self.pending.values().all(|pending| {
-            use ApplicationIntentEndpoint::{LiveReadCatalog, LiveRefreshVideoDevices};
-            crate::generated::application_intent_system(pending.endpoint) != crate::generated::ApplicationSystem::Live
-                || matches!(pending.endpoint, LiveReadCatalog | LiveRefreshVideoDevices)
-        })
+        self.connection == ConnectionState::Connected
+            && self.pending.values().all(|pending| {
+                use ApplicationIntentEndpoint::{LiveReadCatalog, LiveRefreshVideoDevices};
+                crate::generated::application_intent_system(pending.endpoint)
+                    != crate::generated::ApplicationSystem::Live
+                    || matches!(pending.endpoint, LiveReadCatalog | LiveRefreshVideoDevices)
+            })
     }
 
     pub fn live_start_available(&self, source: crate::generated::LiveSource) -> bool {
@@ -676,7 +678,8 @@ impl ApplicationModel {
     }
 
     pub(crate) fn upscale_available_for(&self, source: Option<&VisualFrame>) -> bool {
-        self.connection == ConnectionState::Connected && source.and_then(Self::valid_visual_source).is_some()
+        self.connection == ConnectionState::Connected
+            && source.and_then(Self::valid_visual_source).is_some()
     }
 
     pub fn annotation_save_available(&self) -> bool {

@@ -1612,9 +1612,9 @@ TEST_CASE("native image and Annotation measurements agree with emitted complete 
   .capture = {LiveSource::Screen, {17, 2}, {1920, 1080}, {390, 211, 64, 64}, false},
   .frame = visual_frame({PresentationSourceKind::Live, 1U}, {64U, 64U}, 2U),
   .analyzed = true,
-  .decisions = {{.candidate=0, .raw=.875F, .adjusted=.875F, .evidence_available=true},
-                {.candidate=1, .raw=.875F, .adjusted=.875F, .evidence_available=false},
-                {.candidate=2, .raw=.4F, .evidence=.5F, .adjusted=.65F, .evidence_available=true}},
+  .decisions =
+   {{.candidate = 0, .raw = .875F, .adjusted = .875F, .evidence_available = true}, {.candidate = 1, .raw = .875F, .adjusted = .875F, .evidence_available = false},
+    {.candidate = 2, .raw = .4F, .evidence = .5F, .adjusted = .65F, .evidence_available = true}},
   .labels = prediction.labels
  };
  const auto candidate_facts = serial::reflected_value(live.decisions);
@@ -1899,15 +1899,14 @@ TEST_CASE("Dataset progress projects the canonical revisioned compile state with
  CHECK(settled.delivery == contracts::reflection::EventDelivery::Critical);
 }
 }  // namespace mmltk::controller::browser
-
 namespace mmltk::controller::browser {
 TEST_CASE("Live policy edits and complete settings fit their independent wire envelopes", "[browser][live][settings][capacity]") {
  namespace live = backend::media::live;
  namespace serial = frameworks::serialization;
  LiveFrameCompleted frame;
  REQUIRE(serial::measure_transport(frame, {.max_bytes = 4096, .max_items = kMaxOutputValueItems}));
- LiveCatalogPage page{.cursor={1,0,0}, .next=LiveCatalogCursor{1,0,16}};
- page.schema.names.resize(16,std::string(backend::data::catalog::kKeypointNameCapacity,'x'));
+ LiveCatalogPage page{.cursor = {1, 0, 0}, .next = LiveCatalogCursor{1, 0, 16}};
+ page.schema.names.resize(16, std::string(backend::data::catalog::kKeypointNameCapacity, 'x'));
  page.schema.skeleton.resize(16);
  page.schema.horizontal_flip.resize(16);
  page.schema.oks_sigmas.resize(16);
@@ -1947,11 +1946,15 @@ TEST_CASE("Live policy edits and complete settings fit their independent wire en
  const auto saved = serial::measure(configured, contracts::kLiveSettingsPersistenceLimits);
  REQUIRE(saved);
  REQUIRE(serial::measure_transport(settings, {.max_bytes = contracts::kSettingsUiStateByteBudget, .max_items = kMaxOutputValueItems}));
- Bootstrap bootstrap{.schema_fingerprint = application_schema_fingerprint<ApplicationSystems>().words, .input_epoch = 1};
+ Bootstrap bootstrap{};
+ bootstrap.schema_fingerprint = application_schema_fingerprint<ApplicationSystems>().words;
+ bootstrap.input_epoch = 1;
  ApplicationSchema<ApplicationSystems>::VisitSnapshotDefaults([&]<class Cell, class Value>(const Value& value) {
   auto projected = [&] {
-   if constexpr (std::same_as<Value, contracts::SettingsUiState>) return application_materializer_detail::reflected_value(settings);
-   else return application_materializer_detail::reflected_value(value);
+   if constexpr (std::same_as<Value, contracts::SettingsUiState>)
+    return application_materializer_detail::reflected_value(settings);
+   else
+    return application_materializer_detail::reflected_value(value);
   }();
   REQUIRE(projected);
   bootstrap.snapshots.push_back({.system_id = Cell::stable_id, .value = std::move(*projected)});

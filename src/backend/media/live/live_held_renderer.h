@@ -12,8 +12,9 @@ public:
  LiveHeldRenderer() = default;
  ~LiveHeldRenderer() noexcept;
  [[nodiscard]] bool Close() noexcept;
- [[nodiscard]] frameworks::gpu::BorrowedImageProductReadView Render(const LiveAnalysisProduct&,LiveAnalysisProduct&,
-  std::shared_ptr<const LivePolicyRead>,LiveViewRequest,LiveDisplaySettings,std::stop_token);
+ [[nodiscard]] frameworks::gpu::BorrowedImageProductReadView Render(
+  const LiveAnalysisProduct&, LiveAnalysisProduct&, std::shared_ptr<const LivePolicyRead>, LiveViewRequest, LiveDisplaySettings, std::stop_token);
+
 private:
  struct Resources;
  void Release() noexcept;

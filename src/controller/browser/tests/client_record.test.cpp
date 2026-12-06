@@ -280,12 +280,12 @@ TEST_CASE("Rust Protocol-17 client fixtures are accepted by native codec", "[con
  const auto mask_edit = materialize_intent_fixture<MaskEndpoint>(fixtures, "Intent:annotation.Edit.invalid-hue", 149);
  const auto* colors = std::get_if<AnnotationMaskColorsEdit>(&mask_edit.edit.value);
  REQUIRE(colors);
- CHECK(colors->sup.center.hue == 361);
+ CHECK(colors->sup.center.hue == 361.F);
  const auto invalid = materialize_intent_fixture<LiveEndpoint>(fixtures, "Intent:live.EditPolicy.invalid-hue", 29);
  const auto* invalid_layer = std::get_if<live::LiveLayerEdit>(&invalid.mutation);
  REQUIRE(invalid_layer);
  REQUIRE(invalid_layer->value);
- CHECK(invalid_layer->value->recipe.color.swatch.hue == 361);
+ CHECK(invalid_layer->value->recipe.color.swatch.hue == 361.F);
  const live::LiveDetectionPolicy installed{.gain = 4};
  auto policy = installed;
  CHECK_FALSE(contracts::apply_live_policy_edit(policy, invalid.mutation));

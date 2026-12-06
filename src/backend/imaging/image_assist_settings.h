@@ -7,7 +7,6 @@
 #include <span>
 #include <vector>
 #include "src/frameworks/reflection/reflected_declarations.h"
-
 namespace mmltk::backend::imaging {
 // Shared HSV value. The name and field order are also the persistent Annotation vocabulary.
 struct AnnotationColor final {
@@ -15,7 +14,7 @@ struct AnnotationColor final {
  float saturation = 0.0F;
  float value = 0.0F;
  // Semantic admission belongs to the ordered edit owner after the request is decoded.
- template <float AnnotationColor::*Channel>
+ template <float AnnotationColor::* Channel>
  [[nodiscard]] static consteval frameworks::reflection::FieldConstraint authoring_bounds() {
   return {.finite = true, .has_minimum = true, .has_maximum = true, .minimum = 0, .maximum = Channel == &AnnotationColor::hue ? 360.0L : 1.0L};
  }
@@ -25,9 +24,8 @@ struct AnnotationColor final {
 MMLTK_REFLECT_FIELDS(AnnotationColor)
 inline bool AnnotationColor::valid() const noexcept {
  bool valid = true;
- frameworks::reflection::visit_materialized_members<AnnotationColor>([&]<class Channel>(const auto&) {
-  valid = valid && frameworks::reflection::satisfies(this->*Channel::pointer, authoring_bounds<Channel::pointer>());
- });
+ frameworks::reflection::visit_materialized_members<AnnotationColor>(
+  [&]<class Channel>(const auto&) { valid = valid && frameworks::reflection::satisfies(this->*Channel::pointer, authoring_bounds<Channel::pointer>()); });
  return valid;
 }
 enum class AssistEdgeAlgorithm : std::uint8_t { Bypass, Canny, Sobel, Scharr };
@@ -65,9 +63,7 @@ struct AssistEdgeSelection final {
   static constexpr std::array<std::uint8_t, 2> sizes{3, 5};
   return std::span{sizes}.first(algorithm == AssistEdgeAlgorithm::Sobel ? sizes.size() : 1);
  }
- [[nodiscard]] bool valid() const noexcept {
-  return std::ranges::contains(kernels(algorithm), kernel) && (algorithm != AssistEdgeAlgorithm::Canny || low <= high);
- }
+ [[nodiscard]] bool valid() const noexcept { return std::ranges::contains(kernels(algorithm), kernel) && (algorithm != AssistEdgeAlgorithm::Canny || low <= high); }
  bool operator==(const AssistEdgeSelection&) const = default;
 };
 struct AssistSeed final {
@@ -81,7 +77,7 @@ struct ImageAssistRecipe final {
  AssistEdgeSelection edge{};
  bool connected = false;
  AssistConnectivity connectivity = AssistConnectivity::Four;
- MMLTK_MAX_ITEMS(kAssistSeedCapacity) std::vector<AssistSeed> seeds{};
+ MMLTK_MAX_ITEMS(kAssistSeedCapacity) std::vector<AssistSeed> seeds {};
  // Grow/shrink/close use a square pixel radius and replicate the active domain border.
  AssistMorphology morphology = AssistMorphology::None;
  MMLTK_MINIMUM(std::uint16_t, 0) MMLTK_MAXIMUM(std::uint16_t, 64) std::uint16_t radius = 0;

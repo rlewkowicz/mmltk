@@ -91,11 +91,15 @@ impl Router {
     ) -> Option<crate::view::metrics::ChartView> {
         self.train.chart_view(chart)
     }
-    pub(crate) fn review_editor(&mut self)->&mut annotation::Component {&mut self.annotation}
+    pub(crate) fn review_editor(&mut self) -> &mut annotation::Component {
+        &mut self.annotation
+    }
     pub(crate) fn live(&self) -> &live::Component {
         &self.live
     }
-    pub(crate) fn live_editor(&mut self)->&mut live::Component {&mut self.live}
+    pub(crate) fn live_editor(&mut self) -> &mut live::Component {
+        &mut self.live
+    }
     pub(crate) fn live_source(&self) -> crate::generated::LiveSource {
         self.live.source()
     }

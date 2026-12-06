@@ -3,7 +3,6 @@
 #include "mmltk/frameworks/reflection/member_relation.h"
 #include "src/backend/imaging/visual_geometry.h"
 #include "src/frameworks/reflection/reflected_declarations.h"
-
 namespace mmltk::backend::media::live {
 enum class LiveSource : std::uint8_t { Screen, VideoDevice };
 MMLTK_REFLECT_ENUM(LiveSource)
@@ -13,7 +12,6 @@ struct LiveGeometryIdentity final {
 };
 MMLTK_REFLECT_FIELDS(LiveGeometryIdentity)
 inline constexpr imaging::VisualExtent kDefaultLiveCrop{640, 640};
-
 struct LiveFrameGeometry final {
  LiveSource source = LiveSource::VideoDevice;
  LiveGeometryIdentity identity{};
@@ -23,7 +21,6 @@ struct LiveFrameGeometry final {
  bool operator==(const LiveFrameGeometry&) const = default;
 };
 MMLTK_REFLECT_FIELDS(LiveFrameGeometry)
-
 struct LiveSpatialBinding final {
  LiveSource source = LiveSource::Screen;
  LiveGeometryIdentity geometry{};
@@ -34,14 +31,12 @@ struct LiveSpatialBinding final {
  bool operator==(const LiveSpatialBinding&) const = default;
 };
 MMLTK_REFLECT_FIELDS(LiveSpatialBinding)
-
 using LiveSpatialBindingRelation = frameworks::reflection::StaticMemberRelation<LiveFrameGeometry, LiveSpatialBinding, frameworks::reflection::field_declarations<LiveSpatialBinding>().size(),
  frameworks::reflection::MemberRelationEntry<&LiveFrameGeometry::source, &LiveSpatialBinding::source>,
  frameworks::reflection::MemberRelationEntry<&LiveFrameGeometry::identity, &LiveSpatialBinding::geometry>,
  frameworks::reflection::MemberRelationEntry<&LiveFrameGeometry::source_extent, &LiveSpatialBinding::source_extent>,
  frameworks::reflection::MemberRelationEntry<&LiveFrameGeometry::sampled, &LiveSpatialBinding::sampled>>;
 static_assert(LiveSpatialBindingRelation::valid());
-
 [[nodiscard]] inline constexpr LiveSpatialBinding spatial_binding(const LiveFrameGeometry& frame) noexcept {
  LiveSpatialBinding binding;
  LiveSpatialBindingRelation::Project(frame, binding);

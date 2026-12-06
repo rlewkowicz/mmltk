@@ -64,10 +64,10 @@ private:
  std::function<void()> ready_;
 };
 [[nodiscard]] inline LiveRuntimeFactory fixture_live_factory(std::shared_ptr<FakeImageBackend> backend, std::function<std::unique_ptr<frameworks::gpu::SystemImageModel>()> model,
- std::size_t count = 1, frameworks::gpu::ImageWorkspaceFinalize finalize = {},
- std::function<void(VisualDeviceSettings,const LiveNativeConfiguration&)> observe = {}) {
- return [backend = std::move(backend), model = std::move(model), count, finalize = std::move(finalize),observe=std::move(observe)](VisualDeviceSettings device, const LiveNativeConfiguration& config, auto revisions) {
-  if(observe) observe(device,config);
+ std::size_t count = 1, frameworks::gpu::ImageWorkspaceFinalize finalize = {}, std::function<void(VisualDeviceSettings, const LiveNativeConfiguration&)> observe = {}) {
+ return [backend = std::move(backend), model = std::move(model), count, finalize = std::move(finalize), observe = std::move(observe)](
+         VisualDeviceSettings device, const LiveNativeConfiguration& config, auto revisions) {
+  if (observe) observe(device, config);
   return RuntimeFactory(device.device, backend, frameworks::gpu::ImageProductLayout::CleanAndSemantic, model, count, finalize)(std::move(revisions));
  };
 }

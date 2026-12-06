@@ -70,8 +70,8 @@ public:
  // its successor may queue while the owner finishes the current operation.
  // A requested device stages a replacement only when the current GPU differs.
  // A device switch requires an explicit completion claim, even before its first frame arrives.
- [[nodiscard]] bool SubmitDiscrete(Work, Notification cancellation = {}, bool reconstruct = false, std::optional<int> requested_device = {},
-                                   std::optional<RetainedReceiver> retained_receiver = {}, StagedRefusal = {});
+ [[nodiscard]] bool SubmitDiscrete(
+  Work, Notification cancellation = {}, bool reconstruct = false, std::optional<int> requested_device = {}, std::optional<RetainedReceiver> retained_receiver = {}, StagedRefusal = {});
  [[nodiscard]] bool SubmitOrdered(Work);
  void RegisterOrderedDrain(Work);
  [[nodiscard]] bool NotifyOrderedDrain();

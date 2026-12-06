@@ -16,8 +16,14 @@ pub(crate) struct Handle(Edge, Edge);
 
 /// Clockwise from the upper-left corner, interleaving corners and edge centers.
 pub(crate) const HANDLES: [Handle; 8] = [
-    Handle(Near, Near), Handle(Middle, Near), Handle(Far, Near), Handle(Far, Middle),
-    Handle(Far, Far), Handle(Middle, Far), Handle(Near, Far), Handle(Near, Middle),
+    Handle(Near, Near),
+    Handle(Middle, Near),
+    Handle(Far, Near),
+    Handle(Far, Middle),
+    Handle(Far, Far),
+    Handle(Middle, Far),
+    Handle(Near, Far),
+    Handle(Near, Middle),
 ];
 pub(crate) const MOVE: Handle = Handle(Middle, Middle);
 const HANDLE_RADIUS: f32 = 4.0;
@@ -109,7 +115,13 @@ impl Handle {
         (part != MOVE || rect.contains(point)).then_some(part)
     }
 
-    pub(crate) fn bounded_region(self, region: &VisualRegion, extent: &VisualExtent, maximum: &VisualExtent, delta: (i64, i64)) -> VisualRegion {
+    pub(crate) fn bounded_region(
+        self,
+        region: &VisualRegion,
+        extent: &VisualExtent,
+        maximum: &VisualExtent,
+        delta: (i64, i64),
+    ) -> VisualRegion {
         let moving = self == MOVE;
         let (x, width) = self.0.adjust(
             moving,
@@ -243,11 +255,17 @@ impl ViewportOwner {
     /// The gesture owner can continue its pressed pointer across products that
     /// share the original coordinate space. Other view changes still reset fit.
     pub(super) fn rebind_pointer(&mut self, surface: Surface, compatible: bool) {
-        if !self.pointer_active { return; }
+        if !self.pointer_active {
+            return;
+        }
         let next = surface.transform_identity();
         if !compatible {
             self.content_session = None;
-        } else if self.content_session.zip(next).is_some_and(|(a, b)| a.0 == b.0 && a.2 == b.2) {
+        } else if self
+            .content_session
+            .zip(next)
+            .is_some_and(|(a, b)| a.0 == b.0 && a.2 == b.2)
+        {
             self.content_session = next;
         }
     }
@@ -774,24 +792,70 @@ mod tests {
             shader::Action::<()>::capture()
         };
         let press = Event::Mouse(mouse::Event::ButtonPressed(mouse::Button::Left));
-        let motion = Event::Mouse(mouse::Event::CursorMoved { position: Point::new(32.0, 40.0) });
+        let motion = Event::Mouse(mouse::Event::CursorMoved {
+            position: Point::new(32.0, 40.0),
+        });
         let release = Event::Mouse(mouse::Event::ButtonReleased(mouse::Button::Left));
         surface.viewer_identity = Some((1, 8));
-        viewport.update(&press, bounds, cursor, surface, Placement::Contain, Some(&publish));
+        viewport.update(
+            &press,
+            bounds,
+            cursor,
+            surface,
+            Placement::Contain,
+            Some(&publish),
+        );
         viewport.zoom = 2.0;
         surface.viewer_identity = Some((1, 9));
         viewport.rebind_pointer(surface, true);
-        viewport.update(&motion, bounds, cursor, surface, Placement::Contain, Some(&publish));
+        viewport.update(
+            &motion,
+            bounds,
+            cursor,
+            surface,
+            Placement::Contain,
+            Some(&publish),
+        );
         assert!(viewport.pointer_active);
         assert_eq!(viewport.zoom, 2.0);
-        viewport.update(&release, bounds, cursor, surface, Placement::Contain, Some(&publish));
+        viewport.update(
+            &release,
+            bounds,
+            cursor,
+            surface,
+            Placement::Contain,
+            Some(&publish),
+        );
         assert!(!viewport.pointer_active);
-        viewport.update(&press, bounds, cursor, surface, Placement::Contain, Some(&publish));
+        viewport.update(
+            &press,
+            bounds,
+            cursor,
+            surface,
+            Placement::Contain,
+            Some(&publish),
+        );
         viewport.rebind_pointer(surface, false);
-        viewport.update(&motion, bounds, cursor, surface, Placement::Contain, Some(&publish));
+        viewport.update(
+            &motion,
+            bounds,
+            cursor,
+            surface,
+            Placement::Contain,
+            Some(&publish),
+        );
         assert!(!viewport.pointer_active);
         use SurfaceGestureKind::{Cancel, Pointer};
-        assert_eq!(*gestures.borrow(), [(Pointer,true), (Pointer,true), (Pointer,false), (Pointer,true), (Cancel,false)]);
+        assert_eq!(
+            *gestures.borrow(),
+            [
+                (Pointer, true),
+                (Pointer, true),
+                (Pointer, false),
+                (Pointer, true),
+                (Cancel, false)
+            ]
+        );
     }
 
     #[test]
@@ -1769,7 +1833,9 @@ mod handle_tests {
         };
         for handle in HANDLES.into_iter().chain([MOVE]) {
             assert_eq!(Handle::hit(bounds, handle.point(bounds)), Some(handle));
-            let adjusted = |delta| handle.bounded_region(&rect, &capture.sourceextent, &capture.maximumcrop, delta);
+            let adjusted = |delta| {
+                handle.bounded_region(&rect, &capture.sourceextent, &capture.maximumcrop, delta)
+            };
             let result = adjusted((17, -9));
             let left = if handle.0 == Near || handle == MOVE {
                 17

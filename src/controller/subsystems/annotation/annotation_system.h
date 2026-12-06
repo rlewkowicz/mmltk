@@ -112,7 +112,7 @@ struct AnnotationRedoEdit final {};
 struct AnnotationEdit final {
  using variant_type = std::variant<AnnotationToolEdit, AnnotationSetupEdit, AnnotationHoldEdit, AnnotationSidebarEdit, AnnotationObjectEdit, AnnotationCategoryEdit, AnnotationSelectedObjectEdit,
   AnnotationSplineEdit, AnnotationSplineHandleEdit, AnnotationSkeletonEdit, AnnotationSkeletonConnectionEdit, AnnotationMaskCleanupEdit, AnnotationMaskColorsEdit, AnnotationSceneEdit,
-  AnnotationUndoEdit, AnnotationRedoEdit, AnnotationClassEdit,AnnotationMoveObjectEdit>;
+  AnnotationUndoEdit, AnnotationRedoEdit, AnnotationClassEdit, AnnotationMoveObjectEdit>;
  variant_type value{};
 };
 struct AnnotationEditRequest final {
@@ -144,7 +144,7 @@ struct AnnotationImageMetadata final {
 };
 struct AnnotationRefineRequest final {
  VisualFrame source{};
- std::uint64_t epoch{},hold{};
+ std::uint64_t epoch{}, hold{};
 };
 MMLTK_REFLECT_FIELDS(AnnotationRefineRequest)
 struct AnnotationReviewTarget final {
@@ -162,10 +162,10 @@ struct AnnotationAssistRequest final {
  backend::imaging::ImageAssistRecipe recipe{};
  backend::imaging::AssistSeed click{};
  bool inverted{};
- MMLTK_FINITE MMLTK_MINIMUM(float,0) MMLTK_MAXIMUM(float,1) float opacity=0.5F;
+ MMLTK_FINITE MMLTK_MINIMUM(float, 0) MMLTK_MAXIMUM(float, 1) float opacity = 0.5F;
 };
 struct AnnotationCandidateRequest final {
- std::uint64_t epoch{},meaning{};
+ std::uint64_t epoch{}, meaning{};
  std::uint32_t index{};
 };
 struct AnnotationCandidateResult final {
@@ -176,14 +176,14 @@ MMLTK_REFLECT_FIELDS(AnnotationCandidateResult)
 struct AnnotationAssistState final {
  backend::imaging::ImageAssistRecipe recipe{};
  bool inverted{}, preview{}, can_redo{};
- float opacity=0.5F;
+ float opacity = 0.5F;
  std::optional<contracts::AnnotationColor> swatch{};
 };
 struct AnnotationTrainingSave final {
  std::uint64_t generation{}, epoch{}, revision{};
  backend::media::live::LiveSampleIdentity sample{};
- std::uint32_t first{},last{};
- MMLTK_MAX_BYTES(512) std::string detail{};
+ std::uint32_t first{}, last{};
+ MMLTK_MAX_BYTES(512) std::string detail {};
 };
 MMLTK_REFLECT_FIELDS(AnnotationReviewTarget)
 MMLTK_REFLECT_ENUM(AnnotationMaskApplication)

@@ -66,7 +66,7 @@ void LiveMediaDataPlane::Impl::Processing::compose(std::stop_token stop) {
     signal->work.wait(lock, stop, [this] { return signal->dirty; });
     if (stop.stop_requested()) break;
     signal->dirty = false;
-    refresh=std::exchange(signal->refresh,false);
+    refresh = std::exchange(signal->refresh, false);
     raw = latest;
    }
    if (refresh) compositor.invalidate_submission();

@@ -9,9 +9,7 @@ __global__ void pack_occupied_words(assist::Candidate mask, unsigned source_widt
  const auto content = target.content;
  bool on = false;
  if (y < target.height && content.contains(x, y)) {
-  const auto nearest = [](unsigned i, unsigned from, unsigned to) -> unsigned {
-   return from == to ? i : ((2ULL * i + 1) * from) / (2ULL * to);
-  };
+  const auto nearest = [](unsigned i, unsigned from, unsigned to) -> unsigned { return from == to ? i : ((2ULL * i + 1) * from) / (2ULL * to); };
   const unsigned sx = nearest(x - content.x, source_width, content.width), sy = nearest(y - content.y, source_height, content.height);
   on = mask.mask_contains(sx, sy);
  }
@@ -36,8 +34,7 @@ __global__ void pack_bool_masks_kernel(const bool* masks, std::uint8_t* packed_m
  packed_masks[output_index] = packed;
 }
 }  // namespace
-cudaError_t pack_occupied_mask_words(assist::Candidate mask, unsigned source_width, unsigned source_height, assist::Canvas target,
- unsigned* count, MaskWord* words, cudaStream_t stream) noexcept {
+cudaError_t pack_occupied_mask_words(assist::Candidate mask, unsigned source_width, unsigned source_height, assist::Canvas target, unsigned* count, MaskWord* words, cudaStream_t stream) noexcept {
  const auto pixels = std::size_t(target.width) * target.height;
  const auto blocks = static_cast<unsigned>((pixels + kCudaThreads - 1) / kCudaThreads);
  pack_occupied_words<<<blocks, kCudaThreads, 0, stream>>>(mask, source_width, source_height, target, count, words);

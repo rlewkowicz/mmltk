@@ -1,7 +1,6 @@
 #pragma once
 #include <array>
 #include <cstdint>
-
 namespace mmltk::backend::media::capture::test_support {
 // The centered crop contains both the selection and the monitor sequence marker.
 inline std::array<std::uint8_t, 3> review_pattern_pixel(unsigned width, unsigned height, unsigned x, unsigned y, std::array<std::uint8_t, 3> base) noexcept {

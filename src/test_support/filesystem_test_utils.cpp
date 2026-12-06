@@ -15,28 +15,32 @@ namespace {
 std::mutex lstat_mutex;
 const std::filesystem::path* lstat_path{};
 std::size_t lstat_allowed{};
-}
-extern "C" int __wrap_lstat(const char* path,struct stat* result) {
+}  // namespace
+extern "C" int __wrap_lstat(const char* path, struct stat* result) {
  {
   const std::lock_guard lock(lstat_mutex);
-  if(lstat_path && lstat_path->native()==path) {
-   if(lstat_allowed==0) {lstat_path=nullptr;errno=EACCES;return -1;}
+  if (lstat_path && lstat_path->native() == path) {
+   if (lstat_allowed == 0) {
+    lstat_path = nullptr;
+    errno = EACCES;
+    return -1;
+   }
    --lstat_allowed;
   }
  }
- return ::fstatat(AT_FDCWD,path,result,AT_SYMLINK_NOFOLLOW);
+ return ::fstatat(AT_FDCWD, path, result, AT_SYMLINK_NOFOLLOW);
 }
 namespace mmltk::testsupport {
-ScopedLstatRefusal::ScopedLstatRefusal(std::filesystem::path path,std::size_t successful):path_(std::move(path)) {
+ScopedLstatRefusal::ScopedLstatRefusal(std::filesystem::path path, std::size_t successful) : path_(std::move(path)) {
  const std::lock_guard lock(lstat_mutex);
- if(lstat_path) throw std::logic_error("another directory verification fault is active");
- lstat_path=&path_;lstat_allowed=successful;
+ if (lstat_path) throw std::logic_error("another directory verification fault is active");
+ lstat_path = &path_;
+ lstat_allowed = successful;
 }
 ScopedLstatRefusal::~ScopedLstatRefusal() {
  const std::lock_guard lock(lstat_mutex);
- if(lstat_path==&path_) lstat_path=nullptr;
+ if (lstat_path == &path_) lstat_path = nullptr;
 }
-
 mmltk::common::io::FileHandle open_test_directory(const std::filesystem::path& path) {
  mmltk::common::io::FileHandle directory(::open(path.c_str(), O_RDONLY | O_DIRECTORY | O_CLOEXEC));
  REQUIRE(directory.get() >= 0);

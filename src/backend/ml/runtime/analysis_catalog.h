@@ -15,7 +15,7 @@ struct AnalysisCatalog final {
  std::shared_ptr<const data::catalog::ClassCatalog> catalog;
  data::catalog::ClassReferenceDomain domain = data::catalog::ClassReferenceDomain::RawOutputSlot;
  std::uint32_t output_slots{};
- std::shared_ptr<const AnalysisArtifact> artifact;
+ std::shared_ptr<const AnalysisArtifact> artifact{};
  bool operator==(const AnalysisCatalog&) const = default;
 };
 }  // namespace mmltk::backend::ml::runtime

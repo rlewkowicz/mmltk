@@ -149,7 +149,7 @@ void LiveMediaDataPlane::Impl::stop_admission() noexcept {
  wake_condition_.notify_all();
 }
 void LiveMediaDataPlane::Impl::close_sample_admission() noexcept {
- if(config_.samples) config_.samples->Stop();
+ if (config_.samples) config_.samples->Stop();
 }
 capture::Status LiveMediaDataPlane::Impl::stop() noexcept {
  bool owner_thread = false;

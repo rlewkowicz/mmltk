@@ -175,7 +175,8 @@ services::SettingsMutationResult SettingsSystem::Load(services::SettingsLocation
    // A saved pixel mapping cannot authorize a new capture session after a settings reload.
    if (value) {
     for (auto& region : value->workflows.live.policy.regions) region.binding.geometry = {};
-    for (auto& layer : value->workflows.live.policy.layers) if (layer.binding) layer.binding->geometry = {};
+    for (auto& layer : value->workflows.live.policy.layers)
+     if (layer.binding) layer.binding->geometry = {};
    }
    std::scoped_lock lock(mutex_);
    if (candidate_version_ == std::numeric_limits<std::uint64_t>::max()) {
@@ -188,7 +189,8 @@ services::SettingsMutationResult SettingsSystem::Load(services::SettingsLocation
     ++candidate_version_;
     terminal_ = {services::SettingsTerminal::PersistenceFailed, state_.revision, contracts::bounded_compute_error(loaded.detail)};
    } else {
-    contracts::SettingsUiState candidate{.cuda_devices = state_.cuda_devices};
+    contracts::SettingsUiState candidate{};
+    candidate.cuda_devices = state_.cuda_devices;
     candidate.settings_state = std::move(*value);
     candidate.revision = std::max<std::uint64_t>(1U, std::max(state_.revision, loaded.revision_frontier));
     if (loaded_ && candidate.revision == state_.revision) {
@@ -410,9 +412,9 @@ contracts::ProviderPreferences SettingsSystem::provider_preferences() const {
    if (const auto family = contracts::provider_gpu_family_from_index(index)) result.families.push_back(*family);
  return result;
 }
-bool SettingsSystem::PublishForLiveSettings(std::uint64_t version,const backend::media::live::LiveDisplaySettings& display,bool enabled,std::function_ref<void()> publish) const {
+bool SettingsSystem::PublishForLiveSettings(std::uint64_t version, const backend::media::live::LiveDisplaySettings& display, bool enabled, std::function_ref<void()> publish) const {
  std::lock_guard lock(mutex_);
- const auto& live=state_.settings_state.workflows.live;
+ const auto& live = state_.settings_state.workflows.live;
  if (version != state_.live_policy_version || display != live.display || enabled != live.enable_model) return false;
  publish();
  return true;
@@ -429,9 +431,7 @@ LivePolicyCandidate SettingsSystem::CommitLivePolicy(const std::uint64_t version
  const bool valid = contracts::apply_live_policy_edit(candidate.policy, edit);
  return PersistLivePolicy(candidate, valid);
 }
-LivePolicyCandidate SettingsSystem::PublishLivePolicy(const LivePolicyCandidate& policy) {
- return PersistLivePolicy(policy, true);
-}
+LivePolicyCandidate SettingsSystem::PublishLivePolicy(const LivePolicyCandidate& policy) { return PersistLivePolicy(policy, true); }
 LivePolicyCandidate SettingsSystem::PersistLivePolicy(const LivePolicyCandidate& next, bool valid) {
  constexpr auto pending_conflict = "a different Live policy or model is pending persistence";
  services::SettingsMutationResult result;
@@ -448,8 +448,7 @@ LivePolicyCandidate SettingsSystem::PersistLivePolicy(const LivePolicyCandidate&
    if (retryable_ && !same_live_model(retry_snapshot_, installed)) throw contracts::BusyError(pending_conflict);
    candidate = retryable_ ? retry_snapshot_ : installed;
    // Ordered positions belong to the installed version, including on resubmission.
-   if (retryable_ && candidate.workflows.live.policy != installed.workflows.live.policy)
-    pending_policy = std::exchange(candidate.workflows.live.policy, installed.workflows.live.policy);
+   if (retryable_ && candidate.workflows.live.policy != installed.workflows.live.policy) pending_policy = std::exchange(candidate.workflows.live.policy, installed.workflows.live.policy);
   }
   candidate.workflows.live.policy = next.policy;
   if (pending_policy && (!valid || *pending_policy != candidate.workflows.live.policy)) throw contracts::BusyError(pending_conflict);

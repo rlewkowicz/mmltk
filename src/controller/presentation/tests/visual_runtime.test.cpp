@@ -314,7 +314,7 @@ TEST_CASE("Retained receiver staging preserves a captured writer revision and a 
   std::promise<std::uint64_t> committed;
   REQUIRE(owner.SubmitDiscrete([&](auto& runtime, std::stop_token) {
    runtime.Publish(4, 3, [](auto plane, auto, auto) { Fill(plane, 82); });
-   return Owner::Notification{[&, revision=runtime.OutputFacts().revision] { committed.set_value(revision); }};
+   return Owner::Notification{[&, revision = runtime.OutputFacts().revision] { committed.set_value(revision); }};
   }, {}, true, {}, one_retired));
   return testsupport::await_test_promise(committed, "independently retained receiver promotion");
  };
@@ -329,14 +329,13 @@ TEST_CASE("Retained receiver staging preserves a captured writer revision and a 
  CHECK_THROWS_WITH(std::rethrow_exception(capacity), one_retired.busy_message);
  CHECK(constructions == 2);
  REQUIRE(writer.Borrow().plane(0).revision() == writer_revision);
-
  // The display asks for the incumbent after a new preparation starts. Its
  // readiness must come from the actual completed pixels after refusal.
  std::promise<std::exception_ptr> rejected;
  testsupport::TestGate preparing("refused receiver preparation");
- ProducerWorkspaceRequest display{.workspace=fixture::ImageWorkspaceTestAccess::CreateAdmitted(backend, fixture::ImageWorkspaceTestAccess::Layout(0))};
+ ProducerWorkspaceRequest display{.workspace = fixture::ImageWorkspaceTestAccess::CreateAdmitted(backend, fixture::ImageWorkspaceTestAccess::Layout(0))};
  const auto error = std::make_exception_ptr(std::invalid_argument("receiver geometry refused"));
- REQUIRE(owner.SubmitDiscrete([&, gate=preparing.receipt()](auto&, std::stop_token) -> Owner::Notification {
+ REQUIRE(owner.SubmitDiscrete([&, gate = preparing.receipt()](auto&, std::stop_token) -> Owner::Notification {
   gate.ArriveAndWait();
   std::rethrow_exception(error);
  }, {}, true, {}, Owner::RetainedReceiver{2, "No free receiver"}, refusal(rejected)));
@@ -613,7 +612,7 @@ TEST_CASE("Only explicitly admitted device startup promotes a runtime before its
  }, {}};
  const auto start = [&](int device, bool accept, std::promise<bool>& startup, bool late_stop = false) {
   testsupport::TestGate completion("device admission before promotion");
-  REQUIRE(owner.SubmitDiscrete([&owner, &startup, accept, late_stop, gate=completion.receipt()](auto&, std::stop_token) {
+  REQUIRE(owner.SubmitDiscrete([&owner, &startup, accept, late_stop, gate = completion.receipt()](auto&, std::stop_token) {
    const bool claimed = accept && owner.TryCompleteActiveWork();
    if (late_stop) gate.ArriveAndWait();
    return detail::VisualRuntimeOwner::Notification{[&startup, claimed] { startup.set_value(claimed); }};
@@ -1055,8 +1054,8 @@ TEST_CASE("visual runtime failures retain initiating execution and model retirem
  if (!safe) CHECK_FALSE(owner.SubmitOrdered(no_op_visual_work));
  owner.StopAndWait();
 }
-void check_visual_construction_custody(
- const FakeImageBackend::FailurePoint failure_point, const std::string_view expected_failure, const std::uint64_t expected_contexts, const std::uint64_t expected_release_calls, bool retained_receiver = false) {
+void check_visual_construction_custody(const FakeImageBackend::FailurePoint failure_point, const std::string_view expected_failure, const std::uint64_t expected_contexts,
+ const std::uint64_t expected_release_calls, bool retained_receiver = false) {
  auto backend = std::make_shared<FakeImageBackend>();
  auto destroyed = std::make_shared<std::atomic_bool>(false);
  auto release_calls = std::make_shared<std::atomic_uint64_t>(0U);
@@ -1087,9 +1086,13 @@ void check_visual_construction_custody(
   backend->FailAfter(failure_point, 0U, construction_failure);
   std::atomic_bool classified{};
   if (retained_receiver) {
-   REQUIRE(owner.SubmitDiscrete(no_op_visual_work, {}, true, {}, detail::VisualRuntimeOwner::RetainedReceiver{2, "receiver limit"},
-    [&](std::exception_ptr) -> detail::VisualRuntimeOwner::Notification { classified = true; return [] {}; }));
-  } else REQUIRE(owner.SubmitOrdered(no_op_visual_work));
+   REQUIRE(
+    owner.SubmitDiscrete(no_op_visual_work, {}, true, {}, detail::VisualRuntimeOwner::RetainedReceiver{2, "receiver limit"}, [&](std::exception_ptr) -> detail::VisualRuntimeOwner::Notification {
+    classified = true;
+    return [] {};
+   }));
+  } else
+   REQUIRE(owner.SubmitOrdered(no_op_visual_work));
   check_failed_visual_owner(owner, failed);
   CHECK_FALSE(classified.load());
   CHECK(reported_typed_failure.load(std::memory_order_acquire));

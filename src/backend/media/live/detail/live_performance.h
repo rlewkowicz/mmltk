@@ -65,7 +65,7 @@ public:
   std::lock_guard lock(mutex_);
   inference_.add(elapsed(started, finished));
  }
- void detected(std::uint64_t produced,std::uint64_t decision_ready) {
+ void detected(std::uint64_t produced, std::uint64_t decision_ready) {
   std::lock_guard lock(mutex_);
   total_.add(elapsed(produced, decision_ready));
   detection_rate_.add(decision_ready);

@@ -25,9 +25,10 @@ public:
  [[nodiscard]] const std::shared_ptr<const LiveCandidateProduct>& candidates() const noexcept { return candidates_; }
  [[nodiscard]] const std::shared_ptr<const LiveFrameDecisions>& initial() const noexcept { return initial_; }
  [[nodiscard]] const std::string& refusal() const noexcept { return refusal_; }
+
 private:
- LiveDetectionCompletion(std::shared_ptr<const DeviceFrameView>, std::shared_ptr<const ml::runtime::AnalysisAnnotationStorage>,
-  std::shared_ptr<const LiveAnalysisOrigin>, std::uint64_t generation, ml::runtime::AnalysisCatalog);
+ LiveDetectionCompletion(std::shared_ptr<const DeviceFrameView>, std::shared_ptr<const ml::runtime::AnalysisAnnotationStorage>, std::shared_ptr<const LiveAnalysisOrigin>, std::uint64_t generation,
+  ml::runtime::AnalysisCatalog);
  std::shared_ptr<const DeviceFrameView> pixels_;
  std::shared_ptr<const ml::runtime::AnalysisAnnotationStorage> annotations_;
  std::shared_ptr<const LiveAnalysisOrigin> origin_;

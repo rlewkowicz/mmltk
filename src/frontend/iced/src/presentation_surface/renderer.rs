@@ -668,17 +668,33 @@ fn drawn_product() -> Option<(Surface, crate::generated::VisualFrame, PendingIma
     Some((surface, product, paired))
 }
 
-pub(crate) fn annotation_draw_matches(frame: &crate::generated::VisualFrame, assist_revision: Option<u64>) -> bool {
+pub(crate) fn annotation_draw_matches(
+    frame: &crate::generated::VisualFrame,
+    assist_revision: Option<u64>,
+) -> bool {
     drawn_product().is_some_and(|(surface, product, paired)| {
         // Native Annotation uses the full editable canvas with an omitted content rectangle.
-        let implicit_canvas = matches!(product.content, crate::generated::VisualRegion { x: 0, y: 0, width: 0, height: 0 })
-            && surface.content_region() == [0, 0, product.extent.width, product.extent.height];
-        &product == frame && product.source.kind == crate::generated::PresentationSourceKind::Annotation
-            && product.revision != 0 && product.extent.width != 0 && product.extent.height != 0
-            && (implicit_canvas || metadata::valid_content(&product)) && surface.frame.is_some_and(has_live_read)
+        let implicit_canvas = matches!(
+            product.content,
+            crate::generated::VisualRegion {
+                x: 0,
+                y: 0,
+                width: 0,
+                height: 0
+            }
+        ) && surface.content_region()
+            == [0, 0, product.extent.width, product.extent.height];
+        &product == frame
+            && product.source.kind == crate::generated::PresentationSourceKind::Annotation
+            && product.revision != 0
+            && product.extent.width != 0
+            && product.extent.height != 0
+            && (implicit_canvas || metadata::valid_content(&product))
+            && surface.frame.is_some_and(has_live_read)
             && paired.content.annotation().is_some_and(|image| {
                 image.metadata.frame == product
-                    && assist_revision.is_none_or(|revision| image.metadata.assistrevision == revision)
+                    && assist_revision
+                        .is_none_or(|revision| image.metadata.assistrevision == revision)
             })
     })
 }
@@ -3728,26 +3744,61 @@ mod tests {
 
     #[test]
     fn assist_admission_follows_the_encoded_annotation_draw() {
-        use crate::generated::{AnnotationImageMetadata, ApplicationSystem, PresentationSourceKind, presentation_source_session};
+        use crate::generated::{
+            AnnotationImageMetadata, ApplicationSystem, PresentationSourceKind,
+            presentation_source_session,
+        };
         use crate::view_model::test_support::{physical_frame, visual_frame};
         for implicit_canvas in [false, true] {
             reset_test_releases();
             let install = |revision, slot, recipe| {
                 let mut frame = visual_frame(PresentationSourceKind::Annotation, revision);
                 if implicit_canvas {
-                    frame.content = crate::generated::VisualRegion { x: 0, y: 0, width: 0, height: 0 };
-                    frame.sourceextent = crate::generated::VisualExtent { width: 0, height: 0 };
+                    frame.content = crate::generated::VisualRegion {
+                        x: 0,
+                        y: 0,
+                        width: 0,
+                        height: 0,
+                    };
+                    frame.sourceextent = crate::generated::VisualExtent {
+                        width: 0,
+                        height: 0,
+                    };
                 }
                 let physical = FrameReady {
                     slot,
-                    ..physical_frame(presentation_source_session(frame.source.kind), revision, revision,
-                        frame.extent.width, frame.extent.height)
+                    ..physical_frame(
+                        presentation_source_session(frame.source.kind),
+                        revision,
+                        revision,
+                        frame.extent.width,
+                        frame.extent.height,
+                    )
                 };
-                let image = AnnotationImageMetadata {frame: frame.clone(), diagnostics: None, assistrevision: recipe};
-                let bytes = metadata::encode(frame.clone(), metadata::encode_product(ApplicationSystem::Annotation, image), None);
-                metadata::install(physical, physical.content_width, physical.content_height, 2, &bytes).unwrap();
+                let image = AnnotationImageMetadata {
+                    frame: frame.clone(),
+                    diagnostics: None,
+                    assistrevision: recipe,
+                };
+                let bytes = metadata::encode(
+                    frame.clone(),
+                    metadata::encode_product(ApplicationSystem::Annotation, image),
+                    None,
+                );
+                metadata::install(
+                    physical,
+                    physical.content_width,
+                    physical.content_height,
+                    2,
+                    &bytes,
+                )
+                .unwrap();
                 assert!(accept_publication(physical));
-                (frame, metadata::surface(physical).unwrap(), test_sample_read(physical))
+                (
+                    frame,
+                    metadata::surface(physical).unwrap(),
+                    test_sample_read(physical),
+                )
             };
             let (a, shown_a, _read_a) = install(1, 0, 7);
             record_drawn_detail(shown_a, shown_a.content_region());
@@ -3761,7 +3812,10 @@ mod tests {
             assert!(!annotation_draw_matches(&b, Some(7)));
             assert!(annotation_draw_matches(&b, Some(8)));
             if implicit_canvas {
-                let cropped = Surface { crop: Some([1, 0, b.extent.width - 1, b.extent.height]), ..shown_b };
+                let cropped = Surface {
+                    crop: Some([1, 0, b.extent.width - 1, b.extent.height]),
+                    ..shown_b
+                };
                 record_drawn_detail(cropped, cropped.content_region());
                 assert!(!annotation_draw_matches(&b, Some(8)));
                 record_drawn_detail(shown_b, shown_b.content_region());

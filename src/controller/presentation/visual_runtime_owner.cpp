@@ -19,14 +19,12 @@ struct VisualRuntimeOwner::OutputWake final {
  bool retry_armed = false;
 };
 VisualRuntimeOwner::VisualRuntimeOwner(RuntimeFactory factory, FailureSink failures, ActivityObservation activity)
-    : VisualRuntimeOwner(-1, factory ? DeviceRuntimeFactory{[fixed = std::move(factory)](int, auto revisions) { return fixed(std::move(revisions)); }} : nullptr,
-       std::move(failures), std::move(activity)) {}
+    : VisualRuntimeOwner(
+       -1, factory ? DeviceRuntimeFactory{[fixed = std::move(factory)](int, auto revisions) { return fixed(std::move(revisions)); }} : nullptr, std::move(failures), std::move(activity)) {}
 VisualRuntimeOwner::VisualRuntimeOwner(int initial_device, DeviceRuntimeFactory factory, FailureSink failures, ActivityObservation activity)
-    : initial_device_(initial_device),
-      factory_(std::move(factory)),
-      failures_(std::move(failures)),
-      activity_(std::move(activity)),
-      worker_([this](const std::stop_token stop) { Run(stop); }, [this](const std::exception_ptr failure) { Failed(failure); }, [this] { RetireRuntime(); }) {
+    : initial_device_(initial_device), factory_(std::move(factory)), failures_(std::move(failures)), activity_(std::move(activity)), worker_([this](const std::stop_token stop) {
+       Run(stop);
+      }, [this](const std::exception_ptr failure) { Failed(failure); }, [this] { RetireRuntime(); }) {
  if (!factory_) throw std::invalid_argument("visual runtime factory is unavailable");
  output_wake_ = std::make_shared<OutputWake>();
  output_wake_->owner = this;
@@ -52,8 +50,8 @@ VisualRuntimeOwner::~VisualRuntimeOwner() {
   retained_.emplace<std::monostate>();
  }
 }
-bool VisualRuntimeOwner::SubmitDiscrete(Work work, Notification cancellation, const bool reconstruct, std::optional<int> requested_device,
-                                        std::optional<RetainedReceiver> retained_receiver, StagedRefusal refused) {
+bool VisualRuntimeOwner::SubmitDiscrete(
+ Work work, Notification cancellation, const bool reconstruct, std::optional<int> requested_device, std::optional<RetainedReceiver> retained_receiver, StagedRefusal refused) {
  if (!work || ((refused || retained_receiver) && !reconstruct)) throw std::invalid_argument("invalid visual discrete work or staging options");
  {
   std::scoped_lock lock(mutex_);
@@ -627,7 +625,7 @@ void VisualRuntimeOwner::Run(const std::stop_token worker_stop) {
     }
    } catch (...) {
     auto failure = std::current_exception();
-    notification={};
+    notification = {};
     auto custody = Runtime::UnsafeConstruction(failure);
     if (custody) {
      failure = custody->failure();
@@ -641,11 +639,10 @@ void VisualRuntimeOwner::Run(const std::stop_token worker_stop) {
      }
     }
     const auto retirement = replacement ? replacement->Finish(false) : RetireOwned({}, false, retained.has_value());
-    if (ordered_work->refused && !custody && !retirement && !frameworks::gpu::is_image_execution_failure(failure) &&
-        !frameworks::gpu::find_image_failure<frameworks::gpu::CudaContextFailure>(failure))
+    if (ordered_work->refused && !custody && !retirement && !frameworks::gpu::is_image_execution_failure(failure) && !frameworks::gpu::find_image_failure<frameworks::gpu::CudaContextFailure>(failure))
      notification = ordered_work->refused(failure);
     if (!notification) {
-     ReportFailure(combine_image_failures(failure,retirement));
+     ReportFailure(combine_image_failures(failure, retirement));
      return;
     }
    }

@@ -121,64 +121,70 @@ bool LiveCompositor::process(LiveAnalyzedInput input) {
  }
  if (slot->pending.completion) {
   std::string refusal;
-  bool invalid=false;
+  bool invalid = false;
   try {
    slot->drawing.Prepare(slot->pending);
    if (manual_overlay.has_content) {
     if (!retained_manual_ || retained_manual_->view.generation != manual_overlay.generation) {
      // One immutable copy per published manual change, shared across completed
      // analyses even after this capture graph or its writable slots retire.
-     auto retained=std::make_shared<LiveManualLayer>(cuda_.device(),cuda_.release_status());
-     auto& view=retained->view;
-     view.generation=manual_overlay.generation;
-     view.width=manual_overlay.width;
-     view.height=manual_overlay.height;
-     view.has_content=true;
-     auto& handles=retained->storage.handles();
-     gpu::ensure_cuda_ok(handles.allocation.AllocateCandidate([&](void*& p){return cudaMallocPitch(&p,&view.pitch_bytes,view.width*4ULL,view.height);}).failure,"allocate retained Live manual overlay");
-     gpu::ensure_cuda_ok(handles.allocation.PromoteCandidate(cudaFree).failure,"admit retained Live manual overlay");
-     view.rgba=reinterpret_cast<CUdeviceptr>(handles.allocation.active());
-     gpu::ensure_cuda_ok(cudaEventCreateWithFlags(&handles.event,cudaEventDisableTiming),"create retained Live overlay event");
-     view.ready=handles.event;
+     auto retained = std::make_shared<LiveManualLayer>(cuda_.device(), cuda_.release_status());
+     auto& view = retained->view;
+     view.generation = manual_overlay.generation;
+     view.width = manual_overlay.width;
+     view.height = manual_overlay.height;
+     view.has_content = true;
+     auto& handles = retained->storage.handles();
+     gpu::ensure_cuda_ok(
+      handles.allocation.AllocateCandidate([&](void*& p) { return cudaMallocPitch(&p, &view.pitch_bytes, view.width * 4ULL, view.height); }).failure, "allocate retained Live manual overlay");
+     gpu::ensure_cuda_ok(handles.allocation.PromoteCandidate(cudaFree).failure, "admit retained Live manual overlay");
+     view.rgba = reinterpret_cast<CUdeviceptr>(handles.allocation.active());
+     gpu::ensure_cuda_ok(cudaEventCreateWithFlags(&handles.event, cudaEventDisableTiming), "create retained Live overlay event");
+     view.ready = handles.event;
      // Keep the destination with this slot until its stream settles.
-     slot->pending.manual=retained;
-     gpu::ensure_cuda_ok(cudaStreamWaitEvent(slot->stream,manual_overlay.ready,0),"await Live manual overlay");
-     gpu::ensure_cuda_ok(cudaMemcpy2DAsync(reinterpret_cast<void*>(view.rgba),view.pitch_bytes,reinterpret_cast<const void*>(manual_overlay.rgba),manual_overlay.pitch_bytes,
-      view.width*4ULL,view.height,cudaMemcpyDeviceToDevice,slot->stream),"retain Live manual overlay");
-     gpu::ensure_cuda_ok(cudaEventRecord(view.ready,slot->stream),"publish retained Live manual overlay");
-     retained_manual_=std::move(retained);
+     slot->pending.manual = retained;
+     gpu::ensure_cuda_ok(cudaStreamWaitEvent(slot->stream, manual_overlay.ready, 0), "await Live manual overlay");
+     gpu::ensure_cuda_ok(cudaMemcpy2DAsync(reinterpret_cast<void*>(view.rgba), view.pitch_bytes, reinterpret_cast<const void*>(manual_overlay.rgba), manual_overlay.pitch_bytes, view.width * 4ULL,
+                          view.height, cudaMemcpyDeviceToDevice, slot->stream),
+      "retain Live manual overlay");
+     gpu::ensure_cuda_ok(cudaEventRecord(view.ready, slot->stream), "publish retained Live manual overlay");
+     retained_manual_ = std::move(retained);
     }
-    slot->pending.manual=retained_manual_;
-   } else retained_manual_.reset();
+    slot->pending.manual = retained_manual_;
+   } else
+    retained_manual_.reset();
    slot->analysis.Bind(std::make_shared<const LiveAnalyzedInput>(slot->pending));
    slot->pending = {};
   } catch (const gpu::CudaError& e) {
    if (e.status() != cudaErrorMemoryAllocation) {
     cuda_.Record(e.status());
-    release_manual(*slot,false);
-    publish_slot(*slot,SlotState::Terminal);
+    release_manual(*slot, false);
+    publish_slot(*slot, SlotState::Terminal);
     return false;
    }
    refusal = e.what();
-  } catch (const std::invalid_argument& error) { refusal = error.what(); invalid=true; } catch (const std::bad_alloc&) {
-   refusal = "Live compact result exceeds available host storage";
-  } catch (...) {
-   const bool settled=!slot->input().manual || scope.Record(cudaStreamSynchronize(slot->stream))==cudaSuccess;
-   release_manual(*slot,settled);
-   publish_slot(*slot,settled ? SlotState::Free : SlotState::Terminal);
+  } catch (const std::invalid_argument& error) {
+   refusal = error.what();
+   invalid = true;
+  } catch (const std::bad_alloc&) { refusal = "Live compact result exceeds available host storage"; } catch (...) {
+   const bool settled = !slot->input().manual || scope.Record(cudaStreamSynchronize(slot->stream)) == cudaSuccess;
+   release_manual(*slot, settled);
+   publish_slot(*slot, settled ? SlotState::Free : SlotState::Terminal);
    throw;
   }
   if (!refusal.empty()) {
-   if (invalid) static_cast<void>(analyzer_->reject(slot->input().generation(),std::move(refusal)));
-   else analyzer_->refuse(slot->input().generation(),std::move(refusal));
-   const bool settled=!slot->input().manual || scope.Record(cudaStreamSynchronize(slot->stream))==cudaSuccess;
-   release_manual(*slot,settled);
-   publish_slot(*slot,settled ? SlotState::Free : SlotState::Terminal);
+   if (invalid)
+    static_cast<void>(analyzer_->reject(slot->input().generation(), std::move(refusal)));
+   else
+    analyzer_->refuse(slot->input().generation(), std::move(refusal));
+   const bool settled = !slot->input().manual || scope.Record(cudaStreamSynchronize(slot->stream)) == cudaSuccess;
+   release_manual(*slot, settled);
+   publish_slot(*slot, settled ? SlotState::Free : SlotState::Terminal);
    return false;
   }
  }
- cudaError_t status = scope.Record(slot->drawing.Enqueue(slot->input(),slot->rgba,slot->rgba_pitch,slot->overlay,slot->overlay_pitch,slot->stream));
- if (status == cudaSuccess) status=scope.Record(LiveInstanceDrawing::DrawManual(source,manual_overlay,slot->overlay,slot->overlay_pitch,slot->stream));
+ cudaError_t status = scope.Record(slot->drawing.Enqueue(slot->input(), slot->rgba, slot->rgba_pitch, slot->overlay, slot->overlay_pitch, slot->stream));
+ if (status == cudaSuccess) status = scope.Record(LiveInstanceDrawing::DrawManual(source, manual_overlay, slot->overlay, slot->overlay_pitch, slot->stream));
  if (status == cudaSuccess) {
   slot->metadata = DeviceFrameMetadata::From(source);
   status = scope.Record(cudaEventRecord(slot->ready, slot->stream));
@@ -342,7 +348,7 @@ void LiveCompositor::destroy() noexcept {
    settled = false;
    continue;
   }
-  static_cast<void>(scope.Record(slot.drawing.gate.ReleaseAll([](void* ptr){ return cudaFree(ptr); }).failure));
+  static_cast<void>(scope.Record(slot.drawing.gate.ReleaseAll([](void* ptr) { return cudaFree(ptr); }).failure));
   destroy_live_cuda_event(scope, slot.ready);
   destroy_live_cuda_stream(scope, slot.stream);
   free_live_cuda_allocation(scope, slot.rgba);

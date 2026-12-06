@@ -1271,7 +1271,12 @@ impl App {
 
     pub(super) fn leave_live_workspace(&mut self) {
         self.cancel_live_crop();
-        if self.workspace.live_editor().finish_spatial_input(&self.model).is_some() {
+        if self
+            .workspace
+            .live_editor()
+            .finish_spatial_input(&self.model)
+            .is_some()
+        {
             self.drain_live_policy();
         }
     }
@@ -1300,44 +1305,87 @@ impl App {
     }
 
     pub(super) fn drain_live_preview(&mut self) {
-        if self.workspace.active()!=crate::generated::FeatureId::Live {return;}
-        if let Some(request)=self.workspace.live_editor().next_preview(&self.model)
-            && !self.submit_intent(ApplicationIntentEndpoint::LivePreviewAssist, move |id| crate::generated::encode_live_PreviewAssist(id,request))
+        if self.workspace.active() != crate::generated::FeatureId::Live {
+            return;
+        }
+        if let Some(request) = self.workspace.live_editor().next_preview(&self.model)
+            && !self.submit_intent(ApplicationIntentEndpoint::LivePreviewAssist, move |id| {
+                crate::generated::encode_live_PreviewAssist(id, request)
+            })
         {
             self.workspace.live_editor().preview_reply(false);
         }
     }
 
     pub(super) fn drain_live_policy(&mut self) {
-        let Some(edit)=self.workspace.live_editor().next_policy(&self.model) else{return};
-        let mut correlation=0;
-        let submitted=self.submit_intent(ApplicationIntentEndpoint::LiveEditPolicy, |id|{correlation=id;crate::generated::encode_live_EditPolicy(id,edit)});
-        self.workspace.live_editor().policy_sent(submitted.then_some(correlation));
+        let Some(edit) = self.workspace.live_editor().next_policy(&self.model) else {
+            return;
+        };
+        let mut correlation = 0;
+        let submitted = self.submit_intent(ApplicationIntentEndpoint::LiveEditPolicy, |id| {
+            correlation = id;
+            crate::generated::encode_live_EditPolicy(id, edit)
+        });
+        self.workspace
+            .live_editor()
+            .policy_sent(submitted.then_some(correlation));
     }
 
     pub(super) fn on_live(&mut self, outcome: crate::view::live::Outcome) -> Task<Message> {
-        use crate::view::live::Command;
         use crate::generated::*;
+        use crate::view::live::Command;
         match outcome {
-            crate::view::live::Outcome::PolicyQueued=>self.drain_live_policy(),
-            crate::view::live::Outcome::PreviewQueued=>self.drain_live_preview(),
-            crate::view::live::Outcome::Dialog(id)=>{self.open_dialog(id);},
-            crate::view::live::Outcome::Command(command)=>{match command {
-                Command::StartCollection=>self.submit_intent(ApplicationIntentEndpoint::LiveStartCollection,encode_live_StartCollection),
-                Command::StopCollection=>self.submit_intent(ApplicationIntentEndpoint::LiveStopCollection,encode_live_StopCollection),
-                Command::Hold(frame)=>self.submit_intent(ApplicationIntentEndpoint::LiveHold,move|id|encode_live_Hold(id,LiveHoldRequest{frame})),
-                Command::Resume=>self.submit_intent(ApplicationIntentEndpoint::LiveResume,encode_live_Resume),
-                Command::Keep(frame)=>self.submit_intent(ApplicationIntentEndpoint::LiveKeep,move|id|encode_live_Keep(id,frame)),
-                Command::AssistClick(click,hold,binding)=>{
-                    let mut correlation=0;
-                    let ok=self.submit_intent(ApplicationIntentEndpoint::LiveAssistClick,|id|{correlation=id;encode_live_AssistClick(id,click.clone())});
-                    if ok {self.workspace.live_editor().admit_click(correlation,click,hold,binding);}
-                    ok
-                },
-            };}
+            crate::view::live::Outcome::PolicyQueued => self.drain_live_policy(),
+            crate::view::live::Outcome::PreviewQueued => self.drain_live_preview(),
+            crate::view::live::Outcome::Dialog(id) => {
+                self.open_dialog(id);
+            }
+            crate::view::live::Outcome::Command(command) => {
+                match command {
+                    Command::StartCollection => self.submit_intent(
+                        ApplicationIntentEndpoint::LiveStartCollection,
+                        encode_live_StartCollection,
+                    ),
+                    Command::StopCollection => self.submit_intent(
+                        ApplicationIntentEndpoint::LiveStopCollection,
+                        encode_live_StopCollection,
+                    ),
+                    Command::Hold(frame) => self
+                        .submit_intent(ApplicationIntentEndpoint::LiveHold, move |id| {
+                            encode_live_Hold(id, LiveHoldRequest { frame })
+                        }),
+                    Command::Resume => self
+                        .submit_intent(ApplicationIntentEndpoint::LiveResume, encode_live_Resume),
+                    Command::Keep(frame) => self
+                        .submit_intent(ApplicationIntentEndpoint::LiveKeep, move |id| {
+                            encode_live_Keep(id, frame)
+                        }),
+                    Command::AssistClick(click, hold, binding) => {
+                        let mut correlation = 0;
+                        let ok =
+                            self.submit_intent(ApplicationIntentEndpoint::LiveAssistClick, |id| {
+                                correlation = id;
+                                encode_live_AssistClick(id, click.clone())
+                            });
+                        if ok {
+                            self.workspace.live_editor().admit_click(
+                                correlation,
+                                click,
+                                hold,
+                                binding,
+                            );
+                        }
+                        ok
+                    }
+                };
+            }
 
             crate::view::live::Outcome::Refine(frame) => {
-                if self.submit_annotation_review(crate::view::annotation::ReviewAction::Refine(frame)) {return self.transition_page(FeatureId::Annotate); }
+                if self
+                    .submit_annotation_review(crate::view::annotation::ReviewAction::Refine(frame))
+                {
+                    return self.transition_page(FeatureId::Annotate);
+                }
             }
             crate::view::live::Outcome::RefreshDevices => self.refresh_live_devices(),
             crate::view::live::Outcome::Product(action) => {
@@ -1499,7 +1547,7 @@ impl App {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::generated::SettingsApplicationProjection;
+    use crate::generated::{LiveStart, SettingsApplicationProjection};
     use crate::transport_connection::{Capture, CapturedRecord};
     use crate::view_model::test_support::{accepted_model_for, bootstrapped};
 
@@ -2021,7 +2069,7 @@ mod tests {
                     Some(&expected)
                 );
                 while capture.try_recv().is_ok() {} // Foreground selection.
-                use crate::generated::{UpscaleKernel, UpscaleRequest, UPSCALE_KERNEL_VALUES};
+                use crate::generated::{UPSCALE_KERNEL_VALUES, UpscaleKernel, UpscaleRequest};
                 use crate::view::image_viewer::ProductAction;
                 let original = app.model.requested_upscale.clone();
                 app.model.connection = crate::view_model::ConnectionState::Reconnecting;
@@ -2030,24 +2078,40 @@ mod tests {
                 assert!(capture.try_recv().is_err());
                 app.model.connection = crate::view_model::ConnectionState::Connected;
 
-                let cached = UpscaleRequest { source: current.frame.clone(), document: current.document.clone(), kernel: UpscaleKernel::ShiftLut };
+                let cached = UpscaleRequest {
+                    source: current.frame.clone(),
+                    document: current.document.clone(),
+                    kernel: UpscaleKernel::ShiftLut,
+                };
                 let snapshot = app.model.upscale_snapshot.as_mut().unwrap();
                 snapshot.kernel = cached.kernel;
                 snapshot.ready = true;
                 snapshot.input = cached.source.clone();
-                snapshot.frame = crate::view_model::test_support::visual_frame(PresentationSourceKind::Upscale, 23);
-                let slot = UPSCALE_KERNEL_VALUES.iter().position(|k| *k == cached.kernel).unwrap();
+                snapshot.frame = crate::view_model::test_support::visual_frame(
+                    PresentationSourceKind::Upscale,
+                    23,
+                );
+                let slot = UPSCALE_KERNEL_VALUES
+                    .iter()
+                    .position(|k| *k == cached.kernel)
+                    .unwrap();
                 snapshot.methods[slot].completed = Some(cached);
                 snapshot.methods[slot].available = true;
                 snapshot.methods[slot].frame = snapshot.frame.clone();
                 assert_live_upscale(&mut app, &mut capture, current.frame, current.document);
-                assert_eq!(app.model.foreground_visual(), Some(PresentationSourceKind::Upscale));
+                assert_eq!(
+                    app.model.foreground_visual(),
+                    Some(PresentationSourceKind::Upscale)
+                );
 
                 // A new method before the first reply retains its own desired input.
                 live_product(&mut app, ProductAction::Upscale(UpscaleKernel::RealPlksr));
                 let desired = app.model.requested_upscale.clone().unwrap();
                 assert_eq!(desired.kernel, UpscaleKernel::RealPlksr);
-                assert_eq!(app.model.foreground_visual(), Some(PresentationSourceKind::Live));
+                assert_eq!(
+                    app.model.foreground_visual(),
+                    Some(PresentationSourceKind::Live)
+                );
                 let drawable = app.presentation.surface();
                 app.model.set_drawable_live(None);
                 live_product(&mut app, ProductAction::Upscale(UpscaleKernel::Default));
@@ -2068,8 +2132,8 @@ mod tests {
     #[test]
     fn leaving_live_finishes_the_pressed_region_after_its_preview_reply() {
         use crate::application_codec::IntoApplicationValue;
-        use crate::generated::*;
         use crate::generated::LiveClassEditOrLiveRegionEditOrLiveLayerEditOrLiveSeedEditOrLiveGainEditOrLivePolicyResetVariant as Mutation;
+        use crate::generated::*;
         use crate::presentation_surface::{self as surface, Placement};
         use crate::view::live::{LiveTree, Message as LiveMessage, Panel};
         use crate::view_model::test_support::{live_image, live_surface, screen_editing};
@@ -2087,19 +2151,35 @@ mod tests {
             region.kind = LiveRuleKind::Background;
             region.binding = image.capture.spatial_binding();
             let sampled = &region.binding.sampled;
-            region.area = VisualRegion { x: sampled.x + sampled.width / 2 - 30, y: sampled.y + sampled.height / 2 - 30,
-                width: 60, height: 60 };
+            region.area = VisualRegion {
+                x: sampled.x + sampled.width / 2 - 30,
+                y: sampled.y + sampled.height / 2 - 30,
+                width: 60,
+                height: 60,
+            };
             let snapshot = app.model.settings_snapshot.as_mut().unwrap();
             snapshot.settingsstate.currentview = FeatureId::Live;
-            snapshot.settingsstate.workflows.live.policy.regions.push(region);
+            snapshot
+                .settingsstate
+                .workflows
+                .live
+                .policy
+                .regions
+                .push(region);
             let mut live = snapshot.settingsstate.workflows.live.clone();
             app.settings.install(snapshot);
             app.rebase_page(FeatureId::Live);
             receive_live_state(&mut app, &state);
             drop(app.on_workspace(route(LiveMessage::Panel(Panel::Regions))));
             let pointer = |app: &App, tree: &mut LiveTree, event, offset| {
-                let page = app.workspace.live().view(&app.model, app.settings.state(), app.presentation.surface(), 1280.0);
-                tree.pointer(page, event, offset).expect("mapped Live pointer")
+                let page = app.workspace.live().view(
+                    &app.model,
+                    app.settings.state(),
+                    app.presentation.surface(),
+                    1280.0,
+                );
+                tree.pointer(page, event, offset)
+                    .expect("mapped Live pointer")
             };
             let mut tree = LiveTree::new();
             let first = live_surface(&image, 1);
@@ -2107,7 +2187,9 @@ mod tests {
             let read = encode_live_draw(&mut app, first, Placement::Contain);
             while capture.try_recv().is_ok() {}
             let press = || Mouse::ButtonPressed(Button::Left);
-            let motion = || Mouse::CursorMoved { position: iced::Point::ORIGIN };
+            let motion = || Mouse::CursorMoved {
+                position: iced::Point::ORIGIN,
+            };
             let drag = |app: &mut App, tree: &mut LiveTree, start, moved| {
                 let begin = pointer(app, tree, press(), start);
                 drop(app.on_workspace(route(begin)));
@@ -2116,12 +2198,15 @@ mod tests {
                 drop(app.on_workspace(route(change)));
             };
             let reply = |app: &mut App, intent: Intent| {
-                drop(app.on_transport(TransportEvent::IntentReply(IntentReply { correlation: intent.correlation,
-                    result: Ok(state.clone().into_application_transport_value()) })));
+                drop(app.on_transport(TransportEvent::IntentReply(IntentReply {
+                    correlation: intent.correlation,
+                    result: Ok(state.clone().into_application_transport_value()),
+                })));
             };
 
             drag(&mut app, &mut tree, 0.0, 12.0);
-            let first_preview = next_intent(&mut capture, ApplicationIntentEndpoint::LiveEditPolicy);
+            let first_preview =
+                next_intent(&mut capture, ApplicationIntentEndpoint::LiveEditPolicy);
             let release = pointer(&app, &mut tree, Mouse::ButtonReleased(Button::Left), 18.0);
             drop(app.on_workspace(route(release)));
             let completed = app.workspace.live().displayed_policy(&live).clone();
@@ -2129,18 +2214,33 @@ mod tests {
             reply(&mut app, first_preview);
             let commit = next_intent(&mut capture, ApplicationIntentEndpoint::LiveEditPolicy);
             let mut published = app.model.settings_snapshot.clone().unwrap();
-            assert_eq!(commit, encode_live_EditPolicy(commit.correlation, LivePolicyEdit {
-                version: published.livepolicyversion, delivery: LiveEditDelivery::Commit,
-                mutation: Mutation::LiveRegionEdit(LiveRegionEdit { operation: LiveListOperation::Replace,
-                    index: (completed.regions.len() - 1) as u16, destination: 0, value: completed.regions.last().cloned() }),
-            }).record);
+            assert_eq!(
+                commit,
+                encode_live_EditPolicy(
+                    commit.correlation,
+                    LivePolicyEdit {
+                        version: published.livepolicyversion,
+                        delivery: LiveEditDelivery::Commit,
+                        mutation: Mutation::LiveRegionEdit(LiveRegionEdit {
+                            operation: LiveListOperation::Replace,
+                            index: (completed.regions.len() - 1) as u16,
+                            destination: 0,
+                            value: completed.regions.last().cloned()
+                        }),
+                    }
+                )
+                .record
+            );
             published.revision += 1;
             published.livepolicyversion += 1;
             published.settingsstate.workflows.live.policy = completed.clone();
             let version = published.livepolicyversion;
             let publication = TransportEvent::SystemEvent(SystemEvent {
-                state_revision: published.revision, delivery: EventDelivery::Critical,
-                event: ApplicationEvent::SettingsSettingsChanged(SettingsChanged { snapshot: published }),
+                state_revision: published.revision,
+                delivery: EventDelivery::Critical,
+                event: ApplicationEvent::SettingsSettingsChanged(SettingsChanged {
+                    snapshot: published,
+                }),
             });
             if rebase {
                 drop(app.on_transport(publication));
@@ -2149,7 +2249,15 @@ mod tests {
                 reply(&mut app, commit);
                 drop(app.on_transport(publication));
             }
-            live = app.model.settings_snapshot.as_ref().unwrap().settingsstate.workflows.live.clone();
+            live = app
+                .model
+                .settings_snapshot
+                .as_ref()
+                .unwrap()
+                .settingsstate
+                .workflows
+                .live
+                .clone();
             assert_eq!(live.policy, completed);
             assert!(!app.workspace.live().edit_pending());
             while capture.try_recv().is_ok() {}
@@ -2157,17 +2265,28 @@ mod tests {
             let preview = next_intent(&mut capture, ApplicationIntentEndpoint::LiveEditPolicy);
             let late_release = pointer(&app, &mut tree, Mouse::ButtonReleased(Button::Left), 18.0);
             assert_ne!(app.workspace.live().displayed_policy(&live), &live.policy);
-            if rebase { app.rebase_page(FeatureId::Train); }
-            else { drop(app.transition_page(FeatureId::Train)); }
+            if rebase {
+                app.rebase_page(FeatureId::Train);
+            } else {
+                drop(app.transition_page(FeatureId::Train));
+            }
             assert_eq!(app.workspace.live().displayed_policy(&live), &live.policy);
             while capture.try_recv().is_ok() {}
             reply(&mut app, preview);
             assert_eq!(app.workspace.active(), FeatureId::Train);
             let cancel = next_intent(&mut capture, ApplicationIntentEndpoint::LiveEditPolicy);
-            assert_eq!(cancel, encode_live_EditPolicy(cancel.correlation, LivePolicyEdit {
-                version, delivery: LiveEditDelivery::Cancel,
-                mutation: Mutation::LivePolicyReset(LivePolicyReset {}),
-            }).record);
+            assert_eq!(
+                cancel,
+                encode_live_EditPolicy(
+                    cancel.correlation,
+                    LivePolicyEdit {
+                        version,
+                        delivery: LiveEditDelivery::Cancel,
+                        mutation: Mutation::LivePolicyReset(LivePolicyReset {}),
+                    }
+                )
+                .record
+            );
             reply(&mut app, cancel);
             assert!(!app.workspace.live().edit_pending());
             drop(read);
@@ -2178,38 +2297,60 @@ mod tests {
             drop(app.on_workspace(route(late_release)));
             let mut returned_tree = LiveTree::new();
             drag(&mut app, &mut returned_tree, 4.0, 14.0);
-            assert!(app.model.has_pending(ApplicationIntentEndpoint::LiveEditPolicy));
-            let stale = pointer(&app, &mut returned_tree, Mouse::ButtonReleased(Button::Left), 20.0);
+            assert!(
+                app.model
+                    .has_pending(ApplicationIntentEndpoint::LiveEditPolicy)
+            );
+            let stale = pointer(
+                &app,
+                &mut returned_tree,
+                Mouse::ButtonReleased(Button::Left),
+                20.0,
+            );
             let uncertain = app.workspace.live().displayed_policy(&live).clone();
             drop(returned_read);
-            if !rebase { continue; }
+            if !rebase {
+                continue;
+            }
 
-            drop(app.on_transport(TransportEvent::Disconnected("peer replaced while dragging".into())));
+            drop(app.on_transport(TransportEvent::Disconnected(
+                "peer replaced while dragging".into(),
+            )));
             let (connection, mut replacement) = Connection::test_channel();
             drop(app.on_transport(TransportEvent::Connected(connection)));
-            let snapshots = crate::view_model::test_support::bootstrap_snapshots().into_iter().map(|mut snapshot| {
-                match &mut snapshot {
-                    ApplicationSnapshot::Settings(settings) => {
-                        settings.livepolicyversion = version;
-                        settings.settingsstate.currentview = FeatureId::Live;
-                        settings.settingsstate.workflows.live = live.clone();
+            let snapshots = crate::view_model::test_support::bootstrap_snapshots()
+                .into_iter()
+                .map(|mut snapshot| {
+                    match &mut snapshot {
+                        ApplicationSnapshot::Settings(settings) => {
+                            settings.livepolicyversion = version;
+                            settings.settingsstate.currentview = FeatureId::Live;
+                            settings.settingsstate.workflows.live = live.clone();
+                        }
+                        ApplicationSnapshot::Live(s) => *s = state.clone(),
+                        _ => {}
                     }
-                    ApplicationSnapshot::Live(s) => *s = state.clone(),
-                    _ => {}
-                }
-                snapshot
-            }).collect();
+                    snapshot
+                })
+                .collect();
             drop(app.on_transport(TransportEvent::Bootstrap(Bootstrap {
-                schema_fingerprint: SCHEMA_FINGERPRINT, input_epoch: 2, snapshots,
+                schema_fingerprint: SCHEMA_FINGERPRINT,
+                input_epoch: 2,
+                snapshots,
             })));
             assert_eq!(app.workspace.active(), FeatureId::Live);
             assert_eq!(app.workspace.live().displayed_policy(&live), &uncertain);
-            assert!(!app.model.has_pending(ApplicationIntentEndpoint::LiveEditPolicy));
+            assert!(
+                !app.model
+                    .has_pending(ApplicationIntentEndpoint::LiveEditPolicy)
+            );
             let same_capture = live_surface(&image, 3);
             app.present_native_frame(same_capture.frame.unwrap());
             let _read = encode_live_draw(&mut app, same_capture, Placement::Contain);
             while replacement.try_recv().is_ok() {}
-            drop(app.on_workspace(route(LiveMessage::Policy(crate::view::live::classes::Edit::Cancel))));
+            drop(app.on_workspace(route(LiveMessage::Policy(
+                crate::view::live::classes::Edit::Cancel,
+            ))));
             let recovery = next_intent(&mut replacement, ApplicationIntentEndpoint::LiveEditPolicy);
             reply(&mut app, recovery);
             drop(app.on_workspace(route(stale)));

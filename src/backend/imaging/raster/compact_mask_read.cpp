@@ -7,7 +7,6 @@
 #include <span>
 #include <stdexcept>
 #include <string>
-
 namespace mmltk::backend::imaging::raster::detail {
 CompactMaskRead::CompactMaskRead(assist::Canvas target) : target_(target) {
  const auto pixels = common::math::checked_multiply(target.width, target.height, "Compact mask exceeds 32-bit run offsets");
@@ -20,8 +19,8 @@ std::size_t CompactMaskRead::bytes() const noexcept {
  static_assert(sizeof(unsigned) % alignof(MaskWord) == 0 && alignof(unsigned) >= alignof(MaskWord));
  return sizeof(unsigned) + word_capacity_ * sizeof(MaskWord);
 }
-std::vector<data::RLEPair> CompactMaskRead::Read(assist::Candidate mask, unsigned source_width, unsigned source_height, cudaStream_t native, std::function_ref<void()> wait,
- void* device, void* pinned, std::size_t maximum_runs, const char* owner) const {
+std::vector<data::RLEPair> CompactMaskRead::Read(assist::Candidate mask, unsigned source_width, unsigned source_height, cudaStream_t native, std::function_ref<void()> wait, void* device, void* pinned,
+ std::size_t maximum_runs, const char* owner) const {
  using frameworks::gpu::ensure_cuda_ok;
  auto* count = static_cast<unsigned*>(device);
  auto* words = reinterpret_cast<MaskWord*>(count + 1);
@@ -43,7 +42,8 @@ std::vector<data::RLEPair> CompactMaskRead::Read(assist::Candidate mask, unsigne
   while (bits) {
    const unsigned begin = std::countr_zero(bits), length = std::countr_one(bits >> begin);
    const auto start = word.offset + begin;
-   if (!runs.empty() && runs.back().start + runs.back().length == start) runs.back().length += length;
+   if (!runs.empty() && runs.back().start + runs.back().length == start)
+    runs.back().length += length;
    else {
     if (runs.size() == maximum_runs) throw std::length_error(std::string(owner) + " mask run capacity exceeded");
     runs.push_back({start, length});
@@ -53,4 +53,4 @@ std::vector<data::RLEPair> CompactMaskRead::Read(assist::Candidate mask, unsigne
  }
  return runs;
 }
-}
+}  // namespace mmltk::backend::imaging::raster::detail

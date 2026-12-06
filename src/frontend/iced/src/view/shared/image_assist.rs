@@ -3,10 +3,16 @@ use crate::generated::*;
 use iced::widget::{button, checkbox, column, container, row, slider, text};
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub(crate) enum ClickTool { Navigate, Pick, Seed(AssistSeedOperation) }
+pub(crate) enum ClickTool {
+    Navigate,
+    Pick,
+    Seed(AssistSeedOperation),
+}
 
 impl Default for ClickTool {
-    fn default() -> Self { Self::Navigate }
+    fn default() -> Self {
+        Self::Navigate
+    }
 }
 
 // Retained edits apply to the recipe available when the native pick or seed settles.
@@ -35,8 +41,12 @@ impl RecipeEdit {
             Self::EdgeAlgorithm(algorithm) => {
                 recipe.edge.algorithm = algorithm;
                 let kernels = assist_edge_kernels(algorithm);
-                if !kernels.contains(&recipe.edge.kernel) { recipe.edge.kernel = kernels[0]; }
-                if algorithm == AssistEdgeAlgorithm::Canny { recipe.edge.low = recipe.edge.low.min(recipe.edge.high); }
+                if !kernels.contains(&recipe.edge.kernel) {
+                    recipe.edge.kernel = kernels[0];
+                }
+                if algorithm == AssistEdgeAlgorithm::Canny {
+                    recipe.edge.low = recipe.edge.low.min(recipe.edge.high);
+                }
             }
             Self::Kernel(kernel) => recipe.edge.kernel = kernel,
             Self::Smoothing(radius) => recipe.edge.smoothing = radius,
@@ -46,7 +56,9 @@ impl RecipeEdit {
             Self::Connectivity(connectivity) => recipe.connectivity = connectivity,
             Self::Morphology(morphology) => {
                 recipe.morphology = morphology;
-                if morphology != AssistMorphology::None { recipe.radius = recipe.radius.max(1); }
+                if morphology != AssistMorphology::None {
+                    recipe.radius = recipe.radius.max(1);
+                }
             }
             Self::Radius(radius) => recipe.radius = radius,
         }
@@ -56,16 +68,26 @@ impl RecipeEdit {
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) enum Slider {
     Tolerance(AssistColorMember, AnnotationColorChannel),
-    Smoothing, Low, High, Radius, Opacity,
+    Smoothing,
+    Low,
+    High,
+    Radius,
+    Opacity,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq)]
-pub(crate) enum Change { Recipe(RecipeEdit), Invert(bool), Opacity(f32) }
+pub(crate) enum Change {
+    Recipe(RecipeEdit),
+    Invert(bool),
+    Opacity(f32),
+}
 
 impl Change {
     pub(crate) fn slider(self) -> Option<Slider> {
         match self {
-            Self::Recipe(RecipeEdit::Tolerance(member, channel, _)) => Some(Slider::Tolerance(member, channel)),
+            Self::Recipe(RecipeEdit::Tolerance(member, channel, _)) => {
+                Some(Slider::Tolerance(member, channel))
+            }
             Self::Recipe(RecipeEdit::Smoothing(_)) => Some(Slider::Smoothing),
             Self::Recipe(RecipeEdit::Low(_)) => Some(Slider::Low),
             Self::Recipe(RecipeEdit::High(_)) => Some(Slider::High),
@@ -77,14 +99,25 @@ impl Change {
 }
 
 #[derive(Debug, Clone)]
-pub(crate) enum Message { Edit(Change), Finish, ClickTool(ClickTool), Undo, Redo }
+pub(crate) enum Message {
+    Edit(Change),
+    Finish,
+    ClickTool(ClickTool),
+    Undo,
+    Redo,
+}
 
 impl From<RecipeEdit> for Message {
-    fn from(edit: RecipeEdit) -> Self { Self::Edit(Change::Recipe(edit)) }
+    fn from(edit: RecipeEdit) -> Self {
+        Self::Edit(Change::Recipe(edit))
+    }
 }
 
 #[derive(Clone, Copy)]
-enum OppositeBound { Lower(AssistColorMember), Upper(AssistColorMember) }
+enum OppositeBound {
+    Lower(AssistColorMember),
+    Upper(AssistColorMember),
+}
 
 struct ToleranceRow {
     id: &'static str,
@@ -97,14 +130,38 @@ impl ToleranceRow {
     const ROWS: [Self; 4] = {
         use AssistColorMember::{CoreMinus, CorePlus, OuterMinus, OuterPlus};
         [
-            Self { id: "core.minus", title: "Core −", member: CoreMinus, opposite: OppositeBound::Upper(OuterMinus) },
-            Self { id: "core.plus", title: "Core +", member: CorePlus, opposite: OppositeBound::Upper(OuterPlus) },
-            Self { id: "outer.minus", title: "Outer −", member: OuterMinus, opposite: OppositeBound::Lower(CoreMinus) },
-            Self { id: "outer.plus", title: "Outer +", member: OuterPlus, opposite: OppositeBound::Lower(CorePlus) },
+            Self {
+                id: "core.minus",
+                title: "Core −",
+                member: CoreMinus,
+                opposite: OppositeBound::Upper(OuterMinus),
+            },
+            Self {
+                id: "core.plus",
+                title: "Core +",
+                member: CorePlus,
+                opposite: OppositeBound::Upper(OuterPlus),
+            },
+            Self {
+                id: "outer.minus",
+                title: "Outer −",
+                member: OuterMinus,
+                opposite: OppositeBound::Lower(CoreMinus),
+            },
+            Self {
+                id: "outer.plus",
+                title: "Outer +",
+                member: OuterPlus,
+                opposite: OppositeBound::Lower(CorePlus),
+            },
         ]
     };
 
-    fn range(&self, selection: &AssistColorSelection, channel: AnnotationColorChannel) -> std::ops::RangeInclusive<f32> {
+    fn range(
+        &self,
+        selection: &AssistColorSelection,
+        channel: AnnotationColorChannel,
+    ) -> std::ops::RangeInclusive<f32> {
         let native = bounds(channel.constraint());
         match self.opposite {
             OppositeBound::Lower(core) => *channel.get(core.get(selection))..=*native.end(),
@@ -113,19 +170,52 @@ impl ToleranceRow {
     }
 }
 
-pub(crate) fn choice<'a, M: Clone + 'a>(id: String, label: impl Into<String>, selected: bool, action: Option<M>) -> Element<'a, M> {
-    container(button(text(label.into())).style(if selected { crate::fluent_theme::button_primary } else { crate::fluent_theme::button_secondary }).on_press_maybe(action)).id(id).into()
+pub(crate) fn choice<'a, M: Clone + 'a>(
+    id: String,
+    label: impl Into<String>,
+    selected: bool,
+    action: Option<M>,
+) -> Element<'a, M> {
+    container(
+        button(text(label.into()))
+            .style(if selected {
+                crate::fluent_theme::button_primary
+            } else {
+                crate::fluent_theme::button_secondary
+            })
+            .on_press_maybe(action),
+    )
+    .id(id)
+    .into()
 }
 
-pub(crate) fn scalar<'a, M: Clone + 'a>(id: String, label: &str, value: f32, bounds: std::ops::RangeInclusive<f32>, step: f32, change: impl Fn(f32) -> M + 'a, release: M) -> Element<'a, M> {
+pub(crate) fn scalar<'a, M: Clone + 'a>(
+    id: String,
+    label: &str,
+    value: f32,
+    bounds: std::ops::RangeInclusive<f32>,
+    step: f32,
+    change: impl Fn(f32) -> M + 'a,
+    release: M,
+) -> Element<'a, M> {
     let field: Element<'a, M> = if bounds.start() < bounds.end() {
-        slider(bounds, value, change).step(step).on_release(release).into()
-    } else { text(format!("{value:.2}")).into() };
-    column![text(format!("{label} · {value:.2}")), container(field).id(id)].into()
+        slider(bounds, value, change)
+            .step(step)
+            .on_release(release)
+            .into()
+    } else {
+        text(format!("{value:.2}")).into()
+    };
+    column![
+        text(format!("{label} · {value:.2}")),
+        container(field).id(id)
+    ]
+    .into()
 }
 
 pub(crate) fn bounds(constraint: SettingsLeafConstraint) -> std::ops::RangeInclusive<f32> {
-    constraint.minimum.expect("native lower bound") as f32 ..= constraint.maximum.expect("native upper bound") as f32
+    constraint.minimum.expect("native lower bound") as f32
+        ..=constraint.maximum.expect("native upper bound") as f32
 }
 
 pub(crate) struct Editor<'a> {
@@ -144,13 +234,41 @@ impl<'a> Editor<'a> {
     pub fn view(self) -> Element<'static, Message> {
         let recipe = self.recipe;
         let id = |part: &str| format!("{}.{}", self.id, part);
-        let click = |name: &str, label: &str, tool: ClickTool, enabled:bool| choice(id(name), label, self.tool == tool, enabled.then_some(Message::ClickTool(tool)));
+        let click = |name: &str, label: &str, tool: ClickTool, enabled: bool| {
+            choice(
+                id(name),
+                label,
+                self.tool == tool,
+                enabled.then_some(Message::ClickTool(tool)),
+            )
+        };
         let swatch = crate::presentation_surface::labels::class_color(&recipe.color.swatch);
         let mut fields = column![
-            container(checkbox(recipe.color.enabled).label("Color eligibility").on_toggle(|enabled| RecipeEdit::ColorEnabled(enabled).into())).id(id("color")),
-            row![container(text("     ")).style(move |_| iced::widget::container::Style::default().background(swatch)), text(format!("H {:.1}°   S {:.2}   V {:.2}",recipe.color.swatch.hue,recipe.color.swatch.saturation,recipe.color.swatch.value))].spacing(6),
-            row![click("navigate","Navigate",ClickTool::Navigate,true), click("pick","Pick clean color",ClickTool::Pick,self.can_click)].spacing(4).wrap(),
-        ].spacing(6);
+            container(
+                checkbox(recipe.color.enabled)
+                    .label("Color eligibility")
+                    .on_toggle(|enabled| RecipeEdit::ColorEnabled(enabled).into())
+            )
+            .id(id("color")),
+            row![
+                container(text("     "))
+                    .style(move |_| iced::widget::container::Style::default().background(swatch)),
+                text(format!(
+                    "H {:.1}°   S {:.2}   V {:.2}",
+                    recipe.color.swatch.hue,
+                    recipe.color.swatch.saturation,
+                    recipe.color.swatch.value
+                ))
+            ]
+            .spacing(6),
+            row![
+                click("navigate", "Navigate", ClickTool::Navigate, true),
+                click("pick", "Pick clean color", ClickTool::Pick, self.can_click)
+            ]
+            .spacing(4)
+            .wrap(),
+        ]
+        .spacing(6);
         if recipe.color.enabled {
             for row in ToleranceRow::ROWS {
                 for &channel in AnnotationColorChannel::ALL {
@@ -161,53 +279,176 @@ impl<'a> Editor<'a> {
                     };
                     let member = row.member;
                     fields = fields.push(scalar(
-                        id(&format!("{}.{label}", row.id)), &format!("{} {label}", row.title),
-                        *channel.get(member.get(&recipe.color)), row.range(&recipe.color, channel), step,
-                        move |value| RecipeEdit::Tolerance(member, channel, value).into(), Message::Finish,
+                        id(&format!("{}.{label}", row.id)),
+                        &format!("{} {label}", row.title),
+                        *channel.get(member.get(&recipe.color)),
+                        row.range(&recipe.color, channel),
+                        step,
+                        move |value| RecipeEdit::Tolerance(member, channel, value).into(),
+                        Message::Finish,
                     ));
                 }
             }
         }
         let mut edges = row![].spacing(4);
         for &algorithm in ASSIST_EDGE_ALGORITHM_VALUES {
-            edges = edges.push(choice(id(&format!("edge.{algorithm:?}")), format!("{algorithm:?}"), recipe.edge.algorithm == algorithm, Some(RecipeEdit::EdgeAlgorithm(algorithm).into())));
+            edges = edges.push(choice(
+                id(&format!("edge.{algorithm:?}")),
+                format!("{algorithm:?}"),
+                recipe.edge.algorithm == algorithm,
+                Some(RecipeEdit::EdgeAlgorithm(algorithm).into()),
+            ));
         }
         fields = fields.push(text("Edge barriers")).push(edges.wrap());
         if recipe.edge.algorithm != AssistEdgeAlgorithm::Bypass {
             let mut kernels = row![text("Kernel")].spacing(4);
             for &kernel in assist_edge_kernels(recipe.edge.algorithm) {
-                kernels=kernels.push(choice(id(&format!("kernel.{kernel}")),format!("{kernel} × {kernel}"), recipe.edge.kernel==kernel,Some(RecipeEdit::Kernel(kernel).into())));
+                kernels = kernels.push(choice(
+                    id(&format!("kernel.{kernel}")),
+                    format!("{kernel} × {kernel}"),
+                    recipe.edge.kernel == kernel,
+                    Some(RecipeEdit::Kernel(kernel).into()),
+                ));
             }
-            fields=fields.push(kernels.wrap()).push(scalar(id("smoothing"),"Smoothing radius",f32::from(recipe.edge.smoothing),bounds(constraint_assistedgeselectionsmoothing()),1.0,|v| RecipeEdit::Smoothing(v as u8).into(),Message::Finish));
-            let mut high=bounds(constraint_assistedgeselectionhigh());
-            let canny=recipe.edge.algorithm==AssistEdgeAlgorithm::Canny;
+            fields = fields.push(kernels.wrap()).push(scalar(
+                id("smoothing"),
+                "Smoothing radius",
+                f32::from(recipe.edge.smoothing),
+                bounds(constraint_assistedgeselectionsmoothing()),
+                1.0,
+                |v| RecipeEdit::Smoothing(v as u8).into(),
+                Message::Finish,
+            ));
+            let mut high = bounds(constraint_assistedgeselectionhigh());
+            let canny = recipe.edge.algorithm == AssistEdgeAlgorithm::Canny;
             if canny {
-                fields=fields.push(scalar(id("low"),"Low threshold",recipe.edge.low,*bounds(constraint_assistedgeselectionlow()).start()..=recipe.edge.high,0.01,|v| RecipeEdit::Low(v).into(),Message::Finish));
-                high=recipe.edge.low..=*high.end();
+                fields = fields.push(scalar(
+                    id("low"),
+                    "Low threshold",
+                    recipe.edge.low,
+                    *bounds(constraint_assistedgeselectionlow()).start()..=recipe.edge.high,
+                    0.01,
+                    |v| RecipeEdit::Low(v).into(),
+                    Message::Finish,
+                ));
+                high = recipe.edge.low..=*high.end();
             }
-            fields=fields.push(scalar(id("high"),if canny {"High threshold"} else {"Magnitude threshold"},recipe.edge.high,high,0.01,|v| RecipeEdit::High(v).into(),Message::Finish));
+            fields = fields.push(scalar(
+                id("high"),
+                if canny {
+                    "High threshold"
+                } else {
+                    "Magnitude threshold"
+                },
+                recipe.edge.high,
+                high,
+                0.01,
+                |v| RecipeEdit::High(v).into(),
+                Message::Finish,
+            ));
         }
-        fields=fields.push(container(checkbox(recipe.connected).label("Connected selection").on_toggle(|v| RecipeEdit::Connected(v).into())).id(id("connected")));
+        fields = fields.push(
+            container(
+                checkbox(recipe.connected)
+                    .label("Connected selection")
+                    .on_toggle(|v| RecipeEdit::Connected(v).into()),
+            )
+            .id(id("connected")),
+        );
         if recipe.connected {
-            let connectivity = ASSIST_CONNECTIVITY_VALUES.iter().fold(row![].spacing(4),|row,&v| row.push(choice(id(&format!("connect.{v:?}")),match v {AssistConnectivity::Four=>"4 neighbors", AssistConnectivity::Eight=>"8 neighbors"},recipe.connectivity==v,Some(RecipeEdit::Connectivity(v).into()))));
-            let mut seeds=row![].spacing(4);
+            let connectivity =
+                ASSIST_CONNECTIVITY_VALUES
+                    .iter()
+                    .fold(row![].spacing(4), |row, &v| {
+                        row.push(choice(
+                            id(&format!("connect.{v:?}")),
+                            match v {
+                                AssistConnectivity::Four => "4 neighbors",
+                                AssistConnectivity::Eight => "8 neighbors",
+                            },
+                            recipe.connectivity == v,
+                            Some(RecipeEdit::Connectivity(v).into()),
+                        ))
+                    });
+            let mut seeds = row![].spacing(4);
             for &op in ASSIST_SEED_OPERATION_VALUES {
-                seeds=seeds.push(click(&format!("seed.{op:?}"),&format!("{op:?} seed"),ClickTool::Seed(op),self.can_click && (recipe.color.enabled || recipe.edge.algorithm != AssistEdgeAlgorithm::Bypass) && recipe.seeds.len() < constraint_imageassistrecipeseeds().maximum_items as usize));
+                seeds = seeds.push(click(
+                    &format!("seed.{op:?}"),
+                    &format!("{op:?} seed"),
+                    ClickTool::Seed(op),
+                    self.can_click
+                        && (recipe.color.enabled
+                            || recipe.edge.algorithm != AssistEdgeAlgorithm::Bypass)
+                        && recipe.seeds.len()
+                            < constraint_imageassistrecipeseeds().maximum_items as usize,
+                ));
             }
-            fields=fields.push(connectivity).push(seeds.wrap()).push(row![choice(id("undo"),"Undo seed",false,(!recipe.seeds.is_empty()).then_some(Message::Undo)),choice(id("redo"),"Redo seed",false,self.can_redo.then_some(Message::Redo))].spacing(4));
-            for (i,seed) in recipe.seeds.iter().enumerate() { fields=fields.push(text(format!("{} · {:?} ({}, {})",i+1,seed.operation,seed.x,seed.y))); }
+            fields = fields.push(connectivity).push(seeds.wrap()).push(
+                row![
+                    choice(
+                        id("undo"),
+                        "Undo seed",
+                        false,
+                        (!recipe.seeds.is_empty()).then_some(Message::Undo)
+                    ),
+                    choice(
+                        id("redo"),
+                        "Redo seed",
+                        false,
+                        self.can_redo.then_some(Message::Redo)
+                    )
+                ]
+                .spacing(4),
+            );
+            for (i, seed) in recipe.seeds.iter().enumerate() {
+                fields = fields.push(text(format!(
+                    "{} · {:?} ({}, {})",
+                    i + 1,
+                    seed.operation,
+                    seed.x,
+                    seed.y
+                )));
+            }
         }
-        let mut morphology=row![].spacing(4);
+        let mut morphology = row![].spacing(4);
         for &v in ASSIST_MORPHOLOGY_VALUES {
-            morphology=morphology.push(choice(id(&format!("morph.{v:?}")),format!("{v:?}"),recipe.morphology==v,Some(RecipeEdit::Morphology(v).into())));
+            morphology = morphology.push(choice(
+                id(&format!("morph.{v:?}")),
+                format!("{v:?}"),
+                recipe.morphology == v,
+                Some(RecipeEdit::Morphology(v).into()),
+            ));
         }
-        fields=fields.push(text("Morphology")).push(morphology.wrap());
-        if recipe.morphology!=AssistMorphology::None {
-            fields=fields.push(scalar(id("radius"),"Radius (px)", f32::from(recipe.radius),1.0..=*bounds(constraint_imageassistreciperadius()).end(),1.0,|v| RecipeEdit::Radius(v as u16).into(),Message::Finish));
+        fields = fields.push(text("Morphology")).push(morphology.wrap());
+        if recipe.morphology != AssistMorphology::None {
+            fields = fields.push(scalar(
+                id("radius"),
+                "Radius (px)",
+                f32::from(recipe.radius),
+                1.0..=*bounds(constraint_imageassistreciperadius()).end(),
+                1.0,
+                |v| RecipeEdit::Radius(v as u16).into(),
+                Message::Finish,
+            ));
         }
-        fields=fields.push(container(checkbox(self.inverted).label("Invert selection inside domain").on_toggle(|v|Message::Edit(Change::Invert(v)))).id(id("inverted")));
+        fields = fields.push(
+            container(
+                checkbox(self.inverted)
+                    .label("Invert selection inside domain")
+                    .on_toggle(|v| Message::Edit(Change::Invert(v))),
+            )
+            .id(id("inverted")),
+        );
         if self.opacity_enabled {
-            fields=fields.push(scalar(id("opacity"),"Preview opacity",self.opacity,bounds(self.opacity_bounds),0.01,|v|Message::Edit(Change::Opacity(v)),Message::Finish));
+            fields = fields.push(scalar(
+                id("opacity"),
+                "Preview opacity",
+                self.opacity,
+                bounds(self.opacity_bounds),
+                0.01,
+                |v| Message::Edit(Change::Opacity(v)),
+                Message::Finish,
+            ));
         }
         fields.into()
     }
@@ -221,7 +462,11 @@ mod tests {
     fn asymmetric_tolerance_rows_keep_the_opposite_bound_and_sampled_color() {
         use AssistColorMember::*;
         let mut recipe = default_imageassistrecipe().unwrap();
-        let color = |hue, saturation, value| AnnotationColor { hue, saturation, value };
+        let color = |hue, saturation, value| AnnotationColor {
+            hue,
+            saturation,
+            value,
+        };
         recipe.color.swatch = color(80.0, 0.9, 1.0);
         recipe.color.coreminus = color(5.0, 0.1, 0.2);
         recipe.color.coreplus = color(10.0, 0.2, 0.3);
@@ -238,13 +483,20 @@ mod tests {
             for &channel in AnnotationColorChannel::ALL {
                 let native = bounds(channel.constraint());
                 let range = row.range(selection, channel);
-                assert_eq!(range.start(), lower.map_or(native.start(), |color| channel.get(color)));
-                assert_eq!(range.end(), upper.map_or(native.end(), |color| channel.get(color)));
+                assert_eq!(
+                    range.start(),
+                    lower.map_or(native.start(), |color| channel.get(color))
+                );
+                assert_eq!(
+                    range.end(),
+                    upper.map_or(native.end(), |color| channel.get(color))
+                );
                 let mut edited = recipe.clone();
                 let value = (range.start() + range.end()) / 2.0;
                 RecipeEdit::Tolerance(member, channel, value).apply(&mut edited);
                 assert_eq!(*channel.get(member.get(&edited.color)), value);
-                *channel.get_mut(member.get_mut(&mut edited.color)) = *channel.get(member.get(selection));
+                *channel.get_mut(member.get_mut(&mut edited.color)) =
+                    *channel.get(member.get(selection));
                 assert_eq!(edited, recipe);
             }
         }
@@ -254,12 +506,30 @@ mod tests {
     fn recipe_choices_apply_their_compound_transitions_to_current_values() {
         use RecipeEdit::*;
         let mut recipe = default_imageassistrecipe().unwrap();
-        for edit in [EdgeAlgorithm(AssistEdgeAlgorithm::Sobel), Kernel(5), High(0.2), Low(0.8),
-                     EdgeAlgorithm(AssistEdgeAlgorithm::Canny), Morphology(AssistMorphology::Grow)] {
+        for edit in [
+            EdgeAlgorithm(AssistEdgeAlgorithm::Sobel),
+            Kernel(5),
+            High(0.2),
+            Low(0.8),
+            EdgeAlgorithm(AssistEdgeAlgorithm::Canny),
+            Morphology(AssistMorphology::Grow),
+        ] {
             edit.apply(&mut recipe);
         }
-        assert_eq!((recipe.edge.algorithm, recipe.edge.kernel, recipe.edge.low, recipe.edge.high),
-            (AssistEdgeAlgorithm::Canny, assist_edge_kernels(AssistEdgeAlgorithm::Canny)[0], 0.2, 0.2));
+        assert_eq!(
+            (
+                recipe.edge.algorithm,
+                recipe.edge.kernel,
+                recipe.edge.low,
+                recipe.edge.high
+            ),
+            (
+                AssistEdgeAlgorithm::Canny,
+                assist_edge_kernels(AssistEdgeAlgorithm::Canny)[0],
+                0.2,
+                0.2
+            )
+        );
         assert_eq!(recipe.radius, 1);
         Radius(7).apply(&mut recipe);
         Morphology(AssistMorphology::Close).apply(&mut recipe);

@@ -42,9 +42,9 @@ TEST_CASE("Explore export selections round trip clean images, dense classes, geo
   REQUIRE(manifest.at("images").size() == counts.written);
   CHECK(manifest.at("images")[0].at("compiled_index") == (conjunction ? 0 : 2));
   CHECK(manifest.at("class_mapping")[0].at("compiled_class") == 1);
-  const auto metadata=json::parse(std::ifstream(destination/"categories.json"));
-  CHECK(metadata.at("splits").at("val").at("total")==counts.written);
-  const auto& categories=metadata.at("classes");
+  const auto metadata = json::parse(std::ifstream(destination / "categories.json"));
+  CHECK(metadata.at("splits").at("val").at("total") == counts.written);
+  const auto& categories = metadata.at("classes");
   REQUIRE(categories.size() == 2);
   CHECK(categories[0].at("id") == 0);
   CHECK(categories[0].at("name") == "pose");

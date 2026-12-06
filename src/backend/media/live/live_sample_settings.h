@@ -4,7 +4,6 @@
 #include "live_capture_geometry.h"
 #include "src/backend/imaging/visual_geometry.h"
 #include "src/frameworks/reflection/reflected_declarations.h"
-
 namespace mmltk::backend::media::live {
 enum class LiveSaveSize : std::uint8_t { MatchDataset, Capture, Custom };
 MMLTK_REFLECT_ENUM(LiveSaveSize)

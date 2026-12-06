@@ -571,144 +571,147 @@ TEST_CASE("Compiler source IDs preserve catalog meaning through reordered dense 
  }
 }
 TEST_CASE("Directory sample publication preserves old and new compiler prefixes and complete annotation meaning", "[data][compiler][collection]") {
- namespace resize=mmltk::backend::imaging::resample;
- using Visibility=catalog::KeypointVisibility;
+ namespace resize = mmltk::backend::imaging::resample;
+ using Visibility = catalog::KeypointVisibility;
  const mmltk::testsupport::ScopedTempDir temp("training-directory");
- const SampleGeometry narrow({2,4},{100,4},resize::ImageResizeMode::Letterbox);
- const std::array<double,4> thin{1,0,std::nextafter(1.F,2.F),1};
- CHECK_FALSE(narrow.Project(thin,std::nullopt,{},0));
- const std::array<RLEPair,1> support{{{50,1}}};
- const auto from_mask=narrow.Project(thin,support,{},0);
+ const SampleGeometry narrow({2, 4}, {100, 4}, resize::ImageResizeMode::Letterbox);
+ const std::array<double, 4> thin{1, 0, std::nextafter(1.F, 2.F), 1};
+ CHECK_FALSE(narrow.Project(thin, std::nullopt, {}, 0));
+ const std::array<RLEPair, 1> support{{{50, 1}}};
+ const auto from_mask = narrow.Project(thin, support, {}, 0);
  REQUIRE(from_mask);
- CHECK(from_mask->box==std::array<double,4>{50,0,51,1});
- CHECK(from_mask->area==1);
+ CHECK(from_mask->box == std::array<double, 4>{50, 0, 51, 1});
+ CHECK(from_mask->area == 1);
  const catalog::ClassCatalog thin_catalog(std::vector<std::string>{"thin"});
- directory::DirectoryWriter thin_writer(temp.path(),thin_catalog,{});
- const std::vector<std::uint8_t> thin_pixels(100*4*3);
- const std::array thin_label{directory::object({.name="thin",.box=from_mask->box,.area=from_mask->area,.mask=support})};
- thin_writer.Write(1,100,4,thin_pixels,thin_label,{},1,[]{return nlohmann::json::object();});
- CompilerConfig thin_config{.source_dir=thin_writer.root().string(),.output_dir=(temp.path()/"thin-compiled").string(),.split="train",.target_width=100,.target_height=4,.num_workers=1};
- DatasetCompiler::compile(DatasetCompiler::prepare(thin_config,{"train"}),0);
- const auto compiled_thin=CompiledDataset::open(fs::path(thin_config.output_dir)/"train.bin");
- REQUIRE(compiled_thin.annotations(0).labels.size()==1);
- CHECK(compiled_thin.annotations(0).labels[0].original_area==1);
- const SampleGeometry geometry({4,2},{8,8},resize::ImageResizeMode::Letterbox);
- const std::array<RLEPair,1> mask{{{0,2}}};
- const auto resized=geometry.ProjectMask(mask);
- const std::array<catalog::KeypointAnnotation,2> joints{{{1,.5F,Visibility::Occluded},{4,1,Visibility::Visible}}};
- const auto shape=geometry.Project({-1,0,2,1.5},resized,joints,2);
+ directory::DirectoryWriter thin_writer(temp.path(), thin_catalog, {});
+ const std::vector<std::uint8_t> thin_pixels(100 * 4 * 3);
+ const std::array thin_label{directory::object({.name = "thin", .box = from_mask->box, .area = from_mask->area, .mask = support})};
+ thin_writer.Write(1, 100, 4, thin_pixels, thin_label, {}, 1, [] { return nlohmann::json::object(); });
+ CompilerConfig thin_config{
+  .source_dir = thin_writer.root().string(), .output_dir = (temp.path() / "thin-compiled").string(), .split = "train", .target_width = 100, .target_height = 4, .num_workers = 1
+ };
+ DatasetCompiler::compile(DatasetCompiler::prepare(thin_config, {"train"}), 0);
+ const auto compiled_thin = CompiledDataset::open(fs::path(thin_config.output_dir) / "train.bin");
+ REQUIRE(compiled_thin.annotations(0).labels.size() == 1);
+ CHECK(compiled_thin.annotations(0).labels[0].original_area == 1);
+ const SampleGeometry geometry({4, 2}, {8, 8}, resize::ImageResizeMode::Letterbox);
+ const std::array<RLEPair, 1> mask{{{0, 2}}};
+ const auto resized = geometry.ProjectMask(mask);
+ const std::array<catalog::KeypointAnnotation, 2> joints{{{1, .5F, Visibility::Occluded}, {4, 1, Visibility::Visible}}};
+ const auto shape = geometry.Project({-1, 0, 2, 1.5}, resized, joints, 2);
  REQUIRE(shape);
- CHECK(shape->box==std::array<double,4>{0,2,4,5});
- CHECK(shape->area==8);
- CHECK(shape->joints[0]==catalog::KeypointAnnotation{2,3,Visibility::Occluded});
- CHECK(shape->joints[1]==catalog::KeypointAnnotation{});
- const auto empty=geometry.Project({-1,0,2,1.5},std::span<const RLEPair>{},{},2);
+ CHECK(shape->box == std::array<double, 4>{0, 2, 4, 5});
+ CHECK(shape->area == 8);
+ CHECK(shape->joints[0] == catalog::KeypointAnnotation{2, 3, Visibility::Occluded});
+ CHECK(shape->joints[1] == catalog::KeypointAnnotation{});
+ const auto empty = geometry.Project({-1, 0, 2, 1.5}, std::span<const RLEPair>{}, {}, 2);
  REQUIRE(empty);
- CHECK(empty->area==0);
- CHECK(empty->joints.size()==2);
- const auto bounds=geometry.Project({-2,-2,-1,-1},resized,{},0);
+ CHECK(empty->area == 0);
+ CHECK(empty->joints.size() == 2);
+ const auto bounds = geometry.Project({-2, -2, -1, -1}, resized, {}, 0);
  REQUIRE(bounds);
- CHECK(bounds->box==std::array<double,4>{0,2,4,4});
- catalog::ClassCatalog catalog(catalog::OrderedClassCatalog{{{"marker"}},std::vector<catalog::ClassKeypointSchema>{
-  {.names={"left","right"},.skeleton={{0,1}},.horizontal_flip={1,0},.oks_sigmas={.1,.2}}}});
- directory::DirectoryWriter writer(temp.path(),catalog,{{"session",1}});
- const auto path=writer.root();
+ CHECK(bounds->box == std::array<double, 4>{0, 2, 4, 4});
+ catalog::ClassCatalog catalog(
+  catalog::OrderedClassCatalog{{{"marker"}}, std::vector<catalog::ClassKeypointSchema>{{.names = {"left", "right"}, .skeleton = {{0, 1}}, .horizontal_flip = {1, 0}, .oks_sigmas = {.1, .2}}}});
+ directory::DirectoryWriter writer(temp.path(), catalog, {{"session", 1}});
+ const auto path = writer.root();
  CHECK_FALSE(fs::exists(path));
- const std::vector<std::uint8_t> rgb(8*8*3,63);
- const std::array positives{directory::object({.name="marker",.box=shape->box,.area=shape->area,.mask=resized,.joints=shape->joints})};
- auto policy=[](){return nlohmann::json{{"default_confidence",.25}};};
- writer.Write(1,8,8,rgb,{},{{"frame",3}},1,policy);
- REQUIRE(writer.published()==1);
- CHECK(fs::file_size(path/"train/000001.jsonl")==0);
- CompilerConfig config{.source_dir=path.string(),.output_dir=(temp.path()/"compiled").string(),.split="train",.target_width=8,.target_height=8,.num_workers=1};
- const auto previous=DatasetCompiler::prepare(config,{"train"});
- writer.Write(3,8,8,rgb,positives,{{"frame",7}},1,policy);
- CHECK(writer.published()==1);
- CHECK(DatasetCompiler::prepare(config,{"train"}).splits.front().image_count==1);
- writer.Write(2,8,8,rgb,positives,{{"frame",5}},1,policy);
- REQUIRE(writer.published()==3);
- for(const auto& item:fs::directory_iterator(path)) if(item.is_directory()) CHECK(item.path().filename()=="train");
- CHECK(directory::asset_path(path/"train",999999,directory::Asset::Image).filename()=="1000000.png");
- DatasetCompiler::compile(previous,0);
- CHECK(CompiledDataset::open(fs::path(config.output_dir)/"train.bin").eligible_count()==1);
- config.output_dir=(temp.path()/"updated").string();
- DatasetCompiler::compile(DatasetCompiler::prepare(config,{"train"}),0);
- const auto restored=CompiledDataset::open(fs::path(config.output_dir)/"train.bin");
- REQUIRE(restored.eligible_count()==3);
+ const std::vector<std::uint8_t> rgb(8 * 8 * 3, 63);
+ const std::array positives{directory::object({.name = "marker", .box = shape->box, .area = shape->area, .mask = resized, .joints = shape->joints})};
+ auto policy = []() { return nlohmann::json{{"default_confidence", .25}}; };
+ writer.Write(1, 8, 8, rgb, {}, {{"frame", 3}}, 1, policy);
+ REQUIRE(writer.published() == 1);
+ CHECK(fs::file_size(path / "train/000001.jsonl") == 0);
+ CompilerConfig config{.source_dir = path.string(), .output_dir = (temp.path() / "compiled").string(), .split = "train", .target_width = 8, .target_height = 8, .num_workers = 1};
+ const auto previous = DatasetCompiler::prepare(config, {"train"});
+ writer.Write(3, 8, 8, rgb, positives, {{"frame", 7}}, 1, policy);
+ CHECK(writer.published() == 1);
+ CHECK(DatasetCompiler::prepare(config, {"train"}).splits.front().image_count == 1);
+ writer.Write(2, 8, 8, rgb, positives, {{"frame", 5}}, 1, policy);
+ REQUIRE(writer.published() == 3);
+ for (const auto& item : fs::directory_iterator(path))
+  if (item.is_directory()) CHECK(item.path().filename() == "train");
+ CHECK(directory::asset_path(path / "train", 999999, directory::Asset::Image).filename() == "1000000.png");
+ DatasetCompiler::compile(previous, 0);
+ CHECK(CompiledDataset::open(fs::path(config.output_dir) / "train.bin").eligible_count() == 1);
+ config.output_dir = (temp.path() / "updated").string();
+ DatasetCompiler::compile(DatasetCompiler::prepare(config, {"train"}), 0);
+ const auto restored = CompiledDataset::open(fs::path(config.output_dir) / "train.bin");
+ REQUIRE(restored.eligible_count() == 3);
  CHECK(restored.image_labels(0).empty());
  REQUIRE(restored.class_catalog()->ordered_equal(catalog));
- const auto ann=restored.annotations(1);
- REQUIRE(ann.labels.size()==1);
- CHECK(ann.instance_joints(0)[0].visibility==Visibility::Occluded);
- CHECK(ann.instance_joints(0)[1].visibility==Visibility::Unannotated);
- CHECK(ann.instance_rle(ann.labels[0]).size()==resized.size());
- CHECK(ann.labels[0].original_area==8);
- CHECK_THROWS(writer.Write(1,8,8,rgb,{},{{"frame",3}},1,policy));
- CHECK_THROWS_AS(directory::DirectoryWriter(path,catalog,{}),std::invalid_argument);
- CHECK_THROWS_AS(directory::DirectoryWriter(path/"uncreated",catalog,{}),std::invalid_argument);
- for(const auto& entry:fs::directory_iterator(path)) if(entry.is_directory()) CHECK(entry.path().filename()=="train");
+ const auto ann = restored.annotations(1);
+ REQUIRE(ann.labels.size() == 1);
+ CHECK(ann.instance_joints(0)[0].visibility == Visibility::Occluded);
+ CHECK(ann.instance_joints(0)[1].visibility == Visibility::Unannotated);
+ CHECK(ann.instance_rle(ann.labels[0]).size() == resized.size());
+ CHECK(ann.labels[0].original_area == 8);
+ CHECK_THROWS(writer.Write(1, 8, 8, rgb, {}, {{"frame", 3}}, 1, policy));
+ CHECK_THROWS_AS(directory::DirectoryWriter(path, catalog, {}), std::invalid_argument);
+ CHECK_THROWS_AS(directory::DirectoryWriter(path / "uncreated", catalog, {}), std::invalid_argument);
+ for (const auto& entry : fs::directory_iterator(path))
+  if (entry.is_directory()) CHECK(entry.path().filename() == "train");
  SECTION("sequential split discovery protects existing roots and descendants") {
-  auto sequential=nlohmann::json::parse(std::ifstream(path/"categories.json"));
+  auto sequential = nlohmann::json::parse(std::ifstream(path / "categories.json"));
   sequential.erase("splits");
-  mmltk::testsupport::write_text_file(path/"categories.json",sequential.dump());
-  const auto before=DatasetCompiler::prepare(config,{"train"});
-  REQUIRE(before.splits.front().image_count==3);
-  const auto children=[&] {
+  mmltk::testsupport::write_text_file(path / "categories.json", sequential.dump());
+  const auto before = DatasetCompiler::prepare(config, {"train"});
+  REQUIRE(before.splits.front().image_count == 3);
+  const auto children = [&] {
    std::set<fs::path> result;
-   for(const auto& item:fs::directory_iterator(path)) result.insert(item.path().filename());
+   for (const auto& item : fs::directory_iterator(path)) result.insert(item.path().filename());
    return result;
   };
-  const auto original_children=children();
-  CHECK_THROWS_AS(directory::DirectoryWriter(path,catalog,{}),std::invalid_argument);
-  CHECK_THROWS_AS(directory::DirectoryWriter(path/"train"/"new-segment",catalog,{}),std::invalid_argument);
-  CHECK(children()==original_children);
-  CHECK_FALSE(fs::exists(path/"train"/"new-segment"));
-  config.output_dir=(temp.path()/"compiled-sequence").string();
-  const auto after=DatasetCompiler::prepare(config,{"train"});
-  REQUIRE(after.splits.front().image_count==before.splits.front().image_count);
-  DatasetCompiler::compile(after,0);
-  CHECK(CompiledDataset::open(fs::path(config.output_dir)/"train.bin").eligible_count()==3);
+  const auto original_children = children();
+  CHECK_THROWS_AS(directory::DirectoryWriter(path, catalog, {}), std::invalid_argument);
+  CHECK_THROWS_AS(directory::DirectoryWriter(path / "train" / "new-segment", catalog, {}), std::invalid_argument);
+  CHECK(children() == original_children);
+  CHECK_FALSE(fs::exists(path / "train" / "new-segment"));
+  config.output_dir = (temp.path() / "compiled-sequence").string();
+  const auto after = DatasetCompiler::prepare(config, {"train"});
+  REQUIRE(after.splits.front().image_count == before.splits.front().image_count);
+  DatasetCompiler::compile(after, 0);
+  CHECK(CompiledDataset::open(fs::path(config.output_dir) / "train.bin").eligible_count() == 3);
  }
  SECTION("stale metadata rejects a definite precommit ordinal") {
-  fs::rename(path/"categories.json",path/"original.json");
-  fs::copy_file(path/"original.json",path/"categories.json");
-  CHECK_THROWS_AS(writer.Write(4,8,8,rgb,{},{{"frame",8}},1,policy),directory::DirectoryOutputStale);
-  CHECK_FALSE(fs::exists(path/"train/000004.png"));
+  fs::rename(path / "categories.json", path / "original.json");
+  fs::copy_file(path / "original.json", path / "categories.json");
+  CHECK_THROWS_AS(writer.Write(4, 8, 8, rgb, {}, {{"frame", 8}}, 1, policy), directory::DirectoryOutputStale);
+  CHECK_FALSE(fs::exists(path / "train/000004.png"));
  }
  SECTION("replaced train cannot inherit a previously confirmed count") {
-  fs::rename(path/"train",temp.path()/"original-train");
-  fs::create_directory(path/"train");
-  CHECK_THROWS_AS(writer.Write(4,8,8,rgb,{},{{"frame",8}},1,policy),directory::DirectoryOutputStale);
-  CHECK(fs::is_empty(path/"train"));
-  CHECK(nlohmann::json::parse(std::ifstream(path/"categories.json"))["splits"]["train"]["total"]==3);
+  fs::rename(path / "train", temp.path() / "original-train");
+  fs::create_directory(path / "train");
+  CHECK_THROWS_AS(writer.Write(4, 8, 8, rgb, {}, {{"frame", 8}}, 1, policy), directory::DirectoryOutputStale);
+  CHECK(fs::is_empty(path / "train"));
+  CHECK(nlohmann::json::parse(std::ifstream(path / "categories.json"))["splits"]["train"]["total"] == 3);
  }
  SECTION("verification after metadata installation carries the actual uncertain range") {
-  writer.Write(5,8,8,rgb,{},{{"frame",9}},1,policy);
-  mmltk::testsupport::ScopedLstatRefusal refuse(path,2);
+  writer.Write(5, 8, 8, rgb, {}, {{"frame", 9}}, 1, policy);
+  mmltk::testsupport::ScopedLstatRefusal refuse(path, 2);
   try {
-   writer.Write(4,8,8,rgb,{},{{"frame",8}},1,policy);
+   writer.Write(4, 8, 8, rgb, {}, {{"frame", 8}}, 1, policy);
    FAIL("postcommit verification was not exercised");
-  } catch(const directory::DirectoryPublicationUncertain& e) {
-   CHECK(e.first==4);
-   CHECK(e.last==5);
+  } catch (const directory::DirectoryPublicationUncertain& e) {
+   CHECK(e.first == 4);
+   CHECK(e.last == 5);
   }
-  CHECK(nlohmann::json::parse(std::ifstream(path/"categories.json"))["splits"]["train"]["total"]==5);
-  CHECK(writer.ConfirmPublication(4,5));
-  CHECK_FALSE(writer.ConfirmPublication(4,4));
+  CHECK(nlohmann::json::parse(std::ifstream(path / "categories.json"))["splits"]["train"]["total"] == 5);
+  CHECK(writer.ConfirmPublication(4, 5));
+  CHECK_FALSE(writer.ConfirmPublication(4, 4));
   SECTION("a replacement root cannot confirm even with identical contents") {
-   fs::rename(path,temp.path()/"original-root");
-   fs::copy(temp.path()/"original-root",path,fs::copy_options::recursive);
-   CHECK_FALSE(writer.ConfirmPublication(4,5));
+   fs::rename(path, temp.path() / "original-root");
+   fs::copy(temp.path() / "original-root", path, fs::copy_options::recursive);
+   CHECK_FALSE(writer.ConfirmPublication(4, 5));
   }
   SECTION("a replacement metadata inode cannot confirm") {
-   fs::copy_file(path/"categories.json",path/"copy.json");
-   fs::rename(path/"copy.json",path/"categories.json");
-   CHECK_FALSE(writer.ConfirmPublication(4,5));
+   fs::copy_file(path / "categories.json", path / "copy.json");
+   fs::rename(path / "copy.json", path / "categories.json");
+   CHECK_FALSE(writer.ConfirmPublication(4, 5));
   }
  }
- CHECK(writer.published()==3);
+ CHECK(writer.published() == 3);
 }
-
 TEST_CASE("compiled annotations preserve continuous source meaning in both resize modes", "[backend][data][compiler]") {
  namespace resize = mmltk::backend::imaging::resample;
  const mmltk::testsupport::ScopedTempDir root("faithful-annotations");

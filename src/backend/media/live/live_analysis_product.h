@@ -14,7 +14,9 @@ namespace mmltk::backend::media::live {
 struct LiveFrameDecisions;
 struct LiveAnalyzedInput;
 class LiveDetectionCompletion;
-namespace test_support { struct LiveAnalysisFixture; }
+namespace test_support {
+struct LiveAnalysisFixture;
+}
 // Completed host projection of one region. Spans are borrowed from the owning
 // product, retain canonical joint values, and contain only the initialized prefix.
 struct LiveMaskRead {
@@ -98,6 +100,7 @@ public:
  [[nodiscard]] bool analyzed() const noexcept { return values_->analyzed(); }
  [[nodiscard]] std::span<const LiveAnalysisRegion> regions() const noexcept { return values_->regions(); }
  [[nodiscard]] std::size_t capacity_bytes() const noexcept { return values_->capacity_bytes(); }
+
 private:
  void Bind(std::shared_ptr<const LiveAnalyzedInput>);
  LiveCandidateProduct owned_;

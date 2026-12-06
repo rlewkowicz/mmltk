@@ -132,7 +132,8 @@ constexpr void visit_analysis_planes(Storage& storage, Visitor&& visitor) {
 inline bool AnalysisAnnotationStorage::valid_planes(AnalysisPlaneUse use) const noexcept {
  const bool include_reserved = use == AnalysisPlaneUse::Supplied;
  if (value_capacity > std::numeric_limits<std::uint32_t>::max() || ((value_capacity || !include_reserved) && keypoint_capacity > data::catalog::kKeypointsPerClassCapacity) ||
-     (proposals_available && (!value_capacity || !proposals_xyxy.address)) || (masks_available && (!value_capacity || !masks.address)) || (keypoints_available && (!value_capacity || !keypoint_capacity)))
+     (proposals_available && (!value_capacity || !proposals_xyxy.address)) || (masks_available && (!value_capacity || !masks.address)) ||
+     (keypoints_available && (!value_capacity || !keypoint_capacity)))
   return false;
  const bool dense = masks.element_type == AnalysisElementType::Uint8;
  const AnalysisOutputCapacity capacity{

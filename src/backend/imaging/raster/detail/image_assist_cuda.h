@@ -3,7 +3,6 @@
 #include <cstddef>
 #include <cstdint>
 #include "src/backend/imaging/raster/mask_logits.h"
-
 namespace mmltk::backend::imaging::raster::detail::assist {
 struct Image {
  const std::uint8_t* pixels;
@@ -12,16 +11,18 @@ struct Image {
 };
 struct Rect {
  unsigned x, y, width, height;
- [[nodiscard]] __host__ __device__ bool contains(unsigned px, unsigned py) const noexcept {
-  return px >= x && py >= y && px - x < width && py - y < height;
- }
+ [[nodiscard]] __host__ __device__ bool contains(unsigned px, unsigned py) const noexcept { return px >= x && py >= y && px - x < width && py - y < height; }
 };
 struct Canvas {
  unsigned width, height;
  Rect content;
 };
-struct Hsv { float hue, saturation, value; };
-struct Color { Hsv swatch, core_minus, core_plus, outer_minus, outer_plus; };
+struct Hsv {
+ float hue, saturation, value;
+};
+struct Color {
+ Hsv swatch, core_minus, core_plus, outer_minus, outer_plus;
+};
 struct Seeds {
  // Positive indices add, negative subtract. Store one plus the linear pixel index.
  const int* positions;
@@ -50,8 +51,13 @@ struct Candidate {
 // reductions. Each block reduces a disjoint stride for one candidate.
 inline constexpr int candidate_batch = 16;
 int evidence_tiles(int support);
-struct Candidates { Candidate items[candidate_batch]; };
-struct Partial { double mask_sum, box_sum; unsigned mask_count, box_count; };
+struct Candidates {
+ Candidate items[candidate_batch];
+};
+struct Partial {
+ double mask_sum, box_sum;
+ unsigned mask_count, box_count;
+};
 cudaError_t pick(Image, int x, int y, Hsv*, cudaStream_t);
 cudaError_t luminance(Image, std::uint8_t*, cudaStream_t);
 cudaError_t magnitude(int pixels, const short* horizontal, const short* vertical, float scale, float threshold, std::uint8_t*, cudaStream_t);
@@ -60,4 +66,4 @@ cudaError_t fold(int pixels, const std::uint8_t* eligible, const unsigned* label
 cudaError_t accumulate(Layer, const float* selected, bool inverted, float weight, float* sum, float* preview, std::uint8_t* selection, cudaStream_t);
 cudaError_t heatmap(int pixels, const float* field, float opacity, std::uint8_t* rgba, cudaStream_t);
 cudaError_t evidence(Image, const float* field, const Candidates&, int count, Partial*, float* result, cudaStream_t);
-} // namespace mmltk::backend::imaging::raster::detail::assist
+}  // namespace mmltk::backend::imaging::raster::detail::assist

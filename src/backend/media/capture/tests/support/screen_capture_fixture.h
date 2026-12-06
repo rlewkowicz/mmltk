@@ -40,8 +40,8 @@ struct MonitorPattern final {
   return {static_cast<std::uint8_t>(sequence), static_cast<std::uint8_t>(sequence >> 8), static_cast<std::uint8_t>(sequence >> 16)};
  }
  std::array<std::uint8_t, 3> pixel(unsigned x, unsigned y) const {
-  const auto base=tiled ? bgr(17 * (x / 32) + 5, 13 * (y / 32) + 7) : bgr(x, y);
-  return review_pattern ? review_pattern_pixel(width,height,x,y,base) : base;
+  const auto base = tiled ? bgr(17 * (x / 32) + 5, 13 * (y / 32) + 7) : bgr(x, y);
+  return review_pattern ? review_pattern_pixel(width, height, x, y, base) : base;
  }
  static std::array<std::uint8_t, 4> rgba(unsigned x, unsigned y) {
   const auto color = bgr(x, y);

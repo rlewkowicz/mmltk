@@ -144,9 +144,9 @@ int LiveCaptureFixture::Invoke(int fd, unsigned long request, void* argument) no
     for (std::uint32_t y = 0; y < height_; ++y)
      for (std::uint32_t x = 0; x < width_; ++x) {
       const auto offset = (std::size_t(y) * width_ + x) * 3;
-      std::array<std::uint8_t,3> bgr{static_cast<std::uint8_t>(((x / 16 + y / 16) % 2) ? 48 : 96),24,16};
-      if(review_pattern_) bgr=capture::test_support::review_pattern_pixel(width_,height_,x,y,bgr);
-      std::memcpy(pixels+offset,bgr.data(),bgr.size());
+      std::array<std::uint8_t, 3> bgr{static_cast<std::uint8_t>(((x / 16 + y / 16) % 2) ? 48 : 96), 24, 16};
+      if (review_pattern_) bgr = capture::test_support::review_pattern_pixel(width_, height_, x, y, bgr);
+      std::memcpy(pixels + offset, bgr.data(), bgr.size());
      }
    }
    buffer.bytesused = stride_ * (height_ + (pixel_format_ == V4L2_PIX_FMT_NV12 ? height_ / 2 : 0));

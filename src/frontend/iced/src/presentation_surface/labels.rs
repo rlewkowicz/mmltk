@@ -224,10 +224,16 @@ impl PredictionContent {
         let product = &self.frame().extent;
         let scale_x = product.width as f32 / input.width as f32;
         let scale_y = product.height as f32 / input.height as f32;
-        viewport_bounds(geometry, viewport, [
-            area.x as f32 * scale_x, area.y as f32 * scale_y,
-            area.width as f32 * scale_x, area.height as f32 * scale_y,
-        ])
+        viewport_bounds(
+            geometry,
+            viewport,
+            [
+                area.x as f32 * scale_x,
+                area.y as f32 * scale_y,
+                area.width as f32 * scale_x,
+                area.height as f32 * scale_y,
+            ],
+        )
     }
 
     fn live_caption_clip(
@@ -243,7 +249,8 @@ impl PredictionContent {
             width: bounds.width.max(glyphs.width + 6.0),
             height: bounds.height.max(glyphs.height),
             ..bounds
-        }.intersection(&clip)?;
+        }
+        .intersection(&clip)?;
         for area in &live.background {
             let excluded = self.input_region_bounds(geometry, region, area);
             if footprint.intersects(&excluded) {
@@ -407,7 +414,7 @@ pub(crate) enum Source {
 impl Source {
     fn caption_layers(&self) -> [Self; 2] {
         match self {
-            Self::LiveRegions { content, .. }=>[Self::Prediction(content.clone()),Self::Hidden],
+            Self::LiveRegions { content, .. } => [Self::Prediction(content.clone()), Self::Hidden],
             Self::Validation(content, gt, det) => [
                 if *gt && content.metadata.overlays.groundtruthlayer {
                     Self::Validation(content.clone(), true, false)
@@ -603,7 +610,11 @@ impl<Message> Widget<Message, Theme, iced::Renderer> for Labelled<'_, Message> {
         shell: &mut Shell<'_, Message>,
         viewport: &Rectangle,
     ) {
-        if let Source::LiveRegions { continue_drag: Some(compatible), .. } = &self.source {
+        if let Source::LiveRegions {
+            continue_drag: Some(compatible),
+            ..
+        } = &self.source
+        {
             let state = tree.children[0].state.downcast_mut::<WorkspaceViewport>();
             state.viewport.rebind_pointer(self.surface, *compatible);
         }
@@ -728,18 +739,58 @@ impl<Message> Labelled<'_, Message> {
             let extent = placement.logical_extent(self.surface.content_extent());
             region = [0, 0, extent.0, extent.1];
         }
-        if let Source::LiveRegions { content, rectangles, .. } = &self.source {
-            renderer.with_layer(clip,|renderer| for (rect,selected,enabled) in rectangles {
-                let bounds = content.input_region_bounds(geometry, region, rect);
-                let color=if *selected {Color::WHITE} else if *enabled {Color::from_rgb8(60,190,225)} else {Color::from_rgb8(130,130,130)};
-                renderer.fill_quad(renderer::Quad { bounds, border: iced::Border {color, width:if *selected {2.0} else {1.0}, ..Default::default()}, ..Default::default()}, Color::TRANSPARENT);
-                if *selected {
-                    let source = Rectangle { x:0.0, y:0.0, width:rect.width as f32, height:rect.height as f32 };
-                    let scale_x = bounds.width/source.width;
-                    let scale_y = bounds.height/source.height;
-                    for h in super::geometry::handle_rectangles(source) {
-                        let mark = Rectangle { x:bounds.x+h.x*scale_x,y:bounds.y+h.y*scale_y,width:h.width*scale_x,height:h.height*scale_y };
-                        renderer.fill_quad(renderer::Quad { bounds:mark, ..Default::default() }, color);
+        if let Source::LiveRegions {
+            content,
+            rectangles,
+            ..
+        } = &self.source
+        {
+            renderer.with_layer(clip, |renderer| {
+                for (rect, selected, enabled) in rectangles {
+                    let bounds = content.input_region_bounds(geometry, region, rect);
+                    let color = if *selected {
+                        Color::WHITE
+                    } else if *enabled {
+                        Color::from_rgb8(60, 190, 225)
+                    } else {
+                        Color::from_rgb8(130, 130, 130)
+                    };
+                    renderer.fill_quad(
+                        renderer::Quad {
+                            bounds,
+                            border: iced::Border {
+                                color,
+                                width: if *selected { 2.0 } else { 1.0 },
+                                ..Default::default()
+                            },
+                            ..Default::default()
+                        },
+                        Color::TRANSPARENT,
+                    );
+                    if *selected {
+                        let source = Rectangle {
+                            x: 0.0,
+                            y: 0.0,
+                            width: rect.width as f32,
+                            height: rect.height as f32,
+                        };
+                        let scale_x = bounds.width / source.width;
+                        let scale_y = bounds.height / source.height;
+                        for h in super::geometry::handle_rectangles(source) {
+                            let mark = Rectangle {
+                                x: bounds.x + h.x * scale_x,
+                                y: bounds.y + h.y * scale_y,
+                                width: h.width * scale_x,
+                                height: h.height * scale_y,
+                            };
+                            renderer.fill_quad(
+                                renderer::Quad {
+                                    bounds: mark,
+                                    ..Default::default()
+                                },
+                                color,
+                            );
+                        }
                     }
                 }
             });
@@ -757,7 +808,8 @@ impl<Message> Labelled<'_, Message> {
                     |category, bounds, _name, _color, catalog_count, overlay, cached| {
                         let rect = label_bounds(geometry, region, bounds, cached.width);
                         let Some(label_clip) = cached.cell.map_or(Some(clip), |cell| {
-                            viewport_bounds(geometry, region, cell.map(|v| v as f32)).intersection(&clip)
+                            viewport_bounds(geometry, region, cell.map(|v| v as f32))
+                                .intersection(&clip)
                         }) else {
                             return;
                         };
@@ -772,7 +824,12 @@ impl<Message> Labelled<'_, Message> {
                             // Constrain the actual paragraph draw and its background to
                             // the same footprint, including overhanging/fallback glyphs.
                             let Some(clipped) = content.live_caption_clip(
-                                live, cached.paragraph.min_bounds(), rect, label_clip, geometry, region,
+                                live,
+                                cached.paragraph.min_bounds(),
+                                rect,
+                                label_clip,
+                                geometry,
+                                region,
                             ) else {
                                 return;
                             };
@@ -841,7 +898,12 @@ mod tests {
     fn live_caption_clip_excludes_glyphs_extending_into_a_background_region() {
         use crate::view_model::test_support::{live_image, screen_editing};
         let mut metadata = live_image(&screen_editing(), 1, false);
-        metadata.background.push(crate::generated::VisualRegion { x: 30, y: 10, width: 4, height: 4 });
+        metadata.background.push(crate::generated::VisualRegion {
+            x: 30,
+            y: 10,
+            width: 4,
+            height: 4,
+        });
         let metadata = std::sync::Arc::new(metadata);
         let original = PredictionContent::from_live(metadata.clone());
         let frame = &metadata.frame;
@@ -850,24 +912,78 @@ mod tests {
         enlarged.source.kind = crate::generated::PresentationSourceKind::Upscale;
         enlarged.extent = frame.extent.checked_scale(factor).unwrap();
         enlarged.content = frame.content.checked_scale(factor).unwrap();
-        let derived = PredictionContent::from_live(metadata.clone()).with_upscale(std::sync::Arc::new(
-            crate::generated::UpscaleImageMetadata {
-                input: frame.clone(), preparedextent: frame.extent.clone(), preparedcontent: frame.content.clone(),
-                frame: enlarged, scene: crate::view_model::test_support::bootstrapped().annotation.snapshot.unwrap().ui.scene,
-            }
-        ));
-        let canvas = Rectangle { x: 0.0, y: 0.0, width: 100.0, height: 100.0 };
-        let label = Rectangle { x: 0.0, y: 4.0, width: 22.0, height: 19.0 };
+        let derived = PredictionContent::from_live(metadata.clone()).with_upscale(
+            std::sync::Arc::new(crate::generated::UpscaleImageMetadata {
+                input: frame.clone(),
+                preparedextent: frame.extent.clone(),
+                preparedcontent: frame.content.clone(),
+                frame: enlarged,
+                scene: crate::view_model::test_support::bootstrapped()
+                    .annotation
+                    .snapshot
+                    .unwrap()
+                    .ui
+                    .scene,
+            }),
+        );
+        let canvas = Rectangle {
+            x: 0.0,
+            y: 0.0,
+            width: 100.0,
+            height: 100.0,
+        };
+        let label = Rectangle {
+            x: 0.0,
+            y: 4.0,
+            width: 22.0,
+            height: 19.0,
+        };
         for (content, scale) in [(original, 1), (derived, factor)] {
             let viewport = [0, 0, 100 * scale, 100 * scale];
             let region = &metadata.background[0];
-            assert_eq!(content.input_region_bounds(canvas, viewport, region),
-                Rectangle { x: 30.0, y: 10.0, width: 4.0, height: 4.0 });
-            assert!(content.live_caption_clip(&metadata, Size::new(36.0, 19.0), label, canvas, canvas, viewport).is_none());
-            assert!(content.live_caption_clip(&metadata, Size::new(10.0, 19.0), label, canvas, canvas, viewport).is_some());
+            assert_eq!(
+                content.input_region_bounds(canvas, viewport, region),
+                Rectangle {
+                    x: 30.0,
+                    y: 10.0,
+                    width: 4.0,
+                    height: 4.0
+                }
+            );
+            assert!(
+                content
+                    .live_caption_clip(
+                        &metadata,
+                        Size::new(36.0, 19.0),
+                        label,
+                        canvas,
+                        canvas,
+                        viewport
+                    )
+                    .is_none()
+            );
+            assert!(
+                content
+                    .live_caption_clip(
+                        &metadata,
+                        Size::new(10.0, 19.0),
+                        label,
+                        canvas,
+                        canvas,
+                        viewport
+                    )
+                    .is_some()
+            );
             let cropped = [10 * scale, 5 * scale, 50 * scale, 50 * scale];
-            assert_eq!(content.input_region_bounds(canvas, cropped, region),
-                Rectangle { x: 40.0, y: 10.0, width: 8.0, height: 8.0 });
+            assert_eq!(
+                content.input_region_bounds(canvas, cropped, region),
+                Rectangle {
+                    x: 40.0,
+                    y: 10.0,
+                    width: 8.0,
+                    height: 8.0
+                }
+            );
         }
     }
 

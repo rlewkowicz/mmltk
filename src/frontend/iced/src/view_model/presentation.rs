@@ -37,7 +37,9 @@ impl<'a> LiveDraw<'a> {
         self.native().filter(|_| self.held)
     }
 
-    pub(crate) fn base_source(&self) -> (&'a VisualFrame, &'a crate::generated::VisualDocumentFacts) {
+    pub(crate) fn base_source(
+        &self,
+    ) -> (&'a VisualFrame, &'a crate::generated::VisualDocumentFacts) {
         (&self.drawable.frame, &self.drawable.document)
     }
 }
@@ -188,13 +190,24 @@ impl ApplicationModel {
             }
         };
         let (drawable, image) = self.presentation_model.drawable_live.as_ref()?;
-        if !presentation_surface::has_live_read(drawable.frame?) || !matches(image) || !matches(&input) {
+        if !presentation_surface::has_live_read(drawable.frame?)
+            || !matches(image)
+            || !matches(&input)
+        {
             return None;
         }
         let held = state.hold == crate::generated::LiveHoldPhase::Held
-            && state.heldselection != 0 && input.analyzed
-            && state.heldframe.as_ref() == Some(&input.frame) && state.frame == input.frame;
-        Some(LiveDraw { surface, product, input, drawable: image, held })
+            && state.heldselection != 0
+            && input.analyzed
+            && state.heldframe.as_ref() == Some(&input.frame)
+            && state.frame == input.frame;
+        Some(LiveDraw {
+            surface,
+            product,
+            input,
+            drawable: image,
+            held,
+        })
     }
 
     pub(crate) fn viewer_annotation_request(
@@ -219,7 +232,9 @@ impl ApplicationModel {
         selected: Option<&crate::generated::UpscaleRequest>,
     ) -> Option<(&VisualFrame, &crate::generated::VisualDocumentFacts)> {
         let kind = match self.foreground_visual() {
-            Some(PresentationSourceKind::Upscale) => selected.map(|request| request.source.source.kind),
+            Some(PresentationSourceKind::Upscale) => {
+                selected.map(|request| request.source.source.kind)
+            }
             foreground => foreground,
         };
         if kind == Some(PresentationSourceKind::Predict) {
@@ -260,15 +275,21 @@ impl ApplicationModel {
         kernel: crate::generated::UpscaleKernel,
     ) -> Option<crate::generated::UpscaleRequest> {
         let (source, document) = self.viewer_base_source()?;
-        self.upscale_available_for(Some(source)).then(|| crate::generated::UpscaleRequest {
-            source: source.clone(),
-            document: document.clone(),
-            kernel,
-        })
+        self.upscale_available_for(Some(source))
+            .then(|| crate::generated::UpscaleRequest {
+                source: source.clone(),
+                document: document.clone(),
+                kernel,
+            })
     }
 
-    pub(crate) fn select_viewer_upscale(&mut self, kernel: crate::generated::UpscaleKernel) -> bool {
-        let Some(request) = self.viewer_upscale_request(kernel) else { return false };
+    pub(crate) fn select_viewer_upscale(
+        &mut self,
+        kernel: crate::generated::UpscaleKernel,
+    ) -> bool {
+        let Some(request) = self.viewer_upscale_request(kernel) else {
+            return false;
+        };
         // This request was captured from the admitted receiver in this action.
         let completed = self.completed_upscale(&request).is_some();
         self.install_upscale_request(request, completed);
@@ -280,8 +301,16 @@ impl ApplicationModel {
         self.install_upscale_request(request, completed);
     }
 
-    fn install_upscale_request(&mut self, request: crate::generated::UpscaleRequest, completed: bool) {
-        let foreground = if completed { PresentationSourceKind::Upscale } else { request.source.source.kind };
+    fn install_upscale_request(
+        &mut self,
+        request: crate::generated::UpscaleRequest,
+        completed: bool,
+    ) {
+        let foreground = if completed {
+            PresentationSourceKind::Upscale
+        } else {
+            request.source.source.kind
+        };
         self.requested_upscale = Some(request);
         self.set_foreground_visual(Some(foreground));
     }
@@ -320,7 +349,10 @@ impl ApplicationModel {
         self.current_upscale_for(self.requested_upscale.as_ref()?)
     }
 
-    fn current_upscale_for(&self, request: &crate::generated::UpscaleRequest) -> Option<&crate::generated::UpscaleSnapshot> {
+    fn current_upscale_for(
+        &self,
+        request: &crate::generated::UpscaleRequest,
+    ) -> Option<&crate::generated::UpscaleSnapshot> {
         // A stopped Live product remains selected while its GPU publications
         // turn over. Draw custody gates new receiver actions, not the lifetime
         // of an already accepted derived result.
@@ -331,15 +363,23 @@ impl ApplicationModel {
         } else {
             self.viewer_base_for(Some(request))?
         };
-        if Self::valid_visual_source(source).is_none() || source != &request.source || document != &request.document {
+        if Self::valid_visual_source(source).is_none()
+            || source != &request.source
+            || document != &request.document
+        {
             return None;
         }
         self.completed_upscale(request)
     }
 
-    fn completed_upscale(&self, request: &crate::generated::UpscaleRequest) -> Option<&crate::generated::UpscaleSnapshot> {
+    fn completed_upscale(
+        &self,
+        request: &crate::generated::UpscaleRequest,
+    ) -> Option<&crate::generated::UpscaleSnapshot> {
         let upscale = self.upscale_snapshot.as_ref()?;
-        (upscale.ready && upscale.kernel == request.kernel && upscale.input == request.source
+        (upscale.ready
+            && upscale.kernel == request.kernel
+            && upscale.input == request.source
             && upscale.methods.iter().any(|method| {
                 method.available
                     && method.completed.as_ref() == Some(request)
@@ -607,14 +647,26 @@ mod tests {
             let derived_surface = live_upscale_surface(&model, &crop, 4);
             let enlarged = surface::metadata::product(derived_surface.frame.unwrap()).unwrap();
             assert_eq!(enlarged.source.kind, PresentationSourceKind::Upscale);
-            assert_eq!(enlarged.extent, crop.frame.extent.checked_scale(crate::generated::UpscaleImageMetadata::OUTPUT_SCALE).unwrap());
+            assert_eq!(
+                enlarged.extent,
+                crop.frame
+                    .extent
+                    .checked_scale(crate::generated::UpscaleImageMetadata::OUTPUT_SCALE)
+                    .unwrap()
+            );
             assert!(surface::accept_publication(derived_surface.frame.unwrap()));
             let derived_read = surface::test_sample_read(derived_surface.frame.unwrap());
             surface::record_workspace_draw(derived_surface, surface::Placement::Contain);
             let draw = model.live_draw().unwrap();
             assert_eq!(draw.base_source().0, &crop.frame);
             assert!(draw.native().is_none() && draw.held().is_none());
-            assert_eq!(model.viewer_annotation_request(FeatureId::Live).unwrap().source, enlarged);
+            assert_eq!(
+                model
+                    .viewer_annotation_request(FeatureId::Live)
+                    .unwrap()
+                    .source,
+                enlarged
+            );
             drop(current_read);
             assert!(model.live_draw().is_none());
             model.set_drawable_live(Some(derived_surface));
@@ -900,9 +952,7 @@ mod tests {
         live.completedframes += 1;
         live.frame = visual_frame(PresentationSourceKind::Live, 1);
         let first = model
-            .reduce_event(ApplicationEvent::LiveLiveFrameCompleted(
-                (&live).into(),
-            ))
+            .reduce_event(ApplicationEvent::LiveLiveFrameCompleted((&live).into()))
             .unwrap();
         let selection = model
             .begin_intent(ApplicationIntentEndpoint::PresentationSelect)
@@ -923,9 +973,7 @@ mod tests {
         live.completedframes += 1;
         live.frame = visual_frame(PresentationSourceKind::Live, 2);
         assert_eq!(
-            model.reduce_event(ApplicationEvent::LiveLiveFrameCompleted(
-                (&live).into(),
-            )),
+            model.reduce_event(ApplicationEvent::LiveLiveFrameCompleted((&live).into(),)),
             Some(visual_frame(PresentationSourceKind::Live, 2))
         );
     }
@@ -1297,9 +1345,8 @@ mod tests {
             live.revision += 1;
             live.completedframes += 1;
             live.frame.revision = revision;
-            let refresh = model.reduce_event(ApplicationEvent::LiveLiveFrameCompleted(
-                (&live).into(),
-            ));
+            let refresh =
+                model.reduce_event(ApplicationEvent::LiveLiveFrameCompleted((&live).into()));
             assert_eq!(refresh.is_some(), revision == 1);
             assert_eq!(
                 model.live_snapshot.as_ref().unwrap().frame.revision,

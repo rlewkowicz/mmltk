@@ -2,15 +2,19 @@ use super::*;
 
 impl App {
     pub(super) fn drain_review_preview(&mut self) {
-        if let Some(req)=self.workspace.review_editor().next_assist(&self.model) {self.submit_annotation_review(crate::view::annotation::ReviewAction::Assist(req));}
+        if let Some(req) = self.workspace.review_editor().next_assist(&self.model) {
+            self.submit_annotation_review(crate::view::annotation::ReviewAction::Assist(req));
+        }
     }
     pub(super) fn on_annotation(
         &mut self,
         outcome: crate::view::annotation::Outcome,
     ) -> Task<Message> {
         match outcome {
-            crate::view::annotation::Outcome::ReturnLive=>return self.transition_page(FeatureId::Live),
-            crate::view::annotation::Outcome::PreviewQueued=>self.drain_review_preview(),
+            crate::view::annotation::Outcome::ReturnLive => {
+                return self.transition_page(FeatureId::Live);
+            }
+            crate::view::annotation::Outcome::PreviewQueued => self.drain_review_preview(),
             crate::view::annotation::Outcome::ShortcutRequested(shortcut) => {
                 if self.status.open || self.modal_active() {
                     return Task::none();
@@ -141,52 +145,86 @@ impl App {
         Task::none()
     }
 
-    pub(super) fn submit_annotation_review(&mut self, action: crate::view::annotation::ReviewAction) -> bool {
+    pub(super) fn submit_annotation_review(
+        &mut self,
+        action: crate::view::annotation::ReviewAction,
+    ) -> bool {
         use crate::generated::*;
         use crate::view::annotation::ReviewAction;
         match action {
             ReviewAction::Refine(request) => {
                 let source = &request.source;
-                if self.model.live_snapshot.as_ref().is_none_or(|live| live.heldselection != request.hold)
-                    || self.model.live_draw().as_ref().and_then(|draw| draw.held()).is_none_or(|image| &image.frame != source)
+                if self
+                    .model
+                    .live_snapshot
+                    .as_ref()
+                    .is_none_or(|live| live.heldselection != request.hold)
+                    || self
+                        .model
+                        .live_draw()
+                        .as_ref()
+                        .and_then(|draw| draw.held())
+                        .is_none_or(|image| &image.frame != source)
                 {
-                    self.model.report_admission_error(ApplicationIntentEndpoint::AnnotationRefine,
-                        UiError::presentation("Refine requires the drawn held frame."));
+                    self.model.report_admission_error(
+                        ApplicationIntentEndpoint::AnnotationRefine,
+                        UiError::presentation("Refine requires the drawn held frame."),
+                    );
                     return false;
                 }
-                self.submit_intent(ApplicationIntentEndpoint::AnnotationRefine, move |id| encode_annotation_Refine(id, request))
+                self.submit_intent(ApplicationIntentEndpoint::AnnotationRefine, move |id| {
+                    encode_annotation_Refine(id, request)
+                })
             }
             ReviewAction::Assist(request) => {
-                use AnnotationAssistOperation::{Pick, Seed, Apply};
+                use AnnotationAssistOperation::{Apply, Pick, Seed};
                 if matches!(request.operation, Pick | Seed | Apply)
                     && (self.workspace.active() != FeatureId::Annotate
                         || !crate::presentation_surface::annotation_draw_matches(
-                            &request.drawn, (request.operation == Apply).then_some(request.target.reciperevision)))
+                            &request.drawn,
+                            (request.operation == Apply).then_some(request.target.reciperevision),
+                        ))
                 {
-                    self.model.report_admission_error(ApplicationIntentEndpoint::AnnotationAssist,
-                        UiError::presentation("Wait for the requested Annotation image and selection to be drawn."));
+                    self.model.report_admission_error(
+                        ApplicationIntentEndpoint::AnnotationAssist,
+                        UiError::presentation(
+                            "Wait for the requested Annotation image and selection to be drawn.",
+                        ),
+                    );
                     self.workspace.review_editor().assist_sent(None);
                     return false;
                 }
-                let mut correlation=0;
-                let ok=self.submit_intent(ApplicationIntentEndpoint::AnnotationAssist, |id|{correlation=id;encode_annotation_Assist(id,request)});
-                self.workspace.review_editor().assist_sent(ok.then_some(correlation));
+                let mut correlation = 0;
+                let ok = self.submit_intent(ApplicationIntentEndpoint::AnnotationAssist, |id| {
+                    correlation = id;
+                    encode_annotation_Assist(id, request)
+                });
+                self.workspace
+                    .review_editor()
+                    .assist_sent(ok.then_some(correlation));
                 ok
             }
             ReviewAction::Inspect(request) => {
                 self.model.annotation.select_candidate(request.clone());
                 let mut correlation = 0;
-                let submitted = self.submit_intent(ApplicationIntentEndpoint::AnnotationReadCandidate, |id| {
-                    correlation = id;
-                    encode_annotation_ReadCandidate(id, request.clone())
-                });
+                let submitted =
+                    self.submit_intent(ApplicationIntentEndpoint::AnnotationReadCandidate, |id| {
+                        correlation = id;
+                        encode_annotation_ReadCandidate(id, request.clone())
+                    });
                 if submitted {
                     self.model.annotation.candidate_submitted(correlation);
                 }
                 submitted
             }
-            ReviewAction::Save(target) => self.submit_intent(ApplicationIntentEndpoint::AnnotationSaveTrainingSample, move |id| encode_annotation_SaveTrainingSample(id,target)),
-            ReviewAction::Confirm(receipt) => self.submit_intent(ApplicationIntentEndpoint::AnnotationConfirmTrainingSample, move |id| encode_annotation_ConfirmTrainingSample(id,receipt)),
+            ReviewAction::Save(target) => self.submit_intent(
+                ApplicationIntentEndpoint::AnnotationSaveTrainingSample,
+                move |id| encode_annotation_SaveTrainingSample(id, target),
+            ),
+            ReviewAction::Confirm(receipt) => self.submit_intent(
+                ApplicationIntentEndpoint::AnnotationConfirmTrainingSample,
+                move |id| encode_annotation_ConfirmTrainingSample(id, receipt),
+            ),
         }
     }
 

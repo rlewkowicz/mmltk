@@ -25,8 +25,7 @@ cudaError_t copy_live_receiver_frame(const mmltk::frameworks::gpu::ImagePlaneVie
  if (clean.descriptor.kind != mmltk::frameworks::gpu::ImagePlaneKind::Clean || semantic.descriptor.kind != mmltk::frameworks::gpu::ImagePlaneKind::Semantic ||
      clean.descriptor.format != mmltk::frameworks::gpu::ImageFormat::Rgba8 || semantic.descriptor.format != mmltk::frameworks::gpu::ImageFormat::Rgba8 || source.width != clean.descriptor.width ||
      source.height != clean.descriptor.height || source.width != semantic.descriptor.width || source.height != semantic.descriptor.height || source.ready_event != lease.frame_revision().ready_event ||
-     source.clean_pitch_bytes < clean.descriptor.row_bytes() || source.semantic_pitch_bytes < semantic.descriptor.row_bytes() ||
-     !source.matches_analysis(lease.frame_revision().frame))
+     source.clean_pitch_bytes < clean.descriptor.row_bytes() || source.semantic_pitch_bytes < semantic.descriptor.row_bytes() || !source.matches_analysis(lease.frame_revision().frame))
   return cudaErrorInvalidValue;
  cudaError_t status = operations.wait(stream, source.ready_event);
  if (status == cudaSuccess) status = operations.copy(clean, source.clean, source.clean_pitch_bytes, stream);

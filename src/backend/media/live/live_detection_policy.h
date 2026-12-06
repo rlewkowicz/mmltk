@@ -10,7 +10,6 @@
 #include "src/backend/data/catalog/class_catalog.h"
 #include "src/backend/imaging/image_assist_settings.h"
 #include "src/frameworks/reflection/reflected_declarations.h"
-
 namespace mmltk::backend::media::live {
 struct LiveClassKey final {
  // Identity of the named class/joint meaning, independent of frame or model generation.
@@ -59,9 +58,9 @@ inline constexpr std::size_t kLiveRegionCapacity = 64, kLiveLayerCapacity = 16;
 inline constexpr float kDefaultLiveGain = 2;
 struct LiveDetectionPolicy final {
  MMLTK_FINITE MMLTK_MINIMUM(float, 0) MMLTK_MAXIMUM(float, 8) float gain = kDefaultLiveGain;
- MMLTK_MAX_ITEMS(data::catalog::kClassCatalogCapacity) std::vector<LiveClassOverride> classes{};
- MMLTK_MAX_ITEMS(kLiveRegionCapacity) std::vector<LivePolicyRegion> regions{};
- MMLTK_MAX_ITEMS(kLiveLayerCapacity) std::vector<LiveAssistLayer> layers{};
+ MMLTK_MAX_ITEMS(data::catalog::kClassCatalogCapacity) std::vector<LiveClassOverride> classes {};
+ MMLTK_MAX_ITEMS(kLiveRegionCapacity) std::vector<LivePolicyRegion> regions {};
+ MMLTK_MAX_ITEMS(kLiveLayerCapacity) std::vector<LiveAssistLayer> layers {};
  bool operator==(const LiveDetectionPolicy&) const = default;
 };
 // Positions refer to the expected policy revision. Moves specify the final index.
@@ -92,7 +91,9 @@ struct LiveGainEdit final {
  float gain = kDefaultLiveGain;
  bool operator==(const LiveGainEdit&) const = default;
 };
-struct LivePolicyReset final { bool operator==(const LivePolicyReset&) const = default; };
+struct LivePolicyReset final {
+ bool operator==(const LivePolicyReset&) const = default;
+};
 using LivePolicyMutation = std::variant<LiveClassEdit, LiveRegionEdit, LiveLayerEdit, LiveSeedEdit, LiveGainEdit, LivePolicyReset>;
 enum class LiveEditDelivery : std::uint8_t { Preview, Commit, Cancel, Apply };
 struct LivePolicyEdit final {

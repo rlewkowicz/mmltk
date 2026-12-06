@@ -1846,7 +1846,6 @@ TEST_CASE("Workflow precision persists explicit choices and migrates prior AMP f
   check_precision(restored, expected);
  }
 }
-
 namespace mmltk::controller {
 TEST_CASE("Live authoring bounds admit the native limits and preserve recipe ordering", "[gui][settings][live]") {
  namespace live = backend::media::live;
@@ -1861,10 +1860,9 @@ TEST_CASE("Live authoring bounds admit the native limits and preserve recipe ord
  constexpr auto gain = policy_of_member<&live::LiveDetectionPolicy::gain>();
  for (const auto bound : {gain.minimum, gain.maximum}) CHECK(contracts::apply_live_policy_edit(policy, live::LiveGainEdit{static_cast<float>(bound)}));
  CHECK_FALSE(contracts::apply_live_policy_edit(policy, live::LiveGainEdit{static_cast<float>(gain.maximum) + 1}));
-
  imaging::ImageAssistRecipe recipe;
  using Color = imaging::AnnotationColor;
- const auto check_channel = [&]<float Color::*Channel>(float maximum) {
+ const auto check_channel = [&]<float Color::* Channel>(float maximum) {
   auto& value = recipe.color.swatch.*Channel;
   for (const float bound : {0.0F, maximum}) {
    value = bound;
@@ -2074,7 +2072,7 @@ TEST_CASE("A Live edit preserves independently pending settings and refuses an i
   CHECK(settings.snapshot().settings_state.workflows.live.capture_crop.width != 781);
   CHECK(settings.live_policy_candidate().inherited_confidence == original.inherited_confidence);
   unblock();
-  CHECK(settings.CommitLivePolicy(original.version, live::LiveGainEdit{4}).policy.gain == 4);
+  CHECK(settings.CommitLivePolicy(original.version, live::LiveGainEdit{4}).policy.gain == 4.F);
   expected.gain = 4;
  }
  SECTION("an ordered edit recovers through identical resubmission") {

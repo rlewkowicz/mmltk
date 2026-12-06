@@ -5,12 +5,11 @@ namespace mmltk::backend::imaging::raster::detail {
 namespace assist {
 struct Candidate;
 struct Canvas;
-}
+}  // namespace assist
 struct MaskWord {
  unsigned offset, bits;
 };
-[[nodiscard]] cudaError_t pack_occupied_mask_words(assist::Candidate, unsigned source_width, unsigned source_height, assist::Canvas,
- unsigned* count, MaskWord*, cudaStream_t) noexcept;
+[[nodiscard]] cudaError_t pack_occupied_mask_words(assist::Candidate, unsigned source_width, unsigned source_height, assist::Canvas, unsigned* count, MaskWord*, cudaStream_t) noexcept;
 struct PackBoolMasksLaunch {
  const bool* masks = nullptr;
  std::uint8_t* packed_masks = nullptr;

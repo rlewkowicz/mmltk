@@ -4,7 +4,6 @@
 #include <cub/block/block_reduce.cuh>
 #include <algorithm>
 #include <cmath>
-
 namespace mmltk::backend::imaging::raster::detail::assist {
 namespace {
 constexpr int threads = frameworks::gpu::launch::kDefaultLinearThreads;
@@ -15,17 +14,13 @@ static_assert(seed_packet_capacity <= threads, "one thread must load each seed i
 int blocks(int n) { return frameworks::gpu::launch::linear_blocks_for(n, threads); }
 __device__ unsigned pixel_index() { return blockIdx.x * blockDim.x + threadIdx.x; }
 __device__ uchar3 rgb(Image image, unsigned x, unsigned y) {
- if (image.channels == 4) {
-  const auto p = math::load_rgba_pixel(image.pixels, image.pitch, x, y);
-  return make_uchar3(p.r, p.g, p.b);
- }
- const auto p = math::load_rgb_pixel<math::RgbByteOrder::Bgr>(image.pixels, image.pitch, x, y);
- return make_uchar3(p.r, p.g, p.b);
+ const auto* pixel = math::pitched_pixel_ptr(image.pixels, image.pitch, static_cast<int>(x), static_cast<int>(y), image.channels);
+ return image.channels == 4 ? make_uchar3(pixel[0], pixel[1], pixel[2]) : make_uchar3(pixel[2], pixel[1], pixel[0]);
 }
 __device__ Hsv hsv(uchar3 pixel) {
  const float r = pixel.x, g = pixel.y, b = pixel.z;
  const float v = fmaxf(r, fmaxf(g, b)), delta = v - fminf(r, fminf(g, b));
- if (!delta) return {0, 0, v / 255};
+ if (delta == 0.F) return {0, 0, v / 255};
  float h = v == r ? (g - b) / delta : v == g ? 2 + (b - r) / delta : 4 + (r - g) / delta;
  return {(h < 0 ? h + 6 : h) * 60, delta / v, v / 255};
 }
@@ -45,12 +40,12 @@ __device__ float color_membership(const Color& c, Hsv sample) {
   hue = axis(distance == -180.F ? 180.F : distance, c.core_minus.hue, c.core_plus.hue, c.outer_minus.hue, c.outer_plus.hue);
  }
  return fminf(hue, fminf(axis(sample.saturation - c.swatch.saturation, c.core_minus.saturation, c.core_plus.saturation, c.outer_minus.saturation, c.outer_plus.saturation),
-                         axis(sample.value - c.swatch.value, c.core_minus.value, c.core_plus.value, c.outer_minus.value, c.outer_plus.value)));
+                    axis(sample.value - c.swatch.value, c.core_minus.value, c.core_plus.value, c.outer_minus.value, c.outer_plus.value)));
 }
 __device__ float criteria(const Layer& layer, unsigned i, unsigned x, unsigned y) {
  const float color = layer.use_color ? color_membership(layer.color, hsv(rgb(layer.image, x, y))) : 1;
  if (!layer.edges) return color;
- const float edge = layer.edges[i] / 255.F;
+ const float edge = static_cast<float>(layer.edges[i]) / 255.F;
  return layer.connected ? (edge > 0 ? 0 : color) : fminf(color, edge);
 }
 __global__ void pick_kernel(Image image, int x, int y, Hsv* out) { *out = hsv(rgb(image, x, y)); }
@@ -72,7 +67,9 @@ __global__ void eligibility_kernel(Layer layer, std::uint8_t* out) {
  const unsigned x = i % layer.image.width, y = i / layer.image.width;
  out[i] = layer.domain.contains(x, y) && criteria(layer, i, x, y) > 0 ? 255 : 0;
 }
-struct SeedPacket { int positions[seed_packet_capacity]; };
+struct SeedPacket {
+ int positions[seed_packet_capacity];
+};
 __global__ void fold_kernel(int pixels, const std::uint8_t* eligible, const unsigned* labels, SeedPacket packet, int count, bool first, float* selected) {
  __shared__ unsigned clicked[seed_packet_capacity];
  __shared__ int actions[seed_packet_capacity];
@@ -92,7 +89,8 @@ __global__ void fold_kernel(int pixels, const std::uint8_t* eligible, const unsi
     break;
    }
   }
- } else member = false;
+ } else
+  member = false;
  selected[i] = member ? 1 : 0;
 }
 __global__ void accumulate_kernel(Layer layer, const float* selected, bool inverted, float weight, float* sum, float* preview, std::uint8_t* selection) {
@@ -117,9 +115,7 @@ __global__ void heatmap_kernel(int pixels, const float* field, float opacity, uc
  out[i] = e < 0 ? make_uchar4(0, 100, 255, a) : make_uchar4(255, 80, 0, a);
 }
 struct AddPartial {
- __device__ Partial operator()(Partial a, Partial b) const {
-  return {a.mask_sum + b.mask_sum, a.box_sum + b.box_sum, a.mask_count + b.mask_count, a.box_count + b.box_count};
- }
+ __device__ Partial operator()(Partial a, Partial b) const { return {a.mask_sum + b.mask_sum, a.box_sum + b.box_sum, a.mask_count + b.mask_count, a.box_count + b.box_count}; }
 };
 __device__ Partial reduce(Partial value) {
  using Reduce = cub::BlockReduce<Partial, threads>;
@@ -138,16 +134,19 @@ __global__ void partial_kernel(Image image, const float* field, const __grid_con
    p.box_sum += e;
    ++p.box_count;
   }
-  if (candidate.mask_contains(x, y)) { p.mask_sum += e; ++p.mask_count; }
+  if (candidate.mask_contains(x, y)) {
+   p.mask_sum += e;
+   ++p.mask_count;
+  }
  }
  const auto result = reduce(p);
  if (threadIdx.x == 0) partials[blockIdx.y * gridDim.x + blockIdx.x] = result;
 }
 __global__ void finish_kernel(const Partial* partials, unsigned stride, float* out) {
  const auto total = reduce(threadIdx.x < stride ? partials[blockIdx.x * stride + threadIdx.x] : Partial{});
- if (threadIdx.x == 0) out[blockIdx.x] = total.mask_count ? total.mask_sum / total.mask_count : total.box_count ? total.box_sum / total.box_count : 0;
+ if (threadIdx.x == 0) out[blockIdx.x] = static_cast<float>(total.mask_count ? total.mask_sum / total.mask_count : total.box_count ? total.box_sum / total.box_count : 0);
 }
-} // namespace
+}  // namespace
 int evidence_tiles(int support) { return std::min(max_partials, blocks(support)); }
 cudaError_t pick(Image image, int x, int y, Hsv* out, cudaStream_t stream) {
  pick_kernel<<<1, 1, 0, stream>>>(image, x, y, out);
@@ -170,7 +169,7 @@ cudaError_t fold(int n, const std::uint8_t* eligible, const unsigned* labels, Se
   SeedPacket packet{};
   const unsigned count = std::min(seed_packet_capacity, seeds.count - start);
   std::copy_n(seeds.positions + start, count, packet.positions);
-  fold_kernel<<<blocks(n), threads, 0, stream>>>(n, eligible, labels, packet, count, start == 0, out);
+  fold_kernel<<<blocks(n), threads, 0, stream>>>(n, eligible, labels, packet, static_cast<int>(count), start == 0, out);
   if (const auto status = cudaGetLastError(); status != cudaSuccess) return status;
  }
  return seeds.count ? cudaSuccess : cudaMemsetAsync(out, 0, std::size_t(n) * sizeof(float), stream);
@@ -196,4 +195,4 @@ cudaError_t evidence(Image image, const float* field, const Candidates& candidat
  finish_kernel<<<count, threads, 0, stream>>>(partials, tiles, out);
  return cudaGetLastError();
 }
-} // namespace mmltk::backend::imaging::raster::detail::assist
+}  // namespace mmltk::backend::imaging::raster::detail::assist

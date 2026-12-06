@@ -1,7 +1,7 @@
 //! Real model workflows driven through the packaged Iced interface.
 pub(super) mod keypoints;
-pub(super) mod live_screen;
 pub(super) mod live_review;
+pub(super) mod live_screen;
 mod progress;
 pub(super) mod scratch;
 use super::annotation_checks::annotation_layout_scale;
@@ -2898,7 +2898,9 @@ impl State {
         router: &crate::view::router::Router,
     ) -> Task<RootMessage> {
         if let Step::Review(stage) = step {
-            return self.review.advance(widgets, driver, stage, model, settings, active, router);
+            return self
+                .review
+                .advance(widgets, driver, stage, model, settings, active, router);
         }
         if let Step::Screen(stage) = step {
             return self

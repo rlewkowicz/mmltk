@@ -255,17 +255,31 @@ impl App {
         if context == Some(ApplicationIntentEndpoint::PresentationSelect) {
             self.settle_presentation_select(reply.correlation, decoded.is_ok());
         }
-        if context==Some(ApplicationIntentEndpoint::AnnotationAssist) {
-            let admission=match &decoded {Ok(crate::generated::ApplicationReply::AnnotationAssist(s))=>Some(s.uirevision),_=>None};
-            self.workspace.review_editor().assist_reply(reply.correlation,admission);
+        if context == Some(ApplicationIntentEndpoint::AnnotationAssist) {
+            let admission = match &decoded {
+                Ok(crate::generated::ApplicationReply::AnnotationAssist(s)) => Some(s.uirevision),
+                _ => None,
+            };
+            self.workspace
+                .review_editor()
+                .assist_reply(reply.correlation, admission);
         }
-        if context==Some(ApplicationIntentEndpoint::LiveEditPolicy){self.workspace.live_editor().policy_reply(reply.correlation,decoded.is_ok());}
+        if context == Some(ApplicationIntentEndpoint::LiveEditPolicy) {
+            self.workspace
+                .live_editor()
+                .policy_reply(reply.correlation, decoded.is_ok());
+        }
         if context == Some(ApplicationIntentEndpoint::LivePreviewAssist) {
             self.workspace.live_editor().preview_reply(decoded.is_ok());
         }
         if context == Some(ApplicationIntentEndpoint::LiveAssistClick) {
-            let admission=match &decoded {Ok(crate::generated::ApplicationReply::LiveAssistClick(s))=>Some(s.revision),_=>None};
-            self.workspace.live_editor().click_reply(reply.correlation,admission);
+            let admission = match &decoded {
+                Ok(crate::generated::ApplicationReply::LiveAssistClick(s)) => Some(s.revision),
+                _ => None,
+            };
+            self.workspace
+                .live_editor()
+                .click_reply(reply.correlation, admission);
         }
         let _ = self.model.reduce_reply(reply.correlation, decoded);
         self.workspace.live_editor().sync_policy(&self.model);
@@ -299,7 +313,9 @@ impl App {
         }) {
             self.workspace.install_authoritative_components(&self.model);
         }
-        if context==Some(ApplicationIntentEndpoint::AnnotationAssist){self.drain_review_preview();}
+        if context == Some(ApplicationIntentEndpoint::AnnotationAssist) {
+            self.drain_review_preview();
+        }
         self.settle_settings_reply(context, settings_mutation_succeeded, installed_settings);
         self.reconcile_presentation(false);
     }
@@ -327,12 +343,25 @@ impl App {
         );
         let reconcile_explore = system == crate::generated::ApplicationSystem::Explore;
         let explore_failed = Self::explore_event_failed(&event.event);
-        let live_lifecycle = matches!(&event.event, crate::generated::ApplicationEvent::LiveLiveChanged(_) | crate::generated::ApplicationEvent::LiveLiveFailed(_));
+        let live_lifecycle = matches!(
+            &event.event,
+            crate::generated::ApplicationEvent::LiveLiveChanged(_)
+                | crate::generated::ApplicationEvent::LiveLiveFailed(_)
+        );
         let _ = self.model.reduce_event(event.event);
-        if live_lifecycle { self.read_live_catalog(); }
-        if live_lifecycle || system==crate::generated::ApplicationSystem::Settings {self.workspace.live_editor().sync_policy(&self.model);self.drain_live_policy();self.drain_live_preview();}
+        if live_lifecycle {
+            self.read_live_catalog();
+        }
+        if live_lifecycle || system == crate::generated::ApplicationSystem::Settings {
+            self.workspace.live_editor().sync_policy(&self.model);
+            self.drain_live_policy();
+            self.drain_live_preview();
+        }
         self.workspace.sync_workflows(&mut self.model);
-        if install_component_snapshots && system==crate::generated::ApplicationSystem::Annotation {self.drain_review_preview();}
+        if install_component_snapshots && system == crate::generated::ApplicationSystem::Annotation
+        {
+            self.drain_review_preview();
+        }
         if install_component_snapshots {
             self.workspace.install_authoritative_components(&self.model);
         }
@@ -375,7 +404,9 @@ impl App {
         let endpoint = ApplicationIntentEndpoint::LiveReadCatalog;
         if !self.model.has_pending(endpoint)
             && let Some(page) = self.model.next_live_catalog_page()
-            && self.submit_intent(endpoint, |id| crate::generated::encode_live_ReadCatalog(id, page.clone()))
+            && self.submit_intent(endpoint, |id| {
+                crate::generated::encode_live_ReadCatalog(id, page.clone())
+            })
         {
             self.model.live_catalog_page_submitted(page);
         }

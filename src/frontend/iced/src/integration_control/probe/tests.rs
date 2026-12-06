@@ -100,8 +100,8 @@ fn validation_draw_changes_wake_the_scenario_once_with_current_receipt_custody()
             1.0,
         );
         assert!(!fixture.controller.accepts_message(&first));
-        // A screen sample must deliver its invalidation to the waiting stage
-        // even after the renderer replaces the physical receipt.
+        // Pixel samples and review input retire their owned request even after
+        // the renderer replaces its physical receipt. Scenario custody still applies.
         let Message::Scoped {
             generation,
             receipt,
@@ -110,19 +110,31 @@ fn validation_draw_changes_wake_the_scenario_once_with_current_receipt_custody()
         else {
             panic!("draw notification must retain scenario and receipt custody");
         };
-        let mut completion = Message::Scoped {
-            generation,
-            receipt,
-            message: Box::new(Message::ScreenPixels(
+        for message in [
+            Message::ScreenPixels(
                 crate::integration_control::workflows::live_screen::Check::Initial,
                 ProbeOutcome::Invalidated,
-            )),
-        };
-        assert!(fixture.controller.accepts_message(&completion));
-        if let Message::Scoped { generation, .. } = &mut completion {
-            *generation += 1;
+            ),
+            Message::ReviewPixels(
+                crate::integration_control::workflows::live_review::Pixel::Amplify,
+                ProbeOutcome::Invalidated,
+            ),
+            Message::ReviewDelivered(
+                crate::integration_control::workflows::live_review::Stage::Threshold,
+                false,
+            ),
+        ] {
+            let mut completion = Message::Scoped {
+                generation,
+                receipt: receipt.clone(),
+                message: Box::new(message),
+            };
+            assert!(fixture.controller.accepts_message(&completion));
+            if let Message::Scoped { generation, .. } = &mut completion {
+                *generation += 1;
+            }
+            assert!(!fixture.controller.accepts_message(&completion));
         }
-        assert!(!fixture.controller.accepts_message(&completion));
         let replacement = fixture.receiver.try_recv().unwrap();
         assert!(fixture.controller.accepts_message(&replacement));
         record_probe_draw(

@@ -91,7 +91,7 @@ private:
    std::mutex mutex;
    std::condition_variable_any work;
    bool dirty{}, refresh{};
-   void notify(bool redraw=false) {
+   void notify(bool redraw = false) {
     {
      std::lock_guard lock(mutex);
      dirty = true;

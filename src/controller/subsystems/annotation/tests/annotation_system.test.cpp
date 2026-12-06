@@ -83,7 +83,10 @@ TEST_CASE("Annotation imports the ordinary paired document and retains receiver 
  std::atomic_uint exact_reads{}, training_reads{};
  HeldVisualTrainingBorrower held;
  if (frame.source.kind == PresentationSourceKind::Live && GENERATE(false, true)) {
-  held = [&](const VisualFrame&) { ++training_reads; return VisualTrainingDocumentRead{}; };
+  held = [&](const VisualFrame&) {
+   ++training_reads;
+   return VisualTrainingDocumentRead{};
+  };
  }
  EventGate events;
  AnnotationSystem annotation{kDevice, TestAnnotationAlgorithm::CreateRuntime(backend), [&](const VisualFrame& requested) {
@@ -446,31 +449,35 @@ TEST_CASE("Annotation color sampling completes before following document command
  held = {};
 }
 TEST_CASE("Refused Refine preserves the active scene, frame, epoch and history") {
- auto backend=std::make_shared<FakeImageBackend>();
- OpenedExplore source{backend,{32,32}};
+ auto backend = std::make_shared<FakeImageBackend>();
+ OpenedExplore source{backend, {32, 32}};
  EventGate events;
- auto annotation=make_test_annotation(backend,source.system(),events);
- const auto frame=source.system().snapshot().frame;
- mmltk::testsupport::open_annotation(annotation,events,frame);
- mmltk::testsupport::await_annotation_render(annotation,events);
- const auto before=annotation.snapshot();
- for(const auto epoch:{before.input_document_epoch,before.input_document_epoch+1}) {
-  auto admitted=annotation.Refine({frame,epoch,1});
-  mmltk::testsupport::await_annotation_command(annotation,events,admitted.revision);
-  auto after=annotation.snapshot();
+ auto annotation = make_test_annotation(backend, source.system(), events);
+ const auto frame = source.system().snapshot().frame;
+ mmltk::testsupport::open_annotation(annotation, events, frame);
+ mmltk::testsupport::await_annotation_render(annotation, events);
+ const auto before = annotation.snapshot();
+ for (const auto epoch : {before.input_document_epoch, before.input_document_epoch + 1}) {
+  auto admitted = annotation.Refine({frame, epoch, 1});
+  mmltk::testsupport::await_annotation_command(annotation, events, admitted.revision);
+  auto after = annotation.snapshot();
   CHECK(after.ready);
-  CHECK(after.ui==before.ui);
-  CHECK(after.frame==before.frame);
-  CHECK(after.input_document_epoch==before.input_document_epoch);
+  CHECK(after.ui == before.ui);
+  CHECK(after.frame == before.frame);
+  CHECK(after.input_document_epoch == before.input_document_epoch);
   CHECK_FALSE(after.training_source);
  }
 }
 TEST_CASE("Refine preserves receiver pixels and journal through input and first-output allocation refusal") {
- auto backend=std::make_shared<FakeImageBackend>();
- MutableVisualSource live{backend,{16,16},19};
- auto meaning=std::make_shared<VisualDocument>();
- meaning->BindResource(contracts::WorkspaceResource::From("live://staged",1));
- const auto frame=[&]{auto f=live.frame();f.source.kind=PresentationSourceKind::Live;return f;};
+ auto backend = std::make_shared<FakeImageBackend>();
+ MutableVisualSource live{backend, {16, 16}, 19};
+ auto meaning = std::make_shared<VisualDocument>();
+ meaning->BindResource(contracts::WorkspaceResource::From("live://staged", 1));
+ const auto frame = [&] {
+  auto f = live.frame();
+  f.source.kind = PresentationSourceKind::Live;
+  return f;
+ };
  AnnotationRenderHold render;
  EventGate events;
  std::mutex observations;
@@ -481,91 +488,106 @@ TEST_CASE("Refine preserves receiver pixels and journal through input and first-
   read.document = meaning;
   return read;
  };
- AnnotationSystem editor{kDevice,TestAnnotationAlgorithm::CreateRuntime(backend, render.probe), borrow_exact, [&](const VisualFrame& f) {
+ AnnotationSystem editor{kDevice, TestAnnotationAlgorithm::CreateRuntime(backend, render.probe), borrow_exact, [&](const VisualFrame& f) {
   VisualTrainingDocumentRead read{borrow_exact(f)};
   if (!read.exact.valid()) return read;
-  read.materialize=[&,f](std::uint64_t hold) {
+  read.materialize = [&, f](std::uint64_t hold) {
    VisualTrainingDocument doc;
-   const auto size=f.extent;
-   doc.meaning.source={.document=meaning->facts(),.frame={2,f.revision},.model=1,.hold=hold,
-     .capture={backend::media::live::LiveSource::VideoDevice,{2,1},size,{0,0,size.width,size.height}}};
-   doc.scene={.document=meaning->facts().resource,.categories={{"object"}},.frame_width=static_cast<std::uint16_t>(size.width),
-    .frame_height=static_cast<std::uint16_t>(size.height),.frame_ready=true};
+   const auto size = f.extent;
+   doc.meaning.source = {
+    .document = meaning->facts(), .frame = {2, f.revision}, .model = 1, .hold = hold, .capture = {backend::media::live::LiveSource::VideoDevice, {2, 1}, size, {0, 0, size.width, size.height}}
+   };
+   doc.scene = {
+    .document = meaning->facts().resource,
+    .categories = {{"object"}},
+    .frame_width = static_cast<std::uint16_t>(size.width),
+    .frame_height = static_cast<std::uint16_t>(size.height),
+    .frame_ready = true
+   };
    return doc;
   };
   return read;
- },[&](AnnotationSystem::event_type event) {
-  if (auto* changed=std::get_if<AnnotationChanged>(&event); changed && changed->snapshot.input_document_epoch==2) {
+ }, [&](AnnotationSystem::event_type event) {
+  if (auto* changed = std::get_if<AnnotationChanged>(&event); changed && changed->snapshot.input_document_epoch == 2) {
    std::scoped_lock lock(observations);
-   if (!promoted) promoted=std::move(changed->snapshot);
+   if (!promoted) promoted = std::move(changed->snapshot);
   }
   events.Advance();
- },testsupport::annotation_render_evidence()};
- auto release=settle_annotation_on_exit(editor, render.hold->release);
- auto refine=[&]{auto admitted=editor.Refine({frame(),editor.snapshot().input_document_epoch,1});testsupport::await_annotation_command(editor,events,admitted.revision);};
+ }, testsupport::annotation_render_evidence()};
+ auto release = settle_annotation_on_exit(editor, render.hold->release);
+ auto refine = [&] {
+  auto admitted = editor.Refine({frame(), editor.snapshot().input_document_epoch, 1});
+  testsupport::await_annotation_command(editor, events, admitted.revision);
+ };
  refine();
  REQUIRE(editor.snapshot().ready);
- (void)testsupport::edit_annotation(editor,events,{AnnotationCategoryEdit{contracts::AnnotationText::From("kept")}});
- testsupport::await_annotation_render(editor,events);
- const auto original=editor.snapshot();
- live.Publish({32,32},68);
- backend->FailAfter(FakeImageBackend::FailurePoint::AllocatePlane,GENERATE(0,1,2));
+ (void)testsupport::edit_annotation(editor, events, {AnnotationCategoryEdit{contracts::AnnotationText::From("kept")}});
+ testsupport::await_annotation_render(editor, events);
+ const auto original = editor.snapshot();
+ live.Publish({32, 32}, 68);
+ backend->FailAfter(FakeImageBackend::FailurePoint::AllocatePlane, GENERATE(0, 1, 2));
  refine();
  REQUIRE(editor.snapshot().ready);
- CHECK(editor.snapshot().frame==original.frame);
- CHECK(editor.snapshot().ui==original.ui);
- CHECK(editor.snapshot().review_target==original.review_target);
- CHECK(*reinterpret_cast<const std::uint8_t*>(editor.BorrowFrame().plane(0).plane().data)==19);
- (void)testsupport::edit_annotation(editor,events,{AnnotationUndoEdit{}});
- testsupport::await_annotation_render(editor,events);
- CHECK(editor.snapshot().ui.scene.categories.size()==1);
- (void)testsupport::edit_annotation(editor,events,{AnnotationRedoEdit{}});
- testsupport::await_annotation_render(editor,events);
- CHECK(editor.snapshot().ui.scene.categories==original.ui.scene.categories);
- auto old_pixels=editor.BorrowFrame();
- const auto prior=editor.snapshot();
+ CHECK(editor.snapshot().frame == original.frame);
+ CHECK(editor.snapshot().ui == original.ui);
+ CHECK(editor.snapshot().review_target == original.review_target);
+ CHECK(*reinterpret_cast<const std::uint8_t*>(editor.BorrowFrame().plane(0).plane().data) == 19);
+ (void)testsupport::edit_annotation(editor, events, {AnnotationUndoEdit{}});
+ testsupport::await_annotation_render(editor, events);
+ CHECK(editor.snapshot().ui.scene.categories.size() == 1);
+ (void)testsupport::edit_annotation(editor, events, {AnnotationRedoEdit{}});
+ testsupport::await_annotation_render(editor, events);
+ CHECK(editor.snapshot().ui.scene.categories == original.ui.scene.categories);
+ auto old_pixels = editor.BorrowFrame();
+ const auto prior = editor.snapshot();
  enum class Promotion { Immediate, QueuedEdit, Stop };
- const auto promotion=GENERATE(Promotion::Immediate, Promotion::QueuedEdit, Promotion::Stop);
- std::uint64_t admitted_revision=0;
- if (promotion==Promotion::Immediate) {
+ const auto promotion = GENERATE(Promotion::Immediate, Promotion::QueuedEdit, Promotion::Stop);
+ std::uint64_t admitted_revision = 0;
+ if (promotion == Promotion::Immediate) {
   refine();
  } else {
-  { std::scoped_lock lock(render.probe->mutex); render.probe->hold=render.hold; }
-  const auto command=editor.Refine({frame(),prior.input_document_epoch,1});
-  REQUIRE(render.entered.wait_for(2s)==std::future_status::ready);
-  CHECK(editor.snapshot().ui==prior.ui);
-  if (promotion==Promotion::QueuedEdit)
-   admitted_revision=editor.Edit({AnnotationCategoryEdit{contracts::AnnotationText::From("queued")}}).revision;
+  {
+   std::scoped_lock lock(render.probe->mutex);
+   render.probe->hold = render.hold;
+  }
+  const auto command = editor.Refine({frame(), prior.input_document_epoch, 1});
+  REQUIRE(render.entered.wait_for(2s) == std::future_status::ready);
+  CHECK(editor.snapshot().ui == prior.ui);
+  if (promotion == Promotion::QueuedEdit)
+   admitted_revision = editor.Edit({AnnotationCategoryEdit{contracts::AnnotationText::From("queued")}}).revision;
   else
    REQUIRE(editor.Stop().cancellation_requested);
   render.hold->release.set_value();
-  testsupport::await_annotation_command(editor,events,command.revision);
-  if (promotion==Promotion::Stop) {
-   CHECK(editor.snapshot().input_document_epoch==prior.input_document_epoch);
-   CHECK(editor.snapshot().frame==prior.frame);
-   CHECK(editor.snapshot().ui==prior.ui);
+  testsupport::await_annotation_command(editor, events, command.revision);
+  if (promotion == Promotion::Stop) {
+   CHECK(editor.snapshot().input_document_epoch == prior.input_document_epoch);
+   CHECK(editor.snapshot().frame == prior.frame);
+   CHECK(editor.snapshot().ui == prior.ui);
    refine();
   }
  }
  REQUIRE(editor.snapshot().ready);
- REQUIRE(editor.snapshot().input_document_epoch==original.input_document_epoch+1);
- CHECK(editor.snapshot().frame.extent==VisualExtent{32,32});
- REQUIRE(events.Wait([&]{std::scoped_lock lock(observations);return promoted.has_value();}));
+ REQUIRE(editor.snapshot().input_document_epoch == original.input_document_epoch + 1);
+ CHECK(editor.snapshot().frame.extent == VisualExtent{32, 32});
+ REQUIRE(events.Wait([&] {
+  std::scoped_lock lock(observations);
+  return promoted.has_value();
+ }));
  {
   std::scoped_lock lock(observations);
-  CHECK(promoted->busy==(promotion==Promotion::QueuedEdit));
+  CHECK(promoted->busy == (promotion == Promotion::QueuedEdit));
   CHECK_FALSE(promoted->cancellation_requested);
-  REQUIRE(promoted->ui.scene.categories.size()==1);
-  CHECK(promoted->ui.scene.categories.front().value=="object");
-  CHECK(promoted->ui.document_revision==promoted->review_target.revision);
-  CHECK(promoted->frame.clean_revision==promoted->frame.revision);
-  CHECK(promoted->revision>admitted_revision);
+  REQUIRE(promoted->ui.scene.categories.size() == 1);
+  CHECK(promoted->ui.scene.categories.front().value == "object");
+  CHECK(promoted->ui.document_revision == promoted->review_target.revision);
+  CHECK(promoted->frame.clean_revision == promoted->frame.revision);
+  CHECK(promoted->revision > admitted_revision);
  }
- if (promotion==Promotion::QueuedEdit) CHECK(editor.snapshot().ui.scene.categories.size()==2);
- CHECK(*reinterpret_cast<const std::uint8_t*>(old_pixels.plane(0).plane().data)==19);
- CHECK(*reinterpret_cast<const std::uint8_t*>(editor.BorrowFrame().plane(0).plane().data)==68);
- (void)testsupport::edit_annotation(editor,events,{AnnotationCategoryEdit{contracts::AnnotationText::From("new")}});
- testsupport::await_annotation_render(editor,events);
+ if (promotion == Promotion::QueuedEdit) CHECK(editor.snapshot().ui.scene.categories.size() == 2);
+ CHECK(*reinterpret_cast<const std::uint8_t*>(old_pixels.plane(0).plane().data) == 19);
+ CHECK(*reinterpret_cast<const std::uint8_t*>(editor.BorrowFrame().plane(0).plane().data) == 68);
+ (void)testsupport::edit_annotation(editor, events, {AnnotationCategoryEdit{contracts::AnnotationText::From("new")}});
+ testsupport::await_annotation_render(editor, events);
 }
 }  // namespace
 }  // namespace mmltk::controller

@@ -22,7 +22,7 @@ void retain_preview(LiveAssistPlane& plane, const DeviceFrameView& source, float
  const raster::MaskRgbaWork mask{
   .overlay = {plane.rgba, pitch, static_cast<int>(source.width), static_cast<int>(source.height)},
   .mask = result.selection,
-  .color = {255, 255, 255, static_cast<std::uint8_t>(std::lround(opacity*255))},
+  .color = {255, 255, 255, static_cast<std::uint8_t>(std::lround(opacity * 255))},
   .stream = {stream}
  };
  gpu::ensure_cuda_ok(static_cast<cudaError_t>(raster::raster_mask_rgba(mask)), "retain Live selection preview");
@@ -47,7 +47,10 @@ PreviewGroup resolve_preview(const LiveAssistPreview& preview, const LiveCompile
   const auto& layers = policy.Policy().layers;
   for (std::size_t i = 0; i < layers.size(); ++i) {
    if (!(group.bits & (1U << i))) continue;
-   if (layers[i].id == preview.layer) { group.show.layer = index; break; }
+   if (layers[i].id == preview.layer) {
+    group.show.layer = index;
+    break;
+   }
    ++index;
   }
   if (!group.show.layer) throw std::invalid_argument("Requested Live preview layer is unavailable");
@@ -60,9 +63,9 @@ bool try_assist(const std::unique_ptr<raster::ImageAssistWorkspace>& workspace, 
  try {
   operation();
   return true;
- } catch (const gpu::ImageStreamExecutionFailure&) { throw; }
- catch (const gpu::CudaContextFailure&) { throw; }
- catch (const gpu::CudaError& error) {
+ } catch (const gpu::ImageStreamExecutionFailure&) { throw; } catch (const gpu::CudaContextFailure&) {
+  throw;
+ } catch (const gpu::CudaError& error) {
   if (error.shared_failure()) throw;
   if (refusal.empty()) refusal = error.what();
  } catch (const std::exception& error) {
@@ -71,7 +74,7 @@ bool try_assist(const std::unique_ptr<raster::ImageAssistWorkspace>& workspace, 
  if (workspace) workspace->Wait();
  return false;
 }
-}
+}  // namespace
 std::shared_ptr<LiveAssistPlane> LiveDecisionWorker::ReservePreview(std::size_t bytes) {
  auto next = std::ranges::find_if(previews_, [](const auto& slot) { return slot.use_count() == 1; });
  if (next == previews_.end()) {
@@ -95,23 +98,21 @@ void LiveDecisionWorker::Evaluate(LiveAnalyzedInput& input, std::shared_ptr<cons
  const auto& source = *input.source();
  const auto& geometry = source.capture;
  const auto binding = spatial_binding(geometry);
- auto compiled=input.origin()->policies->Resolve(policy,catalog,binding);
- auto decision = std::make_shared<LiveFrameDecisions>(LiveFrameDecisions{source.frame,input.generation(),compiled,input.completion->candidates()});
- decision->request=std::move(policy);
+ auto compiled = input.origin()->policies->Resolve(policy, catalog, binding);
+ auto decision = std::make_shared<LiveFrameDecisions>(LiveFrameDecisions{source.frame, input.generation(), compiled, input.completion->candidates()});
+ decision->request = std::move(policy);
  decision->view = request;
  std::size_t candidate_count{};
  for (const auto& region : regions) candidate_count += region.count;
  decision->candidates.reserve(candidate_count);
  input.preview.reset();
  for (const auto& region : regions) {
-  const auto region_id = static_cast<std::uint32_t>(&region-regions.data());
-  for (std::size_t i=0;i<region.count;++i)
-   decision->candidates.push_back({.region=region_id,.candidate=static_cast<std::uint32_t>(i)});
+  const auto region_id = static_cast<std::uint32_t>(&region - regions.data());
+  for (std::size_t i = 0; i < region.count; ++i) decision->candidates.push_back({.region = region_id, .candidate = static_cast<std::uint32_t>(i)});
  }
  std::string preview_failure;
  std::optional<PreviewGroup> preview_group;
- if (preview.view != LiveAssistView::Off)
-  try_assist(workspace_, preview_failure, [&] { preview_group = resolve_preview(preview, *compiled); });
+ if (preview.view != LiveAssistView::Off) try_assist(workspace_, preview_failure, [&] { preview_group = resolve_preview(preview, *compiled); });
  grouped_.clear();
  std::optional<raster::AssistFrame> frame;
  try_assist(workspace_, decision->assist_failure, [&] {
@@ -120,17 +121,19 @@ void LiveDecisionWorker::Evaluate(LiveAnalyzedInput& input, std::shared_ptr<cons
    const auto& d = decision->candidates[ordinal];
    const auto bits = compiled->Class(regions[d.region].class_references[d.candidate]).layers;
    if (!bits) continue;
-   if (grouped_.empty()) grouped_.reserve(candidate_count);
-   else if (grouped_.back().layers > bits) ordered = false;
+   if (grouped_.empty())
+    grouped_.reserve(candidate_count);
+   else if (grouped_.back().layers > bits)
+    ordered = false;
    grouped_.push_back({ordinal, bits});
   }
   if (!ordered) std::ranges::sort(grouped_, {}, &GroupedCandidate::layers);
   if (!grouped_.empty() || preview_group) {
-   if (!workspace_) workspace_ = std::make_unique<raster::ImageAssistWorkspace>(gpu::DeviceContext(device_,gpu::cuda_image_copy_backend(),gpu::DeviceContextMode::PrimaryInterop,-1,execution_),128U << 20);
+   if (!workspace_)
+    workspace_ = std::make_unique<raster::ImageAssistWorkspace>(gpu::DeviceContext(device_, gpu::cuda_image_copy_backend(), gpu::DeviceContextMode::PrimaryInterop, -1, execution_), 128U << 20);
    frame = workspace_->Bind(input.completion->image());
   }
  });
-
  if (frame) {
   const auto evaluate_group = [&](std::uint16_t bits, std::span<const GroupedCandidate> group) {
    if (stop.stop_requested()) return;
@@ -140,7 +143,10 @@ void LiveDecisionWorker::Evaluate(LiveAnalyzedInput& input, std::shared_ptr<cons
     if (!(bits & (1U << n))) continue;
     const auto& layer = compiled->Policy().layers[n];
     auto domain = layer.domain;
-    if (domain) { domain->x -= binding.sampled.x; domain->y -= binding.sampled.y; }
+    if (domain) {
+     domain->x -= binding.sampled.x;
+     domain->y -= binding.sampled.y;
+    }
     storage[layer_count++] = {&layer.recipe, domain, layer.polarity == imaging::AssistPolarity::Suppress ? -layer.strength : layer.strength, layer.inverted};
    }
    const auto layers = std::span{storage}.first(layer_count);
@@ -153,11 +159,10 @@ void LiveDecisionWorker::Evaluate(LiveAnalyzedInput& input, std::shared_ptr<cons
      const auto& d = decision->candidates[member.ordinal];
      instances_.push_back(regions[d.region].Instance(d.candidate));
     }
-   })) return;
-
+   }))
+    return;
    const auto submit = [&](raster::AssistPreview show, raster::AssistLease custody, const raster::ImageAssistWorkspace::Consumer& consume = {}) {
-    if (!workspace_->Evaluate(*frame, layers, instances_, evidence_, show, {std::move(custody)}, consume, stop))
-     throw std::invalid_argument("Live assist cancelled");
+    if (!workspace_->Evaluate(*frame, layers, instances_, evidence_, show, {std::move(custody)}, consume, stop)) throw std::invalid_argument("Live assist cancelled");
    };
    bool delivered = false;
    if (displaying) {
@@ -171,9 +176,7 @@ void LiveDecisionWorker::Evaluate(LiveAnalyzedInput& input, std::shared_ptr<cons
      input.preview = std::move(plane);
     });
    }
-   if (!delivered && !group.empty() && !stop.stop_requested())
-    delivered = try_assist(workspace_, decision->assist_failure, [&] { submit({}, raster::AssistLease::Allocation(input.annotations())); });
-
+   if (!delivered && !group.empty() && !stop.stop_requested()) delivered = try_assist(workspace_, decision->assist_failure, [&] { submit({}, raster::AssistLease::Allocation(input.annotations())); });
    if (delivered) {
     for (std::size_t n = 0; n < group.size(); ++n) {
      auto& d = decision->candidates[group[n].ordinal];
@@ -199,14 +202,18 @@ void LiveDecisionWorker::Evaluate(LiveAnalyzedInput& input, std::shared_ptr<cons
   decision->assist_failure = "Live assist cancelled";
  }
  for (auto& d : decision->candidates) {
-  const auto r = d.region, i=d.candidate;
+  const auto r = d.region, i = d.candidate;
   const auto& region = regions[r];
   auto box = (region.proposals_xyxy.empty() ? region.boxes_xyxy : region.proposals_xyxy)[i];
-  for (auto n : {0,2}) { box[n]+=geometry.sampled.x+region.source_region.x; box[n+1]+=geometry.sampled.y+region.source_region.y; }
-  d = compiled->Decide(region.class_references[i],box,region.confidences[i],d.evidence_available && !cancelled ? std::optional{d.evidence} : std::nullopt);
-  d.region=r; d.candidate=i;
+  for (auto n : {0, 2}) {
+   box[n] += static_cast<float>(geometry.sampled.x + region.source_region.x);
+   box[n + 1] += static_cast<float>(geometry.sampled.y + region.source_region.y);
+  }
+  d = compiled->Decide(region.class_references[i], box, region.confidences[i], d.evidence_available && !cancelled ? std::optional{d.evidence} : std::nullopt);
+  d.region = r;
+  d.candidate = i;
  }
- decision->preview_applied=static_cast<bool>(input.preview);
- input.decisions=std::move(decision);
+ decision->preview_applied = static_cast<bool>(input.preview);
+ input.decisions = std::move(decision);
 }
 }  // namespace mmltk::backend::media::live

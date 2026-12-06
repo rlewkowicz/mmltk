@@ -10,13 +10,14 @@
 #include <string>
 #include <string_view>
 #include <stdexcept>
-
-namespace mmltk::backend::ml::runtime { struct AnalysisCatalog; }
+namespace mmltk::backend::ml::runtime {
+struct AnalysisCatalog;
+}
 namespace mmltk::backend::media::live {
 class LiveDetectionCompletion;
 struct LiveFrameDecisions;
 struct LiveSampleDestination final {
- std::string directory,bin;
+ std::string directory{}, bin{};
  LiveSaveSize size{};
  imaging::VisualExtent extent{};
  imaging::resample::ImageResizeMode resize{};
@@ -30,10 +31,10 @@ public:
 // calls WaitForCredit. Capture producers and UI workers never wait on writer storage.
 class LiveSampleCollector final {
 public:
- using Changed=std::function<void(LiveCollectionState)>;
- explicit LiveSampleCollector(Changed={});
+ using Changed = std::function<void(LiveCollectionState)>;
+ explicit LiveSampleCollector(Changed = {});
  ~LiveSampleCollector();
- void Configure(std::optional<LiveSampleDestination>,std::string error={},std::function<void()> revalidate={});
+ void Configure(std::optional<LiveSampleDestination>, std::string error = {}, std::function<void()> revalidate = {});
  void PrepareStart();
  void ResolveDestination();
  void Reject(std::string_view reason);
@@ -43,13 +44,13 @@ public:
  void Shutdown() noexcept;
  [[nodiscard]] bool active() const;
  [[nodiscard]] bool WaitForCredit(std::stop_token);
-
  void Complete(const std::shared_ptr<const LiveDetectionCompletion>&);
- [[nodiscard]] LiveSampleIdentity Keep(std::shared_ptr<const LiveDetectionCompletion>,std::shared_ptr<const LiveFrameDecisions>);
+ [[nodiscard]] LiveSampleIdentity Keep(std::shared_ptr<const LiveDetectionCompletion>, std::shared_ptr<const LiveFrameDecisions>);
  [[nodiscard]] std::optional<LiveSampleIdentity> Find(const std::shared_ptr<const LiveDetectionCompletion>&) const;
  [[nodiscard]] LiveCollectionState state() const;
+
 private:
  class Impl;
  std::unique_ptr<Impl> impl_;
 };
-}
+}  // namespace mmltk::backend::media::live

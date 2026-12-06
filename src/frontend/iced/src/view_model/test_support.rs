@@ -25,16 +25,37 @@ pub(crate) fn bootstrapped() -> ApplicationModel {
     model
 }
 
-pub(crate) fn annotation_candidate(epoch: u64, meaning: u64, index: u32) -> crate::generated::AnnotationCandidateResult {
-    use crate::generated::{AnnotationCandidateRequest, AnnotationCandidateResult, LiveDecision, LiveTrainingCandidateFacts};
+pub(crate) fn annotation_candidate(
+    epoch: u64,
+    meaning: u64,
+    index: u32,
+) -> crate::generated::AnnotationCandidateResult {
+    use crate::generated::{
+        AnnotationCandidateRequest, AnnotationCandidateResult, LiveDecision,
+        LiveTrainingCandidateFacts,
+    };
     AnnotationCandidateResult {
-        request: AnnotationCandidateRequest { epoch, meaning, index },
+        request: AnnotationCandidateRequest {
+            epoch,
+            meaning,
+            index,
+        },
         candidate: LiveTrainingCandidateFacts {
             decision: LiveDecision {
-                region: 0, candidate: index, classreference: 1,
-                raw: 0.25, evidence: 0.0, adjusted: 0.25, threshold: 0.5,
-                allowed: true, background: false, overlap: false,
-                display: false, training: false, collect: false, evidenceavailable: false,
+                region: 0,
+                candidate: index,
+                classreference: 1,
+                raw: 0.25,
+                evidence: 0.0,
+                adjusted: 0.25,
+                threshold: 0.5,
+                allowed: true,
+                background: false,
+                overlap: false,
+                display: false,
+                training: false,
+                collect: false,
+                evidenceavailable: false,
             },
             regionxywh: [0, 0, 16, 8],
             proposalxyxy: [Some(1.0), Some(1.0), Some(3.0), Some(3.0)],
@@ -610,7 +631,10 @@ pub(crate) fn live_image(
         document: state.document.clone(),
         analyzed: false,
         modelgeneration: 0,
-        captureframe: crate::generated::LiveFrameId { session: 0, sequence: 0 },
+        captureframe: crate::generated::LiveFrameId {
+            session: 0,
+            sequence: 0,
+        },
         decisions: Vec::new(),
         decisionrevision: 0,
         previewapplied: false,
@@ -639,20 +663,35 @@ pub(crate) fn live_surface(
 }
 
 pub(crate) fn live_upscale_surface(
-    model: &ApplicationModel, image: &crate::generated::LiveImageMetadata, transfer: u64,
+    model: &ApplicationModel,
+    image: &crate::generated::LiveImageMetadata,
+    transfer: u64,
 ) -> crate::presentation_surface::Surface {
     use crate::generated::{ApplicationSystem, UpscaleImageMetadata};
     use crate::presentation_surface::metadata::encode_product;
     let mut frame = image.frame.clone();
     frame.source.kind = PresentationSourceKind::Upscale;
-    frame.extent = frame.extent.checked_scale(UpscaleImageMetadata::OUTPUT_SCALE).unwrap();
-    frame.content = frame.content.checked_scale(UpscaleImageMetadata::OUTPUT_SCALE).unwrap();
+    frame.extent = frame
+        .extent
+        .checked_scale(UpscaleImageMetadata::OUTPUT_SCALE)
+        .unwrap();
+    frame.content = frame
+        .content
+        .checked_scale(UpscaleImageMetadata::OUTPUT_SCALE)
+        .unwrap();
     let derived = UpscaleImageMetadata {
-        frame: frame.clone(), input: image.frame.clone(), preparedextent: image.frame.extent.clone(),
-        preparedcontent: image.frame.content.clone(), scene: model.annotation.snapshot.as_ref().unwrap().ui.scene.clone(),
+        frame: frame.clone(),
+        input: image.frame.clone(),
+        preparedextent: image.frame.extent.clone(),
+        preparedcontent: image.frame.content.clone(),
+        scene: model.annotation.snapshot.as_ref().unwrap().ui.scene.clone(),
     };
-    product_surface(&frame, encode_product(ApplicationSystem::Upscale, derived),
-        Some(encode_product(ApplicationSystem::Live, image.clone())), transfer)
+    product_surface(
+        &frame,
+        encode_product(ApplicationSystem::Upscale, derived),
+        Some(encode_product(ApplicationSystem::Live, image.clone())),
+        transfer,
+    )
 }
 
 pub(crate) fn draw_live_image(

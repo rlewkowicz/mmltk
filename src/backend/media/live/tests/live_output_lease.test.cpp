@@ -148,20 +148,18 @@ std::atomic<mmltk::testsupport::TestGate*> registering_transfer{};
 namespace {
 std::atomic<mmltk::testsupport::TestGate*> sample_copy_gate{};
 }
-extern "C" cudaError_t __real_cudaMemcpyAsync(void*,const void*,std::size_t,cudaMemcpyKind,cudaStream_t);
-extern "C" cudaError_t __wrap_cudaMemcpyAsync(void* destination,const void* source,std::size_t bytes,cudaMemcpyKind kind,cudaStream_t stream) {
- if(kind==cudaMemcpyDeviceToHost && sample_copy_gate.load()) {
+extern "C" cudaError_t __real_cudaMemcpyAsync(void*, const void*, std::size_t, cudaMemcpyKind, cudaStream_t);
+extern "C" cudaError_t __wrap_cudaMemcpyAsync(void* destination, const void* source, std::size_t bytes, cudaMemcpyKind kind, cudaStream_t stream) {
+ if (kind == cudaMemcpyDeviceToHost && sample_copy_gate.load()) {
   char thread_name[16]{};
-  if(pthread_getname_np(pthread_self(),thread_name,sizeof(thread_name))==0 && std::string_view(thread_name).starts_with("live-sample")) {
-   if(auto* gate=sample_copy_gate.exchange(nullptr)) {
-    const auto status=__real_cudaLaunchHostFunc(stream,[](void* context){
-     static_cast<mmltk::testsupport::TestGate*>(context)->receipt().ArriveAndWait();
-    },gate);
-    if(status!=cudaSuccess) return status;
+  if (pthread_getname_np(pthread_self(), thread_name, sizeof(thread_name)) == 0 && std::string_view(thread_name).starts_with("live-sample")) {
+   if (auto* gate = sample_copy_gate.exchange(nullptr)) {
+    const auto status = __real_cudaLaunchHostFunc(stream, [](void* context) { static_cast<mmltk::testsupport::TestGate*>(context)->receipt().ArriveAndWait(); }, gate);
+    if (status != cudaSuccess) return status;
    }
   }
  }
- return __real_cudaMemcpyAsync(destination,source,bytes,kind,stream);
+ return __real_cudaMemcpyAsync(destination, source, bytes, kind, stream);
 }
 extern "C" cudaError_t __real_cudaMallocPitch(void**, std::size_t*, std::size_t, std::size_t);
 extern "C" cudaError_t __wrap_cudaMallocPitch(void** address, std::size_t* pitch, std::size_t width, std::size_t height) {
@@ -526,8 +524,10 @@ struct CameraDataPlaneFixture final {
  LiveDataPlaneConfig config;
  LiveMediaDataPlane plane;
  explicit CameraDataPlaneFixture(const char* name, std::uint64_t frame_limit = 0, LiveDetectionCallback observe = {})
-     : directory(name), camera(directory.path() / "capture.fifo", frame_limit), config(owner.Configuration(&camera)),
-       plane([&] { config.detection_completed=std::move(observe); return config; }()) {}
+     : directory(name), camera(directory.path() / "capture.fifo", frame_limit), config(owner.Configuration(&camera)), plane([&] {
+        config.detection_completed = std::move(observe);
+        return config;
+       }()) {}
 };
 class PlaneTestProvider final : public mmltk::backend::ml::runtime::AnalysisProvider {
  using Runtime = mmltk::backend::ml::runtime::AnalysisRequest;
@@ -540,7 +540,7 @@ class PlaneTestProvider final : public mmltk::backend::ml::runtime::AnalysisProv
  std::function<void(LiveFrameId)> submitted_;
  std::function<void(ml::runtime::AnalysisAnnotationStorage&)> allocation_;
  const std::array<float, 4> box_{4, 4, 26, 26};
- std::vector<std::array<float,4>> boxes_, proposals_;
+ std::vector<std::array<float, 4>> boxes_, proposals_;
  const std::array<std::uint8_t, 3> color_{255, 0, 0};
  std::vector<std::int32_t> categories_;
  const float confidence_ = .9F;
@@ -548,7 +548,8 @@ class PlaneTestProvider final : public mmltk::backend::ml::runtime::AnalysisProv
 
 public:
  PlaneTestProvider(std::uintptr_t stream, bool empty, std::atomic_uint* calls = nullptr, bool fail_release = false, std::function<void(LiveFrameId)> submitted = {},
-  std::function<void(ml::runtime::AnalysisAnnotationStorage&)> allocation = {}, int category = 0, std::vector<std::string> names = {"object"}, std::vector<std::int32_t> categories = {},std::vector<std::array<float,4>> boxes = {}, std::vector<std::array<float,4>> proposals = {})
+  std::function<void(ml::runtime::AnalysisAnnotationStorage&)> allocation = {}, int category = 0, std::vector<std::string> names = {"object"}, std::vector<std::int32_t> categories = {},
+  std::vector<std::array<float, 4>> boxes = {}, std::vector<std::array<float, 4>> proposals = {})
      : stream_(reinterpret_cast<cudaStream_t>(stream)),
        empty_(empty),
        fail_release_(fail_release),
@@ -564,14 +565,16 @@ public:
    std::iota(categories_.begin(), categories_.end(), category);
   }
   for (const auto* coordinates : {&boxes_, &proposals_})
-   if (!coordinates->empty() && coordinates->size()!=categories_.size()) throw std::invalid_argument("fixture boxes and classes differ");
+   if (!coordinates->empty() && coordinates->size() != categories_.size()) throw std::invalid_argument("fixture boxes and classes differ");
   if (cudaEventCreateWithFlags(&event_, cudaEventDisableTiming) != cudaSuccess) throw std::runtime_error("fixture event");
  }
  ~PlaneTestProvider() override {
   if (event_) static_cast<void>(cudaEventDestroy(event_));
  }
  ml::runtime::AnalysisCatalog catalog() const noexcept override { return {catalog_, data::catalog::ClassReferenceDomain::Foreground, static_cast<std::uint32_t>(catalog_->size())}; }
- ml::runtime::AnalysisOutputCapacity capacity(ml::runtime::AnalysisRegion region) const noexcept override { return {.candidates = static_cast<std::uint32_t>(categories_.size()), .mask_width = region.width, .mask_height = region.height}; }
+ ml::runtime::AnalysisOutputCapacity capacity(ml::runtime::AnalysisRegion region) const noexcept override {
+  return {.candidates = static_cast<std::uint32_t>(categories_.size()), .mask_width = region.width, .mask_height = region.height};
+ }
  ProviderWorkResult DoAnalyze(const Runtime& request) noexcept override {
   using namespace mmltk::backend::ml::runtime;
   if (calls_) ++*calls_;
@@ -582,9 +585,9 @@ public:
     if (status == cudaSuccess) status = cudaMemcpyAsync(reinterpret_cast<void*>(destination), source, bytes, cudaMemcpyHostToDevice, stream_);
    };
    for (std::size_t i = 0; i < categories_.size(); ++i) {
-    const auto& box=boxes_.empty()?box_:boxes_[i];
+    const auto& box = boxes_.empty() ? box_ : boxes_[i];
     copy(output.boxes_xyxy.address + i * sizeof(box), box.data(), sizeof(box));
-    const auto& proposal=proposals_.empty()?box:proposals_[i];
+    const auto& proposal = proposals_.empty() ? box : proposals_[i];
     if (output.proposals_xyxy.address) copy(output.proposals_xyxy.address + i * sizeof(proposal), proposal.data(), sizeof(proposal));
     copy(output.colors_rgb.address + i * sizeof(color_), color_.data(), sizeof(color_));
     copy(output.confidences.address + i * sizeof(confidence_), &confidence_, sizeof(confidence_));
@@ -612,7 +615,7 @@ public:
  ml::runtime::RuntimeStatus RetireIssuedWork(const ProviderWorkResult&) noexcept override { return settlement_status(cudaStreamSynchronize(stream_)); }
  ml::runtime::RuntimeStatus DoShutdown() noexcept override { return cudaSuccess; }
 };
-DeviceFrameLease single_pixel_input(std::shared_ptr<testsupport::ScopedTestStream> producer = {}, std::uint64_t sequence = 1,std::optional<std::array<std::uint8_t,3>> bgr={}) {
+DeviceFrameLease single_pixel_input(std::shared_ptr<testsupport::ScopedTestStream> producer = {}, std::uint64_t sequence = 1, std::optional<std::array<std::uint8_t, 3>> bgr = {}) {
  struct Source {
   std::shared_ptr<std::array<std::uint8_t, 3>> pixels = testsupport::allocate_cuda_test_object<std::array<std::uint8_t, 3>>();
   std::shared_ptr<testsupport::ScopedTestStream> producer;
@@ -628,14 +631,14 @@ DeviceFrameLease single_pixel_input(std::shared_ptr<testsupport::ScopedTestStrea
  view.frame = {1, sequence};
  view.produced_ns = common::system::steady_clock_now_ns();
  view.capture_identity = {1, 1};
- view.capture.identity = {1,1};
- view.capture.sampled = {0,0,1,1};
- view.capture.source_extent = {1,1};
+ view.capture.identity = {1, 1};
+ view.capture.sampled = {0, 0, 1, 1};
+ view.capture.source_extent = {1, 1};
  view.width = view.height = view.region.width = view.region.height = 1;
  view.pitch_bytes = 3;
  view.pixels = reinterpret_cast<CUdeviceptr>(source->pixels.get());
- if(bgr) for(std::size_t channel=0;channel<3;++channel)
-  REQUIRE(cudaMemsetAsync(reinterpret_cast<void*>(view.pixels+channel),(*bgr)[channel],1,view.stream)==cudaSuccess);
+ if (bgr)
+  for (std::size_t channel = 0; channel < 3; ++channel) REQUIRE(cudaMemsetAsync(reinterpret_cast<void*>(view.pixels + channel), (*bgr)[channel], 1, view.stream) == cudaSuccess);
  REQUIRE(cudaEventCreateWithFlags(&view.ready, cudaEventDisableTiming) == cudaSuccess);
  REQUIRE(cudaEventRecord(view.ready, view.stream) == cudaSuccess);
  return DeviceFrameLease{std::move(source), &view};
@@ -769,14 +772,14 @@ TEST_CASE("Live telemetry averages the last fifteen frames and separates consume
  CHECK(metrics.snapshot().capture_fps == 1000.0);
  metrics.reset();
  CHECK(metrics.snapshot() == LivePerformance{});
- metrics.inferred(1,5);
- CHECK(metrics.snapshot().inference_samples==1);
- CHECK(metrics.snapshot().total_samples==0);
- metrics.inferred(7,10);
- metrics.detected(6,12);
- CHECK(metrics.snapshot().inference_samples==2);
- CHECK(metrics.snapshot().total_samples==1);
- CHECK(metrics.snapshot().detection_fps==0);
+ metrics.inferred(1, 5);
+ CHECK(metrics.snapshot().inference_samples == 1);
+ CHECK(metrics.snapshot().total_samples == 0);
+ metrics.inferred(7, 10);
+ metrics.detected(6, 12);
+ CHECK(metrics.snapshot().inference_samples == 2);
+ CHECK(metrics.snapshot().total_samples == 1);
+ CHECK(metrics.snapshot().detection_fps == 0);
  metrics.reset();
  // An overlapping pipeline can finish one frame every 8 ms with 16 ms latency.
  // The fifteen-completion window must exclude the earlier, faster cadence.
@@ -1029,10 +1032,10 @@ TEST_CASE("Camera crop edits preserve pinned capture and exact GPU pixels", "[li
 TEST_CASE("Live decides against full proposals, class meaning and signed evidence", "[live][policy]") {
  using data::catalog::ClassCatalog;
  using data::catalog::ClassReferenceDomain;
- auto classes = std::make_shared<const ClassCatalog>(std::vector<std::string>{"one","two"});
+ auto classes = std::make_shared<const ClassCatalog>(std::vector<std::string>{"one", "two"});
  const auto key = LiveCompiledPolicy::Key(*classes, 0);
- const LiveSpatialBinding binding{LiveSource::Screen, {1,2}, {96,64}, {10,10,50,30}};
- LiveFrameGeometry capture{LiveSource::Screen, {1,2}, {96,64}, {10,10,50,30}};
+ const LiveSpatialBinding binding{LiveSource::Screen, {1, 2}, {96, 64}, {10, 10, 50, 30}};
+ LiveFrameGeometry capture{LiveSource::Screen, {1, 2}, {96, 64}, {10, 10, 50, 30}};
  CHECK(spatial_binding(capture) == binding);
  capture.preview = true;
  CHECK(spatial_binding(capture) == binding);
@@ -1043,74 +1046,74 @@ TEST_CASE("Live decides against full proposals, class meaning and signed evidenc
  CHECK_FALSE(binding.matches(spatial_binding(capture)));
  auto policy = std::make_shared<LivePolicyRead>();
  policy->inherited_confidence = .25F;
- policy->policy.classes.push_back({key,.5F});
+ policy->policy.classes.push_back({key, .5F});
  policy->policy.regions = {
-  {{1},LiveRuleKind::Allowed,true,key,binding,{10,10,20,30}},
-  {{2},LiveRuleKind::Allowed,true,key,binding,{30,10,20,30}},
-  {{3},LiveRuleKind::Background,true,{},binding,{35,15,10,10}},
+  {{1}, LiveRuleKind::Allowed, true, key, binding, {10, 10, 20, 30}},
+  {{2}, LiveRuleKind::Allowed, true, key, binding, {30, 10, 20, 30}},
+  {{3}, LiveRuleKind::Background, true, {}, binding, {35, 15, 10, 10}},
  };
- LiveAssistLayer layer{.id={1},.target=key};
+ LiveAssistLayer layer{.id = {1}, .target = key};
  layer.recipe.color.enabled = true;
  policy->policy.layers.push_back(layer);
- const LiveCompiledPolicy compiled(1,policy,{classes,ClassReferenceDomain::Foreground,2},binding);
+ const LiveCompiledPolicy compiled(1, policy, {classes, ClassReferenceDomain::Foreground, 2}, binding);
  LivePolicyCompiler compiler;
- const auto original=compiler.Resolve(policy,compiled.catalog,binding);
- auto receipt=std::make_shared<LivePolicyRead>(*policy);
+ const auto original = compiler.Resolve(policy, compiled.catalog, binding);
+ auto receipt = std::make_shared<LivePolicyRead>(*policy);
  ++receipt->edit_revision;
- auto same_catalog=compiled.catalog;
- same_catalog.catalog=std::make_shared<ClassCatalog>(classes->record());
- CHECK(compiler.Resolve(receipt,same_catalog,binding)==original);
- auto threshold=std::make_shared<LivePolicyRead>(*receipt);
- threshold->inherited_confidence=.75F;
- const auto changed=compiler.Resolve(threshold,same_catalog,binding);
- CHECK(changed->revision!=original->revision);
- CHECK(compiler.Resolve(policy,compiled.catalog,binding)==original);
- const std::array<float,4> inside{11,11,25,20};
- const auto zero = compiled.Decide(0,inside,.5F,0);
+ auto same_catalog = compiled.catalog;
+ same_catalog.catalog = std::make_shared<ClassCatalog>(classes->record());
+ CHECK(compiler.Resolve(receipt, same_catalog, binding) == original);
+ auto threshold = std::make_shared<LivePolicyRead>(*receipt);
+ threshold->inherited_confidence = .75F;
+ const auto changed = compiler.Resolve(threshold, same_catalog, binding);
+ CHECK(changed->revision != original->revision);
+ CHECK(compiler.Resolve(policy, compiled.catalog, binding) == original);
+ const std::array<float, 4> inside{11, 11, 25, 20};
+ const auto zero = compiled.Decide(0, inside, .5F, 0);
  REQUIRE(zero.display);
  CHECK(zero.evidence_available);
  for (const auto unavailable : {std::numeric_limits<float>::infinity(), std::numeric_limits<float>::quiet_NaN()}) {
   auto fallback = zero;
   fallback.evidence_available = false;
-  CHECK(compiled.Decide(0,inside,.5F,unavailable) == fallback);
+  CHECK(compiled.Decide(0, inside, .5F, unavailable) == fallback);
  }
- CHECK(compiled.Decide(0,inside,.5F,1).evidence_available);
- CHECK(compiled.Decide(0,inside,.5F,-1).adjusted < .5F);
- CHECK(compiled.Decide(0,inside,.5F,1).adjusted > .5F);
- CHECK(compiled.Decide(0,inside,0,1).adjusted == 0);
- CHECK(compiled.Decide(0,inside,1,-1).adjusted == 1);
- CHECK(compiled.Decide(1,inside,.25F,1).adjusted == .25F);
- CHECK_FALSE(compiled.Decide(0,{9.75F,12,25,18},1,0).display);
- const auto spanning = compiled.Decide(0,{25,12,38,18},1,0);
+ CHECK(compiled.Decide(0, inside, .5F, 1).evidence_available);
+ CHECK(compiled.Decide(0, inside, .5F, -1).adjusted < .5F);
+ CHECK(compiled.Decide(0, inside, .5F, 1).adjusted > .5F);
+ CHECK(compiled.Decide(0, inside, 0, 1).adjusted == 0.F);
+ CHECK(compiled.Decide(0, inside, 1, -1).adjusted == 1.F);
+ CHECK(compiled.Decide(1, inside, .25F, 1).adjusted == .25F);
+ CHECK_FALSE(compiled.Decide(0, {9.75F, 12, 25, 18}, 1, 0).display);
+ const auto spanning = compiled.Decide(0, {25, 12, 38, 18}, 1, 0);
  CHECK_FALSE(spanning.display);
  CHECK(spanning.training);
  CHECK(spanning.overlap);
  CHECK_FALSE(spanning.collect);
- const auto negative = compiled.Decide(0,{35,15,43,20},.5F,-1);
+ const auto negative = compiled.Decide(0, {35, 15, 43, 20}, .5F, -1);
  CHECK_FALSE(negative.display);
  CHECK_FALSE(negative.training);
  CHECK(negative.collect);
  CHECK(negative.raw == .5F);
- CHECK_FALSE(compiled.Decide(0,{15,12,15,18},1,0).training);
+ CHECK_FALSE(compiled.Decide(0, {15, 12, 15, 18}, 1, 0).training);
  REQUIRE(compiled.Clip().size() == 1);
- CHECK(compiled.Clip().front() == imaging::VisualRegion{25,5,10,10});
- auto reordered = std::make_shared<const ClassCatalog>(std::vector<std::string>{"two","one"});
- const LiveCompiledPolicy rebound(2,policy,{reordered,ClassReferenceDomain::Foreground,2},binding);
+ CHECK(compiled.Clip().front() == imaging::VisualRegion{25, 5, 10, 10});
+ auto reordered = std::make_shared<const ClassCatalog>(std::vector<std::string>{"two", "one"});
+ const LiveCompiledPolicy rebound(2, policy, {reordered, ClassReferenceDomain::Foreground, 2}, binding);
  CHECK(rebound.Class(1).threshold == .5F);
  CHECK(rebound.Class(0).threshold == .25F);
- const LiveCompiledPolicy unresolved(3,policy,{{},ClassReferenceDomain::RawOutputSlot,2},binding);
+ const LiveCompiledPolicy unresolved(3, policy, {{}, ClassReferenceDomain::RawOutputSlot, 2}, binding);
  CHECK(unresolved.Class(0).allowed.empty());
  CHECK(unresolved.Class(0).threshold == .25F);
- CHECK(unresolved.Decide(0,inside,.25F,1).class_reference == 0);
+ CHECK(unresolved.Decide(0, inside, .25F, 1).class_reference == 0);
  const auto zero_gain = std::make_shared<LivePolicyRead>(*policy);
  zero_gain->policy.gain = 0;
- CHECK(LiveCompiledPolicy(4,zero_gain,compiled.catalog,binding).Decide(0,inside,.25F,1).adjusted == .25F);
+ CHECK(LiveCompiledPolicy(4, zero_gain, compiled.catalog, binding).Decide(0, inside, .25F, 1).adjusted == .25F);
 }
 TEST_CASE("Capture advances through provider preparation, slow submission, and replacement", "[live][cuda][planes]") {
  if (!testsupport::checked_cuda_device_count()) SKIP("CUDA unavailable");
  std::atomic_uint observed{}, assisted{};
  std::atomic<std::shared_ptr<const LiveDetectionCompletion>> completed;
- CameraDataPlaneFixture fixture("live-async-provider",0,[&](auto frame) {
+ CameraDataPlaneFixture fixture("live-async-provider", 0, [&](auto frame) {
   ++observed;
   const auto& initial = frame->initial();
   if (initial && initial->assist_failure.empty() && !initial->candidates.empty() && initial->candidates[0].evidence > 0) ++assisted;
@@ -1120,11 +1123,11 @@ TEST_CASE("Capture advances through provider preparation, slow submission, and r
  testsupport::TestNotification changed;
  plane.set_revision_listener({&changed, &testsupport::TestNotification::Notify});
  testsupport::TestGate preparing("prepare Live model"), submitting("analyze first input"), second("analyze newest input"), third("retain the second result");
- auto assisting=std::make_shared<LivePolicyRead>();
- LiveAssistLayer all{.id={1}};
- all.recipe.color.enabled=true;
- all.recipe.color.core_plus=all.recipe.color.outer_plus={360,1,1};
- all.recipe.color.core_minus=all.recipe.color.outer_minus={360,1,1};
+ auto assisting = std::make_shared<LivePolicyRead>();
+ LiveAssistLayer all{.id = {1}};
+ all.recipe.color.enabled = true;
+ all.recipe.color.core_plus = all.recipe.color.outer_plus = {360, 1, 1};
+ all.recipe.color.core_minus = all.recipe.color.outer_minus = {360, 1, 1};
  assisting->policy.layers.push_back(all);
  plane.configure_policy(assisting);
  std::atomic_uint calls{}, installations{};
@@ -1183,16 +1186,16 @@ TEST_CASE("Capture advances through provider preparation, slow submission, and r
  REQUIRE(third.WaitEntered(std::chrono::seconds(10)));
  auto analyzed = await_output([&](auto& revision, const auto& analysis) { return revision.frame.sequence == next.load() && analysis.analyzed() && analysis.frame() == revision.frame; });
  REQUIRE(analyzed.view().analysis->regions().front().count == 1);
- const auto automatic=completed.load();
- REQUIRE(automatic==analyzed.view().analysis->completion());
- REQUIRE(automatic->frame()==analyzed.frame_revision().frame);
- CHECK(automatic->catalog()==plane.model_state().catalog);
- CHECK(automatic->generation()==analyzed.view().model_generation);
- CHECK(automatic->capture()==analyzed.view().capture);
- REQUIRE(automatic->candidates()->regions().front().boxes_xyxy.data()==analyzed.view().analysis->regions().front().boxes_xyxy.data());
+ const auto automatic = completed.load();
+ REQUIRE(automatic == analyzed.view().analysis->completion());
+ REQUIRE(automatic->frame() == analyzed.frame_revision().frame);
+ CHECK(automatic->catalog() == plane.model_state().catalog);
+ CHECK(automatic->generation() == analyzed.view().model_generation);
+ CHECK(automatic->capture() == analyzed.view().capture);
+ REQUIRE(automatic->candidates()->regions().front().boxes_xyxy.data() == analyzed.view().analysis->regions().front().boxes_xyxy.data());
  LiveAnalysisProduct retained;
  retained.CopyFrom(*analyzed.view().analysis);
- CHECK(automatic->candidates()->regions().front().boxes_xyxy.data()!=retained.regions().front().boxes_xyxy.data());
+ CHECK(automatic->candidates()->regions().front().boxes_xyxy.data() != retained.regions().front().boxes_xyxy.data());
  const auto original = analyzed.frame_revision();
  const auto generation = analyzed.view().model_generation;
  REQUIRE(generation != 0);
@@ -1205,8 +1208,8 @@ TEST_CASE("Capture advances through provider preparation, slow submission, and r
  CHECK(metrics.inference_samples > 0);
  CHECK(metrics.total_samples > 0);
  CHECK(metrics.total_ms > metrics.inference_ms);
- CHECK(assisted==2);
- CHECK(observed==2);
+ CHECK(assisted == 2);
+ CHECK(observed == 2);
  CHECK(retained.decisions()->candidates.front().adjusted > .9F);
  CHECK(metrics.model_dropped > 0);
  std::move(analyzed).Complete();
@@ -1224,19 +1227,19 @@ TEST_CASE("Capture advances through provider preparation, slow submission, and r
  CHECK(decisions.candidates.front().raw == .9F);
  CHECK(decisions.candidates.front().adjusted == .9F);
  CHECK(plane.model_state().performance.total_samples == metrics.total_samples);
- CHECK(observed==2);
+ CHECK(observed == 2);
  LiveAnalysisProduct at_hold;
  at_hold.CopyFrom(*recomposed.view().analysis);
- REQUIRE(at_hold.completion()==automatic);
- CHECK(at_hold.decisions()!=automatic->initial());
- const auto prior_revision=recomposed.frame_revision().revision;
+ REQUIRE(at_hold.completion() == automatic);
+ CHECK(at_hold.decisions() != automatic->initial());
+ const auto prior_revision = recomposed.frame_revision().revision;
  std::move(recomposed).Complete();
  plane.refresh_output();
- auto stationary=await_output([&](auto& revision,const auto& analysis) {return revision.revision>prior_revision && revision.frame==original.frame && analysis.analyzed();});
- CHECK(stationary.view().model_generation==generation);
- CHECK(stationary.view().analysis->decisions()->policy->revision!=retained.decisions()->policy->revision);
- CHECK(plane.model_state().performance.total_samples==metrics.total_samples);
- CHECK(observed==2);
+ auto stationary = await_output([&](auto& revision, const auto& analysis) { return revision.revision > prior_revision && revision.frame == original.frame && analysis.analyzed(); });
+ CHECK(stationary.view().model_generation == generation);
+ CHECK(stationary.view().analysis->decisions()->policy->revision != retained.decisions()->policy->revision);
+ CHECK(plane.model_state().performance.total_samples == metrics.total_samples);
+ CHECK(observed == 2);
  std::move(stationary).Complete();
  const auto await_raw_output = [&] { return await_output([&](auto& revision, const auto& analysis) { return revision.frame.sequence >= next.load() && !analysis.analyzed(); }); };
  plane.configure_model(false, display);
@@ -1263,28 +1266,28 @@ TEST_CASE("Capture advances through provider preparation, slow submission, and r
  REQUIRE(region.masks.Read(0, scratch).contains(8, 8, 32, 32));
  LiveHeldRenderer renderer;
  LiveAnalysisProduct held_read;
- auto selected=renderer.Render(at_hold,held_read,assisting,{1,{LiveAssistView::Combined}}, {}, {});
+ auto selected = renderer.Render(at_hold, held_read, assisting, {1, {LiveAssistView::Combined}}, {}, {});
  REQUIRE(selected.valid());
- CHECK(selected.plane(0).plane().descriptor.width==32);
- CHECK(selected.plane(1).plane().descriptor.height==32);
- REQUIRE(held_read.completion()==automatic);
- CHECK(held_read.decisions()!=at_hold.decisions());
- CHECK(held_read.regions().front().confidences.data()==automatic->candidates()->regions().front().confidences.data());
- CHECK(held_read.decisions()->candidates.front().region==automatic->initial()->candidates.front().region);
- CHECK(held_read.decisions()->candidates.front().candidate==at_hold.decisions()->candidates.front().candidate);
- auto bgr=automatic->image();
- const auto clean=selected.plane(0).plane();
- std::array<std::uint8_t,3> original_pixel{};
- std::array<std::uint8_t,4> displayed_pixel{};
+ CHECK(selected.plane(0).plane().descriptor.width == 32);
+ CHECK(selected.plane(1).plane().descriptor.height == 32);
+ REQUIRE(held_read.completion() == automatic);
+ CHECK(held_read.decisions() != at_hold.decisions());
+ CHECK(held_read.regions().front().confidences.data() == automatic->candidates()->regions().front().confidences.data());
+ CHECK(held_read.decisions()->candidates.front().region == automatic->initial()->candidates.front().region);
+ CHECK(held_read.decisions()->candidates.front().candidate == at_hold.decisions()->candidates.front().candidate);
+ auto bgr = automatic->image();
+ const auto clean = selected.plane(0).plane();
+ std::array<std::uint8_t, 3> original_pixel{};
+ std::array<std::uint8_t, 4> displayed_pixel{};
  REQUIRE(bgr.custody);
- CHECK(bgr.device==selected.plane(0).device());
- REQUIRE(cudaEventSynchronize(reinterpret_cast<cudaEvent_t>(bgr.ready_event))==cudaSuccess);
- REQUIRE(cudaMemcpy(original_pixel.data(),bgr.pixels,3,cudaMemcpyDeviceToHost)==cudaSuccess);
- REQUIRE(cudaMemcpy(displayed_pixel.data(),reinterpret_cast<const void*>(clean.data),4,cudaMemcpyDeviceToHost)==cudaSuccess);
- CHECK(displayed_pixel==std::array<std::uint8_t,4>{original_pixel[2],original_pixel[1],original_pixel[0],255});
- CHECK(held_read.decisions()->view.revision==1);
- CHECK(held_read.decisions()->candidates.front().evidence>0);
- CHECK(held_read.decisions()->policy->catalog==retained.decisions()->policy->catalog);
+ CHECK(bgr.device == selected.plane(0).device());
+ REQUIRE(cudaEventSynchronize(reinterpret_cast<cudaEvent_t>(bgr.ready_event)) == cudaSuccess);
+ REQUIRE(cudaMemcpy(original_pixel.data(), bgr.pixels, 3, cudaMemcpyDeviceToHost) == cudaSuccess);
+ REQUIRE(cudaMemcpy(displayed_pixel.data(), reinterpret_cast<const void*>(clean.data), 4, cudaMemcpyDeviceToHost) == cudaSuccess);
+ CHECK(displayed_pixel == std::array<std::uint8_t, 4>{original_pixel[2], original_pixel[1], original_pixel[0], 255});
+ CHECK(held_read.decisions()->view.revision == 1);
+ CHECK(held_read.decisions()->candidates.front().evidence > 0.F);
+ CHECK(held_read.decisions()->policy->catalog == retained.decisions()->policy->catalog);
  CHECK(retained.frame().sequence == next.load());
 }
 TEST_CASE("A retained Live frame keeps class evidence through preview and recipe refusals", "[live][cuda][policy]") {
@@ -1294,9 +1297,10 @@ TEST_CASE("A retained Live frame keeps class evidence through preview and recipe
  testsupport::TestNotification changed;
  plane.set_revision_listener({&changed, &testsupport::TestNotification::Notify});
  const std::vector<std::int32_t> categories{0, 1, 2, 0, 1};
- REQUIRE(plane.start([categories](auto stream, std::stop_token) {
-  return std::make_shared<PlaneTestProvider>(stream.native_handle, false, nullptr, false, std::function<void(LiveFrameId)>{},
-   std::function<void(ml::runtime::AnalysisAnnotationStorage&)>{}, 0, std::vector<std::string>{"amplified", "suppressed", "raw"}, categories);
+ REQUIRE(plane
+   .start([categories](auto stream, std::stop_token) {
+  return std::make_shared<PlaneTestProvider>(stream.native_handle, false, nullptr, false, std::function<void(LiveFrameId)>{}, std::function<void(ml::runtime::AnalysisAnnotationStorage&)>{}, 0,
+   std::vector<std::string>{"amplified", "suppressed", "raw"}, categories);
  }).running());
  const testsupport::ScopedTestCleanup stop([&] { static_cast<void>(plane.stop()); });
  REQUIRE(plane.edit(CancelLiveCrop{}));
@@ -1311,7 +1315,6 @@ TEST_CASE("A retained Live frame keeps class evidence through preview and recipe
   return bool(selected.decisions());
  }, std::chrono::seconds(15)));
  REQUIRE(plane.stop().ok());
-
  const auto completion = selected.completion();
  REQUIRE(completion);
  const auto initial = completion->initial();
@@ -1322,7 +1325,7 @@ TEST_CASE("A retained Live frame keeps class evidence through preview and recipe
  auto policy = std::make_shared<LivePolicyRead>();
  const auto first = LiveCompiledPolicy::Key(*completion->catalog().catalog, 0);
  const auto second = LiveCompiledPolicy::Key(*completion->catalog().catalog, 1);
- LiveAssistLayer layer{.id={1}, .target=first};
+ LiveAssistLayer layer{.id = {1}, .target = first};
  layer.recipe.color.enabled = true;
  layer.recipe.color.core_minus = layer.recipe.color.outer_minus = {360, 1, 1};
  layer.recipe.color.core_plus = layer.recipe.color.outer_plus = {360, 1, 1};
@@ -1333,7 +1336,6 @@ TEST_CASE("A retained Live frame keeps class evidence through preview and recipe
  policy->policy.layers.push_back(layer);
  policy->policy.classes = {{first, .95F}, {second, .8F}};
  policy->policy.regions.push_back({{1}, LiveRuleKind::Background, true, second, binding, geometry.sampled});
-
  LiveHeldRenderer renderer;
  LiveAnalysisProduct current;
  std::uint64_t revision{};
@@ -1350,17 +1352,17 @@ TEST_CASE("A retained Live frame keeps class evidence through preview and recipe
  REQUIRE(off->assist_failure.empty());
  CHECK_FALSE(off->preview_applied);
  const auto& baseline = off->candidates;
- CHECK(baseline[0].evidence > 0);
+ CHECK(baseline[0].evidence > 0.F);
  CHECK(baseline[0].adjusted > baseline[0].raw);
  CHECK(baseline[0].training);
  CHECK(baseline[0].display);
- CHECK(baseline[1].evidence < 0);
+ CHECK(baseline[1].evidence < 0.F);
  CHECK(baseline[1].adjusted < baseline[1].threshold);
  CHECK(baseline[1].background);
  CHECK(baseline[1].collect);
  CHECK_FALSE(baseline[1].training);
  CHECK(baseline[2].raw == baseline[2].adjusted);
- CHECK(baseline[2].evidence == 0);
+ CHECK(baseline[2].evidence == 0.F);
  CHECK(baseline[2].display);
  for (std::size_t i = 0; i < baseline.size(); ++i) {
   CHECK(baseline[i].region == initial->candidates[i].region);
@@ -1369,13 +1371,11 @@ TEST_CASE("A retained Live frame keeps class evidence through preview and recipe
   CHECK(baseline[i].class_reference == categories[i]);
   CHECK(baseline[i].evidence_available);
  }
-
  for (std::size_t i = 3; i < categories.size(); ++i) {
   auto repeated = baseline[categories[i]];
-  repeated.candidate = i;
+  repeated.candidate = static_cast<std::uint32_t>(i);
   CHECK(baseline[i] == repeated);
  }
-
  const LiveAssistPreview show{LiveAssistView::Layer, first, {1}};
  const auto refused_preview = [&](LiveAssistPreview preview, std::string_view reason) {
   const auto rejected = render(policy, preview, current);
@@ -1397,7 +1397,6 @@ TEST_CASE("A retained Live frame keeps class evidence through preview and recipe
  pins.front().Reset();
  REQUIRE(render(policy, show, current)->preview_applied);
  current.Reset();
-
  for (std::size_t failed = 0; failed < 2; ++failed) {
   auto invalid = std::make_shared<LivePolicyRead>(*policy);
   invalid->policy.layers[failed].recipe.color.swatch.saturation = 2;
@@ -1433,7 +1432,7 @@ TEST_CASE("Model warm-up follows the installed provider across stationary input,
  std::array<std::atomic_uint, 9> observations{};
  std::array<std::atomic_bool, 9> refused{};
  config.detection_completed = [&](auto result) {
-  refused.at(result->frame().sequence)=!result->initial() && !result->candidates() && !result->refusal().empty() && bool(result->image().custody);
+  refused.at(result->frame().sequence) = !result->initial() && !result->candidates() && !result->refusal().empty() && bool(result->image().custody);
   ++observations.at(result->frame().sequence);
   testsupport::TestNotification::Notify(&changed);
  };
@@ -1447,7 +1446,7 @@ TEST_CASE("Model warm-up follows the installed provider across stationary input,
   replacing.Release();
   warmed.Release();
   analyzer.stop();
-  refuse_allocation=RefuseAllocation::None;
+  refuse_allocation = RefuseAllocation::None;
  });
  const auto wait_result = [&](std::uint64_t sequence) {
   REQUIRE(changed.Wait([&] {
@@ -1459,77 +1458,80 @@ TEST_CASE("Model warm-up follows the installed provider across stationary input,
  analyzer.replace([&](auto executor, std::stop_token) {
   ++installations;
   return std::make_shared<PlaneTestProvider>(executor.native_handle, false, nullptr, false, [&](LiveFrameId id) {
-   if (id.sequence == 1 || id.sequence == 3) refuse_allocation=RefuseAllocation::PortableHost;
+   if (id.sequence == 1 || id.sequence == 3) refuse_allocation = RefuseAllocation::PortableHost;
    if (id.sequence == 6) working.receipt().ArriveAndWait();
    if (id.sequence == 7) newer.receipt().ArriveAndWait();
   });
  }, release);
- analyzer.offer(single_pixel_input(stream,1));
- REQUIRE(changed.Wait([&]{return observations[1].load()==1;},std::chrono::seconds(10)));
+ analyzer.offer(single_pixel_input(stream, 1));
+ REQUIRE(changed.Wait([&] { return observations[1].load() == 1; }, std::chrono::seconds(10)));
  CHECK(refused[1]);
- CHECK(metrics.snapshot().inference_samples==1);
- CHECK(metrics.snapshot().total_samples==0);
+ CHECK(metrics.snapshot().inference_samples == 1);
+ CHECK(metrics.snapshot().total_samples == 0);
  analyzer.offer(single_pixel_input(stream, 2));
  wait_result(2);
- const auto healthy=metrics.snapshot();
+ const auto healthy = metrics.snapshot();
  CHECK(analyzer.state().error.empty());
- CHECK(healthy.inference_samples==2);
- CHECK(healthy.total_samples==1);
- CHECK(healthy.detection_fps==0);
- const auto initial=analyzer.latest_completed().decisions->policy;
- auto receipt=std::make_shared<LivePolicyRead>();
+ CHECK(healthy.inference_samples == 2);
+ CHECK(healthy.total_samples == 1);
+ CHECK(healthy.detection_fps == 0);
+ const auto initial = analyzer.latest_completed().decisions->policy;
+ auto receipt = std::make_shared<LivePolicyRead>();
  ++receipt->edit_revision;
  analyzer.configure_policy(receipt);
- REQUIRE(changed.Wait([&]{auto d=analyzer.latest_completed().decisions;return d && d->request==receipt;},std::chrono::seconds(10)));
- CHECK(analyzer.latest_completed().decisions->policy==initial);
- CHECK(metrics.snapshot()==healthy);
- CHECK(observations[2]==1);
+ REQUIRE(changed.Wait([&] {
+  auto d = analyzer.latest_completed().decisions;
+  return d && d->request == receipt;
+ }, std::chrono::seconds(10)));
+ CHECK(analyzer.latest_completed().decisions->policy == initial);
+ CHECK(metrics.snapshot() == healthy);
+ CHECK(observations[2] == 1);
  {
   auto first = analyzer.latest_completed().completion;
-  REQUIRE(first && first->initial());
+  REQUIRE((first && first->initial()));
   const std::weak_ptr<const LiveDetectionCompletion> first_completion = first;
   const std::weak_ptr<const LiveCandidateProduct> previous = first->candidates();
   auto locked = previous.lock();
   REQUIRE(locked);
   CHECK(locked == first->candidates());
   const auto* slot = locked.get();
-  analyzer.offer(single_pixel_input(stream,3));
-  REQUIRE(changed.Wait([&]{return observations[3].load()==1;},std::chrono::seconds(10)));
+  analyzer.offer(single_pixel_input(stream, 3));
+  REQUIRE(changed.Wait([&] { return observations[3].load() == 1; }, std::chrono::seconds(10)));
   REQUIRE(refused[3]);
-  CHECK(analyzer.latest_completed().completion==first);
-  analyzer.offer(single_pixel_input(stream,4));
+  CHECK(analyzer.latest_completed().completion == first);
+  analyzer.offer(single_pixel_input(stream, 4));
   wait_result(4);
   const auto recovered = analyzer.latest_completed().completion;
-  REQUIRE(recovered && recovered->initial());
-  CHECK(recovered->candidates()!=locked);
-  CHECK(recovered->initial()->candidates.size()==1);
+  REQUIRE((recovered && recovered->initial()));
+  CHECK(recovered->candidates() != locked);
+  CHECK(recovered->initial()->candidates.size() == 1);
   first.reset();
   CHECK(first_completion.expired());
-  CHECK(previous.lock()==locked);
-  CHECK(locked->frame()==LiveFrameId{1,2});
+  CHECK(previous.lock() == locked);
+  CHECK(locked->frame() == LiveFrameId{1, 2});
   std::unique_ptr<gpu::PinnedHostBuffer> scratch;
-  CHECK(locked->regions().front().masks.Read(0,scratch).contains(0,0,1,1));
-  CHECK(observations[2]==1);
-  CHECK(observations[3]==1);
-  CHECK(observations[4]==1);
-  CHECK(metrics.snapshot().inference_samples==healthy.inference_samples+2);
-  CHECK(metrics.snapshot().total_samples==healthy.total_samples+1);
-  auto next = single_pixel_input(stream,5);
+  CHECK(locked->regions().front().masks.Read(0, scratch).contains(0, 0, 1, 1));
+  CHECK(observations[2] == 1);
+  CHECK(observations[3] == 1);
+  CHECK(observations[4] == 1);
+  CHECK(metrics.snapshot().inference_samples == healthy.inference_samples + 2);
+  CHECK(metrics.snapshot().total_samples == healthy.total_samples + 1);
+  auto next = single_pixel_input(stream, 5);
   const auto dropped = metrics.snapshot().model_dropped;
   analyzer.offer(next);
-  REQUIRE(changed.Wait([&]{return metrics.snapshot().model_dropped==dropped+1;},std::chrono::seconds(10)));
-  CHECK(analyzer.latest_completed().completion==recovered);
-  CHECK(observations[5]==0);
+  REQUIRE(changed.Wait([&] { return metrics.snapshot().model_dropped == dropped + 1; }, std::chrono::seconds(10)));
+  CHECK(analyzer.latest_completed().completion == recovered);
+  CHECK(observations[5] == 0);
   locked.reset();
   REQUIRE(previous.expired());
   analyzer.offer(std::move(next));
   wait_result(5);
   const auto reused = analyzer.latest_completed().completion;
-  REQUIRE(reused && reused->candidates());
-  CHECK(reused->candidates().get()==slot);
-  CHECK(reused->candidates()->frame()==LiveFrameId{1,5});
+  REQUIRE((reused && reused->candidates()));
+  CHECK(reused->candidates().get() == slot);
+  CHECK(reused->candidates()->frame() == LiveFrameId{1, 5});
   CHECK_FALSE(previous.lock());
-  CHECK(observations[5]==1);
+  CHECK(observations[5] == 1);
  }
  analyzer.configure(false, {});
  analyzer.reset_input();
@@ -1563,31 +1565,31 @@ TEST_CASE("Model warm-up follows the installed provider across stationary input,
 }
 TEST_CASE("Live publication checks the admitted Directory catalog independently of detection count", "[live][collection][catalog]") {
  ml::runtime::AnalysisCatalog catalog;
- CHECK_THROWS_AS(LiveSampleCollector::RequireCatalog(catalog),std::invalid_argument);
- catalog.domain=data::catalog::ClassReferenceDomain::Foreground;
- catalog.catalog=std::make_shared<const data::catalog::ClassCatalog>(std::vector<std::string>{"foreground"});
+ CHECK_THROWS_AS(LiveSampleCollector::RequireCatalog(catalog), std::invalid_argument);
+ catalog.domain = data::catalog::ClassReferenceDomain::Foreground;
+ catalog.catalog = std::make_shared<const data::catalog::ClassCatalog>(std::vector<std::string>{"foreground"});
  CHECK_NOTHROW(LiveSampleCollector::RequireCatalog(catalog));
- catalog.catalog=std::make_shared<const data::catalog::ClassCatalog>(std::vector<std::string>{std::string(data::COMPILED_CLASS_NAME_CAPACITY+1,'x')});
- CHECK_THROWS_AS(LiveSampleCollector::RequireCatalog(catalog),std::invalid_argument);
+ catalog.catalog = std::make_shared<const data::catalog::ClassCatalog>(std::vector<std::string>{std::string(data::COMPILED_CLASS_NAME_CAPACITY + 1, 'x')});
+ CHECK_THROWS_AS(LiveSampleCollector::RequireCatalog(catalog), std::invalid_argument);
 }
 TEST_CASE("Live collects a cold in-flight completion and accounts for writer pressure before sampling the latest pending source", "[live][cuda][collection]") {
- if(!testsupport::checked_cuda_device_count()) SKIP("CUDA unavailable");
- const int stop_at=GENERATE(0,1,2,3,4);
- const bool stop_under_pressure=stop_at==1;
+ if (!testsupport::checked_cuda_device_count()) SKIP("CUDA unavailable");
+ const int stop_at = GENERATE(0, 1, 2, 3, 4);
+ const bool stop_under_pressure = stop_at == 1;
  testsupport::TestGate copying("queued training RGB download");
  testsupport::ScopedTempDir root("live-collection");
- testsupport::TestGate before_forward("first provider forward"),storage("first segment validation");
+ testsupport::TestGate before_forward("first provider forward"), storage("first segment validation");
  testsupport::TestNotification changed;
  StartupOwner owner;
- auto config=owner.AnalyzerConfiguration();
+ auto config = owner.AnalyzerConfiguration();
  std::atomic_uint terminal_attempts{};
  std::atomic_uint64_t missed_revision{};
  std::atomic<std::shared_ptr<const LiveCollectionState>> recovered;
- auto samples=std::make_shared<LiveSampleCollector>([&](auto update){
-  if(update.phase==LiveCollectionPhase::Failed && !update.pending) {
-   const bool first=++terminal_attempts==1;
-   if(first) missed_revision=update.revision;
-   if(first || stop_at==4) {
+ auto samples = std::make_shared<LiveSampleCollector>([&](auto update) {
+  if (update.phase == LiveCollectionPhase::Failed && !update.pending) {
+   const bool first = ++terminal_attempts == 1;
+   if (first) missed_revision = update.revision;
+   if (first || stop_at == 4) {
     testsupport::TestNotification::Notify(&changed);
     throw std::bad_alloc{};
    }
@@ -1595,290 +1597,303 @@ TEST_CASE("Live collects a cold in-flight completion and accounts for writer pre
   }
   testsupport::TestNotification::Notify(&changed);
  });
- config.samples=samples;
- config.retained_analysis_slots=2;
- auto stream=std::make_shared<testsupport::ScopedTestStream>(0);
- LiveSampleDestination destination{root.path().string(),{},LiveSaveSize::Capture,{1,1},imaging::resample::ImageResizeMode::Letterbox};
- samples->Configure(destination,{},[&]{storage.receipt().ArriveAndWait();});
+ config.samples = samples;
+ config.retained_analysis_slots = 2;
+ auto stream = std::make_shared<testsupport::ScopedTestStream>(0);
+ LiveSampleDestination destination{root.path().string(), {}, LiveSaveSize::Capture, {1, 1}, imaging::resample::ImageResizeMode::Letterbox};
+ samples->Configure(destination, {}, [&] { storage.receipt().ArriveAndWait(); });
  std::atomic<std::uint64_t> completed{};
  std::shared_ptr<const LiveDetectionCompletion> first;
  std::atomic<std::shared_ptr<const LiveDetectionCompletion>> latest;
- config.detection_completed=[&](auto c){
-  if(c->frame().sequence==1) first=c;
+ config.detection_completed = [&](auto c) {
+  if (c->frame().sequence == 1) first = c;
   latest.store(c);
   completed.store(c->frame().sequence);
   testsupport::TestNotification::Notify(&changed);
  };
- auto release=std::make_shared<LiveCudaReleaseStatus>(gpu::CudaDeviceOwner{0});
- LiveAnalyzerWorker analyzer(config,[&]{testsupport::TestNotification::Notify(&changed);},{0});
- testsupport::ScopedTestCleanup cleanup([&]{sample_copy_gate=nullptr;copying.Release();before_forward.Release();storage.Release();samples->Stop();analyzer.stop();samples->Shutdown();});
- auto policy=std::make_shared<LivePolicyRead>();
- policy->policy.regions.push_back({.id={1},.kind=LiveRuleKind::Background,.binding={LiveSource::VideoDevice,{1,1},{1,1},{0,0,1,1}},.area={0,0,1,1}});
- const std::vector<std::string> names{"background-hit","other","low"};
+ auto release = std::make_shared<LiveCudaReleaseStatus>(gpu::CudaDeviceOwner{0});
+ LiveAnalyzerWorker analyzer(config, [&] { testsupport::TestNotification::Notify(&changed); }, {0});
+ testsupport::ScopedTestCleanup cleanup([&] {
+  sample_copy_gate = nullptr;
+  copying.Release();
+  before_forward.Release();
+  storage.Release();
+  samples->Stop();
+  analyzer.stop();
+  samples->Shutdown();
+ });
+ auto policy = std::make_shared<LivePolicyRead>();
+ policy->policy.regions.push_back({.id = {1}, .kind = LiveRuleKind::Background, .binding = {LiveSource::VideoDevice, {1, 1}, {1, 1}, {0, 0, 1, 1}}, .area = {0, 0, 1, 1}});
+ const std::vector<std::string> names{"background-hit", "other", "low"};
  const data::catalog::ClassCatalog catalog(names);
- const auto binding=policy->policy.regions.front().binding;
- policy->policy.regions.push_back({.id={2},.target=LiveCompiledPolicy::Key(catalog,1),.binding=binding,.area={0,0,1,1}});
- policy->policy.classes.push_back({LiveCompiledPolicy::Key(catalog,2),.95F});
+ const auto binding = policy->policy.regions.front().binding;
+ policy->policy.regions.push_back({.id = {2}, .target = LiveCompiledPolicy::Key(catalog, 1), .binding = binding, .area = {0, 0, 1, 1}});
+ policy->policy.classes.push_back({LiveCompiledPolicy::Key(catalog, 2), .95F});
  analyzer.configure_policy(policy);
- const std::array<float,4> crossing{-.5F,0,.5F,1};
- const std::array<float,4> clipped{0,0,.5F,1};
- const std::vector<std::array<float,4>> proposals{{0,0,1,1},crossing,crossing,{2,0,3,1},crossing,crossing};
- const std::vector<std::array<float,4>> boxes{proposals[0],clipped,clipped,{1,0,1,1},{std::numeric_limits<float>::quiet_NaN(),0,.5F,1},{1,0,1,1}};
- analyzer.replace([&](auto executor,std::stop_token){
-  return std::make_shared<PlaneTestProvider>(executor.native_handle,false,nullptr,false,
-   [&](LiveFrameId id){if(id.sequence==1) before_forward.receipt().ArriveAndWait();},std::function<void(ml::runtime::AnalysisAnnotationStorage&)>{},
-   0,names,std::vector<std::int32_t>{0,1,1,1,2,1},boxes,proposals);
- },release);
- analyzer.offer(single_pixel_input(stream,1));
+ const std::array<float, 4> crossing{-.5F, 0, .5F, 1};
+ const std::array<float, 4> clipped{0, 0, .5F, 1};
+ const std::vector<std::array<float, 4>> proposals{{0, 0, 1, 1}, crossing, crossing, {2, 0, 3, 1}, crossing, crossing};
+ const std::vector<std::array<float, 4>> boxes{proposals[0], clipped, clipped, {1, 0, 1, 1}, {std::numeric_limits<float>::quiet_NaN(), 0, .5F, 1}, {1, 0, 1, 1}};
+ analyzer.replace([&](auto executor, std::stop_token) {
+  return std::make_shared<PlaneTestProvider>(executor.native_handle, false, nullptr, false, [&](LiveFrameId id) {
+   if (id.sequence == 1) before_forward.receipt().ArriveAndWait();
+  }, std::function<void(ml::runtime::AnalysisAnnotationStorage&)>{}, 0, names, std::vector<std::int32_t>{0, 1, 1, 1, 2, 1}, boxes, proposals);
+ }, release);
+ analyzer.offer(single_pixel_input(stream, 1));
  REQUIRE(before_forward.WaitEntered(std::chrono::seconds(10)));
  samples->Start(analyzer.state().catalog);
- if(stop_at==2) sample_copy_gate=&copying;
- analyzer.offer(single_pixel_input(stream,2));
+ if (stop_at == 2) sample_copy_gate = &copying;
+ analyzer.offer(single_pixel_input(stream, 2));
  before_forward.Release();
- const auto wait=[&](auto condition){return changed.Wait(condition,std::chrono::seconds(15));};
- if(stop_at==2) {
+ const auto wait = [&](auto condition) { return changed.Wait(condition, std::chrono::seconds(15)); };
+ if (stop_at == 2) {
   REQUIRE(copying.WaitEntered(std::chrono::seconds(10)));
   samples->Stop();
-  const auto draining=samples->state();
-  CHECK(draining.phase==LiveCollectionPhase::Draining);
-  REQUIRE(draining.pending>0);
-  CHECK(draining.saved==0);
+  const auto draining = samples->state();
+  CHECK(draining.phase == LiveCollectionPhase::Draining);
+  REQUIRE(draining.pending > 0);
+  CHECK(draining.saved == 0);
   copying.Release();
   storage.Release();
-  REQUIRE(wait([&]{return samples->state().phase==LiveCollectionPhase::Idle;}));
-  CHECK(samples->state().saved==draining.pending);
+  REQUIRE(wait([&] { return samples->state().phase == LiveCollectionPhase::Idle; }));
+  CHECK(samples->state().saved == draining.pending);
   return;
  }
  REQUIRE(storage.WaitEntered(std::chrono::seconds(10)));
- REQUIRE(wait([&]{return completed.load()>=2;}));
+ REQUIRE(wait([&] { return completed.load() >= 2; }));
  REQUIRE(first->initial());
- REQUIRE(first->initial()->candidates.size()==boxes.size());
+ REQUIRE(first->initial()->candidates.size() == boxes.size());
  {
-  const auto foreign=LiveAnalysisFixture::CopyCompletion(*first);
-  REQUIRE(foreign->frame()==first->frame());
-  REQUIRE(foreign->generation()==first->generation());
-  REQUIRE(foreign->initial()->candidates==first->initial()->candidates);
-  CHECK_THROWS_AS(samples->Keep(first,foreign->initial()),std::invalid_argument);
-  auto changed=std::make_shared<LiveFrameDecisions>(*first->initial());
-  const std::shared_ptr<const LiveCandidateProduct> alias(foreign,first->candidates().get());
-  changed->source=alias;
-  CHECK_THROWS_AS(samples->Keep(first,changed),std::invalid_argument);
-  changed->source=first->candidates();
-  std::swap(changed->candidates[1],changed->candidates[2]);
-  CHECK_THROWS_AS(LiveTrainingSample(first,changed).VisitCandidates([](auto){}),std::invalid_argument);
+  const auto foreign = LiveAnalysisFixture::CopyCompletion(*first);
+  REQUIRE(foreign->frame() == first->frame());
+  REQUIRE(foreign->generation() == first->generation());
+  REQUIRE(foreign->initial()->candidates == first->initial()->candidates);
+  CHECK_THROWS_AS(samples->Keep(first, foreign->initial()), std::invalid_argument);
+  auto modified_decisions = std::make_shared<LiveFrameDecisions>(*first->initial());
+  const std::shared_ptr<const LiveCandidateProduct> alias(foreign, first->candidates().get());
+  modified_decisions->source = alias;
+  CHECK_THROWS_AS(samples->Keep(first, modified_decisions), std::invalid_argument);
+  modified_decisions->source = first->candidates();
+  std::swap(modified_decisions->candidates[1], modified_decisions->candidates[2]);
+  CHECK_THROWS_AS(LiveTrainingSample(first, modified_decisions).VisitCandidates([](auto) {}), std::invalid_argument);
  }
- const auto& decisions=first->initial()->candidates;
+ const auto& decisions = first->initial()->candidates;
  CHECK(decisions[0].collect);
  CHECK(decisions[1].training);
  CHECK(decisions[1].overlap);
  CHECK_FALSE(decisions[1].display);
  CHECK_FALSE(decisions[3].training);
- CHECK(decisions[4].adjusted<decisions[4].threshold);
- const data::SampleGeometry native({1,1},{1,1},destination.resize);
+ CHECK(decisions[4].adjusted < decisions[4].threshold);
+ const data::SampleGeometry native({1, 1}, {1, 1}, destination.resize);
  std::vector<LiveCandidateOrigin> origins;
  std::vector<LiveTrainingCandidateFacts> facts;
- LiveTrainingSample(first,first->initial()).VisitCandidates([&](LiveTrainingSample::Candidate candidate) {
+ LiveTrainingSample(first, first->initial()).VisitCandidates([&](LiveTrainingSample::Candidate candidate) {
   facts.push_back(candidate.facts());
-  const std::array<data::RLEPair,1> support{{{0,1}}};
-  const auto object=candidate.Project(native,std::span{support});
+  const std::array<data::RLEPair, 1> support{{{0, 1}}};
+  const auto object = candidate.Project(native, std::span{support});
   if (object) origins.push_back(object->origin);
-  if (candidate.decision.candidate==5) {
+  if (candidate.decision.candidate == 5) {
    REQUIRE(candidate.decision.training);
-   CHECK_THROWS_WITH(candidate.Project(native,std::span<const data::RLEPair>{}),"Positive training candidate has no representable intersecting geometry");
+   CHECK_THROWS_WITH(candidate.Project(native, std::span<const data::RLEPair>{}), "Positive training candidate has no representable intersecting geometry");
    return;
   }
-  const auto empty=candidate.Project(native,std::span<const data::RLEPair>{});
+  const auto empty = candidate.Project(native, std::span<const data::RLEPair>{});
   if (candidate.decision.training) {
    REQUIRE(empty);
-   CHECK(empty->shape.area==0);
-  } else CHECK_FALSE(empty);
+   CHECK(empty->shape.area == 0);
+  } else
+   CHECK_FALSE(empty);
  });
- const std::array<std::uint32_t,4> kept_indices{1,2,3,5};
- REQUIRE(origins.size()==kept_indices.size());
- for (std::size_t i=0;i<origins.size();++i)
-  CHECK(origins[i]==LiveCandidateOrigin{first->frame(),first->generation(),{0,kept_indices[i]}});
- const auto original=samples->Keep(first,first->initial());
- CHECK(original.ordinal==1);
- CHECK(original.origin==LiveSampleOrigin::Automatic);
- const auto lanes=common::system::clamp_worker_count_to_cpus(kLiveSampleSlots-1,common::system::allowed_cpu_set().size(),2);
- const auto capacity=static_cast<std::uint64_t>(lanes)+1;
- for(std::uint64_t i=3;i<=capacity;++i) {
-  analyzer.offer(single_pixel_input(stream,i));
-  REQUIRE(wait([&]{return completed.load()==i;}));
+ const std::array<std::uint32_t, 4> kept_indices{1, 2, 3, 5};
+ REQUIRE(origins.size() == kept_indices.size());
+ for (std::size_t i = 0; i < origins.size(); ++i) CHECK(origins[i] == LiveCandidateOrigin{first->frame(), first->generation(), {0, kept_indices[i]}});
+ const auto original = samples->Keep(first, first->initial());
+ CHECK(original.ordinal == 1);
+ CHECK(original.origin == LiveSampleOrigin::Automatic);
+ const auto lanes = common::system::clamp_worker_count_to_cpus(kLiveSampleSlots - 1, common::system::allowed_cpu_set().size(), 2);
+ const auto capacity = static_cast<std::uint64_t>(lanes) + 1;
+ for (std::uint64_t i = 3; i <= capacity; ++i) {
+  analyzer.offer(single_pixel_input(stream, i));
+  REQUIRE(wait([&] { return completed.load() == i; }));
  }
- analyzer.offer(single_pixel_input(stream,capacity+1));
- REQUIRE(wait([&]{return samples->state().pressure;}));
- analyzer.offer(single_pixel_input(stream,capacity+2,std::array<std::uint8_t,3>{1,42,99}));
- CHECK(samples->state().saved==0);
- CHECK(samples->state().pending==capacity);
- if(stop_under_pressure) {
+ analyzer.offer(single_pixel_input(stream, capacity + 1));
+ REQUIRE(wait([&] { return samples->state().pressure; }));
+ analyzer.offer(single_pixel_input(stream, capacity + 2, std::array<std::uint8_t, 3>{1, 42, 99}));
+ CHECK(samples->state().saved == 0);
+ CHECK(samples->state().pending == capacity);
+ if (stop_under_pressure) {
   samples->Stop();
-  CHECK(samples->state().phase==LiveCollectionPhase::Draining);
-  REQUIRE(wait([&]{return completed.load()==capacity+2;}));
+  CHECK(samples->state().phase == LiveCollectionPhase::Draining);
+  REQUIRE(wait([&] { return completed.load() == capacity + 2; }));
  }
  storage.Release();
- REQUIRE(wait([&]{return completed.load()==capacity+2 && samples->state().pending==0;}));
- const auto finished=samples->state();
- REQUIRE(finished.phase!=LiveCollectionPhase::Failed);
- CHECK(finished.saved==capacity+(stop_under_pressure?0:1));
- const auto path=std::filesystem::path(finished.segment_path);
- const auto check_rows=[&](const std::filesystem::path& segment,int side) {
-  std::ifstream rows(segment/"train/000001.jsonl");
-  const int area=side*side;
-  nlohmann::json expected{{"class","other"},{"bbox_xyxy",{0,0,.5*side,side}},{"area",area},
-   {"iscrowd",false},{"ignore",false},{"mask_rle_encoding","row_major_start_length"},{"mask_rle",std::format("0:{}",area)}};
-  CHECK(testsupport::read_json_line(rows)==expected);
-  CHECK(testsupport::read_json_line(rows)==expected);
-  expected["bbox_xyxy"]={0,0,side,side};
-  CHECK(testsupport::read_json_line(rows)==expected);
-  CHECK(testsupport::read_json_line(rows)==expected);
-  CHECK(rows.peek()==std::char_traits<char>::eof());
+ REQUIRE(wait([&] { return completed.load() == capacity + 2 && samples->state().pending == 0; }));
+ const auto finished = samples->state();
+ REQUIRE(finished.phase != LiveCollectionPhase::Failed);
+ CHECK(finished.saved == capacity + (stop_under_pressure ? 0 : 1));
+ const auto path = std::filesystem::path(finished.segment_path);
+ const auto check_rows = [&](const std::filesystem::path& segment, int side) {
+  std::ifstream rows(segment / "train/000001.jsonl");
+  const int area = side * side;
+  nlohmann::json expected{
+   {"class", "other"}, {"bbox_xyxy", {0, 0, .5 * side, side}}, {"area", area}, {"iscrowd", false}, {"ignore", false}, {"mask_rle_encoding", "row_major_start_length"},
+   {"mask_rle", std::format("0:{}", area)}
+  };
+  CHECK(testsupport::read_json_line(rows) == expected);
+  CHECK(testsupport::read_json_line(rows) == expected);
+  expected["bbox_xyxy"] = {0, 0, side, side};
+  CHECK(testsupport::read_json_line(rows) == expected);
+  CHECK(testsupport::read_json_line(rows) == expected);
+  CHECK(rows.peek() == std::char_traits<char>::eof());
  };
- check_rows(path,1);
- const auto provenance=nlohmann::json::parse(std::ifstream(path/"train/000001.provenance.json"));
- CHECK(provenance.at("frame")==first->frame().sequence);
- REQUIRE(provenance.at("objects").size()==origins.size());
- for (std::size_t i=0;i<origins.size();++i) {
-  const auto& index=origins[i].index;
-  CHECK(provenance.at("objects")[i]==nlohmann::json{{"line",i+1},{"region",index.region},{"candidate",index.candidate}});
+ check_rows(path, 1);
+ const auto provenance = nlohmann::json::parse(std::ifstream(path / "train/000001.provenance.json"));
+ CHECK(provenance.at("frame") == first->frame().sequence);
+ REQUIRE(provenance.at("objects").size() == origins.size());
+ for (std::size_t i = 0; i < origins.size(); ++i) {
+  const auto& index = origins[i].index;
+  CHECK(provenance.at("objects")[i] == nlohmann::json{{"line", i + 1}, {"region", index.region}, {"candidate", index.candidate}});
  }
- REQUIRE(provenance.at("candidates").size()==facts.size());
- for (std::size_t i=0;i<facts.size();++i) {
-  const auto& candidate=provenance.at("candidates")[i];
-  CHECK(candidate.at("proposal_xyxy")==proposals[i]);
-  for (std::size_t axis=0;axis<4;++axis) {
-   const auto coordinate=facts[i].visible_xyxy[axis];
-   const auto& saved=candidate.at("visible_xyxy")[axis];
+ REQUIRE(provenance.at("candidates").size() == facts.size());
+ for (std::size_t i = 0; i < facts.size(); ++i) {
+  const auto& candidate = provenance.at("candidates")[i];
+  CHECK(candidate.at("proposal_xyxy") == proposals[i]);
+  for (std::size_t axis = 0; axis < 4; ++axis) {
+   const auto coordinate = facts[i].visible_xyxy[axis];
+   const auto& saved = candidate.at("visible_xyxy")[axis];
    if (std::isfinite(boxes[i][axis])) {
-    CHECK(coordinate==boxes[i][axis]);
-    CHECK(saved==boxes[i][axis]);
+    CHECK(coordinate == boxes[i][axis]);
+    CHECK(saved == boxes[i][axis]);
    } else {
     CHECK_FALSE(coordinate);
     CHECK(saved.is_null());
    }
   }
-  CHECK(candidate.at("region_xywh")==facts[i].region_xywh);
-  const auto& decision=candidate.at("decision");
-  CHECK(decision.at("candidate")==i);
-  CHECK(decision.at("training")==facts[i].decision.training);
-  CHECK(decision.at("background")==facts[i].decision.background);
-  CHECK(decision.at("threshold")==facts[i].decision.threshold);
-  CHECK(decision.at("evidence_available")==true);
+  CHECK(candidate.at("region_xywh") == facts[i].region_xywh);
+  const auto& decision = candidate.at("decision");
+  CHECK(decision.at("candidate") == i);
+  CHECK(decision.at("training") == facts[i].decision.training);
+  CHECK(decision.at("background") == facts[i].decision.background);
+  CHECK(decision.at("threshold") == facts[i].decision.threshold);
+  CHECK(decision.at("evidence_available") == true);
  }
- const auto saved=samples->Keep(first,first->initial());
- CHECK(saved.disposition==LiveSampleDisposition::Published);
- CHECK(saved.ordinal==original.ordinal);
- CHECK(saved.path==path.string());
- if(stop_under_pressure) {
-  const auto held=latest.load();
-  REQUIRE(held->frame().sequence==capacity+2);
+ const auto saved = samples->Keep(first, first->initial());
+ CHECK(saved.disposition == LiveSampleDisposition::Published);
+ CHECK(saved.ordinal == original.ordinal);
+ CHECK(saved.path == path.string());
+ if (stop_under_pressure) {
+  const auto held = latest.load();
+  REQUIRE(held->frame().sequence == capacity + 2);
   samples->PrepareStart();
-  CHECK_THROWS_AS(samples->Keep(held,held->initial()),LiveSampleBusy);
-  CHECK(samples->state().phase==LiveCollectionPhase::Preparing);
+  CHECK_THROWS_AS(samples->Keep(held, held->initial()), LiveSampleBusy);
+  CHECK(samples->state().phase == LiveCollectionPhase::Preparing);
   CHECK_FALSE(samples->Find(held));
   samples->Start(held->catalog());
-  const auto kept=samples->Keep(held,held->initial());
-  CHECK(kept.origin==LiveSampleOrigin::Kept);
-  CHECK(kept.ordinal==1);
-  analyzer.offer(single_pixel_input(stream,capacity+3));
+  const auto kept = samples->Keep(held, held->initial());
+  CHECK(kept.origin == LiveSampleOrigin::Kept);
+  CHECK(kept.ordinal == 1);
+  analyzer.offer(single_pixel_input(stream, capacity + 3));
   samples->Complete(held);
-  REQUIRE(wait([&]{return samples->state().saved==2 && !samples->state().pending;}));
-  const auto again=samples->Keep(held,held->initial());
-  CHECK(again.origin==LiveSampleOrigin::Kept);
-  CHECK(again.ordinal==1);
-  const auto root_path=std::filesystem::path(again.path);
-  const auto saved_image=testsupport::read_rgba_image(root_path/"train/000001.png");
-  REQUIRE(saved_image.width==1);
-  CHECK(saved_image.pixels.get()[0]==99);
-  CHECK(saved_image.pixels.get()[1]==42);
-  CHECK(saved_image.pixels.get()[2]==1);
-  const auto meaning=nlohmann::json::parse(std::ifstream(root_path/"train/000001.provenance.json"));
-  CHECK(meaning.at("policy_revision")==held->initial()->policy->revision);
+  REQUIRE(wait([&] { return samples->state().saved == 2 && !samples->state().pending; }));
+  const auto again = samples->Keep(held, held->initial());
+  CHECK(again.origin == LiveSampleOrigin::Kept);
+  CHECK(again.ordinal == 1);
+  const auto root_path = std::filesystem::path(again.path);
+  const auto saved_image = testsupport::read_rgba_image(root_path / "train/000001.png");
+  REQUIRE(saved_image.width == 1);
+  CHECK(saved_image.pixels.get()[0] == 99);
+  CHECK(saved_image.pixels.get()[1] == 42);
+  CHECK(saved_image.pixels.get()[2] == 1);
+  const auto meaning = nlohmann::json::parse(std::ifstream(root_path / "train/000001.provenance.json"));
+  CHECK(meaning.at("policy_revision") == held->initial()->policy->revision);
  } else {
-  auto sequence=capacity+2;
-  auto a=*policy;
-  a.inherited_confidence=.33F;
-  a.policy.classes.push_back({LiveCompiledPolicy::Key(*first->catalog().catalog,1),.36F});
-  std::array<std::uint64_t,4> revisions{};
-  for(unsigned n=0;n<revisions.size();++n) {
-   auto current=std::make_shared<LivePolicyRead>(a);
-   current->settings_version=10+n;
-   current->edit_revision=20+n;
-   if(n==2) current->inherited_confidence=.45F;
+  auto sequence = capacity + 2;
+  auto a = *policy;
+  a.inherited_confidence = .33F;
+  a.policy.classes.push_back({LiveCompiledPolicy::Key(*first->catalog().catalog, 1), .36F});
+  std::array<std::uint64_t, 4> revisions{};
+  for (unsigned n = 0; n < revisions.size(); ++n) {
+   auto current = std::make_shared<LivePolicyRead>(a);
+   current->settings_version = 10 + n;
+   current->edit_revision = 20 + n;
+   if (n == 2) current->inherited_confidence = .45F;
    analyzer.configure_policy(current);
-   analyzer.offer(single_pixel_input(stream,++sequence));
-   REQUIRE(wait([&]{return samples->state().saved==finished.saved+n+1;}));
-   const auto ordinal=samples->state().last->ordinal;
-   const auto frame=nlohmann::json::parse(std::ifstream(path/"train"/std::format("{:06}.provenance.json",ordinal)));
-   CHECK(frame.at("settings_version")==current->settings_version);
-   CHECK(frame.at("edit_revision")==current->edit_revision);
-   revisions[n]=frame.at("policy_revision").get<std::uint64_t>();
-   const auto facts=nlohmann::json::parse(std::ifstream(path/std::format("policy-{}.json",revisions[n])));
-   CHECK_FALSE(facts.contains("edit_revision"));
-   CHECK_FALSE(facts.contains("settings_version"));
-   CHECK(facts.at("inherited_confidence")==current->inherited_confidence);
-   CHECK(facts.at("policy").at("classes").at(1).at("threshold")==a.policy.classes[1].threshold);
+   analyzer.offer(single_pixel_input(stream, ++sequence));
+   REQUIRE(wait([&] { return samples->state().saved == finished.saved + n + 1; }));
+   const auto ordinal = samples->state().last->ordinal;
+   const auto frame = nlohmann::json::parse(std::ifstream(path / "train" / std::format("{:06}.provenance.json", ordinal)));
+   CHECK(frame.at("settings_version") == current->settings_version);
+   CHECK(frame.at("edit_revision") == current->edit_revision);
+   revisions[n] = frame.at("policy_revision").get<std::uint64_t>();
+   const auto policy_facts = nlohmann::json::parse(std::ifstream(path / std::format("policy-{}.json", revisions[n])));
+   CHECK_FALSE(policy_facts.contains("edit_revision"));
+   CHECK_FALSE(policy_facts.contains("settings_version"));
+   CHECK(policy_facts.at("inherited_confidence") == current->inherited_confidence);
+   CHECK(policy_facts.at("policy").at("classes").at(1).at("threshold") == a.policy.classes[1].threshold);
   }
-  CHECK(revisions[0]==revisions[1]);
-  CHECK(revisions[0]!=revisions[2]);
-  CHECK(revisions[0]==revisions[3]);
-  CHECK(nlohmann::json::parse(std::ifstream(path/"categories.json")).at("splits").at("train").at("total")==finished.saved+4);
-  destination.size=LiveSaveSize::Custom;destination.extent={3,4};
+  CHECK(revisions[0] == revisions[1]);
+  CHECK(revisions[0] != revisions[2]);
+  CHECK(revisions[0] == revisions[3]);
+  CHECK(nlohmann::json::parse(std::ifstream(path / "categories.json")).at("splits").at("train").at("total") == finished.saved + 4);
+  destination.size = LiveSaveSize::Custom;
+  destination.extent = {3, 4};
   samples->Configure(destination);
-  analyzer.offer(single_pixel_input(stream,++sequence));
-  REQUIRE(wait([&]{return samples->state().saved==finished.saved+5;}));
-  CHECK(samples->state().segment_path!=path.string());
-  CHECK(samples->state().last->ordinal==1);
-  const auto resized=samples->state();
-  check_rows(resized.segment_path,3);
-  analyzer.replace([](auto executor,std::stop_token){
-   return std::make_shared<PlaneTestProvider>(executor.native_handle,false,nullptr,false,
-    std::function<void(LiveFrameId)>{},std::function<void(ml::runtime::AnalysisAnnotationStorage&)>{},
-    0,std::vector<std::string>{"background-hit"},std::vector<std::int32_t>{0},std::vector<std::array<float,4>>{{0,0,1,1}});
-  },release);
-  REQUIRE(wait([&]{return samples->state().saved==resized.saved+1;}));
-  const auto negative=samples->state();
-  CHECK(negative.last->model!=resized.last->model);
-  CHECK(negative.last->ordinal==1);
-  CHECK(negative.segment_path!=resized.segment_path);
-  CHECK(std::filesystem::file_size(std::filesystem::path(negative.segment_path)/"train/000001.jsonl")==0);
+  analyzer.offer(single_pixel_input(stream, ++sequence));
+  REQUIRE(wait([&] { return samples->state().saved == finished.saved + 5; }));
+  CHECK(samples->state().segment_path != path.string());
+  CHECK(samples->state().last->ordinal == 1);
+  const auto resized = samples->state();
+  check_rows(resized.segment_path, 3);
+  analyzer.replace([](auto executor, std::stop_token) {
+   return std::make_shared<PlaneTestProvider>(executor.native_handle, false, nullptr, false, std::function<void(LiveFrameId)>{}, std::function<void(ml::runtime::AnalysisAnnotationStorage&)>{}, 0,
+    std::vector<std::string>{"background-hit"}, std::vector<std::int32_t>{0}, std::vector<std::array<float, 4>>{{0, 0, 1, 1}});
+  }, release);
+  REQUIRE(wait([&] { return samples->state().saved == resized.saved + 1; }));
+  const auto negative = samples->state();
+  CHECK(negative.last->model != resized.last->model);
+  CHECK(negative.last->ordinal == 1);
+  CHECK(negative.segment_path != resized.segment_path);
+  CHECK(std::filesystem::file_size(std::filesystem::path(negative.segment_path) / "train/000001.jsonl") == 0);
   std::optional<testsupport::ScopedLstatRefusal> unverifiable;
-  if(stop_at==3) {
-   std::filesystem::rename(std::filesystem::path(negative.segment_path)/"train",root.path()/"retired-train");
-   std::filesystem::create_directory(std::filesystem::path(negative.segment_path)/"train");
-  } else if(stop_at==4) unverifiable.emplace(negative.segment_path,2);
+  if (stop_at == 3) {
+   std::filesystem::rename(std::filesystem::path(negative.segment_path) / "train", root.path() / "retired-train");
+   std::filesystem::create_directory(std::filesystem::path(negative.segment_path) / "train");
+  } else if (stop_at == 4)
+   unverifiable.emplace(negative.segment_path, 2);
   else {
-   destination.directory=(path/"categories.json").string();
+   destination.directory = (path / "categories.json").string();
    samples->Configure(destination);
   }
-  analyzer.offer(single_pixel_input(stream,++sequence));
-  REQUIRE(wait([&]{const auto st=samples->state();return st.phase==LiveCollectionPhase::Failed && !st.pending;}));
-  const auto failure=samples->state();
-  CHECK(failure.saved==negative.saved);
-  CHECK(failure.failed==1);
-  REQUIRE(failure.outstanding.size()==1);
-  CHECK(failure.outstanding[0].frame.sequence==sequence);
-  CHECK(failure.outstanding[0].disposition==(stop_at==4?LiveSampleDisposition::Uncertain:LiveSampleDisposition::Failed));
-  if(stop_at==3 || stop_at==4) {
-   CHECK(failure.outstanding[0].ordinal==2);
-   const auto metadata=nlohmann::json::parse(std::ifstream(std::filesystem::path(negative.segment_path)/"categories.json"));
-   CHECK(metadata.at("splits").at("train").at("total")== (stop_at==4?2:1));
+  analyzer.offer(single_pixel_input(stream, ++sequence));
+  REQUIRE(wait([&] {
+   const auto st = samples->state();
+   return st.phase == LiveCollectionPhase::Failed && !st.pending;
+  }));
+  const auto failure = samples->state();
+  CHECK(failure.saved == negative.saved);
+  CHECK(failure.failed == 1);
+  REQUIRE(failure.outstanding.size() == 1);
+  CHECK(failure.outstanding[0].frame.sequence == sequence);
+  CHECK(failure.outstanding[0].disposition == (stop_at == 4 ? LiveSampleDisposition::Uncertain : LiveSampleDisposition::Failed));
+  if (stop_at == 3 || stop_at == 4) {
+   CHECK(failure.outstanding[0].ordinal == 2);
+   const auto metadata = nlohmann::json::parse(std::ifstream(std::filesystem::path(negative.segment_path) / "categories.json"));
+   CHECK(metadata.at("splits").at("train").at("total") == (stop_at == 4 ? 2 : 1));
   }
-  CHECK(failure.segment_path==negative.segment_path);
-  if(stop_at==4) {
-   REQUIRE(wait([&]{return terminal_attempts>=2;}));
+  CHECK(failure.segment_path == negative.segment_path);
+  if (stop_at == 4) {
+   REQUIRE(wait([&] { return terminal_attempts >= 2; }));
   } else {
-   REQUIRE(wait([&]{return recovered.load()!=nullptr;}));
-   CHECK(*recovered.load()==failure);
+   REQUIRE(wait([&] { return recovered.load() != nullptr; }));
+   CHECK(*recovered.load() == failure);
   }
-  CHECK(missed_revision==failure.revision);
-  analyzer.offer(single_pixel_input(stream,++sequence));
-  REQUIRE(wait([&]{return completed.load()==sequence;}));
+  CHECK(missed_revision == failure.revision);
+  analyzer.offer(single_pixel_input(stream, ++sequence));
+  REQUIRE(wait([&] { return completed.load() == sequence; }));
   samples->Shutdown();
-  CHECK(samples->state().pending==0);
+  CHECK(samples->state().pending == 0);
  }
 }
-
 TEST_CASE("Queued model replacement cannot acquire another stream after physical retirement fails", "[live][cuda][planes]") {
  if (!testsupport::checked_cuda_device_count()) SKIP("CUDA unavailable");
  StartupOwner commands;
@@ -1992,7 +2007,7 @@ TEST_CASE("A completed invalid survivor count rejects only the input's current g
 }
 TEST_CASE("Bad completed model classes fall back to raw and replacement analyzes the same capture", "[live][cuda][planes]") {
  if (!testsupport::checked_cuda_device_count()) SKIP("CUDA unavailable");
- const auto mismatch = GENERATE(0,1,2);
+ const auto mismatch = GENERATE(0, 1, 2);
  testsupport::ScopedTempDir directory("live-bad-model-class");
  test_support::LiveCaptureFixture camera(directory.path() / "capture.fifo", 1);
  testsupport::TestGate first_frame("first processing camera frame");
@@ -2003,10 +2018,10 @@ TEST_CASE("Bad completed model classes fall back to raw and replacement analyzes
  StartupOwner owner;
  auto config = owner.Configuration(&camera);
  testsupport::TestNotification changed;
- auto samples=std::make_shared<LiveSampleCollector>([&](auto){testsupport::TestNotification::Notify(&changed);});
- const auto destination=directory.path()/"negatives";
- samples->Configure(LiveSampleDestination{destination.string(),{},LiveSaveSize::Capture,{1,1},imaging::resample::ImageResizeMode::Letterbox});
- config.samples=samples;
+ auto samples = std::make_shared<LiveSampleCollector>([&](auto) { testsupport::TestNotification::Notify(&changed); });
+ const auto destination = directory.path() / "negatives";
+ samples->Configure(LiveSampleDestination{destination.string(), {}, LiveSaveSize::Capture, {1, 1}, imaging::resample::ImageResizeMode::Letterbox});
+ config.samples = samples;
  config.capture.device_api = {&driver, [](void* context, int fd, unsigned long op, void* arg) noexcept {
   auto& d = *static_cast<Driver*>(context);
   if (op == VIDIOC_DQBUF) d.gate.receipt().ArriveAndWait();
@@ -2017,8 +2032,8 @@ TEST_CASE("Bad completed model classes fall back to raw and replacement analyzes
  REQUIRE(plane
    .start([mismatch](auto stream, std::stop_token) {
   return std::make_shared<PlaneTestProvider>(stream.native_handle, false, nullptr, false, std::function<void(LiveFrameId)>{}, [mismatch](auto& output) {
-   if (mismatch==1) output.class_domain=data::catalog::ClassReferenceDomain::RawOutputSlot;
-   if (mismatch==2) output.class_catalog=std::make_shared<const data::catalog::ClassCatalog>(std::vector<std::string>{"different"});
+   if (mismatch == 1) output.class_domain = data::catalog::ClassReferenceDomain::RawOutputSlot;
+   if (mismatch == 2) output.class_catalog = std::make_shared<const data::catalog::ClassCatalog>(std::vector<std::string>{"different"});
   }, mismatch ? 0 : 1);
  }).running());
  testsupport::ScopedTestCleanup stop([&] {
@@ -2026,20 +2041,20 @@ TEST_CASE("Bad completed model classes fall back to raw and replacement analyzes
   static_cast<void>(plane.stop());
  });
  REQUIRE(plane.edit(CancelLiveCrop{}));
- REQUIRE(changed.Wait([&]{return plane.model_state().phase==LiveModelPhase::Ready;},std::chrono::seconds(10)));
+ REQUIRE(changed.Wait([&] { return plane.model_state().phase == LiveModelPhase::Ready; }, std::chrono::seconds(10)));
  samples->Start(plane.model_state().catalog);
  first_frame.Release();
  const auto expected = mismatch ? "Live candidate class meaning differs from the admitted model" : "Live completed class reference exceeds its catalog";
  REQUIRE(changed.Wait([&] { return plane.model_state().error == expected; }, std::chrono::seconds(10)));
  CHECK(plane.model_state().phase == (mismatch ? LiveModelPhase::Ready : LiveModelPhase::Failed));
  CHECK(plane.first_failure().ok());
- REQUIRE(changed.Wait([&]{return samples->state().phase==LiveCollectionPhase::Failed;},std::chrono::seconds(10)));
- const auto refusal=samples->state();
- CHECK(refusal.saved==0);
- CHECK(refusal.failed==1);
+ REQUIRE(changed.Wait([&] { return samples->state().phase == LiveCollectionPhase::Failed; }, std::chrono::seconds(10)));
+ const auto refusal = samples->state();
+ CHECK(refusal.saved == 0);
+ CHECK(refusal.failed == 1);
  REQUIRE(refusal.last);
- CHECK(refusal.last->frame.sequence>0);
- CHECK(refusal.last->disposition==LiveSampleDisposition::Failed);
+ CHECK(refusal.last->frame.sequence > 0);
+ CHECK(refusal.last->disposition == LiveSampleDisposition::Failed);
  CHECK_FALSE(std::filesystem::exists(destination));
  LiveCompositeOutputLease raw;
  REQUIRE(changed.Wait([&] {
@@ -2101,20 +2116,23 @@ TEST_CASE("Unproved camera upload retains its USERPTR and accepts a detached cal
 }
 TEST_CASE("Warmed Live inference reuses bounded task-sized device results", "[live][cuda][planes]") {
  if (!testsupport::checked_cuda_device_count()) SKIP("CUDA unavailable");
- const bool compact_only = GENERATE(false,true);
+ const bool compact_only = GENERATE(false, true);
  std::mutex mutex;
  std::condition_variable changed;
  std::set<std::uintptr_t> storage;
  std::vector<std::shared_ptr<const LiveCandidateProduct>> readers;
  std::shared_ptr<const LiveDetectionCompletion> refused, recovered;
  bool retaining = compact_only;
- CameraDataPlaneFixture fixture("live-warmed-analysis",0,[&](auto result) {
+ CameraDataPlaneFixture fixture("live-warmed-analysis", 0, [&](auto result) {
   if (!compact_only) return;
   std::lock_guard lock(mutex);
   if (retaining) {
-   if (result->candidates()) readers.push_back(result->candidates());
-   else refused = std::move(result);
-  } else if (!recovered && result->initial()) recovered = std::move(result);
+   if (result->candidates())
+    readers.push_back(result->candidates());
+   else
+    refused = std::move(result);
+  } else if (!recovered && result->initial())
+   recovered = std::move(result);
   changed.notify_all();
  });
  auto& plane = fixture.plane;
@@ -2138,18 +2156,18 @@ TEST_CASE("Warmed Live inference reuses bounded task-sized device results", "[li
  CHECK(storage.size() <= fixture.config.analysis_slots + fixture.config.composite_slots);
  CHECK(storage.size() < calls);
  if (compact_only) {
-  REQUIRE(changed.wait_for(lock,std::chrono::seconds(10),[&]{ return bool(refused); }));
+  REQUIRE(changed.wait_for(lock, std::chrono::seconds(10), [&] { return bool(refused); }));
   CHECK_FALSE(refused->initial());
-  CHECK(refused->refusal()=="Live compact candidate storage is occupied");
-  REQUIRE(readers.size()==fixture.config.analysis_slots+fixture.config.composite_slots);
-  const auto original=readers.front();
+  CHECK(refused->refusal() == "Live compact candidate storage is occupied");
+  REQUIRE(readers.size() == fixture.config.analysis_slots + fixture.config.composite_slots);
+  const auto original = readers.front();
   CHECK(original->analyzed());
-  CHECK(original->regions().front().count==0);
-  retaining=false;
+  CHECK(original->regions().front().count == 0);
+  retaining = false;
   readers.clear();
-  REQUIRE(changed.wait_for(lock,std::chrono::seconds(10),[&]{ return bool(recovered); }));
+  REQUIRE(changed.wait_for(lock, std::chrono::seconds(10), [&] { return bool(recovered); }));
   CHECK(recovered->initial()->candidates.empty());
-  CHECK(recovered->frame()!=original->frame());
+  CHECK(recovered->frame() != original->frame());
   CHECK(recovered->refusal().empty());
  }
 }
@@ -2763,8 +2781,8 @@ TEST_CASE("Live media leases keep capture clean beside masks boxes and manual al
   const auto& geometry = held.view().capture;
   const auto binding = spatial_binding(geometry);
   auto policy = std::make_shared<LivePolicyRead>();
-  policy->policy.regions.push_back({{1},LiveRuleKind::Background,true,{},binding,{geometry.sampled.x+3,geometry.sampled.y+3,12,12}});
-  LiveAssistLayer invalid{.id={1}};
+  policy->policy.regions.push_back({{1}, LiveRuleKind::Background, true, {}, binding, {geometry.sampled.x + 3, geometry.sampled.y + 3, 12, 12}});
+  LiveAssistLayer invalid{.id = {1}};
   invalid.recipe.color.enabled = true;
   invalid.recipe.color.swatch.saturation = 2;
   policy->policy.layers.push_back(invalid);
@@ -2789,44 +2807,44 @@ TEST_CASE("Live media leases keep capture clean beside masks boxes and manual al
   CHECK(clipped.candidates.front().training);
   CHECK(clipped.candidates.front().raw == clipped.candidates.front().adjusted);
   auto clipped_ink = semantic;
-  REQUIRE(cudaMemcpy2D(clipped_ink.data(),128,reinterpret_cast<void*>(updated.view().semantic),updated.view().semantic_pitch_bytes,128,32,cudaMemcpyDeviceToHost) == cudaSuccess);
-  CHECK(clipped_ink[(4*32+3)*4+3] == 0);    // Part of a crossing box.
-  CHECK(clipped_ink[(4*32+4)*4+3] == 0);    // Its mask at the inside corner.
-  CHECK(clipped_ink[(10*32+10)*4+3] == 128); // Manual ink remains inside the rule.
-  CHECK(clipped_ink[(20*32+20)*4+3] > 0);
-  const auto active_policy=clipped.policy;
-  CHECK(active_policy->revision!=held.view().analysis->decisions()->policy->revision);
+  REQUIRE(cudaMemcpy2D(clipped_ink.data(), 128, reinterpret_cast<void*>(updated.view().semantic), updated.view().semantic_pitch_bytes, 128, 32, cudaMemcpyDeviceToHost) == cudaSuccess);
+  CHECK(clipped_ink[(4 * 32 + 3) * 4 + 3] == 0);      // Part of a crossing box.
+  CHECK(clipped_ink[(4 * 32 + 4) * 4 + 3] == 0);      // Its mask at the inside corner.
+  CHECK(clipped_ink[(10 * 32 + 10) * 4 + 3] == 128);  // Manual ink remains inside the rule.
+  CHECK(clipped_ink[(20 * 32 + 20) * 4 + 3] > 0);
+  const auto active_policy = clipped.policy;
+  CHECK(active_policy->revision != held.view().analysis->decisions()->policy->revision);
   std::move(updated).Complete();
   LiveHeldRenderer renderer;
   LiveAnalysisProduct projected;
-  const LiveViewRequest requested{1,{LiveAssistView::Layer,{},{1},.75F}};
-  auto drawn=renderer.Render(*held.view().analysis,projected,policy,requested,held.view().display,{});
+  const LiveViewRequest requested{1, {LiveAssistView::Layer, {}, {1}, .75F}};
+  auto drawn = renderer.Render(*held.view().analysis, projected, policy, requested, held.view().display, {});
   REQUIRE(drawn.valid());
   REQUIRE(projected.decisions());
-  CHECK(projected.decisions()->policy==active_policy);
-  CHECK(projected.decisions()->view==requested);
+  CHECK(projected.decisions()->policy == active_policy);
+  CHECK(projected.decisions()->view == requested);
   CHECK_FALSE(projected.decisions()->preview_applied);
   CHECK_FALSE(projected.decisions()->candidates.front().evidence_available);
   CHECK_FALSE(projected.decisions()->assist_failure.empty());
-  CHECK(projected.decisions()->candidates.front().adjusted==projected.decisions()->candidates.front().raw);
+  CHECK(projected.decisions()->candidates.front().adjusted == projected.decisions()->candidates.front().raw);
   CHECK(projected.decisions()->candidates.front().training);
-  auto fresh_clean=clean;
-  auto held_clean=drawn.plane(0).plane();
-  REQUIRE(cudaMemcpy2D(fresh_clean.data(),128,reinterpret_cast<const void*>(held_clean.data),held_clean.descriptor.pitch_bytes,128,32,cudaMemcpyDeviceToHost)==cudaSuccess);
-  CHECK(fresh_clean==clean);
-  auto manual=drawn.plane(1).plane();
-  auto fresh_ink=semantic;
-  REQUIRE(cudaMemcpy2D(fresh_ink.data(),128,reinterpret_cast<const void*>(manual.data),manual.descriptor.pitch_bytes,128,32,cudaMemcpyDeviceToHost)==cudaSuccess);
-  CHECK(fresh_ink==clipped_ink);
-  std::array<std::uint8_t,4> ink{};
-  REQUIRE(cudaMemcpy(ink.data(),reinterpret_cast<const void*>(manual.data+10*manual.descriptor.pitch_bytes+40),4,cudaMemcpyDeviceToHost)==cudaSuccess);
-  CHECK(ink[3]==128);
-  auto recovered=std::make_shared<LivePolicyRead>(*policy);
-  recovered->policy.layers[0].recipe.color.swatch.saturation=0;
-  drawn={};
-  const auto retried=renderer.Render(*held.view().analysis,projected,recovered,requested,held.view().display,{});
+  auto fresh_clean = clean;
+  auto held_clean = drawn.plane(0).plane();
+  REQUIRE(cudaMemcpy2D(fresh_clean.data(), 128, reinterpret_cast<const void*>(held_clean.data), held_clean.descriptor.pitch_bytes, 128, 32, cudaMemcpyDeviceToHost) == cudaSuccess);
+  CHECK(fresh_clean == clean);
+  auto held_semantic = drawn.plane(1).plane();
+  auto fresh_ink = semantic;
+  REQUIRE(cudaMemcpy2D(fresh_ink.data(), 128, reinterpret_cast<const void*>(held_semantic.data), held_semantic.descriptor.pitch_bytes, 128, 32, cudaMemcpyDeviceToHost) == cudaSuccess);
+  CHECK(fresh_ink == clipped_ink);
+  std::array<std::uint8_t, 4> ink{};
+  REQUIRE(cudaMemcpy(ink.data(), reinterpret_cast<const void*>(held_semantic.data + 10 * held_semantic.descriptor.pitch_bytes + 40), 4, cudaMemcpyDeviceToHost) == cudaSuccess);
+  CHECK(ink[3] == 128);
+  auto recovered = std::make_shared<LivePolicyRead>(*policy);
+  recovered->policy.layers[0].recipe.color.swatch.saturation = 0;
+  drawn = {};
+  const auto retried = renderer.Render(*held.view().analysis, projected, recovered, requested, held.view().display, {});
   CHECK(retried.valid());
-  CHECK(projected.decisions()->view==requested);
+  CHECK(projected.decisions()->view == requested);
   CHECK(projected.decisions()->preview_applied);
   CHECK(projected.decisions()->candidates.front().evidence_available);
   CHECK(projected.decisions()->assist_failure.empty());
@@ -2834,19 +2852,19 @@ TEST_CASE("Live media leases keep capture clean beside masks boxes and manual al
   for (;;) {
    {
     std::unique_lock lock(mutex);
-    REQUIRE(changed.wait_until(lock,deadline,[&]{return generation!=observed;}));
-    observed=generation;
+    REQUIRE(changed.wait_until(lock, deadline, [&] { return generation != observed; }));
+    observed = generation;
    }
-   const auto revision=plane.newest_revision();
-   if (!revision || !plane.try_acquire_output(*revision,&updated)) continue;
-   const auto decision=updated.view().analysis->decisions();
+   const auto revision = plane.newest_revision();
+   if (!revision || !plane.try_acquire_output(*revision, &updated)) continue;
+   const auto decision = updated.view().analysis->decisions();
    std::move(updated).Complete();
-   if (decision && decision->request==recovered && decision->assist_failure.empty()) {
-    CHECK(decision->policy==projected.decisions()->policy);
+   if (decision && decision->request == recovered && decision->assist_failure.empty()) {
+    CHECK(decision->policy == projected.decisions()->policy);
     break;
    }
   }
-  CHECK(plane.model_state().phase==LiveModelPhase::Ready);
+  CHECK(plane.model_state().phase == LiveModelPhase::Ready);
  }
  namespace raster = mmltk::backend::imaging::raster;
  mmltk::testsupport::ScopedTestStream composite_stream;

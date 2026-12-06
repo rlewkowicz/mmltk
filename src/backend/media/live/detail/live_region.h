@@ -8,7 +8,8 @@ namespace mmltk::backend::media::live {
 // of the capture transport's physical buffer generations.
 class LiveRegion final {
 public:
- explicit LiveRegion(VisualExtent capacity, LiveSource source = LiveSource::Screen, VisualExtent preferred = kDefaultLiveCrop) : capacity_(capacity), preferred_(preferred), facts_(LiveCaptureFacts::initial(source)) {}
+ explicit LiveRegion(VisualExtent capacity, LiveSource source = LiveSource::Screen, VisualExtent preferred = kDefaultLiveCrop)
+     : capacity_(capacity), preferred_(preferred), facts_(LiveCaptureFacts::initial(source)) {}
  void authorize() noexcept { facts_.mode = LiveCaptureMode::WaitingForSource; }
  bool observe(const capture::ScreenGeometry&);
  bool observe(capture::CaptureSessionIdentity, VisualExtent);

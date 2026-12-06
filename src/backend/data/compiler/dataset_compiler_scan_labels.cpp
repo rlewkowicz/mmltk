@@ -391,7 +391,7 @@ struct DirectoryLabels::Impl {
   std::array<float, 4> transformed{};
   for (std::size_t i = 0; i < 4; ++i) {
    const bool x = (i & 1) == 0;
-   const double value = sample_coordinate(box[i],x ? dimensions.width : dimensions.height,x ? geometry.resized_width : geometry.resized_height,x ? geometry.offset_x : geometry.offset_y);
+   const double value = sample_coordinate(box[i], x ? dimensions.width : dimensions.height, x ? geometry.resized_width : geometry.resized_height, x ? geometry.offset_x : geometry.offset_y);
    constexpr auto limit = std::numeric_limits<float>::max();
    if (!std::isfinite(value) || value < -limit || value > limit) throw std::runtime_error("transformed bbox overflow");
    transformed[i] = static_cast<float>(value);
@@ -415,8 +415,8 @@ struct DirectoryLabels::Impl {
    PackedKeypoint point;
    point.visibility = visibility;
    if (visibility != catalog::KeypointVisibility::Unannotated) {
-    const double px = sample_coordinate(x,dimensions.width,geometry.resized_width,geometry.offset_x);
-    const double py = sample_coordinate(y,dimensions.height,geometry.resized_height,geometry.offset_y);
+    const double px = sample_coordinate(x, dimensions.width, geometry.resized_width, geometry.offset_x);
+    const double py = sample_coordinate(y, dimensions.height, geometry.resized_height, geometry.offset_y);
     if (!std::isfinite(px) || !std::isfinite(py) || std::abs(px) > std::numeric_limits<float>::max() || std::abs(py) > std::numeric_limits<float>::max())
      throw std::runtime_error("transformed keypoint overflow");
     point.x = static_cast<float>(px);

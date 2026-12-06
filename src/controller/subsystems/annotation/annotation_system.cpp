@@ -45,7 +45,8 @@ class AnnotationSystem::Impl final {
  using Completion = std::move_only_function<void()>;
 
 public:
- Impl(const VisualDeviceSettings settings, VisualRuntimeFactory factory, ExactVisualDocumentBorrower borrow_source, HeldVisualTrainingBorrower borrow_training, SystemEventSink<event_type> events, const VisualDiagnosticSink diagnostics)
+ Impl(const VisualDeviceSettings settings, VisualRuntimeFactory factory, ExactVisualDocumentBorrower borrow_source, HeldVisualTrainingBorrower borrow_training, SystemEventSink<event_type> events,
+  const VisualDiagnosticSink diagnostics)
      : settings_(settings),
        borrow_source_(std::move(borrow_source)),
        borrow_training_(std::move(borrow_training)),
@@ -140,7 +141,7 @@ public:
   writer_.Shutdown();
   renderer_.StopAndWait();
   input_worker_.WaitStopped();
-  reviewed_pixels_={};
+  reviewed_pixels_ = {};
   // A render parked behind output pressure may still retain its baseline.
   // Both execution owners are quiescent before releasing that product.
   pending_baseline_ = {};
@@ -325,15 +326,21 @@ private:
   std::visit([this](auto request) {
    using Request = decltype(request);
    if constexpr (std::same_as<Request, AnnotationOpen>)
-    OpenSource(request,{});
-   else if constexpr (std::same_as<Request,AnnotationRefineRequest>) {
+    OpenSource(request, {});
+   else if constexpr (std::same_as<Request, AnnotationRefineRequest>) {
     bool stale;
-    {std::lock_guard lock(mutex_);stale=request.epoch!=state_.input_document_epoch;}
-    if(stale) Reject("Refine refused because the editable document changed",true);
-    else OpenSource({request.source,{0,0,request.source.extent.width,request.source.extent.height},request.source.extent},request.hold);
-   }
-   else if constexpr (std::same_as<Request,AnnotationAssistRequest>) StartAssist(std::move(request));
-   else if constexpr (std::same_as<Request,AnnotationReviewTarget> || std::same_as<Request,AnnotationTrainingSave>) SaveReviewed(std::move(request));
+    {
+     std::lock_guard lock(mutex_);
+     stale = request.epoch != state_.input_document_epoch;
+    }
+    if (stale)
+     Reject("Refine refused because the editable document changed", true);
+    else
+     OpenSource({request.source, {0, 0, request.source.extent.width, request.source.extent.height}, request.source.extent}, request.hold);
+   } else if constexpr (std::same_as<Request, AnnotationAssistRequest>)
+    StartAssist(std::move(request));
+   else if constexpr (std::same_as<Request, AnnotationReviewTarget> || std::same_as<Request, AnnotationTrainingSave>)
+    SaveReviewed(std::move(request));
    else if constexpr (std::same_as<Request, AnnotationLoad>) {
     try {
      // Admission and file I/O run on the same ordered document worker as edits.
@@ -410,190 +417,230 @@ private:
   state_.training_source.reset();
  }
  AnnotationReviewTarget ReviewTarget() const noexcept {
-  const auto& ui=document_.ui();
-  return {state_.input_document_epoch,training_ ? training_->source.document.meaning_identity : 0,ui.document_revision,
-   ui.editor.selected_object ? document_.identities()[*ui.editor.selected_object].object : 0,recipe_revision_,ui.editor.selected_category};
+  const auto& ui = document_.ui();
+  return {
+   state_.input_document_epoch, training_ ? training_->source.document.meaning_identity : 0, ui.document_revision,
+   ui.editor.selected_object ? document_.identities()[*ui.editor.selected_object].object : 0, recipe_revision_, ui.editor.selected_category
+  };
  }
  AnnotationCandidateResult ReadCandidate(AnnotationCandidateRequest request) const {
   std::scoped_lock lock(mutex_);
-  if(!training_ || request.epoch!=state_.input_document_epoch || request.meaning!=training_->source.document.meaning_identity || request.index>=training_->candidates.size())
+  if (!training_ || request.epoch != state_.input_document_epoch || request.meaning != training_->source.document.meaning_identity || request.index >= training_->candidates.size())
    throw contracts::InvalidIntentError("Training candidate source expired");
-  return {request,training_->candidates[request.index]};
+  return {request, training_->candidates[request.index]};
  }
- template<class Request> void SaveReviewed(Request request) {
+ template <class Request>
+ void SaveReviewed(Request request) {
   try {
    std::unique_lock lock(mutex_);
-   const auto prior=state_.training_save;
-   if(prior.generation && prior.sample.disposition==live::LiveSampleDisposition::Pending) throw std::runtime_error("Reviewed publication is pending");
-   if constexpr (std::same_as<Request,AnnotationTrainingSave>) {
-    if(!prior.generation || prior.sample.disposition!=live::LiveSampleDisposition::Uncertain || request.generation!=prior.generation || request.sample!=prior.sample ||
-       request.epoch!=prior.epoch || request.revision!=prior.revision || request.first!=prior.first || request.last!=prior.last)
+   const auto prior = state_.training_save;
+   if (prior.generation && prior.sample.disposition == live::LiveSampleDisposition::Pending) throw std::runtime_error("Reviewed publication is pending");
+   if constexpr (std::same_as<Request, AnnotationTrainingSave>) {
+    if (!prior.generation || prior.sample.disposition != live::LiveSampleDisposition::Uncertain || request.generation != prior.generation || request.sample != prior.sample ||
+        request.epoch != prior.epoch || request.revision != prior.revision || request.first != prior.first || request.last != prior.last)
      throw std::runtime_error("Original uncertain publication is unavailable");
     writer_.Confirm(prior);
-    state_.training_save.sample.disposition=live::LiveSampleDisposition::Pending;
+    state_.training_save.sample.disposition = live::LiveSampleDisposition::Pending;
    } else {
-    if(!training_ || !state_.ready || !document_.ui().scene.frame_ready || request!=ReviewTarget() || !reviewed_pixels_.valid()) throw std::runtime_error("Reviewed document or pixels expired");
-    if(prior.generation && prior.sample.disposition==live::LiveSampleDisposition::Uncertain) throw std::runtime_error("Confirm the unresolved reviewed publication first");
-    const auto& source=training_->source;
-    if(!source.save_error.empty() || source.destination.empty()) throw std::runtime_error(source.save_error.empty()?"No training destination":source.save_error);
-    const auto generation=common::types::advance_monotonic_identity(prior.generation);
-    AnnotationTrainingSave receipt{generation,request.epoch,request.revision,{source.frame,source.model,generation,1,live::LiveSampleOrigin::Reviewed}};
+    if (!training_ || !state_.ready || !document_.ui().scene.frame_ready || request != ReviewTarget() || !reviewed_pixels_.valid()) throw std::runtime_error("Reviewed document or pixels expired");
+    if (prior.generation && prior.sample.disposition == live::LiveSampleDisposition::Uncertain) throw std::runtime_error("Confirm the unresolved reviewed publication first");
+    const auto& source = training_->source;
+    if (!source.save_error.empty() || source.destination.empty()) throw std::runtime_error(source.save_error.empty() ? "No training destination" : source.save_error);
+    const auto generation = common::types::advance_monotonic_identity(prior.generation);
+    AnnotationTrainingSave receipt{generation, request.epoch, request.revision, {source.frame, source.model, generation, 1, live::LiveSampleOrigin::Reviewed}};
     AnnotationRenderState frozen;
     document_.CaptureRender(frozen);
-    document::AnnotationTrainingWriter::Revision captured{training_,std::move(frozen.scene),std::move(frozen.identities),reviewed_pixels_};
-    writer_.Write(receipt,std::move(captured));
-    state_.training_save=std::move(receipt);
+    document::AnnotationTrainingWriter::Revision captured{training_, std::move(frozen.scene), std::move(frozen.identities), reviewed_pixels_};
+    writer_.Write(receipt, std::move(captured));
+    state_.training_save = std::move(receipt);
    }
    lock.unlock();
    InstallUi(true);
-  } catch(const std::exception& e){Reject(e.what(),true);}
+  } catch (const std::exception& e) { Reject(e.what(), true); }
  }
  void TrainingFinished(AnnotationTrainingSave result) {
   AnnotationSnapshot snapshot;
   {
    std::scoped_lock lock(mutex_);
-   if(state_.training_save.generation!=result.generation) return;
-   state_.training_save=std::move(result);
-   AdvanceUi();snapshot=state_;
+   if (state_.training_save.generation != result.generation) return;
+   state_.training_save = std::move(result);
+   AdvanceUi();
+   snapshot = state_;
   }
   Publish(AnnotationChanged{std::move(snapshot)});
  }
  void StartAssist(AnnotationAssistRequest request) {
-  using Op=AnnotationAssistOperation;
+  using Op = AnnotationAssistOperation;
   AnnotationAssistState draft;
   Runtime::CompletedOutput product;
   try {
-   if(!frameworks::reflection::enum_contains(request.operation) || !frameworks::reflection::enum_contains(request.application) ||
-      !frameworks::reflection::enum_contains(request.click.operation) || !std::isfinite(request.opacity) || request.opacity<0 || request.opacity>1)
+   if (!frameworks::reflection::enum_contains(request.operation) || !frameworks::reflection::enum_contains(request.application) || !frameworks::reflection::enum_contains(request.click.operation) ||
+       !std::isfinite(request.opacity) || request.opacity < 0 || request.opacity > 1)
     throw std::invalid_argument("Invalid Annotation assist request");
    std::unique_lock lock(mutex_);
-   if(!state_.ready || !training_ || !document_.ui().scene.frame_ready || request.target!=ReviewTarget() || !reviewed_pixels_.valid()) throw std::invalid_argument("Annotation assist target or source expired");
-   const auto op=request.operation;
-   if((op==Op::Pick || op==Op::Seed || op==Op::Apply) && (request.drawn!=state_.frame || !request.drawn.valid() ||
-      (op==Op::Apply && image_.assist_revision!=recipe_revision_))) throw std::invalid_argument("Assist requires the exact drawn frame and selection");
-   draft=state_.assist;
-   product=reviewed_pixels_;
-   if(request.operation==Op::Cancel) {
-    state_.assist={};
-    assist_preview_.reset();redo_seeds_.clear();
-    recipe_revision_=common::types::advance_monotonic_identity(recipe_revision_);
-    lock.unlock();InstallUi(true);QueueRender();return;
+   if (!state_.ready || !training_ || !document_.ui().scene.frame_ready || request.target != ReviewTarget() || !reviewed_pixels_.valid())
+    throw std::invalid_argument("Annotation assist target or source expired");
+   const auto op = request.operation;
+   if ((op == Op::Pick || op == Op::Seed || op == Op::Apply) && (request.drawn != state_.frame || !request.drawn.valid() || (op == Op::Apply && image_.assist_revision != recipe_revision_)))
+    throw std::invalid_argument("Assist requires the exact drawn frame and selection");
+   draft = state_.assist;
+   product = reviewed_pixels_;
+   if (request.operation == Op::Cancel) {
+    state_.assist = {};
+    assist_preview_.reset();
+    redo_seeds_.clear();
+    recipe_revision_ = common::types::advance_monotonic_identity(recipe_revision_);
+    lock.unlock();
+    InstallUi(true);
+    QueueRender();
+    return;
    }
-   if(request.operation==Op::Preview) {
-    if(!request.recipe.valid() || request.recipe.seeds!=draft.recipe.seeds) throw std::invalid_argument("Assist recipe or seed history is invalid");
-    draft.recipe=std::move(request.recipe);draft.opacity=request.opacity;draft.inverted=request.inverted;
-   } else if(request.operation==Op::Apply && !draft.preview) throw std::invalid_argument("Preview the selection before applying it");
-   if((request.operation==Op::Seed && draft.recipe.seeds.size()==backend::imaging::kAssistSeedCapacity) ||
-      (request.operation==Op::UndoSeed && draft.recipe.seeds.empty()) || (request.operation==Op::RedoSeed && redo_seeds_.empty()))
+   if (request.operation == Op::Preview) {
+    if (!request.recipe.valid() || request.recipe.seeds != draft.recipe.seeds) throw std::invalid_argument("Assist recipe or seed history is invalid");
+    draft.recipe = std::move(request.recipe);
+    draft.opacity = request.opacity;
+    draft.inverted = request.inverted;
+   } else if (request.operation == Op::Apply && !draft.preview)
+    throw std::invalid_argument("Preview the selection before applying it");
+   if ((request.operation == Op::Seed && draft.recipe.seeds.size() == backend::imaging::kAssistSeedCapacity) || (request.operation == Op::UndoSeed && draft.recipe.seeds.empty()) ||
+       (request.operation == Op::RedoSeed && redo_seeds_.empty()))
     throw std::invalid_argument("Requested assist seed history operation is unavailable");
-   if(request.operation==Op::UndoSeed) draft.recipe.seeds.pop_back();
-   if(request.operation==Op::RedoSeed) draft.recipe.seeds.push_back(redo_seeds_.back());
-   gpu_continuation_=true;
-  } catch(const std::exception& e){Reject(e.what(),true);return;}
-  if(!renderer_.SubmitOrdered([this,request=std::move(request),product=std::move(product),draft=std::move(draft)](Runtime&,std::stop_token stop) mutable -> detail::VisualRuntimeOwner::Notification {
+   if (request.operation == Op::UndoSeed) draft.recipe.seeds.pop_back();
+   if (request.operation == Op::RedoSeed) draft.recipe.seeds.push_back(redo_seeds_.back());
+   gpu_continuation_ = true;
+  } catch (const std::exception& e) {
+   Reject(e.what(), true);
+   return;
+  }
+  if (!renderer_.SubmitOrdered(
+       [this, request = std::move(request), product = std::move(product), draft = std::move(draft)](Runtime&, std::stop_token stop) mutable -> detail::VisualRuntimeOwner::Notification {
    std::vector<contracts::AnnotationMaskRun> rows;
    std::shared_ptr<gpu::ImageBuffer> preview;
    try {
-    auto read=product.Borrow();
-    if(!read.valid()) throw std::runtime_error("Annotation assist image expired");
-    auto context=read.plane(0).context();
-    auto image=raster::AssistImage::FromCompletedRgba(std::move(read));
-    const auto size=image.extent;
-    if(!assist_workspace_ || !assist_stream_ || assist_context_!=context) {
+    auto read = product.Borrow();
+    if (!read.valid()) throw std::runtime_error("Annotation assist image expired");
+    auto context = read.plane(0).context();
+    auto image = raster::AssistImage::FromCompletedRgba(std::move(read));
+    const auto size = image.extent;
+    if (!assist_workspace_ || !assist_stream_ || assist_context_ != context) {
      assist_stream_.reset();
-     assist_workspace_=std::make_unique<raster::ImageAssistWorkspace>(context,128U<<20);
-     assist_context_=context;
-     preview_buffers_={};
-     assist_stream_=std::make_unique<gpu::ImageStream>(context);
+     assist_workspace_ = std::make_unique<raster::ImageAssistWorkspace>(context, 128U << 20);
+     assist_context_ = context;
+     preview_buffers_ = {};
+     assist_stream_ = std::make_unique<gpu::ImageStream>(context);
     }
-    auto& workspace=*assist_workspace_;
-    const auto frame=workspace.Bind(std::move(image));
+    auto& workspace = *assist_workspace_;
+    const auto frame = workspace.Bind(std::move(image));
     try {
-     const auto& click=request.click;
-     if(request.operation==Op::Pick) {
-      draft.swatch=workspace.Pick(frame,click.x,click.y);
-      draft.recipe.color.swatch=*draft.swatch;
+     const auto& click = request.click;
+     if (request.operation == Op::Pick) {
+      draft.swatch = workspace.Pick(frame, click.x, click.y);
+      draft.recipe.color.swatch = *draft.swatch;
      }
-     const raster::AssistLayer layer{&draft.recipe,{},1.F,draft.inverted};
-     const auto layers=std::span{&layer,1};
-     if(request.operation==Op::Seed) {
-      raster::AssistSeedQuery query{0,click.x,click.y};
-      if(!workspace.Evaluate(frame,layers,{},{},{},{.seed=&query},{},stop) || !query.eligible) throw std::invalid_argument("Seed is outside eligible connected support");
+     const raster::AssistLayer layer{&draft.recipe, {}, 1.F, draft.inverted};
+     const auto layers = std::span{&layer, 1};
+     if (request.operation == Op::Seed) {
+      raster::AssistSeedQuery query{0, click.x, click.y};
+      if (!workspace.Evaluate(frame, layers, {}, {}, {}, {.seed = &query}, {}, stop) || !query.eligible) throw std::invalid_argument("Seed is outside eligible connected support");
       draft.recipe.seeds.push_back(click);
      }
-     if(request.operation==Op::Apply) {
+     if (request.operation == Op::Apply) {
       raster::AssistCompactSelection selection{contracts::kAnnotationMaskRunCapacity};
-      if(!workspace.Evaluate(frame,layers,{},{},{.layer=0},{.compact_selection=&selection},{},stop)) throw std::runtime_error("Selection application cancelled");
-      rows=split_selection_rows(selection.runs,size.width,size.height);
+      if (!workspace.Evaluate(frame, layers, {}, {}, {.layer = 0}, {.compact_selection = &selection}, {}, stop)) throw std::runtime_error("Selection application cancelled");
+      rows = split_selection_rows(selection.runs, size.width, size.height);
      } else {
-      auto slot=std::ranges::find_if(preview_buffers_,[](const auto& buffer){return !buffer || buffer.use_count()==1;});
-      if(slot==preview_buffers_.end()) throw std::length_error("Annotation assist preview buffers are in use");
-      if(!*slot) *slot=std::make_shared<gpu::ImageBuffer>(context);
-      preview=*slot;
-      preview->Write(*assist_stream_,gpu::ImagePlaneKind::Semantic,size.width,size.height,[&](auto out,auto) {
-       const auto consume=[&](raster::AssistDeviceResult result,std::uintptr_t stream) {
-        gpu::ensure_cuda_ok(cudaMemcpy2DAsync(reinterpret_cast<void*>(out.data),out.descriptor.pitch_bytes,result.heatmap_rgba,size.width*4,
-         size.width*4,size.height,cudaMemcpyDeviceToDevice,reinterpret_cast<cudaStream_t>(stream)),"retain Annotation selection preview");
+      auto slot = std::ranges::find_if(preview_buffers_, [](const auto& buffer) { return !buffer || buffer.use_count() == 1; });
+      if (slot == preview_buffers_.end()) throw std::length_error("Annotation assist preview buffers are in use");
+      if (!*slot) *slot = std::make_shared<gpu::ImageBuffer>(context);
+      preview = *slot;
+      preview->Write(*assist_stream_, gpu::ImagePlaneKind::Semantic, size.width, size.height, [&](auto out, auto) {
+       const auto consume = [&](raster::AssistDeviceResult result, std::uintptr_t stream) {
+        gpu::ensure_cuda_ok(cudaMemcpy2DAsync(reinterpret_cast<void*>(out.data), out.descriptor.pitch_bytes, result.heatmap_rgba, size.width * 4, size.width * 4, size.height, cudaMemcpyDeviceToDevice,
+                             reinterpret_cast<cudaStream_t>(stream)),
+         "retain Annotation selection preview");
        };
-       if(!workspace.Evaluate(frame,layers,{},{},{.layer=0,.opacity=draft.opacity,.heatmap=true},{.custody=raster::AssistLease::Allocation(preview)},consume,stop))
+       if (!workspace.Evaluate(frame, layers, {}, {}, {.layer = 0, .opacity = draft.opacity, .heatmap = true}, {.custody = raster::AssistLease::Allocation(preview)}, consume, stop))
         throw std::runtime_error("Annotation assist preview cancelled");
        workspace.Wait();
       });
      }
-    } catch(const gpu::ImageStreamExecutionFailure&) {throw;}
-    catch(const gpu::CudaContextFailure&) {throw;}
-    catch(...) {workspace.ReleaseFrame(frame);throw;}
+    } catch (const gpu::ImageStreamExecutionFailure&) { throw; } catch (const gpu::CudaContextFailure&) {
+     throw;
+    } catch (...) {
+     workspace.ReleaseFrame(frame);
+     throw;
+    }
     workspace.ReleaseFrame(frame);
-   } catch(const gpu::CudaContextFailure&) {throw;}
-   catch(const gpu::ImageStreamExecutionFailure&) {throw;}
-   catch(const gpu::CudaError& error) {
-    if(error.shared_failure()) throw;
-    return [this,detail=std::string(error.what())]{Post([this,detail]{FinishRejected(detail);});};
-   } catch(const std::exception& error) {
-    return [this,detail=std::string(error.what())]{Post([this,detail]{FinishRejected(detail);});};
+   } catch (const gpu::CudaContextFailure&) { throw; } catch (const gpu::ImageStreamExecutionFailure&) {
+    throw;
+   } catch (const gpu::CudaError& error) {
+    if (error.shared_failure()) throw;
+    return [this, detail = std::string(error.what())] { Post([this, detail] { FinishRejected(detail); }); };
+   } catch (const std::exception& error) {
+    return [this, detail = std::string(error.what())] { Post([this, detail] { FinishRejected(detail); }); };
    }
-   return [this,request=std::move(request),draft=std::move(draft),preview=std::move(preview),rows=std::move(rows)]() mutable {
-    Post([this,request=std::move(request),draft=std::move(draft),preview=std::move(preview),rows=std::move(rows)]() mutable {
-     if(CancelRequested()) {FinishCancelled();return;}
+   return [this, request = std::move(request), draft = std::move(draft), preview = std::move(preview), rows = std::move(rows)]() mutable {
+    Post([this, request = std::move(request), draft = std::move(draft), preview = std::move(preview), rows = std::move(rows)]() mutable {
+     if (CancelRequested()) {
+      FinishCancelled();
+      return;
+     }
      {
       std::unique_lock lock(mutex_);
-      if(!state_.ready || request.target!=ReviewTarget()) {lock.unlock();FinishRejected("Document or selection changed during assist");return;}
-      if(request.operation==Op::Apply) {
+      if (!state_.ready || request.target != ReviewTarget()) {
+       lock.unlock();
+       FinishRejected("Document or selection changed during assist");
+       return;
+      }
+      if (request.operation == Op::Apply) {
        lock.unlock();
        document::DocumentResult applied;
-       try {applied=document_.ApplyMask(request.application,request.target.object,std::move(rows));}
-       catch(const std::bad_alloc&) {FinishRejected("Insufficient memory for mask application");return;}
-       if(applied.outcome!=document::DocumentOutcome::Applied) {FinishRejected(applied.detail);return;}
+       try {
+        applied = document_.ApplyMask(request.application, request.target.object, std::move(rows));
+       } catch (const std::bad_alloc&) {
+        FinishRejected("Insufficient memory for mask application");
+        return;
+       }
+       if (applied.outcome != document::DocumentOutcome::Applied) {
+        FinishRejected(applied.detail);
+        return;
+       }
        lock.lock();
       }
-      if(request.operation==Op::UndoSeed) redo_seeds_.push_back(state_.assist.recipe.seeds.back());
-      else if(request.operation==Op::RedoSeed) redo_seeds_.pop_back();
-      else if(request.operation==Op::Seed || (request.operation==Op::Preview && draft.recipe!=state_.assist.recipe) || request.operation==Op::Pick) redo_seeds_.clear();
-      draft.can_redo=!redo_seeds_.empty();
-      draft.preview=bool(preview);
-      state_.assist=std::move(draft);assist_preview_=std::move(preview);
-      recipe_revision_=common::types::advance_monotonic_identity(recipe_revision_);
-      gpu_continuation_=false;
+      if (request.operation == Op::UndoSeed)
+       redo_seeds_.push_back(state_.assist.recipe.seeds.back());
+      else if (request.operation == Op::RedoSeed)
+       redo_seeds_.pop_back();
+      else if (request.operation == Op::Seed || (request.operation == Op::Preview && draft.recipe != state_.assist.recipe) || request.operation == Op::Pick)
+       redo_seeds_.clear();
+      draft.can_redo = !redo_seeds_.empty();
+      draft.preview = bool(preview);
+      state_.assist = std::move(draft);
+      assist_preview_ = std::move(preview);
+      recipe_revision_ = common::types::advance_monotonic_identity(recipe_revision_);
+      gpu_continuation_ = false;
      }
-     InstallUi(true);QueueRender();
+     InstallUi(true);
+     QueueRender();
     });
    };
-  })) FinishRejected("Annotation assist renderer unavailable");
+  }))
+   FinishRejected("Annotation assist renderer unavailable");
  }
  void ResumePendingRender() {
   std::scoped_lock lock(render_mutex_);
-  if(pending_render_) static_cast<void>(renderer_.NotifyContinuation());
+  if (pending_render_) static_cast<void>(renderer_.NotifyContinuation());
  }
  detail::VisualRuntimeOwner::Notification RefineRefusal(std::exception_ptr failure) {
-  try { std::rethrow_exception(failure); }
-  catch(const gpu::CudaError& error) { if(error.shared_failure()) return {}; }
-  catch(const contracts::InvalidIntentError&) {}
-  catch(const std::bad_alloc&) {}
-  catch(const std::length_error&) {}
-  catch(...) {return {};}
-  return [this,detail=visual_failure_detail(failure,"Annotation refinement refused")]{
-   Post([this,detail]{FinishRejected(detail);});
-  };
+  try {
+   std::rethrow_exception(failure);
+  } catch (const gpu::CudaError& error) {
+   if (error.shared_failure()) return {};
+  } catch (const contracts::InvalidIntentError&) {
+  } catch (const std::bad_alloc&) {
+  } catch (const std::length_error&) {
+  } catch (...) { return {}; }
+  return [this, detail = visual_failure_detail(failure, "Annotation refinement refused")] { Post([this, detail] { FinishRejected(detail); }); };
  }
  // Both snapshots own their new scene before the physical receiver can be promoted.
  // The reducer owns admission of its thread policy and settlement of its writer receipt.
@@ -648,27 +695,30 @@ private:
   }
   Publish(AnnotationChanged{std::move(next.event)});
  }
- detail::VisualRuntimeOwner::Notification StageRefinement(Runtime& runtime,VisualTrainingDocumentRead source,AnnotationOpen request,
-   std::unique_ptr<document::AnnotationDocument> prepared,std::shared_ptr<const VisualTrainingMeaning> training,
-   std::optional<VisualTrainingSource> source_facts,std::stop_token stop) {
+ detail::VisualRuntimeOwner::Notification StageRefinement(Runtime& runtime, VisualTrainingDocumentRead source, AnnotationOpen request, std::unique_ptr<document::AnnotationDocument> prepared,
+  std::shared_ptr<const VisualTrainingMeaning> training, std::optional<VisualTrainingSource> source_facts, std::stop_token stop) {
   try {
    AnnotationRenderState first;
    prepared->CaptureRender(first);
-   { std::scoped_lock lock(mutex_); first.document_epoch = common::types::advance_monotonic_identity(state_.input_document_epoch); }
+   {
+    std::scoped_lock lock(mutex_);
+    first.document_epoch = common::types::advance_monotonic_identity(state_.input_document_epoch);
+   }
    first.generation = common::types::advance_monotonic_identity(render_generation_);
    const auto target = request.target;
-   const auto paths=runtime.CopyInputFrom(std::move(source.exact.pixels));
-   source={};
-   diagnostics_.Emit([&]{return VisualDiagnosticFact{.system=contracts::DiagnosticOwner::Annotation,.operation=VisualDiagnosticOperation::CopyCompleted,.device=settings_.device,.copy_path=paths[0]};});
-   const auto input=runtime.BorrowInput();
-   const auto clean=input.plane(0).plane();
-   auto& algorithm=annotation_algorithm(runtime);
-   algorithm.Open(clean,request.crop,target);
-   auto out=runtime.AcquireOutput(stop);
-   if(!out.valid()) throw contracts::InvalidIntentError("First refined image could not be reserved");
-   const auto baseline=out.ObserveWorkspace();
-   runtime.PublishRetained(out,target.width,target.height,[&](auto pixels,auto overlay,auto stream){algorithm.Render(first,clean,pixels,overlay,stream);});
-   runtime.FinalizeWorkspace(out,algorithm.WorkspaceCoverage(baseline));
+   const auto paths = runtime.CopyInputFrom(std::move(source.exact.pixels));
+   source = {};
+   diagnostics_.Emit(
+    [&] { return VisualDiagnosticFact{.system = contracts::DiagnosticOwner::Annotation, .operation = VisualDiagnosticOperation::CopyCompleted, .device = settings_.device, .copy_path = paths[0]}; });
+   const auto input = runtime.BorrowInput();
+   const auto clean = input.plane(0).plane();
+   auto& algorithm = annotation_algorithm(runtime);
+   algorithm.Open(clean, request.crop, target);
+   auto out = runtime.AcquireOutput(stop);
+   if (!out.valid()) throw contracts::InvalidIntentError("First refined image could not be reserved");
+   const auto baseline = out.ObserveWorkspace();
+   runtime.PublishRetained(out, target.width, target.height, [&](auto pixels, auto overlay, auto stream) { algorithm.Render(first, clean, pixels, overlay, stream); });
+   runtime.FinalizeWorkspace(out, algorithm.WorkspaceCoverage(baseline));
    auto next = std::make_shared<Refinement>();
    next->document = std::move(prepared);
    next->meaning = std::move(training);
@@ -682,21 +732,21 @@ private:
    state.frame = visual_frame({PresentationSourceKind::Annotation, 1U}, target, out.revision());
    state.frame.clean_revision = state.frame.revision;
    next->image.frame = state.frame;
-   if (diagnostics_.valid())
-    next->image.diagnostics.emplace(AnnotationRenderedFacts{first.generation, first.document_epoch, first.scene_revision, first.editor});
+   if (diagnostics_.valid()) next->image.diagnostics.emplace(AnnotationRenderedFacts{first.generation, first.document_epoch, first.scene_revision, first.editor});
    next->event = state;
-
    Completion install = [this, next]() noexcept { InstallRefinement(*next); };
    detail::VisualRuntimeOwner::Notification promote = [this, next, install = std::move(install)]() mutable noexcept {
-    { std::scoped_lock lock(render_mutex_); pending_render_ = false; }
+    {
+     std::scoped_lock lock(render_mutex_);
+     pending_render_ = false;
+    }
     pending_baseline_ = {};
     clean_epoch_ = next->state.input_document_epoch;
     clean_revision_ = next->pixels.revision();
     Post(std::move(install));
    };
    std::optional<common::system::ExecutionPolicyRequest> policy;
-   if (const auto* execution = runtime.execution())
-    policy.emplace(common::system::ExecutionPolicyRequest{execution->placement.cpus, "annot-input", 0U, execution->placement.numa_node, -10, false});
+   if (const auto* execution = runtime.execution()) policy.emplace(common::system::ExecutionPolicyRequest{execution->placement.cpus, "annot-input", 0U, execution->placement.numa_node, -10, false});
    Post([this, next, policy = std::move(policy)] { ReserveRefinement(*next, policy); });
    // Shutdown may stop the input worker before it accepts this last mailbox
    // item. Both releases are bounded and the queued item retains its storage.
@@ -706,27 +756,28 @@ private:
    if (next->refusal) std::rethrow_exception(next->refusal);
    {
     std::scoped_lock lock(mutex_);
-    if (stopping_ || state_.cancellation_requested || !renderer_.TryCompleteActiveWork())
-     return [this] { Post([this] { FinishCancelled(); }); };
+    if (stopping_ || state_.cancellation_requested || !renderer_.TryCompleteActiveWork()) return [this] { Post([this] { FinishCancelled(); }); };
    }
    next->pixels = runtime.CommitFinalizedOutput(std::move(out));
    return promote;
-  } catch(const gpu::CudaContextFailure&) {throw;}
-    catch(const gpu::ImageFailure&) {throw;}
-    catch(const gpu::CudaError&) {throw;}
-    catch(const std::exception& error) {throw contracts::InvalidIntentError(error.what());}
+  } catch (const gpu::CudaContextFailure&) { throw; } catch (const gpu::ImageFailure&) {
+   throw;
+  } catch (const gpu::CudaError&) { throw; } catch (const std::exception& error) {
+   throw contracts::InvalidIntentError(error.what());
+  }
  }
- void OpenSource(AnnotationOpen request,std::optional<std::uint64_t> refine) {
+ void OpenSource(AnnotationOpen request, std::optional<std::uint64_t> refine) {
   // Source borrowing and materialization can wait on another producer and
   // therefore belong to GPU preparation, never to the receive callback.
   {
    std::scoped_lock lock(mutex_);
    gpu_continuation_ = true;
   }
-  if (!renderer_.SubmitDiscrete([this, request, refine](Runtime& runtime, std::stop_token stop) -> detail::VisualRuntimeOwner::Notification {
+  if (!renderer_.SubmitDiscrete(
+       [this, request, refine](Runtime& runtime, std::stop_token stop) -> detail::VisualRuntimeOwner::Notification {
    if (stop.stop_requested() || CancelRequested()) return [this] { Post([this] { FinishCancelled(); }); };
-   const auto crop=request.crop;
-   const auto target=request.target;
+   const auto crop = request.crop;
+   const auto target = request.target;
    VisualDocumentRead ordinary;
    VisualTrainingDocumentRead held;
    auto& source = refine ? held.exact : ordinary;
@@ -737,52 +788,49 @@ private:
     if (refine) {
      if (request.source.source.kind != PresentationSourceKind::Live || !borrow_training_) throw contracts::InvalidIntentError("Refine requires the selected held inference frame");
      held = borrow_training_(request.source);
-    } else ordinary = borrow_source_(request.source);
-    if(!source.valid() || !visual_product_matches_frame(request.source,source.pixels)) throw contracts::InvalidIntentError("Annotation source image is unavailable");
-    const auto descriptor=source.pixels.plane(0U).plane().descriptor;
-    if(descriptor.width>settings_.maximum_width || descriptor.height>settings_.maximum_height || !crop.fits_within(request.source.extent) ||
-       !target.valid() || target.width>crop.width || target.height>crop.height || target.width>settings_.maximum_width || target.height>settings_.maximum_height)
+    } else
+     ordinary = borrow_source_(request.source);
+    if (!source.valid() || !visual_product_matches_frame(request.source, source.pixels)) throw contracts::InvalidIntentError("Annotation source image is unavailable");
+    const auto descriptor = source.pixels.plane(0U).plane().descriptor;
+    if (descriptor.width > settings_.maximum_width || descriptor.height > settings_.maximum_height || !crop.fits_within(request.source.extent) || !target.valid() || target.width > crop.width ||
+        target.height > crop.height || target.width > settings_.maximum_width || target.height > settings_.maximum_height)
      throw contracts::InvalidIntentError("Annotation import geometry is invalid or exceeds device bounds");
     if (refine) {
-     if(!held.materialize) throw contracts::InvalidIntentError("Refine requires the selected held inference frame");
-     auto snapshot=held.materialize(*refine);
-     if(!*refine || snapshot.meaning.source.hold!=*refine || snapshot.meaning.source.document!=source.document->facts() ||
-        snapshot.meaning.source.document.resource!=snapshot.scene.document ||
-        snapshot.meaning.source.capture.sampled.width!=target.width || snapshot.meaning.source.capture.sampled.height!=target.height ||
-        snapshot.scene.frame_width!=target.width || snapshot.scene.frame_height!=target.height ||
-        descriptor.width!=target.width || descriptor.height!=target.height || snapshot.origins.size()!=snapshot.scene.objects.size())
+     if (!held.materialize) throw contracts::InvalidIntentError("Refine requires the selected held inference frame");
+     auto snapshot = held.materialize(*refine);
+     if (!*refine || snapshot.meaning.source.hold != *refine || snapshot.meaning.source.document != source.document->facts() || snapshot.meaning.source.document.resource != snapshot.scene.document ||
+         snapshot.meaning.source.capture.sampled.width != target.width || snapshot.meaning.source.capture.sampled.height != target.height || snapshot.scene.frame_width != target.width ||
+         snapshot.scene.frame_height != target.height || descriptor.width != target.width || descriptor.height != target.height || snapshot.origins.size() != snapshot.scene.objects.size())
       throw contracts::InvalidIntentError("Training source does not match its pixels and native crop");
-     if(!snapshot.meaning.source.frame.valid() || !snapshot.meaning.source.capture.valid() || snapshot.meaning.candidates.size()>contracts::kAnnotationObjectCapacity)
+     if (!snapshot.meaning.source.frame.valid() || !snapshot.meaning.source.capture.valid() || snapshot.meaning.candidates.size() > contracts::kAnnotationObjectCapacity)
       throw contracts::InvalidIntentError("Training frame and capture provenance are invalid");
-     auto raw=snapshot.meaning.candidates.begin();
-     for(const auto& origin:snapshot.origins) {
-      raw=std::find_if(raw,snapshot.meaning.candidates.end(),[&](const auto& fact){return fact.decision.region==origin.index.region && fact.decision.candidate==origin.index.candidate;});
-      if(origin.frame!=snapshot.meaning.source.frame || origin.model!=snapshot.meaning.source.model || raw==snapshot.meaning.candidates.end())
+     auto raw = snapshot.meaning.candidates.begin();
+     for (const auto& origin : snapshot.origins) {
+      raw = std::find_if(raw, snapshot.meaning.candidates.end(), [&](const auto& fact) { return fact.decision.region == origin.index.region && fact.decision.candidate == origin.index.candidate; });
+      if (origin.frame != snapshot.meaning.source.frame || origin.model != snapshot.meaning.source.model || raw == snapshot.meaning.candidates.end())
        throw contracts::InvalidIntentError("Training object lacks its original frame candidate");
       ++raw;
      }
-     prepared=document_.PrepareOpen(std::move(snapshot.scene),snapshot.origins);
-     source_facts=snapshot.meaning.source;
-     training=std::make_shared<const VisualTrainingMeaning>(std::move(snapshot.meaning));
-    } else prepared=document_.PrepareOpen(materialize_visual_document(*source.document,request.source.extent,crop,target,&mask_readback_),{});
-   } catch(const gpu::CudaContextFailure&) {throw;}
-   catch(const gpu::ImageFailure&) {throw;}
-   catch(const gpu::CudaError& error) {
-    if(!refine || error.shared_failure()) throw;
-    return [this,detail=std::string(error.what())]{Post([this,detail]{FinishRejected(detail);});};
-   }
-   catch(const std::bad_alloc&) {
-    return [this]{Post([this]{FinishRejected("Annotation source materialization exceeds available memory");});};
-   }
-   catch(const contracts::InvalidIntentError& error) {
-    return [this,detail=std::string(error.what())]{Post([this,detail]{FinishRejected(detail);});};
-   }
-   catch(const std::exception& error) {
-    if(!refine) throw;
-    return [this,detail=std::string(error.what())]{Post([this,detail]{FinishRejected(detail);});};
+     prepared = document_.PrepareOpen(std::move(snapshot.scene), snapshot.origins);
+     source_facts = snapshot.meaning.source;
+     training = std::make_shared<const VisualTrainingMeaning>(std::move(snapshot.meaning));
+    } else
+     prepared = document_.PrepareOpen(materialize_visual_document(*source.document, request.source.extent, crop, target, &mask_readback_), {});
+   } catch (const gpu::CudaContextFailure&) { throw; } catch (const gpu::ImageFailure&) {
+    throw;
+   } catch (const gpu::CudaError& error) {
+    if (!refine || error.shared_failure()) throw;
+    return [this, detail = std::string(error.what())] { Post([this, detail] { FinishRejected(detail); }); };
+   } catch (const std::bad_alloc&) {
+    return [this] { Post([this] { FinishRejected("Annotation source materialization exceeds available memory"); }); };
+   } catch (const contracts::InvalidIntentError& error) {
+    return [this, detail = std::string(error.what())] { Post([this, detail] { FinishRejected(detail); }); };
+   } catch (const std::exception& error) {
+    if (!refine) throw;
+    return [this, detail = std::string(error.what())] { Post([this, detail] { FinishRejected(detail); }); };
    }
    if (stop.stop_requested() || CancelRequested()) return [this] { Post([this] { FinishCancelled(); }); };
-   if(refine) return StageRefinement(runtime,std::move(held),request,std::move(prepared),std::move(training),std::move(source_facts),stop);
+   if (refine) return StageRefinement(runtime, std::move(held), request, std::move(prepared), std::move(training), std::move(source_facts), stop);
    {
     std::scoped_lock lock(render_mutex_);
     pending_render_ = false;
@@ -804,8 +852,8 @@ private:
    if (const auto* execution = runtime.execution()) policy = mmltk::common::system::ExecutionPolicyRequest{execution->placement.cpus, "annot-input", 0U, execution->placement.numa_node, -10, false};
    // Copy completion has committed receiver storage. A later Stop must
    // not leave that source paired with the old editable document.
-   return [this, prepared=std::move(prepared),policy=std::move(policy)]() mutable {
-    Post([this, prepared=std::move(prepared),policy=std::move(policy)]() mutable {
+   return [this, prepared = std::move(prepared), policy = std::move(policy)]() mutable {
+    Post([this, prepared = std::move(prepared), policy = std::move(policy)]() mutable {
      if (policy && !input_policy_) input_policy_.emplace(*policy);
      static_cast<void>(CancelGesture());
      document_.Install(*prepared);
@@ -826,9 +874,9 @@ private:
      });
     });
    };
-  }, [this] { Post([this] { FinishCancelled(); }); },refine.has_value(),{},
-      refine ? std::optional{detail::VisualRuntimeOwner::RetainedReceiver{2, "Previous editable images are still in use"}} : std::nullopt,
-      refine ? detail::VisualRuntimeOwner::StagedRefusal{[this](std::exception_ptr failure){return RefineRefusal(failure);}} : detail::VisualRuntimeOwner::StagedRefusal{}))
+  }, [this] { Post([this] { FinishCancelled(); }); }, refine.has_value(), {},
+       refine ? std::optional{detail::VisualRuntimeOwner::RetainedReceiver{2, "Previous editable images are still in use"}} : std::nullopt,
+       refine ? detail::VisualRuntimeOwner::StagedRefusal{[this](std::exception_ptr failure) { return RefineRefusal(failure); }} : detail::VisualRuntimeOwner::StagedRefusal{}))
    FinishRejected("Annotation renderer is unavailable");
  }
  void FinishCancelled() {
@@ -893,14 +941,14 @@ private:
  }
  AnnotationSnapshot CaptureUi(bool settle) {
   std::scoped_lock lock(mutex_);
-  const auto target=ReviewTarget();
-  if(assist_preview_ && (state_.review_target.revision!=target.revision || state_.review_target.object!=target.object || state_.review_target.category!=target.category)) {
-   state_.assist.preview=false;
+  const auto target = ReviewTarget();
+  if (assist_preview_ && (state_.review_target.revision != target.revision || state_.review_target.object != target.object || state_.review_target.category != target.category)) {
+   state_.assist.preview = false;
    assist_preview_.reset();
-   recipe_revision_=common::types::advance_monotonic_identity(recipe_revision_);
+   recipe_revision_ = common::types::advance_monotonic_identity(recipe_revision_);
   }
   state_.ui = document_.ui();
-  state_.review_target=ReviewTarget();
+  state_.review_target = ReviewTarget();
   if (settle) SettleCommand();
   AdvanceUi();
   return state_;
@@ -938,8 +986,8 @@ private:
    scratch_render_.document_epoch = state_.input_document_epoch;
   }
   document_.CaptureRender(scratch_render_);
-  scratch_render_.assist_preview=assist_preview_;
-  scratch_render_.assist_revision=assist_preview_ ? recipe_revision_ : 0;
+  scratch_render_.assist_preview = assist_preview_;
+  scratch_render_.assist_revision = assist_preview_ ? recipe_revision_ : 0;
   scratch_render_.generation = render_generation_ = mmltk::common::types::advance_monotonic_identity(render_generation_);
   {
    std::scoped_lock lock(render_mutex_);
@@ -989,7 +1037,7 @@ private:
   runtime.FinalizeWorkspace(output, annotation_algorithm(runtime).WorkspaceCoverage(baseline));
   renderer_.DeferCompletion(runtime, [this, &runtime, output = std::move(output), fresh_source, extent]() mutable {
    const auto& completed_description = active_description_;
-   auto completed=runtime.CommitOutput(std::move(output));
+   auto completed = runtime.CommitOutput(std::move(output));
    if (fresh_source) {
     clean_epoch_ = completed_description.document_epoch;
     clean_revision_ = runtime.OutputFacts().revision;
@@ -1003,10 +1051,10 @@ private:
    {
     std::scoped_lock lock(mutex_);
     if (!state_.ready) return;
-    if(completed_description.document_epoch!=state_.input_document_epoch) return;
-    if(training_) reviewed_pixels_=std::move(completed);
+    if (completed_description.document_epoch != state_.input_document_epoch) return;
+    if (training_) reviewed_pixels_ = std::move(completed);
     state_.frame = frame;
-    image_ = {frame, std::move(evidence),completed_description.assist_revision};
+    image_ = {frame, std::move(evidence), completed_description.assist_revision};
     state_.revision = mmltk::common::types::advance_monotonic_identity(state_.revision);
     rendered = {state_.revision, state_.ui_revision, frame};
    }
@@ -1038,7 +1086,7 @@ private:
    if (active_command_ && pending_commands_) --pending_commands_;
    active_command_ = false;
    gpu_continuation_ = refinement_reserved_ = sampling_ = false;
-   reviewed_pixels_={};
+   reviewed_pixels_ = {};
    state_.ready = false;
    state_.frame = {};
    image_.diagnostics.reset();
@@ -1086,7 +1134,7 @@ private:
  std::shared_ptr<const VisualTrainingMeaning> training_;
  Runtime::CompletedOutput reviewed_pixels_;
  std::shared_ptr<gpu::ImageBuffer> assist_preview_;
- std::array<std::shared_ptr<gpu::ImageBuffer>,5> preview_buffers_{};
+ std::array<std::shared_ptr<gpu::ImageBuffer>, 5> preview_buffers_{};
  std::unique_ptr<gpu::ImageStream> assist_stream_;
  std::optional<gpu::DeviceContext> assist_context_;
  std::unique_ptr<raster::ImageAssistWorkspace> assist_workspace_;
@@ -1096,19 +1144,19 @@ private:
  detail::VisualRuntimeOwner renderer_;
  mmltk::frameworks::gpu::SystemImageWorker input_worker_;
 };
-AnnotationSystem::AnnotationSystem(
- VisualDeviceSettings settings, VisualRuntimeFactory factory, ExactVisualDocumentBorrower borrow_source, HeldVisualTrainingBorrower borrow_training, SystemEventSink<event_type> events, VisualDiagnosticSink diagnostics)
+AnnotationSystem::AnnotationSystem(VisualDeviceSettings settings, VisualRuntimeFactory factory, ExactVisualDocumentBorrower borrow_source, HeldVisualTrainingBorrower borrow_training,
+ SystemEventSink<event_type> events, VisualDiagnosticSink diagnostics)
     : impl_(std::make_unique<Impl>(settings, std::move(factory), std::move(borrow_source), std::move(borrow_training), std::move(events), diagnostics)) {}
 AnnotationSystem::~AnnotationSystem() = default;
 AnnotationSnapshot AnnotationSystem::Open(AnnotationOpen request) { return impl_->Open(std::move(request)); }
 AnnotationSnapshot AnnotationSystem::Refine(AnnotationRefineRequest request) {
- if(!request.source.valid() || !request.hold) throw contracts::InvalidIntentError("Refine requires a held frame");
+ if (!request.source.valid() || !request.hold) throw contracts::InvalidIntentError("Refine requires a held frame");
  return impl_->Admit(std::move(request));
 }
-AnnotationSnapshot AnnotationSystem::Assist(AnnotationAssistRequest request){return impl_->Admit(std::move(request));}
-AnnotationSnapshot AnnotationSystem::SaveTrainingSample(AnnotationReviewTarget target){return impl_->Admit(target);}
-AnnotationSnapshot AnnotationSystem::ConfirmTrainingSample(AnnotationTrainingSave receipt){return impl_->Admit(std::move(receipt));}
-AnnotationCandidateResult AnnotationSystem::ReadCandidate(AnnotationCandidateRequest request) const {return impl_->ReadCandidate(request);}
+AnnotationSnapshot AnnotationSystem::Assist(AnnotationAssistRequest request) { return impl_->Admit(std::move(request)); }
+AnnotationSnapshot AnnotationSystem::SaveTrainingSample(AnnotationReviewTarget target) { return impl_->Admit(target); }
+AnnotationSnapshot AnnotationSystem::ConfirmTrainingSample(AnnotationTrainingSave receipt) { return impl_->Admit(std::move(receipt)); }
+AnnotationCandidateResult AnnotationSystem::ReadCandidate(AnnotationCandidateRequest request) const { return impl_->ReadCandidate(request); }
 void AnnotationSystem::Input(WorkspaceMouse mouse) { impl_->Input(std::move(mouse)); }
 void AnnotationSystem::SetInputPeer(std::uint64_t epoch) { impl_->SetInputPeer(epoch); }
 AnnotationSnapshot AnnotationSystem::Edit(AnnotationEditRequest request) { return impl_->Edit(std::move(request)); }

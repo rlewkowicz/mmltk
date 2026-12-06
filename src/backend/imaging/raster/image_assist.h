@@ -13,12 +13,10 @@
 #include "src/backend/data/mask_run.h"
 #include "src/backend/imaging/image_assist_settings.h"
 #include "src/backend/imaging/visual_geometry.h"
-
 namespace mmltk::frameworks::gpu {
 class DeviceContext;
 class BorrowedImageProductReadView;
-}
-
+}  // namespace mmltk::frameworks::gpu
 namespace mmltk::backend::imaging::raster {
 enum class AssistPixelFormat { Bgr8, Rgba8 };
 // Create, copy and release leases on the serialized borrowing worker, including
@@ -30,21 +28,29 @@ class AssistLease final {
 public:
  AssistLease() = default;
  [[nodiscard]] static AssistLease Allocation(std::shared_ptr<const void> storage) { return {std::move(storage), nullptr}; }
- template<class Owner, class... Args>
- requires requires(Owner& owner) { { owner.Quarantine() } noexcept -> std::same_as<void>; }
+ template <class Owner, class... Args>
+  requires requires(Owner& owner) {
+   { owner.Quarantine() } noexcept -> std::same_as<void>;
+  }
  [[nodiscard]] static AssistLease Read(Args&&... args) {
   using State = Borrow<Owner>;
   return {std::make_shared<State>(std::forward<Args>(args)...), &State::Quarantine};
  }
  [[nodiscard]] explicit operator bool() const noexcept { return bool(storage_); }
  [[nodiscard]] bool operator==(const AssistLease& other) const noexcept { return !storage_.owner_before(other.storage_) && !other.storage_.owner_before(storage_); }
- void Quarantine() const noexcept { if (storage_ && quarantine_) quarantine_(storage_.get()); }
+ void Quarantine() const noexcept {
+  if (storage_ && quarantine_) quarantine_(storage_.get());
+ }
 
 private:
- template<class Owner> struct Borrow {
-  template<class... Args> explicit Borrow(Args&&... args) : owner(std::forward<Args>(args)...) {}
+ template <class Owner>
+ struct Borrow {
+  template <class... Args>
+  explicit Borrow(Args&&... args) : owner(std::forward<Args>(args)...) {}
   ~Borrow() {
-   if constexpr (requires { { owner.Complete() } noexcept -> std::same_as<void>; }) {
+   if constexpr (requires {
+                  { owner.Complete() } noexcept -> std::same_as<void>;
+                 }) {
     if (!terminal) owner.Complete();
    }
   }
@@ -55,7 +61,7 @@ private:
   mutable Owner owner;
   mutable bool terminal{};
  };
- using Terminal = void(*)(const void*) noexcept;
+ using Terminal = void (*)(const void*) noexcept;
  AssistLease(std::shared_ptr<const void> storage, Terminal retire) : storage_(std::move(storage)), quarantine_(retire) {}
  std::shared_ptr<const void> storage_;
  Terminal quarantine_{};
@@ -80,29 +86,29 @@ struct AssistImage {
 // mask placement and continuous boxes are in crop-local pixels.
 struct AssistLayer {
  const ImageAssistRecipe* recipe{};
- std::optional<VisualRegion> domain;
+ std::optional<VisualRegion> domain{};
  float signed_weight = 1;
  bool inverted = false;
 };
 enum class AssistMaskFormat { Binary8, Logits16, Logits32 };
 struct AssistInstance {
- std::array<float, 4> box{}; // [left,right) x [top,bottom), XYXY, tested at pixel centres
- const void* mask{};        // One contiguous device plane. Binary masks are at their native placement resolution.
+ std::array<float, 4> box{};  // [left,right) x [top,bottom), XYXY, tested at pixel centres
+ const void* mask{};          // One contiguous device plane. Binary masks are at their native placement resolution.
  std::size_t mask_bytes{};
  AssistMaskFormat format{};
  VisualExtent mask_extent{};
  VisualRegion placement{};
 };
 struct AssistPreview {
- std::optional<std::size_t> layer; // No layer requests the combined signed field.
+ std::optional<std::size_t> layer{};  // No layer requests the combined signed field.
  float opacity = 1;
  bool heatmap = false;
- bool selection = false; // One layer's post-inversion support (membership > 0).
+ bool selection = false;  // One layer's post-inversion support (membership > 0).
 };
 struct AssistDeviceResult {
  VisualExtent extent{};
- const std::uint8_t* heatmap_rgba{}; // Tightly packed straight-alpha RGBA
- const std::uint8_t* selection{};    // Tightly packed 0/255
+ const std::uint8_t* heatmap_rgba{};  // Tightly packed straight-alpha RGBA
+ const std::uint8_t* selection{};     // Tightly packed 0/255
 };
 // Raw connected-traversal eligibility at a crop-local pixel, before authored
 // seeds, morphology, inversion or weighting. Evaluate writes eligible only on
@@ -113,13 +119,13 @@ struct AssistSeedQuery {
  bool eligible{};
 };
 struct AssistCompactSelection {
- std::size_t maximum_runs{}; // The first additional disjoint run raises std::length_error.
- std::vector<data::RLEPair> runs; // Native crop, row-major. A run can span adjacent rows.
+ std::size_t maximum_runs{};         // The first additional disjoint run raises std::length_error.
+ std::vector<data::RLEPair> runs{};  // Native crop, row-major. A run can span adjacent rows.
 };
 struct AssistSubmission {
- AssistLease custody;
- std::uintptr_t ready_event{}; // Candidate masks and consumer destinations ready for access, or already complete.
- AssistSeedQuery* seed{};     // Optional synchronous result. Inactive and non-connected layers refuse the click.
+ AssistLease custody{};
+ std::uintptr_t ready_event{};  // Candidate masks and consumer destinations ready for access, or already complete.
+ AssistSeedQuery* seed{};       // Optional synchronous result. Inactive and non-connected layers refuse the click.
  // Select the layer with AssistPreview::layer. Replace runs only on success,
  // after the exact post-inversion selection and any consumer work have settled.
  AssistCompactSelection* compact_selection{};
@@ -148,8 +154,8 @@ public:
  [[nodiscard]] AnnotationColor Pick(const AssistFrame&, std::uint32_t x, std::uint32_t y);
  // Supply one output scalar per instance. A bypass fills it with exact zero.
  // Returns false on cancellation before delivery. Failed submissions settle any enqueued reads.
- [[nodiscard]] bool Evaluate(const AssistFrame&, std::span<const AssistLayer>, std::span<const AssistInstance>, std::span<float> evidence, AssistPreview = {},
-  AssistSubmission submission = {}, const Consumer& consume = {}, std::stop_token = {});
+ [[nodiscard]] bool Evaluate(const AssistFrame&, std::span<const AssistLayer>, std::span<const AssistInstance>, std::span<float> evidence, AssistPreview = {}, AssistSubmission submission = {},
+  const Consumer& consume = {}, std::stop_token = {});
  void Wait();
  [[nodiscard]] std::size_t device_capacity_bytes() const noexcept;
 

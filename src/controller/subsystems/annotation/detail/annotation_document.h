@@ -36,11 +36,11 @@ public:
  ~AnnotationDocument();
  AnnotationDocument(const AnnotationDocument&) = delete;
  AnnotationDocument& operator=(const AnnotationDocument&) = delete;
- [[nodiscard]] DocumentResult Open(contracts::AnnotationSceneContent, std::span<const backend::media::live::LiveCandidateOrigin> origins={});
+ [[nodiscard]] DocumentResult Open(contracts::AnnotationSceneContent, std::span<const backend::media::live::LiveCandidateOrigin> origins = {});
  [[nodiscard]] std::unique_ptr<AnnotationDocument> PrepareOpen(contracts::AnnotationSceneContent, std::span<const backend::media::live::LiveCandidateOrigin>) const;
  void Install(AnnotationDocument&) noexcept;
  [[nodiscard]] std::span<const AnnotationObjectIdentity> identities() const;
- [[nodiscard]] DocumentResult ApplyMask(AnnotationMaskApplication,std::uint64_t,std::vector<contracts::AnnotationMaskRun>);
+ [[nodiscard]] DocumentResult ApplyMask(AnnotationMaskApplication, std::uint64_t, std::vector<contracts::AnnotationMaskRun>);
  [[nodiscard]] DocumentResult Pointer(const mmltk::controller::AnnotationPointer&);
  // Resolve a press from current native geometry; later progress retains the
  // document/history-owned target selected by that press.

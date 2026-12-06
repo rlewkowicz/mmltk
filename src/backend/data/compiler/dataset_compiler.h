@@ -139,7 +139,7 @@ struct CompilerConfig {
  MMLTK_MINIMUM(int, -1) int num_workers = -1;
  MMLTK_MINIMUM(int, 0) int cuda_mask_batch_size = 0;
  MMLTK_MINIMUM(int, 0) int cuda_device_id = 0;
- MMLTK_MAX_ITEMS(mmltk::frameworks::reflection::kMaximumCpuIdentifiers) std::vector<int> worker_cpus;
+ MMLTK_MAX_ITEMS(mmltk::frameworks::reflection::kMaximumCpuIdentifiers) std::vector<int> worker_cpus {};
  std::vector<CompileDiagnostic>* diagnostics = nullptr;
  const DirectoryCompileObservation* observation = nullptr;
 };

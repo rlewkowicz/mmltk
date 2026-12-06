@@ -298,7 +298,9 @@ TEST_CASE("Presentation switches sources while Live advances in background") {
  EventGate live_events;
  auto captures = std::make_shared<std::atomic<std::uint64_t>>(0U);
  auto token_changed = std::make_shared<std::atomic_bool>(false);
- LiveSystem live{kDevice, fixture_live_factory(backend, [=] { return std::make_unique<TestLiveAlgorithm>(captures, token_changed); }, 2), [&live_events](LiveSystem::event_type) { live_events.Advance(); }};
+ LiveSystem live{kDevice, fixture_live_factory(backend, [=] { return std::make_unique<TestLiveAlgorithm>(captures, token_changed); }, 2), [&live_events](LiveSystem::event_type) {
+  live_events.Advance();
+ }};
  CHECK_FALSE(live.BorrowFrame().valid());
  const auto admitted_live = live.Start({.source = LiveSource::VideoDevice, .extent = {80U, 45U}, .rate_cap = {120, 1}});
  CHECK(admitted_live.revision != 0U);
@@ -519,43 +521,49 @@ TEST_CASE("Explore Annotation Live and Upscale endpoints complete retained works
  CHECK(backend->contexts_created == backend->contexts_destroyed);
  CHECK(backend->events_created == backend->events_destroyed);
 }
-TEST_CASE("Retained Annotation saves corrected clean pixels and labels through the Directory compiler","[annotation][cuda]") {
- if(!has_cuda_device()) SKIP("CUDA unavailable");
- namespace gpu=frameworks::gpu;
- namespace data=backend::data;
- namespace media=backend::media::live;
+TEST_CASE("Retained Annotation saves corrected clean pixels and labels through the Directory compiler", "[annotation][cuda]") {
+ if (!has_cuda_device()) SKIP("CUDA unavailable");
+ namespace gpu = frameworks::gpu;
+ namespace data = backend::data;
+ namespace media = backend::media::live;
  using backend::imaging::resample::ImageResizeMode;
  testsupport::ScopedTempDir temp{"reviewed-annotation"};
- const bool reviewed_shapes=GENERATE(false,true);
+ const bool reviewed_shapes = GENERATE(false, true);
  enum class Reference { ExplicitRemoved, Matched, ExtentOnly, ResizeOnly, Replaced, Truncated, Unlinked, Fifo };
- const auto reference = reviewed_shapes ? GENERATE(Reference::ExplicitRemoved, Reference::Matched, Reference::ExtentOnly, Reference::ResizeOnly,
-  Reference::Replaced, Reference::Truncated, Reference::Unlinked, Reference::Fifo) : Reference::ExplicitRemoved;
- const bool shutdown_after_handoff = reference == Reference::Fifo && GENERATE(false,true);
- const auto compiled_reference=temp.path()/"temporary-reference.bin";
- const auto destination = temp.path()/"reviewed";
- const VisualExtent bin_extent = reference == Reference::ResizeOnly ? VisualExtent{9,4} : VisualExtent{32,16};
+ const auto reference = reviewed_shapes ? GENERATE(Reference::ExplicitRemoved, Reference::Matched, Reference::ExtentOnly, Reference::ResizeOnly, Reference::Replaced, Reference::Truncated,
+                                           Reference::Unlinked, Reference::Fifo)
+                                        : Reference::ExplicitRemoved;
+ const bool shutdown_after_handoff = reference == Reference::Fifo && GENERATE(false, true);
+ const auto compiled_reference = temp.path() / "temporary-reference.bin";
+ const auto destination = temp.path() / "reviewed";
+ const VisualExtent bin_extent = reference == Reference::ResizeOnly ? VisualExtent{9, 4} : VisualExtent{32, 16};
  const auto bin_resize = reference == Reference::ExtentOnly ? ImageResizeMode::Letterbox : ImageResizeMode::Stretch;
  const auto layout = data::compute_file_layout(1, bin_extent.width * bin_extent.height * 3 * sizeof(float));
- const auto header = data::make_file_header({1,bin_extent.width,bin_extent.height,3,0,layout.image_stride,bin_resize}, std::array<std::string,1>{"reference"}, layout);
+ const auto header = data::make_file_header({1, bin_extent.width, bin_extent.height, 3, 0, layout.image_stride, bin_resize}, std::array<std::string, 1>{"reference"}, layout);
  (void)data::testsupport::create_compiled_fixture_file(compiled_reference, header);
  const auto checked = data::read_compiled_image_geometry(compiled_reference);
  REQUIRE(checked);
- const VisualExtent size{16,8};
- gpu::SystemImageRuntime source({.device=0,.backend=gpu::cuda_image_copy_backend(),.context_mode=gpu::DeviceContextMode::PrimaryInterop});
- const auto publish=[&](std::uint8_t red) {
-  source.Publish(size.width,size.height,[=](auto plane,auto,auto stream) {
-   std::array<std::uint8_t,16*8*4> rgba{};
-   for(std::size_t i=0;i<rgba.size();i+=4) {rgba[i]=red;rgba[i+1]=10;rgba[i+2]=20;rgba[i+3]=255;}
-   const auto native=reinterpret_cast<cudaStream_t>(stream);
-   gpu::ensure_cuda_ok(cudaMemcpy2DAsync(reinterpret_cast<void*>(plane.data),plane.descriptor.pitch_bytes,rgba.data(),64,64,8,cudaMemcpyHostToDevice,native),"upload fixture image");
-   gpu::ensure_cuda_ok(cudaStreamSynchronize(native),"settle fixture upload");
+ const VisualExtent size{16, 8};
+ gpu::SystemImageRuntime source({.device = 0, .backend = gpu::cuda_image_copy_backend(), .context_mode = gpu::DeviceContextMode::PrimaryInterop});
+ const auto publish = [&](std::uint8_t red) {
+  source.Publish(size.width, size.height, [=](auto plane, auto, auto stream) {
+   std::array<std::uint8_t, 16 * 8 * 4> rgba{};
+   for (std::size_t i = 0; i < rgba.size(); i += 4) {
+    rgba[i] = red;
+    rgba[i + 1] = 10;
+    rgba[i + 2] = 20;
+    rgba[i + 3] = 255;
+   }
+   const auto native = reinterpret_cast<cudaStream_t>(stream);
+   gpu::ensure_cuda_ok(cudaMemcpy2DAsync(reinterpret_cast<void*>(plane.data), plane.descriptor.pitch_bytes, rgba.data(), 64, 64, 8, cudaMemcpyHostToDevice, native), "upload fixture image");
+   gpu::ensure_cuda_ok(cudaStreamSynchronize(native), "settle fixture upload");
   });
  };
  publish(190);
- const auto frame=visual_frame({PresentationSourceKind::Live,1},size,source.OutputFacts().revision);
- auto paired=std::make_shared<VisualDocument>();
- paired->BindResource(contracts::WorkspaceResource::From("live://frame",frame.revision));
- const media::LiveFrameId id{12,14};
+ const auto frame = visual_frame({PresentationSourceKind::Live, 1}, size, source.OutputFacts().revision);
+ auto paired = std::make_shared<VisualDocument>();
+ paired->BindResource(contracts::WorkspaceResource::From("live://frame", frame.revision));
+ const media::LiveFrameId id{12, 14};
  EventGate events;
  auto policy = std::make_shared<media::LivePolicyRead>();
  policy->inherited_confidence = 0.F;
@@ -563,49 +571,59 @@ TEST_CASE("Retained Annotation saves corrected clean pixels and labels through t
  std::optional<nlohmann::json> automatic_policy;
  if (reference == Reference::Matched) {
   using media::test_support::LiveAnalysisFixture;
-  const media::LiveSpatialBinding binding{LiveSource::VideoDevice, {1,1}, size, {0,0,size.width,size.height}};
+  const media::LiveSpatialBinding binding{LiveSource::VideoDevice, {1, 1}, size, {0, 0, size.width, size.height}};
   policy->inherited_confidence = .375F;
-  policy->policy.regions.push_back({.id={1}, .kind=media::LiveRuleKind::Background, .binding=binding, .area=binding.sampled});
+  policy->policy.regions.push_back({.id = {1}, .kind = media::LiveRuleKind::Background, .binding = binding, .area = binding.sampled});
   testsupport::ScopedTestStream stream(0);
   LiveAnalysisFixture raw;
   auto region = raw.Annotation(false);
   region.masks_available = false;
-  const auto execution = gpu::resolve_device_execution(0,common::system::NumaTopology::Capture());
-  const auto completion = LiveAnalysisFixture::WhitePixelCompletion(id,size,stream.get(),execution,std::make_shared<media::LivePolicyCompiler>(),policy,2,{},std::span{&region,1});
+  const auto execution = gpu::resolve_device_execution(0, common::system::NumaTopology::Capture());
+  const auto completion = LiveAnalysisFixture::WhitePixelCompletion(id, size, stream.get(), execution, std::make_shared<media::LivePolicyCompiler>(), policy, 2, {}, std::span{&region, 1});
   policy_revision = completion->initial()->policy->revision;
-  media::LiveSampleCollector collector([&](auto){events.Advance();});
-  collector.Configure(media::LiveSampleDestination{.directory=(temp.path()/"automatic").string(), .size=media::LiveSaveSize::Capture, .extent=size, .resize=ImageResizeMode::Stretch});
+  media::LiveSampleCollector collector([&](auto) { events.Advance(); });
+  collector.Configure(media::LiveSampleDestination{.directory = (temp.path() / "automatic").string(), .size = media::LiveSaveSize::Capture, .extent = size, .resize = ImageResizeMode::Stretch});
   collector.Start(completion->catalog());
   collector.Complete(completion);
-  REQUIRE(events.Wait([&]{return collector.state().saved || collector.state().failed;},5s));
+  REQUIRE(events.Wait([&] { return collector.state().saved || collector.state().failed; }, 5s));
   const auto sample = collector.Find(completion);
   REQUIRE(sample);
-  REQUIRE(sample->disposition==media::LiveSampleDisposition::Published);
-  CHECK(sample->origin==media::LiveSampleOrigin::Automatic);
-  automatic_policy = nlohmann::json::parse(std::ifstream(std::filesystem::path(sample->path)/("policy-"+std::to_string(policy_revision)+".json")));
+  REQUIRE(sample->disposition == media::LiveSampleDisposition::Published);
+  CHECK(sample->origin == media::LiveSampleOrigin::Automatic);
+  automatic_policy = nlohmann::json::parse(std::ifstream(std::filesystem::path(sample->path) / ("policy-" + std::to_string(policy_revision) + ".json")));
  }
- const auto borrow_exact=[&](const VisualFrame& asked) -> VisualDocumentRead {
-  if(asked!=frame) return {};
-  return {source.Borrow(),paired};
+ const auto borrow_exact = [&](const VisualFrame& asked) -> VisualDocumentRead {
+  if (asked != frame) return {};
+  return {source.Borrow(), paired};
  };
- AnnotationSystem annotation{kDevice,make_native_annotation_runtime_factory(kDevice),borrow_exact,[&](const VisualFrame& asked){
+ AnnotationSystem annotation{kDevice, make_native_annotation_runtime_factory(kDevice), borrow_exact, [&](const VisualFrame& asked) {
   VisualTrainingDocumentRead read{borrow_exact(asked)};
   if (!read.exact.valid()) return read;
-  read.materialize=[&](std::uint64_t hold){
-   if(hold!=1) throw contracts::InvalidIntentError("Expired held selection");
+  read.materialize = [&](std::uint64_t hold) {
+   if (hold != 1) throw contracts::InvalidIntentError("Expired held selection");
    VisualTrainingDocument value;
-   value.meaning.source={.document=paired->facts(),.frame=id,.model=2,.hold=hold,.policy_revision=policy_revision,.capture={LiveSource::VideoDevice,{12,1},size,{0,0,16,8}},
-    .original=media::LiveSampleIdentity{id,2,1,4,media::LiveSampleOrigin::Kept,media::LiveSampleDisposition::Published,"original"},
-    .destination=destination.string(),.size=media::LiveSaveSize::Capture,.target=size,.resize=ImageResizeMode::Stretch};
+   value.meaning.source = {
+    .document = paired->facts(),
+    .frame = id,
+    .model = 2,
+    .hold = hold,
+    .policy_revision = policy_revision,
+    .capture = {LiveSource::VideoDevice, {12, 1}, size, {0, 0, 16, 8}},
+    .original = media::LiveSampleIdentity{id, 2, 1, 4, media::LiveSampleOrigin::Kept, media::LiveSampleDisposition::Published, "original"},
+    .destination = destination.string(),
+    .size = media::LiveSaveSize::Capture,
+    .target = size,
+    .resize = ImageResizeMode::Stretch
+   };
    value.meaning.policy = policy->policy;
    value.meaning.inherited_confidence = policy->inherited_confidence;
-   value.meaning.source.bin=compiled_reference.string();
-   value.meaning.candidates={{{.region=0,.candidate=0,.training=true}},{{.region=0,.candidate=1}}};
-   value.origins={{id,2,{0,0}}};
-   value.scene={.document=paired->scene.document,.categories={{"animal"},{"dog"}},.objects={{.box={{1,1},{6,5}}}},.frame_width=16,.frame_height=8,.frame_ready=true};
-   if(reviewed_shapes) {
-    value.meaning.source.size=media::LiveSaveSize::Custom;
-    value.meaning.source.target={32,16};
+   value.meaning.source.bin = compiled_reference.string();
+   value.meaning.candidates = {{{.region = 0, .candidate = 0, .training = true}}, {{.region = 0, .candidate = 1}}};
+   value.origins = {{id, 2, {0, 0}}};
+   value.scene = {.document = paired->scene.document, .categories = {{"animal"}, {"dog"}}, .objects = {{.box = {{1, 1}, {6, 5}}}}, .frame_width = 16, .frame_height = 8, .frame_ready = true};
+   if (reviewed_shapes) {
+    value.meaning.source.size = media::LiveSaveSize::Custom;
+    value.meaning.source.target = {32, 16};
     if (reference != Reference::ExplicitRemoved) {
      auto& matched = value.meaning.matched_source.emplace();
      matched.identity = checked->identity;
@@ -615,52 +633,50 @@ TEST_CASE("Retained Annotation saves corrected clean pixels and labels through t
      }
      if (reference != Reference::ExtentOnly) matched.resize = value.meaning.source.resize;
     }
-    value.scene.keypoint_schemas={{},{.names={"nose"},.horizontal_flip={0},.oks_sigmas={1}}};
-    value.scene.objects.push_back({.shape=contracts::AnnotationShape::Mask,.box={{1,1},{4,4}},.mask={.present=true}});
-    value.scene.objects.push_back({.shape=contracts::AnnotationShape::Spline,.spline_knots={{{3,1}},{{7,1}},{{7,5}},{{3,5}}},.spline_closed=true});
-    value.scene.objects.push_back({.shape=contracts::AnnotationShape::Skeleton,.box={{1,1},{5,5}},
-     .skeleton_nodes={{"nose",{3,2},data::catalog::KeypointVisibility::Visible}},.category=1});
+    value.scene.keypoint_schemas = {{}, {.names = {"nose"}, .horizontal_flip = {0}, .oks_sigmas = {1}}};
+    value.scene.objects.push_back({.shape = contracts::AnnotationShape::Mask, .box = {{1, 1}, {4, 4}}, .mask = {.present = true}});
+    value.scene.objects.push_back({.shape = contracts::AnnotationShape::Spline, .spline_knots = {{{3, 1}}, {{7, 1}}, {{7, 5}}, {{3, 5}}}, .spline_closed = true});
+    value.scene.objects.push_back(
+     {.shape = contracts::AnnotationShape::Skeleton, .box = {{1, 1}, {5, 5}}, .skeleton_nodes = {{"nose", {3, 2}, data::catalog::KeypointVisibility::Visible}}, .category = 1});
     // Two cubic arcs join the same endpoints above and below their chord.
-    value.scene.objects.push_back({.shape=contracts::AnnotationShape::Spline,
-     .spline_knots={{{1,4},{{1,7},true},{{1,1},true}},{{9,4},{{9,1},true},{{9,7},true}}},.spline_closed=true});
-    value.scene.objects.push_back({.shape=contracts::AnnotationShape::Spline,.box={{3,3},{6,6}},
-     .spline_knots={{{3,3}},{{6,3}}},.spline_closed=true});
-    for(unsigned candidate=2;candidate<=6;++candidate) {
-     value.meaning.candidates.push_back({{.region=0,.candidate=candidate,.training=true}});
-     value.origins.push_back({id,2,{0,candidate}});
+    value.scene.objects.push_back(
+     {.shape = contracts::AnnotationShape::Spline, .spline_knots = {{{1, 4}, {{1, 7}, true}, {{1, 1}, true}}, {{9, 4}, {{9, 1}, true}, {{9, 7}, true}}}, .spline_closed = true});
+    value.scene.objects.push_back({.shape = contracts::AnnotationShape::Spline, .box = {{3, 3}, {6, 6}}, .spline_knots = {{{3, 3}}, {{6, 3}}}, .spline_closed = true});
+    for (unsigned candidate = 2; candidate <= 6; ++candidate) {
+     value.meaning.candidates.push_back({{.region = 0, .candidate = candidate, .training = true}});
+     value.origins.push_back({id, 2, {0, candidate}});
     }
    }
    return value;
   };
   return read;
- },[&](auto){events.Advance();},testsupport::annotation_render_evidence()};
- (void)annotation.Refine({frame,0,1});
- REQUIRE(events.Wait([&]{return annotation.snapshot().ready && annotation.snapshot().frame.valid();}));
- const auto imported=annotation.snapshot();
- if(reviewed_shapes) {
+ }, [&](auto) { events.Advance(); }, testsupport::annotation_render_evidence()};
+ (void)annotation.Refine({frame, 0, 1});
+ REQUIRE(events.Wait([&] { return annotation.snapshot().ready && annotation.snapshot().frame.valid(); }));
+ const auto imported = annotation.snapshot();
+ if (reviewed_shapes) {
   const auto candidates = [&](const AnnotationSnapshot& state) {
    std::vector<media::LiveTrainingCandidateFacts> facts;
    facts.reserve(state.candidate_count);
-   for (std::uint32_t i = 0; i < state.candidate_count; ++i)
-    facts.push_back(annotation.ReadCandidate({state.input_document_epoch,state.review_target.meaning,i}).candidate);
+   for (std::uint32_t i = 0; i < state.candidate_count; ++i) facts.push_back(annotation.ReadCandidate({state.input_document_epoch, state.review_target.meaning, i}).candidate);
    return facts;
   };
   const auto before_save = candidates(imported);
   const auto no_prefix = [&] { return !std::filesystem::exists(destination) || std::filesystem::is_empty(destination); };
   switch (reference) {
    case Reference::Replaced: {
-    const auto replacement = temp.path()/"replacement.bin";
-    std::filesystem::copy_file(compiled_reference,replacement);
-    std::filesystem::rename(replacement,compiled_reference);
+    const auto replacement = temp.path() / "replacement.bin";
+    std::filesystem::copy_file(compiled_reference, replacement);
+    std::filesystem::rename(replacement, compiled_reference);
     REQUIRE(common::io::FileSnapshot::Read(compiled_reference).inode != checked->identity.inode);
     break;
    }
-   case Reference::Truncated: std::filesystem::resize_file(compiled_reference,sizeof(data::FileHeader)-1); break;
+   case Reference::Truncated: std::filesystem::resize_file(compiled_reference, sizeof(data::FileHeader) - 1); break;
    case Reference::ExplicitRemoved:
    case Reference::Unlinked: REQUIRE(std::filesystem::remove(compiled_reference)); break;
    case Reference::Fifo:
     REQUIRE(std::filesystem::remove(compiled_reference));
-    REQUIRE(::mkfifo(compiled_reference.c_str(),0600)==0);
+    REQUIRE(::mkfifo(compiled_reference.c_str(), 0600) == 0);
     break;
    case Reference::Matched:
    case Reference::ExtentOnly:
@@ -671,16 +687,18 @@ TEST_CASE("Retained Annotation saves corrected clean pixels and labels through t
   const testsupport::ScopedTestCleanup release_on_failure([&] {
    if (!awaiting_fifo) return;
    // Only a failed observation opens a peer. Keep it alive through the writer join.
-   const common::io::ScopedFd peer(::open(compiled_reference.c_str(),O_RDWR|O_NONBLOCK|O_CLOEXEC));
-   if (stopping.valid()) stopping.wait();
-   else annotation.Shutdown();
+   const common::io::ScopedFd peer(::open(compiled_reference.c_str(), O_RDWR | O_NONBLOCK | O_CLOEXEC));
+   if (stopping.valid())
+    stopping.wait();
+   else
+    annotation.Shutdown();
   });
-  const auto admission=annotation.SaveTrainingSample(imported.review_target);
-  testsupport::await_annotation_command(annotation,events,admission.revision);
+  const auto admission = annotation.SaveTrainingSample(imported.review_target);
+  testsupport::await_annotation_command(annotation, events, admission.revision);
   REQUIRE(annotation.snapshot().training_save.generation > imported.training_save.generation);
   if (shutdown_after_handoff) {
-   stopping = std::async(std::launch::async,[&]{annotation.Shutdown();});
-   testsupport::await_test_future(stopping,"reviewed writer shutdown with an unpaired FIFO",5s);
+   stopping = std::async(std::launch::async, [&] { annotation.Shutdown(); });
+   testsupport::await_test_future(stopping, "reviewed writer shutdown with an unpaired FIFO", 5s);
    awaiting_fifo = false;
    CHECK(annotation.stopped());
    CHECK(no_prefix());
@@ -688,14 +706,14 @@ TEST_CASE("Retained Annotation saves corrected clean pixels and labels through t
   }
   REQUIRE(events.Wait([&] {
    const auto receipt = annotation.snapshot().training_save;
-   return receipt.generation && receipt.sample.disposition!=media::LiveSampleDisposition::Pending;
-  },5s));
+   return receipt.generation && receipt.sample.disposition != media::LiveSampleDisposition::Pending;
+  }, 5s));
   awaiting_fifo = false;
   const auto settled = annotation.snapshot();
   const auto& receipt = settled.training_save;
   INFO(receipt.detail);
   if (reference == Reference::Replaced || reference == Reference::Truncated || reference == Reference::Unlinked || reference == Reference::Fifo) {
-   CHECK(receipt.sample.disposition==media::LiveSampleDisposition::Failed);
+   CHECK(receipt.sample.disposition == media::LiveSampleDisposition::Failed);
    CHECK_FALSE(receipt.detail.empty());
    CHECK(receipt.sample.path.empty());
    CHECK(no_prefix());
@@ -708,137 +726,140 @@ TEST_CASE("Retained Annotation saves corrected clean pixels and labels through t
     CHECK(image.plane(0).revision() == imported.frame.revision);
    }
    const auto category = contracts::AnnotationText::From("another category");
-   (void)testsupport::edit_annotation(annotation,events,{.edit={.value=AnnotationCategoryEdit{category}}});
+   (void)testsupport::edit_annotation(annotation, events, {.edit = {.value = AnnotationCategoryEdit{category}}});
    const auto edited = annotation.snapshot();
    CHECK(edited.ui.document_revision > imported.ui.document_revision);
-   CHECK(std::ranges::contains(edited.ui.scene.categories,category.view(),&data::catalog::ClassName::value));
+   CHECK(std::ranges::contains(edited.ui.scene.categories, category.view(), &data::catalog::ClassName::value));
    return;
   }
-  REQUIRE(receipt.sample.disposition==media::LiveSampleDisposition::Published);
-  const auto root=std::filesystem::path(receipt.sample.path);
+  REQUIRE(receipt.sample.disposition == media::LiveSampleDisposition::Published);
+  const auto root = std::filesystem::path(receipt.sample.path);
   if (automatic_policy) {
-   const auto reviewed_policy = nlohmann::json::parse(std::ifstream(root/("policy-"+std::to_string(policy_revision)+".json")));
+   const auto reviewed_policy = nlohmann::json::parse(std::ifstream(root / ("policy-" + std::to_string(policy_revision) + ".json")));
    CHECK(reviewed_policy == *automatic_policy);
    CHECK(reviewed_policy.at("revision") == policy_revision);
    CHECK(reviewed_policy.at("inherited_confidence") == policy->inherited_confidence);
    CHECK(reviewed_policy.at("policy").at("regions").size() == 1);
   }
-  std::ifstream labels(root/"train/000001.jsonl");
+  std::ifstream labels(root / "train/000001.jsonl");
   std::vector<nlohmann::json> rows;
-  for(std::string line;std::getline(labels,line);) rows.push_back(nlohmann::json::parse(line));
-  REQUIRE(rows.size()==6);
+  for (std::string line; std::getline(labels, line);) rows.push_back(nlohmann::json::parse(line));
+  REQUIRE(rows.size() == 6);
   CHECK_FALSE(rows[0].contains("mask_rle"));
-  CHECK(rows[1].at("mask_rle")=="");
-  CHECK(rows[1].at("bbox_xyxy")==nlohmann::json::array({2,2,8,8}));
-  CHECK(rows[2].at("bbox_xyxy")==nlohmann::json::array({6,2,14,10}));
-  CHECK(rows[2].at("area")==64);
-  CHECK(rows[3].at("keypoints")==nlohmann::json::array({6,4,2}));
+  CHECK(rows[1].at("mask_rle") == "");
+  CHECK(rows[1].at("bbox_xyxy") == nlohmann::json::array({2, 2, 8, 8}));
+  CHECK(rows[2].at("bbox_xyxy") == nlohmann::json::array({6, 2, 14, 10}));
+  CHECK(rows[2].at("area") == 64);
+  CHECK(rows[3].at("keypoints") == nlohmann::json::array({6, 4, 2}));
   CHECK_FALSE(rows[4].at("mask_rle").get<std::string>().empty());
-  CHECK(rows[4].at("area").get<double>()>0);
-  CHECK(rows[5].at("mask_rle")=="");
-  CHECK(rows[5].at("area")==0);
-  const auto png=testsupport::read_rgba_image(root/"train/000001.png");
-  CHECK(png.width==32);CHECK(png.height==16);
+  CHECK(rows[4].at("area").get<double>() > 0);
+  CHECK(rows[5].at("mask_rle") == "");
+  CHECK(rows[5].at("area") == 0);
+  const auto png = testsupport::read_rgba_image(root / "train/000001.png");
+  CHECK(png.width == 32);
+  CHECK(png.height == 16);
   return;
  }
- REQUIRE(imported.candidate_count==2);
- auto rejected=annotation.ReadCandidate({imported.input_document_epoch,imported.review_target.meaning,1});
+ REQUIRE(imported.candidate_count == 2);
+ auto rejected = annotation.ReadCandidate({imported.input_document_epoch, imported.review_target.meaning, 1});
  CHECK_FALSE(rejected.candidate.decision.training);
- auto wrong_hold=annotation.Refine({frame,imported.input_document_epoch,2});
- testsupport::await_annotation_command(annotation,events,wrong_hold.revision);
- CHECK(annotation.snapshot().review_target==imported.review_target);
- CHECK(annotation.snapshot().frame==imported.frame);
- auto edit=[&](auto action){return testsupport::edit_annotation(annotation,events,{.edit={.value=action}});};
+ auto wrong_hold = annotation.Refine({frame, imported.input_document_epoch, 2});
+ testsupport::await_annotation_command(annotation, events, wrong_hold.revision);
+ CHECK(annotation.snapshot().review_target == imported.review_target);
+ CHECK(annotation.snapshot().frame == imported.frame);
+ auto edit = [&](auto action) { return testsupport::edit_annotation(annotation, events, {.edit = {.value = action}}); };
  (void)edit(AnnotationObjectEdit{0});
- (void)edit(AnnotationSelectedObjectEdit{1,true});
- const auto reviewed=annotation.snapshot();
- const bool assisted=GENERATE(false,true);
- if(assisted) {
-  const auto assist=[&](AnnotationAssistOperation op,AnnotationMaskApplication apply=AnnotationMaskApplication::Replace) {
+ (void)edit(AnnotationSelectedObjectEdit{1, true});
+ const auto reviewed = annotation.snapshot();
+ const bool assisted = GENERATE(false, true);
+ if (assisted) {
+  const auto assist = [&](AnnotationAssistOperation op, AnnotationMaskApplication apply = AnnotationMaskApplication::Replace) {
    REQUIRE(events.Wait([&] {
-    const auto state=annotation.snapshot();
-    auto image=annotation.ImageSnapshot(state.frame);
-    return image && (!state.assist.preview || image->assist_revision==state.review_target.recipe_revision) && image->diagnostics && image->diagnostics->scene_revision==state.ui.scene_revision;
+    const auto state = annotation.snapshot();
+    auto image = annotation.ImageSnapshot(state.frame);
+    return image && (!state.assist.preview || image->assist_revision == state.review_target.recipe_revision) && image->diagnostics && image->diagnostics->scene_revision == state.ui.scene_revision;
    }));
-   const auto state=annotation.snapshot();
-   AnnotationAssistRequest request{.target=state.review_target,.drawn=state.frame,.operation=op,.application=apply,.recipe=state.assist.recipe};
-   request.recipe.color.enabled=true;
-   request.recipe.connected=true;
-   auto receipt=annotation.Assist(request);
-   testsupport::await_annotation_command(annotation,events,receipt.revision);
+   const auto state = annotation.snapshot();
+   AnnotationAssistRequest request{.target = state.review_target, .drawn = state.frame, .operation = op, .application = apply, .recipe = state.assist.recipe};
+   request.recipe.color.enabled = true;
+   request.recipe.connected = true;
+   auto receipt = annotation.Assist(request);
+   testsupport::await_annotation_command(annotation, events, receipt.revision);
    return annotation.snapshot();
   };
   REQUIRE(assist(AnnotationAssistOperation::Pick).assist.swatch);
   REQUIRE(assist(AnnotationAssistOperation::Preview).assist.preview);
-  REQUIRE(assist(AnnotationAssistOperation::Seed).assist.recipe.seeds.size()==1);
+  REQUIRE(assist(AnnotationAssistOperation::Seed).assist.recipe.seeds.size() == 1);
   CHECK(assist(AnnotationAssistOperation::UndoSeed).assist.recipe.seeds.empty());
-  REQUIRE(assist(AnnotationAssistOperation::RedoSeed).assist.recipe.seeds.size()==1);
-  REQUIRE(assist(AnnotationAssistOperation::Apply).ui.scene.objects.front().mask.runs.size()==size.height);
+  REQUIRE(assist(AnnotationAssistOperation::RedoSeed).assist.recipe.seeds.size() == 1);
+  REQUIRE(assist(AnnotationAssistOperation::Apply).ui.scene.objects.front().mask.runs.size() == size.height);
   CHECK(assist(AnnotationAssistOperation::Cancel).assist.recipe.seeds.empty());
  }
- const auto target=annotation.snapshot().review_target;
- const auto admission=annotation.SaveTrainingSample(target);
- testsupport::await_annotation_command(annotation,events,admission.revision);
+ const auto target = annotation.snapshot().review_target;
+ const auto admission = annotation.SaveTrainingSample(target);
+ testsupport::await_annotation_command(annotation, events, admission.revision);
  publish(40);
  (void)edit(AnnotationSidebarEdit{contracts::AnnotationSidebarCommand::Delete});
- REQUIRE(events.Wait([&]{return annotation.snapshot().training_save.sample.disposition!=media::LiveSampleDisposition::Pending;}));
- const auto receipt=annotation.snapshot().training_save;
+ REQUIRE(events.Wait([&] { return annotation.snapshot().training_save.sample.disposition != media::LiveSampleDisposition::Pending; }));
+ const auto receipt = annotation.snapshot().training_save;
  INFO(receipt.detail);
- REQUIRE(receipt.sample.disposition==media::LiveSampleDisposition::Published);
- CHECK(receipt.revision==target.revision);
- CHECK(receipt.sample.origin==media::LiveSampleOrigin::Reviewed);
+ REQUIRE(receipt.sample.disposition == media::LiveSampleDisposition::Published);
+ CHECK(receipt.revision == target.revision);
+ CHECK(receipt.sample.origin == media::LiveSampleOrigin::Reviewed);
  CHECK(annotation.snapshot().ui.scene.objects.empty());
- CHECK(annotation.snapshot().ui.save_generation==0);
- const auto root=std::filesystem::path(receipt.sample.path);
- const auto png=testsupport::read_rgba_image(root/"train/000001.png");
- CHECK(png.width==16);CHECK(png.height==8);
- for(int i=0;i<16*8;++i) for(unsigned c=0;c<3;++c) CHECK(png.pixels.get()[4*i+c]==std::array{190,10,20}[c]);
- const auto sidecar=nlohmann::json::parse(testsupport::read_text_file(root/"train/000001.provenance.json"));
- CHECK(sidecar.at("source").at("original").at("ordinal")==4);
- CHECK(sidecar.at("candidates").size()==2);
- CHECK(sidecar.at("objects")[0].at("candidate").at("index").at("candidate")==0);
- data::CompilerConfig config{.source_dir=root.string(),.output_dir=(temp.path()/"compiled").string(),.split="train",.target_width=16,.target_height=8,.num_workers=1};
- data::DatasetCompiler::compile(data::DatasetCompiler::prepare(config,{"train"}),0);
- const auto compiled=data::CompiledDataset::open(std::filesystem::path(config.output_dir)/"train.bin");
- const auto labels=compiled.image_labels(0);
- REQUIRE(labels.size()==1);
- CHECK(labels[0].class_id==1);
- CHECK(std::abs(compiled.image_pixels(0)[0]-190.F/255.F)<1e-6F);
- const auto stale=annotation.SaveTrainingSample(reviewed.review_target);
- testsupport::await_annotation_command(annotation,events,stale.revision);
- CHECK(annotation.snapshot().training_save.generation==receipt.generation);
+ CHECK(annotation.snapshot().ui.save_generation == 0);
+ const auto root = std::filesystem::path(receipt.sample.path);
+ const auto png = testsupport::read_rgba_image(root / "train/000001.png");
+ CHECK(png.width == 16);
+ CHECK(png.height == 8);
+ for (int i = 0; i < 16 * 8; ++i)
+  for (unsigned c = 0; c < 3; ++c) CHECK(png.pixels.get()[4 * i + c] == std::array{190, 10, 20}[c]);
+ const auto sidecar = nlohmann::json::parse(testsupport::read_text_file(root / "train/000001.provenance.json"));
+ CHECK(sidecar.at("source").at("original").at("ordinal") == 4);
+ CHECK(sidecar.at("candidates").size() == 2);
+ CHECK(sidecar.at("objects")[0].at("candidate").at("index").at("candidate") == 0);
+ data::CompilerConfig config{.source_dir = root.string(), .output_dir = (temp.path() / "compiled").string(), .split = "train", .target_width = 16, .target_height = 8, .num_workers = 1};
+ data::DatasetCompiler::compile(data::DatasetCompiler::prepare(config, {"train"}), 0);
+ const auto compiled = data::CompiledDataset::open(std::filesystem::path(config.output_dir) / "train.bin");
+ const auto labels = compiled.image_labels(0);
+ REQUIRE(labels.size() == 1);
+ CHECK(labels[0].class_id == 1);
+ CHECK(std::abs(compiled.image_pixels(0)[0] - 190.F / 255.F) < 1e-6F);
+ const auto stale = annotation.SaveTrainingSample(reviewed.review_target);
+ testsupport::await_annotation_command(annotation, events, stale.revision);
+ CHECK(annotation.snapshot().training_save.generation == receipt.generation);
  // A newly drawn, unboxed point is a positive edit requiring correction.
  (void)edit(AnnotationToolEdit{contracts::AnnotationTool::Point});
  annotation.SetInputPeer(1);
- const auto before_point=annotation.snapshot();
- annotation.Input(testsupport::annotation_mouse(annotation,1,WorkspaceMouseKind::Press,{4,3}));
- annotation.Input(testsupport::annotation_mouse(annotation,1,WorkspaceMouseKind::Release,{4,3}));
- REQUIRE(events.Wait([&]{return annotation.snapshot().ui.scene.objects.size()==1;}));
- const auto point=annotation.snapshot();
- REQUIRE(point.ui.scene.objects.front().shape==contracts::AnnotationShape::Point);
- REQUIRE(point.ui.document_revision>before_point.ui.document_revision);
+ const auto before_point = annotation.snapshot();
+ annotation.Input(testsupport::annotation_mouse(annotation, 1, WorkspaceMouseKind::Press, {4, 3}));
+ annotation.Input(testsupport::annotation_mouse(annotation, 1, WorkspaceMouseKind::Release, {4, 3}));
+ REQUIRE(events.Wait([&] { return annotation.snapshot().ui.scene.objects.size() == 1; }));
+ const auto point = annotation.snapshot();
+ REQUIRE(point.ui.scene.objects.front().shape == contracts::AnnotationShape::Point);
+ REQUIRE(point.ui.document_revision > before_point.ui.document_revision);
  (void)annotation.SaveTrainingSample(point.review_target);
- REQUIRE(events.Wait([&]{
-  const auto outcome=annotation.snapshot().training_save;
-  return outcome.generation>receipt.generation && outcome.sample.disposition==media::LiveSampleDisposition::Failed;
+ REQUIRE(events.Wait([&] {
+  const auto outcome = annotation.snapshot().training_save;
+  return outcome.generation > receipt.generation && outcome.sample.disposition == media::LiveSampleDisposition::Failed;
  }));
- CHECK(annotation.snapshot().training_save.detail.find("positive box")!=std::string::npos);
- CHECK(annotation.snapshot().ui.scene==point.ui.scene);
- const auto ordinary=temp.path()/"review.cbor";
- auto save=annotation.Save({ordinary.string()});
- testsupport::await_annotation_command(annotation,events,save.revision);
- REQUIRE(annotation.snapshot().ui.save_status==contracts::AnnotationSaveStatus::Saved);
- auto load=annotation.Load({ordinary.string()});
- testsupport::await_annotation_command(annotation,events,load.revision);
+ CHECK(annotation.snapshot().training_save.detail.find("positive box") != std::string::npos);
+ CHECK(annotation.snapshot().ui.scene == point.ui.scene);
+ const auto ordinary = temp.path() / "review.cbor";
+ auto save = annotation.Save({ordinary.string()});
+ testsupport::await_annotation_command(annotation, events, save.revision);
+ REQUIRE(annotation.snapshot().ui.save_status == contracts::AnnotationSaveStatus::Saved);
+ auto load = annotation.Load({ordinary.string()});
+ testsupport::await_annotation_command(annotation, events, load.revision);
  CHECK_FALSE(annotation.snapshot().training_source);
- CHECK(annotation.snapshot().candidate_count==0);
+ CHECK(annotation.snapshot().candidate_count == 0);
  CHECK_FALSE(annotation.snapshot().review_target.meaning);
- const auto replacement=annotation.snapshot();
- auto late=annotation.Assist({.target=point.review_target,.drawn=point.frame,.operation=AnnotationAssistOperation::Apply});
- testsupport::await_annotation_command(annotation,events,late.revision);
- CHECK(annotation.snapshot().ui.scene==replacement.ui.scene);
- CHECK(annotation.snapshot().review_target==replacement.review_target);
- CHECK_THROWS_AS(annotation.ReadCandidate(rejected.request),contracts::InvalidIntentError);
+ const auto replacement = annotation.snapshot();
+ auto late = annotation.Assist({.target = point.review_target, .drawn = point.frame, .operation = AnnotationAssistOperation::Apply});
+ testsupport::await_annotation_command(annotation, events, late.revision);
+ CHECK(annotation.snapshot().ui.scene == replacement.ui.scene);
+ CHECK(annotation.snapshot().review_target == replacement.review_target);
+ CHECK_THROWS_AS(annotation.ReadCandidate(rejected.request), contracts::InvalidIntentError);
 }
 }  // namespace
 }  // namespace mmltk::controller

@@ -38,7 +38,7 @@ public:
  void start() noexcept;
  void close_admission() noexcept;
  void stop() noexcept;
- void invalidate_submission() noexcept { submitted_frame_={}; }
+ void invalidate_submission() noexcept { submitted_frame_ = {}; }
  [[nodiscard]] bool process(LiveAnalyzedInput);
  [[nodiscard]] bool drain_completions();
  [[nodiscard]] bool settled() const noexcept;
@@ -68,9 +68,7 @@ private:
   std::uint64_t submission{};
   std::uint32_t index = 0U;
   LiveAnalyzedInput pending;
-  [[nodiscard]] const LiveAnalyzedInput& input() const noexcept {
-   return analysis.rendering_ ? *analysis.rendering_ : pending;
-  }
+  [[nodiscard]] const LiveAnalyzedInput& input() const noexcept { return analysis.rendering_ ? *analysis.rendering_ : pending; }
   LiveInstanceDrawing drawing;
   OverlayView manual;
   std::atomic<bool> producer_complete{false};

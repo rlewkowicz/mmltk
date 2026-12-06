@@ -3054,16 +3054,16 @@ TEST_CASE("Model-taking export isolates eager selective and full source executio
 }
 TEST_CASE("RF-DETR selects unclipped proposals and visible boxes in one candidate order", "[model][rfdetr][analysis]") {
  rfdetr::OutputTensors outputs;
- outputs.pred_logits = torch::tensor({1.F, 3.F}).reshape({1,2,1});
- outputs.pred_boxes = torch::tensor({.5F,.5F,.2F,.2F, .125F,.75F,.5F,1.F}).reshape({1,2,4});
- auto ordinary = rfdetr::select_output_batch_fixed_size(outputs,10,20,2);
- auto selected = rfdetr::select_output_batch_fixed_size(outputs,10,20,2,false,nullptr,true);
+ outputs.pred_logits = torch::tensor({1.F, 3.F}).reshape({1, 2, 1});
+ outputs.pred_boxes = torch::tensor({.5F, .5F, .2F, .2F, .125F, .75F, .5F, 1.F}).reshape({1, 2, 4});
+ auto ordinary = rfdetr::select_output_batch_fixed_size(outputs, 10, 20, 2);
+ auto selected = rfdetr::select_output_batch_fixed_size(outputs, 10, 20, 2, false, nullptr, true);
  CHECK_FALSE(ordinary.proposals.defined());
- CHECK(torch::equal(ordinary.boxes,selected.boxes));
- CHECK(torch::equal(ordinary.query_indices,selected.query_indices));
+ CHECK(torch::equal(ordinary.boxes, selected.boxes));
+ CHECK(torch::equal(ordinary.query_indices, selected.query_indices));
  CHECK(selected.query_indices[0][0].item<int64_t>() == 1);
- CHECK(torch::allclose(selected.proposals[0][0],torch::tensor({-2.5F,2.5F,7.5F,12.5F})));
- CHECK(torch::allclose(selected.boxes[0][0],torch::tensor({0.F,2.5F,7.5F,10.F})));
+ CHECK(torch::allclose(selected.proposals[0][0], torch::tensor({-2.5F, 2.5F, 7.5F, 12.5F})));
+ CHECK(torch::allclose(selected.boxes[0][0], torch::tensor({0.F, 2.5F, 7.5F, 10.F})));
 }
 TEST_CASE("Segmentation providers deliver the requested planes at crop and model sizes", "[model][rfdetr][analysis][gpu]") {
  if (!mmltk::testsupport::checked_cuda_device_count()) SKIP("CUDA unavailable");
@@ -3154,8 +3154,8 @@ TEST_CASE("Segmentation providers deliver the requested planes at crop and model
    const auto classes = frame.Read(out.class_references, at::kInt);
    const auto proposals = frame.Read(out.proposals_xyxy, at::kFloat).narrow(0, 0, 2);
    const auto clipped = proposals.clone();
-   clipped.slice(1,0,4,2).clamp_(0, region.width);
-   clipped.slice(1,1,4,2).clamp_(0, region.height);
+   clipped.slice(1, 0, 4, 2).clamp_(0, region.width);
+   clipped.slice(1, 1, 4, 2).clamp_(0, region.height);
    CHECK(torch::allclose(clipped, boxes.narrow(0, 0, 2)));
    CHECK(torch::isfinite(boxes.narrow(0, 0, 2)).all().item<bool>());
    CHECK(torch::isfinite(scores.narrow(0, 0, 2)).all().item<bool>());

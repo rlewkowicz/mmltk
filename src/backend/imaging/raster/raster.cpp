@@ -20,17 +20,18 @@ std::int32_t raster_projected_skeleton(
   for (auto& channel : color) channel = 255U - channel;
  const PointBuffer points{reinterpret_cast<const int*>(words + span.points), static_cast<int>(span.point_count)};
  if (joints && span.point_count) {
-  const auto status = raster_points_rgba({overlay, points, 3, {color[0], color[1], color[2], 255U}, stream, {0,0,2147483647,2147483647}, excluded});
+  const auto status = raster_points_rgba({overlay, points, 3, {color[0], color[1], color[2], 255U}, stream, {0, 0, 2147483647, 2147483647}, excluded});
   if (status != cudaSuccess) return status;
   if (span.edge_count) {
-   const auto edges = raster_skeleton_rgba({overlay, points, {words + span.edges, static_cast<int>(span.edge_count)}, {color[0], color[1], color[2]}, 2, stream, {0,0,2147483647,2147483647}, excluded});
+   const auto edges =
+    raster_skeleton_rgba({overlay, points, {words + span.edges, static_cast<int>(span.edge_count)}, {color[0], color[1], color[2]}, 2, stream, {0, 0, 2147483647, 2147483647}, excluded});
    if (edges != cudaSuccess) return edges;
   }
  }
  if (uncertainty && span.uncertainty_edge_count)
   return raster_skeleton_rgba(
    {overlay, {reinterpret_cast<const int*>(words + span.uncertainty_points), static_cast<int>(span.uncertainty_point_count)},
-    {words + span.uncertainty_edges, static_cast<int>(span.uncertainty_edge_count)}, {color[0], color[1], color[2]}, 1, stream, {0,0,2147483647,2147483647}, excluded});
+    {words + span.uncertainty_edges, static_cast<int>(span.uncertainty_edge_count)}, {color[0], color[1], color[2]}, 1, stream, {0, 0, 2147483647, 2147483647}, excluded});
  return cudaSuccess;
 }
 std::int32_t probe_rgba(const ConstBytes source, std::uint32_t* samples, const std::span<const std::uint32_t, 50> coordinates, const std::uintptr_t stream) noexcept {

@@ -23,7 +23,10 @@ struct SaveTerminal {
 }
 
 impl AnnotationModel {
-    pub(crate) fn select_candidate(&mut self, request: crate::generated::AnnotationCandidateRequest) {
+    pub(crate) fn select_candidate(
+        &mut self,
+        request: crate::generated::AnnotationCandidateRequest,
+    ) {
         self.selected_candidate = Some(request);
         self.pending_candidate = None;
         self.candidate = None;
@@ -109,8 +112,13 @@ impl AnnotationModel {
                 Observation::Installed
             }
         };
-        if self.selected_candidate.as_ref().is_some_and(|row| self.snapshot.as_ref().is_none_or(|s|
-            row.epoch != s.inputdocumentepoch || row.meaning != s.reviewtarget.meaning || row.index>=s.candidatecount)) {
+        if self.selected_candidate.as_ref().is_some_and(|row| {
+            self.snapshot.as_ref().is_none_or(|s| {
+                row.epoch != s.inputdocumentepoch
+                    || row.meaning != s.reviewtarget.meaning
+                    || row.index >= s.candidatecount
+            })
+        }) {
             self.selected_candidate = None;
             self.pending_candidate = None;
             self.candidate = None;
@@ -285,9 +293,14 @@ impl crate::generated::AnnotationApplicationProjection<UiError> for ApplicationM
             | ApplicationReply::AnnotationLoad(snapshot)
             | ApplicationReply::AnnotationStop(snapshot) => snapshot,
             ApplicationReply::AnnotationReadCandidate(row) => {
-                if self.annotation.pending_candidate == Some(correlation) && self.annotation.selected_candidate.as_ref() == Some(&row.request)
-                    && self.annotation.snapshot.as_ref().is_some_and(|s|
-                    s.inputdocumentepoch == row.request.epoch && s.reviewtarget.meaning == row.request.meaning && row.request.index < s.candidatecount) {
+                if self.annotation.pending_candidate == Some(correlation)
+                    && self.annotation.selected_candidate.as_ref() == Some(&row.request)
+                    && self.annotation.snapshot.as_ref().is_some_and(|s| {
+                        s.inputdocumentepoch == row.request.epoch
+                            && s.reviewtarget.meaning == row.request.meaning
+                            && row.request.index < s.candidatecount
+                    })
+                {
                     self.annotation.pending_candidate = None;
                     self.annotation.candidate = Some(row);
                 }
@@ -306,8 +319,8 @@ mod tests {
     use super::*;
     #[test]
     fn inspection_replies_require_the_selected_row_and_its_document() {
-        use crate::generated::{AnnotationApplicationProjection, ApplicationReply};
         use super::super::test_support::{annotation_candidate, bootstrapped};
+        use crate::generated::{AnnotationApplicationProjection, ApplicationReply};
         let mut model = bootstrapped();
         let mut state = model.annotation.snapshot.clone().unwrap();
         state.revision += 1;
@@ -324,12 +337,16 @@ mod tests {
         // Local transport refuses B, leaving the selected row available to retry.
         model.project_annotation_reply(3, ApplicationReply::AnnotationReadCandidate(first.clone()));
         assert!(model.annotation.candidate.is_none());
-        assert_eq!(model.annotation.selected_candidate.as_ref(), Some(&second.request));
+        assert_eq!(
+            model.annotation.selected_candidate.as_ref(),
+            Some(&second.request)
+        );
         model.annotation.select_candidate(second.request.clone());
         model.annotation.candidate_submitted(4);
         model.project_annotation_reply(3, ApplicationReply::AnnotationReadCandidate(first.clone()));
         assert!(model.annotation.candidate.is_none());
-        model.project_annotation_reply(4, ApplicationReply::AnnotationReadCandidate(second.clone()));
+        model
+            .project_annotation_reply(4, ApplicationReply::AnnotationReadCandidate(second.clone()));
         assert_eq!(model.annotation.candidate, Some(second));
         model.annotation.select_candidate(first.request.clone());
         assert!(model.annotation.candidate.is_none());

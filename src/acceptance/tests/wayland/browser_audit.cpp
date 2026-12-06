@@ -2053,8 +2053,7 @@ auto BrowserAudit::readiness_blocker() const -> std::string_view {
  const auto primary_action = [&page_prefix](const std::string_view page) { return std::string{page_prefix(page)} + (page == "Annotate" ? ".save" : ".primary"); };
  const bool every_region = std::ranges::all_of(pages, [this, &page_prefix, &primary_action](const std::string_view page) {
   const std::string_view prefix = page_prefix(page);
-  return std::ranges::all_of(regions,
-          [this, page](const std::string_view region) { return page_bounds.contains(std::string{page} + ":" + std::string{region}); }) &&
+  return std::ranges::all_of(regions, [this, page](const std::string_view region) { return page_bounds.contains(std::string{page} + ":" + std::string{region}); }) &&
          page_bounds.contains(std::string{page} + ":" + primary_action(page)) && !page_bounds.contains(std::string{page} + ":" + prefix + ".status");
  });
  const bool primary_action_clearance = std::ranges::all_of(pages, [&page_bound, &primary_action](const std::string_view page) {
@@ -2231,8 +2230,8 @@ auto BrowserAudit::readiness_blocker() const -> std::string_view {
   bootstrap && fluent && uniform_primary && benchmark_purple && rendered_controls.contains(BENCHMARK_OVERRIDE) &&
    std::ranges::all_of(expected_primary, [this](const std::string_view id) { return shared_primary.contains(id) && rendered_controls.contains(id); }),
   "shell and style", every_region, "ordinary workflow regions", primary_action_clearance, "primary action clearance", primary_action_geometry, "primary action geometry", primary_card_gaps,
-  "primary card gaps match Export", sidebar_card_placement, "workflow output and Live GPU cards at top of right column", reference_columns, "workflow column geometry", vertical_composition, "workflow vertical composition",
-  advanced_composition, "Advanced composition", advanced_compact, "Advanced compact controls", explore_integer_controls.size() == 5U && explore_integer_precision,
+  "primary card gaps match Export", sidebar_card_placement, "workflow output and Live GPU cards at top of right column", reference_columns, "workflow column geometry", vertical_composition,
+  "workflow vertical composition", advanced_composition, "Advanced composition", advanced_compact, "Advanced compact controls", explore_integer_controls.size() == 5U && explore_integer_precision,
   "Explore integer editing and spinner suppression", explore_paste_restored, "Explore clipboard paste persistence and restoration", spinnerless_integer, "integer spinner suppression",
   spinnerless_floating, "floating spinner suppression", advanced_integer_persisted, "Advanced integer persistence", advanced_floating_persisted, "Advanced floating persistence",
   compile_progress_placement, "Dataset progress placement", model_progress_placement, "Model progress containment", model_composition && model_copy, "Model card composition",

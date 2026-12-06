@@ -15,7 +15,6 @@
 #include <vector>
 #include <cstdint>
 #include <span>
-
 namespace mmltk::backend::media::live {
 struct LivePolicyRead final {
  std::uint64_t settings_version{}, edit_revision{};
@@ -23,15 +22,15 @@ struct LivePolicyRead final {
  LiveDetectionPolicy policy{};
  bool operator==(const LivePolicyRead&) const = default;
  [[nodiscard]] bool SameReceipt(const LivePolicyRead& other) const noexcept {
-  return settings_version==other.settings_version && edit_revision==other.edit_revision && inherited_confidence==other.inherited_confidence;
+  return settings_version == other.settings_version && edit_revision == other.edit_revision && inherited_confidence == other.inherited_confidence;
  }
 };
 enum class LiveAssistView : std::uint8_t { Off, Combined, Layer, Selection };
 struct LiveAssistPreview final {
  LiveAssistView view = LiveAssistView::Off;
- std::optional<LiveClassKey> target;
+ std::optional<LiveClassKey> target{};
  LiveLayerId layer{};
- MMLTK_FINITE MMLTK_MINIMUM(float,0) MMLTK_MAXIMUM(float,1) float opacity = 0.5F;
+ MMLTK_FINITE MMLTK_MINIMUM(float, 0) MMLTK_MAXIMUM(float, 1) float opacity = 0.5F;
  bool operator==(const LiveAssistPreview&) const = default;
 };
 struct LiveViewRequest final {
@@ -56,9 +55,10 @@ public:
  const ml::runtime::AnalysisCatalog catalog;
  const LiveSpatialBinding binding;
  [[nodiscard]] const LiveClassPolicy& Class(std::int32_t reference) const;
- [[nodiscard]] LiveDecision Decide(std::int32_t reference, const std::array<float,4>& proposal, float raw, std::optional<float> evidence) const;
+ [[nodiscard]] LiveDecision Decide(std::int32_t reference, const std::array<float, 4>& proposal, float raw, std::optional<float> evidence) const;
  [[nodiscard]] std::span<const imaging::VisualRegion> Clip() const { return clip_; }
  [[nodiscard]] static LiveClassKey Key(const data::catalog::ClassCatalog&, std::size_t);
+
 private:
  const std::shared_ptr<const LivePolicyRead> meaning_;
  LiveClassPolicy fallback_;
@@ -70,6 +70,7 @@ private:
 class LivePolicyCompiler final {
 public:
  [[nodiscard]] std::shared_ptr<const LiveCompiledPolicy> Resolve(const std::shared_ptr<const LivePolicyRead>&, const ml::runtime::AnalysisCatalog&, const LiveSpatialBinding&);
+
 private:
  std::mutex mutex_;
  std::uint64_t revision_{};
@@ -84,10 +85,10 @@ struct LiveFrameDecisions final {
  std::uint64_t model{};
  std::shared_ptr<const LiveCompiledPolicy> policy;
  std::weak_ptr<const LiveCandidateProduct> source;
- std::vector<LiveDecision> candidates;
- std::string assist_failure;
+ std::vector<LiveDecision> candidates{};
+ std::string assist_failure{};
  LiveViewRequest view{};
- std::shared_ptr<const LivePolicyRead> request;
+ std::shared_ptr<const LivePolicyRead> request{};
  bool preview_applied{};
 };
 }  // namespace mmltk::backend::media::live

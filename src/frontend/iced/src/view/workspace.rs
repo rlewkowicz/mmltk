@@ -20,8 +20,13 @@ pub enum Message {
 
 impl Message {
     fn from_surface(gesture: SurfaceGesture, event: &iced::Event) -> Self {
-        if gesture.kind == crate::presentation_surface::SurfaceGestureKind::Pointer && gesture.sample.pressed
-            && matches!(event, iced::Event::Mouse(iced::mouse::Event::ButtonPressed(iced::mouse::Button::Left))) {
+        if gesture.kind == crate::presentation_surface::SurfaceGestureKind::Pointer
+            && gesture.sample.pressed
+            && matches!(
+                event,
+                iced::Event::Mouse(iced::mouse::Event::ButtonPressed(iced::mouse::Button::Left))
+            )
+        {
             Self::PointerPressed(gesture)
         } else {
             Self::Gesture(gesture)

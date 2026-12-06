@@ -10,13 +10,13 @@
 #include <memory>
 namespace mmltk::backend::media::live {
 struct LiveAssistPlane final {
- explicit LiveAssistPlane(int device, std::shared_ptr<LiveCudaReleaseStatus> release) : storage(device,std::move(release)) {}
+ explicit LiveAssistPlane(int device, std::shared_ptr<LiveCudaReleaseStatus> release) : storage(device, std::move(release)) {}
  LiveRetainedCudaStorage storage;
  std::size_t capacity{};
  std::uint8_t* rgba{};
 };
 struct LiveManualLayer final {
- LiveManualLayer(int device,std::shared_ptr<LiveCudaReleaseStatus> release) : storage(device,std::move(release)) {}
+ LiveManualLayer(int device, std::shared_ptr<LiveCudaReleaseStatus> release) : storage(device, std::move(release)) {}
  LiveRetainedCudaStorage storage;
  OverlayView view;
 };
@@ -27,13 +27,13 @@ struct LiveAnalysisOrigin final {
  std::shared_ptr<LivePolicyCompiler> policies;
 };
 struct LiveAnalyzedInput {
- DeviceFrameLease raw_frame;
- std::shared_ptr<const LiveDetectionCompletion> completion;
+ DeviceFrameLease raw_frame{};
+ std::shared_ptr<const LiveDetectionCompletion> completion{};
  std::uint64_t display_revision{};
  LiveDisplaySettings display{};
- std::shared_ptr<const LiveFrameDecisions> decisions;
- std::shared_ptr<const LiveAssistPlane> preview;
- std::shared_ptr<const LiveManualLayer> manual;
+ std::shared_ptr<const LiveFrameDecisions> decisions{};
+ std::shared_ptr<const LiveAssistPlane> preview{};
+ std::shared_ptr<const LiveManualLayer> manual{};
  [[nodiscard]] const DeviceFrameLease& source() const noexcept { return completion ? completion->pixels_ : raw_frame; }
  [[nodiscard]] std::uint64_t generation() const noexcept { return completion ? completion->generation() : 0; }
  [[nodiscard]] const auto& origin() const noexcept { return completion->origin_; }

@@ -100,8 +100,9 @@ struct RfdetrAnalysisProvider::Impl final {
   const auto& layout = native ? native->class_layout() : backend->class_layout();
   const auto& admission = native ? native->class_artifact() : backend->class_artifact();
   meaning = {layout->catalog(), layout->domain(), static_cast<std::uint32_t>(layout->output_width())};
-  if (admission) meaning.artifact = std::make_shared<const runtime::AnalysisArtifact>(
-   runtime::AnalysisArtifact{admission->artifact_path(), admission->file(), admission->companion_digest(), admission->descriptor_digest()});
+  if (admission)
+   meaning.artifact =
+    std::make_shared<const runtime::AnalysisArtifact>(runtime::AnalysisArtifact{admission->artifact_path(), admission->file(), admission->companion_digest(), admission->descriptor_digest()});
  }
  runtime::RuntimeStatus Close() noexcept {
   if (const auto status = cudaStreamSynchronize(stream); status != cudaSuccess) return status;
@@ -175,9 +176,7 @@ RfdetrAnalysisProvider::~RfdetrAnalysisProvider() {
   std::move(custody_).Install(frameworks::gpu::TerminalCudaCustody::Share(std::move(impl_)), failure == runtime::kRuntimeSuccess ? cudaErrorUnknown : static_cast<cudaError_t>(failure));
  }
 }
-runtime::AnalysisCatalog RfdetrAnalysisProvider::catalog() const noexcept {
- return impl_->meaning;
-}
+runtime::AnalysisCatalog RfdetrAnalysisProvider::catalog() const noexcept { return impl_->meaning; }
 runtime::AnalysisOutputCapacity RfdetrAnalysisProvider::capacity(runtime::AnalysisRegion) const noexcept { return impl_->limits; }
 std::shared_ptr<runtime::AnalysisProvider> MakeRfdetrAnalysisProvider(const RfdetrRuntimeBackendOptions& options, float confidence_threshold) {
  auto provider = std::make_shared<RfdetrAnalysisProvider>(options, confidence_threshold);

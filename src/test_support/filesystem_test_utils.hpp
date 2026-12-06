@@ -17,10 +17,11 @@ namespace mmltk::testsupport {
 // requested number of successful inspections. Other paths retain libc behavior.
 class ScopedLstatRefusal final {
 public:
- ScopedLstatRefusal(std::filesystem::path,std::size_t successful_inspections);
+ ScopedLstatRefusal(std::filesystem::path, std::size_t successful_inspections);
  ~ScopedLstatRefusal();
- ScopedLstatRefusal(const ScopedLstatRefusal&)=delete;
- ScopedLstatRefusal& operator=(const ScopedLstatRefusal&)=delete;
+ ScopedLstatRefusal(const ScopedLstatRefusal&) = delete;
+ ScopedLstatRefusal& operator=(const ScopedLstatRefusal&) = delete;
+
 private:
  std::filesystem::path path_;
 };
