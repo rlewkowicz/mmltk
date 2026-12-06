@@ -31,7 +31,7 @@ MMLTK_REFLECT_FIELDS(LiveCandidateOrigin)
 struct LiveTrainingCandidateFacts final {
  LiveDecision decision{};
  std::array<std::uint32_t,4> region_xywh{};
- std::array<float,4> proposal_xyxy{};
+ std::array<std::optional<float>,4> proposal_xyxy{};
  // A provider may supply a valid proposal and an unusable visible coordinate.
  // The persisted array retains its four positions, including JSON nulls.
  std::array<std::optional<float>,4> visible_xyxy{};

@@ -134,6 +134,15 @@ DirectoryWriter::DirectoryWriter(const fs::path& parent,const catalog::ClassCata
  write_json(dataset_.anchor/"segment.json",segment);
 }
 std::uint32_t DirectoryWriter::published() const { std::lock_guard lock(mutex_);return published_; }
+bool DirectoryWriter::ConfirmPublication(std::uint32_t first,std::uint32_t last) const {
+ std::lock_guard lock(mutex_);
+ if (!uncertain_ || uncertain_->first!=first || uncertain_->last!=last || !uncertain_->installed) return false;
+ try {
+  VerifyDirectories(root_);
+  const io::ScopedFd metadata(::openat(dataset_.descriptor.get(),"categories.json",O_RDONLY|O_CLOEXEC|O_NOFOLLOW|O_NONBLOCK));
+  return metadata.get()>=0 && io::FileSnapshot::Read(metadata.get())==uncertain_->installed;
+ } catch (const std::exception&) { return false; }
+}
 void DirectoryWriter::Write(std::uint32_t ordinal,std::uint32_t width,std::uint32_t height,std::span<const std::uint8_t> rgb,
  std::span<const json> labels,const json& provenance,std::uint64_t revision,std::function_ref<json()> policy) {
  io::validate_png_extent(width,height,3,0,"Directory training sample");
@@ -193,14 +202,16 @@ void DirectoryWriter::Write(std::uint32_t ordinal,std::uint32_t width,std::uint3
   if(!published_) (void)io::publish_staged_path_atomically(dataset,root_,false);
  } catch(...) {closed_=true;throw;}
  // Only this region follows a successful visible prefix commit.
+ std::optional<io::FileSnapshot> installed;
  try {
+  installed=io::FileSnapshot::Read(next.get());
   VerifyDirectories(root_);
-  const auto installed=io::FileSnapshot::Read(next.get());
   if(io::FileSnapshot::ReadIfRegular(dataset_.anchor/"categories.json")!=installed)
    throw DirectoryOutputStale("Newly published Directory metadata was replaced: "+root_.string());
   metadata_=installed;
  } catch(const std::exception& e) {
   closed_=true;
+  uncertain_.emplace(UncertainPrefix{published_+1,total,installed});
   throw DirectoryPublicationUncertain(e.what(),published_+1,total);
  }
  complete_.erase(complete_.begin(),complete_.upper_bound(total));

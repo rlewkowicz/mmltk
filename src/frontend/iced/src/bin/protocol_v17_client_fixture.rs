@@ -1293,6 +1293,12 @@ fn annotation_edit_fixtures() -> Result<
                 category: 0,
             }),
         ),
+        (
+            "Intent:annotation.Edit.17",
+            generated::AnnotationEdit::AnnotationMoveObjectEdit(generated::AnnotationMoveObjectEdit {
+                object: 1, destination: 0,
+            }),
+        ),
     ])
 }
 

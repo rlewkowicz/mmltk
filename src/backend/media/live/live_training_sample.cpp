@@ -21,9 +21,6 @@ LiveTrainingSample::LiveTrainingSample(std::shared_ptr<const LiveDetectionComple
 }
 
 void LiveTrainingSample::VisitCandidates(std::function_ref<void(Candidate)> visit) const {
- const auto& catalog = source_->catalog();
- if (catalog.domain != data::catalog::ClassReferenceDomain::Foreground || !catalog.catalog)
-  throw std::invalid_argument("Training needs an identified foreground catalog");
  const auto regions = source_->candidates()->regions();
  const auto& decisions = selection_->candidates;
  std::size_t ordinal = 0;
@@ -33,35 +30,48 @@ void LiveTrainingSample::VisitCandidates(std::function_ref<void(Candidate)> visi
    if (ordinal >= decisions.size()) throw std::invalid_argument("Training candidate is missing a decision");
    const auto& d = decisions[ordinal];
    if (d.region != r || d.candidate != i || d.class_reference != region.class_references[i] ||
-       d.class_reference < 0 || std::size_t(d.class_reference) >= catalog.catalog->size() ||
        d.raw != region.confidences[i] || !std::isfinite(d.raw) || d.raw < 0 || d.raw > 1)
     throw std::invalid_argument("Training candidate identity or class cannot be resolved");
    const auto& proposal = (region.proposals_xyxy.empty() ? region.boxes_xyxy : region.proposals_xyxy)[i];
-   if (!std::ranges::all_of(proposal, [](float v){ return std::isfinite(v); }) || proposal[2] <= proposal[0] || proposal[3] <= proposal[1])
-    throw std::invalid_argument("Training proposal geometry cannot be resolved");
-   visit({*source_,region,d,proposal,*catalog.catalog});
+   visit({*source_,region,d,proposal});
   }
  }
  if (ordinal != decisions.size()) throw std::invalid_argument("Training decisions differ from the source candidates");
 }
 
+namespace {
+bool positive_proposal(const std::array<float,4>& box) {
+ return std::ranges::all_of(box,[](float v){return std::isfinite(v);}) && box[2]>box[0] && box[3]>box[1];
+}
+}
+const data::catalog::ClassCatalog& LiveTrainingSample::Candidate::RequireLabel() const {
+ const auto& catalog=source.catalog();
+ if(catalog.domain!=data::catalog::ClassReferenceDomain::Foreground || region.class_domain!=catalog.domain || !catalog.catalog)
+  throw std::invalid_argument("Training needs an identified foreground catalog");
+ if(decision.class_reference<0 || std::size_t(decision.class_reference)>=catalog.catalog->size())
+  throw std::invalid_argument("Training candidate identity or class cannot be resolved");
+ if(!positive_proposal(proposal)) throw std::invalid_argument("Training proposal geometry cannot be resolved");
+ return *catalog.catalog;
+}
 LiveCandidateOrigin LiveTrainingSample::Candidate::origin() const {
  return {source.frame(), source.generation(), {decision.region, decision.candidate}};
 }
 LiveTrainingCandidateFacts LiveTrainingSample::Candidate::facts() const {
  const auto& r = region.source_region;
- LiveTrainingCandidateFacts result{decision, {r.x,r.y,r.width,r.height}, proposal};
+ LiveTrainingCandidateFacts result{decision, {r.x,r.y,r.width,r.height}};
  const auto& box = region.boxes_xyxy[decision.candidate];
  for (std::size_t i = 0; i < box.size(); ++i) {
+  if (std::isfinite(proposal[i])) result.proposal_xyxy[i] = proposal[i];
   if (std::isfinite(box[i])) result.visible_xyxy[i] = box[i];
  }
  return result;
 }
 bool LiveTrainingSample::Candidate::needs_projection() const noexcept {
- return decision.training || (!decision.background && decision.adjusted >= decision.threshold && region.masks_available);
+ return source.catalog().catalog && source.catalog().domain==data::catalog::ClassReferenceDomain::Foreground &&
+  (decision.training || (positive_proposal(proposal) && !decision.background && decision.adjusted >= decision.threshold && region.masks_available));
 }
 std::size_t LiveTrainingSample::Candidate::joint_slots() const {
- return catalog.keypoints(decision.class_reference).names.size();
+ return RequireLabel().keypoints(decision.class_reference).names.size();
 }
 std::optional<LiveTrainingSample::Object> LiveTrainingSample::Candidate::Project(
  const data::SampleGeometry& geometry, std::optional<std::span<const data::RLEPair>> runs) const {

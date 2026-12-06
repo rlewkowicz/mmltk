@@ -45,6 +45,9 @@ public:
  using Notification = std::move_only_function<void()>;
  using DispatchObservation = std::move_only_function<void() noexcept>;
  using Work = std::move_only_function<Notification(Runtime&, std::stop_token)>;
+ // A staged receiver may classify a safely retired preparation refusal. Empty
+ // notification leaves the ordinary failure path in control.
+ using StagedRefusal = std::move_only_function<Notification(std::exception_ptr)>;
  using FailureSink = std::function<void(std::exception_ptr)>;
  using ActivityObservation = std::move_only_function<void(ActivityStage, std::uint64_t) const noexcept>;
  // Claim the active operation's terminal boundary before committing producer
@@ -60,7 +63,7 @@ public:
  // its successor may queue while the owner finishes the current operation.
  // A requested device stages a replacement only when the current GPU differs.
  // A device switch requires an explicit completion claim, even before its first frame arrives.
- [[nodiscard]] bool SubmitDiscrete(Work, Notification cancellation = {}, bool reconstruct = false, std::optional<int> requested_device = {});
+ [[nodiscard]] bool SubmitDiscrete(Work, Notification cancellation = {}, bool reconstruct = false, std::optional<int> requested_device = {}, StagedRefusal = {});
  [[nodiscard]] bool SubmitOrdered(Work);
  void RegisterOrderedDrain(Work);
  [[nodiscard]] bool NotifyOrderedDrain();
@@ -108,6 +111,7 @@ private:
   Notification cancellation;
   DispatchObservation dispatched;
   std::stop_source stop;
+  StagedRefusal refused{};
   bool ordered_drain = false;
   bool discrete = false;
   bool terminal_barrier = false;
@@ -121,7 +125,7 @@ private:
   ~StagedReplacement();
   StagedReplacement(const StagedReplacement&) = delete;
   StagedReplacement& operator=(const StagedReplacement&) = delete;
-  [[nodiscard]] std::exception_ptr Finish(bool promote, bool device_switch = false) noexcept;
+  [[nodiscard]] std::exception_ptr Finish(bool promote, bool independent_retirement = false, bool preserve_workspace = false) noexcept;
 
  private:
   VisualRuntimeOwner* owner_;
@@ -129,8 +133,8 @@ private:
  void Run(std::stop_token);
  void Failed(std::exception_ptr) noexcept;
  void ReportFailure(std::exception_ptr) noexcept;
- [[nodiscard]] std::exception_ptr FinishRuntimeReplacement(bool, bool) noexcept;
- [[nodiscard]] std::exception_ptr RetireOwned(std::unique_ptr<Runtime>, bool device_switch = false) noexcept;
+ [[nodiscard]] std::exception_ptr FinishRuntimeReplacement(bool, bool, bool) noexcept;
+ [[nodiscard]] std::exception_ptr RetireOwned(std::unique_ptr<Runtime>, bool independent_retirement = false, bool preserve_workspace = false) noexcept;
  void ServiceWorkspace();
  void RestorePolicy();
  [[nodiscard]] bool RetirementBlocksAdmission() const noexcept;

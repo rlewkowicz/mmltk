@@ -1,5 +1,6 @@
 #pragma once
 #include <cstddef>
+#include "src/frameworks/gpu/image/image_buffer.h"
 #include <cstdint>
 #include <memory>
 #include <optional>
@@ -18,6 +19,8 @@ void materialize_annotation_drag(contracts::AnnotationObject&, const AnnotationD
 // One retained description has exclusive input custody while being filled and
 // exclusive renderer custody from submission through GPU settlement.
 struct AnnotationRenderState final {
+ std::shared_ptr<const frameworks::gpu::ImageBuffer> assist_preview;
+ std::uint64_t assist_revision{};
  std::shared_ptr<const contracts::AnnotationSceneContent> scene;
  std::shared_ptr<const std::vector<contracts::AnnotationObjectIdentity>> identities;
  contracts::AnnotationEditorFacts editor{};

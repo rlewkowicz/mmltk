@@ -1,5 +1,10 @@
 #pragma once
 #include <functional>
+#include "src/backend/data/mask_run.h"
+#include "src/backend/media/live/live_detection_policy.h"
+#include "src/backend/media/live/live_collection_state.h"
+#include "src/backend/media/live/live_sample_settings.h"
+#include "src/common/io/file_digest.h"
 #include "src/frameworks/gpu/memory/pinned_host_buffer.h"
 #include <cstddef>
 #include <array>
@@ -75,14 +80,48 @@ private:
  [[nodiscard]] static std::uint64_t NextIdentity();
  const std::uint64_t meaning_identity_ = NextIdentity();
 };
+// Detached meaning for a reviewed frame. The importer releases the source read
+// once its scene and independently owned pixel baseline have been installed.
+struct VisualTrainingSource final {
+ VisualDocumentFacts document{};
+ backend::media::live::LiveFrameId frame{};
+ std::uint64_t model{},hold{}, policy_revision{}, settings_version{}, edit_revision{};
+ backend::media::live::LiveSpatialBinding capture{};
+ std::optional<backend::media::live::LiveSampleIdentity> original{};
+ MMLTK_MAX_PATH_BYTES std::string artifact{}, destination{}, bin{};
+ backend::media::live::LiveSaveSize size{};
+ VisualExtent target{};
+ backend::imaging::resample::ImageResizeMode resize{};
+ MMLTK_MAX_BYTES(512) std::string save_error{};
+ backend::data::catalog::ClassReferenceDomain class_domain{};
+};
+MMLTK_REFLECT_FIELDS(VisualTrainingSource)
+struct VisualTrainingMeaning final {
+ VisualTrainingSource source;
+ std::vector<backend::media::live::LiveTrainingCandidateFacts> candidates;
+ backend::media::live::LiveDetectionPolicy policy;
+ float inherited_confidence{};
+ std::optional<common::io::Sha256Digest> artifact_digest,descriptor_digest,companion_digest;
+ std::optional<VisualExtent> bin_extent;
+ std::optional<backend::imaging::resample::ImageResizeMode> bin_resize;
+ std::optional<common::io::FileSnapshot> bin_identity;
+};
+struct VisualTrainingDocument final {
+ contracts::AnnotationSceneContent scene;
+ std::vector<backend::media::live::LiveCandidateOrigin> origins;
+ VisualTrainingMeaning meaning;
+};
 struct VisualDocumentRead final {
  mmltk::frameworks::gpu::BorrowedImageProductReadView pixels{};
  std::shared_ptr<const VisualDocument> document{};
  // Source-owned reflected image meaning retained with the exact borrowed
  // product. Receiver products carry it without consulting mutable UI state.
  std::shared_ptr<const mmltk::frameworks::serialization::wire::Value> image_metadata{};
+ std::function<VisualTrainingDocument(std::uint64_t)> refine{};
  [[nodiscard]] bool valid() const noexcept { return pixels.valid() && document != nullptr; }
 };
+[[nodiscard]] std::vector<contracts::AnnotationMaskRun> split_selection_rows(std::span<const backend::data::RLEPair>,std::uint32_t width,std::uint32_t height,
+ std::size_t maximum=contracts::kAnnotationMaskRunCapacity);
 using ExactVisualDocumentBorrower = std::function<VisualDocumentRead(const VisualFrame&)>;
 [[nodiscard]] contracts::AnnotationSceneContent materialize_visual_document(const VisualDocument&, VisualExtent, VisualRegion, VisualExtent target = {}, VisualDocument::MaskScratch* = nullptr);
 [[nodiscard]] std::shared_ptr<const VisualDocument> scale_visual_document(const std::shared_ptr<const VisualDocument>&, VisualExtent source_extent, VisualExtent target_extent);

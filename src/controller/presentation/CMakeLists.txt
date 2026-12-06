@@ -16,6 +16,8 @@ mmltk_register_ordinary_sources(
     visual_document.cpp)
 target_link_libraries(mmltk_controller_visual_contract
     PUBLIC
+        mmltk::common::io
+        mmltk::backend::media::declarations
         mmltk::backend::imaging::primitives
         mmltk::controller::application_boundary
         mmltk::controller::contracts

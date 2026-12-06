@@ -693,6 +693,18 @@ TEST_CASE("Directory sample publication preserves old and new compiler prefixes 
    CHECK(e.last==5);
   }
   CHECK(nlohmann::json::parse(std::ifstream(path/"categories.json"))["splits"]["train"]["total"]==5);
+  CHECK(writer.ConfirmPublication(4,5));
+  CHECK_FALSE(writer.ConfirmPublication(4,4));
+  SECTION("a replacement root cannot confirm even with identical contents") {
+   fs::rename(path,temp.path()/"original-root");
+   fs::copy(temp.path()/"original-root",path,fs::copy_options::recursive);
+   CHECK_FALSE(writer.ConfirmPublication(4,5));
+  }
+  SECTION("a replacement metadata inode cannot confirm") {
+   fs::copy_file(path/"categories.json",path/"copy.json");
+   fs::rename(path/"copy.json",path/"categories.json");
+   CHECK_FALSE(writer.ConfirmPublication(4,5));
+  }
  }
  CHECK(writer.published()==3);
 }

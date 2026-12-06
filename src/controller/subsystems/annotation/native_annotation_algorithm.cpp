@@ -82,6 +82,7 @@ private:
  struct Allocation final {
   std::uint64_t owner = 0U, identity = 0U, semantic = 0U, epoch = 0U;
   std::uint32_t width = 0U, height = 0U;
+  std::uint64_t assist_revision{};
   std::optional<std::uint16_t> selected{};
   std::vector<domain::AnnotationObject> objects{};
   std::vector<Footprint> footprints{};
@@ -183,6 +184,9 @@ private:
  }
  void Render(const AnnotationRenderState& description, const mmltk::frameworks::gpu::ImagePlaneView source, const mmltk::frameworks::gpu::ImagePlaneView clean,
   const mmltk::frameworks::gpu::ImagePlaneView semantic, const std::uintptr_t stream_value) const override {
+  // The execution owner retains its model on terminal stream failure. Keep
+  // the physical preview source there until this render settles as well.
+  retained_preview_ = description.assist_preview;
   auto stream = reinterpret_cast<cudaStream_t>(stream_value);
   auto allocation = std::ranges::find(allocations_, clean.allocation.owner, &Allocation::owner);
   if (allocation == allocations_.end()) {
@@ -236,15 +240,22 @@ private:
     if (current) damage(bounds);
    }
   }
-  if (initialize) clip = {0, 0, static_cast<int>(clean.descriptor.width), static_cast<int>(clean.descriptor.height)};
+  const bool preview_changed=retained.assist_revision!=description.assist_revision;
+  retained.assist_revision=description.assist_revision;
+  if (initialize || preview_changed) clip = {0, 0, static_cast<int>(clean.descriptor.width), static_cast<int>(clean.descriptor.height)};
   clip.x1 = std::max(0, clip.x1);
   clip.y1 = std::max(0, clip.y1);
   clip.x2 = std::min(static_cast<int>(clean.descriptor.width), clip.x2);
   clip.y2 = std::min(static_cast<int>(clean.descriptor.height), clip.y2);
   damage_ = {clip.x1, clip.y1, clip.x2, clip.y2};
-  full_damage_ = initialize;
+  full_damage_ = initialize || preview_changed;
   if (clip.x1 >= clip.x2 || clip.y1 >= clip.y2) return;
-  if (cudaMemset2DAsync(reinterpret_cast<void*>(semantic.data + clip.y1 * semantic.descriptor.pitch_bytes + clip.x1 * 4U), semantic.descriptor.pitch_bytes, 0,
+  if(description.assist_preview) {
+   const auto heatmap=description.assist_preview->Borrow();
+   const auto plane=heatmap.plane();
+   mmltk::frameworks::gpu::ensure_cuda_ok(cudaMemcpy2DAsync(reinterpret_cast<void*>(semantic.data+clip.y1*semantic.descriptor.pitch_bytes+clip.x1*4U),semantic.descriptor.pitch_bytes,
+    reinterpret_cast<const void*>(plane.data+clip.y1*plane.descriptor.pitch_bytes+clip.x1*4U),plane.descriptor.pitch_bytes,(clip.x2-clip.x1)*4U,clip.y2-clip.y1,cudaMemcpyDeviceToDevice,stream),"render Annotation assist");
+  } else if (cudaMemset2DAsync(reinterpret_cast<void*>(semantic.data + clip.y1 * semantic.descriptor.pitch_bytes + clip.x1 * 4U), semantic.descriptor.pitch_bytes, 0,
        static_cast<std::size_t>(clip.x2 - clip.x1) * 4U, static_cast<std::size_t>(clip.y2 - clip.y1), stream) != cudaSuccess)
    throw std::runtime_error("Annotation semantic damage preparation failed");
   const auto& scene = *description.scene;
@@ -289,19 +300,7 @@ private:
      };
      if (object.shape == domain::AnnotationShape::Point) point(description.DrawingPoint(index));
      if (object.shape == domain::AnnotationShape::Spline && !object.spline_knots.empty()) {
-      point(description.DrawingKnot(index, 0U).point);
-      const auto segments = object.spline_knots.size() - (object.spline_closed ? 0U : 1U);
-      for (std::size_t segment = 0; segment < segments; ++segment) {
-       const auto a = description.DrawingKnot(index, segment);
-       const auto b = description.DrawingKnot(index, (segment + 1) % object.spline_knots.size());
-       const auto c1 = a.out.enabled ? a.out.point : a.point;
-       const auto c2 = b.in.enabled ? b.in.point : b.point;
-       for (unsigned sample = 1; sample <= 16; ++sample) {
-        const float t = static_cast<float>(sample) / 16, u = 1 - t;
-        point(
-         {u * u * u * a.point.x + 3 * u * u * t * c1.x + 3 * u * t * t * c2.x + t * t * t * b.point.x, u * u * u * a.point.y + 3 * u * u * t * c1.y + 3 * u * t * t * c2.y + t * t * t * b.point.y});
-       }
-      }
+      visit_annotation_spline(object.spline_knots.size(),object.spline_closed,[&](auto k){return description.DrawingKnot(index,k);},point);
      }
      if (object.shape == domain::AnnotationShape::Skeleton) {
       for (std::size_t node = 0; node < object.skeleton_nodes.size(); ++node)
@@ -500,6 +499,7 @@ private:
  mutable std::array<raster::RgbColor, domain::kAnnotationCategoryCapacity> palette_{};
  mutable std::vector<Geometry> geometry_;
  mutable std::vector<std::uint32_t> uploaded_words_;
+ mutable std::shared_ptr<const frameworks::gpu::ImageBuffer> retained_preview_;
  mutable mmltk::frameworks::gpu::CudaHighWaterAllocation<void*> mask_device_;
  mutable std::unique_ptr<mmltk::frameworks::gpu::PinnedHostBuffer> mask_host_;
  mutable std::size_t mask_capacity_ = 0U;

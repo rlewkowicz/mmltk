@@ -28,7 +28,17 @@ pub enum Shortcut {
 }
 
 #[derive(Debug, Clone)]
+pub enum ReviewAction {
+    Refine(crate::generated::AnnotationRefineRequest),
+    Assist(crate::generated::AnnotationAssistRequest),
+    Inspect(crate::generated::AnnotationCandidateRequest),
+    Save(crate::generated::AnnotationReviewTarget),
+    Confirm(crate::generated::AnnotationTrainingSave),
+}
+
+#[derive(Debug, Clone)]
 pub enum Message {
+    Review(ReviewAction),
     Shortcut(Shortcut),
     ShortcutResolved {
         shortcut: Shortcut,
@@ -50,6 +60,7 @@ pub enum Message {
 
 #[derive(Debug, Clone)]
 pub enum Outcome {
+    Review(ReviewAction),
     ShortcutRequested(Shortcut),
     OpenRequested,
     SaveRequested,
@@ -138,6 +149,7 @@ impl Component {
                 self.canvas.cancel(application);
                 return Ok(None);
             }
+            Message::Review(action) => Outcome::Review(action),
             Message::OpenRequested => Outcome::OpenRequested,
             Message::SaveRequested => Outcome::SaveRequested,
             Message::LoadRequested => Outcome::LoadRequested,

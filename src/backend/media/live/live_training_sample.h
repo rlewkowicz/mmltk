@@ -31,7 +31,7 @@ public:
   const LiveAnalysisRegion& region;
   const LiveDecision& decision;
   const std::array<float,4>& proposal;
-  const data::catalog::ClassCatalog& catalog;
+  [[nodiscard]] const data::catalog::ClassCatalog& RequireLabel() const;
 
   [[nodiscard]] LiveCandidateOrigin origin() const;
   [[nodiscard]] LiveTrainingCandidateFacts facts() const;

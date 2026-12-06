@@ -169,6 +169,11 @@ TEST_CASE("compact Apply and training preserve the displayed layer's linear supp
  REQUIRE(prepared.masks.size() == 1);
  REQUIRE(prepared.masks.front().has_value());
  CHECK(same_runs(*prepared.masks.front(), compact.runs));
+ const auto detached=training.PrepareMasks(f.source,geometry,masks,custody,compact.runs.size());
+ REQUIRE(detached.size()==1);
+ REQUIRE(detached.front());
+ CHECK(same_runs(*detached.front(),compact.runs));
+ if(!compact.runs.empty()) CHECK_THROWS_AS(training.PrepareMasks(f.source,geometry,masks,custody,compact.runs.size()-1),std::length_error);
 
  compact.runs = previous;
  std::stop_source cancel;

@@ -221,6 +221,7 @@ struct LiveSnapshot final : LiveFrameCompleted {
  backend::media::live::LiveCollectionState collection{};
  LiveHoldPhase hold = LiveHoldPhase::Following;
  std::optional<VisualFrame> held_frame;
+ std::uint64_t held_selection{};
  std::optional<LiveCatalogFact> held_catalog;
  backend::media::live::LiveViewRequest view{};
  MMLTK_MAX_BYTES(kVisualFailureByteCapacity) std::string view_failure;

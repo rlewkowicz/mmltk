@@ -142,6 +142,7 @@ void write_sample(Job& job,Lane& lane,std::size_t worker) {
   std::vector<LiveTrainingSample::Candidate> positives;
   auto candidates = json::array();
   sample.VisitCandidates([&](LiveTrainingSample::Candidate candidate) {
+   (void)candidate.RequireLabel();
    candidates.push_back(record(candidate.facts()));
    if (!candidate.needs_projection()) return;
    charge(candidate.joint_slots() * 192);
@@ -170,7 +171,7 @@ void write_sample(Job& job,Lane& lane,std::size_t worker) {
    const auto object = candidate.Project(geometry,runs);
    if (!object) continue;
    const auto& shape = object->shape;
-   data::directory::Instance instance{.name=candidate.catalog.names()[candidate.decision.class_reference],.box=shape.box,.area=shape.area,.mask=runs};
+   data::directory::Instance instance{.name=segment.catalog.catalog->names()[candidate.decision.class_reference],.box=shape.box,.area=shape.area,.mask=runs};
    if (!shape.joints.empty()) instance.joints = shape.joints;
    labels.push_back(data::directory::object(instance));
    auto origin = record(object->origin.index);

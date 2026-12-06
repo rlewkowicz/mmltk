@@ -25,6 +25,24 @@ pub(crate) fn bootstrapped() -> ApplicationModel {
     model
 }
 
+pub(crate) fn annotation_candidate(epoch: u64, meaning: u64, index: u32) -> crate::generated::AnnotationCandidateResult {
+    use crate::generated::{AnnotationCandidateRequest, AnnotationCandidateResult, LiveDecision, LiveTrainingCandidateFacts};
+    AnnotationCandidateResult {
+        request: AnnotationCandidateRequest { epoch, meaning, index },
+        candidate: LiveTrainingCandidateFacts {
+            decision: LiveDecision {
+                region: 0, candidate: index, classreference: 1,
+                raw: 0.25, evidence: 0.0, adjusted: 0.25, threshold: 0.5,
+                allowed: true, background: false, overlap: false,
+                display: false, training: false, collect: false, evidenceavailable: false,
+            },
+            regionxywh: [0, 0, 16, 8],
+            proposalxyxy: [Some(1.0), Some(1.0), Some(3.0), Some(3.0)],
+            visiblexyxy: [Some(1.0), Some(1.0), Some(3.0), Some(3.0)],
+        },
+    }
+}
+
 pub(crate) fn bootstrap_snapshots() -> Vec<crate::generated::ApplicationSnapshot> {
     crate::generated::application_snapshot_defaults()
         .expect("generated application defaults")

@@ -92,17 +92,18 @@ struct TrainingSampleImage::Impl final : std::enable_shared_from_this<Impl> {
  }
  void Open() {
   if (!stream) stream.emplace(context);
-  if (!pinned) pinned=NewPinned();
  }
 };
+std::size_t TrainingSampleImage::MaskWorkspaceBytes(const data::SampleGeometry& g) {
+ return 2*detail::CompactMaskRead(sample_canvas(g)).bytes()+2*65536U;
+}
 std::size_t TrainingSampleImage::WorkspaceBytes(const data::SampleGeometry& g) {
  const auto pixels=std::size_t(g.target.width)*g.target.height;
  common::io::validate_png_extent(g.target.width,g.target.height,3,0,"training sample");
  const auto rgb=pixels*3;
- const auto words=detail::CompactMaskRead(sample_canvas(g)).bytes();
  // The same geometry can gain masks later. Reserve both device and pinned
  // high-water buffers at their possible size, plus page rounding.
- auto bytes=2*(rgb+words)+6*65536U;
+ auto bytes=2*rgb+MaskWorkspaceBytes(g)+4*65536U;
  if(shrink_only(g)) {
   bytes+=std::size_t(g.source.width)*g.source.height*3;
   bytes+=resample::GpuPerceptualDownscaler::WorkspaceBytes(g.content.resized_width,g.content.resized_height);
@@ -121,6 +122,12 @@ TrainingSampleImage::~TrainingSampleImage() {
  } catch (...) {s.Seal();}
 }
 TrainingSampleImage::Read TrainingSampleImage::Prepare(AssistImage image,const data::SampleGeometry& geometry,std::span<const AssistInstance> masks,AssistLease custody) {
+ return Prepare(std::move(image),geometry,masks,std::move(custody),true,maximum_mask_runs);
+}
+TrainingSampleImage::Masks TrainingSampleImage::PrepareMasks(AssistImage image,const data::SampleGeometry& geometry,std::span<const AssistInstance> masks,AssistLease custody,std::size_t maximum_runs) {
+ return Prepare(std::move(image),geometry,masks,std::move(custody),false,std::min(maximum_mask_runs,maximum_runs)).masks;
+}
+TrainingSampleImage::Read TrainingSampleImage::Prepare(AssistImage image,const data::SampleGeometry& geometry,std::span<const AssistInstance> masks,AssistLease custody,bool rgb,std::size_t maximum_runs) {
  auto& s=*impl_;
  std::optional<common::system::ScopedExecutionPolicy> placement;
  if(s.policy) placement.emplace(*s.policy);
@@ -141,11 +148,15 @@ TrainingSampleImage::Read TrainingSampleImage::Prepare(AssistImage image,const d
  const auto canvas=sample_canvas(geometry);
  const detail::CompactMaskRead compact(canvas);
  const auto native=reinterpret_cast<cudaStream_t>(s.stream->native_handle());
- s.target.Reserve(bytes);
- s.pinned->ensure_bytes(bytes);
- Read result{{static_cast<const std::uint8_t*>(s.pinned->data()),bytes},{}};
+ Read result;
+ if(rgb) {
+  s.target.Reserve(bytes);
+  if(!s.pinned) s.pinned=s.NewPinned();
+  s.pinned->ensure_bytes(bytes);
+  result.rgb={static_cast<const std::uint8_t*>(s.pinned->data()),bytes};
+ }
  result.masks.reserve(masks.size());
- const bool shrink=shrink_only(geometry);
+ const bool shrink=rgb && shrink_only(geometry);
  if(shrink) {
   if (!s.scale) s.scale.emplace(s.context,s.retirement);
   s.converted.Reserve(std::size_t(from.width)*from.height*3);
@@ -161,8 +172,8 @@ TrainingSampleImage::Read TrainingSampleImage::Prepare(AssistImage image,const d
    if (g.resized_width!=t.width || g.resized_height!=t.height) ensure_cuda_ok(cudaMemsetAsync(s.target.bytes,0,bytes,native),"clear training letterbox");
    s.scale->downscale({s.converted.bytes,{from.width,from.height,std::size_t(from.width)*3,0,s.converted.size}},
     {s.target.bytes+offset,{g.resized_width,g.resized_height,pitch,0,bytes-offset}},native,impl_,impl_);
-  } else ensure_cuda_ok(detail::pack_training_rgb(plane,canvas,s.target.bytes,native),"prepare clean training RGB");
-  ensure_cuda_ok(cudaMemcpyAsync(s.pinned->data(),s.target.bytes,bytes,cudaMemcpyDeviceToHost,native),"download clean training RGB");
+  } else if(rgb) ensure_cuda_ok(detail::pack_training_rgb(plane,canvas,s.target.bytes,native),"prepare clean training RGB");
+  if(rgb) ensure_cuda_ok(cudaMemcpyAsync(s.pinned->data(),s.target.bytes,bytes,cudaMemcpyDeviceToHost,native),"download clean training RGB");
   std::size_t total_runs{};
   for (const auto& instance:masks) {
    auto& runs=result.masks.emplace_back();
@@ -172,7 +183,7 @@ TrainingSampleImage::Read TrainingSampleImage::Prepare(AssistImage image,const d
    s.words.Reserve(compact.bytes());
    if (!s.compact) s.compact=s.NewPinned();
    s.compact->ensure_bytes(compact.bytes());
-   const auto remaining=std::min<std::size_t>(UINT16_MAX,maximum_mask_runs-total_runs);
+   const auto remaining=std::min<std::size_t>(UINT16_MAX,maximum_runs-total_runs);
    runs=compact.Read(mask,from.width,from.height,native,[&] { s.stream->Synchronize(); },s.words.bytes,s.compact->data(),remaining,"Training");
    total_runs+=runs->size();
   }

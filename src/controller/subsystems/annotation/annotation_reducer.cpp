@@ -335,7 +335,7 @@ void mark_edited(DocumentState& state) {
   } else if constexpr (std::same_as<Mutation, JournalEntry::Object> || std::same_as<Mutation, JournalEntry::Category>) {
    return mutation.before_present != mutation.after_present || mutation.before != mutation.after;
   } else if constexpr (std::same_as<Mutation, JournalEntry::Objects>) {
-   return mutation.before != mutation.after;
+   return mutation.before != mutation.after || mutation.before_identities != mutation.after_identities;
   } else {
    return mutation.before_index != mutation.after_index || mutation.before_ready != mutation.after_ready;
   }
@@ -362,7 +362,9 @@ void identify_mutation(DocumentState& state, JournalEntry& entry) {
   if (object->before_present) object->before_identity = state.identities.at(object->index);
   if (!object->after_present) return;
   if (!object->before_present) {
+   const auto candidate=object->after_identity.candidate;
    object->after_identity = make_identity(state, object->after, object->after_identity.object);
+   object->after_identity.candidate=candidate;
    return;
   }
   object->after_identity = object->before_identity;
@@ -391,6 +393,7 @@ void identify_mutation(DocumentState& state, JournalEntry& entry) {
   while (elements.size() < count) elements.push_back(allocate_identity(state));
  } else if (auto* objects = std::get_if<JournalEntry::Objects>(&entry.mutation)) {
   objects->before_identities = state.identities;
+  if (!objects->after_identities.empty()) return;
   objects->after_identities.reserve(objects->after.size());
   for (const auto& next_object : objects->after) objects->after_identities.push_back(make_identity(state, next_object));
  }
@@ -402,10 +405,10 @@ void identify_mutation(DocumentState& state, JournalEntry& entry) {
  if (!entry_changes(entry)) return DocumentOutcome::Applied;
  if (!next_revision_available(state)) return refused(state);
  identify_mutation(state, entry);
- if (state.undo.size() == kHistoryCapacity) state.undo.pop_front();
  std::vector<domain::AnnotationColor> palette;
  auto prepared = prepare_application(state, JournalView{entry, false, entry.before}, palette);
  state.undo.push_back(std::move(entry));
+ if (state.undo.size()>kHistoryCapacity) state.undo.pop_front();
  apply_forward(state, JournalView{state.undo.back(), false, state.ui.editor}, prepared, palette);
  state.redo.clear();
  mark_edited(state);
@@ -949,7 +952,9 @@ void update_drag_preview(DocumentState& state, const domain::AnnotationPoint poi
    after.selected_object = static_cast<std::uint16_t>(scene.objects.size());
    after.selected_spline_segment.reset();
    after.selected_skeleton_joint.reset();
-   return commit(state, object_entry(before, after, static_cast<std::uint16_t>(scene.objects.size()), false, {}, true, object));
+   auto entry=object_entry(before, after, static_cast<std::uint16_t>(scene.objects.size()), false, {}, true, object);
+   std::get<JournalEntry::Object>(entry.mutation).after_identity.candidate=state.identities[*before.selected_object].candidate;
+   return commit(state,std::move(entry));
   }
   case domain::AnnotationSidebarCommand::RedrawBox:
    if (!selected_shape(scene, before.selected_object, domain::AnnotationShape::Box) || before.tool == domain::AnnotationTool::Box) return refused(state);
@@ -1016,17 +1021,20 @@ void update_drag_preview(DocumentState& state, const domain::AnnotationPoint poi
 [[nodiscard]] DocumentOutcome reduce_undo(DocumentState& state) { return apply_journal(state, JournalDirection::Undo); }
 [[nodiscard]] DocumentOutcome reduce_redo(DocumentState& state) { return apply_journal(state, JournalDirection::Redo); }
 class AnnotationDocument::Impl final {
+ friend class AnnotationDocument;
 public:
- [[nodiscard]] DocumentResult Open(domain::AnnotationSceneContent content) {
+ [[nodiscard]] DocumentResult Open(domain::AnnotationSceneContent content,std::span<const backend::media::live::LiveCandidateOrigin> origins) {
+  if (!origins.empty() && origins.size()!=content.objects.size()) return Result(DocumentOutcome::Rejected,"source associations");
   if (!content.valid()) return Result(DocumentOutcome::Rejected, "open");
   try {
    const mmltk::backend::data::catalog::ClassCatalog catalog(mmltk::backend::data::catalog::OrderedClassCatalog{content.categories});
   } catch (...) { return Result(DocumentOutcome::Rejected, "open"); }
   for (auto& object : content.objects)
-   if (object.shape == domain::AnnotationShape::Mask) normalize_mask(object);
+   if (origins.empty() && object.shape == domain::AnnotationShape::Mask) normalize_mask(object);
   if (content.palette.empty()) content.palette = mmltk::controller::annotation_class_palette(content.categories.size());
   const auto outcome = reduce_open(state_, std::move(content));
   if (outcome == DocumentOutcome::Applied) {
+   for (std::size_t i=0;i<origins.size();++i) state_.identities[i].candidate=origins[i];
    capabilities_revision_ = 0U;
    // Open restarts scene revisions from the document revision, so a
    // replacement source may reuse the prior scene revision.
@@ -1089,6 +1097,24 @@ public:
     return reduce_object(state_, value.object);
    else if constexpr (std::same_as<Edit, mmltk::controller::AnnotationCategoryEdit>)
     return reduce_category(state_, value.category);
+   else if constexpr (std::same_as<Edit,AnnotationMoveObjectEdit>) {
+    const auto from=std::ranges::find(state_.identities,value.object,&domain::AnnotationObjectIdentity::object)-state_.identities.begin();
+    const auto to=std::size_t(value.destination);
+    if(std::size_t(from)>=state_.identities.size() || to>=state_.identities.size()) return refused(state_);
+    JournalEntry::Objects changed{.before=state_.ui.scene.objects,.after=state_.ui.scene.objects,.before_identities=state_.identities,.after_identities=state_.identities};
+    const auto move=[&](auto& items){
+     auto begin=items.begin();
+     if(std::size_t(from)<to) std::rotate(begin+from,begin+from+1,begin+to+1);
+     if(std::size_t(from)>to) std::rotate(begin+to,begin+from,begin+from+1);
+    };
+    auto after=state_.ui.editor;
+    move(changed.after);move(changed.after_identities);
+    if(after.selected_object) {
+     const auto selected=state_.identities[*after.selected_object].object;
+     after.selected_object=static_cast<std::uint16_t>(std::ranges::find(changed.after_identities,selected,&domain::AnnotationObjectIdentity::object)-changed.after_identities.begin());
+    }
+    return commit(state_,journal_entry(state_.ui.editor,after,std::move(changed)));
+   }
    else if constexpr (std::same_as<Edit, mmltk::controller::AnnotationClassEdit>) {
     if (value.category >= state_.ui.scene.categories.size()) return refused(state_);
     return change_editor_facts(state_, [&value](auto& editor) { editor.selected_category = value.category; });
@@ -1328,7 +1354,9 @@ private:
   domain::AnnotationSceneContent scene;
   std::vector<domain::AnnotationObjectIdentity> identities;
  };
- std::array<std::shared_ptr<RenderBacking>, 4U> render_storage_{};
+ // The writer can retain one immutable committed revision while the three
+ // render descriptions and the current input revision progress independently.
+ std::array<std::shared_ptr<RenderBacking>, 5U> render_storage_{};
  std::shared_ptr<const RenderBacking> render_scene_;
  std::uint64_t render_document_revision_ = 0U;
  std::uint64_t next_save_generation_ = 1U;
@@ -1336,7 +1364,46 @@ private:
 };
 AnnotationDocument::AnnotationDocument() : impl_(std::make_unique<Impl>()) {}
 AnnotationDocument::~AnnotationDocument() = default;
-DocumentResult AnnotationDocument::Open(domain::AnnotationSceneContent content) { return impl_->Open(std::move(content)); }
+DocumentResult AnnotationDocument::Open(domain::AnnotationSceneContent content,std::span<const backend::media::live::LiveCandidateOrigin> origins) { return impl_->Open(std::move(content),origins); }
+std::unique_ptr<AnnotationDocument> AnnotationDocument::PrepareOpen(domain::AnnotationSceneContent content,std::span<const backend::media::live::LiveCandidateOrigin> origins) const {
+ auto replacement=std::make_unique<AnnotationDocument>();
+ replacement->impl_->state_.ui.document_revision=ui().document_revision;
+ replacement->impl_->next_save_generation_=impl_->next_save_generation_;
+ const auto result=replacement->Open(std::move(content),origins);
+ if(result.outcome!=DocumentOutcome::Applied) throw contracts::InvalidIntentError(result.detail);
+ return replacement;
+}
+void AnnotationDocument::Install(AnnotationDocument& prepared) noexcept {impl_.swap(prepared.impl_);}
+std::span<const contracts::AnnotationObjectIdentity> AnnotationDocument::identities() const {return impl_->state_.identities;}
+DocumentResult AnnotationDocument::ApplyMask(AnnotationMaskApplication mode,std::uint64_t identity,std::vector<domain::AnnotationMaskRun> rows) {
+ auto& state=impl_->state_;
+ const auto before=state.ui.editor;
+ auto after=before;
+ const bool create=mode==AnnotationMaskApplication::Create;
+ if (state.pointer.interaction_id || !state.ui.scene.frame_ready || !before.selected_category ||
+     (before.selected_object ? identities()[*before.selected_object].object : 0)!=identity ||
+     (!create && !before.selected_object) || (create && rows.empty()))
+  return {DocumentOutcome::Rejected,"Mask application requires the original idle selection and trainable support"};
+ const auto index=create ? state.ui.scene.objects.size() : std::size_t(*before.selected_object);
+ if(create && index>=domain::kAnnotationObjectCapacity) return {DocumentOutcome::Capacity,"Annotation object capacity exceeded"};
+ const domain::AnnotationObject original=create ? domain::AnnotationObject{} : state.ui.scene.objects[index];
+ auto object=original;
+ if(create) {
+  after.selected_spline_segment.reset();
+  after.selected_skeleton_joint.reset();
+  object.category=*before.selected_category;
+  object.name=domain::AnnotationText::From("object "+std::to_string(index+1));
+ }
+ try {
+  apply_selection_rows(object,std::move(rows),mode,{state.ui.scene.frame_width,state.ui.scene.frame_height});
+  if (create || object.shape==domain::AnnotationShape::Box) object.shape=domain::AnnotationShape::Mask;
+  after.selected_object=static_cast<std::uint16_t>(index);
+  const auto changed=state.ui.scene_revision;
+  auto result=impl_->Result(commit(state,object_entry(before,after,*after.selected_object,!create,original,true,std::move(object))),"apply mask");
+  result.render_changed=changed!=state.ui.scene_revision;
+  return result;
+ } catch(const std::length_error& error) {return {DocumentOutcome::Capacity,error.what()};}
+}
 DocumentResult AnnotationDocument::Pointer(const mmltk::controller::AnnotationPointer& pointer) { return impl_->Pointer(pointer); }
 bool AnnotationDocument::ResolveTarget(mmltk::controller::AnnotationPointer& pointer) const noexcept { return impl_->ResolveTarget(pointer); }
 bool AnnotationDocument::PeerClosed() noexcept { return impl_->PeerClosed(); }

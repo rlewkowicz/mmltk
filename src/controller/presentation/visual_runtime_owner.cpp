@@ -51,8 +51,8 @@ VisualRuntimeOwner::~VisualRuntimeOwner() {
   retained_.emplace<std::monostate>();
  }
 }
-bool VisualRuntimeOwner::SubmitDiscrete(Work work, Notification cancellation, const bool reconstruct, std::optional<int> requested_device) {
- if (!work) throw std::invalid_argument("visual discrete work is empty");
+bool VisualRuntimeOwner::SubmitDiscrete(Work work, Notification cancellation, const bool reconstruct, std::optional<int> requested_device, StagedRefusal refused) {
+ if (!work || (refused && !reconstruct)) throw std::invalid_argument("invalid visual discrete work or staged refusal");
  {
   std::scoped_lock lock(mutex_);
   const std::size_t required = 1U + static_cast<std::size_t>(latest_.has_value());
@@ -63,6 +63,7 @@ bool VisualRuntimeOwner::SubmitDiscrete(Work work, Notification cancellation, co
    .cancellation = std::move(cancellation),
    .dispatched = {},
    .stop = std::stop_source{},
+   .refused = std::move(refused),
    .discrete = true,
    .reconstruct = reconstruct,
    .requested_device = requested_device,
@@ -597,8 +598,12 @@ void VisualRuntimeOwner::Run(const std::stop_token worker_stop) {
   const bool device_switch = ordered_work->requested_device && runtime_ && runtime_->device() != *ordered_work->requested_device;
   if (ordered_work->reconstruct || device_switch) {
    StagedReplacement replacement(*this);
+   const bool independent = static_cast<bool>(ordered_work->refused);
    try {
-    if (device_switch) retired_devices_.reserve(retired_devices_.size() + 1);
+    // The editing receiver can keep the previous displayed image and one
+    // independently captured writer revision. Refuse a third pinned receiver.
+    if (independent && retired_devices_.size() >= 2) throw std::length_error("Previous editable images are still in use");
+    if (device_switch || independent) retired_devices_.reserve(retired_devices_.size() + 1);
     if (auto* runtime = RuntimeForWork(worker_stop, operation_stop, ordered_work->requested_device); runtime && !worker_stop.stop_requested() && !operation_stop.stop_requested())
      notification = ordered_work->run(*runtime, operation_stop);
     bool completed;
@@ -611,8 +616,8 @@ void VisualRuntimeOwner::Run(const std::stop_token worker_stop) {
     const bool promote = completed && replacement_ && (device_switch || replacement_->OutputFacts().revision != 0U);
     if (!completed && (!device_switch || !notification)) notification = std::move(ordered_work->cancellation);
     Observe(ActivityStage::StagedCompletionLatched, completed ? 1U : 0U);
-    if (auto failure = replacement.Finish(promote, device_switch)) {
-     if (promote && device_switch)
+    if (auto failure = replacement.Finish(promote, device_switch || (independent && promote), independent && !promote)) {
+     if (promote && (device_switch || independent))
       Failed(failure);
      else
       ReportFailure(failure);
@@ -620,7 +625,9 @@ void VisualRuntimeOwner::Run(const std::stop_token worker_stop) {
     }
    } catch (...) {
     auto failure = std::current_exception();
-    if (auto custody = Runtime::UnsafeConstruction(failure)) {
+    notification={};
+    auto custody = Runtime::UnsafeConstruction(failure);
+    if (custody) {
      failure = custody->failure();
      if (device_switch && custody->deferred()) custody->SetRetirementSink(retirement_sink_);
      std::scoped_lock lock(mutex_);
@@ -631,9 +638,13 @@ void VisualRuntimeOwner::Run(const std::stop_token worker_stop) {
       retained_.emplace<Runtime::UnsafeCustody>(std::move(*custody));
      }
     }
-    failure = combine_image_failures(failure, replacement.Finish(false, device_switch));
-    ReportFailure(failure);
-    return;
+    const auto retirement = replacement.Finish(false, device_switch, independent);
+    if (independent && !custody && !retirement && !mmltk::frameworks::gpu::is_image_execution_failure(failure))
+     notification = ordered_work->refused(failure);
+    if (!notification) {
+     ReportFailure(combine_image_failures(failure,retirement));
+     return;
+    }
    }
   } else {
    if (auto* runtime = RuntimeForWork(worker_stop, operation_stop, ordered_work->requested_device); runtime && !worker_stop.stop_requested() && !operation_stop.stop_requested())
@@ -721,10 +732,10 @@ void VisualRuntimeOwner::RestorePolicy() {
   execution_policy_.reset();
  }
 }
-std::exception_ptr VisualRuntimeOwner::RetireOwned(std::unique_ptr<Runtime> retired, bool device_switch) noexcept {
+std::exception_ptr VisualRuntimeOwner::RetireOwned(std::unique_ptr<Runtime> retired, bool device_switch, bool preserve_workspace) noexcept {
  Observe(ActivityStage::RetirementStarted);
  std::function<void()> workspace_ready;
- {
+ if (!preserve_workspace) {
   std::scoped_lock lock(mutex_);
   if (workspace_request_) workspace_ready = std::move(workspace_request_->ready);
   workspace_request_.reset();
@@ -834,11 +845,11 @@ VisualRuntimeOwner::StagedReplacement::~StagedReplacement() {
   if (auto failure = Finish(false)) owner->ReportFailure(failure);
  }
 }
-std::exception_ptr VisualRuntimeOwner::StagedReplacement::Finish(bool promote, bool device_switch) noexcept {
+std::exception_ptr VisualRuntimeOwner::StagedReplacement::Finish(bool promote, bool device_switch, bool preserve_workspace) noexcept {
  if (!owner_) return {};
- return std::exchange(owner_, nullptr)->FinishRuntimeReplacement(promote, device_switch);
+ return std::exchange(owner_, nullptr)->FinishRuntimeReplacement(promote, device_switch, preserve_workspace);
 }
-std::exception_ptr VisualRuntimeOwner::FinishRuntimeReplacement(bool promote, bool device_switch) noexcept {
+std::exception_ptr VisualRuntimeOwner::FinishRuntimeReplacement(bool promote, bool device_switch, bool preserve_workspace) noexcept {
  SetOutputRetry(false);
  std::unique_ptr<Runtime> retired;
  {
@@ -851,7 +862,7 @@ std::exception_ptr VisualRuntimeOwner::FinishRuntimeReplacement(bool promote, bo
   }
   replacement_active_ = false;
  }
- return RetireOwned(std::move(retired), device_switch);
+ return RetireOwned(std::move(retired), device_switch, preserve_workspace);
 }
 void VisualRuntimeOwner::RetireRuntime() {
  std::unique_ptr<Runtime> retired;

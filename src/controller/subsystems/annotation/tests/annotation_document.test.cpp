@@ -1,5 +1,6 @@
 #include "src/controller/presentation/annotation_palette.h"
 #include <catch2/catch_test_macros.hpp>
+#include <catch2/generators/catch_generators.hpp>
 #include <catch2/matchers/catch_matchers.hpp>
 #include <array>
 #include <algorithm>
@@ -2037,5 +2038,137 @@ TEST_CASE("Document materialization bounds empty and sparse mask queries indepen
  CHECK(cropped.objects[0].mask.runs.empty());
  source->mask_bounds[0][0] = -1;
  CHECK_THROWS_AS(materialize_visual_document(*source, {32, 32}, {}), contracts::InvalidIntentError);
+}
+TEST_CASE("Training object identities carry distinct origins through equal shapes and every history direction") {
+ namespace doc=subsystems::annotation;
+ using Applied=doc::DocumentOutcome;
+ doc::AnnotationDocument editor;
+ auto scene=test_scene("live://paired");
+ scene.categories.push_back({"corrected"});
+ scene.objects.assign(2,contracts::AnnotationObject{.box={{1,1},{8,8}}});
+ const std::array<backend::media::live::LiveCandidateOrigin,2> origins{{{{4,7},3,{0,1}},{{4,7},3,{0,2}}}};
+ REQUIRE(editor.Open(scene,origins).outcome==Applied::Applied);
+ const auto first=editor.identities()[0].object,second=editor.identities()[1].object;
+ REQUIRE(first!=second);
+ const auto edit=[&](auto value){REQUIRE(editor.Edit({value}).outcome==Applied::Applied);};
+ edit(AnnotationObjectEdit{1});
+ edit(AnnotationSidebarEdit{contracts::AnnotationSidebarCommand::Duplicate});
+ const auto duplicate=editor.identities()[2];
+ CHECK(duplicate.object!=second);
+ CHECK(duplicate.candidate==origins[1]);
+ edit(AnnotationMoveObjectEdit{duplicate.object,0});
+ CHECK(editor.identities()[0]==duplicate);
+ CHECK(editor.identities()[1].candidate==origins[0]);
+ edit(AnnotationSelectedObjectEdit{1,true});
+ edit(AnnotationSidebarEdit{contracts::AnnotationSidebarCommand::Delete});
+ CHECK(editor.identities()[0].object==first);
+ edit(AnnotationUndoEdit{});
+ CHECK(editor.identities()[0]==duplicate);
+ CHECK(editor.ui().scene.objects[0].category==1);
+ edit(AnnotationRedoEdit{});
+ edit(AnnotationObjectEdit{0});
+ const auto before=editor.ui();
+ CHECK(editor.ApplyMask(AnnotationMaskApplication::Replace,second,{{0,1,1}}).outcome==Applied::Rejected);
+ CHECK(editor.ui()==before);
+ const std::array<backend::data::RLEPair,1> linear{{{62,5}}};
+ auto rows=split_selection_rows(linear,64,64);
+ CHECK(rows==std::vector<contracts::AnnotationMaskRun>{{0,62,63},{1,0,2}});
+ REQUIRE(editor.ApplyMask(AnnotationMaskApplication::Replace,first,rows).outcome==Applied::Applied);
+ CHECK(editor.identities()[0].candidate==origins[0]);
+ edit(AnnotationUndoEdit{});
+ CHECK(editor.ui().scene.objects[0]==scene.objects[0]);
+ edit(AnnotationRedoEdit{});
+ CHECK(editor.ui().scene.objects[0].mask.runs==rows);
+ REQUIRE(editor.ApplyMask(AnnotationMaskApplication::Create,first,rows).outcome==Applied::Applied);
+ CHECK_FALSE(editor.identities().back().candidate);
+ CHECK(editor.identities()[1].candidate==origins[1]);
+}
+TEST_CASE("Assist Add and Subtract edit a named skeleton in one history entry and preserve other objects") {
+ auto scene=test_scene("live://skeleton-selection");
+ scene.objects.push_back({.shape=contracts::AnnotationShape::Skeleton,.box={{1,1},{8,8}},
+  .skeleton_nodes={{"nose",{2,3},backend::data::catalog::KeypointVisibility::Visible}}});
+ scene.objects.push_back({.box={{8,8},{10,10}}});
+ subsystems::annotation::AnnotationDocument editor;
+ open_and_select_first(editor,scene);
+ const auto target=editor.identities()[0].object;
+ const auto apply=[&](AnnotationMaskApplication mode,std::vector<contracts::AnnotationMaskRun> rows) {
+  const auto revision=editor.ui().document_revision;
+  REQUIRE(editor.ApplyMask(mode,target,std::move(rows)).outcome==subsystems::annotation::DocumentOutcome::Applied);
+  CHECK(editor.ui().document_revision==revision+1);
+  CHECK(editor.ui().scene.objects[0].skeleton_nodes==scene.objects[0].skeleton_nodes);
+  CHECK(editor.ui().scene.objects[0].shape==contracts::AnnotationShape::Skeleton);
+  CHECK(editor.ui().scene.objects[1]==scene.objects[1]);
+ };
+ apply(AnnotationMaskApplication::Replace,{{1,2,5}});
+ apply(AnnotationMaskApplication::Add,{{1,4,9},{3,1,1}});
+ const auto added=editor.ui().scene.objects[0];
+ CHECK(added.mask.runs==std::vector<contracts::AnnotationMaskRun>{{1,2,9},{3,1,1}});
+ apply(AnnotationMaskApplication::Subtract,{{1,4,8},{3,0,3}});
+ const auto removed=editor.ui().scene.objects[0];
+ CHECK(removed.mask.runs==std::vector<contracts::AnnotationMaskRun>{{1,2,3},{1,9,9}});
+ REQUIRE(editor.Edit({AnnotationUndoEdit{}}).outcome==subsystems::annotation::DocumentOutcome::Applied);
+ CHECK(editor.ui().scene.objects[0]==added);
+ REQUIRE(editor.Edit({AnnotationRedoEdit{}}).outcome==subsystems::annotation::DocumentOutcome::Applied);
+ CHECK(editor.ui().scene.objects[0]==removed);
+ apply(AnnotationMaskApplication::Replace,{});
+ CHECK(editor.ui().scene.objects[0].mask.present);
+ CHECK(editor.ui().scene.objects[0].box==removed.box);
+}
+TEST_CASE("Assist composes authored contour support and journals the selected subelement across Create") {
+ namespace doc=subsystems::annotation;
+ const bool skeleton=GENERATE(false,true);
+ auto scene=test_scene("live://authored-support");
+ if(skeleton) scene.objects.push_back({.shape=contracts::AnnotationShape::Skeleton,.box={{1,1},{7,7}},.skeleton_nodes={{"joint",{1,1}}}});
+ else scene.objects.push_back({.shape=contracts::AnnotationShape::Spline,.spline_knots={{{1,1}},{{5,1}},{{5,5}},{{1,5}}},.spline_closed=true});
+ const std::array<backend::media::live::LiveCandidateOrigin,1> origin{{{{2,1},3,{0,0}}}};
+ doc::AnnotationDocument editor;
+ REQUIRE(editor.Open(scene,origin).outcome==doc::DocumentOutcome::Applied);
+ const auto edit=[&](auto command){REQUIRE(editor.Edit({command}).outcome==doc::DocumentOutcome::Applied);};
+ edit(AnnotationObjectEdit{0});
+ if(skeleton) edit(AnnotationSkeletonEdit{0});
+ else edit(AnnotationSplineEdit{0});
+ const auto id=editor.identities()[0].object;
+ if(!skeleton) {
+  const auto operation=GENERATE(AnnotationMaskApplication::Add,AnnotationMaskApplication::Subtract);
+  REQUIRE(editor.ApplyMask(operation,id,operation==AnnotationMaskApplication::Add ? std::vector<contracts::AnnotationMaskRun>{{6,1,1}} : std::vector<contracts::AnnotationMaskRun>{{2,3,3}}).outcome==doc::DocumentOutcome::Applied);
+  const auto& derived=editor.ui().scene.objects[0].mask;
+  REQUIRE(derived.present);
+  if(operation==AnnotationMaskApplication::Add) CHECK(derived.runs==std::vector<contracts::AnnotationMaskRun>{{1,1,4},{2,1,4},{3,1,4},{4,1,4},{6,1,1}});
+  else CHECK(derived.runs==std::vector<contracts::AnnotationMaskRun>{{1,1,4},{2,1,2},{2,4,4},{3,1,4},{4,1,4}});
+  edit(AnnotationUndoEdit{});
+  CHECK(editor.ui().scene.objects[0]==scene.objects[0]);
+ }
+ const auto before=editor.ui().editor;
+ REQUIRE(editor.ApplyMask(AnnotationMaskApplication::Create,id,{{3,3,3}}).outcome==doc::DocumentOutcome::Applied);
+ const auto manual=editor.identities()[1];
+ CHECK_FALSE(manual.candidate);
+ CHECK_FALSE(editor.ui().editor.selected_spline_segment);
+ CHECK_FALSE(editor.ui().editor.selected_skeleton_joint);
+ edit(AnnotationUndoEdit{});
+ CHECK(editor.ui().editor==before);
+ CHECK(editor.identities()[0].candidate==origin[0]);
+ edit(AnnotationRedoEdit{});
+ CHECK(editor.identities()[1]==manual);
+ CHECK(editor.ui().editor.selected_object==1);
+}
+TEST_CASE("Selection capacity is checked after row splitting and across the prospective document") {
+ namespace doc=subsystems::annotation;
+ const std::array<backend::data::RLEPair,1> whole{{{0,contracts::kAnnotationMaskRunCapacity+1}}};
+ CHECK_THROWS_AS(split_selection_rows(whole,1,UINT16_MAX),std::length_error);
+ auto scene=test_scene("live://row-capacity");
+ scene.frame_width=512;scene.frame_height=256;
+ contracts::AnnotationObject occupied;
+ occupied.shape=contracts::AnnotationShape::Mask;occupied.mask.present=true;
+ for(std::uint16_t y=0;y<128;++y) for(std::uint16_t x=0;x<512;x+=2) occupied.mask.runs.push_back({y,x,x});
+ scene.objects.push_back(std::move(occupied));
+ scene.objects.emplace_back().box={{1,1},{4,4}};
+ doc::AnnotationDocument editor;
+ REQUIRE(editor.Open(scene).outcome==doc::DocumentOutcome::Applied);
+ REQUIRE(editor.Edit({AnnotationObjectEdit{1}}).outcome==doc::DocumentOutcome::Applied);
+ const auto original=editor.ui();
+ CHECK(editor.ApplyMask(AnnotationMaskApplication::Replace,editor.identities()[1].object,{{2,1,2}}).outcome==doc::DocumentOutcome::Capacity);
+ CHECK(editor.ui()==original);
+ CHECK(editor.ApplyMask(AnnotationMaskApplication::Create,editor.identities()[1].object,{}).outcome==doc::DocumentOutcome::Rejected);
+ CHECK(editor.ui()==original);
 }
 }  // namespace mmltk::controller

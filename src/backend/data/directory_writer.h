@@ -50,6 +50,8 @@ public:
  DirectoryWriter(const std::filesystem::path& parent,const catalog::ClassCatalog&,const nlohmann::json& segment);
  [[nodiscard]] const std::filesystem::path& root() const noexcept { return root_; }
  [[nodiscard]] std::uint32_t published() const;
+ // Verify the exact prefix whose post-publication verification failed. Never writes assets or assigns ordinals.
+ [[nodiscard]] bool ConfirmPublication(std::uint32_t first,std::uint32_t last) const;
  void Write(std::uint32_t ordinal,std::uint32_t width,std::uint32_t height,std::span<const std::uint8_t> rgb,
   std::span<const nlohmann::json> labels,const nlohmann::json& provenance,std::uint64_t policy_revision,std::function_ref<nlohmann::json()> policy);
 private:
@@ -68,6 +70,11 @@ private:
  mutable std::mutex mutex_;
  std::uint32_t published_{};
  std::optional<common::io::FileSnapshot> metadata_;
+ struct UncertainPrefix {
+  std::uint32_t first,last;
+  std::optional<common::io::FileSnapshot> installed;
+ };
+ std::optional<UncertainPrefix> uncertain_;
  bool closed_{};
  std::set<std::uint32_t> writing_;
  std::set<std::uint32_t> complete_;

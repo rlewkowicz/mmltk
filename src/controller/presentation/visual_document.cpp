@@ -75,6 +75,21 @@ void VisualDocument::AppendSourceObject(contracts::AnnotationObject object, std:
  if (object.shape != contracts::AnnotationShape::Skeleton) object.shape = object.mask.present ? contracts::AnnotationShape::Mask : contracts::AnnotationShape::Box;
  scene.objects.push_back(std::move(object));
 }
+std::vector<contracts::AnnotationMaskRun> split_selection_rows(std::span<const backend::data::RLEPair> linear,std::uint32_t width,std::uint32_t height,std::size_t maximum) {
+ std::vector<contracts::AnnotationMaskRun> rows;
+ if (!width || !height || width>UINT16_MAX || height>UINT16_MAX) throw std::invalid_argument("Invalid selection canvas");
+ for (const auto pair:linear) {
+  std::uint64_t offset=pair.start,end=offset+pair.length;
+  if (!pair.length || end>std::uint64_t(width)*height) throw std::invalid_argument("Selection run exceeds document canvas");
+  while(offset<end) {
+   if(rows.size()==maximum) throw std::length_error("Selection exceeds document row capacity");
+   const auto x=offset%width, length=std::min(end-offset,width-x);
+   rows.push_back({static_cast<std::uint16_t>(offset/width),static_cast<std::uint16_t>(x),static_cast<std::uint16_t>(x+length-1)});
+   offset+=length;
+  }
+ }
+ return rows;
+}
 std::uint64_t VisualDocument::NextIdentity() {
  static std::atomic_uint64_t next{1U};
  const auto identity = next.fetch_add(1U, std::memory_order_relaxed);

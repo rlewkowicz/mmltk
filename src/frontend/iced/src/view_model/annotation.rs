@@ -3,6 +3,9 @@ use super::UiError;
 #[derive(Debug, Clone, Default)]
 pub struct AnnotationModel {
     pub snapshot: Option<crate::generated::AnnotationSnapshot>,
+    pub candidate: Option<crate::generated::AnnotationCandidateResult>,
+    pub(crate) selected_candidate: Option<crate::generated::AnnotationCandidateRequest>,
+    pending_candidate: Option<u64>,
     save_admission: Option<u64>,
     settled_revision: u64,
     pending_frame: Option<crate::generated::AnnotationFrameState>,
@@ -20,6 +23,16 @@ struct SaveTerminal {
 }
 
 impl AnnotationModel {
+    pub(crate) fn select_candidate(&mut self, request: crate::generated::AnnotationCandidateRequest) {
+        self.selected_candidate = Some(request);
+        self.pending_candidate = None;
+        self.candidate = None;
+    }
+
+    pub(crate) fn candidate_submitted(&mut self, id: u64) {
+        self.pending_candidate = Some(id);
+    }
+
     pub fn save_active(&self) -> bool {
         self.save_admission.is_some()
     }
@@ -96,6 +109,12 @@ impl AnnotationModel {
                 Observation::Installed
             }
         };
+        if self.selected_candidate.as_ref().is_some_and(|row| self.snapshot.as_ref().is_none_or(|s|
+            row.epoch != s.inputdocumentepoch || row.meaning != s.reviewtarget.meaning || row.index>=s.candidatecount)) {
+            self.selected_candidate = None;
+            self.pending_candidate = None;
+            self.candidate = None;
+        }
         if !keep_pending {
             self.pending_frame = None;
         }
@@ -249,7 +268,7 @@ impl crate::generated::AnnotationApplicationProjection<UiError> for ApplicationM
         }
     }
 
-    fn project_annotation_reply(&mut self, _correlation: u64, reply: ApplicationReply) {
+    fn project_annotation_reply(&mut self, correlation: u64, reply: ApplicationReply) {
         if let ApplicationReply::AnnotationSave(snapshot) = &reply {
             self.annotation.save_admission = (snapshot.busy
                 && snapshot.uirevision > self.annotation.settled_revision)
@@ -257,10 +276,23 @@ impl crate::generated::AnnotationApplicationProjection<UiError> for ApplicationM
         }
         let snapshot = match reply {
             ApplicationReply::AnnotationOpen(snapshot)
+            | ApplicationReply::AnnotationRefine(snapshot)
+            | ApplicationReply::AnnotationAssist(snapshot)
+            | ApplicationReply::AnnotationSaveTrainingSample(snapshot)
+            | ApplicationReply::AnnotationConfirmTrainingSample(snapshot)
             | ApplicationReply::AnnotationEdit(snapshot)
             | ApplicationReply::AnnotationSave(snapshot)
             | ApplicationReply::AnnotationLoad(snapshot)
             | ApplicationReply::AnnotationStop(snapshot) => snapshot,
+            ApplicationReply::AnnotationReadCandidate(row) => {
+                if self.annotation.pending_candidate == Some(correlation) && self.annotation.selected_candidate.as_ref() == Some(&row.request)
+                    && self.annotation.snapshot.as_ref().is_some_and(|s|
+                    s.inputdocumentepoch == row.request.epoch && s.reviewtarget.meaning == row.request.meaning && row.request.index < s.candidatecount) {
+                    self.annotation.pending_candidate = None;
+                    self.annotation.candidate = Some(row);
+                }
+                return;
+            }
             _ => unreachable!("generated Annotation dispatch supplied another system reply"),
         };
         if let Err(error) = self.install_annotation_snapshot(snapshot) {
@@ -272,6 +304,44 @@ impl crate::generated::AnnotationApplicationProjection<UiError> for ApplicationM
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn inspection_replies_require_the_selected_row_and_its_document() {
+        use crate::generated::{AnnotationApplicationProjection, ApplicationReply};
+        use super::super::test_support::{annotation_candidate, bootstrapped};
+        let mut model = bootstrapped();
+        let mut state = model.annotation.snapshot.clone().unwrap();
+        state.revision += 1;
+        state.uirevision = state.revision;
+        state.inputdocumentepoch = 2;
+        state.reviewtarget.meaning = 5;
+        state.candidatecount = 2;
+        model.annotation.install_snapshot(state.clone()).unwrap();
+        let first = annotation_candidate(2, 5, 0);
+        let second = annotation_candidate(2, 5, 1);
+        model.annotation.select_candidate(first.request.clone());
+        model.annotation.candidate_submitted(3);
+        model.annotation.select_candidate(second.request.clone());
+        // Local transport refuses B, leaving the selected row available to retry.
+        model.project_annotation_reply(3, ApplicationReply::AnnotationReadCandidate(first.clone()));
+        assert!(model.annotation.candidate.is_none());
+        assert_eq!(model.annotation.selected_candidate.as_ref(), Some(&second.request));
+        model.annotation.select_candidate(second.request.clone());
+        model.annotation.candidate_submitted(4);
+        model.project_annotation_reply(3, ApplicationReply::AnnotationReadCandidate(first.clone()));
+        assert!(model.annotation.candidate.is_none());
+        model.project_annotation_reply(4, ApplicationReply::AnnotationReadCandidate(second.clone()));
+        assert_eq!(model.annotation.candidate, Some(second));
+        model.annotation.select_candidate(first.request.clone());
+        assert!(model.annotation.candidate.is_none());
+        model.annotation.candidate_submitted(5);
+        state.revision += 1;
+        state.uirevision = state.revision;
+        state.inputdocumentepoch += 1;
+        model.annotation.install_snapshot(state).unwrap();
+        model.project_annotation_reply(5, ApplicationReply::AnnotationReadCandidate(first));
+        assert!(model.annotation.candidate.is_none());
+    }
+
     #[test]
     fn accepted_save_survives_reply_until_native_settlement_in_either_order() {
         use crate::generated::{AnnotationApplicationProjection, ApplicationReply};

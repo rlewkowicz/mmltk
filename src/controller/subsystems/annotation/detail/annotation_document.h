@@ -2,10 +2,13 @@
 #include <cstdint>
 #include <memory>
 #include <optional>
+#include <span>
 #include <string>
 #include <string_view>
+#include <vector>
 #include "src/controller/contracts/annotation.h"
 namespace mmltk::controller {
+enum class AnnotationMaskApplication : std::uint8_t;
 struct AnnotationEdit;
 struct AnnotationPointer;
 struct AnnotationRenderState;
@@ -31,7 +34,11 @@ public:
  ~AnnotationDocument();
  AnnotationDocument(const AnnotationDocument&) = delete;
  AnnotationDocument& operator=(const AnnotationDocument&) = delete;
- [[nodiscard]] DocumentResult Open(contracts::AnnotationSceneContent);
+ [[nodiscard]] DocumentResult Open(contracts::AnnotationSceneContent, std::span<const backend::media::live::LiveCandidateOrigin> origins={});
+ [[nodiscard]] std::unique_ptr<AnnotationDocument> PrepareOpen(contracts::AnnotationSceneContent, std::span<const backend::media::live::LiveCandidateOrigin>) const;
+ void Install(AnnotationDocument&) noexcept;
+ [[nodiscard]] std::span<const contracts::AnnotationObjectIdentity> identities() const;
+ [[nodiscard]] DocumentResult ApplyMask(AnnotationMaskApplication,std::uint64_t,std::vector<contracts::AnnotationMaskRun>);
  [[nodiscard]] DocumentResult Pointer(const mmltk::controller::AnnotationPointer&);
  // Resolve a press from current native geometry; later progress retains the
  // document/history-owned target selected by that press.
@@ -41,7 +48,7 @@ public:
  [[nodiscard]] DocumentResult Save(std::string_view);
  [[nodiscard]] const contracts::AnnotationUiState& ui() const noexcept;
  [[nodiscard]] bool ToolAvailable(contracts::AnnotationTool, std::optional<std::uint16_t>) const noexcept;
- // At most three descriptions are retained by the input/pending/render owners.
+ // A frozen reviewed revision may share the same immutable scene as a render.
  void CaptureRender(AnnotationRenderState&);
 
 private:

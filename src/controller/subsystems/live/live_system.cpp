@@ -13,6 +13,8 @@
 #include "src/controller/presentation/annotation_palette.h"
 #include "src/frameworks/serialization/reflected_cbor.h"
 #include "src/backend/imaging/raster/image_assist.h"
+#include "src/backend/imaging/raster/training_sample_image.h"
+#include "src/backend/media/live/live_training_sample.h"
 #include "src/frameworks/gpu/cuda/cuda_error.h"
 #include "src/frameworks/gpu/cuda/cuda_context_scope.h"
 #include <cmath>
@@ -125,6 +127,81 @@ std::shared_ptr<const VisualDocument> live_document(const VisualFrame& frame, st
   };
  };
  return document;
+}
+VisualTrainingDocument refine_document(const live::LiveTrainingSample& sample, VisualTrainingSource source, std::optional<VisualExtent> bin_extent,bool match_resize) {
+ const auto& completion = *sample.source();
+ const auto& selected = sample.selection();
+ const auto& crop = completion.capture().sampled;
+ if(crop.width>UINT16_MAX || crop.height>UINT16_MAX) throw contracts::InvalidIntentError("Training crop exceeds Annotation dimensions");
+ const VisualExtent extent{crop.width,crop.height};
+ const backend::data::SampleGeometry geometry(extent,extent,backend::imaging::resample::ImageResizeMode::Stretch);
+ VisualTrainingDocument result;
+ auto& meaning=result.meaning;
+ meaning.source=std::move(source);
+ meaning.policy=selected.request->policy;
+ meaning.inherited_confidence=selected.request->inherited_confidence;
+ if (const auto& artifact=completion.catalog().artifact) {
+  if(artifact->file) meaning.artifact_digest=artifact->file->sha256;
+  meaning.descriptor_digest=artifact->descriptor;meaning.companion_digest=artifact->companion;
+ }
+ const bool match_extent=meaning.source.size==live::LiveSaveSize::MatchDataset;
+ if (bin_extent && (match_extent || match_resize) && meaning.source.save_error.empty()) {
+  if(match_extent) meaning.bin_extent=bin_extent;
+  if(match_resize) meaning.bin_resize=meaning.source.resize;
+  try {
+   meaning.bin_identity=common::io::FileSnapshot::ReadIfRegular(meaning.source.bin);
+   if(!meaning.bin_identity) meaning.source.save_error="Compiled save geometry is no longer available";
+  } catch(const std::exception& e){meaning.source.save_error=std::string_view(e.what()).substr(0,512);}
+ }
+ std::vector<live::LiveTrainingSample::Candidate> positives;
+ std::vector<backend::imaging::raster::AssistInstance> instances;
+ sample.VisitCandidates([&](live::LiveTrainingSample::Candidate candidate) {
+  if (meaning.candidates.size()==contracts::kAnnotationObjectCapacity) throw contracts::InvalidIntentError("Training candidate capacity exceeded");
+  meaning.candidates.push_back(candidate.facts());
+  if(candidate.needs_projection()) {
+   positives.push_back(candidate);
+   instances.push_back(candidate.region.Instance(candidate.decision.candidate));
+  }
+ });
+ VisualDocument document;
+ document.scene.document=meaning.source.document.resource;
+ meaning.source.class_domain=completion.catalog().domain;
+ if(meaning.source.class_domain==backend::data::catalog::ClassReferenceDomain::Foreground && completion.catalog().catalog)
+  document.SetCatalog(*completion.catalog().catalog);
+ else meaning.source.save_error="Training publication requires an identified foreground catalog";
+ document.scene.palette=annotation_class_palette(document.scene.categories.size());
+ document.scene.frame_width=static_cast<std::uint16_t>(crop.width);
+ document.scene.frame_height=static_cast<std::uint16_t>(crop.height);
+ document.scene.frame_ready=true;
+ namespace raster=backend::imaging::raster;
+ auto support=raster::TrainingSampleImage::Masks(positives.size());
+ if(std::ranges::any_of(instances,[](const auto& instance){return instance.mask!=nullptr;})) {
+  if(raster::TrainingSampleImage::MaskWorkspaceBytes(geometry)>(320U<<20)) throw std::length_error("Training crop exceeds preparation capacity");
+  auto image=completion.image();
+  raster::TrainingSampleImage workspace(frameworks::gpu::DeviceContext(image.device,frameworks::gpu::cuda_image_copy_backend(),frameworks::gpu::DeviceContextMode::PrimaryInterop,-1,completion.execution()));
+  support=workspace.PrepareMasks(std::move(image),geometry,instances,raster::AssistLease::Allocation(sample.source()),contracts::kAnnotationMaskRunCapacity);
+ }
+ std::size_t remaining=contracts::kAnnotationMaskRunCapacity;
+ for(std::size_t i=0;i<positives.size();++i) {
+  const auto& candidate=positives[i];
+  const std::optional<std::span<const backend::data::RLEPair>> runs=support[i];
+  contracts::AnnotationObject object;
+  const auto projected=candidate.Project(geometry,runs);
+  if (!projected) continue;
+  if(runs) {
+   object.mask.present=true;
+   object.mask.runs=split_selection_rows(*runs,extent.width,extent.height,remaining);
+   remaining-=object.mask.runs.size();
+  }
+  const auto& box=projected->shape.box;
+  object.box={{float(box[0]),float(box[1])},{float(box[2]),float(box[3])}};
+  object.category=static_cast<std::uint16_t>(candidate.decision.class_reference);
+  object.name=contracts::AnnotationText::From("object "+std::to_string(result.origins.size()+1));
+  document.AppendSourceObject(std::move(object),{},projected->shape.joints);
+  result.origins.push_back(projected->origin);
+ }
+ result.scene=std::move(document.scene);
+ return result;
 }
 std::string describe_capture_status(const backend::media::capture::Status& status) {
  if (status.ok()) return {};
@@ -603,6 +680,8 @@ public:
     if(start) configuration_.samples->Reject(geometry.detail);
    }
    state_.collection=configuration_.samples->state();
+   review_destination_=selected.destination;
+   review_match_resize_=selected.format.resize==live::LiveResizePreference::MatchDataset;
    state_.save_geometry = std::move(geometry);
    AdvanceRevision();
    auto update = state_;
@@ -1165,10 +1244,11 @@ private:
   state.view_failure.clear();
  }
  void SetHeldFacts(LiveSnapshot& state, const LivePublishedSample& sample, bool initial, const backend::ml::runtime::AnalysisCatalog& active_catalog,
-                   std::uint64_t& catalog_revision, std::uint64_t& view_sequence) const {
+                   std::uint64_t& catalog_revision, std::uint64_t& view_sequence) {
   state.hold = LiveHoldPhase::Held;
   state.held_frame = sample.metadata.frame;
   if (!initial) return;
+  state.held_selection=hold_sequence_=common::types::advance_monotonic_identity(hold_sequence_);
   if (sample.selection) {
    const auto& catalog = sample.selection->policy->catalog;
    state.held_catalog = state.catalog.revision && active_catalog == catalog ? state.catalog : CatalogFact(catalog, catalog_revision);
@@ -1198,6 +1278,7 @@ private:
   state_.view = {};
   state_.view_failure.clear();
   state_.held_frame.reset();
+  state_.held_selection=0;
   state_.held_catalog.reset();
   state_.assist_result.reset();
   state_.assist_pending = false;
@@ -1210,7 +1291,7 @@ private:
  }
  std::shared_ptr<const LivePublishedSample> committed_, held_;
  std::uint64_t held_attempt_{};
- std::uint64_t view_sequence_{}, sampled_settings_version_{};
+ std::uint64_t hold_sequence_{},view_sequence_{}, sampled_settings_version_{};
  std::shared_ptr<const LivePolicyRead> applied_policy_;
  live::LiveDisplaySettings desired_display_{}, applied_display_{};
  bool applied_enabled_{}, following_refresh_{};
@@ -1257,6 +1338,8 @@ private:
  std::atomic_bool visual_events_failed_{};
  VisualDiagnosticSink diagnostics_{};
  mutable std::mutex mutex_;
+ std::string review_destination_;
+ bool review_match_resize_{};
  LiveSnapshot state_;
  bool capture_started_ = false;
  std::string model_error_;
@@ -1625,7 +1708,30 @@ VisualDocumentRead LiveSystem::BorrowDocument(const VisualFrame& frame) const {
  if (!read.valid()) return {};
  auto encoded = frameworks::serialization::reflected_transport_value(read.sample_->metadata);
  if (!encoded || !read.sample_->document) throw contracts::InvalidIntentError("Live image meaning cannot be encoded");
- return {std::move(read.image_),read.sample_->document,std::make_shared<const frameworks::serialization::wire::Value>(std::move(*encoded))};
+ VisualDocumentRead result{{},read.sample_->document,std::make_shared<const frameworks::serialization::wire::Value>(std::move(*encoded))};
+ const auto& completion=read.analysis().completion();
+ if (read.model() && completion && read.selection() && read.selection()->policy && read.selection()->request && read.model()->generation==completion->generation()) {
+  std::lock_guard lock(impl_->mutex_);
+  if (read.sample_==impl_->held_) {
+   const auto& capture=completion->capture();
+   const auto& geometry=impl_->state_.save_geometry;
+   const auto& selection=*read.selection();
+   VisualTrainingSource facts{.document=result.document->facts(),.frame=completion->frame(),.model=completion->generation(),.hold=impl_->state_.held_selection,
+    .policy_revision=selection.policy->revision,.settings_version=selection.request->settings_version,.edit_revision=selection.request->edit_revision,
+    .capture={capture.source,capture.identity,capture.source_extent,capture.sampled},.original=SavedIdentity(read),
+    .artifact=completion->catalog().artifact ? completion->catalog().artifact->path.string() : std::string{},
+    .destination=impl_->review_destination_,.bin=geometry.bin_extent ? geometry.source.compiled_source : std::string{},.size=geometry.size,
+    .target=geometry.size==live::LiveSaveSize::Capture ? VisualExtent{capture.sampled.width,capture.sampled.height} : geometry.extent,.resize=geometry.resize,
+    .save_error=geometry.phase==LiveSaveGeometryPhase::Ready ? std::string{} : geometry.detail.empty() ? "Save geometry is unavailable" : geometry.detail};
+   facts.save_error.resize(std::min<std::size_t>(512,facts.save_error.size()));
+   result.refine=[completion,selected=read.selection(),facts=std::move(facts),bin=geometry.bin_extent,match_resize=impl_->review_match_resize_](std::uint64_t hold) {
+    if(!hold || hold!=facts.hold) throw contracts::InvalidIntentError("The held training selection changed");
+    return refine_document(live::LiveTrainingSample(completion,selected),facts,bin,match_resize);
+   };
+  }
+ }
+ result.pixels=std::move(read.image_);
+ return result;
 }
 mmltk::frameworks::gpu::BorrowedImageProductReadView LiveSystem::BorrowFrame() const { return impl_->BorrowFrame(); }
 LiveAnalysisRead LiveSystem::ReadAnalysis(const VisualFrame& frame) const {

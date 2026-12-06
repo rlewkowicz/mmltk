@@ -1,5 +1,6 @@
 #include "src/controller/subsystems/annotation/detail/annotation_mask.h"
 #include "src/controller/contracts/annotation_limits.h"
+#include "src/controller/subsystems/annotation/annotation_system.h"
 #include <algorithm>
 #include <array>
 #include <cmath>
@@ -11,7 +12,7 @@ namespace mmltk::controller::subsystems::annotation {
 namespace c = contracts;
 namespace {
 using Runs = std::vector<c::AnnotationMaskRun>;
-void normalize(Runs& runs) {
+void normalize(Runs& runs, std::size_t capacity=c::kAnnotationMaskRunCapacity) {
  std::ranges::sort(runs);
  std::size_t count = 0;
  for (auto run : runs) {
@@ -21,7 +22,7 @@ void normalize(Runs& runs) {
    runs[count++] = run;
  }
  runs.resize(count);
- if (count > c::kAnnotationMaskRunCapacity) throw std::length_error("Mask run capacity exceeded");
+ if (count > capacity) throw std::length_error("Mask run capacity exceeded");
 }
 Runs complement(const Runs& runs, std::uint16_t width, std::uint16_t height) {
  Runs result;
@@ -111,6 +112,58 @@ void update_mask_bounds(c::AnnotationObject& object) {
  object.box = {{static_cast<float>(first), static_cast<float>(object.mask.runs.front().row)}, {static_cast<float>(last) + 1, static_cast<float>(object.mask.runs.back().row) + 1}};
 }
 }  // namespace
+std::optional<std::span<const c::AnnotationMaskRun>> effective_mask_rows(const c::AnnotationObject& object,backend::imaging::VisualExtent extent,Runs& result) {
+ if(object.mask.present || !object.mask.runs.empty()) return std::span{object.mask.runs};
+ if(object.shape!=c::AnnotationShape::Spline || !object.spline_closed) return {};
+ result.clear();
+  std::vector<contracts::AnnotationPoint> contour;
+  visit_annotation_spline(object.spline_knots.size(),true,[&](auto i){return object.spline_knots[i];},[&](auto point){contour.push_back(point);});
+  std::vector<float> intersections;
+  for(unsigned y=0;y<extent.height;++y) {
+   const auto centre=float(y)+.5F;
+   intersections.clear();
+   for(std::size_t i=1;i<contour.size();++i) {
+    const auto a=contour[i-1],b=contour[i];
+    if((a.y>centre)!=(b.y>centre)) intersections.push_back(a.x+(centre-a.y)*(b.x-a.x)/(b.y-a.y));
+   }
+   std::ranges::sort(intersections);
+   for(std::size_t i=1;i<intersections.size();i+=2) {
+    const auto edge=[&](float x){return static_cast<unsigned>(std::clamp(std::ceil(x-.5F),0.F,float(extent.width)));};
+    const auto first=edge(intersections[i-1]),end=edge(intersections[i]);
+    if(end<=first) continue;
+    if(result.size()==UINT16_MAX) throw std::length_error("Reviewed contour exceeds compiler mask capacity");
+    result.push_back({static_cast<std::uint16_t>(y),static_cast<std::uint16_t>(first),static_cast<std::uint16_t>(end-1)});
+   }
+  }
+ return std::span<const c::AnnotationMaskRun>{result};
+}
+void apply_selection_rows(c::AnnotationObject& object,Runs rows,AnnotationMaskApplication mode,backend::imaging::VisualExtent extent) {
+ Runs contour;
+ if((mode==AnnotationMaskApplication::Add || mode==AnnotationMaskApplication::Subtract) && !object.mask.present && object.mask.runs.empty()) {
+  if(effective_mask_rows(object,extent,contour)) object.mask.runs=std::move(contour);
+ }
+ const auto original_box=object.box;
+ if(mode==AnnotationMaskApplication::Add) rows.insert(rows.end(),object.mask.runs.begin(),object.mask.runs.end());
+ if(mode==AnnotationMaskApplication::Subtract) {
+  Runs kept;
+  normalize(object.mask.runs, UINT16_MAX);
+  std::size_t first=0;
+  for(const auto run:object.mask.runs) {
+   unsigned x=run.first;
+   while(first<rows.size() && (rows[first].row<run.row || (rows[first].row==run.row && rows[first].last<x))) ++first;
+   for(auto i=first;i<rows.size() && rows[i].row==run.row && rows[i].first<=run.last;++i) {
+    if(rows[i].first>x) kept.push_back({run.row,static_cast<std::uint16_t>(x),static_cast<std::uint16_t>(rows[i].first-1)});
+    x=std::max(x,unsigned(rows[i].last)+1);
+   }
+   if(x<=run.last) kept.push_back({run.row,static_cast<std::uint16_t>(x),run.last});
+  }
+  rows=std::move(kept);
+ }
+ object.mask.runs=std::move(rows);
+ normalize_mask(object);
+ object.mask.present=true;
+ if(object.mask.runs.empty()) object.box=original_box;
+}
 void normalize_mask(c::AnnotationObject& object) {
  normalize(object.mask.runs);
  update_mask_bounds(object);

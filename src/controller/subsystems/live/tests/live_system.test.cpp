@@ -366,12 +366,16 @@ TEST_CASE("Video inventory refresh coalesces on the capture query worker and rep
  CHECK(live.snapshot().revision == 0);
 }
 TEST_CASE("Live installs its own selection during capture and cancels partial starts without replacing retained products") {
- enum class SelectionCase { Following, Held, KeepEmpty, KeepPopulated };
- const auto selection_case=GENERATE(SelectionCase::Following,SelectionCase::Held,SelectionCase::KeepEmpty,SelectionCase::KeepPopulated);
+ enum class SelectionCase { Following, Held, KeepEmpty, KeepPopulated, InspectRaw, InspectRejected, InspectRejectedMatched };
+ const auto selection_case=GENERATE(SelectionCase::Following,SelectionCase::Held,SelectionCase::KeepEmpty,SelectionCase::KeepPopulated,SelectionCase::InspectRaw,SelectionCase::InspectRejected,SelectionCase::InspectRejectedMatched);
  const bool hold_next=selection_case!=SelectionCase::Following;
  const bool populated_keep=selection_case==SelectionCase::KeepPopulated;
+ const bool raw_slots=selection_case==SelectionCase::InspectRaw;
+ const bool match_bin=selection_case==SelectionCase::InspectRejectedMatched;
+ const bool inspection=raw_slots || match_bin || selection_case==SelectionCase::InspectRejected;
  const bool real_keep=selection_case==SelectionCase::KeepEmpty || populated_keep;
- if(real_keep && !testsupport::checked_cuda_device_count()) SKIP("CUDA unavailable for retained Keep");
+ const bool gpu_source=inspection || real_keep;
+ if(gpu_source && !testsupport::checked_cuda_device_count()) SKIP("CUDA unavailable for retained Keep");
  using backend::models::rfdetr::ClassArtifactAdmission;
  using backend::models::rfdetr::ModelTask;
  std::atomic<testsupport::TestGate*> hold_acquisition{};
@@ -407,13 +411,23 @@ TEST_CASE("Live installs its own selection during capture and cancels partial st
  draft.workflows.live.model_source = contracts::ModelSelectionSource::Custom;
  draft.workflows.live.model_input = contracts::ModelArtifactInputKind::Onnx;
  draft.workflows.live.request.onnx_path = original;
- draft.workflows.live.request.device_id = real_keep?0:1;
+ draft.workflows.live.request.device_id = gpu_source?0:1;
  draft.workflows.live.video_device_path = "/dev/video23";
  draft.workflows.live.capture_crop = {240, 190};
  draft.workflows.live.samples.size=media::LiveSaveSize::Custom;
  draft.workflows.live.samples.custom={7,3};
  draft.workflows.live.samples.destination=(root.path()/"collected").string();
  draft.workflows.live.engine = backend::models::rfdetr::InferenceArtifactKind::Onnx;
+ const auto bin_path=root.path()/"review-reference.bin";
+ if(inspection) {
+  const auto layout=backend::data::compute_file_layout(1,7*3*3*sizeof(float));
+  const std::array<std::string,1> names{"review"};
+  const auto header=backend::data::make_file_header({1,7,3,3,0,layout.image_stride,backend::imaging::resample::ImageResizeMode::Stretch},names,layout);
+  (void)backend::data::testsupport::create_compiled_fixture_file(bin_path,header);
+  draft.workflows.live.samples.bin_override=bin_path.string();
+  draft.workflows.live.samples.resize=media::LiveResizePreference::Stretch;
+  if(match_bin) draft.workflows.live.samples.size=media::LiveSaveSize::MatchDataset;
+ }
  const services::SettingsLocation location{(root.path() / "settings.json").string()};
  REQUIRE(services::SettingsStore::save(location.value(), draft, 1).succeeded());
  SettingsSystem settings{{}, {{.ordinal = 0, .name = "First GPU"}, {.ordinal = 1, .name = "Second GPU"}}};
@@ -473,7 +487,7 @@ TEST_CASE("Live installs its own selection during capture and cancels partial st
  std::optional<frameworks::gpu::DeviceExecution> source_execution;
  std::unique_ptr<testsupport::ScopedTestStream> source_stream;
  auto sample_policies=std::make_shared<media::LivePolicyCompiler>();
- if(real_keep) {
+ if(gpu_source) {
   source_execution=frameworks::gpu::resolve_device_execution(0,common::system::NumaTopology::Capture());
   source_stream=std::make_unique<testsupport::ScopedTestStream>(0);
   state->fill_clean=[](frameworks::gpu::ImagePlaneView target) {
@@ -481,7 +495,7 @@ TEST_CASE("Live installs its own selection during capture and cancels partial st
    std::fill_n(reinterpret_cast<std::uint8_t*>(target.data),4,255);
   };
  }
- state->fill_analysis = [capture = state.get(),&admission,&source_execution,&source_stream,sample_policies,populated_keep](media::LiveAnalysisProduct& product, std::uint64_t value) {
+ state->fill_analysis = [capture = state.get(),&admission,&source_execution,&source_stream,sample_policies,populated_keep,inspection,raw_slots](media::LiveAnalysisProduct& product, std::uint64_t value) {
   if (capture->ready_generation && !capture->model_failed) {
    if(source_execution) {
     const auto display=[&](std::shared_ptr<const LivePolicyRead> initial,std::span<const LiveAnalysisFixture::RuntimeAnnotation> regions={}) {
@@ -489,7 +503,7 @@ TEST_CASE("Live installs its own selection during capture and cancels partial st
       capture->ready_generation.load(),capture->catalog,regions);
      LiveAnalysisFixture::Display(product,std::move(completed),admission.policy);
     };
-    if (populated_keep) {
+    if (populated_keep || inspection) {
      LiveAnalysisFixture raw;
      raw.catalog=capture->catalog.catalog;
      raw.classes={1,1};
@@ -497,6 +511,13 @@ TEST_CASE("Live installs its own selection during capture and cancels partial st
      raw.scores[1]=.1F;
      auto region=raw.Annotation(false);
      region.masks_available=false;
+     if(inspection) raw.boxes[1]={1,1,1,1};
+     if(raw_slots) {
+      raw.classes={7,8};
+      region.class_domain=backend::data::catalog::ClassReferenceDomain::RawOutputSlot;
+      region.class_catalog.reset();
+      region.keypoints_available=false;
+     }
      auto initial=std::make_shared<LivePolicyRead>(*admission.policy);
      initial->inherited_confidence=1.F;
      display(std::move(initial),std::span{&region,1});
@@ -532,7 +553,7 @@ TEST_CASE("Live installs its own selection during capture and cancels partial st
   events.Advance();
  };
  auto launch = kDevice;
- launch.numa_node = real_keep?-1:4;
+ launch.numa_node = gpu_source?-1:4;
  std::atomic_int numa_node{-2};
  std::promise<LiveFailed> unplugged;
  std::shared_ptr<media::LiveSampleCollector> native_samples;
@@ -544,6 +565,7 @@ TEST_CASE("Live installs its own selection during capture and cancels partial st
    numa_node=device.numa_node;
    native_samples=config.samples;
   });
+ DatasetSystem dataset{settings,[] {return std::make_unique<ArtifactDatasetRuntime>();}};
  LiveSystem live{launch, std::move(factory), [&](LiveSystem::event_type event) {
   if(const auto* change=std::get_if<LiveCollectionChanged>(&event); real_keep && change) {
    const auto& collection=change->collection;
@@ -577,7 +599,7 @@ TEST_CASE("Live installs its own selection during capture and cancels partial st
    } else if (const auto* frame=std::get_if<LiveFrameCompleted>(&event)) record_frame(*frame);
   }
   events.Advance();
- }, {}, &settings, &model};
+ }, {}, &settings, &model,{},inspection ? &dataset : nullptr};
  const testsupport::ScopedTestCleanup release_observer([&]{collecting_event.Release();});
  const auto policy_version = settings.live_policy_candidate().version;
  const media::LivePolicyEdit preview{policy_version, media::LiveEditDelivery::Preview, media::LiveGainEdit{3}};
@@ -652,11 +674,12 @@ TEST_CASE("Live installs its own selection during capture and cancels partial st
  REQUIRE(acquiring_first.WaitEntered(5s));
  const auto artifact=std::make_shared<const backend::ml::runtime::AnalysisArtifact>(
   prepared.proof->artifact_path(),prepared.proof->file(),prepared.proof->companion_digest(),prepared.proof->descriptor_digest());
- if (populated_keep) {
+ if (populated_keep || inspection) {
   record.names.push_back({"person"});
   record.keypoints->push_back(LiveAnalysisFixture::MakeCatalog()->keypoints(0));
  }
  state->catalog = {std::make_shared<const catalog::ClassCatalog>(record),catalog::ClassReferenceDomain::Foreground,static_cast<std::uint32_t>(record.names.size()),artifact};
+ if(raw_slots) {state->catalog.domain=catalog::ClassReferenceDomain::RawOutputSlot;state->catalog.output_slots=9;}
  state->ready_generation = 4;
  state->Offer();
  acquiring_first.Release();
@@ -682,6 +705,36 @@ TEST_CASE("Live installs its own selection during capture and cancels partial st
  REQUIRE(original_read.model());
  REQUIRE(original_read.selection());
  REQUIRE(native_samples);
+ if(inspection) {
+  REQUIRE(events.Wait([&]{return live.snapshot().save_geometry.bin_extent==VisualExtent{7,3};}));
+  auto paired=live.BorrowDocument(retained.frame);
+  REQUIRE(paired.refine);
+  const auto review=paired.refine(retained.held_selection);
+  REQUIRE(review.meaning.candidates.size()==2);
+  CHECK(review.meaning.source.class_domain==state->catalog.domain);
+  CHECK_FALSE(review.meaning.candidates[1].decision.training);
+  CHECK(review.meaning.candidates[1].proposal_xyxy[0]==review.meaning.candidates[1].proposal_xyxy[2]);
+  CHECK(review.meaning.source.bin==bin_path.string());
+  CHECK(review.meaning.bin_identity.has_value()==match_bin);
+  if(raw_slots) {
+   CHECK(review.meaning.candidates[0].decision.class_reference==7);
+   CHECK(review.origins.empty());
+   CHECK_FALSE(review.meaning.source.save_error.empty());
+  } else {
+   REQUIRE(review.origins.size()==1);
+   CHECK(review.origins.front().index==media::LiveCandidateIndex{0,0});
+   const auto admitted=live.Keep(retained.frame).collection;
+   REQUIRE(admitted.last);
+   REQUIRE(events.Wait([&]{return live.snapshot().collection.failed>0;}));
+   CHECK(live.snapshot().collection.saved==0);
+  }
+  std::filesystem::remove(bin_path);
+  const auto after=paired.refine(retained.held_selection);
+  CHECK(after.meaning.bin_identity==std::nullopt);
+  CHECK(after.meaning.source.save_error.empty()==(!raw_slots && !match_bin));
+  stop();
+  return;
+ }
  CHECK(live.StartCollection().collection.phase==media::LiveCollectionPhase::Preparing);
  REQUIRE(events.Wait([&]{return live.snapshot().collection.phase==media::LiveCollectionPhase::Collecting;}));
  CHECK(native_samples->state().phase==media::LiveCollectionPhase::Collecting);
@@ -727,6 +780,25 @@ TEST_CASE("Live installs its own selection during capture and cancels partial st
   CHECK(terminal.last==saved);
   CHECK(saved->ordinal==1);
   CHECK(saved->disposition==media::LiveSampleDisposition::Published);
+  {
+   auto paired=live.BorrowDocument(retained.frame);
+   REQUIRE(paired.refine);
+   CHECK_THROWS_AS(paired.refine(retained.held_selection+1),contracts::InvalidIntentError);
+   auto reviewed=paired.refine(retained.held_selection);
+   CHECK(reviewed.meaning.source.document==paired.document->facts());
+   CHECK(reviewed.meaning.source.original==saved);
+   CHECK(reviewed.meaning.source.policy_revision==original_read.selection()->policy->revision);
+   CHECK(reviewed.meaning.source.model==original_read.model()->generation);
+   CHECK(reviewed.origins==origins);
+   CHECK(reviewed.scene.objects.size()==origins.size());
+   REQUIRE(reviewed.meaning.candidates.size()==candidate_count);
+   if(populated_keep) {
+    CHECK(reviewed.meaning.candidates.back().decision==original_read.selection()->candidates.back());
+    CHECK_FALSE(reviewed.meaning.candidates.back().decision.training);
+    REQUIRE(reviewed.scene.objects.front().skeleton_nodes.size()==2);
+    CHECK(reviewed.scene.objects.front().skeleton_nodes[0].point==contracts::AnnotationPoint{2.25F,2.5F});
+   }
+  }
   const auto repeated=live.Keep(retained.frame).collection;
   CHECK(repeated.last==saved);
   CHECK(repeated.saved==1);
@@ -754,6 +826,19 @@ TEST_CASE("Live installs its own selection during capture and cancels partial st
    CHECK(std::filesystem::file_size(labels)==0);
    CHECK(frame.at("candidates")==nlohmann::json::array());
    CHECK(frame.at("objects")==nlohmann::json::array());
+  }
+  {
+   const auto before=live.BorrowDocument(retained.frame);
+   const auto held_again=live.Hold({retained.frame});
+   REQUIRE(held_again.held_frame==retained.frame);
+   REQUIRE(held_again.held_selection!=retained.held_selection);
+   const auto after=live.BorrowDocument(retained.frame);
+   REQUIRE(before.refine);
+   REQUIRE(after.refine);
+   CHECK_THROWS_AS(after.refine(retained.held_selection),contracts::InvalidIntentError);
+   CHECK_THROWS_AS(before.refine(held_again.held_selection),contracts::InvalidIntentError);
+   CHECK(before.refine(retained.held_selection).meaning.source.hold==retained.held_selection);
+   CHECK(after.refine(held_again.held_selection).meaning.source.hold==held_again.held_selection);
   }
   stop();
   return;
@@ -1998,7 +2083,10 @@ TEST_CASE("Held Live previews and connected clicks keep their exact source and o
   (void)live.PreviewAssist({current.frame,current.policy_revision,{media::LiveAssistView::Combined,{},{},.6F}});
   REQUIRE(pending.WaitEntered(5s));
   if (resume) REQUIRE(live.Resume().hold==LiveHoldPhase::Following);
-  REQUIRE(live.Hold({current.frame}).held_frame==current.frame);
+  const auto previous_hold=current.held_selection;
+  const auto reheld=live.Hold({current.frame});
+  REQUIRE(reheld.held_frame==current.frame);
+  CHECK(reheld.held_selection!=previous_hold);
   auto renewed=live.ReadAnalysis(current.frame);
   auto document=live.BorrowDocument(current.frame);
   REQUIRE(renewed.valid());

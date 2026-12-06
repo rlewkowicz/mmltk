@@ -12,12 +12,14 @@ mmltk_register_public_headers(
         annotation_system.h)
 mmltk_register_ordinary_sources(
     mmltk_controller_annotation_system
+    annotation_training_writer.cpp
     annotation_mask.cpp
     annotation_persistence.cpp
     annotation_reducer.cpp
     annotation_system.cpp)
 mmltk_register_private_headers(
     mmltk_controller_annotation_system
+    detail/annotation_training_writer.h
     detail/annotation_mask.h
     detail/annotation_document.h
     detail/annotation_render_state.h)
@@ -31,6 +33,7 @@ target_link_libraries(mmltk_controller_annotation_system
         mmltk::controller::visual_contract
         mmltk::frameworks::gpu
     PRIVATE
+        mmltk::backend::data
         mmltk::common::io
         mmltk::controller::visual_runtime
         mmltk::backend::imaging::raster

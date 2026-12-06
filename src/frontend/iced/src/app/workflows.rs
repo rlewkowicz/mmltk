@@ -1300,6 +1300,9 @@ impl App {
 
     pub(super) fn on_live(&mut self, outcome: crate::view::live::Outcome) -> Task<Message> {
         match outcome {
+            crate::view::live::Outcome::Refine(frame) => {
+                self.submit_annotation_review(crate::view::annotation::ReviewAction::Refine(frame));
+            }
             crate::view::live::Outcome::RefreshDevices => self.refresh_live_devices(),
             crate::view::live::Outcome::Product(action) => {
                 if self.workspace.active() == FeatureId::Live {

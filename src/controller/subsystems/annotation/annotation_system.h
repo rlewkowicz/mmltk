@@ -66,6 +66,10 @@ struct AnnotationObjectEdit final {
 struct AnnotationCategoryEdit final {
  contracts::AnnotationText category{};
 };
+struct AnnotationMoveObjectEdit final {
+ std::uint64_t object{};
+ std::uint16_t destination{};
+};
 struct AnnotationClassEdit final {
  std::uint16_t category = 0U;
 };
@@ -104,7 +108,7 @@ struct AnnotationRedoEdit final {};
 struct AnnotationEdit final {
  using variant_type = std::variant<AnnotationToolEdit, AnnotationSetupEdit, AnnotationHoldEdit, AnnotationSidebarEdit, AnnotationObjectEdit, AnnotationCategoryEdit, AnnotationSelectedObjectEdit,
   AnnotationSplineEdit, AnnotationSplineHandleEdit, AnnotationSkeletonEdit, AnnotationSkeletonConnectionEdit, AnnotationMaskCleanupEdit, AnnotationMaskColorsEdit, AnnotationSceneEdit,
-  AnnotationUndoEdit, AnnotationRedoEdit, AnnotationClassEdit>;
+  AnnotationUndoEdit, AnnotationRedoEdit, AnnotationClassEdit,AnnotationMoveObjectEdit>;
  variant_type value{};
 };
 struct AnnotationEditRequest final {
@@ -132,7 +136,58 @@ struct AnnotationImageMetadata final {
  VisualFrame frame{};
  // Opt-in evidence for the exact rendered image; never authorizes input.
  std::optional<AnnotationRenderedFacts> diagnostics{};
+ std::uint64_t assist_revision{};
 };
+struct AnnotationRefineRequest final {
+ VisualFrame source{};
+ std::uint64_t epoch{},hold{};
+};
+MMLTK_REFLECT_FIELDS(AnnotationRefineRequest)
+struct AnnotationReviewTarget final {
+ std::uint64_t epoch{}, meaning{}, revision{}, object{}, recipe_revision{};
+ std::optional<std::uint16_t> category{};
+ bool operator==(const AnnotationReviewTarget&) const = default;
+};
+enum class AnnotationMaskApplication : std::uint8_t { Replace, Add, Subtract, Create };
+enum class AnnotationAssistOperation : std::uint8_t { Preview, Pick, Seed, UndoSeed, RedoSeed, Cancel, Apply };
+struct AnnotationAssistRequest final {
+ AnnotationReviewTarget target{};
+ VisualFrame drawn{};
+ AnnotationAssistOperation operation{};
+ AnnotationMaskApplication application{};
+ backend::imaging::ImageAssistRecipe recipe{};
+ backend::imaging::AssistSeed click{};
+ bool inverted{};
+ MMLTK_FINITE MMLTK_MINIMUM(float,0) MMLTK_MAXIMUM(float,1) float opacity=0.5F;
+};
+struct AnnotationCandidateRequest final {
+ std::uint64_t epoch{},meaning{};
+ std::uint32_t index{};
+};
+struct AnnotationCandidateResult final {
+ AnnotationCandidateRequest request{};
+ backend::media::live::LiveTrainingCandidateFacts candidate{};
+};
+MMLTK_REFLECT_FIELDS(AnnotationCandidateResult)
+struct AnnotationAssistState final {
+ backend::imaging::ImageAssistRecipe recipe{};
+ bool inverted{}, preview{}, can_redo{};
+ float opacity=0.5F;
+ std::optional<contracts::AnnotationColor> swatch{};
+};
+struct AnnotationTrainingSave final {
+ std::uint64_t generation{}, epoch{}, revision{};
+ backend::media::live::LiveSampleIdentity sample{};
+ std::uint32_t first{},last{};
+ MMLTK_MAX_BYTES(512) std::string detail{};
+};
+MMLTK_REFLECT_FIELDS(AnnotationReviewTarget)
+MMLTK_REFLECT_ENUM(AnnotationMaskApplication)
+MMLTK_REFLECT_ENUM(AnnotationAssistOperation)
+MMLTK_REFLECT_FIELDS(AnnotationAssistRequest)
+MMLTK_REFLECT_FIELDS(AnnotationCandidateRequest)
+MMLTK_REFLECT_FIELDS(AnnotationAssistState)
+MMLTK_REFLECT_FIELDS(AnnotationTrainingSave)
 struct AnnotationSnapshot final {
  std::uint64_t revision = 0U;
  std::uint64_t ui_revision = 0U;
@@ -142,6 +197,11 @@ struct AnnotationSnapshot final {
  // CLEANUP-IGNORE: Annotation readiness begins a domain-specific reflected snapshot tail, not shared state.
  bool ready = false;
  bool legacy_source_attached = false;
+ std::optional<VisualTrainingSource> training_source{};
+ AnnotationReviewTarget review_target{};
+ std::uint32_t candidate_count{};
+ AnnotationAssistState assist{};
+ AnnotationTrainingSave training_save{};
  contracts::AnnotationUiState ui{};
  VisualFrame frame{};
  // CLEANUP-IGNORE: The Annotation snapshot terminator precedes domain-specific transient and critical events.
@@ -175,6 +235,11 @@ public:
  AnnotationSystem(VisualDeviceSettings, VisualRuntimeFactory, ExactVisualDocumentBorrower, SystemEventSink<event_type> = {}, VisualDiagnosticSink = {});
  ~AnnotationSystem();
  [[= contracts::reflection::direct::IntentEndpoint{}]] [[nodiscard]] AnnotationSnapshot Open(AnnotationOpen);
+ [[= contracts::reflection::direct::IntentEndpoint{}]] [[nodiscard]] AnnotationSnapshot Refine(AnnotationRefineRequest);
+ [[= contracts::reflection::direct::IntentEndpoint{}]] [[nodiscard]] AnnotationSnapshot Assist(AnnotationAssistRequest);
+ [[= contracts::reflection::direct::IntentEndpoint{}]] [[nodiscard]] AnnotationSnapshot SaveTrainingSample(AnnotationReviewTarget);
+ [[= contracts::reflection::direct::IntentEndpoint{}]] [[nodiscard]] AnnotationSnapshot ConfirmTrainingSample(AnnotationTrainingSave);
+ [[= contracts::reflection::direct::IntentEndpoint{}]] [[nodiscard]] AnnotationCandidateResult ReadCandidate(AnnotationCandidateRequest) const;
  // CLEANUP-IGNORE: Annotation's pointer/edit/save endpoints are a distinct reflected domain interface.
  [[= contracts::reflection::direct::InteractionEndpoint{}]] void Input(WorkspaceMouse);
  // CLEANUP-IGNORE: Annotation document mutation and Explore navigation are separate direct typed domain endpoints.
@@ -216,6 +281,7 @@ MMLTK_REFLECT_FIELDS(AnnotationSidebarEdit)
 // CLEANUP-IGNORE: These registrations identify distinct Annotation types; their projections already share reflection.
 MMLTK_REFLECT_FIELDS(AnnotationObjectEdit)
 MMLTK_REFLECT_FIELDS(AnnotationCategoryEdit)
+MMLTK_REFLECT_FIELDS(AnnotationMoveObjectEdit)
 MMLTK_REFLECT_FIELDS(AnnotationClassEdit)  // CLEANUP-IGNORE: Distinct canonical Annotation types require distinct reflection registrations.
 MMLTK_REFLECT_FIELDS(AnnotationSelectedObjectEdit)
 // CLEANUP-IGNORE: Annotation edit and publication types have their own schema identities, independent of Explore's registered types.

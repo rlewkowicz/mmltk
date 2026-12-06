@@ -74,6 +74,7 @@ fn parse_rate(text: &str) -> Option<SourceRate> {
 
 #[derive(Debug, Clone)]
 pub enum Message {
+    Refine(crate::generated::AnnotationRefineRequest),
     Product(crate::view::image_viewer::ProductAction),
     Model(crate::view::workflow::model_card::Message),
     Source(LiveSource),
@@ -98,6 +99,7 @@ pub enum Message {
 
 #[derive(Debug, Clone)]
 pub enum Outcome {
+    Refine(crate::generated::AnnotationRefineRequest),
     RefreshDevices,
     BeginCrop,
     UndoCrop,
@@ -698,6 +700,7 @@ impl Component {
                 Outcome::Apply(crop)
             }
 
+            Message::Refine(frame) => Outcome::Refine(frame),
             Message::Product(action) => Outcome::Product(action),
             Message::Model(message) => {
                 let Some(outcome) =
