@@ -1,6 +1,7 @@
 module;
 #include <cstddef>
 #include <cstdint>
+#include <exception>
 #include <filesystem>
 #include <functional>
 #include <memory>
@@ -21,6 +22,7 @@ module;
 #include "src/backend/models/rfdetr/core/artifact_publication.h"
 export module mmltk.backend.models.rfdetr.inference.runtime_backend;
 export namespace mmltk::backend::models::rfdetr {
+[[nodiscard]] mmltk::backend::ml::runtime::RuntimeStatus rfdetr_physical_failure(const std::exception_ptr&) noexcept;
 // Artifact IO admission failed before a runtime lane or model GPU storage exists.
 class RfdetrArtifactAdmissionFailure final : public std::runtime_error {
 public:
@@ -99,7 +101,7 @@ private:
  std::string backend_name_;
  std::uint32_t static_resolution_ = 0U;
  std::size_t maximum_detections_ = 0U;
- std::unique_ptr<State> state_;
+ std::shared_ptr<State> state_;
  friend std::shared_ptr<RfdetrRuntimeBackend> make_rfdetr_runtime_backend(const RfdetrRuntimeBackendOptions& options);
 };
 [[nodiscard]] std::shared_ptr<RfdetrRuntimeBackend> make_rfdetr_runtime_backend(const RfdetrRuntimeBackendOptions& options);

@@ -277,19 +277,17 @@ public:
    std::lock_guard lock(mutex_);
    const std::string phase = phase_name != nullptr ? phase_name : "<unnamed>";
    phase_steps_[phase] = steps;
-   if (sink_) {
-    std::ostringstream message;
-    message << "[trt:build] phase start ";
-    if (parent_phase != nullptr && parent_phase[0] != '\0') { message << parent_phase << " -> "; }
-    message << phase << " steps=" << steps;
-    sink_(message.str());
-   }
+   std::ostringstream message;
+   message << "[trt:build] phase start ";
+   if (parent_phase != nullptr && parent_phase[0] != '\0') { message << parent_phase << " -> "; }
+   message << phase << " steps=" << steps;
+   sink_(message.str());
   } catch (...) { return; }
  }
  bool stepComplete(const char* phase_name, const std::int32_t step) noexcept override {
   try {
-   std::lock_guard lock(mutex_);
    if (sink_) {
+    std::lock_guard lock(mutex_);
     const std::string phase = phase_name != nullptr ? phase_name : "<unnamed>";
     const auto found = phase_steps_.find(phase);
     std::ostringstream message;
@@ -306,7 +304,7 @@ public:
    std::lock_guard lock(mutex_);
    const std::string phase = phase_name != nullptr ? phase_name : "<unnamed>";
    phase_steps_.erase(phase);
-   if (sink_) { sink_("[trt:build] phase finish " + phase); }
+   sink_("[trt:build] phase finish " + phase);
   } catch (...) { return; }
  }
  [[nodiscard]] bool cancelled() const noexcept { return cancelled_.load(std::memory_order_acquire); }
@@ -367,9 +365,6 @@ struct TensorRtEngine::Impl {
   cancelled = options.continue_build && !options.continue_build();
   return !cancelled;
  }
- void emit(const std::string& message) const {
-  if (options.log) { options.log(message); }
- }
  bool create_runtime() {
   if (!admitted()) return false;
   runtime.reset(nvinfer1::createInferRuntime(logger));
@@ -385,7 +380,8 @@ struct TensorRtEngine::Impl {
  }
  void build_engine() {
   if (!admitted()) return;
-  logger.set_threshold(nvinfer1::ILogger::Severity::kVERBOSE);
+  const auto severity = options.log ? nvinfer1::ILogger::Severity::kVERBOSE : nvinfer1::ILogger::Severity::kERROR;
+  logger.set_threshold(severity);
   BuilderOwner builder(nvinfer1::createInferBuilder(logger), destroy_builder);
   if (builder == nullptr) { throw std::runtime_error(options.context + " failed to create TensorRT builder"); }
   builder->setErrorRecorder(&errors);
@@ -399,25 +395,19 @@ struct TensorRtEngine::Impl {
   ParserOwner parser(nvonnxparser::createParser(*network, logger), destroy_parser);
   if (parser == nullptr) { throw std::runtime_error(options.context + " failed to create ONNX parser"); }
   if (!admitted()) return;
-  emit("[trt:build] parsing ONNX " + model_path.string());
-  if (!parser->parseFromFile(model_path.string().c_str(), static_cast<int>(nvinfer1::ILogger::Severity::kVERBOSE))) {
+  if (options.log) options.log("[trt:build] parsing ONNX " + model_path.string());
+  if (!parser->parseFromFile(model_path.string().c_str(), static_cast<int>(severity))) {
    const std::string diagnostics = parser_errors(*parser);
    throw std::runtime_error(options.context + " failed to parse ONNX" + (diagnostics.empty() ? std::string{} : ":\n" + diagnostics));
   }
-  emit("[trt:build] parsed layers=" + std::to_string(network->getNbLayers()) + " inputs=" + std::to_string(network->getNbInputs()) + " outputs=" + std::to_string(network->getNbOutputs()));
-  for (std::int32_t index = 0; index < network->getNbInputs(); ++index) {
-   const nvinfer1::ITensor* tensor = network->getInput(index);
-   if (tensor != nullptr) {
-    emit("[trt:build] input " + std::string(tensor->getName() != nullptr ? tensor->getName() : "<unnamed>") + " dtype=" + tensor_rt_data_type_name(tensor->getType()) +
-         " dims=" + format_dimensions(tensor->getDimensions()));
-   }
-  }
-  for (std::int32_t index = 0; index < network->getNbOutputs(); ++index) {
-   const nvinfer1::ITensor* tensor = network->getOutput(index);
-   if (tensor != nullptr) {
-    emit("[trt:build] output " + std::string(tensor->getName() != nullptr ? tensor->getName() : "<unnamed>") + " dtype=" + tensor_rt_data_type_name(tensor->getType()) +
-         " dims=" + format_dimensions(tensor->getDimensions()));
-   }
+  if (options.log) {
+   options.log("[trt:build] parsed layers=" + std::to_string(network->getNbLayers()) + " inputs=" + std::to_string(network->getNbInputs()) + " outputs=" + std::to_string(network->getNbOutputs()));
+   const auto log_tensor = [&](const char* role, const nvinfer1::ITensor* tensor) {
+    if (tensor) options.log("[trt:build] " + std::string(role) + " " + (tensor->getName() ? tensor->getName() : "<unnamed>") + " dtype=" + tensor_rt_data_type_name(tensor->getType()) +
+                            " dims=" + format_dimensions(tensor->getDimensions()));
+   };
+   for (std::int32_t i = 0; i < network->getNbInputs(); ++i) log_tensor("input", network->getInput(i));
+   for (std::int32_t i = 0; i < network->getNbOutputs(); ++i) log_tensor("output", network->getOutput(i));
   }
   if (!admitted()) return;
   configure_optimization_profiles(*builder, *network, *config, options);
@@ -427,10 +417,10 @@ struct TensorRtEngine::Impl {
   config->setProgressMonitor(&progress);
   configure_tf32(*config, options.allow_tf32);
   if (options.log) {
-   emit("[trt:build] precision=model-defined automatic_fp16_lowering=not-applied fp16_permission=" + std::string(options.allow_fp16 ? "allowed" : "disabled") +
+   options.log("[trt:build] precision=model-defined automatic_fp16_lowering=not-applied fp16_permission=" + std::string(options.allow_fp16 ? "allowed" : "disabled") +
         " tf32_permission=" + std::string(options.allow_tf32 ? "allowed" : "disabled"));
+   options.log("[trt:build] building serialized engine");
   }
-  emit("[trt:build] building serialized engine");
   if (!admitted()) return;
   serialized.reset(builder->buildSerializedNetwork(*network, *config));
   const auto cuda_status = cudaPeekAtLastError();
@@ -445,12 +435,12 @@ struct TensorRtEngine::Impl {
   if (errors.getNbErrors() != 0 || errors.hasOverflowed() || cuda_status != cudaSuccess) errors.Check(false, options.context + " build TensorRT engine");
   if (!admitted()) return;
   if (serialized == nullptr) { throw std::runtime_error(options.context + " TensorRT buildSerializedNetwork failed"); }
-  emit("[trt:build] serialized bytes=" + std::to_string(serialized->size()));
+  if (options.log) options.log("[trt:build] serialized bytes=" + std::to_string(serialized->size()));
   if (!options.save_engine_path.empty()) { write_binary(options.save_engine_path, serialized->data(), serialized->size(), options.context); }
   if (!create_runtime()) return;
   engine.reset(runtime->deserializeCudaEngine(serialized->data(), serialized->size()));
   errors.Check(engine != nullptr, options.context + " deserialize built TensorRT engine");
-  emit("[trt:build] engine ready");
+  if (options.log) options.log("[trt:build] engine ready");
   logger.set_threshold(nvinfer1::ILogger::Severity::kWARNING);
  }
  std::filesystem::path model_path;

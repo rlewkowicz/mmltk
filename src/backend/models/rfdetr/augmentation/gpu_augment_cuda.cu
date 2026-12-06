@@ -4,6 +4,7 @@
 #include <cuda_runtime.h>
 #include <cmath>
 #include <cstdint>
+#include "gpu_augment_types.h"
 #include "detail/gpu_augment_cuda_launch.h"
 #include "detail/gpu_augment_plan_math.h"
 #include "src/frameworks/gpu/cuda/cuda_error.h"
@@ -41,8 +42,21 @@ __device__ __forceinline__ bool packed_thread_coordinate(const std::int64_t plan
  coordinate.plane = row_index / height;
  return true;
 }
-__device__ __forceinline__ float channel_mean(const int channel) { return channel == 0 ? 0.485F : (channel == 1 ? 0.456F : 0.406F); }
-__device__ __forceinline__ float channel_std(const int channel) { return channel == 0 ? 0.229F : (channel == 1 ? 0.224F : 0.225F); }
+// CUDA device code can use scalar host constant expressions directly.
+template <int Channel>
+constexpr float kChannelMean = kModelRgbMean[Channel];
+template <int Channel>
+constexpr float kChannelStd = kModelRgbStd[Channel];
+__device__ __forceinline__ float channel_mean(const int channel) {
+ if (channel == 0) return kChannelMean<0>;
+ if (channel == 1) return kChannelMean<1>;
+ return kChannelMean<2>;
+}
+__device__ __forceinline__ float channel_std(const int channel) {
+ if (channel == 0) return kChannelStd<0>;
+ if (channel == 1) return kChannelStd<1>;
+ return kChannelStd<2>;
+}
 template <typename Output>
 __device__ __forceinline__ Output normalized_output(const float value, const int channel);
 template <typename Output>

@@ -67,6 +67,7 @@ target_link_libraries(mmltk_backend_models_rfdetr_inference
         stb
 )
 mmltk_link_declarations(mmltk_backend_models_rfdetr_inference PUBLIC mmltk::backend::media::video)
+mmltk_link_declarations(mmltk_backend_models_rfdetr_inference PRIVATE mmltk::backend::models::rfdetr::augmentation)
 mmltk_enable_torch(mmltk_backend_models_rfdetr_inference PRIVATE)
 
 function(mmltk_add_backend_models_rfdetr_inference_tests)
@@ -101,8 +102,10 @@ function(mmltk_add_backend_models_rfdetr_inference_tests)
         mmltk::vendor::onnxruntime
         ONNX::onnx "${Protobuf_LIBRARY}"
         nlohmann_json)
+    mmltk_link_declarations(mmltk_backend_models_rfdetr_inference_tests PRIVATE mmltk::backend::models::rfdetr::augmentation)
     target_link_options(mmltk_backend_models_rfdetr_inference_tests PRIVATE
         "LINKER:--wrap=cudaEventCreateWithFlags" "LINKER:--wrap=cudaEventSynchronize"
+        "LINKER:--wrap=cudaEventRecord" "LINKER:--wrap=OrtGetApiBase"
         "LINKER:--wrap=cudaStreamSynchronize" "LINKER:--wrap=cudaStreamWaitEvent"
         "LINKER:--wrap=cuCtxGetCurrent" "LINKER:--wrap=cuCtxSetCurrent")
     mmltk_target_cuda_architectures(

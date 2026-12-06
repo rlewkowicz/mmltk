@@ -13,6 +13,8 @@ public:
  GpuBatchPreprocessor(const GpuBatchPreprocessor&) = delete;
  GpuBatchPreprocessor& operator=(const GpuBatchPreprocessor&) = delete;
  [[nodiscard]] torch::Tensor run(const mmltk::backend::data::Batch& batch, std::int64_t output_batch_size = 0);
+ // Borrow the active prefix on the selected device and stream. Order its next write after the last recorded reader.
+ [[nodiscard]] torch::Tensor acquire_output(std::int64_t output_batch_size, cudaStream_t stream);
  void record_consumer(cudaStream_t stream);
  [[nodiscard]] inline std::int64_t batch_capacity() const noexcept { return batch_capacity_; }
  [[nodiscard]] inline at::ScalarType output_type() const noexcept { return output_type_; }

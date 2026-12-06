@@ -3,7 +3,6 @@
 #include <algorithm>
 #include <array>
 #include <cstdint>
-#include <exception>
 #include <filesystem>
 #include <memory>
 #include <span>
@@ -48,25 +47,23 @@ namespace {
  if (shape.rank > kMaximumRuntimeRank) { throw std::invalid_argument("runtime tensor rank exceeds the public bound"); }
  return {shape.extents.data(), shape.rank};
 }
-class OnnxBindingScope final {
-public:
- explicit OnnxBindingScope(Ort::IoBinding& binding) noexcept : binding_(binding) {}
- ~OnnxBindingScope() noexcept {
-  try {
-   binding_.ClearBoundInputs();
-   binding_.ClearBoundOutputs();
-  } catch (...) {}
- }
- OnnxBindingScope(const OnnxBindingScope&) = delete;
- OnnxBindingScope& operator=(const OnnxBindingScope&) = delete;
+// Ort::Value owns only a wrapper around the current caller's external storage.
+struct BoundTensor final {
+ RuntimeTensorBuffer buffer{};
+ Ort::Value value{nullptr};
 
-private:
- Ort::IoBinding& binding_;
+ bool Update(const RuntimeTensorBuffer& next, const Ort::MemoryInfo& memory) {
+  if (buffer == next) return false;
+  const auto shape = shape_extents(next.shape);
+  value = Ort::Value::CreateTensor(memory, next.device_data, next.capacity_bytes, shape.data(), shape.size(), onnx_element_type(next.element_type));
+  buffer = next;
+  return true;
+ }
 };
 class OnnxRuntimeBackend final : public RuntimeBackend {
 public:
  explicit OnnxRuntimeBackend(RuntimeBackendOptions options)
-     : RuntimeBackend(options.device, options.command_stream), environment_(ORT_LOGGING_LEVEL_WARNING, "mmltk_runtime"), options_(std::move(options)) {
+     : RuntimeBackend(options.device, options.command_stream), environment_(ORT_LOGGING_LEVEL_WARNING, "mmltk_runtime"), options_(std::move(options)), cuda_memory_("Cuda", OrtArenaAllocator, options_.device, OrtMemTypeDefault) {
   if (options_.model_path.empty()) { throw std::invalid_argument("ONNX runtime model path is empty"); }
   session_options_.SetGraphOptimizationLevel(GraphOptimizationLevel::ORT_ENABLE_ALL);
   session_options_.SetIntraOpNumThreads(1);
@@ -84,32 +81,39 @@ public:
   session_ = std::make_unique<Ort::Session>(environment_.get(), options_.model_path.string().c_str(), session_options_);
   binding_ = std::make_unique<Ort::IoBinding>(*session_);
   ReadModelInfo();
-  output_values_.reserve(info_.output_count);
+  // BindInput may copy the pixels when a graph consumes its input on another device.
+  // Refresh that feed even when the caller reuses the same CUDA tensor.
+  const auto placement = session_->GetMemoryInfoForInputs();
+  if (placement.size() == 1 && placement.front()) {
+   const auto& input = placement.front();
+   input_on_device_ = input.GetDeviceType() == cuda_memory_.GetDeviceType() && input.GetVendorId() == cuda_memory_.GetVendorId() &&
+                      input.GetDeviceId() == options_.device && input.GetDeviceMemoryType() == cuda_memory_.GetDeviceMemoryType();
+  }
+  run_options_.AddConfigEntry("disable_synchronize_execution_providers", "1");
   const Ort::MemoryInfo pinned_memory("CudaPinned", OrtArenaAllocator, options_.device, OrtMemTypeCPUOutput);
   pinned_allocator_ = std::make_unique<Ort::Allocator>(*session_, pinned_memory);
  }
- ~OnnxRuntimeBackend() override { static_cast<void>(Close()); }
  [[nodiscard]] const RuntimeModelInfo& model_info() const noexcept override { return info_; }
  [[nodiscard]] RawSubmission Submit(const RuntimeTensorBuffer& input, const std::span<RuntimeTensorBuffer> outputs, const RuntimeContinuation continuation) override {
   cuda_lane().Activate();
-  OnnxBindingScope binding_scope{*binding_};
-  const Ort::MemoryInfo memory("Cuda", OrtArenaAllocator, options_.device, OrtMemTypeDefault);
-  const auto input_shape = shape_extents(input.shape);
-  Ort::Value input_value = Ort::Value::CreateTensor(memory, input.device_data, input.capacity_bytes, input_shape.data(), input_shape.size(), onnx_element_type(input.element_type));
-  binding_->BindInput(info_.input.name.c_str(), input_value);
-  output_values_.clear();
-  for (std::size_t index = 0U; index < outputs.size(); ++index) {
-   RuntimeTensorBuffer& output = outputs[index];
-   const auto output_shape = shape_extents(output.shape);
-   output_values_.push_back(Ort::Value::CreateTensor(memory, output.device_data, output.capacity_bytes, output_shape.data(), output_shape.size(), onnx_element_type(output.element_type)));
-   binding_->BindOutput(info_.outputs[index].name.c_str(), output_values_.back());
+  if (!std::exchange(bindings_valid_, false)) {
+   // Run only re-admits this lane after the failed submission physically settled.
+   ClearBindings();
+   binding_ = std::make_unique<Ort::IoBinding>(*session_);
   }
-  try {
-   Ort::RunOptions run_options;
-   run_options.AddConfigEntry("disable_synchronize_execution_providers", "1");
-   session_->Run(run_options, *binding_);
-  } catch (...) { cuda_lane().RethrowAfterSynchronization(std::current_exception()); }
+  if (input_binding_.Update(input, cuda_memory_) || !input_on_device_) {
+   // A CPU-only plan may copy on the default stream. A mixed plan may copy
+   // asynchronously on the configured CUDA stream before CPU execution.
+   if (!input_on_device_) cuda_lane().Synchronize();
+   binding_->BindInput(info_.input.name.c_str(), input_binding_.value);
+   if (!input_on_device_) cuda_lane().Synchronize();
+  }
+  for (std::size_t i = 0; i < outputs.size(); ++i) {
+   if (output_bindings_[i].Update(outputs[i], cuda_memory_)) binding_->BindOutput(info_.outputs[i].name.c_str(), output_bindings_[i].value);
+  }
+  session_->Run(run_options_, *binding_);
   cuda_lane().Record(continuation);
+  bindings_valid_ = true;
   return cuda_lane().Receipt(outputs.size());
  }
  [[nodiscard]] RuntimeStatus ReleaseBackendResources() noexcept override {
@@ -117,8 +121,7 @@ public:
    logger.trace("event=onnx.runtime.release phase=before_session stream={} status={} last_error={}", cuda_lane().native_stream(),
     static_cast<int>(cudaStreamQuery(reinterpret_cast<cudaStream_t>(cuda_lane().native_stream()))), static_cast<int>(cudaPeekAtLastError()));
   });
-  binding_.reset();
-  output_values_.clear();
+  ClearBindings();
   session_.reset();
   // Session destruction can enqueue deferred CPU frees. Keep its actual arena
   // alive until those callbacks finish, so its final cudaFreeHost runs here.
@@ -134,11 +137,16 @@ public:
  [[nodiscard]] std::shared_ptr<RuntimeBackend> MakeLane(BorrowedCommandStream command_stream) const override {
   auto options = options_;
   options.command_stream = command_stream;
-  return std::make_shared<OnnxRuntimeBackend>(options);
+  return Own(std::make_unique<OnnxRuntimeBackend>(options));
  }
  void SaveCompiledModel(const std::filesystem::path&) const override { throw std::logic_error("ONNX Runtime does not produce a compiled model artifact"); }
 
 private:
+ void ClearBindings() noexcept {
+  binding_.reset();
+  input_binding_ = {};
+  for (std::size_t i = 0; i < info_.output_count; ++i) output_bindings_[i] = {};
+ }
  void ReadModelInfo() {
   Ort::AllocatorWithDefaultOptions allocator;
   if (session_->GetInputCount() != 1U) { throw std::runtime_error("runtime backend requires exactly one model input"); }
@@ -168,11 +176,16 @@ private:
  RuntimeBackendOptions options_;
  RuntimeModelInfo info_;
  Ort::SessionOptions session_options_;
+ Ort::MemoryInfo cuda_memory_;
+ Ort::RunOptions run_options_;
  std::unique_ptr<Ort::Allocator> pinned_allocator_;
  std::unique_ptr<Ort::Session> session_;
+ bool input_on_device_{};
+ bool bindings_valid_ = true;
+ BoundTensor input_binding_;
+ std::array<BoundTensor, kMaximumRuntimeOutputs> output_bindings_{};
  std::unique_ptr<Ort::IoBinding> binding_;
- std::vector<Ort::Value> output_values_;
 };
 }  // namespace
-[[nodiscard]] std::shared_ptr<RuntimeBackend> make_onnx_runtime_backend(const RuntimeBackendOptions& options) { return std::make_shared<OnnxRuntimeBackend>(options); }
+[[nodiscard]] std::shared_ptr<RuntimeBackend> make_onnx_runtime_backend(const RuntimeBackendOptions& options) { return RuntimeBackend::Own(std::make_unique<OnnxRuntimeBackend>(options)); }
 }  // namespace mmltk::backend::ml::runtime

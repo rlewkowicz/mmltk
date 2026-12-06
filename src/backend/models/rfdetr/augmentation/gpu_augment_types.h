@@ -1,6 +1,8 @@
 #pragma once
 #include <cstdint>
 namespace mmltk::backend::models::rfdetr {
+inline constexpr float kModelRgbMean[3]{0.485F, 0.456F, 0.406F};
+inline constexpr float kModelRgbStd[3]{0.229F, 0.224F, 0.225F};
 // Final output-image erasure. Channel dropout deliberately has no spatial effect.
 struct AugmentationSpatialErasure {
  std::uint64_t key = 0;

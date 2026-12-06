@@ -3,7 +3,6 @@
 #include <cstdint>
 #include <exception>
 #include <memory>
-#include <mutex>
 #include <span>
 #include <stdexcept>
 #include <string>
@@ -11,6 +10,9 @@
 #include <utility>
 #include "src/backend/ml/runtime/analysis_provider.h"
 #include "src/backend/ml/runtime/tensorrt_runtime.h"
+#include "src/frameworks/gpu/cuda/cuda_context_scope.h"
+#include "src/frameworks/gpu/cuda/cuda_error.h"
+#include "src/frameworks/gpu/cuda/terminal_cuda_retirement_owner.h"
 namespace mmltk::backend::ml::runtime {
 namespace {
 void require_cuda(const RuntimeStatus status, const char* operation) {
@@ -19,64 +21,144 @@ void require_cuda(const RuntimeStatus status, const char* operation) {
 }  // namespace
 CudaOperationError::CudaOperationError(const RuntimeStatus status, const std::string_view operation)
     : std::runtime_error(std::string(operation) + ": " + cudaGetErrorString(static_cast<cudaError_t>(status))), status_(status) {}
-RuntimeBackend::RuntimeBackend(const std::int32_t device, const BorrowedCommandStream command_stream) : lane_(device, command_stream) {}
+RuntimeStatus runtime_physical_failure(const RuntimeStatus status) noexcept { return status == cudaErrorMemoryAllocation ? kRuntimeSuccess : status; }
+RuntimeStatus runtime_physical_failure(const std::exception_ptr& failure) noexcept {
+ if (!failure) return kRuntimeSuccess;
+ RuntimeStatus status = kRuntimeSuccess;
+ try { std::rethrow_exception(failure); }
+ catch (const CudaOperationError& error) { status = error.status(); }
+ catch (const frameworks::gpu::CudaError& error) { status = error.status(); }
+ catch (const frameworks::gpu::CudaContextFailure&) { status = cudaErrorUnknown; }
+ catch (...) {}
+ return runtime_physical_failure(status);
+}
+struct RuntimeBackend::TerminalCustody final {
+ frameworks::gpu::TerminalCudaRetirementOwner owner{1};
+ frameworks::gpu::TerminalCudaRetirementLease lease = frameworks::gpu::ReserveTerminalCudaLease(owner);
+ std::unique_ptr<RuntimeBackend> native;
+};
+RuntimeBackend::RuntimeBackend(const std::int32_t device, const BorrowedCommandStream command_stream)
+    : terminal_(std::make_shared<TerminalCustody>()), lane_(device, command_stream) {}
+std::shared_ptr<RuntimeBackend> RuntimeBackend::Own(std::unique_ptr<RuntimeBackend> native) {
+ auto* lane = native.get();
+ return {lane, [owner = std::move(native)](RuntimeBackend*) mutable noexcept {
+  // Weak observers can keep a shared_ptr deleter around after its last strong reference.
+  auto resource = std::move(owner);
+  const auto status = resource->Close();
+  if (status != kRuntimeSuccess) {
+   auto terminal = std::move(resource->terminal_);
+   terminal->native = std::move(resource);
+   auto& lease = terminal->lease;
+   std::move(lease).Install(frameworks::gpu::TerminalCudaCustody::Share(std::move(terminal)), static_cast<cudaError_t>(status));
+  }
+ }};
+}
 std::int32_t RuntimeBackend::device() const noexcept { return lane_.device(); }
 BorrowedCommandStream RuntimeBackend::command_stream() const noexcept { return lane_.command_stream(); }
-RuntimeBackend::~RuntimeBackend() {
- std::lock_guard lock(state_mutex_);
- state_ = LaneState::Closed;
-}
+RuntimeBackend::~RuntimeBackend() = default;
+// A concurrent operation waits for its owner. A callback on that owner's
+// thread can report the busy lane immediately. No mutex spans user code.
+class RuntimeBackend::LaneAccess final {
+public:
+ explicit LaneAccess(RuntimeBackend& lane) noexcept : thread_(lane.operation_thread_) {
+  const auto self = std::this_thread::get_id();
+  std::thread::id previous{};
+  while (!thread_.compare_exchange_strong(previous, self, std::memory_order_acquire, std::memory_order_relaxed)) {
+   if (previous == self) return;
+   thread_.wait(previous, std::memory_order_relaxed);
+   previous = {};
+  }
+  acquired_ = true;
+ }
+ ~LaneAccess() {
+  if (acquired_) {
+   thread_.store({}, std::memory_order_release);
+   thread_.notify_one();
+  }
+ }
+ explicit operator bool() const noexcept { return acquired_; }
+ LaneAccess(const LaneAccess&) = delete;
+ LaneAccess& operator=(const LaneAccess&) = delete;
+private:
+ std::atomic<std::thread::id>& thread_;
+ bool acquired_ = false;
+};
 RuntimeSubmission RuntimeBackend::Run(
- const RuntimeTensorBuffer& input, std::span<RuntimeTensorBuffer> outputs, const RuntimeOutputBinding output_binding, const RuntimeContinuation continuation, std::shared_ptr<void> retained_storage) {
- std::shared_ptr<RuntimeBackend> owner = weak_from_this().lock();
+ const RuntimeTensorBuffer& input, std::span<RuntimeTensorBuffer> outputs, const RuntimeOutputBinding output_binding, const RuntimeContinuation continuation, std::shared_ptr<void> retained_storage,
+ RuntimeFailureClassifier& classify_failure) {
+ auto owner = weak_from_this().lock();
  if (!owner) throw std::logic_error("runtime lane must have shared lifetime ownership");
- std::unique_lock lane_lock(state_mutex_);
+ std::shared_ptr<void> released;
+ LaneAccess access(*this);
+ if (!access) throw std::logic_error("runtime lane is not available for submission");
  const std::uint64_t generation = ClaimIssuing();
+ bool may_have_work = output_binding.bind != nullptr;
  try {
   output_binding.Invoke(device(), command_stream().native_handle, outputs);
   ValidateRuntimeTensorSet(model_info(), input, outputs);
+  may_have_work = true;
   const RawSubmission submitted = Submit(input, outputs, continuation);
+  active_submission_.emplace(ActiveSubmission{.receipt = submitted, .retained_storage = std::move(retained_storage)});
+  state_ = LaneState::Active;
   if (submitted.device != device() || submitted.output_count != outputs.size() || !submitted.stream || submitted.stream != command_stream() || submitted.completion_event == 0U) {
-   active_submission_.emplace(ActiveSubmission{.receipt = submitted, .retained_storage = std::move(retained_storage)});
-   state_ = LaneState::Active;
-   const auto retired = SettleActive(false, LaneState::Idle, LaneState::Active);
+   const auto retired = SettleActive(false, LaneState::Idle, released);
    if (retired != kRuntimeSuccess) throw CudaOperationError{retired, "invalid runtime submission retirement"};
    throw std::runtime_error("runtime backend returned an invalid submission receipt");
   }
-  active_submission_.emplace(ActiveSubmission{.receipt = submitted, .retained_storage = std::move(retained_storage)});
-  state_ = LaneState::Active;
   return RuntimeSubmission{std::move(owner), generation, submitted.device, submitted.stream, submitted.completion_event, submitted.output_count};
  } catch (...) {
-  if (state_ == LaneState::Issuing) state_ = LaneState::Idle;
+  if (state_ == LaneState::Issuing) {
+   const RawSubmission issued{.device = device(), .stream = command_stream()};
+   const auto settled = may_have_work ? lane_.Retire(issued) : kRuntimeSuccess;
+   if (settled != kRuntimeSuccess) {
+    const auto primary = classify_failure(std::current_exception());
+    active_submission_.emplace(ActiveSubmission{.receipt = issued, .retained_storage = std::move(retained_storage)});
+    state_ = LaneState::Terminal;
+    first_failure_ = primary != kRuntimeSuccess ? primary : settled;
+    if (primary != kRuntimeSuccess) throw;
+    throw CudaOperationError{settled, "unsettled runtime submission"};
+   }
+   state_ = LaneState::Idle;
+  }
   throw;
  }
 }
 void RuntimeBackend::ReleaseAfterCompletion(RuntimeSubmission&& submission) {
  if (submission.owner_.get() != this) throw std::invalid_argument("runtime submission does not belong to this active lane");
- const std::shared_ptr<RuntimeBackend> keep_alive = submission.owner_;
- std::unique_lock lane_lock(state_mutex_);
- if (state_ != LaneState::Active || !active_submission_.has_value() || submission.generation_ != generation_) throw std::invalid_argument("runtime submission is not the active lane receipt");
- const RuntimeStatus completed = SettleActive(true, LaneState::Idle, LaneState::Active);
+ auto keep_alive = submission.owner_;
+ std::shared_ptr<void> released;
+ RuntimeStatus completed{};
+ {
+  LaneAccess access(*this);
+  if (!access || state_ != LaneState::Active || !active_submission_ || submission.generation_ != generation_) throw std::invalid_argument("runtime submission is not the active lane receipt");
+  completed = SettleActive(true, LaneState::Idle, released);
+ }
  submission.Disarm();
- lane_lock.unlock();
- static_cast<void>(keep_alive);
  if (completed != kRuntimeSuccess) throw CudaOperationError{completed, "runtime submission completion observation failed"};
 }
+void RuntimeBackend::AbandonSubmission(const std::uint64_t generation) noexcept {
+ std::shared_ptr<void> released;
+ LaneAccess access(*this);
+ if (access && state_ == LaneState::Active && generation == generation_ && active_submission_)
+  static_cast<void>(SettleActive(false, LaneState::Idle, released));
+}
 RuntimeStatus RuntimeBackend::Close() noexcept {
- std::unique_lock lane_lock(state_mutex_);
+ std::shared_ptr<void> released;
+ LaneAccess access(*this);
+ if (!access) return cudaErrorNotReady;
  if (state_ == LaneState::Closed) return kRuntimeSuccess;
- if (state_ == LaneState::Active) state_ = LaneState::Closing;
- if (state_ == LaneState::Closing && active_submission_.has_value()) {
-  const auto settled = SettleActive(true, LaneState::Closing, LaneState::Closing);
+ if (state_ == LaneState::Terminal) return first_failure_;
+ state_ = LaneState::Closing;
+ if (active_submission_) {
+  const auto settled = SettleActive(false, LaneState::Closing, released);
   if (settled != kRuntimeSuccess) return settled;
  }
- state_ = LaneState::Closing;
  const auto status = CloseResources();
- if (status == kRuntimeSuccess) state_ = LaneState::Closed;
- return status;
+ if (status != kRuntimeSuccess) return RememberFailure(status);
+ state_ = LaneState::Closed;
+ first_failure_ = kRuntimeSuccess;
+ return kRuntimeSuccess;
 }
-RuntimeStatus RuntimeBackend::ObserveCompletion() noexcept { return lane_.Observe(); }
-RuntimeStatus RuntimeBackend::RetireIssuedSubmission(const RawSubmission& submission) noexcept { return lane_.Retire(submission); }
 RuntimeStatus RuntimeBackend::CloseResources() noexcept {
  const RuntimeStatus selected = lane_.Select();
  if (selected != kRuntimeSuccess) return selected;
@@ -85,22 +167,27 @@ RuntimeStatus RuntimeBackend::CloseResources() noexcept {
  return lane_.Close();
 }
 std::uint64_t RuntimeBackend::ClaimIssuing() {
+ if (first_failure_ != kRuntimeSuccess) throw CudaOperationError{first_failure_, "unsettled runtime submission"};
  if (state_ != LaneState::Idle) throw std::logic_error("runtime lane is not available for submission");
  state_ = LaneState::Issuing;
  if (++generation_ == 0U) ++generation_;
  return generation_;
 }
-RuntimeStatus RuntimeBackend::SettleActive(const bool observe_completion, const LaneState succeeded, const LaneState failed) noexcept {
- if (!active_submission_.has_value()) return kRuntimeSuccess;
+RuntimeStatus RuntimeBackend::RememberFailure(const RuntimeStatus status) noexcept {
+ if (first_failure_ == kRuntimeSuccess) first_failure_ = status;
+ return first_failure_;
+}
+RuntimeStatus RuntimeBackend::SettleActive(const bool observe, const LaneState succeeded, std::shared_ptr<void>& released) noexcept {
  state_ = LaneState::Settling;
- const auto status = observe_completion ? ObserveCompletion() : RetireIssuedSubmission(active_submission_->receipt);
- if (status == kRuntimeSuccess) {
-  active_submission_.reset();
-  state_ = succeeded;
- } else {
-  state_ = failed;
+ const auto status = observe ? lane_.Observe() : lane_.Retire(active_submission_->receipt);
+ if (status != kRuntimeSuccess) {
+  state_ = LaneState::Closing;
+  return RememberFailure(status);
  }
- return status;
+ released = std::move(active_submission_->retained_storage);
+ active_submission_.reset();
+ state_ = succeeded;
+ return kRuntimeSuccess;
 }
 RuntimeBackend::CudaLane::CudaLane(const std::int32_t device, const BorrowedCommandStream command_stream) : device_(device), stream_(command_stream.native_handle), owns_stream_(!command_stream) {
  if (device_ < 0) throw std::invalid_argument("runtime CUDA lane device is invalid");
@@ -128,21 +215,8 @@ void RuntimeBackend::CudaLane::Synchronize() const {
 }
 void RuntimeBackend::CudaLane::Record(const RuntimeContinuation continuation) const {
  Activate();
- try {
-  continuation.Invoke(device_, stream_);
-  require_cuda(cudaEventRecord(reinterpret_cast<cudaEvent_t>(completion_), reinterpret_cast<cudaStream_t>(stream_)), "cudaEventRecord");
- } catch (...) { RethrowAfterSynchronization(std::current_exception()); }
-}
-void RuntimeBackend::CudaLane::RethrowAfterSynchronization(std::exception_ptr exception) const {
- const auto settled = cudaStreamSynchronize(reinterpret_cast<cudaStream_t>(stream_));
- if (settled != cudaSuccess) {
-  try {
-   std::rethrow_exception(exception);
-  } catch (const CudaOperationError&) { throw; } catch (...) {
-   throw CudaOperationError{static_cast<RuntimeStatus>(settled), "cudaStreamSynchronize"};
-  }
- }
- std::rethrow_exception(exception);
+ continuation.Invoke(device_, stream_);
+ require_cuda(cudaEventRecord(reinterpret_cast<cudaEvent_t>(completion_), reinterpret_cast<cudaStream_t>(stream_)), "cudaEventRecord");
 }
 RuntimeStatus RuntimeBackend::CudaLane::Select() const noexcept { return static_cast<RuntimeStatus>(cudaSetDevice(device_)); }
 RuntimeStatus RuntimeBackend::CudaLane::Observe() const noexcept {

@@ -1,4 +1,6 @@
 #include <cuda_runtime.h>
+#include <cuda_fp16.h>
+#include <type_traits>
 #include <cmath>
 #include <cstddef>
 #include <cstdint>
@@ -19,8 +21,9 @@ namespace {
  const auto final_channel_offset = row_bytes - 1U;
  return last_row_offset <= kMaximumOffset - final_channel_offset;
 }
-__global__ void resize_bgr_to_planar_kernel(const std::uint8_t* src, std::size_t src_pitch_bytes, std::uint32_t src_width, std::uint32_t src_height, float* dst, std::uint32_t dst_width,
- std::uint32_t dst_height, float scale_x, float scale_y, std::uint32_t edge) {
+template <class Output, bool Normalize>
+__global__ void resize_bgr_to_planar_kernel(const std::uint8_t* src, std::size_t src_pitch_bytes, std::uint32_t src_width, std::uint32_t src_height, Output* dst, std::uint32_t dst_width,
+ std::uint32_t dst_height, float scale_x, float scale_y, std::uint32_t edge, float3 mean, float3 stddev) {
  const std::uint32_t position = blockDim.x * blockIdx.x + threadIdx.x;
  if (position >= edge) { return; }
  const std::uint32_t dx = position % dst_width;
@@ -53,12 +56,19 @@ __global__ void resize_bgr_to_planar_kernel(const std::uint8_t* src, std::size_t
  g /= 255.0f;
  b /= 255.0f;
  const std::size_t area = static_cast<std::size_t>(dst_width) * dst_height;
- float* dst_r = dst + static_cast<std::size_t>(dy) * dst_width + dx;
- float* dst_g = dst_r + area;
- float* dst_b = dst_g + area;
- *dst_r = r;
- *dst_g = g;
- *dst_b = b;
+ if constexpr (Normalize) {
+  // Keep the unit-RGB rounding boundary of the original float tensor.
+  r = __fsub_rn(r, mean.x) / stddev.x;
+  g = __fsub_rn(g, mean.y) / stddev.y;
+  b = __fsub_rn(b, mean.z) / stddev.z;
+ }
+ const auto store = [](float value) {
+  if constexpr (std::is_same_v<Output, __half>) return __float2half_rn(value);
+  else return value;
+ };
+ dst[position] = store(r);
+ dst[position + area] = store(g);
+ dst[position + 2U * area] = store(b);
 }
 __global__ void vertical_flip_in_place_pitched_kernel(std::uint8_t* buffer, std::size_t pitch_bytes, std::uint32_t width, std::uint32_t height) {
  const std::uint32_t x = blockIdx.x * blockDim.x + threadIdx.x;
@@ -92,8 +102,8 @@ const char* validate_bgr_split_to_planar_float_args(
  if (destination_pixels > std::numeric_limits<std::size_t>::max() / (3U * sizeof(float))) { return "destination planes exceed the pointer-offset range"; }
  return nullptr;
 }
-cudaError_t launch_bgr_split_to_planar_float(
- const std::uint8_t* src, std::size_t src_pitch_bytes, std::uint32_t src_width, std::uint32_t src_height, float* dst, std::uint32_t dst_width, std::uint32_t dst_height, cudaStream_t stream) {
+cudaError_t launch_bgr_to_planar(
+ const std::uint8_t* src, std::size_t src_pitch_bytes, std::uint32_t src_width, std::uint32_t src_height, void* dst, std::uint32_t dst_width, std::uint32_t dst_height, PlanarRgbType type, const PlanarRgbNormalization* normalization, cudaStream_t stream) {
  if (src == nullptr || dst == nullptr || src_width == 0U || src_height == 0U || dst_width == 0U || dst_height == 0U) { return cudaErrorInvalidValue; }
  if (validate_bgr_split_to_planar_float_args(src_pitch_bytes, src_width, src_height, dst_width, dst_height, stream) != nullptr) { return cudaErrorInvalidValue; }
  const float scale_x = static_cast<float>(src_width) / static_cast<float>(dst_width);
@@ -101,7 +111,24 @@ cudaError_t launch_bgr_split_to_planar_float(
  const std::uint32_t jobs = dst_width * dst_height;
  constexpr std::uint32_t kThreads = 256;
  const std::uint32_t blocks = divide_rounding_up(jobs, kThreads);
- resize_bgr_to_planar_kernel<<<blocks, kThreads, 0, stream>>>(src, src_pitch_bytes, src_width, src_height, dst, dst_width, dst_height, scale_x, scale_y, jobs);
+ float3 mean{}, stddev{};
+ const auto launch = [&]<class Output, bool Normalize>() {
+  resize_bgr_to_planar_kernel<Output, Normalize><<<blocks, kThreads, 0, stream>>>(src, src_pitch_bytes, src_width, src_height, static_cast<Output*>(dst), dst_width, dst_height, scale_x, scale_y, jobs, mean, stddev);
+ };
+ if (normalization) {
+  const auto m = normalization->mean, s = normalization->stddev;
+  for (unsigned c = 0; c < 3; ++c)
+   if (!std::isfinite(m[c]) || !std::isfinite(s[c]) || s[c] <= 0.F) return cudaErrorInvalidValue;
+  mean = make_float3(m[0], m[1], m[2]);
+  stddev = make_float3(s[0], s[1], s[2]);
+  switch (type) {
+   case PlanarRgbType::Float32: launch.template operator()<float, true>(); break;
+   case PlanarRgbType::Float16: launch.template operator()<__half, true>(); break;
+   default: return cudaErrorInvalidValue;
+  }
+ } else {
+  launch.template operator()<float, false>();
+ }
  return cudaPeekAtLastError();
 }
 cudaError_t launch_bgr_vertical_flip_in_place_pitched(std::uint8_t* buffer, std::size_t pitch_bytes, std::uint32_t width, std::uint32_t height, cudaStream_t stream) {

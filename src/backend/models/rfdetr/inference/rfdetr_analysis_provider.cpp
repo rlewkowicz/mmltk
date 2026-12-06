@@ -2,7 +2,6 @@
 module;
 #include <c10/cuda/CUDAGuard.h>
 #include <c10/cuda/CUDAStream.h>
-#include <c10/util/Exception.h>
 #include <cuda_runtime.h>
 #include <torch/torch.h>
 #include <chrono>
@@ -16,6 +15,7 @@ module;
 #include <stdexcept>
 #include <utility>
 #include "src/backend/imaging/raster/image_operations.h"
+#include "src/backend/models/rfdetr/augmentation/gpu_augment_types.h"
 #include "src/backend/models/rfdetr/core/gpu_batch_preprocessor.h"
 #include "src/backend/models/rfdetr/core/class_artifact.h"
 #include "src/backend/models/rfdetr/core/postprocess.h"
@@ -25,7 +25,6 @@ module;
 #include "src/backend/ml/runtime/analysis_provider.h"
 #include "src/backend/ml/runtime/backend_factory.h"
 #include "src/backend/ml/runtime/tensorrt_runtime.h"
-#include "src/frameworks/gpu/cuda/cuda_context_scope.h"
 #include "src/frameworks/gpu/cuda/cuda_device_scope.h"
 #include "src/frameworks/gpu/cuda/cuda_error.h"
 #include "src/frameworks/gpu/cuda/terminal_cuda_retirement_owner.h"
@@ -54,17 +53,6 @@ private:
  std::shared_ptr<Impl> impl_;
 };
 namespace {
-runtime::RuntimeStatus analysis_physical_failure(const std::exception_ptr& error) noexcept {
- runtime::RuntimeStatus status = runtime::kRuntimeSuccess;
- try {
-  std::rethrow_exception(error);
- } catch (const frameworks::gpu::CudaError& failure) { status = failure.status(); } catch (const runtime::CudaOperationError& failure) {
-  status = failure.status();
- } catch (const c10::AcceleratorError& failure) { status = failure.get_error_code(); } catch (const frameworks::gpu::CudaContextFailure&) {
-  status = cudaErrorUnknown;
- } catch (...) {}
- return status == cudaErrorMemoryAllocation ? runtime::kRuntimeSuccess : status;
-}
 [[nodiscard]] std::uint64_t steady_now_ns() noexcept {
  return static_cast<std::uint64_t>(std::chrono::duration_cast<std::chrono::nanoseconds>(std::chrono::steady_clock::now().time_since_epoch()).count());
 }
@@ -97,6 +85,8 @@ struct RfdetrAnalysisProvider::Impl final {
    half = backend->input_element_type() == runtime::RuntimeElementType::Float16;
    if (!resolution || (!half && backend->input_element_type() != runtime::RuntimeElementType::Float32)) throw std::invalid_argument("RF-DETR analysis requires a static float runtime lane");
   }
+  c10::cuda::CUDAStreamGuard input_guard{cuda_stream()};
+  ensure_regions(1);
   const auto& layout = native ? native->class_layout() : backend->class_layout();
   const auto& admission = native ? native->class_artifact() : backend->class_artifact();
   meaning = {layout->catalog(), layout->domain(), static_cast<std::uint32_t>(layout->output_width())};
@@ -120,17 +110,11 @@ struct RfdetrAnalysisProvider::Impl final {
   active_submission.reset();
   ClearCounts();
   preprocessor.reset();
-  input_float.reset();
   backend.reset();
   return runtime::kRuntimeSuccess;
  }
- void ensure_regions(std::size_t count) {
-  if (input_float.defined() && static_cast<std::size_t>(input_float.size(0)) >= count) return;
-  const auto options = torch::TensorOptions().dtype(at::kFloat).device(torch::kCUDA, device);
-  auto input = torch::empty({static_cast<std::int64_t>(count), 3, resolution, resolution}, options);
-  auto preprocessing = std::make_unique<GpuBatchPreprocessor>(count, resolution, resolution, device, half ? at::kHalf : at::kFloat);
-  input_float = std::move(input);
-  preprocessor = std::move(preprocessing);
+ void ensure_regions(std::int64_t count) {
+  if (!preprocessor || count > preprocessor->batch_capacity()) preprocessor = std::make_unique<GpuBatchPreprocessor>(count, resolution, resolution, device, half ? at::kHalf : at::kFloat);
  }
  [[nodiscard]] c10::cuda::CUDAStream cuda_stream() const noexcept { return c10::cuda::getStreamFromExternal(stream, c10::DeviceIndex(device)); }
  std::shared_ptr<RfdetrRuntimeBackend> backend;
@@ -139,7 +123,6 @@ struct RfdetrAnalysisProvider::Impl final {
  runtime::AnalysisCatalog meaning;
  runtime::AnalysisOutputCapacity limits;
  bool half{};
- torch::Tensor input_float;
  std::unique_ptr<GpuBatchPreprocessor> preprocessor;
  std::optional<runtime::RuntimeSubmission> active_submission;
  std::span<runtime::AnalysisAnnotationStorage> active_annotations;
@@ -163,7 +146,7 @@ void RfdetrAnalysisProvider::Initialize(const RfdetrRuntimeBackendOptions& optio
   impl_->Initialize(options);
  } catch (...) {
   const auto failure = std::current_exception();
-  if (const auto status = analysis_physical_failure(failure); status != runtime::kRuntimeSuccess) {
+  if (const auto status = rfdetr_physical_failure(failure); status != runtime::kRuntimeSuccess) {
    FailInitialization(status);
   } else if (Shutdown()) {
    std::rethrow_exception(failure);
@@ -195,17 +178,25 @@ RfdetrAnalysisProvider::ProviderWorkResult RfdetrAnalysisProvider::DoAnalyze(con
   mmltk::frameworks::gpu::ensure_cuda_ok(cudaStreamWaitEvent(impl_->stream, reinterpret_cast<cudaEvent_t>(request.source_ready.event), 0U), "RF-DETR analysis source readiness");
   impl_->active_annotations = request.annotations;
   const std::size_t count = request.regions.size();
-  impl_->ensure_regions(count);
-  auto input_float = impl_->input_float.narrow(0, 0, static_cast<std::int64_t>(count));
+  if (impl_->backend) {
+   const auto model_batch = impl_->backend->model_info().input.shape.extents[0];
+   if (model_batch > 0 && static_cast<std::size_t>(model_batch) != count) throw std::invalid_argument("RF-DETR analysis batch does not match the model input");
+  }
+  const auto batch = static_cast<std::int64_t>(count);
+  impl_->ensure_regions(batch);
+  auto input = impl_->preprocessor->acquire_output(batch, impl_->stream);
+  auto* destination = static_cast<std::byte*>(input.data_ptr());
+  const auto image_bytes = input.nbytes() / count;
+  namespace raster = mmltk::backend::imaging::raster;
+  const auto type = impl_->half ? raster::PlanarRgbType::Float16 : raster::PlanarRgbType::Float32;
   for (std::size_t index = 0U; index < count; ++index) {
    const runtime::AnalysisRegion& region = request.regions[index];
    const auto* source = reinterpret_cast<const std::uint8_t*>(request.source.pixels.address) + static_cast<std::size_t>(region.y) * request.source.pitch_bytes +
                         static_cast<std::size_t>(region.x) * request.source.channels;
-   mmltk::frameworks::gpu::ensure_cuda_ok(static_cast<cudaError_t>(mmltk::backend::imaging::raster::launch_bgr_split_to_planar_float(source, request.source.pitch_bytes, region.width, region.height,
-                                           input_float[index].data_ptr<float>(), impl_->resolution, impl_->resolution, reinterpret_cast<std::uintptr_t>(impl_->stream))),
+   mmltk::frameworks::gpu::ensure_cuda_ok(static_cast<cudaError_t>(raster::launch_bgr_to_normalized_planar_rgb(source, request.source.pitch_bytes, region.width, region.height,
+                                           destination + index * image_bytes, impl_->resolution, impl_->resolution, type, {kModelRgbMean, kModelRgbStd}, reinterpret_cast<std::uintptr_t>(impl_->stream))),
     "RF-DETR analysis preprocessing");
   }
-  auto input = impl_->preprocessor->run({.num_images = count, .device_images = input_float.data_ptr<float>()});
   auto event = reinterpret_cast<std::uintptr_t>(impl_->ready);
   if (impl_->native) {
    impl_->native->Run(input, request.annotations, {}, impl_->native->artifacts().config.has_masks(), impl_->confidence_threshold);
@@ -226,7 +217,7 @@ RfdetrAnalysisProvider::ProviderWorkResult RfdetrAnalysisProvider::DoAnalyze(con
    .output_count = request.annotations.size(),
    .completion = {.device = impl_->device, .event = event, .producer_stream = reinterpret_cast<std::uintptr_t>(impl_->stream)}
   };
- } catch (...) { return {.identity = request.identity, .terminal = runtime::AnalysisTerminal::ExecutionFailure, .physical_status = analysis_physical_failure(std::current_exception())}; }
+ } catch (...) { return {.identity = request.identity, .terminal = runtime::AnalysisTerminal::ExecutionFailure, .physical_status = rfdetr_physical_failure(std::current_exception())}; }
 }
 runtime::RuntimeStatus RfdetrAnalysisProvider::ObserveCompletion(const runtime::AnalysisCompletion& completion) noexcept {
  if (completion.device != impl_->device || completion.producer_stream != reinterpret_cast<std::uintptr_t>(impl_->stream)) return cudaErrorInvalidResourceHandle;

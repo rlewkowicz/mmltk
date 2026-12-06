@@ -119,6 +119,32 @@ void test_split_to_planar_preserves_pixels_and_orientation() {
  CHECK(nearly_equal(output[3], 150.0f * kInv255));
  CHECK(nearly_equal(output[4], 10.0f * kInv255));
  CHECK(nearly_equal(output[5], 200.0f * kInv255));
+ namespace raster = mmltk::backend::imaging::raster;
+ constexpr float mean[]{0.1F, 0.2F, 0.3F};
+ constexpr float stddev[]{0.4F, 0.5F, 0.6F};
+ for (const auto type : {raster::PlanarRgbType::Float32, raster::PlanarRgbType::Float16}) {
+  const auto normalized = [&](std::size_t pitch, raster::PlanarRgbNormalization parameters) {
+   return raster::launch_bgr_to_normalized_planar_rgb(source.device, pitch, width, height, dst_device, width, height, type, parameters, reinterpret_cast<std::uintptr_t>(stream));
+  };
+  CHECK(normalized(2, {mean, stddev}) == cudaErrorInvalidValue);
+  constexpr float zero_std[]{1.F, 0.F, 1.F};
+  CHECK(normalized(source.pitch_bytes, {mean, zero_std}) == cudaErrorInvalidValue);
+  CUDA_ASSERT_OK(static_cast<cudaError_t>(normalized(source.pitch_bytes, {mean, stddev})));
+  CUDA_ASSERT_OK(cudaStreamSynchronize(stream));
+  std::array<float, 6> values;
+  if (type == raster::PlanarRgbType::Float16) {
+   std::array<__half, 6> half;
+   CUDA_ASSERT_OK(cudaMemcpy(half.data(), dst_device, sizeof(half), cudaMemcpyDeviceToHost));
+   for (unsigned i = 0; i < values.size(); ++i) values[i] = __half2float(half[i]);
+  } else {
+   CUDA_ASSERT_OK(cudaMemcpy(values.data(), dst_device, sizeof(values), cudaMemcpyDeviceToHost));
+  }
+  for (unsigned i = 0; i < values.size(); ++i) {
+   const auto channel = i / (width * height);
+   const float expected = (output[i] - mean[channel]) / stddev[channel];
+   CHECK(nearly_equal(values[i], type == raster::PlanarRgbType::Float16 ? __half2float(__float2half_rn(expected)) : expected));
+  }
+ }
  CUDA_ASSERT_OK(cudaFree(dst_device));
  CUDA_ASSERT_OK(cudaFree(source.device));
  CUDA_ASSERT_OK(cudaStreamDestroy(stream));

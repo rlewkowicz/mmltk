@@ -49,22 +49,26 @@ GpuBatchPreprocessor::~GpuBatchPreprocessor() {
  if (previous >= 0 && previous != device_id_) static_cast<void>(cudaSetDevice(previous));
 }
 torch::Tensor GpuBatchPreprocessor::run(const mmltk::backend::data::Batch& batch, std::int64_t output_batch_size) {
- require(resources_ != nullptr, "GPU preprocessing has terminal custody");
  const auto active_batch_size = static_cast<std::int64_t>(batch.num_images);
  if (output_batch_size == 0) { output_batch_size = active_batch_size; }
  require(active_batch_size > 0 && active_batch_size <= output_batch_size, "GPU preprocessing requires a non-empty active batch within the output batch");
- require(output_batch_size <= batch_capacity_, "GPU preprocessing batch exceeds preallocated capacity");
  require(batch.device_images != nullptr, "GPU preprocessing requires loader device images");
  const auto device_index = checked_device_index(device_id_);
  TorchCudaDeviceGuard device_guard(device_index);
- const cudaStream_t stream = current_torch_cuda_stream_object(device_index).stream();
+ const auto stream = current_torch_cuda_stream_object(device_index).stream();
+ auto output = acquire_output(output_batch_size, stream);
+ normalize_gpu_batch(batch.device_images, output.data_ptr(), active_batch_size, output_batch_size, height_, width_, preprocess_output_type(output_type_), stream);
+ return output;
+}
+torch::Tensor GpuBatchPreprocessor::acquire_output(const std::int64_t output_batch_size, cudaStream_t stream) {
+ require(resources_ != nullptr, "GPU preprocessing has terminal custody");
+ require(output_batch_size > 0 && output_batch_size <= batch_capacity_, "GPU preprocessing batch exceeds preallocated capacity");
  if (consumer_pending_) {
   Check(cudaStreamWaitEvent(stream, resources_->consumer_complete, 0), "cudaStreamWaitEvent for GPU preprocessing buffer reuse");
   consumer_pending_ = false;
  }
  producer_stream_ = stream;
  has_run_ = true;
- normalize_gpu_batch(batch.device_images, resources_->output.data_ptr(), active_batch_size, output_batch_size, height_, width_, preprocess_output_type(output_type_), stream);
  return output_batch_size == batch_capacity_ ? resources_->output : resources_->output.narrow(0, 0, output_batch_size);
 }
 void GpuBatchPreprocessor::record_consumer(cudaStream_t stream) {

@@ -7,7 +7,9 @@ module;
 #include "src/frameworks/gpu/cuda/terminal_cuda_retirement_owner.h"
 #include "analysis_delivery.h"
 #include "prediction_count.h"
+#include <c10/util/Exception.h>
 #include <cuda_runtime.h>
+#include <exception>
 #include <algorithm>
 #include <array>
 #include <cctype>
@@ -48,6 +50,13 @@ import mmltk.backend.ml.cuda.torch_scope;
 import mmltk.backend.models.rfdetr.model_export;
 namespace mmltk::backend::models::rfdetr {
 namespace runtime = mmltk::backend::ml::runtime;
+runtime::RuntimeStatus rfdetr_physical_failure(const std::exception_ptr& failure) noexcept {
+ if (!failure) return runtime::kRuntimeSuccess;
+ try { std::rethrow_exception(failure); }
+ catch (const c10::AcceleratorError& error) {
+  return runtime::runtime_physical_failure(error.get_error_code());
+ } catch (...) { return runtime::runtime_physical_failure(failure); }
+}
 namespace {
 [[nodiscard]] std::string normalized_backend_name(std::string name) {
  std::ranges::transform(name, name.begin(), [](const unsigned char value) { return static_cast<char>(std::tolower(value)); });
@@ -247,7 +256,7 @@ struct RfdetrRuntimeBackend::State final {
 RfdetrRuntimeBackend::RfdetrRuntimeBackend(std::shared_ptr<runtime::RuntimeBackend> lane, std::string backend_name, std::uint32_t static_resolution, std::size_t maximum_detections,
  std::shared_ptr<const ResolvedClassLayout> layout, RfdetrOutputContract output_contract, std::vector<RfdetrNamedOutputRole> output_roles, std::shared_ptr<const ClassArtifactAdmission> admission,
  std::shared_ptr<mmltk::frameworks::gpu::TerminalCudaRetirementOwner> retirement, mmltk::frameworks::gpu::PinnedHostBuffer::Operations operations)
-    : lane_(std::move(lane)), backend_name_(std::move(backend_name)), static_resolution_(static_resolution), maximum_detections_(maximum_detections), state_(std::make_unique<State>()) {
+    : lane_(std::move(lane)), backend_name_(std::move(backend_name)), static_resolution_(static_resolution), maximum_detections_(maximum_detections), state_(std::make_shared<State>()) {
  state_->retirement = retirement ? std::move(retirement) : std::make_shared<mmltk::frameworks::gpu::TerminalCudaRetirementOwner>(4U);
  state_->operations = operations;
  validate_prediction_candidates(maximum_detections_);
@@ -457,8 +466,8 @@ runtime::RuntimeSubmission RfdetrRuntimeBackend::Run(
  },
  };
  try {
-  std::shared_ptr<void> retained_storage = output_storage;
-  return lane_->Run(input, output_storage->buffers, binding, continuation, std::move(retained_storage));
+  // A receipt can outlive this wrapper. It also owns the postprocessing lane used by its continuation.
+  return lane_->Run(input, output_storage->buffers, binding, continuation, state_, rfdetr_physical_failure);
  } catch (...) {
   for (auto& annotation : annotations) {
    annotation.count.Reset();

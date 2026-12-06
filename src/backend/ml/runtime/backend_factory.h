@@ -1,17 +1,19 @@
 #pragma once
+#include <algorithm>
 #include <array>
+#include <atomic>
 #include <cstddef>
 #include <cstdint>
 #include <exception>
 #include <filesystem>
 #include <limits>
 #include <memory>
-#include <mutex>
 #include <optional>
 #include <span>
 #include <stdexcept>
 #include <string>
 #include <string_view>
+#include <thread>
 #include <utility>
 namespace mmltk::backend::ml::runtime {
 using RuntimeStatus = std::int32_t;
@@ -43,9 +45,15 @@ public:
 private:
  RuntimeStatus status_ = kRuntimeSuccess;
 };
+using RuntimeFailureClassifier = RuntimeStatus(const std::exception_ptr&) noexcept;
+[[nodiscard]] RuntimeStatus runtime_physical_failure(RuntimeStatus) noexcept;
+[[nodiscard]] RuntimeStatus runtime_physical_failure(const std::exception_ptr&) noexcept;
 struct RuntimeShape final {
  std::uint8_t rank = 0U;
  std::array<std::int64_t, kMaximumRuntimeRank> extents{};
+ [[nodiscard]] constexpr bool operator==(const RuntimeShape& other) const noexcept {
+  return rank == other.rank && std::equal(extents.begin(), extents.begin() + std::min<std::size_t>(rank, extents.size()), other.extents.begin());
+ }
 };
 struct RuntimeTensorDescriptor final {
  std::string name;
@@ -63,6 +71,7 @@ struct RuntimeTensorBuffer final {
  std::size_t capacity_bytes = 0U;
  RuntimeShape shape{};
  RuntimeElementType element_type = RuntimeElementType::Float32;
+ constexpr bool operator==(const RuntimeTensorBuffer&) const noexcept = default;
 };
 // A submission-scoped, non-owning enqueue hook.  The context must remain valid
 // only for the synchronous duration of RuntimeBackend::Run.
@@ -143,7 +152,8 @@ public:
  [[nodiscard]] std::int32_t device() const noexcept;
  [[nodiscard]] BorrowedCommandStream command_stream() const noexcept;
  [[nodiscard]] RuntimeSubmission Run(
-  const RuntimeTensorBuffer& input, std::span<RuntimeTensorBuffer> outputs, const RuntimeOutputBinding output_binding, const RuntimeContinuation continuation, std::shared_ptr<void> retained_storage);
+  const RuntimeTensorBuffer& input, std::span<RuntimeTensorBuffer> outputs, const RuntimeOutputBinding output_binding, const RuntimeContinuation continuation, std::shared_ptr<void> retained_storage,
+  RuntimeFailureClassifier& classify_failure = runtime_physical_failure);
  void ReleaseAfterCompletion(RuntimeSubmission&& submission);
  [[nodiscard]] RuntimeStatus Close() noexcept;
  [[nodiscard]] virtual std::shared_ptr<RuntimeBackend> MakeLane(BorrowedCommandStream command_stream) const = 0;
@@ -151,6 +161,7 @@ public:
 
 protected:
  RuntimeBackend(std::int32_t device, BorrowedCommandStream command_stream);
+ [[nodiscard]] static std::shared_ptr<RuntimeBackend> Own(std::unique_ptr<RuntimeBackend> native);
  struct RawSubmission final {
   std::int32_t device = -1;
   BorrowedCommandStream stream{};
@@ -166,7 +177,6 @@ protected:
   void Activate() const;
   void Synchronize() const;
   void Record(RuntimeContinuation continuation) const;
-  [[noreturn]] void RethrowAfterSynchronization(std::exception_ptr exception) const;
   [[nodiscard]] RuntimeStatus Select() const noexcept;
   [[nodiscard]] RuntimeStatus Observe() const noexcept;
   [[nodiscard]] RuntimeStatus Retire(const RawSubmission& submission) const noexcept;
@@ -195,28 +205,31 @@ private:
   Active,
   Settling,
   Closing,
+  Terminal,
   Closed,
  };
  struct ActiveSubmission final {
   RawSubmission receipt{};
   std::shared_ptr<void> retained_storage;
  };
- [[nodiscard]] RuntimeStatus ObserveCompletion() noexcept;
- [[nodiscard]] RuntimeStatus RetireIssuedSubmission(const RawSubmission& submission) noexcept;
  [[nodiscard]] RuntimeStatus CloseResources() noexcept;
  static void ValidateRuntimeTensorSet(const RuntimeModelInfo& model, const RuntimeTensorBuffer& input, std::span<RuntimeTensorBuffer> outputs);
  [[nodiscard]] std::uint64_t ClaimIssuing();
- [[nodiscard]] RuntimeStatus SettleActive(bool observe_completion, LaneState succeeded, LaneState failed) noexcept;
- void AbandonSubmission(const std::uint64_t generation) noexcept {
-  std::lock_guard lock(state_mutex_);
-  if (state_ == LaneState::Active && generation == generation_ && active_submission_.has_value()) { static_cast<void>(SettleActive(false, LaneState::Idle, LaneState::Active)); }
- }
- mutable std::mutex state_mutex_;
+ [[nodiscard]] RuntimeStatus SettleActive(bool observe, LaneState succeeded, std::shared_ptr<void>& released) noexcept;
+ [[nodiscard]] RuntimeStatus RememberFailure(RuntimeStatus status) noexcept;
+ void AbandonSubmission(std::uint64_t generation) noexcept;
+ struct TerminalCustody;
+ std::shared_ptr<TerminalCustody> terminal_;
+ class LaneAccess;
+ std::atomic<std::thread::id> operation_thread_{};
+ RuntimeStatus first_failure_ = kRuntimeSuccess;
  CudaLane lane_;
  LaneState state_ = LaneState::Idle;
  std::uint64_t generation_ = 0U;
  std::optional<ActiveSubmission> active_submission_;
  friend class RuntimeSubmission;
+ friend std::shared_ptr<RuntimeBackend> make_onnx_runtime_backend(const RuntimeBackendOptions&);
+ friend std::shared_ptr<RuntimeBackend> make_runtime_backend(const RuntimeBackendOptions&);
 };
 inline RuntimeSubmission::~RuntimeSubmission() noexcept { Abandon(); }
 inline void RuntimeSubmission::Abandon() noexcept {

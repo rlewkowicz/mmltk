@@ -3,7 +3,6 @@
 #include <algorithm>
 #include <array>
 #include <cstdint>
-#include <exception>
 #include <filesystem>
 #include <memory>
 #include <mutex>
@@ -96,37 +95,43 @@ class TensorRtRuntimeBackend final : public RuntimeBackend {
 public:
  explicit TensorRtRuntimeBackend(std::shared_ptr<const TensorRtSharedState> shared, BorrowedCommandStream stream)
      : RuntimeBackend(shared->device(), stream), shared_(std::move(shared)), context_(nullptr, destroy_execution_context) {
-  context_.reset(detail::TensorRtEngineAccess::Get(shared_->engine()).createExecutionContext());
+  auto& engine = detail::TensorRtEngineAccess::Get(shared_->engine());
+  shape_input_ = engine.isShapeInferenceIO(model_info().input.name.c_str());
+  context_.reset(engine.createExecutionContext());
   if (context_ == nullptr) throw std::runtime_error("TensorRT failed to create an execution context");
  }
- ~TensorRtRuntimeBackend() override { static_cast<void>(Close()); }
  [[nodiscard]] const RuntimeModelInfo& model_info() const noexcept override { return shared_->model_info(); }
- [[nodiscard]] std::shared_ptr<RuntimeBackend> MakeLane(BorrowedCommandStream stream) const override { return std::make_shared<TensorRtRuntimeBackend>(shared_, stream); }
+ [[nodiscard]] std::shared_ptr<RuntimeBackend> MakeLane(BorrowedCommandStream stream) const override { return Own(std::make_unique<TensorRtRuntimeBackend>(shared_, stream)); }
  void SaveCompiledModel(const std::filesystem::path& path) const override { shared_->Save(path); }
 
 private:
  [[nodiscard]] RawSubmission Submit(const RuntimeTensorBuffer& input, const std::span<RuntimeTensorBuffer> outputs, const RuntimeContinuation continuation) override {
   cuda_lane().Activate();
   const RuntimeModelInfo& info = shared_->model_info();
-  if (!context_->setInputShape(info.input.name.c_str(), tensor_dimensions(input.shape)) || !context_->setInputTensorAddress(info.input.name.c_str(), input.device_data)) {
+  // Only a fully issued submission establishes reusable context state. Any exception
+  // leaves the next request responsible for restoring every shape and address.
+  const bool reuse = std::exchange(bindings_valid_, false);
+  const bool changed_shape = !reuse || input.shape != input_shape_;
+  if (changed_shape && !context_->setInputShape(info.input.name.c_str(), tensor_dimensions(input.shape))) throw std::runtime_error("TensorRT failed to bind the model input");
+  if ((!reuse || input_address_ != input.device_data) && !context_->setInputTensorAddress(info.input.name.c_str(), input.device_data))
    throw std::runtime_error("TensorRT failed to bind the model input");
+  input_address_ = input.device_data;
+  input_shape_ = input.shape;
+  // This context has one fixed profile. Shape-tensor values can change in place.
+  if (changed_shape || shape_input_) {
+   if (context_->inferShapes(0, nullptr) != 0) throw std::runtime_error("TensorRT model shapes are not fully specified");
+   for (std::size_t i = 0; i < outputs.size(); ++i) resolved_shapes_[i] = runtime_shape(context_->getTensorShape(info.outputs[i].name.c_str()));
   }
-  const std::int32_t unresolved = context_->inferShapes(0, nullptr);
-  if (unresolved != 0) { throw std::runtime_error("TensorRT model shapes are not fully specified"); }
-  std::array<RuntimeShape, kMaximumRuntimeOutputs> resolved_shapes{};
-  for (std::size_t index = 0U; index < outputs.size(); ++index) {
-   resolved_shapes[index] = runtime_shape(context_->getTensorShape(info.outputs[index].name.c_str()));
-   static_cast<void>(validate_runtime_tensor_buffer(info.outputs[index], outputs[index], &resolved_shapes[index]));
+  for (std::size_t i = 0; i < outputs.size(); ++i) static_cast<void>(validate_runtime_tensor_buffer(info.outputs[i], outputs[i], &resolved_shapes_[i]));
+  for (std::size_t i = 0; i < outputs.size(); ++i) {
+   outputs[i].shape = resolved_shapes_[i];
+   if ((!reuse || output_addresses_[i] != outputs[i].device_data) && !context_->setOutputTensorAddress(info.outputs[i].name.c_str(), outputs[i].device_data))
+    throw std::runtime_error("TensorRT failed to bind a model output");
+   output_addresses_[i] = outputs[i].device_data;
   }
-  for (std::size_t index = 0U; index < outputs.size(); ++index) {
-   outputs[index].shape = resolved_shapes[index];
-   if (!context_->setOutputTensorAddress(info.outputs[index].name.c_str(), outputs[index].device_data)) { throw std::runtime_error("TensorRT failed to bind a model output"); }
-  }
-  if (!context_->enqueueV3(reinterpret_cast<cudaStream_t>(cuda_lane().native_stream()))) {
-   cuda_lane().Synchronize();
-   throw std::runtime_error("TensorRT enqueueV3 failed");
-  }
+  if (!context_->enqueueV3(reinterpret_cast<cudaStream_t>(cuda_lane().native_stream()))) throw std::runtime_error("TensorRT enqueueV3 failed");
   cuda_lane().Record(continuation);
+  bindings_valid_ = true;
   return cuda_lane().Receipt(outputs.size());
  }
  [[nodiscard]] RuntimeStatus ReleaseBackendResources() noexcept override {
@@ -135,12 +140,18 @@ private:
  }
  std::shared_ptr<const TensorRtSharedState> shared_;
  ExecutionContextOwner context_;
+ RuntimeShape input_shape_{};
+ std::array<RuntimeShape, kMaximumRuntimeOutputs> resolved_shapes_{};
+ void* input_address_{};
+ std::array<void*, kMaximumRuntimeOutputs> output_addresses_{};
+ bool shape_input_ = false;
+ bool bindings_valid_ = false;
 };
 }  // namespace
 [[nodiscard]] std::shared_ptr<RuntimeBackend> make_runtime_backend(const RuntimeBackendOptions& options) {
  switch (options.kind) {
   case RuntimeBackendKind::Onnx: return make_onnx_runtime_backend(options);
-  case RuntimeBackendKind::TensorRt: return std::make_shared<TensorRtRuntimeBackend>(std::make_shared<const TensorRtSharedState>(options), options.command_stream);
+  case RuntimeBackendKind::TensorRt: return RuntimeBackend::Own(std::make_unique<TensorRtRuntimeBackend>(std::make_shared<const TensorRtSharedState>(options), options.command_stream));
  }
  throw std::invalid_argument("invalid runtime backend kind");
 }
