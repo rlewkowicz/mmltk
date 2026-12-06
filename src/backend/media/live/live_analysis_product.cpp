@@ -246,18 +246,18 @@ void LiveCandidateProduct::PrepareDevice(LiveFrameId frame, std::uint32_t width,
  impl_->analyzed = !source.empty();
  impl_->prepared = true;
 }
-cudaError_t LiveCandidateProduct::EnqueueDeviceCopy(std::uintptr_t stream, DeviceCopy copy) noexcept {
- if (!stream || !impl_->prepared || impl_->submitted) return cudaErrorInvalidValue;
+LiveCandidateProduct::CopySubmission LiveCandidateProduct::EnqueueDeviceCopy(std::uintptr_t stream, DeviceCopy copy) noexcept {
+ if (!stream || !impl_->prepared || impl_->submitted) return {cudaErrorInvalidValue, false};
  impl_->prepared = false;
  if (!copy) copy = copy_device;
  for (const auto& transfer : impl_->plans)
   if (transfer.bytes) {
    *impl_->settled = false;
    const auto status = copy(static_cast<std::byte*>(impl_->pages.get()) + transfer.offset, transfer.source, transfer.bytes, stream);
-   if (status != cudaSuccess) return status;
+   if (status != cudaSuccess) return {status, true};
   }
  impl_->submitted = true;
- return cudaSuccess;
+ return {cudaSuccess, !*impl_->settled};
 }
 void LiveCandidateProduct::CompleteDeviceCopy() {
  if (!impl_->submitted) throw std::logic_error("Live analysis product has no submitted readback");

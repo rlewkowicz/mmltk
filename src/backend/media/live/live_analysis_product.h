@@ -60,6 +60,10 @@ public:
  enum class Storage : std::uint8_t { Host, Pinned };
  using Allocate = std::shared_ptr<void> (*)(std::size_t, Storage);
  using DeviceCopy = cudaError_t (*)(void*, const void*, std::size_t, std::uintptr_t) noexcept;
+ struct CopySubmission {
+  cudaError_t status;
+  bool attempted;
+ };
  explicit LiveCandidateProduct(Storage storage = Storage::Host, Allocate allocation = nullptr);
  ~LiveCandidateProduct();
  LiveCandidateProduct(const LiveCandidateProduct&) = delete;
@@ -68,7 +72,7 @@ public:
  // Size reusable host pages for one admitted device output before submission.
  void ReserveReadback(const ml::runtime::AnalysisAnnotationStorage&);
  void PrepareDevice(LiveFrameId, std::uint32_t width, std::uint32_t height, std::span<const mmltk::backend::ml::runtime::AnalysisAnnotationStorage>, LiveMaskStorage masks = {});
- [[nodiscard]] cudaError_t EnqueueDeviceCopy(std::uintptr_t stream, DeviceCopy = nullptr) noexcept;
+ [[nodiscard]] CopySubmission EnqueueDeviceCopy(std::uintptr_t stream, DeviceCopy = nullptr) noexcept;
  // Publish initialized spans after the compact transfer has physically completed.
  void CompleteDeviceCopy();
  // Failure/Stop may discard a product after the same stream has settled.

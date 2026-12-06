@@ -115,7 +115,7 @@ struct LiveAnalysisFixture final {
  static void DeliverAnnotations(
   LiveCandidateProduct& product, LiveFrameId frame, std::span<const RuntimeAnnotation> annotations, std::shared_ptr<const void> masks = {}, VisualExtent extent = {4, 4}) {
   product.PrepareDevice(frame, extent.width, extent.height, annotations, HostMasks(std::move(masks)));
-  if (product.EnqueueDeviceCopy(1, &Copy) != cudaSuccess) throw std::runtime_error("fixture copy failed");
+  if (product.EnqueueDeviceCopy(1, &Copy).status != cudaSuccess) throw std::runtime_error("fixture copy failed");
   product.CompleteDeviceCopy();
  }
  static void DeliverAnnotations(LiveAnalysisProduct& product, LiveFrameId frame, std::span<const RuntimeAnnotation> annotations, std::shared_ptr<const void> masks = {}) {

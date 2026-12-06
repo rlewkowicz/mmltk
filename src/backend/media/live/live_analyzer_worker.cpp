@@ -1,4 +1,5 @@
 #include "detail/live_analyzer_worker.h"
+#include "detail/live_performance.h"
 #include "live_sample_collector.h"
 #include "detail/live_decision_worker.h"
 #include "src/backend/ml/runtime/analysis_provider.h"
@@ -12,6 +13,7 @@
 #include "src/common/system/time_utils.h"
 #include <algorithm>
 #include <array>
+#include <atomic>
 #include <cstdlib>
 #include <exception>
 #include <new>
@@ -23,6 +25,7 @@
 #include <spdlog/spdlog.h>
 #include <stdexcept>
 #include <string_view>
+#include <type_traits>
 #include <utility>
 #include <vector>
 import mmltk.common.logging.mmltk_logging;
@@ -74,16 +77,8 @@ struct AnalysisLane {
  cudaStream_t stream{};
  DeviceFrameLease input;
  std::shared_ptr<AnalysisStorage> output;
- std::vector<std::shared_ptr<AnalysisStorage>> pool;
  runtime::AnalysisCatalog catalog;
- std::vector<std::shared_ptr<LiveCandidateProduct>> raw_pool;
 };
-// The pool retains the underlying allocation. Escaped weak readers instead
-// observe one frame's ownership group, which cannot reacquire a recycled slot.
-template <class Slot>
-std::shared_ptr<Slot> acquire_frame_slot(const std::shared_ptr<Slot>& slot) {
- return {std::make_shared<std::shared_ptr<Slot>>(slot), slot.get()};
-}
 void observe_input(const DeviceFrameView& frame, runtime::AnalysisTerminal terminal, std::uint64_t generation, std::size_t pool_size, std::size_t output_bytes) noexcept {
  if (frame.capture.source != LiveSource::Screen) return;
  common::logging::observe("live", spdlog::level::trace, [&](auto& log) {
@@ -151,10 +146,10 @@ public:
   gpu::ensure_cuda_ok(cudaStreamCreateWithFlags(&h.stream, cudaStreamNonBlocking), "create Live compact readback stream");
   gpu::ensure_cuda_ok(cudaEventCreateWithFlags(&h.event, cudaEventDisableTiming | cudaEventBlockingSync), "create Live compact readback event");
  }
- void Copy(const std::shared_ptr<LiveDetectionCompletion>& source, const std::shared_ptr<LiveCandidateProduct>& raw, std::size_t count) {
+ void Copy(const std::shared_ptr<LiveDetectionCompletion>& source, const std::shared_ptr<LiveCandidateProduct>& raw) {
   const auto& h = transfer_->storage.handles();
-  auto submitted = raw->EnqueueDeviceCopy(reinterpret_cast<std::uintptr_t>(h.stream));
-  if (count || submitted != cudaSuccess) {
+  auto [submitted, attempted] = raw->EnqueueDeviceCopy(reinterpret_cast<std::uintptr_t>(h.stream));
+  if (attempted || submitted != cudaSuccess) {
    if (submitted == cudaSuccess) submitted = cudaEventRecord(h.event, h.stream);
    if (gpu::cuda_shared_failure(submitted)) release_->record(submitted);
    const auto settled = submitted == cudaSuccess ? cudaEventSynchronize(h.event) : cudaStreamSynchronize(h.stream);
@@ -175,6 +170,54 @@ public:
  }
 };
 }  // namespace
+struct LiveAnalyzerWorker::ResultStorage {
+ const std::size_t limit;
+ const int device;
+ const std::shared_ptr<LiveCudaReleaseStatus> release;
+ ResultStorage(const LiveDataPlaneConfig& config, int ordinal, const std::shared_ptr<LiveCudaReleaseStatus>& status)
+     : limit(std::size_t(config.analysis_slots) + config.composite_slots + config.retained_analysis_slots), device(ordinal), release(status) {}
+ template <class T>
+ struct Slot {
+  T value;
+  std::atomic_bool idle{true};
+  explicit Slot(auto&&... args) : value(std::forward<decltype(args)>(args)...) {}
+ };
+ // Only the model worker borrows. The last reader may return on any thread.
+ // Its frame-specific control block also prevents a weak read from following reuse.
+ template <class T>
+ static std::shared_ptr<T> borrow(std::vector<std::shared_ptr<Slot<T>>>& slots, auto position, auto&&... args) {
+  if (position == slots.end()) position = slots.insert(position, std::make_shared<Slot<T>>(std::forward<decltype(args)>(args)...));
+  struct Read {
+   std::shared_ptr<Slot<T>> slot;
+   ~Read() {
+    if constexpr (std::is_same_v<T, LiveCandidateProduct>) slot->value.Reset();  // Release deferred masks before the device slot is sought again.
+    slot->idle.store(true, std::memory_order_release);
+   }
+  };
+  auto read = std::make_shared<Read>(*position);
+  (*position)->idle.store(false, std::memory_order_relaxed);
+  return {std::move(read), &(*position)->value};
+ }
+ static constexpr auto idle = [](const auto& slot) { return slot->idle.load(std::memory_order_acquire); };
+ std::vector<std::shared_ptr<Slot<AnalysisStorage>>> device_slots;
+ std::vector<std::shared_ptr<Slot<LiveCandidateProduct>>> compact_slots;
+ struct Reservation {
+  std::shared_ptr<AnalysisStorage> output;
+  std::shared_ptr<LiveCandidateProduct> compact;
+ };
+ Reservation reserve() {
+  const auto output = std::ranges::find_if(device_slots, idle);
+  const auto compact = std::ranges::find_if(compact_slots, idle);
+  if ((output == device_slots.end() && device_slots.size() >= limit) || (compact == compact_slots.end() && compact_slots.size() >= limit)) return {};
+  return {borrow(device_slots, output, device, release), borrow(compact_slots, compact, LiveCandidateProduct::Storage::Pinned)};
+ }
+ void retire_idle() {
+  // A returning frame can publish availability before its physical slot reference is destroyed.
+  const auto retired = [](const auto& slot) { return idle(slot) && slot.use_count() == 1; };
+  std::erase_if(compact_slots, retired);
+  std::erase_if(device_slots, retired);
+ }
+};
 LiveAnalyzerWorker::LiveAnalyzerWorker(const LiveDataPlaneConfig& config, std::function<void()> changed, gpu::CudaDeviceOwner device, LivePerformanceTracker* performance)
     : config_(config), changed_(std::move(changed)), device_(device), performance_(performance) {}
 LiveAnalyzerWorker::~LiveAnalyzerWorker() { stop(); }
@@ -365,7 +408,9 @@ void LiveAnalyzerWorker::stop() {
  cancel();
  if (worker_.joinable()) worker_.join();
  reset_input();
+ std::unique_ptr<ResultStorage> retired;
  std::lock_guard lock(mutex_);
+ retired = std::move(results_);
  state_ = {};
  release_.reset();
  replace_ = false;
@@ -383,7 +428,7 @@ struct LiveAnalyzerWorker::DecisionQueue {
    const auto& input = *completion->pixels_;
    const auto& output = *completion->annotations_;
    raw->PrepareDevice(input.frame, input.width, input.height, std::span{&output, 1}, {completion->annotations_, device});
-   readback.Copy(completion, raw, output.count.value());
+   readback.Copy(completion, raw);
    completion->candidates_ = raw;
    const auto& admitted = completion->catalog();
    if (output.class_domain != admitted.domain ||
@@ -546,6 +591,7 @@ void LiveAnalyzerWorker::evaluate_decisions(DecisionQueue& queue, std::stop_toke
 }
 void LiveAnalyzerWorker::run(std::stop_token stop, const std::shared_ptr<LiveCudaReleaseStatus>& release) {
  if (stop.stop_requested() || release->status() != cudaSuccess) return;
+ if (!results_) results_ = std::make_unique<ResultStorage>(config_, device_.device, release);
  auto lane = std::make_shared<AnalysisLane>();
  gpu::TerminalCudaRetirementOwner retirement(1);
  auto custody = retirement.Reserve();
@@ -573,8 +619,8 @@ void LiveAnalyzerWorker::run(std::stop_token stop, const std::shared_ptr<LiveCud
    return false;
   }
   lane->provider.reset();
-  std::erase_if(lane->raw_pool, [](const auto& slot) { return slot.use_count() == 1; });
-  lane->pool.clear();
+  lane->output.reset();
+  results_->retire_idle();
   return true;
  };
  std::exception_ptr worker_failure;
@@ -656,25 +702,19 @@ void LiveAnalyzerWorker::run(std::stop_token stop, const std::shared_ptr<LiveCud
      continue;
     }
     auto& input = *lane->input;
-    const auto slot_limit = std::size_t(config_.analysis_slots) + config_.composite_slots + config_.retained_analysis_slots;
-    for (auto& raw : lane->raw_pool)
-     if (raw.use_count() == 1 && raw->ready()) raw->Reset();
-    auto available = std::ranges::find_if(lane->pool, [](const auto& p) { return p.use_count() == 1; });
-    auto free_raw = std::ranges::find_if(lane->raw_pool, [](const auto& p) { return p.use_count() == 1; });
-    if ((available == lane->pool.end() && lane->pool.size() == slot_limit) || (free_raw == lane->raw_pool.end() && lane->raw_pool.size() == slot_limit)) {
+    auto [storage, raw] = results_->reserve();
+    if (!storage) {
      if (performance_) performance_->model_dropped();
      lane->input.reset();
      changed_();
      continue;
     }
-    if (available == lane->pool.end()) available = lane->pool.insert(available, std::make_shared<AnalysisStorage>(device, release));
-    if (free_raw == lane->raw_pool.end()) free_raw = lane->raw_pool.insert(free_raw, std::make_shared<LiveCandidateProduct>(LiveCandidateProduct::Storage::Pinned));
-    lane->output = acquire_frame_slot(*available);
+    lane->output = std::move(storage);
     const runtime::AnalysisRegion region{0, 0, input.width, input.height};
     lane->output->prepare(lane->provider->capacity(region), region);
     auto& output = lane->output->output;
-    (*free_raw)->ReserveReadback(output);
-    auto raw = acquire_frame_slot(*free_raw);
+    raw->ReserveReadback(output);
+    const auto output_bytes = lane->output->capacity;
     runtime::AnalysisRequest request{
      .identity = {input.frame.sequence, input.frame.session},
      .captured_ns = input.captured_ns,
@@ -715,12 +755,14 @@ void LiveAnalyzerWorker::run(std::stop_token stop, const std::shared_ptr<LiveCud
      work_.wait(lock, [&] { return !decisions.initial || decisions.failure; });
      if (decisions.failure) break;
      decisions.initial.emplace(std::move(completion), std::move(raw), std::move(credit), cancelled, timing, std::exchange(first_success, false));
+     // Only an output still owned by the provider stage may be reset during recovery.
+     lane->output.reset();
      lock.unlock();
      work_.notify_all();
     } else {
      timing.observe(input, generation, terminal, physical);
     }
-    observe_input(input, terminal, generation, lane->pool.size(), lane->output->capacity);
+    observe_input(input, terminal, generation, results_->device_slots.size(), output_bytes);
     if (physical != runtime::kRuntimeSuccess) {
      physical_failure(static_cast<cudaError_t>(physical));
      return;

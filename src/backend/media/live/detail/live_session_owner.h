@@ -7,6 +7,7 @@
 #include "src/backend/media/capture/status.h"
 #include "src/frameworks/gpu/cuda/resource_owner_command_authority.h"
 #include "live_analyzer_worker.h"
+#include "live_performance.h"
 #include "live_region.h"
 #include "screen_frame_transfer.h"
 #include "src/backend/media/capture/screen_capture_session.h"

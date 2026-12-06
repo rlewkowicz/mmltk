@@ -1,6 +1,5 @@
 #pragma once
 #include "analysis_frame.h"
-#include "live_performance.h"
 #include "live_device_types.h"
 #include "../live_decision.h"
 #include "src/backend/media/live/live_session_controller.h"
@@ -13,6 +12,7 @@
 #include <memory>
 #include <string>
 namespace mmltk::backend::media::live {
+class LivePerformanceTracker;
 class LiveAnalyzerWorker final {
 public:
  LiveAnalyzerWorker(const LiveDataPlaneConfig&, std::function<void()> changed, gpu::CudaDeviceOwner, LivePerformanceTracker* performance = nullptr);
@@ -31,6 +31,7 @@ public:
  [[nodiscard]] bool display(const LiveAnalyzedInput&, bool publish = false);
 
 private:
+ struct ResultStorage;
  struct DecisionQueue;
  void evaluate_decisions(DecisionQueue&, std::stop_token, std::stop_token, const std::shared_ptr<LiveCudaReleaseStatus>&);
  void run(std::stop_token, const std::shared_ptr<LiveCudaReleaseStatus>&);
@@ -50,6 +51,7 @@ private:
  bool enabled_ = true;
  bool replace_{}, paired_{}, worker_finished_{};
  std::shared_ptr<LiveCudaReleaseStatus> release_;
+ std::unique_ptr<ResultStorage> results_;
  LiveAnalysisProviderFactory factory_;
  DeviceFrameLease latest_, pending_;
  LiveAnalyzedInput completed_;
