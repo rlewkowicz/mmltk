@@ -56,6 +56,7 @@ public:
   config.composite_slots = configuration_.composite_slots;
   config.manual_overlay_slots = configuration_.manual_overlay_slots;
   config.maximum_manual_instances = configuration_.maximum_manual_instances;
+  config.samples = configuration_.samples;
   config.detection_completed = configuration_.detection_completed;
   plane_ = std::make_unique<media::LiveMediaDataPlane>(config);
   failed_.store(false, std::memory_order_release);

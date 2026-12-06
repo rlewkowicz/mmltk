@@ -14,6 +14,7 @@ LiveDetectionCompletion::LiveDetectionCompletion(DeviceFrameLease pixels, std::s
  : pixels_(std::move(pixels)), annotations_(std::move(annotations)), origin_(std::move(origin)), generation_(generation), catalog_(std::move(catalog)) {}
 LiveFrameId LiveDetectionCompletion::frame() const noexcept { return pixels_->frame; }
 const LiveFrameGeometry& LiveDetectionCompletion::capture() const noexcept { return pixels_->capture; }
+const frameworks::gpu::DeviceExecution& LiveDetectionCompletion::execution() const noexcept {return origin_->execution;}
 imaging::raster::AssistImage LiveDetectionCompletion::image() const {
  const auto& source = *pixels_;
  return {reinterpret_cast<const std::uint8_t*>(source.pixels), source.pitch_bytes, source.pitch_bytes * source.height, {source.width,source.height},

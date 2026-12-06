@@ -35,6 +35,7 @@ namespace mmltk::backend::media::live {
 class LiveMediaDataPlane::Impl final {
 public:
  explicit Impl(LiveDataPlaneConfig config);
+ void close_sample_admission() noexcept;
  ~Impl();
  // CLEANUP-IGNORE: The private implementation repeats the sealed module facade exactly at its single pimpl boundary.
  [[nodiscard]] mmltk::backend::media::capture::CaptureSessionStartResult start(LiveAnalysisProviderFactory provider_factory, std::stop_token);

@@ -131,7 +131,8 @@ struct LiveAnalysisFixture final {
   product.rendering_=std::make_shared<const LiveAnalyzedInput>(LiveAnalyzedInput{.decisions=std::move(decisions)});
  }
  static std::shared_ptr<const LiveDetectionCompletion> WhitePixelCompletion(LiveFrameId frame, VisualExtent extent, cudaStream_t stream,
-  const gpu::DeviceExecution& execution, std::shared_ptr<LivePolicyCompiler> compiler, std::shared_ptr<const LivePolicyRead> policy) {
+  const gpu::DeviceExecution& execution, std::shared_ptr<LivePolicyCompiler> compiler, std::shared_ptr<const LivePolicyRead> policy,
+  std::uint64_t generation=0,ml::runtime::AnalysisCatalog source_catalog={}) {
   struct Pixels {
    LiveRetainedCudaStorage storage;
    DeviceFrameView frame;
@@ -157,12 +158,13 @@ struct LiveAnalysisFixture final {
   view.width=w; view.height=h; view.pitch_bytes=w*3; view.pixels=reinterpret_cast<CUdeviceptr>(bgr);
   view.ready=handles.event; view.stream=stream;
   LiveAnalysisFixture fixture;
+  if(source_catalog.catalog) fixture.catalog=source_catalog.catalog;
+  else source_catalog={fixture.catalog,data::catalog::ClassReferenceDomain::Foreground,2};
   *fixture.count=0;
   auto candidates=std::make_shared<LiveCandidateProduct>();
   fixture.Deliver(*candidates,frame);
   auto origin=std::make_shared<LiveAnalysisOrigin>(execution.device,execution,release,std::move(compiler));
-  auto completion=std::shared_ptr<LiveDetectionCompletion>(new LiveDetectionCompletion({storage,&view},{},origin,0,
-   {fixture.catalog,data::catalog::ClassReferenceDomain::Foreground,2}));
+  auto completion=std::shared_ptr<LiveDetectionCompletion>(new LiveDetectionCompletion({storage,&view},{},origin,generation,std::move(source_catalog)));
   completion->candidates_=std::move(candidates);
   completion->initial_=DisplayDecision(*completion,std::move(policy));
   return completion;

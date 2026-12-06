@@ -1,4 +1,11 @@
+#include <format>
+#include "src/test_support/image_test_utils.hpp"
 #include "src/backend/media/live/live_types.h"
+#include "src/backend/media/live/live_sample_collector.h"
+#include "src/common/system/cpu_affinity.h"
+#include "src/common/system/execution_policy.h"
+#include <nlohmann/json.hpp>
+#include <fstream>
 #include "src/backend/media/live/detail/live_analyzer_worker.h"
 #include "src/backend/ml/runtime/analysis_provider.h"
 #include "src/backend/media/live/detail/live_video_ingress.h"
@@ -25,6 +32,7 @@
 #include <cerrno>
 #include <linux/videodev2.h>
 #include <sched.h>
+#include <pthread.h>
 #include <sys/ioctl.h>
 #include <cstdlib>
 #include <new>
@@ -133,6 +141,24 @@ enum class RefuseAllocation { None, Graph, Transfer, PortableHost };
 std::atomic<RefuseAllocation> refuse_allocation{};
 std::atomic<mmltk::testsupport::TestGate*> registering_transfer{};
 }  // namespace
+namespace {
+std::atomic<mmltk::testsupport::TestGate*> sample_copy_gate{};
+}
+extern "C" cudaError_t __real_cudaMemcpyAsync(void*,const void*,std::size_t,cudaMemcpyKind,cudaStream_t);
+extern "C" cudaError_t __wrap_cudaMemcpyAsync(void* destination,const void* source,std::size_t bytes,cudaMemcpyKind kind,cudaStream_t stream) {
+ if(kind==cudaMemcpyDeviceToHost && sample_copy_gate.load()) {
+  char thread_name[16]{};
+  if(pthread_getname_np(pthread_self(),thread_name,sizeof(thread_name))==0 && std::string_view(thread_name).starts_with("live-sample")) {
+   if(auto* gate=sample_copy_gate.exchange(nullptr)) {
+    const auto status=__real_cudaLaunchHostFunc(stream,[](void* context){
+     static_cast<mmltk::testsupport::TestGate*>(context)->receipt().ArriveAndWait();
+    },gate);
+    if(status!=cudaSuccess) return status;
+   }
+  }
+ }
+ return __real_cudaMemcpyAsync(destination,source,bytes,kind,stream);
+}
 extern "C" cudaError_t __real_cudaMallocPitch(void**, std::size_t*, std::size_t, std::size_t);
 extern "C" cudaError_t __wrap_cudaMallocPitch(void** address, std::size_t* pitch, std::size_t width, std::size_t height) {
  auto expected = RefuseAllocation::Graph;
@@ -510,6 +536,7 @@ class PlaneTestProvider final : public mmltk::backend::ml::runtime::AnalysisProv
  std::function<void(LiveFrameId)> submitted_;
  std::function<void(ml::runtime::AnalysisAnnotationStorage&)> allocation_;
  const std::array<float, 4> box_{4, 4, 26, 26};
+ std::vector<std::array<float,4>> boxes_;
  const std::array<std::uint8_t, 3> color_{255, 0, 0};
  std::vector<std::int32_t> categories_;
  const float confidence_ = .9F;
@@ -517,19 +544,21 @@ class PlaneTestProvider final : public mmltk::backend::ml::runtime::AnalysisProv
 
 public:
  PlaneTestProvider(std::uintptr_t stream, bool empty, std::atomic_uint* calls = nullptr, bool fail_release = false, std::function<void(LiveFrameId)> submitted = {},
-  std::function<void(ml::runtime::AnalysisAnnotationStorage&)> allocation = {}, int category = 0, std::vector<std::string> names = {"object"}, std::vector<std::int32_t> categories = {})
+  std::function<void(ml::runtime::AnalysisAnnotationStorage&)> allocation = {}, int category = 0, std::vector<std::string> names = {"object"}, std::vector<std::int32_t> categories = {},std::vector<std::array<float,4>> boxes = {})
      : stream_(reinterpret_cast<cudaStream_t>(stream)),
        empty_(empty),
        fail_release_(fail_release),
        calls_(calls),
        submitted_(std::move(submitted)),
        allocation_(std::move(allocation)),
+       boxes_(std::move(boxes)),
        categories_(std::move(categories)),
        catalog_(std::make_shared<const data::catalog::ClassCatalog>(std::move(names))) {
   if (categories_.empty()) {
    categories_.resize(catalog_->size());
    std::iota(categories_.begin(), categories_.end(), category);
   }
+  if(!boxes_.empty() && boxes_.size()!=categories_.size()) throw std::invalid_argument("fixture boxes and classes differ");
   if (cudaEventCreateWithFlags(&event_, cudaEventDisableTiming) != cudaSuccess) throw std::runtime_error("fixture event");
  }
  ~PlaneTestProvider() override {
@@ -547,8 +576,9 @@ public:
     if (status == cudaSuccess) status = cudaMemcpyAsync(reinterpret_cast<void*>(destination), source, bytes, cudaMemcpyHostToDevice, stream_);
    };
    for (std::size_t i = 0; i < categories_.size(); ++i) {
-    copy(output.boxes_xyxy.address + i * sizeof(box_), box_.data(), sizeof(box_));
-    if (output.proposals_xyxy.address) copy(output.proposals_xyxy.address + i * sizeof(box_), box_.data(), sizeof(box_));
+    const auto& box=boxes_.empty()?box_:boxes_[i];
+    copy(output.boxes_xyxy.address + i * sizeof(box), box.data(), sizeof(box));
+    if (output.proposals_xyxy.address) copy(output.proposals_xyxy.address + i * sizeof(box), box.data(), sizeof(box));
     copy(output.colors_rgb.address + i * sizeof(color_), color_.data(), sizeof(color_));
     copy(output.confidences.address + i * sizeof(confidence_), &confidence_, sizeof(confidence_));
    }
@@ -575,7 +605,7 @@ public:
  ml::runtime::RuntimeStatus RetireIssuedWork(const ProviderWorkResult&) noexcept override { return settlement_status(cudaStreamSynchronize(stream_)); }
  ml::runtime::RuntimeStatus DoShutdown() noexcept override { return cudaSuccess; }
 };
-DeviceFrameLease single_pixel_input(std::shared_ptr<testsupport::ScopedTestStream> producer = {}, std::uint64_t sequence = 1) {
+DeviceFrameLease single_pixel_input(std::shared_ptr<testsupport::ScopedTestStream> producer = {}, std::uint64_t sequence = 1,std::optional<std::array<std::uint8_t,3>> bgr={}) {
  struct Source {
   std::shared_ptr<std::array<std::uint8_t, 3>> pixels = testsupport::allocate_cuda_test_object<std::array<std::uint8_t, 3>>();
   std::shared_ptr<testsupport::ScopedTestStream> producer;
@@ -597,6 +627,8 @@ DeviceFrameLease single_pixel_input(std::shared_ptr<testsupport::ScopedTestStrea
  view.width = view.height = view.region.width = view.region.height = 1;
  view.pitch_bytes = 3;
  view.pixels = reinterpret_cast<CUdeviceptr>(source->pixels.get());
+ if(bgr) for(std::size_t channel=0;channel<3;++channel)
+  REQUIRE(cudaMemsetAsync(reinterpret_cast<void*>(view.pixels+channel),(*bgr)[channel],1,view.stream)==cudaSuccess);
  REQUIRE(cudaEventCreateWithFlags(&view.ready, cudaEventDisableTiming) == cudaSuccess);
  REQUIRE(cudaEventRecord(view.ready, view.stream) == cudaSuccess);
  return DeviceFrameLease{std::move(source), &view};
@@ -1513,6 +1545,228 @@ TEST_CASE("Model warm-up follows the installed provider across stationary input,
  CHECK(observations[7] >= 1);  // The newly installed provider's cold result was display-skipped.
  CHECK(observations[8] == 1);
 }
+TEST_CASE("Live collects a cold in-flight completion and accounts for writer pressure before sampling the latest pending source", "[live][cuda][collection]") {
+ if(!testsupport::checked_cuda_device_count()) SKIP("CUDA unavailable");
+ const int stop_at=GENERATE(0,1,2,3,4);
+ const bool stop_under_pressure=stop_at==1;
+ testsupport::TestGate copying("queued training RGB download");
+ testsupport::ScopedTempDir root("live-collection");
+ testsupport::TestGate before_forward("first provider forward"),storage("first segment validation");
+ testsupport::TestNotification changed;
+ StartupOwner owner;
+ auto config=owner.AnalyzerConfiguration();
+ std::atomic_uint terminal_attempts{};
+ std::atomic_uint64_t missed_revision{};
+ std::atomic<std::shared_ptr<const LiveCollectionState>> recovered;
+ auto samples=std::make_shared<LiveSampleCollector>([&](auto update){
+  if(update.phase==LiveCollectionPhase::Failed && !update.pending) {
+   const bool first=++terminal_attempts==1;
+   if(first) missed_revision=update.revision;
+   if(first || stop_at==4) {
+    testsupport::TestNotification::Notify(&changed);
+    throw std::bad_alloc{};
+   }
+   recovered.store(std::make_shared<LiveCollectionState>(std::move(update)));
+  }
+  testsupport::TestNotification::Notify(&changed);
+ });
+ config.samples=samples;
+ config.retained_analysis_slots=2;
+ auto stream=std::make_shared<testsupport::ScopedTestStream>(0);
+ LiveSampleDestination destination{root.path().string(),{},LiveSaveSize::Capture,{1,1},imaging::resample::ImageResizeMode::Letterbox};
+ samples->Configure(destination,{},[&]{storage.receipt().ArriveAndWait();});
+ std::atomic<std::uint64_t> completed{};
+ std::shared_ptr<const LiveDetectionCompletion> first;
+ std::atomic<std::shared_ptr<const LiveDetectionCompletion>> latest;
+ config.detection_completed=[&](auto c){
+  if(c->frame().sequence==1) first=c;
+  latest.store(c);
+  completed.store(c->frame().sequence);
+  testsupport::TestNotification::Notify(&changed);
+ };
+ auto release=std::make_shared<LiveCudaReleaseStatus>(gpu::CudaDeviceOwner{0});
+ LiveAnalyzerWorker analyzer(config,[&]{testsupport::TestNotification::Notify(&changed);},{0});
+ testsupport::ScopedTestCleanup cleanup([&]{sample_copy_gate=nullptr;copying.Release();before_forward.Release();storage.Release();samples->Stop();analyzer.stop();samples->Shutdown();});
+ auto policy=std::make_shared<LivePolicyRead>();
+ policy->policy.regions.push_back({.id={1},.kind=LiveRuleKind::Background,.binding={LiveSource::VideoDevice,{1,1},{1,1},{0,0,1,1}},.area={0,0,1,1}});
+ analyzer.configure_policy(policy);
+ const std::vector<std::array<float,4>> boxes{{0,0,1,1},{-.5F,0,.5F,1}};
+ analyzer.replace([&](auto executor,std::stop_token){
+  return std::make_shared<PlaneTestProvider>(executor.native_handle,false,nullptr,false,
+   [&](LiveFrameId id){if(id.sequence==1) before_forward.receipt().ArriveAndWait();},std::function<void(ml::runtime::AnalysisAnnotationStorage&)>{},
+   0,std::vector<std::string>{"background-hit","other"},std::vector<std::int32_t>{0,1},boxes);
+ },release);
+ analyzer.offer(single_pixel_input(stream,1));
+ REQUIRE(before_forward.WaitEntered(std::chrono::seconds(10)));
+ samples->Start(analyzer.state().catalog);
+ if(stop_at==2) sample_copy_gate=&copying;
+ analyzer.offer(single_pixel_input(stream,2));
+ before_forward.Release();
+ const auto wait=[&](auto condition){return changed.Wait(condition,std::chrono::seconds(15));};
+ if(stop_at==2) {
+  REQUIRE(copying.WaitEntered(std::chrono::seconds(10)));
+  samples->Stop();
+  const auto draining=samples->state();
+  CHECK(draining.phase==LiveCollectionPhase::Draining);
+  REQUIRE(draining.pending>0);
+  CHECK(draining.saved==0);
+  copying.Release();
+  storage.Release();
+  REQUIRE(wait([&]{return samples->state().phase==LiveCollectionPhase::Idle;}));
+  CHECK(samples->state().saved==draining.pending);
+  return;
+ }
+ REQUIRE(storage.WaitEntered(std::chrono::seconds(10)));
+ REQUIRE(wait([&]{return completed.load()>=2;}));
+ REQUIRE(first->initial());
+ REQUIRE(first->initial()->candidates.size()==2);
+ CHECK(first->initial()->candidates[1].overlap);
+ const auto original=samples->Keep(first,first->initial());
+ CHECK(original.ordinal==1);
+ CHECK(original.origin==LiveSampleOrigin::Automatic);
+ const auto lanes=common::system::clamp_worker_count_to_cpus(kLiveSampleSlots-1,common::system::allowed_cpu_set().size(),2);
+ const auto capacity=static_cast<std::uint64_t>(lanes)+1;
+ for(std::uint64_t i=3;i<=capacity;++i) {
+  analyzer.offer(single_pixel_input(stream,i));
+  REQUIRE(wait([&]{return completed.load()==i;}));
+ }
+ analyzer.offer(single_pixel_input(stream,capacity+1));
+ REQUIRE(wait([&]{return samples->state().pressure;}));
+ analyzer.offer(single_pixel_input(stream,capacity+2,std::array<std::uint8_t,3>{1,42,99}));
+ CHECK(samples->state().saved==0);
+ CHECK(samples->state().pending==capacity);
+ if(stop_under_pressure) {
+  samples->Stop();
+  CHECK(samples->state().phase==LiveCollectionPhase::Draining);
+  REQUIRE(wait([&]{return completed.load()==capacity+2;}));
+ }
+ storage.Release();
+ REQUIRE(wait([&]{return completed.load()==capacity+2 && samples->state().pending==0;}));
+ const auto finished=samples->state();
+ REQUIRE(finished.phase!=LiveCollectionPhase::Failed);
+ CHECK(finished.saved==capacity+(stop_under_pressure?0:1));
+ const auto path=std::filesystem::path(finished.segment_path);
+ const auto json=nlohmann::json::parse(std::ifstream(path/"train/000001.jsonl"));
+ CHECK(json.at("class")=="other");
+ CHECK(json.at("bbox_xyxy")==nlohmann::json::array({0,0,.5,1}));
+ CHECK(json.at("mask_rle")=="0:1");
+ const auto provenance=nlohmann::json::parse(std::ifstream(path/"train/000001.provenance.json"));
+ CHECK(provenance.at("frame")==1);
+ CHECK(provenance.at("objects")[0].at("candidate")==1);
+ CHECK(provenance.at("candidates")[1].at("decision").at("evidence_available")==true);
+ const auto saved=samples->Keep(first,first->initial());
+ CHECK(saved.disposition==LiveSampleDisposition::Published);
+ CHECK(saved.ordinal==original.ordinal);
+ CHECK(saved.path==path.string());
+ if(stop_under_pressure) {
+  const auto held=latest.load();
+  REQUIRE(held->frame().sequence==capacity+2);
+  samples->PrepareStart();
+  CHECK_THROWS_AS(samples->Keep(held,held->initial()),LiveSampleBusy);
+  CHECK(samples->state().phase==LiveCollectionPhase::Preparing);
+  CHECK_FALSE(samples->Find(held));
+  samples->Start(held->catalog());
+  const auto kept=samples->Keep(held,held->initial());
+  CHECK(kept.origin==LiveSampleOrigin::Kept);
+  CHECK(kept.ordinal==1);
+  analyzer.offer(single_pixel_input(stream,capacity+3));
+  samples->Complete(held);
+  REQUIRE(wait([&]{return samples->state().saved==2 && !samples->state().pending;}));
+  const auto again=samples->Keep(held,held->initial());
+  CHECK(again.origin==LiveSampleOrigin::Kept);
+  CHECK(again.ordinal==1);
+  const auto root_path=std::filesystem::path(again.path);
+  const auto saved_image=testsupport::read_rgba_image(root_path/"train/000001.png");
+  REQUIRE(saved_image.width==1);
+  CHECK(saved_image.pixels.get()[0]==99);
+  CHECK(saved_image.pixels.get()[1]==42);
+  CHECK(saved_image.pixels.get()[2]==1);
+  const auto meaning=nlohmann::json::parse(std::ifstream(root_path/"train/000001.provenance.json"));
+  CHECK(meaning.at("policy_revision")==held->initial()->policy->revision);
+ } else {
+  auto sequence=capacity+2;
+  auto a=*policy;
+  a.inherited_confidence=.33F;
+  a.policy.classes.push_back({LiveCompiledPolicy::Key(*first->catalog().catalog,1),.36F});
+  std::array<std::uint64_t,4> revisions{};
+  for(unsigned n=0;n<revisions.size();++n) {
+   auto current=std::make_shared<LivePolicyRead>(a);
+   current->settings_version=10+n;
+   current->edit_revision=20+n;
+   if(n==2) current->inherited_confidence=.45F;
+   analyzer.configure_policy(current);
+   analyzer.offer(single_pixel_input(stream,++sequence));
+   REQUIRE(wait([&]{return samples->state().saved==finished.saved+n+1;}));
+   const auto ordinal=samples->state().last->ordinal;
+   const auto frame=nlohmann::json::parse(std::ifstream(path/"train"/std::format("{:06}.provenance.json",ordinal)));
+   CHECK(frame.at("settings_version")==current->settings_version);
+   CHECK(frame.at("edit_revision")==current->edit_revision);
+   revisions[n]=frame.at("policy_revision").get<std::uint64_t>();
+   const auto facts=nlohmann::json::parse(std::ifstream(path/std::format("policy-{}.json",revisions[n])));
+   CHECK_FALSE(facts.contains("edit_revision"));
+   CHECK_FALSE(facts.contains("settings_version"));
+   CHECK(facts.at("inherited_confidence")==current->inherited_confidence);
+   CHECK(facts.at("policy").at("classes").at(0).at("threshold")==a.policy.classes[0].threshold);
+  }
+  CHECK(revisions[0]==revisions[1]);
+  CHECK(revisions[0]!=revisions[2]);
+  CHECK(revisions[0]==revisions[3]);
+  CHECK(nlohmann::json::parse(std::ifstream(path/"categories.json")).at("splits").at("train").at("total")==finished.saved+4);
+  destination.size=LiveSaveSize::Custom;destination.extent={3,4};
+  samples->Configure(destination);
+  analyzer.offer(single_pixel_input(stream,++sequence));
+  REQUIRE(wait([&]{return samples->state().saved==finished.saved+5;}));
+  CHECK(samples->state().segment_path!=path.string());
+  CHECK(samples->state().last->ordinal==1);
+  const auto resized=samples->state();
+  analyzer.replace([](auto executor,std::stop_token){
+   return std::make_shared<PlaneTestProvider>(executor.native_handle,false,nullptr,false,
+    std::function<void(LiveFrameId)>{},std::function<void(ml::runtime::AnalysisAnnotationStorage&)>{},
+    0,std::vector<std::string>{"background-hit"},std::vector<std::int32_t>{0},std::vector<std::array<float,4>>{{0,0,1,1}});
+  },release);
+  REQUIRE(wait([&]{return samples->state().saved==resized.saved+1;}));
+  const auto negative=samples->state();
+  CHECK(negative.last->model!=resized.last->model);
+  CHECK(negative.last->ordinal==1);
+  CHECK(negative.segment_path!=resized.segment_path);
+  CHECK(std::filesystem::file_size(std::filesystem::path(negative.segment_path)/"train/000001.jsonl")==0);
+  std::optional<testsupport::ScopedLstatRefusal> unverifiable;
+  if(stop_at==3) {
+   std::filesystem::rename(std::filesystem::path(negative.segment_path)/"train",root.path()/"retired-train");
+   std::filesystem::create_directory(std::filesystem::path(negative.segment_path)/"train");
+  } else if(stop_at==4) unverifiable.emplace(negative.segment_path,2);
+  else {
+   destination.directory=(path/"categories.json").string();
+   samples->Configure(destination);
+  }
+  analyzer.offer(single_pixel_input(stream,++sequence));
+  REQUIRE(wait([&]{const auto st=samples->state();return st.phase==LiveCollectionPhase::Failed && !st.pending;}));
+  const auto failure=samples->state();
+  CHECK(failure.saved==negative.saved);
+  CHECK(failure.failed==1);
+  REQUIRE(failure.outstanding.size()==1);
+  CHECK(failure.outstanding[0].frame.sequence==sequence);
+  CHECK(failure.outstanding[0].disposition==(stop_at==4?LiveSampleDisposition::Uncertain:LiveSampleDisposition::Failed));
+  if(stop_at==3 || stop_at==4) {
+   CHECK(failure.outstanding[0].ordinal==2);
+   const auto metadata=nlohmann::json::parse(std::ifstream(std::filesystem::path(negative.segment_path)/"categories.json"));
+   CHECK(metadata.at("splits").at("train").at("total")== (stop_at==4?2:1));
+  }
+  CHECK(failure.segment_path==negative.segment_path);
+  if(stop_at==4) {
+   REQUIRE(wait([&]{return terminal_attempts>=2;}));
+  } else {
+   REQUIRE(wait([&]{return recovered.load()!=nullptr;}));
+   CHECK(*recovered.load()==failure);
+  }
+  CHECK(missed_revision==failure.revision);
+  analyzer.offer(single_pixel_input(stream,++sequence));
+  REQUIRE(wait([&]{return completed.load()==sequence;}));
+  samples->Shutdown();
+  CHECK(samples->state().pending==0);
+ }
+}
+
 TEST_CASE("Queued model replacement cannot acquire another stream after physical retirement fails", "[live][cuda][planes]") {
  if (!testsupport::checked_cuda_device_count()) SKIP("CUDA unavailable");
  StartupOwner commands;
@@ -1636,13 +1890,17 @@ TEST_CASE("Bad completed model classes fall back to raw and replacement analyzes
  } driver{camera.api(), first_frame};
  StartupOwner owner;
  auto config = owner.Configuration(&camera);
+ testsupport::TestNotification changed;
+ auto samples=std::make_shared<LiveSampleCollector>([&](auto){testsupport::TestNotification::Notify(&changed);});
+ const auto destination=directory.path()/"negatives";
+ samples->Configure(LiveSampleDestination{destination.string(),{},LiveSaveSize::Capture,{1,1},imaging::resample::ImageResizeMode::Letterbox});
+ config.samples=samples;
  config.capture.device_api = {&driver, [](void* context, int fd, unsigned long op, void* arg) noexcept {
   auto& d = *static_cast<Driver*>(context);
   if (op == VIDIOC_DQBUF) d.gate.receipt().ArriveAndWait();
   return d.api.ioctl(d.api.context, fd, op, arg);
  }, nullptr};
  LiveMediaDataPlane plane(config);
- testsupport::TestNotification changed;
  plane.set_revision_listener({&changed, &testsupport::TestNotification::Notify});
  REQUIRE(plane
    .start([mismatch](auto stream, std::stop_token) {
@@ -1656,11 +1914,21 @@ TEST_CASE("Bad completed model classes fall back to raw and replacement analyzes
   static_cast<void>(plane.stop());
  });
  REQUIRE(plane.edit(CancelLiveCrop{}));
+ REQUIRE(changed.Wait([&]{return plane.model_state().phase==LiveModelPhase::Ready;},std::chrono::seconds(10)));
+ samples->Start(plane.model_state().catalog);
  first_frame.Release();
  const auto expected = mismatch ? "Live candidate class meaning differs from the admitted model" : "Live completed class reference exceeds its catalog";
  REQUIRE(changed.Wait([&] { return plane.model_state().error == expected; }, std::chrono::seconds(10)));
  CHECK(plane.model_state().phase == (mismatch ? LiveModelPhase::Ready : LiveModelPhase::Failed));
  CHECK(plane.first_failure().ok());
+ REQUIRE(changed.Wait([&]{return samples->state().phase==LiveCollectionPhase::Failed;},std::chrono::seconds(10)));
+ const auto refusal=samples->state();
+ CHECK(refusal.saved==0);
+ CHECK(refusal.failed==1);
+ REQUIRE(refusal.last);
+ CHECK(refusal.last->frame.sequence>0);
+ CHECK(refusal.last->disposition==LiveSampleDisposition::Failed);
+ CHECK_FALSE(std::filesystem::exists(destination));
  LiveCompositeOutputLease raw;
  REQUIRE(changed.Wait([&] {
   auto revision = plane.newest_revision();

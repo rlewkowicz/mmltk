@@ -34,14 +34,6 @@ struct Workspace {
  Coefficient* coefficients;
  float* alpha;
 };
-std::size_t workspace_bytes(std::uint32_t width, std::uint32_t height, bool alpha) {
- const auto axis_count = common::math::checked_add<std::size_t>(width, height, "perceptual image offset overflow");
- const auto axes = common::math::checked_multiply(axis_count, sizeof(Footprint), "perceptual image extent overflow");
- const auto pixels = common::math::checked_multiply<std::size_t>(width, height, "perceptual image extent overflow");
- const auto planes = common::math::checked_multiply(pixels, sizeof(Moment) + sizeof(Coefficient) + (alpha ? sizeof(float) : 0), "perceptual image extent overflow");
- if (axes > workspace_limit - sizeof(TransferTable) || planes > workspace_limit - sizeof(TransferTable) - axes) throw std::length_error("perceptual CUDA workspace exceeds 256 MiB");
- return sizeof(TransferTable) + axes + planes;
-}
 Workspace bind_workspace(void* storage, std::uint32_t width, std::uint32_t height, bool alpha) {
  const auto pixels = std::size_t(width) * height;
  Workspace result{};
@@ -184,6 +176,15 @@ void dispatch(RgbConstImageView source, RgbMutableImageView output, Workspace wo
   launch<Format, false>(source, output, work, stream);
 }
 }  // namespace
+std::size_t GpuPerceptualDownscaler::WorkspaceBytes(std::uint32_t width, std::uint32_t height, bool alpha) {
+ using namespace perceptual;
+ const auto axis_count = common::math::checked_add<std::size_t>(width, height, "perceptual image offset overflow");
+ const auto axes = common::math::checked_multiply(axis_count, sizeof(Footprint), "perceptual image extent overflow");
+ const auto pixels = common::math::checked_multiply<std::size_t>(width, height, "perceptual image extent overflow");
+ const auto planes = common::math::checked_multiply(pixels, sizeof(Moment) + sizeof(Coefficient) + (alpha ? sizeof(float) : 0), "perceptual image extent overflow");
+ if (axes > workspace_limit - sizeof(TransferTable) || planes > workspace_limit - sizeof(TransferTable) - axes) throw std::length_error("perceptual CUDA workspace exceeds 256 MiB");
+ return sizeof(TransferTable) + axes + planes;
+}
 struct GpuPerceptualDownscaler::Impl {
  frameworks::gpu::DeviceContext context;
  CUcontext native_context = nullptr;
@@ -320,7 +321,7 @@ void GpuPerceptualDownscaler::downscale(
  Impl::admit(impl_, impl_->check_span(destination.data, validated.destination_extent));
  Impl::admit(impl_, impl_->check_stream(stream));
  const bool alpha = source.layout.format == RgbPixelFormat::RGBA8;
- const auto required = identity ? 0 : workspace_bytes(destination.layout.width, destination.layout.height, alpha);
+ const auto required = identity ? 0 : WorkspaceBytes(destination.layout.width, destination.layout.height, alpha);
  auto& slot = [&]() -> perceptual::CudaDownscaleCompletion::Submission& {
   try {
    return impl_->completion.reserve(stream, std::move(source_custody), std::move(destination_custody));

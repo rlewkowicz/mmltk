@@ -2,7 +2,7 @@
 #define _GNU_SOURCE
 #endif
 #include "rendered_image_writer.h"
-#include "checked_png.h"
+#include "src/common/io/checked_png.h"
 #include "src/frameworks/gpu/memory/pinned_host_buffer.h"
 #include "src/frameworks/gpu/cuda/cuda_error.h"
 #include "src/common/concurrency/worker_pool.h"
@@ -47,7 +47,7 @@ public:
    if (std::fclose(file_.release()) != 0) throw std::system_error(errno, std::generic_category(), "close staging stream for rendered PNG: " + destination.string());
    if (encoder(path_.c_str(), width, height, 4, pixels, stride) == 0) throw std::runtime_error("failed to write rendered PNG: " + destination.string());
   } else {
-   write_png_stream(file_.release(), destination.c_str(), width, height, 4, pixels, stride);
+   common::io::write_png_stream(file_.release(), destination.c_str(), width, height, 4, pixels, stride);
   }
  }
  void Publish(const std::filesystem::path& destination) {
@@ -80,7 +80,7 @@ void RenderedImageWriter::Write(mmltk::frameworks::gpu::BorrowedImageProductRead
  if (!image.valid() || !image.plane(0).UsesContext(impl_->context)) throw std::invalid_argument("rendered image context is invalid");
  const auto plane = image.plane(0).plane();
  const auto width = plane.descriptor.width, height = plane.descriptor.height;
- validate_png_extent(width, height, 4U, 0U, destination.c_str());
+ common::io::validate_png_extent(width, height, 4U, 0U, destination.c_str());
  impl_->context.Bind();
  const auto pitch = static_cast<std::size_t>(width) * 4U;
  impl_->pinned->ensure_bytes(pitch * height);

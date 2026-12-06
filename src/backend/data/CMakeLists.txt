@@ -57,6 +57,8 @@ mmltk_register_public_headers(
     mmltk_backend_data
     BASE_DIRS ${CMAKE_SOURCE_DIR}
     FILES
+        directory_writer.h
+        sample_geometry.h
         compile_trace_selection.h
         benchmark/benchmark_dataset_compiler.h
         benchmark/benchmark_dataset_options.h
@@ -77,6 +79,8 @@ mmltk_register_public_headers(
         benchmark/benchmark_hash.h
 )
 mmltk_register_ordinary_sources(mmltk_backend_data
+    directory_writer.cpp
+    sample_geometry.cpp
     compile_workspace.cpp
     compile_image_decoder.cpp
     compile_pixel_workspace.cpp
@@ -207,6 +211,8 @@ target_include_directories(mmltk_backend_data SYSTEM PRIVATE
 )
 target_link_libraries(mmltk_backend_data
     PUBLIC
+        nlohmann_json
+        mmltk::backend::imaging::primitives
         mmltk::backend::imaging::resample
         mmltk::backend::data::catalog
         mmltk::common::io
@@ -215,7 +221,6 @@ target_link_libraries(mmltk_backend_data
         Threads::Threads
         CUDA::cudart
     PRIVATE
-        mmltk::backend::imaging::primitives
         mmltk::common::concurrency
         mmltk::common::logging
         mmltk::common::system
@@ -302,6 +307,7 @@ function(mmltk_add_backend_data_tests)
         ZLIB::ZLIB
         stb
     )
+    target_link_options(mmltk_backend_data_tests PRIVATE "LINKER:--wrap=lstat")
     catch_discover_tests(
         mmltk_backend_data_tests
         TEST_PREFIX "backend::data::"

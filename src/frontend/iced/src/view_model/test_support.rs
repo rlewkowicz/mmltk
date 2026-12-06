@@ -496,6 +496,17 @@ pub(crate) fn dataset_progress(
     }
 }
 
+pub(crate) fn collection_progress(
+    state: &crate::generated::LiveSnapshot,
+    saved: u64,
+) -> crate::generated::LiveCollectionState {
+    let mut collection = state.collection.clone();
+    collection.revision += 1;
+    collection.saved = saved;
+    collection.phase = crate::generated::LiveCollectionPhase::Collecting;
+    collection
+}
+
 pub(crate) fn screen_editing() -> crate::generated::LiveSnapshot {
     use crate::generated::{
         LiveCaptureMode, LiveGeometryIdentity, LiveSource, VisualExtent, VisualRegion,

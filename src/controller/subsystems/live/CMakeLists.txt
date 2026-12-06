@@ -52,6 +52,7 @@ function(mmltk_add_controller_live_tests)
         mmltk_backend_media_live_capture_fixture
         mmltk::controller::data_compute_systems
         mmltk_backend_media_live_test_support
+        mmltk::backend::media::live
         mmltk_backend_data_test_support)
     target_link_options(mmltk_controller_live_tests PRIVATE "LINKER:--wrap=cuMemHostRegister_v2")
     catch_discover_tests(mmltk_controller_live_tests

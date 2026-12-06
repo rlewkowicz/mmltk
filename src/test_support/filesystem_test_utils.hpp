@@ -13,6 +13,17 @@
 #include <vector>
 #include <sys/stat.h>
 namespace mmltk::testsupport {
+// Linked directory-publication suites can refuse one named lstat after the
+// requested number of successful inspections. Other paths retain libc behavior.
+class ScopedLstatRefusal final {
+public:
+ ScopedLstatRefusal(std::filesystem::path,std::size_t successful_inspections);
+ ~ScopedLstatRefusal();
+ ScopedLstatRefusal(const ScopedLstatRefusal&)=delete;
+ ScopedLstatRefusal& operator=(const ScopedLstatRefusal&)=delete;
+private:
+ std::filesystem::path path_;
+};
 struct FileLockProbe {
  mmltk::common::io::FileHandle descriptor;
  bool available;

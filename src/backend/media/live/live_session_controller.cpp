@@ -1,4 +1,5 @@
 #include "detail/live_session_owner.h"
+#include "live_sample_collector.h"
 #include "src/common/system/execution_policy.h"
 #include "src/frameworks/gpu/cuda/device_execution.h"
 #include <cuda_runtime_api.h>
@@ -147,6 +148,9 @@ void LiveMediaDataPlane::Impl::stop_admission() noexcept {
  }
  wake_condition_.notify_all();
 }
+void LiveMediaDataPlane::Impl::close_sample_admission() noexcept {
+ if(config_.samples) config_.samples->Stop();
+}
 capture::Status LiveMediaDataPlane::Impl::stop() noexcept {
  bool owner_thread = false;
  {
@@ -162,6 +166,7 @@ capture::Status LiveMediaDataPlane::Impl::stop() noexcept {
   owner_thread = ingestion_thread_.get_id() == std::this_thread::get_id();
  }
  wake_condition_.notify_all();
+ close_sample_admission();
  if (owner_thread) {
   std::lock_guard lock(lifecycle_);
   if (terminal_.has_value()) return terminal_->status();

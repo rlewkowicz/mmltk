@@ -19,6 +19,7 @@ class GpuPerceptualDownscaler final {
 public:
  explicit GpuPerceptualDownscaler(frameworks::gpu::DeviceContext context, frameworks::gpu::TerminalCudaRetirementAuthority& retirement);
  ~GpuPerceptualDownscaler() noexcept;
+ [[nodiscard]] static std::size_t WorkspaceBytes(std::uint32_t width,std::uint32_t height,bool alpha=false);
  GpuPerceptualDownscaler(const GpuPerceptualDownscaler&) = delete;
  GpuPerceptualDownscaler& operator=(const GpuPerceptualDownscaler&) = delete;
  // Same checked/color contract as RgbImageResizer::downscale; complete

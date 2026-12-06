@@ -1,5 +1,5 @@
 #include "image_assist.h"
-#include "detail/image_assist_cuda.h"
+#include "detail/assist_image_views.h"
 #include "src/common/math/checked_arithmetic.h"
 #include "src/common/types/exception_message.h"
 #include "src/frameworks/gpu/cuda/cuda_context_scope.h"
@@ -37,6 +37,8 @@ void npp(NppStatus status, const char* operation) {
 }
 device::Hsv hsv(AnnotationColor v) { return {v.hue, v.saturation, v.value}; }
 device::Rect rect(VisualRegion r) { return {r.x, r.y, r.width, r.height}; }
+}
+namespace detail {
 device::Image plane(const AssistImage& source, int device_id) {
  require(source.device == device_id && source.custody && source.pixels && source.crop.fits_within(source.extent), "image assist source custody, device or crop is invalid");
  require(source.format == AssistPixelFormat::Bgr8 || source.format == AssistPixelFormat::Rgba8, "unsupported image assist pixel format");
@@ -87,6 +89,10 @@ device::Candidate candidate(const AssistInstance& instance, VisualExtent extent)
  } else c.scan = r;
  return c;
 }
+}
+namespace {
+using detail::plane;
+using detail::candidate;
 struct Criteria {
  AssistColorSelection color;
  AssistEdgeSelection edge;

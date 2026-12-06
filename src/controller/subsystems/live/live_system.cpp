@@ -23,6 +23,7 @@
 #include <condition_variable>
 #include <thread>
 #include <algorithm>
+#include <atomic>
 #include <iterator>
 #include <limits>
 #include <mutex>
@@ -214,6 +215,18 @@ public:
        discovery_([this](std::stop_token stop) { Discover(stop); }),
        geometry_worker_([this](std::stop_token stop) { ResolveGeometryChanges(stop); }) {
   if (!settings_.valid()) throw contracts::InvalidIntentError("Live device settings are invalid");
+  configuration_.samples=std::make_shared<live::LiveSampleCollector>([this](live::LiveCollectionState current) {
+   {
+    std::lock_guard lock(mutex_);
+    if(shutting_down_ || current.revision<state_.collection.revision) return;
+    // Materialize the entire replacement before touching the cached revision.
+    static_assert(std::is_nothrow_move_assignable_v<live::LiveCollectionState>);
+    if(current.revision!=state_.collection.revision) state_.collection=live::LiveCollectionState(current);
+   }
+   // An intent or reconnect can already hold this revision. Only delivery
+   // acknowledges the compact event to the collector.
+   if(events_) events_(LiveCollectionChanged{std::move(current)});
+  });
   if (application_settings_) {
    std::lock_guard lock(mutex_);
    ScheduleGeometry();
@@ -402,6 +415,9 @@ public:
    std::scoped_lock lock(mutex_);
    if (state_.running && !state_.cancellation_requested) {
     ReleaseHold();
+    start_collection_=false;
+    configuration_.samples->Stop();
+    state_.collection=configuration_.samples->state();
     state_.cancellation_requested = true;
     ClearModel();
     if (const auto next = contracts::next_compute_generation(state_.revision)) state_.lifecycle_revision = state_.revision = *next;
@@ -416,6 +432,24 @@ public:
   }
   return result;
  }
+ LiveSnapshot Collection(bool start) {
+  std::lock_guard lock(mutex_);
+  if(shutting_down_) throw contracts::UnavailableError("Live is shutting down");
+  if(start) {
+   if(!application_settings_ || !state_.running || state_.cancellation_requested || !state_.admitted_model || state_.capture.mode!=LiveCaptureMode::Processing)
+    throw contracts::UnavailableError("Collection requires a processing capture and an admitted model");
+   configuration_.samples->PrepareStart();
+   start_collection_=true;
+   reset_geometry_=true;
+   ScheduleGeometry();
+  } else {
+   start_collection_=false;
+   configuration_.samples->Stop();
+  }
+  state_.collection=configuration_.samples->state();
+  AdvanceRevision();
+  return state_;
+ }
  void Shutdown() noexcept {
   {
    std::scoped_lock lock(mutex_);
@@ -429,6 +463,7 @@ public:
    std::unique_lock lock(mutex_);
    settled_.wait(lock, [this] { return !state_.running; });
   }
+  configuration_.samples->Shutdown();
   worker_.StopAndWait();
   { std::lock_guard lock(mutex_); ReleaseHold(); committed_.reset(); preview_.reset(); }
   worker_.FinishStoppedRetirement();
@@ -436,11 +471,16 @@ public:
  bool settings_changed_{};
  std::shared_ptr<const LiveAnalysisConfiguration> installed_;
  bool stopped() const noexcept { return worker_.stopped(); }
- LiveSnapshot snapshot() const {
+ LiveSnapshot snapshot() {
   std::scoped_lock lock(mutex_);
+  state_.collection=configuration_.samples->state();
   return state_;
  }
- void Publish(event_type event) noexcept { publish_visual_event_noexcept(events_, std::move(event)); }
+ void Publish(event_type event) noexcept {
+  if(!events_ || visual_events_failed_.load(std::memory_order_relaxed)) return;
+  try {events_(std::move(event));}
+  catch(...) {visual_events_failed_.store(true,std::memory_order_relaxed);}
+ }
  void PublishFrame() noexcept {
   LiveFrameCompleted event;
   { std::lock_guard lock(mutex_); event = state_; }
@@ -458,6 +498,9 @@ public:
    if (!state_.running && !(retired && state_.frame.valid())) return;
    device = admitted_device_;
    ReleaseHold();
+   start_collection_=false;
+   configuration_.samples->Stop();
+   state_.collection=configuration_.samples->state();
    state_.running = false;
    capture_started_ = false;
    if (failure) state_.capture.mode = LiveCaptureMode::Failed;
@@ -527,6 +570,7 @@ public:
    lock.lock();
    if (stop.stop_requested() || observed != geometry_request_) continue;
    previous.reset();
+   configuration_.samples->ResolveDestination();
    state_.save_geometry = {.source = selected.source, .explicit_bin = selected.explicit_bin, .size = selected.format.size};
    AdvanceRevision();
    auto pending = state_;
@@ -541,6 +585,23 @@ public:
     continue;
    }
    previous = selected;
+   const auto start=std::exchange(start_collection_,false);
+   if(geometry.phase==LiveSaveGeometryPhase::Ready) {
+    live::LiveSampleDestination destination{selected.destination,geometry.source.compiled_source,selected.format.size,geometry.extent,geometry.resize};
+    configuration_.samples->Configure(destination,{},[this,selected,destination] {
+     const auto actual=ResolveSaveGeometry(selected);
+     if(actual.phase!=LiveSaveGeometryPhase::Ready || actual.extent!=destination.extent || actual.resize!=destination.resize)
+      throw std::runtime_error(actual.detail.empty()?"Selected dataset geometry changed before segment admission":actual.detail);
+    });
+    if(start) {
+     try {configuration_.samples->Start(catalog_);}
+     catch(const std::exception& e) {configuration_.samples->Reject(e.what());}
+    }
+   } else {
+    configuration_.samples->Configure({},geometry.detail);
+    if(start) configuration_.samples->Reject(geometry.detail);
+   }
+   state_.collection=configuration_.samples->state();
    state_.save_geometry = std::move(geometry);
    AdvanceRevision();
    auto update = state_;
@@ -1191,7 +1252,8 @@ private:
   }
   return true;
  }
- SystemEventSink<event_type> events_;
+ const SystemEventSink<event_type> events_;
+ std::atomic_bool visual_events_failed_{};
  VisualDiagnosticSink diagnostics_{};
  mutable std::mutex mutex_;
  LiveSnapshot state_;
@@ -1218,7 +1280,7 @@ private:
  detail::VisualRuntimeOwner worker_;
  std::jthread discovery_;
  std::condition_variable_any geometry_ready_;
- bool reset_geometry_{};
+ bool reset_geometry_{},start_collection_{};
  std::uint64_t geometry_request_{}, catalog_revision_{};
  backend::ml::runtime::AnalysisCatalog catalog_;
  std::jthread geometry_worker_;
@@ -1382,6 +1444,26 @@ LiveCatalogPage LiveSystem::ReadCatalog(LiveCatalogCursor cursor) const {
  if (cursor.offset+16 < end) page.next = LiveCatalogCursor{cursor.revision,cursor.row,cursor.offset+16};
  else if (cursor.row+1 < fact.rows) page.next = LiveCatalogCursor{cursor.revision,cursor.row+1,0};
  return page;
+}
+LiveSnapshot LiveSystem::StartCollection() {return impl_->Collection(true);}
+LiveSnapshot LiveSystem::StopCollection() {return impl_->Collection(false);}
+std::optional<live::LiveSampleIdentity> LiveSystem::SavedIdentity(const LiveAnalysisRead& read) const {
+ if(!read.valid()) return {};
+ return impl_->configuration_.samples->Find(read.analysis().completion());
+}
+LiveSnapshot LiveSystem::Keep(VisualFrame frame) {
+ auto read=ReadAnalysis(frame);
+ if(!read.valid() || !read.image().valid() || !read.model() || !read.selection() || !read.analysis().completion() ||
+    read.model()->generation!=read.analysis().completion()->generation())
+  throw contracts::UnavailableError("The selected Live training sample has expired");
+ // The verified publication retains the original crop and device mask allocation even
+ // when its clean receiver copy migrated to another GPU.
+ try {(void)impl_->configuration_.samples->Keep(read.analysis().completion(),read.selection());}
+ catch(const live::LiveSampleBusy& error) {throw contracts::BusyError(error.what());}
+ std::lock_guard lock(impl_->mutex_);
+ impl_->state_.collection=impl_->configuration_.samples->state();
+ impl_->AdvanceRevision();
+ return impl_->state_;
 }
 LiveSnapshot LiveSystem::Hold(LiveHoldRequest request) {
  std::lock_guard lock(impl_->mutex_);

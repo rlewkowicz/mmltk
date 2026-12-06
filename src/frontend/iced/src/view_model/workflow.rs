@@ -927,6 +927,16 @@ impl crate::generated::PredictApplicationProjection<UiError> for ApplicationMode
 }
 
 impl ApplicationModel {
+    fn install_live_collection(&mut self, collection: crate::generated::LiveCollectionState) {
+        let outcome = if let Some(state) = self.live_snapshot.as_mut() {
+            super::reduction::merge_record(&mut state.collection, collection, |v| v.revision, "Live collection")
+        } else {
+            super::reduction::merge_observation(&mut self.waiting_live_collection, collection, |v| v.revision, "Live collection")
+        };
+        if let Err(error) = outcome {
+            self.report_error(crate::view_model::notices::Origin::Protocol, error);
+        }
+    }
     fn install_live_frame(&mut self, frame: crate::generated::LiveFrameCompleted) {
         let Some(state) = self.live_snapshot.as_mut() else { return };
         if frame.revision <= state.revision || frame.lifecyclerevision < state.lifecyclerevision {
@@ -989,6 +999,7 @@ impl crate::generated::LiveApplicationProjection<UiError> for ApplicationModel {
 
     fn project_live_event(&mut self, event: ApplicationEvent) {
         match event {
+            ApplicationEvent::LiveLiveCollectionChanged(event) => self.install_live_collection(event.collection),
             ApplicationEvent::LiveLiveFrameCompleted(frame) => {
                 self.install_live_frame(frame);
             }
@@ -1043,6 +1054,9 @@ impl crate::generated::LiveApplicationProjection<UiError> for ApplicationModel {
             }
             ApplicationReply::LiveAssistClick(snapshot)
             | ApplicationReply::LivePreviewAssist(snapshot)
+            | ApplicationReply::LiveStartCollection(snapshot)
+            | ApplicationReply::LiveStopCollection(snapshot)
+            | ApplicationReply::LiveKeep(snapshot)
             | ApplicationReply::LiveHold(snapshot)
             | ApplicationReply::LiveResume(snapshot)
             | ApplicationReply::LiveStart(snapshot)
@@ -1088,6 +1102,30 @@ mod tests {
         model.project_live_reply(1, ApplicationReply::LiveEditPolicy(preview.clone()));
         assert_eq!(model.live_snapshot.as_ref(), Some(&preview));
         assert_eq!(model.settings_snapshot.as_ref(), Some(&persisted));
+    }
+
+    #[test]
+    fn live_collection_progress_precedes_bootstrap_and_survives_reordered_status() {
+        use super::super::test_support::{bootstrapped, collection_progress};
+        use crate::generated::{LiveApplicationProjection, LiveCollectionChanged};
+        let mut model = bootstrapped();
+        let snapshot = model.live_snapshot.take().unwrap();
+        let progress = collection_progress(&snapshot, 7);
+        model.project_live_event(ApplicationEvent::LiveLiveCollectionChanged(
+            LiveCollectionChanged { collection: progress.clone() },
+        ));
+        model.install_live_snapshot(snapshot.clone()).unwrap();
+        assert_eq!(model.live_snapshot.as_ref().unwrap().collection, progress);
+
+        let mut later = snapshot.clone();
+        later.revision += 1;
+        model.install_live_snapshot(later.clone()).unwrap();
+        let mut drained = snapshot;
+        drained.collection = collection_progress(model.live_snapshot.as_ref().unwrap(), 8);
+        model.install_live_snapshot(drained.clone()).unwrap();
+        let live = model.live_snapshot.as_ref().unwrap();
+        assert_eq!(live.revision, later.revision);
+        assert_eq!(live.collection, drained.collection);
     }
 
     #[test]
@@ -1983,6 +2021,9 @@ impl ApplicationModel {
             self.live_catalog_cursor = (catalog.rows != 0).then_some(crate::generated::LiveCatalogCursor {
                 revision: catalog.revision, row: 0, offset: 0,
             });
+        }
+        if let Some(collection) = self.waiting_live_collection.take() {
+            self.install_live_collection(collection);
         }
         if let Some(frame) = self.waiting_live_frame.take() {
             self.install_live_frame(frame);

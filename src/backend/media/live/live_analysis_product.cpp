@@ -14,6 +14,28 @@
 #include <utility>
 #include <vector>
 namespace mmltk::backend::media::live {
+imaging::raster::AssistInstance LiveAnalysisRegion::Instance(std::size_t i) const {
+ namespace raster = imaging::raster;
+ if(i>=count) throw std::out_of_range("Live candidate index is unavailable");
+ const auto& region=*this;
+ raster::AssistInstance item{.box=region.boxes_xyxy[i]};
+ const auto& r = region.source_region;
+ for (auto axis : {0,2}) {
+  item.box[axis] += static_cast<float>(r.x);
+  item.box[axis+1] += static_cast<float>(r.y);
+ }
+ if (region.masks_available) {
+  const auto& mask = region.masks.plane;
+  item.mask_bytes = mask.shape.bytes(mask.element_type,1);
+  item.mask = reinterpret_cast<const void*>(mask.address + i * item.mask_bytes);
+  item.mask_extent = {mask.shape.extents[2],mask.shape.extents[1]};
+  item.placement = {r.x,r.y,r.width,r.height};
+  using E = ml::runtime::AnalysisElementType;
+  item.format = mask.element_type == E::Uint8 ? raster::AssistMaskFormat::Binary8 : mask.element_type == E::Float16 ? raster::AssistMaskFormat::Logits16 : raster::AssistMaskFormat::Logits32;
+ }
+ return item;
+}
+
 namespace runtime = mmltk::backend::ml::runtime;
 namespace {
 // Extents are bounded by the admitted frame, region and candidate capacities.

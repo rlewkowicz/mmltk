@@ -11,24 +11,6 @@ import mmltk.backend.imaging.raster;
 namespace mmltk::backend::media::live {
 namespace raster = imaging::raster;
 namespace {
-raster::AssistInstance instance(const LiveAnalysisRegion& region, std::size_t i) {
- raster::AssistInstance item{.box=region.boxes_xyxy[i]};
- const auto& r = region.source_region;
- for (auto axis : {0,2}) {
-  item.box[axis] += static_cast<float>(r.x);
-  item.box[axis+1] += static_cast<float>(r.y);
- }
- if (region.masks_available) {
-  const auto& mask = region.masks.plane;
-  item.mask_bytes = mask.shape.bytes(mask.element_type,1);
-  item.mask = reinterpret_cast<const void*>(mask.address + i * item.mask_bytes);
-  item.mask_extent = {mask.shape.extents[2],mask.shape.extents[1]};
-  item.placement = {r.x,r.y,r.width,r.height};
-  using E = ml::runtime::AnalysisElementType;
-  item.format = mask.element_type == E::Uint8 ? raster::AssistMaskFormat::Binary8 : mask.element_type == E::Float16 ? raster::AssistMaskFormat::Logits16 : raster::AssistMaskFormat::Logits32;
- }
- return item;
-}
 void retain_preview(LiveAssistPlane& plane, const DeviceFrameView& source, float opacity, raster::AssistDeviceResult result, cudaStream_t stream) {
  const auto pitch = std::size_t{source.width} * 4;
  const auto bytes = pitch * source.height;
@@ -169,7 +151,7 @@ void LiveDecisionWorker::Evaluate(LiveAnalyzedInput& input, std::shared_ptr<cons
     evidence_.resize(group.size());
     for (const auto& member : group) {
      const auto& d = decision->candidates[member.ordinal];
-     instances_.push_back(instance(regions[d.region], d.candidate));
+     instances_.push_back(regions[d.region].Instance(d.candidate));
     }
    })) return;
 

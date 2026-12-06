@@ -2,7 +2,7 @@
 #define _GNU_SOURCE
 #endif
 #include "src/backend/imaging/raster/rendered_image_writer.h"
-#include "src/backend/imaging/raster/checked_png.h"
+#include "src/common/io/checked_png.h"
 #include "src/frameworks/gpu/runtime/system_image_runtime.h"
 #include "src/frameworks/gpu/tests/device_execution_fixture.h"
 #include "src/test_support/filesystem_test_utils.hpp"
@@ -81,7 +81,7 @@ TEST_CASE("rendered image writer atomically publishes owned pixels and preserves
  mmltk::backend::imaging::raster::RenderedImageWriter failing_sink(context, [](const char* path, int w, int h, int channel_count, const void* data, int stride) {
   auto* stream = std::fopen("/dev/full", "wb");
   if (!stream) throw std::runtime_error("open PNG failure stream");
-  return mmltk::backend::imaging::raster::write_png_stream(stream, path, w, h, channel_count, data, stride);
+  return mmltk::common::io::write_png_stream(stream, path, w, h, channel_count, data, stride);
  });
  failing_sink.Write(runtime.Borrow(), destination);
  CHECK_THROWS_AS(failing_sink.Flush(), std::system_error);
@@ -210,7 +210,7 @@ TEST_CASE("default PNG sink checks byte writes buffered flush and close before s
  const std::array<unsigned char, 7U * 5U * 4U> pixels{};
  const std::string operation = failure == Failure::Flush ? "flush" : failure == Failure::Close ? "close" : "write";
  try {
-  mmltk::backend::imaging::raster::write_png_stream(stream.Open(), "sample.png.partial", 7, 5, 4, pixels.data(), 28);
+  mmltk::common::io::write_png_stream(stream.Open(), "sample.png.partial", 7, 5, 4, pixels.data(), 28);
   FAIL("failed PNG stream was accepted");
  } catch (const std::system_error& error) {
   CHECK(error.code().value() == (failure == Failure::Close ? EIO : ENOSPC));
@@ -231,7 +231,7 @@ TEST_CASE("checked PNG file encoder reports kernel write and flush failures", "[
  }
  const std::string operation = extent == 1 ? "flush" : "write";
  try {
-  mmltk::backend::imaging::raster::write_png_file("/dev/full", extent, extent, 4, pixels.data(), extent * 4);
+  mmltk::common::io::write_png_file("/dev/full", extent, extent, 4, pixels.data(), extent * 4);
   FAIL("/dev/full accepted PNG bytes");
  } catch (const std::system_error& error) {
   CHECK(error.code().value() == ENOSPC);
@@ -239,9 +239,9 @@ TEST_CASE("checked PNG file encoder reports kernel write and flush failures", "[
  }
 }
 TEST_CASE("PNG extent admission bounds stb arithmetic without allocating image storage", "[raster][rendered_image_writer]") {
- using mmltk::backend::imaging::raster::validate_png_extent;
- using mmltk::backend::imaging::raster::write_png_file;
- using mmltk::backend::imaging::raster::write_png_stream;
+ using mmltk::common::io::validate_png_extent;
+ using mmltk::common::io::write_png_file;
+ using mmltk::common::io::write_png_stream;
  constexpr auto limit = static_cast<std::size_t>(std::numeric_limits<int>::max());
  CHECK_NOTHROW(validate_png_extent(10000U, 10000U, 4U, 0U, "native.png"));
  CHECK_THROWS_WITH(validate_png_extent(24000U, 24000U, 4U, 0U, "oversized.png"), "unsupported rendered PNG extent: oversized.png");
@@ -293,7 +293,7 @@ TEST_CASE("concurrent PNG writers retain independent staging and settle only the
    first_encoding.receipt().ArriveAndWait();
    if (fail_first) return 0;
   }
-  return raster::write_png_file(path, w, h, channels, data, stride);
+  return mmltk::common::io::write_png_file(path, w, h, channels, data, stride);
  });
  raster::RenderedImageWriter second(context);
  mmltk::testsupport::ScopedTestCleanup release([&] { first_encoding.Release(); });

@@ -14,8 +14,9 @@ mmltk_register_retained_module_implementation_units(
     mmltk_backend_imaging_raster raster.cpp)
 mmltk_register_ordinary_sources(
     mmltk_backend_imaging_raster
+    training_sample_image.cpp
+    training_sample_image.cu
     caption_raster.cpp
-    checked_png.cpp
     rendered_image_writer.cpp
     caption_raster.cu
     image_assist.cpp
@@ -25,12 +26,14 @@ mmltk_register_ordinary_sources(
     chw_image.cu
     raster_cuda.cu
     mask_pack_cuda.cu)
-mmltk_register_public_headers(mmltk_backend_imaging_raster BASE_DIRS ${CMAKE_SOURCE_DIR} FILES checked_png.h native_caption_metrics.h rendered_image_writer.h caption_raster.h image_assist.h chw_image.h image_operations.h image_containment.h)
+mmltk_register_public_headers(mmltk_backend_imaging_raster BASE_DIRS ${CMAKE_SOURCE_DIR} FILES training_sample_image.h native_caption_metrics.h rendered_image_writer.h caption_raster.h image_assist.h chw_image.h image_operations.h image_containment.h)
 mmltk_register_private_headers(
     mmltk_backend_imaging_raster
     detail/caption_raster_cuda.h
     detail/mask_pack_cuda_abi.h
     detail/raster_math.cuh
+    detail/assist_image_views.h
+    detail/training_sample_image_cuda.h
     detail/image_assist_cuda.h
     detail/image_operations_cuda.h
     detail/raster_cuda_abi.h
@@ -41,11 +44,14 @@ target_include_directories(mmltk_backend_imaging_raster PRIVATE
 )
 target_link_libraries(mmltk_backend_imaging_raster
     PUBLIC
+        mmltk::backend::data
         mmltk::backend::data::catalog
         mmltk::frameworks::gpu
         CUDA::cudart
         mmltk::backend::imaging::primitives
     PRIVATE
+        mmltk::common::io
+        mmltk::common::system
         stb
         mmltk::common::concurrency
         mmltk::common::math

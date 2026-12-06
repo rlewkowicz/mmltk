@@ -18,6 +18,7 @@ struct LiveSaveSelection final {
  ExploreSourceFact source{};
  bool explicit_bin = false;
  backend::imaging::VisualExtent crop{};
+ std::string destination;
  bool operator==(const LiveSaveSelection&) const = default;
 };
 struct SettingsUiState final {

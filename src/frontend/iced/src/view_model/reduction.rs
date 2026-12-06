@@ -764,8 +764,17 @@ pub(super) fn merge_dialog_snapshot(
 
 pub(super) fn merge_live_snapshot(
     target: &mut Option<LiveSnapshot>,
-    incoming: LiveSnapshot,
+    mut incoming: LiveSnapshot,
 ) -> Result<Observation, UiError> {
+    if let Some(installed) = target.as_mut() {
+        merge_record(
+            &mut installed.collection,
+            incoming.collection.clone(),
+            |value| value.revision,
+            "Live collection",
+        )?;
+        incoming.collection = installed.collection.clone();
+    }
     merge_observation(target, incoming, |value| value.revision, "Live")
 }
 

@@ -6,6 +6,7 @@
 #include "src/backend/ml/runtime/analysis_catalog.h"
 #include <cstdint>
 #include <functional>
+#include "src/frameworks/gpu/cuda/device_execution.h"
 #include <memory>
 #include <string>
 namespace mmltk::backend::media::live {
@@ -18,6 +19,7 @@ public:
  [[nodiscard]] LiveFrameId frame() const noexcept;
  [[nodiscard]] const LiveFrameGeometry& capture() const noexcept;
  [[nodiscard]] imaging::raster::AssistImage image() const;
+ [[nodiscard]] const frameworks::gpu::DeviceExecution& execution() const noexcept;
  [[nodiscard]] std::uint64_t generation() const noexcept { return generation_; }
  [[nodiscard]] const ml::runtime::AnalysisCatalog& catalog() const noexcept { return catalog_; }
  [[nodiscard]] const std::shared_ptr<const LiveCandidateProduct>& candidates() const noexcept { return candidates_; }

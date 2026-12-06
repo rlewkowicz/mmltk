@@ -1,4 +1,5 @@
 #include "detail/live_analyzer_worker.h"
+#include "live_sample_collector.h"
 #include "detail/live_decision_worker.h"
 #include "src/backend/ml/runtime/analysis_provider.h"
 #include "src/backend/ml/runtime/backend_factory.h"
@@ -96,6 +97,11 @@ void observe_input(const DeviceFrameView& frame, runtime::AnalysisTerminal termi
 LiveAnalyzerWorker::LiveAnalyzerWorker(const LiveDataPlaneConfig& config, std::function<void()> changed, gpu::CudaDeviceOwner device, LivePerformanceTracker* performance)
     : config_(config), changed_(std::move(changed)), device_(device), performance_(performance) {}
 LiveAnalyzerWorker::~LiveAnalyzerWorker() { stop(); }
+void LiveAnalyzerWorker::InvalidateAdmission() {
+ // The stop-aware credit wait never takes the analyzer lock.
+ admission_.request_stop();
+ admission_=std::stop_source{};
+}
 void LiveAnalyzerWorker::replace(LiveAnalysisProviderFactory factory, std::shared_ptr<LiveCudaReleaseStatus> release) {
  std::jthread finished;
  std::stop_source previous;
@@ -105,6 +111,7 @@ void LiveAnalyzerWorker::replace(LiveAnalysisProviderFactory factory, std::share
   release_ = release;
   if (worker_finished_) finished = std::move(worker_);
   previous = std::exchange(installation_, std::stop_source{});
+  InvalidateAdmission();
   ++generation_;
   if (performance_) performance_->reset_model();
   completed_ = {};
@@ -148,6 +155,7 @@ bool LiveAnalyzerWorker::reject(std::uint64_t generation, std::string error) {
   std::lock_guard lock(mutex_);
   if (generation != generation_ || state_.phase != LiveModelPhase::Ready) return false;
   cancelled = installation_;
+  InvalidateAdmission();
   ++generation_;
   if (performance_) performance_->reset_model();
   state_ = {LiveModelPhase::Failed, std::move(error)};
@@ -185,6 +193,7 @@ void LiveAnalyzerWorker::configure(bool enabled, LiveDisplaySettings display) {
   std::lock_guard lock(mutex_);
   if (enabled_ == enabled && display_ == display) return;
   if (enabled_ != enabled) {
+   InvalidateAdmission();
    ++generation_;
    if (performance_) performance_->reset_model();
    paired_ = false;
@@ -206,6 +215,7 @@ void LiveAnalyzerWorker::configure(bool enabled, LiveDisplaySettings display) {
 }
 void LiveAnalyzerWorker::reset_input() {
  std::lock_guard lock(mutex_);
+ InvalidateAdmission();
  ++generation_;
  if (performance_) performance_->reset_model();
  completed_ = {};
@@ -257,6 +267,7 @@ void LiveAnalyzerWorker::cancel() {
  std::stop_source install{std::nostopstate};
  {
   std::lock_guard lock(mutex_);
+  admission_.request_stop();
   install = installation_;
  }
  install.request_stop();
@@ -404,6 +415,13 @@ void LiveAnalyzerWorker::run(std::stop_token stop, const std::shared_ptr<LiveCud
     work_.wait(lock, stop, [&] { return decisions.failure || replace_ || (lane->provider && pending_) || release->status() != cudaSuccess; });
     if (stop.stop_requested() || release->status() != cudaSuccess) break;
     if (decisions.failure) std::rethrow_exception(decisions.failure);
+    if (!replace_ && config_.samples) {
+     const auto admission=admission_.get_token();
+     lock.unlock();
+     const auto ready=config_.samples->WaitForCredit(admission);
+     lock.lock();
+     if (!ready || stop.stop_requested() || admission.stop_requested() || replace_ || !pending_ || decisions.failure || release->status()!=cudaSuccess) continue;
+    }
     replace = std::exchange(replace_, false);
     if (replace)
      factory = std::move(factory_);
@@ -532,6 +550,13 @@ void LiveAnalyzerWorker::run(std::stop_token stop, const std::shared_ptr<LiveCud
      } catch (const std::bad_alloc&) { completion->refusal_="Live compact decision storage is unavailable"; }
      catch (const std::length_error& e) { completion->refusal_=e.what(); }
      catch (const gpu::CudaError& e) { if (e.status()!=cudaErrorMemoryAllocation) throw; completion->refusal_=e.what(); }
+     catch (const std::invalid_argument& error) {
+      if (config_.samples) {
+       completion->refusal_=error.what();
+       config_.samples->Complete(completion);
+      }
+      throw;
+     }
      if (completion->candidates()) {
       const auto& admitted = completion->catalog();
       if (output.class_domain != admitted.domain ||
@@ -541,7 +566,10 @@ void LiveAnalyzerWorker::run(std::stop_token stop, const std::shared_ptr<LiveCud
       if (!settle(std::exchange(unpublished,nullptr))) return;
      }
      if (!completion->refusal_.empty()) refuse(generation,completion->refusal_);
-     DecisionQueue::Initial decision_request{.frame=initial,.cancel=cancelled};
+     // A provider change can cancel its installation after this forward physically
+     // completed. Finish its collection decision under the analyzer lifetime.
+     const bool collecting=config_.samples && config_.samples->active();
+     DecisionQueue::Initial decision_request{.frame=initial,.cancel=collecting ? stop : cancelled};
      if (completion->refusal_.empty()) {
       std::unique_lock lock(mutex_);
       if (decisions.failure) std::rethrow_exception(decisions.failure);
@@ -557,6 +585,7 @@ void LiveAnalyzerWorker::run(std::stop_token stop, const std::shared_ptr<LiveCud
       std::lock_guard lock(mutex_);
       if (performance_ && current()) performance_->detected(input.produced_ns,decided);
      }
+     if (config_.samples) config_.samples->Complete(completion);
      if (!stop.stop_requested() && !cancelled.stop_requested() && config_.detection_completed) config_.detection_completed(completion);
      std::lock_guard lock(mutex_);
      const bool newer_pending = pending_ && pending_->frame.session == input.frame.session && pending_->frame.sequence > input.frame.sequence;

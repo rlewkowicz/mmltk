@@ -40,7 +40,8 @@ private:
  LivePerformanceTracker* performance_;
  mutable std::mutex mutex_;
  std::condition_variable_any work_;
- std::stop_source installation_;
+ std::stop_source installation_, admission_;
+ void InvalidateAdmission();
  std::uint64_t generation_{1};
  std::uint64_t display_revision_{};
  LiveDisplaySettings display_{};

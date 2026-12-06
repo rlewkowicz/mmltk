@@ -1,3 +1,6 @@
+#include "src/common/system/execution_policy.h"
+#include <sys/syscall.h>
+#include <unistd.h>
 #include <catch2/catch_test_macros.hpp>
 #include <cmath>
 #include <array>
@@ -6,6 +9,8 @@
 #include <vector>
 #include "src/test_support/cuda_test_utils.hpp"
 #include "src/backend/imaging/raster/image_operations.h"
+#include "src/backend/imaging/raster/training_sample_image.h"
+#include "src/frameworks/gpu/image/image_buffer.h"
 #include "src/backend/imaging/raster/chw_image.h"
 import mmltk.backend.imaging.raster;
 namespace {
@@ -228,4 +233,81 @@ TEST_CASE("RGB byte and CHW conversion preserve every byte with odd extents and 
  CUDA_ASSERT_OK(cudaFree(destination));
  CUDA_ASSERT_OK(cudaFree(source));
  CUDA_ASSERT_OK(cudaStreamDestroy(stream));
+}
+
+TEST_CASE("Training preparation accounts for both perceptual planes and retained copy storage", "[raster][collection]") {
+ using namespace mmltk::backend;
+ data::SampleGeometry transform({4096,4096},{2048,2048},imaging::resample::ImageResizeMode::Stretch);
+ const auto bytes=imaging::raster::TrainingSampleImage::WorkspaceBytes(transform);
+ CHECK(bytes>256U*1024*1024);
+ CHECK(bytes<320U*1024*1024);
+}
+
+TEST_CASE("Training RGB uses the whole pitched crop for identity, shrink, mixed-axis stretch and letterbox", "[raster][cuda][collection]") {
+ namespace image=mmltk::backend::imaging;
+ namespace raster=image::raster;
+ namespace gpu=mmltk::frameworks::gpu;
+ namespace system=mmltk::common::system;
+ const int devices=mmltk::testsupport::checked_cuda_device_count();
+ if(!devices) SKIP("CUDA unavailable");
+ const auto topology=system::NumaTopology::Capture();
+ for(int device=0;device<devices;++device) {
+ const gpu::DeviceContext context(device,gpu::cuda_image_copy_backend(),gpu::DeviceContextMode::PrimaryInterop);
+ const auto& local=context.execution()->placement;
+ std::optional<system::ScopedExecutionPolicy> remote;
+ for(const auto& cpu:topology.cpus) {
+  if(cpu.node!=local.numa_node && std::ranges::find(topology.permitted_cpus,cpu.cpu)!=topology.permitted_cpus.end() &&
+     std::ranges::find(topology.permitted_nodes,cpu.node)!=topology.permitted_nodes.end()) {
+   remote.emplace(system::ExecutionPolicyRequest{{cpu.cpu},"sample-test-io",0,cpu.node,-10,false});
+   break;
+  }
+ }
+ const auto original_node=system::bound_memory_node(system::capture_memory_policy());
+ context.Bind();
+ raster::TrainingSampleImage slot(context);
+ for (auto format:{raster::AssistPixelFormat::Bgr8,raster::AssistPixelFormat::Rgba8}) {
+  const unsigned channels=format==raster::AssistPixelFormat::Bgr8?3:4;
+  const std::size_t pitch=8*channels+11;
+  std::vector<std::uint8_t> host(pitch*4,255);
+  for(unsigned y=0;y<4;++y) for(unsigned x=0;x<8;++x) {
+   auto* pixel=host.data()+y*pitch+x*channels;
+   pixel[channels==3?2:0]=static_cast<std::uint8_t>(10+17*x+3*y);
+   pixel[1]=static_cast<std::uint8_t>(30+5*x+21*y);
+   pixel[channels==3?0:2]=static_cast<std::uint8_t>(180-9*x-12*y);
+  }
+  std::uint8_t* bytes{};
+  CUDA_ASSERT_OK(cudaMalloc(reinterpret_cast<void**>(&bytes),host.size()));
+  std::shared_ptr<void> custody(bytes,[](void* p){cudaFree(p);});
+  CUDA_ASSERT_OK(cudaMemcpy(bytes,host.data(),host.size(),cudaMemcpyHostToDevice));
+  raster::AssistImage input{bytes,pitch,host.size(),{8,4},{1,1,6,2},format,device,0,raster::AssistLease::Allocation(custody)};
+  for(auto mode:{image::resample::ImageResizeMode::Stretch,image::resample::ImageResizeMode::Letterbox}) {
+   for(auto target:{image::VisualExtent{6,2},image::VisualExtent{3,1},image::VisualExtent{3,5}}) {
+    mmltk::backend::data::SampleGeometry transform({6,2},target,mode);
+    const auto result=slot.Prepare(input,transform);
+    CHECK(system::bound_memory_node(system::capture_memory_policy())==original_node);
+    void* page=const_cast<std::uint8_t*>(result.rgb.data());
+    int actual_node=-1;
+    REQUIRE(::syscall(SYS_move_pages,0,1,&page,nullptr,&actual_node,0)==0);
+    CHECK(actual_node==local.numa_node);
+    const auto g=transform.content;
+    for(unsigned y=0;y<target.height;++y) for(unsigned x=0;x<target.width;++x) {
+     const auto offset=3*(y*target.width+x);
+     const bool content=x>=g.offset_x && y>=g.offset_y && x-g.offset_x<g.resized_width && y-g.offset_y<g.resized_height;
+     if(!content) {
+      CHECK(result.rgb[offset]==0); CHECK(result.rgb[offset+1]==0); CHECK(result.rgb[offset+2]==0);
+     } else if(g.resized_width>6 || g.resized_height>2 || (g.resized_width==6 && g.resized_height==2)) {
+      const auto sx=1+std::clamp((double(x-g.offset_x)+.5)*6/g.resized_width-.5,0.,5.);
+      const auto sy=1+std::clamp((double(y-g.offset_y)+.5)*2/g.resized_height-.5,0.,1.);
+      CHECK(std::abs(result.rgb[offset]-(10+17*sx+3*sy))<=1);
+      CHECK(std::abs(result.rgb[offset+1]-(30+5*sx+21*sy))<=1);
+      CHECK(std::abs(result.rgb[offset+2]-(180-9*sx-12*sy))<=1);
+     } else if(x>g.offset_x) {
+      CHECK(result.rgb[offset]>result.rgb[offset-3]);
+      CHECK(result.rgb[offset+2]<result.rgb[offset-1]);
+     }
+    }
+   }
+  }
+ }
+ }
 }

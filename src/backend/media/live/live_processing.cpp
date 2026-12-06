@@ -212,6 +212,7 @@ void LiveMediaDataPlane::Impl::PhysicalResources::close_transfer() noexcept {
  }
 }
 void LiveMediaDataPlane::Impl::PhysicalResources::close_admission() noexcept {
+ owner.close_sample_admission();
  {
   std::lock_guard changes(owner.model_changes_);
   owner.model_release_.reset();

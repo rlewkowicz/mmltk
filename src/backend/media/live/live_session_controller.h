@@ -21,6 +21,7 @@
 #include "src/backend/media/capture/live_video_source.h"
 #include "src/backend/media/capture/status.h"
 namespace mmltk::backend::media::live {
+class LiveSampleCollector;
 struct LivePolicyRead;
 struct LiveAssistPreview;
 struct LiveDataPlaneConfig final {
@@ -42,6 +43,7 @@ struct LiveDataPlaneConfig final {
  LiveManualOverlayUploadLimits manual_overlay_uploads{};
  // Runs once per completed detection before presentation coalescing. Consumers
  // can retain the shared source, candidate and decision products independently.
+ std::shared_ptr<LiveSampleCollector> samples;
  LiveDetectionCallback detection_completed;
 };
 struct LiveRevisionListener final {

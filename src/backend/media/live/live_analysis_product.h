@@ -2,6 +2,7 @@
 #include "src/backend/media/live/live_frame_id.h"
 #include "src/backend/data/catalog/class_catalog.h"
 #include "src/backend/ml/runtime/analysis_storage.h"
+#include "src/backend/imaging/raster/image_assist.h"
 #include <array>
 #include "src/frameworks/gpu/memory/pinned_host_buffer.h"
 #include <cstddef>
@@ -35,6 +36,7 @@ struct LiveRetainedMasks final {
  [[nodiscard]] LiveMaskRead Read(std::size_t instance, std::unique_ptr<frameworks::gpu::PinnedHostBuffer>& scratch) const;
 };
 struct LiveAnalysisRegion final {
+ [[nodiscard]] imaging::raster::AssistInstance Instance(std::size_t index) const;
  mmltk::backend::ml::runtime::AnalysisRegion source_region{};
  mmltk::backend::data::catalog::ClassReferenceDomain class_domain{};
  std::shared_ptr<const mmltk::backend::data::catalog::ClassCatalog> class_catalog;

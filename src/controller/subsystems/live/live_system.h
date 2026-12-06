@@ -1,5 +1,6 @@
 #pragma once
 #include "src/backend/media/live/live_detection_completion.h"
+#include "src/backend/media/live/live_sample_collector.h"
 #include "src/frameworks/reflection/reflected_declarations.h"
 #include "src/backend/media/live/live_analysis_product.h"
 #include "src/backend/media/live/live_frame_id.h"
@@ -77,6 +78,7 @@ struct LiveNativeConfiguration final {
  std::uint32_t composite_slots = 3U;
  std::uint32_t manual_overlay_slots = 2U;
  std::uint32_t maximum_manual_instances = 256U;
+ std::shared_ptr<backend::media::live::LiveSampleCollector> samples;
  backend::media::live::LiveDetectionCallback detection_completed;
 };
 struct LiveStopResult final {
@@ -215,6 +217,7 @@ struct LiveSnapshot final : LiveFrameCompleted {
  std::optional<LiveReadyModel> admitted_model{};
  LiveCatalogFact catalog{};
  LiveSaveGeometry save_geometry{};
+ backend::media::live::LiveCollectionState collection{};
  LiveHoldPhase hold = LiveHoldPhase::Following;
  std::optional<VisualFrame> held_frame;
  std::optional<LiveCatalogFact> held_catalog;
@@ -240,6 +243,10 @@ struct LiveImageMetadata final {
  MMLTK_MAX_ITEMS(contracts::kAnnotationObjectCapacity) std::vector<backend::media::live::LiveDecision> decisions;
  MMLTK_MAX_ITEMS(contracts::kAnnotationObjectCapacity) std::vector<VisualObjectLabel> labels {};
 };
+struct[[= contracts::reflection::Event{contracts::reflection::EventDelivery::Critical}]] LiveCollectionChanged final {
+ backend::media::live::LiveCollectionState collection{};
+};
+MMLTK_REFLECT_FIELDS(LiveCollectionChanged)
 struct[[= contracts::reflection::Event{contracts::reflection::EventDelivery::Critical}]] LiveChanged final {
  LiveSnapshot snapshot{};
 };
@@ -263,7 +270,7 @@ public:
  using visual_source = VisualSourceProjection<LiveSnapshot, PresentationSourceKind::Live, mmltk::frameworks::reflection::member_path<&LiveSnapshot::frame>,
   mmltk::frameworks::reflection::member_path<&LiveSnapshot::revision>, LiveImageMetadata>;
  using progress_type = LiveFrameCompleted;
- using event_type = std::variant<LiveFrameCompleted, LiveChanged, LiveFailed, LiveVideoDevicesChanged>;
+ using event_type = std::variant<LiveFrameCompleted, LiveChanged, LiveFailed, LiveVideoDevicesChanged, LiveCollectionChanged>;
  LiveSystem(VisualDeviceSettings, LiveRuntimeFactory, SystemEventSink<event_type> = {}, VisualDiagnosticSink = {}, SettingsSystem* = nullptr, ModelSystem* = nullptr, LiveNativeConfiguration = {}, DatasetSystem* = nullptr);
  ~LiveSystem();
  [[= contracts::reflection::direct::IntentEndpoint{}]] [[nodiscard]] LiveVideoDevicesChanged RefreshVideoDevices();
@@ -272,6 +279,10 @@ public:
  [[nodiscard]] LivePolicyRead EffectivePolicy() const;
  [[nodiscard]] LiveSaveGeometry ResolveSaveGeometry(const contracts::LiveSaveSelection&) const;
  [[= contracts::reflection::direct::IntentEndpoint{}]] [[nodiscard]] LiveCatalogPage ReadCatalog(LiveCatalogCursor) const;
+ [[= contracts::reflection::direct::IntentEndpoint{}]] [[nodiscard]] LiveSnapshot StartCollection();
+ [[= contracts::reflection::direct::IntentEndpoint{}]] [[nodiscard]] LiveSnapshot StopCollection();
+ [[= contracts::reflection::direct::IntentEndpoint{}]] [[nodiscard]] LiveSnapshot Keep(VisualFrame);
+ [[nodiscard]] std::optional<backend::media::live::LiveSampleIdentity> SavedIdentity(const LiveAnalysisRead&) const;
  [[= contracts::reflection::direct::IntentEndpoint{}]] [[nodiscard]] LiveSnapshot Hold(LiveHoldRequest);
  [[= contracts::reflection::direct::IntentEndpoint{}]] [[nodiscard]] LiveSnapshot Resume();
  [[= contracts::reflection::direct::IntentEndpoint{}]] [[nodiscard]] LiveSnapshot PreviewAssist(LivePreviewRequest);

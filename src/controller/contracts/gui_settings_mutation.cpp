@@ -389,7 +389,7 @@ LiveSaveSelection live_save_selection(const GuiSettingsState& settings, backend:
  const auto& samples = settings.workflows.live.samples;
  const bool explicit_bin = !samples.bin_override.empty();
  auto source = explicit_bin ? ExploreSourceFact{ExploreDatasetSource::Custom, samples.bin_override, true} : resolve_explore_source(settings);
- return {samples, std::move(source), explicit_bin, crop};
+ return {samples, std::move(source), explicit_bin, crop, samples.destination};
 }
 bool gui_settings_valid(const GuiSettingsState& state) noexcept { return valid_settings(state); }
 std::filesystem::path resolve_validation_source(const GuiSettingsState& state) {
