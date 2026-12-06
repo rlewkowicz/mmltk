@@ -21,6 +21,7 @@ mmltk_register_private_headers(
     mmltk_controller_annotation_system
     detail/annotation_training_writer.h
     detail/annotation_mask.h
+    detail/annotation_object_identity.h
     detail/annotation_document.h
     detail/annotation_render_state.h)
 mmltk_register_retained_module_importers(

@@ -1,7 +1,6 @@
 #pragma once
 #include "src/frameworks/reflection/reflected_declarations.h"
 #include "src/controller/contracts/annotation_limits.h"
-#include "src/backend/media/live/live_candidate_facts.h"
 #include "src/backend/imaging/image_assist_settings.h"
 #include <algorithm>
 #include <array>
@@ -227,12 +226,6 @@ struct AnnotationTargetIdentity final {
  std::uint64_t element = 0U;
  auto operator<=>(const AnnotationTargetIdentity&) const = default;
 };
-struct AnnotationObjectIdentity final {
- std::uint64_t object = 0U;
- MMLTK_MAX_ITEMS(kAnnotationJointCapacity) std::vector<std::uint64_t> elements {};
- std::optional<backend::media::live::LiveCandidateOrigin> candidate{}; // Absent for manually authored objects.
- bool operator==(const AnnotationObjectIdentity&) const = default;
-};
 struct AnnotationPointerTarget final {
  std::optional<std::uint16_t> object{};
  std::optional<std::uint16_t> element{};
@@ -347,7 +340,6 @@ MMLTK_REFLECT_FIELDS(AnnotationMask)
 MMLTK_REFLECT_FIELDS(AnnotationObject)
 MMLTK_REFLECT_FIELDS(AnnotationPointerTarget)
 MMLTK_REFLECT_FIELDS(AnnotationTargetIdentity)
-MMLTK_REFLECT_FIELDS(AnnotationObjectIdentity)
 MMLTK_REFLECT_FIELDS(AnnotationEditorFacts)
 MMLTK_REFLECT_FIELDS(AnnotationSceneContent)
 MMLTK_REFLECT_FIELDS(AnnotationToolCapability)

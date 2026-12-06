@@ -1,8 +1,12 @@
 #pragma once
 #include "src/controller/contracts/annotation.h"
 #include <array>
+#include <cstddef>
+#include <cstdint>
+#include <memory>
 #include <optional>
 #include <span>
+#include <vector>
 #include "src/backend/imaging/visual_geometry.h"
 namespace mmltk::controller {
 enum class AnnotationMaskApplication : std::uint8_t;
@@ -21,10 +25,6 @@ void visit_annotation_spline(std::size_t count,bool closed,Knot knot,Point point
  }
 }
 }
-#include <cstddef>
-#include <cstdint>
-#include <memory>
-#include <vector>
 namespace mmltk::controller::subsystems::annotation {
 struct MaskScratch final {
  std::vector<contracts::AnnotationMaskRun> stroke;

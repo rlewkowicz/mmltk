@@ -4,6 +4,7 @@
 #include <cmath>
 #include <compare>
 #include <concepts>
+#include <cstddef>
 #include <cstdint>
 #include <functional>
 #include <limits>
@@ -19,6 +20,7 @@
 #include <meta>
 #include "src/controller/subsystems/annotation/detail/annotation_mask.h"
 #include "src/controller/subsystems/annotation/detail/annotation_document.h"
+#include "src/controller/subsystems/annotation/detail/annotation_object_identity.h"
 #include "src/controller/subsystems/annotation/detail/annotation_render_state.h"
 #include "src/controller/subsystems/annotation/annotation_system.h"
 namespace mmltk::controller::subsystems::annotation {
@@ -56,8 +58,8 @@ struct JournalEntry final {
   bool after_present = true;
   domain::AnnotationObject before{};
   domain::AnnotationObject after{};
-  domain::AnnotationObjectIdentity before_identity{};
-  domain::AnnotationObjectIdentity after_identity{};
+  AnnotationObjectIdentity before_identity{};
+  AnnotationObjectIdentity after_identity{};
  };
  struct Category final {
   std::uint16_t index = 0U;
@@ -66,11 +68,27 @@ struct JournalEntry final {
   mmltk::backend::data::catalog::ClassName before{};
   mmltk::backend::data::catalog::ClassName after{};
  };
- struct Objects final {
-  std::vector<domain::AnnotationObject> before;
-  std::vector<domain::AnnotationObject> after;
-  std::vector<domain::AnnotationObjectIdentity> before_identities{};
-  std::vector<domain::AnnotationObjectIdentity> after_identities{};
+ struct ClearObjects final {
+  std::vector<domain::AnnotationObject> objects{};
+  std::vector<AnnotationObjectIdentity> identities{};
+ };
+ struct MoveObject final {
+  std::uint16_t from{}, to{};
+
+  [[nodiscard]] MoveObject reversed() const noexcept { return {to, from}; }
+  [[nodiscard]] std::size_t index_after(std::size_t index) const noexcept {
+   if (index == from) return to;
+   if (from < index && index <= to) return index - 1U;
+   if (to <= index && index < from) return index + 1U;
+   return index;
+  }
+  template <class T>
+  void apply(std::vector<T>& values) const noexcept {
+   static_assert(std::is_nothrow_move_constructible_v<T> && std::is_nothrow_move_assignable_v<T> && std::is_nothrow_swappable_v<T>);
+   const auto first = values.begin();
+   if (from < to) std::rotate(first + from, first + from + 1, first + to + 1);
+   else if (to < from) std::rotate(first + to, first + from, first + from + 1);
+  }
  };
  struct Frame final {
   std::uint32_t before_index = 0U;
@@ -80,18 +98,19 @@ struct JournalEntry final {
  };
  AnnotationEditorFacts before{};
  AnnotationEditorFacts after{};
- std::variant<Facts, Object, Category, Objects, Frame> mutation{};
+ using Mutation = std::variant<Facts, Object, Category, ClearObjects, MoveObject, Frame>;
+ Mutation mutation{};
 };
+static_assert(std::is_trivially_copyable_v<JournalEntry::MoveObject> && sizeof(JournalEntry::MoveObject) == 2 * sizeof(std::uint16_t));
 // History remains owned by its source until admission and live payload preparation
 // succeed. Direction changes references, never the retained entry's payloads.
 static_assert(std::is_nothrow_move_constructible_v<JournalEntry> && std::is_nothrow_move_assignable_v<JournalEntry>);
-static_assert(std::is_nothrow_move_constructible_v<domain::AnnotationObject> && std::is_nothrow_move_assignable_v<domain::AnnotationObject>);
-static_assert(std::is_nothrow_move_constructible_v<domain::AnnotationObjectIdentity> && std::is_nothrow_move_assignable_v<domain::AnnotationObjectIdentity>);
 struct JournalView final {
  const JournalEntry& entry;
  bool reverse = false;
  const AnnotationEditorFacts& before;
  [[nodiscard]] const AnnotationEditorFacts& after() const { return reverse ? entry.before : entry.after; }
+ [[nodiscard]] JournalEntry::MoveObject directed(JournalEntry::MoveObject move) const noexcept { return reverse ? move.reversed() : move; }
  template <class T>
  [[nodiscard]] const T& Before(const T& first, const T& second) const {
   return reverse ? second : first;
@@ -103,7 +122,7 @@ struct JournalView final {
 };
 struct DocumentState final {
  domain::AnnotationUiState ui{};
- std::vector<domain::AnnotationObjectIdentity> identities;
+ std::vector<AnnotationObjectIdentity> identities;
  std::uint64_t next_identity = 1U;
  PointerFacts pointer{};
  domain::AnnotationObject brush;
@@ -146,7 +165,7 @@ struct ObjectAfterView final {
  const AnnotationSceneContent& scene;
  const JournalView* entry = nullptr;
  [[nodiscard]] std::size_t size() const {
-  if (const auto* objects = entry ? std::get_if<JournalEntry::Objects>(&entry->entry.mutation) : nullptr) return entry->After(objects->before, objects->after).size();
+  if (const auto* clear = entry ? std::get_if<JournalEntry::ClearObjects>(&entry->entry.mutation) : nullptr) return entry->reverse ? clear->objects.size() : 0U;
   const auto* mutation = entry ? std::get_if<JournalEntry::Object>(&entry->entry.mutation) : nullptr;
   if (!mutation) return scene.objects.size();
   if (!entry->Before(mutation->before_present, mutation->after_present) && entry->After(mutation->before_present, mutation->after_present)) return scene.objects.size() + 1U;
@@ -154,8 +173,12 @@ struct ObjectAfterView final {
   return scene.objects.size();
  }
  [[nodiscard]] const domain::AnnotationObject* at(const std::size_t index) const {
-  if (const auto* objects = entry ? std::get_if<JournalEntry::Objects>(&entry->entry.mutation) : nullptr)
-   return index < entry->After(objects->before, objects->after).size() ? &entry->After(objects->before, objects->after)[index] : nullptr;
+  if (const auto* clear = entry ? std::get_if<JournalEntry::ClearObjects>(&entry->entry.mutation) : nullptr)
+   return entry->reverse && index < clear->objects.size() ? &clear->objects[index] : nullptr;
+  if (const auto* move = entry ? std::get_if<JournalEntry::MoveObject>(&entry->entry.mutation) : nullptr) {
+   const auto source = entry->directed(*move).reversed().index_after(index);
+   return source < scene.objects.size() ? &scene.objects[source] : nullptr;
+  }
   const auto* mutation = entry ? std::get_if<JournalEntry::Object>(&entry->entry.mutation) : nullptr;
   if (!mutation) return index < scene.objects.size() ? &scene.objects[index] : nullptr;
   const std::size_t changed = mutation->index;
@@ -221,7 +244,7 @@ struct ObjectAfterView final {
 [[nodiscard]] DocumentOutcome entry_admission(const DocumentState& state, const JournalView& entry) {
  if (entry.before != state.ui.editor || entry.entry.mutation.valueless_by_exception()) return DocumentOutcome::Rejected;
  const auto& scene = state.ui.scene;
- const bool mutation_valid = std::visit([&scene, &entry](const auto& mutation) {
+ const bool mutation_valid = std::visit([&scene, &entry, &state](const auto& mutation) {
   using Mutation = std::remove_cvref_t<decltype(mutation)>;
   if constexpr (std::same_as<Mutation, JournalEntry::Facts>) {
    return true;
@@ -241,8 +264,10 @@ struct ObjectAfterView final {
     return !scene.categories.empty() && mutation.index + 1U == scene.categories.size() && scene.categories[mutation.index] == entry.Before(mutation.before, mutation.after);
    }
    return mutation.index == scene.categories.size() && entry.After(mutation.before, mutation.after).valid();
-  } else if constexpr (std::same_as<Mutation, JournalEntry::Objects>) {
-   return entry.Before(mutation.before, mutation.after) == scene.objects;
+  } else if constexpr (std::same_as<Mutation, JournalEntry::ClearObjects>) {
+   return entry.reverse ? scene.objects.empty() : mutation.objects == scene.objects;
+  } else if constexpr (std::same_as<Mutation, JournalEntry::MoveObject>) {
+   return scene.objects.size() == state.identities.size() && mutation.from < scene.objects.size() && mutation.to < scene.objects.size();
   } else {
    return entry.Before(mutation.before_index, mutation.after_index) == scene.frame_index && entry.Before(mutation.before_ready, mutation.after_ready) == scene.frame_ready;
   }
@@ -277,9 +302,10 @@ void prepare_append(std::vector<T>& values) {
    payload.after = view.After(mutation.before, mutation.after);
    if (payload.after_present) prepare_append(state.ui.scene.categories);
    palette = mmltk::controller::annotation_class_palette(state.ui.scene.categories.size() + (payload.after_present ? 1U : 0U) - (payload.before_present ? 1U : 0U));
-  } else if constexpr (std::same_as<Mutation, JournalEntry::Objects>) {
-   payload.after = view.After(mutation.before, mutation.after);
-   payload.after_identities = view.After(mutation.before_identities, mutation.after_identities);
+  } else if constexpr (std::same_as<Mutation, JournalEntry::ClearObjects>) {
+   if (view.reverse) payload = mutation;
+  } else if constexpr (std::same_as<Mutation, JournalEntry::MoveObject>) {
+   payload = view.directed(mutation);
   } else if constexpr (std::same_as<Mutation, JournalEntry::Frame>) {
    payload.after_index = view.After(mutation.before_index, mutation.after_index);
    payload.after_ready = view.After(mutation.before_ready, mutation.after_ready);
@@ -308,9 +334,12 @@ void apply_forward(DocumentState& state, const JournalView& retained, JournalEnt
    else
     scene.categories.pop_back();
    scene.palette = std::move(palette);
-  } else if constexpr (std::same_as<Mutation, JournalEntry::Objects>) {
-   scene.objects = std::move(mutation.after);
-   state.identities = std::move(mutation.after_identities);
+  } else if constexpr (std::same_as<Mutation, JournalEntry::ClearObjects>) {
+   scene.objects = std::move(mutation.objects);
+   state.identities = std::move(mutation.identities);
+  } else if constexpr (std::same_as<Mutation, JournalEntry::MoveObject>) {
+   mutation.apply(scene.objects);
+   mutation.apply(state.identities);
   } else if constexpr (std::same_as<Mutation, JournalEntry::Frame>) {
    scene.frame_index = mutation.after_index;
    scene.frame_ready = mutation.after_ready;
@@ -334,8 +363,10 @@ void mark_edited(DocumentState& state) {
    return false;
   } else if constexpr (std::same_as<Mutation, JournalEntry::Object> || std::same_as<Mutation, JournalEntry::Category>) {
    return mutation.before_present != mutation.after_present || mutation.before != mutation.after;
-  } else if constexpr (std::same_as<Mutation, JournalEntry::Objects>) {
-   return mutation.before != mutation.after || mutation.before_identities != mutation.after_identities;
+  } else if constexpr (std::same_as<Mutation, JournalEntry::ClearObjects>) {
+   return !mutation.objects.empty();
+  } else if constexpr (std::same_as<Mutation, JournalEntry::MoveObject>) {
+   return mutation.from != mutation.to;
   } else {
    return mutation.before_index != mutation.after_index || mutation.before_ready != mutation.after_ready;
   }
@@ -350,8 +381,8 @@ void mark_edited(DocumentState& state) {
  if (state.next_identity == std::numeric_limits<std::uint64_t>::max()) throw std::length_error("Annotation runtime identity capacity exhausted");
  return state.next_identity++;
 }
-[[nodiscard]] domain::AnnotationObjectIdentity make_identity(DocumentState& state, const domain::AnnotationObject& object, const std::uint64_t created_identity = 0U) {
- domain::AnnotationObjectIdentity identity{.object = created_identity ? created_identity : allocate_identity(state)};
+[[nodiscard]] AnnotationObjectIdentity make_identity(DocumentState& state, const domain::AnnotationObject& object, const std::uint64_t created_identity = 0U) {
+ AnnotationObjectIdentity identity{.object = created_identity ? created_identity : allocate_identity(state)};
  const auto count = identity_element_count(object);
  if (count != 0U) identity.elements.reserve(count);
  for (std::size_t index = 0; index < count; ++index) identity.elements.push_back(allocate_identity(state));
@@ -391,11 +422,8 @@ void identify_mutation(DocumentState& state, JournalEntry& entry) {
    elements.erase(elements.begin() + *entry.before.selected_spline_segment);
   }
   while (elements.size() < count) elements.push_back(allocate_identity(state));
- } else if (auto* objects = std::get_if<JournalEntry::Objects>(&entry.mutation)) {
-  objects->before_identities = state.identities;
-  if (!objects->after_identities.empty()) return;
-  objects->after_identities.reserve(objects->after.size());
-  for (const auto& next_object : objects->after) objects->after_identities.push_back(make_identity(state, next_object));
+ } else if (auto* clear = std::get_if<JournalEntry::ClearObjects>(&entry.mutation)) {
+  clear->identities = state.identities;
  }
 }
 [[nodiscard]] DocumentOutcome commit(DocumentState& state, JournalEntry entry) {
@@ -449,8 +477,7 @@ enum class JournalDirection : std::uint8_t {
  mark_edited(state);
  return DocumentOutcome::Applied;
 }
-[[nodiscard]] JournalEntry journal_entry(const AnnotationEditorFacts& before, const AnnotationEditorFacts& after,
- std::variant<JournalEntry::Facts, JournalEntry::Object, JournalEntry::Category, JournalEntry::Objects, JournalEntry::Frame> mutation) {
+[[nodiscard]] JournalEntry journal_entry(const AnnotationEditorFacts& before, const AnnotationEditorFacts& after, JournalEntry::Mutation mutation) {
  return {.before = before, .after = after, .mutation = std::move(mutation)};
 }
 [[nodiscard]] JournalEntry object_entry(const AnnotationEditorFacts& before, const AnnotationEditorFacts& after, const std::uint16_t index, const bool before_present,
@@ -905,7 +932,7 @@ void update_drag_preview(DocumentState& state, const domain::AnnotationPoint poi
  after.selected_object.reset();
  after.selected_spline_segment.reset();
  after.selected_skeleton_joint.reset();
- return commit(state, {.before = state.ui.editor, .after = after, .mutation = JournalEntry::Objects{.before = state.ui.scene.objects, .after = {}}});
+ return commit(state, journal_entry(state.ui.editor, after, JournalEntry::ClearObjects{.objects = state.ui.scene.objects}));
 }
 [[nodiscard]] DocumentOutcome reduce_open(DocumentState& state, domain::AnnotationSceneContent content) {
  if (state.ui.document_revision == std::numeric_limits<std::uint64_t>::max() || !content.valid()) return DocumentOutcome::Rejected;
@@ -1097,25 +1124,14 @@ public:
     return reduce_object(state_, value.object);
    else if constexpr (std::same_as<Edit, mmltk::controller::AnnotationCategoryEdit>)
     return reduce_category(state_, value.category);
-   else if constexpr (std::same_as<Edit,AnnotationMoveObjectEdit>) {
-    const auto from=std::ranges::find(state_.identities,value.object,&domain::AnnotationObjectIdentity::object)-state_.identities.begin();
-    const auto to=std::size_t(value.destination);
-    if(std::size_t(from)>=state_.identities.size() || to>=state_.identities.size()) return refused(state_);
-    JournalEntry::Objects changed{.before=state_.ui.scene.objects,.after=state_.ui.scene.objects,.before_identities=state_.identities,.after_identities=state_.identities};
-    const auto move=[&](auto& items){
-     auto begin=items.begin();
-     if(std::size_t(from)<to) std::rotate(begin+from,begin+from+1,begin+to+1);
-     if(std::size_t(from)>to) std::rotate(begin+to,begin+from,begin+from+1);
-    };
-    auto after=state_.ui.editor;
-    move(changed.after);move(changed.after_identities);
-    if(after.selected_object) {
-     const auto selected=state_.identities[*after.selected_object].object;
-     after.selected_object=static_cast<std::uint16_t>(std::ranges::find(changed.after_identities,selected,&domain::AnnotationObjectIdentity::object)-changed.after_identities.begin());
-    }
-    return commit(state_,journal_entry(state_.ui.editor,after,std::move(changed)));
-   }
-   else if constexpr (std::same_as<Edit, mmltk::controller::AnnotationClassEdit>) {
+   else if constexpr (std::same_as<Edit, AnnotationMoveObjectEdit>) {
+    const auto found = std::ranges::find(state_.identities, value.object, &AnnotationObjectIdentity::object);
+    if (found == state_.identities.end() || value.destination >= state_.identities.size()) return refused(state_);
+    const JournalEntry::MoveObject move{static_cast<std::uint16_t>(found - state_.identities.begin()), value.destination};
+    auto after = state_.ui.editor;
+    if (after.selected_object) after.selected_object = static_cast<std::uint16_t>(move.index_after(*after.selected_object));
+    return commit(state_, journal_entry(state_.ui.editor, after, move));
+   } else if constexpr (std::same_as<Edit, mmltk::controller::AnnotationClassEdit>) {
     if (value.category >= state_.ui.scene.categories.size()) return refused(state_);
     return change_editor_facts(state_, [&value](auto& editor) { editor.selected_category = value.category; });
    } else if constexpr (std::same_as<Edit, mmltk::controller::AnnotationSelectedObjectEdit>)
@@ -1268,7 +1284,7 @@ public:
    pointer.target = state_.pointer.target;
    return true;
   }
-  const auto found = std::ranges::find(state_.identities, pointer.identity.object, &domain::AnnotationObjectIdentity::object);
+  const auto found = std::ranges::find(state_.identities, pointer.identity.object, &AnnotationObjectIdentity::object);
   if (found == state_.identities.end()) return false;
   pointer.target.object = static_cast<std::uint16_t>(found - state_.identities.begin());
   if (!pointer.target.element) return pointer.identity.element == 0U && !pointer.target.role;
@@ -1352,7 +1368,7 @@ private:
  // destroys its vectors. No wait or scene-sized retirement enters input.
  struct RenderBacking final {
   domain::AnnotationSceneContent scene;
-  std::vector<domain::AnnotationObjectIdentity> identities;
+  std::vector<AnnotationObjectIdentity> identities;
  };
  // The writer can retain one immutable committed revision while the three
  // render descriptions and the current input revision progress independently.
@@ -1374,7 +1390,7 @@ std::unique_ptr<AnnotationDocument> AnnotationDocument::PrepareOpen(domain::Anno
  return replacement;
 }
 void AnnotationDocument::Install(AnnotationDocument& prepared) noexcept {impl_.swap(prepared.impl_);}
-std::span<const contracts::AnnotationObjectIdentity> AnnotationDocument::identities() const {return impl_->state_.identities;}
+std::span<const AnnotationObjectIdentity> AnnotationDocument::identities() const {return impl_->state_.identities;}
 DocumentResult AnnotationDocument::ApplyMask(AnnotationMaskApplication mode,std::uint64_t identity,std::vector<domain::AnnotationMaskRun> rows) {
  auto& state=impl_->state_;
  const auto before=state.ui.editor;

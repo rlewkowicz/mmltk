@@ -17,9 +17,11 @@
 #include <stdexcept>
 #include <cstring>
 #include <cuda_runtime_api.h>
+#include "src/backend/media/live/live_candidate_facts.h"
 #include "src/test_support/filesystem_test_utils.hpp"
 #include "src/controller/presentation/visual_document.h"
 #include "src/controller/subsystems/annotation/detail/annotation_document.h"
+#include "src/controller/subsystems/annotation/detail/annotation_object_identity.h"
 #include "src/controller/subsystems/annotation/detail/annotation_render_state.h"
 #include "src/controller/subsystems/annotation/annotation_system.h"
 #include "src/frameworks/serialization/serialization.h"
@@ -657,7 +659,7 @@ TEST_CASE("Annotation journal moves retain complete payloads and restore stored 
   struct Expected {
    domain::AnnotationSceneContent scene;
    domain::AnnotationEditorFacts editor;
-   std::vector<domain::AnnotationObjectIdentity> identities;
+   std::vector<d::AnnotationObjectIdentity> identities;
   };
   const auto capture = [&] {
    c::AnnotationRenderState description;
@@ -2051,6 +2053,16 @@ TEST_CASE("Training object identities carry distinct origins through equal shape
  const auto first=editor.identities()[0].object,second=editor.identities()[1].object;
  REQUIRE(first!=second);
  const auto edit=[&](auto value){REQUIRE(editor.Edit({value}).outcome==Applied::Applied);};
+ const auto original_editor = editor.ui().editor;
+ const auto revision = editor.ui().document_revision;
+ edit(AnnotationMoveObjectEdit{second, 0});
+ CHECK(editor.ui().scene.objects == scene.objects);
+ CHECK(editor.ui().editor == original_editor);
+ CHECK(editor.ui().document_revision == revision + 1U);
+ CHECK(editor.identities()[0].candidate == origins[1]);
+ edit(AnnotationUndoEdit{});
+ CHECK(editor.identities()[0].object == first);
+ CHECK(editor.identities()[1].object == second);
  edit(AnnotationObjectEdit{1});
  edit(AnnotationSidebarEdit{contracts::AnnotationSidebarCommand::Duplicate});
  const auto duplicate=editor.identities()[2];
@@ -2082,6 +2094,119 @@ TEST_CASE("Training object identities carry distinct origins through equal shape
  REQUIRE(editor.ApplyMask(AnnotationMaskApplication::Create,first,rows).outcome==Applied::Applied);
  CHECK_FALSE(editor.identities().back().candidate);
  CHECK(editor.identities()[1].candidate==origins[1]);
+}
+TEST_CASE("Annotation reorder history preserves mask storage, selected elements and candidate origins") {
+ namespace doc = subsystems::annotation;
+ const bool skeleton = GENERATE(false, true);
+ auto scene = test_scene("live://reorder-history");
+ contracts::AnnotationObject mask{.shape = contracts::AnnotationShape::Mask, .box = {{1, 1}, {12, 12}}, .mask = {.runs = {{3, 2, 10}, {4, 2, 10}}, .present = true}};
+ auto selected = mask;
+ if (skeleton) {
+  selected.shape = contracts::AnnotationShape::Skeleton;
+  selected.skeleton_nodes = {{"nose", {2, 2}}, {"tail", {8, 8}}};
+ } else {
+  selected.shape = contracts::AnnotationShape::Spline;
+  selected.spline_knots = {{{2, 2}}, {{8, 8}}};
+ }
+ scene.objects = {mask, selected, mask};
+ const std::array<backend::media::live::LiveCandidateOrigin, 3> origins{{{{4, 7}, 3, {0, 0}}, {{4, 7}, 3, {0, 1}}, {{4, 7}, 3, {0, 2}}}};
+ doc::AnnotationDocument editor;
+ REQUIRE(editor.Open(scene, origins).outcome == doc::DocumentOutcome::Applied);
+ REQUIRE(editor.Edit({AnnotationObjectEdit{1}}).outcome == doc::DocumentOutcome::Applied);
+ const AnnotationEdit select_element = skeleton ? AnnotationEdit{AnnotationSkeletonEdit{1}} : AnnotationEdit{AnnotationSplineEdit{1}};
+ REQUIRE(editor.Edit(select_element).outcome == doc::DocumentOutcome::Applied);
+ REQUIRE((skeleton ? editor.ui().editor.selected_skeleton_joint : editor.ui().editor.selected_spline_segment) == 1U);
+ mmltk::testsupport::ScopedTempDir directory{"annotation-reorder"};
+ REQUIRE(editor.Save((directory.path() / "document.cbor").string()).outcome == doc::DocumentOutcome::Applied);
+ const auto saved = editor.ui().saved_revision;
+ REQUIRE(saved == editor.ui().document_revision);
+
+ AnnotationRenderState held;
+ editor.CaptureRender(held);
+ const auto initial_identities = *held.identities;
+ REQUIRE(initial_identities.size() == origins.size());
+ REQUIRE(initial_identities[0].object != initial_identities[2].object);
+ REQUIRE(initial_identities[1].elements.size() == 2U);
+ std::array<const contracts::AnnotationMaskRun*, 3> mask_storage{};
+ for (std::size_t i = 0; i < origins.size(); ++i) {
+  REQUIRE(initial_identities[i].candidate == origins[i]);
+  mask_storage[i] = editor.ui().scene.objects[i].mask.runs.data();
+ }
+ const auto commit = [&](AnnotationEdit edit) {
+  const auto& ui = editor.ui();
+  const auto document_revision = ui.document_revision, scene_revision = ui.scene_revision, interaction_revision = ui.interaction_revision;
+  const auto result = editor.Edit(edit);
+  REQUIRE(result.outcome == doc::DocumentOutcome::Applied);
+  CHECK(result.render_changed);
+  CHECK(ui.document_revision == document_revision + 1U);
+  CHECK(ui.scene_revision == scene_revision + 1U);
+  CHECK(ui.interaction_revision == interaction_revision + 1U);
+  CHECK(ui.saved_revision == saved);
+  CHECK(ui.save_status == contracts::AnnotationSaveStatus::Idle);
+ };
+ using Order = std::array<std::uint16_t, 3>;
+ constexpr std::array<Order, 3> orders{{{0, 1, 2}, {1, 2, 0}, {2, 0, 1}}};
+ const auto check_order = [&](unsigned step) {
+  CAPTURE(step);
+  const auto& order = orders[(step <= 16U ? step : 32U - step) % orders.size()];
+  REQUIRE(editor.ui().scene.objects.size() == order.size());
+  REQUIRE(editor.identities().size() == order.size());
+  auto facts = held.editor;
+  for (std::uint16_t i = 0; i < order.size(); ++i) {
+   const auto original = order[i];
+   CHECK(editor.ui().scene.objects[i] == scene.objects[original]);
+   CHECK(editor.ui().scene.objects[i].mask.runs.data() == mask_storage[original]);
+   CHECK(editor.identities()[i] == initial_identities[original]);
+   if (original == 1U) facts.selected_object = i;
+  }
+  CHECK(editor.ui().editor == facts);
+  CHECK(held.scene->document.revision == saved);
+  CHECK(held.scene->objects == scene.objects);
+  CHECK(*held.identities == initial_identities);
+ };
+ for (unsigned step = 1; step <= 32U; ++step) {
+  const bool forward = step <= 16U;
+  const auto moved = editor.identities()[forward ? 0 : 2].object;
+  commit({AnnotationMoveObjectEdit{moved, static_cast<std::uint16_t>(forward ? 2 : 0)}});
+  check_order(step);
+ }
+ for (unsigned step = 32; step > 0; --step) {
+  commit({AnnotationUndoEdit{}});
+  check_order(step - 1U);
+ }
+ CHECK_FALSE(editor.ui().can_undo);
+ REQUIRE(editor.ui().can_redo);
+ const auto before = editor.ui();
+ const auto id = initial_identities[0].object;
+ const auto same = editor.Edit({AnnotationMoveObjectEdit{id, 0}});
+ CHECK(same.outcome == doc::DocumentOutcome::Applied);
+ CHECK_FALSE(same.render_changed);
+ CHECK(editor.ui() == before);
+ for (const auto invalid : {AnnotationMoveObjectEdit{id, 3}, AnnotationMoveObjectEdit{0, 1}}) {
+  const auto result = editor.Edit({invalid});
+  CHECK(result.outcome == doc::DocumentOutcome::Rejected);
+  CHECK_FALSE(result.render_changed);
+  CHECK(editor.ui() == before);
+ }
+ for (unsigned step = 1; step <= 32U; ++step) {
+  commit({AnnotationRedoEdit{}});
+  check_order(step);
+ }
+ CHECK_FALSE(editor.ui().can_redo);
+ commit({AnnotationMoveObjectEdit{id, 2}});
+ check_order(1);
+ AnnotationRenderState reordered;
+ editor.CaptureRender(reordered);
+ commit({AnnotationSceneEdit{}});
+ CHECK(editor.ui().scene.objects.empty());
+ CHECK(editor.identities().empty());
+ CHECK_FALSE(editor.ui().editor.selected_object);
+ commit({AnnotationUndoEdit{}});
+ CHECK(editor.ui().scene.objects == reordered.scene->objects);
+ CHECK(std::ranges::equal(editor.identities(), *reordered.identities));
+ CHECK(editor.ui().editor == reordered.editor);
+ CHECK(held.scene->objects == scene.objects);
+ CHECK(*held.identities == initial_identities);
 }
 TEST_CASE("Assist Add and Subtract edit a named skeleton in one history entry and preserve other objects") {
  auto scene=test_scene("live://skeleton-selection");

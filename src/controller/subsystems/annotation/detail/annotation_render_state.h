@@ -7,6 +7,7 @@
 #include <vector>
 #include "src/controller/contracts/annotation.h"
 #include "src/controller/subsystems/annotation/detail/annotation_mask.h"
+#include "src/controller/subsystems/annotation/detail/annotation_object_identity.h"
 namespace mmltk::controller {
 struct AnnotationDragPreview final {
  contracts::AnnotationPointerTarget target;
@@ -22,7 +23,7 @@ struct AnnotationRenderState final {
  std::shared_ptr<const frameworks::gpu::ImageBuffer> assist_preview;
  std::uint64_t assist_revision{};
  std::shared_ptr<const contracts::AnnotationSceneContent> scene;
- std::shared_ptr<const std::vector<contracts::AnnotationObjectIdentity>> identities;
+ std::shared_ptr<const std::vector<subsystems::annotation::AnnotationObjectIdentity>> identities;
  contracts::AnnotationEditorFacts editor{};
  std::uint64_t scene_revision = 0U;
  mutable contracts::AnnotationObject preview{};

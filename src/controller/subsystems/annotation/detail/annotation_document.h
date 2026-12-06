@@ -6,7 +6,9 @@
 #include <string>
 #include <string_view>
 #include <vector>
+#include "src/backend/media/live/live_candidate_facts.h"
 #include "src/controller/contracts/annotation.h"
+#include "src/controller/subsystems/annotation/detail/annotation_object_identity.h"
 namespace mmltk::controller {
 enum class AnnotationMaskApplication : std::uint8_t;
 struct AnnotationEdit;
@@ -37,7 +39,7 @@ public:
  [[nodiscard]] DocumentResult Open(contracts::AnnotationSceneContent, std::span<const backend::media::live::LiveCandidateOrigin> origins={});
  [[nodiscard]] std::unique_ptr<AnnotationDocument> PrepareOpen(contracts::AnnotationSceneContent, std::span<const backend::media::live::LiveCandidateOrigin>) const;
  void Install(AnnotationDocument&) noexcept;
- [[nodiscard]] std::span<const contracts::AnnotationObjectIdentity> identities() const;
+ [[nodiscard]] std::span<const AnnotationObjectIdentity> identities() const;
  [[nodiscard]] DocumentResult ApplyMask(AnnotationMaskApplication,std::uint64_t,std::vector<contracts::AnnotationMaskRun>);
  [[nodiscard]] DocumentResult Pointer(const mmltk::controller::AnnotationPointer&);
  // Resolve a press from current native geometry; later progress retains the

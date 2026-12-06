@@ -2,6 +2,7 @@
 #include <functional>
 #include <memory>
 #include <vector>
+#include "src/controller/subsystems/annotation/detail/annotation_object_identity.h"
 #include "src/frameworks/gpu/runtime/system_image_runtime.h"
 
 namespace mmltk::controller {
@@ -9,7 +10,6 @@ struct AnnotationTrainingSave;
 struct VisualTrainingMeaning;
 namespace contracts {
 struct AnnotationSceneContent;
-struct AnnotationObjectIdentity;
 }
 }
 
@@ -21,7 +21,7 @@ public:
  struct Revision {
   std::shared_ptr<const VisualTrainingMeaning> meaning;
   std::shared_ptr<const contracts::AnnotationSceneContent> scene;
-  std::shared_ptr<const std::vector<contracts::AnnotationObjectIdentity>> identities;
+  std::shared_ptr<const std::vector<AnnotationObjectIdentity>> identities;
   frameworks::gpu::SystemImageRuntime::CompletedOutput pixels;
  };
  using Result=std::function<void(AnnotationTrainingSave)>;
