@@ -73,13 +73,12 @@ void LiveMediaDataPlane::Impl::Processing::compose(std::stop_token stop) {
    static_cast<void>(compositor.drain_completions());
    if (manual_overlay) static_cast<void>(manual_overlay->render_pending());
    auto input = preview ? LiveAnalyzedInput{} : owner.analyzer_.latest_completed();
-   if (!input.source || !owner.analyzer_.display(input)) {
+   if (!input.source() || !owner.analyzer_.display(input)) {
     if (!raw || (!preview && !owner.analyzer_.display({}))) continue;
-    input.source = std::move(raw);
-    input.annotations.reset();
-    input.raw.reset();
+    input.completion.reset();
     input.decisions.reset();
-    input.generation = 0;
+    input.preview.reset();
+    input.raw_frame = std::move(raw);
    }
    static_cast<void>(compositor.process(std::move(input)));
   }

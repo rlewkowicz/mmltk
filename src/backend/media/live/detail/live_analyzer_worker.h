@@ -1,12 +1,16 @@
 #pragma once
 #include "analysis_frame.h"
 #include "live_performance.h"
+#include "live_device_types.h"
+#include "../live_decision.h"
 #include "src/backend/media/live/live_session_controller.h"
-#include "src/frameworks/gpu/cuda/device_execution.h"
+#include "src/frameworks/gpu/cuda/cuda_device_scope.h"
 #include <condition_variable>
 #include <functional>
 #include <mutex>
 #include <thread>
+#include <stop_token>
+#include <memory>
 #include <string>
 namespace mmltk::backend::media::live {
 class LiveAnalyzerWorker final {

@@ -1,4 +1,5 @@
 #pragma once
+#include "src/backend/media/live/live_detection_completion.h"
 #include "src/frameworks/reflection/reflected_declarations.h"
 #include "src/backend/media/live/live_analysis_product.h"
 #include "src/backend/media/live/live_frame_id.h"
@@ -76,7 +77,7 @@ struct LiveNativeConfiguration final {
  std::uint32_t composite_slots = 3U;
  std::uint32_t manual_overlay_slots = 2U;
  std::uint32_t maximum_manual_instances = 256U;
- std::function<void(const backend::media::live::LiveAnalyzedInput&)> detection_completed;
+ backend::media::live::LiveDetectionCallback detection_completed;
 };
 struct LiveStopResult final {
  backend::media::capture::Status operation{};
@@ -120,6 +121,7 @@ private:
  LiveStopResult stopped_{};
  bool stopped_by_retirement_ = false;
 };
+struct LivePublishedSample;
 // A read retains the exact image allocation and its immutable native meaning.
 // The product cannot escape separately and cannot be recycled while this read lives.
 class LiveAnalysisRead final {
@@ -127,20 +129,16 @@ public:
  LiveAnalysisRead() noexcept = default;
  LiveAnalysisRead(LiveAnalysisRead&&) noexcept = default;
  LiveAnalysisRead& operator=(LiveAnalysisRead&&) noexcept = default;
- [[nodiscard]] bool valid() const noexcept { return image_.valid() && analysis_ && analysis_->ready(); }
- [[nodiscard]] const VisualFrame& frame() const noexcept { return frame_; }
- [[nodiscard]] const std::optional<LiveReadyModel>& model() const noexcept { return model_; }
- [[nodiscard]] const std::shared_ptr<const backend::media::live::LiveFrameDecisions>& selection() const noexcept { return selection_; }
- [[nodiscard]] const mmltk::backend::media::live::LiveAnalysisProduct& analysis() const { return *analysis_; }
+ [[nodiscard]] bool valid() const noexcept;
+ [[nodiscard]] const VisualFrame& frame() const noexcept;
+ [[nodiscard]] const std::optional<LiveReadyModel>& model() const noexcept;
+ [[nodiscard]] const std::shared_ptr<const backend::media::live::LiveFrameDecisions>& selection() const noexcept;
+ [[nodiscard]] const backend::media::live::LiveAnalysisProduct& analysis() const;
  [[nodiscard]] const mmltk::frameworks::gpu::BorrowedImageProductReadView& image() const noexcept { return image_; }
 
 private:
- LiveAnalysisRead(VisualFrame, mmltk::frameworks::gpu::BorrowedImageProductReadView, std::shared_ptr<const mmltk::backend::media::live::LiveAnalysisProduct>,
-  std::shared_ptr<const backend::media::live::LiveFrameDecisions>, std::optional<LiveReadyModel>) noexcept;
- VisualFrame frame_{};
- std::shared_ptr<const mmltk::backend::media::live::LiveAnalysisProduct> analysis_;
- std::shared_ptr<const backend::media::live::LiveFrameDecisions> selection_;
- std::optional<LiveReadyModel> model_;
+ LiveAnalysisRead(std::shared_ptr<const LivePublishedSample>, frameworks::gpu::BorrowedImageProductReadView) noexcept;
+ std::shared_ptr<const LivePublishedSample> sample_;
  mmltk::frameworks::gpu::BorrowedImageProductReadView image_;
  friend class LiveSystem;
 };

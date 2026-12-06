@@ -4,6 +4,8 @@
 #include <utility>
 #include <vector>
 #include "analysis_frame.h"
+#include "../live_decision.h"
+#include "live_device_types.h"
 #include "src/frameworks/gpu/cuda/device_execution.h"
 #include "src/backend/imaging/raster/image_assist.h"
 #include "src/frameworks/gpu/image/image_buffer.h"
@@ -12,7 +14,7 @@ namespace mmltk::backend::media::live {
 class LiveDecisionWorker final {
 public:
  LiveDecisionWorker(int device, const gpu::DeviceExecution& execution,std::shared_ptr<LiveCudaReleaseStatus> release) : device_(device), execution_(execution),release_(std::move(release)) {}
- void Evaluate(LiveAnalyzedInput&, std::shared_ptr<const LivePolicyRead>, const ml::runtime::AnalysisCatalog&, std::stop_token, LiveViewRequest = {});
+ void Evaluate(LiveAnalyzedInput&, std::shared_ptr<const LivePolicyRead>, std::stop_token, LiveViewRequest = {});
 private:
  [[nodiscard]] std::shared_ptr<LiveAssistPlane> ReservePreview(std::size_t bytes);
  int device_;

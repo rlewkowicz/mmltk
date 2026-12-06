@@ -3,6 +3,9 @@
 #include <limits>
 #include <utility>
 namespace mmltk::backend::media::live {
+bool LiveOutputFrame::matches_analysis(LiveFrameId frame) const noexcept {
+ return !analysis || (!capture.preview && analysis->ready() && analysis->frame() == frame);
+}
 bool LiveManualOverlayUploadLimits::valid() const noexcept {
  return mask_bytes != 0U && run_values != 0U && point_values != 0U && edge_values != 0U && brush_values >= kManualOverlayBrushValueCount &&
         run_values <= std::numeric_limits<std::size_t>::max() / sizeof(std::uint32_t) && point_values <= std::numeric_limits<std::size_t>::max() / sizeof(int) &&
@@ -14,7 +17,7 @@ LiveCompositeOutputLease::LiveCompositeOutputLease(
 LiveCompositeOutputLease LiveCompositeOutputLease::Create(
  void* owner, const CompleteCallback complete, const AbandonCallback abandon, LiveOutputFrame view, const PhysicalFrameRevision frame_revision) noexcept {
  if (!view.valid() || !frame_revision.valid() || view.ready_event != frame_revision.ready_event) return {};
- if (view.analysis && (view.capture.preview || !view.analysis->ready() || view.analysis->frame() != frame_revision.frame)) return {};
+ if (!view.matches_analysis(frame_revision.frame)) return {};
  return LiveCompositeOutputLease{owner, complete, abandon, view, frame_revision};
 }
 LiveCompositeOutputLease::~LiveCompositeOutputLease() noexcept { Abandon(); }

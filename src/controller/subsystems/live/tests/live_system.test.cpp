@@ -1,5 +1,4 @@
 #include "src/backend/media/live/live_held_renderer.h"
-#include "src/backend/media/live/detail/analysis_frame.h"
 #include "src/frameworks/gpu/cuda/cuda_error.h"
 #include "src/test_support/console_output.h"
 #include "src/frameworks/gpu/runtime/system_image_runtime.h"
@@ -100,10 +99,10 @@ struct LiveReceiverCopyProbe final {
   if (source_product) source_product->Reset();
  }
  static void Abandon(void*, media::PhysicalFrameRevision) noexcept { ++abandonments; }
- static media::LiveCompositeOutputLease Lease(media::LiveAnalysisProduct* product = nullptr) {
+ static media::LiveCompositeOutputLease Lease(media::LiveAnalysisProduct* product = nullptr, bool preview = false) {
   static int owner = 0;
   return media::LiveCompositeOutputLease::Create(&owner, &Complete, &Abandon,
-   {.clean = 2, .clean_pitch_bytes = 16, .semantic = 5, .semantic_pitch_bytes = 16, .width = 4, .height = 4, .ready_event = 3, .analysis = product},
+   {.clean = 2, .clean_pitch_bytes = 16, .semantic = 5, .semantic_pitch_bytes = 16, .width = 4, .height = 4, .ready_event = 3, .capture = {.preview=preview}, .analysis = product},
    {.revision = 1, .frame = {1, 1}, .slot = 0, .ready_event = 3});
  }
  static void Reset() noexcept {
@@ -167,6 +166,15 @@ TEST_CASE("Live receiver completes image and semantic copies before releasing th
  CHECK(destination.regions()[0].keypoints[0].covariance_xy == -.5F);
  CHECK(destination.regions()[0].class_catalog == fixture.catalog);
  LiveReceiverCopyProbe::source_product = nullptr;
+ for (const bool preview : {false,true}) {
+  auto raw = LiveReceiverCopyProbe::Lease(nullptr,preview);
+  REQUIRE(detail::copy_live_receiver_frame(live_receiver_copy_target(),live_receiver_copy_target(true),raw,destination,4,kLiveReceiverCopyProbe)==cudaSuccess);
+  CHECK(destination.ready()==!preview);
+  CHECK_FALSE(destination.analyzed());
+  CHECK(destination.regions().empty());
+  CHECK_FALSE(destination.completion());
+  CHECK_FALSE(destination.decisions());
+ }
 }
 TEST_CASE("Live receiver failures settle prior reads or retain terminal media custody") {
  const int failure = GENERATE(0, 1, 2, 3);
@@ -458,9 +466,7 @@ TEST_CASE("Live installs its own selection during capture and cancels partial st
    decisions->model=capture->ready_generation;
    decisions->request=admission.policy;
    decisions->policy=admission.compiler.Resolve(admission.policy,capture->catalog,{LiveSource::VideoDevice,{1,1},{7,3},{0,0,7,3}});
-   auto input=std::make_shared<media::LiveAnalyzedInput>();
-   input->decisions=std::move(decisions);
-   product.BindAnalysis(std::move(input));
+   LiveAnalysisFixture::AttachDecisions(product,std::move(decisions));
   }
  };
  state->on_start = [&](auto, std::stop_token stop) {
@@ -1411,6 +1417,7 @@ TEST_CASE("Live metadata refusal isolates its generation, resumes raw capture an
 TEST_CASE("Live joins source loss during Stop before selecting the retained crop") {
  using backend::media::capture::StatusCode;
  const bool unsafe = GENERATE(false, true);
+ const bool hold = GENERATE(false, true);
  struct Loss {
   testsupport::TestGate joining{"Live source retirement"};
   LiveStopResult result{};
@@ -1446,6 +1453,9 @@ TEST_CASE("Live joins source loss during Stop before selecting the retained crop
  };
  auto backend = std::make_shared<FakeImageBackend>();
  auto capture = std::make_shared<ControlledLiveCapture>();
+ if (hold) capture->fill_analysis=[](media::LiveAnalysisProduct& product,std::uint64_t sequence) {
+  if (sequence==1) LiveAnalysisFixture{}.Deliver(product,{1,sequence});
+ };
  EventGate events;
  std::promise<LiveFailed> refused, model_failed, failed;
  LiveSystem live{kDevice, fixture_live_factory(backend, [capture, &loss] { return std::make_unique<Screen>(capture, loss); }, 3), [&](auto event) {
@@ -1462,6 +1472,12 @@ TEST_CASE("Live joins source loss during Stop before selecting the retained crop
  capture->Offer();
  static_cast<void>(live.Start({.source = LiveSource::Screen, .rate_cap = {240, 1}}));
  auto [crop, original] = await_document(live, events, 1);
+ LiveAnalysisRead pinned;
+ if (hold) {
+  REQUIRE(live.Hold({crop.frame}).held_frame==crop.frame);
+  pinned=live.ReadAnalysis(crop.frame);
+  REQUIRE(pinned.valid());
+ }
  REQUIRE(live.BeginCropEdit().crop_pending);
  REQUIRE(events.Wait([&] { return live.snapshot().capture.mode == LiveCaptureMode::Editing; }));
  capture->Offer();
@@ -1469,6 +1485,13 @@ TEST_CASE("Live joins source loss during Stop before selecting the retained crop
  const auto preview_metadata = live.ImageSnapshot(preview);
  REQUIRE(preview_metadata);
  REQUIRE(preview_metadata->capture.preview);
+ CHECK_FALSE(live.ReadAnalysis(preview).valid());
+ if (hold) {
+  auto document=live.BorrowDocument(crop.frame);
+  REQUIRE(document.valid());
+  CHECK(document.document==original.document);
+  CHECK(document.pixels.plane(0).plane().data==pinned.image().plane(0).plane().data);
+ } else CHECK_FALSE(live.ReadAnalysis(crop.frame).valid());
  CHECK_THROWS_AS(live.BeginCropEdit(), contracts::UnavailableError);
  const auto pending = live.ApplyCrop({preview_metadata->capture.identity, {0, 0, 8, 8}});
  REQUIRE(pending.crop_pending);
@@ -1497,6 +1520,11 @@ TEST_CASE("Live joins source loss during Stop before selecting the retained crop
  CHECK(result.detail.find(loss.result.operation.message) != std::string::npos);
  CHECK_FALSE(live.ImageSnapshot(preview));
  check_retained_raw_pixel(original);
+ if (hold) {
+  REQUIRE(pinned.valid());
+  CHECK(pinned.frame()==crop.frame);
+  CHECK(pinned.analysis().regions().front().count==2);
+ }
  if (unsafe) {
   CHECK(result.detail.find(loss.result.retirement.message) != std::string::npos);
   CHECK_FALSE(result.snapshot.frame.valid());
@@ -1601,7 +1629,7 @@ TEST_CASE("Held Live previews and connected clicks keep their exact source and o
  testsupport::TestGate first_preview{"older held preview completed"}, second_preview{"current held preview completed"};
  auto state=std::make_shared<ControlledLiveCapture>();
  struct Following {
-  testsupport::TestGate first{"following copy"}, second{"pending Hold Next copy"};
+  testsupport::TestGate first{"following copy"}, second{"pending Hold Next copy"}, renewed{"redraw before renewed Hold"}, resumed{"redraw before Resume"};
   std::atomic<testsupport::TestGate*> gate{&first};
   std::atomic_uint64_t sequence{1};
   std::atomic_uint materializations{};
@@ -1616,8 +1644,7 @@ TEST_CASE("Held Live previews and connected clicks keep their exact source and o
   std::shared_ptr<ControlledLiveCapture> capture;
   std::shared_ptr<media::LivePolicyCompiler> compiler;
   media::LiveHeldRenderer renderer;
-  media::LiveAnalyzedInput latest;
-  backend::ml::runtime::AnalysisCatalog catalog;
+  std::shared_ptr<const media::LiveDetectionCompletion> latest;
   media::LiveDisplaySettings display;
   void ConfigureModel(bool,media::LiveDisplaySettings next) override { display=next; }
   LiveModelState ModelState() const override {
@@ -1625,7 +1652,7 @@ TEST_CASE("Held Live previews and connected clicks keep their exact source and o
    state.performance.inference_samples=static_cast<std::uint32_t>(following.sequence.load());
    return state;
   }
-  void RefreshFollowing() override { if (latest.source) capture->Offer(); }
+  void RefreshFollowing() override { if (latest) capture->Offer(); }
   std::optional<LiveOutputGeometry> AcquireOutput(LiveFrameId* frame) override {
    auto available=ControlledLiveAlgorithm::AcquireOutput(frame);
    if (available) available->display=display;
@@ -1637,49 +1664,14 @@ TEST_CASE("Held Live previews and connected clicks keep their exact source and o
    const auto w=clean.descriptor.width,h=clean.descriptor.height;
    const auto device_stream=reinterpret_cast<cudaStream_t>(stream);
    const auto sequence=following.sequence.load();
-   if (!latest.source || latest.source->frame.sequence!=sequence) {
-    struct Pixels {
-     Pixels(int device,std::shared_ptr<media::LiveCudaReleaseStatus> release):storage(device,std::move(release)) {}
-     media::LiveRetainedCudaStorage storage;
-     media::DeviceFrameView frame;
-    };
-    auto release=std::make_shared<media::LiveCudaReleaseStatus>(gpu::CudaDeviceOwner{execution.device});
-    auto origin=std::make_shared<media::LiveAnalysisOrigin>(execution.device,execution,release,compiler);
-    auto source=std::make_shared<Pixels>(execution.device,release);
-    auto& handles=source->storage.handles();
-    const auto bytes=std::size_t(w)*h*3;
-    gpu::ensure_cuda_ok(handles.allocation.AllocateCandidate([&](auto& p){return cudaMalloc(&p,bytes);}).failure,"allocate test BGR");
-    gpu::ensure_cuda_ok(handles.allocation.PromoteCandidate(cudaFree).failure,"admit test BGR");
-    auto* bgr=static_cast<std::uint8_t*>(handles.allocation.active());
-    gpu::ensure_cuda_ok(cudaMemsetAsync(bgr,0,bytes,device_stream),"clear test BGR");
-    gpu::ensure_cuda_ok(cudaMemsetAsync(bgr,255,3,device_stream),"write white test pixel");
-    gpu::ensure_cuda_ok(cudaEventCreateWithFlags(&handles.event,cudaEventDisableTiming),"create test event");
-    gpu::ensure_cuda_ok(cudaEventRecord(handles.event,device_stream),"record test event");
-    auto& view=source->frame;
-    view.frame={1,sequence}; view.capture_identity={1,1}; view.capture={LiveSource::VideoDevice,{1,1},{w,h},{0,0,w,h},false};
-    view.width=w; view.height=h; view.pitch_bytes=w*3; view.pixels=reinterpret_cast<CUdeviceptr>(bgr); view.ready=handles.event;
-    LiveAnalysisFixture fixture;
-    *fixture.count=0;
-    auto raw=std::make_shared<media::LiveAnalysisProduct>();
-    fixture.Deliver(*raw,view.frame);
-    latest.source={source,&source->frame};
-    latest.origin=std::move(origin);
-    latest.raw=std::move(raw);
-    catalog={fixture.catalog,backend::data::catalog::ClassReferenceDomain::Foreground,2};
+   if (!latest || latest->frame().sequence!=sequence) {
+    latest=LiveAnalysisFixture::WhitePixelCompletion({1,sequence},{w,h},device_stream,execution,compiler,policy);
     ++following.materializations;
    }
    gpu::ensure_cuda_ok(cudaMemset2DAsync(reinterpret_cast<void*>(clean.data),clean.descriptor.pitch_bytes,0,w*4,h,device_stream),"clear test image");
    gpu::ensure_cuda_ok(cudaMemsetAsync(reinterpret_cast<void*>(clean.data),255,4,device_stream),"write white test source");
    gpu::ensure_cuda_ok(cudaMemset2DAsync(reinterpret_cast<void*>(semantic.data),semantic.descriptor.pitch_bytes,0,w*4,h,device_stream),"clear test semantics");
-   const auto& source=*latest.source;
-   const auto& geometry=source.capture;
-   auto compiled=compiler->Resolve(policy,catalog,{geometry.source,geometry.identity,{w,h},geometry.sampled});
-   auto d=std::make_shared<media::LiveFrameDecisions>();
-   d->frame=source.frame; d->policy=std::move(compiled); d->request=policy;
-   auto input=std::make_shared<media::LiveAnalyzedInput>(latest);
-   input->decisions=std::move(d);
-   analysis.CopyFrom(*input->raw);
-   analysis.BindAnalysis(input);
+   LiveAnalysisFixture::Display(analysis,latest,policy);
    if (auto* gate=following.gate.exchange(nullptr)) gate->receipt().ArriveAndWait();
    return true;
   }
@@ -1688,6 +1680,7 @@ TEST_CASE("Held Live previews and connected clicks keep their exact source and o
    auto pixels=renderer.Render(source,output,std::move(policy),view,display,stop);
    if (view.preview.opacity==.25F) first.receipt().ArriveAndWait();
    if (view.preview.opacity==.75F) second.receipt().ArriveAndWait();
+   if (auto* gate=following.gate.exchange(nullptr)) gate->receipt().ArriveAndWait();
    return pixels;
   }
  };
@@ -1706,7 +1699,7 @@ TEST_CASE("Held Live previews and connected clicks keep their exact source and o
    .context_mode=gpu::DeviceContextMode::PrimaryInterop,.output_layout=gpu::ImageProductLayout::CleanAndSemantic,.output_buffer_count=5,.execution=execution,.product_revisions=std::move(revisions)});
  },[&](auto){events.Advance();},{},&settings};
  receiver=&live;
- const testsupport::ScopedTestCleanup unblock([&]{following.first.Release();following.second.Release();first_preview.Release();second_preview.Release();});
+ const testsupport::ScopedTestCleanup unblock([&]{following.first.Release();following.second.Release();following.renewed.Release();following.resumed.Release();first_preview.Release();second_preview.Release();});
  media::LiveLayerEdit insert;
  insert.value=media::LiveAssistLayer{.id={1}};
  insert.value->recipe.color.enabled=true;
@@ -1740,9 +1733,14 @@ TEST_CASE("Held Live previews and connected clicks keep their exact source and o
  REQUIRE(next.valid());
  CHECK(next.analysis().decisions()->request->edit_revision==revised.policy_revision);
  CHECK(next.analysis().decisions()->policy->revision!=acknowledged.analysis().decisions()->policy->revision);
+ const auto completion=next.analysis().completion();
+ REQUIRE(completion);
+ const auto selection=next.selection();
+ CHECK(selection==next.analysis().decisions());
+ CHECK(completion->initial()->request->inherited_confidence!=selection->request->inherited_confidence);
+ CHECK(completion==acknowledged.analysis().completion());
  CHECK(following.materializations==1);
  acknowledged={};
- next={};
  auto borrowed=live.BorrowDocument(selected.frame);
  REQUIRE(borrowed.valid());
  const auto preview=[&](float opacity) {
@@ -1761,7 +1759,48 @@ TEST_CASE("Held Live previews and connected clicks keep their exact source and o
   return live.snapshot();
  };
  auto current=drawn();
- CHECK(current.view==newest.view);
+ auto expected_selection=selection;
+ for (bool resume : {false,true}) {
+  CHECK(current.view==newest.view);
+  auto preview_read=live.ReadAnalysis(current.frame);
+  REQUIRE(preview_read.valid());
+  CHECK(preview_read.analysis().completion()==completion);
+  CHECK(preview_read.selection()==expected_selection);
+  CHECK(preview_read.analysis().decisions()!=expected_selection);
+  CHECK(preview_read.analysis().decisions()->view==newest.view);
+  CHECK(borrowed.document->facts()==selected.document);
+  auto preview_document=live.BorrowDocument(current.frame);
+  REQUIRE(preview_document.valid());
+  const auto displayed=preview_read.analysis().decisions();
+  auto& pending=resume ? following.resumed : following.renewed;
+  following.gate=&pending;
+  (void)live.PreviewAssist({current.frame,current.policy_revision,{media::LiveAssistView::Combined,{},{},.6F}});
+  REQUIRE(pending.WaitEntered(5s));
+  if (resume) REQUIRE(live.Resume().hold==LiveHoldPhase::Following);
+  REQUIRE(live.Hold({current.frame}).held_frame==current.frame);
+  auto renewed=live.ReadAnalysis(current.frame);
+  auto document=live.BorrowDocument(current.frame);
+  REQUIRE(renewed.valid());
+  REQUIRE(document.valid());
+  CHECK(renewed.selection()==displayed);
+  CHECK(&renewed.analysis()==&preview_read.analysis());
+  CHECK(renewed.analysis().completion()==completion);
+  CHECK(renewed.image().plane(0).plane().data==preview_read.image().plane(0).plane().data);
+  CHECK(document.document==preview_document.document);
+  REQUIRE(document.image_metadata);
+  REQUIRE(preview_document.image_metadata);
+  CHECK(*document.image_metadata==*preview_document.image_metadata);
+  CHECK(preview_read.selection()==expected_selection);
+  CHECK(next.selection()==selection);
+  CHECK(following.materializations==1);
+  pending.Release();
+  current=drawn();
+  CHECK(live.ReadAnalysis(current.frame).selection()==displayed);
+  newest=live.PreviewAssist({current.frame,current.policy_revision,newest.view.preview});
+  current=drawn();
+  expected_selection=displayed;
+ }
+ next={};
  const auto click=[&](std::uint32_t x,std::uint32_t y,std::optional<imaging::AssistSeedOperation> op) {
   auto s=drawn();
   auto r=live.AssistClick({s.frame,{1},version,s.policy_revision,x,y,op});
@@ -1797,6 +1836,20 @@ TEST_CASE("Held Live previews and connected clicks keep their exact source and o
  REQUIRE(fallback);
  CHECK_FALSE(fallback->preview_applied);
  CHECK(fallback->assist_failure==previous.view_failure);
+ {
+  auto pixels=live.BorrowFrame();
+  auto read=live.ReadAnalysis(previous.frame);
+  auto document=live.BorrowDocument(previous.frame);
+  REQUIRE(pixels.valid());
+  REQUIRE(read.valid());
+  REQUIRE(document.valid());
+  CHECK(pixels.plane(0).revision()==previous.frame.revision);
+  CHECK(read.image().plane(0).plane().data==pixels.plane(0).plane().data);
+  CHECK(document.pixels.plane(0).plane().data==pixels.plane(0).plane().data);
+  CHECK(document.document->facts()==fallback->document);
+  CHECK(fallback->document==previous.document);
+  CHECK(read.analysis().decisions()->assist_failure==fallback->assist_failure);
+ }
  CHECK_THROWS_AS(live.AssistClick({previous.frame,{1},version,previous.policy_revision,0,0,{}}),contracts::BusyError);
  auto retry=live.PreviewAssist({previous.frame,previous.policy_revision,failed.view.preview});
  CHECK(retry.view.revision>failed.view.revision);

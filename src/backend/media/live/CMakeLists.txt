@@ -6,9 +6,10 @@ mmltk_configure_component(mmltk_backend_media_live PUBLIC_DECLARATIONS)
 
 mmltk_register_public_headers(mmltk_backend_media_live
     BASE_DIRS ${CMAKE_SOURCE_DIR}
-    FILES live_held_renderer.h live_skeleton_drawing.h live_decision.h live_capture.h live_frame_id.h live_types.h live_analysis_product.h manual_overlay_document.h live_session_controller.h)
+    FILES live_detection_completion.h live_held_renderer.h live_skeleton_drawing.h live_decision.h live_capture.h live_frame_id.h live_types.h live_analysis_product.h manual_overlay_document.h live_session_controller.h)
 mmltk_register_ordinary_sources(
     mmltk_backend_media_live
+    live_detection_completion.cpp
     live_held_renderer.cpp
     live_detection_policy.cpp
     live_capture.cpp

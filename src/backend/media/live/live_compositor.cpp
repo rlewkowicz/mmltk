@@ -64,7 +64,7 @@ void LiveCompositor::ScrubLogicalProduct(CompositeSlot& slot) noexcept {
  slot.analysis.Reset();
  slot.metadata = {};
  slot.revision = 0U;
- slot.input = {};
+ slot.pending = {};
  slot.manual = {};
  slot.producer_complete.store(false, std::memory_order_relaxed);
 }
@@ -88,7 +88,6 @@ void LiveCompositor::stop() noexcept {
   // Acquired and Completing belong to the returning reader, including its scrub.
   if (current != SlotState::Uploading && current != SlotState::Published) continue;
   if (claim_live_slot(slot.state, current)) {
-   if (synchronized) slot.analysis.SettleDeviceCopy();
    release_manual(slot, synchronized);
    publish_slot(slot, synchronized ? SlotState::Free : SlotState::Terminal);
   }
@@ -97,11 +96,11 @@ void LiveCompositor::stop() noexcept {
 }
 LiveCompositor::CompositeSlot* LiveCompositor::reserve() noexcept { return reserve_live_slot(slots_.get(), slot_count_).slot; }
 bool LiveCompositor::process(LiveAnalyzedInput input) {
- if (!running_.load(std::memory_order_acquire) || !input.source || (analyzer_ && !analyzer_->display(input))) return false;
- if (input.source->width > width_ || input.source->height > height_ || (input.origin && input.origin->device != cuda_.device()))
+ if (!running_.load(std::memory_order_acquire) || !input.source() || (analyzer_ && !analyzer_->display(input))) return false;
+ if (input.source()->width > width_ || input.source()->height > height_ || (input.completion && input.origin()->device != cuda_.device()))
   throw std::logic_error("Live compositor input does not belong to this target");
  const auto manual = manual_overlay_ ? manual_overlay_->latest() : LiveManualOverlayWorker::Revision{};
- if (input.source->frame == submitted_frame_ && input.generation == submitted_model_ && manual.generation == submitted_manual_ && input.display_revision == submitted_display_) return false;
+ if (input.source()->frame == submitted_frame_ && input.generation() == submitted_model_ && manual.generation == submitted_manual_ && input.display_revision == submitted_display_) return false;
  OverlayView overlay;
  if (manual.generation && !manual_overlay_->try_acquire(manual, &overlay)) return false;
  CompositeSlot* slot = reserve();
@@ -110,9 +109,8 @@ bool LiveCompositor::process(LiveAnalyzedInput input) {
   return false;
  }
  slot->manual = std::move(overlay);
- slot->input = std::move(input);
- const auto& source = *slot->input.source;
- const auto& annotations = slot->input.annotations;
+ slot->pending = std::move(input);
+ const auto& source = *slot->pending.source();
  slot->analysis.Reset(source.frame);
  auto& manual_overlay = slot->manual;
  auto scope = cuda_.scope();
@@ -121,12 +119,12 @@ bool LiveCompositor::process(LiveAnalyzedInput input) {
   publish_slot(*slot, SlotState::Terminal);
   return false;
  }
- if (annotations) {
+ if (slot->pending.completion) {
   std::string refusal;
   bool invalid=false;
   try {
-   slot->drawing.Prepare(slot->input);
-   if (slot->input.raw && manual_overlay.has_content) {
+   slot->drawing.Prepare(slot->pending);
+   if (manual_overlay.has_content) {
     if (!retained_manual_ || retained_manual_->view.generation != manual_overlay.generation) {
      // One immutable copy per published manual change, shared across completed
      // analyses even after this capture graph or its writable slots retire.
@@ -143,21 +141,17 @@ bool LiveCompositor::process(LiveAnalyzedInput input) {
      gpu::ensure_cuda_ok(cudaEventCreateWithFlags(&handles.event,cudaEventDisableTiming),"create retained Live overlay event");
      view.ready=handles.event;
      // Keep the destination with this slot until its stream settles.
-     slot->input.manual=retained;
+     slot->pending.manual=retained;
      gpu::ensure_cuda_ok(cudaStreamWaitEvent(slot->stream,manual_overlay.ready,0),"await Live manual overlay");
      gpu::ensure_cuda_ok(cudaMemcpy2DAsync(reinterpret_cast<void*>(view.rgba),view.pitch_bytes,reinterpret_cast<const void*>(manual_overlay.rgba),manual_overlay.pitch_bytes,
       view.width*4ULL,view.height,cudaMemcpyDeviceToDevice,slot->stream),"retain Live manual overlay");
      gpu::ensure_cuda_ok(cudaEventRecord(view.ready,slot->stream),"publish retained Live manual overlay");
      retained_manual_=std::move(retained);
     }
-    slot->input.manual=retained_manual_;
-   } else if (!manual_overlay.has_content) retained_manual_.reset();
-   if (slot->input.raw) {
-    slot->analysis.CopyFrom(*slot->input.raw);
-    slot->analysis.BindAnalysis(std::make_shared<const LiveAnalyzedInput>(slot->input));
-   } else {
-    slot->analysis.PrepareDevice(source.frame, source.width, source.height, std::span{annotations.get(), 1}, {annotations, cuda_.device()});
-   }
+    slot->pending.manual=retained_manual_;
+   } else retained_manual_.reset();
+   slot->analysis.Bind(std::make_shared<const LiveAnalyzedInput>(slot->pending));
+   slot->pending = {};
   } catch (const gpu::CudaError& e) {
    if (e.status() != cudaErrorMemoryAllocation) {
     cuda_.Record(e.status());
@@ -169,23 +163,21 @@ bool LiveCompositor::process(LiveAnalyzedInput input) {
   } catch (const std::invalid_argument& error) { refusal = error.what(); invalid=true; } catch (const std::bad_alloc&) {
    refusal = "Live compact result exceeds available host storage";
   } catch (...) {
-   const bool settled=!slot->input.manual || scope.Record(cudaStreamSynchronize(slot->stream))==cudaSuccess;
+   const bool settled=!slot->input().manual || scope.Record(cudaStreamSynchronize(slot->stream))==cudaSuccess;
    release_manual(*slot,settled);
    publish_slot(*slot,settled ? SlotState::Free : SlotState::Terminal);
    throw;
   }
   if (!refusal.empty()) {
-   if (invalid) static_cast<void>(analyzer_->reject(slot->input.generation,std::move(refusal)));
-   else analyzer_->refuse(slot->input.generation,std::move(refusal));
-   const bool settled=!slot->input.manual || scope.Record(cudaStreamSynchronize(slot->stream))==cudaSuccess;
+   if (invalid) static_cast<void>(analyzer_->reject(slot->input().generation(),std::move(refusal)));
+   else analyzer_->refuse(slot->input().generation(),std::move(refusal));
+   const bool settled=!slot->input().manual || scope.Record(cudaStreamSynchronize(slot->stream))==cudaSuccess;
    release_manual(*slot,settled);
    publish_slot(*slot,settled ? SlotState::Free : SlotState::Terminal);
    return false;
   }
  }
- cudaError_t status = cudaSuccess;
- if (annotations && !slot->input.raw) status = scope.Record(slot->analysis.EnqueueDeviceCopy(reinterpret_cast<std::uintptr_t>(slot->stream)));
- if (status == cudaSuccess) status = scope.Record(slot->drawing.Enqueue(slot->input,slot->rgba,slot->rgba_pitch,slot->overlay,slot->overlay_pitch,slot->stream));
+ cudaError_t status = scope.Record(slot->drawing.Enqueue(slot->input(),slot->rgba,slot->rgba_pitch,slot->overlay,slot->overlay_pitch,slot->stream));
  if (status == cudaSuccess) status=scope.Record(LiveInstanceDrawing::DrawManual(source,manual_overlay,slot->overlay,slot->overlay_pitch,slot->stream));
  if (status == cudaSuccess) {
   slot->metadata = DeviceFrameMetadata::From(source);
@@ -194,18 +186,17 @@ bool LiveCompositor::process(LiveAnalyzedInput input) {
  if (status == cudaSuccess) status = scope.Record(cudaLaunchHostFunc(slot->stream, ProducerComplete, slot));
  if (status == cudaSuccess) {
   submitted_frame_ = source.frame;
-  submitted_display_ = slot->input.display_revision;
-  submitted_model_ = slot->input.generation;
+  submitted_display_ = slot->input().display_revision;
+  submitted_model_ = slot->input().generation();
   submitted_manual_ = manual_overlay.generation;
   slot->submission = ++submission_;
   common::logging::observe("live", spdlog::level::trace, [&](auto& log) {
    log.trace(R"({{"event":"live.composite.submitted","session":{},"frame":{},"model_generation":{},"manual_generation":{},"manual_content":{},"submission":{},"slot":{}}})", source.frame.session,
-    source.frame.sequence, slot->input.generation, manual_overlay.generation, manual_overlay.has_content, slot->submission, slot->index);
+    source.frame.sequence, slot->input().generation(), manual_overlay.generation, manual_overlay.has_content, slot->submission, slot->index);
   });
   return true;
  }
  const bool synchronized = scope.Record(cudaStreamSynchronize(slot->stream)) == cudaSuccess;
- if (synchronized) slot->analysis.SettleDeviceCopy();
  release_manual(*slot, synchronized);
  publish_slot(*slot, synchronized ? SlotState::Free : SlotState::Terminal);
  dropped_.fetch_add(1U, std::memory_order_relaxed);
@@ -236,29 +227,17 @@ void LiveCompositor::release_manual(CompositeSlot& slot, bool settled) noexcept 
  }
 }
 void LiveCompositor::complete(CompositeSlot& slot) noexcept {
- // The existing stream callback proves image and semantic readback completion.
- bool valid_analysis = true;
- if (!slot.analysis.ready()) {
-  try {
-   slot.analysis.CompleteDeviceCopy();
-  } catch (const std::exception& error) {
-   valid_analysis = false;
-   if (analyzer_->reject(slot.input.generation, error.what())) submitted_frame_ = {};
-  }
- }
  release_manual(slot, true);
  const bool stale = slot.submission <= published_submission_;
  common::logging::observe("live", spdlog::level::trace, [&](auto& log) {
-  log.trace(R"({{"event":"live.composite.completed","session":{},"frame":{},"model_generation":{},"submission":{},"slot":{},"valid_analysis":{},"stale":{},"running":{}}})",
-   slot.metadata.frame.session, slot.metadata.frame.sequence, slot.input.generation, slot.submission, slot.index, valid_analysis, stale, running_.load(std::memory_order_acquire));
+  log.trace(R"({{"event":"live.composite.completed","session":{},"frame":{},"model_generation":{},"submission":{},"slot":{},"valid_analysis":true,"stale":{},"running":{}}})",
+   slot.metadata.frame.session, slot.metadata.frame.sequence, slot.input().generation(), slot.submission, slot.index, stale, running_.load(std::memory_order_acquire));
  });
- if (!valid_analysis || !running_.load(std::memory_order_acquire) || stale || (analyzer_ && !analyzer_->display(slot.input, true))) {
-  if (!valid_analysis) dropped_.fetch_add(1U, std::memory_order_relaxed);
+ if (!running_.load(std::memory_order_acquire) || stale || (analyzer_ && !analyzer_->display(slot.input(), true))) {
   publish_slot(slot, SlotState::Free);
   return;
  }
  published_submission_ = slot.submission;
- slot.input.annotations.reset();
  slot.revision = publication_.next_revision();
  revision_.store(slot.revision);
  publish_live_slot_state(slot.state, SlotState::Published);
@@ -272,7 +251,7 @@ bool LiveCompositor::try_acquire(const PhysicalFrameRevision revision, LiveCompo
  CompositeSlot& slot = slots_[revision.slot];
  if (!transition_slot_state(slot.state, SlotState::Published, SlotState::Acquired)) return false;
  if (slot.revision != revision.revision || slot.metadata.frame != revision.frame || reinterpret_cast<std::uintptr_t>(slot.ready) != revision.ready_event || !slot.analysis.ready() ||
-     slot.analysis.frame() != revision.frame || (analyzer_ && !analyzer_->display(slot.input))) {
+     slot.analysis.frame() != revision.frame || (analyzer_ && !analyzer_->display(slot.input()))) {
   publish_live_slot_state(slot.state, SlotState::Published);
   return false;
  }
@@ -286,8 +265,8 @@ bool LiveCompositor::try_acquire(const PhysicalFrameRevision revision, LiveCompo
    .height = view.height,
    .ready_event = reinterpret_cast<std::uintptr_t>(view.ready),
    .capture = view.capture,
-   .model_generation = slot.input.generation,
-   .display = slot.input.display,
+   .model_generation = slot.input().generation(),
+   .display = slot.input().display,
    .analysis = view.capture.preview ? nullptr : &slot.analysis},
   revision);
  return true;
@@ -357,7 +336,6 @@ void LiveCompositor::destroy() noexcept {
   const bool receiver_settled = !slot_state_is(slot.state, SlotState::Terminal) && !slot_state_is(slot.state, SlotState::Acquired);
   const bool producer_settled = !slot.stream || scope.Record(cudaStreamSynchronize(slot.stream)) == cudaSuccess;
   if (producer_settled) {
-   slot.analysis.SettleDeviceCopy();
    if (slot_state_is(slot.state, SlotState::Uploading)) release_manual(slot, true);
   }
   if (!receiver_settled || !producer_settled) {

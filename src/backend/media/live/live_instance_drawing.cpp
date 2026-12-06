@@ -7,10 +7,10 @@ namespace mmltk::backend::media::live {
 namespace raster=imaging::raster;
 void LiveInstanceDrawing::Prepare(const LiveAnalyzedInput& input) {
  enabled.clear();
- if (!input.annotations || !(input.display.boxes || input.display.labels || input.display.masks) || !input.decisions) return;
+ if (!input.completion || !input.annotations() || !(input.display.boxes || input.display.labels || input.display.masks) || !input.decisions) return;
  const auto& candidates = input.decisions->candidates;
  if (std::ranges::none_of(candidates,[&](const auto& d) { return d.display != (d.raw >= input.display.confidence); })) return;
- if (candidates.size() != input.annotations->count.value()) throw std::invalid_argument("Live display decisions differ from their candidates");
+ if (candidates.size() != input.annotations()->count.value()) throw std::invalid_argument("Live display decisions differ from their candidates");
  enabled.resize(candidates.size());
  std::ranges::transform(candidates,enabled.begin(),[](const auto& d) { return d.display ? 1.F : 0.F; });
  if (enabled.size() <= capacity) return;
@@ -21,8 +21,8 @@ void LiveInstanceDrawing::Prepare(const LiveAnalyzedInput& input) {
 }
 cudaError_t LiveInstanceDrawing::Enqueue(const LiveAnalyzedInput& input, CUdeviceptr clean, std::size_t clean_pitch,
  CUdeviceptr semantic, std::size_t semantic_pitch, cudaStream_t stream) const noexcept {
- const auto& source = *input.source;
- const auto& annotations = input.annotations;
+ const auto& source = *input.source();
+ const auto annotations = input.completion ? input.annotations() : nullptr;
  cudaError_t status = cudaStreamWaitEvent(stream, source.ready, 0U);
  if (status == cudaSuccess) {
   const raster::CopyBgrToRgbaWork copy{

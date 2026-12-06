@@ -75,6 +75,7 @@ mmltk_register_public_headers(
     mmltk_backend_ml_runtime
     BASE_DIRS ${CMAKE_SOURCE_DIR}
     FILES
+        analysis_catalog.h
         analysis_storage.h
         analysis_value_count.h
         analysis_provider.h

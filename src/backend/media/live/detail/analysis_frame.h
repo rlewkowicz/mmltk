@@ -1,9 +1,10 @@
 #pragma once
 #include "src/backend/media/live/live_display_settings.h"
 #include "live_device_types.h"
+#include "../live_detection_completion.h"
 #include "../live_decision.h"
-#include "../live_analysis_product.h"
-#include "src/backend/ml/runtime/analysis_storage.h"
+#include <cstddef>
+#include <utility>
 #include <cstdint>
 #include "src/frameworks/gpu/cuda/device_execution.h"
 #include <memory>
@@ -26,15 +27,16 @@ struct LiveAnalysisOrigin final {
  std::shared_ptr<LivePolicyCompiler> policies;
 };
 struct LiveAnalyzedInput {
- DeviceFrameLease source;
- std::shared_ptr<const ml::runtime::AnalysisAnnotationStorage> annotations{};
- std::uint64_t generation{}, display_revision{};
+ DeviceFrameLease raw_frame;
+ std::shared_ptr<const LiveDetectionCompletion> completion;
+ std::uint64_t display_revision{};
  LiveDisplaySettings display{};
- std::shared_ptr<const LiveAnalysisProduct> raw;
  std::shared_ptr<const LiveFrameDecisions> decisions;
  std::shared_ptr<const LiveAssistPlane> preview;
- std::shared_ptr<const LiveAnalysisOrigin> origin;
  std::shared_ptr<const LiveManualLayer> manual;
- std::string decision_failure;  // Required decision storage was refused; raw input remains observable.
+ [[nodiscard]] const DeviceFrameLease& source() const noexcept { return completion ? completion->pixels_ : raw_frame; }
+ [[nodiscard]] std::uint64_t generation() const noexcept { return completion ? completion->generation() : 0; }
+ [[nodiscard]] const auto& origin() const noexcept { return completion->origin_; }
+ [[nodiscard]] const auto& annotations() const noexcept { return completion->annotations_; }
 };
 }  // namespace mmltk::backend::media::live

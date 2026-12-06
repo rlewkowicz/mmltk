@@ -9,11 +9,6 @@ import mmltk.backend.imaging.raster;
 namespace mmltk::backend::media::live {
 namespace raster = imaging::raster;
 namespace {
-struct AssistSource {
- DeviceFrameLease frame;
- std::shared_ptr<LiveCudaReleaseStatus> run;
- void Quarantine() noexcept { run->record(cudaErrorUnknown); }
-};
 raster::AssistInstance instance(const LiveAnalysisRegion& region, std::size_t i) {
  raster::AssistInstance item{.box=region.boxes_xyxy[i]};
  const auto& r = region.source_region;
@@ -65,21 +60,23 @@ std::shared_ptr<LiveAssistPlane> LiveDecisionWorker::ReservePreview(std::size_t 
  }
  return *next;
 }
-void LiveDecisionWorker::Evaluate(LiveAnalyzedInput& input, std::shared_ptr<const LivePolicyRead> policy, const ml::runtime::AnalysisCatalog& catalog, std::stop_token stop, LiveViewRequest request) {
+void LiveDecisionWorker::Evaluate(LiveAnalyzedInput& input, std::shared_ptr<const LivePolicyRead> policy, std::stop_token stop, LiveViewRequest request) {
  const auto& preview = request.preview;
- const auto& source = *input.source;
+ const auto& catalog = input.completion->catalog();
+ const auto regions = input.completion->candidates()->regions();
+ const auto& source = *input.source();
  const auto& geometry = source.capture;
  const LiveSpatialBinding binding{geometry.source,geometry.identity,geometry.source_extent,geometry.sampled};
- auto compiled=input.origin->policies->Resolve(policy,catalog,binding);
- auto decision = std::make_shared<LiveFrameDecisions>(LiveFrameDecisions{source.frame,input.generation,compiled});
+ auto compiled=input.origin()->policies->Resolve(policy,catalog,binding);
+ auto decision = std::make_shared<LiveFrameDecisions>(LiveFrameDecisions{source.frame,input.generation(),compiled});
  decision->request=std::move(policy);
  decision->view = request;
  std::size_t candidate_count{};
- for (const auto& region : input.raw->regions()) candidate_count += region.count;
+ for (const auto& region : regions) candidate_count += region.count;
  decision->candidates.reserve(candidate_count);
  input.preview.reset();
- for (const auto& region : input.raw->regions()) {
-  const auto region_id = static_cast<std::uint32_t>(&region-input.raw->regions().data());
+ for (const auto& region : regions) {
+  const auto region_id = static_cast<std::uint32_t>(&region-regions.data());
   for (std::size_t i=0;i<region.count;++i)
    decision->candidates.push_back({.region=region_id,.candidate=static_cast<std::uint32_t>(i)});
  }
@@ -88,7 +85,7 @@ void LiveDecisionWorker::Evaluate(LiveAnalyzedInput& input, std::shared_ptr<cons
   std::size_t ordinal{};
   struct Group { std::vector<raster::AssistInstance> instances; std::vector<std::size_t> indices; };
   std::map<std::uint16_t,Group> groups;
-  for (const auto& region : input.raw->regions()) {
+  for (const auto& region : regions) {
    for (std::size_t i=0;i<region.count;++i) {
     const auto bits = compiled->Class(region.class_references[i]).layers;
     if (bits) {
@@ -112,8 +109,7 @@ void LiveDecisionWorker::Evaluate(LiveAnalyzedInput& input, std::shared_ptr<cons
   }
   if (!groups.empty()) {
    if (!workspace_) workspace_ = std::make_unique<raster::ImageAssistWorkspace>(gpu::DeviceContext(device_,gpu::cuda_image_copy_backend(),gpu::DeviceContextMode::PrimaryInterop,-1,execution_),128U << 20);
-   const auto frame = workspace_->Bind({reinterpret_cast<const std::uint8_t*>(source.pixels),source.pitch_bytes,source.pitch_bytes*source.height,
-    {source.width,source.height},{0,0,source.width,source.height},raster::AssistPixelFormat::Bgr8,device_,reinterpret_cast<std::uintptr_t>(source.ready),raster::AssistLease::Read<AssistSource>(input.source,release_)});
+   const auto frame = workspace_->Bind(input.completion->image());
    bound = frame;
    for (const auto& [bits,group] : groups) {
     raster::AssistPreview show{};
@@ -129,14 +125,15 @@ void LiveDecisionWorker::Evaluate(LiveAnalyzedInput& input, std::shared_ptr<cons
     std::vector<float> evidence(group.indices.size());
     std::shared_ptr<LiveAssistPlane> plane;
     raster::ImageAssistWorkspace::Consumer consume;
-    auto custody = raster::AssistLease::Allocation(input.annotations);
+    auto custody = raster::AssistLease::Allocation(input.annotations());
     if (displaying && (show.layer || preview.view == LiveAssistView::Combined)) {
      show.opacity = preview.opacity;
      show.selection = preview.view == LiveAssistView::Selection;
      show.heatmap = !show.selection;
      const auto bytes = std::size_t(source.width)*source.height*4;
      plane = ReservePreview(bytes);
-     custody=raster::AssistLease::Allocation(std::make_shared<std::pair<decltype(plane),decltype(input.annotations)>>(plane,input.annotations));
+     auto resources = std::pair{plane,input.annotations()};
+     custody=raster::AssistLease::Allocation(std::make_shared<decltype(resources)>(std::move(resources)));
      consume = [plane, &source, preview](raster::AssistDeviceResult result, std::uintptr_t stream) {
       retain_preview(*plane, source, preview.opacity, result, reinterpret_cast<cudaStream_t>(stream));
      };
@@ -166,7 +163,7 @@ void LiveDecisionWorker::Evaluate(LiveAnalyzedInput& input, std::shared_ptr<cons
  if (!decision->assist_failure.empty()) input.preview.reset();
  for (auto& d : decision->candidates) {
   const auto r = d.region, i=d.candidate;
-  const auto& region = input.raw->regions()[r];
+  const auto& region = regions[r];
   auto box = (region.proposals_xyxy.empty() ? region.boxes_xyxy : region.proposals_xyxy)[i];
   for (auto n : {0,2}) { box[n]+=geometry.sampled.x+region.source_region.x; box[n+1]+=geometry.sampled.y+region.source_region.y; }
   d = compiled->Decide(region.class_references[i],box,region.confidences[i],decision->assist_failure.empty()?d.evidence:0.F);

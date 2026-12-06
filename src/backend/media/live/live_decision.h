@@ -1,7 +1,7 @@
 #pragma once
 #include "live_detection_policy.h"
 #include "live_frame_id.h"
-#include "src/backend/ml/runtime/analysis_storage.h"
+#include "src/backend/ml/runtime/analysis_catalog.h"
 #include <array>
 #include <memory>
 #include <mutex>

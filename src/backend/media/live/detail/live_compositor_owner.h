@@ -44,7 +44,7 @@ public:
  [[nodiscard]] bool settled() const noexcept;
  [[nodiscard]] bool try_acquire(
   PhysicalFrameRevision revision, LiveCompositeOutputLease* output, void* callback_owner, LiveCompositeOutputLease::CompleteCallback complete, LiveCompositeOutputLease::AbandonCallback abandon);
- [[nodiscard]] DeviceFrameLease acquired_source(PhysicalFrameRevision revision) const { return slots_[revision.slot].input.source; }
+ [[nodiscard]] DeviceFrameLease acquired_source(PhysicalFrameRevision revision) const { return slots_[revision.slot].input().source(); }
  void complete_output(PhysicalFrameRevision frame_revision) noexcept;
  void abandon_output(PhysicalFrameRevision frame_revision) noexcept;
  void set_revision_listener(std::function<void()> listener);
@@ -62,12 +62,15 @@ private:
   std::size_t overlay_pitch = 0U;
   cudaStream_t stream = nullptr;
   cudaEvent_t ready = nullptr;
-  LiveAnalysisProduct analysis{LiveAnalysisProduct::Storage::Pinned};
+  LiveAnalysisProduct analysis;
   DeviceFrameMetadata metadata{};
   std::uint64_t revision = 0U;
   std::uint64_t submission{};
   std::uint32_t index = 0U;
-  LiveAnalyzedInput input;
+  LiveAnalyzedInput pending;
+  [[nodiscard]] const LiveAnalyzedInput& input() const noexcept {
+   return analysis.rendering_ ? *analysis.rendering_ : pending;
+  }
   LiveInstanceDrawing drawing;
   OverlayView manual;
   std::atomic<bool> producer_complete{false};

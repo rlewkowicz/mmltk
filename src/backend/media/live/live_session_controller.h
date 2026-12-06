@@ -1,4 +1,5 @@
 #pragma once
+#include "src/backend/media/live/live_detection_completion.h"
 #include "src/backend/media/live/live_capture.h"
 #include "live_decision.h"
 #include <cstddef>
@@ -20,7 +21,6 @@
 #include "src/backend/media/capture/live_video_source.h"
 #include "src/backend/media/capture/status.h"
 namespace mmltk::backend::media::live {
-struct LiveAnalyzedInput;
 struct LivePolicyRead;
 struct LiveAssistPreview;
 struct LiveDataPlaneConfig final {
@@ -42,7 +42,7 @@ struct LiveDataPlaneConfig final {
  LiveManualOverlayUploadLimits manual_overlay_uploads{};
  // Runs once per completed detection before presentation coalescing. Consumers
  // can retain the shared source, candidate and decision products independently.
- std::function<void(const LiveAnalyzedInput&)> detection_completed;
+ LiveDetectionCallback detection_completed;
 };
 struct LiveRevisionListener final {
  void* context = nullptr;

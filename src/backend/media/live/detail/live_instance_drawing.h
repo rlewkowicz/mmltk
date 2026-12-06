@@ -1,6 +1,6 @@
 #pragma once
 #include "analysis_frame.h"
-#include "src/frameworks/gpu/image/image_types.h"
+#include "src/frameworks/gpu/cuda/cuda_high_water_allocation.h"
 #include <vector>
 namespace mmltk::backend::media::live {
 struct LiveInstanceDrawing final {

@@ -29,8 +29,8 @@ struct PinnedPages final {
   // on failed physical settlement. Normal completion never synchronizes a context.
  }
 };
-std::shared_ptr<void> allocate_pages(std::size_t bytes, LiveAnalysisProduct::Storage storage, const std::shared_ptr<bool>& settled) {
- if (storage == LiveAnalysisProduct::Storage::Host) return {::operator new(bytes), [](void* address) { ::operator delete(address); }};
+std::shared_ptr<void> allocate_pages(std::size_t bytes, LiveCandidateProduct::Storage storage, const std::shared_ptr<bool>& settled) {
+ if (storage == LiveCandidateProduct::Storage::Host) return {::operator new(bytes), [](void* address) { ::operator delete(address); }};
  auto owner = std::make_shared<PinnedPages>();
  owner->settled = settled;
  owner->pages = mmltk::frameworks::gpu::PinnedHostBuffer::ForCurrentDevice();
@@ -93,7 +93,7 @@ LiveMaskRead LiveRetainedMasks::Read(std::size_t instance, std::unique_ptr<frame
  const auto read = storage.read ? storage.read : read_device_mask;
  return {read(storage.device, source, bytes, scratch), w, h, plane.element_type};
 }
-struct LiveAnalysisProduct::Impl final {
+struct LiveCandidateProduct::Impl final {
  struct Transfer {
   const void* source;
   std::size_t offset, bytes;
@@ -146,15 +146,9 @@ struct LiveAnalysisProduct::Impl final {
    if (plan.materialize) plan.materialize(plan.view, static_cast<std::byte*>(pages.get()) + plan.offset, plan.bytes);
  }
 };
-LiveAnalysisProduct::LiveAnalysisProduct(Storage storage, Allocate allocation) : impl_(std::make_unique<Impl>(storage, allocation)) {}
-LiveAnalysisProduct::~LiveAnalysisProduct() = default;
-void LiveAnalysisProduct::BindAnalysis(std::shared_ptr<const LiveAnalyzedInput> input) {
- input_ = std::move(input);
- decisions_ = input_ ? input_->decisions : nullptr;
-}
-void LiveAnalysisProduct::Reset(LiveFrameId frame) noexcept {
- input_.reset();
- decisions_.reset();
+LiveCandidateProduct::LiveCandidateProduct(Storage storage, Allocate allocation) : impl_(std::make_unique<Impl>(storage, allocation)) {}
+LiveCandidateProduct::~LiveCandidateProduct() = default;
+void LiveCandidateProduct::Reset(LiveFrameId frame) noexcept {
  impl_->frame = frame;
  impl_->ready = frame.valid();
  impl_->analyzed = false;
@@ -164,7 +158,7 @@ void LiveAnalysisProduct::Reset(LiveFrameId frame) noexcept {
  impl_->building.clear();
  impl_->views.clear();
 }
-void LiveAnalysisProduct::PrepareDevice(LiveFrameId frame, std::uint32_t width, std::uint32_t height, std::span<const runtime::AnalysisAnnotationStorage> source, LiveMaskStorage mask_storage) {
+void LiveCandidateProduct::PrepareDevice(LiveFrameId frame, std::uint32_t width, std::uint32_t height, std::span<const runtime::AnalysisAnnotationStorage> source, LiveMaskStorage mask_storage) {
  if (!*impl_->settled) throw std::logic_error("Live analysis readback still has physical custody");
  Reset(frame);
  impl_->ready = false;
@@ -222,7 +216,7 @@ void LiveAnalysisProduct::PrepareDevice(LiveFrameId frame, std::uint32_t width, 
  impl_->analyzed = !source.empty();
  impl_->prepared = true;
 }
-cudaError_t LiveAnalysisProduct::EnqueueDeviceCopy(std::uintptr_t stream, DeviceCopy copy) noexcept {
+cudaError_t LiveCandidateProduct::EnqueueDeviceCopy(std::uintptr_t stream, DeviceCopy copy) noexcept {
  if (!stream || !impl_->prepared || impl_->submitted) return cudaErrorInvalidValue;
  impl_->prepared = false;
  if (!copy) copy = copy_device;
@@ -235,7 +229,7 @@ cudaError_t LiveAnalysisProduct::EnqueueDeviceCopy(std::uintptr_t stream, Device
  impl_->submitted = true;
  return cudaSuccess;
 }
-void LiveAnalysisProduct::CompleteDeviceCopy() {
+void LiveCandidateProduct::CompleteDeviceCopy() {
  if (!impl_->submitted) throw std::logic_error("Live analysis product has no submitted readback");
  impl_->submitted = false;
  SettleDeviceCopy();
@@ -265,14 +259,12 @@ void LiveAnalysisProduct::CompleteDeviceCopy() {
  impl_->plans.clear();
  impl_->ready = true;
 }
-void LiveAnalysisProduct::SettleDeviceCopy() noexcept { *impl_->settled = true; }
-void LiveAnalysisProduct::CopyFrom(const LiveAnalysisProduct& source) {
+void LiveCandidateProduct::SettleDeviceCopy() noexcept { *impl_->settled = true; }
+void LiveCandidateProduct::CopyFrom(const LiveCandidateProduct& source) {
  if (!*impl_->settled) throw std::logic_error("Live analysis readback still has physical custody");
  if (this == &source) throw std::invalid_argument("Live semantic copy requires independent storage");
  if (!source.ready()) throw std::invalid_argument("Live semantic source has not completed");
- // Allocate/copy metadata before mutating the destination's published value.
- impl_->building.clear();
- for (const auto& view : source.impl_->views) impl_->building.push_back({view, 0, 0});
+ // Finish fallible growth before replacing any published values or taking mask custody.
  const auto used = source.impl_->used;
  std::shared_ptr<void> replacement = impl_->pages;
  if (used > impl_->capacity) {
@@ -281,18 +273,16 @@ void LiveAnalysisProduct::CopyFrom(const LiveAnalysisProduct& source) {
  }
  if (used) std::memcpy(replacement.get(), source.impl_->pages.get(), used);
  const auto old_base = reinterpret_cast<std::uintptr_t>(source.impl_->pages.get()), new_base = reinterpret_cast<std::uintptr_t>(replacement.get());
- for (auto& region : impl_->building)
-  visit_spans(region.view, [&](auto& span) {
+ // Both view arrays reserve the admitted maximum number of regions at construction.
+ impl_->views.assign(source.impl_->views.begin(), source.impl_->views.end());
+ for (auto& view : impl_->views)
+  visit_spans(view, [&](auto& span) {
    using Element = typename std::remove_reference_t<decltype(span)>::element_type;
    if (span.data()) span = {reinterpret_cast<Element*>(new_base + (reinterpret_cast<std::uintptr_t>(span.data()) - old_base)), span.size()};
   });
- impl_->views.clear();
- for (auto& region : impl_->building) impl_->views.push_back(std::move(region.view));
  impl_->building.clear();
  impl_->plans.clear();
  impl_->prepared = impl_->submitted = false;
- input_ = source.input_;
- decisions_ = source.decisions_;
  impl_->frame = source.frame();
  impl_->ready = true;
  impl_->pages = std::move(replacement);
@@ -300,9 +290,34 @@ void LiveAnalysisProduct::CopyFrom(const LiveAnalysisProduct& source) {
  impl_->used = used;
  impl_->analyzed = source.analyzed();
 }
-LiveFrameId LiveAnalysisProduct::frame() const noexcept { return impl_->frame; }
-bool LiveAnalysisProduct::ready() const noexcept { return impl_->ready; }
-bool LiveAnalysisProduct::analyzed() const noexcept { return impl_->ready && impl_->analyzed; }
-std::span<const LiveAnalysisRegion> LiveAnalysisProduct::regions() const noexcept { return impl_->ready ? std::span<const LiveAnalysisRegion>(impl_->views) : std::span<const LiveAnalysisRegion>{}; }
-std::size_t LiveAnalysisProduct::capacity_bytes() const noexcept { return impl_->capacity; }
+LiveFrameId LiveCandidateProduct::frame() const noexcept { return impl_->frame; }
+bool LiveCandidateProduct::ready() const noexcept { return impl_->ready; }
+bool LiveCandidateProduct::analyzed() const noexcept { return impl_->ready && impl_->analyzed; }
+std::span<const LiveAnalysisRegion> LiveCandidateProduct::regions() const noexcept { return impl_->ready ? std::span<const LiveAnalysisRegion>(impl_->views) : std::span<const LiveAnalysisRegion>{}; }
+std::size_t LiveCandidateProduct::capacity_bytes() const noexcept { return impl_->capacity; }
+void LiveAnalysisProduct::Reset(LiveFrameId frame) noexcept {
+ owned_.Reset(frame);
+ values_ = &owned_;
+ rendering_.reset();
+}
+void LiveAnalysisProduct::CopyFrom(const LiveAnalysisProduct& source) {
+ if (&source == this) throw std::invalid_argument("Live receiver requires independent storage");
+ owned_.CopyFrom(*source.values_);
+ values_ = &owned_;
+ rendering_ = source.rendering_;
+}
+void LiveAnalysisProduct::Bind(std::shared_ptr<const LiveAnalyzedInput> input) {
+ if (!input || !input->completion || !input->completion->candidates() || !input->completion->candidates()->ready())
+  throw std::invalid_argument("Live rendered analysis requires completed candidates");
+ values_ = input->completion->candidates().get();
+ rendering_ = std::move(input);
+}
+const std::shared_ptr<const LiveDetectionCompletion>& LiveAnalysisProduct::completion() const noexcept {
+ static const std::shared_ptr<const LiveDetectionCompletion> empty;
+ return rendering_ ? rendering_->completion : empty;
+}
+const std::shared_ptr<const LiveFrameDecisions>& LiveAnalysisProduct::decisions() const noexcept {
+ static const std::shared_ptr<const LiveFrameDecisions> empty;
+ return rendering_ ? rendering_->decisions : empty;
+}
 }  // namespace mmltk::backend::media::live

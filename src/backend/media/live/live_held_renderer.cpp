@@ -43,9 +43,9 @@ void LiveHeldRenderer::Release() noexcept {
 }
 gpu::BorrowedImageProductReadView LiveHeldRenderer::Render(const LiveAnalysisProduct& selected,LiveAnalysisProduct& result,
  std::shared_ptr<const LivePolicyRead> policy,LiveViewRequest request,LiveDisplaySettings display,std::stop_token stop) {
- const auto& original = selected.retained_input();
- if (!original || !original->origin || !original->origin->policies || !original->source || !original->raw || !original->decisions) throw std::invalid_argument("Selected Live source has no retained decision input");
- const auto& origin = original->origin;
+ const auto& original = selected.rendering_;
+ if (!original || !original->completion || !original->origin() || !original->origin()->policies || !original->source() || !original->completion->candidates() || !original->decisions) throw std::invalid_argument("Selected Live source has no retained decision input");
+ const auto& origin = original->origin();
  if (!retirement_.admission_open() || origin->release->status()!=cudaSuccess) throw std::invalid_argument("Selected Live producer is unavailable");
  if (resources_ && resources_->origin != origin) Release();
  if (!retirement_.admission_open()) throw gpu::CudaContextFailure(true);
@@ -58,12 +58,11 @@ gpu::BorrowedImageProductReadView LiveHeldRenderer::Render(const LiveAnalysisPro
   try {
    auto& input=*r.submitting;
    input.display=display;
-   r.evaluator.Evaluate(input,std::move(policy),original->decisions->policy->catalog,stop,request);
+   r.evaluator.Evaluate(input,std::move(policy),stop,request);
    if (stop.stop_requested()) throw std::invalid_argument("Held Live render cancelled");
    r.instances.Prepare(input);
-   result.CopyFrom(*input.raw);
-   result.BindAnalysis(r.submitting);
-   const auto& source=*input.source;
+   result.Bind(r.submitting);
+   const auto& source=*input.source();
    r.image.Publish(r.stream,source.width,source.height,[&](auto clean, auto semantic, auto stream) {
     gpu::ensure_cuda_ok(r.instances.Enqueue(input,clean.data,clean.descriptor.pitch_bytes,semantic.data,semantic.descriptor.pitch_bytes,reinterpret_cast<cudaStream_t>(stream)),"render held Live decisions");
     if (input.manual) gpu::ensure_cuda_ok(LiveInstanceDrawing::DrawManual(source,input.manual->view,semantic.data,semantic.descriptor.pitch_bytes,reinterpret_cast<cudaStream_t>(stream)),"render retained Live manual overlay");

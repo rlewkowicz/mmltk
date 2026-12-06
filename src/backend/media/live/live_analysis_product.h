@@ -12,6 +12,8 @@
 namespace mmltk::backend::media::live {
 struct LiveFrameDecisions;
 struct LiveAnalyzedInput;
+class LiveDetectionCompletion;
+namespace test_support { struct LiveAnalysisFixture; }
 // Completed host projection of one region. Spans are borrowed from the owning
 // product, retain canonical joint values, and contain only the initialized prefix.
 struct LiveMaskRead {
@@ -48,17 +50,16 @@ struct LiveAnalysisRegion final {
  std::span<const mmltk::backend::ml::runtime::AnalysisKeypoint> keypoints{};
  std::span<const std::int32_t> keypoint_counts{};
 };
-// Compact values use the compositor's pinned readback and the receiver's reusable
-// host copy. Both retain immutable mask allocations independently of the engine.
-class LiveAnalysisProduct final {
+// One compact projection of the initialized candidates, including deferred mask reads.
+class LiveCandidateProduct final {
 public:
  enum class Storage : std::uint8_t { Host, Pinned };
  using Allocate = std::shared_ptr<void> (*)(std::size_t, Storage);
  using DeviceCopy = cudaError_t (*)(void*, const void*, std::size_t, std::uintptr_t) noexcept;
- explicit LiveAnalysisProduct(Storage storage = Storage::Host, Allocate allocation = nullptr);
- ~LiveAnalysisProduct();
- LiveAnalysisProduct(const LiveAnalysisProduct&) = delete;
- LiveAnalysisProduct& operator=(const LiveAnalysisProduct&) = delete;
+ explicit LiveCandidateProduct(Storage storage = Storage::Host, Allocate allocation = nullptr);
+ ~LiveCandidateProduct();
+ LiveCandidateProduct(const LiveCandidateProduct&) = delete;
+ LiveCandidateProduct& operator=(const LiveCandidateProduct&) = delete;
  void Reset(LiveFrameId = {}) noexcept;
  void PrepareDevice(LiveFrameId, std::uint32_t width, std::uint32_t height, std::span<const mmltk::backend::ml::runtime::AnalysisAnnotationStorage>, LiveMaskStorage masks = {});
  [[nodiscard]] cudaError_t EnqueueDeviceCopy(std::uintptr_t stream, DeviceCopy = nullptr) noexcept;
@@ -66,10 +67,7 @@ public:
  void CompleteDeviceCopy();
  // Failure/Stop may discard a product after the same stream has settled.
  void SettleDeviceCopy() noexcept;
- void CopyFrom(const LiveAnalysisProduct&);
- void BindAnalysis(std::shared_ptr<const LiveAnalyzedInput>);
- [[nodiscard]] const std::shared_ptr<const LiveAnalyzedInput>& retained_input() const noexcept { return input_; }
- [[nodiscard]] const std::shared_ptr<const LiveFrameDecisions>& decisions() const noexcept { return decisions_; }
+ void CopyFrom(const LiveCandidateProduct&);
  [[nodiscard]] LiveFrameId frame() const noexcept;
  [[nodiscard]] bool ready() const noexcept;
  [[nodiscard]] bool analyzed() const noexcept;
@@ -77,9 +75,34 @@ public:
  [[nodiscard]] std::size_t capacity_bytes() const noexcept;
 
 private:
- std::shared_ptr<const LiveAnalyzedInput> input_;
- std::shared_ptr<const LiveFrameDecisions> decisions_;
  struct Impl;
  std::unique_ptr<Impl> impl_;
+};
+// A rendered read may borrow the analyzer's immutable candidates. A receiver
+// copies compact values into its own reusable storage before returning the lease.
+class LiveAnalysisProduct final {
+public:
+ using Storage = LiveCandidateProduct::Storage;
+ using Allocate = LiveCandidateProduct::Allocate;
+ explicit LiveAnalysisProduct(Storage storage = Storage::Host, Allocate allocation = nullptr) : owned_(storage, allocation) {}
+ LiveAnalysisProduct(const LiveAnalysisProduct&) = delete;
+ LiveAnalysisProduct& operator=(const LiveAnalysisProduct&) = delete;
+ void Reset(LiveFrameId = {}) noexcept;
+ void CopyFrom(const LiveAnalysisProduct&);
+ [[nodiscard]] const std::shared_ptr<const LiveDetectionCompletion>& completion() const noexcept;
+ [[nodiscard]] const std::shared_ptr<const LiveFrameDecisions>& decisions() const noexcept;
+ [[nodiscard]] LiveFrameId frame() const noexcept { return values_->frame(); }
+ [[nodiscard]] bool ready() const noexcept { return values_->ready(); }
+ [[nodiscard]] bool analyzed() const noexcept { return values_->analyzed(); }
+ [[nodiscard]] std::span<const LiveAnalysisRegion> regions() const noexcept { return values_->regions(); }
+ [[nodiscard]] std::size_t capacity_bytes() const noexcept { return values_->capacity_bytes(); }
+private:
+ void Bind(std::shared_ptr<const LiveAnalyzedInput>);
+ LiveCandidateProduct owned_;
+ const LiveCandidateProduct* values_ = &owned_;
+ std::shared_ptr<const LiveAnalyzedInput> rendering_;
+ friend class LiveCompositor;
+ friend class LiveHeldRenderer;
+ friend struct test_support::LiveAnalysisFixture;
 };
 }  // namespace mmltk::backend::media::live

@@ -164,10 +164,31 @@ LiveAlgorithm::Release LiveAlgorithm::ReleaseResources() noexcept {
  }
  return released;
 }
-LiveAnalysisRead::LiveAnalysisRead(
- VisualFrame frame, mmltk::frameworks::gpu::BorrowedImageProductReadView image, std::shared_ptr<const mmltk::backend::media::live::LiveAnalysisProduct> analysis,
- std::shared_ptr<const live::LiveFrameDecisions> selection, std::optional<LiveReadyModel> model) noexcept
-    : frame_(frame), analysis_(std::move(analysis)), selection_(std::move(selection)), model_(std::move(model)), image_(std::move(image)) {}
+struct LivePublishedSample final {
+ frameworks::gpu::SystemImageRuntime::CompletedOutput pixels;
+ LiveImageMetadata metadata;
+ std::shared_ptr<const live::LiveAnalysisProduct> analysis;
+ std::shared_ptr<const VisualDocument> document;
+ std::shared_ptr<const live::LiveFrameDecisions> selection;
+ std::optional<LiveReadyModel> model;
+ live::LiveDisplaySettings display;
+};
+LiveAnalysisRead::LiveAnalysisRead(std::shared_ptr<const LivePublishedSample> sample, frameworks::gpu::BorrowedImageProductReadView image) noexcept
+ : sample_(std::move(sample)), image_(std::move(image)) {}
+bool LiveAnalysisRead::valid() const noexcept { return image_.valid() && sample_ && sample_->analysis && sample_->analysis->ready(); }
+const VisualFrame& LiveAnalysisRead::frame() const noexcept {
+ static const VisualFrame empty{};
+ return sample_ ? sample_->metadata.frame : empty;
+}
+const std::optional<LiveReadyModel>& LiveAnalysisRead::model() const noexcept {
+ static const std::optional<LiveReadyModel> empty;
+ return sample_ ? sample_->model : empty;
+}
+const std::shared_ptr<const live::LiveFrameDecisions>& LiveAnalysisRead::selection() const noexcept {
+ static const std::shared_ptr<const live::LiveFrameDecisions> empty;
+ return sample_ ? sample_->selection : empty;
+}
+const live::LiveAnalysisProduct& LiveAnalysisRead::analysis() const { return *sample_->analysis; }
 class LiveSystem::Impl final {
  WorkspaceInput input_;
 
@@ -273,31 +294,42 @@ public:
    }
    if (stop.stop_requested()) return FinishCapture(runtime, *algorithm, FinishReason::Stop);
    bool migrated_frame = false;
-   if (selected_output_.valid() && !runtime.Completed().valid()) {
-    // Preserve the stopped image in the new pool so it can still be displayed
-    // or restored by the crop editor before the next processed frame arrives.
-    static_cast<void>(runtime.CopyFrom(selected_output_.Borrow()));
+   std::shared_ptr<const LivePublishedSample> previous_sample;
+   {
+    std::scoped_lock lock(mutex_);
+    previous_sample = committed_;
+   }
+   const auto previous = preview_ ? preview_->pixels : previous_sample ? previous_sample->pixels : frameworks::gpu::SystemImageRuntime::CompletedOutput{};
+   if (previous.valid() && !runtime.Completed().valid()) {
+    // Migrate the selected stopped surface before admitting another frame.
+    static_cast<void>(runtime.CopyFrom(previous.Borrow()));
     auto migrated = runtime.Completed();
-    auto metadata = preview_metadata_.value_or(committed_metadata_);
-    metadata.frame.revision = migrated.revision();
-    std::shared_ptr<VisualDocument> document;
-    if (!preview_metadata_ && committed_document_) {
-     document = std::make_shared<VisualDocument>(*committed_document_);
-     document->BindResource(contracts::WorkspaceResource::From("live://frame", metadata.frame.revision));
-     metadata.document = document->facts();
+    std::shared_ptr<LivePublishedSample> sample;
+    if (!preview_) {
+     sample = std::make_shared<LivePublishedSample>(*previous_sample);
+     sample->pixels = migrated;
+     sample->metadata.frame.revision = migrated.revision();
+     if (sample->document) {
+      auto document = std::make_shared<VisualDocument>(*sample->document);
+      document->BindResource(contracts::WorkspaceResource::From("live://frame", migrated.revision()));
+      sample->metadata.document = document->facts();
+      sample->document = std::move(document);
+     }
     }
     if (!ClaimStartup()) return FinishCapture(runtime, *algorithm, FinishReason::Stop);
     std::scoped_lock lock(mutex_);
-    selected_output_ = std::move(migrated);
-    state_.frame = metadata.frame;
-    state_.document = metadata.document;
-    if (preview_metadata_)
-     preview_metadata_ = std::move(metadata);
-    else {
-     committed_metadata_ = std::move(metadata);
-     committed_output_ = selected_output_;
-     committed_document_ = std::move(document);
+    if (sample) {
+     // An exact Hold may have reselected this surface while its pixels migrated.
+     sample->selection = committed_->selection;
+     committed_ = std::move(sample);
      if (held_) PinCommitted(false);
+     state_.frame = committed_->metadata.frame;
+     state_.document = committed_->metadata.document;
+    } else {
+     preview_->pixels = std::move(migrated);
+     preview_->metadata.frame.revision = preview_->pixels.revision();
+     state_.frame = preview_->metadata.frame;
+     state_.document = preview_->metadata.document;
     }
     AdvanceRevision();
     migrated_frame = true;
@@ -397,8 +429,7 @@ public:
    settled_.wait(lock, [this] { return !state_.running; });
   }
   worker_.StopAndWait();
-  retained_crop_ = {};
-  { std::lock_guard lock(mutex_); ReleaseHold(); committed_output_ = {}; selected_output_ = {}; }
+  { std::lock_guard lock(mutex_); ReleaseHold(); committed_.reset(); preview_.reset(); }
   worker_.FinishStoppedRetirement();
  }
  bool settings_changed_{};
@@ -416,8 +447,7 @@ public:
  }
  void Settle(std::exception_ptr failure = {}, bool retired = false) noexcept {
   if (retired) {
-   { std::lock_guard lock(mutex_); ReleaseHold(); committed_output_ = {}; selected_output_ = {}; }
-   retained_crop_ = {};
+   { std::lock_guard lock(mutex_); ReleaseHold(); committed_.reset(); preview_.reset(); }
    failure = frameworks::gpu::combine_image_failures(failure, worker_.FinishDeferredRetirement());
   }
   LiveSnapshot settled;
@@ -459,7 +489,7 @@ public:
   settings_changed_ = true;
   if (held_ && application_settings_) {
    const auto current=application_settings_->snapshot();
-   if (current.settings_state.workflows.live.display != desired_display_ || (held_->original && current.live_policy_version != sampled_settings_version_)) {
+   if (current.settings_state.workflows.live.display != desired_display_ || (held_->selection && current.live_policy_version != sampled_settings_version_)) {
     desired_display_=current.settings_state.workflows.live.display;
     sampled_settings_version_=current.live_policy_version;
     AdvanceRevision();
@@ -590,7 +620,7 @@ public:
    const auto version=installed_settings.live_policy_version;
    const auto edit=state_.policy_revision;
    if (held_ && applied_policy_ && (applied_policy_->edit_revision != edit || applied_policy_->settings_version != version ||
-       desired_display_ != display) && held_->attempted == state_.view.revision) RequestView();
+       desired_display_ != display) && held_attempt_ == state_.view.revision) RequestView();
    desired_display_=display;
    sampled_settings_version_=version;
    applied_display_=display;
@@ -660,16 +690,12 @@ private:
   else Publish(LiveChanged{std::move(observed)});
  }
  void RestoreCrop(mmltk::frameworks::gpu::SystemImageRuntime& runtime) {
-  if (!retained_crop_.valid()) return;
-  runtime.SelectOutput(retained_crop_);
-  {
-   std::scoped_lock lock(mutex_);
-   selected_output_ = retained_crop_;
-   state_.frame = committed_metadata_.frame;
-   state_.document = committed_metadata_.document;
-   preview_metadata_.reset();
-  }
-  retained_crop_ = {};
+  std::scoped_lock lock(mutex_);
+  if (!preview_ || !committed_) return;
+  runtime.SelectOutput(committed_->pixels);
+  state_.frame = committed_->metadata.frame;
+  state_.document = committed_->metadata.document;
+  preview_.reset();
  }
  enum class FinishReason { Stop, SourceEnded, MetadataRefusal };
  detail::VisualRuntimeOwner::Notification FinishCapture(mmltk::frameworks::gpu::SystemImageRuntime& runtime, LiveAlgorithm& algorithm, FinishReason reason) {
@@ -778,10 +804,6 @@ private:
     if (model_update) PublishModel(std::move(*model_update),error,device);
    };
   }
-  if (facts.mode != LiveCaptureMode::Processing && !retained_crop_.valid()) {
-   std::scoped_lock lock(mutex_);
-   if (!preview_metadata_ && committed_metadata_.frame.valid()) retained_crop_ = runtime.Completed();
-  }
   const auto performance_update = [&]() -> detail::VisualRuntimeOwner::Notification {
    if (!performance_changed) return {};
    LiveFrameCompleted event;
@@ -798,7 +820,7 @@ private:
   {
    std::lock_guard lock(mutex_);
    selection_epoch=selection_epoch_;
-   hidden=held_ && facts.mode != LiveCaptureMode::Editing && !state_.crop_pending && held_->attempted == state_.view.revision;
+   hidden=held_ && facts.mode != LiveCaptureMode::Editing && !state_.crop_pending && held_attempt_ == state_.view.revision;
    if (!held_ && facts.mode == LiveCaptureMode::Processing) refresh_following=following_refresh_;
   }
   if (hidden) return performance_update();
@@ -819,18 +841,18 @@ private:
    return performance_update();
   }
   LiveFrameId observed_screen_frame{};
-  std::shared_ptr<const live::LiveAnalysisProduct> selected;
+  std::shared_ptr<const LivePublishedSample> selected;
   std::shared_ptr<const LivePolicyRead> rendered_policy;
   live::LiveViewRequest request;
   std::optional<LiveOutputGeometry> output;
   {
    std::lock_guard lock(mutex_);
    if (selection_epoch != selection_epoch_) return {};
-   if (held_ && facts.mode != LiveCaptureMode::Editing && !state_.crop_pending && held_->attempted != state_.view.revision) {
-    selected=held_->analysis;
-    rendered_policy=applied_policy_ ? applied_policy_ : (held_->original ? held_->original->request : nullptr);
+   if (held_ && facts.mode != LiveCaptureMode::Editing && !state_.crop_pending && held_attempt_ != state_.view.revision) {
+    selected=held_;
+    rendered_policy=applied_policy_ ? applied_policy_ : (held_->selection ? held_->selection->request : nullptr);
     request=state_.view;
-    held_->attempted=request.revision;
+    held_attempt_=request.revision;
     output=LiveOutputGeometry{held_->metadata.frame.extent,held_->metadata.capture,held_->metadata.model_generation,desired_display_};
    }
   }
@@ -848,7 +870,7 @@ private:
   const auto refuse_capacity=[&](std::string_view reason) -> detail::VisualRuntimeOwner::Notification {
    if (!selected) algorithm->DiscardOutput();
    std::lock_guard lock(mutex_);
-   if (state_.cancellation_requested || (selected && (!held_ || state_.view != request || held_->analysis != selected))) return {};
+   if (state_.cancellation_requested || (selected && (!held_ || state_.view != request || held_ != selected))) return {};
    if (state_.view_failure==reason) return {};
    AdvanceRevision();
    state_.view_failure=reason.substr(0,kVisualFailureByteCapacity);
@@ -871,7 +893,7 @@ private:
   if (selected) {
    try {
     if (!rendered_policy) return refuse_capacity("Selected Live analysis has no policy");
-    auto pixels=algorithm->RenderHeld(*selected,*analysis,rendered_policy,request,output->display,run_stop);
+    auto pixels=algorithm->RenderHeld(*selected->analysis,*analysis,rendered_policy,request,output->display,run_stop);
     if (!pixels.valid()) return refuse_capacity("Held Live render unavailable");
     static_cast<void>(runtime.CopyFrom(candidate,std::move(pixels)));
     captured=true;
@@ -928,7 +950,10 @@ private:
    });
   }
   runtime.FinalizeWorkspace(candidate,{});
+  auto publication = output->capture.preview ? nullptr : std::make_shared<LivePublishedSample>();
   const auto latest_model = !selected && output->model_generation ? algorithm->ModelState() : LiveModelState{};
+  frameworks::gpu::SystemImageRuntime::CompletedOutput pixels;
+  std::string view_failure;
   bool selection_changed = false;
   {
    std::scoped_lock lock(mutex_);
@@ -941,18 +966,29 @@ private:
     if (!held_) { following_refresh_=true; static_cast<void>(worker_.NotifyContinuation()); }
     return {};
    }
-   if (selected && (!held || state_.capture.mode == LiveCaptureMode::Editing || held_->analysis != selected || state_.view != request ||
-       metadata->view != request || metadata->capture_frame != selected->frame() || !analysis->decisions() || analysis->decisions()->request != rendered_policy)) return {};
+   if (selected && (!held || state_.capture.mode == LiveCaptureMode::Editing || held_ != selected || state_.view != request ||
+       metadata->view != request || metadata->capture_frame != selected->analysis->frame() || analysis->completion() != selected->analysis->completion() || !analysis->decisions() || analysis->decisions()->request != rendered_policy)) return {};
    if (held && !output->capture.preview && !selected) return {};
    if (!selected && output->model_generation && (latest_model.phase != LiveModelPhase::Ready || latest_model.generation != output->model_generation)) return {};
    const auto commit=[&] {
+    if (state_.completed_frames == std::numeric_limits<std::uint64_t>::max()) throw std::overflow_error("Live completed-frame counter exhausted");
+    if (selected && request.preview.view != live::LiveAssistView::Off && !metadata->preview_applied) view_failure = metadata->assist_failure;
     // Readiness may advance after this continuation's initial observation. Install
     // the verified admission before recording or pinning its first analyzed image.
     if (!selected && output->model_generation && UpdateModel(latest_model)) {
      AdvanceRevision();
      model_update=state_;
     }
-    selected_output_=runtime.CommitFinalizedOutput(std::move(candidate));
+    if (publication) {
+     publication->selection = selected ? selected->selection : analysis->decisions();
+     if (selected) publication->model = selected->model;
+     else if (output->model_generation) publication->model = state_.admitted_model;
+     if (publication->model && publication->model->generation != output->model_generation) publication->model.reset();
+     publication->display = output->display;
+     publication->analysis = analysis;
+     publication->document = std::move(document);
+    }
+    pixels=runtime.CommitFinalizedOutput(std::move(candidate));
    };
    if (application_settings_) {
     const auto& decisions=analysis->decisions();
@@ -967,32 +1003,24 @@ private:
      return {};
     }
    } else commit();
-   state_.view_failure = selected && request.preview.view != live::LiveAssistView::Off && !metadata->preview_applied ? metadata->assist_failure : std::string{};
-   if (state_.completed_frames == std::numeric_limits<std::uint64_t>::max()) throw std::overflow_error("Live completed-frame counter exhausted");
-   ++state_.completed_frames;
-   AdvanceRevision(false);
+   state_.view_failure = std::move(view_failure);
    state_.frame = frame;
    state_.document = metadata->document;
    if (output->capture.preview)
-    preview_metadata_ = std::move(*metadata);
+    preview_.emplace(std::move(pixels),std::move(*metadata));
    else {
-    preview_metadata_.reset();
-    retained_crop_ = {};
-    committed_metadata_ = std::move(*metadata);
-    committed_document_ = std::move(document);
-    committed_analysis_ = std::move(analysis);
-    committed_output_ = selected_output_;
-    if (!selected) {
-     committed_original_=committed_analysis_->decisions();
-     committed_model_ = output->model_generation ? state_.admitted_model : std::nullopt;
-    }
-    committed_display_ = output->display;
-    if (held || (state_.hold == LiveHoldPhase::Next && committed_analysis_->analyzed())) {
+    preview_.reset();
+    publication->metadata = std::move(*metadata);
+    publication->pixels = std::move(pixels);
+    committed_ = std::move(publication);
+    if (held || (state_.hold == LiveHoldPhase::Next && committed_->analysis->analyzed())) {
      PinCommitted(!held);
      selection_changed = true;
-     AdvanceRevision();
     }
    }
+   ++state_.completed_frames;
+   AdvanceRevision(false);
+   if (selection_changed) AdvanceRevision();
   }
   if (observed_screen_frame.session)
    common::logging::observe("live", spdlog::level::trace, [&](auto& log) {
@@ -1034,39 +1062,27 @@ private:
   }
   return borrow_matching_visual_product(committed, worker_);
  }
- struct Held {
-  frameworks::gpu::SystemImageRuntime::CompletedOutput pixels;
-  LiveImageMetadata metadata;
-  std::shared_ptr<const live::LiveAnalysisProduct> analysis;
-  std::shared_ptr<const VisualDocument> document;
-  std::shared_ptr<const live::LiveFrameDecisions> original;
-  std::optional<LiveReadyModel> model;
-  std::uint64_t attempted{};
- };
  void PinCommitted(bool initial) {
-  auto original = initial ? committed_original_ : held_->original;
-  auto model = initial ? committed_model_ : held_->model;
-  if (model && model->generation != committed_metadata_.model_generation) model.reset();
-  held_.emplace(Held{committed_output_,committed_metadata_,committed_analysis_,committed_document_,std::move(original),std::move(model),committed_metadata_.view.revision});
+  held_ = committed_;
+  held_attempt_ = held_->metadata.view.revision;
   state_.hold = LiveHoldPhase::Held;
   state_.held_frame = held_->metadata.frame;
   if (initial) {
-   if (!application_settings_) desired_display_=committed_display_;
-   if (held_->original) {
-    const auto& catalog = held_->original->policy->catalog;
+   if (!application_settings_) desired_display_=held_->display;
+   if (held_->selection) {
+    const auto& catalog = held_->selection->policy->catalog;
     state_.held_catalog = state_.catalog.revision && catalog_ == catalog ? state_.catalog : CatalogFact(catalog);
    }
-   state_.view=committed_metadata_.view;
-   const bool reset_preview=state_.view.preview.view != live::LiveAssistView::Off;
-   state_.view.preview={};
-   if (reset_preview || (application_settings_ && held_->original && held_->original->request && (committed_display_ != desired_display_ ||
-       held_->original->request->settings_version != sampled_settings_version_ ||
-       held_->original->request->edit_revision != state_.policy_revision))) RequestView();
+   const bool reset_preview = held_->metadata.view.preview.view != live::LiveAssistView::Off;
+   state_.view = {.revision = held_->metadata.view.revision};
+   if (reset_preview || (application_settings_ && held_->selection && held_->selection->request && (held_->display != desired_display_ ||
+       held_->selection->request->settings_version != sampled_settings_version_ ||
+       held_->selection->request->edit_revision != state_.policy_revision))) RequestView();
    static_cast<void>(worker_.NotifyContinuation());
   }
  }
  void ReleaseHold() {
-  following_refresh_ |= held_.has_value();
+  following_refresh_ |= bool(held_);
   held_.reset();
   state_.hold = LiveHoldPhase::Following;
   state_.view = {};
@@ -1085,19 +1101,14 @@ private:
   state_.view_failure.clear();
   static_cast<void>(worker_.NotifyContinuation());
  }
- std::optional<Held> held_;
+ std::shared_ptr<const LivePublishedSample> committed_, held_;
+ std::uint64_t held_attempt_{};
  std::uint64_t view_sequence_{}, sampled_settings_version_{};
  std::shared_ptr<const LivePolicyRead> applied_policy_;
- live::LiveDisplaySettings desired_display_{}, committed_display_{}, applied_display_{};
+ live::LiveDisplaySettings desired_display_{}, applied_display_{};
  bool applied_enabled_{}, following_refresh_{};
- std::optional<LiveReadyModel> committed_model_;
- std::shared_ptr<const live::LiveFrameDecisions> committed_original_;
  std::uint64_t selection_epoch_{};
- frameworks::gpu::SystemImageRuntime::CompletedOutput committed_output_;
  std::vector<std::shared_ptr<mmltk::backend::media::live::LiveAnalysisProduct>> analysis_slots_;
- std::shared_ptr<const mmltk::backend::media::live::LiveAnalysisProduct> committed_analysis_;
- std::shared_ptr<const VisualDocument> committed_document_;
- LiveImageMetadata committed_metadata_;
  VisualDeviceSettings settings_;
  SettingsSystem* application_settings_ = nullptr;
  ModelSystem* model_ = nullptr;
@@ -1148,9 +1159,11 @@ private:
  std::uint64_t peer_{};
  std::optional<LiveCropCommand> edit_;
  std::stop_source edit_stop_{std::nostopstate};
- std::optional<LiveImageMetadata> preview_metadata_;
- // Keep the selected image immutable even when a configured pool has one slot.
- mmltk::frameworks::gpu::SystemImageRuntime::CompletedOutput selected_output_, retained_crop_;
+ struct CropPreview {
+  frameworks::gpu::SystemImageRuntime::CompletedOutput pixels;
+  LiveImageMetadata metadata;
+ };
+ std::optional<CropPreview> preview_;
  backend::media::capture::SourceRate rate_cap_{};
  LiveNativeConfiguration configuration_;
  int admitted_device_;
@@ -1295,7 +1308,7 @@ LiveCatalogPage LiveSystem::ReadCatalog(LiveCatalogCursor cursor) const {
   std::lock_guard lock(impl_->mutex_);
   if (impl_->state_.held_catalog && impl_->state_.held_catalog->revision == cursor.revision) {
    fact = *impl_->state_.held_catalog;
-   admitted = impl_->held_->original->policy->catalog.catalog;
+   admitted = impl_->held_->selection->policy->catalog.catalog;
   } else {
    fact = impl_->state_.catalog;
    admitted = impl_->catalog_.catalog;
@@ -1329,9 +1342,15 @@ LiveSnapshot LiveSystem::Hold(LiveHoldRequest request) {
  std::lock_guard lock(impl_->mutex_);
  if (impl_->shutting_down_ || !impl_->state_.running || impl_->state_.cancellation_requested) throw contracts::UnavailableError("Live capture must be active to hold a sample");
  if (request.frame) {
-  if (!request.frame->valid() || impl_->state_.frame != *request.frame || impl_->committed_metadata_.frame != *request.frame ||
-      !impl_->committed_output_.valid() || !impl_->committed_analysis_ || !impl_->committed_analysis_->analyzed())
+  if (!request.frame->valid() || impl_->state_.frame != *request.frame || !impl_->committed_ || impl_->committed_->metadata.frame != *request.frame ||
+      !impl_->committed_->pixels.valid() || !impl_->committed_->analysis->analyzed())
    throw contracts::BusyError("The drawn Live analysis has expired");
+  const auto& displayed = impl_->committed_->analysis->decisions();
+  if (impl_->committed_->selection != displayed) {
+   auto sample = std::make_shared<LivePublishedSample>(*impl_->committed_);
+   sample->selection = displayed;
+   impl_->committed_ = std::move(sample);
+  }
   impl_->ReleaseHold();
   impl_->PinCommitted(true);
  } else {
@@ -1460,56 +1479,42 @@ LiveSnapshot LiveSystem::snapshot() const { return impl_->snapshot(); }
 // CLEANUP-IGNORE: Live forwards its sealed source API to its own owner and the existing shared renderer.
 std::optional<LiveImageMetadata> LiveSystem::ImageSnapshot(const VisualFrame& frame) const {
  if (!frame.valid()) return {};
- std::scoped_lock lock(impl_->mutex_);
- if (impl_->held_ && impl_->held_->metadata.frame == frame && impl_->held_->pixels.valid()) return impl_->held_->metadata;
- if (impl_->state_.frame != frame || !impl_->selected_output_.valid()) return {};
- if (impl_->preview_metadata_ && impl_->preview_metadata_->frame == frame) return impl_->preview_metadata_;
- if (impl_->committed_metadata_.frame == frame && impl_->committed_output_.valid()) return impl_->committed_metadata_;
+ std::shared_ptr<const LivePublishedSample> sample;
+ {
+  std::scoped_lock lock(impl_->mutex_);
+  if (impl_->held_ && impl_->held_->metadata.frame == frame) sample = impl_->held_;
+  else {
+   if (impl_->state_.frame != frame) return {};
+   if (impl_->preview_ && impl_->preview_->metadata.frame == frame && impl_->preview_->pixels.valid()) return impl_->preview_->metadata;
+   sample = impl_->committed_;
+  }
+ }
+ if (sample && sample->metadata.frame == frame && sample->pixels.valid()) return sample->metadata;
  return {};
 }
 VisualDocumentRead LiveSystem::BorrowDocument(const VisualFrame& frame) const {
  auto read = ReadAnalysis(frame);
  if (!read.valid()) return {};
- std::shared_ptr<const VisualDocument> document;
- std::optional<mmltk::frameworks::serialization::wire::Value> value;
- {
-  std::scoped_lock lock(impl_->mutex_);
-  const bool held = impl_->held_ && impl_->held_->metadata.frame == frame;
-  if (!held && impl_->committed_metadata_.frame != frame) return {};
-  document = held ? impl_->held_->document : impl_->committed_document_;
-  auto encoded = mmltk::frameworks::serialization::reflected_transport_value(held ? impl_->held_->metadata : impl_->committed_metadata_);
-  if (!encoded) throw contracts::InvalidIntentError("Live image meaning cannot be encoded");
-  value.emplace(std::move(*encoded));
- }
- if (!value || !document) throw contracts::InvalidIntentError("Live image meaning cannot be encoded");
- return {std::move(read.image_), std::move(document), std::make_shared<const mmltk::frameworks::serialization::wire::Value>(std::move(*value))};
+ auto encoded = frameworks::serialization::reflected_transport_value(read.sample_->metadata);
+ if (!encoded || !read.sample_->document) throw contracts::InvalidIntentError("Live image meaning cannot be encoded");
+ return {std::move(read.image_),read.sample_->document,std::make_shared<const frameworks::serialization::wire::Value>(std::move(*encoded))};
 }
 mmltk::frameworks::gpu::BorrowedImageProductReadView LiveSystem::BorrowFrame() const { return impl_->BorrowFrame(); }
 LiveAnalysisRead LiveSystem::ReadAnalysis(const VisualFrame& frame) const {
  if (!frame.valid()) return {};
- std::shared_ptr<const live::LiveAnalysisProduct> analysis;
- std::shared_ptr<const live::LiveFrameDecisions> selection;
- std::optional<LiveReadyModel> model;
- frameworks::gpu::SystemImageRuntime::CompletedOutput pixels;
+ std::shared_ptr<const LivePublishedSample> sample;
  {
   std::scoped_lock lock(impl_->mutex_);
-  if (impl_->held_ && impl_->held_->metadata.frame == frame) {
-   pixels = impl_->held_->pixels;
-   analysis = impl_->held_->analysis;
-   selection = impl_->held_->original;
-   model = impl_->held_->model;
-  } else {
-   if (impl_->state_.frame != frame || impl_->committed_metadata_.frame != frame || !impl_->committed_analysis_ ||
-       (impl_->state_.running && impl_->state_.capture.mode == LiveCaptureMode::Editing)) return {};
-   analysis = impl_->committed_analysis_;
-   selection = impl_->committed_original_;
-   model = impl_->committed_model_;
-   pixels = impl_->committed_output_;
+  if (impl_->held_ && impl_->held_->metadata.frame == frame) sample = impl_->held_;
+  else {
+   if (impl_->state_.frame != frame || (impl_->state_.running && impl_->state_.capture.mode == LiveCaptureMode::Editing)) return {};
+   sample = impl_->committed_;
   }
  }
- auto image = borrow_matching_visual_product(frame,pixels.Borrow());
+ if (!sample || sample->metadata.frame != frame || !sample->analysis) return {};
+ auto image = borrow_matching_visual_product(frame,sample->pixels.Borrow());
  if (!image.valid()) return {};
- return {frame, std::move(image), std::move(analysis), std::move(selection), std::move(model)};
+ return {std::move(sample),std::move(image)};
 }
 mmltk::frameworks::gpu::BorrowedImageWorkspace LiveSystem::BorrowWorkspace() const { return impl_->worker_.BorrowWorkspace(); }
 mmltk::frameworks::gpu::ImageWorkspaceObservation LiveSystem::ObserveWorkspace() const { return impl_->worker_.ObserveWorkspace(); }

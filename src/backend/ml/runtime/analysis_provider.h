@@ -7,6 +7,7 @@
 #include <span>
 #include <stop_token>
 #include <utility>
+#include "src/backend/ml/runtime/analysis_catalog.h"
 #include "src/backend/ml/runtime/analysis_storage.h"
 #include "src/backend/ml/runtime/analysis_terminal.h"
 #include "src/backend/ml/runtime/backend_factory.h"

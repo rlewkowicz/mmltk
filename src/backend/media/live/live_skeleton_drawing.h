@@ -4,6 +4,8 @@
 #include "src/backend/imaging/raster/skeleton_projection.h"
 #include "src/frameworks/gpu/cuda/cuda_high_water_allocation.h"
 #include "src/frameworks/gpu/image/image_types.h"
+#include "src/frameworks/gpu/memory/pinned_host_buffer.h"
+#include <memory>
 #include <vector>
 namespace mmltk::backend::media::live {
 class LiveSkeletonDrawing final {

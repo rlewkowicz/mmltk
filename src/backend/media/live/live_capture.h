@@ -1,6 +1,6 @@
 #pragma once
 #include "live_display_settings.h"
-#include "src/backend/ml/runtime/analysis_storage.h"
+#include "src/backend/ml/runtime/analysis_catalog.h"
 #include "live_capture_geometry.h"
 #include "src/backend/media/capture/source_rate.h"
 #include "src/backend/imaging/visual_geometry.h"

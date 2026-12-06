@@ -339,7 +339,7 @@ TEST_CASE("Live semantic capacity is reusable and failed growth preserves receiv
  SECTION("metadata copies use the known prefix or the pending capacity, independently of masks") {
   LiveAnalysisFixture source;
   *source.count = 1;
-  LiveAnalysisProduct product;
+  LiveCandidateProduct product;
   for (const bool pending : {false, true}) {
    auto annotation = source.Annotation(pending);
    AnalysisAllocationProbe::copied_bytes = 0;
@@ -368,6 +368,10 @@ TEST_CASE("Live semantic capacity is reusable and failed growth preserves receiv
  CHECK(receiver.ready());
  CHECK(receiver.regions()[0].count == 0);
  CHECK(receiver.capacity_bytes() == capacity);
+ const std::weak_ptr<const void> refused_masks = compositor.regions().front().masks.storage.custody;
+ compositor.Reset();
+ CHECK(refused_masks.expired());
+ source.Deliver(compositor, {3, 2}, false);
  receiver.CopyFrom(compositor);
  const auto allocations = AnalysisAllocationProbe::allocations;
  receiver.CopyFrom(compositor);
@@ -376,7 +380,7 @@ TEST_CASE("Live semantic capacity is reusable and failed growth preserves receiv
 }
 TEST_CASE("Live semantic admission rejects invalid extents and never publishes invalid completed counts") {
  LiveAnalysisFixture source;
- LiveAnalysisProduct product;
+ LiveCandidateProduct product;
  auto annotation = source.Annotation();
  SECTION("region outside source") { annotation.source_region.x = 4; }
  SECTION("rank") { annotation.keypoints.shape.rank = 2; }
@@ -423,7 +427,7 @@ TEST_CASE("Live retains raw detection products without inventing joint or catalo
  annotation.keypoints = annotation.keypoint_counts = {};
  annotation.masks_available = false;
  source.classes = {91, 365};
- LiveAnalysisProduct product;
+ LiveCandidateProduct product;
  product.PrepareDevice({1, 1}, 4, 4, std::span{&annotation, 1});
  REQUIRE(product.EnqueueDeviceCopy(1, &LiveAnalysisFixture::Copy) == cudaSuccess);
  product.CompleteDeviceCopy();
@@ -446,7 +450,7 @@ struct AnalysisCopyFailure final {
 TEST_CASE("Live partial semantic submission remains unpublished until its owner settles and resets") {
  LiveAnalysisFixture source;
  auto annotation = source.Annotation();
- LiveAnalysisProduct product;
+ LiveCandidateProduct product;
  product.PrepareDevice({1, 1}, 4, 4, std::span{&annotation, 1}, LiveAnalysisFixture::HostMasks(source.count));
  CHECK_THROWS_AS(product.CompleteDeviceCopy(), std::logic_error);
  AnalysisCopyFailure::copies = 0;
@@ -488,7 +492,7 @@ struct CameraDataPlaneFixture final {
  StartupOwner owner;
  LiveDataPlaneConfig config;
  LiveMediaDataPlane plane;
- explicit CameraDataPlaneFixture(const char* name, std::uint64_t frame_limit = 0, std::function<void(const LiveAnalyzedInput&)> observe = {})
+ explicit CameraDataPlaneFixture(const char* name, std::uint64_t frame_limit = 0, LiveDetectionCallback observe = {})
      : directory(name), camera(directory.path() / "capture.fifo", frame_limit), config(owner.Configuration(&camera)),
        plane([&] { config.detection_completed=std::move(observe); return config; }()) {}
 };
@@ -1041,9 +1045,12 @@ TEST_CASE("Live decides against full proposals, class meaning and signed evidenc
 TEST_CASE("Capture advances through provider preparation, slow submission, and replacement", "[live][cuda][planes]") {
  if (!testsupport::checked_cuda_device_count()) SKIP("CUDA unavailable");
  std::atomic_uint observed{}, assisted{};
- CameraDataPlaneFixture fixture("live-async-provider",0,[&](const LiveAnalyzedInput& frame) {
+ std::atomic<std::shared_ptr<const LiveDetectionCompletion>> completed;
+ CameraDataPlaneFixture fixture("live-async-provider",0,[&](auto frame) {
   ++observed;
-  if (frame.decisions && frame.decisions->assist_failure.empty() && !frame.decisions->candidates.empty() && frame.decisions->candidates[0].evidence > 0) ++assisted;
+  const auto& initial = frame->initial();
+  if (initial && initial->assist_failure.empty() && !initial->candidates.empty() && initial->candidates[0].evidence > 0) ++assisted;
+  completed.store(std::move(frame));
  });
  auto& plane = fixture.plane;
  testsupport::TestNotification changed;
@@ -1112,8 +1119,16 @@ TEST_CASE("Capture advances through provider preparation, slow submission, and r
  REQUIRE(third.WaitEntered(std::chrono::seconds(10)));
  auto analyzed = await_output([&](auto& revision, const auto& analysis) { return revision.frame.sequence == next.load() && analysis.analyzed() && analysis.frame() == revision.frame; });
  REQUIRE(analyzed.view().analysis->regions().front().count == 1);
+ const auto automatic=completed.load();
+ REQUIRE(automatic==analyzed.view().analysis->completion());
+ REQUIRE(automatic->frame()==analyzed.frame_revision().frame);
+ CHECK(automatic->catalog()==plane.model_state().catalog);
+ CHECK(automatic->generation()==analyzed.view().model_generation);
+ CHECK(automatic->capture()==analyzed.view().capture);
+ REQUIRE(automatic->candidates()->regions().front().boxes_xyxy.data()==analyzed.view().analysis->regions().front().boxes_xyxy.data());
  LiveAnalysisProduct retained;
  retained.CopyFrom(*analyzed.view().analysis);
+ CHECK(automatic->candidates()->regions().front().boxes_xyxy.data()!=retained.regions().front().boxes_xyxy.data());
  const auto original = analyzed.frame_revision();
  const auto generation = analyzed.view().model_generation;
  REQUIRE(generation != 0);
@@ -1146,6 +1161,10 @@ TEST_CASE("Capture advances through provider preparation, slow submission, and r
  CHECK(decisions.candidates.front().adjusted == .9F);
  CHECK(plane.model_state().performance.total_samples == metrics.total_samples);
  CHECK(observed==2);
+ LiveAnalysisProduct at_hold;
+ at_hold.CopyFrom(*recomposed.view().analysis);
+ REQUIRE(at_hold.completion()==automatic);
+ CHECK(at_hold.decisions()!=automatic->initial());
  const auto prior_revision=recomposed.frame_revision().revision;
  std::move(recomposed).Complete();
  plane.refresh_output();
@@ -1180,10 +1199,25 @@ TEST_CASE("Capture advances through provider preparation, slow submission, and r
  REQUIRE(region.masks.Read(0, scratch).contains(8, 8, 32, 32));
  LiveHeldRenderer renderer;
  LiveAnalysisProduct held_read;
- auto selected=renderer.Render(retained,held_read,assisting,{1,{LiveAssistView::Combined}}, {}, {});
+ auto selected=renderer.Render(at_hold,held_read,assisting,{1,{LiveAssistView::Combined}}, {}, {});
  REQUIRE(selected.valid());
  CHECK(selected.plane(0).plane().descriptor.width==32);
  CHECK(selected.plane(1).plane().descriptor.height==32);
+ REQUIRE(held_read.completion()==automatic);
+ CHECK(held_read.decisions()!=at_hold.decisions());
+ CHECK(held_read.regions().front().confidences.data()==automatic->candidates()->regions().front().confidences.data());
+ CHECK(held_read.decisions()->candidates.front().region==automatic->initial()->candidates.front().region);
+ CHECK(held_read.decisions()->candidates.front().candidate==at_hold.decisions()->candidates.front().candidate);
+ auto bgr=automatic->image();
+ const auto clean=selected.plane(0).plane();
+ std::array<std::uint8_t,3> original_pixel{};
+ std::array<std::uint8_t,4> displayed_pixel{};
+ REQUIRE(bgr.custody);
+ CHECK(bgr.device==selected.plane(0).device());
+ REQUIRE(cudaEventSynchronize(reinterpret_cast<cudaEvent_t>(bgr.ready_event))==cudaSuccess);
+ REQUIRE(cudaMemcpy(original_pixel.data(),bgr.pixels,3,cudaMemcpyDeviceToHost)==cudaSuccess);
+ REQUIRE(cudaMemcpy(displayed_pixel.data(),reinterpret_cast<const void*>(clean.data),4,cudaMemcpyDeviceToHost)==cudaSuccess);
+ CHECK(displayed_pixel==std::array<std::uint8_t,4>{original_pixel[2],original_pixel[1],original_pixel[0],255});
  CHECK(held_read.decisions()->view.revision==1);
  CHECK(held_read.decisions()->candidates.front().evidence>0);
  CHECK(held_read.decisions()->policy->catalog==retained.decisions()->policy->catalog);
@@ -1193,15 +1227,16 @@ TEST_CASE("Model warm-up follows the installed provider across stationary input,
  if (!testsupport::checked_cuda_device_count()) SKIP("CUDA unavailable");
  StartupOwner commands;
  auto config = commands.AnalyzerConfiguration();
+ config.analysis_slots = config.composite_slots = 1;
  std::atomic<cudaError_t> physical{cudaSuccess};
  const gpu::CudaDeviceOwner device{0, &physical, [](void* p, cudaError_t error) noexcept { gpu::record_first_cuda_failure(*static_cast<std::atomic<cudaError_t>*>(p), error); }};
  auto release = std::make_shared<LiveCudaReleaseStatus>(device);
  testsupport::TestNotification changed;
- std::array<std::atomic_uint, 6> observations{};
- std::atomic_bool initial_refusal{};
- config.detection_completed = [&](const LiveAnalyzedInput& result) {
-  if (result.source->frame.sequence==1) initial_refusal=!result.decisions && !result.decision_failure.empty();
-  ++observations.at(result.source->frame.sequence);
+ std::array<std::atomic_uint, 9> observations{};
+ std::array<std::atomic_bool, 9> refused{};
+ config.detection_completed = [&](auto result) {
+  refused.at(result->frame().sequence)=!result->initial() && !result->candidates() && !result->refusal().empty() && bool(result->image().custody);
+  ++observations.at(result->frame().sequence);
   testsupport::TestNotification::Notify(&changed);
  };
  LivePerformanceTracker metrics;
@@ -1219,21 +1254,21 @@ TEST_CASE("Model warm-up follows the installed provider across stationary input,
  const auto wait_result = [&](std::uint64_t sequence) {
   REQUIRE(changed.Wait([&] {
    auto result = analyzer.latest_completed();
-   return result.source && result.source->frame.sequence == sequence;
+   return result.source() && result.source()->frame.sequence == sequence;
   }, std::chrono::seconds(10)));
  };
  unsigned installations{};
  analyzer.replace([&](auto executor, std::stop_token) {
   ++installations;
   return std::make_shared<PlaneTestProvider>(executor.native_handle, false, nullptr, false, [&](LiveFrameId id) {
-   if (id.sequence == 1) refuse_allocation=RefuseAllocation::PortableHost;
-   if (id.sequence == 3) working.receipt().ArriveAndWait();
-   if (id.sequence == 4) newer.receipt().ArriveAndWait();
+   if (id.sequence == 1 || id.sequence == 3) refuse_allocation=RefuseAllocation::PortableHost;
+   if (id.sequence == 6) working.receipt().ArriveAndWait();
+   if (id.sequence == 7) newer.receipt().ArriveAndWait();
   });
  }, release);
  analyzer.offer(single_pixel_input(stream,1));
- REQUIRE(changed.Wait([&]{return initial_refusal.load();},std::chrono::seconds(10)));
- CHECK(observations[1]==1);
+ REQUIRE(changed.Wait([&]{return observations[1].load()==1;},std::chrono::seconds(10)));
+ CHECK(refused[1]);
  CHECK(metrics.snapshot().inference_samples==1);
  CHECK(metrics.snapshot().total_samples==0);
  analyzer.offer(single_pixel_input(stream, 2));
@@ -1251,35 +1286,82 @@ TEST_CASE("Model warm-up follows the installed provider across stationary input,
  CHECK(analyzer.latest_completed().decisions->policy==initial);
  CHECK(metrics.snapshot()==healthy);
  CHECK(observations[2]==1);
+ {
+  auto first = analyzer.latest_completed().completion;
+  REQUIRE(first && first->initial());
+  const std::weak_ptr<const LiveDetectionCompletion> first_completion = first;
+  const std::weak_ptr<const LiveCandidateProduct> previous = first->candidates();
+  auto locked = previous.lock();
+  REQUIRE(locked);
+  CHECK(locked == first->candidates());
+  const auto* slot = locked.get();
+  analyzer.offer(single_pixel_input(stream,3));
+  REQUIRE(changed.Wait([&]{return observations[3].load()==1;},std::chrono::seconds(10)));
+  REQUIRE(refused[3]);
+  CHECK(analyzer.latest_completed().completion==first);
+  analyzer.offer(single_pixel_input(stream,4));
+  wait_result(4);
+  const auto recovered = analyzer.latest_completed().completion;
+  REQUIRE(recovered && recovered->initial());
+  CHECK(recovered->candidates()!=locked);
+  CHECK(recovered->initial()->candidates.size()==1);
+  first.reset();
+  CHECK(first_completion.expired());
+  CHECK(previous.lock()==locked);
+  CHECK(locked->frame()==LiveFrameId{1,2});
+  std::unique_ptr<gpu::PinnedHostBuffer> scratch;
+  CHECK(locked->regions().front().masks.Read(0,scratch).contains(0,0,1,1));
+  CHECK(observations[2]==1);
+  CHECK(observations[3]==1);
+  CHECK(observations[4]==1);
+  CHECK(metrics.snapshot().inference_samples==healthy.inference_samples+2);
+  CHECK(metrics.snapshot().total_samples==healthy.total_samples+1);
+  auto next = single_pixel_input(stream,5);
+  const auto dropped = metrics.snapshot().model_dropped;
+  analyzer.offer(next);
+  REQUIRE(changed.Wait([&]{return metrics.snapshot().model_dropped==dropped+1;},std::chrono::seconds(10)));
+  CHECK(analyzer.latest_completed().completion==recovered);
+  CHECK(observations[5]==0);
+  locked.reset();
+  REQUIRE(previous.expired());
+  analyzer.offer(std::move(next));
+  wait_result(5);
+  const auto reused = analyzer.latest_completed().completion;
+  REQUIRE(reused && reused->candidates());
+  CHECK(reused->candidates().get()==slot);
+  CHECK(reused->candidates()->frame()==LiveFrameId{1,5});
+  CHECK_FALSE(previous.lock());
+  CHECK(observations[5]==1);
+ }
  analyzer.configure(false, {});
  analyzer.reset_input();
  analyzer.configure(true, {});
- analyzer.offer(single_pixel_input(stream, 3));
+ analyzer.offer(single_pixel_input(stream, 6));
  REQUIRE(working.WaitEntered(std::chrono::seconds(10)));
- analyzer.offer(single_pixel_input(stream, 4));
+ analyzer.offer(single_pixel_input(stream, 7));
  working.Release();
  REQUIRE(newer.WaitEntered(std::chrono::seconds(10)));
- wait_result(3);
+ wait_result(6);
  analyzer.replace([&](auto executor, std::stop_token) {
   ++installations;
   return std::make_shared<PlaneTestProvider>(executor.native_handle, false, nullptr, false, [&](LiveFrameId id) {
-   if (id.sequence == 4) replacing.receipt().ArriveAndWait();
-   if (id.sequence == 5) warmed.receipt().ArriveAndWait();
+   if (id.sequence == 7) replacing.receipt().ArriveAndWait();
+   if (id.sequence == 8) warmed.receipt().ArriveAndWait();
   });
  }, release);
  newer.Release();
  REQUIRE(replacing.WaitEntered(std::chrono::seconds(10)));
- analyzer.offer(single_pixel_input(stream, 5));
+ analyzer.offer(single_pixel_input(stream, 8));
  replacing.Release();
  REQUIRE(warmed.WaitEntered(std::chrono::seconds(10)));
- CHECK_FALSE(analyzer.latest_completed().source);
+ CHECK_FALSE(analyzer.latest_completed().source());
  warmed.Release();
- wait_result(5);
+ wait_result(8);
  CHECK(installations == 2U);
  CHECK(observations[2] == 1);
- CHECK(observations[3] == 1);
- CHECK(observations[4] >= 1);  // The newly installed provider's cold result was display-skipped.
- CHECK(observations[5] == 1);
+ CHECK(observations[6] == 1);
+ CHECK(observations[7] >= 1);  // The newly installed provider's cold result was display-skipped.
+ CHECK(observations[8] == 1);
 }
 TEST_CASE("Queued model replacement cannot acquire another stream after physical retirement fails", "[live][cuda][planes]") {
  if (!testsupport::checked_cuda_device_count()) SKIP("CUDA unavailable");
@@ -1394,6 +1476,7 @@ TEST_CASE("A completed invalid survivor count rejects only the input's current g
 }
 TEST_CASE("Bad completed model classes fall back to raw and replacement analyzes the same capture", "[live][cuda][planes]") {
  if (!testsupport::checked_cuda_device_count()) SKIP("CUDA unavailable");
+ const auto mismatch = GENERATE(0,1,2);
  testsupport::ScopedTempDir directory("live-bad-model-class");
  test_support::LiveCaptureFixture camera(directory.path() / "capture.fifo", 1);
  testsupport::TestGate first_frame("first processing camera frame");
@@ -1412,8 +1495,11 @@ TEST_CASE("Bad completed model classes fall back to raw and replacement analyzes
  testsupport::TestNotification changed;
  plane.set_revision_listener({&changed, &testsupport::TestNotification::Notify});
  REQUIRE(plane
-   .start([](auto stream, std::stop_token) {
-  return std::make_shared<PlaneTestProvider>(stream.native_handle, false, nullptr, false, std::function<void(LiveFrameId)>{}, std::function<void(const ml::runtime::AnalysisAnnotationStorage&)>{}, 1);
+   .start([mismatch](auto stream, std::stop_token) {
+  return std::make_shared<PlaneTestProvider>(stream.native_handle, false, nullptr, false, std::function<void(LiveFrameId)>{}, [mismatch](auto& output) {
+   if (mismatch==1) output.class_domain=data::catalog::ClassReferenceDomain::RawOutputSlot;
+   if (mismatch==2) output.class_catalog=std::make_shared<const data::catalog::ClassCatalog>(std::vector<std::string>{"different"});
+  }, mismatch ? 0 : 1);
  }).running());
  testsupport::ScopedTestCleanup stop([&] {
   first_frame.Release();
@@ -1421,8 +1507,9 @@ TEST_CASE("Bad completed model classes fall back to raw and replacement analyzes
  });
  REQUIRE(plane.edit(CancelLiveCrop{}));
  first_frame.Release();
- REQUIRE(changed.Wait([&] { return plane.model_state().phase == LiveModelPhase::Failed; }, std::chrono::seconds(10)));
- CHECK(plane.model_state().error == "Live completed class reference exceeds its catalog");
+ const auto expected = mismatch ? "Live candidate class meaning differs from the admitted model" : "Live completed class reference exceeds its catalog";
+ REQUIRE(changed.Wait([&] { return plane.model_state().error == expected; }, std::chrono::seconds(10)));
+ CHECK(plane.model_state().phase == (mismatch ? LiveModelPhase::Ready : LiveModelPhase::Failed));
  CHECK(plane.first_failure().ok());
  LiveCompositeOutputLease raw;
  REQUIRE(changed.Wait([&] {
@@ -1484,16 +1571,28 @@ TEST_CASE("Unproved camera upload retains its USERPTR and accepts a detached cal
 }
 TEST_CASE("Warmed Live inference reuses bounded task-sized device results", "[live][cuda][planes]") {
  if (!testsupport::checked_cuda_device_count()) SKIP("CUDA unavailable");
- CameraDataPlaneFixture fixture("live-warmed-analysis");
- auto& plane = fixture.plane;
+ const bool compact_only = GENERATE(false,true);
  std::mutex mutex;
  std::condition_variable changed;
  std::set<std::uintptr_t> storage;
+ std::vector<std::shared_ptr<const LiveCandidateProduct>> readers;
+ std::shared_ptr<const LiveDetectionCompletion> refused, recovered;
+ bool retaining = compact_only;
+ CameraDataPlaneFixture fixture("live-warmed-analysis",0,[&](auto result) {
+  if (!compact_only) return;
+  std::lock_guard lock(mutex);
+  if (retaining) {
+   if (result->candidates()) readers.push_back(result->candidates());
+   else refused = std::move(result);
+  } else if (!recovered && result->initial()) recovered = std::move(result);
+  changed.notify_all();
+ });
+ auto& plane = fixture.plane;
  unsigned calls = 0;
  bool task_sized = true;
  REQUIRE(plane
    .start([&](auto stream, std::stop_token) {
-  return std::make_shared<PlaneTestProvider>(stream.native_handle, false, nullptr, false, std::function<void(LiveFrameId)>{}, [&](const auto& output) {
+  return std::make_shared<PlaneTestProvider>(stream.native_handle, compact_only, nullptr, false, std::function<void(LiveFrameId)>{}, [&](const auto& output) {
    std::lock_guard lock(mutex);
    storage.insert(output.masks.address);
    task_sized &= output.value_capacity == 1 && output.keypoints.capacity_bytes == 0 && output.masks.capacity_bytes == 32U * 32U;
@@ -1508,6 +1607,21 @@ TEST_CASE("Warmed Live inference reuses bounded task-sized device results", "[li
  CHECK(task_sized);
  CHECK(storage.size() <= fixture.config.analysis_slots + fixture.config.composite_slots);
  CHECK(storage.size() < calls);
+ if (compact_only) {
+  REQUIRE(changed.wait_for(lock,std::chrono::seconds(10),[&]{ return bool(refused); }));
+  CHECK_FALSE(refused->initial());
+  CHECK(refused->refusal()=="Live compact candidate storage is occupied");
+  REQUIRE(readers.size()==fixture.config.analysis_slots+fixture.config.composite_slots);
+  const auto original=readers.front();
+  CHECK(original->analyzed());
+  CHECK(original->regions().front().count==0);
+  retaining=false;
+  readers.clear();
+  REQUIRE(changed.wait_for(lock,std::chrono::seconds(10),[&]{ return bool(recovered); }));
+  CHECK(recovered->initial()->candidates.empty());
+  CHECK(recovered->frame()!=original->frame());
+  CHECK(recovered->refusal().empty());
+ }
 }
 TEST_CASE("Stop cancels an in-progress provider installation and settles its worker", "[live][cuda][startup]") {
  if (!testsupport::checked_cuda_device_count()) SKIP("CUDA unavailable");
