@@ -1,5 +1,7 @@
 #include "src/backend/imaging/raster/image_assist.h"
 #include "src/frameworks/gpu/cuda/cuda_context_scope.h"
+#include "src/frameworks/gpu/cuda/cuda_launch.cuh"
+#include "src/frameworks/gpu/image/image_buffer.h"
 #include "src/frameworks/gpu/tests/device_execution_fixture.h"
 #include "src/test_support/async_test_utils.hpp"
 #include "src/test_support/cuda_test_utils.hpp"
@@ -63,7 +65,13 @@ struct Fixture {
   source = {input->pixels, pitch, input->bytes.size(), {width, height}, crop.value_or(img::VisualRegion{0, 0, width, height}), format, 0, reinterpret_cast<std::uintptr_t>(input->ready), raster::AssistLease::Allocation(input)};
   frame = workspace.Bind(source);
  }
- Output evaluate(std::span<const raster::AssistLayer> layers, raster::AssistPreview preview, std::span<const raster::AssistInstance> candidates = {}, std::shared_ptr<const void> masks = {}) {
+ bool eligible(std::span<const raster::AssistLayer> layers, std::size_t layer, unsigned x, unsigned y) {
+  raster::AssistSeedQuery click{layer, x, y};
+  REQUIRE(workspace.Evaluate(frame, layers, {}, {}, {}, {.seed = &click}));
+  return click.eligible;
+ }
+ Output evaluate(std::span<const raster::AssistLayer> layers, raster::AssistPreview preview, std::span<const raster::AssistInstance> candidates = {},
+  std::shared_ptr<const void> masks = {}, raster::AssistSeedQuery* click = nullptr) {
   auto out = std::make_shared<Output>();
   const auto n = source.crop.width * source.crop.height;
   if (preview.heatmap) out->rgba.resize(n * 4U);
@@ -78,7 +86,7 @@ struct Fixture {
    copy(result.heatmap_rgba, out->rgba);
    copy(result.selection, out->mask);
   };
-  REQUIRE(workspace.Evaluate(frame, layers, candidates, out->evidence, preview, {raster::AssistLease::Allocation(out)}, receive));
+  REQUIRE(workspace.Evaluate(frame, layers, candidates, out->evidence, preview, {.custody = raster::AssistLease::Allocation(out), .seed = click}, receive));
   workspace.Wait();
   return std::move(*out);
  }
@@ -167,20 +175,38 @@ TEST_CASE("connected operations respect eligible components domains polarity and
  recipe.seeds = {seed(6, 6)};
  raster::AssistLayer layer{&recipe};
  const auto run = [&] { return f.evaluate(std::span(&layer, 1), selected).mask; };
+ const auto eligible = [&](unsigned x, unsigned y) { return f.eligible(std::span(&layer, 1), 0, x, y); };
  const auto at = [](unsigned x, unsigned y) { return y * 25 + x; };
+ CHECK(eligible(6, 6));
+ CHECK_FALSE(eligible(8, 8));
  auto mask = run();
  CHECK(std::ranges::count(mask, 255) == 13);
  CHECK(mask[at(10, 7)] == 0);
  const auto bytes = f.workspace.device_capacity_bytes();
+ recipe.seeds.push_back(seed(6, 6));
+ CHECK(eligible(6, 6));
+ CHECK(run() == mask);
+ recipe.seeds.pop_back();
  recipe.seeds.push_back(seed(19, 7));
  recipe.seeds.push_back(seed(6, 6, img::AssistSeedOperation::Subtract));
  mask = run();
  CHECK(std::ranges::count(mask, 255) == 1);
  CHECK(mask[at(19, 7)] == 255);
+ recipe.seeds.push_back(seed(6, 6, img::AssistSeedOperation::Subtract));
+ CHECK(eligible(6, 6));
+ CHECK(run() == mask);
+ recipe.seeds.pop_back();
  recipe.seeds.pop_back();
  mask = run();
  CHECK(std::ranges::count(mask, 255) == 14);
  CHECK(f.workspace.device_capacity_bytes() == bytes);
+ // A later packet can reverse the cross while preserving an earlier island.
+ recipe.seeds.assign(img::kAssistSeedCapacity, seed(6, 6));
+ recipe.seeds.front() = seed(19, 7);
+ recipe.seeds.back() = seed(6, 6, img::AssistSeedOperation::Subtract);
+ mask = run();
+ CHECK(std::ranges::count(mask, 255) == 1);
+ CHECK(mask[at(19, 7)] == 255);
  recipe.connectivity = img::AssistConnectivity::Eight;
  recipe.seeds = {seed(6, 6)};
  mask = run();
@@ -196,13 +222,27 @@ TEST_CASE("connected operations respect eligible components domains polarity and
  mask = run();
  CHECK(std::ranges::count(mask, 255) == 15);
  CHECK(mask[at(18, 7)] == 0);
+ CHECK(mask[at(20, 7)] == 255);
+ CHECK_FALSE(eligible(20, 7)); // Growth covers a color miss.
+ CHECK_FALSE(eligible(6, 6));  // Red, outside the connected domain.
  recipe.morphology = img::AssistMorphology::Shrink;
  CHECK(std::ranges::count(run(), 255) == 0);
  recipe.morphology = img::AssistMorphology::Close;
  CHECK(run()[at(19, 7)] == 255);
- recipe.color.enabled = false;
+ recipe.morphology = img::AssistMorphology::None;
  layer.inverted = true;
+ layer.signed_weight = 0;
+ raster::AssistSeedQuery inverted{0, 20, 7, true};
+ const auto transparent = f.evaluate(std::span(&layer, 1), {.layer = 0, .opacity = 0, .heatmap = true, .selection = true}, {}, {}, &inverted);
+ CHECK(transparent.mask[at(20, 7)] == 255);
+ CHECK(transparent.rgba[4 * at(20, 7) + 3] == 0);
+ CHECK_FALSE(inverted.eligible);
+ CHECK(eligible(19, 7)); // Zero strength, inverted away in the preview.
+ layer.signed_weight = 1;
+ recipe.morphology = img::AssistMorphology::Close;
+ recipe.color.enabled = false;
  CHECK(std::ranges::count(run(), 255) == 0);
+ CHECK_FALSE(eligible(19, 7));
  layer.domain.reset();
  layer.inverted = false;
  recipe = red_recipe();
@@ -256,12 +296,15 @@ TEST_CASE("luminance derivatives expose thin Canny hysteresis and connected barr
  CHECK(side[10 * w + 25] == 0);
  recipe.seeds[0].x = 14;
  CHECK(std::ranges::count(mask(), 255) == 0);
+ CHECK_FALSE(f.eligible(layers, 0, 14, 10));
+ CHECK(f.eligible(layers, 0, 4, 10));
  recipe.color.enabled = true;
  recipe.color.swatch = {0, 0, 0};
  recipe.seeds[0].x = 4;
  side = mask();
  CHECK(side[10 * w + 3] == 255);
  CHECK(side[10 * w + 35] == 0);
+ CHECK_FALSE(f.eligible(layers, 0, 25, 10)); // Off the barrier, outside the color tolerance.
 }
 
 TEST_CASE("binary and model mask support take precedence over continuous clipped boxes", "[raster][assist][cuda]") {
@@ -307,6 +350,36 @@ TEST_CASE("binary and model mask support take precedence over continuous clipped
  auto mixed = f.evaluate(suppressed, {}, boxes).evidence;
  neutral[0] = -1.F;
  CHECK(mixed == neutral);
+
+ // Keep the last pixel as the sole nonzero contribution on each side of a
+ // reduction block boundary. The queried layer is independent of preview order.
+ constexpr unsigned rows = 4, block_width = gpu::launch::kDefaultLinearThreads / rows;
+ recipe.connected = true;
+ auto other = recipe;
+ other.color.swatch.hue = 240;
+ const std::array layers{raster::AssistLayer{&other}, raster::AssistLayer{&recipe}};
+ for (unsigned width : {block_width - 1, block_width + 1}) {
+  f.bind(width, rows, [=](unsigned x, unsigned y) { return x == width - 1 && y == rows - 1 ? red : blue; });
+  recipe.seeds = {{img::AssistSeedOperation::Add, width - 1, rows - 1}};
+  const std::array support{raster::AssistInstance{}, raster::AssistInstance{{0, 0, float(width), float(rows)}}, pixel(width - 1, rows - 1)};
+  // Query the blue layer without a fold while the red layer uses labels.
+  const std::array mixed_layers{raster::AssistLayer{&other, {}, 0}, layers[1]};
+  raster::AssistSeedQuery click{0, 0, 0};
+  const auto mixed_support = f.evaluate(mixed_layers, {}, support, {}, &click).evidence;
+  CHECK(click.eligible);
+  CHECK(mixed_support[2] == 1);
+  click = {1, width - 1, rows - 1};
+  const auto combined = f.evaluate(layers, selected, support, {}, &click);
+  CHECK(click.eligible);
+  CHECK(combined.evidence == mixed_support);
+  CHECK(std::ranges::count(combined.mask, 255) == 0);
+  CHECK(combined.evidence[0] == 0);
+  CHECK(combined.evidence[1] == Catch::Approx(1.F / (width * rows)));
+  CHECK(combined.evidence[2] == 1);
+  click.layer = 0;
+  CHECK(f.evaluate(mixed_layers, {}, std::span(support).first(1), {}, &click).evidence.front() == 0);
+  CHECK_FALSE(click.eligible);
+ }
 }
 
 TEST_CASE("frame bindings, cancellation and failed consumers retain CUDA custody to completion", "[raster][assist][cuda][resources]") {
@@ -318,14 +391,30 @@ TEST_CASE("frame bindings, cancellation and failed consumers retain CUDA custody
  std::stop_source stop;
  stop.request_stop();
  auto recipe = red_recipe();
+ recipe.connected = true;
+ recipe.seeds = {{img::AssistSeedOperation::Add, 3, 3}};
  const std::array layer{raster::AssistLayer{&recipe}};
- CHECK_FALSE(f.workspace.Evaluate(f.frame, layer, instances, values, {}, {}, {}, stop.get_token()));
+ raster::AssistSeedQuery click{0, 3, 3};
+ CHECK_FALSE(f.workspace.Evaluate(f.frame, layer, instances, values, {}, {.seed = &click}, {}, stop.get_token()));
+ CHECK_FALSE(click.eligible);
  CHECK(values[0] == 7);
  CHECK(f.workspace.device_capacity_bytes() == 0);
+ const std::array disabled{raster::AssistLayer{}};
+ click.eligible = true;
+ REQUIRE(f.workspace.Evaluate(f.frame, disabled, {}, {}, {}, {.seed = &click}));
+ CHECK_FALSE(click.eligible);
+ recipe.connected = false;
+ CHECK_FALSE(f.eligible(layer, 0, 3, 3));
+ recipe.connected = true;
+ raster::AssistSeedQuery invalid_click{1, 0, 0};
+ CHECK_THROWS_AS(f.workspace.Evaluate(f.frame, layer, {}, {}, {}, {.seed = &invalid_click}), std::invalid_argument);
+ invalid_click = {0, 37, 0};
+ CHECK_THROWS_AS(f.workspace.Evaluate(f.frame, layer, {}, {}, {}, {.seed = &invalid_click}), std::invalid_argument);
  const std::array bypass{raster::AssistLayer{&recipe, {}, 0}};
  REQUIRE(f.workspace.Evaluate(f.frame, bypass, instances, values));
  CHECK(values[0] == 0);
  CHECK(f.workspace.device_capacity_bytes() == 0);
+ CHECK(f.eligible(bypass, 0, 3, 3));
  const auto first = f.frame;
  std::weak_ptr<const void> old_source = f.source_allocation;
  auto invalid = f.source;
@@ -338,6 +427,10 @@ TEST_CASE("frame bindings, cancellation and failed consumers retain CUDA custody
  CHECK(old_source.expired());
  CHECK_THROWS(f.workspace.Pick(first, 0, 0));
  CHECK_THROWS(f.workspace.Evaluate(first, layer, instances, values));
+ click.eligible = true;
+ CHECK_THROWS(f.workspace.Evaluate(first, layer, instances, values, {}, {.seed = &click}));
+ CHECK(click.eligible);
+ CHECK_FALSE(f.eligible(layer, 0, 3, 3)); // Same coordinates, new immutable blue frame.
  CHECK(f.workspace.Pick(f.frame, 0, 0).hue == Catch::Approx(240));
 
  cudaEvent_t after{};
@@ -350,11 +443,15 @@ TEST_CASE("frame bindings, cancellation and failed consumers retain CUDA custody
  };
  // Even if a consumer throws after enqueuing its last command, the exception
  // must not release its destination or a candidate mask before that command.
- CHECK_THROWS_AS(f.workspace.Evaluate(f.frame, layer, {}, {}, {.heatmap = true}, {raster::AssistLease::Allocation(receiver)}, [&](auto image, auto stream) {
+ values[0] = 7;
+ CHECK_THROWS_AS(f.workspace.Evaluate(f.frame, layer, instances, values, {.heatmap = true}, {.custody = raster::AssistLease::Allocation(receiver), .seed = &click}, [&](auto image, auto stream) {
   record(image, stream);
   throw std::runtime_error("consumer refused after enqueue");
  }), std::runtime_error);
+ CHECK(values[0] == 7);
+ CHECK(click.eligible);
  CHECK(cudaEventQuery(after) == cudaSuccess);
+ recipe.connected = false;
  REQUIRE(f.workspace.Evaluate(f.frame, layer, {}, {}, {.heatmap = true}, {raster::AssistLease::Allocation(receiver)}, record));
  receiver.reset();
  CHECK_FALSE(retained.expired());
@@ -377,6 +474,35 @@ TEST_CASE("frame bindings, cancellation and failed consumers retain CUDA custody
  limited.ReleaseFrame(binding);
  CHECK_THROWS(limited.Pick(binding, 0, 0));
  CHECK(limited.device_capacity_bytes() == retained_capacity);
+
+ constexpr unsigned width = 32, height = 16;
+ constexpr std::size_t plane_bytes = width * height;
+ f.bind(width, height, [](unsigned x, unsigned) { return x == 0 ? red : blue; });
+ const auto first_image = f.source;
+ f.bind(width, height, [](unsigned x, unsigned) { return x == 0 ? blue : red; });
+ recipe.connected = true;
+ for (const auto budget : {2 * plane_bytes, plane_bytes}) {
+  raster::ImageAssistWorkspace small(f.gpu.context, budget);
+  auto frame = small.Bind(first_image);
+  const auto query_pixel = [&](unsigned x) {
+   raster::AssistSeedQuery query{0, x, 0};
+   REQUIRE(small.Evaluate(frame, layer, {}, {}, {}, {.seed = &query}));
+   return query.eligible;
+  };
+  CHECK(query_pixel(0));
+  CHECK_FALSE(query_pixel(1));
+  CHECK(small.device_capacity_bytes() == plane_bytes);
+  const img::AnnotationColor blue_swatch{240, 1, 1};
+  CHECK(small.Pick(frame, 1, 0) == blue_swatch);
+  CHECK(small.device_capacity_bytes() <= budget);
+  if (budget > plane_bytes) CHECK(small.device_capacity_bytes() > plane_bytes);
+  CHECK(query_pixel(0));
+  frame = small.Bind(f.source);
+  CHECK(small.Pick(frame, 0, 0) == blue_swatch);
+  CHECK_FALSE(query_pixel(0));
+  CHECK(query_pixel(1));
+  CHECK(small.device_capacity_bytes() <= budget);
+ }
 }
 
 namespace {
@@ -397,10 +523,11 @@ struct ObservedProductRead {
 
 TEST_CASE("assist retires counted image access and retains unproved physical reads", "[raster][assist][cuda][resources]") {
  if (!mmltk::testsupport::checked_cuda_device_count()) SKIP("no CUDA device available");
- bool terminal = false, shared_read = false;
+ bool terminal = false, shared_read = false, query = false;
  SECTION("completed consumer failure releases the borrow normally") {}
  SECTION("terminal source and submission release independent reader counts") { terminal = true; }
  SECTION("one read shared by source and submission detaches once") { terminal = shared_read = true; }
+ SECTION("terminal consumer quarantines the submission after the seed copy settles") { terminal = query = true; }
 
  gpu::test_support::IsolatedTestDevice device{gpu::test_support::selected_test_device(0, mmltk::common::system::NumaTopology::Capture())};
  device.context.Bind();
@@ -436,7 +563,10 @@ TEST_CASE("assist retires counted image access and retains unproved physical rea
    raster::AssistLease::Read<ObservedProductRead>(std::move(view), source_read)};
   raster::AssistSubmission submission{shared_read ? image.custody : raster::AssistLease::Read<ObservedProductRead>(producer->Borrow(), submission_read)};
   const auto binding = workspace.Bind(std::move(image));
-  const auto recipe = red_recipe();
+  auto recipe = red_recipe();
+  recipe.connected = query;
+  raster::AssistSeedQuery click{0, 1, 1, true};
+  if (query) submission.seed = &click;
   const std::array layers{raster::AssistLayer{&recipe}};
   const auto consumer = [&](auto result, auto stream) {
    REQUIRE(result.heatmap_rgba);
@@ -453,6 +583,7 @@ TEST_CASE("assist retires counted image access and retains unproved physical rea
    CHECK(cudaEventQuery(marker) == cudaSuccess);
    workspace.ReleaseFrame(binding);
   }
+  if (query) CHECK(click.eligible);
  }
  REQUIRE(cudaEventSynchronize(marker) == cudaSuccess);
  for (const auto& facts : {source_read, submission_read}) {

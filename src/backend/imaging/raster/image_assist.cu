@@ -8,6 +8,10 @@
 namespace mmltk::backend::imaging::raster::detail::assist {
 namespace {
 constexpr int threads = frameworks::gpu::launch::kDefaultLinearThreads;
+constexpr int max_partials = 128;
+static_assert(max_partials <= threads, "one final block must reduce every partial");
+constexpr unsigned seed_packet_capacity = 32;
+static_assert(seed_packet_capacity <= threads, "one thread must load each seed in a packet");
 int blocks(int n) { return frameworks::gpu::launch::linear_blocks_for(n, threads); }
 __device__ unsigned pixel_index() { return blockIdx.x * blockDim.x + threadIdx.x; }
 __device__ uchar3 rgb(Image image, unsigned x, unsigned y) {
@@ -69,10 +73,10 @@ __global__ void eligibility_kernel(Layer layer, std::uint8_t* out) {
  const unsigned x = i % layer.image.width, y = i / layer.image.width;
  out[i] = inside(layer.domain, x, y) && criteria(layer, i, x, y) > 0 ? 255 : 0;
 }
-struct SeedPacket { int positions[32]; };
+struct SeedPacket { int positions[seed_packet_capacity]; };
 __global__ void fold_kernel(int pixels, const std::uint8_t* eligible, const unsigned* labels, SeedPacket packet, int count, bool first, float* selected) {
- __shared__ unsigned clicked[32];
- __shared__ int actions[32];
+ __shared__ unsigned clicked[seed_packet_capacity];
+ __shared__ int actions[seed_packet_capacity];
  if (threadIdx.x < count) {
   const int position = packet.positions[threadIdx.x], i = abs(position) - 1;
   actions[threadIdx.x] = eligible[i] ? position : 0;
@@ -150,6 +154,7 @@ __global__ void finish_kernel(const Partial* partials, unsigned stride, float* o
  if (threadIdx.x == 0) out[blockIdx.x] = total.mask_count ? total.mask_sum / total.mask_count : total.box_count ? total.box_sum / total.box_count : 0;
 }
 } // namespace
+int evidence_tiles(int support) { return std::min(max_partials, blocks(support)); }
 cudaError_t pick(Image image, int x, int y, Hsv* out, cudaStream_t stream) {
  pick_kernel<<<1, 1, 0, stream>>>(image, x, y, out);
  return cudaGetLastError();
@@ -167,9 +172,9 @@ cudaError_t eligibility(Layer layer, std::uint8_t* out, cudaStream_t stream) {
  return cudaGetLastError();
 }
 cudaError_t fold(int n, const std::uint8_t* eligible, const unsigned* labels, Seeds seeds, float* out, cudaStream_t stream) {
- for (unsigned start = 0; start < seeds.count; start += 32) {
+ for (unsigned start = 0; start < seeds.count; start += seed_packet_capacity) {
   SeedPacket packet{};
-  const unsigned count = std::min(32U, seeds.count - start);
+  const unsigned count = std::min(seed_packet_capacity, seeds.count - start);
   std::copy_n(seeds.positions + start, count, packet.positions);
   fold_kernel<<<blocks(n), threads, 0, stream>>>(n, eligible, labels, packet, count, start == 0, out);
   if (const auto status = cudaGetLastError(); status != cudaSuccess) return status;
@@ -191,7 +196,7 @@ cudaError_t evidence(Image image, const float* field, const Candidates& candidat
   maximum_support = std::max(maximum_support, int(scan.width * scan.height));
  }
  if (maximum_support == 0) return cudaMemsetAsync(out, 0, std::size_t(count) * sizeof(float), stream);
- const int tiles = std::min(max_partials, blocks(maximum_support));
+ const int tiles = evidence_tiles(maximum_support);
  partial_kernel<<<dim3(tiles, count), threads, 0, stream>>>(image, field, candidates, partials);
  if (const auto status = cudaGetLastError(); status != cudaSuccess) return status;
  finish_kernel<<<count, threads, 0, stream>>>(partials, tiles, out);

@@ -36,7 +36,8 @@ struct Candidate {
 };
 // Small by-value packets avoid host descriptor DMA and frame-sized partial
 // reductions. Each block reduces a disjoint stride for one candidate.
-inline constexpr int candidate_batch = 16, max_partials = 128;
+inline constexpr int candidate_batch = 16;
+int evidence_tiles(int support);
 struct Candidates { Candidate items[candidate_batch]; };
 struct Partial { double mask_sum, box_sum; unsigned mask_count, box_count; };
 cudaError_t pick(Image, int x, int y, Hsv*, cudaStream_t);

@@ -49,6 +49,8 @@ target_link_libraries(mmltk_backend_imaging_raster
         stb
         mmltk::common::concurrency
         mmltk::common::math
+        mmltk::common::types
+        CUDA::cuda_driver
         CUDA::nppif
         CUDA::nppim
 )

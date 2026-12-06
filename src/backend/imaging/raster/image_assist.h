@@ -11,7 +11,10 @@
 #include <utility>
 #include "src/backend/imaging/image_assist_settings.h"
 #include "src/backend/imaging/visual_geometry.h"
-#include "src/frameworks/gpu/image/image_buffer.h"
+
+namespace mmltk::frameworks::gpu {
+class DeviceContext;
+}
 
 namespace mmltk::backend::imaging::raster {
 enum class AssistPixelFormat { Bgr8, Rgba8 };
@@ -96,9 +99,18 @@ struct AssistDeviceResult {
  const std::uint8_t* heatmap_rgba{}; // Tightly packed straight-alpha RGBA
  const std::uint8_t* selection{};    // Tightly packed 0/255
 };
+// Raw connected-traversal eligibility at a crop-local pixel, before authored
+// seeds, morphology, inversion or weighting. Evaluate writes eligible only on
+// successful delivery. The caller rechecks its frame and recipe before editing.
+struct AssistSeedQuery {
+ std::size_t layer{};
+ std::uint32_t x{}, y{};
+ bool eligible{};
+};
 struct AssistSubmission {
  AssistLease custody;
  std::uintptr_t ready_event{}; // Candidate masks and consumer destinations ready for access, or already complete.
+ AssistSeedQuery* seed{};     // Optional synchronous result. Inactive and non-connected layers refuse the click.
 };
 class AssistFrame final {
  friend class ImageAssistWorkspace;
@@ -109,7 +121,7 @@ class AssistFrame final {
 // producer recycled the same address. Evaluate borrows device outputs only in
 // consume, which enqueues every use on the supplied stream. The submission lease
 // must hold any borrowed candidate masks and asynchronous consumer resources.
-// Compact evidence copies complete before return. Device-only consumers remain
+// Compact evidence and seed copies complete before delivery. Device-only consumers remain
 // asynchronous until frame replacement, changing custody, Wait or destruction.
 class ImageAssistWorkspace final {
 public:
