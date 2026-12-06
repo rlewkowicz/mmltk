@@ -1437,6 +1437,36 @@ private:
   const auto type = rust_type<Value>();
   EmitDefaultFunction("default_" + rust_relation_identifier(type), "native authoring default " + type, Value{});
  }
+ static std::string ValueConstraintFunction(const std::string& owner, std::string_view member) {
+  return "constraint_" + rust_relation_identifier(owner + std::string(member));
+ }
+ template <class Record, class Member>
+ void EmitAuthoringSelector(const std::string& selector) {
+  const auto record = rust_type<Record>();
+  const auto value = rust_type<Member>();
+  const auto source = NativeSource<Record>() + " authoring selector for " + value;
+  symbols_.Reserve("module", selector, source);
+  std::ostringstream variants, all, reads, writes, constraints;
+  VisitRustFields<Record>([&]<class Field, class>(const auto& fact, const std::string& field) {
+   if constexpr (std::same_as<Field, Member>) {
+    const auto variant = rust_identifier(fact.member_name, true);
+    symbols_.Reserve("enum " + selector, variant, source + "." + std::string(fact.member_name));
+    variants << variant << ", ";
+    all << "Self::" << variant << ", ";
+    const auto arm = "Self::" + variant + " => ";
+    reads << arm << "&record." << field << ",\n";
+    writes << arm << "&mut record." << field << ",\n";
+    if constexpr (std::is_arithmetic_v<Member>) constraints << arm << ValueConstraintFunction(record, fact.member_name) << "(),\n";
+   }
+  });
+  output_ << "#[derive(Debug, Clone, Copy, PartialEq, Eq)]\npub enum " << selector << " { " << variants.str() << "}\n"
+          << "impl " << selector << " {\npub const ALL: &'static [Self] = &[" << all.str() << "];\n"
+          << "pub fn get(self, record: &" << record << ") -> &" << value << " { match self {\n" << reads.str() << "} }\n"
+          << "pub fn get_mut(self, record: &mut " << record << ") -> &mut " << value << " { match self {\n" << writes.str() << "} }\n";
+  if constexpr (std::is_arithmetic_v<Member>)
+   output_ << "pub const fn constraint(self) -> SettingsLeafConstraint { match self {\n" << constraints.str() << "} }\n";
+  output_ << "}\n";
+ }
  template <class Value>
  void EmitValueConstraints() {
   const auto owner = rust_type<Value>();
@@ -1447,7 +1477,7 @@ private:
     else return reflect::policy_of_member<Declaration::pointer>();
    }();
    if constexpr ((std::is_arithmetic_v<Member> && !std::same_as<Member, bool>) || policy.maximum_items != 0) {
-    const auto function = "constraint_" + rust_relation_identifier(owner + std::string(fact.member_name));
+    const auto function = ValueConstraintFunction(owner, fact.member_name);
     symbols_.Reserve("module", function, "native value constraint " + owner + "." + std::string(fact.member_name));
     output_ << "pub const fn " << function << "() -> SettingsLeafConstraint { SettingsLeafConstraint { stable_field_id: " << mmltk::controller::browser::application_stable_id(owner, fact.member_name)
             << ", ";
@@ -1604,6 +1634,8 @@ private:
   EmitValueConstraints<live::LiveAssistPreview>();
   EmitValueConstraints<mmltk::controller::AnnotationAssistRequest>();
   EmitValueConstraints<imaging::AnnotationColor>();
+  EmitAuthoringSelector<imaging::AnnotationColor, float>("AnnotationColorChannel");
+  EmitAuthoringSelector<imaging::AssistColorSelection, imaging::AnnotationColor>("AssistColorMember");
   EmitValueConstraints<imaging::AssistEdgeSelection>();
   EmitValueConstraints<imaging::ImageAssistRecipe>();
   const auto algorithm = rust_type<imaging::AssistEdgeAlgorithm>();

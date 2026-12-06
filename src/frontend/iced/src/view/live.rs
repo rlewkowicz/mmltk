@@ -134,8 +134,41 @@ pub enum Outcome {
     SettingsEdited(crate::view::settings::EditSchedule),
 }
 
+#[derive(Default)]
+struct DeferredAssist {
+    context: Option<(u64, u64)>,
+    reserves_policy: bool,
+    last_slider: Option<assist::Slider>,
+    actions: std::collections::VecDeque<(Option<u32>, assist::Action)>,
+}
+
+impl DeferredAssist {
+    fn context(model: &ApplicationModel) -> Option<(u64, u64)> {
+        Some((model.live_snapshot.as_ref()?.heldselection, model.settings_snapshot.as_ref()?.livepolicyversion))
+    }
+
+    fn clear(&mut self) {
+        self.actions.clear();
+        self.context = None;
+        self.reserves_policy = false;
+        self.last_slider = None;
+    }
+
+    fn push(&mut self, context: (u64, u64), owner: Option<u32>, action: assist::Action, policy: &crate::generated::LiveDetectionPolicy) {
+        if self.context != Some(context) {
+            self.clear();
+            self.context = Some(context);
+        }
+        self.reserves_policy |= action.reserves_policy(owner, policy);
+        let slider = action.slider(owner);
+        if slider.is_some() && slider == self.last_slider { self.actions.pop_back(); }
+        self.last_slider = slider;
+        self.actions.push_back((owner, action));
+    }
+}
+
 pub struct Component {
-    panel:Panel, deferred_assist:std::collections::VecDeque<(u64,u64,Option<u32>,assist::Action)>, assist_dirty:bool, policy:classes::Draft, regions:regions::Editor, assist:assist::Editor,
+    panel:Panel, deferred_assist:DeferredAssist, assist_dirty:bool, policy:classes::Draft, regions:regions::Editor, assist:assist::Editor,
     source: LiveSource,
     custom_rate: String,
     editor: Option<crop_editor::Editor>,
@@ -174,6 +207,12 @@ impl Component {
     pub(crate) fn edit_pending(&self) -> bool {
         self.policy.pending()
     }
+    fn editing_assist(&self, model: &ApplicationModel) -> bool {
+        self.assist_dirty || self.deferred_assist.reserves_policy && self.deferred_assist.context == DeferredAssist::context(model)
+    }
+    fn can_settle_assist(&self, model: &ApplicationModel) -> bool {
+        self.policy.active() || self.editing_assist(model)
+    }
     pub(crate) fn next_policy(&self,model:&ApplicationModel)->Option<crate::generated::LivePolicyEdit>{self.policy.next(model)}
     pub(crate) fn policy_sent(&mut self,id:Option<u64>){self.policy.sent(id);}
     pub(crate) fn policy_reply(&mut self,id:u64,ok:bool){self.policy.settle(id,ok);}
@@ -192,31 +231,36 @@ impl Component {
     }
     pub(crate) fn finish_deferred(&mut self,model:&ApplicationModel){
         let Some(settings)=&model.settings_snapshot else{return};
-        let Some(s)=&model.live_snapshot else{return};
-        while let Some((hold,version,id,action))=self.deferred_assist.pop_front() {
-            if s.heldselection==hold && settings.livepolicyversion==version{
+        let Some(context) = DeferredAssist::context(model) else { return };
+        if self.deferred_assist.context == Some(context) {
+            while let Some((id, action)) = self.deferred_assist.actions.pop_front() {
                 self.edit_assist(model,&settings.settingsstate.workflows.live,id,action);
             }
         }
+        self.deferred_assist.clear();
     }
     fn assist_input(&mut self,model:&ApplicationModel,owner:Option<u32>,action:assist::Action)->Option<Outcome>{
         let settings=model.settings_snapshot.as_ref()?;
+        if matches!(action, assist::Action::Apply | assist::Action::Cancel) && !self.can_settle_assist(model) { return None; }
         if self.policy.click_pending(){
-            let hold=model.live_snapshot.as_ref()?.heldselection;
-            self.deferred_assist.push_back((hold,settings.livepolicyversion,owner,action));
+            self.deferred_assist.push(DeferredAssist::context(model)?, owner, action, self.policy.policy(&settings.settingsstate.workflows.live));
             return None;
         }
         self.edit_assist(model,&settings.settingsstate.workflows.live,owner,action)
     }
     fn edit_assist(&mut self,model:&ApplicationModel,live:&crate::generated::LiveViewState,owner:Option<u32>,action:assist::Action)->Option<Outcome>{
-        match self.assist.update(model,self.policy.policy(live),owner,action)? {
-            assist::Result::Preview=>Some(Outcome::PreviewQueued),
-            assist::Result::Edit(e)=>{
-                if matches!(&e,classes::Edit::Mutation(_,crate::generated::LiveEditDelivery::Preview)){self.assist_dirty=true;}
-                self.policy.queue(e,&live.policy);
-                Some(Outcome::PolicyQueued)
+        let slider = action.slider(owner);
+        let outcome = match self.assist.update(model, self.policy.policy(live), owner, action) {
+            Some(assist::Result::Edit(edit)) => {
+                self.assist_dirty = true;
+                self.policy.queue_with_slider(edit, &live.policy, slider);
+                return Some(Outcome::PolicyQueued);
             }
-        }
+            Some(assist::Result::Preview) => Some(Outcome::PreviewQueued),
+            None => None,
+        };
+        self.policy.end_assist_slider();
+        outcome
     }
     pub(crate) fn finish_spatial_input(&mut self, model: &ApplicationModel) -> Option<Outcome> {
         self.assist.end_pointer();
@@ -266,6 +310,7 @@ impl Component {
         surface: Option<Surface>,
         width: f32,
     ) -> Element<'a, Message> {
+        let editing_assist = self.editing_assist(model);
         let settings_edit_available = settings.draft.is_some()
             && model.workflow_settings_edit_available(crate::generated::FeatureId::Live);
         let draft = settings.draft.as_ref().map(|draft| &draft.workflows.live);
@@ -622,7 +667,7 @@ impl Component {
                 .style(crate::fluent_theme::container_workspace)
                 .into()
         } else {
-            let editor_on = (self.panel == Panel::Regions && !self.assist_dirty)
+            let editor_on = (self.panel == Panel::Regions && !editing_assist)
                 || (self.panel == Panel::Assist && self.assist.captures());
             let mut gesture_source = None;
             let stroke_binding = self.regions.stroke_binding();
@@ -726,12 +771,12 @@ impl Component {
         if !picker_workspace {workspace=workspace.push(samples::retention(model, draw.as_ref()));}
         let panels=[(Panel::Classes,"Classes"),(Panel::Regions,"Regions"),(Panel::Assist,"Assist"),(Panel::Samples,"Samples")].into_iter().fold(row![].spacing(5),|r,(panel,label)|r.push(crate::view::shared::image_assist::choice(format!("live.panel.{label}"),label,self.panel==panel,Some(Message::Panel(panel)))));
         let mut advanced=column![panels.wrap(),self.policy.recovery()].spacing(8);
-        if self.assist_dirty && matches!(self.panel,Panel::Classes|Panel::Regions) {
+        if editing_assist && matches!(self.panel,Panel::Classes|Panel::Regions) {
             advanced=advanced.push(status_text("Apply or cancel the pending Assist recipe before changing other policy settings."));
         }
         if let Some(live)=draft {let policy=self.policy.policy(live);advanced=advanced.push(match self.panel {
-            Panel::Classes=>classes::view(model,policy,live.display.confidence,!self.assist_dirty,draw.as_ref()), Panel::Regions=>self.regions.view(policy,&model.live_catalog_rows,!self.assist_dirty,native_binding.as_ref()),
-            Panel::Assist=>self.assist.view(model,policy,self.policy.pending(),self.policy.active() || self.assist_dirty,draw.as_ref()), Panel::Samples=>samples::view(model,live,settings_edit_available),
+            Panel::Classes=>classes::view(model,policy,live.display.confidence,!editing_assist,draw.as_ref()), Panel::Regions=>self.regions.view(policy,&model.live_catalog_rows,!editing_assist,native_binding.as_ref()),
+            Panel::Assist=>self.assist.view(model,policy,self.policy.pending(),self.can_settle_assist(model),draw.as_ref()), Panel::Samples=>samples::view(model,live,settings_edit_available),
         });}
         let advanced=column![advanced,button("Stop Live").on_press_maybe(model.live_stop_available().then_some(Message::StopRequested))].spacing(8).into();
         crate::view::workflow::Regions::new(
@@ -777,10 +822,17 @@ impl Component {
                 .and_then(LiveDraw::held).is_none_or(|image| &image.frame != frame) => return Ok(None),
             Message::Command(c)=>Outcome::Command(c), Message::Dialog(id)=>Outcome::Dialog(id),
             Message::SampleEdit(e)=>samples::edit(settings,e)?,
-            Message::Policy(classes::Edit::Class(..)|classes::Edit::ReleaseClass(_)) if self.assist_dirty=>return Ok(None),
-            Message::Policy(e)=>{if let Some(s)=&model.settings_snapshot {self.policy.queue(e,&s.settingsstate.workflows.live.policy);} Outcome::PolicyQueued}
-            Message::Region(a) if self.assist_dirty && !matches!(a,regions::Action::Select(_))=>return Ok(None),
+            Message::Policy(classes::Edit::Class(..)|classes::Edit::ReleaseClass(_)) if self.editing_assist(model)=>return Ok(None),
+            Message::Policy(e) => {
+                if let Some(s) = &model.settings_snapshot {
+                    self.deferred_assist.last_slider = None;
+                    self.policy.queue(e, &s.settingsstate.workflows.live.policy);
+                }
+                Outcome::PolicyQueued
+            }
+            Message::Region(a) if self.editing_assist(model) && !matches!(a,regions::Action::Select(_))=>return Ok(None),
             Message::Region(action) => {
+                self.deferred_assist.last_slider = None;
                 let settled = self.finish_spatial_input(model);
                 let Some(settings) = &model.settings_snapshot else { return Ok(settled) };
                 let live = &settings.settingsstate.workflows.live;
@@ -808,7 +860,8 @@ impl Component {
                 let live = &settings.settingsstate.workflows.live;
                 match panel {
                     Panel::Regions => {
-                        if !self.policy.accepts_edits() { return Ok(self.finish_spatial_input(model)); }
+                        if self.editing_assist(model) || !self.policy.accepts_edits() { return Ok(self.finish_spatial_input(model)); }
+                        self.deferred_assist.last_slider = None;
                         let Some(edit) = self.regions.gesture(self.policy.policy(live), binding, begin, gesture) else { return Ok(None); };
                         self.policy.queue(edit, &live.policy);
                         Outcome::PolicyQueued
@@ -1128,13 +1181,15 @@ mod tests {
         ui.update(&model,&mut settings,Message::Assist(assist::Action::Select(3))).unwrap();
         ui.admit_click(41,click.clone(),7,binding);
         ui.click_reply(42,None);
-        use crate::view::shared::image_assist::recipe_field;
-        let color=recipe_field(None,|r|r.color.enabled=true);
-        let smooth=recipe_field(Some(("smoothing","")),|r|r.edge.smoothing=2);
+        use crate::view::shared::image_assist::RecipeEdit;
+        let color=RecipeEdit::ColorEnabled(true).into();
         ui.update(&model,&mut settings,Message::AssistLayer(3,assist::Action::Editor(color))).unwrap();
         ui.update(&model,&mut settings,Message::Assist(assist::Action::Add)).unwrap();
-        ui.update(&model,&mut settings,Message::AssistLayer(3,assist::Action::Editor(smooth))).unwrap();
+        for radius in [1, 2] {
+            ui.update(&model,&mut settings,Message::AssistLayer(3,assist::Action::Editor(RecipeEdit::Smoothing(radius).into()))).unwrap();
+        }
         ui.update(&model,&mut settings,Message::Assist(assist::Action::Apply)).unwrap();
+        assert_eq!(ui.deferred_assist.actions.len(), 4);
         let state=model.live_snapshot.as_mut().unwrap();
         state.revision=16;
         state.assistresult=Some(LiveAssistClickResult{request:click,swatch:None,eligible:true,detail:String::new()});
@@ -1160,6 +1215,201 @@ mod tests {
         assert_eq!(edited.recipe.edge.smoothing,2);
         ui.policy_sent(Some(45));ui.policy_reply(45,true);
         assert_eq!(ui.next_policy(&model).unwrap().delivery,LiveEditDelivery::Apply);
+    }
+
+    #[test]
+    fn clean_pick_reserves_policy_on_the_first_deferred_edit() {
+        use crate::generated::*;
+        use crate::view::shared::image_assist::{Change, ClickTool, Message as Input, RecipeEdit};
+        for class_delivery in [None, Some(LiveEditDelivery::Commit), Some(LiveEditDelivery::Preview)] {
+            let terminal_first = class_delivery == Some(LiveEditDelivery::Preview);
+            for cancel in [false, true] {
+                let mut model = crate::view_model::test_support::bootstrapped();
+                let mut settings = crate::view::settings::installed_settings_model();
+                let mut ui = Component::default();
+                let mut layer = default_liveassistlayer().unwrap();
+                layer.id.value = 3;
+                let mut region = default_livepolicyregion().unwrap();
+                region.id.value = 4;
+                region.kind = LiveRuleKind::Background;
+                let policy = &mut model.settings_snapshot.as_mut().unwrap().settingsstate.workflows.live.policy;
+                policy.layers.push(layer.clone());
+                policy.regions.push(region.clone());
+                if terminal_first {
+                    let mut row = default_liveclassoverride().unwrap();
+                    row.threshold = 0.25;
+                    policy.classes.push(row);
+                }
+                let s = model.live_snapshot.as_mut().unwrap();
+                s.hold = LiveHoldPhase::Held;
+                s.heldselection = 7;
+                let click = LiveAssistClick { frame: s.frame.clone(), layer: layer.id, policyversion: 1,
+                    editrevision: 1, x: 2, y: 3, seed: None };
+                ui.admit_click(41, click.clone(), 7, region.binding.clone());
+
+                let input = |edit| Message::AssistLayer(3, assist::Action::Editor(edit));
+                for message in [
+                    Message::Assist(assist::Action::Select(3)), input(Input::ClickTool(ClickTool::Pick)),
+                    input(Input::Finish), Message::Assist(assist::Action::Preview(LiveAssistView::Off)),
+                    input(Input::Edit(Change::Opacity(0.25))),
+                    Message::AssistLayer(99, assist::Action::Enabled(false)),
+                    Message::Assist(assist::Action::Apply), Message::Assist(assist::Action::Cancel),
+                ] {
+                    ui.update(&model, &mut settings, message).unwrap();
+                    assert!(!ui.editing_assist(&model) && !ui.can_settle_assist(&model));
+                }
+                ui.update(&model, &mut settings, Message::Region(regions::Action::Select(4))).unwrap();
+                let class = |threshold, delivery| Message::Policy(classes::Edit::Class(
+                    default_liveclassoverride().unwrap().key, Some(threshold), delivery));
+                if let Some(delivery) = class_delivery {
+                    assert!(matches!(ui.update(&model, &mut settings, class(0.5, delivery)).unwrap(), Some(Outcome::PolicyQueued)));
+                }
+                let class_draft = ui.displayed_policy(&model.settings_snapshot.as_ref().unwrap().settingsstate.workflows.live).clone();
+                if terminal_first {
+                    assert!(!ui.editing_assist(&model) && ui.can_settle_assist(&model));
+                } else {
+                    let smooth = |radius| input(RecipeEdit::Smoothing(radius).into());
+                    ui.update(&model, &mut settings, smooth(1)).unwrap();
+                    assert!(ui.editing_assist(&model) && ui.can_settle_assist(&model));
+                    assert!(ui.update(&model, &mut settings, class(0.8, LiveEditDelivery::Commit)).unwrap().is_none());
+                    assert!(ui.update(&model, &mut settings, Message::Region(regions::Action::Toggle)).unwrap().is_none());
+                    for message in [smooth(2), input(Input::Finish), smooth(3)] {
+                        ui.update(&model, &mut settings, message).unwrap();
+                    }
+                }
+                ui.update(&model, &mut settings, Message::Assist(if cancel { assist::Action::Cancel } else { assist::Action::Apply })).unwrap();
+                assert!(ui.editing_assist(&model));
+                assert!(ui.update(&model, &mut settings, class(0.8, LiveEditDelivery::Preview)).unwrap().is_none());
+                assert!(ui.update(&model, &mut settings, Message::Region(regions::Action::Toggle)).unwrap().is_none());
+
+                ui.click_reply(42, None);
+                ui.sync_policy(&model);
+                assert!(ui.next_policy(&model).is_none() && ui.editing_assist(&model));
+                let s = model.live_snapshot.as_mut().unwrap();
+                s.revision = 16;
+                s.assistresult = Some(LiveAssistClickResult { request: click, swatch: Some(layer.recipe.color.swatch),
+                    eligible: true, detail: String::new() });
+                ui.click_reply(41, Some(15));
+                ui.sync_policy(&model);
+                if class_delivery == Some(LiveEditDelivery::Commit) {
+                    let first = ui.next_policy(&model).unwrap();
+                    assert_eq!(first.delivery, LiveEditDelivery::Commit);
+                    assert!(matches!(first.mutation, classes::Mutation::LiveClassEdit(_)));
+                    ui.policy_sent(Some(50)); ui.policy_reply(50, true);
+                    assert!(ui.next_policy(&model).is_none());
+                    let settings = model.settings_snapshot.as_mut().unwrap();
+                    settings.livepolicyversion += 1;
+                    settings.settingsstate.workflows.live.policy = class_draft.clone();
+                    ui.sync_policy(&model);
+                }
+                if !cancel && terminal_first {
+                    let next = ui.next_policy(&model).unwrap();
+                    assert_eq!(next.delivery, LiveEditDelivery::Preview);
+                    let classes::Mutation::LiveClassEdit(edit) = next.mutation else { panic!("expected class preview") };
+                    assert_eq!(edit.value.unwrap().threshold, 0.5);
+                    ui.policy_sent(Some(51)); ui.policy_reply(51, true);
+                } else if !cancel {
+                    for radius in [2, 3] {
+                        let next = ui.next_policy(&model).unwrap();
+                        assert_eq!(next.delivery, LiveEditDelivery::Preview);
+                        let classes::Mutation::LiveLayerEdit(edit) = next.mutation else { panic!("expected layer preview") };
+                        assert_eq!(edit.value.unwrap().recipe.edge.smoothing, radius);
+                        ui.policy_sent(Some(51)); ui.policy_reply(51, true);
+                    }
+                }
+                let terminal = ui.next_policy(&model).unwrap();
+                assert_eq!(terminal.delivery, if cancel { LiveEditDelivery::Cancel } else { LiveEditDelivery::Apply });
+                let live = &model.settings_snapshot.as_ref().unwrap().settingsstate.workflows.live;
+                let authored = ui.displayed_policy(live).clone();
+                assert_eq!(authored.regions, class_draft.regions);
+                if cancel {
+                    assert_eq!(authored, live.policy);
+                } else {
+                    assert_eq!(authored.classes, class_draft.classes);
+                }
+                if terminal_first { assert_eq!(authored.classes[0].threshold, if cancel { 0.25 } else { 0.5 }); }
+                ui.policy_sent(Some(52)); ui.policy_reply(52, true);
+                ui.sync_policy(&model);
+                if !cancel {
+                    assert!(ui.editing_assist(&model));
+                    let native = model.settings_snapshot.as_mut().unwrap();
+                    native.livepolicyversion += 1;
+                    native.settingsstate.workflows.live.policy = authored;
+                    ui.sync_policy(&model);
+                }
+                assert!(!ui.editing_assist(&model) && !ui.can_settle_assist(&model));
+                assert!(matches!(ui.update(&model, &mut settings, class(0.8, LiveEditDelivery::Preview)).unwrap(), Some(Outcome::PolicyQueued)));
+                assert!(matches!(ui.update(&model, &mut settings, Message::Region(regions::Action::Toggle)).unwrap(), Some(Outcome::PolicyQueued)));
+            }
+        }
+    }
+
+    #[test]
+    fn deferred_policy_availability_retires_with_the_pick_context() {
+        use crate::generated::*;
+        for replace_hold in [false, true] {
+            let mut model = crate::view_model::test_support::bootstrapped();
+            let mut settings = crate::view::settings::installed_settings_model();
+            let mut ui = Component::default();
+            let mut layer = default_liveassistlayer().unwrap();
+            layer.id.value = 3;
+            model.settings_snapshot.as_mut().unwrap().settingsstate.workflows.live.policy.layers.push(layer.clone());
+            let state = model.live_snapshot.as_mut().unwrap();
+            state.hold = LiveHoldPhase::Held;
+            state.heldselection = 7;
+            let click = LiveAssistClick { frame: state.frame.clone(), layer: layer.id, policyversion: 1,
+                editrevision: 1, x: 2, y: 3, seed: None };
+            ui.admit_click(4, click, 7, default_livepolicyregion().unwrap().binding);
+            ui.update(&model, &mut settings, Message::Assist(assist::Action::Gain(3.0))).unwrap();
+            assert!(ui.editing_assist(&model) && ui.can_settle_assist(&model));
+            if replace_hold { model.live_snapshot.as_mut().unwrap().heldselection += 1; }
+            else { model.settings_snapshot.as_mut().unwrap().livepolicyversion += 1; }
+            assert!(!ui.editing_assist(&model));
+            ui.click_reply(4, None);
+            ui.sync_policy(&model);
+            assert!(!ui.can_settle_assist(&model) && !ui.edit_pending());
+            assert!(ui.deferred_assist.actions.is_empty());
+        }
+    }
+
+    #[test]
+    fn pending_layer_previews_coalesce_only_adjacent_edits_of_one_slider() {
+        use crate::generated::*;
+        use crate::view::shared::image_assist::{Change, Message as Input, RecipeEdit};
+        let mut model = crate::view_model::test_support::bootstrapped();
+        let mut settings = crate::view::settings::installed_settings_model();
+        let mut ui = Component::default();
+        for id in [3, 7] {
+            let mut layer = default_liveassistlayer().unwrap();
+            layer.id.value = id;
+            model.settings_snapshot.as_mut().unwrap().settingsstate.workflows.live.policy.layers.push(layer);
+        }
+        model.live_snapshot.as_mut().unwrap().hold = LiveHoldPhase::Held;
+        let smooth = |v| Input::from(RecipeEdit::Smoothing(v));
+        for (layer, input) in [
+            (3, smooth(1)), (3, smooth(2)), (3, RecipeEdit::Connected(true).into()),
+            (3, smooth(3)), (7, smooth(1)), (3, smooth(4)), (3, RecipeEdit::High(0.9).into()),
+            (3, smooth(5)), (3, Input::Finish), (3, smooth(6)),
+            (3, Input::Edit(Change::Opacity(0.35))), (3, smooth(7)),
+        ] {
+            ui.update(&model, &mut settings, Message::AssistLayer(layer, assist::Action::Editor(input))).unwrap();
+        }
+        ui.update(&model, &mut settings, Message::Assist(assist::Action::Apply)).unwrap();
+        let high = default_imageassistrecipe().unwrap().edge.high;
+        for (id, radius, connected, threshold) in [
+            (3, 2, false, high), (3, 2, true, high), (3, 3, true, high), (7, 1, false, high), (3, 4, true, high),
+            (3, 4, true, 0.9), (3, 5, true, 0.9), (3, 6, true, 0.9), (3, 7, true, 0.9),
+        ] {
+            let policy = ui.next_policy(&model).unwrap();
+            assert_eq!(policy.delivery, LiveEditDelivery::Preview);
+            let classes::Mutation::LiveLayerEdit(replace) = policy.mutation else { panic!("expected layer edit") };
+            let layer = replace.value.unwrap();
+            assert_eq!((layer.id.value, layer.recipe.edge.smoothing, layer.recipe.connected), (id, radius, connected));
+            assert_eq!(layer.recipe.edge.high, threshold);
+            ui.policy_sent(Some(1));
+            ui.policy_reply(1, true);
+        }
+        assert_eq!(ui.next_policy(&model).unwrap().delivery, LiveEditDelivery::Apply);
     }
 
     #[test]

@@ -7,6 +7,32 @@ use iced::widget::{checkbox,column,container,keyed_column,row,text};
 
 #[derive(Debug,Clone)]
 pub enum Action { Add,Select(u32),Delete,Move(i8),Reset,Enabled(bool),Target(Option<LiveClassKey>),Domain(Option<(LiveSpatialBinding, VisualRegion)>),Polarity(AssistPolarity),Strength(f32),Gain(f32),Editor(image_assist::Message),Preview(LiveAssistView),Apply,Cancel,UseSwatch(AnnotationColor) }
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(super) enum Slider { Gain, Strength(u32), Field(u32, image_assist::Slider) }
+
+impl Action {
+    pub(super) fn reserves_policy(&self, owner: Option<u32>, policy: &LiveDetectionPolicy) -> bool {
+        use image_assist::{Change, Message as Input};
+        match self {
+            Self::Add | Self::Gain(_) | Self::Apply | Self::Cancel => true,
+            Self::Delete | Self::Move(_) | Self::Reset | Self::Enabled(_) | Self::Target(_) | Self::Domain(_)
+            | Self::Polarity(_) | Self::Strength(_) | Self::UseSwatch(_)
+            | Self::Editor(Input::Undo | Input::Redo | Input::Edit(Change::Recipe(_) | Change::Invert(_))) => {
+                owner.is_some_and(|id| policy.layers.iter().any(|layer| layer.id.value == id))
+            }
+            Self::Select(_) | Self::Preview(_)
+            | Self::Editor(Input::ClickTool(_) | Input::Finish | Input::Edit(Change::Opacity(_))) => false,
+        }
+    }
+    pub(super) fn slider(&self, owner: Option<u32>) -> Option<Slider> {
+        match self {
+            Self::Gain(_) => Some(Slider::Gain),
+            Self::Strength(_) => Some(Slider::Strength(owner?)),
+            Self::Editor(image_assist::Message::Edit(change)) => Some(Slider::Field(owner?, change.slider()?)),
+            _ => None,
+        }
+    }
+}
 #[derive(Default)]
 pub(super) struct Editor { layer:Option<u32>, tool:ClickTool, pressed:bool, history:std::collections::BTreeMap<u32,LiveAssistLayer>, held:Option<u64>, click:Option<LiveAssistClick>,
     preview:Option<LiveAssistPreview>, sent_preview:Option<LiveAssistPreview>, refused_preview:bool,
@@ -203,5 +229,11 @@ mod tests {
         assert!(editor.redo_seed(&l).is_none());
         let policy=&model.settings_snapshot.as_ref().unwrap().settingsstate.workflows.live.policy;
         assert!(matches!(editor.update(&model,policy,None,Action::Preview(LiveAssistView::Off)),Some(Result::Preview)));
+        let mut authored = policy.clone();
+        authored.layers.push(l.clone());
+        let opacity = Action::Editor(image_assist::Message::Edit(image_assist::Change::Opacity(0.35)));
+        assert!(matches!(editor.update(&model, &authored, Some(l.id.value), opacity), Some(Result::Preview)));
+        let preview = editor.preview.as_ref().unwrap();
+        assert_eq!((&preview.layer, preview.opacity), (&l.id, 0.35));
     }
 }

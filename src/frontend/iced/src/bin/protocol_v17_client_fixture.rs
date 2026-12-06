@@ -1331,11 +1331,13 @@ fn validate_live_controls() -> io::Result<()> {
             "Live authoring constraints differ from the reflected declaration",
         )?;
     }
-    for (member, constraint, maximum) in [
-        ("hue", constraint_annotationcolorhue(), 360.0),
-        ("saturation", constraint_annotationcolorsaturation(), 1.0),
-        ("value", constraint_annotationcolorvalue(), 1.0),
-    ] {
+    for &channel in AnnotationColorChannel::ALL {
+        let (member, maximum) = match channel {
+            AnnotationColorChannel::Hue => ("hue", 360.0),
+            AnnotationColorChannel::Saturation => ("saturation", 1.0),
+            AnnotationColorChannel::Value => ("value", 1.0),
+        };
+        let constraint = channel.constraint();
         require(
             constraint.stable_field_id != 0 && identities.insert(constraint.stable_field_id)
                 && constraint.finite && constraint.minimum == Some(0.0) && constraint.maximum == Some(maximum)
@@ -1345,6 +1347,28 @@ fn validate_live_controls() -> io::Result<()> {
                 }),
             "HSV authoring bounds or wire admission changed",
         )?;
+    }
+    let mut selection = default_imageassistrecipe().map_err(io::Error::other)?.color;
+    for (index, &member) in AssistColorMember::ALL.iter().enumerate() {
+        let color = member.get_mut(&mut selection);
+        let marker = (index + 1) as f32;
+        *AnnotationColorChannel::Hue.get_mut(color) = marker;
+        *AnnotationColorChannel::Saturation.get_mut(color) = marker / 8.0;
+        *AnnotationColorChannel::Value.get_mut(color) = marker / 16.0;
+    }
+    for (index, &member) in AssistColorMember::ALL.iter().enumerate() {
+        let expected = match member {
+            AssistColorMember::Swatch => &selection.swatch,
+            AssistColorMember::CoreMinus => &selection.coreminus,
+            AssistColorMember::CorePlus => &selection.coreplus,
+            AssistColorMember::OuterMinus => &selection.outerminus,
+            AssistColorMember::OuterPlus => &selection.outerplus,
+        };
+        let marker = (index + 1) as f32;
+        let actual = member.get(&selection);
+        require(actual == expected && (expected.hue, expected.saturation, expected.value) == (marker, marker / 8.0, marker / 16.0)
+            && AnnotationColorChannel::ALL.iter().map(|channel| *channel.get(actual)).eq([expected.hue, expected.saturation, expected.value]),
+            "color authoring selectors changed their native fields")?;
     }
     for &algorithm in ASSIST_EDGE_ALGORITHM_VALUES {
         let expected: &[u8] = match algorithm {

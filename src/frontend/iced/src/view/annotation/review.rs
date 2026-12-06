@@ -19,12 +19,15 @@ pub(super) struct Editor {
 struct Command {
     request:AnnotationAssistRequest,
     fields:Vec<image_assist::Change>,
+    slider:Option<image_assist::Slider>,
 }
 
 impl Command {
-    fn new(request:AnnotationAssistRequest)->Self {Self{request,fields:Vec::new()}}
+    fn new(request:AnnotationAssistRequest)->Self {Self{request,fields:Vec::new(),slider:None}}
     fn edit(&mut self,change:image_assist::Change){
-        if self.fields.last().is_some_and(|prior|change.continues_slider(prior)){self.fields.pop();}
+        let slider = change.slider();
+        if slider.is_some() && slider == self.slider { self.fields.pop(); }
+        self.slider = slider;
         self.fields.push(change);
     }
     fn apply_fields(&self,state:&mut AnnotationAssistState){
@@ -151,6 +154,7 @@ impl Editor {
         use image_assist::Message::*;
         self.sync(s);
         if s.trainingsource.is_none(){return None;}
+        if !matches!(m, Edit(_)) && let Some(command) = self.queue.back_mut() { command.slider = None; }
         match m {
             ClickTool(tool)=>{self.tool=tool;self.pressed=false;None}
             Finish=>None,
@@ -264,8 +268,19 @@ mod tests {
         editor.enqueue(&s,request(&s,&s.assist,AnnotationAssistOperation::Pick));
         assert_eq!(editor.next(&s).unwrap().operation,AnnotationAssistOperation::Pick);
         editor.submitted(Some(51));
-        editor.edit(&s,image_assist::Message::Edit(image_assist::Change::Opacity(0.25)));
-        editor.edit(&s,image_assist::recipe_field(Some(("outer.plus","Hue")),|r|r.color.outerplus.hue=33.0));
+        use image_assist::{Change, RecipeEdit};
+        let tolerance = |channel, value| Change::Recipe(RecipeEdit::Tolerance(AssistColorMember::OuterPlus, channel, value));
+        let hue = |value| tolerance(AnnotationColorChannel::Hue, value);
+        let saturation = tolerance(AnnotationColorChannel::Saturation, 0.4);
+        let connected = Change::Recipe(RecipeEdit::Connected(true));
+        for field in [hue(8.0), hue(10.0), saturation, hue(20.0), connected, hue(25.0), Change::Opacity(0.25), hue(30.0)] {
+            editor.edit(&s, image_assist::Message::Edit(field));
+        }
+        editor.edit(&s, image_assist::Message::Finish);
+        editor.edit(&s, image_assist::Message::Edit(hue(33.0)));
+        assert_eq!(editor.queue.back().unwrap().fields, [
+            hue(10.0), saturation, hue(20.0), connected, hue(25.0), Change::Opacity(0.25), hue(30.0), hue(33.0),
+        ]);
         editor.reply(51,Some(s.uirevision+1));
         s.uirevision+=2;s.reviewtarget.reciperevision+=1;
         s.assist.recipe.color.swatch.hue=85.0;
@@ -274,6 +289,8 @@ mod tests {
         assert_eq!(next.operation,AnnotationAssistOperation::Preview);
         assert_eq!(next.recipe.color.swatch,s.assist.recipe.color.swatch);
         assert_eq!(next.recipe.seeds,s.assist.recipe.seeds);
+        assert!(next.recipe.connected);
+        assert_eq!(next.recipe.color.outerplus.saturation, 0.4);
         assert_eq!((next.opacity,next.recipe.color.outerplus.hue),(0.25,33.0));
         assert_eq!(editor.displayed(&s).recipe.color.swatch,s.assist.recipe.color.swatch);
     }

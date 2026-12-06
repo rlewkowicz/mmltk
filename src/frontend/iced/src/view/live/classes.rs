@@ -28,6 +28,7 @@ pub(super) struct Draft {
     click:Option<AdmittedClick>,
     dragging_class:Option<LiveClassKey>,
     region_inherits_preview:bool,
+    last_assist_slider:Option<super::assist::Slider>,
 }
 
 fn list<T:Clone>(items:&mut Vec<T>,operation:LiveListOperation,index:u16,destination:u16,value:&Option<T>) -> bool {
@@ -55,8 +56,7 @@ fn replaces(a:&Mutation,b:&Mutation) -> bool {
     match (a,b) {
         (Mutation::LiveClassEdit(a),Mutation::LiveClassEdit(b))=>a.operation==LiveListOperation::Replace && a.operation==b.operation && a.index==b.index,
         (Mutation::LiveRegionEdit(a),Mutation::LiveRegionEdit(b))=>a.operation==LiveListOperation::Replace && a.operation==b.operation && a.index==b.index,
-        (Mutation::LiveLayerEdit(a),Mutation::LiveLayerEdit(b))=>a.operation==LiveListOperation::Replace && a.operation==b.operation && a.index==b.index,
-        (Mutation::LiveGainEdit(_),Mutation::LiveGainEdit(_))=>true, _=>false,
+        _=>false,
     }
 }
 impl Draft {
@@ -102,6 +102,13 @@ impl Draft {
         }
     }
     pub(super) fn queue(&mut self,edit:Edit,installed:&LiveDetectionPolicy) {
+        self.queue_with_slider(edit, installed, None);
+    }
+    pub(super) fn end_assist_slider(&mut self) {
+        self.last_assist_slider = None;
+    }
+    pub(super) fn queue_with_slider(&mut self,edit:Edit,installed:&LiveDetectionPolicy,assist_slider:Option<super::assist::Slider>) {
+        let prior_slider = self.last_assist_slider.take();
         if let Edit::AbortRegion(id) = edit { self.abort_region(id, installed); return; }
         let edit = if let Edit::ReleaseClass(key) = edit {
             if self.dragging_class.take().as_ref()!=Some(&key) {return;}
@@ -109,7 +116,19 @@ impl Draft {
         } else {edit};
         if matches!(edit,Edit::Apply) && self.authored.is_none() {return;}
         if matches!(edit,Edit::Retry) { if !self.disconnected { self.refused=false; } return; }
-        if matches!(edit,Edit::Cancel) && self.sent.is_none() {self.queue.clear();self.refused=false; self.disconnected=false; self.awaiting=None;}
+        if matches!(edit, Edit::Cancel) {
+            if self.refused || self.disconnected {
+                self.queue.clear();
+                self.refused = false;
+                self.disconnected = false;
+                self.awaiting = None;
+            } else {
+                // Cancel discards uncommitted previews. Earlier releases and a
+                // request already handed to native still own their settlements.
+                let released = self.queue.iter().rposition(|q| q.committed.is_some()).map_or(0, |i| i + 1);
+                self.queue.truncate(released.max(usize::from(self.sent.is_some())));
+            }
+        }
         if !self.accepts_edits() {return;}
         let mut begins_region = matches!(edit, Edit::FirstRegionPreview(_));
         if begins_region { self.region_inherits_preview = self.has_open_preview(); }
@@ -137,12 +156,21 @@ impl Draft {
         let (mutation,delivery)=match edit {
             Edit::Mutation(m,d)=>{if !reflect_edit(draft,&m){return;}(m,d)},
             Edit::Apply=>(Mutation::LivePolicyReset(LivePolicyReset{}),LiveEditDelivery::Apply),
-            Edit::Cancel=>{*draft=installed.clone(); (Mutation::LivePolicyReset(LivePolicyReset{}),LiveEditDelivery::Cancel)}, Edit::Retry|Edit::Class(..)|Edit::ReleaseClass(_)|Edit::FirstRegionPreview(_)|Edit::AbortRegion(_)=>unreachable!(),
+            Edit::Cancel => {
+                let released = self.queue.back().and_then(|q| q.committed.as_ref()).or(self.awaiting.as_ref()).unwrap_or(installed);
+                draft.clone_from(released);
+                (Mutation::LivePolicyReset(LivePolicyReset{}), LiveEditDelivery::Cancel)
+            }
+            Edit::Retry|Edit::Class(..)|Edit::ReleaseClass(_)|Edit::FirstRegionPreview(_)|Edit::AbortRegion(_)=>unreachable!(),
         };
-        if !begins_region && delivery==LiveEditDelivery::Preview && self.queue.len()>usize::from(self.sent.is_some()) && self.queue.back().is_some_and(|q|q.delivery==delivery && replaces(&q.mutation,&mutation)) {
+        let same_slider = assist_slider.is_some() && assist_slider == prior_slider;
+        if !begins_region && delivery == LiveEditDelivery::Preview && self.queue.len() > usize::from(self.sent.is_some())
+            && self.queue.back().is_some_and(|q| q.delivery == delivery && (same_slider || replaces(&q.mutation, &mutation)))
+        {
             begins_region |= self.queue.pop_back().unwrap().begins_region;
         }
         self.queue.push_back(Queued {mutation,delivery,begins_region,committed:matches!(delivery,LiveEditDelivery::Commit|LiveEditDelivery::Apply).then(||draft.clone())});
+        self.last_assist_slider = assist_slider;
     }
     pub(super) fn next(&self,model:&ApplicationModel)->Option<LivePolicyEdit> {
         if self.click.is_some() || !model.live_edit_dispatch_available() || self.refused || self.disconnected || self.sent.is_some() || self.awaiting.is_some() {return None;}
@@ -160,6 +188,7 @@ impl Draft {
         }
     }
     pub(super) fn reconnect(&mut self) {
+        self.end_assist_slider();
         self.queue.clear(); self.awaiting=None;self.sent=None;self.refused=false;self.disconnected=self.authored.is_some();self.click=None;self.version=None;self.dragging_class=None;
     }
     pub(super) fn click_pending(&self)->bool {self.click.is_some()}
@@ -360,6 +389,57 @@ mod tests {
         assert!(draft.active() && draft.next(&model).is_none());
         draft.queue(Edit::Cancel,installed);
         assert_eq!(draft.next(&model).unwrap().delivery,LiveEditDelivery::Cancel);
+    }
+
+    #[test]
+    fn cancel_keeps_earlier_releases_and_their_settings_publication() {
+        for delivery in [LiveEditDelivery::Commit, LiveEditDelivery::Apply] {
+            for sent_before_cancel in [false, true] {
+                for settings_first in [false, true] {
+                    let mut model = crate::view_model::test_support::bootstrapped();
+                    let installed = model.settings_snapshot.as_ref().unwrap().settingsstate.workflows.live.policy.clone();
+                    let mut draft = Draft::default();
+                    draft.sync(&model);
+                    let gain = |gain, delivery| Edit::Mutation(Mutation::LiveGainEdit(LiveGainEdit { gain }), delivery);
+                    if delivery == LiveEditDelivery::Apply {
+                        draft.queue(gain(3.0, LiveEditDelivery::Preview), &installed);
+                        draft.sent(Some(1)); draft.settle(1, true);
+                        draft.queue(Edit::Apply, &installed);
+                    } else {
+                        draft.queue(gain(3.0, delivery), &installed);
+                    }
+                    let released = draft.authored.clone().unwrap();
+                    if sent_before_cancel { draft.sent(Some(2)); }
+                    draft.queue(gain(4.0, LiveEditDelivery::Preview), &installed);
+                    draft.queue(Edit::Cancel, &installed);
+                    assert_eq!(draft.authored.as_ref(), Some(&released));
+                    if !sent_before_cancel {
+                        assert_eq!(draft.next(&model).unwrap().delivery, delivery);
+                        draft.sent(Some(2));
+                    }
+                    if !settings_first {
+                        draft.settle(2, true);
+                        assert!(draft.next(&model).is_none());
+                        // Cancelling while the expected publication is outstanding
+                        // also retains that exact release.
+                        draft.queue(Edit::Cancel, &installed);
+                        assert_eq!(draft.authored.as_ref(), Some(&released));
+                    }
+                    let settings = model.settings_snapshot.as_mut().unwrap();
+                    settings.livepolicyversion += 1;
+                    settings.settingsstate.workflows.live.policy = released;
+                    draft.sync(&model);
+                    if settings_first {
+                        assert!(draft.next(&model).is_none());
+                        draft.settle(2, true);
+                        draft.sync(&model);
+                    }
+                    assert_eq!(draft.next(&model).unwrap().delivery, LiveEditDelivery::Cancel);
+                    draft.sent(Some(3)); draft.settle(3, true);
+                    assert!(!draft.active() && !draft.pending());
+                }
+            }
+        }
     }
 
     #[test]
