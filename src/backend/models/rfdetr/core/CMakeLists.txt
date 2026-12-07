@@ -228,13 +228,16 @@ function(mmltk_add_backend_models_rfdetr_core_tests)
         PRIVATE ONNX::onnx "${Protobuf_LIBRARY}")
     mmltk_register_header_isolation(mmltk_backend_models_rfdetr_class_artifact_test_support)
 
+    add_library(mmltk_backend_models_rfdetr_checkpoint_test_support STATIC EXCLUDE_FROM_ALL)
+    mmltk_configure_component(mmltk_backend_models_rfdetr_checkpoint_test_support PRIVATE_DECLARATIONS)
+    mmltk_register_ordinary_sources(mmltk_backend_models_rfdetr_checkpoint_test_support
+        ${CMAKE_CURRENT_FUNCTION_LIST_DIR}/tests/oracle_archive.cpp)
+    set(checkpoint_fixture_headers
+        ${CMAKE_CURRENT_FUNCTION_LIST_DIR}/tests/checkpoint_fixture_support/oracle_archive.h)
+    target_link_libraries(mmltk_backend_models_rfdetr_checkpoint_test_support
+        PUBLIC mmltk::backend::ml::torch nlohmann_json
+        PRIVATE mmltk::common::io)
     if(BUILD_RFDETR_PYTHON_CHECKPOINT_LOADER)
-        add_library(
-            mmltk_backend_models_rfdetr_checkpoint_test_support
-            STATIC EXCLUDE_FROM_ALL)
-        mmltk_configure_component(
-            mmltk_backend_models_rfdetr_checkpoint_test_support
-            PRIVATE_DECLARATIONS)
         mmltk_enable_python_checkpoint_loader(mmltk_backend_models_rfdetr_checkpoint_test_support PRIVATE)
         mmltk_register_ordinary_sources(
             mmltk_backend_models_rfdetr_checkpoint_test_support
@@ -248,29 +251,25 @@ function(mmltk_add_backend_models_rfdetr_core_tests)
             ${CMAKE_CURRENT_FUNCTION_LIST_DIR}/tests/asset_cache_support.h
             ${CMAKE_CURRENT_FUNCTION_LIST_DIR}/tests/checkpoint_fixture_support/checkpoint_fixture_support.h
             ${CMAKE_CURRENT_FUNCTION_LIST_DIR}/tests/checkpoint_fixture_support/parity_fixture_support.h)
-        mmltk_register_public_headers(
-            mmltk_backend_models_rfdetr_checkpoint_test_support
-            BASE_DIRS ${CMAKE_SOURCE_DIR}
-            FILES ${CMAKE_CURRENT_FUNCTION_LIST_DIR}/tests/checkpoint_fixture_support/upstream_oracle_fixture.h)
+        list(APPEND checkpoint_fixture_headers
+            ${CMAKE_CURRENT_FUNCTION_LIST_DIR}/tests/checkpoint_fixture_support/upstream_oracle_fixture.h)
         target_include_directories(
             mmltk_backend_models_rfdetr_checkpoint_test_support
             PUBLIC
                 ${CMAKE_CURRENT_FUNCTION_LIST_DIR}/tests/checkpoint_fixture_support
             PRIVATE
-                ${CMAKE_CURRENT_FUNCTION_LIST_DIR}
-)
+                ${CMAKE_CURRENT_FUNCTION_LIST_DIR})
         target_link_libraries(
             mmltk_backend_models_rfdetr_checkpoint_test_support
             PUBLIC
                 mmltk::backend::models::rfdetr::core
                 mmltk::backend::models::rfdetr::contract
-                mmltk::common::io
-                nlohmann_json
-            PRIVATE
-                mmltk::backend::ml::torch
-                mmltk_backend_models_rfdetr_training_fixture)
-        mmltk_register_header_isolation(mmltk_backend_models_rfdetr_checkpoint_test_support)
+            PRIVATE mmltk_backend_models_rfdetr_training_fixture)
     endif()
+    mmltk_register_public_headers(mmltk_backend_models_rfdetr_checkpoint_test_support
+        BASE_DIRS ${CMAKE_SOURCE_DIR}
+        FILES ${checkpoint_fixture_headers})
+    mmltk_register_header_isolation(mmltk_backend_models_rfdetr_checkpoint_test_support)
 
     set(sources
         ${CMAKE_CURRENT_FUNCTION_LIST_DIR}/tests/selective_compilation.test.cpp
@@ -292,6 +291,7 @@ function(mmltk_add_backend_models_rfdetr_core_tests)
         mmltk_backend_models_rfdetr_core_tests PRIVATE_DECLARATIONS)
     mmltk_register_ordinary_sources(mmltk_backend_models_rfdetr_core_tests
         ${CMAKE_SOURCE_DIR}/tools/oracle/native_catalog.cpp
+        ${CMAKE_CURRENT_FUNCTION_LIST_DIR}/tests/oracle_archive.test.cpp
         ${CMAKE_CURRENT_FUNCTION_LIST_DIR}/tests/encoder_pretraining.test.cpp
         ${CMAKE_CURRENT_FUNCTION_LIST_DIR}/tests/position_embedding.test.cpp
         ${CMAKE_CURRENT_FUNCTION_LIST_DIR}/tests/inference_lanes.test.cpp)
@@ -304,6 +304,7 @@ function(mmltk_add_backend_models_rfdetr_core_tests)
         ${CMAKE_CURRENT_FUNCTION_LIST_DIR}/tests)
     target_link_libraries(mmltk_backend_models_rfdetr_core_tests PRIVATE
         mmltk::backend::imaging::resample
+        mmltk_backend_models_rfdetr_checkpoint_test_support
         mmltk_backend_models_rfdetr_training_fixture
         mmltk::backend::models::rfdetr::augmentation
         mmltk_common_system_test_support
@@ -327,7 +328,6 @@ function(mmltk_add_backend_models_rfdetr_core_tests)
         target_link_libraries(
             mmltk_backend_models_rfdetr_core_tests PRIVATE
             mmltk_entrypoints_cli_test_support
-            mmltk_backend_models_rfdetr_checkpoint_test_support
             mmltk::backend::models::rfdetr::export)
     endif()
     mmltk_target_cuda_architectures(

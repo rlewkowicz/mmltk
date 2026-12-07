@@ -8,10 +8,8 @@
 #include "src/backend/models/rfdetr/core/model.h"
 #include "src/backend/models/rfdetr/core/model_info.h"
 #include "src/backend/models/rfdetr/core/model_state.h"
+#include "src/backend/models/rfdetr/core/tests/checkpoint_fixture_support/oracle_archive.h"
 #include "src/backend/models/rfdetr/export/deployment_input.h"
-#if MMLTK_RFDETR_PYTHON_CHECKPOINT_LOADER
-#include "src/backend/models/rfdetr/core/tests/checkpoint_fixture_support/upstream_oracle_fixture.h"
-#endif
 #include "src/common/io/file_digest.h"
 #include "src/common/io/file_memory.h"
 #include "src/common/math/checked_arithmetic.h"
@@ -480,26 +478,10 @@ TEST_CASE("Pinned deployment references bind training state, graph plans and raw
    verified_file(directory, record.at("inspectors").at(precision));
   }
   for (const auto* archive : {"statistics", "outputs"}) {
-#if MMLTK_RFDETR_PYTHON_CHECKPOINT_LOADER
    const rf::testsupport::OracleArchive physical(directory, record.at(archive));
    const auto tensors = physical.names("");
    REQUIRE_FALSE(tensors.empty());
    REQUIRE(physical.ordered_defined_names("").size() == tensors.size());
-#else
-   const auto index = read_record(verified_file(directory, record.at(archive)));
-   REQUIRE(index.at("format") == "mmltk.rfdetr.step.v2");
-   REQUIRE(index.at("tensor_count").get<std::size_t>() > 0);
-   std::set<std::string> tensors;
-   for (const auto& shard : index.at("shards")) {
-    auto metadata = read_record(verified_file(directory, shard));
-    verified_file(directory, metadata);
-    for (const auto& [key, tensor] : metadata.at("tensors").items()) {
-     REQUIRE(tensors.insert(key).second);
-     REQUIRE(tensor.at("defined") == true);
-    }
-   }
-   REQUIRE(index.at("tensor_count").get<std::size_t>() == tensors.size());
-#endif
    if (std::string_view(archive) == "outputs") REQUIRE(tensors == expected_outputs);
   }
  }

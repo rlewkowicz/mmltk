@@ -7,7 +7,6 @@
 #include <ATen/CPUGeneratorImpl.h>
 #include "src/backend/models/rfdetr/core/detail/detection_sampling.h"
 #include "src/backend/models/rfdetr/core/tests/training_fixture.h"
-#include "src/backend/models/rfdetr/core/tests/checkpoint_fixture_support/upstream_oracle_fixture.h"
 // RF-DETR core operation coverage.
 #include <algorithm>
 #include <array>

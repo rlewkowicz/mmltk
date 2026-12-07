@@ -1,5 +1,5 @@
 #pragma once
-#include "src/backend/models/rfdetr/core/criterion_terms.h"
+#include "oracle_archive.h"
 #include "src/backend/models/rfdetr/contract/model_config.h"
 #include "src/backend/models/rfdetr/contract/class_layout.h"
 #include "src/backend/models/rfdetr/core/model.h"
@@ -21,22 +21,6 @@
 #include <vector>
 #include <nlohmann/json.hpp>
 namespace mmltk::backend::models::rfdetr::testsupport {
-struct OracleTensor final {
- bool defined = false;
- std::vector<int64_t> shape, stride;
- at::ScalarType dtype = at::ScalarType::Undefined;
- std::string device;
- int64_t finite_count = 0, elements = 0;
-};
-struct OracleShardRecord final {
- std::string file, sha256;
- std::uint64_t bytes = 0;
- std::map<std::string, OracleTensor> tensors;
-};
-struct OracleArchiveRecord final {
- std::filesystem::path directory;
- std::vector<OracleShardRecord> shards;
-};
 struct OracleArchiveReference final {
  std::filesystem::path directory;
  nlohmann::json index;
@@ -66,30 +50,6 @@ struct OracleCase final {
  std::vector<OracleArchiveReference> steps;
  std::optional<OracleExportArtifact> upstream_export;
  [[nodiscard]] at::ScalarType dtype() const;
-};
-class OracleArchive final {
-public:
- // The optional observation belongs to fixture evidence and never controls reads.
- OracleArchive(const std::filesystem::path& directory, const nlohmann::json& reference, std::function<void(std::size_t)> physical_load = {});
- // Authenticate the complete index and every retained shard needed by these
- // tensors. Other payloads may have been retired after their consumers passed.
- [[nodiscard]] static OracleArchive select(const std::filesystem::path& directory, const nlohmann::json& reference, std::span<const std::string> names);
- // Own only the requested tensor storage, independently of the working shard.
- [[nodiscard]] TensorMap read_tensors(std::span<const std::string> names, torch::Device device = torch::kCPU) const;
- [[nodiscard]] torch::Tensor tensor(const std::string& name, torch::Device device = torch::kCPU) const;
- [[nodiscard]] std::set<std::string> names(std::string_view prefix) const;
- [[nodiscard]] std::vector<std::string> ordered_defined_names(std::string_view prefix) const;
- [[nodiscard]] bool contains(const std::string& name) const;
-
-private:
- explicit OracleArchive(OracleArchiveRecord record, std::function<void(std::size_t)> physical_load);
- void load_shard(std::size_t index, bool remember_order = false) const;
- OracleArchiveRecord record_;
- std::map<std::string, std::size_t> locations_;
- mutable TensorMap tensors_;
- mutable std::optional<std::size_t> loaded_;
- mutable std::vector<std::string> serialized_order_;
- std::function<void(std::size_t)> physical_load_;
 };
 class UpstreamOracle final {
 public:
@@ -151,13 +111,6 @@ private:
  bool observing_ = false;
  std::string deferred_difference_;
 };
-// Structural projection at the upstream comparison boundary. The independent
-// reference archives and vocabulary assertions retain their original names.
-[[nodiscard]] inline TensorMap oracle_criterion_tensors(const CriterionResult& terms) {
- TensorMap result;
- terms.for_each([&](CriterionKey key, const torch::Tensor& value) { result.emplace(criterion_external_name(key), value); });
- return result;
-}
 [[nodiscard]] TensorMap oracle_output_tensors(const ModelOutputs& outputs);
 [[nodiscard]] PreparedTargets oracle_targets(const OracleArchive& archive, const OracleCase& entry, torch::Device device);
 [[nodiscard]] std::vector<LayerMaskSamples> oracle_samples(const OracleArchive&, std::size_t layers, torch::Device, const std::string& prefix = "");
