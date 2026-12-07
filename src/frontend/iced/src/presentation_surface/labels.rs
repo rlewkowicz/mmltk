@@ -4,6 +4,8 @@ use iced::advanced::Renderer as _;
 use iced::advanced::text::{Paragraph as _, Renderer as _};
 use iced::advanced::{Layout, Shell, Widget, layout, mouse, renderer, text, widget};
 use iced::{Color, Event, Fill, Point, Rectangle, Size};
+use std::cell::RefCell;
+use std::sync::Arc;
 
 fn label_bounds(
     geometry: PlacementGeometry,
@@ -45,10 +47,13 @@ impl GalleryContent {
 
 pub(crate) struct PredictionContent {
     metadata: ObjectMetadata,
-    labels: Vec<CachedLabel>,
-    indices: Vec<usize>,
-    bounds: Vec<crate::generated::AnnotationBox>,
+    labels: Vec<PredictionLabel>,
     upscale: Option<std::sync::Arc<crate::generated::UpscaleImageMetadata>>,
+}
+struct PredictionLabel {
+    object_index: usize,
+    bounds: crate::generated::AnnotationBox,
+    caption: CachedLabel,
 }
 enum ObjectMetadata {
     Prediction(std::sync::Arc<crate::generated::PredictImageMetadata>),
@@ -61,6 +66,12 @@ struct CachedLabel {
     background: Color,
     foreground: Color,
     cell: Option<[u32; 4]>,
+}
+
+struct CaptionPlacement {
+    background: Rectangle,
+    position: Point,
+    glyph_clip: Rectangle,
 }
 
 // Category identities stay catalog-relative; only referenced names own text
@@ -139,6 +150,45 @@ impl CachedLabel {
             cell: None,
         }
     }
+
+    fn place(
+        &self,
+        bounds: Rectangle,
+        clip: Rectangle,
+        exclusions: &[Rectangle],
+    ) -> Option<CaptionPlacement> {
+        let background = bounds.intersection(&clip)?;
+        let glyph_clip = if exclusions.is_empty() {
+            clip
+        } else {
+            unblocked_footprint(bounds, self.paragraph.min_bounds(), clip, exclusions)?
+        };
+        Some(CaptionPlacement {
+            background: if self.cell.is_some() {
+                background
+            } else {
+                bounds
+            },
+            position: Point::new(bounds.x + 3.0, bounds.y + 9.5),
+            glyph_clip,
+        })
+    }
+
+    fn draw(&self, renderer: &mut iced::Renderer, placement: &CaptionPlacement) {
+        renderer.fill_quad(
+            renderer::Quad {
+                bounds: placement.background,
+                ..Default::default()
+            },
+            self.background,
+        );
+        renderer.fill_paragraph(
+            &self.paragraph,
+            placement.position,
+            self.foreground,
+            placement.glyph_clip,
+        );
+    }
 }
 impl PredictionContent {
     pub(crate) fn new(
@@ -150,27 +200,19 @@ impl PredictionContent {
         Self::prepare(ObjectMetadata::Live(metadata))
     }
     fn prepare(metadata: ObjectMetadata) -> Self {
-        let source = match &metadata {
-            ObjectMetadata::Prediction(value) => &value.labels,
-            ObjectMetadata::Live(value) => &value.labels,
+        let (source, preview) = match &metadata {
+            ObjectMetadata::Prediction(value) => (&value.labels, Some(&value.preview)),
+            ObjectMetadata::Live(value) => (&value.labels, None),
         };
-        let indices: Vec<usize> = source
+        let labels = source
             .iter()
             .enumerate()
-            .filter_map(|(index, item)| {
-                let visible = match &metadata {
-                    ObjectMetadata::Prediction(value) => {
-                        value.preview.labels && item.confidence >= value.preview.confidencethreshold
-                    }
-                    ObjectMetadata::Live(_) => true,
-                };
-                visible.then_some(index)
+            .filter(|(_, item)| {
+                preview.is_none_or(|policy| {
+                    policy.labels && item.confidence >= policy.confidencethreshold
+                })
             })
-            .collect();
-        let labels = indices
-            .iter()
-            .map(|index| {
-                let item = &source[*index];
+            .map(|(object_index, item)| {
                 let text = match item.classdomain {
                     crate::generated::ClassReferenceDomain::Foreground => {
                         format!("{} {}", item.name, item.confidence)
@@ -179,18 +221,16 @@ impl PredictionContent {
                         format!("Raw slot {} {}", item.classreference, item.confidence)
                     }
                 };
-                CachedLabel::new(text, class_color(&item.color))
+                PredictionLabel {
+                    object_index,
+                    bounds: item.box_.clone(),
+                    caption: CachedLabel::new(text, class_color(&item.color)),
+                }
             })
-            .collect();
-        let bounds = indices
-            .iter()
-            .map(|index| source[*index].box_.clone())
             .collect();
         Self {
             metadata,
             labels,
-            indices,
-            bounds,
             upscale: None,
         }
     }
@@ -236,29 +276,6 @@ impl PredictionContent {
         )
     }
 
-    fn live_caption_clip(
-        &self,
-        live: &crate::generated::LiveImageMetadata,
-        glyphs: Size,
-        bounds: Rectangle,
-        clip: Rectangle,
-        geometry: PlacementGeometry,
-        region: [u32; 4],
-    ) -> Option<Rectangle> {
-        let footprint = Rectangle {
-            width: bounds.width.max(glyphs.width + 6.0),
-            height: bounds.height.max(glyphs.height),
-            ..bounds
-        }
-        .intersection(&clip)?;
-        for area in &live.background {
-            let excluded = self.input_region_bounds(geometry, region, area);
-            if footprint.intersects(&excluded) {
-                return None;
-            }
-        }
-        Some(footprint)
-    }
     pub(crate) fn analyzed(&self) -> Option<bool> {
         match &self.metadata {
             ObjectMetadata::Live(value) => Some(value.analyzed),
@@ -295,7 +312,7 @@ impl PredictionContent {
     ) -> Self {
         let scale_x = upscale.frame.extent.width as f32 / self.frame().extent.width as f32;
         let scale_y = upscale.frame.extent.height as f32 / self.frame().extent.height as f32;
-        for bounds in &mut self.bounds {
+        for PredictionLabel { bounds, .. } in &mut self.labels {
             for point in [&mut bounds.first, &mut bounds.second] {
                 point.x *= scale_x;
                 point.y *= scale_y;
@@ -412,9 +429,15 @@ pub(crate) enum Source {
 }
 
 impl Source {
+    fn prediction(&self) -> Option<&Arc<PredictionContent>> {
+        match self {
+            Self::Prediction(content) | Self::LiveRegions { content, .. } => Some(content),
+            _ => None,
+        }
+    }
+
     fn caption_layers(&self) -> [Self; 2] {
         match self {
-            Self::LiveRegions { content, .. } => [Self::Prediction(content.clone()), Self::Hidden],
             Self::Validation(content, gt, det) => [
                 if *gt && content.metadata.overlays.groundtruthlayer {
                     Self::Validation(content.clone(), true, false)
@@ -526,16 +549,12 @@ impl Source {
                 }
             }
             Self::Prediction(snapshot) => {
-                for ((index, cached), bounds) in snapshot
-                    .indices
-                    .iter()
-                    .zip(&snapshot.labels)
-                    .zip(&snapshot.bounds)
-                {
-                    let item = &snapshot.objects()[*index];
+                for prepared in &snapshot.labels {
+                    let item = &snapshot.objects()[prepared.object_index];
+                    let cached = &prepared.caption;
                     label(
                         item.classreference as u16,
-                        bounds,
+                        &prepared.bounds,
                         &cached.text,
                         &item.color,
                         0,
@@ -582,8 +601,94 @@ struct Labelled<'a, Message> {
     control_id: &'static str,
 }
 
+#[derive(Clone, Copy, PartialEq)]
+struct CaptionView {
+    frame: Option<super::FrameReady>,
+    geometry: PlacementGeometry,
+    region: [u32; 4],
+    clip: Rectangle,
+    scale_factor: Option<f32>,
+}
+
+#[derive(Default)]
+struct CaptionLayout {
+    current: Option<(std::sync::Weak<PredictionContent>, CaptionView)>,
+    exclusions: Vec<Rectangle>,
+    visible: Vec<(usize, CaptionPlacement)>,
+    #[cfg(test)]
+    preparations: usize,
+}
+
+impl CaptionLayout {
+    fn prepare(&mut self, content: &Arc<PredictionContent>, view: CaptionView) {
+        // The prepared content owns the exact shaped paragraphs, colors, policy and
+        // Upscale bounds. The weak reference keeps its allocation identity distinct
+        // even if the content is released before the next draw.
+        if self.current.as_ref().is_some_and(|(previous, last_view)| {
+            previous.as_ptr() == Arc::as_ptr(content) && *last_view == view
+        }) {
+            return;
+        }
+        self.current = Some((Arc::downgrade(content), view));
+        self.exclusions.clear();
+        self.visible.clear();
+        #[cfg(test)]
+        {
+            self.preparations += 1;
+        }
+        if content.labels.is_empty() {
+            return;
+        }
+        if let Some(live) = content.live_metadata() {
+            self.exclusions.extend(
+                live.background
+                    .iter()
+                    .map(|area| content.input_region_bounds(view.geometry, view.region, area)),
+            );
+        }
+        for (index, label) in content.labels.iter().enumerate() {
+            let bounds = label_bounds(
+                view.geometry,
+                view.region,
+                &label.bounds,
+                label.caption.width,
+            );
+            if let Some(placement) = label.caption.place(bounds, view.clip, &self.exclusions) {
+                self.visible.push((index, placement));
+            }
+        }
+    }
+}
+
+fn unblocked_footprint(
+    bounds: Rectangle,
+    glyphs: Size,
+    clip: Rectangle,
+    exclusions: &[Rectangle],
+) -> Option<Rectangle> {
+    // Clip both background and overhanging/fallback glyphs before testing the actual
+    // visible footprint against regions projected in the same coordinate system.
+    let footprint = Rectangle {
+        width: bounds.width.max(glyphs.width + 6.0),
+        height: bounds.height.max(glyphs.height),
+        ..bounds
+    }
+    .intersection(&clip)?;
+    (!exclusions.iter().any(|area| footprint.intersects(area))).then_some(footprint)
+}
+
 impl<Message> Widget<Message, Theme, iced::Renderer> for Labelled<'_, Message> {
+    fn tag(&self) -> widget::tree::Tag {
+        widget::tree::Tag::of::<RefCell<CaptionLayout>>()
+    }
+    fn state(&self) -> widget::tree::State {
+        widget::tree::State::new(RefCell::new(CaptionLayout::default()))
+    }
     fn diff(&mut self, tree: &mut widget::Tree) {
+        if self.source.prediction().is_none() {
+            *tree.state.downcast_mut::<RefCell<CaptionLayout>>().get_mut() =
+                CaptionLayout::default();
+        }
         tree.diff_children(std::slice::from_mut(&mut self.child));
     }
     fn size(&self) -> Size<iced::Length> {
@@ -677,7 +782,14 @@ impl<Message> Widget<Message, Theme, iced::Renderer> for Labelled<'_, Message> {
             viewport,
         );
         let state = tree.children[0].state.downcast_ref::<WorkspaceViewport>();
-        self.draw_labels(state, renderer, theme, layout, viewport);
+        self.draw_labels(
+            state,
+            tree.state.downcast_ref::<RefCell<CaptionLayout>>(),
+            renderer,
+            theme,
+            layout,
+            viewport,
+        );
         if self.show_fps
             && let Some(meter) = &state.fps
             && let Some(clip) = layout.bounds().intersection(viewport)
@@ -695,6 +807,7 @@ impl<Message> Labelled<'_, Message> {
     fn draw_labels(
         &self,
         state: &WorkspaceViewport,
+        prediction_layout: &RefCell<CaptionLayout>,
         renderer: &mut iced::Renderer,
         theme: &Theme,
         layout: Layout<'_>,
@@ -795,6 +908,25 @@ impl<Message> Labelled<'_, Message> {
                 }
             });
         }
+        if let Some(content) = self.source.prediction() {
+            let mut captions = prediction_layout.borrow_mut();
+            captions.prepare(
+                content,
+                CaptionView {
+                    frame: self.surface.frame,
+                    geometry,
+                    region,
+                    clip,
+                    scale_factor: renderer.scale_factor(),
+                },
+            );
+            renderer.with_layer(clip, |renderer| {
+                for (index, placement) in &captions.visible {
+                    content.labels[*index].caption.draw(renderer, placement);
+                }
+            });
+            return;
+        }
         // Separate Iced layers keep Det backgrounds above GT glyphs too:
         // the renderer batches a layer's quads before its text.
         for source in self
@@ -813,54 +945,17 @@ impl<Message> Labelled<'_, Message> {
                         }) else {
                             return;
                         };
-                        let Some(background) = rect.intersection(&label_clip) else {
+                        let Some(placement) = cached.place(rect, label_clip, &[]) else {
                             return;
                         };
-                        let mut glyph_clip = label_clip;
-                        if let Source::Prediction(content) = &source
-                            && let Some(live) = content.live_metadata()
-                            && !live.background.is_empty()
-                        {
-                            // Constrain the actual paragraph draw and its background to
-                            // the same footprint, including overhanging/fallback glyphs.
-                            let Some(clipped) = content.live_caption_clip(
-                                live,
-                                cached.paragraph.min_bounds(),
-                                rect,
-                                label_clip,
-                                geometry,
-                                region,
-                            ) else {
-                                return;
-                            };
-                            glyph_clip = clipped;
-                        }
-                        let color = cached.background;
-                        renderer.fill_quad(
-                            renderer::Quad {
-                                bounds: if cached.cell.is_some() {
-                                    background
-                                } else {
-                                    rect
-                                },
-                                ..Default::default()
-                            },
-                            color,
-                        );
-                        let position = Point::new(rect.x + 3.0, rect.y + 9.5);
-                        renderer.fill_paragraph(
-                            &cached.paragraph,
-                            position,
-                            cached.foreground,
-                            glyph_clip,
-                        );
+                        cached.draw(renderer, &placement);
                         if crate::integration_control::reporting_enabled()
                             && let Some(frame) = self.surface.frame
                             && let Some(overlay) = overlay
                         {
                             crate::integration_control::report_viewer_label(
                                 category,
-                                color,
+                                cached.background,
                                 catalog_count,
                                 overlay,
                                 frame,
@@ -894,6 +989,40 @@ pub(crate) fn class_color(color: &crate::generated::AnnotationColor) -> Color {
 mod tests {
     use super::*;
 
+    fn prediction_label(index: usize, confidence: f32) -> crate::generated::VisualObjectLabel {
+        use crate::generated::*;
+        VisualObjectLabel {
+            box_: AnnotationBox {
+                first: AnnotationPoint {
+                    x: 10.0 * index as f32,
+                    y: 2.0,
+                },
+                second: AnnotationPoint {
+                    x: 10.0 * index as f32 + 5.0,
+                    y: 7.0,
+                },
+            },
+            classreference: index as i32,
+            classdomain: ClassReferenceDomain::Foreground,
+            confidence,
+            color: AnnotationColor {
+                hue: 60.0 * index as f32,
+                saturation: 1.0,
+                value: 1.0,
+            },
+            skeleton: VisualSkeleton {
+                schema: ClassKeypointSchema {
+                    names: Vec::new(),
+                    skeleton: Vec::new(),
+                    horizontalflip: Vec::new(),
+                    okssigmas: Vec::new(),
+                },
+                joints: Vec::new(),
+            },
+            name: format!("object-{index}"),
+        }
+    }
+
     #[test]
     fn live_caption_clip_excludes_glyphs_extending_into_a_background_region() {
         use crate::view_model::test_support::{live_image, screen_editing};
@@ -904,7 +1033,10 @@ mod tests {
             width: 4,
             height: 4,
         });
-        let metadata = std::sync::Arc::new(metadata);
+        metadata.labels = vec![prediction_label(0, 0.5), prediction_label(2, 0.75)];
+        metadata.labels[1].box_.first.x = 60.0;
+        metadata.labels[1].box_.second.x = 70.0;
+        let metadata = Arc::new(metadata);
         let original = PredictionContent::from_live(metadata.clone());
         let frame = &metadata.frame;
         let mut enlarged = frame.clone();
@@ -938,11 +1070,23 @@ mod tests {
             width: 22.0,
             height: 19.0,
         };
+        let mut layout = CaptionLayout::default();
         for (content, scale) in [(original, 1), (derived, factor)] {
-            let viewport = [0, 0, 100 * scale, 100 * scale];
-            let region = &metadata.background[0];
+            let content = Arc::new(content);
+            let view = CaptionView {
+                frame: None,
+                region: [0, 0, 100 * scale, 100 * scale],
+                geometry: canvas,
+                clip: canvas,
+                scale_factor: Some(1.0),
+            };
+            layout.prepare(&content, view);
+            assert_eq!(layout.visible.len(), 1);
+            assert_eq!(layout.visible[0].0, 1);
+            assert_eq!(layout.visible[0].1.background.x, 60.0);
+            assert_eq!(layout.exclusions.len(), 1);
             assert_eq!(
-                content.input_region_bounds(canvas, viewport, region),
+                layout.exclusions[0],
                 Rectangle {
                     x: 30.0,
                     y: 10.0,
@@ -950,33 +1094,29 @@ mod tests {
                     height: 4.0
                 }
             );
-            assert!(
-                content
-                    .live_caption_clip(
-                        &metadata,
-                        Size::new(36.0, 19.0),
-                        label,
-                        canvas,
-                        canvas,
-                        viewport
-                    )
-                    .is_none()
-            );
-            assert!(
-                content
-                    .live_caption_clip(
-                        &metadata,
-                        Size::new(10.0, 19.0),
-                        label,
-                        canvas,
-                        canvas,
-                        viewport
-                    )
-                    .is_some()
+            let footprint = |width, clip| {
+                unblocked_footprint(label, Size::new(width, 19.0), clip, &layout.exclusions)
+            };
+            assert!(footprint(36.0, canvas).is_none());
+            assert!(footprint(10.0, canvas).is_some());
+            let edge_clip = Rectangle {
+                width: 29.0,
+                ..canvas
+            };
+            assert_eq!(
+                footprint(36.0, edge_clip),
+                Some(Rectangle { width: 29.0, ..label })
             );
             let cropped = [10 * scale, 5 * scale, 50 * scale, 50 * scale];
+            layout.prepare(
+                &content,
+                CaptionView {
+                    region: cropped,
+                    ..view
+                },
+            );
             assert_eq!(
-                content.input_region_bounds(canvas, cropped, region),
+                layout.exclusions[0],
                 Rectangle {
                     x: 40.0,
                     y: 10.0,
@@ -984,7 +1124,173 @@ mod tests {
                     height: 8.0
                 }
             );
+            // Pan and zoom change the projection while the physical source stays fixed.
+            let zoomed = Rectangle::new(Point::new(-10.0, -4.0), Size::new(150.0, 150.0));
+            let zoomed_view = CaptionView {
+                geometry: zoomed,
+                ..view
+            };
+            layout.prepare(&content, zoomed_view);
+            assert_eq!(layout.exclusions[0].position(), Point::new(35.0, 11.0));
+            assert_eq!(layout.visible[0].1.background.x, 80.0);
+            let before = layout.preparations;
+            let pair = content.frame();
+            let ready = crate::view_model::test_support::physical_frame(
+                crate::generated::presentation_source_session(pair.source.kind),
+                pair.revision,
+                1,
+                pair.extent.width,
+                pair.extent.height,
+            );
+            for revision in [1, 2, 2] {
+                layout.prepare(
+                    &content,
+                    CaptionView {
+                        frame: Some(super::super::FrameReady {
+                            presentation_revision: revision,
+                            ..ready
+                        }),
+                        ..zoomed_view
+                    },
+                );
+                assert_eq!(layout.preparations, before + revision as usize);
+            }
         }
+    }
+
+    #[test]
+    fn retained_live_draws_reuse_placements_and_repaint_current_regions() {
+        use crate::generated::VisualRegion;
+        use crate::presentation_surface as surface;
+        use crate::view_model::test_support::{live_image, live_surface, screen_editing};
+        use iced::advanced::renderer::Headless;
+
+        surface::reset_test_releases();
+        let mut image = live_image(&screen_editing(), 1, false);
+        let mut label = prediction_label(0, 0.75);
+        label.name = "人é🙂".into();
+        label.box_.first.x = 16.0;
+        label.box_.first.y = 12.0;
+        label.box_.second.x = 26.0;
+        label.box_.second.y = 22.0;
+        image.labels.push(label);
+        let mut offered = live_surface(&image, 1);
+        let frame = offered.frame.unwrap();
+        assert!(surface::accept_publication(frame));
+        surface::authorize_draw(Some(frame));
+        surface::complete_sample(frame);
+        let (_, content) = surface::drawable_prediction(offered).unwrap();
+        let prediction = Source::Prediction(content.clone());
+        let _renderer_cleanup = surface::TestRendererCleanup;
+        let mut renderer = iced::futures::executor::block_on(<iced::Renderer as Headless>::new(
+            Default::default(),
+            Some("wgpu"),
+        ))
+        .expect("retained Live captions require the container GPU backend");
+        let canvas = Rectangle::with_size(Size::new(128.0, 96.0));
+        let limits = layout::Limits::new(canvas.size(), canvas.size());
+        let mut tree = widget::Tree::empty();
+        let mut draw = |source, surface, viewport, scale, preparations| {
+            let mut element = view(
+                Program::<()> {
+                    show_fps: false,
+                    input: None,
+                    local: None,
+                    publish: None,
+                    surface,
+                    placement: super::super::Placement::Contain,
+                    control_id: crate::view::workspace::STABLE_ID,
+                },
+                source,
+            );
+            tree.diff(element.as_widget_mut());
+            renderer.reset(canvas);
+            renderer.hint(scale);
+            let node = element.as_widget_mut().layout(&mut tree, &renderer, &limits);
+            element.as_widget().draw(
+                &tree,
+                &mut renderer,
+                &crate::fluent_theme::app_theme(false),
+                &renderer::Style::default(),
+                Layout::new(&node),
+                mouse::Cursor::Unavailable,
+                &viewport,
+            );
+            let captions = tree.state.downcast_ref::<RefCell<CaptionLayout>>().borrow();
+            assert_eq!(captions.preparations, preparations);
+            renderer.screenshot(
+                &iced::widget::shader::Viewport::with_physical_size(
+                    Size::new((canvas.width * scale) as u32, (canvas.height * scale) as u32),
+                    scale,
+                ),
+                Color::WHITE,
+            )
+        };
+        let rgb = |image: &[u8], x: usize, y: usize| -> [u8; 3] {
+            image[(128 * y + x) * 4..(128 * y + x) * 4 + 3]
+                .try_into()
+                .unwrap()
+        };
+
+        offered.crop = Some([0, 0, 128, 96]);
+        let first = draw(prediction.clone(), offered, canvas, 1.0, 1);
+        assert_eq!(rgb(&first, 17, 13), [255, 0, 0]);
+        assert_eq!(draw(prediction.clone(), offered, canvas, 1.0, 1), first);
+        let draft = Source::LiveRegions {
+            content: content.clone(),
+            rectangles: vec![(
+                VisualRegion {
+                    x: 96,
+                    y: 60,
+                    width: 24,
+                    height: 24,
+                },
+                false,
+                true,
+            )],
+            continue_drag: None,
+        };
+        let edited = draw(draft, offered, canvas, 1.0, 1);
+        assert_eq!(rgb(&edited, 17, 13), [255, 0, 0]);
+        assert_ne!(rgb(&edited, 96, 64), rgb(&first, 96, 64));
+
+        offered.crop = Some([8, 0, 128, 96]);
+        let moved = draw(prediction.clone(), offered, canvas, 1.0, 2);
+        assert_eq!(rgb(&moved, 9, 13), [255, 0, 0]);
+        assert_ne!(rgb(&first, 9, 13), rgb(&moved, 9, 13));
+        let narrow = Rectangle {
+            width: 5.0,
+            ..canvas
+        };
+        let clipped = draw(prediction.clone(), offered, narrow, 1.0, 3);
+        assert_ne!(rgb(&clipped, 9, 13), [255, 0, 0]);
+        let scaled = draw(prediction.clone(), offered, narrow, 1.5, 4);
+        assert_eq!(scaled.len(), 192 * 144 * 4);
+        let hidden = draw(Source::Hidden, offered, canvas, 1.0, 0);
+        assert_ne!(rgb(&hidden, 9, 13), [255, 0, 0]);
+        assert_eq!(draw(prediction.clone(), offered, canvas, 1.0, 1), moved);
+
+        // At this edge the shorter caption fits. Changing the paired glyphs or
+        // the committed background on exactly the same frame changes inclusion.
+        image.background.push(VisualRegion {
+            x: 110,
+            y: 15,
+            width: 8,
+            height: 4,
+        });
+        let paired = |image| {
+            Source::Prediction(Arc::new(PredictionContent::from_live(Arc::new(image))))
+        };
+        let narrow_text = draw(paired(image.clone()), offered, canvas, 1.0, 2);
+        assert_eq!(rgb(&narrow_text, 9, 13), [255, 0, 0]);
+        let mut wide = image.clone();
+        wide.labels[0].name = "WWWWWWWWWWWWWWWW🙂".into();
+        let wide_text = draw(paired(wide), offered, canvas, 1.0, 3);
+        assert_ne!(rgb(&wide_text, 9, 13), [255, 0, 0]);
+        image.background.push(image.frame.content.clone());
+        let excluded = draw(paired(image), offered, canvas, 1.0, 4);
+        assert_ne!(rgb(&excluded, 9, 13), [255, 0, 0]);
+        assert_eq!(draw(prediction, offered, canvas, 1.0, 5), moved);
     }
 
     #[test]
@@ -1162,6 +1468,7 @@ mod tests {
                 renderer.reset(viewport);
                 labelled.draw_labels(
                     &WorkspaceViewport::default(),
+                    &RefCell::default(),
                     &mut renderer,
                     &crate::fluent_theme::app_theme(false),
                     Layout::new(&node),
@@ -1523,9 +1830,9 @@ mod tests {
             crate::generated::PredictImageMetadata::from(&snapshot),
         ));
         assert_eq!(retained.labels.len(), 4096);
-        assert_eq!(retained.labels[0].text, "person 0.75");
-        assert_eq!(retained.labels[4095].text, "Raw slot 79 0.75");
-        let pointer = retained.labels[0].text.as_ptr();
+        assert_eq!(retained.labels[0].caption.text, "person 0.75");
+        assert_eq!(retained.labels[4095].caption.text, "Raw slot 79 0.75");
+        let pointer = retained.labels[0].caption.text.as_ptr();
         let source = Source::Prediction(retained.clone());
         for _ in 0..3 {
             source.visit(|_, _, text, _, _, _, cached| {
@@ -1539,8 +1846,8 @@ mod tests {
         snapshot.labels[0].name = "changed".into();
         let replacement =
             PredictionContent::new(crate::generated::PredictImageMetadata::from(&snapshot));
-        assert_eq!(replacement.labels[0].text, "changed 0.75");
-        assert_eq!(retained.labels[0].text, "person 0.75");
+        assert_eq!(replacement.labels[0].caption.text, "changed 0.75");
+        assert_eq!(retained.labels[0].caption.text, "person 0.75");
         assert_eq!(replacement.frame().source, retained.frame().source);
         assert_ne!(replacement.identity(), retained.identity());
     }
@@ -1559,39 +1866,17 @@ mod tests {
         snapshot.labels = [0.49, 0.5, 1.0]
             .into_iter()
             .enumerate()
-            .map(|(index, confidence)| VisualObjectLabel {
-                box_: AnnotationBox {
-                    first: AnnotationPoint {
-                        x: 10.0 * index as f32,
-                        y: 2.0,
-                    },
-                    second: AnnotationPoint {
-                        x: 10.0 * index as f32 + 5.0,
-                        y: 7.0,
-                    },
-                },
-                classreference: index as i32,
-                classdomain: ClassReferenceDomain::Foreground,
-                confidence,
-                color: AnnotationColor {
-                    hue: 60.0 * index as f32,
-                    saturation: 1.0,
-                    value: 1.0,
-                },
-                skeleton: VisualSkeleton {
-                    schema: ClassKeypointSchema {
-                        names: Vec::new(),
-                        skeleton: Vec::new(),
-                        horizontalflip: Vec::new(),
-                        okssigmas: Vec::new(),
-                    },
-                    joints: Vec::new(),
-                },
-                name: format!("object-{index}"),
-            })
+            .map(|(index, confidence)| prediction_label(index, confidence))
             .collect();
         let paired = PredictionContent::new(PredictImageMetadata::from(&snapshot));
-        assert_eq!(paired.indices, vec![1, 2]);
+        let indices = |content: &PredictionContent| {
+            content
+                .labels
+                .iter()
+                .map(|label| label.object_index)
+                .collect::<Vec<_>>()
+        };
+        assert_eq!(indices(&paired), vec![1, 2]);
         assert_eq!(paired.objects(), snapshot.labels);
         // A pending draft/new run cannot affect the completed product's policy.
         snapshot.preview.labels = false;
@@ -1637,12 +1922,12 @@ mod tests {
         );
         snapshot.preview.labels = true;
         assert_eq!(
-            PredictionContent::new(PredictImageMetadata::from(&snapshot)).indices,
+            indices(&PredictionContent::new(PredictImageMetadata::from(&snapshot))),
             vec![2]
         );
         snapshot.preview.confidencethreshold = 0.0;
         assert_eq!(
-            PredictionContent::new(PredictImageMetadata::from(&snapshot)).indices,
+            indices(&PredictionContent::new(PredictImageMetadata::from(&snapshot))),
             vec![0, 1, 2]
         );
     }
