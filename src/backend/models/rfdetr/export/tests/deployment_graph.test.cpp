@@ -464,10 +464,15 @@ void check_preprocessing_inventory(const fs::path& root,const Json& cases) {
  REQUIRE(pending.empty());
 }
 void compare_measured(const pg::CalibrationStatistics& stats,const rf::testsupport::OracleArchive& oracle) {
- std::set<std::string> measured;
+ const auto ordered=oracle.ordered_defined_names("");
+ REQUIRE_FALSE(ordered.empty());
+ REQUIRE(ordered.size()==oracle.names("").size());
+ std::size_t next=0;
  const auto compare=[&](std::string name,std::span<const double> values) {
   CAPTURE(name);
-  REQUIRE(measured.insert(name).second);
+  REQUIRE(next<ordered.size());
+  REQUIRE(name==ordered[next]);
+  ++next;
   const auto expected=oracle.tensor(name).to(torch::kDouble).flatten();
   REQUIRE(expected.numel()==std::ssize(values));
   for(std::size_t i=0;i<values.size();++i) {
@@ -480,7 +485,7 @@ void compare_measured(const pg::CalibrationStatistics& stats,const rf::testsuppo
  for(auto& [n,v]:stats.smoothing) compare("measure_smoothing_scales/"+n,v);
  for(auto& [n,v]:stats.ranges) compare("calibrate_ranges/"+n,{&v,1});
  for(auto& [n,v]:stats.bias_shifts) compare("measure_mlp_bias_shifts/"+n,v);
- REQUIRE(measured==oracle.names(""));
+ REQUIRE(next==ordered.size());
 }
 void compare_mixed(const pg::Model& model,const pg::Model& upstream,const Json& plan) {
  const pg::Index actual(model.graph()),expected(upstream.graph());
@@ -764,7 +769,7 @@ pg::Model verify_mixed_copy(const pg::Model& source,const rf::AdmittedDeployment
 ComparisonRun compare_prepared_graph(const pg::AdmittedGraph& admitted,const torch::Tensor& pixels,const Json* expected_plan=nullptr) {
  auto calibration=admitted.source();
  pg::prepare_calibration_graph(calibration,admitted.input());
- auto plan=pg::plan_int8(calibration);
+ auto plan=pg::plan_int8(calibration,admitted.input().task);
  if(expected_plan) check_plan(calibration,plan,*expected_plan);
  verify_mixed_copy(admitted.source(),admitted.input(),calibration,plan,pixels);
  ComparisonRun run{semantic_inputs(calibration,plan),attention_roles(calibration,plan),{}};
@@ -1003,7 +1008,7 @@ TEST_CASE("RF-DETR export preserves registered module and arithmetic origins on 
   const auto input=rf::admit_deployment_input(info,mixed_build());
   const auto original=onnx;
   pg::prepare_calibration_graph(onnx,input);
-  const auto selected=pg::plan_int8(onnx);
+  const auto selected=pg::plan_int8(onnx,input.task);
   REQUIRE_FALSE(selected.weighted().empty());
   const auto pixels=torch::sin(torch::arange(input.channels*input.height*input.width,torch::kFloat32)).reshape({1,input.channels,input.height,input.width});
   verify_mixed_copy(original,input,onnx,selected,pixels);
@@ -1031,14 +1036,14 @@ TEST_CASE("RF-DETR export preserves registered module and arithmetic origins on 
    if(!probabilities || probabilities->op_type()!="Softmax") continue;
    compare_guard_rows(onnx.graph(),n,*probabilities);
    n.mutable_input()->SwapElements(1,2);
-   CHECK_THROWS_AS(pg::plan_int8(onnx),std::invalid_argument);
+   CHECK_THROWS_AS(pg::plan_int8(onnx,input.task),std::invalid_argument);
    n.mutable_input()->SwapElements(1,2);
    op(*onnx.mutable_graph(),"Identity","unexpected-reader",{probabilities->output(0)},"extra-probability");
-   CHECK_THROWS_AS(pg::plan_int8(onnx),std::invalid_argument);
+   CHECK_THROWS_AS(pg::plan_int8(onnx,input.task),std::invalid_argument);
    onnx.mutable_graph()->mutable_node()->RemoveLast();
    for(auto& context:*onnx.mutable_graph()->mutable_node()) for(auto& in:*context.mutable_input()) if(in==n.output(0)) in=probabilities->output(0);
    onnx.mutable_graph()->mutable_node()->DeleteSubrange(i,1);
-   CHECK_THROWS_AS(pg::plan_int8(onnx),std::invalid_argument);
+   CHECK_THROWS_AS(pg::plan_int8(onnx,input.task),std::invalid_argument);
    changed_guard=true;
    break;
   }
@@ -1081,7 +1086,7 @@ TEST_CASE("Pinned deployment references bind training state, graph plans and raw
  auto rounding=pg::read_model(verified_file(root, crafted.at("graph")));
  compare_rounding_axes(rounding,crafted.at("axes"));
  pg::prepare_calibration_graph(rounding,crafted_input);
- check_plan(rounding,pg::plan_int8(rounding),crafted);
+ check_plan(rounding,pg::plan_int8(rounding,crafted_input.task),crafted);
  for (const auto& refusal : crafted.at("refusals")) {
   auto graph=pg::read_model(verified_file(root, refusal.at("graph")));
   CAPTURE(refusal.at("case"));
@@ -1180,7 +1185,10 @@ TEST_CASE("Pinned deployment references bind training state, graph plans and raw
    compare_preprocessed(images,calibration_path,calibration_ids.size());
    pg::CalibrationReader reader(graph.input());
    auto stream=mmltk::backend::ml::cuda::getStreamFromPool(false,0);
-   auto prepared=pg::prepare_mixed_graph(graph,reader,0,stream.stream());
+   std::vector<pg::CalibrationPass> passes;
+   auto prepared=pg::prepare_mixed_graph(graph,reader,0,stream.stream(),{},[&](auto pass,auto,auto) {
+    if(passes.empty() || passes.back()!=pass) passes.push_back(pass);
+   });
    compare_measured(prepared.statistics,rf::testsupport::OracleArchive(directory,record.at("statistics")));
    auto independent=pg::read_model(verified_file(directory,record.at("graphs").at("mixed")));
    compare_mixed(prepared.model,independent,plan);
@@ -1192,6 +1200,7 @@ TEST_CASE("Pinned deployment references bind training state, graph plans and raw
     for(const auto& [name,expected]:expected_session.run(normalized)) check_values(actual.at(name),expected,true);
    }
    if(task!=rf::ModelTask::Detection) {
+    REQUIRE(passes==std::vector{pg::CalibrationPass::Ranges});
     REQUIRE(prepared.statistics.smoothing.empty());
     REQUIRE(prepared.statistics.bias_shifts.empty());
    }
@@ -1295,9 +1304,6 @@ TEST_CASE("Pinned deployment references bind training state, graph plans and raw
   REQUIRE(ort_outputs.ordered_defined_names("").size()==expected_mixed.size());
   REQUIRE(engine_outputs.names("")==expected_outputs);
   REQUIRE(engine_outputs.ordered_defined_names("").size()==expected_outputs.size());
-  const rf::testsupport::OracleArchive statistics(directory,record.at("statistics"));
-  REQUIRE_FALSE(statistics.names("").empty());
-  REQUIRE(statistics.ordered_defined_names("").size()==statistics.names("").size());
  }
 }
 
@@ -1309,7 +1315,7 @@ TEST_CASE("FP32 graph preparation validates every binding and preserves ordered 
  SECTION("Identity aliases carry the effective per-output-channel weight") {
   pg::prepare_calibration_graph(graph,admitted);
   REQUIRE(graph.opset_import(0).version()==19);
-  auto plan=pg::plan_int8(graph);
+  auto plan=pg::plan_int8(graph,admitted.task);
   REQUIRE(plan.weighted().size()==1);
   CHECK(plan.weighted()[0].axis==1);
   CHECK(plan.weighted()[0].tensor=="aliased");
@@ -1321,7 +1327,7 @@ TEST_CASE("FP32 graph preparation validates every binding and preserves ordered 
   const auto original_name=g.node(2).name();
   auto calibration=graph;
   pg::prepare_calibration_graph(calibration,admitted);
-  const auto plan=pg::plan_int8(calibration);
+  const auto plan=pg::plan_int8(calibration,admitted.task);
   REQUIRE(plan.activations().size()==1);
   const auto& slot=plan.activations().front();
   const pg::Index source(g), calibrated(calibration.graph());
@@ -1362,7 +1368,7 @@ TEST_CASE("FP32 graph preparation validates every binding and preserves ordered 
   op(g,"MatMul",ambiguous,{"rows","weight"},"second");
   op(g,"MatMul","",{"rows","weight"},"third");
   op(g,"MatMul",unique,{"rows","weight"},"fourth");
-  const auto plan=pg::plan_int8(graph);
+  const auto plan=pg::plan_int8(graph,admitted.task);
   REQUIRE(plan.weighted().size()==1);
   CHECK(plan.weighted().front().node==unique);
  }
@@ -1392,12 +1398,12 @@ TEST_CASE("FP32 graph preparation validates every binding and preserves ordered 
  SECTION("name resembles the native exporter without its parameter topology") {
   g.mutable_node(2)->set_name("/native/backbone.0.encoder.query/aten::linear/MatMul_0");
   pg::prepare_calibration_graph(graph,admitted);
-  CHECK_THROWS_AS(pg::plan_int8(graph),std::invalid_argument);
+  CHECK_THROWS_AS(pg::plan_int8(graph,admitted.task),std::invalid_argument);
  }
  SECTION("nonfinite planned weights are refused before image access") {
   g.mutable_initializer(0)->set_float_data(2,std::numeric_limits<float>::infinity());
   pg::prepare_calibration_graph(graph,admitted);
-  CHECK_THROWS_AS(pg::plan_int8(graph),std::invalid_argument);
+  CHECK_THROWS_AS(pg::plan_int8(graph,admitted.task),std::invalid_argument);
  }
 }
 TEST_CASE("Precision graph lifts scoped reductions and unsized Split without changing their semantics", "[rfdetr][onnx][deployment]") {
@@ -1542,7 +1548,7 @@ TEST_CASE("Mixed deployment resolves planned patches across both alignment passe
   const auto pixels=torch::sin(torch::arange(3*48*48,torch::kFloat32)).reshape({1,3,48,48});
   auto calibration=source;
   pg::prepare_calibration_graph(calibration,input);
-  const auto plan=pg::plan_int8(calibration);
+  const auto plan=pg::plan_int8(calibration,input.task);
   const bool aligned=std::ranges::find(patches,16)!=patches.end();
   REQUIRE(plan.weighted().size()==std::size_t(aligned?2:1));
   const auto deployed=verify_mixed_copy(source,input,calibration,plan,pixels);
@@ -1560,7 +1566,7 @@ TEST_CASE("Semantic projection inventory distinguishes shared matrix invocations
  g.mutable_node(2)->set_name(first);
  op(g,"MatMul","/transformer/decoder/ref_point_head_1/layers.0/MatMul",{"labels","weight"},"next");
  op(g,"MatMul","/transformer/decoder/layers.0/linear1/MatMul",{"next","aliased"},"last");
- const auto selected=semantic_inputs(graph,pg::plan_int8(graph));
+ const auto selected=semantic_inputs(graph,pg::plan_int8(graph,rf::ModelTask::Detection));
  REQUIRE(selected.size()==3);
  const auto& start=selected.at({"transformer.decoder.ref_point_head.layers.0",0});
  const auto& repeated=selected.at({"transformer.decoder.ref_point_head.layers.0",1});
@@ -1576,7 +1582,7 @@ TEST_CASE("INT8 attention takes both matrix operands only with its complete comp
   auto model=attention_fixture(length);
   auto& g=*model.mutable_graph();
   pg::infer_shapes(model);
-  const auto plan=pg::plan_int8(model);
+  const auto plan=pg::plan_int8(model,rf::ModelTask::Detection);
   REQUIRE(plan.weighted().size()==std::size_t(length==325?5:1));
   REQUIRE(plan.activations().size()==std::size_t(length==325?9:1));
   if(length==325) {
@@ -1586,7 +1592,7 @@ TEST_CASE("INT8 attention takes both matrix operands only with its complete comp
    CHECK(plan.activations()[6].tensor=="v");
   }
   op(g,"Identity","second-reader",{"p"},"duplicate");
-  CHECK_THROWS_AS(pg::plan_int8(model),std::invalid_argument);
+  CHECK_THROWS_AS(pg::plan_int8(model,rf::ModelTask::Detection),std::invalid_argument);
  }
 }
 TEST_CASE("FP16 restoration redirects a branch capture while preserving its local declarations", "[rfdetr][onnx][deployment]") {
@@ -1741,7 +1747,7 @@ TEST_CASE("Reduced precision owns model-relative external tensor spans before re
   CHECK_THROWS_AS(admitted.require_sources_unchanged(),std::runtime_error);
   auto calibration=admitted.source();
   pg::prepare_calibration_graph(calibration,admitted.input());
-  REQUIRE(pg::plan_int8(calibration).weighted().size()==1);
+  REQUIRE(pg::plan_int8(calibration,admitted.input().task).weighted().size()==1);
   auto deployment = admitted.source();
   pg::prepare_deployment_graph(deployment,admitted.input(),rf::DeploymentPrecision::MixedInt8Float16);
   const pg::Index index(deployment.graph());
@@ -2037,16 +2043,16 @@ TEST_CASE("Attention placement distinguishes projected values from hidden reachi
    op(g,"LayerNormalization","q-norm",{"q","norm-scale"},"normalized-q");
    insert_before(4);
    pg::infer_shapes(model);
-   if (length==400) CHECK_THROWS_AS(pg::plan_int8(model),std::invalid_argument);
+   if (length==400) CHECK_THROWS_AS(pg::plan_int8(model,rf::ModelTask::Detection),std::invalid_argument);
    else {
-    const auto plan=pg::plan_int8(model);
+    const auto plan=pg::plan_int8(model,rf::ModelTask::Detection);
     REQUIRE(plan.weighted().size()==5);
     REQUIRE(plan.activations().size()==9);
     CHECK(plan.activations()[3].tensor=="normalized-q");
     // A later GELU exclusion of hidden Q must invalidate the fused placement.
     op(g,"Erf","side-gelu",{"q"},"activated");
     op(g,"Relu","floating-reader",{"activated"},"side-result");
-    CHECK_THROWS_AS(pg::plan_int8(model),std::invalid_argument);
+    CHECK_THROWS_AS(pg::plan_int8(model,rf::ModelTask::Detection),std::invalid_argument);
    }
   }
   SECTION("a genuine Gather index is not a data projection") {
@@ -2060,7 +2066,7 @@ TEST_CASE("Attention placement distinguishes projected values from hidden reachi
    insert_before(7);
    op(g,"Gather","take-value",{"v","index"},"gathered");insert_before(8);
    pg::infer_shapes(model);
-   const auto plan=pg::plan_int8(model);
+   const auto plan=pg::plan_int8(model,rf::ModelTask::Detection);
    REQUIRE(std::ranges::any_of(plan.weighted(),[&](const auto& w){return w.node==prefix+"sel";}));
    CHECK(plan.weighted().size()==std::size_t(length==400?2:6));
   }
@@ -2084,7 +2090,7 @@ TEST_CASE("A shared projection keeps both attention blocks floating in either gr
    ++insertion;
   }
   pg::infer_shapes(model);
-  const auto plan=pg::plan_int8(model);
+  const auto plan=pg::plan_int8(model,rf::ModelTask::Detection);
   REQUIRE(plan.weighted().size()==1);
   CHECK(plan.weighted()[0].node=="/transformer/decoder/feedforward");
  }
@@ -2347,8 +2353,12 @@ TEST_CASE("Native CUDA mixed calibration uses real rows, shared activation bindi
  SECTION("logical means and shared readers across batch sizes") {
   auto one=prepare(1,detection_mlp(1)), two=prepare(2,detection_mlp(2));
   REQUIRE(one.statistics.smoothing.size()==1);REQUIRE(one.statistics.bias_shifts.size()==2);
-  for(const auto& [add,shift]:one.statistics.bias_shifts) {
-   const auto& other=two.statistics.bias_shifts.at(add);REQUIRE(other.size()==shift.size());
+  REQUIRE(two.statistics.bias_shifts.size()==one.statistics.bias_shifts.size());
+  for(const auto& [first,second]:std::views::zip(one.statistics.bias_shifts,two.statistics.bias_shifts)) {
+   REQUIRE(first.first==second.first);
+   const auto& shift=first.second;
+   const auto& other=second.second;
+   REQUIRE(other.size()==shift.size());
    for(std::size_t i=0;i<shift.size();++i) CHECK(std::abs(other[i]-shift[i])<2e-5);
   }
   pg::Index index(two.model.graph());
@@ -2374,6 +2384,99 @@ TEST_CASE("Native CUDA mixed calibration uses real rows, shared activation bindi
   for(int i=0;i<w->float_data_size();++i) w->set_float_data(i,0.F);
   graph.mutable_graph()->mutable_initializer(3)->set_float_data(0,65504.F);
   REQUIRE(prepare(1,graph).statistics.smoothing.empty());
+ }
+ SECTION("norm and bias measurements follow graph order across shared and skipped targets") {
+  auto model=detection_mlp(2);
+  const auto baseline=prepare(2,model).statistics;
+  auto& graph=*model.mutable_graph();
+  const std::string encoder="/backbone/backbone.0/encoder/";
+  for(auto& node:*graph.mutable_node()) {
+   if(node.name()==encoder+"norm") node.set_name(encoder+"z-norm");
+   if(node.name()=="bias1") node.set_name("z-bias");
+   if(node.name()=="bias2") node.set_name("a-bias");
+  }
+  op(graph,"MatMul","/heads/float-reader",{"normalized","weight"},"floating");
+  // With zero weight rows the scale stays one, so 65504 exactly fails the strict FP16 fit check.
+  auto& huge=*graph.add_initializer();
+  huge.set_name("large-scale");huge.set_data_type(pg::Tensor::FLOAT);huge.add_dims(4);
+  for(int i=0;i<4;++i) huge.add_float_data(65504.F);
+  auto& zeros=*graph.add_initializer();
+  zeros.set_name("zeros");zeros.set_data_type(pg::Tensor::FLOAT);zeros.add_dims(4);zeros.add_dims(4);
+  for(int i=0;i<16;++i) zeros.add_float_data(0.F);
+  op(graph,"LayerNormalization",encoder+"skip",{"rows","large-scale","beta"},"skip-output");
+  op(graph,"MatMul",encoder+"zero-projection",{"skip-output","zeros"},"unused");
+  op(graph,"LayerNormalization",encoder+"a-norm",{"rows","beta","gamma"},"a-normalized");
+  op(graph,"MatMul",encoder+"last",{"a-normalized","weight"},"last");
+  op(graph,"Identity","existing-probe-name",{"rows"},"a-normalized__channel_max");
+
+  const auto plan=pg::plan_int8(model,rf::ModelTask::Detection);
+  REQUIRE(plan.smoothing().size()==3);
+  const auto& norm=plan.smoothing().front();
+  REQUIRE(norm.node==encoder+"z-norm");
+  REQUIRE(norm.channels==4);
+  REQUIRE(norm.readers.size()==3);
+  CHECK(norm.readers[0].node==encoder+"first");
+  CHECK(norm.readers[1].node=="/transformer/decoder/reader");
+  CHECK(norm.readers[2].node=="/heads/float-reader");
+  CHECK(plan.smoothing()[1].node==encoder+"skip");
+  CHECK(plan.smoothing()[2].node==encoder+"a-norm");
+  REQUIRE(plan.biases().size()==2);
+  CHECK(plan.biases()[0].projection==encoder+"first");CHECK(plan.biases()[0].slot==0);
+  CHECK(plan.biases()[1].projection==encoder+"second");CHECK(plan.biases()[1].slot==1);
+
+  auto mixed=prepare(2,model);
+  const auto& stats=mixed.statistics;
+  REQUIRE(stats.smoothing.size()==2);
+  CHECK(stats.smoothing[0].first==encoder+"z-norm");
+  CHECK(stats.smoothing[1].first==encoder+"a-norm");
+  CHECK(stats.smoothing[0].second!=stats.smoothing[1].second);
+  REQUIRE(stats.bias_shifts.size()==2);
+  CHECK(stats.bias_shifts[0].first=="z-bias");CHECK(stats.bias_shifts[1].first=="a-bias");
+  CHECK(stats.bias_shifts[0].second!=stats.bias_shifts[1].second);
+  const auto same_channels=[](const auto& before,const auto& after) {
+   REQUIRE(before.size()==after.size());
+   for(std::size_t i=0;i<before.size();++i) CHECK(std::abs(before[i]-after[i])<=2e-5+3e-4*std::abs(before[i]));
+  };
+  REQUIRE(baseline.smoothing.size()==1);
+  REQUIRE(baseline.bias_shifts.size()==2);
+  same_channels(baseline.smoothing[0].second,stats.smoothing[0].second);
+  for(std::size_t i=0;i<2;++i) same_channels(baseline.bias_shifts[i].second,stats.bias_shifts[i].second);
+  const pg::Index deployed(mixed.model.graph());
+  CHECK(deployed.require_input("/heads/float-reader",1).contains("_smoothed"));
+  CHECK_FALSE(deployed.require_input(encoder+"skip",1).contains("_smoothed"));
+  CHECK(deployed.require_input(encoder+"a-norm",1).contains("_smoothed"));
+ }
+ SECTION("segmentation and keypoints calibrate only sorted unique activation ranges") {
+  for(auto task:{rf::ModelTask::Segmentation,rf::ModelTask::Keypoints}) {
+   CAPTURE(task);
+   auto model=detection_mlp(2);
+   auto& graph=*model.mutable_graph();
+   const bool joints=task==rf::ModelTask::Keypoints;
+   const auto name=joints?"keypoints":"masks";
+   const std::int64_t width=joints?rf::KeypointPredictionPacket::size:1;
+   *graph.add_output()=value_info(name,pg::Tensor::FLOAT,{2,3,1,width});
+   auto& head=*graph.add_initializer();
+   head.set_name("head-output");head.set_data_type(pg::Tensor::FLOAT);
+   for(auto d:std::array<std::int64_t,4>{2,3,1,width}) head.add_dims(d);
+   for(std::int64_t i=0;i<6*width;++i) head.add_float_data(0);
+   op(graph,"Identity","task-output",{head.name()},name);
+   rf::RfdetrOutputContract contract{1U,task,{}};
+   if(joints) contract.keypoints_per_class={1};
+   auto& metadata=*model.add_metadata_props();
+   metadata.set_key("mmltk.rfdetr.output_contract");
+   metadata.set_value(rf::encode_output_contract(contract));
+   const auto plan=pg::plan_int8(model,task);
+   CHECK(plan.smoothing().empty());CHECK(plan.biases().empty());
+   std::vector<std::size_t> measured;
+   auto mixed=prepare(2,model,{},[&](auto pass,auto images,auto total){
+    REQUIRE(pass==pg::CalibrationPass::Ranges);
+    REQUIRE(total==3);
+    measured.push_back(images);
+   });
+   REQUIRE((measured==std::vector<std::size_t>{2,3}));
+   CHECK(mixed.statistics.smoothing.empty());CHECK(mixed.statistics.bias_shifts.empty());
+   REQUIRE((std::ranges::equal(mixed.statistics.ranges|std::views::keys,std::array{"activated","normalized"})));
+  }
  }
  SECTION("a request stopped during each measured pass settles the borrowed stream") {
   for(auto pass:{pg::CalibrationPass::Smoothing,pg::CalibrationPass::Ranges,pg::CalibrationPass::Biases}) {

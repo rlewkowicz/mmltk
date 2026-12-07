@@ -200,23 +200,55 @@ void verify_finite(const Tensor& t,const std::string& node) {
  for (std::size_t i = 0; i < data.size(); ++i)
   if (!std::isfinite(data[i])) throw std::invalid_argument("nonfinite planned weight: "+node);
 }
+std::vector<SmoothingNorm> smoothing_norms(const Graph& graph, const Index& index, bool native, const Names& weighted) {
+ Names exposed;
+ visit_graphs(graph,[&](const Graph& child){
+  if (&child==&graph) return;
+  for(const auto& n:child.node()) exposed.insert(n.input().begin(),n.input().end());
+  for(const auto& out:child.output()) exposed.insert(out.name());
+ });
+ std::vector<SmoothingNorm> result;
+ for (const auto& node : graph.node()) {
+  if (node.op_type() != "LayerNormalization" || !standard_domain(node.domain()) || node.input_size() != 3 ||
+      node.output_size() < 1 || !index.unique_position(node.name()) || integer(node,"axis",-1) != -1) continue;
+  const auto origin = native_origin(node);
+  if (!(native ? origin && encoder_region(origin->module,true) : encoder_region(node.name(),false))) continue;
+  const auto& output = node.output(0);
+  if (index.is_output(output) || exposed.contains(output)) continue;
+  const auto* scale = index.constant(node.input(1));
+  const auto* bias = index.constant(node.input(2));
+  if (!scale || !bias || scale->dims_size() != 1 || scale->dims(0) <= 0 || !std::ranges::equal(scale->dims(),bias->dims())) continue;
+  SmoothingNorm norm{node.name(), output, scale->dims(0), {}};
+  bool selected = false;
+  for (const auto [reader,slot] : index.readers(output)) {
+   const auto* weight = reader->input_size() == 2 ? index.constant(reader->input(1)) : nullptr;
+   if (slot != 0 || reader->op_type() != "MatMul" || !standard_domain(reader->domain()) || !index.unique_position(reader->name()) ||
+       !weight || weight->dims_size() != 2 || weight->dims(0) != norm.channels || weight->dims(1) <= 0) {
+    selected = false;
+    break;
+   }
+   selected |= weighted.contains(reader->name());
+   norm.readers.push_back({reader->name(),weight->dims(1)});
+  }
+  if (selected) result.push_back(std::move(norm));
+ }
+ return result;
 }
-std::vector<MlpBias> mlp_biases(const Model& model, const Int8Plan& plan) {
- const Index index(model.graph());
- const bool native = native_trace(model);
- Names planned, layers;
- for (const auto& weight : plan.weighted()) planned.insert(weight.node);
- for (const auto& weight : plan.weighted()) {
+std::vector<MlpBias> bias_targets(const Index& index, bool native, std::span<const PlannedWeight> weights,
+                                  const std::unordered_map<std::string,Names>& successors) {
+ Names layers;
+ for (const auto& weight : weights) {
   const auto& node = index.require_operation(weight.node);
   if (node.op_type() != "MatMul" || !encoder_region(native ? weight_module(node) : std::string_view(node.name()), native)) continue;
-  auto second = gelu_successors(node, index);
-  if (!second.empty() && subset(second, planned)) {
+  // The fixed point retains a projection only when all its GELU successors remain planned.
+  const auto& second = successors.at(weight.node);
+  if (!second.empty()) {
    layers.insert(node.name());
-   layers.merge(second);
+   layers.insert(second.begin(),second.end());
   }
  }
  std::vector<MlpBias> biases;
- for (const auto& weight : plan.weighted()) {
+ for (const auto& weight : weights) {
   if (!layers.contains(weight.node)) continue;
   const auto& node = index.require_operation(weight.node);
   auto readers = index.readers(node.output(0));
@@ -225,12 +257,14 @@ std::vector<MlpBias> mlp_biases(const Model& model, const Int8Plan& plan) {
   if (add->op_type() != "Add" || add->input_size() != 2 || !index.unique_position(add->name())) continue;
   int slot = 1 - product;
   const auto* bias = index.constant(add->input(slot));
-  if (bias && bias->dims_size() == 1 && bias->dims(0) == index.constant(node.input(1))->dims(1))
-   biases.push_back({add->name(), slot, weight.node});
+  const auto& matrix = *index.constant(node.input(1));
+  if (bias && bias->dims_size() == 1 && bias->dims(0) == matrix.dims(1))
+   biases.push_back({add->name(), slot, weight.node, matrix.dims(0), matrix.dims(1)});
  }
  return biases;
 }
-Int8Plan plan_int8(const Model& calibration) {
+}
+Int8Plan plan_int8(const Model& calibration, ModelTask task) {
  // The prepared calibration graph carries shape inference for its final topology.
  const auto& graph=calibration.graph(); const Index index(graph);
  const bool native=native_trace(calibration);
@@ -283,6 +317,10 @@ Int8Plan plan_int8(const Model& calibration) {
    plan.weights_.push_back({n.name(),n.input(1),n.op_type()=="Conv" || (n.op_type()=="Gemm"&&integer(n,"transB",0)) ? 0 : 1});
    plan.slots_.push_back({n.name(),0,n.input(0)});
   } else if(matmuls.contains(n.name())) for(int i:{0,1}) plan.slots_.push_back({n.name(),i,n.input(i)});
+ }
+ if (task == ModelTask::Detection) {
+  plan.smoothing_ = smoothing_norms(graph,index,native,weighted);
+  plan.biases_ = bias_targets(index,native,plan.weighted(),successors);
  }
  return plan;
 }

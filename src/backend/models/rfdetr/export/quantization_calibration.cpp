@@ -11,9 +11,11 @@
 #include <bit>
 #include <cmath>
 #include <cstring>
+#include <iterator>
 #include <limits>
 #include <numeric>
-#include <set>
+#include <ranges>
+#include <span>
 #include <stdfloat>
 #include <stdexcept>
 #include <utility>
@@ -21,7 +23,6 @@
 namespace mmltk::backend::models::rfdetr::precision {
 namespace {
 using Half=std::float16_t;
-using Vectors=std::map<std::string,std::vector<double>>;
 constexpr double half_max=65504.0, minimum_step=0x1p-14;
 Half activation_step(double maximum) {
  if (!std::isfinite(maximum) || maximum<0 || maximum/127>half_max) throw std::invalid_argument("calibration activation range cannot fit a finite FP16 scale");
@@ -105,148 +106,109 @@ public:
 private:
  Names names_;
 };
-struct Norm {
- std::string name,output;
- std::vector<std::string> projections;
- std::size_t channels;
+struct BiasOperands {
+ const MlpBias& target;
+ const std::string& activation;
+ const Tensor& weight;
 };
-std::vector<Norm> smoothable(const Model& model,const Int8Plan& plan) {
- const auto& graph=model.graph();
- const Index index(graph);
- const bool native=native_trace(model);
- Names exposed,planned;
- for (const auto& w:plan.weighted()) planned.insert(w.node);
- visit_graphs(graph,[&](const Graph& child){
-  if (&child==&graph) return;
-  for(const auto& n:child.node()) exposed.insert(n.input().begin(),n.input().end());
-  for(const auto& out:child.output()) exposed.insert(out.name());
- });
- std::vector<Norm> result;
- for (const auto& n:graph.node()) {
-  if (n.op_type()!="LayerNormalization" || !standard_domain(n.domain()) || n.input_size()!=3 || n.output_size()<1 || !index.unique_position(n.name()) || integer(n,"axis",-1)!=-1) continue;
-  const auto origin=native_origin(n);
-  if (!(native ? origin && encoder_region(origin->module,true) : encoder_region(n.name(),false))) continue;
-  const auto& output=n.output(0);
-  if(index.is_output(output) || exposed.contains(output)) continue;
-  const auto* scale=index.constant(n.input(1)), *bias=index.constant(n.input(2));
-  if(!scale || !bias || scale->dims_size()!=1 || scale->dims(0)<=0 || !std::ranges::equal(scale->dims(),bias->dims())) continue;
-  Norm norm{n.name(),output,{},std::size_t(scale->dims(0))};
-  bool selected=false;
-  for(const auto [reader,slot]:index.readers(output)) {
-   const auto* w=reader->input_size()==2 ? index.constant(reader->input(1)) : nullptr;
-   if(slot!=0 || reader->op_type()!="MatMul" || !standard_domain(reader->domain()) || !index.unique_position(reader->name()) || !w || w->dims_size()!=2 || w->dims(0)!=scale->dims(0) || w->dims(1)<=0) {
-    selected=false;break;
-   }
-   selected|=planned.contains(reader->name());
-   norm.projections.push_back(reader->name());
-  }
-  if(selected) result.push_back(std::move(norm));
- }
- return result;
-}
+struct ChannelMeans {
+ std::vector<double> plain, rounded;
+};
 struct Probes {
  CalibrationReader& reader;
  int device;
  cudaStream_t stream;
  const CalibrationProgress& progress;
  std::stop_token stop;
- Vectors maxima(const Model& model,const std::map<std::string,std::int64_t>& channels, CalibrationPass pass) const {
-  if(channels.empty()) return {};
-  Model probe=model;Builder build(*probe.mutable_graph());
-  auto inf=build.scalar("probe_inf",Tensor::FLOAT,std::numeric_limits<float>::infinity());
-  const auto by_channel=std::ranges::any_of(channels,[](const auto& entry){return entry.second!=0;});
+ void maxima(const Model& model, auto&& values, CalibrationPass pass) const {
+  if (values.empty()) return;
+  Model probe=model;
+  Builder build(*probe.mutable_graph());
+  const auto inf=build.scalar("probe_inf",Tensor::FLOAT,std::numeric_limits<float>::infinity());
+  const bool by_channel=pass==CalibrationPass::Smoothing;
   const auto axis=by_channel?build.dims("probe_rows_axis",{0}):std::string{};
   std::vector<ProbeOutput> outputs;
-  Vectors values;
-  for(const auto& [input,width]:channels) {
+  outputs.reserve(values.size());
+  for (auto&& [input,maxima] : values) {
    auto x=input;
-   if(width) {
+   const auto width=std::ssize(maxima);
+   if (by_channel) {
     const auto dims=build.dims(input+"__rows_shape",{-1,width});
     x=build.node("Reshape",input+"__rows",{input,dims});
    }
-   auto guarded=build.guarded(x,inf);
-   if(width) outputs.push_back({build.reduction("ReduceMax",input+"__channel_max",{guarded,axis}),{width}});
-   else outputs.push_back({build.reduction("ReduceMax",input+"__absmax",{guarded}),{}});
-   values[input].resize(outputs.back().elements());
+   const auto guarded=build.guarded(x,inf);
+   if (by_channel) outputs.push_back({build.reduction("ReduceMax",input+"__channel_max",{guarded,axis}),{width},input,ProbeReduction::Maximum,maxima});
+   else outputs.push_back({build.reduction("ReduceMax",input+"__absmax",{guarded}),{},input,ProbeReduction::Maximum,maxima});
   }
-  std::size_t images=0;
-  run_calibration_probe(std::move(probe),outputs,reader,device,stream,stop,[&](std::span<const float> data,std::size_t real){
-   for(auto& [name,maxima]:values) {
-    for(auto& m:maxima) {
-     const auto next=data.front();data=data.subspan(1);
-     if(!std::isfinite(next)) throw std::invalid_argument("nonfinite calibration maximum for "+name);
-     m=std::max(m,double(next));
-    }
-   }
-   images+=real;
+  run_calibration_probe(std::move(probe),outputs,reader,device,stream,stop,[&](std::size_t images){
    if(progress) progress(pass,images,reader.size());
   });
-  return values;
  }
- struct MeanInput {std::int64_t channels;Half step;};
- using Means=std::map<std::string,std::array<std::vector<double>,2>>;
- Means means(const Model& model,const std::map<std::string,MeanInput>& inputs) const {
-  if(inputs.empty()) return {};
-  Model probe=model;Builder build(*probe.mutable_graph());
-  auto axis=build.dims("probe_means_axis",{1});
-  auto zero=build.scalar("probe_zero",Tensor::INT8,std::int8_t{0});
+ std::map<std::string,ChannelMeans> means(const Model& model, std::span<const BiasOperands> biases,
+                                          const std::map<std::string,double>& ranges) const {
+  Model probe=model;
+  Builder build(*probe.mutable_graph());
+  const auto axis=build.dims("probe_means_axis",{1});
+  const auto zero=build.scalar("probe_zero",Tensor::INT8,std::int8_t{0});
   const auto batch=reader.input().graph_batch;
   std::vector<ProbeOutput> outputs;
-  Means sums;
-  for(const auto& [x,measure]:inputs) {
-   auto shape=build.dims(x+"__shape",{batch,-1,measure.channels});
-   auto step=build.scalar(x+"__step",Tensor::FLOAT,static_cast<float>(measure.step));
-   auto rows=build.node("Reshape",x+"__rows",{x,shape});
-   auto q=build.node("QuantizeLinear",x+"__int8",{rows,step,zero});
-   auto dq=build.node("DequantizeLinear",x+"__dequantized",{q,step,zero});
-   for(const auto& values:{rows,dq}) outputs.push_back({build.reduction("ReduceMean",values+"__mean",{values,axis}),{batch,measure.channels}});
-   for(auto& sum:sums[x]) sum.resize(measure.channels);
-  }
-  std::size_t images=0;
-  run_calibration_probe(std::move(probe),outputs,reader,device,stream,stop,[&](std::span<const float> values,std::size_t real){
-   for(auto& [name,pair]:sums) for(auto& sum:pair) {
-    for(std::size_t i=0;i<real;++i) for(std::size_t c=0;c<sum.size();++c) {
-     auto v=values[i*sum.size()+c];
-     if(!std::isfinite(v)) throw std::invalid_argument("nonfinite calibration mean: "+name);
-     sum[c]+=double(v);
-    }
-    values=values.subspan(std::size_t(batch)*sum.size());
+  std::map<std::string,ChannelMeans> sums;
+  for (const auto& operands : biases) {
+   const auto& x=operands.activation;
+   const auto channels=operands.weight.dims(0);
+   const auto [it,inserted]=sums.try_emplace(x);
+   auto& [plain,rounded]=it->second;
+   if (!inserted) {
+    if (channels!=std::ssize(plain)) throw std::invalid_argument("inconsistent bias measurement channels: "+x);
+    continue;
    }
-   images+=real;
+   plain.resize(channels);
+   rounded.resize(channels);
+   const auto shape=build.dims(x+"__shape",{batch,-1,channels});
+   const auto step=build.scalar(x+"__step",Tensor::FLOAT,static_cast<float>(activation_step(ranges.at(x))));
+   const auto rows=build.node("Reshape",x+"__rows",{x,shape});
+   const auto q=build.node("QuantizeLinear",x+"__int8",{rows,step,zero});
+   const auto dq=build.node("DequantizeLinear",x+"__dequantized",{q,step,zero});
+   outputs.push_back({build.reduction("ReduceMean",rows+"__mean",{rows,axis}),{batch,channels},x,ProbeReduction::PerImageMean,plain});
+   outputs.push_back({build.reduction("ReduceMean",dq+"__mean",{dq,axis}),{batch,channels},x,ProbeReduction::PerImageMean,rounded});
+  }
+  run_calibration_probe(std::move(probe),outputs,reader,device,stream,stop,[&](std::size_t images){
    if(progress) progress(CalibrationPass::Biases,images,reader.size());
   });
-  for(auto& [name,pair]:sums) for(auto& sum:pair) for(auto& v:sum) v/=reader.size();
+  for (const auto& output : outputs)
+   for (double& value : output.accumulator) value/=reader.size();
   return sums;
  }
 };
-template<class F> void visit_norm_terms(const Index& index,const Norm& norm,const F& fn) {
- const auto& n=index.require_operation(norm.name);
- if(n.op_type()!="LayerNormalization" || n.input_size()!=3 || n.output_size()<1) throw std::invalid_argument("missing smoothing LayerNormalization: "+norm.name);
+template<class F> void visit_norm_terms(const Index& index,const SmoothingNorm& norm,const F& fn) {
+ const auto& n=index.require_operation(norm.node);
+ if(n.op_type()!="LayerNormalization" || n.input_size()!=3 || n.output_size()<1) throw std::invalid_argument("missing smoothing LayerNormalization: "+norm.node);
  const auto& output=n.output(0);
  const auto readers=index.readers(output);
- if(readers.size()!=norm.projections.size()) throw std::invalid_argument("smoothing readers changed: "+norm.name);
+ if(readers.size()!=norm.readers.size()) throw std::invalid_argument("smoothing readers changed: "+norm.node);
  for(int slot:{1,2}) {
   const auto* value=index.constant(n.input(slot));
-  if(!value || value->dims_size()!=1 || std::size_t(value->dims(0))!=norm.channels) throw std::invalid_argument("missing smoothing parameter: "+norm.name);
+  if(!value || value->dims_size()!=1 || value->dims(0)!=norm.channels) throw std::invalid_argument("missing smoothing parameter: "+norm.node);
   fn(n,slot,*value,std::size_t{1},false);
  }
- for(const auto& name:norm.projections) {
+ for(const auto& [name,columns]:norm.readers) {
   const auto& reader=index.require_operation(name);
   if(reader.op_type()!="MatMul" || reader.input_size()!=2 || reader.input(0)!=output) throw std::invalid_argument("missing smoothing projection: "+name);
   const auto* w=index.constant(reader.input(1));
-  if(!w || w->dims_size()!=2 || std::size_t(w->dims(0))!=norm.channels || w->dims(1)<=0) throw std::invalid_argument("invalid smoothing weights: "+name);
+  if(!w || w->dims_size()!=2 || w->dims(0)!=norm.channels || w->dims(1)!=columns) throw std::invalid_argument("invalid smoothing weights: "+name);
   fn(reader,1,*w,std::size_t(w->dims(1)),true);
  }
 }
-Vectors smoothing_scales(const Model& model,const std::vector<Norm>& norms,const Probes& probes) {
+ChannelStatistics smoothing_scales(const Model& model,std::span<const SmoothingNorm> norms,const Probes& probes) {
+ if(norms.empty()) return {};
  const Index index(model.graph());
- std::map<std::string,std::int64_t> channels;
- for(const auto& n:norms) channels.emplace(n.output,n.channels);
- auto maxima=probes.maxima(model,channels,CalibrationPass::Smoothing);
- Vectors result;
- for(const auto& n:norms) {
+ ChannelStatistics maxima, result;
+ maxima.reserve(norms.size());
+ for(const auto& n:norms) maxima.emplace_back(n.output,std::vector<double>(n.channels));
+ probes.maxima(model,maxima,CalibrationPass::Smoothing);
+ for(const auto& [n,peak]:std::views::zip(norms,maxima)) {
   check_calibration_stop(probes.stop);
-  auto& scales=maxima.at(n.output);
+  auto& scales=peak.second;
   std::vector<double> weights(n.channels);
   visit_norm_terms(index,n,[&](const Node&,int,const Tensor& t,std::size_t width,bool projection){
    if(!projection) return;
@@ -257,7 +219,7 @@ Vectors smoothing_scales(const Model& model,const std::vector<Norm>& norms,const
    }
   });
   double logs=0;
-  for(std::size_t c=0;c<n.channels;++c) {
+  for(std::size_t c=0;c<scales.size();++c) {
    scales[c]=scales[c]>0 && weights[c]>0 ? std::sqrt(scales[c])/std::sqrt(weights[c]) : 1;
    logs+=std::log(scales[c]);
   }
@@ -271,7 +233,7 @@ Vectors smoothing_scales(const Model& model,const std::vector<Norm>& norms,const
     fits=std::abs(x)<half_max;
    }
   });
-  if(fits) result.emplace(n.name,std::move(scales));
+  if(fits) result.emplace_back(n.node,std::move(scales));
  }
  return result;
 }
@@ -308,37 +270,43 @@ private:
  struct Swap {int pos,slot;Tensor value;};
  std::vector<Swap> swaps_;
 };
-void apply_smoothing(Model& model,const std::vector<Norm>& norms,const Vectors& scales,std::stop_token stop) {
+void apply_smoothing(Model& model,std::span<const SmoothingNorm> norms,const ChannelStatistics& scales,std::stop_token stop) {
+ if(scales.empty()) return;
  Replacements edit(*model.mutable_graph());
+ auto measured=scales.begin();
  for(const auto& n:norms) {
-  if(!scales.contains(n.name)) continue;
+  if(measured==scales.end()) break;
+  if(measured->first!=n.node) continue; // The FP32 fit check can skip a planned norm.
   check_calibration_stop(stop);
-  const auto& s=scales.at(n.name);
+  const auto& s=measured->second;
   visit_norm_terms(edit.index,n,[&](const Node& node,int slot,const Tensor& t,std::size_t width,bool projection){
    edit.replace(node,slot,t,"_smoothed",[&](double v,std::size_t i){return projection ? v*s[i/width] : v/s[i];});
   });
+  ++measured;
  }
  edit.finish();
 }
-Vectors bias_shifts(const Model& model,const std::vector<MlpBias>& biases,const std::map<std::string,double>& ranges,const Probes& probes) {
- const Index index(model.graph());
- std::map<std::string,Probes::MeanInput> inputs;
+ChannelStatistics bias_shifts(const Model& model,const Index& index,std::span<const MlpBias> biases,const std::map<std::string,double>& ranges,const Probes& probes) {
+ if(biases.empty()) return {};
+ std::vector<BiasOperands> operands;
+ operands.reserve(biases.size());
  for(const auto& bias:biases) {
-  const auto& n=index.require_operation(bias.projection);
-  const auto& x=n.input(0);
-  inputs.emplace(x,Probes::MeanInput{index.constant(n.input(1))->dims(0),activation_step(ranges.at(x))});
+  const auto& activation=index.require_input(bias.projection,0);
+  const auto* weight=index.constant(index.require_input(bias.projection,1));
+  if(!weight || weight->dims_size()!=2 || weight->dims(0)!=bias.input_channels || weight->dims(1)!=bias.output_channels)
+   throw std::invalid_argument("missing bias measurement weight: "+bias.projection);
+  operands.push_back({bias,activation,*weight});
  }
- const auto means=probes.means(model,inputs);
- Vectors result;
- for(const auto& bias:biases) {
+ const auto means=probes.means(model,operands,ranges);
+ ChannelStatistics result;
+ result.reserve(biases.size());
+ for(const auto& [bias,activation,w]:operands) {
   check_calibration_stop(probes.stop);
-  const auto& n=index.require_operation(bias.projection);
-  const auto& w=*index.constant(n.input(1));
   const FloatingElements values(w);
   const auto packed=quantize_weight(w,1);
-  const auto& [plain,rounded]=means.at(n.input(0));
+  const auto& [plain,rounded]=means.at(activation);
   const auto columns=packed.scales.size();
-  auto& shifts=result[bias.add];shifts.resize(columns);
+  auto& shifts=result.emplace_back(bias.add,std::vector<double>(columns)).second;
   std::vector<double> original(columns);
   for(std::size_t i=0;i<values.size();++i) {
    const auto r=i/columns,c=i%columns;
@@ -350,14 +318,15 @@ Vectors bias_shifts(const Model& model,const std::vector<MlpBias>& biases,const 
  }
  return result;
 }
-void apply_biases(Model& model,const std::vector<MlpBias>& biases,const Vectors& shifts) {
+void apply_biases(Model& model,std::span<const MlpBias> biases,const ChannelStatistics& shifts) {
+ if(biases.empty()) return;
  Replacements edit(*model.mutable_graph());
- for(const auto& bias:biases) {
+ for(const auto& [bias,measured]:std::views::zip(biases,shifts)) {
   const auto& add=edit.index.require_operation(bias.add);
   const auto& x=edit.index.require_input(bias.add,bias.slot);
-  const auto& shift=shifts.at(bias.add);
+  const auto& shift=measured.second;
   const auto* t=edit.index.constant(x);
-  if(add.op_type()!="Add" || !t || t->dims_size()!=1 || std::size_t(t->dims(0))!=shift.size()) throw std::invalid_argument("missing bias to correct: "+bias.add);
+  if(add.op_type()!="Add" || measured.first!=bias.add || !t || t->dims_size()!=1 || t->dims(0)!=std::ssize(shift)) throw std::invalid_argument("missing bias to correct: "+bias.add);
   edit.replace(add,bias.slot,*t,"_int8_corrected",[&](double v,std::size_t i){return v-shift[i];});
  }
  edit.finish();
@@ -436,41 +405,33 @@ MixedGraph prepare_mixed_graph(const AdmittedGraph& source,CalibrationReader& re
  source.require_sources_unchanged();
  check_calibration_stop(stop);
  MixedGraph result;
- std::vector<Norm> norms;
- std::vector<MlpBias> biases;
  auto plan=[&]{
   auto calibration=source.source();
   prepare_calibration_graph(calibration,admitted);
   check_calibration_stop(stop);
-  auto planned=plan_int8(calibration);
-  const bool detection=admitted.task==ModelTask::Detection;
+  auto planned=plan_int8(calibration,admitted.task);
   Probes probes{reader,device,stream,progress,stop};
-  if(detection) {
-   norms=smoothable(calibration,planned);
-   result.statistics.smoothing=smoothing_scales(calibration,norms,probes);
-   apply_smoothing(calibration,norms,result.statistics.smoothing,stop);
-  }
+  result.statistics.smoothing=smoothing_scales(calibration,planned.smoothing(),probes);
+  apply_smoothing(calibration,planned.smoothing(),result.statistics.smoothing,stop);
   const Index index(calibration.graph());
-  std::map<std::string,std::int64_t> scalar;
+  auto& ranges=result.statistics.ranges;
   for(const auto& s:planned.activations()) {
    if(index.require_input(s.node,s.slot)!=s.tensor) throw std::invalid_argument("calibration activation identity changed: "+s.node);
-   scalar.emplace(s.tensor,0);
+   ranges.try_emplace(s.tensor,0.);
   }
-  for(auto& [name,value]:probes.maxima(calibration,scalar,CalibrationPass::Ranges)) {
-   (void)activation_step(value.front());
-   result.statistics.ranges.emplace(name,value.front());
-  }
-  if(detection) {
-   biases=mlp_biases(calibration,planned);
-   result.statistics.bias_shifts=bias_shifts(calibration,biases,result.statistics.ranges,probes);
-  }
+  auto scalars=ranges | std::views::transform([](auto& entry) {
+   return std::pair<const std::string&,std::span<double>>(entry.first,std::span(&entry.second,1));
+  });
+  probes.maxima(calibration,scalars,CalibrationPass::Ranges);
+  for(const auto& [name,value]:ranges) (void)activation_step(value);
+  result.statistics.bias_shifts=bias_shifts(calibration,index,planned.biases(),ranges,probes);
   return planned;
  }();
  check_calibration_stop(stop);
  result.model=source.source();
  prepare_deployment_graph(result.model,admitted,DeploymentPrecision::MixedInt8Float16);
- apply_smoothing(result.model,norms,result.statistics.smoothing,stop);
- apply_biases(result.model,biases,result.statistics.bias_shifts);
+ apply_smoothing(result.model,plan.smoothing(),result.statistics.smoothing,stop);
+ apply_biases(result.model,plan.biases(),result.statistics.bias_shifts);
  insert_qdq(result.model,plan,result.statistics.ranges,stop);
  mmltk_onnx::checker::check_model(result.model);
  check_calibration_stop(stop);

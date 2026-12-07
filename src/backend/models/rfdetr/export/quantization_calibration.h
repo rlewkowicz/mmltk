@@ -6,11 +6,17 @@
 #include <map>
 #include <functional>
 #include <stop_token>
+#include <string>
+#include <utility>
+#include <vector>
 
 namespace mmltk::backend::models::rfdetr::precision {
+using ChannelStatistics = std::vector<std::pair<std::string,std::vector<double>>>;
 struct CalibrationStatistics {
- std::map<std::string,std::vector<double>> smoothing, bias_shifts;
+ // Measured norms and bias Adds retain the order of their structural targets.
+ ChannelStatistics smoothing;
  std::map<std::string,double> ranges;
+ ChannelStatistics bias_shifts;
 };
 struct MixedGraph {
  Model model;

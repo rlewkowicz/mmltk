@@ -9,6 +9,7 @@
 #include "src/common/math/checked_arithmetic.h"
 #include <algorithm>
 #include <array>
+#include <cmath>
 #include <optional>
 #include <exception>
 #include <stdexcept>
@@ -131,16 +132,39 @@ void finish_calibration_probe(std::exception_ptr operation,cudaError_t retiremen
  if(allocator_failure) std::rethrow_exception(allocator_failure);
  ensure_cuda_ok(retirement,"calibration session retirement");
 }
-std::size_t ProbeOutput::elements() const {
+std::size_t ProbeOutput::elements(std::int64_t batch) const {
  std::size_t size=1;
  for(auto d:shape) {
   if(d<=0) throw std::invalid_argument("invalid calibration reduction shape");
   size=common::math::checked_multiply(size,d,"calibration reduction size overflow");
  }
+ if (reduction==ProbeReduction::PerImageMean) {
+  if (shape.size()!=2 || shape.front()!=batch || std::size_t(shape.back())!=accumulator.size())
+   throw std::invalid_argument("calibration mean shape differs from its accumulator: "+input);
+ } else if (size!=accumulator.size()) {
+  throw std::invalid_argument("calibration maximum shape differs from its accumulator: "+input);
+ }
  return size;
 }
+void ProbeOutput::accumulate(std::span<const float> values, std::size_t real) const {
+ if (reduction == ProbeReduction::Maximum) {
+  for (std::size_t i = 0; i < accumulator.size(); ++i) {
+   const double value = values[i];
+   if (!std::isfinite(value)) throw std::invalid_argument("nonfinite calibration maximum for "+input);
+   accumulator[i] = std::max(accumulator[i],value);
+  }
+ } else {
+  for (std::size_t row = 0; row < real; ++row) {
+   for (std::size_t c = 0; c < accumulator.size(); ++c) {
+    const double value = values[row*accumulator.size()+c];
+    if (!std::isfinite(value)) throw std::invalid_argument("nonfinite calibration mean: "+input);
+    accumulator[c] += value;
+   }
+  }
+ }
+}
 void run_calibration_probe(Model probe,const std::vector<ProbeOutput>& outputs,CalibrationReader& reader,int device,cudaStream_t stream,std::stop_token stop,
- std::function_ref<void(std::span<const float>,std::size_t)> consume) {
+ std::function_ref<void(std::size_t)> progress) {
  check_calibration_stop(stop);
  if(outputs.empty()) return;
 
@@ -170,6 +194,12 @@ void run_calibration_probe(Model probe,const std::vector<ProbeOutput>& outputs,C
   for (const auto& v:graph.value_info()) declared.insert(v.name());
   for (auto& out:*graph.mutable_output()) if(declared.insert(out.name()).second) graph.add_value_info()->Swap(&out);
   graph.clear_output();
+  struct PackedOutput {
+   const ProbeOutput& measurement;
+   std::size_t offset, length;
+  };
+  std::vector<PackedOutput> packed;
+  packed.reserve(outputs.size());
   std::size_t total=0;
   for (const auto& output:outputs) {
    auto* value=graph.add_output(); value->set_name(output.name);
@@ -177,7 +207,9 @@ void run_calibration_probe(Model probe,const std::vector<ProbeOutput>& outputs,C
    tensor->set_elem_type(Tensor::FLOAT);
    auto* shape=tensor->mutable_shape();
    for(auto extent:output.shape) shape->add_dim()->set_dim_value(extent);
-   total=common::math::checked_add(total,output.elements(),"calibration output size overflow");
+   const auto length=output.elements(input.graph_batch);
+   packed.push_back({output,total,length});
+   total=common::math::checked_add(total,length,"calibration output size overflow");
   }
   // Assignment evidence refers to node names. Name ambiguous or anonymous
   // operations on this private probe alone so a CPU shape op cannot cover a matrix.
@@ -218,12 +250,9 @@ void run_calibration_probe(Model probe,const std::vector<ProbeOutput>& outputs,C
   r.tensors.reserve(outputs.size()+1);
   r.tensors.push_back(Ort::Value::CreateTensor<float>(memory,r.input.data_ptr<float>(),reader.batch_elements(),shape.data(),shape.size()));
   r.bindings->BindInput(input_name.c_str(),r.tensors.back());
-  std::size_t offset=0;
-  for (const auto& output:outputs) {
-   const auto count=output.elements();
+  for (const auto& [output,offset,count]:packed) {
    r.tensors.push_back(Ort::Value::CreateTensor<float>(memory,r.output.data_ptr<float>()+offset,count,output.shape.data(),output.shape.size()));
    r.bindings->BindOutput(output.name.c_str(),r.tensors.back());
-   offset+=count;
   }
   const auto host=std::span(r.host_input.data_ptr<float>(),reader.batch_elements());
   const auto result=std::span(r.host_output.data_ptr<float>(),total);
@@ -243,9 +272,10 @@ void run_calibration_probe(Model probe,const std::vector<ProbeOutput>& outputs,C
     ensure_cuda_ok(cudaMemcpyAsync(result.data(),r.output.data_ptr(),result.size_bytes(),cudaMemcpyDeviceToHost,stream),"calibration reduction readback");
     ensure_cuda_ok(cudaStreamSynchronize(stream),"calibration reduction completion");
     check_calibration_stop(stop);
-    consume(result,real);
-    check_calibration_stop(stop);
+    for (const auto& [output,offset,count]:packed) output.accumulate(result.subspan(offset,count),real);
     first+=real;
+    progress(first);
+    check_calibration_stop(stop);
   }
  } catch (...) {
   operation=std::current_exception();
