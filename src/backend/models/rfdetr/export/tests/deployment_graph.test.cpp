@@ -26,11 +26,18 @@
 #include "src/frameworks/reflection/reflected_field_policy.h"
 #include "src/frameworks/reflection/reflection_metadata.h"
 #include "src/test_support/filesystem_test_utils.hpp"
+#include "src/test_support/linux_process_test_utils.hpp"
+#include <sys/resource.h>
+#include <sys/stat.h>
+#include <sys/wait.h>
+#include <unistd.h>
 #include <catch2/generators/catch_generators.hpp>
 #include <catch2/matchers/catch_matchers_exception.hpp>
+#include <catch2/matchers/catch_matchers_string.hpp>
 #include <nlohmann/json.hpp>
 #include <algorithm>
 #include <array>
+#include <concepts>
 #include <cstdint>
 #include <cstdlib>
 #include <filesystem>
@@ -190,6 +197,10 @@ std::vector<std::string> admit_output_roles(const rf::ModelInfo& graph, rf::Mode
  return roles;
 }
 namespace pg = rf::precision;
+static_assert(std::movable<pg::AdmittedGraph> && !std::copyable<pg::AdmittedGraph> && !std::default_initializable<pg::AdmittedGraph>);
+static_assert(std::same_as<decltype(std::declval<pg::AdmittedGraph&>().source()), const pg::Model&>);
+static_assert(std::same_as<decltype(std::declval<pg::AdmittedGraph&>().input()), const rf::AdmittedDeploymentInput&>);
+static_assert(std::same_as<decltype(std::declval<pg::AdmittedGraph&>().source_files()), const pg::AdmittedGraph::SourceFiles&>);
 rf::DeploymentBuild mixed_build() {
  rf::DeploymentBuild build;
  build.precision = rf::DeploymentPrecision::MixedInt8Float16;
@@ -230,9 +241,9 @@ pg::Model tiny_graph() {
 }
 class CpuProbe final {
 public:
+ explicit CpuProbe(const pg::Model& model) { open(model); }
  CpuProbe(pg::Model& model,std::span<const std::string> additional) {
   auto& g=*model.mutable_graph();
-  input_=pg::image_input(g).name();
   auto outputs=g.output_size();
   std::vector<const pg::Value*> additional_outputs;
   additional_outputs.reserve(additional.size());
@@ -246,12 +257,7 @@ public:
    }
   }
   for(const auto* declaration:additional_outputs) *g.add_output()=*declaration;
-  Ort::SessionOptions options;
-  options.SetIntraOpNumThreads(1);
-  options.SetInterOpNumThreads(1);
-  const auto bytes=model.SerializeAsString();
-  session_=Ort::Session(environment_.get(),bytes.data(),bytes.size(),options);
-  for(const auto& v:g.output()) names_.push_back(v.name());
+  open(model);
   g.mutable_output()->DeleteSubrange(outputs,g.output_size()-outputs);
  }
  std::map<std::string,torch::Tensor> run(const torch::Tensor& input) {
@@ -270,6 +276,15 @@ public:
   return tensors;
  }
 private:
+ void open(const pg::Model& model) {
+  input_=pg::image_input(model.graph()).name();
+  Ort::SessionOptions options;
+  options.SetIntraOpNumThreads(1);
+  options.SetInterOpNumThreads(1);
+  const auto bytes=model.SerializeAsString();
+  session_=Ort::Session(environment_.get(),bytes.data(),bytes.size(),options);
+  for(const auto& v:model.graph().output()) names_.push_back(v.name());
+ }
  mmltk::backend::ml::runtime::OnnxEnvironment environment_{ORT_LOGGING_LEVEL_ERROR,"deployment-graph"};
  Ort::Session session_{nullptr};
  std::vector<std::string> names_;
@@ -540,11 +555,11 @@ pg::Model verify_mixed_copy(const pg::Model& source,const rf::AdmittedDeployment
  return deployed;
 }
 ComparisonRun compare_prepared_graph(const pg::AdmittedGraph& admitted,const torch::Tensor& pixels,const Json* expected_plan=nullptr) {
- auto calibration=admitted.source;
- pg::prepare_calibration_graph(calibration,admitted.input);
+ auto calibration=admitted.source();
+ pg::prepare_calibration_graph(calibration,admitted.input());
  auto plan=pg::plan_int8(calibration);
  if(expected_plan) check_plan(calibration,plan,*expected_plan);
- verify_mixed_copy(admitted.source,admitted.input,calibration,plan,pixels);
+ verify_mixed_copy(admitted.source(),admitted.input(),calibration,plan,pixels);
  ComparisonRun run{semantic_inputs(calibration,plan),attention_roles(calibration,plan),{}};
  std::map<std::string,unsigned> digest_counts;
  for(const auto& [id,projection]:run.weights) ++digest_counts[projection.digest];
@@ -933,7 +948,7 @@ TEST_CASE("Pinned deployment references bind training state, graph plans and raw
   const auto pixels=normalized_row(held_path,entry.resolution,0);
   auto reference=[&] {
    auto graph=pg::open_graph(fp32_path,mixed_build(),{},contract);
-   auto baseline=run_reference(graph.source,{},pixels);
+   const auto baseline = CpuProbe(graph.source()).run(pixels);
    auto result=compare_prepared_graph(graph,pixels,&plan);
    for(const auto& [name,tensor]:baseline) {
     const auto role=rf::RfdetrOutputSchema::canonical_role(name,true);
@@ -943,10 +958,11 @@ TEST_CASE("Pinned deployment references bind training state, graph plans and raw
   }();
   {
    auto graph=pg::open_graph(fp32_path,rf::DeploymentBuild{}, {},contract);
-   pg::prepare_deployment_graph(graph.source,graph.input,rf::DeploymentPrecision::Float16);
+   auto deployment = graph.source();
+   pg::prepare_deployment_graph(deployment,graph.input(),rf::DeploymentPrecision::Float16);
    auto expected=pg::read_model(fp16_path);
-   compare_fp16_weights(graph.source,expected);
-   const auto actual=run_reference(graph.source,{},pixels);
+   compare_fp16_weights(deployment,expected);
+   const auto actual=run_reference(deployment,{},pixels);
    const auto independent=run_reference(expected,{},pixels);
    for(const auto& [name,tensor]:independent) check_values(actual.at(name),tensor,true);
   }
@@ -1350,6 +1366,23 @@ TEST_CASE("FP16 graph inputs retain overridable defaults before the image bindin
  REQUIRE(graph.initializer(0).data_type()==pg::Tensor::FLOAT);
  check_values(CpuProbe(model,{}).run(pixels).at("labels"),expected.at("labels"),true);
 }
+namespace {
+void declare_external_span(pg::Tensor& tensor, const std::string& location, std::size_t offset, std::size_t length) {
+ tensor.set_data_location(pg::Tensor::EXTERNAL);
+ const auto field = [&](const char* key, const std::string& value) {
+  auto* entry = tensor.add_external_data();
+  entry->set_key(key);
+  entry->set_value(value);
+ };
+ field("location", location);
+ field("offset", std::to_string(offset));
+ field("length", std::to_string(length));
+}
+void write_graph(const fs::path& path, const pg::Model& model) {
+ std::ofstream out(path, std::ios::binary);
+ REQUIRE(model.SerializeToOstream(&out));
+}
+}
 TEST_CASE("Reduced precision owns model-relative external tensor spans before relocating a graph", "[rfdetr][onnx][deployment]") {
  const mmltk::testsupport::ScopedTempDir temp("external-precision");
  const auto path=temp.path()/"source.onnx", sidecar=temp.path()/"tensor.data";
@@ -1357,13 +1390,8 @@ TEST_CASE("Reduced precision owns model-relative external tensor spans before re
  auto& g=*model.mutable_graph();
  auto& w=*g.mutable_initializer(0);
  auto payload=pg::floating_bytes(w);
- const auto external=[&](pg::Tensor& t) {
-  t.clear_float_data(); t.clear_raw_data(); t.set_data_location(pg::Tensor::EXTERNAL);
-  for (const auto& [key,val]:std::map<std::string,std::string>{{"location","tensor.data"},{"offset","5"},{"length",std::to_string(payload.size())}}) {
-   auto& entry=*t.add_external_data(); entry.set_key(key); entry.set_value(val);
-  }
- };
- external(w);
+ w.clear_float_data();
+ declare_external_span(w, "tensor.data", 5, payload.size());
  op(g,"Min","island",{"weight","weight"},"retained");
  auto& predicate=*g.add_initializer(); predicate.set_name("condition"); predicate.set_data_type(pg::Tensor::BOOL); predicate.add_int32_data(1);
  auto& branch=op(g,"If","select",{"condition"},"branch_value");
@@ -1374,45 +1402,73 @@ TEST_CASE("Reduced precision owns model-relative external tensor spans before re
   auto* attr=c.add_attribute(); attr->set_name("value"); attr->set_type(pg::Attribute::TENSOR); *attr->mutable_t()=w;
   *nested.add_output()=value_info("result",pg::Tensor::FLOAT,{4,4});
  }
- {
-  std::ofstream out(path,std::ios::binary);
-  REQUIRE(model.SerializeToOstream(&out));
- }
+ write_graph(path, model);
  REQUIRE(pg::inspect(pg::read_model(path),path).input.name=="pixels");
+ SECTION("nonregular model and tensor inputs identify the selected path") {
+  const auto directory = temp.path() / "directory.onnx";
+  REQUIRE(fs::create_directory(directory));
+  CHECK_THROWS_WITH(pg::open_graph(directory, mixed_build()), Catch::Matchers::ContainsSubstring(directory.string()));
+  REQUIRE(::mkfifo(sidecar.c_str(), 0600) == 0);
+  CHECK_THROWS_WITH(pg::open_graph(path, mixed_build()), Catch::Matchers::ContainsSubstring(sidecar.string()));
+ }
  SECTION("file missing or span truncated") {
   CHECK_THROWS(pg::open_graph(path,mixed_build()));
   std::ofstream(sidecar,std::ios::binary).write(payload.data(),payload.size());
   CHECK_THROWS_AS(pg::open_graph(path,mixed_build()),std::invalid_argument);
+ }
+ SECTION("omitted and zero lengths read exactly to the end of the file") {
+  if (GENERATE(false, true)) w.mutable_external_data(2)->set_value("0");
+  else w.mutable_external_data()->RemoveLast();
+  write_graph(path, model);
+  mmltk::testsupport::write_text_file(sidecar, "start" + payload);
+  REQUIRE(pg::open_graph(path, mixed_build()).source().graph().initializer(0).raw_data() == payload);
+  std::ofstream(sidecar, std::ios::app | std::ios::binary).put('x');
+  CHECK_THROWS_AS(pg::open_graph(path, mixed_build()), std::invalid_argument);
+ }
+ SECTION("malformed and out-of-range spans refuse admission") {
+  mmltk::testsupport::write_text_file(sidecar, "start" + payload);
+  for (const auto& [field, value] : std::array<std::pair<int, const char*>, 4>{{{1,"-1"}, {1,"1000"}, {2,"2"}, {2,"18446744073709551616"}}}) {
+   CAPTURE(field, value);
+   auto bad = model;
+   bad.mutable_graph()->mutable_initializer(0)->mutable_external_data(field)->set_value(value);
+   write_graph(path, bad);
+   CHECK_THROWS_AS(pg::open_graph(path, mixed_build()), std::invalid_argument);
+  }
  }
  SECTION("source path and opened protobuf identify the same file") {
   const auto selected=temp.path()/"selected.onnx", other=temp.path()/"other.onnx";
   fs::create_symlink(path.filename(),selected);
   {std::ofstream out(sidecar,std::ios::binary);out<<"start";out.write(payload.data(),payload.size());}
   auto admitted=pg::open_graph(selected,mixed_build());
-  const auto& identity=admitted.source_files.at(selected);
+  const auto& identity=admitted.source_files().at(selected);
   REQUIRE(identity==mmltk::common::io::FileSnapshot::Read(path));
-  REQUIRE(admitted.source.graph().initializer(0).raw_data()==payload);
+  REQUIRE(admitted.source().graph().initializer(0).raw_data()==payload);
+  REQUIRE_NOTHROW(admitted.require_sources_unchanged());
   {std::ofstream out(other,std::ios::binary);out.put(static_cast<char>(0xff));}
   REQUIRE(fs::remove(selected));
   fs::create_symlink(other.filename(),selected);
   CHECK_THROWS_AS(identity.RequireUnchanged(selected),std::runtime_error);
+  CHECK_THROWS_AS(admitted.require_sources_unchanged(),std::runtime_error);
   CHECK_THROWS_AS(pg::open_graph(selected,mixed_build()),std::runtime_error);
  }
  SECTION("independent working copies share the admitted source snapshot") {
   {std::ofstream out(sidecar,std::ios::binary);out<<"start";out.write(payload.data(),payload.size());out<<"tail";}
   auto admitted=pg::open_graph(path,mixed_build());
-  REQUIRE(admitted.source_files.size()==2);
-  REQUIRE(admitted.source_files.contains(sidecar));
+  REQUIRE(admitted.source_files().size()==2);
+  REQUIRE(admitted.source_files().contains(sidecar));
+  const auto original = admitted.source().SerializeAsString();
   REQUIRE(fs::remove(sidecar));
-  auto calibration=admitted.source;
-  pg::prepare_calibration_graph(calibration,admitted.input);
+  CHECK_THROWS_AS(admitted.require_sources_unchanged(),std::runtime_error);
+  auto calibration=admitted.source();
+  pg::prepare_calibration_graph(calibration,admitted.input());
   REQUIRE(pg::plan_int8(calibration).weighted().size()==1);
-  pg::prepare_deployment_graph(admitted.source,admitted.input,rf::DeploymentPrecision::MixedInt8Float16);
-  const pg::Index index(admitted.source.graph());
+  auto deployment = admitted.source();
+  pg::prepare_deployment_graph(deployment,admitted.input(),rf::DeploymentPrecision::MixedInt8Float16);
+  const pg::Index index(deployment.graph());
   REQUIRE(index.constant("weight")->data_type()==pg::Tensor::FLOAT);
   CHECK(index.constant("weight")->raw_data()==payload);
   int nested_constants=0;
-  pg::visit_graphs(admitted.source.graph(),[&](const pg::Graph& scope) {
+  pg::visit_graphs(deployment.graph(),[&](const pg::Graph& scope) {
    for(const auto& n:scope.node()) if(n.name()=="shared-range") {
     const auto& tensor=pg::attribute(n,"value")->t();
     REQUIRE(tensor.data_type()==pg::Tensor::FLOAT16);
@@ -1422,7 +1478,155 @@ TEST_CASE("Reduced precision owns model-relative external tensor spans before re
    }
   });
   CHECK(nested_constants==2);
+  CHECK(admitted.source().SerializeAsString()==original);
  }
+}
+TEST_CASE("File admission embeds retained function and training tensors in their original protobuf fields", "[rfdetr][onnx][deployment]") {
+ const mmltk::testsupport::ScopedTempDir temp("retained-onnx-spans");
+ const auto path = temp.path() / "source.onnx";
+ const auto shared = temp.path() / "shared.data", training = temp.path() / "training.data";
+ const std::array<std::uint8_t,16> bytes{0, 0xab, 0x21, 0x03, 0x00, 0x80, 0x7f, 0xff, 1, 0, 0, 0, 0, 0, 0, 0};
+ const std::array<std::uint8_t,8> updates{0, 0, 0, 0, 0, 0, 0x19, 0xc4};
+ // The two encodings describe the same model. Compare the whole protobuf after unlinking its inputs.
+ const auto fixture = [&](bool external) {
+  const auto tensor = [&](const std::string& name, int type, int elements, std::size_t offset, std::size_t length, const char* file = "shared.data") {
+   pg::Tensor result;
+   result.set_name(name);
+   result.set_data_type(type);
+   result.add_dims(elements);
+   if (external) declare_external_span(result, file, offset, length);
+   else {
+    result.set_data_location(pg::Tensor::DEFAULT);
+    const auto* data = std::string_view(file) == "training.data" ? updates.data() : bytes.data();
+    result.set_raw_data(data + offset, length);
+   }
+   return result;
+  };
+  const auto sparse = [&](const std::string& name) {
+   mmltk_onnx::SparseTensorProto result;
+   result.add_dims(2);
+   *result.mutable_values() = tensor(name, pg::Tensor::FLOAT16, 1, 4, 2);
+   *result.mutable_indices() = tensor(name + "-indices", pg::Tensor::INT64, 1, 8, 8);
+   return result;
+  };
+  const auto attribute = [](pg::Attribute* attr, const char* name, pg::Attribute::AttributeType type) -> pg::Attribute& {
+   attr->set_name(name);
+   attr->set_type(type);
+   return *attr;
+  };
+  auto model = tiny_graph();
+  model.set_ir_version(11);
+  auto& function = *model.add_functions();
+  function.set_name("StoredConstants");
+  function.set_domain("test.local");
+  function.add_opset_import()->set_version(17);
+  auto& literals = attribute(function.add_attribute_proto(), "constants", pg::Attribute::TENSORS);
+  *literals.add_tensors() = tensor("packed", pg::Tensor::UINT4, 3, 2, 2);
+  *literals.add_tensors() = tensor("bytes", pg::Tensor::UINT8, 2, 6, 2);
+  auto& defaults = attribute(function.add_attribute_proto(), "branches", pg::Attribute::GRAPHS);
+  auto& nested = *defaults.add_graphs();
+  nested.set_name("default-graph");
+  *nested.add_sparse_initializer() = sparse("default-sparse");
+  auto& repeated = attribute(function.add_attribute_proto(), "sparse-list", pg::Attribute::SPARSE_TENSORS);
+  *repeated.add_sparse_tensors() = sparse("first");
+  *repeated.add_sparse_tensors() = sparse("second");
+  auto& node = *function.add_node();
+  node.set_op_type("Constant");
+  node.add_output("local-value");
+  function.add_output("local-value");
+  *attribute(node.add_attribute(), "sparse_value", pg::Attribute::SPARSE_TENSOR).mutable_sparse_tensor() = sparse("local-sparse");
+  function.add_input("condition");
+  auto& branch = *function.add_node();
+  branch.set_op_type("If");
+  branch.add_input("condition");
+  branch.add_output("selected");
+  function.add_output("selected");
+  for (auto name : {"then_branch", "else_branch"}) {
+   auto& body = *attribute(branch.add_attribute(), name, pg::Attribute::GRAPH).mutable_g();
+   body.set_name(name);
+   *body.add_initializer() = tensor("result", pg::Tensor::UINT8, 1, 1, 1);
+   *body.add_output() = value_info("result", pg::Tensor::UINT8, {1});
+  }
+  auto& info = *model.add_training_info();
+  auto& init = *info.mutable_initialization();
+  init.set_name("retained-initialization");
+  *init.add_initializer() = tensor("seed", pg::Tensor::UINT8, 1, 6, 1, "training.data");
+  auto& algorithm = *info.mutable_algorithm();
+  algorithm.set_name("retained-algorithm");
+  auto& constant = op(algorithm, "Constant", "update", {}, "value");
+  *attribute(constant.add_attribute(), "value", pg::Attribute::TENSOR).mutable_t() = tensor("update", pg::Tensor::INT8, 2, 6, 2, "training.data");
+  model.add_training_info();  // Absent optional graphs must survive the walk.
+  return model;
+ };
+ write_graph(path, fixture(true));
+ mmltk::testsupport::write_binary_file(shared, bytes);
+ SECTION("a missing or truncated training-only source refuses admission") {
+  CHECK_THROWS(pg::open_graph(path, mixed_build()));
+  mmltk::testsupport::write_binary_file(training, std::span(updates).first(7));
+  CHECK_THROWS_AS(pg::open_graph(path, mixed_build()), std::invalid_argument);
+ }
+ SECTION("a training sidecar replaced by a directory fails named revalidation") {
+  mmltk::testsupport::write_binary_file(training, updates);
+  const auto admission = pg::open_graph(path, mixed_build());
+  REQUIRE(fs::remove(training));
+  REQUIRE(fs::create_directory(training));
+  CHECK_THROWS_WITH(admission.require_sources_unchanged(), Catch::Matchers::ContainsSubstring(training.string()));
+ }
+ SECTION("physical spans and sparse indices survive replacement and removal") {
+  mmltk::testsupport::write_binary_file(training, updates);
+  const auto admission = pg::open_graph(path, mixed_build());
+  REQUIRE(admission.source_files().size() == 3);
+  for (const auto& source : {path, shared, training}) CHECK(admission.source_files().at(source) == mmltk::common::io::FileSnapshot::Read(source));
+  REQUIRE_NOTHROW(admission.require_sources_unchanged());
+  const auto replacement = temp.path() / "replacement";
+  mmltk::testsupport::write_binary_file(replacement, bytes);
+  fs::rename(replacement, shared);
+  CHECK_THROWS_AS(admission.require_sources_unchanged(), std::runtime_error);
+  for (const auto& source : {path, shared, training}) REQUIRE(fs::remove(source));
+  CHECK(admission.source().SerializeAsString() == fixture(false).SerializeAsString());
+ }
+}
+TEST_CASE("File admission reads more ONNX sidecars than its descriptor limit", "[rfdetr][onnx][deployment][onnx-sidecar-descriptors]") {
+ constexpr rlim_t budget = 32;
+ rlimit limit{};
+ REQUIRE(::getrlimit(RLIMIT_NOFILE, &limit) == 0);
+ if (limit.rlim_cur > budget) {
+  // Re-exec only this case so the rest of the suite retains its descriptor limit and workers.
+  limit.rlim_cur = budget;
+  const auto child = ::fork();
+  if (child == 0) {
+   if (::setrlimit(RLIMIT_NOFILE, &limit) == 0) ::execl("/proc/self/exe", "deployment-graph", "[onnx-sidecar-descriptors]", static_cast<char*>(nullptr));
+   std::_Exit(127);
+  }
+  REQUIRE(child > 0);
+  mmltk::testsupport::ScopedTestChild owner{child};
+  const int status = owner.Wait();
+  REQUIRE(WIFEXITED(status));
+  REQUIRE(WEXITSTATUS(status) == 0);
+  return;
+ }
+ const mmltk::testsupport::ScopedTempDir temp("many-onnx-sidecars");
+ const auto path = temp.path() / "source.onnx";
+ auto model = tiny_graph();
+ auto& graph = *model.mutable_graph();
+ const int initializers = graph.initializer_size();
+ constexpr int sidecars = 48;
+ for (int i = 0; i < sidecars; ++i) {
+  auto& tensor = *graph.add_initializer();
+  const auto name = "weight-" + std::to_string(i);
+  tensor.set_name(name);
+  tensor.set_data_type(pg::Tensor::UINT8);
+  declare_external_span(tensor, name, 0, 1);
+  mmltk::testsupport::write_binary_file(temp.path() / name, std::array{static_cast<std::uint8_t>(i)});
+ }
+ write_graph(path, model);
+ const auto admission = pg::open_graph(path, mixed_build());
+ REQUIRE(admission.source_files().size() == sidecars + 1);
+ for (int i = 0; i < sidecars; ++i) {
+  const auto& tensor = admission.source().graph().initializer(initializers + i);
+  CHECK(tensor.raw_data() == std::string(1, static_cast<char>(i)));
+ }
+ REQUIRE_NOTHROW(admission.require_sources_unchanged());
 }
 TEST_CASE("FP16 conversion preserves physical producer types on blocked and LayerNormalization edges", "[rfdetr][onnx][deployment]") {
  auto model=tiny_graph();

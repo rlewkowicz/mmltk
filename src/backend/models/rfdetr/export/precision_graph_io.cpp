@@ -5,21 +5,23 @@
 #include "src/backend/models/rfdetr/core/class_layout.h"
 #include "src/frameworks/reflection/reflection_metadata.h"
 #include "src/common/io/file_memory.h"
-#include "src/common/io/scoped_fd.h"
 #include <onnx/checker.h>
 #include <cerrno>
 #include <charconv>
 #include <fcntl.h>
+#include <functional>
 #include <stdexcept>
+#include <string>
 #include <system_error>
 #include <utility>
+#include <vector>
 namespace mmltk::backend::models::rfdetr::precision {
 namespace {
-common::io::ScopedFd open_model_file(const std::filesystem::path& path) {
- common::io::ScopedFd file(::open(path.c_str(),O_RDONLY | O_CLOEXEC));
- if (file.get()<0) {
-  const auto error=errno;
-  throw std::system_error(error,std::generic_category(),"failed to open ONNX model: " + path.string());
+common::io::FileHandle open_onnx_file(const std::filesystem::path& path, int flags, const char* component) {
+ common::io::FileHandle file(::open(path.c_str(), O_RDONLY | O_CLOEXEC | flags));
+ if (file.get() < 0) {
+  const auto error = errno;
+  throw std::system_error(error, std::generic_category(), std::string("failed to open ") + component + ": " + path.string());
  }
  return file;
 }
@@ -28,9 +30,15 @@ Model parse_model(int fd, const std::filesystem::path& path) {
  if (!model.ParseFromFileDescriptor(fd)) throw std::runtime_error("failed to parse ONNX model: " + path.string());
  return model;
 }
-void verify_source(const common::io::FileSnapshot& snapshot, int fd, const std::filesystem::path& path) {
- if (common::io::FileSnapshot::Read(fd)!=snapshot) throw std::runtime_error("ONNX source changed while reading: " + path.string());
- snapshot.RequireUnchanged(path);
+common::io::FileSnapshot regular_descriptor_snapshot(int fd, const std::filesystem::path& path) {
+ try {
+  return common::io::FileSnapshot::Read(fd);
+ } catch (const std::runtime_error& error) {
+  throw std::runtime_error("cannot inspect opened ONNX source as a regular file: " + path.string() + " (" + error.what() + ")");
+ }
+}
+void verify_descriptor(const common::io::FileSnapshot& snapshot, int fd, const std::filesystem::path& path) {
+ if (regular_descriptor_snapshot(fd, path) != snapshot) throw std::runtime_error("ONNX source changed while reading: " + path.string());
 }
 [[nodiscard]] std::string onnx_tensor_dtype_name(const int elem_type) {
  using DataType = mmltk_onnx::TensorProto_DataType;
@@ -51,7 +59,7 @@ void verify_source(const common::io::FileSnapshot& snapshot, int fd, const std::
 }
 } // namespace
 Model read_model(const std::filesystem::path& model_path) {
- const auto file=open_model_file(model_path);
+ const auto file = open_onnx_file(model_path, 0, "ONNX model");
  return parse_model(file.get(),model_path);
 }
 TensorInfo tensor_info(const Value& value_info) {
@@ -126,9 +134,49 @@ std::size_t external_extent(const mmltk_onnx::StringStringEntryProto& field) {
  if (error != std::errc{} || end != text.data() + text.size()) throw std::invalid_argument("invalid external tensor " + field.key());
  return value;
 }
-void materialize_sidecars(AdmittedGraph& admitted, const std::filesystem::path& directory) {
- std::map<std::filesystem::path, common::io::FileHandle> handles;
- const auto materialize = [&](Tensor& tensor) {
+void visit_stored_tensors(Model& model, std::function_ref<void(Tensor&)> visit) {
+ const auto sparse = [&](mmltk_onnx::SparseTensorProto& tensor) {
+  if (tensor.has_values()) visit(*tensor.mutable_values());
+  if (tensor.has_indices()) visit(*tensor.mutable_indices());
+ };
+ const auto attributes = [&](auto& list) {
+  for (auto& attr : list) {
+   if (attr.has_t()) visit(*attr.mutable_t());
+   for (auto& tensor : *attr.mutable_tensors()) visit(tensor);
+   if (attr.has_sparse_tensor()) sparse(*attr.mutable_sparse_tensor());
+   for (auto& tensor : *attr.mutable_sparse_tensors()) sparse(tensor);
+  }
+ };
+ const auto walk_graph = [&](Graph& root) {
+  visit_graphs(root, [&](Graph& graph) {
+   for (auto& tensor : *graph.mutable_initializer()) visit(tensor);
+   for (auto& tensor : *graph.mutable_sparse_initializer()) sparse(tensor);
+   for (auto& node : *graph.mutable_node()) attributes(*node.mutable_attribute());
+  });
+ };
+ walk_graph(*model.mutable_graph());
+ for (auto& function : *model.mutable_functions()) {
+  const auto walk_attributes = [&](auto& list) {
+   attributes(list);
+   visit_child_graphs(list, walk_graph);
+  };
+  walk_attributes(*function.mutable_attribute_proto());
+  for (auto& node : *function.mutable_node()) walk_attributes(*node.mutable_attribute());
+ }
+ for (auto& training : *model.mutable_training_info()) {
+  if (training.has_initialization()) walk_graph(*training.mutable_initialization());
+  if (training.has_algorithm()) walk_graph(*training.mutable_algorithm());
+ }
+}
+struct ExternalSpan {
+ Tensor* tensor;
+ std::size_t offset, bytes;
+};
+void materialize_sidecars(Model& model, const std::filesystem::path& directory, AdmittedGraph::SourceFiles& files) {
+ // Protobuf containers retain their structure while groups borrow the individual tensors.
+ std::map<std::filesystem::path, std::vector<ExternalSpan>> groups;
+ const auto base = directory.string();
+ visit_stored_tensors(model, [&](Tensor& tensor) {
   if (tensor.data_location() != Tensor::EXTERNAL) return;
   std::string location;
   std::size_t offset = 0, length = 0;
@@ -138,51 +186,57 @@ void materialize_sidecars(AdmittedGraph& admitted, const std::filesystem::path& 
    else if (field.key() == "length") length = external_extent(field);
   }
   // Use ONNX's own model-relative path admission before opening any span.
-  const auto path = mmltk_onnx::checker::resolve_external_data_location(directory.string(), location, tensor.name());
-  auto [it, inserted] = handles.try_emplace(path);
+  const auto path = mmltk_onnx::checker::resolve_external_data_location(base, location, tensor.name());
+  auto [it, inserted] = files.try_emplace(path);
   if (inserted) {
-   it->second = common::io::FileHandle::open_readonly(path);
-   admitted.source_files.try_emplace(path, common::io::FileSnapshot::Read(it->second.get()));
+   const auto snapshot = common::io::FileSnapshot::ReadIfRegular(path);
+   if (!snapshot) throw std::runtime_error("external ONNX tensor file disappeared or changed type: " + path);
+   it->second = *snapshot;
   }
-  const auto size = admitted.source_files.at(path).bytes;
   const auto bytes = raw_tensor_size(tensor);
-  if (offset > size || (length ? length : size-offset) != bytes || bytes > size-offset)
+  const auto size = it->second.bytes;
+  if (offset > size || (length ? length : size - offset) != bytes || bytes > size - offset)
    throw std::invalid_argument("external ONNX tensor span disagrees with its type and shape: " + path + " (" + tensor.name() + ")");
-  auto* raw = tensor.mutable_raw_data();
-  raw->resize(bytes);
-  it->second.pread_all(raw->data(),bytes,offset);
-  tensor.set_data_location(Tensor::DEFAULT);
-  tensor.clear_external_data();
- };
- const auto sparse = [&](auto& tensor) { materialize(*tensor.mutable_values()); materialize(*tensor.mutable_indices()); };
- const auto attributes = [&](auto& node) {
-  for (auto& attr : *node.mutable_attribute()) {
-   if (attr.has_t()) materialize(*attr.mutable_t());
-   for (auto& t : *attr.mutable_tensors()) materialize(t);
-   if (attr.has_sparse_tensor()) sparse(*attr.mutable_sparse_tensor());
-   for (auto& t : *attr.mutable_sparse_tensors()) sparse(t);
-  }
- };
- visit_graphs(*admitted.source.mutable_graph(), [&](Graph& graph) {
-  for (auto& t : *graph.mutable_initializer()) materialize(t);
-  for (auto& t : *graph.mutable_sparse_initializer()) sparse(t);
-  for (auto& node : *graph.mutable_node()) attributes(node);
+  groups[path].push_back({&tensor, offset, bytes});
  });
- for (const auto& [path,file] : handles) verify_source(admitted.source_files.at(path),file.get(),path);
+ for (const auto& [path, spans] : groups) {
+  const auto file = open_onnx_file(path, O_NONBLOCK, "external ONNX tensor file");
+  const auto& snapshot = files.at(path);
+  verify_descriptor(snapshot, file.get(), path);
+  for (const auto& [tensor, offset, bytes] : spans) {
+   auto* raw = tensor->mutable_raw_data();
+   raw->resize(bytes);
+   try {
+    file.pread_all(raw->data(), bytes, offset);
+   } catch (const std::runtime_error& error) {
+    throw std::runtime_error("failed to read external ONNX tensor " + tensor->name() + " from " + path.string() + ": " + error.what());
+   }
+   tensor->set_data_location(Tensor::DEFAULT);
+   tensor->clear_external_data();
+  }
+  verify_descriptor(snapshot, file.get(), path);
+ }
 }
 } // namespace
+void AdmittedGraph::require_sources_unchanged() const {
+ for (const auto& [path, snapshot] : source_files_) {
+  if (common::io::FileSnapshot::ReadIfRegular(path) != snapshot) throw std::runtime_error("ONNX source changed since admission: " + path.string());
+ }
+}
 AdmittedGraph open_graph(const std::filesystem::path& path, const DeploymentBuild& request, std::span<const RfdetrNamedOutputRole> roles,
                          std::optional<RfdetrOutputContract> contract, const std::filesystem::path& selected_training_split) {
  const auto source = std::filesystem::absolute(path);
- const auto file = open_model_file(source);
- const auto snapshot = common::io::FileSnapshot::Read(file.get());
- auto model = parse_model(file.get(),source);
- auto info = inspect(model,path,roles,std::move(contract));
- auto input = admit_deployment_input(info,request,selected_training_split);
- if(request.precision != DeploymentPrecision::Float32) check_graph_input(model,input,request.precision == DeploymentPrecision::MixedInt8Float16);
- AdmittedGraph admitted{std::move(model),std::move(input),{{source,snapshot}}};
- materialize_sidecars(admitted,source.parent_path());
- verify_source(snapshot,file.get(),source);
+ const auto file = open_onnx_file(source, O_NONBLOCK, "ONNX model");
+ const auto snapshot = regular_descriptor_snapshot(file.get(), source);
+ AdmittedGraph admitted;
+ admitted.source_ = parse_model(file.get(), source);
+ admitted.source_files_.emplace(source, snapshot);
+ auto info = inspect(admitted.source(), path, roles, std::move(contract));
+ admitted.input_ = admit_deployment_input(info, request, selected_training_split);
+ if (request.precision != DeploymentPrecision::Float32) check_graph_input(admitted.source(), admitted.input(), request.precision == DeploymentPrecision::MixedInt8Float16);
+ materialize_sidecars(admitted.source_, source.parent_path(), admitted.source_files_);
+ verify_descriptor(snapshot, file.get(), source);
+ admitted.require_sources_unchanged();
  return admitted;
 }
 } // namespace mmltk::backend::models::rfdetr::precision
