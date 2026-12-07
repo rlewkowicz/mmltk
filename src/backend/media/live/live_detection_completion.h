@@ -17,6 +17,8 @@ struct LiveAnalysisOrigin;
 class LiveDetectionCompletion final {
 public:
  [[nodiscard]] LiveFrameId frame() const noexcept;
+ [[nodiscard]] LiveFrameId capture_frame() const noexcept;
+ [[nodiscard]] std::uint64_t produced_ns() const noexcept;
  [[nodiscard]] const LiveFrameGeometry& capture() const noexcept;
  [[nodiscard]] imaging::raster::AssistImage image() const;
  [[nodiscard]] const frameworks::gpu::DeviceExecution& execution() const noexcept;

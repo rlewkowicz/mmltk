@@ -20,6 +20,8 @@ struct LivePerformance final {
  double capture_ms{}, source_ms{}, upload_ms{}, inference_ms{}, total_ms{};
  double capture_fps{}, detection_fps{};
  std::uint64_t capture_dropped{}, ingress_dropped{}, model_dropped{};
+ double producer_fps{}, producer_ms{};
+ std::uint32_t producer_samples{};
  bool operator==(const LivePerformance&) const = default;
 };
 struct LiveModelState {

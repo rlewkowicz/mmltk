@@ -316,6 +316,7 @@ bool LiveVideoIngress::ingest_screen(capture::ScreenFrameLease lease, ScreenFram
  const auto extent = output.extent;
  slot->metadata = {
   .frame = frame,
+  .capture_sequence = source.sequence,
   .capture_identity = source.geometry.identity,
   .region = {0, 0, extent.width, extent.height},
   .capture = output.capture,

@@ -13,6 +13,8 @@ LiveDetectionCompletion::LiveDetectionCompletion(DeviceFrameLease pixels, std::s
  std::uint64_t generation, ml::runtime::AnalysisCatalog catalog)
     : pixels_(std::move(pixels)), annotations_(std::move(annotations)), origin_(std::move(origin)), generation_(generation), catalog_(std::move(catalog)) {}
 LiveFrameId LiveDetectionCompletion::frame() const noexcept { return pixels_->frame; }
+LiveFrameId LiveDetectionCompletion::capture_frame() const noexcept { return {pixels_->capture_identity.session, pixels_->capture_sequence}; }
+std::uint64_t LiveDetectionCompletion::produced_ns() const noexcept { return pixels_->produced_ns; }
 const LiveFrameGeometry& LiveDetectionCompletion::capture() const noexcept { return pixels_->capture; }
 const frameworks::gpu::DeviceExecution& LiveDetectionCompletion::execution() const noexcept { return origin_->execution; }
 imaging::raster::AssistImage LiveDetectionCompletion::image() const {

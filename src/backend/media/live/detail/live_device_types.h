@@ -150,6 +150,8 @@ void free_live_cuda_allocation(LiveCudaCommandScope& scope, CUdeviceptr& allocat
 struct DeviceFrameView;
 struct DeviceFrameMetadata {
  LiveFrameId frame{};
+ // The original camera or screen publication can be processed again after a crop edit.
+ std::uint64_t capture_sequence{};
  capture::CaptureSessionIdentity capture_identity{};
  std::uint32_t capture_slot = 0U;
  std::uint32_t capture_pixel_format = 0U;
@@ -218,6 +220,7 @@ using DeviceFrameLease = std::shared_ptr<const DeviceFrameView>;
 inline DeviceFrameMetadata DeviceFrameMetadata::Captured(const capture::FilledCaptureSlotLease& lease) noexcept {
  return {
   .frame = {lease.identity().session, lease.sequence()},
+  .capture_sequence = lease.sequence(),
   .capture_identity = lease.identity(),
   .capture_slot = lease.slot(),
   .capture_pixel_format = lease.pixel_format(),

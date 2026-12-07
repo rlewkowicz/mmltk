@@ -3,6 +3,7 @@
 #include <sys/syscall.h>
 #include <unistd.h>
 #include <catch2/catch_test_macros.hpp>
+#include <algorithm>
 #include <cmath>
 #include <array>
 #include <limits>
@@ -11,6 +12,7 @@
 #include <cuda_fp16.h>
 #include "src/test_support/cuda_test_utils.hpp"
 #include "src/backend/imaging/raster/image_operations.h"
+#include "src/backend/imaging/raster/skeleton_projection.h"
 #include "src/backend/imaging/raster/training_sample_image.h"
 #include "src/frameworks/gpu/image/image_buffer.h"
 #include "src/backend/imaging/raster/chw_image.h"
@@ -368,6 +370,48 @@ TEST_CASE("Training RGB uses the whole pitched crop for identity, shrink, mixed-
       }
     }
    }
+  }
+ }
+}
+
+TEST_CASE("Projected skeleton bounds preserve clipped joints, crossing edges and offscreen uncertainty", "[backend][raster][cuda]") {
+ namespace raster = mmltk::backend::imaging::raster;
+ if (!mmltk::testsupport::checked_cuda_device_count()) SKIP("CUDA unavailable");
+ mmltk::testsupport::ScopedTestStream stream{0};
+ constexpr int width = 23, height = 17;
+ struct Image {
+  std::array<std::uint8_t, width * height * 4> pixels;
+  std::uint32_t words[512];
+  std::uint32_t excluded[4]{9, 0, 3, height};
+ } host{};
+ auto device = mmltk::testsupport::allocate_cuda_test_object<Image>();
+ const mmltk::backend::data::catalog::ClassKeypointSchema schema{.names = {"left", "right", "ignored"}, .skeleton = {{0, 1}, {0, 2}}};
+ const std::array<raster::SkeletonSample, 3> points{{{-3, 8, .5F, {36, 2, 16}}, {25, 8, 1, {16, -4, 16}}, {5, 1, .1F, {25, 0, 25}}}};
+ std::vector<std::uint32_t> words;
+ auto projection = raster::append_skeleton_projection(words, schema, [&](std::size_t i) { return points[i]; });
+ REQUIRE(words.size() <= std::size(host.words));
+ std::copy(words.begin(), words.end(), host.words);
+ projection.color = {1, 2, 3};
+ CHECK(projection.joint_bounds.top == 5);
+ CHECK(projection.joint_bounds.bottom == 11);
+ REQUIRE(projection.uncertainty_bounds.top < projection.joint_bounds.top);
+ const auto draw = [&](auto projected, bool joints, bool uncertainty) {
+  REQUIRE(cudaMemcpyAsync(device.get(), &host, sizeof(host), cudaMemcpyHostToDevice, stream.get()) == cudaSuccess);
+  REQUIRE(raster::raster_projected_skeleton({reinterpret_cast<std::uint8_t*>(device.get()), width * 4, width, height}, device->words, projected, {stream.get()}, joints, uncertainty, true,
+            {device->excluded, 1}) == cudaSuccess);
+  decltype(host.pixels) pixels{};
+  REQUIRE(cudaMemcpyAsync(pixels.data(), device.get(), pixels.size(), cudaMemcpyDeviceToHost, stream.get()) == cudaSuccess);
+  REQUIRE(cudaStreamSynchronize(stream.get()) == cudaSuccess);
+  return pixels;
+ };
+ auto full = projection;
+ full.joint_bounds = full.uncertainty_bounds = {0, 0, width, height};
+ for (const bool joints : {false, true}) {
+  for (const bool uncertainty : {false, true}) {
+   const auto actual = draw(projection, joints, uncertainty);
+   CHECK(actual == draw(full, joints, uncertainty));
+   CHECK(actual[(8 * width + 10) * 4 + 3] == 0);
+   if (joints) CHECK(actual[(8 * width + 14) * 4] == 254);
   }
  }
 }

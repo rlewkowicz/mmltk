@@ -348,7 +348,7 @@ void LiveCompositor::destroy() noexcept {
    settled = false;
    continue;
   }
-  static_cast<void>(scope.Record(slot.drawing.gate.ReleaseAll([](void* ptr) { return cudaFree(ptr); }).failure));
+  if (scope.Record(slot.drawing.Release()) != cudaSuccess) settled = false;
   destroy_live_cuda_event(scope, slot.ready);
   destroy_live_cuda_stream(scope, slot.stream);
   free_live_cuda_allocation(scope, slot.rgba);

@@ -1,5 +1,8 @@
 #include "src/backend/media/live/live_sample_collector.h"
+#include "src/backend/media/live/live_performance_window.h"
+#include "src/common/system/time_utils.h"
 #include "src/common/types/generation.h"
+#include "src/common/types/exception_message.h"
 #include "src/controller/presentation/visual_training_document.h"
 #include "src/controller/subsystems/system/compute_intent_materializer.h"
 #include "src/controller/presentation/workspace_input.h"
@@ -223,6 +226,34 @@ std::string describe_capture_stop(const LiveStopResult& stopped) {
  return detail;
 }
 }  // namespace
+bool LiveAlgorithm::Capture(frameworks::gpu::SystemImageRuntime& runtime, frameworks::gpu::SystemImageRuntime::OutputCandidate& candidate, const LiveOutputGeometry& output,
+ live::LiveAnalysisProduct& analysis, std::exception_ptr& render_refusal, std::stop_token stop) {
+ live::LiveCompositeOutputLease read;
+ render_refusal = {};
+ bool captured = false;
+ try {
+  runtime.PublishRetained(candidate, output.extent.width, output.extent.height, [&](auto target, auto semantic, auto stream) {
+   captured = EnqueueCapture(target, semantic, stream, read, analysis, stop);
+   if (captured && !output.capture.preview) {
+    try {
+     RenderAnalysis(semantic, stream, analysis, output.display);
+    } catch (const std::invalid_argument&) {
+     render_refusal = std::current_exception();
+     throw;
+    }
+   }
+  });
+ } catch (const frameworks::gpu::ImageStreamExecutionFailure&) { throw; } catch (const frameworks::gpu::CudaContextFailure&) {
+  throw;
+ } catch (...) {
+  // PublishRetained rethrows the submission error after proving physical completion.
+  std::move(read).Complete();
+  if (std::current_exception() == render_refusal) return captured;
+  throw;
+ }
+ std::move(read).Complete();
+ return captured;
+}
 void LiveAlgorithm::Start(const LiveCaptureStart& request, std::shared_ptr<const LiveAnalysisConfiguration> analysis, std::stop_token stop) {
  if (capture_open_ || !stopped_.retirement.ok()) throw std::logic_error("Live capture has outstanding custody");
  stopped_ = {};
@@ -460,6 +491,8 @@ public:
    reset_geometry_ = true;
    ScheduleGeometry();
   }
+  producer_ = {};
+  producer_watermark_ = {};
   state_.performance = {};
   ClearModel();
   state_.crop_pending = false;
@@ -579,14 +612,6 @@ public:
   try {
    events_(std::move(event));
   } catch (...) { visual_events_failed_.store(true, std::memory_order_relaxed); }
- }
- void PublishFrame() noexcept {
-  LiveFrameCompleted event;
-  {
-   std::lock_guard lock(mutex_);
-   event = state_;
-  }
-  Publish(std::move(event));
  }
  void Settle(std::exception_ptr failure = {}, bool retired = false) noexcept {
   if (retired) {
@@ -857,6 +882,22 @@ private:
   observed.model_progress = model.phase == LiveModelPhase::Preparing ? preparation_progress_ : contracts::ModelProgress{};
   return observed;
  }
+ void RecordProducerCompletion(const LivePublishedSample& sample, const LiveCaptureFacts& facts, live::LivePerformance& frame_performance) noexcept {
+  const auto& completion = sample.analysis->completion();
+  if (!completion || !sample.analysis->analyzed() || !completion->initial() || !completion->refusal().empty() || !sample.model || sample.model->generation != completion->generation()) return;
+  const auto id = completion->capture_frame();
+  if (!id.valid() || id.session != facts.identity.session || id.sequence <= producer_watermark_ || completion->frame() != sample.analysis->frame()) return;
+  const LiveFrameGeometry admitted{facts.source, facts.identity, facts.source_extent, facts.committed, false};
+  if (facts.mode != LiveCaptureMode::Processing || completion->capture() != admitted || sample.metadata.capture != admitted) return;
+  const auto completed = common::system::steady_clock_now_ns();
+  producer_watermark_ = id.sequence;
+  producer_.add(completion->produced_ns(), completed);
+  producer_.merge_producer(state_.performance);
+  frame_performance = state_.performance;
+ }
+ bool GenerationChanged(const LiveSnapshot& next) const noexcept {
+  return (next.admitted_model ? next.admitted_model->generation : 0) != (state_.admitted_model ? state_.admitted_model->generation : 0);
+ }
  void InstallModelMeaning(const LiveModelState& model, std::string error) noexcept {
   catalog_ = state_.admitted_model ? model.catalog : backend::ml::runtime::AnalysisCatalog{};
   if (model.phase == LiveModelPhase::Failed) prepared_task_.reset();
@@ -941,6 +982,7 @@ private:
   const auto model = algorithm->ModelState();
   std::optional<LiveSnapshot> capture_update, model_update;
   bool performance_changed = false;
+  auto performance = model.performance;
   {
    std::scoped_lock lock(mutex_);
    if (editing.stop_requested() || state_.cancellation_requested) {
@@ -948,22 +990,29 @@ private:
     return {};
    }
    const bool capture_changed = state_.capture != facts || command;
+   if (state_.capture.identity != facts.identity || state_.capture.committed != facts.committed || state_.capture.source_extent != facts.source_extent) {
+    producer_ = {};
+    if (state_.capture.identity.session != facts.identity.session) producer_watermark_ = {};
+   }
    if (capture_changed) {
     if (held_ && facts.mode != state_.capture.mode && (facts.mode == LiveCaptureMode::Editing || state_.capture.mode == LiveCaptureMode::Editing)) RequestView();
     if (facts.committed != state_.capture.committed && application_settings_) ScheduleGeometry();
     state_.capture = facts;
     state_.crop_pending = edit_.has_value();
    }
-   performance_changed = state_.performance != model.performance;
-   state_.performance = model.performance;
+   const auto previous_performance = state_.performance;
    auto catalog_revision = catalog_revision_;
    auto observed_model = ObserveModel(model, catalog_revision);
    if (observed_model) {
+    if (GenerationChanged(*observed_model)) producer_ = {};
     auto error = model.error;
     state_ = std::move(*observed_model);
     catalog_revision_ = catalog_revision;
     InstallModelMeaning(model, std::move(error));
    }
+   producer_.merge_producer(performance);
+   state_.performance = performance;
+   performance_changed = performance != previous_performance;
    // Every published capture observation carries the current analyzer admission.
    // Keep distinct operation/model notifications and their error outcomes.
    if (capture_changed) {
@@ -977,10 +1026,10 @@ private:
   }
   if (performance_changed)
    common::logging::observe("live", spdlog::level::trace, [&](auto& log) {
-    const auto& p = model.performance;
+    const auto& p = performance;
     log.trace(
-     R"({{"event":"live.performance.summary","session":{},"capture_ms":{},"source_ms":{},"upload_ms":{},"inference_ms":{},"total_ms":{},"capture_fps":{},"detection_fps":{},"capture_samples":{},"source_samples":{},"upload_samples":{},"inference_samples":{},"total_samples":{},"capture_dropped":{},"ingress_dropped":{},"model_dropped":{}}})",
-     facts.identity.session, p.capture_ms, p.source_ms, p.upload_ms, p.inference_ms, p.total_ms, p.capture_fps, p.detection_fps, p.capture_samples, p.source_samples, p.upload_samples,
+     R"({{"event":"live.performance.summary","session":{},"capture_ms":{},"source_ms":{},"upload_ms":{},"inference_ms":{},"total_ms":{},"capture_fps":{},"detection_fps":{},"producer_fps":{},"producer_ms":{},"producer_samples":{},"capture_samples":{},"source_samples":{},"upload_samples":{},"inference_samples":{},"total_samples":{},"capture_dropped":{},"ingress_dropped":{},"model_dropped":{}}})",
+     facts.identity.session, p.capture_ms, p.source_ms, p.upload_ms, p.inference_ms, p.total_ms, p.capture_fps, p.detection_fps, p.producer_fps, p.producer_ms, p.producer_samples, p.capture_samples, p.source_samples, p.upload_samples,
      p.inference_samples, p.total_samples, p.capture_dropped, p.ingress_dropped, p.model_dropped);
    });
   if (capture_update || model_update) {
@@ -1087,13 +1136,11 @@ private:
    auto analysis = *available;
    analysis->Reset();
    bool captured = false;
-   std::string render_refusal;
+   std::exception_ptr render_refusal;
    if (selected) {
     try {
      if (!rendered_policy) return refuse_capacity("Selected Live analysis has no policy");
-     auto pixels = algorithm->RenderHeld(*selected->analysis, *analysis, rendered_policy, request, output->display, run_stop);
-     if (!pixels.valid()) return refuse_capacity("Held Live render unavailable");
-     static_cast<void>(runtime.CopyFrom(candidate, std::move(pixels)));
+     algorithm->RenderHeld(runtime, candidate, *selected->analysis, *analysis, rendered_policy, request, output->display, run_stop);
      captured = true;
     } catch (const frameworks::gpu::ImageStreamExecutionFailure&) { throw; } catch (const frameworks::gpu::CudaContextFailure&) {
      throw;
@@ -1102,21 +1149,11 @@ private:
      return refuse_capacity(e.what());
     } catch (const std::exception& e) { return refuse_capacity(e.what()); }
    } else
-    runtime.PublishRetained(candidate, extent.width, extent.height, [&](const auto target, const auto semantic, const auto stream) {
-     captured = algorithm->Capture(target, semantic, stream, *analysis, run_stop);
-     if (captured && !output->capture.preview) {
-      try {
-       algorithm->RenderAnalysis(semantic, stream, *analysis, output->display);
-      } catch (const std::invalid_argument& error) { render_refusal = error.what(); }
-     }
-    });
+    captured = algorithm->Capture(runtime, candidate, *output, *analysis, render_refusal, run_stop);
    if (!captured || run_stop.stop_requested()) {
     static_cast<void>(worker_.NotifyContinuation());
     return {};
    }
-   if (!output->capture.preview && !analysis->ready()) throw std::runtime_error("Live capture did not complete its semantic product");
-   auto frame = visual_frame({PresentationSourceKind::Live, 1U}, extent, candidate.revision());
-   frame.content = {0U, 0U, extent.width, extent.height};
    const auto refuse = [&](std::string reason) -> detail::VisualRuntimeOwner::Notification {
     if (selected) return refuse_capacity(std::move(reason));
     if (!output->model_generation) return FinishCapture(runtime, *algorithm, FinishReason::MetadataRefusal);
@@ -1124,7 +1161,10 @@ private:
     static_cast<void>(worker_.NotifyContinuation());
     return {};
    };
-   if (!render_refusal.empty()) return refuse(std::move(render_refusal));
+   if (render_refusal) return refuse(std::string(common::types::exception_message(render_refusal, {}, "Live analysis drawing failed")));
+   if (!output->capture.preview && !analysis->ready()) throw std::runtime_error("Live capture did not complete its semantic product");
+   auto frame = visual_frame({PresentationSourceKind::Live, 1U}, extent, candidate.revision());
+   frame.content = {0U, 0U, extent.width, extent.height};
    std::optional<LiveImageMetadata> metadata;
    std::shared_ptr<const VisualDocument> document;
    try {
@@ -1177,6 +1217,11 @@ private:
      // The model can become Ready between the first observation and this completed frame.
      auto next = !selected && output->model_generation ? ObserveModel(latest_model, catalog_revision) : std::nullopt;
      const bool model_changed = next.has_value();
+     const bool reset_producer = next && GenerationChanged(*next);
+     if (model_changed) {
+      next->performance = latest_model.performance;
+      if (!reset_producer) producer_.merge_producer(next->performance);
+     }
      std::optional<event_type> ready;
      if (model_changed) {
       AdvanceRevision(*next, true);
@@ -1211,9 +1256,11 @@ private:
      if (lifecycle_changed) {
       if (pin) SetHeldFacts(*next, *publication, !held, model_changed ? latest_model.catalog : catalog_, catalog_revision, view_sequence);
       AdvanceRevision(observed, true);
-      publish_frame = [this, snapshot = *next]() mutable { Publish(LiveChanged{std::move(snapshot)}); };
+      frame_event_ = LiveChanged{*next};
      } else
-      publish_frame = [this] { PublishFrame(); };
+      frame_event_ = observed;
+     auto& event_performance = lifecycle_changed ? std::get<LiveChanged>(frame_event_).snapshot.performance : std::get<LiveFrameCompleted>(frame_event_).performance;
+     publish_frame = [this] { Publish(std::move(frame_event_)); };
      if (ready) {
       publish_frame = [this, model_event = std::move(*ready), frame_event = std::move(publish_frame)]() mutable {
        Publish(std::move(model_event));
@@ -1223,6 +1270,7 @@ private:
      // Publication is now fully prepared. Move its pixels, logical state and selection together.
      static_assert(std::is_nothrow_move_assignable_v<LiveSnapshot> && std::is_nothrow_move_constructible_v<CropPreview>);
      auto pixels = runtime.CommitFinalizedOutput(std::move(candidate));
+     if (reset_producer) producer_ = {};
      if (next)
       state_ = std::move(*next);
      else
@@ -1234,6 +1282,7 @@ private:
       preview_.reset();
       publication->pixels = std::move(pixels);
       committed_ = std::move(publication);
+      if (!selected) RecordProducerCompletion(*committed_, facts, event_performance);
       if (pin) InstallHeld(!held);
      } else
       preview_.emplace(std::move(pixels), std::move(*metadata));
@@ -1341,6 +1390,10 @@ private:
   AdvanceView(state_, view_sequence_);
   static_cast<void>(worker_.NotifyContinuation());
  }
+ live::performance::CompletionWindow producer_;
+ std::uint64_t producer_watermark_{};
+ // The serial worker delivers this prepared notification before its next capture.
+ event_type frame_event_;
  std::shared_ptr<const LivePublishedSample> committed_, held_;
  std::uint64_t held_attempt_{};
  std::uint64_t hold_sequence_{}, view_sequence_{}, sampled_settings_version_{};

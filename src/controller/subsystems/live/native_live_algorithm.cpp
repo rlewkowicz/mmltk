@@ -15,6 +15,7 @@
 #include <thread>
 #include <utility>
 #include "src/controller/subsystems/live/live_receiver_copy.h"
+#include "src/frameworks/gpu/cuda/cuda_error.h"
 #include "src/frameworks/gpu/cuda/resource_owner_command_authority.h"
 import mmltk.backend.models.rfdetr.inference.analysis_provider;
 import mmltk.backend.models.rfdetr.inference.runtime_backend;
@@ -91,9 +92,9 @@ public:
   }
  }
  void SetRateCap(capture::SourceRate rate) override { plane_->set_rate_cap(rate); }
- gpu::BorrowedImageProductReadView RenderHeld(const media::LiveAnalysisProduct& selected, media::LiveAnalysisProduct& output, std::shared_ptr<const media::LivePolicyRead> policy,
+ void RenderHeld(gpu::SystemImageRuntime& runtime, gpu::SystemImageRuntime::OutputCandidate& destination, const media::LiveAnalysisProduct& selected, media::LiveAnalysisProduct& output, std::shared_ptr<const media::LivePolicyRead> policy,
   media::LiveViewRequest request, media::LiveDisplaySettings display, std::stop_token stop) override {
-  return held_.Render(selected, output, std::move(policy), std::move(request), display, stop);
+  held_.Render(runtime, destination, selected, output, std::move(policy), std::move(request), display, stop);
  }
  void RefreshFollowing() override { plane_->refresh_output(); }
  void ConfigurePolicy(std::shared_ptr<const media::LivePolicyRead> policy) override { plane_->configure_policy(std::move(policy)); }
@@ -126,9 +127,9 @@ public:
   return LiveOutputGeometry{{output.width, output.height}, output.capture, output.model_generation, output.display};
  }
  void DiscardOutput() noexcept override {
-  if (!receiver_read_started_) std::move(lease_).Complete();
+  std::move(lease_).Complete();
  }
- bool Capture(const mmltk::frameworks::gpu::ImagePlaneView target, mmltk::frameworks::gpu::ImagePlaneView semantic, const std::uintptr_t stream_value, media::LiveAnalysisProduct& analysis,
+ bool EnqueueCapture(const mmltk::frameworks::gpu::ImagePlaneView target, mmltk::frameworks::gpu::ImagePlaneView semantic, const std::uintptr_t stream_value, media::LiveCompositeOutputLease& read, media::LiveAnalysisProduct& analysis,
   const std::stop_token stop) override {
   if (stop.stop_requested()) {
    std::move(lease_).Complete();
@@ -137,11 +138,10 @@ public:
   if (!lease_) throw std::logic_error("Live capture has no acquired output");
   const auto source = lease_.view();
   if (source.width != target.descriptor.width || source.height != target.descriptor.height) throw std::runtime_error("Live composite extent changed unexpectedly");
-  receiver_read_started_ = true;
-  const cudaError_t status = detail::copy_live_receiver_frame(target, semantic, lease_, analysis, stream_value, detail::native_live_receiver_copy_operations());
-  receiver_read_started_ = static_cast<bool>(lease_);
-  if (status == cudaErrorMemoryAllocation && !lease_) throw std::bad_alloc{};
-  if (status != cudaSuccess) throw std::runtime_error(std::string{"Live composite receiver copy failed: "} + cudaGetErrorString(status) + " (" + std::to_string(static_cast<int>(status)) + ")");
+  read = std::move(lease_);
+  const auto status = detail::copy_live_receiver_frame(target, semantic, read, analysis, stream_value, detail::native_live_receiver_copy_operations());
+  if (status == cudaErrorMemoryAllocation) throw std::bad_alloc{};
+  gpu::ensure_cuda_ok(status, "copy Live composite receiver");
   return true;
  }
  void RenderAnalysis(gpu::ImagePlaneView semantic, std::uintptr_t stream, const media::LiveAnalysisProduct& product, media::LiveDisplaySettings display) override {
@@ -154,11 +154,7 @@ public:
  }
  LiveStopResult CloseCapture() noexcept override {
   if (!plane_) return {};
-  if (receiver_read_started_)
-   lease_ = {};
-  else
-   std::move(lease_).Complete();
-  receiver_read_started_ = false;
+  std::move(lease_).Complete();
   LiveStopResult stopped{.operation = plane_->stop()};
   const auto terminal = plane_->admitted_run_terminal();
   stopped.retirement = terminal ? terminal->cleanup_status() : plane_->no_custody_start_settlement();
@@ -225,7 +221,6 @@ private:
  std::unique_ptr<media::LiveMediaDataPlane> plane_;
  std::shared_ptr<const LiveAnalysisConfiguration> analysis_;
  media::LiveCompositeOutputLease lease_;
- bool receiver_read_started_{};
  std::uint64_t last_revision_ = 0U;
  std::atomic_bool failed_{false};
  std::function<void()> ready_;
@@ -240,6 +235,7 @@ std::unique_ptr<gpu::SystemImageRuntime> make_native_live_runtime(
  mmltk::frameworks::gpu::SystemImageRuntimeConfig config{
   .device = settings.device,
   .model = std::make_unique<NativeLiveAlgorithm>(settings, configuration, execution),
+  .context_mode = gpu::DeviceContextMode::PrimaryInterop,
   .output_layout = gpu::ImageProductLayout::CleanAndSemantic,
   // During crop edits one reader may still own an older product. Keep a
   // committed crop, a drawable preview and an unpublished replacement as well.

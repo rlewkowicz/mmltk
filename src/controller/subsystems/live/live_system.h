@@ -10,10 +10,13 @@
 #include "src/backend/media/live/live_decision.h"
 #include "src/backend/media/live/live_sample_settings.h"
 #include "live_model_selection.h"
+#include "src/backend/media/live/live_types.h"
+#include "src/frameworks/gpu/runtime/system_image_runtime.h"
 #include "src/controller/presentation/visual_source_projection.h"
 #include "src/controller/presentation/visual_document.h"
 #include "src/controller/presentation/visual_training_document.h"
 #include <chrono>
+#include <exception>
 #include <cstdint>
 #include <functional>
 #include <vector>
@@ -95,7 +98,7 @@ public:
  void Start(const LiveCaptureStart&, std::shared_ptr<const LiveAnalysisConfiguration>, std::stop_token);
  [[nodiscard]] const LiveStopResult& Stop() noexcept;
  virtual void SetRateCap(backend::media::capture::SourceRate) = 0;
- virtual frameworks::gpu::BorrowedImageProductReadView RenderHeld(const backend::media::live::LiveAnalysisProduct&, backend::media::live::LiveAnalysisProduct&,
+ virtual void RenderHeld(frameworks::gpu::SystemImageRuntime&, frameworks::gpu::SystemImageRuntime::OutputCandidate&, const backend::media::live::LiveAnalysisProduct&, backend::media::live::LiveAnalysisProduct&,
   std::shared_ptr<const backend::media::live::LivePolicyRead>, backend::media::live::LiveViewRequest, backend::media::live::LiveDisplaySettings, std::stop_token) {
   throw std::invalid_argument("Selected Live source has no retained decision input");
  }
@@ -111,9 +114,11 @@ public:
  [[nodiscard]] virtual std::optional<LiveOutputGeometry> AcquireOutput(LiveFrameId* observed_screen_frame) = 0;
  // Return a settled, unconsumed producer lease after receiver capacity refusal.
  virtual void DiscardOutput() noexcept {}
- // Success replaces all active pixels and analysis, and settles receiver reads before returning.
- [[nodiscard]] virtual bool Capture(
-  mmltk::frameworks::gpu::ImagePlaneView target, mmltk::frameworks::gpu::ImagePlaneView semantic, std::uintptr_t stream, mmltk::backend::media::live::LiveAnalysisProduct&, std::stop_token) = 0;
+ [[nodiscard]] bool Capture(frameworks::gpu::SystemImageRuntime&, frameworks::gpu::SystemImageRuntime::OutputCandidate&, const LiveOutputGeometry&,
+  backend::media::live::LiveAnalysisProduct&, std::exception_ptr& render_refusal, std::stop_token);
+ // Transfer the source credit before its first possible read. Capture owns it through receiver settlement.
+ [[nodiscard]] virtual bool EnqueueCapture(frameworks::gpu::ImagePlaneView target, frameworks::gpu::ImagePlaneView semantic, std::uintptr_t stream,
+  backend::media::live::LiveCompositeOutputLease&, backend::media::live::LiveAnalysisProduct&, std::stop_token) = 0;
  virtual void RenderAnalysis(mmltk::frameworks::gpu::ImagePlaneView, std::uintptr_t, const mmltk::backend::media::live::LiveAnalysisProduct&, backend::media::live::LiveDisplaySettings) {}
 
 protected:

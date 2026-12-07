@@ -34,10 +34,11 @@ TEST_CASE("validation adds completed layers once with unchanged alpha and ordina
   std::array<bool, 8> masks{true, true, false, true, true, true, false, true};
   std::array<float, 2> confidences{0.437F, 0.4F};
   std::int64_t count = 2;
+  std::uint32_t selected[2]{0, 1};
  } input;
  auto storage = mmltk::testsupport::allocate_cuda_test_object<Input>();
  auto* device = storage.get();
- const auto draw = [&](bool add, bool device_count = false, const float* threshold = nullptr) {
+ const auto draw = [&](bool add, bool device_count = false, const float* threshold = nullptr, int selected = -1) {
   REQUIRE(cudaMemcpyAsync(device, &input, sizeof(input), cudaMemcpyHostToDevice, stream.get()) == cudaSuccess);
   REQUIRE(raster::raster_instance_overlay_rgba(
            {.overlay = {reinterpret_cast<std::uint8_t*>(device), 16U, 4, 1},
@@ -52,7 +53,9 @@ TEST_CASE("validation adds completed layers once with unchanged alpha and ordina
             .labels = false,
             .add_rgb_to_existing = add,
             .confidences = threshold ? reinterpret_cast<const float*>(reinterpret_cast<std::uint8_t*>(device) + offsetof(Input, confidences)) : nullptr,
-            .confidence_threshold = threshold ? *threshold : 0.0F}) == cudaSuccess);
+            .confidence_threshold = threshold ? *threshold : 0.0F,
+            .indices = selected < 0 ? nullptr : device->selected,
+            .index_count = std::max(0, selected)}) == cudaSuccess);
   std::array<std::uint8_t, 16> output{};
   REQUIRE(cudaMemcpyAsync(output.data(), device, output.size(), cudaMemcpyDeviceToHost, stream.get()) == cudaSuccess);
   REQUIRE(cudaStreamSynchronize(stream.get()) == cudaSuccess);
@@ -66,10 +69,50 @@ TEST_CASE("validation adds completed layers once with unchanged alpha and ordina
   const auto expected = threshold <= 0.4F ? std::array<std::uint8_t, 4>{10, 20, 30, 96} : threshold <= 0.437F ? std::array<std::uint8_t, 4>{70, 80, 90, 96} : std::array<std::uint8_t, 4>{};
   CHECK(std::equal(expected.begin(), expected.end(), output.begin()));
  }
+ CHECK(draw(false, false, nullptr, 2) == draw(false));
+ CHECK(draw(false, false, nullptr, 0) == std::array<std::uint8_t, 16>{});
+ input.selected[0] = 1;
+ CHECK(draw(false, false, nullptr, 1) == draw(false));
+ input.selected[0] = 0;
+ const float tie = input.confidences[0];
+ CHECK(draw(false, false, nullptr, 1) == draw(false, false, &tie));
  input.count = 1;
  CHECK(draw(false, true) == std::array<std::uint8_t, 16>{70, 80, 90, 96, 70, 80, 90, 96, 0, 0, 0, 0, 70, 80, 90, 96});
  input.count = 0;
  CHECK(draw(false, true) == std::array<std::uint8_t, 16>{});
+ SECTION("Sparse original indices preserve tied boxes, raw numeric labels and mask support outside boxes") {
+  constexpr int width = 47, height = 31;
+  struct Layers {
+   std::uint8_t rgba[width * height * 4]{};
+   float boxes[12]{3, 18, 26, 27, 1, 10, 25, 26, 3, 18, 26, 27};
+   int labels[3]{23, 7, 42};
+   std::uint8_t colors[9]{130, 20, 15, 0, 255, 0, 10, 40, 210};
+   bool masks[3 * width * height]{};
+   float scores[3]{1, std::numeric_limits<float>::quiet_NaN(), 1};
+   std::uint32_t indices[2]{0, 2};
+  } layers;
+  std::fill_n(layers.masks, std::size(layers.masks), true);
+  auto planes = mmltk::testsupport::allocate_cuda_test_object<Layers>();
+  REQUIRE(cudaMemcpyAsync(planes.get(), &layers, sizeof(layers), cudaMemcpyHostToDevice, stream.get()) == cudaSuccess);
+  const auto draw_layers = [&](bool sparse, bool labels, bool boxes, bool masks) {
+   REQUIRE(raster::raster_instance_overlay_rgba({
+    .overlay = {planes->rgba, width * 4, width, height},
+    .instances = {planes->boxes, planes->colors, planes->labels, 3},
+    .masks = masks ? planes->masks : nullptr, .mask_alpha = 115, .box_thickness = boxes ? 2 : 0, .stream = {stream.get()}, .labels = labels,
+    .confidences = sparse ? nullptr : planes->scores, .confidence_threshold = 1, .indices = sparse ? planes->indices : nullptr, .index_count = sparse ? 2 : 0}) == cudaSuccess);
+   std::array<std::uint8_t, sizeof(layers.rgba)> pixels;
+   REQUIRE(cudaMemcpyAsync(pixels.data(), planes->rgba, pixels.size(), cudaMemcpyDeviceToHost, stream.get()) == cudaSuccess);
+   REQUIRE(cudaStreamSynchronize(stream.get()) == cudaSuccess);
+   return pixels;
+  };
+  for (bool labels : {false, true})
+   for (bool boxes : {false, true})
+    for (bool masks : {false, true}) {
+     const auto sparse = draw_layers(true, labels, boxes, masks);
+     CHECK(sparse == draw_layers(false, labels, boxes, masks));
+     if (masks) CHECK(sparse.back() == 115);
+    }
+ }
  SECTION("Crossing skeleton strokes and joint discs preserve excluded pixels") {
   struct Drawing {
    std::array<std::uint8_t, 16 * 8 * 4> pixels{};
@@ -130,11 +173,13 @@ TEST_CASE("validation adds completed layers once with unchanged alpha and ordina
    bool dense[2 * width * height]{};
    std::uint8_t colors[6]{0, 0, 0, 11, 23, 35};
    int labels[2]{};
+   std::uint32_t selected = 1;
   } samples;
   std::copy(membership.begin(), membership.end(), samples.dense + membership.size());
   for (std::size_t i = 0; i < 8; ++i) samples.half[i] = __float2half_rn(samples.logits[i]);
   std::fill_n(samples.pixels, sizeof(samples.pixels), 0xAD);
   auto planes = mmltk::testsupport::allocate_cuda_test_object<Samples>();
+  for (const bool sparse : {false, true})
   for (const auto representation : {0, 1, 2}) {
    CAPTURE(representation);
    REQUIRE(cudaMemcpyAsync(planes.get(), &samples, sizeof(samples), cudaMemcpyHostToDevice, stream.get()) == cudaSuccess);
@@ -149,7 +194,8 @@ TEST_CASE("validation adds completed layers once with unchanged alpha and ordina
              .box_thickness = 0,
              .stream = {stream.get()},
              .labels = false,
-             .mask_logits = {representation == 0 ? nullptr : logits, 2, 2, fp16}}) == cudaSuccess);
+             .mask_logits = {representation == 0 ? nullptr : logits, 2, 2, fp16},
+             .indices = sparse ? &planes->selected : nullptr, .index_count = sparse ? 1 : 0}) == cudaSuccess);
    std::array<std::uint8_t, pitch * height> actual{};
    REQUIRE(cudaMemcpyAsync(actual.data(), planes->pixels, actual.size(), cudaMemcpyDeviceToHost, stream.get()) == cudaSuccess);
    REQUIRE(cudaStreamSynchronize(stream.get()) == cudaSuccess);

@@ -18,6 +18,11 @@ private:
  std::vector<mmltk::backend::imaging::raster::SkeletonProjection> skeletons_;
  frameworks::gpu::CudaHighWaterAllocation<void*> geometry_device_;
  std::unique_ptr<frameworks::gpu::PinnedHostBuffer> geometry_host_;
- std::size_t geometry_capacity_ = 0;
+ std::size_t geometry_capacity_ = 0, clip_offset_ = 0;
+ std::weak_ptr<const LiveDetectionCompletion> source_;
+ std::weak_ptr<const LiveFrameDecisions> decisions_;
+ std::vector<std::uint8_t> displayed_;
+ LiveDisplaySettings display_{};
+ void Prepare(const LiveAnalysisProduct&, LiveDisplaySettings, cudaStream_t);
 };
 }  // namespace mmltk::backend::media::live

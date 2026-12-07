@@ -8,17 +8,15 @@ cudaError_t Copy(const mmltk::frameworks::gpu::ImagePlaneView target, const std:
  return cudaMemcpy2DAsync(reinterpret_cast<void*>(target.data), target.descriptor.pitch_bytes, reinterpret_cast<const void*>(source), source_pitch, target.descriptor.row_bytes(),
   target.descriptor.height, cudaMemcpyDeviceToDevice, reinterpret_cast<cudaStream_t>(stream));
 }
-cudaError_t Synchronize(const std::uintptr_t stream) noexcept { return cudaStreamSynchronize(reinterpret_cast<cudaStream_t>(stream)); }
 }  // namespace
 LiveReceiverCopyOperations native_live_receiver_copy_operations() noexcept {
  return {
   .wait = &Wait,
   .copy = &Copy,
-  .synchronize = &Synchronize,
  };
 }
 cudaError_t copy_live_receiver_frame(const mmltk::frameworks::gpu::ImagePlaneView clean, const mmltk::frameworks::gpu::ImagePlaneView semantic,
- mmltk::backend::media::live::LiveCompositeOutputLease& lease, mmltk::backend::media::live::LiveAnalysisProduct& analysis, const std::uintptr_t stream,
+ mmltk::backend::media::live::LiveCompositeOutputLease const& lease, mmltk::backend::media::live::LiveAnalysisProduct& analysis, const std::uintptr_t stream,
  const LiveReceiverCopyOperations& operations) noexcept {
  if (!clean.valid() || !semantic.valid() || clean.data == semantic.data || !lease || stream == 0U || !operations.valid()) return cudaErrorInvalidValue;
  const auto& source = lease.view();
@@ -30,10 +28,6 @@ cudaError_t copy_live_receiver_frame(const mmltk::frameworks::gpu::ImagePlaneVie
  cudaError_t status = operations.wait(stream, source.ready_event);
  if (status == cudaSuccess) status = operations.copy(clean, source.clean, source.clean_pitch_bytes, stream);
  if (status == cudaSuccess) status = operations.copy(semantic, source.semantic, source.semantic_pitch_bytes, stream);
- // Even a failed submission may follow queued reads. Only proved settlement
- // permits release; otherwise the caller retains/abandons the terminal lease.
- const auto settled = operations.synchronize(stream);
- if (settled != cudaSuccess) return settled;
  if (status == cudaSuccess) {
   try {
    if (source.capture.preview)
@@ -46,7 +40,6 @@ cudaError_t copy_live_receiver_frame(const mmltk::frameworks::gpu::ImagePlaneVie
    status = cudaErrorInvalidValue;
   }
  }
- std::move(lease).Complete();
  return status;
 }
 }  // namespace mmltk::controller::detail

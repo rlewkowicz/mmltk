@@ -194,8 +194,37 @@ enum class RefuseAllocation { None, Graph, Transfer, PortableHost, CompactCopy }
 std::atomic<RefuseAllocation> refuse_allocation{};
 std::atomic<mmltk::testsupport::TestGate*> registering_transfer{}, preparing_camera_crop{}, sample_copy_gate{}, decision_copy_gate{};
 }  // namespace
+namespace {
+struct HeldDrawingCounts final {
+ static inline thread_local HeldDrawingCounts* active{};
+ std::size_t planes{}, direct_copies{}, downloads{}, uploads{}, geometry_uploads{};
+ HeldDrawingCounts() { active = this; }
+ ~HeldDrawingCounts() { active = nullptr; }
+};
+}  // namespace
+extern "C" CUresult __real_cuMemAllocPitch_v2(CUdeviceptr*, std::size_t*, std::size_t, std::size_t, unsigned);
+extern "C" CUresult __wrap_cuMemAllocPitch_v2(CUdeviceptr* ptr, std::size_t* pitch, std::size_t width, std::size_t height, unsigned element) {
+ if (HeldDrawingCounts::active) ++HeldDrawingCounts::active->planes;
+ return __real_cuMemAllocPitch_v2(ptr, pitch, width, height, element);
+}
+extern "C" CUresult __real_cuMemcpy3DPeerAsync(const CUDA_MEMCPY3D_PEER*, CUstream);
+extern "C" CUresult __wrap_cuMemcpy3DPeerAsync(const CUDA_MEMCPY3D_PEER* copy, CUstream stream) {
+ if (HeldDrawingCounts::active) ++HeldDrawingCounts::active->direct_copies;
+ return __real_cuMemcpy3DPeerAsync(copy, stream);
+}
+extern "C" CUresult __real_cuMemcpy2D_v2(const CUDA_MEMCPY2D*);
+extern "C" CUresult __wrap_cuMemcpy2D_v2(const CUDA_MEMCPY2D* copy) {
+ if (HeldDrawingCounts::active && copy->dstMemoryType == CU_MEMORYTYPE_HOST) ++HeldDrawingCounts::active->downloads;
+ return __real_cuMemcpy2D_v2(copy);
+}
+extern "C" CUresult __real_cuMemcpy2DAsync_v2(const CUDA_MEMCPY2D*, CUstream);
+extern "C" CUresult __wrap_cuMemcpy2DAsync_v2(const CUDA_MEMCPY2D* copy, CUstream stream) {
+ if (HeldDrawingCounts::active && copy->srcMemoryType == CU_MEMORYTYPE_HOST) ++HeldDrawingCounts::active->uploads;
+ return __real_cuMemcpy2DAsync_v2(copy, stream);
+}
 extern "C" cudaError_t __real_cudaMemcpyAsync(void*, const void*, std::size_t, cudaMemcpyKind, cudaStream_t);
 extern "C" cudaError_t __wrap_cudaMemcpyAsync(void* destination, const void* source, std::size_t bytes, cudaMemcpyKind kind, cudaStream_t stream) {
+ if (kind == cudaMemcpyHostToDevice && HeldDrawingCounts::active) ++HeldDrawingCounts::active->geometry_uploads;
  if (kind == cudaMemcpyDeviceToHost && (decision_copy_gate.load() || refuse_allocation.load() == RefuseAllocation::CompactCopy || partial_compact_failure.load() != cudaSuccess)) {
   char name[16]{};
   if (pthread_getname_np(pthread_self(), name, sizeof(name)) == 0 && std::string_view(name) == "live-decision") {
@@ -258,6 +287,34 @@ struct AnalysisAllocationProbe final {
   if (fail) throw std::bad_alloc{};
   return {::operator new(bytes), [](void* address) { ::operator delete(address); }};
  }
+};
+class HeldReceiverFixture final {
+public:
+ explicit HeldReceiverFixture(gpu::DeviceContextMode mode = gpu::DeviceContextMode::PrimaryInterop, int device = 0)
+     : receiver_({.device = device, .context_mode = mode, .output_layout = gpu::ImageProductLayout::CleanAndSemantic, .output_buffer_count = 3}) {}
+ auto Render(const LiveAnalysisProduct& selected, LiveAnalysisProduct& result, std::shared_ptr<const LivePolicyRead> policy, LiveViewRequest request, LiveDisplaySettings display, std::stop_token stop) {
+  auto candidate = receiver_.AcquireOutput();
+  renderer_.Render(receiver_, candidate, selected, result, std::move(policy), request, display, stop);
+  return receiver_.CommitFinalizedOutput(std::move(candidate)).Borrow();
+ }
+ std::vector<std::uint8_t> Pixels(gpu::ImagePlaneView plane) {
+  receiver_.BindContext();
+  const auto row = plane.descriptor.row_bytes();
+  std::vector<std::uint8_t> bytes(row * plane.descriptor.height);
+  CUDA_MEMCPY2D copy{};
+  copy.srcMemoryType = CU_MEMORYTYPE_DEVICE;
+  copy.srcDevice = plane.data;
+  copy.srcPitch = plane.descriptor.pitch_bytes;
+  copy.dstMemoryType = CU_MEMORYTYPE_HOST;
+  copy.dstHost = bytes.data();
+  copy.dstPitch = copy.WidthInBytes = row;
+  copy.Height = plane.descriptor.height;
+  REQUIRE(cuMemcpy2D(&copy) == CUDA_SUCCESS);
+  return bytes;
+ }
+private:
+ gpu::SystemImageRuntime receiver_;
+ LiveHeldRenderer renderer_;
 };
 TEST_CASE("Video discovery reads capture capabilities and formats without starting or configuring the camera") {
  using capture::VideoDeviceAvailability;
@@ -828,6 +885,31 @@ TEST_CASE("Camera source and cap changes preserve the driver's admitted fraction
  std::move(held).Complete();
 }
 TEST_CASE("Live telemetry averages the last fifteen frames and separates consumer drops", "[live][telemetry]") {
+ performance::CompletionWindow producer;
+ LivePerformance facts;
+ const auto observe = [&](std::uint64_t sequence, std::uint64_t age) {
+  const auto completed = 1'000'000'000ULL + sequence * 8'000'000;
+  producer.add(age ? completed - age : 0, completed);
+  producer.merge_producer(facts);
+ };
+ producer.merge_producer(facts);
+ CHECK(facts.producer_samples == 0);
+ CHECK(facts.producer_fps == 0);
+ observe(1, 5'000'000);
+ CHECK(facts.producer_ms == 5);
+ CHECK(facts.producer_fps == 0);
+ observe(2, 0);
+ CHECK(facts.producer_samples == 1);
+ CHECK(facts.producer_fps == 125);
+ for (std::uint64_t i = 3; i <= 20; ++i) observe(i, i * 1'000'000);
+ CHECK(facts.producer_samples == 15);
+ CHECK(facts.producer_ms == 13);
+ CHECK(facts.producer_fps == 125);
+ producer.add(UINT64_MAX, 1'168'000'000);
+ producer.merge_producer(facts);
+ CHECK(facts.producer_samples == 14);
+ CHECK(facts.producer_ms == 13.5);
+ CHECK(facts.producer_fps == 125);
  LivePerformanceTracker metrics;
  for (std::uint64_t i = 1; i <= 20; ++i) {
   metrics.captured(1, 1 + i * 400'000, 1 + i * 1'000'000);
@@ -2012,7 +2094,7 @@ TEST_CASE("Capture advances through provider preparation, slow submission, and r
  std::unique_ptr<gpu::PinnedHostBuffer> scratch;
  const auto& region = retained.regions().front();
  REQUIRE(region.masks.Read(0, scratch).contains(8, 8, 32, 32));
- LiveHeldRenderer renderer;
+ HeldReceiverFixture renderer;
  LiveAnalysisProduct held_read;
  auto selected = renderer.Render(at_hold, held_read, assisting, {1, {LiveAssistView::Combined}}, {}, {});
  REQUIRE(selected.valid());
@@ -2082,7 +2164,7 @@ TEST_CASE("A retained Live frame keeps class evidence through preview and recipe
  policy->policy.layers.push_back(layer);
  policy->policy.classes = {{first, .95F}, {second, .8F}};
  policy->policy.regions.push_back({{1}, LiveRuleKind::Background, true, second, binding, geometry.sampled});
- LiveHeldRenderer renderer;
+ HeldReceiverFixture renderer;
  LiveAnalysisProduct current;
  std::uint64_t revision{};
  const auto render = [&](const auto& recipe, LiveAssistPreview preview, LiveAnalysisProduct& result) {
@@ -2094,6 +2176,42 @@ TEST_CASE("A retained Live frame keeps class evidence through preview and recipe
   REQUIRE(result.decisions()->candidates.size() == categories.size());
   return result.decisions();
  };
+ SECTION("Direct and transferred held draws preserve exact pixels and reuse sparse selections") {
+  auto simple = std::make_shared<LivePolicyRead>();
+  simple->policy.classes = {{first, 1.F}, {second, 1.F}};
+  std::array<std::vector<std::uint8_t>, 2> reference;
+  for (const auto destination : {0, 1, 2}) {
+   const int device = destination == 2 ? 1 : 0;
+   if (device >= testsupport::checked_cuda_device_count()) continue;
+   const auto mode = destination == 1 ? gpu::DeviceContextMode::Isolated : gpu::DeviceContextMode::PrimaryInterop;
+   HeldReceiverFixture target{mode, device};
+   LiveAnalysisProduct result;
+   gpu::BorrowedImageProductReadView old_read;
+   {
+    HeldDrawingCounts submitted;
+    old_read = target.Render(selected, result, simple, {}, {}, {});
+    REQUIRE(old_read.valid());
+    CHECK(submitted.planes == (destination == 0 ? 2 : 4));
+    CHECK(submitted.direct_copies + submitted.downloads == (destination == 0 ? 0 : 2));
+    CHECK(submitted.uploads == submitted.downloads);
+    CHECK(submitted.geometry_uploads == 1);
+   }
+   HeldDrawingCounts repeated;
+   const auto second_read = target.Render(selected, result, simple, {}, {}, {});
+   REQUIRE(old_read.valid());
+   REQUIRE(second_read.valid());
+   CHECK(second_read.plane(0).plane().allocation != old_read.plane(0).plane().allocation);
+   CHECK(repeated.planes == 2);
+   CHECK(repeated.geometry_uploads == 0);
+   CHECK(result.completion() == completion);
+   for (std::size_t index = 0; index < reference.size(); ++index) {
+    const auto pixels = target.Pixels(old_read.plane(index).plane());
+    CHECK(pixels == target.Pixels(second_read.plane(index).plane()));
+    if (destination == 0) reference[index] = pixels;
+    else CHECK(pixels == reference[index]);
+   }
+  }
+ }
  const auto off = render(policy, {}, current);
  REQUIRE(off->assist_failure.empty());
  CHECK_FALSE(off->preview_applied);
@@ -2770,6 +2888,45 @@ TEST_CASE("Live collects a cold in-flight completion and accounts for writer pre
   REQUIRE(wait([&] { return completed.load() == sequence; }));
   CHECK(samples->state().failed == failure.failed);
  }
+}
+TEST_CASE("Held skeleton uploads follow the retained candidate read, display options and exclusions", "[live][cuda][skeleton]") {
+ if (!testsupport::checked_cuda_device_count()) SKIP("CUDA unavailable");
+ testsupport::ScopedTestStream stream(0);
+ const auto execution = gpu::resolve_device_execution(0, common::system::NumaTopology::Capture());
+ const auto compiler = std::make_shared<LivePolicyCompiler>();
+ const auto policy = std::make_shared<LivePolicyRead>();
+ LiveAnalysisFixture fixture;
+ auto annotation = fixture.Annotation(false);
+ annotation.masks_available = false;
+ const auto completion = LiveAnalysisFixture::WhitePixelCompletion({1, 1}, {4, 4}, stream.get(), execution, compiler, policy, 1,
+  {fixture.catalog, data::catalog::ClassReferenceDomain::Foreground, 2}, std::span{&annotation, 1});
+ LiveAnalysisProduct selected, result;
+ LiveAnalysisFixture::Display(selected, completion, policy);
+ HeldReceiverFixture receiver;
+ LiveDisplaySettings display;
+ const auto draw = [&](const auto& read, unsigned uploads) {
+  HeldDrawingCounts submitted;
+  auto pixels = receiver.Render(selected, result, read, {}, display, {});
+  REQUIRE(pixels.valid());
+  CHECK(submitted.geometry_uploads == uploads);
+  return pixels;
+ };
+ const auto retained = draw(policy, 1);
+ const auto original = receiver.Pixels(retained.plane(1).plane());
+ CHECK(std::ranges::any_of(original, [](auto channel) { return channel != 0; }));
+ {
+  const auto repeated = draw(policy, 0);
+  CHECK(receiver.Pixels(repeated.plane(1).plane()) == original);
+ }
+ display.uncertainty = true;
+ draw(policy, 1);
+ auto clipped = std::make_shared<LivePolicyRead>(*policy);
+ clipped->policy.regions.push_back({{1}, LiveRuleKind::Background, true, {}, spatial_binding(completion->capture()), {0, 0, 1, 1}});
+ draw(clipped, 1);
+ draw(clipped, 0);
+ LiveAnalysisFixture::Display(selected, LiveAnalysisFixture::CopyCompletion(*completion), policy);
+ draw(clipped, 1);
+ CHECK(receiver.Pixels(retained.plane(1).plane()) == original);
 }
 TEST_CASE("Live collector destruction drains accepted writes while unused reservations survive", "[live][cuda][collection]") {
  if (!testsupport::checked_cuda_device_count()) SKIP("CUDA unavailable");
@@ -3706,7 +3863,12 @@ TEST_CASE("Live screen leases preserve one permission and exact preview and crop
  struct Signals {
   testsupport::TestNotification changed;
   std::atomic_uint analysis{}, admissions{};
+  std::atomic_uint64_t analyzed_frame{};
  } signals;
+ config.detection_completed = [&](auto completion) {
+  signals.analyzed_frame.store(completion->frame().sequence);
+  testsupport::TestNotification::Notify(&signals.changed);
+ };
  LiveMediaDataPlane plane(config);
  plane.set_revision_listener({&signals.changed, &testsupport::TestNotification::Notify});
  REQUIRE(plane
@@ -3841,6 +4003,10 @@ TEST_CASE("Live screen leases preserve one permission and exact preview and crop
   CHECK_FALSE(cropped.view().capture.preview);
   CHECK(cropped.view().capture.sampled == facts.default_crop);
   CHECK(cropped.view().analysis->analyzed());
+  auto original_completion = cropped.view().analysis->completion();
+  REQUIRE(original_completion);
+  const auto original = original_completion->capture_frame();
+  REQUIRE(original.valid());
   const auto initial_calls = signals.analysis.load();
   REQUIRE(plane.edit(BeginLiveCrop{}));
   REQUIRE(plane.edit(CancelLiveCrop{}));
@@ -3848,8 +4014,16 @@ TEST_CASE("Live screen leases preserve one permission and exact preview and crop
   CHECK_FALSE(plane.edit(LiveCrop{facts.identity, facts.default_crop}));
   CHECK_FALSE(plane.newest_revision());
   // Capture and the first new submission progress even with a held compositor slot.
+  REQUIRE(signals.changed.Wait([&] { return signals.analyzed_frame.load() > original_completion->frame().sequence; }, std::chrono::seconds(12)));
+  CHECK(cropped.view().analysis->completion() == original_completion);
+  REQUIRE(cudaMemcpy(origin.data(), reinterpret_cast<void*>(cropped.view().clean), 4, cudaMemcpyDeviceToHost) == cudaSuccess);
+  CHECK(origin == fixture::MonitorPattern::rgba(facts.default_crop.x, facts.default_crop.y));
   std::move(cropped).Complete();
   auto resumed = output();
+  REQUIRE(resumed.view().analysis->completion());
+  CHECK(resumed.view().analysis->completion()->frame() != original_completion->frame());
+  CHECK(resumed.view().analysis->completion()->capture_frame() == original);
+  original_completion.reset();
   CHECK(resumed.view().capture.sampled == facts.default_crop);
   CHECK_FALSE(resumed.view().capture.preview);
   REQUIRE(cudaMemcpy(origin.data(), reinterpret_cast<void*>(resumed.view().clean), 4, cudaMemcpyDeviceToHost) == cudaSuccess);
@@ -3886,6 +4060,12 @@ TEST_CASE("Live screen leases preserve one permission and exact preview and crop
   CHECK(signals.admissions == 1);
   CHECK(desktop.observations().monitor_selections == 1);
   CHECK(desktop.observations().published == 1);
+  desktop.change({.width = 83, .height = 71, .rgb = true, .stationary = true});
+  auto advanced = output();
+  REQUIRE(advanced.view().analysis->completion());
+  CHECK(advanced.view().analysis->completion()->capture_frame().session == original.session);
+  CHECK(advanced.view().analysis->completion()->capture_frame().sequence > original.sequence);
+  std::move(advanced).Complete();
   REQUIRE(plane.edit(BeginLiveCrop{}));
   auto last = output();
   desktop.remove_source();
@@ -4029,7 +4209,7 @@ TEST_CASE("Live media leases keep capture clean beside masks boxes and manual al
   const auto active_policy = clipped.policy;
   CHECK(active_policy->revision != held.view().analysis->decisions()->policy->revision);
   std::move(updated).Complete();
-  LiveHeldRenderer renderer;
+  HeldReceiverFixture renderer;
   LiveAnalysisProduct projected;
   const LiveViewRequest requested{1, {LiveAssistView::Layer, {}, {1}, .75F}};
   auto drawn = renderer.Render(*held.view().analysis, projected, policy, requested, held.view().display, {});

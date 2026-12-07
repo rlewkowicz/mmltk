@@ -1121,12 +1121,16 @@ impl State {
                     return Task::none();
                 }
                 let timing = &snapshot.performance;
-                if timing.capturesamples < 2 || (index != 0 && timing.inferencesamples < 2) {
+                if timing.capturesamples < 2
+                    || (index != 0 && (timing.inferencesamples < 2 || timing.producersamples < 2))
+                {
                     return Task::none();
                 }
                 if timing.windowsize != 15
                     || timing.capturesamples > timing.windowsize
                     || timing.inferencesamples > timing.windowsize
+                    || timing.producersamples > timing.windowsize
+                    || (index == 0 && (timing.producersamples != 0 || timing.producerfps != 0.0))
                     || timing.capturems <= 0.0
                     || timing.capturefps <= 0.0
                     || timing.uploadsamples == 0
@@ -1134,7 +1138,9 @@ impl State {
                     || (index != 0
                         && (timing.totalsamples == 0
                             || timing.totalms < timing.inferencems
-                            || timing.detectionfps <= 0.0))
+                            || timing.detectionfps <= 0.0
+                            || !timing.producerfps.is_finite() || timing.producerfps <= 0.0
+                            || !timing.producerms.is_finite() || timing.producerms <= 0.0))
                 {
                     driver.fail("Live TTD does not describe completed capture and model frames");
                     return Task::none();

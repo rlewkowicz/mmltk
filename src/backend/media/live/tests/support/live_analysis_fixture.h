@@ -11,6 +11,7 @@
 #include <initializer_list>
 #include <vector>
 #include <memory>
+#include <optional>
 #include <span>
 #include <stdexcept>
 #include <string>
@@ -134,7 +135,7 @@ struct LiveAnalysisFixture final {
  }
  static std::shared_ptr<const LiveDetectionCompletion> WhitePixelCompletion(LiveFrameId frame, VisualExtent extent, cudaStream_t stream, const gpu::DeviceExecution& execution,
   std::shared_ptr<LivePolicyCompiler> compiler, std::shared_ptr<const LivePolicyRead> policy, std::uint64_t generation = 0, ml::runtime::AnalysisCatalog source_catalog = {},
-  std::span<const RuntimeAnnotation> annotations = {}) {
+  std::span<const RuntimeAnnotation> annotations = {}, std::uint64_t produced_ns = 0, std::optional<std::uint64_t> capture_sequence = {}) {
   struct Pixels {
    LiveRetainedCudaStorage storage;
    DeviceFrameView frame;
@@ -154,8 +155,10 @@ struct LiveAnalysisFixture final {
   gpu::ensure_cuda_ok(cudaEventRecord(handles.event, stream), "record test event");
   auto& view = storage->frame;
   view.frame = frame;
-  view.capture_identity = {1, 1};
-  view.capture = {LiveSource::VideoDevice, {1, 1}, extent, {0, 0, w, h}, false};
+  view.produced_ns = produced_ns;
+  view.capture_identity = {frame.session, 1};
+  view.capture_sequence = capture_sequence.value_or(frame.sequence);
+  view.capture = {LiveSource::VideoDevice, {frame.session, 1}, extent, {0, 0, w, h}, false};
   view.region = {0, 0, w, h};
   view.width = w;
   view.height = h;

@@ -18,20 +18,21 @@ std::int32_t raster_projected_skeleton(
  auto color = span.color;
  if (complementary)
   for (auto& channel : color) channel = 255U - channel;
+ const auto clip = [](const SkeletonBounds& b) { return IntRect{b.left, b.top, b.right, b.bottom}; };
  const PointBuffer points{reinterpret_cast<const int*>(words + span.points), static_cast<int>(span.point_count)};
  if (joints && span.point_count) {
-  const auto status = raster_points_rgba({overlay, points, 3, {color[0], color[1], color[2], 255U}, stream, {0, 0, 2147483647, 2147483647}, excluded});
+  const auto status = raster_points_rgba({overlay, points, kSkeletonPointRadius, {color[0], color[1], color[2], 255U}, stream, clip(span.joint_bounds), excluded});
   if (status != cudaSuccess) return status;
   if (span.edge_count) {
    const auto edges =
-    raster_skeleton_rgba({overlay, points, {words + span.edges, static_cast<int>(span.edge_count)}, {color[0], color[1], color[2]}, 2, stream, {0, 0, 2147483647, 2147483647}, excluded});
+    raster_skeleton_rgba({overlay, points, {words + span.edges, static_cast<int>(span.edge_count)}, {color[0], color[1], color[2]}, kSkeletonEdgeStroke, stream, clip(span.joint_bounds), excluded});
    if (edges != cudaSuccess) return edges;
   }
  }
  if (uncertainty && span.uncertainty_edge_count)
   return raster_skeleton_rgba(
    {overlay, {reinterpret_cast<const int*>(words + span.uncertainty_points), static_cast<int>(span.uncertainty_point_count)},
-    {words + span.uncertainty_edges, static_cast<int>(span.uncertainty_edge_count)}, {color[0], color[1], color[2]}, 1, stream, {0, 0, 2147483647, 2147483647}, excluded});
+    {words + span.uncertainty_edges, static_cast<int>(span.uncertainty_edge_count)}, {color[0], color[1], color[2]}, kUncertaintyStroke, stream, clip(span.uncertainty_bounds), excluded});
  return cudaSuccess;
 }
 std::int32_t probe_rgba(const ConstBytes source, std::uint32_t* samples, const std::span<const std::uint32_t, 50> coordinates, const std::uintptr_t stream) noexcept {
@@ -152,10 +153,11 @@ std::int32_t raster_mask_boxes_bgr(const MaskBoxLabelBgrWork& work) noexcept {
 }
 std::int32_t raster_instance_overlay_rgba(const InstanceOverlayRgbaWork& work) noexcept {
  if (work.instances.instance_count == 0) return cudaSuccess;
+ if (work.index_count < 0 || work.index_count > work.instances.instance_count || (work.indices && work.instances.device_instance_count) || (!work.indices && work.index_count)) return cudaErrorInvalidValue;
  if (!overlay_extent_fits(work.overlay) || !box_inputs_valid(work.instances) || work.box_thickness < 0 || !overlay_mask_fits(work) || !work.stream) { return cudaErrorInvalidValue; }
  const MaskBoxLabelInputs launch_instances{work.masks, work.instances.boxes, work.instances.colors, work.instances.labels, work.instances.instance_count, work.instances.device_instance_count};
  return detail::launch_draw_analysis_overlay_rgba_pitched(
-  {work.overlay, launch_instances, work.mask_alpha, work.box_thickness, as_stream(work.stream), work.labels, work.add_rgb_to_existing, work.confidences, work.confidence_threshold, work.mask_logits});
+  {work.overlay, launch_instances, work.mask_alpha, work.box_thickness, as_stream(work.stream), work.labels, work.add_rgb_to_existing, work.confidences, work.confidence_threshold, work.mask_logits, work.indices, work.index_count});
 }
 std::int32_t composite_rgba_over_bgr(const CompositeRgbaOverBgrWork& work) noexcept {
  if (!work.base_bgr.valid(3U) || !work.overlay_rgba.valid(4U) || !same_extent(work.base_bgr.width, work.base_bgr.height, work.overlay_rgba.width, work.overlay_rgba.height) || !work.stream) {

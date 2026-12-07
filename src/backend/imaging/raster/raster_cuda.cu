@@ -171,9 +171,11 @@ __device__ void apply_box_color<raster_math::RgbaPixelU8>(raster_math::RgbaPixel
 }
 template <typename PixelT>
 __device__ void apply_boxes_and_labels(int x, int y, const float* boxes, const uint8_t* colors, const int* labels, int num_instances, int box_thickness, PixelT& pixel, bool labels_enabled = true,
- const float* confidences = nullptr, float confidence_threshold = 0.0F) {
+ const float* confidences = nullptr, float confidence_threshold = 0.0F, const std::uint32_t* indices = nullptr, unsigned capacity = 0) {
  if (box_thickness <= 0 && !labels_enabled) return;
- for (int i = num_instances; i-- > 0;) {
+ for (int order = num_instances; order-- > 0;) {
+  if (indices && indices[order] >= capacity) continue;
+  const int i = indices ? static_cast<int>(indices[order]) : order;
   if (confidences && !(confidences[i] >= confidence_threshold)) continue;
   const int x1 = static_cast<int>(boxes[i * 4 + 0]);
   const int y1 = static_cast<int>(boxes[i * 4 + 1]);
@@ -251,13 +253,15 @@ __global__ void draw_bgr_pitched_kernel(const Launch launch) {
 __global__ void draw_analysis_overlay_rgba_pitched_kernel(const draw_launch::AnalysisOverlayRgbaPitchedLaunch launch) {
  const auto& overlay = launch.overlay;
  const auto& instances = launch.instances;
- const int count = resolved_instance_count(instances);
+ const int count = launch.indices ? launch.index_count : resolved_instance_count(instances);
  const int x = global_thread_x();
  const int y = global_thread_y();
  if (x >= overlay.width || y >= overlay.height) { return; }
  raster_math::RgbaPixelU8 pixel{};
  if (instances.masks || launch.mask_logits.values) {
-  for (int i = count; i-- > 0;) {
+  for (int order = count; order-- > 0;) {
+   if (launch.indices && launch.indices[order] >= static_cast<unsigned>(instances.instance_count)) continue;
+   const int i = launch.indices ? static_cast<int>(launch.indices[order]) : order;
    if (launch.confidences && !(launch.confidences[i] >= launch.confidence_threshold)) continue;
    const bool covered =
     launch.mask_logits.values ? launch.mask_logits.contains(i, x, y, overlay.width, overlay.height) : instances.masks[(static_cast<std::size_t>(i) * overlay.height + y) * overlay.width + x];
@@ -267,7 +271,7 @@ __global__ void draw_analysis_overlay_rgba_pitched_kernel(const draw_launch::Ana
    break;
   }
  }
- apply_boxes_and_labels(x, y, instances.boxes, instances.colors, instances.labels, count, launch.box_thickness, pixel, launch.labels, launch.confidences, launch.confidence_threshold);
+ apply_boxes_and_labels(x, y, instances.boxes, instances.colors, instances.labels, count, launch.box_thickness, pixel, launch.labels, launch.confidences, launch.confidence_threshold, launch.indices, static_cast<unsigned>(instances.instance_count));
  if (launch.add_rgb_to_existing) {
   const auto existing = raster_math::load_rgba_pixel(overlay.pixels, overlay.pitch_bytes, x, y);
   pixel = raster_math::add_layer_rgb(existing, pixel);

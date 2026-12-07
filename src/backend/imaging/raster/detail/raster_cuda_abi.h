@@ -135,6 +135,9 @@ struct AnalysisOverlayRgbaPitchedLaunch {
  const float* confidences = nullptr;
  float confidence_threshold = 0.0F;
  MaskLogits mask_logits{};
+ // Ordered indices into the original instance planes, or a dense identity prefix.
+ const std::uint32_t* indices{};
+ int index_count{};
 };
 struct CompositeRgbaOverBgrPitchedLaunch {
  MutableSurfaceU8 base_bgr;

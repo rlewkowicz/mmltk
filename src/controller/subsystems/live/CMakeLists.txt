@@ -50,6 +50,7 @@ function(mmltk_add_controller_live_tests)
         mmltk_controller_live_test_support
         mmltk_screen_capture_fixture
         mmltk_backend_media_live_capture_fixture
+        mmltk_backend_models_rfdetr_class_artifact_test_support
         mmltk::controller::data_compute_systems
         mmltk_backend_media_live_test_support
         mmltk::backend::media::live

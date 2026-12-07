@@ -1,18 +1,18 @@
 #pragma once
 #include "live_analysis_product.h"
 #include "live_decision.h"
-#include "src/frameworks/gpu/image/image_buffer.h"
+#include "src/frameworks/gpu/runtime/system_image_runtime.h"
 #include "src/frameworks/gpu/cuda/terminal_cuda_retirement_owner.h"
 #include <stop_token>
 namespace mmltk::backend::media::live {
 // The receiver worker draws on the selected source's original device. The
-// resulting paired planes use the ordinary same-device, peer or staged copy.
+// receiver is written directly when it uses that physical context.
 class LiveHeldRenderer final {
 public:
  LiveHeldRenderer() = default;
  ~LiveHeldRenderer() noexcept;
  [[nodiscard]] bool Close() noexcept;
- [[nodiscard]] frameworks::gpu::BorrowedImageProductReadView Render(
+ void Render(frameworks::gpu::SystemImageRuntime&, frameworks::gpu::SystemImageRuntime::OutputCandidate&,
   const LiveAnalysisProduct&, LiveAnalysisProduct&, std::shared_ptr<const LivePolicyRead>, LiveViewRequest, LiveDisplaySettings, std::stop_token);
 
 private:

@@ -6,7 +6,7 @@ mmltk_configure_component(mmltk_backend_media_live PUBLIC_DECLARATIONS)
 
 mmltk_register_public_headers(mmltk_backend_media_live
     BASE_DIRS ${CMAKE_SOURCE_DIR}
-    FILES live_sample_collector.h live_training_sample.h live_detection_completion.h live_held_renderer.h live_skeleton_drawing.h live_decision.h live_capture.h live_types.h live_analysis_product.h manual_overlay_document.h live_session_controller.h)
+    FILES live_sample_collector.h live_training_sample.h live_detection_completion.h live_held_renderer.h live_skeleton_drawing.h live_decision.h live_capture.h live_performance_window.h live_types.h live_analysis_product.h manual_overlay_document.h live_session_controller.h)
 mmltk_register_ordinary_sources(
     mmltk_backend_media_live
     live_training_sample.cpp
@@ -116,6 +116,8 @@ function(mmltk_add_backend_media_live_tests)
         CUDA::cudart CUDA::cuda_driver)
     target_link_options(mmltk_backend_media_live_tests PRIVATE
         "LINKER:--wrap=pw_stream_dequeue_buffer"
+        "LINKER:--wrap=cuMemAllocPitch_v2" "LINKER:--wrap=cuMemcpy3DPeerAsync"
+        "LINKER:--wrap=cuMemcpy2D_v2" "LINKER:--wrap=cuMemcpy2DAsync_v2"
         "LINKER:--wrap=cudaEventSynchronize" "LINKER:--wrap=cudaEventDestroy"
         "LINKER:--wrap=cudaStreamDestroy" "LINKER:--wrap=cudaFree"
         "LINKER:--wrap=cudaGraphicsGLRegisterImage" "LINKER:--wrap=cudaGraphicsUnregisterResource"

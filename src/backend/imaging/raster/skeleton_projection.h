@@ -5,6 +5,7 @@
 #include <cstddef>
 #include <cstdint>
 #include <numbers>
+#include <limits>
 #include <span>
 #include <stdexcept>
 #include <vector>
@@ -13,12 +14,39 @@ namespace mmltk::backend::imaging::raster {
 // A bounded CPU projection, uploaded once with the caller's other geometry.
 // Rendering owns rounding, missing-joint filtering and uncertainty geometry;
 // producers retain their original confidence/label visibility and covariance.
+struct SkeletonBounds final {
+ int left = std::numeric_limits<int>::max(), top = left;
+ int right = std::numeric_limits<int>::min(), bottom = right;
+ void PadForFloatRaster() noexcept {
+  if (right <= left || bottom <= top) return;
+  // At extreme projected coordinates CUDA rounds endpoints, segment differences and pixel centers to float.
+  // Bound their accumulated roundoff on each axis before intersecting the viewport.
+  const auto pad = [](int low, int high) {
+   const int magnitude = std::max(std::abs(low), std::abs(high));
+   return magnitude >= (1 << 22) ? static_cast<int>(std::ceil(double(magnitude) * 4 * std::numeric_limits<float>::epsilon())) : 0;
+  };
+  const int dx = pad(left, right), dy = pad(top, bottom);
+  left -= dx;
+  right += dx;
+  top -= dy;
+  bottom += dy;
+ }
+ void Include(int x, int y, int radius) noexcept {
+  // Pixel centers are (x + .5, y + .5); right/bottom are exclusive.
+  left = std::min(left, x - radius);
+  top = std::min(top, y - radius);
+  right = std::max(right, x + radius);
+  bottom = std::max(bottom, y + radius);
+ }
+};
+inline constexpr int kSkeletonPointRadius = 3, kSkeletonEdgeStroke = 2, kUncertaintyStroke = 1;
 struct SkeletonProjection final {
  std::size_t points = 0, edges = 0, uncertainty_points = 0, uncertainty_edges = 0;
  std::uint32_t point_count = 0, edge_count = 0, uncertainty_point_count = 0, uncertainty_edge_count = 0;
  std::array<std::uint8_t, 3> color{};
  float score = 0;
  bool ground_truth = false;
+ SkeletonBounds joint_bounds{}, uncertainty_bounds{};
 };
 struct SkeletonSample final {
  float x = 0, y = 0, confidence = 0;
@@ -62,8 +90,10 @@ template <class SampleAt>
   points[joint] = point;
   active[joint] =
    std::isfinite(point.x) && std::isfinite(point.y) && (visibility.empty() ? point.confidence >= 0.5F : visibility[joint] != mmltk::backend::data::catalog::KeypointVisibility::Unannotated);
-  words.push_back(coordinate(active[joint] ? point.x : -100000000));
-  words.push_back(coordinate(active[joint] ? point.y : -100000000));
+  const auto x = coordinate(active[joint] ? point.x : -100000000);
+  const auto y = coordinate(active[joint] ? point.y : -100000000);
+  words.insert(words.end(), {x, y});
+  if (active[joint]) result.joint_bounds.Include(static_cast<int>(x), static_cast<int>(y), std::max(kSkeletonPointRadius, kSkeletonEdgeStroke));
  }
  result.edges = words.size();
  for (const auto& edge : schema.skeleton) {
@@ -81,8 +111,10 @@ template <class SampleAt>
   const double a = std::sqrt(xx), b = xy / a, c = std::sqrt(yy - b * b);
   for (std::size_t step = 0; step < ellipse_segments; ++step) {
    const auto angle = 2.0 * std::numbers::pi * static_cast<double>(step) / ellipse_segments;
-   words.push_back(coordinate(point.x + a * std::cos(angle)));
-   words.push_back(coordinate(point.y + b * std::cos(angle) + c * std::sin(angle)));
+   const auto x = coordinate(point.x + a * std::cos(angle));
+   const auto y = coordinate(point.y + b * std::cos(angle) + c * std::sin(angle));
+   words.insert(words.end(), {x, y});
+   result.uncertainty_bounds.Include(static_cast<int>(x), static_cast<int>(y), kUncertaintyStroke);
   }
   result.uncertainty_point_count += ellipse_segments;
  }
@@ -92,6 +124,8 @@ template <class SampleAt>
   words.push_back(point / ellipse_segments * ellipse_segments + (point + 1U) % ellipse_segments);
   ++result.uncertainty_edge_count;
  }
+ result.joint_bounds.PadForFloatRaster();
+ result.uncertainty_bounds.PadForFloatRaster();
  return result;
 }
 }  // namespace mmltk::backend::imaging::raster
