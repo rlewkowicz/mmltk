@@ -92,18 +92,23 @@ struct LiveStopResult final {
  backend::media::capture::Status operation{};
  backend::media::capture::Status retirement{};
 };
+struct LiveAssistClick;
+struct LiveAssistClickResult;
 class LiveAlgorithm : public mmltk::frameworks::gpu::SystemImageModel {
 public:
  ~LiveAlgorithm() override = default;
  void Start(const LiveCaptureStart&, std::shared_ptr<const LiveAnalysisConfiguration>, std::stop_token);
  [[nodiscard]] const LiveStopResult& Stop() noexcept;
  virtual void SetRateCap(backend::media::capture::SourceRate) = 0;
- virtual void RenderHeld(frameworks::gpu::SystemImageRuntime&, frameworks::gpu::SystemImageRuntime::OutputCandidate&, const backend::media::live::LiveAnalysisProduct&, backend::media::live::LiveAnalysisProduct&,
-  std::shared_ptr<const backend::media::live::LivePolicyRead>, backend::media::live::LiveViewRequest, backend::media::live::LiveDisplaySettings, std::stop_token) {
+ virtual void RenderHeld(frameworks::gpu::SystemImageRuntime&, frameworks::gpu::SystemImageRuntime::OutputCandidate&, const backend::media::live::LiveAnalysisProduct&,
+  backend::media::live::LiveAnalysisProduct&, std::shared_ptr<const backend::media::live::LivePolicyRead>, backend::media::live::LiveViewRequest, backend::media::live::LiveDisplaySettings,
+  std::stop_token) {
   throw std::invalid_argument("Selected Live source has no retained decision input");
  }
+ [[nodiscard]] LiveAssistClickResult PickAssist(
+  const LiveAssistClick&, const backend::media::live::LiveAssistLayer&, const backend::media::live::LiveSpatialBinding&, frameworks::gpu::BorrowedImageProductReadView, std::stop_token);
  virtual void RefreshFollowing() = 0;
- virtual void ConfigurePolicy(std::shared_ptr<const backend::media::live::LivePolicyRead>) {}
+ virtual void ConfigurePolicy(std::shared_ptr<const backend::media::live::LivePolicyRead>, backend::media::live::LiveViewRequest = {}) {}
  virtual void ConfigureModel(bool, backend::media::live::LiveDisplaySettings) = 0;
  virtual void RejectModel(std::uint64_t, std::string) = 0;
  virtual void ReplaceModel(std::shared_ptr<const LiveAnalysisConfiguration>) = 0;
@@ -114,11 +119,11 @@ public:
  [[nodiscard]] virtual std::optional<LiveOutputGeometry> AcquireOutput(LiveFrameId* observed_screen_frame) = 0;
  // Return a settled, unconsumed producer lease after receiver capacity refusal.
  virtual void DiscardOutput() noexcept {}
- [[nodiscard]] bool Capture(frameworks::gpu::SystemImageRuntime&, frameworks::gpu::SystemImageRuntime::OutputCandidate&, const LiveOutputGeometry&,
-  backend::media::live::LiveAnalysisProduct&, std::exception_ptr& render_refusal, std::stop_token);
+ [[nodiscard]] bool Capture(frameworks::gpu::SystemImageRuntime&, frameworks::gpu::SystemImageRuntime::OutputCandidate&, const LiveOutputGeometry&, backend::media::live::LiveAnalysisProduct&,
+  std::exception_ptr& render_refusal, std::stop_token);
  // Transfer the source credit before its first possible read. Capture owns it through receiver settlement.
- [[nodiscard]] virtual bool EnqueueCapture(frameworks::gpu::ImagePlaneView target, frameworks::gpu::ImagePlaneView semantic, std::uintptr_t stream,
-  backend::media::live::LiveCompositeOutputLease&, backend::media::live::LiveAnalysisProduct&, std::stop_token) = 0;
+ [[nodiscard]] virtual bool EnqueueCapture(frameworks::gpu::ImagePlaneView target, frameworks::gpu::ImagePlaneView semantic, std::uintptr_t stream, backend::media::live::LiveCompositeOutputLease&,
+  backend::media::live::LiveAnalysisProduct&, std::stop_token) = 0;
  virtual void RenderAnalysis(mmltk::frameworks::gpu::ImagePlaneView, std::uintptr_t, const mmltk::backend::media::live::LiveAnalysisProduct&, backend::media::live::LiveDisplaySettings) {}
 
 protected:
@@ -129,6 +134,8 @@ protected:
 private:
  void StopIngress() noexcept final;
  [[nodiscard]] Release ReleaseResources() noexcept final;
+ std::unique_ptr<backend::imaging::raster::ImageAssistWorkspace> assist_workspace_;
+ std::optional<frameworks::gpu::DeviceContext> assist_context_;
  bool capture_open_ = false;
  LiveStopResult stopped_{};
  bool stopped_by_retirement_ = false;
@@ -193,6 +200,7 @@ struct LivePreviewRequest final {
  VisualFrame frame{};
  std::uint64_t edit_revision{};
  backend::media::live::LiveAssistPreview preview{};
+ backend::media::live::LiveSpatialBinding binding{};
 };
 MMLTK_REFLECT_FIELDS(LivePreviewRequest)
 struct LiveAssistClick final {
@@ -201,6 +209,7 @@ struct LiveAssistClick final {
  std::uint64_t policy_version{}, edit_revision{};
  std::uint32_t x{}, y{};
  std::optional<backend::imaging::AssistSeedOperation> seed;
+ backend::imaging::AssistSeedShape shape = backend::imaging::AssistSeedShape::Connected;
 };
 struct LiveAssistClickResult final {
  LiveAssistClick request{};

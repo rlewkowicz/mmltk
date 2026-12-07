@@ -15,7 +15,14 @@ pub(super) struct PresentationModel {
     foreground: Option<PresentationSourceKind>,
     gallery_presentation: GalleryPresentation,
     sent: Option<PresentationSourceIdentity>,
-    drawable_live: Option<(Surface, std::sync::Arc<LiveImageMetadata>)>,
+    drawable_live: Option<LiveDrawable>,
+}
+
+#[derive(Debug, Clone)]
+struct LiveDrawable {
+    surface: Surface,
+    product: VisualFrame,
+    input: std::sync::Arc<LiveImageMetadata>,
 }
 
 /// The physical product and its paired Live input, admitted together with the
@@ -137,8 +144,13 @@ impl ApplicationModel {
             .and_then(presentation_surface::drawable_prediction)
             .and_then(|(surface, objects)| {
                 let input = objects.live_metadata()?;
-                (objects.input_frame().source.kind == PresentationSourceKind::Live)
-                    .then(|| (surface, input.clone()))
+                (objects.input_frame().source.kind == PresentationSourceKind::Live).then(|| {
+                    LiveDrawable {
+                        surface,
+                        product: objects.frame().clone(),
+                        input: input.clone(),
+                    }
+                })
             });
     }
 
@@ -146,7 +158,7 @@ impl ApplicationModel {
         self.presentation_model
             .drawable_live
             .as_ref()
-            .is_some_and(|(surface, image)| self.live_preview_for(*surface, image))
+            .is_some_and(|image| self.live_preview_for(image.surface, &image.input))
     }
 
     pub(crate) fn live_preview_for(&self, surface: Surface, candidate: &LiveImageMetadata) -> bool {
@@ -172,8 +184,8 @@ impl ApplicationModel {
                         .presentation_model
                         .drawable_live
                         .as_ref()
-                        .is_some_and(|(_, image)| {
-                            matching_live_preview(&state.capture, &image.capture)
+                        .is_some_and(|image| {
+                            matching_live_preview(&state.capture, &image.input.capture)
                         }))
         })
     }
@@ -205,7 +217,9 @@ impl ApplicationModel {
         }
         let state = state?;
         let (surface, crop) = drawn?;
-        let (drawable, input) = drawable?;
+        let drawable = drawable?;
+        let input = &drawable.input;
+        let drawable = &drawable.surface;
         let frame = surface.frame?;
         #[cfg(target_arch = "wasm32")]
         if presentation_surface::surface_trace_enabled() {
@@ -234,13 +248,34 @@ impl ApplicationModel {
     }
 
     pub(crate) fn live_draw(&self) -> Option<LiveDraw<'_>> {
-        let state = self.live_receiver_snapshot()?;
         let (surface, product, input) = presentation_surface::drawn_live()?;
-        let (drawable, image) = self.presentation_model.drawable_live.as_ref()?;
-        if !presentation_surface::has_live_read(drawable.frame?)
-            || !matching_live_image(state, image)
-            || !matching_live_image(state, &input)
-        {
+        let drawable = self.presentation_model.drawable_live.as_ref()?;
+        if !presentation_surface::has_live_read(drawable.surface.frame?) {
+            return None;
+        }
+        self.admit_live_draw(surface, product, input)
+    }
+
+    /// Controls describe the retained image, independently of per-frame GPU read
+    /// turnover. Pixel-consuming actions still use live_draw at dispatch time.
+    pub(crate) fn live_controls(&self) -> Option<LiveDraw<'_>> {
+        let drawable = self.presentation_model.drawable_live.as_ref()?;
+        self.admit_live_draw(
+            drawable.surface,
+            drawable.product.clone(),
+            drawable.input.clone(),
+        )
+    }
+
+    fn admit_live_draw(
+        &self,
+        surface: Surface,
+        product: VisualFrame,
+        input: std::sync::Arc<LiveImageMetadata>,
+    ) -> Option<LiveDraw<'_>> {
+        let state = self.live_receiver_snapshot()?;
+        let image = &self.presentation_model.drawable_live.as_ref()?.input;
+        if !matching_live_image(state, image) || !matching_live_image(state, &input) {
             return None;
         }
         let held = state.hold == crate::generated::LiveHoldPhase::Held
@@ -716,11 +751,17 @@ mod tests {
             );
             drop(current_read);
             assert!(model.live_draw().is_none());
+            assert!(model.live_controls().is_some());
             model.set_drawable_live(Some(derived_surface));
             assert_eq!(model.viewer_base_source().unwrap().0, &crop.frame);
             drop(derived_read);
             assert!(model.viewer_base_source().is_none());
             assert!(model.viewer_annotation_request(FeatureId::Live).is_none());
+            let controls = model.live_controls().unwrap();
+            assert_eq!(controls.product, enlarged);
+            assert_eq!(controls.base_source().0, &crop.frame);
+            model.set_drawable_live(None);
+            assert!(model.live_controls().is_none());
         }
         surface::reset_test_releases();
     }

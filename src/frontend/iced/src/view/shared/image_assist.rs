@@ -1,5 +1,6 @@
 use crate::fluent_theme::Element;
 use crate::generated::*;
+use crate::view::shared::{CardHeading, card_section, card_section_divider};
 use iced::widget::{button, checkbox, column, container, row, slider, text};
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -7,6 +8,7 @@ pub(crate) enum ClickTool {
     Navigate,
     Pick,
     Seed(AssistSeedOperation),
+    Brush(AssistSeedOperation),
 }
 
 impl Default for ClickTool {
@@ -19,6 +21,12 @@ impl Default for ClickTool {
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub(crate) enum RecipeEdit {
     ColorEnabled(bool),
+    Fuzziness(f32),
+    Spread(f32),
+    BrushRadius(u16),
+    BrushHardness(f32),
+    IncludeEdges(bool),
+    Feather(u16),
     Tolerance(AssistColorMember, AnnotationColorChannel, f32),
     EdgeAlgorithm(AssistEdgeAlgorithm),
     Kernel(u8),
@@ -35,6 +43,26 @@ impl RecipeEdit {
     pub(crate) fn apply(self, recipe: &mut ImageAssistRecipe) {
         match self {
             Self::ColorEnabled(enabled) => recipe.color.enabled = enabled,
+            Self::Fuzziness(value) => {
+                let bound = AnnotationColor {
+                    hue: value * 180.0,
+                    saturation: value,
+                    value,
+                };
+                recipe.color.outerminus = bound.clone();
+                recipe.color.outerplus = bound;
+                for member in [AssistColorMember::CoreMinus, AssistColorMember::CorePlus] {
+                    let core = member.get_mut(&mut recipe.color);
+                    core.hue = core.hue.min(value * 180.0);
+                    core.saturation = core.saturation.min(value);
+                    core.value = core.value.min(value);
+                }
+            }
+            Self::Spread(value) => recipe.spread = value,
+            Self::BrushRadius(value) => recipe.brushradius = value,
+            Self::BrushHardness(value) => recipe.brushhardness = value,
+            Self::IncludeEdges(value) => recipe.includeedges = value,
+            Self::Feather(value) => recipe.feather = value,
             Self::Tolerance(member, channel, value) => {
                 *channel.get_mut(member.get_mut(&mut recipe.color)) = value;
             }
@@ -67,6 +95,11 @@ impl RecipeEdit {
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) enum Slider {
+    Fuzziness,
+    Spread,
+    BrushRadius,
+    BrushHardness,
+    Feather,
     Tolerance(AssistColorMember, AnnotationColorChannel),
     Smoothing,
     Low,
@@ -85,6 +118,11 @@ pub(crate) enum Change {
 impl Change {
     pub(crate) fn slider(self) -> Option<Slider> {
         match self {
+            Self::Recipe(RecipeEdit::Fuzziness(_)) => Some(Slider::Fuzziness),
+            Self::Recipe(RecipeEdit::Spread(_)) => Some(Slider::Spread),
+            Self::Recipe(RecipeEdit::BrushRadius(_)) => Some(Slider::BrushRadius),
+            Self::Recipe(RecipeEdit::BrushHardness(_)) => Some(Slider::BrushHardness),
+            Self::Recipe(RecipeEdit::Feather(_)) => Some(Slider::Feather),
             Self::Recipe(RecipeEdit::Tolerance(member, channel, _)) => {
                 Some(Slider::Tolerance(member, channel))
             }
@@ -132,25 +170,25 @@ impl ToleranceRow {
         [
             Self {
                 id: "core.minus",
-                title: "Core −",
+                title: "Core below",
                 member: CoreMinus,
                 opposite: OppositeBound::Upper(OuterMinus),
             },
             Self {
                 id: "core.plus",
-                title: "Core +",
+                title: "Core above",
                 member: CorePlus,
                 opposite: OppositeBound::Upper(OuterPlus),
             },
             Self {
                 id: "outer.minus",
-                title: "Outer −",
+                title: "Falloff below",
                 member: OuterMinus,
                 opposite: OppositeBound::Lower(CoreMinus),
             },
             Self {
                 id: "outer.plus",
-                title: "Outer +",
+                title: "Falloff above",
                 member: OuterPlus,
                 opposite: OppositeBound::Lower(CorePlus),
             },
@@ -207,9 +245,14 @@ pub(crate) fn scalar<'a, M: Clone + 'a>(
         text(format!("{value:.2}")).into()
     };
     column![
-        text(format!("{label} · {value:.2}")),
+        row![
+            text(label.to_owned()).size(12),
+            iced::widget::space::horizontal(),
+            text(format!("{value:.2}")).size(12)
+        ],
         container(field).id(id)
     ]
+    .spacing(4)
     .into()
 }
 
@@ -243,10 +286,10 @@ impl<'a> Editor<'a> {
             )
         };
         let swatch = crate::presentation_surface::labels::class_color(&recipe.color.swatch);
-        let mut fields = column![
+        let mut color = column![
             container(
                 checkbox(recipe.color.enabled)
-                    .label("Color eligibility")
+                    .label("Match a color")
                     .on_toggle(|enabled| RecipeEdit::ColorEnabled(enabled).into())
             )
             .id(id("color")),
@@ -263,43 +306,77 @@ impl<'a> Editor<'a> {
             .spacing(6),
             row![
                 click("navigate", "Navigate", ClickTool::Navigate, true),
-                click("pick", "Pick clean color", ClickTool::Pick, self.can_click)
+                click(
+                    "pick",
+                    "Pick color in image",
+                    ClickTool::Pick,
+                    self.can_click
+                )
             ]
             .spacing(4)
             .wrap(),
         ]
         .spacing(6);
         if recipe.color.enabled {
-            for row in ToleranceRow::ROWS {
-                for &channel in AnnotationColorChannel::ALL {
-                    let (label, step) = match channel {
-                        AnnotationColorChannel::Hue => ("Hue", 1.0),
-                        AnnotationColorChannel::Saturation => ("Saturation", 0.01),
-                        AnnotationColorChannel::Value => ("Value", 0.01),
-                    };
-                    let member = row.member;
-                    fields = fields.push(scalar(
-                        id(&format!("{}.{label}", row.id)),
-                        &format!("{} {label}", row.title),
-                        *channel.get(member.get(&recipe.color)),
-                        row.range(&recipe.color, channel),
-                        step,
-                        move |value| RecipeEdit::Tolerance(member, channel, value).into(),
-                        Message::Finish,
-                    ));
-                }
+            color = color.push(scalar(
+                id("fuzziness"),
+                "Color tolerance",
+                recipe.color.outerplus.value,
+                bounds(constraint_imageassistrecipespread()),
+                0.01,
+                |v| RecipeEdit::Fuzziness(v).into(),
+                Message::Finish,
+            ));
+            color = color.push(
+                text("Core is a full match. Falloff fades the match to zero.")
+                    .size(12)
+                    .style(crate::fluent_theme::text_secondary),
+            );
+            for pair in ToleranceRow::ROWS.chunks(2) {
+                let groups = pair.iter().fold(row![].spacing(16), |groups, tolerance| {
+                    let mut controls = column![text(tolerance.title).size(14)].spacing(8);
+                    for &channel in AnnotationColorChannel::ALL {
+                        let (label, step) = match channel {
+                            AnnotationColorChannel::Hue => ("Hue", 1.0),
+                            AnnotationColorChannel::Saturation => ("Saturation", 0.01),
+                            AnnotationColorChannel::Value => ("Value", 0.01),
+                        };
+                        let member = tolerance.member;
+                        controls = controls.push(scalar(
+                            id(&format!("{}.{label}", tolerance.id)),
+                            label,
+                            *channel.get(member.get(&recipe.color)),
+                            tolerance.range(&recipe.color, channel),
+                            step,
+                            move |value| RecipeEdit::Tolerance(member, channel, value).into(),
+                            Message::Finish,
+                        ));
+                    }
+                    groups.push(container(controls).width(iced::Length::FillPortion(1)))
+                });
+                color = color.push(groups);
             }
         }
+        let mut fields = column![
+            card_section("Color match", CardHeading::H3, color),
+            card_section_divider()
+        ]
+        .spacing(8);
         let mut edges = row![].spacing(4);
         for &algorithm in ASSIST_EDGE_ALGORITHM_VALUES {
             edges = edges.push(choice(
                 id(&format!("edge.{algorithm:?}")),
-                format!("{algorithm:?}"),
+                match algorithm {
+                    AssistEdgeAlgorithm::Bypass => "Off".into(),
+                    _ => format!("{algorithm:?}"),
+                },
                 recipe.edge.algorithm == algorithm,
                 Some(RecipeEdit::EdgeAlgorithm(algorithm).into()),
             ));
         }
-        fields = fields.push(text("Edge barriers")).push(edges.wrap());
+        fields = fields
+            .push(text("Edge detector").size(14))
+            .push(edges.wrap());
         if recipe.edge.algorithm != AssistEdgeAlgorithm::Bypass {
             let mut kernels = row![text("Kernel")].spacing(4);
             for &kernel in assist_edge_kernels(recipe.edge.algorithm) {
@@ -347,14 +424,17 @@ impl<'a> Editor<'a> {
                 Message::Finish,
             ));
         }
-        fields = fields.push(
-            container(
-                checkbox(recipe.connected)
-                    .label("Connected selection")
-                    .on_toggle(|v| RecipeEdit::Connected(v).into()),
-            )
-            .id(id("connected")),
-        );
+        fields = fields
+            .push(card_section_divider())
+            .push(text("Wand and paint").size(14))
+            .push(
+                container(
+                    checkbox(recipe.connected)
+                        .label("Select connected regions")
+                        .on_toggle(|v| RecipeEdit::Connected(v).into()),
+                )
+                .id(id("connected")),
+            );
         if recipe.connected {
             let connectivity =
                 ASSIST_CONNECTIVITY_VALUES
@@ -374,7 +454,10 @@ impl<'a> Editor<'a> {
             for &op in ASSIST_SEED_OPERATION_VALUES {
                 seeds = seeds.push(click(
                     &format!("seed.{op:?}"),
-                    &format!("{op:?} seed"),
+                    match op {
+                        AssistSeedOperation::Add => "Wand add",
+                        AssistSeedOperation::Subtract => "Wand subtract",
+                    },
                     ClickTool::Seed(op),
                     self.can_click
                         && (recipe.color.enabled
@@ -383,32 +466,78 @@ impl<'a> Editor<'a> {
                             < constraint_imageassistrecipeseeds().maximum_items as usize,
                 ));
             }
-            fields = fields.push(connectivity).push(seeds.wrap()).push(
-                row![
-                    choice(
-                        id("undo"),
-                        "Undo seed",
-                        false,
-                        (!recipe.seeds.is_empty()).then_some(Message::Undo)
-                    ),
-                    choice(
-                        id("redo"),
-                        "Redo seed",
-                        false,
-                        self.can_redo.then_some(Message::Redo)
-                    )
-                ]
-                .spacing(4),
-            );
-            for (i, seed) in recipe.seeds.iter().enumerate() {
-                fields = fields.push(text(format!(
-                    "{} · {:?} ({}, {})",
-                    i + 1,
-                    seed.operation,
-                    seed.x,
-                    seed.y
-                )));
+            let mut brushes = row![].spacing(4);
+            for &op in ASSIST_SEED_OPERATION_VALUES {
+                brushes = brushes.push(click(
+                    &format!("brush.{op:?}"),
+                    match op {
+                        AssistSeedOperation::Add => "Paint add",
+                        AssistSeedOperation::Subtract => "Paint subtract",
+                    },
+                    ClickTool::Brush(op),
+                    self.can_click
+                        && recipe.seeds.len()
+                            < constraint_imageassistrecipeseeds().maximum_items as usize,
+                ));
             }
+            fields = fields
+                .push(connectivity)
+                .push(seeds.wrap())
+                .push(brushes.wrap())
+                .push(scalar(
+                    id("spread"),
+                    "Solid coverage",
+                    recipe.spread,
+                    bounds(constraint_imageassistrecipespread()),
+                    0.01,
+                    |v| RecipeEdit::Spread(v).into(),
+                    Message::Finish,
+                ))
+                .push(scalar(
+                    id("brush-radius"),
+                    "Paint radius (px)",
+                    recipe.brushradius as f32,
+                    bounds(constraint_imageassistrecipebrushradius()),
+                    1.0,
+                    |v| RecipeEdit::BrushRadius(v as u16).into(),
+                    Message::Finish,
+                ))
+                .push(scalar(
+                    id("brush-hardness"),
+                    "Paint hardness",
+                    recipe.brushhardness,
+                    bounds(constraint_imageassistrecipebrushhardness()),
+                    0.01,
+                    |v| RecipeEdit::BrushHardness(v).into(),
+                    Message::Finish,
+                ))
+                .push(
+                    container(
+                        checkbox(recipe.includeedges)
+                            .label("Include the edge boundary")
+                            .on_toggle(|v| RecipeEdit::IncludeEdges(v).into()),
+                    )
+                    .id(id("include-edges")),
+                )
+                .push(
+                    row![
+                        choice(
+                            id("undo"),
+                            "Undo selection",
+                            false,
+                            (!recipe.seeds.is_empty()).then_some(Message::Undo)
+                        ),
+                        choice(
+                            id("redo"),
+                            "Redo selection",
+                            false,
+                            self.can_redo.then_some(Message::Redo)
+                        )
+                    ]
+                    .spacing(4),
+                );
+            fields = fields.push(text("Click the image to add or subtract a connected area. Color and edges set its boundaries.")
+                .size(12).style(crate::fluent_theme::text_secondary));
         }
         let mut morphology = row![].spacing(4);
         for &v in ASSIST_MORPHOLOGY_VALUES {
@@ -419,7 +548,10 @@ impl<'a> Editor<'a> {
                 Some(RecipeEdit::Morphology(v).into()),
             ));
         }
-        fields = fields.push(text("Morphology")).push(morphology.wrap());
+        fields = fields
+            .push(card_section_divider())
+            .push(text("Refine selection").size(14))
+            .push(morphology.wrap());
         if recipe.morphology != AssistMorphology::None {
             fields = fields.push(scalar(
                 id("radius"),
@@ -431,10 +563,19 @@ impl<'a> Editor<'a> {
                 Message::Finish,
             ));
         }
+        fields = fields.push(scalar(
+            id("feather"),
+            "Feather / bleed (px)",
+            recipe.feather as f32,
+            bounds(constraint_imageassistrecipefeather()),
+            1.0,
+            |v| RecipeEdit::Feather(v as u16).into(),
+            Message::Finish,
+        ));
         fields = fields.push(
             container(
                 checkbox(self.inverted)
-                    .label("Invert selection inside domain")
+                    .label("Invert selection within the chosen area")
                     .on_toggle(|v| Message::Edit(Change::Invert(v))),
             )
             .id(id("inverted")),

@@ -550,9 +550,13 @@ impl Source {
 }
 
 pub(crate) fn view<'a, Message: 'a>(
-    program: Program<Message>,
+    mut program: Program<Message>,
     source: Source,
 ) -> Element<'a, Message> {
+    program.live_capture = source
+        .prediction()
+        .and_then(|content| content.live_metadata())
+        .map(|image| image.capture.clone());
     let surface = program.surface;
     let placement = program.placement;
     let transform_surface = program.surface;
@@ -810,7 +814,13 @@ impl<Message> Labelled<'_, Message> {
             bounds,
             self.surface.display_extent(),
             placement,
-            state.viewport.transform_for(self.transform_surface),
+            state.viewport.live_transform(
+                self.transform_surface,
+                self.source
+                    .prediction()
+                    .and_then(|content| content.live_metadata())
+                    .map(|image| &image.capture),
+            ),
         ) else {
             return;
         };
@@ -1186,6 +1196,7 @@ mod tests {
         let mut draw = |source, surface, viewport, scale, preparations| {
             let mut element = view(
                 Program::<()> {
+                    live_capture: None,
                     show_fps: false,
                     input: None,
                     local: None,
@@ -1999,6 +2010,7 @@ mod tests {
             true,
         );
         let program = |show_fps| Program::<()> {
+            live_capture: None,
             show_fps,
             input: None,
             local: None,

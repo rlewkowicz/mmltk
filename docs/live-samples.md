@@ -34,9 +34,13 @@ remain inspectable. [Sample controls](../src/frontend/iced/src/view/live/samples
 **Classes** lists the admitted model catalog, including classes with no
 detections. Each named class inherits global **Confidence**, initially 0.25,
 until you set an override. **Inherit global** clears it. An override follows
-the class name and joint schema across compatible models. The proposal rows
-show the original confidence, signed assist evidence, adjusted score,
-threshold and decision.
+the class name and joint schema across compatible models. The panel contains
+class controls only; detections are drawn in the workspace. Use **Refine in
+Annotation** to inspect a held proposal's confidence, evidence and decision.
+
+The **Labels**, **Masks**, **Boxes** and **Skeletons** checkboxes below the
+workspace independently control visible overlays while capture continues.
+They preserve the model results and training sample labels.
 
 In **Regions**, choose **Draw class rectangle** or **Draw background**, then
 drag on the processed capture. Class rectangles require a named class.
@@ -55,26 +59,42 @@ Live checks containment on the full proposal before clipping to the image. An
 allowed-region display restriction still preserves qualifying training objects.
 [Class controls](../src/frontend/iced/src/view/live/classes.rs) · [Region controls](../src/frontend/iced/src/view/live/regions.rs) · [Decision rules](../src/backend/media/live/live_detection_policy.cpp)
 
-## Adjust a held frame
+## Live assists and selections
 
-**Hold drawn frame** retains the analyzed image currently on screen. **Hold next
-analysis** waits for the next eligible result, including a result with zero
-detections. Capture continues while you inspect its clean pixels and retained
-candidates. **Resume** returns to following capture.
+Assists run on the live feed. **Hold drawn frame** retains the analyzed image
+currently on screen; **Hold next analysis** waits for the next eligible result,
+including an empty result. Capture continues. **Resume** follows capture again.
 
-1. In **Assist**, add a layer. Choose its class scope, whole-image or region
-   domain, **Amplify** or **Suppress**, and strength.
-2. Use **Pick clean color** on the held image and apply the picked swatch.
-   Independent lower and upper HSV tolerances set full membership in the core
-   and a gradual falloff to the outer limits. Canny, Sobel and Scharr provide
-   edge criteria. With **Connected selection** enabled, edges form barriers
-   and ordered Add/Subtract seeds select eligible four- or eight-connected
-   components. **Grow**, **Shrink** and **Close** modify that selection.
-3. Inspect the combined, layer or selection preview. Inversion applies inside
-   the layer domain. Preview opacity changes the displayed overlay. The layer
-   strengths and **Overall gain** change the score adjustment. **Apply to
-   future frames** commits the recipe. **Cancel assist changes** discards the
-   draft.
+1. In **Assist**, add a layer and choose **Boost** or **Suppress**, strength,
+   and affected classes. Choose the whole image or **Pick region in image**,
+   then **Inside** or **Outside**. Inversion complements selection within that
+   chosen area; it does not swap the boost/suppress effect.
+2. **Pick color in image** samples clean pixels. Apply the swatch and adjust
+   **Color tolerance**. Lower/upper HSV core and falloff controls remain available
+   for asymmetric matching. Hue wraps; white/gray samples use saturation/value.
+3. Choose Canny, Sobel or Scharr and adjust smoothing and thresholds. Enable
+   **Select connected regions** for **Wand add** and **Wand subtract**. Edges
+   bound traversal; **Include the edge boundary** also includes the adjacent
+   barrier pixels. **Paint add/subtract** places soft circular brush dabs, with
+   radius and hardness. Enabled color and edge criteria constrain each dab to
+   its clicked component. With both criteria off, brush dabs are unrestricted.
+4. **Solid coverage** controls how much of a fuzzy match is fully selected.
+   **Grow**, **Shrink** and **Close** adjust the selection; **Feather / bleed**
+   softens it spatially. Operations share ordered undo/redo. Recipes retain a
+   bounded click history and re-evaluate its coordinates on later frames; this
+   is not object tracking.
+5. **Workspace overlay** offers combined influence, layer influence, wand
+   selection, and edges. Orange boosts, blue suppresses, and white shows
+   selection/edges. Selection opacity shows fractional coverage. Threshold,
+   effect and recipe edits update decisions without another forward pass.
+   **Save assist settings** persists the draft; **Discard changes** restores
+   the saved recipe.
+
+Live clicks acquire the exact displayed source if it is still available,
+without pinning a history of GPU frames. An expired frame is refused; retry
+or hold the image for precise work. The tolerance, solid-coverage, grow and
+feather controls follow the interaction concepts in
+[Krita's contiguous selection tool](https://docs.krita.org/en/reference_manual/tools/contiguous_select.html).
 
 Live sums the applicable layer contributions at each pixel, clamps the result
 to `[-1, 1]`, and averages it over the candidate's nonempty mask support

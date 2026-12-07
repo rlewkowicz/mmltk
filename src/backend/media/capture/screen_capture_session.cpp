@@ -42,7 +42,7 @@ struct ScreenCaptureSession::Impl {
   {
    std::lock_guard lock(mutex);
    if (first_failure.ok()) {
-    local_cancellation = stopping.load() && status.code == StatusCode::kPermissionCancelled;
+    local_cancellation = stopping.load() && (status.code == StatusCode::kPermissionCancelled || status.code == StatusCode::kPortalClosed);
     first_failure = std::move(status);
     if (!local_cancellation) cause = &first_failure;
    }
@@ -86,7 +86,7 @@ struct ScreenCaptureSession::Impl {
   g_main_context_pop_thread_default(context);
   {
    std::lock_guard lock(mutex);
-   finished = retirement.ok() ? first_failure : std::move(retirement);
+   finished = retirement.ok() ? (local_cancellation ? Status{StatusCode::kPermissionCancelled, "Screen capture stopped"} : first_failure) : std::move(retirement);
   }
   if (options.changed) options.changed();
  }

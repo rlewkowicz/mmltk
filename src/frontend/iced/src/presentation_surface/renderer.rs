@@ -3146,6 +3146,7 @@ mod tests {
         let bounds = Rectangle::new(Point::ORIGIN, iced::Size::new(128.0, 96.0));
         let viewport = Viewport::with_physical_size(iced::Size::new(128, 96), 1.0);
         let program = Program::<()> {
+            live_capture: None,
             show_fps: true,
             input: None,
             local: None,

@@ -328,6 +328,7 @@ impl Component {
         };
         container(presentation_surface::labels::view(
             presentation_surface::Program {
+                live_capture: None,
                 surface,
                 show_fps: crate::workspace_fps::enabled(settings),
                 input: Some(input.for_source(

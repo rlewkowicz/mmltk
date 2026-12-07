@@ -98,7 +98,11 @@ struct {
  void* destination{};
 } partial_compact_copy;
 struct CameraSubmission {
- struct Copy { void* destination; const void* source; std::size_t pitch, source_pitch, width, rows; };
+ struct Copy {
+  void* destination;
+  const void* source;
+  std::size_t pitch, source_pitch, width, rows;
+ };
  static inline thread_local CameraSubmission* active{};
  std::array<Copy, 2> copies{};
  unsigned count{}, waits{}, kernels{}, callbacks{}, fail_copy{}, fail_callback{};
@@ -138,7 +142,8 @@ struct DelayedLiveCallback {
 };
 }  // namespace
 extern "C" cudaError_t __real_cudaMemcpy2DAsync(void*, std::size_t, const void*, std::size_t, std::size_t, std::size_t, cudaMemcpyKind, cudaStream_t);
-extern "C" cudaError_t __wrap_cudaMemcpy2DAsync(void* dst, std::size_t pitch, const void* src, std::size_t source_pitch, std::size_t width, std::size_t rows, cudaMemcpyKind kind, cudaStream_t stream) {
+extern "C" cudaError_t __wrap_cudaMemcpy2DAsync(
+ void* dst, std::size_t pitch, const void* src, std::size_t source_pitch, std::size_t width, std::size_t rows, cudaMemcpyKind kind, cudaStream_t stream) {
  if (auto* trace = CameraSubmission::active; trace && kind == cudaMemcpyHostToDevice) {
   trace->upload = stream;
   if (trace->count < trace->copies.size()) trace->copies[trace->count] = {dst, src, pitch, source_pitch, width, rows};
@@ -1065,8 +1070,8 @@ TEST_CASE("NV12 capture negotiates the fastest mode and reuses pinned USERPTRs t
    try {
     const auto state = common::system::capture_execution_policy_snapshot();
     const auto& cpus = critical ? core : ordinary;
-    return state.affinity == std::vector<int>{cpus[index % cpus.size()]} && state.numa_node == node && state.nice_value <= -10 &&
-           state.scheduler_policy == (critical ? SCHED_RR : SCHED_OTHER) && state.scheduler_priority == (critical ? 10 : 0);
+    return state.affinity == std::vector<int>{cpus[index % cpus.size()]} && state.numa_node == node && state.nice_value <= -10 && state.scheduler_policy == (critical ? SCHED_RR : SCHED_OTHER) &&
+           state.scheduler_priority == (critical ? 10 : 0);
    } catch (...) { return false; }
   }
  } driver{camera.api()};
@@ -1201,8 +1206,10 @@ TEST_CASE("Camera upload credits retire independently of conversion and retained
  }
  SECTION("Failed plane enqueue settles the partial upload") { fail_copy = nv12 ? 2 : 1; }
  SECTION("Unconfirmed partial upload quarantines its source and destination") {
-  if (nv12) fail_copy = 2;
-  else fail_callback = 1;
+  if (nv12)
+   fail_copy = 2;
+  else
+   fail_callback = 1;
   unconfirmed = true;
  }
  SECTION("Failed output callback settles all issued reads") { fail_callback = nv12 ? 2 : 1; }
@@ -1259,7 +1266,7 @@ TEST_CASE("Camera upload credits retire independently of conversion and retained
      auto* bgr = reinterpret_cast<std::uint8_t*>(buffer.m.userptr);
      for (std::size_t green = 1; green < buffer.bytesused; green += 3) bgr[green] = static_cast<std::uint8_t>(buffer.sequence + 1);
     }
-    buffer.timestamp = {};  // A MONOTONIC flag alone does not supply production time.
+    buffer.timestamp = {};      // A MONOTONIC flag alone does not supply production time.
     buffer.index = UINT32_MAX;  // The driver-provided USERPTR and length still identify the slot.
    } else if (errno == EAGAIN) {
     ++d.empty;
@@ -1297,8 +1304,8 @@ TEST_CASE("Camera upload credits retire independently of conversion and retained
   });
   REQUIRE(camera.try_take_filled(&read).ok());
   const auto receipt = [&] {
-   return capture::FilledCaptureSlotLeaseAuthority::Create(read.identity(), read.slot(), read.sequence(), read.data(), read.bytes(), read.stride_bytes(), read.pixel_format(), read.region(),
-    read.capture_ns(), read.short_frame(), read.produced_ns());
+   return capture::FilledCaptureSlotLeaseAuthority::Create(
+    read.identity(), read.slot(), read.sequence(), read.data(), read.bytes(), read.stride_bytes(), read.pixel_format(), read.region(), read.capture_ns(), read.short_frame(), read.produced_ns());
   };
   auto duplicate = receipt();
   auto stale = receipt();
@@ -1697,7 +1704,10 @@ TEST_CASE("A finite camera frame displays the whole source at receiver capacity"
   const VisualRegion crop{14, 13, 7, 5};
   testsupport::TestGate preparing("camera crop destination preparation");
   preparing_camera_crop = &preparing;
-  const testsupport::ScopedTestCleanup disarm([&] { preparing_camera_crop = nullptr; preparing.Release(); });
+  const testsupport::ScopedTestCleanup disarm([&] {
+   preparing_camera_crop = nullptr;
+   preparing.Release();
+  });
   auto applied = std::async(std::launch::async, [&] { return plane.edit(LiveCrop{facts.identity, crop}); });
   {
    const testsupport::AwaitedTestGate arrived(preparing, std::chrono::seconds(10));
@@ -1713,8 +1723,7 @@ TEST_CASE("A finite camera frame displays the whole source at receiver capacity"
   std::array<std::uint8_t, 7 * 5 * 4> pixels{};
   REQUIRE(cudaMemcpy2D(pixels.data(), 28, reinterpret_cast<const void*>(cropped.clean), cropped.clean_pitch_bytes, 28, 5, cudaMemcpyDeviceToHost) == cudaSuccess);
   for (unsigned y = 0; y < 5; ++y)
-   for (unsigned x = 0; x < 7; ++x)
-    CHECK(pixels[(y * 7 + x) * 4 + 2] == ((((crop.x + x) / 16 + (crop.y + y) / 16) % 2) ? 48 : 96));
+   for (unsigned x = 0; x < 7; ++x) CHECK(pixels[(y * 7 + x) * 4 + 2] == ((((crop.x + x) / 16 + (crop.y + y) / 16) % 2) ? 48 : 96));
   std::move(committed).Complete();
   CHECK(plane.stop().ok());
   return;
@@ -2302,8 +2311,10 @@ TEST_CASE("A retained Live frame keeps class evidence through preview and recipe
    for (std::size_t index = 0; index < reference.size(); ++index) {
     const auto pixels = target.Pixels(old_read.plane(index).plane());
     CHECK(pixels == target.Pixels(second_read.plane(index).plane()));
-    if (destination == 0) reference[index] = pixels;
-    else CHECK(pixels == reference[index]);
+    if (destination == 0)
+     reference[index] = pixels;
+    else
+     CHECK(pixels == reference[index]);
    }
    if (destination == 0) {
     second_read = {};
@@ -2337,7 +2348,6 @@ TEST_CASE("A retained Live frame keeps class evidence through preview and recipe
   bool closed{};
   on_held_caller_stack(nullptr, nullptr, [&] { closed = foreign.renderer.Close(); });
   REQUIRE(closed);
-
   for (const bool lose_restore : {false, true}) {
    CAPTURE(lose_restore);
    testsupport::ScopedTestStream stream(0);
@@ -3087,8 +3097,8 @@ TEST_CASE("Held skeleton uploads follow the retained candidate read, display opt
  LiveAnalysisFixture fixture;
  auto annotation = fixture.Annotation(false);
  annotation.masks_available = false;
- const auto completion = LiveAnalysisFixture::WhitePixelCompletion({1, 1}, {4, 4}, stream.get(), execution, compiler, policy, 1,
-  {fixture.catalog, data::catalog::ClassReferenceDomain::Foreground, 2}, std::span{&annotation, 1});
+ const auto completion = LiveAnalysisFixture::WhitePixelCompletion(
+  {1, 1}, {4, 4}, stream.get(), execution, compiler, policy, 1, {fixture.catalog, data::catalog::ClassReferenceDomain::Foreground, 2}, std::span{&annotation, 1});
  LiveAnalysisProduct selected, result;
  LiveAnalysisFixture::Display(selected, completion, policy);
  HeldReceiverFixture receiver;
@@ -3575,11 +3585,10 @@ TEST_CASE("Mask-only readers charge the physical Live run across provider and wo
  const auto wait = [&](auto condition) { return changed.Wait(condition, std::chrono::seconds(10)); };
  const auto install = [&](std::size_t count, unsigned char tag) {
   analyzer.replace([&, count, tag](auto executor, std::stop_token) {
-   auto mark = [&, tag, stream = reinterpret_cast<cudaStream_t>(executor.native_handle)](auto& output) {
-    gpu::record_first_cuda_failure(mask_status, cudaMemsetAsync(reinterpret_cast<void*>(output.masks.address), tag, output.masks.capacity_bytes, stream));
-   };
-   return std::make_shared<PlaneTestProvider>(executor.native_handle, false, &forwards, false, std::function<void(LiveFrameId)>{}, mark, 0, std::vector<std::string>{"object"},
-    std::vector<std::int32_t>(count, 0));
+   auto mark = [&, tag, stream = reinterpret_cast<cudaStream_t>(executor.native_handle)](
+                auto& output) { gpu::record_first_cuda_failure(mask_status, cudaMemsetAsync(reinterpret_cast<void*>(output.masks.address), tag, output.masks.capacity_bytes, stream)); };
+   return std::make_shared<PlaneTestProvider>(
+    executor.native_handle, false, &forwards, false, std::function<void(LiveFrameId)>{}, mark, 0, std::vector<std::string>{"object"}, std::vector<std::int32_t>(count, 0));
   }, release);
   REQUIRE(wait([&] { return analyzer.state().phase == LiveModelPhase::Ready; }));
  };
@@ -3597,7 +3606,6 @@ TEST_CASE("Mask-only readers charge the physical Live run across provider and wo
   REQUIRE(read.data);
   return *static_cast<const std::uint8_t*>(read.data);
  };
-
  install(1, 11);
  auto first = result(1);
  auto old_mask = first->candidates()->regions().front().masks;
@@ -3616,7 +3624,6 @@ TEST_CASE("Mask-only readers charge the physical Live run across provider and wo
  next.reset();
  analyzer.reset_input();
  REQUIRE(wait([&] { return next_compact.expired(); }));
-
  install(1, 22);
  auto second = result(3);
  auto other_mask = second->candidates()->regions().front().masks;
@@ -3650,7 +3657,6 @@ TEST_CASE("Mask-only readers charge the physical Live run across provider and wo
  CHECK(pixel(other_mask) == 22);
  CHECK(forwards == 4);
  CHECK(metrics.snapshot().model_dropped == drops + 1);
-
  analyzer.stop();
  REQUIRE(release->status() == cudaSuccess);
  release = std::make_shared<LiveCudaReleaseStatus>(gpu::CudaDeviceOwner{0});
@@ -4092,6 +4098,20 @@ TEST_CASE("Live screen leases preserve one permission and exact preview and crop
  CHECK(preview.view().height == 48);
  CHECK(signals.analysis == 0);
  LiveCompositeOutputLease final_output;
+ SECTION("Stop closes the monitor before a retained output finishes its read") {
+  auto stopping = std::async(std::launch::async, [&] { return plane.stop(); });
+  const testsupport::ScopedTestCleanup complete([&] {
+   if (preview) std::move(preview).Complete();
+  });
+  CHECK(desktop.wait_for_close());
+  CHECK_FALSE(plane.admitted_run_terminal());
+  std::array<std::uint8_t, 4> pixel{};
+  REQUIRE(cudaMemcpy(pixel.data(), reinterpret_cast<const void*>(preview.view().clean), pixel.size(), cudaMemcpyDeviceToHost) == cudaSuccess);
+  std::move(preview).Complete();
+  CHECK(testsupport::await_test_future(stopping, "screen Stop after retained read").ok());
+  REQUIRE(plane.admitted_run_terminal());
+  CHECK(plane.admitted_run_terminal()->cleanup_status().ok());
+ }
  SECTION("A stationary monitor recomposes the exact admitted mask without resubmitting or burning clean pixels") {
   REQUIRE(signals.changed.Wait([&] { return plane.model_state().phase == LiveModelPhase::Ready; }, std::chrono::seconds(10)));
   const auto preview_generation = plane.model_state().generation;
@@ -4432,13 +4452,15 @@ TEST_CASE("Live media leases keep capture clean beside masks boxes and manual al
   CHECK(projected.decisions()->preview_applied);
   CHECK(projected.decisions()->candidates.front().evidence_available);
   CHECK(projected.decisions()->assist_failure.empty());
-  plane.configure_policy(recovered);
+  plane.configure_policy(recovered, requested);
   for (;;) {
    acquire_next(updated);
    const auto decision = updated.view().analysis->decisions();
    std::move(updated).Complete();
    if (decision && decision->request == recovered && decision->assist_failure.empty()) {
     CHECK(decision->policy == projected.decisions()->policy);
+    CHECK(decision->view == requested);
+    CHECK(decision->preview_applied);
     break;
    }
   }

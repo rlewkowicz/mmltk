@@ -79,6 +79,15 @@ bool ImageProductPool::Product::valid() const noexcept {
  return slot_->Readable() && slot_->facts.revision == revision_;
 }
 std::uint64_t ImageProductPool::Product::revision() const noexcept { return valid() ? revision_ : 0U; }
+ImageProductPool::Observation ImageProductPool::Product::Observe() const noexcept { return Observation{*this}; }
+ImageProductPool::Product ImageProductPool::Observation::Lock() const {
+ auto slot = slot_.lock();
+ if (!slot) return {};
+ std::scoped_lock lock(slot->admission->mutex);
+ if (slot->reserved || !slot->Readable() || slot->facts.revision != revision_) return {};
+ ++slot->products;
+ return {std::move(slot), revision_};
+}
 BorrowedImageProductReadView ImageProductPool::Product::Borrow() const {
  if (!valid()) return {};
  return slot_->buffer.Borrow();

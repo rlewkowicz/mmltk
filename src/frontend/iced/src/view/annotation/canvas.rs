@@ -57,6 +57,7 @@ pub(super) fn view(
     let image: crate::fluent_theme::Element<'static, super::Message> =
         crate::presentation_surface::labels::view(
             crate::presentation_surface::Program {
+                live_capture: None,
                 show_fps,
                 input: Some(input),
                 surface: surface.unwrap_or_else(crate::presentation_surface::Surface::empty),

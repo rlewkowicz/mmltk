@@ -42,7 +42,7 @@ void LiveMediaDataPlane::Impl::refresh_output() {
  std::lock_guard lock(lifecycle_);
  if (phase_ == PhysicalPhase::Running && published_processing_) published_processing_->signal->notify(true);
 }
-void LiveMediaDataPlane::configure_policy(std::shared_ptr<const LivePolicyRead> policy) { impl_->configure_policy(std::move(policy)); }
+void LiveMediaDataPlane::configure_policy(std::shared_ptr<const LivePolicyRead> policy, LiveViewRequest view) { impl_->configure_policy(std::move(policy), std::move(view)); }
 void LiveMediaDataPlane::configure_model(bool enabled, LiveDisplaySettings display) { impl_->configure_model(enabled, display); }
 bool LiveMediaDataPlane::reject_model(std::uint64_t generation, std::string error) { return impl_->reject_model(generation, std::move(error)); }
 void LiveMediaDataPlane::replace_provider(LiveAnalysisProviderFactory factory) { impl_->replace_provider(std::move(factory)); }
@@ -79,10 +79,11 @@ LiveDataPlaneConfig LiveMediaDataPlane::Impl::Validate(LiveDataPlaneConfig confi
 }
 LiveMediaDataPlane::Impl::Impl(LiveDataPlaneConfig config)
     : config_(Validate(std::move(config))),
-      analyzer_(config_, [this] {
-       notify_compositor();
-       publish_revision();
-      }, {.device = config_.capture.cuda_device_index, .context = this, .record_failure = &Impl::RecordCudaFailure}, &performance_),
+      analyzer_(config_,
+       [this] {
+        notify_compositor();
+        publish_revision();
+       }, {.device = config_.capture.cuda_device_index, .context = this, .record_failure = &Impl::RecordCudaFailure}, &performance_),
       output_callbacks_(config_.composite_slots, this, &Impl::WakeOutputCallback) {}
 LiveMediaDataPlane::Impl::~Impl() {
  static_cast<void>(stop());
@@ -134,6 +135,7 @@ capture::CaptureSessionStartResult LiveMediaDataPlane::Impl::start(const LiveAna
  wake_pending_ = true;
  transfer_cleanup_ = {};
  pending_edit_ = nullptr;
+ source_stop_ = std::stop_source{};
  stop_requested_ = stop.stop_requested();
  close_issued_ = false;
  failure_reported_ = false;
@@ -146,11 +148,15 @@ capture::CaptureSessionStartResult LiveMediaDataPlane::Impl::start(const LiveAna
  return start_result_;
 }
 void LiveMediaDataPlane::Impl::stop_admission() noexcept {
+ std::stop_source source_stop(std::nostopstate);
  {
   std::lock_guard lock(lifecycle_);
   stop_requested_ = true;
   wake_pending_ = true;
+  source_stop = source_stop_;
  }
+ // Source cancellation wakes the ingestion owner; never call it under lifecycle_.
+ source_stop.request_stop();
  wake_condition_.notify_all();
 }
 void LiveMediaDataPlane::Impl::close_sample_admission() noexcept {
@@ -158,6 +164,7 @@ void LiveMediaDataPlane::Impl::close_sample_admission() noexcept {
 }
 capture::Status LiveMediaDataPlane::Impl::stop() noexcept {
  bool owner_thread = false;
+ std::stop_source source_stop(std::nostopstate);
  {
   std::lock_guard lock(lifecycle_);
   if (!ingestion_thread_.joinable()) {
@@ -167,9 +174,11 @@ capture::Status LiveMediaDataPlane::Impl::stop() noexcept {
   }
   stop_requested_ = true;
   wake_pending_ = true;
+  source_stop = source_stop_;
   if (phase_ == PhysicalPhase::Starting || phase_ == PhysicalPhase::Running) phase_ = PhysicalPhase::Closing;
   owner_thread = ingestion_thread_.get_id() == std::this_thread::get_id();
  }
+ source_stop.request_stop();
  wake_condition_.notify_all();
  close_sample_admission();
  if (owner_thread) {

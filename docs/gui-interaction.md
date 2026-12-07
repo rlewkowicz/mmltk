@@ -289,19 +289,30 @@ while the engine is busy. Switching the model off restores raw capture.
 Re-enabling the same ready engine or finishing a crop edit reuses it.
 [Supported model inputs](rfdetr-workflows.md#shared-weights-selection)
 
-**Confidence** sets the inherited class threshold. **Labels** and **Boxes**
-control the displayed detections.
-Segmentation adds **Masks**. Keypoint models add **Skeletons** and **Joint
+**Confidence** sets the inherited class threshold. **Labels**, **Masks**,
+**Boxes** and **Skeletons** remain visible below the workspace and independently
+control overlays during capture. Keypoint models also expose **Joint
 uncertainty**. Overlay changes preserve the original candidates and clean
 pixels. Use **Classes**, **Regions**, **Assist** and **Samples** to inspect
 proposals, preview policy changes, hold a frame and publish training data.
+
+Wheel zoom in Live stays centered on the pointer and persists, together with
+right-drag pan, across incoming frames, overlay edits and Hold/Resume. Zoom ranges
+from the centered full-frame fit to 16×; pan stays within the enlarged image.
+A different capture session or sampled region resets the view. The crop editor
+always fits the full source. These are display transforms only: capture, model
+input and saved sample geometry remain unchanged.
 [Collect and review Live samples](live-samples.md)
 
 Selecting a region tool changes the local editing mode. A rectangle press
 uses the last drawn frame and its paired metadata, checking the allocation,
 viewer, crop and current capture before mapping its coordinates. The stroke
 can continue as later frames arrive on the same mapping. A clean-color pick
-or connected seed needs a readable held image for the exact drawn frame.
+or selection operation acquires the exact drawn source on either a following or
+held image. Expired sources are refused without sampling a newer frame.
+The Assist panel groups workspace preview, effect/domain, color, edge,
+wand/paint and refinement controls. Preview requests are view state; scoring
+uses the same GPU decision worker on each completed inference frame.
 [Live input admission](../src/frontend/iced/src/view_model/presentation.rs)
 
 **Upscale** takes the selected Live input. **Open in Annotation** imports
@@ -310,6 +321,8 @@ Opening the result materializes editable masks in Annotation and includes
 objects hidden by the display settings. After Stop, both actions can use the
 last processed crop. An accepted Upscale result stays selected while the
 matching Live frame and document are retained, including between browser draws.
+The image action buttons follow retained image availability; temporary GPU read
+handoffs do not disable them. Dispatch still validates the exact readable image.
 [Product selection](../src/frontend/iced/src/view_model/presentation.rs)
 · [Native capture ownership](architecture.md#live-capture)
 

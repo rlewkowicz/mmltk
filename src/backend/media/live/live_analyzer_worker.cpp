@@ -123,7 +123,9 @@ struct AnalysisFailure {
    const auto status = static_cast<cudaError_t>(failure.status());
    if (status == cudaErrorMemoryAllocation) return {true};
    return {false, status};
-  } catch (const gpu::ImageStreamExecutionFailure&) { return {false, cudaErrorUnknown}; } catch (const gpu::CudaContextFailure&) { return {false, cudaErrorUnknown}; } catch (...) { return {}; }
+  } catch (const gpu::ImageStreamExecutionFailure&) { return {false, cudaErrorUnknown}; } catch (const gpu::CudaContextFailure&) {
+   return {false, cudaErrorUnknown};
+  } catch (...) { return {}; }
  }
 };
 // An unsettled read retains its exact source planes, pinned destination, event
@@ -261,8 +263,10 @@ void LiveAnalyzerWorker::replace(LiveAnalysisProviderFactory factory, std::share
      const auto physical = release->status();
      if (physical == cudaSuccess && !stop.stop_requested() && replace_ && installing != installation_.get_token()) continue;
      if (failure || physical != cudaSuccess) {
-      state_ = {LiveModelPhase::Failed, physical != cudaSuccess ? std::string(gpu::CudaError(physical, "Live model worker").what())
-                                                               : std::string(common::types::exception_message(failure, "Live model worker failed", "Live model worker threw a nonstandard exception"))};
+      state_ = {
+       LiveModelPhase::Failed, physical != cudaSuccess ? std::string(gpu::CudaError(physical, "Live model worker").what())
+                                                       : std::string(common::types::exception_message(failure, "Live model worker failed", "Live model worker threw a nonstandard exception"))
+      };
       completed_ = {};
       paired_ = false;
       pending_.reset();
@@ -309,12 +313,13 @@ void LiveAnalyzerWorker::refuse(std::uint64_t generation, std::string detail) {
  }
  changed_();
 }
-void LiveAnalyzerWorker::configure_policy(std::shared_ptr<const LivePolicyRead> next) {
+void LiveAnalyzerWorker::configure_policy(std::shared_ptr<const LivePolicyRead> next, LiveViewRequest view) {
  if (!next) throw std::invalid_argument("Live decision policy is absent");
  {
   std::lock_guard lock(mutex_);
-  if (policy_ == next || *policy_ == *next) return;
+  if ((policy_ == next || *policy_ == *next) && view_ == view) return;
   policy_ = std::move(next);
+  view_ = std::move(view);
   revisit_ = true;
  }
  work_.notify_all();
@@ -380,7 +385,7 @@ LiveModelState LiveAnalyzerWorker::state() const {
 bool LiveAnalyzerWorker::display(const LiveAnalyzedInput& input, bool publish) {
  std::lock_guard lock(mutex_);
  if (!input.generation()) return !paired_;
- if (input.display_revision != display_revision_ || (input.decisions && input.decisions->request != policy_)) return false;
+ if (input.display_revision != display_revision_ || (input.decisions && (input.decisions->request != policy_ || input.decisions->view != view_))) return false;
  if (!enabled_ || generation_ != input.generation() || state_.phase != LiveModelPhase::Ready) return false;
  if (publish) paired_ = true;
  return true;
@@ -388,7 +393,7 @@ bool LiveAnalyzerWorker::display(const LiveAnalyzedInput& input, bool publish) {
 LiveAnalyzedInput LiveAnalyzerWorker::latest_completed() const {
  std::lock_guard lock(mutex_);
  auto input = completed_;
- if (input.decisions && input.decisions->request != policy_) return {};
+ if (input.decisions && (input.decisions->request != policy_ || input.decisions->view != view_)) return {};
  input.display_revision = display_revision_;
  input.display = display_;
  return input;
@@ -431,8 +436,7 @@ struct LiveAnalyzerWorker::DecisionQueue {
    readback.Copy(completion, raw);
    completion->candidates_ = raw;
    const auto& admitted = completion->catalog();
-   if (output.class_domain != admitted.domain ||
-       (output.class_catalog != admitted.catalog && (!output.class_catalog || !admitted.catalog || !output.class_catalog->ordered_equal(*admitted.catalog))))
+   if (output.class_domain != admitted.domain || (output.class_catalog != admitted.catalog && (!output.class_catalog || !admitted.catalog || !output.class_catalog->ordered_equal(*admitted.catalog))))
     return "Live candidate class meaning differs from the admitted model";
    return {};
   }
@@ -460,6 +464,7 @@ void LiveAnalyzerWorker::evaluate_decisions(DecisionQueue& queue, std::stop_toke
    LiveAnalyzedInput frame;
    DecisionQueue::Initial* initial{};
    std::shared_ptr<const LivePolicyRead> policy;
+   LiveViewRequest view;
    {
     std::unique_lock lock(mutex_);
     work_.wait(lock, finish, [&] { return queue.initial || (revisit_ && completed_.source()) || release->status() != cudaSuccess; });
@@ -472,6 +477,7 @@ void LiveAnalyzerWorker::evaluate_decisions(DecisionQueue& queue, std::stop_toke
      revisit_ = false;
      frame = completed_;
      policy = policy_;
+     view = view_;
     }
    }
    std::string refusal;
@@ -494,6 +500,7 @@ void LiveAnalyzerWorker::evaluate_decisions(DecisionQueue& queue, std::stop_toke
     if (!completion.candidates_) initial->raw->Reset();
     std::lock_guard lock(mutex_);
     policy = policy_;
+    view = view_;
    }
    const bool materialization_refused = initial && !refusal.empty();
    if (refusal.empty()) {
@@ -502,7 +509,7 @@ void LiveAnalyzerWorker::evaluate_decisions(DecisionQueue& queue, std::stop_toke
      // its old provider installation is being retired.
      std::stop_token cancel = finish;
      if (initial) cancel = config_.samples && config_.samples->active() ? run_stop : initial->installation;
-     evaluator.Evaluate(frame, policy, cancel);
+     evaluator.Evaluate(frame, policy, cancel, view);
     } catch (const gpu::ImageStreamExecutionFailure&) { throw; } catch (const gpu::CudaContextFailure&) {
      throw;
     } catch (const gpu::CudaError& error) {
@@ -519,7 +526,7 @@ void LiveAnalyzerWorker::evaluate_decisions(DecisionQueue& queue, std::stop_toke
    {
     std::lock_guard lock(mutex_);
     if (frame.generation() == generation_ && (materialization_refused || policy == policy_) && state_.phase == LiveModelPhase::Ready && !invalid_output) state_.error = refusal;
-    if (!initial && refusal.empty() && policy == policy_ && completed_.completion == frame.completion) {
+    if (!initial && refusal.empty() && policy == policy_ && view == view_ && completed_.completion == frame.completion) {
      completed_ = std::move(frame);
      ++display_revision_;
     }
@@ -535,17 +542,16 @@ void LiveAnalyzerWorker::evaluate_decisions(DecisionQueue& queue, std::stop_toke
      const auto matching = std::ranges::count_if(policy->policy.regions, [&](const auto& region) { return region.enabled && region.binding.matches(spatial_binding(geometry)); });
      log.trace(
       R"({{"event":"live.collection.decision","session":{},"frame":{},"model":{},"policy":{},"regions":{},"matching_regions":{},"candidates":{},"background":{},"qualifying":{},"credit":{},"active":{},"refused":{}}})",
-      completion.frame().session, completion.frame().sequence, completion.generation(), policy->edit_revision, policy->policy.regions.size(), matching,
-      decision ? decision->candidates.size() : 0, decision ? std::ranges::count(decision->candidates, true, &LiveDecision::background) : 0,
-      decision ? std::ranges::count(decision->candidates, true, &LiveDecision::collect) : 0, bool(initial->credit), config_.samples && config_.samples->active(), !completion.refusal_.empty());
+      completion.frame().session, completion.frame().sequence, completion.generation(), policy->edit_revision, policy->policy.regions.size(), matching, decision ? decision->candidates.size() : 0,
+      decision ? std::ranges::count(decision->candidates, true, &LiveDecision::background) : 0, decision ? std::ranges::count(decision->candidates, true, &LiveDecision::collect) : 0,
+      bool(initial->credit), config_.samples && config_.samples->active(), !completion.refusal_.empty());
      if (!decision || policy->policy.regions.empty()) return;
      const auto candidate = std::ranges::find_if(decision->candidates, [](const auto& value) { return value.raw >= value.threshold; });
      if (candidate == decision->candidates.end()) return;
      const auto& region = completion.candidates()->regions()[candidate->region];
      const auto box = (region.proposals_xyxy.empty() ? region.boxes_xyxy : region.proposals_xyxy)[candidate->candidate];
-     log.trace(R"({{"event":"live.collection.proposal","session":{},"frame":{},"region":{},"candidate":{},"proposal":[{},{},{},{}],"source_offset":[{},{}]}})",
-      completion.frame().session, completion.frame().sequence, candidate->region, candidate->candidate, box[0], box[1], box[2], box[3],
-      geometry.sampled.x + region.source_region.x, geometry.sampled.y + region.source_region.y);
+     log.trace(R"({{"event":"live.collection.proposal","session":{},"frame":{},"region":{},"candidate":{},"proposal":[{},{},{},{}],"source_offset":[{},{}]}})", completion.frame().session,
+      completion.frame().sequence, candidate->region, candidate->candidate, box[0], box[1], box[2], box[3], geometry.sampled.x + region.source_region.x, geometry.sampled.y + region.source_region.y);
     });
     if (initial->credit) std::move(initial->credit).Complete(initial->completion);
     if (invalid_output) {
@@ -573,7 +579,7 @@ void LiveAnalyzerWorker::evaluate_decisions(DecisionQueue& queue, std::stop_toke
      const bool newer = latest_ && latest_->frame.session == id.session && latest_->frame.sequence > id.sequence;
      if (frame.decisions && current() && !(initial->cold && newer)) {
       completed_ = std::move(frame);
-      revisit_ |= policy != policy_;
+      revisit_ |= policy != policy_ || view != view_;
       published = true;
      }
     }
@@ -736,7 +742,9 @@ void LiveAnalyzerWorker::run(std::stop_token stop, const std::shared_ptr<LiveCud
     runtime::AnalysisRequest request{
      .identity = {input.frame.sequence, input.frame.session},
      .captured_ns = input.captured_ns,
-     .source = {{input.pixels, input.remaining_bytes(), {3, {input.height, input.width, DeviceFrameView::channels}}, runtime::AnalysisElementType::Uint8}, input.pitch_bytes, input.width, input.height, DeviceFrameView::channels, device},
+     .source =
+      {{input.pixels, input.remaining_bytes(), {3, {input.height, input.width, DeviceFrameView::channels}}, runtime::AnalysisElementType::Uint8}, input.pitch_bytes, input.width, input.height,
+       DeviceFrameView::channels, device},
      .source_ready = {device, reinterpret_cast<std::uintptr_t>(input.ready), reinterpret_cast<std::uintptr_t>(input.stream)},
      .regions = {&region, 1},
      .annotations = {&output, 1},

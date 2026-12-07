@@ -41,7 +41,8 @@ PreviewGroup resolve_preview(const LiveAssistPreview& preview, const LiveCompile
   }
   if (reference < 0) throw std::invalid_argument("Requested Live preview class is unavailable");
  }
- PreviewGroup group{policy.Class(reference).layers, {.opacity = preview.opacity, .heatmap = preview.view != LiveAssistView::Selection, .selection = preview.view == LiveAssistView::Selection}};
+ const bool edges = preview.view == LiveAssistView::Edges;
+ PreviewGroup group{policy.Class(reference).layers, {.opacity = preview.opacity, .heatmap = !edges, .selection = edges, .monochrome = preview.view == LiveAssistView::Selection, .edges = edges}};
  if (preview.view != LiveAssistView::Combined) {
   std::size_t index{};
   const auto& layers = policy.Policy().layers;
@@ -147,7 +148,7 @@ void LiveDecisionWorker::Evaluate(LiveAnalyzedInput& input, std::shared_ptr<cons
      domain->x -= binding.sampled.x;
      domain->y -= binding.sampled.y;
     }
-    storage[layer_count++] = {&layer.recipe, domain, layer.polarity == imaging::AssistPolarity::Suppress ? -layer.strength : layer.strength, layer.inverted};
+    storage[layer_count++] = {&layer.recipe, domain, layer.polarity == imaging::AssistPolarity::Suppress ? -layer.strength : layer.strength, layer.inverted, layer.outside_domain};
    }
    const auto layers = std::span{storage}.first(layer_count);
    const bool displaying = preview_group && bits == preview_group->bits;

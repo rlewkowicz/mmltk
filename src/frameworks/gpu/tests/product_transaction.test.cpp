@@ -307,6 +307,7 @@ TEST_CASE("single-slot semantic replacement reuses clean pixels after its detach
  SystemImageRuntime runtime{{.device = 0, .backend = backend, .output_layout = ImageProductLayout::CleanAndSemantic}};
  runtime.Publish(8U, 8U, [](auto clean, auto, auto) { std::memset(reinterpret_cast<void*>(clean.data), 0x26, clean.descriptor.pitch_bytes * clean.descriptor.height); });
  auto baseline = runtime.Completed();
+ const auto observed = baseline.Observe();
  auto borrowed = baseline.Borrow();
  auto plane = std::move(borrowed).TakePlane(0U);
  borrowed = {};
@@ -322,6 +323,7 @@ TEST_CASE("single-slot semantic replacement reuses clean pixels after its detach
  REQUIRE(status == std::future_status::ready);
  auto candidate = admission.get();
  REQUIRE(candidate.valid());
+ CHECK_FALSE(observed.Lock().valid());
  runtime.Publish(candidate, 8U, 8U, [](auto, auto semantic, auto) { std::memset(reinterpret_cast<void*>(semantic.data), 0x48, semantic.descriptor.pitch_bytes * semantic.descriptor.height); });
  auto completed = runtime.CommitOutput(std::move(candidate));
  auto read = mmltk::testsupport::require_borrowed_image(completed);
@@ -359,6 +361,8 @@ TEST_CASE("completed custody retains only its slot and context after pool retire
  // CLEANUP-IGNORE: The repeated publications create independently retained slots for distinct quarantine and pool-retirement contracts.
  runtime->Publish(8U, 8U, [](auto, auto, auto) {});
  auto retained = runtime->Completed();
+ const auto observation = retained.Observe();
+ REQUIRE(observation.Lock().revision() == retained.revision());
  runtime->Publish(8U, 8U, [](auto, auto, auto) {});
  runtime->SetOutputAvailableSink([] { throw std::runtime_error("notification sink failure"); });
  auto copy = retained;
@@ -367,7 +371,9 @@ TEST_CASE("completed custody retains only its slot and context after pool retire
  CHECK(backend->planes_freed == 1U);
  CHECK(backend->contexts_destroyed == 0U);
  REQUIRE(retained.Borrow().valid());
+ REQUIRE(observation.Lock().Borrow().valid());
  retained = {};
+ CHECK_FALSE(observation.Lock().valid());
  CHECK(backend->planes_freed == 2U);
  CHECK(backend->contexts_destroyed == 1U);
 }

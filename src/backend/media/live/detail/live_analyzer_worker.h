@@ -20,7 +20,7 @@ public:
  void replace(LiveAnalysisProviderFactory, std::shared_ptr<LiveCudaReleaseStatus>);
  bool reject(std::uint64_t generation, std::string error);
  void refuse(std::uint64_t, std::string);
- void configure_policy(std::shared_ptr<const LivePolicyRead>);
+ void configure_policy(std::shared_ptr<const LivePolicyRead>, LiveViewRequest = {});
  void configure(bool enabled, LiveDisplaySettings);
  void reset_input();
  void offer(DeviceFrameLease);
@@ -46,6 +46,7 @@ private:
  std::uint64_t generation_{1};
  std::uint64_t display_revision_{};
  LiveDisplaySettings display_{};
+ LiveViewRequest view_{};
  std::shared_ptr<const LivePolicyRead> policy_ = std::make_shared<LivePolicyRead>();
  bool revisit_{};
  bool enabled_ = true;

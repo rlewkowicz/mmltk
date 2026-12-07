@@ -8,10 +8,10 @@ pub(crate) mod video_devices;
 pub use crop_editor::Edit as CropEdit;
 
 use crate::fluent_theme::Element;
-use crate::generated::{ApplicationIntentEndpoint, LiveCaptureMode, LiveSource};
 use crate::generated::{
     InferenceArtifactKind, LiveModelPhase, ModelSelectionSource, ModelTask, SourceRate,
 };
+use crate::generated::{LiveCaptureMode, LiveSource};
 use crate::presentation_surface::{self, Surface};
 use crate::view::shared::status_text;
 use crate::view::workflow::overlay_controls;
@@ -440,37 +440,7 @@ impl Component {
         let settings_edit_available = settings.draft.is_some()
             && model.workflow_settings_edit_available(crate::generated::FeatureId::Live);
         let draft = settings.draft.as_ref().map(|draft| &draft.workflows.live);
-        let completed_frames: Element<'a, Message> = model.live_snapshot.as_ref().map_or_else(
-            || column![].into(),
-            |snapshot| {
-                status_text(format!("Completed frames · {}", snapshot.completedframes)).into()
-            },
-        );
         let active = model.primary_action_active(crate::generated::FeatureId::Live);
-        let state_label = match model.live_snapshot.as_ref() {
-            None => "Waiting for native Live state",
-            _ if model.has_pending(ApplicationIntentEndpoint::LiveStop) => "Stopping capture",
-            Some(state) if state.cancellationrequested => "Stopping capture",
-            _ if model.has_pending(ApplicationIntentEndpoint::LiveStart)
-                && self.source == LiveSource::Screen =>
-            {
-                "Selecting monitor…"
-            }
-            _ if model.has_pending(ApplicationIntentEndpoint::LiveStart) => {
-                "Starting video device…"
-            }
-            Some(state) if !state.running && state.capture.mode != LiveCaptureMode::Failed => {
-                "Stopped"
-            }
-            _ if model.live_crop_changing() => "Updating capture region…",
-            Some(state) => match state.capture.mode {
-                LiveCaptureMode::Selecting => "Selecting monitor…",
-                LiveCaptureMode::WaitingForSource => "Waiting for capture frames…",
-                LiveCaptureMode::Editing => "Editing capture region",
-                LiveCaptureMode::Processing => "Capturing",
-                LiveCaptureMode::Failed => "Capture failed",
-            },
-        };
         let source_choices = crate::generated::LIVE_SOURCE_VALUES.iter().copied().fold(
             row![].spacing(6),
             |choices, source| {
@@ -564,9 +534,6 @@ impl Component {
             .as_ref()
             .zip(settings.draft.as_ref())
             .and_then(|(state, draft)| ready_model(state, draft));
-        let masks = ready.map_or(preset_task == Some(ModelTask::Segmentation), |ready| {
-            ready.hasmasks
-        });
         let skeletons = ready.map_or(preset_task == Some(ModelTask::Keypoints), |ready| {
             ready.haskeypoints
         });
@@ -616,30 +583,8 @@ impl Component {
                 settings_edit_available,
                 Message::Confidence
             ),
-            overlay_controls::view(
-                draft.is_some_and(|s| s.display.labels),
-                draft.is_some_and(|s| s.display.masks),
-                draft.is_some_and(|s| s.display.boxes),
-                draft.is_some_and(|s| s.display.skeletons),
-                settings_edit_available,
-                settings_edit_available,
-                ["live.labels", "live.masks", "live.boxes", "live.keypoints"],
-                [masks, skeletons]
-            )
-            .map(Message::Overlay),
         ]
         .spacing(6);
-        if skeletons {
-            options = options.push(crate::view::shared::identified(
-                "live.uncertainty",
-                crate::view::workflow::fields::toggle(
-                    "Joint uncertainty",
-                    draft.is_some_and(|s| s.display.uncertainty),
-                    settings_edit_available,
-                    Message::Uncertainty,
-                ),
-            ));
-        }
         if let Some(snapshot) = model.live_snapshot.as_ref().filter(|s| s.running) {
             options = options.push(status_text(match snapshot.modelphase {
                 LiveModelPhase::Disabled => "Model disabled",
@@ -711,11 +656,6 @@ impl Component {
                                 Message::AnalysisChanged
                             )
                         ),
-                        status_text(model.live_snapshot.as_ref().map_or_else(
-                            || state_label.to_owned(),
-                            |state| format!("{state_label} · observation {}", state.revision)
-                        )),
-                        completed_frames,
                     ]
                     .spacing(8),
                 )
@@ -753,6 +693,7 @@ impl Component {
             preview.and_then(|(surface, capture)| Some((surface, capture, self.editor.as_ref()?)));
         let picker_workspace = model.live_picker_workspace();
         let draw = model.live_draw();
+        let controls = model.live_controls();
         let native_binding = if self.panel == Panel::Regions {
             model.live_region_mapping().map(|(binding, _)| binding)
         } else {
@@ -771,6 +712,7 @@ impl Component {
             let (width, height) = crate::view::workspace::surface_extent(center, aspect);
             let image = presentation_surface::labels::view(
                 presentation_surface::Program {
+                    live_capture: None,
                     surface: surface.unwrap_or_else(Surface::empty),
                     show_fps: crate::workspace_fps::enabled(settings),
                     input: None,
@@ -819,11 +761,19 @@ impl Component {
                         {
                             gesture_source = Some((binding.clone(), image.frame.clone()));
                         }
-                        if self.panel == Panel::Regions
+                        if (self.panel == Panel::Regions || self.panel == Panel::Assist)
                             && let Some(live) = draft
                         {
                             let policy = self.policy.policy(live);
-                            let selected = self.regions.selected(policy).map(|(_, r)| r.id.value);
+                            let selected = if self.panel == Panel::Assist {
+                                policy
+                                    .regions
+                                    .iter()
+                                    .find(|r| Some(&r.area) == self.assist.selected_domain(policy))
+                                    .map(|r| r.id.value)
+                            } else {
+                                self.regions.selected(policy).map(|(_, r)| r.id.value)
+                            };
                             let rectangles = policy
                                 .regions
                                 .iter()
@@ -926,13 +876,39 @@ impl Component {
                 );
         }
         workspace = workspace.push(image);
+        let mut display = column![
+            overlay_controls::view(
+                draft.is_some_and(|s| s.display.labels),
+                draft.is_some_and(|s| s.display.masks),
+                draft.is_some_and(|s| s.display.boxes),
+                draft.is_some_and(|s| s.display.skeletons),
+                settings_edit_available,
+                settings_edit_available,
+                ["live.labels", "live.masks", "live.boxes", "live.keypoints"],
+                [true, true],
+            )
+            .map(Message::Overlay)
+        ]
+        .spacing(6);
+        if skeletons {
+            display = display.push(crate::view::shared::identified(
+                "live.uncertainty",
+                crate::view::workflow::fields::toggle(
+                    "Joint uncertainty",
+                    draft.is_some_and(|s| s.display.uncertainty),
+                    settings_edit_available,
+                    Message::Uncertainty,
+                ),
+            ));
+        }
+        workspace = workspace.push(display);
         if !picker_workspace {
             let actions = crate::view::image_viewer::product_actions(
                 crate::generated::FeatureId::Live,
                 model.annotation_import_available()
                     && !settings.has_local_edits()
-                    && draw.is_some(),
-                draw.as_ref().and_then(|d| {
+                    && controls.is_some(),
+                controls.as_ref().and_then(|d| {
                     let (source, document) = d.base_source();
                     model.upscale_kernel_for_draw(source, document, d.surface)
                 }),
@@ -940,12 +916,12 @@ impl Component {
                     .requested_upscale
                     .as_ref()
                     .map(|request| request.kernel),
-                model.upscale_available_for(draw.as_ref().map(|d| d.base_source().0)),
+                model.upscale_available_for(controls.as_ref().map(|d| d.base_source().0)),
             );
             workspace = workspace.push(actions.map(Message::Product));
         }
         if !picker_workspace {
-            workspace = workspace.push(samples::retention(model, draw.as_ref()));
+            workspace = workspace.push(samples::retention(model, controls.as_ref()));
         }
         let panels = [
             (Panel::Classes, "Classes"),
@@ -971,13 +947,9 @@ impl Component {
         if let Some(live) = draft {
             let policy = self.policy.policy(live);
             advanced = advanced.push(match self.panel {
-                Panel::Classes => classes::view(
-                    model,
-                    policy,
-                    live.display.confidence,
-                    !editing_assist,
-                    draw.as_ref(),
-                ),
+                Panel::Classes => {
+                    classes::view(model, policy, live.display.confidence, !editing_assist)
+                }
                 Panel::Regions => self.regions.view(
                     policy,
                     &model.live_catalog_rows,
@@ -989,7 +961,7 @@ impl Component {
                     policy,
                     self.policy.pending(),
                     self.can_settle_assist(model),
-                    draw.as_ref(),
+                    controls.as_ref(),
                 ),
                 Panel::Samples => samples::view(model, live, settings_edit_available),
             });
@@ -1141,7 +1113,13 @@ impl Component {
                 }
                 // Only the physical button press can start editing. A later motion
                 // retains this stroke, even if the accepted image revision changes.
-                if !begin && (panel == Panel::Assist || self.regions.stroke_binding().is_none()) {
+                if !begin
+                    && if panel == Panel::Assist {
+                        !self.assist.continues_paint()
+                    } else {
+                        self.regions.stroke_binding().is_none()
+                    }
+                {
                     return Ok(None);
                 }
                 let Some((binding, frame)) = mapping.as_ref() else {
@@ -1180,12 +1158,21 @@ impl Component {
                         }) else {
                             return Ok(self.finish_spatial_input(model));
                         };
-                        return Ok(self.assist.click(
-                            model,
-                            self.policy.policy(live),
-                            &draw,
-                            gesture,
-                        ));
+                        let clicked =
+                            self.assist
+                                .click(model, self.policy.policy(live), &draw, gesture);
+                        return Ok(match clicked {
+                            Some(assist::ClickResult::Command(command)) => {
+                                Some(Outcome::Command(command))
+                            }
+                            Some(assist::ClickResult::Domain(layer, binding, area)) => self
+                                .assist_input(
+                                    model,
+                                    Some(layer),
+                                    assist::Action::Domain(Some((binding, area))),
+                                ),
+                            None => None,
+                        });
                     }
                     _ => return Ok(None),
                 }
@@ -1347,6 +1334,7 @@ pub(crate) use tests::LiveTree;
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::generated::ApplicationIntentEndpoint;
 
     use iced::advanced::{Layout, layout, renderer::Headless, widget};
 
@@ -1542,6 +1530,7 @@ mod tests {
             x: 2,
             y: 3,
             seed,
+            shape: AssistSeedShape::Connected,
         };
         (model, click)
     }
@@ -1716,6 +1705,7 @@ mod tests {
                     x: 2,
                     y: 3,
                     seed: None,
+                    shape: AssistSeedShape::Connected,
                 };
                 ui.admit_click(41, click.clone(), 7, region.binding.clone());
 
@@ -2034,6 +2024,7 @@ mod tests {
                     operation: AssistSeedOperation::Add,
                     x: 4,
                     y: 6,
+                    shape: AssistSeedShape::Connected,
                 });
                 let area = VisualRegion {
                     x: binding.sampled.x + 3,
@@ -2067,6 +2058,7 @@ mod tests {
                     x: 2,
                     y: 3,
                     seed: None,
+                    shape: AssistSeedShape::Connected,
                 };
                 ui.admit_click(93, click, state.heldselection, binding.clone());
                 let choice = |binding: &LiveSpatialBinding| {
@@ -2588,11 +2580,7 @@ mod tests {
                 .ids
                 .contains(&widget::Id::from("live.class.5.0.threshold"))
         );
-        for caption in [
-            "flower",
-            "Inherits global confidence",
-            "No paired detections",
-        ] {
+        for caption in ["flower", "Inherits global confidence"] {
             assert!(classes.labels.iter().any(|label| label == caption));
         }
         component.panel = Panel::Samples;
@@ -2795,7 +2783,7 @@ mod tests {
             let controls = tree.visit(component.view(&model, &settings, None, 1280.0), false);
             assert_eq!(
                 (controls.masks, controls.skeletons, controls.uncertainty),
-                (masks, skeletons, skeletons)
+                (true, true, skeletons)
             );
         }
         draft.workflows.live.engine = InferenceArtifactKind::TensorRt;

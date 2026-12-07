@@ -240,6 +240,7 @@ namespace live = backend::media::live;
  for (const auto& layer : policy.layers) {
   if (!layer.id.value || !layers.insert(layer.id.value).second || !layer.recipe.valid() || (layer.target && !layer.target->valid())) return false;
   if (layer.binding && !layer.binding->valid()) return false;
+  if (layer.outside_domain && !layer.domain) return false;
   if (layer.domain && (!layer.binding || !within_sample(*layer.domain, *layer.binding))) return false;
   for (const auto& seed : layer.recipe.seeds)
    if (!layer.binding || seed.x >= layer.binding->sampled.width || seed.y >= layer.binding->sampled.height) return false;

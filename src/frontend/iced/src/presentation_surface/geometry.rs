@@ -211,7 +211,7 @@ pub enum SurfaceGestureKind {
     Viewport,
 }
 
-#[derive(Debug, Clone, Copy)]
+#[derive(Debug, Clone)]
 pub(crate) struct ViewportOwner {
     pub(super) zoom: f32,
     pub(super) pan_x: f32,
@@ -220,6 +220,7 @@ pub(crate) struct ViewportOwner {
     pub(super) pointer_active: bool,
     pub(super) last_pointer_sample: Option<SurfaceSample>,
     pub(super) content_session: Option<(u64, u64, u64)>,
+    live_capture: Option<crate::generated::LiveFrameGeometry>,
 }
 
 impl Default for ViewportOwner {
@@ -232,12 +233,13 @@ impl Default for ViewportOwner {
             pointer_active: false,
             last_pointer_sample: None,
             content_session: None,
+            live_capture: None,
         }
     }
 }
 
 impl ViewportOwner {
-    fn transform(self) -> ViewTransform {
+    fn transform(&self) -> ViewTransform {
         ViewTransform {
             zoom: self.zoom,
             pan_x: self.pan_x,
@@ -245,10 +247,69 @@ impl ViewportOwner {
         }
     }
 
-    pub(super) fn transform_for(self, surface: Surface) -> ViewTransform {
+    pub(super) fn transform_for(&self, surface: Surface) -> ViewTransform {
         match surface.transform_identity() {
             Some(session) if self.content_session != Some(session) => ViewTransform::FIT,
             _ => self.transform(),
+        }
+    }
+
+    fn live_matches(
+        &self,
+        surface: Surface,
+        capture: &crate::generated::LiveFrameGeometry,
+    ) -> bool {
+        self.live_capture.as_ref() == Some(capture)
+            && self
+                .content_session
+                .zip(surface.transform_identity())
+                .is_some_and(|(a, b)| a.0 == b.0 && a.2 == b.2)
+    }
+
+    pub(super) fn live_transform(
+        &self,
+        surface: Surface,
+        capture: Option<&crate::generated::LiveFrameGeometry>,
+    ) -> ViewTransform {
+        match capture {
+            Some(capture) if self.live_matches(surface, capture) => self.transform(),
+            Some(_) => ViewTransform::FIT,
+            None => self.transform_for(surface),
+        }
+    }
+
+    /// View continuity never changes the publication used to authorize pixel reads.
+    pub(super) fn bind_live(
+        &mut self,
+        surface: Surface,
+        capture: Option<&crate::generated::LiveFrameGeometry>,
+    ) {
+        if let Some(capture) = capture {
+            if self.live_matches(surface, capture) {
+                self.content_session = surface.transform_identity();
+            } else {
+                self.content_session = None;
+            }
+        } else if self.live_capture.is_some() {
+            self.content_session = None;
+        }
+        self.live_capture = capture.cloned();
+    }
+
+    fn constrain_live_pan(&mut self, surface: Surface, bounds: Rectangle) {
+        if self.live_capture.is_none() {
+            return;
+        }
+        if let Some(image) = placement_geometry(
+            bounds,
+            surface.display_extent(),
+            Placement::Contain,
+            self.transform(),
+        ) {
+            let x = ((image.width - bounds.width) * 0.5).max(0.0);
+            let y = ((image.height - bounds.height) * 0.5).max(0.0);
+            self.pan_x = self.pan_x.clamp(-x, x);
+            self.pan_y = self.pan_y.clamp(-y, y);
         }
     }
 
@@ -325,6 +386,7 @@ impl ViewportOwner {
                 publish(gesture).and_capture()
             }));
         }
+        self.constrain_live_pan(surface, bounds);
         match event {
             Event::Mouse(mouse::Event::WheelScrolled { delta })
                 if placement == Placement::Contain && cursor.is_over(bounds) =>
@@ -333,7 +395,25 @@ impl ViewportOwner {
                     mouse::ScrollDelta::Lines { y, .. } => *y * 0.12,
                     mouse::ScrollDelta::Pixels { y, .. } => *y * 0.002,
                 };
-                self.zoom = (self.zoom * (1.0 + amount)).clamp(0.25, 16.0);
+                let previous = self.zoom;
+                self.zoom = (previous * (1.0 + amount)).clamp(
+                    if self.live_capture.is_some() {
+                        1.0
+                    } else {
+                        0.25
+                    },
+                    16.0,
+                );
+                if self.live_capture.is_some() {
+                    if let Some(point) = cursor.position() {
+                        let ratio = self.zoom / previous;
+                        self.pan_x =
+                            (point.x - bounds.center_x()) * (1.0 - ratio) + self.pan_x * ratio;
+                        self.pan_y =
+                            (point.y - bounds.center_y()) * (1.0 - ratio) + self.pan_y * ratio;
+                    }
+                    self.constrain_live_pan(surface, bounds);
+                }
                 Some(shader::Action::request_redraw().and_capture())
             }
             Event::Mouse(mouse::Event::ButtonPressed(mouse::Button::Left))
@@ -365,6 +445,7 @@ impl ViewportOwner {
                     self.pan_x += position.x - prior.x;
                     self.pan_y += position.y - prior.y;
                     self.pan_origin = Some(position);
+                    self.constrain_live_pan(surface, bounds);
                     Some(shader::Action::request_redraw().and_capture())
                 } else if self.pointer_active {
                     let Some(publish) = publish else {
@@ -413,7 +494,7 @@ impl ViewportOwner {
     }
 
     pub(super) fn sample(
-        self,
+        &self,
         bounds: Rectangle,
         cursor: mouse::Cursor,
         mut surface: Surface,
@@ -750,6 +831,93 @@ mod tests {
         assert_eq!(transform.pan_x, 12.0);
         assert_eq!(transform.pan_y, -4.0);
         assert_eq!(physical_pan(transform, 1.5), (18.0, -6.0));
+
+        let state = crate::view_model::test_support::screen_editing();
+        let image = crate::view_model::test_support::live_image(&state, 1, true);
+        let capture = image.capture;
+        let mut surface = surface_for_content_session(1);
+        surface.viewer_identity = Some((1, 1));
+        let bounds = Rectangle::with_size(iced::Size::new(640.0, 480.0));
+        let cursor = mouse::Cursor::Available(Point::new(240.0, 180.0));
+        let wheel = |y| {
+            Event::Mouse(mouse::Event::WheelScrolled {
+                delta: mouse::ScrollDelta::Lines { x: 0.0, y },
+            })
+        };
+        viewport.bind_live(surface, Some(&capture));
+        viewport.synchronize_source(surface);
+        let before = viewport
+            .sample(bounds, cursor, surface, Placement::Contain, false)
+            .unwrap();
+        viewport.update::<()>(
+            &wheel(8.0),
+            bounds,
+            cursor,
+            surface,
+            Placement::Contain,
+            None,
+        );
+        let after = viewport
+            .sample(bounds, cursor, surface, Placement::Contain, false)
+            .unwrap();
+        assert!((before.content_x - after.content_x).abs() < 0.001);
+        assert!((before.content_y - after.content_y).abs() < 0.001);
+        let zoomed = viewport.transform();
+        for revision in 2..8 {
+            surface.viewer_identity = Some((1, revision));
+            surface.frame.as_mut().unwrap().content_sequence = revision;
+            // Draw continuity also holds before the next input update.
+            assert_eq!(
+                viewport.live_transform(surface, Some(&capture)).zoom,
+                zoomed.zoom
+            );
+            viewport.bind_live(surface, Some(&capture));
+            viewport.synchronize_source(surface);
+            assert_eq!(viewport.transform().pan_x, zoomed.pan_x);
+            assert_eq!(viewport.transform().pan_y, zoomed.pan_y);
+        }
+        viewport.update::<()>(
+            &wheel(1000.0),
+            bounds,
+            cursor,
+            surface,
+            Placement::Contain,
+            None,
+        );
+        assert_eq!(viewport.zoom, 16.0);
+        for _ in 0..3 {
+            viewport.update::<()>(
+                &wheel(-100.0),
+                bounds,
+                cursor,
+                surface,
+                Placement::Contain,
+                None,
+            );
+            assert_eq!(
+                (viewport.zoom, viewport.pan_x, viewport.pan_y),
+                (1.0, 0.0, 0.0)
+            );
+        }
+        for mutation in 0..4 {
+            viewport.zoom = 2.0;
+            let mut changed = capture.clone();
+            match mutation {
+                0 => changed.identity.session += 1,
+                1 => changed.sampled.x += 1,
+                2 => changed.sourceextent.width += 1,
+                _ => changed.preview = !changed.preview,
+            }
+            assert_eq!(viewport.live_transform(surface, Some(&changed)).zoom, 1.0);
+            viewport.bind_live(surface, Some(&changed));
+            viewport.synchronize_source(surface);
+            assert_eq!(
+                (viewport.zoom, viewport.pan_x, viewport.pan_y),
+                (1.0, 0.0, 0.0)
+            );
+            viewport.bind_live(surface, Some(&capture));
+            viewport.synchronize_source(surface);
+        }
     }
 
     #[test]

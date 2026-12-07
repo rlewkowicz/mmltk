@@ -91,54 +91,81 @@ __global__ void eligibility_kernel(Layer layer, std::uint8_t* out) {
  const unsigned i = pixel_index();
  if (i >= layer.image.width * layer.image.height) return;
  const unsigned x = i % layer.image.width, y = i / layer.image.width;
- out[i] = layer.domain.contains(x, y) && criteria(layer, i, x, y) > 0 ? 255 : 0;
+ out[i] = layer.contains(x, y) && criteria(layer, i, x, y) > 0 ? 255 : 0;
 }
 struct SeedPacket {
- int positions[seed_packet_capacity];
+ Seed values[seed_packet_capacity];
 };
-__global__ void fold_kernel(int pixels, const std::uint8_t* eligible, const unsigned* labels, SeedPacket packet, int count, bool first, float* selected) {
+__global__ void fold_kernel(
+ Layer layer, const std::uint8_t* eligible, const unsigned* labels, SeedPacket packet, int count, bool first, float radius, float hardness, float spread, bool criteria_enabled, float* selected) {
  __shared__ unsigned clicked[seed_packet_capacity];
  __shared__ int actions[seed_packet_capacity];
  if (threadIdx.x < count) {
-  const int position = packet.positions[threadIdx.x], i = abs(position) - 1;
+  const int position = packet.values[threadIdx.x].position, i = abs(position) - 1;
   actions[threadIdx.x] = eligible[i] ? position : 0;
   clicked[threadIdx.x] = labels[i];
  }
  __syncthreads();
  const unsigned i = pixel_index();
- if (i >= pixels) return;
- bool member = !first && selected[i] != 0;
+ if (i >= layer.image.width * layer.image.height) return;
+ const unsigned x = i % layer.image.width, y = i / layer.image.width;
+ float member = first ? 0 : selected[i];
  if (eligible[i]) {
-  for (int seed = count - 1; seed >= 0; --seed) {
-   if (actions[seed] && clicked[seed] == labels[i]) {
-    member = actions[seed] > 0;
-    break;
-   }
+  const float match = criteria(layer, i, x, y);
+  const float fuzzy = spread >= 1 ? 1 : fminf(1.F, match / fmaxf(1e-6F, 1 - spread));
+  for (int n = 0; n < count; ++n) {
+   const auto seed = packet.values[n];
+   if (!actions[n] || clicked[n] != labels[i]) continue;
+   float coverage = 0;
+   if (seed.brush) {
+    const unsigned origin = abs(seed.position) - 1;
+    const unsigned sx = origin % layer.image.width, sy = origin / layer.image.width;
+    const float dx = float(x) - float(sx), dy = float(y) - float(sy);
+    const float distance = sqrtf(dx * dx + dy * dy);
+    coverage = distance <= radius * hardness ? 1 : fmaxf(0.F, (radius - distance) / fmaxf(1e-6F, radius * (1 - hardness)));
+    coverage *= fuzzy;
+   } else if (criteria_enabled)
+    coverage = fuzzy;
+   member = actions[n] > 0 ? fmaxf(member, coverage) : fminf(member, 1 - coverage);
   }
  } else
-  member = false;
- selected[i] = member ? 1 : 0;
+  member = 0;
+ selected[i] = member;
 }
-__global__ void accumulate_kernel(Layer layer, const float* selected, bool inverted, float weight, float* sum, float* preview, std::uint8_t* selection) {
+__global__ void include_edges_kernel(Layer layer, const float* input, float* output) {
+ const unsigned i = pixel_index();
+ if (i >= layer.image.width * layer.image.height) return;
+ const unsigned x = i % layer.image.width, y = i / layer.image.width;
+ float value = input[i];
+ if (layer.edges && layer.edges[i] && layer.contains(x, y)) {
+  for (int dy = -1; dy <= 1; ++dy)
+   for (int dx = -1; dx <= 1; ++dx) {
+    const int nx = int(x) + dx, ny = int(y) + dy;
+    if (nx >= 0 && ny >= 0 && nx < layer.image.width && ny < layer.image.height && layer.contains(nx, ny)) value = fmaxf(value, input[ny * layer.image.width + nx]);
+   }
+ }
+ output[i] = value;
+}
+__global__ void accumulate_kernel(Layer layer, const float* selected, bool inverted, float weight, float* sum, float* preview, std::uint8_t* selection, bool neutral) {
  const unsigned i = pixel_index();
  if (i >= layer.image.width * layer.image.height) return;
  const unsigned x = i % layer.image.width, y = i / layer.image.width;
  float membership = 0;
- if (layer.domain.contains(x, y)) {
+ if (layer.contains(x, y)) {
   membership = selected ? selected[i] : criteria(layer, i, x, y);
   if (inverted) membership = 1 - membership;
  }
  const float signed_value = membership * weight;
  if (sum) sum[i] += signed_value;
- if (preview) preview[i] = signed_value;
+ if (preview) preview[i] = neutral ? membership : signed_value;
  if (selection) selection[i] = membership > 0 ? 255 : 0;
 }
-__global__ void heatmap_kernel(int pixels, const float* field, float opacity, uchar4* out) {
+__global__ void heatmap_kernel(int pixels, const float* field, float opacity, bool monochrome, uchar4* out) {
  const unsigned i = pixel_index();
  if (i >= pixels) return;
  const float e = field ? field[i] : 0;
  const unsigned char a = __float2uint_rn(255 * opacity * fminf(1.F, fabsf(e)));
- out[i] = e < 0 ? make_uchar4(0, 100, 255, a) : make_uchar4(255, 80, 0, a);
+ out[i] = monochrome ? make_uchar4(255, 255, 255, a) : e < 0 ? make_uchar4(0, 100, 255, a) : make_uchar4(255, 80, 0, a);
 }
 struct AddPartial {
  __device__ Partial operator()(Partial a, Partial b) const { return {a.mask_sum + b.mask_sum, a.box_sum + b.box_sum, a.mask_count + b.mask_count, a.box_count + b.box_count}; }
@@ -201,22 +228,27 @@ cudaError_t eligibility(Layer layer, std::uint8_t* out, cudaStream_t stream) {
  eligibility_kernel<<<blocks(layer.image.width * layer.image.height), threads, 0, stream>>>(layer, out);
  return cudaGetLastError();
 }
-cudaError_t fold(int n, const std::uint8_t* eligible, const unsigned* labels, Seeds seeds, float* out, cudaStream_t stream) {
+cudaError_t fold(Layer layer, const std::uint8_t* eligible, const unsigned* labels, Seeds seeds, float* out, cudaStream_t stream) {
+ const int n = layer.image.width * layer.image.height;
  for (unsigned start = 0; start < seeds.count; start += seed_packet_capacity) {
   SeedPacket packet{};
   const unsigned count = std::min(seed_packet_capacity, seeds.count - start);
-  std::copy_n(seeds.positions + start, count, packet.positions);
-  fold_kernel<<<blocks(n), threads, 0, stream>>>(n, eligible, labels, packet, static_cast<int>(count), start == 0, out);
+  std::copy_n(seeds.values + start, count, packet.values);
+  fold_kernel<<<blocks(n), threads, 0, stream>>>(layer, eligible, labels, packet, static_cast<int>(count), start == 0, seeds.radius, seeds.hardness, seeds.spread, seeds.criteria, out);
   if (const auto status = cudaGetLastError(); status != cudaSuccess) return status;
  }
  return seeds.count ? cudaSuccess : cudaMemsetAsync(out, 0, std::size_t(n) * sizeof(float), stream);
 }
-cudaError_t accumulate(Layer layer, const float* selected, bool inverted, float weight, float* sum, float* preview, std::uint8_t* selection, cudaStream_t stream) {
- accumulate_kernel<<<blocks(layer.image.width * layer.image.height), threads, 0, stream>>>(layer, selected, inverted, weight, sum, preview, selection);
+cudaError_t include_edges(Layer layer, const float* input, float* output, cudaStream_t stream) {
+ include_edges_kernel<<<blocks(layer.image.width * layer.image.height), threads, 0, stream>>>(layer, input, output);
  return cudaGetLastError();
 }
-cudaError_t heatmap(int n, const float* field, float opacity, std::uint8_t* out, cudaStream_t stream) {
- heatmap_kernel<<<blocks(n), threads, 0, stream>>>(n, field, opacity, reinterpret_cast<uchar4*>(out));
+cudaError_t accumulate(Layer layer, const float* selected, bool inverted, float weight, float* sum, float* preview, std::uint8_t* selection, cudaStream_t stream, bool neutral) {
+ accumulate_kernel<<<blocks(layer.image.width * layer.image.height), threads, 0, stream>>>(layer, selected, inverted, weight, sum, preview, selection, neutral);
+ return cudaGetLastError();
+}
+cudaError_t heatmap(int n, const float* field, float opacity, bool monochrome, std::uint8_t* out, cudaStream_t stream) {
+ heatmap_kernel<<<blocks(n), threads, 0, stream>>>(n, field, opacity, monochrome, reinterpret_cast<uchar4*>(out));
  return cudaGetLastError();
 }
 cudaError_t evidence(Image image, const float* field, const Candidates& candidates, int count, Partial* partials, float* out, cudaStream_t stream) {

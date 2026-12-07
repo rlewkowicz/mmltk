@@ -89,6 +89,7 @@ struct AssistLayer {
  std::optional<VisualRegion> domain{};
  float signed_weight = 1;
  bool inverted = false;
+ bool outside_domain = false;
 };
 enum class AssistMaskFormat { Binary8, Logits16, Logits32 };
 struct AssistInstance {
@@ -103,7 +104,9 @@ struct AssistPreview {
  std::optional<std::size_t> layer{};  // No layer requests the combined signed field.
  float opacity = 1;
  bool heatmap = false;
- bool selection = false;  // One layer's post-inversion support (membership > 0).
+ bool selection = false;   // One layer's post-inversion support (membership > 0).
+ bool monochrome = false;  // White coverage preview retains fractional selection strength.
+ bool edges = false;       // Show its edge barriers instead of the final selection.
 };
 struct AssistDeviceResult {
  VisualExtent extent{};

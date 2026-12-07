@@ -5,7 +5,7 @@ use crate::view::shared::{
     image_assist::{bounds, choice, scalar},
     status_text,
 };
-use crate::view_model::{ApplicationModel, LiveDraw};
+use crate::view_model::ApplicationModel;
 use iced::widget::{column, container, keyed_column, row, text};
 use std::collections::VecDeque;
 
@@ -482,7 +482,7 @@ impl Draft {
         }
         let click = self.click.as_ref()?;
         let live = model.live_snapshot.as_ref()?;
-        if live.heldselection != click.hold || live.hold != LiveHoldPhase::Held {
+        if live.heldselection != click.hold {
             self.click = None;
             return None;
         }
@@ -506,6 +506,7 @@ impl Draft {
             operation,
             x: request.x,
             y: request.y,
+            shape: request.shape,
         });
         Some(layer.id.value)
     }
@@ -532,139 +533,75 @@ pub(crate) fn decision(d: &LiveDecision) -> String {
     )
 }
 
-fn catalog_image<'a>(
-    state: &LiveSnapshot,
-    draw: &'a LiveDraw<'_>,
-    revision: u64,
-) -> Option<&'a LiveImageMetadata> {
-    let (image, catalog) = if state.hold == LiveHoldPhase::Held {
-        (draw.held()?, state.heldcatalog.as_ref()?)
-    } else {
-        let image = draw.native()?;
-        if state.admittedmodel.as_ref()?.generation != image.modelgeneration {
-            return None;
-        }
-        (image, &state.catalog)
-    };
-    (image.analyzed && revision != 0 && catalog.revision == revision).then_some(image)
-}
-
 pub(super) fn view<'a>(
     model: &'a ApplicationModel,
     policy: &'a LiveDetectionPolicy,
     global: f32,
     editable: bool,
-    draw: Option<&LiveDraw<'_>>,
 ) -> Element<'a, Message> {
-    let mut by_class = vec![Vec::new(); model.live_catalog_rows.len()];
-    let paired = draw.and_then(|draw| {
-        catalog_image(
-            model.live_snapshot.as_ref()?,
-            draw,
-            model.live_catalog_rows.first()?.cursor.revision,
-        )
-    });
-    if let Some(image) = paired {
-        for decision in &image.decisions {
-            if let Some(group) = usize::try_from(decision.classreference)
-                .ok()
-                .and_then(|i| by_class.get_mut(i))
-            {
-                group.push(decision);
-            }
-        }
-    }
-    let rows = model
-        .live_catalog_rows
-        .iter()
-        .zip(by_class)
-        .map(|(page, decisions)| {
-            let reference = page.cursor.row;
-            let prefix = format!("live.class.{}.{}", page.cursor.revision, reference);
-            let mut field = column![].spacing(4);
-            if let Some(key) = &page.key {
-                let entry = policy
-                    .classes
-                    .iter()
-                    .enumerate()
-                    .find(|(_, c)| c.key == *key);
-                let threshold = entry.map_or(global, |(_, c)| c.threshold);
-                let change = move |value, delivery| {
-                    Message::Policy(Edit::Class(key.clone(), Some(value), delivery))
-                };
-                field = field.push(text(key.name.value.as_str())).push(status_text(
-                    if entry.is_some() {
+    let rows = model.live_catalog_rows.iter().map(|page| {
+        let reference = page.cursor.row;
+        let prefix = format!("live.class.{}.{}", page.cursor.revision, reference);
+        let mut field = column![].spacing(4);
+        if let Some(key) = &page.key {
+            let entry = policy
+                .classes
+                .iter()
+                .enumerate()
+                .find(|(_, c)| c.key == *key);
+            let threshold = entry.map_or(global, |(_, c)| c.threshold);
+            let change = move |value, delivery| {
+                Message::Policy(Edit::Class(key.clone(), Some(value), delivery))
+            };
+            field =
+                field
+                    .push(text(key.name.value.as_str()))
+                    .push(status_text(if entry.is_some() {
                         "Class override"
                     } else {
                         "Inherits global confidence"
-                    },
+                    }));
+            if editable {
+                field = field.push(scalar(
+                    format!("{prefix}.threshold"),
+                    "Confidence",
+                    threshold,
+                    bounds(constraint_liveclassoverridethreshold()),
+                    0.01,
+                    move |v| change(v, LiveEditDelivery::Preview),
+                    Message::Policy(Edit::ReleaseClass(key.clone())),
                 ));
-                if editable {
-                    field = field.push(scalar(
-                        format!("{prefix}.threshold"),
-                        "Confidence",
-                        threshold,
-                        bounds(constraint_liveclassoverridethreshold()),
-                        0.01,
-                        move |v| change(v, LiveEditDelivery::Preview),
-                        Message::Policy(Edit::ReleaseClass(key.clone())),
-                    ));
-                } else {
-                    field = field.push(text(format!("Confidence {threshold:.2}")));
-                }
-                if entry.is_some() {
-                    field = field.push(choice(
-                        format!("{prefix}.reset"),
-                        "Inherit global",
-                        false,
-                        editable.then(|| {
-                            Message::Policy(Edit::Class(
-                                key.clone(),
-                                None,
-                                LiveEditDelivery::Commit,
-                            ))
-                        }),
-                    ));
-                } else {
-                    field = field.push(choice(
-                        format!("{prefix}.override"),
-                        format!("Override {global:.2}"),
-                        false,
-                        (editable
-                            && policy.classes.len()
-                                < constraint_livedetectionpolicyclasses().maximum_items as usize)
-                            .then(|| change(global, LiveEditDelivery::Commit)),
-                    ));
-                }
             } else {
-                field = field.push(text(format!("Raw output slot {reference}")));
+                field = field.push(text(format!("Confidence {threshold:.2}")));
             }
-            if !decisions.iter().any(|d| d.display) {
-                field = field.push(
-                    container(status_text(if decisions.is_empty() {
-                        "No paired detections"
-                    } else {
-                        "No displayed detections"
-                    }))
-                    .id(format!("{prefix}.empty")),
-                );
+            if entry.is_some() {
+                field = field.push(choice(
+                    format!("{prefix}.reset"),
+                    "Inherit global",
+                    false,
+                    editable.then(|| {
+                        Message::Policy(Edit::Class(key.clone(), None, LiveEditDelivery::Commit))
+                    }),
+                ));
+            } else {
+                field = field.push(choice(
+                    format!("{prefix}.override"),
+                    format!("Override {global:.2}"),
+                    false,
+                    (editable
+                        && policy.classes.len()
+                            < constraint_livedetectionpolicyclasses().maximum_items as usize)
+                        .then(|| change(global, LiveEditDelivery::Commit)),
+                ));
             }
-            for d in decisions {
-                field = field.push(
-                    container(status_text(format!(
-                        "Proposal {}/{} · {}",
-                        d.region,
-                        d.candidate,
-                        decision(d)
-                    )))
-                    .id(format!("{prefix}.proposal.{}.{}", d.region, d.candidate)),
-                );
-            }
-            (
-                (page.cursor.revision, reference),
-                container(field).id(prefix).into(),
-            )
-        });
+        } else {
+            field = field.push(text(format!("Raw output slot {reference}")));
+        }
+        (
+            (page.cursor.revision, reference),
+            container(field).id(prefix).into(),
+        )
+    });
     if model.live_catalog_rows.is_empty() {
         status_text("Enable a model to load its class catalog").into()
     } else {
@@ -675,66 +612,6 @@ pub(super) fn view<'a>(
 #[cfg(test)]
 mod tests {
     use super::*;
-
-    #[test]
-    fn retained_frames_keep_their_own_catalog_meaning() {
-        use crate::presentation_surface as surface;
-        use crate::view_model::test_support::{
-            bootstrapped, draw_live_image, live_image, screen_editing,
-        };
-        surface::reset_test_releases();
-        let mut model = bootstrapped();
-        let mut state = screen_editing();
-        state.capture.mode = LiveCaptureMode::Processing;
-        let settings = &model.settings_snapshot.as_ref().unwrap().settingsstate;
-        state.admittedmodel = Some(LiveReadyModel {
-            model: LiveModelSelection {
-                selection: project_model_settings(settings, FeatureId::Live).unwrap(),
-                engine: settings.workflows.live.engine,
-            },
-            task: ModelTask::Keypoints,
-            generation: 5,
-            hasmasks: false,
-            haskeypoints: true,
-        });
-        state.catalog.revision = 12;
-        let mut image = live_image(&state, 4, false);
-        image.analyzed = true;
-        image.modelgeneration = 5;
-        state.frame = image.frame.clone();
-        model.live_snapshot = Some(state);
-        let read = draw_live_image(&mut model, &image, 1);
-        let paired = |model: &ApplicationModel, revision| {
-            let draw = model.live_draw().unwrap();
-            catalog_image(model.live_snapshot.as_ref().unwrap(), &draw, revision) == Some(&image)
-        };
-        assert!(paired(&model, 12));
-        assert!(!paired(&model, 11));
-        model
-            .live_snapshot
-            .as_mut()
-            .unwrap()
-            .admittedmodel
-            .as_mut()
-            .unwrap()
-            .generation += 1;
-        assert!(!paired(&model, 12));
-
-        let state = model.live_snapshot.as_mut().unwrap();
-        state.hold = LiveHoldPhase::Held;
-        state.heldselection = 9;
-        state.heldframe = Some(image.frame.clone());
-        let mut held = state.catalog.clone();
-        held.revision = 11;
-        state.heldcatalog = Some(held);
-        assert!(paired(&model, 11));
-        assert!(!paired(&model, 12));
-        model.live_snapshot.as_mut().unwrap().heldselection = 0;
-        assert!(!paired(&model, 11));
-        drop(read);
-        assert!(model.live_draw().is_none());
-        surface::reset_test_releases();
-    }
 
     fn policy_model() -> (ApplicationModel, LiveDetectionPolicy) {
         let model = crate::view_model::test_support::bootstrapped();

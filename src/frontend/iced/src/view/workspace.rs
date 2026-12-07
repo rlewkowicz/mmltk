@@ -76,6 +76,7 @@ pub fn view(
     let (surface_width, surface_height) = surface_extent(center_width, selected);
     let content: Element<'static, Message> = crate::presentation_surface::labels::view(
         crate::presentation_surface::Program {
+            live_capture: None,
             show_fps,
             input: Some(input),
             local: None,

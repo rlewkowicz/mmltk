@@ -49,8 +49,10 @@ public:
  // Settle the issuing submission and reserve output storage for the negotiated transport.
  [[nodiscard]] capture::Status prepare(capture::ScreenStorage, imaging::VisualExtent, std::stop_token withdrawn = {});
  // On kUnsupported the settled lease has already requested renegotiation.
+ // Cancellation before submission or during input import returns kPermissionCancelled
+ // only after releasing the read safely. Physical retirement failures stay terminal.
  // Operational and settlement failures are terminal.
- capture::Status submit(capture::ScreenFrameLease, imaging::VisualRegion, ScreenCopyTarget);
+ capture::Status submit(capture::ScreenFrameLease, imaging::VisualRegion, ScreenCopyTarget, std::stop_token stop = {});
  capture::Status settle(ScreenTransferTiming* timing = nullptr);
  // Final physical release in the same Live CUDA scope. Repeated close returns
  // the original retirement result, including any installed terminal custody.

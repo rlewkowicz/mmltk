@@ -134,7 +134,6 @@ struct LiveReceiverCopyProbe final {
   ++copies;
   return copies == fail_copy ? copy_status : cudaSuccess;
  }
-
 };
 constexpr detail::LiveReceiverCopyOperations kLiveReceiverCopyProbe{
  .wait = &LiveReceiverCopyProbe::Wait,
@@ -341,8 +340,8 @@ public:
   if (output && !state_->model_failed) output->model_generation = state_->ready_generation.load();
   return output;
  }
- bool EnqueueCapture(mmltk::frameworks::gpu::ImagePlaneView target, mmltk::frameworks::gpu::ImagePlaneView semantic, std::uintptr_t, mmltk::backend::media::live::LiveCompositeOutputLease&, mmltk::backend::media::live::LiveAnalysisProduct& analysis,
-  std::stop_token) override {
+ bool EnqueueCapture(mmltk::frameworks::gpu::ImagePlaneView target, mmltk::frameworks::gpu::ImagePlaneView semantic, std::uintptr_t, mmltk::backend::media::live::LiveCompositeOutputLease&,
+  mmltk::backend::media::live::LiveAnalysisProduct& analysis, std::stop_token) override {
   const auto value = ++state_->captures;
   Fill(semantic, static_cast<std::uint8_t>(value + 100U));
   analysis.Reset({1U, value});
@@ -520,7 +519,7 @@ void exercise_live_selection(SelectionCase selection_case) {
    if (configured_ && state.phase == LiveModelPhase::Disabled) state.phase = LiveModelPhase::Preparing;
    return state;
   }
-  void ConfigurePolicy(std::shared_ptr<const LivePolicyRead> policy) override { admission_.policy = std::move(policy); }
+  void ConfigurePolicy(std::shared_ptr<const LivePolicyRead> policy, media::LiveViewRequest) override { admission_.policy = std::move(policy); }
   std::optional<LiveOutputGeometry> AcquireOutput(LiveFrameId* id) override {
    if (auto* gate = admission_.acquiring.exchange(nullptr)) gate->receipt().ArriveAndWait();
    return ControlledLiveAlgorithm::AcquireOutput(id);
@@ -566,8 +565,8 @@ void exercise_live_selection(SelectionCase selection_case) {
   if (capture->ready_generation && !capture->model_failed) {
    if (source_execution) {
     const auto display = [&](std::shared_ptr<const LivePolicyRead> initial, std::span<const LiveAnalysisFixture::RuntimeAnnotation> regions = {}) {
-     auto completed = LiveAnalysisFixture::WhitePixelCompletion(
-      {1, value}, {7, 3}, source_stream->get(), *source_execution, sample_policies, std::move(initial), capture->ready_generation.load(), capture->catalog, regions, 1, producer_case ? physical_sequence.load() : value);
+     auto completed = LiveAnalysisFixture::WhitePixelCompletion({1, value}, {7, 3}, source_stream->get(), *source_execution, sample_policies, std::move(initial), capture->ready_generation.load(),
+      capture->catalog, regions, 1, producer_case ? physical_sequence.load() : value);
      LiveAnalysisFixture::Display(product, std::move(completed), admission.policy);
     };
     if (populated_keep || inspection) {
@@ -629,7 +628,8 @@ void exercise_live_selection(SelectionCase selection_case) {
  testsupport::TestGate collecting_event("collection observer holds the preceding revision");
  std::atomic_uint64_t missed_revision{};
  std::atomic<std::shared_ptr<const media::LiveCollectionState>> delivered_collection;
- auto factory = fixture_live_factory(backend, [state, &admission] { return std::make_unique<Provider>(state, admission); }, producer_case ? 3 : 2, {}, [&](auto device, const LiveNativeConfiguration& config) {
+ auto factory =
+  fixture_live_factory(backend, [state, &admission] { return std::make_unique<Provider>(state, admission); }, producer_case ? 3 : 2, {}, [&](auto device, const LiveNativeConfiguration& config) {
   numa_node = device.numa_node;
   native_samples = config.samples;
  });
@@ -894,11 +894,10 @@ void exercise_live_selection(SelectionCase selection_case) {
   CHECK(stopped.completed_frames == final.completed_frames);
   if (spdlog::should_log(spdlog::level::trace)) {
    // Catch's successful-assertion output carries the receiver values at round-trip precision.
-   const std::array<const media::LivePerformance*, 6> observations{
-    &first_delivery.performance, &fresh.performance, &stage_event.performance, &reset, &replaced.performance, &final.performance};
+   const std::array<const media::LivePerformance*, 6> observations{&first_delivery.performance, &fresh.performance, &stage_event.performance, &reset, &replaced.performance, &final.performance};
    for (const auto* measured : observations)
-    UNSCOPED_INFO(std::format("Finite Live receiver (session, capture samples, producer samples, age ms, FPS) = ({}, {}, {}, {}, {})", retained.capture.identity.session,
-     measured->capture_samples, measured->producer_samples, measured->producer_ms, measured->producer_fps));
+    UNSCOPED_INFO(std::format("Finite Live receiver (session, capture samples, producer samples, age ms, FPS) = ({}, {}, {}, {}, {})", retained.capture.identity.session, measured->capture_samples,
+     measured->producer_samples, measured->producer_ms, measured->producer_fps));
   }
   CHECK(stopped.performance == final.performance);
   return;
@@ -976,8 +975,7 @@ void exercise_live_selection(SelectionCase selection_case) {
   REQUIRE(original_read.analysis().analyzed());
   REQUIRE(completion->candidates());
   CHECK(original_read.analysis().regions().data() == completion->candidates()->regions().data());
-  media::LiveAnalysisProduct retained_copy{media::LiveAnalysisProduct::Storage::Host,
-   [](std::size_t, media::LiveAnalysisProduct::Storage) -> std::shared_ptr<void> { throw std::bad_alloc{}; }};
+  media::LiveAnalysisProduct retained_copy{media::LiveAnalysisProduct::Storage::Host, [](std::size_t, media::LiveAnalysisProduct::Storage) -> std::shared_ptr<void> { throw std::bad_alloc{}; }};
   retained_copy.CopyFrom(original_read.analysis());
   original_read = {};
   CHECK(retained_copy.completion() == completion);
@@ -1320,9 +1318,7 @@ TEST_CASE("Live installs its own selection during capture and cancels partial st
  exercise_live_selection(GENERATE(SelectionCase::Following, SelectionCase::Held, SelectionCase::KeepEmpty, SelectionCase::KeepPopulated, SelectionCase::InspectRaw, SelectionCase::InspectRejected,
   SelectionCase::MatchExtent, SelectionCase::MatchResize, SelectionCase::MatchBoth));
 }
-TEST_CASE("Live reports the final committed producer measurements from a finite capture", "[controller][live][cuda]") {
- exercise_live_selection(SelectionCase::ProducerCadence);
-}
+TEST_CASE("Live reports the final committed producer measurements from a finite capture", "[controller][live][cuda]") { exercise_live_selection(SelectionCase::ProducerCadence); }
 TEST_CASE("Live reads one effective policy across preview persistence and invalidation", "[controller][live][settings]") {
  testsupport::ScopedTempDir root{"live-effective-policy"};
  testsupport::TestGate notifying{"Settings installed during Live policy commit"};
@@ -2265,8 +2261,9 @@ TEST_CASE("Held Live previews and connected clicks keep their exact source and o
    return available;
   }
   std::shared_ptr<const LivePolicyRead> policy;
-  void ConfigurePolicy(std::shared_ptr<const LivePolicyRead> value) override { policy = std::move(value); }
-  bool EnqueueCapture(gpu::ImagePlaneView clean, gpu::ImagePlaneView semantic, std::uintptr_t stream, mmltk::backend::media::live::LiveCompositeOutputLease&, media::LiveAnalysisProduct& analysis, std::stop_token) override {
+  void ConfigurePolicy(std::shared_ptr<const LivePolicyRead> value, media::LiveViewRequest) override { policy = std::move(value); }
+  bool EnqueueCapture(gpu::ImagePlaneView clean, gpu::ImagePlaneView semantic, std::uintptr_t stream, mmltk::backend::media::live::LiveCompositeOutputLease&, media::LiveAnalysisProduct& analysis,
+   std::stop_token) override {
    const auto w = clean.descriptor.width, h = clean.descriptor.height;
    const auto device_stream = reinterpret_cast<cudaStream_t>(stream);
    const auto sequence = following.sequence.load();
@@ -2281,8 +2278,8 @@ TEST_CASE("Held Live previews and connected clicks keep their exact source and o
    if (auto* gate = following.gate.exchange(nullptr)) gate->receipt().ArriveAndWait();
    return true;
   }
-  void RenderHeld(gpu::SystemImageRuntime& runtime, gpu::SystemImageRuntime::OutputCandidate& destination, const media::LiveAnalysisProduct& source, media::LiveAnalysisProduct& output, std::shared_ptr<const LivePolicyRead> requested_policy,
-   media::LiveViewRequest view, media::LiveDisplaySettings requested_display, std::stop_token stop) override {
+  void RenderHeld(gpu::SystemImageRuntime& runtime, gpu::SystemImageRuntime::OutputCandidate& destination, const media::LiveAnalysisProduct& source, media::LiveAnalysisProduct& output,
+   std::shared_ptr<const LivePolicyRead> requested_policy, media::LiveViewRequest view, media::LiveDisplaySettings requested_display, std::stop_token stop) override {
    renderer.Render(runtime, destination, source, output, std::move(requested_policy), view, requested_display, stop);
    if (view.preview.opacity == .25F) first.receipt().ArriveAndWait();
    if (view.preview.opacity == .75F) second.receipt().ArriveAndWait();
@@ -2340,6 +2337,14 @@ TEST_CASE("Held Live previews and connected clicks keep their exact source and o
  auto acknowledged = live.ReadAnalysis(first_frame.frame);
  REQUIRE(acknowledged.valid());
  CHECK(acknowledged.analysis().decisions()->request->inherited_confidence == .75F);
+ REQUIRE(live.AssistClick({first_frame.frame, {1}, version, first_frame.policy_revision, 0, 0, {}}).assist_pending);
+ REQUIRE(events.Wait([&] {
+  const auto s = live.snapshot();
+  return !s.assist_pending && s.assist_result.has_value();
+ }));
+ REQUIRE(live.snapshot().assist_result->swatch);
+ CHECK(live.snapshot().assist_result->swatch->value == 1.F);
+ CHECK(live.snapshot().hold == LiveHoldPhase::Following);
  notify_settings = true;
  live.SettingsChanged();
  REQUIRE(live.Hold({}).hold == LiveHoldPhase::Next);
@@ -2600,13 +2605,16 @@ TEST_CASE("Native Live follows distinct camera detections while a consumer retai
   observed.events.Advance();
  };
  LiveSystem live({.device = 0, .maximum_width = extent.width, .maximum_height = extent.height}, make_native_live_runtime, [&](auto) { observed.events.Advance(); },
-  {.context = &observed, .write = [](void* context, VisualDiagnosticFact fact) noexcept {
-   if (fact.operation != VisualDiagnosticOperation::FrameOutputBusy) return;
-   auto& obs = *static_cast<Observations*>(context);
-   obs.busy_revision = fact.generation;
-   obs.busy_after = obs.detected.load();
-   obs.events.Advance();
-  }}, &settings, &model, std::move(config));
+  {.context = &observed,
+   .write =
+    [](void* context, VisualDiagnosticFact fact) noexcept {
+  if (fact.operation != VisualDiagnosticOperation::FrameOutputBusy) return;
+  auto& obs = *static_cast<Observations*>(context);
+  obs.busy_revision = fact.generation;
+  obs.busy_after = obs.detected.load();
+  obs.events.Advance();
+ }},
+  &settings, &model, std::move(config));
  const testsupport::ScopedTestCleanup shutdown([&] { live.Shutdown(); });
  live.SetInputPeer(1);
  REQUIRE(live.Start({.source = LiveSource::VideoDevice, .extent = extent}).running);
@@ -2622,7 +2630,8 @@ TEST_CASE("Native Live follows distinct camera detections while a consumer retai
    const auto plane = read.image().plane(i).plane();
    REQUIRE(plane.descriptor.width == extent.width);
    REQUIRE(plane.descriptor.height == extent.height);
-   REQUIRE(cudaMemcpy2D(result[i].data(), extent.width * 4, reinterpret_cast<const void*>(plane.data), plane.descriptor.pitch_bytes, extent.width * 4, extent.height, cudaMemcpyDeviceToHost) == cudaSuccess);
+   REQUIRE(
+    cudaMemcpy2D(result[i].data(), extent.width * 4, reinterpret_cast<const void*>(plane.data), plane.descriptor.pitch_bytes, extent.width * 4, extent.height, cudaMemcpyDeviceToHost) == cudaSuccess);
   }
   return result;
  };
@@ -2680,10 +2689,7 @@ TEST_CASE("Native Live follows distinct camera detections while a consumer retai
   ++sequence;
   const auto previous = live.snapshot();
   camera.emit();
-  REQUIRE(observed.events.Wait([&] {
-   return observed.detected == sequence && (published(sequence) ||
-     (observed.busy_after == sequence && observed.busy_revision == previous.frame.revision));
-  }, 30s));
+  REQUIRE(observed.events.Wait([&] { return observed.detected == sequence && (published(sequence) || (observed.busy_after == sequence && observed.busy_revision == previous.frame.revision)); }, 30s));
   const auto current = live.snapshot();
   if (current.frame == previous.frame) {
    REQUIRE(current.performance.producer_samples == previous.performance.producer_samples);
@@ -2871,7 +2877,8 @@ TEST_CASE("Live monitor selection responds to Stop, navigation and replacement b
 class FailingLiveAlgorithm final : public CameraTestAlgorithm {
 public:
  void SetOutputAvailableSink(std::function<void()>) override {}
- bool EnqueueCapture(mmltk::frameworks::gpu::ImagePlaneView, mmltk::frameworks::gpu::ImagePlaneView, std::uintptr_t, mmltk::backend::media::live::LiveCompositeOutputLease&, mmltk::backend::media::live::LiveAnalysisProduct&, std::stop_token) override {
+ bool EnqueueCapture(mmltk::frameworks::gpu::ImagePlaneView, mmltk::frameworks::gpu::ImagePlaneView, std::uintptr_t, mmltk::backend::media::live::LiveCompositeOutputLease&,
+  mmltk::backend::media::live::LiveAnalysisProduct&, std::stop_token) override {
   throw std::runtime_error("deterministic Live capture failure");
  }
  LiveStopResult CloseCapture() noexcept override { return {}; }

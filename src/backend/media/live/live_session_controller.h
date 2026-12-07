@@ -91,7 +91,7 @@ public:
  [[nodiscard]] mmltk::backend::media::capture::CaptureSessionStartResult start(LiveAnalysisProviderFactory provider_factory = {}, std::stop_token = {});
  void set_rate_cap(capture::SourceRate);
  void refresh_output();
- void configure_policy(std::shared_ptr<const LivePolicyRead>);
+ void configure_policy(std::shared_ptr<const LivePolicyRead>, LiveViewRequest = {});
  void configure_model(bool enabled, LiveDisplaySettings);
  bool reject_model(std::uint64_t generation, std::string error);
  void replace_provider(LiveAnalysisProviderFactory);

@@ -30,6 +30,8 @@ inline bool AnnotationColor::valid() const noexcept {
 }
 enum class AssistEdgeAlgorithm : std::uint8_t { Bypass, Canny, Sobel, Scharr };
 enum class AssistConnectivity : std::uint8_t { Four, Eight };
+enum class AssistSeedShape : std::uint8_t { Connected, Brush };
+MMLTK_REFLECT_ENUM(AssistSeedShape)
 enum class AssistSeedOperation : std::uint8_t { Add, Subtract };
 enum class AssistMorphology : std::uint8_t { None, Grow, Shrink, Close };
 enum class AssistPolarity : std::uint8_t { Amplify, Suppress };
@@ -69,6 +71,7 @@ struct AssistEdgeSelection final {
 struct AssistSeed final {
  AssistSeedOperation operation = AssistSeedOperation::Add;
  std::uint32_t x{}, y{};
+ AssistSeedShape shape = AssistSeedShape::Connected;
  bool operator==(const AssistSeed&) const = default;
 };
 inline constexpr std::size_t kAssistSeedCapacity = 48;
@@ -77,12 +80,19 @@ struct ImageAssistRecipe final {
  AssistEdgeSelection edge{};
  bool connected = false;
  AssistConnectivity connectivity = AssistConnectivity::Four;
+ MMLTK_FINITE MMLTK_MINIMUM(float, 0) MMLTK_MAXIMUM(float, 1) float spread = 1;
+ MMLTK_MINIMUM(std::uint16_t, 0) MMLTK_MAXIMUM(std::uint16_t, 128) std::uint16_t brush_radius = 8;
+ MMLTK_FINITE MMLTK_MINIMUM(float, 0) MMLTK_MAXIMUM(float, 1) float brush_hardness = 0.75F;
+ bool include_edges = false;
+ MMLTK_MINIMUM(std::uint16_t, 0) MMLTK_MAXIMUM(std::uint16_t, 32) std::uint16_t feather = 0;
  MMLTK_MAX_ITEMS(kAssistSeedCapacity) std::vector<AssistSeed> seeds {};
  // Grow/shrink/close use a square pixel radius and replicate the active domain border.
  AssistMorphology morphology = AssistMorphology::None;
  MMLTK_MINIMUM(std::uint16_t, 0) MMLTK_MAXIMUM(std::uint16_t, 64) std::uint16_t radius = 0;
  [[nodiscard]] bool valid() const noexcept;
- [[nodiscard]] bool has_criteria() const noexcept { return color.enabled || edge.algorithm != AssistEdgeAlgorithm::Bypass; }
+ [[nodiscard]] bool has_criteria() const noexcept {
+  return color.enabled || edge.algorithm != AssistEdgeAlgorithm::Bypass || (connected && std::ranges::any_of(seeds, [](const auto& seed) { return seed.shape == AssistSeedShape::Brush; }));
+ }
  bool operator==(const ImageAssistRecipe&) const = default;
 };
 MMLTK_REFLECT_FIELDS(AssistColorSelection)

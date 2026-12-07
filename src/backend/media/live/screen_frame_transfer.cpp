@@ -42,6 +42,7 @@ Status cuda_status(cudaError_t result, const char* action) {
 }
 Status graphics_error(const char* action, unsigned error, StatusCode code = StatusCode::kCudaError) { return {code, std::string(action) + ": " + std::to_string(error)}; }
 Status withdrawn_crop() { return {StatusCode::kNotReady, "Live crop change was superseded"}; }
+Status cancelled_transfer() { return {StatusCode::kPermissionCancelled, "Live screen transfer cancelled"}; }
 struct Point {
  int x, y;
 };
@@ -525,7 +526,8 @@ struct ScreenFrameTransfer::Impl {
   pending = true;
   return checked(cudaMemcpy2DAsync(dst.bgr, dst.pitch, staging, row, row, target.height, cudaMemcpyHostToDevice, dst.stream), "upload sampled screen");
  }
- Status bind_input(const ScreenFrame& frame) {
+ Status bind_input(const ScreenFrame& frame, std::stop_token stop) {
+  if (stop.stop_requested()) return cancelled_transfer();
   const auto attributes = screen_egl::dma_attributes(frame);
   const auto identity = held.storage_identity();
   const auto same_storage = [&](const auto& entry) { return !entry.storage.owner_before(identity) && !identity.owner_before(entry.storage); };
@@ -557,6 +559,9 @@ struct ScreenFrameTransfer::Impl {
   if (timing) timing->image_created = common::system::steady_clock_now_ns();
   if (imported == EGL_NO_IMAGE_KHR) {
    const auto error = eglGetError();
+   // No source read was issued. A source withdrawn by Stop can no longer be
+   // imported; context restoration and settlement below must still succeed.
+   if (stop.stop_requested()) return cancelled_transfer();
    const bool incompatible = error == EGL_BAD_MATCH || error == EGL_BAD_ATTRIBUTE || error == EGL_BAD_PARAMETER || error == EGL_BAD_ACCESS;
    return graphics_error("import screen DMA-BUF", error, incompatible ? StatusCode::kUnsupported : StatusCode::kCudaError);
   }
@@ -572,10 +577,10 @@ struct ScreenFrameTransfer::Impl {
   input.ready = true;
   return {};
  }
- Status draw(const ScreenFrame& frame, imaging::VisualRegion crop, const Sampling& map) {
+ Status draw(const ScreenFrame& frame, imaging::VisualRegion crop, const Sampling& map, std::stop_token stop) {
   const auto& dst = *target.allocation;
   if (timing) timing->import_begin = common::system::steady_clock_now_ns();
-  if (auto status = bind_input(frame); !status.ok()) return status;
+  if (auto status = bind_input(frame, stop); !status.ok()) return status;
   if (timing) timing->imported = common::system::steady_clock_now_ns();
   glBindFramebuffer(GL_FRAMEBUFFER, framebuffer);
   glDisable(GL_DITHER);
@@ -846,9 +851,10 @@ capture::Status ScreenFrameTransfer::reserve(capture::ScreenStorage storage, ima
  if (impl_->release_failed) quarantine(status);
  return status;
 }
-capture::Status ScreenFrameTransfer::submit(capture::ScreenFrameLease lease, imaging::VisualRegion crop, ScreenCopyTarget dst) {
+capture::Status ScreenFrameTransfer::submit(capture::ScreenFrameLease lease, imaging::VisualRegion crop, ScreenCopyTarget dst, std::stop_token stop) {
  if (auto status = settle(); !status.ok()) return status;
  if (!impl_) return {StatusCode::kNotRunning, "screen transfer is closed"};
+ if (stop.stop_requested()) return cancelled_transfer();
  if (!lease || !dst.allocation || !dst.allocation->bgr || !dst.allocation->stream || !dst.width || !dst.height || dst.width > 32768 || dst.height > 32768 || dst.width > dst.allocation->width ||
      dst.height > dst.allocation->height || dst.allocation->pitch < static_cast<std::size_t>(dst.width) * 3 || dst.allocation->pitch > std::numeric_limits<std::size_t>::max() / dst.height)
   return {StatusCode::kInvalidArgument, "invalid screen transfer destination"};
@@ -871,7 +877,7 @@ capture::Status ScreenFrameTransfer::submit(capture::ScreenFrameLease lease, ima
   status = impl_->shm(frame, crop, mapping);
  else {
   status = impl_->checked(cudaEventRecord(impl_->destination_available, storage.stream), "record screen destination availability");
-  if (status.ok()) status = impl_->with_context([&] { return impl_->draw(frame, crop, mapping); });
+  if (status.ok()) status = impl_->with_context([&] { return impl_->draw(frame, crop, mapping, stop); });
   if (impl_->timing) impl_->timing->restored = common::system::steady_clock_now_ns();
   if (status.ok()) status = impl_->checked(cudaStreamWaitEvent(storage.stream, impl_->copy_done, 0), "receive screen GPU copy");
   if (impl_->timing) impl_->timing->joined = common::system::steady_clock_now_ns();

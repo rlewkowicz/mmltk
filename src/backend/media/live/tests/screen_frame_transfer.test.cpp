@@ -41,6 +41,10 @@
 extern "C" __eglMustCastToProperFunctionPointerType __real_eglGetProcAddress(const char*);
 namespace {
 enum class TransferFault { None, Completion, Release, Framebuffer, Authority, Registration, Unregister, Restore, RegistrationAndRestore };
+thread_local TransferFault fault = TransferFault::None;
+thread_local bool refuse_import{};
+thread_local EGLint import_error = EGL_SUCCESS;
+thread_local std::stop_source* cancel_import{};
 std::atomic_bool incompatible_next_import{};
 std::atomic_uint64_t dma_imports{};
 EGLImageKHR test_import(EGLDisplay display, EGLContext context, EGLenum target, EGLClientBuffer buffer, const EGLint* attrs) {
@@ -49,17 +53,23 @@ EGLImageKHR test_import(EGLDisplay display, EGLContext context, EGLenum target, 
  // driver to reject one input, then allow normal replacement transfers.
  if (target == EGL_LINUX_DMA_BUF_EXT) {
   ++dma_imports;
+  if (std::exchange(refuse_import, false)) {
+   import_error = EGL_BAD_ALLOC;
+   if (cancel_import) cancel_import->request_stop();
+   return EGL_NO_IMAGE_KHR;
+  }
   if (incompatible_next_import.exchange(false)) context = eglGetCurrentContext();
  }
  return create_image(display, context, target, buffer, attrs);
 }
-thread_local TransferFault fault = TransferFault::None;
 bool consume_fault(TransferFault operation) {
  if (fault != operation) return false;
  fault = TransferFault::None;
  return true;
 }
 }  // namespace
+extern "C" EGLint __real_eglGetError();
+extern "C" EGLint __wrap_eglGetError() { return import_error != EGL_SUCCESS ? std::exchange(import_error, EGL_SUCCESS) : __real_eglGetError(); }
 extern "C" __eglMustCastToProperFunctionPointerType __wrap_eglGetProcAddress(const char* name) {
  const auto function = __real_eglGetProcAddress(name);
  return function && std::strcmp(name, "eglCreateImageKHR") == 0 ? reinterpret_cast<__eglMustCastToProperFunctionPointerType>(&test_import) : function;
@@ -449,6 +459,44 @@ TEST_CASE("Device-compatible modifier-backed DMA-BUF traverses EGL and CUDA then
   const auto geometry = first.frame().geometry;
   const auto pair = first.frame().format;
   auto slot = make_slot(transfer);
+  SECTION("Cancellation settles an interrupted input import without hiding physical failures") {
+   enum class StopAt { Before, Import, None, RestoreFailure };
+   const auto stage = GENERATE(StopAt::Before, StopAt::Import, StopAt::None, StopAt::RestoreFailure);
+   CAPTURE(stage);
+   std::stop_source stop;
+   const testsupport::ScopedTestCleanup reset_fault([] {
+    refuse_import = false;
+    import_error = EGL_SUCCESS;
+    cancel_import = nullptr;
+    fault = TransferFault::None;
+   });
+   REQUIRE(transfer.prepare(capture::ScreenStorage::DmaBuf, {7, 6}).ok());
+   const auto imports = dma_imports.load();
+   refuse_import = true;
+   if (stage == StopAt::Before) stop.request_stop();
+   if (stage == StopAt::Import || stage == StopAt::RestoreFailure) cancel_import = &stop;
+   if (stage == StopAt::RestoreFailure) fault = TransferFault::Restore;
+   const auto result = transfer.submit(std::move(first), {1, 2, 7, 6}, {slot, 7, 6}, stop.get_token());
+   CHECK(dma_imports.load() == imports + (stage != StopAt::Before));
+   if (stage == StopAt::Before || stage == StopAt::Import) {
+    CHECK(result.code == capture::StatusCode::kPermissionCancelled);
+    CHECK(transfer.close().ok());
+    CHECK(retirement.fact().occupancy == 0);
+   } else {
+    CHECK(result.code == capture::StatusCode::kCudaError);
+    if (stage == StopAt::None) {
+     CHECK(result.message.find(std::to_string(EGL_BAD_ALLOC)) != std::string::npos);
+     CHECK(transfer.close().ok());
+    } else {
+     CHECK(retirement.fact().occupancy == 1);
+     CHECK(transfer.close().message == result.message);
+     REQUIRE(eglReleaseThread());
+    }
+   }
+   CHECK(slot.use_count() == 1);
+   source.source.request_stop();
+   CHECK(source.terminal().ok());
+  }
   SECTION("Refused crop registration retains the previous texture, pixels and permission") {
    const testsupport::ScopedTestCleanup reset_fault([] { fault = TransferFault::None; });
    verify(transfer, slot, std::move(first), pattern, {0, 0, geometry.width(), geometry.height()}, 5, 4);

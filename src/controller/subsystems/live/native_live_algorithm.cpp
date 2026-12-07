@@ -92,12 +92,12 @@ public:
   }
  }
  void SetRateCap(capture::SourceRate rate) override { plane_->set_rate_cap(rate); }
- void RenderHeld(gpu::SystemImageRuntime& runtime, gpu::SystemImageRuntime::OutputCandidate& destination, const media::LiveAnalysisProduct& selected, media::LiveAnalysisProduct& output, std::shared_ptr<const media::LivePolicyRead> policy,
-  media::LiveViewRequest request, media::LiveDisplaySettings display, std::stop_token stop) override {
+ void RenderHeld(gpu::SystemImageRuntime& runtime, gpu::SystemImageRuntime::OutputCandidate& destination, const media::LiveAnalysisProduct& selected, media::LiveAnalysisProduct& output,
+  std::shared_ptr<const media::LivePolicyRead> policy, media::LiveViewRequest request, media::LiveDisplaySettings display, std::stop_token stop) override {
   held_.Render(runtime, destination, selected, output, std::move(policy), std::move(request), display, stop);
  }
  void RefreshFollowing() override { plane_->refresh_output(); }
- void ConfigurePolicy(std::shared_ptr<const media::LivePolicyRead> policy) override { plane_->configure_policy(std::move(policy)); }
+ void ConfigurePolicy(std::shared_ptr<const media::LivePolicyRead> policy, media::LiveViewRequest view) override { plane_->configure_policy(std::move(policy), std::move(view)); }
  void ConfigureModel(bool enabled, media::LiveDisplaySettings display) override { plane_->configure_model(enabled, display); }
  void RejectModel(std::uint64_t generation, std::string error) override { plane_->reject_model(generation, std::move(error)); }
  void ReplaceModel(std::shared_ptr<const LiveAnalysisConfiguration> analysis) override {
@@ -126,11 +126,9 @@ public:
   if (observed_screen_frame && output.capture.source == LiveSource::Screen) *observed_screen_frame = lease_.frame_revision().frame;
   return LiveOutputGeometry{{output.width, output.height}, output.capture, output.model_generation, output.display};
  }
- void DiscardOutput() noexcept override {
-  std::move(lease_).Complete();
- }
- bool EnqueueCapture(const mmltk::frameworks::gpu::ImagePlaneView target, mmltk::frameworks::gpu::ImagePlaneView semantic, const std::uintptr_t stream_value, media::LiveCompositeOutputLease& read, media::LiveAnalysisProduct& analysis,
-  const std::stop_token stop) override {
+ void DiscardOutput() noexcept override { std::move(lease_).Complete(); }
+ bool EnqueueCapture(const mmltk::frameworks::gpu::ImagePlaneView target, mmltk::frameworks::gpu::ImagePlaneView semantic, const std::uintptr_t stream_value, media::LiveCompositeOutputLease& read,
+  media::LiveAnalysisProduct& analysis, const std::stop_token stop) override {
   if (stop.stop_requested()) {
    std::move(lease_).Complete();
    return false;

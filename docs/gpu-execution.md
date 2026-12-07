@@ -390,8 +390,14 @@ gradient magnitude. Canny uses Sobel derivatives and suppresses nonmaxima in
 the gradient direction with a deterministic tie break. It labels surviving
 low-threshold pixels with eight-connectivity, then retains components that
 reach the high threshold. Connected selection labels eligible pixels inside the active
-domain, applies Add/Subtract seeds in order and can grow, shrink or close the
-result. Workspaces reuse device scratch and pinned readback capacity. Color
+domain (inside or outside its rectangle), applies wand and brush Add/Subtract
+operations in order, and can grow, shrink, close or feather the result. Color
+membership and solid coverage produce fractional evidence; brush radius and
+hardness control circular dabs. Optional boundary inclusion adds adjacent edge
+pixels. NPP handles component labeling, morphology and box-filter feathering;
+CUDA folds selection operations and reduces instance evidence. Live preview and
+decision scoring share the decision worker and reuse the same completed forward.
+Workspaces reuse device scratch and pinned readback capacity. Color
 picks, compact seed eligibility, candidate evidence and requested mask runs
 are read from the exact source under the GPU owner's completion rules.
 [Shared recipes](../src/backend/imaging/image_assist_settings.h) · [Workspace and NPP operations](../src/backend/imaging/raster/image_assist.cpp) · [GPU kernels](../src/backend/imaging/raster/image_assist.cu)

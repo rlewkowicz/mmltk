@@ -54,7 +54,7 @@ public:
  [[nodiscard]] bool request_raw_readback(LiveRawFrameReadback request);
  void set_rate_cap(capture::SourceRate);
  void refresh_output();
- void configure_policy(std::shared_ptr<const LivePolicyRead> policy) { analyzer_.configure_policy(std::move(policy)); }
+ void configure_policy(std::shared_ptr<const LivePolicyRead> policy, LiveViewRequest view) { analyzer_.configure_policy(std::move(policy), std::move(view)); }
  void configure_model(bool enabled, LiveDisplaySettings display) { analyzer_.configure(enabled, display); }
  bool reject_model(std::uint64_t generation, std::string error) { return analyzer_.reject(generation, std::move(error)); }
  void replace_provider(LiveAnalysisProviderFactory factory);
@@ -168,6 +168,7 @@ private:
  ManualOverlayDocument manual_document_;
  std::optional<PhysicalResources> resources_;
  std::jthread ingestion_thread_;
+ std::stop_source source_stop_;
  std::optional<std::stop_callback<std::function<void()>>> cancellation_;
  LiveAnalysisProviderFactory pending_provider_factory_{};
  std::mutex model_changes_;

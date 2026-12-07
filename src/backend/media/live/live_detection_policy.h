@@ -50,6 +50,7 @@ struct LiveAssistLayer final {
  std::optional<imaging::VisualRegion> domain{};  // Source coordinates, absent for the full image
  imaging::AssistPolarity polarity = imaging::AssistPolarity::Amplify;
  bool inverted = false;
+ bool outside_domain = false;  // Select the complement of the rectangle within the capture crop.
  MMLTK_FINITE MMLTK_MINIMUM(float, 0) MMLTK_MAXIMUM(float, 1) float strength = 1;
  imaging::ImageAssistRecipe recipe{};  // Seeds are local to the sampled crop.
  bool operator==(const LiveAssistLayer&) const = default;

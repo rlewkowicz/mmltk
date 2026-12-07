@@ -14,6 +14,7 @@
 #include <cstdint>
 #include <functional>
 #include <memory>
+#include <stop_token>
 #include "live_device_types.h"
 #include "live_state_signal.h"
 #include "src/backend/media/video/video_frame_convert.h"
@@ -67,7 +68,7 @@ public:
  void start() noexcept { running_.store(true); }
  void settle() noexcept;
  [[nodiscard]] bool ingest_camera(LiveOutputGeometry);
- [[nodiscard]] bool ingest_screen(capture::ScreenFrameLease, ScreenFrameTransfer&, LiveOutputGeometry, LiveFrameId);
+ [[nodiscard]] bool ingest_screen(capture::ScreenFrameLease, ScreenFrameTransfer&, LiveOutputGeometry, LiveFrameId, std::stop_token stop = {});
  void complete_screen(ScreenFrameTransfer&);
  void settle_camera_hosts() noexcept;
  void complete_camera(bool finish_outputs = false);

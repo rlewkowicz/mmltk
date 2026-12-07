@@ -287,6 +287,14 @@ void LiveAlgorithm::StopIngress() noexcept {
 }
 LiveAlgorithm::Release LiveAlgorithm::ReleaseResources() noexcept {
  auto released = ReleaseReceiverResources();
+ try {
+  if (assist_workspace_) assist_workspace_->Wait();
+ } catch (...) {
+  released.all_released = false;
+  released.failure = frameworks::gpu::combine_image_failures(released.failure, std::current_exception());
+ }
+ assist_workspace_.reset();
+ assist_context_ = {};
  if (!stopped_.retirement.ok() || (stopped_by_retirement_ && !stopped_.operation.ok())) {
   released.all_released = released.all_released && stopped_.retirement.ok();
   try {
@@ -294,6 +302,42 @@ LiveAlgorithm::Release LiveAlgorithm::ReleaseResources() noexcept {
   } catch (...) { released.failure = frameworks::gpu::combine_image_failures(released.failure, std::current_exception()); }
  }
  return released;
+}
+LiveAssistClickResult LiveAlgorithm::PickAssist(
+ const LiveAssistClick& click, const live::LiveAssistLayer& layer, const live::LiveSpatialBinding& binding, frameworks::gpu::BorrowedImageProductReadView image, std::stop_token stop) {
+ namespace raster = backend::imaging::raster;
+ if (!image.valid()) throw contracts::BusyError("Live assist image expired");
+ auto context = image.plane(0).context();
+ if (!assist_workspace_ || assist_context_ != context) {
+  assist_workspace_ = std::make_unique<raster::ImageAssistWorkspace>(context, 128U << 20);
+  assist_context_ = context;
+ }
+ LiveAssistClickResult result{.request = click};
+ const auto frame = assist_workspace_->Bind(raster::AssistImage::FromCompletedRgba(std::move(image)));
+ try {
+  if (!click.seed)
+   result.swatch = assist_workspace_->Pick(frame, click.x, click.y);
+  else {
+   auto domain = layer.domain;
+   if (domain) {
+    domain->x -= binding.sampled.x;
+    domain->y -= binding.sampled.y;
+   }
+   const raster::AssistLayer selected{layer.enabled ? &layer.recipe : nullptr, domain, 1, false, layer.outside_domain};
+   raster::AssistSeedQuery query{0, click.x, click.y};
+   if (click.shape == backend::imaging::AssistSeedShape::Brush) {
+    const bool inside = !domain || (click.x >= domain->x && click.y >= domain->y && click.x - domain->x < domain->width && click.y - domain->y < domain->height);
+    result.eligible = layer.enabled && layer.recipe.connected && (layer.outside_domain != inside);
+   } else
+    result.eligible = assist_workspace_->Evaluate(frame, std::span{&selected, 1}, {}, {}, {}, {.seed = &query}, {}, stop) && query.eligible;
+   if (!result.eligible) result.detail = "Seed is outside eligible connected support";
+  }
+ } catch (...) {
+  assist_workspace_->ReleaseFrame(frame);
+  throw;
+ }
+ assist_workspace_->ReleaseFrame(frame);
+ return result;
 }
 struct LivePublishedSample final {
  frameworks::gpu::SystemImageRuntime::CompletedOutput pixels;
@@ -829,6 +873,7 @@ public:
   }
   const auto display = live.display;
   std::shared_ptr<const LivePolicyRead> effective;
+  live::LiveViewRequest view;
   {
    std::lock_guard lock(mutex_);
    const auto version = installed_settings.live_policy_version;
@@ -843,8 +888,9 @@ public:
     applied_policy_ = std::make_shared<const LivePolicyRead>(PolicyFromInstalled({version, display.confidence, std::move(settings.workflows.live.policy)}));
    }
    effective = applied_policy_;
+   view = held_ ? live::LiveViewRequest{} : state_.view;
   }
-  algorithm.ConfigurePolicy(std::move(effective));
+  algorithm.ConfigurePolicy(std::move(effective), std::move(view));
   algorithm.ConfigureModel(live.enable_model, display);
  }
  static void AdvanceRevision(LiveFrameCompleted& observation, bool lifecycle) {
@@ -1240,7 +1286,7 @@ private:
       ready = ModelEvent(*next, latest_model.error);
      }
      const bool pin = publication && (held || (state_.hold == LiveHoldPhase::Next && analysis->analyzed()));
-     const std::string_view failure = selected && request.preview.view != live::LiveAssistView::Off && !metadata->preview_applied ? std::string_view(metadata->assist_failure) : std::string_view{};
+     const std::string_view failure = metadata->view.preview.view != live::LiveAssistView::Off && !metadata->preview_applied ? std::string_view(metadata->assist_failure) : std::string_view{};
      const bool lifecycle_changed = pin || state_.view_failure != failure;
      if (lifecycle_changed) {
       if (!next) next = state_;
@@ -1294,6 +1340,7 @@ private:
       preview_.reset();
       publication->pixels = std::move(pixels);
       committed_ = std::move(publication);
+      RememberAssistSample(*committed_);
       if (!selected && RecordProducerCompletion(*committed_, facts, event_performance)) committed_performance = &event_performance;
       if (pin) InstallHeld(!held);
      } else
@@ -1302,7 +1349,7 @@ private:
     if (application_settings_) {
      const auto& decisions = analysis->decisions();
      const bool matching = applied_policy_ && applied_policy_->edit_revision == state_.policy_revision && (!(decisions || output->model_generation) || output->display == applied_display_) &&
-                           (!decisions || (decisions->request && decisions->request->SameReceipt(*applied_policy_)));
+                           (!decisions || (decisions->request && decisions->request->SameReceipt(*applied_policy_) && decisions->view == state_.view));
      if (!matching || !application_settings_->PublishForLiveSettings(applied_policy_->settings_version, applied_display_, applied_enabled_, commit)) {
       settings_changed_ = true;
       if (selected)
@@ -1389,6 +1436,7 @@ private:
   following_refresh_ |= bool(held_);
   held_.reset();
   state_.hold = LiveHoldPhase::Following;
+  settings_changed_ = true;
   state_.view = {};
   state_.view_failure.clear();
   state_.held_frame.reset();
@@ -1398,9 +1446,10 @@ private:
   state_.assist_pending = false;
   ++selection_epoch_;
  }
- void RequestView() {
-  if (!held_) return;
+ void RequestView(bool following = false) {
+  if (!held_ && !following) return;
   AdvanceView(state_, view_sequence_);
+  settings_changed_ = true;
   static_cast<void>(worker_.NotifyContinuation());
  }
  live::performance::CompletionWindow producer_;
@@ -1408,6 +1457,33 @@ private:
  // The serial worker delivers this prepared notification before its next capture.
  event_type frame_event_;
  std::shared_ptr<const LivePublishedSample> committed_, held_;
+ struct AssistSample {
+  VisualFrame frame;
+  live::LiveFrameGeometry capture;
+  std::uint64_t view{}, model{}, edit{};
+  bool preview_applied{};
+  frameworks::gpu::ImageProductPool::Observation pixels;
+ };
+ std::vector<AssistSample> assist_samples_;
+ void RememberAssistSample(const LivePublishedSample& sample) {
+  if (!sample.analysis || !sample.analysis->analyzed()) return;
+  AssistSample observation{
+   sample.metadata.frame, sample.metadata.capture, sample.metadata.view.revision, sample.metadata.model_generation,
+   sample.analysis->decisions() && sample.analysis->decisions()->request ? sample.analysis->decisions()->request->edit_revision : 0, sample.metadata.preview_applied, sample.pixels.Observe()
+  };
+  auto existing = std::ranges::find_if(assist_samples_, [&](const auto& old) { return old.pixels.expired() || old.pixels.SameStorage(observation.pixels); });
+  if (existing == assist_samples_.end())
+   assist_samples_.push_back(std::move(observation));
+  else
+   *existing = std::move(observation);
+ }
+ const AssistSample* FindAssistSample(const VisualFrame& frame) const {
+  const auto found = std::ranges::find(assist_samples_, frame, &AssistSample::frame);
+  if (found == assist_samples_.end() || !committed_ || state_.crop_pending || state_.capture.mode == LiveCaptureMode::Editing || found->capture != committed_->metadata.capture ||
+      found->model != committed_->metadata.model_generation || (held_ && held_->metadata.frame != frame))
+   return nullptr;
+  return &*found;
+ }
  std::uint64_t held_attempt_{};
  std::uint64_t hold_sequence_{}, view_sequence_{}, sampled_settings_version_{};
  std::shared_ptr<const LivePolicyRead> applied_policy_;
@@ -1436,7 +1512,7 @@ private:
    const auto allowed = [&](const auto& history, bool restoring) {
     const auto found = std::ranges::find(history, layer.id, &live::LiveAssistLayer::id);
     if (found == history.end() || found->binding != layer.binding) return false;
-    if (restoring && (found->domain != layer.domain || found->recipe.color != layer.recipe.color || found->recipe.edge != layer.recipe.edge ||
+    if (restoring && (found->domain != layer.domain || found->outside_domain != layer.outside_domain || found->recipe.color != layer.recipe.color || found->recipe.edge != layer.recipe.edge ||
                       found->recipe.connectivity != layer.recipe.connectivity || found->recipe.connected != layer.recipe.connected))
      return false;
     // Removal and ordered restoration are allowed only within this layer's
@@ -1708,55 +1784,44 @@ LiveSnapshot LiveSystem::Resume() {
 }
 LiveSnapshot LiveSystem::PreviewAssist(LivePreviewRequest request) {
  std::scoped_lock lock(impl_->mutex_);
- if (!impl_->held_ || impl_->held_->metadata.frame != request.frame || impl_->state_.frame != request.frame || impl_->state_.policy_revision != request.edit_revision)
-  throw contracts::BusyError("Live preview selection expired");
+ const bool selected = impl_->held_
+                        ? impl_->held_->metadata.frame == request.frame
+                        : impl_->committed_ && impl_->committed_->analysis && impl_->committed_->analysis->analyzed() &&
+                           request.binding.matches(spatial_binding(impl_->committed_->metadata.capture)) && !impl_->state_.crop_pending && impl_->state_.capture.mode != LiveCaptureMode::Editing;
+ if (!selected || impl_->state_.policy_revision != request.edit_revision) throw contracts::BusyError("Live preview selection expired");
  if (impl_->state_.view.preview != request.preview || !impl_->state_.view_failure.empty()) {
   impl_->state_.view.preview = std::move(request.preview);
-  impl_->RequestView();
+  impl_->RequestView(true);
   impl_->AdvanceRevision();
   static_cast<void>(impl_->worker_.NotifyContinuation());
  }
  return impl_->state_;
 }
 LiveSnapshot LiveSystem::AssistClick(LiveAssistClick click) {
- namespace raster = backend::imaging::raster;
  if (!impl_->application_settings_) throw contracts::UnavailableError("Live policy settings unavailable");
  std::scoped_lock ordered(impl_->policy_edits_);
  const auto read = EffectivePolicy();
  const auto found = std::ranges::find(read.policy.layers, click.layer, &live::LiveAssistLayer::id);
  if (click.policy_version != read.settings_version || click.edit_revision != read.edit_revision || found == read.policy.layers.end()) throw contracts::BusyError("Live assist layer or draft expired");
  std::lock_guard lock(impl_->mutex_);
- if (impl_->shutting_down_ || !impl_->held_ || impl_->state_.frame != click.frame || impl_->held_->metadata.frame != click.frame || impl_->held_->metadata.view != impl_->state_.view ||
-     (impl_->state_.view.preview.view != live::LiveAssistView::Off && !impl_->held_->metadata.preview_applied))
-  throw contracts::BusyError("Live assist requires the drawn held sample");
+ const auto* sample = impl_->FindAssistSample(click.frame);
+ if (impl_->shutting_down_ || !sample || sample->view != impl_->state_.view.revision || sample->edit != click.edit_revision ||
+     (impl_->state_.view.preview.view != live::LiveAssistView::Off && !sample->preview_applied))
+  throw contracts::BusyError("Live assist image or preview changed; click the current image");
  if (impl_->state_.assist_pending) throw contracts::BusyError("Live assist click pending");
  const auto epoch = impl_->selection_epoch_;
- const auto& capture = impl_->held_->metadata.capture;
+ const auto& capture = sample->capture;
  const auto binding = spatial_binding(capture);
  if (click.x >= click.frame.extent.width || click.y >= click.frame.extent.height || (found->binding && !found->binding->matches(binding)))
   throw contracts::InvalidIntentError("Live assist click is outside its bound crop");
- auto pixels = impl_->held_->pixels;
- if (!impl_->worker_.SubmitOrdered([this, click, epoch, binding, pixels = std::move(pixels), layer = *found](auto&, std::stop_token stop) mutable -> detail::VisualRuntimeOwner::Notification {
+ auto pixels = sample->pixels.Lock();
+ if (!pixels.valid()) throw contracts::BusyError("Live assist image has been replaced; click again or hold the image");
+ if (!impl_->worker_.SubmitOrdered([this, click, epoch, binding, pixels = std::move(pixels), layer = *found](auto& runtime, std::stop_token stop) mutable -> detail::VisualRuntimeOwner::Notification {
   LiveAssistClickResult result{.request = click};
   try {
-   auto image = pixels.Borrow();
-   if (!image.valid()) throw contracts::BusyError("Held Live image expired");
-   raster::ImageAssistWorkspace assist(image.plane(0).context(), 128U << 20);
-   auto frame = assist.Bind(raster::AssistImage::FromCompletedRgba(std::move(image)));
-   if (!click.seed)
-    result.swatch = assist.Pick(frame, click.x, click.y);
-   else {
-    auto domain = layer.domain;
-    if (domain) {
-     domain->x -= binding.sampled.x;
-     domain->y -= binding.sampled.y;
-    }
-    const raster::AssistLayer selected{layer.enabled ? &layer.recipe : nullptr, domain};
-    raster::AssistSeedQuery query{0, click.x, click.y};
-    result.eligible = assist.Evaluate(frame, std::span{&selected, 1}, {}, {}, {}, {.seed = &query}, {}, stop) && query.eligible;
-    if (!result.eligible) result.detail = "Seed is outside eligible connected support";
-   }
-   assist.ReleaseFrame(frame);
+   auto* algorithm = dynamic_cast<LiveAlgorithm*>(runtime.model());
+   if (!algorithm) throw contracts::UnavailableError("Live assist engine is unavailable");
+   result = algorithm->PickAssist(click, layer, binding, pixels.Borrow(), stop);
   } catch (const frameworks::gpu::ImageStreamExecutionFailure&) { throw; } catch (const frameworks::gpu::CudaContextFailure&) {
    throw;
   } catch (const frameworks::gpu::CudaError& e) {
@@ -1768,12 +1833,12 @@ LiveSnapshot LiveSystem::AssistClick(LiveAssistClick click) {
   if (impl_->selection_epoch_ != epoch) return {};
   impl_->state_.assist_pending = false;
   auto installed = impl_->application_settings_->live_policy_candidate();
-  const bool current = impl_->held_ && impl_->held_->metadata.frame == click.frame && impl_->state_.frame == click.frame && installed.version == click.policy_version &&
-                       impl_->state_.policy_revision == click.edit_revision && impl_->held_->metadata.view == impl_->state_.view;
+  const bool current = impl_->committed_ && spatial_binding(impl_->committed_->metadata.capture) == binding && (!impl_->held_ || impl_->held_->metadata.frame == click.frame) &&
+                       installed.version == click.policy_version && impl_->state_.policy_revision == click.edit_revision;
   if (!current) {
    result.eligible = false;
    result.swatch.reset();
-   result.detail = "Held sample or assist draft changed";
+   result.detail = "Capture mapping or assist draft changed";
   }
   if (current && result.eligible) {
    impl_->ConfirmedVersion(installed);
@@ -1784,7 +1849,7 @@ LiveSnapshot LiveSystem::AssistClick(LiveAssistClick click) {
    live::LiveSeedEdit seed;
    seed.layer = click.layer;
    seed.index = static_cast<std::uint16_t>(target->recipe.seeds.size());
-   seed.value = backend::imaging::AssistSeed{*click.seed, click.x, click.y};
+   seed.value = backend::imaging::AssistSeed{*click.seed, click.x, click.y, click.shape};
    if (contracts::apply_live_policy_edit(installed.policy, seed)) {
     const auto& confirmed = *std::ranges::find(installed.policy.layers, click.layer, &live::LiveAssistLayer::id);
     auto history = std::ranges::find(impl_->confirmed_layers_, click.layer, &live::LiveAssistLayer::id);
@@ -1921,10 +1986,10 @@ void LiveSystem::SetInputPeer(std::uint64_t epoch) {
   impl_->input_.SetPeer(epoch);
   if (previous == epoch) return;
   ++impl_->selection_epoch_;
-  const bool view_changed = impl_->held_ && (impl_->state_.view.preview.view != live::LiveAssistView::Off || impl_->state_.view != impl_->held_->metadata.view);
+  const bool view_changed = impl_->state_.view.preview.view != live::LiveAssistView::Off || (impl_->held_ && impl_->state_.view != impl_->held_->metadata.view);
   if (view_changed) {
    impl_->state_.view.preview = {};
-   impl_->RequestView();
+   impl_->RequestView(true);
   }
   const bool invalidated = view_changed || impl_->preview_policy_ || impl_->state_.assist_pending || impl_->state_.assist_result;
   impl_->state_.assist_pending = false;

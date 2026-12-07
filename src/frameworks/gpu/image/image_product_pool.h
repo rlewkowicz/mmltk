@@ -15,6 +15,7 @@ class ImageProductPool final {
  struct Slot;
 
 public:
+ class Observation;
  // Retains only the admission event, never image storage or a runtime.
  class Availability final {
  public:
@@ -47,6 +48,7 @@ public:
   [[nodiscard]] BorrowedImageProductReadView Borrow() const;
   [[nodiscard]] BorrowedImageWorkspace BorrowWorkspace() const;
   [[nodiscard]] ImageWorkspaceObservation ObserveWorkspace() const;
+  [[nodiscard]] Observation Observe() const noexcept;
 
  private:
   Product(std::shared_ptr<Slot>, std::uint64_t) noexcept;
@@ -56,6 +58,22 @@ public:
   std::shared_ptr<Slot> slot_;
   std::uint64_t revision_ = 0U;
   friend class ImageProductPool;
+  friend class Observation;
+ };
+ // Remembers an exact completion without keeping its slot occupied. Lock either
+ // acquires ordinary product custody before reuse begins, or returns empty.
+ class Observation final {
+ public:
+  Observation() noexcept = default;
+  [[nodiscard]] Product Lock() const;
+  [[nodiscard]] bool expired() const noexcept { return slot_.expired(); }
+  [[nodiscard]] bool SameStorage(const Observation& other) const noexcept { return !slot_.owner_before(other.slot_) && !other.slot_.owner_before(slot_); }
+
+ private:
+  Observation(const Product& product) noexcept : slot_(product.slot_), revision_(product.revision_) {}
+  std::weak_ptr<Slot> slot_;
+  std::uint64_t revision_{};
+  friend class Product;
  };
  // CLEANUP-OFF: Candidate is a move-only reservation with rollback custody; Product is a copyable retained
  // completion handle. Their conventional special-member surface must not be unified behind a false base.

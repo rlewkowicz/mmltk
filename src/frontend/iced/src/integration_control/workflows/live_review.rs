@@ -186,7 +186,16 @@ pub(crate) enum Stage {
     Save,
     Return,
     Resume,
-    CleanupLayer,
+    LiveEdges,
+    LivePreview,
+    LivePick,
+    LivePickPoint,
+    LivePicked,
+    LivePreviewOff,
+    ZoomLive,
+    ZoomPersist,
+    ZoomFit,
+    ZoomFitted,
     CleanupApply,
     OriginalSamples,
     OriginalWidth,
@@ -235,8 +244,12 @@ pub(in crate::integration_control) struct State {
     fraction: Option<f32>,
     gesture: Option<[(f32, f32); 2]>,
     expected: Option<VisualFrame>,
+    following_input: Option<(LiveSpatialBinding, LiveViewRequest)>,
+    following_bounds: Option<Rectangle>,
     at: Option<probe::ProbeReceipt>,
     retry: Option<Stage>,
+    zoom_receipt: Option<probe::ProbeReceipt>,
+    zoom_capture: Option<LiveFrameGeometry>,
 }
 impl State {
     fn field(&mut self, value: u32, old: u32) {
@@ -288,6 +301,15 @@ impl State {
         if widgets.location_pending() {
             return Task::none();
         }
+        // A stream can replace its slot during the asynchronous reveal. Once
+        // located, wait for a matching draw event without revealing it again.
+        if self.following_input.is_some()
+            && self.gesture.is_some()
+            && let Some(bounds) = self.following_bounds
+        {
+            self.located(driver, stage, crate::view::workspace::STABLE_ID, bounds);
+            return Task::none();
+        }
         let Some(s) = &model.live_snapshot else {
             return Task::none();
         };
@@ -299,8 +321,8 @@ impl State {
         let image = surface::drawn_live().and_then(|(_, product, img)| {
             (img.frame == product
                 && img.analyzed
-                && s.heldframe.as_ref() == Some(&product)
-                && product == s.frame
+                && (s.hold == LiveHoldPhase::Following
+                    || (s.heldframe.as_ref() == Some(&product) && product == s.frame))
                 && img.view == s.view)
                 .then_some(img)
         });
@@ -694,10 +716,7 @@ impl State {
                 return self.text(
                     widgets,
                     driver,
-                    format!(
-                        "live.class.{}.{}.empty",
-                        row.cursor.revision, row.cursor.row
-                    ),
+                    format!("live.class.{}.{}", row.cursor.revision, row.cursor.row),
                     EmptyRow,
                 );
             }
@@ -934,7 +953,7 @@ impl State {
                 ("live.panel.Classes".into(), PositiveRow)
             }
             PositiveRow if decision.is_some_and(|d| self.signed(d, true)) => {
-                return self.text(widgets, driver, self.decision_id(), PositiveReturn);
+                return self.text(widgets, driver, self.class_id.clone(), PositiveReturn);
             }
             PositiveReturn => ("live.panel.Assist".into(), NegativePolarity),
             NegativePolarity => (
@@ -945,7 +964,7 @@ impl State {
                 ("live.panel.Classes".into(), NegativeRow)
             }
             NegativeRow if decision.is_some_and(|d| self.signed(d, false)) => {
-                return self.text(widgets, driver, self.decision_id(), NegativeReturn);
+                return self.text(widgets, driver, self.class_id.clone(), NegativeReturn);
             }
             NegativeReturn => ("live.panel.Assist".into(), RestoreNormal),
             RestoreNormal => (format!("{layer}.inverted"), Restore),
@@ -1145,12 +1164,164 @@ impl State {
             Resume
                 if active == FeatureId::Live && s.heldselection == self.hold && image.is_some() =>
             {
-                ("live.sample.resume".into(), CleanupLayer)
+                ("live.sample.resume".into(), LiveEdges)
             }
-            CleanupLayer if s.hold == LiveHoldPhase::Following => (
-                format!("live.assist.{}.delete", self.layer_id),
-                CleanupApply,
-            ),
+            LiveEdges if ready && s.hold == LiveHoldPhase::Following && image.is_some() => {
+                (format!("{layer}.edge.Canny"), LivePreview)
+            }
+            LivePreview
+                if ready
+                    && current_layer
+                        .is_some_and(|l| l.recipe.edge.algorithm == AssistEdgeAlgorithm::Canny) =>
+            {
+                ("live.assist.view.Edges".into(), LivePick)
+            }
+            LivePick
+                if ready
+                    && image.as_ref().is_some_and(|i| {
+                        i.previewapplied && i.view.preview.view == LiveAssistView::Edges
+                    }) =>
+            {
+                (format!("{layer}.pick"), LivePickPoint)
+            }
+            LivePickPoint => {
+                self.gesture = Some([principal; 2]);
+                (workspace.into(), LivePicked)
+            }
+            LivePicked
+                if ready
+                    && s.assistresult.as_ref().is_some_and(|r| {
+                        r.swatch.is_some() && s.hold == LiveHoldPhase::Following
+                    }) =>
+            {
+                ("live.assist.view.Off".into(), LivePreviewOff)
+            }
+            LivePreviewOff
+                if ready && s.view.preview.view == LiveAssistView::Off && image.is_some() =>
+            {
+                self.after = Some(ZoomLive);
+                driver.phase = phase(Reveal);
+                return control(widgets, driver, workspace);
+            }
+            ZoomLive if image.is_some() => {
+                let Some(receipt) = probe::current_receipt(workspace) else {
+                    return Task::none();
+                };
+                if !receipt
+                    .surface
+                    .frame
+                    .is_some_and(|f| f.matches_content(&image.as_ref().unwrap().frame))
+                {
+                    return Task::none();
+                }
+                let point = iced::Point::new(
+                    receipt.image.x + receipt.image.width * 0.4,
+                    receipt.image.y + receipt.image.height * 0.4,
+                );
+                if !receipt.clip.contains(point) {
+                    return Task::none();
+                }
+                self.zoom_capture = Some(image.as_ref().unwrap().capture.clone());
+                self.zoom_receipt = Some(receipt);
+                #[cfg(target_arch = "wasm32")]
+                if crate::integration_control::wheel_js(
+                    point.x.into(),
+                    point.y.into(),
+                    -500.0,
+                    false,
+                    true,
+                ) != 1
+                {
+                    driver.fail("Cannot zoom the running Live workspace");
+                    return Task::none();
+                }
+                driver.phase = phase(ZoomPersist);
+                return Task::none();
+            }
+            ZoomPersist | ZoomFitted if image.is_some() => {
+                let Some(receipt) = probe::current_receipt(workspace) else {
+                    return Task::none();
+                };
+                let before = self.zoom_receipt.as_ref().unwrap();
+                let image = image.as_ref().unwrap();
+                let Some(frame) = receipt
+                    .surface
+                    .frame
+                    .filter(|f| f.matches_content(&image.frame))
+                else {
+                    return Task::none();
+                };
+                if self.zoom_capture.as_ref() != Some(&image.capture) {
+                    driver.fail("Visual zoom changed Live capture geometry");
+                    return Task::none();
+                }
+                if frame.content_sequence < before.surface.frame.unwrap().content_sequence + 3 {
+                    return Task::none();
+                }
+                let ratio = if stage == ZoomPersist { 2.0 } else { 1.0 };
+                let expected = Rectangle {
+                    x: before.image.x - before.image.width * 0.4 * (ratio - 1.0),
+                    y: before.image.y - before.image.height * 0.4 * (ratio - 1.0),
+                    width: before.image.width * ratio,
+                    height: before.image.height * ratio,
+                };
+                if [
+                    receipt.image.x - expected.x,
+                    receipt.image.y - expected.y,
+                    receipt.image.width - expected.width,
+                    receipt.image.height - expected.height,
+                ]
+                .into_iter()
+                .any(|v| v.abs() > 0.75)
+                {
+                    return Task::none();
+                }
+                super::reporting::emit(|sink| {
+                    sink.record(
+                        "integration.live.zoom",
+                        workspace,
+                        if stage == ZoomPersist {
+                            "retained"
+                        } else {
+                            "fitted"
+                        },
+                        [
+                            frame.content_sequence,
+                            before.surface.frame.unwrap().content_sequence,
+                            0,
+                            0,
+                        ],
+                    )
+                });
+                if stage == ZoomPersist {
+                    driver.phase = phase(ZoomFit);
+                    return Task::none();
+                }
+                (
+                    format!("live.assist.{}.delete", self.layer_id),
+                    CleanupApply,
+                )
+            }
+            ZoomFit => {
+                let Some(receipt) = probe::current_receipt(workspace) else {
+                    return Task::none();
+                };
+                self.zoom_receipt.as_mut().unwrap().surface.frame = receipt.surface.frame;
+                #[cfg(target_arch = "wasm32")]
+                if crate::integration_control::wheel_js(
+                    receipt.bounds.center_x().into(),
+                    receipt.bounds.center_y().into(),
+                    10000.0,
+                    false,
+                    true,
+                ) != 1
+                {
+                    driver.fail("Cannot fit the running Live workspace");
+                    return Task::none();
+                }
+                driver.phase = phase(ZoomFitted);
+                return Task::none();
+            }
             CleanupApply if ready => ("live.assist.apply".into(), OriginalSamples),
             OriginalSamples if live.policy.layers.is_empty() && ready => {
                 ("live.panel.Samples".into(), OriginalWidth)
@@ -1245,26 +1416,58 @@ impl State {
             }
         };
 
+        self.following_input = None;
+        self.following_bounds = None;
         if self.gesture.is_some() && active == FeatureId::Live {
-            // Location runs asynchronously, after this update's transient GPU
-            // read may have retired. Stage the committed held product; located
-            // still requires its exact physical draw receipt before dispatch.
-            self.expected = s
-                .heldframe
-                .as_ref()
-                .filter(|frame| *frame == &s.frame)
-                .cloned();
-            if self.expected.is_none() {
-                return Task::none();
+            // Revealing controls may scroll the image offscreen. Live input
+            // selects an exact draw after revealing the workspace again; held
+            // input must still select the originally committed held product.
+            if s.hold == LiveHoldPhase::Following {
+                let Some(draw) = model.live_controls() else {
+                    super::reporting::emit(|sink| {
+                        sink.record(
+                            "integration.live.input_unavailable",
+                            workspace,
+                            "retained controls",
+                            [0, 0, 0, 0],
+                        )
+                    });
+                    return Task::none();
+                };
+                let Some(image) = draw.native() else {
+                    super::reporting::emit(|sink| {
+                        sink.record(
+                            "integration.live.input_unavailable",
+                            workspace,
+                            "native input",
+                            [0, 0, 0, 0],
+                        )
+                    });
+                    return Task::none();
+                };
+                self.following_input = Some((image.capture.spatial_binding(), s.view.clone()));
+                super::reporting::emit(|sink| {
+                    sink.record(
+                        "integration.live.input_reveal",
+                        workspace,
+                        "following",
+                        [image.frame.revision, s.view.revision, 0, 0],
+                    )
+                });
+            } else {
+                self.expected = s
+                    .heldframe
+                    .as_ref()
+                    .filter(|frame| *frame == &s.frame)
+                    .cloned();
+                if self.expected.is_none() {
+                    return Task::none();
+                }
             }
         }
         self.input(widgets, driver, id, after)
     }
 
-    fn decision_id(&self) -> String {
-        let d = self.candidate.as_ref().unwrap();
-        format!("{}.proposal.{}.{}", self.class_id, d.region, d.candidate)
-    }
     fn signed(&self, d: &LiveDecision, positive: bool) -> bool {
         let raw = self.candidate.as_ref().unwrap().raw;
         if d.raw != raw
@@ -1293,6 +1496,21 @@ impl State {
         id: &str,
         bounds: Rectangle,
     ) {
+        if self.following_input.is_some() && bounds.width > 0.0 && bounds.height > 0.0 {
+            self.following_bounds = Some(bounds);
+        }
+        if self.following_input.is_some() {
+            super::reporting::emit(|sink| {
+                sink.record(
+                "integration.live.input_draw", id,
+                &format!("stage={stage:?}; bounds={bounds:?}; receipt={:?}; drawn={:?}; metadata={:?}; expected={:?}",
+                    probe::current_receipt(id).map(|r| (r.bounds, r.surface.frame)),
+                    surface::drawn_detail().map(|(s, _)| (s.frame, s.frame.map(surface::has_live_read))),
+                    surface::drawn_live().map(|(_, p, i)| (p.revision, i.analyzed, i.view.clone(), i.capture.clone())), self.following_input),
+                [0, 0, 0, 0],
+            )
+            });
+        }
         if bounds.width <= 0.0 || bounds.height <= 0.0 {
             return;
         }
@@ -1306,6 +1524,7 @@ impl State {
             // Its previous receipt still names the same pixels but addresses
             // their old screen position. Wait for the newly located layout.
             if receipt.bounds != surface::physical_bounds(bounds, receipt.scale) {
+                self.following_bounds = None;
                 super::reporting::emit(|sink| {
                     sink.record(
                         "integration.live.layout_wait",
@@ -1332,6 +1551,19 @@ impl State {
         let receipt = probe::current_receipt(id);
         let points = if let Some(ends) = self.gesture {
             let Some(r) = &receipt else { return };
+            if let Some((binding, view)) = &self.following_input {
+                let Some((_, product, image)) = surface::drawn_live() else {
+                    return;
+                };
+                if !image.analyzed
+                    || image.frame != product
+                    || image.capture.spatial_binding() != *binding
+                    || image.view != *view
+                {
+                    return;
+                }
+                self.expected = Some(product);
+            }
             if !self
                 .expected
                 .as_ref()

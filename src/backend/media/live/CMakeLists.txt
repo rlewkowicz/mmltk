@@ -122,7 +122,7 @@ function(mmltk_add_backend_media_live_tests)
         "LINKER:--wrap=cudaEventSynchronize" "LINKER:--wrap=cudaEventDestroy"
         "LINKER:--wrap=cudaStreamDestroy" "LINKER:--wrap=cudaFree"
         "LINKER:--wrap=cudaGraphicsGLRegisterImage" "LINKER:--wrap=cudaGraphicsUnregisterResource"
-        "LINKER:--wrap=eglMakeCurrent" "LINKER:--wrap=eglGetProcAddress"
+        "LINKER:--wrap=eglMakeCurrent" "LINKER:--wrap=eglGetProcAddress" "LINKER:--wrap=eglGetError"
         "LINKER:--wrap=glCheckFramebufferStatus" "LINKER:--wrap=cudaLaunchHostFunc" "LINKER:--wrap=cudaStreamSynchronize"
         "LINKER:--wrap=cudaStreamWaitEvent" "LINKER:--wrap=cudaMemcpy2DAsync" "LINKER:--wrap=cudaLaunchKernel"
         "LINKER:--wrap=lstat" "LINKER:--wrap=cudaMemcpyAsync" "LINKER:--wrap=cuMemHostRegister_v2" "LINKER:--wrap=cudaMallocPitch" "LINKER:--wrap=cuMemSetAccess")

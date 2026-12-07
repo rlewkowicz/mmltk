@@ -69,7 +69,10 @@ void* allocate_pitched(LiveCudaCommandScope& scope, LiveRetainedCudaStorage::Han
 }
 }  // namespace
 LiveVideoIngress::CameraTransfers::CameraTransfers(capture::CaptureSession& source, LivePhysicalCudaContext context, std::uint32_t ingress_depth, VisualExtent receiver, std::function<void()> wake)
-    : format(source.snapshot_format()), camera(source), cuda(std::move(context)), depth(camera_credit_count(format, ingress_depth)),
+    : format(source.snapshot_format()),
+      camera(source),
+      cuda(std::move(context)),
+      depth(camera_credit_count(format, ingress_depth)),
       staging_depth(format.pixel_format == V4L2_PIX_FMT_NV12 || format.width > receiver.width || format.height > receiver.height ? std::min(depth, maximum_camera_staging) : 0),
       credits(std::make_shared_for_overwrite<Credit[]>(depth)) {
  if (!depth || !format.width || !format.height) throw std::invalid_argument("Live camera transfer requires an admitted host layout");
@@ -89,8 +92,8 @@ LiveVideoIngress::CameraTransfers::CameraTransfers(capture::CaptureSession& sour
  common::logging::observe("live", spdlog::level::debug, [&](auto& log) {
   std::size_t transfer_bytes = 0;
   for (const auto& credit : std::span(credits.get(), staging_depth)) transfer_bytes += credit.pitch * rows;
-  log.debug(R"({{"event":"live.camera.storage","device":{},"host_slots":{},"size_image":{},"registered_bytes":{},"transfer_depth":{},"staging_depth":{},"transfer_bytes":{}}})",
-   cuda.device(), format.host_slots, format.size_image, std::uint64_t{format.host_slots} * format.registered_bytes_per_slot, depth, staging_depth, transfer_bytes);
+  log.debug(R"({{"event":"live.camera.storage","device":{},"host_slots":{},"size_image":{},"registered_bytes":{},"transfer_depth":{},"staging_depth":{},"transfer_bytes":{}}})", cuda.device(),
+   format.host_slots, format.size_image, std::uint64_t{format.host_slots} * format.registered_bytes_per_slot, depth, staging_depth, transfer_bytes);
  });
 }
 LiveVideoIngress::CameraTransfers::~CameraTransfers() {
@@ -156,9 +159,7 @@ LiveVideoIngress::LiveVideoIngress(
  }
 }
 LiveVideoIngress::~LiveVideoIngress() { release_resources(); }
-void LiveVideoIngress::ScrubProduct(DeviceSlot& slot) noexcept {
- slot.metadata = {};
-}
+void LiveVideoIngress::ScrubProduct(DeviceSlot& slot) noexcept { slot.metadata = {}; }
 void LiveVideoIngress::publish_slot(DeviceSlot& slot, const SlotState published) noexcept {
  publish_latest_live_owner_slot(latest_, slot.index, slot.state, published, [&slot] noexcept { ScrubProduct(slot); });
 }
@@ -217,8 +218,8 @@ bool LiveVideoIngress::ingest_camera(LiveOutputGeometry output) {
  }
  if (!region.fits_within(source_extent) || !output.extent.valid() || output.extent.width > capacity_.width || output.extent.height > capacity_.height ||
      output.capture.source_extent != source_extent || output.capture.identity.session != lease.identity().session ||
-     (reduced && (!output.capture.preview || region != VisualRegion{0, 0, format.width, format.height} || !available->upload ||
-                  output.extent.width > region.width || output.extent.height > region.height))) {
+     (reduced &&
+      (!output.capture.preview || region != VisualRegion{0, 0, format.width, format.height} || !available->upload || output.extent.width > region.width || output.extent.height > region.height))) {
   publish_failure(camera.return_after_h2d(std::move(lease)));
   publish_slot(*slot, SlotState::Free);
   publish_failure({capture::StatusCode::kUnsupported, "Live camera geometry exceeds its admitted source or receiver"});
@@ -239,7 +240,6 @@ bool LiveVideoIngress::ingest_camera(LiveOutputGeometry output) {
  slot->metadata = DeviceFrameMetadata::Captured(credit.host);
  slot->metadata.region = {0, 0, output.extent.width, output.extent.height};
  slot->metadata.capture = output.capture;
-
  credit.staged_upload = staged ? credit.upload->handles().stream : nullptr;
  const auto upload = staged ? credit.staged_upload : slot->stream;
  auto* bgr = reinterpret_cast<std::uint8_t*>(slot->pixels);
@@ -308,8 +308,8 @@ bool LiveVideoIngress::ingest_camera(LiveOutputGeometry output) {
  }
  return true;
 }
-bool LiveVideoIngress::ingest_screen(capture::ScreenFrameLease lease, ScreenFrameTransfer& transfer, LiveOutputGeometry output, LiveFrameId frame) {
- if (!running() || !lease || screen_slot_) return false;
+bool LiveVideoIngress::ingest_screen(capture::ScreenFrameLease lease, ScreenFrameTransfer& transfer, LiveOutputGeometry output, LiveFrameId frame, std::stop_token stop) {
+ if (!running() || !lease || screen_slot_ || stop.stop_requested()) return false;
  auto* slot = reserve();
  if (!slot) return false;
  const auto& source = lease.frame();
@@ -330,11 +330,11 @@ bool LiveVideoIngress::ingest_screen(capture::ScreenFrameLease lease, ScreenFram
  }
  slot->screen_accepted_ns = common::logging::enabled(spdlog::level::trace) ? system::steady_clock_now_ns() : 0;
  const auto sequence = source.sequence;
- auto status = transfer.submit(std::move(lease), output.capture.sampled, {slot->target, extent.width, extent.height});
+ auto status = transfer.submit(std::move(lease), output.capture.sampled, {slot->target, extent.width, extent.height}, stop);
  if (!status.ok()) {
   observe_screen_transfer(frame, "submit", status);
   publish_slot(*slot, SlotState::Free);
-  if (status.code != capture::StatusCode::kUnsupported) publish_failure(std::move(status));
+  if (status.code != capture::StatusCode::kUnsupported && !(status.code == capture::StatusCode::kPermissionCancelled && stop.stop_requested())) publish_failure(std::move(status));
   return true;
  }
  if (scope.Record(cudaEventRecord(slot->ready, slot->stream)) != cudaSuccess || scope.Record(cudaLaunchHostFunc(slot->stream, CompleteSlot, slot)) != cudaSuccess) {

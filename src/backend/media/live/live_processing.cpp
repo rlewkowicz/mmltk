@@ -24,7 +24,8 @@ std::uint32_t ingress_capacity(const LiveDataPlaneConfig& config, bool preview) 
  return static_cast<std::uint32_t>(total);
 }
 }  // namespace
-LiveMediaDataPlane::Impl::Processing::Processing(Impl& run, LivePhysicalCudaContext context, LiveVideoIngress::CameraTransfers* camera, ScreenFrameTransfer* screen_transfer, VisualExtent size, bool editing)
+LiveMediaDataPlane::Impl::Processing::Processing(
+ Impl& run, LivePhysicalCudaContext context, LiveVideoIngress::CameraTransfers* camera, ScreenFrameTransfer* screen_transfer, VisualExtent size, bool editing)
     : preview(editing),
       acquired(run.config_.composite_slots),
       owner(run),
@@ -122,7 +123,8 @@ capture::CaptureSessionStartResult LiveMediaDataPlane::Impl::PhysicalResources::
     std::ranges::find(formats, capture::ScreenDmaFormat{DRM_FORMAT_XRGB8888, DRM_FORMAT_MOD_LINEAR}) != formats.end(), formats.size());
   });
   screen = std::make_unique<capture::ScreenCaptureSession>(
-   capture::ScreenCaptureOptions{.rate_cap = config.capture.rate_cap, .dma_formats = transfer->dma_formats(), .changed = [this] { owner.wake(); }, .bus_address = config.screen_bus_address});
+   capture::ScreenCaptureOptions{.rate_cap = config.capture.rate_cap, .dma_formats = transfer->dma_formats(), .changed = [this] { owner.wake(); }, .bus_address = config.screen_bus_address},
+   owner.source_stop_.get_token());
   identity = screen->identity();
   return {capture::CaptureSessionStartPhase::Running, {}, identity};
  }
@@ -181,8 +183,7 @@ capture::Status LiveMediaDataPlane::Impl::PhysicalResources::activate(LiveOutput
    current->ingress.complete_camera(true);
    if (auto newest = current->ingress.take_latest()) current->offer(std::move(newest));
    std::lock_guard lock(current->signal->mutex);
-   if (current->latest && current->latest->capture.identity == output.capture.identity)
-    retained = crop_device_frame(current->latest, output.capture.sampled);
+   if (current->latest && current->latest->capture.identity == output.capture.identity) retained = crop_device_frame(current->latest, output.capture.sampled);
   } catch (const std::bad_alloc&) {
    if (!permit_capacity_refusal) throw;
    return {capture::StatusCode::kCapacityRefused, "Insufficient memory for the requested Live crop view"};
@@ -235,6 +236,9 @@ void LiveMediaDataPlane::Impl::PhysicalResources::close_transfer() noexcept {
  }
 }
 void LiveMediaDataPlane::Impl::PhysicalResources::close_admission() noexcept {
+ // PipeWire retains outstanding read leases while it closes. Cancel permission
+ // and new source admission before waiting for downstream GPU work or readers.
+ if (screen) screen->request_stop();
  if (current) current->ingress.settle_camera_hosts();
  owner.close_sample_admission();
  {
@@ -259,7 +263,6 @@ void LiveMediaDataPlane::Impl::PhysicalResources::close_admission() noexcept {
   owner.wake_condition_.wait(lock, [this] { return owner.output_callbacks_.idle(); });
  }
  close_transfer();
- if (screen) screen->request_stop();
 }
 void LiveMediaDataPlane::Impl::Processing::settle() noexcept {
  ingress.settle_camera_hosts();
@@ -377,8 +380,7 @@ void LiveMediaDataPlane::Impl::PhysicalResources::capture_step() {
   geometry_changed = lease && next.observe(lease.frame().geometry);
  } else {
   if (!camera->running()) return;
-  if (!camera_transfers)
-   camera_transfers = std::make_unique<LiveVideoIngress::CameraTransfers>(*camera, cuda, owner.config_.ingress_slots, owner.config_.output_capacity, [this] { owner.wake(); });
+  if (!camera_transfers) camera_transfers = std::make_unique<LiveVideoIngress::CameraTransfers>(*camera, cuda, owner.config_.ingress_slots, owner.config_.output_capacity, [this] { owner.wake(); });
   const auto& format = camera_transfers->format;
   geometry_changed = next.observe(identity, {format.width, format.height});
  }
@@ -444,7 +446,7 @@ void LiveMediaDataPlane::Impl::PhysicalResources::capture_step() {
    area.height);
  });
  const auto sequence = lease.frame().sequence;
- if (current->ingress.ingest_screen(std::move(lease), *transfer, region.output(), {identity.session, frame})) {
+ if (current->ingress.ingest_screen(std::move(lease), *transfer, region.output(), {identity.session, frame}, owner.source_stop_.get_token())) {
   next_frame = frame;
   last_input = sequence;
   if (sequence > last_sampled_screen) {

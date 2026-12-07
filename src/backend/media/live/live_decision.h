@@ -25,7 +25,7 @@ struct LivePolicyRead final {
   return settings_version == other.settings_version && edit_revision == other.edit_revision && inherited_confidence == other.inherited_confidence;
  }
 };
-enum class LiveAssistView : std::uint8_t { Off, Combined, Layer, Selection };
+enum class LiveAssistView : std::uint8_t { Off, Combined, Layer, Selection, Edges };
 struct LiveAssistPreview final {
  LiveAssistView view = LiveAssistView::Off;
  std::optional<LiveClassKey> target{};

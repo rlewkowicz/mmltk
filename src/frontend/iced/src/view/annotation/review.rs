@@ -370,11 +370,16 @@ impl Editor {
         let op = match self.tool {
             ClickTool::Navigate => return None,
             ClickTool::Pick => AnnotationAssistOperation::Pick,
-            ClickTool::Seed(_) => AnnotationAssistOperation::Seed,
+            ClickTool::Seed(_) | ClickTool::Brush(_) => AnnotationAssistOperation::Seed,
         };
         let mut r = request(s, &s.assist, op);
-        if let ClickTool::Seed(mode) = self.tool {
+        if let ClickTool::Seed(mode) | ClickTool::Brush(mode) = self.tool {
             r.click.operation = mode;
+            r.click.shape = if matches!(self.tool, ClickTool::Brush(_)) {
+                AssistSeedShape::Brush
+            } else {
+                AssistSeedShape::Connected
+            };
         }
         r.click.x = g.sample.content_x as u32;
         r.click.y = g.sample.content_y as u32;
@@ -677,6 +682,7 @@ mod tests {
             operation: AssistSeedOperation::Subtract,
             x: 2,
             y: 4,
+            shape: AssistSeedShape::Connected,
         });
         let mut editor = Editor::default();
         editor.enqueue(&s, request(&s, &s.assist, AnnotationAssistOperation::Pick));
@@ -752,6 +758,7 @@ mod tests {
                 operation: AssistSeedOperation::Add,
                 x,
                 y: 3,
+                shape: AssistSeedShape::Connected,
             })
             .collect();
         let mut editor = Editor::default();
@@ -781,6 +788,7 @@ mod tests {
             operation: AssistSeedOperation::Add,
             x: 1,
             y: 2,
+            shape: AssistSeedShape::Connected,
         });
         let mut editor = Editor::default();
         editor.edit(&s, image_assist::Message::Undo);

@@ -276,6 +276,7 @@ fn first_native_gallery_draw_reports_placeholders_and_retains_pixels_in_enabled_
         let mut first_pixels = None;
         for requested in [received, received, surface::Surface::empty(), received] {
             let program = surface::Program::<()> {
+                live_capture: None,
                 show_fps: false,
                 input: None,
                 local: None,

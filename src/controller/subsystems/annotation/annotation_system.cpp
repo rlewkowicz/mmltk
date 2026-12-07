@@ -541,7 +541,9 @@ private:
      const auto layers = std::span{&layer, 1};
      if (request.operation == Op::Seed) {
       raster::AssistSeedQuery query{0, click.x, click.y};
-      if (!workspace.Evaluate(frame, layers, {}, {}, {}, {.seed = &query}, {}, stop) || !query.eligible) throw std::invalid_argument("Seed is outside eligible connected support");
+      const bool brush = click.shape == backend::imaging::AssistSeedShape::Brush;
+      if (brush ? !draft.recipe.connected || click.x >= size.width || click.y >= size.height : !workspace.Evaluate(frame, layers, {}, {}, {}, {.seed = &query}, {}, stop) || !query.eligible)
+       throw std::invalid_argument("Selection click is outside eligible support");
       draft.recipe.seeds.push_back(click);
      }
      if (request.operation == Op::Apply) {

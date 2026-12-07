@@ -175,6 +175,7 @@ impl Surface {
 
 #[derive(Clone)]
 pub(crate) struct Program<Message> {
+    pub live_capture: Option<crate::generated::LiveFrameGeometry>,
     pub show_fps: bool,
     pub input: Option<crate::workspace_input::Binding>,
     pub surface: Surface,
@@ -201,7 +202,9 @@ impl<Message> shader::Program<Message> for Program<Message> {
                 .filter(|_| self.show_fps)
                 .map(crate::workspace_fps::Meter::observer),
             surface: self.surface,
-            transform: state.viewport.transform_for(self.surface),
+            transform: state
+                .viewport
+                .live_transform(self.surface, self.live_capture.as_ref()),
             placement: self.placement,
             control_id: self.control_id,
         }
@@ -215,6 +218,9 @@ impl<Message> shader::Program<Message> for Program<Message> {
         cursor: mouse::Cursor,
     ) -> Option<shader::Action<Message>> {
         crate::workspace_fps::Meter::update(&mut state.fps, self.show_fps, event);
+        state
+            .viewport
+            .bind_live(self.surface, self.live_capture.as_ref());
         if self.placement == Placement::Fitted {
             // A widget tree can survive the change from viewer to picker.
             // Dropping an outstanding native press sends its terminal Cancel.
@@ -327,6 +333,7 @@ mod redraw_tests {
         );
         binding.set_connection(Some(connection.clone()));
         let mut program = Program::<()> {
+            live_capture: None,
             show_fps: true,
             input: Some(binding.clone()),
             surface: surface_for_content_session(1),

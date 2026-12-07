@@ -119,6 +119,7 @@ TEST_CASE("Stopping during every portal stage releases a partial session and set
  CHECK_FALSE(monitor.source.acquire());
  stop.request_stop();
  REQUIRE(monitor.terminal().code == StatusCode::kPermissionCancelled);
+ CHECK(monitor.source.operation_status().ok());
  REQUIRE(fixture.wait_for_close());
  if (step != PortalStep::Remote) REQUIRE(fixture.observations().request_closes == 1);
  fixture.resume();
@@ -173,8 +174,11 @@ TEST_CASE("Portal closed before the first stream preserves the distinct terminal
  ScreenCaptureFixture fixture({.delay = PortalStep::Start});
  ObservedScreen monitor(fixture);
  REQUIRE(fixture.wait_for(PortalStep::Start));
+ const auto locally_stopped = GENERATE(false, true);
+ if (locally_stopped) monitor.source.request_stop();
  fixture.close_portal_session();
- REQUIRE(monitor.terminal().code == StatusCode::kPortalClosed);
+ REQUIRE(monitor.terminal().code == (locally_stopped ? StatusCode::kPermissionCancelled : StatusCode::kPortalClosed));
+ CHECK(monitor.source.operation_status().ok() == locally_stopped);
 }
 TEST_CASE("An authorized source offering only incompatible formats settles without releasing the monitor node") {
  ScreenCaptureFixture fixture({.pattern = {.offers = FixtureFormats::Incompatible}});

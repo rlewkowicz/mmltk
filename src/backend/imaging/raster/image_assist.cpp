@@ -114,6 +114,7 @@ struct Criteria {
  AssistEdgeSelection edge;
  AssistConnectivity connectivity;
  VisualRegion domain;
+ bool outside_domain;
  bool operator==(const Criteria&) const = default;
 };
 struct Components {
@@ -145,7 +146,7 @@ struct Layout {
 };
 struct Work : Layout {
  Slot luma, smooth, edge, horiz, vert, npp_scratch, selected, morph, closing, mask, sum, single, selection, rgba, partials, evidence;
- Slot compact, edge_labels, edge_strong;
+ Slot compact, edge_labels, edge_strong, inclusive, feather;
 };
 struct Buffer {
  void* data{};
@@ -164,7 +165,7 @@ struct Buffer {
 struct Needs {
  bool combined{}, single{}, canny{}, edges{};
  unsigned smooth{}, radius{};
- bool close{}, query_only{};
+ bool close{}, query_only{}, inclusive{}, feather{};
  std::size_t folds{};
 };
 bool uses_membership(const AssistLayer& layer, bool combined, bool preview) { return layer.recipe && layer.recipe->has_criteria() && ((combined && layer.signed_weight != 0) || preview); }
@@ -319,7 +320,9 @@ struct ImageAssistWorkspace::Impl : std::enable_shared_from_this<Impl> {
   w.vert = w.take<short>(needs.edges ? n : 0);
   w.edge_labels = w.take<unsigned>(needs.canny ? n : 0);
   w.edge_strong = w.take<unsigned>(needs.canny ? n + 1 : 0);
-  w.selected = w.take<float>((needs.folds || needs.radius) ? n : 0);
+  w.selected = w.take<float>((needs.folds || needs.radius || needs.feather) ? n : 0);
+  w.inclusive = w.take<float>(needs.inclusive ? n : 0);
+  w.feather = w.take<float>(needs.feather ? n : 0);
   w.morph = w.take<float>(needs.radius ? n : 0);
   w.closing = w.take<float>(needs.close ? n : 0);
   const auto side = 2 * needs.radius + 1;
@@ -380,12 +383,12 @@ struct ImageAssistWorkspace::Impl : std::enable_shared_from_this<Impl> {
  }
  const std::uint8_t* connected_selection(
   const ImageAssistRecipe& recipe, VisualRegion domain, device::Layer& layer, std::size_t index, std::size_t marker_stride, Work& w, bool& luma_ready, float* selected) {
-  std::array<int, kAssistSeedCapacity> positions{};
+  std::array<device::Seed, kAssistSeedCapacity> positions{};
   for (std::size_t i = 0; i < recipe.seeds.size(); ++i) {
    const auto seed = recipe.seeds[i];
    require(seed.x < unsigned(image.width) && seed.y < unsigned(image.height), "image assist seed is outside the bound crop");
    const auto position = int(seed.y * image.width + seed.x + 1);
-   positions[i] = seed.operation == AssistSeedOperation::Add ? position : -position;
+   positions[i] = {seed.operation == AssistSeedOperation::Add ? position : -position, seed.shape == AssistSeedShape::Brush};
   }
   const auto offset = index * marker_stride;
   auto* base = static_cast<std::uint8_t*>(markers.data) + offset;
@@ -394,10 +397,10 @@ struct ImageAssistWorkspace::Impl : std::enable_shared_from_this<Impl> {
   // that same cached plane, or one byte per pixel in the short final slot.
   // Its address depends only on the retained allocation and bound geometry.
   auto* eligible = markers.capacity - offset >= marker_stride ? reinterpret_cast<std::uint8_t*>(labels + pixels()) : base;
-  const Criteria key{recipe.color, recipe.edge, recipe.connectivity, domain};
+  const Criteria key{recipe.color, recipe.edge, recipe.connectivity, domain, layer.outside_domain};
   auto& cached = components[index];
+  if (cached.criteria != key || selected) layer.edges = edge_field(recipe.edge, w, luma_ready);
   if (cached.criteria != key) {
-   layer.edges = edge_field(recipe.edge, w, luma_ready);
    ensure_cuda_ok(device::eligibility(layer, eligible, native()), "image assist connected eligibility");
    cached = {key, false};
   }
@@ -408,15 +411,24 @@ struct ImageAssistWorkspace::Impl : std::enable_shared_from_this<Impl> {
      "union-find component labels");
     cached.labeled = true;
    }
-   ensure_cuda_ok(device::fold(pixels(), eligible, labels, {positions.data(), unsigned(recipe.seeds.size())}, selected, native()), "image assist ordered component selection");
+   ensure_cuda_ok(
+    device::fold(layer, eligible, labels,
+     {positions.data(), unsigned(recipe.seeds.size()), float(recipe.brush_radius), recipe.brush_hardness, recipe.spread, recipe.color.enabled || recipe.edge.algorithm != AssistEdgeAlgorithm::Bypass},
+     selected, native()),
+    "image assist ordered component selection");
   }
   return eligible;
  }
  const float* membership(const ImageAssistRecipe& recipe, VisualRegion domain, device::Layer& layer, Work& w, bool& luma_ready, float* selected) {
   if (!recipe.connected) {
    layer.edges = edge_field(recipe.edge, w, luma_ready);
-   if (recipe.morphology == AssistMorphology::None) return nullptr;
+   if (recipe.morphology == AssistMorphology::None && !recipe.feather) return nullptr;
    ensure_cuda_ok(device::accumulate(layer, nullptr, false, 1, nullptr, selected, nullptr, native()), "image assist morphology input");
+  }
+  if (recipe.connected && recipe.include_edges && layer.edges) {
+   auto* inclusive = w.inclusive.at<float>(scratch.data);
+   ensure_cuda_ok(device::include_edges(layer, selected, inclusive, native()), "include connected edge boundary");
+   selected = inclusive;
   }
   if (recipe.morphology == AssistMorphology::None) return selected;
   const int radius = recipe.radius, side = 2 * radius + 1;
@@ -424,12 +436,14 @@ struct ImageAssistWorkspace::Impl : std::enable_shared_from_this<Impl> {
   ensure_cuda_ok(cudaMemsetAsync(mask, 1, side * side, native()), "initialize square image assist morphology mask");
   // Restrict both passes to the same domain. Replicated domain borders prevent
   // closing from bridging out of and back into a scoped layer.
+  if (layer.outside_domain) domain = {0, 0, unsigned(image.width), unsigned(image.height)};
   const auto size = NppiSize{int(domain.width), int(domain.height)};
   const int stride = image.width * sizeof(float);
   const auto offset = std::size_t(domain.y) * image.width + domain.x;
   const auto apply = [&](bool dilate, const float* input, float* output) {
    const auto filter = dilate ? nppiDilateBorder_32f_C1R_Ctx : nppiErodeBorder_32f_C1R_Ctx;
    npp(filter(input + offset, stride, size, {}, output + offset, stride, size, mask, {side, side}, {radius, radius}, NPP_BORDER_REPLICATE, npp_context), "selection morphology");
+   if (layer.outside_domain) ensure_cuda_ok(device::accumulate(layer, output, false, 1, nullptr, output, nullptr, native()), "clip exterior morphology to its domain");
   };
   auto* morph = w.morph.at<float>(scratch.data);
   apply(recipe.morphology != AssistMorphology::Shrink, selected, morph);
@@ -440,7 +454,8 @@ struct ImageAssistWorkspace::Impl : std::enable_shared_from_this<Impl> {
  }
  Needs inspect(std::span<const AssistLayer> layers, AssistPreview preview, bool combined, const AssistSeedQuery* seed) const {
   Needs needs{};
-  require(std::isfinite(preview.opacity) && preview.opacity >= 0 && preview.opacity <= 1 && (!preview.selection || preview.layer) && (!preview.layer || *preview.layer < layers.size()),
+  require(std::isfinite(preview.opacity) && preview.opacity >= 0 && preview.opacity <= 1 && (!preview.edges || preview.selection) && (!preview.selection || preview.layer) &&
+           (!preview.layer || *preview.layer < layers.size()),
    "invalid image assist preview");
   for (std::size_t i = 0; i < layers.size(); ++i) {
    const auto& layer = layers[i];
@@ -455,6 +470,8 @@ struct ImageAssistWorkspace::Impl : std::enable_shared_from_this<Impl> {
     needs.folds += field;
     needs.query_only |= !field;
    }
+   needs.feather |= field && r.feather != 0;
+   needs.inclusive |= field && r.connected && r.include_edges && r.edge.algorithm != AssistEdgeAlgorithm::Bypass;
    needs.canny |= r.edge.algorithm == AssistEdgeAlgorithm::Canny;
    const bool edge = r.edge.algorithm != AssistEdgeAlgorithm::Bypass;
    needs.edges |= edge;
@@ -482,7 +499,7 @@ struct ImageAssistWorkspace::Impl : std::enable_shared_from_this<Impl> {
   if (seed) {
    require(seed->layer < layers.size() && seed->x < extent.width && seed->y < extent.height, "image assist seed query refers to an invalid layer or crop pixel");
    const auto* recipe = layers[seed->layer].recipe;
-   if (!recipe || !recipe->connected || !recipe->has_criteria()) seed = nullptr;
+   if (!recipe || !recipe->connected || (!recipe->color.enabled && recipe->edge.algorithm == AssistEdgeAlgorithm::Bypass)) seed = nullptr;
   }
   const auto needs = inspect(layers, preview, !instances.empty() || (preview.heatmap && !preview.layer), seed);
   const auto count = needs.combined ? instances.size() : 0;
@@ -526,7 +543,10 @@ struct ImageAssistWorkspace::Impl : std::enable_shared_from_this<Impl> {
    const auto& recipe = *input.recipe;
    const auto& c = recipe.color;
    const auto domain = input.domain.value_or(VisualRegion{0, 0, extent.width, extent.height});
-   device::Layer layer{image, rect(domain), {hsv(c.swatch), hsv(c.core_minus), hsv(c.core_plus), hsv(c.outer_minus), hsv(c.outer_plus)}, c.enabled, nullptr, recipe.connected};
+   device::Layer layer{
+    image, rect(domain), {hsv(c.swatch), hsv(c.core_minus), hsv(c.core_plus), hsv(c.outer_minus), hsv(c.outer_plus)}, c.enabled, nullptr, recipe.connected,
+    input.domain.has_value() && input.outside_domain
+   };
    auto* selected = w.selected.at<float>(scratch.data);
    if (recipe.connected) {
     const auto slot = field ? fold_index++ : needs.folds;
@@ -535,8 +555,23 @@ struct ImageAssistWorkspace::Impl : std::enable_shared_from_this<Impl> {
     if (!field) continue;
    }
    const auto* membership_field = membership(recipe, domain, layer, w, luma_ready, selected);
+   if (recipe.feather) {
+    auto* softened = w.feather.at<float>(scratch.data);
+    const int radius = recipe.feather, side = 2 * radius + 1, pitch = image.width * sizeof(float);
+    const auto size = NppiSize{image.width, image.height};
+    ensure_cuda_ok(device::accumulate(layer, membership_field, false, 1, nullptr, selected, nullptr, native()), "clip selection before feathering");
+    npp(nppiFilterBoxBorder_32f_C1R_Ctx(selected, pitch, size, {}, softened, pitch, size, {side, side}, {radius, radius}, NPP_BORDER_REPLICATE, npp_context), "feather image assist selection");
+    membership_field = softened;
+   }
    ensure_cuda_ok(
-    device::accumulate(layer, membership_field, input.inverted, input.signed_weight, sum, show ? single : nullptr, show ? selection : nullptr, native()), "accumulate signed image assist membership");
+    device::accumulate(layer, membership_field, input.inverted, input.signed_weight, sum, show ? single : nullptr, show && !preview.edges ? selection : nullptr, native(), preview.monochrome),
+    "accumulate signed image assist membership");
+   if (show && preview.edges && recipe.edge.algorithm != AssistEdgeAlgorithm::Bypass) {
+    layer.edges = edge_field(recipe.edge, w, luma_ready);
+    layer.use_color = false;
+    layer.connected = false;
+    ensure_cuda_ok(device::accumulate(layer, nullptr, false, 1, nullptr, nullptr, selection, native()), "preview image assist edges");
+   }
   }
   auto* evidence = w.evidence.at<float>(scratch.data);
   for (std::size_t start = 0; start < count; start += device::candidate_batch) {
@@ -551,7 +586,7 @@ struct ImageAssistWorkspace::Impl : std::enable_shared_from_this<Impl> {
    ensure_cuda_ok(device::evidence(image, sum, batch, length, w.partials.at<device::Partial>(scratch.data), evidence + start, native()), "reduce signed image assist evidence");
   }
   auto* rgba = w.rgba.at(scratch.data);
-  if (rgba) ensure_cuda_ok(device::heatmap(pixels(), preview.layer ? single : sum, preview.opacity, rgba, native()), "render image assist heatmap");
+  if (rgba) ensure_cuda_ok(device::heatmap(pixels(), preview.layer ? single : sum, preview.opacity, preview.monochrome, rgba, native()), "render image assist heatmap");
   if (count) enqueue_read(host_evidence, evidence, w.evidence.bytes);
   CompactResult result;
   if (compact) {

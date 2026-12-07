@@ -12,6 +12,7 @@ pub fn image<'a, Message: 'a>(
 ) -> Element<'a, Message> {
     presentation_surface::labels::view(
         presentation_surface::Program {
+            live_capture: None,
             surface,
             show_fps,
             input,

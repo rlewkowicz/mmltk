@@ -443,6 +443,7 @@ fn gallery_viewport<'a>(
         || {
             let input_layer = crate::presentation_surface::labels::view(
                 crate::presentation_surface::Program {
+                    live_capture: None,
                     show_fps,
                     input: Some(input.clone()),
                     local: None,
@@ -475,6 +476,7 @@ fn gallery_viewport<'a>(
             let image = crate::presentation_surface::labels::view(
                 crate::presentation_surface::Program {
                     show_fps,
+                    live_capture: None,
                     input: Some(input.for_source(
                         crate::generated::PresentationSourceKind::Explore,
                         0,

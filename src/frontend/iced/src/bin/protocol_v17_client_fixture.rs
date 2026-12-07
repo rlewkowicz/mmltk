@@ -1505,11 +1505,13 @@ fn live_layer_fixture(hue: f32) -> Result<Vec<u8>, Box<dyn std::error::Error>> {
             operation: AssistSeedOperation::Add,
             x: 6,
             y: 14,
+            shape: AssistSeedShape::Connected,
         },
         AssistSeed {
             operation: AssistSeedOperation::Subtract,
             x: 11,
             y: 18,
+            shape: AssistSeedShape::Connected,
         },
     ];
     layer.recipe = recipe;

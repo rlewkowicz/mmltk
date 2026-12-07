@@ -354,6 +354,23 @@ TEST_CASE("connected operations respect eligible components domains polarity and
  CHECK(mask[at(20, 7)] == 255);
  CHECK_FALSE(eligible(20, 7));  // Growth covers a color miss.
  CHECK_FALSE(eligible(6, 6));   // Red, outside the connected domain.
+ // Exterior domains change both eligibility and morphology without growing storage.
+ layer.outside_domain = true;
+ recipe.seeds = {seed(6, 6)};
+ CHECK(eligible(6, 6));
+ CHECK_FALSE(eligible(19, 7));
+ mask = run();
+ CHECK(mask[at(6, 6)] == 255);
+ CHECK(mask[at(19, 7)] == 0);
+ recipe.morphology = img::AssistMorphology::Close;
+ CHECK(run()[at(19, 7)] == 0);
+ layer.inverted = true;
+ mask = run();
+ CHECK(mask[at(0, 0)] == 255);
+ CHECK(mask[at(19, 7)] == 0);
+ layer.inverted = false;
+ layer.outside_domain = false;
+ recipe.seeds = {seed(19, 7)};
  recipe.morphology = img::AssistMorphology::Shrink;
  CHECK(std::ranges::count(run(), 255) == 0);
  recipe.morphology = img::AssistMorphology::Close;
@@ -382,6 +399,36 @@ TEST_CASE("connected operations respect eligible components domains polarity and
  recipe.morphology = img::AssistMorphology::Close;
  recipe.radius = 1;
  CHECK(run()[at(7, 7)] == 255);
+ // A soft brush uses the same ordered history and fixed field as the wand.
+ recipe = {};
+ recipe.connected = true;
+ recipe.brush_radius = 4;
+ recipe.brush_hardness = .5F;
+ recipe.seeds = {{img::AssistSeedOperation::Add, 6, 6, img::AssistSeedShape::Brush}};
+ const std::array support{pixel(6, 6), pixel(9, 6), pixel(12, 6)};
+ const auto soft = f.evaluate(std::span(&layer, 1), {.layer = 0, .heatmap = true}, support);
+ CHECK(soft.evidence[0] == 1.F);
+ CHECK(soft.evidence[1] == Catch::Approx(.5F));
+ CHECK(soft.evidence[2] == 0.F);
+ recipe.seeds.push_back({img::AssistSeedOperation::Subtract, 6, 6, img::AssistSeedShape::Brush});
+ CHECK(f.evaluate(std::span(&layer, 1), selected, support).evidence[0] == 0.F);
+ recipe.seeds.pop_back();
+ recipe.feather = 2;
+ const auto feathered = f.evaluate(std::span(&layer, 1), {.layer = 0, .heatmap = true, .monochrome = true}, support);
+ CHECK(feathered.evidence[0] < 1.F);
+ CHECK(feathered.evidence[0] > 0.F);
+ CHECK(feathered.rgba[4 * at(6, 6)] == 255);
+ recipe = red_recipe();
+ recipe.connected = true;
+ recipe.spread = 0;
+ recipe.color.outer_minus.value = recipe.color.outer_plus.value = 1;
+ recipe.seeds = {seed(6, 6)};
+ f.bind(25, 17, [](unsigned x, unsigned) { return x < 10 ? red : Rgb{128, 0, 0}; });
+ const auto fuzzy = f.evaluate(std::span(&layer, 1), selected, support);
+ CHECK(fuzzy.evidence[0] == 1.F);
+ CHECK(fuzzy.evidence[2] == Catch::Approx(128.F / 255.F));
+ recipe.spread = 1;
+ CHECK(f.evaluate(std::span(&layer, 1), selected, support).evidence[2] == 1.F);
 }
 TEST_CASE("luminance derivatives expose thin Canny hysteresis and connected barriers", "[raster][assist][cuda]") {
  if (!mmltk::testsupport::checked_cuda_device_count()) SKIP("no CUDA device available");
@@ -431,6 +478,13 @@ TEST_CASE("luminance derivatives expose thin Canny hysteresis and connected barr
  recipe.connected = true;
  recipe.seeds = {{img::AssistSeedOperation::Add, transpose ? 10U : 4U, transpose ? 4U : 10U}};
  auto side = mask();
+ const auto edges = f.evaluate(layers, {.layer = 0, .selection = true, .edges = true}).mask;
+ CHECK(edges[at(3, 10)] == 0);
+ CHECK(count(edges, 10, 10, 18) > 0);
+ CHECK(mask() == side);  // Viewing barriers leaves connected selection unchanged.
+ recipe.include_edges = true;
+ CHECK(std::ranges::count(mask(), 255) > std::ranges::count(side, 255));
+ recipe.include_edges = false;
  CHECK(side[at(3, 10)] == 255);
  CHECK(side[at(25, 10)] == 0);
  (transpose ? recipe.seeds[0].y : recipe.seeds[0].x) = 14;
