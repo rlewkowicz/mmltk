@@ -403,6 +403,50 @@ and annotation IDs, and numeric source category IDs carry through. Object order
 and individual joint visibility are preserved. The Directory compiler can
 consume the result directly. [Export writer](../src/backend/imaging/explore/compiled_explore_export.cpp)
 
+## Live training segments
+
+Live collection, **Keep** and **Save reviewed training sample** produce
+compilable Directory datasets. Select the reported segment path. Each segment
+has its own `train` split and complete named class and joint catalog. The
+selected compiled bin supplies dimensions or resize mode when requested.
+[Collect and review Live samples](live-samples.md)
+
+```text
+<segment>/
+  categories.json
+  segment.json
+  policy-<revision>.json
+  train/000001.png
+  train/000001.jsonl
+  train/000001.provenance.json
+```
+
+The PNG contains clean RGB pixels from the full sampled crop. The writer applies
+one crop-to-output transform to pixels, boxes, masks and joints. A size change
+uses bilinear RGB sampling. Letterbox padding is black. Boxes clip to the
+canvas, mask runs use the target's row-major coordinates and joints outside the
+sample become unannotated. The writer preserves a present empty mask, uses its
+pixel count for area when a mask is present, and uses box area otherwise.
+Each enabled reviewed object needs a representable box or mask.
+[Geometry](../src/backend/data/sample_geometry.cpp) · [Pixel preparation](../src/backend/imaging/raster/training_sample_image.cu)
+
+`segment.json` records the source and save geometry and model provenance.
+`policy-<revision>.json` records the inherited threshold and class, region
+and assist settings used. The per-image sidecar identifies the sample origin,
+original proposals, visible coordinates and raw and adjusted decisions. It
+associates each output label line with its candidate. Reviewed samples also
+record the document epoch and revision, object identity and manual additions.
+An image with no positive objects has an empty JSONL file.
+[Live writer](../src/backend/media/live/live_sample_collector.cpp) · [Reviewed writer](../src/controller/subsystems/annotation/annotation_training_writer.cpp)
+
+Live starts a fresh segment when the source geometry, model generation,
+catalog or save destination/geometry changes. Policy revisions can coexist
+in a segment. Annotation publishes each reviewed revision in its own segment.
+Concurrent writes advance `categories.json` only through consecutive completed
+ordinals. If a later frame fails, the previously published prefix stays
+compilable. Staging and other segments are siblings outside the published
+dataset. [Directory publication](../src/backend/data/directory_writer.cpp)
+
 ## Optional perceptual downscaling
 
 Compile `--perceptual-downscale` and training augmentation

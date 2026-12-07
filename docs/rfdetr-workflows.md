@@ -136,6 +136,10 @@ the budget. Equal scores keep flattened order. Class-layout filtering removes
 unused/background entries afterward without refill. Boxes, scores, classes,
 masks and joints retain selected query identity. Box corners clip to the canvas
 and, for compiled Letterbox, the stored content rectangle.
+Live also requests the original proposal corners. It uses both coordinate
+sets to decide spatial rules and retain candidate provenance for training
+samples. Its fused Live input path uses the same normalization constants.
+[Live decisions](live-samples.md#classes-and-regions) · [Live preprocessing](gpu-execution.md#live-inference-and-retained-results)
 
 | Count | Meaning |
 | --- | --- |

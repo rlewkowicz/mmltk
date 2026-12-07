@@ -27,7 +27,7 @@ mutation remains with the owner.
 | Model export and engine preparation | Export system |
 | Prediction runs, saved media, and latest image products | Prediction system |
 | Dataset exploration, preview products, and filtered dataset export | Exploration system |
-| Editable annotation documents and editing history | Annotation system |
+| Editable annotation documents, editing history and reviewed training samples | Annotation system |
 | Upscale work and derived image products | Upscale system |
 | Live capture, inference policy, sample collection, and image products | Live system |
 | Foreground source routing, workspace admission, and graphics connection lifetime | Presentation system |
@@ -101,32 +101,32 @@ image/video processing and output policy; native media facilities preserve sourc
 timing, audio, and interrupted output. Display filtering preserves inference,
 evaluation, and annotation meaning.
 Annotation owns atomic import, ordered editing, undo/redo, and explicit saving.
-Upscale consumes the selected native source. Live defaults to screen capture
-with permission for one selected monitor. At Start it takes the GPU and, for
-video input, the camera from its saved settings. Capture and inference use that
-GPU for the duration of the run. Live owns its model and settings independently
-of Predict and Export. Capture continues through model preparation, inference
-and presentation backpressure.
-For continuous monitor capture at a known cadence, Live targets a usable GPU
-frame within one source period of production. Raw frames provide the preview
-until an enabled model publishes a result. Each analyzed image retains the exact
-source pixels paired with its detections.
-Screen and camera capture start with a centered crop editor at the saved size,
-bounded by the source and receiver. Live keeps capture mode, sampled region and
-training image dimensions independent. Dataset supplies the selected compiled
-artifact’s validated image geometry. Live resolves the save size and resize
-policy from those facts, the sampled region and explicit user choices.
-Settings persists ordered class, region and assist preferences. Live owns the
-effective policy and gesture previews. Class rules retain catalog meaning,
-and spatial recipes apply only to their admitted capture mapping. Shared
-imaging defines color, edge and connected-selection meaning for Live and
-Annotation. Original confidence and clean source pixels remain available
-alongside assisted decisions. Annotation owns reviewed edits and their history.
-Editing a capture region previews the full source and pauses inference while
-retaining the model. Applying or cancelling resumes crop-local products on
-the same capture session. Stopping Live preserves the last processed image and
-its paired annotations for editing and upscaling. Readers retain their images
-across a change of capture GPU.
+Upscale consumes the selected native source.
+
+Live requests permission to capture one monitor by default. It admits the saved GPU
+and, for video input, the camera at Start. Capture and inference share that GPU
+for the run. Live selects its model independently of Predict and Export. Capture
+continues through model preparation, inference, sample writing and presentation
+backpressure. Continuous monitor capture at a known cadence targets a usable GPU
+input within one source period. Raw preview gives way to an immutable analyzed
+image paired with its exact source, original confidence and decisions.
+
+Screen and camera start with the saved, centered crop bounded by the source and
+receiver. Editing previews the full source and pauses inference. Applying or
+cancelling resumes crop-local products on the same session and retained model.
+Holding a result preserves it for inspection while capture continues. Stopping
+preserves the last processed image for editing and upscaling. Readers retain
+their images across capture GPU changes.
+
+Settings persists ordered class, region and assist preferences. Live owns
+effective decisions and previews. Class rules retain catalog meaning and
+spatial rules apply to their admitted capture mapping. Live and Annotation
+share color, edge and connected-selection semantics. Live collects qualifying
+background examples or a user-kept sample. Annotation owns reviewed edits,
+history and explicit publication of a reviewed revision. Both publish clean
+whole-crop pixels and corresponding training labels using the same Directory
+format. Dataset supplies validated compiled geometry when requested. Capture,
+model input and saved image dimensions remain independent.
 
 Rust/Iced provides responsive themed workflows, retained interaction state, and
 operation-local progress. The Train dashboard shows the active training or

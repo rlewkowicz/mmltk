@@ -168,9 +168,9 @@ owns ordering and retained component behavior.
 `LiveStart` carries the source, requested extent and rational rate cap. A zero
 numerator leaves cadence with the source. `Screen` takes its dimensions from the
 authorized stream. An empty `VideoDevice` extent selects the native capture
-configuration; explicit dimensions must be positive and fit its capacity. Start reads
-the GPU ordinal and `workflows.live.video_device_path` from one settings snapshot.
-Loading a settings document that omits either field preserves its native default.
+configuration. Explicit dimensions must be positive and fit its capacity. Start
+reads the GPU ordinal, video device path and preferred crop size from the same
+settings snapshot. An omitted preference loads with its declared native default.
 [Live settings](../src/controller/contracts/view_state.h) · [Workflow GPU settings](gpu-execution.md#workflow-device-selection)
 
 `RefreshVideoDevices` returns `LiveVideoDevicesChanged` with an inventory
@@ -194,6 +194,16 @@ Undo carries that geometry identity and consumes the saved previous rectangle.
 A stale identity or out-of-bounds rectangle preserves the committed crop.
 [Capture declarations](../src/backend/media/live/live_capture.h)
 
+`ReadCatalog` uses a revision, row and offset to page named class/joint meaning
+or raw output slots. A background page request can expire as the model or held
+selection changes. Iced handles that `Busy` response quietly and keeps other
+failures visible. `EditPolicy` carries the expected version and a typed
+class, region, layer, seed, gain or reset mutation. Preview, commit, cancel and
+apply are distinct delivery choices. Spatial bindings include source, session,
+geometry generation, source extent and sampled rectangle. A pixel pick or seed
+also identifies the held frame, layer and policy/edit revision.
+[Policy declarations](../src/backend/media/live/live_detection_policy.h) · [Spatial binding](../src/backend/media/live/live_capture_geometry.h) · [Live endpoints](../src/controller/subsystems/live/live_system.h)
+
 The graphics channel pairs each completed image with `LiveImageMetadata`.
 Its `analyzed` flag distinguishes completed analysis with zero detections
 from raw capture. The model generation identifies the analysis attached to
@@ -208,6 +218,21 @@ carries the original Live metadata alongside its own output metadata. Iced
 matches the drawable image with these facts before accepting picker gestures
 or imports.
 [Pixel geometry](../src/backend/imaging/visual_geometry.h) · [Image metadata decoder](../src/frontend/iced/src/presentation_surface/metadata.rs)
+
+The paired metadata also carries capture frame identity, decision revision,
+per-candidate decisions, background clip rectangles and the applied assist
+view. Compact `LiveFrameCompleted` events update performance and notify the
+presentation source reader. Its observed image revision is `frame.revision`.
+Capture, settings and timing updates can therefore advance while the same
+published image remains drawable.
+
+`LiveCollectionChanged` is a critical event with its own revision, pending
+receipts, published/failed counts and segment path. The Live snapshot carries
+collection, save geometry and hold state for reconnect. Annotation's
+`Refine` identifies the held frame, hold selection and receiving document
+epoch. Assist operations identify the review target and drawn frame. Saving
+captures a specific document revision and returns progress via Annotation's
+training-save receipt. [Live state](../src/controller/subsystems/live/live_system.h) · [Review endpoints](../src/controller/subsystems/annotation/annotation_system.h)
 
 ## Dataset operation snapshots
 

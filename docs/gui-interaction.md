@@ -241,9 +241,10 @@ prompt. The preview shows the whole monitor with its cursor hidden.
 
 Both screen and video-device capture use the same crop editor:
 
-1. The initial crop is centered and measures 640 × 640 pixels. Each dimension
-   clamps to the source and the capture capacity. Drag the interior to move
-   the rectangle. Drag an edge or corner to resize it.
+1. The initial crop is centered at the **Preferred capture crop** size in
+   **Samples**, initially 640 × 640 pixels. Each dimension clamps to the
+   source and capture capacity. Drag the interior to move the rectangle.
+   Drag an edge or corner to resize it.
 2. Enter whole pixels in **Width (px)** and **Height (px)** for an exact size.
    The rectangle stays inside the image. **Apply** requires two valid
    dimensions. **Center** moves the rectangle to the source's center without
@@ -288,11 +289,20 @@ while the engine is busy. Switching the model off restores raw capture.
 Re-enabling the same ready engine or finishing a crop edit reuses it.
 [Supported model inputs](rfdetr-workflows.md#shared-weights-selection)
 
-**Confidence**, **Labels** and **Boxes** control the displayed detections.
+**Confidence** sets the inherited class threshold. **Labels** and **Boxes**
+control the displayed detections.
 Segmentation adds **Masks**. Keypoint models add **Skeletons** and **Joint
-uncertainty**. Changing these controls redraws retained results and preserves
-the underlying objects. A model can also return a completed frame with zero
-detections.
+uncertainty**. Overlay changes preserve the original candidates and clean
+pixels. Use **Classes**, **Regions**, **Assist** and **Samples** to inspect
+proposals, preview policy changes, hold a frame and publish training data.
+[Collect and review Live samples](live-samples.md)
+
+Selecting a region tool changes the local editing mode. A rectangle press
+uses the last drawn frame and its paired metadata, checking the allocation,
+viewer, crop and current capture before mapping its coordinates. The stroke
+can continue as later frames arrive on the same mapping. A clean-color pick
+or connected seed needs a readable held image for the exact drawn frame.
+[Live input admission](../src/frontend/iced/src/view_model/presentation.rs)
 
 **Upscale** takes the selected Live input. **Open in Annotation** imports
 the drawn raw or upscaled image with its crop-local objects and named joints.
@@ -303,17 +313,11 @@ matching Live frame and document are retained, including between browser draws.
 [Product selection](../src/frontend/iced/src/view_model/presentation.rs)
 · [Native capture ownership](architecture.md#live-capture)
 
-
-The right-hand **TTD** card shows rolling averages over the last 15 captured or
-completed model frames: source timestamp to GPU-ready pixels, model inference,
-and source timestamp to completed detection. Capture and Detection FPS measure
-actual completions across that window; they are not the reciprocal of latency.
-For cameras, Source → host and Host → GPU split driver delivery from application-side work.
-The frame budget follows the
-negotiated rate. Consumer drops are cumulative since Start, separated into
-capture, GPU ingress and model queue pressure; intentional FPS-cap skips are
-excluded. A missing or invalid source timestamp leaves capture/total timing
-unavailable. Hovering the card explains the measurement boundaries.
+The **TTD** card shows capture, initial-decision and producer-ready FPS beside
+their rolling latency measurements. **Negotiated frame period** gives the
+source's reported budget. A dash marks an unavailable measurement. **Consumer
+drops** separates capture, GPU ingress and model pressure since Start. Hover
+over the card for the boundaries. [Timing definitions](gpu-execution.md#live-timing)
 
 ## Session Status
 
@@ -870,6 +874,16 @@ GPU ownership. Hidden/pressure state does not acquire unused offers. ArenaTextur
 explicit retirement waits for views/bindings/probes/readers, not JavaScript GC.
 
 ## Browser redraws and FPS
+
+Iced retains the shaped paragraphs and clipped placements for Live and Predict
+captions. The widget reuses placement while the paired label content, drawable
+frame, source region, view transform, clipping and scale agree. Changed content
+or layout recomputes the affected placement. In an upscaled view, it maps
+anchors and Live background exclusions from the same source coordinates. A
+caption is hidden if its visible background or glyph footprint intersects an
+excluded rectangle. Reusing a layout still draws the current frame on each
+visible redraw.
+[Caption layout](../src/frontend/iced/src/presentation_surface/labels.rs)
 
 Visible browser redraw may continuously reuse fallback; native dirty rendering
 progresses independently. Canvas resize and real Wayland fullscreen entry/exit

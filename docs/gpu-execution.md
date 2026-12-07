@@ -224,51 +224,58 @@ govern allocation and conversion. Source-controlled mode requests the maximum
 advertised rate; explicit caps request a driver interval and retain arrival
 limiting when the driver cannot change cadence while streaming.
 
-The capture session allocates its USERPTR ring once from NUMA-local,
-CUDA-registered host pages. Addresses and capacities stay fixed until capture
-and GPU reads settle. The Linux UVC driver assembles USB payloads into those
-buffers; this is pinned host memory, not direct USB DMA into GPU VRAM. Live adds
-no intermediate CPU frame copy. Reusable device staging receives the full NV12
-preview with one asynchronous 2D upload. Processing copies the selected luma
-and chroma rectangles separately, including the enclosing chroma cells for odd
-origins and extents. The shared video kernel converts the negotiated YCbCr
-matrix and range to crop-local pitched BGR on the GPU. BGR sources upload the
-selected rectangle directly. The capture ring stays fixed across crop edits;
-preview and processing device storage are reused and grow only when needed.
-Incomplete NV12 planes are dropped. CUDA completion releases each host slot
-back to the capture owner; slow consumers retain only bounded completed products.
+The V4L2 USERPTR ring uses persistent NUMA-local, CUDA-registered host pages.
+The UVC driver assembles USB payloads there and CUDA uploads directly from the
+registered address. One asynchronous 2D copy transfers a full NV12 frame. A
+crop transfers luma and chroma rectangles separately, including the enclosing
+chroma cells at odd origins and extents. Short planes are dropped.
 
-Capture and upload workers use SCHED_RR priority 10 and the eligible logical CPUs
-of one physical performance core on the selected GPU's NUMA node. Linux's hybrid
-performance-core PMU mask identifies P-cores where available. On other CPUs the
-admitted physical topology selects one core. This is worker affinity, not an
-OS-wide isolated CPU reservation. Required scheduling failures reject startup;
-scoped policies restore the previous scheduler, affinity and NUMA policy.
-The wrapper grants an `RLIMIT_RTPRIO` ceiling of 10 to its unprivileged container
-user so the capture pair can enter the required scheduling policy.
-[Capture owner](../src/backend/media/capture/capture_session_device.cpp) · [GPU ingress](../src/backend/media/live/live_video_ingress.cpp) · [Shared video conversion](../src/backend/media/video/video_frame_convert.cu)
+The last upload from a host slot releases it for requeue. A separate completion
+protects the pitched device staging while the GPU converts NV12 to BGR using
+the negotiated matrix and range. Output readers retain only the completed BGR
+slot. BGR3 can upload directly into the output slot, with staging available
+when the preview needs resizing. The negotiated ring and bounded staging pool
+survive crop edits. CUDA ingress streams use the highest priority supported by
+the device. Camera cadence and transfer bandwidth depend on the camera, link,
+driver and GPU. [Camera owner](../src/backend/media/capture/capture_session_device.cpp) · [Transfer and retirement](../src/backend/media/live/live_video_ingress.cpp) · [Conversion](../src/backend/media/video/video_frame_convert.cu)
+
+The camera capture and ingress threads use `SCHED_RR` priority 10, within the
+wrapper's `RLIMIT_RTPRIO` ceiling of 10. They take their eligible logical CPUs
+from one physical core local to the selected GPU, using the Linux performance
+core mask where available. Remaining eligible cores are ordered one logical
+CPU per physical core before SMT siblings. Model, decision and composition
+workers use placement indices 0, 1 and 2, so they occupy distinct cores when
+the topology permits. Required scheduling policies are verified at admission
+and restored on exit. [NUMA topology](../src/common/system/numa_topology.cpp) · [Session placement](../src/backend/media/live/live_session_controller.cpp) · [Wrapper limits](../tools/mmltk.cpp)
 
 ## Live timing
 
-Live timing uses driver monotonic timestamps (V4L2) or producer PTS (PipeWire),
-then the existing CUDA completion callback for GPU readiness. Timestamp meaning
-is supplied by the driver; HDMI source presentation and internal card delay
-before that timestamp are not independently measurable. Missing, future or
-incompatible timestamps are not substituted with dequeue time. Callback dispatch
-can add a small observation delay. Model time spans the provider call through
-physical completion, including its preprocessing and output processing; total
-detection time ends there, before compositor/display work. Fixed 15-entry rings
-update sums in O(1), without extra CUDA synchronization, transfers or timing
-queries. Model/crop changes reset detection averages; a new capture resets all
-averages and drop counters. Observed capture and detection FPS use the interval
-from the oldest to the newest of the last 15 completion timestamps. Throughput
-is independent of latency because capture and inference overlap. Camera delivery
-is timestamped immediately after successful DQBUF; the source-to-host and
-host-to-GPU averages separate driver delivery from application scheduling, upload,
-conversion and completion-callback dispatch. [Native timing traces](logging.md#live-pipeline-timing-evidence)
-use the same timestamps and snapshots. Screen capture drops count admitted
-frames skipped by Live; they do not estimate losses inside the compositor or
-capture hardware.
+The **TTD** card takes its source timestamp from the V4L2 monotonic timestamp
+or PipeWire producer PTS. Camera **Source → host** ends immediately after
+successful dequeue. **Host → GPU** includes scheduling, upload, conversion
+and callback dispatch. Delay before the driver or producer timestamp lies
+outside these measurements.
+
+| Measurement | Endpoints |
+| --- | --- |
+| Capture → GPU | Source timestamp to completed GPU input, observed by the ingress callback |
+| Model inference | Provider call, including preprocessing and output processing, through physical completion |
+| Source → initial decision | Source timestamp through the first completed policy decision on that inference, including its required readback and assistance |
+| Source → producer ready | Source timestamp through native receiver commit of the paired analyzed pixels and metadata |
+
+Capture, initial-decision and producer-ready FPS each divide the number of
+completed intervals by elapsed time across up to 15 completions. Two completions
+establish the first rate. A valid completion can contribute to cadence even
+when a missing or incompatible source timestamp prevents an age measurement.
+The producer counts distinct inferred physical sources, including empty results
+and the first **Hold next analysis** commit. Re-evaluating a held source,
+reusing a stationary frame after a crop change or redrawing the browser adds
+no producer sample. The windows use fixed storage and constant work per event.
+Model/crop changes reset the corresponding analysis measurements. Start resets
+run counters. Consumer drops cover capture, ingress and model pressure and
+exclude intentional rate-cap skips. Browser draw submission and physical
+monitor presentation have independent timing.
+[Timing windows](../src/backend/media/live/live_performance_window.h) · [Receiver commit](../src/controller/subsystems/live/live_system.cpp) · [Trace fields](logging.md#live-pipeline-timing-evidence)
 
 ## Live screen input
 
@@ -281,7 +288,9 @@ PipeWire negotiates packed BGR/RGB formats, including formats with alpha or
 padding. It offers DMA-BUF format/modifier pairs supported by the selected Live
 device, followed by shared memory. An unresolved modifier choice waits for the
 producer's selected format on the capture worker; it does not restart negotiation
-or block application input. Each process callback drains up to the
+or block application input. Transient link bind/destroy races can settle while
+the authorized monitor remains active. Explicit source removal and terminal
+stream or link errors end capture. Each process callback drains up to the
 source buffer limit, returns superseded buffers and applies the arrival cap to
 the newest valid candidate. A borrowed frame stays readable while newer buffers
 arrive. Both transfer paths sample the visible rectangle in its negotiated
@@ -321,25 +330,28 @@ stationary monitor can supply its retained frame. Capture and inference feed
 the existing GPU presentation path.
 [Crop activation](../src/backend/media/live/live_processing.cpp) · [Display handoff](#shared-workspace-interoperability)
 
-### Live inference and retained results
+## Live inference and retained results
 
-Ingress lends each completed pitched BGR frame with its CUDA readiness event.
-The same immutable pixels can feed the raw preview and the analyzer. One
-inference runs at a time. Capture replaces the single waiting input with the
-newest frame. If readers hold all available slots, new work can be dropped
-while the displayed result remains available. The compositor publishes a
-completed result with the source lease held for that submission. Consumers can
-keep reading that pair through later frames, crop edits and model replacement.
+Ingress lends each immutable pitched BGR frame with its CUDA readiness event.
+Capture replaces one waiting model input with the newest frame. The model
+worker reserves collection capacity before forward execution. An ordered
+decision worker reads one completed result while the model can execute the
+next. If the decision is still busy, that next result waits in the model stage.
+Composition and storage run independently. Bounded device-output and compact
+pinned slots remain charged to the capture run across provider replacement
+and healthy analysis-worker restart. Each reader keeps the exact source and
+any device mask allocation through its last physical read. Compact readback
+waits for a submitted transfer. A successful zero-byte batch can advance
+immediately. Under storage pressure the collector delays new forwards and
+drains admitted writes, while preview and capture remain available.
 [Processing](../src/backend/media/live/live_processing.cpp) · [Analyzer](../src/backend/media/live/live_analyzer_worker.cpp) · [Compositor](../src/backend/media/live/live_compositor.cpp)
 
 The Native provider uses the same RF-DETR inference lane as prediction.
-All three engines prepare Live crops with one GPU bilinear stretch from pitched
-BGR bytes to planar RGB floats in `[0,1]`, using half-pixel centers and clamped
-edges (`align_corners=false`). The shared batch preprocessor applies RGB ImageNet
-normalization without augmentation. Model-sized input storage persists across
-frames. Boxes, keypoints and masks map directly back to the full crop; preprocessing
-adds no letterbox padding. This matches prediction's video resize convention and
-Stretch dataset geometry; compiled datasets can select other resize methods.
+For Native, ONNX and TensorRT, one GPU kernel bilinearly stretches pitched BGR,
+reorders the channels and applies ImageNet normalization directly into the
+shared preprocessor's final FP16 or FP32 planar RGB buffer. It uses half-pixel
+centers and clamped edges. The model-sized buffer persists across frames.
+Boxes, keypoints and masks map back to the full crop. [Model input conventions](rfdetr-workflows.md#model-input-and-detection-selection)
 [Input conversion](../src/backend/imaging/raster/image_operations.cu) · [Provider](../src/backend/models/rfdetr/inference/rfdetr_analysis_provider.cpp) · [Normalization](../src/backend/models/rfdetr/core/gpu_batch_preprocessor.cpp)
 
 Native, ONNX and TensorRT use shared code to deliver selected boxes, classes,
@@ -348,8 +360,20 @@ The lane retains its engine and stream across frames. Reusable output slots
 are sized for the admitted model heads. RF-DETR segmentation retains selected
 logits at model resolution on the GPU, where the renderer samples them for
 the crop. Reusable pinned buffers carry compact counts and object metadata
-to the host.
+to the host. The ONNX lane reuses tensor descriptors and bindings for compatible
+addresses and shapes, rebinding inputs when the provider requires a feed copy.
+TensorRT retains its input shape and tensor addresses between compatible
+submissions. Physical completion protects borrowed streams and output storage
+through release and close, including partially admitted work.
 [Native lane](../src/backend/models/rfdetr/inference/native_inference_lane.cpp) · [Selected outputs](../src/backend/models/rfdetr/inference/analysis_delivery.cpp) · [Retained product](../src/backend/media/live/live_analysis_product.h)
+
+Following capture copies clean and semantic planes independently into the
+receiver and settles both before committing one immutable image. Sparse
+drawing uploads the changed visible candidate indices, and skeleton drawing
+clips work to projected bounds. Reusable storage grows with demand. Held
+rendering writes directly when the receiver shares the creating CUDA context.
+Otherwise it renders on the source device, transfers the completed result and
+restores the caller's CUDA binding. [Candidate drawing](../src/backend/media/live/live_instance_drawing.cpp) · [Held renderer](../src/backend/media/live/live_held_renderer.cpp) · [Receiver copy](../src/controller/subsystems/live/live_receiver_copy.cpp)
 
 Opening the retained image in Annotation reads the needed mask planes one
 object at a time into reusable pinned scratch on the Annotation worker. It
@@ -357,6 +381,20 @@ samples them in the chosen image geometry and writes editable row runs.
 The product keeps its GPU storage until these reads finish. Both explicit mask
 readback and screen shared-memory upload use the shared pinned-buffer facility.
 [Retained mask read](../src/backend/media/live/live_analysis_product.cpp) · [Document materialization](../src/controller/presentation/visual_document.cpp) · [Annotation worker](../src/controller/subsystems/annotation/annotation_system.cpp) · [Pinned storage](../src/frameworks/gpu/memory/pinned_host_buffer.h)
+
+## Image assistance
+
+Live and Annotation share one GPU implementation of HSV membership, edge
+criteria, connected selection and morphology. Sobel and Scharr threshold
+gradient magnitude. Canny uses Sobel derivatives and suppresses nonmaxima in
+the gradient direction with a deterministic tie break. It labels surviving
+low-threshold pixels with eight-connectivity, then retains components that
+reach the high threshold. Connected selection labels eligible pixels inside the active
+domain, applies Add/Subtract seeds in order and can grow, shrink or close the
+result. Workspaces reuse device scratch and pinned readback capacity. Color
+picks, compact seed eligibility, candidate evidence and requested mask runs
+are read from the exact source under the GPU owner's completion rules.
+[Shared recipes](../src/backend/imaging/image_assist_settings.h) · [Workspace and NPP operations](../src/backend/imaging/raster/image_assist.cpp) · [GPU kernels](../src/backend/imaging/raster/image_assist.cu)
 
 ## Checkpoint and export readbacks
 
@@ -551,9 +589,11 @@ session's actual `CudaPinned` allocator. Close clears bindings and output values
 destroys the session, then settles its canonical CUDA stream before releasing
 that allocator on the ordinary owner thread. Session destruction can enqueue
 deferred CPU frees; their callbacks must finish before final pinned-host release.
-Backend release failures propagate through `RuntimeBackend::Close` before lane
-closure. [Release diagnostics](logging.md#onnx-session-release) observe this
-sequence only when native trace logging is enabled.
+Partial admission uses the same close path. If retaining the allocator initially
+failed, close retries that acquisition before releasing the session. A borrowed
+command stream stays owned by its caller. Failed release preserves the
+resources needed for retry or terminal custody. Native trace logging observes
+this sequence when enabled. [Release diagnostics](logging.md#onnx-session-release)
 
 ShiftLUT storage persists across replay/fallback. Ordinary operators allocate no
 counter state; verification can supply a scoped counter outliving the operator.

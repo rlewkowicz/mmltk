@@ -45,8 +45,8 @@ stop and join; systems retain admission, state, failures and events.
 | [Prediction](../src/controller/subsystems/system/predict_system.cpp) | Incremental inference, playback, previews and source-specific output |
 | [Explore](../src/controller/subsystems/explore/explore_system.cpp) | Committed filtered order, gallery and detail products, and asynchronous Directory dataset export |
 | [Export](../src/controller/subsystems/export/export_system.cpp) | ONNX/TensorRT preparation shared with Live, and publication of requested export files |
-| [Live](../src/controller/subsystems/live/live_system.cpp) | Capture, model activation, retained frames and their annotation documents |
-| [Annotation](../src/controller/subsystems/annotation/annotation_system.cpp) | Ordered input, document and history; a separate GPU owner consumes immutable render descriptions |
+| [Live](../src/controller/subsystems/live/live_system.cpp) | Capture, effective detection policy, held analysis and sample collection |
+| [Annotation](../src/controller/subsystems/annotation/annotation_system.cpp) | Ordered edits, document history and reviewed training samples. A separate GPU owner consumes immutable render descriptions. |
 
 [Workflows](rfdetr-workflows.md) defines admission, artifacts and metrics;
 [GUI interaction](gui-interaction.md) defines presentation. Annotation's
@@ -167,22 +167,28 @@ negotiated geometry. Stop can interrupt any portal stage. Closure, denial,
 and stream loss retain their cause while outstanding reads settle.
 [Screen session](../src/backend/media/capture/screen_capture_session.cpp) · [Portal client](../src/backend/media/capture/detail/screencast_portal.cpp) · [PipeWire stream](../src/backend/media/capture/detail/pipewire_stream.cpp)
 
-The media data plane owns ingress, independent analysis and composition. Its
-worker keeps the capture session and prepared engine across crop edits, reserves storage
-before applying a region, and can resample a stationary monitor. Both sources open
-the shared crop editor on Start. A full-source preview bypasses inference.
-Camera processing uploads only the crop from its persistent pinned buffers;
-NV12 crops include the chroma cells needed for odd pixel origins and extents.
-In processing mode the compositor
-selects the latest raw input or a completed analysis with its exact input.
-Live retains the processed product for Annotation and Upscale, including when
-Stop closes capture during editing.
-[Media data plane](../src/backend/media/live/live_processing.cpp) · [Input and result storage](gpu-execution.md#live-inference-and-retained-results) · [Frame and crop facts](application-wire.md#live-capture-and-frame-geometry)
+The media data plane owns ingress, model execution, ordered decisions and
+composition. It keeps the capture session and prepared engine through crop
+edits, reserves output capacity before applying a region and can resample a
+stationary monitor. The compositor pairs a completed analysis with its exact
+input. Live publishes that immutable product for Presentation, Annotation and
+Upscale. [Media processing](../src/backend/media/live/live_processing.cpp) · [Execution and retained storage](gpu-execution.md#live-inference-and-retained-results) · [Frame and crop facts](application-wire.md#live-capture-and-frame-geometry)
 
 The screen transfer and the private test producer share the media helpers for
 EGL plane attributes, texture modifiers and thread binding. Each owns its
 graphics resources.
 [EGL helpers](../src/backend/media/screen_egl.h) · [Live transfer](../src/backend/media/live/screen_frame_transfer.cpp) · [Fixture producer](../src/backend/media/capture/tests/support/screen_producer_gpu.cpp)
+
+### Sample collection and review
+
+| Owner | Boundary |
+| --- | --- |
+| [Settings mutations](../src/controller/contracts/gui_settings_mutation.cpp) and [Live](../src/controller/subsystems/live/live_system.cpp) | Settings persists class, region, assist and geometry preferences. Live owns gesture previews and combines them with the current settings, model catalog and capture mapping. Dataset inspects the selected compiled artifact. |
+| [Image assistance](../src/backend/imaging/raster/image_assist.h) and [Live decision worker](../src/backend/media/live/live_decision_worker.cpp) | Imaging supplies reusable GPU selection and evidence operations to both Live and Annotation. Live applies class and spatial policy to candidate scores. |
+| [Training selection](../src/backend/media/live/live_training_sample.h) and [Live collector](../src/backend/media/live/live_sample_collector.cpp) | The selection binds candidates and decisions to their source. The collector admits automatic and kept samples and owns writer reservations, segment changes and receipts. |
+| [Annotation](../src/controller/subsystems/annotation/annotation_system.cpp) and its [training writer](../src/controller/subsystems/annotation/annotation_training_writer.cpp) | Annotation imports a held training selection into an independent editable document. Its writer consumes a frozen document revision, clean pixels and candidate associations. |
+| [Sample geometry](../src/backend/data/sample_geometry.cpp) and [Directory writer](../src/backend/data/directory_writer.cpp) | Backend data projects annotations and publishes each writer's consecutive image/label pairs. [Segment formats](datasets.md#live-training-segments) describe the artifacts. |
+| [Live page](../src/frontend/iced/src/view/live.rs) and [Annotation review panel](../src/frontend/iced/src/view/annotation/review.rs) | Iced owns tools, selection, drafts and gestures. Its controls submit generated typed operations and display native decisions and receipts. [Operator workflow](live-samples.md) |
 
 ## Workflow output and media handoffs
 

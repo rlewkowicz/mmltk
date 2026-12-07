@@ -58,8 +58,14 @@ Stop Live to change devices.
 To run detection, choose a pretrained model and engine and turn on
 **Enable model**. You can keep watching the raw capture while the model gets
 ready. If inference runs more slowly than capture, the detections stay paired
-with the image the model saw. See the guide for frame rate, overlays and opening
-the last processed image in Annotate. [Live capture and analysis](docs/gui-interaction.md#live-capture-and-analysis)
+with the image the model saw. [Live capture and analysis](docs/gui-interaction.md#live-capture-and-analysis)
+
+To turn a detection into training data, open **Samples** and choose a compiled
+dataset to match, or select **Capture size**. Choose **Hold drawn frame**, then
+**Keep** to save it or **Refine in Annotation** to correct its labels first.
+For recurring false positives, draw a background rectangle and start collection.
+Live saves the whole crop with the other qualifying objects. You can compile
+the published folder as a Directory dataset. [Collect and review Live samples](docs/live-samples.md)
 
 ## Training, validation, and prediction
 

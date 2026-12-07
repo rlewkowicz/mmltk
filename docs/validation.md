@@ -873,7 +873,12 @@ raw and analyzed frames, model failure followed by fresh raw frames, replacement
 models, and clean or upscaled imports. Pixel checks require the current drawn
 frame, document epoch and scene revision. The driver waits for settings and model
 admission before each dependent operation. Run the case with the `keypoints`
-section filter.
+section filter. The same [Live review driver](../src/frontend/iced/src/integration_control/workflows/live_review.rs)
+exercises class thresholds, drawn rectangles, clean-color sampling, connected
+seeds, held frames, automatic/kept samples and reviewed mask edits on the
+camera and the mask-monitor profile. The native
+[artifact check](../src/acceptance/tests/wayland/session.cpp) opens the resulting
+Directory segments and checks their files and sample provenance.
 
 ```bash
 ./mmltk --test workspace-wayland --headless-compositor -- workspace_wayland_workflows -c keypoints
@@ -919,8 +924,10 @@ owns delivery/artifact families. Query one captured lifetime at a time.
 
 The ordinary media Live suite covers NV12 negotiation, persistent pinned
 USERPTR addresses, real-time capture policy, padded plane strides and GPU BGR
-conversion. Telemetry checks cover the rolling 15-frame window, missing source
-timestamps, actual GPU completion and separate consumer drops. Existing cadence cases cover exact fractional rates and live caps.
+conversion. Delayed GPU readers exercise host upload retirement independently
+of conversion and display. Telemetry checks cover 15-completion windows,
+missing source timestamps, distinct physical inputs, producer commit and
+separate consumer drops. Cadence cases cover exact fractional rates and live caps.
 Camera crop cases compare BGR and padded NV12 crops against their full-frame
 GPU pixels, including odd origins and extents, while checking pinned USERPTR
 reuse, one stream start, model reuse, Cancel and Undo. The rendered keypoints
@@ -958,7 +965,7 @@ per invocation.
 | Profile | What the harness verifies |
 | --- | --- |
 | `live-screen` | Shared-memory and DMA-BUF capture at high DPI. Actual canvas samples verify fitted preview, handles, shade, move/resize, Center, typed dimensions, Reset, Apply, Undo, Cancel, source resize and navigation. The same session exercises Native, ONNX and TensorRT on paired crops, source-controlled and half-rate negotiation, and incoming frames during preparation. Stop followed by Start must close the first session and draw fresh preview and analyzed pixels from the second. Stop retains the crop for raw and upscaled Annotation draws. |
-| `live-screen-masks` | A stationary source and a known segmentation mask yield independently predictable blended pixels. Turning Masks off restores clean pixels for the same capture and model generation in a new displayed product. |
+| `live-screen-masks` | A patterned source and known masks produce independently predictable overlay pixels. The profile also holds an analyzed frame, exercises policy and sample review, publishes training segments and verifies clean pixels when Masks is turned off. |
 | `live-screen-permission` | Stop while the desktop holds its Start response closes the pending request and session before a frame is published. |
 | `live-screen-dma` | A GPU producer on the CUDA device's DRM render node renders a 2560 × 1440 XRGB8888 monitor into reusable GBM allocations. It selects a renderable modifier supported by both EGL displays and exports the actual planes. Missing producer capabilities are recorded as skips. A running measurement requires actual DMA-BUF ingress. |
 
@@ -1014,6 +1021,12 @@ packaged rendering.
 ./mmltk --test application-systems --executable mmltk_backend_media_live_tests -- 'Continuous DMA monitor transfer*'
 ./mmltk --test application-systems --executable mmltk_controller_live_tests
 ```
+
+The same media executable has `[live][policy]` and `[live][collection]` cases
+for full proposals, class meaning, retained evidence, storage pressure and
+draining accepted writes. The shared GPU selection cases run with
+`./mmltk --test rfdetr --executable mmltk_backend_imaging_raster_tests -- '[raster][assist]'`.
+[Media cases](../src/backend/media/live/tests/live_output_lease.test.cpp) · [Raster cases](../src/backend/imaging/raster/tests/image_assist.test.cpp)
 
 ### Dataset presentation and lifecycle
 
@@ -1163,10 +1176,11 @@ partial decimal spellings across rebuilds, button/wheel/typed-only arrow policy,
 and selection-list behavior.
 
 Use `--test all --executable TARGET` for targets not owned by a narrower suite.
-The source/CMake registrations and wrapper inventory define executable
-membership; `--test core` includes image resampling, while the imaging
-Annotation, Explore, and Upscale executables require `all` or explicit
-`all --executable` selection. Raster is also in `rfdetr`.
+The source/CMake registrations and [wrapper inventory](../tools/mmltk.cpp)
+define executable membership. `core` includes image resampling,
+`application-systems` includes backend imaging Explore, and `rfdetr`
+includes raster, including the `[raster][assist]` CUDA cases. The backend
+imaging Annotation and Upscale executables use `all --executable TARGET`.
 
 ## Training mathematics and compilation evidence
 

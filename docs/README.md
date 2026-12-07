@@ -9,6 +9,7 @@
 | [Build](build.md) | Bootstrap, toolchains, packaging, generated files, and build/model caches |
 | [Commands](commands.md) | Wrapper, application CLI, process inspection, and model tooling |
 | [RF-DETR workflows](rfdetr-workflows.md) | Model selection, scratch/Transfer/Resume, [live pass counts and saved history](rfdetr-workflows.md#live-training-progress), evaluation metrics, prediction, and export |
+| [Collect and review Live samples](live-samples.md) | Class confidence, background regions, image assists, holding a frame, automatic collection, and corrections in Annotation |
 | [Merging and continuation](model-merging.md) | Session formats, provenance, Resume, Transfer, averaging, and final selection |
 
 ## Architecture and frameworks
@@ -25,11 +26,11 @@
 | Guide | Use it for |
 | --- | --- |
 | [RF-DETR training](rfdetr-training.md) | Encoder initialization, objectives, recipes, epoch schedules, [next-batch preparation](rfdetr-training.md#bounded-next-batch-preparation), precision, and native compilation |
-| [Datasets](datasets.md) | Directory inputs and exported subsets, indexed compiled files, batch loading, keypoints, augmentation, and resampling |
+| [Datasets](datasets.md) | Directory inputs, exported subsets and [Live training segments](datasets.md#live-training-segments), indexed compiled files, batch loading, keypoints, augmentation, and resampling |
 | [Compilation execution](compile-execution.md) | Scheduling, pinned storage, cancellation, and file settlement |
 | [Benchmark datasets](benchmark-datasets.md) | Recipe selection, mask recovery, progress, cache formats, repair, and compiler internals |
 | [Benchmark performance](benchmark-performance.md) | Current measurement methods and interpretation |
-| [GPU execution](gpu-execution.md) | Devices, [evaluation readback and matching](gpu-execution.md#evaluation-readback-and-matching), Live screen transfers, and Wayland/Vulkan/CUDA handoffs |
+| [GPU execution](gpu-execution.md) | Devices, evaluation readback, camera and screen ingress, [Live timing](gpu-execution.md#live-timing), and Wayland/Vulkan/CUDA handoffs |
 
 ## Validation and operations
 

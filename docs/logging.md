@@ -758,12 +758,26 @@ MMLTK_LOG_LEVEL=trace MMLTK_LOG_FILE=.mmltk-data/logs/live-native.log ./mmltk --
   -q '@event:live.performance' --tail --limit 20 --format jsonl
 ```
 
-Capture records join the session/frame to `produced_ns`, camera `received_ns`
+Capture records join session/frame to `produced_ns`, camera `received_ns`
 immediately after DQBUF, and `gpu_ready_ns`. Screen records leave `received_ns`
-zero. Detection records retain the same input identity, start, physical
-completion and terminal outcome. Summaries expose current rolling averages,
-observed completion FPS, sample counts and cumulative consumer drops.
+zero. Detection records carry `started_ns`, `inference_completed_ns` and
+`completed_ns` for the initial decision, with the terminal outcome. A zero
+decision time marks an unavailable measurement. A summary includes the native
+rolling ages, completion rates, sample counts and cumulative consumer drops.
+The receiver emits a summary after a newly counted producer commit, including
+the last frame of a finite source. `producer_ms`, `producer_samples` and
+`producer_fps` describe the same committed window shown on the card.
 [Timing boundaries and window semantics](gpu-execution.md#live-timing)
+
+For camera storage, the Live debug records `live.camera.storage` and
+`live.camera.retained_storage` report the negotiated host ring, device staging
+and retained output sizes. At trace level `live.collection.decision` reports
+candidate/background/qualifying counts and reservation state for an initial
+decision. `live.collection.proposal` carries proposal coordinates and the
+source offset. The gated Iced surface records `iced.live.region_controls`,
+`iced.live.region_input` and `iced.live.spatial_input` show tool, mapping and
+gesture admission when investigating an editing issue.
+[Native decision records](../src/backend/media/live/live_analyzer_worker.cpp) · [Iced input](../src/frontend/iced/src/view/live.rs)
 
 ## Live screen capture evidence
 

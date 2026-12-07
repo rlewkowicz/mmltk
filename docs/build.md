@@ -319,6 +319,10 @@ MIT license install under `share/licenses/mmltk/stb-truetype`. See the
 [vendored addition note](../third_party/stb/README.mmltk.md). Application caption
 policy remains in the raster owner, while Iced keeps interactive layout.
 
+The same raster target links the CUDA Toolkit's `nppif` and `nppim` libraries
+for filtering, labeling and morphology shared by Live and Annotation.
+[Raster target](../src/backend/imaging/raster/CMakeLists.txt) · [Image assistance](gpu-execution.md#image-assistance)
+
 The [video target](../src/backend/media/video/CMakeLists.txt) consumes
 `libavformat`, `libavcodec`, `libavutil` and `libswscale` through pkg-config.
 Development installs their headers; both the development and independent
