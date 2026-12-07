@@ -1,6 +1,7 @@
 #pragma once
 #include <atomic>
 #include <chrono>
+#include <cstddef>
 #include <cstdint>
 #include <memory>
 #include <mutex>
@@ -43,8 +44,9 @@ struct AnnotationRenderProbe final {
 };
 class TestAnnotationAlgorithm final : public AnnotationAlgorithm {
 public:
- static VisualRuntimeFactory CreateRuntime(std::shared_ptr<FakeImageBackend> backend, std::shared_ptr<AnnotationRenderProbe> probe = {}) {
-  return RuntimeFactory(0, std::move(backend), mmltk::frameworks::gpu::ImageProductLayout::CleanAndSemantic, [probe = std::move(probe)] { return std::make_unique<TestAnnotationAlgorithm>(probe); });
+ static VisualRuntimeFactory CreateRuntime(std::shared_ptr<FakeImageBackend> backend, std::shared_ptr<AnnotationRenderProbe> probe = {}, std::size_t output_buffer_count = 1U) {
+  return RuntimeFactory(0, std::move(backend), mmltk::frameworks::gpu::ImageProductLayout::CleanAndSemantic,
+   [probe = std::move(probe)] { return std::make_unique<TestAnnotationAlgorithm>(probe); }, output_buffer_count);
  }
  explicit TestAnnotationAlgorithm(std::shared_ptr<AnnotationRenderProbe> probe = {}) : probe_(std::move(probe)) {}
  void Open(mmltk::frameworks::gpu::ImagePlaneView, VisualRegion, VisualExtent) override {

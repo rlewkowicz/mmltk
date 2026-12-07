@@ -1105,7 +1105,10 @@ private:
     output = LiveOutputGeometry{held_->metadata.frame.extent, held_->metadata.capture, held_->metadata.model_generation, desired_display_};
    }
   }
-  if (!selected) output = algorithm->AcquireOutput(facts.source == LiveSource::Screen && diagnostics_.valid() ? &observed_screen_frame : nullptr);
+  if (!selected)
+   output = algorithm->AcquireOutput(facts.source == LiveSource::Screen && diagnostics_.valid() ? &observed_screen_frame : nullptr);
+  else if (facts.source == LiveSource::Screen && diagnostics_.valid())
+   observed_screen_frame = selected->analysis->frame();
   if (refresh_following) {
    {
     std::lock_guard lock(mutex_);

@@ -24,13 +24,14 @@ public:
      using System = std::remove_pointer_t<std::remove_cvref_t<decltype(std::declval<Composition>().*Member)>>;
      // Operation progress has no image observation and must not wake rendering.
      // Full snapshots and compact frame events carry the canonical VisualFrame.
-     if constexpr (requires {
-                    typename System::visual_source;
-                    value.snapshot;
-                   }) {
+     if constexpr (requires { typename System::visual_source; }) {
       using Projection = typename System::visual_source;
-      if constexpr (std::same_as<std::remove_cvref_t<decltype(value.snapshot)>, typename Projection::snapshot_type> || requires {
+      if constexpr (requires {
+                     requires std::same_as<std::remove_cvref_t<decltype(value.snapshot)>, typename Projection::snapshot_type>;
+                    } || requires {
                      { value.snapshot.frame } -> std::same_as<const VisualFrame&>;
+                    } || requires {
+                     { value.frame } -> std::same_as<const VisualFrame&>;
                     }) {
        if (source_) source_({Projection::kind, 1U});
       }

@@ -77,8 +77,10 @@ private:
   std::map<ProviderCall, MeasuredCall> model_outcomes;
  };
  std::vector<Measurement> windows_;
- std::optional<ProviderCall> active_model_;
- std::uint64_t previous_model_end_{};
+ // A completed forward's terminal receipt follows its decision work, which
+ // overlaps the next forward. Keep both identities until their receipts arrive.
+ std::map<ProviderCall, std::uint64_t> active_models_;
+ std::uint64_t previous_model_start_{}, previous_model_end_{};
  std::vector<nlohmann::json> allocations_, cold_models_;
  nlohmann::json first_ready_;
  std::map<std::uint64_t, std::array<std::uint64_t, 2>> preparation_;

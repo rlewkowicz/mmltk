@@ -134,9 +134,20 @@ impl Editor {
                     .map(Message::Region),
             )
         };
-        let add = mapping.is_some()
-            && policy.regions.len()
-                < constraint_livedetectionpolicyregions().maximum_items as usize;
+        // Choosing a tool needs no pixel read. The press on the image admits its
+        // exact drawn mapping before creating or changing any region.
+        let add =
+            policy.regions.len() < constraint_livedetectionpolicyregions().maximum_items as usize;
+        #[cfg(target_arch = "wasm32")]
+        if crate::presentation_surface::surface_trace_enabled() {
+            crate::presentation_surface::emit_surface_trace(&format!(
+                "{{\"event\":\"iced.live.region_controls\",\"editable\":{},\"mapping\":{},\"add\":{},\"active\":{}}}",
+                editable,
+                mapping.is_some(),
+                add,
+                self.active(),
+            ));
+        }
         let mut fields = column![
             row![
                 button(

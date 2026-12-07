@@ -250,7 +250,7 @@ impl State {
         after: Stage,
     ) -> Task<RootMessage> {
         self.after = Some(after);
-        control(widgets, driver, id)
+        control(widgets, driver, id).then(widget_ops::after_presentation)
     }
     fn text(
         &mut self,
@@ -270,6 +270,7 @@ impl State {
     ) -> Task<RootMessage> {
         self.after = Some(Stage::Pixels(what));
         control(widgets, driver, crate::view::workspace::STABLE_ID)
+            .then(widget_ops::after_presentation)
     }
     pub(super) fn advance(
         &mut self,
@@ -282,6 +283,11 @@ impl State {
         router: &crate::view::router::Router,
     ) -> Task<RootMessage> {
         use Stage::*;
+        // The located callback owns this stage's continuation. Native updates
+        // and redraws may arrive while its browser presentation is settling.
+        if widgets.location_pending() {
+            return Task::none();
+        }
         let Some(s) = &model.live_snapshot else {
             return Task::none();
         };
@@ -488,7 +494,11 @@ impl State {
             TriggerWriter => ("live.panel.Regions".into(), DrawAll),
             DrawAll => ("live.region.new.background".into(), WaitPending),
             WaitPending if image.is_some() => {
-                self.gesture = Some([(0.002, 0.002), (0.998, 0.998)]);
+                let extent = &image.as_ref().unwrap().frame.extent;
+                let (x, y) = (0.5 / extent.width as f32, 0.5 / extent.height as f32);
+                // Draw through the first and last pixel centers: edge-touching
+                // pre-clip proposals must fit this whole-crop background rule.
+                self.gesture = Some([(x, y), (1.0 - x, 1.0 - y)]);
                 (workspace.into(), ShowPending)
             }
             ShowPending
@@ -603,10 +613,10 @@ impl State {
                     right + rx as f32,
                     bottom + ry as f32,
                 );
-                if !(x >= 2.
-                    && y >= 2.
-                    && right < w - 2.
-                    && bottom < h - 2.
+                if !(x >= 0.
+                    && y >= 0.
+                    && right <= w
+                    && bottom <= h
                     && right > x + 5.
                     && bottom > y + 5.)
                 {
@@ -615,15 +625,14 @@ impl State {
                     );
                     return Task::none();
                 }
-                self.inside = Some([
-                    ((x - 2.) / w, (y - 2.) / h),
-                    ((right + 2.) / w, (bottom + 2.) / h),
-                ]);
+                let first = ((x - 2.).max(0.5) / w, (y - 2.).max(0.5) / h);
+                let last = (
+                    (right + 2.).min(w - 0.5) / w,
+                    (bottom + 2.).min(h - 0.5) / h,
+                );
+                self.inside = Some([first, last]);
                 // The lower edge cuts the observed proposal. No clipping or threshold is involved.
-                self.outside = Some([
-                    ((x - 2.) / w, (y - 2.) / h),
-                    ((right + 2.) / w, (y + (bottom - y) * 0.35) / h),
-                ]);
+                self.outside = Some([first, (last.0, (y + (bottom - y) * 0.35) / h)]);
                 self.early_epoch = annotation.unwrap().reviewtarget.epoch;
                 ("annotation.review.return".into(), ReturnCandidate)
             }
@@ -1214,9 +1223,41 @@ impl State {
                 };
                 return driver.advance_to(Phase::Workflows(next));
             }
-            _ => return Task::none(),
+            _ => {
+                super::reporting::emit(|sink| {
+                    sink.record(
+                        "integration.live.review_wait",
+                        crate::view::workspace::STABLE_ID,
+                        &format!(
+                            "stage={stage:?}; ready={ready}; labels={}; edits={}; frame={}; held={:?}; view={}; drawn={:?}; image={:?}",
+                            live.display.labels,
+                            settings.has_local_edits(),
+                            s.frame.revision,
+                            s.heldframe.as_ref().map(|f| f.revision),
+                            s.view.revision,
+                            surface::drawn_live().map(|(_, p, i)| (p.revision, i.view.revision, i.labels.len(), i.analyzed)),
+                            image.as_ref().map(|i| (i.frame.revision, i.view.revision, i.labels.len()))
+                        ),
+                        [0, 0, 0, 0],
+                    );
+                });
+                return Task::none();
+            }
         };
 
+        if self.gesture.is_some() && active == FeatureId::Live {
+            // Location runs asynchronously, after this update's transient GPU
+            // read may have retired. Stage the committed held product; located
+            // still requires its exact physical draw receipt before dispatch.
+            self.expected = s
+                .heldframe
+                .as_ref()
+                .filter(|frame| *frame == &s.frame)
+                .cloned();
+            if self.expected.is_none() {
+                return Task::none();
+            }
+        }
         self.input(widgets, driver, id, after)
     }
 
@@ -1255,6 +1296,27 @@ impl State {
         if bounds.width <= 0.0 || bounds.height <= 0.0 {
             return;
         }
+        if id == crate::view::workspace::STABLE_ID
+            && (self.gesture.is_some() || matches!(self.after, Some(Stage::Pixels(_))))
+        {
+            let Some(receipt) = probe::current_receipt(id) else {
+                return;
+            };
+            // Revealing a control can move the workspace before its next draw.
+            // Its previous receipt still names the same pixels but addresses
+            // their old screen position. Wait for the newly located layout.
+            if receipt.bounds != surface::physical_bounds(bounds, receipt.scale) {
+                super::reporting::emit(|sink| {
+                    sink.record(
+                        "integration.live.layout_wait",
+                        id,
+                        &format!("stage={stage:?}; located={bounds:?}; drawn={:?}; scale={}; image={:?}; clip={:?}", receipt.bounds, receipt.scale, receipt.image, receipt.clip),
+                        [0, 0, 0, 0],
+                    );
+                });
+                return;
+            }
+        }
         if stage == Stage::Reveal {
             if let Some(after) = self.after.take() {
                 driver.phase = phase(after);
@@ -1275,18 +1337,45 @@ impl State {
                 .as_ref()
                 .is_some_and(|f| r.surface.frame.is_some_and(|draw| draw.matches_content(f)))
             {
+                super::reporting::emit(|sink| {
+                    sink.record(
+                        "integration.live.gesture_wait",
+                        id,
+                        &format!("expected={:?}; drawn={:?}", self.expected, r.surface.frame),
+                        [r.generation, 0, 0, 0],
+                    );
+                });
                 return;
             }
             let mut points = [0.0; 4];
             for (n, (x, y)) in ends.into_iter().enumerate() {
-                let x = r.image.x + r.image.width * x;
-                let y = r.image.y + r.image.height * y;
-                if !r.clip.contains(iced::Point::new(x, y)) {
-                    driver.fail("Review input outside drawn image clip");
-                    return;
+                let mut point = iced::Point::new(
+                    r.image.x + r.image.width * x,
+                    r.image.y + r.image.height * y,
+                );
+                if !r.clip.contains(point) {
+                    // The integer GPU scissor can trim part of an edge pixel.
+                    // Select its visible footprint without changing the source
+                    // pixel addressed by the gesture or accepting a hidden pixel.
+                    let extent = &self.expected.as_ref().unwrap().extent;
+                    let (w, h) = (extent.width as f32, extent.height as f32);
+                    let pixel = Rectangle {
+                        x: r.image.x + (x * w).floor() * r.image.width / w,
+                        y: r.image.y + (y * h).floor() * r.image.height / h,
+                        width: r.image.width / w,
+                        height: r.image.height / h,
+                    };
+                    let Some(visible) = pixel
+                        .intersection(&r.clip)
+                        .filter(|visible| visible.width > 0.0 && visible.height > 0.0)
+                    else {
+                        driver.fail("Review input outside drawn image clip");
+                        return;
+                    };
+                    point = visible.center();
                 }
-                points[2 * n] = x;
-                points[2 * n + 1] = y;
+                points[2 * n] = point.x;
+                points[2 * n + 1] = point.y;
             }
             points
         } else {
@@ -1471,7 +1560,10 @@ impl State {
                 height: 8.0 * receipt.scale,
             };
             if !receipt.clip.contains(area.center()) {
-                driver.fail("Paired proposal caption lies beyond the drawn workspace");
+                driver.fail(&format!(
+                    "Paired proposal caption lies beyond the drawn workspace: stage={which:?} label={label:?} crop={crop:?} image={:?} clip={:?} region={:?} scale={} area={area:?}",
+                    receipt.image, receipt.clip, receipt.surface.content_region(), receipt.scale
+                ));
                 return Task::none();
             }
             points.extend([area.x, area.y, area.width, area.height]);

@@ -1880,6 +1880,15 @@ test('screen canvas evidence retains source coordinates and expires with its GPU
     key,'Initial',fields,facts,image,crop,[],[],host,(...outcome) => outcomes.push(outcome));
   const draw = selected => browser.mmltkIntegrationReceipt(control, selected, revision, 11n);
   draw(key);
+  const delivered = [];
+  browser.mmltkIntegrationReviewInput(browser.mmltkIntegrationProbe(control), '', [40,50,40,50],
+    result => delivered.push(result));
+  f.flushMicrotasks();
+  assert.deepEqual(delivered, [], 'DOM dispatch cannot advance review and scroll away the clicked control');
+  f.frames.shift()();
+  assert.deepEqual(delivered, [], 'the interaction must settle before the next review action');
+  f.flushFrames();
+  assert.deepEqual(delivered, [true]);
   browser.mmltkIntegrationPresentationSettled(outcome => {
     assert.equal(outcome, 'observed');
     probe(false);

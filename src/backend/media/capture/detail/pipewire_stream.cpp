@@ -592,12 +592,18 @@ struct PipeWireStream::Impl {
   connection = static_cast<pw_link*>(pw_registry_bind(registry, id, PW_TYPE_INTERFACE_Link, std::min(version, static_cast<unsigned>(PW_VERSION_LINK)), 0));
   if (!connection) return;
   connection_id = id;
+  common::logging::observe("capture", spdlog::level::debug, [&](auto& log) {
+   log.debug(R"({{"event":"live.screen.link_observed","session":{},"global":{},"proxy":{}}})", session, id, pw_proxy_get_id(reinterpret_cast<pw_proxy*>(connection)));
+  });
   static const pw_link_events events{.version = PW_VERSION_LINK_EVENTS, .info = [](void* data, const pw_link_info* info) {
    if (info->state == PW_LINK_STATE_ERROR) callback(data, [&](Impl& s) { s.fail(stream_error(info->error ? info->error : "authorized monitor link failed")); });
   }};
   pw_link_add_listener(connection, &connection_hook, &events, this);
  }
  void forget_link() {
+  common::logging::observe("capture", spdlog::level::debug, [&](auto& log) {
+   log.debug(R"({{"event":"live.screen.link_forgotten","session":{},"global":{},"proxy":{}}})", session, connection_id, connection ? pw_proxy_get_id(reinterpret_cast<pw_proxy*>(connection)) : PW_ID_ANY);
+  });
   if (connection) pw_proxy_destroy(reinterpret_cast<pw_proxy*>(std::exchange(connection, nullptr)));
   connection_id = PW_ID_ANY;
  }
@@ -673,8 +679,17 @@ struct PipeWireStream::Impl {
      }
     });
    };
-   callbacks.error = [](void* data, std::uint32_t id, int, int result, const char* message) {
+   callbacks.error = [](void* data, std::uint32_t id, int error_sequence, int result, const char* message) {
     callback(data, [&](Impl& s) {
+     common::logging::observe("capture", spdlog::level::debug, [&](auto& log) {
+      log.debug(R"({{"event":"live.screen.core_error","session":{},"object":{},"result":{},"monitor_proxy":{},"link_proxy":{},"monitor_global":{},"link_global":{},"sequence":{}}})", s.session, id, result,
+       s.monitor ? pw_proxy_get_id(reinterpret_cast<pw_proxy*>(s.monitor)) : PW_ID_ANY, s.connection ? pw_proxy_get_id(reinterpret_cast<pw_proxy*>(s.connection)) : PW_ID_ANY, s.node, s.connection_id, error_sequence);
+      log.debug("PipeWire core object={} sequence={} result={}: {}", id, error_sequence, result, message ? message : "");
+     });
+     // Registry binds and destroys race ordinary link replacement. Their
+     // expired resources do not terminate the authorized monitor: node removal,
+     // stream state and link info below report that owner's terminal failures.
+     if (result == -ENOENT || result == -ESTALE) return;
      if (s.monitor && id == pw_proxy_get_id(reinterpret_cast<pw_proxy*>(s.monitor)) && (result == -EACCES || result == -ENOTSUP)) {
       s.readable_formats = false;
       s.format_sync = -1;

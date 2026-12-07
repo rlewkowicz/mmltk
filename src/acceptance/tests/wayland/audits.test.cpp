@@ -1374,7 +1374,7 @@ TEST_CASE("Screen measurement joins each producer tick to its original PTS, acce
  const std::string fault = GENERATE("none", "missing-ready", "missing-delivery", "no-deliveries", "wrong-producer", "fallback-clock", "callback-order", "late", "missed-tick", "wrong-input",
   "carried-in", "crossing-start", "no-predecessor", "model-tail", "cancelled-tail", "refused-tail", "failed-tail", "unobserved-tail", "earlier-input-tail", "model-foreign", "model-unknown",
   "model-unknown-unobserved", "model-preview", "model-unpublished", "model-empty-crop", "model-before-publication", "model-overlap", "model-mismatched-terminal", "model-terminal", "input-terminal",
-  "cold-clock", "cold-valid", "cold-unknown", "guard-resample", "interior-resample");
+  "cold-clock", "cold-valid", "cold-unknown", "guard-resample", "interior-resample", "model-delayed-terminal");
  const bool test_encoding = fault == "model-terminal" || fault == "input-terminal";
  const std::string encoding = test_encoding ? GENERATE("missing", "null", "false", "-1", "6", "256", "0.5", R"("0oops")", R"("18446744073709551616")", R"("0")", "0") : "";
  CAPTURE(fault, encoding);
@@ -1464,6 +1464,11 @@ TEST_CASE("Screen measurement joins each producer tick to its original PTS, acce
    other["started_ns"] = started + 1;
    emit(other);
   }
+  if (fault == "model-delayed-terminal") {
+   auto other = model;
+   other["started_ns"] = ended + 1;
+   emit(other);
+  }
   if (!unobserved) {
    const auto outcome = fault == "cancelled-tail" ? AnalysisTerminal::Cancelled
                         : fault == "refused-tail" ? AnalysisTerminal::Refused
@@ -1484,6 +1489,11 @@ TEST_CASE("Screen measurement joins each producer tick to its original PTS, acce
      model["terminal"] = Json::parse(encoding);
    }
    emit(model);
+   if (fault == "model-delayed-terminal") {
+    model["started_ns"] = ended + 1;
+    model["ended_ns"] = ended + 2;
+    emit(model);
+   }
   }
  }
  log.close();
@@ -1493,7 +1503,7 @@ TEST_CASE("Screen measurement joins each producer tick to its original PTS, acce
  const auto data = screen.latency_evidence(with_call ? 1 : 0);
  const auto failure = screen.join_failure(SurfaceAudit{}, true);
  INFO(failure);
- const bool valid_call = boundary_model || fault == "cold-valid" || (test_encoding && (encoding == "0" || encoding == R"("0")"));
+ const bool valid_call = boundary_model || fault == "cold-valid" || fault == "model-delayed-terminal" || (test_encoding && (encoding == "0" || encoding == R"("0")"));
  CHECK((data.at("invalid") == 0 && data.at("stale_at_tick") == 0 && data.at("no_usable_at_tick") == 0 && data.at("late") == 0 && data.at("missed_source_ticks") == 0 && failure.empty()) ==
        (fault == "none" || fault == "guard-resample" || valid_call));
  CHECK(data.at("source_periods") == 301);

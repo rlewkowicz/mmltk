@@ -739,6 +739,15 @@ TEST_CASE("materialized event publisher preserves transient and essential failur
  CHECK(published.state_revision == 4U);
  explore(ExploreSystem::event_type{ExploreChanged{}});
  CHECK((notified == std::optional{PresentationSourceIdentity{PresentationSourceKind::Explore, 1U}}));
+ notified.reset();
+ ApplicationEventPublisher<&ApplicationSystems::live> live(absent, {}, [&](const PresentationSourceIdentity source) { notified = source; });
+ live(LiveSystem::event_type{LiveFrameCompleted{.revision = 9U, .frame = visual_frame({PresentationSourceKind::Live, 1U}, {640U, 640U}, 7U)}});
+ CHECK((notified == std::optional{PresentationSourceIdentity{PresentationSourceKind::Live, 1U}}));
+ notified.reset();
+ live(LiveSystem::event_type{LiveCollectionChanged{}});
+ CHECK_FALSE(notified);
+ live(LiveSystem::event_type{LiveVideoDevicesChanged{}});
+ CHECK_FALSE(notified);
 }
 TEST_CASE("clean identity preserves semantic updates and distinguishes geometry and legacy products", "[controller][browser][reflection]") {
  const std::array kinds{

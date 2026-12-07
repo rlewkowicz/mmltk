@@ -71,7 +71,7 @@ void* allocate_pitched(LiveCudaCommandScope& scope, LiveRetainedCudaStorage::Han
 LiveVideoIngress::CameraTransfers::CameraTransfers(capture::CaptureSession& source, LivePhysicalCudaContext context, std::uint32_t ingress_depth, VisualExtent receiver, std::function<void()> wake)
     : format(source.snapshot_format()), camera(source), cuda(std::move(context)), depth(camera_credit_count(format, ingress_depth)),
       staging_depth(format.pixel_format == V4L2_PIX_FMT_NV12 || format.width > receiver.width || format.height > receiver.height ? std::min(depth, maximum_camera_staging) : 0),
-      credits(std::make_shared<Credit[]>(depth)) {
+      credits(std::make_shared_for_overwrite<Credit[]>(depth)) {
  if (!depth || !format.width || !format.height) throw std::invalid_argument("Live camera transfer requires an admitted host layout");
  signal->set_listener(std::move(wake));
  const bool nv12 = format.pixel_format == V4L2_PIX_FMT_NV12;

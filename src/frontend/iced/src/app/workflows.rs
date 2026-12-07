@@ -2316,7 +2316,7 @@ mod tests {
             drop(app.on_transport(TransportEvent::Disconnected(
                 "peer replaced while dragging".into(),
             )));
-            let (connection, mut replacement) = Connection::test_channel();
+            let (connection, mut replacement) = Connection::test_channel_with_epoch(2);
             drop(app.on_transport(TransportEvent::Connected(connection)));
             let snapshots = crate::view_model::test_support::bootstrap_snapshots()
                 .into_iter()

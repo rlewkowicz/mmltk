@@ -665,8 +665,10 @@ impl<Message> Widget<Message, Theme, iced::Renderer> for Labelled<'_, Message> {
     }
     fn diff(&mut self, tree: &mut widget::Tree) {
         if self.source.prediction().is_none() {
-            *tree.state.downcast_mut::<RefCell<CaptionLayout>>().get_mut() =
-                CaptionLayout::default();
+            *tree
+                .state
+                .downcast_mut::<RefCell<CaptionLayout>>()
+                .get_mut() = CaptionLayout::default();
         }
         tree.diff_children(std::slice::from_mut(&mut self.child));
     }
@@ -1093,7 +1095,10 @@ mod tests {
             };
             assert_eq!(
                 footprint(36.0, edge_clip),
-                Some(Rectangle { width: 29.0, ..label })
+                Some(Rectangle {
+                    width: 29.0,
+                    ..label
+                })
             );
             let cropped = [10 * scale, 5 * scale, 50 * scale, 50 * scale];
             layout.prepare(
@@ -1194,7 +1199,9 @@ mod tests {
             tree.diff(element.as_widget_mut());
             renderer.reset(canvas);
             renderer.hint(scale);
-            let node = element.as_widget_mut().layout(&mut tree, &renderer, &limits);
+            let node = element
+                .as_widget_mut()
+                .layout(&mut tree, &renderer, &limits);
             element.as_widget().draw(
                 &tree,
                 &mut renderer,
@@ -1208,7 +1215,10 @@ mod tests {
             assert_eq!(captions.preparations, preparations);
             renderer.screenshot(
                 &iced::widget::shader::Viewport::with_physical_size(
-                    Size::new((canvas.width * scale) as u32, (canvas.height * scale) as u32),
+                    Size::new(
+                        (canvas.width * scale) as u32,
+                        (canvas.height * scale) as u32,
+                    ),
                     scale,
                 ),
                 Color::WHITE,
@@ -1266,9 +1276,8 @@ mod tests {
             width: 8,
             height: 4,
         });
-        let paired = |image| {
-            Source::Prediction(Arc::new(PredictionContent::from_live(Arc::new(image))))
-        };
+        let paired =
+            |image| Source::Prediction(Arc::new(PredictionContent::from_live(Arc::new(image))));
         let narrow_text = draw(paired(image.clone()), offered, canvas, 1.0, 2);
         assert_eq!(rgb(&narrow_text, 9, 13), [255, 0, 0]);
         let mut wide = image.clone();
@@ -2173,13 +2182,15 @@ mod tests {
         assert!(label.intersection(&clip).is_some());
         anchor.y = 0.0;
         assert!(
-            projection.label_bounds(&anchor, 53.0)
+            projection
+                .label_bounds(&anchor, 53.0)
                 .intersection(&clip)
                 .is_none()
         );
         anchor.y = 330.0;
         assert!(
-            projection.label_bounds(&anchor, 53.0)
+            projection
+                .label_bounds(&anchor, 53.0)
                 .intersection(&clip)
                 .is_none()
         );

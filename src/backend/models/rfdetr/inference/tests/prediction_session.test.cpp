@@ -99,9 +99,9 @@ import mmltk.backend.models.rfdetr.model_export;
 import mmltk.common.logging.mmltk_logging;
 namespace {
 struct NativeInstallationFault {
- cudaStream_t stream;
- cudaError_t create;
- cudaError_t settle;
+ cudaStream_t stream{};
+ cudaError_t create{};
+ cudaError_t settle{};
  bool injected{};
  unsigned synchronizations{};
  std::promise<void>* first_sync{};
@@ -124,8 +124,8 @@ struct OrtAllocatorObservation {
  bool session_released{};
  bool allocator_released{};
  unsigned waits_at_allocator_release{};
- std::function<void()> after_session;
- std::exception_ptr callback_failure;
+ std::function<void()> after_session{};
+ std::exception_ptr callback_failure{};
  static thread_local OrtAllocatorObservation* active;
 };
 thread_local OrtAllocatorObservation* OrtAllocatorObservation::active{};
@@ -1476,7 +1476,7 @@ TEST_CASE("ONNX lane admission retires partial sessions and preserves the reject
  const mmltk::testsupport::ScopedTestStream stream(0);
  const auto path = root.path() / "cast.onnx";
  const auto open = [&] {
-  return runtime::make_runtime_backend({.model_path = path, .device = 0, .command_stream = {reinterpret_cast<std::uintptr_t>(stream.get()), true}});
+  return runtime::make_runtime_backend({.model_path = path, .save_compiled_model_path = {}, .device = 0, .command_stream = {reinterpret_cast<std::uintptr_t>(stream.get()), true}});
  };
  using Tensor = mmltk_onnx::TensorProto;
  const auto write_model = [&](int input_type, int output_type, std::size_t outputs) {
@@ -1541,7 +1541,7 @@ TEST_CASE("ONNX lane admission retires partial sessions and preserves the reject
  OrtAllocatorObservation watch{.refuse_allocations = std::numeric_limits<unsigned>::max()};
  OrtAllocatorObservation::active = &watch;
  const mmltk::testsupport::ScopedTestCleanup clear{[] { OrtAllocatorObservation::active = nullptr; }};
- check_cuda_operation([&] { static_cast<void>(runtime::make_runtime_backend({.model_path = path, .device = 0})); },
+ check_cuda_operation([&] { static_cast<void>(runtime::make_runtime_backend({.model_path = path, .save_compiled_model_path = {}, .device = 0})); },
                       cudaErrorUnknown, "ONNX lane admission cleanup after refused session allocator");
  REQUIRE(watch.session);
  CHECK(watch.allocator_attempts >= 2);
@@ -1632,7 +1632,10 @@ TEST_CASE("Runtime lanes bind the requested device tensors across changed addres
   const auto other = devices - 1 - device;
   REQUIRE(cudaSetDevice(other) == cudaSuccess);
   {
-   runtime::TensorRtEngineOptions options{.device = device, .allow_fp16 = false, .optimization_profiles = {{"x", {1}, {2}, {3}}}};
+   runtime::TensorRtEngineOptions options;
+   options.device = device;
+   options.allow_fp16 = false;
+   options.optimization_profiles = {{"x", {1}, {2}, {3}}};
    runtime::TensorRtEngine engine(path, options);
    REQUIRE(engine.device() == device);
    engine.Save(engine_path);
@@ -1646,7 +1649,7 @@ TEST_CASE("Runtime lanes bind the requested device tensors across changed addres
    const auto kind = artifact == engine_path ? runtime::RuntimeBackendKind::TensorRt : runtime::RuntimeBackendKind::Onnx;
    const auto command = runtime::BorrowedCommandStream{reinterpret_cast<std::uintptr_t>(stream.get()), true};
    REQUIRE(cudaSetDevice(other) == cudaSuccess);
-   auto lane = runtime::make_runtime_backend({.kind = kind, .model_path = artifact, .device = device, .command_stream = command});
+   auto lane = runtime::make_runtime_backend({.kind = kind, .model_path = artifact, .save_compiled_model_path = {}, .device = device, .command_stream = command});
    REQUIRE(lane->device() == device);
    REQUIRE(lane->command_stream() == command);
    const auto type = lane->model_info().input.element_type;
@@ -1711,11 +1714,11 @@ TEST_CASE("Runtime lanes bind the requested device tensors across changed addres
       PendingRead access;
       NativeInstallationFault& fault;
      } read{{pending, source.device_data, outputs[0].device_data, sizeof(float)}, fault};
-     const runtime::RuntimeContinuation reject{.context = &read, .enqueue = [](void* opaque, int, std::uintptr_t stream) {
-      auto& read = *static_cast<RejectedRead*>(opaque);
-      read.access.Enqueue(stream);
-      NativeInstallationFault::active = &read.fault;
-      if (read.fault.record == cudaSuccess) throw std::domain_error("reject pending read");
+     const runtime::RuntimeContinuation reject{.context = &read, .enqueue = [](void* opaque, int, std::uintptr_t submitted_stream) {
+      auto& rejected = *static_cast<RejectedRead*>(opaque);
+      rejected.access.Enqueue(submitted_stream);
+      NativeInstallationFault::active = &rejected.fault;
+      if (rejected.fault.record == cudaSuccess) throw std::domain_error("reject pending read");
      }};
      auto custody = std::make_shared<std::array<torch::Tensor, 2>>(std::array{input, output});
      std::weak_ptr<void> retained = custody;
@@ -1770,10 +1773,10 @@ TEST_CASE("Runtime lanes bind the requested device tensors across changed addres
      mmltk::testsupport::CudaTestGate pending;
      auto trial = lane->MakeLane(command);
      auto storage = std::make_shared<std::array<torch::Tensor, 2>>(std::array{input.clone(), torch::empty_like(output)});
-     std::weak_ptr<void> retained = storage;
+     std::weak_ptr<void> retained_storage = storage;
      const auto source = buffer((*storage)[0], 2);
      std::array destinations{buffer((*storage)[1], 2)};
-     PendingRead read{pending, source.device_data, destinations[0].device_data, 2 * input.element_size()};
+     PendingRead read{pending, source.device_data, destinations[0].device_data, 2 * static_cast<std::size_t>(input.element_size())};
      const runtime::RuntimeContinuation enqueue{.context = &read, .enqueue = [](void* opaque, int, std::uintptr_t value) {
       static_cast<PendingRead*>(opaque)->Enqueue(value);
      }};
@@ -1797,11 +1800,11 @@ TEST_CASE("Runtime lanes bind the requested device tensors across changed addres
      const auto [status, observations] = mmltk::testsupport::await_test_future(disposition, "valid runtime receipt retirement", std::chrono::seconds{10});
      if (finish == Finish::Complete) {
       CHECK(status == runtime::kRuntimeSuccess);
-      CHECK(retained.expired());
+      CHECK(retained_storage.expired());
      } else {
       CHECK(status == (finish == Finish::AbandonLast ? cudaSuccess : cudaErrorIllegalAddress));
       CHECK(observations >= (finish == Finish::RetryClose ? 1U : 2U));
-      CHECK_FALSE(retained.expired());
+      CHECK_FALSE(retained_storage.expired());
       CHECK(cudaEventQuery(event) == cudaErrorNotReady);
       if (finish == Finish::RetryClose) {
        NativeInstallationFault second{.stream = stream.get(), .event = event, .observe = cudaErrorLaunchFailure};
@@ -1812,7 +1815,7 @@ TEST_CASE("Runtime lanes bind the requested device tensors across changed addres
        NativeInstallationFault::active = nullptr;
        pending.release();
        CHECK(trial->Close() == runtime::kRuntimeSuccess);
-       CHECK(retained.expired());
+       CHECK(retained_storage.expired());
       }
      }
     }
@@ -1883,7 +1886,7 @@ TEST_CASE("Runtime lanes bind the requested device tensors across changed addres
       }
      }
      // Use Torch's actual binding exception and the same classification as RF-DETR's output hook.
-     for (const auto [primary, settle] : {std::pair{cudaErrorMemoryAllocation, cudaSuccess}, std::pair{cudaErrorMemoryAllocation, cudaErrorIllegalAddress},
+     for (const auto& [primary, settle] : {std::pair{cudaErrorMemoryAllocation, cudaSuccess}, std::pair{cudaErrorMemoryAllocation, cudaErrorIllegalAddress},
                                          std::pair{cudaErrorLaunchFailure, cudaErrorIllegalAddress}}) {
       CAPTURE(primary, settle);
       auto trial = lane->MakeLane(command);
@@ -2220,10 +2223,10 @@ TEST_CASE("bbox-only runtime consumers do not turn mask capacity into demand", "
   auto options = model_options;
   options.registered_host_operations.context.context = &release;
   options.registered_host_operations.unregister = [](void* opaque, void* address) {
-   auto& release = *static_cast<CountRelease*>(opaque);
-   if (++release.calls == 1) {
-    release.reentered = release.lane->Close();
-    release.gate.receipt().ArriveAndWait();
+   auto& releasing = *static_cast<CountRelease*>(opaque);
+   if (++releasing.calls == 1) {
+    releasing.reentered = releasing.lane->Close();
+    releasing.gate.receipt().ArriveAndWait();
    }
    return cuMemHostUnregister(address);
   };
@@ -4629,7 +4632,7 @@ TEST_CASE("Caller-owned selected planes preserve coordinates covariance query or
  rfdetr::prepare_analysis_output(frame.output, layout, 3);
  rfdetr::deliver_analysis_output(masks, layout, frame.output, {reinterpret_cast<std::uintptr_t>(frame.stream), true}, *pinned, 0, false, 0.0F);
  CHECK(frame.output.proposals_available);
- CHECK(torch::equal(frame.Read(frame.output.proposals_xyxy, at::kFloat), masks.proposals[0]));
+ CHECK(torch::equal(frame.Read(frame.output.proposals_xyxy, at::kFloat), masks.proposals[0].cpu()));
  CHECK(frame.output.masks_available);
  const auto expected_masks = torch::tensor({{{6, 7, 8}, {9, 10, 11}}, {{0, 1, 2}, {3, 4, 5}}, {{6, 7, 8}, {9, 10, 11}}}, torch::kFloat16);
  CHECK(torch::equal(frame.Read(frame.output.masks, at::kHalf), expected_masks));

@@ -371,13 +371,17 @@ pub(crate) struct Capture {
 #[cfg(test)]
 impl Connection {
     pub(crate) fn test_channel() -> (Self, Capture) {
+        Self::test_channel_with_epoch(1)
+    }
+
+    pub(crate) fn test_channel_with_epoch(input_epoch: u64) -> (Self, Capture) {
         let (sender, receiver) = mpsc::channel(1);
         let connection = Self::new(sender);
         connection
             .observe(&crate::protocol::ServerRecord::Bootstrap(
                 crate::protocol::Bootstrap {
                     schema_fingerprint: crate::generated::SCHEMA_FINGERPRINT,
-                    input_epoch: 1,
+                    input_epoch,
                     snapshots: Vec::new(),
                 },
             ))

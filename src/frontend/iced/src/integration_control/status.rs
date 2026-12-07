@@ -141,8 +141,13 @@ impl Evidence {
                     && notice.kind == UiErrorKind::Failed
                     && notice.title == "Operation failed"
             };
-            if *stage == super::workflows::keypoints::Stage::Failed
-                && self.allowed.is_none()
+            // The provider prepares independently while capture is in its crop
+            // editor, so the deliberately removed artifact can fail before Apply.
+            if matches!(
+                stage,
+                super::workflows::keypoints::Stage::FailedCrop
+                    | super::workflows::keypoints::Stage::Failed
+            ) && self.allowed.is_none()
                 && model.notices.len() == 1
                 && let (Some(notice), Some(selection)) =
                     (model.notices.latest(), model.settings_snapshot.as_ref())

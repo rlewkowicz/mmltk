@@ -87,6 +87,7 @@ pub(crate) enum Stage {
     ApplyCameraCrop,
     UndoCameraCrop,
     CancelCameraCrop,
+    CameraCropApplied(u8),
     LiveFrame(u8),
     InspectTiming(u8),
     RevealLive(u8),
@@ -164,6 +165,7 @@ pub(in crate::integration_control) struct State {
     oks_bounds: Option<Rectangle>,
     live_revision: u64,
     live_completed_frames: u64,
+    crop_lifecycle_revision: u64,
     camera_crop_checks: u8,
     camera_crop_identity: Option<LiveGeometryIdentity>,
     video_devices_revision: u64,
@@ -253,6 +255,15 @@ impl State {
             .as_ref()
             .filter(|snapshot| snapshot.ready && !snapshot.busy);
         let live = model.live_snapshot.as_ref();
+        if matches!(
+            stage,
+            Stage::CameraCrop(_)
+                | Stage::ApplyCameraCrop
+                | Stage::UndoCameraCrop
+                | Stage::CancelCameraCrop
+        ) {
+            self.crop_lifecycle_revision = live.map_or(0, |value| value.lifecyclerevision);
+        }
         let overwrite = settled
             && settings
                 .draft
@@ -1053,6 +1064,18 @@ impl State {
             Stage::CancelCameraCrop if model.live_preview_matches() => {
                 control(widgets, driver, "live.crop.cancel")
             }
+            Stage::CameraCropApplied(index) => {
+                let Some(snapshot) = live.filter(|value| {
+                    value.lifecyclerevision > self.crop_lifecycle_revision
+                        && !value.croppending
+                        && value.capture.mode == LiveCaptureMode::Processing
+                }) else {
+                    return Task::none();
+                };
+                self.live_revision = snapshot.revision;
+                self.live_completed_frames = snapshot.completedframes;
+                phase(driver, Stage::LiveFrame(index))
+            }
             Stage::LiveFrame(index) => {
                 let Some(snapshot) = live.filter(|value| {
                     value.running
@@ -1139,8 +1162,10 @@ impl State {
                         && (timing.totalsamples == 0
                             || timing.totalms < timing.inferencems
                             || timing.detectionfps <= 0.0
-                            || !timing.producerfps.is_finite() || timing.producerfps <= 0.0
-                            || !timing.producerms.is_finite() || timing.producerms <= 0.0))
+                            || !timing.producerfps.is_finite()
+                            || timing.producerfps <= 0.0
+                            || !timing.producerms.is_finite()
+                            || timing.producerms <= 0.0))
                 {
                     driver.fail("Live TTD does not describe completed capture and model frames");
                     return Task::none();
@@ -2130,7 +2155,10 @@ impl State {
     ) {
         let x = receipt.image.x + x / width * receipt.image.width;
         let y = receipt.image.y + y / height * receipt.image.height;
-        if receipt.clip.contains(iced::Point::new(x, y)) {
+        // Cropped objects retain their complete semantic skeleton. Joints
+        // outside the image cannot be painted in its surrounding letterbox.
+        let point = iced::Point::new(x, y);
+        if receipt.image.contains(point) && receipt.clip.contains(point) {
             self.patches.extend([
                 x as f64,
                 y as f64,
@@ -2349,7 +2377,7 @@ impl State {
             Stage::RefreshVideoDevices => Stage::SelectCamera,
             Stage::SelectCamera => Stage::CameraSelected,
             Stage::StartLive(index) => Stage::CameraCrop(index),
-            Stage::CameraCrop(index) => Stage::LiveFrame(index),
+            Stage::CameraCrop(index) => Stage::CameraCropApplied(index),
             Stage::EditCameraCrop => {
                 if self.camera_crop_checks == 1 {
                     Stage::CameraCropWidth
@@ -2372,7 +2400,7 @@ impl State {
             }
             Stage::CenterCameraCrop => Stage::ApplyCameraCrop,
             Stage::ApplyCameraCrop | Stage::UndoCameraCrop | Stage::CancelCameraCrop => {
-                Stage::LiveFrame(0)
+                Stage::CameraCropApplied(0)
             }
             Stage::InspectTiming(index) => Stage::RevealLive(index),
             Stage::RevealLive(index) => Stage::RetainedLive(index),

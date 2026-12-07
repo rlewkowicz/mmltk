@@ -529,6 +529,24 @@ void LiveAnalyzerWorker::evaluate_decisions(DecisionQueue& queue, std::stop_toke
     auto& completion = *initial->completion;
     completion.initial_ = frame.decisions;
     completion.refusal_ = std::move(refusal);
+    common::logging::observe("live", spdlog::level::trace, [&](auto& log) {
+     const auto* decision = completion.initial_.get();
+     const auto& geometry = completion.capture();
+     const auto matching = std::ranges::count_if(policy->policy.regions, [&](const auto& region) { return region.enabled && region.binding.matches(spatial_binding(geometry)); });
+     log.trace(
+      R"({{"event":"live.collection.decision","session":{},"frame":{},"model":{},"policy":{},"regions":{},"matching_regions":{},"candidates":{},"background":{},"qualifying":{},"credit":{},"active":{},"refused":{}}})",
+      completion.frame().session, completion.frame().sequence, completion.generation(), policy->edit_revision, policy->policy.regions.size(), matching,
+      decision ? decision->candidates.size() : 0, decision ? std::ranges::count(decision->candidates, true, &LiveDecision::background) : 0,
+      decision ? std::ranges::count(decision->candidates, true, &LiveDecision::collect) : 0, bool(initial->credit), config_.samples && config_.samples->active(), !completion.refusal_.empty());
+     if (!decision || policy->policy.regions.empty()) return;
+     const auto candidate = std::ranges::find_if(decision->candidates, [](const auto& value) { return value.raw >= value.threshold; });
+     if (candidate == decision->candidates.end()) return;
+     const auto& region = completion.candidates()->regions()[candidate->region];
+     const auto box = (region.proposals_xyxy.empty() ? region.boxes_xyxy : region.proposals_xyxy)[candidate->candidate];
+     log.trace(R"({{"event":"live.collection.proposal","session":{},"frame":{},"region":{},"candidate":{},"proposal":[{},{},{},{}],"source_offset":[{},{}]}})",
+      completion.frame().session, completion.frame().sequence, candidate->region, candidate->candidate, box[0], box[1], box[2], box[3],
+      geometry.sampled.x + region.source_region.x, geometry.sampled.y + region.source_region.y);
+    });
     if (initial->credit) std::move(initial->credit).Complete(initial->completion);
     if (invalid_output) {
      (void)reject(frame.generation(), completion.refusal_);

@@ -285,7 +285,7 @@ public:
  void SetInputPeer(std::uint64_t);
  void SettingsChanged() noexcept;
  using visual_source = VisualSourceProjection<LiveSnapshot, PresentationSourceKind::Live, mmltk::frameworks::reflection::member_path<&LiveSnapshot::frame>,
-  mmltk::frameworks::reflection::member_path<&LiveSnapshot::revision>, LiveImageMetadata>;
+  mmltk::frameworks::reflection::member_path<&LiveSnapshot::frame, &VisualFrame::revision>, LiveImageMetadata>;
  using progress_type = LiveFrameCompleted;
  using event_type = std::variant<LiveFrameCompleted, LiveChanged, LiveFailed, LiveVideoDevicesChanged, LiveCollectionChanged>;
  LiveSystem(VisualDeviceSettings, LiveRuntimeFactory, SystemEventSink<event_type> = {}, VisualDiagnosticSink = {}, SettingsSystem* = nullptr, ModelSystem* = nullptr, LiveNativeConfiguration = {},

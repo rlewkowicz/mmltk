@@ -149,7 +149,17 @@ extern "C" cudaError_t __wrap_cudaMemcpy2DAsync(void* dst, std::size_t pitch, co
 }
 extern "C" cudaError_t __real_cudaLaunchKernel(const void*, dim3, dim3, void**, std::size_t, cudaStream_t);
 extern "C" cudaError_t __wrap_cudaLaunchKernel(const void* kernel, dim3 grid, dim3 block, void** args, std::size_t shared, cudaStream_t stream) {
- if (auto* trace = CameraSubmission::active) ++trace->kernels;
+ if (auto* trace = CameraSubmission::active) {
+  ++trace->kernels;
+  if (trace->gate && trace->conversion == stream) {
+   // Lazy kernel loading may synchronize the context. Load before the test's
+   // artificial conversion gate, which only the caller can release.
+   cudaFuncAttributes attributes{};
+   const auto loaded = cudaFuncGetAttributes(&attributes, kernel);
+   if (loaded != cudaSuccess) return loaded;
+   if (cuStreamWaitValue32(stream, trace->gate, 1, CU_STREAM_WAIT_VALUE_EQ) != CUDA_SUCCESS) return cudaErrorUnknown;
+  }
+ }
  return __real_cudaLaunchKernel(kernel, grid, block, args, shared, stream);
 }
 extern "C" cudaError_t __real_cudaStreamWaitEvent(cudaStream_t, cudaEvent_t, unsigned);
@@ -158,7 +168,6 @@ extern "C" cudaError_t __wrap_cudaStreamWaitEvent(cudaStream_t stream, cudaEvent
  if (auto* trace = CameraSubmission::active; trace && waited == cudaSuccess) {
   ++trace->waits;
   trace->conversion = stream;
-  if (trace->gate && cuStreamWaitValue32(stream, trace->gate, 1, CU_STREAM_WAIT_VALUE_EQ) != CUDA_SUCCESS) return cudaErrorUnknown;
  }
  return waited;
 }
@@ -1049,7 +1058,7 @@ TEST_CASE("NV12 capture negotiates the fastest mode and reuses pinned USERPTRs t
   std::atomic<bool> stable{true}, pinned{true}, realtime{true};
   std::atomic<unsigned> reused{}, returned{};
   std::atomic<capture::SourceRate> rate{};
-  std::vector<int> core, ordinary;
+  std::vector<int> core{}, ordinary{};
   int node = -1;
   std::atomic_bool capture_policy{}, ingress_policy{}, model_policy{}, decision_policy{}, compose_policy{};
   bool placed(bool critical, std::size_t index) const noexcept {
@@ -1374,7 +1383,9 @@ TEST_CASE("Camera upload credits retire independently of conversion and retained
  LiveVideoIngress ingress(&transfers, bounds, direct.pages ? 3 : 2, cuda, nullptr, &metrics);
  ingress.set_ready_listener(wake);
  ingress.start();
- const auto geometry = [&](VisualRegion crop) -> LiveOutputGeometry { return {{crop.width, crop.height}, {LiveSource::VideoDevice, start.identity, bounds, crop, false}}; };
+ const auto geometry = [&](VisualRegion crop) -> LiveOutputGeometry {
+  return {{crop.width, crop.height}, {LiveSource::VideoDevice, {start.identity.session, start.identity.generation}, bounds, crop, false}};
+ };
  const auto acquire = [&](LiveVideoIngress& graph) {
   DeviceFrameLease frame;
   REQUIRE(changed.Wait([&] {
@@ -3675,7 +3686,7 @@ TEST_CASE("A partial compact read with unproved settlement retains the completed
  std::weak_ptr<const DeviceFrameView> held = input;
  partial_compact_copy = {};
  partial_compact_failure = copy_failure;
- analyzer.replace([](auto stream, std::stop_token) { return std::make_shared<PlaneTestProvider>(stream.native_handle, false); }, release);
+ analyzer.replace([](auto command, std::stop_token) { return std::make_shared<PlaneTestProvider>(command.native_handle, false); }, release);
  REQUIRE(changed.Wait([&] { return analyzer.state().phase == LiveModelPhase::Ready; }, std::chrono::seconds(10)));
  config.samples->Start(analyzer.state().catalog);
  analyzer.offer(std::move(input));

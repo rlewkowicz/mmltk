@@ -1281,6 +1281,18 @@ mod tests {
         model.live_catalog_page_submitted(first.clone());
         // The outstanding receipt remains blocked on a server error. A new
         // catalog or bootstrap owns a fresh cursor even if an old reply arrives.
+        let request = model
+            .begin_intent(crate::generated::ApplicationIntentEndpoint::LiveReadCatalog)
+            .unwrap();
+        model.reduce_reply(
+            request,
+            Err(crate::protocol::ApplicationError {
+                category: crate::generated::ApplicationErrorCategory::Busy,
+                detail: "Live catalog revision expired".into(),
+            }),
+        );
+        assert!(model.notices.is_empty());
+        assert!(!model.has_pending(crate::generated::ApplicationIntentEndpoint::LiveReadCatalog));
         assert!(model.next_live_catalog_page().is_none());
         let mut later = ready.clone();
         later.revision += 3;

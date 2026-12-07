@@ -571,7 +571,7 @@ TEST_CASE("Retained Annotation saves corrected clean pixels and labels through t
  std::optional<nlohmann::json> automatic_policy;
  if (reference == Reference::Matched) {
   using media::test_support::LiveAnalysisFixture;
-  const media::LiveSpatialBinding binding{LiveSource::VideoDevice, {1, 1}, size, {0, 0, size.width, size.height}};
+  const media::LiveSpatialBinding binding{LiveSource::VideoDevice, {id.session, 1}, size, {0, 0, size.width, size.height}};
   policy->inherited_confidence = .375F;
   policy->policy.regions.push_back({.id = {1}, .kind = media::LiveRuleKind::Background, .binding = binding, .area = binding.sampled});
   testsupport::ScopedTestStream stream(0);

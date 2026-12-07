@@ -2510,6 +2510,9 @@ export function mmltkIntegrationReviewInput(receipt, key, points, delivered) {
     if (!canvas) { done('failed'); return; }
     const rect = canvas.getBoundingClientRect();
     const [x0,y0,x1,y1] = coords.map((v,i) => key ? v*(i%2 ? rect.height/canvas.height : rect.width/canvas.width) : v);
+    report({event:'integration.review.input',control:receipt?.control ?? '',
+      gesture:!!key,points:coords,css_points:[x0,y0,x1,y1],
+      canvas:[canvas.width,canvas.height],css:[rect.width,rect.height]});
     try {
       if (x0===x1 && y0===y1) {
         integrationClick(canvas,rect,x0,y0);
@@ -2519,7 +2522,7 @@ export function mmltkIntegrationReviewInput(receipt, key, points, delivered) {
         canvas.dispatchEvent(integrationPointer(rect,x1,y1,'pointermove',1));
         canvas.dispatchEvent(integrationPointer(rect,x1,y1,'pointerup',0));
       }
-      done('observed');
+      mmltkIntegrationPresentationSettled(done);
     } catch { done('failed'); }
   });
   return 1;

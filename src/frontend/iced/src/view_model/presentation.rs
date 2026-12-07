@@ -83,6 +83,20 @@ fn matching_live_preview(capture: &LiveCaptureFacts, frame: &LiveFrameGeometry) 
         && frame.sourceextent == capture.sourceextent
 }
 
+fn matching_live_image(state: &LiveSnapshot, image: &LiveImageMetadata) -> bool {
+    if image.capture.preview {
+        return false;
+    }
+    if state.running {
+        image.capture.source == state.capture.source
+            && image.capture.identity == state.capture.identity
+            && image.capture.sourceextent == state.capture.sourceextent
+            && image.capture.sampled == state.capture.committed
+    } else {
+        image.frame == state.frame
+    }
+}
+
 impl ApplicationModel {
     pub(crate) fn gallery_presentation(&self) -> GalleryPresentation {
         self.presentation_model.gallery_presentation
@@ -172,27 +186,60 @@ impl ApplicationModel {
         })
     }
 
+    /// Rectangle editing consumes geometry, not pixels. Retain the exact drawn
+    /// publication checks without requiring an outstanding GPU sample read.
+    pub(crate) fn live_region_mapping(
+        &self,
+    ) -> Option<(crate::generated::LiveSpatialBinding, VisualFrame)> {
+        let state = self.live_receiver_snapshot();
+        let drawn = presentation_surface::drawn_detail();
+        let drawable = self.presentation_model.drawable_live.as_ref();
+        #[cfg(target_arch = "wasm32")]
+        if presentation_surface::surface_trace_enabled() {
+            presentation_surface::emit_surface_trace(&format!(
+                "{{\"event\":\"iced.live.mapping_owners\",\"state\":{},\"drawn\":{},\"drawable\":{}}}",
+                state.is_some(),
+                drawn.is_some(),
+                drawable.is_some()
+            ));
+        }
+        let state = state?;
+        let (surface, crop) = drawn?;
+        let (drawable, input) = drawable?;
+        let frame = surface.frame?;
+        #[cfg(target_arch = "wasm32")]
+        if presentation_surface::surface_trace_enabled() {
+            presentation_surface::emit_surface_trace(&format!(
+                "{{\"event\":\"iced.live.mapping_admission\",\"frame\":{},\"allocation\":{},\"belongs\":{},\"product\":{},\"viewer\":{},\"crop\":{},\"capture\":{},\"drawn_revision\":{},\"drawable_revision\":{},\"input_revision\":{}}}",
+                surface.frame == drawable.frame,
+                presentation_surface::same_allocation(surface, *drawable),
+                frame.belongs_to(surface),
+                frame.matches_content(&input.frame),
+                surface.viewer_identity == drawable.viewer_identity,
+                crop == surface.content_region(),
+                matching_live_image(state, input),
+                frame.content_sequence,
+                drawable.frame.map_or(0, |frame| frame.content_sequence),
+                input.frame.revision
+            ));
+        }
+        (surface.frame == drawable.frame
+            && presentation_surface::same_allocation(surface, *drawable)
+            && frame.belongs_to(surface)
+            && frame.matches_content(&input.frame)
+            && surface.viewer_identity == drawable.viewer_identity
+            && crop == surface.content_region()
+            && matching_live_image(state, input))
+        .then(|| (input.capture.spatial_binding(), input.frame.clone()))
+    }
+
     pub(crate) fn live_draw(&self) -> Option<LiveDraw<'_>> {
         let state = self.live_receiver_snapshot()?;
         let (surface, product, input) = presentation_surface::drawn_live()?;
-        let matches = |image: &LiveImageMetadata| {
-            if image.capture.preview {
-                return false;
-            }
-            if state.running {
-                image.capture.source == state.capture.source
-                    && image.capture.identity == state.capture.identity
-                    && image.capture.sourceextent == state.capture.sourceextent
-                    && image.capture.sampled == state.capture.committed
-            } else {
-                // Stop can restore the exact retained input from a previous capture.
-                image.frame == state.frame
-            }
-        };
         let (drawable, image) = self.presentation_model.drawable_live.as_ref()?;
         if !presentation_surface::has_live_read(drawable.frame?)
-            || !matches(image)
-            || !matches(&input)
+            || !matching_live_image(state, image)
+            || !matching_live_image(state, &input)
         {
             return None;
         }

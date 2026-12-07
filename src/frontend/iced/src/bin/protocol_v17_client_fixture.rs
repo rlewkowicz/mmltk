@@ -1062,7 +1062,11 @@ fn validate_server_fixture() -> Result<(), Box<dyn std::error::Error>> {
         };
         require(
             observed.snapshotrevision
-                == if kind == generated::PresentationSourceKind::Predict {
+                == if matches!(
+                    kind,
+                    generated::PresentationSourceKind::Predict
+                        | generated::PresentationSourceKind::Live
+                ) {
                     7 + session
                 } else {
                     u64::MAX - session

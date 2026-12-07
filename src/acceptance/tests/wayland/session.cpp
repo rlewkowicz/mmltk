@@ -881,8 +881,10 @@ void WaylandSession::VerifyLiveSamples() const {
  }
 }
 void WaylandSession::RunWorkflows() {
- surface_audit.stream_history = profile_.starts_with("live-screen");
- browser.retain_surface_reports = !surface_audit.stream_history;
+ // Camera workflows also keep a continuous producer running through edits.
+ // Archive settled physical evidence instead of accumulating every frame.
+ surface_audit.stream_history = profile_.starts_with("live-screen") || profile_ == "keypoints";
+ browser.retain_surface_reports = !profile_.starts_with("live-screen");
  if (profile_ == "keypoints") surface_audit.draw_limit = kAcceptanceRecordLimit * mmltk::backend::models::rfdetr::kPresetCatalog.size();
  std::unique_ptr<mmltk::testsupport::WorkflowArtifactMutation> artifacts;
  if (profile_ == "keypoints")

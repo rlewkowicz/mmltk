@@ -832,6 +832,8 @@ void exercise_live_selection(SelectionCase selection_case) {
   CHECK(fresh.performance.producer_fps > 0);
   CHECK(original_read.analysis().completion()->capture_frame().sequence == 1);
   const auto preceding_frame = fresh.frame;
+  const auto preceding_observation = LiveSystem::visual_source::Observe(live.snapshot());
+  CHECK(preceding_observation.snapshot_revision == fresh.frame.revision);
   auto stage_only = fresh.performance;
   stage_only.capture_samples = 2;
   {
@@ -856,6 +858,7 @@ void exercise_live_selection(SelectionCase selection_case) {
   CHECK(stage.frame == preceding_frame);
   CHECK(stage_event.performance == stage_only);
   CHECK(stage.performance == stage_event.performance);
+  CHECK(LiveSystem::visual_source::Observe(stage) == preceding_observation);
   static_cast<void>(live.Resume());
   state->ready_generation = 5;
   live.SettingsChanged();

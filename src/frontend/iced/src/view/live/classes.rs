@@ -799,7 +799,9 @@ mod tests {
             .live
             .policy;
         let edit = Edit::Mutation(
-            Mutation::LiveGainEdit(LiveGainEdit { gain: 2.0 }),
+            Mutation::LiveGainEdit(LiveGainEdit {
+                gain: installed.gain + 1.0,
+            }),
             LiveEditDelivery::Preview,
         );
         let mut draft = Draft::default();

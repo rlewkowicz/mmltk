@@ -753,10 +753,13 @@ impl Component {
             preview.and_then(|(surface, capture)| Some((surface, capture, self.editor.as_ref()?)));
         let picker_workspace = model.live_picker_workspace();
         let draw = model.live_draw();
-        let native_binding = draw
-            .as_ref()
-            .and_then(LiveDraw::native)
-            .map(|image| image.capture.spatial_binding());
+        let native_binding = if self.panel == Panel::Regions {
+            model.live_region_mapping().map(|(binding, _)| binding)
+        } else {
+            draw.as_ref()
+                .and_then(LiveDraw::native)
+                .map(|image| image.capture.spatial_binding())
+        };
         let workspace = if picker_workspace {
             let aspect = settings.draft.as_ref().map_or(
                 crate::generated::WorkspaceAspectRatio::Widescreen,
@@ -1081,6 +1084,15 @@ impl Component {
                 return Ok(None);
             }
             Message::Region(action) => {
+                #[cfg(target_arch = "wasm32")]
+                if presentation_surface::surface_trace_enabled() {
+                    presentation_surface::emit_surface_trace(&format!(
+                        "{{\"event\":\"iced.live.region_input\",\"new\":{},\"active\":{},\"policy_pending\":{}}}",
+                        matches!(action, regions::Action::New(_)),
+                        self.regions.active(),
+                        self.policy.pending(),
+                    ));
+                }
                 self.deferred_assist.last_slider = None;
                 let settled = self.finish_spatial_input(model);
                 let Some(settings) = &model.settings_snapshot else {
@@ -1104,6 +1116,23 @@ impl Component {
                 gesture,
             } => {
                 use presentation_surface::SurfaceGestureKind::{Cancel, Viewport};
+                #[cfg(target_arch = "wasm32")]
+                if gesture.kind != Viewport && presentation_surface::surface_trace_enabled() {
+                    presentation_surface::emit_surface_trace(&format!(
+                        "{{\"event\":\"iced.live.spatial_input\",\"panel_matches\":{},\"mapping\":{},\"begin\":{},\"kind\":\"{:?}\",\"pressed\":{},\"x\":{},\"y\":{},\"region_active\":{},\"stroke\":{},\"editing_assist\":{},\"accepts_edits\":{}}}",
+                        self.panel == panel,
+                        mapping.is_some(),
+                        begin,
+                        gesture.kind,
+                        gesture.sample.pressed,
+                        gesture.sample.content_x,
+                        gesture.sample.content_y,
+                        self.regions.active(),
+                        self.regions.stroke_binding().is_some(),
+                        self.editing_assist(model),
+                        self.policy.accepts_edits(),
+                    ));
+                }
                 if self.panel != panel || gesture.kind == Viewport {
                     return Ok(None);
                 }
@@ -1115,15 +1144,7 @@ impl Component {
                 if !begin && (panel == Panel::Assist || self.regions.stroke_binding().is_none()) {
                     return Ok(None);
                 }
-                let draw = model.live_draw();
-                let admitted = mapping
-                    .as_ref()
-                    .zip(draw.as_ref())
-                    .filter(|((bound, _), draw)| {
-                        draw.native()
-                            .is_some_and(|image| image.capture.spatial_binding() == *bound)
-                    });
-                let Some(((binding, frame), draw)) = admitted else {
+                let Some((binding, frame)) = mapping.as_ref() else {
                     return Ok(self.finish_spatial_input(model));
                 };
                 let Some(settings) = &model.settings_snapshot else {
@@ -1132,7 +1153,12 @@ impl Component {
                 let live = &settings.settingsstate.workflows.live;
                 match panel {
                     Panel::Regions => {
-                        if self.editing_assist(model) || !self.policy.accepts_edits() {
+                        if self.editing_assist(model)
+                            || !self.policy.accepts_edits()
+                            || model
+                                .live_region_mapping()
+                                .is_none_or(|(current, _)| current != *binding)
+                        {
                             return Ok(self.finish_spatial_input(model));
                         }
                         self.deferred_assist.last_slider = None;
@@ -1145,11 +1171,19 @@ impl Component {
                         self.policy.queue(edit, &live.policy);
                         Outcome::PolicyQueued
                     }
-                    Panel::Assist if draw.product == *frame && !self.policy.pending() => {
+                    Panel::Assist if !self.policy.pending() => {
+                        let Some(draw) = model.live_draw().filter(|draw| {
+                            draw.product == *frame
+                                && draw.native().is_some_and(|image| {
+                                    image.capture.spatial_binding() == *binding
+                                })
+                        }) else {
+                            return Ok(self.finish_spatial_input(model));
+                        };
                         return Ok(self.assist.click(
                             model,
                             self.policy.policy(live),
-                            draw,
+                            &draw,
                             gesture,
                         ));
                     }
@@ -2194,7 +2228,8 @@ mod tests {
             page.component.displayed_policy(&live).regions.len(),
             released.regions.len() + 1
         );
-        // The shader has finished this pointer before its release reaches the reducer.
+        // Losing the drawn publication cancels the pending region even though
+        // retiring only the physical GPU read preserves its geometry.
         let terminal = page
             .tree
             .pointer(
@@ -2205,6 +2240,8 @@ mod tests {
             )
             .unwrap();
         drop(later_read);
+        assert!(model.live_region_mapping().is_some());
+        surface::clear_drawn_detail();
         assert!(
             page.component
                 .update(&model, &mut page.settings, terminal)

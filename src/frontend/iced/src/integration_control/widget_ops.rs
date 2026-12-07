@@ -246,6 +246,26 @@ pub(super) fn scroll_target_into_view(
         ))
 }
 
+/// Release a located control only after the browser can draw the scrolled tree.
+/// Keeping its location request pending prevents a microtask-only reveal loop.
+pub(super) fn after_presentation(message: RootMessage) -> Task<RootMessage> {
+    #[cfg(target_arch = "wasm32")]
+    {
+        let (send, receive) = iced::futures::channel::oneshot::channel();
+        let completed = wasm_bindgen::closure::Closure::once_into_js(move |outcome: String| {
+            if outcome == "observed" {
+                let _ = send.send(message);
+            }
+        });
+        crate::integration_control::presentation_settled_js(&completed);
+        Task::future(async move { receive.await.ok() }).and_then(Task::done)
+    }
+    #[cfg(not(target_arch = "wasm32"))]
+    {
+        Task::done(message)
+    }
+}
+
 pub(super) fn reveal_control(
     control: String,
     generation: u64,

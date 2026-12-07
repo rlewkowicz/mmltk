@@ -52,19 +52,24 @@ void ScreenAudit::observe_call(const Json& record, bool starting) {
   return;
  }
  if (starting) {
-  if (active_model_ || call.started_ns < previous_model_end_) {
+  if (active_models_.size() >= 2 || call.started_ns <= previous_model_start_ || call.started_ns < previous_model_end_) {
    model_failure_ = "provider started overlapping calls";
    return;
   }
-  active_model_ = call;
+  for (auto& [pending, following_start] : active_models_)
+   if (!following_start) following_start = call.started_ns;
+  active_models_.emplace(call, 0);
+  previous_model_start_ = call.started_ns;
  } else {
   const auto terminal = analysis_terminal(record);
-  if (active_model_ != call || !terminal) {
+  const auto pending = active_models_.find(call);
+  if (pending == active_models_.end() || !terminal) {
    model_failure_ = "provider terminal lacks its started call or recognized outcome";
    return;
   }
-  active_model_.reset();
-  previous_model_end_ = ended;
+  if (pending->second && ended > pending->second) model_failure_ = "provider started overlapping calls";
+  active_models_.erase(pending);
+  previous_model_end_ = std::max(previous_model_end_, ended);
   if (record.at("cold") == true) {
    REQUIRE(cold_models_.size() < kAcceptanceGenerationLimit);
    auto& cold = cold_models_.emplace_back(record);

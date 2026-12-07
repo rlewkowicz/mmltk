@@ -100,6 +100,11 @@ impl ApplicationModel {
         match result {
             Err(error) => {
                 let current_failure = match context {
+                    // Background catalog reads can expire while a new model or
+                    // held sample installs its own independently paged catalog.
+                    ApplicationIntentEndpoint::LiveReadCatalog => {
+                        error.category != crate::generated::ApplicationErrorCategory::Busy
+                    }
                     ApplicationIntentEndpoint::TrainingOpenRun
                     | ApplicationIntentEndpoint::TrainingHistory => {
                         self.workflow.output.fail(correlation)

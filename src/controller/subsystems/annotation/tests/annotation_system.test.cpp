@@ -488,7 +488,8 @@ TEST_CASE("Refine preserves receiver pixels and journal through input and first-
   read.document = meaning;
   return read;
  };
- AnnotationSystem editor{kDevice, TestAnnotationAlgorithm::CreateRuntime(backend, render.probe), borrow_exact, [&](const VisualFrame& f) {
+ // Match the native receiver: retain reviewed pixels while the other output is edited.
+ AnnotationSystem editor{kDevice, TestAnnotationAlgorithm::CreateRuntime(backend, render.probe, 2U), borrow_exact, [&](const VisualFrame& f) {
   VisualTrainingDocumentRead read{borrow_exact(f)};
   if (!read.exact.valid()) return read;
   read.materialize = [&, f](std::uint64_t hold) {
