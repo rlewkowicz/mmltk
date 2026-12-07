@@ -100,6 +100,8 @@ add_library(
 mmltk_configure_component(
     mmltk_backend_models_rfdetr_export PUBLIC_DECLARATIONS)
 
+mmltk_register_private_headers(mmltk_backend_models_rfdetr_export deployment_input.h)
+mmltk_register_ordinary_sources(mmltk_backend_models_rfdetr_export deployment_input.cpp)
 mmltk_register_retained_module_providers(
     mmltk_backend_models_rfdetr_export export.cppm)
 mmltk_register_retained_module_providers(

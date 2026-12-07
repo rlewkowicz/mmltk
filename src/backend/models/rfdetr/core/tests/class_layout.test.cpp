@@ -234,36 +234,6 @@ TEST_CASE("Artifact task roles reject contradictory incomplete and unsupported o
  }
  CHECK_THROWS_AS(r::validate_rfdetr_output_layout(info), std::invalid_argument);
 }
-TEST_CASE("Deployment admission binds calibration to the source's image geometry and task", "[rfdetr][deployment]") {
- auto info = task_output_info(r::ModelTask::Segmentation);
- info.input = {"pixels", {2, 3, 32, 48}, "float32"};
- r::DeploymentBuild build;
- build.batch_size = 2;
- CHECK(build.precision == r::DeploymentPrecision::Float16);
- REQUIRE_FALSE(r::admit_deployment_input(info, build).calibration);
- build.calibration.emplace();
- build.calibration->source = r::CalibrationSource::TrainingSplit;
- CHECK_THROWS_AS(r::admit_deployment_input(info, build), std::invalid_argument);
- build.precision = r::DeploymentPrecision::MixedInt8Float16;
- CHECK_THROWS_AS(r::admit_deployment_input(info, build), std::invalid_argument);
- const auto input = r::admit_deployment_input(info, build, "selected-training.bin");
- CHECK(input.task == r::ModelTask::Segmentation);
- CHECK(input.channels == 3);
- CHECK(input.height == 32);
- CHECK(input.width == 48);
- REQUIRE(input.calibration);
- CHECK(input.calibration->path == "selected-training.bin");
- CHECK(input.calibration->source == r::CalibrationSource::CompiledDataset);
- SECTION("dynamic batch") { info.input.shape[0] = -1; }
- SECTION("fixed batch mismatch") { build.batch_size = 1; }
- SECTION("fixed output batch mismatch") {
-  for (auto& output : info.outputs) output.shape[0] = 1;
- }
- SECTION("missing source") { build.calibration.reset(); }
- SECTION("explicit training path") { build.calibration->path = "held-out.bin"; }
- SECTION("unavailable channel") { info.input.shape[1] = 1; }
- CHECK_THROWS_AS(r::admit_deployment_input(info, build, "selected-training.bin"), std::invalid_argument);
-}
 TEST_CASE("Model schema admission bounds escaped JSON and validates optional raw evidence", "[rfdetr][layout][keypoints]") {
  catalog::ClassKeypointSchema joints;
  for (unsigned index = 0; index < 128; ++index) {

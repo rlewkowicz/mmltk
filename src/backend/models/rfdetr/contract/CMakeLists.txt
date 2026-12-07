@@ -35,6 +35,7 @@ mmltk_register_public_headers(
         workflow_requests.h)
 mmltk_register_ordinary_sources(
     mmltk_backend_models_rfdetr_contract
+    deployment.cpp
     model_config.cpp
     weight_catalog.cpp
     execution_plan.cpp

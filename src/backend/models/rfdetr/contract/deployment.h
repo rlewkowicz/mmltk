@@ -3,7 +3,6 @@
 #include <cstdint>
 #include <filesystem>
 #include <optional>
-#include <stdexcept>
 namespace mmltk::backend::models::rfdetr {
 enum class DeploymentPrecision : std::uint8_t { Float32, Float16, MixedInt8Float16 };
 MMLTK_REFLECT_ENUM(DeploymentPrecision)
@@ -24,16 +23,7 @@ struct DeploymentBuild final {
  MMLTK_MINIMUM(int, 1) int batch_size = 1;
  std::optional<DeploymentCalibration> calibration;
  bool operator==(const DeploymentBuild&) const = default;
- void validate() const {
-  using mmltk::frameworks::reflection::enum_contains;
-  if (!enum_contains(precision) || batch_size <= 0) throw std::invalid_argument("invalid RF-DETR deployment precision or fixed batch size");
-  if (precision == DeploymentPrecision::MixedInt8Float16 && !calibration) throw std::invalid_argument("mixed INT8 deployment requires calibration data");
-  if (!calibration) return;
-  if (precision != DeploymentPrecision::MixedInt8Float16) throw std::invalid_argument("floating deployment does not use calibration data");
-  if (!enum_contains(calibration->source) || calibration->image_limit <= 0) throw std::invalid_argument("invalid RF-DETR calibration source or image limit");
-  if ((calibration->source == CalibrationSource::TrainingSplit) != calibration->path.empty())
-   throw std::invalid_argument("select either the admitted training split or an explicit calibration path");
- }
+ void validate() const;
 };
 MMLTK_REFLECT_FIELDS(DeploymentBuild)
 }  // namespace mmltk::backend::models::rfdetr

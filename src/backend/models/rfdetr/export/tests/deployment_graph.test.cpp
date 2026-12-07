@@ -8,14 +8,18 @@
 #include "src/backend/models/rfdetr/core/model.h"
 #include "src/backend/models/rfdetr/core/model_info.h"
 #include "src/backend/models/rfdetr/core/model_state.h"
+#include "src/backend/models/rfdetr/export/deployment_input.h"
 #if MMLTK_RFDETR_PYTHON_CHECKPOINT_LOADER
 #include "src/backend/models/rfdetr/core/tests/checkpoint_fixture_support/upstream_oracle_fixture.h"
 #endif
 #include "src/common/io/file_digest.h"
 #include "src/common/io/file_memory.h"
 #include "src/common/math/checked_arithmetic.h"
+#include "src/frameworks/reflection/reflected_field_policy.h"
 #include "src/frameworks/reflection/reflection_metadata.h"
 #include "src/test_support/filesystem_test_utils.hpp"
+#include <catch2/generators/catch_generators.hpp>
+#include <catch2/matchers/catch_matchers_exception.hpp>
 #include <nlohmann/json.hpp>
 #include <algorithm>
 #include <array>
@@ -176,6 +180,119 @@ std::vector<std::string> admit_output_roles(const rf::ModelInfo& graph, rf::Mode
  return roles;
 }
 }  // namespace
+TEST_CASE("Deployment admission binds calibration to the source's image geometry and task", "[rfdetr][deployment]") {
+ using Source = rf::CalibrationSource;
+ using Precision = rf::DeploymentPrecision;
+ rf::ModelInfo info;
+ info.input = {"pixels", {2, 3, 32, 48}, "float32"};
+ info.outputs = {{"pred_logits", {2, 4, 3}, "float32"}, {"pred_boxes", {2, 4, 4}, "float32"}, {"pred_masks", {2, 4, 12, 16}, "float32"}};
+ rf::DeploymentBuild build;
+ build.batch_size = 2;
+ CHECK(build.precision == Precision::Float16);
+ REQUIRE_FALSE(rf::admit_deployment_input(info, build).calibration);
+ build.calibration.emplace();
+ build.calibration->source = Source::TrainingSplit;
+ CHECK_THROWS_AS(rf::admit_deployment_input(info, build), std::invalid_argument);
+ build.precision = Precision::MixedInt8Float16;
+ CHECK_THROWS_AS(rf::admit_deployment_input(info, build), std::invalid_argument);
+ const auto input = rf::admit_deployment_input(info, build, "selected-training.bin");
+ CHECK(input.task == rf::ModelTask::Segmentation);
+ CHECK(input.graph_batch == 2);
+ CHECK(input.channels == 3);
+ CHECK(input.height == 32);
+ CHECK(input.width == 48);
+ REQUIRE(input.calibration);
+ CHECK(input.calibration->path == "selected-training.bin");
+ CHECK(input.calibration->source == Source::CompiledDataset);
+ CHECK(build.calibration->source == Source::TrainingSplit);
+ CHECK(build.calibration->path.empty());
+
+ SECTION("fixed and dynamic floating builds retain the graph batch") {
+  build.precision = GENERATE(Precision::Float16, Precision::Float32);
+  build.calibration.reset();
+  const auto batch = GENERATE(2, -1);
+  info.input.shape[0] = batch;
+  for (auto& output : info.outputs) output.shape[0] = batch;
+  const auto floating = rf::admit_deployment_input(info, build);
+  CHECK(floating.graph_batch == batch);
+  CHECK_FALSE(floating.calibration);
+ }
+ SECTION("invalid graph or request") {
+  SECTION("dynamic batch") { info.input.shape[0] = -1; }
+  SECTION("fixed batch mismatch") { build.batch_size = 1; }
+  SECTION("fixed output batch mismatch") {
+   for (auto& output : info.outputs) output.shape[0] = 1;
+  }
+  SECTION("missing source") { build.calibration.reset(); }
+  SECTION("explicit training path") { build.calibration->path = "held-out.bin"; }
+  SECTION("unavailable channel") { info.input.shape[1] = 1; }
+  SECTION("non-FP32 calibration input") { info.input.dtype = "float16"; }
+  SECTION("image input rank") { info.input.shape.pop_back(); }
+  SECTION("invalid batch extent") { info.input.shape[0] = GENERATE(-2, 0); }
+  SECTION("nonpositive channel or spatial extent") {
+   const auto axis = GENERATE(1, 2, 3);
+   info.input.shape[axis] = GENERATE(0, -1);
+  }
+  SECTION("unselected explicit path") { build.calibration->source = Source::NormalizedArray; }
+  CHECK_THROWS_AS(rf::admit_deployment_input(info, build, "selected-training.bin"), std::invalid_argument);
+ }
+ SECTION("a malformed request reports its field and constraint") {
+  std::string_view cause;
+  SECTION("unknown precision") {
+   build.precision = static_cast<Precision>(255);
+   cause = "precision (InvalidValue)";
+  }
+  SECTION("unknown calibration source") {
+   build.calibration->source = static_cast<Source>(255);
+   cause = "source (InvalidValue)";
+  }
+  SECTION("nonpositive fixed batch size") {
+   build.batch_size = 0;
+   cause = "batch_size (BelowMinimum)";
+  }
+  SECTION("nonpositive calibration image limit") {
+   build.calibration->image_limit = 0;
+   cause = "image_limit (BelowMinimum)";
+  }
+  CHECK_THROWS_MATCHES(build.validate(), std::invalid_argument, Catch::Matchers::Message(std::format("invalid RF-DETR deployment field {}", cause)));
+ }
+ SECTION("explicit and selected paths share the reflected byte limit") {
+  const bool training_split = GENERATE(false, true);
+  if (!training_split) build.calibration->source = Source::CompiledDataset;
+  const auto admit = [&](const fs::path& path) {
+   if (training_split) return rf::admit_deployment_input(info, build, path);
+   build.calibration->path = path;
+   return rf::admit_deployment_input(info, build);
+  };
+  constexpr auto path_policy = mmltk::frameworks::reflection::policy_of_member<&rf::DeploymentCalibration::path>();
+  fs::path path = std::string(path_policy.maximum_bytes, 'a');
+  const auto admitted = admit(path);
+  REQUIRE(admitted.calibration);
+  CHECK(admitted.calibration->path == path);
+  CHECK(admitted.calibration->source == Source::CompiledDataset);
+  path += "a";
+  CHECK_THROWS_AS(admit(path), std::invalid_argument);
+ }
+ SECTION("calibration readers admit only the channels they can supply") {
+  struct Example { Source source; int channels; bool accepted; };
+  constexpr Example examples[] = {{Source::ImageDirectory, 1, true}, {Source::ImageDirectory, 3, true}, {Source::ImageDirectory, 4, false},
+                                  {Source::CompiledDataset, 1, false}, {Source::CompiledDataset, 3, true}, {Source::CompiledDataset, 4, false},
+                                  {Source::NormalizedArray, 1, true}, {Source::NormalizedArray, 3, true}, {Source::NormalizedArray, 4, true}};
+  for (const auto& [source, channels, accepted] : examples) {
+   CAPTURE(source, channels);
+   info.input.shape[1] = channels;
+   build.calibration->source = source;
+   build.calibration->path = "calibration-input";
+   if (accepted) {
+    const auto admitted = rf::admit_deployment_input(info, build);
+    CHECK(admitted.channels == channels);
+    CHECK(admitted.calibration == build.calibration);
+   } else {
+    CHECK_THROWS_AS(rf::admit_deployment_input(info, build), std::invalid_argument);
+   }
+  }
+ }
+}
 TEST_CASE("Deployment evidence binds source, sample and role identities", "[rfdetr][onnx][deployment]") {
  SECTION("exporter source") {
   const Json pins{{"deployment", {{"revision", "pinned"}}}, {"deployment_licenses", {{"deployment", "license-digest"}}},
