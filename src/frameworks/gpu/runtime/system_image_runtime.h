@@ -67,6 +67,7 @@ public:
  SystemImageRuntime& operator=(SystemImageRuntime&&) = delete;
  [[nodiscard]] int device() const noexcept;
  [[nodiscard]] const DeviceExecution* execution() const noexcept;
+ [[nodiscard]] bool SharesCudaContext(const DeviceContext&) const noexcept;
  [[nodiscard]] bool UsesContext(const DeviceContext&) const noexcept;
  void BindContext();
  void BeginWork();

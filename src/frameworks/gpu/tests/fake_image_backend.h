@@ -285,7 +285,7 @@ public:
   event_gate_ = gate->receipt();
   return gate;
  }
- [[nodiscard]] std::uintptr_t CreateContext(const int device, DeviceContextMode) override {
+ [[nodiscard]] CreatedContext CreateContext(const int device, DeviceContextMode) override {
   MaybeFail(FailurePoint::CreateContext);
   const std::uintptr_t context = next_.fetch_add(1U);
   {
@@ -293,7 +293,7 @@ public:
    devices_[context] = device;
   }
   ++contexts_created;
-  return context;
+  return {.handle = context};
  }
  void DestroyContext(const int, DeviceContextMode, const std::uintptr_t context) noexcept override {
   std::scoped_lock lock(mutex_);

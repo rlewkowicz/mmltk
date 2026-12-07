@@ -114,7 +114,7 @@ ImageCopyBackend::StreamSettlement RetainUnsettledRead(ImageStream& stream, Read
 }
 class NativeImageCopyBackend final : public ImageCopyBackend {
 public:
- [[nodiscard]] std::uintptr_t CreateContext(const int device, const DeviceContextMode mode) override {
+ [[nodiscard]] CreatedContext CreateContext(const int device, const DeviceContextMode mode) override {
   CheckCuda("initialize CUDA", cuInit(0U));
   CUdevice selected = 0;
   CheckCuda("select CUDA device", cuDeviceGet(&selected, device));
@@ -135,7 +135,7 @@ public:
     throw;
    }
   }
-  return reinterpret_cast<std::uintptr_t>(context);
+  return {.handle = reinterpret_cast<std::uintptr_t>(context), .native = context};
  }
  void DestroyContext(const int device, const DeviceContextMode mode, const std::uintptr_t context) noexcept override {
   if (context == 0U) return;
@@ -143,8 +143,7 @@ public:
    static_cast<void>(cuCtxDestroy(reinterpret_cast<CUcontext>(context)));
    return;
   }
-  CUcontext current = nullptr;
-  if (cuCtxGetCurrent(&current) == CUDA_SUCCESS && current == reinterpret_cast<CUcontext>(context)) static_cast<void>(cuCtxSetCurrent(nullptr));
+  // A primary retain owns a reference without pushing a thread stack entry.
   CUdevice selected = 0;
   if (cuDeviceGet(&selected, device) == CUDA_SUCCESS) static_cast<void>(cuDevicePrimaryCtxRelease(selected));
  }
@@ -312,18 +311,18 @@ struct DeviceContext::State final {
    if (execution->device != device) throw std::invalid_argument("image context placement device mismatch");
    policy.emplace(mmltk::common::system::ExecutionPolicyRequest{execution->placement.cpus, {}, 0, execution->placement.numa_node, -10, false});
   }
-  context = backend->CreateContext(device, mode);
-  if (context == 0U) throw std::runtime_error("image device context creation returned no context");
-  LogContext("created", this, context, device, mode);
+  owned = backend->CreateContext(device, mode);
+  if (owned.handle == 0U) throw std::runtime_error("image device context creation returned no context");
+  LogContext("created", this, owned.handle, device, mode);
  }
  ~State() {
-  LogContext("destroy", this, context, device, mode);
-  backend->DestroyContext(device, mode, context);
+  LogContext("destroy", this, owned.handle, device, mode);
+  backend->DestroyContext(device, mode, owned.handle);
  }
  int device = -1;
  DeviceContextMode mode = DeviceContextMode::Isolated;
  std::shared_ptr<ImageCopyBackend> backend;
- std::uintptr_t context = 0U;
+ ImageCopyBackend::CreatedContext owned{};
  std::optional<DeviceExecution> execution;
 };
 DeviceContext::DeviceContext(const int device, std::shared_ptr<ImageCopyBackend> backend, const DeviceContextMode mode, int numa_node, std::optional<DeviceExecution> execution)
@@ -331,12 +330,15 @@ DeviceContext::DeviceContext(const int device, std::shared_ptr<ImageCopyBackend>
 DeviceContext::~DeviceContext() = default;
 int DeviceContext::device() const noexcept { return state_->device; }
 const DeviceExecution* DeviceContext::execution() const noexcept { return state_->execution ? &*state_->execution : nullptr; }
+bool DeviceContext::SharesCudaContext(const DeviceContext& other) const noexcept {
+ return state_ && other.state_ && state_->owned.native && state_->owned.native == other.state_->owned.native && state_->device == other.state_->device;
+}
 void DeviceContext::Bind() const {
- LogContext("bind", state_.get(), state_->context, state_->device, state_->mode);
- state_->backend->BindContext(state_->context);
+ LogContext("bind", state_.get(), state_->owned.handle, state_->device, state_->mode);
+ state_->backend->BindContext(state_->owned.handle);
 }
 std::uintptr_t DeviceContext::CreateEvent() const {
- const auto event = state_->backend->CreateEvent(state_->context);
+ const auto event = state_->backend->CreateEvent(state_->owned.handle);
  if (event == 0U) throw std::runtime_error("image completion event creation returned no event");
  return event;
 }
@@ -351,7 +353,7 @@ DeviceContext DeviceContext::OnDevice(int device, std::optional<DeviceExecution>
  return DeviceContext(device, state_->backend, DeviceContextMode::PrimaryInterop, -1, std::move(execution));
 }
 void DeviceContext::DestroyEvent(std::uintptr_t event) const noexcept {
- if (event != 0U) state_->backend->DestroyEvent(state_->context, event);
+ if (event != 0U) state_->backend->DestroyEvent(state_->owned.handle, event);
 }
 void ImageCopyBackend::StreamNotification::Notify(CUresult status) noexcept {
  std::scoped_lock lock(return_mutex_);
@@ -370,7 +372,7 @@ struct ImageStream::NotificationState final {
  TerminalCudaRetirementOwner terminal{1U};
  TerminalCudaRetirementLease retention = ReserveTerminalCudaLease(terminal);
 };
-void ImageStream::Record(std::uintptr_t event) { context_.state_->backend->RecordEvent(context_.state_->context, stream_, event); }
+void ImageStream::Record(std::uintptr_t event) { context_.state_->backend->RecordEvent(context_.state_->owned.handle, stream_, event); }
 void ImageStream::Notify(std::function<void()> wake) {
  if (!wake) throw std::invalid_argument("image completion notification is empty");
  if (!notification_) notification_ = std::make_shared<NotificationState>(context_);
@@ -381,16 +383,16 @@ void ImageStream::Notify(std::function<void()> wake) {
  callback.completed_ = false;
  notification_->armed = true;
  try {
-  context_.state_->backend->NotifyStream(context_.state_->context, stream_, callback);
+  context_.state_->backend->NotifyStream(context_.state_->owned.handle, stream_, callback);
  } catch (...) {
   notification_->armed = false;
   callback.wake_ = {};
   throw;
  }
 }
-void ImageStream::AwaitEvent(std::uintptr_t event) { context_.state_->backend->WaitEvent(context_.state_->context, stream_, event); }
+void ImageStream::AwaitEvent(std::uintptr_t event) { context_.state_->backend->WaitEvent(context_.state_->owned.handle, stream_, event); }
 ImageStream::ImageStream(DeviceContext context) : context_(std::move(context)) {
- stream_ = context_.state_->backend->CreateStream(context_.state_->context);
+ stream_ = context_.state_->backend->CreateStream(context_.state_->owned.handle);
  if (stream_ == 0U) throw std::runtime_error("image stream creation returned no stream");
 }
 ImageStream::~ImageStream() { Close(); }
@@ -404,7 +406,7 @@ void ImageStream::Close() noexcept {
   stream_ = 0U;
   return;
  }
- if (stream_ != 0U) context_.state_->backend->DestroyStream(context_.state_->context, stream_);
+ if (stream_ != 0U) context_.state_->backend->DestroyStream(context_.state_->owned.handle, stream_);
  stream_ = 0U;
  notification_.reset();
 }
@@ -424,7 +426,7 @@ void ImageStream::Synchronize() {
  if (!settled.completion_reached || settled.failure) ThrowExecutionFailure(settled);
 }
 ImageCopyBackend::StreamSettlement ImageStream::Settle() noexcept {
- auto settled = context_.state_->backend->SettleStream(context_.state_->context, stream_);
+ auto settled = context_.state_->backend->SettleStream(context_.state_->owned.handle, stream_);
  if (notification_ && notification_->armed) {
   auto& callback = notification_->callback;
   std::unique_lock<std::mutex> returned;
@@ -455,15 +457,15 @@ void ImageStream::RethrowAfterSettlement(std::exception_ptr submission) {
 }
 struct ImageBuffer::State final {
  explicit State(DeviceContext selected) : context(std::move(selected)) {
-  completion = context.state_->backend->CreateEvent(context.state_->context);
+  completion = context.state_->backend->CreateEvent(context.state_->owned.handle);
   if (completion == 0U) throw std::runtime_error("image completion event creation returned no event");
  }
  ~State() {
   std::unique_lock lock(access);
-  if (plane.data != 0U && !external_storage) context.state_->backend->FreePlane(context.state_->context, plane.data);
-  if (reusable_plane.data != 0U) context.state_->backend->FreePlane(context.state_->context, reusable_plane.data);
+  if (plane.data != 0U && !external_storage) context.state_->backend->FreePlane(context.state_->owned.handle, plane.data);
+  if (reusable_plane.data != 0U) context.state_->backend->FreePlane(context.state_->owned.handle, reusable_plane.data);
   staging_owner.reset();
-  context.state_->backend->DestroyEvent(context.state_->context, completion);
+  context.state_->backend->DestroyEvent(context.state_->owned.handle, completion);
  }
  [[nodiscard]] std::uint64_t BeginWrite() {
   if (unsettled_source) throw std::runtime_error("image receiver retains an unsettled source");
@@ -482,10 +484,10 @@ struct ImageBuffer::State final {
   const std::uint32_t next_width = std::max(capacity_width, width);
   const std::uint32_t next_height = std::max(capacity_height, height);
   const auto identity = next_image_allocation_identity();
-  ImagePlaneView candidate = context.state_->backend->AllocatePlane(context.state_->context, kind, next_width, next_height);
+  ImagePlaneView candidate = context.state_->backend->AllocatePlane(context.state_->owned.handle, kind, next_width, next_height);
   if (!candidate.valid()) throw std::runtime_error("image plane allocation returned an invalid plane");
   candidate.allocation = {identity, next_width, next_height, allocation_owner};
-  if (plane.data != 0U && !external_storage) context.state_->backend->FreePlane(context.state_->context, plane.data);
+  if (plane.data != 0U && !external_storage) context.state_->backend->FreePlane(context.state_->owned.handle, plane.data);
   external_storage.reset();
   external_bytes = 0U;
   plane = candidate;
@@ -497,7 +499,7 @@ struct ImageBuffer::State final {
  void EnsureStaging(const std::size_t bytes) {
   if (staging_bytes >= bytes) return;
   const auto* execution = context.execution();
-  auto candidate = context.state_->backend->AllocatePinned(context.state_->context, execution ? &execution->placement : nullptr, bytes);
+  auto candidate = context.state_->backend->AllocatePinned(context.state_->owned.handle, execution ? &execution->placement : nullptr, bytes);
   if (candidate == nullptr) throw std::runtime_error("pinned staging allocation returned no memory");
   staging_owner.reset();
   staging_owner = std::move(candidate);
@@ -597,7 +599,7 @@ void ImageBuffer::Write(ImageStream& stream, const ImagePlaneKind kind, const st
  const auto next_revision = state_->BeginWrite();
  state_->EnsurePlane(kind, width, height);
  submit(state_->plane, stream.stream_);
- state_->context.state_->backend->RecordEvent(state_->context.state_->context, stream.stream_, state_->completion);
+ state_->context.state_->backend->RecordEvent(state_->context.state_->owned.handle, stream.stream_, state_->completion);
  state_->revision = next_revision;
 }
 ImageCopyPath ImageBuffer::CopyFrom(ImageStream& stream, BorrowedImageReadView source) {
@@ -618,12 +620,12 @@ ImageCopyPath ImageBuffer::CopyFrom(ImageStream& stream, BorrowedImageReadView s
   ImageCopyPath path = ImageCopyPath::SameDevice;
   const bool same_device = receiver_device == source_device;
   if (same_device || backend.CanAccessPeer(receiver_device, source_device)) {
-   backend.WaitEvent(state_->context.state_->context, stream.stream_, source.lease_->completion);
+   backend.WaitEvent(state_->context.state_->owned.handle, stream.stream_, source.lease_->completion);
    reads_submitted = true;
    if (same_device) {
-    backend.CopySameDevice(state_->context.state_->context, stream.stream_, state_->plane, source.lease_->state->context.state_->context, source_plane);
+    backend.CopySameDevice(state_->context.state_->owned.handle, stream.stream_, state_->plane, source.lease_->state->context.state_->owned.handle, source_plane);
    } else {
-    backend.CopyPeer(state_->context.state_->context, stream.stream_, receiver_device, state_->plane, source.lease_->state->context.state_->context, source_device, source_plane);
+    backend.CopyPeer(state_->context.state_->owned.handle, stream.stream_, receiver_device, state_->plane, source.lease_->state->context.state_->owned.handle, source_device, source_plane);
     path = ImageCopyPath::Peer;
    }
   } else {
@@ -631,13 +633,13 @@ ImageCopyPath ImageBuffer::CopyFrom(ImageStream& stream, BorrowedImageReadView s
    if (source_plane.descriptor.height > std::numeric_limits<std::size_t>::max() / row_bytes) throw std::overflow_error("staged image byte size exceeds addressable memory");
    state_->EnsureStaging(row_bytes * source_plane.descriptor.height);
    LogStaging(state_->context, source_device, row_bytes * source_plane.descriptor.height);
-   source.lease_->state->context.state_->backend->SynchronizeEvent(source.lease_->state->context.state_->context, source.lease_->completion);
+   source.lease_->state->context.state_->backend->SynchronizeEvent(source.lease_->state->context.state_->owned.handle, source.lease_->completion);
    reads_submitted = true;
-   backend.CopyDeviceToHost(source.lease_->state->context.state_->context, source_plane, state_->staging, row_bytes);
-   backend.CopyHostToDevice(state_->context.state_->context, stream.stream_, state_->staging, row_bytes, state_->plane);
+   backend.CopyDeviceToHost(source.lease_->state->context.state_->owned.handle, source_plane, state_->staging, row_bytes);
+   backend.CopyHostToDevice(state_->context.state_->owned.handle, stream.stream_, state_->staging, row_bytes, state_->plane);
    path = ImageCopyPath::PinnedStaging;
   }
-  backend.RecordEvent(state_->context.state_->context, stream.stream_, state_->completion);
+  backend.RecordEvent(state_->context.state_->owned.handle, stream.stream_, state_->completion);
   SettleReceiver(stream, receiver_completed);
   state_->revision = next_revision;
   return path;
@@ -725,7 +727,7 @@ struct ImageProductBuffer::State final {
      : context_(std::move(selected)), layout_(selected_layout), plane_count_(selected_layout == ImageProductLayout::CleanAndSemantic ? 2U : 1U), retirement_(std::move(retirement)) {
   planes_[0U] = std::make_unique<ImageBuffer>(context_);
   if (plane_count_ == 2U) planes_[1U] = std::make_unique<ImageBuffer>(context_);
-  completion_ = context_.state_->backend->CreateEvent(context_.state_->context);
+  completion_ = context_.state_->backend->CreateEvent(context_.state_->owned.handle);
   if (completion_ == 0U) throw std::runtime_error("image product completion event creation returned no event");
   if (retirement_) retirement_->Acquire();
  }
@@ -746,7 +748,7 @@ struct ImageProductBuffer::State final {
    workspace->Detach(owner);
   }
   for (auto& plane : planes_) plane.reset();
-  context_.state_->backend->DestroyEvent(context_.state_->context, completion_);
+  context_.state_->backend->DestroyEvent(context_.state_->owned.handle, completion_);
   for (auto& workspace : workspaces) workspace.reset();
   for (const auto& observation : observations) {
    const auto result = observation.TakeResult();
@@ -767,13 +769,13 @@ struct ImageProductBuffer::State final {
    const auto prior = raw.plane;
    auto next = raw.reusable_plane;
    const bool reused = next.valid() && next.allocation.width >= raw.capacity_width && next.allocation.height >= raw.capacity_height;
-   if (!reused) next = context_.state_->backend->AllocatePlane(context_.state_->context, prior.descriptor.kind, raw.capacity_width, raw.capacity_height);
+   if (!reused) next = context_.state_->backend->AllocatePlane(context_.state_->owned.handle, prior.descriptor.kind, raw.capacity_width, raw.capacity_height);
    if (!next.valid()) throw std::runtime_error("detached raw product allocation is invalid");
    next.descriptor.width = prior.descriptor.width;
    next.descriptor.height = prior.descriptor.height;
    if (!reused) next.allocation = {next_image_allocation_identity(), raw.capacity_width, raw.capacity_height, raw.allocation_owner};
    try {
-    context_.state_->backend->CopySameDevice(context_.state_->context, stream.native_handle(), next, context_.state_->context, prior);
+    context_.state_->backend->CopySameDevice(context_.state_->owned.handle, stream.native_handle(), next, context_.state_->owned.handle, prior);
     stream.Synchronize();
    } catch (...) {
     const auto failure = std::current_exception();
@@ -785,12 +787,12 @@ struct ImageProductBuffer::State final {
      raw.external_bytes = 0U;
      raw.unavailable.store(true, std::memory_order_release);
     } else if (!reused) {
-     context_.state_->backend->FreePlane(context_.state_->context, next.data);
+     context_.state_->backend->FreePlane(context_.state_->owned.handle, next.data);
     }
     stream.RethrowAfterSettlement(failure);
    }
    raw.plane = next;
-   if (!reused && raw.reusable_plane.data != 0U) context_.state_->backend->FreePlane(context_.state_->context, raw.reusable_plane.data);
+   if (!reused && raw.reusable_plane.data != 0U) context_.state_->backend->FreePlane(context_.state_->owned.handle, raw.reusable_plane.data);
    raw.reusable_plane = {};
    raw.capacity_width = next.allocation.width;
    raw.capacity_height = next.allocation.height;
@@ -895,7 +897,7 @@ void ImageStream::Await(const BorrowedImageProductReadView& source) {
  if (!source.valid()) throw std::invalid_argument("cannot await an invalid image product");
  const auto& product = *source.lease_->product;
  if (context_.state_->backend != product.context_.state_->backend) throw std::invalid_argument("source and receiver use different image backends");
- context_.state_->backend->WaitEvent(context_.state_->context, stream_, product.completion_);
+ context_.state_->backend->WaitEvent(context_.state_->owned.handle, stream_, product.completion_);
 }
 // CLEANUP-IGNORE: Product read special members retain a shared transaction lease; scalar reads own one plane lease.
 BorrowedImageProductReadView::BorrowedImageProductReadView() noexcept = default;
@@ -998,11 +1000,11 @@ void ImageProductBuffer::PublishAs(ImageStream& stream, const std::uint32_t widt
    // A late alias cutover preserves the old authoritative plane before
    // releasing it. Already borrowed raw pointers cannot reach this lock.
    if (raw.plane.valid() && !initialize && raw.plane.descriptor.width == width && raw.plane.descriptor.height == height) {
-    state_->context_.state_->backend->CopySameDevice(state_->context_.state_->context, stream.native_handle(), destination, state_->context_.state_->context, raw.plane);
+    state_->context_.state_->backend->CopySameDevice(state_->context_.state_->owned.handle, stream.native_handle(), destination, state_->context_.state_->owned.handle, raw.plane);
     stream.Synchronize();
    }
    if (raw.plane.data != 0U && !raw.external_storage) {
-    if (raw.reusable_plane.data != 0U) state_->context_.state_->backend->FreePlane(state_->context_.state_->context, raw.reusable_plane.data);
+    if (raw.reusable_plane.data != 0U) state_->context_.state_->backend->FreePlane(state_->context_.state_->owned.handle, raw.reusable_plane.data);
     raw.reusable_plane = raw.plane;
    }
    raw.external_storage = state_->workspace_;
@@ -1022,10 +1024,10 @@ void ImageProductBuffer::PublishAs(ImageStream& stream, const std::uint32_t widt
  }
  if (initialize) {
   for (std::size_t index = 0U; index != state_->plane_count_; ++index)
-   state_->context_.state_->backend->ClearPlane(state_->context_.state_->context, stream.native_handle(), state_->planes_[index]->state_->plane);
+   state_->context_.state_->backend->ClearPlane(state_->context_.state_->owned.handle, stream.native_handle(), state_->planes_[index]->state_->plane);
  }
  submit(state_->planes_[0U]->state_->plane, semantic, stream.native_handle());
- state_->context_.state_->backend->RecordEvent(state_->context_.state_->context, stream.native_handle(), state_->completion_);
+ state_->context_.state_->backend->RecordEvent(state_->context_.state_->owned.handle, stream.native_handle(), state_->completion_);
  state_->generation_sequence_ = std::max(state_->generation_sequence_, revision);
  state_->generation_ = revision;
 }
@@ -1057,16 +1059,16 @@ std::array<ImageCopyPath, 2U> ImageProductBuffer::CopyFromAs(ImageStream& stream
  const int source_device = source_product.context_.device();
  const bool staged = receiver_device != source_device && !backend.CanAccessPeer(receiver_device, source_device);
  if (staged)
-  backend.SynchronizeEvent(source_product.context_.state_->context, source_product.completion_);
+  backend.SynchronizeEvent(source_product.context_.state_->owned.handle, source_product.completion_);
  else
-  backend.WaitEvent(state_->context_.state_->context, stream.native_handle(), source_product.completion_);
+  backend.WaitEvent(state_->context_.state_->owned.handle, stream.native_handle(), source_product.completion_);
  // Initialize receiver-only storage before enqueueing any borrowed-source
  // reads, so an initializer exception cannot release a source still in use.
  for (std::size_t index = source.plane_count(); index < state_->plane_count_; ++index) {
   auto& receiver = *state_->planes_[index]->state_;
   const auto& extent = source.planes_[0U].plane().descriptor;
   receiver.EnsurePlane(ImagePlaneKind::Semantic, extent.width, extent.height);
-  backend.ClearPlane(state_->context_.state_->context, stream.native_handle(), receiver.plane);
+  backend.ClearPlane(state_->context_.state_->owned.handle, stream.native_handle(), receiver.plane);
   initialize_missing(receiver.plane, stream.native_handle());
  }
  bool reads_submitted = false;
@@ -1120,22 +1122,22 @@ std::array<ImageCopyPath, 2U> ImageProductBuffer::CopyFromAs(ImageStream& stream
    visit([&](const ImagePlaneView& destination, const ImagePlaneView& input) {
     reads_submitted = true;
     if (receiver_device == source_device) {
-     backend.CopySameDevice(state_->context_.state_->context, stream.native_handle(), destination, source_product.context_.state_->context, input);
+     backend.CopySameDevice(state_->context_.state_->owned.handle, stream.native_handle(), destination, source_product.context_.state_->owned.handle, input);
      paths[index] = ImageCopyPath::SameDevice;
     } else if (!staged) {
-     backend.CopyPeer(state_->context_.state_->context, stream.native_handle(), receiver_device, destination, source_product.context_.state_->context, source_device, input);
+     backend.CopyPeer(state_->context_.state_->owned.handle, stream.native_handle(), receiver_device, destination, source_product.context_.state_->owned.handle, source_device, input);
      paths[index] = ImageCopyPath::Peer;
     } else {
      const auto row_bytes = input.descriptor.row_bytes();
      auto* staging = static_cast<std::byte*>(receiver.staging) + staging_offset;
-     backend.CopyDeviceToHost(source_product.context_.state_->context, input, staging, row_bytes);
-     backend.CopyHostToDevice(state_->context_.state_->context, stream.native_handle(), staging, row_bytes, destination);
+     backend.CopyDeviceToHost(source_product.context_.state_->owned.handle, input, staging, row_bytes);
+     backend.CopyHostToDevice(state_->context_.state_->owned.handle, stream.native_handle(), staging, row_bytes, destination);
      staging_offset += row_bytes * input.descriptor.height;
      paths[index] = ImageCopyPath::PinnedStaging;
     }
    });
   }
-  backend.RecordEvent(state_->context_.state_->context, stream.native_handle(), state_->completion_);
+  backend.RecordEvent(state_->context_.state_->owned.handle, stream.native_handle(), state_->completion_);
   SettleReceiver(stream, receiver_completed);
   state_->generation_sequence_ = std::max(state_->generation_sequence_, next_generation);
   state_->generation_ = next_generation;

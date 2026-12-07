@@ -468,6 +468,9 @@ TEST_CASE("adopted image contexts validate complete ownership and retain indepen
  {
   SystemImageRuntime runtime({.device = 0, .backend = backend, .adopted_context = context});
   CHECK(runtime.UsesContext(*context));
+  const auto binds = backend->contexts_bound.load();
+  CHECK_FALSE(runtime.SharesCudaContext(*context));
+  CHECK(backend->contexts_bound == binds);
   {
    DeviceContext different(0, backend);
    CHECK_FALSE(runtime.UsesContext(different));
@@ -479,6 +482,32 @@ TEST_CASE("adopted image contexts validate complete ownership and retain indepen
  }
  CHECK(backend->contexts_created == 2U);
  CHECK(backend->contexts_destroyed == 2U);
+}
+TEST_CASE("physical CUDA compatibility compares retained owners without binding either context", "[gpu][hardware]") {
+ const int count = mmltk::testsupport::checked_cuda_device_count();
+ if (count == 0) SKIP("CUDA device unavailable");
+ const auto backend = cuda_image_copy_backend();
+ DeviceContext primary(0, backend, DeviceContextMode::PrimaryInterop);
+ SystemImageRuntime receiver({.device = 0, .context_mode = DeviceContextMode::PrimaryInterop});
+ DeviceContext isolated(0, backend);
+ DeviceContext opaque(0, std::make_shared<FakeImageBackend>());
+ CUcontext before{};
+ REQUIRE(cuCtxGetCurrent(&before) == CUDA_SUCCESS);
+ REQUIRE(before);
+ CHECK(receiver.SharesCudaContext(primary));
+ CHECK_FALSE(receiver.UsesContext(primary));
+ CHECK(isolated.SharesCudaContext(isolated));
+ CHECK_FALSE(receiver.SharesCudaContext(isolated));
+ CHECK_FALSE(receiver.SharesCudaContext(opaque));
+ if (count > 1) {
+  DeviceContext other(1, backend, DeviceContextMode::PrimaryInterop);
+  CHECK_FALSE(receiver.SharesCudaContext(other));
+ }
+ CUcontext after{};
+ REQUIRE(cuCtxGetCurrent(&after) == CUDA_SUCCESS);
+ CHECK(after == before);
+ REQUIRE(receiver.Retire().safe_to_destroy);
+ CHECK_FALSE(receiver.SharesCudaContext(primary));
 }
 TEST_CASE("isolated CUDA contexts preserve stack depth across rebinding and retirement", "[gpu][hardware]") {
  if (mmltk::testsupport::checked_cuda_device_count() == 0) SKIP("CUDA device unavailable");

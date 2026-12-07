@@ -8,18 +8,22 @@
 #include <utility>
 namespace mmltk::backend::media::live {
 struct LiveHeldRenderer::Resources {
+ struct Drawing {
+  explicit Drawing(const LiveAnalysisOrigin& source) : evaluator(source.device, source.execution, source.release) {}
+  std::optional<gpu::ImageStream> stream;
+  std::optional<gpu::ImageProductBuffer> image;
+  LiveDecisionWorker evaluator;
+  LiveInstanceDrawing instances;
+  LiveSkeletonDrawing skeletons;
+  std::shared_ptr<LiveAnalyzedInput> submitting;
+ };
  explicit Resources(std::shared_ptr<const LiveAnalysisOrigin> source)
      : origin(std::move(source)),
        context(origin->device, gpu::cuda_image_copy_backend(), gpu::DeviceContextMode::PrimaryInterop, -1, origin->execution),
-       evaluator(origin->device, origin->execution, origin->release) {}
+       drawing(std::in_place, *origin) {}
  std::shared_ptr<const LiveAnalysisOrigin> origin;
  gpu::DeviceContext context;
- std::optional<gpu::ImageStream> stream;
- std::optional<gpu::ImageProductBuffer> image;
- LiveDecisionWorker evaluator;
- LiveInstanceDrawing instances;
- LiveSkeletonDrawing skeletons;
- std::shared_ptr<LiveAnalyzedInput> submitting;
+ std::optional<Drawing> drawing;
 };
 LiveHeldRenderer::~LiveHeldRenderer() noexcept { Release(); }
 bool LiveHeldRenderer::Close() noexcept {
@@ -37,10 +41,13 @@ void LiveHeldRenderer::Release() noexcept {
   gpu::CudaContextScope scope({this, [](void* state) noexcept { static_cast<LiveHeldRenderer*>(state)->Quarantine(cudaErrorUnknown); }});
   scope.Run([&] {
    resources_->context.Bind();
-   gpu::ensure_cuda_ok(resources_->instances.Release(), "release held Live display indices");
-   if (!resources_->skeletons.Release()) throw std::runtime_error("release held Live skeletons");
-   resources_.reset();
+   gpu::ensure_cuda_ok(resources_->drawing->instances.Release(), "release held Live display indices");
+   if (!resources_->drawing->skeletons.Release()) throw std::runtime_error("release held Live skeletons");
+   // Drawing destructors use the origin binding. Its context and failure
+   // authority remain owned until the caller stack has been restored.
+   resources_->drawing.reset();
   });
+  resources_.reset();
  } catch (...) { Quarantine(cudaErrorUnknown); }
 }
 void LiveHeldRenderer::Render(gpu::SystemImageRuntime& receiver, gpu::SystemImageRuntime::OutputCandidate& candidate,
@@ -52,24 +59,15 @@ void LiveHeldRenderer::Render(gpu::SystemImageRuntime& receiver, gpu::SystemImag
  if (!retirement_.admission_open() || origin->release->status() != cudaSuccess) throw std::invalid_argument("Selected Live producer is unavailable");
  if (resources_ && resources_->origin != origin) Release();
  if (!retirement_.admission_open()) throw gpu::CudaContextFailure(true);
- gpu::BorrowedImageProductReadView fallback;
  gpu::CudaContextScope scope({this, [](void* state) noexcept { static_cast<LiveHeldRenderer*>(state)->Quarantine(cudaErrorUnknown); }});
  scope.Run([&] {
   if (!resources_) resources_ = std::make_shared<Resources>(origin);
-  auto& r = *resources_;
-  bool direct = false;
+  const auto& context = resources_->context;
+  auto& r = *resources_->drawing;
+  const bool direct = receiver.SharesCudaContext(context);
   try {
-   CUcontext receiver_context{};
-   if (receiver.device() == origin->device) {
-    // An image backend must establish its own CUDA context. An unrelated
-    // driver context left current by the caller cannot authorize direct writes.
-    scope.Select(nullptr);
-    receiver.BindContext();
-    receiver_context = scope.Current();
-   }
-   r.context.Bind();
-   direct = receiver_context && receiver_context == scope.Current();
-  } catch (const gpu::CudaContextFailure&) { throw; } catch (...) {
+   context.Bind();
+  } catch (...) {
    Quarantine(cudaErrorUnknown);
    throw gpu::ImageStreamExecutionFailure(std::current_exception());
   }
@@ -94,14 +92,11 @@ void LiveHeldRenderer::Render(gpu::SystemImageRuntime& receiver, gpu::SystemImag
    if (direct) {
     receiver.PublishRetained(candidate, source.width, source.height, draw);
    } else {
-    if (!r.stream) r.stream.emplace(r.context);
-    if (!r.image) r.image.emplace(r.context, gpu::ImageProductLayout::CleanAndSemantic);
+    if (!r.stream) r.stream.emplace(context);
+    if (!r.image) r.image.emplace(context, gpu::ImageProductLayout::CleanAndSemantic);
     fallback_submitted = true;
     r.image->Publish(*r.stream, source.width, source.height, draw);
     r.stream->Synchronize();
-    fallback_submitted = false;
-    fallback = r.image->Borrow();
-    if (!fallback.valid()) throw std::invalid_argument("Held Live render unavailable");
    }
   } catch (const gpu::ImageStreamExecutionFailure&) {
    Quarantine(cudaErrorUnknown);
@@ -130,8 +125,20 @@ void LiveHeldRenderer::Render(gpu::SystemImageRuntime& receiver, gpu::SystemImag
    std::rethrow_exception(failure);
   }
   r.submitting.reset();
+  if (!direct) {
+   auto source = r.image->Borrow();
+   if (!source.valid()) throw std::invalid_argument("Held Live render unavailable");
+   // CopyFrom owns receiver submission, settlement and any unproved source read.
+   try {
+    static_cast<void>(receiver.CopyFrom(candidate, std::move(source)));
+   } catch (const gpu::CudaContextFailure&) { throw; } catch (...) {
+    // Finalize here so a terminal restoration error follows the receiver's
+    // original submission and settlement failures.
+    static_cast<void>(scope.Finalize());
+    if (scope.terminal()) throw gpu::ImageStreamExecutionFailure(std::current_exception(), std::make_exception_ptr(gpu::CudaContextFailure(true)));
+    throw;
+   }
+  }
  });
- // The receiver takes custody of the settled intermediate during transfer.
- if (fallback.valid()) static_cast<void>(receiver.CopyFrom(candidate, std::move(fallback)));
 }
 }  // namespace mmltk::backend::media::live

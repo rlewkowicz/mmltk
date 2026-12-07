@@ -109,6 +109,7 @@ function(mmltk_add_backend_media_live_tests)
         mmltk_backend_media_live_tests PRIVATE
         PkgConfig::MMLTK_SCREEN_GL PkgConfig::MMLTK_SCREEN_PW
         mmltk_screen_capture_fixture
+        mmltk_frameworks_gpu_test_support
         mmltk_test_support
         mmltk_backend_media_live_test_support
         mmltk_backend_media_live_capture_fixture
@@ -116,7 +117,7 @@ function(mmltk_add_backend_media_live_tests)
         CUDA::cudart CUDA::cuda_driver)
     target_link_options(mmltk_backend_media_live_tests PRIVATE
         "LINKER:--wrap=pw_stream_dequeue_buffer"
-        "LINKER:--wrap=cuMemAllocPitch_v2" "LINKER:--wrap=cuMemcpy3DPeerAsync"
+        "LINKER:--wrap=cuMemAllocPitch_v2" "LINKER:--wrap=cuMemcpy3DPeerAsync" "LINKER:--wrap=cuStreamSynchronize" "LINKER:--wrap=cuCtxSetCurrent"
         "LINKER:--wrap=cuMemcpy2D_v2" "LINKER:--wrap=cuMemcpy2DAsync_v2"
         "LINKER:--wrap=cudaEventSynchronize" "LINKER:--wrap=cudaEventDestroy"
         "LINKER:--wrap=cudaStreamDestroy" "LINKER:--wrap=cudaFree"

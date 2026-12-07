@@ -159,7 +159,7 @@ class SettlementBackend final : public gpu::ImageCopyBackend {
 public:
  explicit SettlementBackend(PredictionSettlementFault& fault) : fault_(fault) {}
  std::optional<gpu::DeviceExecution> ResolveExecution(int device, int numa) override { return native_->ResolveExecution(device, numa); }
- std::uintptr_t CreateContext(int device, gpu::DeviceContextMode mode) override { return native_->CreateContext(device, mode); }
+ CreatedContext CreateContext(int device, gpu::DeviceContextMode mode) override { return native_->CreateContext(device, mode); }
  void DestroyContext(int device, gpu::DeviceContextMode mode, std::uintptr_t context) noexcept override { return native_->DestroyContext(device, mode, context); }
  void BindContext(std::uintptr_t context) override { return native_->BindContext(context); }
  std::uintptr_t CreateStream(std::uintptr_t context) override {

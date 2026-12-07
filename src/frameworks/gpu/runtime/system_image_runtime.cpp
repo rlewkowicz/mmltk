@@ -148,6 +148,7 @@ SystemImageRuntime::~SystemImageRuntime() noexcept {
  if (retirement.safe_to_destroy) state_.reset();
  retention_.reset();
 }
+bool SystemImageRuntime::SharesCudaContext(const DeviceContext& context) const noexcept { return state_ && !state_->retired && state_->context && state_->context->SharesCudaContext(context); }
 bool SystemImageRuntime::UsesContext(const DeviceContext& context) const noexcept { return state_ && !state_->retired && state_->context && *state_->context == context; }
 int SystemImageRuntime::device() const noexcept { return state_ && !state_->retired && state_->context ? state_->context->device() : -1; }
 const DeviceExecution* SystemImageRuntime::execution() const noexcept { return state_ && state_->context ? state_->context->execution() : nullptr; }

@@ -19,6 +19,10 @@
 #include "src/backend/media/live/tests/support/live_release_fault.h"
 #include "src/backend/media/capture/tests/support/observed_screen.h"
 #include "src/frameworks/gpu/cuda/terminal_cuda_retirement_owner.h"
+#include "src/frameworks/gpu/cuda/cuda_error.h"
+#include "src/frameworks/gpu/cuda/cuda_context_scope.h"
+#include "src/common/types/exception_message.h"
+#include "src/frameworks/gpu/tests/fake_image_backend.h"
 #include "src/backend/media/live/detail/live_region.h"
 #include "src/backend/media/live/tests/support/live_capture_fixture.h"
 #include "src/backend/media/capture/tests/support/screen_capture_fixture.h"
@@ -197,7 +201,13 @@ std::atomic<mmltk::testsupport::TestGate*> registering_transfer{}, preparing_cam
 namespace {
 struct HeldDrawingCounts final {
  static inline thread_local HeldDrawingCounts* active{};
+ static inline thread_local CUcontext refused_restore_target{};
  std::size_t planes{}, direct_copies{}, downloads{}, uploads{}, geometry_uploads{};
+ bool fail_second_copy{};
+ CUstream receiver_stream{};
+ CUDA_MEMCPY3D_PEER submitted_copy{};
+ CUcontext restore_target{};
+ unsigned refused_settlements{}, refused_restores{};
  HeldDrawingCounts() { active = this; }
  ~HeldDrawingCounts() { active = nullptr; }
 };
@@ -209,8 +219,35 @@ extern "C" CUresult __wrap_cuMemAllocPitch_v2(CUdeviceptr* ptr, std::size_t* pit
 }
 extern "C" CUresult __real_cuMemcpy3DPeerAsync(const CUDA_MEMCPY3D_PEER*, CUstream);
 extern "C" CUresult __wrap_cuMemcpy3DPeerAsync(const CUDA_MEMCPY3D_PEER* copy, CUstream stream) {
- if (HeldDrawingCounts::active) ++HeldDrawingCounts::active->direct_copies;
+ if (auto* trace = HeldDrawingCounts::active) {
+  ++trace->direct_copies;
+  if (trace->fail_second_copy && trace->direct_copies == 2) return CUDA_ERROR_OUT_OF_MEMORY;
+  const auto status = __real_cuMemcpy3DPeerAsync(copy, stream);
+  if (status == CUDA_SUCCESS && trace->fail_second_copy) {
+   trace->receiver_stream = stream;
+   trace->submitted_copy = *copy;
+  }
+  return status;
+ }
  return __real_cuMemcpy3DPeerAsync(copy, stream);
+}
+extern "C" CUresult __real_cuStreamSynchronize(CUstream);
+extern "C" CUresult __wrap_cuStreamSynchronize(CUstream stream) {
+ if (auto* trace = HeldDrawingCounts::active; trace && stream && trace->receiver_stream == stream) {
+  ++trace->refused_settlements;
+  HeldDrawingCounts::refused_restore_target = trace->restore_target;
+  return CUDA_ERROR_INVALID_HANDLE;
+ }
+ return __real_cuStreamSynchronize(stream);
+}
+extern "C" CUresult __real_cuCtxSetCurrent(CUcontext);
+extern "C" CUresult __wrap_cuCtxSetCurrent(CUcontext context) {
+ if (auto* trace = HeldDrawingCounts::active; trace && context && context == HeldDrawingCounts::refused_restore_target) {
+  HeldDrawingCounts::refused_restore_target = nullptr;
+  ++trace->refused_restores;
+  return CUDA_ERROR_CONTEXT_IS_DESTROYED;
+ }
+ return __real_cuCtxSetCurrent(context);
 }
 extern "C" CUresult __real_cuMemcpy2D_v2(const CUDA_MEMCPY2D*);
 extern "C" CUresult __wrap_cuMemcpy2D_v2(const CUDA_MEMCPY2D* copy) {
@@ -288,17 +325,50 @@ struct AnalysisAllocationProbe final {
   return {::operator new(bytes), [](void* address) { ::operator delete(address); }};
  }
 };
+// Use a fresh thread for a known empty driver stack. Inspect every entry before
+// propagating a render failure back to the test thread.
+void on_held_caller_stack(CUcontext lower, CUcontext upper, auto&& work) {
+ std::exception_ptr failure;
+ auto* counts = HeldDrawingCounts::active;
+ const auto prior_refusals = counts ? counts->refused_restores : 0U;
+ const auto observed = std::async(std::launch::async, [&] {
+  for (const auto entry : {lower, upper})
+   if (entry) gpu::ensure_cuda_driver_ok(cuCtxPushCurrent(entry), "push test caller context");
+  HeldDrawingCounts::active = counts;
+  try {
+   work();
+  } catch (...) { failure = std::current_exception(); }
+  HeldDrawingCounts::active = nullptr;
+  HeldDrawingCounts::refused_restore_target = nullptr;
+  std::array<CUcontext, 3> stack{};
+  for (auto& entry : stack) {
+   gpu::ensure_cuda_driver_ok(cuCtxGetCurrent(&entry), "inspect held caller stack");
+   if (!entry) break;
+   gpu::ensure_cuda_driver_ok(cuCtxPopCurrent(&entry), "pop held caller stack");
+  }
+  return stack;
+ }).get();
+ // The injected restore refusal leaves the receiver current on the worker.
+ const auto expected_top = counts && counts->refused_restores != prior_refusals ? counts->submitted_copy.dstContext : upper;
+ CHECK(observed == std::array<CUcontext, 3>{expected_top, lower, nullptr});
+ if (failure) std::rethrow_exception(failure);
+}
 class HeldReceiverFixture final {
 public:
- explicit HeldReceiverFixture(gpu::DeviceContextMode mode = gpu::DeviceContextMode::PrimaryInterop, int device = 0)
-     : receiver_({.device = device, .context_mode = mode, .output_layout = gpu::ImageProductLayout::CleanAndSemantic, .output_buffer_count = 3}) {}
- auto Render(const LiveAnalysisProduct& selected, LiveAnalysisProduct& result, std::shared_ptr<const LivePolicyRead> policy, LiveViewRequest request, LiveDisplaySettings display, std::stop_token stop) {
-  auto candidate = receiver_.AcquireOutput();
-  renderer_.Render(receiver_, candidate, selected, result, std::move(policy), request, display, stop);
-  return receiver_.CommitFinalizedOutput(std::move(candidate)).Borrow();
+ explicit HeldReceiverFixture(gpu::DeviceContextMode mode = gpu::DeviceContextMode::PrimaryInterop, int device = 0, std::shared_ptr<gpu::ImageCopyBackend> backend = {})
+     : receiver({.device = device, .backend = std::move(backend), .context_mode = mode, .output_layout = gpu::ImageProductLayout::CleanAndSemantic, .output_buffer_count = 3}) {}
+ auto Render(const LiveAnalysisProduct& selected, LiveAnalysisProduct& result, std::shared_ptr<const LivePolicyRead> policy, LiveViewRequest request, LiveDisplaySettings display, std::stop_token stop,
+  std::optional<std::array<CUcontext, 2>> caller_stack = {}) {
+  auto candidate = receiver.AcquireOutput();
+  const auto draw = [&] { renderer.Render(receiver, candidate, selected, result, std::move(policy), request, display, stop); };
+  if (caller_stack)
+   on_held_caller_stack((*caller_stack)[0], (*caller_stack)[1], draw);
+  else
+   draw();
+  return receiver.CommitFinalizedOutput(std::move(candidate)).Borrow();
  }
  std::vector<std::uint8_t> Pixels(gpu::ImagePlaneView plane) {
-  receiver_.BindContext();
+  receiver.BindContext();
   const auto row = plane.descriptor.row_bytes();
   std::vector<std::uint8_t> bytes(row * plane.descriptor.height);
   CUDA_MEMCPY2D copy{};
@@ -312,9 +382,8 @@ public:
   REQUIRE(cuMemcpy2D(&copy) == CUDA_SUCCESS);
   return bytes;
  }
-private:
- gpu::SystemImageRuntime receiver_;
- LiveHeldRenderer renderer_;
+ gpu::SystemImageRuntime receiver;
+ LiveHeldRenderer renderer;
 };
 TEST_CASE("Video discovery reads capture capabilities and formats without starting or configuring the camera") {
  using capture::VideoDeviceAvailability;
@@ -2179,6 +2248,16 @@ TEST_CASE("A retained Live frame keeps class evidence through preview and recipe
  SECTION("Direct and transferred held draws preserve exact pixels and reuse sparse selections") {
   auto simple = std::make_shared<LivePolicyRead>();
   simple->policy.classes = {{first, 1.F}, {second, 1.F}};
+  const auto backend = gpu::cuda_image_copy_backend();
+  gpu::DeviceContext isolated(0, backend);
+  CUcontext caller{}, origin{};
+  REQUIRE(cuCtxGetCurrent(&caller) == CUDA_SUCCESS);
+  gpu::DeviceContext primary(0, backend, gpu::DeviceContextMode::PrimaryInterop);
+  primary.Bind();
+  REQUIRE(cuCtxGetCurrent(&origin) == CUDA_SUCCESS);
+  REQUIRE(caller);
+  REQUIRE(origin);
+  REQUIRE(origin != caller);
   std::array<std::vector<std::uint8_t>, 2> reference;
   for (const auto destination : {0, 1, 2}) {
    const int device = destination == 2 ? 1 : 0;
@@ -2189,7 +2268,7 @@ TEST_CASE("A retained Live frame keeps class evidence through preview and recipe
    gpu::BorrowedImageProductReadView old_read;
    {
     HeldDrawingCounts submitted;
-    old_read = target.Render(selected, result, simple, {}, {}, {});
+    old_read = target.Render(selected, result, simple, {}, {}, {}, std::array{origin, caller});
     REQUIRE(old_read.valid());
     CHECK(submitted.planes == (destination == 0 ? 2 : 4));
     CHECK(submitted.direct_copies + submitted.downloads == (destination == 0 ? 0 : 2));
@@ -2197,19 +2276,118 @@ TEST_CASE("A retained Live frame keeps class evidence through preview and recipe
     CHECK(submitted.geometry_uploads == 1);
    }
    HeldDrawingCounts repeated;
-   const auto second_read = target.Render(selected, result, simple, {}, {}, {});
+   auto second_read = target.Render(selected, result, simple, {}, {}, {}, std::array<CUcontext, 2>{});
    REQUIRE(old_read.valid());
    REQUIRE(second_read.valid());
    CHECK(second_read.plane(0).plane().allocation != old_read.plane(0).plane().allocation);
    CHECK(repeated.planes == 2);
+   CHECK(repeated.direct_copies + repeated.downloads == (destination == 0 ? 0 : 2));
+   CHECK(repeated.uploads == repeated.downloads);
    CHECK(repeated.geometry_uploads == 0);
    CHECK(result.completion() == completion);
+   std::stop_source cancel;
+   cancel.request_stop();
+   REQUIRE_THROWS_WITH(target.Render(selected, result, simple, {}, {}, cancel.get_token(), std::array{origin, caller}), "Held Live render cancelled");
    for (std::size_t index = 0; index < reference.size(); ++index) {
     const auto pixels = target.Pixels(old_read.plane(index).plane());
     CHECK(pixels == target.Pixels(second_read.plane(index).plane()));
     if (destination == 0) reference[index] = pixels;
     else CHECK(pixels == reference[index]);
    }
+   if (destination == 0) {
+    second_read = {};
+    REQUIRE(target.Render(selected, result, policy, {}, {}, {}, std::array{origin, caller}).valid());
+    testsupport::ScopedTestStream stream(0);
+    const auto next = LiveAnalysisFixture::WhitePixelCompletion({9, 1}, {4, 4}, stream.get(), completion->execution(), std::make_shared<LivePolicyCompiler>(), simple);
+    LiveAnalysisProduct replacement;
+    LiveAnalysisFixture::Display(replacement, next, simple);
+    REQUIRE(target.Render(replacement, result, simple, {}, {}, {}, std::array{origin, caller}).valid());
+    CHECK(result.completion() == next);
+    for (std::size_t index = 0; index < reference.size(); ++index) CHECK(target.Pixels(old_read.plane(index).plane()) == reference[index]);
+   }
+   bool closed{};
+   on_held_caller_stack(caller, origin, [&] { closed = target.renderer.Close(); });
+   REQUIRE(closed);
+  }
+  // The opaque receiver leaves the lower native origin untouched. Refusal
+  // precedes any receiver allocation, launch, read or settlement.
+  using gpu::test_support::FakeImageBackend;
+  auto opaque = std::make_shared<FakeImageBackend>();
+  HeldReceiverFixture foreign(gpu::DeviceContextMode::PrimaryInterop, 0, opaque);
+  opaque->FailPersistently(FakeImageBackend::FailurePoint::AllocatePlane);
+  LiveAnalysisProduct result;
+  const auto refuse = [&] { static_cast<void>(foreign.Render(selected, result, simple, {}, {}, {})); };
+  const auto binds = opaque->contexts_bound.load(), settlements = opaque->synchronized.load();
+  REQUIRE_THROWS_WITH(on_held_caller_stack(origin, caller, refuse), "source and receiver use different image backends");
+  REQUIRE_THROWS_WITH(on_held_caller_stack(nullptr, nullptr, refuse), "source and receiver use different image backends");
+  CHECK(opaque->contexts_bound == binds);
+  CHECK(opaque->planes_allocated == 0);
+  CHECK(opaque->synchronized == settlements);
+  bool closed{};
+  on_held_caller_stack(nullptr, nullptr, [&] { closed = foreign.renderer.Close(); });
+  REQUIRE(closed);
+
+  for (const bool lose_restore : {false, true}) {
+   CAPTURE(lose_restore);
+   testsupport::ScopedTestStream stream(0);
+   const auto next = LiveAnalysisFixture::WhitePixelCompletion({10, 1}, {4, 4}, stream.get(), completion->execution(), std::make_shared<LivePolicyCompiler>(), simple);
+   LiveAnalysisProduct independent;
+   LiveAnalysisFixture::Display(independent, next, simple);
+   HeldReceiverFixture transfer(gpu::DeviceContextMode::Isolated);
+   auto spare = transfer.receiver.AcquireOutput();
+   HeldDrawingCounts partial;
+   partial.fail_second_copy = true;
+   partial.restore_target = lose_restore ? caller : nullptr;
+   std::exception_ptr unproved;
+   try {
+    on_held_caller_stack(origin, caller, [&] { static_cast<void>(transfer.Render(independent, result, simple, {}, {}, {})); });
+   } catch (const gpu::ImageStreamExecutionFailure& error) {
+    CHECK(std::string_view(error.what()).starts_with("copy same-device image"));
+    unproved = std::current_exception();
+    if (lose_restore) {
+     CHECK(gpu::is_image_execution_failure(error.primary()));
+     REQUIRE(error.secondary());
+     try {
+      std::rethrow_exception(error.secondary());
+     } catch (const gpu::CudaContextFailure& restore) { CHECK(restore.terminal()); }
+    }
+   }
+   REQUIRE(unproved);
+   std::vector<std::exception_ptr> causes;
+   const auto visit = [&](this auto& self, const std::exception_ptr& cause) -> void {
+    if (!cause) return;
+    try {
+     std::rethrow_exception(cause);
+    } catch (const gpu::ImageFailure& combined) {
+     self(combined.primary());
+     self(combined.secondary());
+    } catch (...) { causes.push_back(cause); }
+   };
+   visit(unproved);
+   REQUIRE(causes.size() == (lose_restore ? 3 : 2));
+   CHECK(common::types::exception_message(causes[0], {}, {}).starts_with("copy same-device image"));
+   CHECK(common::types::exception_message(causes[1], {}, {}).starts_with("synchronize image stream"));
+   CHECK(partial.direct_copies == 2);
+   REQUIRE(partial.receiver_stream);
+   CHECK(partial.refused_settlements == 1);
+   CHECK(partial.refused_restores == (lose_restore ? 1U : 0U));
+   partial.restore_target = nullptr;
+   REQUIRE_THROWS_WITH(transfer.receiver.AcquireOutput(), "image product retains an unsettled source");
+   const auto redraw = [&] { transfer.renderer.Render(transfer.receiver, spare, independent, result, simple, {}, {}, {}); };
+   REQUIRE_THROWS_WITH(on_held_caller_stack(origin, caller, redraw), lose_restore ? "Selected Live producer is unavailable" : "image product storage is quarantined");
+   spare = {};
+   auto retained = transfer.receiver.Retire(unproved);
+   CHECK_FALSE(retained.safe_to_destroy);
+   REQUIRE(retained.custody.valid());
+   CHECK(retained.failure == unproved);
+   closed = false;
+   on_held_caller_stack(origin, caller, [&] { closed = transfer.renderer.Close(); });
+   CHECK(closed == !lose_restore);
+   CUcontext owner{};
+   REQUIRE(cuPointerGetAttribute(&owner, CU_POINTER_ATTRIBUTE_CONTEXT, partial.submitted_copy.srcDevice) == CUDA_SUCCESS);
+   CHECK(owner == origin);
+   REQUIRE(cuPointerGetAttribute(&owner, CU_POINTER_ATTRIBUTE_CONTEXT, partial.submitted_copy.dstDevice) == CUDA_SUCCESS);
+   CHECK(owner == partial.submitted_copy.dstContext);
   }
  }
  const auto off = render(policy, {}, current);

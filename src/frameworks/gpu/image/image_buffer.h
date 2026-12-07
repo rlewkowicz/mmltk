@@ -1,4 +1,5 @@
 #pragma once
+#include <cuda.h>
 #include <optional>
 #include "src/frameworks/gpu/cuda/device_execution.h"
 #include <cstddef>
@@ -19,6 +20,11 @@
 namespace mmltk::frameworks::gpu {
 class ImageCopyBackend {
 public:
+ struct CreatedContext final {
+  std::uintptr_t handle{};
+  // Non-null only for storage and streams owned by this native CUDA context.
+  CUcontext native{};
+ };
  class StreamNotification final {
  public:
   // Backend callback: publish status and wake only. Never call CUDA here.
@@ -34,7 +40,7 @@ public:
  };
  virtual ~ImageCopyBackend() = default;
  [[nodiscard]] virtual std::optional<DeviceExecution> ResolveExecution(int device, int numa_node);
- [[nodiscard]] virtual std::uintptr_t CreateContext(int device, DeviceContextMode) = 0;
+ [[nodiscard]] virtual CreatedContext CreateContext(int device, DeviceContextMode) = 0;
  virtual void DestroyContext(int device, DeviceContextMode, std::uintptr_t context) noexcept = 0;
  virtual void BindContext(std::uintptr_t context) = 0;
  [[nodiscard]] virtual std::uintptr_t CreateStream(std::uintptr_t context) = 0;
@@ -72,6 +78,7 @@ public:
  DeviceContext(DeviceContext&&) noexcept = default;
  DeviceContext& operator=(DeviceContext&&) noexcept = default;
  [[nodiscard]] int device() const noexcept;
+ [[nodiscard]] bool SharesCudaContext(const DeviceContext&) const noexcept;
  [[nodiscard]] bool operator==(const DeviceContext&) const noexcept = default;
  [[nodiscard]] const DeviceExecution* execution() const noexcept;
  void Bind() const;
