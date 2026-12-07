@@ -1,16 +1,17 @@
 #pragma once
-#include "calibration_reader.h"
-#include "onnx_graph.h"
-#include "precision_graph_io.h"
 #include <cuda_runtime_api.h>
-#include <map>
+#include <onnx/onnx_pb.h>
+#include <cstddef>
 #include <functional>
+#include <map>
 #include <stop_token>
 #include <string>
 #include <utility>
 #include <vector>
 
 namespace mmltk::backend::models::rfdetr::precision {
+class AdmittedGraph;
+class CalibrationReader;
 using ChannelStatistics = std::vector<std::pair<std::string,std::vector<double>>>;
 struct CalibrationStatistics {
  // Measured norms and bias Adds retain the order of their structural targets.
@@ -19,7 +20,7 @@ struct CalibrationStatistics {
  ChannelStatistics bias_shifts;
 };
 struct MixedGraph {
- Model model;
+ mmltk_onnx::ModelProto model;
  CalibrationStatistics statistics;
 };
 enum class CalibrationPass { Smoothing, Ranges, Biases };

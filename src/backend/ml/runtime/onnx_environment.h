@@ -1,7 +1,6 @@
 #pragma once
 #include <onnxruntime_cxx_api.h>
 namespace mmltk::backend::ml::runtime {
-void configure_onnx_cuda(Ort::SessionOptions&, Ort::RunOptions&, int device_id, void* user_stream, bool tf32);
 // Ordinary backend lifetime owner for the ONNX Runtime process environment.
 // Acquisition and explicit release are serialized because ORT deletes its
 // singleton outside its own reference-count mutex.

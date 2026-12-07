@@ -1,6 +1,9 @@
 // RF-DETR TensorRT deployment algorithm. Copyright (c) 2025 Roboflow. Apache-2.0, see NOTICE.
 #define ONNX_NAMESPACE mmltk_onnx
 #include "quantization_calibration.h"
+#include "calibration_reader.h"
+#include "onnx_graph.h"
+#include "precision_graph_io.h"
 #include "quantization_probe.h"
 #include "quantization_plan.h"
 #include "precision_graph.h"
@@ -10,7 +13,10 @@
 #include <array>
 #include <bit>
 #include <cmath>
+#include <cstdint>
 #include <cstring>
+#include <filesystem>
+#include <initializer_list>
 #include <iterator>
 #include <limits>
 #include <numeric>

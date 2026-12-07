@@ -80,7 +80,6 @@ mmltk_register_public_headers(
         analysis_value_count.h
         analysis_provider.h
         analysis_terminal.h
-        onnx_environment.h
         tensorrt_runtime.h
         backend_factory.h)
 target_include_directories(mmltk_backend_ml_runtime
@@ -91,10 +90,15 @@ target_include_directories(mmltk_backend_ml_runtime
 mmltk_register_ordinary_sources(mmltk_backend_ml_runtime analysis_value_count.cpp)
 
 if(BUILD_RFDETR_NATIVE)
+    mmltk_register_public_headers(
+        mmltk_backend_ml_runtime
+        BASE_DIRS ${CMAKE_SOURCE_DIR}
+        FILES onnx_cuda_session.h onnx_environment.h)
     mmltk_register_ordinary_sources(
         mmltk_backend_ml_runtime
         backend_factory.cpp
         backend_tensorrt.cpp
+        onnx_cuda_session.cpp
         onnx_environment.cpp
         runtime_validation.cpp
         tensorrt_runtime.cpp)
@@ -103,11 +107,12 @@ if(BUILD_RFDETR_NATIVE)
     mmltk_register_private_headers(
         mmltk_backend_ml_runtime detail/tensorrt_engine_access.h)
     target_link_libraries(mmltk_backend_ml_runtime
-        PRIVATE
+        PUBLIC
             CUDA::cudart
+            mmltk::vendor::onnxruntime
+        PRIVATE
             mmltk::common::logging
             mmltk::frameworks::gpu
-            mmltk::vendor::onnxruntime
             mmltk::vendor::tensorrt_nvinfer
             mmltk::vendor::tensorrt_parser
     )

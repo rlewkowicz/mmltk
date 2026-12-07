@@ -9,12 +9,13 @@
 #include "src/backend/models/rfdetr/core/model_info.h"
 #include "src/backend/models/rfdetr/core/model_state.h"
 #include "src/backend/models/rfdetr/core/tests/checkpoint_fixture_support/oracle_archive.h"
+#include "src/backend/models/rfdetr/export/calibration_reader.h"
 #include "src/backend/models/rfdetr/export/deployment_input.h"
 #include "src/backend/models/rfdetr/export/onnx_graph.h"
 #include "src/backend/models/rfdetr/export/precision_graph.h"
 #include "src/backend/models/rfdetr/export/precision_graph_io.h"
 #include "src/backend/models/rfdetr/export/quantization_plan.h"
-#include "src/backend/models/rfdetr/export/quantization_probe.h"
+#include "src/backend/models/rfdetr/export/quantization_probe_ort.h"
 #include "src/backend/models/rfdetr/core/keypoint_layout.h"
 #include "src/frameworks/gpu/cuda/cuda_error.h"
 #include "src/backend/models/rfdetr/export/quantization_calibration.h"
@@ -23,6 +24,8 @@
 #include "src/backend/data/tests/test_fixture.h"
 
 #include "src/backend/ml/runtime/onnx_environment.h"
+#include <cuda_runtime_api.h>
+#include <onnxruntime_cxx_api.h>
 #include <bit>
 #include <stdfloat>
 #include <cmath>
@@ -46,12 +49,16 @@
 #include <algorithm>
 #include <array>
 #include <concepts>
+#include <cstddef>
 #include <cstdint>
 #include <cstdlib>
+#include <exception>
 #include <filesystem>
 #include <format>
 #include <future>
 #include <fstream>
+#include <initializer_list>
+#include <iterator>
 #include <map>
 #include <numeric>
 #include <ranges>
@@ -60,6 +67,7 @@
 #include <unordered_map>
 #include <utility>
 #include <stdexcept>
+#include <stop_token>
 #include <string>
 #include <string_view>
 #include <vector>

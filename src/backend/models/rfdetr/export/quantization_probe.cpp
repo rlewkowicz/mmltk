@@ -1,31 +1,39 @@
 #include "quantization_probe.h"
+#include "calibration_reader.h"
+#include "onnx_graph.h"
 #include "precision_graph.h"
+#include "quantization_probe_ort.h"
+#include "src/backend/data/loading/dataset_loader.h"
 #include "src/backend/ml/cuda/numa_host_tensor.h"
 #include "src/backend/ml/cuda/torch_cuda_utils.h"
+#include "src/backend/ml/runtime/onnx_cuda_session.h"
 #include "src/backend/ml/runtime/onnx_environment.h"
 #include "src/backend/models/rfdetr/core/gpu_batch_preprocessor.h"
 #include "src/frameworks/gpu/cuda/cuda_error.h"
 #include "src/frameworks/gpu/cuda/terminal_cuda_retirement_owner.h"
 #include "src/common/math/checked_arithmetic.h"
+#include <ATen/ATen.h>
+#include <cuda_runtime_api.h>
+#include <onnxruntime_cxx_api.h>
 #include <algorithm>
 #include <array>
 #include <cmath>
-#include <optional>
 #include <exception>
+#include <memory>
+#include <optional>
 #include <stdexcept>
 #include <string_view>
+#include <utility>
 import mmltk.common.logging.mmltk_logging;
 
 namespace mmltk::backend::models::rfdetr::precision {
 namespace {
 namespace gpu=frameworks::gpu;
 using gpu::ensure_cuda_ok;
-using ml::runtime::OnnxEnvironment;
 struct Resources {
- OnnxEnvironment environment{ORT_LOGGING_LEVEL_ERROR,"mmltk_calibration"};
+ ml::runtime::OnnxEnvironment environment{ORT_LOGGING_LEVEL_ERROR,"mmltk_calibration"};
  Ort::RunOptions run;
- std::optional<Ort::Session> session;
- std::optional<Ort::Allocator> pinned_arena;
+ std::optional<ml::runtime::OnnxCudaSession> session;
  std::optional<GpuBatchPreprocessor> normalizer;
  at::Tensor input,compiled,host_input,output,host_output;
  std::vector<Ort::Value> tensors;
@@ -40,27 +48,23 @@ public:
  cudaError_t settle() noexcept {
   auto status=cudaStreamSynchronize(stream_);
   if(status==cudaSuccess) {
-   resources->bindings.reset();
-   resources->tensors.clear();
-   if (resources->session && !resources->pinned_arena) {
-    try {retain_allocator();}
-    catch(...) {allocator_failure=std::current_exception();status=cudaErrorUnknown;}
-   }
-   if (status==cudaSuccess) {
-    resources->session.reset();
-    status=cudaStreamSynchronize(stream_);
+   const auto release_bindings = [&]() noexcept {
+    resources->bindings.reset();
+    resources->tensors.clear();
+   };
+   try {
+    // Preserve final stream settlement even when probe preparation failed before load.
+    status = resources->session ? resources->session->retire(release_bindings) : cudaStreamSynchronize(stream_);
+   } catch (...) {
+    allocator_failure = std::current_exception();
+    status = cudaErrorUnknown;
    }
   }
   if(status==cudaSuccess) resources.reset();
   else std::move(lease_).Install(gpu::TerminalCudaCustody::Share(std::move(resources)),status);
   return status;
  }
- void retain_allocator() {
-  Ort::MemoryInfo pinned("CudaPinned",OrtArenaAllocator,device,OrtMemTypeCPUOutput);
-  resources->pinned_arena.emplace(*resources->session,pinned);
- }
  std::exception_ptr allocator_failure;
- int device{};
  std::shared_ptr<Resources> resources=std::make_shared<Resources>();
 private:
  cudaStream_t stream_;
@@ -176,7 +180,6 @@ void run_calibration_probe(Model probe,const std::vector<ProbeOutput>& outputs,C
  reader.require_sources_unchanged();
  check_calibration_stop(stop);
  ProbeCustody custody(stream);
- custody.device=device;
  std::exception_ptr operation;
  try {
   auto& r=*custody.resources;
@@ -224,14 +227,15 @@ void run_calibration_probe(Model probe,const std::vector<ProbeOutput>& outputs,C
   {
    check_calibration_stop(stop);
    const auto bytes=probe.SerializeAsString();
-   r.session.emplace(load_probe_session(r.environment.get(),bytes,options,stop));
+   r.session.emplace(load_probe_session(r.environment.get(),bytes,options,stop),device,stream);
   }
   check_calibration_stop(stop);
-  custody.retain_allocator();
-  check_placement(*r.session,probe);
+  r.session->retain_pinned_allocator();
+  auto& session = r.session->get();
+  check_placement(session,probe);
   Model().Swap(&probe);
   const auto memory=Ort::MemoryInfo("Cuda",OrtArenaAllocator,device,OrtMemTypeDefault);
-  const auto placement=r.session->GetMemoryInfoForInputs();
+  const auto placement=session.GetMemoryInfoForInputs();
   if(placement.size()!=1 || !placement.front() || placement.front().GetDeviceType()!=memory.GetDeviceType() || placement.front().GetDeviceId()!=device)
    throw std::runtime_error("calibration image is not assigned to the selected CUDA device");
   check_calibration_stop(stop);
@@ -246,7 +250,7 @@ void run_calibration_probe(Model probe,const std::vector<ProbeOutput>& outputs,C
   const auto length=common::math::checked_cast<std::int64_t>(total,"calibration reduction size overflow");
   r.output=at::empty({length},device_options);
   r.host_output=ml::cuda::numa_empty({length},at::kFloat,device);
-  r.bindings.emplace(*r.session);
+  r.bindings.emplace(session);
   r.tensors.reserve(outputs.size()+1);
   r.tensors.push_back(Ort::Value::CreateTensor<float>(memory,r.input.data_ptr<float>(),reader.batch_elements(),shape.data(),shape.size()));
   r.bindings->BindInput(input_name.c_str(),r.tensors.back());
@@ -267,7 +271,7 @@ void run_calibration_probe(Model probe,const std::vector<ProbeOutput>& outputs,C
      data::Batch batch{.num_images=std::size_t(input.graph_batch),.device_images=upload,.source=reader.compiled_source()};
      (void)r.normalizer->run(batch,input.graph_batch);
     }
-    run_probe_session(*r.session,*r.bindings,r.run,stop);
+    run_probe_session(session,*r.bindings,r.run,stop);
     if(r.normalizer) r.normalizer->record_consumer(stream);
     ensure_cuda_ok(cudaMemcpyAsync(result.data(),r.output.data_ptr(),result.size_bytes(),cudaMemcpyDeviceToHost,stream),"calibration reduction readback");
     ensure_cuda_ok(cudaStreamSynchronize(stream),"calibration reduction completion");

@@ -13,6 +13,7 @@
 #include <utility>
 #include <vector>
 #include "src/backend/ml/runtime/backend_factory.h"
+#include "src/backend/ml/runtime/onnx_cuda_session.h"
 #include "src/backend/ml/runtime/onnx_environment.h"
 import mmltk.common.logging.mmltk_logging;
 namespace mmltk::backend::ml::runtime {
@@ -79,18 +80,18 @@ public:
 private:
  explicit OnnxRuntimeBackend(RuntimeBackendOptions options)
      : RuntimeBackend(options.device, options.command_stream), environment_(ORT_LOGGING_LEVEL_WARNING, "mmltk_runtime"), options_(std::move(options)),
-       cuda_memory_("Cuda", OrtArenaAllocator, options_.device, OrtMemTypeDefault), pinned_memory_("CudaPinned", OrtArenaAllocator, options_.device, OrtMemTypeCPUOutput) {}
- void RetainPinnedAllocator() { pinned_allocator_.emplace(*session_, pinned_memory_); }
+       cuda_memory_("Cuda", OrtArenaAllocator, options_.device, OrtMemTypeDefault) {}
  void Admit() {
   if (options_.model_path.empty()) { throw std::invalid_argument("ONNX runtime model path is empty"); }
-  configure_onnx_cuda(session_options_, run_options_, options_.device, reinterpret_cast<void*>(cuda_lane().native_stream()), options_.allow_tf32);
-  session_.emplace(environment_.get(), options_.model_path.c_str(), session_options_);
-  RetainPinnedAllocator();
-  binding_.emplace(*session_);
+  const auto stream = reinterpret_cast<cudaStream_t>(cuda_lane().native_stream());
+  configure_onnx_cuda(session_options_, run_options_, options_.device, stream, options_.allow_tf32);
+  session_.emplace(Ort::Session(environment_.get(), options_.model_path.c_str(), session_options_), options_.device, stream);
+  session_->retain_pinned_allocator();
+  binding_.emplace(session_->get());
   ReadModelInfo();
   // BindInput may copy the pixels when a graph consumes its input on another device.
   // Refresh that feed even when the caller reuses the same CUDA tensor.
-  const auto placement = session_->GetMemoryInfoForInputs();
+  const auto placement = session_->get().GetMemoryInfoForInputs();
   if (placement.size() == 1 && placement.front()) {
    const auto& input = placement.front();
    input_on_device_ = input.GetDeviceType() == cuda_memory_.GetDeviceType() && input.GetVendorId() == cuda_memory_.GetVendorId() &&
@@ -103,7 +104,7 @@ private:
   if (!std::exchange(bindings_valid_, false)) {
    // Run only re-admits this lane after the failed submission physically settled.
    ClearBindings();
-   binding_.emplace(*session_);
+   binding_.emplace(session_->get());
   }
   if (input_binding_.Update(input, cuda_memory_) || !input_on_device_) {
    // A CPU-only plan may copy on the default stream. A mixed plan may copy
@@ -115,31 +116,24 @@ private:
   for (std::size_t i = 0; i < outputs.size(); ++i) {
    if (output_bindings_[i].Update(outputs[i], cuda_memory_)) binding_->BindOutput(info_.outputs[i].name.c_str(), output_bindings_[i].value);
   }
-  session_->Run(run_options_, *binding_);
+  session_->get().Run(run_options_, *binding_);
   cuda_lane().Record(continuation);
   bindings_valid_ = true;
   return cuda_lane().Receipt(outputs.size());
  }
  [[nodiscard]] RuntimeStatus ReleaseBackendResources() noexcept override {
-  if (session_) {
-   if (!pinned_allocator_) {
-    // Admission may have failed on its first attempt to retain the session's arena.
-    try { RetainPinnedAllocator(); }
-    catch (...) { return cudaErrorUnknown; }  // ORT exposes no CUDA status for a refused allocator.
-   }
-   mmltk::common::logging::trace([&](auto& logger) {
-    logger.trace("event=onnx.runtime.release phase=before_session stream={} status={} last_error={}", cuda_lane().native_stream(),
-     static_cast<int>(cudaStreamQuery(reinterpret_cast<cudaStream_t>(cuda_lane().native_stream()))), static_cast<int>(cudaPeekAtLastError()));
+  if (!session_) return kRuntimeSuccess;
+  try {
+   const auto status = session_->retire([&]() noexcept {
+    mmltk::common::logging::trace([&](auto& logger) {
+     logger.trace("event=onnx.runtime.release phase=before_session stream={} status={} last_error={}", cuda_lane().native_stream(),
+      static_cast<int>(cudaStreamQuery(reinterpret_cast<cudaStream_t>(cuda_lane().native_stream()))), static_cast<int>(cudaPeekAtLastError()));
+    });
+    ClearBindings();
    });
-   ClearBindings();
-   session_.reset();
-  }
-  if (!pinned_allocator_) return kRuntimeSuccess;
-  // Session destruction can enqueue deferred CPU frees. Keep its actual arena
-  // alive until those callbacks finish, so its final cudaFreeHost runs here.
-  const auto settled = cudaStreamSynchronize(reinterpret_cast<cudaStream_t>(cuda_lane().native_stream()));
-  if (settled != cudaSuccess) return static_cast<RuntimeStatus>(settled);
-  pinned_allocator_.reset();
+   if (status != cudaSuccess) return static_cast<RuntimeStatus>(status);
+  } catch (...) { return cudaErrorUnknown; }  // ORT exposes no CUDA status for a refused allocator.
+  session_.reset();
   mmltk::common::logging::trace([&](auto& logger) {
    logger.trace("event=onnx.runtime.release phase=after_session stream={} status={} last_error={}", cuda_lane().native_stream(),
     static_cast<int>(cudaStreamQuery(reinterpret_cast<cudaStream_t>(cuda_lane().native_stream()))), static_cast<int>(cudaPeekAtLastError()));
@@ -160,9 +154,10 @@ private:
  }
  void ReadModelInfo() {
   Ort::AllocatorWithDefaultOptions allocator;
-  if (session_->GetInputCount() != 1U) { throw std::runtime_error("runtime backend requires exactly one model input"); }
-  const auto input_name = session_->GetInputNameAllocated(0U, allocator);
-  const auto input_info = session_->GetInputTypeInfo(0U);
+  auto& session = session_->get();
+  if (session.GetInputCount() != 1U) { throw std::runtime_error("runtime backend requires exactly one model input"); }
+  const auto input_name = session.GetInputNameAllocated(0U, allocator);
+  const auto input_info = session.GetInputTypeInfo(0U);
   const auto input_type = input_info.GetTensorTypeAndShapeInfo();
   info_.model_path = options_.model_path;
   info_.input = RuntimeTensorDescriptor{
@@ -170,12 +165,12 @@ private:
    .shape = runtime_shape(input_type.GetShape()),
    .element_type = runtime_element_type(input_type.GetElementType()),
   };
-  const auto output_count = session_->GetOutputCount();
+  const auto output_count = session.GetOutputCount();
   if (output_count > info_.outputs.size()) { throw std::runtime_error("model output count exceeds the public runtime bound"); }
   info_.output_count = output_count;
   for (std::size_t index = 0U; index < info_.output_count; ++index) {
-   const auto name = session_->GetOutputNameAllocated(index, allocator);
-   const auto output_info = session_->GetOutputTypeInfo(index);
+   const auto name = session.GetOutputNameAllocated(index, allocator);
+   const auto output_info = session.GetOutputTypeInfo(index);
    const auto type = output_info.GetTensorTypeAndShapeInfo();
    info_.outputs[index] = RuntimeTensorDescriptor{
     .name = name.get(),
@@ -189,10 +184,8 @@ private:
  RuntimeModelInfo info_;
  Ort::SessionOptions session_options_;
  Ort::MemoryInfo cuda_memory_;
- Ort::MemoryInfo pinned_memory_;
  Ort::RunOptions run_options_;
- std::optional<Ort::Allocator> pinned_allocator_;
- std::optional<Ort::Session> session_;
+ std::optional<OnnxCudaSession> session_;
  bool input_on_device_{};
  bool bindings_valid_ = true;
  BoundTensor input_binding_;
