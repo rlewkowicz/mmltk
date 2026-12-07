@@ -1,4 +1,5 @@
 #include "src/backend/data/compiler/directory_assets.h"
+#include "src/backend/data/image_decoder.h"
 #include "src/backend/data/compiler/detail/dataset_compiler_internal.h"
 #include "src/backend/data/detail/compile_pixel_workspace.h"
 #include "src/common/math/checked_arithmetic.h"
@@ -43,11 +44,11 @@ void observe(const CompilerConfig& config, CompileTaskKind kind, std::uint32_t i
 }
 bool inspect_input(ImageWork& image, const CompilerConfig& config) {
  if (!image.plan) {
-  detail::CompileImageDecoder decoder;
-  detail::CompileImageHeader header;
+  ImageDecoder decoder;
+  ImageHeader header;
   try {
-   header = decoder.read_header({image.encoded.data(), image.encoded.size()}, detail::CompileImagePolicy::Directory);
-  } catch (const detail::CompileImageError& error) {
+   header = decoder.read_header({image.encoded.data(), image.encoded.size()}, ImageCodecSelection::Stb);
+  } catch (const ImageDecodeError& error) {
    throw std::runtime_error(
     "failed to read image dimensions for " + directory::asset_path(std::filesystem::path(config.source_dir) / config.split, image.index, directory::Asset::Image).string() + ": " + error.what());
   }
@@ -221,7 +222,7 @@ LabelBlocks compile_directory_images(const std::filesystem::path& split, std::ui
        if (config.observation && config.observation->pixel)
         observer = [&](const detail::CompilePixelObservation& value) { config.observation->pixel(config.observation->context, image.index, value); };
        pixels[lane]->write(*image.plan, encoded, image.plan->header(), memory.subspan(image.encoded_extent), {destination.data(), image.plan->destination()}, +[] {}, observer);
-      } catch (const detail::CompileImageError& error) {
+      } catch (const ImageDecodeError& error) {
        throw std::runtime_error(
         "failed to load image file: " + directory::asset_path(std::filesystem::path(config.source_dir) / config.split, image.index, directory::Asset::Image).string() + ": " + error.what());
       }

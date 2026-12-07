@@ -12,7 +12,7 @@
 #include "src/backend/data/compiled/compiled_format.h"
 #include "src/backend/data/detail/mask_rle_utils.h"
 #include "src/common/types/cancellation_observation.h"
-#include "src/backend/data/detail/compile_image_decoder.h"
+#include "src/backend/data/image_decoder.h"
 #include "src/common/system/numa_memory.h"
 #include <cstddef>
 #include <cstdint>
@@ -163,7 +163,7 @@ private:
  [[nodiscard]] std::shared_ptr<CoconutNativeImage> begin_product(const CoconutRecord&, std::shared_ptr<const CoconutNativeLineage>);
  void materialize(const std::shared_ptr<CoconutNativeImage>&, CoconutNativeOutput*);
  SegmentEntry& segment_entry(std::uint32_t);
- mutable detail::CompileImageDecoder decoder_;
+ mutable ImageDecoder decoder_;
  std::unique_ptr<common::system::NumaMemory> decode_memory_;
  CoconutImportLimits limits_;
  mmltk::common::concurrency::CancellationObservation cancellation_;

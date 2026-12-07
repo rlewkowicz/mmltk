@@ -1,4 +1,5 @@
 #include "src/backend/data/tests/benchmark_writer_fixture.h"
+#include "src/backend/data/image_decoder.h"
 #include "src/common/types/container_utils.h"
 #include "src/backend/data/benchmark/detail/benchmark_trace.h"
 #include "src/backend/data/benchmark/coconut/detail/coconut_import.h"
@@ -12944,12 +12945,11 @@ TEST_CASE("one exceptional arena finishes its retained lineage and returns to th
  CHECK(execution.reserve({.bytes = 1, .supplied_workspace = true}).workspace().size() == 1);
 }
 TEST_CASE("Directory supplied decoding accepts PNM content independently of path spelling", "[backend][data][writer]") {
- using namespace mmltk::backend::data::detail;
  const std::array<std::uint8_t, 17> bytes{'P', '6', '\n', '2', ' ', '1', '\n', '2', '5', '5', '\n', 1, 2, 3, 4, 5, 6};
- CompileImageDecoder decoder;
- const auto header = decoder.read_header(bytes, CompileImagePolicy::Directory);
+ ImageDecoder decoder;
+ const auto header = decoder.read_header(bytes, ImageCodecSelection::Stb);
  mmltk::common::system::NumaMemory storage(mmltk::common::system::NumaTopology::Capture().permitted_nodes.front(), mmltk::common::system::NumaMemory::Lock::Pages);
- const auto plan = CompileImageDecoder::plan(header);
+ const auto plan = ImageDecoder::plan(header);
  storage.ensure_bytes(plan.bytes());
  auto memory = std::span(static_cast<std::byte*>(storage.data()), plan.bytes());
  const auto image = decoder.decode_rgb(bytes, header, memory);
@@ -12960,34 +12960,32 @@ TEST_CASE("Directory supplied decoding accepts PNM content independently of path
  CHECK_THROWS_AS(decoder.decode_rgb(bytes, header, memory.first(plan.bytes() - 1)), std::length_error);
 }
 TEST_CASE("decoded RGB extent is checked independently of codec workspace", "[backend][data][writer][resources]") {
- using namespace mmltk::backend::data::detail;
- for (const auto encoding : {CompileImageEncoding::Jpeg, CompileImageEncoding::Png, CompileImageEncoding::Stb}) {
-  CompileImageHeader header{.width = 17, .height = 13, .encoding = encoding, .decoder_bytes = 8192};
+ for (const auto encoding : {ImageEncoding::Jpeg, ImageEncoding::Png, ImageEncoding::Stb}) {
+  ImageHeader header{.width = 17, .height = 13, .encoding = encoding, .decoder_bytes = 8192};
   CHECK(header.rgb_bytes() == 17 * 13 * 3);
-  const auto plan = CompileImageDecoder::plan(header);
-  CHECK(plan.output_bytes == (encoding == CompileImageEncoding::Jpeg ? header.rgb_bytes() : 0));
-  CHECK(plan.stb_bytes == (encoding == CompileImageEncoding::Jpeg ? 0 : header.decoder_bytes));
+  const auto plan = ImageDecoder::plan(header);
+  CHECK(plan.output_bytes == (encoding == ImageEncoding::Jpeg ? header.rgb_bytes() : 0));
+  CHECK(plan.stb_bytes == (encoding == ImageEncoding::Jpeg ? 0 : header.decoder_bytes));
   for (const auto& dimensions : {std::pair{0U, 1U}, std::pair{1U, 0U}, std::pair{std::numeric_limits<std::uint32_t>::max(), std::numeric_limits<std::uint32_t>::max()}}) {
    header.width = dimensions.first;
    header.height = dimensions.second;
-   CHECK_THROWS_AS(header.rgb_bytes(), CompileImageError);
-   CHECK_THROWS_AS(CompileImageDecoder::plan(header), CompileImageError);
+   CHECK_THROWS_AS(header.rgb_bytes(), ImageDecodeError);
+   CHECK_THROWS_AS(ImageDecoder::plan(header), ImageDecodeError);
   }
  }
 }
 TEST_CASE("retained RGB profiles preflight every codec extent before decoding", "[backend][data][writer][resources]") {
- using namespace mmltk::backend::data::detail;
  using namespace mmltk::backend::data::testsupport;
  using mmltk::common::system::page_rounded_bytes;
  const auto encoding = GENERATE(FixtureImageEncoding::Png, FixtureImageEncoding::Jpeg);
  const std::array inputs{profile_image_fixture(6, 4, encoding), profile_image_fixture(19, 17, encoding)};
  constexpr std::size_t rgb_limit = (6 * 4 + 19 * 17) * 3;
- CompileImageDecoder decoder;
+ ImageDecoder decoder;
  std::size_t supplied = 0, opaque = 0;
  for (const auto& input : inputs) {
-  const auto header = decoder.read_header(input.encoded, CompileImagePolicy::Benchmark);
+  const auto header = decoder.read_header(input.encoded, ImageCodecSelection::PngOrTurboJpeg);
   CHECK(header.rgb_bytes() == std::size_t(input.width) * input.height * 3);
-  const auto plan = CompileImageDecoder::plan(header);
+  const auto plan = ImageDecoder::plan(header);
   CHECK(plan.output_bytes == (encoding == FixtureImageEncoding::Jpeg ? header.rgb_bytes() : 0));
   supplied = std::max(supplied, page_rounded_bytes(plan.bytes()));
   opaque = std::max(opaque, plan.opaque_bytes);
@@ -13010,16 +13008,16 @@ TEST_CASE("retained RGB profiles preflight every codec extent before decoding", 
  // denial must win before its decode, for both RGB and scratch limits.
  auto broken = profile_image_fixture(6, 4, FixtureImageEncoding::Png);
  broken.encoded.resize(41);  // IHDR and IDAT header, without image data.
- const auto broken_header = decoder.read_header(broken.encoded, CompileImagePolicy::Benchmark);
- const auto broken_plan = CompileImageDecoder::plan(broken_header);
+ const auto broken_header = decoder.read_header(broken.encoded, ImageCodecSelection::PngOrTurboJpeg);
+ const auto broken_plan = ImageDecoder::plan(broken_header);
  const auto broken_scratch = page_rounded_bytes(broken_plan.bytes()) + broken_plan.opaque_bytes;
  const std::array denied{broken, inputs[1]};
  CHECK_THROWS_WITH(retained_profile_rgb(denied, broken_header.rgb_bytes(), scratch_limit), "profile decoded inputs exceed retained RGB cap");
  CHECK_THROWS_WITH(retained_profile_rgb(denied, rgb_limit, broken_scratch), "profile decode exceeds bounded workspace budget");
- CHECK_THROWS_AS(retained_profile_rgb(std::span(&broken, 1), rgb_limit, scratch_limit), CompileImageError);
+ CHECK_THROWS_AS(retained_profile_rgb(std::span(&broken, 1), rgb_limit, scratch_limit), ImageDecodeError);
  auto mismatch = inputs;
  ++mismatch[1].width;
- CHECK_THROWS_AS(retained_profile_rgb(mismatch, rgb_limit, scratch_limit), CompileImageError);
+ CHECK_THROWS_AS(retained_profile_rgb(mismatch, rgb_limit, scratch_limit), ImageDecodeError);
  // Retry after each denied inventory retains the same actual pixel bytes.
  CHECK(retained_profile_rgb(inputs, rgb_limit, scratch_limit) == decoded);
  CHECK(denied_heap.attempts == 0);
@@ -13228,10 +13226,10 @@ TEST_CASE("Directory supplied codec decoding uses stable pinned storage and pres
   encoded = {0, 0, 2, 0, 0, 0, 0, 0, 0, 0, 0, 0, 3, 0, 2, 0, 24, 0x20, 3, 2, 1, 6, 5, 4, 9, 8, 7, 21, 20, 19, 60, 50, 40, 90, 80, 70};
  }
  SECTION("PNG") { REQUIRE(stbi_write_png_to_func(append_bytes, &encoded, width, height, 3, rgb.data(), width * 3)); }
- CompileImageDecoder decoder;
- const auto header = decoder.read_header(encoded, CompileImagePolicy::Directory);
+ ImageDecoder decoder;
+ const auto header = decoder.read_header(encoded, ImageCodecSelection::Stb);
  // CLEANUP-IGNORE: Independent decoder cases construct execution from the checked workspace size; their operations and assertions differ.
- const auto bytes = CompileImageDecoder::plan(header).bytes();
+ const auto bytes = ImageDecoder::plan(header).bytes();
  CompileExecution execution(1, {}, {.transient_bytes = bytes}, {}, [](std::string_view, const CompileExecutionSnapshot&) {});
  const void* base = nullptr;
  for (auto kind : {CompileTaskKind::Pixels, CompileTaskKind::Normalize}) {
@@ -13288,7 +13286,7 @@ TEST_CASE("a prepared arena changes work class and CPU lane without moving its b
 }
 TEST_CASE("Directory supplied JPEG GIF and 16-bit PNM match the existing STB codec policy", "[backend][data][writer]") {
  using namespace mmltk::backend::data::detail;
- static_assert(noexcept(CompileImageDecoder{}));
+ static_assert(noexcept(ImageDecoder{}));
  static_assert(noexcept(BenchmarkImageDecoder{}));
  std::vector<std::uint8_t> encoded;
  SECTION("JPEG") { encoded = make_jpeg(17, 83, 149); }
@@ -13297,8 +13295,8 @@ TEST_CASE("Directory supplied JPEG GIF and 16-bit PNM match the existing STB cod
  int width = 0, height = 0, channels = 0;
  std::unique_ptr<stbi_uc, decltype(&stbi_image_free)> reference(stbi_load_from_memory(encoded.data(), static_cast<int>(encoded.size()), &width, &height, &channels, 3), stbi_image_free);
  REQUIRE(reference);
- CompileImageDecoder decoder;
- CompileImageHeader header;
+ ImageDecoder decoder;
+ ImageHeader header;
  const std::array<std::uint8_t, 4> malformed{0, 1, 2, 3};
  {
   DenyStbHeapAllocations denied;
@@ -13307,11 +13305,11 @@ TEST_CASE("Directory supplied JPEG GIF and 16-bit PNM match the existing STB cod
   CHECK(inspected_width == width);
   CHECK(inspected_height == height);
   CHECK(inspected_channels == channels);
-  header = decoder.read_header(encoded, CompileImagePolicy::Directory);
+  header = decoder.read_header(encoded, ImageCodecSelection::Stb);
   CHECK(header.width == static_cast<std::uint32_t>(width));
   CHECK(header.height == static_cast<std::uint32_t>(height));
   CHECK(header.decoder_bytes == stbi_workspace_required(encoded.data(), static_cast<int>(encoded.size()), 3));
-  CHECK_THROWS_AS(decoder.read_header(malformed, CompileImagePolicy::Directory), CompileImageError);
+  CHECK_THROWS_AS(decoder.read_header(malformed, ImageCodecSelection::Stb), ImageDecodeError);
   CHECK(stbi_workspace_required(malformed.data(), static_cast<int>(malformed.size()), 3) == 0);
   CHECK(std::string_view(stbi_failure_reason()) != "workspace capacity");
   CHECK(denied.attempts == 0);
@@ -13321,7 +13319,7 @@ TEST_CASE("Directory supplied JPEG GIF and 16-bit PNM match the existing STB cod
   CHECK_FALSE(rejected);
   CHECK(denied.attempts > 0);
  }
- const auto bytes = CompileImageDecoder::plan(header).bytes();
+ const auto bytes = ImageDecoder::plan(header).bytes();
  CompileExecution execution(1, {}, {.transient_bytes = bytes}, {}, [](std::string_view, const CompileExecutionSnapshot&) {});
  execution
   .submit(
@@ -13333,7 +13331,7 @@ TEST_CASE("Directory supplied JPEG GIF and 16-bit PNM match the existing STB cod
   const auto workspace = allowance.workspace();
   CHECK_THROWS_AS(decoder.decode_rgb(encoded, header, workspace.first(bytes - 1)), std::length_error);
   CHECK(std::ranges::equal(decoder.decode_rgb(encoded, header, workspace), std::span(reference.get(), static_cast<std::size_t>(width) * height * 3)));
-  CHECK_THROWS_AS(decoder.decode_rgb(malformed, header, workspace), CompileImageError);
+  CHECK_THROWS_AS(decoder.decode_rgb(malformed, header, workspace), ImageDecodeError);
   CHECK(denied.attempts == 0);
  },
     .retain_workspace = false})
@@ -13348,8 +13346,8 @@ TEST_CASE("sealed pixel plans validate custody and geometry before writing the d
  const std::array<std::uint8_t, 24> rgb{1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 19, 20, 21, 40, 50, 60, 70, 80, 90, 110, 120, 130};
  std::vector<std::uint8_t> encoded;
  REQUIRE(stbi_write_png_to_func(append_bytes, &encoded, 4, 2, 3, rgb.data(), 12));
- CompileImageDecoder decoder;
- const auto header = decoder.read_header(encoded, CompileImagePolicy::Benchmark);
+ ImageDecoder decoder;
+ const auto header = decoder.read_header(encoded, ImageCodecSelection::PngOrTurboJpeg);
 #if !defined(MMLTK_TEST_TORCH_RGB_RESIZE)
  if (method != RgbResizeMethod::Native) {
   CHECK_THROWS_WITH(compile_pixel_workspace_plan(header, 2, mode, perceptual, method), "Torch RGB resampling requires a build with the pinned Torch payload");
@@ -13371,7 +13369,7 @@ TEST_CASE("sealed pixel plans validate custody and geometry before writing the d
   const auto memory = allowance.workspace();
   auto wrong_header = header;
   ++wrong_header.width;
-  CHECK_THROWS_AS(workspace.write(plan, encoded, wrong_header, memory, destination), CompileImageError);
+  CHECK_THROWS_AS(workspace.write(plan, encoded, wrong_header, memory, destination), ImageDecodeError);
   CHECK_THROWS_AS(workspace.write(plan, encoded, header, memory.first(plan.bytes() - 1), destination), std::length_error);
   auto wrong_destination = destination;
   ++wrong_destination.layout.width;
@@ -13381,7 +13379,7 @@ TEST_CASE("sealed pixel plans validate custody and geometry before writing the d
   CHECK_THROWS_AS(workspace.write(plan, encoded, header, memory, wrong_destination), std::invalid_argument);
   std::vector<std::uint8_t> changed;
   REQUIRE(stbi_write_png_to_func(append_bytes, &changed, 2, 4, 3, rgb.data(), 6));
-  CHECK_THROWS_AS(workspace.write(plan, changed, header, memory, destination, [&] { ++prepared; }), CompileImageError);
+  CHECK_THROWS_AS(workspace.write(plan, changed, header, memory, destination, [&] { ++prepared; }), ImageDecodeError);
   CHECK(prepared == 0);
   CHECK(std::ranges::all_of(output, [](float value) { return value == -1.0F; }));
   workspace.write(plan, encoded, header, memory, destination, [&] { ++prepared; });
@@ -13403,8 +13401,8 @@ TEST_CASE("pixel cost observations retain exact plan facts and cannot change fai
  using namespace mmltk::backend::imaging::resample;
  const auto encoding = GENERATE(FixtureImageEncoding::Png, FixtureImageEncoding::Jpeg);
  const auto input = profile_image_fixture(8, 6, encoding);
- CompileImageDecoder decoder;
- const auto header = decoder.read_header(input.encoded, CompileImagePolicy::Benchmark);
+ ImageDecoder decoder;
+ const auto header = decoder.read_header(input.encoded, ImageCodecSelection::PngOrTurboJpeg);
  const bool perceptual = GENERATE(false, true);
  const auto plan = compile_pixel_workspace_plan(header, 4, ImageResizeMode::Stretch, perceptual);
  CHECK(plan.resize_plan().path() == (perceptual ? RgbResizePath::PerceptualFractional : RgbResizePath::Avir));
@@ -13421,7 +13419,7 @@ TEST_CASE("pixel cost observations retain exact plan facts and cannot change fai
   const auto memory = execution.current_allowance().workspace();
   auto wrong = header;
   ++wrong.width;
-  CHECK_THROWS_AS(pixels.write(plan, input.encoded, wrong, memory, {output.data(), plan.destination()}, +[] {}, observer, &aggregate), CompileImageError);
+  CHECK_THROWS_AS(pixels.write(plan, input.encoded, wrong, memory, {output.data(), plan.destination()}, +[] {}, observer, &aggregate), ImageDecodeError);
   CHECK(std::ranges::all_of(output, [](float value) { return value == -1; }));
   pixels.write(plan, input.encoded, header, memory, {output.data(), plan.destination()}, +[] {}, observer, &aggregate);
   pixels.write(plan, input.encoded, header, memory, {unobserved.data(), plan.destination()}, +[] {}, {}, &aggregate);

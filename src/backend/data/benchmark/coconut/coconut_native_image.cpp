@@ -1,4 +1,5 @@
 #include "src/backend/data/benchmark/coconut/detail/coconut_annotation_identity.h"
+#include "src/backend/data/image_decoder.h"
 #include "src/backend/data/detail/storage_reservation.h"
 #include "src/backend/data/benchmark/detail/benchmark_labels.h"
 #include "src/backend/data/benchmark/coconut/detail/coconut_native_image.h"
@@ -248,8 +249,8 @@ dataset::MaskDimensions CoconutNativeWorkspace::admit_png(const CoconutRecord& r
 }
 std::size_t CoconutNativeWorkspace::decoder_workspace_bytes(std::span<const std::uint8_t> png) const {
  try {
-  return detail::CompileImageDecoder::plan(decoder_.read_header(png, detail::CompileImagePolicy::Directory)).bytes();
- } catch (const detail::CompileImageError&) { invalid("cannot decode panoptic PNG"); }
+  return ImageDecoder::plan(decoder_.read_header(png, ImageCodecSelection::Stb)).bytes();
+ } catch (const ImageDecodeError&) { invalid("cannot decode panoptic PNG"); }
 }
 void CoconutNativeWorkspace::decode(const CoconutRecord& record, std::span<const std::uint8_t> png, dataset::MaskDimensions dimensions, std::span<std::byte> supplied) {
  active_record_ = nullptr;
@@ -257,11 +258,11 @@ void CoconutNativeWorkspace::decode(const CoconutRecord& record, std::span<const
  if (png.size() > limits_.max_png_bytes || png.size() > INT_MAX) invalid("PNG exceeds decode admission");
  int width = static_cast<int>(dimensions.width), height = static_cast<int>(dimensions.height);
  throw_if_benchmark_cancelled(cancellation_);
- detail::CompileImageHeader header;
+ ImageHeader header;
  try {
-  header = decoder_.read_header(png, detail::CompileImagePolicy::Directory);
- } catch (const detail::CompileImageError&) { invalid("cannot decode panoptic PNG"); }
- const auto bytes = detail::CompileImageDecoder::plan(header).bytes();
+  header = decoder_.read_header(png, ImageCodecSelection::Stb);
+ } catch (const ImageDecodeError&) { invalid("cannot decode panoptic PNG"); }
+ const auto bytes = ImageDecoder::plan(header).bytes();
  if (!supplied.empty()) prepare_support(supplied.subspan(bytes));
  if (supplied.empty()) {
   if (!decode_memory_) decode_memory_ = std::make_unique<common::system::NumaMemory>(common::system::NumaTopology::Capture().permitted_nodes.front(), common::system::NumaMemory::Lock::Pages);
@@ -270,7 +271,7 @@ void CoconutNativeWorkspace::decode(const CoconutRecord& record, std::span<const
  std::span<const std::uint8_t> pixels;
  try {
   pixels = decoder_.decode_rgb(png, header, supplied);
- } catch (const detail::CompileImageError&) { invalid("cannot decode panoptic PNG"); }
+ } catch (const ImageDecodeError&) { invalid("cannot decode panoptic PNG"); }
  width = static_cast<int>(header.width);
  height = static_cast<int>(header.height);
  if (width <= 0 || height <= 0 || static_cast<std::uint32_t>(width) != dimensions.width || static_cast<std::uint32_t>(height) != dimensions.height || dimensions.width > limits_.max_dimension ||

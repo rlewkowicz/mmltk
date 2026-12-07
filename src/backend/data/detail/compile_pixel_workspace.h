@@ -1,5 +1,5 @@
 #pragma once
-#include "src/backend/data/detail/compile_image_decoder.h"
+#include "src/backend/data/image_decoder.h"
 #include "src/backend/data/detail/compile_resources.h"
 #include "src/backend/imaging/resample/image_resize.h"
 #include <cstddef>
@@ -10,7 +10,7 @@
 namespace mmltk::backend::data::detail {
 enum class CompilePixelStage : std::uint8_t { Validation, Preparation, Decode, Destination, ResizeStore, Complete };
 struct CompilePixelObservation {
- CompileImageEncoding codec = CompileImageEncoding::Stb;
+ ImageEncoding codec = ImageEncoding::Stb;
  imaging::resample::RgbResizePath path = imaging::resample::RgbResizePath::Identity;
  imaging::resample::RgbResizeMethod method = imaging::resample::RgbResizeMethod::Native;
  std::uint32_t source_width = 0, source_height = 0, target_width = 0, target_height = 0;
@@ -36,7 +36,7 @@ struct CompilePixelPolicy {
 // cannot be changed independently. Image/source custody stays with the caller.
 class CompilePixelWorkspacePlan final {
 public:
- [[nodiscard]] const CompileImageHeader& header() const noexcept { return header_; }
+ [[nodiscard]] const ImageHeader& header() const noexcept { return header_; }
  [[nodiscard]] CompilePixelPolicy policy() const noexcept { return policy_; }
  [[nodiscard]] CompileResources resources() const noexcept { return resources_; }
  [[nodiscard]] std::size_t bytes() const noexcept { return resources_.bytes; }
@@ -45,19 +45,19 @@ public:
 
 private:
  friend class CompilePixelWorkspace;
- friend CompilePixelWorkspacePlan compile_pixel_workspace_plan(const CompileImageHeader&, CompilePixelPolicy, imaging::resample::RgbResizeWork*);
- CompilePixelWorkspacePlan(const CompileImageHeader&, CompilePixelPolicy, imaging::resample::RgbResizeWork*);
- CompileImageHeader header_;
+ friend CompilePixelWorkspacePlan compile_pixel_workspace_plan(const ImageHeader&, CompilePixelPolicy, imaging::resample::RgbResizeWork*);
+ CompilePixelWorkspacePlan(const ImageHeader&, CompilePixelPolicy, imaging::resample::RgbResizeWork*);
+ ImageHeader header_;
  CompilePixelPolicy policy_;
- CompileImagePlan decoder_;
+ ImageDecodePlan decoder_;
  imaging::resample::RgbResizeWorkspacePlan resize_;
  std::size_t decoder_extent_ = 0;
  CompileResources resources_;
  imaging::resample::RgbImageLayout destination_;
 };
-[[nodiscard]] CompilePixelWorkspacePlan compile_pixel_workspace_plan(const CompileImageHeader&, CompilePixelPolicy, imaging::resample::RgbResizeWork* observed = nullptr);
+[[nodiscard]] CompilePixelWorkspacePlan compile_pixel_workspace_plan(const ImageHeader&, CompilePixelPolicy, imaging::resample::RgbResizeWork* observed = nullptr);
 [[nodiscard]] CompilePixelWorkspacePlan compile_pixel_workspace_plan(
- const CompileImageHeader&, std::uint32_t resolution, imaging::resample::ImageResizeMode, bool perceptual, imaging::resample::RgbResizeMethod = imaging::resample::RgbResizeMethod::Native);
+ const ImageHeader&, std::uint32_t resolution, imaging::resample::ImageResizeMode, bool perceptual, imaging::resample::RgbResizeMethod = imaging::resample::RgbResizeMethod::Native);
 // Session-owned controls bind only to the current arena. Pixels go directly
 // into the prepared destination; neither controls nor borrowed scratch escape.
 // A supplied storage preparation runs after successful decoding, before stores.
@@ -65,11 +65,11 @@ class CompilePixelWorkspace final {
 public:
  // Both optional observations borrow their targets only for this synchronous
  // call. Resize aggregates require no detail emitter or per-pixel clocks.
- void write(const CompilePixelWorkspacePlan&, std::span<const std::uint8_t> encoded, const CompileImageHeader&, std::span<std::byte> workspace, imaging::resample::RgbMutableImageView destination,
+ void write(const CompilePixelWorkspacePlan&, std::span<const std::uint8_t> encoded, const ImageHeader&, std::span<std::byte> workspace, imaging::resample::RgbMutableImageView destination,
   std::function_ref<void()> prepare_destination = +[] {}, const CompilePixelObserver& observer = {}, imaging::resample::RgbResizeWork* resize_observed = nullptr);
 
 private:
- CompileImageDecoder decoder_;
+ ImageDecoder decoder_;
  imaging::resample::RgbImageResizer resizer_{1, false};
 };
 }  // namespace mmltk::backend::data::detail

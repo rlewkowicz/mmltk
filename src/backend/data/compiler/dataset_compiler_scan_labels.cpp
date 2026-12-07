@@ -1,4 +1,5 @@
 #include "src/backend/data/sample_geometry.h"
+#include "src/backend/data/image_decoder.h"
 #include "src/backend/data/compiler/detail/dataset_compiler_internal.h"
 #include "src/backend/data/compiler/detail/dataset_annotation_json.h"
 #include "src/backend/data/compiled/compiled_file_utils.h"
@@ -461,7 +462,7 @@ detail::CompileResources DirectoryLabels::resources(std::uint32_t width, std::si
   .opaque_bytes = opaque
  };
 }
-void DirectoryLabels::begin(std::uint32_t image_index, detail::CompileAllowance allowance, std::span<const std::uint8_t> input, std::size_t maximum_line, const detail::CompileImageHeader& header,
+void DirectoryLabels::begin(std::uint32_t image_index, detail::CompileAllowance allowance, std::span<const std::uint8_t> input, std::size_t maximum_line, const ImageHeader& header,
  const CompilerConfig& config, const catalog::ClassCatalog& catalog, std::uint8_t category_base, std::filesystem::path annotation, std::filesystem::path image, std::size_t label_capacity) {
  impl_ = std::make_unique<Impl>();
  auto& value = *impl_;

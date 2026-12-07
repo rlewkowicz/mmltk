@@ -1,11 +1,12 @@
 #include "src/pch_linux.h"
+#include "src/backend/data/image_decoder.h"
 #include "src/common/io/file_memory.h"
 #include "src/backend/data/benchmark/detail/benchmark_image_decoder.h"
 #include "src/pch_std.h"
 #include "src/common/system/numa_topology.h"
 namespace mmltk::backend::data::benchmark_internal {
 bool has_complete_image_markers(const std::span<const std::uint8_t> encoded) noexcept {
- if (detail::has_png_image_signature(encoded)) {
+ if (has_png_image_signature(encoded)) {
   constexpr std::array<std::uint8_t, 12> end_chunk{0U, 0U, 0U, 0U, 'I', 'E', 'N', 'D', 0xAEU, 0x42U, 0x60U, 0x82U};
   return encoded.size() >= 57U && std::ranges::equal(encoded.last(end_chunk.size()), end_chunk);
  }
@@ -16,13 +17,13 @@ bool has_complete_image_markers(const std::span<const std::uint8_t> encoded) noe
 }
 BenchmarkImageHeader BenchmarkImageDecoder::read_header(std::span<const std::uint8_t> encoded, std::uint32_t width, std::uint32_t height) {
  try {
-  return decoder_.read_header(encoded, detail::CompileImagePolicy::Benchmark, width, height);
- } catch (const detail::CompileImageError& error) { throw BenchmarkImageError(error.what()); }
+  return decoder_.read_header(encoded, ImageCodecSelection::PngOrTurboJpeg, JpegCmykInterpretation::FromHeader, width, height);
+ } catch (const ImageDecodeError& error) { throw BenchmarkImageError(error.what()); }
 }
 std::span<const std::uint8_t> BenchmarkImageDecoder::decode_rgb(std::span<const std::uint8_t> encoded, const BenchmarkImageHeader& header, std::span<std::byte> workspace) {
  try {
   return decoder_.decode_rgb(encoded, header, workspace);
- } catch (const detail::CompileImageError& error) { throw BenchmarkImageError(error.what()); }
+ } catch (const ImageDecodeError& error) { throw BenchmarkImageError(error.what()); }
 }
 namespace {
 namespace common_io = mmltk::common::io;

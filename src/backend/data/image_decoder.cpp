@@ -1,4 +1,4 @@
-#include "src/backend/data/detail/compile_image_decoder.h"
+#include "src/backend/data/image_decoder.h"
 #include "src/common/math/checked_arithmetic.h"
 #include <stb_image.h>
 #include <turbojpeg.h>
@@ -8,7 +8,7 @@
 #include <limits>
 #include <string>
 #include <string_view>
-namespace mmltk::backend::data::detail {
+namespace mmltk::backend::data {
 using mmltk::common::math::checked_cast;
 [[nodiscard]] bool has_png_image_signature(const std::span<const std::uint8_t> encoded) noexcept {
  constexpr std::array<std::uint8_t, 8> signature{0x89U, 'P', 'N', 'G', 0x0DU, 0x0AU, 0x1AU, 0x0AU};
@@ -17,12 +17,12 @@ using mmltk::common::math::checked_cast;
 namespace {
 [[noreturn]] void png_error(const std::string_view action) {
  const char* reason = stbi_failure_reason();
- throw CompileImageError(std::string(action) + ": " + (reason ? reason : "PNG decoding failed"));
+ throw ImageDecodeError(std::string(action) + ": " + (reason ? reason : "PNG decoding failed"));
 }
-[[nodiscard]] std::size_t checked_pixel_bytes(const CompileImageHeader& header, const std::uint32_t channels) {
- if (!header.width || !header.height) throw CompileImageError("image workspace has no admitted dimensions");
+[[nodiscard]] std::size_t checked_pixel_bytes(const ImageHeader& header, const std::uint32_t channels) {
+ if (!header.width || !header.height) throw ImageDecodeError("image workspace has no admitted dimensions");
  const std::uint64_t pixels = static_cast<std::uint64_t>(header.width) * header.height;
- if (pixels > std::numeric_limits<std::size_t>::max() / channels) { throw CompileImageError("benchmark image decoded buffer size overflow"); }
+ if (pixels > std::numeric_limits<std::size_t>::max() / channels) { throw ImageDecodeError("benchmark image decoded buffer size overflow"); }
  return static_cast<std::size_t>(pixels * channels);
 }
 [[nodiscard]] bool has_adobe_app14(const std::span<const std::uint8_t> encoded) noexcept {
@@ -70,55 +70,55 @@ void convert_cmyk_to_rgb(const std::span<const std::uint8_t> cmyk, const bool in
  }
 }
 }  // namespace
-std::size_t CompileImageHeader::rgb_bytes() const { return checked_pixel_bytes(*this, 3); }
-void CompileImageDecoder::ensure_jpeg_handle() {
+std::size_t ImageHeader::rgb_bytes() const { return checked_pixel_bytes(*this, 3); }
+void ImageDecoder::ensure_jpeg_handle() {
  if (handle_) return;
  handle_ = tjInitDecompress();
- if (!handle_) throw CompileImageError("cannot initialize benchmark TurboJPEG decoder");
+ if (!handle_) throw ImageDecodeError("cannot initialize benchmark TurboJPEG decoder");
 }
-CompileImageDecoder::~CompileImageDecoder() {
+ImageDecoder::~ImageDecoder() {
  if (handle_) (void)tjDestroy(handle_);
 }
-CompileImageHeader CompileImageDecoder::read_header(
- const std::span<const std::uint8_t> encoded, const CompileImagePolicy policy, const std::uint32_t expected_width, const std::uint32_t expected_height) {
- if (encoded.empty()) { throw CompileImageError("benchmark image is empty"); }
+ImageHeader ImageDecoder::read_header(const std::span<const std::uint8_t> encoded, const ImageCodecSelection codec, const JpegCmykInterpretation cmyk,
+ const std::uint32_t expected_width, const std::uint32_t expected_height) {
+ if (encoded.empty()) { throw ImageDecodeError("benchmark image is empty"); }
  int width = 0;
  int height = 0;
  int subsampling = 0;
  int colorspace = 0;
- const auto encoding = policy == CompileImagePolicy::Directory ? CompileImageEncoding::Stb : has_png_image_signature(encoded) ? CompileImageEncoding::Png : CompileImageEncoding::Jpeg;
- if (encoding != CompileImageEncoding::Jpeg) {
-  if (encoded.size() > INT_MAX) { throw CompileImageError("benchmark PNG size overflow"); }
+ const auto encoding = codec == ImageCodecSelection::Stb ? ImageEncoding::Stb : has_png_image_signature(encoded) ? ImageEncoding::Png : ImageEncoding::Jpeg;
+ if (encoding != ImageEncoding::Jpeg) {
+  if (encoded.size() > INT_MAX) { throw ImageDecodeError("benchmark PNG size overflow"); }
   int channels = 0;
   if (!stbi_info_from_memory(encoded.data(), static_cast<int>(encoded.size()), &width, &height, &channels) || width <= 0 || height <= 0) png_error("cannot read benchmark PNG header");
  } else {
-  if (encoded.size() > std::numeric_limits<unsigned long>::max()) { throw CompileImageError("benchmark JPEG size overflow"); }
+  if (encoded.size() > std::numeric_limits<unsigned long>::max()) { throw ImageDecodeError("benchmark JPEG size overflow"); }
   ensure_jpeg_handle();
   if (tjDecompressHeader3(handle_, encoded.data(), static_cast<unsigned long>(encoded.size()), &width, &height, &subsampling, &colorspace) < 0 || width <= 0 || height <= 0) {
-   throw CompileImageError(std::string("cannot read benchmark JPEG header: ") + tjGetErrorStr2(handle_));
+   throw ImageDecodeError(std::string("cannot read benchmark JPEG header: ") + tjGetErrorStr2(handle_));
   }
  }
  const std::uint32_t actual_width = checked_cast<std::uint32_t>(width, "benchmark image width overflow");
  const std::uint32_t actual_height = checked_cast<std::uint32_t>(height, "benchmark image height overflow");
  if ((expected_width != 0U && actual_width != expected_width) || (expected_height != 0U && actual_height != expected_height)) {
-  throw CompileImageError("benchmark image dimensions do not match annotations");
+  throw ImageDecodeError("benchmark image dimensions do not match annotations");
  }
  // STB inspection and planning share bounded local codec controls. A valid
  // header whose decode plan cannot be represented is a resource failure.
- const auto decoder_bytes = encoding == CompileImageEncoding::Jpeg ? 0 : stbi_workspace_required(encoded.data(), static_cast<int>(encoded.size()), 3);
- if (encoding != CompileImageEncoding::Jpeg && !decoder_bytes) throw std::length_error("image decoder workspace size overflow");
- return CompileImageHeader{
-  actual_width, actual_height, colorspace, encoding == CompileImageEncoding::Jpeg && (colorspace == TJCS_YCCK || (colorspace == TJCS_CMYK && has_adobe_app14(encoded))), encoding, decoder_bytes
- };
+ const auto decoder_bytes = encoding == ImageEncoding::Jpeg ? 0 : stbi_workspace_required(encoded.data(), static_cast<int>(encoded.size()), 3);
+ if (encoding != ImageEncoding::Jpeg && !decoder_bytes) throw std::length_error("image decoder workspace size overflow");
+ const bool inverted_cmyk = encoding == ImageEncoding::Jpeg &&
+  (colorspace == TJCS_YCCK || (colorspace == TJCS_CMYK && (cmyk == JpegCmykInterpretation::Inverted || has_adobe_app14(encoded))));
+ return {actual_width, actual_height, colorspace, inverted_cmyk, encoding, decoder_bytes};
 }
-std::size_t CompileImagePlan::bytes() const {
+std::size_t ImageDecodePlan::bytes() const {
  using mmltk::common::math::checked_add;
  return checked_add(checked_add(output_bytes, cmyk_bytes, "image workspace overflow"), stb_bytes, "image workspace overflow");
 }
-CompileImagePlan CompileImageDecoder::plan(const CompileImageHeader& header) {
+ImageDecodePlan ImageDecoder::plan(const ImageHeader& header) {
  const auto rgb_bytes = header.rgb_bytes();
- if (header.encoding != CompileImageEncoding::Jpeg) {
-  if (!header.decoder_bytes) throw CompileImageError("image decoder has no checked workspace plan");
+ if (header.encoding != ImageEncoding::Jpeg) {
+  if (!header.decoder_bytes) throw ImageDecodeError("image decoder has no checked workspace plan");
   return {.stb_bytes = header.decoder_bytes};
  }
  // TurboJPEG owns opaque MCU/progressive coefficient bookkeeping. It cannot
@@ -134,11 +134,11 @@ CompileImagePlan CompileImageDecoder::plan(const CompileImageHeader& header) {
   checked_add(coefficients, checked_add(checked_multiply(width, 16, "JPEG rows overflow"), std::size_t{65536}, "JPEG controls overflow"), "JPEG workspace overflow")
  };
 }
-std::span<const std::uint8_t> CompileImageDecoder::decode_rgb(std::span<const std::uint8_t> encoded, const CompileImageHeader& header, std::span<std::byte> workspace) {
+std::span<const std::uint8_t> ImageDecoder::decode_rgb(std::span<const std::uint8_t> encoded, const ImageHeader& header, std::span<std::byte> workspace) {
  const auto required = plan(header);
  if (workspace.size() < required.bytes()) throw std::length_error("image decode exceeds supplied workspace");
- if (header.encoding != CompileImageEncoding::Jpeg) {
-  if (encoded.size() > INT_MAX) throw CompileImageError("benchmark PNG size overflow");
+ if (header.encoding != ImageEncoding::Jpeg) {
+  if (encoded.size() > INT_MAX) throw ImageDecodeError("benchmark PNG size overflow");
   int width = 0, height = 0, channels = 0;
   auto* pixels = stbi_load_from_memory_workspace(encoded.data(), static_cast<int>(encoded.size()), &width, &height, &channels, 3, workspace.data(), required.stb_bytes);
   if (!pixels) {
@@ -147,22 +147,22 @@ std::span<const std::uint8_t> CompileImageDecoder::decode_rgb(std::span<const st
    png_error("cannot decode benchmark PNG");
   }
   if (width <= 0 || height <= 0 || static_cast<std::uint32_t>(width) != header.width || static_cast<std::uint32_t>(height) != header.height)
-   throw CompileImageError("decoded benchmark PNG dimensions do not match its header");
+   throw ImageDecodeError("decoded benchmark PNG dimensions do not match its header");
   return {pixels, header.rgb_bytes()};
  }
- if (encoded.size() > std::numeric_limits<unsigned long>::max()) throw CompileImageError("benchmark JPEG size overflow");
+ if (encoded.size() > std::numeric_limits<unsigned long>::max()) throw ImageDecodeError("benchmark JPEG size overflow");
  auto rgb = std::span(reinterpret_cast<std::uint8_t*>(workspace.data()), required.output_bytes);
  const auto bytes = static_cast<unsigned long>(encoded.size());
  const auto width = checked_cast<int>(header.width, "benchmark JPEG width overflow"), height = checked_cast<int>(header.height, "benchmark JPEG height overflow");
  ensure_jpeg_handle();
  if (!required.cmyk_bytes) {
-  if (tjDecompress2(handle_, encoded.data(), bytes, rgb.data(), width, 0, height, TJPF_RGB, 0) < 0) throw CompileImageError(std::string("cannot decode benchmark JPEG: ") + tjGetErrorStr2(handle_));
+  if (tjDecompress2(handle_, encoded.data(), bytes, rgb.data(), width, 0, height, TJPF_RGB, 0) < 0) throw ImageDecodeError(std::string("cannot decode benchmark JPEG: ") + tjGetErrorStr2(handle_));
  } else {
   auto cmyk = std::span(reinterpret_cast<std::uint8_t*>(workspace.data()) + required.output_bytes, required.cmyk_bytes);
   if (tjDecompress2(handle_, encoded.data(), bytes, cmyk.data(), width, 0, height, TJPF_CMYK, 0) < 0)
-   throw CompileImageError(std::string("cannot decode benchmark CMYK JPEG: ") + tjGetErrorStr2(handle_));
+   throw ImageDecodeError(std::string("cannot decode benchmark CMYK JPEG: ") + tjGetErrorStr2(handle_));
   convert_cmyk_to_rgb(cmyk, header.inverted_cmyk, rgb);
  }
  return rgb;
 }
-}  // namespace mmltk::backend::data::detail
+}  // namespace mmltk::backend::data

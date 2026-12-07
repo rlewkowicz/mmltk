@@ -131,6 +131,7 @@ target_link_libraries(mmltk_backend_models_rfdetr_export
         mmltk::backend::ml::cuda
         mmltk::backend::data
         mmltk::backend::imaging::resample
+        mmltk::backend::models::rfdetr::augmentation
         mmltk::frameworks::gpu
         mmltk::vendor::onnxruntime
         CUDA::cudart
@@ -139,6 +140,7 @@ target_link_libraries(mmltk_backend_models_rfdetr_export
         PkgConfig::MMLTK_CALIBRATION_AVCODEC
         mmltk::common::io
         mmltk::common::logging
+        mmltk::common::math
         mmltk::common::types
         mmltk::frameworks::serialization
         $<LINK_ONLY:ONNX::onnx>

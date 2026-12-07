@@ -1,4 +1,5 @@
 #include "src/backend/data/tests/profile_support.h"
+#include "src/backend/data/image_decoder.h"
 #include "src/backend/data/benchmark/detail/benchmark_archive.h"
 #include "src/backend/data/benchmark/detail/benchmark_annotations.h"
 #include "src/backend/data/benchmark/detail/benchmark_labels.h"
@@ -192,15 +193,15 @@ void run_pipeline_profile(const Options& opts, std::span<const ProfileImageFixtu
  const auto annotation_sha256 = native ? native->input_identity() : std::string{};
  std::uint64_t input_bytes = 0, logical_input_bytes = 0;
  std::size_t largest_input = 0, largest_workspace = 0, label_workspace = 0;
- std::vector<CompileImageHeader> headers;
+ std::vector<ImageHeader> headers;
  headers.reserve(inputs.size());
  const CompilePixelPolicy policy{static_cast<std::uint32_t>(opts.width), static_cast<std::uint32_t>(opts.height), ImageResizeMode::Stretch, opts.perceptual};
  for (const auto& input : inputs) {
   if (input.encoded.size() > (64ULL << 20) - input_bytes) throw std::length_error("pipeline unique encoded inputs exceed 64 MiB");
   input_bytes += input.encoded.size();
   largest_input = std::max(largest_input, input.encoded.size());
-  CompileImageDecoder decoder;
-  const auto header = decoder.read_header(input.encoded, CompileImagePolicy::Benchmark);
+  ImageDecoder decoder;
+  const auto header = decoder.read_header(input.encoded, ImageCodecSelection::PngOrTurboJpeg);
   headers.push_back(header);
   const auto plan = compile_pixel_workspace_plan(header, policy);
   largest_workspace = std::max(largest_workspace, math::checked_add<std::size_t>(plan.bytes(), input.encoded.size(), "pipeline workspace overflow"));

@@ -1,5 +1,5 @@
 #include "src/backend/data/tests/profile_support.h"
-#include "src/backend/data/detail/compile_image_decoder.h"
+#include "src/backend/data/image_decoder.h"
 #include "src/backend/data/compiled/compiled_file_layout.h"
 #include "src/common/math/checked_arithmetic.h"
 #include "src/frameworks/reflection/cli_declarations.h"
@@ -154,8 +154,8 @@ std::vector<ProfileImageFixture> profile_inputs(const Options& opts) {
    const auto input = mmltk::common::io::MappedFile::open_readonly(path.string());
    retained_bytes += input.size();
    if (retained_bytes > (256ULL << 20)) throw std::length_error("profile encoded inputs exceed 256 MiB");
-   detail::CompileImageDecoder decoder;
-   const auto header = decoder.read_header({input.data(), input.size()}, detail::CompileImagePolicy::Benchmark);
+   ImageDecoder decoder;
+   const auto header = decoder.read_header({input.data(), input.size()}, ImageCodecSelection::PngOrTurboJpeg);
    inputs.push_back({header.width, header.height, {input.data(), input.data() + input.size()}});
   }
  } else if (opts.mixed_geometry) {

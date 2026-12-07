@@ -1,5 +1,5 @@
 #pragma once  // backend.data private implementation boundary
-#include "src/backend/data/detail/compile_image_decoder.h"
+#include "src/backend/data/image_decoder.h"
 #include "src/common/system/numa_memory.h"
 #include <cstdint>
 #include <filesystem>
@@ -8,8 +8,8 @@
 #include <span>
 #include <stdexcept>
 namespace mmltk::backend::data::benchmark_internal {
-using BenchmarkImageEncoding = detail::CompileImageEncoding;
-using BenchmarkImageHeader = detail::CompileImageHeader;
+using BenchmarkImageEncoding = ImageEncoding;
+using BenchmarkImageHeader = ImageHeader;
 // Encoded source content is authoritative; cache filenames retain their stable .jpg spelling.
 [[nodiscard]] bool has_complete_image_markers(std::span<const std::uint8_t> encoded) noexcept;
 class BenchmarkImageError : public std::runtime_error {
@@ -24,10 +24,10 @@ public:
  ~BenchmarkImageDecoder() = default;
  [[nodiscard]] BenchmarkImageHeader read_header(std::span<const std::uint8_t> encoded, std::uint32_t expected_width = 0U, std::uint32_t expected_height = 0U);
  [[nodiscard]] std::span<const std::uint8_t> decode_rgb(std::span<const std::uint8_t>, const BenchmarkImageHeader&, std::span<std::byte>);
- [[nodiscard]] static detail::CompileImagePlan plan(const BenchmarkImageHeader& header) { return detail::CompileImageDecoder::plan(header); }
+ [[nodiscard]] static ImageDecodePlan plan(const BenchmarkImageHeader& header) { return ImageDecoder::plan(header); }
 
 private:
- detail::CompileImageDecoder decoder_;
+ ImageDecoder decoder_;
 };
 class InvalidImageError : public std::runtime_error {
 public:

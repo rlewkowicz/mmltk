@@ -1,4 +1,5 @@
 #include "src/backend/data/benchmark/detail/benchmark_trace.h"
+#include "src/backend/data/image_decoder.h"
 #include "src/backend/data/tests/profile_support.h"
 #include <cuda_runtime.h>
 #include <array>
@@ -61,9 +62,9 @@ void run_pixel_profile(const Options& opts, const std::vector<ProfileImageFixtur
  std::vector<std::vector<std::uint8_t>> decoded;
  std::size_t maximum = 0;
  std::uint64_t retained_decoded = 0;
- CompileImageDecoder decoder;
+ ImageDecoder decoder;
  for (const auto& input : inputs) {
-  const auto header = decoder.read_header(input.encoded, CompileImagePolicy::Benchmark);
+  const auto header = decoder.read_header(input.encoded, ImageCodecSelection::PngOrTurboJpeg);
   pixel_plans.push_back(compile_pixel_workspace_plan(header, policy, observe_resize ? &layout_work : nullptr));
   resize_plans.push_back(pixel_plans.back().resize_plan());
   maximum = std::max(maximum, opts.mode == ProfileMode::Resample ? resize_plans.back().bytes() : pixel_plans.back().bytes());

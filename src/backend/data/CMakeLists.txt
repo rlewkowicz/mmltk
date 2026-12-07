@@ -59,6 +59,7 @@ mmltk_register_public_headers(
     FILES
         mask_run.h
         directory_writer.h
+        image_decoder.h
         sample_geometry.h
         compile_trace_selection.h
         benchmark/benchmark_dataset_compiler.h
@@ -84,7 +85,7 @@ mmltk_register_ordinary_sources(mmltk_backend_data
     directory_writer.cpp
     sample_geometry.cpp
     compile_workspace.cpp
-    compile_image_decoder.cpp
+    image_decoder.cpp
     compile_pixel_workspace.cpp
     compile_execution.cpp
     compile_resources.cpp
@@ -171,7 +172,6 @@ mmltk_register_private_headers(mmltk_backend_data
     detail/compile_workspace.h
     detail/compile_arena_observation.h
     detail/compile_json_number.h
-    detail/compile_image_decoder.h
     detail/compile_pixel_workspace.h
     detail/compile_observation.h
     detail/compiled_label_workspace.h

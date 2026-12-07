@@ -13,7 +13,7 @@
 #include "src/backend/data/benchmark/coconut/detail/coconut_parquet.h"
 #include "src/backend/data/benchmark/coconut/detail/coconut_physical.h"
 #include "src/common/io/file_digest.h"
-#include "src/backend/data/detail/compile_image_decoder.h"
+#include "src/backend/data/image_decoder.h"
 #include "src/common/system/numa_memory.h"
 #include "src/common/system/numa_topology.h"
 #include "src/backend/data/detail/file_work_queue.h"
@@ -199,19 +199,18 @@ std::vector<std::string> profile_archive_fixture(const fs::path& path, std::span
  return names;
 }
 std::vector<std::vector<std::uint8_t>> retained_profile_rgb(std::span<const ProfileImageFixture> inputs, std::size_t retained_limit, std::size_t workspace_limit) {
- using namespace detail;
  using namespace mmltk::common::system;
  if (inputs.empty() || inputs.size() > 64) throw std::length_error("profile requires 1-64 retained images");
- CompileImageDecoder decoder;
- std::vector<CompileImageHeader> headers;
+ ImageDecoder decoder;
+ std::vector<ImageHeader> headers;
  headers.reserve(inputs.size());
  std::size_t retained = 0, supplied = 0, opaque = 0;
  for (const auto& input : inputs) {
-  const auto header = decoder.read_header(input.encoded, CompileImagePolicy::Benchmark, input.width, input.height);
+  const auto header = decoder.read_header(input.encoded, ImageCodecSelection::PngOrTurboJpeg, JpegCmykInterpretation::FromHeader, input.width, input.height);
   const auto rgb_bytes = header.rgb_bytes();
   if (rgb_bytes > retained_limit - retained) throw std::length_error("profile decoded inputs exceed retained RGB cap");
   retained += rgb_bytes;
-  const auto plan = CompileImageDecoder::plan(header);
+  const auto plan = ImageDecoder::plan(header);
   const auto bytes = plan.bytes();
   if (bytes > workspace_limit) throw std::length_error("profile decode exceeds bounded workspace budget");
   supplied = std::max(supplied, page_rounded_bytes(bytes));
@@ -227,7 +226,7 @@ std::vector<std::vector<std::uint8_t>> retained_profile_rgb(std::span<const Prof
  decoded.reserve(inputs.size());
  for (std::size_t i = 0; i < inputs.size(); ++i) {
   const auto rgb = decoder.decode_rgb(inputs[i].encoded, headers[i], {static_cast<std::byte*>(workspace.data()), supplied});
-  if (rgb.size() != headers[i].rgb_bytes()) throw CompileImageError("profile decoded RGB extent differs from its admitted header");
+  if (rgb.size() != headers[i].rgb_bytes()) throw ImageDecodeError("profile decoded RGB extent differs from its admitted header");
   decoded.emplace_back(rgb.begin(), rgb.end());
  }
  return decoded;

@@ -1,5 +1,6 @@
 // RF-DETR upright preprocessing follows the pinned deployment reader. See NOTICE.
 #include "calibration_image.h"
+#include "src/backend/data/image_decoder.h"
 #include "src/backend/models/rfdetr/augmentation/gpu_augment_types.h"
 #include "src/common/math/checked_arithmetic.h"
 #include "src/common/types/utf8.h"
@@ -138,7 +139,7 @@ void png_text(std::string_view kind, Bytes bytes,PngOrientation& result) {
 }
 unsigned orientation(Bytes bytes) {
  std::optional<unsigned> block, text;
- if (data::detail::has_png_image_signature(bytes)) {
+ if (data::has_png_image_signature(bytes)) {
   bytes=bytes.subspan(8);
   bool data_started=false, first_frame=false, animated=false;
   unsigned frames=0;
@@ -443,7 +444,7 @@ void CalibrationImageDecoder::read(Bytes encoded,int channels,std::uint32_t widt
   for (std::size_t i=0;i<pixels;++i) std::memcpy(decoded_.data()+3*i,rgba+4*i,3);
   rgb=decoded_;
  } else {
-  const bool gray16=data::detail::has_png_image_signature(encoded) && encoded.size()>25 && encoded[24]==16 && encoded[25]==0;
+  const bool gray16=data::has_png_image_signature(encoded) && encoded.size()>25 && encoded[24]==16 && encoded[25]==0;
   const bool bitmap=view(encoded).starts_with("BM") || (encoded.size()>=4 && dib_size(word(encoded,4,true)));
   if(bitmap) {
    decode_bitmap(encoded,workspace_,decoded_,sw,sh);
@@ -453,8 +454,8 @@ void CalibrationImageDecoder::read(Bytes encoded,int channels,std::uint32_t widt
    rgb=decoded_;
   } else {
    const bool jpeg=encoded.size()>=2 && encoded[0]==255 && encoded[1]==216;
-   auto header=decoder_.read_header(encoded,jpeg ? data::detail::CompileImagePolicy::Benchmark : data::detail::CompileImagePolicy::Directory);
-   if(jpeg) header.inverted_cmyk=true;
+   const auto codec = jpeg ? data::ImageCodecSelection::PngOrTurboJpeg : data::ImageCodecSelection::Stb;
+   const auto header = decoder_.read_header(encoded, codec, data::JpegCmykInterpretation::Inverted);
    sw=header.width;sh=header.height;
    workspace_.resize(decoder_.plan(header).bytes());
    rgb=decoder_.decode_rgb(encoded,header,workspace_);

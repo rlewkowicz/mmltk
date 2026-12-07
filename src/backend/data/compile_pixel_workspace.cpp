@@ -1,12 +1,13 @@
 #include "src/backend/data/detail/compile_pixel_workspace.h"
+#include "src/backend/data/image_decoder.h"
 #include "src/common/math/checked_arithmetic.h"
 #include <stdexcept>
 #include "src/backend/data/detail/compile_observation.h"
 namespace mmltk::backend::data::detail {
-CompilePixelWorkspacePlan::CompilePixelWorkspacePlan(const CompileImageHeader& header, CompilePixelPolicy policy, imaging::resample::RgbResizeWork* observed)
+CompilePixelWorkspacePlan::CompilePixelWorkspacePlan(const ImageHeader& header, CompilePixelPolicy policy, imaging::resample::RgbResizeWork* observed)
     : header_(header),
       policy_(policy),
-      decoder_(CompileImageDecoder::plan(header)),
+      decoder_(ImageDecoder::plan(header)),
       resize_(imaging::resample::RgbImageResizer::workspace_plan(
        header.width, header.height, policy.width, policy.height, policy.mode, policy.perceptual, imaging::resample::RgbPixelFormat::RGB8, observed, policy.method)) {
  using common::math::checked_add;
@@ -23,14 +24,14 @@ CompilePixelWorkspacePlan::CompilePixelWorkspacePlan(const CompileImageHeader& h
  const auto plane = checked_multiply<std::size_t>(row, policy.height, "pixel plane overflow");
  destination_ = {policy.width, policy.height, row, plane, checked_multiply<std::size_t>(plane, 3, "pixel destination overflow"), imaging::resample::RgbPixelFormat::PlanarUnitSrgbF32};
 }
-CompilePixelWorkspacePlan compile_pixel_workspace_plan(const CompileImageHeader& header, CompilePixelPolicy policy, imaging::resample::RgbResizeWork* observed) {
+CompilePixelWorkspacePlan compile_pixel_workspace_plan(const ImageHeader& header, CompilePixelPolicy policy, imaging::resample::RgbResizeWork* observed) {
  return CompilePixelWorkspacePlan(header, policy, observed);
 }
 CompilePixelWorkspacePlan compile_pixel_workspace_plan(
- const CompileImageHeader& header, std::uint32_t resolution, imaging::resample::ImageResizeMode mode, bool perceptual, imaging::resample::RgbResizeMethod method) {
+ const ImageHeader& header, std::uint32_t resolution, imaging::resample::ImageResizeMode mode, bool perceptual, imaging::resample::RgbResizeMethod method) {
  return compile_pixel_workspace_plan(header, {resolution, resolution, mode, perceptual, method}, nullptr);
 }
-void CompilePixelWorkspace::write(const CompilePixelWorkspacePlan& plan, std::span<const std::uint8_t> encoded, const CompileImageHeader& header, std::span<std::byte> memory,
+void CompilePixelWorkspace::write(const CompilePixelWorkspacePlan& plan, std::span<const std::uint8_t> encoded, const ImageHeader& header, std::span<std::byte> memory,
  imaging::resample::RgbMutableImageView destination, std::function_ref<void()> prepare_destination, const CompilePixelObserver& observer, imaging::resample::RgbResizeWork* resize_observed) {
  CompilePixelObservation observation;
  imaging::resample::RgbResizeWork resize_work;
@@ -67,7 +68,7 @@ void CompilePixelWorkspace::write(const CompilePixelWorkspacePlan& plan, std::sp
   } catch (...) {}
  };
  try {
-  if (header != plan.header_) throw CompileImageError("pixel input differs from its prepared header");
+  if (header != plan.header_) throw ImageDecodeError("pixel input differs from its prepared header");
   const auto& expected = plan.destination_;
   const auto& actual = destination.layout;
   if (!destination.data || reinterpret_cast<std::uintptr_t>(destination.data) % alignof(float) || actual.width != expected.width || actual.height != expected.height ||
@@ -77,8 +78,8 @@ void CompilePixelWorkspace::write(const CompilePixelWorkspacePlan& plan, std::sp
   if (memory.size() < plan.bytes() || reinterpret_cast<std::uintptr_t>(memory.data()) % 64) throw std::length_error("pixel workspace capacity or alignment invalid");
   // JPEG decoding can otherwise scale an unexpected encoded geometry into a
   // supplied output extent. Verify actual content before any destination write.
-  const auto policy = header.encoding == CompileImageEncoding::Stb ? CompileImagePolicy::Directory : CompileImagePolicy::Benchmark;
-  if (decoder_.read_header(encoded, policy) != header) throw CompileImageError("pixel content differs from its prepared header");
+  const auto codec = header.encoding == ImageEncoding::Stb ? ImageCodecSelection::Stb : ImageCodecSelection::PngOrTurboJpeg;
+  if (decoder_.read_header(encoded, codec) != header) throw ImageDecodeError("pixel content differs from its prepared header");
   if (observer) {
    observation.validation_ns = step.lap();
    observation.stage = CompilePixelStage::Preparation;

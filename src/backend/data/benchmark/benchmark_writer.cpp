@@ -1,4 +1,5 @@
 #include "src/backend/data/benchmark/detail/benchmark_cache.h"
+#include "src/backend/data/image_decoder.h"
 #include "src/backend/data/benchmark/detail/benchmark_trace.h"
 #include "src/backend/data/detail/staged_artifact.h"
 #include "src/backend/data/detail/storage_reservation.h"
@@ -463,7 +464,7 @@ void BenchmarkSplitWriter::write_pixel(std::size_t slot, std::size_t lane, const
     });
    };
   scratch.write(plan, input->payload->encoded(), header, memory, {destination.data(), plan.destination()}, +[] {}, observer);
- } catch (const detail::CompileImageError& error) {
+ } catch (const ImageDecodeError& error) {
   throw_if_benchmark_cancelled(state.cancellation);
   const std::lock_guard lock(state.facts_mutex);
   const auto& image = state.images.at(slot);

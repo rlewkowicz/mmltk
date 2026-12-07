@@ -4,7 +4,7 @@
 #include <cstdint>
 #include <filesystem>
 #include <memory>
-#include "src/backend/data/detail/compile_image_decoder.h"
+#include "src/backend/data/image_decoder.h"
 #include "src/backend/data/detail/compile_execution.h"
 #include "src/backend/data/detail/compiled_label_workspace.h"
 #include <span>
@@ -61,7 +61,7 @@ public:
  DirectoryLabels& operator=(const DirectoryLabels&) = delete;
  [[nodiscard]] static detail::CompileResources resources(
   std::uint32_t width, std::size_t maximum_line, std::size_t label_capacity = detail::CompiledLabelWorkspace::initial_capacity, bool keypoints = false);
- void begin(std::uint32_t image_index, detail::CompileAllowance, std::span<const std::uint8_t> input, std::size_t maximum_line, const detail::CompileImageHeader&, const CompilerConfig&,
+ void begin(std::uint32_t image_index, detail::CompileAllowance, std::span<const std::uint8_t> input, std::size_t maximum_line, const ImageHeader&, const CompilerConfig&,
   const catalog::ClassCatalog&, std::uint8_t category_base, std::filesystem::path annotation, std::filesystem::path image, std::size_t label_capacity);
  [[nodiscard]] bool step(mmltk::common::concurrency::CancellationObservation);
  [[nodiscard]] const ImageEntry& entry() const;
