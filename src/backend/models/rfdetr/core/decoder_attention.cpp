@@ -1,3 +1,4 @@
+#include "detail/export_trace.h"
 #include "detail/decoder_attention.h"
 #include "detail/linear.h"
 #include <ATen/autocast_mode.h>

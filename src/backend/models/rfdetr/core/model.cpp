@@ -25,7 +25,7 @@
 #include <utility>
 #include <vector>
 #include "model.h"
-#include "detail/traced_graph.h"
+#include "detail/export_trace.h"
 #include "detail/class_tensor_axes.h"
 #include "detail/backbone.h"
 #include "detail/keypoint_head.h"

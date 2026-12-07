@@ -1,4 +1,5 @@
 // RF-DETR GroupPose operations, pinned core e2b5f096, Apache-2.0.
+#include "detail/export_trace.h"
 #include "detail/keypoint_head.h"
 #include "detail/linear.h"
 namespace mmltk::backend::models::rfdetr::detail {

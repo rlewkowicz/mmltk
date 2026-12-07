@@ -1,3 +1,4 @@
+#include "detail/export_trace.h"
 #include "detail/linear.h"
 #include "src/backend/ml/cuda/torch_autocast_scope.h"
 #include <ATen/autocast_mode.h>

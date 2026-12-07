@@ -1,3 +1,4 @@
+#include "detail/export_trace.h"
 #include "detail/tensor_trace.h"
 #include "detail/traced_graph.h"
 #include <ATen/Context.h>

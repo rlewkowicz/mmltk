@@ -1183,7 +1183,7 @@ void lower_layer_norm_node(torch::jit::Node* node) {
  const auto epsilon = constant_double_value(node->input(4));
  if (!epsilon.has_value()) { throw_lowering_error(node, "epsilon must be a compile-time constant"); }
  const auto scalar_type = value_scalar_type(node->input(0)).value_or(value_scalar_type(node->output(0)).value_or(at::kFloat));
- const auto axis = static_cast<int64_t>(*input_rank - normalized_shape->size());
+ const auto axis = normalized_shape->size() == 1 ? std::int64_t{-1} : static_cast<int64_t>(*input_rank - normalized_shape->size());
  std::vector<torch::jit::Value*> inputs{
   node->input(0), materialize_layer_norm_affine_input(node, node->input(2), *normalized_shape, scalar_type, 1.0),
   materialize_layer_norm_affine_input(node, node->input(3), *normalized_shape, scalar_type, 0.0)

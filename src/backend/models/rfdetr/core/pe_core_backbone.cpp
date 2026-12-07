@@ -1,6 +1,7 @@
 // Native projection of RF-DETR+ df2d02ae and timm 1.0.27 PE-Core-T.
 // RF-DETR+ Copyright (c) 2026 Roboflow, Inc.; Platform Model License 1.0.
 // timm Copyright Ross Wightman; Apache-2.0. See NOTICE and LICENSE.
+#include "detail/export_trace.h"
 #include "detail/backbone.h"
 #include "detail/decoder_attention.h"
 #include "detail/linear.h"

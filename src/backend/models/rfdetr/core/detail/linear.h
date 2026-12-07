@@ -1,5 +1,5 @@
 #pragma once
-#include "traced_graph.h"
+#include "export_trace.h"
 #include <ATen/ops/linear.h>
 #include <ATen/ops/baddbmm.h>
 #include <ATen/ops/stack.h>

@@ -1,3 +1,4 @@
+#include "detail/export_trace.h"
 #include "detail/backbone.h"
 #include "detail/modules_technical.h"
 #include "detail/decoder_attention.h"

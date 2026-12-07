@@ -1,6 +1,7 @@
 #define ONNX_NAMESPACE mmltk_onnx
 #define ONNX_ML 1
 #include <onnx/onnx_pb.h>
+#include <onnx/shape_inference/implementation.h>
 #undef ONNX_NAMESPACE
 #include "src/backend/ml/torch/tests/catch_support.h"
 #include "src/backend/models/rfdetr/contract/preset_catalog.h"
@@ -10,6 +11,14 @@
 #include "src/backend/models/rfdetr/core/model_state.h"
 #include "src/backend/models/rfdetr/core/tests/checkpoint_fixture_support/oracle_archive.h"
 #include "src/backend/models/rfdetr/export/deployment_input.h"
+#include "src/backend/models/rfdetr/export/precision_graph_io.h"
+#include "src/backend/models/rfdetr/export/quantization_plan.h"
+#include "src/backend/ml/runtime/onnx_environment.h"
+#include <bit>
+#include <stdfloat>
+#include <cmath>
+#include <cstring>
+#include <limits>
 #include "src/common/io/file_digest.h"
 #include "src/common/io/file_memory.h"
 #include "src/common/math/checked_arithmetic.h"
@@ -29,6 +38,8 @@
 #include <map>
 #include <set>
 #include <span>
+#include <unordered_map>
+#include <utility>
 #include <stdexcept>
 #include <string>
 #include <string_view>
@@ -176,6 +187,396 @@ std::vector<std::string> admit_output_roles(const rf::ModelInfo& graph, rf::Mode
  }
  require_evidence(record.at("output_names") == names && record.at("output_roles") == roles, "ordered output roles");
  return roles;
+}
+namespace pg = rf::precision;
+rf::DeploymentBuild mixed_build() {
+ rf::DeploymentBuild build;
+ build.precision = rf::DeploymentPrecision::MixedInt8Float16;
+ build.calibration = rf::DeploymentCalibration{.source=rf::CalibrationSource::NormalizedArray,.path="calibration.npy"};
+ return build;
+}
+pg::Value value_info(std::string name,int type,std::initializer_list<std::int64_t> shape) {
+ pg::Value value;
+ value.set_name(std::move(name));
+ auto* tensor=value.mutable_type()->mutable_tensor_type();
+ tensor->set_elem_type(type);
+ for(auto dim:shape) tensor->mutable_shape()->add_dim()->set_dim_value(dim);
+ return value;
+}
+pg::Node& op(pg::Graph& graph,std::string kind,std::string name,std::initializer_list<std::string> inputs,std::string output) {
+ auto& n=*graph.add_node();
+ n.set_op_type(std::move(kind));
+ n.set_name(std::move(name));
+ for(const auto& input:inputs) n.add_input(input);
+ n.add_output(std::move(output));
+ return n;
+}
+pg::Model tiny_graph() {
+ pg::Model model;
+ model.set_ir_version(9); model.add_opset_import()->set_version(17);
+ auto& g=*model.mutable_graph();g.set_name("detection");
+ *g.add_input()=value_info("pixels",pg::Tensor::FLOAT,{1,3,1,4});
+ *g.add_output()=value_info("dets",pg::Tensor::FLOAT,{1,3,4});
+ *g.add_output()=value_info("labels",pg::Tensor::FLOAT,{1,3,4});
+ auto& weight=*g.add_initializer(); weight.set_name("weight"); weight.set_data_type(pg::Tensor::FLOAT);weight.add_dims(4);weight.add_dims(4);
+ for(int i=0;i<16;++i) weight.add_float_data(static_cast<float>(i)/8);
+ pg::append_integers(g,"dims",std::array<std::int64_t,3>{1,3,4});
+ op(g,"Reshape","reshape",{"pixels","dims"},"rows");
+ op(g,"Identity","alias",{"weight"},"aliased");
+ op(g,"MatMul","/transformer/decoder/linear/MatMul",{"rows","aliased"},"labels");
+ op(g,"Identity","boxes",{"labels"},"dets");
+ return model;
+}
+class CpuProbe final {
+public:
+ CpuProbe(pg::Model& model,std::span<const std::string> additional) {
+  auto& g=*model.mutable_graph();
+  input_=pg::image_input(g).name();
+  auto outputs=g.output_size();
+  const pg::Index values(g);
+  for(const auto& name:additional) {
+   if(values.outputs.contains(name)) continue;
+   REQUIRE(values.declarations.contains(name));
+   *g.add_output()=*values.declarations.at(name);
+  }
+  Ort::SessionOptions options;
+  options.SetIntraOpNumThreads(1);
+  options.SetInterOpNumThreads(1);
+  const auto bytes=model.SerializeAsString();
+  session_=Ort::Session(environment_.get(),bytes.data(),bytes.size(),options);
+  for(const auto& v:g.output()) names_.push_back(v.name());
+  g.mutable_output()->DeleteSubrange(outputs,g.output_size()-outputs);
+ }
+ std::map<std::string,torch::Tensor> run(const torch::Tensor& input) {
+  auto memory=Ort::MemoryInfo::CreateCpu(OrtArenaAllocator,OrtMemTypeDefault);
+  auto value=Ort::Value::CreateTensor<float>(memory,input.data_ptr<float>(),input.numel(),input.sizes().data(),input.dim());
+  auto* name=input_.c_str();
+  std::vector<const char*> output_names;
+  for(const auto& s:names_) output_names.push_back(s.c_str());
+  auto result=session_.Run(Ort::RunOptions{},&name,&value,1,output_names.data(),output_names.size());
+  std::map<std::string,torch::Tensor> tensors;
+  for(std::size_t i=0;i<result.size();++i) {
+   const auto type=result[i].GetTensorTypeAndShapeInfo();
+   REQUIRE(type.GetElementType()==ONNX_TENSOR_ELEMENT_DATA_TYPE_FLOAT);
+   tensors.emplace(names_[i],torch::from_blob(result[i].GetTensorMutableData<float>(),type.GetShape(),torch::kFloat32).clone());
+  }
+  return tensors;
+ }
+private:
+ mmltk::backend::ml::runtime::OnnxEnvironment environment_{ORT_LOGGING_LEVEL_ERROR,"deployment-graph"};
+ Ort::Session session_{nullptr};
+ std::vector<std::string> names_;
+ std::string input_;
+};
+void convert_and_check_types(pg::Model& model) {
+ pg::convert_fp16(model);
+ REQUIRE_NOTHROW(mmltk_onnx::shape_inference::InferShapes(model,mmltk_onnx::OpSchemaRegistry::Instance(),mmltk_onnx::ShapeInferenceOptions(true,1)));
+}
+void check_plan(const pg::Model& graph,const pg::Int8Plan& plan,const Json& expected) {
+ pg::Index index(graph.graph());
+ Json weights=Json::array(),slots=Json::array();
+ for(const auto& [node,tensor,axis]:plan.weighted()) {
+  weights.push_back(node);
+  if(!expected.contains("selected_weights")) continue;
+  const auto& weight=expected.at("selected_weights").at(node);
+  REQUIRE(tensor==weight.at("input"));
+  REQUIRE(axis==weight.at("axis"));
+  const auto* t=index.constant(tensor);
+  REQUIRE(t!=nullptr);
+  REQUIRE(std::vector<std::int64_t>(t->dims().begin(),t->dims().end())==weight.at("shape"));
+  const auto bytes=pg::floating_bytes(*t);
+  REQUIRE(mmltk::common::io::sha256_hex(mmltk::common::io::sha256_bytes(std::span(reinterpret_cast<const std::uint8_t*>(bytes.data()),bytes.size())))==weight.at("sha256"));
+ }
+ std::unordered_map<std::string,const Json*> inventory;
+ if(expected.contains("nodes"))
+  for(const auto& node:expected.at("nodes")) inventory.emplace(node.at("name").get<std::string>(),&node);
+ for(const auto& slot:plan.activations()) {
+  slots.push_back({slot.node,slot.slot});
+  if(expected.contains("nodes")) {
+   REQUIRE(inventory.contains(slot.node));
+   REQUIRE(inventory.at(slot.node)->at("inputs").at(slot.slot)==slot.tensor);
+  }
+ }
+ REQUIRE(weights==expected.at("weighted"));
+ REQUIRE(slots==expected.at("activations"));
+}
+torch::Tensor normalized_row(const fs::path& path,int side,std::size_t row) {
+ auto file=mmltk::common::io::MappedFile::open_readonly(path.string());
+ const auto bytes=std::span(file.data(),file.size());
+ REQUIRE(bytes.size()>=10);
+ const auto header=10U+bytes[8]+256U*bytes[9];
+ const auto count=std::size_t{3}*side*side;
+ const auto data=bytes.subspan(header).subspan(row*count*sizeof(float),count*sizeof(float));
+ auto t=torch::empty({1,3,side,side},torch::kFloat32);
+ std::memcpy(t.data_ptr<float>(),data.data(),data.size());
+ return t;
+}
+void compare_guard_rows(const pg::Graph& original,const pg::Node& gate,const pg::Node& soft) {
+ // Slice the emitted predicate and probability graph at the actual score edge.
+ // This keeps the production constants, axes, casts and Where branch ordering.
+ pg::Model model;
+ model.set_ir_version(9);
+ model.add_opset_import()->set_version(19);
+ auto& g=*model.mutable_graph();
+ g.set_name("native-guard");
+ const auto& score=soft.input(0);
+ *g.add_input()=value_info(score,pg::Tensor::FLOAT,{1,1,3,3});
+ *g.add_output()=value_info(gate.output(0),pg::Tensor::FLOAT,{1,1,3,3});
+ pg::Names needed{gate.output(0)};
+ for(int i=original.node_size()-1;i>=0;--i) {
+  const auto& n=original.node(i);
+  if(!std::ranges::any_of(n.output(),[&](const auto& name){return name!=score && needed.contains(name);})) continue;
+  for(const auto& input:n.input()) needed.insert(input);
+ }
+ for(const auto& t:original.initializer()) if(needed.contains(t.name())) *g.add_initializer()=t;
+ for(const auto& n:original.node()) if(std::ranges::any_of(n.output(),[&](const auto& out){return out!=score && needed.contains(out);})) *g.add_node()=n;
+ const float inf=-std::numeric_limits<float>::infinity(), nan=std::numeric_limits<float>::quiet_NaN();
+ const auto scores=torch::tensor({inf,inf,inf,0.F,inf,0.F,nan,0.F,0.F}).reshape({1,1,3,3});
+ const auto expected=torch::tensor({0.F,0.F,0.F,.5F,0.F,.5F,nan,nan,nan}).reshape_as(scores);
+ const rf::AdmittedDeploymentInput input{rf::ModelTask::Detection,1,1,3,3,{}};
+ for(bool half:{false,true}) {
+  if(half) pg::prepare_deployment_graph(model,input,rf::DeploymentPrecision::Float16);
+  const auto actual=CpuProbe(model,{}).run(scores).at(gate.output(0));
+  CHECK(torch::allclose(actual,expected,0,0,true));
+ }
+}
+std::string channel_digest(const pg::Index& index,const pg::PlannedWeight& w) {
+ auto* tensor=index.constant(w.tensor);
+ REQUIRE(tensor);
+ auto bytes=pg::floating_bytes(*tensor);
+ const std::vector<std::int64_t> dims(tensor->dims().begin(),tensor->dims().end());
+ auto value=torch::from_blob(bytes.data(),dims,torch::kFloat32);
+ if(w.axis==1) value=value.transpose(0,1);
+ value=value.contiguous();
+ return mmltk::common::io::sha256_hex(mmltk::common::io::sha256_bytes(std::span(static_cast<const std::uint8_t*>(value.const_data_ptr()),value.nbytes())));
+}
+constexpr std::string_view attention_prefix="/backbone/backbone.0/encoder/encoder/encoder/layer.0/attention/";
+pg::Model attention_fixture(int length) {
+  pg::Model model;
+  model.set_ir_version(9);
+  model.add_opset_import()->set_version(19);
+  auto& g=*model.mutable_graph();
+  g.set_name("attention");
+  *g.add_input()=value_info("x",pg::Tensor::FLOAT,{1,1,length,16});
+  *g.add_output()=value_info("projected",pg::Tensor::FLOAT,{1,1,length,16});
+  const std::string prefix(attention_prefix);
+  auto* weight=g.add_initializer();
+  weight->set_name("w"); weight->set_data_type(pg::Tensor::FLOAT);
+  weight->add_dims(16); weight->add_dims(16);
+  for(int i=0;i<256;++i) weight->add_float_data(i%17==0?1.F:0.F);
+  for(auto part:{"q","k","v"}) op(g,"MatMul",prefix+part,{"x","w"},part);
+  auto& trans=op(g,"Transpose","transposed",{"k"},"kt");
+  auto* order=trans.add_attribute(); order->set_name("perm"); order->set_type(pg::Attribute::INTS);
+  for(int dim:{0,1,3,2}) order->add_ints(dim);
+  op(g,"MatMul",prefix+"scores",{"q","kt"},"scores");
+  op(g,"Softmax",prefix+"probabilities",{"scores"},"p");
+  op(g,"MatMul",prefix+"context",{"p","v"},"c");
+  op(g,"MatMul",prefix+"out",{"c","w"},"projected");
+  op(g,"MatMul","/transformer/decoder/feedforward",{"x","w"},"unrelated");
+ return model;
+}
+std::map<std::string,torch::Tensor> run_reference(pg::Model& model, std::span<const std::string> extra, const torch::Tensor& pixels) {
+ return CpuProbe(model,extra).run(pixels);
+}
+void check_values(const torch::Tensor& actual,const torch::Tensor& expected,bool half) {
+ // Same pointwise value policy as RF-DETR's upstream_oracle_fixture.cpp.
+ REQUIRE(actual.sizes()==expected.sizes());
+ REQUIRE(torch::isfinite(actual).all().item<bool>());
+ REQUIRE(torch::isfinite(expected).all().item<bool>());
+ CHECK(torch::allclose(actual,expected,half?.015:.0003,half?.002:2e-5));
+}
+struct Projection {
+ std::string digest,input;
+};
+using Invocation=std::pair<std::string,unsigned>;
+using SelectedInputs=std::map<Invocation,Projection>;
+std::string projection_owner(const pg::Node& n) {
+ std::string path(pg::weight_module(n));
+ if(path.empty()) {
+  // Torch's module scopes include numeric call suffixes for reused modules.
+  // The invocation number is preserved by graph order within that module.
+  std::string_view scope(n.name());
+  scope=scope.substr(0,scope.rfind('/'));
+  while(!scope.empty()) {
+   auto end=scope.find('/');
+   auto part=scope.substr(0,end);
+   auto suffix=part.rfind('_');
+   if(suffix!=part.npos && suffix+1<part.size() && part.find_first_not_of("0123456789",suffix+1)==part.npos) part=part.substr(0,suffix);
+   if(!part.empty()) {
+    if(!path.empty()) path.push_back('.');
+    path+=part;
+   }
+   if(end==scope.npos) break;
+   scope.remove_prefix(end+1);
+  }
+ }
+ // PE and DINO have different wrapper paths in the two exporters. Their
+ // registered block, patch and decoder projections are the common identities.
+ for(auto anchor:{"transformer.decoder.","blocks.","layer.","patch_embeddings.","patch_embed."}) {
+  if(const auto i=path.find(anchor);i!=path.npos) return path.substr(i);
+ }
+ FAIL("selected projection has no semantic module identity: " << path);
+ return {};
+}
+SelectedInputs semantic_inputs(const pg::Model& calibration,const pg::Int8Plan& plan) {
+ const pg::Index index(calibration.graph());
+ std::unordered_map<std::string,const pg::Node*> nodes;
+ for(const auto& n:calibration.graph().node()) nodes.emplace(n.name(),&n);
+ SelectedInputs selected;
+ std::map<std::string,unsigned> calls;
+ for(const auto& weight:plan.weighted()) {
+  const auto& node=*nodes.at(weight.node);
+  const auto module=projection_owner(node);
+  selected.emplace(Invocation{module,calls[module]++},Projection{channel_digest(index,weight),node.input(0)});
+ }
+ return selected;
+}
+std::multiset<std::string> attention_roles(const pg::Model& calibration,const pg::Int8Plan& plan) {
+ const pg::Index index(calibration.graph());
+ std::unordered_map<std::string,const pg::Node*> nodes;
+ for(const auto& n:calibration.graph().node()) nodes[n.name()]=&n;
+ std::multiset<std::string> roles;
+ for(const auto& slot:plan.activations()) {
+  const auto& n=*nodes.at(slot.node);
+  if(index.constant(n.input(1))) continue;
+  std::string_view scope=n.name();
+  if(const auto source=pg::native_origin(n)) scope=source->module;
+  auto start=scope.find("layer.");
+  if(start==scope.npos) start=scope.find("blocks.");
+  REQUIRE(start!=scope.npos);
+  auto stop=scope.find_first_not_of("0123456789",scope.find('.',start)+1);
+  auto block=std::string(scope.substr(start,stop-start));
+  auto* input=index.producer(n.input(0));
+  while(input && pg::one_of(input->op_type(),{"Cast","Identity","Where"})) input=index.producer(input->input(input->op_type()=="Where"?2:0));
+  const bool context=input && input->op_type()=="Softmax";
+  roles.insert(block+(context?"/context/":"/scores/")+std::to_string(slot.slot));
+ }
+ return roles;
+}
+struct ComparisonRun {
+ SelectedInputs weights;
+ std::multiset<std::string> attention;
+ std::map<std::string,torch::Tensor> values;
+};
+std::pair<std::string,int> activation_origin(const pg::Index& index,std::string value) {
+ while(const auto* producer=index.producer(value)) {
+  if(!pg::one_of(producer->op_type(),{"Cast","Identity"})) {
+   const auto out=std::ranges::find(producer->output(),value);
+   REQUIRE(out!=producer->output().end());
+   return {producer->name(),static_cast<int>(out-producer->output().begin())};
+  }
+  value=producer->input(0);
+ }
+ return {std::move(value),-1};
+}
+pg::Model verify_mixed_copy(const pg::Model& source,const rf::AdmittedDeploymentInput& input,
+                            const pg::Model& calibration,const pg::Int8Plan& plan,const torch::Tensor& pixels) {
+ const auto baseline=[&] {
+  auto fp16=source;
+  pg::prepare_deployment_graph(fp16,input,rf::DeploymentPrecision::Float16);
+  return run_reference(fp16,{},pixels);
+ }();
+ auto deployed=source;
+ pg::prepare_deployment_graph(deployed,input,rf::DeploymentPrecision::MixedInt8Float16);
+ pg::infer_shapes(deployed);
+ const auto& graph=deployed.graph();
+ const pg::Index before(calibration.graph()),after(graph);
+ std::unordered_map<std::string,const pg::Node*> nodes;
+ for(const auto& n:graph.node()) nodes.emplace(n.name(),&n);
+ for(const auto& w:plan.weighted()) {
+  CAPTURE(w.node);
+  REQUIRE(after.occurrences.at(w.node)==1);
+  const auto& n=*nodes.at(w.node);
+  REQUIRE(n.input_size()>=2);
+  auto* f=before.constant(w.tensor);
+  auto* h=after.constant(n.input(1));
+  REQUIRE(f);
+  REQUIRE(h);
+  REQUIRE(f->data_type()==pg::Tensor::FLOAT);
+  REQUIRE(h->data_type()==pg::Tensor::FLOAT16);
+  REQUIRE(std::ranges::equal(f->dims(),h->dims()));
+  REQUIRE(w.axis==(n.op_type()=="Conv" || (n.op_type()=="Gemm" && pg::integer(n,"transB",0))?0:1));
+  const auto count=static_cast<std::int64_t>(pg::element_count(*f));
+  auto floats=pg::floating_bytes(*f);
+  const auto full=torch::from_blob(floats.data(),{count},torch::kFloat32);
+  const auto expected=torch::where(full.eq(0),full,full.sign()*full.abs().clamp(1e-7,1e4)).to(torch::kFloat16);
+  const auto half=pg::floating_bytes(*h);
+  REQUIRE(half.size()==expected.nbytes());
+  REQUIRE(std::memcmp(half.data(),expected.const_data_ptr(),half.size())==0);
+ }
+ for(const auto& slot:plan.activations()) {
+  CAPTURE(slot.node,slot.slot,slot.tensor);
+  REQUIRE(after.occurrences.at(slot.node)==1);
+  const auto& n=*nodes.at(slot.node);
+  REQUIRE(n.input_size()>slot.slot);
+  const auto& operand=n.input(slot.slot);
+  REQUIRE(after.declarations.contains(operand));
+  CHECK(after.declarations.at(operand)->type().tensor_type().elem_type()==pg::Tensor::FLOAT16);
+  if(operand!=slot.tensor) CHECK(activation_origin(before,slot.tensor)==activation_origin(after,operand));
+ }
+ REQUIRE(graph.input_size()==source.graph().input_size());
+ REQUIRE(graph.output_size()==source.graph().output_size());
+ auto bindings=[](const auto& original,const auto& converted) {
+  for(int i=0;i<original.size();++i) {
+   CAPTURE(original.Get(i).name());
+   const auto& a=original.Get(i);
+   const auto& b=converted.Get(i);
+   REQUIRE(a.name()==b.name());
+   REQUIRE(a.type().tensor_type().elem_type()==pg::Tensor::FLOAT);
+   REQUIRE(b.type().tensor_type().elem_type()==pg::Tensor::FLOAT);
+   REQUIRE(pg::tensor_info(a).role==pg::tensor_info(b).role);
+   REQUIRE(pg::tensor_info(a).shape==pg::tensor_info(b).shape);
+  }
+ };
+ bindings(source.graph().input(),graph.input());
+ bindings(source.graph().output(),graph.output());
+ const auto mixed=run_reference(deployed,{},pixels);
+ for(const auto& [name,tensor]:baseline) {
+  CAPTURE(name);
+  check_values(mixed.at(name),tensor,true);
+ }
+ return deployed;
+}
+ComparisonRun compare_prepared_graph(const pg::AdmittedGraph& admitted,const torch::Tensor& pixels,const Json* expected_plan=nullptr) {
+ auto calibration=admitted.source;
+ pg::prepare_calibration_graph(calibration,admitted.input);
+ auto plan=pg::plan_int8(calibration);
+ if(expected_plan) check_plan(calibration,plan,*expected_plan);
+ verify_mixed_copy(admitted.source,admitted.input,calibration,plan,pixels);
+ ComparisonRun run{semantic_inputs(calibration,plan),attention_roles(calibration,plan),{}};
+ std::map<std::string,unsigned> digest_counts;
+ for(const auto& [id,projection]:run.weights) ++digest_counts[projection.digest];
+ std::vector<std::string> probes;
+ std::map<Invocation,std::string> keys;
+ for(const auto& [id,projection]:run.weights) {
+  // Always observe shared-weight invocations. Named roles also compare
+  // the first backbone, decoder and keypoint feed-forward/projection inputs.
+  const auto& owner=id.first;
+  if(digest_counts.at(projection.digest)==1 && !owner.ends_with("layer.0.mlp.fc1") && !owner.ends_with("blocks.6.mlp.fc1") &&
+      !owner.ends_with("layers.0.linear1") && !owner.ends_with("layers.0.kp_cross_attn.value_proj")) continue;
+  if(std::ranges::find(probes,projection.input)==probes.end()) probes.push_back(projection.input);
+  keys.emplace(id,projection.input);
+ }
+ REQUIRE_FALSE(probes.empty());
+ auto values=run_reference(calibration,probes,pixels);
+ for(const auto& v:calibration.graph().output()) {
+  auto role=rf::RfdetrOutputSchema::canonical_role(v.name(),!pg::native_trace(calibration));
+  run.values.emplace(std::string(mmltk::frameworks::reflection::enum_name(role)),values.at(v.name()));
+ }
+ for(const auto& [id,tensor]:keys) run.values.emplace(std::format("{}/call-{}/input-0",id.first,id.second),values.at(tensor).flatten());
+ return run;
+}
+void compare_fp16_weights(const pg::Model& computed,const pg::Model& expected) {
+ pg::Index candidate(computed.graph()), reference(expected.graph());
+ for(const auto& [name,t]:reference.constants) {
+  CAPTURE(name);
+  const auto* actual=candidate.constant(name);
+  REQUIRE(actual);
+  REQUIRE(actual->data_type()==t->data_type());
+  REQUIRE(std::ranges::equal(actual->dims(),t->dims()));
+  if(t->data_type()==pg::Tensor::FLOAT16 || t->data_type()==pg::Tensor::FLOAT)
+   REQUIRE(pg::floating_bytes(*actual)==pg::floating_bytes(*t));
+ }
 }
 }  // namespace
 TEST_CASE("Deployment admission binds calibration to the source's image geometry and task", "[rfdetr][deployment]") {
@@ -364,7 +765,7 @@ TEST_CASE("RF-DETR export preserves registered module and arithmetic origins on 
    for (auto projection : {".layer.0.attention.attention.query/", ".layer.0.attention.attention.key/", ".layer.0.attention.attention.value/"})
     CHECK(operations(projection, "MatMul") == 1);
   }
-  const auto attention = pe ? ".blocks.0.attn/" : ".layer.0.attention.attention/";
+  const std::string_view attention = pe ? ".blocks.0.attn/" : ".layer.0.attention.attention/";
   CHECK(operations(attention, "MatMul") == 2);
   CHECK(operations(attention, "Softmax") == 1);
   CHECK(operations(".mlp.fc1/", "MatMul") > 0);
@@ -374,6 +775,50 @@ TEST_CASE("RF-DETR export preserves registered module and arithmetic origins on 
   CHECK(operations("bbox_embed.layers.", "MatMul") > 0);
   if (config.has_masks()) CHECK(operations("segmentation_head.", "Conv") > 0);
   if (config.has_keypoints()) CHECK(operations("kp_cross_attn.value_proj/", "MatMul") > 0);
+  auto info=pg::inspect(onnx,request.output_path);
+  const auto input=rf::admit_deployment_input(info,mixed_build());
+  const auto original=onnx;
+  pg::prepare_calibration_graph(onnx,input);
+  const auto selected=pg::plan_int8(onnx);
+  REQUIRE_FALSE(selected.weighted().empty());
+  const auto pixels=torch::sin(torch::arange(input.channels*input.height*input.width,torch::kFloat32)).reshape({1,input.channels,input.height,input.width});
+  verify_mixed_copy(original,input,onnx,selected,pixels);
+  auto contains_weight=[&](std::string_view key){return std::ranges::any_of(selected.weighted(),[&](const auto& w){return w.node.contains(key);});};
+  for(auto forbidden:{"self_attn","bbox_embed","class_embed","segmentation_head","backbone.0.projector"}) CHECK_FALSE(contains_weight(forbidden));
+  CHECK(contains_weight("decoder.layers.0.linear1/"));
+  CHECK(contains_weight("decoder.layers.0.linear2/"));
+  if(pe) {
+   CHECK_FALSE(contains_weight(".blocks.0.mlp.fc1/"));
+   CHECK(contains_weight(".blocks.6.mlp.fc1/"));
+  } else {
+   CHECK(contains_weight(".layer.0.mlp.fc1/"));
+   CHECK(contains_weight(".layer.0.attention.attention.query/"));
+  }
+  if(config.has_keypoints()) CHECK(std::ranges::count_if(selected.weighted(),[](const auto& w){return w.node.contains(".kp_cross_attn.");})==4);
+  // Turn the real guard's zero branch into its probability branch. A name
+  // match alone would incorrectly accept this changed operation.
+  bool changed_guard = false;
+  for(int i=0;i<onnx.graph().node_size();++i) {
+   auto& n=*onnx.mutable_graph()->mutable_node(i);
+   const auto origin=pg::native_origin(n);
+   if(n.op_type()!="Where" || !origin || !origin->module.contains(attention.substr(0,attention.size()-1))) continue;
+   const pg::Index index(onnx.graph());
+   const auto* probabilities=n.input_size()==3 ? index.producer(n.input(2)) : nullptr;
+   if(!probabilities || probabilities->op_type()!="Softmax") continue;
+   compare_guard_rows(onnx.graph(),n,*probabilities);
+   n.mutable_input()->SwapElements(1,2);
+   CHECK_THROWS_AS(pg::plan_int8(onnx),std::invalid_argument);
+   n.mutable_input()->SwapElements(1,2);
+   op(*onnx.mutable_graph(),"Identity","unexpected-reader",{probabilities->output(0)},"extra-probability");
+   CHECK_THROWS_AS(pg::plan_int8(onnx),std::invalid_argument);
+   onnx.mutable_graph()->mutable_node()->RemoveLast();
+   for(auto& context:*onnx.mutable_graph()->mutable_node()) for(auto& in:*context.mutable_input()) if(in==n.output(0)) in=probabilities->output(0);
+   onnx.mutable_graph()->mutable_node()->DeleteSubrange(i,1);
+   CHECK_THROWS_AS(pg::plan_int8(onnx),std::invalid_argument);
+   changed_guard=true;
+   break;
+  }
+  REQUIRE(changed_guard);
  }
 }
 TEST_CASE("Pinned deployment references bind training state, graph plans and raw task outputs to independent held-out images", "[rfdetr][onnx][quantization_oracle]") {
@@ -407,8 +852,15 @@ TEST_CASE("Pinned deployment references bind training state, graph plans and raw
  const auto& crafted = manifest.at("crafted");
  REQUIRE(crafted.at("axes").size() == 2);
  REQUIRE(crafted.at("refusals").size() == 3);
- verified_file(root, crafted.at("graph"));
- for (const auto& refusal : crafted.at("refusals")) verified_file(root, refusal.at("graph"));
+ const rf::AdmittedDeploymentInput crafted_input{rf::ModelTask::Detection,1,3,1,3,mixed_build().calibration};
+ auto rounding=pg::read_model(verified_file(root, crafted.at("graph")));
+ pg::prepare_calibration_graph(rounding,crafted_input);
+ check_plan(rounding,pg::plan_int8(rounding),crafted);
+ for (const auto& refusal : crafted.at("refusals")) {
+  auto graph=pg::read_model(verified_file(root, refusal.at("graph")));
+  CAPTURE(refusal.at("case"));
+  CHECK_THROWS_AS(pg::check_graph_input(graph,crafted_input,true),std::invalid_argument);
+ }
  const auto& cases = manifest.at("cases");
  REQUIRE(cases.size() == 7);
  for (const auto* preset : {"rf-detr-nano", "rf-detr-atto", "rf-detr-seg-nano", "rf-detr-seg-small", "rf-detr-seg-medium", "rf-detr-seg-large", "rf-detr-keypoint-preview"}) {
@@ -416,6 +868,8 @@ TEST_CASE("Pinned deployment references bind training state, graph plans and raw
   const auto directory = root / preset;
   const auto record = read_record(verified_file(directory, cases.at(preset)));
   const auto& topology = record.at("native_configuration");
+  const mmltk::testsupport::ScopedTempDir native_output("native-deployment-reference");
+  const auto native_path=native_output.path()/"model.onnx";
   const auto& entry = *rf::find_preset_catalog_entry(preset);
   const auto task = entry.task;
   REQUIRE(record.at("upstream_class") == std::string(entry.upstream_class));
@@ -453,6 +907,11 @@ TEST_CASE("Pinned deployment references bind training state, graph plans and raw
    };
    match_state(native.named_parameters());
    match_state(native.named_buffers());
+   native.eval();
+   rf::ExportOnnxRequest request;
+   request.weights_path=weights;
+   request.output_path=native_path;
+   rf::export_onnx(native,request);
   }
 #endif
   REQUIRE(record.at("inputs").size() == 2);
@@ -466,6 +925,56 @@ TEST_CASE("Pinned deployment references bind training state, graph plans and raw
   REQUIRE_FALSE(plan.at("excluded_weights").empty());
   REQUIRE(plan.at("activations").size() >= plan.at("weighted").size());
   const rf::RfdetrOutputContract contract{1U, task, topology.at("keypoints_per_class").get<std::vector<std::uint16_t>>()};
+  const auto fp32_path=verified_file(directory,record.at("graphs").at("fp32"));
+  const auto fp16_path=verified_file(directory,record.at("graphs").at("fp16"));
+  const auto held_path=verified_file(directory,record.at("inputs").at("held-out"));
+  const auto pixels=normalized_row(held_path,entry.resolution,0);
+  auto reference=[&] {
+   auto graph=pg::open_graph(fp32_path,mixed_build(),{},contract);
+   auto baseline=run_reference(graph.source,{},pixels);
+   auto result=compare_prepared_graph(graph,pixels,&plan);
+   for(const auto& [name,tensor]:baseline) {
+    const auto role=rf::RfdetrOutputSchema::canonical_role(name,true);
+    check_values(result.values.at(std::string(mmltk::frameworks::reflection::enum_name(role))),tensor,false);
+   }
+   return result;
+  }();
+  {
+   auto graph=pg::open_graph(fp32_path,rf::DeploymentBuild{}, {},contract);
+   pg::prepare_deployment_graph(graph.source,graph.input,rf::DeploymentPrecision::Float16);
+   auto expected=pg::read_model(fp16_path);
+   compare_fp16_weights(graph.source,expected);
+   const auto actual=run_reference(graph.source,{},pixels);
+   const auto independent=run_reference(expected,{},pixels);
+   for(const auto& [name,tensor]:independent) check_values(actual.at(name),tensor,true);
+  }
+  const std::map<std::string_view,std::pair<int,int>> expected_counts{
+   {"rf-detr-seg-nano",{50,50}},{"rf-detr-seg-small",{86,122}},{"rf-detr-seg-medium",{92,128}},{"rf-detr-seg-large",{56,56}},{"rf-detr-keypoint-preview",{74,74}}};
+  if(auto count=expected_counts.find(preset);count!=expected_counts.end()) {
+   REQUIRE(plan.at("weighted").size()==std::size_t(count->second.first));
+   REQUIRE(plan.at("activations").size()==std::size_t(count->second.second));
+  }
+  if(task==rf::ModelTask::Keypoints) {
+   CHECK(std::ranges::count_if(plan.at("weighted"),[](const auto& n){return n.template get<std::string>().contains("/kp_cross_attn/");})==16);
+  }
+#if MMLTK_RFDETR_PYTHON_CHECKPOINT_LOADER
+  {
+   auto graph=pg::open_graph(native_path,mixed_build());
+   const auto actual=compare_prepared_graph(graph,pixels);
+   REQUIRE(actual.weights.size()==reference.weights.size());
+   for(const auto& [id,projection]:reference.weights) {
+    CAPTURE(id.first,id.second);
+    REQUIRE(actual.weights.contains(id));
+    CHECK(actual.weights.at(id).digest==projection.digest);
+   }
+   REQUIRE(actual.attention==reference.attention);
+   for(const auto& [key,tensor]:reference.values) {
+    CAPTURE(key);
+    REQUIRE(actual.values.contains(key));
+    check_values(actual.values.at(key),tensor,false);
+   }
+  }
+#endif
   std::set<std::string> expected_outputs;
   for (const auto* precision : {"fp32", "fp16", "mixed"}) {
    CAPTURE(precision);
@@ -482,7 +991,528 @@ TEST_CASE("Pinned deployment references bind training state, graph plans and raw
    const auto tensors = physical.names("");
    REQUIRE_FALSE(tensors.empty());
    REQUIRE(physical.ordered_defined_names("").size() == tensors.size());
-   if (std::string_view(archive) == "outputs") REQUIRE(tensors == expected_outputs);
+   if (std::string_view(archive) == "outputs") {
+    REQUIRE(tensors == expected_outputs);
+    for(const auto& role:record.at("output_roles")) {
+     const auto name=role.get<std::string>();
+     const auto sample=samples.at("held-out").at(0).at("image_id").dump();
+     check_values(reference.values.at(name),physical.tensor("fp32/"+sample+"/"+name),false);
+    }
+   }
   }
+ }
+}
+
+TEST_CASE("FP32 graph preparation validates every binding and preserves ordered activation operands", "[rfdetr][onnx][deployment]") {
+ auto graph=tiny_graph();
+ auto& g=*graph.mutable_graph();
+ auto info=pg::inspect(graph,"tiny");
+ const auto admitted=rf::admit_deployment_input(info,mixed_build());
+ SECTION("Identity aliases carry the effective per-output-channel weight") {
+  pg::prepare_calibration_graph(graph,admitted);
+  REQUIRE(graph.opset_import(0).version()==19);
+  auto plan=pg::plan_int8(graph);
+  REQUIRE(plan.weighted().size()==1);
+  CHECK(plan.weighted()[0].axis==1);
+  CHECK(plan.weighted()[0].tensor=="aliased");
+  REQUIRE(plan.activations().size()==1);
+  CHECK(plan.activations()[0].tensor=="rows");
+  CHECK(plan.activations()[0].slot==0);
+ }
+ SECTION("later dynamic input") {
+  auto& later=*g.add_input();later=value_info("later",pg::Tensor::FLOAT,{1,1});
+  later.mutable_type()->mutable_tensor_type()->mutable_shape()->mutable_dim(0)->set_dim_param("batch");
+  CHECK_THROWS_AS(pg::prepare_calibration_graph(graph,admitted),std::invalid_argument);
+ }
+ SECTION("later half input") {
+  *g.add_input()=value_info("later",pg::Tensor::FLOAT16,{1});
+  CHECK_THROWS_AS(pg::prepare_calibration_graph(graph,admitted),std::invalid_argument);
+ }
+ SECTION("overridable weight") {
+  *g.add_input()=value_info("weight",pg::Tensor::FLOAT,{4,4});
+  CHECK_THROWS_AS(pg::prepare_calibration_graph(graph,admitted),std::invalid_argument);
+ }
+ SECTION("as-supplied roles allow a permutation that mixed conversion rejects") {
+  g.mutable_output()->SwapElements(0,1);
+  REQUIRE_NOTHROW(pg::inspect(graph,"permuted"));
+  CHECK_THROWS_AS(pg::prepare_calibration_graph(graph,admitted),std::invalid_argument);
+ }
+ SECTION("nested explicit quantization") {
+  auto* branch=g.add_node()->add_attribute()->mutable_g();
+  op(*branch,"DynamicQuantizeLinear","quantized",{"pixels"},"q");
+  CHECK_THROWS_AS(pg::prepare_calibration_graph(graph,admitted),std::invalid_argument);
+ }
+ SECTION("name resembles the native exporter without its parameter topology") {
+  g.mutable_node(2)->set_name("/native/backbone.0.encoder.query/aten::linear/MatMul_0");
+  pg::prepare_calibration_graph(graph,admitted);
+  CHECK_THROWS_AS(pg::plan_int8(graph),std::invalid_argument);
+ }
+ SECTION("nonfinite planned weights are refused before image access") {
+  g.mutable_initializer(0)->set_float_data(2,std::numeric_limits<float>::infinity());
+  pg::prepare_calibration_graph(graph,admitted);
+  CHECK_THROWS_AS(pg::plan_int8(graph),std::invalid_argument);
+ }
+}
+TEST_CASE("Precision graph lifts scoped reductions and unsized Split without changing their semantics", "[rfdetr][onnx][deployment]") {
+ auto model=tiny_graph();
+ auto* g=model.mutable_graph();
+ auto& branch=op(*g,"If","branch",{"condition"},"out");
+ auto* a=branch.add_attribute();a->set_name("then_branch");a->set_type(pg::Attribute::GRAPH);
+ auto* nested=a->mutable_g();
+ auto& reduce=op(*nested,"ReduceMean","mean",{"labels"},"mean_axes");
+ auto* axes=reduce.add_attribute();axes->set_name("axes");axes->set_type(pg::Attribute::INTS);axes->add_ints(-1);
+ auto& split=op(*nested,"Split","split",{"labels"},"left");split.add_output("right");
+ SECTION("unique names and default split count") {
+  pg::lift_qdq_opset(model);
+  REQUIRE(model.opset_import(0).version()==19);
+  REQUIRE(reduce.input_size()==2);
+  CHECK(reduce.input(1)=="mean_axes_1");
+  CHECK(pg::integers(nested->initializer(0))==std::vector<std::int64_t>{-1});
+  CHECK(pg::integer(split,"num_outputs",0)==2);
+ }
+ SECTION("schema changes outside the reviewed whitelist") {
+  op(*nested,"Pad","pad",{"pixels"},"padded");
+  CHECK_THROWS_AS(pg::lift_qdq_opset(model),std::invalid_argument);
+ }
+}
+TEST_CASE("FP16 graph converts constants and blocked boundaries with FP32 inputs and outputs", "[rfdetr][onnx][deployment]") {
+ auto graph=tiny_graph();
+ auto& g=*graph.mutable_graph();
+ auto info=pg::inspect(graph,"tiny");
+ const auto input=rf::admit_deployment_input(info,rf::DeploymentBuild{});
+ auto& weight=*g.mutable_initializer(0);
+ weight.set_float_data(0,-0.F);
+ weight.set_float_data(1,-1e-12F);
+ weight.set_float_data(2,1e8F);
+ weight.set_float_data(3,std::numeric_limits<float>::infinity());
+ weight.set_float_data(4,std::numeric_limits<float>::quiet_NaN());
+ auto& clipped=op(g,"Min","blocked",{"labels","dets"},"minimum");
+ (void)clipped;
+ *g.add_output()=value_info("minimum",pg::Tensor::FLOAT,{1,3,4});
+ *g.add_output()=g.input(0);
+ pg::prepare_deployment_graph(graph,input,rf::DeploymentPrecision::Float16);
+ const pg::Index index(g);
+ REQUIRE(g.input(0).type().tensor_type().elem_type()==pg::Tensor::FLOAT);
+ for(const auto& v:g.output()) REQUIRE(v.type().tensor_type().elem_type()==pg::Tensor::FLOAT);
+ REQUIRE(index.constant("weight")->data_type()==pg::Tensor::FLOAT16);
+ const auto& data=index.constant("weight")->int32_data();
+ const auto bits=[](float x){return std::bit_cast<std::uint16_t>(static_cast<std::float16_t>(x));};
+ CHECK(data[0]==0x8000);
+ CHECK(data[1]==bits(-1e-7F));
+ CHECK(data[2]==bits(1e4F));
+ CHECK(data[3]==0x7c00);
+ CHECK((data[4]&0x7c00)==0x7c00);
+ CHECK((data[4]&0x03ff)!=0);
+ REQUIRE(index.constant("dims")->data_type()==pg::Tensor::INT64);
+ const auto blocked=std::ranges::find_if(g.node(),[](const auto& n){return n.name()=="blocked";});
+ REQUIRE(blocked!=g.node().end());
+ for(const auto& in:blocked->input()) {
+  const auto* cast=index.producer(in);
+  REQUIRE(cast);
+  CHECK(cast->op_type()=="Cast");
+  CHECK(pg::integer(*cast,"to",0)==pg::Tensor::FLOAT);
+ }
+}
+TEST_CASE("Patch conversion preserves C-row-column layout, bias and deployment alignment order", "[rfdetr][onnx][deployment]") {
+ for(int patch:{4,12,16}) DYNAMIC_SECTION(patch) {
+  pg::Model model;model.set_ir_version(9);model.add_opset_import()->set_version(19);
+  auto& g=*model.mutable_graph();g.set_name("patch-grid");
+  *g.add_input()=value_info("image",pg::Tensor::FLOAT,{1,3,patch*2,patch*3});
+  *g.add_output()=value_info("out",pg::Tensor::FLOAT,{1,2,2,3});
+  auto* weight=g.add_initializer();weight->set_name("kernel");weight->set_data_type(pg::Tensor::FLOAT);
+  for(int d:{2,3,patch,patch}) weight->add_dims(d);
+  for(int i=0;i<6*patch*patch;++i) weight->add_float_data(static_cast<float>(i%32-14)/32);
+  auto* bias=g.add_initializer();bias->set_name("bias");bias->set_data_type(pg::Tensor::FLOAT);bias->add_dims(2);bias->add_float_data(1);bias->add_float_data(-2);
+  auto& conv=op(g,"Conv","/backbone/backbone.0/encoder/patch/Conv",{"image","kernel","bias"},"out");
+  auto* stride=conv.add_attribute();stride->set_name("strides");stride->set_type(pg::Attribute::INTS);stride->add_ints(patch);stride->add_ints(patch);
+  auto pixels=(torch::arange(3*patch*2*patch*3,torch::kFloat32).remainder(8)-3).reshape({1,3,patch*2,patch*3});
+  const auto expected=CpuProbe(model,{}).run(pixels).at("out");
+  pg::rewrite_patches(model,32);
+  CHECK((g.node(0).op_type()=="Conv")==((3*patch*patch)%32!=0));
+  pg::rewrite_patches(model,1);
+  const auto actual=CpuProbe(model,{}).run(pixels).at("out");
+  CHECK(torch::equal(expected,actual));
+  REQUIRE(std::ranges::count_if(g.node(),[](const auto& n){return n.op_type()=="MatMul";})==1);
+ }
+}
+
+TEST_CASE("Mixed deployment resolves planned patches across both alignment passes", "[rfdetr][onnx][deployment]") {
+ for(const auto& patches:std::array{std::vector{12},std::vector{16},std::vector{12,16}}) DYNAMIC_SECTION(patches.size() << " patches, first " << patches.front()) {
+  auto source=tiny_graph();
+  source.mutable_opset_import(0)->set_version(19);
+  auto& g=*source.mutable_graph();
+  *g.mutable_input(0)=value_info("pixels",pg::Tensor::FLOAT,{1,3,48,48});
+  *g.mutable_output(0)=value_info("dets",pg::Tensor::FLOAT,{1,1,4});
+  *g.mutable_output(1)=value_info("labels",pg::Tensor::FLOAT,{1,1,4});
+  g.clear_node();
+  auto* dims=g.mutable_initializer(1);
+  dims->set_int64_data(1,1);
+  pg::append_integers(g,"spatial",std::array<std::int64_t,2>{2,3});
+  std::vector<std::string> vectors;
+  const std::string parent="/backbone/backbone.0/encoder/patch";
+  for(const auto patch:patches) {
+   const auto id=std::to_string(patch);
+   auto& kernel=*g.add_initializer();
+   kernel.set_name("kernel"+id);kernel.set_data_type(pg::Tensor::FLOAT);
+   for(auto d:{4,3,patch,patch}) kernel.add_dims(d);
+   for(int i=0;i<12*patch*patch;++i) kernel.add_float_data(static_cast<float>(i%13-6)/(16*patch));
+   auto& conv=op(g,"Conv",parent+"/Conv"+(vectors.empty()?"":"_1"),{"pixels",kernel.name()},"features"+id);
+   auto* strides=conv.add_attribute();strides->set_name("strides");strides->set_type(pg::Attribute::INTS);
+   strides->add_ints(patch);strides->add_ints(patch);
+   op(g,"ReduceMean","pool"+id,{conv.output(0),"spatial"},"pooled"+id);
+   vectors.push_back("pooled"+id);
+  }
+  auto pooled=vectors.front();
+  if(vectors.size()==2) {
+   op(g,"Add","combine",{pooled,vectors.back()},"combined");
+   pooled="combined";
+  }
+  op(g,"Reshape","rows",{pooled,"dims"},"rows");
+  op(g,"MatMul","/transformer/decoder/layers.0/linear1/MatMul",{"rows","weight"},"labels");
+  op(g,"Identity","boxes",{"labels"},"dets");
+  const rf::AdmittedDeploymentInput input{rf::ModelTask::Detection,1,3,48,48,{}};
+  const auto pixels=torch::sin(torch::arange(3*48*48,torch::kFloat32)).reshape({1,3,48,48});
+  auto calibration=source;
+  pg::prepare_calibration_graph(calibration,input);
+  const auto plan=pg::plan_int8(calibration);
+  const bool aligned=std::ranges::find(patches,16)!=patches.end();
+  REQUIRE(plan.weighted().size()==std::size_t(aligned?2:1));
+  const auto deployed=verify_mixed_copy(source,input,calibration,plan,pixels);
+  const pg::Index index(deployed.graph());
+  const auto matrix=std::ranges::find_if(deployed.graph().node(),[&](const auto& n){return n.name()==parent+"/MatMul";});
+  REQUIRE(matrix!=deployed.graph().node().end());
+  REQUIRE(index.constant(matrix->input(1))->dims(0)==(aligned?768:432));
+  CHECK(std::ranges::count_if(deployed.graph().node(),[](const auto& n){return n.op_type()=="Conv";})==static_cast<int>(patches.size()-1));
+ }
+}
+TEST_CASE("Semantic projection inventory distinguishes shared matrix invocations and operand sources", "[rfdetr][onnx][deployment]") {
+ auto graph=tiny_graph();
+ auto& g=*graph.mutable_graph();
+ const std::string first="/transformer/decoder/ref_point_head/layers.0/MatMul";
+ g.mutable_node(2)->set_name(first);
+ op(g,"MatMul","/transformer/decoder/ref_point_head_1/layers.0/MatMul",{"labels","weight"},"next");
+ op(g,"MatMul","/transformer/decoder/layers.0/linear1/MatMul",{"next","aliased"},"last");
+ const auto selected=semantic_inputs(graph,pg::plan_int8(graph));
+ REQUIRE(selected.size()==3);
+ const auto& start=selected.at({"transformer.decoder.ref_point_head.layers.0",0});
+ const auto& repeated=selected.at({"transformer.decoder.ref_point_head.layers.0",1});
+ const auto& decoder=selected.at({"transformer.decoder.layers.0.linear1",0});
+ CHECK(start.digest==repeated.digest);
+ CHECK(start.digest==decoder.digest);
+ CHECK(start.input=="rows");
+ CHECK(repeated.input=="labels");
+ CHECK(decoder.input=="next");
+}
+TEST_CASE("INT8 attention takes both matrix operands only with its complete compatible backbone block", "[rfdetr][onnx][deployment]") {
+ for (const int length : {325,326}) DYNAMIC_SECTION(length) {
+  auto model=attention_fixture(length);
+  auto& g=*model.mutable_graph();
+  pg::infer_shapes(model);
+  const auto plan=pg::plan_int8(model);
+  REQUIRE(plan.weighted().size()==std::size_t(length==325?5:1));
+  REQUIRE(plan.activations().size()==std::size_t(length==325?9:1));
+  if(length==325) {
+   CHECK(plan.activations()[3].tensor=="q");
+   CHECK(plan.activations()[4].tensor=="kt");
+   CHECK(plan.activations()[5].tensor=="p");
+   CHECK(plan.activations()[6].tensor=="v");
+  }
+  op(g,"Identity","second-reader",{"p"},"duplicate");
+  CHECK_THROWS_AS(pg::plan_int8(model),std::invalid_argument);
+ }
+}
+TEST_CASE("FP16 restoration redirects a branch capture while preserving its local declarations", "[rfdetr][onnx][deployment]") {
+ auto model=tiny_graph();
+ auto& g=*model.mutable_graph();
+ auto& predicate=*g.add_initializer();
+ predicate.set_name("condition");predicate.set_data_type(pg::Tensor::BOOL);predicate.add_int32_data(1);
+ auto& branch=op(g,"If","choose",{"condition"},"chosen");
+ for(const auto* label:{"then_branch","else_branch"}) {
+  auto* arm=branch.add_attribute();arm->set_name(label);arm->set_type(pg::Attribute::GRAPH);
+  auto& nested=*arm->mutable_g();nested.set_name(label);
+  *nested.add_output()=value_info("result",pg::Tensor::FLOAT,{1,3,1,4});
+  auto& cast=op(nested,"Cast","as-float",{"pixels"},"result");
+  auto* to=cast.add_attribute();to->set_name("to");to->set_type(pg::Attribute::INT);to->set_i(pg::Tensor::FLOAT);
+ }
+ *g.add_output()=value_info("chosen",pg::Tensor::FLOAT,{1,3,1,4});
+ pg::convert_fp16(model);
+ const pg::Index index(g);
+ const auto* exposed=index.producer("chosen");
+ REQUIRE(exposed && exposed->op_type()=="Cast");
+ const auto* chosen=index.producer(exposed->input(0));
+ REQUIRE(chosen && chosen->op_type()=="If");
+ for(const auto& arm:chosen->attribute()) {
+  const auto& cast=arm.g().node(0);
+  CHECK(cast.input(0)=="pixels_fp16");
+  CHECK(pg::integer(cast,"to",0)==pg::Tensor::FLOAT16);
+  CHECK(arm.g().output(0).type().tensor_type().elem_type()==pg::Tensor::FLOAT16);
+ }
+}
+TEST_CASE("FP16 graph inputs retain overridable defaults before the image binding", "[rfdetr][onnx][deployment]") {
+ auto model=tiny_graph();
+ auto& graph=*model.mutable_graph();
+ *graph.add_input()=value_info("weight",pg::Tensor::FLOAT,{4,4});
+ graph.mutable_input()->SwapElements(0,1);
+ auto info=pg::inspect(model,"overridable");
+ REQUIRE(info.input.name=="pixels");
+ const auto admission=rf::admit_deployment_input(info,rf::DeploymentBuild{});
+ CHECK_THROWS_AS(pg::check_graph_input(model,admission,true),std::invalid_argument);
+ const auto pixels=torch::arange(12,torch::kFloat32).reshape({1,3,1,4});
+ const auto expected=CpuProbe(model,{}).run(pixels);
+ pg::prepare_deployment_graph(model,admission,rf::DeploymentPrecision::Float16);
+ REQUIRE(graph.input(0).name()=="weight");
+ REQUIRE(graph.initializer(0).name()=="weight");
+ REQUIRE(graph.initializer(0).data_type()==pg::Tensor::FLOAT);
+ check_values(CpuProbe(model,{}).run(pixels).at("labels"),expected.at("labels"),true);
+}
+TEST_CASE("Reduced precision owns model-relative external tensor spans before relocating a graph", "[rfdetr][onnx][deployment]") {
+ const mmltk::testsupport::ScopedTempDir temp("external-precision");
+ const auto path=temp.path()/"source.onnx", sidecar=temp.path()/"tensor.data";
+ auto model=tiny_graph();
+ auto& g=*model.mutable_graph();
+ auto& w=*g.mutable_initializer(0);
+ auto payload=pg::floating_bytes(w);
+ const auto external=[&](pg::Tensor& t) {
+  t.clear_float_data(); t.clear_raw_data(); t.set_data_location(pg::Tensor::EXTERNAL);
+  for (const auto& [key,val]:std::map<std::string,std::string>{{"location","tensor.data"},{"offset","5"},{"length",std::to_string(payload.size())}}) {
+   auto& entry=*t.add_external_data(); entry.set_key(key); entry.set_value(val);
+  }
+ };
+ external(w);
+ op(g,"Min","island",{"weight","weight"},"retained");
+ auto& predicate=*g.add_initializer(); predicate.set_name("condition"); predicate.set_data_type(pg::Tensor::BOOL); predicate.add_int32_data(1);
+ auto& branch=op(g,"If","select",{"condition"},"branch_value");
+ for(auto key:{"then_branch","else_branch"}) {
+  auto* a=branch.add_attribute(); a->set_type(pg::Attribute::GRAPH); a->set_name(key);
+  auto& nested=*a->mutable_g(); nested.set_name(key);
+  auto& c=op(nested,"Constant","shared-range",{},"result");
+  auto* attr=c.add_attribute(); attr->set_name("value"); attr->set_type(pg::Attribute::TENSOR); *attr->mutable_t()=w;
+  *nested.add_output()=value_info("result",pg::Tensor::FLOAT,{4,4});
+ }
+ {
+  std::ofstream out(path,std::ios::binary);
+  REQUIRE(model.SerializeToOstream(&out));
+ }
+ REQUIRE(pg::inspect(pg::read_model(path),path).input.name=="pixels");
+ SECTION("file missing or span truncated") {
+  CHECK_THROWS(pg::open_graph(path,mixed_build()));
+  std::ofstream(sidecar,std::ios::binary).write(payload.data(),payload.size());
+  CHECK_THROWS_AS(pg::open_graph(path,mixed_build()),std::invalid_argument);
+ }
+ SECTION("source path and opened protobuf identify the same file") {
+  const auto selected=temp.path()/"selected.onnx", other=temp.path()/"other.onnx";
+  fs::create_symlink(path.filename(),selected);
+  {std::ofstream out(sidecar,std::ios::binary);out<<"start";out.write(payload.data(),payload.size());}
+  auto admitted=pg::open_graph(selected,mixed_build());
+  const auto& identity=admitted.source_files.at(selected);
+  REQUIRE(identity==mmltk::common::io::FileSnapshot::Read(path));
+  REQUIRE(admitted.source.graph().initializer(0).raw_data()==payload);
+  {std::ofstream out(other,std::ios::binary);out.put(static_cast<char>(0xff));}
+  REQUIRE(fs::remove(selected));
+  fs::create_symlink(other.filename(),selected);
+  CHECK_THROWS_AS(identity.RequireUnchanged(selected),std::runtime_error);
+  CHECK_THROWS_AS(pg::open_graph(selected,mixed_build()),std::runtime_error);
+ }
+ SECTION("independent working copies share the admitted source snapshot") {
+  {std::ofstream out(sidecar,std::ios::binary);out<<"start";out.write(payload.data(),payload.size());out<<"tail";}
+  auto admitted=pg::open_graph(path,mixed_build());
+  REQUIRE(admitted.source_files.size()==2);
+  REQUIRE(admitted.source_files.contains(sidecar));
+  REQUIRE(fs::remove(sidecar));
+  auto calibration=admitted.source;
+  pg::prepare_calibration_graph(calibration,admitted.input);
+  REQUIRE(pg::plan_int8(calibration).weighted().size()==1);
+  pg::prepare_deployment_graph(admitted.source,admitted.input,rf::DeploymentPrecision::MixedInt8Float16);
+  const pg::Index index(admitted.source.graph());
+  REQUIRE(index.constant("weight")->data_type()==pg::Tensor::FLOAT);
+  CHECK(index.constant("weight")->raw_data()==payload);
+  int nested_constants=0;
+  pg::visit_graphs(admitted.source.graph(),[&](const pg::Graph& scope) {
+   for(const auto& n:scope.node()) if(n.name()=="shared-range") {
+    const auto& tensor=pg::attribute(n,"value")->t();
+    REQUIRE(tensor.data_type()==pg::Tensor::FLOAT16);
+    REQUIRE(tensor.raw_data().size()==payload.size()/2);
+    CHECK(tensor.external_data_size()==0);
+    ++nested_constants;
+   }
+  });
+  CHECK(nested_constants==2);
+ }
+}
+TEST_CASE("FP16 conversion preserves physical producer types on blocked and LayerNormalization edges", "[rfdetr][onnx][deployment]") {
+ auto model=tiny_graph();
+ auto& g=*model.mutable_graph();
+ const auto input=torch::arange(12,torch::kFloat32).reshape({1,3,1,4})/4;
+ SECTION("original floating Cast downstream of Min") {
+  op(g,"Min","minimum",{"labels","dets"},"min");
+  auto& cast=op(g,"Cast","existing-cast",{"min"},"converted");
+  auto* to=cast.add_attribute();to->set_name("to");to->set_type(pg::Attribute::INT);to->set_i(pg::Tensor::FLOAT);
+  op(g,"Add","sum",{"converted","labels"},"out");
+  *g.add_output()=value_info("out",pg::Tensor::FLOAT,{1,3,4});
+ }
+ SECTION("FP32 stash results returned and consumed by half addition") {
+  auto& scale=*g.add_initializer(); scale.set_name("scale");scale.set_data_type(pg::Tensor::FLOAT);scale.add_dims(4);
+  for(int i=0;i<4;++i) scale.add_float_data(1);
+  auto& norm=op(g,"LayerNormalization","native-style-norm",{"labels","scale"},"normalized");
+  norm.add_output("mean");norm.add_output("inv");
+  op(g,"Add","sum",{"normalized","mean"},"out");
+  *g.add_output()=value_info("out",pg::Tensor::FLOAT,{1,3,4});
+  *g.add_output()=value_info("mean",pg::Tensor::FLOAT,{1,3,1});
+  *g.add_output()=value_info("inv",pg::Tensor::FLOAT,{1,3,1});
+ }
+ const auto before=CpuProbe(model,{}).run(input);
+ convert_and_check_types(model);
+ const pg::Index index(g);
+ if(before.contains("mean")) {
+  REQUIRE(index.producer("mean")->op_type()=="LayerNormalization");
+  CHECK(index.producer("inv")==index.producer("mean"));
+  const auto readers=index.readers("mean");
+  REQUIRE(readers.size()==1);
+  CHECK(readers[0].node->op_type()=="Cast");
+  CHECK(pg::integer(*readers[0].node,"to",0)==pg::Tensor::FLOAT16);
+ }
+ const auto after=CpuProbe(model,{}).run(input);
+ for(const auto& [name,value]:before) check_values(after.at(name),value,true);
+}
+TEST_CASE("FP16 branch results and readers use the physical storage of scoped initializers", "[rfdetr][onnx][deployment]") {
+ auto model=tiny_graph();
+ auto& graph=*model.mutable_graph();
+ auto& predicate=*graph.add_initializer();
+ predicate.set_name("condition");predicate.set_data_type(pg::Tensor::BOOL);predicate.add_int32_data(1);
+ const auto initializer=[](pg::Graph& g,const std::string& name,const std::array<float,4>& values) {
+  auto& w=*g.add_initializer();
+  w.set_name(name);w.set_data_type(pg::Tensor::FLOAT);w.add_dims(static_cast<std::int64_t>(values.size()));
+  for(auto f:values) w.add_float_data(f);
+ };
+ const std::array<float,4> outer{21301.F,-24300.F,.125F,2.F};
+ initializer(graph,"captured",outer);
+ *graph.add_output()=value_info("captured",pg::Tensor::FLOAT,{4});
+ auto& choose=op(graph,"If","choose",{"condition"},"branch-weight");
+ choose.add_output("minimum");
+ choose.add_output("outer-minimum");
+ for(const auto& out:choose.output()) *graph.add_output()=value_info(out,pg::Tensor::FLOAT,{4});
+ for(bool positive:{true,false}) {
+  auto& arm=*choose.add_attribute();
+  arm.set_name(positive?"then_branch":"else_branch");arm.set_type(pg::Attribute::GRAPH);
+  auto& g=*arm.mutable_g();
+  g.set_name(arm.name());
+  const float sign=positive?1.F:-1.F;
+  initializer(g,"W",{sign*20000.F,sign*1e-10F,-0.F,sign*2.25F});
+  op(g,"Min","local-min",{"W","W"},"local-low");
+  op(g,"Min","capture-min",{"captured","captured"},"capture-low");
+  for(auto name:{"W","local-low","capture-low"}) *g.add_output()=value_info(name,pg::Tensor::FLOAT,{4});
+ }
+ convert_and_check_types(model);
+ const pg::Index parent(graph);
+ REQUIRE(parent.constant("captured")->data_type()==pg::Tensor::FLOAT);
+ const auto result=std::ranges::find_if(graph.node(),[](const auto& n){return n.name()=="choose";});
+ REQUIRE(result!=graph.node().end());
+ for(const auto& arm:result->attribute()) {
+  const pg::Index branch(arm.g());
+  REQUIRE(branch.constant("W")->data_type()==pg::Tensor::FLOAT);
+  REQUIRE(branch.readers("W").size()==2);
+  CHECK(branch.readers("W")[0].node->op_type()=="Min");
+  REQUIRE(branch.constant(arm.g().output(0).name())->data_type()==pg::Tensor::FLOAT16);
+  for(const auto& out:arm.g().output()) CHECK(out.type().tensor_type().elem_type()==pg::Tensor::FLOAT16);
+ }
+ const auto pixels=torch::ones({1,3,1,4},torch::kFloat32);
+ const auto captured=torch::tensor({outer[0],outer[1],outer[2],outer[3]});
+ for(bool positive:{true,false}) {
+  predicate.set_int32_data(0,positive);
+  const auto actual=CpuProbe(model,{}).run(pixels);
+  const float sign=positive?1.F:-1.F;
+  const auto held=torch::tensor({sign*10000.F,sign*1e-7F,-0.F,sign*2.25F}).to(torch::kFloat16).to(torch::kFloat32);
+  const auto minimum=torch::tensor({sign*20000.F,sign*1e-10F,-0.F,sign*2.25F}).to(torch::kFloat16).to(torch::kFloat32);
+  CHECK(torch::equal(actual.at("branch-weight"),held));
+  CHECK(torch::equal(actual.at("minimum"),minimum));
+  CHECK(torch::equal(actual.at("captured"),captured));
+  CHECK(torch::equal(actual.at("outer-minimum"),captured.to(torch::kFloat16).to(torch::kFloat32)));
+ }
+}
+TEST_CASE("Generated FP16 cast node names coexist with source names and unnamed blocked operations", "[rfdetr][onnx][deployment]") {
+ auto model=tiny_graph();
+ auto& g=*model.mutable_graph();
+ op(g,"Identity","Cast_pixels_fp16_in",{"labels"},"reserved");
+ op(g,"Min","",{"reserved","dets"},"first");
+ op(g,"Min","",{"labels","reserved"},"second");
+ for(auto name:{"first","second"}) *g.add_output()=value_info(name,pg::Tensor::FLOAT,{1,3,4});
+ const auto pixels=torch::arange(12,torch::kFloat32).reshape({1,3,1,4})/4;
+ const auto expected=CpuProbe(model,{}).run(pixels);
+ convert_and_check_types(model);
+ pg::Names names;
+ for(const auto& n:g.node()) if(!n.name().empty()) REQUIRE(names.insert(n.name()).second);
+ CHECK(std::ranges::count_if(g.node(),[](const auto& n){return n.name().empty() && n.op_type()=="Min";})==2);
+ REQUIRE(names.contains("Cast_pixels_fp16_in"));
+ const pg::Index index(g);
+ REQUIRE(index.producer("pixels_fp16")->op_type()=="Cast");
+ CHECK(index.producer("pixels_fp16")->name()!="Cast_pixels_fp16_in");
+ const auto actual=CpuProbe(model,{}).run(pixels);
+ for(const auto& [name,value]:expected) check_values(actual.at(name),value,true);
+}
+TEST_CASE("Attention placement distinguishes projected values from hidden reaching weights and control operands", "[rfdetr][onnx][deployment]") {
+ for (const int length : {8,400}) DYNAMIC_SECTION(length) {
+  auto model = attention_fixture(length);
+  auto& g=*model.mutable_graph();
+  const auto insert_before = [&](int index) {
+   for (int i = g.node_size()-1; i > index; --i) g.mutable_node()->SwapElements(i,i-1);
+  };
+  SECTION("Q normalization hides only the limited projection walk") {
+   auto& scale=*g.add_initializer();
+   scale.set_name("norm-scale");scale.set_data_type(pg::Tensor::FLOAT);scale.add_dims(16);
+   for(int i=0;i<16;++i) scale.add_float_data(1);
+   g.mutable_node(4)->set_input(0,"normalized-q");
+   op(g,"LayerNormalization","q-norm",{"q","norm-scale"},"normalized-q");
+   insert_before(4);
+   pg::infer_shapes(model);
+   if (length==400) CHECK_THROWS_AS(pg::plan_int8(model),std::invalid_argument);
+   else {
+    const auto plan=pg::plan_int8(model);
+    REQUIRE(plan.weighted().size()==5);
+    REQUIRE(plan.activations().size()==9);
+    CHECK(plan.activations()[3].tensor=="normalized-q");
+    // A later GELU exclusion of hidden Q must invalidate the fused placement.
+    op(g,"Erf","side-gelu",{"q"},"activated");
+    op(g,"Relu","floating-reader",{"activated"},"side-result");
+    CHECK_THROWS_AS(pg::plan_int8(model),std::invalid_argument);
+   }
+  }
+  SECTION("a genuine Gather index is not a data projection") {
+   *g.add_input()=value_info("selector",pg::Tensor::FLOAT,{1});
+   auto& weight=*g.add_initializer();weight.set_name("selector-weight");weight.set_data_type(pg::Tensor::FLOAT);weight.add_dims(1);weight.add_dims(1);weight.add_float_data(0);
+   g.mutable_node(6)->set_input(1,"gathered");
+   const auto prefix=std::string(attention_prefix);
+   op(g,"MatMul",prefix+"sel",{"selector","selector-weight"},"selector-value");insert_before(6);
+   auto& cast=op(g,"Cast","selector-cast",{"selector-value"},"index");
+   auto* type=cast.add_attribute();type->set_name("to");type->set_type(pg::Attribute::INT);type->set_i(pg::Tensor::INT64);
+   insert_before(7);
+   op(g,"Gather","take-value",{"v","index"},"gathered");insert_before(8);
+   pg::infer_shapes(model);
+   const auto plan=pg::plan_int8(model);
+   REQUIRE(std::ranges::any_of(plan.weighted(),[&](const auto& w){return w.node==prefix+"sel";}));
+   CHECK(plan.weighted().size()==std::size_t(length==400?2:6));
+  }
+ }
+}
+TEST_CASE("A shared projection keeps both attention blocks floating in either graph order", "[rfdetr][onnx][deployment]") {
+ for(bool floating_first:{false,true}) DYNAMIC_SECTION(floating_first) {
+  auto model=attention_fixture(8);
+  auto& g=*model.mutable_graph();
+  std::vector<pg::Node> branch(g.node().begin()+1,g.node().begin()+8);
+  auto& shared=g.node(0);
+  for(auto& node:branch) {
+   node.set_name("/transformer/decoder/float/"+node.name().substr(node.name().rfind('/')+1));
+   for(auto& input:*node.mutable_input()) if(input!=shared.output(0) && input!="x" && input!="w") input="float_"+input;
+   for(auto& out:*node.mutable_output()) out="float_"+out;
+  }
+  int insertion=floating_first?1:8;
+  for(const auto& node:branch) {
+   *g.add_node()=node;
+   for(int i=g.node_size()-1;i>insertion;--i) g.mutable_node()->SwapElements(i,i-1);
+   ++insertion;
+  }
+  pg::infer_shapes(model);
+  const auto plan=pg::plan_int8(model);
+  REQUIRE(plan.weighted().size()==1);
+  CHECK(plan.weighted()[0].node=="/transformer/decoder/feedforward");
  }
 }

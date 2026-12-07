@@ -1,3 +1,4 @@
+#include "detail/export_trace.h"
 #include "detail/segmentation_depthwise.h"
 #include <ATen/TensorIndexing.h>
 #include <c10/cuda/CUDAGuard.h>

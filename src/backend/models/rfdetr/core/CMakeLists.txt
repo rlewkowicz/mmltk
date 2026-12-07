@@ -129,6 +129,7 @@ mmltk_register_private_headers(
     detail/training_mask_loss.h
     detail/traced_loss_cache.h
     detail/traced_graph.h
+    detail/export_trace.h
     detail/linear.h
     detail/detr_matcher_cuda.h
     detail/detection_geometry.h
