@@ -17,6 +17,7 @@
 #include "src/controller/subsystems/export/export_system.h"
 #include "src/controller/contracts/model_selection.h"
 #include "src/controller/presentation/annotation_palette.h"
+#include "src/frameworks/reflection/reflected_field_policy.h"
 #include "src/frameworks/serialization/reflected_cbor.h"
 #include "src/backend/imaging/raster/image_assist.h"
 #include "src/backend/imaging/raster/training_sample_image.h"
@@ -25,6 +26,8 @@
 #include "src/frameworks/gpu/cuda/cuda_context_scope.h"
 #include <cmath>
 #include <concepts>
+#include <format>
+#include <meta>
 #include <spdlog/spdlog.h>
 #include "src/controller/presentation/visual_runtime_owner.h"
 #include "src/frameworks/gpu/image/image_failure.h"
@@ -45,6 +48,17 @@ import mmltk.common.logging.mmltk_logging;
 namespace mmltk::controller {
 namespace live = backend::media::live;
 namespace {
+void trace_live_performance(const LiveCaptureFacts& facts, const live::LivePerformance& performance) noexcept {
+ common::logging::observe("live", spdlog::level::trace, [&](auto& log) {
+  auto summary = std::format(R"({{"event":"live.performance.summary","session":{})", facts.identity.session);
+  frameworks::reflection::visit_materialized_members<live::LivePerformance>([&]<class Field>(const auto& field) {
+   if constexpr (std::meta::reflect_constant(Field::pointer) != std::meta::reflect_constant(&live::LivePerformance::window_size))
+    std::format_to(std::back_inserter(summary), R"(,"{}":{})", field.member_name, performance.*Field::pointer);
+  });
+  summary.push_back('}');
+  log.trace(std::string_view(summary));
+ });
+}
 std::optional<LiveImageMetadata> project_live_metadata(const VisualFrame& frame, const mmltk::backend::media::live::LiveAnalysisProduct& analysis) {
  LiveImageMetadata metadata{.frame = frame, .analyzed = analysis.analyzed(), .capture_frame = analysis.frame()};
  if (const auto& decisions = analysis.decisions()) {
@@ -882,18 +896,19 @@ private:
   observed.model_progress = model.phase == LiveModelPhase::Preparing ? preparation_progress_ : contracts::ModelProgress{};
   return observed;
  }
- void RecordProducerCompletion(const LivePublishedSample& sample, const LiveCaptureFacts& facts, live::LivePerformance& frame_performance) noexcept {
+ [[nodiscard]] bool RecordProducerCompletion(const LivePublishedSample& sample, const LiveCaptureFacts& facts, live::LivePerformance& frame_performance) noexcept {
   const auto& completion = sample.analysis->completion();
-  if (!completion || !sample.analysis->analyzed() || !completion->initial() || !completion->refusal().empty() || !sample.model || sample.model->generation != completion->generation()) return;
+  if (!completion || !sample.analysis->analyzed() || !completion->initial() || !completion->refusal().empty() || !sample.model || sample.model->generation != completion->generation()) return false;
   const auto id = completion->capture_frame();
-  if (!id.valid() || id.session != facts.identity.session || id.sequence <= producer_watermark_ || completion->frame() != sample.analysis->frame()) return;
+  if (!id.valid() || id.session != facts.identity.session || id.sequence <= producer_watermark_ || completion->frame() != sample.analysis->frame()) return false;
   const LiveFrameGeometry admitted{facts.source, facts.identity, facts.source_extent, facts.committed, false};
-  if (facts.mode != LiveCaptureMode::Processing || completion->capture() != admitted || sample.metadata.capture != admitted) return;
+  if (facts.mode != LiveCaptureMode::Processing || completion->capture() != admitted || sample.metadata.capture != admitted) return false;
   const auto completed = common::system::steady_clock_now_ns();
   producer_watermark_ = id.sequence;
   producer_.add(completion->produced_ns(), completed);
   producer_.merge_producer(state_.performance);
   frame_performance = state_.performance;
+  return true;
  }
  bool GenerationChanged(const LiveSnapshot& next) const noexcept {
   return (next.admitted_model ? next.admitted_model->generation : 0) != (state_.admitted_model ? state_.admitted_model->generation : 0);
@@ -1024,14 +1039,7 @@ private:
     model_update = state_;
    }
   }
-  if (performance_changed)
-   common::logging::observe("live", spdlog::level::trace, [&](auto& log) {
-    const auto& p = performance;
-    log.trace(
-     R"({{"event":"live.performance.summary","session":{},"capture_ms":{},"source_ms":{},"upload_ms":{},"inference_ms":{},"total_ms":{},"capture_fps":{},"detection_fps":{},"producer_fps":{},"producer_ms":{},"producer_samples":{},"capture_samples":{},"source_samples":{},"upload_samples":{},"inference_samples":{},"total_samples":{},"capture_dropped":{},"ingress_dropped":{},"model_dropped":{}}})",
-     facts.identity.session, p.capture_ms, p.source_ms, p.upload_ms, p.inference_ms, p.total_ms, p.capture_fps, p.detection_fps, p.producer_fps, p.producer_ms, p.producer_samples, p.capture_samples, p.source_samples, p.upload_samples,
-     p.inference_samples, p.total_samples, p.capture_dropped, p.ingress_dropped, p.model_dropped);
-   });
+  if (performance_changed) trace_live_performance(facts, performance);
   if (capture_update || model_update) {
    static_cast<void>(worker_.NotifyContinuation());
    return [this, capture_update = std::move(capture_update), model_update = std::move(model_update), status = std::move(status), withdrawn = editing.get_token(), error = model.error,
@@ -1190,6 +1198,7 @@ private:
    auto publication = output->capture.preview ? nullptr : std::make_shared<LivePublishedSample>();
    auto latest_model = !selected && output->model_generation ? algorithm->ModelState() : LiveModelState{};
    detail::VisualRuntimeOwner::Notification publish_frame;
+   const live::LivePerformance* committed_performance = nullptr;
    {
     std::scoped_lock lock(mutex_);
     const bool held = state_.hold == LiveHoldPhase::Held;
@@ -1282,7 +1291,7 @@ private:
       preview_.reset();
       publication->pixels = std::move(pixels);
       committed_ = std::move(publication);
-      if (!selected) RecordProducerCompletion(*committed_, facts, event_performance);
+      if (!selected && RecordProducerCompletion(*committed_, facts, event_performance)) committed_performance = &event_performance;
       if (pin) InstallHeld(!held);
      } else
       preview_.emplace(std::move(pixels), std::move(*metadata));
@@ -1303,6 +1312,7 @@ private:
     } else
      commit();
    }
+   if (committed_performance) trace_live_performance(facts, *committed_performance);
    if (observed_screen_frame.session)
     common::logging::observe("live", spdlog::level::trace, [&](auto& log) {
      log.trace(R"({{"event":"live.screen.published","session":{},"frame":{},"revision":{},"generation":{},"receiver_slots":{},"committed_ns":{}}})", observed_screen_frame.session,

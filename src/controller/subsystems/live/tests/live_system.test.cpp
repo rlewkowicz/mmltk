@@ -3,6 +3,7 @@
 #include "src/backend/media/live/live_training_sample.h"
 #include "src/test_support/image_test_utils.hpp"
 #include <nlohmann/json.hpp>
+#include <spdlog/spdlog.h>
 #include "src/backend/media/live/live_held_renderer.h"
 #include "src/frameworks/gpu/cuda/cuda_error.h"
 #include "src/test_support/console_output.h"
@@ -49,6 +50,7 @@
 #include <cuda_runtime_api.h>
 #include <exception>
 #include <functional>
+#include <format>
 #include <future>
 #include <memory>
 #include <new>
@@ -407,11 +409,9 @@ TEST_CASE("Video inventory refresh coalesces on the capture query worker and rep
  CHECK(empty.revision > found.revision);
  CHECK(live.snapshot().revision == 0);
 }
-TEST_CASE("Live installs its own selection during capture and cancels partial starts without replacing retained products") {
+enum class SelectionCase { Following, Held, KeepEmpty, KeepPopulated, InspectRaw, InspectRejected, MatchExtent, MatchResize, MatchBoth, ProducerCadence };
+void exercise_live_selection(SelectionCase selection_case) {
  using backend::imaging::resample::ImageResizeMode;
- enum class SelectionCase { Following, Held, KeepEmpty, KeepPopulated, InspectRaw, InspectRejected, MatchExtent, MatchResize, MatchBoth, ProducerCadence };
- const auto selection_case = GENERATE(SelectionCase::Following, SelectionCase::Held, SelectionCase::KeepEmpty, SelectionCase::KeepPopulated, SelectionCase::InspectRaw, SelectionCase::InspectRejected,
-  SelectionCase::MatchExtent, SelectionCase::MatchResize, SelectionCase::MatchBoth, SelectionCase::ProducerCadence);
  const bool hold_next = selection_case != SelectionCase::Following;
  const bool populated_keep = selection_case == SelectionCase::KeepPopulated;
  const bool raw_slots = selection_case == SelectionCase::InspectRaw;
@@ -420,6 +420,7 @@ TEST_CASE("Live installs its own selection during capture and cancels partial st
  const bool inspection = raw_slots || match_extent || match_resize || selection_case == SelectionCase::InspectRejected;
  const bool real_keep = selection_case == SelectionCase::KeepEmpty || populated_keep;
  const bool producer_case = selection_case == SelectionCase::ProducerCadence;
+ constexpr std::uint64_t final_producer_frame = 7;
  const bool gpu_source = inspection || real_keep || producer_case;
  if (gpu_source && !testsupport::checked_cuda_device_count()) SKIP("CUDA unavailable for retained Keep");
  using backend::models::rfdetr::ClassArtifactAdmission;
@@ -503,7 +504,9 @@ TEST_CASE("Live installs its own selection during capture and cancels partial st
   media::LivePolicyCompiler compiler;
   std::shared_ptr<const LivePolicyRead> policy;
   std::atomic<testsupport::TestGate*> acquiring{};
+  std::uint32_t capture_samples{};
  } admission;
+ if (producer_case) admission.capture_samples = 1;
  class Provider final : public ControlledLiveAlgorithm {
  public:
   Provider(std::shared_ptr<ControlledLiveCapture> state, Admission& admission) : ControlledLiveAlgorithm(std::move(state)), admission_(admission) {}
@@ -513,6 +516,7 @@ TEST_CASE("Live installs its own selection during capture and cancels partial st
   }
   LiveModelState ModelState() const override {
    auto state = ControlledLiveAlgorithm::ModelState();
+   state.performance.capture_samples = admission_.capture_samples;
    if (configured_ && state.phase == LiveModelPhase::Disabled) state.phase = LiveModelPhase::Preparing;
    return state;
   }
@@ -526,12 +530,14 @@ TEST_CASE("Live installs its own selection during capture and cancels partial st
   Admission& admission_;
   bool configured_{};
  };
- std::uint64_t ready_event{}, first_frame_event{};
+ std::uint64_t ready_event{};
  bool ready_before_frame{};
  std::mutex observation_mutex;
+ std::thread::id capture_worker;
  std::optional<LiveSnapshot> first_capture_change;
- media::LivePerformance first_published_performance, latest_published_performance;
- std::uint64_t last_frame_event{};
+ LiveFrameCompleted first_delivery, latest_compact;
+ std::optional<media::LivePerformance> replacement_performance;
+ std::promise<LiveSnapshot> final_stop;
  std::atomic_uint64_t physical_sequence{1};
  state->observe_capture = [capture = state.get(), &capture_generation, gpu_source](LiveCaptureFacts& facts) {
   if (gpu_source) {
@@ -599,8 +605,9 @@ TEST_CASE("Live installs its own selection during capture and cancels partial st
  };
  state->on_start = [&](auto, std::stop_token stop) {
   {
-   std::lock_guard lock(admitted_mutex);
+   std::scoped_lock lock(admitted_mutex, observation_mutex);
    admitted_stop = stop;
+   capture_worker = std::this_thread::get_id();
   }
   entered = true;
   events.Advance();
@@ -644,25 +651,32 @@ TEST_CASE("Live installs its own selection during capture and cancels partial st
    failed = true;
    if (failure->detail == "open /dev/video72: device disconnected") unplugged.set_value(*failure);
   }
+  const auto* compact = std::get_if<LiveFrameCompleted>(&event);
   {
    std::lock_guard lock(observation_mutex);
-   const auto record_frame = [&](const LiveFrameCompleted& frame) {
-    last_frame_event = frame.completed_frames;
-    latest_published_performance = frame.performance;
-    if (frame.completed_frames == 2 && !first_frame_event) {
-     first_frame_event = frame.revision;
-     first_published_performance = frame.performance;
+   const auto record_first = [&](const LiveFrameCompleted& frame) {
+    if (frame.completed_frames == 2 && !first_delivery.revision) {
+     first_delivery = frame;
      ready_before_frame = ready_event != 0;
     }
    };
    if (const auto* change = std::get_if<LiveChanged>(&event)) {
     const auto& observed = change->snapshot;
     if (!first_capture_change && observed.capture.cadence.negotiated == backend::media::capture::SourceRate{60, 1}) first_capture_change = observed;
-    if (!ready_event && observed.admitted_model && observed.admitted_model->generation == 4 && observed.completed_frames == 1) ready_event = observed.revision;
-    record_frame(observed);
-   } else if (const auto* frame = std::get_if<LiveFrameCompleted>(&event))
-    record_frame(*frame);
+    // Geometry publishes its own lifecycle copies independently of the capture worker.
+    if (observed.running && std::this_thread::get_id() == capture_worker) {
+     if (!ready_event && observed.admitted_model && observed.admitted_model->generation == 4 && observed.completed_frames == 1) ready_event = observed.revision;
+     if (hold_next && observed.hold == LiveHoldPhase::Held && observed.held_frame == observed.frame) record_first(observed);
+     if (producer_case && !replacement_performance && observed.completed_frames == 4 && observed.admitted_model && observed.admitted_model->generation == 5)
+      replacement_performance = observed.performance;
+    }
+   } else if (compact) {
+    if (!hold_next) record_first(*compact);
+    if (producer_case) latest_compact = *compact;
+   }
   }
+  // Stop at delivery, before the serial worker can observe the model again.
+  if (producer_case && compact && compact->completed_frames == final_producer_frame) final_stop.set_value(live.Stop());
   events.Advance();
  }, {}, &settings, &model, {}, inspection ? &dataset : nullptr};
  const testsupport::ScopedTestCleanup release_observer([&] { collecting_event.Release(); });
@@ -754,13 +768,14 @@ TEST_CASE("Live installs its own selection during capture and cancels partial st
  const auto retained = await_frame(live, events, 2);
  REQUIRE(events.Wait([&] {
   std::lock_guard lock(observation_mutex);
-  return ready_event && first_frame_event;
+  return ready_event && first_delivery.revision;
  }));
  {
   std::lock_guard lock(observation_mutex);
   CHECK(ready_before_frame);
-  CHECK(ready_event < first_frame_event);
-  CHECK(first_published_performance == retained.performance);
+  CHECK(ready_event < first_delivery.revision);
+  CHECK(first_delivery.frame == retained.frame);
+  CHECK(first_delivery.performance == retained.performance);
  }
  REQUIRE(retained.admitted_model);
  REQUIRE(retained.model_phase == LiveModelPhase::Ready);
@@ -785,38 +800,104 @@ TEST_CASE("Live installs its own selection during capture and cancels partial st
  CHECK(retained.performance.producer_fps == 0);
  if (producer_case) {
   REQUIRE(retained.held_frame == retained.frame);
+  const auto await_compact = [&](std::uint64_t count, const VisualFrame& frame, std::uint64_t after_revision = 0) {
+   LiveFrameCompleted delivered;
+   REQUIRE(events.Wait([&] {
+    std::lock_guard lock(observation_mutex);
+    if (latest_compact.completed_frames != count || latest_compact.frame != frame || latest_compact.revision <= after_revision) return false;
+    delivered = latest_compact;
+    return true;
+   }));
+   return delivered;
+  };
   const auto offer = [&](std::uint64_t sequence, std::uint64_t visual) {
    physical_sequence = sequence;
    state->Offer();
    const auto snapshot = await_frame(live, events, visual);
-   REQUIRE(events.Wait([&] {
-    std::lock_guard lock(observation_mutex);
-    return last_frame_event == visual && latest_published_performance == snapshot.performance;
-   }));
+   const auto delivered = await_compact(visual, snapshot.frame);
+   CHECK(delivered.performance == snapshot.performance);
    const auto paired = live.ReadAnalysis(snapshot.frame);
    REQUIRE(paired.valid());
    REQUIRE(paired.analysis().completion());
-   CHECK(paired.analysis().completion()->frame().sequence == visual);
+   CHECK(paired.analysis().completion()->frame().sequence == state->captures.load());
    CHECK(paired.analysis().completion()->capture_frame().sequence == sequence);
-   return snapshot.performance;
+   return delivered;
   };
   static_cast<void>(live.Resume());
   const auto repeated = offer(1, 3);
-  CHECK(repeated == retained.performance);
+  CHECK(repeated.performance == retained.performance);
   const auto fresh = offer(2, 4);
-  CHECK(fresh.producer_samples == 2);
-  CHECK(fresh.producer_ms > 0);
-  CHECK(fresh.producer_fps > 0);
+  CHECK(fresh.performance.producer_samples == 2);
+  CHECK(fresh.performance.producer_ms > 0);
+  CHECK(fresh.performance.producer_fps > 0);
   CHECK(original_read.analysis().completion()->capture_frame().sequence == 1);
+  const auto preceding_frame = fresh.frame;
+  auto stage_only = fresh.performance;
+  stage_only.capture_samples = 2;
+  {
+   std::lock_guard lock(state->mutex);
+   state->after_capture = [&, preceding_frame] {
+    // The next captured candidate loses publication to a hold of the preceding pixels.
+    static_cast<void>(live.Hold({preceding_frame}));
+    admission.capture_samples = 2;
+   };
+  }
+  physical_sequence = 3;
+  state->Offer();
+  const auto stage_event = await_compact(4, preceding_frame, fresh.revision);
+  {
+   std::lock_guard lock(state->mutex);
+   state->after_capture = {};
+  }
+  const auto stage = live.snapshot();
+  CHECK(state->captures.load() == 5);
+  CHECK(stage.completed_frames == 4);
+  CHECK(stage.held_frame == preceding_frame);
+  CHECK(stage.frame == preceding_frame);
+  CHECK(stage_event.performance == stage_only);
+  CHECK(stage.performance == stage_event.performance);
+  static_cast<void>(live.Resume());
   state->ready_generation = 5;
   live.SettingsChanged();
-  REQUIRE(events.Wait([&] { return live.snapshot().admitted_model && live.snapshot().admitted_model->generation == 5; }));
-  CHECK(live.snapshot().performance.producer_samples == 0);
-  CHECK(offer(2, 5).producer_samples == 0);
+  REQUIRE(events.Wait([&] {
+   std::lock_guard lock(observation_mutex);
+   return replacement_performance.has_value();
+  }));
+  const auto reset = *replacement_performance;
+  const auto replacement_snapshot = live.snapshot();
+  REQUIRE(replacement_snapshot.admitted_model);
+  CHECK(replacement_snapshot.admitted_model->generation == 5);
+  CHECK(reset == replacement_snapshot.performance);
+  CHECK(reset.producer_samples == 0);
+  CHECK(offer(2, 5).performance.producer_samples == 0);
   const auto replaced = offer(3, 6);
-  CHECK(replaced.producer_samples == 1);
-  CHECK(replaced.producer_fps == 0);
-  stop();
+  CHECK(replaced.performance.producer_samples == 1);
+  CHECK(replaced.performance.producer_fps == 0);
+  const auto final = offer(4, final_producer_frame);
+  CHECK(final.performance.producer_samples == 2);
+  CHECK(final.performance.producer_ms > 0);
+  CHECK(final.performance.producer_fps > 0);
+  const auto stopping = testsupport::await_test_promise(final_stop, "Stop on the final compact frame");
+  CHECK_FALSE(stopping.admitted_model);
+  CHECK(stopping.cancellation_requested);
+  CHECK(stopping.frame == final.frame);
+  REQUIRE(events.Wait([&] {
+   const auto snapshot = live.snapshot();
+   return !snapshot.running && !snapshot.cancellation_requested;
+  }));
+  const auto stopped = live.snapshot();
+  CHECK(state->captures.load() == 8);
+  CHECK(stopped.frame == final.frame);
+  CHECK(stopped.completed_frames == final.completed_frames);
+  if (spdlog::should_log(spdlog::level::trace)) {
+   // Catch's successful-assertion output carries the receiver values at round-trip precision.
+   const std::array<const media::LivePerformance*, 6> observations{
+    &first_delivery.performance, &fresh.performance, &stage_event.performance, &reset, &replaced.performance, &final.performance};
+   for (const auto* measured : observations)
+    UNSCOPED_INFO(std::format("Finite Live receiver (session, capture samples, producer samples, age ms, FPS) = ({}, {}, {}, {}, {})", retained.capture.identity.session,
+     measured->capture_samples, measured->producer_samples, measured->producer_ms, measured->producer_fps));
+  }
+  CHECK(stopped.performance == final.performance);
   return;
  }
  if (inspection) {
@@ -1231,6 +1312,13 @@ TEST_CASE("Live installs its own selection during capture and cancels partial st
  CHECK(latest.model.selection.artifact == original);
  CHECK(latest.task == ModelTask::Keypoints);
  live.Shutdown();
+}
+TEST_CASE("Live installs its own selection during capture and cancels partial starts without replacing retained products") {
+ exercise_live_selection(GENERATE(SelectionCase::Following, SelectionCase::Held, SelectionCase::KeepEmpty, SelectionCase::KeepPopulated, SelectionCase::InspectRaw, SelectionCase::InspectRejected,
+  SelectionCase::MatchExtent, SelectionCase::MatchResize, SelectionCase::MatchBoth));
+}
+TEST_CASE("Live reports the final committed producer measurements from a finite capture", "[controller][live][cuda]") {
+ exercise_live_selection(SelectionCase::ProducerCadence);
 }
 TEST_CASE("Live reads one effective policy across preview persistence and invalidation", "[controller][live][settings]") {
  testsupport::ScopedTempDir root{"live-effective-policy"};
