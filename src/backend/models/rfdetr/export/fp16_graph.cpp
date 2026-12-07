@@ -57,16 +57,16 @@ std::uint16_t half_bits(float x) {
 }
 void cast_tensor(Tensor& t) {
  if (t.data_type()!=Tensor::FLOAT) return;
- if (!t.has_raw_data() && std::size_t(t.float_data_size()) == element_count(t)) {
+ const FloatingElements data(t);
+ if (!t.has_raw_data()) {
   t.mutable_int32_data()->Reserve(t.float_data_size());
   for (float x : t.float_data()) t.add_int32_data(half_bits(x));
   t.clear_float_data();
  } else {
-  const auto data=floating_bytes(t);
-  std::string converted(data.size()/2,'\0');
-  for (std::size_t i=0;i<data.size();i+=sizeof(float)) {
-   float x; std::memcpy(&x,data.data()+i,sizeof(x));
-   auto bits=half_bits(x); std::memcpy(converted.data()+i/2,&bits,sizeof(bits));
+  std::string converted(data.size() * sizeof(std::uint16_t), '\0');
+  for (std::size_t i = 0; i < data.size(); ++i) {
+   auto bits = half_bits(data[i]);
+   std::memcpy(converted.data() + i * sizeof(bits), &bits, sizeof(bits));
   }
   t.set_raw_data(std::move(converted));
  }

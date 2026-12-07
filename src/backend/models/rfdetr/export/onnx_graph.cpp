@@ -7,6 +7,7 @@
 #include <cstring>
 #include <limits>
 #include <stdexcept>
+#include <stdfloat>
 #include <utility>
 
 namespace mmltk::backend::models::rfdetr::precision {
@@ -133,26 +134,40 @@ std::vector<std::int64_t> integers(const Tensor& tensor) {
  if (!tensor.has_raw_data() && std::size_t(tensor.int64_data_size()) == count) return {tensor.int64_data().begin(), tensor.int64_data().end()};
  throw std::invalid_argument("invalid ONNX INT64 payload: " + tensor.name());
 }
-std::string floating_bytes(const Tensor& t) {
+FloatingElements::FloatingElements(const Tensor& tensor)
+    : tensor_(tensor), count_(element_count(tensor)), width_(tensor.data_type() == Tensor::FLOAT ? sizeof(float) : sizeof(std::float16_t)) {
  static_assert(std::endian::native == std::endian::little);
- if (t.data_type() != Tensor::FLOAT && t.data_type() != Tensor::FLOAT16) throw std::invalid_argument("expected FLOAT or FLOAT16 ONNX tensor: " + t.name());
- const auto count = element_count(t);
- const auto width = t.data_type() == Tensor::FLOAT ? sizeof(float) : sizeof(std::uint16_t);
- if (count > SIZE_MAX / width) throw std::invalid_argument("oversized ONNX tensor: " + t.name());
- if (t.has_raw_data() && t.raw_data().size() == count * width) return t.raw_data();
- if (!t.has_raw_data() && t.data_type() == Tensor::FLOAT && count == std::size_t(t.float_data_size())) {
-  if (!count) return {};
-  return std::string(reinterpret_cast<const char*>(t.float_data().data()), count * width);
+ if (tensor.data_type() != Tensor::FLOAT && tensor.data_type() != Tensor::FLOAT16)
+  throw std::invalid_argument("expected FLOAT or FLOAT16 ONNX tensor: " + tensor.name());
+ const auto stored = tensor.data_type() == Tensor::FLOAT ? tensor.float_data_size() : tensor.int32_data_size();
+ if (count_ > SIZE_MAX / width_ || (tensor.has_raw_data() ? tensor.raw_data().size() != count_ * width_ : count_ != static_cast<std::size_t>(stored)))
+  throw std::invalid_argument("invalid or unresolved external ONNX floating payload: " + tensor.name());
+}
+void FloatingElements::copy_element(std::size_t index, char* destination) const {
+ if (index >= count_) throw std::out_of_range("ONNX floating element index");
+ if (tensor_.has_raw_data()) std::memcpy(destination, tensor_.raw_data().data() + index * width_, width_);
+ else if (tensor_.data_type() == Tensor::FLOAT) std::memcpy(destination, tensor_.float_data().data() + index, width_);
+ else {
+  const auto bits = static_cast<std::uint16_t>(tensor_.int32_data(static_cast<int>(index)));
+  std::memcpy(destination, &bits, width_);
  }
- if (!t.has_raw_data() && t.data_type() == Tensor::FLOAT16 && count == std::size_t(t.int32_data_size())) {
-  std::string bytes(count * width, '\0');
-  for (std::size_t i = 0; i < count; ++i) {
-   auto bits = static_cast<std::uint16_t>(t.int32_data(static_cast<int>(i)));
-   std::memcpy(bytes.data() + i * width, &bits, width);
-  }
-  return bytes;
+}
+float FloatingElements::operator[](std::size_t index) const {
+ if (width_ == sizeof(float)) {
+  float value;
+  copy_element(index, reinterpret_cast<char*>(&value));
+  return value;
  }
- throw std::invalid_argument("invalid or unresolved external ONNX floating payload: " + t.name());
+ std::float16_t value;
+ copy_element(index, reinterpret_cast<char*>(&value));
+ return static_cast<float>(value);
+}
+std::string floating_bytes(const Tensor& tensor) {
+ const FloatingElements data(tensor);
+ if (tensor.has_raw_data()) return tensor.raw_data();
+ std::string packed(data.size() * data.width(), '\0');
+ for (std::size_t i = 0; i < data.size(); ++i) data.copy_element(i, packed.data() + i * data.width());
+ return packed;
 }
 void infer_shapes(Model& model) { mmltk_onnx::shape_inference::InferShapes(model, mmltk_onnx::OpSchemaRegistry::Instance()); }
 // RF-DETR TensorRT deployment algorithm. Copyright (c) 2025 Roboflow. Apache-2.0, see NOTICE.

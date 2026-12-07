@@ -92,6 +92,11 @@ function(mmltk_prefer_system_protobuf_headers target visibility)
     endif()
 endfunction()
 
+find_package(PkgConfig REQUIRED)
+pkg_check_modules(MMLTK_CALIBRATION_WEBP REQUIRED IMPORTED_TARGET GLOBAL libwebpdemux)
+pkg_check_modules(MMLTK_CALIBRATION_AVCODEC REQUIRED IMPORTED_TARGET GLOBAL libavcodec libavutil)
+find_package(ZLIB REQUIRED GLOBAL)
+
 add_library(mmltk_backend_models_rfdetr_export STATIC)
 add_library(
     mmltk::backend::models::rfdetr::export
@@ -100,8 +105,9 @@ add_library(
 mmltk_configure_component(
     mmltk_backend_models_rfdetr_export PUBLIC_DECLARATIONS)
 
-mmltk_register_private_headers(mmltk_backend_models_rfdetr_export deployment_input.h onnx_graph.h precision_graph.h precision_graph_io.h quantization_plan.h)
-mmltk_register_ordinary_sources(mmltk_backend_models_rfdetr_export deployment_input.cpp onnx_graph.cpp precision_graph.cpp precision_graph_io.cpp graph_weights.cpp fp16_graph.cpp quantization_plan.cpp)
+mmltk_register_private_headers(mmltk_backend_models_rfdetr_export calibration_reader.h calibration_image.h quantization_probe.h quantization_calibration.h deployment_input.h onnx_graph.h precision_graph.h precision_graph_io.h quantization_plan.h)
+mmltk_register_retained_module_importers(mmltk_backend_models_rfdetr_export calibration_reader.cpp quantization_probe.cpp)
+mmltk_register_ordinary_sources(mmltk_backend_models_rfdetr_export calibration_image.cpp quantization_calibration.cpp deployment_input.cpp onnx_graph.cpp precision_graph.cpp precision_graph_io.cpp graph_weights.cpp fp16_graph.cpp quantization_plan.cpp)
 mmltk_register_retained_module_providers(
     mmltk_backend_models_rfdetr_export export.cppm)
 mmltk_register_retained_module_providers(
@@ -123,6 +129,14 @@ target_link_libraries(mmltk_backend_models_rfdetr_export
         mmltk::backend::models::rfdetr::core
     PRIVATE
         mmltk::backend::ml::cuda
+        mmltk::backend::data
+        mmltk::backend::imaging::resample
+        mmltk::frameworks::gpu
+        mmltk::vendor::onnxruntime
+        CUDA::cudart
+        PkgConfig::MMLTK_CALIBRATION_WEBP
+        ZLIB::ZLIB
+        PkgConfig::MMLTK_CALIBRATION_AVCODEC
         mmltk::common::io
         mmltk::common::logging
         mmltk::common::types

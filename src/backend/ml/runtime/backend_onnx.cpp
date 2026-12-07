@@ -83,20 +83,7 @@ private:
  void RetainPinnedAllocator() { pinned_allocator_.emplace(*session_, pinned_memory_); }
  void Admit() {
   if (options_.model_path.empty()) { throw std::invalid_argument("ONNX runtime model path is empty"); }
-  session_options_.SetGraphOptimizationLevel(GraphOptimizationLevel::ORT_ENABLE_ALL);
-  session_options_.SetIntraOpNumThreads(1);
-  session_options_.SetInterOpNumThreads(1);
-  const auto& api = Ort::GetApi();
-  OrtCUDAProviderOptionsV2* provider = nullptr;
-  Ort::ThrowOnError(api.CreateCUDAProviderOptions(&provider));
-  const std::unique_ptr<OrtCUDAProviderOptionsV2, decltype(api.ReleaseCUDAProviderOptions)> cuda_options(provider, api.ReleaseCUDAProviderOptions);
-  const auto device = std::to_string(options_.device);
-  const std::array<const char*, 3> keys{"device_id", "do_copy_in_default_stream", "use_tf32"};
-  const std::array<const char*, 3> values{device.c_str(), "1", options_.allow_tf32 ? "1" : "0"};
-  Ort::ThrowOnError(api.UpdateCUDAProviderOptions(cuda_options.get(), keys.data(), values.data(), keys.size()));
-  Ort::ThrowOnError(api.UpdateCUDAProviderOptionsWithValue(cuda_options.get(), "user_compute_stream", reinterpret_cast<void*>(cuda_lane().native_stream())));
-  session_options_.AppendExecutionProvider_CUDA_V2(*cuda_options);
-  run_options_.AddConfigEntry("disable_synchronize_execution_providers", "1");
+  configure_onnx_cuda(session_options_, run_options_, options_.device, reinterpret_cast<void*>(cuda_lane().native_stream()), options_.allow_tf32);
   session_.emplace(environment_.get(), options_.model_path.c_str(), session_options_);
   RetainPinnedAllocator();
   binding_.emplace(*session_);

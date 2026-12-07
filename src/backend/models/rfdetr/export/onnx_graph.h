@@ -84,6 +84,18 @@ std::string unique_name(std::string base, Names& taken);
 Tensor& append_integers(Graph& graph, std::string name, std::span<const std::int64_t> data);
 std::vector<std::int64_t> integers(const Tensor& data);
 std::size_t element_count(const Tensor& tensor);
+// Borrows validated protobuf storage, including typed half-in-int32 payloads.
+class FloatingElements final {
+public:
+ explicit FloatingElements(const Tensor& tensor);
+ [[nodiscard]] std::size_t size() const { return count_; }
+ [[nodiscard]] std::size_t width() const { return width_; }
+ [[nodiscard]] float operator[](std::size_t index) const;
+ void copy_element(std::size_t index, char* destination) const;
+private:
+ const Tensor& tensor_;
+ std::size_t count_, width_;
+};
 std::string floating_bytes(const Tensor& tensor);
 void infer_shapes(Model& model);
 }  // namespace mmltk::backend::models::rfdetr::precision

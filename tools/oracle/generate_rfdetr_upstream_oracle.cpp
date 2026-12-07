@@ -1466,6 +1466,182 @@ Json deployment_environment(const fs::path& deployment, const fs::path& plus) {
  return {{"donor",donor},{"imports",imports},{"requirements",file_record(OracleRoot / "deployment-requirements.txt")},
          {"calibration_provider","CPUExecutionProvider"},{"calibration_execution_order","PRIORITY_BASED"}};
 }
+void append_image_word(std::string& bytes,std::uint32_t value,unsigned width,bool little) {
+ for(unsigned i=0;i<width;++i) bytes.push_back(static_cast<char>(value>>(8*(little?i:width-1-i))));
+}
+struct CalibrationBitmapExample {
+ std::string name;
+ unsigned header,width;
+ int height;
+ unsigned depth,compression;
+ std::vector<std::uint32_t> masks,palette;
+ std::vector<std::uint8_t> pixels;
+ bool dib=false;
+ std::string refusal{};
+};
+std::vector<CalibrationBitmapExample> calibration_bitmaps() {
+ std::vector<std::uint32_t> palette;
+ for(unsigned i=0;i<16;++i) palette.push_back(((i*17)<<16)|((255-i*12)<<8)|(i*8));
+ // Stored scanlines and packet bytes are source inputs. All expected pixel
+ // values and normalized tensors come from the pinned calibration_batches.
+ std::vector<CalibrationBitmapExample> examples{
+  {"bmp-555",52,3,2,16,0,{},{},{0x84,0x10,0x84,0x10,0x3f,0x7c,0,0, 0,0,0x55,0x33,0x72,0x17,0,0}},
+  {"bmp-565",40,3,-2,16,3,{0xf800,0x7e0,0x1f},{},{0x04,0x22,0x04,0x22,0x04,0x22,0,0, 0xd4,0x81,0x87,0x95,0xc5,0x57,0,0}},
+  {"bmp-core-1",12,8,2,1,0,{},{0,0xffffff},{0xb4,0,0,0,0x3a,0,0,0}},
+  {"bmp-core-4",12,5,2,4,0,{},palette,{0x12,0x34,0x50,0,0x67,0x89,0xa0,0},true},
+  {"bmp-64",64,2,-2,24,0,{},{},{11,44,77,121,153,194,0,0, 23,58,83,164,187,227,0,0}},
+  {"bmp-bitfields24",52,2,2,24,3,{0xff0000,0xff00,0xff},{},{7,41,89,133,177,221,0,0, 29,58,87,116,145,174,0,0}},
+  {"bmp-rle4-absolute",40,5,2,4,2,{},palette,{0,5,0x12,0x34,0x50,0,0,0,5,0x67,0,1}},
+  {"bmp-rle8-delta",40,5,-3,8,1,{},palette,{0,3,1,2,3,0,0,2,2,1,1,1,9,8,0,0,5,7,0,1}}
+ };
+ std::vector<std::uint32_t> linear;
+ for(unsigned i=0;i<16;++i) linear.push_back(i*0x010101);
+ examples.push_back({"bmp-linear4",40,9,2,4,0,{},linear,{0x12,0x34,0x56,0x78,0x90,0,0,0,0xfe,0xdc,0xba,0x98,0x70,0,0,0,0x4b}});
+ examples.push_back({"bmp-invalid-layout",40,2,1,16,3,{0xf000,0xf00,0xf0},{},{4,16,7,32},false,"OSError"});
+ examples.push_back({"bmp-short-delta",40,5,2,8,1,{},palette,{0,2,1,1,1},false,"ValueError"});
+ for(unsigned depth:{4U,8U}) {
+  CalibrationBitmapExample example{depth==4?"rle4":"rle8",40,9,3,depth,depth==4?2U:1U,{},palette,{}};
+  for(unsigned row=0;row<3;++row) {
+   for(unsigned group=0;group<3;++group) {
+    const auto index=1+3*row+group;
+    example.pixels.push_back(3);
+    example.pixels.push_back(static_cast<std::uint8_t>(depth==4?(index<<4)|(index+1):index));
+   }
+   example.pixels.insert(example.pixels.end(),{0,0});
+  }
+  example.pixels.insert(example.pixels.end(),{0,1});
+  examples.push_back(std::move(example));
+ }
+ const std::vector<std::uint8_t> four_bytes{11,44,77,100, 121,153,194,225, 23,58,83,111, 164,187,227,246};
+ for(const auto& [name,masks]:std::vector<std::pair<std::string,std::vector<std::uint32_t>>>{
+      {"bgrx",{0xff0000,0xff00,0xff,0}},{"xbgr",{0xff000000,0xff0000,0xff00,0}},
+      {"bgxr",{0xff000000,0xff00,0xff,0}},{"abgr",{0xff000000,0xff0000,0xff00,0xff}},
+      {"rgba",{0xff,0xff00,0xff0000,0xff000000}},{"bgra",{0xff0000,0xff00,0xff,0xff000000}},
+      {"bgar",{0xff000000,0xff00,0xff,0xff0000}},{"zero",{0,0,0,0}}})
+  examples.push_back({"bmp-32-"+name,name=="zero"?124U:name=="bgar"?108U:56U,2,2,32,3,masks,{},four_bytes});
+ return examples;
+}
+void write_bitmap_example(const fs::path& path,const CalibrationBitmapExample& example) {
+ std::string dib;
+ const auto field=[&](std::uint32_t value,unsigned bytes=4){append_image_word(dib,value,bytes,true);};
+ field(example.header);
+ const bool core=example.header==12;
+ field(example.width,core?2:4);field(static_cast<std::uint32_t>(example.height),core?2:4);
+ field(1,2);field(example.depth,2);
+ if(!core) {
+  field(example.compression);field(example.pixels.size());field(0);field(0);field(example.palette.size());field(0);
+  for(auto mask:example.masks) field(mask);
+ }
+ dib.resize(std::max<std::size_t>(dib.size(),example.header),0);
+ for(auto color:example.palette) field(color,core?3:4);
+ std::string file;
+ if(!example.dib) {
+  const auto offset=14+dib.size();
+  file="BM";
+  for(auto value:std::array<std::uint32_t,3>{static_cast<std::uint32_t>(offset+example.pixels.size()),0,static_cast<std::uint32_t>(offset)})
+   append_image_word(file,value,4,true);
+ }
+ file+=dib;
+ file.append(reinterpret_cast<const char*>(example.pixels.data()),example.pixels.size());
+ module("pathlib").attr("Path")(path.string()).attr("write_bytes")(py::bytes(file));
+}
+std::string oracle_png_chunk(const std::string& type,const std::string& data) {
+ std::string bytes;
+ append_image_word(bytes,data.size(),4,false);
+ bytes+=type+data;
+ append_image_word(bytes,module("zlib").attr("crc32")(py::bytes(type+data)).cast<std::uint32_t>(),4,false);
+ return bytes;
+}
+void write_conflicting_png(const py::object& image,const fs::path& path,std::string_view kind) {
+ const auto buffer=module("io").attr("BytesIO")();
+ image.attr("save")(buffer,"format"_a="PNG");
+ auto bytes=buffer.attr("getvalue")().cast<std::string>();
+ const auto exif=[](unsigned orientation) {
+  auto tags=module("PIL.Image").attr("Exif")();
+  tags[py::int_(274)]=orientation;
+  return tags.attr("tobytes")().cast<std::string>().substr(6);
+ };
+ const auto text=[](std::string key,std::string value) {return oracle_png_chunk("tEXt",key+'\0'+value);};
+ std::string opening=text("XML:com.adobe.xmp","<rdf tiff:Orientation=\"6\"/>");
+ if(kind=="raw-after-xmp") {
+  auto raw=py::bytes(exif(8)).attr("hex")().cast<std::string>();
+  opening+=text("Raw profile type exif","\nexif\n"+std::to_string(raw.size()/2)+"\n"+raw);
+ } else if(kind=="binary-before-xmp") opening=oracle_png_chunk("eXIf",exif(2))+opening;
+ else if(kind=="xmp-element") opening=text("XML:com.adobe.xmp","<tiff:Orientation>7<x/>");
+ else if(kind=="trailing-exif") opening.clear();
+ // The encoder emitted an IHDR first and a zero-length IEND last.
+ bytes.insert(bytes.size()-12,oracle_png_chunk("eXIf",exif(3)));
+ bytes.insert(8+12+13,opening);
+ module("pathlib").attr("Path")(path.string()).attr("write_bytes")(py::bytes(bytes));
+}
+Json deployment_preprocessing_examples(const fs::path& root) {
+ const auto directory=root/"preprocessing";
+ fs::create_directories(directory);
+ const auto np=module("numpy"), pil=module("PIL.Image"), runtime=module("rfdetr.export._runtime.calibration");
+ const auto rows=runtime.attr("calibration_batches");
+ Json cases=Json::array();
+ // Each case has its own source directory. A rerun never adds files to a COCO split.
+ const auto capture=[&](std::string name,const fs::path& source,std::vector<fs::path> files,bool images,int channels=3) {
+  const auto normalized=np.attr("concatenate")(py::list(rows(source.string(),"height"_a=5,"width"_a=7,"channels"_a=channels,"max_images"_a=1)),"axis"_a=0);
+  const auto path=directory/(name+"-normalized.npy");
+  np.attr("save")(path.string(),normalized,"allow_pickle"_a=false);
+  Json sources=Json::array();
+  for(const auto& file:files) sources.push_back(file_record(file));
+  Json row_hashes=Json::array();
+  for(auto row:normalized) row_hashes.push_back(string(module("hashlib").attr("sha256")(object(row).attr("tobytes")()).attr("hexdigest")()));
+  cases.push_back({{"name",name},{"rows",row_hashes},{"channels",channels},{"directory",images},{"source",source.filename().string()},{"files",sources},{"expected",file_record(path)},
+                   {"shape",sequence_json(normalized.attr("shape"))},{"dtype",string(normalized.attr("dtype").attr("str"))},
+                   {"normalized_sha256",string(module("hashlib").attr("sha256")(normalized.attr("tobytes")()).attr("hexdigest")())}});
+ };
+ for(const auto& example:calibration_bitmaps()) {
+  const auto folder=directory/example.name;
+  fs::create_directories(folder);
+  const auto path=folder/"palette.bmp";
+  write_bitmap_example(path,example);
+  if(example.refusal.empty()) {
+   capture(example.name,folder,{path},true,example.name=="rle4"?1:3);
+  } else {
+   try {
+    (void)py::list(rows(folder.string(),"height"_a=5,"width"_a=7,"channels"_a=3,"max_images"_a=1));
+    throw std::runtime_error("upstream accepted malformed BMP: "+example.name);
+   } catch(const py::error_already_set& error) {
+    const auto reason=string(error.type().attr("__name__"));
+    if(reason!=example.refusal) throw;
+    cases.push_back({{"name",example.name},{"directory",true},{"source",folder.filename().string()},{"files",Json::array({file_record(path)})},{"refusal",reason}});
+   }
+  }
+ }
+ const auto samples=np.attr("arange")(3*9*3,"dtype"_a="uint8").attr("reshape")(3,9,3);
+ const auto image=pil.attr("fromarray")(samples);
+ for(const std::string kind:{"rotated-jpeg","webp","gray16","cmyk","xmp-before-trailing","raw-after-xmp","binary-before-xmp","xmp-element","trailing-exif"}) {
+  const auto folder=directory/kind;
+  fs::create_directories(folder);
+  fs::path path;
+  if(kind=="rotated-jpeg") {
+   const auto tags=pil.attr("Exif")();tags[py::int_(274)]=6;
+   path=folder/"asymmetric.JPG";image.attr("save")(path.string(),"quality"_a=92,"exif"_a=tags);
+  } else if(kind=="webp") {
+   path=folder/"asymmetric.WeBp";image.attr("save")(path.string(),"format"_a="WEBP","quality"_a=83);
+  } else if(kind=="cmyk") {
+   path=folder/"cmyk.jpg";image.attr("convert")("CMYK").attr("save")(path.string(),"quality"_a=92);
+  } else if(kind!="gray16") {
+   path=folder/"orientation.png";write_conflicting_png(image,path,kind);
+  } else {
+   path=folder/"gray.png";
+   const auto gray=np.attr("multiply")(np.attr("arange")(27,"dtype"_a="uint16"),2411).attr("reshape")(3,9);
+   pil.attr("fromarray")(gray).attr("save")(path.string());
+  }
+  capture(kind,folder,{path},true);
+ }
+ const auto values=np.attr("arange")(3*3*5*7,"dtype"_a="float64").attr("reshape")(3,3,5,7);
+ for(const auto& [name,dtype,order]:std::array{std::tuple{"big-endian-c",">f8","C"},std::tuple{"fortran-half","<f2","F"},std::tuple{"fortran-big-endian",">f4","F"}}) {
+  const auto array=np.attr("array")(np.attr("divide")(values,73),"dtype"_a=dtype,"order"_a=order);
+  const auto path=directory/(std::string(name)+".npy");
+  np.attr("save")(path.string(),array,"allow_pickle"_a=false);
+  capture(name,path,{path},false);
+ }
+ return cases;
+}
 Json deployment_rounding_and_refusals(const fs::path& root) {
  const auto quant = module("rfdetr.export._tensorrt.quantize"), np = module("numpy"), onnx = module("onnx");
  const auto ops = onnx.attr("helper"), tensor = onnx.attr("TensorProto");
@@ -1676,6 +1852,30 @@ Json deployment_case(const Json& row, const Arguments& args, const fs::path& roo
  if (!result.contains("plan")) throw std::runtime_error("upstream mixed build did not run the INT8 planner");
  result["statistics"]=observations.write();
  result["outputs"]=outputs.write();
+ result["engine_output_runner"]="rfdetr.export._tensorrt.inference._run_tensorrt_session";
+ // Run the captured upstream mixed ModelProto through its own pinned ORT
+ // reference session. Keep these CPU tensors separate from the engine shards.
+ const auto mixed_path=directory/"mixed.onnx";
+ const auto stack=module("contextlib").attr("ExitStack")();
+ PythonContext close_stack(stack);
+ const auto reference=stack.attr("enter_context")(quant.attr("_probe_session")(mixed_path.string(),module("onnx").attr("load")(mixed_path.string())));
+ const auto settings=reference.attr("get_session_options")();
+ result["mixed_onnx_runner"]={{"function","rfdetr.export._tensorrt.quantize._probe_session"},
+  {"providers",sequence_json(reference.attr("get_providers")())},{"execution_order",string(settings.attr("execution_order").attr("name"))},
+  {"graph_optimization",string(settings.attr("graph_optimization_level").attr("name"))},{"intra_threads",integer(settings.attr("intra_op_num_threads"))},
+  {"inter_threads",integer(settings.attr("inter_op_num_threads"))},{"graph_sha256",file_record(mixed_path).at("sha256")},
+  {"input_sha256",result.at("inputs").at("held-out").at("sha256")}};
+ Archive onnx_outputs(directory,"mixed-onnx-outputs");
+ for(std::size_t i=0;i<samples.at("held-out").size();++i) {
+  py::dict feed;
+  feed[index(graph.attr("input_names"),0)]=np.attr("expand_dims")(index(held,i),0);
+  const auto raw=reference.attr("run")(graph.attr("output_names"),feed);
+  if(py::len(raw)!=names.size()) throw std::runtime_error("upstream ORT output inventory differs for "+preset);
+  const auto sample=samples.at("held-out").at(i).at("image_id").dump();
+  for(std::size_t role=0;role<names.size();++role)
+   onnx_outputs.add("mixed/"+sample+"/"+role_names[role].get<std::string>(),torch.attr("from_numpy")(index(raw,role)));
+ }
+ result["mixed_onnx_outputs"]=onnx_outputs.write();
  return result;
 }
 void generate_quantization(const Arguments& args) {
@@ -1685,7 +1885,7 @@ void generate_quantization(const Arguments& args) {
  fs::create_directories(root);
  Json manifest{{"mode","quantization"},{"format","mmltk.rfdetr.quantization.v1"},{"fingerprint",args.fingerprint},{"sources",source_pins()},
   {"source_hashes",source_hashes},{"environment",deployment_environment(source,plus)},{"precision_capability",precision_capability()},
-  {"producer_sha256",digest(support::executable_path())},{"source_manifest_sha256",digest(OracleRoot / "sources.json")},{"samples",deployment_samples(args.weights,root)},{"crafted",deployment_rounding_and_refusals(root)}};
+  {"producer_sha256",digest(support::executable_path())},{"source_manifest_sha256",digest(OracleRoot / "sources.json")},{"samples",deployment_samples(args.weights,root)},{"preprocessing",deployment_preprocessing_examples(root)},{"crafted",deployment_rounding_and_refusals(root)}};
  const auto catalog = Json::parse(rfdetr_native_catalog_json());
  const std::set<std::string> selected{"rf-detr-nano","rf-detr-atto","rf-detr-seg-nano","rf-detr-seg-small","rf-detr-seg-medium","rf-detr-seg-large","rf-detr-keypoint-preview"};
  PythonContext guard(module("torch").attr("no_grad")());

@@ -53,12 +53,12 @@ Tensor transposed(const WeightView& view) {
  t.set_data_type(view.tensor->data_type());
  t.add_dims(view.columns);
  t.add_dims(view.rows);
- const auto data = floating_bytes(*view.tensor);
- const auto width = t.data_type() == Tensor::FLOAT ? sizeof(float) : sizeof(std::uint16_t);
+ const FloatingElements data(*view.tensor);
+ const auto width = data.width();
  const auto rows = static_cast<std::size_t>(view.rows), columns = static_cast<std::size_t>(view.columns);
  std::string bytes(rows * columns * width, '\0');
  for (std::size_t r=0;r<rows;++r) for (std::size_t c=0;c<columns;++c)
-  std::memcpy(bytes.data() + (c*rows+r)*width, data.data()+((static_cast<std::size_t>(view.first)+r)*columns+c)*width, width);
+  data.copy_element((static_cast<std::size_t>(view.first)+r)*columns+c, bytes.data() + (c*rows+r)*width);
  t.set_raw_data(std::move(bytes));
  return t;
 }

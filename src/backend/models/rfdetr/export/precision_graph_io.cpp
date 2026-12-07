@@ -7,8 +7,10 @@
 #include "src/common/io/file_memory.h"
 #include <onnx/checker.h>
 #include <cerrno>
+#include <algorithm>
 #include <charconv>
 #include <fcntl.h>
+#include <unistd.h>
 #include <functional>
 #include <stdexcept>
 #include <string>
@@ -82,7 +84,8 @@ TensorInfo tensor_info(const Value& value_info) {
  for (const auto& dimension : tensor_type.shape().dim()) { info.shape.push_back(dimension.has_dim_value() ? dimension.dim_value() : -1); }
  return info;
 }
-ModelInfo inspect(const Model& model, const std::filesystem::path& model_path, std::span<const RfdetrNamedOutputRole> roles, std::optional<RfdetrOutputContract> contract) {
+namespace {
+ModelInfo persisted_info(const Model& model,const std::filesystem::path& model_path) {
  const auto& graph = model.graph();
  if (graph.input_size() == 0) { throw std::runtime_error("ONNX model has no graph inputs: " + model_path.string()); }
  ModelInfo info;
@@ -101,6 +104,9 @@ ModelInfo inspect(const Model& model, const std::filesystem::path& model_path, s
   if (info.class_layout) throw std::invalid_argument("duplicate ONNX class layout metadata");
   info.class_layout = decode_class_layout(metadata.value());
  }
+ return info;
+}
+ModelInfo resolve_info(ModelInfo info,std::span<const RfdetrNamedOutputRole> roles,std::optional<RfdetrOutputContract> contract) {
  if (contract) {
   if (info.output_contract && info.output_contract != contract) throw std::invalid_argument("ONNX task/schema metadata disagrees with descriptor");
   info.output_contract = std::move(contract);
@@ -109,6 +115,10 @@ ModelInfo inspect(const Model& model, const std::filesystem::path& model_path, s
  static_cast<void>(validate_rfdetr_output_layout(info));
  if (info.class_layout && info.class_layout->slots.size() != static_cast<std::size_t>(info.num_classes)) throw std::invalid_argument("ONNX class layout disagrees with logits width");
  return info;
+}
+} // namespace
+ModelInfo inspect(const Model& model, const std::filesystem::path& model_path, std::span<const RfdetrNamedOutputRole> roles, std::optional<RfdetrOutputContract> contract) {
+ return resolve_info(persisted_info(model,model_path),roles,std::move(contract));
 }
 namespace {
 std::size_t raw_tensor_size(const Tensor& tensor) {
@@ -223,6 +233,37 @@ void AdmittedGraph::require_sources_unchanged() const {
   if (common::io::FileSnapshot::ReadIfRegular(path) != snapshot) throw std::runtime_error("ONNX source changed since admission: " + path.string());
  }
 }
+void verify_prepared_graph(const AdmittedGraph& source,const Model& model) {
+ const auto& expected=source.model_info();
+ const auto embedded=persisted_info(source.source(),expected.model_path);
+ auto reopened=persisted_info(model,expected.model_path);
+ if(reopened.output_contract!=embedded.output_contract || reopened.class_layout!=embedded.class_layout ||
+    !std::ranges::equal(reopened.outputs,embedded.outputs,std::ranges::equal_to{},&TensorInfo::role,&TensorInfo::role))
+  throw std::runtime_error("prepared graph changed embedded RF-DETR roles or schema");
+ const auto actual=resolve_info(std::move(reopened),source.descriptor_roles_,source.descriptor_contract_);
+ if(actual.input.name!=expected.input.name || actual.input.shape!=expected.input.shape || actual.input.dtype!=expected.input.dtype ||
+    actual.class_layout!=expected.class_layout || actual.output_contract!=expected.output_contract || actual.outputs.size()!=expected.outputs.size())
+  throw std::runtime_error("mixed graph changed RF-DETR outputs or class meaning");
+ for(std::size_t i=0;i<actual.outputs.size();++i) {
+  const auto& a=actual.outputs[i]; const auto& e=expected.outputs[i];
+  if(a.name!=e.name || a.role!=e.role || a.dtype!=e.dtype || (a.shape.size()!=e.shape.size() || !std::ranges::equal(e.shape,a.shape,[](auto before,auto after){return before<0 || before==after;}))) throw std::runtime_error("mixed graph changed output binding: "+e.name);
+ }
+}
+void stage_prepared_graph(const AdmittedGraph& source,const Model& model,const std::filesystem::path& fresh_path) {
+ source.require_sources_unchanged();
+ // The caller owns private staging and its cleanup. Exclusive creation protects
+ // existing files, including aliases of a calibration or model input.
+ {
+  common::io::FileHandle file(::open(fresh_path.c_str(),O_CREAT|O_EXCL|O_WRONLY|O_CLOEXEC,0600));
+  if(file.get()<0) throw std::system_error(errno,std::generic_category(),"creating staged ONNX graph "+fresh_path.string());
+  if(!model.SerializeToFileDescriptor(file.get())) throw std::runtime_error("writing staged ONNX graph "+fresh_path.string());
+  if(::fsync(file.get())!=0) throw std::system_error(errno,std::generic_category(),"syncing staged ONNX graph "+fresh_path.string());
+ }
+ auto reopened=read_model(fresh_path);
+ mmltk_onnx::checker::check_model(reopened);
+ verify_prepared_graph(source,reopened);
+ source.require_sources_unchanged();
+}
 AdmittedGraph open_graph(const std::filesystem::path& path, const DeploymentBuild& request, std::span<const RfdetrNamedOutputRole> roles,
                          std::optional<RfdetrOutputContract> contract, const std::filesystem::path& selected_training_split) {
  const auto source = std::filesystem::absolute(path);
@@ -231,8 +272,10 @@ AdmittedGraph open_graph(const std::filesystem::path& path, const DeploymentBuil
  AdmittedGraph admitted;
  admitted.source_ = parse_model(file.get(), source);
  admitted.source_files_.emplace(source, snapshot);
- auto info = inspect(admitted.source(), path, roles, std::move(contract));
- admitted.input_ = admit_deployment_input(info, request, selected_training_split);
+ admitted.descriptor_roles_.assign(roles.begin(),roles.end());
+ admitted.descriptor_contract_=std::move(contract);
+ admitted.model_info_ = inspect(admitted.source(), path, admitted.descriptor_roles_, admitted.descriptor_contract_);
+ admitted.input_ = admit_deployment_input(admitted.model_info_, request, selected_training_split);
  if (request.precision != DeploymentPrecision::Float32) check_graph_input(admitted.source(), admitted.input(), request.precision == DeploymentPrecision::MixedInt8Float16);
  materialize_sidecars(admitted.source_, source.parent_path(), admitted.source_files_);
  verify_descriptor(snapshot, file.get(), source);

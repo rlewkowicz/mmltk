@@ -1,0 +1,41 @@
+#pragma once
+#include "deployment_input.h"
+#include "src/common/io/file_digest.h"
+#include <map>
+#include <memory>
+#include <span>
+#include <stop_token>
+#include <stdexcept>
+#include <vector>
+
+namespace mmltk::backend::data { class CompiledDataset; }
+namespace mmltk::backend::models::rfdetr::precision {
+class CalibrationCancelled final : public std::runtime_error {
+public:
+ CalibrationCancelled() : std::runtime_error("calibration cancelled") {}
+};
+inline void check_calibration_stop(std::stop_token stop) {
+ if (stop.stop_requested()) throw CalibrationCancelled{};
+}
+class CalibrationReader final {
+public:
+ explicit CalibrationReader(const AdmittedDeploymentInput& input);
+ ~CalibrationReader();
+ CalibrationReader(const CalibrationReader&) = delete;
+ CalibrationReader& operator=(const CalibrationReader&) = delete;
+ [[nodiscard]] std::size_t size() const noexcept;
+ [[nodiscard]] std::size_t batch_elements() const noexcept;
+ [[nodiscard]] const AdmittedDeploymentInput& input() const noexcept;
+ [[nodiscard]] const std::map<std::filesystem::path, common::io::FileSnapshot>& source_files() const noexcept;
+ [[nodiscard]] const data::CompiledDataset* compiled_source() const noexcept;
+ [[nodiscard]] std::span<const std::uint32_t> compiled_slots() const noexcept;
+ // Directory and array rows are normalized FP32. Compiled rows are the stored
+ // unit RGB planes, normalized by the native GPU preprocessor on the probe stream.
+ // Returns real row count and fills the fixed batch, repeating its final row.
+ std::size_t read_batch(std::size_t first, std::span<float> output, std::stop_token stop = {});
+ void require_sources_unchanged() const;
+private:
+ struct State;
+ std::unique_ptr<State> state_;
+};
+}  // namespace mmltk::backend::models::rfdetr::precision

@@ -67,7 +67,7 @@ RUN apt-get update \
         libgbm-dev \
         libgtk-3-dev \
         libssl-dev \
-        libturbojpeg0-dev \
+        libturbojpeg0-dev libwebp-dev \
         libnuma-dev \
         numactl \
         libomp-dev \

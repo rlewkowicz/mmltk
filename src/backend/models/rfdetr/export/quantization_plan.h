@@ -20,4 +20,6 @@ private:
  std::vector<ActivationSlot> slots_;
 };
 Int8Plan plan_int8(const mmltk_onnx::ModelProto& calibration);
+struct MlpBias { std::string add; int slot; std::string projection; };
+std::vector<MlpBias> mlp_biases(const mmltk_onnx::ModelProto& model, const Int8Plan& plan);
 }  // namespace mmltk::backend::models::rfdetr::precision

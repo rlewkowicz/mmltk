@@ -65,9 +65,7 @@ bool constant_is(const Index& index,const std::string& name,double expected,int 
  const auto* t=index.constant(name);
  if(!t || t->data_type()!=type || element_count(*t)!=1 || (scalar && t->dims_size()!=0)) return false;
  if(type==Tensor::INT64) return static_cast<double>(integers(*t)[0])==expected;
- const auto bytes=floating_bytes(*t);
- float x;
- std::memcpy(&x,bytes.data(),sizeof(x));
+ const auto x = FloatingElements(*t)[0];
  return x==expected && std::signbit(x)==std::signbit(expected);
 }
 bool same_sdpa(const Node& node,const Origin& expected) {
@@ -198,19 +196,39 @@ Names gelu_successors(const Node& n,const Index& index) {
 bool subset(const Names& subset,const Names& full) {return std::ranges::all_of(subset,[&](const auto& key){return full.contains(key);});}
 void verify_finite(const Tensor& t,const std::string& node) {
  if(t.data_type()!=Tensor::FLOAT) throw std::invalid_argument("planned weight must be FP32: "+node);
- if(!t.has_raw_data()) {
-  if(element_count(t)!=std::size_t(t.float_data_size())) throw std::invalid_argument("incomplete FP32 weight: "+node);
-  if(std::ranges::all_of(t.float_data(),[](float x){return std::isfinite(x);})) return;
- } else {
-  const auto& bytes=t.raw_data();
-  if(bytes.size()%sizeof(float) || bytes.size()/sizeof(float)!=element_count(t)) throw std::invalid_argument("incomplete FP32 weight: "+node);
-  for(std::size_t i=0;i<bytes.size();i+=sizeof(float)) {
-   float x; std::memcpy(&x,bytes.data()+i,sizeof(x)); if(!std::isfinite(x)) throw std::invalid_argument("nonfinite planned weight: "+node);
-  }
-  return;
- }
- throw std::invalid_argument("nonfinite planned weight: "+node);
+ const FloatingElements data(t);
+ for (std::size_t i = 0; i < data.size(); ++i)
+  if (!std::isfinite(data[i])) throw std::invalid_argument("nonfinite planned weight: "+node);
 }
+}
+std::vector<MlpBias> mlp_biases(const Model& model, const Int8Plan& plan) {
+ const Index index(model.graph());
+ const bool native = native_trace(model);
+ Names planned, layers;
+ for (const auto& weight : plan.weighted()) planned.insert(weight.node);
+ for (const auto& weight : plan.weighted()) {
+  const auto& node = index.require_operation(weight.node);
+  if (node.op_type() != "MatMul" || !encoder_region(native ? weight_module(node) : std::string_view(node.name()), native)) continue;
+  auto second = gelu_successors(node, index);
+  if (!second.empty() && subset(second, planned)) {
+   layers.insert(node.name());
+   layers.merge(second);
+  }
+ }
+ std::vector<MlpBias> biases;
+ for (const auto& weight : plan.weighted()) {
+  if (!layers.contains(weight.node)) continue;
+  const auto& node = index.require_operation(weight.node);
+  auto readers = index.readers(node.output(0));
+  if (node.op_type() != "MatMul" || readers.size() != 1) continue;
+  const auto [add, product] = readers.front();
+  if (add->op_type() != "Add" || add->input_size() != 2 || !index.unique_position(add->name())) continue;
+  int slot = 1 - product;
+  const auto* bias = index.constant(add->input(slot));
+  if (bias && bias->dims_size() == 1 && bias->dims(0) == index.constant(node.input(1))->dims(1))
+   biases.push_back({add->name(), slot, weight.node});
+ }
+ return biases;
 }
 Int8Plan plan_int8(const Model& calibration) {
  // The prepared calibration graph carries shape inference for its final topology.
