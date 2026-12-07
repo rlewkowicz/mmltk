@@ -40,7 +40,7 @@ container-visible. Runtime containers are repository-labeled and stream app outp
 | `./mmltk --diagnose-benchmark-image --image-id ID [OPTIONS]` | Compare retained image headers with normalized annotation geometry |
 | `./mmltk --diagnose-io FILE` | Report eligible CPU/core/SMT/frequency-policy facts and a compiled file's storage/GPU capabilities |
 | `./mmltk --diagnose-gpu-environment runtime\|wayland-validation\|development` | Inspect an existing image's GPU, driver, library, and ICD environment |
-| `./mmltk --diagnose-gpu-program [--torch] SOURCE.cpp ARGS...` | Compile and run a standalone CUDA-driver/Vulkan diagnostic, optionally linked to pinned PyTorch, using existing images |
+| `./mmltk --diagnose-gpu-program [--torch] [--onnx] [--input PATH]... SOURCE.cpp ARGS...` | Compile and run a native diagnostic using pinned libraries and explicit read-only inputs; includes [model inspection](gpu-execution.md#model-artifact-inspection) |
 | `./mmltk --diagnose-rfdetr-upstream [--upstream PATH] [--plus-upstream PATH] [--output PATH] [--sdpa default\|math]` | Explicit pinned references plus core/training/inference/export comparisons; selected `--case ID` prepares one case without comparisons |
 | `./mmltk --diagnose-rfdetr-upstream --encoder-pretraining-only [--output PATH]` | Prepare three original encoder assets, bounded references for all 16 presets and independent controls; native comparisons run separately |
 | `./mmltk --diagnose-nvidia-payload donor\|development HEADER...` | Inspect public NVIDIA headers and payload selection |

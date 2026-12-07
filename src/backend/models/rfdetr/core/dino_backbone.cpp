@@ -170,6 +170,7 @@ public:
        key(register_module("key", torch::nn::Linear(dimension_, dimension_))),
        value(register_module("value", torch::nn::Linear(dimension_, dimension_))) {}
  torch::Tensor forward(const torch::Tensor& hidden_states) {
+  detail::ExportModuleScope origin(*this);
   const int64_t batch = hidden_states.size(0);
   const int64_t seq_len = hidden_states.size(1);
   const int64_t head_dim = dimension_ / heads_;
@@ -224,7 +225,10 @@ public:
      : dimension_(config.dimension),
        fc1(register_module("fc1", torch::nn::Linear(dimension_, config.feedforward_dimension))),
        fc2(register_module("fc2", torch::nn::Linear(config.feedforward_dimension, dimension_))) {}
- torch::Tensor forward(const torch::Tensor& hidden_state) { return detail::linear_forward(*fc2, torch::gelu(detail::linear_forward(*fc1, hidden_state))); }
+ torch::Tensor forward(const torch::Tensor& hidden_state) {
+  detail::ExportModuleScope origin(*this);
+  return detail::linear_forward(*fc2, torch::gelu(detail::linear_forward(*fc1, hidden_state)));
+ }
 
 private:
  torch::nn::Linear fc1{nullptr};
@@ -245,6 +249,7 @@ public:
        mlp(register_module("mlp", Dinov2Mlp(config.backbone))),
        layer_scale2(register_module("layer_scale2", Dinov2LayerScale(config.backbone))) {}
  torch::Tensor forward(const torch::Tensor& input, bool run_full_attention) {
+  detail::ExportModuleScope origin(*this);
   auto hidden_states = input;
   const auto shortcut = hidden_states;
   const int64_t original_batch = hidden_states.size(0);

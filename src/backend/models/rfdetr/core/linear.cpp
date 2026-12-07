@@ -53,6 +53,7 @@ TORCH_LIBRARY_FRAGMENT(mmltk, m) { m.def("linear_relu(Tensor input, Tensor weigh
 TORCH_LIBRARY_IMPL(mmltk, CUDA, m) { m.impl("linear_relu", TORCH_FN(linear_relu_cuda)); }
 TORCH_LIBRARY_IMPL(mmltk, Autograd, m) { m.impl("linear_relu", TORCH_FN(linear_relu_autograd)); }
 torch::Tensor linear_relu_forward(const torch::nn::LinearImpl& layer, const torch::Tensor& input) {
+ ExportModuleScope origin(layer);
  const auto device = input.device().type();
  const bool autocast = at::autocast::is_autocast_enabled(device);
  if (!input.is_cuda() || !layer.bias.defined() ||

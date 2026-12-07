@@ -2082,6 +2082,9 @@ void lower_block_for_onnx_export(torch::jit::Block* block, const LoweringContext
   torch::jit::Node* node = *it;
   ++it;
   for (torch::jit::Block* child : node->blocks()) { lower_block_for_onnx_export(child, context); }
+  // Every node produced for one traced primitive inherits the same precise
+  // callsite, including intermediate casts, score/context products and guards.
+  torch::jit::WithCurrentScope source(*node->owningGraph(), node->scope());
   if (node->kind() == c10::prim::ListUnpack) {
    lower_split_list_unpack_node(node);
    continue;
@@ -2317,6 +2320,11 @@ void lower_graph_for_onnx_export(const OnnxLoweringRequest& request) {
  // Remove safely unused nodes before any pinned reserve or transfer. The
  // same use-edge policy retains mutations, side effects and lowering inputs.
  erase_trivially_dead_nodes(graph->block());
+ auto capture_origin = [](torch::jit::Node* node) {
+  const auto scope = node->scope();
+  if (scope && !scope->isBlank()) node->setScope(scope->push(c10::Symbol::scope(node->kind().toQualString())));
+ };
+ visit_export_nodes(graph->block(), capture_origin);
  ExportTensorStaging staging(*graph, context, *request.readback);
  context.staged_initializers = &staging.completed;
  const LoweringContextScope scope(context);
@@ -2337,5 +2345,14 @@ void lower_graph_for_onnx_export(const OnnxLoweringRequest& request) {
   map_export_attributes<false>(node, require_cpu);
  };
  visit_export_nodes(graph->block(), validate_cpu);
+ std::unordered_map<std::string, std::size_t> occurrences;
+ const auto name_origin = [&](torch::jit::Node* node) {
+  auto scope = node->scope();
+  if (!scope || scope->getDepth() < 3) return;
+  auto stem = "/native/" + std::string(scope->parent()->name().toUnqualString()) + "/" + scope->name().toUnqualString() + "/" + node->kind().toUnqualString();
+  const auto occurrence = occurrences[stem]++;
+  node->s_(c10::Symbol::attr("onnx_name"), stem + "_" + std::to_string(occurrence));
+ };
+ visit_export_nodes(graph->block(), name_origin);
 }
 }  // namespace mmltk::backend::models::rfdetr

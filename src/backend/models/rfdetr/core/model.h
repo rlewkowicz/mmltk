@@ -48,6 +48,8 @@ public:
  void invalidate_compilation();
  void optimize_for_inference(std::int32_t batch_size = 1, bool for_training = false, CompilationMode mode = CompilationMode::kSelective);
  [[nodiscard]] ModelOutputs forward(const NestedTensor& batch, bool include_masks, ModelOutputSelection selection = ModelOutputSelection::Full);
+ // Record registered operation origins during the exporter's eager JIT trace.
+ [[nodiscard]] ModelOutputs forward_for_onnx_trace(const NestedTensor& batch);
  // Eager numerical observation only: borrows the actual encoder top-k tensors,
  // in group order. Rejects compilation rather than claiming replay evidence.
  [[nodiscard]] ModelOutputs forward_observed(const NestedTensor& batch, bool include_masks, std::vector<torch::Tensor>& encoder_indices);

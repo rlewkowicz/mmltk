@@ -3,6 +3,7 @@
 #include <ATen/Context.h>
 #include <ATen/autocast_mode.h>
 #include <torch/script.h>
+#include <torch/nn/module.h>
 #include <torch/version.h>
 #include <torch/csrc/jit/api/function_impl.h>
 #include <torch/csrc/jit/frontend/tracer.h>
@@ -92,6 +93,24 @@ bool has_low_precision_values(const torch::jit::Block& block) {
  return false;
 }
 }  // namespace
+thread_local ExportTraceModules* ExportTraceModules::active_ = nullptr;
+ExportTraceModules::ExportTraceModules(const torch::nn::Module& root)
+    : graph_(nullptr), previous_(active_) {
+ const auto& state = torch::jit::tracer::getTracingState();
+ if (!state || !state->graph) throw std::logic_error("RF-DETR ONNX export forward requires an active trace");
+ graph_ = state->graph.get();
+ const auto base = graph_->current_scope()->getRoot();
+ for (const auto& member : root.named_modules("", false))
+  origins_.emplace(member.value().get(), base->push(c10::Symbol::scope(member.key())));
+ active_ = this;
+}
+ExportTraceModules::~ExportTraceModules() { active_ = previous_; }
+void ExportModuleScope::enter(const torch::nn::Module& module) {
+ previous_ = trace_->graph_->current_scope();
+ const auto found = trace_->origins_.find(&module);
+ trace_->graph_->set_current_scope(found == trace_->origins_.end() ? previous_->getRoot() : found->second);
+}
+void ExportModuleScope::leave() noexcept { trace_->graph_->set_current_scope(std::move(previous_)); }
 void install_recorded_forward(torch::jit::Module& module, torch::jit::CompilationUnit& compilation_unit, const std::shared_ptr<torch::jit::Graph>& graph) {
  auto* function = compilation_unit.create_function("forward", graph, true);
  // Eager dispatch already recorded the selected autocast conversions. A second

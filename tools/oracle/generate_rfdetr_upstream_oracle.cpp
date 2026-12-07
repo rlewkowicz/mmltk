@@ -1253,6 +1253,7 @@ struct Arguments {
  std::string plus_upstream;
  bool inventory_only = false;
  bool encoder_pretraining_only = false;
+ bool quantization_only = false;
  std::string output;
  std::string weights;
  std::string fingerprint;
@@ -1362,6 +1363,347 @@ Json encoder_execution_policy() {
   {"cudnn_sdp", truth(torch.attr("backends").attr("cuda").attr("cudnn_sdp_enabled")())}, {"grad_enabled", truth(torch.attr("is_grad_enabled")())}
  };
 }
+Json deployment_samples(const fs::path& cache, const fs::path& root) {
+ const auto open_zip = [&](const char* key) {
+  const auto archive = cache / (std::string("coco-2017-") + key + ".zip");
+  acquire_inventory_asset(archive, source_pins().at("deployment_samples").at(key));
+  return module("zipfile").attr("ZipFile")(archive.string());
+ };
+ auto annotations = open_zip("annotations"), images = open_zip("images");
+ PythonContext close_annotations(annotations), close_images(images);
+ const auto labels = [&](const std::string& kind) {
+  return Json::parse(annotations.attr("read")("annotations/" + kind + "_val2017.json").cast<std::string>());
+ };
+ const auto joints = labels("person_keypoints"), instances = labels("instances");
+ std::set<std::int64_t> eligible;
+ for (const auto& annotation : joints.at("annotations"))
+  if (annotation.at("iscrowd") == 0 && annotation.at("num_keypoints").get<int>() >= 3 && !annotation.at("segmentation").empty()) eligible.insert(annotation.at("image_id").get<std::int64_t>());
+ constexpr std::size_t calibration_size = 5, held_out_size = 3;
+ if (eligible.size() < calibration_size + held_out_size) throw std::runtime_error("COCO sample selection has insufficient labeled images");
+ Json result = Json::object();
+ std::set<std::int64_t> held_out;
+ support::TemporaryDirectory staging((fs::absolute(root) / ".coco-images-").string());
+ std::size_t position = 0;
+ for (const auto id : eligible) {
+  if (position == calibration_size + held_out_size) break;
+  const bool held = position++ >= calibration_size;
+  const auto split = held ? "held-out" : "calibration";
+  if (held) held_out.insert(id);
+  const auto directory = root / split;
+  fs::create_directories(directory);
+  const auto filename = std::format("{:012}.jpg", id);
+  const auto path = directory / filename;
+  const auto bytes = images.attr("read")("val2017/" + filename).cast<std::string>();
+  if (fs::is_symlink(directory) || fs::is_symlink(path)) throw std::runtime_error("deployment image destination is a symbolic link: " + path.string());
+  const auto expected = support::sha256({reinterpret_cast<const unsigned char*>(bytes.data()), bytes.size()}, " for COCO image");
+  if (!fs::exists(path)) {
+   const auto staged = staging.path() / filename;
+   publish_file(staged, [&](const auto& tmp) {
+    auto stream = std::ofstream(tmp, std::ios::binary);
+    stream.exceptions(std::ios::badbit | std::ios::failbit);
+    stream.write(bytes.data(), static_cast<std::streamsize>(bytes.size()));
+    stream.close();
+   });
+   std::error_code error;
+   fs::create_hard_link(staged, path, error);
+   if (error && error != std::errc::file_exists) throw fs::filesystem_error("publish selected COCO image", path, error);
+  }
+  if (fs::is_symlink(path) || !fs::is_regular_file(path) || digest(path) != expected)
+   throw std::runtime_error("existing image differs from selected COCO bytes: " + path.string());
+  result[split].push_back({{"image_id", id}, {"image", file_record(path)}});
+ }
+ for (const auto& [name, source] : std::array{std::pair{"instances", &instances}, std::pair{"person_keypoints", &joints}}) {
+  Json selected{{"categories", source->at("categories")}, {"images", Json::array()}, {"annotations", Json::array()}};
+  for (const auto& image : source->at("images"))
+   if (held_out.contains(image.at("id").get<std::int64_t>())) selected["images"].push_back(image);
+  for (const auto& annotation : source->at("annotations"))
+   if (held_out.contains(annotation.at("image_id").get<std::int64_t>())) selected["annotations"].push_back(annotation);
+  const auto path = root / (std::string(name) + ".json");
+  json_write(path, selected);
+  result["ground_truth"][name] = file_record(path);
+ }
+ return result;
+}
+Json deployment_environment(const fs::path& deployment, const fs::path& plus) {
+ const auto donor = payload();
+ if (donor != read_json(OracleRoot / "payload.json")) throw std::runtime_error("deployment replaced donor Torch/CUDA packages");
+ const auto metadata = module("importlib.metadata");
+ Json imports = Json::object();
+ for (const auto& [name, pin] : source_pins().at("deployment_imports").items()) {
+  const bool git = pin.contains("source");
+  const auto root = git ? (pin.at("source") == "plus" ? plus : deployment) : OracleRoot / pin.at("overlay").get<std::string>();
+  const auto loaded = module(name.c_str());
+  const auto path = fs::canonical(string(loaded.attr("__file__")));
+  const auto hash = digest(path);
+  if (path != fs::canonical(root) / pin.at("file").get<std::string>() || hash != pin.at("sha256"))
+   throw std::runtime_error("deployment import differs from pinned file: " + name + " at " + path.string());
+  auto& record = imports[name];
+  record = {{"path", path.string()}, {"sha256", hash}};
+  if (pin.contains("version")) {
+   record["version"] = string(loaded.attr("__version__"));
+   if (record.at("version") != pin.at("version")) throw std::runtime_error("deployment module version differs: " + name);
+  }
+  if (git) continue;
+  const auto distribution = pin.at("distribution").get<std::string>();
+  const auto dist = metadata.attr("distribution")(distribution);
+  record["distribution"] = distribution;
+  record["version"] = string(dist.attr("version"));
+  record["licenses"] = Json::array();
+  std::set<std::string> licenses;
+  for (py::handle entry : dist.attr("files")) {
+   const auto filename = fs::path(string(entry)).filename().string();
+   if (!filename.starts_with("LICENSE") && !filename.starts_with("COPYING")) continue;
+   const auto license = fs::path(string(dist.attr("locate_file")(entry)));
+   const auto license_hash = digest(license);
+   record["licenses"].push_back({{"path", license.string()}, {"sha256", license_hash}});
+   licenses.insert(license_hash);
+  }
+  if (licenses != pin.at("license_sha256").get<std::set<std::string>>()) throw std::runtime_error("deployment distribution licenses differ: " + distribution);
+ }
+ if (string(module("tensorrt").attr("__version__")) != read_json(OracleRoot / "nvidia-payload.json").at("versions").at("tensorrt") ||
+     imports.at("timm").at("version") != source_pins().at("timm"))
+  throw std::runtime_error("deployment TensorRT or PE component identity differs");
+ return {{"donor",donor},{"imports",imports},{"requirements",file_record(OracleRoot / "deployment-requirements.txt")},
+         {"calibration_provider","CPUExecutionProvider"},{"calibration_execution_order","PRIORITY_BASED"}};
+}
+Json deployment_rounding_and_refusals(const fs::path& root) {
+ const auto quant = module("rfdetr.export._tensorrt.quantize"), np = module("numpy"), onnx = module("onnx");
+ const auto ops = onnx.attr("helper"), tensor = onnx.attr("TensorProto");
+ const auto make_info = ops.attr("make_tensor_value_info"), make_node = ops.attr("make_node");
+ const auto w = np.attr("array")(py::make_tuple(py::make_tuple(-127., 0., 2.), py::make_tuple(-.5, 0., 1.), py::make_tuple(1.5, 0., -.5)), "dtype"_a=np.attr("float32"));
+ const auto weight = onnx.attr("numpy_helper").attr("from_array")(w,"weight");
+ const auto shape = py::make_tuple(1,3,1,3);
+ const auto input = make_info("pixels",tensor.attr("FLOAT"),shape);
+ const auto make_graph = [&](const auto& inputs, const auto& outputs) {
+  const auto mm = make_node("MatMul",py::make_tuple("pixels","weight"),py::make_tuple("labels"),"name"_a="/transformer/decoder/linear/MatMul");
+  const auto boxes = make_node("Identity",py::make_tuple("labels"),py::make_tuple("dets"));
+  return ops.attr("make_model")(ops.attr("make_graph")(py::make_tuple(mm,boxes),"rounding",inputs,outputs,py::make_tuple(weight)),
+    "opset_imports"_a=py::make_tuple(ops.attr("make_opsetid")("",19)));
+ };
+ Json record;
+ const auto logits = make_info("labels",tensor.attr("FLOAT"),shape), dets = make_info("dets",tensor.attr("FLOAT"),shape);
+ const auto outputs = py::make_tuple(dets,logits);
+ auto model = make_graph(py::make_tuple(input),outputs);
+ const auto path = root / "rounding.onnx";
+ onnx.attr("save")(model,path.string());
+ record["graph"] = file_record(path);
+ const auto plan = quant.attr("plan_int8")(model);
+ record["weighted"] = sequence_json(plan.attr("weighted"));
+ record["activations"] = sequence_json(plan.attr("activations"));
+ for (int axis : {0,1}) {
+  const auto pair = quant.attr("_quantized_weight")(w,axis);
+  record["axes"].push_back({{"axis",axis},{"integers",to_json(index(pair,0).attr("tolist")())},{"scales",to_json(index(pair,1).attr("tolist")())}});
+ }
+ const auto refuse = [&](const char* kind, const py::object& candidate) {
+  const auto filename = root / (std::string(kind) + ".onnx");
+  onnx.attr("save")(candidate,filename.string());
+  try { quant.attr("_refuse_unquantizable_source")(candidate,filename.string()); }
+  catch (const py::error_already_set& e) {
+   if (!e.matches(PyExc_ValueError) && !e.matches(PyExc_NotImplementedError)) throw;
+   record["refusals"].push_back({{"case",kind},{"graph",file_record(filename)},{"exception",string(e.type().attr("__name__"))},{"reason",string(e.value())}});
+   return;
+  }
+  throw std::runtime_error("upstream accepted crafted refusal graph " + std::string(kind));
+ };
+ refuse("unsupported-outputs",make_graph(py::make_tuple(input),py::make_tuple(logits)));
+ refuse("dynamic-batch",make_graph(py::make_tuple(make_info("pixels",tensor.attr("FLOAT"),py::make_tuple("batch",3,1,3))),outputs));
+ refuse("overridable-weight",make_graph(py::make_tuple(input,make_info("weight",tensor.attr("FLOAT"),py::make_tuple(3,3))),outputs));
+ return record;
+}
+Json encoder_metadata(const Json& topology);
+Json checked_native_configuration(const Json& evidence, int groups, py::handle instance, const py::dict& initial);
+Json deployment_case(const Json& row, const Arguments& args, const fs::path& root, const Json& samples) {
+ const auto preset = row.at("preset_name").get<std::string>();
+ const auto directory = root / preset;
+ fs::create_directories(directory);
+ const auto torch = module("torch"), np = module("numpy");
+ const auto quant = module("rfdetr.export._tensorrt.quantize"), trt_export = module("rfdetr.export._tensorrt.exporter");
+ const bool licensed = row.at("license") == "PlatformModel10";
+ const auto registry = module(licensed ? "rfdetr_plus.assets.model_weights" : "rfdetr.assets.model_weights").attr("ModelWeights");
+ const auto filename = row.at("canonical_weight_filename").get<std::string>();
+ const auto asset = registry.attr("from_filename")(filename);
+ if (asset.is_none() || string(asset.attr("md5_hash")) != row.at("canonical_weight_md5") || string(asset.attr("url")) != row.at("canonical_weight_url"))
+  throw std::runtime_error("deployment checkpoint identity differs for " + preset);
+ const auto cached = fs::path(args.weights) / filename;
+ acquire_inventory_asset(cached,asset);
+ const auto original = directory / filename;
+ publish_file(original,[&](const auto& tmp) { fs::copy_file(cached,tmp); });
+ const auto model_type = module(licensed ? "rfdetr_plus" : "rfdetr").attr(row.at("upstream_class").get<std::string>().c_str());
+ const auto instance = model_type("pretrain_weights"_a=original.string(), "device"_a="cpu");
+ const auto model = instance.attr("model").attr("model"), config = instance.attr("model_config");
+ const auto side = integer(config.attr("resolution"));
+ if (side != row.at("resolution") || to_json(config.attr("segmentation_head")) != (row.at("task") == "Segmentation") ||
+     to_json(config.attr("use_grouppose_keypoints")) != (row.at("task") == "Keypoints"))
+  throw std::runtime_error("deployment graph task or geometry differs for " + preset);
+ const auto state = model.attr("state_dict")().cast<py::dict>();
+ Json state_inventory = Json::object();
+ for (const auto& pair : state) state_inventory[string(pair.first)] = encoder_tensor_record(pair.second);
+ const auto topology = to_json(config.attr("model_dump")("mode"_a = "json"));
+ const auto component = fs::canonical(string(module("inspect").attr("getsourcefile")(model_type)));
+ const auto mask = row.at("task") == "Keypoints" ? to_json(object(state["_kp_active_mask"]).attr("tolist")()) : Json(nullptr);
+ const Json evidence{{"preset", preset}, {"configured_topology", topology}, {"encoder_metadata", encoder_metadata(topology)},
+                     {"classifier_width", state_inventory.at("class_embed.weight").at("shape").at(0)}, {"active_keypoint_mask", mask}};
+ Json result{{"preset", preset}, {"task", row.at("task")}, {"license", row.at("license")}, {"checkpoint", file_record(original)},
+             {"upstream_class", row.at("upstream_class")}, {"component", file_record(component)}, {"component_path", component.string()},
+             {"component_source", source_pins().at(licensed ? "plus" : "deployment")}, {"encoder_metadata", evidence.at("encoder_metadata")},
+             {"backbone", row.at("backbone")}, {"model_config", topology},
+             {"native_configuration", checked_native_configuration(evidence, integer(config.attr("group_detr")), instance, state)}};
+ json_write(directory / "mapped-state.json",state_inventory);
+ result["mapped_state"] = file_record(directory / "mapped-state.json");
+ const auto calibration_runtime = module("rfdetr.export._runtime.calibration");
+ const auto normalized = [&](const char* split) {
+  const auto source = root / split;
+  const auto& selected = samples.at(split);
+  const auto require_membership = [&] {
+   // Use upstream's own path ordering and predicate without truncating extras.
+   const auto paths = calibration_runtime.attr("_image_paths")(module("pathlib").attr("Path")(source.string()), module("sys").attr("maxsize"));
+   if (fs::is_symlink(source) || std::cmp_not_equal(std::ranges::distance(fs::directory_iterator(source)), selected.size()) || py::len(paths) != selected.size())
+    throw std::runtime_error("deployment image membership differs: " + source.string());
+   for (std::size_t i = 0; i < selected.size(); ++i) {
+    const auto& file = selected.at(i).at("image");
+    const auto path = fs::path(string(paths[py::int_(i)]));
+    if (fs::is_symlink(path) || path.filename().string() != file.at("file") || file_record(path) != file)
+     throw std::runtime_error("deployment image order or content differs: " + path.string());
+   }
+  };
+  require_membership();
+  const auto rows = py::list(calibration_runtime.attr("calibration_batches")(source.string(), "height"_a=side, "width"_a=side, "channels"_a=3));
+  require_membership();
+  if (py::len(rows) != selected.size()) throw std::runtime_error("upstream normalized split row count differs: " + source.string());
+  const auto array = np.attr("ascontiguousarray")(np.attr("concatenate")(rows, "axis"_a=0));
+  const auto shape = sequence_json(array.attr("shape"));
+  if (shape != Json::array({selected.size(), 3, side, side}) || string(array.attr("dtype").attr("str")) != "<f4")
+   throw std::runtime_error("upstream normalized split dtype or geometry differs: " + source.string());
+  const auto path = directory / (std::string(split) + ".npy");
+  np.attr("save")(path.string(), array, "allow_pickle"_a=false);
+  auto& input = result["inputs"][split];
+  input = file_record(path);
+  input["shape"] = shape;
+  input["dtype"] = "<f4";
+  for (std::size_t i = 0; i < selected.size(); ++i) {
+   const auto bytes = array[py::int_(i)].attr("tobytes")();
+   input["rows"].push_back({{"image_id", selected.at(i).at("image_id")}, {"image_sha256", selected.at(i).at("image").at("sha256")},
+                             {"sha256", string(module("hashlib").attr("sha256")(bytes).attr("hexdigest")())}});
+  }
+  return array;
+ };
+ const auto calibration = normalized("calibration"), held = normalized("held-out");
+ const auto graph = module("rfdetr.export.prepare").attr("prepare_export_graph")(model,config,"device"_a="cpu","shape"_a=py::make_tuple(side,side),"batch_size"_a=1,"dynamic_batch"_a=false);
+ const auto writer = module("rfdetr.export._onnx.exporter");
+ const auto baseline = string(writer.attr("OnnxExporter")(writer.attr("OnnxConfig")("output_dir"_a=directory.string(),"output_name"_a="fp32","opset_version"_a=17))(graph));
+ const auto names = sequence_json(graph.attr("output_names"));
+ Json role_names = Json::array({"Boxes","Logits"});
+ if (row.at("task") == "Segmentation") role_names.push_back("Masks");
+ if (row.at("task") == "Keypoints") role_names.push_back("Keypoints");
+ Json expected = Json::array({"dets","labels"});
+ if (row.at("task") == "Segmentation") expected.push_back("masks");
+ if (row.at("task") == "Keypoints") expected.push_back("keypoints");
+ if (names != expected) throw std::runtime_error("upstream graph role inventory differs: " + preset);
+ result["output_names"] = names;
+ result["output_roles"] = role_names;
+ result["input_names"] = sequence_json(graph.attr("input_names"));
+ Archive observations(directory,"statistics"), outputs(directory,"outputs");
+ AttributePatches patches;
+ const py::object original_plan = quant.attr("plan_int8");
+ patches.set(quant,"plan_int8",py::cpp_function([&](py::object source) {
+  const auto plan = original_plan(source);
+  Json selection{{"weighted",sequence_json(plan.attr("weighted"))},{"activations",sequence_json(plan.attr("activations"))},
+                 {"nodes",Json::array()},{"selected_weights",Json::object()},{"excluded_weights",Json::array()}};
+  const auto selected = selection.at("weighted").get<std::set<std::string>>();
+  const auto constants = quant.attr("_constant_weights")(source.attr("graph")).cast<py::dict>();
+  const auto numpy_helper = module("onnx.numpy_helper");
+  for (py::handle node : source.attr("graph").attr("node")) {
+   const auto n = object(node);
+   const auto name = string(n.attr("name"));
+   selection["nodes"].push_back({{"name",name},{"op",string(n.attr("op_type"))},{"inputs",sequence_json(n.attr("input"))},{"outputs",sequence_json(n.attr("output"))}});
+   if (selected.contains(name)) {
+    const auto weight_name = index(n.attr("input"), 1);
+    const auto array = numpy_helper.attr("to_array")(constants[weight_name]);
+    selection["selected_weights"][name] = {{"input", string(weight_name)}, {"axis", integer(quant.attr("_weight_axis")(n))},
+      {"dtype", string(array.attr("dtype"))}, {"shape", sequence_json(array.attr("shape"))},
+      {"sha256", string(module("hashlib").attr("sha256")(array.attr("tobytes")()).attr("hexdigest")())}};
+   } else if (truth(quant.attr("_holds_weight")(n, constants))) {
+    selection["excluded_weights"].push_back(name);
+   }
+  }
+  const auto path = directory / "plan.json";
+  json_write(path,selection);
+  result["plan"] = file_record(path);
+  return plan;
+ }));
+ for (const char* function : {"measure_smoothing_scales","calibrate_ranges","measure_mlp_bias_shifts"}) {
+  const py::object original_measure = quant.attr(function);
+  patches.set(quant,function,py::cpp_function([&,original_measure,function](py::args values,py::kwargs options) {
+   const auto measured = invoke(original_measure,values,options).cast<py::dict>();
+   for (const auto& pair : measured) observations.add(std::string(function)+"/"+string(pair.first),torch.attr("from_numpy")(np.attr("array")(pair.second,"copy"_a=true)));
+   return measured;
+  }));
+ }
+ for (const std::string precision : {"fp32","fp16","mixed"}) {
+  const auto input_graph = directory / (precision + ".onnx");
+  AttributePatches parser;
+  const py::object parse = trt_export.attr("network_from_onnx_path");
+  parser.set(trt_export,"network_from_onnx_path",py::cpp_function([&](py::args values,py::kwargs options) {
+   const auto actual = fs::path(string(values[0]));
+   if (fs::weakly_canonical(actual) != fs::weakly_canonical(input_graph)) fs::copy_file(actual,input_graph,fs::copy_options::overwrite_existing);
+   result["graphs"][precision] = file_record(input_graph);
+   return invoke(parse,values,options);
+  }));
+  py::dict options("output_dir"_a=directory.string(),"dynamic_batch"_a=false,"fp16"_a=precision!="fp32");
+  if (precision == "mixed") { options["quantization"]="int8"; options["calibration_data"]=calibration; }
+  const auto builder = trt_export.attr("TensorRTExporter")(trt_export.attr("TensorRTConfig")(**options));
+  const auto engine = fs::path(string(builder.attr("build_engine")(baseline,"output_name"_a=precision)));
+  parser.restore();
+  if (!result["graphs"].contains(precision)) throw std::runtime_error("upstream builder did not parse the selected ONNX graph");
+  result["engines"][precision] = file_record(engine);
+  const auto inference = module("rfdetr.export._tensorrt.inference");
+  const auto session = inference.attr("_load_tensorrt_session")(engine.string(),"device"_a="cuda:0","sync_mode"_a=true);
+  const auto inspector = session.attr("engine").attr("create_engine_inspector")();
+  const auto inspection = Json::parse(string(inspector.attr("get_engine_information")(module("tensorrt").attr("LayerInformationFormat").attr("JSON"))));
+  const auto inspector_path = directory / (precision+"-inspector.json");
+  json_write(inspector_path,inspection);
+  result["inspectors"][precision]=file_record(inspector_path);
+  for (py::ssize_t i=0; i<static_cast<py::ssize_t>(py::len(held)); ++i) {
+   const auto pixels = torch.attr("from_numpy")(index(held,i)).attr("unsqueeze")(0).attr("cuda")();
+   py::dict feed;
+   feed[graph.attr("input_names")[py::int_(0)]] = pixels;
+   const auto prediction = inference.attr("_run_tensorrt_session")(session,feed);
+   for (std::size_t role=0;role<names.size();++role)
+    outputs.add(precision+"/"+samples.at("held-out").at(static_cast<std::size_t>(i)).at("image_id").dump()+"/"+role_names[role].get<std::string>(),prediction[py::str(names[role].get<std::string>())]);
+  }
+ }
+ patches.restore();
+ if (!result.contains("plan")) throw std::runtime_error("upstream mixed build did not run the INT8 planner");
+ result["statistics"]=observations.write();
+ result["outputs"]=outputs.write();
+ return result;
+}
+void generate_quantization(const Arguments& args) {
+ const fs::path source=args.upstream, plus=args.plus_upstream, output=args.output, root=output/"references";
+ Json source_hashes{{"deployment",verify_source(source,"deployment")},{"plus",verify_source(plus,"plus")}};
+ install_source_paths(source,plus);
+ fs::create_directories(root);
+ Json manifest{{"mode","quantization"},{"format","mmltk.rfdetr.quantization.v1"},{"fingerprint",args.fingerprint},{"sources",source_pins()},
+  {"source_hashes",source_hashes},{"environment",deployment_environment(source,plus)},{"precision_capability",precision_capability()},
+  {"producer_sha256",digest(support::executable_path())},{"source_manifest_sha256",digest(OracleRoot / "sources.json")},{"samples",deployment_samples(args.weights,root)},{"crafted",deployment_rounding_and_refusals(root)}};
+ const auto catalog = Json::parse(rfdetr_native_catalog_json());
+ const std::set<std::string> selected{"rf-detr-nano","rf-detr-atto","rf-detr-seg-nano","rf-detr-seg-small","rf-detr-seg-medium","rf-detr-seg-large","rf-detr-keypoint-preview"};
+ PythonContext guard(module("torch").attr("no_grad")());
+ for (const auto& row : catalog.at("presets")) {
+  const auto name = row.at("preset_name").get<std::string>();
+  if (!selected.contains(name)) continue;
+  std::cout << "deployment reference: " << name << std::endl;
+  auto record = deployment_case(row, args, root, manifest.at("samples"));
+  const auto path=root/name/"case.json";
+  json_write(path,record);
+  manifest["cases"][name]=file_record(path);
+ }
+ if (manifest["cases"].size()!=selected.size() || verify_source(source,"deployment")!=source_hashes.at("deployment") || verify_source(plus,"plus")!=source_hashes.at("plus"))
+  throw std::runtime_error("deployment coverage or source identity differs");
+ manifest["status"]="quantization_references_complete_native_comparison_pending";
+ json_write(output/"manifest.json",manifest);
+}
+
 void generate_encoder_pretraining(const Arguments& args) {
  if (support::env("TORCH_ALLOW_TF32_CUBLAS_OVERRIDE") != "0") throw std::runtime_error("encoder FP32 controls require TORCH_ALLOW_TF32_CUBLAS_OVERRIDE=0");
  const fs::path source = args.upstream, plus_source = args.plus_upstream, output = args.output;
@@ -2017,6 +2359,7 @@ void usage(std::ostream& stream, const char* program) {
            "  --fingerprint VALUE    wrapper-provided image fingerprint\n"
            "  --sdpa {default,math}  upstream SDPA policy (default: default)\n";
  stream << "  --case ID              produce exactly one named case, not full-matrix evidence\n";
+ stream << "  --quantization-only     prepare calibrated FP32, FP16 and mixed model reference artifacts\n";
  stream << "  --encoder-pretraining-only  prepare only official base encoders and FP32 initialization controls\n";
  stream << "  --backward-operators   include intermediate gradients for the selected case\n";
  stream << "  --export-reference    include CPU/CUDA controls and an actual upstream ONNX export for one FP32 batch-one case\n";
@@ -2036,9 +2379,9 @@ bool optional_token(std::string_view value) {
 }
 Arguments parse_arguments(int argc, char** argv) {
  Arguments result;
- const std::array<std::string_view, 16> options{
+ const std::array<std::string_view, 17> options{
   "--capabilities", "--payload-snapshot", "--check-environment", "--upstream", "--plus-upstream", "--inventory-only", "--output", "--weights", "--fingerprint", "--sdpa", "--case",
-  "--backward-operators", "--export-reference", "--encoder-pretraining-only", "--help", "-h"
+  "--backward-operators", "--export-reference", "--encoder-pretraining-only", "--quantization-only", "--help", "-h"
  };
  for (int i = 1; i < argc; ++i) {
   const std::string argument = argv[i];
@@ -2063,10 +2406,11 @@ Arguments parse_arguments(int argc, char** argv) {
    result.help = true;
    return result;
   }
-  if (option == "--check-environment" || option == "--inventory-only" || option == "--encoder-pretraining-only" || option == "--capabilities" || option == "--backward-operators" ||
+  if (option == "--quantization-only" || option == "--check-environment" || option == "--inventory-only" || option == "--encoder-pretraining-only" || option == "--capabilities" || option == "--backward-operators" ||
       option == "--export-reference") {
    if (equals != std::string::npos) throw support::ToolError("argument " + option + ": ignored explicit argument", 2);
    (option == "--inventory-only"             ? result.inventory_only
+    : option == "--quantization-only" ? result.quantization_only
     : option == "--encoder-pretraining-only" ? result.encoder_pretraining_only
      : option == "--capabilities"            ? result.capabilities
       : option == "--backward-operators"     ? result.backward_operators
@@ -2106,6 +2450,8 @@ Arguments parse_arguments(int argc, char** argv) {
  if (result.export_reference &&
      (result.inventory_only || !result.selected_case.contains("-controlled-group2-fp32-b1-") || !(result.selected_case.ends_with("-train") || result.selected_case.ends_with("-eval"))))
   throw support::ToolError("--export-reference requires one controlled FP32 batch-one --case", 2);
+ if (result.quantization_only && (result.encoder_pretraining_only || result.inventory_only || !result.selected_case.empty() || result.backward_operators || result.export_reference))
+  throw support::ToolError("incompatible quantization-only oracle options", 2);
  if (result.encoder_pretraining_only && (result.inventory_only || !result.selected_case.empty() || result.backward_operators || result.export_reference))
   throw support::ToolError("--encoder-pretraining-only excludes inventory-only, case, backward-operators and export-reference", 2);
  return result;
@@ -2121,6 +2467,8 @@ int execute(const Arguments& args) {
    check_environment();
   else if (args.capabilities)
    std::cout << precision_capability().dump() << std::endl;
+  else if (args.quantization_only)
+   generate_quantization(args);
   else if (args.encoder_pretraining_only)
    generate_encoder_pretraining(args);
   else if (args.inventory_only)

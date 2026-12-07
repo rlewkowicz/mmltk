@@ -18,5 +18,221 @@
     "revision": "1c13fec8b04036661a4028b8807d0e1cff42407d",
     "tree": "ab06f768a4ad225f0d3fdd0985ea414b726402df"
   },
-  "timm": "1.0.27"
+  "timm": "1.0.27",
+  "deployment": {
+    "repository": "https://github.com/roboflow/rf-detr.git",
+    "revision": "b8d29ddcd5b4b90aa4ce0023dd7fdfd971aafc30",
+    "tree": "3121831e2566f9ecef5371854adab172ae339617",
+    "package": "rfdetr",
+    "license": "Apache-2.0"
+  },
+  "deployment_samples": {
+    "annotations": {
+      "download_url": "https://s3.amazonaws.com/images.cocodataset.org/annotations/annotations_trainval2017.zip",
+      "file_bytes": 252907541,
+      "sha256": "113a836d90195ee1f884e704da6304dfaaecff1f023f49b6ca93c4aaae470268"
+    },
+    "images": {
+      "download_url": "https://s3.amazonaws.com/images.cocodataset.org/zips/val2017.zip",
+      "file_bytes": 815585330,
+      "sha256": "4f7e2ccb2866ec5041993c9cf2a952bbed69647b115d0f74da7ce8f4bef82f05"
+    }
+  },
+  "deployment_imports": {
+    "PIL": {
+      "distribution": "pillow",
+      "overlay": "python",
+      "file": "PIL/__init__.py",
+      "sha256": "43828e12947b4bf5ec8f7d1fbceb2f47de311295f8294b15794c1a54fd5f53cd",
+      "license_sha256": [
+        "30178bf7aff9f8dc82afed35086cd378a9064e77fcb4380485f38b5da3377052"
+      ]
+    },
+    "deprecate": {
+      "distribution": "pyDeprecate",
+      "overlay": "deployment",
+      "file": "deprecate/__init__.py",
+      "sha256": "96447928ebca6f37b42452fe512ef4b4785f05d2599e18ad3072d887bec80874",
+      "license_sha256": [
+        "570bae217206acfa510d4c686cef2aa995f4ce29ad97c314984f5bf913ebd442"
+      ]
+    },
+    "flatbuffers": {
+      "distribution": "flatbuffers",
+      "overlay": "deployment",
+      "file": "flatbuffers/__init__.py",
+      "sha256": "bc966ba9938e4ca74134c6bf89329403a5891bf73f373286a455ce7b5220b62c",
+      "license_sha256": []
+    },
+    "google.protobuf": {
+      "distribution": "protobuf",
+      "overlay": "deployment",
+      "file": "google/protobuf/__init__.py",
+      "sha256": "2325ffa4b80c1a0a02ca72916a0fc1e6555f480a1a712dd6b037622fa26c1643",
+      "license_sha256": [
+        "6e5e117324afd944dcf67f36cf329843bc1a92229a8cd9bb573d7a83130fea7d"
+      ]
+    },
+    "ml_dtypes": {
+      "distribution": "ml-dtypes",
+      "overlay": "deployment",
+      "file": "ml_dtypes/__init__.py",
+      "sha256": "85bc3f96fb66cb933919cde479df3219caab3f5d8f6b757cdd9431eeb03745e8",
+      "license_sha256": [
+        "3f3d9e0024b1921b067d6f7f88deb4a60cbe7a78e76c64e3f1d7fc3b779b9d04",
+        "cfc7749b96f63bd31c3c42b5c471bf756814053e847c10f3eb003417bc523d30"
+      ]
+    },
+    "onnx": {
+      "distribution": "onnx",
+      "overlay": "deployment",
+      "file": "onnx/__init__.py",
+      "sha256": "91c332bd72f9c75f6fb34630901cd241922fc436fe8aabdf98bb51a93e55df72",
+      "license_sha256": [
+        "cfc7749b96f63bd31c3c42b5c471bf756814053e847c10f3eb003417bc523d30"
+      ]
+    },
+    "onnxconverter_common.float16": {
+      "distribution": "onnxconverter-common",
+      "overlay": "deployment",
+      "file": "onnxconverter_common/float16.py",
+      "sha256": "65b1334d628cd87299eb1f05ad5d8d6c31c096cb37ed44d972e4edfdd8a74600",
+      "license_sha256": [
+        "dea9265341829002e2c23a7372393eb2ed6e26085fb623f38a4ba0af833f30a6"
+      ]
+    },
+    "onnxruntime": {
+      "distribution": "onnxruntime",
+      "overlay": "deployment",
+      "file": "onnxruntime/__init__.py",
+      "sha256": "de6adfd9864ecb210dd535fc1d3655b768463f10950fd18e0c8ce827ce64c086",
+      "license_sha256": [
+        "2f07c72751aed99790b8a4869cf2311df85a860b22ded05fa22803587a48922c"
+      ]
+    },
+    "polygraphy": {
+      "distribution": "polygraphy",
+      "overlay": "deployment",
+      "file": "polygraphy/__init__.py",
+      "sha256": "e359607c401ac1d120bf4325f153aa5e6460430b8c464f30b3c65d1843134b0a",
+      "license_sha256": []
+    },
+    "rfdetr": {
+      "source": "deployment",
+      "file": "src/rfdetr/__init__.py",
+      "sha256": "3d7cd9d84711d2cdbdacdc7ebb3e1ee7c723864f6eafd3d245a37156f0b13d4f"
+    },
+    "rfdetr.datasets._pillow_worker": {
+      "source": "deployment",
+      "file": "src/rfdetr/datasets/_pillow_worker.py",
+      "sha256": "5deaecab1bc34bbba9e628056af679cd5d42dd0834160bcd7c5e8db359990138"
+    },
+    "rfdetr.export._onnx.exporter": {
+      "source": "deployment",
+      "file": "src/rfdetr/export/_onnx/exporter.py",
+      "sha256": "fdb55dc53bb4b2a2283230e7ead975a98b9d57cc7316e986471bc45efa37efb4"
+    },
+    "rfdetr.export._resize": {
+      "source": "deployment",
+      "file": "src/rfdetr/export/_resize.py",
+      "sha256": "bc06ec30f04fe3583b7bf6888b322a9f04d627fb3d6408b8fe5c12023d4bc876"
+    },
+    "rfdetr.export._runtime.calibration": {
+      "source": "deployment",
+      "file": "src/rfdetr/export/_runtime/calibration.py",
+      "sha256": "e0a7b3dfa90c61da95dd94130a819c75445ce29488baf95b6baae83036ea1508"
+    },
+    "rfdetr.export._runtime.calibration_checks": {
+      "source": "deployment",
+      "file": "src/rfdetr/export/_runtime/calibration_checks.py",
+      "sha256": "d816219748f05decea3c1c7374093fae621e65fa5758589ab34e6cb9cbc78e79"
+    },
+    "rfdetr.export._runtime.preprocess": {
+      "source": "deployment",
+      "file": "src/rfdetr/export/_runtime/preprocess.py",
+      "sha256": "bd8aa73b02378a43ed8580281b0f039a780768384491d82a9eac8e135257dca3"
+    },
+    "rfdetr.export._tensorrt._graph": {
+      "source": "deployment",
+      "file": "src/rfdetr/export/_tensorrt/_graph.py",
+      "sha256": "0a9a31fd1ba26e48f5504962c1698163451791ffc9d74eb1665c025d820a9859"
+    },
+    "rfdetr.export._tensorrt.exporter": {
+      "source": "deployment",
+      "file": "src/rfdetr/export/_tensorrt/exporter.py",
+      "sha256": "b12d4e0a7e891828ad9600a664fc3a1caba6e34a80eb1afdff577e09a03d294d"
+    },
+    "rfdetr.export._tensorrt.inference": {
+      "source": "deployment",
+      "file": "src/rfdetr/export/_tensorrt/inference.py",
+      "sha256": "c9867b2c50da26a4da7cd49112d8bf424bad2e32f7b49355bd41e2503c47869f"
+    },
+    "rfdetr.export._tensorrt.quantize": {
+      "source": "deployment",
+      "file": "src/rfdetr/export/_tensorrt/quantize.py",
+      "sha256": "dadf15674764531fc40ca191d2f0c446e62d1496d56f076ba07a7cd2165f9b69"
+    },
+    "rfdetr.export.prepare": {
+      "source": "deployment",
+      "file": "src/rfdetr/export/prepare.py",
+      "sha256": "22fc320126e25ebafcd36ef2bd78072402a839ef5442bef588487926684fef15"
+    },
+    "rfdetr.utilities.exif": {
+      "source": "deployment",
+      "file": "src/rfdetr/utilities/exif.py",
+      "sha256": "015f720d59d1655bd8630ace0e10929f5bb2885fbffd7f708750f08f8c4a46d1"
+    },
+    "rfdetr.variants": {
+      "source": "deployment",
+      "file": "src/rfdetr/variants.py",
+      "sha256": "2c9cd0aa7f58eec476969e7553cbd26d96bf8f11237e72367698a17043077617"
+    },
+    "rfdetr_plus": {
+      "source": "plus",
+      "file": "src/rfdetr_plus/__init__.py",
+      "sha256": "84da0a6a008800021c03968ba62023a07d34fcb1b96d02e5889a7c0a1bb76e01",
+      "version": "1.1.0"
+    },
+    "rfdetr_plus.models.detection": {
+      "source": "plus",
+      "file": "src/rfdetr_plus/models/detection.py",
+      "sha256": "ffa8c952537d75030246684f2dfa40098d201ff5454a9b3bb91403ab275a53a2"
+    },
+    "rfdetr_plus.models.pe_core": {
+      "source": "plus",
+      "file": "src/rfdetr_plus/models/pe_core.py",
+      "sha256": "401c92792572a507982791f9c379db15363cbc3ff31d17771ed28060a65198b9"
+    },
+    "tensorrt": {
+      "distribution": "tensorrt-cu13",
+      "overlay": "deployment",
+      "file": "tensorrt/__init__.py",
+      "sha256": "f8f020799b2a1280bef47cc66ae1243dce6041e5fee7036b29bce7a2328c49df",
+      "license_sha256": [
+        "64bd290f0251405f783ba1d2e155c500542be69795e51147a1d9f11a57bda8cc"
+      ]
+    },
+    "tensorrt_bindings": {
+      "distribution": "tensorrt-cu13-bindings",
+      "overlay": "deployment",
+      "file": "tensorrt_bindings/__init__.py",
+      "sha256": "ab77dc4a6a60da541c90ec483ff6c61ca469f49b00790ac214e9ca46dc2afeac",
+      "license_sha256": [
+        "64bd290f0251405f783ba1d2e155c500542be69795e51147a1d9f11a57bda8cc"
+      ]
+    },
+    "timm": {
+      "distribution": "timm",
+      "overlay": "python",
+      "file": "timm/__init__.py",
+      "sha256": "9668df8ff48b33f846428cd7607399cf14b4f0feef157930eabf6defe932b1d3",
+      "license_sha256": [
+        "71b111620fa32c17a80ccd6db2da759d31a591e497d8b5f382174f59d1b59d49"
+      ]
+    }
+  },
+  "deployment_licenses": {
+    "deployment": "8cabf52c61130fc97a7e5da5e3685ccf44841c0c53d6f881189369b136603cca",
+    "plus": "a3b5627c1f5c006e80e9005a470fa18dbcb48580ca4af46299888165fa901643"
+  }
 }

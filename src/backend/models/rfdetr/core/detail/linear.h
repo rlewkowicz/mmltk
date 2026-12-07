@@ -1,4 +1,5 @@
 #pragma once
+#include "traced_graph.h"
 #include <ATen/ops/linear.h>
 #include <ATen/ops/baddbmm.h>
 #include <ATen/ops/stack.h>
@@ -10,7 +11,10 @@ namespace mmltk::backend::models::rfdetr::detail {
 // Keep the registered LibTorch module's state, but dispatch the same primitive
 // as Python nn.Linear. The pinned C++ frontend splits batched matmul and bias,
 // introducing an extra AMP rounding boundary and different parameter VJPs.
-[[nodiscard]] inline torch::Tensor linear_forward(const torch::nn::LinearImpl& layer, const torch::Tensor& input) { return at::linear(input, layer.weight, layer.bias); }
+[[nodiscard]] inline torch::Tensor linear_forward(const torch::nn::LinearImpl& layer, const torch::Tensor& input) {
+ ExportModuleScope origin(layer);
+ return at::linear(input, layer.weight, layer.bias);
+}
 [[nodiscard]] torch::Tensor linear_relu_forward(const torch::nn::LinearImpl& layer, const torch::Tensor& input);
 // Read live group-local parameters so optimizer updates and gradients retain
 // their registered ownership while sharing the upstream batched GEMM.

@@ -25,6 +25,7 @@
 #include <utility>
 #include <vector>
 #include "model.h"
+#include "detail/traced_graph.h"
 #include "detail/class_tensor_axes.h"
 #include "detail/backbone.h"
 #include "detail/keypoint_head.h"
@@ -210,6 +211,7 @@ public:
  }
  torch::Tensor forward(
   const torch::Tensor& query, const torch::Tensor& reference_points, const torch::Tensor& input_flatten, const FeatureLayout& feature_layout, const torch::Tensor& input_padding_mask) {
+  detail::ExportModuleScope origin(*this);
   mmltk::common::logging::ScopedProfile profile_rfdetr_model_ms_deform_attn{"rfdetr.model.ms_deform_attn"};
   const int64_t batch = query.size(0);
   const int64_t len_q = query.size(1);
@@ -310,6 +312,7 @@ public:
  torch::Tensor forward(const torch::Tensor& tgt, const torch::Tensor& memory, const torch::Tensor& memory_key_padding_mask, const torch::Tensor& query_pos, const torch::Tensor& reference_points,
   const FeatureLayout& feature_layout, const DecoderQueryLayout& query_layout, torch::Tensor* keypoints = nullptr, const torch::Tensor& keypoint_position = {}, const torch::Tensor& keypoint_mask = {},
   const torch::Tensor& keypoint_memory = {}) {
+  detail::ExportModuleScope origin(*this);
   const auto attended = isolated_group_self_attention(self_attn, tgt, query_pos, query_layout, force_math_attention_);
   auto output = norm1->forward(tgt + attended);
   auto cross = cross_attn->forward(positioned_attention_input(output, query_pos, is_training()), reference_points, memory, feature_layout, memory_key_padding_mask);
@@ -1464,6 +1467,10 @@ void NativeRfDetrModel::replicate_training_supervision_runtime_from(const Native
 }
 [[nodiscard]] ModelOutputs NativeRfDetrModel::forward(const NestedTensor& batch, bool include_masks, ModelOutputSelection selection) {
  return impl_->forward_impl(batch, include_masks, selection, false);
+}
+ModelOutputs NativeRfDetrModel::forward_for_onnx_trace(const NestedTensor& batch) {
+ detail::ExportTraceModules origins(*impl_);
+ return forward(batch, true);
 }
 ModelOutputs NativeRfDetrModel::forward_observed(const NestedTensor& batch, bool include_masks, std::vector<torch::Tensor>& encoder_indices) {
  if (impl_->observation_modes_[impl_->is_training()] != CompilationMode::kNone) throw std::runtime_error("encoder selection observation requires eager RF-DETR execution");

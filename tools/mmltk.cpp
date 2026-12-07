@@ -299,7 +299,7 @@ class Wrapper {
  bool gui = false, build = false, build_gui = false, protocol = false, bindings = false, export_shiftlut = false, update_gui = false, update_firefox = false;
  bool build_tools = false, tidy_tools = false;
  bool tidy = false, third_party = false, prepare_gui = false, test = false, declaration = false, cleanup_report = false, diagnose_io = false, diagnose_nvidia = false, diagnose_gpu = false;
- bool test_config_explicit = false, debugger = false, headless = false, upstream_tests = false, encoder_pretraining_tests = false;
+ bool test_config_explicit = false, debugger = false, headless = false, upstream_tests = false, encoder_pretraining_tests = false, quantization_tests = false;
  std::string shiftlut_source, shiftlut_operation, declaration_operation, cleanup_profile, io_path, gpu_image = "runtime", suite, test_config = "release", test_executable;
  Args original, passthrough, rewritten, test_args, test_environment, debugger_commands, declaration_args, nvidia_args, nvidia_configuration;
  Args mounts, groups, execution_args, container_command, active_container_names;
@@ -2143,7 +2143,7 @@ class Wrapper {
   }
   return 0;
  }
- int gpu_executable(const std::string& executable_path, const Args& arguments) {
+ int gpu_executable(const std::string& executable_path, const Args& arguments, const Args& inputs = {}) {
   auto result = docker({"image", "inspect", validation_image, "--format", "{{.Id}}"}, {.capture = true, .stderr_quiet = true});
   require(!result.status, "diagnostic requires existing image '" + validation_image + "'; run ./mmltk --build first");
   const auto id = trim(result.out), name = container_name + "-gpu-program";
@@ -2152,6 +2152,8 @@ class Wrapper {
    "run", "--rm", "--init", "--pull", "never", "--name", name, "--read-only", "--cap-drop", "ALL", "--security-opt", "no-new-privileges", "--network", "none", "--gpus", "all", "--user", user(),
    "--env", "NVIDIA_DRIVER_CAPABILITIES=all", "--tmpfs", "/tmp:rw,nosuid,nodev,size=64m", "--volume", executable_path + ":/diagnostic/probe:ro", "--entrypoint", "/usr/bin/timeout"
   };
+  for (std::size_t i = 0; i < inputs.size(); ++i)
+   append(args, {"--volume", inputs[i] + ":/diagnostic/input/" + std::to_string(i) + ":ro"});
   common_groups();
   labels(args, "diagnose-gpu-program");
   append(args, groups);
@@ -2165,8 +2167,22 @@ class Wrapper {
    std::cout << commands::gpu_program_help;
    return 0;
   }
-  bool torch = first(arguments) == "--torch";
-  if (torch) arguments = tail(arguments);
+  bool torch = false, onnx = false;
+  Args inputs;
+  std::size_t option = 0;
+  while (option < arguments.size()) {
+   const auto& flag = arguments[option];
+   if (flag == "--torch") torch = true;
+   else if (flag == "--onnx") onnx = true;
+   else if (flag == "--input") {
+    require(++option < arguments.size(), "--input requires a readable file path");
+    auto path = existing(arguments[option]);
+    require(fs::is_regular_file(path) && access(path.c_str(), R_OK) == 0 && !path.contains(':'), "--input requires a readable regular file whose path contains no colon");
+    inputs.push_back(std::move(path));
+   } else break;
+   ++option;
+  }
+  arguments = tail(arguments, option);
   require(!arguments.empty(), "--diagnose-gpu-program requires a C++ source path");
   std::string source;
   try {
@@ -2180,14 +2196,14 @@ class Wrapper {
   const auto artifacts = artifact_directory("gpu-program"), name = container_name + "-gpu-program-build";
   Args args{
    "run", "--rm", "--init", "--pull", "never", "--name", name, "--read-only", "--cap-drop", "ALL", "--security-opt", "no-new-privileges", "--network", "none", "--user", user(), "--tmpfs",
-   "/tmp:rw,nosuid,nodev,size=256m", "--volume", parent(source) + ":/diagnostic/source:ro", "--volume", artifacts + ":/diagnostic/output:rw", "--env", "MMLTK_DIAGNOSTIC_SOURCE=" + filename(source),
-   "--env", std::string("MMLTK_DIAGNOSTIC_TORCH=") + (torch ? "1" : "0"), "--entrypoint", "/usr/bin/timeout"
+   "/tmp:rw,nosuid,nodev,size=256m", "--volume", parent(source) + ":/diagnostic/source:ro", "--volume", repo + "/third_party/json/include:/diagnostic/include:ro", "--volume", artifacts + ":/diagnostic/output:rw", "--env", "MMLTK_DIAGNOSTIC_SOURCE=" + filename(source),
+   "--env", std::string("MMLTK_DIAGNOSTIC_TORCH=") + (torch ? "1" : "0"), "--env", std::string("MMLTK_DIAGNOSTIC_ONNX=") + (onnx ? "1" : "0"), "--entrypoint", "/usr/bin/timeout"
   };
   labels(args, "diagnose-gpu-program");
   log("standalone diagnostic artifacts: " + artifacts);
   append(args, {id, "--signal=KILL", "120s", "/bin/bash", "-c", std::string(commands::gpu_compile)});
   owned_docker_must(name, args);
-  return gpu_executable(artifacts + "/probe", arguments);
+  return gpu_executable(artifacts + "/probe", arguments, inputs);
  }
  int benchmark_image(const Args& arguments) {
   require(repo.find(':') == std::string::npos, "diagnostic repository path cannot contain ':'");
@@ -2244,7 +2260,7 @@ class Wrapper {
   const auto tools_id = image_id(tools_image), tools_alias = image_alias("tools", tools_id);
   const auto input = fingerprint({revision, donor, tools_id},
               {"docker/Dockerfile.rfdetr-oracle", "docker/nvidia-payload.json", "tools/oracle/rfdetr_oracle_requirements.txt", "tools/oracle/generate_rfdetr_upstream_oracle.cpp",
-               "tools/oracle/native_catalog.cpp", "tools/oracle/native_catalog.h", "tools/oracle/rfdetr_sources.json", "src/backend/models/rfdetr/contract/preset_catalog.h",
+               "tools/oracle/rfdetr_deployment_requirements.txt", "tools/oracle/native_catalog.cpp", "tools/oracle/native_catalog.h", "tools/oracle/rfdetr_sources.json", "src/backend/models/rfdetr/contract/preset_catalog.h",
                "src/backend/models/rfdetr/contract/model_topology.h", "src/backend/models/rfdetr/contract/encoder_pretraining.h", "src/backend/models/rfdetr/contract/training_supervision.h",
                "src/backend/models/rfdetr/contract/weight_catalog.h", "src/backend/models/rfdetr/contract/class_layout.h", "src/backend/models/rfdetr/contract/output_roles.h",
                "src/backend/models/rfdetr/contract/model_config.cpp", "src/backend/models/rfdetr/contract/model_config.h", "src/backend/models/rfdetr/contract/weight_catalog.cpp",
@@ -2314,7 +2330,9 @@ class Wrapper {
    return 0;
   }
   const auto sources = support::json::parse(read_text(repo + "/tools/oracle/rfdetr_sources.json"));
-  const std::string revision = sources.at("core").at("revision").get<std::string>();
+  const bool deployment = std::ranges::contains(arguments, std::string{"--quantization-only"});
+  const std::string primary = deployment ? "deployment" : "core";
+  const std::string revision = sources.at(primary).at("revision").get<std::string>();
   if (arguments == Args{"--build-only"}) {
    mode = "build-rfdetr-oracle";
    prepare_logging(env("MMLTK_BUILD_LOG_FILE"));
@@ -2330,6 +2348,7 @@ class Wrapper {
   bool inventory_only = false, backward_operators = false, export_reference = false, encoder_pretraining_only = false;
   for (std::size_t i = 0; i < arguments.size(); ++i) {
    const auto& option = arguments[i];
+   if (option == "--quantization-only") continue;
    if (option == "--inventory-only") {
     inventory_only = true;
    } else if (option == "--encoder-pretraining-only") {
@@ -2347,6 +2366,8 @@ class Wrapper {
    } else
     die("unknown RF-DETR oracle option '" + option + "'");
   }
+  require(!deployment || (!encoder_pretraining_only && !inventory_only && !backward_operators && !export_reference && selected_case.empty()),
+   "--quantization-only excludes encoder-pretraining-only, inventory-only, case, backward-operators and export-reference");
   require(!encoder_pretraining_only || (!inventory_only && selected_case.empty() && !backward_operators && !export_reference),
    "--encoder-pretraining-only excludes inventory-only, case, backward-operators and export-reference");
   require(selected_case.empty() || (!inventory_only && !prepare_only && matches(selected_case, "rf-detr-[a-z0-9-]+-(controlled-group2|stock)-(fp32|fp16|bf16)-b[12]-(train|eval)")),
@@ -2363,7 +2384,7 @@ class Wrapper {
   // Managed source clones are admitted by the same revision/tree/clean checks
   // as explicitly supplied checkouts.
   acquire_mutation();
-  for (auto [kind, destination] : std::array{std::pair{"core", &upstream}, std::pair{"plus", &plus_upstream}}) {
+  for (auto [kind, destination] : std::array{std::pair{primary, &upstream}, std::pair{std::string("plus"), &plus_upstream}}) {
    if (!destination->empty()) continue;
    const auto& pin = sources.at(kind);
    *destination = cache + "/tests/rfdetr/sources/" + pin.at("revision").get<std::string>();
@@ -2378,7 +2399,7 @@ class Wrapper {
   require(upstream.find(':') == std::string::npos && plus_upstream.find(':') == std::string::npos && output.find(':') == std::string::npos, "oracle mount paths cannot contain colons");
   Args source_mounts;
   std::string source_trees;
-  for (const auto& [kind, source] : std::array{std::pair{std::string("core"), upstream}, std::pair{std::string("plus"), plus_upstream}}) {
+  for (const auto& [kind, source] : std::array{std::pair{primary, upstream}, std::pair{std::string("plus"), plus_upstream}}) {
    const auto& pin = sources.at(kind);
    require(fs::is_regular_file(source + "/src/" + pin.at("package").get<std::string>() + "/__init__.py"), "oracle source package missing: " + kind);
    const auto source_git = [&](Args command) {
@@ -2394,7 +2415,7 @@ class Wrapper {
    require(tree == pin.at("tree").get<std::string>(), "oracle source tree disagrees with manifest: " + kind);
    require(git_dir.find(':') == std::string::npos && common_dir.find(':') == std::string::npos, "oracle Git mount paths cannot contain colons");
    require(output.empty() || !within(output, source), "oracle output must be outside read-only source checkouts");
-   const auto mount = kind == "core" ? "/upstream" : "/plus-upstream";
+   const auto mount = kind == primary ? "/upstream" : "/plus-upstream";
    append(source_mounts, {"--volume", source + ":" + mount + ":ro", "--volume", git_dir + ":" + mount + "-git:ro", "--volume", common_dir + ":" + mount + "-common:ro"});
    source_trees += tree + "\n";
   }
@@ -2421,7 +2442,7 @@ class Wrapper {
   }
   const auto generation_input = image_input + "\n" + source_trees + "\n" + sdpa + "\n" + capability.dump();
   const auto input = sha(generation_input + (selected_case.empty() ? "" : "\ncase=" + selected_case) + (backward_operators ? "\nbackward_operators=true" : "") +
-                         (export_reference ? "\nexport_reference=true" : "") + (encoder_pretraining_only ? "\nmode=encoder-pretraining" : "\nmode=detector"));
+                         (export_reference ? "\nexport_reference=true" : "") + (deployment ? "\nmode=quantization" : encoder_pretraining_only ? "\nmode=encoder-pretraining" : "\nmode=detector"));
   if (output.empty()) {
    output = cache + "/tests/rfdetr/upstream/" + input + (inventory_only ? "-inventory" : "");
    if (!prepare_only) prepare_logging(output + "/wrapper.log");
@@ -2437,7 +2458,8 @@ class Wrapper {
   if (env("MMLTK_RFDETR_ORACLE_TRACE") == "1") append(args, {"--env", "MMLTK_RFDETR_ORACLE_TRACE=1"});
   // Pin the donor override as well as Torch's reported precision setting.
   // Encoder CPU/CUDA FP32 controls require the requested IEEE arithmetic.
-  if (encoder_pretraining_only) append(args, {"--env", "TORCH_ALLOW_TF32_CUBLAS_OVERRIDE=0"});
+  if (deployment) append(args, {"--env", "PYTHONPATH=/opt/rfdetr-oracle/deployment:/opt/rfdetr-oracle/python"});
+  if (encoder_pretraining_only || deployment) append(args, {"--env", "TORCH_ALLOW_TF32_CUBLAS_OVERRIDE=0"});
   append(args, source_mounts);
   execution_policy(args);
   labels(args, mode);
@@ -2445,6 +2467,7 @@ class Wrapper {
   append(args, {image, "--signal=TERM", "--kill-after=15s", "172800s", "/opt/rfdetr-oracle/mmltk-rfdetr-upstream-oracle", "--upstream", "/upstream", "--plus-upstream", "/plus-upstream", "--output",
                 "/evidence", "--weights", "/weights", "--fingerprint", input, "--sdpa", sdpa});
   if (inventory_only) args.emplace_back("--inventory-only");
+  if (deployment) args.emplace_back("--quantization-only");
   if (encoder_pretraining_only) args.emplace_back("--encoder-pretraining-only");
   if (!selected_case.empty()) append(args, {"--case", selected_case});
   if (backward_operators) args.emplace_back("--backward-operators");
@@ -2456,14 +2479,14 @@ class Wrapper {
    require(retained.value("selected_case", std::string{}) == selected_case, "cached upstream evidence selection differs");
    require(retained.value("backward_operators", false) == backward_operators, "cached upstream diagnostic selection differs");
    require(retained.value("export_reference", false) == export_reference, "cached upstream export reference selection differs");
-   require(retained.value("mode", std::string("detector")) == (encoder_pretraining_only ? "encoder-pretraining" : "detector"), "cached upstream evidence mode differs");
-   require(retained.at("status") == (encoder_pretraining_only ? "encoder_references_complete_native_comparison_pending"
+   require(retained.value("mode", std::string("detector")) == (deployment ? "quantization" : encoder_pretraining_only ? "encoder-pretraining" : "detector"), "cached upstream evidence mode differs");
+   require(retained.at("status") == (deployment ? "quantization_references_complete_native_comparison_pending" : encoder_pretraining_only ? "encoder_references_complete_native_comparison_pending"
                                      : inventory_only         ? "verified_inventory_complete"
                                       : selected_case.empty() ? "references_complete_native_comparison_pending"
                                                               : "selected_reference_native_comparison_pending"),
     "cached upstream evidence is incomplete");
    if (!inventory_only)
-    require(retained.at("format") == (encoder_pretraining_only ? "mmltk.rfdetr.encoder-pretraining.v1" : "mmltk.rfdetr.upstream-oracle.v2") && retained.at("precision_capability") == capability,
+    require(retained.at("format") == (deployment ? "mmltk.rfdetr.quantization.v1" : encoder_pretraining_only ? "mmltk.rfdetr.encoder-pretraining.v1" : "mmltk.rfdetr.upstream-oracle.v2") && retained.at("precision_capability") == capability,
      "cached reference precision capability differs from current hardware");
   } else
    status = owned_docker(name, args).status;
@@ -2479,6 +2502,11 @@ class Wrapper {
     fs::permissions(entry.path(), fs::perms::owner_write | fs::perms::group_write | fs::perms::others_write, fs::perm_options::remove);
   }
   release_mutation();
+  if (deployment) {
+   if (prepare_only) test_environment.push_back("MMLTK_RFDETR_QUANTIZATION_DIR=" + host_path(output));
+   else log("deployment reference ready: " + output + "/manifest.json");
+   return 0;
+  }
   if (encoder_pretraining_only) {
    if (prepare_only)
     test_environment.push_back("MMLTK_RFDETR_ENCODER_PRETRAINING_DIR=" + host_path(output));
@@ -2926,7 +2954,7 @@ cmake --build "${MMLTK_CONTAINER_CACHE_ROOT}/cmake/gui" --parallel "${MMLTK_JOBS
  }
  int run_tests(const std::string& selected, Args arguments) {
   require(!headless || selected == "workspace-wayland", "--headless-compositor is only valid with --test workspace-wayland");
-  require(!(upstream_tests || encoder_pretraining_tests) || selected == "rfdetr" || selected == "all", "--with-upstream is only valid with --test rfdetr or all");
+  require(!(upstream_tests || encoder_pretraining_tests || quantization_tests) || selected == "rfdetr" || selected == "all", "--with-upstream is only valid with --test rfdetr or all");
   if (selected == "list" || selected == "help" || selected == "-h" || selected == "--help") {
    require(arguments.empty(), "--test " + selected + " does not accept additional arguments");
    std::cout << commands::test_help;
@@ -3001,6 +3029,10 @@ cmake --build "${MMLTK_CONTAINER_CACHE_ROOT}/cmake/gui" --parallel "${MMLTK_JOBS
   }
   require(!debugger || executables.size() == 1, "--gdb requires a suite with one executable or an explicit --executable");
   begin_test(selected);
+  if (quantization_tests && !test_environment_value("MMLTK_RFDETR_QUANTIZATION_DIR")) {
+   const auto preparation = oracle({"--quantization-only"}, true);
+   if (preparation) return preparation;
+  }
   if (encoder_pretraining_tests && !test_environment_value("MMLTK_RFDETR_ENCODER_PRETRAINING_DIR")) {
    const auto preparation = oracle({"--encoder-pretraining-only"}, true);
    if (preparation) return preparation;
@@ -3145,8 +3177,8 @@ cmake --build "${MMLTK_CONTAINER_CACHE_ROOT}/cmake/gui" --parallel "${MMLTK_JOBS
   // An explicitly exported evidence directory must also reach the required
   // plain all/Wayland invocations. This never schedules reference generation.
   if (suite == "all" || suite == "rfdetr" || suite == "workspace-wayland")
-   if (const char* supplied = std::getenv("MMLTK_RFDETR_ENCODER_PRETRAINING_DIR"))
-    test_environment.push_back("MMLTK_RFDETR_ENCODER_PRETRAINING_DIR=" + (*supplied ? host_path(supplied) : std::string{}));
+   for (const char* name : {"MMLTK_RFDETR_ENCODER_PRETRAINING_DIR", "MMLTK_RFDETR_QUANTIZATION_DIR"})
+    if (const char* supplied = std::getenv(name)) test_environment.push_back(std::string(name) + "=" + (*supplied ? host_path(supplied) : std::string{}));
   for (std::size_t i = 0; i < arguments.size(); ++i) {
    const auto& argument = arguments[i];
    if (argument == "--") {
@@ -3162,14 +3194,15 @@ cmake --build "${MMLTK_CONTAINER_CACHE_ROOT}/cmake/gui" --parallel "${MMLTK_JOBS
     continue;
    }
    if (argument == "--with-upstream") {
-    require(!encoder_pretraining_tests, "choose one --with-upstream preparation mode");
+    require(!encoder_pretraining_tests && !quantization_tests, "choose one --with-upstream preparation mode");
     upstream_tests = true;
     continue;
    }
    if (argument.starts_with("--with-upstream=")) {
-    require(argument == "--with-upstream=encoder-pretraining", "unknown --with-upstream preparation mode");
-    require(!upstream_tests, "choose one --with-upstream preparation mode");
-    encoder_pretraining_tests = true;
+    require(argument == "--with-upstream=encoder-pretraining" || argument == "--with-upstream=quantization", "unknown --with-upstream preparation mode");
+    require(!upstream_tests && !encoder_pretraining_tests && !quantization_tests, "choose one --with-upstream preparation mode");
+    quantization_tests = argument == "--with-upstream=quantization";
+    encoder_pretraining_tests = !quantization_tests;
     continue;
    }
    if (argument == "--config" || argument == "--executable" || argument == "--env" || argument == "--gdb-command") {

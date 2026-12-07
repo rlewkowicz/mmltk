@@ -28,6 +28,7 @@ public:
   proj = register_module("proj", torch::nn::Linear(dimension_, dimension_));
  }
  torch::Tensor forward(const torch::Tensor& input, const torch::Tensor& rope) {
+  ExportModuleScope origin(*this);
   const auto batch = input.size(0), tokens = input.size(1), width = dimension_ / heads_;
   const auto projected = linear_forward(*qkv, input).reshape({batch, tokens, 3, heads_, width}).permute({2, 0, 3, 1, 4});
   const auto rotate = [&](const torch::Tensor& value) {
@@ -49,7 +50,10 @@ public:
   fc1 = register_module("fc1", torch::nn::Linear(config.dimension, config.feedforward_dimension));
   fc2 = register_module("fc2", torch::nn::Linear(config.feedforward_dimension, config.dimension));
  }
- torch::Tensor forward(const torch::Tensor& input) { return linear_forward(*fc2, torch::gelu(linear_forward(*fc1, input))); }
+ torch::Tensor forward(const torch::Tensor& input) {
+  ExportModuleScope origin(*this);
+  return linear_forward(*fc2, torch::gelu(linear_forward(*fc1, input)));
+ }
  torch::nn::Linear fc1{nullptr}, fc2{nullptr};
 };
 class PeBlock final : public torch::nn::Module {
@@ -61,6 +65,7 @@ public:
   mlp = register_module("mlp", std::make_shared<PeMlp>(config));
  }
  torch::Tensor forward(const torch::Tensor& input, const torch::Tensor& rope) {
+  ExportModuleScope origin(*this);
   const auto attended = input + attn->forward(norm1->forward(input), rope);
   return attended + mlp->forward(norm2->forward(attended));
  }

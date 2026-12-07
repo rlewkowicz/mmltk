@@ -39,6 +39,7 @@ torch::Tensor model_scaled_dot_product_attention(
  return at::scaled_dot_product_attention(query, key, value, admitted_mask.defined() ? std::optional<torch::Tensor>(admitted_mask) : std::nullopt, 0.0, false, scale);
 }
 torch::Tensor keypoint_self_attention(torch::nn::MultiheadAttention& attention, const torch::Tensor& target, const torch::Tensor& position, const torch::Tensor& excluded, bool force_math) {
+ detail::ExportModuleScope origin(*attention);
  const int64_t batch = target.size(0), count = target.size(1), width = target.size(2), heads = attention->options.num_heads();
  const auto positioned = (target + position).transpose(0, 1);
  const auto values = target.transpose(0, 1);
@@ -64,6 +65,7 @@ torch::Tensor grouped_attention(
 }  // namespace
 torch::Tensor isolated_group_self_attention(
  torch::nn::MultiheadAttention& attention, const torch::Tensor& target, const torch::Tensor& query_position, const DecoderQueryLayout& layout, bool force_math) {
+ detail::ExportModuleScope origin(*attention);
  if (target.dim() != 3 || query_position.sizes() != target.sizes() || target.size(1) != layout.total_queries() || layout.ordinary.groups <= 0 || layout.ordinary.queries_per_group <= 0) {
   throw std::runtime_error("decoder query tensors do not match their typed group layout");
  }

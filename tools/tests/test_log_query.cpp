@@ -2432,10 +2432,13 @@ void test_help_documents_grammar_and_native_wrapper_is_executable() {
  WrapperFixture wrapper("#!/bin/sh\nexit 99\n");
  const auto test_help = wrapper.invoke({"--test", "help"});
  EQ(test_help.exit_code, 0);
- includes(test_help.out, {"--with-upstream", "--with-upstream=encoder-pretraining", "Ordinary all/rfdetr runs never generate upstream references"});
+ includes(test_help.out, {"--with-upstream", "--with-upstream=encoder-pretraining", "--with-upstream=quantization", "Ordinary all/rfdetr runs never generate upstream references"});
  const auto oracle_help = wrapper.invoke({"--diagnose-rfdetr-upstream", "--help"});
  EQ(oracle_help.exit_code, 0);
- includes(oracle_help.out, {"--case ID", "selected references never certify the full matrix", "--encoder-pretraining-only", "MMLTK_RFDETR_ENCODER_PRETRAINING_DIR"});
+ includes(oracle_help.out, {"--case ID", "selected references never certify the full matrix", "--encoder-pretraining-only", "MMLTK_RFDETR_ENCODER_PRETRAINING_DIR", "--quantization-only", "MMLTK_RFDETR_QUANTIZATION_DIR"});
+ const auto gpu = wrapper.invoke({"--diagnose-gpu-program", "--help"});
+ EQ(gpu.exit_code, 0);
+ includes(gpu.out, {"--torch", "--onnx", "--input PATH", "/diagnostic/input/0", "/diagnostic/input/1", "PROGRAM_ARGS"});
  wrapper.write("tools/oracle/rfdetr_sources.json", support::read_text(repository() / "tools/oracle/rfdetr_sources.json"));
  const auto invalid_case = wrapper.invoke({"--diagnose-rfdetr-upstream", "--case", "invalid"});
  EQ(invalid_case.exit_code, 1);
@@ -2444,7 +2447,7 @@ void test_help_documents_grammar_and_native_wrapper_is_executable() {
  const auto retired = wrapper.invoke({"--diagnose-rfdetr-upstream", "--case", "rf-detr-nano-controlled-group2-fp32-b1-eval", "--output", (wrapper.root / "retired").string()});
  EQ(retired.exit_code, 1);
  HAS(retired.err, "reference payloads were retired");
- for (const char* mode : {"--with-upstream", "--with-upstream=encoder-pretraining"}) {
+ for (const char* mode : {"--with-upstream", "--with-upstream=encoder-pretraining", "--with-upstream=quantization"}) {
   const auto invalid = wrapper.invoke({"--test", "core", mode});
   EQ(invalid.exit_code, 1);
   HAS(invalid.err, "--with-upstream is only valid with --test rfdetr or all");
@@ -2453,8 +2456,11 @@ void test_help_documents_grammar_and_native_wrapper_is_executable() {
   const auto rejected = wrapper.invoke(plus({"--diagnose-rfdetr-upstream", "--encoder-pretraining-only"}, suffix));
   EQ(rejected.exit_code, 1);
   HAS(rejected.err, "--encoder-pretraining-only excludes");
+  const auto deployment = wrapper.invoke(plus({"--diagnose-rfdetr-upstream", "--quantization-only"}, suffix));
+  EQ(deployment.exit_code, 1);
+  HAS(deployment.err, "--quantization-only excludes");
  }
- for (const auto& options : std::vector<Strings>{{"--with-upstream=unknown"}, {"--with-upstream", "--with-upstream=encoder-pretraining"}, {"--with-upstream=encoder-pretraining", "--with-upstream"}})
+ for (const auto& options : std::vector<Strings>{{"--with-upstream=unknown"}, {"--with-upstream", "--with-upstream=encoder-pretraining"}, {"--with-upstream=encoder-pretraining", "--with-upstream"}, {"--with-upstream=quantization", "--with-upstream=encoder-pretraining"}})
   NE(wrapper.invoke(plus({"--test", "rfdetr"}, options)).exit_code, 0);
 }
 void test_wrapper_retains_both_streams_and_queryable_terminal_status() {
@@ -2869,12 +2875,14 @@ int package_docker(const Strings& args) {
   }
   if (name.ends_with("-upstream-capability")) std::cout << R"({"fp32":true,"fp16":true,"bf16":true})" << '\n';
   if (name.ends_with("-upstream")) {
-   if (support::env("TEST_ENCODER_ORACLE_SUCCESS") == "1" && std::find(args.begin(), args.end(), "--encoder-pretraining-only") != args.end()) {
+   const bool deployment = std::find(args.begin(), args.end(), "--quantization-only") != args.end();
+   if (support::env("TEST_ENCODER_ORACLE_SUCCESS") == "1" && (deployment || std::find(args.begin(), args.end(), "--encoder-pretraining-only") != args.end())) {
     const auto output = required_evidence_output(args);
-    support::write_json(
-     fs::path(output) / "manifest.json", {{"format", "mmltk.rfdetr.encoder-pretraining.v1"}, {"mode", "encoder-pretraining"}, {"status", "encoder_references_complete_native_comparison_pending"},
-                                          {"sources", support::read_json(root / "tools/oracle/rfdetr_sources.json")}, {"fingerprint", option_value(args, "--fingerprint")},
-                                          {"precision_capability", {{"fp32", true}, {"fp16", true}, {"bf16", true}}}});
+    const std::string mode = deployment ? "quantization" : "encoder-pretraining";
+    support::write_json(fs::path(output) / "manifest.json",
+     {{"format", "mmltk.rfdetr." + mode + ".v1"}, {"mode", mode}, {"status", deployment ? "quantization_references_complete_native_comparison_pending" : "encoder_references_complete_native_comparison_pending"},
+      {"sources", support::read_json(root / "tools/oracle/rfdetr_sources.json")}, {"fingerprint", option_value(args, "--fingerprint")},
+      {"precision_capability", {{"fp32", true}, {"fp16", true}, {"bf16", true}}}});
    } else
     return 41;  // Stop before native numerical comparisons.
   }
@@ -2953,9 +2961,9 @@ void prepare_oracle_sources(PackageFixture& f) {
  const auto pins = support::read_json(repository() / "tools/oracle/rfdetr_sources.json");
  const auto cached_sources = f.root / ".cache/tests/rfdetr/sources";
  fs::create_directories(cached_sources);
- for (const auto* kind : {"core", "plus"}) {
+ for (const std::string kind : {"core", "plus", "deployment"}) {
   const auto& pin = pins.at(kind);
-  const std::string source = std::string(kind) == "core" ? "upstream" : "plus-upstream";
+  const std::string source = kind == "core" ? "upstream" : kind + "-upstream";
   fs::create_directories(f.root / source / ".git");
   f.write(source + "/src/" + pin.at("package").get<std::string>() + "/__init__.py", "fixture\n");
   fs::create_directory_symlink(f.root / source, cached_sources / pin.at("revision").get<std::string>());
@@ -2968,6 +2976,7 @@ while [ "$#" -gt 0 ]; do
  shift
 done
 case "$source" in
+ */deployment-upstream) revision=$TEST_ORACLE_deployment_REVISION; tree=$TEST_ORACLE_deployment_TREE;;
  */plus-upstream) revision=$TEST_ORACLE_plus_REVISION; tree=$TEST_ORACLE_plus_TREE;;
  *) revision=$TEST_ORACLE_core_REVISION; tree=$TEST_ORACLE_core_TREE;;
 esac
@@ -3240,7 +3249,9 @@ void test_tools_tidy_and_oracle_mount_diagnostic_runtime_readonly() {
  HAS(reuse.err, "cached upstream evidence mode differs");
 }
 void test_encoder_preparation_and_explicit_evidence_routing() {
- const std::string variable = "MMLTK_RFDETR_ENCODER_PRETRAINING_DIR";
+ for (bool deployment : {false, true}) {
+ const std::string variable = deployment ? "MMLTK_RFDETR_QUANTIZATION_DIR" : "MMLTK_RFDETR_ENCODER_PRETRAINING_DIR";
+ const std::string selector = deployment ? "--with-upstream=quantization" : "--with-upstream=encoder-pretraining";
  for (const std::string suite : {"all", "rfdetr", "workspace-wayland"}) {
   PackageFixture f;
   prepare_oracle_sources(f);
@@ -3272,7 +3283,11 @@ void test_encoder_preparation_and_explicit_evidence_routing() {
     }
     if (path.stem().string().ends_with("-upstream")) {
      ++producers;
-     CHECK(std::find(arguments.begin(), arguments.end(), "--encoder-pretraining-only") != arguments.end());
+     CHECK(std::find(arguments.begin(), arguments.end(), deployment ? "--quantization-only" : "--encoder-pretraining-only") != arguments.end());
+     if (deployment) {
+      CHECK(std::find(arguments.begin(), arguments.end(), "PYTHONPATH=/opt/rfdetr-oracle/deployment:/opt/rfdetr-oracle/python") != arguments.end());
+      CHECK(std::find(arguments.begin(), arguments.end(), (f.root / "deployment-upstream").string() + ":/upstream:ro") != arguments.end());
+     }
      produced = required_evidence_output(arguments);
      CHECK(fs::is_regular_file(fs::path(produced) / "manifest.json"));
      FALSE(fs::exists(fs::path(produced) / "inventory"));
@@ -3294,11 +3309,11 @@ void test_encoder_preparation_and_explicit_evidence_routing() {
   };
   const auto explicit_path = "/host" + (f.root / "explicit-encoder-evidence").string();
   if (!workspace) {
-   const auto prepared = run({"--with-upstream=encoder-pretraining"}, std::nullopt, true);
-   run({"--with-upstream=encoder-pretraining", "--env", variable + "=/host" + prepared}, "/host" + prepared);
+   const auto prepared = run({selector}, std::nullopt, true);
+   run({selector, "--env", variable + "=/host" + prepared}, "/host" + prepared);
    // Empty explicit values remain supplied: the native admission case rejects
    // them; wrapper preparation must not silently replace them with references.
-   run({"--with-upstream=encoder-pretraining", "--env", variable + '='}, std::string{});
+   run({selector, "--env", variable + '='}, std::string{});
   }
   run({}, std::nullopt);
   run({"--env", variable + '=' + explicit_path}, explicit_path);
@@ -3310,8 +3325,39 @@ void test_encoder_preparation_and_explicit_evidence_routing() {
   run({"--env", variable + '='}, std::string{});
   f.options.env[variable] = "";
   run({}, std::string{});
-  if (!workspace) run({"--with-upstream=encoder-pretraining"}, std::string{});
+  if (!workspace) run({selector}, std::string{});
  }
+ }
+}
+void test_gpu_program_compiles_with_selected_libraries_and_mounts_explicit_inputs() {
+ PackageFixture f;
+ const auto source = f.write("probes/inspect.cpp", "int main() {}");
+ const auto first = f.write("inputs/selected model.onnx", "onnx");
+ const auto second = f.write("inputs/selected weights.pt", "checkpoint");
+ const auto result = f.invoke({"--diagnose-gpu-program", "--onnx", "--input", first.string(), "--torch", "--input", second.string(), source.string(),
+                               "/diagnostic/input/0", "/diagnostic/input/1"});
+ if (result.exit_code) throw Failure(result.err);
+ bool compiled = false, ran = false;
+ for (const auto& file : matching_files(f.root / "containers", "", ".json")) {
+  const auto arguments = support::read_json(file).get<Strings>();
+  const auto has = [&](const std::string& needle) { return std::find(arguments.begin(), arguments.end(), needle) != arguments.end(); };
+  if (file.stem().string().ends_with("-gpu-program-build")) {
+   compiled = true;
+   CHECK(has("MMLTK_DIAGNOSTIC_TORCH=1") && has("MMLTK_DIAGNOSTIC_ONNX=1"));
+   CHECK(has(source.parent_path().string() + ":/diagnostic/source:ro"));
+   FALSE(has(first.string() + ":/diagnostic/input/0:ro"));
+  } else if (file.stem().string().ends_with("-gpu-program")) {
+   ran = true;
+   CHECK(has(first.string() + ":/diagnostic/input/0:ro"));
+   CHECK(has(second.string() + ":/diagnostic/input/1:ro"));
+   EQ(arguments.at(arguments.size() - 2), "/diagnostic/input/0");
+   EQ(arguments.back(), "/diagnostic/input/1");
+  }
+ }
+ CHECK(compiled && ran);
+ const auto invalid = f.invoke({"--diagnose-gpu-program", "--input", first.parent_path().string(), source.string()});
+ NE(invalid.exit_code, 0);
+ HAS(invalid.err, "readable regular file");
 }
 void test_tools_tidy_grouped_selection_and_module_resume() {
  FileFixture f;
@@ -4702,6 +4748,7 @@ constexpr Case cases[]{
  {"NativeToolTests.test_package_callers_cancel_and_reap_archive_and_hash_descendants", test_package_callers_cancel_and_reap_archive_and_hash_descendants},
  {"NativeToolTests.test_native_process_selection_artifact_bounds_and_actions", test_native_process_selection_artifact_bounds_and_actions},
  {"NativeToolTests.test_tools_tidy_and_oracle_mount_diagnostic_runtime_readonly", test_tools_tidy_and_oracle_mount_diagnostic_runtime_readonly},
+ {"NativeToolTests.test_gpu_program_compiles_with_selected_libraries_and_mounts_explicit_inputs", test_gpu_program_compiles_with_selected_libraries_and_mounts_explicit_inputs},
  {"NativeToolTests.test_encoder_preparation_and_explicit_evidence_routing", test_encoder_preparation_and_explicit_evidence_routing},
  {"NativeToolTests.test_native_compiler_launcher_preserves_arguments_cache_and_status", test_native_compiler_launcher_preserves_arguments_cache_and_status},
  {"ParserTests.test_boolean_precedence_implicit_and_and_quoted_terms", test_boolean_precedence_implicit_and_and_quoted_terms},

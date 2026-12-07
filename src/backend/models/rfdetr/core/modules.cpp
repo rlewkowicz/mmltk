@@ -105,6 +105,7 @@ MlpImpl::MlpImpl(int64_t input_dim, int64_t hidden_dim, int64_t output_dim, int6
  }
 }
 torch::Tensor MlpImpl::forward(torch::Tensor x) {
+ detail::ExportModuleScope origin(*this);
  for (int64_t index = 0; index < num_layers_; ++index) {
   x = detail::linear_forward(*layers[index]->as<torch::nn::Linear>(), x);
   if (index + 1 < num_layers_) { x = torch::relu(x); }
@@ -345,6 +346,7 @@ std::vector<Output> SegmentationHeadImpl::collect_head_outputs(const torch::Tens
 }
 std::vector<torch::Tensor> SegmentationHeadImpl::forward(
  const torch::Tensor& spatial_features, const std::vector<torch::Tensor>& query_features, std::pair<int64_t, int64_t> image_size, bool skip_blocks, ModelOutputSelection selection) {
+ detail::ExportModuleScope origin(*this);
  return collect_head_outputs<torch::Tensor>(spatial_features, query_features, image_size, skip_blocks, selection,
   [this](const torch::Tensor& spatial, const torch::Tensor& queries) { return torch::einsum("bchw,bnc->bnhw", {spatial, queries}) + bias; });
 }

@@ -41,9 +41,27 @@ namespace mmltk::backend::models::rfdetr {
 namespace runtime = mmltk::backend::ml::runtime;
 namespace torch_cuda = mmltk::backend::ml::cuda;
 namespace {
-std::string export_member_name(std::string name) {
- std::replace(name.begin(), name.end(), '.', '_');
- return name;
+// Bind attribute identities before lowering replaces their GetAttr producers.
+void assign_parameter_origins(torch::jit::Graph& graph, const std::unordered_map<std::string, std::string>& members) {
+ const auto root = graph.current_scope()->getRoot();
+ for (auto* node : graph.nodes()) {
+  if (node->kind() != c10::prim::GetAttr) continue;
+  const auto found = members.find(node->s(c10::attr::name));
+  if (found == members.end()) continue;
+  const auto& name = found->second;
+  node->setScope(root->push(c10::Symbol::scope(name)));
+  const auto owner = name.rfind('.');
+  if (owner == std::string::npos) continue;
+  const auto scope = root->push(c10::Symbol::scope(name.substr(0, owner)));
+  for (const auto& use : node->output()->uses()) {
+   // Only weight-bearing slots identify their operation's module. A parameter
+   // used as activation or as a residual cannot change its consumer's origin.
+   const auto kind = use.user->kind();
+   if ((use.offset == 1 && (kind == c10::aten::linear || kind == c10::aten::_convolution || kind == c10::aten::conv2d)) ||
+       (use.offset == 2 && (kind == c10::aten::layer_norm || kind == c10::aten::native_layer_norm)))
+    use.user->setScope(scope);
+  }
+ }
 }
 void erase_unused_module_self_input(const std::shared_ptr<torch::jit::Graph>& graph) {
  if (!graph->inputs().empty() && graph->inputs().front()->type()->kind() == c10::TypeKind::ClassType) { graph->eraseInput(0); }
@@ -81,17 +99,26 @@ void export_model_onnx(NativeRfDetrModel& model, const std::filesystem::path& ou
   auto compilation_unit = std::make_shared<torch::jit::CompilationUnit>();
   auto class_type = torch::jit::ClassType::create("__torch__.NativeRfDetrOnnxExport", compilation_unit, true);
   torch::jit::Module export_module(compilation_unit, class_type);
-  for (const auto& parameter : technical_model.named_parameters(true)) {
-   const auto name = export_member_name(parameter.key());
-   export_module.register_parameter(name, parameter.value(), false);
-  }
-  for (const auto& buffer : technical_model.named_buffers(true)) {
-   const auto name = export_member_name(buffer.key());
-   export_module.register_buffer(name, buffer.value());
-  }
+  std::unordered_map<std::string, std::string> registered_names;
+  const auto register_tensor = [&](const auto& item, bool buffer) {
+   // Preserve the exported tensor names. Disambiguate the rare collision
+   // between flattened paths while retaining the exact registered origin.
+   auto alias = item.key();
+   std::ranges::replace(alias, '.', '_');
+   if (registered_names.contains(alias)) {
+    const auto prefix = alias + "_";
+    auto suffix = registered_names.size();
+    do { alias = prefix + std::to_string(suffix++); } while (registered_names.contains(alias));
+   }
+   registered_names.emplace(alias, item.key());
+   if (buffer) export_module.register_buffer(alias, item.value());
+   else export_module.register_parameter(alias, item.value(), false);
+  };
+  for (const auto& tensor : technical_model.named_parameters(true)) register_tensor(tensor, false);
+  for (const auto& tensor : technical_model.named_buffers(true)) register_tensor(tensor, true);
   const auto task = model.config().task;
   auto traced = torch::jit::tracer::trace({dummy_pixels}, [&technical_model, dummy_mask, task](torch::jit::Stack args) {
-   const auto outputs = technical_model.forward(NestedTensor{args[0].toTensor(), dummy_mask}, true);
+   const auto outputs = technical_model.forward_for_onnx_trace(NestedTensor{args[0].toTensor(), dummy_mask});
    torch::jit::Stack stack;
    stack.reserve(RfdetrOutputSchema::count(task));
    RfdetrOutputProjection::visit(outputs.main, [&]<RfdetrOutputRole Role>(RfdetrOutputPolicy facts, const auto& tensor) {
@@ -112,6 +139,7 @@ void export_model_onnx(NativeRfDetrModel& model, const std::filesystem::path& ou
   for (const auto& tensor : export_module.named_parameters(true)) { collect(tensor.name, tensor.value); }
   for (const auto& tensor : export_module.named_buffers(true)) { collect(tensor.name, tensor.value); }
   const auto graph = traced.first->graph;
+  assign_parameter_origins(*graph, registered_names);
   lower_graph_for_onnx_export({
    .graph = graph.get(),
    .initializer_context = &lowering_initializers,

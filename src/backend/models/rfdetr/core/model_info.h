@@ -9,6 +9,7 @@
 #include <optional>
 #include <stdexcept>
 #include "src/backend/models/rfdetr/contract/class_layout.h"
+#include "src/backend/models/rfdetr/contract/deployment.h"
 #include "src/backend/models/rfdetr/contract/output_roles.h"
 #include <string>
 #include <vector>
@@ -77,6 +78,12 @@ private:
   return result;
  }();
 };
+struct AdmittedDeploymentInput final {
+ ModelTask task;
+ std::int64_t channels, height, width;
+ std::optional<DeploymentCalibration> calibration;
+};
+[[nodiscard]] AdmittedDeploymentInput admit_deployment_input(ModelInfo& model, const DeploymentBuild& request, const std::filesystem::path& selected_training_split = {});
 class ResolvedClassLayout;
 void validate_rfdetr_output_contract(const RfdetrOutputContract&, const ResolvedClassLayout* layout = nullptr);
 [[nodiscard]] RfdetrOutputRoles validate_rfdetr_output_layout(ModelInfo& info);

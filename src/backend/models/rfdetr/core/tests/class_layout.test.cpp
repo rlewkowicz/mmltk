@@ -171,6 +171,28 @@ TEST_CASE("Artifact output roles preserve persisted identity and all task orderi
   }
  } while (std::next_permutation(order.begin(), order.begin() + original.outputs.size()));
 }
+TEST_CASE("Upstream output names retain order, role and joint contracts", "[model][rfdetr][layout]") {
+ using Role = r::RfdetrOutputRole;
+ const auto task = GENERATE(r::ModelTask::Detection, r::ModelTask::Segmentation, r::ModelTask::Keypoints);
+ auto info = task_output_info(task);
+ for (auto& output : info.outputs) {
+  r::RfdetrOutputSchema::visit([&]<Role Candidate>(r::RfdetrOutputPolicy facts) {
+   if (output.role == Candidate) output.name = facts.upstream_name;
+  });
+  output.role = Role::Unspecified;
+ }
+ info.outputs[0].shape.back() = 4; // Four logit slots and four box coordinates.
+ std::swap(info.outputs[0], info.outputs[1]);
+ auto conflict = info;
+ r::apply_rfdetr_output_roles(conflict, std::array{r::RfdetrNamedOutputRole{"labels", Role::Boxes}});
+ CHECK_THROWS_AS(r::validate_rfdetr_output_layout(conflict), std::invalid_argument);
+ const auto roles = r::validate_rfdetr_output_layout(info);
+ CHECK(roles.index<Role::Boxes>() == 0);
+ CHECK(roles.index<Role::Logits>() == 1);
+ CHECK(info.outputs[0].name == "dets");
+ CHECK(info.outputs[1].name == "labels");
+ CHECK(info.num_classes == 4);
+}
 TEST_CASE("Artifact task roles reject contradictory incomplete and unsupported outputs", "[model][rfdetr][layout]") {
  using Role = r::RfdetrOutputRole;
  const auto task = GENERATE(r::ModelTask::Detection, r::ModelTask::Segmentation, r::ModelTask::Keypoints);
@@ -211,6 +233,36 @@ TEST_CASE("Artifact task roles reject contradictory incomplete and unsupported o
   for (auto& output : info.outputs) output.dtype = "int32";
  }
  CHECK_THROWS_AS(r::validate_rfdetr_output_layout(info), std::invalid_argument);
+}
+TEST_CASE("Deployment admission binds calibration to the source's image geometry and task", "[rfdetr][deployment]") {
+ auto info = task_output_info(r::ModelTask::Segmentation);
+ info.input = {"pixels", {2, 3, 32, 48}, "float32"};
+ r::DeploymentBuild build;
+ build.batch_size = 2;
+ CHECK(build.precision == r::DeploymentPrecision::Float16);
+ REQUIRE_FALSE(r::admit_deployment_input(info, build).calibration);
+ build.calibration.emplace();
+ build.calibration->source = r::CalibrationSource::TrainingSplit;
+ CHECK_THROWS_AS(r::admit_deployment_input(info, build), std::invalid_argument);
+ build.precision = r::DeploymentPrecision::MixedInt8Float16;
+ CHECK_THROWS_AS(r::admit_deployment_input(info, build), std::invalid_argument);
+ const auto input = r::admit_deployment_input(info, build, "selected-training.bin");
+ CHECK(input.task == r::ModelTask::Segmentation);
+ CHECK(input.channels == 3);
+ CHECK(input.height == 32);
+ CHECK(input.width == 48);
+ REQUIRE(input.calibration);
+ CHECK(input.calibration->path == "selected-training.bin");
+ CHECK(input.calibration->source == r::CalibrationSource::CompiledDataset);
+ SECTION("dynamic batch") { info.input.shape[0] = -1; }
+ SECTION("fixed batch mismatch") { build.batch_size = 1; }
+ SECTION("fixed output batch mismatch") {
+  for (auto& output : info.outputs) output.shape[0] = 1;
+ }
+ SECTION("missing source") { build.calibration.reset(); }
+ SECTION("explicit training path") { build.calibration->path = "held-out.bin"; }
+ SECTION("unavailable channel") { info.input.shape[1] = 1; }
+ CHECK_THROWS_AS(r::admit_deployment_input(info, build, "selected-training.bin"), std::invalid_argument);
 }
 TEST_CASE("Model schema admission bounds escaped JSON and validates optional raw evidence", "[rfdetr][layout][keypoints]") {
  catalog::ClassKeypointSchema joints;

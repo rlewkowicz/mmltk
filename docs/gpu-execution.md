@@ -609,6 +609,36 @@ counter-isolation, and independent raster-oracle cases. Capture/counter cases ne
 no external oracle and prove no full-oracle coverage. See [tooling](commands.md#shiftlut-model-tooling)
 and [evidence ownership](validation.md#gui-behavior-and-evidence-ownership).
 
+## Model artifact inspection
+
+The reusable [C++ model inspector](../tools/diagnostics/model_inspect.cpp) reads
+ONNX graphs and native LibTorch archives without running model forwards or a
+Python checkpoint loader. It can run while the GUI remains open:
+
+```bash
+./mmltk --diagnose-gpu-program --torch --onnx \
+  --input ./model.onnx --input ./weights.pt \
+  tools/diagnostics/model_inspect.cpp \
+  /diagnostic/input/0 /diagnostic/input/1 \
+  --match class_embed --match bbox_embed --match segmentation_head --channels \
+  > build/validation/model-inspection.json
+```
+
+Inputs are mounted read-only in the supplied order. The existing development
+image compiles the inspector and the validation image runs it. `--match` selects
+initializer, tensor-attribute and archive details; repeated fragments are alternatives.
+`--channels` adds per-axis absolute maxima without assuming which axis represents
+an output channel. `--nodes` includes the complete top-level operator inventory.
+The default report includes graph I/O, embedded metadata, recursive operator and
+quantization counts, stored tensor types, selected tensor statistics and bounded
+output-producer paths. External ONNX tensor payloads are reported but not loaded.
+Python pickle checkpoints are unsupported; use an admitted native checkpoint.
+
+These facts establish storage and graph types, not TensorRT's actual selected
+kernel precision or a quantized model's accuracy. Model cache lineage must use
+the admitted source and build identity; acceptance fixtures also populate caches,
+so the newest cached file is not necessarily the user's last Live model.
+
 ## Read-only capability inspection
 
 ```bash

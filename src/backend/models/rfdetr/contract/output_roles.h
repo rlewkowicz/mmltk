@@ -13,6 +13,7 @@
 namespace mmltk::backend::models::rfdetr {
 struct RfdetrOutputPolicy final {
  std::string_view name{};
+ std::string_view upstream_name{};
  std::uint8_t rank = 0;
  bool executable = false;
  // An executable role without a task is required by every model task.
@@ -23,21 +24,22 @@ struct RfdetrOutputPolicy final {
 // and optional task without duplicating the declared role facts.
 struct RfdetrOutputDeclaration final {
  const char* name;
+ const char* upstream_name;
  std::uint8_t rank;
  bool executable;
  bool has_task;
  ModelTask task;
- consteval RfdetrOutputDeclaration(std::string_view output_name = {}, std::uint8_t output_rank = 0, bool can_execute = false, std::optional<ModelTask> selected_task = {})
-     : name(std::define_static_string(output_name)), rank(output_rank), executable(can_execute), has_task(selected_task.has_value()), task(selected_task.value_or(ModelTask::Detection)) {}
+ consteval RfdetrOutputDeclaration(std::string_view output_name = {}, std::string_view external_name = {}, std::uint8_t output_rank = 0, bool can_execute = false, std::optional<ModelTask> selected_task = {})
+     : name(std::define_static_string(output_name)), upstream_name(std::define_static_string(external_name)), rank(output_rank), executable(can_execute), has_task(selected_task.has_value()), task(selected_task.value_or(ModelTask::Detection)) {}
 };
 // Persisted identities and spellings are independent of execution support.
 // Executable declaration order is the external tensor order.
 enum class RfdetrOutputRole : std::uint8_t {
  Unspecified[[= RfdetrOutputDeclaration{}]] = 0,
- Logits[[= RfdetrOutputDeclaration{"pred_logits", 3, true}]] = 1,
- Boxes[[= RfdetrOutputDeclaration{"pred_boxes", 3, true}]] = 2,
- Masks[[= RfdetrOutputDeclaration{"pred_masks", 4, true, ModelTask::Segmentation}]] = 3,
- Keypoints[[= RfdetrOutputDeclaration{"pred_keypoints", 4, true, ModelTask::Keypoints}]] = 4,
+ Logits[[= RfdetrOutputDeclaration{"pred_logits", "labels", 3, true}]] = 1,
+ Boxes[[= RfdetrOutputDeclaration{"pred_boxes", "dets", 3, true}]] = 2,
+ Masks[[= RfdetrOutputDeclaration{"pred_masks", "masks", 4, true, ModelTask::Segmentation}]] = 3,
+ Keypoints[[= RfdetrOutputDeclaration{"pred_keypoints", "keypoints", 4, true, ModelTask::Keypoints}]] = 4,
  KeypointScores[[= RfdetrOutputDeclaration{}]] = 5,
  KeypointPrecision[[= RfdetrOutputDeclaration{}]] = 6,
 };
@@ -47,8 +49,9 @@ struct RfdetrOutputSchema final {
  template <std::meta::info Member>
  [[nodiscard]] static consteval RfdetrOutputPolicy policy() {
   constexpr auto declaration = mmltk::frameworks::reflection::reflected_annotation<Member, RfdetrOutputDeclaration>();
-  constexpr RfdetrOutputPolicy result{declaration.name, declaration.rank, declaration.executable, declaration.has_task ? std::optional{declaration.task} : std::nullopt};
-  static_assert(result.executable ? !result.name.empty() && result.rank >= 3 : result.name.empty() && result.rank == 0 && !result.task);
+  constexpr RfdetrOutputPolicy result{declaration.name, declaration.upstream_name, declaration.rank, declaration.executable, declaration.has_task ? std::optional{declaration.task} : std::nullopt};
+  static_assert(result.executable ? !result.name.empty() && !result.upstream_name.empty() && result.rank >= 3 :
+                                   result.name.empty() && result.upstream_name.empty() && result.rank == 0 && !result.task);
   static_assert(!result.task || mmltk::frameworks::reflection::enum_contains(*result.task));
   return result;
  }
@@ -74,10 +77,10 @@ struct RfdetrOutputSchema final {
   visit([&]<RfdetrOutputRole>(RfdetrOutputPolicy facts) { result += facts.supports(task); });
   return result;
  }
- [[nodiscard]] static constexpr RfdetrOutputRole canonical_role(std::string_view name) {
+ [[nodiscard]] static constexpr RfdetrOutputRole canonical_role(std::string_view name, bool upstream = false) {
   auto result = RfdetrOutputRole::Unspecified;
   visit([&]<RfdetrOutputRole Role>(RfdetrOutputPolicy facts) {
-   if (facts.name == name) result = Role;
+   if ((upstream ? facts.upstream_name : facts.name) == name) result = Role;
   });
   return result;
  }
@@ -94,7 +97,7 @@ static_assert([]<class Schema>() consteval {
   constexpr auto facts = Schema::template policy<member>();
   template for (constexpr auto other : Schema::members) {
    if constexpr (member != other && facts.executable && Schema::template policy<other>().executable)
-    if (facts.name == Schema::template policy<other>().name) return false;
+    if (facts.name == Schema::template policy<other>().name || facts.upstream_name == Schema::template policy<other>().upstream_name || facts.name == Schema::template policy<other>().upstream_name) return false;
   }
  }
  return true;

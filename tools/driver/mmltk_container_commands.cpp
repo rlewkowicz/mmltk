@@ -177,6 +177,12 @@ export {
         exit 1
     )MMLTK";
  inline const std::string gpu_compile = R"MMLTK(
+            onnx_flags=()
+            if [[ "${MMLTK_DIAGNOSTIC_ONNX}" == 1 ]]; then
+                mkdir -p /tmp/mmltk-system-protobuf && ln -s /usr/include/google /tmp/mmltk-system-protobuf/google || exit
+                onnx_flags=(-DONNX_ML=1 -DONNX_NAMESPACE=mmltk_onnx -I/tmp/mmltk-system-protobuf -I/opt/onnx/include
+                    -fuse-ld=mold /opt/onnx/lib/libonnx.a /opt/onnx/lib/libonnx_proto.a -lprotobuf -pthread)
+            fi
             torch_flags=()
             if [[ "${MMLTK_DIAGNOSTIC_TORCH}" == 1 ]]; then
                 torch_root=$(python3 -c "import torch; print(torch.__path__[0])") || exit
@@ -187,9 +193,9 @@ export {
             fi
             exec /opt/gcc-16.2/bin/g++ -std=c++26 -freflection -O2 -g -Wall -Wextra \
                 -Wno-missing-field-initializers \
-                -I"${CUDA_HOME}/include" "/diagnostic/source/${MMLTK_DIAGNOSTIC_SOURCE}" \
+                -I/diagnostic/include -I"${CUDA_HOME}/include" "/diagnostic/source/${MMLTK_DIAGNOSTIC_SOURCE}" \
                 -L"${CUDA_HOME}/lib64/stubs" -lcuda -lvulkan \
-                "${torch_flags[@]}" \
+                "${onnx_flags[@]}" "${torch_flags[@]}" \
                 -o /diagnostic/output/probe
         )MMLTK";
  inline const std::string contract = R"MMLTK(
@@ -242,6 +248,7 @@ For headless-compositor, arguments after -- run a command in the private composi
 For cuda-vulkan, arguments after -- are width height allocation-pairs transfers validation context-mode memory-owner process-mode; use -- --help.
 Test options:
   --with-upstream             Opt in to RF-DETR upstream references and historical-session preparation (may exceed 1 TiB)
+  --with-upstream=quantization  Prepare deployment precision references on the separately pinned exporter
   --with-upstream=encoder-pretraining  Prepare only base encoder initialization evidence; no detector inventory or historical session
   --executable <target>       Build and run one executable owned by the suite
   --config <release|dev>      Select the containerized CMake graph
@@ -253,6 +260,7 @@ Ordinary all/rfdetr runs never generate upstream references or historical sessio
 Their external-evidence cases skip unless --with-upstream or an explicit --env evidence path is supplied.
 )MMLTK";
  inline const std::string oracle_help = R"MMLTK(Usage: ./mmltk --diagnose-rfdetr-upstream [--upstream PATH] [--plus-upstream PATH] [--output PATH] [--inventory-only] [--sdpa default|math]
+       ./mmltk --diagnose-rfdetr-upstream --quantization-only [--upstream DEPLOYMENT_CHECKOUT] [--output PATH]
        ./mmltk --diagnose-rfdetr-upstream --encoder-pretraining-only [--output PATH]
        ./mmltk --diagnose-rfdetr-upstream --case ID [--output PATH] [--sdpa default|math]
        ./mmltk --diagnose-rfdetr-upstream --build-only
@@ -260,7 +268,9 @@ Their external-evidence cases skip unless --with-upstream or an explicit --env e
 --encoder-pretraining-only verifies the three canonical base encoder assets and produces FP32 initialization references only.
 It excludes --inventory-only, --case, --backward-operators and --export-reference; it never acquires detector weights or prepares historical sessions.
 Compare explicitly with --env MMLTK_RFDETR_ENCODER_PRETRAINING_DIR=PATH and [encoder_pretraining_oracle].
-Requires clean core and Plus source pins from tools/oracle/rfdetr_sources.json.
+Quantization uses the deployment and Plus pins, the private deployment overlay and COCO validation images.
+Compare with --env MMLTK_RFDETR_QUANTIZATION_DIR=PATH.
+Other modes require clean core and Plus source pins from tools/oracle/rfdetr_sources.json.
 Omitted source paths use managed pinned checkouts; omitted output uses the capability-addressed evidence cache.
 --inventory-only verifies/downloads the catalog's official assets through the pinned upstream registries,
 then records topology, class evidence, active joint masks and tensor metadata. No product build,
@@ -308,9 +318,12 @@ Repeat one cached native link with saved LTO intermediates and a linker map (def
 Uses the existing development image; repository remains read-only.
 Artifacts go under build/diagnostics; no image builds, pulls, or network; 120-second deadline.
 )MMLTK";
- inline const std::string gpu_program_help = R"MMLTK(Usage: ./mmltk --diagnose-gpu-program [--torch] SOURCE.cpp [PROGRAM_ARGS...]
+ inline const std::string gpu_program_help = R"MMLTK(Usage: ./mmltk --diagnose-gpu-program [--torch] [--onnx] [--input PATH]... SOURCE.cpp [PROGRAM_ARGS...]
 Build one standalone C++26 CUDA-driver/Vulkan diagnostic in the existing development image.
 --torch adds the pinned PyTorch headers, ABI setting, and native libraries.
+--onnx adds the pinned native ONNX and system protobuf headers and libraries.
+Each --input mounts one regular file read-only at /diagnostic/input/0, /diagnostic/input/1, and so on.
+Pass these paths as PROGRAM_ARGS where the diagnostic expects them.
 Run it in the existing Wayland validation image, without starting the application or compositor.
 Artifacts go under build/diagnostics; no image builds, pulls, or network.
 Compilation and execution each have a 120-second deadline.

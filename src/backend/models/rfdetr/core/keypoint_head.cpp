@@ -12,6 +12,7 @@ ConditionalQueryInitializer::ConditionalQueryInitializer(int64_t dimension, int6
  modulation_->at<torch::nn::LinearImpl>(2).bias.zero_();
 }
 torch::Tensor ConditionalQueryInitializer::forward(const torch::Tensor& condition) {
+ ExportModuleScope origin(*this);
  const auto hidden = modulation_->at<torch::nn::GELUImpl>(1).forward(linear_forward(modulation_->at<torch::nn::LinearImpl>(0), condition.unsqueeze(-2)));
  const auto modulation = linear_forward(modulation_->at<torch::nn::LinearImpl>(2), hidden).chunk(3, -1);
  return linear_forward(*output_, (modulation[0] + 1.0) * query_norm_->forward(queries_) + modulation[1]) * modulation[2] + queries_;

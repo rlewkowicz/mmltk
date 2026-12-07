@@ -142,7 +142,10 @@ function(mmltk_add_backend_models_rfdetr_export_tests)
         mmltk_backend_models_rfdetr_export_tests PRIVATE_DECLARATIONS)
     mmltk_register_retained_module_importers(
         mmltk_backend_models_rfdetr_export_tests
-        ${CMAKE_CURRENT_FUNCTION_LIST_DIR}/tests/onnx_lowering.test.cpp)
+        ${CMAKE_CURRENT_FUNCTION_LIST_DIR}/tests/onnx_lowering.test.cpp
+        ${CMAKE_CURRENT_FUNCTION_LIST_DIR}/tests/deployment_graph.test.cpp)
+    target_include_directories(mmltk_backend_models_rfdetr_export_tests SYSTEM PRIVATE
+        $<TARGET_PROPERTY:ONNX::onnx,INTERFACE_INCLUDE_DIRECTORIES>)
     target_include_directories(
         mmltk_backend_models_rfdetr_export_tests PRIVATE
         ${CMAKE_CURRENT_FUNCTION_LIST_DIR}
@@ -153,6 +156,9 @@ function(mmltk_add_backend_models_rfdetr_export_tests)
         mmltk_backend_models_rfdetr_encoder_training_test_support
         mmltk::backend::models::rfdetr::training
         mmltk::backend::models::rfdetr::export
+        mmltk::common::io
+        $<LINK_ONLY:ONNX::onnx>
+        ${MMLTK_PROTOBUF_LIBRARY_TARGET}
         mmltk::vendor::onnxruntime
         mmltk::backend::ml::torch_dependencies)
     if(BUILD_RFDETR_PYTHON_CHECKPOINT_LOADER)
