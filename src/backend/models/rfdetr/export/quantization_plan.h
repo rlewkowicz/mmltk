@@ -1,5 +1,9 @@
 #pragma once
-#include "precision_graph.h"
+#include <span>
+#include <string>
+#include <vector>
+
+namespace mmltk_onnx { class ModelProto; }
 
 namespace mmltk::backend::models::rfdetr::precision {
 // All identities are serialized names, in original graph order.
@@ -11,9 +15,9 @@ public:
  [[nodiscard]] std::span<const ActivationSlot> activations() const noexcept { return slots_; }
 private:
  Int8Plan() = default;
- friend Int8Plan plan_int8(const Model&);
+ friend Int8Plan plan_int8(const mmltk_onnx::ModelProto&);
  std::vector<PlannedWeight> weights_;
  std::vector<ActivationSlot> slots_;
 };
-Int8Plan plan_int8(const Model& calibration);
+Int8Plan plan_int8(const mmltk_onnx::ModelProto& calibration);
 }  // namespace mmltk::backend::models::rfdetr::precision

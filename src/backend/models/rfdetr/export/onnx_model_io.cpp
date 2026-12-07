@@ -11,6 +11,8 @@ module;
 #include <stdexcept>
 #include <string>
 #include <string_view>
+#include "onnx_graph.h"
+#include "precision_graph.h"
 #include "precision_graph_io.h"
 #include "src/backend/models/rfdetr/core/model_info.h"
 #include "src/backend/models/rfdetr/core/class_layout.h"

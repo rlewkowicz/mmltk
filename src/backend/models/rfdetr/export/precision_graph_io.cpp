@@ -1,5 +1,7 @@
 #define ONNX_NAMESPACE mmltk_onnx
 #include "precision_graph_io.h"
+#include "onnx_graph.h"
+#include "precision_graph.h"
 #include "src/backend/models/rfdetr/core/class_layout.h"
 #include "src/frameworks/reflection/reflection_metadata.h"
 #include "src/common/io/file_memory.h"
@@ -31,7 +33,7 @@ void verify_source(const common::io::FileSnapshot& snapshot, int fd, const std::
  snapshot.RequireUnchanged(path);
 }
 [[nodiscard]] std::string onnx_tensor_dtype_name(const int elem_type) {
- using DataType = ONNX_NAMESPACE::TensorProto_DataType;
+ using DataType = mmltk_onnx::TensorProto_DataType;
  switch (static_cast<DataType>(elem_type)) {
   case DataType::TensorProto_DataType_FLOAT: return "float32";
   case DataType::TensorProto_DataType_FLOAT16: return "float16";
@@ -52,7 +54,7 @@ Model read_model(const std::filesystem::path& model_path) {
  const auto file=open_model_file(model_path);
  return parse_model(file.get(),model_path);
 }
-TensorInfo tensor_info(const ONNX_NAMESPACE::ValueInfoProto& value_info) {
+TensorInfo tensor_info(const Value& value_info) {
  TensorInfo info;
  info.name = value_info.name();
  for (const auto& metadata : value_info.metadata_props()) {

@@ -1,11 +1,15 @@
 // RF-DETR TensorRT deployment algorithm. Copyright (c) 2025 Roboflow. Apache-2.0, see NOTICE.
 #include "precision_graph.h"
+#include "onnx_graph.h"
+#include <google/protobuf/repeated_ptr_field.h>
 #include <algorithm>
 #include <array>
 #include <cstring>
 #include <limits>
 #include <map>
 #include <stdexcept>
+#include <unordered_map>
+#include <utility>
 
 namespace mmltk::backend::models::rfdetr::precision {
 namespace {
@@ -61,17 +65,6 @@ Tensor transposed(const WeightView& view) {
 constexpr auto weight_origin_key = "mmltk.rfdetr.weight_module";
 void bind_weight(Node& node, std::string_view module) {
  auto* meta = node.add_metadata_props(); meta->set_key(weight_origin_key); meta->set_value(std::string(module));
-}
-void drop_unread(Graph& graph, Names candidates) {
- Names read;
- visit_graphs(graph, [&](const Graph& g) {
-  for (const auto& n : g.node()) read.insert(n.input().begin(), n.input().end());
-  for (const auto* vals : {&g.input(), &g.output()}) for (const auto& v : *vals) read.insert(v.name());
- });
- for (int i=graph.initializer_size()-1;i>=0;--i) {
-  const auto& name = graph.initializer(i).name();
-  if (candidates.contains(name) && !read.contains(name)) graph.mutable_initializer()->DeleteSubrange(i,1);
- }
 }
 }
 std::string_view weight_module(const Node& node) {
@@ -165,8 +158,8 @@ void rewrite_patches(Model& model,int multiple) {
   Index index(graph);
   for (int i=0;i<graph.node_size();++i) {
    const auto& n = graph.node(i);
-   if (n.op_type() != "Conv" || n.input_size()<2 || n.output_size()!=1 || index.occurrences.at(n.name())!=1) continue;
-   const bool encoder = native ? weight_module(n).starts_with("backbone.0.encoder.") : n.name().starts_with("/backbone/backbone.0/encoder/");
+   if (n.op_type() != "Conv" || n.input_size()<2 || n.output_size()!=1 || !index.unique_position(n.name())) continue;
+   const bool encoder = encoder_region(native ? weight_module(n) : std::string_view(n.name()), native);
    const auto* t = index.constant(n.input(1));
    if (!encoder || !t || t->dims_size()!=4 || t->dims(1)<=0 || t->dims(1)%32==0 || integer(n,"group",1)!=1) continue;
    if (std::ranges::any_of(graph.input(),[&](const auto& v){return v.name()==n.input(1);})) continue;
@@ -224,6 +217,6 @@ void rewrite_patches(Model& model,int multiple) {
   else ordered.Add()->Swap(graph.mutable_node(i));
  }
  graph.mutable_node()->Swap(&ordered);
- drop_unread(graph,std::move(kernels));
+ drop_unread_initializers(graph, std::move(kernels));
 }
 } // namespace mmltk::backend::models::rfdetr::precision

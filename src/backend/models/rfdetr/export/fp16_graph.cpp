@@ -21,6 +21,8 @@
 //     OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
 //     SOFTWARE
 #include "precision_graph.h"
+#include "onnx_graph.h"
+#include <google/protobuf/repeated_ptr_field.h>
 #include <algorithm>
 #include <bit>
 #include <stdfloat>
@@ -29,6 +31,8 @@
 #include <functional>
 #include <queue>
 #include <stdexcept>
+#include <unordered_map>
+#include <unordered_set>
 #include <utility>
 
 namespace mmltk::backend::models::rfdetr::precision {
@@ -91,16 +95,10 @@ private:
  Graph& graph_;
  Names names_;
 };
-template<class F> void children(Node& node,const F& visit) {
- for(auto& a:*node.mutable_attribute()) {
-  if(a.has_g()) visit(*a.mutable_g());
-  for(auto& nested:*a.mutable_graphs()) visit(nested);
- }
-}
 void rename_uses(Graph& graph,const std::string& old,const std::string& replacement) {
  for(auto& n:*graph.mutable_node()) {
   for(auto& input:*n.mutable_input()) if(input==old) input=replacement;
-  children(n,[&](Graph& nested){
+  visit_child_graphs(*n.mutable_attribute(),[&](Graph& nested){
    auto shadows=[&](const auto& val){return val.name()==old;};
    if(std::ranges::any_of(nested.input(),shadows) || std::ranges::any_of(nested.initializer(),shadows)) return;
    for(const auto& local:nested.node()) if(std::ranges::find(local.output(),old)!=local.output().end()) return;
@@ -114,7 +112,8 @@ int declared(const Types& types,const std::string& name) {
  auto found=types.find(name); return found==types.end()?Tensor::UNDEFINED:found->second;
 }
 void cast_info(Graph& g,const Index& original,const std::string& source,const std::string& name,int dtype) {
- auto* info=g.add_value_info(); if(auto it=original.declarations.find(source);it!=original.declarations.end()) *info=*it->second;
+ auto* info=g.add_value_info();
+ if(const auto* declaration=original.declaration(source)) *info=*declaration;
  info->set_name(name); info->mutable_type()->mutable_tensor_type()->set_elem_type(dtype);
 }
 // A blocked reader may capture an initializer through nested control flow.
@@ -123,10 +122,7 @@ Names collect_retained(const Graph& g, RetainedInitializers& retained) {
  Names needs_float;
  for (const auto& n : g.node()) {
   if (blocked(n)) needs_float.insert(n.input().begin(), n.input().end());
-  for (const auto& a : n.attribute()) {
-   if (a.has_g()) needs_float.merge(collect_retained(a.g(),retained));
-   for (const auto& nested : a.graphs()) needs_float.merge(collect_retained(nested,retained));
-  }
+  visit_child_graphs(n.attribute(), [&](const Graph& nested) { needs_float.merge(collect_retained(nested, retained)); });
  }
  for (const auto& t : g.initializer()) if (needs_float.erase(t.name())) retained.insert(&t);
  for (const auto& v : g.input()) needs_float.erase(v.name());
@@ -142,9 +138,10 @@ void convert_scope(Graph& g, FloatValues values, const RetainedInitializers& ret
   graph_inputs.insert(v.name());
   values.erase(v.name());
  }
- for (const auto& [name,producer] : original.producers) values.erase(name);
- for (const auto& [name,v] : original.declarations)
-  if (v->type().tensor_type().elem_type()==Tensor::FLOAT) values.try_emplace(name);
+ std::erase_if(values, [&](const auto& entry) { return original.producer(entry.first) != nullptr; });
+ original.visit_declarations([&](const Value& value) {
+  if (value.type().tensor_type().elem_type()==Tensor::FLOAT) values.try_emplace(value.name());
+ });
  for (auto& v : *g.mutable_input()) change_float(v,Tensor::FLOAT,Tensor::FLOAT16);
  for (auto& t : *g.mutable_initializer()) {
   values.erase(t.name());
@@ -216,7 +213,7 @@ void convert_scope(Graph& g, FloatValues values, const RetainedInitializers& ret
     if(a.has_t()) cast_tensor(*a.mutable_t());
     for(auto& t:*a.mutable_tensors()) cast_tensor(t);
    }
-   children(n,[&](Graph& nested){
+   visit_child_graphs(*n.mutable_attribute(),[&](Graph& nested){
     ScopeCasts nested_casts(nested);
     convert_scope(nested,values,retained,taken,nested_casts,false);
    });
@@ -243,7 +240,7 @@ Names order_graph(Graph& graph) {
  for(int i=0;i<graph.node_size();++i) {
   auto& n=*graph.mutable_node(i);
   Names inputs(n.input().begin(),n.input().end());
-  children(n,[&](Graph& nested){inputs.merge(order_graph(nested));});
+  visit_child_graphs(*n.mutable_attribute(),[&](Graph& nested){inputs.merge(order_graph(nested));});
   for(const auto& key:inputs) {
    if(key.empty()) continue;
    if(auto it=producers.find(key);it!=producers.end()) {++pending[i];users[it->second].push_back(i);}
@@ -264,7 +261,7 @@ Names order_graph(Graph& graph) {
 void remove_roundtrips(Graph& graph) {
  const Index index(graph);
  Names captured,erase;
- for(auto& n:*graph.mutable_node()) children(n,[&](const Graph& g){
+ for(const auto& n:graph.node()) visit_child_graphs(n.attribute(),[&](const Graph& g){
   visit_graphs(g,[&](const Graph& nested){
    for(const auto& reader:nested.node()) captured.insert(reader.input().begin(),reader.input().end());
    for(const auto& out:nested.output()) captured.insert(out.name());
@@ -274,13 +271,13 @@ void remove_roundtrips(Graph& graph) {
   if(first.op_type()!="Cast" || first.input_size()!=1 || first.output_size()!=1 || integer(first,"to",0)!=Tensor::FLOAT16) continue;
   const auto& mid=first.output(0); const auto readers=index.readers(mid);
   const auto* source=index.producer(first.input(0));
-  if((source && source->op_type()=="Constant") || readers.size()!=1 || index.outputs.contains(mid) || captured.contains(mid)) continue;
+  if((source && source->op_type()=="Constant") || readers.size()!=1 || index.is_output(mid) || captured.contains(mid)) continue;
   const auto& next=*readers.front().node;
-  if(next.op_type()!="Cast" || next.output_size()!=1 || integer(next,"to",0)!=Tensor::FLOAT || index.outputs.contains(next.output(0)) || captured.contains(next.output(0))) continue;
+  if(next.op_type()!="Cast" || next.output_size()!=1 || integer(next,"to",0)!=Tensor::FLOAT || index.is_output(next.output(0)) || captured.contains(next.output(0))) continue;
   // Preserve casts of integers and converted FP16 data. Only the blocked
   // FP32 islands have a genuinely redundant FP32 -> FP16 -> FP32 bridge.
-  auto it=index.declarations.find(first.input(0));
-  if(it==index.declarations.end() || it->second->type().tensor_type().elem_type()!=Tensor::FLOAT) continue;
+  const auto* declaration=index.declaration(first.input(0));
+  if(!declaration || declaration->type().tensor_type().elem_type()!=Tensor::FLOAT) continue;
   rename_uses(graph,next.output(0),first.input(0));
   erase.insert(mid); erase.insert(next.output(0));
  }
@@ -292,7 +289,7 @@ void retarget(Graph& graph,Types scope) {
  for(auto& n:*graph.mutable_node()) {
   if(n.op_type()=="Cast" && n.output_size()==1 && declared(scope,n.output(0))==Tensor::FLOAT16)
    for(auto& a:*n.mutable_attribute()) if(a.name()=="to" && a.i()==Tensor::FLOAT) a.set_i(Tensor::FLOAT16);
-  children(n,[&](Graph& nested){retarget(nested,scope);});
+  visit_child_graphs(*n.mutable_attribute(),[&](Graph& nested){retarget(nested,scope);});
  }
 }
 void restore_io(Graph& g,Names& taken,ScopeCasts& casts) {

@@ -1,14 +1,21 @@
 #pragma once
-#include "precision_graph.h"
-#include "src/common/io/file_digest.h"
-#include <map>
+#include "deployment_input.h"
+#include "src/backend/models/rfdetr/contract/class_layout.h"
+#include "src/backend/models/rfdetr/contract/output_roles.h"
 #include "src/backend/models/rfdetr/core/model_info.h"
+#include "src/common/io/file_digest.h"
+#include <onnx/onnx_pb.h>
+#include <filesystem>
+#include <map>
+#include <optional>
+#include <span>
+
 namespace mmltk::backend::models::rfdetr::precision {
-Model read_model(const std::filesystem::path& path);
-TensorInfo tensor_info(const Value& value);
-ModelInfo inspect(const Model& model, const std::filesystem::path& path, std::span<const RfdetrNamedOutputRole> roles = {}, std::optional<RfdetrOutputContract> contract = {});
+mmltk_onnx::ModelProto read_model(const std::filesystem::path& path);
+TensorInfo tensor_info(const mmltk_onnx::ValueInfoProto& value);
+ModelInfo inspect(const mmltk_onnx::ModelProto& model, const std::filesystem::path& path, std::span<const RfdetrNamedOutputRole> roles = {}, std::optional<RfdetrOutputContract> contract = {});
 struct AdmittedGraph final {
- Model source;
+ mmltk_onnx::ModelProto source;
  AdmittedDeploymentInput input;
  // Verify these snapshots when hashing or publishing the complete source bundle.
  std::map<std::filesystem::path, common::io::FileSnapshot> source_files;

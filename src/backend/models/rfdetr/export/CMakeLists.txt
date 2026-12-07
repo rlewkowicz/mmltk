@@ -100,8 +100,8 @@ add_library(
 mmltk_configure_component(
     mmltk_backend_models_rfdetr_export PUBLIC_DECLARATIONS)
 
-mmltk_register_private_headers(mmltk_backend_models_rfdetr_export deployment_input.h precision_graph.h precision_graph_io.h quantization_plan.h)
-mmltk_register_ordinary_sources(mmltk_backend_models_rfdetr_export deployment_input.cpp precision_graph.cpp precision_graph_io.cpp graph_weights.cpp fp16_graph.cpp quantization_plan.cpp)
+mmltk_register_private_headers(mmltk_backend_models_rfdetr_export deployment_input.h onnx_graph.h precision_graph.h precision_graph_io.h quantization_plan.h)
+mmltk_register_ordinary_sources(mmltk_backend_models_rfdetr_export deployment_input.cpp onnx_graph.cpp precision_graph.cpp precision_graph_io.cpp graph_weights.cpp fp16_graph.cpp quantization_plan.cpp)
 mmltk_register_retained_module_providers(
     mmltk_backend_models_rfdetr_export export.cppm)
 mmltk_register_retained_module_providers(
@@ -170,6 +170,7 @@ function(mmltk_add_backend_models_rfdetr_export_tests)
             mmltk_backend_models_rfdetr_training_fixture)
     endif()
     target_compile_definitions(mmltk_backend_models_rfdetr_export_tests PRIVATE
+        ONNX_ML=1
         MMLTK_RFDETR_PYTHON_CHECKPOINT_LOADER=$<IF:$<BOOL:${BUILD_RFDETR_PYTHON_CHECKPOINT_LOADER}>,1,0>)
     mmltk_prefer_system_protobuf_headers(
         mmltk_backend_models_rfdetr_export_tests PRIVATE)

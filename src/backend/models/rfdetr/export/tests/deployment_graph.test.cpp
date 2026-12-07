@@ -1,5 +1,4 @@
 #define ONNX_NAMESPACE mmltk_onnx
-#define ONNX_ML 1
 #include <onnx/onnx_pb.h>
 #include <onnx/shape_inference/implementation.h>
 #undef ONNX_NAMESPACE
@@ -11,6 +10,8 @@
 #include "src/backend/models/rfdetr/core/model_state.h"
 #include "src/backend/models/rfdetr/core/tests/checkpoint_fixture_support/oracle_archive.h"
 #include "src/backend/models/rfdetr/export/deployment_input.h"
+#include "src/backend/models/rfdetr/export/onnx_graph.h"
+#include "src/backend/models/rfdetr/export/precision_graph.h"
 #include "src/backend/models/rfdetr/export/precision_graph_io.h"
 #include "src/backend/models/rfdetr/export/quantization_plan.h"
 #include "src/backend/ml/runtime/onnx_environment.h"
@@ -233,12 +234,18 @@ public:
   auto& g=*model.mutable_graph();
   input_=pg::image_input(g).name();
   auto outputs=g.output_size();
-  const pg::Index values(g);
-  for(const auto& name:additional) {
-   if(values.outputs.contains(name)) continue;
-   REQUIRE(values.declarations.contains(name));
-   *g.add_output()=*values.declarations.at(name);
+  std::vector<const pg::Value*> additional_outputs;
+  additional_outputs.reserve(additional.size());
+  {
+   const pg::Index values(g);
+   for(const auto& name:additional) {
+    if(values.is_output(name)) continue;
+    const auto* declaration=values.declaration(name);
+    REQUIRE(declaration);
+    additional_outputs.push_back(declaration);
+   }
   }
+  for(const auto* declaration:additional_outputs) *g.add_output()=*declaration;
   Ort::SessionOptions options;
   options.SetIntraOpNumThreads(1);
   options.SetInterOpNumThreads(1);
@@ -277,6 +284,7 @@ void check_plan(const pg::Model& graph,const pg::Int8Plan& plan,const Json& expe
  Json weights=Json::array(),slots=Json::array();
  for(const auto& [node,tensor,axis]:plan.weighted()) {
   weights.push_back(node);
+  REQUIRE(index.require_input(node,1)==tensor);
   if(!expected.contains("selected_weights")) continue;
   const auto& weight=expected.at("selected_weights").at(node);
   REQUIRE(tensor==weight.at("input"));
@@ -292,6 +300,7 @@ void check_plan(const pg::Model& graph,const pg::Int8Plan& plan,const Json& expe
   for(const auto& node:expected.at("nodes")) inventory.emplace(node.at("name").get<std::string>(),&node);
  for(const auto& slot:plan.activations()) {
   slots.push_back({slot.node,slot.slot});
+  REQUIRE(index.require_input(slot.node,slot.slot)==slot.tensor);
   if(expected.contains("nodes")) {
    REQUIRE(inventory.contains(slot.node));
    REQUIRE(inventory.at(slot.node)->at("inputs").at(slot.slot)==slot.tensor);
@@ -420,24 +429,21 @@ std::string projection_owner(const pg::Node& n) {
 }
 SelectedInputs semantic_inputs(const pg::Model& calibration,const pg::Int8Plan& plan) {
  const pg::Index index(calibration.graph());
- std::unordered_map<std::string,const pg::Node*> nodes;
- for(const auto& n:calibration.graph().node()) nodes.emplace(n.name(),&n);
  SelectedInputs selected;
  std::map<std::string,unsigned> calls;
  for(const auto& weight:plan.weighted()) {
-  const auto& node=*nodes.at(weight.node);
+  const auto& node=index.require_operation(weight.node);
   const auto module=projection_owner(node);
-  selected.emplace(Invocation{module,calls[module]++},Projection{channel_digest(index,weight),node.input(0)});
+  selected.emplace(Invocation{module,calls[module]++},Projection{channel_digest(index,weight),index.require_input(weight.node,0)});
  }
  return selected;
 }
 std::multiset<std::string> attention_roles(const pg::Model& calibration,const pg::Int8Plan& plan) {
  const pg::Index index(calibration.graph());
- std::unordered_map<std::string,const pg::Node*> nodes;
- for(const auto& n:calibration.graph().node()) nodes[n.name()]=&n;
  std::multiset<std::string> roles;
  for(const auto& slot:plan.activations()) {
-  const auto& n=*nodes.at(slot.node);
+  const auto& n=index.require_operation(slot.node);
+  REQUIRE(index.require_input(slot.node,slot.slot)==slot.tensor);
   if(index.constant(n.input(1))) continue;
   std::string_view scope=n.name();
   if(const auto source=pg::native_origin(n)) scope=source->module;
@@ -481,15 +487,12 @@ pg::Model verify_mixed_copy(const pg::Model& source,const rf::AdmittedDeployment
  pg::infer_shapes(deployed);
  const auto& graph=deployed.graph();
  const pg::Index before(calibration.graph()),after(graph);
- std::unordered_map<std::string,const pg::Node*> nodes;
- for(const auto& n:graph.node()) nodes.emplace(n.name(),&n);
  for(const auto& w:plan.weighted()) {
   CAPTURE(w.node);
-  REQUIRE(after.occurrences.at(w.node)==1);
-  const auto& n=*nodes.at(w.node);
-  REQUIRE(n.input_size()>=2);
+  const auto& n=after.require_operation(w.node);
+  REQUIRE(before.require_input(w.node,1)==w.tensor);
   auto* f=before.constant(w.tensor);
-  auto* h=after.constant(n.input(1));
+  auto* h=after.constant(after.require_input(w.node,1));
   REQUIRE(f);
   REQUIRE(h);
   REQUIRE(f->data_type()==pg::Tensor::FLOAT);
@@ -506,12 +509,11 @@ pg::Model verify_mixed_copy(const pg::Model& source,const rf::AdmittedDeployment
  }
  for(const auto& slot:plan.activations()) {
   CAPTURE(slot.node,slot.slot,slot.tensor);
-  REQUIRE(after.occurrences.at(slot.node)==1);
-  const auto& n=*nodes.at(slot.node);
-  REQUIRE(n.input_size()>slot.slot);
-  const auto& operand=n.input(slot.slot);
-  REQUIRE(after.declarations.contains(operand));
-  CHECK(after.declarations.at(operand)->type().tensor_type().elem_type()==pg::Tensor::FLOAT16);
+  REQUIRE(before.require_input(slot.node,slot.slot)==slot.tensor);
+  const auto& operand=after.require_input(slot.node,slot.slot);
+  const auto* declaration=after.declaration(operand);
+  REQUIRE(declaration);
+  CHECK(declaration->type().tensor_type().elem_type()==pg::Tensor::FLOAT16);
   if(operand!=slot.tensor) CHECK(activation_origin(before,slot.tensor)==activation_origin(after,operand));
  }
  REQUIRE(graph.input_size()==source.graph().input_size());
@@ -568,15 +570,15 @@ ComparisonRun compare_prepared_graph(const pg::AdmittedGraph& admitted,const tor
 }
 void compare_fp16_weights(const pg::Model& computed,const pg::Model& expected) {
  pg::Index candidate(computed.graph()), reference(expected.graph());
- for(const auto& [name,t]:reference.constants) {
+ reference.visit_constants([&](const std::string& name, const pg::Tensor& expected_tensor) {
   CAPTURE(name);
   const auto* actual=candidate.constant(name);
   REQUIRE(actual);
-  REQUIRE(actual->data_type()==t->data_type());
-  REQUIRE(std::ranges::equal(actual->dims(),t->dims()));
-  if(t->data_type()==pg::Tensor::FLOAT16 || t->data_type()==pg::Tensor::FLOAT)
-   REQUIRE(pg::floating_bytes(*actual)==pg::floating_bytes(*t));
- }
+  REQUIRE(actual->data_type()==expected_tensor.data_type());
+  REQUIRE(std::ranges::equal(actual->dims(),expected_tensor.dims()));
+  if(expected_tensor.data_type()==pg::Tensor::FLOAT16 || expected_tensor.data_type()==pg::Tensor::FLOAT)
+   REQUIRE(pg::floating_bytes(*actual)==pg::floating_bytes(expected_tensor));
+ });
 }
 }  // namespace
 TEST_CASE("Deployment admission binds calibration to the source's image geometry and task", "[rfdetr][deployment]") {
@@ -1019,6 +1021,55 @@ TEST_CASE("FP32 graph preparation validates every binding and preserves ordered 
   CHECK(plan.activations()[0].tensor=="rows");
   CHECK(plan.activations()[0].slot==0);
  }
+ SECTION("a saved plan resolves a working copy by operation and slot") {
+  const auto original_name=g.node(2).name();
+  auto calibration=graph;
+  pg::prepare_calibration_graph(calibration,admitted);
+  const auto plan=pg::plan_int8(calibration);
+  REQUIRE(plan.activations().size()==1);
+  const auto& slot=plan.activations().front();
+  const pg::Index source(g), calibrated(calibration.graph());
+  REQUIRE(source.require_input(original_name,0)==slot.tensor);
+  REQUIRE(calibrated.require_input(slot.node,slot.slot)==slot.tensor);
+
+  auto deployed=graph;
+  pg::prepare_deployment_graph(deployed,admitted,rf::DeploymentPrecision::MixedInt8Float16);
+  auto& target=*deployed.mutable_graph();
+  const auto position=pg::Index(target).unique_position(slot.node);
+  REQUIRE(position);
+  auto& operation=*target.mutable_node(*position);
+  std::string error;
+  int input_slot=slot.slot;
+  SECTION("missing operation") {
+   operation.clear_name();
+   error="missing ONNX operation: "+slot.node;
+  }
+  SECTION("ambiguous operation") {
+   op(target,"Identity",slot.node,{"labels"},"other");
+   error="ambiguous ONNX operation: "+slot.node;
+  }
+  SECTION("slot outside the current arity") {
+   input_slot=GENERATE(-1,2);
+   error=std::format("missing ONNX input slot {} on operation: {}",input_slot,slot.node);
+  }
+  SECTION("absent optional input") {
+   operation.set_input(input_slot,"");
+   error=std::format("missing ONNX input slot {} on operation: {}",input_slot,slot.node);
+  }
+  const pg::Index current(target);
+  CHECK_THROWS_MATCHES(current.require_input(slot.node,input_slot),std::invalid_argument,Catch::Matchers::Message(error));
+  CHECK(calibrated.require_input(slot.node,slot.slot)==slot.tensor);
+ }
+ SECTION("placement skips ambiguous and unnamed candidates") {
+  const auto ambiguous=g.node(2).name();
+  const std::string unique="/transformer/decoder/other/MatMul";
+  op(g,"MatMul",ambiguous,{"rows","weight"},"second");
+  op(g,"MatMul","",{"rows","weight"},"third");
+  op(g,"MatMul",unique,{"rows","weight"},"fourth");
+  const auto plan=pg::plan_int8(graph);
+  REQUIRE(plan.weighted().size()==1);
+  CHECK(plan.weighted().front().node==unique);
+ }
  SECTION("later dynamic input") {
   auto& later=*g.add_input();later=value_info("later",pg::Tensor::FLOAT,{1,1});
   later.mutable_type()->mutable_tensor_type()->mutable_shape()->mutable_dim(0)->set_dim_param("batch");
@@ -1069,6 +1120,27 @@ TEST_CASE("Precision graph lifts scoped reductions and unsized Split without cha
   CHECK(reduce.input(1)=="mean_axes_1");
   CHECK(pg::integers(nested->initializer(0))==std::vector<std::int64_t>{-1});
   CHECK(pg::integer(split,"num_outputs",0)==2);
+ }
+ SECTION("initializer cleanup retains graph results and nested captures") {
+  const std::array<std::int64_t,1> data{7};
+  for (auto name : {"direct-result", "nested-result", "public-result", "unread", "unlisted"})
+   pg::append_integers(*g,name,data);
+  *g->add_output()=value_info("public-result",pg::Tensor::INT64,{1});
+  *nested->add_output()=value_info("direct-result",pg::Tensor::INT64,{1});
+  auto& alternatives=op(*nested,"Alternatives","alternatives",{},"selected");
+  alternatives.set_domain("example");
+  auto& graphs=*alternatives.add_attribute();
+  graphs.set_name("choices");
+  graphs.set_type(pg::Attribute::GRAPHS);
+  *graphs.add_graphs()->add_output()=value_info("nested-result",pg::Tensor::INT64,{1});
+  const pg::Index original(*g);
+  CHECK(original.readers("nested-result").empty());
+  CHECK_FALSE(original.is_output("nested-result"));
+  pg::drop_unread_initializers(*g,{"weight","direct-result","nested-result","public-result","unread"});
+  const pg::Index current(*g);
+  for (auto name : {"weight", "direct-result", "nested-result", "public-result", "unlisted"})
+   CHECK(current.constant(name));
+  CHECK_FALSE(current.constant("unread"));
  }
  SECTION("schema changes outside the reviewed whitelist") {
   op(*nested,"Pad","pad",{"pixels"},"padded");
@@ -1179,9 +1251,9 @@ TEST_CASE("Mixed deployment resolves planned patches across both alignment passe
   REQUIRE(plan.weighted().size()==std::size_t(aligned?2:1));
   const auto deployed=verify_mixed_copy(source,input,calibration,plan,pixels);
   const pg::Index index(deployed.graph());
-  const auto matrix=std::ranges::find_if(deployed.graph().node(),[&](const auto& n){return n.name()==parent+"/MatMul";});
-  REQUIRE(matrix!=deployed.graph().node().end());
-  REQUIRE(index.constant(matrix->input(1))->dims(0)==(aligned?768:432));
+  const auto* matrix=index.constant(index.require_input(parent+"/MatMul",1));
+  REQUIRE(matrix);
+  REQUIRE(matrix->dims(0)==(aligned?768:432));
   CHECK(std::ranges::count_if(deployed.graph().node(),[](const auto& n){return n.op_type()=="Conv";})==static_cast<int>(patches.size()-1));
  }
 }
@@ -1227,26 +1299,39 @@ TEST_CASE("FP16 restoration redirects a branch capture while preserving its loca
  auto& predicate=*g.add_initializer();
  predicate.set_name("condition");predicate.set_data_type(pg::Tensor::BOOL);predicate.add_int32_data(1);
  auto& branch=op(g,"If","choose",{"condition"},"chosen");
+ branch.add_output("direct");
  for(const auto* label:{"then_branch","else_branch"}) {
   auto* arm=branch.add_attribute();arm->set_name(label);arm->set_type(pg::Attribute::GRAPH);
   auto& nested=*arm->mutable_g();nested.set_name(label);
   *nested.add_output()=value_info("result",pg::Tensor::FLOAT,{1,3,1,4});
+  *nested.add_output()=g.input(0);
   auto& cast=op(nested,"Cast","as-float",{"pixels"},"result");
   auto* to=cast.add_attribute();to->set_name("to");to->set_type(pg::Attribute::INT);to->set_i(pg::Tensor::FLOAT);
  }
  *g.add_output()=value_info("chosen",pg::Tensor::FLOAT,{1,3,1,4});
+ *g.add_output()=value_info("direct",pg::Tensor::FLOAT,{1,3,1,4});
  pg::convert_fp16(model);
  const pg::Index index(g);
  const auto* exposed=index.producer("chosen");
- REQUIRE(exposed && exposed->op_type()=="Cast");
+ REQUIRE(exposed);
+ REQUIRE(exposed->op_type()=="Cast");
  const auto* chosen=index.producer(exposed->input(0));
- REQUIRE(chosen && chosen->op_type()=="If");
+ REQUIRE(chosen);
+ REQUIRE(chosen->op_type()=="If");
  for(const auto& arm:chosen->attribute()) {
   const auto& cast=arm.g().node(0);
   CHECK(cast.input(0)=="pixels_fp16");
   CHECK(pg::integer(cast,"to",0)==pg::Tensor::FLOAT16);
   CHECK(arm.g().output(0).type().tensor_type().elem_type()==pg::Tensor::FLOAT16);
+  REQUIRE(arm.g().output_size()==2);
+  CHECK(arm.g().output(1).name()=="pixels_fp16");
+  CHECK(arm.g().output(1).type().tensor_type().elem_type()==pg::Tensor::FLOAT16);
  }
+ const auto input_cast=index.unique_position("Cast_pixels_fp16_in");
+ const auto reader=index.unique_position("choose");
+ REQUIRE(input_cast);
+ REQUIRE(reader);
+ CHECK(*input_cast<*reader);
 }
 TEST_CASE("FP16 graph inputs retain overridable defaults before the image binding", "[rfdetr][onnx][deployment]") {
  auto model=tiny_graph();
@@ -1410,8 +1495,12 @@ TEST_CASE("FP16 branch results and readers use the physical storage of scoped in
  for(const auto& arm:result->attribute()) {
   const pg::Index branch(arm.g());
   REQUIRE(branch.constant("W")->data_type()==pg::Tensor::FLOAT);
-  REQUIRE(branch.readers("W").size()==2);
-  CHECK(branch.readers("W")[0].node->op_type()=="Min");
+  const auto readers=branch.readers("W");
+  REQUIRE(readers.size()==2);
+  CHECK(readers[0].node->op_type()=="Min");
+  CHECK(readers[0].node==readers[1].node);
+  CHECK(readers[0].slot==0);
+  CHECK(readers[1].slot==1);
   REQUIRE(branch.constant(arm.g().output(0).name())->data_type()==pg::Tensor::FLOAT16);
   for(const auto& out:arm.g().output()) CHECK(out.type().tensor_type().elem_type()==pg::Tensor::FLOAT16);
  }

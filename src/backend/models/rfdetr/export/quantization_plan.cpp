@@ -1,15 +1,20 @@
 // RF-DETR TensorRT deployment algorithm. Copyright (c) 2025 Roboflow. Apache-2.0, see NOTICE.
 #include "quantization_plan.h"
+#include "onnx_graph.h"
+#include "precision_graph.h"
 #include <algorithm>
 #include <array>
 #include <charconv>
 #include <cmath>
 #include <cstring>
 #include <deque>
-#include <optional>
 #include <limits>
-#include <set>
+#include <optional>
 #include <stdexcept>
+#include <system_error>
+#include <unordered_map>
+#include <unordered_set>
+#include <utility>
 
 namespace mmltk::backend::models::rfdetr::precision {
 namespace {
@@ -19,8 +24,7 @@ bool holds_weight(const Node& n,const Index& index) {
 bool eligible_weight(const Node& n,const Index& index) {
  return !n.name().empty() && holds_weight(n,index) && index.constant(n.input(1))->dims_size()==(n.op_type()=="Conv"?4:2) && (n.op_type()!="Gemm" || !integer(n,"transA",0));
 }
-bool encoder(std::string_view name,bool native) { return name.starts_with(native?"backbone.0.encoder.":"/backbone/backbone.0/encoder/"); }
-bool region(std::string_view name,bool native) { return encoder(name,native) || name.starts_with(native?"transformer.decoder.":"/transformer/decoder/"); }
+bool region(std::string_view name,bool native) { return encoder_region(name,native) || name.starts_with(native?"transformer.decoder.":"/transformer/decoder/"); }
 bool float_pe_mlp(std::string_view name,bool native) {
  const std::string_view prefix=native?"backbone.0.encoder.model.blocks.":"/backbone/backbone.0/encoder/blocks.";
  if(!name.starts_with(prefix)) return false;
@@ -91,15 +95,15 @@ const Node* context_of(const Node& soft,const Index& index,bool native) {
  auto tensor = soft.output(0);
  if (native) {
   const auto guard = index.readers(tensor);
-  if (index.outputs.contains(tensor) || guard.size() != 1 || !native_guard(soft,*guard.front().node,index)) return nullptr;
+  if (index.is_output(tensor) || guard.size() != 1 || !native_guard(soft,*guard.front().node,index)) return nullptr;
   const auto& gated = guard.front().node->output(0);
   const auto readers = index.readers(gated);
-  if (index.outputs.contains(gated) || readers.size() != 1) return nullptr;
+  if (index.is_output(gated) || readers.size() != 1) return nullptr;
   const auto& [context, slot] = readers.front();
   return slot == 0 && context->op_type() == "MatMul" && context->input_size() == 2 && same_sdpa(*context,*native_origin(soft)) ? context : nullptr;
  }
  Names visited;
- while(!index.outputs.contains(tensor) && visited.insert(tensor).second) {
+ while(!index.is_output(tensor) && visited.insert(tensor).second) {
   const auto readers=index.readers(tensor);
   if(readers.size()!=1) break;
   const auto& [reader,slot]=readers.front();
@@ -160,7 +164,7 @@ std::vector<Attention> attention_blocks(const Graph& g,const Index& index,bool n
   const auto* out=output_projection(*context,index);
   const auto query=index.shape(scores->input(0)), shape=index.shape(scores->output(0));
   const bool good_shape=!query.empty() && (query.back()==16 || query.back()==32 || query.back()==64) && shape.size()>=2 && shape.back()>0 && shape.back()<=325 && shape[shape.size()-2]>0 && shape[shape.size()-2]<=325;
-  const bool in_region=native ? origin && encoder(origin->module,true) && same_sdpa(n,*origin) && same_sdpa(*context,*origin) : encoder(scores->name(),false);
+  const bool in_region=native ? origin && encoder_region(origin->module,true) && same_sdpa(n,*origin) && same_sdpa(*context,*origin) : encoder_region(scores->name(),false);
   std::vector<std::string> sources{scores->input(0),scores->input(1),context->input(1)};
   Names qkv,reaching;
   bool proven_native = out && !weight_module(*out).empty();
@@ -172,7 +176,7 @@ std::vector<Attention> attention_blocks(const Graph& g,const Index& index,bool n
   }
   if(out) qkv.insert(out->name());
   result.push_back({scores,context,out,std::move(qkv),std::move(reaching),
-   good_shape && in_region && (!native || proven_native) && !scores->name().empty() && !context->name().empty() && index.occurrences.at(scores->name())==1 && index.occurrences.at(context->name())==1});
+   good_shape && in_region && (!native || proven_native) && index.unique_position(scores->name()) && index.unique_position(context->name())});
  }
  return result;
 }
@@ -215,7 +219,7 @@ Int8Plan plan_int8(const Model& calibration) {
  Names weighted;
  for(const auto& n:graph.node()) {
   const auto area=native?weight_module(n):std::string_view(n.name());
-  if(!region(area,native) || index.occurrences.at(n.name())!=1 || !eligible_weight(n,index)) continue;
+  if(!region(area,native) || !index.unique_position(n.name()) || !eligible_weight(n,index)) continue;
   if(n.op_type()=="Conv" && ((index.constant(n.input(1))->dims(1)%32)*(integer(n,"group",1)%32))%32) continue;
   weighted.insert(n.name());
  }
