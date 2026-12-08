@@ -3,6 +3,9 @@ module;
 #include "src/backend/models/rfdetr/core/model_info.h"
 #include <filesystem>
 #include <functional>
+#include <optional>
+#include <string>
+#include <vector>
 #include <memory>
 #include <stop_token>
 #include <span>
@@ -13,6 +16,7 @@ module;
 #include "src/backend/models/rfdetr/contract/workflow_requests.h"
 #include "src/backend/models/rfdetr/core/class_layout.h"
 #include "src/backend/models/rfdetr/core/class_artifact.h"
+#include "src/backend/models/rfdetr/core/artifact_publication.h"
 #include "src/backend/models/rfdetr/core/model_fwd.h"
 export module mmltk.backend.models.rfdetr.model_export;
 namespace mmltk::backend::models::rfdetr {
@@ -21,6 +25,35 @@ void write_onnx_model_bytes(std::string_view serialized_model, const std::filesy
 export namespace mmltk::backend::models::rfdetr {
 using ModelExportStatus = std::int32_t;
 inline constexpr ModelExportStatus kModelExportSuccess = 0;
+// One admission owns the expanded ONNX graph, selected calibration files and
+// finite-weight plan until publication. A missing build consumes graph types as supplied.
+class DeploymentGraph final {
+public:
+ DeploymentGraph(const std::filesystem::path& path, std::shared_ptr<const ClassArtifactAdmission> admission,
+                 std::optional<DeploymentBuild> build, std::stop_token stop = {}, int optimum = 1, int maximum = 0);
+ ~DeploymentGraph();
+ DeploymentGraph(const DeploymentGraph&) = delete;
+ DeploymentGraph& operator=(const DeploymentGraph&) = delete;
+ [[nodiscard]] std::string identity(std::stop_token stop);
+ void RequireEngineResolution(int resolution) const;
+ void RequireUnchanged(std::stop_token stop) const;
+ [[nodiscard]] std::function<void(std::stop_token)> SourceVerifier() const;
+ void RequireDestinations(std::span<const std::filesystem::path> outputs, const ml::runtime::TensorRtTimingCache& timing_cache = {},
+                          std::span<const std::filesystem::path> extra_inputs = {}) const;
+ void Publish(const std::filesystem::path& destination, int device, ml::runtime::BorrowedCommandStream stream, std::stop_token stop, const std::function<void()>& verify = {},
+              const ClassArtifactAdmission* trace_source = nullptr, bool simplify = false, std::optional<ArtifactDestination> observed = {});
+ [[nodiscard]] std::shared_ptr<ml::runtime::RuntimeBackend> Compile(const std::filesystem::path& destination, int device, ml::runtime::BorrowedCommandStream stream,
+                   int resolution, const ml::runtime::TensorRtTimingCache& timing_cache, std::stop_token stop,
+                   const std::function<void(const std::filesystem::path&)>& published = {},
+                   const std::function<void(const std::shared_ptr<ml::runtime::RuntimeBackend>&, const ModelInfo&)>& accept = {},
+                   const std::function<void()>& verify = {}, std::optional<ArtifactDestination> observed = {});
+private:
+ struct State;
+ std::unique_ptr<State> state_;
+};
+void build_tensorrt_engine(const BuildEngineRequest& request);
+void build_tensorrt_engine(const BuildEngineRequest& request, ml::runtime::BorrowedCommandStream stream,
+ std::shared_ptr<const ClassArtifactAdmission> admission = {}, std::stop_token stop = {}, const std::function<void(const std::filesystem::path&)>& published = {});
 class ExportOnnxSession final {
 public:
  ExportOnnxSession();
@@ -39,5 +72,11 @@ private:
 void export_onnx(const ExportOnnxRequest& request);
 void export_onnx(NativeRfDetrModel& model, const ExportOnnxRequest& request);
 ModelInfo load_onnx_model_info(const std::filesystem::path& model_path, std::span<const RfdetrNamedOutputRole> roles = {}, std::optional<RfdetrOutputContract> contract = {});
+struct InspectedOnnxArtifact {
+ std::shared_ptr<const std::string> parser_input;
+ ModelInfo model;
+ std::function<void(std::stop_token)> verify_sources;
+};
+[[nodiscard]] InspectedOnnxArtifact inspect_onnx_artifact(std::shared_ptr<const ClassArtifactAdmission>,std::stop_token = {},bool retain_parser_input = false);
 void simplify_onnx_model_file(const std::filesystem::path& model_path);
 }  // namespace mmltk::backend::models::rfdetr

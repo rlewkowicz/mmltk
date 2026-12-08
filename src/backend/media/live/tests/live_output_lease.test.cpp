@@ -22,6 +22,7 @@
 #include "src/frameworks/gpu/cuda/cuda_error.h"
 #include "src/frameworks/gpu/cuda/cuda_context_scope.h"
 #include "src/common/types/exception_message.h"
+#include "src/common/io/file_digest.h"
 #include "src/frameworks/gpu/tests/fake_image_backend.h"
 #include "src/backend/media/live/detail/live_region.h"
 #include "src/backend/media/live/tests/support/live_capture_fixture.h"
@@ -837,6 +838,8 @@ public:
    .completion = {request.source.device, reinterpret_cast<std::uintptr_t>(event_), reinterpret_cast<std::uintptr_t>(stream_)}
   };
  }
+ std::function<void()> verify_selection;
+ void VerifyAdmission(std::stop_token) const override { if (verify_selection) verify_selection(); }
  std::function<void()> physical_completion;
  ml::runtime::RuntimeStatus ObserveCompletion(const ml::runtime::AnalysisCompletion&) noexcept override {
   const auto status = settlement_status(cudaEventSynchronize(event_));
@@ -2033,6 +2036,11 @@ TEST_CASE("Capture advances through provider preparation, slow submission, and r
  all.recipe.color.core_minus = all.recipe.color.outer_minus = {360, 1, 1};
  assisting->policy.layers.push_back(all);
  plane.configure_policy(assisting);
+ testsupport::ScopedTempDir source_root("live-prepared-source");
+ const auto source=source_root.path()/"prepared";
+ testsupport::write_text_file(source,"admitted input");
+ const auto snapshot=common::io::FileSnapshot::Read(source);
+ std::atomic_uint verifications{};
  std::atomic_uint calls{}, installations{};
  std::atomic_uint64_t first{}, next{};
  REQUIRE(plane
@@ -2051,6 +2059,11 @@ TEST_CASE("Capture advances through provider preparation, slow submission, and r
    }
    if (call == 3) third.receipt().ArriveAndWait();
   });
+  provider->verify_selection=[&] {
+   snapshot.RequireUnchanged(source);
+   ++verifications;
+   testsupport::TestNotification::Notify(&changed);
+  };
   provider->physical_completion = [&] {
    ++physical;
    testsupport::TestNotification::Notify(&changed);
@@ -2171,6 +2184,14 @@ TEST_CASE("Capture advances through provider preparation, slow submission, and r
  CHECK(plane.model_state().generation > generation);
  CHECK(installations == 1);
  CHECK_FALSE(plane.reject_model(generation, "stale display limit"));
+ third.Release();
+ REQUIRE(changed.Wait([&]{return verifications.load()==1;},std::chrono::seconds(10)));
+ plane.configure_model(false, display);
+ testsupport::write_text_file(source_root.path()/"replacement","replaced input");
+ std::filesystem::rename(source_root.path()/"replacement",source);
+ plane.configure_model(true,display);
+ REQUIRE(changed.Wait([&]{return plane.model_state().phase==LiveModelPhase::Failed;},std::chrono::seconds(10)));
+ CHECK(installations==1);
  plane.replace_provider([](auto, std::stop_token) -> std::shared_ptr<ml::runtime::AnalysisProvider> { throw std::runtime_error("unavailable replacement"); });
  third.Release();
  REQUIRE(changed.Wait([&] { return plane.model_state().phase == LiveModelPhase::Failed; }, std::chrono::seconds(10)));

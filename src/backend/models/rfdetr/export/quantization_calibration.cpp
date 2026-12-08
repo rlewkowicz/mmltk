@@ -401,7 +401,16 @@ void insert_qdq(Model& model,const Int8Plan& plan,const std::map<std::string,dou
  drop_unread_initializers(graph,std::move(replaced));
 }
 }
-MixedGraph prepare_mixed_graph(const AdmittedGraph& source,CalibrationReader& reader,int device,cudaStream_t stream,std::stop_token stop,const CalibrationProgress& progress) {
+MixedGraphPlan plan_mixed_graph(const AdmittedGraph& source, std::stop_token stop) {
+ check_calibration_stop(stop);
+ source.require_sources_unchanged();
+ auto graph = source.source();
+ prepare_calibration_graph(graph, source.input());
+ check_calibration_stop(stop);
+ auto plan = plan_int8(graph, source.input().task);
+ return {std::move(graph), std::move(plan)};
+}
+MixedGraph prepare_mixed_graph(const AdmittedGraph& source,MixedGraphPlan working,CalibrationReader& reader,int device,cudaStream_t stream,std::stop_token stop,const CalibrationProgress& progress) {
  const auto& admitted=source.input();
  const auto& selection=reader.input();
  if(admitted.task!=selection.task || admitted.graph_batch!=selection.graph_batch || admitted.width!=selection.width || admitted.height!=selection.height || admitted.channels!=selection.channels ||
@@ -412,10 +421,8 @@ MixedGraph prepare_mixed_graph(const AdmittedGraph& source,CalibrationReader& re
  check_calibration_stop(stop);
  MixedGraph result;
  auto plan=[&]{
-  auto calibration=source.source();
-  prepare_calibration_graph(calibration,admitted);
-  check_calibration_stop(stop);
-  auto planned=plan_int8(calibration,admitted.task);
+  auto calibration = std::move(working.calibration);
+  auto planned = std::move(working.plan);
   Probes probes{reader,device,stream,progress,stop};
   result.statistics.smoothing=smoothing_scales(calibration,planned.smoothing(),probes);
   apply_smoothing(calibration,planned.smoothing(),result.statistics.smoothing,stop);

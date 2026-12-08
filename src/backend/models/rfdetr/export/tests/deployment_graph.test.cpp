@@ -23,12 +23,17 @@
 #include "src/backend/ml/cuda/torch_cuda_utils.h"
 #include "src/backend/data/tests/test_fixture.h"
 
+#include "src/backend/ml/runtime/backend_factory.h"
+#include "src/backend/ml/runtime/tensorrt_runtime.h"
+#include "src/backend/models/rfdetr/core/class_artifact.h"
+#include "src/backend/models/rfdetr/core/artifact_publication.h"
 #include "src/backend/ml/runtime/onnx_environment.h"
 #include <cuda_runtime_api.h>
 #include <onnxruntime_cxx_api.h>
 #include <bit>
 #include <stdfloat>
 #include <cmath>
+#include <cctype>
 #include <cstring>
 #include <limits>
 #include "src/common/io/file_digest.h"
@@ -387,7 +392,7 @@ void compare_rounding_axes(const pg::Model& upstream,const Json& cases) {
   write_graph(source,source_model);
   auto admitted=pg::open_graph(source,request);
   pg::CalibrationReader reader(admitted.input());
-  auto result=pg::prepare_mixed_graph(admitted,reader,0,stream.stream());
+  auto result=pg::prepare_mixed_graph(admitted,pg::plan_mixed_graph(admitted),reader,0,stream.stream());
   pg::Index index(result.model.graph());
   const auto* dq=index.producer(index.require_input(layer,1));REQUIRE(dq);
   REQUIRE(pg::integer(*dq,"axis",-1)==axis);
@@ -629,6 +634,104 @@ void check_physical_outputs(const std::map<std::string,torch::Tensor>& actual,co
   check_values(actual.at(tensor->name),archive.tensor(key),precision!="fp32");
  }
 }
+// Inspector I/O formats describe storage. Attribute arithmetic only to a
+// compute layer with an explicit compute type or a typed execution tactic.
+Json inspect_compute(const Json& report) {
+ Json evidence={{"int8",Json::array()},{"float16",Json::array()}};
+ const auto lower=[](std::string value) {
+  std::ranges::transform(value,value.begin(),[](unsigned char c){return static_cast<char>(std::tolower(c));});
+  return value;
+ };
+ const auto contains=[](std::string_view text,std::initializer_list<std::string_view> patterns){
+  return std::ranges::any_of(patterns,[&](auto pattern){return text.contains(pattern);});
+ };
+ for (const auto& layer:report.is_array()?report:report.at("Layers")) {
+  if (!layer.is_object()) continue;
+  const auto layer_type=layer.value("LayerType",std::string{}),tactic_name=layer.value("TacticName",std::string{});
+  const auto type=lower(layer_type),tactic=lower(tactic_name);
+  const auto movement=[&](const std::string& field){return contains(field,{"quantiz","reformat","copy","shuffle","transpose","memcpy","bitcast"});};
+  if (movement(type) || movement(tactic)) continue;
+  const auto arithmetic=[&](const std::string& field){return contains(field,{"conv","gemm","matmul","matrixmultiply","fullyconnected","attention","elementwise","pointwise","normalization","pooling","reduce","softmax"});};
+  if (!arithmetic(type) && !(contains(type,{"foreignnode","myelin","fusion","fused"}) && arithmetic(tactic))) continue;
+  std::string precision;
+  std::string reported;
+  for (const auto key:{"ComputePrecision","ArithmeticPrecision","Precision"}) {
+   if (layer.contains(key) && layer.at(key).is_string()) { reported=layer.at(key).get<std::string>(); break; }
+  }
+  const auto explicit_type=lower(reported);
+  if (explicit_type=="int8" || explicit_type=="signed int8" || explicit_type=="i8" || explicit_type=="s8") precision="int8";
+  else if (explicit_type=="float16" || explicit_type=="fp16" || explicit_type=="half" || explicit_type=="f16") precision="float16";
+  else if (explicit_type.empty() && !contains(tactic,{"uint8","u8","bf16","bfloat16"})) {
+   // Operand pairs in NVIDIA XMMA, CUTLASS and cuBLAS kernel names.
+   const auto first=[&](std::initializer_list<std::string_view> pairs){
+    auto offset=std::string_view::npos;
+    for (auto pair:pairs) offset=std::min(offset,tactic.find(pair));
+    return offset;
+   };
+   const auto integer=first({"i8i8","s8s8","s8_s8","i8_i8","int8_int8","s8xs8","int8xint8"});
+   const auto half=first({"f16f16","f16_f16","fp16_fp16","half_half","f16xf16","h884gemm","h1688gemm","h16816gemm"});
+   if (integer<half) precision="int8";
+   else if (half<integer) precision="float16";
+  }
+  if (!precision.empty()) evidence[precision].push_back({{"name",layer.value("Name",std::string{})},{"type",layer_type},{"tactic",tactic_name},{"reported_precision",reported}});
+ }
+ return evidence;
+}
+void check_engine_archive(const fs::path& graph_path,const fs::path& engine_path,const rf::ModelInfo& info,const Json& samples,const fs::path& held,
+                          int side,const rf::testsupport::OracleArchive& archive,const Json& record,std::string_view precision,const fs::path& reference_inspector,
+                          const fs::path& inspector_output) {
+ namespace runtime=mmltk::backend::ml::runtime;
+ auto stream=mmltk::backend::ml::cuda::getStreamFromPool(false,0);
+ const runtime::BorrowedCommandStream command{reinterpret_cast<std::uintptr_t>(stream.stream()),true};
+ rf::DeploymentGraph graph(graph_path,{},std::nullopt);
+ auto lane=graph.Compile(engine_path,0,command,side,{},{});
+ const rf::ClassArtifactAdmission built(engine_path);
+ REQUIRE(built.deployment()==info.deployment);
+ const auto& metadata=lane->model_info();
+ std::map<std::string,torch::Tensor> values;
+ std::vector<runtime::RuntimeTensorBuffer> buffers;
+ for(std::size_t index=0;index<metadata.output_count;++index) {
+  const auto& field=metadata.outputs[index];
+  REQUIRE(field.element_type==runtime::RuntimeElementType::Float32);
+  auto tensor=torch::empty(std::vector<std::int64_t>(field.shape.extents.begin(),field.shape.extents.begin()+field.shape.rank),
+                           torch::TensorOptions().device(torch::kCUDA).dtype(torch::kFloat32));
+  buffers.emplace_back(tensor.data_ptr(),tensor.nbytes(),field.shape,field.element_type);
+  values.emplace(field.name,std::move(tensor));
+ }
+ for(std::size_t i=0;i<samples.size();++i) {
+  auto host_input=normalized_row(held,side,i);
+  auto input=torch::empty(host_input.sizes(),torch::TensorOptions().device(torch::kCUDA).dtype(torch::kFloat32));
+  REQUIRE(cudaMemcpyAsync(input.data_ptr(),host_input.data_ptr(),input.nbytes(),cudaMemcpyHostToDevice,stream.stream())==cudaSuccess);
+  auto receipt=lane->Run({input.data_ptr(),input.nbytes(),metadata.input.shape,metadata.input.element_type},buffers,{},{},{});
+  REQUIRE(cudaStreamSynchronize(stream.stream())==cudaSuccess);
+  lane->ReleaseAfterCompletion(std::move(receipt));
+  std::map<std::string,torch::Tensor> host;
+  for (const auto& [name,tensor]:values) host.emplace(name,tensor.cpu());
+  check_physical_outputs(host,info,archive,record,precision,samples.at(i).at("image_id").get<std::int64_t>(),"native TensorRT");
+ }
+ REQUIRE(lane->Close()==runtime::kRuntimeSuccess);
+ runtime::TensorRtEngine inspected(engine_path,{.device=0});
+ const auto details=inspected.InspectLayers();
+ REQUIRE_FALSE(details.empty());
+ fs::create_directories(inspector_output.parent_path());
+ std::ofstream out(inspector_output);
+ out.exceptions(std::ios::failbit | std::ios::badbit);
+ out<<details;
+ out.close();
+ if(precision=="mixed") {
+  const auto native=inspect_compute(Json::parse(details));
+  const auto upstream=inspect_compute(read_record(reference_inspector));
+  std::ofstream arithmetic(inspector_output.string()+".arithmetic.json");
+  arithmetic.exceptions(std::ios::failbit|std::ios::badbit);
+  arithmetic<<Json{{"native",native},{"upstream",upstream}}.dump(2)<<'\n';
+  arithmetic.close();
+  for (const auto type:{"int8","float16"}) {
+   CAPTURE(precision,type,inspector_output);
+   CHECK_FALSE(native.at(type).empty());
+   CHECK_FALSE(upstream.at(type).empty());
+  }
+ }
+}
 struct Projection {
  std::string digest,input;
 };
@@ -816,6 +919,27 @@ void compare_fp16_weights(const pg::Model& computed,const pg::Model& expected) {
  });
 }
 }  // namespace
+TEST_CASE("Inspector arithmetic is attributable to signed and floating compute", "[rfdetr][deployment]") {
+ const Json integer_io=Json::array({{{"Format/Datatype","Row major Int8"}}});
+ Json layers=Json::array({
+  {{"LayerType","Reformat"},{"Name","Conv"},{"TacticName","copy_i8i8"},{"Inputs",integer_io}},
+  {{"LayerType","Quantize"},{"Precision","Int8"},{"Outputs",integer_io}},
+  {{"LayerType","Dequantize"},{"Precision","Half"},{"Inputs",integer_io}},
+  {{"LayerType","CaskConvolution"},{"Precision","UInt8"},{"TacticName","conv_uint8_uint8"}},
+  {{"LayerType","CaskGemm"},{"Name","numbered gemm"},{"Inputs",integer_io},{"TacticName","sm80_xmma_gemm_f16f16_i8i8"}},
+  {{"LayerType","ForeignNode"},{"TacticName","copy_i8i8"}},
+  {{"LayerType","CaskConvolution"},{"Inputs",integer_io},{"Outputs",integer_io}}
+ });
+ const auto all_float=inspect_compute(layers);
+ CHECK(all_float.at("int8").empty());
+ REQUIRE(all_float.at("float16").size()==1);
+ CHECK(all_float.at("float16").front().at("name")=="numbered gemm");
+ layers.push_back({{"LayerType","CaskConvolution"},{"TacticName","sm80_xmma_fprop_implicit_gemm_i8i8_i8i32"}});
+ layers.push_back({{"LayerType","MatrixMultiply"},{"ComputePrecision","INT8"}});
+ const auto mixed=inspect_compute(Json{{"Layers",layers}});
+ CHECK(mixed.at("int8").size()==2);
+ CHECK(mixed.at("float16")==all_float.at("float16"));
+}
 TEST_CASE("Deployment admission binds calibration to the source's image geometry and task", "[rfdetr][deployment]") {
  using Source = rf::CalibrationSource;
  using Precision = rf::DeploymentPrecision;
@@ -848,13 +972,14 @@ TEST_CASE("Deployment admission binds calibration to the source's image geometry
   build.calibration.reset();
   const auto batch = GENERATE(2, -1);
   info.input.shape[0] = batch;
+  build.maximum_batch_size = batch < 0 ? build.batch_size + 1 : 0;
   for (auto& output : info.outputs) output.shape[0] = batch;
   const auto floating = rf::admit_deployment_input(info, build);
   CHECK(floating.graph_batch == batch);
   CHECK_FALSE(floating.calibration);
  }
  SECTION("invalid graph or request") {
-  SECTION("dynamic batch") { info.input.shape[0] = -1; }
+  SECTION("dynamic batch") { info.input.shape[0] = -1; build.maximum_batch_size = build.batch_size; }
   SECTION("fixed batch mismatch") { build.batch_size = 1; }
   SECTION("fixed output batch mismatch") {
    for (auto& output : info.outputs) output.shape[0] = 1;
@@ -979,6 +1104,7 @@ TEST_CASE("RF-DETR export preserves registered module and arithmetic origins on 
   model.eval();
   const mmltk::testsupport::ScopedTempDir temporary("rfdetr-graph-origins");
   rf::ExportOnnxRequest request;
+  request.deployment.precision = rf::DeploymentPrecision::Float32;
   request.weights_path = "in-memory.pt";
   request.output_path = temporary.path() / "model.onnx";
   rf::export_onnx(model, request);
@@ -1020,6 +1146,24 @@ TEST_CASE("RF-DETR export preserves registered module and arithmetic origins on 
   REQUIRE_FALSE(selected.weighted().empty());
   const auto pixels=torch::sin(torch::arange(input.channels*input.height*input.width,torch::kFloat32)).reshape({1,input.channels,input.height,input.width});
   verify_mixed_copy(original,input,onnx,selected,pixels);
+  if (preset=="rf-detr-femto") {
+   request.deployment.batch_size=2;
+   request.output_path=temporary.path()/"fixed-two.onnx";
+   rf::export_onnx(model,request);
+   const auto batched_model=pg::read_model(request.output_path);
+   const auto batched_info=pg::inspect(batched_model,request.output_path);
+   REQUIRE(batched_info.input.shape.front()==2);
+   const auto inputs=torch::cat({pixels,-pixels});
+   auto actual=CpuProbe(batched_model).run(inputs);
+   CpuProbe singles(original);
+   for (int row=0;row<2;++row) {
+    const auto expected=singles.run(inputs.narrow(0,row,1));
+    for (const auto& output:batched_info.outputs) {
+     REQUIRE(output.shape.front()==2);
+     check_values(actual.at(output.name).narrow(0,row,1),expected.at(output.name),false);
+    }
+   }
+  }
   auto contains_weight=[&](std::string_view key){return std::ranges::any_of(selected.weighted(),[&](const auto& w){return w.node.contains(key);});};
   for(auto forbidden:{"self_attn","bbox_embed","class_embed","segmentation_head","backbone.0.projector"}) CHECK_FALSE(contains_weight(forbidden));
   CHECK(contains_weight("decoder.layers.0.linear1/"));
@@ -1148,6 +1292,7 @@ TEST_CASE("Pinned deployment references bind training state, graph plans and raw
    match_state(native.named_buffers());
    native.eval();
    rf::ExportOnnxRequest request;
+   request.deployment.precision = rf::DeploymentPrecision::Float32;
    request.weights_path=weights;
    request.output_path=native_path;
    rf::export_onnx(native,request);
@@ -1194,7 +1339,7 @@ TEST_CASE("Pinned deployment references bind training state, graph plans and raw
    pg::CalibrationReader reader(graph.input());
    auto stream=mmltk::backend::ml::cuda::getStreamFromPool(false,0);
    std::vector<pg::CalibrationPass> passes;
-   auto prepared=pg::prepare_mixed_graph(graph,reader,0,stream.stream(),{},[&](auto pass,auto,auto) {
+   auto prepared=pg::prepare_mixed_graph(graph,pg::plan_mixed_graph(graph),reader,0,stream.stream(),{},[&](auto pass,auto,auto) {
     if(passes.empty() || passes.back()!=pass) passes.push_back(pass);
    });
    compare_measured(prepared.statistics,rf::testsupport::OracleArchive(directory,record.at("statistics")));
@@ -1250,7 +1395,7 @@ TEST_CASE("Pinned deployment references bind training state, graph plans and raw
    {
     pg::CalibrationReader reader(graph.input());
     auto stream=mmltk::backend::ml::cuda::getStreamFromPool(false,0);
-    auto mixed=pg::prepare_mixed_graph(graph,reader,0,stream.stream());
+    auto mixed=pg::prepare_mixed_graph(graph,pg::plan_mixed_graph(graph),reader,0,stream.stream());
     CpuProbe native_session(mixed.model);
     const auto independent=pg::read_model(verified_file(directory,record.at("graphs").at("mixed")));
     CpuProbe expected_session(independent);
@@ -1294,7 +1439,44 @@ TEST_CASE("Pinned deployment references bind training state, graph plans and raw
     if(precision=="mixed") expected_mixed.insert(key);
    }
    verified_file(directory, record.at("engines").at(precision));
-   verified_file(directory, record.at("inspectors").at(precision));
+   const auto inspector=verified_file(directory,record.at("inspectors").at(precision));
+   rf::ExportOnnxRequest request;
+   request.onnx_path=fs::exists(native_path)?native_path:fp32_path;
+   request.output_path=native_output.path()/(std::string(precision)+"-prepared.onnx");
+   request.deployment.precision=precision=="fp32"?rf::DeploymentPrecision::Float32 : precision=="fp16"?rf::DeploymentPrecision::Float16 : rf::DeploymentPrecision::MixedInt8Float16;
+   if(precision=="mixed") {
+    request.deployment.calibration=mixed_build().calibration;
+    request.deployment.calibration->path=verified_file(directory,record.at("inputs").at("calibration"));
+   }
+   if (!fs::exists(native_path) && task==rf::ModelTask::Keypoints) {
+    // The upstream raw graph requires an explicit semantic descriptor. Bind
+    // the verified COCO person joint schema to its actual active physical slot.
+    auto layout=rf::unresolved_class_layout(info.num_classes);
+    layout.foreground.names={{"person"}};
+    layout.foreground.keypoints=std::vector{mmltk::backend::data::catalog::coco_person_keypoint_schema()};
+    REQUIRE(std::ranges::count_if(contract.keypoints_per_class,[](auto count){return count>0;})==1);
+    const auto active=std::ranges::find_if(contract.keypoints_per_class,[](auto count){return count>0;})-contract.keypoints_per_class.begin();
+    for (auto& slot:layout.slots) slot={rf::ClassSlotRole::Unused,{}};
+    layout.slots.at(active)={rf::ClassSlotRole::Foreground,0};
+    REQUIRE(entry.official_class_layout==rf::OfficialClassLayout::PersonBackgroundFirst);
+    REQUIRE(active==1);
+    layout.slots.at(0)={rf::ClassSlotRole::Background,{}};
+    layout.no_object=rf::NoObjectEncoding::ExplicitBackground;
+    layout.provenance={rf::ClassLayoutOrigin::VerifiedAsset,std::string(entry.canonical_weight_filename),record.at("checkpoint").at("sha256").get<std::string>()};
+    request.class_layout_path=native_output.path()/"source-classes.json";
+    std::ofstream descriptor(request.class_layout_path);
+    descriptor<<rf::encode_class_descriptor({1,mmltk::common::io::sha256_hex(mmltk::common::io::sha256_file(fp32_path)),layout,rf::rfdetr_output_roles(info),contract});
+    descriptor.close();
+    REQUIRE(descriptor.good());
+   }
+   rf::export_onnx(request);
+   const rf::ClassArtifactAdmission graph_proof(request.output_path);
+   const auto actual_info=rf::load_onnx_model_info(request.output_path,graph_proof.output_roles(),graph_proof.output_contract());
+   REQUIRE(actual_info.deployment);
+   CHECK(actual_info.deployment->precision==request.deployment.precision);
+   const auto engine_path=native_output.path()/(std::string(precision)+".engine");
+   check_engine_archive(request.output_path,engine_path,actual_info,samples.at("held-out"),held_path,entry.resolution,engine_outputs,record,precision,inspector,
+                        root.parent_path()/"native-engine-inspectors"/preset/(std::string(precision)+".json"));
    if(precision=="mixed") continue; // Already compared every role from the calibrated graph above.
    CpuProbe session(pg::read_model(path));
    for(std::size_t i=0;i<held_ids.size();++i) {
@@ -1677,6 +1859,165 @@ void write_graph(const fs::path& path, const pg::Model& model) {
  REQUIRE(model.SerializeToOstream(&out));
 }
 }
+TEST_CASE("Explicit ONNX publication binds the selected precision and refuses contradictory provenance", "[rfdetr][onnx][deployment]") {
+ const mmltk::testsupport::ScopedTempDir temp("prepared-precision-contract");
+ const auto input=temp.path()/"input.onnx", output=temp.path()/"converted.onnx";
+ auto graph=tiny_graph();
+ write_graph(input,graph);
+ REQUIRE_FALSE(rf::load_onnx_model_info(input).deployment);
+ rf::DeploymentGraph source(input,{},rf::DeploymentBuild{});
+ source.Publish(output,0,{},{});
+ const auto converted=pg::read_model(output);
+ const auto fact=pg::inspect(converted,output).deployment;
+ REQUIRE(fact);
+ CHECK(fact->precision==rf::DeploymentPrecision::Float16);
+ CHECK(fact->source_sha256.size()==64);
+ CHECK(std::ranges::any_of(converted.graph().initializer(),[](const auto& weight){return weight.data_type()==pg::Tensor::FLOAT16;}));
+ CHECK_NOTHROW(rf::DeploymentGraph(output,{},std::nullopt));
+ CHECK_THROWS(rf::DeploymentGraph(output,{},rf::DeploymentBuild{}));
+ auto duplicate=converted;
+ const auto found=std::ranges::find_if(converted.metadata_props(),[&](const auto& item){return item.value()==rf::encode_deployment_fact(*fact);});
+ REQUIRE(found!=converted.metadata_props().end());
+ *duplicate.add_metadata_props()=*found;
+ CHECK_THROWS(pg::inspect(duplicate,output));
+}
+TEST_CASE("ONNX publication resolves parent symlinks before dot components", "[rfdetr][deployment][publication]") {
+ namespace test=mmltk::testsupport;
+ const test::ScopedTempDir temp("rfdetr-symlink-parent");
+ const auto work=temp.path()/"work",elsewhere=temp.path()/"elsewhere";
+ fs::create_directories(work);
+ fs::create_directories(elsewhere/"child");
+ fs::create_directory_symlink(elsewhere/"child",work/"link");
+ const auto input=work/"source.onnx",destination=work/"link"/".."/"source.onnx",descriptor=work/"meaning.json";
+ write_graph(input,tiny_graph());
+ const auto original=file_digest(input);
+ const auto meaning=rf::unresolved_class_layout(4);
+ test::write_text_file(descriptor,rf::encode_class_descriptor({1,original,meaning}));
+ const auto proof=std::make_shared<rf::ClassArtifactAdmission>(input,descriptor);
+ rf::DeploymentGraph graph(input,proof,rf::DeploymentBuild{.precision=rf::DeploymentPrecision::Float32});
+ graph.Publish(destination,0,{0,true},{});
+ CHECK(file_digest(input)==original);
+ CHECK_FALSE(fs::exists(rf::class_companion_path(input)));
+ REQUIRE(fs::equivalent(destination,elsewhere/"source.onnx"));
+ const rf::ClassArtifactAdmission result(destination);
+ REQUIRE(result.companion_descriptor());
+ CHECK(result.companion_descriptor()->layout==meaning);
+ CHECK(result.deployment().has_value());
+ proof->RequireUnchanged();
+}
+TEST_CASE("RF graph precision claims require reachable signed computation", "[rfdetr][deployment][onnx]") {
+ const mmltk::testsupport::ScopedTempDir temp("rfdetr-claimed-precision");
+ auto graph=tiny_graph();
+ const auto input=temp.path()/"input.onnx",descriptor=temp.path()/"meaning.json";
+ rf::DeploymentArtifactFact mixed{1,rf::DeploymentPrecision::MixedInt8Float16,std::string(rf::kDeploymentRecipe),std::string(64,'0'),"normalized-floating-nchw-v1",1};
+ SECTION("digest-bound external mixed claim on FP32 bytes") {
+  write_graph(input,graph);
+  auto layout=rf::unresolved_class_layout(4);
+  mmltk::testsupport::write_text_file(descriptor,rf::encode_class_descriptor({2,file_digest(input),layout,{}, {},mixed}));
+  auto proof=std::make_shared<rf::ClassArtifactAdmission>(input,descriptor);
+  CHECK_THROWS(rf::inspect_onnx_artifact(proof));
+  CHECK_THROWS(rf::DeploymentGraph(input,proof,std::nullopt));
+ }
+ SECTION("inferred intermediate precision of standard typed operations") {
+  const bool inferred_half=GENERATE(false,true),embedded=GENERATE(false,true),random=GENERATE(false,true);
+  const auto dtype=inferred_half ? pg::Tensor::FLOAT16 : pg::Tensor::FLOAT;
+  auto& g=*graph.mutable_graph();
+  g.mutable_node(2)->set_output(0,"scores");
+  g.mutable_node(3)->set_input(0,"scores");
+  if (random) {
+   auto& n=op(g,"RandomNormalLike","samples",{"scores"},"typed");
+   auto* a=n.add_attribute();a->set_name("dtype");a->set_type(pg::Attribute::INT);a->set_i(dtype);
+  } else {
+   op(g,"Shape","size",{"scores"},"extents");
+   auto& n=op(g,"ConstantOfShape","filled",{"extents"},"typed");
+   auto* a=n.add_attribute();a->set_name("value");a->set_type(pg::Attribute::TENSOR);
+   auto* t=a->mutable_t();t->set_data_type(dtype);t->add_dims(1);
+   if (inferred_half) t->add_int32_data(0x3c00); else t->add_float_data(1.F);
+  }
+  op(g,"Neg","negate",{"typed"},"negated");
+  auto& cast=op(g,"Cast","abi",{"negated"},"labels");
+  auto* out=cast.add_attribute();out->set_name("to");out->set_type(pg::Attribute::INT);out->set_i(pg::Tensor::FLOAT);
+  const rf::DeploymentArtifactFact fact{1,rf::DeploymentPrecision::Float32,std::string(rf::kDeploymentRecipe)};
+  if (embedded) pg::set_deployment_fact(graph,fact);
+  write_graph(input,graph);
+  if (!embedded) mmltk::testsupport::write_text_file(descriptor,rf::encode_class_descriptor({2,file_digest(input),rf::unresolved_class_layout(4),{},{},fact}));
+  const auto proof=std::make_shared<rf::ClassArtifactAdmission>(input,embedded?fs::path{}:descriptor);
+  if (inferred_half) CHECK_THROWS(rf::inspect_onnx_artifact(proof));
+  else CHECK(rf::inspect_onnx_artifact(proof).model.deployment==fact);
+  CHECK(g.value_info_size()==0);
+  proof->RequireUnchanged();
+ }
+ SECTION("live DOUBLE cast under a floating declaration") {
+  auto& g=*graph.mutable_graph();
+  g.mutable_node(2)->set_output(0,"raw");
+  auto& wide=op(g,"Cast","wide",{"raw"},"wide_value");
+  auto& narrow=op(g,"Cast","narrow",{"wide_value"},"labels");
+  for (const auto& [node,dtype]:{std::pair{&wide,pg::Tensor::DOUBLE},std::pair{&narrow,pg::Tensor::FLOAT}}) {
+   auto* t=node->add_attribute();t->set_name("to");t->set_type(pg::Attribute::INT);t->set_i(dtype);
+  }
+  pg::set_deployment_fact(graph,{1,rf::DeploymentPrecision::Float32,std::string(rf::kDeploymentRecipe)});
+  CHECK_THROWS(pg::inspect(graph,input));
+ }
+ SECTION("UINT8 QDQ or dead QDQ cannot certify a mixed model") {
+  auto& g=*graph.mutable_graph();
+  const bool connected=GENERATE(true,false);
+  auto* point=g.add_initializer();point->set_name("zero8");point->set_data_type(connected?pg::Tensor::UINT8:pg::Tensor::INT8);point->add_int32_data(0);
+  auto* scale=g.add_initializer();scale->set_name("scale16");scale->set_data_type(pg::Tensor::FLOAT16);scale->add_int32_data(0x3c00);
+  op(g,"QuantizeLinear","Q",{"rows","scale16","zero8"},"quantized");
+  op(g,"DequantizeLinear","DQ",{"quantized","scale16","zero8"},"restored");
+  if (connected) g.mutable_node(2)->set_input(0,"restored");
+  pg::set_deployment_fact(graph,mixed);
+  CHECK_THROWS(pg::inspect(graph,input));
+ }
+}
+TEST_CASE("RF TensorRT floating dynamic profiles execute minimum optimum and maximum batches", "[rfdetr][deployment][onnx][gpu]") {
+ namespace runtime=mmltk::backend::ml::runtime;
+ const mmltk::testsupport::ScopedTempDir temp("rfdetr-dynamic-profile");
+ auto model=tiny_graph();
+ auto& g=*model.mutable_graph();
+ auto* dims=g.mutable_input(0)->mutable_type()->mutable_tensor_type()->mutable_shape();
+ dims->mutable_dim(0)->set_dim_param("batch");
+ dims->mutable_dim(2)->set_dim_value(2);
+ dims->mutable_dim(3)->set_dim_value(2);
+ for(auto& out:*g.mutable_output()) out.mutable_type()->mutable_tensor_type()->mutable_shape()->mutable_dim(0)->set_dim_param("batch");
+ auto* reshape=g.mutable_initializer(1);
+ reshape->clear_raw_data(); reshape->clear_int64_data();
+ for(int value:{0,3,4}) reshape->add_int64_data(value);
+ const auto path=temp.path()/"dynamic.onnx";
+ write_graph(path,model);
+ CHECK_THROWS(rf::DeploymentGraph(path,{},std::nullopt));
+ rf::DeploymentBuild mixed=mixed_build();
+ CHECK_THROWS(rf::DeploymentGraph(path,{},mixed));
+ auto quantized=model;
+ auto& qg=*quantized.mutable_graph();
+ qg.mutable_node(2)->set_input(0,"quantized_rows");
+ op(qg,"DynamicQuantizeLinear","dynamic_quant",{"rows"},"quantized_rows");
+ const auto qpath=temp.path()/"dynamic-quantized.onnx";
+ write_graph(qpath,quantized);
+ CHECK_THROWS(rf::DeploymentGraph(qpath,{},std::nullopt,{},2,4));
+ auto stream=mmltk::backend::ml::cuda::getStreamFromPool(false,0);
+ const runtime::BorrowedCommandStream command{reinterpret_cast<std::uintptr_t>(stream.stream()),true};
+ rf::DeploymentGraph source(path,{},std::nullopt,{},2,4);
+ auto lane=source.Compile(temp.path()/"dynamic.engine",0,command,2,{},{});
+ CpuProbe reference(model);
+ for (const int batch:{1,2,4}) {
+  auto host=torch::arange(batch*12,torch::kFloat32).reshape({batch,3,2,2});
+  auto input=torch::empty(host.sizes(),torch::TensorOptions().device(torch::kCUDA));
+  REQUIRE(cudaMemcpyAsync(input.data_ptr(),host.data_ptr(),host.nbytes(),cudaMemcpyHostToDevice,stream.stream())==cudaSuccess);
+  const auto expected=reference.run(host);
+  std::vector<torch::Tensor> tensors;
+  std::vector<runtime::RuntimeTensorBuffer> outputs;
+  for (std::size_t i=0;i<lane->model_info().output_count;++i) {
+   tensors.push_back(torch::empty({batch,3,4},input.options()));
+   outputs.push_back({tensors.back().data_ptr(),tensors.back().nbytes(),{3,{batch,3,4}},runtime::RuntimeElementType::Float32});
+  }
+  auto receipt=lane->Run({input.data_ptr(),input.nbytes(),{4,{batch,3,2,2}},runtime::RuntimeElementType::Float32},outputs,{},{},{});
+  REQUIRE(cudaStreamSynchronize(stream.stream())==cudaSuccess);
+  lane->ReleaseAfterCompletion(std::move(receipt));
+  for (std::size_t i=0;i<tensors.size();++i) check_values(tensors[i].cpu(),expected.at(lane->model_info().outputs[i].name),false);
+ }
+ REQUIRE(lane->Close()==runtime::kRuntimeSuccess);
+}
 TEST_CASE("Reduced precision owns model-relative external tensor spans before relocating a graph", "[rfdetr][onnx][deployment]") {
  const mmltk::testsupport::ScopedTempDir temp("external-precision");
  const auto path=temp.path()/"source.onnx", sidecar=temp.path()/"tensor.data";
@@ -1704,6 +2045,52 @@ TEST_CASE("Reduced precision owns model-relative external tensor spans before re
   CHECK_THROWS_WITH(pg::open_graph(directory, mixed_build()), Catch::Matchers::ContainsSubstring(directory.string()));
   REQUIRE(::mkfifo(sidecar.c_str(), 0600) == 0);
   CHECK_THROWS_WITH(pg::open_graph(path, mixed_build()), Catch::Matchers::ContainsSubstring(sidecar.string()));
+ }
+ SECTION("output, companion and timing cache protect every sidecar alias") {
+  mmltk::testsupport::write_text_file(sidecar,"start"+payload);
+  const auto engine=temp.path()/"model.engine", timing=temp.path()/"timing";
+  const auto companion=rf::class_companion_path(engine);
+  SECTION("engine aliases a sidecar") {fs::create_hard_link(sidecar,engine);}
+  SECTION("engine companion aliases a sidecar") {fs::create_symlink(sidecar,companion);}
+  SECTION("timing lock aliases a sidecar") {fs::create_hard_link(sidecar,timing.string()+".lock");}
+  SECTION("timing aliases a sidecar") {fs::create_symlink(sidecar,timing);}
+  SECTION("graph and timing are the same output") {fs::create_symlink(path,timing);}
+  rf::DeploymentGraph source(path,{},rf::DeploymentBuild{});
+  CHECK_THROWS_AS(source.RequireDestinations(std::array{engine},timing),std::invalid_argument);
+  CHECK_FALSE(fs::exists(engine.string()+".classes.lock"));
+ }
+ SECTION("a rebound cache selection cannot write through another inode") {
+  namespace runtime=mmltk::backend::ml::runtime;
+  mmltk::testsupport::write_text_file(sidecar,"start"+payload);
+  const auto cache=temp.path()/"cache",alias=temp.path()/"alias",lock=fs::path(cache.string()+".lock");
+  mmltk::testsupport::write_text_file(cache,"previous");
+  mmltk::testsupport::write_text_file(lock,"");
+  fs::create_symlink(cache,alias);
+  const runtime::TensorRtTimingCache admitted(alias);
+  const auto original=mmltk::common::io::FileSnapshot::Read(sidecar);
+  bool accessed=false;
+  const auto observe=[&](const auto&){accessed=true;};
+  SECTION("a new cache generation under the permanent lock is admitted") {
+   mmltk::testsupport::write_text_file(temp.path()/"next","winner");
+   fs::rename(temp.path()/"next",cache);
+   admitted.WithLock({},[&](const auto& stored){ CHECK(mmltk::testsupport::read_text_file(stored)=="winner"); });
+  }
+  SECTION("a retargeted selected symlink is refused") {
+   fs::remove(alias);
+   fs::create_symlink(sidecar,alias);
+   CHECK_THROWS(admitted.WithLock({},observe));
+  }
+  SECTION("a replaced lock is refused") {
+   fs::rename(lock,temp.path()/"previous-lock");
+   mmltk::testsupport::write_text_file(lock,"replacement");
+   CHECK_THROWS(admitted.WithLock({},observe));
+  }
+  SECTION("an added cache hardlink is refused before any atomic update") {
+   fs::create_hard_link(cache,temp.path()/"second-name");
+   CHECK_THROWS_AS(admitted.WithLock({},observe),std::invalid_argument);
+  }
+  CHECK_FALSE(accessed);
+  original.RequireUnchanged(sidecar);
  }
  SECTION("file missing or span truncated") {
   CHECK_THROWS(pg::open_graph(path,mixed_build()));
@@ -2147,6 +2534,9 @@ TEST_CASE("Calibration selection replays normalized, directory and compiled samp
   write_npy(request.path,"<f4",{3,3,1,4},pixels);
   pg::CalibrationReader reader(admission);
   REQUIRE(reader.size()==3);REQUIRE(reader.batch_elements()==24);
+  const auto proof=reader.deployment_fact();
+  REQUIRE(proof.calibration_rows==3);
+  REQUIRE(pg::CalibrationReader(admission).deployment_fact()==proof);
   std::vector<float> batch(24);
   for(int pass=0;pass<3;++pass) {
    REQUIRE(reader.read_batch(0,batch)==2);CHECK(std::equal(batch.begin(),batch.end(),pixels.begin()));
@@ -2156,7 +2546,9 @@ TEST_CASE("Calibration selection replays normalized, directory and compiled samp
   std::stop_source stop;stop.request_stop();
   CHECK_THROWS(reader.read_batch(0,batch,stop.get_token()));
   fs::rename(request.path,temp.path()/"previous.npy");
+  pixels.back()+=1;
   write_npy(request.path,"<f4",{3,3,1,4},pixels);
+  CHECK(pg::CalibrationReader(admission).deployment_fact().calibration_sha256!=proof.calibration_sha256);
   CHECK_THROWS(reader.read_batch(0,batch));CHECK_THROWS(reader.require_sources_unchanged());
  }
  SECTION("big-endian Fortran rows and floating subnormals") {
@@ -2224,6 +2616,9 @@ TEST_CASE("Calibration selection replays normalized, directory and compiled samp
   CHECK(reader.source_files().contains(temp.path()/"b.JPEG"));CHECK(reader.source_files().contains(temp.path()/"c.PnG"));
   std::vector<float> batch(reader.batch_elements());
   CHECK_THROWS_WITH(reader.read_batch(0,batch),Catch::Matchers::ContainsSubstring("b.JPEG"));
+  const auto proof=reader.deployment_fact();
+  std::ofstream(temp.path()/"d.webp",std::ios::app).put('z');
+  REQUIRE(pg::CalibrationReader(admission).deployment_fact()==proof);
   std::ofstream(temp.path()/"a.BMP").put('x');
   CHECK_THROWS(reader.require_sources_unchanged());
  }
@@ -2242,6 +2637,24 @@ TEST_CASE("Calibration selection replays normalized, directory and compiled samp
   auto pixels=std::span(compiled.image_pixels(reader.compiled_slots()[2]),3U*8*8);
   REQUIRE(std::ranges::equal(pixels,std::span(batch).first(pixels.size())));
   REQUIRE(std::ranges::equal(pixels,std::span(batch).last(pixels.size())));
+  const auto fact=reader.deployment_fact();
+  REQUIRE(fact.calibration_rows==3);
+  const auto overwrite=[&](std::uint32_t slot,float value) {
+   std::fstream file(compiled.path(),std::ios::binary|std::ios::in|std::ios::out);
+   file.seekp(compiled.pixel_offset(slot));
+   file.write(reinterpret_cast<const char*>(&value),sizeof(value));
+   file.close();
+   REQUIRE(file);
+  };
+  const auto slots=compiled.eligible_slots();
+  const auto unrelated=std::ranges::find_if(slots,
+    [&](auto slot){return std::ranges::find(reader.compiled_slots(),slot)==reader.compiled_slots().end();});
+  REQUIRE(unrelated!=slots.end());
+  overwrite(*unrelated,.823F);
+  CHECK_THROWS(reader.require_sources_unchanged());
+  CHECK(pg::CalibrationReader(admission).deployment_fact()==fact);
+  overwrite(reader.compiled_slots().front(),.741F);
+  CHECK(pg::CalibrationReader(admission).deployment_fact().calibration_sha256!=fact.calibration_sha256);
   ++admission.width;CHECK_THROWS(pg::CalibrationReader{admission});
  }
 }
@@ -2331,7 +2744,7 @@ TEST_CASE("Native CUDA mixed calibration uses real rows, shared activation bindi
   write_graph(source,model);
   auto admitted=pg::open_graph(source,build);
   pg::CalibrationReader reader(admitted.input());
-  auto mixed=pg::prepare_mixed_graph(admitted,reader,0,stream.stream(),stop,progress);
+  auto mixed=pg::prepare_mixed_graph(admitted,pg::plan_mixed_graph(admitted),reader,0,stream.stream(),stop,progress);
   CHECK(admitted.source().SerializeAsString()==model.SerializeAsString());
   return mixed;
  };
@@ -2357,6 +2770,28 @@ TEST_CASE("Native CUDA mixed calibration uses real rows, shared activation bindi
    }
   }
   REQUIRE(std::abs(result.statistics.ranges.at("rows")-expected)<=2e-6);
+ }
+ SECTION("fresh mixed graph rejects a nonfinite weight before opening calibration") {
+  auto model=detection_mlp(1);
+  auto calibrated=model;
+  const rf::AdmittedDeploymentInput input_shape{rf::ModelTask::Detection,1,3,1,4,build.calibration};
+  pg::prepare_calibration_graph(calibrated,input_shape);
+  const auto plan=pg::plan_int8(calibrated,rf::ModelTask::Detection);
+  REQUIRE_FALSE(plan.weighted().empty());
+  const auto& target=plan.weighted().front().tensor;
+  auto* weights=model.mutable_graph()->mutable_initializer();
+  const auto found=std::ranges::find_if(*weights,[&](const auto& tensor){return tensor.name()==target;});
+  REQUIRE(found!=weights->end());
+  if(found->float_data_size()) found->set_float_data(0,std::numeric_limits<float>::infinity());
+  else {
+   REQUIRE(found->raw_data().size()>=sizeof(float));
+   const float invalid=std::numeric_limits<float>::infinity();
+   std::memcpy(found->mutable_raw_data()->data(),&invalid,sizeof invalid);
+  }
+  auto source=temp.path()/"nonfinite.onnx";
+  write_graph(source,model);
+  build.calibration->path=temp.path()/"missing.npy";
+  CHECK_THROWS_WITH(rf::DeploymentGraph(source,{},build),Catch::Matchers::ContainsSubstring("nonfinite planned weight"));
  }
  SECTION("logical means and shared readers across batch sizes") {
   auto one=prepare(1,detection_mlp(1)), two=prepare(2,detection_mlp(2));
@@ -2514,10 +2949,10 @@ TEST_CASE("Native CUDA mixed calibration uses real rows, shared activation bindi
   auto admitted=pg::open_graph(source,build);
   pg::CalibrationReader first(admitted.input()),second(admitted.input());
   std::future<pg::MixedGraph> overlapping;
-  const auto earlier=pg::prepare_mixed_graph(admitted,first,0,stream.stream(),{},[&](pg::CalibrationPass pass,std::size_t real,std::size_t){
+  const auto earlier=pg::prepare_mixed_graph(admitted,pg::plan_mixed_graph(admitted),first,0,stream.stream(),{},[&](pg::CalibrationPass pass,std::size_t real,std::size_t){
    if(pass==pg::CalibrationPass::Smoothing && real==1) overlapping=std::async(std::launch::async,[&]{
     auto other=mmltk::backend::ml::cuda::getStreamFromPool(false,0);
-    return pg::prepare_mixed_graph(admitted,second,0,other.stream());
+    return pg::prepare_mixed_graph(admitted,pg::plan_mixed_graph(admitted),second,0,other.stream());
    });
   });
   REQUIRE(overlapping.valid());

@@ -1,5 +1,6 @@
 #include "precision_graph.h"
 #include "onnx_graph.h"
+#include "precision_graph_io.h"
 #include "src/backend/models/rfdetr/contract/output_roles.h"
 #include <algorithm>
 #include <charconv>
@@ -55,6 +56,14 @@ void mark_native_trace(Model& model, ModelTask task) {
  version->set_key(native_format_key);
  version->set_value("1");
 }
+void require_supported_floating_type(int type, const std::string& name) {
+  switch (type) {
+   case Tensor::DOUBLE: case Tensor::BFLOAT16: case Tensor::COMPLEX64: case Tensor::COMPLEX128:
+   case Tensor::FLOAT8E4M3FN: case Tensor::FLOAT8E4M3FNUZ: case Tensor::FLOAT8E5M2: case Tensor::FLOAT8E5M2FNUZ:
+   case Tensor::FLOAT4E2M1: case Tensor::FLOAT8E8M0:
+    throw std::invalid_argument("explicit deployment requires FP32 source floating values: " + name);
+  }
+}
 void check_graph_input(const Model& source, const AdmittedDeploymentInput& admitted, bool mixed) {
  const auto& graph = source.graph();
  if (!graph.input_size()) throw std::invalid_argument("ONNX deployment graph has no image input");
@@ -66,16 +75,22 @@ void check_graph_input(const Model& source, const AdmittedDeploymentInput& admit
  visit_graphs(graph, [&](const Graph& g) {
   Names inputs;
   for (const auto& input : g.input()) inputs.insert(input.name());
-  for (const auto* list : {&g.input(), &g.output(), &g.value_info()}) for (const auto& v : *list)
+  for (const auto* list : {&g.input(), &g.output(), &g.value_info()}) for (const auto& v : *list) {
+   require_supported_floating_type(v.type().tensor_type().elem_type(),v.name());
    if (v.type().tensor_type().elem_type() == Tensor::FLOAT16) throw std::invalid_argument("source already contains FP16 declarations: " + v.name());
+  }
   for (const auto& t : g.initializer()) {
+   require_supported_floating_type(t.data_type(),t.name());
    if (t.data_type() == Tensor::FLOAT16) throw std::invalid_argument("source already contains FP16 initializer: " + t.name());
    if (mixed && inputs.contains(t.name())) throw std::invalid_argument("overridable graph input initializer: " + t.name());
   }
   for (const auto& n : g.node()) {
    if (one_of(n.op_type(), {"QuantizeLinear","DequantizeLinear","DynamicQuantizeLinear"})) throw std::invalid_argument("already explicitly quantized graph: " + n.name());
+   if (n.op_type() == "Cast") require_supported_floating_type(integer(n,"to",0),n.name());
    if (n.op_type() == "Cast" && integer(n, "to", 0) == Tensor::FLOAT16) throw std::invalid_argument("source already contains FP16 Cast: " + n.name());
    for (const auto& a : n.attribute()) {
+    if (a.has_t()) require_supported_floating_type(a.t().data_type(),n.name());
+    for (const auto& t : a.tensors()) require_supported_floating_type(t.data_type(),n.name());
     if (a.has_t() && a.t().data_type() == Tensor::FLOAT16) throw std::invalid_argument("source contains an FP16 tensor attribute: " + n.name());
     for (const auto& t : a.tensors()) if (t.data_type() == Tensor::FLOAT16) throw std::invalid_argument("source contains an FP16 tensor attribute: " + n.name());
    }
@@ -131,6 +146,7 @@ void prepare_deployment_graph(Model& model, const AdmittedDeploymentInput& admit
  if (precision == DeploymentPrecision::Float32) return;
  bool mixed = precision == DeploymentPrecision::MixedInt8Float16;
  check_graph_input(model, admitted, mixed);
+ clear_deployment_fact(model);
  convert_fp16(model);
  if (mixed) {
   lift_qdq_opset(model);

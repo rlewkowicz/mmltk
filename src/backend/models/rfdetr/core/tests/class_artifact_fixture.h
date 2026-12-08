@@ -29,8 +29,8 @@ void with_configuration_envelope(Visitor&& visitor) {
  REQUIRE(native_model_config_valid(config));
  std::forward<Visitor>(visitor)(config);
 }
-void write_prediction_model(const std::filesystem::path&, std::int64_t queries = 2, bool include_masks = true, std::optional<ModelClassLayout> layout = {}, std::int64_t batch_size = 1);
-[[nodiscard]] PredictRequest prediction_image_fixture(const std::filesystem::path& directory, std::int64_t batch_size = 1);
+void write_prediction_model(const std::filesystem::path&, std::int64_t queries = 2, bool include_masks = true, std::optional<ModelClassLayout> layout = {}, std::int64_t batch_size = 1,const std::filesystem::path& external_logits = {});
+[[nodiscard]] PredictRequest prediction_image_fixture(const std::filesystem::path& directory, std::int64_t batch_size = 1,const std::filesystem::path& external_logits = {});
 inline std::string write_class_descriptor_fixture(const std::filesystem::path& path, const ModelClassDescriptor& descriptor) {
  auto encoded = encode_class_descriptor(descriptor);
  mmltk::testsupport::write_text_file(path, encoded);

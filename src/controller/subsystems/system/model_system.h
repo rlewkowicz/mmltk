@@ -36,6 +36,7 @@ struct ModelArtifactAdmission final {
  mmltk::backend::models::rfdetr::PresetTrainingCapabilities training_capabilities{};
  std::optional<mmltk::backend::models::rfdetr::EncoderPretrainingProvenance> encoder_pretraining{};
  std::shared_ptr<const backend::models::rfdetr::ClassArtifactAdmission> proof{};
+ std::function<void(std::stop_token)> verify_sources;
 };
 class ModelRuntime {
 public:

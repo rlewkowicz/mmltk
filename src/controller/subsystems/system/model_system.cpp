@@ -59,6 +59,7 @@ ModelArtifactAdmission ArtifactModelRuntime::Acquire(const contracts::ModelSelec
  }
  std::shared_ptr<const rfdetr::ClassArtifactAdmission> proof;
  if (key.input != contracts::ModelArtifactInputKind::Weights) proof = std::make_shared<const rfdetr::ClassArtifactAdmission>(artifact, key.class_layout_path, nullptr, stop);
+ std::function<void(std::stop_token)> verify_sources;
  rfdetr::ModelClassLayout layout;
  rfdetr::ModelTask task = rfdetr::ModelTask::Detection;
  std::optional<rfdetr::NativeRfDetrConfig> training_config;
@@ -71,7 +72,9 @@ ModelArtifactAdmission ArtifactModelRuntime::Acquire(const contracts::ModelSelec
   training_config = std::move(resolved.artifacts.config);
   task = training_config->task;
  } else if (key.input == contracts::ModelArtifactInputKind::Onnx) {
-  const auto info = rfdetr::load_onnx_model_info(artifact, proof->output_roles(), proof->output_contract());
+  auto inspected=rfdetr::inspect_onnx_artifact(proof,stop);
+  const auto& info=inspected.model;
+  verify_sources=std::move(inspected.verify_sources);
   layout = proof->Resolve(info.num_classes, info.class_layout, stop);
   task = info.output_contract ? info.output_contract->task : info.has_masks ? rfdetr::ModelTask::Segmentation : rfdetr::ModelTask::Detection;
  } else {
@@ -84,6 +87,7 @@ ModelArtifactAdmission ArtifactModelRuntime::Acquire(const contracts::ModelSelec
   task = info.output_contract ? info.output_contract->task : info.has_masks ? rfdetr::ModelTask::Segmentation : rfdetr::ModelTask::Detection;
  }
  if (stop.stop_requested()) throw std::runtime_error("model selection cancelled");
+ if (verify_sources) verify_sources(stop);
  proof->RequireUnchanged(stop);
  const auto capabilities = training_config ? rfdetr::model_training_capabilities(training_config->task, training_config->dec_layers) : rfdetr::PresetTrainingCapabilities{};
  return {
@@ -93,7 +97,8 @@ ModelArtifactAdmission ArtifactModelRuntime::Acquire(const contracts::ModelSelec
   .training_config = std::move(training_config),
   .training_capabilities = capabilities,
   .encoder_pretraining = std::move(encoder_pretraining),
-  .proof = std::move(proof)
+  .proof = std::move(proof),
+  .verify_sources=std::move(verify_sources)
  };
 }
 ModelSystem::ModelSystem(SettingsSystem& settings, RuntimeFactory factory, SystemEventSink<event_type> events) : settings_(settings), factory_(std::move(factory)), events_(std::move(events)) {

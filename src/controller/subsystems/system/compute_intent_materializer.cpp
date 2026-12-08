@@ -154,8 +154,9 @@ ComputeIntentMaterializer::ExportMaterialization ComputeIntentMaterializer::Expo
  if (!selected) return std::unexpected(selected.error());
  const auto& state = settings.workflows.export_state;
  if (!state.export_onnx && !state.build_tensorrt) return std::unexpected(refused("Select ONNX or TensorRT for export"));
- ExportRunRequest run{.export_onnx = state.export_onnx, .build_tensorrt = state.build_tensorrt, .allow_fp16 = state.allow_fp16};
+ ExportRunRequest run{.export_onnx = state.export_onnx, .build_tensorrt = state.build_tensorrt};
  auto& request = run.onnx;
+ request.deployment.precision = state.allow_fp16 ? backend::models::rfdetr::DeploymentPrecision::Float16 : backend::models::rfdetr::DeploymentPrecision::Float32;
  static_cast<backend::models::rfdetr::ModelArtifactRequest&>(request) = ModelArtifact(model.key, model.artifact);
  request.output_path = "model.onnx";
  request.device_id = state.device_id;

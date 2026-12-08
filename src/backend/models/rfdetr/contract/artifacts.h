@@ -22,5 +22,6 @@ struct ResolvedModelArtifacts {
  int automatic_num_queries_cap = 0;
  int source_num_queries = 0;
  int source_num_select = 0;
+ std::optional<DeploymentArtifactFact> deployment{};
 };
 }  // namespace mmltk::backend::models::rfdetr

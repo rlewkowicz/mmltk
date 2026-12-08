@@ -4,9 +4,7 @@
 #include <map>
 #include <sys/file.h>
 #include <csignal>
-#include <sys/prctl.h>
 #include <unistd.h>
-#include <sys/wait.h>
 #include "src/frameworks/process/subprocess_utils.h"
 #include "src/common/io/file_memory.h"
 #include "src/common/io/poll.h"
@@ -448,35 +446,16 @@ io::ScopedFd lock_engine_commit(const std::filesystem::path& directory, bool pub
   if (!publish && errno == ENOENT) return lock;
   throw io::errno_error("open engine cache commit lock", path);
  }
- const auto acquire = [](int fd, int operation) noexcept {
-  int result;
-  do { result = ::flock(fd, operation); } while (result < 0 && errno == EINTR);
-  return result;
- };
- const int mode = publish ? LOCK_EX : LOCK_SH;
- if (acquire(lock.get(), mode | LOCK_NB) == 0) return lock;
- if (errno != EWOULDBLOCK) throw io::errno_error("lock engine cache commit", path);
- // flock belongs to the open file description. Only contention needs a
- // cancellable kernel waiter; its exit leaves the acquired lock with this fd.
- namespace process = frameworks::process;
- const pid_t parent = ::getpid();
- process::CapturedChildProcessResult waiter;
  try {
-  waiter = process::run_captured_child_process("engine cache lock", "engine cache lock wait: ", [&](int, int) noexcept {
-   if (::prctl(PR_SET_PDEATHSIG, SIGKILL) < 0 || ::dup2(lock.get(), STDIN_FILENO) < 0 || ::close_range(1U, ~0U, 0) < 0) ::_exit(errno);
-   if (::getppid() != parent) ::_exit(ECANCELED);
-   ::_exit(acquire(STDIN_FILENO, mode) == 0 ? 0 : errno);
-  }, {}, {}, cancellation.descriptor());
- } catch (const process::CapturedChildAborted& error) {
-  if (error.reason() != process::CapturedChildAbortReason::Cancelled) throw;
+  frameworks::process::acquire_file_lock(lock.get(),publish ? LOCK_EX : LOCK_SH,cancellation.descriptor(),path);
+ } catch (const frameworks::process::CapturedChildAborted& error) {
+  if (error.reason()!=frameworks::process::CapturedChildAbortReason::Cancelled) throw;
   throw ArtifactPreparationCancelled("Engine preparation cancelled");
  }
- if (!WIFEXITED(waiter.status)) throw std::runtime_error("engine cache lock waiter terminated with status " + std::to_string(waiter.status));
- if (const auto error = WEXITSTATUS(waiter.status)) throw std::system_error(error, std::generic_category(), "lock engine cache commit " + path);
  return lock;
 }
 }  // namespace
-PreparedEngine ArtifactStore::prepared_engine(std::string_view configuration, rf::InferenceArtifactKind kind, std::stop_token stop, std::function_ref<void(const std::filesystem::path&)> build) const {
+PreparedEngine ArtifactStore::prepared_engine(std::string_view configuration, rf::InferenceArtifactKind kind, std::stop_token stop, std::function_ref<void(const std::filesystem::path&)> build, std::function_ref<void()> verify_source) const {
  using Kind = rf::InferenceArtifactKind;
  if (kind != Kind::Onnx && kind != Kind::TensorRt) throw std::invalid_argument("Prepared engine format is invalid");
  const auto root = cache_root_.parent_path() / "engines" / (kind == Kind::Onnx ? "onnx" : "tensorrt");
@@ -523,6 +502,7 @@ PreparedEngine ArtifactStore::prepared_engine(std::string_view configuration, rf
   // Reuse the out-of-lock verdict only while every verified name still matches.
   // A different generation must be verified outside this lock before any repair.
   if (EngineCacheFiles::Read(artifact) != observed) continue;
+  verify_source();
   if (winner) {
    // This bounded read belongs to the settled named bundle. Hashing remains
    // outside the lock; the legacy first-line grammar is shared with verification.

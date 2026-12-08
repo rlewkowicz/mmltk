@@ -9,6 +9,8 @@ void DeploymentBuild::validate() const {
  if (const auto error = frameworks::reflection::validate_reflected_fields(*this)) {
   throw std::invalid_argument(std::format("invalid RF-DETR deployment field {} ({})", error->field, frameworks::reflection::enum_name(error->violation)));
  }
+ if (maximum_batch_size && (maximum_batch_size < batch_size || precision == DeploymentPrecision::MixedInt8Float16))
+  throw std::invalid_argument("dynamic batch requires a floating graph and maximum batch >= optimum");
  if (!calibration) {
   if (precision == DeploymentPrecision::MixedInt8Float16) throw std::invalid_argument("mixed INT8 deployment requires calibration data");
   return;

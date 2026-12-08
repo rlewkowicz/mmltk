@@ -1,4 +1,10 @@
 #include "src/backend/ml/runtime/tensorrt_runtime.h"
+#include "src/common/io/file_digest.h"
+#include "src/common/io/file_memory.h"
+#include "src/common/io/staging_directory.h"
+#include <fcntl.h>
+#include <sys/stat.h>
+#include "src/frameworks/process/subprocess_utils.h"
 #include <NvInfer.h>
 #include <NvInferVersion.h>
 #include <NvOnnxParser.h>
@@ -30,7 +36,7 @@
 #include "src/frameworks/gpu/image/image_failure.h"
 namespace mmltk::backend::ml::runtime {
 static_assert(NV_TENSORRT_MAJOR == 11, "mmltk requires TensorRT 11");
-std::string tensorrt_engine_compatibility(int device, bool allow_fp16) {
+std::string tensorrt_engine_compatibility(int device) {
  cudaDeviceProp properties{};
  int driver{}, runtime{};
  frameworks::gpu::ensure_cuda_ok(cudaGetDeviceProperties(&properties, device), "inspect TensorRT engine device");
@@ -38,7 +44,7 @@ std::string tensorrt_engine_compatibility(int device, bool allow_fp16) {
  frameworks::gpu::ensure_cuda_ok(cudaRuntimeGetVersion(&runtime), "inspect TensorRT CUDA runtime");
  const std::string uuid(properties.uuid.bytes, sizeof(properties.uuid.bytes));
  return uuid + std::to_string(properties.major) + "." + std::to_string(properties.minor) + "/" + std::to_string(getInferLibVersion()) + "." + std::to_string(NV_TENSORRT_BUILD) + "/" +
-        std::to_string(driver) + "/" + std::to_string(runtime) + (allow_fp16 ? "/fp16" : "/fp32");
+        std::to_string(driver) + "/" + std::to_string(runtime);
 }
 namespace {
 class EngineErrors final : public nvinfer1::IErrorRecorder {
@@ -61,10 +67,17 @@ public:
   std::scoped_lock lock(mutex_);
   count_ = 0;
   overflow_ = false;
+  cancellation_only_ = true;
  }
  bool reportError(nvinfer1::ErrorCode code, ErrorDesc description) noexcept override {
   {
    std::scoped_lock lock(mutex_);
+   const std::string_view message = description ? description : "";
+   const auto contains = [&](std::string_view word) {
+    return std::ranges::search(message,word,[](unsigned char a,unsigned char b){return std::tolower(a)==b;}).begin()!=message.end();
+   };
+   cancellation_only_ = cancellation_only_ && code==nvinfer1::ErrorCode::kFAILED_EXECUTION &&
+      (contains("cancel") || contains("abort") || contains("interrupted"));
    if (count_ < static_cast<int32_t>(errors_.size()))
     errors_[count_++] = code;
    else
@@ -104,7 +117,7 @@ public:
  }
  [[nodiscard]] bool cancellation_failure_only() const noexcept {
   std::scoped_lock lock(mutex_);
-  return !overflow_ && std::ranges::all_of(std::span{errors_}.first(static_cast<std::size_t>(count_)), [](const auto code) { return code == nvinfer1::ErrorCode::kFAILED_EXECUTION; });
+  return !overflow_ && cancellation_only_;
  }
 
 private:
@@ -113,6 +126,7 @@ private:
  std::array<nvinfer1::ErrorCode, 32U> errors_{};
  int32_t count_ = 0;
  bool overflow_ = false;
+ bool cancellation_only_ = true;
  std::atomic<RefCount> references_{0};
 };
 void destroy_builder(nvinfer1::IBuilder* pointer) noexcept { delete pointer; }
@@ -142,21 +156,11 @@ using HostMemoryOwner = std::unique_ptr<nvinfer1::IHostMemory, decltype(&destroy
  if (size > static_cast<std::size_t>(std::numeric_limits<std::streamsize>::max())) { throw std::overflow_error(std::string(context) + " exceeds std::streamsize"); }
  return static_cast<std::streamsize>(size);
 }
-[[nodiscard]] std::vector<char> read_binary(const std::filesystem::path& path, const std::string_view context) {
- std::ifstream stream(path, std::ios::binary | std::ios::ate);
- if (!stream.is_open()) { throw std::runtime_error(std::string(context) + " failed to open " + path.string()); }
- const std::streampos end = stream.tellg();
- if (end < 0) { throw std::runtime_error(std::string(context) + " failed to size " + path.string()); }
- const auto size = static_cast<std::size_t>(end);
- std::vector<char> bytes(size);
- stream.seekg(0, std::ios::beg);
- if (size != 0U && !stream.read(bytes.data(), checked_stream_size(size, context))) { throw std::runtime_error(std::string(context) + " failed to read " + path.string()); }
- return bytes;
-}
 void write_binary(const std::filesystem::path& path, const void* data, const std::size_t size, const std::string_view context) {
  std::ofstream stream(path, std::ios::binary | std::ios::trunc);
  if (!stream.is_open()) { throw std::runtime_error(std::string(context) + " failed to open " + path.string()); }
  if (size != 0U) { stream.write(static_cast<const char*>(data), checked_stream_size(size, context)); }
+ stream.close();
  if (!stream) { throw std::runtime_error(std::string(context) + " failed to write " + path.string()); }
 }
 [[nodiscard]] std::string format_dimensions(const nvinfer1::Dims& dimensions) {
@@ -237,6 +241,67 @@ void configure_optimization_profiles(nvinfer1::IBuilder& builder, nvinfer1::INet
  }
  if (!profile->isValid() || config.addOptimizationProfile(profile) < 0) { throw std::runtime_error(options.context + " rejected the optimization profile"); }
 }
+class TimingCache final {
+public:
+ TimingCache(TensorRtTimingCache files,std::stop_token stop):files_(std::move(files)),stop_(stop) {}
+ std::unique_ptr<nvinfer1::ITimingCache> Load(nvinfer1::IBuilderConfig& config, EngineErrors& errors) const {
+  std::unique_ptr<nvinfer1::ITimingCache> cache;
+  files_.WithLock(stop_,[&](const auto& path){
+   cache=Read(path,config,errors);
+   if (!cache || !config.setTimingCache(*cache,false)) {
+    if (cache) DiscardIncompatible(errors);
+    cache.reset(config.createTimingCache(nullptr,0));
+    errors.Check(cache && config.setTimingCache(*cache,false),"install empty TensorRT timing cache");
+   }
+  });
+  return cache;
+ }
+ void Save(nvinfer1::IBuilderConfig& config,nvinfer1::ITimingCache& built,EngineErrors& errors) const {
+  if (files_.paths().empty()) return;
+  files_.WithLock(stop_,[&](const auto& path){
+   const auto observed=common::io::FileSnapshot::ReadIfRegular(path);
+   if (const auto previous=Read(path,config,errors); previous && !built.combine(*previous,true)) DiscardIncompatible(errors);
+   const auto serialized=std::unique_ptr<nvinfer1::IHostMemory>(built.serialize());
+   errors.Check(serialized!=nullptr,"serialize TensorRT timing cache");
+   common::io::StagingDirectory stage(path,".",".timing-XXXXXX","stage TensorRT timing cache");
+   const auto candidate=stage.path()/"cache";
+   const auto file=common::io::FileHandle::create_output(candidate.string(),serialized->size());
+   file.pwrite_all(serialized->data(),serialized->size(),0);
+   file.sync_data();
+   files_.RequireUnchanged();
+   if (observed!=common::io::FileSnapshot::ReadIfRegular(path)) throw std::runtime_error("TensorRT timing-cache generation changed under its lock");
+   std::filesystem::rename(candidate,path);
+   common::io::sync_parent_directory(path);
+  });
+ }
+private:
+ static void DiscardIncompatible(EngineErrors& errors) {
+  if (!errors.getNbErrors() && !errors.hasOverflowed() && cudaPeekAtLastError() == cudaSuccess) return;
+  try { errors.Check(false, "read TensorRT timing cache", true); }
+  catch (const TensorRtCacheIntegrityError&) { errors.clear(); }
+ }
+ static std::unique_ptr<nvinfer1::ITimingCache> Read(const std::filesystem::path& path,nvinfer1::IBuilderConfig& config, EngineErrors& errors) {
+  if (path.empty()) return {};
+  const common::io::FileHandle file(::open(path.c_str(),O_RDWR|O_NONBLOCK|O_CLOEXEC|O_NOFOLLOW));
+  if (file.get()<0) {
+   if (errno==ENOENT) return {};
+   throw common::io::errno_error("open TensorRT timing cache",path.string());
+  }
+  struct stat info{};
+  if (::fstat(file.get(),&info)<0) throw common::io::errno_error("inspect TensorRT timing cache",path.string());
+  if (!S_ISREG(info.st_mode) || info.st_nlink!=1) throw std::invalid_argument("expected singly-linked regular TensorRT timing cache");
+  const auto snapshot=common::io::FileSnapshot::Read(file.get(),path);
+  if (!snapshot.bytes) return {};
+  std::vector<char> bytes(snapshot.bytes);
+  file.pread_all(bytes.data(), bytes.size(), 0);
+  snapshot.RequireUnchanged(file.get(),path);
+  auto cache = std::unique_ptr<nvinfer1::ITimingCache>(config.createTimingCache(bytes.data(), bytes.size()));
+  if (!cache) DiscardIncompatible(errors);
+  return cache;
+ }
+ TensorRtTimingCache files_;
+ std::stop_token stop_;
+};
 class Logger final : public nvinfer1::ILogger {
 public:
  Logger(std::string context, std::function<void(std::string_view)> sink) : context_(std::move(context)), sink_(std::move(sink)) {}
@@ -352,10 +417,16 @@ struct TensorRtEngine::Impl {
   std::string extension = model_path.extension().string();
   std::transform(extension.begin(), extension.end(), extension.begin(), [](const unsigned char character) { return static_cast<char>(std::tolower(character)); });
   if (extension == ".engine") {
-   load_engine(read_binary(model_path, options.context));
+   load_engine();
   } else if (extension == ".onnx") {
+   if (options.serialized_engine_file) throw std::invalid_argument("serialized engine evidence requires a TensorRT file load");
    built_from_onnx = true;
-   build_engine();
+   try { build_engine(); }
+   catch (const frameworks::process::CapturedChildAborted& abort) {
+    if (abort.reason()!=frameworks::process::CapturedChildAbortReason::Cancelled || !options.stop.stop_requested()) throw;
+    if (cudaPeekAtLastError()!=cudaSuccess || errors.getNbErrors()!=0 || errors.hasOverflowed()) errors.Check(false,options.context+" wait for TensorRT timing cache");
+    cancelled=true;
+   }
   } else {
    throw std::invalid_argument(options.context + " expects a .engine or .onnx model");
   }
@@ -372,7 +443,12 @@ struct TensorRtEngine::Impl {
   runtime->setErrorRecorder(&errors);
   return admitted();
  }
- void load_engine(const std::vector<char>& bytes) {
+ void load_engine() {
+  const auto& admitted_file=options.serialized_engine_file;
+  std::string bytes;
+  static_cast<void>(common::io::FileSnapshot::ReadContents(model_path,bytes,bytes.max_size(),admitted_file ? &admitted_file->snapshot : nullptr));
+  if (admitted_file && common::io::sha256_bytes({reinterpret_cast<const std::uint8_t*>(bytes.data()),bytes.size()})!=admitted_file->sha256)
+   throw std::runtime_error(options.context+" serialized engine bytes differ from the admitted SHA-256: "+model_path.string());
   if (bytes.empty()) throw TensorRtCacheIntegrityError(options.context + " empty TensorRT engine");
   if (!create_runtime()) return;
   engine.reset(runtime->deserializeCudaEngine(bytes.data(), bytes.size()));
@@ -382,6 +458,7 @@ struct TensorRtEngine::Impl {
   if (!admitted()) return;
   const auto severity = options.log ? nvinfer1::ILogger::Severity::kVERBOSE : nvinfer1::ILogger::Severity::kERROR;
   logger.set_threshold(severity);
+  std::unique_ptr<nvinfer1::ITimingCache> cache; // Must outlive this builder and its configuration.
   BuilderOwner builder(nvinfer1::createInferBuilder(logger), destroy_builder);
   if (builder == nullptr) { throw std::runtime_error(options.context + " failed to create TensorRT builder"); }
   builder->setErrorRecorder(&errors);
@@ -396,7 +473,7 @@ struct TensorRtEngine::Impl {
   if (parser == nullptr) { throw std::runtime_error(options.context + " failed to create ONNX parser"); }
   if (!admitted()) return;
   if (options.log) options.log("[trt:build] parsing ONNX " + model_path.string());
-  if (!parser->parseFromFile(model_path.string().c_str(), static_cast<int>(severity))) {
+  if (!parser->parseFromFile((options.parser_input.empty() ? model_path : options.parser_input).c_str(), static_cast<int>(severity))) {
    const std::string diagnostics = parser_errors(*parser);
    throw std::runtime_error(options.context + " failed to parse ONNX" + (diagnostics.empty() ? std::string{} : ":\n" + diagnostics));
   }
@@ -411,7 +488,12 @@ struct TensorRtEngine::Impl {
   }
   if (!admitted()) return;
   configure_optimization_profiles(*builder, *network, *config, options);
-  config->setMemoryPoolLimit(nvinfer1::MemoryPoolType::kWORKSPACE, options.workspace_bytes);
+  if (options.workspace_bytes) config->setMemoryPoolLimit(nvinfer1::MemoryPoolType::kWORKSPACE, *options.workspace_bytes);
+  std::optional<TimingCache> timing;
+  if (options.timing_cache) {
+   timing.emplace(*options.timing_cache,options.stop);
+   cache = timing->Load(*config, errors);
+  }
   config->setProfilingVerbosity(profiling_verbosity(options.profiling_verbosity));
   BuildProgressMonitor progress(options.log, options.continue_build);
   config->setProgressMonitor(&progress);
@@ -433,13 +515,14 @@ struct TensorRtEngine::Impl {
   // Inspect reported failures before cancellation: an OOM/context loss
   // concurrent with withdrawal is not a successful cancellation.
   if (errors.getNbErrors() != 0 || errors.hasOverflowed() || cuda_status != cudaSuccess) errors.Check(false, options.context + " build TensorRT engine");
-  if (!admitted()) return;
   if (serialized == nullptr) { throw std::runtime_error(options.context + " TensorRT buildSerializedNetwork failed"); }
+  if (!admitted()) return;
   if (options.log) options.log("[trt:build] serialized bytes=" + std::to_string(serialized->size()));
   if (!options.save_engine_path.empty()) { write_binary(options.save_engine_path, serialized->data(), serialized->size(), options.context); }
   if (!create_runtime()) return;
   engine.reset(runtime->deserializeCudaEngine(serialized->data(), serialized->size()));
   errors.Check(engine != nullptr, options.context + " deserialize built TensorRT engine");
+  if (cache) timing->Save(*config,*cache,errors);
   if (options.log) options.log("[trt:build] engine ready");
   logger.set_threshold(nvinfer1::ILogger::Severity::kWARNING);
  }
@@ -464,6 +547,12 @@ const std::filesystem::path& TensorRtEngine::model_path() const noexcept { retur
 bool TensorRtEngine::built_from_onnx() const noexcept { return impl_->built_from_onnx; }
 std::uintptr_t TensorRtEngine::native_engine_handle() const noexcept { return reinterpret_cast<std::uintptr_t>(impl_->engine.get()); }
 void TensorRtEngine::CheckOperation(const bool succeeded, const std::string_view operation) const { impl_->errors.Check(succeeded, operation); }
+std::string TensorRtEngine::InspectLayers() const {
+ const auto inspector = std::unique_ptr<nvinfer1::IEngineInspector>(impl_->engine->createEngineInspector());
+ if (!inspector) return {};
+ const auto* info = inspector->getEngineInformation(nvinfer1::LayerInformationFormat::kJSON);
+ return info ? info : "";
+}
 void TensorRtEngine::Save(const std::filesystem::path& path) const {
  if (impl_->serialized == nullptr) { throw std::runtime_error(impl_->options.context + " has no serialized engine available to save"); }
  write_binary(path, impl_->serialized->data(), impl_->serialized->size(), impl_->options.context);

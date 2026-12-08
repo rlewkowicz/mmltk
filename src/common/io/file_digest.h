@@ -29,7 +29,12 @@ struct FileSnapshot final {
  std::int64_t modified_seconds{}, modified_nanoseconds{}, changed_seconds{}, changed_nanoseconds{};
  auto operator<=>(const FileSnapshot&) const = default;
  [[nodiscard]] static FileSnapshot Read(const std::filesystem::path& path);
+ // Read the exact bytes of one regular descriptor and verify its named generation.
+ [[nodiscard]] static FileSnapshot ReadContents(const std::filesystem::path&,std::string& output,std::size_t maximum_bytes,const FileSnapshot* admitted = nullptr);
  [[nodiscard]] static FileSnapshot Read(int file_descriptor);
+ [[nodiscard]] static FileSnapshot Read(int file_descriptor, const std::filesystem::path&);
+ void RequireUnchanged(int file_descriptor, const std::filesystem::path&) const;
+ [[nodiscard]] static std::optional<FileSnapshot> ReadSymbolicLink(const std::filesystem::path&);
  [[nodiscard]] static std::optional<FileSnapshot> ReadIfRegular(const std::filesystem::path&);
  void RequireUnchanged(const std::filesystem::path& path) const;
 };

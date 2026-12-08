@@ -206,7 +206,6 @@ public:
    .static_resolution = options.resolution > 0 ? static_cast<std::uint32_t>(options.resolution) : 0U,
    .maximum_detections = maximum_detections_,
    .save_compiled_model_path = {},
-   .allow_fp16 = options.precision == ComputePrecision::Float16,
    .admission = artifact_.admission,
    .stop = stop,
    .retirement = retirement_,
@@ -217,6 +216,7 @@ public:
   artifacts_.config.resolution = static_cast<int>(resolution_);
   artifacts_.class_layout = runtime_->class_layout()->record();
   artifacts_.artifact_sha256 = runtime_->artifact_sha256();
+  artifacts_.deployment = runtime_->deployment();
   const auto& shape = runtime_->logits_shape();
   static_cast<void>(PredictionCapacity::Resolve(maximum_detections_, 1U, shape.extents[1], shape.extents[2], resolution_, resolution_, false));
   artifacts_.config.task = runtime_->output_contract().task;
@@ -235,12 +235,12 @@ public:
        device_(source.device_),
        command_stream_(stream),
        requested_batch_(source.requested_batch_) {}
- void Clone(const PredictionBackend& source) {
+ void Clone(const PredictionBackend& source,std::stop_token stop) {
   if (source.native_) {
    native_ = std::make_unique<NativeInferenceLane>(device_, command_stream_, retirement_, operations_, source.native_->class_artifact());
    native_->Clone(*source.native_);
   } else
-   runtime_ = source.runtime_->MakeLane(command_stream_, retirement_);
+   runtime_ = source.runtime_->MakeLane(command_stream_, retirement_,stop);
  }
  ~PredictionBackend() { static_cast<void>(Close()); }
  [[nodiscard]] std::size_t batch_size() const {
@@ -253,6 +253,11 @@ public:
    pending_.reset();
   }
  }
+ void RequireSourcesUnchanged(std::stop_token stop) const {
+  if (runtime_) runtime_->RequireSourcesUnchanged(stop);
+  else class_artifact()->RequireUnchanged(stop);
+ }
+ [[nodiscard]] bool sources_match(std::stop_token stop) const { return !runtime_ || runtime_->sources_match(stop); }
  [[nodiscard]] const std::shared_ptr<const ClassArtifactAdmission>& class_artifact() const noexcept { return artifact_.admission; }
  [[nodiscard]] const std::string& name() const noexcept { return artifact_.backend_name; }
  [[nodiscard]] std::uint32_t resolution() const noexcept { return native_ ? static_cast<std::uint32_t>(native_->artifacts().config.resolution) : resolution_; }
@@ -779,13 +784,13 @@ struct PredictionSession::State final : std::enable_shared_from_this<PredictionS
    if (!selected.admission->Matches(selected.path, options.class_layout_path)) throw std::runtime_error("prediction admission does not match selected artifact");
   }
   const auto requested_resolution = options.resolution > 0 ? static_cast<std::uint32_t>(options.resolution) : 0U;
-  const bool reuse = !lanes.empty() && lanes.front()->backend && lanes.front()->backend->class_artifact()->Matches(selected.path, options.class_layout_path) && artifact.kind == selected.kind &&
+  const bool reuse = !lanes.empty() && lanes.front()->backend && lanes.front()->backend->class_artifact()->Matches(selected.path, options.class_layout_path) && lanes.front()->backend->sources_match(stop) && artifact.kind == selected.kind &&
                      artifact.backend_name == selected.backend_name && artifact.path == selected.path && preset_name == options.preset_name && resolution == requested_resolution &&
                      maximum_detections == options.max_dets_per_image && device == options.device_id && command_stream == stream.native_handle && precision == options.precision &&
                      readback_node == node && compilation_mode == options.compilation_mode && requested_batch == options.batch_size &&
                      lanes.size() == inference_source_capacity(static_cast<std::size_t>(options.lanes), population, lanes.front()->backend->batch_size());
   if (reuse) {
-   lanes.front()->backend->class_artifact()->RequireUnchanged(stop);
+   lanes.front()->backend->RequireSourcesUnchanged(stop);
    return;
   }
   const auto status = Close();
@@ -804,7 +809,7 @@ struct PredictionSession::State final : std::enable_shared_from_this<PredictionS
    if (index == 0)
     lane.backend->Initialize(options, stop);
    else
-    lane.backend->Clone(*lanes.front()->backend);
+    lane.backend->Clone(*lanes.front()->backend,stop);
    if (index == 0) {
     lane.backend->class_artifact()->RequireUnchanged(stop);
     pool->RestrictCapacity(inference_source_capacity(static_cast<std::size_t>(options.lanes), population, lane.backend->batch_size()));
@@ -816,6 +821,7 @@ struct PredictionSession::State final : std::enable_shared_from_this<PredictionS
    lane.preprocessor = std::make_unique<GpuBatchPreprocessor>(static_cast<std::int64_t>(batch), lane.backend->resolution(), lane.backend->resolution(), device, lane.backend->input_type());
    lane.retained_pixels.resize(batch);
   }
+  lanes.front()->backend->RequireSourcesUnchanged(stop);
   artifact = selected;
   preset_name = options.preset_name;
   resolution = requested_resolution;

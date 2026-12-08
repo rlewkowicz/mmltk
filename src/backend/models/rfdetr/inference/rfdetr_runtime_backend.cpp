@@ -85,34 +85,6 @@ namespace {
  }
  throw std::invalid_argument("unsupported RF-DETR runtime element type");
 }
-[[nodiscard]] std::string runtime_element_type_name(const runtime::RuntimeElementType type) {
- switch (type) {
-  case runtime::RuntimeElementType::Float16: return "float16";
-  case runtime::RuntimeElementType::Float32: return "float32";
-  case runtime::RuntimeElementType::Int32: return "int32";
-  case runtime::RuntimeElementType::Int64: return "int64";
-  case runtime::RuntimeElementType::Bool: return "bool";
- }
- throw std::invalid_argument("unsupported RF-DETR runtime element type");
-}
-[[nodiscard]] TensorInfo project_runtime_tensor(const runtime::RuntimeTensorDescriptor& descriptor) {
- if (descriptor.shape.rank > descriptor.shape.extents.size()) { throw std::invalid_argument("RF-DETR runtime tensor rank is invalid"); }
- TensorInfo projected;
- projected.name = descriptor.name;
- projected.dtype = runtime_element_type_name(descriptor.element_type);
- projected.shape.assign(descriptor.shape.extents.begin(), descriptor.shape.extents.begin() + descriptor.shape.rank);
- return projected;
-}
-[[nodiscard]] ModelInfo project_runtime_model(const runtime::RuntimeModelInfo& runtime_info, const std::string_view backend_name) {
- if (runtime_info.output_count > runtime_info.outputs.size()) { throw std::invalid_argument("RF-DETR runtime output count exceeds fixed metadata capacity"); }
- ModelInfo info;
- info.backend = backend_name;
- info.model_path = runtime_info.model_path.string();
- info.input = project_runtime_tensor(runtime_info.input);
- info.outputs.reserve(runtime_info.output_count);
- for (std::size_t index = 0U; index < runtime_info.output_count; ++index) { info.outputs.push_back(project_runtime_tensor(runtime_info.outputs[index])); }
- return info;
-}
 void close_runtime_backend(RfdetrRuntimeBackend& backend, const std::string_view operation) {
  const auto status = backend.Close();
  if (status != cudaSuccess) throw runtime::CudaOperationError{status, operation};
@@ -313,6 +285,18 @@ RfdetrRuntimeBackend::RfdetrRuntimeBackend(std::shared_ptr<runtime::RuntimeBacke
 RfdetrRuntimeBackend::~RfdetrRuntimeBackend() = default;
 RfdetrRuntimeBackend::RfdetrRuntimeBackend(RfdetrRuntimeBackend&&) noexcept = default;
 RfdetrRuntimeBackend& RfdetrRuntimeBackend::operator=(RfdetrRuntimeBackend&&) noexcept = default;
+void RfdetrRuntimeBackend::RequireSourcesUnchanged(std::stop_token stop) const {
+ if (verify_sources_) verify_sources_(stop);
+ else state_->admission->RequireUnchanged(stop);
+}
+bool RfdetrRuntimeBackend::sources_match(std::stop_token stop) const {
+ if (!verify_sources_) return true;
+ try { verify_sources_(stop); }
+ catch (const ArtifactPublicationCancelled&) { throw; }
+ catch (const std::runtime_error&) { return false; } // A fresh admission distinguishes changed files from a genuine read failure.
+ return true;
+}
+const std::optional<DeploymentArtifactFact>& RfdetrRuntimeBackend::deployment() const noexcept { return deployment_; }
 const std::string& RfdetrRuntimeBackend::backend_name() const noexcept { return backend_name_; }
 const RfdetrOutputContract& RfdetrRuntimeBackend::output_contract() const noexcept { return state_->output_contract; }
 runtime::AnalysisOutputCapacity RfdetrRuntimeBackend::analysis_capacity() const noexcept { return state_->analysis_capacity; }
@@ -509,9 +493,18 @@ runtime::RuntimeStatus RfdetrRuntimeBackend::Close() noexcept {
 }
 std::span<const RfdetrNamedOutputRole> RfdetrRuntimeBackend::output_roles() const noexcept { return state_->output_roles; }
 std::shared_ptr<RfdetrRuntimeBackend> RfdetrRuntimeBackend::MakeLane(
- runtime::BorrowedCommandStream command_stream, std::shared_ptr<mmltk::frameworks::gpu::TerminalCudaRetirementOwner> retirement) const {
- return std::shared_ptr<RfdetrRuntimeBackend>(new RfdetrRuntimeBackend(lane_->MakeLane(command_stream), backend_name_, static_resolution_, maximum_detections_, state_->layout, state_->output_contract,
+ runtime::BorrowedCommandStream command_stream, std::shared_ptr<mmltk::frameworks::gpu::TerminalCudaRetirementOwner> retirement,std::stop_token stop) const {
+ RequireSourcesUnchanged(stop);
+ auto lane = std::shared_ptr<RfdetrRuntimeBackend>(new RfdetrRuntimeBackend(lane_->MakeLane(command_stream), backend_name_, static_resolution_, maximum_detections_, state_->layout, state_->output_contract,
   state_->output_roles, state_->admission, retirement ? std::move(retirement) : state_->retirement, state_->operations));
+ lane->deployment_ = deployment_;
+ lane->verify_sources_ = verify_sources_;
+ try { lane->RequireSourcesUnchanged(stop); }
+ catch (...) {
+  close_runtime_backend(*lane,"retire stale RF-DETR lane");
+  throw;
+ }
+ return lane;
 }
 std::shared_ptr<RfdetrRuntimeBackend> make_rfdetr_runtime_backend(const RfdetrRuntimeBackendOptions& options) {
  if (options.stop.stop_requested()) throw RfdetrArtifactAdmissionCancelled{};
@@ -524,6 +517,8 @@ std::shared_ptr<RfdetrRuntimeBackend> make_rfdetr_runtime_backend(const RfdetrRu
   case InferenceArtifactKind::TensorRt: kind = runtime::RuntimeBackendKind::TensorRt; break;
   default: throw_invalid_artifact_kind();
  }
+ std::optional<ArtifactDestination> observation;
+ if (artifact.compile_onnx_to_tensorrt && !options.save_compiled_model_path.empty()) observation=ArtifactDestination::Observe(options.save_compiled_model_path);
  auto admission = options.admission;
  if (!admission) {
   try {
@@ -536,41 +531,50 @@ std::shared_ptr<RfdetrRuntimeBackend> make_rfdetr_runtime_backend(const RfdetrRu
  try {
   admission->RequireUnchanged(options.stop);
  } catch (const ArtifactPublicationCancelled&) { throw RfdetrArtifactAdmissionCancelled{}; }
- std::optional<ModelClassLayout> embedded;
- auto output_roles = admission->output_roles();
- auto output_contract = admission->output_contract();
- if (artifact.kind == InferenceArtifactKind::Onnx || artifact.compile_onnx_to_tensorrt) {
-  const auto inspected = load_onnx_model_info(artifact.path, output_roles, output_contract);
-  embedded = inspected.class_layout;
-  if (output_contract && inspected.output_contract != output_contract) throw std::invalid_argument("artifact task/schema metadata disagrees with descriptor");
-  output_contract = inspected.output_contract;
-  output_roles = rfdetr_output_roles(inspected);
- }
- std::unique_ptr<ClassArtifactPublication> publication;
- std::filesystem::path staged_engine;
- if (!options.save_compiled_model_path.empty()) {
-  publication = std::make_unique<ClassArtifactPublication>(options.save_compiled_model_path, options.artifacts.class_layout_path);
-  staged_engine = publication->staged_artifact();
- }
- if (options.stop.stop_requested()) throw RfdetrArtifactAdmissionCancelled{};
- auto lane = runtime::make_runtime_backend(
-  {.kind = kind, .model_path = artifact.path, .save_compiled_model_path = staged_engine, .device = options.device, .command_stream = options.command_stream, .allow_fp16 = options.allow_fp16});
- if (options.stop.stop_requested()) throw ArtifactPublicationCancelled{};
- validate_static_resolution(lane->model_info(), options.static_resolution);
- const auto resolution = static_cast<std::uint32_t>(lane->model_info().input.shape.extents[2]);
- auto info = project_runtime_model(lane->model_info(), artifact.backend_name);
- info.output_contract = output_contract;
- info.class_layout = embedded;
- apply_rfdetr_output_roles(info, output_roles);
- static_cast<void>(validate_rfdetr_output_layout(info));
- output_roles = rfdetr_output_roles(info);
- auto layout = std::make_shared<const ResolvedClassLayout>(admission->Resolve(info.num_classes, embedded, options.stop));
- auto result = std::shared_ptr<RfdetrRuntimeBackend>(new RfdetrRuntimeBackend(
-  std::move(lane), artifact.backend_name, resolution, options.maximum_detections, layout, *info.output_contract, output_roles, admission, options.retirement, options.registered_host_operations));
- admission->RequireUnchanged(options.stop);
- if (publication) {
-  publication->Publish(ModelClassDescriptor{1U, {}, layout->record(), output_roles, info.output_contract}, [&] { return options.stop.stop_requested(); });
-  if (options.artifact_published) options.artifact_published(options.save_compiled_model_path);
+ std::shared_ptr<RfdetrRuntimeBackend> result;
+ const auto install = [&](const std::shared_ptr<runtime::RuntimeBackend>& lane, const ModelInfo& info) {
+  validate_static_resolution(lane->model_info(), options.static_resolution);
+  auto layout = std::make_shared<const ResolvedClassLayout>(admission->Resolve(info.num_classes, info.class_layout, options.stop));
+  const auto resolution = static_cast<std::uint32_t>(lane->model_info().input.shape.extents[2]);
+  result = std::shared_ptr<RfdetrRuntimeBackend>(new RfdetrRuntimeBackend(lane, artifact.backend_name, resolution, options.maximum_detections, layout,
+   *info.output_contract, rfdetr_output_roles(info), admission, options.retirement, options.registered_host_operations));
+  result->deployment_ = info.deployment;
+  admission->RequireUnchanged(options.stop);
+ };
+ if (artifact.compile_onnx_to_tensorrt) {
+  DeploymentGraph source(artifact.path,admission,options.deployment,options.stop);
+  static_cast<void>(source.Compile(options.save_compiled_model_path,options.device,options.command_stream,options.static_resolution,{},options.stop,options.artifact_published,install,{},std::move(observation)));
+  result->verify_sources_=source.SourceVerifier();
+ } else {
+  if (options.deployment) throw std::invalid_argument("deployment preparation requires an ONNX build");
+  if (!options.save_compiled_model_path.empty()) throw std::invalid_argument("saving an engine requires an ONNX build");
+  ModelInfo inspected;
+  std::shared_ptr<const std::string> bytes;
+  std::function<void(std::stop_token)> verify;
+  if (artifact.kind == InferenceArtifactKind::Onnx) {
+   auto source=inspect_onnx_artifact(admission,options.stop,true);
+   bytes=std::move(source.parser_input);
+   inspected=std::move(source.model);
+   verify=std::move(source.verify_sources);
+  }
+  auto lane = runtime::make_runtime_backend({.kind=kind,.model_path=artifact.path,.device=options.device,.command_stream=options.command_stream,
+                                           .onnx_bytes=std::move(bytes),.serialized_engine_file=artifact.kind==InferenceArtifactKind::TensorRt?admission->file():nullptr});
+  try {
+   if (options.stop.stop_requested()) throw ArtifactPublicationCancelled{};
+   auto info = project_runtime_model(lane->model_info(),artifact.backend_name);
+   info.output_contract = inspected.output_contract ? inspected.output_contract : admission->output_contract();
+   info.class_layout = inspected.class_layout;
+   info.deployment = admission->deployment(inspected.deployment);
+   apply_rfdetr_output_roles(info,artifact.kind == InferenceArtifactKind::Onnx ? rfdetr_output_roles(inspected) : admission->output_roles());
+   static_cast<void>(validate_rfdetr_output_layout(info));
+   install(lane,info);
+   result->verify_sources_=std::move(verify);
+   result->RequireSourcesUnchanged(options.stop);
+  } catch (...) {
+   if (result) close_runtime_backend(*result,"retire refused RF-DETR model");
+   else if (const auto status=lane->Close();status!=runtime::kRuntimeSuccess) throw runtime::CudaOperationError(status,"retire refused RF-DETR runtime");
+   throw;
+  }
  }
  return result;
 }
@@ -582,7 +586,18 @@ std::vector<std::shared_ptr<RfdetrRuntimeBackend>> make_rfdetr_runtime_backend_l
  std::vector<std::shared_ptr<RfdetrRuntimeBackend>> lanes;
  lanes.reserve(streams.size());
  lanes.push_back(first);
- for (std::size_t index = 1U; index < streams.size(); ++index) { lanes.push_back(first->MakeLane(streams[index])); }
+ try {
+  for (std::size_t index=1;index<streams.size();++index) lanes.push_back(first->MakeLane(streams[index],{},options.stop));
+  first->RequireSourcesUnchanged(options.stop);
+ } catch (...) {
+  runtime::RuntimeStatus status=runtime::kRuntimeSuccess;
+  for (const auto& lane:lanes) {
+   const auto closed=lane->Close();
+   if (status==runtime::kRuntimeSuccess) status=closed;
+  }
+  if (status!=runtime::kRuntimeSuccess) throw runtime::CudaOperationError(status,"retire incomplete RF-DETR lane pool");
+  throw;
+ }
  return lanes;
 }
 ModelInfo inspect_tensorrt_model(const ModelArtifactRequest& artifacts, const int device_id, std::stop_token stop, std::shared_ptr<const ClassArtifactAdmission> admission) {
@@ -605,7 +620,6 @@ ModelInfo inspect_tensorrt_model(const ModelArtifactRequest& artifacts, const in
   .static_resolution = 0U,
   .maximum_detections = 500U,
   .save_compiled_model_path = {},
-  .allow_fp16 = true,
   .admission = std::move(admission),
   .stop = stop,
  });
@@ -616,40 +630,12 @@ ModelInfo inspect_tensorrt_model(const ModelArtifactRequest& artifacts, const in
   apply_rfdetr_output_roles(info, backend->output_roles());
   static_cast<void>(validate_rfdetr_output_layout(info));
   info.class_layout = backend->class_layout()->record();
+  info.deployment = backend->deployment();
  } catch (...) {
   close_runtime_backend(*backend, "RF-DETR TensorRT inspection close");
   throw;
  }
  close_runtime_backend(*backend, "RF-DETR TensorRT inspection close");
  return info;
-}
-void build_tensorrt_engine(const BuildEngineRequest& request) {
- validate_build_engine_request(request);
- if (request.device_id < 0) { throw std::invalid_argument("RF-DETR TensorRT build device must be nonnegative"); }
- const auto stream = mmltk::backend::ml::cuda::current_torch_cuda_stream(request.device_id);
- build_tensorrt_engine(request, {.native_handle = stream, .valid = true});
-}
-void build_tensorrt_engine(const BuildEngineRequest& request, const runtime::BorrowedCommandStream command_stream, std::shared_ptr<const ClassArtifactAdmission> admission, const std::stop_token stop,
- const std::function<void(const std::filesystem::path&)>& published) {
- if (stop.stop_requested()) return;
- validate_build_engine_request(request);
- try {
-  auto backend = make_rfdetr_runtime_backend({
-   .artifacts = request,
-   .backend = "tensorrt",
-   .device = request.device_id,
-   .command_stream = command_stream,
-   .static_resolution = request.resolution > 0 ? static_cast<std::uint32_t>(request.resolution) : 0U,
-   .maximum_detections = 500U,
-   .save_compiled_model_path = std::filesystem::absolute(request.output_path),
-   .allow_fp16 = request.allow_fp16,
-   .admission = std::move(admission),
-   .stop = stop,
-   .artifact_published = published,
-  });
-  close_runtime_backend(*backend, "RF-DETR TensorRT engine close");
- } catch (const ArtifactPublicationCancelled&) {
-  // Staging is discarded; the caller translates its stop into cancellation.
- }
 }
 }  // namespace mmltk::backend::models::rfdetr

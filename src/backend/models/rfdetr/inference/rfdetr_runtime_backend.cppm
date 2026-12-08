@@ -37,10 +37,12 @@ struct RfdetrRuntimeBackendOptions final {
  std::uint32_t static_resolution = 0U;
  std::size_t maximum_detections = 500U;
  std::filesystem::path save_compiled_model_path{};
- bool allow_fp16 = true;
+ ComputePrecision native_precision = ComputePrecision::Float16;
+ std::optional<DeploymentBuild> deployment;
  std::shared_ptr<const ClassArtifactAdmission> admission{};
  std::stop_token stop{};
  std::function<void(const std::filesystem::path&)> artifact_published{};
+ std::function<void(std::stop_token)> verify_selection{};
  std::shared_ptr<mmltk::frameworks::gpu::TerminalCudaRetirementOwner> retirement{};
  mmltk::frameworks::gpu::PinnedHostBuffer::Operations registered_host_operations{};
 };
@@ -71,6 +73,9 @@ public:
  RfdetrRuntimeBackend(RfdetrRuntimeBackend&&) noexcept;
  RfdetrRuntimeBackend& operator=(RfdetrRuntimeBackend&&) noexcept;
  [[nodiscard]] const std::string& backend_name() const noexcept;
+ void RequireSourcesUnchanged(std::stop_token) const;
+ [[nodiscard]] bool sources_match(std::stop_token) const;
+ [[nodiscard]] const std::optional<DeploymentArtifactFact>& deployment() const noexcept;
  [[nodiscard]] const std::string& artifact_sha256() const noexcept;
  [[nodiscard]] const std::shared_ptr<const ClassArtifactAdmission>& class_artifact() const noexcept;
  [[nodiscard]] std::uint32_t static_resolution() const noexcept;
@@ -90,7 +95,7 @@ public:
  [[nodiscard]] mmltk::backend::ml::runtime::RuntimeStatus Close() noexcept;
  [[nodiscard]] std::span<const RfdetrNamedOutputRole> output_roles() const noexcept;
  [[nodiscard]] std::shared_ptr<RfdetrRuntimeBackend> MakeLane(
-  mmltk::backend::ml::runtime::BorrowedCommandStream command_stream, std::shared_ptr<mmltk::frameworks::gpu::TerminalCudaRetirementOwner> retirement = {}) const;
+  mmltk::backend::ml::runtime::BorrowedCommandStream command_stream, std::shared_ptr<mmltk::frameworks::gpu::TerminalCudaRetirementOwner> retirement = {},std::stop_token stop = {}) const;
 
 private:
  struct State;
@@ -99,6 +104,8 @@ private:
   std::shared_ptr<mmltk::frameworks::gpu::TerminalCudaRetirementOwner> retirement, mmltk::frameworks::gpu::PinnedHostBuffer::Operations operations);
  std::shared_ptr<mmltk::backend::ml::runtime::RuntimeBackend> lane_;
  std::string backend_name_;
+ std::optional<DeploymentArtifactFact> deployment_;
+ std::function<void(std::stop_token)> verify_sources_;
  std::uint32_t static_resolution_ = 0U;
  std::size_t maximum_detections_ = 0U;
  std::shared_ptr<State> state_;
@@ -108,7 +115,4 @@ private:
 [[nodiscard]] std::vector<std::shared_ptr<RfdetrRuntimeBackend>> make_rfdetr_runtime_backend_lanes(
  const RfdetrRuntimeBackendOptions& options, std::span<const mmltk::backend::ml::runtime::BorrowedCommandStream> streams);
 [[nodiscard]] ModelInfo inspect_tensorrt_model(const ModelArtifactRequest& artifacts, int device_id, std::stop_token stop = {}, std::shared_ptr<const ClassArtifactAdmission> admission = {});
-void build_tensorrt_engine(const BuildEngineRequest& request);
-void build_tensorrt_engine(const BuildEngineRequest& request, mmltk::backend::ml::runtime::BorrowedCommandStream command_stream, std::shared_ptr<const ClassArtifactAdmission> admission = {},
- std::stop_token stop = {}, const std::function<void(const std::filesystem::path&)>& published = {});
 }  // namespace mmltk::backend::models::rfdetr

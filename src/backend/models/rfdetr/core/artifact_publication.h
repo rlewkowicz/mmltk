@@ -2,6 +2,7 @@
 #include <filesystem>
 #include <functional>
 #include <optional>
+#include <span>
 #include <stdexcept>
 #include <stop_token>
 #include "src/backend/models/rfdetr/contract/class_layout.h"
@@ -14,25 +15,37 @@ class ArtifactPublicationCancelled : public std::runtime_error {
 public:
  ArtifactPublicationCancelled() : std::runtime_error("RF-DETR artifact publication cancelled") {}
 };
+// Include every destination, automatic companion and lock in collision admission.
+void require_distinct_artifact_paths(std::span<const std::filesystem::path> inputs,
+                                     std::span<const std::filesystem::path> artifacts,
+                                     std::span<const std::filesystem::path> additional_outputs = {});
+struct ArtifactDestination final {
+ std::filesystem::path path;
+ common::io::FilePublicationLock lock;
+ std::optional<common::io::FileSnapshot> artifact,companion,artifact_link,companion_link;
+ [[nodiscard]] static ArtifactDestination Observe(const std::filesystem::path&);
+};
 // Owns the named artifact and automatic-companion replacement transaction.
 // Producers serialize directly to staged_artifact(), then validate before Publish.
 class ClassArtifactPublication final {
 public:
- explicit ClassArtifactPublication(const std::filesystem::path& destination, const std::filesystem::path& explicit_descriptor = {});
+ explicit ClassArtifactPublication(const std::filesystem::path& destination, const std::filesystem::path& explicit_descriptor = {}, std::optional<ArtifactDestination> observed = {});
  [[nodiscard]] const std::filesystem::path& staged_artifact() const noexcept { return staged_; }
  [[nodiscard]] const std::optional<ModelClassDescriptor>& previous_descriptor() const noexcept { return previous_descriptor_; }
  // Stable prior source admission; release the lease before staged production.
  [[nodiscard]] mmltk::common::io::ScopedFd LockPreviousArtifact() const;
- void Publish(std::optional<ModelClassDescriptor> companion = {}, std::function_ref<bool()> cancel_requested = [] { return false; });
+ [[nodiscard]] const std::filesystem::path& previous_artifact_path() const noexcept { return destination_; }
+ void Publish(std::optional<ModelClassDescriptor> companion = {}, std::function_ref<bool()> cancel_requested = [] { return false; },
+              std::function_ref<void()> verify_sources = [] {});
  // Copy the admitted inode and publish its already bound automatic companion.
- void PublishCopy(const ClassArtifactAdmission&, std::stop_token);
+ void PublishCopy(const ClassArtifactAdmission&, std::stop_token, std::function_ref<void()> verify = []{});
 
 private:
- void Commit(const ModelClassDescriptor*, std::function_ref<bool()> cancelled);
+ void Commit(const ModelClassDescriptor*, std::function_ref<bool()> cancelled,std::function_ref<void()> verify_sources);
+ ArtifactDestination previous_;
  std::filesystem::path destination_, companion_, staged_;
  void RequirePreviousUnchanged() const;
  std::optional<mmltk::common::io::StagingDirectory> staging_;
- std::optional<mmltk::common::io::FileSnapshot> previous_artifact_, previous_companion_;
  std::optional<ModelClassDescriptor> previous_descriptor_;
  bool published_ = false;
 };

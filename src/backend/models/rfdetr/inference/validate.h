@@ -58,6 +58,7 @@ struct ValidationDelivery final {
  std::function<void(const ExecutionFacts&)> admitted{};
  std::shared_ptr<mmltk::frameworks::gpu::TerminalCudaRetirementOwner> retirement{};
  mmltk::frameworks::gpu::PinnedHostBuffer::Operations registered_host_operations{};
+ std::optional<DeploymentPrecision> requested_deployment{};
 };
 struct ValidationRunResult {
  bool cancelled = false;

@@ -101,7 +101,8 @@ if(BUILD_RFDETR_NATIVE)
         onnx_cuda_session.cpp
         onnx_environment.cpp
         runtime_validation.cpp
-        tensorrt_runtime.cpp)
+        tensorrt_runtime.cpp
+        tensorrt_timing_cache.cpp)
     mmltk_register_retained_module_importers(
         mmltk_backend_ml_runtime backend_onnx.cpp)
     mmltk_register_private_headers(
@@ -111,6 +112,8 @@ if(BUILD_RFDETR_NATIVE)
             CUDA::cudart
             mmltk::vendor::onnxruntime
         PRIVATE
+            mmltk::common::concurrency
+            mmltk::frameworks::process
             mmltk::common::logging
             mmltk::frameworks::gpu
             mmltk::vendor::tensorrt_nvinfer

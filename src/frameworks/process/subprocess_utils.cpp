@@ -4,6 +4,9 @@
 #include <poll.h>
 #include <signal.h>
 #include <sys/syscall.h>
+#include <sys/file.h>
+#include <sys/prctl.h>
+#include <system_error>
 #include <sys/timerfd.h>
 #include <sys/wait.h>
 #include <unistd.h>
@@ -24,6 +27,27 @@
 #include <utility>
 #include <vector>
 namespace mmltk::frameworks::process {
+void acquire_file_lock(int fd, int mode, int cancel_fd, std::string_view name) {
+ const auto acquire=[](int file,int operation) noexcept {
+  int result;
+  do { result=::flock(file,operation); } while(result<0 && errno==EINTR);
+  return result;
+ };
+ if (cancel_fd<0) {
+  if (acquire(fd,mode)<0) throw std::system_error(errno,std::generic_category(),std::string(name));
+  return;
+ }
+ if (acquire(fd,mode|LOCK_NB)==0) return;
+ if (errno!=EWOULDBLOCK) throw std::system_error(errno,std::generic_category(),std::string(name));
+ const auto parent=::getpid();
+ auto waiter=run_captured_child_process(name,"file lock wait: ",[&](int,int) noexcept {
+  if (::prctl(PR_SET_PDEATHSIG,SIGKILL)<0 || ::dup2(fd,STDIN_FILENO)<0 || ::close_range(1U,~0U,0)<0) ::_exit(errno);
+  if (::getppid()!=parent) ::_exit(ECANCELED);
+  ::_exit(acquire(STDIN_FILENO,mode)==0 ? 0 : errno);
+ },{},{},cancel_fd);
+ if (!WIFEXITED(waiter.status)) throw std::runtime_error(std::string(name)+" lock waiter terminated with status "+std::to_string(waiter.status));
+ if (const auto error=WEXITSTATUS(waiter.status)) throw std::system_error(error,std::generic_category(),std::string(name));
+}
 // CLEANUP-IGNORE Declarative label switch is owned by ChildSetupStage.
 const char* child_setup_stage_label(const ChildSetupStage stage) noexcept {
  switch (stage) {

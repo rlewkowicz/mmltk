@@ -87,6 +87,9 @@ void prepare_captured_output_child(int output_fd, int setup_fd) noexcept;
 [[nodiscard]] std::optional<ChildSetupFailure> read_child_setup_failure(int fd);
 [[nodiscard]] std::string format_child_setup_failure(const ChildSetupFailure& failure, std::string_view process_name);
 [[nodiscard]] int wait_child_process(int pid);
+// On contention the kernel waiter shares this open description. Its caller
+// keeps the acquired lock until closing or unlocking the descriptor.
+void acquire_file_lock(int fd, int mode, int cancel_fd, std::string_view name);
 class ArgvBuffer final {
 public:
  explicit ArgvBuffer(std::vector<std::string> arguments);

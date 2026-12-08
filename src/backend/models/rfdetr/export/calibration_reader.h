@@ -2,6 +2,8 @@
 #include "deployment_input.h"
 #include "src/common/io/file_digest.h"
 #include <map>
+#include <functional>
+#include <string>
 #include <memory>
 #include <span>
 #include <stop_token>
@@ -19,7 +21,7 @@ inline void check_calibration_stop(std::stop_token stop) {
 }
 class CalibrationReader final {
 public:
- explicit CalibrationReader(const AdmittedDeploymentInput& input);
+ explicit CalibrationReader(const AdmittedDeploymentInput& input, std::stop_token stop = {});
  ~CalibrationReader();
  CalibrationReader(const CalibrationReader&) = delete;
  CalibrationReader& operator=(const CalibrationReader&) = delete;
@@ -33,7 +35,9 @@ public:
  // unit RGB planes, normalized by the native GPU preprocessor on the probe stream.
  // Returns real row count and fills the fixed batch, repeating its final row.
  std::size_t read_batch(std::size_t first, std::span<float> output, std::stop_token stop = {});
- void require_sources_unchanged() const;
+ [[nodiscard]] DeploymentArtifactFact deployment_fact(std::stop_token stop = {});
+ [[nodiscard]] std::function<void(std::stop_token)> source_verifier() const;
+ void require_sources_unchanged(std::stop_token stop = {}) const;
 private:
  struct State;
  std::unique_ptr<State> state_;

@@ -109,11 +109,32 @@ inline constexpr std::array kNormalizeOptions{
  MMLTK_CLI_NAMED(Normalize, class_layout_path, "--class-layout", "Digest-bound class descriptor", "Model input"),
  MMLTK_CLI_NAMED(Normalize, input_path, "--input", "Input upstream checkpoint", "Input and output"), MMLTK_CLI_NAMED(Normalize, output_path, "--output", "Output native checkpoint", "Input and output")
 };
+using BuildPrecision = Build::within<&BuildEngineRequest::deployment>;
+using ExportPrecision = Export::within<&ExportOnnxRequest::deployment>;
+// A calibration flag admits the optional record. Omitted flags never create calibration.
+template<class Request,auto Member>
+consteval auto calibration_option(std::string_view name,std::string_view help) {
+ constexpr auto path=reflection::member_path<&Request::deployment,&rfdetr::DeploymentBuild::calibration,Member>;
+ constexpr auto present=+[](const Request& request) noexcept {return request.deployment.calibration.has_value();};
+ auto descriptor=reflection::option<Request,path,present>(name,help,"Calibration");
+ descriptor.assign=+[](Request& request,std::string_view value,bool negated,reflection::FieldConstraint constraint) {
+  if (!request.deployment.calibration) request.deployment.calibration.emplace();
+  return reflection::assign_accessed<Request,path>(request,value,negated,constraint);
+ };
+ return descriptor;
+}
 inline constexpr std::array kBuildEngineOptions{
  MMLTK_CLI_NAMED(Build, class_layout_path, "--class-layout", "Digest-bound class descriptor", "Model input"), MMLTK_CLI_NAMED(Build, onnx_path, "--onnx", "ONNX model path", "Input and output"),
  MMLTK_CLI_NAMED(Build, output_path, "--output", "Output TensorRT engine path", "Input and output"), MMLTK_CLI_NAMED(Build, preset_name, "--preset", "Declared RF-DETR preset", "Input and output"),
  MMLTK_CLI_OPTION(Build, resolution, "Square model resolution", "Input and output"), MMLTK_CLI_OPTION(Build, device_id, "CUDA device id", "Execution", "--gpu"),
- MMLTK_CLI_NAMED(Build, allow_fp16, "--fp16", "Enable FP16 TensorRT kernels", "Execution", {}, "--no-fp16")
+ MMLTK_CLI_OPTION(Build, as_supplied, "Compile the declared graph types without conversion", "Execution"),
+ MMLTK_CLI_OPTION(Build, timing_cache, "Optional TensorRT timing cache file", "Execution"),
+ MMLTK_CLI_OPTION(BuildPrecision, precision, "Graph precision (Float32, Float16 or MixedInt8Float16)", "Execution"),
+ MMLTK_CLI_OPTION(BuildPrecision, batch_size, "Fixed batch or dynamic profile optimum", "Execution"),
+ MMLTK_CLI_OPTION(BuildPrecision, maximum_batch_size, "Maximum batch for a dynamic ONNX input", "Execution"),
+ calibration_option<BuildEngineRequest,&rfdetr::DeploymentCalibration::source>("--calibration-source","ImageDirectory, NormalizedArray or CompiledDataset"),
+ calibration_option<BuildEngineRequest,&rfdetr::DeploymentCalibration::path>("--calibration-path","Representative samples"),
+ calibration_option<BuildEngineRequest,&rfdetr::DeploymentCalibration::image_limit>("--calibration-limit","Maximum selected directory images or compiled slots")
 };
 inline constexpr std::array kExportOnnxOptions{
  MMLTK_CLI_NAMED(Export, class_layout_path, "--class-layout", "Digest-bound class descriptor", "Model input"),
@@ -124,7 +145,14 @@ inline constexpr std::array kExportOnnxOptions{
  MMLTK_CLI_OPTION(Export, resolution, "Square model resolution", "Input and output"), MMLTK_CLI_OPTION(Export, device_id, "CUDA device id", "Execution", "--gpu"),
  MMLTK_CLI_OPTION(Export, opset_version, "ONNX opset version", "Execution"),
  // CLEANUP-IGNORE: Adjacent command arrays join an Export tail to separately typed Evaluate loading options.
- MMLTK_CLI_OPTION(Export, simplify, "Run ONNX validation", "Execution")
+ MMLTK_CLI_OPTION(Export, simplify, "Run ONNX validation", "Execution"),
+ MMLTK_CLI_NAMED(Export, onnx_path, "--onnx", "Floating source ONNX", "Model input"),
+ MMLTK_CLI_OPTION(ExportPrecision, precision, "Graph precision (Float32, Float16 or MixedInt8Float16)", "Execution"),
+ MMLTK_CLI_OPTION(ExportPrecision, batch_size, "Fixed batch or dynamic profile optimum", "Execution"),
+ MMLTK_CLI_OPTION(ExportPrecision, maximum_batch_size, "Maximum batch for a dynamic ONNX input", "Execution"),
+ calibration_option<ExportOnnxRequest,&rfdetr::DeploymentCalibration::source>("--calibration-source","ImageDirectory, NormalizedArray or CompiledDataset"),
+ calibration_option<ExportOnnxRequest,&rfdetr::DeploymentCalibration::path>("--calibration-path","Representative samples"),
+ calibration_option<ExportOnnxRequest,&rfdetr::DeploymentCalibration::image_limit>("--calibration-limit","Maximum selected directory images or compiled slots")
 };
 inline constexpr std::array kEvaluateOptions{
  MMLTK_CLI_NAMED(Evaluate, class_layout_path, "--class-layout", "Digest-bound class descriptor", "Model input"),
@@ -304,8 +332,7 @@ inline constexpr std::array kBuildEngineUnexposed{
  reflection::unexposed<BuildEngineRequest, &BuildEngineRequest::tensorrt_path>("build-engine accepts the selected ONNX artifact kind")
 };
 inline constexpr std::array kExportOnnxUnexposed{
- reflection::unexposed<ExportOnnxRequest, &ExportOnnxRequest::onnx_path>("export-onnx accepts the selected native-weights artifact kind"),
- reflection::unexposed<ExportOnnxRequest, &ExportOnnxRequest::tensorrt_path>("export-onnx accepts the selected native-weights artifact kind")
+ reflection::unexposed<ExportOnnxRequest, &ExportOnnxRequest::tensorrt_path>("export-onnx accepts native weights or a floating ONNX source")
 };
 inline constexpr std::array kPredictUnexposed{
  reflection::unexposed<PredictCliRequest, Predict::path<&PredictRequest::video_path>>("local video selection belongs to the GUI prediction workflow"),

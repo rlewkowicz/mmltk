@@ -50,7 +50,7 @@ private:
  std::shared_ptr<const LivePolicyRead> policy_ = std::make_shared<LivePolicyRead>();
  bool revisit_{};
  bool enabled_ = true;
- bool replace_{}, paired_{}, worker_finished_{};
+ bool replace_{}, revalidate_{}, paired_{}, worker_finished_{};
  std::shared_ptr<LiveCudaReleaseStatus> release_;
  std::unique_ptr<ResultStorage> results_;
  LiveAnalysisProviderFactory factory_;

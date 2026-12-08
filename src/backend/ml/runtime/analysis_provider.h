@@ -95,6 +95,8 @@ public:
  }
  AnalysisProvider(const AnalysisProvider&) = delete;
  AnalysisProvider& operator=(const AnalysisProvider&) = delete;
+ // Worker admission and retained-provider reactivation. Frame submission uses the admitted state.
+ virtual void VerifyAdmission(std::stop_token) const {}
  [[nodiscard]] virtual AnalysisCatalog catalog() const noexcept { return {}; }
  // Storage for one admitted region, including only the model's actual output heads.
  [[nodiscard]] virtual AnalysisOutputCapacity capacity(AnalysisRegion) const noexcept { return {}; }

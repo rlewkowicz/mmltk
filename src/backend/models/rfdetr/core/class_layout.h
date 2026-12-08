@@ -36,6 +36,8 @@ private:
 [[nodiscard]] std::vector<std::uint16_t> native_training_keypoint_counts(const mmltk::backend::data::catalog::ClassCatalog& catalog);
 [[nodiscard]] ModelClassLayout unresolved_class_layout(std::size_t output_width);
 [[nodiscard]] ModelClassLayout coco_class_layout(ClassLayoutProvenance provenance);
+[[nodiscard]] std::string encode_deployment_fact(const DeploymentArtifactFact&);
+[[nodiscard]] DeploymentArtifactFact decode_deployment_fact(std::string_view);
 [[nodiscard]] std::string encode_class_layout(const ModelClassLayout& layout);
 [[nodiscard]] ModelClassLayout decode_class_layout(std::string_view text);
 [[nodiscard]] std::string encode_output_contract(const RfdetrOutputContract& contract);

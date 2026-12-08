@@ -1,7 +1,40 @@
 #include "model_info.h"
 #include "keypoint_layout.h"
 #include <algorithm>
+#include "src/backend/ml/runtime/backend_factory.h"
 namespace mmltk::backend::models::rfdetr {
+namespace runtime = ml::runtime;
+namespace {
+[[nodiscard]] std::string runtime_element_type_name(const runtime::RuntimeElementType type) {
+ switch (type) {
+  case runtime::RuntimeElementType::Float16: return "float16";
+  case runtime::RuntimeElementType::Float32: return "float32";
+  case runtime::RuntimeElementType::Int32: return "int32";
+  case runtime::RuntimeElementType::Int64: return "int64";
+  case runtime::RuntimeElementType::Bool: return "bool";
+ }
+ throw std::invalid_argument("unsupported RF-DETR runtime element type");
+}
+[[nodiscard]] TensorInfo project_runtime_tensor(const runtime::RuntimeTensorDescriptor& descriptor) {
+ if (descriptor.shape.rank > descriptor.shape.extents.size()) { throw std::invalid_argument("RF-DETR runtime tensor rank is invalid"); }
+ TensorInfo projected;
+ projected.name = descriptor.name;
+ projected.dtype = runtime_element_type_name(descriptor.element_type);
+ projected.shape.assign(descriptor.shape.extents.begin(), descriptor.shape.extents.begin() + descriptor.shape.rank);
+ return projected;
+}
+}  // namespace
+ModelInfo project_runtime_model(const runtime::RuntimeModelInfo& runtime_info, const std::string_view backend_name) {
+ if (runtime_info.output_count > runtime_info.outputs.size()) { throw std::invalid_argument("RF-DETR runtime output count exceeds fixed metadata capacity"); }
+ ModelInfo info;
+ info.backend = backend_name;
+ info.model_path = runtime_info.model_path.string();
+ info.input = project_runtime_tensor(runtime_info.input);
+ info.outputs.reserve(runtime_info.output_count);
+ for (std::size_t index = 0U; index < runtime_info.output_count; ++index) { info.outputs.push_back(project_runtime_tensor(runtime_info.outputs[index])); }
+ return info;
+}
+
 void validate_rfdetr_output_contract(const RfdetrOutputContract& contract, const ResolvedClassLayout* layout) {
  if (contract.version != 1U || !model_task_name(contract.task)) throw std::invalid_argument("invalid RF-DETR output contract version/task");
  const KeypointTensorLayout joints(contract.keypoints_per_class);

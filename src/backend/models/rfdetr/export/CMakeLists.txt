@@ -106,8 +106,8 @@ mmltk_configure_component(
     mmltk_backend_models_rfdetr_export PUBLIC_DECLARATIONS)
 
 mmltk_register_private_headers(mmltk_backend_models_rfdetr_export calibration_reader.h calibration_image.h quantization_probe.h quantization_probe_ort.h quantization_calibration.h deployment_input.h onnx_graph.h precision_graph.h precision_graph_io.h quantization_plan.h)
-mmltk_register_retained_module_importers(mmltk_backend_models_rfdetr_export calibration_reader.cpp quantization_probe.cpp)
-mmltk_register_ordinary_sources(mmltk_backend_models_rfdetr_export calibration_image.cpp quantization_calibration.cpp deployment_input.cpp onnx_graph.cpp precision_graph.cpp precision_graph_io.cpp graph_weights.cpp fp16_graph.cpp quantization_plan.cpp)
+mmltk_register_retained_module_importers(mmltk_backend_models_rfdetr_export calibration_reader.cpp quantization_probe.cpp precision_graph_io.cpp)
+mmltk_register_ordinary_sources(mmltk_backend_models_rfdetr_export calibration_image.cpp quantization_calibration.cpp deployment_input.cpp onnx_graph.cpp precision_graph.cpp graph_weights.cpp fp16_graph.cpp quantization_plan.cpp)
 mmltk_register_retained_module_providers(
     mmltk_backend_models_rfdetr_export export.cppm)
 mmltk_register_retained_module_providers(
@@ -115,6 +115,7 @@ mmltk_register_retained_module_providers(
 mmltk_register_retained_module_implementation_units(
     mmltk_backend_models_rfdetr_export
     model_export.cpp
+    engine_build.cpp
     onnx_lowering.cpp
     onnx_model_io.cpp
 )

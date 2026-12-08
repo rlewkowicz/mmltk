@@ -15,11 +15,11 @@ struct ExportRunRequest final {
  std::filesystem::path output_directory{};
  bool export_onnx = true;
  bool build_tensorrt = true;
- bool allow_fp16 = true;
+ std::filesystem::path timing_cache;
  std::shared_ptr<const backend::models::rfdetr::ClassArtifactAdmission> proof{};
 };
 // Producers return only after their file readers settle, including failure and cancellation.
 [[nodiscard]] contracts::ComputeTerminal execute_export_run(const ExportRunRequest&, std::stop_token, const ComputeProgressSink&, const ComputeArtifactSink&,
  std::function_ref<void(const mmltk::backend::models::rfdetr::ExportOnnxRequest&, const ComputeArtifactSink&)> export_onnx,
- std::function_ref<void(const mmltk::backend::models::rfdetr::BuildEngineRequest&, const ComputeArtifactSink&)> build_engine);
+ std::function_ref<void(const mmltk::backend::models::rfdetr::BuildEngineRequest&, const ComputeArtifactSink&)> build_engine, std::function_ref<void()> admit = []{});
 }  // namespace mmltk::controller

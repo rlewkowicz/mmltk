@@ -170,24 +170,17 @@ private:
   if (!analysis_) return {};
   return [analysis = analysis_, device = settings_.device](mmltk::backend::ml::runtime::BorrowedCommandStream stream, std::stop_token stop) {
    auto selected = analysis->prepare(stream, stop);
-   auto provider = backend::models::rfdetr::MakeRfdetrAnalysisProvider(
+   return backend::models::rfdetr::MakeRfdetrAnalysisProvider(
     {.artifacts = selected.request,
      .device = device,
      .command_stream = stream,
      .static_resolution = static_cast<std::uint32_t>(selected.request.resolution),
      .admission = selected.proof,
-     .stop = stop});
-   if (provider->physical_status() != backend::ml::runtime::kRuntimeSuccess) return provider;
-   try {
-    selected.proof->RequireUnchanged(stop);
-    if (selected.source_proof) selected.source_proof->RequireUnchanged(stop);
-   } catch (...) {
-    // Transfer an unretired provider to the media worker with its first
-    // physical status, so the provider and borrowed stream stay together.
-    if (!provider->Shutdown()) return provider;
-    throw;
-   }
-   return provider;
+     .stop = stop,
+     .verify_selection=[original=selected.source_proof,verify=std::move(selected.verify_sources)](std::stop_token token) {
+      if (original) original->RequireUnchanged(token);
+      if (verify) verify(token);
+     }});
   };
  }
  static bool IsCurrent(const void* context, std::uintptr_t) noexcept { return static_cast<const NativeLiveAlgorithm*>(context)->owner_thread_ == std::this_thread::get_id(); }

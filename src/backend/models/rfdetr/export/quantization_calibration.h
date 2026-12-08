@@ -1,4 +1,5 @@
 #pragma once
+#include "quantization_plan.h"
 #include <cuda_runtime_api.h>
 #include <onnx/onnx_pb.h>
 #include <cstddef>
@@ -25,6 +26,11 @@ struct MixedGraph {
 };
 enum class CalibrationPass { Smoothing, Ranges, Biases };
 using CalibrationProgress = std::function<void(CalibrationPass,std::size_t,std::size_t)>;
+struct MixedGraphPlan {
+ mmltk_onnx::ModelProto calibration;
+ Int8Plan plan;
+};
+MixedGraphPlan plan_mixed_graph(const AdmittedGraph&, std::stop_token = {});
 // A worker borrows the selected device's stream through completion.
-MixedGraph prepare_mixed_graph(const AdmittedGraph& source, CalibrationReader& reader, int device, cudaStream_t stream, std::stop_token stop = {}, const CalibrationProgress& progress = {});
+MixedGraph prepare_mixed_graph(const AdmittedGraph& source, MixedGraphPlan working, CalibrationReader& reader, int device, cudaStream_t stream, std::stop_token stop = {}, const CalibrationProgress& progress = {});
 }

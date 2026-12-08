@@ -18,16 +18,23 @@ void require_valid_fields(const auto& request, const char* message) {
 }
 }  // namespace
 void validate_build_engine_request(const BuildEngineRequest& request) {
+ request.deployment.validate();
+ if (request.as_supplied && request.deployment.calibration) throw std::invalid_argument("as-supplied engine compilation does not take calibration");
  require_valid_fields(request, "invalid RF-DETR build-engine fields");
  if (request.output_path.empty() || request.onnx_path.empty() || !request.weights_path.empty() || !request.tensorrt_path.empty()) {
   throw std::runtime_error("rfdetr build-engine requires --onnx and --output");
  }
 }
-void validate_export_onnx_request(const ExportOnnxRequest& request) {
+void validate_export_onnx_source(const ExportOnnxRequest& request) {
+ request.deployment.validate();
  require_valid_fields(request, "invalid RF-DETR export-onnx fields");
- if (request.output_path.empty() || request.weights_path.empty() || !request.onnx_path.empty() || !request.tensorrt_path.empty()) {
-  throw std::runtime_error("rfdetr export-onnx requires --weights and --output");
+ if (request.selected_input_count() != 1 || !request.tensorrt_path.empty() || (!request.weights_path.empty() && request.deployment.maximum_batch_size)) {
+  throw std::runtime_error("rfdetr export-onnx requires one weights or ONNX input and --output; native weights require a fixed batch");
  }
+}
+void validate_export_onnx_request(const ExportOnnxRequest& request) {
+ validate_export_onnx_source(request);
+ if (request.output_path.empty()) throw std::runtime_error("rfdetr export-onnx requires --output");
 }
 void validate_predict_request(const PredictRequest& request) {
  require_valid_fields(request, "invalid RF-DETR predict fields");

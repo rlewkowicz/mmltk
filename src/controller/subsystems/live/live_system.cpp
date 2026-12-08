@@ -852,7 +852,8 @@ public:
       static_cast<void>(worker_.NotifyContinuation());
      };
      auto acquired = model_->Acquire(request.selection, device, stop, progress);
-     AdmittedModelArtifact input{subsystems::system::ComputeIntentMaterializer::ModelArtifact(request.selection.key, acquired.artifact), std::move(acquired.proof)};
+     AdmittedModelArtifact input{.request=subsystems::system::ComputeIntentMaterializer::ModelArtifact(request.selection.key,acquired.artifact),
+                                 .proof=std::move(acquired.proof),.verify_sources=std::move(acquired.verify_sources)};
      auto prepared = ExportSystem::Prepare(std::move(input), request.engine, device, stream, stop, [&](const contracts::ComputeProgress& value) {
       progress({.stage = contracts::ModelProgressStage::PreparingEngine, .activity = value.status, .completed = value.completed, .total = value.total, .total_known = value.total != 0});
      });

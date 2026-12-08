@@ -85,7 +85,9 @@ private:
   if (options_.model_path.empty()) { throw std::invalid_argument("ONNX runtime model path is empty"); }
   const auto stream = reinterpret_cast<cudaStream_t>(cuda_lane().native_stream());
   configure_onnx_cuda(session_options_, run_options_, options_.device, stream, options_.allow_tf32);
-  session_.emplace(Ort::Session(environment_.get(), options_.model_path.c_str(), session_options_), options_.device, stream);
+  auto session=options_.onnx_bytes ? Ort::Session(environment_.get(),options_.onnx_bytes->data(),options_.onnx_bytes->size(),session_options_)
+                                  : Ort::Session(environment_.get(),options_.model_path.c_str(),session_options_);
+  session_.emplace(std::move(session),options_.device,stream);
   session_->retain_pinned_allocator();
   binding_.emplace(session_->get());
   ReadModelInfo();

@@ -1,5 +1,6 @@
 #pragma once
 #include "src/frameworks/reflection/reflected_declarations.h"
+#include "deployment.h"
 #include <compare>
 #include <cstddef>
 #include <cstdint>
@@ -80,6 +81,7 @@ struct ModelClassDescriptor final {
  ModelClassLayout layout;
  MMLTK_MAX_ITEMS(kMaximumNamedOutputRoles) std::vector<RfdetrNamedOutputRole> output_roles {};
  std::optional<RfdetrOutputContract> output_contract{};
+ std::optional<DeploymentArtifactFact> deployment{};
  bool operator==(const ModelClassDescriptor&) const = default;
 };
 MMLTK_REFLECT_FIELDS(ModelClassDescriptor)

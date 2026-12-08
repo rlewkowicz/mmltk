@@ -37,6 +37,7 @@ public:
  explicit RfdetrAnalysisProvider(const RfdetrRuntimeBackendOptions& options, float confidence_threshold);
  ~RfdetrAnalysisProvider() override;
  void Initialize(const RfdetrRuntimeBackendOptions&);
+ void VerifyAdmission(std::stop_token) const override;
  [[nodiscard]] runtime::AnalysisCatalog catalog() const noexcept override;
  [[nodiscard]] runtime::AnalysisOutputCapacity capacity(runtime::AnalysisRegion) const noexcept override;
 
@@ -59,7 +60,7 @@ namespace {
 }  // namespace
 struct RfdetrAnalysisProvider::Impl final {
  explicit Impl(const RfdetrRuntimeBackendOptions& options, float threshold)
-     : confidence_threshold(threshold), device(options.device), stream(reinterpret_cast<cudaStream_t>(options.command_stream.native_handle)) {
+     : verify_selection(options.verify_selection), confidence_threshold(threshold), device(options.device), stream(reinterpret_cast<cudaStream_t>(options.command_stream.native_handle)) {
   if (!(threshold >= 0.0F && threshold <= 1.0F) || !options.command_stream || device < 0) throw std::invalid_argument("RF-DETR analysis lane options are invalid");
  }
  void Initialize(const RfdetrRuntimeBackendOptions& options) {
@@ -72,7 +73,7 @@ struct RfdetrAnalysisProvider::Impl final {
     {.maximum_detections = options.maximum_detections,
      .batch_size = 1,
      .compilation_mode = CompilationMode::kSelective,
-     .precision = options.allow_fp16 ? ComputePrecision::Float16 : ComputePrecision::Float32},
+     .precision = options.native_precision},
     options.stop);
    resolution = static_cast<std::uint32_t>(native->artifacts().config.resolution);
    half = native->input_type() == at::kHalf;
@@ -135,15 +136,22 @@ struct RfdetrAnalysisProvider::Impl final {
   }
   active_annotations = {};
  }
+ std::function<void(std::stop_token)> verify_selection;
  float confidence_threshold = 0.0F;
  std::uint32_t resolution = 0U;
  std::int32_t device = -1;
  cudaStream_t stream = nullptr;
 };
 RfdetrAnalysisProvider::RfdetrAnalysisProvider(const RfdetrRuntimeBackendOptions& options, float confidence_threshold) : impl_(std::make_shared<Impl>(options, confidence_threshold)) {}
+void RfdetrAnalysisProvider::VerifyAdmission(std::stop_token stop) const {
+ if (impl_->verify_selection) impl_->verify_selection(stop);
+ if (impl_->backend) impl_->backend->RequireSourcesUnchanged(stop);
+ else if (impl_->native) impl_->native->class_artifact()->RequireUnchanged(stop);
+}
 void RfdetrAnalysisProvider::Initialize(const RfdetrRuntimeBackendOptions& options) {
  try {
   impl_->Initialize(options);
+  VerifyAdmission(options.stop);
  } catch (...) {
   const auto failure = std::current_exception();
   if (const auto status = rfdetr_physical_failure(failure); status != runtime::kRuntimeSuccess) {

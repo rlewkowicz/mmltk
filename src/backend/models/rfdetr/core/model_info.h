@@ -12,6 +12,7 @@
 #include "src/backend/models/rfdetr/contract/output_roles.h"
 #include <string>
 #include <vector>
+namespace mmltk::backend::ml::runtime { struct RuntimeModelInfo; }
 namespace mmltk::backend::models::rfdetr {
 struct TensorInfo {
  std::string name;
@@ -30,7 +31,10 @@ struct ModelInfo {
  bool has_masks = false;
  std::optional<ModelClassLayout> class_layout;
  std::optional<RfdetrOutputContract> output_contract;
+ std::optional<DeploymentArtifactFact> deployment{};
+ std::optional<DeploymentPrecision> requested_deployment{};
 };
+[[nodiscard]] ModelInfo project_runtime_model(const ml::runtime::RuntimeModelInfo&, std::string_view);
 inline void apply_rfdetr_output_roles(ModelInfo& info, std::span<const RfdetrNamedOutputRole> roles) {
  if (roles.size() > kMaximumNamedOutputRoles) throw std::invalid_argument("too many RF-DETR output roles");
  for (const auto& declared : roles) {

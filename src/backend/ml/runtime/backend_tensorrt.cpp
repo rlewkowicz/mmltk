@@ -71,22 +71,23 @@ using ExecutionContextOwner = std::unique_ptr<nvinfer1::IExecutionContext, declt
  result.allow_fp16 = options.allow_fp16;
  result.allow_tf32 = options.allow_tf32;
  result.save_engine_path = options.save_compiled_model_path;
+ result.serialized_engine_file=options.serialized_engine_file;
  return result;
 }
 class TensorRtSharedState final {
 public:
  explicit TensorRtSharedState(const RuntimeBackendOptions& options)
-     : engine_(options.model_path, make_engine_options(options)), model_info_(read_model_info(engine_, options.model_path)), device_(options.device) {}
- [[nodiscard]] const TensorRtEngine& engine() const noexcept { return engine_; }
+     : engine_(options.prepared_engine ? options.prepared_engine : std::make_shared<TensorRtEngine>(options.model_path, make_engine_options(options))), model_info_(read_model_info(*engine_, options.model_path)), device_(options.device) {}
+ [[nodiscard]] const TensorRtEngine& engine() const noexcept { return *engine_; }
  [[nodiscard]] const RuntimeModelInfo& model_info() const noexcept { return model_info_; }
  [[nodiscard]] std::int32_t device() const noexcept { return device_; }
  void Save(const std::filesystem::path& path) const {
   std::lock_guard lock(save_mutex_);
-  engine_.Save(path);
+  engine_->Save(path);
  }
 
 private:
- TensorRtEngine engine_;
+ std::shared_ptr<const TensorRtEngine> engine_;
  RuntimeModelInfo model_info_;
  std::int32_t device_ = -1;
  mutable std::mutex save_mutex_;
@@ -149,6 +150,13 @@ private:
 };
 }  // namespace
 [[nodiscard]] std::shared_ptr<RuntimeBackend> make_runtime_backend(const RuntimeBackendOptions& options) {
+ if (options.serialized_engine_file && (options.kind!=RuntimeBackendKind::TensorRt || options.prepared_engine))
+  throw std::invalid_argument("serialized engine evidence requires a TensorRT file load");
+ if (options.onnx_bytes && (options.kind!=RuntimeBackendKind::Onnx || options.onnx_bytes->empty()))
+  throw std::invalid_argument("admitted ONNX bytes require an ONNX runtime lane");
+ if (options.prepared_engine && (options.kind != RuntimeBackendKind::TensorRt || options.prepared_engine->cancelled() ||
+     options.prepared_engine->device() != options.device || options.prepared_engine->model_path() != options.model_path))
+  throw std::invalid_argument("prepared TensorRT engine differs from the requested runtime lane");
  switch (options.kind) {
   case RuntimeBackendKind::Onnx: return make_onnx_runtime_backend(options);
   case RuntimeBackendKind::TensorRt: return RuntimeBackend::Own(std::make_unique<TensorRtRuntimeBackend>(std::make_shared<const TensorRtSharedState>(options), options.command_stream));

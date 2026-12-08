@@ -242,6 +242,7 @@ void LiveAnalyzerWorker::replace(LiveAnalysisProviderFactory factory, std::share
   if (performance_) performance_->reset_model();
   completed_ = {};
   paired_ = false;
+  revalidate_=false;
   factory_ = std::move(factory);
   pending_ = factory_ && enabled_ ? latest_ : nullptr;
   state_ = {factory_ ? LiveModelPhase::Preparing : LiveModelPhase::Disabled, {}};
@@ -334,6 +335,7 @@ void LiveAnalyzerWorker::configure(bool enabled, LiveDisplaySettings display) {
    if (performance_) performance_->reset_model();
    paired_ = false;
    completed_ = {};
+   revalidate_=enabled && state_.phase==LiveModelPhase::Ready;
    pending_ = enabled && state_.phase != LiveModelPhase::Failed ? latest_ : nullptr;
   }
   if (display.confidence != display_.confidence && display.confidence != policy_->inherited_confidence) {
@@ -665,13 +667,13 @@ void LiveAnalyzerWorker::run(std::stop_token stop, const std::shared_ptr<LiveCud
    LiveSampleCollector::Credit credit;
    std::stop_token cancelled;
    std::uint64_t generation;
-   bool replace;
+   bool replace, revalidate;
    {
     std::unique_lock lock(mutex_);
-    work_.wait(lock, stop, [&] { return decisions.failure || replace_ || (decisions.ready && lane->provider && pending_) || release->status() != cudaSuccess; });
+    work_.wait(lock, stop, [&] { return decisions.failure || replace_ || revalidate_ || (decisions.ready && lane->provider && pending_) || release->status() != cudaSuccess; });
     if (stop.stop_requested() || release->status() != cudaSuccess) break;
     if (decisions.failure) std::rethrow_exception(decisions.failure);
-    if (!replace_ && config_.samples) {
+    if (!replace_ && !revalidate_ && config_.samples) {
      const auto admission = admission_.get_token();
      lock.unlock();
      credit = config_.samples->Reserve(admission);
@@ -679,11 +681,13 @@ void LiveAnalyzerWorker::run(std::stop_token stop, const std::shared_ptr<LiveCud
      if (stop.stop_requested() || admission.stop_requested() || replace_ || !pending_ || decisions.failure || release->status() != cudaSuccess) continue;
     }
     replace = std::exchange(replace_, false);
+    revalidate=std::exchange(revalidate_,false) && !replace;
+    if (revalidate && !lane->provider) continue;
     if (replace)
      factory = std::move(factory_);
-    else
+    else if (!revalidate)
      lane->input = std::move(pending_);
-    cancelled = installation_.get_token();
+    cancelled = revalidate ? admission_.get_token() : installation_.get_token();
     generation = generation_;
    }
    try {
@@ -723,6 +727,12 @@ void LiveAnalyzerWorker::run(std::stop_token stop, const std::shared_ptr<LiveCud
       }
      }
      changed_();
+     continue;
+    }
+    if (revalidate) {
+     lane->provider->VerifyAdmission(cancelled);
+     std::lock_guard lock(mutex_);
+     if (cancelled.stop_requested() && enabled_ && !replace_ && state_.phase==LiveModelPhase::Ready) revalidate_=true;
      continue;
     }
     auto& input = *lane->input;
@@ -817,6 +827,7 @@ void LiveAnalyzerWorker::run(std::stop_token stop, const std::shared_ptr<LiveCud
     bool retire = false;
     {
      std::lock_guard lock(mutex_);
+     if (revalidate && cancelled.stop_requested() && enabled_ && !replace_ && state_.phase==LiveModelPhase::Ready) revalidate_=true;
      if (!cancelled.stop_requested() && !replace_ && (replace || generation == generation_)) {
       retire = true;
       state_ = {LiveModelPhase::Failed, std::string(common::types::exception_message(error, "Live model failed", "Live model threw a nonstandard exception"))};

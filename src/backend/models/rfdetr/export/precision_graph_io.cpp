@@ -1,11 +1,13 @@
 #define ONNX_NAMESPACE mmltk_onnx
 #include "precision_graph_io.h"
 #include "onnx_graph.h"
+#include "src/common/math/checked_arithmetic.h"
 #include "precision_graph.h"
 #include "src/backend/models/rfdetr/core/class_layout.h"
 #include "src/frameworks/reflection/reflection_metadata.h"
 #include "src/common/io/file_memory.h"
 #include <onnx/checker.h>
+#include <onnx/shape_inference/implementation.h>
 #include <cerrno>
 #include <algorithm>
 #include <charconv>
@@ -17,30 +19,17 @@
 #include <system_error>
 #include <utility>
 #include <vector>
+import mmltk.common.logging.mmltk_logging;
 namespace mmltk::backend::models::rfdetr::precision {
 namespace {
-common::io::FileHandle open_onnx_file(const std::filesystem::path& path, int flags, const char* component) {
- common::io::FileHandle file(::open(path.c_str(), O_RDONLY | O_CLOEXEC | flags));
- if (file.get() < 0) {
-  const auto error = errno;
-  throw std::system_error(error, std::generic_category(), std::string("failed to open ") + component + ": " + path.string());
- }
- return file;
-}
+constexpr auto kRoleMetadata = "mmltk.rfdetr.output_role";
+constexpr auto kClassMetadata = "mmltk.rfdetr.class_layout";
+constexpr auto kContractMetadata = "mmltk.rfdetr.output_contract";
+constexpr auto kDeploymentMetadata = "mmltk.rfdetr.deployment";
 Model parse_model(int fd, const std::filesystem::path& path) {
  Model model;
  if (!model.ParseFromFileDescriptor(fd)) throw std::runtime_error("failed to parse ONNX model: " + path.string());
  return model;
-}
-common::io::FileSnapshot regular_descriptor_snapshot(int fd, const std::filesystem::path& path) {
- try {
-  return common::io::FileSnapshot::Read(fd);
- } catch (const std::runtime_error& error) {
-  throw std::runtime_error("cannot inspect opened ONNX source as a regular file: " + path.string() + " (" + error.what() + ")");
- }
-}
-void verify_descriptor(const common::io::FileSnapshot& snapshot, int fd, const std::filesystem::path& path) {
- if (regular_descriptor_snapshot(fd, path) != snapshot) throw std::runtime_error("ONNX source changed while reading: " + path.string());
 }
 [[nodiscard]] std::string onnx_tensor_dtype_name(const int elem_type) {
  using DataType = mmltk_onnx::TensorProto_DataType;
@@ -60,15 +49,156 @@ void verify_descriptor(const common::io::FileSnapshot& snapshot, int fd, const s
  }
 }
 } // namespace
+void simplify_graph(ONNX_NAMESPACE::ModelProto& model) {
+ try {
+  mmltk::common::logging::info([](auto& logger) { logger.info("onnx: checking exported model..."); });
+  ONNX_NAMESPACE::checker::check_model(model);
+  mmltk::common::logging::info([](auto& logger) { logger.info("onnx: running shape inference..."); });
+  precision::infer_shapes(model);
+  mmltk::common::logging::info([](auto& logger) { logger.info("onnx: shape inference complete"); });
+ } catch (const ONNX_NAMESPACE::checker::ValidationError& error) {
+  throw std::runtime_error(std::string("RF-DETR ONNX simplify failed: ONNX checker "
+                                       "rejected the model: ") +
+                           error.what());
+ } catch (const ONNX_NAMESPACE::InferenceError& error) {
+  throw std::runtime_error(std::string("RF-DETR ONNX simplify failed: ONNX shape inference "
+                                       "rejected the model: ") +
+                           error.what());
+ } catch (const std::exception& error) { throw std::runtime_error(std::string("RF-DETR ONNX simplify failed: ") + error.what()); }
+}
+void set_native_metadata(Model& model,const ModelClassLayout& layout,const RfdetrOutputContract& contract) {
+ auto* metadata = model.add_metadata_props();
+ metadata->set_key(kClassMetadata);
+ metadata->set_value(encode_class_layout(layout));
+ metadata = model.add_metadata_props();
+ metadata->set_key(kContractMetadata);
+ metadata->set_value(encode_output_contract(contract));
+ ModelInfo info;
+ info.class_layout = layout;
+ info.output_contract = contract;
+ for (const auto& output : model.graph().output()) info.outputs.push_back(tensor_info(output));
+ static_cast<void>(validate_rfdetr_output_layout(info));
+ for (int index = 0; index < model.graph().output_size(); ++index) {
+  auto* role = model.mutable_graph()->mutable_output(index)->add_metadata_props();
+  role->set_key(kRoleMetadata);
+  role->set_value(std::string(mmltk::frameworks::reflection::enum_name(info.outputs[index].role)));
+ }
+}
 Model read_model(const std::filesystem::path& model_path) {
- const auto file = open_onnx_file(model_path, 0, "ONNX model");
- return parse_model(file.get(),model_path);
+ const auto file = common::io::FileHandle::open_nonblocking(model_path);
+ const auto snapshot=common::io::FileSnapshot::Read(file.get(),model_path);
+ auto model=parse_model(file.get(),model_path);
+ snapshot.RequireUnchanged(file.get(),model_path);
+ return model;
+}
+namespace {
+// Walk backwards from observable results. A dead cast, initializer or Q/DQ pair
+// cannot certify a deployment. Nested graph captures rejoin their owning scope.
+struct NumericalGraph {
+ bool half=false, quantized=false, weighted_int8=false;
+ int opset{};
+ void type(int value,const std::string& name) {
+  require_supported_floating_type(value,name);
+  if (value==Tensor::UNDEFINED) throw std::invalid_argument("unknown reachable ONNX tensor type: "+name);
+  half |= value==Tensor::FLOAT16;
+ }
+ Names inspect_scope(const Graph& graph) {
+  if (graph.sparse_initializer_size()) throw std::invalid_argument("sparse ONNX initializers cannot certify RF-DETR deployment precision");
+  Index index(graph);
+  Names visited, captures;
+  std::vector<std::string> pending;
+  for (const auto& output:graph.output()) pending.push_back(output.name());
+  while (!pending.empty()) {
+   auto name=std::move(pending.back());
+   pending.pop_back();
+   if (name.empty() || !visited.insert(name).second) continue;
+   const auto* value=index.declaration(name);
+   const auto* tensor=index.constant(name);
+   const auto* node=index.producer(name);
+   if (value) {
+    if (!value->type().has_tensor_type()) throw std::invalid_argument("unresolved reachable ONNX tensor type: "+name);
+    type(value->type().tensor_type().elem_type(),name);
+   }
+   if (tensor) type(tensor->data_type(),name);
+   if (!node) {
+    if (!tensor) captures.insert(name);
+    continue;
+   }
+   if (!value && !tensor) throw std::invalid_argument("cannot infer the precision of reachable ONNX value: "+name);
+   const auto& op=node->op_type();
+   if (!standard_domain(node->domain()) || !mmltk_onnx::OpSchemaRegistry::Instance()->GetSchema(op,opset,""))
+    throw std::invalid_argument("deployment precision of unknown operation is unverified: "+node->name());
+   if (op=="Cast") type(integer(*node,"to",0),name);
+   if (op=="Constant") {
+    for (const auto& a:node->attribute()) if (a.has_t()) type(a.t().data_type(),name);
+   }
+   if (one_of(op,{"QLinearConv","QLinearMatMul","MatMulInteger","ConvInteger","DynamicQuantizeLinear"}))
+    throw std::invalid_argument("unsupported quantized deployment operation: "+name);
+   if (one_of(op,{"QuantizeLinear","DequantizeLinear"})) {
+    quantized=true;
+    const auto* point=node->input_size()>2 ? index.constant(node->input(2)) : nullptr;
+    if (!point || point->data_type()!=Tensor::INT8 || (op=="QuantizeLinear" && integer(*node,"output_dtype",Tensor::INT8)!=Tensor::INT8))
+     throw std::invalid_argument("RF-DETR Q/DQ requires signed INT8: "+name);
+    if (op=="DequantizeLinear") {
+     if (const auto* values=index.constant(node->input(0)); values && values->data_type()!=Tensor::INT8)
+      throw std::invalid_argument("RF-DETR dequantization input disagrees with its signed zero point: "+name);
+    }
+   }
+   if (one_of(op,{"Conv","MatMul","Gemm"}) && node->input_size()>=2) {
+    const auto* activation=index.producer(node->input(0));
+    const auto* weights=index.producer(node->input(1));
+    if (activation && weights && activation->op_type()=="DequantizeLinear" && weights->op_type()=="DequantizeLinear" &&
+        activation->input_size()>=2 && weights->input_size()>=2) {
+     const auto* q=index.producer(activation->input(0));
+     const auto* values=index.constant(weights->input(0));
+     weighted_int8 |= q && q->op_type()=="QuantizeLinear" && values && values->data_type()==Tensor::INT8;
+    }
+   }
+   visit_child_graphs(node->attribute(),[&](const Graph& child){
+    for (const auto& capture:inspect_scope(child)) pending.push_back(capture);
+   });
+   for (const auto& input:node->input()) pending.push_back(input);
+  }
+  for (const auto& input:graph.input()) captures.erase(input.name());
+  return captures;
+ }
+ explicit NumericalGraph(const Model& model) {
+  if (model.functions_size()) throw std::invalid_argument("local ONNX functions cannot certify RF-DETR deployment precision");
+  // Keep declarations and graph serialization supplied by the caller intact.
+  // The registry propagates element types from operator schemas and attributes,
+  // including intermediate values that have no user-authored value_info.
+  for (const auto& domain:model.opset_import()) if (standard_domain(domain.domain()))
+   opset=common::math::checked_cast<int>(domain.version(),"invalid ONNX deployment opset");
+  Model inferred(model);
+  mmltk_onnx::shape_inference::InferShapes(inferred,mmltk_onnx::OpSchemaRegistry::Instance(),mmltk_onnx::ShapeInferenceOptions(true,1));
+  if (!inspect_scope(inferred.graph()).empty()) throw std::invalid_argument("unresolved reachable ONNX inputs cannot certify precision");
+ }
+};
+void verify_declared_precision(const Model& model,const DeploymentArtifactFact& fact) {
+ const NumericalGraph evidence(model);
+ const bool mixed=fact.precision==DeploymentPrecision::MixedInt8Float16;
+ if (mixed!=evidence.quantized || (mixed && !evidence.weighted_int8) || evidence.half!=(fact.precision!=DeploymentPrecision::Float32))
+  throw std::invalid_argument("deployment precision disagrees with reachable ONNX computation");
+}
+}
+void clear_deployment_fact(Model& model) {
+ auto* metadata=model.mutable_metadata_props();
+ for (int i=metadata->size();i-- > 0;)
+  if (metadata->Get(i).key()==kDeploymentMetadata) metadata->DeleteSubrange(i,1);
+}
+void set_deployment_fact(Model& model, const DeploymentArtifactFact& fact) {
+ for (auto& item : *model.mutable_metadata_props()) {
+  if (item.key() == kDeploymentMetadata) { item.set_value(encode_deployment_fact(fact)); return; }
+ }
+ auto* item = model.add_metadata_props();
+ item->set_key(kDeploymentMetadata);
+ item->set_value(encode_deployment_fact(fact));
 }
 TensorInfo tensor_info(const Value& value_info) {
  TensorInfo info;
  info.name = value_info.name();
  for (const auto& metadata : value_info.metadata_props()) {
-  if (metadata.key() != "mmltk.rfdetr.output_role") continue;
+  if (metadata.key() != kRoleMetadata) continue;
   if (info.role != RfdetrOutputRole::Unspecified) throw std::invalid_argument("duplicate ONNX output role metadata");
   info.role = mmltk::frameworks::reflection::enum_from_name<RfdetrOutputRole>(metadata.value());
   if (info.role == RfdetrOutputRole::Unspecified) throw std::invalid_argument("unresolved ONNX output role metadata");
@@ -85,7 +215,7 @@ TensorInfo tensor_info(const Value& value_info) {
  return info;
 }
 namespace {
-ModelInfo persisted_info(const Model& model,const std::filesystem::path& model_path) {
+ModelInfo persisted_info(const Model& model,const std::filesystem::path& model_path,bool verify_precision=true) {
  const auto& graph = model.graph();
  if (graph.input_size() == 0) { throw std::runtime_error("ONNX model has no graph inputs: " + model_path.string()); }
  ModelInfo info;
@@ -95,12 +225,18 @@ ModelInfo persisted_info(const Model& model,const std::filesystem::path& model_p
  info.outputs.reserve(static_cast<std::size_t>(graph.output_size()));
  for (const auto& output : graph.output()) { info.outputs.push_back(tensor_info(output)); }
  for (const auto& metadata : model.metadata_props()) {
-  if (metadata.key() == "mmltk.rfdetr.output_contract") {
+  if (metadata.key() == kDeploymentMetadata) {
+   if (info.deployment) throw std::invalid_argument("duplicate ONNX deployment provenance");
+   info.deployment = decode_deployment_fact(metadata.value());
+   if (verify_precision) verify_declared_precision(model,*info.deployment);
+   continue;
+  }
+  if (metadata.key() == kContractMetadata) {
    if (info.output_contract) throw std::invalid_argument("duplicate ONNX output contract metadata");
    info.output_contract = decode_output_contract(metadata.value());
    continue;
   }
-  if (metadata.key() != "mmltk.rfdetr.class_layout") continue;
+  if (metadata.key() != kClassMetadata) continue;
   if (info.class_layout) throw std::invalid_argument("duplicate ONNX class layout metadata");
   info.class_layout = decode_class_layout(metadata.value());
  }
@@ -116,9 +252,17 @@ ModelInfo resolve_info(ModelInfo info,std::span<const RfdetrNamedOutputRole> rol
  if (info.class_layout && info.class_layout->slots.size() != static_cast<std::size_t>(info.num_classes)) throw std::invalid_argument("ONNX class layout disagrees with logits width");
  return info;
 }
+ModelInfo effective_info(const Model& model,const std::filesystem::path& model_path,std::span<const RfdetrNamedOutputRole> roles,std::optional<RfdetrOutputContract> contract,std::optional<DeploymentArtifactFact> external) {
+ auto info=persisted_info(model,model_path,false);
+ if (external && info.deployment && external!=info.deployment) throw std::invalid_argument("authoritative deployment facts disagree");
+ if (external) info.deployment=std::move(external);
+ return resolve_info(std::move(info),roles,std::move(contract));
+}
 } // namespace
-ModelInfo inspect(const Model& model, const std::filesystem::path& model_path, std::span<const RfdetrNamedOutputRole> roles, std::optional<RfdetrOutputContract> contract) {
- return resolve_info(persisted_info(model,model_path),roles,std::move(contract));
+ModelInfo inspect(const Model& model, const std::filesystem::path& model_path, std::span<const RfdetrNamedOutputRole> roles, std::optional<RfdetrOutputContract> contract,std::optional<DeploymentArtifactFact> external) {
+ auto info=effective_info(model,model_path,roles,std::move(contract),std::move(external));
+ if (info.deployment) verify_declared_precision(model,*info.deployment);
+ return info;
 }
 namespace {
 std::size_t raw_tensor_size(const Tensor& tensor) {
@@ -182,7 +326,7 @@ struct ExternalSpan {
  Tensor* tensor;
  std::size_t offset, bytes;
 };
-void materialize_sidecars(Model& model, const std::filesystem::path& directory, AdmittedGraph::SourceFiles& files) {
+void materialize_sidecars(Model& model, const std::filesystem::path& directory, AdmittedGraph::SourceFiles& files,bool payload) {
  // Protobuf containers retain their structure while groups borrow the individual tensors.
  std::map<std::filesystem::path, std::vector<ExternalSpan>> groups;
  const auto base = directory.string();
@@ -203,6 +347,14 @@ void materialize_sidecars(Model& model, const std::filesystem::path& directory, 
    if (!snapshot) throw std::runtime_error("external ONNX tensor file disappeared or changed type: " + path);
    it->second = *snapshot;
   }
+  // The checker can return a resolved path. Retain the model-relative selection
+  // too so a later alias change cannot reuse the previous tensor admission.
+  const auto named=directory/location;
+  if (named!=std::filesystem::path(path)) {
+   auto [selected,fresh]=files.try_emplace(named,it->second);
+   if (selected->second!=it->second) throw std::runtime_error("external ONNX tensor selection changed: "+named.string());
+   if (fresh) selected->second.RequireUnchanged(named);
+  }
   const auto bytes = raw_tensor_size(tensor);
   const auto size = it->second.bytes;
   if (offset > size || (length ? length : size - offset) != bytes || bytes > size - offset)
@@ -210,9 +362,10 @@ void materialize_sidecars(Model& model, const std::filesystem::path& directory, 
   groups[path].push_back({&tensor, offset, bytes});
  });
  for (const auto& [path, spans] : groups) {
-  const auto file = open_onnx_file(path, O_NONBLOCK, "external ONNX tensor file");
+  const auto file = common::io::FileHandle::open_nonblocking(path);
   const auto& snapshot = files.at(path);
-  verify_descriptor(snapshot, file.get(), path);
+  snapshot.RequireUnchanged(file.get(), path);
+  if (!payload) continue;
   for (const auto& [tensor, offset, bytes] : spans) {
    auto* raw = tensor->mutable_raw_data();
    raw->resize(bytes);
@@ -224,7 +377,7 @@ void materialize_sidecars(Model& model, const std::filesystem::path& directory, 
    tensor->set_data_location(Tensor::DEFAULT);
    tensor->clear_external_data();
   }
-  verify_descriptor(snapshot, file.get(), path);
+  snapshot.RequireUnchanged(file.get(), path);
  }
 }
 } // namespace
@@ -235,8 +388,8 @@ void AdmittedGraph::require_sources_unchanged() const {
 }
 void verify_prepared_graph(const AdmittedGraph& source,const Model& model) {
  const auto& expected=source.model_info();
- const auto embedded=persisted_info(source.source(),expected.model_path);
- auto reopened=persisted_info(model,expected.model_path);
+ const auto embedded=persisted_info(source.source(),expected.model_path,false);
+ auto reopened=persisted_info(model,expected.model_path,false);
  if(reopened.output_contract!=embedded.output_contract || reopened.class_layout!=embedded.class_layout ||
     !std::ranges::equal(reopened.outputs,embedded.outputs,std::ranges::equal_to{},&TensorInfo::role,&TensorInfo::role))
   throw std::runtime_error("prepared graph changed embedded RF-DETR roles or schema");
@@ -261,25 +414,44 @@ void stage_prepared_graph(const AdmittedGraph& source,const Model& model,const s
  }
  auto reopened=read_model(fresh_path);
  mmltk_onnx::checker::check_model(reopened);
+ if (persisted_info(reopened,fresh_path).deployment != persisted_info(model,fresh_path,false).deployment) throw std::runtime_error("staged deployment provenance disagrees with prepared graph");
  verify_prepared_graph(source,reopened);
  source.require_sources_unchanged();
 }
-AdmittedGraph open_graph(const std::filesystem::path& path, const DeploymentBuild& request, std::span<const RfdetrNamedOutputRole> roles,
-                         std::optional<RfdetrOutputContract> contract, const std::filesystem::path& selected_training_split) {
+AdmittedGraph open_source_graph(const std::filesystem::path& path,std::span<const RfdetrNamedOutputRole> roles,
+                                std::optional<RfdetrOutputContract> contract,std::optional<DeploymentArtifactFact> external,
+                                const DeploymentBuild* build,bool as_supplied,const std::filesystem::path& selected_training_split,bool materialize) {
  const auto source = std::filesystem::absolute(path);
- const auto file = open_onnx_file(source, O_NONBLOCK, "ONNX model");
- const auto snapshot = regular_descriptor_snapshot(file.get(), source);
+ const auto file = common::io::FileHandle::open_nonblocking(source);
+ const auto snapshot = common::io::FileSnapshot::Read(file.get(), source);
  AdmittedGraph admitted;
  admitted.source_ = parse_model(file.get(), source);
  admitted.source_files_.emplace(source, snapshot);
  admitted.descriptor_roles_.assign(roles.begin(),roles.end());
  admitted.descriptor_contract_=std::move(contract);
- admitted.model_info_ = inspect(admitted.source(), path, admitted.descriptor_roles_, admitted.descriptor_contract_);
- admitted.input_ = admit_deployment_input(admitted.model_info_, request, selected_training_split);
- if (request.precision != DeploymentPrecision::Float32) check_graph_input(admitted.source(), admitted.input(), request.precision == DeploymentPrecision::MixedInt8Float16);
- materialize_sidecars(admitted.source_, source.parent_path(), admitted.source_files_);
- verify_descriptor(snapshot, file.get(), source);
+ admitted.model_info_=effective_info(admitted.source(),path,admitted.descriptor_roles_,admitted.descriptor_contract_,std::move(external));
+ if (build) {
+  auto effective = *build;
+  if (as_supplied && !admitted.model_info_.input.shape.empty() && admitted.model_info_.input.shape.front() > 0)
+   effective.batch_size = common::math::checked_cast<int>(admitted.model_info_.input.shape.front(),"ONNX batch exceeds deployment capacity");
+  admitted.input_ = admit_deployment_input(admitted.model_info_, effective, selected_training_split);
+  if (build->precision != DeploymentPrecision::Float32) check_graph_input(admitted.source(), admitted.input(), build->precision == DeploymentPrecision::MixedInt8Float16);
+ }
+ const auto& info=admitted.model_info_;
+ const bool dynamic=build && admitted.input_.graph_batch<0;
+ materialize_sidecars(admitted.source_, source.parent_path(), admitted.source_files_,materialize || info.deployment || dynamic);
+ if (info.deployment) verify_declared_precision(admitted.source(),*info.deployment);
+ if (dynamic) {
+  const bool quantized=info.deployment ? info.deployment->precision==DeploymentPrecision::MixedInt8Float16 : NumericalGraph(admitted.source()).quantized;
+  if ((info.input.dtype!="float32" && info.input.dtype!="float16") || quantized)
+   throw std::invalid_argument("dynamic RF-DETR profiles require floating ONNX");
+ }
+ snapshot.RequireUnchanged(file.get(), source);
  admitted.require_sources_unchanged();
  return admitted;
+}
+AdmittedGraph open_graph(const std::filesystem::path& path, const DeploymentBuild& request, std::span<const RfdetrNamedOutputRole> roles,
+                         std::optional<RfdetrOutputContract> contract, const std::filesystem::path& selected_training_split, bool as_supplied,std::optional<DeploymentArtifactFact> external) {
+ return open_source_graph(path,roles,std::move(contract),std::move(external),&request,as_supplied,selected_training_split);
 }
 } // namespace mmltk::backend::models::rfdetr::precision

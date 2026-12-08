@@ -767,6 +767,7 @@ TEST_CASE("Every official model and trained task artifact round trips through ON
    }
    const auto reference = oracle.archive(entry, 0, export_tensors);
    rf::ExportOnnxRequest request;
+   request.deployment.precision = rf::DeploymentPrecision::Float32;
    request.preset_name = entry.preset;
    request.resolution = entry.resolution;
    request.output_path = root.path() / "model.onnx";
@@ -1000,6 +1001,7 @@ TEST_CASE("scratch task outputs export to executable ONNX and TensorRT without b
    std::filesystem::remove(training.encoder_weights_path);
    REQUIRE_FALSE(std::filesystem::exists(training.encoder_weights_path));
    rf::ExportOnnxRequest request;
+   request.deployment.precision = rf::DeploymentPrecision::Float32;
    request.weights_path = trained.selected->artifact.path;
    request.preset_name = preset;
    request.resolution = trained.artifacts.config.resolution;

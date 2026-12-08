@@ -8,6 +8,7 @@
 #include <vector>
 #include "src/backend/models/rfdetr/core/class_layout.h"
 #include "src/common/io/file_digest.h"
+#include "src/common/io/file_memory.h"
 namespace mmltk::backend::models::rfdetr {
 // Named identities, including absent descriptors, captured under the bundle read lock.
 struct ClassArtifactSnapshot final {
@@ -33,13 +34,17 @@ public:
  [[nodiscard]] const std::shared_ptr<const mmltk::common::io::FileDigests>& file() const noexcept { return file_; }
  [[nodiscard]] std::vector<RfdetrNamedOutputRole> output_roles() const;
  [[nodiscard]] std::optional<RfdetrOutputContract> output_contract() const;
+ [[nodiscard]] std::optional<DeploymentArtifactFact> deployment(std::optional<DeploymentArtifactFact> embedded = {}) const;
  [[nodiscard]] ModelClassLayout Resolve(std::size_t output_width, const std::optional<ModelClassLayout>& embedded, std::stop_token stop = {}) const;
+ // Publication holds a different output lock. Compare named snapshots without nesting bundle locks.
+ void RequireNamedSourcesUnchanged(std::stop_token stop = {}) const;
  void RequireUnchanged(std::stop_token stop = {}) const;
  [[nodiscard]] bool Matches(const std::filesystem::path& artifact, const std::filesystem::path& descriptor = {}) const;
 
 private:
  void AdmitDescriptors(
   const std::filesystem::path& artifact, const std::filesystem::path& descriptor, const std::optional<mmltk::common::io::DigestedFileContents>* verified_companion, std::stop_token);
+ std::optional<mmltk::common::io::FilePublicationLock> lock_;
  ClassArtifactSnapshot snapshot_;
  std::optional<mmltk::common::io::Sha256Digest> companion_digest_, descriptor_digest_;
  std::shared_ptr<const mmltk::common::io::FileDigests> file_;

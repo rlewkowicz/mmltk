@@ -362,3 +362,26 @@ TEST_CASE("scratch CLI exposes the choice and keeps encoder launch paths interna
  CHECK(exclusive.exit_code == 1);
  CHECK(exclusive.output_text.find("mutually exclusive") != std::string::npos);
 }
+
+TEST_CASE("RF-DETR artifact command descriptors materialize explicit precision and optional calibration", "[rfdetr][cli][deployment]") {
+ namespace cli=mmltk::entrypoints::cli::rfdetr_options;
+ namespace reflection=mmltk::frameworks::reflection;
+ namespace rf=mmltk::backend::models::rfdetr;
+ const auto floating=reflection::parse<cli::BuildEngineRequest>(std::array<std::string_view,4>{"--onnx","input.onnx","--output","model.engine"},cli::kBuildEngineOptions);
+ REQUIRE(floating);
+ CHECK(floating->request.deployment.precision==rf::DeploymentPrecision::Float16);
+ CHECK_FALSE(floating->request.deployment.calibration);
+ const auto supplied=reflection::parse<cli::BuildEngineRequest>(std::array<std::string_view,5>{"--as-supplied","--batch-size","2","--maximum-batch-size","4"},cli::kBuildEngineOptions);
+ REQUIRE(supplied);
+ CHECK(supplied->request.as_supplied);
+ CHECK(supplied->request.deployment.batch_size==2);
+ CHECK(supplied->request.deployment.maximum_batch_size==4);
+ const auto mixed=reflection::parse<cli::ExportOnnxRequest>(std::array<std::string_view,8>{"--calibration-path","data.npy","--precision","MixedInt8Float16",
+     "--calibration-source","NormalizedArray","--calibration-limit","6"},cli::kExportOnnxOptions);
+ REQUIRE(mixed);
+ REQUIRE(mixed->request.deployment.calibration);
+ CHECK(mixed->request.deployment.precision==rf::DeploymentPrecision::MixedInt8Float16);
+ CHECK(mixed->request.deployment.calibration->source==rf::CalibrationSource::NormalizedArray);
+ CHECK(mixed->request.deployment.calibration->path=="data.npy");
+ CHECK(mixed->request.deployment.calibration->image_limit==6);
+}

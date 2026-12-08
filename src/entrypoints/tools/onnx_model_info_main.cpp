@@ -1,5 +1,6 @@
 #include <filesystem>
 #include <string>
+#include "src/backend/models/rfdetr/core/class_artifact.h"
 #include "detail/onnx_tool_main.h"
 #include "src/backend/models/rfdetr/core/model_info.h"
 import mmltk.backend.models.rfdetr.model_export;
@@ -7,12 +8,12 @@ import mmltk.common.logging.mmltk_logging;
 namespace rfdetr = mmltk::backend::models::rfdetr;
 namespace {
 void log_model_info(const std::filesystem::path& model_path) {
- const auto info = rfdetr::load_onnx_model_info(model_path);
+ const auto info=rfdetr::inspect_onnx_artifact(std::make_shared<const rfdetr::ClassArtifactAdmission>(model_path)).model;
  mmltk::common::logging::info("rfdetr.onnx_info", [&info](auto& logger) {
   logger.info(
    "model[{}]: path={} input={} {} {} outputs={} queries={} "
-   "classes={} dataset_images=0 dataset_classes=0",
-   info.backend, info.model_path, info.input.name, rfdetr::format_shape(info.input.shape), info.input.dtype, info.outputs.size(), info.num_queries, info.num_classes);
+   "classes={} deployment={} dataset_images=0 dataset_classes=0",
+   info.backend, info.model_path, info.input.name, rfdetr::format_shape(info.input.shape), info.input.dtype, info.outputs.size(), info.num_queries, info.num_classes, info.deployment ? rfdetr::encode_deployment_fact(*info.deployment) : "unknown");
   for (const auto& output : info.outputs) { logger.info("  output: {} {} {}", output.name, rfdetr::format_shape(output.shape), output.dtype); }
  });
 }

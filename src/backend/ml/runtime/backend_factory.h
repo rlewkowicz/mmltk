@@ -1,4 +1,5 @@
 #pragma once
+#include "src/common/io/file_digest.h"
 #include <algorithm>
 #include <array>
 #include <atomic>
@@ -137,6 +138,7 @@ private:
  }
  friend class RuntimeBackend;
 };
+class TensorRtEngine;
 struct RuntimeBackendOptions final {
  RuntimeBackendKind kind = RuntimeBackendKind::Onnx;
  std::filesystem::path model_path;
@@ -145,6 +147,10 @@ struct RuntimeBackendOptions final {
  BorrowedCommandStream command_stream{};
  bool allow_fp16 = true;
  bool allow_tf32 = true;
+ std::shared_ptr<const TensorRtEngine> prepared_engine;
+ // A self-contained admitted ONNX payload shared by independently constructed sessions.
+ std::shared_ptr<const std::string> onnx_bytes;
+ std::shared_ptr<const common::io::FileDigests> serialized_engine_file;
 };
 class RuntimeBackend : public std::enable_shared_from_this<RuntimeBackend> {
 public:

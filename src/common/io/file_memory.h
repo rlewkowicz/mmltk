@@ -6,6 +6,7 @@
 #include <expected>
 #include <filesystem>
 #include <limits>
+#include <memory>
 #include <span>
 #include <stdexcept>
 #include <string>
@@ -18,6 +19,22 @@ void remove_path_recursively_best_effort(const std::filesystem::path& path) noex
 [[nodiscard]] std::filesystem::path ensure_parent_directory(const std::filesystem::path& path);
 void sync_parent_directory(const std::filesystem::path& path);
 [[nodiscard]] bool remove_tree_no_follow(const std::filesystem::path& path, std::error_code& error) noexcept;
+// Resolve the directory with filesystem semantics. The leaf remains the entry
+// a rename replaces, including when that entry is itself a symbolic link.
+[[nodiscard]] std::filesystem::path resolved_file_entry(const std::filesystem::path& path);
+class FilePublicationLock final {
+public:
+ enum class Links { ExistingRegularTarget, SingleEntry };
+ FilePublicationLock(const std::filesystem::path& path,Links links);
+ [[nodiscard]] const std::filesystem::path& path() const noexcept;
+ [[nodiscard]] std::filesystem::path anchored_directory() const;
+ // Each open has its own lock description. A read of an absent lock creates nothing.
+ [[nodiscard]] ScopedFd Open(bool create) const;
+ void RequireUnchanged() const;
+private:
+ struct State;
+ std::shared_ptr<State> state_;
+};
 class FileHandle {
 public:
  FileHandle() = default;
@@ -26,6 +43,7 @@ public:
  FileHandle& operator=(const FileHandle&) = delete;
  FileHandle(FileHandle&&) noexcept = default;
  FileHandle& operator=(FileHandle&&) noexcept = default;
+ [[nodiscard]] static FileHandle open_nonblocking(const std::filesystem::path& path);
  [[nodiscard]] static FileHandle open_readonly(const std::string& path);
  [[nodiscard]] static FileHandle create_output(const std::string& path, std::size_t bytes);
  // Private mode retains mkostemp's native umask behavior; other modes are explicit.

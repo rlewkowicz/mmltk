@@ -1,3 +1,4 @@
+#include "src/backend/models/rfdetr/core/artifact_publication.h"
 #include "src/backend/models/rfdetr/core/evaluator.h"
 #include "src/common/concurrency/worker_pool.h"
 #include "src/backend/models/rfdetr/contract/preset_catalog.h"
@@ -27,6 +28,7 @@
 #include <limits>
 #include <memory>
 #include <meta>
+#include "src/frameworks/reflection/reflection_metadata.h"
 #include <type_traits>
 #include <nlohmann/json.hpp>
 #include <optional>
@@ -44,6 +46,7 @@ import mmltk.backend.models.rfdetr.core.dataset_limit_resolution;
 import mmltk.backend.models.rfdetr.inference.prediction;
 import mmltk.backend.models.rfdetr.inference.loader;
 import mmltk.backend.models.rfdetr.inference.runtime_backend;
+import mmltk.backend.models.rfdetr.model_export;
 namespace mmltk::backend::models::rfdetr {
 namespace runtime = mmltk::backend::ml::runtime;
 namespace torch_cuda = mmltk::backend::ml::cuda;
@@ -242,6 +245,8 @@ struct SemanticPredictions final {
  result.model_info.num_queries = predictions.artifacts.config.num_queries;
  result.model_info.num_classes = predictions.artifacts.config.num_classes;
  result.model_info.class_layout = predictions.artifacts.class_layout;
+ result.model_info.deployment = predictions.artifacts.deployment;
+ result.model_info.requested_deployment = delivery.requested_deployment;
  if (matches) {
   if (predictions.cancelled) dataset->limit_images(predictions.processed_images);
   result.summary = dataset->evaluate(evaluation_cap, workers, EvaluationDetailRetention::Detailed);
@@ -374,6 +379,8 @@ ValidationRunResult ValidationSession::State::Run(ValidateRequest& options, cons
  std::vector<PreparedArtifact> artifacts;
  for (const auto& requested : evaluation_order(options.eval_order)) artifacts.push_back({resolve_inference_artifact(options, requested)});
  const bool materialize = options.tensorrt_path.empty() && !options.save_engine_path.empty();
+ std::optional<ArtifactDestination> observation;
+ if (materialize) observation=ArtifactDestination::Observe(options.save_engine_path);
  std::optional<PreparedArtifact> consumed_source;
  if (materialize) consumed_source = PreparedArtifact{resolve_inference_artifact(options, "onnx")};
  std::optional<ModelClassDescriptor> selected_descriptor;
@@ -388,12 +395,12 @@ ValidationRunResult ValidationSession::State::Run(ValidateRequest& options, cons
  // each backend's existing execution boundary, preserving partial progress.
  const auto file_for = [&](PreparedArtifact& prepared) {
   if (prepared.file) return prepared.file;
-  const auto path = std::filesystem::absolute(prepared.artifact.path).lexically_normal();
+  const auto path = mmltk::common::io::resolved_file_entry(prepared.artifact.path);
   for (const auto& other : artifacts)
-   if (other.file && std::filesystem::absolute(other.artifact.path).lexically_normal() == path) return prepared.file = other.file;
-  if (consumed_source && consumed_source->file && std::filesystem::absolute(consumed_source->artifact.path).lexically_normal() == path) return prepared.file = consumed_source->file;
+   if (other.file && mmltk::common::io::resolved_file_entry(other.artifact.path) == path) return prepared.file = other.file;
+  if (consumed_source && consumed_source->file && mmltk::common::io::resolved_file_entry(consumed_source->artifact.path) == path) return prepared.file = consumed_source->file;
   const auto snapshot = mmltk::common::io::FileSnapshot::Read(path);
-  const auto retained = std::ranges::find_if(previous_admissions, [&](const auto& item) { return item && item->artifact_path() == path && item->file()->snapshot == snapshot; });
+  const auto retained = std::ranges::find_if(previous_admissions, [&](const auto& item) { return item && mmltk::common::io::resolved_file_entry(item->artifact_path()) == path && item->file()->snapshot == snapshot; });
   if (retained != previous_admissions.end()) return prepared.file = (*retained)->file();
   auto digest = mmltk::common::io::try_file_digests(path, true, [&] { return delivery.stop.stop_requested(); });
   if (!digest) throw ArtifactPublicationCancelled{};
@@ -406,7 +413,7 @@ ValidationRunResult ValidationSession::State::Run(ValidateRequest& options, cons
   auto& artifact = prepared.artifact;
   for (const auto* candidates : {&admissions, &previous_admissions}) {
    const auto found = std::ranges::find_if(*candidates, [&](const auto& item) {
-    return item && item->artifact_path() == std::filesystem::absolute(artifact.path).lexically_normal() && item->file() == proof && item->Matches(artifact.path, descriptor_path);
+    return item && item->file() == proof && item->Matches(artifact.path, descriptor_path);
    });
    if (found != candidates->end()) {
     artifact.admission = *found;
@@ -438,13 +445,28 @@ ValidationRunResult ValidationSession::State::Run(ValidateRequest& options, cons
   build.output_path = options.save_engine_path;
   build.device_id = options.device_id;
   if (options.precision == ComputePrecision::BFloat16) throw std::invalid_argument("BF16 validation requires native weights; TensorRT engine preparation supports FP32 or FP16");
-  build.allow_fp16 = options.precision == ComputePrecision::Float16;
   if (selected_descriptor && !source_descriptor_matches) build.class_layout_path.clear();
   admit(*consumed_source);
   if (build.preset_name.empty()) {
    if (const auto* preset = infer_model_preset_from_path(consumed_source->artifact.path)) build.preset_name = preset->preset_name;
   }
-  build_tensorrt_engine(build, command_stream, consumed_source->artifact.admission, delivery.stop);
+  build.as_supplied=true;
+  validate_build_engine_request(build);
+  DeploymentGraph source(build.onnx_path,consumed_source->artifact.admission,std::nullopt,delivery.stop);
+  std::vector<std::filesystem::path> inputs{options.class_layout_path};
+  for (const auto& artifact:artifacts) {
+   inputs.push_back(artifact.artifact.path);
+   inputs.push_back(class_companion_path(artifact.artifact.path));
+   inputs.emplace_back(artifact.artifact.path.string()+".classes.lock");
+  }
+  source.RequireDestinations(std::array{build.output_path},{},inputs);
+  try {
+   auto compiled=source.Compile(build.output_path,build.device_id,command_stream,build.resolution,{},delivery.stop,{},{},[&]{
+    if (selected_snapshot) selected_snapshot->RequireUnchanged(options.class_layout_path);
+   },std::move(observation));
+   const auto status=compiled->Close();
+   if (status != runtime::kRuntimeSuccess) throw runtime::CudaOperationError(status,"RF-DETR validation engine close");
+  } catch (const ArtifactPublicationCancelled&) { if (!delivery.stop.stop_requested()) throw; }
   if (delivery.stop.stop_requested()) return {.cancelled = true};
   options.tensorrt_path = std::filesystem::absolute(options.save_engine_path);
   for (auto& prepared : artifacts)
@@ -604,6 +626,9 @@ void write_validation_report(const ValidateRequest& request, const ValidationRun
  nlohmann::json backends = nlohmann::json::object();
  for (const auto& [name, value] : result.backends) {
   backends[name] = metric_json(value.summary);
+  backends[name]["artifact"] = value.model_info.model_path;
+  backends[name]["requested_deployment"] = value.model_info.requested_deployment ? std::string(frameworks::reflection::enum_name(*value.model_info.requested_deployment)) : "as-supplied";
+  backends[name]["deployment"] = value.model_info.deployment ? nlohmann::json::parse(encode_deployment_fact(*value.model_info.deployment)) : nlohmann::json(nullptr);
   backends[name]["seconds"] = value.timing.seconds;
   backends[name]["images_per_second"] = value.timing.img_per_s;
  }
@@ -621,6 +646,8 @@ void write_validation_report(const ValidateRequest& request, const ValidationRun
 void print_model_metadata(const ModelInfo& info, std::size_t images, std::size_t categories, ValidationLogMode log_mode) {
  if (log_mode != ValidationLogMode::Interactive) return;
  std::cout << "model[" << info.backend << "]: path=" << info.model_path << " input=" << info.input.name << ' ' << format_shape(info.input.shape) << ' ' << info.input.dtype
+           << " requested_deployment=" << (info.requested_deployment ? frameworks::reflection::enum_name(*info.requested_deployment) : "as-supplied")
+           << " deployment=" << (info.deployment ? encode_deployment_fact(*info.deployment) : "unknown")
            << " outputs=" << info.outputs.size() << " queries=" << info.num_queries << " classes=" << info.num_classes << " dataset_images=" << images << " dataset_classes=" << categories << '\n';
  for (const TensorInfo& output : info.outputs) { std::cout << "  output: " << output.name << ' ' << format_shape(output.shape) << ' ' << output.dtype << '\n'; }
 }

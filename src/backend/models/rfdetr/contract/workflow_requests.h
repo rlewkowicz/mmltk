@@ -1,4 +1,5 @@
 #pragma once
+#include "deployment.h"
 #include "src/backend/models/rfdetr/contract/precision.h"
 #include <nlohmann/json.hpp>
 #include "src/frameworks/reflection/reflected_declarations.h"
@@ -53,9 +54,11 @@ struct InferenceExecutionConfig : DeviceExecutionConfig, mmltk::backend::data::D
 };
 struct ModelArtifactOutputRequest : ModelArtifactRequest, DeviceExecutionConfig {
  MMLTK_MAX_PATH_BYTES std::filesystem::path output_path;
+ DeploymentBuild deployment{};
 };
 struct BuildEngineRequest : ModelArtifactOutputRequest {
- bool allow_fp16 = true;
+ MMLTK_MAX_PATH_BYTES std::filesystem::path timing_cache;
+ bool as_supplied = false;
 };
 struct ExportOnnxRequest : ModelArtifactOutputRequest {
  MMLTK_MINIMUM(int, 1) int opset_version = 19;
@@ -249,6 +252,7 @@ static_assert(mmltk::frameworks::reflection::ingress_policies_are_valid<PredictR
 static_assert(mmltk::frameworks::reflection::ingress_policies_are_valid<ValidateRequest>());
 static_assert(mmltk::frameworks::reflection::ingress_policies_are_valid<TrainRequest>());
 void validate_build_engine_request(const BuildEngineRequest& request);
+void validate_export_onnx_source(const ExportOnnxRequest& request);
 void validate_export_onnx_request(const ExportOnnxRequest& request);
 void validate_predict_request(const PredictRequest& request);
 void validate_validate_request(const ValidateRequest& request);
