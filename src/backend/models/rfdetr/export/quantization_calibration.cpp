@@ -451,7 +451,7 @@ MixedGraph prepare_mixed_graph(const AdmittedGraph& source,MixedGraphPlan workin
  infer_shapes(result.model);
  verify_prepared_graph(source,result.model);
  check_calibration_stop(stop);
- reader.require_sources_unchanged();
+ reader.require_sources_unchanged(stop);
  source.require_sources_unchanged();
  return result;
 }

@@ -411,14 +411,17 @@ struct TensorRtEngine::Impl {
  explicit Impl(std::filesystem::path path, TensorRtEngineOptions engine_options)
      : model_path(std::move(path)), options(std::move(engine_options)), logger(options.context, options.log), errors(logger) {
   if (!admitted()) return;
+  const bool parse_onnx=!options.parser_input.empty();
+  if (parse_onnx && options.serialized_engine_file)
+   throw std::invalid_argument("ONNX parser input conflicts with serialized engine evidence");
   const cudaError_t set_device = cudaSetDevice(options.device);
   mmltk::frameworks::gpu::ensure_cuda_ok(set_device, (options.context + " cudaSetDevice").c_str());
   if (!admitted()) return;
   std::string extension = model_path.extension().string();
   std::transform(extension.begin(), extension.end(), extension.begin(), [](const unsigned char character) { return static_cast<char>(std::tolower(character)); });
-  if (extension == ".engine") {
+  if (!parse_onnx && extension == ".engine") {
    load_engine();
-  } else if (extension == ".onnx") {
+  } else if (parse_onnx || extension == ".onnx") {
    if (options.serialized_engine_file) throw std::invalid_argument("serialized engine evidence requires a TensorRT file load");
    built_from_onnx = true;
    try { build_engine(); }

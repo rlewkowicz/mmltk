@@ -1,8 +1,9 @@
 #pragma once
 #include "deployment_input.h"
+#include "src/backend/models/rfdetr/contract/deployment.h"
+#include "src/backend/models/rfdetr/contract/model_topology.h"
 #include <optional>
 #include <string_view>
-#include <string>
 
 namespace mmltk_onnx {
 class GraphProto;
@@ -20,7 +21,10 @@ std::optional<Origin> native_origin(const mmltk_onnx::NodeProto& node);
 inline constexpr auto native_format_key = "mmltk.rfdetr.trace";
 bool native_trace(const mmltk_onnx::ModelProto& model);
 void mark_native_trace(mmltk_onnx::ModelProto& model, ModelTask task);
-void require_supported_floating_type(int type, const std::string& name);
+std::optional<DeploymentArtifactFact> deployment_fact(const mmltk_onnx::ModelProto&);
+void clear_deployment_fact(mmltk_onnx::ModelProto&);
+void set_deployment_fact(mmltk_onnx::ModelProto&, const DeploymentArtifactFact&);
+void verify_graph_precision(const mmltk_onnx::ModelProto&, const std::optional<DeploymentArtifactFact>&, bool dynamic = false);
 void check_graph_input(const mmltk_onnx::ModelProto& source, const AdmittedDeploymentInput& admitted, bool mixed);
 void lift_qdq_opset(mmltk_onnx::ModelProto& model);
 std::string_view weight_module(const mmltk_onnx::NodeProto& node);

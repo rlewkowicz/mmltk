@@ -544,8 +544,15 @@ std::shared_ptr<RfdetrRuntimeBackend> make_rfdetr_runtime_backend(const RfdetrRu
  };
  if (artifact.compile_onnx_to_tensorrt) {
   DeploymentGraph source(artifact.path,admission,options.deployment,options.stop);
-  static_cast<void>(source.Compile(options.save_compiled_model_path,options.device,options.command_stream,options.static_resolution,{},options.stop,options.artifact_published,install,{},std::move(observation)));
-  result->verify_sources_=source.SourceVerifier();
+  auto verify=source.SourceVerifier();
+  try {
+   static_cast<void>(source.Compile(options.save_compiled_model_path,options.device,options.command_stream,options.static_resolution,{},options.stop,options.artifact_published,install,{},std::move(observation)));
+   result->verify_sources_=std::move(verify);
+  } catch (...) {
+   retire_failed_artifact(std::current_exception(),[&] {
+    if (result) close_runtime_backend(*result,"retire refused compiled RF-DETR model");
+   });
+  }
  } else {
   if (options.deployment) throw std::invalid_argument("deployment preparation requires an ONNX build");
   if (!options.save_compiled_model_path.empty()) throw std::invalid_argument("saving an engine requires an ONNX build");

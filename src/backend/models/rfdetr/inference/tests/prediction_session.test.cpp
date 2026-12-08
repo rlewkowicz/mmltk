@@ -533,8 +533,18 @@ TEST_CASE("A retained ONNX prediction session rebinds replaced external logits",
  mmltk::testsupport::ScopedTestStream stream,second_stream;
  const auto command=mmltk::backend::ml::runtime::BorrowedCommandStream{reinterpret_cast<std::uintptr_t>(stream.get()),true};
  const auto second=mmltk::backend::ml::runtime::BorrowedCommandStream{reinterpret_cast<std::uintptr_t>(second_stream.get()),true};
- auto admitted=rfdetr::make_rfdetr_runtime_backend({.artifacts=request,.backend="onnx",.device=0,.command_stream=command,.static_resolution=8,.maximum_detections=2});
+ const bool compile=GENERATE(false,true);
+ rfdetr::RfdetrRuntimeBackendOptions options{.artifacts=request,.backend=compile ? "tensorrt" : "onnx",.device=0,.command_stream=command,.static_resolution=8,.maximum_detections=2};
+ if (compile) options.deployment=rfdetr::DeploymentBuild{.precision=rfdetr::DeploymentPrecision::Float32};
+ auto admitted=rfdetr::make_rfdetr_runtime_backend(options);
  auto healthy=admitted->MakeLane(second);
+ CHECK(admitted->model_info().model_path==request.onnx_path);
+ CHECK(healthy->model_info().model_path==request.onnx_path);
+ CHECK(healthy->deployment()==admitted->deployment());
+ if (compile) {
+  REQUIRE(healthy->deployment());
+  CHECK(healthy->deployment()->precision==rfdetr::DeploymentPrecision::Float32);
+ }
  REQUIRE(healthy->Close()==mmltk::backend::ml::runtime::kRuntimeSuccess);
  rfdetr::PredictionSession session;
  float previous=0;

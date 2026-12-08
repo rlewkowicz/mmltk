@@ -1,4 +1,5 @@
 #pragma once
+#include <exception>
 #include <filesystem>
 #include <functional>
 #include <optional>
@@ -15,6 +16,16 @@ class ArtifactPublicationCancelled : public std::runtime_error {
 public:
  ArtifactPublicationCancelled() : std::runtime_error("RF-DETR artifact publication cancelled") {}
 };
+// Complete retirement after a failed operation. Physical cleanup takes precedence over cancellation.
+[[noreturn]] inline void retire_failed_artifact(std::exception_ptr operation, std::function_ref<void()> retire) {
+ try { retire(); }
+ catch (...) {
+  const auto retirement = std::current_exception();
+  try { std::rethrow_exception(operation); }
+  catch (const ArtifactPublicationCancelled&) { std::rethrow_exception(retirement); }
+ }
+ std::rethrow_exception(operation);
+}
 // Include every destination, automatic companion and lock in collision admission.
 void require_distinct_artifact_paths(std::span<const std::filesystem::path> inputs,
                                      std::span<const std::filesystem::path> artifacts,

@@ -12,5 +12,7 @@ struct AdmittedDeploymentInput final {
  std::int64_t channels, height, width;
  std::optional<DeploymentCalibration> calibration;
 };
+// Input and executable outputs have already passed rank and extent admission.
+void require_deployment_output_batch(const ModelInfo& model, int maximum_batch_size);
 [[nodiscard]] AdmittedDeploymentInput admit_deployment_input(ModelInfo& model, const DeploymentBuild& request, const std::filesystem::path& selected_training_split = {});
 }  // namespace mmltk::backend::models::rfdetr

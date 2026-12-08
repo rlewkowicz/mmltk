@@ -71,7 +71,7 @@ ArtifactProof prepare_graph(rf::DeploymentGraph& graph,const ArtifactProof& orig
  std::string key="rfdetr-graph-v2/"+graph.identity(stop)+"/"+io::sha256_hex(original->file()->sha256)+"/"+backend::ml::runtime::tensorrt_engine_compatibility(device)+(simplify?"/simplified":"/original");
  for (const auto* descriptor:{&original->companion_digest(),&original->descriptor_digest()}) key+="/"+(*descriptor?io::sha256_hex(**descriptor):"");
  return cached_artifact(std::move(key),rf::InferenceArtifactKind::Onnx,stop,[&](const auto& path) {
-  graph.Publish(path,device,stream,stop,verify,nullptr,simplify);
+  graph.Publish(path,device,stream,stop,verify);
  },verify);
 }
 ArtifactProof prepare_engine(rf::DeploymentGraph& graph,int device,BorrowedCommandStream stream,int resolution,const backend::ml::runtime::TensorRtTimingCache& timing,std::stop_token stop,const std::function<void()>& verify) {
@@ -136,7 +136,7 @@ AdmittedModelArtifact ExportSystem::Prepare(
   if (progress) progress({.sequence=2,.status="Preparing TensorRT"});
   const auto verify=[&]{selected.source_proof->RequireNamedSourcesUnchanged(stop);selected.verify_sources(stop);};
   if (build) {
-   rf::DeploymentGraph prepared(artifacts.onnx_path,selected.proof,std::nullopt,stop,build->batch_size,build->maximum_batch_size);
+   rf::DeploymentGraph prepared(artifacts.onnx_path,selected.proof,std::nullopt,stop,{.optimum=build->batch_size,.maximum=build->maximum_batch_size});
    selected.proof=prepare_engine(prepared,device,stream,artifacts.resolution,{},stop,verify);
   } else selected.proof=prepare_engine(*source,device,stream,artifacts.resolution,{},stop,verify);
   artifacts.tensorrt_path=selected.proof->artifact_path();
@@ -166,6 +166,7 @@ contracts::ComputeTerminal CudaExportRuntime::Run(
   });
   const auto& request=operation.onnx;
   const auto input=request.weights_path.empty()?request.onnx_path:request.weights_path;
+  const bool simplify_graph=request.weights_path.empty() && request.simplify;
   const std::array outputs{operation.export_onnx?operation.output_directory/"model.onnx":std::filesystem::path{},
                            operation.build_tensorrt?operation.output_directory/"model.engine":std::filesystem::path{}};
   try {
@@ -177,7 +178,7 @@ contracts::ComputeTerminal CudaExportRuntime::Run(
    const auto verify=[&]{operation.proof->RequireNamedSourcesUnchanged(stop); verify_graph(stop);};
    return execute_export_run(operation,stop,progress,published,[&](const auto& graph_request,const auto& committed) {
     auto cached=!request.weights_path.empty() && request.deployment.precision==rf::DeploymentPrecision::Float32
-       ? baseline_graph : prepare_graph(*source,operation.proof,request.device_id,stream,stop,request.weights_path.empty() && request.simplify);
+       ? baseline_graph : prepare_graph(*source,operation.proof,request.device_id,stream,stop,simplify_graph);
     source.reset();
     rf::ClassArtifactPublication output(graph_request.output_path,request.class_layout_path,std::move(graph_output), stop);
     output.PublishCopy(*cached, verify);
@@ -185,15 +186,14 @@ contracts::ComputeTerminal CudaExportRuntime::Run(
     onnx=std::move(cached);
     committed(graph_request.output_path);
    },[&](const auto& engine,const auto& committed) {
-    auto cached_graph=std::move(onnx);
-    onnx=std::make_shared<const rf::ClassArtifactAdmission>(engine.onnx_path,std::filesystem::path{},nullptr,stop);
-    if (onnx->file()->sha256!=cached_graph->file()->sha256 || onnx->companion_digest()!=cached_graph->companion_digest())
-      throw std::runtime_error("published ONNX graph differs from its verified cache generation");
-    rf::DeploymentGraph prepared(onnx->artifact_path(),onnx,std::nullopt,stop,request.deployment.batch_size,request.deployment.maximum_batch_size);
-    const auto verify_engine=[&]{timing.RequireUnchanged();verify();prepared.RequireUnchanged(stop);};
-    auto cached=prepare_engine(prepared,engine.device_id,stream,engine.resolution,timing,stop,verify);
+    const rf::ClassArtifactAdmission named(engine.onnx_path,{},nullptr,stop);
+    if (named.file()->sha256!=onnx->file()->sha256 || named.companion_digest()!=onnx->companion_digest())
+     throw std::runtime_error("published ONNX graph differs from its verified cache generation");
+    rf::DeploymentGraph prepared(onnx->artifact_path(),onnx,std::nullopt,stop,{.optimum=request.deployment.batch_size,.maximum=request.deployment.maximum_batch_size});
+    const auto verify_named=[&]{verify();named.RequireNamedSourcesUnchanged(stop);};
+    auto cached=prepare_engine(prepared,engine.device_id,stream,engine.resolution,timing,stop,verify_named);
     rf::ClassArtifactPublication output(engine.output_path,request.class_layout_path,std::move(engine_output), stop);
-    output.PublishCopy(*cached, verify_engine);
+    output.PublishCopy(*cached,[&]{timing.RequireUnchanged();verify_named();prepared.RequireUnchanged(stop);});
     committed(engine.output_path);
    },[&] {
     timing=backend::ml::runtime::TensorRtTimingCache(operation.timing_cache);
@@ -203,7 +203,7 @@ contracts::ComputeTerminal CudaExportRuntime::Run(
     const auto paths=rf::class_artifact_paths(operation.proof->artifact_path(), operation.proof->descriptor_path());
     rf::require_distinct_artifact_paths(paths,outputs,timing.paths());
     baseline_graph=baseline(request,operation.proof,impl_->session,stream,stop);
-    source.emplace(baseline_graph->artifact_path(),baseline_graph,request.deployment,stop);
+    source.emplace(baseline_graph->artifact_path(),baseline_graph,request.deployment,stop,rf::DeploymentGraphOptions{.simplify=simplify_graph});
     verify_graph=source->SourceVerifier();
     source->RequireDestinations(outputs,timing,paths);
    });

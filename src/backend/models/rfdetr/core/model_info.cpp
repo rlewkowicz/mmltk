@@ -35,6 +35,17 @@ ModelInfo project_runtime_model(const runtime::RuntimeModelInfo& runtime_info, c
  return info;
 }
 
+void require_matching_model_bindings(const ModelInfo& expected, const ModelInfo& actual) {
+ const auto agrees = [](const TensorInfo& before, const TensorInfo& after) {
+  return before.name == after.name && before.dtype == after.dtype && before.role == after.role &&
+         std::ranges::equal(before.shape, after.shape, [](auto source, auto result) { return source < 0 || source == result; });
+ };
+ if (expected.input.shape != actual.input.shape || !agrees(expected.input, actual.input) ||
+     !std::ranges::equal(expected.outputs, actual.outputs, agrees) || expected.output_contract != actual.output_contract ||
+     expected.class_layout != actual.class_layout)
+  throw std::invalid_argument("RF-DETR model bindings or class meaning disagree with the admitted source");
+}
+
 void validate_rfdetr_output_contract(const RfdetrOutputContract& contract, const ResolvedClassLayout* layout) {
  if (contract.version != 1U || !model_task_name(contract.task)) throw std::invalid_argument("invalid RF-DETR output contract version/task");
  const KeypointTensorLayout joints(contract.keypoints_per_class);

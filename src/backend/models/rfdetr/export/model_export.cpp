@@ -171,15 +171,15 @@ void trace_model_onnx(NativeRfDetrModel& model, const std::filesystem::path& sta
  }
 }
 void export_model_onnx(NativeRfDetrModel& model,const ExportOnnxRequest& request,runtime::BorrowedCommandStream stream,std::stop_token stop,
-                       torch_cuda::TensorReadbackBuffers& readback,const ClassArtifactAdmission* weights,ArtifactDestination observed) {
+                       torch_cuda::TensorReadbackBuffers& readback,std::shared_ptr<const ClassArtifactAdmission> weights,ArtifactDestination observed) {
  const auto inputs = class_artifact_paths(request.weights_path, request.class_layout_path);
  require_distinct_artifact_paths(inputs,std::array{request.output_path});
  common::io::StagingDirectory trace(std::filesystem::temp_directory_path()/"model.onnx",".",".trace-XXXXXX","stage native RF-DETR trace");
  const auto baseline = trace.path()/"model.onnx";
  trace_model_onnx(model,baseline,request.opset_version,request.deployment.batch_size,request.simplify,stop,readback);
- DeploymentGraph source(baseline,{},request.deployment,stop);
+ DeploymentGraph source(baseline,{},request.deployment,stop,{.trace_source=std::move(weights)});
  source.RequireDestinations(std::array{request.output_path},{},inputs);
- source.Publish(request.output_path,request.device_id,stream,stop,[&]{if (weights) weights->RequireNamedSourcesUnchanged(stop);},weights,false,std::move(observed));
+ source.Publish(request.output_path,request.device_id,stream,stop,{},std::move(observed));
 }
 void export_onnx(NativeRfDetrModel& model, const ExportOnnxRequest& request) {
  validate_export_onnx_request(request);
@@ -272,8 +272,8 @@ void ExportOnnxSession::State::Run(const ExportOnnxRequest& request, const runti
  if (!request.onnx_path.empty()) {
   if (!selected) selected = std::make_shared<ClassArtifactAdmission>(request.onnx_path,request.class_layout_path,nullptr,stop);
   if (!selected->Matches(request.onnx_path, request.class_layout_path, stop)) throw std::invalid_argument("ONNX export input differs from admitted model");
-  DeploymentGraph source(request.onnx_path,std::move(selected),request.deployment,stop);
-  source.Publish(request.output_path,request.device_id,execution_stream,stop,{},nullptr,request.simplify,std::move(observed));
+  DeploymentGraph source(request.onnx_path,std::move(selected),request.deployment,stop,{.simplify=request.simplify});
+  source.Publish(request.output_path,request.device_id,execution_stream,stop,{},std::move(observed));
   if (published) published(request.output_path);
   return;
  }
@@ -305,7 +305,7 @@ void ExportOnnxSession::State::Run(const ExportOnnxRequest& request, const runti
   // Close can now settle this exact candidate even when completion rejects it.
   admission->RequireUnchanged(stop);
  }
- export_model_onnx(*model,request,execution_stream,stop,readback,admission.get(),std::move(observed));
+ export_model_onnx(*model,request,execution_stream,stop,readback,admission,std::move(observed));
  if (published) published(request.output_path);
  readback.Release();
 }

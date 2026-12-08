@@ -42,8 +42,11 @@
 #include "src/frameworks/reflection/reflected_field_policy.h"
 #include "src/frameworks/reflection/reflection_metadata.h"
 #include "src/test_support/filesystem_test_utils.hpp"
+#include "src/test_support/environment_test_utils.hpp"
 #include "src/test_support/linux_process_test_utils.hpp"
 #include <sys/resource.h>
+#include <sys/inotify.h>
+#include <cerrno>
 #include <sys/stat.h>
 #include <sys/wait.h>
 #include <unistd.h>
@@ -978,6 +981,12 @@ TEST_CASE("Deployment admission binds calibration to the source's image geometry
   CHECK(floating.graph_batch == batch);
   CHECK_FALSE(floating.calibration);
  }
+ SECTION("a singleton profile can return a fixed per-image result") {
+  build={.precision=Precision::Float16,.batch_size=1,.maximum_batch_size=1};
+  info.input.shape[0]=-1;
+  for (auto& output:info.outputs) output.shape[0]=1;
+  CHECK(rf::admit_deployment_input(info,build).graph_batch==-1);
+ }
  SECTION("invalid graph or request") {
   SECTION("dynamic batch") { info.input.shape[0] = -1; build.maximum_batch_size = build.batch_size; }
   SECTION("fixed batch mismatch") { build.batch_size = 1; }
@@ -1865,8 +1874,32 @@ TEST_CASE("Explicit ONNX publication binds the selected precision and refuses co
  auto graph=tiny_graph();
  write_graph(input,graph);
  REQUIRE_FALSE(rf::load_onnx_model_info(input).deployment);
- rf::DeploymentGraph source(input,{},rf::DeploymentBuild{});
- source.Publish(output,0,{},{});
+ const auto scratch=temp.path()/"parser-storage",retired=temp.path()/"original-storage";
+ fs::create_directory(scratch);
+ const mmltk::testsupport::ScopedEnvironmentVariable temporary("TMPDIR",scratch.string());
+ const bool replace=GENERATE(false,true);
+ std::vector<fs::path> sentinels;
+ const auto copy=temp.path()/"republished.onnx";
+ {
+  rf::DeploymentGraph source(input,{},rf::DeploymentBuild{});
+  source.Publish(output,0,{},{});
+  CHECK(fs::is_empty(scratch));
+  if (replace) {
+   fs::rename(scratch,retired);
+   fs::create_directory(scratch);
+   for (const auto& entry:fs::directory_iterator(retired)) fs::create_directory(scratch/entry.path().filename());
+   fs::create_directory(scratch/"replacement");
+   for (const auto& entry:fs::directory_iterator(scratch)) {
+    auto marker=entry.path()/"owner";
+    mmltk::testsupport::write_text_file(marker,"replacement contents");
+    sentinels.push_back(marker);
+   }
+  }
+  CHECK_NOTHROW(source.Publish(copy,0,{},{}));
+ }
+ for (const auto& marker:sentinels) CHECK(mmltk::testsupport::read_text_file(marker)=="replacement contents");
+ CHECK(fs::is_empty(replace ? retired : scratch));
+ CHECK(file_digest(copy)==file_digest(output));
  const auto converted=pg::read_model(output);
  const auto fact=pg::inspect(converted,output).deployment;
  REQUIRE(fact);
@@ -1970,6 +2003,30 @@ TEST_CASE("RF graph precision claims require reachable signed computation", "[rf
   CHECK_THROWS(pg::inspect(graph,input));
  }
 }
+namespace {
+void check_graph_lane(mmltk::backend::ml::runtime::RuntimeBackend& lane, CpuProbe& reference, const torch::Tensor& host, bool half) {
+ namespace runtime=mmltk::backend::ml::runtime;
+ const auto stream=reinterpret_cast<cudaStream_t>(lane.command_stream().native_handle);
+ const auto expected=reference.run(host);
+ auto input=torch::empty(host.sizes(),torch::TensorOptions().device(torch::kCUDA,lane.device()));
+ REQUIRE(cudaMemcpyAsync(input.data_ptr(),host.data_ptr(),host.nbytes(),cudaMemcpyHostToDevice,stream)==cudaSuccess);
+ const auto& metadata=lane.model_info();
+ auto shape=metadata.input.shape;
+ shape.extents[0]=host.size(0);
+ std::vector<torch::Tensor> tensors;
+ std::vector<runtime::RuntimeTensorBuffer> outputs;
+ for (std::size_t i=0;i<metadata.output_count;++i) {
+  auto extent=metadata.outputs[i].shape;
+  extent.extents[0]=host.size(0);
+  tensors.push_back(torch::empty(at::IntArrayRef(extent.extents.data(),extent.rank),input.options()));
+  outputs.push_back({tensors.back().data_ptr(),tensors.back().nbytes(),extent,runtime::RuntimeElementType::Float32});
+ }
+ auto receipt=lane.Run({input.data_ptr(),input.nbytes(),shape,runtime::RuntimeElementType::Float32},outputs,{},{},{});
+ REQUIRE(cudaStreamSynchronize(stream)==cudaSuccess);
+ lane.ReleaseAfterCompletion(std::move(receipt));
+ for (std::size_t i=0;i<tensors.size();++i) check_values(tensors[i].cpu(),expected.at(metadata.outputs[i].name),half);
+}
+}
 TEST_CASE("RF TensorRT floating dynamic profiles execute minimum optimum and maximum batches", "[rfdetr][deployment][onnx][gpu]") {
  namespace runtime=mmltk::backend::ml::runtime;
  const mmltk::testsupport::ScopedTempDir temp("rfdetr-dynamic-profile");
@@ -1983,7 +2040,7 @@ TEST_CASE("RF TensorRT floating dynamic profiles execute minimum optimum and max
  auto* reshape=g.mutable_initializer(1);
  reshape->clear_raw_data(); reshape->clear_int64_data();
  for(int value:{0,3,4}) reshape->add_int64_data(value);
- const auto path=temp.path()/"dynamic.onnx";
+ const auto path=temp.path()/"selected-dynamic";
  write_graph(path,model);
  CHECK_THROWS(rf::DeploymentGraph(path,{},std::nullopt));
  rf::DeploymentBuild mixed=mixed_build();
@@ -1994,29 +2051,49 @@ TEST_CASE("RF TensorRT floating dynamic profiles execute minimum optimum and max
  op(qg,"DynamicQuantizeLinear","dynamic_quant",{"rows"},"quantized_rows");
  const auto qpath=temp.path()/"dynamic-quantized.onnx";
  write_graph(qpath,quantized);
- CHECK_THROWS(rf::DeploymentGraph(qpath,{},std::nullopt,{},2,4));
+ CHECK_THROWS(rf::DeploymentGraph(qpath,{},std::nullopt,{},{.optimum=2,.maximum=4}));
  auto stream=mmltk::backend::ml::cuda::getStreamFromPool(false,0);
  const runtime::BorrowedCommandStream command{reinterpret_cast<std::uintptr_t>(stream.stream()),true};
- rf::DeploymentGraph source(path,{},std::nullopt,{},2,4);
- auto lane=source.Compile(temp.path()/"dynamic.engine",0,command,2,{},{});
- CpuProbe reference(model);
- for (const int batch:{1,2,4}) {
-  auto host=torch::arange(batch*12,torch::kFloat32).reshape({batch,3,2,2});
-  auto input=torch::empty(host.sizes(),torch::TensorOptions().device(torch::kCUDA));
-  REQUIRE(cudaMemcpyAsync(input.data_ptr(),host.data_ptr(),host.nbytes(),cudaMemcpyHostToDevice,stream.stream())==cudaSuccess);
-  const auto expected=reference.run(host);
-  std::vector<torch::Tensor> tensors;
-  std::vector<runtime::RuntimeTensorBuffer> outputs;
-  for (std::size_t i=0;i<lane->model_info().output_count;++i) {
-   tensors.push_back(torch::empty({batch,3,4},input.options()));
-   outputs.push_back({tensors.back().data_ptr(),tensors.back().nbytes(),{3,{batch,3,4}},runtime::RuntimeElementType::Float32});
-  }
-  auto receipt=lane->Run({input.data_ptr(),input.nbytes(),{4,{batch,3,2,2}},runtime::RuntimeElementType::Float32},outputs,{},{},{});
-  REQUIRE(cudaStreamSynchronize(stream.stream())==cudaSuccess);
-  lane->ReleaseAfterCompletion(std::move(receipt));
-  for (std::size_t i=0;i<tensors.size();++i) check_values(tensors[i].cpu(),expected.at(lane->model_info().outputs[i].name),false);
+ SECTION("specialized output batch must span the admitted input profile") {
+  const bool dynamic=GENERATE(true,false);
+  const bool as_supplied=GENERATE(true,false);
+  const int maximum=dynamic ? 4 : 0;
+  if (!dynamic) dims->mutable_dim(0)->set_dim_value(2);
+  for (auto& out:*g.mutable_output()) out.mutable_type()->mutable_tensor_type()->mutable_shape()->mutable_dim(0)->Clear();
+  g.mutable_node(2)->set_output(0,"unpooled");
+  auto& reduce=*g.mutable_node(3);
+  reduce.set_op_type("ReduceMean");
+  reduce.set_input(0,"unpooled");
+  auto* axes=reduce.add_attribute();
+  axes->set_name("axes");axes->set_type(pg::Attribute::INTS);axes->add_ints(0);
+  op(g,"Identity","pooled_logits",{"dets"},"labels");
+  const auto selected=temp.path()/"pooled.onnx", destination=temp.path()/"previous.engine";
+  write_graph(selected,model);
+  mmltk::testsupport::write_text_file(destination,"prior generation");
+  std::optional<rf::DeploymentBuild> recipe;
+  if (!as_supplied) recipe=rf::DeploymentBuild{.precision=rf::DeploymentPrecision::Float16,.batch_size=2,.maximum_batch_size=maximum};
+  rf::DeploymentGraph pooled(selected,{},recipe,{},{.optimum=2,.maximum=maximum});
+  bool accepted=false,published=false;
+  CHECK_THROWS_WITH(pooled.Compile(destination,0,command,2,{},{},[&](const auto&){published=true;},
+                                  [&](const auto&,const auto&){accepted=true;}),Catch::Matchers::ContainsSubstring("output batch"));
+  CHECK_FALSE(accepted);
+  CHECK_FALSE(published);
+  CHECK(mmltk::testsupport::read_text_file(destination)=="prior generation");
+  CHECK_FALSE(fs::exists(rf::class_companion_path(destination)));
  }
- REQUIRE(lane->Close()==runtime::kRuntimeSuccess);
+ SECTION("ordinary dynamic outputs follow each admitted input batch") {
+  runtime::TensorRtEngineOptions conflicting;
+  conflicting.parser_input=path;
+  conflicting.serialized_engine_file=rf::ClassArtifactAdmission(path).file();
+  CHECK_THROWS_WITH(runtime::TensorRtEngine(path,conflicting),Catch::Matchers::ContainsSubstring("conflicts with serialized engine evidence"));
+  rf::DeploymentGraph source(path,{},std::nullopt,{},{.optimum=2,.maximum=4});
+  auto lane=source.Compile(temp.path()/"dynamic.engine",0,command,2,{},{});
+  CHECK(lane->model_info().model_path==path);
+  CpuProbe reference(model);
+  for (const int batch:{1,2,4})
+   check_graph_lane(*lane,reference,torch::arange(batch*12,torch::kFloat32).reshape({batch,3,2,2}),false);
+  REQUIRE(lane->Close()==runtime::kRuntimeSuccess);
+ }
 }
 TEST_CASE("Reduced precision owns model-relative external tensor spans before relocating a graph", "[rfdetr][onnx][deployment]") {
  const mmltk::testsupport::ScopedTempDir temp("external-precision");
@@ -2730,6 +2807,39 @@ TEST_CASE("Calibration probe reports the first genuine operation or retirement s
  try {pg::finish_calibration_probe(canceled,cudaErrorUnknown,ort_error);FAIL("lost allocator failure");}
  catch(const Ort::Exception& error) {CHECK(error.GetOrtErrorCode()==ORT_INVALID_GRAPH);}
 }
+TEST_CASE("RF deployment settles each failed installation and retains the first genuine cause","[rfdetr][deployment][custody]") {
+ namespace runtime=mmltk::backend::ml::runtime;
+ const bool cancel=GENERATE(false,true);
+ const bool generic_failure=GENERATE(false,true);
+ const bool model_failure=GENERATE(false,true);
+ const auto operation=cancel ? std::make_exception_ptr(rf::ArtifactPublicationCancelled{}) :
+  std::make_exception_ptr(runtime::CudaOperationError(cudaErrorInvalidValue,"initial acceptance"));
+ unsigned settled=0;
+ try {
+  try {
+   rf::retire_failed_artifact(operation,[&] {
+    ++settled;
+    if (generic_failure) throw runtime::CudaOperationError(cudaErrorLaunchFailure,"generic lane retirement");
+   });
+  } catch (...) {
+   rf::retire_failed_artifact(std::current_exception(),[&] {
+    ++settled;
+    if (model_failure) throw runtime::CudaOperationError(cudaErrorUnknown,"RF model retirement");
+   });
+  }
+ } catch (const rf::ArtifactPublicationCancelled&) {
+  CHECK(cancel);
+  CHECK_FALSE(generic_failure);
+  CHECK_FALSE(model_failure);
+ } catch (const runtime::CudaOperationError& error) {
+  REQUIRE((!cancel || generic_failure || model_failure));
+  const auto status=!cancel ? cudaErrorInvalidValue : generic_failure ? cudaErrorLaunchFailure : cudaErrorUnknown;
+  const auto component=!cancel ? "initial acceptance" : generic_failure ? "generic lane retirement" : "RF model retirement";
+  CHECK(error.status()==status);
+  CHECK(std::string_view(error.what()).starts_with(component));
+ }
+ CHECK(settled==2);
+}
 TEST_CASE("Native CUDA mixed calibration uses real rows, shared activation bindings and independent source copies","[rfdetr][onnx][deployment][gpu]") {
  const mmltk::testsupport::ScopedTempDir temp("mixed-emission");
  const auto input=temp.path()/"calibration.npy";
@@ -2748,6 +2858,76 @@ TEST_CASE("Native CUDA mixed calibration uses real rows, shared activation bindi
   CHECK(admitted.source().SerializeAsString()==model.SerializeAsString());
   return mixed;
  };
+ SECTION("one calibrated generation publishes ONNX and executes its TensorRT engine") {
+  namespace runtime=mmltk::backend::ml::runtime;
+  const auto source_path=temp.path()/"selected.engine", published=temp.path()/"mixed.onnx", engine=temp.path()/"mixed.engine";
+  auto model=tiny_graph();
+  auto* dims=model.mutable_graph()->mutable_input(0)->mutable_type()->mutable_tensor_type()->mutable_shape();
+  dims->mutable_dim(2)->set_dim_value(2);
+  dims->mutable_dim(3)->set_dim_value(2);
+  write_graph(source_path,model);
+  write_npy(input,"<f4",{3,3,2,2},images);
+  const runtime::BorrowedCommandStream command{reinterpret_cast<std::uintptr_t>(stream.stream()),true};
+  std::shared_ptr<runtime::RuntimeBackend> lane;
+  {
+   rf::DeploymentGraph graph(source_path,{},build);
+   graph.Publish(published,0,command,{});
+   const auto fact=rf::load_onnx_model_info(published).deployment;
+   REQUIRE(fact);
+   REQUIRE(fact->precision==rf::DeploymentPrecision::MixedInt8Float16);
+   REQUIRE(fact->calibration_rows==3);
+   REQUIRE(fact->source_sha256.size()==64);
+   const auto graph_bytes=file_digest(published);
+   const auto other=temp.path()/"other-device.onnx";
+   CHECK_THROWS_WITH(graph.Publish(other,1,command,{}),Catch::Matchers::ContainsSubstring("calibration device"));
+   CHECK_FALSE(fs::exists(other));
+   const mmltk::common::io::FileHandle watch(::inotify_init1(IN_CLOEXEC|IN_NONBLOCK));
+   REQUIRE(watch.get()>=0);
+   REQUIRE(::inotify_add_watch(watch.get(),input.c_str(),IN_ACCESS)>=0);
+   std::stop_source cancel;
+   const bool withdraw=GENERATE(false,true);
+   unsigned publications=0;
+   mmltk::testsupport::write_text_file(engine,"prior engine");
+   const auto compile=[&] {
+    return graph.Compile(engine,0,command,2,{},cancel.get_token(),[&](const fs::path& path) {
+     ++publications;
+     CHECK(path==engine);
+     CHECK(rf::ClassArtifactAdmission(engine).deployment()==fact);
+    },[&](const auto& prepared,const rf::ModelInfo& info) {
+     CHECK(info.model_path==source_path.string());
+     CHECK(prepared->model_info().model_path==source_path);
+     CHECK(info.deployment==fact);
+     if (withdraw) cancel.request_stop();
+    });
+   };
+   if (withdraw) {
+    CHECK_THROWS_AS(compile(),rf::ArtifactPublicationCancelled);
+    CHECK(publications==0);
+    CHECK(mmltk::testsupport::read_text_file(engine)=="prior engine");
+    CHECK_FALSE(fs::exists(rf::class_companion_path(engine)));
+   } else {
+    lane=compile();
+    CHECK(publications==1);
+   }
+   CHECK(file_digest(published)==graph_bytes);
+   // Revalidating calibration selection may stat its files. A second calibration must read pixels.
+   inotify_event event{};
+   const auto observed=::read(watch.get(),&event,sizeof(event));
+   const int error=errno;
+   REQUIRE(observed==-1);
+   CHECK(error==EAGAIN);
+  }
+  if (lane) {
+   auto second_stream=mmltk::backend::ml::cuda::getStreamFromPool(false,0);
+   auto second=lane->MakeLane({reinterpret_cast<std::uintptr_t>(second_stream.stream()),true});
+   CHECK(second->model_info().model_path==source_path);
+   REQUIRE(lane->Close()==runtime::kRuntimeSuccess);
+   CpuProbe reference(pg::read_model(published));
+   for (const float sign:{1.F,-1.F})
+    check_graph_lane(*second,reference,(torch::arange(12,torch::kFloat32)*sign/8).reshape({1,3,2,2}),true);
+   REQUIRE(second->Close()==runtime::kRuntimeSuccess);
+  }
+ }
  SECTION("compiled RGB receives the native normalization exactly once") {
   namespace ds=mmltk::backend::data::testsupport;
   ds::FixtureSpec spec{.root_dir=(temp.path()/"compiled-source").string(),.width=8,.height=8,.num_images=3,.background_images=2,.pixel_evidence=true};

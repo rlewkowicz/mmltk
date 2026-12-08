@@ -11,6 +11,8 @@
 #include "src/backend/models/rfdetr/contract/class_layout.h"
 #include "src/backend/models/rfdetr/contract/output_roles.h"
 #include <string>
+#include <string_view>
+#include "src/backend/models/rfdetr/contract/deployment.h"
 #include <vector>
 namespace mmltk::backend::ml::runtime { struct RuntimeModelInfo; }
 namespace mmltk::backend::models::rfdetr {
@@ -35,6 +37,8 @@ struct ModelInfo {
  std::optional<DeploymentPrecision> requested_deployment{};
 };
 [[nodiscard]] ModelInfo project_runtime_model(const ml::runtime::RuntimeModelInfo&, std::string_view);
+// Source output dimensions may specialize an unknown extent. Input geometry is exact.
+void require_matching_model_bindings(const ModelInfo& expected, const ModelInfo& actual);
 inline void apply_rfdetr_output_roles(ModelInfo& info, std::span<const RfdetrNamedOutputRole> roles) {
  if (roles.size() > kMaximumNamedOutputRoles) throw std::invalid_argument("too many RF-DETR output roles");
  for (const auto& declared : roles) {
