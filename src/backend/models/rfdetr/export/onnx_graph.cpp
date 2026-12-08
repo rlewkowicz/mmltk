@@ -109,6 +109,14 @@ std::string unique_name(std::string base, Names& taken) {
   if (taken.insert(next).second) return next;
  }
 }
+Node& append_op(google::protobuf::RepeatedPtrField<Node>& nodes, std::string op, std::string name, std::initializer_list<std::string> inputs, std::string output) {
+ auto& node = *nodes.Add();
+ node.set_op_type(std::move(op));
+ node.set_name(std::move(name));
+ for (const auto& input : inputs) node.add_input(input);
+ node.add_output(std::move(output));
+ return node;
+}
 Tensor& append_integers(Graph& graph, std::string name, std::span<const std::int64_t> data) {
  auto* t = graph.add_initializer();
  t->set_name(std::move(name));

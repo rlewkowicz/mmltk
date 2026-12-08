@@ -1169,6 +1169,7 @@ void exercise_live_selection(SelectionCase selection_case) {
  REQUIRE(original_image->analyzed);
  CHECK(original_image->model_generation == 4);
  capture_generation = 5;
+ // CLEANUP-IGNORE: This waits for capture/catalog replacement; the matching notification prefix instead waits for model-performance reset.
  live.SettingsChanged();
  REQUIRE(events.Wait([&] {
   std::lock_guard lock(observation_mutex);

@@ -122,6 +122,11 @@ thread_local NativeInstallationFault* NativeInstallationFault::active{};
 struct TensorRtGraphObservation {
  TensorRtGraphObservation() : previous(std::exchange(active, this)) {}
  ~TensorRtGraphObservation() { active = previous; }
+ void CheckSingleRetirement() const {
+  CHECK(begins == 1);
+  CHECK(launches == 1);
+  CHECK(destroys == 1);
+ }
  static thread_local TensorRtGraphObservation* active;
  TensorRtGraphObservation* previous;
  unsigned begins{}, ends{}, instantiations{}, launches{}, destroys{};
@@ -2150,9 +2155,7 @@ TEST_CASE("Runtime lanes bind the requested device tensors across changed addres
      issue(*clone, first, -7);
      issue(*clone, second, 1);
      CHECK(previous_input.eq(5).all().item<bool>());
-     CHECK(watch.begins == 1);
-     CHECK(watch.launches == 1);
-     CHECK(watch.destroys == 1);
+     watch.CheckSingleRetirement();
      CHECK(clone->Close() == cudaSuccess);
     }
     for (const bool invalidate : {false, true}) {
@@ -2594,6 +2597,17 @@ TEST_CASE("bbox-only runtime consumers do not turn mask capacity into demand", "
   CHECK(logits[0][0].eq(1.F).all().item<bool>());
   CHECK(logits[0][1].eq(-1.F).all().item<bool>());
  };
+ const auto warm_selected = [&](rfdetr::RfdetrRuntimeBackend& lane, std::span<rfdetr::RfdetrOutputSelection> selections) {
+  auto receipt = lane.Run(input_buffer, annotations, selections, true);
+  const auto event = reinterpret_cast<cudaEvent_t>(receipt.completion_event());
+  lane.ReleaseAfterCompletion(std::move(receipt));
+  return event;
+ };
+ const auto check_settled_selection = [&](const rfdetr::RfdetrOutputSelection& selection) {
+  annotations[0].count.SettleAfterCompletion(2);
+  CHECK(annotations[0].count.value() == 2);
+  check_selected(selection);
+ };
  SECTION("direct writes accept a leading extent larger than their writable prefix") {
   for (auto* plane : {&annotations[0].boxes_xyxy, &annotations[0].class_references, &annotations[0].confidences, &annotations[0].masks}) plane->shape.extents[0] = 5;
  }
@@ -2790,9 +2804,7 @@ TEST_CASE("bbox-only runtime consumers do not turn mask capacity into demand", "
   const bool closing = GENERATE(false, true);
   auto trial = rfdetr::make_rfdetr_runtime_backend(model_options);
   std::array<rfdetr::RfdetrOutputSelection, 1> selections;
-  auto first = trial->Run(input_buffer, annotations, selections, true);
-  const auto event = reinterpret_cast<cudaEvent_t>(first.completion_event());
-  trial->ReleaseAfterCompletion(std::move(first));
+  const auto event = warm_selected(*trial, selections);
   mmltk::testsupport::TestGate recording("RF-DETR completion record");
   const auto deadline = std::chrono::seconds{10};
   auto issuing = std::async(std::launch::async, [&] {
@@ -2875,12 +2887,11 @@ TEST_CASE("bbox-only runtime consumers do not turn mask capacity into demand", "
   CHECK(annotations[0].count.device_view() == count);
   CHECK(selections[0].custody == selection.custody);
   backend->ReleaseAfterCompletion(std::move(active));
-  annotations[0].count.SettleAfterCompletion(2);
-  CHECK(annotations[0].count.value() == 2);
-  check_selected(selections[0]);
+  check_settled_selection(selections[0]);
  }
  SECTION("failed physical observations preserve active storage and the first cause through close retry") {
   auto trial = rfdetr::make_rfdetr_runtime_backend(model_options);
+  // CLEANUP-IGNORE: This holds a failed submission's destinations; the other case lends a healthy sibling's destinations to an independently closing lane.
   std::array<rfdetr::RfdetrOutputSelection, 1> selections;
   auto pending = trial->Run(input_buffer, annotations, selections, true);
   const auto* count = annotations[0].count.device_view();
@@ -2898,17 +2909,14 @@ TEST_CASE("bbox-only runtime consumers do not turn mask capacity into demand", "
   NativeInstallationFault::active = nullptr;
   REQUIRE(trial->Close() == runtime::kRuntimeSuccess);
   trial.reset();
-  annotations[0].count.SettleAfterCompletion(2);
-  CHECK(annotations[0].count.value() == 2);
-  check_selected(selections[0]);
+  check_settled_selection(selections[0]);
  }
  SECTION("a refused completion record retains issued count and selected mask reads through terminal settlement") {
+  // CLEANUP-IGNORE: Independent completion-failure and abandonment tests retain their own fresh backend, weak admission and output selection.
   auto trial = rfdetr::make_rfdetr_runtime_backend(model_options);
   std::weak_ptr<const rfdetr::ClassArtifactAdmission> admitted = trial->class_artifact();
   std::array<rfdetr::RfdetrOutputSelection, 1> selections;
-  auto warm = trial->Run(input_buffer, annotations, selections, true);
-  const auto event = reinterpret_cast<cudaEvent_t>(warm.completion_event());
-  trial->ReleaseAfterCompletion(std::move(warm));
+  const auto event = warm_selected(*trial, selections);
   mmltk::testsupport::TestGate recording("terminal RF-DETR record");
   mmltk::testsupport::CudaTestGate pending;
   const auto received_count = torch::empty({1}, cuda.dtype(at::kLong));
@@ -4406,6 +4414,18 @@ TEST_CASE("Native prediction consumes shared compilation policy with full batche
  }
 }
 namespace {
+class ScopedCpuRandomState final {
+public:
+ ~ScopedCpuRandomState() { generator_.set_state(saved_); }
+ void Seed(std::uint64_t seed) { generator_.set_current_seed(seed); }
+ ScopedCpuRandomState() = default;
+ ScopedCpuRandomState(const ScopedCpuRandomState&) = delete;
+ ScopedCpuRandomState& operator=(const ScopedCpuRandomState&) = delete;
+
+private:
+ at::Generator generator_ = at::detail::getDefaultCPUGenerator();
+ at::Tensor saved_ = generator_.get_state();
+};
 auto small_native_config(bool masks) {
  const auto preset = std::ranges::find_if(rfdetr::model_presets(), [masks](const auto& row) { return (row.task == rfdetr::ModelTask::Segmentation) == masks; });
  REQUIRE(preset != rfdetr::model_presets().end());
@@ -4425,11 +4445,9 @@ TEST_CASE("Frozen selected native soups preserve ONNX logits boxes masks and eva
  const auto compiled = mmltk::backend::data::testsupport::compiled_bin_path(dataset);
  const auto source = mmltk::backend::data::CompiledDataset::open(compiled);
  const auto layout = rfdetr::native_training_class_layout(*source.class_catalog());
- auto generator = at::detail::getDefaultCPUGenerator();
- const auto saved_rng = generator.get_state();
- const mmltk::testsupport::ScopedTestCleanup restore_rng{[&] { generator.set_state(saved_rng); }};
+ ScopedCpuRandomState rng;
  for (const bool masks : {false, true}) {
-  generator.set_current_seed(731);
+  rng.Seed(731);
   const auto directory = root.path() / (masks ? "masks" : "boxes");
   std::filesystem::create_directory(directory);
   auto config = small_native_config(masks);
@@ -4720,10 +4738,8 @@ TEST_CASE("Segmentation providers deliver the requested planes at crop and model
  rfdetr::ModelArtifactRequest weights;
  weights.weights_path = root.path() / "weights.pt";
  {
-  auto generator = at::detail::getDefaultCPUGenerator();
-  const auto saved_rng = generator.get_state();
-  const mmltk::testsupport::ScopedTestCleanup restore_rng{[&] { generator.set_state(saved_rng); }};
-  generator.set_current_seed(83);
+  ScopedCpuRandomState rng;
+  rng.Seed(83);
   rfdetr::NativeRfDetrModel model(config, layout);
   torch::NoGradGuard guard;
   const auto parameters = model.named_parameters();
@@ -4922,9 +4938,7 @@ TEST_CASE("Segmentation providers deliver the requested planes at crop and model
    CHECK_FALSE(torch::equal(original, next));
    CHECK(torch::equal(original, torch::from_blob(reader.mask_logits->device_data, original.sizes(), pixels.options()).cpu()));
    CHECK(torch::equal(next, select(1)));
-   CHECK(held.begins == 1);
-   CHECK(held.launches == 1);
-   CHECK(held.destroys == 1);
+   held.CheckSingleRetirement();
    CHECK(backend->Close() == cudaSuccess);
    {
     TensorRtGraphObservation ordinary;

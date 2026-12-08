@@ -201,6 +201,7 @@ TEST_CASE("Upstream output names retain order, role and joint contracts", "[mode
  CHECK(info.outputs[1].name == "labels");
  CHECK(info.num_classes == 4);
 }
+// CLEANUP-IGNORE: Only the case/task parameterization matches; this case mutates contradictions while the other verifies accepted name remapping.
 TEST_CASE("Artifact task roles reject contradictory incomplete and unsupported outputs", "[model][rfdetr][layout]") {
  using Role = r::RfdetrOutputRole;
  const auto task = GENERATE(r::ModelTask::Detection, r::ModelTask::Segmentation, r::ModelTask::Keypoints);

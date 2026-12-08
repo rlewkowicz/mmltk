@@ -109,6 +109,7 @@ TEST_CASE("validation adds completed layers once with unchanged alpha and ordina
              .index_count = sparse ? 2 : 0}) == cudaSuccess);
    std::array<std::uint8_t, sizeof(layers.rgba)> pixels;
    REQUIRE(cudaMemcpyAsync(pixels.data(), planes->rgba, pixels.size(), cudaMemcpyDeviceToHost, stream.get()) == cudaSuccess);
+   // CLEANUP-IGNORE: Synchronize-and-return tails expose different pixel arrays after independent render operations.
    REQUIRE(cudaStreamSynchronize(stream.get()) == cudaSuccess);
    return pixels;
   };

@@ -1848,11 +1848,14 @@ TEST_CASE("Deployment recipes round trip independently of native workflow precis
  check_export(flat.get<ExportViewState>());
  auto json = snapshot_gui_settings(state);
  auto restored = default_gui_settings_state();
+ const auto check_deployments = [&] {
+  CHECK(restored.workflows.train.request.deployment == build);
+  CHECK(restored.workflows.predict.request.deployment == build);
+  CHECK(restored.workflows.validate.request.deployment == build);
+  CHECK(restored.workflows.live.request.deployment == build);
+ };
  apply_gui_settings(json, restored);
- CHECK(restored.workflows.train.request.deployment == build);
- CHECK(restored.workflows.predict.request.deployment == build);
- CHECK(restored.workflows.validate.request.deployment == build);
- CHECK(restored.workflows.live.request.deployment == build);
+ check_deployments();
  check_export(restored.workflows.export_state);
  nlohmann::json partial{{"schema_version", json.at("schema_version")}};
  auto& workflows = partial["workflows"];
@@ -1863,10 +1866,7 @@ TEST_CASE("Deployment recipes round trip independently of native workflow precis
  workflows["export"]["export"]["simplify"] = true;
  workflows["export"]["export"]["build_tensorrt"] = false;
  apply_gui_settings(partial, restored);
- CHECK(restored.workflows.train.request.deployment == build);
- CHECK(restored.workflows.predict.request.deployment == build);
- CHECK(restored.workflows.validate.request.deployment == build);
- CHECK(restored.workflows.live.request.deployment == build);
+ check_deployments();
  CHECK(restored.workflows.predict.request.threshold == 0.5F);
  CHECK(restored.workflows.export_state.simplify);
  check_export(restored.workflows.export_state);

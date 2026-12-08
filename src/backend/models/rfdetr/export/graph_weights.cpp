@@ -157,14 +157,6 @@ bool equal_attribute(const Node& n, std::string_view name, std::span<const std::
  const auto* a = attribute(n, name);
  return !a || std::ranges::equal(a->ints(), expected);
 }
-Node& append_op(google::protobuf::RepeatedPtrField<Node>& nodes, std::string op, std::string name, std::initializer_list<std::string> inputs, std::string output) {
- auto& n = *nodes.Add();
- n.set_op_type(std::move(op));
- n.set_name(std::move(name));
- for (const auto& s : inputs) n.add_input(s);
- n.add_output(std::move(output));
- return n;
-}
 void permutation(Node& n, std::initializer_list<int> order) {
  auto* a = n.add_attribute();
  a->set_name("perm");

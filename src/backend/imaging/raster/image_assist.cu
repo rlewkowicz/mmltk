@@ -106,6 +106,7 @@ __global__ void fold_kernel(
   clicked[threadIdx.x] = labels[i];
  }
  __syncthreads();
+ // CLEANUP-IGNORE: Launch bounds and coordinates precede distinct seed-fold, edge-expansion and accumulation kernels; their algorithms are independent.
  const unsigned i = pixel_index();
  if (i >= layer.image.width * layer.image.height) return;
  const unsigned x = i % layer.image.width, y = i / layer.image.width;
@@ -132,7 +133,9 @@ __global__ void fold_kernel(
   member = 0;
  selected[i] = member;
 }
+// CLEANUP-IGNORE: The signature tail and pixel-coordinate guard precede an independent edge-expansion algorithm.
 __global__ void include_edges_kernel(Layer layer, const float* input, float* output) {
+ // CLEANUP-IGNORE: Only pixel-index bounds/coordinates match the independent membership kernels.
  const unsigned i = pixel_index();
  if (i >= layer.image.width * layer.image.height) return;
  const unsigned x = i % layer.image.width, y = i / layer.image.width;

@@ -87,6 +87,7 @@ bool one_of(std::string_view value, std::initializer_list<std::string_view> opti
 Names tensor_names(const Graph& graph);
 std::string unique_name(std::string base, Names& taken);
 Tensor& append_integers(Graph& graph, std::string name, std::span<const std::int64_t> data);
+Node& append_op(google::protobuf::RepeatedPtrField<Node>& nodes, std::string op, std::string name, std::initializer_list<std::string> inputs, std::string output);
 std::vector<std::int64_t> integers(const Tensor& data);
 std::size_t element_count(const Tensor& tensor);
 // Borrows validated protobuf storage, including typed half-in-int32 payloads.

@@ -428,6 +428,7 @@ void decode_gray16_png(Bytes encoded, std::vector<std::uint8_t>& rgb, std::uint3
   AVFrame* frame = av_frame_alloc();
   AVPacket* packet = av_packet_alloc();
   ~Decode() {
+   // CLEANUP-IGNORE: Independent image/video RAII owners release their own FFmpeg members and different remaining resource sets.
    av_packet_free(&packet);
    av_frame_free(&frame);
    avcodec_free_context(&context);

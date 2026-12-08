@@ -1,6 +1,7 @@
 #pragma once
 #include "src/backend/models/rfdetr/core/class_layout.h"
 #include "src/backend/models/rfdetr/contract/model_config.h"
+#include "src/backend/models/rfdetr/contract/preset_catalog.h"
 #include "src/backend/models/rfdetr/contract/weight_catalog.h"
 #include "src/backend/models/rfdetr/core/detail/class_artifact_files.h"
 #include "src/backend/models/rfdetr/contract/workflow_requests.h"
@@ -15,6 +16,12 @@
 #include <string_view>
 #include <utility>
 namespace mmltk::backend::models::rfdetr::test_support {
+inline NativeRfDetrConfig small_preset_config(std::string_view preset) {
+ auto config = native_config_from_preset(*find_preset_catalog_entry(preset));
+ config.resolution = config.patch_size * config.num_windows * 2;
+ config.num_queries = config.num_select = 3;
+ return config;
+}
 template <class Visitor>
 void with_configuration_envelope(Visitor&& visitor) {
  auto config = native_config_from_preset(model_presets().front());

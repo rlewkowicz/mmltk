@@ -647,6 +647,7 @@ mod tests {
             component
                 .update(&mut settings, None, Message::Deployment(Enabled(true)))
                 .unwrap();
+            // CLEANUP-IGNORE: This checks backend selection; the other field-chain match checks resampling through source changes.
             assert_eq!(
                 settings
                     .draft

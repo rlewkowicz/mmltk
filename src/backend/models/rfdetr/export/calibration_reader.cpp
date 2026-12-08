@@ -54,6 +54,11 @@ FileSnapshot regular_snapshot(const fs::path& path) {
  if (!snapshot) throw std::invalid_argument("calibration source is not a regular file: " + path.string());
  return *snapshot;
 }
+common::io::FileHandle open_snapshot(const fs::path& path, const FileSnapshot& snapshot) {
+ auto file = common::io::FileHandle::open_nonblocking(path);
+ snapshot.RequireUnchanged(file.get(), path);
+ return file;
+}
 std::size_t product(std::size_t a, std::size_t b) { return checked_multiply(a, b, "calibration dimensions overflow"); }
 class NpyHeader {
 public:
@@ -266,8 +271,7 @@ struct CalibrationReader::State {
    decoder.emplace();
   } else {
    const auto snapshot = regular_snapshot(request.path);
-   file = common::io::FileHandle::open_nonblocking(request.path);
-   snapshot.RequireUnchanged(file.get(), request.path);
+   file = open_snapshot(request.path, snapshot);
    files.emplace(request.path, snapshot);
    if (request.source == CalibrationSource::NormalizedArray) {
     if (lower_extension(request.path) != ".npy") throw std::invalid_argument("normalized calibration file must be .npy");
@@ -431,8 +435,7 @@ DeploymentArtifactFact CalibrationReader::deployment_fact(std::stop_token stop) 
  } else {
   for (const auto& path : state.images) {
    const auto& snapshot = state.files.at(path);
-   const auto file = common::io::FileHandle::open_nonblocking(path);
-   snapshot.RequireUnchanged(file.get(), path);
+   const auto file = open_snapshot(path, snapshot);
    text(path.filename().string());
    hash_span(file, 0, snapshot.bytes);
    snapshot.RequireUnchanged(file.get(), path);
@@ -472,8 +475,7 @@ std::size_t CalibrationReader::read_batch(std::size_t first, std::span<float> ou
   if (s.decoder) {
    const auto& path = s.images[ordinal];
    const auto& snapshot = s.files.at(path);
-   const auto file = common::io::FileHandle::open_nonblocking(path);
-   snapshot.RequireUnchanged(file.get(), path);
+   const auto file = open_snapshot(path, snapshot);
    s.encoded.resize(checked_cast<std::size_t>(snapshot.bytes, "calibration image too large"));
    file.pread_all(s.encoded.data(), s.encoded.size(), 0);
    try {

@@ -2,6 +2,7 @@
 #include "src/backend/ml/cuda/torch_autocast_scope.h"
 #include "src/backend/models/rfdetr/core/detail/modules_technical.h"
 #include "src/backend/models/rfdetr/core/model.h"
+#include "src/backend/models/rfdetr/core/tests/class_artifact_fixture.h"
 #include "src/backend/models/rfdetr/contract/preset_catalog.h"
 #include "src/test_support/error_expectation_test_utils.hpp"
 #include <ATen/CPUGeneratorImpl.h>
@@ -168,9 +169,7 @@ TEST_CASE("Final inference projections preserve full predictions across compilat
  const fixture::FullMatrixPrecision precision;
  torch::NoGradGuard no_grad;
  for (const auto preset : {"rf-detr-nano", "rf-detr-seg-nano", "rf-detr-keypoint-preview", "rf-detr-atto"}) {
-  auto config = rf::native_config_from_preset(*rf::find_preset_catalog_entry(preset));
-  config.resolution = config.patch_size * config.num_windows * 2;
-  config.num_queries = config.num_select = 3;
+  auto config = rf::test_support::small_preset_config(preset);
   config.group_detr = 2;
   config.aux_loss = true;
   if (config.dec_layers > 0) config.dec_layers = 2;
@@ -329,9 +328,7 @@ TEST_CASE("New backbone and joint families execute every compilation mode with r
  const fixture::FullMatrixPrecision precision;
  const torch::Device device(torch::kCUDA, 0);
  for (const auto preset : {"rf-detr-xlarge", "rf-detr-atto", "rf-detr-femto", "rf-detr-keypoint-preview"}) {
-  auto config = rf::native_config_from_preset(*rf::find_preset_catalog_entry(preset));
-  config.resolution = config.patch_size * config.num_windows * 2;
-  config.num_queries = config.num_select = 3;
+  auto config = rf::test_support::small_preset_config(preset);
   config.group_detr = 2;
   if (config.has_keypoints()) {
    config.num_classes = 4;

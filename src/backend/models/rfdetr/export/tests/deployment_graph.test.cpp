@@ -17,6 +17,7 @@
 #include "src/backend/models/rfdetr/export/precision_graph.h"
 #include "src/backend/models/rfdetr/export/precision_graph_io.h"
 #include "src/backend/models/rfdetr/export/quantization_plan.h"
+#include "src/backend/models/rfdetr/core/tests/class_artifact_fixture.h"
 #include "src/backend/models/rfdetr/export/quantization_probe_ort.h"
 #include "src/backend/models/rfdetr/core/keypoint_layout.h"
 #include "src/frameworks/gpu/cuda/cuda_error.h"
@@ -241,34 +242,57 @@ pg::Value value_info(std::string name, int type, std::initializer_list<std::int6
  for (auto dim : shape) tensor->mutable_shape()->add_dim()->set_dim_value(dim);
  return value;
 }
-pg::Node& op(pg::Graph& graph, std::string kind, std::string name, std::initializer_list<std::string> inputs, std::string output) {
- auto& n = *graph.add_node();
- n.set_op_type(std::move(kind));
- n.set_name(std::move(name));
- for (const auto& input : inputs) n.add_input(input);
- n.add_output(std::move(output));
- return n;
-}
-pg::Model tiny_graph() {
+pg::Model graph_fixture(std::int64_t opset) {
  pg::Model model;
  model.set_ir_version(9);
- model.add_opset_import()->set_version(17);
+ model.add_opset_import()->set_version(opset);
+ return model;
+}
+void cast_target(pg::Node& cast, int type) {
+ auto& target = *cast.add_attribute();
+ target.set_name("to");
+ target.set_type(pg::Attribute::INT);
+ target.set_i(type);
+}
+void patch_strides(pg::Node& convolution, int patch) {
+ auto& strides = *convolution.add_attribute();
+ strides.set_name("strides");
+ strides.set_type(pg::Attribute::INTS);
+ strides.add_ints(patch);
+ strides.add_ints(patch);
+}
+pg::Tensor& true_condition(pg::Graph& graph) {
+ auto& predicate = *graph.add_initializer();
+ predicate.set_name("condition");
+ predicate.set_data_type(pg::Tensor::BOOL);
+ predicate.add_int32_data(1);
+ return predicate;
+}
+pg::Tensor& float_initializer(pg::Graph& graph, std::string name, std::initializer_list<std::int64_t> shape) {
+ auto& tensor = *graph.add_initializer();
+ tensor.set_name(std::move(name));
+ tensor.set_data_type(pg::Tensor::FLOAT);
+ for (auto extent : shape) tensor.add_dims(extent);
+ return tensor;
+}
+mmltk::backend::data::CompiledDataset compiled_calibration_fixture(const mmltk::backend::data::testsupport::FixtureSpec& spec) {
+ mmltk::backend::data::testsupport::create_compiled_fixture(spec, false);
+ return mmltk::backend::data::CompiledDataset::open(mmltk::backend::data::testsupport::compiled_bin_path(spec));
+}
+pg::Model tiny_graph() {
+ auto model = graph_fixture(17);
  auto& g = *model.mutable_graph();
  g.set_name("detection");
  *g.add_input() = value_info("pixels", pg::Tensor::FLOAT, {1, 3, 1, 4});
  *g.add_output() = value_info("dets", pg::Tensor::FLOAT, {1, 3, 4});
  *g.add_output() = value_info("labels", pg::Tensor::FLOAT, {1, 3, 4});
- auto& weight = *g.add_initializer();
- weight.set_name("weight");
- weight.set_data_type(pg::Tensor::FLOAT);
- weight.add_dims(4);
- weight.add_dims(4);
+ auto& weight = float_initializer(g, "weight", {4, 4});
  for (int i = 0; i < 16; ++i) weight.add_float_data(static_cast<float>(i) / 8);
  pg::append_integers(g, "dims", std::array<std::int64_t, 3>{1, 3, 4});
- op(g, "Reshape", "reshape", {"pixels", "dims"}, "rows");
- op(g, "Identity", "alias", {"weight"}, "aliased");
- op(g, "MatMul", "/transformer/decoder/linear/MatMul", {"rows", "aliased"}, "labels");
- op(g, "Identity", "boxes", {"labels"}, "dets");
+ pg::append_op(*g.mutable_node(), "Reshape", "reshape", {"pixels", "dims"}, "rows");
+ pg::append_op(*g.mutable_node(), "Identity", "alias", {"weight"}, "aliased");
+ pg::append_op(*g.mutable_node(), "MatMul", "/transformer/decoder/linear/MatMul", {"rows", "aliased"}, "labels");
+ pg::append_op(*g.mutable_node(), "Identity", "boxes", {"labels"}, "dets");
  return model;
 }
 class CpuProbe final {
@@ -383,9 +407,7 @@ void compare_rounding_axes(const pg::Model& upstream, const Json& cases) {
  for (const auto& reference : cases) {
   const auto axis = reference.at("axis").get<int>();
   CAPTURE(axis);
-  pg::Model source_model;
-  source_model.set_ir_version(9);
-  source_model.add_opset_import()->set_version(19);
+  auto source_model = graph_fixture(19);
   auto& g = *source_model.mutable_graph();
   g.set_name("rounding");
   *g.add_input() = value_info("pixels", pg::Tensor::FLOAT, {1, 3, 1, 3});
@@ -394,22 +416,22 @@ void compare_rounding_axes(const pg::Model& upstream, const Json& cases) {
   *g.add_initializer() = *weight;
   pg::append_integers(g, "rows_shape", std::array<std::int64_t, 2>{3, 3});
   pg::append_integers(g, "labels_shape", std::array<std::int64_t, 3>{1, 3, 3});
-  op(g, "Reshape", "rows", {"pixels", "rows_shape"}, "flat");
+  pg::append_op(*g.mutable_node(), "Reshape", "rows", {"pixels", "rows_shape"}, "flat");
   const std::string layer = "/transformer/decoder/projection";
-  auto& projection = op(g, axis == 0 ? "Gemm" : "MatMul", layer, {"flat", "weight"}, "y");
+  auto& projection = pg::append_op(*g.mutable_node(), axis == 0 ? "Gemm" : "MatMul", layer, {"flat", "weight"}, "y");
   if (axis == 0) {
    auto* transpose = projection.add_attribute();
    transpose->set_type(pg::Attribute::INT);
    transpose->set_name("transB");
    transpose->set_i(1);
   }
-  op(g, "Reshape", "logits", {"y", "labels_shape"}, "labels");
+  pg::append_op(*g.mutable_node(), "Reshape", "logits", {"y", "labels_shape"}, "labels");
   auto* boxes = g.add_initializer();
   boxes->set_name("boxes");
   boxes->set_data_type(pg::Tensor::FLOAT);
   for (auto d : {1, 3, 4}) boxes->add_dims(d);
   for (int n = 0; n < 12; ++n) boxes->add_float_data(0);
-  op(g, "Identity", "box_head", {"boxes"}, "dets");
+  pg::append_op(*g.mutable_node(), "Identity", "box_head", {"boxes"}, "dets");
   write_graph(source, source_model);
   auto admitted = pg::open_graph(source, request);
   pg::CalibrationReader reader(admitted.input());
@@ -583,9 +605,7 @@ void compare_mixed(const pg::Model& model, const pg::Model& upstream, const Json
 void compare_guard_rows(const pg::Graph& original, const pg::Node& gate, const pg::Node& soft) {
  // Slice the emitted predicate and probability graph at the actual score edge.
  // This keeps the production constants, axes, casts and Where branch ordering.
- pg::Model model;
- model.set_ir_version(9);
- model.add_opset_import()->set_version(19);
+ auto model = graph_fixture(19);
  auto& g = *model.mutable_graph();
  g.set_name("native-guard");
  const auto& score = soft.input(0);
@@ -623,9 +643,7 @@ std::string channel_digest(const pg::Index& index, const pg::PlannedWeight& w) {
 }
 constexpr std::string_view attention_prefix = "/backbone/backbone.0/encoder/encoder/encoder/layer.0/attention/";
 pg::Model attention_fixture(int length) {
- pg::Model model;
- model.set_ir_version(9);
- model.add_opset_import()->set_version(19);
+ auto model = graph_fixture(19);
  auto& g = *model.mutable_graph();
  g.set_name("attention");
  *g.add_input() = value_info("x", pg::Tensor::FLOAT, {1, 1, length, 16});
@@ -637,23 +655,24 @@ pg::Model attention_fixture(int length) {
  weight->add_dims(16);
  weight->add_dims(16);
  for (int i = 0; i < 256; ++i) weight->add_float_data(i % 17 == 0 ? 1.F : 0.F);
- for (auto part : {"q", "k", "v"}) op(g, "MatMul", prefix + part, {"x", "w"}, part);
- auto& trans = op(g, "Transpose", "transposed", {"k"}, "kt");
+ for (auto part : {"q", "k", "v"}) pg::append_op(*g.mutable_node(), "MatMul", prefix + part, {"x", "w"}, part);
+ auto& trans = pg::append_op(*g.mutable_node(), "Transpose", "transposed", {"k"}, "kt");
  auto* order = trans.add_attribute();
  order->set_name("perm");
  order->set_type(pg::Attribute::INTS);
  for (int dim : {0, 1, 3, 2}) order->add_ints(dim);
- op(g, "MatMul", prefix + "scores", {"q", "kt"}, "scores");
- op(g, "Softmax", prefix + "probabilities", {"scores"}, "p");
- op(g, "MatMul", prefix + "context", {"p", "v"}, "c");
- op(g, "MatMul", prefix + "out", {"c", "w"}, "projected");
- op(g, "MatMul", "/transformer/decoder/feedforward", {"x", "w"}, "unrelated");
+ pg::append_op(*g.mutable_node(), "MatMul", prefix + "scores", {"q", "kt"}, "scores");
+ pg::append_op(*g.mutable_node(), "Softmax", prefix + "probabilities", {"scores"}, "p");
+ pg::append_op(*g.mutable_node(), "MatMul", prefix + "context", {"p", "v"}, "c");
+ pg::append_op(*g.mutable_node(), "MatMul", prefix + "out", {"c", "w"}, "projected");
+ pg::append_op(*g.mutable_node(), "MatMul", "/transformer/decoder/feedforward", {"x", "w"}, "unrelated");
  return model;
 }
 std::map<std::string, torch::Tensor> run_reference(pg::Model& model, std::span<const std::string> extra, const torch::Tensor& pixels) { return CpuProbe(model, extra).run(pixels); }
 void check_values(const torch::Tensor& actual, const torch::Tensor& expected, bool half) {
  // Same pointwise value policy as RF-DETR's upstream_oracle_fixture.cpp.
  REQUIRE(actual.sizes() == expected.sizes());
+ // CLEANUP-IGNORE: Independent export and continued-training comparisons reject nonfinite tensors before applying different numerical policies.
  REQUIRE(torch::isfinite(actual).all().item<bool>());
  REQUIRE(torch::isfinite(expected).all().item<bool>());
  const double relative = half ? .015 : .0003, absolute = half ? .002 : 2e-5;
@@ -791,6 +810,7 @@ void check_engine_archive(const fs::path& graph_path, const fs::path& engine_pat
  const rf::testsupport::OracleArchive& archive, const Json& record, std::string_view precision, const fs::path& reference_inspector, const fs::path& inspector_output,
  const mmltk::backend::data::CompiledDataset& truth, const rf::RfdetrOutputContract& contract, std::shared_ptr<const rf::ResolvedClassLayout> layout, Json& observed) {
  namespace runtime = mmltk::backend::ml::runtime;
+ // CLEANUP-IGNORE: Independent engine/archive and profile tests each retain their own CUDA stream and expose the same borrowed handle type.
  auto stream = mmltk::backend::ml::cuda::getStreamFromPool(false, 0);
  const runtime::BorrowedCommandStream command{reinterpret_cast<std::uintptr_t>(stream.stream()), true};
  rf::DeploymentGraph graph(graph_path, {}, std::nullopt);
@@ -1249,9 +1269,7 @@ TEST_CASE("Deployment evidence binds source, sample and role identities", "[rfde
 TEST_CASE("RF-DETR export preserves registered module and arithmetic origins on individual ONNX operations", "[rfdetr][onnx][deployment]") {
  for (std::string_view preset : {"rf-detr-seg-nano", "rf-detr-femto", "rf-detr-keypoint-preview"}) DYNAMIC_SECTION(preset) {
    namespace catalog = mmltk::backend::data::catalog;
-   auto config = rf::native_config_from_preset(*rf::find_preset_catalog_entry(preset));
-   config.resolution = config.patch_size * config.num_windows * 2;
-   config.num_queries = config.num_select = 3;
+   auto config = rf::test_support::small_preset_config(preset);
    config.dec_layers = config.group_detr = 1;
    catalog::OrderedClassCatalog names;
    names.names = {{"person"}};
@@ -1347,7 +1365,7 @@ TEST_CASE("RF-DETR export preserves registered module and arithmetic origins on 
     n.mutable_input()->SwapElements(1, 2);
     CHECK_THROWS_AS(pg::plan_int8(onnx, input.task), std::invalid_argument);
     n.mutable_input()->SwapElements(1, 2);
-    op(*onnx.mutable_graph(), "Identity", "unexpected-reader", {probabilities->output(0)}, "extra-probability");
+    pg::append_op(*onnx.mutable_graph()->mutable_node(), "Identity", "unexpected-reader", {probabilities->output(0)}, "extra-probability");
     CHECK_THROWS_AS(pg::plan_int8(onnx, input.task), std::invalid_argument);
     onnx.mutable_graph()->mutable_node()->RemoveLast();
     for (auto& context : *onnx.mutable_graph()->mutable_node())
@@ -1712,7 +1730,7 @@ TEST_CASE("FP32 graph preparation validates every binding and preserves ordered 
    error = "missing ONNX operation: " + slot.node;
   }
   SECTION("ambiguous operation") {
-   op(target, "Identity", slot.node, {"labels"}, "other");
+   pg::append_op(*target.mutable_node(), "Identity", slot.node, {"labels"}, "other");
    error = "ambiguous ONNX operation: " + slot.node;
   }
   SECTION("slot outside the current arity") {
@@ -1730,9 +1748,9 @@ TEST_CASE("FP32 graph preparation validates every binding and preserves ordered 
  SECTION("placement skips ambiguous and unnamed candidates") {
   const auto ambiguous = g.node(2).name();
   const std::string unique = "/transformer/decoder/other/MatMul";
-  op(g, "MatMul", ambiguous, {"rows", "weight"}, "second");
-  op(g, "MatMul", "", {"rows", "weight"}, "third");
-  op(g, "MatMul", unique, {"rows", "weight"}, "fourth");
+  pg::append_op(*g.mutable_node(), "MatMul", ambiguous, {"rows", "weight"}, "second");
+  pg::append_op(*g.mutable_node(), "MatMul", "", {"rows", "weight"}, "third");
+  pg::append_op(*g.mutable_node(), "MatMul", unique, {"rows", "weight"}, "fourth");
   const auto plan = pg::plan_int8(graph, admitted.task);
   REQUIRE(plan.weighted().size() == 1);
   CHECK(plan.weighted().front().node == unique);
@@ -1758,7 +1776,7 @@ TEST_CASE("FP32 graph preparation validates every binding and preserves ordered 
  }
  SECTION("nested explicit quantization") {
   auto* branch = g.add_node()->add_attribute()->mutable_g();
-  op(*branch, "DynamicQuantizeLinear", "quantized", {"pixels"}, "q");
+  pg::append_op(*branch->mutable_node(), "DynamicQuantizeLinear", "quantized", {"pixels"}, "q");
   CHECK_THROWS_AS(pg::prepare_calibration_graph(graph, admitted), std::invalid_argument);
  }
  SECTION("name resembles the native exporter without its parameter topology") {
@@ -1775,17 +1793,17 @@ TEST_CASE("FP32 graph preparation validates every binding and preserves ordered 
 TEST_CASE("Precision graph lifts scoped reductions and unsized Split without changing their semantics", "[rfdetr][onnx][deployment]") {
  auto model = tiny_graph();
  auto* g = model.mutable_graph();
- auto& branch = op(*g, "If", "branch", {"condition"}, "out");
+ auto& branch = pg::append_op(*g->mutable_node(), "If", "branch", {"condition"}, "out");
  auto* a = branch.add_attribute();
  a->set_name("then_branch");
  a->set_type(pg::Attribute::GRAPH);
  auto* nested = a->mutable_g();
- auto& reduce = op(*nested, "ReduceMean", "mean", {"labels"}, "mean_axes");
+ auto& reduce = pg::append_op(*nested->mutable_node(), "ReduceMean", "mean", {"labels"}, "mean_axes");
  auto* axes = reduce.add_attribute();
  axes->set_name("axes");
  axes->set_type(pg::Attribute::INTS);
  axes->add_ints(-1);
- auto& split = op(*nested, "Split", "split", {"labels"}, "left");
+ auto& split = pg::append_op(*nested->mutable_node(), "Split", "split", {"labels"}, "left");
  split.add_output("right");
  SECTION("unique names and default split count") {
   pg::lift_qdq_opset(model);
@@ -1800,7 +1818,7 @@ TEST_CASE("Precision graph lifts scoped reductions and unsized Split without cha
   for (auto name : {"direct-result", "nested-result", "public-result", "unread", "unlisted"}) pg::append_integers(*g, name, data);
   *g->add_output() = value_info("public-result", pg::Tensor::INT64, {1});
   *nested->add_output() = value_info("direct-result", pg::Tensor::INT64, {1});
-  auto& alternatives = op(*nested, "Alternatives", "alternatives", {}, "selected");
+  auto& alternatives = pg::append_op(*nested->mutable_node(), "Alternatives", "alternatives", {}, "selected");
   alternatives.set_domain("example");
   auto& graphs = *alternatives.add_attribute();
   graphs.set_name("choices");
@@ -1815,11 +1833,12 @@ TEST_CASE("Precision graph lifts scoped reductions and unsized Split without cha
   CHECK_FALSE(current.constant("unread"));
  }
  SECTION("schema changes outside the reviewed whitelist") {
-  op(*nested, "Pad", "pad", {"pixels"}, "padded");
+  pg::append_op(*nested->mutable_node(), "Pad", "pad", {"pixels"}, "padded");
   CHECK_THROWS_AS(pg::lift_qdq_opset(model), std::invalid_argument);
  }
 }
 TEST_CASE("FP16 graph converts constants and blocked boundaries with FP32 inputs and outputs", "[rfdetr][onnx][deployment]") {
+ // CLEANUP-IGNORE: The shared graph fixture and inspection prefix precede independent FP16 conversion and FP32 admission cases.
  auto graph = tiny_graph();
  auto& g = *graph.mutable_graph();
  auto info = pg::inspect(graph, "tiny");
@@ -1830,7 +1849,7 @@ TEST_CASE("FP16 graph converts constants and blocked boundaries with FP32 inputs
  weight.set_float_data(2, 1e8F);
  weight.set_float_data(3, std::numeric_limits<float>::infinity());
  weight.set_float_data(4, std::numeric_limits<float>::quiet_NaN());
- auto& clipped = op(g, "Min", "blocked", {"labels", "dets"}, "minimum");
+ auto& clipped = pg::append_op(*g.mutable_node(), "Min", "blocked", {"labels", "dets"}, "minimum");
  (void)clipped;
  *g.add_output() = value_info("minimum", pg::Tensor::FLOAT, {1, 3, 4});
  *g.add_output() = g.input(0);
@@ -1859,9 +1878,7 @@ TEST_CASE("FP16 graph converts constants and blocked boundaries with FP32 inputs
 }
 TEST_CASE("Patch conversion preserves C-row-column layout, bias and deployment alignment order", "[rfdetr][onnx][deployment]") {
  for (int patch : {4, 12, 16}) DYNAMIC_SECTION(patch) {
-   pg::Model model;
-   model.set_ir_version(9);
-   model.add_opset_import()->set_version(19);
+   auto model = graph_fixture(19);
    auto& g = *model.mutable_graph();
    g.set_name("patch-grid");
    *g.add_input() = value_info("image", pg::Tensor::FLOAT, {1, 3, patch * 2, patch * 3});
@@ -1877,12 +1894,8 @@ TEST_CASE("Patch conversion preserves C-row-column layout, bias and deployment a
    bias->add_dims(2);
    bias->add_float_data(1);
    bias->add_float_data(-2);
-   auto& conv = op(g, "Conv", "/backbone/backbone.0/encoder/patch/Conv", {"image", "kernel", "bias"}, "out");
-   auto* stride = conv.add_attribute();
-   stride->set_name("strides");
-   stride->set_type(pg::Attribute::INTS);
-   stride->add_ints(patch);
-   stride->add_ints(patch);
+   auto& conv = pg::append_op(*g.mutable_node(), "Conv", "/backbone/backbone.0/encoder/patch/Conv", {"image", "kernel", "bias"}, "out");
+   patch_strides(conv, patch);
    auto pixels = (torch::arange(3 * patch * 2 * patch * 3, torch::kFloat32).remainder(8) - 3).reshape({1, 3, patch * 2, patch * 3});
    const auto expected = CpuProbe(model, {}).run(pixels).at("out");
    pg::rewrite_patches(model, 32);
@@ -1914,23 +1927,19 @@ TEST_CASE("Mixed deployment resolves planned patches across both alignment passe
     kernel.set_data_type(pg::Tensor::FLOAT);
     for (auto d : {4, 3, patch, patch}) kernel.add_dims(d);
     for (int i = 0; i < 12 * patch * patch; ++i) kernel.add_float_data(static_cast<float>(i % 13 - 6) / static_cast<float>(16 * patch));
-    auto& conv = op(g, "Conv", parent + "/Conv" + (vectors.empty() ? "" : "_1"), {"pixels", kernel.name()}, "features" + id);
-    auto* strides = conv.add_attribute();
-    strides->set_name("strides");
-    strides->set_type(pg::Attribute::INTS);
-    strides->add_ints(patch);
-    strides->add_ints(patch);
-    op(g, "ReduceMean", "pool" + id, {conv.output(0), "spatial"}, "pooled" + id);
+    auto& conv = pg::append_op(*g.mutable_node(), "Conv", parent + "/Conv" + (vectors.empty() ? "" : "_1"), {"pixels", kernel.name()}, "features" + id);
+    patch_strides(conv, patch);
+    pg::append_op(*g.mutable_node(), "ReduceMean", "pool" + id, {conv.output(0), "spatial"}, "pooled" + id);
     vectors.push_back("pooled" + id);
    }
    auto pooled = vectors.front();
    if (vectors.size() == 2) {
-    op(g, "Add", "combine", {pooled, vectors.back()}, "combined");
+    pg::append_op(*g.mutable_node(), "Add", "combine", {pooled, vectors.back()}, "combined");
     pooled = "combined";
    }
-   op(g, "Reshape", "rows", {pooled, "dims"}, "rows");
-   op(g, "MatMul", "/transformer/decoder/layers.0/linear1/MatMul", {"rows", "weight"}, "labels");
-   op(g, "Identity", "boxes", {"labels"}, "dets");
+   pg::append_op(*g.mutable_node(), "Reshape", "rows", {pooled, "dims"}, "rows");
+   pg::append_op(*g.mutable_node(), "MatMul", "/transformer/decoder/layers.0/linear1/MatMul", {"rows", "weight"}, "labels");
+   pg::append_op(*g.mutable_node(), "Identity", "boxes", {"labels"}, "dets");
    const rf::AdmittedDeploymentInput input{rf::ModelTask::Detection, 1, 3, 48, 48, {}};
    const auto pixels = torch::sin(torch::arange(3 * 48 * 48, torch::kFloat32)).reshape({1, 3, 48, 48});
    auto calibration = source;
@@ -1951,8 +1960,8 @@ TEST_CASE("Semantic projection inventory distinguishes shared matrix invocations
  auto& g = *graph.mutable_graph();
  const std::string first = "/transformer/decoder/ref_point_head/layers.0/MatMul";
  g.mutable_node(2)->set_name(first);
- op(g, "MatMul", "/transformer/decoder/ref_point_head_1/layers.0/MatMul", {"labels", "weight"}, "next");
- op(g, "MatMul", "/transformer/decoder/layers.0/linear1/MatMul", {"next", "aliased"}, "last");
+ pg::append_op(*g.mutable_node(), "MatMul", "/transformer/decoder/ref_point_head_1/layers.0/MatMul", {"labels", "weight"}, "next");
+ pg::append_op(*g.mutable_node(), "MatMul", "/transformer/decoder/layers.0/linear1/MatMul", {"next", "aliased"}, "last");
  const auto selected = semantic_inputs(graph, pg::plan_int8(graph, rf::ModelTask::Detection));
  REQUIRE(selected.size() == 3);
  const auto& start = selected.at({"transformer.decoder.ref_point_head.layers.0", 0});
@@ -1978,18 +1987,15 @@ TEST_CASE("INT8 attention takes both matrix operands only with its complete comp
     CHECK(plan.activations()[5].tensor == "p");
     CHECK(plan.activations()[6].tensor == "v");
    }
-   op(g, "Identity", "second-reader", {"p"}, "duplicate");
+   pg::append_op(*g.mutable_node(), "Identity", "second-reader", {"p"}, "duplicate");
    CHECK_THROWS_AS(pg::plan_int8(model, rf::ModelTask::Detection), std::invalid_argument);
   }
 }
 TEST_CASE("FP16 restoration redirects a branch capture while preserving its local declarations", "[rfdetr][onnx][deployment]") {
  auto model = tiny_graph();
  auto& g = *model.mutable_graph();
- auto& predicate = *g.add_initializer();
- predicate.set_name("condition");
- predicate.set_data_type(pg::Tensor::BOOL);
- predicate.add_int32_data(1);
- auto& branch = op(g, "If", "choose", {"condition"}, "chosen");
+ true_condition(g);
+ auto& branch = pg::append_op(*g.mutable_node(), "If", "choose", {"condition"}, "chosen");
  branch.add_output("direct");
  for (const auto* label : {"then_branch", "else_branch"}) {
   auto* arm = branch.add_attribute();
@@ -1999,11 +2005,8 @@ TEST_CASE("FP16 restoration redirects a branch capture while preserving its loca
   nested.set_name(label);
   *nested.add_output() = value_info("result", pg::Tensor::FLOAT, {1, 3, 1, 4});
   *nested.add_output() = g.input(0);
-  auto& cast = op(nested, "Cast", "as-float", {"pixels"}, "result");
-  auto* to = cast.add_attribute();
-  to->set_name("to");
-  to->set_type(pg::Attribute::INT);
-  to->set_i(pg::Tensor::FLOAT);
+  auto& cast = pg::append_op(*nested.mutable_node(), "Cast", "as-float", {"pixels"}, "result");
+  cast_target(cast, pg::Tensor::FLOAT);
  }
  *g.add_output() = value_info("chosen", pg::Tensor::FLOAT, {1, 3, 1, 4});
  *g.add_output() = value_info("direct", pg::Tensor::FLOAT, {1, 3, 1, 4});
@@ -2172,14 +2175,14 @@ TEST_CASE("RF graph precision claims require reachable signed computation", "[rf
   g.mutable_node(2)->set_output(0, "scores");
   g.mutable_node(3)->set_input(0, "scores");
   if (random) {
-   auto& n = op(g, "RandomNormalLike", "samples", {"scores"}, "typed");
+   auto& n = pg::append_op(*g.mutable_node(), "RandomNormalLike", "samples", {"scores"}, "typed");
    auto* a = n.add_attribute();
    a->set_name("dtype");
    a->set_type(pg::Attribute::INT);
    a->set_i(dtype);
   } else {
-   op(g, "Shape", "size", {"scores"}, "extents");
-   auto& n = op(g, "ConstantOfShape", "filled", {"extents"}, "typed");
+   pg::append_op(*g.mutable_node(), "Shape", "size", {"scores"}, "extents");
+   auto& n = pg::append_op(*g.mutable_node(), "ConstantOfShape", "filled", {"extents"}, "typed");
    auto* a = n.add_attribute();
    a->set_name("value");
    a->set_type(pg::Attribute::TENSOR);
@@ -2191,12 +2194,9 @@ TEST_CASE("RF graph precision claims require reachable signed computation", "[rf
    else
     t->add_float_data(1.F);
   }
-  op(g, "Neg", "negate", {"typed"}, "negated");
-  auto& cast = op(g, "Cast", "abi", {"negated"}, "labels");
-  auto* out = cast.add_attribute();
-  out->set_name("to");
-  out->set_type(pg::Attribute::INT);
-  out->set_i(pg::Tensor::FLOAT);
+  pg::append_op(*g.mutable_node(), "Neg", "negate", {"typed"}, "negated");
+  auto& cast = pg::append_op(*g.mutable_node(), "Cast", "abi", {"negated"}, "labels");
+  cast_target(cast, pg::Tensor::FLOAT);
   const rf::DeploymentArtifactFact fact{1, rf::DeploymentPrecision::Float32, std::string(rf::kDeploymentRecipe)};
   if (embedded) pg::set_deployment_fact(graph, fact);
   write_graph(input, graph);
@@ -2212,8 +2212,8 @@ TEST_CASE("RF graph precision claims require reachable signed computation", "[rf
  SECTION("live DOUBLE cast under a floating declaration") {
   auto& g = *graph.mutable_graph();
   g.mutable_node(2)->set_output(0, "raw");
-  auto& wide = op(g, "Cast", "wide", {"raw"}, "wide_value");
-  auto& narrow = op(g, "Cast", "narrow", {"wide_value"}, "labels");
+  auto& wide = pg::append_op(*g.mutable_node(), "Cast", "wide", {"raw"}, "wide_value");
+  auto& narrow = pg::append_op(*g.mutable_node(), "Cast", "narrow", {"wide_value"}, "labels");
   for (const auto& [node, dtype] : {std::pair{&wide, pg::Tensor::DOUBLE}, std::pair{&narrow, pg::Tensor::FLOAT}}) {
    auto* t = node->add_attribute();
    t->set_name("to");
@@ -2234,8 +2234,8 @@ TEST_CASE("RF graph precision claims require reachable signed computation", "[rf
   scale->set_name("scale16");
   scale->set_data_type(pg::Tensor::FLOAT16);
   scale->add_int32_data(0x3c00);
-  op(g, "QuantizeLinear", "Q", {"rows", "scale16", "zero8"}, "quantized");
-  op(g, "DequantizeLinear", "DQ", {"quantized", "scale16", "zero8"}, "restored");
+  pg::append_op(*g.mutable_node(), "QuantizeLinear", "Q", {"rows", "scale16", "zero8"}, "quantized");
+  pg::append_op(*g.mutable_node(), "DequantizeLinear", "DQ", {"quantized", "scale16", "zero8"}, "restored");
   if (connected) g.mutable_node(2)->set_input(0, "restored");
   pg::set_deployment_fact(graph, mixed);
   CHECK_THROWS(pg::inspect(graph, input));
@@ -2287,7 +2287,7 @@ TEST_CASE("RF TensorRT floating dynamic profiles execute minimum optimum and max
  auto quantized = model;
  auto& qg = *quantized.mutable_graph();
  qg.mutable_node(2)->set_input(0, "quantized_rows");
- op(qg, "DynamicQuantizeLinear", "dynamic_quant", {"rows"}, "quantized_rows");
+ pg::append_op(*qg.mutable_node(), "DynamicQuantizeLinear", "dynamic_quant", {"rows"}, "quantized_rows");
  const auto qpath = temp.path() / "dynamic-quantized.onnx";
  write_graph(qpath, quantized);
  CHECK_THROWS(rf::DeploymentGraph(qpath, {}, std::nullopt, {}, {.optimum = 2, .maximum = 4}));
@@ -2307,7 +2307,7 @@ TEST_CASE("RF TensorRT floating dynamic profiles execute minimum optimum and max
   axes->set_name("axes");
   axes->set_type(pg::Attribute::INTS);
   axes->add_ints(0);
-  op(g, "Identity", "pooled_logits", {"dets"}, "labels");
+  pg::append_op(*g.mutable_node(), "Identity", "pooled_logits", {"dets"}, "labels");
   const auto selected = temp.path() / "pooled.onnx", destination = temp.path() / "previous.engine";
   write_graph(selected, model);
   mmltk::testsupport::write_text_file(destination, "prior generation");
@@ -2344,19 +2344,16 @@ TEST_CASE("Reduced precision owns model-relative external tensor spans before re
  auto payload = pg::floating_bytes(w);
  w.clear_float_data();
  declare_external_span(w, "tensor.data", 5, payload.size());
- op(g, "Min", "island", {"weight", "weight"}, "retained");
- auto& predicate = *g.add_initializer();
- predicate.set_name("condition");
- predicate.set_data_type(pg::Tensor::BOOL);
- predicate.add_int32_data(1);
- auto& branch = op(g, "If", "select", {"condition"}, "branch_value");
+ pg::append_op(*g.mutable_node(), "Min", "island", {"weight", "weight"}, "retained");
+ true_condition(g);
+ auto& branch = pg::append_op(*g.mutable_node(), "If", "select", {"condition"}, "branch_value");
  for (auto key : {"then_branch", "else_branch"}) {
   auto* a = branch.add_attribute();
   a->set_type(pg::Attribute::GRAPH);
   a->set_name(key);
   auto& nested = *a->mutable_g();
   nested.set_name(key);
-  auto& c = op(nested, "Constant", "shared-range", {}, "result");
+  auto& c = pg::append_op(*nested.mutable_node(), "Constant", "shared-range", {}, "result");
   auto* attr = c.add_attribute();
   attr->set_name("value");
   attr->set_type(pg::Attribute::TENSOR);
@@ -2576,7 +2573,7 @@ TEST_CASE("File admission embeds retained function and training tensors in their
   *init.add_initializer() = tensor("seed", pg::Tensor::UINT8, 1, 6, 1, "training.data");
   auto& algorithm = *info.mutable_algorithm();
   algorithm.set_name("retained-algorithm");
-  auto& constant = op(algorithm, "Constant", "update", {}, "value");
+  auto& constant = pg::append_op(*algorithm.mutable_node(), "Constant", "update", {}, "value");
   *attribute(constant.add_attribute(), "value", pg::Attribute::TENSOR).mutable_t() = tensor("update", pg::Tensor::INT8, 2, 6, 2, "training.data");
   model.add_training_info();  // Absent optional graphs must survive the walk.
   return model;
@@ -2656,13 +2653,10 @@ TEST_CASE("FP16 conversion preserves physical producer types on blocked and Laye
  auto& g = *model.mutable_graph();
  const auto input = torch::arange(12, torch::kFloat32).reshape({1, 3, 1, 4}) / 4;
  SECTION("original floating Cast downstream of Min") {
-  op(g, "Min", "minimum", {"labels", "dets"}, "min");
-  auto& cast = op(g, "Cast", "existing-cast", {"min"}, "converted");
-  auto* to = cast.add_attribute();
-  to->set_name("to");
-  to->set_type(pg::Attribute::INT);
-  to->set_i(pg::Tensor::FLOAT);
-  op(g, "Add", "sum", {"converted", "labels"}, "out");
+  pg::append_op(*g.mutable_node(), "Min", "minimum", {"labels", "dets"}, "min");
+  auto& cast = pg::append_op(*g.mutable_node(), "Cast", "existing-cast", {"min"}, "converted");
+  cast_target(cast, pg::Tensor::FLOAT);
+  pg::append_op(*g.mutable_node(), "Add", "sum", {"converted", "labels"}, "out");
   *g.add_output() = value_info("out", pg::Tensor::FLOAT, {1, 3, 4});
  }
  SECTION("FP32 stash results returned and consumed by half addition") {
@@ -2671,10 +2665,10 @@ TEST_CASE("FP16 conversion preserves physical producer types on blocked and Laye
   scale.set_data_type(pg::Tensor::FLOAT);
   scale.add_dims(4);
   for (int i = 0; i < 4; ++i) scale.add_float_data(1);
-  auto& norm = op(g, "LayerNormalization", "native-style-norm", {"labels", "scale"}, "normalized");
+  auto& norm = pg::append_op(*g.mutable_node(), "LayerNormalization", "native-style-norm", {"labels", "scale"}, "normalized");
   norm.add_output("mean");
   norm.add_output("inv");
-  op(g, "Add", "sum", {"normalized", "mean"}, "out");
+  pg::append_op(*g.mutable_node(), "Add", "sum", {"normalized", "mean"}, "out");
   *g.add_output() = value_info("out", pg::Tensor::FLOAT, {1, 3, 4});
   *g.add_output() = value_info("mean", pg::Tensor::FLOAT, {1, 3, 1});
   *g.add_output() = value_info("inv", pg::Tensor::FLOAT, {1, 3, 1});
@@ -2696,10 +2690,7 @@ TEST_CASE("FP16 conversion preserves physical producer types on blocked and Laye
 TEST_CASE("FP16 branch results and readers use the physical storage of scoped initializers", "[rfdetr][onnx][deployment]") {
  auto model = tiny_graph();
  auto& graph = *model.mutable_graph();
- auto& predicate = *graph.add_initializer();
- predicate.set_name("condition");
- predicate.set_data_type(pg::Tensor::BOOL);
- predicate.add_int32_data(1);
+ auto& predicate = true_condition(graph);
  const auto initializer = [](pg::Graph& g, const std::string& name, const std::array<float, 4>& values) {
   auto& w = *g.add_initializer();
   w.set_name(name);
@@ -2710,7 +2701,7 @@ TEST_CASE("FP16 branch results and readers use the physical storage of scoped in
  const std::array<float, 4> outer{21301.F, -24300.F, .125F, 2.F};
  initializer(graph, "captured", outer);
  *graph.add_output() = value_info("captured", pg::Tensor::FLOAT, {4});
- auto& choose = op(graph, "If", "choose", {"condition"}, "branch-weight");
+ auto& choose = pg::append_op(*graph.mutable_node(), "If", "choose", {"condition"}, "branch-weight");
  choose.add_output("minimum");
  choose.add_output("outer-minimum");
  for (const auto& out : choose.output()) *graph.add_output() = value_info(out, pg::Tensor::FLOAT, {4});
@@ -2722,8 +2713,8 @@ TEST_CASE("FP16 branch results and readers use the physical storage of scoped in
   g.set_name(arm.name());
   const float sign = positive ? 1.F : -1.F;
   initializer(g, "W", {sign * 20000.F, sign * 1e-10F, -0.F, sign * 2.25F});
-  op(g, "Min", "local-min", {"W", "W"}, "local-low");
-  op(g, "Min", "capture-min", {"captured", "captured"}, "capture-low");
+  pg::append_op(*g.mutable_node(), "Min", "local-min", {"W", "W"}, "local-low");
+  pg::append_op(*g.mutable_node(), "Min", "capture-min", {"captured", "captured"}, "capture-low");
   for (auto name : {"W", "local-low", "capture-low"}) *g.add_output() = value_info(name, pg::Tensor::FLOAT, {4});
  }
  convert_and_check_types(model);
@@ -2760,9 +2751,9 @@ TEST_CASE("FP16 branch results and readers use the physical storage of scoped in
 TEST_CASE("Generated FP16 cast node names coexist with source names and unnamed blocked operations", "[rfdetr][onnx][deployment]") {
  auto model = tiny_graph();
  auto& g = *model.mutable_graph();
- op(g, "Identity", "Cast_pixels_fp16_in", {"labels"}, "reserved");
- op(g, "Min", "", {"reserved", "dets"}, "first");
- op(g, "Min", "", {"labels", "reserved"}, "second");
+ pg::append_op(*g.mutable_node(), "Identity", "Cast_pixels_fp16_in", {"labels"}, "reserved");
+ pg::append_op(*g.mutable_node(), "Min", "", {"reserved", "dets"}, "first");
+ pg::append_op(*g.mutable_node(), "Min", "", {"labels", "reserved"}, "second");
  for (auto name : {"first", "second"}) *g.add_output() = value_info(name, pg::Tensor::FLOAT, {1, 3, 4});
  const auto pixels = torch::arange(12, torch::kFloat32).reshape({1, 3, 1, 4}) / 4;
  const auto expected = CpuProbe(model, {}).run(pixels);
@@ -2792,7 +2783,7 @@ TEST_CASE("Attention placement distinguishes projected values from hidden reachi
     scale.add_dims(16);
     for (int i = 0; i < 16; ++i) scale.add_float_data(1);
     g.mutable_node(4)->set_input(0, "normalized-q");
-    op(g, "LayerNormalization", "q-norm", {"q", "norm-scale"}, "normalized-q");
+    pg::append_op(*g.mutable_node(), "LayerNormalization", "q-norm", {"q", "norm-scale"}, "normalized-q");
     insert_before(4);
     pg::infer_shapes(model);
     if (length == 400)
@@ -2803,8 +2794,8 @@ TEST_CASE("Attention placement distinguishes projected values from hidden reachi
      REQUIRE(plan.activations().size() == 9);
      CHECK(plan.activations()[3].tensor == "normalized-q");
      // A later GELU exclusion of hidden Q must invalidate the fused placement.
-     op(g, "Erf", "side-gelu", {"q"}, "activated");
-     op(g, "Relu", "floating-reader", {"activated"}, "side-result");
+     pg::append_op(*g.mutable_node(), "Erf", "side-gelu", {"q"}, "activated");
+     pg::append_op(*g.mutable_node(), "Relu", "floating-reader", {"activated"}, "side-result");
      CHECK_THROWS_AS(pg::plan_int8(model, rf::ModelTask::Detection), std::invalid_argument);
     }
    }
@@ -2818,15 +2809,12 @@ TEST_CASE("Attention placement distinguishes projected values from hidden reachi
     weight.add_float_data(0);
     g.mutable_node(6)->set_input(1, "gathered");
     const auto prefix = std::string(attention_prefix);
-    op(g, "MatMul", prefix + "sel", {"selector", "selector-weight"}, "selector-value");
+    pg::append_op(*g.mutable_node(), "MatMul", prefix + "sel", {"selector", "selector-weight"}, "selector-value");
     insert_before(6);
-    auto& cast = op(g, "Cast", "selector-cast", {"selector-value"}, "index");
-    auto* type = cast.add_attribute();
-    type->set_name("to");
-    type->set_type(pg::Attribute::INT);
-    type->set_i(pg::Tensor::INT64);
+    auto& cast = pg::append_op(*g.mutable_node(), "Cast", "selector-cast", {"selector-value"}, "index");
+    cast_target(cast, pg::Tensor::INT64);
     insert_before(7);
-    op(g, "Gather", "take-value", {"v", "index"}, "gathered");
+    pg::append_op(*g.mutable_node(), "Gather", "take-value", {"v", "index"}, "gathered");
     insert_before(8);
     pg::infer_shapes(model);
     const auto plan = pg::plan_int8(model, rf::ModelTask::Detection);
@@ -2888,13 +2876,13 @@ pg::Model detection_mlp(int batch) {
  vector("gamma", {1, 2, 0, .5});
  vector("beta", {.125F, -.25F, 0, .5F});
  constexpr auto prefix = "/backbone/backbone.0/encoder/";
- op(graph, "LayerNormalization", std::string(prefix) + "norm", {"rows", "gamma", "beta"}, "normalized");
- op(graph, "MatMul", std::string(prefix) + "first", {"normalized", "weight"}, "first");
- op(graph, "Add", "bias1", {"beta", "first"}, "biased");
- op(graph, "Erf", "activation", {"biased"}, "activated");
- op(graph, "MatMul", std::string(prefix) + "second", {"activated", "weight"}, "second");
- op(graph, "Add", "bias2", {"second", "beta"}, "labels");
- op(graph, "MatMul", "/transformer/decoder/reader", {"normalized", "aliased"}, "dets");
+ pg::append_op(*graph.mutable_node(), "LayerNormalization", std::string(prefix) + "norm", {"rows", "gamma", "beta"}, "normalized");
+ pg::append_op(*graph.mutable_node(), "MatMul", std::string(prefix) + "first", {"normalized", "weight"}, "first");
+ pg::append_op(*graph.mutable_node(), "Add", "bias1", {"beta", "first"}, "biased");
+ pg::append_op(*graph.mutable_node(), "Erf", "activation", {"biased"}, "activated");
+ pg::append_op(*graph.mutable_node(), "MatMul", std::string(prefix) + "second", {"activated", "weight"}, "second");
+ pg::append_op(*graph.mutable_node(), "Add", "bias2", {"second", "beta"}, "labels");
+ pg::append_op(*graph.mutable_node(), "MatMul", "/transformer/decoder/reader", {"normalized", "aliased"}, "dets");
  return model;
 }
 }  // namespace
@@ -3008,8 +2996,7 @@ TEST_CASE("Calibration selection replays normalized, directory and compiled samp
  SECTION("compiled selection reads the published unit RGB by eligible slot") {
   namespace ds = mmltk::backend::data::testsupport;
   ds::FixtureSpec spec{.root_dir = (temp.path() / "dataset").string(), .width = 8, .height = 8, .num_images = 4, .background_images = 2, .pixel_evidence = true};
-  ds::create_compiled_fixture(spec, false);
-  auto compiled = mmltk::backend::data::CompiledDataset::open(ds::compiled_bin_path(spec));
+  auto compiled = compiled_calibration_fixture(spec);
   admission.width = admission.height = 8;
   admission.calibration = rf::DeploymentCalibration{rf::CalibrationSource::CompiledDataset, compiled.path(), 3};
   pg::CalibrationReader reader(admission);
@@ -3252,9 +3239,9 @@ TEST_CASE("Native CUDA mixed calibration uses real rows, shared activation bindi
  SECTION("compiled RGB receives the native normalization exactly once") {
   namespace ds = mmltk::backend::data::testsupport;
   ds::FixtureSpec spec{.root_dir = (temp.path() / "compiled-source").string(), .width = 8, .height = 8, .num_images = 3, .background_images = 2, .pixel_evidence = true};
-  ds::create_compiled_fixture(spec, false);
-  auto compiled = mmltk::backend::data::CompiledDataset::open(ds::compiled_bin_path(spec));
+  auto compiled = compiled_calibration_fixture(spec);
   build.calibration = rf::DeploymentCalibration{rf::CalibrationSource::CompiledDataset, compiled.path(), 2};
+  // CLEANUP-IGNORE: This specializes spatial dimensions; the same protobuf access prefix elsewhere specializes a dynamic batch profile.
   auto model = tiny_graph();
   auto& graph = *model.mutable_graph();
   auto* dimensions = graph.mutable_input(0)->mutable_type()->mutable_tensor_type()->mutable_shape();
@@ -3324,7 +3311,7 @@ TEST_CASE("Native CUDA mixed calibration uses real rows, shared activation bindi
  }
  SECTION("nonprojecting reader and unrepresentable normalized terms suppress smoothing") {
   auto graph = detection_mlp(1);
-  op(*graph.mutable_graph(), "Relu", "unrelated", {"normalized"}, "snooped");
+  pg::append_op(*graph.mutable_graph()->mutable_node(), "Relu", "unrelated", {"normalized"}, "snooped");
   auto skipped = prepare(1, graph);
   REQUIRE(skipped.statistics.smoothing.empty());
   graph = detection_mlp(1);
@@ -3343,24 +3330,20 @@ TEST_CASE("Native CUDA mixed calibration uses real rows, shared activation bindi
    if (node.name() == "bias1") node.set_name("z-bias");
    if (node.name() == "bias2") node.set_name("a-bias");
   }
-  op(graph, "MatMul", "/heads/float-reader", {"normalized", "weight"}, "floating");
+  pg::append_op(*graph.mutable_node(), "MatMul", "/heads/float-reader", {"normalized", "weight"}, "floating");
   // With zero weight rows the scale stays one, so 65504 exactly fails the strict FP16 fit check.
   auto& huge = *graph.add_initializer();
   huge.set_name("large-scale");
   huge.set_data_type(pg::Tensor::FLOAT);
   huge.add_dims(4);
   for (int i = 0; i < 4; ++i) huge.add_float_data(65504.F);
-  auto& zeros = *graph.add_initializer();
-  zeros.set_name("zeros");
-  zeros.set_data_type(pg::Tensor::FLOAT);
-  zeros.add_dims(4);
-  zeros.add_dims(4);
+  auto& zeros = float_initializer(graph, "zeros", {4, 4});
   for (int i = 0; i < 16; ++i) zeros.add_float_data(0.F);
-  op(graph, "LayerNormalization", encoder + "skip", {"rows", "large-scale", "beta"}, "skip-output");
-  op(graph, "MatMul", encoder + "zero-projection", {"skip-output", "zeros"}, "unused");
-  op(graph, "LayerNormalization", encoder + "a-norm", {"rows", "beta", "gamma"}, "a-normalized");
-  op(graph, "MatMul", encoder + "last", {"a-normalized", "weight"}, "last");
-  op(graph, "Identity", "existing-probe-name", {"rows"}, "a-normalized__channel_max");
+  pg::append_op(*graph.mutable_node(), "LayerNormalization", encoder + "skip", {"rows", "large-scale", "beta"}, "skip-output");
+  pg::append_op(*graph.mutable_node(), "MatMul", encoder + "zero-projection", {"skip-output", "zeros"}, "unused");
+  pg::append_op(*graph.mutable_node(), "LayerNormalization", encoder + "a-norm", {"rows", "beta", "gamma"}, "a-normalized");
+  pg::append_op(*graph.mutable_node(), "MatMul", encoder + "last", {"a-normalized", "weight"}, "last");
+  pg::append_op(*graph.mutable_node(), "Identity", "existing-probe-name", {"rows"}, "a-normalized__channel_max");
   const auto plan = pg::plan_int8(model, rf::ModelTask::Detection);
   REQUIRE(plan.smoothing().size() == 3);
   const auto& norm = plan.smoothing().front();
@@ -3414,7 +3397,7 @@ TEST_CASE("Native CUDA mixed calibration uses real rows, shared activation bindi
    head.set_data_type(pg::Tensor::FLOAT);
    for (auto d : std::array<std::int64_t, 4>{2, 3, 1, width}) head.add_dims(d);
    for (std::int64_t i = 0; i < 6 * width; ++i) head.add_float_data(0);
-   op(graph, "Identity", "task-output", {head.name()}, name);
+   pg::append_op(*graph.mutable_node(), "Identity", "task-output", {head.name()}, name);
    rf::RfdetrOutputContract contract{1U, task, {}};
    if (joints) contract.keypoints_per_class = {1};
    auto& metadata = *model.add_metadata_props();
@@ -3487,7 +3470,7 @@ TEST_CASE("Native CUDA mixed calibration uses real rows, shared activation bindi
    constant->set_data_type(pg::Tensor::FLOAT);
    constant->add_float_data(value);
    graph.mutable_node(0)->set_output(0, "pre");
-   auto& inject = op(graph, "Add", "inject", {"pre", "value"}, "rows");
+   auto& inject = pg::append_op(*graph.mutable_node(), "Add", "inject", {"pre", "value"}, "rows");
    (void)inject;
    for (int i = graph.node_size() - 1; i > 1; --i) graph.mutable_node()->SwapElements(i, i - 1);
    CHECK_THROWS(prepare(1, model));
@@ -3518,15 +3501,13 @@ TEST_CASE("Native CUDA mixed calibration uses real rows, shared activation bindi
   REQUIRE(activation_q);
   auto activation = *activation_q;
   activation.set_input(0, "half");
-  pg::Model saturation;
-  saturation.set_ir_version(9);
-  saturation.add_opset_import()->set_version(19);
+  auto saturation = graph_fixture(19);
   auto& g = *saturation.mutable_graph();
   g.set_name("activation-saturation");
   *g.add_input() = value_info("x", pg::Tensor::FLOAT, {2});
   *g.add_output() = value_info("y", pg::Tensor::FLOAT, {2});
   const auto cast = [&](const std::string& from, const std::string& to, int type) {
-   auto& node = op(g, "Cast", "cast_" + to, {from}, to);
+   auto& node = pg::append_op(*g.mutable_node(), "Cast", "cast_" + to, {from}, to);
    auto* a = node.add_attribute();
    a->set_name("to");
    a->set_type(pg::Attribute::INT);

@@ -72,19 +72,19 @@ ModelArtifactAdmission ArtifactModelRuntime::Acquire(const contracts::ModelSelec
   layout = std::move(resolved.artifacts.class_layout);
   training_config = std::move(resolved.artifacts.config);
   task = training_config->task;
- } else if (key.input == contracts::ModelArtifactInputKind::Onnx) {
-  auto inspected = rfdetr::inspect_onnx_artifact(proof, stop);
-  const auto& info = inspected.model;
-  evidence = std::move(inspected.evidence);
-  layout = *info.class_layout;
-  deployment = info.deployment;
-  task = info.output_contract ? info.output_contract->task : info.has_masks ? rfdetr::ModelTask::Segmentation : rfdetr::ModelTask::Detection;
  } else {
-  rfdetr::ModelArtifactRequest request;
-  request.tensorrt_path = artifact;
-  request.class_layout_path = key.class_layout_path;
-  const auto info = rfdetr::inspect_tensorrt_model(request, inspection_device, stop, proof);
-  if (!info.class_layout) throw std::runtime_error("TensorRT class inspection is unavailable");
+  rfdetr::ModelInfo info;
+  if (key.input == contracts::ModelArtifactInputKind::Onnx) {
+   auto inspected = rfdetr::inspect_onnx_artifact(proof, stop);
+   info = std::move(inspected.model);
+   evidence = std::move(inspected.evidence);
+  } else {
+   rfdetr::ModelArtifactRequest request;
+   request.tensorrt_path = artifact;
+   request.class_layout_path = key.class_layout_path;
+   info = rfdetr::inspect_tensorrt_model(request, inspection_device, stop, proof);
+   if (!info.class_layout) throw std::runtime_error("TensorRT class inspection is unavailable");
+  }
   layout = *info.class_layout;
   deployment = info.deployment;
   task = info.output_contract ? info.output_contract->task : info.has_masks ? rfdetr::ModelTask::Segmentation : rfdetr::ModelTask::Detection;

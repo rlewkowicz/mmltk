@@ -810,6 +810,7 @@ TEST_CASE("Live and interactive Export share admitted weights, ONNX and TensorRT
    export_draft.build_tensorrt = false;
    export_draft.simplify = false;
    const services::SettingsLocation location{(root.path() / "external-settings.json").string()};
+   // CLEANUP-IGNORE: Persisted-settings admission precedes different independent system constructions and observations.
    REQUIRE(services::SettingsStore::save(location.value(), draft, 1U).succeeded());
    SettingsSystem retained_settings;
    REQUIRE(retained_settings.Load(location).applied());
