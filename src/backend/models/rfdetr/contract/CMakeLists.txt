@@ -51,6 +51,7 @@ target_link_libraries(mmltk_backend_models_rfdetr_contract
         nlohmann_json
     PRIVATE
         mmltk::frameworks::serialization
+        mmltk::common::io
         mmltk::common::types
         mmltk::common::math
 )

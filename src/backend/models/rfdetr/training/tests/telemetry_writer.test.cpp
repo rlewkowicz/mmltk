@@ -473,7 +473,7 @@ TEST_CASE("telemetry reserves both complete periodic epoch traffic shapes", "[mo
    CHECK(document.final->history_size == evaluated_count);
    CHECK(document.record.sequence == (overflow ? 19 : 18));
    CHECK(document.record.dropped_before == (overflow ? 1 : 0));
-   CHECK_NOTHROW(r::validate_training_progress_document(document, r::training_source_catalog(run.configuration)));
+   CHECK_NOTHROW(r::validate_training_progress_document(document, r::training_source_catalog(run.configuration), run.configuration.requested_deployment_precision()));
    CHECK(held.writer->persistence().degraded == overflow);
    CHECK(held.writer->persistence().dropped_records == (overflow ? 1 : 0));
   }
@@ -609,24 +609,25 @@ TEST_CASE("Retained selectable sources reject foreign duplicate inconsistent and
  r::TrainingProgressDocument document;
  document.record = current;
  document.sources = sources;
+ const auto validate = [&] { r::validate_training_progress_document(document, sources.catalog, request.requested_deployment_precision()); };
  document.record.run_id = document.record.progress.session_id;
  for (auto& observation : document.sources.observations) observation.run_id = document.record.run_id;
- CHECK_NOTHROW(r::validate_training_progress_document(document, sources.catalog));
+ CHECK_NOTHROW(validate());
  document.record.run_id = "foreign";
  for (auto& observation : document.sources.observations) observation.run_id = document.record.run_id;
  CHECK_NOTHROW(r::validate_training_sources(document.sources, document.record));
- CHECK_THROWS(r::validate_training_progress_document(document, sources.catalog));
+ CHECK_THROWS(validate());
  document.record.run_id = document.record.progress.session_id;
  for (auto& observation : document.sources.observations) observation.run_id = document.record.run_id;
  document.record.role = r::TrainingRecordRole::Terminal;
  document.record.progress.phase = r::TrainingPhase::Error;
  document.record.progress.epoch = 0;
- CHECK_NOTHROW(r::validate_training_progress_document(document, sources.catalog));
+ CHECK_NOTHROW(validate());
  CHECK(document.sources.observations.front().progress.epoch == 4);
  CHECK(document.record.sequence == current.sequence);
  CHECK(document.record.dropped_before == 9);
  document.final.emplace();
- CHECK_THROWS(r::validate_training_progress_document(document, sources.catalog));
+ CHECK_THROWS(validate());
  // Selected terminal progress and its validated selection describe one exact
  // evaluation, including the complete summary rather than only its AP scalar.
  r::TrainingSelection selection;
@@ -649,7 +650,7 @@ TEST_CASE("Retained selectable sources reject foreign duplicate inconsistent and
  document.record.evaluated_weights = selection.artifact.weights;
  document.record.progress.artifact = selection.artifact;
  document.record.progress.val = selection.validation;
- CHECK_NOTHROW(r::validate_training_progress_document(document, sources.catalog));
+ CHECK_NOTHROW(validate());
  {
   mmltk::testsupport::ScopedTempDir output("committed-selected-deployment");
   r::TrainingRun run;
@@ -668,6 +669,9 @@ TEST_CASE("Retained selectable sources reject foreign duplicate inconsistent and
   CHECK(writer.persistence().degraded);
   r::TrainingDeployment partial{.status=r::TrainingDeploymentStatus::Failed, .onnx_path="selected.onnx", .detail="engine retirement failed"};
   writer.PublishDeployment(partial);
+  auto invalid = partial;
+  invalid.artifact.emplace().precision = partial.precision;
+  CHECK_THROWS(writer.PublishDeployment(invalid));
   const auto committed = r::decode_training_progress_document_json(mmltk::testsupport::read_text_file(output.path() / "results.json"));
   REQUIRE(committed);
   CHECK(committed->sources.deployment == partial);
@@ -675,18 +679,48 @@ TEST_CASE("Retained selectable sources reject foreign duplicate inconsistent and
   CHECK(committed->record.progress.phase == r::TrainingPhase::Completed);
  }
  document.sources.deployment=r::TrainingDeployment{.status=r::TrainingDeploymentStatus::Failed, .precision=r::DeploymentPrecision::Float16, .onnx_path="selected.onnx", .detail="engine failed"};
- CHECK_NOTHROW(r::validate_training_progress_document(document, sources.catalog));
+ CHECK_THROWS(validate());
+ auto& build = request.deployment.emplace();
+ build.precision = r::DeploymentPrecision::Float32;
+ CHECK_THROWS(validate());
+ build.precision = r::DeploymentPrecision::Float16;
+ CHECK_NOTHROW(validate());
  document.sources.deployment->status=r::TrainingDeploymentStatus::Deployed;
- CHECK_THROWS(r::validate_training_progress_document(document, sources.catalog));
+ CHECK_THROWS(validate());
  document.sources.deployment->engine_path="selected.engine";
- CHECK_THROWS(r::validate_training_progress_document(document, sources.catalog));
+ CHECK_THROWS(validate());
  document.sources.deployment->artifact=r::DeploymentArtifactFact{.precision=r::DeploymentPrecision::Float16, .recipe=std::string(r::kDeploymentRecipe)};
- CHECK_NOTHROW(r::validate_training_progress_document(document, sources.catalog));
+ auto& fact = *document.sources.deployment->artifact;
+ const auto reject = [&](auto change) {
+  const auto saved = fact;
+  change(fact);
+  CHECK_THROWS(validate());
+  fact = saved;
+ };
+ CHECK_NOTHROW(validate());
+ reject([](auto& value) { ++value.version; });
+ reject([](auto& value) { value.recipe = "unknown"; });
+ reject([](auto& value) { value.source_sha256 = std::string(64, 'z'); });
+ reject([](auto& value) { value.calibration_rows = 1; });
+ reject([](auto& value) { value.calibration_sha256 = std::string(64, 'a'); });
+ reject([](auto& value) { value.preprocessing = "unexpected"; });
+ fact.precision = document.sources.deployment->precision = build.precision = r::DeploymentPrecision::MixedInt8Float16;
+ build.calibration.emplace().source = r::CalibrationSource::TrainingSplit;
+ fact.calibration_rows = 3;
+ fact.preprocessing = "training-split";
+ fact.calibration_sha256 = std::string(64, 'b');
+ CHECK_NOTHROW(validate());
+ fact.source_sha256 = std::string(64, 'C');
+ CHECK_NOTHROW(validate());
+ reject([](auto& value) { value.calibration_rows = 0; });
+ reject([](auto& value) { value.calibration_sha256.clear(); });
+ reject([](auto& value) { value.calibration_sha256[8] = 'x'; });
+ reject([](auto& value) { value.preprocessing.clear(); });
  document.record.progress.val.reset();
- CHECK_THROWS(r::validate_training_progress_document(document, sources.catalog));
+ CHECK_THROWS(validate());
  document.record.progress.val = selection.validation;
  document.record.progress.val->bbox.ap50 = .75;
- CHECK_THROWS(r::validate_training_progress_document(document, sources.catalog));
+ CHECK_THROWS(validate());
 }
 TEST_CASE("scratch history retains original choice and lineage without a launch path", "[rfdetr][training][telemetry][encoder_pretraining]") {
  const mmltk::testsupport::ScopedTempDir root("scratch-history");

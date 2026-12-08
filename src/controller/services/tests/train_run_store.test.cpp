@@ -252,6 +252,31 @@ TEST_CASE("saved training output admits complete selected provenance and rejects
  terminal.sources.deployment->status = r::TrainingDeploymentStatus::Pending;
  save(terminal, "results.json");
  CHECK(store.Open(temp.path()).deployment == terminal.sources.deployment);
+ auto& outcome = *terminal.sources.deployment;
+ outcome.artifact = r::DeploymentArtifactFact{.precision = outcome.precision, .recipe = std::string(r::kDeploymentRecipe)};
+ outcome.status = r::TrainingDeploymentStatus::Deployed;
+ outcome.engine_path = "selected.engine";
+ save(terminal, "results.json");
+ CHECK(store.Open(temp.path()).deployment == terminal.sources.deployment);
+ run.configuration.deployment->precision = r::DeploymentPrecision::Float32;
+ save(run, "run.json");
+ CHECK_THROWS_WITH(store.Open(temp.path()), Catch::Matchers::ContainsSubstring("attempt configuration"));
+ run.configuration.deployment.reset();
+ save(run, "run.json");
+ CHECK_THROWS_WITH(store.Open(temp.path()), Catch::Matchers::ContainsSubstring("attempt configuration"));
+ auto legacy = nlohmann::json::parse(mmltk::testsupport::read_text_file(temp.path() / "results.json"));
+ legacy["sources"].erase("deployment");
+ std::ofstream(temp.path() / "results.json") << legacy;
+ const auto old_selection = store.Open(temp.path());
+ CHECK(old_selection.selected == selected);
+ CHECK_FALSE(old_selection.deployment);
+ run.configuration.deployment.emplace();
+ save(run, "run.json");
+ outcome.artifact->recipe.clear();
+ save(terminal, "results.json");
+ CHECK_THROWS_WITH(store.Open(temp.path()), Catch::Matchers::ContainsSubstring("deployment provenance"));
+ // Foreign terminal facts cannot attach to the current attempt, even when
+ // their artifact recipe would be inadmissible in the current selection.
  terminal.record.attempt_id = "previous";
  save(terminal,"results.json");
  CHECK_FALSE(store.Open(temp.path()).deployment);

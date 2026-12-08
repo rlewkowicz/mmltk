@@ -8,6 +8,7 @@
 #include <array>
 #include <catch2/catch_test_macros.hpp>
 #include <catch2/generators/catch_generators.hpp>
+#include <catch2/matchers/catch_matchers_string.hpp>
 #include <cerrno>
 #include <chrono>
 #include <csignal>
@@ -1166,41 +1167,131 @@ TEST_CASE("Train process run owns its stop token, forwards progress, and reaps s
  CHECK(source.RequestCancel());
 }
 TEST_CASE("Training process exit reconciles the selected attempt and independent deployment outcome", "[gui][services][train]") {
- enum class Exit { Normal, OldResult, Failure, Signal, Cancelled };
- const auto mode = GENERATE(Exit::Normal, Exit::OldResult, Exit::Failure, Exit::Signal, Exit::Cancelled);
+ using namespace mmltk::backend::models::rfdetr;
+ enum class Exit { Normal, OldResult, Failure, Signal, Cancelled, DamagedMirror, DamagedMirrorSelection, ForeignFirstMirror, ForeignRecovery, ReplacedSelection, FailedChildWithForeignResult,
+                   WrongPrecision, Unrequested };
+ const auto mode = GENERATE(Exit::Normal, Exit::OldResult, Exit::Failure, Exit::Signal, Exit::Cancelled, Exit::DamagedMirror, Exit::ForeignRecovery, Exit::ReplacedSelection,
+                            Exit::FailedChildWithForeignResult, Exit::WrongPrecision, Exit::Unrequested, Exit::DamagedMirrorSelection, Exit::ForeignFirstMirror);
  GatedTrainFixture fixture;
  std::string body = "out=$(MMLTK_TRAIN_FIXTURE_PROGRESS=selected-result \"" MMLTK_TRAIN_REQUEST_FIXTURE "\" \"$@\") || exit $?\n";
  body += "read ignored < \"$(dirname \"$out\")/gate\"\n";
- if (mode == Exit::Failure) body += "exit 23\n";
+ const bool child_failure = mode == Exit::Failure || mode == Exit::FailedChildWithForeignResult;
+ if (child_failure) body += "exit 23\n";
  if (mode == Exit::Signal) body += "kill -USR1 $$\n";
- auto client = TrainProcessClient::launch(train_request(fixture.output), script(fixture.temp, body));
+ auto request = train_request(fixture.output);
+ if (mode != Exit::Unrequested) request.deployment.emplace().precision = DeploymentPrecision::Float32;
+ auto client = TrainProcessClient::launch(request, script(fixture.temp, body));
  REQUIRE(ready(client.progress_fd()));
- const auto first = client.consume_progress();
- REQUIRE(first);
- REQUIRE(first->sources.selected);
+ const bool manifest_only = mode == Exit::DamagedMirror || mode == Exit::ForeignRecovery || mode == Exit::ForeignFirstMirror;
+ std::optional<TrainProcessProgress> first;
+ if (!manifest_only) {
+  first = client.consume_progress();
+  REQUIRE(first);
+  REQUIRE(first->sources.selected);
+ }
  const auto result_path = fixture.output / "results.json";
  auto document = nlohmann::json::parse(mmltk::testsupport::read_text_file(result_path));
- using namespace mmltk::backend::models::rfdetr;
- std::array<std::byte,8192> scratch{};
- const auto publish = [&](TrainingDeploymentStatus status, const char* file) {
-  const TrainingDeployment deployment{.status=status, .onnx_path="selected.onnx"};
-  document["sources"]["deployment"] = mmltk::frameworks::serialization::reflected_json(deployment, scratch, {.max_bytes=scratch.size()});
+ std::vector<std::byte> scratch(kMaximumTrainRequestJsonBytes);
+ if (manifest_only || mode == Exit::DamagedMirrorSelection) {
+  TrainingRun manifest;
+  manifest.run_id = document.at("record").at("run_id").get<std::string>();
+  manifest.attempt_id = document.at("record").at("attempt_id").get<std::string>();
+  manifest.configuration = request;
+  manifest.sources = training_source_catalog(request);
+  const auto json = mmltk::frameworks::serialization::reflected_json(manifest, scratch, {.max_bytes = scratch.size()});
+  mmltk::testsupport::write_text_file(fixture.output / "run.json", json.dump());
+ }
+ TrainingDeployment deployment{.precision = DeploymentPrecision::Float32, .onnx_path = "selected.onnx"};
+ const auto publish = [&](const char* file) {
+  document["sources"]["deployment"] = mmltk::frameworks::serialization::reflected_json(deployment, scratch, {.max_bytes = scratch.size()});
   mmltk::testsupport::write_text_file(fixture.output / file, document.dump());
  };
- mmltk::testsupport::write_text_file(fixture.output / "selected.json", document.at("sources").at("selected").dump());
- publish(TrainingDeploymentStatus::Pending, "progress.json");
- if (mode == Exit::OldResult) document["record"]["attempt_id"] = "previous";
- publish(TrainingDeploymentStatus::Cancelled, "results.json");
+ const auto publish_selection = [&] { mmltk::testsupport::write_text_file(fixture.output / "selected.json", document.at("sources").at("selected").dump()); };
+ publish_selection();
+ if (mode == Exit::WrongPrecision) deployment.precision = DeploymentPrecision::Float16;
+ publish("progress.json");
+ if (mode == Exit::WrongPrecision || mode == Exit::Unrequested) {
+  std::filesystem::remove(result_path);
+  const auto wrong_request = Catch::Matchers::ContainsSubstring("deployment differs from the attempt configuration");
+  CHECK_THROWS_WITH(client.consume_progress(), wrong_request);
+  std::filesystem::remove(fixture.output / "progress.json");
+  publish("results.json");
+  fixture.Release();
+  REQUIRE(ready(client.pid_fd()));
+  CHECK_THROWS_WITH(finish_train_client(client), wrong_request);
+  return;
+ }
+ const bool foreign_recovery = mode == Exit::ForeignRecovery || mode == Exit::FailedChildWithForeignResult;
+ if (mode == Exit::OldResult || foreign_recovery) document["record"]["attempt_id"] = "previous";
+ if (mode == Exit::ReplacedSelection) {
+  auto& selected = document["sources"]["selected"];
+  selected["artifact"]["path"] = "replacement.pt";
+  document["final"]["selected"] = selected;
+  document["record"]["progress"]["artifact"] = selected["artifact"];
+  publish_selection();
+ }
+ deployment.status = TrainingDeploymentStatus::Cancelled;
+ const bool decoded_mirror = mode == Exit::DamagedMirrorSelection || mode == Exit::ForeignFirstMirror;
+ if (mode == Exit::DamagedMirror || decoded_mirror) {
+  deployment.status = TrainingDeploymentStatus::Deployed;
+  deployment.artifact = DeploymentArtifactFact{.precision = deployment.precision, .recipe = std::string(kDeploymentRecipe)};
+  deployment.engine_path = "selected.engine";
+ }
+ publish("results.json");
+ const bool damaged = mode == Exit::DamagedMirror || mode == Exit::ReplacedSelection || foreign_recovery;
+ if (damaged) mmltk::testsupport::write_text_file(fixture.output / "progress.json", "{}");
+ if (decoded_mirror) {
+  auto advisory = document;
+  if (mode == Exit::DamagedMirrorSelection) {
+   advisory["sources"]["selected"]["artifact"]["path"] = "";
+  } else {
+   advisory["record"]["attempt_id"] = "previous";
+   for (auto& observation : advisory["sources"]["observations"]) observation["attempt_id"] = "previous";
+  }
+  mmltk::testsupport::write_text_file(fixture.output / "progress.json", advisory.dump());
+  const auto recovered = client.consume_progress();
+  REQUIRE(recovered);
+  REQUIRE(recovered->metrics);
+  CHECK(recovered->metrics->attempt_id == document.at("record").at("attempt_id").get<std::string>());
+  REQUIRE(recovered->sources.selected);
+  CHECK(recovered->sources.selected->artifact.path == "frozen-selected.pt");
+  if (first) CHECK(recovered->sources.selected == first->sources.selected);
+  CHECK(recovered->sources.deployment == deployment);
+  CHECK(recovered->persistence.degraded);
+ }
  if (mode == Exit::Cancelled) {
   REQUIRE(client.request_stop(false));
   REQUIRE(client.consume_stop_request());
  } else fixture.Release();
+ const auto missing_record = Catch::Matchers::ContainsSubstring("key 'record' not found");
+ if (mode == Exit::ForeignRecovery || mode == Exit::ReplacedSelection) {
+  REQUIRE(ready(client.pid_fd()));
+  CHECK_THROWS_WITH(finish_train_client(client), missing_record);
+  return;
+ }
+ if (mode == Exit::FailedChildWithForeignResult) {
+  REQUIRE(ready(client.pid_fd()));
+  const auto failed = finish_train_client(client).terminal;
+  CHECK(failed.outcome == TrainProcessExitOutcome::Failed);
+  CHECK(failed.exit_code == 23);
+  CHECK(failed.error.starts_with("local training exited with status 23"));
+  CHECK_THAT(failed.error, missing_record);
+  return;
+ }
  const auto finished = finish_train_client(client).terminal;
  REQUIRE(finished.final_progress);
- REQUIRE(finished.final_progress->sources.selected == first->sources.selected);
+ REQUIRE(finished.final_progress->sources.selected);
+ if (first) CHECK(finished.final_progress->sources.selected == first->sources.selected);
+ CHECK(finished.final_progress->sources.selected->artifact.path == "frozen-selected.pt");
  REQUIRE(finished.final_progress->sources.deployment);
  CHECK(finished.final_progress->sources.deployment->onnx_path == "selected.onnx");
- CHECK(finished.final_progress->sources.deployment->status == (mode == Exit::OldResult ? TrainingDeploymentStatus::Pending : TrainingDeploymentStatus::Cancelled));
+ if (mode == Exit::OldResult) CHECK(finished.final_progress->sources.deployment->status == TrainingDeploymentStatus::Pending);
+ else CHECK(finished.final_progress->sources.deployment == deployment);
+ if (mode == Exit::DamagedMirror || decoded_mirror) {
+  REQUIRE(finished.final_progress->metrics);
+  CHECK(finished.final_progress->metrics->attempt_id == document.at("record").at("attempt_id").get<std::string>());
+  CHECK(finished.final_progress->persistence.degraded);
+ }
  if (mode == Exit::Failure || mode == Exit::Signal) {
   CHECK(finished.outcome == services::TrainProcessExitOutcome::Failed);
   CHECK(finished.exit_code == (mode == Exit::Failure ? 23 : 128 + SIGUSR1));

@@ -57,14 +57,12 @@ r::TrainingOpenedRun TrainRunStore::Open(const std::filesystem::path& directory)
   if (selected->artifact.session_id != run.run_id) throw std::runtime_error("selected output belongs to another training session");
  }
  std::optional<r::TrainingDeployment> deployment;
- if (run.configuration.deployment && selected && std::filesystem::exists(canonical / "results.json")) {
+ if ((selected || run.configuration.deployment) && std::filesystem::exists(canonical / "results.json")) {
   const auto results = ReadFacts<r::TrainingProgressDocument>(canonical / "results.json", r::kTrainingProgressDocumentBytes);
-  if (results.record.run_id == run.run_id && results.record.attempt_id == run.attempt_id) {
-   r::validate_training_progress_document(results, run.sources);
+  if (results.record.run_id == run.run_id && results.record.attempt_id == run.attempt_id && (results.sources.deployment || (run.configuration.deployment && selected))) {
+   r::validate_training_progress_document(results, run.sources, run.configuration.requested_deployment_precision());
    if (results.sources.selected != selected) throw std::runtime_error("training results differ from selected output");
    deployment = results.sources.deployment;
-   if (deployment && deployment->precision != run.configuration.deployment->precision)
-    throw std::runtime_error("training deployment differs from the attempt configuration");
   }
  }
  if (run.sources != r::training_source_catalog(run.configuration)) throw std::runtime_error("training history source catalog differs from its admitted configuration");

@@ -323,5 +323,5 @@ MMLTK_REFLECT_FIELDS(TrainingProgressDocument)
 // Empty, non-object or syntactically incomplete files allow the process reader
 // to try its other persisted document. Invalid records and exceeded bounds fail.
 [[nodiscard]] std::optional<TrainingProgressDocument> decode_training_progress_document_json(std::string_view);
-void validate_training_progress_document(const TrainingProgressDocument&, const TrainingSourceCatalog&);
+void validate_training_progress_document(const TrainingProgressDocument&, const TrainingSourceCatalog&, std::optional<DeploymentPrecision> requested_precision);
 }  // namespace mmltk::backend::models::rfdetr

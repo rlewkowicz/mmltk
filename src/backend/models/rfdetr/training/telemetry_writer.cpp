@@ -359,7 +359,7 @@ void TrainingTelemetryWriter::PublishDeployment(const TrainingDeployment& outcom
  const auto& directory = state.run.configuration.output_dir;
  try {
   state.document.persistence = persistence();
-  validate_training_progress_document(state.document, state.run.sources);
+  validate_training_progress_document(state.document, state.run.sources, state.run.configuration.requested_deployment_precision());
   value = serial::reflected_json(state.document,state.scratch,{.max_bytes=kTrainingProgressDocumentBytes,.max_items=131072,.max_depth=32});
   write_file(directory / "results.json", value);
  } catch (...) {

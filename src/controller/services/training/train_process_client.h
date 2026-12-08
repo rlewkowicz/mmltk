@@ -3,6 +3,7 @@
 #include <chrono>
 #include <cstddef>
 #include <cstdint>
+#include <exception>
 #include <filesystem>
 #include <inplace_vector>
 #include <limits>
@@ -119,8 +120,11 @@ private:
   std::inplace_vector<GroupMember, kGroupMemberCapacity> group_members;
   std::filesystem::path output_directory;
   mmltk::backend::models::rfdetr::TrainingSourceCatalog source_catalog;
+  std::optional<mmltk::backend::models::rfdetr::DeploymentPrecision> requested_precision;
   std::string observed_run;
   std::string observed_attempt;
+  std::optional<mmltk::backend::models::rfdetr::TrainingSelection> observed_selection;
+  std::exception_ptr progress_error;
   std::optional<mmltk::backend::models::rfdetr::TrainingPreparationProgress> preparation;
   int progress_watch = -1;
   std::uint64_t progress_sequence = 0U;
@@ -140,6 +144,7 @@ private:
   std::chrono::milliseconds escalation_delay{std::chrono::seconds{5}};
  };
  explicit TrainProcessClient(State state) noexcept;
+ [[nodiscard]] std::optional<mmltk::backend::models::rfdetr::TrainingProgressDocument> read_document(bool after_exit);
  [[nodiscard]] std::optional<TrainProcessProgress> read_progress(bool after_exit = false);
  std::optional<State> state_;
 };

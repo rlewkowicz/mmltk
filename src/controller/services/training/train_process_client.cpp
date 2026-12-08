@@ -82,15 +82,22 @@ void arm_escalation(const int descriptor, const std::chrono::milliseconds delay_
  throw std::system_error(error, std::generic_category(), "failed to register train progress watch");
 }
 [[nodiscard]] std::string bounded_file(const std::filesystem::path& path, std::size_t limit = kProgressDocumentLimit) {
- std::error_code error;
- const auto size = std::filesystem::file_size(path, error);
- if (error) return {};
- if (size > limit) throw std::runtime_error("train progress document exceeds its fixed admission limit");
- std::ifstream input(path.c_str(), std::ios::binary);
- if (!input) return {};
- std::string result(static_cast<std::size_t>(size), '\0');
- input.read(result.data(), static_cast<std::streamsize>(result.size()));
- result.resize(static_cast<std::size_t>(input.gcount()));
+ const mmltk::common::io::ScopedFd input(::open(path.c_str(), O_RDONLY | O_NONBLOCK | O_CLOEXEC | O_NOCTTY));
+ struct stat info{};
+ if (input.get() < 0 || ::fstat(input.get(), &info) != 0 || !S_ISREG(info.st_mode) || info.st_size < 0) return {};
+ if (static_cast<std::uintmax_t>(info.st_size) > limit) throw std::runtime_error("train progress document exceeds its fixed admission limit");
+ const auto size = static_cast<std::size_t>(info.st_size);
+ std::string result;
+ result.resize_and_overwrite(size, [&](char* bytes, std::size_t) noexcept {
+  std::size_t consumed = 0;
+  while (consumed < size) {
+   const ssize_t count = ::read(input.get(), bytes + consumed, size - consumed);
+   if (count < 0 && errno == EINTR) continue;
+   if (count <= 0) break;
+   consumed += static_cast<std::size_t>(count);
+  }
+  return consumed;
+ });
  return result;
 }
 [[nodiscard]] bool consume_progress_edges(const int descriptor, const int watch) {
@@ -298,6 +305,7 @@ TrainProcessClient TrainProcessClient::launch(
   state.output_directory = request.output_dir;
   state.diagnostics = options.diagnostics;
   state.source_catalog = mmltk::backend::models::rfdetr::training_source_catalog(request);
+  state.requested_precision = request.requested_deployment_precision();
   state.status_dirty = true;
   state.progress_fd.reset(progress_descriptor(state.output_directory, state.progress_watch));
   state.control_fd.reset(event_descriptor());
@@ -387,6 +395,73 @@ std::optional<TrainProcessProgress> TrainProcessClient::consume_progress() {
  state_->status_dirty = false;
  return read_progress();
 }
+std::optional<mmltk::backend::models::rfdetr::TrainingProgressDocument> TrainProcessClient::read_document(bool after_exit) {
+ namespace r = mmltk::backend::models::rfdetr;
+ const auto& directory = state_->output_directory;
+ const auto same_attempt = [](const auto& left, const auto& right) { return left.run_id == right.run_id && left.attempt_id == right.attempt_id; };
+ const auto matches_observation = [&](const r::TrainingRecord& record) {
+  return state_->observed_run.empty() || (record.run_id == state_->observed_run && record.attempt_id == state_->observed_attempt);
+ };
+ std::optional<r::TrainingSelection> published;
+ const auto validate = [&](const r::TrainingProgressDocument& value) {
+  r::validate_training_progress_document(value, state_->source_catalog, state_->requested_precision);
+  if (!matches_observation(value.record)) throw std::runtime_error("foreign training progress source");
+  if (state_->observed_selection && value.sources.selected != state_->observed_selection)
+   throw std::runtime_error("training progress differs from the observed selection");
+  if (value.sources.deployment) {
+   if (!published) published = mmltk::frameworks::serialization::decode_reflected_json<r::TrainingSelection>(
+    bounded_file(directory / "selected.json", r::kTrainingSelectionBytes), {.max_bytes = r::kTrainingSelectionBytes, .max_items = 65536, .max_depth = 32});
+   if (value.sources.selected != published) throw std::runtime_error("training deployment differs from the published selection");
+  }
+ };
+ std::optional<r::TrainingProgressDocument> mirror;
+ std::exception_ptr mirror_error = state_->progress_error;
+ bool admitted_mirror = false;
+ const auto reject_mirror = [&](std::exception_ptr error) {
+  admitted_mirror = false;
+  if (!mirror_error) mirror_error = std::move(error);
+  state_->persistence_failed = true;
+ };
+ try {
+  mirror = r::decode_training_progress_document_json(bounded_file(directory / "progress.json"));
+  if (mirror) {
+   validate(*mirror);
+   admitted_mirror = true;
+  }
+ } catch (...) { reject_mirror(std::current_exception()); }
+ try {
+  const auto read_manifest = [&]() -> std::optional<r::TrainingRun> {
+   const auto text = bounded_file(directory / "run.json", r::kTrainingManifestBytes);
+   if (text.empty()) return std::nullopt;
+   auto run = r::decode_training_run_json(text);
+   if (admitted_mirror && !same_attempt(mirror->record, run))
+    reject_mirror(std::make_exception_ptr(std::runtime_error("foreign training progress source")));
+   return run;
+  };
+  const bool first_mirror = admitted_mirror && state_->observed_run.empty();
+  auto manifest = first_mirror ? read_manifest() : std::nullopt;
+  if (admitted_mirror && !after_exit && !mirror_error) return mirror;
+
+  auto result = r::decode_training_progress_document_json(bounded_file(directory / "results.json"));
+  if (result && matches_observation(result->record)) {
+   if (!first_mirror) manifest = read_manifest();
+   // Without an independent identity, recovery still needs the decoded
+   // mirror's run and attempt. Only admitted selections constrain the result.
+   const bool need_mirror_identity = admitted_mirror || (mirror_error && !manifest && state_->observed_run.empty());
+   if ((!manifest || same_attempt(result->record, *manifest)) && (!need_mirror_identity || (mirror && same_attempt(mirror->record, result->record)))) {
+    validate(*result);
+    if (!result->final) throw std::runtime_error("final training result lacks terminal facts");
+    if (admitted_mirror && mirror->sources.selected && mirror->sources.selected != result->sources.selected)
+     throw std::runtime_error("final training result differs from the observed selection");
+    return result;
+   }
+  }
+ } catch (...) {
+  if (!mirror_error) throw;
+ }
+ if (mirror_error) std::rethrow_exception(mirror_error);
+ return mirror;
+}
 std::optional<TrainProcessProgress> TrainProcessClient::read_progress(bool after_exit) {
  if (state_->progress_sequence == std::numeric_limits<std::uint64_t>::max()) throw std::runtime_error("train progress sequence exhausted");
  if (!state_->failure_cause.empty() && !state_->group_quiesced) {
@@ -404,49 +479,11 @@ std::optional<TrainProcessProgress> TrainProcessClient::read_progress(bool after
  namespace r = mmltk::backend::models::rfdetr;
  std::optional<r::TrainingProgressDocument> document;
  try {
-  const auto& directory = state_->output_directory;
-  std::exception_ptr mirror_error;
-  try {
-   document = r::decode_training_progress_document_json(bounded_file(directory / "progress.json"));
-  } catch (...) {
-   if (!after_exit) throw;
-   mirror_error = std::current_exception();
-  }
-  if (after_exit || !document) {
-   auto result = r::decode_training_progress_document_json(bounded_file(directory / "results.json"));
-   if (result) {
-    const auto matches = [&](const auto& identity) {
-     return result->record.run_id == identity.run_id && result->record.attempt_id == identity.attempt_id;
-    };
-    bool current = state_->observed_run.empty() || (state_->observed_run == result->record.run_id && state_->observed_attempt == result->record.attempt_id);
-    if (current && after_exit) {
-     const auto manifest = bounded_file(directory / "run.json", r::kTrainingManifestBytes);
-     if (!manifest.empty()) {
-      const auto run = r::decode_training_run_json(manifest);
-      current = matches(run);
-      if (document && (document->record.run_id != run.run_id || document->record.attempt_id != run.attempt_id)) document.reset();
-     }
-    }
-    if (current && (!document || matches(document->record))) {
-     r::validate_training_progress_document(*result, state_->source_catalog);
-     if (document && document->sources.selected && document->sources.selected != result->sources.selected)
-      throw std::runtime_error("final training result differs from the observed selection");
-     if (result->sources.deployment) {
-      const auto selected = mmltk::frameworks::serialization::decode_reflected_json<r::TrainingSelection>(
-       bounded_file(directory / "selected.json", r::kTrainingSelectionBytes), {.max_bytes=r::kTrainingSelectionBytes,.max_items=65536,.max_depth=32});
-      if (result->sources.selected != selected) throw std::runtime_error("final training result differs from the published selection");
-     }
-     document = std::move(result);
-    }
-   }
-  }
-  if (!document && mirror_error) std::rethrow_exception(mirror_error);
+  document = read_document(after_exit);
   if (document) {
-   r::validate_training_progress_document(*document, state_->source_catalog);
-   if (!state_->observed_run.empty() && (document->record.run_id != state_->observed_run || document->record.attempt_id != state_->observed_attempt))
-    throw std::runtime_error("foreign training progress source");
    state_->observed_run = document->record.run_id;
    state_->observed_attempt = document->record.attempt_id;
+   if (!state_->observed_selection && document->sources.selected) state_->observed_selection = document->sources.selected;
   }
  } catch (...) {
   state_->persistence_failed = true;
@@ -609,15 +646,22 @@ TrainProcessRunResult TrainProcessClient::Run(TrainProcessStopToken token, const
  mmltk::common::io::ScopedFd stop_fd(token.release());
  std::string output;
  for (;;) {
-  if (const auto update = consume_progress()) progress(*update);
+  if (!state_->progress_error) {
+   try {
+    if (const auto update = consume_progress()) progress(*update);
+   } catch (...) { state_->progress_error = std::current_exception(); }
+  }
   if (auto terminal = consume_exit(&output)) {
    if (terminal->final_progress) progress(*terminal->final_progress);
    return {.terminal = std::move(*terminal), .output = std::move(output)};
   }
+  // Give an available child status priority and retain the evidence error
+  // through peer retirement. A running child still reports invalid evidence.
+  if (state_->progress_error && !state_->reaped) std::rethrow_exception(std::exchange(state_->progress_error, {}));
   std::array<pollfd, 6U> ready{{
    {.fd = stdout_fd(), .events = POLLIN, .revents = 0},
    {.fd = pid_fd(), .events = POLLIN, .revents = 0},
-   {.fd = progress_fd(), .events = POLLIN, .revents = 0},
+   {.fd = state_->progress_error ? -1 : progress_fd(), .events = POLLIN, .revents = 0},
    {.fd = control_fd(), .events = POLLIN, .revents = 0},
    {.fd = escalation_fd(), .events = POLLIN, .revents = 0},
    {.fd = stop_fd.get(), .events = POLLIN, .revents = 0},

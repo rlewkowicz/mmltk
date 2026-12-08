@@ -33,6 +33,7 @@ MMLTK_REFLECT_FIELDS(DeploymentBuild)
 struct OptionalDeploymentRequest {
  std::optional<DeploymentBuild> deployment{};
  bool operator==(const OptionalDeploymentRequest&) const = default;
+ [[nodiscard]] std::optional<DeploymentPrecision> requested_deployment_precision() const noexcept { return deployment ? std::optional{deployment->precision} : std::nullopt; }
 };
 MMLTK_REFLECT_FIELDS(OptionalDeploymentRequest)
 inline constexpr std::string_view kDeploymentRecipe = "rf-detr-trt-b8d29dd-v1";
@@ -45,6 +46,7 @@ struct DeploymentArtifactFact final {
  std::uint64_t calibration_rows = 0;
  MMLTK_MAX_BYTES(64U) std::string source_sha256{};
  bool operator==(const DeploymentArtifactFact&) const = default;
+ void validate() const;
 };
 MMLTK_REFLECT_FIELDS(DeploymentArtifactFact)
 }  // namespace mmltk::backend::models::rfdetr

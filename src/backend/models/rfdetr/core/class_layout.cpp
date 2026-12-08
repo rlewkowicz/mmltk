@@ -146,16 +146,8 @@ Record decode_record(std::string_view text) {
  if (!decoded) throw std::invalid_argument("invalid RF-DETR class record");
  return std::move(*decoded);
 }
-void validate_deployment_fact(const DeploymentArtifactFact& fact) {
- const bool calibrated = fact.precision == DeploymentPrecision::MixedInt8Float16;
- if (fact.precision > DeploymentPrecision::MixedInt8Float16 || fact.version != 1 || fact.recipe != kDeploymentRecipe || calibrated != (fact.calibration_rows > 0) ||
-     calibrated != !fact.calibration_sha256.empty() || calibrated != !fact.preprocessing.empty())
-  throw std::invalid_argument("invalid RF-DETR deployment provenance");
- if (!fact.source_sha256.empty()) static_cast<void>(mmltk::common::io::parse_sha256_hex(fact.source_sha256));
- if (calibrated) static_cast<void>(mmltk::common::io::parse_sha256_hex(fact.calibration_sha256));
-}
 void validate_descriptor(const ModelClassDescriptor& descriptor) {
- if (descriptor.deployment) validate_deployment_fact(*descriptor.deployment);
+ if (descriptor.deployment) descriptor.deployment->validate();
  if (descriptor.version != (descriptor.deployment ? 2U : 1U)) throw std::invalid_argument("unsupported RF-DETR class descriptor version");
  static_cast<void>(mmltk::common::io::parse_sha256_hex(descriptor.artifact_sha256));
  const ResolvedClassLayout validated(descriptor.layout);
@@ -174,12 +166,12 @@ void validate_descriptor(const ModelClassDescriptor& descriptor) {
 }
 }  // namespace
 std::string encode_deployment_fact(const DeploymentArtifactFact& fact) {
- validate_deployment_fact(fact);
+ fact.validate();
  return encode_record(fact);
 }
 DeploymentArtifactFact decode_deployment_fact(std::string_view text) {
  auto fact = decode_record<DeploymentArtifactFact>(text);
- validate_deployment_fact(fact);
+ fact.validate();
  return fact;
 }
 std::string encode_class_layout(const ModelClassLayout& layout) {

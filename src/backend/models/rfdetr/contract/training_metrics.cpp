@@ -113,7 +113,10 @@ void validate_training_sources(const TrainingSources& sources, const TrainingRec
  if (sources.deployment) {
   const auto& outcome=*sources.deployment;
   require(sources.selected.has_value() && current.role==TrainingRecordRole::Terminal && current.progress.phase==TrainingPhase::Completed);
-  if (outcome.artifact) require(!outcome.onnx_path.empty() && outcome.artifact->precision == outcome.precision);
+  if (outcome.artifact) {
+   outcome.artifact->validate();
+   require(!outcome.onnx_path.empty() && outcome.artifact->precision == outcome.precision);
+  }
   if (outcome.status==TrainingDeploymentStatus::Deployed) require(outcome.artifact.has_value() && !outcome.engine_path.empty());
   if (!outcome.engine_path.empty()) require(!outcome.onnx_path.empty());
  }
@@ -122,7 +125,7 @@ void validate_training_sources(const TrainingSources& sources, const TrainingRec
   require(sources.selected->artifact.session_id == current.progress.session_id);
  }
 }
-void validate_training_progress_document(const TrainingProgressDocument& document, const TrainingSourceCatalog& catalog) {
+void validate_training_progress_document(const TrainingProgressDocument& document, const TrainingSourceCatalog& catalog, std::optional<DeploymentPrecision> requested_precision) {
  const auto& current = document.record;
  require(document.format_version == kTrainingRunFormat && current.format_version == kTrainingRunFormat && !current.run_id.empty() && !current.attempt_id.empty() &&
          current.progress.session_id == current.run_id && document.sources.catalog == catalog);
@@ -139,6 +142,8 @@ void validate_training_progress_document(const TrainingProgressDocument& documen
   }
  }
  validate_training_sources(document.sources, current);
+ if (document.sources.deployment && document.sources.deployment->precision != requested_precision)
+  throw std::invalid_argument("training deployment differs from the attempt configuration");
  if (document.final) { require(current.role == TrainingRecordRole::Terminal && current.progress.phase == TrainingPhase::Completed && document.final->selected == document.sources.selected); }
  if (document.sources.selected) {
   require(document.final.has_value() && current.role == TrainingRecordRole::Terminal && current.progress.phase == TrainingPhase::Completed &&
