@@ -41,6 +41,7 @@ struct BorrowedCommandStream final {
 class CudaOperationError final : public std::runtime_error {
 public:
  CudaOperationError(RuntimeStatus status, std::string_view operation);
+ static void Check(RuntimeStatus status, const char* operation);
  [[nodiscard]] RuntimeStatus status() const noexcept { return status_; }
 
 private:
@@ -61,12 +62,18 @@ struct RuntimeTensorDescriptor final {
  RuntimeShape shape{};
  RuntimeElementType element_type = RuntimeElementType::Float32;
 };
+struct RuntimeInputProfile final {
+ RuntimeShape minimum;
+ RuntimeShape maximum;
+};
 struct RuntimeModelInfo final {
  std::filesystem::path model_path;
  RuntimeTensorDescriptor input;
  std::array<RuntimeTensorDescriptor, kMaximumRuntimeOutputs> outputs{};
  std::size_t output_count = 0U;
+ std::optional<RuntimeInputProfile> input_profile{};
 };
+enum class RuntimeExecutionPurpose : std::uint8_t { Inference, Prime };
 struct RuntimeTensorBuffer final {
  void* device_data = nullptr;
  std::size_t capacity_bytes = 0U;
@@ -162,7 +169,7 @@ public:
  [[nodiscard]] BorrowedCommandStream command_stream() const noexcept;
  [[nodiscard]] RuntimeSubmission Run(
   const RuntimeTensorBuffer& input, std::span<RuntimeTensorBuffer> outputs, const RuntimeOutputBinding output_binding, const RuntimeContinuation continuation, std::shared_ptr<void> retained_storage,
-  RuntimeFailureClassifier& classify_failure = runtime_physical_failure);
+  RuntimeFailureClassifier& classify_failure = runtime_physical_failure, RuntimeExecutionPurpose purpose = RuntimeExecutionPurpose::Inference);
  void ReleaseAfterCompletion(RuntimeSubmission&& submission);
  [[nodiscard]] RuntimeStatus Close() noexcept;
  [[nodiscard]] virtual std::shared_ptr<RuntimeBackend> MakeLane(BorrowedCommandStream command_stream) const = 0;
@@ -204,7 +211,7 @@ protected:
  };
  [[nodiscard]] CudaLane& cuda_lane() noexcept { return lane_; }
  [[nodiscard]] const CudaLane& cuda_lane() const noexcept { return lane_; }
- [[nodiscard]] virtual RawSubmission Submit(const RuntimeTensorBuffer& input, std::span<RuntimeTensorBuffer> outputs, RuntimeContinuation continuation) = 0;
+ [[nodiscard]] virtual RawSubmission Submit(const RuntimeTensorBuffer& input, std::span<RuntimeTensorBuffer> outputs, RuntimeContinuation continuation, RuntimeExecutionPurpose purpose) = 0;
  [[nodiscard]] virtual RuntimeStatus ReleaseBackendResources() noexcept = 0;
 
 private:

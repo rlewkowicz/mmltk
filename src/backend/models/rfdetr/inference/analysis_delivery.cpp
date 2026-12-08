@@ -3,6 +3,7 @@
 #include "src/backend/models/rfdetr/core/sample_output.h"
 #include "src/common/math/checked_arithmetic.h"
 #include <ATen/ops/index_select.h>
+#include <cuda_runtime_api.h>
 #include "src/backend/models/rfdetr/core/postprocess.h"
 #include <limits>
 #include <stdexcept>
@@ -124,7 +125,7 @@ void deliver_analysis_output(const PostprocessedSelection& selected, const Resol
  write_analysis_keypoints(selected, output);
  if (output.colors_rgb.address)
   build_instance_colors_async(reinterpret_cast<const std::int32_t*>(output.class_references.address), count, static_cast<int>(layout.semantic() ? layout.catalog()->size() : layout.output_width()),
-   reinterpret_cast<std::uint8_t*>(output.colors_rgb.address), reinterpret_cast<cudaStream_t>(stream.native_handle));
+   reinterpret_cast<std::uint8_t*>(output.colors_rgb.address), stream.native_handle ? reinterpret_cast<cudaStream_t>(stream.native_handle) : cudaStreamLegacy);
  if (!defer_masks && output.masks.address && selected.mask_logits) write_analysis_masks(selected, output, count);
 }
 }  // namespace mmltk::backend::models::rfdetr

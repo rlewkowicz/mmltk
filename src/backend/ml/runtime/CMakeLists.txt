@@ -106,7 +106,7 @@ if(BUILD_RFDETR_NATIVE)
     mmltk_register_retained_module_importers(
         mmltk_backend_ml_runtime backend_onnx.cpp)
     mmltk_register_private_headers(
-        mmltk_backend_ml_runtime detail/tensorrt_engine_access.h)
+        mmltk_backend_ml_runtime detail/tensorrt_engine_access.h detail/tensorrt_errors.h)
     target_link_libraries(mmltk_backend_ml_runtime
         PUBLIC
             CUDA::cudart

@@ -46,30 +46,26 @@ std::string tensorrt_engine_compatibility(int device) {
  return uuid + std::to_string(properties.major) + "." + std::to_string(properties.minor) + "/" + std::to_string(getInferLibVersion()) + "." + std::to_string(NV_TENSORRT_BUILD) + "/" +
         std::to_string(driver) + "/" + std::to_string(runtime);
 }
-namespace {
-class EngineErrors final : public nvinfer1::IErrorRecorder {
-public:
- explicit EngineErrors(nvinfer1::ILogger& logger) noexcept : logger_(logger) {}
- int32_t getNbErrors() const noexcept override {
+namespace detail {
+ int32_t EngineErrors::getNbErrors() const noexcept {
   std::scoped_lock lock(mutex_);
   return count_;
  }
- nvinfer1::ErrorCode getErrorCode(int32_t index) const noexcept override {
+ nvinfer1::ErrorCode EngineErrors::getErrorCode(int32_t index) const noexcept {
   std::scoped_lock lock(mutex_);
   return index >= 0 && index < count_ ? errors_[index] : nvinfer1::ErrorCode::kUNSPECIFIED_ERROR;
  }
- ErrorDesc getErrorDesc(int32_t) const noexcept override { return "TensorRT typed engine error"; }
- bool hasOverflowed() const noexcept override {
+ bool EngineErrors::hasOverflowed() const noexcept {
   std::scoped_lock lock(mutex_);
   return overflow_;
  }
- void clear() noexcept override {
+ void EngineErrors::clear() noexcept {
   std::scoped_lock lock(mutex_);
   count_ = 0;
   overflow_ = false;
   cancellation_only_ = true;
  }
- bool reportError(nvinfer1::ErrorCode code, ErrorDesc description) noexcept override {
+ bool EngineErrors::reportError(nvinfer1::ErrorCode code, ErrorDesc description) noexcept {
   {
    std::scoped_lock lock(mutex_);
    const std::string_view message = description ? description : "";
@@ -86,9 +82,7 @@ public:
   logger_.log(nvinfer1::ILogger::Severity::kERROR, description);
   return code == nvinfer1::ErrorCode::kINTERNAL_ERROR;
  }
- RefCount incRefCount() noexcept override { return ++references_; }
- RefCount decRefCount() noexcept override { return --references_; }
- void Check(bool succeeded, std::string_view operation, bool cache = false) const {
+ void EngineErrors::Check(bool succeeded, std::string_view operation, bool cache) const {
   using Code = nvinfer1::ErrorCode;
   std::scoped_lock lock(mutex_);
   if (succeeded && count_ == 0 && !overflow_) return;
@@ -115,20 +109,43 @@ public:
   if (reported) std::rethrow_exception(reported);
   throw std::runtime_error(std::string(operation));
  }
- [[nodiscard]] bool cancellation_failure_only() const noexcept {
+ bool EngineErrors::cancellation_failure_only() const noexcept {
   std::scoped_lock lock(mutex_);
   return !overflow_ && cancellation_only_;
  }
-
-private:
- nvinfer1::ILogger& logger_;
- mutable std::mutex mutex_;
- std::array<nvinfer1::ErrorCode, 32U> errors_{};
- int32_t count_ = 0;
- bool overflow_ = false;
- bool cancellation_only_ = true;
- std::atomic<RefCount> references_{0};
-};
+ bool EngineErrors::permits_capture_fallback() const noexcept {
+  std::scoped_lock lock(mutex_);
+  return !overflow_ && std::all_of(errors_.begin(), errors_.begin() + count_, [](auto code) { return code == nvinfer1::ErrorCode::kUNSUPPORTED_STATE; });
+ }
+ bool EngineErrors::CheckCapture(bool issued, cudaError_t submitted, cudaError_t ended, cudaError_t pending) const {
+  const std::array<std::pair<cudaError_t, const char*>, 3> statuses{{
+   {submitted, "enqueue TensorRT inference capture"}, {ended, "end TensorRT inference capture"}, {pending, "finish TensorRT inference capture"}
+  }};
+  std::exception_ptr failure;
+  std::exception_ptr refusal;
+  bool unsupported = false;
+  for (const auto& [status, operation] : statuses) {
+   if (status == cudaSuccess) continue;
+   auto& cause = capture_refusal(status) ? refusal : failure;
+   cause = frameworks::gpu::combine_image_failures(cause, std::make_exception_ptr(CudaOperationError(status, operation)));
+   unsupported = unsupported || status == cudaErrorStreamCaptureUnsupported;
+  }
+  const bool recorded = getNbErrors() != 0 || hasOverflowed();
+  if (refusal && !failure && permits_capture_fallback() && (issued || unsupported || recorded)) return false;
+  if (recorded) {
+   try { Check(false, "TensorRT captured enqueueV3 failed"); }
+   catch (...) { failure = frameworks::gpu::combine_image_failures(failure, std::current_exception()); }
+  }
+  // An invalidated capture is expected after an independent failure and does
+  // not turn a recoverable allocation refusal into a lost CUDA lane.
+  if (failure) std::rethrow_exception(failure);
+  if (refusal) std::rethrow_exception(refusal);
+  if (!issued) Check(false, "TensorRT captured enqueueV3 failed");
+  return true;
+ }
+}  // namespace detail
+using detail::EngineErrors;
+namespace {
 void destroy_builder(nvinfer1::IBuilder* pointer) noexcept { delete pointer; }
 void destroy_network(nvinfer1::INetworkDefinition* pointer) noexcept { delete pointer; }
 void destroy_config(nvinfer1::IBuilderConfig* pointer) noexcept { delete pointer; }
@@ -533,6 +550,7 @@ struct TensorRtEngine::Impl {
  TensorRtEngineOptions options;
  Logger logger;
  EngineErrors errors;
+ std::mutex engine_mutex;
  RuntimeOwner runtime{nullptr, destroy_runtime};
  EngineOwner engine{nullptr, destroy_engine};
  HostMemoryOwner serialized{nullptr, destroy_host_memory};
@@ -545,12 +563,32 @@ TensorRtEngine::TensorRtEngine(TensorRtEngine&&) noexcept = default;
 TensorRtEngine& TensorRtEngine::operator=(TensorRtEngine&&) noexcept = default;
 bool TensorRtEngine::cancelled() const noexcept { return impl_->cancelled; }
 std::int32_t TensorRtEngine::device() const noexcept { return impl_->options.device; }
-nvinfer1::ICudaEngine& detail::TensorRtEngineAccess::Get(const TensorRtEngine& owner) noexcept { return *owner.impl_->engine; }
+detail::TensorRtEngineAccess::TensorRtEngineAccess(const TensorRtEngine& owner, EngineErrors* creation_errors)
+    : lock_(owner.impl_->engine_mutex), engine_(*owner.impl_->engine), creation_errors_(creation_errors) {
+ if (creation_errors_) {
+  creation_errors_->clear();
+  previous_ = engine_.getErrorRecorder();
+  engine_.setErrorRecorder(creation_errors_);
+ }
+}
+detail::TensorRtEngineAccess::~TensorRtEngineAccess() {
+ if (creation_errors_) engine_.setErrorRecorder(previous_);
+}
+std::unique_ptr<nvinfer1::IExecutionContext> detail::TensorRtEngineAccess::CreateContext() const {
+ if (!creation_errors_) throw std::logic_error("TensorRT context creation requires a lane error recorder");
+ auto context = std::unique_ptr<nvinfer1::IExecutionContext>(engine_.createExecutionContext());
+ // TensorRT children inherit the recorder when created. On failure destroy a
+ // partial context here, while its recorder and the engine lock are both live.
+ creation_errors_->Check(context != nullptr, "TensorRT failed to create an execution context");
+ return context;
+}
+detail::EngineErrors detail::TensorRtEngineAccess::ContextErrors(const TensorRtEngine& owner) noexcept { return EngineErrors(owner.impl_->logger); }
 const std::filesystem::path& TensorRtEngine::model_path() const noexcept { return impl_->model_path; }
 bool TensorRtEngine::built_from_onnx() const noexcept { return impl_->built_from_onnx; }
 std::uintptr_t TensorRtEngine::native_engine_handle() const noexcept { return reinterpret_cast<std::uintptr_t>(impl_->engine.get()); }
 void TensorRtEngine::CheckOperation(const bool succeeded, const std::string_view operation) const { impl_->errors.Check(succeeded, operation); }
 std::string TensorRtEngine::InspectLayers() const {
+ const std::lock_guard lock(impl_->engine_mutex);
  const auto inspector = std::unique_ptr<nvinfer1::IEngineInspector>(impl_->engine->createEngineInspector());
  if (!inspector) return {};
  const auto* info = inspector->getEngineInformation(nvinfer1::LayerInformationFormat::kJSON);

@@ -2575,7 +2575,8 @@ TEST_CASE("Native Live follows distinct camera detections while a consumer retai
  chosen.enable_model = true;
  chosen.model_source = contracts::ModelSelectionSource::Custom;
  chosen.model_input = contracts::ModelArtifactInputKind::Onnx;
- chosen.engine = rfdetr::InferenceArtifactKind::Onnx;
+ chosen.engine = GENERATE(rfdetr::InferenceArtifactKind::Onnx, rfdetr::InferenceArtifactKind::TensorRt);
+ CAPTURE(static_cast<unsigned>(chosen.engine));
  chosen.request.onnx_path = directory.path() / "following.onnx";
  chosen.request.resolution = 8;
  chosen.request.device_id = 0;
@@ -2586,7 +2587,7 @@ TEST_CASE("Native Live follows distinct camera detections while a consumer retai
  ModelSystem model{settings, [] { return std::make_unique<ArtifactModelRuntime>(); }};
  struct Observations {
   EventGate events;
-  std::atomic_uint64_t detected{}, busy_after{}, busy_revision{};
+  std::atomic_uint64_t first_detected{}, detected{}, busy_after{}, busy_revision{};
  } observed;
  auto driver = camera.api();
  LiveNativeConfiguration config{.video_device_directory = directory.path()};
@@ -2601,7 +2602,10 @@ TEST_CASE("Native Live follows distinct camera detections while a consumer retai
   return status;
  }};
  config.detection_completed = [&](auto completion) {
-  observed.detected = completion->capture_frame().sequence;
+  const auto sequence = completion->capture_frame().sequence;
+  std::uint64_t first{};
+  observed.first_detected.compare_exchange_strong(first, sequence);
+  observed.detected = sequence;
   observed.events.Advance();
  };
  LiveSystem live({.device = 0, .maximum_width = extent.width, .maximum_height = extent.height}, make_native_live_runtime, [&](auto) { observed.events.Advance(); },
@@ -2680,6 +2684,7 @@ TEST_CASE("Native Live follows distinct camera detections while a consumer retai
  };
  std::vector<LiveAnalysisRead> retained;
  retained.push_back(borrow(1));
+ CHECK(observed.first_detected == 1);
  const auto first_pair = pixels(retained.front());
  std::uint64_t sequence = 1;
  LiveSnapshot blocked;

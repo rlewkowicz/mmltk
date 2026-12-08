@@ -36,7 +36,7 @@ mmltk_register_retained_module_importers(
     evaluation.cpp
     native_inference_lane.cpp)
 mmltk_register_ordinary_sources(mmltk_backend_models_rfdetr_inference prediction_count.cpp analysis_delivery.cpp)
-mmltk_register_private_headers(mmltk_backend_models_rfdetr_inference analysis_delivery.h native_inference_lane.h prediction_count.h prediction_capacity.h prediction_raw_preparation.h)
+mmltk_register_private_headers(mmltk_backend_models_rfdetr_inference analysis_delivery.h native_inference_lane.h prediction_count.h prediction_capacity.h prediction_raw_preparation.h runtime_input.h)
 mmltk_register_header_isolation(mmltk_backend_models_rfdetr_inference)
 target_include_directories(mmltk_backend_models_rfdetr_inference PRIVATE
     ${CMAKE_CURRENT_SOURCE_DIR}
@@ -100,6 +100,7 @@ function(mmltk_add_backend_models_rfdetr_inference_tests)
         mmltk::backend::ml::torch_dependencies
         CUDA::cudart
         mmltk::vendor::onnxruntime
+        mmltk::vendor::tensorrt_nvinfer
         ONNX::onnx "${Protobuf_LIBRARY}"
         nlohmann_json)
     mmltk_link_declarations(mmltk_backend_models_rfdetr_inference_tests PRIVATE mmltk::backend::models::rfdetr::augmentation)
@@ -107,6 +108,8 @@ function(mmltk_add_backend_models_rfdetr_inference_tests)
         "LINKER:--wrap=cudaEventCreateWithFlags" "LINKER:--wrap=cudaEventSynchronize"
         "LINKER:--wrap=cudaEventRecord" "LINKER:--wrap=OrtGetApiBase"
         "LINKER:--wrap=cudaStreamSynchronize" "LINKER:--wrap=cudaStreamWaitEvent"
+        "LINKER:--wrap=cudaStreamBeginCapture" "LINKER:--wrap=cudaStreamEndCapture"
+        "LINKER:--wrap=cudaGraphInstantiate" "LINKER:--wrap=cudaGraphLaunch" "LINKER:--wrap=cudaGraphExecDestroy"
         "LINKER:--wrap=cuCtxGetCurrent" "LINKER:--wrap=cuCtxSetCurrent")
     mmltk_target_cuda_architectures(
         mmltk_backend_models_rfdetr_inference_tests)

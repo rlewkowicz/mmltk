@@ -839,6 +839,8 @@ public:
   };
  }
  std::function<void()> verify_selection;
+ bool startup_primed{};
+ bool primed() const noexcept override { return startup_primed; }
  void VerifyAdmission(std::stop_token) const override { if (verify_selection) verify_selection(); }
  std::function<void()> physical_completion;
  ml::runtime::RuntimeStatus ObserveCompletion(const ml::runtime::AnalysisCompletion&) noexcept override {
@@ -2506,6 +2508,7 @@ TEST_CASE("A retained Live frame keeps class evidence through preview and recipe
 }
 TEST_CASE("Model warm-up follows the installed provider across stationary input, display changes and replacement", "[live][cuda][planes]") {
  if (!testsupport::checked_cuda_device_count()) SKIP("CUDA unavailable");
+ const bool replacement_primed = GENERATE(false, true);
  StartupOwner commands;
  auto config = commands.AnalyzerConfiguration();
  config.analysis_slots = config.composite_slots = 1;
@@ -2645,23 +2648,26 @@ TEST_CASE("Model warm-up follows the installed provider across stationary input,
  wait_result(6);
  analyzer.replace([&](auto executor, std::stop_token) {
   ++installations;
-  return std::make_shared<PlaneTestProvider>(executor.native_handle, false, nullptr, false, [&](LiveFrameId id) {
+  auto replacement = std::make_shared<PlaneTestProvider>(executor.native_handle, false, nullptr, false, [&](LiveFrameId id) {
    if (id.sequence == 7) replacing.receipt().ArriveAndWait();
    if (id.sequence == 8) warmed.receipt().ArriveAndWait();
   });
+  replacement->startup_primed = replacement_primed;
+  return replacement;
  }, release);
  newer.Release();
  REQUIRE(replacing.WaitEntered(std::chrono::seconds(10)));
  analyzer.offer(single_pixel_input(stream, 8));
  replacing.Release();
  REQUIRE(warmed.WaitEntered(std::chrono::seconds(10)));
- CHECK_FALSE(analyzer.latest_completed().source());
+ if (replacement_primed) wait_result(7);
+ else CHECK_FALSE(analyzer.latest_completed().source());
  warmed.Release();
  wait_result(8);
  CHECK(installations == 2U);
  CHECK(observations[2] == 1);
  CHECK(observations[6] == 1);
- CHECK(observations[7] >= 1);  // The newly installed provider's cold result was display-skipped.
+ CHECK(observations[7] >= 1);
  CHECK(observations[8] == 1);
 }
 TEST_CASE("Live publication checks the admitted Directory catalog independently of detection count", "[live][collection][catalog]") {

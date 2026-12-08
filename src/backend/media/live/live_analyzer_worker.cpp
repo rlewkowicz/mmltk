@@ -97,6 +97,7 @@ void observe_input(const DeviceFrameView& frame, runtime::AnalysisTerminal termi
    std::to_underlying(terminal), frame.width, frame.height, read(0, 0), read(frame.width / 2, frame.height / 2), read(frame.width - 1, frame.height - 1));
  });
 }
+enum class ForwardStartup : std::uint8_t { Cold, Primed, Steady };
 struct AnalysisTiming {
  std::uint64_t installed{}, started{}, ended{};
  void observe(const DeviceFrameView& input, std::uint64_t generation, runtime::AnalysisTerminal terminal, runtime::RuntimeStatus physical, bool cold = false, bool published = false,
@@ -430,7 +431,7 @@ struct LiveAnalyzerWorker::DecisionQueue {
   LiveSampleCollector::Credit credit;
   std::stop_token installation;
   AnalysisTiming timing;
-  bool cold;
+  ForwardStartup startup;
   [[nodiscard]] std::string_view ReadCandidates(CompactReadback& readback, int device) {
    const auto& input = *completion->pixels_;
    const auto& output = *completion->annotations_;
@@ -579,13 +580,14 @@ void LiveAnalyzerWorker::evaluate_decisions(DecisionQueue& queue, std::stop_toke
      // The newer input may have advanced from pending to the provider stage.
      const auto id = completion.frame();
      const bool newer = latest_ && latest_->frame.session == id.session && latest_->frame.sequence > id.sequence;
-     if (frame.decisions && current() && !(initial->cold && newer)) {
+     if (frame.decisions && current() && !(initial->startup == ForwardStartup::Cold && newer)) {
       completed_ = std::move(frame);
       revisit_ |= policy != policy_ || view != view_;
       published = true;
      }
     }
-    initial->timing.observe(*completion.pixels_, completion.generation(), runtime::AnalysisTerminal::Completed, runtime::kRuntimeSuccess, initial->cold, published, decided);
+    // Startup evidence times the first complete source-to-result call, including postprocessing.
+    initial->timing.observe(*completion.pixels_, completion.generation(), runtime::AnalysisTerminal::Completed, runtime::kRuntimeSuccess, initial->startup != ForwardStartup::Steady, published, decided);
     {
      std::lock_guard lock(mutex_);
      queue.initial.reset();
@@ -660,7 +662,7 @@ void LiveAnalyzerWorker::run(std::stop_token stop, const std::shared_ptr<LiveCud
   const auto origin = std::make_shared<const LiveAnalysisOrigin>(device, *config_.capture.execution, release, config_.policies);
   DecisionQueue decisions;
   std::jthread decision_thread([&](std::stop_token finish) { evaluate_decisions(decisions, finish, stop, release); });
-  bool first_success = true;
+  auto startup = ForwardStartup::Cold;
   std::uint64_t installed{};
   for (;;) {
    LiveAnalysisProviderFactory factory;
@@ -702,7 +704,6 @@ void LiveAnalyzerWorker::run(std::stop_token stop, const std::shared_ptr<LiveCud
      };
      preparing(true);
      try {
-      first_success = true;
       installed = generation;
       lane->provider = factory({reinterpret_cast<std::uintptr_t>(lane->stream), true}, cancelled);
      } catch (...) {
@@ -715,6 +716,7 @@ void LiveAnalyzerWorker::run(std::stop_token stop, const std::shared_ptr<LiveCud
       physical_failure(static_cast<cudaError_t>(status));
       return;
      }
+     startup = lane->provider->primed() ? ForwardStartup::Primed : ForwardStartup::Cold;
      lane->catalog = lane->provider->catalog();
      const auto& catalog = lane->catalog;
      if (catalog.domain == data::catalog::ClassReferenceDomain::Foreground && !catalog.catalog) throw std::invalid_argument("Live foreground model has no admitted catalog");
@@ -790,7 +792,7 @@ void LiveAnalyzerWorker::run(std::stop_token stop, const std::shared_ptr<LiveCud
      // occupies the provider stage. Nothing may replace it or issue a third.
      work_.wait(lock, [&] { return !decisions.initial || decisions.failure; });
      if (decisions.failure) break;
-     decisions.initial.emplace(std::move(completion), std::move(raw), std::move(credit), cancelled, timing, std::exchange(first_success, false));
+     decisions.initial.emplace(std::move(completion), std::move(raw), std::move(credit), cancelled, timing, std::exchange(startup, ForwardStartup::Steady));
      // Only an output still owned by the provider stage may be reset during recovery.
      lane->output.reset();
      lock.unlock();

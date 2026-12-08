@@ -13,12 +13,11 @@
 #include "src/frameworks/gpu/cuda/cuda_context_scope.h"
 #include "src/frameworks/gpu/cuda/cuda_error.h"
 #include "src/frameworks/gpu/cuda/terminal_cuda_retirement_owner.h"
+#include "src/frameworks/gpu/image/image_failure.h"
 namespace mmltk::backend::ml::runtime {
-namespace {
-void require_cuda(const RuntimeStatus status, const char* operation) {
+void CudaOperationError::Check(const RuntimeStatus status, const char* operation) {
  if (status != kRuntimeSuccess) throw CudaOperationError{status, operation};
 }
-}  // namespace
 CudaOperationError::CudaOperationError(const RuntimeStatus status, const std::string_view operation)
     : std::runtime_error(std::string(operation) + ": " + cudaGetErrorString(static_cast<cudaError_t>(status))), status_(status) {}
 RuntimeStatus runtime_physical_failure(const RuntimeStatus status) noexcept { return status == cudaErrorMemoryAllocation ? kRuntimeSuccess : status; }
@@ -29,6 +28,11 @@ RuntimeStatus runtime_physical_failure(const std::exception_ptr& failure) noexce
  catch (const CudaOperationError& error) { status = error.status(); }
  catch (const frameworks::gpu::CudaError& error) { status = error.status(); }
  catch (const frameworks::gpu::CudaContextFailure&) { status = cudaErrorUnknown; }
+ catch (const frameworks::gpu::ImageFailure& error) {
+  status = runtime_physical_failure(error.primary());
+  if (status == kRuntimeSuccess) status = runtime_physical_failure(error.secondary());
+  if (status == kRuntimeSuccess && frameworks::gpu::is_image_execution_failure(failure)) status = cudaErrorUnknown;
+ }
  catch (...) {}
  return runtime_physical_failure(status);
 }
@@ -85,7 +89,7 @@ private:
 };
 RuntimeSubmission RuntimeBackend::Run(
  const RuntimeTensorBuffer& input, std::span<RuntimeTensorBuffer> outputs, const RuntimeOutputBinding output_binding, const RuntimeContinuation continuation, std::shared_ptr<void> retained_storage,
- RuntimeFailureClassifier& classify_failure) {
+ RuntimeFailureClassifier& classify_failure, RuntimeExecutionPurpose purpose) {
  auto owner = weak_from_this().lock();
  if (!owner) throw std::logic_error("runtime lane must have shared lifetime ownership");
  std::shared_ptr<void> released;
@@ -97,7 +101,7 @@ RuntimeSubmission RuntimeBackend::Run(
   output_binding.Invoke(device(), command_stream().native_handle, outputs);
   ValidateRuntimeTensorSet(model_info(), input, outputs);
   may_have_work = true;
-  const RawSubmission submitted = Submit(input, outputs, continuation);
+  const RawSubmission submitted = Submit(input, outputs, continuation, purpose);
   active_submission_.emplace(ActiveSubmission{.receipt = submitted, .retained_storage = std::move(retained_storage)});
   state_ = LaneState::Active;
   if (submitted.device != device() || submitted.output_count != outputs.size() || !submitted.stream || submitted.stream != command_stream() || submitted.completion_event == 0U) {
@@ -195,7 +199,7 @@ RuntimeBackend::CudaLane::CudaLane(const std::int32_t device, const BorrowedComm
  Activate();
  if (owns_stream_) {
   cudaStream_t stream = nullptr;
-  require_cuda(cudaStreamCreateWithFlags(&stream, cudaStreamNonBlocking), "cudaStreamCreateWithFlags");
+  CudaOperationError::Check(cudaStreamCreateWithFlags(&stream, cudaStreamNonBlocking), "cudaStreamCreateWithFlags");
   stream_ = reinterpret_cast<std::uintptr_t>(stream);
  }
  cudaEvent_t completion = nullptr;
@@ -209,15 +213,15 @@ RuntimeBackend::CudaLane::CudaLane(const std::int32_t device, const BorrowedComm
  open_ = true;
 }
 RuntimeBackend::CudaLane::~CudaLane() noexcept { static_cast<void>(Close()); }
-void RuntimeBackend::CudaLane::Activate() const { require_cuda(Select(), "cudaSetDevice"); }
+void RuntimeBackend::CudaLane::Activate() const { CudaOperationError::Check(Select(), "cudaSetDevice"); }
 void RuntimeBackend::CudaLane::Synchronize() const {
  Activate();
- require_cuda(cudaStreamSynchronize(reinterpret_cast<cudaStream_t>(stream_)), "cudaStreamSynchronize");
+ CudaOperationError::Check(cudaStreamSynchronize(reinterpret_cast<cudaStream_t>(stream_)), "cudaStreamSynchronize");
 }
 void RuntimeBackend::CudaLane::Record(const RuntimeContinuation continuation) const {
  Activate();
  continuation.Invoke(device_, stream_);
- require_cuda(cudaEventRecord(reinterpret_cast<cudaEvent_t>(completion_), reinterpret_cast<cudaStream_t>(stream_)), "cudaEventRecord");
+ CudaOperationError::Check(cudaEventRecord(reinterpret_cast<cudaEvent_t>(completion_), reinterpret_cast<cudaStream_t>(stream_)), "cudaEventRecord");
 }
 RuntimeStatus RuntimeBackend::CudaLane::Select() const noexcept { return static_cast<RuntimeStatus>(cudaSetDevice(device_)); }
 RuntimeStatus RuntimeBackend::CudaLane::Observe() const noexcept {

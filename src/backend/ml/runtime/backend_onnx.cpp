@@ -101,7 +101,7 @@ private:
   }
  }
  [[nodiscard]] const RuntimeModelInfo& model_info() const noexcept override { return info_; }
- [[nodiscard]] RawSubmission Submit(const RuntimeTensorBuffer& input, const std::span<RuntimeTensorBuffer> outputs, const RuntimeContinuation continuation) override {
+ [[nodiscard]] RawSubmission Submit(const RuntimeTensorBuffer& input, const std::span<RuntimeTensorBuffer> outputs, const RuntimeContinuation continuation, RuntimeExecutionPurpose) override {
   cuda_lane().Activate();
   if (!std::exchange(bindings_valid_, false)) {
    // Run only re-admits this lane after the failed submission physically settled.

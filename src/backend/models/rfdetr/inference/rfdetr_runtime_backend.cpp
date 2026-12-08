@@ -281,6 +281,9 @@ std::int32_t RfdetrRuntimeBackend::device() const noexcept { return lane_->devic
 std::uintptr_t RfdetrRuntimeBackend::stream() const noexcept { return lane_->command_stream().native_handle; }
 runtime::RuntimeElementType RfdetrRuntimeBackend::input_element_type() const noexcept { return lane_->model_info().input.element_type; }
 const runtime::RuntimeModelInfo& RfdetrRuntimeBackend::model_info() const noexcept { return lane_->model_info(); }
+runtime::RuntimeSubmission RfdetrRuntimeBackend::Prime(const runtime::RuntimeTensorBuffer& input) {
+ return Submit(input, {}, {}, false, 0.F, runtime::RuntimeExecutionPurpose::Prime);
+}
 runtime::RuntimeSubmission RfdetrRuntimeBackend::Run(
  const runtime::RuntimeTensorBuffer& input, std::span<runtime::AnalysisAnnotationStorage> annotations, std::span<RfdetrOutputSelection> selections, bool include_masks, float confidence_threshold) {
  if (!(confidence_threshold >= 0.0F && confidence_threshold <= 1.0F)) throw std::invalid_argument("RF-DETR confidence threshold must be finite and between zero and one");
@@ -288,6 +291,11 @@ runtime::RuntimeSubmission RfdetrRuntimeBackend::Run(
   throw std::invalid_argument("RF-DETR annotation count must equal the input batch");
  }
  if (!selections.empty() && selections.size() != annotations.size()) throw std::invalid_argument("RF-DETR selection count must equal the input batch");
+ return Submit(input, annotations, selections, include_masks, confidence_threshold, runtime::RuntimeExecutionPurpose::Inference);
+}
+runtime::RuntimeSubmission RfdetrRuntimeBackend::Submit(
+ const runtime::RuntimeTensorBuffer& input, std::span<runtime::AnalysisAnnotationStorage> annotations, std::span<RfdetrOutputSelection> selections, bool include_masks, float confidence_threshold,
+ runtime::RuntimeExecutionPurpose purpose) {
  const std::int64_t batch = input.shape.extents[0];
  if (state_->cleanup.load() != State::Cleanup::Pending || !state_->retirement->admission_open()) throw std::runtime_error("RF-DETR runtime storage is retired");
  const auto& logits = model_info().outputs[*state_->resolved_roles.index<RfdetrOutputRole::Logits>()];
@@ -431,7 +439,7 @@ runtime::RuntimeSubmission RfdetrRuntimeBackend::Run(
  },
  };
  // A receipt can outlive this wrapper. It also owns the postprocessing lane used by its continuation.
- return lane_->Run(input, state_->buffers, binding, continuation, state_, rfdetr_physical_failure);
+ return lane_->Run(input, state_->buffers, binding, purpose == runtime::RuntimeExecutionPurpose::Prime ? runtime::RuntimeContinuation{} : continuation, state_, rfdetr_physical_failure, purpose);
 }
 void RfdetrRuntimeBackend::ReleaseAfterCompletion(runtime::RuntimeSubmission&& submission) { lane_->ReleaseAfterCompletion(std::move(submission)); }
 runtime::RuntimeStatus RfdetrRuntimeBackend::Close() noexcept {

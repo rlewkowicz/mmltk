@@ -31,7 +31,8 @@ struct AnalysisCompletion final {
  std::int32_t device = -1;
  std::uintptr_t event = 0U;
  std::uintptr_t producer_stream = 0U;
- [[nodiscard]] constexpr bool valid() const noexcept { return device >= 0 && event != 0U && producer_stream != 0U; }
+ // A recorded event on the selected device may come from its default stream (handle zero).
+ [[nodiscard]] constexpr bool valid() const noexcept { return device >= 0 && event != 0U; }
 };
 struct AnalysisRequest final {
  AnalysisIdentity identity{};
@@ -97,6 +98,7 @@ public:
  AnalysisProvider& operator=(const AnalysisProvider&) = delete;
  // Worker admission and retained-provider reactivation. Frame submission uses the admitted state.
  virtual void VerifyAdmission(std::stop_token) const {}
+ [[nodiscard]] virtual bool primed() const noexcept { return false; }
  [[nodiscard]] virtual AnalysisCatalog catalog() const noexcept { return {}; }
  // Storage for one admitted region, including only the model's actual output heads.
  [[nodiscard]] virtual AnalysisOutputCapacity capacity(AnalysisRegion) const noexcept { return {}; }

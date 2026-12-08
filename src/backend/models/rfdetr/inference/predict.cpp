@@ -1,4 +1,5 @@
 module;
+#include "runtime_input.h"
 #include <c10/cuda/CUDAGuard.h>
 #include <ATen/cuda/CUDAContext.h>
 #include "src/backend/models/rfdetr/core/evaluator.h"
@@ -132,22 +133,6 @@ void finish_prediction_run(PredictionRunResult& result, const std::chrono::stead
  };
  if (!record.source_name.empty()) { payload["source_name"] = record.source_name; }
  return payload;
-}
-[[nodiscard]] runtime::RuntimeElementType runtime_type(const at::ScalarType type) {
- if (type == at::kFloat) { return runtime::RuntimeElementType::Float32; }
- if (type == at::kHalf) { return runtime::RuntimeElementType::Float16; }
- throw std::invalid_argument("RF-DETR input must be float16 or float32");
-}
-[[nodiscard]] runtime::RuntimeTensorBuffer input_buffer(const torch::Tensor& input) {
- runtime::RuntimeShape shape{.rank = static_cast<std::uint8_t>(input.dim())};
- if (input.dim() > static_cast<std::int64_t>(runtime::kMaximumRuntimeRank)) { throw std::invalid_argument("RF-DETR input rank exceeds runtime bound"); }
- for (std::int64_t index = 0; index < input.dim(); ++index) { shape.extents[static_cast<std::size_t>(index)] = input.size(index); }
- return {
-  .device_data = input.data_ptr(),
-  .capacity_bytes = static_cast<std::size_t>(input.numel() * input.element_size()),
-  .shape = shape,
-  .element_type = runtime_type(input.scalar_type()),
- };
 }
 struct ResolvedPredictionDemand final {
  bool pixels_requested = false;

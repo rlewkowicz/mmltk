@@ -16,8 +16,6 @@
 #include "src/backend/ml/runtime/tensorrt_runtime.h"
 namespace mmltk::backend::ml::runtime {
 namespace {
-void destroy_execution_context(nvinfer1::IExecutionContext* pointer) noexcept { delete pointer; }
-using ExecutionContextOwner = std::unique_ptr<nvinfer1::IExecutionContext, decltype(&destroy_execution_context)>;
 // CLEANUP-IGNORE: This exhaustive TensorRT-to-runtime conversion owns a distinct external ABI boundary.
 [[nodiscard]] RuntimeElementType runtime_element_type(const nvinfer1::DataType value) {
  switch (value) {
@@ -42,7 +40,8 @@ using ExecutionContextOwner = std::unique_ptr<nvinfer1::IExecutionContext, declt
  return dimensions;
 }
 [[nodiscard]] RuntimeModelInfo read_model_info(const TensorRtEngine& owner, const std::filesystem::path& model_path) {
- nvinfer1::ICudaEngine& native = detail::TensorRtEngineAccess::Get(owner);
+ const detail::TensorRtEngineAccess access(owner);
+ const auto& native = access.inspect();
  RuntimeModelInfo info{};
  info.model_path = model_path;
  for (std::int32_t index = 0; index < native.getNbIOTensors(); ++index) {
@@ -62,6 +61,17 @@ using ExecutionContextOwner = std::unique_ptr<nvinfer1::IExecutionContext, declt
   info.outputs[info.output_count++] = std::move(descriptor);
  }
  if (info.input.name.empty()) { throw std::runtime_error("runtime backend requires exactly one model input"); }
+ if (!native.isShapeInferenceIO(info.input.name.c_str())) {
+  const auto& declared = info.input.shape;
+  if (!std::ranges::contains(std::span(declared.extents).first(declared.rank), -1)) {
+   info.input_profile = RuntimeInputProfile{declared, declared};
+  } else {
+   const auto name = info.input.name.c_str();
+   const auto minimum = native.getProfileShape(name, 0, nvinfer1::OptProfileSelector::kMIN);
+   const auto maximum = native.getProfileShape(name, 0, nvinfer1::OptProfileSelector::kMAX);
+   if (minimum.nbDims == declared.rank && maximum.nbDims == declared.rank) info.input_profile = RuntimeInputProfile{runtime_shape(minimum), runtime_shape(maximum)};
+  }
+ }
  return info;
 }
 [[nodiscard]] TensorRtEngineOptions make_engine_options(const RuntimeBackendOptions& options) {
@@ -95,58 +105,142 @@ private:
 class TensorRtRuntimeBackend final : public RuntimeBackend {
 public:
  explicit TensorRtRuntimeBackend(std::shared_ptr<const TensorRtSharedState> shared, BorrowedCommandStream stream)
-     : RuntimeBackend(shared->device(), stream), shared_(std::move(shared)), context_(nullptr, destroy_execution_context) {
-  auto& engine = detail::TensorRtEngineAccess::Get(shared_->engine());
-  shape_input_ = engine.isShapeInferenceIO(model_info().input.name.c_str());
-  context_.reset(engine.createExecutionContext());
-  if (context_ == nullptr) throw std::runtime_error("TensorRT failed to create an execution context");
+     : RuntimeBackend(shared->device(), stream), shared_(std::move(shared)) {
+  shape_input_ = detail::TensorRtEngineAccess(shared_->engine()).inspect().isShapeInferenceIO(model_info().input.name.c_str());
+  const auto& profile = model_info().input_profile;
+  const auto native_stream = Stream();
+  if (profile && profile->minimum == profile->maximum && native_stream && native_stream != cudaStreamLegacy && native_stream != cudaStreamPerThread) {
+   unsigned flags{};
+   CudaOperationError::Check(cudaStreamGetFlags(native_stream, &flags), "inspect TensorRT execution stream");
+   capture_available_ = (flags & cudaStreamNonBlocking) != 0;
+  }
+  CreateContext();
  }
  [[nodiscard]] const RuntimeModelInfo& model_info() const noexcept override { return shared_->model_info(); }
  [[nodiscard]] std::shared_ptr<RuntimeBackend> MakeLane(BorrowedCommandStream stream) const override { return Own(std::make_unique<TensorRtRuntimeBackend>(shared_, stream)); }
  void SaveCompiledModel(const std::filesystem::path& path) const override { shared_->Save(path); }
 
 private:
- [[nodiscard]] RawSubmission Submit(const RuntimeTensorBuffer& input, const std::span<RuntimeTensorBuffer> outputs, const RuntimeContinuation continuation) override {
-  cuda_lane().Activate();
+ cudaStream_t Stream() const noexcept { return reinterpret_cast<cudaStream_t>(cuda_lane().native_stream()); }
+ void CreateContext() {
+  context_ = detail::TensorRtEngineAccess(shared_->engine(), &errors_).CreateContext();
+ }
+ void Bind(const RuntimeTensorBuffer& input, std::span<RuntimeTensorBuffer> outputs, bool reuse) {
   const RuntimeModelInfo& info = shared_->model_info();
-  // Only a fully issued submission establishes reusable context state. Any exception
-  // leaves the next request responsible for restoring every shape and address.
-  const bool reuse = std::exchange(bindings_valid_, false);
   const bool changed_shape = !reuse || input.shape != input_shape_;
-  if (changed_shape && !context_->setInputShape(info.input.name.c_str(), tensor_dimensions(input.shape))) throw std::runtime_error("TensorRT failed to bind the model input");
+  if (changed_shape && !context_->setInputShape(info.input.name.c_str(), tensor_dimensions(input.shape))) errors_.Check(false, "TensorRT failed to bind the model input");
   if ((!reuse || input_address_ != input.device_data) && !context_->setInputTensorAddress(info.input.name.c_str(), input.device_data))
-   throw std::runtime_error("TensorRT failed to bind the model input");
+   errors_.Check(false, "TensorRT failed to bind the model input");
   input_address_ = input.device_data;
   input_shape_ = input.shape;
-  // This context has one fixed profile. Shape-tensor values can change in place.
+  // Shape-tensor values can change in place.
   if (changed_shape || shape_input_) {
-   if (context_->inferShapes(0, nullptr) != 0) throw std::runtime_error("TensorRT model shapes are not fully specified");
+   if (context_->inferShapes(0, nullptr) != 0) errors_.Check(false, "TensorRT model shapes are not fully specified");
    for (std::size_t i = 0; i < outputs.size(); ++i) resolved_shapes_[i] = runtime_shape(context_->getTensorShape(info.outputs[i].name.c_str()));
   }
   for (std::size_t i = 0; i < outputs.size(); ++i) static_cast<void>(validate_runtime_tensor_buffer(info.outputs[i], outputs[i], &resolved_shapes_[i]));
   for (std::size_t i = 0; i < outputs.size(); ++i) {
    outputs[i].shape = resolved_shapes_[i];
    if ((!reuse || output_addresses_[i] != outputs[i].device_data) && !context_->setOutputTensorAddress(info.outputs[i].name.c_str(), outputs[i].device_data))
-    throw std::runtime_error("TensorRT failed to bind a model output");
+    errors_.Check(false, "TensorRT failed to bind a model output");
    output_addresses_[i] = outputs[i].device_data;
   }
-  if (!context_->enqueueV3(reinterpret_cast<cudaStream_t>(cuda_lane().native_stream()))) throw std::runtime_error("TensorRT enqueueV3 failed");
+ }
+ void Enqueue() {
+  if (!context_->enqueueV3(Stream())) errors_.Check(false, "TensorRT enqueueV3 failed");
+ }
+ cudaError_t ReleaseGraph() noexcept {
+  if (executable_) {
+   if (const auto status = cudaGraphExecDestroy(executable_); status != cudaSuccess) return status;
+   executable_ = nullptr;
+  }
+  if (definition_) {
+   if (const auto status = cudaGraphDestroy(definition_); status != cudaSuccess) return status;
+   definition_ = nullptr;
+  }
+  return cudaSuccess;
+ }
+ // Sample the enqueue's CUDA status before ending capture. No throwing call
+ // intervenes, including when TensorRT has already invalidated the capture.
+ bool Capture(const RuntimeTensorBuffer& input, std::span<RuntimeTensorBuffer> outputs) {
+  capture_available_ = false;
+  const auto prior = cudaGetLastError();
+  if (prior != cudaErrorNotReady) CudaOperationError::Check(prior, "TensorRT before inference capture");
+  const auto stream = Stream();
+  const auto begun = cudaStreamBeginCapture(stream, cudaStreamCaptureModeThreadLocal);
+  if (begun != cudaErrorStreamCaptureUnsupported) CudaOperationError::Check(begun, "begin TensorRT inference capture");
+  if (begun == cudaSuccess) {
+   const bool issued = context_->enqueueV3(stream);
+   const auto submitted = cudaGetLastError();
+   const auto ended = cudaStreamEndCapture(stream, &definition_);
+   const auto pending = cudaGetLastError();
+   if (errors_.CheckCapture(issued, submitted, ended, pending)) {
+    if (!definition_) throw std::runtime_error("TensorRT inference capture returned no graph");
+    CudaOperationError::Check(cudaGraphInstantiate(&executable_, definition_, 0U), "instantiate TensorRT inference graph");
+    CudaOperationError::Check(cudaGraphDestroy(definition_), "release TensorRT inference graph definition");
+    definition_ = nullptr;
+    return true;
+   }
+  } else {
+   const auto pending = cudaGetLastError();
+   if (!detail::EngineErrors::capture_refusal(pending)) CudaOperationError::Check(pending, "recover TensorRT inference stream");
+  }
+  cudaStreamCaptureStatus state{};
+  CudaOperationError::Check(cudaStreamIsCapturing(stream, &state), "verify TensorRT inference capture ended");
+  if (state != cudaStreamCaptureStatusNone) throw CudaOperationError(cudaErrorStreamCaptureInvalidated, "TensorRT inference stream still in capture");
+  if (begun == cudaSuccess) {
+   cuda_lane().Synchronize();
+   CudaOperationError::Check(ReleaseGraph(), "release unsupported TensorRT inference graph");
+   context_.reset();
+   CreateContext();
+   Bind(input, outputs, false);
+  }
+  return false;
+ }
+ [[nodiscard]] RawSubmission Submit(const RuntimeTensorBuffer& input, const std::span<RuntimeTensorBuffer> outputs, const RuntimeContinuation continuation, RuntimeExecutionPurpose purpose) override {
+  cuda_lane().Activate();
+  const bool reuse = std::exchange(bindings_valid_, false);
+  if (!reuse) errors_.clear();
+  const bool checking_graph = capture_available_ || definition_ || executable_;
+  const bool same = checking_graph && reuse && input_shape_ == input.shape && input_address_ == input.device_data &&
+                    std::equal(outputs.begin(), outputs.end(), output_addresses_.begin(), [](const auto& output, const void* address) { return output.device_data == address; });
+  // A graph belongs to one context state. A moving reader, input, or failed
+  // submission retires it before any binding mutation. Never recapture it.
+  if (!same && (definition_ || executable_)) CudaOperationError::Check(ReleaseGraph(), "retire TensorRT inference graph");
+  if (reuse && !same) capture_available_ = false;
+  if (!context_) CreateContext();
+  Bind(input, outputs, reuse);
+  if (capture_available_ && purpose == RuntimeExecutionPurpose::Prime) {
+   Enqueue();
+   cuda_lane().Synchronize();
+   errors_.Check(true, "warm TensorRT inference");
+   if (!Capture(input, outputs)) Enqueue();
+  } else {
+   if (capture_available_ && same) Capture(input, outputs);
+   if (executable_) CudaOperationError::Check(cudaGraphLaunch(executable_, Stream()), "launch TensorRT inference graph");
+   else Enqueue();
+  }
   cuda_lane().Record(continuation);
   bindings_valid_ = true;
   return cuda_lane().Receipt(outputs.size());
  }
  [[nodiscard]] RuntimeStatus ReleaseBackendResources() noexcept override {
+  if (const auto status = ReleaseGraph(); status != cudaSuccess) return status;
   context_.reset();
   return kRuntimeSuccess;
  }
  std::shared_ptr<const TensorRtSharedState> shared_;
- ExecutionContextOwner context_;
+ detail::EngineErrors errors_{detail::TensorRtEngineAccess::ContextErrors(shared_->engine())};
+ std::unique_ptr<nvinfer1::IExecutionContext> context_;
  RuntimeShape input_shape_{};
  std::array<RuntimeShape, kMaximumRuntimeOutputs> resolved_shapes_{};
  void* input_address_{};
  std::array<void*, kMaximumRuntimeOutputs> output_addresses_{};
  bool shape_input_ = false;
  bool bindings_valid_ = false;
+ bool capture_available_ = false;
+ cudaGraph_t definition_{};
+ cudaGraphExec_t executable_{};
 };
 }  // namespace
 [[nodiscard]] std::shared_ptr<RuntimeBackend> make_runtime_backend(const RuntimeBackendOptions& options) {

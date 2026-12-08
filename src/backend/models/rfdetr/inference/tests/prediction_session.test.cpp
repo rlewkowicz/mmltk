@@ -6,6 +6,7 @@
 #include "src/backend/models/rfdetr/core/postprocess.h"
 #include "src/backend/ml/runtime/analysis_provider.h"
 #include "src/backend/ml/runtime/backend_factory.h"
+#include "src/backend/ml/runtime/detail/tensorrt_engine_access.h"
 #include "src/backend/ml/runtime/tensorrt_runtime.h"
 #include "src/backend/models/rfdetr/augmentation/gpu_augment_types.h"
 #include "src/backend/models/rfdetr/contract/preset_catalog.h"
@@ -34,6 +35,7 @@
 #include "src/backend/models/rfdetr/core/detail/class_artifact_files.h"
 #include "src/frameworks/gpu/cuda/cuda_context_scope.h"
 #include "src/frameworks/gpu/cuda/cuda_error.h"
+#include "src/frameworks/gpu/image/image_failure.h"
 #include "src/backend/models/rfdetr/inference/validate.h"
 #include "src/backend/models/rfdetr/core/class_layout.h"
 #include "src/backend/models/rfdetr/core/keypoint_layout.h"
@@ -117,6 +119,19 @@ struct NativeInstallationFault {
  static thread_local NativeInstallationFault* active;
 };
 thread_local NativeInstallationFault* NativeInstallationFault::active{};
+struct TensorRtGraphObservation {
+ TensorRtGraphObservation() : previous(std::exchange(active, this)) {}
+ ~TensorRtGraphObservation() { active = previous; }
+ static thread_local TensorRtGraphObservation* active;
+ TensorRtGraphObservation* previous;
+ unsigned begins{}, ends{}, instantiations{}, launches{}, destroys{};
+ int device{-1};
+ cudaStream_t stream{};
+ cudaStreamCaptureMode mode{};
+ bool invalidate{};
+ cudaError_t invalidation{}, end_status{}, begin_failure{}, end_failure{}, instantiate_failure{}, launch_failure{}, destroy_failure{};
+};
+thread_local TensorRtGraphObservation* TensorRtGraphObservation::active{};
 // Observe the actual session and arena, with optional refusals at specific admission steps.
 struct OrtAllocatorObservation {
  const OrtSession* session{};
@@ -232,6 +247,53 @@ extern "C" cudaError_t __wrap_cudaEventRecord(cudaEvent_t event, cudaStream_t st
 extern "C" cudaError_t __real_cudaEventCreateWithFlags(cudaEvent_t*, unsigned);
 extern "C" cudaError_t __real_cudaEventSynchronize(cudaEvent_t);
 extern "C" cudaError_t __real_cudaStreamSynchronize(cudaStream_t);
+extern "C" cudaError_t __real_cudaStreamBeginCapture(cudaStream_t, cudaStreamCaptureMode);
+extern "C" cudaError_t __real_cudaStreamEndCapture(cudaStream_t, cudaGraph_t*);
+extern "C" cudaError_t __real_cudaGraphInstantiate(cudaGraphExec_t*, cudaGraph_t, unsigned long long);
+extern "C" cudaError_t __real_cudaGraphLaunch(cudaGraphExec_t, cudaStream_t);
+extern "C" cudaError_t __real_cudaGraphExecDestroy(cudaGraphExec_t);
+extern "C" cudaError_t __wrap_cudaStreamBeginCapture(cudaStream_t stream, cudaStreamCaptureMode mode) {
+ if (auto* watch = TensorRtGraphObservation::active) {
+  ++watch->begins;
+  watch->stream = stream;
+  watch->mode = mode;
+  if (const auto status = cudaGetDevice(&watch->device); status != cudaSuccess) return status;
+  if (watch->begin_failure != cudaSuccess) return watch->begin_failure;
+ }
+ return __real_cudaStreamBeginCapture(stream, mode);
+}
+extern "C" cudaError_t __wrap_cudaStreamEndCapture(cudaStream_t stream, cudaGraph_t* graph) {
+ auto* watch = TensorRtGraphObservation::active;
+ if (watch && watch->invalidate) watch->invalidation = __real_cudaStreamSynchronize(stream);
+ const auto status = __real_cudaStreamEndCapture(stream, graph);
+ if (watch) {
+  ++watch->ends;
+  watch->end_status = status;
+  if (status == cudaSuccess && watch->end_failure != cudaSuccess) return watch->end_failure;
+ }
+ return status;
+}
+extern "C" cudaError_t __wrap_cudaGraphInstantiate(cudaGraphExec_t* executable, cudaGraph_t graph, unsigned long long flags) {
+ if (auto* watch = TensorRtGraphObservation::active) {
+  ++watch->instantiations;
+  if (watch->instantiate_failure != cudaSuccess) return watch->instantiate_failure;
+ }
+ return __real_cudaGraphInstantiate(executable, graph, flags);
+}
+extern "C" cudaError_t __wrap_cudaGraphLaunch(cudaGraphExec_t executable, cudaStream_t stream) {
+ if (auto* watch = TensorRtGraphObservation::active) {
+  ++watch->launches;
+  if (watch->launch_failure != cudaSuccess) return watch->launch_failure;
+ }
+ return __real_cudaGraphLaunch(executable, stream);
+}
+extern "C" cudaError_t __wrap_cudaGraphExecDestroy(cudaGraphExec_t executable) {
+ if (auto* watch = TensorRtGraphObservation::active) {
+  ++watch->destroys;
+  if (watch->destroy_failure != cudaSuccess) return watch->destroy_failure;
+ }
+ return __real_cudaGraphExecDestroy(executable);
+}
 extern "C" cudaError_t __real_cudaStreamWaitEvent(cudaStream_t, cudaEvent_t, unsigned);
 extern "C" cudaError_t __wrap_cudaStreamWaitEvent(cudaStream_t stream, cudaEvent_t event, unsigned flags) {
  if (rejected_batch_handoff == stream) {
@@ -1826,6 +1888,7 @@ TEST_CASE("Runtime lanes bind the requested device tensors across changed addres
   if (device) CHECK(identity != previous_compatibility);
   previous_compatibility = identity;
   const auto engine_path = root.path() / ("neg-" + std::to_string(device) + ".engine");
+  const auto fixed_path = root.path() / ("fixed-neg-" + std::to_string(device) + ".engine");
   // Force both compiling and direct loading to select the requested GPU independently of the ambient one.
   const auto other = devices - 1 - device;
   REQUIRE(cudaSetDevice(other) == cudaSuccess);
@@ -1836,10 +1899,217 @@ TEST_CASE("Runtime lanes bind the requested device tensors across changed addres
    options.optimization_profiles = {{"x", {1}, {2}, {3}}};
    runtime::TensorRtEngine engine(path, options);
    REQUIRE(engine.device() == device);
+   if (!device) {
+    using Access = runtime::detail::TensorRtEngineAccess;
+    using Code = nvinfer1::ErrorCode;
+    namespace gpu = mmltk::frameworks::gpu;
+    auto live_errors = Access::ContextErrors(engine);
+    auto live = Access(engine, &live_errors).CreateContext();
+    auto trial_errors = Access::ContextErrors(engine);
+    auto* original_recorder = Access(engine).inspect().getErrorRecorder();
+    REQUIRE(original_recorder);
+    for (const auto code : {Code::kINTERNAL_ERROR, Code::kFAILED_ALLOCATION}) {
+     CAPTURE(code);
+     std::exception_ptr failure;
+     {
+      const Access creation(engine, &trial_errors);
+      auto* recorder = creation.inspect().getErrorRecorder();
+      REQUIRE(recorder == &trial_errors);
+      REQUIRE(recorder->getNbErrors() == 0);
+      static_cast<void>(recorder->reportError(code, "test context creation failure"));
+      try { static_cast<void>(creation.CreateContext()); }
+      catch (...) { failure = std::current_exception(); }
+     }
+     REQUIRE(failure);
+     CHECK(Access(engine).inspect().getErrorRecorder() == original_recorder);
+     CHECK(original_recorder->getNbErrors() == 0);
+     CHECK(live->getErrorRecorder() == &live_errors);
+     CHECK(live_errors.getNbErrors() == 0);
+     CHECK(runtime::runtime_physical_failure(failure) == (code == Code::kINTERNAL_ERROR ? cudaErrorUnknown : cudaSuccess));
+     const auto vendor = gpu::find_image_failure<runtime::TensorRtOperationError>(failure);
+     REQUIRE(vendor);
+     try { std::rethrow_exception(vendor); }
+     catch (const runtime::TensorRtOperationError& reported) { CHECK(reported.code() == static_cast<std::int32_t>(code)); }
+    }
+    trial_errors.clear();
+    check_cuda_operation([&] { static_cast<void>(trial_errors.CheckCapture(false, cudaSuccess, cudaErrorInvalidValue, cudaSuccess)); },
+                         cudaErrorInvalidValue, "end TensorRT inference capture");
+    static_cast<void>(trial_errors.reportError(Code::kFAILED_ALLOCATION, "test captured enqueue allocation failure"));
+    try {
+     static_cast<void>(trial_errors.CheckCapture(false, cudaErrorStreamCaptureInvalidated, cudaSuccess, cudaErrorIllegalAddress));
+     FAIL("independent capture failures returned successfully");
+    } catch (const gpu::ImageFailure& evidence) {
+     const auto failure = std::current_exception();
+     check_cuda_operation([&] { std::rethrow_exception(evidence.primary()); }, cudaErrorIllegalAddress, "finish TensorRT inference capture");
+     CHECK(gpu::find_image_failure<runtime::TensorRtOperationError>(evidence.secondary()));
+     CHECK(runtime::runtime_physical_failure(failure) == cudaErrorIllegalAddress);
+    }
+   }
    engine.Save(engine_path);
    int selected = -1;
    REQUIRE(cudaGetDevice(&selected) == cudaSuccess);
    REQUIRE(selected == device);
+   // The graph still declares a symbolic dimension. Only its admitted profile fixes it.
+   options.optimization_profiles = {{"x", {2}, {2}, {2}}};
+   runtime::TensorRtEngine(path, options).Save(fixed_path);
+  }
+  {
+   const runtime::BorrowedCommandStream command{reinterpret_cast<std::uintptr_t>(stream.get()), true};
+   auto lane = runtime::make_runtime_backend({.kind = runtime::RuntimeBackendKind::TensorRt, .model_path = fixed_path, .device = device, .command_stream = command});
+   REQUIRE(lane->model_info().input_profile);
+   CHECK(lane->model_info().input_profile->minimum == lane->model_info().input_profile->maximum);
+   const auto options = torch::TensorOptions().device(torch::kCUDA, device).dtype(at::kHalf);
+   auto input = torch::zeros({2}, options), output = torch::empty_like(input);
+   const auto buffer = [](const torch::Tensor& tensor) {
+    return runtime::RuntimeTensorBuffer{tensor.data_ptr(), tensor.nbytes(), {1, {2}}, runtime::RuntimeElementType::Float16};
+   };
+   struct Continuation {
+    int calls{}, device{-1};
+    std::uintptr_t stream{};
+   } first, second;
+   const auto issue = [&](runtime::RuntimeBackend& target, Continuation& call, float value, runtime::RuntimeExecutionPurpose purpose = runtime::RuntimeExecutionPurpose::Inference) {
+    input.fill_(value);
+    output.fill_(77);
+    REQUIRE(cudaStreamSynchronize(stream.get()) == cudaSuccess);
+    REQUIRE(cudaSetDevice(other) == cudaSuccess);
+    std::array outputs{buffer(output)};
+    auto submission = target.Run(buffer(input), outputs, {}, {&call, [](void* opaque, int device, std::uintptr_t stream) {
+     auto& called = *static_cast<Continuation*>(opaque);
+     ++called.calls;
+     called.device = device;
+     called.stream = stream;
+    }}, {}, runtime::runtime_physical_failure, purpose);
+    CHECK(submission.stream() == target.command_stream());
+    CHECK(submission.device() == device);
+    target.ReleaseAfterCompletion(std::move(submission));
+    CHECK(call.device == device);
+    CHECK(call.stream == target.command_stream().native_handle);
+    CHECK(output.eq(-value).all().item<bool>());
+   };
+   TensorRtGraphObservation observed;
+   issue(*lane, first, 3);
+   CHECK(observed.begins == 0);
+   issue(*lane, second, -5);
+   issue(*lane, first, 9);
+   CHECK(first.calls == 2);
+   CHECK(second.calls == 1);
+   CHECK(observed.device == device);
+   CHECK(observed.stream == stream.get());
+   CHECK(observed.mode == cudaStreamCaptureModeThreadLocal);
+   CHECK(observed.begins == 1);
+   CHECK(observed.ends == 1);
+   CHECK(observed.instantiations == 1);
+   CHECK(observed.launches == 2);
+   auto held = output;
+   output = torch::empty_like(held);
+   issue(*lane, second, 11);
+   CHECK(held.eq(-9).all().item<bool>());
+   input = torch::empty_like(input);
+   issue(*lane, first, -13);
+   issue(*lane, second, -1);
+   CHECK(observed.begins == 1);
+   CHECK(observed.launches == 2);
+   CHECK(observed.destroys == 1);
+   if (!device) {
+    using Purpose = runtime::RuntimeExecutionPurpose;
+    {
+     auto clone = lane->MakeLane(command);
+     TensorRtGraphObservation watch;
+     issue(*clone, first, 3, Purpose::Prime);
+     issue(*clone, second, 5);
+     auto previous_input = std::exchange(input, torch::empty_like(input));
+     issue(*clone, first, -7);
+     issue(*clone, second, 1);
+     CHECK(previous_input.eq(5).all().item<bool>());
+     CHECK(watch.begins == 1);
+     CHECK(watch.launches == 1);
+     CHECK(watch.destroys == 1);
+     CHECK(clone->Close() == cudaSuccess);
+    }
+    for (const bool invalidate : {false, true}) {
+     CAPTURE(invalidate);
+     auto clone = lane->MakeLane(command);
+     TensorRtGraphObservation watch;
+     watch.invalidate = invalidate;
+     watch.begin_failure = invalidate ? cudaSuccess : cudaErrorStreamCaptureUnsupported;
+     issue(*clone, first, 4, Purpose::Prime);
+     issue(*clone, first, -2);
+     CHECK(watch.begins == 1);
+     CHECK(watch.ends == static_cast<unsigned>(invalidate));
+     CHECK(watch.instantiations == 0);
+     CHECK(watch.launches == 0);
+     if (invalidate) {
+      CHECK(watch.invalidation == cudaErrorStreamCaptureUnsupported);
+      CHECK(watch.end_status == cudaErrorStreamCaptureInvalidated);
+     }
+     CHECK(clone->Close() == cudaSuccess);
+    }
+    {
+     TensorRtGraphObservation watch;
+     auto clone = lane->MakeLane(command);
+     watch.end_failure = cudaErrorInvalidValue;
+     check_cuda_operation([&] { issue(*clone, first, 1, Purpose::Prime); }, cudaErrorInvalidValue, "end TensorRT inference capture");
+     CHECK(watch.ends == 1);
+     CHECK(watch.end_status == cudaSuccess);
+     CHECK(watch.instantiations == 0);
+     CHECK(watch.launches == 0);
+     CHECK(clone->Close() == cudaSuccess);
+    }
+    {
+     TensorRtGraphObservation watch;
+     auto clone = lane->MakeLane(command);
+     watch.instantiate_failure = cudaErrorMemoryAllocation;
+     check_cuda_operation([&] { issue(*clone, first, 1, Purpose::Prime); }, cudaErrorMemoryAllocation, "instantiate TensorRT inference graph");
+     CHECK(watch.ends == 1);
+     CHECK(watch.launches == 0);
+     CHECK(clone->Close() == cudaSuccess);
+    }
+    {
+     TensorRtGraphObservation watch;
+     auto clone = lane->MakeLane(command);
+     issue(*clone, first, -4, Purpose::Prime);
+     watch.launch_failure = cudaErrorLaunchFailure;
+     check_cuda_operation([&] { issue(*clone, first, 2); }, cudaErrorLaunchFailure, "launch TensorRT inference graph");
+     CHECK(watch.launches == 1);
+     watch.destroy_failure = cudaErrorInvalidResourceHandle;
+     CHECK(clone->Close() == cudaErrorInvalidResourceHandle);
+     watch.destroy_failure = cudaSuccess;
+     CHECK(clone->Close() == cudaSuccess);
+     CHECK(watch.destroys == 2);
+    }
+    {
+     auto clone = lane->MakeLane(command);
+     TensorRtGraphObservation watch;
+     issue(*clone, first, -3, Purpose::Prime);
+     auto storage = std::make_shared<std::array<torch::Tensor, 2>>(std::array{input, output});
+     const std::weak_ptr<void> custody = storage;
+     std::array outputs{buffer(output)};
+     NativeInstallationFault refusal{.stream = stream.get(), .settle = cudaErrorIllegalAddress, .injected = true};
+     const mmltk::testsupport::ScopedTestCleanup disarm{[] { NativeInstallationFault::active = nullptr; }};
+     watch.launch_failure = cudaErrorLaunchFailure;
+     NativeInstallationFault::active = &refusal;
+     check_cuda_operation([&] { static_cast<void>(clone->Run(buffer(input), outputs, {}, {}, std::move(storage))); }, cudaErrorLaunchFailure, "launch TensorRT inference graph");
+     CHECK(refusal.synchronizations == 1);
+     CHECK(clone->Close() == cudaErrorLaunchFailure);
+     clone.reset();
+     CHECK_FALSE(custody.expired());
+     CHECK(watch.destroys == 0);
+    }
+    cudaStream_t blocking{};
+    REQUIRE(cudaStreamCreate(&blocking) == cudaSuccess);
+    const mmltk::testsupport::ScopedTestCleanup close_blocking([&] { static_cast<void>(cudaStreamDestroy(blocking)); });
+    for (const auto borrowed : {cudaStream_t{}, blocking}) {
+     TensorRtGraphObservation watch;
+     auto clone = lane->MakeLane({reinterpret_cast<std::uintptr_t>(borrowed), true});
+     issue(*clone, first, -3, Purpose::Prime);
+     issue(*clone, second, 6);
+     CHECK(watch.begins == 0);
+     CHECK(watch.launches == 0);
+     CHECK(clone->Close() == cudaSuccess);
+     CHECK(cudaStreamQuery(borrowed) == cudaSuccess);
+    }
+   }
+   REQUIRE(lane->Close() == cudaSuccess);
   }
   for (const auto& artifact : {path, host_path, mixed_path, engine_path}) {
    const bool host_feed = artifact == host_path || artifact == mixed_path;
@@ -1873,10 +2143,19 @@ TEST_CASE("Runtime lanes bind the requested device tensors across changed addres
     CHECK(torch::equal(output.narrow(0, 0, active), input.narrow(0, 0, active).neg()));
     CHECK(output.narrow(0, active, output.numel() - active).eq(99).all().item<bool>());
    };
-   run(1);
-   input.add_(7);
-   run(1);
-   run(1, true);
+   {
+    TensorRtGraphObservation watch;
+    run(1);
+    input.add_(7);
+    run(1);
+    run(1, true);
+    if (kind == runtime::RuntimeBackendKind::TensorRt) {
+     REQUIRE(lane->model_info().input_profile);
+     CHECK(lane->model_info().input_profile->minimum != lane->model_info().input_profile->maximum);
+     CHECK(watch.begins == 0);
+     CHECK(watch.launches == 0);
+    }
+   }
    if (host_feed) {
     // The next contents cannot become visible until the backend reaches the producer wait.
     mmltk::testsupport::CudaTestGate producer;
@@ -4234,6 +4513,59 @@ TEST_CASE("RF-DETR selects unclipped proposals and visible boxes in one candidat
  CHECK(torch::allclose(selected.proposals[0][0], torch::tensor({-2.5F, 2.5F, 7.5F, 12.5F})));
  CHECK(torch::allclose(selected.boxes[0][0], torch::tensor({0.F, 2.5F, 7.5F, 10.F})));
 }
+TEST_CASE("Furnished TensorRT analysis accepts two-region heads with a varying input profile", "[model][rfdetr][analysis][tensorrt][gpu]") {
+ if (!mmltk::testsupport::checked_cuda_device_count()) SKIP("CUDA unavailable");
+ const mmltk::testsupport::ScopedTempDir root("furnished-varying-rfdetr");
+ const auto source = root.path() / "two-regions.onnx";
+ write_prediction_model(source, 2, false, {}, 2);
+ mmltk_onnx::ModelProto model;
+ {
+  std::ifstream input(source, std::ios::binary);
+  REQUIRE(model.ParseFromIstream(&input));
+ }
+ model.mutable_graph()->mutable_input(0)->mutable_type()->mutable_tensor_type()->mutable_shape()->mutable_dim(0)->set_dim_param("regions");
+ {
+  std::ofstream output(source, std::ios::binary);
+  REQUIRE(model.SerializeToOstream(&output));
+ }
+ const auto path = root.path() / "two-regions.engine";
+ runtime::TensorRtEngineOptions build;
+ build.optimization_profiles = {{"images", {1, 3, 8, 8}, {2, 3, 8, 8}, {2, 3, 8, 8}}};
+ runtime::TensorRtEngine(source, build).Save(path);
+ namespace io = mmltk::common::io;
+ auto layout = rfdetr::native_training_class_layout(mmltk::backend::data::catalog::ClassCatalog({"first", "second"}));
+ layout.slots.pop_back();
+ rfdetr::test_support::write_class_descriptor_fixture(path.string() + ".classes.json", {1, io::sha256_hex(io::sha256_file(path)), layout});
+ const mmltk::testsupport::ScopedTestStream stream(0);
+ const c10::cuda::CUDAStreamGuard guard(c10::cuda::getStreamFromExternal(stream.get(), 0));
+ rfdetr::RfdetrRuntimeBackendOptions options;
+ options.artifacts.tensorrt_path = path;
+ options.lane.command_stream = {reinterpret_cast<std::uintptr_t>(stream.get()), true};
+ options.lane.maximum_detections = 2;
+ TensorRtGraphObservation observed;
+ auto provider = rfdetr::MakeRfdetrAnalysisProvider(options);
+ CHECK_FALSE(provider->primed());
+ AnalysisTestFrame first(stream.get()), second(stream.get());
+ const std::array regions{runtime::AnalysisRegion{0, 1, 10, 8}, runtime::AnalysisRegion{12, 15, 8, 10}};
+ first.Reserve(regions[0], provider->capacity(regions[0]));
+ second.Reserve(regions[1], provider->capacity(regions[1]));
+ for (std::uint64_t sequence = 1; sequence <= 2; ++sequence) {
+  std::array outputs{first.output, second.output};
+  auto result = first.Submit(*provider, regions, outputs);
+  REQUIRE(result.terminal() == runtime::AnalysisTerminal::Completed);
+  CHECK(result.identity() == runtime::AnalysisIdentity{sequence, 1});
+  CHECK(result.output_count() == regions.size());
+  CHECK(result.completion().device == 0);
+  REQUIRE(provider->ReleaseAfterCompletion(std::move(result)));
+  for (const auto& output : outputs) {
+   REQUIRE(output.count.value() == 2);
+   CHECK(torch::equal(first.Read(output.class_references, at::kInt), torch::tensor({0, 1}, at::kInt)));
+  }
+ }
+ REQUIRE(provider->Shutdown());
+ CHECK(observed.begins == 0);
+ CHECK(observed.launches == 0);
+}
 TEST_CASE("Segmentation providers deliver the requested planes at crop and model sizes", "[model][rfdetr][analysis][gpu]") {
  if (!mmltk::testsupport::checked_cuda_device_count()) SKIP("CUDA unavailable");
  namespace catalog = mmltk::backend::data::catalog;
@@ -4280,9 +4612,14 @@ TEST_CASE("Segmentation providers deliver the requested planes at crop and model
   const auto artifact = rfdetr::resolve_inference_artifact(model, {});
   CAPTURE(artifact.backend_name(), empty);
   const rfdetr::RfdetrRuntimeBackendOptions options{.artifacts = model, .lane = {.command_stream = {reinterpret_cast<std::uintptr_t>(stream.get()), true}, .maximum_detections = 2}};
-  const auto run = [&](runtime::AnalysisProvider& provider) {
+  const bool tensorrt = artifact.kind == rfdetr::InferenceArtifactKind::TensorRt;
+  TensorRtGraphObservation graph;
+  const auto run = [&](runtime::AnalysisProvider& provider, bool ordinary_after_refusal = false) {
+   const auto launches = graph.launches;
    auto result = frame.Submit(provider);
    REQUIRE(result.terminal() == runtime::AnalysisTerminal::Completed);
+   CHECK(result.identity() == runtime::AnalysisIdentity{frame.frame, 1});
+   if (tensorrt) CHECK(graph.launches == launches + static_cast<unsigned>(!ordinary_after_refusal));
    CHECK(frame.output.count.pending() == !empty);
    REQUIRE(provider.ReleaseAfterCompletion(std::move(result)));
    REQUIRE(frame.output.class_catalog);
@@ -4291,6 +4628,10 @@ TEST_CASE("Segmentation providers deliver the requested planes at crop and model
    CHECK_FALSE(frame.output.keypoints_available);
   };
   auto provider = rfdetr::MakeRfdetrAnalysisProvider(options);
+  CHECK(provider->primed() == tensorrt);
+  CHECK(graph.begins == static_cast<unsigned>(tensorrt));
+  CHECK(graph.ends == graph.begins);
+  CHECK(graph.launches == 0);
   const auto ready = provider->catalog();
   REQUIRE(ready.catalog);
   CHECK(ready.catalog->record() == layout.foreground);
@@ -4395,17 +4736,97 @@ TEST_CASE("Segmentation providers deliver the requested planes at crop and model
   boxes_only.mask_width = boxes_only.mask_height = 0;
   frame.Reserve(region, boxes_only);
   frame.output.proposals_xyxy = {};
-  run(*provider);
+  // The malformed mask destination failed in the continuation. Restore
+  // ordinary bindings on retry, including when the old graph was valid.
+  run(*provider, !empty);
   CHECK_FALSE(frame.output.proposals_available);
   CHECK(frame.output.count.value() == (empty ? 0 : 2));
   CHECK_FALSE(frame.output.masks_available);
   CHECK(provider->Shutdown());
+  if (tensorrt) {
+   CHECK(graph.begins == 1);
+   CHECK(graph.destroys == 1);
+  }
   if (empty) continue;
   auto reject_scores = rfdetr::MakeRfdetrAnalysisProvider(options, 1.F);
   frame.output.count.Reset();
   run(*reject_scores);
   CHECK(frame.output.count.value() == 0);
   CHECK(reject_scores->Shutdown());
+  if (tensorrt) {
+   // Retaining a deferred reader changes the raw mask address on the next
+   // submission. The previous model-resolution values remain readable.
+   auto backend = rfdetr::make_rfdetr_runtime_backend(options);
+   const auto& shape = backend->model_info().input.shape;
+   auto pixels = torch::zeros(at::IntArrayRef(shape.extents.data(), shape.rank), torch::TensorOptions().device(torch::kCUDA).dtype(at::kFloat));
+   runtime::RuntimeTensorBuffer input{pixels.data_ptr(), pixels.nbytes(), shape, runtime::RuntimeElementType::Float32};
+   TensorRtGraphObservation held;
+   auto warm = backend->Prime(input);
+   backend->ReleaseAfterCompletion(std::move(warm));
+   std::array<rfdetr::RfdetrOutputSelection, 1> selections;
+   const auto select = [&](float value) {
+    pixels.fill_(value);
+    frame.Reserve(region, admitted);
+    auto submission = backend->Run(input, {&frame.output, 1}, selections, true);
+    backend->ReleaseAfterCompletion(std::move(submission));
+    REQUIRE(selections[0].mask_logits);
+    const auto& mask = *selections[0].mask_logits;
+    return torch::from_blob(mask.device_data, at::IntArrayRef(mask.shape.extents.data(), mask.shape.rank), pixels.options()).cpu();
+   };
+   const auto original = select(-1);
+   const auto reader = selections[0];
+   REQUIRE(held.launches == 1);
+   const auto next = select(1);
+   REQUIRE(reader.mask_logits->device_data != selections[0].mask_logits->device_data);
+   CHECK_FALSE(torch::equal(original, next));
+   CHECK(torch::equal(original, torch::from_blob(reader.mask_logits->device_data, original.sizes(), pixels.options()).cpu()));
+   CHECK(torch::equal(next, select(1)));
+   CHECK(held.begins == 1);
+   CHECK(held.launches == 1);
+   CHECK(held.destroys == 1);
+   CHECK(backend->Close() == cudaSuccess);
+   {
+    TensorRtGraphObservation ordinary;
+    const c10::cuda::CUDAStreamGuard default_stream(c10::cuda::getDefaultCUDAStream(0));
+    auto borrowed = options;
+    borrowed.lane.command_stream = {0, true};
+    const auto installed = rfdetr::MakeRfdetrAnalysisProvider(borrowed);
+    REQUIRE(installed->primed());
+    AnalysisTestFrame on_default(nullptr);
+    on_default.Reserve(region, admitted);
+    auto result = on_default.Submit(*installed);
+    REQUIRE(result.terminal() == runtime::AnalysisTerminal::Completed);
+    CHECK(result.identity() == runtime::AnalysisIdentity{1, 1});
+    CHECK(result.completion().producer_stream == 0);
+    REQUIRE(installed->ReleaseAfterCompletion(std::move(result)));
+    CHECK(on_default.output.count.value() == admitted.candidates);
+    CHECK(on_default.Read(on_default.output.colors_rgb, at::kByte).ne(255).any().item<bool>());
+    CHECK(installed->Shutdown());
+    CHECK(ordinary.begins == 0);
+    CHECK(ordinary.launches == 0);
+   }
+   for (const auto status : {cudaErrorMemoryAllocation, cudaErrorInvalidResourceHandle}) {
+    TensorRtGraphObservation refused;
+    auto admission = options;
+    admission.selection.proof = std::make_shared<const rfdetr::ClassArtifactAdmission>(artifact.path);
+    const std::weak_ptr<const rfdetr::ClassArtifactAdmission> storage = admission.selection.proof;
+    if (status == cudaErrorMemoryAllocation) {
+     refused.instantiate_failure = status;
+     check_cuda_operation([&] { static_cast<void>(rfdetr::MakeRfdetrAnalysisProvider(admission)); }, status, "instantiate TensorRT inference graph");
+    } else {
+     refused.begin_failure = status;
+     const auto failed = rfdetr::MakeRfdetrAnalysisProvider(admission);
+     CHECK_FALSE(failed->primed());
+     CHECK(failed->physical_status() == status);
+     CHECK_FALSE(failed->Shutdown());
+    }
+    CHECK(refused.begins == 1);
+    CHECK(refused.ends == static_cast<unsigned>(status == cudaErrorMemoryAllocation));
+    CHECK(refused.launches == 0);
+    admission.selection.proof.reset();
+    CHECK(storage.expired() == (status == cudaErrorMemoryAllocation));
+   }
+  }
  }
 }
 TEST_CASE("Native provider retains partial model custody until initialization work is settled", "[model][rfdetr][analysis][gpu]") {

@@ -17,9 +17,11 @@ module;
 #include "src/backend/imaging/raster/image_operations.h"
 #include "src/backend/models/rfdetr/augmentation/gpu_augment_types.h"
 #include "src/backend/models/rfdetr/core/gpu_batch_preprocessor.h"
+#include "src/backend/models/rfdetr/core/artifact_publication.h"
 #include "src/backend/models/rfdetr/core/class_artifact.h"
 #include "src/backend/models/rfdetr/core/postprocess.h"
 #include "native_inference_lane.h"
+#include "runtime_input.h"
 #include "src/backend/models/rfdetr/contract/artifacts.h"
 #include "src/backend/models/rfdetr/contract/workflow_requests.h"
 #include "src/backend/ml/runtime/analysis_provider.h"
@@ -38,6 +40,7 @@ public:
  ~RfdetrAnalysisProvider() override;
  void Initialize(const RfdetrRuntimeBackendOptions&);
  void VerifyAdmission(std::stop_token) const override;
+ [[nodiscard]] bool primed() const noexcept override;
  [[nodiscard]] runtime::AnalysisCatalog catalog() const noexcept override;
  [[nodiscard]] runtime::AnalysisOutputCapacity capacity(runtime::AnalysisRegion) const noexcept override;
 
@@ -93,13 +96,37 @@ struct RfdetrAnalysisProvider::Impl final {
    if (!resolution || (!half && backend->input_element_type() != runtime::RuntimeElementType::Float32)) throw std::invalid_argument("RF-DETR analysis requires a static float runtime lane");
   }
   c10::cuda::CUDAStreamGuard input_guard{cuda_stream()};
-  ensure_regions(1);
+  const auto batch = priming_batch();
+  ensure_regions(batch ? batch : 1);
+  if (batch) {
+   if (options.stop.stop_requested()) throw ArtifactPublicationCancelled{};
+   auto input = preprocessor->acquire_output(batch, stream);
+   mmltk::frameworks::gpu::ensure_cuda_ok(cudaMemsetAsync(input.data_ptr(), 0, input.nbytes(), stream), "initialize private RF-DETR warm input");
+   active_submission.emplace(backend->Prime(input_buffer(input)));
+   preprocessor->record_consumer(stream);
+   backend->ReleaseAfterCompletion(std::move(*active_submission));
+   active_submission.reset();
+   primed = true;
+  }
   const auto& layout = native ? native->class_layout() : backend->class_layout();
   const auto& admission = native ? native->class_artifact() : backend->class_artifact();
   meaning = {layout->catalog(), layout->domain(), static_cast<std::uint32_t>(layout->output_width())};
   if (admission)
    meaning.artifact =
     std::make_shared<const runtime::AnalysisArtifact>(runtime::AnalysisArtifact{admission->artifact_path(), admission->file(), admission->companion_digest(), admission->descriptor_digest()});
+ }
+ [[nodiscard]] std::int64_t priming_batch() const noexcept {
+  if (!backend) return 0;
+  const auto& model = backend->model_info();
+  if (!model.input_profile) return 0;
+  const auto& shape = model.input_profile->minimum;
+  const auto batch = shape.extents[0];
+  if (shape != model.input_profile->maximum || shape != runtime::RuntimeShape{4, {batch, 3, resolution, resolution}} ||
+      batch <= 0 || batch > static_cast<std::int64_t>(runtime::kMaximumAnalysisRegions)) return 0;
+  for (const auto& head : std::span(model.outputs).first(model.output_count)) {
+   if (head.shape.extents[0] != -1 && head.shape.extents[0] != batch) return 0;
+  }
+  return batch;
  }
  runtime::RuntimeStatus Close() noexcept {
   if (const auto status = cudaStreamSynchronize(stream); status != cudaSuccess) return status;
@@ -123,13 +150,17 @@ struct RfdetrAnalysisProvider::Impl final {
  void ensure_regions(std::int64_t count) {
   if (!preprocessor || count > preprocessor->batch_capacity()) preprocessor = std::make_unique<GpuBatchPreprocessor>(count, resolution, resolution, device, half ? at::kHalf : at::kFloat);
  }
- [[nodiscard]] c10::cuda::CUDAStream cuda_stream() const noexcept { return c10::cuda::getStreamFromExternal(stream, c10::DeviceIndex(device)); }
+ [[nodiscard]] c10::cuda::CUDAStream cuda_stream() const {
+  const auto index = c10::DeviceIndex(device);
+  return stream ? c10::cuda::getStreamFromExternal(stream, index) : c10::cuda::getDefaultCUDAStream(index);
+ }
  std::shared_ptr<RfdetrRuntimeBackend> backend;
  std::unique_ptr<NativeInferenceLane> native;
  cudaEvent_t ready{};
  runtime::AnalysisCatalog meaning;
  runtime::AnalysisOutputCapacity limits;
  bool half{};
+ bool primed{};
  std::unique_ptr<GpuBatchPreprocessor> preprocessor;
  std::optional<runtime::RuntimeSubmission> active_submission;
  std::span<runtime::AnalysisAnnotationStorage> active_annotations;
@@ -153,6 +184,7 @@ void RfdetrAnalysisProvider::VerifyAdmission(std::stop_token stop) const {
  if (impl_->backend) impl_->backend->RequireSourcesUnchanged(stop);
  else impl_->native_selection.RequireUnchanged(stop);
 }
+bool RfdetrAnalysisProvider::primed() const noexcept { return impl_->primed; }
 void RfdetrAnalysisProvider::Initialize(const RfdetrRuntimeBackendOptions& options) {
  try {
   impl_->Initialize(options);
@@ -202,12 +234,13 @@ RfdetrAnalysisProvider::ProviderWorkResult RfdetrAnalysisProvider::DoAnalyze(con
   const auto image_bytes = input.nbytes() / count;
   namespace raster = mmltk::backend::imaging::raster;
   const auto type = impl_->half ? raster::PlanarRgbType::Float16 : raster::PlanarRgbType::Float32;
+  const auto raster_stream = impl_->stream ? impl_->stream : cudaStreamLegacy;
   for (std::size_t index = 0U; index < count; ++index) {
    const runtime::AnalysisRegion& region = request.regions[index];
    const auto* source = reinterpret_cast<const std::uint8_t*>(request.source.pixels.address) + static_cast<std::size_t>(region.y) * request.source.pitch_bytes +
                         static_cast<std::size_t>(region.x) * request.source.channels;
    mmltk::frameworks::gpu::ensure_cuda_ok(static_cast<cudaError_t>(raster::launch_bgr_to_normalized_planar_rgb(source, request.source.pitch_bytes, region.width, region.height,
-                                           destination + index * image_bytes, impl_->resolution, impl_->resolution, type, {kModelRgbMean, kModelRgbStd}, reinterpret_cast<std::uintptr_t>(impl_->stream))),
+                                           destination + index * image_bytes, impl_->resolution, impl_->resolution, type, {kModelRgbMean, kModelRgbStd}, reinterpret_cast<std::uintptr_t>(raster_stream))),
     "RF-DETR analysis preprocessing");
   }
   auto event = reinterpret_cast<std::uintptr_t>(impl_->ready);
@@ -215,11 +248,7 @@ RfdetrAnalysisProvider::ProviderWorkResult RfdetrAnalysisProvider::DoAnalyze(con
    impl_->native->Run(input, request.annotations, {}, impl_->native->artifacts().config.has_masks(), impl_->confidence_threshold);
    mmltk::frameworks::gpu::ensure_cuda_ok(cudaEventRecord(impl_->ready, impl_->stream), "record native RF-DETR completion");
   } else {
-   runtime::RuntimeShape shape{.rank = 4U};
-   for (std::size_t axis = 0U; axis < 4U; ++axis) { shape.extents[axis] = input.size(static_cast<std::int64_t>(axis)); }
-   const auto element_type = input.scalar_type() == at::kHalf ? runtime::RuntimeElementType::Float16 : runtime::RuntimeElementType::Float32;
-   const runtime::RuntimeTensorBuffer buffer{.device_data = input.data_ptr(), .capacity_bytes = input.nbytes(), .shape = shape, .element_type = element_type};
-   impl_->active_submission.emplace(impl_->backend->Run(buffer, request.annotations, {}, impl_->backend->has_masks(), impl_->confidence_threshold));
+   impl_->active_submission.emplace(impl_->backend->Run(input_buffer(input), request.annotations, {}, impl_->backend->has_masks(), impl_->confidence_threshold));
    event = impl_->active_submission->completion_event();
   }
   impl_->preprocessor->record_consumer(impl_->stream);

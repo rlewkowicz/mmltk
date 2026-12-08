@@ -95,6 +95,8 @@ public:
  [[nodiscard]] const mmltk::backend::ml::runtime::RuntimeShape& logits_shape() const noexcept;
  [[nodiscard]] mmltk::backend::ml::runtime::RuntimeElementType input_element_type() const noexcept;
  [[nodiscard]] const mmltk::backend::ml::runtime::RuntimeModelInfo& model_info() const noexcept;
+ // The initialized input belongs to the lane's caller through this private forward's receipt.
+ [[nodiscard]] mmltk::backend::ml::runtime::RuntimeSubmission Prime(const mmltk::backend::ml::runtime::RuntimeTensorBuffer& input);
  // Mask capacity does not imply demand; availability belongs to each produced result.
  [[nodiscard]] mmltk::backend::ml::runtime::RuntimeSubmission Run(const mmltk::backend::ml::runtime::RuntimeTensorBuffer& input,
   std::span<mmltk::backend::ml::runtime::AnalysisAnnotationStorage> annotations, std::span<RfdetrOutputSelection> selections = {}, bool include_masks = false, float confidence_threshold = 0.0F);
@@ -107,6 +109,9 @@ public:
 private:
  struct Installation;
  struct State;
+ [[nodiscard]] mmltk::backend::ml::runtime::RuntimeSubmission Submit(const mmltk::backend::ml::runtime::RuntimeTensorBuffer& input,
+  std::span<mmltk::backend::ml::runtime::AnalysisAnnotationStorage> annotations, std::span<RfdetrOutputSelection> selections, bool include_masks, float confidence_threshold,
+  mmltk::backend::ml::runtime::RuntimeExecutionPurpose purpose);
  explicit RfdetrRuntimeBackend(std::shared_ptr<mmltk::backend::ml::runtime::RuntimeBackend> lane, std::shared_ptr<const Installation> installation, std::uint32_t static_resolution, std::size_t maximum_detections,
   std::shared_ptr<const ResolvedClassLayout> layout, RfdetrOutputContract output_contract, std::vector<RfdetrNamedOutputRole> output_roles,
   std::shared_ptr<mmltk::frameworks::gpu::TerminalCudaRetirementOwner> retirement, mmltk::frameworks::gpu::PinnedHostBuffer::Operations operations);
