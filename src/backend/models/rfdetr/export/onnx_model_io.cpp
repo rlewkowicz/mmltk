@@ -7,6 +7,7 @@ module;
 #include <fstream>
 #include <limits>
 #include <stdexcept>
+#include <stop_token>
 #include <string>
 #include <string_view>
 #include "precision_graph.h"
@@ -38,8 +39,8 @@ void write_onnx_model_bytes(const std::string_view serialized_model, const std::
 ModelInfo load_onnx_model_info(const std::filesystem::path& model_path, std::span<const RfdetrNamedOutputRole> roles, std::optional<RfdetrOutputContract> contract) {
  return precision::inspect(precision::read_model(model_path), model_path, roles, std::move(contract));
 }
-void simplify_onnx_model_file(const std::filesystem::path& model_path) {
- ClassArtifactPublication publication(model_path);
+void simplify_onnx_model_file(const std::filesystem::path& model_path, std::stop_token stop) {
+ ClassArtifactPublication publication(model_path, {}, {}, stop);
  auto source_lease = publication.LockPreviousArtifact();
  const auto& descriptor = publication.previous_descriptor();
  const auto roles = descriptor ? descriptor->output_roles : std::vector<RfdetrNamedOutputRole>{};

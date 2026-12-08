@@ -12,7 +12,9 @@
 #include "src/test_support/filesystem_test_utils.hpp"
 #include "training_continuation_fixture.h"
 #include <array>
+#include <filesystem>
 #include <fstream>
+#include <iterator>
 #include <limits>
 #include <memory>
 namespace {
@@ -243,6 +245,43 @@ TEST_CASE("final ingredients require common initialization complete identity and
  REQUIRE_THROWS(r::select_training_artifact(candidates, r::TrainFinalPolicy::Off, r::ModelTask::Segmentation, temp.path(), evaluate));
  CHECK(r::read_training_selection(temp.path() / "selected.json") == saved);
 }
+TEST_CASE("Native selection keeps the chosen directory entry through save, decode and selection", "[model][rfdetr][training][merge]") {
+ namespace fs = std::filesystem;
+ mmltk::testsupport::ScopedTempDir temp("native-selection-entry");
+ const auto work = temp.path() / "work", actual = temp.path() / "actual";
+ fs::create_directories(work);
+ fs::create_directories(actual / "child");
+ fs::create_directory_symlink(actual / "child", work / "link");
+ const auto via_link = work / "link" / "..";
+ auto decoy = ingredient(work, 1, 2, .2);
+ decoy.artifact.model_id = 2;
+ const auto original = io::FileSnapshot::Read(decoy.artifact.path);
+ auto chosen = ingredient(via_link, 1, 7, .8);
+ REQUIRE(fs::is_regular_file(actual / "1.pt"));
+ REQUIRE(io::FileSnapshot::Read(decoy.artifact.path) == original);
+ REQUIRE(chosen.artifact.sha256 != decoy.artifact.sha256);
+ const auto& selected_path = chosen.artifact.path;
+ const auto admission = std::make_shared<r::TrainingArtifactAdmission>(chosen.artifact);
+ const auto& proof = admission->evidence();
+ CHECK(proof->artifact_path() == selected_path);
+ CHECK(proof->Matches(actual / "1.pt"));
+ CHECK_FALSE(proof->Matches(decoy.artifact.path));
+ admission->release_decoded_state();
+ const auto decoded = admission->decode();
+ CHECK(r::native_state_fingerprint(decoded->entries()) == chosen.artifact.content);
+ const auto resolved = r::resolve_admitted_model_artifacts(*decoded, actual / "1.pt", {}, 0);
+ CHECK(resolved.weights_path == actual / "1.pt");
+ CHECK_THROWS(r::resolve_admitted_model_artifacts(*decoded, decoy.artifact.path, {}, 0));
+ chosen.admission = admission;
+ const auto saved = r::select_training_artifact(std::array{chosen, decoy}, r::TrainFinalPolicy::Off, r::ModelTask::Detection, work, [](const auto&) { return evaluation(.8); });
+ CHECK(saved.artifact.path == selected_path);
+ CHECK(r::read_training_selection(work / "selected.json") == saved);
+ fs::remove(work / "link");
+ fs::create_directories(work / "child");
+ fs::create_directory_symlink(work / "child", work / "link");
+ CHECK_THROWS(admission->require_unchanged());
+}
+
 TEST_CASE("immutable session generations retain complete previous files through each publication fault", "[model][rfdetr][training][checkpoint]") {
  for (auto step :
   {r::TrainingPublicationStep::Created, r::TrainingPublicationStep::PlanWritten, r::TrainingPublicationStep::ModelWritten, r::TrainingPublicationStep::ModelValidated,
@@ -261,6 +300,43 @@ TEST_CASE("immutable session generations retain complete previous files through 
   CHECK(r::inspect_training_checkpoint(temp.path() / previous.models.front().path).checkpoint().resumable);
  }
 }
+TEST_CASE("Generation rollback and retirement stay in the leased session when its selected parent moves", "[model][rfdetr][training][checkpoint]") {
+ namespace fs = std::filesystem;
+ const mmltk::testsupport::ScopedTempDir temp("session-directory-custody");
+ const auto first = temp.path() / "first", second = temp.path() / "second", link = temp.path() / "selected";
+ for (const auto& directory : {first, second}) fs::create_directories(directory / "child");
+ fs::create_directory_symlink(first / "child", link);
+ SessionFixture active(link / ".."), neighbor(second);
+ for (auto* session : {&active, &neighbor}) {
+  session->publish();
+  session->publish();
+ }
+ const auto previous = active.manifest, untouched = neighbor.manifest;
+ auto retarget_at = r::TrainingPublicationStep::Synced;
+ SECTION("before the pointer write the private generation is discarded") {}
+ SECTION("after the pointer write the committed generation survives retirement") { retarget_at = r::TrainingPublicationStep::Published; }
+ REQUIRE_THROWS(active.publish([&](auto step) {
+  if (step == retarget_at) {
+   fs::remove(link);
+   fs::create_directory_symlink(second / "child", link);
+  }
+ }));
+ if (retarget_at == r::TrainingPublicationStep::Synced) CHECK(active.manifest == previous);
+ else CHECK(active.manifest.previous_generation == previous.generation);
+ const auto check_session = [](const fs::path& root, const r::TrainingSessionManifest& expected) {
+  REQUIRE(r::TrainingSessionAdmission(root / "session.json").manifest() == expected);
+  const auto generations = root / "generations";
+  CHECK(std::distance(fs::directory_iterator(generations), fs::directory_iterator{}) == 2);
+  const auto prior = r::read_training_manifest(generations / expected.previous_generation / "manifest.json");
+  REQUIRE(prior.generation == expected.previous_generation);
+  CHECK(io::sha256_hex(io::sha256_file(generations / prior.generation / "plan.cbor")) == prior.plan_sha256);
+  for (const auto& model : prior.models) CHECK(io::sha256_hex(io::sha256_file(root / model.path)) == model.sha256);
+ };
+ check_session(first, active.manifest);
+ check_session(second, untouched);
+ CHECK_THROWS(active.publish());
+}
+
 TEST_CASE("run directories and weights resolve complete sessions while standalone weights retain Transfer", "[model][rfdetr][training][checkpoint]") {
  mmltk::testsupport::ScopedTempDir temp("session-selection");
  SessionFixture fixture(temp.path());
@@ -553,7 +629,10 @@ TEST_CASE("session publication retains only its unchanged current candidate evid
 TEST_CASE("session shared candidate paths preserve logical IDs and reject conflicting facts", "[model][rfdetr][training][checkpoint]") {
  mmltk::testsupport::ScopedTempDir temp("session-shared-candidate");
  SessionFixture fixture(temp.path());
- auto shared = fixture.candidate(temp.path());
+ const auto source = temp.path() / "weights", other = temp.path() / "other", alias = temp.path() / "selected";
+ const auto shared = fixture.candidate(source);
+ static_cast<void>(ingredient(other, 1, 5, .5));
+ std::filesystem::create_directory_symlink(source, alias);
  for (auto& model : fixture.manifest.models) {
   model.best = shared;
   model.best->model_id = model.model_id;
@@ -561,16 +640,37 @@ TEST_CASE("session shared candidate paths preserve logical IDs and reject confli
  }
  fixture.publish();
  const auto previous = fixture.manifest;
- {
+ fixture.manifest.models[1].best->path = alias / shared.path.filename();
+ const auto retarget = [&](const auto& directory) {
+  std::filesystem::remove(alias);
+  std::filesystem::create_directory_symlink(directory, alias);
+ };
+ SECTION("each name survives shared admission and release of decoded state") {
+  fixture.publish();
   r::TrainingSessionAdmission admitted(fixture.checkpoint.path());
   for (std::size_t index = 0; index < admitted.model_count(); ++index) {
-   CHECK(admitted.manifest().models[index].best->model_id == fixture.manifest.models[index].model_id);
+   CHECK(admitted.manifest().models[index].best == fixture.manifest.models[index].best);
    CHECK(admitted.best_admission(index) == admitted.best_admission(0));
   }
+  admitted.release_decoded_state();
+  REQUIRE_NOTHROW(admitted.require_unchanged());
+  retarget(other);
+  CHECK_NOTHROW(admitted.best_admission(0)->require_matches(shared));
+  CHECK_THROWS(admitted.require_unchanged());
+  retarget(source);
+  CHECK_NOTHROW(admitted.require_unchanged());
  }
- ++fixture.manifest.models.back().best->epoch;
- REQUIRE_THROWS(fixture.publish());
- CHECK(r::TrainingSessionAdmission(fixture.checkpoint.path()).manifest() == previous);
+ SECTION("retargeting a secondary name before the pointer write preserves the earlier session") {
+  REQUIRE_THROWS(fixture.publish([&](auto step) {
+   if (step == r::TrainingPublicationStep::Synced) retarget(other);
+  }));
+  CHECK(r::TrainingSessionAdmission(fixture.checkpoint.path()).manifest() == previous);
+ }
+ SECTION("conflicting logical facts on shared weights are refused") {
+  ++fixture.manifest.models.back().best->epoch;
+  REQUIRE_THROWS(fixture.publish());
+  CHECK(r::TrainingSessionAdmission(fixture.checkpoint.path()).manifest() == previous);
+ }
 }
 TEST_CASE("each named equal-content artifact and late companion is checked before selection publication", "[model][rfdetr][training][merge]") {
  mmltk::testsupport::ScopedTempDir temp("selection-named-evidence");
@@ -581,18 +681,39 @@ TEST_CASE("each named equal-content artifact and late companion is checked befor
  REQUIRE(selected.ingredients.size() == 2);
  CHECK(selected.ingredients[0].model_id == 1);
  CHECK(selected.ingredients[1].model_id == 2);
- for (const auto& candidate : candidates) {
-  const auto companion = std::filesystem::path(candidate.artifact.path.string() + ".classes.json");
-  REQUIRE_THROWS(r::select_training_artifact(candidates, r::TrainFinalPolicy::Uniform, r::ModelTask::Detection, temp.path(), [&](const auto&) {
-   std::ofstream(companion) << "late companion";
+ SECTION("a new companion on either distinct file invalidates the trial") {
+  for (const auto& candidate : candidates) {
+   const auto companion = r::class_companion_path(candidate.artifact.path);
+   REQUIRE_THROWS(r::select_training_artifact(candidates, r::TrainFinalPolicy::Uniform, r::ModelTask::Detection, temp.path(), [&](const auto&) {
+    std::ofstream(companion) << "late companion";
+    return evaluation(.6);
+   }));
+   std::filesystem::remove(companion);
+   CHECK(r::read_training_selection(temp.path() / "selected.json") == selected);
+  }
+ }
+ SECTION("equal content in another file cannot supply its proof") {
+  candidates[1].admission = std::make_shared<r::TrainingArtifactAdmission>(candidates[0].artifact);
+  REQUIRE_THROWS(r::select_training_artifact(candidates, r::TrainFinalPolicy::Off, r::ModelTask::Detection, temp.path(), [](const auto&) { return evaluation(.5); }));
+ }
+ SECTION("two spellings of one ingredient remain admitted through soup evaluation") {
+  const auto other = temp.path() / "other", alias = temp.path() / "alias";
+  static_cast<void>(ingredient(other, 1, 8, .7));
+  std::filesystem::create_directory_symlink(temp.path(), alias);
+  candidates[1].artifact = candidates[0].artifact;
+  candidates[1].artifact.model_id = 2;
+  candidates[1].artifact.path = alias / candidates[0].artifact.path.filename();
+  std::filesystem::path trial;
+  REQUIRE_THROWS(r::select_training_artifact(candidates, r::TrainFinalPolicy::Uniform, r::ModelTask::Detection, temp.path(), [&](const auto& path) {
+   trial = path;
+   std::filesystem::remove(alias);
+   std::filesystem::create_directory_symlink(other, alias);
    return evaluation(.6);
   }));
-  std::filesystem::remove(companion);
+  REQUIRE_FALSE(trial.empty());
+  CHECK_FALSE(std::filesystem::exists(trial));
   CHECK(r::read_training_selection(temp.path() / "selected.json") == selected);
  }
- // Equal tensor content never authorizes sharing the other path's file proof.
- candidates[1].admission = std::make_shared<r::TrainingArtifactAdmission>(candidates[0].artifact);
- REQUIRE_THROWS(r::select_training_artifact(candidates, r::TrainFinalPolicy::Off, r::ModelTask::Detection, temp.path(), [](const auto&) { return evaluation(.5); }));
 }
 TEST_CASE("last session publication checks include retained candidates and all generation files", "[model][rfdetr][training][checkpoint]") {
  for (const auto target : {0, 1, 2}) {

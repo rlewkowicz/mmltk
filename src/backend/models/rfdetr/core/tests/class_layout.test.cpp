@@ -8,6 +8,10 @@
 #include <vector>
 #include "src/backend/models/rfdetr/core/class_artifact.h"
 #include "src/test_support/filesystem_test_utils.hpp"
+#include "src/test_support/async_test_utils.hpp"
+#include <functional>
+#include <future>
+#include <sys/file.h>
 #include "src/backend/models/rfdetr/contract/model_config.h"
 #include "src/backend/models/rfdetr/contract/preset_catalog.h"
 #include <catch2/catch_test_macros.hpp>
@@ -438,6 +442,17 @@ TEST_CASE("Publication retains the selected parent and permanent bundle lock", "
   CHECK_FALSE(fs::is_symlink(requested));
   CHECK(test::read_text_file(requested)=="new entry");
  }
+ SECTION("an expressly selected descriptor cannot alias the destination lock") {
+  const auto [artifact, companion, lock] = r::class_artifact_paths(requested);
+  test::write_text_file(artifact, "original engine");
+  test::write_text_file(lock, "permanent lock");
+  const auto alias = second / "selected.json";
+  fs::create_hard_link(lock, alias);
+  CHECK_THROWS_AS(r::ClassArtifactPublication(requested, alias), std::invalid_argument);
+  CHECK(test::read_text_file(artifact) == "original engine");
+  CHECK(test::read_text_file(alias) == "permanent lock");
+  CHECK_FALSE(fs::exists(companion));
+ }
  SECTION("a different lock cannot commit into the original bundle") {
   test::write_text_file(requested,"original engine");
   const auto lock=fs::path(requested.string()+".classes.lock");
@@ -451,6 +466,62 @@ TEST_CASE("Publication retains the selected parent and permanent bundle lock", "
   CHECK(test::read_text_file(requested)=="original engine");
   CHECK_FALSE(fs::exists(r::class_companion_path(requested)));
  }
+}
+
+TEST_CASE("A stopped class bundle operation settles under a competing lease", "[rfdetr][layout][publication]") {
+ namespace fs = std::filesystem;
+ namespace test = mmltk::testsupport;
+ namespace io = mmltk::common::io;
+ const test::ScopedTempDir root("bundle-lock-withdrawal");
+ const auto [artifact, companion, lock] = r::class_artifact_paths(root.path() / "model.engine");
+ test::write_text_file(artifact, "prior engine");
+ const auto layout = r::native_training_class_layout(catalog::ClassCatalog({"cat"}));
+ const r::ModelClassDescriptor meaning{1, io::sha256_hex(io::sha256_file(artifact)), layout};
+ test::write_text_file(companion, r::encode_class_descriptor(meaning));
+ const auto previous = r::ClassArtifactSnapshot::Read(artifact, companion);
+ const r::ClassArtifactAdmission admission(artifact, companion);
+ REQUIRE(admission.companion_digest() == admission.descriptor_digest());
+ REQUIRE(admission.descriptor_digest().has_value());
+ REQUIRE_FALSE(fs::exists(lock));
+ test::write_text_file(lock, "");
+ const auto permanent = io::FileSnapshot::Read(lock);
+ std::stop_source cancel;
+ const auto token = cancel.get_token();
+ const auto under_lease = [&](int mode, std::function_ref<void()> operation) {
+  auto competitor = io::FileHandle::open_readonly(lock.string());
+  REQUIRE(::flock(competitor.get(), mode | LOCK_NB) == 0);
+  const test::FileOpenWatch opened(lock);
+  auto worker = std::async(std::launch::async, [&] { operation(); });
+  const test::ScopedTestCleanup release([&] { cancel.request_stop(); competitor = {}; });
+  opened.Await();
+  cancel.request_stop();
+  REQUIRE_THROWS_AS(test::await_test_future(worker, "cancelled class bundle lock", std::chrono::seconds{15}), r::ArtifactPublicationCancelled);
+  permanent.RequireUnchanged(competitor.get(), lock);
+ };
+ SECTION("a shared read of the selected pair") {
+  under_lease(LOCK_EX, [&] { static_cast<void>(r::ClassArtifactSnapshot::Read(artifact, companion, token)); });
+ }
+ SECTION("matching an existing admission") {
+  under_lease(LOCK_EX, [&] { static_cast<void>(admission.Matches(artifact, companion, token)); });
+ }
+ SECTION("revalidating an existing admission") {
+  under_lease(LOCK_EX, [&] { admission.RequireUnchanged(token); });
+ }
+ SECTION("early destination observation") {
+  under_lease(LOCK_EX, [&] { static_cast<void>(r::ArtifactDestination::Observe(artifact, token)); });
+ }
+ SECTION("admitting a previously observed destination") {
+  auto observed = r::ArtifactDestination::Observe(artifact);
+  under_lease(LOCK_EX, [&] { r::ClassArtifactPublication publication(artifact, {}, std::move(observed), token); });
+ }
+ SECTION("a staged writer competing with a reader") {
+  r::ClassArtifactPublication publication(artifact, {}, {}, token);
+  test::write_text_file(publication.staged_artifact(), "replacement engine");
+  under_lease(LOCK_SH, [&] { publication.Publish(meaning); });
+ }
+ CHECK(r::ClassArtifactSnapshot::Read(artifact, companion) == previous);
+ CHECK(io::FileSnapshot::Read(lock) == permanent);
+ CHECK(std::distance(fs::directory_iterator(root.path()), fs::directory_iterator{}) == 3);
 }
 
 TEST_CASE("Private bundle stages retire the former or refused generation", "[rfdetr][layout][publication]") {

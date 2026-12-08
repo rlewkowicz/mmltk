@@ -380,7 +380,7 @@ ValidationRunResult ValidationSession::State::Run(ValidateRequest& options, cons
  for (const auto& requested : evaluation_order(options.eval_order)) artifacts.push_back({resolve_inference_artifact(options, requested)});
  const bool materialize = options.tensorrt_path.empty() && !options.save_engine_path.empty();
  std::optional<ArtifactDestination> observation;
- if (materialize) observation=ArtifactDestination::Observe(options.save_engine_path);
+ if (materialize) observation=ArtifactDestination::Observe(options.save_engine_path, delivery.stop);
  std::optional<PreparedArtifact> consumed_source;
  if (materialize) consumed_source = PreparedArtifact{resolve_inference_artifact(options, "onnx")};
  std::optional<ModelClassDescriptor> selected_descriptor;
@@ -413,7 +413,7 @@ ValidationRunResult ValidationSession::State::Run(ValidateRequest& options, cons
   auto& artifact = prepared.artifact;
   for (const auto* candidates : {&admissions, &previous_admissions}) {
    const auto found = std::ranges::find_if(*candidates, [&](const auto& item) {
-    return item && item->file() == proof && item->Matches(artifact.path, descriptor_path);
+    return item && item->file() == proof && item->Matches(artifact.path, descriptor_path, delivery.stop);
    });
    if (found != candidates->end()) {
     artifact.admission = *found;
@@ -454,11 +454,7 @@ ValidationRunResult ValidationSession::State::Run(ValidateRequest& options, cons
   validate_build_engine_request(build);
   DeploymentGraph source(build.onnx_path,consumed_source->artifact.admission,std::nullopt,delivery.stop);
   std::vector<std::filesystem::path> inputs{options.class_layout_path};
-  for (const auto& artifact:artifacts) {
-   inputs.push_back(artifact.artifact.path);
-   inputs.push_back(class_companion_path(artifact.artifact.path));
-   inputs.emplace_back(artifact.artifact.path.string()+".classes.lock");
-  }
+  for (const auto& artifact : artifacts) inputs.append_range(class_artifact_paths(artifact.artifact.path));
   source.RequireDestinations(std::array{build.output_path},{},inputs);
   try {
    auto compiled=source.Compile(build.output_path,build.device_id,command_stream,build.resolution,{},delivery.stop,{},{},[&]{

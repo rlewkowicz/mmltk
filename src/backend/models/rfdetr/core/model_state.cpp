@@ -1,7 +1,6 @@
 #include "src/backend/models/rfdetr/core/model_state.h"
 #include "src/common/io/file_digest.h"
 #include "src/backend/models/rfdetr/core/class_layout.h"
-#include "src/backend/models/rfdetr/core/detail/class_artifact_files.h"
 #include "src/backend/models/rfdetr/contract/weight_catalog.h"
 #include "src/pch_std.h"
 #include "src/common/io/file_memory.h"
@@ -42,11 +41,11 @@ void DecodedNativeModelState::release_admission() noexcept {
 }
 void DecodedNativeModelState::replace_entries(std::vector<NormalizedModelStateEntry> entries) { impl_->entries = std::move(entries); }
 namespace {
-[[nodiscard]] std::filesystem::path canonical_path(const std::filesystem::path& path) {
+[[nodiscard]] std::filesystem::path selected_checkpoint_path(const std::filesystem::path& path) {
  if (path.empty()) { throw std::runtime_error("RF-DETR checkpoint path must not be empty"); }
- const auto canonical = std::filesystem::absolute(path).lexically_normal();
- if (!std::filesystem::exists(canonical)) { throw std::runtime_error("missing RF-DETR checkpoint file: " + canonical.string()); }
- return canonical;
+ const auto selected = std::filesystem::absolute(path);
+ if (!std::filesystem::exists(selected)) { throw std::runtime_error("missing RF-DETR checkpoint file: " + selected.string()); }
+ return selected;
 }
 [[nodiscard]] bool supported_format(const std::string_view format) noexcept { return format == kNativeCheckpointFormat; }
 // Raw state dictionaries carry no filename or Python arguments. Infer only an
@@ -301,7 +300,7 @@ void validate_decoded_model_state(const DecodedNativeModelState& state) {
  }
 }
 ModelStateContainer identify_model_state_container(const std::filesystem::path& checkpoint_path) {
- const auto path = canonical_path(checkpoint_path);
+ const auto path = selected_checkpoint_path(checkpoint_path);
  std::ifstream stream(path, std::ios::binary);
  std::array<char, 4> signature{};
  stream.read(signature.data(), signature.size());
@@ -320,10 +319,10 @@ ModelStateContainer identify_model_state_container(const std::filesystem::path& 
 }
 bool is_native_checkpoint_file(const std::filesystem::path& checkpoint_path) { return identify_model_state_container(checkpoint_path) == ModelStateContainer::Native; }
 static DecodedNativeModelState load_native_model_state(const std::filesystem::path& checkpoint_path, std::stop_token stop) {
- const auto canonical = canonical_path(checkpoint_path);
- const auto path = canonical.string();
- const auto snapshot = mmltk::common::io::FileSnapshot::Read(canonical);
- if (!is_native_checkpoint_file(canonical)) throw std::invalid_argument("not an RF-DETR native archive");
+ const auto selected = selected_checkpoint_path(checkpoint_path);
+ const auto path = selected.string();
+ const auto snapshot = mmltk::common::io::FileSnapshot::Read(selected);
+ if (!is_native_checkpoint_file(selected)) throw std::invalid_argument("not an RF-DETR native archive");
  auto admitted_archive = std::make_unique<model_state_detail::InputArchive>();
  auto& archive = *admitted_archive;
  const auto file = mmltk::common::io::FileHandle::open_readonly(path);
@@ -391,7 +390,7 @@ static DecodedNativeModelState load_native_model_state(const std::filesystem::pa
  }
  validate_decoded_model_state(result);
  result.retain_admitted_archive(std::move(admitted_archive));
- snapshot.RequireUnchanged(canonical);
+ snapshot.RequireUnchanged(selected);
  return result;
 }
 namespace {
@@ -451,28 +450,28 @@ void normalize_legacy_keypoint_projection(DecodedNativeModelState& state, const 
 DecodedNativeModelState decode_model_state(
  const std::filesystem::path& checkpoint_path, std::shared_ptr<const ClassArtifactAdmission> admission, const std::filesystem::path& class_layout_path, std::stop_token stop) {
  if (stop.stop_requested()) throw ArtifactPublicationCancelled{};
- const auto canonical = canonical_path(checkpoint_path);
- const auto snapshot = mmltk::common::io::FileSnapshot::Read(canonical);
- const bool native = is_native_checkpoint_file(canonical);
- if (!admission) admission = std::make_shared<const ClassArtifactAdmission>(canonical, class_layout_path, nullptr, stop, !native);
- if (!admission->Matches(canonical, class_layout_path)) throw std::runtime_error("checkpoint admission does not match selected artifact");
+ const auto selected = selected_checkpoint_path(checkpoint_path);
+ const auto snapshot = mmltk::common::io::FileSnapshot::Read(selected);
+ const bool native = is_native_checkpoint_file(selected);
+ if (!admission) admission = std::make_shared<const ClassArtifactAdmission>(selected, class_layout_path, nullptr, stop, !native);
+ if (!admission->Matches(selected, class_layout_path, stop)) throw std::runtime_error("checkpoint admission does not match selected artifact");
  admission->RequireUnchanged(stop);
  const auto& digests = admission->file();
  if (digests->snapshot != snapshot) throw std::runtime_error("checkpoint changed during archive identification");
- digests->snapshot.RequireUnchanged(canonical);
+ digests->snapshot.RequireUnchanged(selected);
  DecodedNativeModelState result;
  bool normalize_legacy_queries = false;
  if (native) {
-  result = load_native_model_state(canonical, stop);
+  result = load_native_model_state(selected, stop);
   if (stop.stop_requested()) throw ArtifactPublicationCancelled{};
  } else {
 #if MMLTK_RFDETR_PYTHON_CHECKPOINT_LOADER
-  result = decode_upstream_python_model_state(canonical);
+  result = decode_upstream_python_model_state(selected);
   if (stop.stop_requested()) throw ArtifactPublicationCancelled{};
   const bool lacks_query_layout = result.metadata.num_queries <= 0 && result.metadata.native_configuration.empty() &&
                                   (result.metadata.external_topology.empty() || !nlohmann::json::parse(result.metadata.external_topology).contains("group_detr"));
   result.metadata.source_kind = "upstream-python";
-  result.metadata.source_path = canonical.string();
+  result.metadata.source_path = selected.string();
   const PresetCatalogEntry* preset = nullptr;
   for (const auto& asset : weight_catalog())
    if (asset.md5_hash == digests->md5) {
@@ -480,8 +479,8 @@ DecodedNativeModelState decode_model_state(
     break;
    }
   if (!preset && !result.metadata.native_configuration.empty()) preset = find_preset_catalog_entry(decode_checkpoint_configuration(result.metadata.native_configuration).preset_name);
-  if (!preset) preset = find_model_preset_by_weight_filename(canonical.filename().string());
-  if (preset == nullptr) { preset = infer_model_preset_from_path(canonical); }
+  if (!preset) preset = find_model_preset_by_weight_filename(selected.filename().string());
+  if (preset == nullptr) { preset = infer_model_preset_from_path(selected); }
   if (!preset) preset = infer_state_preset(result.entries());
   if (preset != nullptr) {
    result.metadata.preset_name = std::string(preset->preset_name);
@@ -539,7 +538,7 @@ DecodedNativeModelState decode_model_state(
   const ResolvedClassLayout layout(result.metadata.class_layout);
   if (layout.output_width() != static_cast<std::size_t>(result.metadata.num_classes)) throw std::runtime_error("external checkpoint output width disagrees with class layout");
 #else
-  throw std::runtime_error("RF-DETR upstream Python checkpoint loading is disabled at build time: " + canonical.string());
+  throw std::runtime_error("RF-DETR upstream Python checkpoint loading is disabled at build time: " + selected.string());
 #endif
  }
  result.metadata.class_layout = admission->Resolve(result.metadata.num_classes, std::optional{result.metadata.class_layout}, stop);
@@ -571,6 +570,7 @@ DecodedNativeModelState decode_model_state(
   }
  }
  validate_decoded_model_state(result);
+ digests->snapshot.RequireUnchanged(selected);
  admission->RequireUnchanged(stop);
  result.class_artifact = std::move(admission);
  return result;
@@ -585,20 +585,20 @@ DecodedNativeModelState decode_native_model_state(const std::filesystem::path& c
 ResolvedModelState resolve_model_state(const std::filesystem::path& weights_path, const std::string_view preset_name, const int resolution, const std::filesystem::path& class_layout_path,
  std::shared_ptr<const ClassArtifactAdmission> admission, std::stop_token stop) {
  if (stop.stop_requested()) throw ArtifactPublicationCancelled{};
- const auto canonical = canonical_path(weights_path);
- auto state = decode_model_state(canonical, std::move(admission), class_layout_path, stop);
- auto artifacts = resolve_admitted_model_artifacts(state, canonical, preset_name, resolution, class_layout_path, stop);
+ const auto selected = selected_checkpoint_path(weights_path);
+ auto state = decode_model_state(selected, std::move(admission), class_layout_path, stop);
+ auto artifacts = resolve_admitted_model_artifacts(state, selected, preset_name, resolution, class_layout_path, stop);
  return {.artifacts = std::move(artifacts), .model_state = std::move(state)};
 }
 ResolvedModelArtifacts resolve_admitted_model_artifacts(
  const DecodedNativeModelState& state, const std::filesystem::path& weights_path, std::string_view preset_name, int resolution, const std::filesystem::path& class_layout_path, std::stop_token stop) {
  if (!state.class_artifact) throw std::invalid_argument("model resolution requires admitted file evidence");
  state.class_artifact->RequireUnchanged(stop);
- const auto canonical = canonical_path(weights_path);
- if (canonical != state.class_artifact->artifact_path()) throw std::invalid_argument("model resolution path differs from admitted state");
+ const auto selected = selected_checkpoint_path(weights_path);
+ if (common::io::resolved_file_entry(selected) != common::io::resolved_file_entry(state.class_artifact->artifact_path())) throw std::invalid_argument("model resolution path differs from admitted state");
  auto evidence = state.class_artifact;
- if (!class_layout_path.empty() && std::filesystem::absolute(class_layout_path).lexically_normal() != evidence->descriptor_path())
-  evidence = std::make_shared<const ClassArtifactAdmission>(canonical, class_layout_path, evidence->file(), stop);
+ if (!class_layout_path.empty() && common::io::resolved_file_entry(class_layout_path) != common::io::resolved_file_entry(evidence->descriptor_path()))
+  evidence = std::make_shared<const ClassArtifactAdmission>(selected, class_layout_path, evidence->file(), stop);
  const PresetCatalogEntry* preset = nullptr;
  if (!state.metadata.preset_name.empty()) { preset = find_preset_catalog_entry(state.metadata.preset_name); }
  // External pretrained inference already ran in decode_model_state. Native
@@ -608,11 +608,11 @@ ResolvedModelArtifacts resolve_admitted_model_artifacts(
  ResolvedModelArtifacts result;
  result.input_kind = state.metadata.source_kind == "upstream-python" ? "upstream-python" : "native-pt";
  result.encoder_pretraining = state.metadata.encoder_pretraining;
- result.input_path = canonical;
- result.weights_path = canonical;
- result.artifact_root = canonical.parent_path();
+ result.input_path = selected;
+ result.weights_path = selected;
+ result.artifact_root = selected.parent_path();
  result.preset_name = preset ? std::string(preset->preset_name) : decode_checkpoint_configuration(state.metadata.native_configuration).preset_name;
- result.model_id = canonical.stem().string();
+ result.model_id = selected.stem().string();
  result.class_layout = evidence == state.class_artifact ? state.metadata.class_layout : evidence->Resolve(state.metadata.num_classes, state.metadata.class_layout, stop);
  result.artifact_sha256 = mmltk::common::io::sha256_hex(state.class_artifact->file()->sha256);
  auto configured_metadata = state.metadata;

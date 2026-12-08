@@ -16,6 +16,8 @@ target_link_libraries(mmltk_frameworks_process
         mmltk::common::io
         mmltk::common::system
         mmltk::common::types
+    PRIVATE
+        mmltk::common::concurrency
 )
 
 function(mmltk_add_frameworks_process_tests)

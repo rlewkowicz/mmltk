@@ -93,42 +93,46 @@ detail::TrainingContinuation admit_model(
 std::vector<std::shared_ptr<const TrainingArtifactAdmission>> admit_best_candidates(const TrainingSessionManifest& manifest, const NativeCheckpointMetadata& semantics,
  std::span<const std::shared_ptr<const TrainingArtifactAdmission>> retained = {}, std::span<const std::shared_ptr<const TrainingArtifactAdmission>> supplied = {}, std::stop_token stop = {}) {
  if (manifest.models.size() > kMaximumTrainingModels || supplied.size() > kMaximumTrainingModels) throw std::invalid_argument("session candidate capacity exceeded");
- std::vector<std::shared_ptr<const TrainingArtifactAdmission>> result;
- result.reserve(manifest.models.size());
- std::unordered_map<std::filesystem::path, const TrainingArtifact*> logical;
- for (const auto& model : manifest.models) {
+ std::vector<std::shared_ptr<const TrainingArtifactAdmission>> result(manifest.models.size());
+ std::unordered_map<std::filesystem::path, std::size_t> first_model;
+ for (std::size_t index = 0; index < manifest.models.size(); ++index) {
   cancel(stop);
+  const auto& model = manifest.models[index];
   if (!model.best) continue;
   const auto& best = *model.best;
   if (best.weights != (manifest.request.use_ema ? EvaluatedWeights::Ema : EvaluatedWeights::Ordinary)) throw std::runtime_error("session candidate weight kind differs");
-  const auto path = std::filesystem::absolute(best.path).lexically_normal();
-  const auto [found, inserted] = logical.emplace(path, &best);
+  const auto path = io::resolved_file_entry(best.path);
+  const auto [found, inserted] = first_model.emplace(path, index);
+  auto& admission = result[index];
   if (!inserted) {
+   const auto first = found->second;
+   const auto& original = *manifest.models[first].best;
    auto identified = best;
-   identified.model_id = found->second->model_id;
-   identified.attempt = found->second->attempt;
-   identified.path = found->second->path;
-   if (identified != *found->second) throw std::runtime_error("shared session candidate identities differ");
-   continue;
-  }
-  const auto matches_path = [&](const auto& admission) { return admission && admission->evidence()->artifact_path() == path; };
-  std::shared_ptr<const TrainingArtifactAdmission> admission;
-  const auto previous = std::ranges::find_if(retained, matches_path);
-  const auto provided = std::ranges::find_if(supplied, matches_path);
-  if (previous != retained.end())
-   admission = *previous;
-  else if (provided != supplied.end())
-   admission = *provided;
-  else {
-   auto fresh = std::make_shared<TrainingArtifactAdmission>(best, stop);
-   fresh->release_decoded_state();
-   admission = std::move(fresh);
+   identified.model_id = original.model_id;
+   identified.attempt = original.attempt;
+   identified.path = original.path;
+   if (identified != original) throw std::runtime_error("shared session candidate identities differ");
+   admission = result[first];
+  } else {
+   const auto matches_path = [&](const auto& proof) { return proof && io::resolved_file_entry(proof->evidence()->artifact_path()) == path; };
+   const auto previous = std::ranges::find_if(retained, matches_path);
+   if (previous != retained.end()) admission = *previous;
+   else if (const auto provided = std::ranges::find_if(supplied, matches_path); provided != supplied.end()) admission = *provided;
+   else {
+    auto fresh = std::make_shared<TrainingArtifactAdmission>(best, stop);
+    fresh->release_decoded_state();
+    admission = std::move(fresh);
+   }
+   if (!same_native_model_semantics(admission->metadata(), semantics)) throw std::runtime_error("session candidate semantics differ");
   }
   admission->require_matches(best, stop);
-  if (!same_native_model_semantics(admission->metadata(), semantics)) throw std::runtime_error("session candidate semantics differ");
-  result.push_back(std::move(admission));
  }
  return result;
+}
+void require_best_candidates(const TrainingSessionManifest& manifest, std::span<const std::shared_ptr<const TrainingArtifactAdmission>> proofs, std::stop_token stop = {}) {
+ for (std::size_t index = 0; index < manifest.models.size(); ++index) {
+  if (const auto& best = manifest.models[index].best) proofs[index]->require_matches(*best, stop);
+ }
 }
 }  // namespace
 bool is_training_session_manifest(const std::filesystem::path& path) { return path.extension() == ".json"; }
@@ -183,7 +187,7 @@ TrainingSessionAdmission::TrainingSessionAdmission(const std::filesystem::path& 
   continuations_.push_back(std::move(continuation));
  }
  lease_->candidates = admit_best_candidates(manifest_, models_.front().metadata, {}, {}, stop);
- require_unchanged();
+ require_unchanged(stop);
 }
 TrainingSessionAdmission::~TrainingSessionAdmission() = default;
 TrainingSessionAdmission::TrainingSessionAdmission(TrainingSessionAdmission&&) noexcept = default;
@@ -197,11 +201,11 @@ TrainingSessionAdmission& TrainingSessionAdmission::operator=(TrainingSessionAdm
  continuations_ = std::move(other.continuations_);
  return *this;
 }
-void TrainingSessionAdmission::require_unchanged() const {
+void TrainingSessionAdmission::require_unchanged(std::stop_token stop) const {
  lease_->snapshot.RequireUnchanged(lease_->selected);
  for (const auto& [path, snapshot] : lease_->files) snapshot.RequireUnchanged(path);
- for (const auto& evidence : lease_->evidence) evidence->RequireUnchanged();
- for (const auto& candidate : lease_->candidates) candidate->require_unchanged();
+ for (const auto& evidence : lease_->evidence) evidence->RequireUnchanged(stop);
+ require_best_candidates(manifest_, lease_->candidates, stop);
 }
 void TrainingSessionAdmission::release_decoded_state() {
  models_.clear();
@@ -213,24 +217,30 @@ const TrainingPlanState& TrainingSessionAdmission::plan() const {
  return *plan_;
 }
 std::shared_ptr<const TrainingArtifactAdmission> TrainingSessionAdmission::best_admission(std::size_t index) const {
- const auto& best = manifest_.models.at(index).best;
- if (!best) return {};
- const auto path = std::filesystem::absolute(best->path).lexically_normal();
- const auto found = std::ranges::find_if(lease_->candidates, [&](const auto& admission) { return admission->evidence()->artifact_path() == path; });
- if (found == lease_->candidates.end()) throw std::logic_error("session candidate lacks retained evidence");
- return *found;
+ return lease_->candidates.at(index);
 }
-TrainingSessionCheckpoint::TrainingSessionCheckpoint(std::filesystem::path directory) : directory_(std::filesystem::absolute(directory).lexically_normal()), path_(directory_ / "session.json") {
+TrainingSessionCheckpoint::TrainingSessionCheckpoint(std::filesystem::path directory) : path_(std::filesystem::absolute(directory) / "session.json") {
+ const auto selected = path_.parent_path();
+ std::filesystem::create_directories(selected);
+ directory_fd_.reset(::open(selected.c_str(), O_PATH | O_DIRECTORY | O_CLOEXEC));
+ if (directory_fd_.get() < 0) throw io::errno_error("open training session directory", selected.string());
+ directory_ = std::filesystem::path("/proc/self/fd") / std::to_string(directory_fd_.get()) / ".";
+ require_selected_directory();
  std::filesystem::create_directories(directory_ / "generations");
+}
+void TrainingSessionCheckpoint::require_selected_directory() const {
+ if (!std::filesystem::equivalent(path_.parent_path(), directory_)) throw std::runtime_error("selected training session directory changed: " + path_.parent_path().string());
 }
 void TrainingSessionCheckpoint::publish(TrainingSessionManifest& value, const TrainingPlanState& plan, std::function_ref<void(const std::filesystem::path&, std::size_t)> serialize,
  std::span<const std::shared_ptr<const TrainingArtifactAdmission>> candidates, std::function_ref<void(TrainingPublicationStep)> observe) {
  if (value.models.empty() || value.models.size() > kMaximumTrainingModels) throw std::invalid_argument("invalid session model count");
+ require_selected_directory();
  const auto writer = lock(directory_ / ".session.writer", LOCK_EX | LOCK_NB);
+ const auto manifest_path = directory_ / "session.json";
  TrainingSessionManifest next = value;
  TrainingSessionManifest current;
- if (std::filesystem::exists(path_)) {
-  current = read_training_manifest(path_);
+ if (std::filesystem::exists(manifest_path)) {
+  current = read_training_manifest(manifest_path);
   next.previous_generation = current.generation;
  }
  {
@@ -284,8 +294,9 @@ void TrainingSessionCheckpoint::publish(TrainingSessionManifest& value, const Tr
   const auto pointer_lock = lock(directory_ / ".session.lock", LOCK_EX);
   plan_identity.RequireUnchanged(staging / "plan.cbor");
   for (const auto& evidence : model_evidence) evidence->RequireUnchanged();
-  for (const auto& evidence : admitted_candidates) evidence->require_unchanged();
-  write_training_manifest(path_, next);
+  require_best_candidates(next, admitted_candidates);
+  require_selected_directory();
+  write_training_manifest(manifest_path, next);
   committed = true;
   candidates_ = std::move(admitted_candidates);
   value = next;
@@ -300,11 +311,12 @@ void TrainingSessionCheckpoint::publish(TrainingSessionManifest& value, const Tr
   } else {
    try {
     const auto pointer_lock = lock(directory_ / ".session.lock", LOCK_EX);
-    retire(value);
+    retire(next);
    } catch (...) {}
   }
   throw;
  }
+ require_selected_directory();
 }
 void TrainingSessionCheckpoint::retire(const TrainingSessionManifest& current) {
  for (const auto& entry : std::filesystem::directory_iterator(directory_ / "generations")) {

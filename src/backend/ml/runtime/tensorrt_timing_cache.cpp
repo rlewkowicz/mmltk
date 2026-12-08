@@ -1,12 +1,10 @@
 #include "src/backend/ml/runtime/tensorrt_runtime.h"
-#include "src/common/concurrency/event_cancellation.h"
 #include "src/common/io/file_memory.h"
 #include "src/frameworks/process/subprocess_utils.h"
 #include <array>
 #include <cerrno>
 #include <fcntl.h>
 #include <mutex>
-#include <optional>
 #include <utility>
 #include <sys/file.h>
 #include <sys/stat.h>
@@ -26,8 +24,6 @@ bool regular_file(const fs::path& path) {
   throw std::invalid_argument("TensorRT timing cache and lock require singly-linked regular files: "+path.string());
  return true;
 }
-struct TimingLockTag;
-using TimingCancellation=common::concurrency::EventCancellationSource<TimingLockTag,false>;
 }
 struct TensorRtTimingCache::State {
  fs::path request;
@@ -64,10 +60,8 @@ void TensorRtTimingCache::WithLock(std::stop_token stop,std::function_ref<void(c
  if (!state_) { operation({}); return; }
  RequireUnchanged();
  const auto fd=state_->lock.Open(true);
- std::optional<common::concurrency::ScopedEventCancellation<TimingCancellation>> cancellation;
- if (stop.stop_possible()) cancellation.emplace(stop);
  try {
-  frameworks::process::acquire_file_lock(fd.get(),LOCK_EX,cancellation ? cancellation->token().descriptor() : -1,state_->names[1].string());
+  frameworks::process::acquire_file_lock(fd.get(), LOCK_EX, stop, state_->names[1].string());
  } catch (const frameworks::process::CapturedChildAborted&) {
   RequireUnchanged();
   throw;

@@ -23,7 +23,7 @@ void TrainingCheckpointAdmission::RequireUnchanged(std::stop_token stop) const {
  } else if (const auto* file = std::get_if<1>(&evidence_)) {
   file->RequireUnchanged(checkpoint_.path);
  } else {
-  std::get<2>(evidence_)->require_unchanged();
+  std::get<2>(evidence_)->require_unchanged(stop);
  }
  if (stop.stop_requested()) throw ArtifactPublicationCancelled{};
  if (selected_artifact_) selected_artifact_->RequireUnchanged(stop);
@@ -48,7 +48,7 @@ TrainingCheckpointAdmission inspect_session(
  result.epoch = mmltk::common::math::checked_cast<int>(admission->continuation(0).values.epoch, "checkpoint epoch exceeds request range");
  result.evaluated_weights = result.configuration->use_ema ? EvaluatedWeights::Ema : EvaluatedWeights::Ordinary;
  result.resumable = true;
- admission->require_unchanged();
+ admission->require_unchanged(stop);
  if (stop.stop_requested()) throw ArtifactPublicationCancelled{};
  admission->release_decoded_state();
  return {std::move(result), std::move(admission), std::move(selected_artifact)};

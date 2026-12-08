@@ -1,4 +1,5 @@
 #include "src/backend/ml/torch/tests/catch_support.h"
+#include "src/backend/models/rfdetr/core/artifact_publication.h"
 #include "src/backend/models/rfdetr/inference/analysis_delivery.h"
 #include "src/frameworks/reflection/reflected_field_policy.h"
 #include "src/backend/models/rfdetr/inference/native_inference_lane.h"
@@ -25,8 +26,6 @@
 #include <ATen/ops/upsample_bilinear2d.h>
 #include "src/backend/models/rfdetr/inference/prediction_delivery.h"
 #include "src/common/io/file_digest.h"
-#include "src/common/io/poll.h"
-#include <sys/inotify.h>
 #include <fcntl.h>
 #include <sys/stat.h>
 #include <iterator>
@@ -587,9 +586,7 @@ TEST_CASE("RF-DETR builders merge a shared timing cache through its canonical lo
  const auto prior=mmltk::common::io::FileSnapshot::Read(cache);
  auto owner=mmltk::testsupport::probe_file_lock(lock_path);
  REQUIRE(owner.available);
- mmltk::common::io::ScopedFd opened(::inotify_init1(IN_CLOEXEC|IN_NONBLOCK));
- REQUIRE(opened.get()>=0);
- REQUIRE(::inotify_add_watch(opened.get(),lock_path.c_str(),IN_OPEN)>=0);
+ const mmltk::testsupport::FileOpenWatch opened(lock_path);
  std::stop_source cancel;
  auto waiting=std::async(std::launch::async,[&]{
   const mmltk::testsupport::ScopedTestStream stream;
@@ -599,8 +596,7 @@ TEST_CASE("RF-DETR builders merge a shared timing cache through its canonical lo
   rfdetr::build_tensorrt_engine(worker,{reinterpret_cast<std::uintptr_t>(stream.get()),true},{},cancel.get_token());
  });
  const mmltk::testsupport::ScopedTestCleanup settle([&]{cancel.request_stop();owner.descriptor={};});
- pollfd event{opened.get(),POLLIN,0};
- REQUIRE(mmltk::common::io::poll_descriptors({&event,1},30000)==1);
+ opened.Await();
  cancel.request_stop();
  REQUIRE(waiting.wait_for(std::chrono::seconds(15))==std::future_status::ready);
  waiting.get();

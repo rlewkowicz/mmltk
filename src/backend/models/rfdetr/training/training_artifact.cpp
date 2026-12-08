@@ -86,7 +86,7 @@ TrainingArtifact TrainingArtifactAdmission::describe(TrainingArtifact artifact) 
  return artifact;
 }
 void TrainingArtifactAdmission::require_matches(const TrainingArtifact& artifact, std::stop_token stop) const {
- if (std::filesystem::absolute(artifact.path).lexically_normal() != evidence_->artifact_path() || artifact.sha256 != sha256_ || artifact.content != content_)
+ if (io::resolved_file_entry(artifact.path) != io::resolved_file_entry(evidence_->artifact_path()) || artifact.sha256 != sha256_ || artifact.content != content_)
   throw std::invalid_argument("native training artifact identity differs");
  require_metric(artifact, metadata_);
  require_unchanged(stop);

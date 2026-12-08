@@ -9,6 +9,7 @@ module;
 #include "src/backend/models/rfdetr/core/artifact_publication.h"
 #include "src/backend/models/rfdetr/core/class_artifact.h"
 #include "src/common/io/file_digest.h"
+#include "src/common/io/file_memory.h"
 #include "src/common/io/staging_directory.h"
 #include <algorithm>
 #include <array>
@@ -32,7 +33,7 @@ void check_stop(std::stop_token stop) {
 std::shared_ptr<const ClassArtifactAdmission> admit(const fs::path& path, const fs::path& descriptor, std::shared_ptr<const ClassArtifactAdmission> proof, std::stop_token stop) {
  check_stop(stop);
  if (!proof) return std::make_shared<ClassArtifactAdmission>(path, descriptor, nullptr, stop);
- if (!proof->Matches(path,descriptor)) throw std::invalid_argument("deployment input differs from admitted artifact");
+ if (!proof->Matches(path, descriptor, stop)) throw std::invalid_argument("deployment input differs from admitted artifact");
  proof->RequireUnchanged(stop);
  return proof;
 }
@@ -136,9 +137,7 @@ void DeploymentGraph::RequireDestinations(std::span<const fs::path> outputs,cons
  const auto& s = *state_;
  std::vector<fs::path> sources(extra.begin(),extra.end());
  for (const auto& [path,_] : s.graph.source_files()) sources.push_back(path);
- sources.push_back(s.admission->descriptor_path());
- sources.push_back(class_companion_path(s.admission->artifact_path()));
- sources.emplace_back(s.admission->artifact_path().string() + ".classes.lock");
+ sources.append_range(class_artifact_paths(s.admission->artifact_path(), s.admission->descriptor_path()));
  if (s.calibration) {
   sources.push_back(s.calibration->input().calibration->path);
   for (const auto& [path,_] : s.calibration->source_files()) sources.push_back(path);
@@ -159,8 +158,9 @@ std::string DeploymentGraph::identity(std::stop_token stop) {
  append(kDeploymentRecipe);
  hash.Update(s.admission->file()->sha256);
  for (const auto* digest : {&s.admission->companion_digest(),&s.admission->descriptor_digest()}) append(*digest ? common::io::sha256_hex(**digest) : "");
+ const auto primary = common::io::resolved_file_entry(s.admission->artifact_path());
  for (const auto& [path,snapshot] : s.graph.source_files()) {
-  if (path == fs::absolute(s.admission->artifact_path())) continue;
+  if (common::io::resolved_file_entry(path) == primary) continue;
   append(path.lexically_relative(s.admission->artifact_path().parent_path()).string());
   const auto digest = common::io::try_file_digests(path,false,[&]{return stop.stop_requested();});
   if (!digest) throw ArtifactPublicationCancelled{};
@@ -180,7 +180,7 @@ void DeploymentGraph::Publish(const fs::path& destination,int device,runtime::Bo
  auto& s = *state_;
  RequireUnchanged(stop);
  RequireDestinations(std::array{destination});
- ClassArtifactPublication output(destination,s.admission->descriptor_path(),std::move(observed));
+ ClassArtifactPublication output(destination,s.admission->descriptor_path(),std::move(observed), stop);
  mmltk_onnx::ModelProto model;
  if (s.calibration) {
   if (!s.plan) throw std::logic_error("calibration graph was already consumed");
@@ -221,7 +221,7 @@ std::shared_ptr<runtime::RuntimeBackend> DeploymentGraph::Compile(const fs::path
  int resolution,const runtime::TensorRtTimingCache& timing,std::stop_token stop,const std::function<void(const fs::path&)>& published,
  const std::function<void(const std::shared_ptr<runtime::RuntimeBackend>&,const ModelInfo&)>& accept,const std::function<void()>& verify, std::optional<ArtifactDestination> observed) {
  auto& s = *state_;
- if (!observed && !destination.empty()) observed=ArtifactDestination::Observe(destination);
+ if (!observed && !destination.empty()) observed=ArtifactDestination::Observe(destination, stop);
  RequireEngineResolution(resolution);
  if (!stream) throw std::invalid_argument("RF-DETR build command stream is invalid");
  RequireUnchanged(stop);
@@ -239,7 +239,7 @@ std::shared_ptr<runtime::RuntimeBackend> DeploymentGraph::Compile(const fs::path
   },std::move(observed));
  }
  std::optional<ClassArtifactPublication> output;
- if (!destination.empty()) output.emplace(destination,s.admission->descriptor_path(),std::move(observed));
+ if (!destination.empty()) output.emplace(destination,s.admission->descriptor_path(),std::move(observed), stop);
  runtime::TensorRtEngineOptions options;
  options.device = device;
  options.allow_tf32 = false;
@@ -298,7 +298,7 @@ void build_tensorrt_engine(const BuildEngineRequest& request,runtime::BorrowedCo
  if (stop.stop_requested()) return;
  validate_build_engine_request(request);
  try {
-  auto observed=ArtifactDestination::Observe(request.output_path);
+  auto observed=ArtifactDestination::Observe(request.output_path, stop);
   const runtime::TensorRtTimingCache timing(request.timing_cache);
   auto proof=admit(request.onnx_path,request.class_layout_path,std::move(admission),stop);
   const std::optional<DeploymentBuild> build = request.as_supplied ? std::nullopt : std::optional{request.deployment};

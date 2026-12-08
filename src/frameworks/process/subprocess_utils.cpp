@@ -1,4 +1,5 @@
 #include "src/common/io/poll.h"
+#include "src/common/concurrency/event_cancellation.h"
 #include "src/frameworks/process/subprocess_utils.h"
 #include <fcntl.h>
 #include <poll.h>
@@ -27,26 +28,43 @@
 #include <utility>
 #include <vector>
 namespace mmltk::frameworks::process {
-void acquire_file_lock(int fd, int mode, int cancel_fd, std::string_view name) {
- const auto acquire=[](int file,int operation) noexcept {
-  int result;
-  do { result=::flock(file,operation); } while(result<0 && errno==EINTR);
-  return result;
- };
- if (cancel_fd<0) {
-  if (acquire(fd,mode)<0) throw std::system_error(errno,std::generic_category(),std::string(name));
-  return;
- }
- if (acquire(fd,mode|LOCK_NB)==0) return;
- if (errno!=EWOULDBLOCK) throw std::system_error(errno,std::generic_category(),std::string(name));
+namespace {
+int flock_retry(int fd, int mode) noexcept {
+ int result;
+ do { result = ::flock(fd, mode); } while (result < 0 && errno == EINTR);
+ return result;
+}
+bool try_file_lock(int fd, int mode, std::string_view name) {
+ if (flock_retry(fd, mode | LOCK_NB) == 0) return true;
+ if (errno == EWOULDBLOCK) return false;
+ throw std::system_error(errno, std::generic_category(), std::string(name));
+}
+void wait_for_file_lock(int fd, int mode, int cancel_fd, std::string_view name) {
  const auto parent=::getpid();
  auto waiter=run_captured_child_process(name,"file lock wait: ",[&](int,int) noexcept {
   if (::prctl(PR_SET_PDEATHSIG,SIGKILL)<0 || ::dup2(fd,STDIN_FILENO)<0 || ::close_range(1U,~0U,0)<0) ::_exit(errno);
   if (::getppid()!=parent) ::_exit(ECANCELED);
-  ::_exit(acquire(STDIN_FILENO,mode)==0 ? 0 : errno);
+  ::_exit(flock_retry(STDIN_FILENO,mode)==0 ? 0 : errno);
  },{},{},cancel_fd);
  if (!WIFEXITED(waiter.status)) throw std::runtime_error(std::string(name)+" lock waiter terminated with status "+std::to_string(waiter.status));
  if (const auto error=WEXITSTATUS(waiter.status)) throw std::system_error(error,std::generic_category(),std::string(name));
+}
+}  // namespace
+void acquire_file_lock(int fd, int mode, int cancel_fd, std::string_view name) {
+ if (cancel_fd < 0) {
+  if (flock_retry(fd, mode) < 0) throw std::system_error(errno, std::generic_category(), std::string(name));
+ } else if (!try_file_lock(fd, mode, name)) {
+  wait_for_file_lock(fd, mode, cancel_fd, name);
+ }
+}
+void acquire_file_lock(int fd, int mode, std::stop_token stop, std::string_view name) {
+ if (!stop.stop_possible()) return acquire_file_lock(fd, mode, -1, name);
+ if (!stop.stop_requested() && !try_file_lock(fd, mode, name)) {
+  using Cancellation = common::concurrency::EventCancellationSource<struct FileLockWait, false>;
+  const common::concurrency::ScopedEventCancellation<Cancellation> cancellation(stop);
+  wait_for_file_lock(fd, mode, cancellation.token().descriptor(), name);
+ }
+ if (stop.stop_requested()) throw CapturedChildAborted(std::string(name) + " cancelled", CapturedChildAbortReason::Cancelled);
 }
 // CLEANUP-IGNORE Declarative label switch is owned by ChildSetupStage.
 const char* child_setup_stage_label(const ChildSetupStage stage) noexcept {

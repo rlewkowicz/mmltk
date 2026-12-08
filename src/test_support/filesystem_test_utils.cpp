@@ -10,6 +10,9 @@
 #include <utility>
 #include <fcntl.h>
 #include <sys/file.h>
+#include <sys/inotify.h>
+#include <unistd.h>
+#include "src/common/io/poll.h"
 #include "src/common/io/file_memory.h"
 namespace {
 std::mutex lstat_mutex;
@@ -45,6 +48,18 @@ mmltk::common::io::FileHandle open_test_directory(const std::filesystem::path& p
  mmltk::common::io::FileHandle directory(::open(path.c_str(), O_RDONLY | O_DIRECTORY | O_CLOEXEC));
  REQUIRE(directory.get() >= 0);
  return directory;
+}
+FileOpenWatch::FileOpenWatch(const std::filesystem::path& path) : descriptor_(::inotify_init1(IN_CLOEXEC | IN_NONBLOCK)) {
+ REQUIRE(descriptor_.get() >= 0);
+ REQUIRE(::inotify_add_watch(descriptor_.get(), path.c_str(), IN_OPEN) >= 0);
+}
+void FileOpenWatch::Await(int timeout_ms) const {
+ pollfd event{descriptor_.get(), POLLIN, 0};
+ REQUIRE(common::io::poll_descriptors({&event, 1}, timeout_ms) == 1);
+ REQUIRE((event.revents & POLLIN) != 0);
+ inotify_event opened{};
+ REQUIRE(::read(descriptor_.get(), &opened, sizeof(opened)) == static_cast<ssize_t>(sizeof(opened)));
+ REQUIRE((opened.mask & IN_OPEN) != 0);
 }
 FileLockProbe probe_file_lock(const std::filesystem::path& path) {
  mmltk::common::io::FileHandle descriptor(::open(path.c_str(), O_RDWR | O_CLOEXEC));

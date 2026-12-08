@@ -8,7 +8,6 @@
 #include <cstdlib>
 #include <csignal>
 #include <sys/socket.h>
-#include <sys/inotify.h>
 #include "src/test_support/filesystem_test_utils.hpp"
 #include "src/controller/subsystems/system/model_system.h"
 #include "src/controller/subsystems/system/compute_intent_materializer.h"
@@ -193,10 +192,8 @@ TEST_CASE("Independent engine producers retain the same winner after cold public
   commit.emplace(mmltk::testsupport::probe_file_lock(lock_path));
   REQUIRE(commit->available);
  }
- io::ScopedFd watch(::inotify_init1(IN_CLOEXEC | IN_NONBLOCK));
- REQUIRE(watch.get() >= 0);
- const auto watch_attempts = [&] { REQUIRE(::inotify_add_watch(watch.get(), lock_path.c_str(), IN_OPEN) >= 0); };
- if (!owner_action) watch_attempts();
+ std::optional<mmltk::testsupport::FileOpenWatch> watch;
+ if (!owner_action) watch.emplace(lock_path);
  const mmltk::testsupport::ScopedEnvironmentVariable child_action("MMLTK_TEST_ENGINE_LOCK_OWNER", owner_action);
  std::array<int, 2> sockets{};
  REQUIRE(::socketpair(AF_UNIX, SOCK_SEQPACKET, 0, sockets.data()) == 0);
@@ -214,24 +211,17 @@ TEST_CASE("Independent engine producers retain the same winner after cold public
  child_socket.reset();
  if (owner_action) {
   await_engine_race_signal(parent_socket.get());
-  watch_attempts();
+  watch.emplace(lock_path);
  }
- const auto await_commit = [&] {
-  pollfd event{watch.get(), POLLIN, 0};
-  REQUIRE(io::poll_descriptors({&event, 1}, 15000) == 1);
-  inotify_event opened{};
-  REQUIRE(::read(watch.get(), &opened, sizeof(opened)) == sizeof(opened));
-  REQUIRE((opened.mask & IN_OPEN) != 0);
- };
  // Watch producer attempts separately so inotify cannot coalesce them.
- if (!owner_action) await_commit();
+ if (!owner_action) watch->Await(15000);
  std::stop_source stop;
  auto local = std::async(std::launch::async, [&] { return produce(root.path(), owner_action == "rollback-manifest" ? "old" : "parent", "process-race", stop.get_token()); });
  const mmltk::testsupport::ScopedTestCleanup settle([&] {
   stop.request_stop();
   commit.reset();
  });
- await_commit();
+ watch->Await(15000);
  if (owner_action == "cancel") {
   stop.request_stop();
   REQUIRE_THROWS_AS(mmltk::testsupport::await_test_future(local, "cancelled external lock contender"), services::ArtifactPreparationCancelled);

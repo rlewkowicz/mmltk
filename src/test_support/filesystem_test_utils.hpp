@@ -25,6 +25,15 @@ public:
 private:
  std::filesystem::path path_;
 };
+// Observe the next open of a named file without releasing the competing lease.
+class FileOpenWatch final {
+public:
+ explicit FileOpenWatch(const std::filesystem::path&);
+ void Await(int timeout_ms = 30000) const;
+
+private:
+ common::io::ScopedFd descriptor_;
+};
 struct FileLockProbe {
  mmltk::common::io::FileHandle descriptor;
  bool available;

@@ -6,6 +6,7 @@
 #include <memory>
 #include <optional>
 #include <stdexcept>
+#include <stop_token>
 #include <string>
 #include <string_view>
 #include <type_traits>
@@ -90,6 +91,7 @@ void prepare_captured_output_child(int output_fd, int setup_fd) noexcept;
 // On contention the kernel waiter shares this open description. Its caller
 // keeps the acquired lock until closing or unlocking the descriptor.
 void acquire_file_lock(int fd, int mode, int cancel_fd, std::string_view name);
+void acquire_file_lock(int fd, int mode, std::stop_token stop, std::string_view name);
 class ArgvBuffer final {
 public:
  explicit ArgvBuffer(std::vector<std::string> arguments);

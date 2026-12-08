@@ -23,13 +23,13 @@ struct ArtifactDestination final {
  std::filesystem::path path;
  common::io::FilePublicationLock lock;
  std::optional<common::io::FileSnapshot> artifact,companion,artifact_link,companion_link;
- [[nodiscard]] static ArtifactDestination Observe(const std::filesystem::path&);
+ [[nodiscard]] static ArtifactDestination Observe(const std::filesystem::path&, std::stop_token stop = {});
 };
 // Owns the named artifact and automatic-companion replacement transaction.
 // Producers serialize directly to staged_artifact(), then validate before Publish.
 class ClassArtifactPublication final {
 public:
- explicit ClassArtifactPublication(const std::filesystem::path& destination, const std::filesystem::path& explicit_descriptor = {}, std::optional<ArtifactDestination> observed = {});
+ explicit ClassArtifactPublication(const std::filesystem::path& destination, const std::filesystem::path& explicit_descriptor = {}, std::optional<ArtifactDestination> observed = {}, std::stop_token stop = {});
  [[nodiscard]] const std::filesystem::path& staged_artifact() const noexcept { return staged_; }
  [[nodiscard]] const std::optional<ModelClassDescriptor>& previous_descriptor() const noexcept { return previous_descriptor_; }
  // Stable prior source admission; release the lease before staged production.
@@ -38,11 +38,12 @@ public:
  void Publish(std::optional<ModelClassDescriptor> companion = {}, std::function_ref<bool()> cancel_requested = [] { return false; },
               std::function_ref<void()> verify_sources = [] {});
  // Copy the admitted inode and publish its already bound automatic companion.
- void PublishCopy(const ClassArtifactAdmission&, std::stop_token, std::function_ref<void()> verify = []{});
+ void PublishCopy(const ClassArtifactAdmission&, std::function_ref<void()> verify = []{});
 
 private:
  void Commit(const ModelClassDescriptor*, std::function_ref<bool()> cancelled,std::function_ref<void()> verify_sources);
  ArtifactDestination previous_;
+ std::stop_token stop_;
  std::filesystem::path destination_, companion_, staged_;
  void RequirePreviousUnchanged() const;
  std::optional<mmltk::common::io::StagingDirectory> staging_;

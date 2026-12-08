@@ -78,5 +78,5 @@ struct InspectedOnnxArtifact {
  std::function<void(std::stop_token)> verify_sources;
 };
 [[nodiscard]] InspectedOnnxArtifact inspect_onnx_artifact(std::shared_ptr<const ClassArtifactAdmission>,std::stop_token = {},bool retain_parser_input = false);
-void simplify_onnx_model_file(const std::filesystem::path& model_path);
+void simplify_onnx_model_file(const std::filesystem::path& model_path, std::stop_token stop = {});
 }  // namespace mmltk::backend::models::rfdetr

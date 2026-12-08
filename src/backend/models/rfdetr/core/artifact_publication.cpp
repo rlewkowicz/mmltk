@@ -29,15 +29,13 @@ void require_distinct_artifact_paths(std::span<const std::filesystem::path> inpu
  };
  for (const auto& artifact : artifacts) {
   if (artifact.empty()) continue;
-  destination(artifact);
-  destination(class_companion_path(artifact));
-  destination(artifact.string() + ".classes.lock");
+  for (const auto& entry : class_artifact_paths(artifact)) destination(entry);
  }
  for (const auto& path:additional_outputs) destination(path);
 }
-ArtifactDestination ArtifactDestination::Observe(const std::filesystem::path& destination) {
+ArtifactDestination ArtifactDestination::Observe(const std::filesystem::path& destination, std::stop_token stop) {
  auto selected=detail::class_artifact_lock(destination);
- const auto lease=detail::lock_class_artifact(selected,false);
+ const auto lease=detail::lock_class_artifact(selected, false, stop);
  const auto name=io::resolved_file_entry(destination);
  const auto path=selected.anchored_directory()/name.filename();
  const auto companion=class_companion_path(path);
@@ -46,13 +44,12 @@ ArtifactDestination ArtifactDestination::Observe(const std::filesystem::path& de
  selected.RequireUnchanged();
  return observation;
 }
-ClassArtifactPublication::ClassArtifactPublication(const std::filesystem::path& destination, const std::filesystem::path& explicit_descriptor,std::optional<ArtifactDestination> observed)
-    : previous_(observed?std::move(*observed):ArtifactDestination::Observe(destination)) {
+ClassArtifactPublication::ClassArtifactPublication(const std::filesystem::path& destination, const std::filesystem::path& explicit_descriptor,std::optional<ArtifactDestination> observed, std::stop_token stop)
+    : previous_(observed ? std::move(*observed) : ArtifactDestination::Observe(destination, stop)), stop_(stop) {
  if (io::resolved_file_entry(destination)!=previous_.path) throw std::runtime_error("publication differs from observed destination");
- if (!explicit_descriptor.empty() && (same_path(explicit_descriptor,class_companion_path(previous_.path)) || same_path(explicit_descriptor,previous_.path)))
-  throw std::invalid_argument("publication would modify the selected class descriptor");
+ if (!explicit_descriptor.empty()) require_distinct_artifact_paths(std::array{explicit_descriptor}, std::array{destination});
  {
-  const auto admission=detail::lock_class_artifact(previous_.lock,false,true);
+  const auto admission=detail::lock_class_artifact(previous_.lock, false, stop_, true);
   destination_=previous_.lock.anchored_directory()/previous_.path.filename();
   companion_=class_companion_path(destination_);
   RequirePreviousUnchanged();
@@ -67,7 +64,7 @@ ClassArtifactPublication::ClassArtifactPublication(const std::filesystem::path& 
  std::filesystem::create_directory(staged_.parent_path());
 }
 io::ScopedFd ClassArtifactPublication::LockPreviousArtifact() const {
- auto lease = detail::lock_class_artifact(previous_.lock, false);
+ auto lease = detail::lock_class_artifact(previous_.lock, false, stop_);
  RequirePreviousUnchanged();
  return lease;
 }
@@ -86,25 +83,25 @@ void ClassArtifactPublication::RequirePreviousUnchanged() const {
 }
 void ClassArtifactPublication::Publish(std::optional<ModelClassDescriptor> descriptor, std::function_ref<bool()> cancelled,std::function_ref<void()> verify_sources) {
  if (published_) throw std::logic_error("RF-DETR artifact already published");
- if (cancelled()) throw ArtifactPublicationCancelled{};
+ if (stop_.stop_requested() || cancelled()) throw ArtifactPublicationCancelled{};
  if (descriptor) descriptor->artifact_sha256 = io::sha256_hex(io::sha256_file(staged_));
  Commit(descriptor ? &*descriptor : nullptr, cancelled,verify_sources);
 }
-void ClassArtifactPublication::PublishCopy(const ClassArtifactAdmission& source, std::stop_token stop,std::function_ref<void()> verify) {
+void ClassArtifactPublication::PublishCopy(const ClassArtifactAdmission& source, std::function_ref<void()> verify) {
  if (published_) throw std::logic_error("RF-DETR artifact already published");
- const std::array inputs{source.artifact_path(),class_companion_path(source.artifact_path()),source.descriptor_path(),std::filesystem::path(source.artifact_path().string()+".classes.lock")};
+ const auto inputs = class_artifact_paths(source.artifact_path(), source.descriptor_path());
  require_distinct_artifact_paths(inputs,std::array{previous_.path});
- source.RequireUnchanged(stop);
+ source.RequireUnchanged(stop_);
  const auto file = io::FileHandle::open_nonblocking(source.artifact_path());
  source.file()->snapshot.RequireUnchanged(file.get(),source.artifact_path());
  std::filesystem::copy_file("/proc/self/fd/" + std::to_string(file.get()), staged_);
- source.RequireUnchanged(stop);
- Commit(source.companion_descriptor(), [&] { return stop.stop_requested(); }, [&] { verify(); source.RequireNamedSourcesUnchanged(stop); });
+ source.RequireUnchanged(stop_);
+ Commit(source.companion_descriptor(), [] { return false; }, [&] { verify(); source.RequireNamedSourcesUnchanged(stop_); });
 }
 void ClassArtifactPublication::Commit(const ModelClassDescriptor* descriptor, std::function_ref<bool()> cancelled,std::function_ref<void()> verify_sources) {
  const auto checkpoint = [&] {
   previous_.lock.RequireUnchanged();
-  if (cancelled()) throw ArtifactPublicationCancelled{};
+  if (stop_.stop_requested() || cancelled()) throw ArtifactPublicationCancelled{};
  };
  io::FileHandle::open_readonly(staged_.string()).sync_data();
  const auto staged_descriptor = staging_->path() / "classes.json";
@@ -114,7 +111,7 @@ void ClassArtifactPublication::Commit(const ModelClassDescriptor* descriptor, st
   output.pwrite_all(encoded.data(), encoded.size(), 0);
   output.sync_data();
  }
- const auto commit_lock = detail::lock_class_artifact(previous_.lock, true);
+ const auto commit_lock = detail::lock_class_artifact(previous_.lock, true, stop_);
  checkpoint();
  verify_sources();
  RequirePreviousUnchanged();

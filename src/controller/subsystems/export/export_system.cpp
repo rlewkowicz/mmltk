@@ -33,7 +33,7 @@ void check_preparation(std::stop_token stop) {
 }
 using ArtifactProof = std::shared_ptr<const rf::ClassArtifactAdmission>;
 void require_artifact(const ArtifactProof& proof, const std::filesystem::path& input, const std::filesystem::path& descriptor, std::stop_token stop) {
- if (!proof || !proof->Matches(input, descriptor)) throw std::runtime_error("Selected model artifact differs from its admission");
+ if (!proof || !proof->Matches(input, descriptor, stop)) throw std::runtime_error("Selected model artifact differs from its admission");
  proof->RequireNamedSourcesUnchanged(stop);
 }
 template<class Produce,class Verify>
@@ -65,10 +65,6 @@ ArtifactProof baseline(const rf::ExportOnnxRequest& request,const ArtifactProof&
   session.Run(trace,stream,stop,{},proof);
   if (stop.stop_requested()) close_onnx_preparation(session);
  },[&]{proof->RequireNamedSourcesUnchanged(stop);});
-}
-std::array<std::filesystem::path,4> source_paths(const ArtifactProof& proof) {
- const auto& path=proof->artifact_path();
- return {path,proof->descriptor_path(),rf::class_companion_path(path),std::filesystem::path(path.string()+".classes.lock")};
 }
 ArtifactProof prepare_graph(rf::DeploymentGraph& graph,const ArtifactProof& original,int device,BorrowedCommandStream stream,std::stop_token stop,bool simplify=false) {
  const auto verify=[&]{original->RequireNamedSourcesUnchanged(stop);graph.RequireUnchanged(stop);};
@@ -183,8 +179,8 @@ contracts::ComputeTerminal CudaExportRuntime::Run(
     auto cached=!request.weights_path.empty() && request.deployment.precision==rf::DeploymentPrecision::Float32
        ? baseline_graph : prepare_graph(*source,operation.proof,request.device_id,stream,stop,request.weights_path.empty() && request.simplify);
     source.reset();
-    rf::ClassArtifactPublication output(graph_request.output_path,request.class_layout_path,std::move(graph_output));
-    output.PublishCopy(*cached,stop,verify);
+    rf::ClassArtifactPublication output(graph_request.output_path,request.class_layout_path,std::move(graph_output), stop);
+    output.PublishCopy(*cached, verify);
     // The engine stage verifies this generation against the named ONNX publication.
     onnx=std::move(cached);
     committed(graph_request.output_path);
@@ -196,15 +192,15 @@ contracts::ComputeTerminal CudaExportRuntime::Run(
     rf::DeploymentGraph prepared(onnx->artifact_path(),onnx,std::nullopt,stop,request.deployment.batch_size,request.deployment.maximum_batch_size);
     const auto verify_engine=[&]{timing.RequireUnchanged();verify();prepared.RequireUnchanged(stop);};
     auto cached=prepare_engine(prepared,engine.device_id,stream,engine.resolution,timing,stop,verify);
-    rf::ClassArtifactPublication output(engine.output_path,request.class_layout_path,std::move(engine_output));
-    output.PublishCopy(*cached,stop,verify_engine);
+    rf::ClassArtifactPublication output(engine.output_path,request.class_layout_path,std::move(engine_output), stop);
+    output.PublishCopy(*cached, verify_engine);
     committed(engine.output_path);
    },[&] {
     timing=backend::ml::runtime::TensorRtTimingCache(operation.timing_cache);
-    if (operation.export_onnx) graph_output=rf::ArtifactDestination::Observe(outputs[0]);
-    if (operation.build_tensorrt) engine_output=rf::ArtifactDestination::Observe(outputs[1]);
+    if (operation.export_onnx) graph_output=rf::ArtifactDestination::Observe(outputs[0], stop);
+    if (operation.build_tensorrt) engine_output=rf::ArtifactDestination::Observe(outputs[1], stop);
     if (!operation.proof) operation.proof=std::make_shared<const rf::ClassArtifactAdmission>(input,request.class_layout_path,nullptr,stop,true);
-    const auto paths=source_paths(operation.proof);
+    const auto paths=rf::class_artifact_paths(operation.proof->artifact_path(), operation.proof->descriptor_path());
     rf::require_distinct_artifact_paths(paths,outputs,timing.paths());
     baseline_graph=baseline(request,operation.proof,impl_->session,stream,stop);
     source.emplace(baseline_graph->artifact_path(),baseline_graph,request.deployment,stop);

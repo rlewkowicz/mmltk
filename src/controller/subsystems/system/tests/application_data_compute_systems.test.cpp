@@ -6,8 +6,7 @@
 #include "src/controller/subsystems/system/compute_intent_materializer.h"
 #include "src/test_support/cuda_test_utils.hpp"
 #include "src/test_support/environment_test_utils.hpp"
-#include "src/common/io/poll.h"
-#include <sys/inotify.h>
+#include "src/backend/models/rfdetr/core/detail/class_artifact_files.h"
 #include "src/backend/models/rfdetr/core/tests/class_artifact_fixture.h"
 #include "src/controller/subsystems/train/training_system.h"
 #include "src/controller/subsystems/system/tests/application_data_test_support.h"
@@ -805,16 +804,13 @@ TEST_CASE("Live and interactive Export share admitted weights, ONNX and TensorRT
   const auto lock_path = cached.proof->artifact_path().parent_path().string() + ".lock";
   auto owner = mmltk::testsupport::probe_file_lock(lock_path);
   REQUIRE(owner.available);
-  io::ScopedFd opened(::inotify_init1(IN_CLOEXEC | IN_NONBLOCK));
-  REQUIRE(opened.get() >= 0);
-  REQUIRE(::inotify_add_watch(opened.get(), lock_path.c_str(), IN_OPEN) >= 0);
+  const mmltk::testsupport::FileOpenWatch opened(lock_path);
   auto worker = std::async(std::launch::async, [&] { return exporter.Run(*run, cancel.get_token(), {}, [&](const auto& path) { delivered.push_back(path); }); });
   const mmltk::testsupport::ScopedTestCleanup settle([&] {
    cancel.request_stop();
    owner.descriptor = {};
   });
-  pollfd event{opened.get(), POLLIN, 0};
-  REQUIRE(io::poll_descriptors({&event, 1}, 30000) == 1);
+  opened.Await();
   cancel.request_stop();
   REQUIRE(mmltk::testsupport::await_test_future(worker, "cancelled Export cache wait", std::chrono::seconds{15}).outcome == contracts::ComputeOperationOutcome::Cancelled);
   CHECK(mmltk::testsupport::read_text_file(destination) == "previous destination");
@@ -826,23 +822,19 @@ TEST_CASE("Live and interactive Export share admitted weights, ONNX and TensorRT
  // Hold RF-DETR admission after the cache winner is verified and settled.
  // The attempted bundle read triggers the concurrent change or stop.
  const auto during_cache_hit = [&](auto&& start, auto&& change) {
-  auto lock = rf::detail::lock_class_artifact(rf::detail::class_artifact_lock(onnx.request.onnx_path), true, true);
-  io::ScopedFd watched(::inotify_init1(IN_CLOEXEC | IN_NONBLOCK));
-  REQUIRE(watched.get() >= 0);
-  const auto bundle_lock = onnx.request.onnx_path.string() + ".classes.lock";
-  REQUIRE(::inotify_add_watch(watched.get(), bundle_lock.c_str(), IN_OPEN) >= 0);
+  const auto selected_lock = rf::detail::class_artifact_lock(onnx.request.onnx_path);
+  auto lock = rf::detail::lock_class_artifact(selected_lock, true, {}, true);
+  const mmltk::testsupport::FileOpenWatch opened(selected_lock.path());
   auto worker = std::async(std::launch::async, start);
   const mmltk::testsupport::ScopedTestCleanup release([&] { lock.reset(); });
-  std::array<pollfd, 1> events{{{watched.get(), POLLIN, 0}}};
-  REQUIRE(io::poll_descriptors(events, 30000) == 1);
-  REQUIRE((events[0].revents & POLLIN) != 0);
-  change();
+  opened.Await();
+  change(worker);
   lock.reset();
   return worker.get();
  };
  run->output_directory = root.path() / "conflict";
  const auto conflict = run->output_directory / "model.onnx";
- CHECK_THROWS(during_cache_hit([&] { return exporter.Run(*run, {}, {}); }, [&] { mmltk::testsupport::write_text_file(conflict, "concurrent export"); }));
+ CHECK_THROWS(during_cache_hit([&] { return exporter.Run(*run, {}, {}); }, [&](auto&) { mmltk::testsupport::write_text_file(conflict, "concurrent export"); }));
  std::string survivor;
  std::ifstream competing_output(conflict);
  REQUIRE(std::getline(competing_output, survivor));
@@ -851,7 +843,10 @@ TEST_CASE("Live and interactive Export share admitted weights, ONNX and TensorRT
  std::stop_source cancelled_admission;
  std::vector<std::filesystem::path> delivered;
  const auto cancelled =
-  during_cache_hit([&] { return exporter.Run(*run, cancelled_admission.get_token(), {}, [&](const auto& path) { delivered.push_back(path); }); }, [&] { cancelled_admission.request_stop(); });
+  during_cache_hit([&] { return exporter.Run(*run, cancelled_admission.get_token(), {}, [&](const auto& path) { delivered.push_back(path); }); }, [&](auto& worker) {
+   cancelled_admission.request_stop();
+   REQUIRE(worker.wait_for(std::chrono::seconds{15}) == std::future_status::ready);
+  });
  CHECK(cancelled.outcome == contracts::ComputeOperationOutcome::Cancelled);
  CHECK(delivered.empty());
  CHECK_FALSE(std::filesystem::exists(run->output_directory / "model.onnx"));
@@ -867,7 +862,7 @@ TEST_CASE("Live and interactive Export share admitted weights, ONNX and TensorRT
  for (const auto& changed : {companion, weights}) {
   source.proof = acquire(contracts::FeatureId::Live).second;
   CHECK_THROWS(during_cache_hit(
-   [&] { return ExportSystem::Prepare(source, Kind::Onnx, 0, command, {}); }, [&] { std::filesystem::last_write_time(changed, std::filesystem::last_write_time(changed) - std::chrono::seconds{1}); }));
+   [&] { return ExportSystem::Prepare(source, Kind::Onnx, 0, command, {}); }, [&](auto&) { std::filesystem::last_write_time(changed, std::filesystem::last_write_time(changed) - std::chrono::seconds{1}); }));
   CHECK_THROWS(ExportSystem::Prepare(source, Kind::Weights, 0, command, {}));
   CHECK_THROWS(ExportSystem::Prepare(engine, Kind::TensorRt, 0, command, {}));
  }

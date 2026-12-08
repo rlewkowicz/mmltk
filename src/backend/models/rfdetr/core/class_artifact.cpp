@@ -2,46 +2,62 @@
 #include "src/backend/models/rfdetr/core/detail/class_artifact_files.h"
 #include "src/backend/models/rfdetr/core/artifact_publication.h"
 #include "src/pch_std.h"
-#include "src/pch_linux.h"
+#include "src/frameworks/process/subprocess_utils.h"
+#include <sys/file.h>
 namespace mmltk::backend::models::rfdetr {
 namespace io = mmltk::common::io;
-namespace detail {
-io::FilePublicationLock class_artifact_lock(const std::filesystem::path& artifact) { return io::FilePublicationLock(artifact.string()+".classes.lock",io::FilePublicationLock::Links::ExistingRegularTarget); }
-io::ScopedFd lock_class_artifact(const io::FilePublicationLock& selected, bool write, bool create) {
- auto lock=selected.Open(create);
- if (lock.get()>=0) {
-  int result;
-  do { result=::flock(lock.get(),write?LOCK_EX:LOCK_SH); } while (result<0 && errno==EINTR);
-  if (result<0) throw io::errno_error("lock RF-DETR bundle",selected.path().string());
- }
- selected.RequireUnchanged();
- return lock;
-}
-ModelClassDescriptor read_class_descriptor(const std::filesystem::path& path) { return decode_class_descriptor(io::DigestedFileContents::Read(path, kClassLayoutByteBudget).bytes); }
-}  // namespace detail
+namespace fs = std::filesystem;
 namespace {
-std::filesystem::path normalized(const std::filesystem::path& path) {
- if (path.empty()) return {};
- std::filesystem::path selected;
- for (const auto& part:std::filesystem::absolute(path)) if (part!=".") selected/=part;
- return selected;
-}
-ClassArtifactSnapshot capture(const std::filesystem::path& artifact, const std::filesystem::path& descriptor) {
- ClassArtifactSnapshot result{.artifact_path = normalized(artifact), .descriptor_path = normalized(descriptor), .artifact = io::FileSnapshot::Read(artifact)};
- const auto companion = class_companion_path(artifact);
- if (std::filesystem::exists(companion)) result.companion = io::FileSnapshot::Read(companion);
- if (!descriptor.empty() && std::filesystem::exists(descriptor)) result.descriptor = io::FileSnapshot::Read(descriptor);
- return result;
+fs::path class_lock_path(fs::path artifact) {
+ artifact += ".classes.lock";
+ return artifact;
 }
 void check_stop(std::stop_token stop) {
  if (stop.stop_requested()) throw ArtifactPublicationCancelled{};
 }
 }  // namespace
-ClassArtifactSnapshot ClassArtifactSnapshot::Read(const std::filesystem::path& artifact, const std::filesystem::path& descriptor) {
+std::array<fs::path, 3> class_artifact_paths(const fs::path& artifact) {
+ return {artifact, class_companion_path(artifact), class_lock_path(artifact)};
+}
+std::array<fs::path, 4> class_artifact_paths(const fs::path& artifact, fs::path descriptor) {
+ auto [primary, companion, lock] = class_artifact_paths(artifact);
+ return {std::move(primary), std::move(companion), std::move(lock), std::move(descriptor)};
+}
+namespace detail {
+io::FilePublicationLock class_artifact_lock(const fs::path& artifact) {
+ return io::FilePublicationLock(class_lock_path(artifact), io::FilePublicationLock::Links::ExistingRegularTarget);
+}
+io::ScopedFd lock_class_artifact(const io::FilePublicationLock& selected, bool write, std::stop_token stop, bool create) {
+ check_stop(stop);
+ auto lock = selected.Open(create);
+ try {
+  if (lock.get() >= 0) frameworks::process::acquire_file_lock(lock.get(), write ? LOCK_EX : LOCK_SH, stop, selected.path().native());
+ } catch (const frameworks::process::CapturedChildAborted& error) {
+  selected.RequireUnchanged();
+  if (error.reason() == frameworks::process::CapturedChildAbortReason::Cancelled) throw ArtifactPublicationCancelled{};
+  throw;
+ }
+ selected.RequireUnchanged();
+ check_stop(stop);
+ return lock;
+}
+ModelClassDescriptor read_class_descriptor(const std::filesystem::path& path) { return decode_class_descriptor(io::DigestedFileContents::Read(path, kClassLayoutByteBudget).bytes); }
+}  // namespace detail
+namespace {
+ClassArtifactSnapshot capture(const fs::path& artifact, const fs::path& descriptor) {
+ ClassArtifactSnapshot result{.artifact_path = fs::absolute(artifact), .descriptor_path = descriptor.empty() ? fs::path{} : fs::absolute(descriptor), .artifact = io::FileSnapshot::Read(artifact)};
+ const auto companion = class_companion_path(artifact);
+ if (std::filesystem::exists(companion)) result.companion = io::FileSnapshot::Read(companion);
+ if (!descriptor.empty() && std::filesystem::exists(descriptor)) result.descriptor = io::FileSnapshot::Read(descriptor);
+ return result;
+}
+}  // namespace
+ClassArtifactSnapshot ClassArtifactSnapshot::Read(const fs::path& artifact, const fs::path& descriptor, std::stop_token stop) {
  const auto selected=detail::class_artifact_lock(artifact);
- const auto lock=detail::lock_class_artifact(selected,false);
+ const auto lock=detail::lock_class_artifact(selected, false, stop);
  auto snapshot=capture(artifact, descriptor);
  selected.RequireUnchanged();
+ check_stop(stop);
  return snapshot;
 }
 ClassArtifactAdmission::ClassArtifactAdmission(
@@ -64,8 +80,7 @@ void ClassArtifactAdmission::AdmitDescriptors(
  const std::filesystem::path& artifact, const std::filesystem::path& descriptor, const std::optional<io::DigestedFileContents>* verified_companion, std::stop_token stop) {
  check_stop(stop);
  lock_=detail::class_artifact_lock(artifact);
- const auto lock=detail::lock_class_artifact(*lock_,false);
- check_stop(stop);
+ const auto lock = detail::lock_class_artifact(*lock_, false, stop);
  snapshot_ = capture(artifact, descriptor);
  if (file_->snapshot != snapshot_.artifact) throw std::runtime_error("artifact digest proof is stale");
  if (!descriptor.empty() && !snapshot_.descriptor) throw std::invalid_argument("missing selected class descriptor");
@@ -86,13 +101,13 @@ void ClassArtifactAdmission::AdmitDescriptors(
    companion_digest_ = admit(io::DigestedFileContents::Read(companion, kClassLayoutByteBudget), *snapshot_.companion);
  }
  if (snapshot_.descriptor) {
-  if (snapshot_.descriptor_path == companion)
+  if (io::resolved_file_entry(snapshot_.descriptor_path) == io::resolved_file_entry(companion)) {
+   if (snapshot_.descriptor != snapshot_.companion) throw std::runtime_error("selected class companion changed during admission");
    descriptor_digest_ = companion_digest_;
-  else
+  } else
    descriptor_digest_ = admit(io::DigestedFileContents::Read(snapshot_.descriptor_path, kClassLayoutByteBudget), *snapshot_.descriptor);
  }
  RequireNamedSourcesUnchanged(stop);
- check_stop(stop);
 }
 std::optional<DeploymentArtifactFact> ClassArtifactAdmission::deployment(std::optional<DeploymentArtifactFact> embedded) const {
  for (const auto& descriptor : descriptors_) {
@@ -113,8 +128,7 @@ std::optional<RfdetrOutputContract> ClassArtifactAdmission::output_contract() co
 }
 std::vector<RfdetrNamedOutputRole> ClassArtifactAdmission::output_roles() const { return class_descriptor_output_roles(descriptors_); }
 void ClassArtifactAdmission::RequireUnchanged(std::stop_token stop) const {
- check_stop(stop);
- const auto lock=detail::lock_class_artifact(*lock_,false);
+ const auto lock = detail::lock_class_artifact(*lock_, false, stop);
  RequireNamedSourcesUnchanged(stop);
 }
 void ClassArtifactAdmission::RequireNamedSourcesUnchanged(std::stop_token stop) const {
@@ -123,8 +137,8 @@ void ClassArtifactAdmission::RequireNamedSourcesUnchanged(std::stop_token stop) 
  if (snapshot_ != capture(snapshot_.artifact_path, snapshot_.descriptor_path)) throw std::runtime_error("class artifact changed during model admission");
  check_stop(stop);
 }
-bool ClassArtifactAdmission::Matches(const std::filesystem::path& artifact, const std::filesystem::path& descriptor) const {
- auto current = ClassArtifactSnapshot::Read(artifact, descriptor);
+bool ClassArtifactAdmission::Matches(const fs::path& artifact, const fs::path& descriptor, std::stop_token stop) const {
+ auto current = ClassArtifactSnapshot::Read(artifact, descriptor, stop);
  if (!current.descriptor_path.empty() && !current.descriptor) throw std::invalid_argument("missing selected class descriptor");
  if (io::resolved_file_entry(current.artifact_path)!=io::resolved_file_entry(snapshot_.artifact_path) ||
      io::resolved_file_entry(current.descriptor_path)!=io::resolved_file_entry(snapshot_.descriptor_path)) return false;

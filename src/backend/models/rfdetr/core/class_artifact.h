@@ -1,4 +1,5 @@
 #pragma once
+#include <array>
 #include <compare>
 #include <cstddef>
 #include <filesystem>
@@ -10,13 +11,16 @@
 #include "src/common/io/file_digest.h"
 #include "src/common/io/file_memory.h"
 namespace mmltk::backend::models::rfdetr {
+// The automatic bundle and the independently selected descriptor are distinct inputs.
+[[nodiscard]] std::array<std::filesystem::path, 3> class_artifact_paths(const std::filesystem::path& artifact);
+[[nodiscard]] std::array<std::filesystem::path, 4> class_artifact_paths(const std::filesystem::path& artifact, std::filesystem::path descriptor);
 // Named identities, including absent descriptors, captured under the bundle read lock.
 struct ClassArtifactSnapshot final {
  std::filesystem::path artifact_path, descriptor_path;
  mmltk::common::io::FileSnapshot artifact;
  std::optional<mmltk::common::io::FileSnapshot> companion{}, descriptor{};
  auto operator<=>(const ClassArtifactSnapshot&) const = default;
- [[nodiscard]] static ClassArtifactSnapshot Read(const std::filesystem::path&, const std::filesystem::path& = {});
+ [[nodiscard]] static ClassArtifactSnapshot Read(const std::filesystem::path&, const std::filesystem::path& = {}, std::stop_token = {});
 };
 // Immutable evidence for the exact input consumed by a format-specific owner.
 // This is not a source-path lifetime lock. Rebind checks do no hashing or parsing.
@@ -39,7 +43,7 @@ public:
  // Publication holds a different output lock. Compare named snapshots without nesting bundle locks.
  void RequireNamedSourcesUnchanged(std::stop_token stop = {}) const;
  void RequireUnchanged(std::stop_token stop = {}) const;
- [[nodiscard]] bool Matches(const std::filesystem::path& artifact, const std::filesystem::path& descriptor = {}) const;
+ [[nodiscard]] bool Matches(const std::filesystem::path& artifact, const std::filesystem::path& descriptor = {}, std::stop_token stop = {}) const;
 
 private:
  void AdmitDescriptors(

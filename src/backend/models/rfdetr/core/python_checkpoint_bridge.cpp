@@ -258,7 +258,7 @@ DecodedNativeModelState decode_upstream_python_model_state(const fs::path& check
  run_python_bridge("checkpoint export", {
                                          "export-upstream",
                                          "--input",
-                                         std::filesystem::absolute(checkpoint_path).lexically_normal().string(),
+                                         std::filesystem::absolute(checkpoint_path).string(),
                                          "--manifest",
                                          manifest_path.string(),
                                          "--tensor-dir",
@@ -281,7 +281,7 @@ void write_upstream_model_state(const fs::path& checkpoint_path, const DecodedNa
   if (field) manifest["metadata"][name] = *field;
  });
  write_json_file(manifest_path, manifest);
- const fs::path output = std::filesystem::absolute(checkpoint_path).lexically_normal();
+ const fs::path output = std::filesystem::absolute(checkpoint_path);
  fs::create_directories(output.parent_path());
  run_python_bridge("checkpoint write", {"write-upstream", "--output", output.string(), "--manifest", manifest_path.string()});
 }

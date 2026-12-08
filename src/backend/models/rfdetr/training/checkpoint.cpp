@@ -16,9 +16,6 @@
 import mmltk.common.logging.mmltk_logging;
 import mmltk.common.logging.profile_utils;
 namespace mmltk::backend::models::rfdetr {
-namespace {
-[[nodiscard]] std::filesystem::path canonical_checkpoint_path(const std::filesystem::path& checkpoint_path) { return std::filesystem::absolute(checkpoint_path).lexically_normal(); }
-}  // namespace
 ModelStateLoadSummary load_model_weights(NativeRfDetrModel& model, const std::filesystem::path& weights_path, const bool strict) {
  const auto checkpoint = decode_model_state(weights_path);
  return apply_checkpoint_to_module(model, checkpoint, strict);
@@ -34,8 +31,8 @@ ModelStateLoadSummary apply_checkpoint_to_module(NativeRfDetrModel& module, cons
 namespace {
 void save_checkpoint_state(const std::filesystem::path& checkpoint_path, const DecodedNativeModelState& checkpoint, bool complete, const std::filesystem::path& explicit_descriptor) {
  mmltk::common::logging::ScopedProfile profile_rfdetr_checkpoint_save_total{"rfdetr.checkpoint.save.total"};
- const std::filesystem::path canonical_path = canonical_checkpoint_path(checkpoint_path);
- std::filesystem::create_directories(canonical_path.parent_path());
+ const auto selected = std::filesystem::absolute(checkpoint_path);
+ std::filesystem::create_directories(selected.parent_path());
  validate_decoded_model_state(checkpoint);
  mmltk::backend::ml::cuda::TensorReadbackBuffers readback;
  readback.Begin();
@@ -49,7 +46,7 @@ void save_checkpoint_state(const std::filesystem::path& checkpoint_path, const D
  {
   mmltk::common::logging::ScopedProfile profile_rfdetr_checkpoint_save_archive_save_to{"rfdetr.checkpoint.save.archive_save_to"};
   readback.Complete();
-  detail::publish_native_checkpoint_archive(archive, canonical_path, explicit_descriptor);
+  detail::publish_native_checkpoint_archive(archive, selected, explicit_descriptor);
  }
 }
 }  // namespace

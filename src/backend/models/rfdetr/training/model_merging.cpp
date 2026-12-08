@@ -1,6 +1,7 @@
 #include "detail/model_merging.h"
 #include "detail/training_artifact.h"
 #include "checkpoint.h"
+#include "src/common/io/file_memory.h"
 #include "src/common/math/checked_arithmetic.h"
 #include "src/pch_std.h"
 namespace mmltk::backend::models::rfdetr {
@@ -166,8 +167,8 @@ TrainingSelection select_training_artifact(std::span<const TrainingSelectionCand
       artifact.configuration != reference.configuration || artifact.validation != reference.validation || artifact.weights != reference.weights || !artifact.selection_metric || !artifact.evaluation ||
       training_selection_metric(*artifact.evaluation, task) != *artifact.selection_metric || artifact.initialization.empty() || artifact.validation.empty())
    throw std::invalid_argument("incompatible final model candidate");
-  const auto path = std::filesystem::absolute(artifact.path).lexically_normal();
-  const auto found = std::ranges::find_if(admitted, [&](const auto& file) { return file->evidence()->artifact_path() == path; });
+  const auto path = common::io::resolved_file_entry(artifact.path);
+  const auto found = std::ranges::find_if(admitted, [&](const auto& file) { return common::io::resolved_file_entry(file->evidence()->artifact_path()) == path; });
   std::shared_ptr<const TrainingArtifactAdmission> admission;
   if (found != admitted.end()) {
    admission = *found;
@@ -285,7 +286,6 @@ TrainingSelection select_training_artifact(std::span<const TrainingSelectionCand
  for (auto index : accepted) total += policy == TrainFinalPolicy::Explicit ? candidates[index].coefficient : 1;
  for (auto index : accepted)
   selected.ingredients.push_back({candidates[index].artifact.model_id, candidates[index].artifact.sha256, (policy == TrainFinalPolicy::Explicit ? candidates[index].coefficient : 1) / total});
- for (const auto& file : admitted) file->require_unchanged();
  if (selected.artifact.weights == EvaluatedWeights::Soup) {
   selected.artifact.model_id = 0;
   for (auto index : accepted) {
@@ -295,6 +295,7 @@ TrainingSelection select_training_artifact(std::span<const TrainingSelectionCand
   }
  }
  validate_training_selection(selected);
+ for (std::size_t index = 0; index < candidates.size(); ++index) proofs[index]->require_matches(candidates[index].artifact);
  publish_training_selection(output / "selected.json", selected, *selected_admission);
  trials.commit(selected.artifact.path);
  return selected;

@@ -112,7 +112,6 @@ if(BUILD_RFDETR_NATIVE)
             CUDA::cudart
             mmltk::vendor::onnxruntime
         PRIVATE
-            mmltk::common::concurrency
             mmltk::frameworks::process
             mmltk::common::logging
             mmltk::frameworks::gpu

@@ -2,7 +2,6 @@ module;
 #include "src/backend/ml/cuda/tensor_readback.h"
 #include "src/frameworks/gpu/cuda/terminal_cuda_retirement_owner.h"
 #include "src/backend/models/rfdetr/core/class_artifact.h"
-#include "src/backend/models/rfdetr/core/detail/class_artifact_files.h"
 #include "src/backend/ml/runtime/analysis_provider.h"
 #include "src/backend/ml/runtime/backend_factory.h"
 #include "src/backend/ml/runtime/tensorrt_runtime.h"
@@ -156,7 +155,7 @@ void trace_model_onnx(NativeRfDetrModel& model, const std::filesystem::path& sta
   if (model_proto == nullptr) { throw std::runtime_error("torch::jit::export_onnx returned a null ONNX model"); }
   write_onnx_model_bytes(torch::jit::serialize_model_proto_to_string(model_proto), staged_model, model.class_layout()->record(), {1U, task, model.config().keypoints_per_class});
   if (stop.stop_requested()) throw ArtifactPublicationCancelled{};
-  if (simplify) { simplify_onnx_model_file(staged_model); }
+  if (simplify) { simplify_onnx_model_file(staged_model, stop); }
   const auto reopened = load_onnx_model_info(staged_model);
   if (!reopened.class_layout || *reopened.class_layout != model.class_layout()->record()) throw std::runtime_error("ONNX export lost its class layout");
  } catch (...) {
@@ -173,7 +172,7 @@ void trace_model_onnx(NativeRfDetrModel& model, const std::filesystem::path& sta
 }
 void export_model_onnx(NativeRfDetrModel& model,const ExportOnnxRequest& request,runtime::BorrowedCommandStream stream,std::stop_token stop,
                        torch_cuda::TensorReadbackBuffers& readback,const ClassArtifactAdmission* weights,ArtifactDestination observed) {
- const std::array inputs{request.weights_path,request.class_layout_path,class_companion_path(request.weights_path),std::filesystem::path(request.weights_path.string()+".classes.lock")};
+ const auto inputs = class_artifact_paths(request.weights_path, request.class_layout_path);
  require_distinct_artifact_paths(inputs,std::array{request.output_path});
  common::io::StagingDirectory trace(std::filesystem::temp_directory_path()/"model.onnx",".",".trace-XXXXXX","stage native RF-DETR trace");
  const auto baseline = trace.path()/"model.onnx";
@@ -269,10 +268,10 @@ void ExportOnnxSession::Run(const ExportOnnxRequest& request, const runtime::Bor
 void ExportOnnxSession::State::Run(const ExportOnnxRequest& request, const runtime::BorrowedCommandStream execution_stream, const std::stop_token stop,
  const std::function<void(const std::filesystem::path&)>& published, std::shared_ptr<const ClassArtifactAdmission> selected) {
  if (stop.stop_requested()) return;
- auto observed=ArtifactDestination::Observe(request.output_path);
+ auto observed=ArtifactDestination::Observe(request.output_path, stop);
  if (!request.onnx_path.empty()) {
   if (!selected) selected = std::make_shared<ClassArtifactAdmission>(request.onnx_path,request.class_layout_path,nullptr,stop);
-  if (!selected->Matches(request.onnx_path,request.class_layout_path)) throw std::invalid_argument("ONNX export input differs from admitted model");
+  if (!selected->Matches(request.onnx_path, request.class_layout_path, stop)) throw std::invalid_argument("ONNX export input differs from admitted model");
   DeploymentGraph source(request.onnx_path,std::move(selected),request.deployment,stop);
   source.Publish(request.output_path,request.device_id,execution_stream,stop,{},nullptr,request.simplify,std::move(observed));
   if (published) published(request.output_path);
@@ -280,9 +279,9 @@ void ExportOnnxSession::State::Run(const ExportOnnxRequest& request, const runti
  }
  if (selected) {
   selected->RequireUnchanged(stop);
-  if (!selected->Matches(request.weights_path, request.class_layout_path)) throw std::invalid_argument("ONNX export input differs from admitted model");
+  if (!selected->Matches(request.weights_path, request.class_layout_path, stop)) throw std::invalid_argument("ONNX export input differs from admitted model");
  }
- if (!model || !admission->Matches(request.weights_path, request.class_layout_path) || command_stream != execution_stream || weights_path != request.weights_path ||
+ if (!model || !admission->Matches(request.weights_path, request.class_layout_path, stop) || command_stream != execution_stream || weights_path != request.weights_path ||
      preset_name != request.preset_name || resolution != request.resolution || device != request.device_id) {
   auto next_weights_path = request.weights_path;
   auto next_preset_name = request.preset_name;

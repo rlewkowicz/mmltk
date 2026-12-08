@@ -2,7 +2,6 @@ module;
 #include "src/backend/models/rfdetr/contract/preset_catalog.h"
 #include "src/backend/models/rfdetr/contract/output_roles.h"
 #include "src/backend/models/rfdetr/core/class_artifact.h"
-#include "src/backend/models/rfdetr/core/detail/class_artifact_files.h"
 #include "prediction_capacity.h"
 #include "src/frameworks/gpu/cuda/terminal_cuda_retirement_owner.h"
 #include "analysis_delivery.h"
@@ -518,7 +517,9 @@ std::shared_ptr<RfdetrRuntimeBackend> make_rfdetr_runtime_backend(const RfdetrRu
   default: throw_invalid_artifact_kind();
  }
  std::optional<ArtifactDestination> observation;
- if (artifact.compile_onnx_to_tensorrt && !options.save_compiled_model_path.empty()) observation=ArtifactDestination::Observe(options.save_compiled_model_path);
+ try {
+  if (artifact.compile_onnx_to_tensorrt && !options.save_compiled_model_path.empty()) observation = ArtifactDestination::Observe(options.save_compiled_model_path, options.stop);
+ } catch (const ArtifactPublicationCancelled&) { throw RfdetrArtifactAdmissionCancelled{}; }
  auto admission = options.admission;
  if (!admission) {
   try {
@@ -527,8 +528,8 @@ std::shared_ptr<RfdetrRuntimeBackend> make_rfdetr_runtime_backend(const RfdetrRu
    throw RfdetrArtifactAdmissionFailure(error.what());
   }
  }
- if (!admission->Matches(artifact.path, options.artifacts.class_layout_path)) throw std::runtime_error("runtime admission does not match selected artifact");
  try {
+  if (!admission->Matches(artifact.path, options.artifacts.class_layout_path, options.stop)) throw std::runtime_error("runtime admission does not match selected artifact");
   admission->RequireUnchanged(options.stop);
  } catch (const ArtifactPublicationCancelled&) { throw RfdetrArtifactAdmissionCancelled{}; }
  std::shared_ptr<RfdetrRuntimeBackend> result;

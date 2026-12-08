@@ -3,7 +3,7 @@ module;
 #include <ATen/cuda/CUDAContext.h>
 #include "src/backend/models/rfdetr/core/evaluator.h"
 #include "src/backend/models/rfdetr/core/class_artifact.h"
-#include "src/backend/models/rfdetr/core/detail/class_artifact_files.h"
+#include "src/backend/models/rfdetr/core/artifact_publication.h"
 #include "src/frameworks/gpu/cuda/cuda_context_scope.h"
 #include "src/frameworks/gpu/cuda/cuda_error.h"
 #include "src/backend/ml/cuda/numa_host_tensor.h"
@@ -781,10 +781,10 @@ struct PredictionSession::State final : std::enable_shared_from_this<PredictionS
  void Bind(const PredictRequest& options, const ResolvedInferenceArtifact& selected, runtime::BorrowedCommandStream stream, std::stop_token stop, int node, std::size_t population) {
   if (selected.admission) {
    selected.admission->RequireUnchanged(stop);
-   if (!selected.admission->Matches(selected.path, options.class_layout_path)) throw std::runtime_error("prediction admission does not match selected artifact");
+   if (!selected.admission->Matches(selected.path, options.class_layout_path, stop)) throw std::runtime_error("prediction admission does not match selected artifact");
   }
   const auto requested_resolution = options.resolution > 0 ? static_cast<std::uint32_t>(options.resolution) : 0U;
-  const bool reuse = !lanes.empty() && lanes.front()->backend && lanes.front()->backend->class_artifact()->Matches(selected.path, options.class_layout_path) && lanes.front()->backend->sources_match(stop) && artifact.kind == selected.kind &&
+  const bool reuse = !lanes.empty() && lanes.front()->backend && lanes.front()->backend->class_artifact()->Matches(selected.path, options.class_layout_path, stop) && lanes.front()->backend->sources_match(stop) && artifact.kind == selected.kind &&
                      artifact.backend_name == selected.backend_name && artifact.path == selected.path && preset_name == options.preset_name && resolution == requested_resolution &&
                      maximum_detections == options.max_dets_per_image && device == options.device_id && command_stream == stream.native_handle && precision == options.precision &&
                      readback_node == node && compilation_mode == options.compilation_mode && requested_batch == options.batch_size &&
