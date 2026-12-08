@@ -700,6 +700,7 @@ impl ApplicationModel {
                 physical.operation = current.operation.clone();
                 physical.execution = current.execution.clone();
                 physical.metrics = current.metrics.clone();
+                physical.deployment = current.deployment.clone();
                 physical.detailrows = current.detailrows;
                 physical.overlayselection = current.overlayselection.clone();
                 if physical != *current {
@@ -728,13 +729,16 @@ impl ApplicationModel {
             )?;
             if outcome == Observation::Stale {
                 value.metrics = current.metrics.clone();
+                value.deployment = current.deployment.clone();
                 value.detailrows = current.detailrows;
             }
             if value.frame.revision < current.frame.revision {
                 let metrics = value.metrics.take();
+                let deployment = value.deployment.take();
                 let detail_rows = value.detailrows;
                 value = current.clone();
                 value.metrics = metrics;
+                value.deployment = deployment;
                 value.detailrows = detail_rows;
             }
             value.operation = operation;
@@ -1619,6 +1623,15 @@ mod validation_tests {
         model.install_validation_snapshot(baseline.clone()).unwrap();
         let mut progress = baseline.clone();
         progress.operation.progress.sequence = 1;
+        progress.deployment = Some(crate::generated::DeploymentArtifactFact {
+            version: 1,
+            precision: crate::generated::DeploymentPrecision::Float16,
+            recipe: "selected deployment".into(),
+            calibrationsha256: String::new(),
+            preprocessing: String::new(),
+            calibrationrows: 0,
+            sourcesha256: String::new(),
+        });
         model.install_validation_snapshot(progress.clone()).unwrap();
         assert_eq!(
             model
@@ -1649,17 +1662,25 @@ mod validation_tests {
         older.contentidentity += 1;
         older.overlays.predictionboxes = !older.overlays.predictionboxes;
         older.operation.progress.sequence = 2;
+        older.deployment.as_mut().unwrap().precision =
+            crate::generated::DeploymentPrecision::Float32;
+        let deployment = older.deployment.clone();
         model.install_validation_snapshot(older).unwrap();
         let installed = model.workflow.validation.as_ref().unwrap();
         assert_eq!(installed.frame, baseline.frame);
         assert_eq!(installed.contentidentity, baseline.contentidentity);
         assert_eq!(installed.overlays, baseline.overlays);
         assert_eq!(installed.operation.progress.sequence, 2);
+        assert_eq!(installed.deployment, deployment);
         let mut newer = baseline.clone();
         newer.frame.revision += 1;
         newer.operation.generationfrontier -= 1;
         newer.overlays.predictionboxes = !newer.overlays.predictionboxes;
         model.install_validation_snapshot(newer.clone()).unwrap();
+        assert_eq!(
+            model.workflow.validation.as_ref().unwrap().deployment,
+            deployment
+        );
         assert_eq!(
             model.workflow.validation.as_ref().unwrap().overlays,
             newer.overlays

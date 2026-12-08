@@ -383,4 +383,47 @@ void convert_fp16(Model& model) {
  restore_io(g, taken, casts);
  order_graph(g);
 }
+void preserve_attention_accumulation(Model& model) {
+ // Strongly typed TensorRT recognizes this cast pattern as FP16 operands with
+ // FP32 accumulation. Without it, fused attention scaling can overflow a half
+ // accumulator even when the scaled score is representable in FP16.
+ // Apply after Q/DQ insertion so calibrated operands retain their half types.
+ visit_graphs(*model.mutable_graph(), [](Graph& graph) {
+  const Index index(graph);
+  auto names = tensor_names(graph);
+  Names operations;
+  for (const auto& node : graph.node()) operations.insert(node.name());
+  google::protobuf::RepeatedPtrField<Node> nodes;
+  const auto cast = [&](const std::string& input, const std::string& output, int type) {
+   auto& node = append_op(nodes, "Cast", unique_name(output + "_cast", operations), {input}, output);
+   auto& to = *node.add_attribute();
+   to.set_name("to");
+   to.set_type(Attribute::INT);
+   to.set_i(type);
+  };
+  for (const auto& original : graph.node()) {
+   const auto origin = native_origin(original);
+   const auto* output = original.output_size() == 1 ? index.declaration(original.output(0)) : nullptr;
+   if (original.op_type() != "MatMul" || original.input_size() != 2 || !origin ||
+       !one_of(origin->operation, {"aten::_scaled_dot_product_attention_math", "aten::scaled_dot_product_attention"}) || !output ||
+       output->type().tensor_type().elem_type() != Tensor::FLOAT16) {
+    *nodes.Add() = original;
+    continue;
+   }
+   auto node = original;
+   for (int slot = 0; slot < 2; ++slot) {
+    auto value = unique_name(node.input(slot) + "_accumulator", names);
+    cast(node.input(slot), value, Tensor::FLOAT);
+    cast_info(graph, index, node.input(slot), value, Tensor::FLOAT);
+    node.set_input(slot, std::move(value));
+   }
+   const auto result = node.output(0), accumulated = unique_name(result + "_accumulator", names);
+   cast_info(graph, index, result, accumulated, Tensor::FLOAT);
+   node.set_output(0, accumulated);
+   *nodes.Add() = std::move(node);
+   cast(accumulated, result, Tensor::FLOAT16);
+  }
+  graph.mutable_node()->Swap(&nodes);
+ });
+}
 }  // namespace mmltk::backend::models::rfdetr::precision

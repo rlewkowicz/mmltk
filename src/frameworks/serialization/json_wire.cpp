@@ -60,7 +60,10 @@ wire::Value project_wire(Json value) {
 }  // namespace
 nlohmann::json json_from_cbor(wire::ByteSegments bytes, wire::Limits limits) {
  auto value = wire::decode(bytes, limits);
- if (!value) throw std::runtime_error("invalid CBOR JSON projection");
+ if (!value) {
+  const auto& error = value.error();
+  throw std::runtime_error("invalid CBOR JSON projection at byte " + std::to_string(error.offset) + " (code " + std::to_string(static_cast<unsigned>(error.code)) + ", path " + error.path + ")");
+ }
  return project_json(std::move(*value));
 }
 nlohmann::json parse_bounded_json(std::string_view text, wire::Limits limits) {

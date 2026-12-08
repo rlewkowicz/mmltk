@@ -1317,12 +1317,13 @@ TEST_CASE("custom model dialogs derive from the canonical compatibility catalog"
   CHECK(found->field_path.view() == typed_path.view());
   CHECK(found->filter.pattern.view().contains(compatibility.dialog_pattern));
   CHECK(found->filter.pattern.view().contains("*.onnx") ==
-        (compatibility.workflow == contracts::FeatureId::Validate || compatibility.workflow == contracts::FeatureId::Predict || compatibility.workflow == contracts::FeatureId::Live));
+        (compatibility.workflow == contracts::FeatureId::Validate || compatibility.workflow == contracts::FeatureId::Predict || compatibility.workflow == contracts::FeatureId::Live ||
+         compatibility.workflow == contracts::FeatureId::Export));
   CHECK(found->filter.pattern.view().contains("*.engine") ==
         (compatibility.workflow == contracts::FeatureId::Validate || compatibility.workflow == contracts::FeatureId::Predict || compatibility.workflow == contracts::FeatureId::Live));
-  if (compatibility.workflow == contracts::FeatureId::Export) CHECK(found->filter.pattern.view() == "*.pt");
+  if (compatibility.workflow == contracts::FeatureId::Export) CHECK(found->filter.pattern.view() == "*.pt *.onnx");
  });
- CHECK(row_index == 11U);
+ CHECK(row_index == 12U);
 }
 TEST_CASE("export weights input and output directory publish distinct canonical dialogs", "[controller][browser][reflection][dialog]") {
  const auto entries = services::file_dialog_catalog().entries();
@@ -1387,7 +1388,7 @@ TEST_CASE("canonical schema projects typed catalog rows and settings defaults", 
  ApplicationSchema<TestSystems>::VisitRequestFields([&]<class Owner, class Declaration>(const ApplicationRequestFieldFact&) { ++request_field_count; });
  CHECK(request_default_count == request_field_count);
 }
-TEST_CASE("model selection compatibility is a reachable deterministic eleven-row catalog", "[controller][browser][reflection][model]") {
+TEST_CASE("model selection compatibility is a reachable deterministic catalog", "[controller][browser][reflection][model]") {
  constexpr std::array expected_keys{
   std::string_view{"train.weights"},
   std::string_view{"validate.weights"},
@@ -1400,6 +1401,7 @@ TEST_CASE("model selection compatibility is a reachable deterministic eleven-row
   std::string_view{"live.onnx"},
   std::string_view{"live.tensorrt"},
   std::string_view{"export.weights"},
+  std::string_view{"export.onnx"},
  };
  STATIC_REQUIRE(contracts::ModelSelectionCompatibilityCatalog::identity == "model.selection.compatibility");
  STATIC_REQUIRE(contracts::ModelSelectionCompatibilityCatalog::valid());

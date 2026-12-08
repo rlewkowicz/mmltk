@@ -185,16 +185,27 @@ struct JsonFieldWriter {
   json[key] = std::move(child);
  }
 };
+template <class T>
 void apply_known_json_fields(nlohmann::json& destination, const nlohmann::json& patch) {
  if (!patch.is_object()) throw std::runtime_error("settings record must be an object");
- for (auto& [key, value] : destination.items()) {
-  const auto found = patch.find(key);
-  if (found == patch.end()) continue;
-  if (value.is_object() && found->is_object())
-   apply_known_json_fields(value, *found);
-  else
-   value = *found;
- }
+ namespace reflection = frameworks::reflection;
+ // Absent optional members are omitted from named persistence. Their presence
+ // in the schema, rather than the current value, admits a saved replacement.
+ reflection::visit_materialized_bases<T>([&]<class Base>() { apply_known_json_fields<Base>(destination, patch); });
+ reflection::visit_materialized_members<T>([&]<class Declaration>(const auto& field) {
+  const auto found = patch.find(field.member_name);
+  if (found == patch.end()) return;
+  auto& value = destination[std::string(field.member_name)];
+  using Member = reflection::OptionalValueT<typename Declaration::member_type>;
+  using reflection::materialized_field_policies;
+  if constexpr (requires { materialized_field_policies(std::type_identity<Member>{}); }) {
+   if (value.is_object() && found->is_object()) {
+    apply_known_json_fields<Member>(value, *found);
+    return;
+   }
+  }
+  value = *found;
+ });
 }
 struct JsonFieldReader {
  const nlohmann::json& json;
@@ -204,7 +215,7 @@ struct JsonFieldReader {
    const auto found = json.find(key);
    if (found != json.end()) {
     auto candidate = persisted_record(value);
-    apply_known_json_fields(candidate, *found);
+    apply_known_json_fields<T>(candidate, *found);
     value = mmltk::frameworks::serialization::decode_reflected_json<T>(candidate.dump(), record_limits<T>);
    }
   } else if constexpr (std::is_same_v<T, mmltk::backend::data::BenchmarkDatasetVariant> || std::is_same_v<T, mmltk::backend::data::CoconutValidation>) {

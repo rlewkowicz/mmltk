@@ -294,6 +294,8 @@ void prepare_deployment_graph(Model& model, const AdmittedDeploymentInput& admit
   normalize_native_weights(model);
   rewrite_patches(model, 32);
   rewrite_patches(model, 1);
+ } else {
+  preserve_attention_accumulation(model);
  }
 }
 }  // namespace mmltk::backend::models::rfdetr::precision

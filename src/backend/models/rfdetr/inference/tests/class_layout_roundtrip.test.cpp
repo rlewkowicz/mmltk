@@ -156,20 +156,27 @@ TEST_CASE("Class artifact admission waits for a complete published companion", "
    std::ofstream output(publication.staged_artifact());
    output << "new engine";
   }
-  int boundary = 0;
   publication.Publish(r::ModelClassDescriptor{1, {}, layout}, [&] {
-   if (++boundary == 5) {
+   if (!admitted.valid() && std::filesystem::exists(artifact) && !std::filesystem::exists(r::class_companion_path(artifact))) {
     admitted = std::async(std::launch::async, [&] {
-     const auto digest = *io::try_file_digests(artifact, false);
+     std::shared_ptr<const io::FileDigests> digest;
+     try {
+      digest = std::make_shared<const io::FileDigests>(*io::try_file_digests(artifact, false));
+     } catch (...) {
+      entered.set_exception(std::current_exception());
+      throw;
+     }
      entered.set_value();
-     return r::ClassArtifactAdmission(artifact, {}, std::make_shared<const io::FileDigests>(digest)).Resolve(2, {});
+     return r::ClassArtifactAdmission(artifact, {}, std::move(digest)).Resolve(2, {});
     });
+    REQUIRE(started.wait_for(std::chrono::seconds(2)) == std::future_status::ready);
     started.get();
     CHECK(admitted.wait_for(std::chrono::seconds(0)) == std::future_status::timeout);
    }
    return false;
   });
  }
+ REQUIRE(admitted.valid());
  CHECK(admitted.get() == layout);
 }
 TEST_CASE("Staged class publication permits old readers and rejects a competing commit", "[model][rfdetr][layout][publication]") {

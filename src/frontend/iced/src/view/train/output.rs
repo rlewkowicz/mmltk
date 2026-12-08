@@ -208,11 +208,11 @@ mod tests {
             detail: "TensorRT build failed".into(),
         };
         model.workflow.training.as_mut().unwrap().sources.deployment = Some(failure.clone());
-        assert_eq!(output_nodes(&model), baseline + 6 * status_nodes + 1);
+        assert_eq!(output_nodes(&model), baseline + 6 * status_nodes);
         let mut opened = crate::view_model::test_support::saved_training_run(configuration);
         opened.deployment = Some(failure);
         model.workflow.output.select_saved(opened.directory.clone());
         model.workflow.output.saved_mut().unwrap().run = Some(opened);
-        assert_eq!(output_nodes(&model), baseline + 5 * status_nodes + 1);
+        assert_eq!(output_nodes(&model), baseline + 5 * status_nodes);
     }
 }

@@ -49,7 +49,8 @@ ArtifactProof baseline(const rf::ExportOnnxRequest& request, const rf::ArtifactE
  if (request.weights_path.empty()) return proof;
  rf::validate_export_onnx_source(request);
  const auto& build = request.deployment;
- std::string key = "rfdetr-trace-v2/" + io::sha256_hex(proof->file()->sha256) + "/" + request.preset_name + "/" + std::to_string(request.resolution) + "/" + std::to_string(build.batch_size) + "/" +
+ // Traces with explicit Resize sizes now omit the optional ROI/scales inputs.
+ std::string key = "rfdetr-trace-v3/" + io::sha256_hex(proof->file()->sha256) + "/" + request.preset_name + "/" + std::to_string(request.resolution) + "/" + std::to_string(build.batch_size) + "/" +
                    std::to_string(request.opset_version) + (request.simplify ? "/simplified" : "/original");
  for (const auto* field : {&proof->companion_digest(), &proof->descriptor_digest()}) key += "/" + (*field ? io::sha256_hex(**field) : "");
  return cached_artifact(std::move(key), rf::InferenceArtifactKind::Onnx, stop, [&](const auto& path) {

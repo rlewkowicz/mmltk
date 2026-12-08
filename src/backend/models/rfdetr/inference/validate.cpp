@@ -589,7 +589,7 @@ ValidationRunResult ValidationSession::State::Run(ValidateRequest& options, cons
   }
   auto evaluated = evaluate_backend(backend_request, artifact, source, dataset, For(artifact.kind), *workers, captured_result, command_stream, delivery, samples);
   if (deploying) evaluated.requested = options.deployment;
-  result.limits.resolved_candidate_count = evaluated.summary.model_detection_budget;
+  if (evaluated.summary.model_detection_budget) result.limits.resolved_candidate_count = evaluated.summary.model_detection_budget;
   result.backends.emplace(name, std::move(evaluated));
  }
  if (const auto onnx = result.backends.find("onnx"); onnx != result.backends.end()) {
@@ -655,7 +655,9 @@ void write_validation_report(const ValidateRequest& request, const ValidationRun
   backends[name] = metric_json(value.summary);
   backends[name]["artifact"] = value.model_info.model_path;
   backends[name]["requested_deployment"] = value.requested ? std::string(frameworks::reflection::enum_name(value.requested->precision)) : (name == "weights" ? "native" : "as-supplied");
-  backends[name]["deployment_request"] = value.requested ? frameworks::serialization::reflected_json(*value.requested, recipe_buffer, {.max_bytes = recipe_buffer.size()}) : nlohmann::json(nullptr);
+  backends[name]["deployment_request"] = value.requested
+                                           ? frameworks::serialization::reflected_json(*value.requested, recipe_buffer, {.max_bytes = recipe_buffer.size(), .max_items = recipe_buffer.size()})
+                                           : nlohmann::json(nullptr);
   backends[name]["deployment"] = value.model_info.deployment ? nlohmann::json::parse(encode_deployment_fact(*value.model_info.deployment)) : nlohmann::json(nullptr);
   backends[name]["seconds"] = value.timing.seconds;
   backends[name]["images_per_second"] = value.timing.img_per_s;

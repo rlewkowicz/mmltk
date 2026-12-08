@@ -1814,8 +1814,17 @@ LiveSnapshot LiveSystem::AssistClick(LiveAssistClick click) {
  std::lock_guard lock(impl_->mutex_);
  const auto* sample = impl_->FindAssistSample(click.frame);
  if (impl_->shutting_down_ || !sample || sample->view != impl_->state_.view.revision || sample->edit != click.edit_revision ||
-     (impl_->state_.view.preview.view != live::LiveAssistView::Off && !sample->preview_applied))
+     (impl_->state_.view.preview.view != live::LiveAssistView::Off && !sample->preview_applied)) {
+  common::logging::observe("live", spdlog::level::trace, [&](auto& log) {
+   const auto observation = std::ranges::find(impl_->assist_samples_, click.frame, &Impl::AssistSample::frame);
+   const bool retained = observation != impl_->assist_samples_.end();
+   log.trace(R"({{"event":"live.assist.rejected","frame":{},"current_frame":{},"found":{},"selected":{},"held":{},"view":{},"sample_view":{},"edit":{},"sample_edit":{},"preview_applied":{},"expired":{},"shutting_down":{}}})",
+    click.frame.revision, impl_->state_.frame.revision, retained, sample != nullptr, impl_->held_ ? impl_->held_->metadata.frame.revision : 0,
+    impl_->state_.view.revision, retained ? observation->view : 0, click.edit_revision, retained ? observation->edit : 0, retained && observation->preview_applied,
+    !retained || observation->pixels.expired(), impl_->shutting_down_);
+  });
   throw contracts::BusyError("Live assist image or preview changed; click the current image");
+ }
  if (impl_->state_.assist_pending) throw contracts::BusyError("Live assist click pending");
  const auto epoch = impl_->selection_epoch_;
  const auto& capture = sample->capture;

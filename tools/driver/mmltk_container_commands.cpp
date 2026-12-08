@@ -230,7 +230,7 @@ export {
   gui     Unavailable in the native Catch2 suite
   tsan    Unavailable in the native Catch2 suite
   rfdetr  RF-DETR native/model Catch2 suite
-  rfdetr-profile  Opt-in RF-DETR training profile runner
+  rfdetr-profile  Training profile (dev); --executable mmltk_rfdetr_profile_runner for inference (release)
   data-profile    Opt-in CPU compile/resample and CUDA loader profile runner
   build   Build every available native release test target without running tests
   all     Build native targets; run ordinary native, browser-app, cleanup-tool, log-query, and compositor suites

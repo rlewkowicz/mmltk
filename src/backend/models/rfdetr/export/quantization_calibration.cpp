@@ -441,6 +441,23 @@ MixedGraphPlan plan_mixed_graph(const AdmittedGraph& source, std::stop_token sto
  auto plan = plan_int8(graph, source.input().task);
  return {std::move(graph), std::move(plan)};
 }
+Model apply_mixed_calibration(const AdmittedGraph& source, const Int8Plan& plan, const CalibrationStatistics& statistics, std::stop_token stop) {
+ source.require_sources_unchanged();
+ check_calibration_stop(stop);
+ auto model = source.source();
+ prepare_deployment_graph(model, source.input(), DeploymentPrecision::MixedInt8Float16);
+ apply_smoothing(model, plan.smoothing(), statistics.smoothing, stop);
+ apply_biases(model, plan.biases(), statistics.bias_shifts);
+ insert_qdq(model, plan, statistics.ranges, stop);
+ preserve_attention_accumulation(model);
+ mmltk_onnx::checker::check_model(model);
+ check_calibration_stop(stop);
+ infer_shapes(model);
+ verify_prepared_graph(source, model);
+ check_calibration_stop(stop);
+ source.require_sources_unchanged();
+ return model;
+}
 MixedGraph prepare_mixed_graph(
  const AdmittedGraph& source, MixedGraphPlan working, CalibrationReader& reader, int device, cudaStream_t stream, std::stop_token stop, const CalibrationProgress& progress) {
  const auto& admitted = source.input();
@@ -471,16 +488,7 @@ MixedGraph prepare_mixed_graph(
   return planned;
  }();
  check_calibration_stop(stop);
- result.model = source.source();
- prepare_deployment_graph(result.model, admitted, DeploymentPrecision::MixedInt8Float16);
- apply_smoothing(result.model, plan.smoothing(), result.statistics.smoothing, stop);
- apply_biases(result.model, plan.biases(), result.statistics.bias_shifts);
- insert_qdq(result.model, plan, result.statistics.ranges, stop);
- mmltk_onnx::checker::check_model(result.model);
- check_calibration_stop(stop);
- infer_shapes(result.model);
- verify_prepared_graph(source, result.model);
- check_calibration_stop(stop);
+ result.model = apply_mixed_calibration(source, plan, result.statistics, stop);
  reader.require_sources_unchanged(stop);
  source.require_sources_unchanged();
  return result;

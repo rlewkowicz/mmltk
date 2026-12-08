@@ -104,6 +104,13 @@ function(mmltk_add_backend_models_rfdetr_inference_tests)
         ONNX::onnx "${Protobuf_LIBRARY}"
         nlohmann_json)
     mmltk_link_declarations(mmltk_backend_models_rfdetr_inference_tests PRIVATE mmltk::backend::models::rfdetr::augmentation)
+    # --wrap needs an undefined ELF reference. Compile the canonical lane
+    # source into this test without LTO; its definitions satisfy the archive's
+    # references, while the product archive retains full optimization.
+    mmltk_register_ordinary_sources(mmltk_backend_models_rfdetr_inference_tests
+        "${CMAKE_SOURCE_DIR}/src/backend/ml/runtime/backend_tensorrt.cpp")
+    set_property(SOURCE "${CMAKE_SOURCE_DIR}/src/backend/ml/runtime/backend_tensorrt.cpp"
+        TARGET_DIRECTORY mmltk_backend_models_rfdetr_inference_tests APPEND PROPERTY COMPILE_OPTIONS "-fno-lto")
     target_link_options(mmltk_backend_models_rfdetr_inference_tests PRIVATE
         "LINKER:--wrap=cudaEventCreateWithFlags" "LINKER:--wrap=cudaEventSynchronize"
         "LINKER:--wrap=cudaEventRecord" "LINKER:--wrap=OrtGetApiBase"
@@ -136,8 +143,15 @@ function(mmltk_add_backend_models_rfdetr_inference_tests)
         ${CMAKE_CURRENT_FUNCTION_LIST_DIR}/tests/rfdetr_profile_runner.cpp)
     target_link_libraries(mmltk_rfdetr_profile_runner PRIVATE
         mmltk::backend::models::rfdetr::inference
+        mmltk::backend::data
+        mmltk::backend::ml::cuda
+        mmltk::backend::ml::torch_dependencies
+        mmltk::frameworks::gpu
         mmltk::common::logging
         mmltk::common::system
+        mmltk::common::types
+        CUDA::cudart
+        nlohmann_json
         mmltk_test_support)
     mmltk_target_cuda_architectures(mmltk_rfdetr_profile_runner)
     mmltk_enable_native_runtime_rpath(mmltk_rfdetr_profile_runner)

@@ -58,7 +58,9 @@ pub(crate) enum Stage {
     StartValidate,
     Validating,
     ValidateOks,
+    ValidateLabels(bool),
     ValidatePixels,
+    RestoreValidateLabels(bool),
     ExportPage,
     PrepareExport,
     ExportPrepared,
@@ -870,6 +872,17 @@ impl State {
                 phase(driver, Stage::ValidateOks)
             }
             Stage::ValidateOks => control(widgets, driver, "validate.results.oks.ap"),
+            Stage::ValidateLabels(ground_truth) | Stage::RestoreValidateLabels(ground_truth) => {
+                control(
+                    widgets,
+                    driver,
+                    if ground_truth {
+                        "validate.gt.labels"
+                    } else {
+                        "validate.pred.labels"
+                    },
+                )
+            }
             Stage::ValidatePixels => self.validation_pixels(driver, requested),
             Stage::ExportPage => control(
                 widgets,
@@ -2125,7 +2138,7 @@ impl State {
             "validate.samples.atlas",
             "keypoint-validate",
             false,
-            Stage::ExportPage,
+            Stage::RestoreValidateLabels(true),
         )
     }
     fn object_pixels(
@@ -2444,9 +2457,16 @@ impl State {
             Stage::StartValidate => Stage::Validating,
             Stage::ValidateOks => {
                 self.oks_bounds = Some(input);
-                driver.phase = Phase::Workflows(Step::Keypoints(Stage::ValidatePixels));
+                // Caption plates can cover joints in these small atlas cells.
+                // Isolate skeleton pixels through the real visibility controls,
+                // then restore both caption layers before leaving Validate.
+                driver.phase = Phase::Workflows(Step::Keypoints(Stage::ValidateLabels(true)));
                 return;
             }
+            Stage::ValidateLabels(true) => Stage::ValidateLabels(false),
+            Stage::ValidateLabels(false) => Stage::ValidatePixels,
+            Stage::RestoreValidateLabels(true) => Stage::RestoreValidateLabels(false),
+            Stage::RestoreValidateLabels(false) => Stage::ExportPage,
             Stage::Move(index) => {
                 driver.phase = Phase::Workflows(Step::Keypoints(Stage::MoveReady(index)));
                 return;

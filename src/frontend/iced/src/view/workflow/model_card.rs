@@ -1157,7 +1157,7 @@ mod tests {
     #[test]
     fn workflow_choices_and_open_ended_progress_are_truthful() {
         assert_eq!(compatibility(FeatureId::Train).count(), 1);
-        assert_eq!(compatibility(FeatureId::Export).count(), 1);
+        assert_eq!(compatibility(FeatureId::Export).count(), 2);
         let mut settings = crate::view::settings::SettingsModel::default();
         assert!(matches!(
             Component::new(FeatureId::Train).update(Message::PrepareRequested, None, &mut settings),

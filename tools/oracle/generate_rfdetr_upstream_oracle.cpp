@@ -1432,7 +1432,7 @@ Json deployment_environment(const fs::path& deployment, const fs::path& plus) {
   const auto loaded = module(name.c_str());
   const auto path = fs::canonical(string(loaded.attr("__file__")));
   const auto hash = digest(path);
-  if (path != fs::canonical(root) / pin.at("file").get<std::string>() || hash != pin.at("sha256"))
+  if (path != fs::canonical(root) / pin.at("file").get<std::string>() || hash != pin.at("sha256").get<std::string>())
    throw std::runtime_error("deployment import differs from pinned file: " + name + " at " + path.string());
   auto& record = imports[name];
   record = {{"path", path.string()}, {"sha256", hash}};
@@ -1457,7 +1457,8 @@ Json deployment_environment(const fs::path& deployment, const fs::path& plus) {
   }
   if (licenses != pin.at("license_sha256").get<std::set<std::string>>()) throw std::runtime_error("deployment distribution licenses differ: " + distribution);
  }
- if (string(module("tensorrt").attr("__version__")) != read_json(OracleRoot / "nvidia-payload.json").at("versions").at("tensorrt") || imports.at("timm").at("version") != source_pins().at("timm"))
+ if (string(module("tensorrt").attr("__version__")) != read_json(OracleRoot / "nvidia-payload.json").at("versions").at("tensorrt").get<std::string>() ||
+     imports.at("timm").at("version") != source_pins().at("timm"))
   throw std::runtime_error("deployment TensorRT or PE component identity differs");
  return {
   {"donor", donor}, {"imports", imports}, {"requirements", file_record(OracleRoot / "deployment-requirements.txt")}, {"calibration_provider", "CPUExecutionProvider"},
@@ -1710,13 +1711,13 @@ Json deployment_case(const Json& row, const Arguments& args, const fs::path& roo
  const auto registry = module(licensed ? "rfdetr_plus.assets.model_weights" : "rfdetr.assets.model_weights").attr("ModelWeights");
  const auto filename = row.at("canonical_weight_filename").get<std::string>();
  const auto asset = registry.attr("from_filename")(filename);
- if (asset.is_none() || string(asset.attr("md5_hash")) != row.at("canonical_weight_md5") || string(asset.attr("url")) != row.at("canonical_weight_url"))
+ if (asset.is_none() || string(asset.attr("md5_hash")) != row.at("canonical_weight_md5").get<std::string>() || string(asset.attr("url")) != row.at("canonical_weight_url").get<std::string>())
   throw std::runtime_error("deployment checkpoint identity differs for " + preset);
  const auto cached = fs::path(args.weights) / filename;
  acquire_inventory_asset(cached, asset);
  const auto original = directory / filename;
  publish_file(original, [&](const auto& tmp) { fs::copy_file(cached, tmp); });
- const auto model_type = module(licensed ? "rfdetr_plus" : "rfdetr").attr(row.at("upstream_class").get<std::string>().c_str());
+ const py::object model_type = module(licensed ? "rfdetr_plus" : "rfdetr").attr(row.at("upstream_class").get<std::string>().c_str());
  const auto instance = model_type("pretrain_weights"_a = original.string(), "device"_a = "cpu");
  const auto model = instance.attr("model").attr("model"), config = instance.attr("model_config");
  const auto side = integer(config.attr("resolution"));
@@ -1753,7 +1754,8 @@ Json deployment_case(const Json& row, const Arguments& args, const fs::path& roo
    for (std::size_t i = 0; i < selected.size(); ++i) {
     const auto& file = selected.at(i).at("image");
     const auto path = fs::path(string(paths[py::int_(i)]));
-    if (fs::is_symlink(path) || path.filename().string() != file.at("file") || file_record(path) != file) throw std::runtime_error("deployment image order or content differs: " + path.string());
+    if (fs::is_symlink(path) || path.filename().string() != file.at("file").get<std::string>() || file_record(path) != file)
+     throw std::runtime_error("deployment image order or content differs: " + path.string());
    }
   };
   require_membership();

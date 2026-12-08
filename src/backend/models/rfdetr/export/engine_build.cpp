@@ -211,6 +211,10 @@ std::string DeploymentGraph::identity(std::stop_token stop) {
   hash.Update(digest->sha256);
  }
  append(s.requested ? "prepare" : "as-supplied");
+ // Native half-precision attention now preserves FP32 accumulation. Retire only
+ // prepared cache entries; furnished artifacts retain their declared semantics.
+ if (s.requested && s.effective.precision != DeploymentPrecision::Float32 && precision::native_trace(s.graph->source()))
+  append("native-sdpa-fp32-accumulation-v1");
  append(s.fact ? encode_deployment_fact(*s.fact) : "");
  append(std::to_string(s.info.input.shape.front()));
  append(std::to_string(s.effective.batch_size));

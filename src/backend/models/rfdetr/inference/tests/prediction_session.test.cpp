@@ -2133,6 +2133,7 @@ TEST_CASE("Runtime lanes bind the requested device tensors across changed addres
      watch.report_after_clear = true;
      try {
       issue(*clone, after_enqueue, 7);
+      INFO("vendor error injection remained armed: " << watch.report_after_clear);
       FAIL("ordinary enqueue published a receipt with a recorded vendor error");
      } catch (const gpu::ImageFailure&) {
       const auto failure = std::current_exception();
@@ -3627,7 +3628,7 @@ TEST_CASE("Validation binds a consumed ONNX descriptor before TensorRT-only mate
   CHECK(backends.at("onnx").at("deployment_request").is_null());
   CHECK(backends.at("onnx").at("deployment").is_null());
   CHECK(backends.at("tensorrt").at("requested_deployment") == "Float32");
-  CHECK(backends.at("tensorrt").at("deployment_request").at("calibration").is_null());
+  CHECK_FALSE(backends.at("tensorrt").at("deployment_request").contains("calibration"));
   CHECK(backends.at("tensorrt").at("deployment") == nlohmann::json::parse(rfdetr::encode_deployment_fact(*built.model_info.deployment)));
   auto imported_engine = explicit_build;
   imported_engine.preset_name = "rf-detr-nano";
@@ -3708,10 +3709,11 @@ TEST_CASE("Validation binds a consumed ONNX descriptor before TensorRT-only mate
   CHECK(first.summary.bbox.available);
   CHECK_FALSE(first.details.empty());
   const auto& unstarted = interrupted.backends.at("tensorrt");
-  rfdetr::EvalSummary empty_summary{};
-  empty_summary.model_detection_budget = static_cast<std::uint32_t>(mixed.candidate_count);
+  const rfdetr::EvalSummary empty_summary{};
   CHECK(unstarted.timing.images == 0);
   CHECK(unstarted.summary == empty_summary);
+  CHECK(interrupted.limits.resolved_candidate_count == first.summary.model_detection_budget);
+  CHECK(interrupted.limits.resolved_candidate_count == mixed.candidate_count);
   CHECK(unstarted.details.empty());
   CHECK_FALSE(unstarted.class_catalog);
  }
@@ -4727,6 +4729,7 @@ TEST_CASE("Furnished TensorRT analysis accepts two-region heads with a varying i
 }
 TEST_CASE("Segmentation providers deliver the requested planes at crop and model sizes", "[model][rfdetr][analysis][gpu]") {
  if (!mmltk::testsupport::checked_cuda_device_count()) SKIP("CUDA unavailable");
+ const mmltk::backend::ml::testsupport::FullMatrixPrecision precision;
  namespace catalog = mmltk::backend::data::catalog;
  const bool empty = GENERATE(false, true);
  const mmltk::testsupport::ScopedTempDir root("provider-mask-delivery");
@@ -4768,7 +4771,9 @@ TEST_CASE("Segmentation providers deliver the requested planes at crop and model
  for (const auto& model : {weights, onnx, trt}) {
   const auto artifact = rfdetr::resolve_inference_artifact(model, {});
   CAPTURE(artifact.backend_name(), empty);
-  const rfdetr::RfdetrRuntimeBackendOptions options{.artifacts = model, .lane = {.command_stream = {reinterpret_cast<std::uintptr_t>(stream.get()), true}, .maximum_detections = 2}};
+  const rfdetr::RfdetrRuntimeBackendOptions options{
+   .artifacts = model,
+   .lane = {.command_stream = {reinterpret_cast<std::uintptr_t>(stream.get()), true}, .maximum_detections = 2, .native_precision = rfdetr::ComputePrecision::Float32}};
   const bool tensorrt = artifact.kind == rfdetr::InferenceArtifactKind::TensorRt;
   TensorRtGraphObservation graph;
   const auto run = [&](runtime::AnalysisProvider& provider, bool ordinary_after_refusal = false) {
@@ -4802,7 +4807,6 @@ TEST_CASE("Segmentation providers deliver the requested planes at crop and model
   REQUIRE(admitted.mask_width != region.width);
   REQUIRE(admitted.mask_height != region.height);
   if (artifact.kind == rfdetr::InferenceArtifactKind::Weights && !empty) {
-   const mmltk::backend::ml::testsupport::FullMatrixPrecision precision;
    const std::array regions{region, runtime::AnalysisRegion{9, 19, region.width, region.height}};
    frame.pixels.slice(0, 0, 17).select(2, 2).fill_(230);
    frame.pixels.slice(0, 19).select(2, 0).fill_(200);

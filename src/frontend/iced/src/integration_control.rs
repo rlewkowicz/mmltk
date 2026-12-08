@@ -2224,6 +2224,13 @@ impl Controller {
             .reporting
             .observe(|reporting| reporting.explore_snapshot(model, settings));
         if !self.status.permits(&self.driver.phase, model) {
+            if let Some(task) = self
+                .workflows
+                .review
+                .retry_stale_pick(&mut self.driver, model)
+            {
+                return task;
+            }
             let phase = self.driver.phase.clone();
             self.driver.fail_detail(|| {
                 match model.notices.latest() {

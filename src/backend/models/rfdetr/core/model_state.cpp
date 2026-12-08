@@ -409,10 +409,45 @@ void normalize_legacy_official_queries(DecodedNativeModelState& state, const Nat
   queries[index] = &*found;
   source_rows = found->tensor.size(0);
  }
- // Pinned upstream weights.load_pretrain_weights retains this flat prefix
- // when published legacy assets omit both query-count and group metadata.
- if (source_rows > rows)
-  for (auto* query : queries) query->tensor = query->tensor.narrow(0, 0, rows).clone();
+ // Only hash-verified published assets enter this path. Their complete,
+ // matching encoder head inventories establish the missing group layout, as
+ // in pinned upstream weights.load_pretrain_weights. A flat prefix would mix
+ // groups when a published model uses fewer queries than its checkpoint.
+ const std::array<std::pair<std::string, std::string_view>, 2> heads{{
+  {detail::kEncoderClassAxis.prefix(), "weight"}, {"transformer.enc_out_bbox_embed.", "layers.0.weight"}}};
+ std::array<std::unordered_set<int64_t>, 2> groups;
+ int64_t maximum_group = -1;
+ for (const auto& entry : entries) {
+  for (std::size_t index = 0; index < heads.size(); ++index) {
+   const auto& [prefix, suffix] = heads[index];
+   std::string_view name(entry.name);
+   if (!name.starts_with(prefix)) continue;
+   name.remove_prefix(prefix.size());
+   const auto end = name.find('.');
+   if (end == std::string_view::npos || name.substr(end + 1) != suffix) continue;
+   int64_t group = -1;
+   const auto parsed = std::from_chars(name.data(), name.data() + end, group);
+   if (parsed.ec != std::errc{} || parsed.ptr != name.data() + end || group < 0 || group >= source_rows) continue;
+   groups[index].insert(group);
+   maximum_group = std::max(maximum_group, group);
+  }
+ }
+ const auto source_groups = maximum_group + 1;
+ const bool known_groups = source_groups > 0 && groups[0] == groups[1] && std::ssize(groups[0]) == source_groups && source_rows % source_groups == 0;
+ if (source_rows > rows) {
+  for (auto* query : queries) {
+   if (known_groups) {
+    const auto source_queries = source_rows / source_groups;
+    if (config.group_detr > source_groups || config.num_queries > source_queries) throw std::invalid_argument("verified legacy asset cannot expand its published query layout");
+    const auto width = query->tensor.size(1);
+    query->tensor = query->tensor.view({source_groups, source_queries, width}).narrow(0, 0, config.group_detr).narrow(1, 0, config.num_queries).contiguous().view({rows, width});
+   } else {
+    // Preserve upstream's legacy fallback when the published inventory does
+    // not establish a complete group layout.
+    query->tensor = query->tensor.narrow(0, 0, rows).clone();
+   }
+  }
+ }
  state.replace_entries(std::move(entries));
 }
 void normalize_legacy_keypoint_projection(DecodedNativeModelState& state, const NativeRfDetrConfig& config) {

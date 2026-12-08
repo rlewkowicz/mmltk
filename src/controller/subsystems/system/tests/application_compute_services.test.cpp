@@ -1211,12 +1211,12 @@ TEST_CASE("Training process exit reconciles the selected attempt and independent
   manifest.attempt_id = document.at("record").at("attempt_id").get<std::string>();
   manifest.configuration = request;
   manifest.sources = training_source_catalog(request);
-  const auto json = mmltk::frameworks::serialization::reflected_json(manifest, scratch, {.max_bytes = scratch.size()});
+  const auto json = mmltk::frameworks::serialization::reflected_json(manifest, scratch, {.max_bytes = scratch.size(), .max_items = 65536, .max_depth = 32});
   mmltk::testsupport::write_text_file(fixture.output / "run.json", json.dump());
  }
  TrainingDeployment deployment{.precision = DeploymentPrecision::Float32, .onnx_path = "selected.onnx"};
  const auto publish = [&](const char* file) {
-  document["sources"]["deployment"] = mmltk::frameworks::serialization::reflected_json(deployment, scratch, {.max_bytes = scratch.size()});
+  document["sources"]["deployment"] = mmltk::frameworks::serialization::reflected_json(deployment, scratch, {.max_bytes = scratch.size(), .max_items = 65536, .max_depth = 32});
   mmltk::testsupport::write_text_file(fixture.output / file, document.dump());
  };
  const auto publish_selection = [&] { mmltk::testsupport::write_text_file(fixture.output / "selected.json", document.at("sources").at("selected").dump()); };

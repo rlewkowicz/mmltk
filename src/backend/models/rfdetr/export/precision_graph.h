@@ -30,6 +30,7 @@ void lift_qdq_opset(mmltk_onnx::ModelProto& model);
 std::string_view weight_module(const mmltk_onnx::NodeProto& node);
 void normalize_native_weights(mmltk_onnx::ModelProto& model);
 void convert_fp16(mmltk_onnx::ModelProto& model);
+void preserve_attention_accumulation(mmltk_onnx::ModelProto& model);
 void rewrite_patches(mmltk_onnx::ModelProto& model, int multiple);
 void prepare_calibration_graph(mmltk_onnx::ModelProto& model, const AdmittedDeploymentInput& admitted);
 void prepare_deployment_graph(mmltk_onnx::ModelProto& model, const AdmittedDeploymentInput& admitted, DeploymentPrecision precision);

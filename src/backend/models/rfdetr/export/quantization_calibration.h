@@ -30,6 +30,9 @@ struct MixedGraphPlan {
  Int8Plan plan;
 };
 MixedGraphPlan plan_mixed_graph(const AdmittedGraph&, std::stop_token = {});
+// Deterministic graph emission from a measured calibration, independent of
+// which numerical execution provider produced those floating statistics.
+mmltk_onnx::ModelProto apply_mixed_calibration(const AdmittedGraph&, const Int8Plan&, const CalibrationStatistics&, std::stop_token = {});
 // A worker borrows the selected device's stream through completion.
 MixedGraph prepare_mixed_graph(
  const AdmittedGraph& source, MixedGraphPlan working, CalibrationReader& reader, int device, cudaStream_t stream, std::stop_token stop = {}, const CalibrationProgress& progress = {});

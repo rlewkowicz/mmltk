@@ -871,6 +871,9 @@ impl renderer::Headless for Renderer {
                 compatible_surface: None,
             })
             .await
+            .inspect_err(|error| {
+                eprintln!("iced_wgpu: headless adapter creation failed: {error}");
+            })
             .ok()?;
 
         let (device, queue) = adapter
@@ -886,6 +889,9 @@ impl renderer::Headless for Renderer {
                 experimental_features: wgpu::ExperimentalFeatures::disabled(),
             })
             .await
+            .inspect_err(|error| {
+                eprintln!("iced_wgpu: headless device creation failed: {error}");
+            })
             .ok()?;
 
         let engine = Engine::new(

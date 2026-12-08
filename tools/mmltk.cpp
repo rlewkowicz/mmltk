@@ -2958,6 +2958,7 @@ cmake --build "${MMLTK_CONTAINER_CACHE_ROOT}/cmake/gui" --parallel "${MMLTK_JOBS
    {"rfdetr-profile",
     {
      "mmltk_rfdetr_train_profile_runner",
+     "mmltk_rfdetr_profile_runner",
     }},
    {"data-profile", {
                      "mmltk_backend_data_profile_runner",
@@ -3004,9 +3005,10 @@ cmake --build "${MMLTK_CONTAINER_CACHE_ROOT}/cmake/gui" --parallel "${MMLTK_JOBS
    begin_test(selected);
    return browser_tests(arguments);
   }
-  if (selected == "rfdetr-profile") {
+  if (selected == "rfdetr-profile" && test_executable != "mmltk_rfdetr_profile_runner") {
    require(!test_config_explicit || test_config == "dev", "rfdetr-profile requires the instrumented dev configuration");
    test_config = "dev";
+   if (test_executable.empty()) test_executable = "mmltk_rfdetr_train_profile_runner";
   }
   Args targets, executables;
   if (selected == "build" || selected == "all") {

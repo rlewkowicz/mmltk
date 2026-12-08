@@ -448,8 +448,8 @@ void exercise_live_selection(SelectionCase selection_case) {
  mmltk::testsupport::ScopedTempDir root{"live-admitted-settings"};
  const auto original = (root.path() / "independent-live.onnx").string();
  const auto replacement = (root.path() / "replacement.onnx").string();
- testsupport::write_text_file(original, "first selected model");
- testsupport::write_text_file(replacement, "second selected model");
+ backend::models::rfdetr::test_support::write_prediction_model(original, 2, false);
+ backend::models::rfdetr::test_support::write_prediction_model(replacement, 2, true);
  auto draft = contracts::default_gui_settings_state();
  draft.workflows.predict.model_source = contracts::ModelSelectionSource::Custom;
  draft.workflows.predict.model_input = contracts::ModelArtifactInputKind::Onnx;

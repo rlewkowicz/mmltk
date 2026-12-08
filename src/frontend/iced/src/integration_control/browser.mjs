@@ -2447,8 +2447,14 @@ export function mmltkIntegrationScreenPixels(receipt, key, stage, fields, facts,
           read(x + (mx - ox + .5) / w * iw, y + (my - oy + .5) / h * ih, 'marker');
         }
         if (preview) {
-          read(cx,cy,'handle');
-          read(cx+cw,cy+ch,'handle');
+          // A crop can touch the fractional image clip after a source resize.
+          // Sample the handle's fully covered interior, not an antialiased
+          // boundary pixel whose coverage also includes the workspace.
+          const handle = (px,py) => read(
+            Math.max(Math.ceil(x)+.5,Math.min(Math.floor(x+iw)-.5,px)),
+            Math.max(Math.ceil(y)+.5,Math.min(Math.floor(y+ih)-.5,py)), 'handle');
+          handle(cx,cy);
+          handle(cx+cw,cy+ch);
         } else {
           // Just inside former crop handles, where baked UI decorations would appear.
           read(x+1,y+1,'edge');

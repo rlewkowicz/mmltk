@@ -250,8 +250,77 @@ pub(in crate::integration_control) struct State {
     retry: Option<Stage>,
     zoom_receipt: Option<probe::ProbeReceipt>,
     zoom_capture: Option<LiveFrameGeometry>,
+    stale_picks: u8,
+    stale_notice: Option<crate::view_model::notices::NoticeId>,
 }
 impl State {
+    pub(in crate::integration_control) fn retry_stale_pick(
+        &mut self,
+        driver: &mut Driver,
+        model: &ApplicationModel,
+    ) -> Option<Task<RootMessage>> {
+        use crate::view::status::{Control, Message, Opening};
+        use crate::view_model::{
+            UiErrorKind,
+            notices::{Origin, Severity},
+        };
+        let notice = model.notices.latest()?;
+        if model.notices.len() != 1
+            || notice.origin != Origin::Admission(ApplicationIntentEndpoint::LiveAssistClick)
+            || notice.severity != Severity::Warning
+            || notice.kind != UiErrorKind::Busy
+            || !matches!(
+                notice.detail.as_str(),
+                "Live assist image or preview changed; click the current image"
+                    | "Live assist image has been replaced; click again or hold the image"
+            )
+        {
+            return None;
+        }
+        if self.stale_notice == Some(notice.id) {
+            return Some(Task::none());
+        }
+        let picking = driver.phase == phase(Stage::LivePicked)
+            || (matches!(
+                driver.phase,
+                Phase::Workflows(Step::Review(Stage::Input | Stage::Reveal))
+            ) && self.after == Some(Stage::LivePicked));
+        if !picking
+            || self.stale_picks == 3
+            || !model
+                .live_snapshot
+                .as_ref()
+                .is_some_and(|live| live.hold == LiveHoldPhase::Following)
+        {
+            return None;
+        }
+        // A real pointer event may arrive after its displayed source slot is
+        // reused. Exercise the public stale-image refusal, then click a fresh
+        // draw. Success still requires a completed pick while capture follows.
+        self.stale_picks += 1;
+        self.stale_notice = Some(notice.id);
+        super::reporting::emit(|sink| {
+            sink.record(
+                "integration.live.input_retry",
+                crate::view::workspace::STABLE_ID,
+                &notice.detail,
+                [
+                    u64::from(self.stale_picks),
+                    self.expected.as_ref().map_or(0, |frame| frame.revision),
+                    model.live_snapshot.as_ref().unwrap().frame.revision,
+                    0,
+                ],
+            )
+        });
+        self.after = None;
+        self.retry = None;
+        self.at = None;
+        driver.phase = phase(Stage::LivePickPoint);
+        Some(Task::done(RootMessage::Status(Message::Activate(
+            Control::Dismiss(notice.id),
+            Opening::Keyboard,
+        ))))
+    }
     fn field(&mut self, value: u32, old: u32) {
         self.field = Some((value.to_string(), old.to_string().len()));
     }

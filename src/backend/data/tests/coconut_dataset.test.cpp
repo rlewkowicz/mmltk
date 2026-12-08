@@ -5811,7 +5811,7 @@ TEST_CASE("required release checksum read failures remain fatal independently of
   config.trace = [&](std::string_view event, std::string_view) {
    if (event == "benchmark.download.invalidated") ++repaired;
   };
- CHECK_THROWS_WITH(compile_benchmark_recipe(config, &catalog), "cannot inspect digest input file");
+ CHECK_THROWS_WITH(compile_benchmark_recipe(config, &catalog), path.string() + ": cannot inspect digest input file");
  CHECK(reached);
  CHECK(repaired == 0);
  CHECK(server.requests() == 0);

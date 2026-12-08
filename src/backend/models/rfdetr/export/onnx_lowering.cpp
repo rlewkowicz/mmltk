@@ -379,7 +379,6 @@ void replace_with_constant_tensor(torch::jit::Node* node, const at::Tensor& valu
  replace_node_with(node, constant->output());
 }
 at::Tensor make_int64_tensor(const std::vector<int64_t>& values) { return at::tensor(values, at::TensorOptions().dtype(at::kLong)); }
-at::Tensor make_float_tensor(const std::vector<float>& values) { return at::tensor(values, at::TensorOptions().dtype(at::kFloat)); }
 torch::jit::Value* create_scalar_constant(torch::jit::Node* node, double value, at::ScalarType scalar_type);
 torch::jit::Value* create_constant_value(torch::jit::Node* insert_before, const at::Tensor& value);
 std::optional<double> constant_double_value(const torch::jit::Value* value);
@@ -1758,10 +1757,14 @@ void lower_resize_node(torch::jit::Node* node, std::string_view mode) {
  }
  const bool antialias = node->kind() == kAtenUpsampleBicubic2dAa;
  if (antialias && align_corners) { throw_lowering_error(node, "antialiased bicubic resize requires align_corners=false"); }
+ // With explicit sizes, Resize requires the optional scales input to be absent.
+ // A named zero-length tensor still counts as a supplied input during inference.
+ torch::jit::WithInsertPoint insertion(node);
+ auto* absent = node->owningGraph()->insertConstant(c10::IValue{});
  std::array<torch::jit::Value*, 4> resize_inputs{
   node->input(0),
-  create_constant_value(node, make_float_tensor({})),
-  create_constant_value(node, make_float_tensor({})),
+  absent,
+  absent,
   create_int64s_constant(node, *output_sizes),
  };
  auto* resize = node->owningGraph()->create(kOnnxResize, resize_inputs, 1);
