@@ -172,12 +172,8 @@ private:
    auto selected = analysis->prepare(stream, stop);
    return backend::models::rfdetr::MakeRfdetrAnalysisProvider(
     {.artifacts = selected.request,
-     .device = device,
-     .command_stream = stream,
-     .static_resolution = static_cast<std::uint32_t>(selected.request.resolution),
-     .admission = selected.installed.proof,
-     .stop = stop,
-     .verify_selection=[selected=std::move(selected)](std::stop_token token) { selected.RequireNamedSourcesUnchanged(token); }});
+     .selection = std::move(selected.installed),
+     .lane = {.device = device, .command_stream = stream, .static_resolution = static_cast<std::uint32_t>(selected.request.resolution), .stop = stop}});
   };
  }
  static bool IsCurrent(const void* context, std::uintptr_t) noexcept { return static_cast<const NativeLiveAlgorithm*>(context)->owner_thread_ == std::this_thread::get_id(); }

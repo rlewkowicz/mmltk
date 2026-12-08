@@ -35,21 +35,13 @@ namespace {
 void check_stop(std::stop_token stop) {
  if (stop.stop_requested()) throw ArtifactPublicationCancelled{};
 }
-std::shared_ptr<const ClassArtifactAdmission> admit(const fs::path& path, const fs::path& descriptor, std::shared_ptr<const ClassArtifactAdmission> proof, std::stop_token stop) {
- check_stop(stop);
- if (!proof) return std::make_shared<ClassArtifactAdmission>(path, descriptor, nullptr, stop);
- if (!proof->Matches(path, descriptor, stop)) throw std::invalid_argument("deployment input differs from admitted artifact");
- proof->RequireUnchanged(stop);
- return proof;
-}
-std::function<void(std::stop_token)> source_verifier(std::shared_ptr<const ClassArtifactAdmission> admission,precision::AdmittedGraph::SourceFiles files,
-                                                     std::function<void(std::stop_token)> calibration={},std::shared_ptr<const ClassArtifactAdmission> trace={}) {
- return [admission=std::move(admission),files=std::move(files),calibration=std::move(calibration),trace=std::move(trace)](std::stop_token stop) {
-  admission->RequireNamedSourcesUnchanged(stop);
-  if (trace) trace->RequireNamedSourcesUnchanged(stop);
-  for (const auto& [path,snapshot]:files) { check_stop(stop); snapshot.RequireUnchanged(path); }
-  try { if (calibration) calibration(stop); } catch (const precision::CalibrationCancelled&) { throw ArtifactPublicationCancelled{}; }
- };
+std::shared_ptr<const ClassArtifactAdmission> admit(const fs::path& path, const fs::path& descriptor, ArtifactEvidence& evidence, std::stop_token stop) {
+ if (!evidence.proof) evidence.proof = std::make_shared<const ClassArtifactAdmission>(path, descriptor, nullptr, stop);
+ else {
+  if (!evidence.BindSelection(path, descriptor, stop)) throw std::invalid_argument("deployment input differs from admitted artifact");
+  evidence.proof->RequireUnchanged(stop);
+ }
+ return evidence.proof;
 }
 void require_engine_bindings(const ModelInfo& info) {
  const ResolvedClassLayout layout(*info.class_layout);
@@ -71,17 +63,18 @@ struct DeploymentGraph::State {
  ModelInfo info;
  std::optional<DeploymentArtifactFact> fact;
  std::vector<fs::path> inputs;
- std::function<void(std::stop_token)> verify_sources;
+ ArtifactEvidence sources;
  std::optional<std::string> key;
  struct Prepared {
   common::io::FileHandle file;
   common::io::FileSnapshot snapshot;
   std::optional<int> calibration_device;
+  std::optional<common::io::Sha256Digest> digest{};
  };
  std::optional<Prepared> prepared;
 
- State(const fs::path& path, std::shared_ptr<const ClassArtifactAdmission> proof, std::optional<DeploymentBuild> build, std::stop_token stop, DeploymentGraphOptions selection)
-  : admission(admit(path,proof ? proof->descriptor_path() : fs::path{},proof,stop)), requested(build),
+ State(const fs::path& path, ArtifactEvidence evidence, std::optional<DeploymentBuild> build, std::stop_token stop, DeploymentGraphOptions selection)
+  : admission(admit(path,evidence.proof ? evidence.proof->descriptor_path() : fs::path{},evidence,stop)), requested(build),
     effective(build.value_or(DeploymentBuild{DeploymentPrecision::Float32,selection.optimum,{},selection.maximum})), options(std::move(selection)),
     graph(precision::open_graph(path,effective,admission->output_roles(),admission->output_contract(),options.selected_training_split,!build,admission->deployment())),
     info(graph->model_info()), fact(info.deployment) {
@@ -103,30 +96,36 @@ struct DeploymentGraph::State {
   for (const auto& [name,_] : graph->source_files()) inputs.push_back(name);
   inputs.append_range(class_artifact_paths(admission->artifact_path(),admission->descriptor_path()));
   if (options.trace_source) inputs.append_range(class_artifact_paths(options.trace_source->artifact_path(),options.trace_source->descriptor_path()));
-  verify_sources=source_verifier(admission,graph->source_files(),calibration ? calibration->source_verifier() : std::function<void(std::stop_token)>{},options.trace_source);
+  evidence.RetainOnnxFiles(graph->source_files(), info.deployment);
+  if (calibration) evidence.RetainSource({{}, [verify = calibration->source_verifier()](std::stop_token token) {
+   try { verify(token); } catch (const precision::CalibrationCancelled&) { throw ArtifactPublicationCancelled{}; }
+  }});
+  if (options.trace_source) {
+   sources.proof = options.trace_source;
+   sources.RetainSource(std::move(evidence));
+  } else sources = std::move(evidence);
  }
 };
-DeploymentGraph::DeploymentGraph(const fs::path& path,std::shared_ptr<const ClassArtifactAdmission> admission,std::optional<DeploymentBuild> build,std::stop_token stop,DeploymentGraphOptions options)
-try : state_(std::make_unique<State>(path,std::move(admission),std::move(build),stop,std::move(options))) {}
+DeploymentGraph::DeploymentGraph(const fs::path& path,ArtifactEvidence selection,std::optional<DeploymentBuild> build,std::stop_token stop,DeploymentGraphOptions options)
+try : state_(std::make_unique<State>(path,std::move(selection),std::move(build),stop,std::move(options))) {}
 catch (const precision::CalibrationCancelled&) { throw ArtifactPublicationCancelled{}; }
 std::unique_ptr<DeploymentGraph> DeploymentGraph::FromModel(const ExportOnnxRequest& request, ArtifactEvidence selected,
  runtime::BorrowedCommandStream stream, std::stop_token stop, const fs::path& training_split) {
  validate_export_onnx_source(request);
  check_stop(stop);
  const auto& path = request.weights_path.empty() ? request.onnx_path : request.weights_path;
- selected.proof = admit(path,request.class_layout_path,std::move(selected.proof),stop);
+ admit(path,request.class_layout_path,selected,stop);
  selected.RequireNamedSourcesUnchanged(stop);
  std::shared_ptr<common::io::StagingDirectory> trace;
  DeploymentGraphOptions options{.simplify=request.simplify, .selected_training_split=training_split};
  fs::path graph_path=path;
- auto proof=selected.proof;
  if (!request.weights_path.empty()) {
   trace=std::make_shared<common::io::StagingDirectory>(fs::temp_directory_path()/"model.onnx",".",".trace-XXXXXX","stage selected deployment weights");
   auto baseline=request;
   graph_path=baseline.output_path=trace->path()/"model.onnx";
   baseline.deployment={.precision=DeploymentPrecision::Float32,.batch_size=request.deployment.batch_size};
   ExportOnnxSession session;
-  try { session.Run(baseline,stream,stop,{},proof); }
+  try { session.Run(baseline,stream,stop,{},selected.proof); }
   catch (...) {
    retire_failed_artifact(std::current_exception(), [&] {
     if (const auto status = session.Close(); status != kModelExportSuccess) throw runtime::CudaOperationError(status,"retire failed deployment trace");
@@ -134,16 +133,14 @@ std::unique_ptr<DeploymentGraph> DeploymentGraph::FromModel(const ExportOnnxRequ
   }
   if (const auto status=session.Close();status!=kModelExportSuccess) throw runtime::CudaOperationError(status,"retire deployment trace");
   check_stop(stop);
-  options.trace_source=proof;
+  options.trace_source=std::move(selected.proof);
   options.simplify=false;
-  proof.reset();
+  // The verifier outlives this builder on installed and cloned inference lanes.
+  selected.verify_sources = [verify = std::move(selected.verify_sources), trace = std::move(trace)](std::stop_token token) {
+   if (verify) verify(token);
+  };
  }
- auto graph=std::make_unique<DeploymentGraph>(graph_path,std::move(proof),request.deployment,stop,std::move(options));
- auto& verify=graph->state_->verify_sources;
- verify=[prior=std::move(verify),selected=std::move(selected),trace=std::move(trace)](std::stop_token token) {
-  selected.RequireNamedSourcesUnchanged(token);
-  prior(token);
- };
+ auto graph=std::make_unique<DeploymentGraph>(graph_path,std::move(selected),request.deployment,stop,std::move(options));
  graph->RequireUnchanged(stop);
  return graph;
 }
@@ -166,17 +163,18 @@ InspectedOnnxArtifact inspect_onnx_artifact(std::shared_ptr<const ClassArtifactA
   parser_input=std::make_shared<std::string>();
   if (!graph.source().SerializeToString(parser_input.get())) throw std::runtime_error("serialize admitted ONNX runtime input");
  }
- auto verify=source_verifier(std::move(admission),graph.source_files());
- verify(stop);
- return {std::move(parser_input),std::move(info),std::move(verify)};
+ ArtifactEvidence inspected{std::move(admission)};
+ inspected.RetainOnnxFiles(graph.source_files(), info.deployment);
+ inspected.RequireNamedSourcesUnchanged(stop);
+ return {std::move(parser_input),std::move(info),std::move(inspected)};
 }
 void DeploymentGraph::RequireUnchanged(std::stop_token stop) const {
- state_->verify_sources(stop);
+ state_->sources.RequireNamedSourcesUnchanged(stop);
  if (const auto& payload=state_->prepared;payload && common::io::FileSnapshot::Read(payload->file.get())!=payload->snapshot)
   throw std::runtime_error("prepared ONNX payload changed since verification");
 }
-std::function<void(std::stop_token)> DeploymentGraph::SourceVerifier() const {
- return state_->verify_sources;
+const ArtifactEvidence& DeploymentGraph::SourceEvidence() const {
+ return state_->sources;
 }
 void DeploymentGraph::RequireDestinations(std::span<const fs::path> outputs,const runtime::TensorRtTimingCache& timing,std::span<const fs::path> extra) const {
  auto sources=state_->inputs;
@@ -261,36 +259,30 @@ void DeploymentGraph::Prepare(int device, runtime::BorrowedCommandStream stream,
  s.graph.reset();
  s.calibration.reset();
 }
-std::optional<DeploymentArtifactFact> DeploymentGraph::RequirePublished(const ClassArtifactAdmission& named, std::stop_token stop) const {
- const auto& s = *state_;
- if (!s.prepared) throw std::logic_error("deployment graph has not been prepared");
- const auto digest = common::io::try_sha256_file(precision::onnx_parser_path(s.prepared->file), [&]{ return stop.stop_requested(); });
- if (!digest) throw ArtifactPublicationCancelled{};
- if (named.file()->sha256 != *digest) throw std::runtime_error("published ONNX differs from the prepared graph");
- std::optional<ModelClassDescriptor> expected;
- if (s.admission->companion_digest() || s.admission->descriptor_digest()) {
-  const auto& info=s.info;
-  expected=ModelClassDescriptor{info.deployment ? 2U : 1U,common::io::sha256_hex(*digest),*info.class_layout,rfdetr_output_roles(info),info.output_contract,info.deployment};
- }
- const auto* descriptor=named.companion_descriptor();
- if (expected.has_value() != (descriptor != nullptr) || (expected && *expected != *descriptor))
-  throw std::runtime_error("published ONNX companion differs from the prepared graph");
- named.RequireNamedSourcesUnchanged(stop);
- return s.info.deployment;
+const ModelInfo& DeploymentGraph::prepared_model() const {
+ if (!state_->prepared) throw std::logic_error("deployment graph has not been prepared");
+ return state_->info;
 }
-void DeploymentGraph::Publish(const fs::path& destination,int device,runtime::BorrowedCommandStream stream,std::stop_token stop,const std::function<void()>& verify,std::optional<ArtifactDestination> observed) {
+void DeploymentGraph::Publish(const fs::path& destination,int device,runtime::BorrowedCommandStream stream,std::stop_token stop,const std::function<void()>& verify,std::optional<ArtifactDestination> observed, ClassArtifactPublication::InstalledBundle* installed) {
  auto& s=*state_;
  RequireUnchanged(stop);
  RequireDestinations(std::array{destination});
  ClassArtifactPublication output(destination,s.admission->descriptor_path(),std::move(observed),stop);
  Prepare(device,stream,stop);
  const auto& info=s.info;
- fs::copy_file(precision::onnx_parser_path(s.prepared->file),output.staged_artifact());
+ const auto payload = precision::onnx_parser_path(s.prepared->file);
+ // A receipt certifies the named copy. Authenticate it against the private
+ // generation once, before publication, including when there is no companion.
+ if (installed && !s.prepared->digest) {
+  s.prepared->digest = common::io::try_sha256_file(payload,[&]{return stop.stop_requested();});
+  if (!s.prepared->digest) throw ArtifactPublicationCancelled{};
+ }
+ fs::copy_file(payload,output.staged_artifact());
  std::optional<ModelClassDescriptor> descriptor;
  if (s.admission->companion_digest() || s.admission->descriptor_digest())
   descriptor=ModelClassDescriptor{info.deployment ? 2U : 1U,{},*info.class_layout,rfdetr_output_roles(info),info.output_contract,info.deployment};
  RequireUnchanged(stop);
- output.Publish(std::move(descriptor),[&]{return stop.stop_requested();},[&]{if (verify) verify(); RequireUnchanged(stop);});
+ output.Publish(std::move(descriptor),[&]{return stop.stop_requested();},[&]{if (verify) verify(); RequireUnchanged(stop);},installed, installed ? &*s.prepared->digest : nullptr);
 }
 std::shared_ptr<runtime::RuntimeBackend> DeploymentGraph::Compile(const fs::path& destination,int device,runtime::BorrowedCommandStream stream,
  int resolution,const runtime::TensorRtTimingCache& timing,std::stop_token stop,const std::function<void(const fs::path&)>& published,
@@ -329,9 +321,10 @@ std::shared_ptr<runtime::RuntimeBackend> DeploymentGraph::Compile(const fs::path
   minimum[0] = 1; optimum[0] = s.effective.batch_size; maximum[0] = s.effective.maximum_batch_size;
   options.optimization_profiles.push_back({info.input.name,minimum,optimum,maximum});
  }
- auto engine = std::make_shared<runtime::TensorRtEngine>(s.admission->artifact_path(),std::move(options));
+ const auto& selected_path = s.sources.proof->artifact_path();
+ auto engine = std::make_shared<runtime::TensorRtEngine>(selected_path,std::move(options));
  if (engine->cancelled()) throw ArtifactPublicationCancelled{};
- auto lane = runtime::make_runtime_backend({.kind=runtime::RuntimeBackendKind::TensorRt,.model_path=s.admission->artifact_path(),.device=device,.command_stream=stream,.prepared_engine=engine});
+ auto lane = runtime::make_runtime_backend({.kind=runtime::RuntimeBackendKind::TensorRt,.model_path=selected_path,.device=device,.command_stream=stream,.prepared_engine=engine});
  try {
   auto actual = project_runtime_model(lane->model_info(),"tensorrt");
   actual.class_layout = info.class_layout;
@@ -372,9 +365,10 @@ void build_tensorrt_engine(const BuildEngineRequest& request,runtime::BorrowedCo
  try {
   auto observed=ArtifactDestination::Observe(request.output_path, stop);
   const runtime::TensorRtTimingCache timing(request.timing_cache);
-  auto proof=admit(request.onnx_path,request.class_layout_path,std::move(admission),stop);
+  ArtifactEvidence selected{std::move(admission)};
+  admit(request.onnx_path,request.class_layout_path,selected,stop);
   const std::optional<DeploymentBuild> build = request.as_supplied ? std::nullopt : std::optional{request.deployment};
-  DeploymentGraph source(request.onnx_path,proof,build,stop,{.optimum=request.deployment.batch_size,.maximum=request.deployment.maximum_batch_size});
+  DeploymentGraph source(request.onnx_path,std::move(selected),build,stop,{.optimum=request.deployment.batch_size,.maximum=request.deployment.maximum_batch_size});
   auto lane = source.Compile(fs::absolute(request.output_path),request.device_id,stream,request.resolution,timing,stop,published,{},{},std::move(observed));
   const auto status = lane->Close();
   if (status != runtime::kRuntimeSuccess) throw runtime::CudaOperationError(status,"RF-DETR TensorRT engine close");

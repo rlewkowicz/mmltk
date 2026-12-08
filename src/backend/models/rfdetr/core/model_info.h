@@ -34,7 +34,6 @@ struct ModelInfo {
  std::optional<ModelClassLayout> class_layout;
  std::optional<RfdetrOutputContract> output_contract;
  std::optional<DeploymentArtifactFact> deployment{};
- std::optional<DeploymentPrecision> requested_deployment{};
 };
 [[nodiscard]] ModelInfo project_runtime_model(const ml::runtime::RuntimeModelInfo&, std::string_view);
 // Source output dimensions may specialize an unknown extent. Input geometry is exact.

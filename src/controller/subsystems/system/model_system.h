@@ -1,4 +1,5 @@
 #pragma once
+#include "src/backend/models/rfdetr/contract/deployment.h"
 #include "src/backend/models/rfdetr/core/class_artifact.h"
 #include <filesystem>
 #include <functional>

@@ -141,10 +141,7 @@ ComputeIntentMaterializer::ValidationMaterialization ComputeIntentMaterializer::
  request.save_engine_path.clear();
  request.source_dir.clear();
  request.recompile = false;
- request.eval_order = request.deployment ? (request.deployment_backend==backend::models::rfdetr::InferenceArtifactKind::Onnx ? "onnx" : "tensorrt")
-                      : model.key.input == mmltk::controller::contracts::ModelArtifactInputKind::Weights ? "weights"
-                      : model.key.input == mmltk::controller::contracts::ModelArtifactInputKind::Onnx  ? "onnx"
-                                                                                                       : "tensorrt";
+ request.eval_order = backend::models::rfdetr::inference_backend_spelling(request.deployment ? request.deployment_backend : request.single_input_kind());
  request.compile_cuda_device_id = request.device_id;
  return request;
 }

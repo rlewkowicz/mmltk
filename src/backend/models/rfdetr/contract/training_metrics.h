@@ -1,4 +1,5 @@
 #pragma once
+#include "src/backend/models/rfdetr/contract/deployment.h"
 #include "encoder_pretraining.h"
 #include "mmltk/frameworks/reflection/member_relation.h"
 #include "src/frameworks/reflection/reflected_declarations.h"

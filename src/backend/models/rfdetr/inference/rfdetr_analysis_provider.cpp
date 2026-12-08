@@ -59,28 +59,34 @@ namespace {
 }
 }  // namespace
 struct RfdetrAnalysisProvider::Impl final {
- explicit Impl(const RfdetrRuntimeBackendOptions& options, float threshold)
-     : verify_selection(options.verify_selection), confidence_threshold(threshold), device(options.device), stream(reinterpret_cast<cudaStream_t>(options.command_stream.native_handle)) {
+ explicit Impl(const RfdetrRuntimeLaneOptions& options, float threshold)
+     : confidence_threshold(threshold), device(options.device), stream(reinterpret_cast<cudaStream_t>(options.command_stream.native_handle)) {
   if (!(threshold >= 0.0F && threshold <= 1.0F) || !options.command_stream || device < 0) throw std::invalid_argument("RF-DETR analysis lane options are invalid");
  }
- void Initialize(const RfdetrRuntimeBackendOptions& options) {
-  const auto artifact = resolve_inference_artifact(options.artifacts, options.backend);
+ void Initialize(const RfdetrRuntimeBackendOptions& request) {
+  auto artifact = request.Resolve();
+  const auto& options = request.lane;
   if (artifact.kind == InferenceArtifactKind::Weights) {
-   native = std::make_unique<NativeInferenceLane>(device, options.command_stream, options.retirement, options.registered_host_operations, options.admission);
+   native_selection = std::move(artifact.selection);
+   if (native_selection.proof && !native_selection.BindSelection(artifact.path, request.artifacts.class_layout_path, options.stop))
+    throw std::runtime_error("checkpoint admission does not match selected artifact");
+   native_selection.RequireNamedSourcesUnchanged(options.stop);
+   native = std::make_unique<NativeInferenceLane>(device, options.command_stream, options.retirement, options.registered_host_operations, native_selection.proof);
    c10::cuda::CUDAGuard guard{static_cast<c10::DeviceIndex>(device)};
    c10::cuda::CUDAStreamGuard stream_guard{cuda_stream()};
-   native->Initialize(artifact.path, options.artifacts,
+   native->Initialize(artifact.path, request.artifacts,
     {.maximum_detections = options.maximum_detections,
      .batch_size = 1,
      .compilation_mode = CompilationMode::kSelective,
      .precision = options.native_precision},
     options.stop);
+   native_selection.proof = native->class_artifact();
    resolution = static_cast<std::uint32_t>(native->artifacts().config.resolution);
    half = native->input_type() == at::kHalf;
    limits = native->analysis_capacity();
    mmltk::frameworks::gpu::ensure_cuda_ok(cudaEventCreateWithFlags(&ready, cudaEventDisableTiming), "create native RF-DETR completion");
   } else {
-   backend = make_rfdetr_runtime_backend(options);
+   backend = install_rfdetr_runtime_backend(artifact, request.artifacts, options);
    resolution = backend->static_resolution();
    limits = backend->analysis_capacity();
    half = backend->input_element_type() == runtime::RuntimeElementType::Float16;
@@ -136,22 +142,21 @@ struct RfdetrAnalysisProvider::Impl final {
   }
   active_annotations = {};
  }
- std::function<void(std::stop_token)> verify_selection;
+ ArtifactEvidence native_selection;
  float confidence_threshold = 0.0F;
  std::uint32_t resolution = 0U;
  std::int32_t device = -1;
  cudaStream_t stream = nullptr;
 };
-RfdetrAnalysisProvider::RfdetrAnalysisProvider(const RfdetrRuntimeBackendOptions& options, float confidence_threshold) : impl_(std::make_shared<Impl>(options, confidence_threshold)) {}
+RfdetrAnalysisProvider::RfdetrAnalysisProvider(const RfdetrRuntimeBackendOptions& options, float confidence_threshold) : impl_(std::make_shared<Impl>(options.lane, confidence_threshold)) {}
 void RfdetrAnalysisProvider::VerifyAdmission(std::stop_token stop) const {
- if (impl_->verify_selection) impl_->verify_selection(stop);
  if (impl_->backend) impl_->backend->RequireSourcesUnchanged(stop);
- else if (impl_->native) impl_->native->class_artifact()->RequireUnchanged(stop);
+ else impl_->native_selection.RequireUnchanged(stop);
 }
 void RfdetrAnalysisProvider::Initialize(const RfdetrRuntimeBackendOptions& options) {
  try {
   impl_->Initialize(options);
-  VerifyAdmission(options.stop);
+  VerifyAdmission(options.lane.stop);
  } catch (...) {
   const auto failure = std::current_exception();
   if (const auto status = rfdetr_physical_failure(failure); status != runtime::kRuntimeSuccess) {

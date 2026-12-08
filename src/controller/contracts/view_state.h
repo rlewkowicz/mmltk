@@ -1,4 +1,5 @@
 #pragma once
+#include "src/backend/models/rfdetr/contract/deployment.h"
 #include "src/frameworks/reflection/reflected_declarations.h"
 #include "prediction_output.h"
 #include "src/backend/media/live/live_display_settings.h"

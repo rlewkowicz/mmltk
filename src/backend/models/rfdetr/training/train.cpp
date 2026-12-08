@@ -967,16 +967,17 @@ TrainRunResult run_training(const TrainRequest& options, std::function_ref<std::
   auto engine_destination=ArtifactDestination::Observe(names[1],stop);
   auto graph=DeploymentGraph::FromModel(request,std::move(selected),stream,stop,options.train_compiled_path);
   graph->RequireDestinations(names,{},std::array{manifest});
-  graph->Publish(names[0],options.device_id,stream,stop,{},std::move(graph_destination));
+  ClassArtifactPublication::InstalledBundle installed;
+  graph->Publish(names[0],options.device_id,stream,stop,{},std::move(graph_destination),&installed);
   outcome.onnx_path=names[0];
-  const ClassArtifactAdmission named(names[0],{},nullptr,stop);
-  outcome.artifact = graph->RequirePublished(named, stop);
+  const auto named = std::move(installed).Admit(names[0],stop);
+  outcome.artifact = graph->prepared_model().deployment;
   writer->PublishDeployment(outcome);
   auto engine=graph->Compile(names[1],options.device_id,stream,request.resolution,{},stop,[&](const auto& path){
     outcome.engine_path=path;
     writer->PublishDeployment(outcome);
    },{},
-    [&]{named.RequireNamedSourcesUnchanged(stop);},std::move(engine_destination));
+    [&]{named->RequireNamedSourcesUnchanged(stop);},std::move(engine_destination));
   if (const auto status=engine->Close();status!=ml::runtime::kRuntimeSuccess) throw ml::runtime::CudaOperationError(status,"retire selected deployment engine");
   if (outcome.engine_path.empty()) throw std::runtime_error("training deployment engine did not publish");
   outcome.status=TrainingDeploymentStatus::Deployed;

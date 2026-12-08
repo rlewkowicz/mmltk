@@ -19,6 +19,11 @@ void require_valid_fields(const auto& request, const char* message) {
  if (mmltk::frameworks::reflection::validate_reflected_fields(request)) throw std::runtime_error(message);
 }
 }  // namespace
+InferenceArtifactKind ModelArtifactRequest::single_input_kind() const {
+ if (selected_input_count() != 1U) throw std::invalid_argument("automatic RF-DETR inference requires exactly one model artifact");
+ if (!weights_path.empty()) return InferenceArtifactKind::Weights;
+ return onnx_path.empty() ? InferenceArtifactKind::TensorRt : InferenceArtifactKind::Onnx;
+}
 std::string_view inference_backend_spelling(std::optional<InferenceArtifactKind> backend) {
  if (!backend) return "auto";
  switch (*backend) {
@@ -38,6 +43,21 @@ std::optional<InferenceArtifactKind> parse_inference_backend(std::string_view sp
   if (name == inference_backend_spelling(entry.value)) return entry.value;
  }
  throw std::invalid_argument("unknown RF-DETR inference backend: " + name);
+}
+std::vector<InferenceArtifactKind> parse_evaluation_order(std::string_view order) {
+ if (order.empty()) throw std::invalid_argument("RF-DETR eval_order is empty");
+ std::vector<InferenceArtifactKind> targets;
+ while (!order.empty()) {
+  const auto comma = order.find(',');
+  const auto spelling = order.substr(0, comma);
+  const auto entries = frameworks::reflection::enum_entries<InferenceArtifactKind>();
+  const auto match = std::ranges::find_if(entries, [&](const auto& entry) { return spelling == inference_backend_spelling(entry.value); });
+  if (match == entries.end() || std::ranges::contains(targets, match->value)) throw std::invalid_argument("RF-DETR eval_order contains an invalid backend");
+  targets.push_back(match->value);
+  if (comma == std::string_view::npos) break;
+  order.remove_prefix(comma + 1);
+ }
+ return targets;
 }
 void validate_build_engine_request(const BuildEngineRequest& request) {
  request.deployment.validate();

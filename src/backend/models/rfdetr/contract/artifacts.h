@@ -3,6 +3,7 @@
 #include <string>
 #include <optional>
 #include "encoder_pretraining.h"
+#include "src/backend/models/rfdetr/contract/deployment.h"
 #include "src/backend/models/rfdetr/contract/model_config.h"
 #include "src/backend/models/rfdetr/contract/class_layout.h"
 namespace mmltk::backend::models::rfdetr {

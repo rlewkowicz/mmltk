@@ -85,17 +85,18 @@ std::shared_ptr<const ClassArtifactAdmission> ClassArtifactPublication::Installe
  return std::make_shared<const ClassArtifactAdmission>(std::move(file), path, companion, stop);
 }
 void ClassArtifactPublication::Publish(std::optional<ModelClassDescriptor> descriptor, std::function_ref<bool()> cancelled,
- std::function_ref<void()> verify_sources, InstalledBundle* installed) {
+ std::function_ref<void()> verify_sources, InstalledBundle* installed, const io::Sha256Digest* expected_sha256) {
  if (published_) throw std::logic_error("RF-DETR artifact already published");
  if (stop_.stop_requested() || cancelled()) throw ArtifactPublicationCancelled{};
  InstalledBundle bundle;
- if (descriptor || installed) {
+ if (descriptor || installed || expected_sha256) {
   auto digests = io::try_file_digests(staged_, false, [&]{ return stop_.stop_requested() || cancelled(); });
   if (!digests) throw ArtifactPublicationCancelled{};
+  if (expected_sha256 && digests->sha256 != *expected_sha256) throw std::runtime_error("staged artifact differs from its prepared payload");
   bundle.file = std::move(*digests);
   if (descriptor) descriptor->artifact_sha256 = io::sha256_hex(bundle.file.sha256);
  }
- Commit(descriptor ? &*descriptor : nullptr, cancelled, verify_sources, installed ? &bundle : nullptr);
+ Commit(descriptor ? &*descriptor : nullptr, cancelled, verify_sources, installed || expected_sha256 ? &bundle : nullptr);
  if (installed) *installed = std::move(bundle);
 }
 void ClassArtifactPublication::PublishCopy(const ClassArtifactAdmission& source, std::function_ref<void()> verify) {

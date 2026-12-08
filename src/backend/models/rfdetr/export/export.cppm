@@ -34,7 +34,7 @@ struct DeploymentGraphOptions {
 // Worker-owned immutable selection. Publication and compilation consume one verified payload.
 class DeploymentGraph final {
 public:
- DeploymentGraph(const std::filesystem::path& path, std::shared_ptr<const ClassArtifactAdmission> admission,
+ DeploymentGraph(const std::filesystem::path& path, ArtifactEvidence selection,
                  std::optional<DeploymentBuild> build, std::stop_token stop = {}, DeploymentGraphOptions options = {});
  // Freeze one explicit workflow build, tracing an admitted weights selection when needed.
  [[nodiscard]] static std::unique_ptr<DeploymentGraph> FromModel(const ExportOnnxRequest&, ArtifactEvidence,
@@ -45,12 +45,12 @@ public:
  [[nodiscard]] std::string identity(std::stop_token stop);
  void RequireEngineResolution(int resolution) const;
  void RequireUnchanged(std::stop_token stop) const;
- [[nodiscard]] std::function<void(std::stop_token)> SourceVerifier() const;
+ [[nodiscard]] const ArtifactEvidence& SourceEvidence() const;
  void RequireDestinations(std::span<const std::filesystem::path> outputs, const ml::runtime::TensorRtTimingCache& timing_cache = {},
                           std::span<const std::filesystem::path> extra_inputs = {}) const;
- std::optional<DeploymentArtifactFact> RequirePublished(const ClassArtifactAdmission&, std::stop_token) const;
+ [[nodiscard]] const ModelInfo& prepared_model() const;
  void Publish(const std::filesystem::path& destination, int device, ml::runtime::BorrowedCommandStream stream, std::stop_token stop, const std::function<void()>& verify = {},
-              std::optional<ArtifactDestination> observed = {});
+              std::optional<ArtifactDestination> observed = {}, ClassArtifactPublication::InstalledBundle* installed = nullptr);
  [[nodiscard]] std::shared_ptr<ml::runtime::RuntimeBackend> Compile(const std::filesystem::path& destination, int device, ml::runtime::BorrowedCommandStream stream,
                    int resolution, const ml::runtime::TensorRtTimingCache& timing_cache, std::stop_token stop,
                    const std::function<void(const std::filesystem::path&)>& published = {},
@@ -86,7 +86,7 @@ ModelInfo load_onnx_model_info(const std::filesystem::path& model_path, std::spa
 struct InspectedOnnxArtifact {
  std::shared_ptr<const std::string> parser_input;
  ModelInfo model;
- std::function<void(std::stop_token)> verify_sources;
+ ArtifactEvidence evidence;
 };
 [[nodiscard]] InspectedOnnxArtifact inspect_onnx_artifact(std::shared_ptr<const ClassArtifactAdmission>,std::stop_token = {},bool retain_parser_input = false);
 void simplify_onnx_model_file(const std::filesystem::path& model_path, std::stop_token stop = {});

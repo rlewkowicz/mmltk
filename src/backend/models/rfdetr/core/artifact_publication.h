@@ -52,8 +52,9 @@ public:
  // Stable prior source admission; release the lease before staged production.
  [[nodiscard]] mmltk::common::io::ScopedFd LockPreviousArtifact() const;
  [[nodiscard]] const std::filesystem::path& previous_artifact_path() const noexcept { return destination_; }
+ // A supplied digest authenticates staged bytes before replacing either destination.
  void Publish(std::optional<ModelClassDescriptor> companion = {}, std::function_ref<bool()> cancel_requested = [] { return false; },
-              std::function_ref<void()> verify_sources = [] {}, InstalledBundle* installed = nullptr);
+              std::function_ref<void()> verify_sources = [] {}, InstalledBundle* installed = nullptr, const common::io::Sha256Digest* expected_sha256 = nullptr);
  // Copy the admitted inode and publish its already bound automatic companion.
  void PublishCopy(const ClassArtifactAdmission&, std::function_ref<void()> verify = []{});
 

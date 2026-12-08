@@ -1,4 +1,5 @@
 #pragma once
+#include "src/backend/models/rfdetr/contract/deployment.h"
 #include "src/frameworks/reflection/reflected_declarations.h"
 #include <array>
 #include "src/controller/contracts/validation_display.h"

@@ -4,7 +4,6 @@
 #include <iostream>
 #include <stdexcept>
 #include <utility>
-import mmltk.backend.models.rfdetr.inference.runtime_backend;
 namespace mmltk::backend::models::rfdetr {
 EvaluateRequest finalize_evaluate_request(EvaluateRequest request) {
  if (request.compiled_path.empty() || request.selected_input_count() != 1U || request.batch_size == 0U) { throw std::invalid_argument("invalid RF-DETR evaluation request"); }
@@ -22,7 +21,7 @@ EvaluationRunResult run_evaluation(const EvaluateRequest& request) {
  validation.limit_images = options.limit_images;
  validation.candidate_count = options.candidate_count;
  validation.eval_max_dets = options.eval_max_dets;
- validation.eval_order = resolve_inference_artifact(options, options.backend).backend_name;
+ validation.eval_order = inference_backend_spelling(parse_inference_backend(options.backend).value_or(options.single_input_kind()));
  auto validation_result = run_validation(validation);
  if (validation_result.backends.size() != 1U) { throw std::runtime_error("RF-DETR evaluation expected one selected backend"); }
  auto& [backend_name, backend_result] = *validation_result.backends.begin();

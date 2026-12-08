@@ -1,5 +1,7 @@
 #pragma once
+#include "src/backend/models/rfdetr/contract/deployment.h"
 #include <cstdint>
+#include <optional>
 #include "src/backend/models/rfdetr/contract/model_topology.h"
 #include "src/backend/models/rfdetr/contract/workflow_requests.h"
 #include "src/controller/contracts/model_selection_types.h"

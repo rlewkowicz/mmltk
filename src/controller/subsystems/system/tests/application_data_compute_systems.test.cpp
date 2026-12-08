@@ -22,6 +22,7 @@
 #include "src/controller/services/file_dialog/file_dialog_system.h"
 #include "src/controller/services/file_dialog/file_dialog_client.h"
 #include "src/controller/services/settings/settings_system.h"
+#include "src/controller/services/artifact_store.h"
 #include "src/controller/subsystems/validate/validation_system.h"
 #include "src/controller/subsystems/validate/validation_runtime.h"
 #include "src/controller/subsystems/export/export_system.h"
@@ -704,9 +705,30 @@ TEST_CASE("Live and interactive Export share admitted weights, ONNX and TensorRT
  const auto engine = ExportSystem::Prepare(source, Kind::TensorRt, 0, command, {}, [&](const auto& progress) { stages.push_back(progress.status); });
  REQUIRE(stages == std::vector<std::string>{"Preparing ONNX", "Preparing TensorRT"});
  REQUIRE(engine.installed.proof->Matches(engine.request.tensorrt_path));
- CHECK(engine.original.proof == live_proof);
+ CHECK(engine.original == live_proof);
  const auto onnx = ExportSystem::Prepare(source, Kind::Onnx, 0, command, {});
  REQUIRE(onnx.installed.proof->Matches(onnx.request.onnx_path));
+ {
+  // Require a fresh weights trace, then stop after the staged digest reaches the cache commit lock.
+  const rf::DeploymentBuild float32{.precision = rf::DeploymentPrecision::Float32};
+  const auto traced = ExportSystem::Prepare(source, Kind::Onnx, 0, command, {}, {}, float32);
+  const auto directory = traced.request.onnx_path.parent_path();
+  const auto integrity = directory / "integrity";
+  const auto saved = root.path() / "saved-trace-integrity";
+  std::filesystem::rename(integrity, saved);
+  const mmltk::testsupport::ScopedTestCleanup restore([&] { std::filesystem::rename(saved, integrity); });
+  const auto lock_path = directory.string() + ".lock";
+  auto held = mmltk::testsupport::probe_file_lock(lock_path);
+  REQUIRE(held.available);
+  const mmltk::testsupport::FileOpenWatch commit(lock_path);
+  std::stop_source cancel;
+  auto pending = std::async(std::launch::async, [&] { return ExportSystem::Prepare(source, Kind::Onnx, 0, command, cancel.get_token(), {}, float32); });
+  const mmltk::testsupport::ScopedTestCleanup release([&] { cancel.request_stop(); held.descriptor = {}; });
+  commit.Await(120000);
+  cancel.request_stop();
+  CHECK_THROWS_AS(mmltk::testsupport::await_test_future(pending, "retire cancelled weights trace", std::chrono::seconds{15}), services::ArtifactPreparationCancelled);
+  traced.installed.proof->RequireUnchanged();
+ }
  auto wrong_resolution=onnx;
  ++wrong_resolution.request.resolution;
  CHECK_THROWS(ExportSystem::Prepare(wrong_resolution,Kind::TensorRt,0,command,{}));
@@ -764,11 +786,15 @@ TEST_CASE("Live and interactive Export share admitted weights, ONNX and TensorRT
   const auto path = root.path() / "both" / (engine_kind == Kind::Onnx ? "model.onnx" : "model.engine");
   auto acquired = model.Acquire(key, path, 0, {}, [](const auto&) {});
   const AdmittedModelArtifact custom{.request=Materializer::ModelArtifact(key,acquired.artifact),.installed=acquired.evidence};
-  CHECK(ExportSystem::Prepare(custom, engine_kind, 0, command, {}).installed.proof == custom.installed.proof);
+  const auto direct = ExportSystem::Prepare(custom, engine_kind, 0, command, {});
+  CHECK(direct.installed.proof == custom.installed.proof);
+  CHECK(direct.deployment == acquired.deployment);
   if (engine_kind == Kind::Onnx) {
+   REQUIRE(acquired.evidence.InspectedOnnxDeployment());
+   CHECK(acquired.evidence.onnx_file_count() == 1);
    const auto converted = ExportSystem::Prepare(custom, Kind::TensorRt, 0, command, {});
    CHECK(converted.installed.proof->file()->snapshot == engine.installed.proof->file()->snapshot);
-   CHECK(converted.original.proof == custom.installed.proof);
+   CHECK(converted.original == custom.installed.proof);
    const auto sidecar=root.path()/"acquired-logits.bin";
    auto external=rf::test_support::prediction_image_fixture(root.path(),1,sidecar);
    auto draft = settings;
@@ -795,7 +821,8 @@ TEST_CASE("Live and interactive Export share admitted weights, ONNX and TensorRT
     REQUIRE(result.terminal.outcome == contracts::ModelSelectionOutcome::Accepted);
     rf::ArtifactEvidence evidence;
     const auto selected = retained.selection(&evidence);
-    REQUIRE(evidence.verify_sources);
+    REQUIRE(evidence.InspectedOnnxDeployment());
+    REQUIRE(evidence.onnx_file_count() == 2);
     auto operation = Materializer::Export(draft, {}, selected);
     REQUIRE(operation);
     operation->evidence = std::move(evidence);
@@ -808,14 +835,26 @@ TEST_CASE("Live and interactive Export share admitted weights, ONNX and TensorRT
     std::filesystem::rename(stage, sidecar);
    };
    auto operation = select(0);
+   unsigned acquisition_checks = 0, independent_checks = 0;
+   operation.evidence.verify_sources = [&](std::stop_token) { ++acquisition_checks; };
+   operation.evidence.RetainSource({{}, [&](std::stop_token) { ++independent_checks; }});
    const AdmittedModelArtifact acquired_external{.request=operation.onnx, .installed=operation.evidence};
    auto same = ExportSystem::Prepare(acquired_external, Kind::Onnx, 0, command, {});
    same = ExportSystem::Prepare(same, Kind::Onnx, 0, command, {});
    REQUIRE(same.installed.proof == operation.evidence.proof);
+   CHECK(same.installed.onnx_file_count() == 2);
+   const auto prepared = ExportSystem::Prepare(same, Kind::Onnx, 0, command, {}, {}, operation.onnx.deployment);
+   REQUIRE(prepared.installed.InspectedOnnxDeployment());
+   CHECK(prepared.installed.onnx_file_count() == 3);
+   acquisition_checks = independent_checks = 0;
+   prepared.installed.RequireNamedSourcesUnchanged({});
+   CHECK(acquisition_checks == 1);
+   CHECK(independent_checks == 1);
    replace_tensor();
    CHECK_THROWS(ExportSystem::Prepare(same, Kind::Onnx, 0, command, {}));
    CHECK_THROWS(exporter.Run(operation, {}, {}));
    operation = select(1);
+   CHECK_THROWS(same.installed.RetainSource(operation.evidence));
    const AdmittedModelArtifact fresh{.request=operation.onnx, .installed=operation.evidence};
    const auto cached = ExportSystem::Prepare(fresh, Kind::Onnx, 0, command, {}, {}, operation.onnx.deployment);
    CHECK_THROWS(during_cache_hit(cached.request.onnx_path, [&]{ return exporter.Run(operation, {}, {}); }, [&](auto&){ replace_tensor(); }));

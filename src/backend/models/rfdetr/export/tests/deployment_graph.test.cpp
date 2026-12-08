@@ -1996,7 +1996,11 @@ TEST_CASE("Explicit ONNX publication binds the selected precision and refuses co
  const auto copy=temp.path()/"republished.onnx";
  {
   rf::DeploymentGraph source(input,{},rf::DeploymentBuild{});
-  source.Publish(output,0,{},{});
+  rf::ClassArtifactPublication::InstalledBundle installed;
+  source.Publish(output,0,{},{},{},{},&installed);
+  const auto named = std::move(installed).Admit(output,{});
+  CHECK_FALSE(named->companion_digest());
+  CHECK(source.prepared_model().deployment == rf::load_onnx_model_info(output).deployment);
   CHECK(fs::is_empty(scratch));
   if (replace) {
    fs::rename(scratch,retired);
@@ -2041,16 +2045,30 @@ TEST_CASE("ONNX publication resolves parent symlinks before dot components", "[r
  const auto meaning=rf::unresolved_class_layout(4);
  test::write_text_file(descriptor,rf::encode_class_descriptor({1,original,meaning}));
  const auto proof=std::make_shared<rf::ClassArtifactAdmission>(input,descriptor);
- rf::DeploymentGraph graph(input,proof,rf::DeploymentBuild{.precision=rf::DeploymentPrecision::Float32});
- graph.Publish(destination,0,{0,true},{});
+ rf::DeploymentGraph graph(input,{proof},rf::DeploymentBuild{.precision=rf::DeploymentPrecision::Float32});
+ rf::ClassArtifactPublication::InstalledBundle installed;
+ graph.Publish(destination,0,{0,true},{},{},{},&installed);
  CHECK(file_digest(input)==original);
  CHECK_FALSE(fs::exists(rf::class_companion_path(input)));
+ {
+  const auto refused = temp.path()/"refused.onnx";
+  rf::ClassArtifactPublication candidate(refused);
+  fs::copy_file(input,candidate.staged_artifact());
+  CHECK_THROWS_WITH(candidate.Publish({},[]{return false;},[]{},nullptr,&installed.file.sha256),Catch::Matchers::ContainsSubstring("differs from its prepared payload"));
+  CHECK_FALSE(fs::exists(refused));
+ }
  REQUIRE(fs::equivalent(destination,elsewhere/"source.onnx"));
  const rf::ClassArtifactAdmission result(destination);
  REQUIRE(result.companion_descriptor());
  CHECK(result.companion_descriptor()->layout==meaning);
  CHECK(result.deployment().has_value());
  proof->RequireUnchanged();
+ const auto replacement = GENERATE(false,true) ? destination : rf::class_companion_path(destination);
+ CAPTURE(replacement);
+ const auto staged = temp.path()/"replacement";
+ fs::copy_file(replacement,staged);
+ fs::rename(staged,replacement);
+ CHECK_THROWS(std::move(installed).Admit(destination,{}));
 }
 TEST_CASE("RF graph precision claims require reachable signed computation", "[rfdetr][deployment][onnx]") {
  const mmltk::testsupport::ScopedTempDir temp("rfdetr-claimed-precision");
@@ -2063,7 +2081,7 @@ TEST_CASE("RF graph precision claims require reachable signed computation", "[rf
   mmltk::testsupport::write_text_file(descriptor,rf::encode_class_descriptor({2,file_digest(input),layout,{}, {},mixed}));
   auto proof=std::make_shared<rf::ClassArtifactAdmission>(input,descriptor);
   CHECK_THROWS(rf::inspect_onnx_artifact(proof));
-  CHECK_THROWS(rf::DeploymentGraph(input,proof,std::nullopt));
+  CHECK_THROWS(rf::DeploymentGraph(input,{proof},std::nullopt));
  }
  SECTION("inferred intermediate precision of standard typed operations") {
   const bool inferred_half=GENERATE(false,true),embedded=GENERATE(false,true),random=GENERATE(false,true);

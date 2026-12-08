@@ -1,13 +1,16 @@
 #pragma once
+#include "src/backend/models/rfdetr/contract/deployment.h"
 #include <array>
 #include <compare>
 #include <cstddef>
 #include <filesystem>
 #include <functional>
 #include <memory>
+#include <map>
 #include <optional>
 #include <stop_token>
 #include <vector>
+#include <utility>
 #include "src/backend/models/rfdetr/core/class_layout.h"
 #include "src/common/io/file_digest.h"
 #include "src/common/io/file_memory.h"
@@ -17,7 +20,7 @@ namespace mmltk::backend::models::rfdetr {
 [[nodiscard]] std::array<std::filesystem::path, 4> class_artifact_paths(const std::filesystem::path& artifact, std::filesystem::path descriptor);
 // Named identities, including absent descriptors, captured under the bundle read lock.
 struct ClassArtifactSnapshot final {
- std::filesystem::path artifact_path, descriptor_path;
+ std::filesystem::path artifact_path, descriptor_path, descriptor_entry;
  mmltk::common::io::FileSnapshot artifact;
  std::optional<mmltk::common::io::FileSnapshot> companion{}, descriptor{};
  auto operator<=>(const ClassArtifactSnapshot&) const = default;
@@ -47,6 +50,8 @@ public:
  [[nodiscard]] bool Matches(const std::filesystem::path& artifact, const std::filesystem::path& descriptor = {}, std::stop_token stop = {}) const;
 
 private:
+ friend struct ArtifactEvidence;
+ [[nodiscard]] bool Matches(const ClassArtifactSnapshot&) const;
  void AdmitDescriptors(
   const std::filesystem::path& artifact, const std::filesystem::path& descriptor, const std::optional<mmltk::common::io::DigestedFileContents>* verified_companion, std::stop_token);
  std::optional<mmltk::common::io::FilePublicationLock> lock_;
@@ -59,9 +64,26 @@ private:
 struct ArtifactEvidence final {
  std::shared_ptr<const ClassArtifactAdmission> proof;
  std::function<void(std::stop_token)> verify_sources;
- void RequireNamedSourcesUnchanged(std::stop_token stop) const {
-  if (proof) proof->RequireNamedSourcesUnchanged(stop);
-  if (verify_sources) verify_sources(stop);
- }
+ ArtifactEvidence(std::shared_ptr<const ClassArtifactAdmission> primary = {}, std::function<void(std::stop_token)> verify = {})
+     : proof(std::move(primary)), verify_sources(std::move(verify)) {}
+ // Preserve both pathname selections when they refer to the same admitted generation.
+ [[nodiscard]] bool BindSelection(const std::filesystem::path& artifact, const std::filesystem::path& descriptor, std::stop_token);
+ void RetainSource(ArtifactEvidence source);
+ void RetainOnnxFiles(const std::map<std::filesystem::path, common::io::FileSnapshot>& files, const std::optional<DeploymentArtifactFact>& deployment);
+ // A parsed graph can legitimately have no embedded or selected deployment fact.
+ [[nodiscard]] const std::optional<DeploymentArtifactFact>* InspectedOnnxDeployment() const;
+ [[nodiscard]] std::size_t onnx_file_count() const noexcept { return onnx_ ? onnx_->size() : 0; }
+ void RequireNamedSourcesUnchanged(std::stop_token stop) const;
+ void RequireUnchanged(std::stop_token stop) const;
+private:
+ struct OnnxFile {
+  common::io::FileSnapshot snapshot;
+  std::shared_ptr<const std::optional<DeploymentArtifactFact>> inspected;
+ };
+ using OnnxFiles = std::map<std::filesystem::path, OnnxFile>;
+ std::shared_ptr<const OnnxFiles> onnx_;
+ std::vector<std::shared_ptr<const ClassArtifactAdmission>> upstream_;
+ void MergeOnnx(std::shared_ptr<const OnnxFiles>);
+ void RequireExpandedSources(std::stop_token stop) const;
 };
 }  // namespace mmltk::backend::models::rfdetr

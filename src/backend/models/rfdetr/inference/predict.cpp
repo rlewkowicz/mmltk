@@ -187,31 +187,26 @@ public:
   if (maximum_detections_ != 0) validate_prediction_candidates(maximum_detections_);
   switch (artifact_.kind) {
    case InferenceArtifactKind::Weights: {
-    native_ = std::make_unique<NativeInferenceLane>(device_, command_stream_, retirement_, operations_, artifact_.admission);
+    native_ = std::make_unique<NativeInferenceLane>(device_, command_stream_, retirement_, operations_, artifact_.selection.proof);
     native_->Initialize(artifact_.path, options, {maximum_detections_, requested_batch_, options.compilation_mode, options.precision}, stop);
-    artifact_.admission = native_->class_artifact();
+    artifact_.selection.proof = native_->class_artifact();
     return;
    }
    case InferenceArtifactKind::Onnx:
    case InferenceArtifactKind::TensorRt: break;
    default: throw std::invalid_argument("invalid RF-DETR inference artifact kind");
   }
-  if (!artifact_.admission)
-   artifact_.admission=std::make_shared<const ClassArtifactAdmission>(artifact_.path,options.class_layout_path,nullptr,stop);
+  if (!artifact_.selection.proof)
+   artifact_.selection.proof=std::make_shared<const ClassArtifactAdmission>(artifact_.path,options.class_layout_path,nullptr,stop);
   artifacts_ = describe_inference_artifact(options, artifact_, options.resolution, stop);
   if (maximum_detections_ == 0) maximum_detections_ = artifacts_.config.num_select;
-  runtime_ = make_rfdetr_runtime_backend({
-   .artifacts = options,
-   .backend = artifact_.backend_name,
+  runtime_ = install_rfdetr_runtime_backend(artifact_, options, {
    .device = options.device_id,
    .command_stream = command_stream_,
    .static_resolution = options.resolution > 0 ? static_cast<std::uint32_t>(options.resolution) : 0U,
    .maximum_detections = maximum_detections_,
    .save_compiled_model_path = {},
-   .deployment = options.deployment,
-   .admission = artifact_.admission,
    .stop = stop,
-   .verify_selection = artifact_.verify_selection,
    .retirement = retirement_,
    .registered_host_operations = operations_,
   });
@@ -242,7 +237,9 @@ public:
  void Clone(const PredictionBackend& source,std::stop_token stop) {
   if (source.native_) {
    native_ = std::make_unique<NativeInferenceLane>(device_, command_stream_, retirement_, operations_, source.native_->class_artifact());
+   source.RequireSourcesUnchanged(stop);
    native_->Clone(*source.native_);
+   RequireSourcesUnchanged(stop);
   } else
    runtime_ = source.runtime_->MakeLane(command_stream_, retirement_,stop);
  }
@@ -259,11 +256,19 @@ public:
  }
  void RequireSourcesUnchanged(std::stop_token stop) const {
   if (runtime_) runtime_->RequireSourcesUnchanged(stop);
-  else class_artifact()->RequireUnchanged(stop);
+  else artifact_.selection.RequireUnchanged(stop);
  }
- [[nodiscard]] bool sources_match(std::stop_token stop) const { return !runtime_ || runtime_->sources_match(stop); }
- [[nodiscard]] const std::shared_ptr<const ClassArtifactAdmission>& class_artifact() const noexcept { return artifact_.admission; }
- [[nodiscard]] const std::string& name() const noexcept { return artifact_.backend_name; }
+ [[nodiscard]] bool Matches(const ResolvedInferenceArtifact& selected, const std::filesystem::path& descriptor, std::stop_token stop) const {
+  if (artifact_.kind != selected.kind || artifact_.input_kind() != selected.input_kind() || artifact_.path != selected.path || artifact_.deployment != selected.deployment ||
+      class_artifact()->descriptor_path() != (descriptor.empty() ? std::filesystem::path{} : std::filesystem::absolute(descriptor))) return false;
+  if (runtime_) return runtime_->sources_match(stop);
+  try { artifact_.selection.RequireUnchanged(stop); }
+  catch (const ArtifactPublicationCancelled&) { throw; }
+  catch (const std::runtime_error&) { return false; }
+  return true;
+ }
+ [[nodiscard]] const std::shared_ptr<const ClassArtifactAdmission>& class_artifact() const noexcept { return artifact_.selection.proof; }
+ [[nodiscard]] std::string_view name() const { return artifact_.backend_name(); }
  [[nodiscard]] std::uint32_t resolution() const noexcept { return native_ ? static_cast<std::uint32_t>(native_->artifacts().config.resolution) : resolution_; }
  [[nodiscard]] at::ScalarType input_type() const noexcept {
   if (runtime_ && runtime_->model_info().input.element_type == runtime::RuntimeElementType::Float16) { return at::kHalf; }
@@ -734,8 +739,6 @@ struct PredictionSession::State final : std::enable_shared_from_this<PredictionS
  std::unique_ptr<InferenceLanes> pool;
  std::unique_ptr<mmltk::backend::ml::cuda::NumaHostTensor> delivery_indices;
  std::vector<std::shared_ptr<PredictionLane>> lanes;
- ResolvedInferenceArtifact artifact{};
- std::optional<DeploymentBuild> deployment;
  std::string preset_name;
  std::uint32_t resolution = 0U;
  std::size_t maximum_detections = 0U, requested_batch = 0U;
@@ -783,22 +786,16 @@ struct PredictionSession::State final : std::enable_shared_from_this<PredictionS
    return;
   throw runtime::CudaOperationError{status, "prediction exceptional retirement"};
  }
- void Bind(const PredictRequest& options, const ResolvedInferenceArtifact& selected, runtime::BorrowedCommandStream stream, std::stop_token stop, int node, std::size_t population) {
-  if (selected.verify_selection) selected.verify_selection(stop);
-  if (selected.admission) {
-   selected.admission->RequireUnchanged(stop);
-   if (!selected.admission->Matches(selected.path, options.class_layout_path, stop)) throw std::runtime_error("prediction admission does not match selected artifact");
-  }
+ void Bind(const PredictRequest& options, ResolvedInferenceArtifact selected, runtime::BorrowedCommandStream stream, std::stop_token stop, int node, std::size_t population) {
+  if (selected.selection.proof && !selected.selection.BindSelection(selected.path, options.class_layout_path, stop)) throw std::runtime_error("prediction admission does not match selected artifact");
+  selected.selection.RequireNamedSourcesUnchanged(stop);
   const auto requested_resolution = options.resolution > 0 ? static_cast<std::uint32_t>(options.resolution) : 0U;
-  const bool reuse = !lanes.empty() && lanes.front()->backend && lanes.front()->backend->class_artifact()->Matches(selected.path, options.class_layout_path, stop) && lanes.front()->backend->sources_match(stop) && artifact.kind == selected.kind && deployment == options.deployment &&
-                     artifact.backend_name == selected.backend_name && artifact.path == selected.path && preset_name == options.preset_name && resolution == requested_resolution &&
+  const bool reuse = !lanes.empty() && lanes.front()->backend && preset_name == options.preset_name && resolution == requested_resolution &&
                      maximum_detections == options.max_dets_per_image && device == options.device_id && command_stream == stream.native_handle && precision == options.precision &&
                      readback_node == node && compilation_mode == options.compilation_mode && requested_batch == options.batch_size &&
-                     lanes.size() == inference_source_capacity(static_cast<std::size_t>(options.lanes), population, lanes.front()->backend->batch_size());
-  if (reuse) {
-   lanes.front()->backend->RequireSourcesUnchanged(stop);
-   return;
-  }
+                     lanes.size() == inference_source_capacity(static_cast<std::size_t>(options.lanes), population, lanes.front()->backend->batch_size()) &&
+                     lanes.front()->backend->Matches(selected, options.class_layout_path, stop);
+  if (reuse) return;
   const auto status = Close();
   if (status != runtime::kRuntimeSuccess) throw runtime::CudaOperationError{status, "RF-DETR inference pool rebind"};
   device = options.device_id;
@@ -817,7 +814,7 @@ struct PredictionSession::State final : std::enable_shared_from_this<PredictionS
    else
     lane.backend->Clone(*lanes.front()->backend,stop);
    if (index == 0) {
-    lane.backend->class_artifact()->RequireUnchanged(stop);
+    if (selected.kind == InferenceArtifactKind::Weights) lane.backend->RequireSourcesUnchanged(stop);
     pool->RestrictCapacity(inference_source_capacity(static_cast<std::size_t>(options.lanes), population, lane.backend->batch_size()));
     // All lane weight reads follow the completed initial load/freeze.
     pool->ReleaseSource(0);
@@ -828,8 +825,6 @@ struct PredictionSession::State final : std::enable_shared_from_this<PredictionS
    lane.retained_pixels.resize(batch);
   }
   lanes.front()->backend->RequireSourcesUnchanged(stop);
-  artifact = selected;
-  deployment = options.deployment;
   preset_name = options.preset_name;
   resolution = requested_resolution;
   maximum_detections = options.max_dets_per_image;
@@ -946,10 +941,7 @@ PredictionRunResult run_resolved_prediction(const PredictRequest& request, const
 }
 PredictionRunResult PredictionSession::Run(const PredictRequest& request, const runtime::BorrowedCommandStream command_stream, const PredictionDelivery& delivery) {
  const auto options = finalize_predict_request(request);
- auto selected=resolve_inference_artifact(options, options.backend,options.deployment.has_value());
- if (options.deployment && selected.kind==InferenceArtifactKind::Weights) throw std::invalid_argument("explicit deployment requires an ONNX or TensorRT execution backend");
- selected.admission=delivery.selection.proof;
- selected.verify_selection=delivery.selection.verify_sources;
+ const auto selected = resolve_inference_artifact(options, options.backend, options.deployment, delivery.selection);
  return RunResolved(options, selected, command_stream, delivery);
 }
 PredictionRunResult PredictionSession::RunResolved(const PredictRequest& request, const ResolvedInferenceArtifact& artifact, const runtime::BorrowedCommandStream command_stream,

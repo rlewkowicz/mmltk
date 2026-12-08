@@ -272,7 +272,7 @@ void ExportOnnxSession::State::Run(const ExportOnnxRequest& request, const runti
  if (!request.onnx_path.empty()) {
   if (!selected) selected = std::make_shared<ClassArtifactAdmission>(request.onnx_path,request.class_layout_path,nullptr,stop);
   if (!selected->Matches(request.onnx_path, request.class_layout_path, stop)) throw std::invalid_argument("ONNX export input differs from admitted model");
-  DeploymentGraph source(request.onnx_path,std::move(selected),request.deployment,stop,{.simplify=request.simplify});
+  DeploymentGraph source(request.onnx_path,{std::move(selected)},request.deployment,stop,{.simplify=request.simplify});
   source.Publish(request.output_path,request.device_id,execution_stream,stop,{},std::move(observed));
   if (published) published(request.output_path);
   return;

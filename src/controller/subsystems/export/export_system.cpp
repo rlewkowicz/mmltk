@@ -32,10 +32,6 @@ void check_preparation(std::stop_token stop) {
  if (stop.stop_requested()) throw rf::ArtifactPublicationCancelled{};
 }
 using ArtifactProof = std::shared_ptr<const rf::ClassArtifactAdmission>;
-void require_artifact(const ArtifactProof& proof, const std::filesystem::path& input, const std::filesystem::path& descriptor, std::stop_token stop) {
- if (!proof || !proof->Matches(input, descriptor, stop)) throw std::runtime_error("Selected model artifact differs from its admission");
- proof->RequireNamedSourcesUnchanged(stop);
-}
 template<class Produce,class Verify>
 ArtifactProof cached_artifact(std::string key,rf::InferenceArtifactKind kind,std::stop_token stop,Produce produce,Verify verify) {
  verify();
@@ -50,11 +46,7 @@ void close_onnx_preparation(rf::ExportOnnxSession& session) {
 ArtifactProof baseline(const rf::ExportOnnxRequest& request,const rf::ArtifactEvidence& evidence,rf::ExportOnnxSession& session,BorrowedCommandStream stream,std::stop_token stop) {
  const auto& proof=evidence.proof;
  evidence.RequireNamedSourcesUnchanged(stop);
- if (request.weights_path.empty()) {
-  require_artifact(proof,request.onnx_path,request.class_layout_path,stop);
-  return proof;
- }
- require_artifact(proof,request.weights_path,request.class_layout_path,stop);
+ if (request.weights_path.empty()) return proof;
  rf::validate_export_onnx_source(request);
  const auto& build=request.deployment;
  std::string key="rfdetr-trace-v2/"+io::sha256_hex(proof->file()->sha256)+"/"+request.preset_name+"/"+std::to_string(request.resolution)+
@@ -68,13 +60,12 @@ ArtifactProof baseline(const rf::ExportOnnxRequest& request,const rf::ArtifactEv
   if (stop.stop_requested()) close_onnx_preparation(session);
  },[&]{evidence.RequireNamedSourcesUnchanged(stop);});
 }
-ArtifactProof prepare_graph(rf::DeploymentGraph& graph,const rf::ArtifactEvidence& original,int device,BorrowedCommandStream stream,std::stop_token stop,bool simplify=false) {
- const auto verify=[&]{original.RequireNamedSourcesUnchanged(stop);graph.RequireUnchanged(stop);};
- std::string key="rfdetr-graph-v2/"+graph.identity(stop)+"/"+io::sha256_hex(original.proof->file()->sha256)+"/"+backend::ml::runtime::tensorrt_engine_compatibility(device)+(simplify?"/simplified":"/original");
- for (const auto* descriptor:{&original.proof->companion_digest(),&original.proof->descriptor_digest()}) key+="/"+(*descriptor?io::sha256_hex(**descriptor):"");
+ArtifactProof prepare_graph(rf::DeploymentGraph& graph,const ArtifactProof& original,int device,BorrowedCommandStream stream,std::stop_token stop,bool simplify=false) {
+ std::string key="rfdetr-graph-v2/"+graph.identity(stop)+"/"+io::sha256_hex(original->file()->sha256)+"/"+backend::ml::runtime::tensorrt_engine_compatibility(device)+(simplify?"/simplified":"/original");
+ for (const auto* descriptor:{&original->companion_digest(),&original->descriptor_digest()}) key+="/"+(*descriptor?io::sha256_hex(**descriptor):"");
  return cached_artifact(std::move(key),rf::InferenceArtifactKind::Onnx,stop,[&](const auto& path) {
-  graph.Publish(path,device,stream,stop,verify);
- },verify);
+  graph.Publish(path,device,stream,stop);
+ },[&]{graph.RequireUnchanged(stop);});
 }
 ArtifactProof prepare_engine(rf::DeploymentGraph& graph,int device,BorrowedCommandStream stream,int resolution,const backend::ml::runtime::TensorRtTimingCache& timing,std::stop_token stop,const std::function<void()>& verify) {
  graph.RequireEngineResolution(resolution);
@@ -91,14 +82,16 @@ AdmittedModelArtifact ExportSystem::Prepare(
  AdmittedModelArtifact selected, rf::InferenceArtifactKind engine, int device, BorrowedCommandStream stream, std::stop_token stop, const ComputeProgressSink& progress, std::optional<rf::DeploymentBuild> deployment) {
  check_preparation(stop);
  auto& artifacts=selected.request;
- const auto input=rf::resolve_inference_artifact(artifacts,"auto");
- require_artifact(selected.installed.proof,input.path,artifacts.class_layout_path,stop);
- selected.RequireNamedSourcesUnchanged(stop);
+ const auto input=rf::resolve_inference_artifact(artifacts,{});
+ if (!selected.installed.BindSelection(input.path,artifacts.class_layout_path,stop)) throw std::runtime_error("Selected model artifact differs from its admission");
+ selected.installed.RequireNamedSourcesUnchanged(stop);
  if (input.kind==engine && !deployment) {
-  if (engine==rf::InferenceArtifactKind::Onnx && !selected.installed.verify_sources) {
-   auto inspected=rf::inspect_onnx_artifact(selected.installed.proof,stop);
-   selected.installed.verify_sources=std::move(inspected.verify_sources);
-   selected.deployment=std::move(inspected.model.deployment);
+  if (engine==rf::InferenceArtifactKind::Onnx) {
+   if (!selected.installed.InspectedOnnxDeployment()) {
+    auto inspected = rf::inspect_onnx_artifact(selected.installed.proof,stop);
+    selected.installed.RetainSource(std::move(inspected.evidence));
+   }
+   selected.deployment = *selected.installed.InspectedOnnxDeployment();
   } else selected.deployment=selected.installed.proof->deployment(selected.deployment);
   return selected;
  }
@@ -106,7 +99,8 @@ AdmittedModelArtifact ExportSystem::Prepare(
   throw std::invalid_argument("a serialized TensorRT engine cannot be reconverted");
  if (engine==rf::InferenceArtifactKind::Weights || input.kind==rf::InferenceArtifactKind::TensorRt)
   throw std::invalid_argument("The selected artifact cannot run on this engine");
- if (!selected.original.proof) selected.original=selected.installed;
+ rf::ArtifactEvidence graph_input = selected.installed;
+ if (!selected.original) selected.original = selected.installed.proof;
  auto build=deployment;
  if (input.kind==rf::InferenceArtifactKind::Weights) {
   if (progress) progress({.sequence=1,.status="Preparing ONNX"});
@@ -116,22 +110,28 @@ AdmittedModelArtifact ExportSystem::Prepare(
   request.deployment=build.value_or(rf::DeploymentBuild{});
   build=request.deployment.precision==rf::DeploymentPrecision::Float32 ? std::nullopt : std::optional{request.deployment};
   rf::ExportOnnxSession session;
-  try { selected.installed.proof=baseline(request,selected.installed,session,stream,stop); }
-  catch (...) { close_onnx_preparation(session);throw; }
+  ArtifactProof traced;
+  try { traced=baseline(request,selected.installed,session,stream,stop); }
+  catch (const services::ArtifactPreparationCancelled&) {
+   close_onnx_preparation(session);
+   throw;
+  }
+  catch (...) { rf::retire_failed_artifact(std::current_exception(),[&]{close_onnx_preparation(session);}); }
   close_onnx_preparation(session);
+  rf::ArtifactEvidence baseline_input{std::move(traced)};
+  baseline_input.RetainSource(std::move(graph_input));
+  graph_input=std::move(baseline_input);
  }
- std::optional<rf::DeploymentGraph> source(std::in_place,selected.installed.proof->artifact_path(),selected.installed.proof,build,stop);
- auto preceding = std::move(selected.installed.verify_sources);
- selected.installed.verify_sources=[preceding=std::move(preceding), current=source->SourceVerifier()](std::stop_token token) {
-  if (preceding) preceding(token);
-  current(token);
+ const auto graph_path=graph_input.proof->artifact_path();
+ std::optional<rf::DeploymentGraph> source(std::in_place,graph_path,std::move(graph_input),build,stop);
+ const auto install_cached = [&](ArtifactProof cached) {
+  auto upstream = source->SourceEvidence();
+  selected.installed = {std::move(cached)};
+  selected.installed.RetainSource(std::move(upstream));
  };
+ selected.installed = source->SourceEvidence();
  if (build) {
-  rf::ArtifactEvidence origin{selected.original.proof, [original=selected.original, installed=selected.installed](std::stop_token token) {
-    original.RequireNamedSourcesUnchanged(token);
-    installed.RequireNamedSourcesUnchanged(token);
-   }};
-  selected.installed.proof=prepare_graph(*source,origin,device,stream,stop);
+  install_cached(prepare_graph(*source,selected.original,device,stream,stop));
   source.reset();
  }
  artifacts.weights_path.clear();
@@ -139,11 +139,8 @@ AdmittedModelArtifact ExportSystem::Prepare(
  artifacts.onnx_path=selected.installed.proof->artifact_path();
  if (engine==rf::InferenceArtifactKind::TensorRt) {
   if (progress) progress({.sequence=2,.status="Preparing TensorRT"});
-  const auto verify=[&]{selected.RequireNamedSourcesUnchanged(stop);};
-  if (build) {
-   rf::DeploymentGraph prepared(artifacts.onnx_path,selected.installed.proof,std::nullopt,stop,{.optimum=build->batch_size,.maximum=build->maximum_batch_size});
-   selected.installed.proof=prepare_engine(prepared,device,stream,artifacts.resolution,{},stop,verify);
-  } else selected.installed.proof=prepare_engine(*source,device,stream,artifacts.resolution,{},stop,verify);
+  if (build) source.emplace(artifacts.onnx_path,selected.installed,std::nullopt,stop,rf::DeploymentGraphOptions{.optimum=build->batch_size,.maximum=build->maximum_batch_size});
+  install_cached(prepare_engine(*source,device,stream,artifacts.resolution,{},stop,[]{}));
   artifacts.tensorrt_path=selected.installed.proof->artifact_path();
   artifacts.onnx_path.clear();
  }
@@ -151,8 +148,9 @@ AdmittedModelArtifact ExportSystem::Prepare(
  else {
   auto inspected=rf::inspect_onnx_artifact(selected.installed.proof,stop);
   selected.deployment=std::move(inspected.model.deployment);
+  selected.installed.RetainSource(std::move(inspected.evidence));
  }
- selected.RequireNamedSourcesUnchanged(stop);
+ selected.installed.RequireNamedSourcesUnchanged(stop);
  return selected;
 }
 class CudaExportRuntime::Impl final : public detail::CudaSessionRuntimeState<mmltk::backend::models::rfdetr::ExportOnnxSession> {
@@ -183,11 +181,11 @@ contracts::ComputeTerminal CudaExportRuntime::Run(
    ArtifactProof onnx, baseline_graph;
    backend::ml::runtime::TensorRtTimingCache timing;
    std::optional<rf::ArtifactDestination> graph_output,engine_output;
-   std::function<void(std::stop_token)> verify_graph;
-   const auto verify=[&]{operation.evidence.RequireNamedSourcesUnchanged(stop); verify_graph(stop);};
+   rf::ArtifactEvidence graph_evidence;
+   const auto verify=[&]{graph_evidence.RequireNamedSourcesUnchanged(stop);};
    return execute_export_run(operation,stop,progress,published,[&](const auto& graph_request,const auto& committed) {
     auto cached=!request.weights_path.empty() && request.deployment.precision==rf::DeploymentPrecision::Float32
-       ? baseline_graph : prepare_graph(*source,operation.evidence,request.device_id,stream,stop,simplify_graph);
+       ? baseline_graph : prepare_graph(*source,operation.evidence.proof,request.device_id,stream,stop,simplify_graph);
     source.reset();
     rf::ClassArtifactPublication output(graph_request.output_path,request.class_layout_path,std::move(graph_output), stop);
     output.PublishCopy(*cached, verify);
@@ -198,7 +196,7 @@ contracts::ComputeTerminal CudaExportRuntime::Run(
     const rf::ClassArtifactAdmission named(engine.onnx_path,{},nullptr,stop);
     if (named.file()->sha256!=onnx->file()->sha256 || named.companion_digest()!=onnx->companion_digest())
      throw std::runtime_error("published ONNX graph differs from its verified cache generation");
-    rf::DeploymentGraph prepared(onnx->artifact_path(),onnx,std::nullopt,stop,{.optimum=request.deployment.batch_size,.maximum=request.deployment.maximum_batch_size});
+    rf::DeploymentGraph prepared(onnx->artifact_path(),{onnx},std::nullopt,stop,{.optimum=request.deployment.batch_size,.maximum=request.deployment.maximum_batch_size});
     const auto verify_named=[&]{verify();named.RequireNamedSourcesUnchanged(stop);};
     auto cached=prepare_engine(prepared,engine.device_id,stream,engine.resolution,timing,stop,verify_named);
     rf::ClassArtifactPublication output(engine.output_path,request.class_layout_path,std::move(engine_output), stop);
@@ -209,12 +207,15 @@ contracts::ComputeTerminal CudaExportRuntime::Run(
     if (operation.export_onnx) graph_output=rf::ArtifactDestination::Observe(outputs[0], stop);
     if (operation.build_tensorrt) engine_output=rf::ArtifactDestination::Observe(outputs[1], stop);
     if (!operation.evidence.proof) operation.evidence.proof=std::make_shared<const rf::ClassArtifactAdmission>(input,request.class_layout_path,nullptr,stop,true);
+    else if (!operation.evidence.BindSelection(input,request.class_layout_path,stop)) throw std::runtime_error("Selected model artifact differs from its admission");
     operation.evidence.RequireNamedSourcesUnchanged(stop);
     const auto paths=rf::class_artifact_paths(operation.evidence.proof->artifact_path(), operation.evidence.proof->descriptor_path());
     rf::require_distinct_artifact_paths(paths,outputs,timing.paths());
     baseline_graph=baseline(request,operation.evidence,impl_->session,stream,stop);
-    source.emplace(baseline_graph->artifact_path(),baseline_graph,request.deployment,stop,rf::DeploymentGraphOptions{.simplify=simplify_graph});
-    verify_graph=source->SourceVerifier();
+    rf::ArtifactEvidence baseline_input{baseline_graph};
+    baseline_input.RetainSource(operation.evidence);
+    source.emplace(baseline_graph->artifact_path(),std::move(baseline_input),request.deployment,stop,rf::DeploymentGraphOptions{.simplify=simplify_graph});
+    graph_evidence=source->SourceEvidence();
     source->RequireDestinations(outputs,timing,paths);
    });
   } catch (const services::ArtifactPreparationCancelled&) { if (!stop.stop_requested()) throw; }

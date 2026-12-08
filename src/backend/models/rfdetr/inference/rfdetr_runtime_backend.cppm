@@ -30,34 +30,37 @@ public:
  using std::runtime_error::runtime_error;
 };
 class RfdetrArtifactAdmissionCancelled final : public ArtifactPublicationCancelled {};
-struct RfdetrRuntimeBackendOptions final {
- ModelArtifactRequest artifacts;
- std::string backend = "auto";
+struct RfdetrRuntimeLaneOptions final {
  std::int32_t device = 0;
  mmltk::backend::ml::runtime::BorrowedCommandStream command_stream{};
  std::uint32_t static_resolution = 0U;
  std::size_t maximum_detections = 500U;
  std::filesystem::path save_compiled_model_path{};
  ComputePrecision native_precision = ComputePrecision::Float16;
- std::optional<DeploymentBuild> deployment{};
- std::shared_ptr<const ClassArtifactAdmission> admission{};
  std::stop_token stop{};
  std::function<void(const std::filesystem::path&)> artifact_published{};
- std::function<void(std::stop_token)> verify_selection{};
  std::shared_ptr<mmltk::frameworks::gpu::TerminalCudaRetirementOwner> retirement{};
  mmltk::frameworks::gpu::PinnedHostBuffer::Operations registered_host_operations{};
 };
 struct ResolvedInferenceArtifact final {
  InferenceArtifactKind kind = InferenceArtifactKind::Weights;
- std::string backend_name;
+ [[nodiscard]] std::string_view backend_name() const { return inference_backend_spelling(kind); }
  std::filesystem::path path;
  std::optional<InferenceArtifactKind> build_source{};
  [[nodiscard]] InferenceArtifactKind input_kind() const noexcept { return build_source.value_or(kind); }
- std::shared_ptr<const ClassArtifactAdmission> admission{};
- std::function<void(std::stop_token)> verify_selection{};
+ ArtifactEvidence selection;
+ std::optional<DeploymentBuild> deployment;
 };
-[[nodiscard]] ResolvedInferenceArtifact resolve_inference_artifact(const ModelArtifactRequest& artifacts, std::string_view backend, bool deployment = false);
-[[nodiscard]] ResolvedInferenceArtifact resolve_inference_artifact(const ModelArtifactRequest& artifacts, std::optional<InferenceArtifactKind> backend, bool deployment = false);
+[[nodiscard]] ResolvedInferenceArtifact resolve_inference_artifact(const ModelArtifactRequest& artifacts, std::optional<InferenceArtifactKind> backend,
+                                                                  std::optional<DeploymentBuild> deployment = {}, ArtifactEvidence selection = {});
+struct RfdetrRuntimeBackendOptions final {
+ ModelArtifactRequest artifacts;
+ std::optional<InferenceArtifactKind> backend;
+ std::optional<DeploymentBuild> deployment;
+ ArtifactEvidence selection;
+ RfdetrRuntimeLaneOptions lane;
+ [[nodiscard]] ResolvedInferenceArtifact Resolve() const;
+};
 [[nodiscard]] ModelArtifactRequest select_inference_artifact(const ModelArtifactRequest& artifacts, const ResolvedInferenceArtifact& resolved);
 [[nodiscard]] ResolvedModelArtifacts describe_inference_artifact(const ModelArtifactRequest& request, const ResolvedInferenceArtifact& artifact, std::uint32_t resolution, std::stop_token stop = {});
 // Selected queries retain deferred model-resolution masks and selected joint packets.
@@ -76,11 +79,11 @@ public:
  RfdetrRuntimeBackend& operator=(const RfdetrRuntimeBackend&) = delete;
  RfdetrRuntimeBackend(RfdetrRuntimeBackend&&) noexcept;
  RfdetrRuntimeBackend& operator=(RfdetrRuntimeBackend&&) noexcept;
- [[nodiscard]] const std::string& backend_name() const noexcept;
+ [[nodiscard]] std::string_view backend_name() const;
  void RequireSourcesUnchanged(std::stop_token) const;
  [[nodiscard]] bool sources_match(std::stop_token) const;
  [[nodiscard]] const std::optional<DeploymentArtifactFact>& deployment() const noexcept;
- [[nodiscard]] const std::string& artifact_sha256() const noexcept;
+ [[nodiscard]] std::string artifact_sha256() const;
  [[nodiscard]] const std::shared_ptr<const ClassArtifactAdmission>& class_artifact() const noexcept;
  [[nodiscard]] std::uint32_t static_resolution() const noexcept;
  [[nodiscard]] std::int32_t device() const noexcept;
@@ -102,19 +105,18 @@ public:
   mmltk::backend::ml::runtime::BorrowedCommandStream command_stream, std::shared_ptr<mmltk::frameworks::gpu::TerminalCudaRetirementOwner> retirement = {},std::stop_token stop = {}) const;
 
 private:
+ struct Installation;
  struct State;
- explicit RfdetrRuntimeBackend(std::shared_ptr<mmltk::backend::ml::runtime::RuntimeBackend> lane, std::string backend_name, std::uint32_t static_resolution, std::size_t maximum_detections,
-  std::shared_ptr<const ResolvedClassLayout> layout, RfdetrOutputContract output_contract, std::vector<RfdetrNamedOutputRole> output_roles, std::shared_ptr<const ClassArtifactAdmission> admission,
+ explicit RfdetrRuntimeBackend(std::shared_ptr<mmltk::backend::ml::runtime::RuntimeBackend> lane, std::shared_ptr<const Installation> installation, std::uint32_t static_resolution, std::size_t maximum_detections,
+  std::shared_ptr<const ResolvedClassLayout> layout, RfdetrOutputContract output_contract, std::vector<RfdetrNamedOutputRole> output_roles,
   std::shared_ptr<mmltk::frameworks::gpu::TerminalCudaRetirementOwner> retirement, mmltk::frameworks::gpu::PinnedHostBuffer::Operations operations);
  std::shared_ptr<mmltk::backend::ml::runtime::RuntimeBackend> lane_;
- std::string backend_name_;
- std::optional<DeploymentArtifactFact> deployment_;
- std::function<void(std::stop_token)> verify_sources_;
  std::uint32_t static_resolution_ = 0U;
  std::size_t maximum_detections_ = 0U;
  std::shared_ptr<State> state_;
- friend std::shared_ptr<RfdetrRuntimeBackend> make_rfdetr_runtime_backend(const RfdetrRuntimeBackendOptions& options);
+ friend std::shared_ptr<RfdetrRuntimeBackend> install_rfdetr_runtime_backend(const ResolvedInferenceArtifact&, const ModelArtifactRequest&, const RfdetrRuntimeLaneOptions&);
 };
+[[nodiscard]] std::shared_ptr<RfdetrRuntimeBackend> install_rfdetr_runtime_backend(const ResolvedInferenceArtifact&, const ModelArtifactRequest&, const RfdetrRuntimeLaneOptions&);
 [[nodiscard]] std::shared_ptr<RfdetrRuntimeBackend> make_rfdetr_runtime_backend(const RfdetrRuntimeBackendOptions& options);
 [[nodiscard]] std::vector<std::shared_ptr<RfdetrRuntimeBackend>> make_rfdetr_runtime_backend_lanes(
  const RfdetrRuntimeBackendOptions& options, std::span<const mmltk::backend::ml::runtime::BorrowedCommandStream> streams);

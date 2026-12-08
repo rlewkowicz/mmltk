@@ -32,6 +32,7 @@ enum class InferenceArtifactKind : std::uint8_t {
  TensorRt,
 };
 MMLTK_REFLECT_ENUM(InferenceArtifactKind)
+[[nodiscard]] std::vector<InferenceArtifactKind> parse_evaluation_order(std::string_view order);
 // An absent preference selects the backend from the admitted artifact and deployment request.
 [[nodiscard]] std::optional<InferenceArtifactKind> parse_inference_backend(std::string_view spelling);
 [[nodiscard]] std::string_view inference_backend_spelling(std::optional<InferenceArtifactKind> backend);
@@ -43,6 +44,7 @@ struct ModelArtifactRequest {
  MMLTK_MAX_PATH_BYTES std::filesystem::path tensorrt_path{};
  MMLTK_MAX_NAME_BYTES MMLTK_PRESENTATION(mmltk::frameworks::reflection::PresentationKind::Preset) MMLTK_CATALOG(RfdetrPresetCatalog) std::string preset_name{};
  MMLTK_MINIMUM(int, 0) int resolution = 0;
+ [[nodiscard]] InferenceArtifactKind single_input_kind() const;
  [[nodiscard]] std::size_t selected_input_count() const noexcept {
   return static_cast<std::size_t>(!weights_path.empty()) + static_cast<std::size_t>(!onnx_path.empty()) + static_cast<std::size_t>(!tensorrt_path.empty());
  }
