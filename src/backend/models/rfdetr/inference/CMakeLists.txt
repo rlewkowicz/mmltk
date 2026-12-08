@@ -108,6 +108,9 @@ function(mmltk_add_backend_models_rfdetr_inference_tests)
         "LINKER:--wrap=cudaEventCreateWithFlags" "LINKER:--wrap=cudaEventSynchronize"
         "LINKER:--wrap=cudaEventRecord" "LINKER:--wrap=OrtGetApiBase"
         "LINKER:--wrap=cudaStreamSynchronize" "LINKER:--wrap=cudaStreamWaitEvent"
+        # Scope a vendor report to the fresh lane's EngineErrors::clear() before its first real enqueue.
+        "LINKER:--wrap=_ZN5mmltk7backend2ml7runtime6detail12EngineErrors5clearEv"
+        "LINKER:--wrap=cudaPeekAtLastError"
         "LINKER:--wrap=cudaStreamBeginCapture" "LINKER:--wrap=cudaStreamEndCapture"
         "LINKER:--wrap=cudaGraphInstantiate" "LINKER:--wrap=cudaGraphLaunch" "LINKER:--wrap=cudaGraphExecDestroy"
         "LINKER:--wrap=cuCtxGetCurrent" "LINKER:--wrap=cuCtxSetCurrent")

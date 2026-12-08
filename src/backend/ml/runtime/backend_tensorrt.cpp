@@ -147,7 +147,7 @@ private:
   }
  }
  void Enqueue() {
-  if (!context_->enqueueV3(Stream())) errors_.Check(false, "TensorRT enqueueV3 failed");
+  errors_.Check(context_->enqueueV3(Stream()), "TensorRT enqueueV3 failed");
  }
  cudaError_t ReleaseGraph() noexcept {
   if (executable_) {

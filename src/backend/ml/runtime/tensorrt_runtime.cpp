@@ -49,98 +49,103 @@ std::string tensorrt_engine_compatibility(int device) {
 namespace detail {
  int32_t EngineErrors::getNbErrors() const noexcept {
   std::scoped_lock lock(mutex_);
-  return count_;
+  return std::min(reports_.count, kCapacity);
  }
  nvinfer1::ErrorCode EngineErrors::getErrorCode(int32_t index) const noexcept {
   std::scoped_lock lock(mutex_);
-  return index >= 0 && index < count_ ? errors_[index] : nvinfer1::ErrorCode::kUNSPECIFIED_ERROR;
+  return index >= 0 && index < std::min(reports_.count, kCapacity) ? reports_.codes[index] : nvinfer1::ErrorCode::kUNSPECIFIED_ERROR;
  }
  bool EngineErrors::hasOverflowed() const noexcept {
   std::scoped_lock lock(mutex_);
-  return overflow_;
+  return reports_.overflow;
  }
  void EngineErrors::clear() noexcept {
   std::scoped_lock lock(mutex_);
-  count_ = 0;
-  overflow_ = false;
+  reports_ = {};
   cancellation_only_ = true;
  }
  bool EngineErrors::reportError(nvinfer1::ErrorCode code, ErrorDesc description) noexcept {
+  using Code = nvinfer1::ErrorCode;
+  const bool physical = code == Code::kINTERNAL_ERROR;
+  const bool allocation = code == Code::kFAILED_ALLOCATION;
   {
    std::scoped_lock lock(mutex_);
    const std::string_view message = description ? description : "";
    const auto contains = [&](std::string_view word) {
     return std::ranges::search(message,word,[](unsigned char a,unsigned char b){return std::tolower(a)==b;}).begin()!=message.end();
    };
-   cancellation_only_ = cancellation_only_ && code==nvinfer1::ErrorCode::kFAILED_EXECUTION &&
+   cancellation_only_ = cancellation_only_ && code==Code::kFAILED_EXECUTION &&
       (contains("cancel") || contains("abort") || contains("interrupted"));
-   if (count_ < static_cast<int32_t>(errors_.size()))
-    errors_[count_++] = code;
-   else
-    overflow_ = true;
+   const bool full = reports_.count >= kCapacity;
+   if (!full || (physical && !reports_.physical) || (allocation && !reports_.allocation)) reports_.codes[reports_.count++] = code;
+   reports_.overflow |= full;
+   reports_.physical |= physical;
+   reports_.allocation |= allocation;
   }
   logger_.log(nvinfer1::ILogger::Severity::kERROR, description);
-  return code == nvinfer1::ErrorCode::kINTERNAL_ERROR;
+  return physical;
+ }
+ std::optional<EngineErrors::Reports> EngineErrors::Observe() const noexcept {
+  std::scoped_lock lock(mutex_);
+  if (!reports_.count) return {};
+  return reports_;
+ }
+ std::exception_ptr EngineErrors::Reports::Failure(cudaError_t cuda, std::string_view operation, bool cache) const {
+  using Code = nvinfer1::ErrorCode;
+  namespace gpu = frameworks::gpu;
+  bool integrity = cache && count != 0 && !overflow;
+  std::exception_ptr reported;
+  for (const auto code : recorded()) {
+   integrity = integrity && (code == Code::kINVALID_ARGUMENT || code == Code::kINVALID_CONFIG);
+   reported = gpu::combine_image_failures(reported, std::make_exception_ptr(TensorRtOperationError(static_cast<std::int32_t>(code), operation)));
+  }
+  if (cuda == cudaSuccess && allocation && !physical) cuda = cudaErrorMemoryAllocation;
+  if (cuda != cudaSuccess) {
+   const auto primary = std::make_exception_ptr(gpu::CudaError(cuda, std::string(operation).c_str()));
+   if (physical || gpu::cuda_shared_failure(cuda)) return std::make_exception_ptr(gpu::ImageStreamExecutionFailure(primary, reported));
+   return std::make_exception_ptr(gpu::ImageFailure(primary, reported));
+  }
+  if (physical) return std::make_exception_ptr(gpu::ImageStreamExecutionFailure(reported));
+  if (integrity) return std::make_exception_ptr(TensorRtCacheIntegrityError(std::string(operation)));
+  return reported ? reported : std::make_exception_ptr(std::runtime_error(std::string(operation)));
  }
  void EngineErrors::Check(bool succeeded, std::string_view operation, bool cache) const {
-  using Code = nvinfer1::ErrorCode;
-  std::scoped_lock lock(mutex_);
-  if (succeeded && count_ == 0 && !overflow_) return;
-  bool integrity = count_ != 0 && !overflow_;
-  bool allocation = false;
-  bool physical = false;
-  std::exception_ptr reported;
-  for (int32_t index = 0; index < count_; ++index) {
-   const auto code = errors_[index];
-   integrity = integrity && (code == Code::kINVALID_ARGUMENT || code == Code::kINVALID_CONFIG);
-   allocation = allocation || code == Code::kFAILED_ALLOCATION;
-   physical = physical || code == Code::kINTERNAL_ERROR;
-   reported = mmltk::frameworks::gpu::combine_image_failures(reported, std::make_exception_ptr(TensorRtOperationError(static_cast<std::int32_t>(code), operation)));
-  }
-  const auto cuda = cudaPeekAtLastError();
-  if (cuda != cudaSuccess) {
-   const mmltk::frameworks::gpu::CudaError failure(cuda, std::string(operation).c_str());
-   if (failure.shared_failure()) throw mmltk::frameworks::gpu::ImageStreamExecutionFailure(std::make_exception_ptr(failure), reported);
-   throw mmltk::frameworks::gpu::ImageFailure(std::make_exception_ptr(failure), reported);
-  }
-  if (physical) throw mmltk::frameworks::gpu::ImageStreamExecutionFailure(reported);
-  if (allocation) throw mmltk::frameworks::gpu::ImageFailure(std::make_exception_ptr(mmltk::frameworks::gpu::CudaError(cudaErrorMemoryAllocation, std::string(operation).c_str())), reported);
-  if (cache && integrity) throw TensorRtCacheIntegrityError(std::string(operation));
-  if (reported) std::rethrow_exception(reported);
-  throw std::runtime_error(std::string(operation));
+  const auto reports = Observe();
+  if (!succeeded || reports) std::rethrow_exception(reports.value_or(Reports{}).Failure(cudaPeekAtLastError(), operation, cache));
  }
  bool EngineErrors::cancellation_failure_only() const noexcept {
   std::scoped_lock lock(mutex_);
-  return !overflow_ && cancellation_only_;
- }
- bool EngineErrors::permits_capture_fallback() const noexcept {
-  std::scoped_lock lock(mutex_);
-  return !overflow_ && std::all_of(errors_.begin(), errors_.begin() + count_, [](auto code) { return code == nvinfer1::ErrorCode::kUNSUPPORTED_STATE; });
+  return !reports_.overflow && cancellation_only_;
  }
  bool EngineErrors::CheckCapture(bool issued, cudaError_t submitted, cudaError_t ended, cudaError_t pending) const {
   const std::array<std::pair<cudaError_t, const char*>, 3> statuses{{
    {submitted, "enqueue TensorRT inference capture"}, {ended, "end TensorRT inference capture"}, {pending, "finish TensorRT inference capture"}
   }};
+  const auto reports = Observe();
   std::exception_ptr failure;
-  std::exception_ptr refusal;
+  const auto append_cuda = [&](cudaError_t status, const char* operation) {
+   failure = frameworks::gpu::combine_image_failures(failure, std::make_exception_ptr(CudaOperationError(status, operation)));
+  };
+  bool refused = false;
   bool unsupported = false;
   for (const auto& [status, operation] : statuses) {
-   if (status == cudaSuccess) continue;
-   auto& cause = capture_refusal(status) ? refusal : failure;
-   cause = frameworks::gpu::combine_image_failures(cause, std::make_exception_ptr(CudaOperationError(status, operation)));
-   unsupported = unsupported || status == cudaErrorStreamCaptureUnsupported;
+   if (capture_refusal(status)) {
+    refused = true;
+    unsupported |= status == cudaErrorStreamCaptureUnsupported;
+   } else if (status != cudaSuccess) append_cuda(status, operation);
   }
-  const bool recorded = getNbErrors() != 0 || hasOverflowed();
-  if (refusal && !failure && permits_capture_fallback() && (issued || unsupported || recorded)) return false;
-  if (recorded) {
-   try { Check(false, "TensorRT captured enqueueV3 failed"); }
-   catch (...) { failure = frameworks::gpu::combine_image_failures(failure, std::current_exception()); }
+  if (refused && !failure && (issued || unsupported || reports)) {
+   if (!reports || (!reports->overflow && std::ranges::all_of(reports->recorded(), [](auto code) { return code == nvinfer1::ErrorCode::kUNSUPPORTED_STATE; }))) return false;
   }
+  constexpr auto enqueue_operation = "TensorRT captured enqueueV3 failed";
+  if (reports) failure = frameworks::gpu::combine_image_failures(failure, reports->Failure(cudaSuccess, enqueue_operation, false));
   // An invalidated capture is expected after an independent failure and does
   // not turn a recoverable allocation refusal into a lost CUDA lane.
+  if (refused && !failure) {
+   for (const auto& [status, operation] : statuses) if (capture_refusal(status)) append_cuda(status, operation);
+  }
   if (failure) std::rethrow_exception(failure);
-  if (refusal) std::rethrow_exception(refusal);
-  if (!issued) Check(false, "TensorRT captured enqueueV3 failed");
+  if (!issued) throw std::runtime_error(enqueue_operation);
   return true;
  }
 }  // namespace detail

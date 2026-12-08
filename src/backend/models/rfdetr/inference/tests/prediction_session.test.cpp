@@ -129,6 +129,8 @@ struct TensorRtGraphObservation {
  cudaStream_t stream{};
  cudaStreamCaptureMode mode{};
  bool invalidate{};
+ cudaError_t next_peek{};
+ bool report_after_clear{};
  cudaError_t invalidation{}, end_status{}, begin_failure{}, end_failure{}, instantiate_failure{}, launch_failure{}, destroy_failure{};
 };
 thread_local TensorRtGraphObservation* TensorRtGraphObservation::active{};
@@ -235,6 +237,21 @@ extern "C" const OrtApiBase* __wrap_OrtGetApiBase() noexcept {
   return value;
  }();
  return &base;
+}
+extern "C" cudaError_t __real_cudaPeekAtLastError();
+extern "C" cudaError_t __wrap_cudaPeekAtLastError() {
+ auto* watch = TensorRtGraphObservation::active;
+ if (watch && watch->next_peek != cudaSuccess) return std::exchange(watch->next_peek, cudaSuccess);
+ return __real_cudaPeekAtLastError();
+}
+using mmltk::backend::ml::runtime::detail::EngineErrors;
+extern "C" void real_recorder_clear(EngineErrors*) noexcept asm("__real__ZN5mmltk7backend2ml7runtime6detail12EngineErrors5clearEv");
+extern "C" void wrap_recorder_clear(EngineErrors*) noexcept asm("__wrap__ZN5mmltk7backend2ml7runtime6detail12EngineErrors5clearEv");
+extern "C" void wrap_recorder_clear(EngineErrors* recorder) noexcept {
+ real_recorder_clear(recorder);
+ auto* watch = TensorRtGraphObservation::active;
+ if (watch && std::exchange(watch->report_after_clear, false))
+  static_cast<void>(recorder->reportError(nvinfer1::ErrorCode::kFAILED_ALLOCATION, "test ordinary enqueue allocation refusal"));
 }
 extern "C" cudaError_t __real_cudaEventRecord(cudaEvent_t, cudaStream_t);
 extern "C" cudaError_t __wrap_cudaEventRecord(cudaEvent_t event, cudaStream_t stream) {
@@ -1874,6 +1891,20 @@ TEST_CASE("Runtime lanes bind the requested device tensors across changed addres
    mmltk::frameworks::gpu::ensure_cuda_ok(cudaMemcpyAsync(output, input, bytes, cudaMemcpyDeviceToDevice, stream), "gated runtime device read");
   }
  };
+ using Code = nvinfer1::ErrorCode;
+ namespace gpu = mmltk::frameworks::gpu;
+ const auto vendor_codes = [](const std::exception_ptr& failure) {
+  std::vector<Code> codes;
+  const auto visit = [&](this const auto& self, const std::exception_ptr& cause) -> void {
+   if (!cause) return;
+   try { std::rethrow_exception(cause); }
+   catch (const runtime::TensorRtOperationError& reported) { codes.push_back(static_cast<Code>(reported.code())); }
+   catch (const gpu::ImageFailure& group) { self(group.primary()); self(group.secondary()); }
+   catch (...) {}
+  };
+  visit(failure);
+  return codes;
+ };
  std::string previous_compatibility;
  for (int device = 0; device < devices; ++device) {
   CAPTURE(device);
@@ -1901,8 +1932,6 @@ TEST_CASE("Runtime lanes bind the requested device tensors across changed addres
    REQUIRE(engine.device() == device);
    if (!device) {
     using Access = runtime::detail::TensorRtEngineAccess;
-    using Code = nvinfer1::ErrorCode;
-    namespace gpu = mmltk::frameworks::gpu;
     auto live_errors = Access::ContextErrors(engine);
     auto live = Access(engine, &live_errors).CreateContext();
     auto trial_errors = Access::ContextErrors(engine);
@@ -1926,10 +1955,67 @@ TEST_CASE("Runtime lanes bind the requested device tensors across changed addres
      CHECK(live->getErrorRecorder() == &live_errors);
      CHECK(live_errors.getNbErrors() == 0);
      CHECK(runtime::runtime_physical_failure(failure) == (code == Code::kINTERNAL_ERROR ? cudaErrorUnknown : cudaSuccess));
-     const auto vendor = gpu::find_image_failure<runtime::TensorRtOperationError>(failure);
-     REQUIRE(vendor);
-     try { std::rethrow_exception(vendor); }
-     catch (const runtime::TensorRtOperationError& reported) { CHECK(reported.code() == static_cast<std::int32_t>(code)); }
+     CHECK(vendor_codes(failure) == std::vector{code});
+    }
+    auto trial = Access(engine, &trial_errors).CreateContext();
+    auto* recorder = trial->getErrorRecorder();
+    REQUIRE(recorder == &trial_errors);
+    const auto capacity = EngineErrors::kCapacity;
+    std::vector<Code> expected(capacity, Code::kUNSUPPORTED_STATE);
+    for (const auto code : expected) REQUIRE_FALSE(recorder->reportError(code, "test unsupported state"));
+    REQUIRE(recorder->getNbErrors() == capacity);
+    CHECK_FALSE(recorder->hasOverflowed());
+    CHECK_FALSE(trial_errors.CheckCapture(false, cudaErrorStreamCaptureUnsupported, cudaErrorStreamCaptureInvalidated, cudaSuccess));
+    for (const auto code : {Code::kINTERNAL_ERROR, Code::kFAILED_ALLOCATION}) {
+     CHECK(recorder->reportError(code, "test omitted vendor error") == (code == Code::kINTERNAL_ERROR));
+     expected.push_back(code);
+    }
+    REQUIRE(recorder->getNbErrors() == capacity);
+    CHECK(recorder->hasOverflowed());
+    CHECK(recorder->getErrorCode(capacity - 1) == Code::kUNSUPPORTED_STATE);
+    CHECK(recorder->getErrorCode(capacity) == Code::kUNSPECIFIED_ERROR);
+    for (const bool capture : {false, true}) {
+     try {
+      if (capture) static_cast<void>(trial_errors.CheckCapture(true, cudaErrorStreamCaptureUnsupported, cudaErrorStreamCaptureInvalidated, cudaSuccess));
+      else trial_errors.Check(true, "test ordinary vendor return", true);
+      FAIL("overflow concealed a physical vendor failure");
+     } catch (const gpu::ImageStreamExecutionFailure&) {
+      const auto failure = std::current_exception();
+      CHECK(runtime::runtime_physical_failure(failure) == cudaErrorUnknown);
+      CHECK(vendor_codes(failure) == expected);
+     }
+    }
+    recorder->clear();
+    CHECK(recorder->getNbErrors() == 0);
+    CHECK_FALSE(recorder->hasOverflowed());
+    CHECK(trial_errors.cancellation_failure_only());
+    CHECK_NOTHROW(trial_errors.Check(true, "test cleared recorder"));
+    CHECK(trial_errors.CheckCapture(true, cudaSuccess, cudaSuccess, cudaSuccess));
+    for (const bool internal : {false, true}) {
+     if (internal) REQUIRE(recorder->reportError(Code::kINTERNAL_ERROR, "test internal error alongside CUDA allocation"));
+     TensorRtGraphObservation watch;
+     watch.next_peek = cudaErrorMemoryAllocation;
+     try {
+      trial_errors.Check(false, "test ordinary enqueue");
+      FAIL("ordinary CUDA allocation refusal returned successfully");
+     } catch (const gpu::ImageFailure& evidence) {
+      const auto failure = std::current_exception();
+      CHECK(runtime::runtime_physical_failure(failure) == (internal ? cudaErrorUnknown : cudaSuccess));
+      CHECK(gpu::is_image_execution_failure(failure) == internal);
+      REQUIRE(evidence.primary());
+      try { std::rethrow_exception(evidence.primary()); }
+      catch (const gpu::CudaError& cuda) { CHECK(cuda.status() == cudaErrorMemoryAllocation); }
+      CHECK(vendor_codes(evidence.secondary()) == (internal ? std::vector{Code::kINTERNAL_ERROR} : std::vector<Code>{}));
+     }
+     CHECK(watch.next_peek == cudaSuccess);
+    }
+    try {
+     static_cast<void>(trial_errors.CheckCapture(false, cudaErrorMemoryAllocation, cudaErrorLaunchFailure, cudaErrorIllegalAddress));
+     FAIL("capture discarded independent CUDA and TensorRT failures");
+    } catch (const gpu::ImageStreamExecutionFailure&) {
+     const auto failure = std::current_exception();
+     CHECK(runtime::runtime_physical_failure(failure) == cudaErrorLaunchFailure);
+     CHECK(vendor_codes(failure) == std::vector{Code::kINTERNAL_ERROR});
     }
     trial_errors.clear();
     check_cuda_operation([&] { static_cast<void>(trial_errors.CheckCapture(false, cudaSuccess, cudaErrorInvalidValue, cudaSuccess)); },
@@ -1944,6 +2030,9 @@ TEST_CASE("Runtime lanes bind the requested device tensors across changed addres
      CHECK(gpu::find_image_failure<runtime::TensorRtOperationError>(evidence.secondary()));
      CHECK(runtime::runtime_physical_failure(failure) == cudaErrorIllegalAddress);
     }
+    CHECK(live->getErrorRecorder() == &live_errors);
+    CHECK(live_errors.getNbErrors() == 0);
+    CHECK(Access(engine).inspect().getErrorRecorder() == original_recorder);
    }
    engine.Save(engine_path);
    int selected = -1;
@@ -2012,6 +2101,26 @@ TEST_CASE("Runtime lanes bind the requested device tensors across changed addres
    CHECK(observed.destroys == 1);
    if (!device) {
     using Purpose = runtime::RuntimeExecutionPurpose;
+    {
+     auto clone = lane->MakeLane(command);
+     Continuation after_enqueue;
+     TensorRtGraphObservation watch;
+     watch.report_after_clear = true;
+     try {
+      issue(*clone, after_enqueue, 7);
+      FAIL("ordinary enqueue published a receipt with a recorded vendor error");
+     } catch (const gpu::ImageFailure&) {
+      const auto failure = std::current_exception();
+      CHECK(vendor_codes(failure) == std::vector{Code::kFAILED_ALLOCATION});
+      CHECK(runtime::runtime_physical_failure(failure) == cudaSuccess);
+     }
+     CHECK_FALSE(watch.report_after_clear);
+     CHECK(after_enqueue.calls == 0);
+     CHECK(output.eq(-7).all().item<bool>());
+     issue(*clone, after_enqueue, 2);
+     CHECK(after_enqueue.calls == 1);
+     CHECK(clone->Close() == cudaSuccess);
+    }
     {
      auto clone = lane->MakeLane(command);
      TensorRtGraphObservation watch;
