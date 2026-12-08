@@ -2,6 +2,7 @@
 #include "src/backend/models/rfdetr/contract/preset_catalog.h"
 #include <algorithm>
 #include <array>
+#include <cctype>
 #include "src/frameworks/serialization/reflected_json.h"
 #include <cstddef>
 #include <limits>
@@ -11,12 +12,33 @@
 #include <vector>
 #include "src/frameworks/reflection/field_policy.h"
 #include "src/frameworks/reflection/reflected_field_policy.h"
+#include "src/frameworks/reflection/reflection_metadata.h"
 namespace mmltk::backend::models::rfdetr {
 namespace {
 void require_valid_fields(const auto& request, const char* message) {
  if (mmltk::frameworks::reflection::validate_reflected_fields(request)) throw std::runtime_error(message);
 }
 }  // namespace
+std::string_view inference_backend_spelling(std::optional<InferenceArtifactKind> backend) {
+ if (!backend) return "auto";
+ switch (*backend) {
+  case InferenceArtifactKind::Weights: return "weights";
+  case InferenceArtifactKind::Onnx: return "onnx";
+  case InferenceArtifactKind::TensorRt: return "tensorrt";
+ }
+ throw std::invalid_argument("RF-DETR inference backend discriminator is invalid");
+}
+std::optional<InferenceArtifactKind> parse_inference_backend(std::string_view spelling) {
+ std::string name(spelling);
+ std::ranges::transform(name, name.begin(), [](unsigned char value) { return static_cast<char>(std::tolower(value)); });
+ if (name.empty() || name == inference_backend_spelling(std::nullopt)) return std::nullopt;
+ if (name == "native") return InferenceArtifactKind::Weights;
+ if (name == "trt") return InferenceArtifactKind::TensorRt;
+ for (auto entry : frameworks::reflection::enum_entries<InferenceArtifactKind>()) {
+  if (name == inference_backend_spelling(entry.value)) return entry.value;
+ }
+ throw std::invalid_argument("unknown RF-DETR inference backend: " + name);
+}
 void validate_build_engine_request(const BuildEngineRequest& request) {
  request.deployment.validate();
  if (request.as_supplied && request.deployment.calibration) throw std::invalid_argument("as-supplied engine compilation does not take calibration");
@@ -37,6 +59,7 @@ void validate_export_onnx_request(const ExportOnnxRequest& request) {
  if (request.output_path.empty()) throw std::runtime_error("rfdetr export-onnx requires --output");
 }
 void validate_predict_request(const PredictRequest& request) {
+ if (request.deployment) request.deployment->validate();
  require_valid_fields(request, "invalid RF-DETR predict fields");
  (void)derive_execution_facts(request, 0);
  const bool compiled_source = request.source_kind == PredictSourceKind::CompiledDataset && !request.compiled_path.empty() && request.image_inputs.empty() && request.video_path.empty();
@@ -47,6 +70,7 @@ void validate_predict_request(const PredictRequest& request) {
  }
 }
 void validate_validate_request(const ValidateRequest& request) {
+ if (request.deployment) request.deployment->validate();
  require_valid_fields(request, "invalid RF-DETR validation fields");
  (void)derive_execution_facts(request, 0);
  if (request.compiled_path.empty() || request.selected_input_count() == 0U || (request.recompile && request.source_dir.empty()))
@@ -58,6 +82,7 @@ void validate_train_placement(const TrainRequest& request) {
   throw std::invalid_argument("use --numa-nodes with one node per --device-ids rank; --numa-node is single-device only");
 }
 void validate_train_request(const TrainRequest& request) {
+ if (request.deployment) request.deployment->validate();
  require_valid_fields(request, "invalid RF-DETR training fields");
  validate_train_placement(request);
  (void)derive_execution_facts(request, 0);
@@ -110,6 +135,7 @@ void migrate_train_request_record(nlohmann::json& record) {
   record.erase("amp");
  }
  if (!record.contains("precision")) record["precision"] = "Float16";
+ if (!record.contains("deployment")) record["deployment"] = nullptr;
  if (!record.contains("from_scratch")) record["from_scratch"] = false;
  if (!record.contains("encoder_weights_path")) record["encoder_weights_path"] = "";
 }

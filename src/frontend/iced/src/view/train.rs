@@ -37,6 +37,7 @@ pub const MATCH_FREE_ASSIGNMENT_ID: &str = "train.advanced.assignment.match_free
 
 #[derive(Debug, Clone)]
 pub enum Message {
+    Deployment(crate::view::shared::deployment::Message),
     Gpu(crate::view::workflow::gpu::Message),
     FromScratch(bool),
     Continuation(ContinuationMode),
@@ -289,6 +290,8 @@ impl Component {
                 };
                 Outcome::SettingsEdited(schedule)
             }
+            Message::Deployment(crate::view::shared::deployment::Message::Browse(id)) => Outcome::DialogRequested(id),
+            Message::Deployment(message) => Outcome::SettingsEdited(crate::view::shared::deployment::update(crate::generated::FeatureId::Train, model, message)?),
             Message::Model(message) => {
                 let Some(outcome) = self.model_card.update(message, file_dialog, model)? else {
                     return Ok(None);
@@ -431,7 +434,8 @@ impl Component {
             "train.card.advanced",
             iced::widget::keyed_column([(
                 settings.recipe_model,
-                advanced::view(installed_train, settings, editable, model).map(Message::Advanced),
+                column![advanced::view(installed_train, settings, editable, model).map(Message::Advanced),
+                    crate::view::shared::deployment::view(crate::generated::FeatureId::Train, settings, editable).map(Message::Deployment)].into(),
             )]),
         );
         let diagnostics = Some(crate::view::shared::identified(

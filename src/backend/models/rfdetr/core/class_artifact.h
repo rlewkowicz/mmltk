@@ -3,6 +3,7 @@
 #include <compare>
 #include <cstddef>
 #include <filesystem>
+#include <functional>
 #include <memory>
 #include <optional>
 #include <stop_token>
@@ -53,5 +54,14 @@ private:
  std::optional<mmltk::common::io::Sha256Digest> companion_digest_, descriptor_digest_;
  std::shared_ptr<const mmltk::common::io::FileDigests> file_;
  std::vector<ModelClassDescriptor> descriptors_;
+};
+// One selection generation, including external ONNX tensors or admitted calibration inputs.
+struct ArtifactEvidence final {
+ std::shared_ptr<const ClassArtifactAdmission> proof;
+ std::function<void(std::stop_token)> verify_sources;
+ void RequireNamedSourcesUnchanged(std::stop_token stop) const {
+  if (proof) proof->RequireNamedSourcesUnchanged(stop);
+  if (verify_sources) verify_sources(stop);
+ }
 };
 }  // namespace mmltk::backend::models::rfdetr

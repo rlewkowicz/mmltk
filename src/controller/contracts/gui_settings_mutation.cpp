@@ -21,6 +21,7 @@
 #include "mmltk/frameworks/reflection/member_path.h"
 #include "src/backend/models/rfdetr/contract/preset_catalog.h"
 #include "src/backend/models/rfdetr/contract/training_supervision.h"
+#include "src/backend/models/rfdetr/contract/workflow_requests.h"
 #include "src/controller/contracts/gui_settings_states.h"
 #include "src/controller/contracts/model_selection.h"
 #include "src/controller/contracts/settings_commands.h"
@@ -44,7 +45,24 @@ template <class T, class Source>
 [[nodiscard]] std::expected<void, SettingsMutationError> assign_flat_scalar(T& destination, const Source& source) {
  using U = std::remove_cvref_t<T>;
  using V = std::remove_cvref_t<Source>;
- if constexpr (std::same_as<U, bool>) {
+ if constexpr (IsOptional<U>::value) {
+  if constexpr (std::same_as<V, std::monostate>) {
+   destination.reset();
+   return {};
+  } else if constexpr (std::same_as<U, std::optional<mmltk::backend::models::rfdetr::InferenceArtifactKind>> && std::same_as<V,std::string>) {
+   try {
+    destination = mmltk::backend::models::rfdetr::parse_inference_backend(source);
+    return {};
+   } catch (const std::invalid_argument&) {
+    return std::unexpected(SettingsMutationError::OutOfRange);
+   }
+  } else {
+   typename U::value_type candidate{};
+   auto result = assign_flat_scalar(candidate, source);
+   if (result) destination = std::move(candidate);
+   return result;
+  }
+ } else if constexpr (std::same_as<U, bool>) {
   if constexpr (std::same_as<V, bool>) {
    destination = source;
    return {};

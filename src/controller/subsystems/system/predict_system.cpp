@@ -66,11 +66,11 @@ bool CudaPredictRuntime::HasUnsafeCustody() const noexcept {
 }
 contracts::ComputeTerminal CudaPredictRuntime::Run(mmltk::backend::models::rfdetr::PredictRequest operation, const std::stop_token stop, const ComputeProgressSink& progress,
  const ProductSink& products, const PlaybackGate& gate, VisualExtent maximum, const ContextProvider& current_context, const PreviewRetirement& retirement, const ComputeArtifactSink& published,
- const PredictionRunOutput& output, std::uint64_t generation, const ExecutionSink& admitted) {
+ const PredictionRunOutput& output, std::uint64_t generation, const ExecutionSink& admitted,const Evidence& selection) {
  if (!retirement) throw std::invalid_argument("prediction preview retirement authority is unavailable");
  if (!retirement->admission_open()) throw contracts::UnavailableError("prediction receiver custody is unobservable");
  return impl_->resources.Run(
-  [this, generation, &progress, &products, &gate, stop, operation, maximum, &current_context, &retirement, &published, &output, &admitted](
+  [this, generation, &progress, &products, &gate, stop, operation, maximum, &current_context, &retirement, &published, &output, &admitted, &selection](
    const mmltk::backend::ml::runtime::BorrowedCommandStream stream) mutable {
   if (operation.device_id != impl_->resources.device()) throw std::invalid_argument("prediction device disagrees with admitted execution");
   diagnostics_.Emit([&] {
@@ -93,6 +93,7 @@ contracts::ComputeTerminal CudaPredictRuntime::Run(mmltk::backend::models::rfdet
   try {
    result = impl_->session.Run(operation, stream,
     {
+     .selection=selection,
      .stop = stop,
      .source_pixels = static_cast<bool>(products),
      .encoded_masks = static_cast<bool>(json) || static_cast<bool>(products),
@@ -109,6 +110,7 @@ contracts::ComputeTerminal CudaPredictRuntime::Run(mmltk::backend::models::rfdet
      .audio = full_video ? AudioDelivery{[&](const auto& packet) { media.Audio(packet); }} : AudioDelivery{},
      .begin =
       [&](const auto& summary) {
+    if (admitted) admitted(summary.execution, summary.artifacts.deployment);
     media.Begin(summary);
     if (json) json->Begin(summary);
     if (!products) return;
@@ -159,7 +161,7 @@ contracts::ComputeTerminal CudaPredictRuntime::Run(mmltk::backend::models::rfdet
       [&](std::size_t decoded, std::size_t total) {
     if (progress) progress({++sequence, decoded, total, "Decoded"});
    },
-     .admitted = admitted,
+
      .retirement = retirement,
     });
   } catch (...) {
@@ -219,7 +221,8 @@ public:
   const auto settings = settings_.materialization_facts();
   if (!settings.loaded) throw contracts::UnavailableError("settings are unavailable");
   // CLEANUP-IGNORE: Predict materialization additionally owns private visual admission and publication.
-  const auto selection = model_.selection();
+  backend::models::rfdetr::ArtifactEvidence evidence;
+  const auto selection = model_.selection(&evidence);
   const auto& configured_request = settings.settings.workflows.predict.request;
   const auto configuration = resolver_(configured_request.device_id, configured_request.numa_node);
   const auto receiver_execution = resolve_visual_device_execution(visual_);
@@ -237,7 +240,8 @@ public:
    if (!generation) throw contracts::FailedError("prediction operation generation exhausted");
    state_.revision = detail::PredictRevision::Admit(state_.revision);
    contracts::begin_compute(state_.operation, *generation, "Preparing selected prediction inputs");
-   state_.execution = mmltk::backend::models::rfdetr::derive_execution_facts(configured_request, settings.revision);
+   state_.deployment.reset();
+  state_.execution = mmltk::backend::models::rfdetr::derive_execution_facts(configured_request, settings.revision);
    state_.execution.operation_generation = *generation;
    state_.paused = false;
    preview_failure_.clear();
@@ -247,7 +251,7 @@ public:
    try {
     run_.Start({
      .policy = configuration.worker_policy(),
-     .work = [this, settings = settings.settings, intent, selection, source_key = key, video = state_.video, generation = *generation, configuration, receiver_execution](
+     .work = [this, settings = settings.settings, intent, selection,evidence=std::move(evidence), source_key = key, video = state_.video, generation = *generation, configuration, receiver_execution](
               const std::stop_token stop) mutable -> direct::LocalRun::Notification {
      if (!preview_retirement_->admission_open()) throw contracts::UnavailableError("prediction receiver custody is unobservable");
      contracts::ArtifactInspection inspection;
@@ -324,7 +328,7 @@ public:
       {visual_.maximum_width, visual_.maximum_height}, [this] {
       std::unique_lock context_lock(preview_context_mutex_, std::try_to_lock);
       return context_lock.owns_lock() ? preview_context_ : std::nullopt;
-     }, preview_retirement_, [this](const auto& path) { Artifact(path); }, media_output, generation, [this, generation](const auto& admitted_execution) {
+     }, preview_retirement_, [this](const auto& path) { Artifact(path); }, media_output, generation, [this, generation](const auto& admitted_execution, const auto& deployment) {
       {
        std::scoped_lock lock(mutex_);
        if (state_.operation.generation_frontier != generation || !state_.operation.active) return;
@@ -336,11 +340,12 @@ public:
         return;
        }
        state_.execution = facts;
+       state_.deployment = deployment;
        if (const auto revision = detail::PredictRevision::Progress(state_.revision, state_.operation.terminal.outcome == contracts::ComputeOperationOutcome::CancellationRequested))
         state_.revision = *revision;
       }
       Publish(PredictChanged{snapshot()});
-     });
+     },evidence);
      // Native source failures already fail RunAndWrite. Optional receiver
      // failure seals custody without changing a completed semantic result.
      if (runtime_->HasUnsafeCustody()) RetireRuntime();

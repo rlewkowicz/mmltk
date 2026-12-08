@@ -62,6 +62,8 @@ pub(crate) enum Stage {
     ExportPage,
     PrepareExport,
     ExportPrepared,
+    ExportPrecision,
+    ExportPrecisionReady,
     StartExport,
     Exporting,
     PredictPage,
@@ -844,6 +846,10 @@ impl State {
                     driver.fail("Validation lost OKS");
                     return Task::none();
                 }
+                if model.workflow.validation.as_ref().and_then(|v| v.deployment.as_ref()).is_none_or(|d| d.precision != DeploymentPrecision::Float32) {
+                    driver.fail("Explicit validation did not install the selected FP32 graph");
+                    return Task::none();
+                }
                 completed(
                     "keypoint-validate-oks",
                     [metrics.keypoint.as_ref().unwrap().ap, 0.0, 0.0, 0.0],
@@ -862,7 +868,9 @@ impl State {
             {
                 control(widgets, driver, "export.model.action")
             }
-            Stage::ExportPrepared if prepared(FeatureId::Export) => {
+            Stage::ExportPrepared if prepared(FeatureId::Export) => phase(driver, Stage::ExportPrecision),
+            Stage::ExportPrecision => control(widgets, driver, "deployment.precision.Float32"),
+            Stage::ExportPrecisionReady if settled && settings.draft.as_ref().is_some_and(|d| d.workflows.exportstate.deployment.precision == DeploymentPrecision::Float32) => {
                 phase(driver, Stage::StartExport)
             }
             Stage::StartExport => control(widgets, driver, primary(FeatureId::Export)),
@@ -890,6 +898,10 @@ impl State {
                     .as_ref()
                     .is_some_and(|value| success(&value.operation)) =>
             {
+                if model.predict_snapshot.as_ref().and_then(|v| v.deployment.as_ref()).is_none_or(|d| d.precision != DeploymentPrecision::Float32) {
+                    driver.fail("Prediction did not retain the exported ONNX precision");
+                    return Task::none();
+                }
                 self.object_pixels(
                     driver,
                     requested,
@@ -1118,6 +1130,14 @@ impl State {
                     return Task::none();
                 }
                 if index != 0 && content.analyzed() == Some(false) {
+                    return Task::none();
+                }
+                if index == 1
+                    && snapshot.admittedmodel.as_ref()
+                        .and_then(|ready| ready.deployment.as_ref())
+                        .is_none_or(|artifact| artifact.precision != DeploymentPrecision::Float32)
+                {
+                    driver.fail("Live did not retain the exported ONNX precision on its active provider");
                     return Task::none();
                 }
                 if content.analyzed() != Some(index != 0)
@@ -2367,6 +2387,7 @@ impl State {
             }
             Stage::ExportPage => Stage::PrepareExport,
             Stage::PrepareExport => Stage::ExportPrepared,
+            Stage::ExportPrecision => Stage::ExportPrecisionReady,
             Stage::StartExport => Stage::Exporting,
             Stage::PredictPage => Stage::PreparePredict,
             Stage::PreparePredict => Stage::PredictPrepared,

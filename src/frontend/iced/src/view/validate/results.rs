@@ -64,6 +64,9 @@ pub fn view<'a, Message: 'a>(model: &crate::view_model::ApplicationModel) -> Ele
         }
     }
     let mut rows = column![heading].spacing(3);
+    if let Some(result) = model.workflow.validation.as_ref().filter(|s| s.metrics.is_some()) {
+        rows = rows.push(text(crate::view::shared::deployment::provenance(result.deployment.as_ref())).size(12));
+    }
     for (index, name) in ROW_NAMES.iter().enumerate() {
         let mut cells = row![container(text(*name).size(12)).width(Fill)];
         for (label, summary) in columns {

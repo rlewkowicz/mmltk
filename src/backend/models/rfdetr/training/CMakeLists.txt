@@ -93,6 +93,7 @@ target_link_libraries(mmltk_backend_models_rfdetr_training
         mmltk::backend::models::rfdetr::contract
         mmltk::backend::models::rfdetr::core
     PRIVATE
+        mmltk::backend::models::rfdetr::export
         mmltk::backend::ml::torch_archive_cbor
         mmltk::backend::models::rfdetr::augmentation
         mmltk::backend::ml::cuda

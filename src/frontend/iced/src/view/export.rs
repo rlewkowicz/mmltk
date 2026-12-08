@@ -5,6 +5,7 @@ use iced::widget::{button, column};
 
 #[derive(Debug, Clone)]
 pub enum Message {
+    Deployment(crate::view::shared::deployment::Message),
     Gpu(crate::view::workflow::gpu::Message),
     Output(crate::view::workflow::output::Message),
     StartRequested,
@@ -13,7 +14,6 @@ pub enum Message {
     OnnxChanged(bool),
     TensorRtChanged(bool),
     OpsetChanged(i32),
-    Fp16Changed(bool),
     SimplifyChanged(bool),
     Workspace(crate::view::workspace::Message),
 }
@@ -77,6 +77,7 @@ impl Component {
                     model.model_stop_available(),
                 ))
                 .map(Message::Model),
+            crate::view::shared::deployment::view(crate::generated::FeatureId::Export, settings, settings_edit_available).map(Message::Deployment),
             crate::view::shared::identified(
                 "export.card.formats",
                 crate::view::shared::card(
@@ -129,22 +130,7 @@ impl Component {
             Message::Workspace,
             crate::workspace_input::Binding::default(),
         );
-        let branch_advanced = |build_tensorrt| {
-            let fields: Element<'a, Message> = if build_tensorrt {
-                crate::view::workflow::fields::toggle(
-                    "Allow FP16",
-                    draft.map_or_else(
-                        || {
-                            crate::generated::default_workflowsexportstateallowfp16()
-                                .unwrap_or_default()
-                        },
-                        |value| value.allowfp16,
-                    ),
-                    settings_edit_available,
-                    Message::Fp16Changed,
-                )
-            } else {
-                column![
+        let branch_advanced = column![
                     crate::view::workflow::fields::number_i32(
                         "ONNX opset",
                         draft.map_or_else(
@@ -171,23 +157,7 @@ impl Component {
                         Message::SimplifyChanged,
                     ),
                 ]
-                .spacing(crate::view::workflow::FIELD_SPACING)
-                .into()
-            };
-            fields
-        };
-        let branch_advanced = column![
-            crate::view::shared::disclosure(
-                "export.advanced.tensorrt",
-                build_tensorrt,
-                branch_advanced(true)
-            ),
-            crate::view::shared::disclosure(
-                "export.advanced.onnx",
-                draft.is_some_and(|value| value.exportonnx || value.buildtensorrt),
-                branch_advanced(false)
-            ),
-        ];
+                .spacing(crate::view::workflow::FIELD_SPACING);
         let advanced = crate::view::shared::card(
             "Advanced",
             "Export precision, optimization, and packaging.",
@@ -249,6 +219,8 @@ impl Component {
             }
             Message::StartRequested => Outcome::StartRequested,
             Message::StopRequested => Outcome::StopRequested,
+            Message::Deployment(crate::view::shared::deployment::Message::Browse(id)) => Outcome::DialogRequested(id),
+            Message::Deployment(message) => Outcome::SettingsEdited(crate::view::shared::deployment::update(crate::generated::FeatureId::Export, settings, message)?),
             Message::Model(message) => {
                 let Some(outcome) = self.model_card.update(message, file_dialog, settings)? else {
                     return Ok(None);
@@ -268,11 +240,6 @@ impl Component {
             Message::OpsetChanged(value) => Outcome::SettingsEdited(
                 settings.edit(crate::view::settings::EditCadence::Debounced, |draft| {
                     crate::generated::edit_workflowsexportstateopsetversion(draft, value)
-                })?,
-            ),
-            Message::Fp16Changed(value) => Outcome::SettingsEdited(
-                settings.edit(crate::view::settings::EditCadence::Debounced, |draft| {
-                    crate::generated::edit_workflowsexportstateallowfp16(draft, value)
                 })?,
             ),
             Message::SimplifyChanged(value) => Outcome::SettingsEdited(

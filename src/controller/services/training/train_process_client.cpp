@@ -270,8 +270,8 @@ TrainProcessClient TrainProcessClient::launch(
  if (options.escalation_delay <= std::chrono::milliseconds::zero()) { throw std::invalid_argument("train escalation delay must be positive"); }
  std::filesystem::create_directories(request.output_dir);
  std::error_code cleanup_error;
- std::filesystem::remove(request.output_dir / "progress.json", cleanup_error);
- std::filesystem::remove(request.output_dir / "results.json", cleanup_error);
+ std::filesystem::remove(request.output_dir / "progress.json");
+ std::filesystem::remove(request.output_dir / "results.json");
  std::filesystem::remove(request.output_dir / "log.txt", cleanup_error);
  std::filesystem::remove(request.output_dir / mmltk::backend::models::rfdetr::kTrainingPreparationFile, cleanup_error);
  const auto arguments = build_train_command_arguments(request, fallback_preset_name);
@@ -387,7 +387,7 @@ std::optional<TrainProcessProgress> TrainProcessClient::consume_progress() {
  state_->status_dirty = false;
  return read_progress();
 }
-std::optional<TrainProcessProgress> TrainProcessClient::read_progress() {
+std::optional<TrainProcessProgress> TrainProcessClient::read_progress(bool after_exit) {
  if (state_->progress_sequence == std::numeric_limits<std::uint64_t>::max()) throw std::runtime_error("train progress sequence exhausted");
  if (!state_->failure_cause.empty() && !state_->group_quiesced) {
   auto failure = failure_text(state_->failure_cause);
@@ -404,10 +404,43 @@ std::optional<TrainProcessProgress> TrainProcessClient::read_progress() {
  namespace r = mmltk::backend::models::rfdetr;
  std::optional<r::TrainingProgressDocument> document;
  try {
-  for (const auto* name : {"progress.json", "results.json"}) {
-   document = r::decode_training_progress_document_json(bounded_file(state_->output_directory / name));
-   if (document) break;
+  const auto& directory = state_->output_directory;
+  std::exception_ptr mirror_error;
+  try {
+   document = r::decode_training_progress_document_json(bounded_file(directory / "progress.json"));
+  } catch (...) {
+   if (!after_exit) throw;
+   mirror_error = std::current_exception();
   }
+  if (after_exit || !document) {
+   auto result = r::decode_training_progress_document_json(bounded_file(directory / "results.json"));
+   if (result) {
+    const auto matches = [&](const auto& identity) {
+     return result->record.run_id == identity.run_id && result->record.attempt_id == identity.attempt_id;
+    };
+    bool current = state_->observed_run.empty() || (state_->observed_run == result->record.run_id && state_->observed_attempt == result->record.attempt_id);
+    if (current && after_exit) {
+     const auto manifest = bounded_file(directory / "run.json", r::kTrainingManifestBytes);
+     if (!manifest.empty()) {
+      const auto run = r::decode_training_run_json(manifest);
+      current = matches(run);
+      if (document && (document->record.run_id != run.run_id || document->record.attempt_id != run.attempt_id)) document.reset();
+     }
+    }
+    if (current && (!document || matches(document->record))) {
+     r::validate_training_progress_document(*result, state_->source_catalog);
+     if (document && document->sources.selected && document->sources.selected != result->sources.selected)
+      throw std::runtime_error("final training result differs from the observed selection");
+     if (result->sources.deployment) {
+      const auto selected = mmltk::frameworks::serialization::decode_reflected_json<r::TrainingSelection>(
+       bounded_file(directory / "selected.json", r::kTrainingSelectionBytes), {.max_bytes=r::kTrainingSelectionBytes,.max_items=65536,.max_depth=32});
+      if (result->sources.selected != selected) throw std::runtime_error("final training result differs from the published selection");
+     }
+     document = std::move(result);
+    }
+   }
+  }
+  if (!document && mirror_error) std::rethrow_exception(mirror_error);
   if (document) {
    r::validate_training_progress_document(*document, state_->source_catalog);
    if (!state_->observed_run.empty() && (document->record.run_id != state_->observed_run || document->record.attempt_id != state_->observed_attempt))
@@ -458,7 +491,17 @@ std::optional<TrainProcessProgress> TrainProcessClient::read_progress() {
                                                                                      : "validating";
     break;
    case r::TrainingPhase::EpochComplete: status = "epoch complete"; break;
-   case r::TrainingPhase::Completed: status = "completed"; break;
+   case r::TrainingPhase::Completed:
+    status = "completed";
+    if (document->sources.deployment) {
+     switch (document->sources.deployment->status) {
+      case r::TrainingDeploymentStatus::Pending: status = "Training completed · preparing selected model"; break;
+      case r::TrainingDeploymentStatus::Deployed: status = "Training completed · deployment ready"; break;
+      case r::TrainingDeploymentStatus::Failed: status = "Training completed · deployment failed"; break;
+      case r::TrainingDeploymentStatus::Cancelled: status = "Training completed · deployment cancelled"; break;
+     }
+    }
+    break;
    case r::TrainingPhase::Error: status = "failed"; break;
    case r::TrainingPhase::Cancelled: status = "cancelled"; break;
    case r::TrainingPhase::Merge: status = "averaging models"; break;
@@ -505,6 +548,9 @@ std::optional<TrainProcessExit> TrainProcessClient::consume_exit(std::string* re
   if (result == 0) return std::nullopt;
   if (result != state_->pid) throw std::system_error(errno, std::generic_category(), "failed to reap train process");
   state_->reaped = true;
+  state_->stop_explains_exit = state_->stop_requested &&
+   ((WIFEXITED(status) && WEXITSTATUS(status) == 0) ||
+    (WIFSIGNALED(status) && ((state_->term_sent && WTERMSIG(status) == SIGTERM) || (state_->kill_sent && WTERMSIG(status) == SIGKILL))));
   state_->wait_status = status;
   state_->pid = -1;
   state_->pidfd.reset();
@@ -526,14 +572,20 @@ std::optional<TrainProcessExit> TrainProcessClient::consume_exit(std::string* re
   if (!consume_output(output, kTrainProcessReadBudget, retained_output ? kTrainProcessReadBudget : 0)) break;
  }
  state_->finish_failure_line();
- auto final_progress = read_progress();
- TrainProcessExit exit{.outcome = TrainProcessExitOutcome::Failed, .wait_status = state_->wait_status, .setup_failure = setup.has_value(), .final_progress = std::move(final_progress), .error = {}};
+ TrainProcessExit exit{.outcome = TrainProcessExitOutcome::Failed, .wait_status = state_->wait_status, .setup_failure = setup.has_value(), .final_progress = {}, .error = {}};
+ std::string final_read_error;
+ try {
+  exit.final_progress = read_progress(true);
+ } catch (const std::exception& error) {
+  if (!setup && WIFEXITED(state_->wait_status) && WEXITSTATUS(state_->wait_status) == 0 && state_->failure_cause.empty()) throw;
+  final_read_error = bounded_error(error.what());
+ }
  exit.exit_code = WIFEXITED(state_->wait_status) ? WEXITSTATUS(state_->wait_status) : 128 + WTERMSIG(state_->wait_status);
  exit.signal_number = WIFSIGNALED(state_->wait_status) ? WTERMSIG(state_->wait_status) : 0;
  if (setup) exit.error = bounded_error(mmltk::frameworks::process::format_child_setup_failure(*setup, "local training") + " (exit status " + std::to_string(exit.exit_code) + ")");
  if (setup)
   exit.outcome = TrainProcessExitOutcome::Failed;
- else if (state_->stop_requested && state_->failure_cause.empty())
+ else if (state_->stop_explains_exit && state_->failure_cause.empty())
   exit.outcome = TrainProcessExitOutcome::Cancelled;
  else if (WIFEXITED(state_->wait_status) && WEXITSTATUS(state_->wait_status) == 0 && state_->failure_cause.empty())
   exit.outcome = TrainProcessExitOutcome::Succeeded;
@@ -542,6 +594,8 @@ std::optional<TrainProcessExit> TrainProcessClient::consume_exit(std::string* re
   exit.error = "local training " + (exit.signal_number != 0 ? "terminated by signal " + std::to_string(exit.signal_number) : "exited with status " + std::to_string(exit.exit_code));
   if (!state_->failure_cause.empty()) exit.error += ": " + failure_text(state_->failure_cause);
  }
+ if (!final_read_error.empty() && exit.outcome == TrainProcessExitOutcome::Failed)
+  exit.error = bounded_error(exit.error + "; final training record: " + final_read_error);
  state_->terminal_consumed = true;
  state_->group = -1;
  state_->progress_fd.reset();

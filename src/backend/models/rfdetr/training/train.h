@@ -1,5 +1,7 @@
 #pragma once
 #include <filesystem>
+#include <functional>
+#include <stop_token>
 #include <optional>
 #include <inplace_vector>
 #include <cstdint>
@@ -23,8 +25,9 @@ struct TrainRunResult {
  std::inplace_vector<TrainingMetricProgress, 32> history;
  std::optional<EvalSummary> test_summary;
  std::optional<TrainingSelection> selected;
+ std::optional<TrainingDeployment> deployment;
 };
 [[nodiscard]] TrainRequest finalize_train_request(TrainRequest request);
-TrainRunResult run_training(const TrainRequest& request);
+TrainRunResult run_training(const TrainRequest& request, std::function_ref<std::stop_token()> deployment_stop = [] { return std::stop_token{}; });
 void print_training_summary(const TrainRequest& request, const TrainRunResult& result);
 }  // namespace mmltk::backend::models::rfdetr

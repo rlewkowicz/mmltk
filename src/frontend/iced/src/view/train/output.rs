@@ -27,6 +27,32 @@ pub fn view<'a>(
             run.runid, run.evaluatedweights
         )));
     }
+    let deployment = if model.workflow.output.saved().is_some() {
+        model.workflow.output.run().and_then(|opened| opened.deployment.as_ref())
+    } else {
+        model.workflow.training.as_ref().and_then(|snapshot| snapshot.sources.deployment.as_ref())
+    };
+    if let Some(result) = deployment {
+        let status = match result.status {
+            crate::generated::TrainingDeploymentStatus::Pending if model.workflow.output.saved().is_some() || model.workflow.training.as_ref().is_some_and(|snapshot| !snapshot.local.active) => "Pending (no terminal result recorded)",
+            crate::generated::TrainingDeploymentStatus::Pending => "Pending",
+            crate::generated::TrainingDeploymentStatus::Deployed => "Deployed",
+            crate::generated::TrainingDeploymentStatus::Failed => "Failed",
+            crate::generated::TrainingDeploymentStatus::Cancelled => "Cancelled",
+        };
+        let precision = crate::view::shared::deployment::precision_label(result.precision);
+        content = content.push(iced::widget::container(status_text(format!(
+            "Selected model deployment · {precision} · {status}"
+        ))).id("train.output.deployment"));
+        if !result.onnxpath.is_empty() {
+            content = content.push(status_text(crate::view::shared::deployment::provenance(result.artifact.as_ref())));
+        }
+        for path in [&result.onnxpath, &result.enginepath, &result.detail] {
+            if !path.is_empty() {
+                content = content.push(status_text(path.as_str()));
+            }
+        }
+    }
     let record = if model.workflow.output.saved().is_some() {
         model
             .workflow
@@ -151,5 +177,20 @@ mod tests {
         }
         model.workflow.output.live();
         assert_eq!(output_nodes(&model), baseline + 2 * status_nodes);
+        let failure = generated::TrainingDeployment {
+            status: generated::TrainingDeploymentStatus::Failed,
+            precision: generated::DeploymentPrecision::Float16,
+            artifact: None,
+            onnxpath: "/saved/selected.onnx".into(),
+            enginepath: String::new(),
+            detail: "TensorRT build failed".into(),
+        };
+        model.workflow.training.as_mut().unwrap().sources.deployment = Some(failure.clone());
+        assert_eq!(output_nodes(&model), baseline + 6 * status_nodes + 1);
+        let mut opened = crate::view_model::test_support::saved_training_run(configuration);
+        opened.deployment = Some(failure);
+        model.workflow.output.select_saved(opened.directory.clone());
+        model.workflow.output.saved_mut().unwrap().run = Some(opened);
+        assert_eq!(output_nodes(&model), baseline + 5 * status_nodes + 1);
     }
 }

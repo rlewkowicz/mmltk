@@ -1,4 +1,5 @@
 #pragma once
+#include "src/backend/models/rfdetr/core/class_artifact.h"
 #include <filesystem>
 #include <functional>
 #include <memory>
@@ -32,11 +33,11 @@ struct ModelArtifactAdmission final {
  std::string artifact;
  mmltk::backend::models::rfdetr::ModelClassLayoutSummary class_layout{};
  mmltk::backend::models::rfdetr::ModelTask task = mmltk::backend::models::rfdetr::ModelTask::Detection;
+ std::optional<backend::models::rfdetr::DeploymentArtifactFact> deployment;
  std::optional<mmltk::backend::models::rfdetr::NativeRfDetrConfig> training_config{};
  mmltk::backend::models::rfdetr::PresetTrainingCapabilities training_capabilities{};
  std::optional<mmltk::backend::models::rfdetr::EncoderPretrainingProvenance> encoder_pretraining{};
- std::shared_ptr<const backend::models::rfdetr::ClassArtifactAdmission> proof{};
- std::function<void(std::stop_token)> verify_sources;
+ backend::models::rfdetr::ArtifactEvidence evidence{};
 };
 class ModelRuntime {
 public:
@@ -68,7 +69,7 @@ public:
  [[= contracts::reflection::direct::IntentEndpoint{}]] [[nodiscard]] contracts::ModelUiState Stop() noexcept;
  void Shutdown() noexcept;
  [[= contracts::reflection::Snapshot{contracts::kModelUiStateByteBudget}]] [[nodiscard]] contracts::ModelUiState snapshot() const;
- [[nodiscard]] contracts::ModelSelection selection(std::shared_ptr<const backend::models::rfdetr::ClassArtifactAdmission>* proof = nullptr) const;
+ [[nodiscard]] contracts::ModelSelection selection(backend::models::rfdetr::ArtifactEvidence* evidence = nullptr) const;
  [[nodiscard]] ModelArtifactAdmission Acquire(const contracts::ModelSettingsProjection&, int device, std::stop_token, const std::function<void(const contracts::ModelProgress&)>&) const;
 
 private:
@@ -79,7 +80,7 @@ private:
  SystemEventSink<event_type> events_;
  mutable std::mutex mutex_;
  contracts::ModelUiState state_{};
- std::shared_ptr<const backend::models::rfdetr::ClassArtifactAdmission> proof_;
+ backend::models::rfdetr::ArtifactEvidence evidence_;
  std::unique_ptr<ModelRuntime> runtime_;
  direct::LocalRun run_;
 };

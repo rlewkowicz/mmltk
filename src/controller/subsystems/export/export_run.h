@@ -1,13 +1,10 @@
 #pragma once
+#include "src/backend/models/rfdetr/core/class_artifact.h"
 #include <filesystem>
 #include <functional>
-#include <memory>
 #include <stop_token>
 #include "src/backend/models/rfdetr/contract/workflow_requests.h"
 #include "src/controller/subsystems/system/compute_runtime.h"
-namespace mmltk::backend::models::rfdetr {
-class ClassArtifactAdmission;
-}
 namespace mmltk::controller {
 // One admitted GUI run. Backend requests retain their independent CLI contracts.
 struct ExportRunRequest final {
@@ -16,7 +13,7 @@ struct ExportRunRequest final {
  bool export_onnx = true;
  bool build_tensorrt = true;
  std::filesystem::path timing_cache;
- std::shared_ptr<const backend::models::rfdetr::ClassArtifactAdmission> proof{};
+ backend::models::rfdetr::ArtifactEvidence evidence{};
 };
 // Producers return only after their file readers settle, including failure and cancellation.
 [[nodiscard]] contracts::ComputeTerminal execute_export_run(const ExportRunRequest&, std::stop_token, const ComputeProgressSink&, const ComputeArtifactSink&,

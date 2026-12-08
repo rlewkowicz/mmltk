@@ -421,6 +421,11 @@ public:
   output_ << "_ => None, } }\n";
   EmitRequestDefaults();
   EmitDefaults();
+  Schema::VisitApplicationSettingsLeaves([&]<class Owner, class Declaration, class Member>(const auto& fact) {
+   using Storage = typename Declaration::member_type;
+   if constexpr (mmltk::controller::contracts::settings_vocabulary::editable_optional_record_v<Storage>)
+    optional_settings_.emplace(fact.path, rust_type<typename Storage::value_type>());
+  });
   EmitSettingsHelpers();
   EmitSettingsRelations();
   ReserveGeneratedStruct("WorkflowSettingsField", "reflected workflow settings field", {"value", "constraint", "edit"});
@@ -428,6 +433,10 @@ public:
              "pub edit: fn(&mut GuiSettingsState, T) -> SettingsValueUpdate }\n";
   EmitWorkflowSettingsBinding<mmltk::backend::data::DataLoadingOptions>("DataLoadingBinding", "data_loading_binding", DraftAccess::Copy);
   EmitWorkflowSettingsBinding<mmltk::controller::contracts::WorkflowOutputSelection>("WorkflowOutputBinding", "workflow_output_binding", DraftAccess::BorrowOptional);
+  namespace rf = mmltk::backend::models::rfdetr;
+  EmitWorkflowSettingsBinding<rf::OptionalDeploymentRequest>("DeploymentEnabledBinding","deployment_enabled_binding",DraftAccess::Copy);
+  EmitWorkflowSettingsBinding<rf::DeploymentBuild>("DeploymentBuildBinding","deployment_build_binding",DraftAccess::Copy);
+  EmitWorkflowSettingsBinding<rf::DeploymentCalibration>("CalibrationBinding","calibration_binding",DraftAccess::Copy);
   EmitCatalogs();
   EmitExactMemberProjection<mmltk::backend::models::rfdetr::TrainingMetricSourceRelation>("metric_source");
   EmitExactMemberProjection<mmltk::backend::media::live::LiveSpatialBindingRelation>("spatial_binding");
@@ -1009,6 +1018,39 @@ private:
    output_ << expression << ".clone().into_application_value()";
   }
  }
+ // Optional record presence has its own stable setting identity. Its children keep
+ // their declared types, native defaults, constraints and ordinary dotted paths.
+ std::map<std::string, std::string, std::less<>> optional_settings_;
+ void EmitSettingsAccess(std::string_view path, bool writing, std::string_view value = {}) {
+  for (std::size_t begin=0; begin<path.size();) {
+   const auto end=path.find('.', begin);
+   output_ << '.' << rust_identifier(path.substr(begin,end==path.npos ? path.npos : end-begin),false);
+   if (const auto found=optional_settings_.find(path.substr(0,end)); found!=optional_settings_.end()) {
+    const auto create = "|| default_" + rust_relation_identifier(found->second) + "().expect(\"native settings default\")";
+    if (end!=path.npos) output_ << (writing ? ".get_or_insert_with(" : ".clone().unwrap_or_else(") << create << ')';
+    else if (writing) {
+     // Taking the installed value preserves the edited record when an enabled setting is submitted again.
+     output_ << " = if " << value << " { Some(state";
+     EmitSettingsParent(path);
+     output_ << ".take().unwrap_or_else(" << create << ")) } else { None }";
+     return;
+    } else output_ << ".is_some()";
+   }
+   if (end==path.npos) break;
+   begin=end+1;
+  }
+  if (writing) output_ << " = " << value << ".clone()";
+ }
+ void EmitSettingsParent(std::string_view path) {
+  for (std::size_t begin=0; begin<path.size();) {
+   const auto end=path.find('.',begin);
+   output_ << '.' << rust_identifier(path.substr(begin,end==path.npos ? path.npos : end-begin),false);
+   if (end==path.npos) break;
+   if (const auto found=optional_settings_.find(path.substr(0,end)); found!=optional_settings_.end())
+    output_ << ".get_or_insert_with(|| default_" << rust_relation_identifier(found->second) << "().expect(\"native settings default\"))";
+   begin=end+1;
+  }
+ }
  enum class DraftAccess { Copy, BorrowOptional };
  template <class Group>
  void EmitWorkflowSettingsBinding(const std::string& binding, const std::string_view function, const DraftAccess access) {
@@ -1022,7 +1064,7 @@ private:
   VisitRustFields<Group>([&]<class Field, class>(const auto& fact, const std::string& member) {
    ++field_count;
    symbols_.Reserve("struct " + binding, member, fact.member_name);
-   const auto type = rust_type<Field>();
+   const auto type = rust_type<mmltk::controller::contracts::settings_vocabulary::settings_leaf_type<Field>>();
    output_ << "pub " << member << ": WorkflowSettingsField<" << type;
    if (borrowed) output_ << ", Option<&'a " << type << ">";
    output_ << ">,\n";
@@ -1048,7 +1090,8 @@ private:
    for (const auto& [member, path] : fields) {
     if (parent_path(path) != parent) throw std::logic_error("ambiguous " + binding + " settings for " + name);
     output_ << member << ": WorkflowSettingsField { value: " << (borrowed ? "state.map(|draft| &draft" : "state");
-    emit_rust_field_access(output_, path);
+    if (borrowed) emit_rust_field_access(output_,path);
+    else { EmitSettingsAccess(path,false); output_ << ".clone()"; }
     const auto leaf = rust_identifier(path, false);
     output_ << (borrowed ? ")" : "") << ", constraint: constraint_" << leaf << "(), edit: edit_" << leaf << " },\n";
    }
@@ -1575,7 +1618,7 @@ private:
   Schema::VisitApplicationSettingsLeaves([&]<class Owner, class Declaration, class Member>(const auto& fact) {
    const auto& variant = settings_value_variants.at(rust_type<Member>());
    output_ << fact.stable_id << " => Ok(SettingsFieldValue::" << variant << "(state";
-   emit_rust_field_access(output_, fact.path);
+   EmitSettingsAccess(fact.path,false);
    output_ << ".clone())),\n";
   });
   output_ << "_ => Err(SettingsFieldApplyError::UnknownField), } }\n"
@@ -1591,8 +1634,8 @@ private:
    }
    const auto& variant = settings_value_variants.at(rust_type<Member>());
    output_ << "match value { SettingsFieldValue::" << variant << "(typed) => { state";
-   emit_rust_field_access(output_, fact.path);
-   output_ << " = typed.clone(); Ok(SettingsValueUpdate { path: " << std::quoted(fact.path)
+   EmitSettingsAccess(fact.path,true,"typed");
+   output_ << "; Ok(SettingsValueUpdate { path: " << std::quoted(fact.path)
            << ".into(), value: typed.into_application_value() }) }, "
               "_ => Err(SettingsFieldApplyError::TypeMismatch) },\n";
   });
@@ -1610,8 +1653,8 @@ private:
    const auto edit_function = "edit_" + rust_identifier(fact.path, false);
    symbols_.Reserve("module", edit_function, "settings draft leaf " + std::string(fact.path));
    output_ << "pub fn " << edit_function << "(state: &mut " << settings_type << ", value: " << rust_type<Member>() << ") -> SettingsValueUpdate { state";
-   emit_rust_field_access(output_, fact.path);
-   output_ << " = value.clone(); " << function << "(value) }\n";
+   EmitSettingsAccess(fact.path,true,"value");
+   output_ << "; " << function << "(value) }\n";
    const auto constraint_function = "constraint_" + rust_identifier(fact.path, false);
    symbols_.Reserve("module", constraint_function, "settings constraint " + std::string(fact.path));
    output_ << "pub const fn " << constraint_function
@@ -1621,6 +1664,8 @@ private:
    EmitConstraintFields(fact.constraint);
    output_ << " } }\n";
   });
+  EmitAuthoringDefault<r::DeploymentBuild>();
+  EmitAuthoringDefault<r::DeploymentCalibration>();
   EmitValueConstraints<mmltk::backend::models::rfdetr::TrainModelSettings>();
   EmitValueConstraints<mmltk::backend::models::rfdetr::TrainLaneConfiguration>();
   namespace live = mmltk::backend::media::live;

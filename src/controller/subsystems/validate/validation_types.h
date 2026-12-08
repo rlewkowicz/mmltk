@@ -65,6 +65,7 @@ struct ValidationSnapshot final {
  contracts::ComputeUiState operation{};
  mmltk::backend::models::rfdetr::ExecutionFacts execution{};
  std::optional<mmltk::backend::models::rfdetr::EvalSummary> metrics;
+ std::optional<backend::models::rfdetr::DeploymentArtifactFact> deployment;
  std::uint32_t detail_rows = 0U;
  ValidationOverlays overlays{};
  ValidationOverlaySelection overlay_selection{};

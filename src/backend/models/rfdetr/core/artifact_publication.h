@@ -2,6 +2,7 @@
 #include <exception>
 #include <filesystem>
 #include <functional>
+#include <memory>
 #include <optional>
 #include <span>
 #include <stdexcept>
@@ -40,6 +41,11 @@ struct ArtifactDestination final {
 // Producers serialize directly to staged_artifact(), then validate before Publish.
 class ClassArtifactPublication final {
 public:
+ struct InstalledBundle final {
+  common::io::FileDigests file;
+  std::optional<common::io::DigestedFileContents> companion;
+  [[nodiscard]] std::shared_ptr<const ClassArtifactAdmission> Admit(const std::filesystem::path&, std::stop_token) &&;
+ };
  explicit ClassArtifactPublication(const std::filesystem::path& destination, const std::filesystem::path& explicit_descriptor = {}, std::optional<ArtifactDestination> observed = {}, std::stop_token stop = {});
  [[nodiscard]] const std::filesystem::path& staged_artifact() const noexcept { return staged_; }
  [[nodiscard]] const std::optional<ModelClassDescriptor>& previous_descriptor() const noexcept { return previous_descriptor_; }
@@ -47,12 +53,12 @@ public:
  [[nodiscard]] mmltk::common::io::ScopedFd LockPreviousArtifact() const;
  [[nodiscard]] const std::filesystem::path& previous_artifact_path() const noexcept { return destination_; }
  void Publish(std::optional<ModelClassDescriptor> companion = {}, std::function_ref<bool()> cancel_requested = [] { return false; },
-              std::function_ref<void()> verify_sources = [] {});
+              std::function_ref<void()> verify_sources = [] {}, InstalledBundle* installed = nullptr);
  // Copy the admitted inode and publish its already bound automatic companion.
  void PublishCopy(const ClassArtifactAdmission&, std::function_ref<void()> verify = []{});
 
 private:
- void Commit(const ModelClassDescriptor*, std::function_ref<bool()> cancelled,std::function_ref<void()> verify_sources);
+ void Commit(const ModelClassDescriptor*, std::function_ref<bool()> cancelled, std::function_ref<void()> verify_sources, InstalledBundle* installed = nullptr);
  ArtifactDestination previous_;
  std::stop_token stop_;
  std::filesystem::path destination_, companion_, staged_;

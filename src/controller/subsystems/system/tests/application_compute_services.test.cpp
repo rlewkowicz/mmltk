@@ -41,6 +41,7 @@
 #include "src/controller/services/artifact_store.h"
 #include "src/controller/services/training/train_process_client.h"
 #include "src/common/types/utf8.h"
+#include "src/frameworks/serialization/reflected_json.h"
 #include "src/controller/services/vast/vast_client.h"
 #include "src/controller/services/vast/vast_provider_owner.h"
 #include "src/backend/data/tests/test_fixture.h"
@@ -1163,6 +1164,48 @@ TEST_CASE("Train process run owns its stop token, forwards progress, and reaps s
  CHECK_FALSE(client.active());
  CHECK(progress_reports >= 1U);
  CHECK(source.RequestCancel());
+}
+TEST_CASE("Training process exit reconciles the selected attempt and independent deployment outcome", "[gui][services][train]") {
+ enum class Exit { Normal, OldResult, Failure, Signal, Cancelled };
+ const auto mode = GENERATE(Exit::Normal, Exit::OldResult, Exit::Failure, Exit::Signal, Exit::Cancelled);
+ GatedTrainFixture fixture;
+ std::string body = "out=$(MMLTK_TRAIN_FIXTURE_PROGRESS=selected-result \"" MMLTK_TRAIN_REQUEST_FIXTURE "\" \"$@\") || exit $?\n";
+ body += "read ignored < \"$(dirname \"$out\")/gate\"\n";
+ if (mode == Exit::Failure) body += "exit 23\n";
+ if (mode == Exit::Signal) body += "kill -USR1 $$\n";
+ auto client = TrainProcessClient::launch(train_request(fixture.output), script(fixture.temp, body));
+ REQUIRE(ready(client.progress_fd()));
+ const auto first = client.consume_progress();
+ REQUIRE(first);
+ REQUIRE(first->sources.selected);
+ const auto result_path = fixture.output / "results.json";
+ auto document = nlohmann::json::parse(mmltk::testsupport::read_text_file(result_path));
+ using namespace mmltk::backend::models::rfdetr;
+ std::array<std::byte,8192> scratch{};
+ const auto publish = [&](TrainingDeploymentStatus status, const char* file) {
+  const TrainingDeployment deployment{.status=status, .onnx_path="selected.onnx"};
+  document["sources"]["deployment"] = mmltk::frameworks::serialization::reflected_json(deployment, scratch, {.max_bytes=scratch.size()});
+  mmltk::testsupport::write_text_file(fixture.output / file, document.dump());
+ };
+ mmltk::testsupport::write_text_file(fixture.output / "selected.json", document.at("sources").at("selected").dump());
+ publish(TrainingDeploymentStatus::Pending, "progress.json");
+ if (mode == Exit::OldResult) document["record"]["attempt_id"] = "previous";
+ publish(TrainingDeploymentStatus::Cancelled, "results.json");
+ if (mode == Exit::Cancelled) {
+  REQUIRE(client.request_stop(false));
+  REQUIRE(client.consume_stop_request());
+ } else fixture.Release();
+ const auto finished = finish_train_client(client).terminal;
+ REQUIRE(finished.final_progress);
+ REQUIRE(finished.final_progress->sources.selected == first->sources.selected);
+ REQUIRE(finished.final_progress->sources.deployment);
+ CHECK(finished.final_progress->sources.deployment->onnx_path == "selected.onnx");
+ CHECK(finished.final_progress->sources.deployment->status == (mode == Exit::OldResult ? TrainingDeploymentStatus::Pending : TrainingDeploymentStatus::Cancelled));
+ if (mode == Exit::Failure || mode == Exit::Signal) {
+  CHECK(finished.outcome == services::TrainProcessExitOutcome::Failed);
+  CHECK(finished.exit_code == (mode == Exit::Failure ? 23 : 128 + SIGUSR1));
+  CHECK_FALSE(finished.error.empty());
+ } else CHECK(finished.outcome == (mode == Exit::Cancelled ? services::TrainProcessExitOutcome::Cancelled : services::TrainProcessExitOutcome::Succeeded));
 }
 TEST_CASE("Train process run consumes a separately-owned stop capability and escalates", "[gui][services]") {
  mmltk::testsupport::ScopedTempDir temp("mmltk-train-run-stop");

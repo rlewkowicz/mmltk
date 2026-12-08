@@ -232,6 +232,29 @@ TEST_CASE("saved training output admits complete selected provenance and rejects
  const auto opened = store.Open(temp.path());
  REQUIRE(opened.selected == selected);
  CHECK(opened.run->sources == run.sources);
+ run.configuration.deployment.emplace();
+ save(run,"run.json");
+ r::TrainingProgressDocument terminal;
+ terminal.record.run_id = terminal.record.progress.session_id = run.run_id;
+ terminal.record.attempt_id = run.attempt_id;
+ terminal.record.role = r::TrainingRecordRole::Terminal;
+ terminal.record.progress.phase = r::TrainingPhase::Completed;
+ terminal.record.progress.scope = r::TrainingRecordScope::SelectedOutput;
+ terminal.record.progress.artifact = selected.artifact;
+ terminal.record.progress.val = selected.validation;
+ terminal.record.evaluated_weights = selected.artifact.weights;
+ terminal.sources.catalog = run.sources;
+ terminal.sources.selected = selected;
+ terminal.final.emplace().selected = selected;
+ terminal.sources.deployment = r::TrainingDeployment{.status=r::TrainingDeploymentStatus::Cancelled, .onnx_path="selected.onnx"};
+ save(terminal,"results.json");
+ CHECK(store.Open(temp.path()).deployment == terminal.sources.deployment);
+ terminal.sources.deployment->status = r::TrainingDeploymentStatus::Pending;
+ save(terminal, "results.json");
+ CHECK(store.Open(temp.path()).deployment == terminal.sources.deployment);
+ terminal.record.attempt_id = "previous";
+ save(terminal,"results.json");
+ CHECK_FALSE(store.Open(temp.path()).deployment);
  // Exact Resume retains the published output even when the new attempt fails
  // before publishing another selection. A fresh run replaces that provenance.
  for (const bool resume : {true, false}) {

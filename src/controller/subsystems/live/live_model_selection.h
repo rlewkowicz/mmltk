@@ -8,6 +8,7 @@ namespace mmltk::controller {
 struct LiveModelSelection final {
  contracts::ModelSettingsProjection selection{};
  backend::models::rfdetr::InferenceArtifactKind engine{};
+ std::optional<backend::models::rfdetr::DeploymentBuild> deployment;
  bool operator==(const LiveModelSelection&) const = default;
 };
 MMLTK_REFLECT_FIELDS(LiveModelSelection)
@@ -16,6 +17,7 @@ struct LiveReadyModel final {
  backend::models::rfdetr::ModelTask task{};
  std::uint64_t generation{};
  bool has_masks{}, has_keypoints{};
+ std::optional<backend::models::rfdetr::DeploymentArtifactFact> deployment;
 };
 MMLTK_REFLECT_FIELDS(LiveReadyModel)
 }  // namespace mmltk::controller

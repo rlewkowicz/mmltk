@@ -385,3 +385,46 @@ TEST_CASE("RF-DETR artifact command descriptors materialize explicit precision a
  CHECK(mixed->request.deployment.calibration->path=="data.npy");
  CHECK(mixed->request.deployment.calibration->image_limit==6);
 }
+
+TEST_CASE("Native workflow precision and optional graph preparation have independent CLI paths", "[rfdetr][cli][deployment]") {
+ namespace cli=mmltk::entrypoints::cli::rfdetr_options;
+ namespace reflect=mmltk::frameworks::reflection;
+ namespace rf=mmltk::backend::models::rfdetr;
+ const auto check = []<class Request>(const auto& options, auto request) {
+  const auto ordinary=reflect::parse<Request>(std::array<std::string_view,2>{"--precision","Float32"}, options);
+  REQUIRE(ordinary);
+  CHECK_FALSE(request(ordinary->request).deployment);
+  CHECK(request(ordinary->request).precision == rf::ComputePrecision::Float32);
+  const auto fp=reflect::parse<Request>(std::array<std::string_view,2>{"--deployment-precision","Float16"}, options);
+  REQUIRE(fp);
+  REQUIRE(request(fp->request).deployment);
+  CHECK_FALSE(request(fp->request).deployment->calibration);
+  const auto mixed=reflect::parse<Request>(std::array<std::string_view,8>{"--calibration-path","/samples/data.npy","--deployment-precision","MixedInt8Float16",
+    "--deployment-batch-size","2","--calibration-source","NormalizedArray"}, options);
+  REQUIRE(mixed);
+  const auto& build=request(mixed->request).deployment;
+  REQUIRE(build);
+  REQUIRE(build->calibration);
+  CHECK(build->batch_size==2);
+  CHECK(build->calibration->source==rf::CalibrationSource::NormalizedArray);
+  CHECK(build->calibration->path=="/samples/data.npy");
+  CHECK_NOTHROW(build->validate());
+ };
+ check.template operator()<cli::TrainCliRequest>(cli::kTrainOptions, [](const auto& state)->const auto& {return state.request;});
+ check.template operator()<cli::PredictCliRequest>(cli::kPredictOptions, [](const auto& state)->const auto& {return state.request;});
+ check.template operator()<rf::ValidateRequest>(cli::kValidateOptions, std::identity{});
+ using Kind = rf::InferenceArtifactKind;
+ struct Backend { const char* input; std::optional<Kind> expected; const char* emitted; };
+ const auto option = std::ranges::find(cli::kPredictOptions, std::string_view("--backend"), &reflect::OptionDescriptor<cli::PredictCliRequest>::name);
+ REQUIRE(option != cli::kPredictOptions.end());
+ for (const auto& backend : {Backend{"ONNX",Kind::Onnx,"onnx"}, Backend{"NaTiVe",Kind::Weights,"weights"}, Backend{"WEIGHTS",Kind::Weights,"weights"},
+                             Backend{"TRT",Kind::TensorRt,"tensorrt"}, Backend{"TensorRT",Kind::TensorRt,"tensorrt"}, Backend{"AUTO",{},"auto"}}) {
+  const auto parsed = reflect::parse<cli::PredictCliRequest>(std::array<std::string_view,2>{"--backend", backend.input}, cli::kPredictOptions);
+  REQUIRE(parsed);
+  CHECK(parsed->request.request.backend == backend.expected);
+  std::vector<std::string> emitted;
+  option->emit(emitted, parsed->request, "--backend", {}, option->kind, false);
+  CHECK((emitted == std::vector<std::string>{"--backend", backend.emitted}));
+ }
+ CHECK_FALSE(reflect::parse<cli::PredictCliRequest>(std::array<std::string_view,2>{"--backend","other"},cli::kPredictOptions));
+}

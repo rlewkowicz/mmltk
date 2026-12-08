@@ -370,7 +370,7 @@ void test_ui_settings_round_trip() {
  annotate.output_dir = "/tmp/annotated-scenes";
  annotate.full_frame = true;
  export_state.weights_path = "/tmp/export.pt";
- export_state.allow_fp16 = false;
+ export_state.deployment.precision = mmltk::backend::models::rfdetr::DeploymentPrecision::Float32;
  export_state.export_onnx = false;
  export_state.build_tensorrt = true;
  train.visualize_augmentation_in_explore = true;
@@ -526,7 +526,7 @@ void test_ui_settings_round_trip() {
  REQUIRE((loaded_annotate.source.kind == SourceKind::ImageFolder));
  REQUIRE((loaded_annotate.source.image_directory == "/tmp/images"));
  REQUIRE((loaded_annotate.full_frame));
- REQUIRE((!loaded_export.allow_fp16));
+ REQUIRE((loaded_export.deployment.precision == mmltk::backend::models::rfdetr::DeploymentPrecision::Float32));
  CHECK_FALSE(loaded_export.export_onnx);
  CHECK(loaded_export.build_tensorrt);
  REQUIRE((loaded_train.visualize_augmentation_in_explore));
@@ -1817,6 +1817,122 @@ TEST_CASE("validation lane count survives flat and nested settings persistence",
  auto restored = default_gui_settings_state();
  apply_gui_settings(snapshot_gui_settings(state), restored);
  CHECK(restored.workflows.validate.request.lanes == 7);
+}
+TEST_CASE("Deployment recipes round trip independently of native workflow precision and legacy export flags", "[settings][deployment]") {
+ namespace rf = mmltk::backend::models::rfdetr;
+ auto state = default_gui_settings_state();
+ const rf::DeploymentBuild build{.precision=rf::DeploymentPrecision::MixedInt8Float16, .batch_size=2,
+                                .calibration=rf::DeploymentCalibration{rf::CalibrationSource::NormalizedArray,"/representative.npy",17}};
+ state.workflows.train.request.deployment = state.workflows.predict.request.deployment = state.workflows.validate.request.deployment = state.workflows.live.request.deployment = build;
+ auto& exported = state.workflows.export_state;
+ exported.model_source = ModelSelectionSource::Custom;
+ exported.model_input = ModelArtifactInputKind::Onnx;
+ exported.onnx_path = "/models/selected.onnx";
+ exported.class_layout_path = "/models/catalog.json";
+ exported.output = {.automatic = false, .directory = "/output/custom"};
+ exported.export_onnx = true;
+ exported.build_tensorrt = false;
+ exported.deployment = build;
+ const auto check_export = [&](const ExportViewState& value) {
+  CHECK(value.model_source == exported.model_source);
+  CHECK(value.model_input == exported.model_input);
+  CHECK(value.onnx_path == exported.onnx_path);
+  CHECK(value.class_layout_path == exported.class_layout_path);
+  CHECK(value.export_onnx == exported.export_onnx);
+  CHECK(value.build_tensorrt == exported.build_tensorrt);
+  CHECK(value.output == exported.output);
+  CHECK(value.deployment == build);
+ };
+ const nlohmann::json flat = exported;
+ check_export(flat.get<ExportViewState>());
+ auto json = snapshot_gui_settings(state);
+ auto restored = default_gui_settings_state();
+ apply_gui_settings(json, restored);
+ CHECK(restored.workflows.train.request.deployment == build);
+ CHECK(restored.workflows.predict.request.deployment == build);
+ CHECK(restored.workflows.validate.request.deployment == build);
+ CHECK(restored.workflows.live.request.deployment == build);
+ check_export(restored.workflows.export_state);
+ nlohmann::json partial{{"schema_version", json.at("schema_version")}};
+ auto& workflows = partial["workflows"];
+ workflows["train"]["training"] = nlohmann::json::object();
+ workflows["predict"]["predict"]["threshold"] = 0.5;
+ workflows["validate"]["validation"] = nlohmann::json::object();
+ workflows["live"]["request"] = nlohmann::json::object();
+ workflows["export"]["export"]["simplify"] = true;
+ workflows["export"]["export"]["build_tensorrt"] = false;
+ apply_gui_settings(partial, restored);
+ CHECK(restored.workflows.train.request.deployment == build);
+ CHECK(restored.workflows.predict.request.deployment == build);
+ CHECK(restored.workflows.validate.request.deployment == build);
+ CHECK(restored.workflows.live.request.deployment == build);
+ CHECK(restored.workflows.predict.request.threshold == 0.5F);
+ CHECK(restored.workflows.export_state.simplify);
+ check_export(restored.workflows.export_state);
+ workflows["train"]["training"]["deployment"] = nullptr;
+ workflows["predict"]["predict"]["deployment"] = nullptr;
+ workflows["validate"]["validation"]["deployment"] = nullptr;
+ workflows["live"]["request"]["deployment"] = nullptr;
+ apply_gui_settings(partial, restored);
+ CHECK_FALSE(restored.workflows.train.request.deployment);
+ CHECK_FALSE(restored.workflows.predict.request.deployment);
+ CHECK_FALSE(restored.workflows.validate.request.deployment);
+ CHECK_FALSE(restored.workflows.live.request.deployment);
+ using Value=mmltk::frameworks::serialization::wire::FlatValue;
+ const std::string prefix="workflows.predict.request.deployment";
+ const std::array disable{SettingsValueUpdate{prefix,Value{false}}};
+ REQUIRE(apply_gui_settings_values(restored,disable));
+ CHECK_FALSE(restored.workflows.predict.request.deployment);
+ const std::array enable{SettingsValueUpdate{prefix,Value{true}}};
+ REQUIRE(apply_gui_settings_values(restored,enable));
+ REQUIRE(restored.workflows.predict.request.deployment);
+ CHECK(restored.workflows.predict.request.deployment->precision==rf::DeploymentPrecision::Float16);
+ CHECK_FALSE(restored.workflows.predict.request.deployment->calibration);
+ for (bool engine : {false, true}) for (bool allow : {false, true}) {
+  auto old = snapshot_gui_settings(default_gui_settings_state());
+  auto& feature=old["workflows"]["export"];
+  feature["export"].erase("deployment");
+  feature["export"]["build_tensorrt"]=engine;
+  feature["execution"]["allow_fp16"]=allow;
+  auto historical=default_gui_settings_state();
+  apply_gui_settings(old,historical);
+  CHECK(historical.workflows.export_state.deployment.precision == (engine && allow ? rf::DeploymentPrecision::Float16 : rf::DeploymentPrecision::Float32));
+  CHECK_FALSE(historical.workflows.train.request.deployment);
+ }
+}
+TEST_CASE("Persisted Predict backend spellings restore a typed automatic or explicit selection", "[gui][settings][deployment]") {
+ namespace rf = mmltk::backend::models::rfdetr;
+ using Kind = rf::InferenceArtifactKind;
+ auto state = default_gui_settings_state();
+ auto& predict = state.workflows.predict;
+ predict.request.threshold = 0.58F;
+ predict.model_source = ModelSelectionSource::Custom;
+ predict.model_input = ModelArtifactInputKind::Weights;
+ predict.request.weights_path = "/models/input.pt";
+ auto document = snapshot_gui_settings(state);
+ auto& preference = document["workflows"]["predict"]["predict"]["backend"];
+ struct Choice { const char* stored; std::optional<Kind> expected; const char* canonical; };
+ for (const auto& choice : {Choice{"ONNX", Kind::Onnx, "onnx"}, Choice{"WEIGHTS", Kind::Weights, "weights"}, Choice{"NATIVE", Kind::Weights, "weights"},
+                           Choice{"TrT", Kind::TensorRt, "tensorrt"}, Choice{"TensorRT", Kind::TensorRt, "tensorrt"}, Choice{"AUTO", {}, "auto"}, Choice{"", {}, "auto"}}) {
+  preference = choice.stored;
+  auto restored = default_gui_settings_state();
+  apply_gui_settings(document, restored);
+  const auto& selected = restored.workflows.predict;
+  CHECK(selected.request.backend == choice.expected);
+  CHECK(selected.request.weights_path == predict.request.weights_path);
+  CHECK(selected.request.threshold == predict.request.threshold);
+  const nlohmann::json flat = selected;
+  CHECK(flat.at("backend") == choice.canonical);
+  CHECK(flat.get<PredictViewState>().request.backend == choice.expected);
+ }
+ using Value = mmltk::frameworks::serialization::wire::FlatValue;
+ const std::string path = "workflows.predict.request.backend";
+ const std::array explicit_target{SettingsValueUpdate{path, Value{static_cast<std::uint64_t>(Kind::Onnx)}}};
+ REQUIRE(apply_gui_settings_values(state, explicit_target));
+ CHECK(predict.request.backend == Kind::Onnx);
+ const std::array automatic{SettingsValueUpdate{path, Value{}}};
+ REQUIRE(apply_gui_settings_values(state, automatic));
+ CHECK_FALSE(predict.request.backend);
 }
 TEST_CASE("Workflow precision persists explicit choices and migrates prior AMP flags", "[settings][precision]") {
  namespace rf = mmltk::backend::models::rfdetr;

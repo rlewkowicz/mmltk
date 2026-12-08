@@ -11,6 +11,7 @@ module;
 #include <stop_token>
 #include <stdexcept>
 #include <string>
+#include <string_view>
 #include <vector>
 #include "src/backend/ml/runtime/analysis_storage.h"
 #include "src/backend/ml/runtime/backend_factory.h"
@@ -38,7 +39,7 @@ struct RfdetrRuntimeBackendOptions final {
  std::size_t maximum_detections = 500U;
  std::filesystem::path save_compiled_model_path{};
  ComputePrecision native_precision = ComputePrecision::Float16;
- std::optional<DeploymentBuild> deployment;
+ std::optional<DeploymentBuild> deployment{};
  std::shared_ptr<const ClassArtifactAdmission> admission{};
  std::stop_token stop{};
  std::function<void(const std::filesystem::path&)> artifact_published{};
@@ -50,12 +51,15 @@ struct ResolvedInferenceArtifact final {
  InferenceArtifactKind kind = InferenceArtifactKind::Weights;
  std::string backend_name;
  std::filesystem::path path;
- bool compile_onnx_to_tensorrt = false;
+ std::optional<InferenceArtifactKind> build_source{};
+ [[nodiscard]] InferenceArtifactKind input_kind() const noexcept { return build_source.value_or(kind); }
  std::shared_ptr<const ClassArtifactAdmission> admission{};
+ std::function<void(std::stop_token)> verify_selection{};
 };
-[[nodiscard]] ResolvedInferenceArtifact resolve_inference_artifact(const ModelArtifactRequest& artifacts, std::string backend);
+[[nodiscard]] ResolvedInferenceArtifact resolve_inference_artifact(const ModelArtifactRequest& artifacts, std::string_view backend, bool deployment = false);
+[[nodiscard]] ResolvedInferenceArtifact resolve_inference_artifact(const ModelArtifactRequest& artifacts, std::optional<InferenceArtifactKind> backend, bool deployment = false);
 [[nodiscard]] ModelArtifactRequest select_inference_artifact(const ModelArtifactRequest& artifacts, const ResolvedInferenceArtifact& resolved);
-[[nodiscard]] ResolvedModelArtifacts describe_inference_artifact(const ModelArtifactRequest& request, const ResolvedInferenceArtifact& artifact, std::uint32_t resolution);
+[[nodiscard]] ResolvedModelArtifacts describe_inference_artifact(const ModelArtifactRequest& request, const ResolvedInferenceArtifact& artifact, std::uint32_t resolution, std::stop_token stop = {});
 // Selected queries retain deferred model-resolution masks and selected joint packets.
 // The custody handle keeps their exact allocations across subsequent lane submissions.
 struct RfdetrOutputSelection final {

@@ -1186,7 +1186,7 @@ class Wrapper {
  static bool path_option(const std::string& name) {
   static const std::set<std::string> options{
    "--source-dir", "--output-dir", "--cache-dir", "--compiled", "--weights", "--class-layout", "--resume", "--onnx", "--tensorrt", "--output", "--input", "--save-engine", "--report-json", "--source",
-   "--train-compiled", "--val-compiled", "--test-compiled", "--dist-store-file", "--file", "--start-at", "--log-file", "--log-dir", "source_dir", "output_dir", "compiled"
+   "--train-compiled", "--val-compiled", "--test-compiled", "--calibration-path", "--dist-store-file", "--file", "--start-at", "--log-file", "--log-dir", "source_dir", "output_dir", "compiled"
   };
   return options.contains(name);
  }

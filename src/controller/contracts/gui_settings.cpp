@@ -134,7 +134,7 @@ constexpr auto record_limits = [] {
  using Limits = frameworks::serialization::wire::Limits;
  if constexpr (std::same_as<T, LiveViewState>)
   return kLiveSettingsPersistenceLimits;
- else if constexpr (std::same_as<T, rfdetr::TrainRecipeSettings> || std::same_as<T, rfdetr::TrainLaneConfiguration> || std::same_as<T, rfdetr::TrainDataPolicy>)
+ else if constexpr (std::same_as<T, rfdetr::DeploymentBuild> || std::same_as<T, rfdetr::TrainRecipeSettings> || std::same_as<T, rfdetr::TrainLaneConfiguration> || std::same_as<T, rfdetr::TrainDataPolicy>)
   return Limits{.max_bytes = rfdetr::kMaximumTrainRequestJsonBytes, .max_items = 4096, .max_depth = 32};
  else
   return Limits{.max_bytes = 0};
@@ -150,6 +150,12 @@ nlohmann::json persisted_record(const T& value) {
  }
  return record;
 }
+void migrate_export_deployment(nlohmann::json& output, const nlohmann::json& execution) {
+ const bool legacy_output = output.contains("export_onnx") && output.contains("build_tensorrt");
+ if (output.contains("deployment") || (!legacy_output && !execution.contains("allow_fp16"))) return;
+ const bool fp16 = output.value("build_tensorrt", true) && execution.value("allow_fp16", true);
+ output["deployment"] = persisted_record(rfdetr::DeploymentBuild{.precision = fp16 ? rfdetr::DeploymentPrecision::Float16 : rfdetr::DeploymentPrecision::Float32});
+}
 struct JsonFieldWriter {
  nlohmann::json& json;
  template <typename T>
@@ -162,6 +168,10 @@ struct JsonFieldWriter {
    json[key] = value;
   }
  }
+ void operator()(const char* key, const std::optional<rfdetr::DeploymentBuild>& value) const {
+  json[key] = value ? persisted_record(*value) : nlohmann::json(nullptr);
+ }
+ void operator()(const char* key, const std::optional<rfdetr::InferenceArtifactKind>& backend) const { json[key] = rfdetr::inference_backend_spelling(backend); }
  void operator()(const char* key, const rfdetr::CompilationMode& value) const { json[key] = static_cast<int>(value); }
  void operator()(const char* key, const rfdetr::TrainLrSchedulerKind& value) const { json[key] = rfdetr::cli_enum_spelling(value); }
  void operator()(const char* key, const rfdetr::TrainAssignmentKind& value) const { json[key] = rfdetr::cli_enum_spelling(value); }
@@ -181,7 +191,7 @@ void apply_known_json_fields(nlohmann::json& destination, const nlohmann::json& 
  for (auto& [key, value] : destination.items()) {
   const auto found = patch.find(key);
   if (found == patch.end()) continue;
-  if (value.is_object())
+  if (value.is_object() && found->is_object())
    apply_known_json_fields(value, *found);
   else
    value = *found;
@@ -209,6 +219,15 @@ struct JsonFieldReader {
   } else {
    get_optional(json, key, value);
   }
+ }
+ void operator()(const char* key, std::optional<rfdetr::DeploymentBuild>& value) const {
+  const auto found = json.find(key);
+  if (found == json.end()) return;
+  if (found->is_null()) value.reset();
+  else value = frameworks::serialization::decode_reflected_json<rfdetr::DeploymentBuild>(found->dump(), record_limits<rfdetr::DeploymentBuild>);
+ }
+ void operator()(const char* key, std::optional<rfdetr::InferenceArtifactKind>& backend) const {
+  if (auto found = json.find(key); found != json.end()) backend = rfdetr::parse_inference_backend(found->get<std::string>());
  }
  void operator()(const char* key, rfdetr::CompilationMode& value) const { get_optional_compile_mode(json, key, value); }
  void operator()(const char* key, rfdetr::TrainLrSchedulerKind& value) const {
@@ -357,6 +376,7 @@ constexpr auto validate_dataset_fields = [](auto& request, const auto& visit) {
 constexpr auto train_execution_target_fields = [](auto& state, const auto& visit) { visit_record_fields<TrainExecutionPaneState>(state, visit); };
 constexpr auto train_training_fields = [](auto& state, const auto& visit) {
  auto& request = state.request;
+ visit_record_fields<rfdetr::OptionalDeploymentRequest>(request, visit);
  visit("recipe", request.recipe);
  visit("lane_configuration", request.lane_configuration);
  visit("data_policy", request.data_policy);
@@ -510,9 +530,11 @@ constexpr auto train_flat_fields = [](auto& state, auto& artifact_state, const a
 };
 // The "validation" workflow section; also reused inside the flat ValidateViewState layout.
 constexpr auto validation_fields = [](auto& state, const auto& visit) {
+ visit_record_fields<rfdetr::OptionalDeploymentRequest>(state, visit);
  visit("save_engine_path", state.save_engine_path);
  visit("split", state.split);
  visit("eval_order", state.eval_order);
+ visit("deployment_backend", state.deployment_backend);
  visit("resolution", state.resolution);
  visit("limit_images", state.limit_images);
  visit("alignment_images", state.alignment_images);
@@ -538,6 +560,7 @@ constexpr auto validate_flat_fields = [](auto& state, const auto& visit) {
  validation_fields(state, visit);
 };
 constexpr auto predict_fields = [](auto& state, const auto& visit) {
+ visit_record_fields<rfdetr::OptionalDeploymentRequest>(state, visit);
  visit("resize_method", state.resize_method);
  visit("backend", state.backend);
  visit("batch_size", state.batch_size);
@@ -571,16 +594,17 @@ constexpr auto annotate_flat_fields = [](auto& state, const auto& visit) {
  annotate_fields(state, visit);
 };
 constexpr auto export_fields = [](auto& state, const auto& visit) {
+ visit("deployment", state.deployment);
  visit("opset_version", state.opset_version);
  visit("export_onnx", state.export_onnx);
  visit("build_tensorrt", state.build_tensorrt);
  visit("simplify", state.simplify);
 };
 constexpr auto export_flat_fields = [](auto& state, const auto& visit) {
+ visit("onnx_path", state.onnx_path);
  visit("weights_path", state.weights_path);
  if constexpr (requires { state.class_layout_path; }) visit("class_layout_path", state.class_layout_path);
  visit("device_id", state.device_id);
- visit("allow_fp16", state.allow_fp16);
  export_fields(state, visit);
 };
 constexpr auto ui_settings_fields = [](auto& state, const auto& visit) { visit_record_fields<UiSettingsState>(state, visit); };
@@ -650,6 +674,11 @@ nlohmann::json normalize_gui_settings_document_impl(const nlohmann::json& j) {
  if (mmltk::frameworks::serialization::decode_json_integer_exact<std::uint32_t>(*schema_it) != kGuiSettingsSchemaVersion) { throw std::runtime_error("unsupported GUI settings schema_version"); }
  auto normalized = j;
  if (auto workflows = normalized.find("workflows"); workflows != normalized.end() && workflows->is_object()) {
+  if (auto stored = workflows->find("export"); stored != workflows->end() && stored->is_object()) {
+   auto& output = (*stored)["export"];
+   if (output.is_null()) output = nlohmann::json::object();
+   if (output.is_object()) migrate_export_deployment(output, stored->value("execution", nlohmann::json::object()));
+  }
   for (const auto* workflow : {"train", "validate", "predict"}) {
    auto selected = workflows->find(workflow);
    if (selected == workflows->end() || !selected->is_object()) continue;
@@ -724,7 +753,8 @@ void convert(JsonWrite<ExportViewState> value) {
  add_workflow_selection_json(j, s);
 }
 void convert(JsonRead<ExportViewState> value) {
- const auto& j = value.json;
+ auto j = value.json;
+ migrate_export_deployment(j, j);
  auto& s = value.state;
  export_flat_fields(s, JsonFieldReader{j});
  apply_workflow_selection_json(j, s);
@@ -835,7 +865,7 @@ nlohmann::json snapshot_workflows(const GuiSettingsState& settings) {
  }
  {
   const ExportViewState& s = settings.workflows.export_state;
-  nlohmann::json export_json = snapshot_workflow_artifacts_and_execution(s, train_model_artifacts_shape(), s, export_execution_fields);
+  nlohmann::json export_json = snapshot_workflow_artifacts_and_execution(s, ModelArtifactsShape{.tensorrt=false}, s, export_execution_fields);
   export_json[kExportKey] = snapshot_fields(s, export_fields);
   export_json["output"] = snapshot_fields(s.output, output_selection_fields);
   j["export"] = std::move(export_json);
@@ -882,7 +912,7 @@ void apply_workflows(const nlohmann::json& j, GuiSettingsState& settings) {
   [](const nlohmann::json& annotate, AnnotateViewState& s) { apply_source_workflow(annotate, s, ModelArtifactsShape{}, s, annotate_execution_fields, kAnnotateKey, annotate_fields); });
  apply_workflow(*workflows_json, &settings.workflows.export_state, "export", [](const nlohmann::json& export_json, ExportViewState& s) {
   apply_workflow_section(export_json, s.output, "output", output_selection_fields);
-  apply_section_workflow(export_json, s, train_model_artifacts_shape(), s, export_execution_fields, kExportKey, export_fields);
+  apply_section_workflow(export_json, s, ModelArtifactsShape{.tensorrt=false}, s, export_execution_fields, kExportKey, export_fields);
  });
  JsonFieldReader{*workflows_json}("live", settings.workflows.live);
  apply_workflow(*workflows_json, &settings.workflows.explore, kExploreKey, [](const nlohmann::json& explore, ExploreViewState& s) { explore.get_to(s); });

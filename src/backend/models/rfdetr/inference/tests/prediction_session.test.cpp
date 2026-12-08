@@ -3118,6 +3118,75 @@ TEST_CASE("Validation binds a consumed ONNX descriptor before TensorRT-only mate
  const auto engine_descriptor = rfdetr::detail::read_class_descriptor(request.save_engine_path.string() + ".classes.json");
  CHECK(engine_descriptor.layout == layout);
  CHECK(engine_descriptor.artifact_sha256 == io::sha256_hex(io::sha256_file(request.save_engine_path)));
+ {
+  auto explicit_build = request;
+  explicit_build.eval_order = "onnx,tensorrt";
+  explicit_build.deployment = rfdetr::DeploymentBuild{.precision = rfdetr::DeploymentPrecision::Float32};
+  explicit_build.deployment_backend = rfdetr::InferenceArtifactKind::TensorRt;
+  explicit_build.save_engine_path = root.path() / "explicit.engine";
+  explicit_build.write_report_json = true;
+  explicit_build.report_json_path = root.path() / "deployment.json";
+  const auto result = session.Run(explicit_build, command);
+  const auto& imported = result.backends.at("onnx");
+  const auto& built = result.backends.at("tensorrt");
+  CHECK_FALSE(imported.requested);
+  CHECK_FALSE(imported.model_info.deployment);
+  REQUIRE(built.requested == explicit_build.deployment);
+  REQUIRE(built.model_info.deployment);
+  CHECK(built.model_info.deployment->precision == rfdetr::DeploymentPrecision::Float32);
+  CHECK(built.model_info.deployment->recipe == rfdetr::kDeploymentRecipe);
+  CHECK(built.model_info.deployment->calibration_rows == 0);
+  rfdetr::write_validation_report(explicit_build, result);
+  std::ifstream input(explicit_build.report_json_path);
+  const auto backends = nlohmann::json::parse(input).at("backends");
+  CHECK(backends.at("onnx").at("requested_deployment") == "as-supplied");
+  CHECK(backends.at("onnx").at("deployment_request").is_null());
+  CHECK(backends.at("onnx").at("deployment").is_null());
+  CHECK(backends.at("tensorrt").at("requested_deployment") == "Float32");
+  CHECK(backends.at("tensorrt").at("deployment_request").at("calibration").is_null());
+  CHECK(backends.at("tensorrt").at("deployment") == nlohmann::json::parse(rfdetr::encode_deployment_fact(*built.model_info.deployment)));
+  auto alternate = explicit_build;
+  alternate.eval_order = "tensorrt";
+  alternate.onnx_path = root.path() / "alternate.onnx";
+  alternate.preset_name = "rf-detr-nano";
+  alternate.class_layout_path = root.path() / "alternate.classes.json";
+  alternate.save_engine_path = root.path() / "alternate.engine";
+  mmltk_onnx::ModelProto graph;
+  {
+   std::ifstream source_bytes(source, std::ios::binary);
+   REQUIRE(graph.ParseFromIstream(&source_bytes));
+   for (auto& value : *graph.mutable_graph()->mutable_initializer())
+    if (value.name() == "pred_logits_values") value.set_float_data(0, 3.F);
+   std::ofstream alternate_bytes(alternate.onnx_path, std::ios::binary);
+   REQUIRE(graph.SerializeToOstream(&alternate_bytes));
+  }
+  rfdetr::test_support::write_class_descriptor_fixture(alternate.class_layout_path, {1, io::sha256_hex(io::sha256_file(alternate.onnx_path)), layout});
+  REQUIRE(session.Run(alternate, command).processed_images == 1U);
+  const rfdetr::ClassArtifactAdmission replacement(alternate.save_engine_path);
+  REQUIRE(replacement.file()->sha256 != io::sha256_file(explicit_build.save_engine_path));
+  rfdetr::ValidationDelivery between;
+  between.sample = [](auto) {};
+  bool installed_replacement = false;
+  between.samples_selected = [&](auto, auto) {
+   rfdetr::ClassArtifactPublication(explicit_build.save_engine_path).PublishCopy(replacement);
+   installed_replacement = true;
+  };
+  CHECK_THROWS(session.Run(explicit_build, command, between));
+  REQUIRE(installed_replacement);
+
+  rfdetr::RfdetrRuntimeBackendOptions direct{.backend="tensorrt", .device=0, .command_stream=command, .static_resolution=8, .maximum_detections=2};
+  direct.artifacts.tensorrt_path = alternate.save_engine_path;
+  const rfdetr::ClassArtifactAdmission original(alternate.onnx_path, alternate.class_layout_path);
+  direct.verify_selection = [&](std::stop_token token) { original.RequireNamedSourcesUnchanged(token); };
+  auto retained = rfdetr::make_rfdetr_runtime_backend(direct);
+  const auto installed_companion = rfdetr::class_companion_path(alternate.save_engine_path);
+  const auto copy = root.path() / "replacement-companion.json";
+  std::filesystem::copy_file(installed_companion, copy);
+  std::filesystem::rename(copy, installed_companion);
+  CHECK_FALSE(retained->sources_match({}));
+  CHECK_THROWS(retained->MakeLane(command));
+  CHECK(retained->Close() == mmltk::backend::ml::runtime::kRuntimeSuccess);
+ }
  for (const auto order : {"onnx,tensorrt", "tensorrt,onnx"}) {
   request.eval_order = order;
   const auto mixed = session.Run(request, command);
@@ -4419,7 +4488,7 @@ TEST_CASE("Native keypoint validation maps classes and named joints in both metr
  predict.resolution = config.resolution;
  predict.source_kind = rfdetr::PredictSourceKind::CompiledDataset;
  predict.compiled_path = data::testsupport::compiled_bin_path(fixture);
- predict.backend = "weights";
+ predict.backend = rfdetr::InferenceArtifactKind::Weights;
  predict.precision = mmltk::backend::models::rfdetr::ComputePrecision::Float32;
  predict.compilation_mode = rfdetr::CompilationMode::kNone;
  predict.include_masks = false;
@@ -4813,7 +4882,7 @@ TEST_CASE("scratch training products predict and validate without their encoder 
  predict.resolution = trained.artifacts.config.resolution;
  predict.compiled_path = training.train_compiled_path;
  predict.source_kind = rfdetr::PredictSourceKind::CompiledDataset;
- predict.backend = "weights";
+ predict.backend = rfdetr::InferenceArtifactKind::Weights;
  predict.precision = mmltk::backend::models::rfdetr::ComputePrecision::Float32;
  predict.compilation_mode = rfdetr::CompilationMode::kNone;
  predict.progress_bar = false;

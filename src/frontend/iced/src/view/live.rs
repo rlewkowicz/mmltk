@@ -31,6 +31,7 @@ pub(crate) fn ready_model<'a>(
         && snapshot.modelphase == LiveModelPhase::Ready
         && live.enablemodel
         && ready.model.engine == live.engine
+        && ready.model.deployment == live.request.deployment
         && crate::generated::project_model_settings(settings, crate::generated::FeatureId::Live)
             .as_ref()
             == Some(&ready.model.selection))
@@ -101,6 +102,7 @@ pub enum Command {
 
 #[derive(Debug, Clone)]
 pub enum Message {
+    Deployment(crate::view::shared::deployment::Message),
     Panel(Panel),
     Policy(classes::Edit),
     Region(regions::Action),
@@ -660,8 +662,10 @@ impl Component {
                     .spacing(8),
                 )
             ),
+            ready.map(|ready| crate::view::shared::status_text(crate::view::shared::deployment::provenance(ready.deployment.as_ref()))),
             self.model_card
                 .view_with(card, options.into(), Message::Model),
+            crate::view::shared::deployment::view(crate::generated::FeatureId::Live, settings, settings_edit_available).map(Message::Deployment),
             crate::view::workflow::primary_action(
                 crate::generated::FeatureId::Live,
                 model.primary_action_active(crate::generated::FeatureId::Live),
@@ -1250,6 +1254,8 @@ impl Component {
 
             Message::Refine(frame) => Outcome::Refine(frame),
             Message::Product(action) => Outcome::Product(action),
+            Message::Deployment(crate::view::shared::deployment::Message::Browse(id)) => Outcome::Dialog(id),
+            Message::Deployment(message) => Outcome::SettingsEdited(crate::view::shared::deployment::update(crate::generated::FeatureId::Live, settings, message)?),
             Message::Model(message) => {
                 let Some(outcome) =
                     self.model_card
@@ -1281,8 +1287,12 @@ impl Component {
                 },
             )?),
             Message::Engine(value) => Outcome::SettingsEdited(
-                settings.edit(crate::view::settings::EditCadence::Immediate, |draft| {
-                    crate::generated::edit_workflowsliveengine(draft, value)
+                settings.edit_group(crate::view::settings::EditCadence::Immediate, |draft| {
+                    let mut edits = vec![crate::generated::edit_workflowsliveengine(draft, value)];
+                    if value == InferenceArtifactKind::Weights && draft.workflows.live.request.deployment.is_some() {
+                        edits.push(crate::generated::edit_workflowsliverequestdeployment(draft, false));
+                    }
+                    edits
                 })?,
             ),
             Message::Confidence(value) => Outcome::SettingsEdited(
@@ -2736,7 +2746,9 @@ mod tests {
         draft.workflows.live.enablemodel = true;
         draft.workflows.live.request.weightspath = "/custom/keypoints.pt".into();
         snapshot.admittedmodel = Some(crate::generated::LiveReadyModel {
+            deployment: None,
             model: crate::generated::LiveModelSelection {
+                deployment: None,
                 selection: crate::generated::project_model_settings(&draft, FeatureId::Live)
                     .unwrap(),
                 engine: draft.workflows.live.engine,

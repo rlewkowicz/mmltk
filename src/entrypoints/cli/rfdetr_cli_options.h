@@ -5,6 +5,7 @@
 #include <cstddef>
 #include <expected>
 #include <filesystem>
+#include <stdexcept>
 #include <string>
 #include <string_view>
 #include <system_error>
@@ -109,34 +110,56 @@ inline constexpr std::array kNormalizeOptions{
  MMLTK_CLI_NAMED(Normalize, class_layout_path, "--class-layout", "Digest-bound class descriptor", "Model input"),
  MMLTK_CLI_NAMED(Normalize, input_path, "--input", "Input upstream checkpoint", "Input and output"), MMLTK_CLI_NAMED(Normalize, output_path, "--output", "Output native checkpoint", "Input and output")
 };
-using BuildPrecision = Build::within<&BuildEngineRequest::deployment>;
-using ExportPrecision = Export::within<&ExportOnnxRequest::deployment>;
-// A calibration flag admits the optional record. Omitted flags never create calibration.
-template<class Request,auto Member>
-consteval auto calibration_option(std::string_view name,std::string_view help) {
- constexpr auto path=reflection::member_path<&Request::deployment,&rfdetr::DeploymentBuild::calibration,Member>;
- constexpr auto present=+[](const Request& request) noexcept {return request.deployment.calibration.has_value();};
- auto descriptor=reflection::option<Request,path,present>(name,help,"Calibration");
- descriptor.assign=+[](Request& request,std::string_view value,bool negated,reflection::FieldConstraint constraint) {
-  if (!request.deployment.calibration) request.deployment.calibration.emplace();
-  return reflection::assign_accessed<Request,path>(request,value,negated,constraint);
+// Preserve one set of typed paths, constraints and emission decisions for every command.
+template<class Scope, auto... Members>
+consteval auto deployment_option(std::string_view name, std::string_view help) {
+ using Request = typename Scope::request_type;
+ constexpr auto root = Scope::template path<&Scope::owner_type::deployment>;
+ constexpr auto field = Scope::template path<&Scope::owner_type::deployment, Members...>;
+ constexpr bool optional = reflection::OptionalValue<reflection::accessor_value_t<Request, root>>::value;
+ constexpr bool calibration = sizeof...(Members) == 2;
+ constexpr auto present = +[](const Request& request) noexcept {
+  const auto& selected = decltype(root){}(request);
+  if constexpr (optional) return selected.has_value() && (!calibration || selected->calibration.has_value());
+  else return !calibration || selected.calibration.has_value();
+ };
+ auto descriptor = reflection::option<Request, field, present>(name, help, calibration ? "Calibration" : "Deployment");
+ descriptor.assign = +[](Request& request, std::string_view value, bool negated, reflection::FieldConstraint constraint) {
+  auto& selected = decltype(root){}(request);
+  auto& build = [&]() -> rfdetr::DeploymentBuild& {
+   if constexpr (optional) return selected ? *selected : selected.emplace();
+   else return selected;
+  }();
+  if constexpr (calibration) {
+   if (!build.calibration) build.calibration.emplace();
+  }
+  return reflection::assign_accessed<Request, field>(request, value, negated, constraint);
  };
  return descriptor;
 }
-inline constexpr std::array kBuildEngineOptions{
+template<class Scope, class Options>
+consteval auto with_deployment_options(Options options) {
+ using B = rfdetr::DeploymentBuild;
+ using C = rfdetr::DeploymentCalibration;
+ constexpr bool explicit_build = std::same_as<Scope, Build> || std::same_as<Scope, Export>;
+ return std::apply([](auto... existing) {
+  return std::array{existing...,
+   deployment_option<Scope, &B::precision>(explicit_build ? "--precision" : "--deployment-precision", "Graph precision (Float32, Float16 or MixedInt8Float16)"),
+   deployment_option<Scope, &B::batch_size>(explicit_build ? "--batch-size" : "--deployment-batch-size", "Fixed batch or dynamic profile optimum"),
+   deployment_option<Scope, &B::maximum_batch_size>(explicit_build ? "--maximum-batch-size" : "--deployment-maximum-batch-size", "Maximum batch for a dynamic input"),
+   deployment_option<Scope, &B::calibration, &C::source>("--calibration-source", "Representative image directory, normalized array, compiled dataset or selected training split"),
+   deployment_option<Scope, &B::calibration, &C::path>("--calibration-path", "Representative samples"),
+   deployment_option<Scope, &B::calibration, &C::image_limit>("--calibration-limit", "Maximum selected directory images or compiled slots")};
+ }, options);
+}
+inline constexpr auto kBuildEngineOptions = with_deployment_options<Build>(std::array{
  MMLTK_CLI_NAMED(Build, class_layout_path, "--class-layout", "Digest-bound class descriptor", "Model input"), MMLTK_CLI_NAMED(Build, onnx_path, "--onnx", "ONNX model path", "Input and output"),
  MMLTK_CLI_NAMED(Build, output_path, "--output", "Output TensorRT engine path", "Input and output"), MMLTK_CLI_NAMED(Build, preset_name, "--preset", "Declared RF-DETR preset", "Input and output"),
  MMLTK_CLI_OPTION(Build, resolution, "Square model resolution", "Input and output"), MMLTK_CLI_OPTION(Build, device_id, "CUDA device id", "Execution", "--gpu"),
  MMLTK_CLI_OPTION(Build, as_supplied, "Compile the declared graph types without conversion", "Execution"),
- MMLTK_CLI_OPTION(Build, timing_cache, "Optional TensorRT timing cache file", "Execution"),
- MMLTK_CLI_OPTION(BuildPrecision, precision, "Graph precision (Float32, Float16 or MixedInt8Float16)", "Execution"),
- MMLTK_CLI_OPTION(BuildPrecision, batch_size, "Fixed batch or dynamic profile optimum", "Execution"),
- MMLTK_CLI_OPTION(BuildPrecision, maximum_batch_size, "Maximum batch for a dynamic ONNX input", "Execution"),
- calibration_option<BuildEngineRequest,&rfdetr::DeploymentCalibration::source>("--calibration-source","ImageDirectory, NormalizedArray or CompiledDataset"),
- calibration_option<BuildEngineRequest,&rfdetr::DeploymentCalibration::path>("--calibration-path","Representative samples"),
- calibration_option<BuildEngineRequest,&rfdetr::DeploymentCalibration::image_limit>("--calibration-limit","Maximum selected directory images or compiled slots")
-};
-inline constexpr std::array kExportOnnxOptions{
+ MMLTK_CLI_OPTION(Build, timing_cache, "Optional TensorRT timing cache file", "Execution")
+});
+inline constexpr auto kExportOnnxOptions = with_deployment_options<Export>(std::array{
  MMLTK_CLI_NAMED(Export, class_layout_path, "--class-layout", "Digest-bound class descriptor", "Model input"),
  MMLTK_CLI_NAMED(Export, weights_path, "--weights", "RF-DETR checkpoint path", "Input and output"),
  // CLEANUP-IGNORE: Export and TensorRT build expose separate reflected request schemas despite shared artifact
@@ -146,14 +169,8 @@ inline constexpr std::array kExportOnnxOptions{
  MMLTK_CLI_OPTION(Export, opset_version, "ONNX opset version", "Execution"),
  // CLEANUP-IGNORE: Adjacent command arrays join an Export tail to separately typed Evaluate loading options.
  MMLTK_CLI_OPTION(Export, simplify, "Run ONNX validation", "Execution"),
- MMLTK_CLI_NAMED(Export, onnx_path, "--onnx", "Floating source ONNX", "Model input"),
- MMLTK_CLI_OPTION(ExportPrecision, precision, "Graph precision (Float32, Float16 or MixedInt8Float16)", "Execution"),
- MMLTK_CLI_OPTION(ExportPrecision, batch_size, "Fixed batch or dynamic profile optimum", "Execution"),
- MMLTK_CLI_OPTION(ExportPrecision, maximum_batch_size, "Maximum batch for a dynamic ONNX input", "Execution"),
- calibration_option<ExportOnnxRequest,&rfdetr::DeploymentCalibration::source>("--calibration-source","ImageDirectory, NormalizedArray or CompiledDataset"),
- calibration_option<ExportOnnxRequest,&rfdetr::DeploymentCalibration::path>("--calibration-path","Representative samples"),
- calibration_option<ExportOnnxRequest,&rfdetr::DeploymentCalibration::image_limit>("--calibration-limit","Maximum selected directory images or compiled slots")
-};
+ MMLTK_CLI_NAMED(Export, onnx_path, "--onnx", "Floating source ONNX", "Model input")
+});
 inline constexpr std::array kEvaluateOptions{
  MMLTK_CLI_NAMED(Evaluate, class_layout_path, "--class-layout", "Digest-bound class descriptor", "Model input"),
  negative_flag<EvaluateRequest, &EvaluateRequest::h2d_dataloader>("--gdrcopy", "Use GDRCopy image loading", "Execution"),
@@ -169,7 +186,19 @@ inline constexpr std::array kEvaluateOptions{
  MMLTK_CLI_NAMED(Evaluate, progress_bar, "--progress", "Render progress", "Execution", {}, "--no-progress"),
  MMLTK_CLI_NAMED(Evaluate, compilation_mode, "--compile-mode", "Native compilation mode", "Execution")
 };
-inline constexpr std::array kPredictOptions{
+inline std::expected<void, reflection::ParseError> assign_predict_backend(PredictCliRequest& state, std::string_view spelling, bool, reflection::FieldConstraint) {
+ try {
+  state.request.backend = rfdetr::parse_inference_backend(spelling);
+  return {};
+ } catch (const std::invalid_argument& error) {
+  return std::unexpected(reflection::ParseError{reflection::ParseErrorCode::InvalidValue, spelling, error.what()});
+ }
+}
+inline void emit_predict_backend(std::vector<std::string>& arguments, const PredictCliRequest& state, std::string_view name, std::string_view, reflection::OptionKind, bool) {
+ arguments.emplace_back(name);
+ arguments.emplace_back(rfdetr::inference_backend_spelling(state.request.backend));
+}
+inline constexpr auto kPredictOptions = with_deployment_options<Predict>(std::array{
  MMLTK_CLI_OPTION(Predict, resize_method, "Image-file RGB resampling: Native, TorchBilinear or TorchBilinearAntialias", "Input"),
  MMLTK_CLI_NAMED(Predict, class_layout_path, "--class-layout", "Digest-bound class descriptor", "Model input"), MMLTK_CLI_OPTION(Predict, numa_node, "GPU-local NUMA node (-1 automatic)", "Execution"),
  negative_flag<PredictCliRequest, Predict::path<&PredictRequest::h2d_dataloader>>("--gdrcopy", "Use GDRCopy image loading", "Execution"),
@@ -181,12 +210,12 @@ inline constexpr std::array kPredictOptions{
  MMLTK_CLI_OPTION(Predict, batch_size, "Batch size for inference", "Execution"), MMLTK_CLI_OPTION(Predict, max_dets_per_image, "Maximum saved detections per image", "Execution"),
  MMLTK_CLI_OPTION(Predict, device_id, "CUDA device id", "Execution", "--gpu"), MMLTK_CLI_OPTION(Predict, threshold, "Minimum score threshold", "Execution"),
  MMLTK_CLI_OPTION(Predict, workers, "Dataset worker count", "Execution"), MMLTK_CLI_OPTION(Predict, lanes, "Parallel backend lane count", "Execution"),
- MMLTK_CLI_OPTION(Predict, cpu_affinity, "Linux CPU list", "Execution"), MMLTK_CLI_OPTION(Predict, backend, "Backend preference", "Execution"),
+ MMLTK_CLI_OPTION(Predict, cpu_affinity, "Linux CPU list", "Execution"), custom_option<PredictCliRequest, Predict::path<&PredictRequest::backend>, &assign_predict_backend, &emit_predict_backend>("--backend", "Backend preference", "Execution"),
  MMLTK_CLI_OPTION(Predict, precision, "Compute precision: Float32, Float16 or BFloat16", "Execution"),
  MMLTK_CLI_NAMED(Predict, progress_bar, "--progress", "Render interactive progress", "Execution", {}, "--no-progress"),
  MMLTK_CLI_NAMED(Predict, compilation_mode, "--compile-mode", "Native compilation mode", "Execution")
-};
-inline constexpr std::array kValidateOptions{
+});
+inline constexpr auto kValidateOptions = with_deployment_options<Validate>(std::array{
  MMLTK_CLI_NAMED(Validate, compile_resize_method, "--resize-method", "Recompile RGB resampling: Native, TorchBilinear or TorchBilinearAntialias", "Dataset"),
  MMLTK_CLI_NAMED(Validate, compile_resize_mode, "--resize-mode", "Compile image geometry: Stretch or Letterbox", "Dataset"),
  MMLTK_CLI_NAMED(Validate, class_layout_path, "--class-layout", "Digest-bound class descriptor", "Model input"),
@@ -202,12 +231,13 @@ inline constexpr std::array kValidateOptions{
  MMLTK_CLI_NAMED(Validate, report_json_path, "--report-json", "Validation report JSON path", "Output"), MMLTK_CLI_OPTION(Validate, eval_order, "Backend evaluation order", "Output"),
  MMLTK_CLI_OPTION(Validate, batch_size, "Evaluation batch size", "Execution"), MMLTK_CLI_OPTION(Validate, limit_images, "Image limit", "Execution"),
  MMLTK_CLI_OPTION(Validate, candidate_count, "Selected candidate count (0: admitted model default)", "Execution"), MMLTK_CLI_OPTION(Validate, eval_max_dets, "Detection cap", "Execution"),
+ MMLTK_CLI_OPTION(Validate, deployment_backend, "Backend receiving the explicit deployment build", "Deployment"),
  MMLTK_CLI_OPTION(Validate, alignment_images, "Backend alignment sample count", "Execution"), MMLTK_CLI_OPTION(Validate, prefetch_factor, "Dataset prefetch factor", "Execution"),
  MMLTK_CLI_OPTION(Validate, device_id, "CUDA device id", "Execution", "--gpu"), MMLTK_CLI_OPTION(Validate, workers, "Dataset worker count", "Execution"),
  MMLTK_CLI_OPTION(Validate, lanes, "Parallel backend lanes", "Execution"), MMLTK_CLI_OPTION(Validate, cpu_affinity, "Linux CPU list", "Execution"),
  MMLTK_CLI_OPTION(Validate, precision, "Compute precision: Float32, Float16 or BFloat16", "Execution"), MMLTK_CLI_OPTION(Validate, log_mode, "Validation logging mode", "Execution"),
  MMLTK_CLI_OPTION(Validate, profile, "Collect validation profile", "Execution"), MMLTK_CLI_OPTION(Validate, write_report_json, "Write validation report", "Output", {}, "--no-write-report-json")
-};
+});
 template <auto Member, bool Unique>
 std::expected<void, reflection::ParseError> assign_train_integer_list(TrainCliRequest& state, const std::string_view text, bool, const reflection::FieldConstraint) {
  std::array<int, mmltk::backend::models::rfdetr::kMaximumTrainingDevices> ids{};
@@ -246,7 +276,7 @@ void emit_train_integer_list(std::vector<std::string>& arguments, const TrainCli
  MMLTK_CLI_NAMED(Augmentation::within<&GpuAugmentationConfig::Member>, probability, "--aug-" #Member "-prob", #Member " selection probability", "GPU augmentation"),      \
   MMLTK_CLI_NAMED(Augmentation::within<&GpuAugmentationConfig::Member>, min_strength, "--aug-" #Member "-min-strength", #Member " minimum strength", "GPU augmentation"), \
   MMLTK_CLI_NAMED(Augmentation::within<&GpuAugmentationConfig::Member>, max_strength, "--aug-" #Member "-max-strength", #Member " maximum strength", "GPU augmentation")
-inline constexpr std::array kTrainOptions{
+inline constexpr auto kTrainOptions = with_deployment_options<Train>(std::array{
  MMLTK_CLI_OPTION(TrainInput, request_json, "Complete canonical training request (maximum 64 KiB)", "Training"),
  MMLTK_CLI_OPTION(Recipe, nesterov, "SGD Nesterov momentum", "Optimization", {}, "--no-nesterov"), MMLTK_CLI_OPTION(Recipe, warmup_bias_lr, "Absolute SGD bias warmup learning rate", "Optimization"),
  MMLTK_CLI_NAMED(Train, class_layout_path, "--class-layout", "Digest-bound class descriptor", "Model input"),
@@ -298,7 +328,7 @@ inline constexpr std::array kTrainOptions{
  MMLTK_CLI_NAMED(Train, distributed_rank, "--dist-rank", "Worker rank", "Distributed (internal)"),
  MMLTK_CLI_NAMED(Train, distributed_world_size, "--dist-world-size", "Worker world size", "Distributed (internal)"),
  MMLTK_CLI_NAMED(Train, distributed_store_path, "--dist-store-file", "Rendezvous file", "Distributed (internal)")
-};
+});
 #undef MMLTK_AUGMENTATION_OPTIONS
 [[nodiscard]] consteval bool train_descriptor_relation_is_complete() {
  using Relation = reflection::catalog_provider_relation<TrainRecipeCatalog>;

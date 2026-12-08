@@ -81,11 +81,22 @@ void ClassArtifactPublication::RequirePreviousUnchanged() const {
  else if (std::filesystem::exists(companion_))
   throw std::runtime_error("companion appeared during publication");
 }
-void ClassArtifactPublication::Publish(std::optional<ModelClassDescriptor> descriptor, std::function_ref<bool()> cancelled,std::function_ref<void()> verify_sources) {
+std::shared_ptr<const ClassArtifactAdmission> ClassArtifactPublication::InstalledBundle::Admit(const std::filesystem::path& path, std::stop_token stop) && {
+ return std::make_shared<const ClassArtifactAdmission>(std::move(file), path, companion, stop);
+}
+void ClassArtifactPublication::Publish(std::optional<ModelClassDescriptor> descriptor, std::function_ref<bool()> cancelled,
+ std::function_ref<void()> verify_sources, InstalledBundle* installed) {
  if (published_) throw std::logic_error("RF-DETR artifact already published");
  if (stop_.stop_requested() || cancelled()) throw ArtifactPublicationCancelled{};
- if (descriptor) descriptor->artifact_sha256 = io::sha256_hex(io::sha256_file(staged_));
- Commit(descriptor ? &*descriptor : nullptr, cancelled,verify_sources);
+ InstalledBundle bundle;
+ if (descriptor || installed) {
+  auto digests = io::try_file_digests(staged_, false, [&]{ return stop_.stop_requested() || cancelled(); });
+  if (!digests) throw ArtifactPublicationCancelled{};
+  bundle.file = std::move(*digests);
+  if (descriptor) descriptor->artifact_sha256 = io::sha256_hex(bundle.file.sha256);
+ }
+ Commit(descriptor ? &*descriptor : nullptr, cancelled, verify_sources, installed ? &bundle : nullptr);
+ if (installed) *installed = std::move(bundle);
 }
 void ClassArtifactPublication::PublishCopy(const ClassArtifactAdmission& source, std::function_ref<void()> verify) {
  if (published_) throw std::logic_error("RF-DETR artifact already published");
@@ -98,18 +109,27 @@ void ClassArtifactPublication::PublishCopy(const ClassArtifactAdmission& source,
  source.RequireUnchanged(stop_);
  Commit(source.companion_descriptor(), [] { return false; }, [&] { verify(); source.RequireNamedSourcesUnchanged(stop_); });
 }
-void ClassArtifactPublication::Commit(const ModelClassDescriptor* descriptor, std::function_ref<bool()> cancelled,std::function_ref<void()> verify_sources) {
+void ClassArtifactPublication::Commit(const ModelClassDescriptor* descriptor, std::function_ref<bool()> cancelled, std::function_ref<void()> verify_sources, InstalledBundle* installed) {
  const auto checkpoint = [&] {
   previous_.lock.RequireUnchanged();
   if (stop_.stop_requested() || cancelled()) throw ArtifactPublicationCancelled{};
  };
- io::FileHandle::open_readonly(staged_.string()).sync_data();
+ const auto primary = io::FileHandle::open_readonly(staged_.string());
+ primary.sync_data();
+ if (installed) installed->file.snapshot.RequireUnchanged(primary.get(), staged_);
+ io::FileHandle companion;
  const auto staged_descriptor = staging_->path() / "classes.json";
  if (descriptor) {
-  const auto encoded = encode_class_descriptor(*descriptor);
-  auto output = io::FileHandle::create_output(staged_descriptor.string(), encoded.size());
-  output.pwrite_all(encoded.data(), encoded.size(), 0);
-  output.sync_data();
+  auto encoded = encode_class_descriptor(*descriptor);
+  companion = io::FileHandle::create_output(staged_descriptor.string(), encoded.size());
+  companion.pwrite_all(encoded.data(), encoded.size(), 0);
+  companion.sync_data();
+  if (installed) {
+   auto& proof = installed->companion.emplace();
+   proof.file.snapshot = io::FileSnapshot::Read(companion.get(), staged_descriptor);
+   proof.file.sha256 = io::sha256_bytes({reinterpret_cast<const std::uint8_t*>(encoded.data()), encoded.size()});
+   proof.bytes = std::move(encoded);
+  }
  }
  const auto commit_lock = detail::lock_class_artifact(previous_.lock, true, stop_);
  checkpoint();
@@ -129,16 +149,30 @@ void ClassArtifactPublication::Commit(const ModelClassDescriptor* descriptor, st
    backed_descriptor = true;
   }
   checkpoint();
+  if (installed) installed->file.snapshot.RequireUnchanged(primary.get(), staged_);
   std::filesystem::rename(staged_, destination_);
   installed_artifact = true;
   checkpoint();
   if (descriptor) {
+   if (installed) installed->companion->file.snapshot.RequireUnchanged(companion.get(), staged_descriptor);
    std::filesystem::rename(staged_descriptor, companion_);
    installed_descriptor = true;
   }
   checkpoint();
   io::sync_parent_directory(destination_);
   checkpoint();
+  if (installed) {
+   // Rename changes ctime. Bind the installed names to the open staged inodes
+   // while the exclusive bundle lock still protects the complete generation.
+   const auto bind_name = [](io::FileSnapshot& expected, const io::FileHandle& opened, const std::filesystem::path& name) {
+    const auto named = io::FileSnapshot::Read(opened.get(), name);
+    expected.changed_seconds = named.changed_seconds;
+    expected.changed_nanoseconds = named.changed_nanoseconds;
+    if (expected != named) throw std::runtime_error("RF-DETR staged file changed during installation: " + name.string());
+   };
+   bind_name(installed->file.snapshot, primary, destination_);
+   if (descriptor) bind_name(installed->companion->file.snapshot, companion, companion_);
+  }
   published_ = true;
  } catch (...) {
   try {

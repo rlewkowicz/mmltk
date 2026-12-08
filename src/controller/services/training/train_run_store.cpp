@@ -20,7 +20,11 @@ Value ReadFacts(const std::filesystem::path& path, const std::size_t limit) {
  auto value = [&] {
   if constexpr (std::is_same_v<Value, r::TrainingRun>)
    return r::decode_training_run_json(text);
-  else
+  else if constexpr (std::is_same_v<Value, r::TrainingProgressDocument>) {
+   auto result = r::decode_training_progress_document_json(text);
+   if (!result) throw std::runtime_error("incomplete training results");
+   return std::move(*result);
+  } else
    return serial::decode_reflected_json<Value>(text, {.max_bytes = limit, .max_items = 65536, .max_depth = 32});
  }();
  identity.RequireUnchanged(path);
@@ -52,6 +56,17 @@ r::TrainingOpenedRun TrainRunStore::Open(const std::filesystem::path& directory)
   r::validate_training_selection(*selected);
   if (selected->artifact.session_id != run.run_id) throw std::runtime_error("selected output belongs to another training session");
  }
+ std::optional<r::TrainingDeployment> deployment;
+ if (run.configuration.deployment && selected && std::filesystem::exists(canonical / "results.json")) {
+  const auto results = ReadFacts<r::TrainingProgressDocument>(canonical / "results.json", r::kTrainingProgressDocumentBytes);
+  if (results.record.run_id == run.run_id && results.record.attempt_id == run.attempt_id) {
+   r::validate_training_progress_document(results, run.sources);
+   if (results.sources.selected != selected) throw std::runtime_error("training results differ from selected output");
+   deployment = results.sources.deployment;
+   if (deployment && deployment->precision != run.configuration.deployment->precision)
+    throw std::runtime_error("training deployment differs from the attempt configuration");
+  }
+ }
  if (run.sources != r::training_source_catalog(run.configuration)) throw std::runtime_error("training history source catalog differs from its admitted configuration");
  const auto identity = mmltk::common::io::FileSnapshot::Read(canonical / "metrics.jsonl");
  std::ifstream stream(canonical / "metrics.jsonl", std::ios::binary);
@@ -66,7 +81,7 @@ r::TrainingOpenedRun TrainRunStore::Open(const std::filesystem::path& directory)
  line_.reserve(line_bytes);
  // Selecting claimed training history always requests continuation inspection;
  // a missing session must report unavailable Resume instead of starting afresh.
- return {generation_, directory_, std::move(run), std::move(selected), directory_ / "session.json"};
+ return {generation_, directory_, std::move(run), std::move(selected), directory_ / "session.json", std::move(deployment)};
 }
 r::TrainingHistoryPage TrainRunStore::Read(const r::TrainingHistoryQuery& query) {
  if (!run_ || query.generation != generation_) throw std::runtime_error("training history query refers to a stale directory");

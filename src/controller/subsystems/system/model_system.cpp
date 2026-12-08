@@ -63,6 +63,7 @@ ModelArtifactAdmission ArtifactModelRuntime::Acquire(const contracts::ModelSelec
  rfdetr::ModelClassLayout layout;
  rfdetr::ModelTask task = rfdetr::ModelTask::Detection;
  std::optional<rfdetr::NativeRfDetrConfig> training_config;
+ std::optional<rfdetr::DeploymentArtifactFact> deployment;
  std::optional<rfdetr::EncoderPretrainingProvenance> encoder_pretraining;
  if (key.input == contracts::ModelArtifactInputKind::Weights) {
   auto resolved = rfdetr::resolve_model_state(artifact, key.preset, key.resolution, key.class_layout_path, {}, stop);
@@ -76,6 +77,7 @@ ModelArtifactAdmission ArtifactModelRuntime::Acquire(const contracts::ModelSelec
   const auto& info=inspected.model;
   verify_sources=std::move(inspected.verify_sources);
   layout = proof->Resolve(info.num_classes, info.class_layout, stop);
+  deployment=info.deployment;
   task = info.output_contract ? info.output_contract->task : info.has_masks ? rfdetr::ModelTask::Segmentation : rfdetr::ModelTask::Detection;
  } else {
   rfdetr::ModelArtifactRequest request;
@@ -84,6 +86,7 @@ ModelArtifactAdmission ArtifactModelRuntime::Acquire(const contracts::ModelSelec
   const auto info = rfdetr::inspect_tensorrt_model(request, inspection_device, stop, proof);
   if (!info.class_layout) throw std::runtime_error("TensorRT class inspection is unavailable");
   layout = *info.class_layout;
+  deployment=info.deployment;
   task = info.output_contract ? info.output_contract->task : info.has_masks ? rfdetr::ModelTask::Segmentation : rfdetr::ModelTask::Detection;
  }
  if (stop.stop_requested()) throw std::runtime_error("model selection cancelled");
@@ -94,11 +97,11 @@ ModelArtifactAdmission ArtifactModelRuntime::Acquire(const contracts::ModelSelec
   .artifact = artifact.string(),
   .class_layout = rfdetr::ResolvedClassLayout(std::move(layout)).summary(),
   .task = task,
+  .deployment=std::move(deployment),
   .training_config = std::move(training_config),
   .training_capabilities = capabilities,
   .encoder_pretraining = std::move(encoder_pretraining),
-  .proof = std::move(proof),
-  .verify_sources=std::move(verify_sources)
+  .evidence = {std::move(proof), std::move(verify_sources)}
  };
 }
 ModelSystem::ModelSystem(SettingsSystem& settings, RuntimeFactory factory, SystemEventSink<event_type> events) : settings_(settings), factory_(std::move(factory)), events_(std::move(events)) {
@@ -134,7 +137,7 @@ contracts::ModelUiState ModelSystem::Select(const contracts::ModelSelectionReque
  },
   .work = [this, input = std::move(*input)](const std::stop_token stop) mutable -> direct::LocalRun::Notification {
   contracts::ModelSelection selection;
-  std::shared_ptr<const backend::models::rfdetr::ClassArtifactAdmission> proof;
+  backend::models::rfdetr::ArtifactEvidence evidence;
   contracts::ModelSelectionResult terminal;
   bool failed = false;
   std::atomic_bool malformed_progress = false;
@@ -158,12 +161,13 @@ contracts::ModelUiState ModelSystem::Select(const contracts::ModelSelectionReque
      .artifact = std::move(artifact.artifact),
      .class_layout = std::move(artifact.class_layout),
      .task = artifact.task,
+     .deployment=std::move(artifact.deployment),
      .training_config = std::move(artifact.training_config),
      .training_capabilities = artifact.training_capabilities,
      .encoder_pretraining = std::move(artifact.encoder_pretraining)
     };
     if (!selection.valid()) throw std::runtime_error("model runtime returned an invalid selection");
-    proof = std::move(artifact.proof);
+    evidence = std::move(artifact.evidence);
     terminal.outcome = contracts::ModelSelectionOutcome::Accepted;
    }
   } catch (const std::exception& error) {
@@ -187,7 +191,7 @@ contracts::ModelUiState ModelSystem::Select(const contracts::ModelSelectionReque
    state_.active = false;
    state_.progress = {};
    state_.terminal = std::move(terminal);
-   proof_ = std::move(proof);
+   evidence_ = std::move(evidence);
    if (state_.terminal.outcome == contracts::ModelSelectionOutcome::Accepted)
     state_.selection = std::move(selection);
    else
@@ -205,7 +209,7 @@ contracts::ModelUiState ModelSystem::Select(const contracts::ModelSelectionReque
    state_.active = false;
    state_.progress = {};
    state_.selection = {};
-   proof_.reset();
+   evidence_ = {};
    state_.terminal = {.outcome = contracts::ModelSelectionOutcome::Rejected, .detail = "model worker failed"};
    settled = state_;
    // CLEANUP-IGNORE: Model failure settlement and cancellation use model-selection terminal facts;
@@ -230,9 +234,9 @@ contracts::ModelUiState ModelSystem::snapshot() const {
  std::scoped_lock lock(mutex_);
  return state_;
 }
-contracts::ModelSelection ModelSystem::selection(std::shared_ptr<const backend::models::rfdetr::ClassArtifactAdmission>* proof) const {
+contracts::ModelSelection ModelSystem::selection(backend::models::rfdetr::ArtifactEvidence* evidence) const {
  std::scoped_lock lock(mutex_);
- if (proof) *proof = proof_;
+ if (evidence) *evidence = evidence_;
  return state_.selection;
 }
 ModelArtifactAdmission ModelSystem::Acquire(

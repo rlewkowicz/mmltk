@@ -111,6 +111,13 @@ void create_keypoint_dataset(const FixtureSpec& spec);
 void create_synthetic_dataset(const FixtureSpec& spec);
 [[nodiscard]] CompilerConfig compiler_config(const FixtureSpec& spec);
 void compile_existing_fixture(const FixtureSpec& spec);
+struct CocoFixtureImage {
+ std::uint64_t id;
+ std::filesystem::path path;
+};
+// Compile source-order images against their original COCO categories, masks and optional joints.
+[[nodiscard]] CompiledDataset compile_coco_fixture(const FixtureSpec&, const std::filesystem::path& annotations,
+ std::span<const CocoFixtureImage> images, bool keypoints);
 void create_compiled_fixture(const FixtureSpec& spec, bool keypoints);
 [[nodiscard]] CompiledDataset compile_fixture_source(const FixtureSpec& spec);
 [[nodiscard]] std::vector<RLEPair> alternating_mask_runs(std::size_t count);

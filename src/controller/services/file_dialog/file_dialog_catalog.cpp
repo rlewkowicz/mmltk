@@ -53,6 +53,13 @@ FileDialogCatalog FileDialogCatalog::Build() {
   descriptor.filter.name = decltype(descriptor.filter.name)::From(field.file_dialog->filter);
   descriptor.filter.pattern = decltype(descriptor.filter.pattern)::From(field.file_dialog->pattern);
   descriptor.mode = field.file_dialog->mode;
+  using Calibration = backend::models::rfdetr::DeploymentCalibration;
+  if constexpr (std::same_as<Owner, Calibration> && std::same_as<Member, std::filesystem::path>) {
+   constexpr auto source = frameworks::reflection::reflected_member_path<Calibration, frameworks::reflection::member_path<&Calibration::source>>();
+   auto sibling = std::string{field.path.substr(0, field.path.rfind('.') + 1)};
+   sibling += source.view();
+   descriptor.calibration_source_path = decltype(descriptor.calibration_source_path)::From(sibling);
+  }
   dialogs.push_back(std::move(descriptor));
  });
  append_model_artifact_dialogs(dialogs);

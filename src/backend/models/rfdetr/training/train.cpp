@@ -58,6 +58,8 @@
 import mmltk.backend.models.rfdetr.core.dataset_limit_resolution; // CLEANUP-IGNORE: Training directly imports its dataset policy owner.
 import mmltk.common.logging.mmltk_logging;
 import mmltk.common.logging.profile_utils;
+import mmltk.backend.ml.cuda.torch_scope;
+import mmltk.backend.models.rfdetr.model_export;
 namespace mmltk::backend::models::rfdetr {
 namespace torch_cuda = mmltk::backend::ml::cuda;
 using mmltk::common::math::checked_cast;
@@ -127,7 +129,7 @@ public:
  ~TrainingRuntimeOwner();
  TrainingRuntimeOwner(const TrainingRuntimeOwner&) = delete;
  TrainingRuntimeOwner& operator=(const TrainingRuntimeOwner&) = delete;
- [[nodiscard]] TrainRunResult run();
+ [[nodiscard]] TrainRunResult run(std::unique_ptr<TrainingTelemetryWriter>& writer, std::optional<common::io::FileSnapshot>& calibration_split);
 
 private:
  struct Impl;
@@ -153,11 +155,11 @@ TrainRequest finalize_train_request(TrainRequest request) {
 namespace {
 struct TrainingRuntimeOwner::Impl final {
  explicit Impl(const TrainRequest& request) : options(request) {}
- [[nodiscard]] TrainRunResult run();
+ [[nodiscard]] TrainRunResult run(std::unique_ptr<TrainingTelemetryWriter>& writer, std::optional<common::io::FileSnapshot>& calibration_split);
  const TrainRequest& options;
  std::filesystem::path last_checkpoint_path;
 };
-TrainRunResult TrainingRuntimeOwner::Impl::run() {
+TrainRunResult TrainingRuntimeOwner::Impl::run(std::unique_ptr<TrainingTelemetryWriter>& writer, std::optional<common::io::FileSnapshot>& calibration_split) {
  mmltk::common::logging::ScopedProfile profile_rfdetr_train_total{"rfdetr.train.total"};
  // The public host vocabulary is available to this CUDA-linked target;
  // request-only admission remains in the runtime boundary.
@@ -191,7 +193,6 @@ TrainRunResult TrainingRuntimeOwner::Impl::run() {
    first_cause = claim_training_failure(distributed, cause);
   } catch (...) { first_cause = std::move(cause); }
  };
- std::unique_ptr<TrainingTelemetryWriter> writer;
  TrainingMetricProgress latest;
  const auto submit = [&](TrainingMetricProgress progress, TrainingRecordRole role, EvaluatedWeights weights = EvaluatedWeights::Ordinary) {
   progress.full_checkpoint_path = last_checkpoint_path;
@@ -246,6 +247,8 @@ TrainRunResult TrainingRuntimeOwner::Impl::run() {
   std::shared_ptr<mmltk::common::concurrency::WorkerPool> reader_pool;
   const auto training_file = std::ranges::find(admitted_files, std::filesystem::absolute(options.train_compiled_path), &AdmittedFile::path);
   if (training_file == admitted_files.end()) throw std::logic_error("training source lacks admitted file metadata");
+  if (main_process && options.deployment && options.deployment->calibration && options.deployment->calibration->source == CalibrationSource::TrainingSplit)
+   calibration_split = training_file->snapshot;
   auto make_loader_config_for = [&](const std::filesystem::path& compiled_path, size_t loader_batch_size, int prefetch_factor, bool training) {
    auto config = make_loader_config(compiled_path.string(), loader_batch_size, false, prefetch_factor, train_runtime.split().gather_threads, train_runtime.loader_affinity_string(), options.device_id,
     static_cast<uint64_t>(options.seed));
@@ -897,6 +900,7 @@ TrainRunResult TrainingRuntimeOwner::Impl::run() {
     final.history_size = history_size;
     final.selected = result.selected;
     writer->Finish(latest, std::move(final));
+    if (options.deployment) writer->Close();  // Join the terminal write before retiring the collective.
    }
    distributed_barrier(distributed);
    distributed_shutdown(distributed);
@@ -928,9 +932,73 @@ TrainRunResult TrainingRuntimeOwner::Impl::run() {
 }
 TrainingRuntimeOwner::TrainingRuntimeOwner(const TrainRequest& options) : impl_(std::make_unique<Impl>(options)) {}
 TrainingRuntimeOwner::~TrainingRuntimeOwner() = default;
-TrainRunResult TrainingRuntimeOwner::run() { return impl_->run(); }
+TrainRunResult TrainingRuntimeOwner::run(std::unique_ptr<TrainingTelemetryWriter>& writer, std::optional<common::io::FileSnapshot>& calibration_split) { return impl_->run(writer, calibration_split); }
 }  // namespace
-TrainRunResult run_training(const TrainRequest& options) { return TrainingRuntimeOwner(options).run(); }
+TrainRunResult run_training(const TrainRequest& options, std::function_ref<std::stop_token()> deployment_stop) {
+ std::unique_ptr<TrainingTelemetryWriter> writer;
+ std::optional<common::io::FileSnapshot> calibration_split;
+ auto result=TrainingRuntimeOwner(options).run(writer, calibration_split);
+ if (!options.deployment || !writer || !result.selected) return result;
+ auto& outcome=result.deployment.emplace();
+ outcome.precision=options.deployment->precision;
+ try {
+  if (!writer->HasCommittedSelection(*result.selected)) throw std::runtime_error("selected native training result was not committed");
+  const auto stop=deployment_stop();
+  const auto manifest=options.output_dir/"selected.json";
+  ArtifactEvidence selected;
+  const auto published=read_training_selection(manifest, &selected, stop);
+  if (published!=*result.selected) throw std::runtime_error("published training selection changed before deployment");
+  if (calibration_split) {
+   selected.verify_sources = [manifest_verifier = std::move(selected.verify_sources), snapshot = *calibration_split,
+                              path = options.train_compiled_path](std::stop_token token) {
+    manifest_verifier(token);
+    snapshot.RequireUnchanged(path);
+   };
+  }
+  ExportOnnxRequest request;
+  request.weights_path=published.artifact.path;
+  request.preset_name=result.artifacts.config.preset_name;
+  request.resolution=result.artifacts.config.resolution;
+  request.device_id=options.device_id;
+  request.deployment=*options.deployment;
+  const ml::runtime::BorrowedCommandStream stream{ml::cuda::current_torch_cuda_stream(options.device_id),true};
+  const std::array names{options.output_dir/"selected.onnx",options.output_dir/"selected.engine"};
+  auto graph_destination=ArtifactDestination::Observe(names[0],stop);
+  auto engine_destination=ArtifactDestination::Observe(names[1],stop);
+  auto graph=DeploymentGraph::FromModel(request,std::move(selected),stream,stop,options.train_compiled_path);
+  graph->RequireDestinations(names,{},std::array{manifest});
+  graph->Publish(names[0],options.device_id,stream,stop,{},std::move(graph_destination));
+  outcome.onnx_path=names[0];
+  const ClassArtifactAdmission named(names[0],{},nullptr,stop);
+  outcome.artifact = graph->RequirePublished(named, stop);
+  writer->PublishDeployment(outcome);
+  auto engine=graph->Compile(names[1],options.device_id,stream,request.resolution,{},stop,[&](const auto& path){
+    outcome.engine_path=path;
+    writer->PublishDeployment(outcome);
+   },{},
+    [&]{named.RequireNamedSourcesUnchanged(stop);},std::move(engine_destination));
+  if (const auto status=engine->Close();status!=ml::runtime::kRuntimeSuccess) throw ml::runtime::CudaOperationError(status,"retire selected deployment engine");
+  if (outcome.engine_path.empty()) throw std::runtime_error("training deployment engine did not publish");
+  outcome.status=TrainingDeploymentStatus::Deployed;
+ } catch (const ArtifactPublicationCancelled&) {
+  outcome.status=TrainingDeploymentStatus::Cancelled;
+ } catch (const std::exception& error) {
+  outcome.status=TrainingDeploymentStatus::Failed;
+  outcome.detail=std::string_view(error.what()).substr(0,1024);
+  std::fprintf(stderr,"selected-model deployment failed: %s\n",outcome.detail.c_str());
+ }
+ try { writer->PublishDeployment(outcome); }
+ catch (const std::exception& error) {
+  std::fprintf(stderr,"selected-model deployment result persistence failed: %s\n",error.what());
+  if (outcome.status != TrainingDeploymentStatus::Failed) {
+   outcome.status = TrainingDeploymentStatus::Failed;
+   outcome.detail = std::string_view(error.what()).substr(0,1024);
+   try { writer->PublishDeployment(outcome); }
+   catch (const std::exception& final_error) { std::fprintf(stderr,"selected-model deployment failure persistence failed: %s\n",final_error.what()); }
+  }
+ }
+ return result;
+}
 void print_training_summary(const TrainRequest& options, const TrainRunResult& result) {
  if (options.distributed_worker && options.distributed_rank != 0) { return; }
  const char* source_label = options.from_scratch ? "from-scratch" : options.resume_path.empty() ? "weights" : "resume";
@@ -938,6 +1006,8 @@ void print_training_summary(const TrainRequest& options, const TrainRunResult& r
  const auto checkpoint_path = result.checkpoint_path.string();
  std::string summary = std::format("rfdetr train[{}]: preset={} optimizer={} epochs={} selected={} checkpoint={}", source_label, result.artifacts.config.preset_name,
   cli_enum_spelling(options.recipe.optimizer), result.last_epoch + 1, best_path, checkpoint_path);
+ if (result.deployment) summary += std::format(" deployment={} onnx={} engine={}", frameworks::reflection::enum_name(result.deployment->status),
+   result.deployment->onnx_path.string(),result.deployment->engine_path.string());
  if (result.selected) {
   const auto& selected = *result.selected;
   summary += std::format(" selected_val_bbox_ap={:.4f} selected_val_mask_ap={} selected_metric={:.4f} best_individual_metric={:.4f}", selected.validation.bbox.ap,

@@ -23,22 +23,27 @@ MMLTK_REFLECT_FIELDS(DeploymentCalibration)
 struct DeploymentBuild final {
  DeploymentPrecision precision = DeploymentPrecision::Float16;
  MMLTK_MINIMUM(int, 1) int batch_size = 1;
- std::optional<DeploymentCalibration> calibration;
+ std::optional<DeploymentCalibration> calibration{};
  // A positive maximum selects a profile from 1 to this maximum, tuned for batch_size.
  MMLTK_MINIMUM(int, 0) int maximum_batch_size = 0;
  bool operator==(const DeploymentBuild&) const = default;
  void validate() const;
 };
 MMLTK_REFLECT_FIELDS(DeploymentBuild)
+struct OptionalDeploymentRequest {
+ std::optional<DeploymentBuild> deployment{};
+ bool operator==(const OptionalDeploymentRequest&) const = default;
+};
+MMLTK_REFLECT_FIELDS(OptionalDeploymentRequest)
 inline constexpr std::string_view kDeploymentRecipe = "rf-detr-trt-b8d29dd-v1";
 struct DeploymentArtifactFact final {
  std::uint32_t version = 1;
  DeploymentPrecision precision = DeploymentPrecision::Float32;
- MMLTK_MAX_NAME_BYTES std::string recipe;
- MMLTK_MAX_BYTES(64U) std::string calibration_sha256;
- MMLTK_MAX_NAME_BYTES std::string preprocessing;
+ MMLTK_MAX_NAME_BYTES std::string recipe{};
+ MMLTK_MAX_BYTES(64U) std::string calibration_sha256{};
+ MMLTK_MAX_NAME_BYTES std::string preprocessing{};
  std::uint64_t calibration_rows = 0;
- MMLTK_MAX_BYTES(64U) std::string source_sha256;
+ MMLTK_MAX_BYTES(64U) std::string source_sha256{};
  bool operator==(const DeploymentArtifactFact&) const = default;
 };
 MMLTK_REFLECT_FIELDS(DeploymentArtifactFact)

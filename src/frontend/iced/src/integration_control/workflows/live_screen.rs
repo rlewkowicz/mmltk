@@ -1082,7 +1082,9 @@ fn engine_samples_require_the_completed_image_from_the_admitted_activation() {
         let engine = check.engine().unwrap();
         draft.workflows.live.engine = engine;
         snapshot.admittedmodel = Some(LiveReadyModel {
+            deployment: None,
             model: LiveModelSelection {
+                deployment: None,
                 selection: project_model_settings(&draft, FeatureId::Live).unwrap(),
                 engine,
             },

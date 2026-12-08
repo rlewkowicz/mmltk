@@ -535,8 +535,12 @@ TEST_CASE("selection retires unpublished trials and preserves every committed ar
  });
  REQUIRE(inventory().size() == 1);
  CHECK(std::filesystem::exists(first.artifact.path));
+ r::ArtifactEvidence first_deployment;
+ REQUIRE(r::read_training_selection(temp.path() / "selected.json", &first_deployment) == first);
+ first_deployment.RequireNamedSourcesUnchanged({});
  const auto second = r::select_training_artifact(candidates, r::TrainFinalPolicy::Uniform, r::ModelTask::Detection, temp.path(), [](const auto&) { return evaluation(.5); });
  CHECK(inventory().size() == 2);
+ CHECK_THROWS(first_deployment.RequireNamedSourcesUnchanged({}));
  CHECK(std::filesystem::exists(first.artifact.path));
  CHECK(std::filesystem::exists(second.artifact.path));
  std::filesystem::create_directory(temp.path() / "selected.json.staging");

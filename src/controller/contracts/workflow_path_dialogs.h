@@ -17,6 +17,10 @@ struct WorkflowPathDialog final {
 template <auto Path>
 [[nodiscard]] consteval std::optional<WorkflowPathDialog> workflow_path_dialog() {
  using mmltk::frameworks::reflection::member_path;
+ using Calibration = backend::models::rfdetr::DeploymentCalibration;
+ if constexpr (std::same_as<std::remove_cv_t<decltype(Path.terminal_member)>, decltype(&Calibration::path)>)
+  if constexpr (Path.terminal_member == &Calibration::path)
+   return WorkflowPathDialog{"Select calibration data", "Calibration data", "*", FileDialogMode::OpenFile};
  constexpr auto live_bin = member_path<&GuiSettingsState::workflows, &WorkflowSettingsState::live, &LiveViewState::samples, &backend::media::live::LiveSampleSettings::bin_override>;
  constexpr auto live_destination = member_path<&GuiSettingsState::workflows, &WorkflowSettingsState::live, &LiveViewState::samples, &backend::media::live::LiveSampleSettings::destination>;
  if constexpr (std::same_as<std::remove_cv_t<decltype(live_bin)>, std::remove_cv_t<decltype(Path)>>)

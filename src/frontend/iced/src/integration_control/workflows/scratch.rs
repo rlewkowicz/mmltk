@@ -32,11 +32,14 @@ pub(crate) enum Stage {
     Resume,
     StartResume,
     Resuming,
+    BrowseResults,
+    SavedDeployment,
 }
 #[derive(Default)]
 pub(in crate::integration_control) struct State {
     checkpoint: String,
     generation: u64,
+    previous_open: u64,
     pixels: u16,
 }
 fn phase(driver: &mut Driver, stage: Stage) -> Task<RootMessage> {
@@ -181,7 +184,7 @@ impl State {
                 phase(driver, Stage::AwaitMutation)
             }
             Stage::SourceRemoved => phase(driver, Stage::BrowseOutput),
-            Stage::BrowseOutput if settled && model.settings_edit_available() => {
+            Stage::BrowseOutput | Stage::BrowseResults if settled && model.settings_edit_available() => {
                 control(widgets, driver, "train.output.browse")
             }
             Stage::Browse if settled && model.settings_edit_available() => control(
@@ -236,6 +239,12 @@ impl State {
                     driver.fail("Resume completed without session evidence");
                     return Task::none();
                 };
+                if snapshot.sources.deployment.as_ref().is_none_or(|result|
+                    result.status != TrainingDeploymentStatus::Deployed || result.precision != DeploymentPrecision::Float16 ||
+                    result.onnxpath.is_empty() || result.enginepath.is_empty()) {
+                    driver.fail("Resumed training did not publish both selected deployment artifacts");
+                    return Task::none();
+                }
                 if train.request.fromscratch
                     || train.request.resumepath != self.checkpoint
                     || record.progress.fullcheckpointpath.is_empty()
@@ -261,7 +270,19 @@ impl State {
                     "scratch-resumed",
                     [snapshot.local.generationfrontier as f64, 0.0, 0.0, 0.0],
                 );
-                driver.advance_to(Phase::Complete)
+                self.previous_open = model.workflow.output.run().map_or(0, |opened| opened.generation);
+                phase(driver, Stage::BrowseResults)
+            }
+            Stage::SavedDeployment if settled => {
+                let Some(opened) = model.workflow.output.run().filter(|opened| opened.generation > self.previous_open) else {
+                    return Task::none();
+                };
+                let snapshot = model.workflow.training.as_ref().unwrap();
+                if opened.selected != snapshot.sources.selected || opened.deployment != snapshot.sources.deployment {
+                    driver.fail("Saved training output differs from the completed selection and deployment");
+                    return Task::none();
+                }
+                control(widgets, driver, "train.output.deployment")
             }
             _ => Task::none(),
         }
@@ -275,6 +296,10 @@ impl State {
     ) {
         if bounds.width <= 0.0 || bounds.height <= 0.0 {
             driver.fail("Required scratch workflow control is absent");
+            return;
+        }
+        if stage == Stage::SavedDeployment {
+            driver.phase = Phase::Complete;
             return;
         }
         let mut input = crate::presentation_surface::physical_bounds(bounds, driver.input_scale);
@@ -322,6 +347,7 @@ impl State {
             Stage::Start => Stage::Training,
             Stage::Stop => Stage::Stopped,
             Stage::BrowseOutput => Stage::InspectOutput,
+            Stage::BrowseResults => Stage::SavedDeployment,
             Stage::Browse => Stage::Inspect,
             Stage::Transfer => {
                 input.width = input.height;

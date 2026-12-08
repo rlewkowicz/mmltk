@@ -1,4 +1,5 @@
 #include "telemetry_writer.h"
+#include <utility>
 #include "src/pch_std.h"
 #include "src/pch_linux.h"
 #include "src/common/io/json_file.h"
@@ -111,6 +112,7 @@ struct TrainingTelemetryWriter::Impl final {
  const int uncaught = std::uncaught_exceptions();
  TrainingRecord last_record;
  bool finished = false;
+ bool terminal_committed = false;
  std::optional<mmltk::frameworks::gpu::CudaDeviceMonitor> device_monitor;
  std::jthread worker;
  void Wake() noexcept {
@@ -204,20 +206,33 @@ struct TrainingTelemetryWriter::Impl final {
   if (record.progress.phase == TrainingPhase::Starting) record.attempt_configuration = run.configuration;
   const auto directory = run.configuration.output_dir;
   auto record_json = serial::reflected_json(record, std::span{scratch}.first(record_bytes), limits);
-  append_file(directory / "metrics.jsonl", record_json);
+  try {
+   append_file(directory / "metrics.jsonl", record_json);
+  } catch (const std::exception& error) {
+   if (!completed || !run.configuration.deployment) throw;
+   Fail(error.what());
+  }
   retain_training_source(document.sources, record);
-  if (completed) document.sources.selected = completed->selected;
+  if (completed) {
+   document.sources.selected = completed->selected;
+   if (completed->selected && run.configuration.deployment)
+    document.sources.deployment = TrainingDeployment{.precision = run.configuration.deployment->precision};
+  }
   document.record = std::move(record);
   document.persistence = {degraded.load(), dropped.load(), error};
   document.final = completed;
-  write_file(directory / "progress.json", serial::reflected_json(document, scratch, {.max_bytes = kTrainingProgressDocumentBytes, .max_items = 131072, .max_depth = 32}));
+  const auto progress_json = serial::reflected_json(document, scratch, {.max_bytes = kTrainingProgressDocumentBytes, .max_items = 131072, .max_depth = 32});
+  if (completed) {
+   write_file(directory / "results.json", progress_json);
+   terminal_committed = true;
+  }
+  write_file(directory / "progress.json", progress_json);
   const auto& persisted = document.record;
   if (persisted.role == TrainingRecordRole::Epoch && persisted.progress.scope == TrainingRecordScope::Session && !persisted.progress.full_checkpoint_path.empty()) {
    run.checkpoint_attempt_id = run.attempt_id;
    write_file(directory / "run.json", serial::reflected_json(run, manifest_scratch, manifest_limits));
   }
   if (persisted.role == TrainingRecordRole::Epoch) append_file(directory / "log.txt", record_json);
-  if (completed) write_file(directory / "results.json", serial::reflected_json(document, scratch, {.max_bytes = kTrainingProgressDocumentBytes, .max_items = 131072, .max_depth = 32}));
  }
  void Work() noexcept {
   bool initialized = false;
@@ -329,6 +344,31 @@ void TrainingTelemetryWriter::Close() noexcept {
  impl_->stopping.store(true);
  impl_->Wake();
  if (impl_->worker.joinable()) impl_->worker.join();
+}
+bool TrainingTelemetryWriter::HasCommittedSelection(const TrainingSelection& selected) const {
+ const auto& state = *impl_;
+ return !state.worker.joinable() && state.terminal_committed && state.document.sources.selected == selected;
+}
+void TrainingTelemetryWriter::PublishDeployment(const TrainingDeployment& outcome) {
+ auto& state=*impl_;
+ if (state.worker.joinable() || !state.terminal_committed || !state.document.final || !state.document.final->selected || !state.document.sources.deployment ||
+     state.document.sources.deployment->precision != outcome.precision)
+  throw std::logic_error("deployment requires a durable training terminal");
+ auto previous = std::exchange(state.document.sources.deployment, outcome);
+ nlohmann::json value;
+ const auto& directory = state.run.configuration.output_dir;
+ try {
+  state.document.persistence = persistence();
+  validate_training_progress_document(state.document, state.run.sources);
+  value = serial::reflected_json(state.document,state.scratch,{.max_bytes=kTrainingProgressDocumentBytes,.max_items=131072,.max_depth=32});
+  write_file(directory / "results.json", value);
+ } catch (...) {
+  state.document.sources.deployment = std::move(previous);
+  throw;
+ }
+ // Results is authoritative. A failed progress mirror remains a persistence gap.
+ try { write_file(directory / "progress.json", value); }
+ catch (const std::exception& error) { state.Fail(error.what()); }
 }
 TrainingPersistence TrainingTelemetryWriter::persistence() const {
  std::lock_guard lock(impl_->mutex);

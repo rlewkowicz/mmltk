@@ -1864,6 +1864,7 @@ mod training_history_tests {
             2,
             ApplicationReply::TrainingOpenRun(crate::generated::TrainingOpenedRun {
                 checkpointpath: None,
+                deployment: None,
                 selected: None,
                 generation: 7,
                 directory: "/saved".into(),

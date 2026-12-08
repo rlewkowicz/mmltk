@@ -184,6 +184,18 @@ struct TrainingSourceCatalog final {
  bool operator==(const TrainingSourceCatalog&) const = default;
 };
 MMLTK_REFLECT_FIELDS(TrainingSourceCatalog)
+enum class TrainingDeploymentStatus : std::uint8_t { Pending, Deployed, Failed, Cancelled };
+MMLTK_REFLECT_ENUM(TrainingDeploymentStatus)
+struct TrainingDeployment final {
+ TrainingDeploymentStatus status = TrainingDeploymentStatus::Pending;
+ DeploymentPrecision precision = DeploymentPrecision::Float16;
+ std::optional<DeploymentArtifactFact> artifact{};
+ MMLTK_MAX_PATH_BYTES std::filesystem::path onnx_path{};
+ MMLTK_MAX_PATH_BYTES std::filesystem::path engine_path{};
+ MMLTK_MAX_BYTES(1024U) std::string detail{};
+ bool operator==(const TrainingDeployment&) const = default;
+};
+MMLTK_REFLECT_FIELDS(TrainingDeployment)
 struct TrainingSources final {
  TrainingSourceCatalog catalog;
  // Exact original scheduled records; no configurations, failure payloads, or test products.
@@ -192,6 +204,7 @@ struct TrainingSources final {
  MMLTK_MAX_ITEMS(kMaximumTrainingModels) std::vector<TrainingDistributionFacts> distributions;
  std::optional<TrainingSelection> selected;
  std::optional<TrainingExecutionFacts> execution;
+ std::optional<TrainingDeployment> deployment;
  bool operator==(const TrainingSources&) const = default;
 };
 MMLTK_REFLECT_FIELDS(TrainingSources)
@@ -225,6 +238,7 @@ struct TrainingOpenedRun final {
  std::optional<TrainingRun> run;
  std::optional<TrainingSelection> selected;
  MMLTK_MAX_PATH_BYTES std::optional<std::filesystem::path> checkpoint_path;
+ std::optional<TrainingDeployment> deployment;
 };
 MMLTK_REFLECT_FIELDS(TrainingOpenedRun)
 struct TrainingPersistence final {

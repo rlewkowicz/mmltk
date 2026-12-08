@@ -20,6 +20,7 @@ struct FileDialogDescriptor final {
  mmltk::controller::services::FileDialogFilter filter{};
  BoundedText<kFileDialogTextCapacity> title{};
  std::optional<mmltk::backend::models::catalog::ModelArtifactInputKind> model_input{};
+ BoundedText<kFileDialogTextCapacity> calibration_source_path{};
  [[nodiscard]] constexpr bool defer_apply() const noexcept { return model_input.has_value(); }
  constexpr bool operator==(const FileDialogDescriptor&) const noexcept = default;
 };

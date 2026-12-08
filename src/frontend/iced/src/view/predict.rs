@@ -8,6 +8,7 @@ use iced::widget::{button, column, container};
 
 #[derive(Debug, Clone)]
 pub enum Message {
+    Deployment(crate::view::shared::deployment::Message),
     Product(crate::view::image_viewer::ProductAction),
     Ignore,
     ResizeMethodChanged(crate::generated::RgbResizeMethod),
@@ -99,6 +100,8 @@ impl Component {
                     model.model_stop_available(),
                 ))
                 .map(Message::Model),
+            crate::view::shared::deployment::view(crate::generated::FeatureId::Predict, settings, settings_edit_available).map(Message::Deployment),
+            model.predict_snapshot.as_ref().filter(|s| s.execution.admittedcapacity > 0).map(|s| crate::view::shared::status_text(crate::view::shared::deployment::provenance(s.deployment.as_ref()))),
             crate::view::shared::identified(
                 "predict.card.inputs",
                 crate::view::shared::card(
@@ -449,6 +452,8 @@ impl Component {
             // CLEANUP-IGNORE: Predict has its own typed outcomes; the model-card implementation is already shared.
             Message::PauseRequested(paused) => Outcome::PauseRequested(paused),
             // CLEANUP-IGNORE: Predict maps the model-card child outcome into its local domain.
+            Message::Deployment(crate::view::shared::deployment::Message::Browse(id)) => Outcome::DialogRequested(id),
+            Message::Deployment(message) => Outcome::SettingsEdited(crate::view::shared::deployment::update(crate::generated::FeatureId::Predict, settings, message)?),
             Message::Model(message) => {
                 let Some(outcome) = self.model_card.update(message, file_dialog, settings)? else {
                     return Ok(None);
@@ -532,6 +537,31 @@ mod tests {
                         .resizemethod,
                     method
                 );
+            }
+        }
+    }
+
+    #[test]
+    fn deployment_targets_preserve_the_selected_input_and_prediction_settings() {
+        use crate::generated::{self, InferenceArtifactKind::{Onnx, TensorRt, Weights}};
+        use crate::view::shared::deployment::Message::{Backend, Enabled};
+
+        for (stored, enabled_target) in [(Some(Onnx), Some(Onnx)), (Some(Weights), Some(TensorRt)), (None, None)] {
+            let mut settings = crate::view::settings::installed_settings_model();
+            let draft = settings.draft.as_mut().unwrap();
+            generated::edit_workflowspredictrequestbackend(draft, stored);
+            let original = draft.workflows.predict.clone();
+            let mut component = Component::default();
+            component.update(&mut settings, None, Message::Deployment(Enabled(true))).unwrap();
+            assert_eq!(settings.draft.as_ref().unwrap().workflows.predict.request.backend, enabled_target);
+            for kind in [TensorRt, Onnx] {
+                component.update(&mut settings, None, Message::Deployment(Backend(kind))).unwrap();
+                let predict = &settings.draft.as_ref().unwrap().workflows.predict;
+                assert_eq!(predict.request.backend, Some(kind));
+                assert!(predict.request.deployment.is_some());
+                assert_eq!(predict.modelinput, original.modelinput);
+                assert_eq!(predict.request.weightspath, original.request.weightspath);
+                assert_eq!(predict.request.threshold, original.request.threshold);
             }
         }
     }

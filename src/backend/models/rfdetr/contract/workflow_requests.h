@@ -10,6 +10,7 @@
 #include "src/backend/models/rfdetr/contract/execution_plan.h"
 #include <cstdint>
 #include <filesystem>
+#include <optional>
 #include <string>
 #include <string_view>
 #include <type_traits>
@@ -31,6 +32,9 @@ enum class InferenceArtifactKind : std::uint8_t {
  TensorRt,
 };
 MMLTK_REFLECT_ENUM(InferenceArtifactKind)
+// An absent preference selects the backend from the admitted artifact and deployment request.
+[[nodiscard]] std::optional<InferenceArtifactKind> parse_inference_backend(std::string_view spelling);
+[[nodiscard]] std::string_view inference_backend_spelling(std::optional<InferenceArtifactKind> backend);
 struct ModelArtifactRequest {
  // CLEANUP-IGNORE: Each canonical artifact path carries the same reflected path capacity for generated consumers.
  MMLTK_MAX_PATH_BYTES std::filesystem::path weights_path{};
@@ -74,14 +78,14 @@ struct PredictImageInput {
  MMLTK_MAX_NAME_BYTES std::string source_name;
  std::int64_t image_id = 0;
 };
-struct PredictRequest : ModelArtifactRequest, InferenceExecutionConfig {
+struct PredictRequest : ModelArtifactRequest, InferenceExecutionConfig, OptionalDeploymentRequest {
  PredictSourceKind source_kind = PredictSourceKind::CompiledDataset;
  mmltk::backend::imaging::resample::RgbResizeMethod resize_method = mmltk::backend::imaging::resample::RgbResizeMethod::Native;
  MMLTK_MAX_PATH_BYTES std::filesystem::path video_path;
  MMLTK_MAX_PATH_BYTES std::filesystem::path compiled_path;
  MMLTK_MAX_ITEMS(mmltk::backend::models::rfdetr::kMaximumCliImageInputs) std::vector<PredictImageInput> image_inputs;
  MMLTK_MAX_PATH_BYTES MMLTK_RUNTIME_DESTINATION std::filesystem::path output_path;
- MMLTK_MAX_NAME_BYTES std::string backend = "auto";
+ std::optional<InferenceArtifactKind> backend{};
  MMLTK_MINIMUM(std::size_t, 1U) std::size_t batch_size = 1U;
  MMLTK_MINIMUM(std::size_t, 0U) MMLTK_MAXIMUM(std::size_t, kMaximumPredictionCandidates) std::size_t max_dets_per_image = 500U;
  MMLTK_MINIMUM(int, 1) int lanes = 1;
@@ -95,13 +99,14 @@ enum class ValidationLogMode : std::uint8_t {
  Interactive,
 };
 // CLEANUP-IGNORE: Validation and training are distinct canonical requests even where their reflected path fields align.
-struct ValidateRequest : ModelArtifactRequest, InferenceExecutionConfig {
+struct ValidateRequest : ModelArtifactRequest, InferenceExecutionConfig, OptionalDeploymentRequest {
  MMLTK_MINIMUM(int, 1) int lanes = 1;
  // CLEANUP-IGNORE: Distinct canonical path fields share constraints, not duplicated runtime behavior.
  MMLTK_MAX_PATH_BYTES std::filesystem::path compiled_path;
  MMLTK_MAX_PATH_BYTES std::filesystem::path source_dir;
  MMLTK_MAX_PATH_BYTES std::filesystem::path save_engine_path;
  MMLTK_MAX_PATH_BYTES MMLTK_RUNTIME_DESTINATION std::filesystem::path report_json_path;
+ InferenceArtifactKind deployment_backend = InferenceArtifactKind::TensorRt;
  MMLTK_MAX_NAME_BYTES std::string eval_order = "onnx,tensorrt";
  MMLTK_MAX_NAME_BYTES std::string split;
  MMLTK_MINIMUM(std::size_t, 1U) std::size_t batch_size = 1U;
@@ -150,7 +155,7 @@ struct GpuAugmentationConfig {
  MMLTK_MAXIMUM(float, kAugmentationScalarMaximum) MMLTK_FINITE MMLTK_PRESENTATION(mmltk::frameworks::reflection::PresentationKind::UnitInterval) float copy_paste_probability = 0.80F;
 };
 // CLEANUP-IGNORE: Train is the canonical reflected training request; coincident field shapes remain domain-named.
-struct TrainRequest : mmltk::backend::data::DataLoadingOptions, TrainHyperparameters {
+struct TrainRequest : mmltk::backend::data::DataLoadingOptions, TrainHyperparameters, OptionalDeploymentRequest {
  bool operator==(const TrainRequest&) const = default;
  // Rank-ordered overrides correspond exactly to device_ids; -1 selects automatic locality.
  MMLTK_MAX_ITEMS(mmltk::backend::models::rfdetr::kMaximumTrainingDevices)

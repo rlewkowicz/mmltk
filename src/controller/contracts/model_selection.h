@@ -169,16 +169,18 @@ struct InferenceModelSelection final
   return custom_model_compatibility(key, Workflow, Input, Input == ModelArtifactInputKind::Weights, InferenceModelSelection::artifact_field_path.view());
  }();
 };
-struct ExportWeightsModelSelection final : ModelSelectionRelationRow<FeatureId::Export, member_path<&GuiSettingsState::workflows, &WorkflowSettingsState::export_state, &ExportViewState::model_source>,
+template<auto Artifact, ModelArtifactInputKind Kind>
+struct ExportModelSelection final : ModelSelectionRelationRow<FeatureId::Export, member_path<&GuiSettingsState::workflows, &WorkflowSettingsState::export_state, &ExportViewState::model_source>,
                                             member_path<&GuiSettingsState::workflows, &WorkflowSettingsState::export_state, &ExportViewState::model_input>,
                                             member_path<&GuiSettingsState::workflows, &WorkflowSettingsState::export_state, &ExportViewState::preset_name>,
                                             member_path<&GuiSettingsState::workflows, &WorkflowSettingsState::export_state, &ExportViewState::model_resolution>,
-                                            member_path<&GuiSettingsState::workflows, &WorkflowSettingsState::export_state, &ExportViewState::weights_path>,
+                                            member_path<&GuiSettingsState::workflows, &WorkflowSettingsState::export_state, Artifact>,
                                             member_path<&GuiSettingsState::workflows, &WorkflowSettingsState::export_state, &ExportViewState::class_layout_path>> {
- inline static constexpr ModelArtifactInputKind input_kind = ModelArtifactInputKind::Weights;
+ inline static constexpr ModelArtifactInputKind input_kind = Kind;
  inline static constexpr ModelSelectionCompatibility compatibility = [] {
-  auto result = custom_model_compatibility("export.weights", workflow, input_kind, true, artifact_field_path.view());
-  result.dialog_pattern = "*.pt";
+  constexpr bool weights = Kind == ModelArtifactInputKind::Weights;
+  auto result = custom_model_compatibility(weights ? "export.weights" : "export.onnx", FeatureId::Export, Kind, weights, ExportModelSelection::artifact_field_path.view());
+  if constexpr (weights) result.dialog_pattern = "*.pt";
   return result;
  }();
 };
@@ -189,7 +191,8 @@ struct ModelSelectionRelation final {
   VisitInference<FeatureId::Validate, &WorkflowSettingsState::validate>(visitor);
   VisitInference<FeatureId::Predict, &WorkflowSettingsState::predict>(visitor);
   VisitInference<FeatureId::Live, &WorkflowSettingsState::live>(visitor);
-  Visit<ExportWeightsModelSelection>(visitor);
+  Visit<ExportModelSelection<&ExportViewState::weights_path, ModelArtifactInputKind::Weights>>(visitor);
+  Visit<ExportModelSelection<&ExportViewState::onnx_path, ModelArtifactInputKind::Onnx>>(visitor);
  }
 
 private:

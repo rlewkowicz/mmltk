@@ -27,6 +27,9 @@ public:
  void Finish(TrainingMetricProgress, TrainingFinalFacts) noexcept;
  void Fail(TrainingMetricProgress) noexcept;
  void Close() noexcept;
+ // After training and the writer thread settle, revise only the deployment outcome.
+ [[nodiscard]] bool HasCommittedSelection(const TrainingSelection&) const;
+ void PublishDeployment(const TrainingDeployment&);
  [[nodiscard]] TrainingPersistence persistence() const;
 
 private:

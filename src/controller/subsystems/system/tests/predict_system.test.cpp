@@ -57,11 +57,11 @@ std::array<std::uint8_t, 16> read_two_by_two_rgba(mmltk::frameworks::gpu::ImageP
 class AdmittedPredictRuntime final : public PredictRuntime {
 public:
  contracts::ComputeTerminal Run(mmltk::backend::models::rfdetr::PredictRequest request, std::stop_token, const ComputeProgressSink&, const ProductSink&, const PlaybackGate&, VisualExtent,
-  const ContextProvider&, const PreviewRetirement&, const ComputeArtifactSink&, const PredictionRunOutput&, std::uint64_t, const ExecutionSink& admitted) override {
+  const ContextProvider&, const PreviewRetirement&, const ComputeArtifactSink&, const PredictionRunOutput&, std::uint64_t, const ExecutionSink& admitted,const Evidence&) override {
   auto facts = mmltk::backend::models::rfdetr::derive_execution_facts(request, 0);
   facts.admitted_capacity = 1;
-  admitted(facts);
-  admitted(facts);
+  admitted(facts, {});
+  admitted(facts, {});
   return contracts::make_compute_terminal(contracts::ComputeOperationOutcome::Succeeded);
  }
 };
@@ -122,7 +122,7 @@ public:
  }
  [[nodiscard]] bool HasUnsafeCustody() const noexcept override { return unsafe_; }
  contracts::ComputeTerminal Run(mmltk::backend::models::rfdetr::PredictRequest, std::stop_token, const ComputeProgressSink&, const ProductSink&, const PlaybackGate&, VisualExtent,
-  const ContextProvider&, const PreviewRetirement& retirement, const ComputeArtifactSink&, const PredictionRunOutput&, std::uint64_t, const ExecutionSink&) override {
+  const ContextProvider&, const PreviewRetirement& retirement, const ComputeArtifactSink&, const PredictionRunOutput&, std::uint64_t, const ExecutionSink&,const Evidence&) override {
   if (preview_terminal_) {
    auto lease = mmltk::frameworks::gpu::ReserveTerminalCudaLease(*retirement);
    auto retained = custody_;
@@ -172,7 +172,7 @@ TEST_CASE("Predict observes receiver retirement discovered while releasing a rep
    if (lease_) std::move(lease_).Install(mmltk::frameworks::gpu::TerminalCudaCustody::Share(std::move(custody_)), cudaErrorUnknown);
   }
   contracts::ComputeTerminal Run(mmltk::backend::models::rfdetr::PredictRequest, std::stop_token, const ComputeProgressSink&, const ProductSink&, const PlaybackGate&, VisualExtent,
-   const ContextProvider&, const PreviewRetirement& retirement, const ComputeArtifactSink&, const PredictionRunOutput&, std::uint64_t, const ExecutionSink&) override {
+   const ContextProvider&, const PreviewRetirement& retirement, const ComputeArtifactSink&, const PredictionRunOutput&, std::uint64_t, const ExecutionSink&,const Evidence&) override {
    retirement_ = retirement;
    lease_ = mmltk::frameworks::gpu::ReserveTerminalCudaLease(*retirement_);
    return contracts::make_compute_terminal(contracts::ComputeOperationOutcome::Succeeded);
@@ -282,7 +282,7 @@ public:
 class OutputPredictRuntime final : public PredictRuntime {
 public:
  contracts::ComputeTerminal Run(mmltk::backend::models::rfdetr::PredictRequest request, std::stop_token, const ComputeProgressSink&, const ProductSink&, const PlaybackGate&, VisualExtent,
-  const ContextProvider&, const PreviewRetirement&, const ComputeArtifactSink& published, const PredictionRunOutput& options, std::uint64_t, const ExecutionSink&) override {
+  const ContextProvider&, const PreviewRetirement&, const ComputeArtifactSink& published, const PredictionRunOutput& options, std::uint64_t, const ExecutionSink&,const Evidence&) override {
   namespace rfdetr = mmltk::backend::models::rfdetr;
   namespace gpu = mmltk::frameworks::gpu;
   const bool compiled = request.source_kind == rfdetr::PredictSourceKind::CompiledDataset;

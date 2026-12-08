@@ -1,6 +1,7 @@
 #include "src/controller/services/file_dialog/file_dialog_system.h"
 #include "src/pch_std.h"
 #include "src/controller/contracts/compute.h"
+#include "src/controller/contracts/settings_vocabulary.h"
 #include "src/common/concurrency/event_cancellation.h"
 namespace mmltk::controller {
 namespace {
@@ -9,6 +10,30 @@ namespace {
 services::FileDialogSelection NativeFileDialogRuntime::Open(const services::ResolvedFileDialog& resolved, const std::stop_token stop) {
  if (!client_.valid()) throw contracts::UnavailableError("file dialog service is unavailable");
  services::FileDialogRequest request{resolved.descriptor.title, resolved.descriptor.mode, resolved.descriptor.filter};
+ using Source = backend::models::rfdetr::CalibrationSource;
+ const auto selected_source = [&]() -> std::optional<Source> {
+  const auto path = resolved.descriptor.calibration_source_path.view();
+  if (path.empty()) return {};
+  const auto current = settings_.snapshot();
+  std::optional<Source> source;
+  if (!contracts::settings_vocabulary::visit_path(current.settings_state, path, [&](auto, const auto& value) {
+   if constexpr (std::same_as<std::remove_cvref_t<decltype(value)>, Source>) source = value;
+  }) || !source) throw contracts::InvalidIntentError("calibration source is unavailable");
+  return source;
+ };
+ const auto calibration = selected_source();
+ if (calibration) {
+  const auto filter = [&](std::string_view name, std::string_view pattern) {
+   request.filter.name = decltype(request.filter.name)::From(name);
+   request.filter.pattern = decltype(request.filter.pattern)::From(pattern);
+  };
+  switch (*calibration) {
+   case Source::ImageDirectory: request.mode = contracts::FileDialogMode::OpenFolder; filter("Directories", "*"); break;
+   case Source::NormalizedArray: filter("Normalized arrays", "*.npy"); break;
+   case Source::CompiledDataset: filter("Compiled datasets", "*.mmltk *.bin"); break;
+   case Source::TrainingSplit: throw contracts::InvalidIntentError("the training split already supplies calibration");
+  }
+ }
  if (!request.valid()) throw contracts::InvalidIntentError("file dialog declaration is invalid");
  mmltk::common::concurrency::ScopedEventCancellation<services::FileDialogCancellationSource> cancellation{stop};
  const auto result = client_.run(request, cancellation.ConsumeToken());
@@ -16,6 +41,7 @@ services::FileDialogSelection NativeFileDialogRuntime::Open(const services::Reso
  if (result.disposition == services::FileDialogDisposition::Cancelled || result.disposition == services::FileDialogDisposition::Reaped) return selection;
  if (result.disposition != services::FileDialogDisposition::Selected || !result.path.valid()) throw contracts::FailedError("file dialog operation failed");
  selection.result = services::FileDialogSelected{std::string(result.path.bytes.data(), result.path.size)};
+ if (calibration && selected_source() != calibration) throw contracts::InvalidIntentError("calibration source changed during selection");
  if (resolved.descriptor.defer_apply()) return selection;
  auto update = services::resolve_file_dialog_path(services::file_dialog_stable_id(selection.target), std::get<services::FileDialogSelected>(selection.result).path);
  if (!update) throw contracts::FailedError("selected file path cannot be applied");

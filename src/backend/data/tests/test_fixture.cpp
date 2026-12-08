@@ -14,6 +14,9 @@
 #include "src/backend/data/benchmark/coconut/detail/coconut_physical.h"
 #include "src/common/io/file_digest.h"
 #include "src/backend/data/image_decoder.h"
+#include "src/backend/data/benchmark/detail/benchmark_annotations.h"
+#include "src/backend/data/benchmark/detail/benchmark_catalog.h"
+#include "src/backend/imaging/mask_rle_text.h"
 #include "src/common/system/numa_memory.h"
 #include "src/common/system/numa_topology.h"
 #include "src/backend/data/detail/file_work_queue.h"
@@ -548,6 +551,67 @@ void compile_existing_fixture(const FixtureSpec& spec) {
  config.num_workers = 1;
  const auto plan = DatasetCompiler::prepare(config, {config.split});
  DatasetCompiler::compile(plan, 0U);
+}
+CompiledDataset compile_coco_fixture(const FixtureSpec& spec, const fs::path& annotations, std::span<const CocoFixtureImage> samples, bool keypoints) {
+ using namespace benchmark_internal;
+ const auto document = Json::parse(std::ifstream(annotations));
+ const auto& categories = document.at("categories");
+ std::vector<NumericCategoryMapping> mappings;
+ Json classes = Json::array();
+ for (const auto& category : categories) {
+  const auto& name = category.at("name").get_ref<const std::string&>();
+  const auto index = catalog::checked_foreground_index(mappings.size());
+  mappings.push_back({category.at("id").get<std::uint32_t>(), index, name});
+  Json item{{"id", index}, {"name", name}};
+  if (keypoints) {
+   const auto schema = catalog::coco_person_keypoint_schema();
+   REQUIRE(name == "person");
+   REQUIRE(category.at("keypoints") == schema.names);
+   item["keypoints"] = schema.names;
+   item["horizontal_flip"] = schema.horizontal_flip;
+   item["oks_sigmas"] = schema.oks_sigmas;
+   item["skeleton"] = Json::array();
+   for (const auto& edge : schema.skeleton) item["skeleton"].push_back({edge.first, edge.second});
+  }
+  classes.push_back(std::move(item));
+ }
+ const auto index = parse_coco_style_annotations(annotations, common::io::sha256_hex(common::io::sha256_file(annotations)), mappings,
+  {.split = spec.split, .expected_image_count = static_cast<std::uint32_t>(samples.size()), .keep_images_without_mapped_boxes = true});
+ REQUIRE(index.rejected.malformed_records == 0);
+ REQUIRE(index.rejected.unmapped_categories == 0);
+ std::map<std::uint64_t, const Json*> originals;
+ for (const auto& annotation : document.at("annotations")) REQUIRE(originals.emplace(annotation.at("id").get<std::uint64_t>(), &annotation).second);
+ const auto folder = fs::path(dataset_dir(spec)) / spec.split;
+ fs::create_directories(folder);
+ std::ofstream(folder.parent_path() / "categories.json") << Json{{"classes", classes}, {"splits", {{spec.split, {{"total", samples.size()}}}}}}.dump();
+ for (std::size_t row = 0; row < samples.size(); ++row) {
+  const auto& sample = samples[row];
+  const auto image = std::ranges::find(index.images, sample.id, &NormalizedImage::source_image_id);
+  REQUIRE(image != index.images.end());
+  const auto stem = std::format("{:06}", row + 1);
+  const ProfileImageFixture jpeg{image->width, image->height, mmltk::testsupport::read_binary_file(sample.path)};
+  auto rgb = retained_profile_rgb({&jpeg, 1}, 64U << 20U, 64U << 20U);
+  REQUIRE(stbi_write_png((folder / (stem + ".png")).c_str(), image->width, image->height, 3, rgb.front().data(), image->width * 3));
+  std::ofstream labels(folder / (stem + ".jsonl"));
+  labels.exceptions(std::ios::failbit | std::ios::badbit);
+  for (const auto& box : index.boxes.subspan(image->first_box, image->box_count)) {
+   const auto& original = *originals.at(box.annotation_id);
+   const auto bbox = original.at("bbox").get<std::array<double,4>>();
+   Json annotation{{"class", classes.at(box.class_id).at("name")}, {"bbox_xyxy", {bbox[0], bbox[1], bbox[0]+bbox[2], bbox[1]+bbox[3]}},
+                   {"image_size_wh", {image->width, image->height}}, {"image_id", sample.id}, {"category_id", original.at("category_id")},
+                   {"id", original.at("id")}, {"area", original.at("area")}, {"iscrowd", original.at("iscrowd")}, {"ignore", original.value("ignore", 0)}};
+   if (box.flags & kAnnotationMask) {
+    std::string mask;
+    for (const auto& run : index.mask_rle_pairs.subspan(box.mask_rle_offset, box.mask_rle_pairs)) imaging::append_mask_rle_run(mask, run.start, run.length);
+    annotation["mask_rle_encoding"] = imaging::kMaskRleEncoding;
+    annotation["mask_rle"] = std::move(mask);
+   }
+   if (keypoints) annotation["keypoints"] = original.at("keypoints");
+   labels << annotation.dump() << '\n';
+  }
+ }
+ compile_existing_fixture(spec);
+ return CompiledDataset::open(compiled_bin_path(spec));
 }
 void create_compiled_fixture(const FixtureSpec& spec, const bool keypoints) {
  if (keypoints)

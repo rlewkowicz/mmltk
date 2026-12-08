@@ -141,7 +141,8 @@ ComputeIntentMaterializer::ValidationMaterialization ComputeIntentMaterializer::
  request.save_engine_path.clear();
  request.source_dir.clear();
  request.recompile = false;
- request.eval_order = model.key.input == mmltk::controller::contracts::ModelArtifactInputKind::Weights ? "weights"
+ request.eval_order = request.deployment ? (request.deployment_backend==backend::models::rfdetr::InferenceArtifactKind::Onnx ? "onnx" : "tensorrt")
+                      : model.key.input == mmltk::controller::contracts::ModelArtifactInputKind::Weights ? "weights"
                       : model.key.input == mmltk::controller::contracts::ModelArtifactInputKind::Onnx  ? "onnx"
                                                                                                        : "tensorrt";
  request.compile_cuda_device_id = request.device_id;
@@ -156,7 +157,7 @@ ComputeIntentMaterializer::ExportMaterialization ComputeIntentMaterializer::Expo
  if (!state.export_onnx && !state.build_tensorrt) return std::unexpected(refused("Select ONNX or TensorRT for export"));
  ExportRunRequest run{.export_onnx = state.export_onnx, .build_tensorrt = state.build_tensorrt};
  auto& request = run.onnx;
- request.deployment.precision = state.allow_fp16 ? backend::models::rfdetr::DeploymentPrecision::Float16 : backend::models::rfdetr::DeploymentPrecision::Float32;
+ request.deployment = state.deployment;
  static_cast<backend::models::rfdetr::ModelArtifactRequest&>(request) = ModelArtifact(model.key, model.artifact);
  request.output_path = "model.onnx";
  request.device_id = state.device_id;
@@ -208,7 +209,7 @@ ComputeIntentMaterializer::PredictionMaterialization ComputeIntentMaterializer::
  request.video_path.clear();
  request.output_path.clear();
  static_cast<backend::models::rfdetr::ModelArtifactRequest&>(request) = ModelArtifact(model.key, model.artifact);
- request.backend = "auto";
+ if (!request.deployment) request.backend.reset();
  request.batch_size = 1U;
  return request;
 }

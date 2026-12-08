@@ -435,7 +435,7 @@ void exercise_live_selection(SelectionCase selection_case) {
    device_ = device;
    if (auto* gate = hold_.exchange(nullptr)) gate->receipt().ArriveAndWait();
    return {
-    .artifact = artifact.string(), .task = artifact.filename() == "independent-live.onnx" ? ModelTask::Keypoints : ModelTask::Segmentation, .proof = std::make_shared<ClassArtifactAdmission>(artifact)
+    .artifact = artifact.string(), .task = artifact.filename() == "independent-live.onnx" ? ModelTask::Keypoints : ModelTask::Segmentation, .evidence = {std::make_shared<ClassArtifactAdmission>(artifact)}
    };
   }
 
@@ -731,7 +731,7 @@ void exercise_live_selection(SelectionCase selection_case) {
  edit("workflows.live.request.device_id", std::int64_t{0});
  edit("workflows.live.video_device_path", mmltk::frameworks::serialization::wire::FlatValue::text("/dev/video72", mmltk::frameworks::reflection::kMaximumPathBytes).value());
  const auto prepared = current_configuration()->prepare({}, {});
- REQUIRE(prepared.proof);
+ REQUIRE(prepared.installed.proof);
  CHECK(acquired_device == draft.workflows.live.request.device_id);
  namespace catalog = backend::data::catalog;
  catalog::OrderedClassCatalog record{.names = {{"large"}}, .keypoints = std::vector<catalog::ClassKeypointSchema>(1)};
@@ -752,7 +752,7 @@ void exercise_live_selection(SelectionCase selection_case) {
  live.SettingsChanged();
  REQUIRE(acquiring_first.WaitEntered(5s));
  const auto artifact =
-  std::make_shared<const backend::ml::runtime::AnalysisArtifact>(prepared.proof->artifact_path(), prepared.proof->file(), prepared.proof->companion_digest(), prepared.proof->descriptor_digest());
+  std::make_shared<const backend::ml::runtime::AnalysisArtifact>(prepared.installed.proof->artifact_path(), prepared.installed.proof->file(), prepared.installed.proof->companion_digest(), prepared.installed.proof->descriptor_digest());
  if (populated_keep || inspection) {
   record.names.push_back({"person"});
   record.keypoints->push_back(LiveAnalysisFixture::MakeCatalog()->keypoints(0));
@@ -1244,7 +1244,7 @@ void exercise_live_selection(SelectionCase selection_case) {
  CHECK(model_facts->task == ModelTask::Keypoints);
  REQUIRE(selection);
  CHECK(selection == original_selection);
- CHECK(selection->policy->catalog.artifact->file == prepared.proof->file());
+ CHECK(selection->policy->catalog.artifact->file == prepared.installed.proof->file());
  state->model_failed = false;
  auto held = live.BorrowDocument(last_raw.frame);
  REQUIRE(held.valid());
@@ -1306,9 +1306,9 @@ void exercise_live_selection(SelectionCase selection_case) {
  REQUIRE(acquiring.WaitEntered(2s));
  select_model(original);
  REQUIRE(events.Wait([&] { return current_configuration() != obsolete; }));
- REQUIRE(current_configuration()->prepare({}, {}).proof);
+ REQUIRE(current_configuration()->prepare({}, {}).installed.proof);
  acquiring.Release();
- REQUIRE(testsupport::await_test_future(late, "superseded preparation").proof);
+ REQUIRE(testsupport::await_test_future(late, "superseded preparation").installed.proof);
  const auto latest = ready(7);
  CHECK(latest.model.selection.artifact == original);
  CHECK(latest.task == ModelTask::Keypoints);

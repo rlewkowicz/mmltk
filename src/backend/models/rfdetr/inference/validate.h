@@ -20,6 +20,7 @@
 #include "src/backend/models/rfdetr/core/model_info.h"
 namespace mmltk::backend::models::rfdetr {
 struct ValidationBackendResult {
+ std::optional<DeploymentBuild> requested;
  ResolvedModelArtifacts artifacts;
  ModelInfo model_info;
  EvalSummary summary;
@@ -58,7 +59,7 @@ struct ValidationDelivery final {
  std::function<void(const ExecutionFacts&)> admitted{};
  std::shared_ptr<mmltk::frameworks::gpu::TerminalCudaRetirementOwner> retirement{};
  mmltk::frameworks::gpu::PinnedHostBuffer::Operations registered_host_operations{};
- std::optional<DeploymentPrecision> requested_deployment{};
+ ArtifactEvidence selection;
 };
 struct ValidationRunResult {
  bool cancelled = false;

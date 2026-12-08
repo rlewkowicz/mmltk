@@ -2,6 +2,8 @@
 #include "src/common/concurrency/event_cancellation.h"
 #include "src/common/io/scoped_fd.h"
 #include <sys/eventfd.h>
+#include <poll.h>
+#include <stop_token>
 #include <thread>
 #include "tool_launch.h"
 #include "src/backend/models/rfdetr/inference/prediction_delivery.h"
@@ -431,7 +433,20 @@ int dispatch_command(const rfdetr::RfdetrCommandDescriptor& descriptor, const st
     services::prepare_train_encoder(request, services::ArtifactStore{}, cancellation.second);
    }
    if (!request.distributed_worker && request.device_ids.size() > 1U) { return DistributedTrainingProcess::Run(request, logging_options); }
-   const auto result = rfdetr::run_training(request);
+   std::optional<CliSignalScope> deployment_signals;
+   std::stop_source deployment_stop;
+   std::optional<std::jthread> observer;
+   const auto result = rfdetr::run_training(request, [&] {
+    deployment_signals.emplace();
+    observer.emplace([&](std::stop_token done) {
+     // Wake the same event on scope retirement so join never waits for a signal.
+     std::stop_callback wake(done, [] { request_cli_cancel(0); });
+     pollfd event{deployment_signals->descriptor(), POLLIN, 0};
+     while (::poll(&event, 1, -1) < 0 && errno == EINTR) {}
+     if (!done.stop_requested()) deployment_stop.request_stop();
+    });
+    return deployment_stop.get_token();
+   });
    rfdetr::print_training_summary(request, result);
    return 0;
   }

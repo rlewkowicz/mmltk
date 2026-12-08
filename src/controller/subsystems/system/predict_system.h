@@ -1,4 +1,5 @@
 #pragma once
+#include "src/backend/models/rfdetr/core/class_artifact.h"
 #include "src/frameworks/reflection/reflected_declarations.h"
 #include "src/controller/services/diagnostics/runtime_diagnostics.h"
 #include "prediction_run_output.h"
@@ -49,7 +50,8 @@ public:
  using ProductSink = std::function<void(std::expected<Product, std::string>)>;
  using ContextProvider = std::function<std::optional<mmltk::frameworks::gpu::DeviceContext>()>;
  using PreviewRetirement = std::shared_ptr<mmltk::frameworks::gpu::TerminalCudaRetirementOwner>;
- using ExecutionSink = std::function<void(const mmltk::backend::models::rfdetr::ExecutionFacts&)>;
+ using Evidence = mmltk::backend::models::rfdetr::ArtifactEvidence;
+ using ExecutionSink = std::function<void(const backend::models::rfdetr::ExecutionFacts&, const std::optional<backend::models::rfdetr::DeploymentArtifactFact>&)>;
  struct PlaybackGate final {
   std::function<bool()> admission;
   std::function<bool(std::optional<double>, double)> frame;
@@ -60,7 +62,7 @@ public:
  [[nodiscard]] virtual bool HasUnsafeCustody() const noexcept { return false; }
  [[nodiscard]] virtual contracts::ComputeTerminal Run(mmltk::backend::models::rfdetr::PredictRequest, std::stop_token, const ComputeProgressSink&, const ProductSink&, const PlaybackGate&,
   VisualExtent maximum, const ContextProvider&, const PreviewRetirement&, const ComputeArtifactSink& = {}, const PredictionRunOutput& = {}, std::uint64_t generation = 0,
-  const ExecutionSink& admitted = {}) = 0;
+  const ExecutionSink& admitted = {}, const Evidence& selection = {}) = 0;
 };
 class CudaPredictRuntime final : public PredictRuntime {
 public:
@@ -70,7 +72,7 @@ public:
  [[nodiscard]] bool HasUnsafeCustody() const noexcept override;
  [[nodiscard]] contracts::ComputeTerminal Run(mmltk::backend::models::rfdetr::PredictRequest, std::stop_token, const ComputeProgressSink&, const ProductSink&, const PlaybackGate&,
   VisualExtent maximum, const ContextProvider&, const PreviewRetirement&, const ComputeArtifactSink& = {}, const PredictionRunOutput& = {}, std::uint64_t generation = 0,
-  const ExecutionSink& admitted = {}) override;
+  const ExecutionSink& admitted = {}, const Evidence& selection = {}) override;
 
 private:
  services::RuntimeDiagnosticTarget diagnostics_;
@@ -107,6 +109,7 @@ struct PredictSnapshot final {
  // CLEANUP-IGNORE: Predict composes compute facts with its private visual frame in one canonical snapshot.
  contracts::ComputeUiState operation{};
  mmltk::backend::models::rfdetr::ExecutionFacts execution{};
+ std::optional<backend::models::rfdetr::DeploymentArtifactFact> deployment;
  bool paused = false;
  bool video = false;
  VisualFrame frame{};

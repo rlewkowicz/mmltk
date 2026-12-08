@@ -438,6 +438,7 @@ impl TrainingFixture {
         let state = model.workflow.training.as_ref()?;
         let saved_run = TrainingOpenedRun {
             checkpointpath: None,
+            deployment: None,
             generation: 51,
             directory: "fixture-saved-output".into(),
             selected: None,

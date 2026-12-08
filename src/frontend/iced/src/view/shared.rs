@@ -1,3 +1,4 @@
+pub(crate) mod deployment;
 pub(crate) mod image_assist;
 pub mod status_text;
 pub use status_text::status_text;

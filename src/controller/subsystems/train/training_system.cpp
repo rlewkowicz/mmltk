@@ -92,10 +92,13 @@ contracts::ComputeTerminal NativeTrainingRuntime::Train(
    }
   } observer{&progress};
   const auto result = process.Run(cancellation.ConsumeToken(), {.context = &observer, .report = &Observer::Report});
-  const auto outcome = result.terminal.outcome == services::TrainProcessExitOutcome::Succeeded   ? contracts::ComputeOperationOutcome::Succeeded
+  const auto& final = result.terminal.final_progress;
+  const bool trained = final && final->sources.deployment && final->sources.selected && final->metrics &&
+                       final->metrics->progress.phase == mmltk::backend::models::rfdetr::TrainingPhase::Completed;
+  const auto outcome = (trained && result.terminal.outcome == services::TrainProcessExitOutcome::Cancelled) || result.terminal.outcome == services::TrainProcessExitOutcome::Succeeded   ? contracts::ComputeOperationOutcome::Succeeded
                        : result.terminal.outcome == services::TrainProcessExitOutcome::Cancelled ? contracts::ComputeOperationOutcome::Cancelled
                                                                                                  : contracts::ComputeOperationOutcome::Failed;
-  auto terminal = contracts::make_compute_terminal(outcome, 0, result.terminal.final_progress ? result.terminal.final_progress->progress.completed : 0, {}, result.terminal.error);
+  auto terminal = contracts::make_compute_terminal(outcome, 0, result.terminal.final_progress ? result.terminal.final_progress->progress.completed : 0, {}, outcome == contracts::ComputeOperationOutcome::Failed ? std::string_view{result.terminal.error} : std::string_view{});
   emit_terminal(&result.terminal, result.terminal.error);
   if (outcome == contracts::ComputeOperationOutcome::Failed) ReportFailure(result.terminal.error, result.terminal.exit_code);
   return terminal;
@@ -460,7 +463,12 @@ public:
     failed = true;
     terminal = contracts::compute_failure_terminal(std::current_exception(), "local training failed");
    }
-   if (stop.stop_requested() && !failed) terminal = contracts::make_compute_terminal(contracts::ComputeOperationOutcome::Cancelled);
+   if (stop.stop_requested() && !failed) {
+    std::scoped_lock lock(mutex_);
+    if (!(state_.sources.selected && state_.sources.deployment && state_.metrics &&
+          state_.metrics->progress.phase == mmltk::backend::models::rfdetr::TrainingPhase::Completed))
+     terminal = contracts::make_compute_terminal(contracts::ComputeOperationOutcome::Cancelled);
+   }
    return SettleLocal(std::move(terminal));
   },
    .failure = [this](std::exception_ptr failure) { return FailLocal(failure); },

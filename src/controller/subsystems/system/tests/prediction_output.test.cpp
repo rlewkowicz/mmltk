@@ -54,7 +54,7 @@ TEST_CASE("Predict publishes full custom schemas and refuses aggregate excess be
  public:
   Runtime(std::shared_ptr<std::atomic_size_t> count, std::shared_ptr<const mmltk::backend::data::catalog::ClassCatalog> catalog) : count_(std::move(count)), catalog_(std::move(catalog)) {}
   contracts::ComputeTerminal Run(rfdetr::PredictRequest, std::stop_token, const ComputeProgressSink&, const ProductSink& products, const PlaybackGate&, VisualExtent,
-   const ContextProvider& current_context, const PreviewRetirement& retirement, const ComputeArtifactSink&, const PredictionRunOutput&, std::uint64_t, const ExecutionSink&) override {
+   const ContextProvider& current_context, const PreviewRetirement& retirement, const ComputeArtifactSink&, const PredictionRunOutput&, std::uint64_t, const ExecutionSink&,const Evidence&) override {
    const auto execution = gpu::resolve_device_execution(0, mmltk::common::system::NumaTopology::Capture());
    const auto context = current_context();
    if (!context) throw std::runtime_error("Predict publication test has no receiver context");

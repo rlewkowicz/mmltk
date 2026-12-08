@@ -188,7 +188,7 @@ struct PredictViewState {
  ModelSelectionSource model_source = ModelSelectionSource::Canonical;
  ModelArtifactInputKind model_input = ModelArtifactInputKind::Weights;
 };
-struct LiveModelRequest : backend::models::rfdetr::ModelArtifactRequest, backend::models::rfdetr::DeviceExecutionConfig {};
+struct LiveModelRequest : backend::models::rfdetr::ModelArtifactRequest, backend::models::rfdetr::DeviceExecutionConfig, backend::models::rfdetr::OptionalDeploymentRequest {};
 struct LiveViewState {
  LiveViewState() {
   request.preset_name = kDefaultModelPresetName;
@@ -235,9 +235,10 @@ struct ExportViewState : WorkflowModelSelectionState {
  WorkflowOutputSelection output{};
  MMLTK_MAX_PATH_BYTES[[= reflection::FileDialog<"Select class layout", "Class descriptors", "*.classes.json *.json">{.mode = FileDialogMode::OpenFile}]] std::string class_layout_path;
  MMLTK_MAX_PATH_BYTES std::string weights_path;
+ MMLTK_MAX_PATH_BYTES std::string onnx_path;
  MMLTK_MINIMUM(int, 0) int device_id = 0;
  MMLTK_MINIMUM(int, 1) int opset_version = 19;
- bool allow_fp16 = true;
+ backend::models::rfdetr::DeploymentBuild deployment;
  bool export_onnx = true;
  bool build_tensorrt = true;
  bool simplify = false;

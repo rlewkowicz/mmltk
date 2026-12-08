@@ -477,6 +477,7 @@ pub(crate) fn saved_training_run(
     };
     TrainingOpenedRun {
         checkpointpath: None,
+        deployment: None,
         selected: None,
         generation: 3,
         directory: "saved-output".into(),

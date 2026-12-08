@@ -1,0 +1,176 @@
+use crate::fluent_theme::Element;
+use crate::generated::{self, CalibrationSource, DeploymentPrecision, FeatureId, InferenceArtifactKind};
+use crate::view::settings::{EditCadence, EditSchedule, SettingsModel};
+use crate::view::workflow::{fields, FIELD_SPACING};
+use iced::widget::{button, column, container, row, text, text_input};
+
+#[derive(Debug, Clone)]
+pub enum Message {
+    Enabled(bool),
+    Precision(DeploymentPrecision),
+    Backend(InferenceArtifactKind),
+    Batch(i32),
+    Maximum(i32),
+    Source(CalibrationSource),
+    Path(String),
+    Limit(i32),
+    Browse(u64),
+}
+
+pub fn precision_label(precision: DeploymentPrecision) -> &'static str {
+    match precision {
+        DeploymentPrecision::Float32 => "FP32",
+        DeploymentPrecision::Float16 => "FP16",
+        DeploymentPrecision::MixedInt8Float16 => "Mixed INT8/FP16",
+    }
+}
+
+pub fn provenance(fact: Option<&generated::DeploymentArtifactFact>) -> String {
+    let Some(fact) = fact else {
+        return "Artifact precision · provenance unavailable".into();
+    };
+    let mut label = format!("Artifact precision · {} · {}", precision_label(fact.precision), fact.recipe);
+    if fact.calibrationrows > 0 {
+        label.push_str(&format!(" · {} calibration rows", fact.calibrationrows));
+    }
+    label
+}
+
+fn choice(
+    id: String,
+    label: &'static str,
+    selected: bool,
+    editable: bool,
+    message: Message,
+) -> Element<'static, Message> {
+    let caption = if selected { format!("✓ {label}") } else { label.to_owned() };
+    container(button(text(caption)).on_press_maybe((editable && !selected).then_some(message)))
+        .id(id)
+        .into()
+}
+
+pub fn view<'a>(feature: FeatureId, settings: &SettingsModel, editable: bool) -> Element<'a, Message> {
+    let Some(draft) = settings.draft.as_ref() else {
+        return column![].into();
+    };
+    let Some(build) = generated::deployment_build_binding(feature, draft) else {
+        return column![].into();
+    };
+    let mut body = column![].spacing(FIELD_SPACING);
+    if let Some(binding) = generated::deployment_enabled_binding(feature, draft) {
+        let label = if feature == FeatureId::Train {
+            "Deploy selected model after training"
+        } else {
+            "Prepare deployment artifact"
+        };
+        let enabled = binding.deployment.value;
+        body = body.push(container(fields::toggle(label, enabled, editable, Message::Enabled)).id("deployment.enabled"));
+        if !enabled {
+            return super::card("Deployment", "", body);
+        }
+    }
+    let target = match feature {
+        FeatureId::Validate => Some(draft.workflows.validate.request.deploymentbackend),
+        FeatureId::Predict => Some(draft.workflows.predict.request.backend.unwrap_or(InferenceArtifactKind::TensorRt)),
+        _ => None,
+    };
+    if let Some(target) = target {
+        let mut targets = row![].spacing(FIELD_SPACING);
+        for (kind, name) in [(InferenceArtifactKind::Onnx, "ONNX"), (InferenceArtifactKind::TensorRt, "TensorRT")] {
+            targets = targets.push(choice(
+                format!("deployment.backend.{kind:?}"), name, kind == target, editable, Message::Backend(kind),
+            ));
+        }
+        body = body.push(text("Execution backend")).push(targets);
+    }
+    let mut precisions = row![].spacing(FIELD_SPACING);
+    for kind in [DeploymentPrecision::Float32, DeploymentPrecision::Float16, DeploymentPrecision::MixedInt8Float16] {
+        precisions = precisions.push(choice(
+            format!("deployment.precision.{kind:?}"), precision_label(kind), build.precision.value == kind, editable, Message::Precision(kind),
+        ));
+    }
+    body = body.push(text("Graph precision")).push(precisions).push(fields::number_i32(
+        "Fixed batch / profile optimum", build.batchsize.value, build.batchsize.constraint, editable, Message::Batch,
+    ));
+    if build.precision.value == DeploymentPrecision::MixedInt8Float16 {
+        let calibration = generated::calibration_binding(feature, draft).expect("deployment calibration fields");
+        let mut sources = column![text("Calibration source")].spacing(FIELD_SPACING);
+        for (source, label) in [
+            (CalibrationSource::ImageDirectory, "Image directory"),
+            (CalibrationSource::NormalizedArray, "Normalized array"),
+            (CalibrationSource::CompiledDataset, "Compiled dataset"),
+            (CalibrationSource::TrainingSplit, "Selected training split"),
+        ] {
+            if source == CalibrationSource::TrainingSplit && feature != FeatureId::Train {
+                continue;
+            }
+            sources = sources.push(choice(
+                format!("deployment.source.{source:?}"), label, calibration.source.value == source, editable, Message::Source(source),
+            ));
+        }
+        body = body.push(sources);
+        if calibration.source.value != CalibrationSource::TrainingSplit {
+            let id = calibration.path.constraint.stable_field_id;
+            body = body.push(row![
+                text_input("Calibration path", &calibration.path.value)
+                    .id(id.to_string())
+                    .on_input_maybe(editable.then_some(Message::Path)),
+                button("Browse").on_press_maybe(editable.then_some(Message::Browse(id))),
+            ].spacing(FIELD_SPACING));
+        }
+        if calibration.source.value != CalibrationSource::NormalizedArray {
+            body = body.push(fields::number_i32(
+                "Calibration image limit", calibration.imagelimit.value, calibration.imagelimit.constraint, editable, Message::Limit,
+            ));
+        }
+    } else {
+        body = body.push(fields::number_i32(
+            "Maximum dynamic batch (0 for fixed)", build.maximumbatchsize.value, build.maximumbatchsize.constraint, editable, Message::Maximum,
+        ));
+    }
+    super::card("Deployment", "", body)
+}
+
+pub fn update(feature: FeatureId, settings: &mut SettingsModel, message: Message) -> Result<EditSchedule, String> {
+    let draft = settings.draft.as_ref().ok_or("Settings unavailable")?;
+    let build = generated::deployment_build_binding(feature, draft).ok_or("Deployment unavailable")?;
+    let calibration = generated::calibration_binding(feature, draft).ok_or("Calibration unavailable")?;
+    let enabled = generated::deployment_enabled_binding(feature, draft);
+    let cadence = match message {
+        Message::Path(_) | Message::Batch(_) | Message::Maximum(_) | Message::Limit(_) => EditCadence::Debounced,
+        _ => EditCadence::Immediate,
+    };
+    settings.edit_group(cadence, |draft| match message {
+        Message::Enabled(value) => {
+            let mut edits = vec![(enabled.expect("optional deployment control").deployment.edit)(draft, value)];
+            if value && feature == FeatureId::Live && draft.workflows.live.engine == InferenceArtifactKind::Weights {
+                edits.push(generated::edit_workflowsliveengine(draft, InferenceArtifactKind::TensorRt));
+            }
+            if value && feature == FeatureId::Predict && draft.workflows.predict.request.backend == Some(InferenceArtifactKind::Weights) {
+                edits.push(generated::edit_workflowspredictrequestbackend(draft, Some(InferenceArtifactKind::TensorRt)));
+            }
+            edits
+        }
+        Message::Precision(value) => {
+            let mixed = value == DeploymentPrecision::MixedInt8Float16;
+            let mut edits = vec![(build.precision.edit)(draft, value), (build.calibration.edit)(draft, mixed)];
+            if mixed {
+                edits.push((build.maximumbatchsize.edit)(draft, 0));
+                if feature == FeatureId::Train {
+                    edits.push((calibration.source.edit)(draft, CalibrationSource::TrainingSplit));
+                }
+            }
+            edits
+        }
+        Message::Backend(kind) if feature == FeatureId::Predict => {
+            vec![generated::edit_workflowspredictrequestbackend(draft, Some(kind))]
+        }
+        Message::Backend(kind) => vec![generated::edit_workflowsvalidaterequestdeploymentbackend(draft, kind)],
+        Message::Batch(value) => vec![(build.batchsize.edit)(draft, value)],
+        Message::Maximum(value) => vec![(build.maximumbatchsize.edit)(draft, value)],
+        Message::Source(source) => vec![(calibration.source.edit)(draft, source), (calibration.path.edit)(draft, String::new())],
+        Message::Path(value) => vec![(calibration.path.edit)(draft, value)],
+        Message::Limit(value) => vec![(calibration.imagelimit.edit)(draft, value)],
+        Message::Browse(_) => unreachable!("file dialog is routed by the workflow"),
+    })
+}

@@ -829,13 +829,14 @@ public:
   }
   const auto selected = contracts::model_settings_projection(settings, contracts::FeatureId::Live).value_or(contracts::ModelSettingsProjection{});
   const auto phase = algorithm.ModelState().phase;
+  const LiveModelSelection selection{selected, live.engine, live.request.deployment};
   const bool same =
-   installed_ && (live.enable_model || phase == LiveModelPhase::Ready || phase == LiveModelPhase::Disabled) && selected == installed_->model.selection && live.engine == installed_->model.engine;
+   installed_ && (live.enable_model || phase == LiveModelPhase::Ready || phase == LiveModelPhase::Disabled) && selection == installed_->model;
   if (!same && (installed_ || live.enable_model)) {
    std::shared_ptr<LiveAnalysisConfiguration> next;
    if (live.enable_model) {
     next = std::make_shared<LiveAnalysisConfiguration>();
-    next->model = {selected, live.engine};
+    next->model = selection;
     next->prepare = [this, device, weak = std::weak_ptr<const LiveAnalysisConfiguration>{next}](backend::ml::runtime::BorrowedCommandStream stream, std::stop_token stop) {
      const auto current = weak.lock();
      if (!current) throw std::runtime_error("Live model configuration expired");
@@ -853,13 +854,16 @@ public:
      };
      auto acquired = model_->Acquire(request.selection, device, stop, progress);
      AdmittedModelArtifact input{.request=subsystems::system::ComputeIntentMaterializer::ModelArtifact(request.selection.key,acquired.artifact),
-                                 .proof=std::move(acquired.proof),.verify_sources=std::move(acquired.verify_sources)};
+                                 .installed=std::move(acquired.evidence), .deployment=std::move(acquired.deployment)};
      auto prepared = ExportSystem::Prepare(std::move(input), request.engine, device, stream, stop, [&](const contracts::ComputeProgress& value) {
       progress({.stage = contracts::ModelProgressStage::PreparingEngine, .activity = value.status, .completed = value.completed, .total = value.total, .total_known = value.total != 0});
-     });
+     }, request.deployment);
      {
       std::lock_guard lock(mutex_);
-      if (current_preparation()) prepared_task_ = acquired.task;
+      if (current_preparation()) {
+       prepared_task_ = acquired.task;
+       prepared_precision_ = std::move(prepared.deployment);
+      }
      }
      return prepared;
     };
@@ -934,7 +938,7 @@ private:
   auto observed = state_;
   if (ready) {
    if (!admitted || admitted->generation != model.generation || catalog_ != model.catalog) observed.catalog = CatalogFact(model.catalog, catalog_revision);
-   observed.admitted_model = LiveReadyModel{installed_->model, *prepared_task_, model.generation, model.has_masks, model.has_keypoints};
+   observed.admitted_model = LiveReadyModel{installed_->model, *prepared_task_, model.generation, model.has_masks, model.has_keypoints, prepared_precision_};
   } else {
    observed.admitted_model.reset();
    observed.catalog = {};
@@ -1541,6 +1545,7 @@ private:
  std::string model_error_;
  contracts::ModelProgress preparation_progress_;
  std::optional<backend::models::rfdetr::ModelTask> prepared_task_;
+ std::optional<backend::models::rfdetr::DeploymentArtifactFact> prepared_precision_;
  std::condition_variable settled_;
  std::stop_source run_stop_;
  std::uint64_t peer_{};

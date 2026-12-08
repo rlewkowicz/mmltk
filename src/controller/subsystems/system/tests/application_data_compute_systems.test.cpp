@@ -679,16 +679,20 @@ TEST_CASE("Live and interactive Export share admitted weights, ONNX and TensorRT
   const auto input = Materializer::ModelInputFor(settings, workflow);
   REQUIRE(input);
   auto admission = model.Acquire(input->key, input->custom_artifact, 0, {}, [](const auto&) {});
-  REQUIRE(admission.proof);
-  REQUIRE(admission.proof->Matches(weights, companion));
-  return std::pair{contracts::ModelSelection{.key = input->key, .artifact = admission.artifact, .class_layout = admission.class_layout}, std::move(admission.proof)};
+  REQUIRE(admission.evidence.proof);
+  REQUIRE(admission.evidence.proof->Matches(weights, companion));
+  return std::pair{contracts::ModelSelection{.key = input->key, .artifact = admission.artifact, .class_layout = admission.class_layout}, std::move(admission.evidence.proof)};
  };
  auto [live_selection, live_proof] = acquire(contracts::FeatureId::Live);
  auto [export_selection, export_proof] = acquire(contracts::FeatureId::Export);
- AdmittedModelArtifact source{Materializer::ModelArtifact(live_selection.key, live_selection.artifact), live_proof};
+ AdmittedModelArtifact source{Materializer::ModelArtifact(live_selection.key, live_selection.artifact), {live_proof}};
  const mmltk::testsupport::ScopedTestStream stream(0);
  const backend::ml::runtime::BorrowedCommandStream command{reinterpret_cast<std::uintptr_t>(stream.get()), true};
  std::vector<std::string> stages;
+ auto stale=source;
+ stale.installed.verify_sources=[](std::stop_token){throw std::runtime_error("acquired external tensor changed");};
+ CHECK_THROWS_WITH(ExportSystem::Prepare(stale,Kind::Weights,0,command,{}),"acquired external tensor changed");
+ CHECK_THROWS_WITH(ExportSystem::Prepare(stale,Kind::Onnx,0,command,{}),"acquired external tensor changed");
  const auto bad_profile=rf::DeploymentBuild{.precision=rf::DeploymentPrecision::Float32,.maximum_batch_size=3};
  CHECK_THROWS(ExportSystem::Prepare(source,Kind::Onnx,0,command,{},{},bad_profile));
  const auto bad_calibration=rf::DeploymentBuild{.precision=rf::DeploymentPrecision::Float32,.calibration=rf::DeploymentCalibration{}};
@@ -699,10 +703,10 @@ TEST_CASE("Live and interactive Export share admitted weights, ONNX and TensorRT
  CHECK_THROWS(ExportSystem::Prepare(before_engine,Kind::TensorRt,0,command,{}));
  const auto engine = ExportSystem::Prepare(source, Kind::TensorRt, 0, command, {}, [&](const auto& progress) { stages.push_back(progress.status); });
  REQUIRE(stages == std::vector<std::string>{"Preparing ONNX", "Preparing TensorRT"});
- REQUIRE(engine.proof->Matches(engine.request.tensorrt_path));
- CHECK(engine.source_proof == live_proof);
+ REQUIRE(engine.installed.proof->Matches(engine.request.tensorrt_path));
+ CHECK(engine.original.proof == live_proof);
  const auto onnx = ExportSystem::Prepare(source, Kind::Onnx, 0, command, {});
- REQUIRE(onnx.proof->Matches(onnx.request.onnx_path));
+ REQUIRE(onnx.installed.proof->Matches(onnx.request.onnx_path));
  auto wrong_resolution=onnx;
  ++wrong_resolution.request.resolution;
  CHECK_THROWS(ExportSystem::Prepare(wrong_resolution,Kind::TensorRt,0,command,{}));
@@ -710,9 +714,9 @@ TEST_CASE("Live and interactive Export share admitted weights, ONNX and TensorRT
  CudaExportRuntime exporter(configuration);
  auto run = Materializer::Export(settings, {}, export_selection);
  REQUIRE(run);
- run->proof = export_proof;
+ run->evidence.proof = export_proof;
  const auto native = ExportSystem::Prepare(source, Kind::Weights, 0, command, {});
- CHECK(native.proof == source.proof);
+ CHECK(native.installed.proof == source.installed.proof);
  CHECK(native.request.weights_path == weights);
  struct Formats {
   const char* directory;
@@ -726,7 +730,7 @@ TEST_CASE("Live and interactive Export share admitted weights, ONNX and TensorRT
   std::vector<std::filesystem::path> published;
   REQUIRE(exporter.Run(operation, {}, {}, [&](const auto& path) { published.push_back(path); }).outcome == contracts::ComputeOperationOutcome::Succeeded);
   std::vector<std::filesystem::path> expected;
-  for (const auto& [selected, proof] : {std::pair{want_onnx, onnx.proof}, std::pair{want_engine, engine.proof}}) {
+  for (const auto& [selected, proof] : {std::pair{want_onnx, onnx.installed.proof}, std::pair{want_engine, engine.installed.proof}}) {
    const auto path = operation.output_directory / proof->artifact_path().filename();
    CHECK(std::filesystem::exists(path) == selected);
    CHECK(std::filesystem::exists(rf::class_companion_path(path)) == (selected && proof->companion_digest().has_value()));
@@ -739,6 +743,19 @@ TEST_CASE("Live and interactive Export share admitted weights, ONNX and TensorRT
   }
   REQUIRE(published == expected);
  }
+ // Hold RF-DETR admission after the cache winner is verified and settled.
+ // The attempted bundle read triggers the concurrent change or stop.
+ const auto during_cache_hit = [](const auto& path, auto&& start, auto&& change) {
+  const auto selected_lock = rf::detail::class_artifact_lock(path);
+  auto lock = rf::detail::lock_class_artifact(selected_lock, true, {}, true);
+  const mmltk::testsupport::FileOpenWatch opened(selected_lock.path());
+  auto worker = std::async(std::launch::async, start);
+  const mmltk::testsupport::ScopedTestCleanup release([&] { lock.reset(); });
+  opened.Await();
+  change(worker);
+  lock.reset();
+  return worker.get();
+ };
  // Acquire the user's exported ONNX and serialized engine through the Model owner.
  for (const auto& [input_kind, engine_kind] : {std::pair{contracts::ModelArtifactInputKind::Onnx, Kind::Onnx}, std::pair{contracts::ModelArtifactInputKind::TensorRt, Kind::TensorRt}}) {
   auto key = live_selection.key;
@@ -746,23 +763,64 @@ TEST_CASE("Live and interactive Export share admitted weights, ONNX and TensorRT
   key.class_layout_path.clear();
   const auto path = root.path() / "both" / (engine_kind == Kind::Onnx ? "model.onnx" : "model.engine");
   auto acquired = model.Acquire(key, path, 0, {}, [](const auto&) {});
-  const AdmittedModelArtifact custom{.request=Materializer::ModelArtifact(key,acquired.artifact),.proof=acquired.proof,.verify_sources=acquired.verify_sources};
-  CHECK(ExportSystem::Prepare(custom, engine_kind, 0, command, {}).proof == custom.proof);
+  const AdmittedModelArtifact custom{.request=Materializer::ModelArtifact(key,acquired.artifact),.installed=acquired.evidence};
+  CHECK(ExportSystem::Prepare(custom, engine_kind, 0, command, {}).installed.proof == custom.installed.proof);
   if (engine_kind == Kind::Onnx) {
    const auto converted = ExportSystem::Prepare(custom, Kind::TensorRt, 0, command, {});
-   CHECK(converted.proof->file()->snapshot == engine.proof->file()->snapshot);
-   CHECK(converted.source_proof == custom.proof);
+   CHECK(converted.installed.proof->file()->snapshot == engine.installed.proof->file()->snapshot);
+   CHECK(converted.original.proof == custom.installed.proof);
    const auto sidecar=root.path()/"acquired-logits.bin";
    auto external=rf::test_support::prediction_image_fixture(root.path(),1,sidecar);
-   auto selection=model.Acquire(key,external.onnx_path,0,{},[](const auto&){});
-   REQUIRE(selection.verify_sources);
-   AdmittedModelArtifact acquired_external{.request=Materializer::ModelArtifact(key,selection.artifact),.proof=selection.proof,.verify_sources=selection.verify_sources};
-   const auto stage=root.path()/"changed-logits.bin";
-   std::filesystem::copy_file(sidecar,stage);
-   std::filesystem::rename(stage,sidecar);
-   CHECK_THROWS(ExportSystem::Prepare(acquired_external,Kind::Onnx,0,command,{}));
-   auto fresh=model.Acquire(key,external.onnx_path,0,{},[](const auto&){});
-   CHECK_NOTHROW(fresh.verify_sources({}));
+   auto draft = settings;
+   auto& export_draft = draft.workflows.export_state;
+   export_draft.model_input = contracts::ModelArtifactInputKind::Onnx;
+   export_draft.onnx_path = external.onnx_path.string();
+   export_draft.class_layout_path.clear();
+   export_draft.model_resolution = external.resolution;
+   export_draft.deployment.precision = rf::DeploymentPrecision::Float32;
+   export_draft.build_tensorrt = false;
+   export_draft.simplify = false;
+   const services::SettingsLocation location{(root.path() / "external-settings.json").string()};
+   REQUIRE(services::SettingsStore::save(location.value(), draft, 1U).succeeded());
+   SettingsSystem retained_settings;
+   REQUIRE(retained_settings.Load(location).applied());
+   std::array<std::promise<contracts::ModelUiState>, 2> settled;
+   ModelSystem retained{retained_settings, [] { return std::make_unique<ArtifactModelRuntime>(); }, [&](const ModelSystem::event_type& event) {
+    if (const auto* changed = std::get_if<ModelChanged>(&event); changed && !changed->snapshot.active)
+     settled.at(changed->snapshot.generation - 1U).set_value(changed->snapshot);
+   }};
+   const auto select = [&](std::size_t generation) {
+    static_cast<void>(retained.Select({.workflow=contracts::FeatureId::Export}));
+    const auto result = mmltk::testsupport::await_test_promise(settled.at(generation), "retained external ONNX selection");
+    REQUIRE(result.terminal.outcome == contracts::ModelSelectionOutcome::Accepted);
+    rf::ArtifactEvidence evidence;
+    const auto selected = retained.selection(&evidence);
+    REQUIRE(evidence.verify_sources);
+    auto operation = Materializer::Export(draft, {}, selected);
+    REQUIRE(operation);
+    operation->evidence = std::move(evidence);
+    operation->output_directory = root.path() / "external-export";
+    return std::move(*operation);
+   };
+   const auto replace_tensor = [&] {
+    const auto stage = root.path() / "changed-logits.bin";
+    std::filesystem::copy_file(sidecar, stage);
+    std::filesystem::rename(stage, sidecar);
+   };
+   auto operation = select(0);
+   const AdmittedModelArtifact acquired_external{.request=operation.onnx, .installed=operation.evidence};
+   auto same = ExportSystem::Prepare(acquired_external, Kind::Onnx, 0, command, {});
+   same = ExportSystem::Prepare(same, Kind::Onnx, 0, command, {});
+   REQUIRE(same.installed.proof == operation.evidence.proof);
+   replace_tensor();
+   CHECK_THROWS(ExportSystem::Prepare(same, Kind::Onnx, 0, command, {}));
+   CHECK_THROWS(exporter.Run(operation, {}, {}));
+   operation = select(1);
+   const AdmittedModelArtifact fresh{.request=operation.onnx, .installed=operation.evidence};
+   const auto cached = ExportSystem::Prepare(fresh, Kind::Onnx, 0, command, {}, {}, operation.onnx.deployment);
+   CHECK_THROWS(during_cache_hit(cached.request.onnx_path, [&]{ return exporter.Run(operation, {}, {}); }, [&](auto&){ replace_tensor(); }));
+   CHECK_THROWS(ExportSystem::Prepare(cached, Kind::Onnx, 0, command, {}));
+   CHECK_FALSE(std::filesystem::exists(operation.output_directory / "model.onnx"));
   }
  }
  CHECK(settings == original_settings);
@@ -774,7 +832,7 @@ TEST_CASE("Live and interactive Export share admitted weights, ONNX and TensorRT
  mmltk::testsupport::write_text_file(old_companion, "corrupt previous companion");
  const auto check_onnx_survivor = [&](const std::vector<std::filesystem::path>& published) {
   REQUIRE(published == std::vector<std::filesystem::path>{run->output_directory / "model.onnx"});
-  CHECK(io::sha256_file(published.front()) == onnx.proof->file()->sha256);
+  CHECK(io::sha256_file(published.front()) == onnx.installed.proof->file()->sha256);
  };
  std::vector<std::filesystem::path> survivors;
  CHECK_THROWS(exporter.Run(*run, {}, {}, [&](const auto& path) { survivors.push_back(path); }));
@@ -791,17 +849,17 @@ TEST_CASE("Live and interactive Export share admitted weights, ONNX and TensorRT
  CHECK(mmltk::testsupport::read_text_file(old_engine) == "previous engine");
  CHECK(std::filesystem::is_symlink(old_companion));
  export_proof->RequireUnchanged();
- engine.proof->RequireUnchanged();
+ engine.installed.proof->RequireUnchanged();
  // Stop each production format while its verified cache hit awaits commit
  // settlement. Prior destinations and already delivered notifications survive.
  for (const auto& cached : {onnx, engine}) {
   std::stop_source cancel;
-  const bool second = cached.proof == engine.proof;
+  const bool second = cached.installed.proof == engine.installed.proof;
   run->output_directory = root.path() / (second ? "cancel-engine" : "cancel-onnx");
-  const auto destination = run->output_directory / cached.proof->artifact_path().filename();
+  const auto destination = run->output_directory / cached.installed.proof->artifact_path().filename();
   mmltk::testsupport::write_text_file(destination, "previous destination");
   std::vector<std::filesystem::path> delivered;
-  const auto lock_path = cached.proof->artifact_path().parent_path().string() + ".lock";
+  const auto lock_path = cached.installed.proof->artifact_path().parent_path().string() + ".lock";
   auto owner = mmltk::testsupport::probe_file_lock(lock_path);
   REQUIRE(owner.available);
   const mmltk::testsupport::FileOpenWatch opened(lock_path);
@@ -819,22 +877,9 @@ TEST_CASE("Live and interactive Export share admitted weights, ONNX and TensorRT
   } else
    CHECK(delivered.empty());
  }
- // Hold RF-DETR admission after the cache winner is verified and settled.
- // The attempted bundle read triggers the concurrent change or stop.
- const auto during_cache_hit = [&](auto&& start, auto&& change) {
-  const auto selected_lock = rf::detail::class_artifact_lock(onnx.request.onnx_path);
-  auto lock = rf::detail::lock_class_artifact(selected_lock, true, {}, true);
-  const mmltk::testsupport::FileOpenWatch opened(selected_lock.path());
-  auto worker = std::async(std::launch::async, start);
-  const mmltk::testsupport::ScopedTestCleanup release([&] { lock.reset(); });
-  opened.Await();
-  change(worker);
-  lock.reset();
-  return worker.get();
- };
  run->output_directory = root.path() / "conflict";
  const auto conflict = run->output_directory / "model.onnx";
- CHECK_THROWS(during_cache_hit([&] { return exporter.Run(*run, {}, {}); }, [&](auto&) { mmltk::testsupport::write_text_file(conflict, "concurrent export"); }));
+ CHECK_THROWS(during_cache_hit(onnx.request.onnx_path, [&] { return exporter.Run(*run, {}, {}); }, [&](auto&) { mmltk::testsupport::write_text_file(conflict, "concurrent export"); }));
  std::string survivor;
  std::ifstream competing_output(conflict);
  REQUIRE(std::getline(competing_output, survivor));
@@ -843,7 +888,7 @@ TEST_CASE("Live and interactive Export share admitted weights, ONNX and TensorRT
  std::stop_source cancelled_admission;
  std::vector<std::filesystem::path> delivered;
  const auto cancelled =
-  during_cache_hit([&] { return exporter.Run(*run, cancelled_admission.get_token(), {}, [&](const auto& path) { delivered.push_back(path); }); }, [&](auto& worker) {
+  during_cache_hit(onnx.request.onnx_path, [&] { return exporter.Run(*run, cancelled_admission.get_token(), {}, [&](const auto& path) { delivered.push_back(path); }); }, [&](auto& worker) {
    cancelled_admission.request_stop();
    REQUIRE(worker.wait_for(std::chrono::seconds{15}) == std::future_status::ready);
   });
@@ -858,10 +903,10 @@ TEST_CASE("Live and interactive Export share admitted weights, ONNX and TensorRT
   throw std::runtime_error("notification failed after commit");
  }),
   "notification failed after commit");
- CHECK(io::sha256_file(run->output_directory / "model.onnx") == onnx.proof->file()->sha256);
+ CHECK(io::sha256_file(run->output_directory / "model.onnx") == onnx.installed.proof->file()->sha256);
  for (const auto& changed : {companion, weights}) {
-  source.proof = acquire(contracts::FeatureId::Live).second;
-  CHECK_THROWS(during_cache_hit(
+  source.installed.proof = acquire(contracts::FeatureId::Live).second;
+  CHECK_THROWS(during_cache_hit(onnx.request.onnx_path,
    [&] { return ExportSystem::Prepare(source, Kind::Onnx, 0, command, {}); }, [&](auto&) { std::filesystem::last_write_time(changed, std::filesystem::last_write_time(changed) - std::chrono::seconds{1}); }));
   CHECK_THROWS(ExportSystem::Prepare(source, Kind::Weights, 0, command, {}));
   CHECK_THROWS(ExportSystem::Prepare(engine, Kind::TensorRt, 0, command, {}));

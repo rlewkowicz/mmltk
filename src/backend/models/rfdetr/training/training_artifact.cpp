@@ -104,12 +104,13 @@ void publish_training_selection(const std::filesystem::path& path, const Trainin
  admission.require_matches(selected.artifact);
  write_json(path, selected, selected_limits);
 }
-TrainingSelection read_training_selection(const std::filesystem::path& path) {
+TrainingSelection read_training_selection(const std::filesystem::path& path, ArtifactEvidence* evidence, std::stop_token stop) {
  const auto identity = io::FileSnapshot::Read(path);
  auto selected = serial::decode_reflected_json<TrainingSelection>(read_file(path, kTrainingSelectionBytes), selected_limits);
  validate_training_selection(selected);
- TrainingArtifactAdmission admission(selected.artifact);
+ TrainingArtifactAdmission admission(selected.artifact, stop);
  identity.RequireUnchanged(path);
+ if (evidence) *evidence = {admission.evidence(), [path, identity](std::stop_token){ identity.RequireUnchanged(path); }};
  return selected;
 }
 void write_training_manifest(const std::filesystem::path& path, const TrainingSessionManifest& value) {

@@ -1,5 +1,6 @@
 #pragma once
 #include "src/frameworks/gpu/memory/pinned_host_buffer.h"
+#include "src/backend/models/rfdetr/core/class_artifact.h"
 #include <array>
 #include <cstddef>
 #include <cstdint>
@@ -65,6 +66,7 @@ struct PredictionDemand final {
  bool preview_masks = false;
 };
 struct PredictionDelivery final {
+ ArtifactEvidence selection;
  std::stop_token stop{};
  // Compact annotation planes accompany requested current pixels only. Without
  // raw preview demand, completed still receives every semantic record (including RLE),

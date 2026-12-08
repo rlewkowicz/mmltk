@@ -131,6 +131,7 @@ private:
   bool stop_requested = false;
   bool force_requested = false;
   bool reaped = false;
+  bool stop_explains_exit = false;
   bool group_tracking = false;
   bool group_quiesced = false;
   bool term_sent = false;
@@ -139,7 +140,7 @@ private:
   std::chrono::milliseconds escalation_delay{std::chrono::seconds{5}};
  };
  explicit TrainProcessClient(State state) noexcept;
- [[nodiscard]] std::optional<TrainProcessProgress> read_progress();
+ [[nodiscard]] std::optional<TrainProcessProgress> read_progress(bool after_exit = false);
  std::optional<State> state_;
 };
 }  // namespace mmltk::controller::services

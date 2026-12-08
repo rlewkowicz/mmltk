@@ -175,12 +175,9 @@ private:
      .device = device,
      .command_stream = stream,
      .static_resolution = static_cast<std::uint32_t>(selected.request.resolution),
-     .admission = selected.proof,
+     .admission = selected.installed.proof,
      .stop = stop,
-     .verify_selection=[original=selected.source_proof,verify=std::move(selected.verify_sources)](std::stop_token token) {
-      if (original) original->RequireUnchanged(token);
-      if (verify) verify(token);
-     }});
+     .verify_selection=[selected=std::move(selected)](std::stop_token token) { selected.RequireNamedSourcesUnchanged(token); }});
   };
  }
  static bool IsCurrent(const void* context, std::uintptr_t) noexcept { return static_cast<const NativeLiveAlgorithm*>(context)->owner_thread_ == std::this_thread::get_id(); }

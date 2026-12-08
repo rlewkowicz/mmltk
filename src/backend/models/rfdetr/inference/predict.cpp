@@ -196,7 +196,9 @@ public:
    case InferenceArtifactKind::TensorRt: break;
    default: throw std::invalid_argument("invalid RF-DETR inference artifact kind");
   }
-  artifacts_ = describe_inference_artifact(options, artifact_, options.resolution);
+  if (!artifact_.admission)
+   artifact_.admission=std::make_shared<const ClassArtifactAdmission>(artifact_.path,options.class_layout_path,nullptr,stop);
+  artifacts_ = describe_inference_artifact(options, artifact_, options.resolution, stop);
   if (maximum_detections_ == 0) maximum_detections_ = artifacts_.config.num_select;
   runtime_ = make_rfdetr_runtime_backend({
    .artifacts = options,
@@ -206,12 +208,14 @@ public:
    .static_resolution = options.resolution > 0 ? static_cast<std::uint32_t>(options.resolution) : 0U,
    .maximum_detections = maximum_detections_,
    .save_compiled_model_path = {},
+   .deployment = options.deployment,
    .admission = artifact_.admission,
    .stop = stop,
+   .verify_selection = artifact_.verify_selection,
    .retirement = retirement_,
    .registered_host_operations = operations_,
   });
-  artifact_.admission = runtime_->class_artifact();
+  // Keep the selected input proof for rebind; the runtime retains its installed artifact.
   resolution_ = runtime_->static_resolution();
   artifacts_.config.resolution = static_cast<int>(resolution_);
   artifacts_.class_layout = runtime_->class_layout()->record();
@@ -731,6 +735,7 @@ struct PredictionSession::State final : std::enable_shared_from_this<PredictionS
  std::unique_ptr<mmltk::backend::ml::cuda::NumaHostTensor> delivery_indices;
  std::vector<std::shared_ptr<PredictionLane>> lanes;
  ResolvedInferenceArtifact artifact{};
+ std::optional<DeploymentBuild> deployment;
  std::string preset_name;
  std::uint32_t resolution = 0U;
  std::size_t maximum_detections = 0U, requested_batch = 0U;
@@ -779,12 +784,13 @@ struct PredictionSession::State final : std::enable_shared_from_this<PredictionS
   throw runtime::CudaOperationError{status, "prediction exceptional retirement"};
  }
  void Bind(const PredictRequest& options, const ResolvedInferenceArtifact& selected, runtime::BorrowedCommandStream stream, std::stop_token stop, int node, std::size_t population) {
+  if (selected.verify_selection) selected.verify_selection(stop);
   if (selected.admission) {
    selected.admission->RequireUnchanged(stop);
    if (!selected.admission->Matches(selected.path, options.class_layout_path, stop)) throw std::runtime_error("prediction admission does not match selected artifact");
   }
   const auto requested_resolution = options.resolution > 0 ? static_cast<std::uint32_t>(options.resolution) : 0U;
-  const bool reuse = !lanes.empty() && lanes.front()->backend && lanes.front()->backend->class_artifact()->Matches(selected.path, options.class_layout_path, stop) && lanes.front()->backend->sources_match(stop) && artifact.kind == selected.kind &&
+  const bool reuse = !lanes.empty() && lanes.front()->backend && lanes.front()->backend->class_artifact()->Matches(selected.path, options.class_layout_path, stop) && lanes.front()->backend->sources_match(stop) && artifact.kind == selected.kind && deployment == options.deployment &&
                      artifact.backend_name == selected.backend_name && artifact.path == selected.path && preset_name == options.preset_name && resolution == requested_resolution &&
                      maximum_detections == options.max_dets_per_image && device == options.device_id && command_stream == stream.native_handle && precision == options.precision &&
                      readback_node == node && compilation_mode == options.compilation_mode && requested_batch == options.batch_size &&
@@ -823,6 +829,7 @@ struct PredictionSession::State final : std::enable_shared_from_this<PredictionS
   }
   lanes.front()->backend->RequireSourcesUnchanged(stop);
   artifact = selected;
+  deployment = options.deployment;
   preset_name = options.preset_name;
   resolution = requested_resolution;
   maximum_detections = options.max_dets_per_image;
@@ -939,7 +946,11 @@ PredictionRunResult run_resolved_prediction(const PredictRequest& request, const
 }
 PredictionRunResult PredictionSession::Run(const PredictRequest& request, const runtime::BorrowedCommandStream command_stream, const PredictionDelivery& delivery) {
  const auto options = finalize_predict_request(request);
- return RunResolved(options, resolve_inference_artifact(options, options.backend), command_stream, delivery);
+ auto selected=resolve_inference_artifact(options, options.backend,options.deployment.has_value());
+ if (options.deployment && selected.kind==InferenceArtifactKind::Weights) throw std::invalid_argument("explicit deployment requires an ONNX or TensorRT execution backend");
+ selected.admission=delivery.selection.proof;
+ selected.verify_selection=delivery.selection.verify_sources;
+ return RunResolved(options, selected, command_stream, delivery);
 }
 PredictionRunResult PredictionSession::RunResolved(const PredictRequest& request, const ResolvedInferenceArtifact& artifact, const runtime::BorrowedCommandStream command_stream,
  const PredictionDelivery& delivery, std::shared_ptr<const mmltk::backend::data::CompiledDataset> source, std::size_t prefetch_factor) {

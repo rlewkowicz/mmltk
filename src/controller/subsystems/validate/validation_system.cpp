@@ -144,7 +144,8 @@ public:
   if (retirement_failed_ || sample_output_.HasUnsafeCustody()) throw contracts::UnavailableError("compute or sample output retirement failed");
   const auto settings = settings_.materialization_facts();
   if (!settings.loaded) throw contracts::UnavailableError("settings are unavailable");
-  const auto selection = model_.selection();
+  backend::models::rfdetr::ArtifactEvidence evidence;
+  const auto selection = model_.selection(&evidence);
   const auto& request = settings.settings.workflows.validate.request;
   const auto configuration = resolver_(request.device_id, request.numa_node);
   run_.Start({
@@ -158,7 +159,7 @@ public:
    execution_ = facts;
    execution_.operation_generation = *next;
   },
-   .work = [this, settings = settings.settings, selection, preview, configuration](const std::stop_token stop) mutable -> direct::LocalRun::Notification {
+   .work = [this, settings = settings.settings, selection, evidence=std::move(evidence), preview, configuration](const std::stop_token stop) mutable -> direct::LocalRun::Notification {
    const auto generation = operation().generation_frontier;
    auto terminal = run_checked_compute([&](const ComputeProgressSink& progress) {
     if (stop.stop_requested()) return contracts::make_compute_terminal(contracts::ComputeOperationOutcome::Cancelled);
@@ -186,6 +187,7 @@ public:
     }
     if (!runtime_) throw std::runtime_error("compute runtime is unavailable");
     auto delivery = Delivery(generation, directory, preview, configuration);
+    delivery.selection=std::move(evidence);
     auto result = [&] {
      try {
       return runtime_->Run(std::move(*prepared), stop, progress, delivery, generation);
@@ -271,6 +273,7 @@ public:
   result.execution = execution_;
   if (evaluation_ && evaluation_generation_ == state_.generation_frontier) {
    result.metrics = evaluation_->summary;
+   result.deployment = evaluation_->model_info.deployment;
    result.detail_rows = static_cast<std::uint32_t>(evaluation_->details.size());
   }
   return result;

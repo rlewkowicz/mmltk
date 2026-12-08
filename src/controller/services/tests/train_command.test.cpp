@@ -51,6 +51,8 @@ TEST_CASE("training child carries the complete canonical request including topol
  using Relation = mmltk::frameworks::reflection::catalog_provider_relation<r::TrainRecipeCatalog>;
  Relation::set_override<mmltk::frameworks::reflection::member_path<&r::TrainRecipeSettings::lr>>(value.lane_configuration.models[1].recipe.overrides);
  value.data_policy.balancing = r::TrainBalancing::RareRepeatsStratified;
+ value.deployment = r::DeploymentBuild{.precision=r::DeploymentPrecision::MixedInt8Float16,
+   .calibration=r::DeploymentCalibration{r::CalibrationSource::CompiledDataset,"/remote/calibration.bin",37}};
  value.validation_lanes = 3;
  value.unfreeze_encoder_last_epochs = 4;
  value.disable_augmentation_last_epochs = 7;
@@ -277,6 +279,7 @@ TEST_CASE("scratch launch handoff and legacy request migration retain strict sou
  CHECK(published.from_scratch);
  CHECK(published.resume_path.empty());
  auto legacy = nlohmann::json::parse(r::encode_train_request_json(request()));
+ legacy.erase("deployment");
  legacy.erase("from_scratch");
  legacy.erase("encoder_weights_path");
  CHECK(r::decode_train_request_json(legacy.dump()) == request());

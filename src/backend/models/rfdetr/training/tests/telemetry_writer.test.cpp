@@ -650,6 +650,38 @@ TEST_CASE("Retained selectable sources reject foreign duplicate inconsistent and
  document.record.progress.artifact = selection.artifact;
  document.record.progress.val = selection.validation;
  CHECK_NOTHROW(r::validate_training_progress_document(document, sources.catalog));
+ {
+  mmltk::testsupport::ScopedTempDir output("committed-selected-deployment");
+  r::TrainingRun run;
+  run.run_id = document.record.run_id;
+  run.configuration.output_dir = output.path();
+  run.configuration.deployment.emplace();
+  // A directory occupying the optional progress mirror cannot prevent a durable result.
+  std::filesystem::create_directory(output.path() / "progress.json");
+  r::TrainingTelemetryWriter writer(run);
+  auto dropped = document.record.progress;
+  dropped.checkpoint_path = std::string(10000, 'x');
+  writer.Submit(std::move(dropped), r::TrainingRecordRole::Live);
+  writer.Finish(document.record.progress, *document.final);
+  writer.Close();
+  REQUIRE(writer.HasCommittedSelection(selection));
+  CHECK(writer.persistence().degraded);
+  r::TrainingDeployment partial{.status=r::TrainingDeploymentStatus::Failed, .onnx_path="selected.onnx", .detail="engine retirement failed"};
+  writer.PublishDeployment(partial);
+  const auto committed = r::decode_training_progress_document_json(mmltk::testsupport::read_text_file(output.path() / "results.json"));
+  REQUIRE(committed);
+  CHECK(committed->sources.deployment == partial);
+  CHECK(committed->persistence.dropped_records > 0);
+  CHECK(committed->record.progress.phase == r::TrainingPhase::Completed);
+ }
+ document.sources.deployment=r::TrainingDeployment{.status=r::TrainingDeploymentStatus::Failed, .precision=r::DeploymentPrecision::Float16, .onnx_path="selected.onnx", .detail="engine failed"};
+ CHECK_NOTHROW(r::validate_training_progress_document(document, sources.catalog));
+ document.sources.deployment->status=r::TrainingDeploymentStatus::Deployed;
+ CHECK_THROWS(r::validate_training_progress_document(document, sources.catalog));
+ document.sources.deployment->engine_path="selected.engine";
+ CHECK_THROWS(r::validate_training_progress_document(document, sources.catalog));
+ document.sources.deployment->artifact=r::DeploymentArtifactFact{.precision=r::DeploymentPrecision::Float16, .recipe=std::string(r::kDeploymentRecipe)};
+ CHECK_NOTHROW(r::validate_training_progress_document(document, sources.catalog));
  document.record.progress.val.reset();
  CHECK_THROWS(r::validate_training_progress_document(document, sources.catalog));
  document.record.progress.val = selection.validation;

@@ -7,6 +7,8 @@
 #include "src/backend/models/rfdetr/contract/workflow_requests.h"
 #include "src/backend/models/rfdetr/core/model.h"
 #include "src/backend/models/rfdetr/core/model_info.h"
+#include "src/backend/models/rfdetr/core/evaluator.h"
+#include "src/backend/models/rfdetr/core/postprocess.h"
 #include "src/backend/models/rfdetr/core/model_state.h"
 #include "src/backend/models/rfdetr/core/tests/checkpoint_fixture_support/oracle_archive.h"
 #include "src/backend/models/rfdetr/export/calibration_reader.h"
@@ -680,9 +682,66 @@ Json inspect_compute(const Json& report) {
  }
  return evidence;
 }
+// Both physical archives enter through the same named semantic roles. The dataset's
+// compiled square canvas uses the same stretch geometry as the normalized input.
+void match_engine_image(rf::EvaluationDatasetOwner& evaluator, rf::PostprocessLane& postprocess, const rf::OutputTensors& output,
+                        std::size_t row, int side, std::span<const std::uint32_t> category_order) {
+ constexpr int candidates = 100;
+ const auto selected = rf::select_output_batch_fixed_size(output, side, side, candidates, output.pred_masks.has_value(), &postprocess);
+ const auto count = selected.counts.item<std::int64_t>();
+ REQUIRE(count >= 0);
+ REQUIRE(count <= candidates);
+ auto scores = selected.scores.contiguous(), labels = selected.labels.clone().contiguous(), boxes = selected.boxes.contiguous();
+ auto* mapped = labels.data_ptr<std::int64_t>();
+ for (std::int64_t candidate = 0; candidate < count; ++candidate) {
+  REQUIRE(std::in_range<std::size_t>(mapped[candidate]));
+  REQUIRE(static_cast<std::size_t>(mapped[candidate]) < category_order.size());
+  mapped[candidate] = category_order[mapped[candidate]];
+ }
+ std::vector<rf::EncodedMask> masks;
+ if (selected.mask_logits) {
+  masks.resize(count);
+  rf::SelectedMaskWorkspace workspace;
+  for (std::int64_t candidate = 0; candidate < count; ++candidate) {
+   const auto mask = workspace.Materialize(*selected.mask_logits, selected.query_indices.narrow(1, candidate, 1), side, side);
+   const auto* pixels = mask.const_data_ptr<bool>();
+   rf::encode_mask_values_into(side, side, masks[candidate], [&](auto index){ return pixels[index]; });
+  }
+ }
+ torch::Tensor xy;
+ std::optional<rf::KeypointPredictionView> points;
+ if (selected.keypoints) {
+  xy = selected.keypoints->narrow(-1, rf::KeypointPredictionPacket::index<^^rf::KeypointPrediction::x>(), rf::KeypointPredictionView::joint_stride).contiguous();
+  points.emplace(xy.const_data_ptr<float>(), xy.stride(1), static_cast<std::size_t>(xy.size(2)));
+ }
+ evaluator.merge_matches(evaluator.match_predictions(row, {static_cast<int>(row + 1), scores.const_data_ptr<float>(), mapped, boxes.const_data_ptr<float>(), static_cast<std::size_t>(count)},
+                                                     {}, candidates, masks, points));
+}
+Json engine_ap(const rf::EvaluationDatasetOwner& evaluator) {
+ const auto metrics = evaluator.evaluate(100, rf::EvaluationDetailRetention::CompactOnly);
+ REQUIRE(evaluator.facts().ground_truth_count > 0);
+ Json result;
+ const auto add = [&](const char* name, const rf::MetricSummary& metric) {
+  REQUIRE(metric.available);
+  REQUIRE(std::isfinite(metric.ap));
+  result[name] = metric.ap;
+ };
+ add("bbox", metrics.bbox);
+ if (evaluator.facts().metric_set == rf::EvaluationMetricSet::BBoxAndMask) {
+  REQUIRE(metrics.mask);
+  REQUIRE(evaluator.facts().mask_rle_pair_count > 0);
+  add("mask", *metrics.mask);
+ }
+ if (evaluator.facts().metric_set == rf::EvaluationMetricSet::BBoxAndKeypoint) {
+  REQUIRE(metrics.keypoint);
+  add("keypoint", *metrics.keypoint);
+ }
+ return result;
+}
 void check_engine_archive(const fs::path& graph_path,const fs::path& engine_path,const rf::ModelInfo& info,const Json& samples,const fs::path& held,
                           int side,const rf::testsupport::OracleArchive& archive,const Json& record,std::string_view precision,const fs::path& reference_inspector,
-                          const fs::path& inspector_output) {
+                          const fs::path& inspector_output, const mmltk::backend::data::CompiledDataset& truth, const rf::RfdetrOutputContract& contract,
+                          std::shared_ptr<const rf::ResolvedClassLayout> layout, Json& observed) {
  namespace runtime=mmltk::backend::ml::runtime;
  auto stream=mmltk::backend::ml::cuda::getStreamFromPool(false,0);
  const runtime::BorrowedCommandStream command{reinterpret_cast<std::uintptr_t>(stream.stream()),true};
@@ -690,6 +749,22 @@ void check_engine_archive(const fs::path& graph_path,const fs::path& engine_path
  auto lane=graph.Compile(engine_path,0,command,side,{},{});
  const rf::ClassArtifactAdmission built(engine_path);
  REQUIRE(built.deployment()==info.deployment);
+ layout->require_execution(true);
+ rf::PostprocessLane postprocess(layout);
+ postprocess.Prepare(torch::Device(torch::kCPU));
+ const auto mode = rf::resolve_evaluation_metric_set(truth, info.has_masks, contract.task == rf::ModelTask::Keypoints);
+ const auto expected_mode = contract.task == rf::ModelTask::Keypoints ? rf::EvaluationMetricSet::BBoxAndKeypoint
+                          : contract.task == rf::ModelTask::Segmentation ? rf::EvaluationMetricSet::BBoxAndMask
+                                                                       : rf::EvaluationMetricSet::BBox;
+ REQUIRE(mode == expected_mode);
+ rf::EvaluationDatasetOwner native_metrics(truth, mode), upstream_metrics(native_metrics);
+ const auto category_order = layout->catalog()->permutation_to(*native_metrics.class_catalog());
+ if (contract.task == rf::ModelTask::Keypoints) {
+  for (std::size_t category = 0; category < category_order.size(); ++category) {
+   REQUIRE(layout->catalog()->keypoints(category).names == native_metrics.class_catalog()->keypoints(category_order[category]).names);
+  }
+ }
+ REQUIRE(native_metrics.image_count() == samples.size());
  const auto& metadata=lane->model_info();
  std::map<std::string,torch::Tensor> values;
  std::vector<runtime::RuntimeTensorBuffer> buffers;
@@ -710,7 +785,19 @@ void check_engine_archive(const fs::path& graph_path,const fs::path& engine_path
   lane->ReleaseAfterCompletion(std::move(receipt));
   std::map<std::string,torch::Tensor> host;
   for (const auto& [name,tensor]:values) host.emplace(name,tensor.cpu());
-  check_physical_outputs(host,info,archive,record,precision,samples.at(i).at("image_id").get<std::int64_t>(),"native TensorRT");
+  const auto id = samples.at(i).at("image_id").get<std::int64_t>();
+  check_physical_outputs(host,info,archive,record,precision,id,"native TensorRT");
+  const auto evaluate = [&](rf::EvaluationDatasetOwner& destination, bool upstream) {
+   rf::OutputTensors tensors{.keypoints_per_class=contract.keypoints_per_class};
+   rf::RfdetrOutputProjection::visit(tensors, [&]<rf::RfdetrOutputRole Role>(const auto&, auto& tensor) {
+    const auto found = std::ranges::find(info.outputs, Role, &rf::TensorInfo::role);
+    if (found != info.outputs.end())
+     tensor = upstream ? archive.tensor(std::format("{}/{}/{}",precision,id,mmltk::frameworks::reflection::enum_name(Role))).cpu().contiguous() : host.at(found->name);
+   });
+   match_engine_image(destination, postprocess, tensors, i, side, category_order);
+  };
+  evaluate(native_metrics, false);
+  evaluate(upstream_metrics, true);
  }
  REQUIRE(lane->Close()==runtime::kRuntimeSuccess);
  runtime::TensorRtEngine inspected(engine_path,{.device=0});
@@ -721,6 +808,18 @@ void check_engine_archive(const fs::path& graph_path,const fs::path& engine_path
  out.exceptions(std::ios::failbit | std::ios::badbit);
  out<<details;
  out.close();
+ const auto native_ap = engine_ap(native_metrics), upstream_ap = engine_ap(upstream_metrics);
+ auto& measurement = observed[std::string(precision)];
+ measurement["native"] = native_ap;
+ measurement["upstream"] = upstream_ap;
+ for (const auto& [metric, value] : native_ap.items()) {
+  measurement["native_minus_upstream"][metric] = value.get<double>() - upstream_ap.at(metric).get<double>();
+  measurement["native_minus_fp32"][metric] = value.get<double>() - observed.at("fp32").at("native").at(metric).get<double>();
+ }
+ std::ofstream ap(inspector_output.parent_path() / "held-out-ap.json");
+ ap.exceptions(std::ios::badbit | std::ios::failbit);
+ ap << observed.dump(2) << '\n';
+ ap.close();
  if(precision=="mixed") {
   const auto native=inspect_compute(Json::parse(details));
   const auto upstream=inspect_compute(read_record(reference_inspector));
@@ -1437,6 +1536,15 @@ TEST_CASE("Pinned deployment references bind training state, graph plans and raw
   }
 #endif
   std::set<std::string> expected_outputs,expected_mixed;
+  namespace data = mmltk::backend::data;
+  std::vector<data::testsupport::CocoFixtureImage> held_images;
+  for (const auto& sample : samples.at("held-out")) held_images.push_back({sample.at("image_id").get<std::uint64_t>(), verified_file(root / "held-out", sample.at("image"))});
+  const bool joints = task == rf::ModelTask::Keypoints;
+  const auto annotation_path = verified_file(root, samples.at("ground_truth").at(joints ? "person_keypoints" : "instances"));
+  const auto truth = data::testsupport::compile_coco_fixture({.root_dir=native_output.path().string(), .split="held-out", .width=static_cast<int>(entry.resolution), .height=static_cast<int>(entry.resolution)},
+                                                          annotation_path, held_images, joints);
+  Json observed{{"images", Json::array()}, {"annotations", samples.at("ground_truth").at(joints ? "person_keypoints" : "instances")}};
+  for (const auto& image : held_images) observed["images"].push_back(image.id);
   for (const std::string_view precision : {"fp32", "fp16", "mixed"}) {
    CAPTURE(precision);
    const auto path = verified_file(directory, record.at("graphs").at(precision));
@@ -1484,8 +1592,14 @@ TEST_CASE("Pinned deployment references bind training state, graph plans and raw
    REQUIRE(actual_info.deployment);
    CHECK(actual_info.deployment->precision==request.deployment.precision);
    const auto engine_path=native_output.path()/(std::string(precision)+".engine");
+   auto layout = graph_proof.Resolve(actual_info.num_classes, actual_info.class_layout);
+   if (!rf::ResolvedClassLayout(layout).semantic()) {
+    REQUIRE(entry.official_class_layout == rf::OfficialClassLayout::CocoSparse);
+    layout = rf::coco_class_layout({rf::ClassLayoutOrigin::VerifiedAsset, std::string(entry.canonical_weight_filename), record.at("checkpoint").at("sha256").get<std::string>()});
+   }
+   REQUIRE(layout.slots.size() == static_cast<std::size_t>(actual_info.num_classes));
    check_engine_archive(request.output_path,engine_path,actual_info,samples.at("held-out"),held_path,entry.resolution,engine_outputs,record,precision,inspector,
-                        root.parent_path()/"native-engine-inspectors"/preset/(std::string(precision)+".json"));
+                        root.parent_path()/"native-engine-inspectors"/preset/(std::string(precision)+".json"), truth, contract, std::make_shared<const rf::ResolvedClassLayout>(std::move(layout)), observed);
    if(precision=="mixed") continue; // Already compared every role from the calibrated graph above.
    CpuProbe session(pg::read_model(path));
    for(std::size_t i=0;i<held_ids.size();++i) {

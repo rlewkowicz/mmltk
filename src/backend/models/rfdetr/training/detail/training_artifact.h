@@ -5,6 +5,7 @@
 #include <stop_token>
 #include <string>
 #include "src/backend/models/rfdetr/contract/training_artifacts.h"
+#include "src/backend/models/rfdetr/core/class_artifact.h"
 #include "src/backend/models/rfdetr/core/model_state.h"
 namespace mmltk::backend::models::rfdetr {
 // Exact named-file and companion evidence survives release of the heavy archive.
@@ -37,7 +38,7 @@ struct TrainingArtifactCandidate final {
 [[nodiscard]] std::string training_artifact_identity();
 [[nodiscard]] std::string native_state_fingerprint(std::span<const NormalizedModelStateEntry>);
 void publish_training_selection(const std::filesystem::path&, const TrainingSelection&, const TrainingArtifactAdmission&);
-[[nodiscard]] TrainingSelection read_training_selection(const std::filesystem::path&);
+[[nodiscard]] TrainingSelection read_training_selection(const std::filesystem::path&, ArtifactEvidence* selected = nullptr, std::stop_token = {});
 // Bounded reflected descriptor I/O; generation locking and retirement stay with
 // TrainingSessionCheckpoint, which publishes the current pointer last.
 void write_training_manifest(const std::filesystem::path&, const TrainingSessionManifest&);

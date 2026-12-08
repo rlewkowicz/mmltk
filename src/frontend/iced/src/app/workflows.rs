@@ -2857,6 +2857,7 @@ mod tests {
             Ok(crate::generated::ApplicationReply::TrainingOpenRun(
                 crate::generated::TrainingOpenedRun {
                     checkpointpath: None,
+                    deployment: None,
                     selected: None,
                     generation: 1,
                     directory: "/saved/one".into(),
@@ -2894,6 +2895,7 @@ mod tests {
                     run: None,
                     selected: None,
                     checkpointpath: Some("/saved/run/session.json".into()),
+                    deployment: None,
                 },
             )),
         );

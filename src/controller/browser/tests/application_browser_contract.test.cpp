@@ -1974,3 +1974,39 @@ TEST_CASE("Live policy edits and complete settings fit their independent wire en
  CHECK(encoded.size() <= kMaxRecordWireBytes);
 }
 }  // namespace mmltk::controller::browser
+
+namespace mmltk::controller::browser {
+TEST_CASE("Optional deployment controls retain typed member identities and resolve the calibration dialog in each workflow", "[browser][settings][deployment]") {
+ namespace rf=backend::models::rfdetr;
+ std::vector<std::string> sources, paths, enabled;
+ bool has_predict_backend = false;
+ VisitSettingsLeaves<contracts::GuiSettingsState>([&]<class Owner,class Declaration,class Member>(const ApplicationSettingsLeafFact& field) {
+  if constexpr (std::same_as<Owner,rf::PredictRequest> && std::same_as<Member,std::optional<rf::InferenceArtifactKind>>) {
+   CHECK(field.path == "workflows.predict.request.backend");
+   CHECK(field.mutable_leaf);
+   CHECK(field.stable_id == application_settings_field_stable_id("workflows.predict.request.backend"));
+   has_predict_backend = true;
+  }
+  if constexpr (std::same_as<Owner,rf::OptionalDeploymentRequest> || std::same_as<Owner,rf::DeploymentCalibration>) {
+   REQUIRE(field.mutable_leaf);
+   REQUIRE(field.stable_id==application_settings_field_stable_id(field.path));
+   if constexpr (std::same_as<Owner,rf::OptionalDeploymentRequest>) {
+    static_assert(std::same_as<Member,bool>);
+    enabled.emplace_back(field.path);
+   } else if constexpr (std::same_as<Member,rf::CalibrationSource>) sources.emplace_back(field.path);
+   else if constexpr (std::same_as<Member,std::filesystem::path>) paths.emplace_back(field.path);
+  }
+ });
+ REQUIRE(has_predict_backend);
+ REQUIRE(enabled.size()==4);
+ REQUIRE(paths.size()==5);
+ REQUIRE(sources.size()==paths.size());
+ const auto entries=services::file_dialog_catalog().entries();
+ for (const auto& path:paths) {
+  const auto dialog=std::ranges::find(entries,application_settings_field_stable_id(path),&services::FileDialogDescriptor::stable_id);
+  REQUIRE(dialog!=entries.end());
+  CHECK(std::ranges::find(sources, dialog->calibration_source_path.view()) != sources.end());
+  CHECK_FALSE(dialog->defer_apply());
+ }
+}
+}
