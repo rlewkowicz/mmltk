@@ -186,6 +186,15 @@ template <class T, class Leaf>
 [[nodiscard]] constexpr bool visit_path(T&& object, const std::string_view path, Leaf&& leaf) {
  return visit_path_count<false>(std::forward<T>(object), path, leaf) == 1U;
 }
+template <class Enum, class T>
+ requires std::is_enum_v<Enum>
+[[nodiscard]] constexpr std::optional<Enum> read_enum(const T& object, std::string_view path) {
+ std::optional<Enum> result;
+ if (!visit_path(object, path, [&](auto, const auto& value) {
+  if constexpr (std::same_as<std::remove_cvref_t<decltype(value)>, Enum>) result = value;
+ })) return {};
+ return result;
+}
 template <class T, class Leaf>
 [[nodiscard]] constexpr bool visit_mutable_path(T&& object, const std::string_view path, Leaf&& leaf) {
  return visit_path_count<true>(std::forward<T>(object), path, leaf) == 1U;

@@ -542,6 +542,42 @@ mod tests {
     }
 
     #[test]
+    fn deployment_bindings_read_native_defaults_and_edit_optional_ancestors() {
+        use crate::generated::{self, FeatureId, SettingsFieldValue};
+
+        let mut settings = crate::view::settings::installed_settings_model();
+        let draft = settings.draft.as_mut().unwrap();
+        let feature = FeatureId::Predict;
+        let default_build = generated::default_deploymentbuild().unwrap();
+        let default_calibration = generated::default_deploymentcalibration().unwrap();
+        let enabled = generated::deployment_enabled_binding(feature, draft).unwrap().deployment;
+        let build = generated::deployment_build_binding(feature, draft).unwrap();
+        let calibration = generated::calibration_binding(feature, draft).unwrap();
+        assert!(!enabled.value);
+        assert_eq!(build.precision.value, default_build.precision);
+        assert_eq!(build.batchsize.value, default_build.batchsize);
+        assert_eq!(calibration.source.value, default_calibration.source);
+        assert_eq!(calibration.imagelimit.value, default_calibration.imagelimit);
+        let id = calibration.path.constraint.stable_field_id;
+        assert_eq!(generated::read_settings_field(draft, id), Ok(SettingsFieldValue::String(default_calibration.path)));
+        assert!(draft.workflows.predict.request.deployment.is_none());
+
+        let path = SettingsFieldValue::String("/calibration/edited.npy".into());
+        let edit = generated::apply_settings_field(draft, id, path.clone()).unwrap();
+        assert_eq!(edit.path, "workflows.predict.request.deployment.calibration.path");
+        (build.batchsize.edit)(draft, 3);
+        (enabled.edit)(draft, true);
+        (build.calibration.edit)(draft, true);
+        assert_eq!(generated::read_settings_field(draft, id), Ok(path));
+        assert_eq!(generated::calibration_binding(feature, draft).unwrap().path.value, "/calibration/edited.npy");
+        assert_eq!(generated::deployment_build_binding(feature, draft).unwrap().batchsize.value, 3);
+        (build.calibration.edit)(draft, false);
+        assert!(draft.workflows.predict.request.deployment.as_ref().unwrap().calibration.is_none());
+        (enabled.edit)(draft, false);
+        assert!(draft.workflows.predict.request.deployment.is_none());
+    }
+
+    #[test]
     fn deployment_targets_preserve_the_selected_input_and_prediction_settings() {
         use crate::generated::{self, InferenceArtifactKind::{Onnx, TensorRt, Weights}};
         use crate::view::shared::deployment::Message::{Backend, Enabled};

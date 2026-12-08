@@ -11,23 +11,16 @@ services::FileDialogSelection NativeFileDialogRuntime::Open(const services::Reso
  if (!client_.valid()) throw contracts::UnavailableError("file dialog service is unavailable");
  services::FileDialogRequest request{resolved.descriptor.title, resolved.descriptor.mode, resolved.descriptor.filter};
  using Source = backend::models::rfdetr::CalibrationSource;
- const auto selected_source = [&]() -> std::optional<Source> {
-  const auto path = resolved.descriptor.calibration_source_path.view();
-  if (path.empty()) return {};
-  const auto current = settings_.snapshot();
-  std::optional<Source> source;
-  if (!contracts::settings_vocabulary::visit_path(current.settings_state, path, [&](auto, const auto& value) {
-   if constexpr (std::same_as<std::remove_cvref_t<decltype(value)>, Source>) source = value;
-  }) || !source) throw contracts::InvalidIntentError("calibration source is unavailable");
-  return source;
- };
- const auto calibration = selected_source();
- if (calibration) {
+ std::optional<SettingsSystem::CalibrationSourcePrecondition> calibration;
+ if (const auto path = resolved.descriptor.calibration_source_path.view(); !path.empty()) {
+  const auto source = contracts::settings_vocabulary::read_enum<Source>(settings_.snapshot().settings_state, path);
+  if (!source) throw contracts::InvalidIntentError("calibration source is unavailable");
+  calibration.emplace(path, *source);
   const auto filter = [&](std::string_view name, std::string_view pattern) {
    request.filter.name = decltype(request.filter.name)::From(name);
    request.filter.pattern = decltype(request.filter.pattern)::From(pattern);
   };
-  switch (*calibration) {
+  switch (*source) {
    case Source::ImageDirectory: request.mode = contracts::FileDialogMode::OpenFolder; filter("Directories", "*"); break;
    case Source::NormalizedArray: filter("Normalized arrays", "*.npy"); break;
    case Source::CompiledDataset: filter("Compiled datasets", "*.mmltk *.bin"); break;
@@ -41,13 +34,12 @@ services::FileDialogSelection NativeFileDialogRuntime::Open(const services::Reso
  if (result.disposition == services::FileDialogDisposition::Cancelled || result.disposition == services::FileDialogDisposition::Reaped) return selection;
  if (result.disposition != services::FileDialogDisposition::Selected || !result.path.valid()) throw contracts::FailedError("file dialog operation failed");
  selection.result = services::FileDialogSelected{std::string(result.path.bytes.data(), result.path.size)};
- if (calibration && selected_source() != calibration) throw contracts::InvalidIntentError("calibration source changed during selection");
  if (resolved.descriptor.defer_apply()) return selection;
  auto update = services::resolve_file_dialog_path(services::file_dialog_stable_id(selection.target), std::get<services::FileDialogSelected>(selection.result).path);
  if (!update) throw contracts::FailedError("selected file path cannot be applied");
  contracts::SettingsUpdateRequest request_update;
  request_update.updates.emplace_back(std::move(*update));
- static_cast<void>(settings_.Update(std::move(request_update)));
+ static_cast<void>(settings_.Update(std::move(request_update), calibration));
  return selection;
 }
 FileDialogSystem::FileDialogSystem(RuntimeFactory factory, SystemEventSink<event_type> events) : factory_(std::move(factory)), events_(std::move(events)) {

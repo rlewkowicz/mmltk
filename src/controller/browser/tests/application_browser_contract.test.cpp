@@ -1980,7 +1980,7 @@ TEST_CASE("Optional deployment controls retain typed member identities and resol
  namespace rf=backend::models::rfdetr;
  std::vector<std::string> sources, paths, enabled;
  bool has_predict_backend = false;
- VisitSettingsLeaves<contracts::GuiSettingsState>([&]<class Owner,class Declaration,class Member>(const ApplicationSettingsLeafFact& field) {
+ VisitSettingsLeaves<contracts::GuiSettingsState>([&]<class Owner,class Declaration,class Member>(const auto& field) {
   if constexpr (std::same_as<Owner,rf::PredictRequest> && std::same_as<Member,std::optional<rf::InferenceArtifactKind>>) {
    CHECK(field.path == "workflows.predict.request.backend");
    CHECK(field.mutable_leaf);
@@ -1990,6 +1990,19 @@ TEST_CASE("Optional deployment controls retain typed member identities and resol
   if constexpr (std::same_as<Owner,rf::OptionalDeploymentRequest> || std::same_as<Owner,rf::DeploymentCalibration>) {
    REQUIRE(field.mutable_leaf);
    REQUIRE(field.stable_id==application_settings_field_stable_id(field.path));
+   std::string projected;
+   std::size_t optional_parents = 0;
+   field.VisitAncestors([&]<class Parent>() {
+    projected += frameworks::reflection::materialized_member_name<Parent::pointer>();
+    projected += '.';
+    if constexpr (contracts::settings_vocabulary::editable_optional_record_v<typename Parent::member_type>) ++optional_parents;
+   });
+   projected += frameworks::reflection::materialized_member_name<Declaration::pointer>();
+   CHECK(projected == field.path);
+   CHECK(field.identity.valid());
+   if constexpr (std::same_as<Owner, rf::DeploymentCalibration>) {
+    CHECK(optional_parents == (field.workflows.allows(contracts::FeatureId::Export) ? 1U : 2U));
+   } else CHECK(optional_parents == 0);
    if constexpr (std::same_as<Owner,rf::OptionalDeploymentRequest>) {
     static_assert(std::same_as<Member,bool>);
     enabled.emplace_back(field.path);
@@ -2001,6 +2014,18 @@ TEST_CASE("Optional deployment controls retain typed member identities and resol
  REQUIRE(enabled.size()==4);
  REQUIRE(paths.size()==5);
  REQUIRE(sources.size()==paths.size());
+ auto defaults = contracts::default_gui_settings_state();
+ auto& installed = defaults.workflows.predict.request.deployment.emplace();
+ installed.calibration.emplace().path = "/existing.npy";
+ std::size_t calibrated_paths = 0;
+ ApplicationSchema<ApplicationSystems>::VisitSettingsDefaults(defaults, [&]<class Owner, class Declaration, class Member>(const auto& field, const Member& value) {
+  if constexpr (std::same_as<Owner, rf::DeploymentCalibration> && std::same_as<Member, std::filesystem::path>) {
+   ++calibrated_paths;
+   if (field.path.starts_with("workflows.predict.")) CHECK(&value == &installed.calibration->path);
+   else CHECK(value == rf::DeploymentCalibration{}.path);
+  }
+ });
+ CHECK(calibrated_paths == paths.size());
  const auto entries=services::file_dialog_catalog().entries();
  for (const auto& path:paths) {
   const auto dialog=std::ranges::find(entries,application_settings_field_stable_id(path),&services::FileDialogDescriptor::stable_id);

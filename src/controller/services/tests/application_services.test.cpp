@@ -26,6 +26,7 @@
 #include <nlohmann/json.hpp>
 #include <optional>
 #include <sstream>
+#include <stop_token>
 #include <stdexcept>
 #include <string>
 #include <string_view>
@@ -1222,6 +1223,91 @@ TEST_CASE("workflow path dialogs are projected from controller member paths", "[
   REQUIRE(found != entries.end());
   CHECK_FALSE(found->model_input.has_value());
   CHECK(mmltk::controller::services::resolve_file_dialog_path(found->stable_id, "/chosen/input").has_value());
+ }
+}
+TEST_CASE("calibration selection applies only to its installed source", "[gui][services][dialogs][deployment]") {
+ using namespace mmltk::controller;
+ using namespace contracts;
+ using Precision = mmltk::backend::models::rfdetr::DeploymentPrecision;
+ using Source = mmltk::backend::models::rfdetr::CalibrationSource;
+ using Value = mmltk::frameworks::serialization::wire::FlatValue;
+ mmltk::testsupport::ScopedTempDir temporary{"mmltk-calibration-dialog"};
+ const auto root = temporary.path();
+ const auto ready = root / "opened";
+ const auto release = root / "release";
+ REQUIRE(::mkfifo(ready.c_str(), 0600) == 0);
+ REQUIRE(::mkfifo(release.c_str(), 0600) == 0);
+ ScopedFd opened{::open(ready.c_str(), O_RDWR | O_CLOEXEC | O_NONBLOCK)};
+ ScopedFd gate{::open(release.c_str(), O_RDWR | O_CLOEXEC)};
+ REQUIRE(opened.get() >= 0);
+ REQUIRE(gate.get() >= 0);
+ const auto helper = make_dialog_helper(root, "choose", "cd '" + root.string() + "' || exit 42\nprintf '%s\\n' \"$@\" > arguments\nprintf x > opened\nread -r answer < release\nprintf '%s\\n' chosen");
+ const FileDialogClientOwner client{helper.string(), root.string()};
+ SettingsSystem settings;
+ const auto file = root / "settings.json";
+ const SettingsLocation location{file.string()};
+ REQUIRE(settings.Load(location).applied());
+ const std::string build = "workflows.predict.request.deployment";
+ const std::string calibration = build + ".calibration";
+ const auto entries = file_dialog_catalog().entries();
+ const auto descriptor = std::ranges::find(entries, calibration + ".path", [](const auto& dialog) { return dialog.field_path.view(); });
+ REQUIRE(descriptor != entries.end());
+ const auto resolved = file_dialog_catalog().resolve(FileDialogOpen{.target = FileDialogTarget{SettingsFieldTarget{descriptor->stable_id}}});
+ REQUIRE(resolved);
+ const auto source_path = std::string{descriptor->calibration_source_path.view()};
+ Source original = Source::ImageDirectory;
+ bool stale = true;
+ SettingsUpdateRequest intervening;
+ SECTION("switch from directory to array") {
+  intervening.updates.push_back({source_path, Value{static_cast<std::uint64_t>(Source::NormalizedArray)}});
+ }
+ SECTION("disable calibration") {
+  original = Source::NormalizedArray;
+  intervening.updates.push_back({build + ".precision", Value{static_cast<std::uint64_t>(Precision::Float16)}});
+  intervening.updates.push_back({calibration, Value{false}});
+ }
+ SECTION("disable deployment") {
+  original = Source::CompiledDataset;
+  intervening.updates.push_back({build, Value{false}});
+ }
+ SECTION("unrelated edit survives successful selection") {
+  stale = false;
+  intervening.updates.push_back({build + ".batch_size", Value{std::uint64_t{3}}});
+ }
+ auto previous_path = resolve_file_dialog_path(descriptor->stable_id, (root / "previous").string());
+ REQUIRE(previous_path);
+ SettingsUpdateRequest initial;
+ initial.updates.push_back({build + ".precision", Value{static_cast<std::uint64_t>(Precision::MixedInt8Float16)}});
+ initial.updates.push_back({source_path, Value{static_cast<std::uint64_t>(original)}});
+ initial.updates.push_back(std::move(*previous_path));
+ static_cast<void>(settings.Update(std::move(initial)));
+ NativeFileDialogRuntime dialog{client.client(), settings};
+ std::packaged_task<FileDialogSelection(std::stop_token)> open([&](std::stop_token stop) { return dialog.Open(*resolved, stop); });
+ auto selection = open.get_future();
+ std::jthread worker{std::move(open)};
+ require_readable(opened.get(), 5000);
+ const auto args = read_file(root / "arguments");
+ if (original == Source::ImageDirectory) CHECK(args.contains("--directory"));
+ else CHECK(args.contains(original == Source::NormalizedArray ? "*.npy" : "*.mmltk *.bin"));
+ const auto changed = settings.Update(std::move(intervening));
+ const auto saved = read_file(file);
+ REQUIRE(::write(gate.get(), "y\n", 2) == 2);
+ REQUIRE(selection.wait_for(std::chrono::seconds(5)) == std::future_status::ready);
+ if (stale) {
+  REQUIRE_THROWS_AS(selection.get(), InvalidIntentError);
+  CHECK(settings.snapshot().revision == changed.revision);
+  CHECK(settings.snapshot().settings_state == changed.settings_state);
+  CHECK(read_file(file) == saved);
+ } else {
+  const auto selected = selection.get();
+  REQUIRE(std::holds_alternative<FileDialogSelected>(selected.result));
+  auto expected = changed.settings_state;
+  expected.workflows.predict.request.deployment->calibration->path = root / "chosen";
+  CHECK(std::get<FileDialogSelected>(selected.result).path == (root / "chosen").string());
+  CHECK(settings.snapshot().settings_state == expected);
+  SettingsSystem restored;
+  REQUIRE(restored.Load(location).applied());
+  CHECK(restored.snapshot().settings_state == expected);
  }
 }
 TEST_CASE("model file dialog targets remain typed through native resolution", "[gui][services][model]") {

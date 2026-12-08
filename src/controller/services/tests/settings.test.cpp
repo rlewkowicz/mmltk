@@ -1886,8 +1886,25 @@ TEST_CASE("Deployment recipes round trip independently of native workflow precis
  const std::array enable{SettingsValueUpdate{prefix,Value{true}}};
  REQUIRE(apply_gui_settings_values(restored,enable));
  REQUIRE(restored.workflows.predict.request.deployment);
- CHECK(restored.workflows.predict.request.deployment->precision==rf::DeploymentPrecision::Float16);
- CHECK_FALSE(restored.workflows.predict.request.deployment->calibration);
+ CHECK(*restored.workflows.predict.request.deployment == rf::DeploymentBuild{});
+ REQUIRE(apply_gui_settings_values(restored, disable));
+ const auto path = Value::text("/new.npy", mmltk::frameworks::reflection::kMaximumPathBytes);
+ REQUIRE(path);
+ const std::array descendant_edits{
+  SettingsValueUpdate{prefix + ".precision", Value{static_cast<std::uint64_t>(rf::DeploymentPrecision::MixedInt8Float16)}},
+  SettingsValueUpdate{prefix + ".calibration.path", *path},
+  SettingsValueUpdate{prefix + ".calibration.source", Value{static_cast<std::uint64_t>(rf::CalibrationSource::NormalizedArray)}},
+ };
+ REQUIRE(apply_gui_settings_values(restored, descendant_edits));
+ const auto edited = restored.workflows.predict.request.deployment;
+ REQUIRE(edited);
+ REQUIRE(edited->calibration);
+ CHECK(edited->calibration->path == "/new.npy");
+ CHECK(edited->calibration->image_limit == rf::DeploymentCalibration{}.image_limit);
+ CHECK(edited->calibration->source == rf::CalibrationSource::NormalizedArray);
+ const std::array enable_again{enable[0], SettingsValueUpdate{prefix + ".calibration", Value{true}}};
+ REQUIRE(apply_gui_settings_values(restored, enable_again));
+ CHECK(restored.workflows.predict.request.deployment == edited);
  for (bool engine : {false, true}) for (bool allow : {false, true}) {
   auto old = snapshot_gui_settings(default_gui_settings_state());
   auto& feature=old["workflows"]["export"];

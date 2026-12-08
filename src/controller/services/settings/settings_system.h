@@ -14,6 +14,7 @@
 #include "src/controller/contracts/provider.h"
 #include "src/controller/contracts/settings.h"
 #include "src/controller/contracts/settings_commands.h"
+#include "src/backend/models/rfdetr/contract/deployment.h"
 #include "src/backend/models/rfdetr/contract/workflow_requests.h"
 #include "src/controller/services/settings/settings_location.h"
 namespace mmltk::controller::services {
@@ -58,11 +59,16 @@ struct ExploreSettingsEdit final {
 };
 class SettingsSystem final {
 public:
+ struct CalibrationSourcePrecondition {
+  std::string_view path;
+  backend::models::rfdetr::CalibrationSource expected;
+ };
  using event_type = std::variant<SettingsChanged>;
  using settings_surface = SettingsSurface<&contracts::SettingsUiState::settings_state, &contracts::default_gui_settings_state>;
  explicit SettingsSystem(SystemEventSink<event_type> events = {}, std::vector<mmltk::frameworks::gpu::CudaDeviceFact> devices = {});
  [[nodiscard]] services::SettingsMutationResult Load(services::SettingsLocation, std::optional<bool> h2d_dataloader_override = std::nullopt);
  [[= contracts::reflection::direct::IntentEndpoint{}]] [[nodiscard]] contracts::SettingsUiState Update(contracts::SettingsUpdateRequest);
+ [[nodiscard]] contracts::SettingsUiState Update(contracts::SettingsUpdateRequest, std::optional<CalibrationSourcePrecondition>);
  [[= contracts::reflection::direct::IntentEndpoint{}]] [[nodiscard]] contracts::SettingsUiState Reset(contracts::SettingsResetRequest);
  [[nodiscard]] services::SettingsMutationResult Retry();
  [[= contracts::reflection::Snapshot{contracts::kSettingsUiStateByteBudget}]] [[nodiscard]] contracts::SettingsUiState snapshot() const;

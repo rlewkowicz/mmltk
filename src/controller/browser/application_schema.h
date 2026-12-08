@@ -55,7 +55,7 @@ struct ApplicationFileDialogFact final {
  mmltk::controller::contracts::FileDialogMode mode = mmltk::controller::contracts::FileDialogMode::OpenFile;
  constexpr bool operator==(const ApplicationFileDialogFact&) const noexcept = default;
 };
-struct ApplicationSettingsLeafFact final {
+struct ApplicationSettingsLeafFact {
  std::string_view path{};
  std::uint64_t stable_id = 0U;
  mmltk::frameworks::reflection::ReflectedMemberIdentity identity{};
@@ -65,6 +65,13 @@ struct ApplicationSettingsLeafFact final {
  std::string_view catalog_provider{};
  std::optional<ApplicationFileDialogFact> file_dialog{};
  bool mutable_leaf = false;
+};
+template <class... Parents>
+struct ApplicationSettingsLeafAt final : ApplicationSettingsLeafFact {
+ template <class Visitor>
+ static constexpr void VisitAncestors(Visitor&& visitor) {
+  (visitor.template operator()<Parents>(), ...);
+ }
 };
 struct ApplicationCatalogProviderFact final {
  std::string_view name{};
@@ -273,7 +280,7 @@ template <class Value>
 [[nodiscard]] consteval bool runtime_boundary_projectable() {
  return boundary_projectable<BoundaryProjection::Runtime, Value>();
 }
-template <class Root, class Value, auto... Prefix, class Visitor>
+template <class Root, class Value, class... Prefix, class Visitor>
 constexpr void visit_settings_leaves(Visitor& visitor, std::string prefix, const mmltk::controller::contracts::reflection::ReflectedWorkflowPolicy inherited) {
  using Type = std::remove_cvref_t<Value>;
  namespace vocabulary = mmltk::controller::contracts::settings_vocabulary;
@@ -290,7 +297,7 @@ constexpr void visit_settings_leaves(Visitor& visitor, std::string prefix, const
    const auto& policy = policies[Index];
    const ScopedFieldPath field_path(prefix, policy.member_name);
    if constexpr (vocabulary::is_leaf_v<Member>) {
-    constexpr auto path = mmltk::frameworks::reflection::member_path<Prefix..., Declaration::pointer>;
+    constexpr auto path = mmltk::frameworks::reflection::member_path<Prefix::pointer..., Declaration::pointer>;
     static_assert(runtime_boundary_projectable<Member>(), "settings leaf contains a type unsupported by the runtime Rust projection");
     static_assert(!metadata.file_dialog || std::same_as<Member, std::string> || std::same_as<Member, std::filesystem::path>, "file dialog requires a path-like settings leaf");
     constexpr auto dialog = [&] {
@@ -299,7 +306,7 @@ constexpr void visit_settings_leaves(Visitor& visitor, std::string prefix, const
      else
       return metadata.file_dialog;
     }();
-    visitor.template operator()<Type, Declaration, vocabulary::settings_leaf_type<Member>>(ApplicationSettingsLeafFact{
+    visitor.template operator()<Type, Declaration, vocabulary::settings_leaf_type<Member>>(ApplicationSettingsLeafAt<Prefix...>{{
      .path = prefix,
      .stable_id = application_settings_field_stable_id(prefix),
      .identity = mmltk::frameworks::reflection::accessor_member_identity<Root, path>(),
@@ -309,12 +316,12 @@ constexpr void visit_settings_leaves(Visitor& visitor, std::string prefix, const
      .catalog_provider = metadata.catalog_provider,
      .file_dialog = dialog,
      .mutable_leaf = vocabulary::is_mutable_member_v<Declaration, Member>,
-    });
+    }});
     if constexpr (vocabulary::editable_optional_record_v<Member>)
-     visit_settings_leaves<Root, typename Member::value_type, Prefix..., Declaration::pointer>(visitor, prefix, workflows);
+     visit_settings_leaves<Root, typename Member::value_type, Prefix..., Declaration>(visitor, prefix, workflows);
    } else {
     static_assert(!metadata.file_dialog, "file dialog must annotate a settings leaf");
-    visit_settings_leaves<Root, Member, Prefix..., Declaration::pointer>(visitor, prefix, workflows);
+    visit_settings_leaves<Root, Member, Prefix..., Declaration>(visitor, prefix, workflows);
    }
   }
  });
@@ -347,7 +354,8 @@ void visit_settings_defaults(Visitor& visitor, const Value& defaults, std::strin
      };
     if constexpr (vocabulary::editable_optional_record_v<Member>) {
      visitor.template operator()<Type, Declaration, bool>(fact, member.has_value());
-     visit_settings_defaults(visitor, member.value_or(typename Member::value_type{}), prefix, workflows);
+     if (member) visit_settings_defaults(visitor, *member, prefix, workflows);
+     else visit_settings_defaults(visitor, typename Member::value_type{}, prefix, workflows);
     } else visitor.template operator()<Type, Declaration, Member>(fact, member);
    } else {
     visit_settings_defaults<Member>(visitor, member, prefix, workflows);

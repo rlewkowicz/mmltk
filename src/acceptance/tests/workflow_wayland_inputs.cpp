@@ -257,6 +257,8 @@ void WorkflowWaylandInputs::Configure(contracts::GuiSettingsState& settings, con
  predict.source.single_image_path = (std::filesystem::path{data::testsupport::dataset_dir(fixture_)} / fixture_.split / "000001.png").string();
  predict.source.video_file_path = video_.string();
  if (keypoints_) {
+  // The rendered mixed-precision choice must clear this floating profile before Export.
+  export_state.deployment.maximum_batch_size = 2;
   // Validate the same custom weights with an explicit FP32 deployment. Predict and Live
   // then open the ONNX selected in Export with as-supplied precision.
   validate.request.deployment = rfdetr::DeploymentBuild{.precision=rfdetr::DeploymentPrecision::Float32, .batch_size=2};

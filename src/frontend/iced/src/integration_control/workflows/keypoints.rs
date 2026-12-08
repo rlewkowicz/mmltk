@@ -62,8 +62,11 @@ pub(crate) enum Stage {
     ExportPage,
     PrepareExport,
     ExportPrepared,
-    ExportPrecision,
-    ExportPrecisionReady,
+    DeploymentEnable(FeatureId),
+    DeploymentMixed(FeatureId),
+    DeploymentSource(FeatureId),
+    DeploymentRestore(FeatureId),
+    DeploymentReady(FeatureId),
     StartExport,
     Exporting,
     PredictPage,
@@ -234,6 +237,7 @@ impl State {
         requested: Option<Surface>,
     ) -> Task<RootMessage> {
         let settled = !settings.has_local_edits();
+        let installed = model.settings_snapshot.as_ref().map(|snapshot| &snapshot.settingsstate);
         let primary = |page| {
             crate::view::workflow::Composition::new(page, 0.0)
                 .stable_id(crate::view::workflow::Region::PrimaryAction)
@@ -868,10 +872,61 @@ impl State {
             {
                 control(widgets, driver, "export.model.action")
             }
-            Stage::ExportPrepared if prepared(FeatureId::Export) => phase(driver, Stage::ExportPrecision),
-            Stage::ExportPrecision => control(widgets, driver, "deployment.precision.Float32"),
-            Stage::ExportPrecisionReady if settled && settings.draft.as_ref().is_some_and(|d| d.workflows.exportstate.deployment.precision == DeploymentPrecision::Float32) => {
-                phase(driver, Stage::StartExport)
+            Stage::ExportPrepared if prepared(FeatureId::Export) => {
+                phase(driver, Stage::DeploymentMixed(FeatureId::Export))
+            }
+            Stage::DeploymentEnable(feature) if active == feature && settled => {
+                control(widgets, driver, "deployment.enabled")
+            }
+            Stage::DeploymentMixed(feature) if active == feature && settled => {
+                let Some(state) = installed else { return Task::none() };
+                if deployment_enabled_binding(feature, state).is_some_and(|binding| !binding.deployment.value) {
+                    return Task::none();
+                }
+                control(widgets, driver, "deployment.precision.MixedInt8Float16")
+            }
+            Stage::DeploymentSource(feature) if settled => {
+                let Some(state) = installed else { return Task::none() };
+                let build = deployment_build_binding(feature, state).unwrap();
+                if build.precision.value != DeploymentPrecision::MixedInt8Float16 || !build.calibration.value {
+                    return Task::none();
+                }
+                if build.maximumbatchsize.value != 0
+                    || (feature == FeatureId::Train && calibration_binding(feature, state).unwrap().source.value != CalibrationSource::TrainingSplit)
+                {
+                    driver.fail("Mixed deployment did not set the fixed profile and selected training split");
+                    return Task::none();
+                }
+                control(widgets, driver, "deployment.source.NormalizedArray")
+            }
+            Stage::DeploymentRestore(feature) if settled => {
+                let Some(state) = installed else { return Task::none() };
+                if calibration_binding(feature, state).unwrap().source.value != CalibrationSource::NormalizedArray {
+                    return Task::none();
+                }
+                let id = if matches!(feature, FeatureId::Validate | FeatureId::Export) {
+                    "deployment.precision.Float32"
+                } else {
+                    "deployment.enabled"
+                };
+                control(widgets, driver, id)
+            }
+            Stage::DeploymentReady(feature) if settled => {
+                let Some(state) = installed else { return Task::none() };
+                if matches!(feature, FeatureId::Validate | FeatureId::Export) {
+                    let build = deployment_build_binding(feature, state).unwrap();
+                    if build.precision.value != DeploymentPrecision::Float32 || build.calibration.value { return Task::none() }
+                } else if deployment_enabled_binding(feature, state).unwrap().deployment.value {
+                    return Task::none();
+                }
+                phase(driver, match feature {
+                    FeatureId::Train => Stage::PrepareTrain,
+                    FeatureId::Validate => Stage::PrepareValidate,
+                    FeatureId::Export => Stage::StartExport,
+                    FeatureId::Predict => Stage::PreparePredict,
+                    FeatureId::Live => Stage::VideoDevice(0),
+                    _ => unreachable!(),
+                })
             }
             Stage::StartExport => control(widgets, driver, primary(FeatureId::Export)),
             Stage::Exporting if model.workflow.export.as_ref().is_some_and(success) => {
@@ -2336,10 +2391,10 @@ impl State {
             Stage::Connect(index) => Stage::Connected(index),
             Stage::Save(index) => Stage::Saved(index),
             Stage::Reload(index) => Stage::Reloaded(index),
-            Stage::TrainPage => Stage::PrepareTrain,
+            Stage::TrainPage => Stage::DeploymentEnable(FeatureId::Train),
             Stage::PrepareTrain => Stage::TrainPrepared,
             Stage::StartTrain => Stage::Training,
-            Stage::ValidatePage => Stage::PrepareValidate,
+            Stage::ValidatePage => Stage::DeploymentMixed(FeatureId::Validate),
             Stage::PrepareValidate => Stage::ValidatePrepared,
             Stage::StartValidate => Stage::Validating,
             Stage::ValidateOks => {
@@ -2387,12 +2442,16 @@ impl State {
             }
             Stage::ExportPage => Stage::PrepareExport,
             Stage::PrepareExport => Stage::ExportPrepared,
-            Stage::ExportPrecision => Stage::ExportPrecisionReady,
+            Stage::DeploymentEnable(feature) => Stage::DeploymentMixed(feature),
+            Stage::DeploymentMixed(feature) => Stage::DeploymentSource(feature),
+            Stage::DeploymentSource(feature) => Stage::DeploymentRestore(feature),
+            Stage::DeploymentRestore(feature) => Stage::DeploymentReady(feature),
             Stage::StartExport => Stage::Exporting,
-            Stage::PredictPage => Stage::PreparePredict,
+            Stage::PredictPage => Stage::DeploymentEnable(FeatureId::Predict),
             Stage::PreparePredict => Stage::PredictPrepared,
             Stage::StartPredict => Stage::Predicting,
             Stage::UpscalePredict => Stage::UpscaledPredict,
+            Stage::LivePage(0) => Stage::DeploymentEnable(FeatureId::Live),
             Stage::LivePage(index) => Stage::VideoDevice(index),
             Stage::VideoDevice(0) => Stage::RefreshVideoDevices,
             Stage::RefreshVideoDevices => Stage::SelectCamera,

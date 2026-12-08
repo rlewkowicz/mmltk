@@ -2,6 +2,7 @@
 #include "src/pch_std.h"
 #include "src/controller/contracts/default_state.h"
 #include "src/controller/contracts/model_selection.h"
+#include "src/controller/contracts/settings_vocabulary.h"
 #include "src/controller/services/settings/settings_store.h"
 #include "src/controller/runtime/local_run.h"
 #include "src/frameworks/reflection/reflected_field_policy.h"
@@ -232,11 +233,16 @@ void SettingsSystem::UnlockTrainingConfiguration() noexcept {
  training_locked_ = false;
 }
 contracts::SettingsUiState SettingsSystem::Update(contracts::SettingsUpdateRequest request) {
+ return Update(std::move(request), std::nullopt);
+}
+contracts::SettingsUiState SettingsSystem::Update(contracts::SettingsUpdateRequest request, std::optional<CalibrationSourcePrecondition> source) {
  if (request.updates.empty() && !request.lane_configuration && !request.training_model_count) throw contracts::InvalidIntentError("invalid settings update");
  services::SettingsMutationResult result;
  {
   std::scoped_lock mutation_lock(mutation_mutex_);
   auto candidate = mutation_candidate();
+  if (source && contracts::settings_vocabulary::read_enum<backend::models::rfdetr::CalibrationSource>(candidate, source->path) != source->expected)
+   throw contracts::InvalidIntentError("calibration source changed during selection");
   contracts::SettingsUpdateRequest ordinary;
   for (const auto& update : request.updates) {
    if (!flat_value_is_null(update.value)) ordinary.updates.push_back(update);

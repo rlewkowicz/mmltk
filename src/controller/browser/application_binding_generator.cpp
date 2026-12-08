@@ -421,10 +421,10 @@ public:
   output_ << "_ => None, } }\n";
   EmitRequestDefaults();
   EmitDefaults();
-  Schema::VisitApplicationSettingsLeaves([&]<class Owner, class Declaration, class Member>(const auto& fact) {
+  Schema::VisitApplicationSettingsLeaves([&]<class Owner, class Declaration, class Member>(const auto&) {
    using Storage = typename Declaration::member_type;
    if constexpr (mmltk::controller::contracts::settings_vocabulary::editable_optional_record_v<Storage>)
-    optional_settings_.emplace(fact.path, rust_type<typename Storage::value_type>());
+    EmitAuthoringDefault<typename Storage::value_type>();
   });
   EmitSettingsHelpers();
   EmitSettingsRelations();
@@ -1018,38 +1018,47 @@ private:
    output_ << expression << ".clone().into_application_value()";
   }
  }
- // Optional record presence has its own stable setting identity. Its children keep
- // their declared types, native defaults, constraints and ordinary dotted paths.
- std::map<std::string, std::string, std::less<>> optional_settings_;
- void EmitSettingsAccess(std::string_view path, bool writing, std::string_view value = {}) {
-  for (std::size_t begin=0; begin<path.size();) {
-   const auto end=path.find('.', begin);
-   output_ << '.' << rust_identifier(path.substr(begin,end==path.npos ? path.npos : end-begin),false);
-   if (const auto found=optional_settings_.find(path.substr(0,end)); found!=optional_settings_.end()) {
-    const auto create = "|| default_" + rust_relation_identifier(found->second) + "().expect(\"native settings default\")";
-    if (end!=path.npos) output_ << (writing ? ".get_or_insert_with(" : ".clone().unwrap_or_else(") << create << ')';
-    else if (writing) {
-     // Taking the installed value preserves the edited record when an enabled setting is submitted again.
-     output_ << " = if " << value << " { Some(state";
-     EmitSettingsParent(path);
-     output_ << ".take().unwrap_or_else(" << create << ")) } else { None }";
-     return;
-    } else output_ << ".is_some()";
-   }
-   if (end==path.npos) break;
-   begin=end+1;
-  }
-  if (writing) output_ << " = " << value << ".clone()";
+ struct SettingsAncestor final {
+  std::string member;
+  std::string create;
+  bool operator==(const SettingsAncestor&) const = default;
+ };
+ template <class Field>
+ static std::string SettingsRecordDefault() {
+  if constexpr (mmltk::controller::contracts::settings_vocabulary::editable_optional_record_v<Field>)
+   return "default_" + rust_relation_identifier(rust_type<typename Field::value_type>()) + "().expect(\"native settings default\")";
+  else return {};
  }
- void EmitSettingsParent(std::string_view path) {
-  for (std::size_t begin=0; begin<path.size();) {
-   const auto end=path.find('.',begin);
-   output_ << '.' << rust_identifier(path.substr(begin,end==path.npos ? path.npos : end-begin),false);
-   if (end==path.npos) break;
-   if (const auto found=optional_settings_.find(path.substr(0,end)); found!=optional_settings_.end())
-    output_ << ".get_or_insert_with(|| default_" << rust_relation_identifier(found->second) << "().expect(\"native settings default\"))";
-   begin=end+1;
+ template <class Fact>
+ static std::vector<SettingsAncestor> SettingsAncestors(const Fact& fact) {
+  std::vector<SettingsAncestor> ancestors;
+  fact.VisitAncestors([&]<class Parent>() {
+   ancestors.push_back({rust_identifier(reflect::materialized_member_name<Parent::pointer>(), false), SettingsRecordDefault<typename Parent::member_type>()});
+  });
+  return ancestors;
+ }
+ enum class ParentAccess { Read, Write, Borrow };
+ std::string EmitSettingsParent(const std::vector<SettingsAncestor>& ancestors, ParentAccess access) {
+  std::string parent = "state";
+  for (const auto& ancestor : ancestors) {
+   parent += "." + ancestor.member;
+   if (ancestor.create.empty()) continue;
+   switch (access) {
+    case ParentAccess::Write: parent += ".get_or_insert_with(|| " + ancestor.create + ")"; break;
+    case ParentAccess::Borrow: parent += ".as_ref()?"; break;
+    case ParentAccess::Read:
+     output_ << "let fallback; let parent = match " << parent << ".as_ref() { Some(value) => value, None => { fallback = " << ancestor.create << "; &fallback } };\n";
+     parent = "parent";
+     break;
+   }
   }
+  return parent;
+ }
+ template <class Field>
+ static std::string OwnedSetting(std::string expression) {
+  if constexpr (mmltk::controller::contracts::settings_vocabulary::editable_optional_record_v<Field>) return expression + ".is_some()";
+  else if constexpr (std::is_enum_v<reflect::OptionalValueT<Field>> || std::is_arithmetic_v<reflect::OptionalValueT<Field>>) return expression;
+  else return expression + ".clone()";
  }
  enum class DraftAccess { Copy, BorrowOptional };
  template <class Group>
@@ -1071,31 +1080,37 @@ private:
   });
   output_ << "}\npub fn " << function << "(feature: FeatureId, state: " << (borrowed ? "Option<&GuiSettingsState>" : "&GuiSettingsState") << ") -> Option<" << binding << (borrowed ? "<'_>" : "")
           << "> { match feature {\n";
-  std::map<Feature, std::map<std::string, std::string>> paths;
+  struct GroupPaths {
+   std::vector<SettingsAncestor> ancestors;
+   std::map<std::string, std::string> leaves;
+  };
+  std::map<Feature, GroupPaths> paths;
   Schema::VisitApplicationSettingsLeaves([&]<class Owner, class Declaration, class Member>(const auto& fact) {
    if constexpr (std::is_base_of_v<Owner, Group>) {
     if (!fact.mutable_leaf) throw std::logic_error("immutable " + binding + " setting: " + std::string(fact.path));
     const auto member = rust_identifier(reflect::materialized_member_name<Declaration::pointer>(), false);
+    const auto ancestors = SettingsAncestors(fact);
     for (std::size_t i = 0; i < fact.workflows.count; ++i) {
-     if (!paths[fact.workflows.workflows[i]].emplace(member, fact.path).second) throw std::logic_error("ambiguous " + binding + " setting: " + std::string(fact.path));
+     auto& group = paths[fact.workflows.workflows[i]];
+     if (group.leaves.empty()) group.ancestors = ancestors;
+     if (group.ancestors != ancestors || !group.leaves.emplace(member, fact.path).second) throw std::logic_error("ambiguous " + binding + " setting: " + std::string(fact.path));
     }
    }
   });
-  for (const auto& [feature, fields] : paths) {
+  for (const auto& [feature, group] : paths) {
    const auto name = rust_identifier(reflect::enum_name(feature), true);
-   if (fields.size() != field_count) throw std::logic_error("incomplete " + binding + " settings for " + name);
-   const auto parent_path = [](std::string_view path) { return path.substr(0, path.rfind('.')); };
-   const auto parent = parent_path(fields.begin()->second);
-   output_ << "FeatureId::" << name << " => Some(" << binding << " {\n";
-   for (const auto& [member, path] : fields) {
-    if (parent_path(path) != parent) throw std::logic_error("ambiguous " + binding + " settings for " + name);
-    output_ << member << ": WorkflowSettingsField { value: " << (borrowed ? "state.map(|draft| &draft" : "state");
-    if (borrowed) emit_rust_field_access(output_,path);
-    else { EmitSettingsAccess(path,false); output_ << ".clone()"; }
-    const auto leaf = rust_identifier(path, false);
-    output_ << (borrowed ? ")" : "") << ", constraint: constraint_" << leaf << "(), edit: edit_" << leaf << " },\n";
-   }
-   output_ << "}),\n";
+   if (group.leaves.size() != field_count) throw std::logic_error("incomplete " + binding + " settings for " + name);
+   output_ << "FeatureId::" << name << " => {\n";
+   const auto parent = EmitSettingsParent(group.ancestors, borrowed ? ParentAccess::Borrow : ParentAccess::Read);
+   if (borrowed) output_ << "let group = state.and_then(|state| Some(&" << parent << "));\n";
+   else output_ << "let group = &" << parent << ";\n";
+   output_ << "Some(" << binding << " {\n";
+   VisitRustFields<Group>([&]<class Field, class>(const auto&, const std::string& member) {
+    const auto leaf = rust_identifier(group.leaves.at(member), false);
+    const auto value = borrowed ? "group.map(|group| &group." + member + ")" : OwnedSetting<Field>("group." + member);
+    output_ << member << ": WorkflowSettingsField { value: " << value << ", constraint: constraint_" << leaf << "(), edit: edit_" << leaf << " },\n";
+   });
+   output_ << "}) },\n";
   }
   output_ << "_ => None } }\n";
  }
@@ -1468,9 +1483,9 @@ private:
  }
  template <class Value>
  void EmitDefaultFunction(const std::string& function, const std::string& source, const Value& value) {
+  if (!symbols_.Reserve("module", function, source)) return;
   auto encoded = mmltk::frameworks::serialization::reflected_value(value);
   if (!encoded) throw std::logic_error("unsupported " + source);
-  symbols_.Reserve("module", function, source);
   output_ << "pub fn " << function << "() -> Result<" << rust_type<Value>() << ", String> { FromApplicationValue::from_application_value(";
   emit_rust_value(output_, *encoded);
   output_ << ") }\n";
@@ -1617,9 +1632,10 @@ private:
              "-> Result<SettingsFieldValue, SettingsFieldApplyError> { match stable_field_id {\n";
   Schema::VisitApplicationSettingsLeaves([&]<class Owner, class Declaration, class Member>(const auto& fact) {
    const auto& variant = settings_value_variants.at(rust_type<Member>());
-   output_ << fact.stable_id << " => Ok(SettingsFieldValue::" << variant << "(state";
-   EmitSettingsAccess(fact.path,false);
-   output_ << ".clone())),\n";
+   output_ << fact.stable_id << " => { ";
+   const auto parent = EmitSettingsParent(SettingsAncestors(fact), ParentAccess::Read);
+   const auto member = rust_identifier(reflect::materialized_member_name<Declaration::pointer>(), false);
+   output_ << "Ok(SettingsFieldValue::" << variant << "(" << OwnedSetting<typename Declaration::member_type>(parent + "." + member) << ")) },\n";
   });
   output_ << "_ => Err(SettingsFieldApplyError::UnknownField), } }\n"
           << "pub fn apply_settings_field(state: &mut " << settings_type
@@ -1633,14 +1649,11 @@ private:
     return;
    }
    const auto& variant = settings_value_variants.at(rust_type<Member>());
-   output_ << "match value { SettingsFieldValue::" << variant << "(typed) => { state";
-   EmitSettingsAccess(fact.path,true,"typed");
-   output_ << "; Ok(SettingsValueUpdate { path: " << std::quoted(fact.path)
-           << ".into(), value: typed.into_application_value() }) }, "
-              "_ => Err(SettingsFieldApplyError::TypeMismatch) },\n";
+   output_ << "match value { SettingsFieldValue::" << variant << "(typed) => Ok(edit_" << rust_identifier(fact.path, false)
+           << "(state, typed)), _ => Err(SettingsFieldApplyError::TypeMismatch) },\n";
   });
   output_ << "_ => Err(SettingsFieldApplyError::UnknownField), } }\n";
-  Schema::VisitApplicationSettingsLeaves([&]<class Owner, class Declaration, class Member>(const mmltk::controller::browser::ApplicationSettingsLeafFact& fact) {
+  Schema::VisitApplicationSettingsLeaves([&]<class Owner, class Declaration, class Member>(const auto& fact) {
    if (!fact.mutable_leaf) return;
    const auto function = "update_" + rust_identifier(fact.path, false);
    symbols_.Reserve("module", function, "settings leaf " + std::string(fact.path));
@@ -1652,9 +1665,14 @@ private:
               "value.into_application_value() } }\n";
    const auto edit_function = "edit_" + rust_identifier(fact.path, false);
    symbols_.Reserve("module", edit_function, "settings draft leaf " + std::string(fact.path));
-   output_ << "pub fn " << edit_function << "(state: &mut " << settings_type << ", value: " << rust_type<Member>() << ") -> SettingsValueUpdate { state";
-   EmitSettingsAccess(fact.path,true,"value");
-   output_ << "; " << function << "(value) }\n";
+   output_ << "pub fn " << edit_function << "(state: &mut " << settings_type << ", value: " << rust_type<Member>() << ") -> SettingsValueUpdate { ";
+   const auto parent = EmitSettingsParent(SettingsAncestors(fact), ParentAccess::Write);
+   const auto target = parent + "." + rust_identifier(reflect::materialized_member_name<Declaration::pointer>(), false);
+   using Storage = typename Declaration::member_type;
+   if constexpr (mmltk::controller::contracts::settings_vocabulary::editable_optional_record_v<Storage>)
+    output_ << "let slot = &mut " << target << "; if value { slot.get_or_insert_with(|| " << SettingsRecordDefault<Storage>() << "); } else { *slot = None; } ";
+   else output_ << target << " = " << OwnedSetting<Storage>("value") << "; ";
+   output_ << function << "(value) }\n";
    const auto constraint_function = "constraint_" + rust_identifier(fact.path, false);
    symbols_.Reserve("module", constraint_function, "settings constraint " + std::string(fact.path));
    output_ << "pub const fn " << constraint_function
@@ -1664,8 +1682,6 @@ private:
    EmitConstraintFields(fact.constraint);
    output_ << " } }\n";
   });
-  EmitAuthoringDefault<r::DeploymentBuild>();
-  EmitAuthoringDefault<r::DeploymentCalibration>();
   EmitValueConstraints<mmltk::backend::models::rfdetr::TrainModelSettings>();
   EmitValueConstraints<mmltk::backend::models::rfdetr::TrainLaneConfiguration>();
   namespace live = mmltk::backend::media::live;
