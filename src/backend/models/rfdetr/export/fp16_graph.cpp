@@ -34,29 +34,28 @@
 #include <unordered_map>
 #include <unordered_set>
 #include <utility>
-
 namespace mmltk::backend::models::rfdetr::precision {
 namespace {
-using Types = std::unordered_map<std::string,int>;
+using Types = std::unordered_map<std::string, int>;
 // Only values originating as FLOAT participate. Each binding records the
 // physical type visible to consumers after conversion, including captures.
 struct FloatValue {
  int storage = Tensor::FLOAT16;
  const Tensor* initializer = nullptr;
 };
-using FloatValues = std::unordered_map<std::string,FloatValue>;
+using FloatValues = std::unordered_map<std::string, FloatValue>;
 using RetainedInitializers = std::unordered_set<const Tensor*>;
 bool blocked(const Node& n) {
- return one_of(n.op_type(),{"ArrayFeatureExtractor","Binarizer","CastMap","CategoryMapper","DictVectorizer","FeatureVectorizer","Imputer","LabelEncoder","LinearClassifier","LinearRegressor",
- "Normalizer","OneHotEncoder","RandomUniformLike","SVMClassifier","SVMRegressor","Scaler","TreeEnsembleClassifier","TreeEnsembleRegressor","ZipMap","NonMaxSuppression","TopK","RoiAlign",
- "Resize","Range","CumSum","Min","Max","Upsample"});
+ return one_of(n.op_type(), {"ArrayFeatureExtractor", "Binarizer", "CastMap", "CategoryMapper", "DictVectorizer", "FeatureVectorizer", "Imputer", "LabelEncoder", "LinearClassifier", "LinearRegressor",
+                             "Normalizer", "OneHotEncoder", "RandomUniformLike", "SVMClassifier", "SVMRegressor", "Scaler", "TreeEnsembleClassifier", "TreeEnsembleRegressor", "ZipMap",
+                             "NonMaxSuppression", "TopK", "RoiAlign", "Resize", "Range", "CumSum", "Min", "Max", "Upsample"});
 }
 std::uint16_t half_bits(float x) {
- if (std::isfinite(x) && x != 0) x=std::copysign(std::clamp(std::abs(x),1e-7F,1e4F),x);
+ if (std::isfinite(x) && x != 0) x = std::copysign(std::clamp(std::abs(x), 1e-7F, 1e4F), x);
  return std::bit_cast<std::uint16_t>(static_cast<std::float16_t>(x));
 }
 void cast_tensor(Tensor& t) {
- if (t.data_type()!=Tensor::FLOAT) return;
+ if (t.data_type() != Tensor::FLOAT) return;
  const FloatingElements data(t);
  if (!t.has_raw_data()) {
   t.mutable_int32_data()->Reserve(t.float_data_size());
@@ -72,8 +71,8 @@ void cast_tensor(Tensor& t) {
  }
  t.set_data_type(Tensor::FLOAT16);
 }
-void change_float(Value& value,int from,int to) {
- if (value.type().tensor_type().elem_type()==from) value.mutable_type()->mutable_tensor_type()->set_elem_type(to);
+void change_float(Value& value, int from, int to) {
+ if (value.type().tensor_type().elem_type() == from) value.mutable_type()->mutable_tensor_type()->set_elem_type(to);
 }
 class ScopeCasts final {
 public:
@@ -83,7 +82,7 @@ public:
  void add(const std::string& input, const std::string& output, int type, std::string preferred_name) {
   auto& node = *graph_.add_node();
   node.set_op_type("Cast");
-  node.set_name(unique_name(std::move(preferred_name),names_));
+  node.set_name(unique_name(std::move(preferred_name), names_));
   node.add_input(input);
   node.add_output(output);
   auto& to = *node.add_attribute();
@@ -91,30 +90,37 @@ public:
   to.set_type(Attribute::INT);
   to.set_i(type);
  }
+
 private:
  Graph& graph_;
  Names names_;
 };
-void rename_uses(Graph& graph,const std::string& old,const std::string& replacement) {
- for(auto& n:*graph.mutable_node()) {
-  for(auto& input:*n.mutable_input()) if(input==old) input=replacement;
-  visit_child_graphs(*n.mutable_attribute(),[&](Graph& nested){
-   auto shadows=[&](const auto& val){return val.name()==old;};
-   if(std::ranges::any_of(nested.input(),shadows) || std::ranges::any_of(nested.initializer(),shadows)) return;
-   for(const auto& local:nested.node()) if(std::ranges::find(local.output(),old)!=local.output().end()) return;
-   rename_uses(nested,old,replacement);
-   for(auto& output:*nested.mutable_output()) if(output.name()==old) output.set_name(replacement);
-   for(auto& v:*nested.mutable_value_info()) if(v.name()==old) v.set_name(replacement);
+void rename_uses(Graph& graph, const std::string& old, const std::string& replacement) {
+ for (auto& n : *graph.mutable_node()) {
+  for (auto& input : *n.mutable_input())
+   if (input == old) input = replacement;
+  visit_child_graphs(*n.mutable_attribute(), [&](Graph& nested) {
+   auto shadows = [&](const auto& val) { return val.name() == old; };
+   if (std::ranges::any_of(nested.input(), shadows) || std::ranges::any_of(nested.initializer(), shadows)) return;
+   for (const auto& local : nested.node())
+    if (std::ranges::find(local.output(), old) != local.output().end()) return;
+   rename_uses(nested, old, replacement);
+   for (auto& output : *nested.mutable_output())
+    if (output.name() == old) output.set_name(replacement);
+   for (auto& v : *nested.mutable_value_info())
+    if (v.name() == old) v.set_name(replacement);
   });
  }
 }
-int declared(const Types& types,const std::string& name) {
- auto found=types.find(name); return found==types.end()?Tensor::UNDEFINED:found->second;
+int declared(const Types& types, const std::string& name) {
+ auto found = types.find(name);
+ return found == types.end() ? Tensor::UNDEFINED : found->second;
 }
-void cast_info(Graph& g,const Index& original,const std::string& source,const std::string& name,int dtype) {
- auto* info=g.add_value_info();
- if(const auto* declaration=original.declaration(source)) *info=*declaration;
- info->set_name(name); info->mutable_type()->mutable_tensor_type()->set_elem_type(dtype);
+void cast_info(Graph& g, const Index& original, const std::string& source, const std::string& name, int dtype) {
+ auto* info = g.add_value_info();
+ if (const auto* declaration = original.declaration(source)) *info = *declaration;
+ info->set_name(name);
+ info->mutable_type()->mutable_tensor_type()->set_elem_type(dtype);
 }
 // A blocked reader may capture an initializer through nested control flow.
 // Resolve uses at their actual definition and let only free names escape.
@@ -124,9 +130,11 @@ Names collect_retained(const Graph& g, RetainedInitializers& retained) {
   if (blocked(n)) needs_float.insert(n.input().begin(), n.input().end());
   visit_child_graphs(n.attribute(), [&](const Graph& nested) { needs_float.merge(collect_retained(nested, retained)); });
  }
- for (const auto& t : g.initializer()) if (needs_float.erase(t.name())) retained.insert(&t);
+ for (const auto& t : g.initializer())
+  if (needs_float.erase(t.name())) retained.insert(&t);
  for (const auto& v : g.input()) needs_float.erase(v.name());
- for (const auto& n : g.node()) for (const auto& out : n.output()) needs_float.erase(out);
+ for (const auto& n : g.node())
+  for (const auto& out : n.output()) needs_float.erase(out);
  return needs_float;
 }
 void convert_scope(Graph& g, FloatValues values, const RetainedInitializers& retained, Names& taken, ScopeCasts& casts, bool top) {
@@ -140,200 +148,239 @@ void convert_scope(Graph& g, FloatValues values, const RetainedInitializers& ret
  }
  std::erase_if(values, [&](const auto& entry) { return original.producer(entry.first) != nullptr; });
  original.visit_declarations([&](const Value& value) {
-  if (value.type().tensor_type().elem_type()==Tensor::FLOAT) values.try_emplace(value.name());
+  if (value.type().tensor_type().elem_type() == Tensor::FLOAT) values.try_emplace(value.name());
  });
- for (auto& v : *g.mutable_input()) change_float(v,Tensor::FLOAT,Tensor::FLOAT16);
+ for (auto& v : *g.mutable_input()) change_float(v, Tensor::FLOAT, Tensor::FLOAT16);
  for (auto& t : *g.mutable_initializer()) {
   values.erase(t.name());
-  if (t.data_type()!=Tensor::FLOAT) continue;
-  auto& binding=values[t.name()];
-  if (graph_inputs.contains(t.name()) && top) continue; // The FP32 public binding supplies the default.
-  if (retained.contains(&t) && !graph_inputs.contains(t.name())) binding={Tensor::FLOAT,&t};
-  else cast_tensor(t);
+  if (t.data_type() != Tensor::FLOAT) continue;
+  auto& binding = values[t.name()];
+  if (graph_inputs.contains(t.name()) && top) continue;  // The FP32 public binding supplies the default.
+  if (retained.contains(&t) && !graph_inputs.contains(t.name()))
+   binding = {Tensor::FLOAT, &t};
+  else
+   cast_tensor(t);
  }
  for (const auto& n : g.node()) {
-  if (n.op_type()=="LayerNormalization" && integer(n,"stash_type",Tensor::FLOAT)==Tensor::FLOAT)
-   for (int i=1;i<n.output_size();++i) if (!n.output(i).empty()) values[n.output(i)]={Tensor::FLOAT,nullptr};
+  if (n.op_type() == "LayerNormalization" && integer(n, "stash_type", Tensor::FLOAT) == Tensor::FLOAT)
+   for (int i = 1; i < n.output_size(); ++i)
+    if (!n.output(i).empty()) values[n.output(i)] = {Tensor::FLOAT, nullptr};
  }
  for (auto& v : *g.mutable_value_info())
-  if (const auto it=values.find(v.name()); it!=values.end()) change_float(v,Tensor::FLOAT,it->second.storage);
-
- std::unordered_map<std::string,std::string> half_initializers;
+  if (const auto it = values.find(v.name()); it != values.end()) change_float(v, Tensor::FLOAT, it->second.storage);
+ std::unordered_map<std::string, std::string> half_initializers;
  // Operation operands and positional subgraph results cross the same type
  // boundary. Initializers use the pinned constant clamp, including when the
  // first half reader is a graph result. Runtime values get an explicit Cast.
- const auto bridge = [&](const std::string& name, const FloatValue& binding, int target,
-                         std::string value_name, std::string cast_name, bool declare_result) {
+ const auto bridge = [&](const std::string& name, const FloatValue& binding, int target, std::string value_name, std::string cast_name, bool declare_result) {
   if (binding.initializer) {
-   auto [alias,first]=half_initializers.try_emplace(name);
+   auto [alias, first] = half_initializers.try_emplace(name);
    if (first) {
-    alias->second=unique_name(name+"_fp16_constant",taken);
-    auto& copy=*g.add_initializer();
-    copy=*binding.initializer;
+    alias->second = unique_name(name + "_fp16_constant", taken);
+    auto& copy = *g.add_initializer();
+    copy = *binding.initializer;
     copy.set_name(alias->second);
     cast_tensor(copy);
    }
    return alias->second;
   }
-  auto result=unique_name(std::move(value_name),taken);
-  if(cast_name.empty()) cast_name="Cast_"+result;
-  casts.add(name,result,target,std::move(cast_name));
-  if(declare_result) cast_info(g,original,name,result,target);
+  auto result = unique_name(std::move(value_name), taken);
+  if (cast_name.empty()) cast_name = "Cast_" + result;
+  casts.add(name, result, target, std::move(cast_name));
+  if (declare_result) cast_info(g, original, name, result, target);
   return result;
  };
- const int original_count=g.node_size();
- for(int k=0;k<original_count;++k) {
-  auto& n=*g.mutable_node(k);
-  const bool fp32=blocked(n);
-  const int target=fp32?Tensor::FLOAT:Tensor::FLOAT16;
-  for(int i=0;i<n.input_size();++i) {
-   const auto& name=n.input(i);
-   const auto binding=values.find(name);
-   if(binding==values.end() || binding->second.storage==target) continue;
-   const auto slot=std::to_string(i);
-   n.set_input(i,bridge(name,binding->second,target,n.name()+"_input_cast_"+slot,n.name()+"_input_cast"+slot,true));
+ const int original_count = g.node_size();
+ for (int k = 0; k < original_count; ++k) {
+  auto& n = *g.mutable_node(k);
+  const bool fp32 = blocked(n);
+  const int target = fp32 ? Tensor::FLOAT : Tensor::FLOAT16;
+  for (int i = 0; i < n.input_size(); ++i) {
+   const auto& name = n.input(i);
+   const auto binding = values.find(name);
+   if (binding == values.end() || binding->second.storage == target) continue;
+   const auto slot = std::to_string(i);
+   n.set_input(i, bridge(name, binding->second, target, n.name() + "_input_cast_" + slot, n.name() + "_input_cast" + slot, true));
   }
-  if(fp32) {
-   for(int i=0;i<n.output_size();++i) {
-    const auto out=n.output(i);
-    if(!values.contains(out)) continue;
-    const auto inner=unique_name(n.name()+"_output_cast_"+std::to_string(i),taken);
-    n.set_output(i,inner); casts.add(inner,out,Tensor::FLOAT16,n.name()+"_output_cast"+std::to_string(i)); cast_info(g,original,out,inner,Tensor::FLOAT);
+  if (fp32) {
+   for (int i = 0; i < n.output_size(); ++i) {
+    const auto out = n.output(i);
+    if (!values.contains(out)) continue;
+    const auto inner = unique_name(n.name() + "_output_cast_" + std::to_string(i), taken);
+    n.set_output(i, inner);
+    casts.add(inner, out, Tensor::FLOAT16, n.name() + "_output_cast" + std::to_string(i));
+    cast_info(g, original, out, inner, Tensor::FLOAT);
    }
   } else {
-   for(auto& a:*n.mutable_attribute()) {
-    if(n.op_type()=="Constant" && (a.name()=="value_float" || a.name()=="value_floats")) {
+   for (auto& a : *n.mutable_attribute()) {
+    if (n.op_type() == "Constant" && (a.name() == "value_float" || a.name() == "value_floats")) {
      Tensor value;
      value.set_data_type(Tensor::FLOAT);
-     if(a.name()=="value_float") value.add_float_data(a.f());
-     else {value.add_dims(a.floats_size()); *value.mutable_float_data()=a.floats();}
+     if (a.name() == "value_float")
+      value.add_float_data(a.f());
+     else {
+      value.add_dims(a.floats_size());
+      *value.mutable_float_data() = a.floats();
+     }
      a.Clear();
-     a.set_name("value"); a.set_type(Attribute::TENSOR); a.mutable_t()->Swap(&value);
+     a.set_name("value");
+     a.set_type(Attribute::TENSOR);
+     a.mutable_t()->Swap(&value);
     }
-    if(a.has_t()) cast_tensor(*a.mutable_t());
-    for(auto& t:*a.mutable_tensors()) cast_tensor(t);
+    if (a.has_t()) cast_tensor(*a.mutable_t());
+    for (auto& t : *a.mutable_tensors()) cast_tensor(t);
    }
-   visit_child_graphs(*n.mutable_attribute(),[&](Graph& nested){
+   visit_child_graphs(*n.mutable_attribute(), [&](Graph& nested) {
     ScopeCasts nested_casts(nested);
-    convert_scope(nested,values,retained,taken,nested_casts,false);
+    convert_scope(nested, values, retained, taken, nested_casts, false);
    });
   }
  }
  for (auto& result : *g.mutable_output()) {
-  const auto binding=values.find(result.name());
-  if (binding==values.end()) continue;
-  const int type=top?binding->second.storage:Tensor::FLOAT16;
-  if (type!=binding->second.storage)
-   result.set_name(bridge(result.name(),binding->second,type,result.name()+"_fp16_result",{},false));
-  change_float(result,Tensor::FLOAT,type);
+  const auto binding = values.find(result.name());
+  if (binding == values.end()) continue;
+  const int type = top ? binding->second.storage : Tensor::FLOAT16;
+  if (type != binding->second.storage) result.set_name(bridge(result.name(), binding->second, type, result.name() + "_fp16_result", {}, false));
+  change_float(result, Tensor::FLOAT, type);
  }
 }
 Names order_graph(Graph& graph) {
- std::unordered_map<std::string,int> producers;
- Names local,captures;
- for(const auto& t:graph.initializer()) local.insert(t.name());
- for(const auto& v:graph.input()) local.insert(v.name());
- for(int i=0;i<graph.node_size();++i) for(const auto& output:graph.node(i).output()) if(!output.empty()) producers.emplace(output,i);
+ std::unordered_map<std::string, int> producers;
+ Names local, captures;
+ for (const auto& t : graph.initializer()) local.insert(t.name());
+ for (const auto& v : graph.input()) local.insert(v.name());
+ for (int i = 0; i < graph.node_size(); ++i)
+  for (const auto& output : graph.node(i).output())
+   if (!output.empty()) producers.emplace(output, i);
  std::vector<int> pending(graph.node_size());
  std::vector<std::vector<int>> users(graph.node_size());
- std::priority_queue<int,std::vector<int>,std::greater<>> ready;
- for(int i=0;i<graph.node_size();++i) {
-  auto& n=*graph.mutable_node(i);
-  Names inputs(n.input().begin(),n.input().end());
-  visit_child_graphs(*n.mutable_attribute(),[&](Graph& nested){inputs.merge(order_graph(nested));});
-  for(const auto& key:inputs) {
-   if(key.empty()) continue;
-   if(auto it=producers.find(key);it!=producers.end()) {++pending[i];users[it->second].push_back(i);}
-   else if(!local.contains(key)) captures.insert(key);
+ std::priority_queue<int, std::vector<int>, std::greater<>> ready;
+ for (int i = 0; i < graph.node_size(); ++i) {
+  auto& n = *graph.mutable_node(i);
+  Names inputs(n.input().begin(), n.input().end());
+  visit_child_graphs(*n.mutable_attribute(), [&](Graph& nested) { inputs.merge(order_graph(nested)); });
+  for (const auto& key : inputs) {
+   if (key.empty()) continue;
+   if (auto it = producers.find(key); it != producers.end()) {
+    ++pending[i];
+    users[it->second].push_back(i);
+   } else if (!local.contains(key))
+    captures.insert(key);
   }
-  if(!pending[i]) ready.push(i);
+  if (!pending[i]) ready.push(i);
  }
- for(const auto& out:graph.output()) if(!producers.contains(out.name())&&!local.contains(out.name())) captures.insert(out.name());
- google::protobuf::RepeatedPtrField<Node> ordered; ordered.Reserve(graph.node_size());
- while(!ready.empty()) {
-  int i=ready.top(); ready.pop(); ordered.Add()->Swap(graph.mutable_node(i));
-  for(auto after:users[i]) if(--pending[after]==0) ready.push(after);
+ for (const auto& out : graph.output())
+  if (!producers.contains(out.name()) && !local.contains(out.name())) captures.insert(out.name());
+ google::protobuf::RepeatedPtrField<Node> ordered;
+ ordered.Reserve(graph.node_size());
+ while (!ready.empty()) {
+  int i = ready.top();
+  ready.pop();
+  ordered.Add()->Swap(graph.mutable_node(i));
+  for (auto after : users[i])
+   if (--pending[after] == 0) ready.push(after);
  }
- if(ordered.size()!=graph.node_size()) throw std::invalid_argument("cyclic ONNX graph during precision conversion: "+graph.name());
+ if (ordered.size() != graph.node_size()) throw std::invalid_argument("cyclic ONNX graph during precision conversion: " + graph.name());
  graph.mutable_node()->Swap(&ordered);
  return captures;
 }
 void remove_roundtrips(Graph& graph) {
  const Index index(graph);
- Names captured,erase;
- for(const auto& n:graph.node()) visit_child_graphs(n.attribute(),[&](const Graph& g){
-  visit_graphs(g,[&](const Graph& nested){
-   for(const auto& reader:nested.node()) captured.insert(reader.input().begin(),reader.input().end());
-   for(const auto& out:nested.output()) captured.insert(out.name());
+ Names captured, erase;
+ for (const auto& n : graph.node())
+  visit_child_graphs(n.attribute(), [&](const Graph& g) {
+   visit_graphs(g, [&](const Graph& nested) {
+    for (const auto& reader : nested.node()) captured.insert(reader.input().begin(), reader.input().end());
+    for (const auto& out : nested.output()) captured.insert(out.name());
+   });
   });
- });
- for(const auto& first:graph.node()) {
-  if(first.op_type()!="Cast" || first.input_size()!=1 || first.output_size()!=1 || integer(first,"to",0)!=Tensor::FLOAT16) continue;
-  const auto& mid=first.output(0); const auto readers=index.readers(mid);
-  const auto* source=index.producer(first.input(0));
-  if((source && source->op_type()=="Constant") || readers.size()!=1 || index.is_output(mid) || captured.contains(mid)) continue;
-  const auto& next=*readers.front().node;
-  if(next.op_type()!="Cast" || next.output_size()!=1 || integer(next,"to",0)!=Tensor::FLOAT || index.is_output(next.output(0)) || captured.contains(next.output(0))) continue;
+ for (const auto& first : graph.node()) {
+  if (first.op_type() != "Cast" || first.input_size() != 1 || first.output_size() != 1 || integer(first, "to", 0) != Tensor::FLOAT16) continue;
+  const auto& mid = first.output(0);
+  const auto readers = index.readers(mid);
+  const auto* source = index.producer(first.input(0));
+  if ((source && source->op_type() == "Constant") || readers.size() != 1 || index.is_output(mid) || captured.contains(mid)) continue;
+  const auto& next = *readers.front().node;
+  if (next.op_type() != "Cast" || next.output_size() != 1 || integer(next, "to", 0) != Tensor::FLOAT || index.is_output(next.output(0)) || captured.contains(next.output(0))) continue;
   // Preserve casts of integers and converted FP16 data. Only the blocked
   // FP32 islands have a genuinely redundant FP32 -> FP16 -> FP32 bridge.
-  const auto* declaration=index.declaration(first.input(0));
-  if(!declaration || declaration->type().tensor_type().elem_type()!=Tensor::FLOAT) continue;
-  rename_uses(graph,next.output(0),first.input(0));
-  erase.insert(mid); erase.insert(next.output(0));
+  const auto* declaration = index.declaration(first.input(0));
+  if (!declaration || declaration->type().tensor_type().elem_type() != Tensor::FLOAT) continue;
+  rename_uses(graph, next.output(0), first.input(0));
+  erase.insert(mid);
+  erase.insert(next.output(0));
  }
- for(int i=graph.node_size()-1;i>=0;--i) if(graph.node(i).output_size()==1 && erase.contains(graph.node(i).output(0))) graph.mutable_node()->DeleteSubrange(i,1);
- for(int i=graph.value_info_size()-1;i>=0;--i) if(erase.contains(graph.value_info(i).name())) graph.mutable_value_info()->DeleteSubrange(i,1);
+ for (int i = graph.node_size() - 1; i >= 0; --i)
+  if (graph.node(i).output_size() == 1 && erase.contains(graph.node(i).output(0))) graph.mutable_node()->DeleteSubrange(i, 1);
+ for (int i = graph.value_info_size() - 1; i >= 0; --i)
+  if (erase.contains(graph.value_info(i).name())) graph.mutable_value_info()->DeleteSubrange(i, 1);
 }
-void retarget(Graph& graph,Types scope) {
- for(const auto* list:{&graph.value_info(),&graph.output()}) for(const auto& v:*list) scope[v.name()]=v.type().tensor_type().elem_type();
- for(auto& n:*graph.mutable_node()) {
-  if(n.op_type()=="Cast" && n.output_size()==1 && declared(scope,n.output(0))==Tensor::FLOAT16)
-   for(auto& a:*n.mutable_attribute()) if(a.name()=="to" && a.i()==Tensor::FLOAT) a.set_i(Tensor::FLOAT16);
-  visit_child_graphs(*n.mutable_attribute(),[&](Graph& nested){retarget(nested,scope);});
+void retarget(Graph& graph, Types scope) {
+ for (const auto* list : {&graph.value_info(), &graph.output()})
+  for (const auto& v : *list) scope[v.name()] = v.type().tensor_type().elem_type();
+ for (auto& n : *graph.mutable_node()) {
+  if (n.op_type() == "Cast" && n.output_size() == 1 && declared(scope, n.output(0)) == Tensor::FLOAT16)
+   for (auto& a : *n.mutable_attribute())
+    if (a.name() == "to" && a.i() == Tensor::FLOAT) a.set_i(Tensor::FLOAT16);
+  visit_child_graphs(*n.mutable_attribute(), [&](Graph& nested) { retarget(nested, scope); });
  }
 }
-void restore_io(Graph& g,Names& taken,ScopeCasts& casts) {
- Names inputs,boundary;
- for(auto& v:*g.mutable_input()) {
-  inputs.insert(v.name()); boundary.insert(v.name());
-  if(v.type().tensor_type().elem_type()!=Tensor::FLOAT16) continue;
-  const auto inner=unique_name(v.name()+"_fp16",taken);
-  rename_uses(g,v.name(),inner); casts.add(v.name(),inner,Tensor::FLOAT16,"Cast_"+inner+"_in");
-  for (int i=g.node_size()-1;i>0;--i) g.mutable_node()->SwapElements(i,i-1);
-  change_float(v,Tensor::FLOAT16,Tensor::FLOAT);
- }
- for(auto& v:*g.mutable_output()) {
+void restore_io(Graph& g, Names& taken, ScopeCasts& casts) {
+ Names inputs, boundary;
+ for (auto& v : *g.mutable_input()) {
+  inputs.insert(v.name());
   boundary.insert(v.name());
-  if(v.type().tensor_type().elem_type()!=Tensor::FLOAT16) continue;
-  if(!inputs.contains(v.name())) {
-   const auto inner=unique_name(v.name()+"_fp16",taken);
-   bool bound=false;
-   for(auto& n:*g.mutable_node()) for(auto& out:*n.mutable_output()) if(out==v.name()) {out=inner; bound=true;}
-   for(auto& t:*g.mutable_initializer()) if(t.name()==v.name()) {t.set_name(inner); bound=true;}
-   if(!bound) throw std::invalid_argument("graph output has no definition: "+v.name());
-   rename_uses(g,v.name(),inner); casts.add(inner,v.name(),Tensor::FLOAT,"Cast_"+inner+"_out");
-  }
-  change_float(v,Tensor::FLOAT16,Tensor::FLOAT);
+  if (v.type().tensor_type().elem_type() != Tensor::FLOAT16) continue;
+  const auto inner = unique_name(v.name() + "_fp16", taken);
+  rename_uses(g, v.name(), inner);
+  casts.add(v.name(), inner, Tensor::FLOAT16, "Cast_" + inner + "_in");
+  for (int i = g.node_size() - 1; i > 0; --i) g.mutable_node()->SwapElements(i, i - 1);
+  change_float(v, Tensor::FLOAT16, Tensor::FLOAT);
  }
- for(int i=g.value_info_size()-1;i>=0;--i) if(boundary.contains(g.value_info(i).name())) g.mutable_value_info()->DeleteSubrange(i,1);
+ for (auto& v : *g.mutable_output()) {
+  boundary.insert(v.name());
+  if (v.type().tensor_type().elem_type() != Tensor::FLOAT16) continue;
+  if (!inputs.contains(v.name())) {
+   const auto inner = unique_name(v.name() + "_fp16", taken);
+   bool bound = false;
+   for (auto& n : *g.mutable_node())
+    for (auto& out : *n.mutable_output())
+     if (out == v.name()) {
+      out = inner;
+      bound = true;
+     }
+   for (auto& t : *g.mutable_initializer())
+    if (t.name() == v.name()) {
+     t.set_name(inner);
+     bound = true;
+    }
+   if (!bound) throw std::invalid_argument("graph output has no definition: " + v.name());
+   rename_uses(g, v.name(), inner);
+   casts.add(inner, v.name(), Tensor::FLOAT, "Cast_" + inner + "_out");
+  }
+  change_float(v, Tensor::FLOAT16, Tensor::FLOAT);
+ }
+ for (int i = g.value_info_size() - 1; i >= 0; --i)
+  if (boundary.contains(g.value_info(i).name())) g.mutable_value_info()->DeleteSubrange(i, 1);
 }
-}
+}  // namespace
 void convert_fp16(Model& model) {
  infer_shapes(model);
  visit_graphs(model.graph(), [](const Graph& graph) {
   for (const auto* values : {&graph.input(), &graph.output(), &graph.value_info()})
-   for (const auto& value : *values) if (value.type().tensor_type().elem_type() == Tensor::FLOAT16)
-    throw std::invalid_argument("source already computes FP16: " + value.name());
+   for (const auto& value : *values)
+    if (value.type().tensor_type().elem_type() == Tensor::FLOAT16) throw std::invalid_argument("source already computes FP16: " + value.name());
  });
- auto& g=*model.mutable_graph(); auto taken=tensor_names(g);
+ auto& g = *model.mutable_graph();
+ auto taken = tensor_names(g);
  RetainedInitializers retained;
- collect_retained(g,retained);
+ collect_retained(g, retained);
  ScopeCasts casts(g);
- convert_scope(g,{},retained,taken,casts,true);
+ convert_scope(g, {}, retained, taken, casts, true);
  order_graph(g);
- retarget(g,{});
+ retarget(g, {});
  remove_roundtrips(g);
- restore_io(g,taken,casts);
+ restore_io(g, taken, casts);
  order_graph(g);
 }
-} // namespace mmltk::backend::models::rfdetr::precision
+}  // namespace mmltk::backend::models::rfdetr::precision

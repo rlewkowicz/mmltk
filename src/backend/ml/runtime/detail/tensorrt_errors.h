@@ -9,7 +9,6 @@
 #include <optional>
 #include <span>
 #include <string_view>
-
 namespace mmltk::backend::ml::runtime::detail {
 class EngineErrors final : public nvinfer1::IErrorRecorder {
 public:
@@ -27,9 +26,7 @@ public:
  [[nodiscard]] bool cancellation_failure_only() const noexcept;
  // Called after capture ends with the enqueue sample, end status and pending sample.
  [[nodiscard]] bool CheckCapture(bool issued, cudaError_t submitted, cudaError_t ended, cudaError_t pending) const;
- [[nodiscard]] static bool capture_refusal(cudaError_t status) noexcept {
-  return status == cudaErrorStreamCaptureUnsupported || status == cudaErrorStreamCaptureInvalidated;
- }
+ [[nodiscard]] static bool capture_refusal(cudaError_t status) noexcept { return status == cudaErrorStreamCaptureUnsupported || status == cudaErrorStreamCaptureInvalidated; }
 
 private:
  struct Reports {

@@ -4,13 +4,20 @@
 #include <span>
 #include <string>
 #include <vector>
-
-namespace mmltk_onnx { class ModelProto; }
-
+namespace mmltk_onnx {
+class ModelProto;
+}
 namespace mmltk::backend::models::rfdetr::precision {
 // All identities are serialized names, in original graph order.
-struct PlannedWeight { std::string node, tensor; int axis; };
-struct ActivationSlot { std::string node; int slot; std::string tensor; };
+struct PlannedWeight {
+ std::string node, tensor;
+ int axis;
+};
+struct ActivationSlot {
+ std::string node;
+ int slot;
+ std::string tensor;
+};
 struct SmoothingReader {
  std::string node;
  std::int64_t columns;
@@ -32,6 +39,7 @@ public:
  [[nodiscard]] std::span<const ActivationSlot> activations() const noexcept { return slots_; }
  [[nodiscard]] std::span<const SmoothingNorm> smoothing() const noexcept { return smoothing_; }
  [[nodiscard]] std::span<const MlpBias> biases() const noexcept { return biases_; }
+
 private:
  Int8Plan() = default;
  friend Int8Plan plan_int8(const mmltk_onnx::ModelProto&, ModelTask);

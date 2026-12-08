@@ -317,8 +317,7 @@ constexpr void visit_settings_leaves(Visitor& visitor, std::string prefix, const
      .file_dialog = dialog,
      .mutable_leaf = vocabulary::is_mutable_member_v<Declaration, Member>,
     }});
-    if constexpr (vocabulary::editable_optional_record_v<Member>)
-     visit_settings_leaves<Root, typename Member::value_type, Prefix..., Declaration>(visitor, prefix, workflows);
+    if constexpr (vocabulary::editable_optional_record_v<Member>) visit_settings_leaves<Root, typename Member::value_type, Prefix..., Declaration>(visitor, prefix, workflows);
    } else {
     static_assert(!metadata.file_dialog, "file dialog must annotate a settings leaf");
     visit_settings_leaves<Root, Member, Prefix..., Declaration>(visitor, prefix, workflows);
@@ -349,14 +348,17 @@ void visit_settings_defaults(Visitor& visitor, const Value& defaults, std::strin
    const auto& member = defaults.*Declaration::pointer;
    if constexpr (vocabulary::is_leaf_v<Member>) {
     const ApplicationSettingsDefaultFact fact{
-      .path = prefix,
-      .stable_id = application_settings_field_stable_id(prefix),
-     };
+     .path = prefix,
+     .stable_id = application_settings_field_stable_id(prefix),
+    };
     if constexpr (vocabulary::editable_optional_record_v<Member>) {
      visitor.template operator()<Type, Declaration, bool>(fact, member.has_value());
-     if (member) visit_settings_defaults(visitor, *member, prefix, workflows);
-     else visit_settings_defaults(visitor, typename Member::value_type{}, prefix, workflows);
-    } else visitor.template operator()<Type, Declaration, Member>(fact, member);
+     if (member)
+      visit_settings_defaults(visitor, *member, prefix, workflows);
+     else
+      visit_settings_defaults(visitor, typename Member::value_type{}, prefix, workflows);
+    } else
+     visitor.template operator()<Type, Declaration, Member>(fact, member);
    } else {
     visit_settings_defaults<Member>(visitor, member, prefix, workflows);
    }

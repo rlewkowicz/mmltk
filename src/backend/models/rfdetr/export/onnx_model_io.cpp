@@ -33,7 +33,7 @@ void write_onnx_model_bytes(const std::string_view serialized_model, const std::
  if (serialized_model.size() > static_cast<std::size_t>(std::numeric_limits<int>::max()) || !model.ParseFromArray(serialized_model.data(), static_cast<int>(serialized_model.size())))
   throw std::invalid_argument("invalid serialized ONNX model");
  precision::mark_native_trace(model, contract.task);
- precision::set_native_metadata(model,layout,contract);
+ precision::set_native_metadata(model, layout, contract);
  write_onnx_model(model, output_path);
 }
 ModelInfo load_onnx_model_info(const std::filesystem::path& model_path, std::span<const RfdetrNamedOutputRole> roles, std::optional<RfdetrOutputContract> contract) {
@@ -45,13 +45,14 @@ void simplify_onnx_model_file(const std::filesystem::path& model_path, std::stop
  const auto& descriptor = publication.previous_descriptor();
  const auto roles = descriptor ? descriptor->output_roles : std::vector<RfdetrNamedOutputRole>{};
  auto model = precision::read_model(publication.previous_artifact_path());
- const auto admitted=precision::inspect(model,model_path,roles,descriptor ? descriptor->output_contract : std::nullopt, descriptor ? descriptor->deployment : std::nullopt);
+ const auto admitted = precision::inspect(model, model_path, roles, descriptor ? descriptor->output_contract : std::nullopt, descriptor ? descriptor->deployment : std::nullopt);
  const auto expected =
   admit_artifact_class_layout(admitted.num_classes, admitted.class_layout, descriptor ? std::span<const ModelClassDescriptor>(&*descriptor, 1) : std::span<const ModelClassDescriptor>{});
  source_lease = mmltk::common::io::ScopedFd{};
  precision::simplify_graph(model);
  write_onnx_model(model, publication.staged_artifact());
- const auto reopened=precision::inspect(precision::read_model(publication.staged_artifact()),publication.staged_artifact(),roles,descriptor ? descriptor->output_contract : std::nullopt,descriptor ? descriptor->deployment : std::nullopt);
+ const auto reopened = precision::inspect(precision::read_model(publication.staged_artifact()), publication.staged_artifact(), roles, descriptor ? descriptor->output_contract : std::nullopt,
+  descriptor ? descriptor->deployment : std::nullopt);
  if (admit_artifact_class_layout(reopened.num_classes, reopened.class_layout, descriptor ? std::span<const ModelClassDescriptor>(&*descriptor, 1) : std::span<const ModelClassDescriptor>{}) !=
       expected ||
      rfdetr_output_roles(reopened) != rfdetr_output_roles(admitted) || reopened.deployment != admitted.deployment || reopened.output_contract != admitted.output_contract)

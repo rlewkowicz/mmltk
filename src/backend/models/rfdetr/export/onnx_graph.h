@@ -11,7 +11,6 @@
 #include <unordered_map>
 #include <unordered_set>
 #include <vector>
-
 namespace mmltk::backend::models::rfdetr::precision {
 using Graph = mmltk_onnx::GraphProto;
 using Model = mmltk_onnx::ModelProto;
@@ -20,8 +19,10 @@ using Tensor = mmltk_onnx::TensorProto;
 using Value = mmltk_onnx::ValueInfoProto;
 using Attribute = mmltk_onnx::AttributeProto;
 using Names = std::unordered_set<std::string>;
-struct Operand { const Node* node; int slot; };
-
+struct Operand {
+ const Node* node;
+ int slot;
+};
 // Lookups describe one graph scope at construction. Reindex after editing its
 // topology before resolving operations, readers or bindings in the new graph.
 class Index final {
@@ -36,12 +37,15 @@ public:
  std::span<const Operand> readers(const std::string& value) const;
  bool is_output(const std::string& value) const;
  std::vector<std::int64_t> shape(const std::string& value) const;
- template<class F> void visit_declarations(const F& visit) const {
+ template <class F>
+ void visit_declarations(const F& visit) const {
   for (const auto& [name, value] : declarations_) visit(*value);
  }
- template<class F> void visit_constants(const F& visit) const {
+ template <class F>
+ void visit_constants(const F& visit) const {
   for (const auto& [name, tensor] : constants_) visit(name, *tensor);
  }
+
 private:
  const Graph& graph_;
  std::unordered_map<std::string, int> positions_;
@@ -51,9 +55,9 @@ private:
  std::unordered_map<std::string, const Value*> declarations_;
  Names outputs_;
 };
-
 // Both node attributes and function default attributes can contain child graphs.
-template<class Attributes, class F> void visit_child_graphs(Attributes& attributes, const F& visit) {
+template <class Attributes, class F>
+void visit_child_graphs(Attributes& attributes, const F& visit) {
  for (auto& attr : attributes) {
   if constexpr (std::is_const_v<Attributes>) {
    if (attr.has_g()) visit(attr.g());
@@ -64,7 +68,8 @@ template<class Attributes, class F> void visit_child_graphs(Attributes& attribut
   }
  }
 }
-template<class G, class F> void visit_graphs(G& graph, const F& visit) {
+template <class G, class F>
+void visit_graphs(G& graph, const F& visit) {
  visit(graph);
  const auto descend = [&](G& child) { visit_graphs(child, visit); };
  if constexpr (std::is_const_v<G>) {
@@ -92,6 +97,7 @@ public:
  [[nodiscard]] std::size_t width() const { return width_; }
  [[nodiscard]] float operator[](std::size_t index) const;
  void copy_element(std::size_t index, char* destination) const;
+
 private:
  const Tensor& tensor_;
  std::size_t count_, width_;

@@ -43,7 +43,8 @@ void LiveInstanceDrawing::Prepare(const LiveAnalyzedInput& input) {
    indices[next++] = static_cast<std::uint32_t>(i);
   }
   upload_ = changed;
- } else upload_ = false;
+ } else
+  upload_ = false;
  source_ = input.completion;
  decisions_ = input.decisions;
  visible_ = visible;
@@ -53,8 +54,7 @@ cudaError_t LiveInstanceDrawing::Release() noexcept {
  const auto host = staging_ ? staging_->ReleaseSettled() : CUDA_SUCCESS;
  return device == cudaSuccess ? static_cast<cudaError_t>(host) : device;
 }
-cudaError_t LiveInstanceDrawing::Enqueue(
- const LiveAnalyzedInput& input, CUdeviceptr clean, std::size_t clean_pitch, CUdeviceptr semantic, std::size_t semantic_pitch, cudaStream_t stream) noexcept {
+cudaError_t LiveInstanceDrawing::Enqueue(const LiveAnalyzedInput& input, CUdeviceptr clean, std::size_t clean_pitch, CUdeviceptr semantic, std::size_t semantic_pitch, cudaStream_t stream) noexcept {
  const auto& source = *input.source();
  cudaError_t status = cudaStreamWaitEvent(stream, source.ready, 0U);
  if (status == cudaSuccess) {
@@ -90,10 +90,9 @@ cudaError_t LiveInstanceDrawing::Enqueue(
     .labels = display.labels,
     .confidences = visible_ ? nullptr : reinterpret_cast<const float*>(annotation.confidences.address),
     .confidence_threshold = display.confidence,
-    .mask_logits = {
-     display.masks && annotation.masks_available && annotation.masks.element_type != ml::runtime::AnalysisElementType::Uint8 ? reinterpret_cast<const void*>(annotation.masks.address) : nullptr,
-     annotation.masks.shape.extents[2], annotation.masks.shape.extents[1], annotation.masks.element_type == ml::runtime::AnalysisElementType::Float16
-    },
+    .mask_logits =
+     {display.masks && annotation.masks_available && annotation.masks.element_type != ml::runtime::AnalysisElementType::Uint8 ? reinterpret_cast<const void*>(annotation.masks.address) : nullptr,
+      annotation.masks.shape.extents[2], annotation.masks.shape.extents[1], annotation.masks.element_type == ml::runtime::AnalysisElementType::Float16},
     .indices = sparse ? static_cast<const std::uint32_t*>(indices_.active()) : nullptr,
     .index_count = sparse ? static_cast<int>(*visible_) : 0
    };

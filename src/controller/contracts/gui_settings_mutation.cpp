@@ -49,13 +49,11 @@ template <class T, class Source>
   if constexpr (std::same_as<V, std::monostate>) {
    destination.reset();
    return {};
-  } else if constexpr (std::same_as<U, std::optional<mmltk::backend::models::rfdetr::InferenceArtifactKind>> && std::same_as<V,std::string>) {
+  } else if constexpr (std::same_as<U, std::optional<mmltk::backend::models::rfdetr::InferenceArtifactKind>> && std::same_as<V, std::string>) {
    try {
     destination = mmltk::backend::models::rfdetr::parse_inference_backend(source);
     return {};
-   } catch (const std::invalid_argument&) {
-    return std::unexpected(SettingsMutationError::OutOfRange);
-   }
+   } catch (const std::invalid_argument&) { return std::unexpected(SettingsMutationError::OutOfRange); }
   } else {
    typename U::value_type candidate{};
    auto result = assign_flat_scalar(candidate, source);

@@ -61,24 +61,23 @@ Sha256Digest Sha256Hasher::Finish() {
 FileSnapshot FileSnapshot::Read(int file_descriptor) { return snapshot(file_descriptor); }
 FileSnapshot FileSnapshot::Read(int fd, const std::filesystem::path& path) {
  try {
-  const auto result=Read(fd);
+  const auto result = Read(fd);
   result.RequireUnchanged(path);
   return result;
- }
- catch (const std::runtime_error& error) { throw std::runtime_error(path.string() + ": " + error.what()); }
+ } catch (const std::runtime_error& error) { throw std::runtime_error(path.string() + ": " + error.what()); }
 }
 void FileSnapshot::RequireUnchanged(int fd, const std::filesystem::path& path) const {
  if (Read(fd, path) != *this) throw std::runtime_error("opened file changed: " + path.string());
 }
 FileSnapshot FileSnapshot::Read(const std::filesystem::path& path) {
  const auto file = FileHandle::open_nonblocking(path);
- return Read(file.get(),path);
+ return Read(file.get(), path);
 }
 std::optional<FileSnapshot> FileSnapshot::ReadSymbolicLink(const std::filesystem::path& path) {
  struct stat entry{};
- if (::lstat(path.c_str(),&entry)<0) {
-  if (errno==ENOENT || errno==ENOTDIR) return {};
-  throw std::system_error(errno,std::generic_category(),"inspect link "+path.string());
+ if (::lstat(path.c_str(), &entry) < 0) {
+  if (errno == ENOENT || errno == ENOTDIR) return {};
+  throw std::system_error(errno, std::generic_category(), "inspect link " + path.string());
  }
  if (!S_ISLNK(entry.st_mode)) return {};
  return snapshot(entry);
@@ -92,22 +91,22 @@ std::optional<FileSnapshot> FileSnapshot::ReadIfRegular(const std::filesystem::p
  if (!S_ISREG(value.st_mode) || value.st_size < 0) return std::nullopt;
  return snapshot(value);
 }
-FileSnapshot FileSnapshot::ReadContents(const std::filesystem::path& path,std::string& output,std::size_t maximum_bytes,const FileSnapshot* admitted) {
- const auto file=FileHandle::open_nonblocking(path);
- const auto observed=Read(file.get(),path);
- if (admitted && observed!=*admitted) throw std::runtime_error("opened file differs from its admitted snapshot: "+path.string());
+FileSnapshot FileSnapshot::ReadContents(const std::filesystem::path& path, std::string& output, std::size_t maximum_bytes, const FileSnapshot* admitted) {
+ const auto file = FileHandle::open_nonblocking(path);
+ const auto observed = Read(file.get(), path);
+ if (admitted && observed != *admitted) throw std::runtime_error("opened file differs from its admitted snapshot: " + path.string());
  std::string bytes;
- if (observed.bytes>std::min(maximum_bytes,bytes.max_size())) throw std::invalid_argument("file exceeds its byte budget: "+path.string());
+ if (observed.bytes > std::min(maximum_bytes, bytes.max_size())) throw std::invalid_argument("file exceeds its byte budget: " + path.string());
  bytes.resize(static_cast<std::size_t>(observed.bytes));
- file.pread_all(bytes.data(),bytes.size(),0);
- if (Read(file.get())!=observed) throw std::runtime_error("file changed while reading: "+path.string());
+ file.pread_all(bytes.data(), bytes.size(), 0);
+ if (Read(file.get()) != observed) throw std::runtime_error("file changed while reading: " + path.string());
  observed.RequireUnchanged(path);
- output=std::move(bytes);
+ output = std::move(bytes);
  return observed;
 }
 DigestedFileContents DigestedFileContents::Read(const std::filesystem::path& path, std::size_t maximum_bytes) {
  DigestedFileContents result;
- result.file.snapshot=FileSnapshot::ReadContents(path,result.bytes,maximum_bytes);
+ result.file.snapshot = FileSnapshot::ReadContents(path, result.bytes, maximum_bytes);
  result.file.sha256 = sha256_bytes({reinterpret_cast<const std::uint8_t*>(result.bytes.data()), result.bytes.size()});
  return result;
 }
@@ -118,7 +117,7 @@ std::optional<FileDigests> try_file_digests(const std::filesystem::path& path, b
  if (cancelled()) return std::nullopt;
  const auto file = FileHandle::open_nonblocking(path);
  FileDigests result;
- result.snapshot = FileSnapshot::Read(file.get(),path);
+ result.snapshot = FileSnapshot::Read(file.get(), path);
  Sha256Hasher sha;
  auto md5 = include_md5 ? make_digest_context(EVP_md5()) : DigestContext{};
  const auto capacity = std::min<std::uint64_t>(kHashReadBytes, std::max<std::uint64_t>(result.snapshot.bytes, 1U));

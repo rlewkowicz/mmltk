@@ -667,7 +667,7 @@ TEST_CASE("Retained selectable sources reject foreign duplicate inconsistent and
   writer.Close();
   REQUIRE(writer.HasCommittedSelection(selection));
   CHECK(writer.persistence().degraded);
-  r::TrainingDeployment partial{.status=r::TrainingDeploymentStatus::Failed, .onnx_path="selected.onnx", .detail="engine retirement failed"};
+  r::TrainingDeployment partial{.status = r::TrainingDeploymentStatus::Failed, .onnx_path = "selected.onnx", .detail = "engine retirement failed"};
   writer.PublishDeployment(partial);
   auto invalid = partial;
   invalid.artifact.emplace().precision = partial.precision;
@@ -678,18 +678,19 @@ TEST_CASE("Retained selectable sources reject foreign duplicate inconsistent and
   CHECK(committed->persistence.dropped_records > 0);
   CHECK(committed->record.progress.phase == r::TrainingPhase::Completed);
  }
- document.sources.deployment=r::TrainingDeployment{.status=r::TrainingDeploymentStatus::Failed, .precision=r::DeploymentPrecision::Float16, .onnx_path="selected.onnx", .detail="engine failed"};
+ document.sources.deployment =
+  r::TrainingDeployment{.status = r::TrainingDeploymentStatus::Failed, .precision = r::DeploymentPrecision::Float16, .onnx_path = "selected.onnx", .detail = "engine failed"};
  CHECK_THROWS(validate());
  auto& build = request.deployment.emplace();
  build.precision = r::DeploymentPrecision::Float32;
  CHECK_THROWS(validate());
  build.precision = r::DeploymentPrecision::Float16;
  CHECK_NOTHROW(validate());
- document.sources.deployment->status=r::TrainingDeploymentStatus::Deployed;
+ document.sources.deployment->status = r::TrainingDeploymentStatus::Deployed;
  CHECK_THROWS(validate());
- document.sources.deployment->engine_path="selected.engine";
+ document.sources.deployment->engine_path = "selected.engine";
  CHECK_THROWS(validate());
- document.sources.deployment->artifact=r::DeploymentArtifactFact{.precision=r::DeploymentPrecision::Float16, .recipe=std::string(r::kDeploymentRecipe)};
+ document.sources.deployment->artifact = r::DeploymentArtifactFact{.precision = r::DeploymentPrecision::Float16, .recipe = std::string(r::kDeploymentRecipe)};
  auto& fact = *document.sources.deployment->artifact;
  const auto reject = [&](auto change) {
   const auto saved = fact;

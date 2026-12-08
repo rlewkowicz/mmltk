@@ -25,29 +25,28 @@
 #include <string_view>
 #include <utility>
 import mmltk.common.logging.mmltk_logging;
-
 namespace mmltk::backend::models::rfdetr::precision {
 namespace {
-namespace gpu=frameworks::gpu;
+namespace gpu = frameworks::gpu;
 using gpu::ensure_cuda_ok;
 struct Resources {
- ml::runtime::OnnxEnvironment environment{ORT_LOGGING_LEVEL_ERROR,"mmltk_calibration"};
+ ml::runtime::OnnxEnvironment environment{ORT_LOGGING_LEVEL_ERROR, "mmltk_calibration"};
  Ort::RunOptions run;
  std::optional<ml::runtime::OnnxCudaSession> session;
  std::optional<GpuBatchPreprocessor> normalizer;
- at::Tensor input,compiled,host_input,output,host_output;
+ at::Tensor input, compiled, host_input, output, host_output;
  std::vector<Ort::Value> tensors;
  std::optional<Ort::IoBinding> bindings;
 };
 class ProbeCustody {
 public:
- explicit ProbeCustody(cudaStream_t stream):stream_(stream) {}
+ explicit ProbeCustody(cudaStream_t stream) : stream_(stream) {}
  ~ProbeCustody() {
   if (resources) settle();
  }
  cudaError_t settle() noexcept {
-  auto status=cudaStreamSynchronize(stream_);
-  if(status==cudaSuccess) {
+  auto status = cudaStreamSynchronize(stream_);
+  if (status == cudaSuccess) {
    const auto release_bindings = [&]() noexcept {
     resources->bindings.reset();
     resources->tensors.clear();
@@ -60,93 +59,97 @@ public:
     status = cudaErrorUnknown;
    }
   }
-  if(status==cudaSuccess) resources.reset();
-  else std::move(lease_).Install(gpu::TerminalCudaCustody::Share(std::move(resources)),status);
+  if (status == cudaSuccess)
+   resources.reset();
+  else
+   std::move(lease_).Install(gpu::TerminalCudaCustody::Share(std::move(resources)), status);
   return status;
  }
  std::exception_ptr allocator_failure;
- std::shared_ptr<Resources> resources=std::make_shared<Resources>();
+ std::shared_ptr<Resources> resources = std::make_shared<Resources>();
+
 private:
  cudaStream_t stream_;
  gpu::TerminalCudaRetirementOwner retirement_{1};
- gpu::TerminalCudaRetirementLease lease_=gpu::ReserveTerminalCudaLease(retirement_);
+ gpu::TerminalCudaRetirementLease lease_ = gpu::ReserveTerminalCudaLease(retirement_);
 };
-void check_placement(Ort::Session& session,const Model& probe) {
+void check_placement(Ort::Session& session, const Model& probe) {
  // Follow shape-only values even through concat/arithmetic. Only shape work
  // or computations with scalar operands may remain on the host.
  Names host_allowed;
- auto visit=[&](const Graph& graph) {
+ auto visit = [&](const Graph& graph) {
   Names shape;
   const Index index(graph);
-  for (const auto& node:graph.node()) {
-   bool scalar_or_shape=std::ranges::all_of(node.input(),[&](const auto& name){
+  for (const auto& node : graph.node()) {
+   bool scalar_or_shape = std::ranges::all_of(node.input(), [&](const auto& name) {
     if (name.empty() || shape.contains(name)) return true;
-    if (const auto* t=index.constant(name)) return element_count(*t)==1 || (t->data_type()==Tensor::INT64 && t->dims_size()<=1);
-    const auto* value=index.declaration(name);
-    return value && value->type().tensor_type().has_shape() && value->type().tensor_type().shape().dim_size()==0;
+    if (const auto* t = index.constant(name)) return element_count(*t) == 1 || (t->data_type() == Tensor::INT64 && t->dims_size() <= 1);
+    const auto* value = index.declaration(name);
+    return value && value->type().tensor_type().has_shape() && value->type().tensor_type().shape().dim_size() == 0;
    });
-   const bool shape_calculation=scalar_or_shape && one_of(node.op_type(),{
-    "Identity","Cast","Unsqueeze","Squeeze","Concat","Gather","Slice","Reshape","Add","Sub","Mul","Div","Mod","Neg","Min","Max",
-    "Equal","Less","Greater","And","Or","Not","Where","ReduceSum","ReduceProd","ReduceMin","ReduceMax"});
-   if (node.op_type()=="Shape" || node.op_type()=="Size" || shape_calculation) {
+   const bool shape_calculation =
+    scalar_or_shape && one_of(node.op_type(), {"Identity", "Cast", "Unsqueeze", "Squeeze", "Concat", "Gather", "Slice", "Reshape", "Add", "Sub", "Mul", "Div", "Mod", "Neg", "Min", "Max", "Equal",
+                                               "Less", "Greater", "And", "Or", "Not", "Where", "ReduceSum", "ReduceProd", "ReduceMin", "ReduceMax"});
+   if (node.op_type() == "Shape" || node.op_type() == "Size" || shape_calculation) {
     host_allowed.insert(node.name());
-    shape.insert(node.output().begin(),node.output().end());
+    shape.insert(node.output().begin(), node.output().end());
    }
   }
  };
- visit_graphs(probe.graph(),visit);
- for(const auto& group:session.GetEpGraphAssignmentInfo()) {
-  if(group.GetEpName()=="CUDAExecutionProvider") continue;
-  for(const auto& node:group.GetNodes()) {
-   if (!host_allowed.contains(node.GetName()) && !one_of(node.GetOperatorType(),{"Shape","Size","Constant"}))
-    throw std::runtime_error("calibration computation assigned to "+group.GetEpName()+": "+node.GetName()+" ("+node.GetOperatorType()+")");
+ visit_graphs(probe.graph(), visit);
+ for (const auto& group : session.GetEpGraphAssignmentInfo()) {
+  if (group.GetEpName() == "CUDAExecutionProvider") continue;
+  for (const auto& node : group.GetNodes()) {
+   if (!host_allowed.contains(node.GetName()) && !one_of(node.GetOperatorType(), {"Shape", "Size", "Constant"}))
+    throw std::runtime_error("calibration computation assigned to " + group.GetEpName() + ": " + node.GetName() + " (" + node.GetOperatorType() + ")");
   }
  }
 }
-}
-Ort::Session load_probe_session(const Ort::Env& environment,std::string_view bytes,Ort::SessionOptions& options,std::stop_token stop) {
- std::stop_callback cancel(stop,[&]() noexcept {
-  if(auto* status=Ort::GetApi().SessionOptionsSetLoadCancellationFlag(options,true)) Ort::GetApi().ReleaseStatus(status);
+}  // namespace
+Ort::Session load_probe_session(const Ort::Env& environment, std::string_view bytes, Ort::SessionOptions& options, std::stop_token stop) {
+ std::stop_callback cancel(stop, [&]() noexcept {
+  if (auto* status = Ort::GetApi().SessionOptionsSetLoadCancellationFlag(options, true)) Ort::GetApi().ReleaseStatus(status);
  });
- try {return Ort::Session(environment,bytes.data(),bytes.size(),options);}
- catch(const Ort::Exception& error) {
-  if(stop.stop_requested() && error.GetOrtErrorCode()==ORT_MODEL_LOAD_CANCELED) throw CalibrationCancelled{};
+ try {
+  return Ort::Session(environment, bytes.data(), bytes.size(), options);
+ } catch (const Ort::Exception& error) {
+  if (stop.stop_requested() && error.GetOrtErrorCode() == ORT_MODEL_LOAD_CANCELED) throw CalibrationCancelled{};
   throw;
  }
 }
-void run_probe_session(Ort::Session& session,Ort::IoBinding& bindings,Ort::RunOptions& options,std::stop_token stop) {
- std::stop_callback cancel(stop,[&]() noexcept {
-  if(auto* status=Ort::GetApi().RunOptionsSetTerminate(options)) Ort::GetApi().ReleaseStatus(status);
+void run_probe_session(Ort::Session& session, Ort::IoBinding& bindings, Ort::RunOptions& options, std::stop_token stop) {
+ std::stop_callback cancel(stop, [&]() noexcept {
+  if (auto* status = Ort::GetApi().RunOptionsSetTerminate(options)) Ort::GetApi().ReleaseStatus(status);
  });
- try {session.Run(options,bindings);}
- catch(const Ort::Exception& error) {
+ try {
+  session.Run(options, bindings);
+ } catch (const Ort::Exception& error) {
   // The pinned ORT stream executor reports termination through ORT_FAIL.
-  if(stop.stop_requested() && error.GetOrtErrorCode()==ORT_FAIL &&
-     std::string_view(error.what())=="Exiting due to terminate flag being set to true.") throw CalibrationCancelled{};
+  if (stop.stop_requested() && error.GetOrtErrorCode() == ORT_FAIL && std::string_view(error.what()) == "Exiting due to terminate flag being set to true.") throw CalibrationCancelled{};
   throw;
  }
 }
-void finish_calibration_probe(std::exception_ptr operation,cudaError_t retirement,std::exception_ptr allocator_failure) {
- if(operation) {
-  try {std::rethrow_exception(operation);}
-  catch(const CalibrationCancelled&) {
-   if(retirement==cudaSuccess && !allocator_failure) throw;
+void finish_calibration_probe(std::exception_ptr operation, cudaError_t retirement, std::exception_ptr allocator_failure) {
+ if (operation) {
+  try {
+   std::rethrow_exception(operation);
+  } catch (const CalibrationCancelled&) {
+   if (retirement == cudaSuccess && !allocator_failure) throw;
   }
  }
- if(allocator_failure) std::rethrow_exception(allocator_failure);
- ensure_cuda_ok(retirement,"calibration session retirement");
+ if (allocator_failure) std::rethrow_exception(allocator_failure);
+ ensure_cuda_ok(retirement, "calibration session retirement");
 }
 std::size_t ProbeOutput::elements(std::int64_t batch) const {
- std::size_t size=1;
- for(auto d:shape) {
-  if(d<=0) throw std::invalid_argument("invalid calibration reduction shape");
-  size=common::math::checked_multiply(size,d,"calibration reduction size overflow");
+ std::size_t size = 1;
+ for (auto d : shape) {
+  if (d <= 0) throw std::invalid_argument("invalid calibration reduction shape");
+  size = common::math::checked_multiply(size, d, "calibration reduction size overflow");
  }
- if (reduction==ProbeReduction::PerImageMean) {
-  if (shape.size()!=2 || shape.front()!=batch || std::size_t(shape.back())!=accumulator.size())
-   throw std::invalid_argument("calibration mean shape differs from its accumulator: "+input);
- } else if (size!=accumulator.size()) {
-  throw std::invalid_argument("calibration maximum shape differs from its accumulator: "+input);
+ if (reduction == ProbeReduction::PerImageMean) {
+  if (shape.size() != 2 || shape.front() != batch || std::size_t(shape.back()) != accumulator.size()) throw std::invalid_argument("calibration mean shape differs from its accumulator: " + input);
+ } else if (size != accumulator.size()) {
+  throw std::invalid_argument("calibration maximum shape differs from its accumulator: " + input);
  }
  return size;
 }
@@ -154,48 +157,49 @@ void ProbeOutput::accumulate(std::span<const float> values, std::size_t real) co
  if (reduction == ProbeReduction::Maximum) {
   for (std::size_t i = 0; i < accumulator.size(); ++i) {
    const double value = values[i];
-   if (!std::isfinite(value)) throw std::invalid_argument("nonfinite calibration maximum for "+input);
-   accumulator[i] = std::max(accumulator[i],value);
+   if (!std::isfinite(value)) throw std::invalid_argument("nonfinite calibration maximum for " + input);
+   accumulator[i] = std::max(accumulator[i], value);
   }
  } else {
   for (std::size_t row = 0; row < real; ++row) {
    for (std::size_t c = 0; c < accumulator.size(); ++c) {
-    const double value = values[row*accumulator.size()+c];
-    if (!std::isfinite(value)) throw std::invalid_argument("nonfinite calibration mean: "+input);
+    const double value = values[row * accumulator.size() + c];
+    if (!std::isfinite(value)) throw std::invalid_argument("nonfinite calibration mean: " + input);
     accumulator[c] += value;
    }
   }
  }
 }
-void run_calibration_probe(Model probe,const std::vector<ProbeOutput>& outputs,CalibrationReader& reader,int device,cudaStream_t stream,std::stop_token stop,
- std::function_ref<void(std::size_t)> progress) {
+void run_calibration_probe(
+ Model probe, const std::vector<ProbeOutput>& outputs, CalibrationReader& reader, int device, cudaStream_t stream, std::stop_token stop, std::function_ref<void(std::size_t)> progress) {
  check_calibration_stop(stop);
- if(outputs.empty()) return;
-
- const auto& input=reader.input();
- const ml::cuda::TorchCudaStreamGuard guard(ml::cuda::getStreamFromExternal(stream,ml::cuda::checked_device_index(device)));
- int stream_device=-1;
- ensure_cuda_ok(cudaStreamGetDevice(stream,&stream_device),"calibration stream device");
- if(stream_device!=device) throw std::invalid_argument("calibration stream/device mismatch");
+ if (outputs.empty()) return;
+ const auto& input = reader.input();
+ const ml::cuda::TorchCudaStreamGuard guard(ml::cuda::getStreamFromExternal(stream, ml::cuda::checked_device_index(device)));
+ int stream_device = -1;
+ ensure_cuda_ok(cudaStreamGetDevice(stream, &stream_device), "calibration stream device");
+ if (stream_device != device) throw std::invalid_argument("calibration stream/device mismatch");
  reader.require_sources_unchanged();
  check_calibration_stop(stop);
  ProbeCustody custody(stream);
  std::exception_ptr operation;
  try {
-  auto& r=*custody.resources;
+  auto& r = *custody.resources;
   Ort::SessionOptions options;
   // ORT interprets a null provider option as an absent user stream. Use the
   // explicit CUDA legacy stream handle when the worker admitted stream zero.
-  ml::runtime::configure_onnx_cuda(options,r.run,device,stream ? stream : cudaStreamLegacy,false);
-  common::logging::debug([&](auto& log){log.debug("RF-DETR calibration provider=CUDAExecutionProvider device={} use_tf32=0 graph_optimization=ORT_ENABLE_ALL reductions={}",device,outputs.size());});
+  ml::runtime::configure_onnx_cuda(options, r.run, device, stream ? stream : cudaStreamLegacy, false);
+  common::logging::debug(
+   [&](auto& log) { log.debug("RF-DETR calibration provider=CUDAExecutionProvider device={} use_tf32=0 graph_optimization=ORT_ENABLE_ALL reductions={}", device, outputs.size()); });
   options.SetLogSeverityLevel(ORT_LOGGING_LEVEL_ERROR);
-  options.AddConfigEntry("session.record_ep_graph_assignment_info","1");
-  auto& graph=*probe.mutable_graph();
+  options.AddConfigEntry("session.record_ep_graph_assignment_info", "1");
+  auto& graph = *probe.mutable_graph();
   // Keep the original outputs as internal declarations. The checker still sees
   // their types, while execution can discard branches unused by the reductions.
   Names declared;
-  for (const auto& v:graph.value_info()) declared.insert(v.name());
-  for (auto& out:*graph.mutable_output()) if(declared.insert(out.name()).second) graph.add_value_info()->Swap(&out);
+  for (const auto& v : graph.value_info()) declared.insert(v.name());
+  for (auto& out : *graph.mutable_output())
+   if (declared.insert(out.name()).second) graph.add_value_info()->Swap(&out);
   graph.clear_output();
   struct PackedOutput {
    const ProbeOutput& measurement;
@@ -203,90 +207,95 @@ void run_calibration_probe(Model probe,const std::vector<ProbeOutput>& outputs,C
   };
   std::vector<PackedOutput> packed;
   packed.reserve(outputs.size());
-  std::size_t total=0;
-  for (const auto& output:outputs) {
-   auto* value=graph.add_output(); value->set_name(output.name);
-   auto* tensor=value->mutable_type()->mutable_tensor_type();
+  std::size_t total = 0;
+  for (const auto& output : outputs) {
+   auto* value = graph.add_output();
+   value->set_name(output.name);
+   auto* tensor = value->mutable_type()->mutable_tensor_type();
    tensor->set_elem_type(Tensor::FLOAT);
-   auto* shape=tensor->mutable_shape();
-   for(auto extent:output.shape) shape->add_dim()->set_dim_value(extent);
-   const auto length=output.elements(input.graph_batch);
-   packed.push_back({output,total,length});
-   total=common::math::checked_add(total,length,"calibration output size overflow");
+   auto* shape = tensor->mutable_shape();
+   for (auto extent : output.shape) shape->add_dim()->set_dim_value(extent);
+   const auto length = output.elements(input.graph_batch);
+   packed.push_back({output, total, length});
+   total = common::math::checked_add(total, length, "calibration output size overflow");
   }
   // Assignment evidence refers to node names. Name ambiguous or anonymous
   // operations on this private probe alone so a CPU shape op cannot cover a matrix.
-  Names taken=tensor_names(graph), seen;
-  visit_graphs(std::as_const(graph),[&](const Graph& scope){for(const auto& n:scope.node()) taken.insert(n.name());});
-  visit_graphs(graph,[&](Graph& scope) {
-   for(auto& n:*scope.mutable_node()) {
-    if(n.name().empty() || !seen.insert(n.name()).second) {n.set_name(unique_name("calibration_"+n.op_type(),taken));seen.insert(n.name());}
+  Names taken = tensor_names(graph), seen;
+  visit_graphs(std::as_const(graph), [&](const Graph& scope) {
+   for (const auto& n : scope.node()) taken.insert(n.name());
+  });
+  visit_graphs(graph, [&](Graph& scope) {
+   for (auto& n : *scope.mutable_node()) {
+    if (n.name().empty() || !seen.insert(n.name()).second) {
+     n.set_name(unique_name("calibration_" + n.op_type(), taken));
+     seen.insert(n.name());
+    }
    }
   });
-  const auto input_name=image_input(graph).name();
+  const auto input_name = image_input(graph).name();
   {
    check_calibration_stop(stop);
-   const auto bytes=probe.SerializeAsString();
-   r.session.emplace(load_probe_session(r.environment.get(),bytes,options,stop),device,stream);
+   const auto bytes = probe.SerializeAsString();
+   r.session.emplace(load_probe_session(r.environment.get(), bytes, options, stop), device, stream);
   }
   check_calibration_stop(stop);
   r.session->retain_pinned_allocator();
   auto& session = r.session->get();
-  check_placement(session,probe);
+  check_placement(session, probe);
   Model().Swap(&probe);
-  const auto memory=Ort::MemoryInfo("Cuda",OrtArenaAllocator,device,OrtMemTypeDefault);
-  const auto placement=session.GetMemoryInfoForInputs();
-  if(placement.size()!=1 || !placement.front() || placement.front().GetDeviceType()!=memory.GetDeviceType() || placement.front().GetDeviceId()!=device)
+  const auto memory = Ort::MemoryInfo("Cuda", OrtArenaAllocator, device, OrtMemTypeDefault);
+  const auto placement = session.GetMemoryInfoForInputs();
+  if (placement.size() != 1 || !placement.front() || placement.front().GetDeviceType() != memory.GetDeviceType() || placement.front().GetDeviceId() != device)
    throw std::runtime_error("calibration image is not assigned to the selected CUDA device");
   check_calibration_stop(stop);
-  const auto device_options=at::TensorOptions().dtype(at::kFloat).device(ml::cuda::cuda_device(device));
-  const auto shape=std::array{input.graph_batch,input.channels,input.height,input.width};
-  if(reader.compiled_source()) {
-   r.compiled=at::empty(shape,device_options);
-   r.normalizer.emplace(input.graph_batch,input.height,input.width,device,at::kFloat);
-   r.input=r.normalizer->acquire_output(input.graph_batch,stream);
-  } else r.input=at::empty(shape,device_options);
-  r.host_input=ml::cuda::numa_empty(shape,at::kFloat,device);
-  const auto length=common::math::checked_cast<std::int64_t>(total,"calibration reduction size overflow");
-  r.output=at::empty({length},device_options);
-  r.host_output=ml::cuda::numa_empty({length},at::kFloat,device);
+  const auto device_options = at::TensorOptions().dtype(at::kFloat).device(ml::cuda::cuda_device(device));
+  const auto shape = std::array{input.graph_batch, input.channels, input.height, input.width};
+  if (reader.compiled_source()) {
+   r.compiled = at::empty(shape, device_options);
+   r.normalizer.emplace(input.graph_batch, input.height, input.width, device, at::kFloat);
+   r.input = r.normalizer->acquire_output(input.graph_batch, stream);
+  } else
+   r.input = at::empty(shape, device_options);
+  r.host_input = ml::cuda::numa_empty(shape, at::kFloat, device);
+  const auto length = common::math::checked_cast<std::int64_t>(total, "calibration reduction size overflow");
+  r.output = at::empty({length}, device_options);
+  r.host_output = ml::cuda::numa_empty({length}, at::kFloat, device);
   r.bindings.emplace(session);
-  r.tensors.reserve(outputs.size()+1);
-  r.tensors.push_back(Ort::Value::CreateTensor<float>(memory,r.input.data_ptr<float>(),reader.batch_elements(),shape.data(),shape.size()));
-  r.bindings->BindInput(input_name.c_str(),r.tensors.back());
-  for (const auto& [output,offset,count]:packed) {
-   r.tensors.push_back(Ort::Value::CreateTensor<float>(memory,r.output.data_ptr<float>()+offset,count,output.shape.data(),output.shape.size()));
-   r.bindings->BindOutput(output.name.c_str(),r.tensors.back());
+  r.tensors.reserve(outputs.size() + 1);
+  r.tensors.push_back(Ort::Value::CreateTensor<float>(memory, r.input.data_ptr<float>(), reader.batch_elements(), shape.data(), shape.size()));
+  r.bindings->BindInput(input_name.c_str(), r.tensors.back());
+  for (const auto& [output, offset, count] : packed) {
+   r.tensors.push_back(Ort::Value::CreateTensor<float>(memory, r.output.data_ptr<float>() + offset, count, output.shape.data(), output.shape.size()));
+   r.bindings->BindOutput(output.name.c_str(), r.tensors.back());
   }
-  const auto host=std::span(r.host_input.data_ptr<float>(),reader.batch_elements());
-  const auto result=std::span(r.host_output.data_ptr<float>(),total);
-  for(std::size_t first=0;first<reader.size();) {
-    const auto real=reader.read_batch(first,host,stop);
-    check_calibration_stop(stop);
-    auto* upload=(r.compiled.defined()?r.compiled:r.input).data_ptr<float>();
-    ensure_cuda_ok(cudaMemcpyAsync(upload,host.data(),host.size_bytes(),cudaMemcpyHostToDevice,stream),"calibration image upload");
-    if(r.normalizer) {
-     // The reader has already repeated the last row. All physical rows are
-     // normalized, while only the logical prefix contributes to the means.
-     data::Batch batch{.num_images=std::size_t(input.graph_batch),.device_images=upload,.source=reader.compiled_source()};
-     (void)r.normalizer->run(batch,input.graph_batch);
-    }
-    run_probe_session(session,*r.bindings,r.run,stop);
-    if(r.normalizer) r.normalizer->record_consumer(stream);
-    ensure_cuda_ok(cudaMemcpyAsync(result.data(),r.output.data_ptr(),result.size_bytes(),cudaMemcpyDeviceToHost,stream),"calibration reduction readback");
-    ensure_cuda_ok(cudaStreamSynchronize(stream),"calibration reduction completion");
-    check_calibration_stop(stop);
-    for (const auto& [output,offset,count]:packed) output.accumulate(result.subspan(offset,count),real);
-    first+=real;
-    progress(first);
-    check_calibration_stop(stop);
+  const auto host = std::span(r.host_input.data_ptr<float>(), reader.batch_elements());
+  const auto result = std::span(r.host_output.data_ptr<float>(), total);
+  for (std::size_t first = 0; first < reader.size();) {
+   const auto real = reader.read_batch(first, host, stop);
+   check_calibration_stop(stop);
+   auto* upload = (r.compiled.defined() ? r.compiled : r.input).data_ptr<float>();
+   ensure_cuda_ok(cudaMemcpyAsync(upload, host.data(), host.size_bytes(), cudaMemcpyHostToDevice, stream), "calibration image upload");
+   if (r.normalizer) {
+    // The reader has already repeated the last row. All physical rows are
+    // normalized, while only the logical prefix contributes to the means.
+    data::Batch batch{.num_images = std::size_t(input.graph_batch), .device_images = upload, .source = reader.compiled_source()};
+    (void)r.normalizer->run(batch, input.graph_batch);
+   }
+   run_probe_session(session, *r.bindings, r.run, stop);
+   if (r.normalizer) r.normalizer->record_consumer(stream);
+   ensure_cuda_ok(cudaMemcpyAsync(result.data(), r.output.data_ptr(), result.size_bytes(), cudaMemcpyDeviceToHost, stream), "calibration reduction readback");
+   ensure_cuda_ok(cudaStreamSynchronize(stream), "calibration reduction completion");
+   check_calibration_stop(stop);
+   for (const auto& [output, offset, count] : packed) output.accumulate(result.subspan(offset, count), real);
+   first += real;
+   progress(first);
+   check_calibration_stop(stop);
   }
- } catch (...) {
-  operation=std::current_exception();
- }
- const auto status=custody.settle();
- finish_calibration_probe(operation,status,custody.allocator_failure);
+ } catch (...) { operation = std::current_exception(); }
+ const auto status = custody.settle();
+ finish_calibration_probe(operation, status, custody.allocator_failure);
  check_calibration_stop(stop);
  reader.require_sources_unchanged();
 }
-}
+}  // namespace mmltk::backend::models::rfdetr::precision

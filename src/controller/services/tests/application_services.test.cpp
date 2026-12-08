@@ -1258,9 +1258,7 @@ TEST_CASE("calibration selection applies only to its installed source", "[gui][s
  Source original = Source::ImageDirectory;
  bool stale = true;
  SettingsUpdateRequest intervening;
- SECTION("switch from directory to array") {
-  intervening.updates.push_back({source_path, Value{static_cast<std::uint64_t>(Source::NormalizedArray)}});
- }
+ SECTION("switch from directory to array") { intervening.updates.push_back({source_path, Value{static_cast<std::uint64_t>(Source::NormalizedArray)}}); }
  SECTION("disable calibration") {
   original = Source::NormalizedArray;
   intervening.updates.push_back({build + ".precision", Value{static_cast<std::uint64_t>(Precision::Float16)}});
@@ -1287,8 +1285,10 @@ TEST_CASE("calibration selection applies only to its installed source", "[gui][s
  std::jthread worker{std::move(open)};
  require_readable(opened.get(), 5000);
  const auto args = read_file(root / "arguments");
- if (original == Source::ImageDirectory) CHECK(args.contains("--directory"));
- else CHECK(args.contains(original == Source::NormalizedArray ? "*.npy" : "*.mmltk *.bin"));
+ if (original == Source::ImageDirectory)
+  CHECK(args.contains("--directory"));
+ else
+  CHECK(args.contains(original == Source::NormalizedArray ? "*.npy" : "*.mmltk *.bin"));
  const auto changed = settings.Update(std::move(intervening));
  const auto saved = read_file(file);
  REQUIRE(::write(gate.get(), "y\n", 2) == 2);

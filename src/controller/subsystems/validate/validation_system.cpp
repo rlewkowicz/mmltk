@@ -159,7 +159,7 @@ public:
    execution_ = facts;
    execution_.operation_generation = *next;
   },
-   .work = [this, settings = settings.settings, selection, evidence=std::move(evidence), preview, configuration](const std::stop_token stop) mutable -> direct::LocalRun::Notification {
+   .work = [this, settings = settings.settings, selection, evidence = std::move(evidence), preview, configuration](const std::stop_token stop) mutable -> direct::LocalRun::Notification {
    const auto generation = operation().generation_frontier;
    auto terminal = run_checked_compute([&](const ComputeProgressSink& progress) {
     if (stop.stop_requested()) return contracts::make_compute_terminal(contracts::ComputeOperationOutcome::Cancelled);
@@ -187,7 +187,7 @@ public:
     }
     if (!runtime_) throw std::runtime_error("compute runtime is unavailable");
     auto delivery = Delivery(generation, directory, preview, configuration);
-    delivery.selection=std::move(evidence);
+    delivery.selection = std::move(evidence);
     auto result = [&] {
      try {
       return runtime_->Run(std::move(*prepared), stop, progress, delivery, generation);

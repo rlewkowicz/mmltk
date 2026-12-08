@@ -169,13 +169,13 @@ struct InferenceModelSelection final
   return custom_model_compatibility(key, Workflow, Input, Input == ModelArtifactInputKind::Weights, InferenceModelSelection::artifact_field_path.view());
  }();
 };
-template<auto Artifact, ModelArtifactInputKind Kind>
+template <auto Artifact, ModelArtifactInputKind Kind>
 struct ExportModelSelection final : ModelSelectionRelationRow<FeatureId::Export, member_path<&GuiSettingsState::workflows, &WorkflowSettingsState::export_state, &ExportViewState::model_source>,
-                                            member_path<&GuiSettingsState::workflows, &WorkflowSettingsState::export_state, &ExportViewState::model_input>,
-                                            member_path<&GuiSettingsState::workflows, &WorkflowSettingsState::export_state, &ExportViewState::preset_name>,
-                                            member_path<&GuiSettingsState::workflows, &WorkflowSettingsState::export_state, &ExportViewState::model_resolution>,
-                                            member_path<&GuiSettingsState::workflows, &WorkflowSettingsState::export_state, Artifact>,
-                                            member_path<&GuiSettingsState::workflows, &WorkflowSettingsState::export_state, &ExportViewState::class_layout_path>> {
+                                     member_path<&GuiSettingsState::workflows, &WorkflowSettingsState::export_state, &ExportViewState::model_input>,
+                                     member_path<&GuiSettingsState::workflows, &WorkflowSettingsState::export_state, &ExportViewState::preset_name>,
+                                     member_path<&GuiSettingsState::workflows, &WorkflowSettingsState::export_state, &ExportViewState::model_resolution>,
+                                     member_path<&GuiSettingsState::workflows, &WorkflowSettingsState::export_state, Artifact>,
+                                     member_path<&GuiSettingsState::workflows, &WorkflowSettingsState::export_state, &ExportViewState::class_layout_path>> {
  inline static constexpr ModelArtifactInputKind input_kind = Kind;
  inline static constexpr ModelSelectionCompatibility compatibility = [] {
   constexpr bool weights = Kind == ModelArtifactInputKind::Weights;

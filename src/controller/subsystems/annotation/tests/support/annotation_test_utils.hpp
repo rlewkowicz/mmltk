@@ -21,7 +21,8 @@ inline controller::VisualDiagnosticSink annotation_render_evidence() {
   if (!*static_cast<bool*>(context)) return;
   const auto event = controller::visual_diagnostic_event_name(fact.operation);
   std::fprintf(stderr, "{\"event\":\"%.*s\",\"generation\":%llu,\"value\":%llu,\"detail\":%llu,\"frame_revision\":%llu}\n", static_cast<int>(event.size()), event.data(),
-   static_cast<unsigned long long>(fact.generation), static_cast<unsigned long long>(fact.value), static_cast<unsigned long long>(fact.detail), static_cast<unsigned long long>(fact.context.frame_revision));
+   static_cast<unsigned long long>(fact.generation), static_cast<unsigned long long>(fact.value), static_cast<unsigned long long>(fact.detail),
+   static_cast<unsigned long long>(fact.context.frame_revision));
  }};
 }
 inline controller::WorkspaceMouse annotation_mouse(controller::AnnotationSystem& annotation, std::uint64_t peer, controller::WorkspaceMouseKind kind, controller::WorkspacePoint point) {

@@ -193,7 +193,7 @@ struct TrainingDeployment final {
  std::optional<DeploymentArtifactFact> artifact{};
  MMLTK_MAX_PATH_BYTES std::filesystem::path onnx_path{};
  MMLTK_MAX_PATH_BYTES std::filesystem::path engine_path{};
- MMLTK_MAX_BYTES(1024U) std::string detail{};
+ MMLTK_MAX_BYTES(1024U) std::string detail {};
  bool operator==(const TrainingDeployment&) const = default;
 };
 MMLTK_REFLECT_FIELDS(TrainingDeployment)
@@ -239,7 +239,7 @@ struct TrainingOpenedRun final {
  std::optional<TrainingRun> run;
  std::optional<TrainingSelection> selected;
  MMLTK_MAX_PATH_BYTES std::optional<std::filesystem::path> checkpoint_path;
- std::optional<TrainingDeployment> deployment;
+ std::optional<TrainingDeployment> deployment{};
 };
 MMLTK_REFLECT_FIELDS(TrainingOpenedRun)
 struct TrainingPersistence final {

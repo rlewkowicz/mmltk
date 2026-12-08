@@ -21,7 +21,10 @@ services::FileDialogSelection NativeFileDialogRuntime::Open(const services::Reso
    request.filter.pattern = decltype(request.filter.pattern)::From(pattern);
   };
   switch (*source) {
-   case Source::ImageDirectory: request.mode = contracts::FileDialogMode::OpenFolder; filter("Directories", "*"); break;
+   case Source::ImageDirectory:
+    request.mode = contracts::FileDialogMode::OpenFolder;
+    filter("Directories", "*");
+    break;
    case Source::NormalizedArray: filter("Normalized arrays", "*.npy"); break;
    case Source::CompiledDataset: filter("Compiled datasets", "*.mmltk *.bin"); break;
    case Source::TrainingSplit: throw contracts::InvalidIntentError("the training split already supplies calibration");

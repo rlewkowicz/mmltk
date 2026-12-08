@@ -25,12 +25,13 @@ void sync_parent_directory(const std::filesystem::path& path);
 class FilePublicationLock final {
 public:
  enum class Links { ExistingRegularTarget, SingleEntry };
- FilePublicationLock(const std::filesystem::path& path,Links links);
+ FilePublicationLock(const std::filesystem::path& path, Links links);
  [[nodiscard]] const std::filesystem::path& path() const noexcept;
  [[nodiscard]] std::filesystem::path anchored_directory() const;
  // Each open has its own lock description. A read of an absent lock creates nothing.
  [[nodiscard]] ScopedFd Open(bool create) const;
  void RequireUnchanged() const;
+
 private:
  struct State;
  std::shared_ptr<State> state_;

@@ -1,8 +1,12 @@
 #pragma once
 #include <torch/csrc/jit/ir/scope.h>
 #include <unordered_map>
-namespace torch::nn { class Module; }
-namespace torch::jit { struct Graph; }
+namespace torch::nn {
+class Module;
+}
+namespace torch::jit {
+struct Graph;
+}
 namespace mmltk::backend::models::rfdetr::detail {
 // Exists only during the owned export forward. Module addresses resolve to the
 // original registered paths, including ModuleList indices and shared heads.
@@ -12,6 +16,7 @@ public:
  ~ExportTraceModules();
  ExportTraceModules(const ExportTraceModules&) = delete;
  ExportTraceModules& operator=(const ExportTraceModules&) = delete;
+
 private:
  friend class ExportModuleScope;
  static thread_local ExportTraceModules* active_;
@@ -24,9 +29,12 @@ public:
  explicit ExportModuleScope(const torch::nn::Module& module) : trace_(ExportTraceModules::active_) {
   if (trace_) enter(module);
  }
- ~ExportModuleScope() { if (trace_) leave(); }
+ ~ExportModuleScope() {
+  if (trace_) leave();
+ }
  ExportModuleScope(const ExportModuleScope&) = delete;
  ExportModuleScope& operator=(const ExportModuleScope&) = delete;
+
 private:
  void enter(const torch::nn::Module& module);
  void leave() noexcept;

@@ -52,26 +52,23 @@ TEST_CASE("inference rejects ambiguous model artifact authority", "[model][rfdet
  CHECK(compiled.path == ambiguous.onnx_path);
  REQUIRE_THROWS_AS(rfdetr::resolve_inference_artifact(ambiguous, {}), std::invalid_argument);
 }
-
 TEST_CASE("Explicit floating graph execution distinguishes selected weights from the installed backend", "[rfdetr][inference][deployment]") {
- namespace rf=mmltk::backend::models::rfdetr;
+ namespace rf = mmltk::backend::models::rfdetr;
  rf::ModelArtifactRequest request;
- request.weights_path="fixture.pt";
+ request.weights_path = "fixture.pt";
  for (const auto backend : {"onnx", "trt", "auto"}) {
-  const auto selected=rf::resolve_inference_artifact(request,rf::parse_inference_backend(backend),rf::DeploymentBuild{});
-  CHECK(selected.input_kind()==rf::InferenceArtifactKind::Weights);
-  CHECK(selected.kind==(std::string_view(backend)=="onnx" ? rf::InferenceArtifactKind::Onnx : rf::InferenceArtifactKind::TensorRt));
-  CHECK(rf::select_inference_artifact(request,selected).weights_path==selected.path);
+  const auto selected = rf::resolve_inference_artifact(request, rf::parse_inference_backend(backend), rf::DeploymentBuild{});
+  CHECK(selected.input_kind() == rf::InferenceArtifactKind::Weights);
+  CHECK(selected.kind == (std::string_view(backend) == "onnx" ? rf::InferenceArtifactKind::Onnx : rf::InferenceArtifactKind::TensorRt));
+  CHECK(rf::select_inference_artifact(request, selected).weights_path == selected.path);
  }
- CHECK_THROWS(rf::resolve_inference_artifact(request,rf::parse_inference_backend("native"),rf::DeploymentBuild{}));
+ CHECK_THROWS(rf::resolve_inference_artifact(request, rf::parse_inference_backend("native"), rf::DeploymentBuild{}));
 }
-
 TEST_CASE("Validation order preserves its canonical spellings independently of inference aliases", "[rfdetr][inference][artifact_resolution]") {
  using enum rfdetr::InferenceArtifactKind;
  CHECK(rfdetr::parse_evaluation_order("tensorrt,weights,onnx") == std::vector{TensorRt, Weights, Onnx});
  CHECK(rfdetr::parse_evaluation_order("onnx,") == std::vector{Onnx});
- for (const auto spelling : {"", ",", "onnx,,weights", "onnx, onnx", "onnx,onnx", "native", "trt", "auto", "ONNX"})
-  CHECK_THROWS_AS(rfdetr::parse_evaluation_order(spelling), std::invalid_argument);
+ for (const auto spelling : {"", ",", "onnx,,weights", "onnx, onnx", "onnx,onnx", "native", "trt", "auto", "ONNX"}) CHECK_THROWS_AS(rfdetr::parse_evaluation_order(spelling), std::invalid_argument);
  CHECK(rfdetr::parse_inference_backend("NATIVE") == Weights);
  CHECK(rfdetr::parse_inference_backend("TrT") == TensorRt);
  CHECK_FALSE(rfdetr::parse_inference_backend("AUTO"));

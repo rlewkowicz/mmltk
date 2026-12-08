@@ -44,7 +44,8 @@ public:
  TensorRtTimingCache(const std::filesystem::path& requested);
  [[nodiscard]] std::span<const std::filesystem::path> paths() const noexcept;
  void RequireUnchanged() const;
- void WithLock(std::stop_token stop,std::function_ref<void(const std::filesystem::path&)> operation) const;
+ void WithLock(std::stop_token stop, std::function_ref<void(const std::filesystem::path&)> operation) const;
+
 private:
  struct State;
  std::shared_ptr<State> state_;
@@ -56,16 +57,16 @@ struct TensorRtEngineOptions final {
  bool allow_tf32 = true;
  std::optional<std::uint64_t> workspace_bytes = 1ULL << 30U;
  TensorRtProfilingVerbosity profiling_verbosity = TensorRtProfilingVerbosity::LayerNames;
- std::filesystem::path save_engine_path;
+ std::filesystem::path save_engine_path{};
  // Optional admitted self-contained ONNX file, retained by the caller throughout construction.
- std::filesystem::path parser_input;
- std::optional<TensorRtTimingCache> timing_cache; // Engaged empty selection uses an in-memory cache.
- std::stop_token stop;
- std::vector<TensorRtOptimizationProfile> optimization_profiles;
+ std::filesystem::path parser_input{};
+ std::optional<TensorRtTimingCache> timing_cache{};  // Engaged empty selection uses an in-memory cache.
+ std::stop_token stop{};
+ std::vector<TensorRtOptimizationProfile> optimization_profiles{};
  std::string context = "TensorRT";
- std::function<void(std::string_view)> log;
- std::function<bool()> continue_build;
- std::shared_ptr<const common::io::FileDigests> serialized_engine_file;
+ std::function<void(std::string_view)> log{};
+ std::function<bool()> continue_build{};
+ std::shared_ptr<const common::io::FileDigests> serialized_engine_file{};
 };
 namespace detail {
 class TensorRtEngineAccess;

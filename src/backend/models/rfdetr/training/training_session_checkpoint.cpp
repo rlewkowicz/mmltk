@@ -116,8 +116,10 @@ std::vector<std::shared_ptr<const TrainingArtifactAdmission>> admit_best_candida
   } else {
    const auto matches_path = [&](const auto& proof) { return proof && io::resolved_file_entry(proof->evidence()->artifact_path()) == path; };
    const auto previous = std::ranges::find_if(retained, matches_path);
-   if (previous != retained.end()) admission = *previous;
-   else if (const auto provided = std::ranges::find_if(supplied, matches_path); provided != supplied.end()) admission = *provided;
+   if (previous != retained.end())
+    admission = *previous;
+   else if (const auto provided = std::ranges::find_if(supplied, matches_path); provided != supplied.end())
+    admission = *provided;
    else {
     auto fresh = std::make_shared<TrainingArtifactAdmission>(best, stop);
     fresh->release_decoded_state();
@@ -216,9 +218,7 @@ const TrainingPlanState& TrainingSessionAdmission::plan() const {
  if (!plan_) throw std::logic_error("session decoded plan has been released");
  return *plan_;
 }
-std::shared_ptr<const TrainingArtifactAdmission> TrainingSessionAdmission::best_admission(std::size_t index) const {
- return lease_->candidates.at(index);
-}
+std::shared_ptr<const TrainingArtifactAdmission> TrainingSessionAdmission::best_admission(std::size_t index) const { return lease_->candidates.at(index); }
 TrainingSessionCheckpoint::TrainingSessionCheckpoint(std::filesystem::path directory) : path_(std::filesystem::absolute(directory) / "session.json") {
  const auto selected = path_.parent_path();
  std::filesystem::create_directories(selected);

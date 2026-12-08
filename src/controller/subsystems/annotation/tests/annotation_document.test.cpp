@@ -2212,8 +2212,11 @@ TEST_CASE("Annotation reorder history preserves mask storage, selected elements 
 }
 TEST_CASE("Assist Add and Subtract edit a named skeleton in one history entry and preserve other objects") {
  auto scene = test_scene("live://skeleton-selection");
- scene.objects.push_back({.name = contracts::AnnotationText::From("skeleton"), .shape = contracts::AnnotationShape::Skeleton, .box = {{1, 1}, {8, 8}},
-  .skeleton_nodes = {{"nose", {2, 3}, backend::data::catalog::KeypointVisibility::Visible}}});
+ scene.objects.push_back(
+  {.name = contracts::AnnotationText::From("skeleton"),
+   .shape = contracts::AnnotationShape::Skeleton,
+   .box = {{1, 1}, {8, 8}},
+   .skeleton_nodes = {{"nose", {2, 3}, backend::data::catalog::KeypointVisibility::Visible}}});
  scene.objects.push_back({.name = contracts::AnnotationText::From("box"), .box = {{8, 8}, {10, 10}}});
  subsystems::annotation::AnnotationDocument editor;
  open_and_select_first(editor, scene);
@@ -2248,7 +2251,8 @@ TEST_CASE("Assist composes authored contour support and journals the selected su
  if (skeleton)
   scene.objects.push_back({.name = contracts::AnnotationText::From("object"), .shape = contracts::AnnotationShape::Skeleton, .box = {{1, 1}, {7, 7}}, .skeleton_nodes = {{"joint", {1, 1}}}});
  else
-  scene.objects.push_back({.name = contracts::AnnotationText::From("object"), .shape = contracts::AnnotationShape::Spline, .spline_knots = {{{1, 1}}, {{5, 1}}, {{5, 5}}, {{1, 5}}}, .spline_closed = true});
+  scene.objects.push_back(
+   {.name = contracts::AnnotationText::From("object"), .shape = contracts::AnnotationShape::Spline, .spline_knots = {{{1, 1}}, {{5, 1}}, {{5, 5}}, {{1, 5}}}, .spline_closed = true});
  const std::array<backend::media::live::LiveCandidateOrigin, 1> origin{{{{2, 1}, 3, {0, 0}}}};
  doc::AnnotationDocument editor;
  REQUIRE(editor.Open(scene, origin).outcome == doc::DocumentOutcome::Applied);

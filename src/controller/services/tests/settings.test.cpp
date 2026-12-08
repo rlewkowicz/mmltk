@@ -1821,8 +1821,9 @@ TEST_CASE("validation lane count survives flat and nested settings persistence",
 TEST_CASE("Deployment recipes round trip independently of native workflow precision and legacy export flags", "[settings][deployment]") {
  namespace rf = mmltk::backend::models::rfdetr;
  auto state = default_gui_settings_state();
- const rf::DeploymentBuild build{.precision=rf::DeploymentPrecision::MixedInt8Float16, .batch_size=2,
-                                .calibration=rf::DeploymentCalibration{rf::CalibrationSource::NormalizedArray,"/representative.npy",17}};
+ const rf::DeploymentBuild build{
+  .precision = rf::DeploymentPrecision::MixedInt8Float16, .batch_size = 2, .calibration = rf::DeploymentCalibration{rf::CalibrationSource::NormalizedArray, "/representative.npy", 17}
+ };
  state.workflows.train.request.deployment = state.workflows.predict.request.deployment = state.workflows.validate.request.deployment = state.workflows.live.request.deployment = build;
  auto& exported = state.workflows.export_state;
  exported.model_source = ModelSelectionSource::Custom;
@@ -1878,13 +1879,13 @@ TEST_CASE("Deployment recipes round trip independently of native workflow precis
  CHECK_FALSE(restored.workflows.predict.request.deployment);
  CHECK_FALSE(restored.workflows.validate.request.deployment);
  CHECK_FALSE(restored.workflows.live.request.deployment);
- using Value=mmltk::frameworks::serialization::wire::FlatValue;
- const std::string prefix="workflows.predict.request.deployment";
- const std::array disable{SettingsValueUpdate{prefix,Value{false}}};
- REQUIRE(apply_gui_settings_values(restored,disable));
+ using Value = mmltk::frameworks::serialization::wire::FlatValue;
+ const std::string prefix = "workflows.predict.request.deployment";
+ const std::array disable{SettingsValueUpdate{prefix, Value{false}}};
+ REQUIRE(apply_gui_settings_values(restored, disable));
  CHECK_FALSE(restored.workflows.predict.request.deployment);
- const std::array enable{SettingsValueUpdate{prefix,Value{true}}};
- REQUIRE(apply_gui_settings_values(restored,enable));
+ const std::array enable{SettingsValueUpdate{prefix, Value{true}}};
+ REQUIRE(apply_gui_settings_values(restored, enable));
  REQUIRE(restored.workflows.predict.request.deployment);
  CHECK(*restored.workflows.predict.request.deployment == rf::DeploymentBuild{});
  REQUIRE(apply_gui_settings_values(restored, disable));
@@ -1905,17 +1906,18 @@ TEST_CASE("Deployment recipes round trip independently of native workflow precis
  const std::array enable_again{enable[0], SettingsValueUpdate{prefix + ".calibration", Value{true}}};
  REQUIRE(apply_gui_settings_values(restored, enable_again));
  CHECK(restored.workflows.predict.request.deployment == edited);
- for (bool engine : {false, true}) for (bool allow : {false, true}) {
-  auto old = snapshot_gui_settings(default_gui_settings_state());
-  auto& feature=old["workflows"]["export"];
-  feature["export"].erase("deployment");
-  feature["export"]["build_tensorrt"]=engine;
-  feature["execution"]["allow_fp16"]=allow;
-  auto historical=default_gui_settings_state();
-  apply_gui_settings(old,historical);
-  CHECK(historical.workflows.export_state.deployment.precision == (engine && allow ? rf::DeploymentPrecision::Float16 : rf::DeploymentPrecision::Float32));
-  CHECK_FALSE(historical.workflows.train.request.deployment);
- }
+ for (bool engine : {false, true})
+  for (bool allow : {false, true}) {
+   auto old = snapshot_gui_settings(default_gui_settings_state());
+   auto& feature = old["workflows"]["export"];
+   feature["export"].erase("deployment");
+   feature["export"]["build_tensorrt"] = engine;
+   feature["execution"]["allow_fp16"] = allow;
+   auto historical = default_gui_settings_state();
+   apply_gui_settings(old, historical);
+   CHECK(historical.workflows.export_state.deployment.precision == (engine && allow ? rf::DeploymentPrecision::Float16 : rf::DeploymentPrecision::Float32));
+   CHECK_FALSE(historical.workflows.train.request.deployment);
+  }
 }
 TEST_CASE("Persisted Predict backend spellings restore a typed automatic or explicit selection", "[gui][settings][deployment]") {
  namespace rf = mmltk::backend::models::rfdetr;
@@ -1928,9 +1930,14 @@ TEST_CASE("Persisted Predict backend spellings restore a typed automatic or expl
  predict.request.weights_path = "/models/input.pt";
  auto document = snapshot_gui_settings(state);
  auto& preference = document["workflows"]["predict"]["predict"]["backend"];
- struct Choice { const char* stored; std::optional<Kind> expected; const char* canonical; };
- for (const auto& choice : {Choice{"ONNX", Kind::Onnx, "onnx"}, Choice{"WEIGHTS", Kind::Weights, "weights"}, Choice{"NATIVE", Kind::Weights, "weights"},
-                           Choice{"TrT", Kind::TensorRt, "tensorrt"}, Choice{"TensorRT", Kind::TensorRt, "tensorrt"}, Choice{"AUTO", {}, "auto"}, Choice{"", {}, "auto"}}) {
+ struct Choice {
+  const char* stored;
+  std::optional<Kind> expected;
+  const char* canonical;
+ };
+ for (const auto& choice :
+  {Choice{"ONNX", Kind::Onnx, "onnx"}, Choice{"WEIGHTS", Kind::Weights, "weights"}, Choice{"NATIVE", Kind::Weights, "weights"}, Choice{"TrT", Kind::TensorRt, "tensorrt"},
+   Choice{"TensorRT", Kind::TensorRt, "tensorrt"}, Choice{"AUTO", {}, "auto"}, Choice{"", {}, "auto"}}) {
   preference = choice.stored;
   auto restored = default_gui_settings_state();
   apply_gui_settings(document, restored);

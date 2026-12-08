@@ -29,8 +29,14 @@ struct RfdetrOutputDeclaration final {
  bool executable;
  bool has_task;
  ModelTask task;
- consteval RfdetrOutputDeclaration(std::string_view output_name = {}, std::string_view external_name = {}, std::uint8_t output_rank = 0, bool can_execute = false, std::optional<ModelTask> selected_task = {})
-     : name(std::define_static_string(output_name)), upstream_name(std::define_static_string(external_name)), rank(output_rank), executable(can_execute), has_task(selected_task.has_value()), task(selected_task.value_or(ModelTask::Detection)) {}
+ consteval RfdetrOutputDeclaration(
+  std::string_view output_name = {}, std::string_view external_name = {}, std::uint8_t output_rank = 0, bool can_execute = false, std::optional<ModelTask> selected_task = {})
+     : name(std::define_static_string(output_name)),
+       upstream_name(std::define_static_string(external_name)),
+       rank(output_rank),
+       executable(can_execute),
+       has_task(selected_task.has_value()),
+       task(selected_task.value_or(ModelTask::Detection)) {}
 };
 // Persisted identities and spellings are independent of execution support.
 // Executable declaration order is the external tensor order.
@@ -50,8 +56,8 @@ struct RfdetrOutputSchema final {
  [[nodiscard]] static consteval RfdetrOutputPolicy policy() {
   constexpr auto declaration = mmltk::frameworks::reflection::reflected_annotation<Member, RfdetrOutputDeclaration>();
   constexpr RfdetrOutputPolicy result{declaration.name, declaration.upstream_name, declaration.rank, declaration.executable, declaration.has_task ? std::optional{declaration.task} : std::nullopt};
-  static_assert(result.executable ? !result.name.empty() && !result.upstream_name.empty() && result.rank >= 3 :
-                                   result.name.empty() && result.upstream_name.empty() && result.rank == 0 && !result.task);
+  static_assert(
+   result.executable ? !result.name.empty() && !result.upstream_name.empty() && result.rank >= 3 : result.name.empty() && result.upstream_name.empty() && result.rank == 0 && !result.task);
   static_assert(!result.task || mmltk::frameworks::reflection::enum_contains(*result.task));
   return result;
  }
@@ -97,7 +103,8 @@ static_assert([]<class Schema>() consteval {
   constexpr auto facts = Schema::template policy<member>();
   template for (constexpr auto other : Schema::members) {
    if constexpr (member != other && facts.executable && Schema::template policy<other>().executable)
-    if (facts.name == Schema::template policy<other>().name || facts.upstream_name == Schema::template policy<other>().upstream_name || facts.name == Schema::template policy<other>().upstream_name) return false;
+    if (facts.name == Schema::template policy<other>().name || facts.upstream_name == Schema::template policy<other>().upstream_name || facts.name == Schema::template policy<other>().upstream_name)
+     return false;
   }
  }
  return true;

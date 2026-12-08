@@ -12,8 +12,8 @@ public:
  LiveHeldRenderer() = default;
  ~LiveHeldRenderer() noexcept;
  [[nodiscard]] bool Close() noexcept;
- void Render(frameworks::gpu::SystemImageRuntime&, frameworks::gpu::SystemImageRuntime::OutputCandidate&,
-  const LiveAnalysisProduct&, LiveAnalysisProduct&, std::shared_ptr<const LivePolicyRead>, LiveViewRequest, LiveDisplaySettings, std::stop_token);
+ void Render(frameworks::gpu::SystemImageRuntime&, frameworks::gpu::SystemImageRuntime::OutputCandidate&, const LiveAnalysisProduct&, LiveAnalysisProduct&, std::shared_ptr<const LivePolicyRead>,
+  LiveViewRequest, LiveDisplaySettings, std::stop_token);
 
 private:
  struct Resources;

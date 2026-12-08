@@ -75,8 +75,8 @@ void assign_onnx_tensor_names(const std::shared_ptr<torch::jit::Graph>& graph, c
  });
 }
 }  // namespace
-void trace_model_onnx(NativeRfDetrModel& model, const std::filesystem::path& staged_model, const int opset_version, const int batch_size, const bool simplify,
-                      const std::stop_token stop, torch_cuda::TensorReadbackBuffers& readback) {
+void trace_model_onnx(NativeRfDetrModel& model, const std::filesystem::path& staged_model, const int opset_version, const int batch_size, const bool simplify, const std::stop_token stop,
+ torch_cuda::TensorReadbackBuffers& readback) {
  if (stop.stop_requested()) throw ArtifactPublicationCancelled{};
  validate_supported_onnx_export_opset(opset_version);
  // Immutable sources can share sealed tensor storage; mutable sources take a
@@ -107,8 +107,10 @@ void trace_model_onnx(NativeRfDetrModel& model, const std::filesystem::path& sta
     do { alias = prefix + std::to_string(suffix++); } while (registered_names.contains(alias));
    }
    registered_names.emplace(alias, item.key());
-   if (buffer) export_module.register_buffer(alias, item.value());
-   else export_module.register_parameter(alias, item.value(), false);
+   if (buffer)
+    export_module.register_buffer(alias, item.value());
+   else
+    export_module.register_parameter(alias, item.value(), false);
   };
   for (const auto& tensor : technical_model.named_parameters(true)) register_tensor(tensor, false);
   for (const auto& tensor : technical_model.named_buffers(true)) register_tensor(tensor, true);
@@ -170,24 +172,24 @@ void trace_model_onnx(NativeRfDetrModel& model, const std::filesystem::path& sta
   throw;
  }
 }
-void export_model_onnx(NativeRfDetrModel& model,const ExportOnnxRequest& request,runtime::BorrowedCommandStream stream,std::stop_token stop,
-                       torch_cuda::TensorReadbackBuffers& readback,std::shared_ptr<const ClassArtifactAdmission> weights,ArtifactDestination observed) {
+void export_model_onnx(NativeRfDetrModel& model, const ExportOnnxRequest& request, runtime::BorrowedCommandStream stream, std::stop_token stop, torch_cuda::TensorReadbackBuffers& readback,
+ std::shared_ptr<const ClassArtifactAdmission> weights, ArtifactDestination observed) {
  const auto inputs = class_artifact_paths(request.weights_path, request.class_layout_path);
- require_distinct_artifact_paths(inputs,std::array{request.output_path});
- common::io::StagingDirectory trace(std::filesystem::temp_directory_path()/"model.onnx",".",".trace-XXXXXX","stage native RF-DETR trace");
- const auto baseline = trace.path()/"model.onnx";
- trace_model_onnx(model,baseline,request.opset_version,request.deployment.batch_size,request.simplify,stop,readback);
- DeploymentGraph source(baseline,{},request.deployment,stop,{.trace_source=std::move(weights)});
- source.RequireDestinations(std::array{request.output_path},{},inputs);
- source.Publish(request.output_path,request.device_id,stream,stop,{},std::move(observed));
+ require_distinct_artifact_paths(inputs, std::array{request.output_path});
+ common::io::StagingDirectory trace(std::filesystem::temp_directory_path() / "model.onnx", ".", ".trace-XXXXXX", "stage native RF-DETR trace");
+ const auto baseline = trace.path() / "model.onnx";
+ trace_model_onnx(model, baseline, request.opset_version, request.deployment.batch_size, request.simplify, stop, readback);
+ DeploymentGraph source(baseline, {}, request.deployment, stop, {.trace_source = std::move(weights)});
+ source.RequireDestinations(std::array{request.output_path}, {}, inputs);
+ source.Publish(request.output_path, request.device_id, stream, stop, {}, std::move(observed));
 }
 void export_onnx(NativeRfDetrModel& model, const ExportOnnxRequest& request) {
  validate_export_onnx_request(request);
  if (!request.onnx_path.empty()) throw std::invalid_argument("model-taking export requires a native source");
- auto observed=ArtifactDestination::Observe(request.output_path);
+ auto observed = ArtifactDestination::Observe(request.output_path);
  torch_cuda::TensorReadbackBuffers readback;
  const auto stream = request.deployment.precision == DeploymentPrecision::MixedInt8Float16 ? torch_cuda::current_torch_cuda_stream(request.device_id) : 0;
- export_model_onnx(model,request,{stream,true},{},readback,nullptr,std::move(observed));
+ export_model_onnx(model, request, {stream, true}, {}, readback, nullptr, std::move(observed));
 }
 void export_onnx(const ExportOnnxRequest& request) {
  ExportOnnxSession session;
@@ -268,12 +270,12 @@ void ExportOnnxSession::Run(const ExportOnnxRequest& request, const runtime::Bor
 void ExportOnnxSession::State::Run(const ExportOnnxRequest& request, const runtime::BorrowedCommandStream execution_stream, const std::stop_token stop,
  const std::function<void(const std::filesystem::path&)>& published, std::shared_ptr<const ClassArtifactAdmission> selected) {
  if (stop.stop_requested()) return;
- auto observed=ArtifactDestination::Observe(request.output_path, stop);
+ auto observed = ArtifactDestination::Observe(request.output_path, stop);
  if (!request.onnx_path.empty()) {
-  if (!selected) selected = std::make_shared<ClassArtifactAdmission>(request.onnx_path,request.class_layout_path,nullptr,stop);
+  if (!selected) selected = std::make_shared<ClassArtifactAdmission>(request.onnx_path, request.class_layout_path, nullptr, stop);
   if (!selected->Matches(request.onnx_path, request.class_layout_path, stop)) throw std::invalid_argument("ONNX export input differs from admitted model");
-  DeploymentGraph source(request.onnx_path,{std::move(selected)},request.deployment,stop,{.simplify=request.simplify});
-  source.Publish(request.output_path,request.device_id,execution_stream,stop,{},std::move(observed));
+  DeploymentGraph source(request.onnx_path, {std::move(selected)}, request.deployment, stop, {.simplify = request.simplify});
+  source.Publish(request.output_path, request.device_id, execution_stream, stop, {}, std::move(observed));
   if (published) published(request.output_path);
   return;
  }
@@ -305,7 +307,7 @@ void ExportOnnxSession::State::Run(const ExportOnnxRequest& request, const runti
   // Close can now settle this exact candidate even when completion rejects it.
   admission->RequireUnchanged(stop);
  }
- export_model_onnx(*model,request,execution_stream,stop,readback,admission,std::move(observed));
+ export_model_onnx(*model, request, execution_stream, stop, readback, admission, std::move(observed));
  if (published) published(request.output_path);
  readback.Release();
 }

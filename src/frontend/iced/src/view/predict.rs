@@ -100,8 +100,19 @@ impl Component {
                     model.model_stop_available(),
                 ))
                 .map(Message::Model),
-            crate::view::shared::deployment::view(crate::generated::FeatureId::Predict, settings, settings_edit_available).map(Message::Deployment),
-            model.predict_snapshot.as_ref().filter(|s| s.execution.admittedcapacity > 0).map(|s| crate::view::shared::status_text(crate::view::shared::deployment::provenance(s.deployment.as_ref()))),
+            crate::view::shared::deployment::view(
+                crate::generated::FeatureId::Predict,
+                settings,
+                settings_edit_available
+            )
+            .map(Message::Deployment),
+            model
+                .predict_snapshot
+                .as_ref()
+                .filter(|s| s.execution.admittedcapacity > 0)
+                .map(|s| crate::view::shared::status_text(
+                    crate::view::shared::deployment::provenance(s.deployment.as_ref())
+                )),
             crate::view::shared::identified(
                 "predict.card.inputs",
                 crate::view::shared::card(
@@ -452,8 +463,16 @@ impl Component {
             // CLEANUP-IGNORE: Predict has its own typed outcomes; the model-card implementation is already shared.
             Message::PauseRequested(paused) => Outcome::PauseRequested(paused),
             // CLEANUP-IGNORE: Predict maps the model-card child outcome into its local domain.
-            Message::Deployment(crate::view::shared::deployment::Message::Browse(id)) => Outcome::DialogRequested(id),
-            Message::Deployment(message) => Outcome::SettingsEdited(crate::view::shared::deployment::update(crate::generated::FeatureId::Predict, settings, message)?),
+            Message::Deployment(crate::view::shared::deployment::Message::Browse(id)) => {
+                Outcome::DialogRequested(id)
+            }
+            Message::Deployment(message) => {
+                Outcome::SettingsEdited(crate::view::shared::deployment::update(
+                    crate::generated::FeatureId::Predict,
+                    settings,
+                    message,
+                )?)
+            }
             Message::Model(message) => {
                 let Some(outcome) = self.model_card.update(message, file_dialog, settings)? else {
                     return Ok(None);
@@ -550,7 +569,9 @@ mod tests {
         let feature = FeatureId::Predict;
         let default_build = generated::default_deploymentbuild().unwrap();
         let default_calibration = generated::default_deploymentcalibration().unwrap();
-        let enabled = generated::deployment_enabled_binding(feature, draft).unwrap().deployment;
+        let enabled = generated::deployment_enabled_binding(feature, draft)
+            .unwrap()
+            .deployment;
         let build = generated::deployment_build_binding(feature, draft).unwrap();
         let calibration = generated::calibration_binding(feature, draft).unwrap();
         assert!(!enabled.value);
@@ -559,39 +580,88 @@ mod tests {
         assert_eq!(calibration.source.value, default_calibration.source);
         assert_eq!(calibration.imagelimit.value, default_calibration.imagelimit);
         let id = calibration.path.constraint.stable_field_id;
-        assert_eq!(generated::read_settings_field(draft, id), Ok(SettingsFieldValue::String(default_calibration.path)));
+        assert_eq!(
+            generated::read_settings_field(draft, id),
+            Ok(SettingsFieldValue::String(default_calibration.path))
+        );
         assert!(draft.workflows.predict.request.deployment.is_none());
 
         let path = SettingsFieldValue::String("/calibration/edited.npy".into());
         let edit = generated::apply_settings_field(draft, id, path.clone()).unwrap();
-        assert_eq!(edit.path, "workflows.predict.request.deployment.calibration.path");
+        assert_eq!(
+            edit.path,
+            "workflows.predict.request.deployment.calibration.path"
+        );
         (build.batchsize.edit)(draft, 3);
         (enabled.edit)(draft, true);
         (build.calibration.edit)(draft, true);
         assert_eq!(generated::read_settings_field(draft, id), Ok(path));
-        assert_eq!(generated::calibration_binding(feature, draft).unwrap().path.value, "/calibration/edited.npy");
-        assert_eq!(generated::deployment_build_binding(feature, draft).unwrap().batchsize.value, 3);
+        assert_eq!(
+            generated::calibration_binding(feature, draft)
+                .unwrap()
+                .path
+                .value,
+            "/calibration/edited.npy"
+        );
+        assert_eq!(
+            generated::deployment_build_binding(feature, draft)
+                .unwrap()
+                .batchsize
+                .value,
+            3
+        );
         (build.calibration.edit)(draft, false);
-        assert!(draft.workflows.predict.request.deployment.as_ref().unwrap().calibration.is_none());
+        assert!(
+            draft
+                .workflows
+                .predict
+                .request
+                .deployment
+                .as_ref()
+                .unwrap()
+                .calibration
+                .is_none()
+        );
         (enabled.edit)(draft, false);
         assert!(draft.workflows.predict.request.deployment.is_none());
     }
 
     #[test]
     fn deployment_targets_preserve_the_selected_input_and_prediction_settings() {
-        use crate::generated::{self, InferenceArtifactKind::{Onnx, TensorRt, Weights}};
+        use crate::generated::{
+            self,
+            InferenceArtifactKind::{Onnx, TensorRt, Weights},
+        };
         use crate::view::shared::deployment::Message::{Backend, Enabled};
 
-        for (stored, enabled_target) in [(Some(Onnx), Some(Onnx)), (Some(Weights), Some(TensorRt)), (None, None)] {
+        for (stored, enabled_target) in [
+            (Some(Onnx), Some(Onnx)),
+            (Some(Weights), Some(TensorRt)),
+            (None, None),
+        ] {
             let mut settings = crate::view::settings::installed_settings_model();
             let draft = settings.draft.as_mut().unwrap();
             generated::edit_workflowspredictrequestbackend(draft, stored);
             let original = draft.workflows.predict.clone();
             let mut component = Component::default();
-            component.update(&mut settings, None, Message::Deployment(Enabled(true))).unwrap();
-            assert_eq!(settings.draft.as_ref().unwrap().workflows.predict.request.backend, enabled_target);
+            component
+                .update(&mut settings, None, Message::Deployment(Enabled(true)))
+                .unwrap();
+            assert_eq!(
+                settings
+                    .draft
+                    .as_ref()
+                    .unwrap()
+                    .workflows
+                    .predict
+                    .request
+                    .backend,
+                enabled_target
+            );
             for kind in [TensorRt, Onnx] {
-                component.update(&mut settings, None, Message::Deployment(Backend(kind))).unwrap();
+                component
+                    .update(&mut settings, None, Message::Deployment(Backend(kind)))
+                    .unwrap();
                 let predict = &settings.draft.as_ref().unwrap().workflows.predict;
                 assert_eq!(predict.request.backend, Some(kind));
                 assert!(predict.request.deployment.is_some());

@@ -33,9 +33,7 @@ CompileWorkspacePlan compile_workspace_plan(std::size_t workers, CompilePixelPol
  std::size_t pixel_input_bytes, std::size_t source_window) {
  // These normal shapes choose reusable capacity, never legal-input admission.
  constexpr std::uint32_t normal_extent = 2048;
- const ImageHeader normal{
-  normal_extent, normal_extent, 0, false, ImageEncoding::Png, stbi_workspace_png_profile(normal_extent, normal_extent, std::max(encoded_window, pixel_input_bytes))
- };
+ const ImageHeader normal{normal_extent, normal_extent, 0, false, ImageEncoding::Png, stbi_workspace_png_profile(normal_extent, normal_extent, std::max(encoded_window, pixel_input_bytes))};
  const auto pixels = checked_add(compile_pixel_workspace_plan(normal, policy).bytes(), std::max(encoded_window, pixel_input_bytes), "pixel input workspace overflow");
  const auto labels = CompiledLabelWorkspace::required_bytes(normal_extent);
  const std::array<CompileWorkspaceProfile, static_cast<std::size_t>(CompileWorkClass::Count)> available{

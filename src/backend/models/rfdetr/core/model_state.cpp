@@ -595,7 +595,8 @@ ResolvedModelArtifacts resolve_admitted_model_artifacts(
  if (!state.class_artifact) throw std::invalid_argument("model resolution requires admitted file evidence");
  state.class_artifact->RequireUnchanged(stop);
  const auto selected = selected_checkpoint_path(weights_path);
- if (common::io::resolved_file_entry(selected) != common::io::resolved_file_entry(state.class_artifact->artifact_path())) throw std::invalid_argument("model resolution path differs from admitted state");
+ if (common::io::resolved_file_entry(selected) != common::io::resolved_file_entry(state.class_artifact->artifact_path()))
+  throw std::invalid_argument("model resolution path differs from admitted state");
  auto evidence = state.class_artifact;
  if (!class_layout_path.empty() && common::io::resolved_file_entry(class_layout_path) != common::io::resolved_file_entry(evidence->descriptor_path()))
   evidence = std::make_shared<const ClassArtifactAdmission>(selected, class_layout_path, evidence->file(), stop);

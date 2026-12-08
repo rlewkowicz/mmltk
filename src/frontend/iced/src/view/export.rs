@@ -77,7 +77,12 @@ impl Component {
                     model.model_stop_available(),
                 ))
                 .map(Message::Model),
-            crate::view::shared::deployment::view(crate::generated::FeatureId::Export, settings, settings_edit_available).map(Message::Deployment),
+            crate::view::shared::deployment::view(
+                crate::generated::FeatureId::Export,
+                settings,
+                settings_edit_available
+            )
+            .map(Message::Deployment),
             crate::view::shared::identified(
                 "export.card.formats",
                 crate::view::shared::card(
@@ -131,33 +136,32 @@ impl Component {
             crate::workspace_input::Binding::default(),
         );
         let branch_advanced = column![
-                    crate::view::workflow::fields::number_i32(
-                        "ONNX opset",
-                        draft.map_or_else(
-                            || {
-                                crate::generated::default_workflowsexportstateopsetversion()
-                                    .unwrap_or_default()
-                            },
-                            |value| value.opsetversion,
-                        ),
-                        crate::generated::constraint_workflowsexportstateopsetversion(),
-                        settings_edit_available,
-                        Message::OpsetChanged,
-                    ),
-                    crate::view::workflow::fields::toggle(
-                        "Simplify ONNX",
-                        draft.map_or_else(
-                            || {
-                                crate::generated::default_workflowsexportstatesimplify()
-                                    .unwrap_or_default()
-                            },
-                            |value| value.simplify,
-                        ),
-                        settings_edit_available,
-                        Message::SimplifyChanged,
-                    ),
-                ]
-                .spacing(crate::view::workflow::FIELD_SPACING);
+            crate::view::workflow::fields::number_i32(
+                "ONNX opset",
+                draft.map_or_else(
+                    || {
+                        crate::generated::default_workflowsexportstateopsetversion()
+                            .unwrap_or_default()
+                    },
+                    |value| value.opsetversion,
+                ),
+                crate::generated::constraint_workflowsexportstateopsetversion(),
+                settings_edit_available,
+                Message::OpsetChanged,
+            ),
+            crate::view::workflow::fields::toggle(
+                "Simplify ONNX",
+                draft.map_or_else(
+                    || {
+                        crate::generated::default_workflowsexportstatesimplify().unwrap_or_default()
+                    },
+                    |value| value.simplify,
+                ),
+                settings_edit_available,
+                Message::SimplifyChanged,
+            ),
+        ]
+        .spacing(crate::view::workflow::FIELD_SPACING);
         let advanced = crate::view::shared::card(
             "Advanced",
             "Export precision, optimization, and packaging.",
@@ -219,8 +223,16 @@ impl Component {
             }
             Message::StartRequested => Outcome::StartRequested,
             Message::StopRequested => Outcome::StopRequested,
-            Message::Deployment(crate::view::shared::deployment::Message::Browse(id)) => Outcome::DialogRequested(id),
-            Message::Deployment(message) => Outcome::SettingsEdited(crate::view::shared::deployment::update(crate::generated::FeatureId::Export, settings, message)?),
+            Message::Deployment(crate::view::shared::deployment::Message::Browse(id)) => {
+                Outcome::DialogRequested(id)
+            }
+            Message::Deployment(message) => {
+                Outcome::SettingsEdited(crate::view::shared::deployment::update(
+                    crate::generated::FeatureId::Export,
+                    settings,
+                    message,
+                )?)
+            }
             Message::Model(message) => {
                 let Some(outcome) = self.model_card.update(message, file_dialog, settings)? else {
                     return Ok(None);

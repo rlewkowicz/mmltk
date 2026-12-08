@@ -126,8 +126,8 @@ void write_sample(Job& job, Lane& lane, std::size_t worker, const common::system
   Lane replacement;
   replacement.execution = execution;
   if (execution.placement != pool_placement)
-   replacement.placement = std::make_unique<common::system::PreparedExecutionPolicy>(
-    common::system::ExecutionPolicyRequest{execution.placement.cpus, "live-sample", worker, execution.placement.numa_node, -10, true});
+   replacement.placement =
+    std::make_unique<common::system::PreparedExecutionPolicy>(common::system::ExecutionPolicyRequest{execution.placement.cpus, "live-sample", worker, execution.placement.numa_node, -10, true});
   lane = std::move(replacement);
  }
  std::optional<common::system::ScopedExecutionPolicy> placement;

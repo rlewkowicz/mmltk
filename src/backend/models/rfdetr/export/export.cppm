@@ -29,16 +29,15 @@ struct DeploymentGraphOptions {
  int optimum = 1, maximum = 0;  // As-supplied dynamic profile.
  bool simplify = false;
  std::shared_ptr<const ClassArtifactAdmission> trace_source{};
- std::filesystem::path selected_training_split;
+ std::filesystem::path selected_training_split{};
 };
 // Worker-owned immutable selection. Publication and compilation consume one verified payload.
 class DeploymentGraph final {
 public:
- DeploymentGraph(const std::filesystem::path& path, ArtifactEvidence selection,
-                 std::optional<DeploymentBuild> build, std::stop_token stop = {}, DeploymentGraphOptions options = {});
+ DeploymentGraph(const std::filesystem::path& path, ArtifactEvidence selection, std::optional<DeploymentBuild> build, std::stop_token stop = {}, DeploymentGraphOptions options = {});
  // Freeze one explicit workflow build, tracing an admitted weights selection when needed.
- [[nodiscard]] static std::unique_ptr<DeploymentGraph> FromModel(const ExportOnnxRequest&, ArtifactEvidence,
-   ml::runtime::BorrowedCommandStream, std::stop_token, const std::filesystem::path& selected_training_split = {});
+ [[nodiscard]] static std::unique_ptr<DeploymentGraph> FromModel(
+  const ExportOnnxRequest&, ArtifactEvidence, ml::runtime::BorrowedCommandStream, std::stop_token, const std::filesystem::path& selected_training_split = {});
  ~DeploymentGraph();
  DeploymentGraph(const DeploymentGraph&) = delete;
  DeploymentGraph& operator=(const DeploymentGraph&) = delete;
@@ -46,25 +45,23 @@ public:
  void RequireEngineResolution(int resolution) const;
  void RequireUnchanged(std::stop_token stop) const;
  [[nodiscard]] const ArtifactEvidence& SourceEvidence() const;
- void RequireDestinations(std::span<const std::filesystem::path> outputs, const ml::runtime::TensorRtTimingCache& timing_cache = {},
-                          std::span<const std::filesystem::path> extra_inputs = {}) const;
+ void RequireDestinations(std::span<const std::filesystem::path> outputs, const ml::runtime::TensorRtTimingCache& timing_cache = {}, std::span<const std::filesystem::path> extra_inputs = {}) const;
  [[nodiscard]] const ModelInfo& prepared_model() const;
  void Publish(const std::filesystem::path& destination, int device, ml::runtime::BorrowedCommandStream stream, std::stop_token stop, const std::function<void()>& verify = {},
-              std::optional<ArtifactDestination> observed = {}, ClassArtifactPublication::InstalledBundle* installed = nullptr);
- [[nodiscard]] std::shared_ptr<ml::runtime::RuntimeBackend> Compile(const std::filesystem::path& destination, int device, ml::runtime::BorrowedCommandStream stream,
-                   int resolution, const ml::runtime::TensorRtTimingCache& timing_cache, std::stop_token stop,
-                   const std::function<void(const std::filesystem::path&)>& published = {},
-                   const std::function<void(const std::shared_ptr<ml::runtime::RuntimeBackend>&, const ModelInfo&)>& accept = {},
-                   const std::function<void()>& verify = {}, std::optional<ArtifactDestination> observed = {},
-                   std::shared_ptr<const ClassArtifactAdmission>* installed = nullptr);
+  std::optional<ArtifactDestination> observed = {}, ClassArtifactPublication::InstalledBundle* installed = nullptr);
+ [[nodiscard]] std::shared_ptr<ml::runtime::RuntimeBackend> Compile(const std::filesystem::path& destination, int device, ml::runtime::BorrowedCommandStream stream, int resolution,
+  const ml::runtime::TensorRtTimingCache& timing_cache, std::stop_token stop, const std::function<void(const std::filesystem::path&)>& published = {},
+  const std::function<void(const std::shared_ptr<ml::runtime::RuntimeBackend>&, const ModelInfo&)>& accept = {}, const std::function<void()>& verify = {},
+  std::optional<ArtifactDestination> observed = {}, std::shared_ptr<const ClassArtifactAdmission>* installed = nullptr);
+
 private:
  void Prepare(int device, ml::runtime::BorrowedCommandStream stream, std::stop_token stop);
  struct State;
  std::unique_ptr<State> state_;
 };
 void build_tensorrt_engine(const BuildEngineRequest& request);
-void build_tensorrt_engine(const BuildEngineRequest& request, ml::runtime::BorrowedCommandStream stream,
- std::shared_ptr<const ClassArtifactAdmission> admission = {}, std::stop_token stop = {}, const std::function<void(const std::filesystem::path&)>& published = {});
+void build_tensorrt_engine(const BuildEngineRequest& request, ml::runtime::BorrowedCommandStream stream, std::shared_ptr<const ClassArtifactAdmission> admission = {}, std::stop_token stop = {},
+ const std::function<void(const std::filesystem::path&)>& published = {});
 class ExportOnnxSession final {
 public:
  ExportOnnxSession();
@@ -88,6 +85,6 @@ struct InspectedOnnxArtifact {
  ModelInfo model;
  ArtifactEvidence evidence;
 };
-[[nodiscard]] InspectedOnnxArtifact inspect_onnx_artifact(std::shared_ptr<const ClassArtifactAdmission>,std::stop_token = {},bool retain_parser_input = false);
+[[nodiscard]] InspectedOnnxArtifact inspect_onnx_artifact(std::shared_ptr<const ClassArtifactAdmission>, std::stop_token = {}, bool retain_parser_input = false);
 void simplify_onnx_model_file(const std::filesystem::path& model_path, std::stop_token stop = {});
 }  // namespace mmltk::backend::models::rfdetr

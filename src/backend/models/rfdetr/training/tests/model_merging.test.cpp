@@ -281,7 +281,6 @@ TEST_CASE("Native selection keeps the chosen directory entry through save, decod
  fs::create_directory_symlink(work / "child", work / "link");
  CHECK_THROWS(admission->require_unchanged());
 }
-
 TEST_CASE("immutable session generations retain complete previous files through each publication fault", "[model][rfdetr][training][checkpoint]") {
  for (auto step :
   {r::TrainingPublicationStep::Created, r::TrainingPublicationStep::PlanWritten, r::TrainingPublicationStep::ModelWritten, r::TrainingPublicationStep::ModelValidated,
@@ -321,8 +320,10 @@ TEST_CASE("Generation rollback and retirement stay in the leased session when it
    fs::create_directory_symlink(second / "child", link);
   }
  }));
- if (retarget_at == r::TrainingPublicationStep::Synced) CHECK(active.manifest == previous);
- else CHECK(active.manifest.previous_generation == previous.generation);
+ if (retarget_at == r::TrainingPublicationStep::Synced)
+  CHECK(active.manifest == previous);
+ else
+  CHECK(active.manifest.previous_generation == previous.generation);
  const auto check_session = [](const fs::path& root, const r::TrainingSessionManifest& expected) {
   REQUIRE(r::TrainingSessionAdmission(root / "session.json").manifest() == expected);
   const auto generations = root / "generations";
@@ -336,7 +337,6 @@ TEST_CASE("Generation rollback and retirement stay in the leased session when it
  check_session(second, untouched);
  CHECK_THROWS(active.publish());
 }
-
 TEST_CASE("run directories and weights resolve complete sessions while standalone weights retain Transfer", "[model][rfdetr][training][checkpoint]") {
  mmltk::testsupport::ScopedTempDir temp("session-selection");
  SessionFixture fixture(temp.path());

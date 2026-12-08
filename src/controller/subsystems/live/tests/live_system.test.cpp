@@ -435,7 +435,9 @@ void exercise_live_selection(SelectionCase selection_case) {
    device_ = device;
    if (auto* gate = hold_.exchange(nullptr)) gate->receipt().ArriveAndWait();
    return {
-    .artifact = artifact.string(), .task = artifact.filename() == "independent-live.onnx" ? ModelTask::Keypoints : ModelTask::Segmentation, .evidence = {std::make_shared<ClassArtifactAdmission>(artifact)}
+    .artifact = artifact.string(),
+    .task = artifact.filename() == "independent-live.onnx" ? ModelTask::Keypoints : ModelTask::Segmentation,
+    .evidence = {std::make_shared<ClassArtifactAdmission>(artifact)}
    };
   }
 
@@ -751,8 +753,8 @@ void exercise_live_selection(SelectionCase selection_case) {
  admission.acquiring = &acquiring_first;
  live.SettingsChanged();
  REQUIRE(acquiring_first.WaitEntered(5s));
- const auto artifact =
-  std::make_shared<const backend::ml::runtime::AnalysisArtifact>(prepared.installed.proof->artifact_path(), prepared.installed.proof->file(), prepared.installed.proof->companion_digest(), prepared.installed.proof->descriptor_digest());
+ const auto artifact = std::make_shared<const backend::ml::runtime::AnalysisArtifact>(
+  prepared.installed.proof->artifact_path(), prepared.installed.proof->file(), prepared.installed.proof->companion_digest(), prepared.installed.proof->descriptor_digest());
  if (populated_keep || inspection) {
   record.names.push_back({"person"});
   record.keypoints->push_back(LiveAnalysisFixture::MakeCatalog()->keypoints(0));

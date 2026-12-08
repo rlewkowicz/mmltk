@@ -63,8 +63,10 @@ __global__ void resize_bgr_to_planar_kernel(const std::uint8_t* src, std::size_t
   b = __fsub_rn(b, mean.z) / stddev.z;
  }
  const auto store = [](float value) {
-  if constexpr (std::is_same_v<Output, __half>) return __float2half_rn(value);
-  else return value;
+  if constexpr (std::is_same_v<Output, __half>)
+   return __float2half_rn(value);
+  else
+   return value;
  };
  dst[position] = store(r);
  dst[position + area] = store(g);
@@ -102,8 +104,8 @@ const char* validate_bgr_split_to_planar_float_args(
  if (destination_pixels > std::numeric_limits<std::size_t>::max() / (3U * sizeof(float))) { return "destination planes exceed the pointer-offset range"; }
  return nullptr;
 }
-cudaError_t launch_bgr_to_planar(
- const std::uint8_t* src, std::size_t src_pitch_bytes, std::uint32_t src_width, std::uint32_t src_height, void* dst, std::uint32_t dst_width, std::uint32_t dst_height, PlanarRgbType type, const PlanarRgbNormalization* normalization, cudaStream_t stream) {
+cudaError_t launch_bgr_to_planar(const std::uint8_t* src, std::size_t src_pitch_bytes, std::uint32_t src_width, std::uint32_t src_height, void* dst, std::uint32_t dst_width, std::uint32_t dst_height,
+ PlanarRgbType type, const PlanarRgbNormalization* normalization, cudaStream_t stream) {
  if (src == nullptr || dst == nullptr || src_width == 0U || src_height == 0U || dst_width == 0U || dst_height == 0U) { return cudaErrorInvalidValue; }
  if (validate_bgr_split_to_planar_float_args(src_pitch_bytes, src_width, src_height, dst_width, dst_height, stream) != nullptr) { return cudaErrorInvalidValue; }
  const float scale_x = static_cast<float>(src_width) / static_cast<float>(dst_width);
@@ -113,7 +115,8 @@ cudaError_t launch_bgr_to_planar(
  const std::uint32_t blocks = divide_rounding_up(jobs, kThreads);
  float3 mean{}, stddev{};
  const auto launch = [&]<class Output, bool Normalize>() {
-  resize_bgr_to_planar_kernel<Output, Normalize><<<blocks, kThreads, 0, stream>>>(src, src_pitch_bytes, src_width, src_height, static_cast<Output*>(dst), dst_width, dst_height, scale_x, scale_y, jobs, mean, stddev);
+  resize_bgr_to_planar_kernel<Output, Normalize>
+   <<<blocks, kThreads, 0, stream>>>(src, src_pitch_bytes, src_width, src_height, static_cast<Output*>(dst), dst_width, dst_height, scale_x, scale_y, jobs, mean, stddev);
  };
  if (normalization) {
   const auto m = normalization->mean, s = normalization->stddev;

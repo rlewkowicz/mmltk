@@ -1974,22 +1974,21 @@ TEST_CASE("Live policy edits and complete settings fit their independent wire en
  CHECK(encoded.size() <= kMaxRecordWireBytes);
 }
 }  // namespace mmltk::controller::browser
-
 namespace mmltk::controller::browser {
 TEST_CASE("Optional deployment controls retain typed member identities and resolve the calibration dialog in each workflow", "[browser][settings][deployment]") {
- namespace rf=backend::models::rfdetr;
+ namespace rf = backend::models::rfdetr;
  std::vector<std::string> sources, paths, enabled;
  bool has_predict_backend = false;
- VisitSettingsLeaves<contracts::GuiSettingsState>([&]<class Owner,class Declaration,class Member>(const auto& field) {
-  if constexpr (std::same_as<Owner,rf::PredictRequest> && std::same_as<Member,std::optional<rf::InferenceArtifactKind>>) {
+ VisitSettingsLeaves<contracts::GuiSettingsState>([&]<class Owner, class Declaration, class Member>(const auto& field) {
+  if constexpr (std::same_as<Owner, rf::PredictRequest> && std::same_as<Member, std::optional<rf::InferenceArtifactKind>>) {
    CHECK(field.path == "workflows.predict.request.backend");
    CHECK(field.mutable_leaf);
    CHECK(field.stable_id == application_settings_field_stable_id("workflows.predict.request.backend"));
    has_predict_backend = true;
   }
-  if constexpr (std::same_as<Owner,rf::OptionalDeploymentRequest> || std::same_as<Owner,rf::DeploymentCalibration>) {
+  if constexpr (std::same_as<Owner, rf::OptionalDeploymentRequest> || std::same_as<Owner, rf::DeploymentCalibration>) {
    REQUIRE(field.mutable_leaf);
-   REQUIRE(field.stable_id==application_settings_field_stable_id(field.path));
+   REQUIRE(field.stable_id == application_settings_field_stable_id(field.path));
    std::string projected;
    std::size_t optional_parents = 0;
    field.VisitAncestors([&]<class Parent>() {
@@ -2002,18 +2001,21 @@ TEST_CASE("Optional deployment controls retain typed member identities and resol
    CHECK(field.identity.valid());
    if constexpr (std::same_as<Owner, rf::DeploymentCalibration>) {
     CHECK(optional_parents == (field.workflows.allows(contracts::FeatureId::Export) ? 1U : 2U));
-   } else CHECK(optional_parents == 0);
-   if constexpr (std::same_as<Owner,rf::OptionalDeploymentRequest>) {
-    static_assert(std::same_as<Member,bool>);
+   } else
+    CHECK(optional_parents == 0);
+   if constexpr (std::same_as<Owner, rf::OptionalDeploymentRequest>) {
+    static_assert(std::same_as<Member, bool>);
     enabled.emplace_back(field.path);
-   } else if constexpr (std::same_as<Member,rf::CalibrationSource>) sources.emplace_back(field.path);
-   else if constexpr (std::same_as<Member,std::filesystem::path>) paths.emplace_back(field.path);
+   } else if constexpr (std::same_as<Member, rf::CalibrationSource>)
+    sources.emplace_back(field.path);
+   else if constexpr (std::same_as<Member, std::filesystem::path>)
+    paths.emplace_back(field.path);
   }
  });
  REQUIRE(has_predict_backend);
- REQUIRE(enabled.size()==4);
- REQUIRE(paths.size()==5);
- REQUIRE(sources.size()==paths.size());
+ REQUIRE(enabled.size() == 4);
+ REQUIRE(paths.size() == 5);
+ REQUIRE(sources.size() == paths.size());
  auto defaults = contracts::default_gui_settings_state();
  auto& installed = defaults.workflows.predict.request.deployment.emplace();
  installed.calibration.emplace().path = "/existing.npy";
@@ -2021,17 +2023,19 @@ TEST_CASE("Optional deployment controls retain typed member identities and resol
  ApplicationSchema<ApplicationSystems>::VisitSettingsDefaults(defaults, [&]<class Owner, class Declaration, class Member>(const auto& field, const Member& value) {
   if constexpr (std::same_as<Owner, rf::DeploymentCalibration> && std::same_as<Member, std::filesystem::path>) {
    ++calibrated_paths;
-   if (field.path.starts_with("workflows.predict.")) CHECK(&value == &installed.calibration->path);
-   else CHECK(value == rf::DeploymentCalibration{}.path);
+   if (field.path.starts_with("workflows.predict."))
+    CHECK(&value == &installed.calibration->path);
+   else
+    CHECK(value == rf::DeploymentCalibration{}.path);
   }
  });
  CHECK(calibrated_paths == paths.size());
- const auto entries=services::file_dialog_catalog().entries();
- for (const auto& path:paths) {
-  const auto dialog=std::ranges::find(entries,application_settings_field_stable_id(path),&services::FileDialogDescriptor::stable_id);
-  REQUIRE(dialog!=entries.end());
+ const auto entries = services::file_dialog_catalog().entries();
+ for (const auto& path : paths) {
+  const auto dialog = std::ranges::find(entries, application_settings_field_stable_id(path), &services::FileDialogDescriptor::stable_id);
+  REQUIRE(dialog != entries.end());
   CHECK(std::ranges::find(sources, dialog->calibration_source_path.view()) != sources.end());
   CHECK_FALSE(dialog->defer_apply());
  }
 }
-}
+}  // namespace mmltk::controller::browser

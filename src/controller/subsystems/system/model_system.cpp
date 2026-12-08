@@ -73,11 +73,11 @@ ModelArtifactAdmission ArtifactModelRuntime::Acquire(const contracts::ModelSelec
   training_config = std::move(resolved.artifacts.config);
   task = training_config->task;
  } else if (key.input == contracts::ModelArtifactInputKind::Onnx) {
-  auto inspected=rfdetr::inspect_onnx_artifact(proof,stop);
-  const auto& info=inspected.model;
+  auto inspected = rfdetr::inspect_onnx_artifact(proof, stop);
+  const auto& info = inspected.model;
   evidence = std::move(inspected.evidence);
   layout = *info.class_layout;
-  deployment=info.deployment;
+  deployment = info.deployment;
   task = info.output_contract ? info.output_contract->task : info.has_masks ? rfdetr::ModelTask::Segmentation : rfdetr::ModelTask::Detection;
  } else {
   rfdetr::ModelArtifactRequest request;
@@ -86,7 +86,7 @@ ModelArtifactAdmission ArtifactModelRuntime::Acquire(const contracts::ModelSelec
   const auto info = rfdetr::inspect_tensorrt_model(request, inspection_device, stop, proof);
   if (!info.class_layout) throw std::runtime_error("TensorRT class inspection is unavailable");
   layout = *info.class_layout;
-  deployment=info.deployment;
+  deployment = info.deployment;
   task = info.output_contract ? info.output_contract->task : info.has_masks ? rfdetr::ModelTask::Segmentation : rfdetr::ModelTask::Detection;
  }
  if (stop.stop_requested()) throw std::runtime_error("model selection cancelled");
@@ -96,7 +96,7 @@ ModelArtifactAdmission ArtifactModelRuntime::Acquire(const contracts::ModelSelec
   .artifact = artifact.string(),
   .class_layout = rfdetr::ResolvedClassLayout(std::move(layout)).summary(),
   .task = task,
-  .deployment=std::move(deployment),
+  .deployment = std::move(deployment),
   .training_config = std::move(training_config),
   .training_capabilities = capabilities,
   .encoder_pretraining = std::move(encoder_pretraining),
@@ -160,7 +160,7 @@ contracts::ModelUiState ModelSystem::Select(const contracts::ModelSelectionReque
      .artifact = std::move(artifact.artifact),
      .class_layout = std::move(artifact.class_layout),
      .task = artifact.task,
-     .deployment=std::move(artifact.deployment),
+     .deployment = std::move(artifact.deployment),
      .training_config = std::move(artifact.training_config),
      .training_capabilities = artifact.training_capabilities,
      .encoder_pretraining = std::move(artifact.encoder_pretraining)

@@ -2152,8 +2152,7 @@ class Wrapper {
    "run", "--rm", "--init", "--pull", "never", "--name", name, "--read-only", "--cap-drop", "ALL", "--security-opt", "no-new-privileges", "--network", "none", "--gpus", "all", "--user", user(),
    "--env", "NVIDIA_DRIVER_CAPABILITIES=all", "--tmpfs", "/tmp:rw,nosuid,nodev,size=64m", "--volume", executable_path + ":/diagnostic/probe:ro", "--entrypoint", "/usr/bin/timeout"
   };
-  for (std::size_t i = 0; i < inputs.size(); ++i)
-   append(args, {"--volume", inputs[i] + ":/diagnostic/input/" + std::to_string(i) + ":ro"});
+  for (std::size_t i = 0; i < inputs.size(); ++i) append(args, {"--volume", inputs[i] + ":/diagnostic/input/" + std::to_string(i) + ":ro"});
   common_groups();
   labels(args, "diagnose-gpu-program");
   append(args, groups);
@@ -2172,14 +2171,17 @@ class Wrapper {
   std::size_t option = 0;
   while (option < arguments.size()) {
    const auto& flag = arguments[option];
-   if (flag == "--torch") torch = true;
-   else if (flag == "--onnx") onnx = true;
+   if (flag == "--torch")
+    torch = true;
+   else if (flag == "--onnx")
+    onnx = true;
    else if (flag == "--input") {
     require(++option < arguments.size(), "--input requires a readable file path");
     auto path = existing(arguments[option]);
     require(fs::is_regular_file(path) && access(path.c_str(), R_OK) == 0 && !path.contains(':'), "--input requires a readable regular file whose path contains no colon");
     inputs.push_back(std::move(path));
-   } else break;
+   } else
+    break;
    ++option;
   }
   arguments = tail(arguments, option);
@@ -2196,8 +2198,9 @@ class Wrapper {
   const auto artifacts = artifact_directory("gpu-program"), name = container_name + "-gpu-program-build";
   Args args{
    "run", "--rm", "--init", "--pull", "never", "--name", name, "--read-only", "--cap-drop", "ALL", "--security-opt", "no-new-privileges", "--network", "none", "--user", user(), "--tmpfs",
-   "/tmp:rw,nosuid,nodev,size=256m", "--volume", parent(source) + ":/diagnostic/source:ro", "--volume", repo + "/third_party/json/include:/diagnostic/include:ro", "--volume", artifacts + ":/diagnostic/output:rw", "--env", "MMLTK_DIAGNOSTIC_SOURCE=" + filename(source),
-   "--env", std::string("MMLTK_DIAGNOSTIC_TORCH=") + (torch ? "1" : "0"), "--env", std::string("MMLTK_DIAGNOSTIC_ONNX=") + (onnx ? "1" : "0"), "--entrypoint", "/usr/bin/timeout"
+   "/tmp:rw,nosuid,nodev,size=256m", "--volume", parent(source) + ":/diagnostic/source:ro", "--volume", repo + "/third_party/json/include:/diagnostic/include:ro", "--volume",
+   artifacts + ":/diagnostic/output:rw", "--env", "MMLTK_DIAGNOSTIC_SOURCE=" + filename(source), "--env", std::string("MMLTK_DIAGNOSTIC_TORCH=") + (torch ? "1" : "0"), "--env",
+   std::string("MMLTK_DIAGNOSTIC_ONNX=") + (onnx ? "1" : "0"), "--entrypoint", "/usr/bin/timeout"
   };
   labels(args, "diagnose-gpu-program");
   log("standalone diagnostic artifacts: " + artifacts);
@@ -2260,15 +2263,16 @@ class Wrapper {
   const auto tools_id = image_id(tools_image), tools_alias = image_alias("tools", tools_id);
   const auto input = fingerprint({revision, donor, tools_id},
               {"docker/Dockerfile.rfdetr-oracle", "docker/nvidia-payload.json", "tools/oracle/rfdetr_oracle_requirements.txt", "tools/oracle/generate_rfdetr_upstream_oracle.cpp",
-               "tools/oracle/rfdetr_deployment_requirements.txt", "tools/oracle/native_catalog.cpp", "tools/oracle/native_catalog.h", "tools/oracle/rfdetr_sources.json", "src/backend/models/rfdetr/contract/preset_catalog.h",
-               "src/backend/models/rfdetr/contract/model_topology.h", "src/backend/models/rfdetr/contract/encoder_pretraining.h", "src/backend/models/rfdetr/contract/training_supervision.h",
-               "src/backend/models/rfdetr/contract/weight_catalog.h", "src/backend/models/rfdetr/contract/class_layout.h", "src/backend/models/rfdetr/contract/output_roles.h",
-               "src/backend/models/rfdetr/contract/model_config.cpp", "src/backend/models/rfdetr/contract/model_config.h", "src/backend/models/rfdetr/contract/weight_catalog.cpp",
-               "src/backend/models/rfdetr/contract/contract.h", "src/backend/models/contract/capabilities.h", "src/common/types/string_utils.h", "src/backend/data/catalog/keypoint_visibility.h",
-               "src/backend/data/catalog/class_catalog.h", "src/backend/data/catalog/keypoint_schema.h", "src/frameworks/reflection/include/mmltk/frameworks/reflection/materializer.h",
-               "src/frameworks/reflection/reflection_metadata.h", "src/frameworks/reflection/reflected_field_policy.h", "src/frameworks/reflection/field_policy.h",
-               "src/frameworks/reflection/declaration_annotations.h", "src/frameworks/reflection/reflected_declarations.h", "tools/support/cpp_support.cpp", "tools/support/cpp_text.cpp",
-               "tools/support/cpp_digest.cpp", "tools/CMakeLists.txt", "tools/cmake/Toolchain.cmake", "tools/cmake/RuntimeClosure.cmake", "tools/cmake/StdModules.cmake"}),
+               "tools/oracle/rfdetr_deployment_requirements.txt", "tools/oracle/native_catalog.cpp", "tools/oracle/native_catalog.h", "tools/oracle/rfdetr_sources.json",
+               "src/backend/models/rfdetr/contract/preset_catalog.h", "src/backend/models/rfdetr/contract/model_topology.h", "src/backend/models/rfdetr/contract/encoder_pretraining.h",
+               "src/backend/models/rfdetr/contract/training_supervision.h", "src/backend/models/rfdetr/contract/weight_catalog.h", "src/backend/models/rfdetr/contract/class_layout.h",
+               "src/backend/models/rfdetr/contract/output_roles.h", "src/backend/models/rfdetr/contract/model_config.cpp", "src/backend/models/rfdetr/contract/model_config.h",
+               "src/backend/models/rfdetr/contract/weight_catalog.cpp", "src/backend/models/rfdetr/contract/contract.h", "src/backend/models/contract/capabilities.h",
+               "src/common/types/string_utils.h", "src/backend/data/catalog/keypoint_visibility.h", "src/backend/data/catalog/class_catalog.h", "src/backend/data/catalog/keypoint_schema.h",
+               "src/frameworks/reflection/include/mmltk/frameworks/reflection/materializer.h", "src/frameworks/reflection/reflection_metadata.h", "src/frameworks/reflection/reflected_field_policy.h",
+               "src/frameworks/reflection/field_policy.h", "src/frameworks/reflection/declaration_annotations.h", "src/frameworks/reflection/reflected_declarations.h", "tools/support/cpp_support.cpp",
+               "tools/support/cpp_text.cpp", "tools/support/cpp_digest.cpp", "tools/CMakeLists.txt", "tools/cmake/Toolchain.cmake", "tools/cmake/RuntimeClosure.cmake",
+               "tools/cmake/StdModules.cmake"}),
              image = image_name + "-rfdetr-oracle";
   task([&] {
    cached_image("default", "-", image, repo + "/docker/Dockerfile.rfdetr-oracle", "rfdetr-oracle", input, repo,
@@ -2441,8 +2445,11 @@ class Wrapper {
    require(capability.at("fp32") == true && (encoder_pretraining_only || (capability.at("fp16") == true && capability.at("bf16").is_boolean())), "required oracle precision capability unavailable");
   }
   const auto generation_input = image_input + "\n" + source_trees + "\n" + sdpa + "\n" + capability.dump();
-  const auto input = sha(generation_input + (selected_case.empty() ? "" : "\ncase=" + selected_case) + (backward_operators ? "\nbackward_operators=true" : "") +
-                         (export_reference ? "\nexport_reference=true" : "") + (deployment ? "\nmode=quantization" : encoder_pretraining_only ? "\nmode=encoder-pretraining" : "\nmode=detector"));
+  const auto input =
+   sha(generation_input + (selected_case.empty() ? "" : "\ncase=" + selected_case) + (backward_operators ? "\nbackward_operators=true" : "") + (export_reference ? "\nexport_reference=true" : "") +
+       (deployment                 ? "\nmode=quantization"
+        : encoder_pretraining_only ? "\nmode=encoder-pretraining"
+                                   : "\nmode=detector"));
   if (output.empty()) {
    output = cache + "/tests/rfdetr/upstream/" + input + (inventory_only ? "-inventory" : "");
    if (!prepare_only) prepare_logging(output + "/wrapper.log");
@@ -2480,13 +2487,17 @@ class Wrapper {
    require(retained.value("backward_operators", false) == backward_operators, "cached upstream diagnostic selection differs");
    require(retained.value("export_reference", false) == export_reference, "cached upstream export reference selection differs");
    require(retained.value("mode", std::string("detector")) == (deployment ? "quantization" : encoder_pretraining_only ? "encoder-pretraining" : "detector"), "cached upstream evidence mode differs");
-   require(retained.at("status") == (deployment ? "quantization_references_complete_native_comparison_pending" : encoder_pretraining_only ? "encoder_references_complete_native_comparison_pending"
-                                     : inventory_only         ? "verified_inventory_complete"
-                                      : selected_case.empty() ? "references_complete_native_comparison_pending"
-                                                              : "selected_reference_native_comparison_pending"),
+   require(retained.at("status") == (deployment                 ? "quantization_references_complete_native_comparison_pending"
+                                     : encoder_pretraining_only ? "encoder_references_complete_native_comparison_pending"
+                                      : inventory_only          ? "verified_inventory_complete"
+                                       : selected_case.empty()  ? "references_complete_native_comparison_pending"
+                                                                : "selected_reference_native_comparison_pending"),
     "cached upstream evidence is incomplete");
    if (!inventory_only)
-    require(retained.at("format") == (deployment ? "mmltk.rfdetr.quantization.v1" : encoder_pretraining_only ? "mmltk.rfdetr.encoder-pretraining.v1" : "mmltk.rfdetr.upstream-oracle.v2") && retained.at("precision_capability") == capability,
+    require(retained.at("format") == (deployment                 ? "mmltk.rfdetr.quantization.v1"
+                                      : encoder_pretraining_only ? "mmltk.rfdetr.encoder-pretraining.v1"
+                                                                 : "mmltk.rfdetr.upstream-oracle.v2") &&
+             retained.at("precision_capability") == capability,
      "cached reference precision capability differs from current hardware");
   } else
    status = owned_docker(name, args).status;
@@ -2503,8 +2514,10 @@ class Wrapper {
   }
   release_mutation();
   if (deployment) {
-   if (prepare_only) test_environment.push_back("MMLTK_RFDETR_QUANTIZATION_DIR=" + host_path(output));
-   else log("deployment reference ready: " + output + "/manifest.json");
+   if (prepare_only)
+    test_environment.push_back("MMLTK_RFDETR_QUANTIZATION_DIR=" + host_path(output));
+   else
+    log("deployment reference ready: " + output + "/manifest.json");
    return 0;
   }
   if (encoder_pretraining_only) {

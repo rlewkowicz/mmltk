@@ -8,22 +8,18 @@ namespace mmltk::backend::models::rfdetr {
 namespace io = mmltk::common::io;
 namespace {
 bool same_path(const std::filesystem::path& first, const std::filesystem::path& second) {
- if (io::resolved_file_entry(first)==io::resolved_file_entry(second)) return true;
- if (std::filesystem::weakly_canonical(std::filesystem::absolute(first))==std::filesystem::weakly_canonical(std::filesystem::absolute(second))) return true;
+ if (io::resolved_file_entry(first) == io::resolved_file_entry(second)) return true;
+ if (std::filesystem::weakly_canonical(std::filesystem::absolute(first)) == std::filesystem::weakly_canonical(std::filesystem::absolute(second))) return true;
  return std::filesystem::exists(first) && std::filesystem::exists(second) && std::filesystem::equivalent(first, second);
 }
 }  // namespace
-void require_distinct_artifact_paths(std::span<const std::filesystem::path> inputs, std::span<const std::filesystem::path> artifacts,
-                                     std::span<const std::filesystem::path> additional_outputs) {
+void require_distinct_artifact_paths(std::span<const std::filesystem::path> inputs, std::span<const std::filesystem::path> artifacts, std::span<const std::filesystem::path> additional_outputs) {
  std::vector<std::filesystem::path> protected_paths(inputs.begin(), inputs.end());
  const auto destination = [&](const std::filesystem::path& path) {
-  if (std::filesystem::is_symlink(path) && !std::filesystem::exists(path))
-   throw std::invalid_argument("artifact destination is a dangling symlink: " + path.string());
-  if (std::filesystem::exists(path) && !std::filesystem::is_regular_file(path))
-   throw std::invalid_argument("artifact destination must be a regular file: " + path.string());
+  if (std::filesystem::is_symlink(path) && !std::filesystem::exists(path)) throw std::invalid_argument("artifact destination is a dangling symlink: " + path.string());
+  if (std::filesystem::exists(path) && !std::filesystem::is_regular_file(path)) throw std::invalid_argument("artifact destination must be a regular file: " + path.string());
   for (const auto& existing : protected_paths) {
-   if (!existing.empty() && same_path(path, existing))
-    throw std::invalid_argument("artifact path collision: " + path.string() + " and " + existing.string());
+   if (!existing.empty() && same_path(path, existing)) throw std::invalid_argument("artifact path collision: " + path.string() + " and " + existing.string());
   }
   protected_paths.push_back(path);
  };
@@ -31,27 +27,29 @@ void require_distinct_artifact_paths(std::span<const std::filesystem::path> inpu
   if (artifact.empty()) continue;
   for (const auto& entry : class_artifact_paths(artifact)) destination(entry);
  }
- for (const auto& path:additional_outputs) destination(path);
+ for (const auto& path : additional_outputs) destination(path);
 }
 ArtifactDestination ArtifactDestination::Observe(const std::filesystem::path& destination, std::stop_token stop) {
- auto selected=detail::class_artifact_lock(destination);
- const auto lease=detail::lock_class_artifact(selected, false, stop);
- const auto name=io::resolved_file_entry(destination);
- const auto path=selected.anchored_directory()/name.filename();
- const auto companion=class_companion_path(path);
- ArtifactDestination observation{name,selected,io::FileSnapshot::ReadIfRegular(path),io::FileSnapshot::ReadIfRegular(companion),
-                                io::FileSnapshot::ReadSymbolicLink(path),io::FileSnapshot::ReadSymbolicLink(companion)};
+ auto selected = detail::class_artifact_lock(destination);
+ const auto lease = detail::lock_class_artifact(selected, false, stop);
+ const auto name = io::resolved_file_entry(destination);
+ const auto path = selected.anchored_directory() / name.filename();
+ const auto companion = class_companion_path(path);
+ ArtifactDestination observation{
+  name, selected, io::FileSnapshot::ReadIfRegular(path), io::FileSnapshot::ReadIfRegular(companion), io::FileSnapshot::ReadSymbolicLink(path), io::FileSnapshot::ReadSymbolicLink(companion)
+ };
  selected.RequireUnchanged();
  return observation;
 }
-ClassArtifactPublication::ClassArtifactPublication(const std::filesystem::path& destination, const std::filesystem::path& explicit_descriptor,std::optional<ArtifactDestination> observed, std::stop_token stop)
+ClassArtifactPublication::ClassArtifactPublication(
+ const std::filesystem::path& destination, const std::filesystem::path& explicit_descriptor, std::optional<ArtifactDestination> observed, std::stop_token stop)
     : previous_(observed ? std::move(*observed) : ArtifactDestination::Observe(destination, stop)), stop_(stop) {
- if (io::resolved_file_entry(destination)!=previous_.path) throw std::runtime_error("publication differs from observed destination");
+ if (io::resolved_file_entry(destination) != previous_.path) throw std::runtime_error("publication differs from observed destination");
  if (!explicit_descriptor.empty()) require_distinct_artifact_paths(std::array{explicit_descriptor}, std::array{destination});
  {
-  const auto admission=detail::lock_class_artifact(previous_.lock, false, stop_, true);
-  destination_=previous_.lock.anchored_directory()/previous_.path.filename();
-  companion_=class_companion_path(destination_);
+  const auto admission = detail::lock_class_artifact(previous_.lock, false, stop_, true);
+  destination_ = previous_.lock.anchored_directory() / previous_.path.filename();
+  companion_ = class_companion_path(destination_);
   RequirePreviousUnchanged();
   if (previous_.companion) {
    if (!previous_.artifact) throw std::invalid_argument("class companion has no artifact");
@@ -70,7 +68,7 @@ io::ScopedFd ClassArtifactPublication::LockPreviousArtifact() const {
 }
 void ClassArtifactPublication::RequirePreviousUnchanged() const {
  previous_.lock.RequireUnchanged();
- if (io::FileSnapshot::ReadSymbolicLink(destination_)!=previous_.artifact_link || io::FileSnapshot::ReadSymbolicLink(companion_)!=previous_.companion_link)
+ if (io::FileSnapshot::ReadSymbolicLink(destination_) != previous_.artifact_link || io::FileSnapshot::ReadSymbolicLink(companion_) != previous_.companion_link)
   throw std::runtime_error("artifact destination link changed during publication");
  if (previous_.artifact)
   previous_.artifact->RequireUnchanged(destination_);
@@ -84,13 +82,13 @@ void ClassArtifactPublication::RequirePreviousUnchanged() const {
 std::shared_ptr<const ClassArtifactAdmission> ClassArtifactPublication::InstalledBundle::Admit(const std::filesystem::path& path, std::stop_token stop) && {
  return std::make_shared<const ClassArtifactAdmission>(std::move(file), path, companion, stop);
 }
-void ClassArtifactPublication::Publish(std::optional<ModelClassDescriptor> descriptor, std::function_ref<bool()> cancelled,
- std::function_ref<void()> verify_sources, InstalledBundle* installed, const io::Sha256Digest* expected_sha256) {
+void ClassArtifactPublication::Publish(
+ std::optional<ModelClassDescriptor> descriptor, std::function_ref<bool()> cancelled, std::function_ref<void()> verify_sources, InstalledBundle* installed, const io::Sha256Digest* expected_sha256) {
  if (published_) throw std::logic_error("RF-DETR artifact already published");
  if (stop_.stop_requested() || cancelled()) throw ArtifactPublicationCancelled{};
  InstalledBundle bundle;
  if (descriptor || installed || expected_sha256) {
-  auto digests = io::try_file_digests(staged_, false, [&]{ return stop_.stop_requested() || cancelled(); });
+  auto digests = io::try_file_digests(staged_, false, [&] { return stop_.stop_requested() || cancelled(); });
   if (!digests) throw ArtifactPublicationCancelled{};
   if (expected_sha256 && digests->sha256 != *expected_sha256) throw std::runtime_error("staged artifact differs from its prepared payload");
   bundle.file = std::move(*digests);
@@ -102,13 +100,16 @@ void ClassArtifactPublication::Publish(std::optional<ModelClassDescriptor> descr
 void ClassArtifactPublication::PublishCopy(const ClassArtifactAdmission& source, std::function_ref<void()> verify) {
  if (published_) throw std::logic_error("RF-DETR artifact already published");
  const auto inputs = class_artifact_paths(source.artifact_path(), source.descriptor_path());
- require_distinct_artifact_paths(inputs,std::array{previous_.path});
+ require_distinct_artifact_paths(inputs, std::array{previous_.path});
  source.RequireUnchanged(stop_);
  const auto file = io::FileHandle::open_nonblocking(source.artifact_path());
- source.file()->snapshot.RequireUnchanged(file.get(),source.artifact_path());
+ source.file()->snapshot.RequireUnchanged(file.get(), source.artifact_path());
  std::filesystem::copy_file("/proc/self/fd/" + std::to_string(file.get()), staged_);
  source.RequireUnchanged(stop_);
- Commit(source.companion_descriptor(), [] { return false; }, [&] { verify(); source.RequireNamedSourcesUnchanged(stop_); });
+ Commit(source.companion_descriptor(), [] { return false; }, [&] {
+  verify();
+  source.RequireNamedSourcesUnchanged(stop_);
+ });
 }
 void ClassArtifactPublication::Commit(const ModelClassDescriptor* descriptor, std::function_ref<bool()> cancelled, std::function_ref<void()> verify_sources, InstalledBundle* installed) {
  const auto checkpoint = [&] {
@@ -184,7 +185,7 @@ void ClassArtifactPublication::Commit(const ModelClassDescriptor* descriptor, st
    io::sync_parent_directory(destination_);
   } catch (...) {
    staging_->published();
-   throw std::runtime_error("RF-DETR publication rollback failed; previous bundle retained at " + (previous_.path.parent_path()/staging_->path().filename()).string());
+   throw std::runtime_error("RF-DETR publication rollback failed; previous bundle retained at " + (previous_.path.parent_path() / staging_->path().filename()).string());
   }
   throw;
  }

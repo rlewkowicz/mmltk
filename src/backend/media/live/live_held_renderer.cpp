@@ -18,9 +18,7 @@ struct LiveHeldRenderer::Resources {
   std::shared_ptr<LiveAnalyzedInput> submitting;
  };
  explicit Resources(std::shared_ptr<const LiveAnalysisOrigin> source)
-     : origin(std::move(source)),
-       context(origin->device, gpu::cuda_image_copy_backend(), gpu::DeviceContextMode::PrimaryInterop, -1, origin->execution),
-       drawing(std::in_place, *origin) {}
+     : origin(std::move(source)), context(origin->device, gpu::cuda_image_copy_backend(), gpu::DeviceContextMode::PrimaryInterop, -1, origin->execution), drawing(std::in_place, *origin) {}
  std::shared_ptr<const LiveAnalysisOrigin> origin;
  gpu::DeviceContext context;
  std::optional<Drawing> drawing;
@@ -50,8 +48,8 @@ void LiveHeldRenderer::Release() noexcept {
   resources_.reset();
  } catch (...) { Quarantine(cudaErrorUnknown); }
 }
-void LiveHeldRenderer::Render(gpu::SystemImageRuntime& receiver, gpu::SystemImageRuntime::OutputCandidate& candidate,
- const LiveAnalysisProduct& selected, LiveAnalysisProduct& result, std::shared_ptr<const LivePolicyRead> policy, LiveViewRequest request, LiveDisplaySettings display, std::stop_token stop) {
+void LiveHeldRenderer::Render(gpu::SystemImageRuntime& receiver, gpu::SystemImageRuntime::OutputCandidate& candidate, const LiveAnalysisProduct& selected, LiveAnalysisProduct& result,
+ std::shared_ptr<const LivePolicyRead> policy, LiveViewRequest request, LiveDisplaySettings display, std::stop_token stop) {
  const auto& original = selected.rendering_;
  if (!original || !original->completion || !original->origin() || !original->origin()->policies || !original->source() || !original->completion->candidates() || !original->decisions)
   throw std::invalid_argument("Selected Live source has no retained decision input");

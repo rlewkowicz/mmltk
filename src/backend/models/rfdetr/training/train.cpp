@@ -15,6 +15,7 @@
 #include "src/backend/models/rfdetr/contract/preset_catalog.h"
 #include "src/backend/models/rfdetr/core/runtime.h"
 #include "src/backend/models/rfdetr/core/class_layout.h"
+#include "src/backend/models/rfdetr/core/artifact_publication.h"
 #include "src/backend/models/rfdetr/core/detection_ops.h"
 #include "src/backend/models/rfdetr/core/detection_types.h"
 #include "src/backend/models/rfdetr/core/model_state.h"
@@ -247,8 +248,7 @@ TrainRunResult TrainingRuntimeOwner::Impl::run(std::unique_ptr<TrainingTelemetry
   std::shared_ptr<mmltk::common::concurrency::WorkerPool> reader_pool;
   const auto training_file = std::ranges::find(admitted_files, std::filesystem::absolute(options.train_compiled_path), &AdmittedFile::path);
   if (training_file == admitted_files.end()) throw std::logic_error("training source lacks admitted file metadata");
-  if (main_process && options.deployment && options.deployment->calibration && options.deployment->calibration->source == CalibrationSource::TrainingSplit)
-   calibration_split = training_file->snapshot;
+  if (main_process && options.deployment && options.deployment->calibration && options.deployment->calibration->source == CalibrationSource::TrainingSplit) calibration_split = training_file->snapshot;
   auto make_loader_config_for = [&](const std::filesystem::path& compiled_path, size_t loader_batch_size, int prefetch_factor, bool training) {
    auto config = make_loader_config(compiled_path.string(), loader_batch_size, false, prefetch_factor, train_runtime.split().gather_threads, train_runtime.loader_affinity_string(), options.device_id,
     static_cast<uint64_t>(options.seed));
@@ -937,65 +937,63 @@ TrainRunResult TrainingRuntimeOwner::run(std::unique_ptr<TrainingTelemetryWriter
 TrainRunResult run_training(const TrainRequest& options, std::function_ref<std::stop_token()> deployment_stop) {
  std::unique_ptr<TrainingTelemetryWriter> writer;
  std::optional<common::io::FileSnapshot> calibration_split;
- auto result=TrainingRuntimeOwner(options).run(writer, calibration_split);
+ auto result = TrainingRuntimeOwner(options).run(writer, calibration_split);
  if (!options.deployment || !writer || !result.selected) return result;
- auto& outcome=result.deployment.emplace();
- outcome.precision=options.deployment->precision;
+ auto& outcome = result.deployment.emplace();
+ outcome.precision = options.deployment->precision;
  try {
   if (!writer->HasCommittedSelection(*result.selected)) throw std::runtime_error("selected native training result was not committed");
-  const auto stop=deployment_stop();
-  const auto manifest=options.output_dir/"selected.json";
+  const auto stop = deployment_stop();
+  const auto manifest = options.output_dir / "selected.json";
   ArtifactEvidence selected;
-  const auto published=read_training_selection(manifest, &selected, stop);
-  if (published!=*result.selected) throw std::runtime_error("published training selection changed before deployment");
+  const auto published = read_training_selection(manifest, &selected, stop);
+  if (published != *result.selected) throw std::runtime_error("published training selection changed before deployment");
   if (calibration_split) {
-   selected.verify_sources = [manifest_verifier = std::move(selected.verify_sources), snapshot = *calibration_split,
-                              path = options.train_compiled_path](std::stop_token token) {
+   selected.verify_sources = [manifest_verifier = std::move(selected.verify_sources), snapshot = *calibration_split, path = options.train_compiled_path](std::stop_token token) {
     manifest_verifier(token);
     snapshot.RequireUnchanged(path);
    };
   }
   ExportOnnxRequest request;
-  request.weights_path=published.artifact.path;
-  request.preset_name=result.artifacts.config.preset_name;
-  request.resolution=result.artifacts.config.resolution;
-  request.device_id=options.device_id;
-  request.deployment=*options.deployment;
-  const ml::runtime::BorrowedCommandStream stream{ml::cuda::current_torch_cuda_stream(options.device_id),true};
-  const std::array names{options.output_dir/"selected.onnx",options.output_dir/"selected.engine"};
-  auto graph_destination=ArtifactDestination::Observe(names[0],stop);
-  auto engine_destination=ArtifactDestination::Observe(names[1],stop);
-  auto graph=DeploymentGraph::FromModel(request,std::move(selected),stream,stop,options.train_compiled_path);
-  graph->RequireDestinations(names,{},std::array{manifest});
+  request.weights_path = published.artifact.path;
+  request.preset_name = result.artifacts.config.preset_name;
+  request.resolution = result.artifacts.config.resolution;
+  request.device_id = options.device_id;
+  request.deployment = *options.deployment;
+  const ml::runtime::BorrowedCommandStream stream{ml::cuda::current_torch_cuda_stream(options.device_id), true};
+  const std::array names{options.output_dir / "selected.onnx", options.output_dir / "selected.engine"};
+  auto graph_destination = ArtifactDestination::Observe(names[0], stop);
+  auto engine_destination = ArtifactDestination::Observe(names[1], stop);
+  auto graph = DeploymentGraph::FromModel(request, std::move(selected), stream, stop, options.train_compiled_path);
+  graph->RequireDestinations(names, {}, std::array{manifest});
   ClassArtifactPublication::InstalledBundle installed;
-  graph->Publish(names[0],options.device_id,stream,stop,{},std::move(graph_destination),&installed);
-  outcome.onnx_path=names[0];
-  const auto named = std::move(installed).Admit(names[0],stop);
+  graph->Publish(names[0], options.device_id, stream, stop, {}, std::move(graph_destination), &installed);
+  outcome.onnx_path = names[0];
+  const auto named = std::move(installed).Admit(names[0], stop);
   outcome.artifact = graph->prepared_model().deployment;
   writer->PublishDeployment(outcome);
-  auto engine=graph->Compile(names[1],options.device_id,stream,request.resolution,{},stop,[&](const auto& path){
-    outcome.engine_path=path;
-    writer->PublishDeployment(outcome);
-   },{},
-    [&]{named->RequireNamedSourcesUnchanged(stop);},std::move(engine_destination));
-  if (const auto status=engine->Close();status!=ml::runtime::kRuntimeSuccess) throw ml::runtime::CudaOperationError(status,"retire selected deployment engine");
+  auto engine = graph->Compile(names[1], options.device_id, stream, request.resolution, {}, stop, [&](const auto& path) {
+   outcome.engine_path = path;
+   writer->PublishDeployment(outcome);
+  }, {}, [&] { named->RequireNamedSourcesUnchanged(stop); }, std::move(engine_destination));
+  if (const auto status = engine->Close(); status != ml::runtime::kRuntimeSuccess) throw ml::runtime::CudaOperationError(status, "retire selected deployment engine");
   if (outcome.engine_path.empty()) throw std::runtime_error("training deployment engine did not publish");
-  outcome.status=TrainingDeploymentStatus::Deployed;
- } catch (const ArtifactPublicationCancelled&) {
-  outcome.status=TrainingDeploymentStatus::Cancelled;
- } catch (const std::exception& error) {
-  outcome.status=TrainingDeploymentStatus::Failed;
-  outcome.detail=std::string_view(error.what()).substr(0,1024);
-  std::fprintf(stderr,"selected-model deployment failed: %s\n",outcome.detail.c_str());
+  outcome.status = TrainingDeploymentStatus::Deployed;
+ } catch (const ArtifactPublicationCancelled&) { outcome.status = TrainingDeploymentStatus::Cancelled; } catch (const std::exception& error) {
+  outcome.status = TrainingDeploymentStatus::Failed;
+  outcome.detail = std::string_view(error.what()).substr(0, 1024);
+  std::fprintf(stderr, "selected-model deployment failed: %s\n", outcome.detail.c_str());
  }
- try { writer->PublishDeployment(outcome); }
- catch (const std::exception& error) {
-  std::fprintf(stderr,"selected-model deployment result persistence failed: %s\n",error.what());
+ try {
+  writer->PublishDeployment(outcome);
+ } catch (const std::exception& error) {
+  std::fprintf(stderr, "selected-model deployment result persistence failed: %s\n", error.what());
   if (outcome.status != TrainingDeploymentStatus::Failed) {
    outcome.status = TrainingDeploymentStatus::Failed;
-   outcome.detail = std::string_view(error.what()).substr(0,1024);
-   try { writer->PublishDeployment(outcome); }
-   catch (const std::exception& final_error) { std::fprintf(stderr,"selected-model deployment failure persistence failed: %s\n",final_error.what()); }
+   outcome.detail = std::string_view(error.what()).substr(0, 1024);
+   try {
+    writer->PublishDeployment(outcome);
+   } catch (const std::exception& final_error) { std::fprintf(stderr, "selected-model deployment failure persistence failed: %s\n", final_error.what()); }
   }
  }
  return result;
@@ -1007,8 +1005,9 @@ void print_training_summary(const TrainRequest& options, const TrainRunResult& r
  const auto checkpoint_path = result.checkpoint_path.string();
  std::string summary = std::format("rfdetr train[{}]: preset={} optimizer={} epochs={} selected={} checkpoint={}", source_label, result.artifacts.config.preset_name,
   cli_enum_spelling(options.recipe.optimizer), result.last_epoch + 1, best_path, checkpoint_path);
- if (result.deployment) summary += std::format(" deployment={} onnx={} engine={}", frameworks::reflection::enum_name(result.deployment->status),
-   result.deployment->onnx_path.string(),result.deployment->engine_path.string());
+ if (result.deployment)
+  summary +=
+   std::format(" deployment={} onnx={} engine={}", frameworks::reflection::enum_name(result.deployment->status), result.deployment->onnx_path.string(), result.deployment->engine_path.string());
  if (result.selected) {
   const auto& selected = *result.selected;
   summary += std::format(" selected_val_bbox_ap={:.4f} selected_val_mask_ap={} selected_metric={:.4f} best_individual_metric={:.4f}", selected.validation.bbox.ap,

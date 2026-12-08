@@ -144,8 +144,8 @@ public:
  [[nodiscard]] ArtifactCompileResult compile(
   const ArtifactCompileRequest& request, const ArtifactCancellationToken& cancellation, ArtifactProgressObserver progress = {}, ArtifactDiagnosticObserver diagnostics = {}) const;
  // Build privately and publish the immutable artifact/descriptor bundle together.
- [[nodiscard]] PreparedEngine prepared_engine(
-  std::string_view configuration, backend::models::rfdetr::InferenceArtifactKind, std::stop_token, std::function_ref<void(const std::filesystem::path&)> build, std::function_ref<void()> verify_source = []{}) const;
+ [[nodiscard]] PreparedEngine prepared_engine(std::string_view configuration, backend::models::rfdetr::InferenceArtifactKind, std::stop_token,
+  std::function_ref<void(const std::filesystem::path&)> build, std::function_ref<void()> verify_source = [] {}) const;
  [[nodiscard]] std::filesystem::path canonical_weight_path(std::string_view preset) const;
  [[nodiscard]] std::filesystem::path canonical_weight_path(std::string_view preset, const ArtifactCancellationToken& cancellation, ArtifactWeightProgressObserver progress = {}) const;
  [[nodiscard]] std::filesystem::path canonical_encoder_weight_path(

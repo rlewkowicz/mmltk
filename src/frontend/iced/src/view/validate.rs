@@ -130,7 +130,12 @@ impl Component {
                     model.model_stop_available(),
                 ))
                 .map(Message::Model),
-            crate::view::shared::deployment::view(crate::generated::FeatureId::Validate, settings, settings_edit_available).map(Message::Deployment),
+            crate::view::shared::deployment::view(
+                crate::generated::FeatureId::Validate,
+                settings,
+                settings_edit_available
+            )
+            .map(Message::Deployment),
             crate::view::shared::identified(
                 "validate.card.inputs",
                 crate::view::shared::card(
@@ -339,8 +344,16 @@ impl Component {
             Message::StopRequested => Outcome::StopRequested,
             // CLEANUP-IGNORE: Validate maps its dialog identity before the distinct model-card child outcome.
             Message::DialogRequested(id) => Outcome::DialogRequested(id),
-            Message::Deployment(crate::view::shared::deployment::Message::Browse(id)) => Outcome::DialogRequested(id),
-            Message::Deployment(message) => Outcome::SettingsEdited(crate::view::shared::deployment::update(crate::generated::FeatureId::Validate, settings, message)?),
+            Message::Deployment(crate::view::shared::deployment::Message::Browse(id)) => {
+                Outcome::DialogRequested(id)
+            }
+            Message::Deployment(message) => {
+                Outcome::SettingsEdited(crate::view::shared::deployment::update(
+                    crate::generated::FeatureId::Validate,
+                    settings,
+                    message,
+                )?)
+            }
             Message::Model(message) => {
                 let Some(outcome) = self.model_card.update(message, file_dialog, settings)? else {
                     return Ok(None);

@@ -596,10 +596,11 @@ CompiledDataset compile_coco_fixture(const FixtureSpec& spec, const fs::path& an
   labels.exceptions(std::ios::failbit | std::ios::badbit);
   for (const auto& box : index.boxes.subspan(image->first_box, image->box_count)) {
    const auto& original = *originals.at(box.annotation_id);
-   const auto bbox = original.at("bbox").get<std::array<double,4>>();
-   Json annotation{{"class", classes.at(box.class_id).at("name")}, {"bbox_xyxy", {bbox[0], bbox[1], bbox[0]+bbox[2], bbox[1]+bbox[3]}},
-                   {"image_size_wh", {image->width, image->height}}, {"image_id", sample.id}, {"category_id", original.at("category_id")},
-                   {"id", original.at("id")}, {"area", original.at("area")}, {"iscrowd", original.at("iscrowd")}, {"ignore", original.value("ignore", 0)}};
+   const auto bbox = original.at("bbox").get<std::array<double, 4>>();
+   Json annotation{
+    {"class", classes.at(box.class_id).at("name")}, {"bbox_xyxy", {bbox[0], bbox[1], bbox[0] + bbox[2], bbox[1] + bbox[3]}}, {"image_size_wh", {image->width, image->height}}, {"image_id", sample.id},
+    {"category_id", original.at("category_id")}, {"id", original.at("id")}, {"area", original.at("area")}, {"iscrowd", original.at("iscrowd")}, {"ignore", original.value("ignore", 0)}
+   };
    if (box.flags & kAnnotationMask) {
     std::string mask;
     for (const auto& run : index.mask_rle_pairs.subspan(box.mask_rle_offset, box.mask_rle_pairs)) imaging::append_mask_rle_run(mask, run.start, run.length);

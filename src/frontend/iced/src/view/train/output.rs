@@ -28,24 +28,46 @@ pub fn view<'a>(
         )));
     }
     let deployment = if model.workflow.output.saved().is_some() {
-        model.workflow.output.run().and_then(|opened| opened.deployment.as_ref())
+        model
+            .workflow
+            .output
+            .run()
+            .and_then(|opened| opened.deployment.as_ref())
     } else {
-        model.workflow.training.as_ref().and_then(|snapshot| snapshot.sources.deployment.as_ref())
+        model
+            .workflow
+            .training
+            .as_ref()
+            .and_then(|snapshot| snapshot.sources.deployment.as_ref())
     };
     if let Some(result) = deployment {
         let status = match result.status {
-            crate::generated::TrainingDeploymentStatus::Pending if model.workflow.output.saved().is_some() || model.workflow.training.as_ref().is_some_and(|snapshot| !snapshot.local.active) => "Pending (no terminal result recorded)",
+            crate::generated::TrainingDeploymentStatus::Pending
+                if model.workflow.output.saved().is_some()
+                    || model
+                        .workflow
+                        .training
+                        .as_ref()
+                        .is_some_and(|snapshot| !snapshot.local.active) =>
+            {
+                "Pending (no terminal result recorded)"
+            }
             crate::generated::TrainingDeploymentStatus::Pending => "Pending",
             crate::generated::TrainingDeploymentStatus::Deployed => "Deployed",
             crate::generated::TrainingDeploymentStatus::Failed => "Failed",
             crate::generated::TrainingDeploymentStatus::Cancelled => "Cancelled",
         };
         let precision = crate::view::shared::deployment::precision_label(result.precision);
-        content = content.push(iced::widget::container(status_text(format!(
-            "Selected model deployment · {precision} · {status}"
-        ))).id("train.output.deployment"));
+        content = content.push(
+            iced::widget::container(status_text(format!(
+                "Selected model deployment · {precision} · {status}"
+            )))
+            .id("train.output.deployment"),
+        );
         if !result.onnxpath.is_empty() {
-            content = content.push(status_text(crate::view::shared::deployment::provenance(result.artifact.as_ref())));
+            content = content.push(status_text(crate::view::shared::deployment::provenance(
+                result.artifact.as_ref(),
+            )));
         }
         for path in [&result.onnxpath, &result.enginepath, &result.detail] {
             if !path.is_empty() {

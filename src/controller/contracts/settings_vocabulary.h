@@ -48,19 +48,21 @@ inline constexpr bool is_leaf_v = [] {
 // browser mutations. Keep that distinction in the vocabulary owner so schema
 // publication, mutation admission, and capacity accounting cannot diverge.
 // An optional editable record contributes a boolean presence control and its declared leaves.
-template<class T>
+template <class T>
 inline constexpr bool editable_optional_record_v = [] {
  if constexpr (is_optional<T>::value) {
   using Record = typename is_optional<T>::value_type;
   return std::same_as<Record, backend::models::rfdetr::DeploymentBuild> || std::same_as<Record, backend::models::rfdetr::DeploymentCalibration>;
- } else return false;
+ } else
+  return false;
 }();
-template<class T>
+template <class T>
 using settings_leaf_type = std::conditional_t<editable_optional_record_v<T>, bool, T>;
 template <class T>
 inline constexpr bool is_mutable_leaf_v = [] {
  using U = std::remove_cvref_t<T>;
- if constexpr (editable_optional_record_v<U>) return true;
+ if constexpr (editable_optional_record_v<U>)
+  return true;
  else if constexpr (is_optional<U>::value) {
   return is_mutable_leaf_v<typename is_optional<U>::value_type>;
  } else if constexpr (is_vector<U>::value || is_array<U>::value) {
@@ -93,7 +95,8 @@ template <bool MutableOnly, class T>
   mmltk::frameworks::reflection::visit_materialized_bases<U>([&]<class Base>() { count += count_leaves<MutableOnly, Base>(); });
   mmltk::frameworks::reflection::visit_materialized_members<U>([&]<class Declaration>(const auto&) {
    using Member = typename Declaration::member_type;
-   if constexpr (editable_optional_record_v<Member>) count += 1U + count_leaves<MutableOnly, typename Member::value_type>();
+   if constexpr (editable_optional_record_v<Member>)
+    count += 1U + count_leaves<MutableOnly, typename Member::value_type>();
    else if constexpr (is_leaf_v<Member>)
     count += (!MutableOnly || is_mutable_member_v<Declaration, Member>) ? 1U : 0U;
    else
@@ -160,8 +163,10 @@ template <bool MutableOnly, class T, class Leaf>
      bool present = value.has_value();
      std::invoke(leaf, fact.member_name, present);
      if constexpr (!std::is_const_v<std::remove_reference_t<T>>) {
-      if (present && !value) value.emplace();
-      else if (!present) value.reset();
+      if (present && !value)
+       value.emplace();
+      else if (!present)
+       value.reset();
      }
      ++matches;
     } else {
@@ -192,7 +197,8 @@ template <class Enum, class T>
  std::optional<Enum> result;
  if (!visit_path(object, path, [&](auto, const auto& value) {
   if constexpr (std::same_as<std::remove_cvref_t<decltype(value)>, Enum>) result = value;
- })) return {};
+ }))
+  return {};
  return result;
 }
 template <class T, class Leaf>

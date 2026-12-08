@@ -31,9 +31,7 @@ using capture_internal::MakeErrnoStatus;
 using capture_internal::MakeStatus;
 using capture_internal::NowNs;
 namespace {
-bool can_return_host_read(std::uint32_t phase) noexcept {
- return phase == CaptureSlotPhaseValue(CaptureSlotPhase::kH2dActive) || phase == CaptureSlotPhaseValue(CaptureSlotPhase::kCompletionPending);
-}
+bool can_return_host_read(std::uint32_t phase) noexcept { return phase == CaptureSlotPhaseValue(CaptureSlotPhase::kH2dActive) || phase == CaptureSlotPhaseValue(CaptureSlotPhase::kCompletionPending); }
 }  // namespace
 CaptureSession::Impl::CaptureReadyResult CaptureSession::Impl::WaitForCaptureReady() {
  if (camera_fault_.load(std::memory_order_acquire)) return CaptureReadyResult::kCameraError;
@@ -322,7 +320,8 @@ Status CaptureSession::Impl::return_after_h2d(FilledCaptureSlotLease&& lease) no
    --checked_out_host_slots_;
    h2d_frames_completed_.fetch_add(1U, std::memory_order_relaxed);
    slot->phase.store(CaptureSlotPhaseValue(CaptureSlotPhase::kRequeuePending), std::memory_order_release);
-  } else if (phase != CaptureSlotPhaseValue(CaptureSlotPhase::kRequeuePending)) return {StatusCode::kNotReady, {}};
+  } else if (phase != CaptureSlotPhaseValue(CaptureSlotPhase::kRequeuePending))
+   return {StatusCode::kNotReady, {}};
   returns_pending_.store(true, std::memory_order_release);
  }
  CaptureSession::ConsumeFilledSlotLease(lease);
@@ -341,8 +340,7 @@ Status CaptureSession::Impl::retire_unconfirmed_h2d(FilledCaptureSlotLease&& lea
   slot = FindLeaseSlot(lease);
   if (!slot || failure == cudaSuccess) return MakeStatus(StatusCode::kInvalidArgument, "unproved H2D does not name an active capture read");
   const auto phase = slot->phase.load(std::memory_order_acquire);
-  if (slot->sequence != lease.sequence() || !can_return_host_read(phase))
-   return MakeStatus(StatusCode::kInvalidArgument, "unproved H2D differs from the active capture lease");
+  if (slot->sequence != lease.sequence() || !can_return_host_read(phase)) return MakeStatus(StatusCode::kInvalidArgument, "unproved H2D differs from the active capture lease");
   // Stop must wait for both quarantine installation and delivery of its cause to this run.
   slot->phase.store(CaptureSlotPhaseValue(CaptureSlotPhase::kQuarantining), std::memory_order_release);
  }

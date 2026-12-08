@@ -22,13 +22,11 @@
 #include <unordered_map>
 #include <unordered_set>
 #include <vector>
-
 namespace {
 namespace onnx = ONNX_NAMESPACE;
 using Json = nlohmann::ordered_json;
 constexpr std::size_t kMaximumDepth = 32;
 constexpr std::size_t kMaximumHeadNodes = 128;
-
 struct Options {
  std::vector<std::filesystem::path> paths;
  std::vector<std::string> matches;
@@ -60,14 +58,14 @@ Json tensor_info(const at::Tensor& tensor, bool channels) {
   result["axis_absmax"] = Json::array();
   for (std::int64_t axis = 0; axis < std::min<std::int64_t>(tensor.dim(), 2); ++axis) {
    std::vector<std::int64_t> dimensions;
-   for (std::int64_t i = 0; i < tensor.dim(); ++i) if (i != axis) dimensions.push_back(i);
+   for (std::int64_t i = 0; i < tensor.dim(); ++i)
+    if (i != axis) dimensions.push_back(i);
    const auto maximum = dimensions.empty() ? values.abs() : values.abs().amax(dimensions);
    result["axis_absmax"].push_back({{"axis", axis}, {"values", vector_values(maximum)}});
   }
  }
  return result;
 }
-
 at::ScalarType tensor_type(int type) {
  switch (type) {
   case onnx::TensorProto::FLOAT: return at::kFloat;
@@ -85,8 +83,7 @@ at::ScalarType tensor_type(int type) {
 std::size_t inline_tensor_bytes(const onnx::TensorProto& value, at::ScalarType type) {
  std::size_t elements = 1;
  for (const auto dimension : value.dims()) {
-  if (dimension < 0 || (dimension && elements > static_cast<std::size_t>(std::numeric_limits<std::int64_t>::max() / dimension)))
-   throw std::invalid_argument("invalid ONNX tensor shape");
+  if (dimension < 0 || (dimension && elements > static_cast<std::size_t>(std::numeric_limits<std::int64_t>::max() / dimension))) throw std::invalid_argument("invalid ONNX tensor shape");
   elements *= static_cast<std::size_t>(dimension);
  }
  const auto width = c10::elementSize(type);
@@ -96,9 +93,12 @@ std::size_t inline_tensor_bytes(const onnx::TensorProto& value, at::ScalarType t
   if (value.raw_data().size() != bytes) throw std::invalid_argument("ONNX raw tensor size mismatch");
  } else {
   int count = value.int32_data_size();
-  if (type == at::kFloat) count = value.float_data_size();
-  else if (type == at::kDouble) count = value.double_data_size();
-  else if (type == at::kLong) count = value.int64_data_size();
+  if (type == at::kFloat)
+   count = value.float_data_size();
+  else if (type == at::kDouble)
+   count = value.double_data_size();
+  else if (type == at::kLong)
+   count = value.int64_data_size();
   if (static_cast<std::size_t>(count) != elements) throw std::invalid_argument("ONNX typed tensor size mismatch");
  }
  return bytes;
@@ -111,9 +111,7 @@ at::Tensor tensor_value(const onnx::TensorProto& value, at::ScalarType type) {
   std::memcpy(tensor.data_ptr(), value.raw_data().data(), tensor.nbytes());
   return tensor;
  }
- const auto copy = [&](const auto& elements) {
-  std::memcpy(tensor.data_ptr(), elements.data(), tensor.nbytes());
- };
+ const auto copy = [&](const auto& elements) { std::memcpy(tensor.data_ptr(), elements.data(), tensor.nbytes()); };
  switch (value.data_type()) {
   case onnx::TensorProto::FLOAT: copy(value.float_data()); break;
   case onnx::TensorProto::DOUBLE: copy(value.double_data()); break;
@@ -122,8 +120,10 @@ at::Tensor tensor_value(const onnx::TensorProto& value, at::ScalarType type) {
   default:
    for (std::int64_t i = 0; i < tensor.numel(); ++i) {
     const auto bits = static_cast<std::uint32_t>(value.int32_data(static_cast<int>(i)));
-    if (tensor.element_size() == 2) static_cast<std::uint16_t*>(tensor.data_ptr())[i] = static_cast<std::uint16_t>(bits);
-    else static_cast<std::uint8_t*>(tensor.data_ptr())[i] = static_cast<std::uint8_t>(bits);
+    if (tensor.element_size() == 2)
+     static_cast<std::uint16_t*>(tensor.data_ptr())[i] = static_cast<std::uint16_t>(bits);
+    else
+     static_cast<std::uint8_t*>(tensor.data_ptr())[i] = static_cast<std::uint8_t>(bits);
    }
  }
  return tensor;
@@ -135,20 +135,26 @@ Json value_info(const onnx::ValueInfoProto& value) {
   result["dtype"] = onnx::TensorProto_DataType_Name(type.elem_type());
   result["shape"] = Json::array();
   for (const auto& dimension : type.shape().dim()) {
-   if (dimension.has_dim_value()) result["shape"].push_back(dimension.dim_value());
-   else result["shape"].push_back(dimension.dim_param());
+   if (dimension.has_dim_value())
+    result["shape"].push_back(dimension.dim_value());
+   else
+    result["shape"].push_back(dimension.dim_param());
   }
  }
  return result;
 }
 Json node_info(const onnx::NodeProto& node) {
- Json result{{"name", node.name()}, {"domain", node.domain()}, {"op", node.op_type()},
-             {"inputs", std::vector<std::string>(node.input().begin(), node.input().end())},
-             {"outputs", std::vector<std::string>(node.output().begin(), node.output().end())}};
+ Json result{
+  {"name", node.name()}, {"domain", node.domain()}, {"op", node.op_type()}, {"inputs", std::vector<std::string>(node.input().begin(), node.input().end())},
+  {"outputs", std::vector<std::string>(node.output().begin(), node.output().end())}
+ };
  for (const auto& attribute : node.attribute()) {
-  if (attribute.type() == onnx::AttributeProto::INT) result["attributes"][attribute.name()] = attribute.i();
-  else if (attribute.type() == onnx::AttributeProto::FLOAT) result["attributes"][attribute.name()] = attribute.f();
-  else if (attribute.type() == onnx::AttributeProto::INTS) result["attributes"][attribute.name()] = std::vector<std::int64_t>(attribute.ints().begin(), attribute.ints().end());
+  if (attribute.type() == onnx::AttributeProto::INT)
+   result["attributes"][attribute.name()] = attribute.i();
+  else if (attribute.type() == onnx::AttributeProto::FLOAT)
+   result["attributes"][attribute.name()] = attribute.f();
+  else if (attribute.type() == onnx::AttributeProto::INTS)
+   result["attributes"][attribute.name()] = std::vector<std::int64_t>(attribute.ints().begin(), attribute.ints().end());
  }
  return result;
 }
@@ -182,8 +188,10 @@ void tensor_inventory(const onnx::GraphProto& graph, const Options& options, Jso
   const auto dtype = onnx::TensorProto_DataType_Name(value.data_type());
   Json entry{{"name", name}, {"storage", storage}, {"dtype", dtype}, {"shape", std::vector<std::int64_t>(value.dims().begin(), value.dims().end())}};
   const bool selected = matches(options, name);
-  if (external(value)) entry["statistics_unavailable"] = "external tensor data";
-  else if (value.has_segment()) entry["statistics_unavailable"] = "segmented tensor storage";
+  if (external(value))
+   entry["statistics_unavailable"] = "external tensor data";
+  else if (value.has_segment())
+   entry["statistics_unavailable"] = "segmented tensor storage";
   else {
    try {
     const auto type = tensor_type(value.data_type());
@@ -191,16 +199,15 @@ void tensor_inventory(const onnx::GraphProto& graph, const Options& options, Jso
     auto& bytes = result["inline_tensor_bytes"][dtype];
     bytes = (bytes.is_null() ? 0 : bytes.get<std::uint64_t>()) + length;
     if (selected) entry["statistics"] = tensor_info(tensor_value(value, type), options.channels);
-   } catch (const std::invalid_argument& error) {
-    entry["statistics_unavailable"] = error.what();
-   }
+   } catch (const std::invalid_argument& error) { entry["statistics_unavailable"] = error.what(); }
   }
   publish(std::move(entry), graph_value, selected);
  };
  const auto append_sparse = [&](const onnx::SparseTensorProto& value, const std::string& name, std::string_view storage, const std::string& graph_value) {
-  Json entry{{"name", name}, {"storage", storage}, {"dtype", onnx::TensorProto_DataType_Name(value.values().data_type())},
-             {"shape", std::vector<std::int64_t>(value.dims().begin(), value.dims().end())}, {"statistics_unavailable", "sparse tensor storage"},
-             {"values_external", external(value.values())}, {"indices_external", external(value.indices())}};
+  Json entry{
+   {"name", name}, {"storage", storage}, {"dtype", onnx::TensorProto_DataType_Name(value.values().data_type())}, {"shape", std::vector<std::int64_t>(value.dims().begin(), value.dims().end())},
+   {"statistics_unavailable", "sparse tensor storage"}, {"values_external", external(value.values())}, {"indices_external", external(value.indices())}
+  };
   publish(std::move(entry), graph_value, matches(options, name));
  };
  for (const auto& value : graph.initializer()) append(value, std::string(scope) + value.name(), "initializer", value.name());
@@ -213,8 +220,7 @@ void tensor_inventory(const onnx::GraphProto& graph, const Options& options, Jso
    if (attribute.has_t()) append(attribute.t(), name, "tensor_attribute", node.output_size() ? node.output(0) : "");
    for (int j = 0; j < attribute.tensors_size(); ++j) append(attribute.tensors(j), attribute_name + '[' + std::to_string(j) + ']', "tensor_list_attribute", "");
    if (attribute.has_sparse_tensor()) append_sparse(attribute.sparse_tensor(), attribute_name, "sparse_tensor_attribute", node.output_size() ? node.output(0) : "");
-   for (int j = 0; j < attribute.sparse_tensors_size(); ++j)
-    append_sparse(attribute.sparse_tensors(j), attribute_name + '[' + std::to_string(j) + ']', "sparse_tensor_list_attribute", "");
+   for (int j = 0; j < attribute.sparse_tensors_size(); ++j) append_sparse(attribute.sparse_tensors(j), attribute_name + '[' + std::to_string(j) + ']', "sparse_tensor_list_attribute", "");
    if (attribute.has_g()) tensor_inventory(attribute.g(), options, result, attribute_name + '/', depth + 1);
    for (int j = 0; j < attribute.graphs_size(); ++j) tensor_inventory(attribute.graphs(j), options, result, attribute_name + '[' + std::to_string(j) + "]/", depth + 1);
   }
@@ -264,9 +270,7 @@ Json inspect_onnx(const std::filesystem::path& path, const Options& options) {
  }
  return result;
 }
-
-void inspect_archive(torch::serialize::InputArchive& archive, std::string_view prefix, const Options& options, Json& result, std::map<std::string, std::uint64_t>& types,
-                     std::size_t depth = 0) {
+void inspect_archive(torch::serialize::InputArchive& archive, std::string_view prefix, const Options& options, Json& result, std::map<std::string, std::uint64_t>& types, std::size_t depth = 0) {
  if (depth > kMaximumDepth) throw std::invalid_argument("checkpoint nesting exceeds inspection limit");
  c10::IValue semantic_name;
  const bool named = archive.try_read("name", semantic_name) && semantic_name.isString();
@@ -293,9 +297,12 @@ void inspect_archive(torch::serialize::InputArchive& archive, std::string_view p
     const auto& text = value.toStringRef();
     const auto parsed = Json::parse(text, nullptr, false);
     result["metadata"][key] = parsed.is_discarded() ? Json(text) : parsed;
-   } else if (value.isInt()) result["metadata"][key] = value.toInt();
-   else if (value.isDouble()) result["metadata"][key] = value.toDouble();
-   else if (value.isBool()) result["metadata"][key] = value.toBool();
+   } else if (value.isInt())
+    result["metadata"][key] = value.toInt();
+   else if (value.isDouble())
+    result["metadata"][key] = value.toDouble();
+   else if (value.isBool())
+    result["metadata"][key] = value.toBool();
   }
  }
 }
@@ -322,11 +329,8 @@ Json inspect_artifact(const std::filesystem::path& path, const Options& options)
    caffe2::serialize::PyTorchStreamReader reader(path.string());
    const auto records = reader.getAllRecords();
    native = std::ranges::any_of(records, [](const auto& member) { return member == "constants.pkl" || member.starts_with("code/"); });
-   if (!native && reader.hasRecord("data.pkl"))
-    return {{"format", "Python checkpoint"}, {"storage", "zip_pickle"}, {"inspection_unavailable", "Python pickle objects"}};
-  } catch (const c10::Error& error) {
-   return {{"format", "ZIP"}, {"inspection_unavailable", error.what_without_backtrace()}};
-  }
+   if (!native && reader.hasRecord("data.pkl")) return {{"format", "Python checkpoint"}, {"storage", "zip_pickle"}, {"inspection_unavailable", "Python pickle objects"}};
+  } catch (const c10::Error& error) { return {{"format", "ZIP"}, {"inspection_unavailable", error.what_without_backtrace()}}; }
   if (native) return inspect_weights(path, options);
  }
  return {{"format", "ZIP"}, {"inspection_unavailable", "ZIP has no recognized LibTorch archive records"}};
@@ -335,13 +339,17 @@ Options arguments(int argc, char** argv) {
  Options options;
  for (int i = 1; i < argc; ++i) {
   const std::string_view argument(argv[i]);
-  if (argument == "--nodes") options.nodes = true;
-  else if (argument == "--channels") options.channels = true;
+  if (argument == "--nodes")
+   options.nodes = true;
+  else if (argument == "--channels")
+   options.channels = true;
   else if (argument == "--match") {
    if (++i == argc) throw std::invalid_argument("--match requires a name fragment");
    options.matches.emplace_back(argv[i]);
-  } else if (argument.starts_with("--")) throw std::invalid_argument("unknown option: " + std::string(argument));
-  else options.paths.emplace_back(argument);
+  } else if (argument.starts_with("--"))
+   throw std::invalid_argument("unknown option: " + std::string(argument));
+  else
+   options.paths.emplace_back(argument);
  }
  if (options.paths.empty()) throw std::invalid_argument("usage: model_inspect [--nodes] [--channels] [--match NAME] MODEL.onnx|WEIGHTS.pt ...");
  return options;

@@ -2347,9 +2347,9 @@ void lower_graph_for_onnx_export(const OnnxLoweringRequest& request) {
  visit_export_nodes(graph->block(), validate_cpu);
  std::unordered_map<std::string, std::size_t> occurrences;
  const auto name_origin = [&](torch::jit::Node* node) {
-  auto scope = node->scope();
-  if (!scope || scope->getDepth() < 3) return;
-  auto stem = "/native/" + std::string(scope->parent()->name().toUnqualString()) + "/" + scope->name().toUnqualString() + "/" + node->kind().toUnqualString();
+  const auto origin_scope = node->scope();
+  if (!origin_scope || origin_scope->getDepth() < 3) return;
+  auto stem = "/native/" + std::string(origin_scope->parent()->name().toUnqualString()) + "/" + origin_scope->name().toUnqualString() + "/" + node->kind().toUnqualString();
   const auto occurrence = occurrences[stem]++;
   node->s_(c10::Symbol::attr("onnx_name"), stem + "_" + std::to_string(occurrence));
  };

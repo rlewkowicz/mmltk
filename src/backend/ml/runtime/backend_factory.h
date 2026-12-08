@@ -149,15 +149,15 @@ class TensorRtEngine;
 struct RuntimeBackendOptions final {
  RuntimeBackendKind kind = RuntimeBackendKind::Onnx;
  std::filesystem::path model_path;
- std::filesystem::path save_compiled_model_path;
+ std::filesystem::path save_compiled_model_path{};
  std::int32_t device = 0;
  BorrowedCommandStream command_stream{};
  bool allow_fp16 = true;
  bool allow_tf32 = true;
- std::shared_ptr<const TensorRtEngine> prepared_engine;
+ std::shared_ptr<const TensorRtEngine> prepared_engine{};
  // A self-contained admitted ONNX payload shared by independently constructed sessions.
- std::shared_ptr<const std::string> onnx_bytes;
- std::shared_ptr<const common::io::FileDigests> serialized_engine_file;
+ std::shared_ptr<const std::string> onnx_bytes{};
+ std::shared_ptr<const common::io::FileDigests> serialized_engine_file{};
 };
 class RuntimeBackend : public std::enable_shared_from_this<RuntimeBackend> {
 public:
@@ -167,9 +167,8 @@ public:
  [[nodiscard]] virtual const RuntimeModelInfo& model_info() const noexcept = 0;
  [[nodiscard]] std::int32_t device() const noexcept;
  [[nodiscard]] BorrowedCommandStream command_stream() const noexcept;
- [[nodiscard]] RuntimeSubmission Run(
-  const RuntimeTensorBuffer& input, std::span<RuntimeTensorBuffer> outputs, const RuntimeOutputBinding output_binding, const RuntimeContinuation continuation, std::shared_ptr<void> retained_storage,
-  RuntimeFailureClassifier& classify_failure = runtime_physical_failure, RuntimeExecutionPurpose purpose = RuntimeExecutionPurpose::Inference);
+ [[nodiscard]] RuntimeSubmission Run(const RuntimeTensorBuffer& input, std::span<RuntimeTensorBuffer> outputs, const RuntimeOutputBinding output_binding, const RuntimeContinuation continuation,
+  std::shared_ptr<void> retained_storage, RuntimeFailureClassifier& classify_failure = runtime_physical_failure, RuntimeExecutionPurpose purpose = RuntimeExecutionPurpose::Inference);
  void ReleaseAfterCompletion(RuntimeSubmission&& submission);
  [[nodiscard]] RuntimeStatus Close() noexcept;
  [[nodiscard]] virtual std::shared_ptr<RuntimeBackend> MakeLane(BorrowedCommandStream command_stream) const = 0;

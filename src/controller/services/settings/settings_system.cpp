@@ -232,9 +232,7 @@ void SettingsSystem::UnlockTrainingConfiguration() noexcept {
  std::scoped_lock mutation_lock(mutation_mutex_);
  training_locked_ = false;
 }
-contracts::SettingsUiState SettingsSystem::Update(contracts::SettingsUpdateRequest request) {
- return Update(std::move(request), std::nullopt);
-}
+contracts::SettingsUiState SettingsSystem::Update(contracts::SettingsUpdateRequest request) { return Update(std::move(request), std::nullopt); }
 contracts::SettingsUiState SettingsSystem::Update(contracts::SettingsUpdateRequest request, std::optional<CalibrationSourcePrecondition> source) {
  if (request.updates.empty() && !request.lane_configuration && !request.training_model_count) throw contracts::InvalidIntentError("invalid settings update");
  services::SettingsMutationResult result;

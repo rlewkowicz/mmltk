@@ -243,7 +243,7 @@ void LiveAnalyzerWorker::replace(LiveAnalysisProviderFactory factory, std::share
   if (performance_) performance_->reset_model();
   completed_ = {};
   paired_ = false;
-  revalidate_=false;
+  revalidate_ = false;
   factory_ = std::move(factory);
   pending_ = factory_ && enabled_ ? latest_ : nullptr;
   state_ = {factory_ ? LiveModelPhase::Preparing : LiveModelPhase::Disabled, {}};
@@ -336,7 +336,7 @@ void LiveAnalyzerWorker::configure(bool enabled, LiveDisplaySettings display) {
    if (performance_) performance_->reset_model();
    paired_ = false;
    completed_ = {};
-   revalidate_=enabled && state_.phase==LiveModelPhase::Ready;
+   revalidate_ = enabled && state_.phase == LiveModelPhase::Ready;
    pending_ = enabled && state_.phase != LiveModelPhase::Failed ? latest_ : nullptr;
   }
   if (display.confidence != display_.confidence && display.confidence != policy_->inherited_confidence) {
@@ -587,7 +587,8 @@ void LiveAnalyzerWorker::evaluate_decisions(DecisionQueue& queue, std::stop_toke
      }
     }
     // Startup evidence times the first complete source-to-result call, including postprocessing.
-    initial->timing.observe(*completion.pixels_, completion.generation(), runtime::AnalysisTerminal::Completed, runtime::kRuntimeSuccess, initial->startup != ForwardStartup::Steady, published, decided);
+    initial->timing.observe(
+     *completion.pixels_, completion.generation(), runtime::AnalysisTerminal::Completed, runtime::kRuntimeSuccess, initial->startup != ForwardStartup::Steady, published, decided);
     {
      std::lock_guard lock(mutex_);
      queue.initial.reset();
@@ -683,7 +684,7 @@ void LiveAnalyzerWorker::run(std::stop_token stop, const std::shared_ptr<LiveCud
      if (stop.stop_requested() || admission.stop_requested() || replace_ || !pending_ || decisions.failure || release->status() != cudaSuccess) continue;
     }
     replace = std::exchange(replace_, false);
-    revalidate=std::exchange(revalidate_,false) && !replace;
+    revalidate = std::exchange(revalidate_, false) && !replace;
     if (revalidate && !lane->provider) continue;
     if (replace)
      factory = std::move(factory_);
@@ -734,7 +735,7 @@ void LiveAnalyzerWorker::run(std::stop_token stop, const std::shared_ptr<LiveCud
     if (revalidate) {
      lane->provider->VerifyAdmission(cancelled);
      std::lock_guard lock(mutex_);
-     if (cancelled.stop_requested() && enabled_ && !replace_ && state_.phase==LiveModelPhase::Ready) revalidate_=true;
+     if (cancelled.stop_requested() && enabled_ && !replace_ && state_.phase == LiveModelPhase::Ready) revalidate_ = true;
      continue;
     }
     auto& input = *lane->input;
@@ -829,7 +830,7 @@ void LiveAnalyzerWorker::run(std::stop_token stop, const std::shared_ptr<LiveCud
     bool retire = false;
     {
      std::lock_guard lock(mutex_);
-     if (revalidate && cancelled.stop_requested() && enabled_ && !replace_ && state_.phase==LiveModelPhase::Ready) revalidate_=true;
+     if (revalidate && cancelled.stop_requested() && enabled_ && !replace_ && state_.phase == LiveModelPhase::Ready) revalidate_ = true;
      if (!cancelled.stop_requested() && !replace_ && (replace || generation == generation_)) {
       retire = true;
       state_ = {LiveModelPhase::Failed, std::string(common::types::exception_message(error, "Live model failed", "Live model threw a nonstandard exception"))};

@@ -34,18 +34,15 @@ ModelInfo project_runtime_model(const runtime::RuntimeModelInfo& runtime_info, c
  for (std::size_t index = 0U; index < runtime_info.output_count; ++index) { info.outputs.push_back(project_runtime_tensor(runtime_info.outputs[index])); }
  return info;
 }
-
 void require_matching_model_bindings(const ModelInfo& expected, const ModelInfo& actual) {
  const auto agrees = [](const TensorInfo& before, const TensorInfo& after) {
   return before.name == after.name && before.dtype == after.dtype && before.role == after.role &&
          std::ranges::equal(before.shape, after.shape, [](auto source, auto result) { return source < 0 || source == result; });
  };
- if (expected.input.shape != actual.input.shape || !agrees(expected.input, actual.input) ||
-     !std::ranges::equal(expected.outputs, actual.outputs, agrees) || expected.output_contract != actual.output_contract ||
-     expected.class_layout != actual.class_layout)
+ if (expected.input.shape != actual.input.shape || !agrees(expected.input, actual.input) || !std::ranges::equal(expected.outputs, actual.outputs, agrees) ||
+     expected.output_contract != actual.output_contract || expected.class_layout != actual.class_layout)
   throw std::invalid_argument("RF-DETR model bindings or class meaning disagree with the admitted source");
 }
-
 void validate_rfdetr_output_contract(const RfdetrOutputContract& contract, const ResolvedClassLayout* layout) {
  if (contract.version != 1U || !model_task_name(contract.task)) throw std::invalid_argument("invalid RF-DETR output contract version/task");
  const KeypointTensorLayout joints(contract.keypoints_per_class);
@@ -61,10 +58,9 @@ void validate_rfdetr_output_contract(const RfdetrOutputContract& contract, const
 RfdetrOutputRoles validate_rfdetr_output_layout(ModelInfo& info) {
  // Upstream labels and dets acquire their meaning as a model inventory. A
  // foreign producer with one coincidentally named field keeps its descriptor.
- const bool upstream = std::ranges::all_of(info.outputs, [](const TensorInfo& tensor) {
-  return RfdetrOutputSchema::canonical_role(tensor.name, true) != RfdetrOutputRole::Unspecified;
- }) && std::ranges::any_of(info.outputs, [](const TensorInfo& tensor) { return RfdetrOutputSchema::canonical_role(tensor.name, true) == RfdetrOutputRole::Boxes; })
-    && std::ranges::any_of(info.outputs, [](const TensorInfo& tensor) { return RfdetrOutputSchema::canonical_role(tensor.name, true) == RfdetrOutputRole::Logits; });
+ const bool upstream = std::ranges::all_of(info.outputs, [](const TensorInfo& tensor) { return RfdetrOutputSchema::canonical_role(tensor.name, true) != RfdetrOutputRole::Unspecified; }) &&
+                       std::ranges::any_of(info.outputs, [](const TensorInfo& tensor) { return RfdetrOutputSchema::canonical_role(tensor.name, true) == RfdetrOutputRole::Boxes; }) &&
+                       std::ranges::any_of(info.outputs, [](const TensorInfo& tensor) { return RfdetrOutputSchema::canonical_role(tensor.name, true) == RfdetrOutputRole::Logits; });
  RfdetrOutputRoles roles;
  for (std::size_t index = 0; index < info.outputs.size(); ++index) {
   auto& output = info.outputs[index];

@@ -6,10 +6,10 @@
 #include <vector>
 namespace mmltk::backend::models::rfdetr::test_support {
 namespace rfdetr = mmltk::backend::models::rfdetr;
-PredictRequest prediction_image_fixture(const std::filesystem::path& directory, std::int64_t batch_size,const std::filesystem::path& external_logits) {
+PredictRequest prediction_image_fixture(const std::filesystem::path& directory, std::int64_t batch_size, const std::filesystem::path& external_logits) {
  PredictRequest request;
  request.onnx_path = directory / "rf-detr-nano.onnx";
- write_prediction_model(request.onnx_path, 2, true, {}, batch_size,external_logits);
+ write_prediction_model(request.onnx_path, 2, true, {}, batch_size, external_logits);
  const auto image = directory / "sample.ppm";
  {
   std::ofstream file(image, std::ios::binary);
@@ -22,7 +22,8 @@ PredictRequest prediction_image_fixture(const std::filesystem::path& directory, 
  request.max_dets_per_image = 2;
  return request;
 }
-void write_prediction_model(const std::filesystem::path& path, std::int64_t queries, bool include_masks, std::optional<ModelClassLayout> layout, std::int64_t batch_size,const std::filesystem::path& external_logits) {
+void write_prediction_model(
+ const std::filesystem::path& path, std::int64_t queries, bool include_masks, std::optional<ModelClassLayout> layout, std::int64_t batch_size, const std::filesystem::path& external_logits) {
  namespace onnx = mmltk_onnx;
  onnx::ModelProto model;
  model.set_ir_version(8);
@@ -64,17 +65,17 @@ void write_prediction_model(const std::filesystem::path& path, std::int64_t quer
   constants->set_name(name + "_values");
   constants->set_data_type(onnx::TensorProto::FLOAT);
   for (auto extent : dimensions) constants->add_dims(extent);
-  if (name=="pred_logits" && !external_logits.empty()) {
+  if (name == "pred_logits" && !external_logits.empty()) {
    constants->set_data_location(onnx::TensorProto::EXTERNAL);
-   auto* location=constants->add_external_data();
+   auto* location = constants->add_external_data();
    location->set_key("location");
    location->set_value(external_logits.lexically_relative(path.parent_path()).string());
-   std::ofstream file(external_logits,std::ios::binary);
-   file.exceptions(std::ios::failbit|std::ios::badbit);
-   for (std::int64_t image=0;image<batch_size;++image) file.write(reinterpret_cast<const char*>(values.data()),values.size_bytes());
+   std::ofstream file(external_logits, std::ios::binary);
+   file.exceptions(std::ios::failbit | std::ios::badbit);
+   for (std::int64_t image = 0; image < batch_size; ++image) file.write(reinterpret_cast<const char*>(values.data()), values.size_bytes());
   } else {
-   for (std::int64_t image=0;image<batch_size;++image)
-    for (auto scalar:values) constants->add_float_data(scalar);
+   for (std::int64_t image = 0; image < batch_size; ++image)
+    for (auto scalar : values) constants->add_float_data(scalar);
   }
   auto* add = graph->add_node();
   add->set_op_type("Add");

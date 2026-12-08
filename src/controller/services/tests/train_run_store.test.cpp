@@ -233,7 +233,7 @@ TEST_CASE("saved training output admits complete selected provenance and rejects
  REQUIRE(opened.selected == selected);
  CHECK(opened.run->sources == run.sources);
  run.configuration.deployment.emplace();
- save(run,"run.json");
+ save(run, "run.json");
  r::TrainingProgressDocument terminal;
  terminal.record.run_id = terminal.record.progress.session_id = run.run_id;
  terminal.record.attempt_id = run.attempt_id;
@@ -246,8 +246,8 @@ TEST_CASE("saved training output admits complete selected provenance and rejects
  terminal.sources.catalog = run.sources;
  terminal.sources.selected = selected;
  terminal.final.emplace().selected = selected;
- terminal.sources.deployment = r::TrainingDeployment{.status=r::TrainingDeploymentStatus::Cancelled, .onnx_path="selected.onnx"};
- save(terminal,"results.json");
+ terminal.sources.deployment = r::TrainingDeployment{.status = r::TrainingDeploymentStatus::Cancelled, .onnx_path = "selected.onnx"};
+ save(terminal, "results.json");
  CHECK(store.Open(temp.path()).deployment == terminal.sources.deployment);
  terminal.sources.deployment->status = r::TrainingDeploymentStatus::Pending;
  save(terminal, "results.json");
@@ -278,7 +278,7 @@ TEST_CASE("saved training output admits complete selected provenance and rejects
  // Foreign terminal facts cannot attach to the current attempt, even when
  // their artifact recipe would be inadmissible in the current selection.
  terminal.record.attempt_id = "previous";
- save(terminal,"results.json");
+ save(terminal, "results.json");
  CHECK_FALSE(store.Open(temp.path()).deployment);
  // Exact Resume retains the published output even when the new attempt fails
  // before publishing another selection. A fresh run replaces that provenance.

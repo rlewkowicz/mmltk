@@ -447,15 +447,16 @@ io::ScopedFd lock_engine_commit(const std::filesystem::path& directory, bool pub
   throw io::errno_error("open engine cache commit lock", path);
  }
  try {
-  frameworks::process::acquire_file_lock(lock.get(),publish ? LOCK_EX : LOCK_SH,cancellation.descriptor(),path);
+  frameworks::process::acquire_file_lock(lock.get(), publish ? LOCK_EX : LOCK_SH, cancellation.descriptor(), path);
  } catch (const frameworks::process::CapturedChildAborted& error) {
-  if (error.reason()!=frameworks::process::CapturedChildAbortReason::Cancelled) throw;
+  if (error.reason() != frameworks::process::CapturedChildAbortReason::Cancelled) throw;
   throw ArtifactPreparationCancelled("Engine preparation cancelled");
  }
  return lock;
 }
 }  // namespace
-PreparedEngine ArtifactStore::prepared_engine(std::string_view configuration, rf::InferenceArtifactKind kind, std::stop_token stop, std::function_ref<void(const std::filesystem::path&)> build, std::function_ref<void()> verify_source) const {
+PreparedEngine ArtifactStore::prepared_engine(
+ std::string_view configuration, rf::InferenceArtifactKind kind, std::stop_token stop, std::function_ref<void(const std::filesystem::path&)> build, std::function_ref<void()> verify_source) const {
  using Kind = rf::InferenceArtifactKind;
  if (kind != Kind::Onnx && kind != Kind::TensorRt) throw std::invalid_argument("Prepared engine format is invalid");
  const auto root = cache_root_.parent_path() / "engines" / (kind == Kind::Onnx ? "onnx" : "tensorrt");

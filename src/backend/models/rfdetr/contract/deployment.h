@@ -41,10 +41,10 @@ struct DeploymentArtifactFact final {
  std::uint32_t version = 1;
  DeploymentPrecision precision = DeploymentPrecision::Float32;
  MMLTK_MAX_NAME_BYTES std::string recipe{};
- MMLTK_MAX_BYTES(64U) std::string calibration_sha256{};
+ MMLTK_MAX_BYTES(64U) std::string calibration_sha256 {};
  MMLTK_MAX_NAME_BYTES std::string preprocessing{};
  std::uint64_t calibration_rows = 0;
- MMLTK_MAX_BYTES(64U) std::string source_sha256{};
+ MMLTK_MAX_BYTES(64U) std::string source_sha256 {};
  bool operator==(const DeploymentArtifactFact&) const = default;
  void validate() const;
 };

@@ -1168,10 +1168,23 @@ TEST_CASE("Train process run owns its stop token, forwards progress, and reaps s
 }
 TEST_CASE("Training process exit reconciles the selected attempt and independent deployment outcome", "[gui][services][train]") {
  using namespace mmltk::backend::models::rfdetr;
- enum class Exit { Normal, OldResult, Failure, Signal, Cancelled, DamagedMirror, DamagedMirrorSelection, ForeignFirstMirror, ForeignRecovery, ReplacedSelection, FailedChildWithForeignResult,
-                   WrongPrecision, Unrequested };
+ enum class Exit {
+  Normal,
+  OldResult,
+  Failure,
+  Signal,
+  Cancelled,
+  DamagedMirror,
+  DamagedMirrorSelection,
+  ForeignFirstMirror,
+  ForeignRecovery,
+  ReplacedSelection,
+  FailedChildWithForeignResult,
+  WrongPrecision,
+  Unrequested
+ };
  const auto mode = GENERATE(Exit::Normal, Exit::OldResult, Exit::Failure, Exit::Signal, Exit::Cancelled, Exit::DamagedMirror, Exit::ForeignRecovery, Exit::ReplacedSelection,
-                            Exit::FailedChildWithForeignResult, Exit::WrongPrecision, Exit::Unrequested, Exit::DamagedMirrorSelection, Exit::ForeignFirstMirror);
+  Exit::FailedChildWithForeignResult, Exit::WrongPrecision, Exit::Unrequested, Exit::DamagedMirrorSelection, Exit::ForeignFirstMirror);
  GatedTrainFixture fixture;
  std::string body = "out=$(MMLTK_TRAIN_FIXTURE_PROGRESS=selected-result \"" MMLTK_TRAIN_REQUEST_FIXTURE "\" \"$@\") || exit $?\n";
  body += "read ignored < \"$(dirname \"$out\")/gate\"\n";
@@ -1262,7 +1275,8 @@ TEST_CASE("Training process exit reconciles the selected attempt and independent
  if (mode == Exit::Cancelled) {
   REQUIRE(client.request_stop(false));
   REQUIRE(client.consume_stop_request());
- } else fixture.Release();
+ } else
+  fixture.Release();
  const auto missing_record = Catch::Matchers::ContainsSubstring("key 'record' not found");
  if (mode == Exit::ForeignRecovery || mode == Exit::ReplacedSelection) {
   REQUIRE(ready(client.pid_fd()));
@@ -1285,8 +1299,10 @@ TEST_CASE("Training process exit reconciles the selected attempt and independent
  CHECK(finished.final_progress->sources.selected->artifact.path == "frozen-selected.pt");
  REQUIRE(finished.final_progress->sources.deployment);
  CHECK(finished.final_progress->sources.deployment->onnx_path == "selected.onnx");
- if (mode == Exit::OldResult) CHECK(finished.final_progress->sources.deployment->status == TrainingDeploymentStatus::Pending);
- else CHECK(finished.final_progress->sources.deployment == deployment);
+ if (mode == Exit::OldResult)
+  CHECK(finished.final_progress->sources.deployment->status == TrainingDeploymentStatus::Pending);
+ else
+  CHECK(finished.final_progress->sources.deployment == deployment);
  if (mode == Exit::DamagedMirror || decoded_mirror) {
   REQUIRE(finished.final_progress->metrics);
   CHECK(finished.final_progress->metrics->attempt_id == document.at("record").at("attempt_id").get<std::string>());
@@ -1296,7 +1312,8 @@ TEST_CASE("Training process exit reconciles the selected attempt and independent
   CHECK(finished.outcome == services::TrainProcessExitOutcome::Failed);
   CHECK(finished.exit_code == (mode == Exit::Failure ? 23 : 128 + SIGUSR1));
   CHECK_FALSE(finished.error.empty());
- } else CHECK(finished.outcome == (mode == Exit::Cancelled ? services::TrainProcessExitOutcome::Cancelled : services::TrainProcessExitOutcome::Succeeded));
+ } else
+  CHECK(finished.outcome == (mode == Exit::Cancelled ? services::TrainProcessExitOutcome::Cancelled : services::TrainProcessExitOutcome::Succeeded));
 }
 TEST_CASE("Train process run consumes a separately-owned stop capability and escalates", "[gui][services]") {
  mmltk::testsupport::ScopedTempDir temp("mmltk-train-run-stop");

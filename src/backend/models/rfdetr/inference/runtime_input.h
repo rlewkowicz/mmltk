@@ -4,7 +4,6 @@
 #include <stdexcept>
 #include <torch/types.h>
 #include "src/backend/ml/runtime/backend_factory.h"
-
 namespace mmltk::backend::models::rfdetr {
 [[nodiscard]] inline ml::runtime::RuntimeTensorBuffer input_buffer(const torch::Tensor& input) {
  namespace runtime = ml::runtime;

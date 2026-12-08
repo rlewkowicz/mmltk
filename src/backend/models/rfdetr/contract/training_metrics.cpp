@@ -34,8 +34,8 @@ std::optional<TrainingProgressDocument> decode_training_progress_document_json(s
  } catch (const nlohmann::json::parse_error&) { return std::nullopt; }
  if (!document.is_object()) return std::nullopt;
  migrate_attempt_configuration(document.at("record"));
- auto& sources=document.at("sources");
- if (!sources.contains("deployment")) sources["deployment"]=nullptr;
+ auto& sources = document.at("sources");
+ if (!sources.contains("deployment")) sources["deployment"] = nullptr;
  return serial::decode_reflected_json<TrainingProgressDocument>(document.dump(), limits);
 }
 TrainingSourceCatalog training_source_catalog(const TrainRequest& request) {
@@ -111,13 +111,13 @@ void validate_training_sources(const TrainingSources& sources, const TrainingRec
   for (std::size_t prior = 0; prior < index; ++prior) require(sources.distributions[prior].model_id != distribution.model_id);
  }
  if (sources.deployment) {
-  const auto& outcome=*sources.deployment;
-  require(sources.selected.has_value() && current.role==TrainingRecordRole::Terminal && current.progress.phase==TrainingPhase::Completed);
+  const auto& outcome = *sources.deployment;
+  require(sources.selected.has_value() && current.role == TrainingRecordRole::Terminal && current.progress.phase == TrainingPhase::Completed);
   if (outcome.artifact) {
    outcome.artifact->validate();
    require(!outcome.onnx_path.empty() && outcome.artifact->precision == outcome.precision);
   }
-  if (outcome.status==TrainingDeploymentStatus::Deployed) require(outcome.artifact.has_value() && !outcome.engine_path.empty());
+  if (outcome.status == TrainingDeploymentStatus::Deployed) require(outcome.artifact.has_value() && !outcome.engine_path.empty());
   if (!outcome.engine_path.empty()) require(!outcome.onnx_path.empty());
  }
  if (sources.selected) {
@@ -142,8 +142,7 @@ void validate_training_progress_document(const TrainingProgressDocument& documen
   }
  }
  validate_training_sources(document.sources, current);
- if (document.sources.deployment && document.sources.deployment->precision != requested_precision)
-  throw std::invalid_argument("training deployment differs from the attempt configuration");
+ if (document.sources.deployment && document.sources.deployment->precision != requested_precision) throw std::invalid_argument("training deployment differs from the attempt configuration");
  if (document.final) { require(current.role == TrainingRecordRole::Terminal && current.progress.phase == TrainingPhase::Completed && document.final->selected == document.sources.selected); }
  if (document.sources.selected) {
   require(document.final.has_value() && current.role == TrainingRecordRole::Terminal && current.progress.phase == TrainingPhase::Completed &&

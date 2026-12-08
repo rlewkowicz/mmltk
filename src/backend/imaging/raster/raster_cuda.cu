@@ -271,7 +271,8 @@ __global__ void draw_analysis_overlay_rgba_pitched_kernel(const draw_launch::Ana
    break;
   }
  }
- apply_boxes_and_labels(x, y, instances.boxes, instances.colors, instances.labels, count, launch.box_thickness, pixel, launch.labels, launch.confidences, launch.confidence_threshold, launch.indices, static_cast<unsigned>(instances.instance_count));
+ apply_boxes_and_labels(x, y, instances.boxes, instances.colors, instances.labels, count, launch.box_thickness, pixel, launch.labels, launch.confidences, launch.confidence_threshold, launch.indices,
+  static_cast<unsigned>(instances.instance_count));
  if (launch.add_rgb_to_existing) {
   const auto existing = raster_math::load_rgba_pixel(overlay.pixels, overlay.pitch_bytes, x, y);
   pixel = raster_math::add_layer_rgb(existing, pixel);

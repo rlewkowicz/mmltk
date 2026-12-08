@@ -19,9 +19,8 @@ void LiveSkeletonDrawing::Prepare(const LiveAnalysisProduct& product, LiveDispla
   if (decisions && std::ranges::equal(displayed_, decisions->candidates, {}, std::identity{}, &LiveDecision::display)) {
    const auto clip = decisions->policy->Clip();
    const auto packed = std::span{words_}.subspan(clip_offset_);
-   if (words_.empty() || (packed.size() == clip.size() * 4 && std::ranges::equal(clip, packed | std::views::chunk(4), [](const auto& r, auto xywh) {
-     return r.x == xywh[0] && r.y == xywh[1] && r.width == xywh[2] && r.height == xywh[3];
-   }))) {
+   if (words_.empty() || (packed.size() == clip.size() * 4 && std::ranges::equal(clip, packed | std::views::chunk(4),
+                                                               [](const auto& r, auto xywh) { return r.x == xywh[0] && r.y == xywh[1] && r.width == xywh[2] && r.height == xywh[3]; }))) {
     decisions_ = decisions;
     return;
    }
@@ -78,8 +77,7 @@ void LiveSkeletonDrawing::Prepare(const LiveAnalysisProduct& product, LiveDispla
  display_ = display;
 }
 void LiveSkeletonDrawing::Draw(const gpu::ImagePlaneView semantic, const std::uintptr_t stream_value, const LiveAnalysisProduct& product, LiveDisplaySettings display) {
- if (semantic.data == 0U || !(display.skeletons || display.uncertainty) ||
-     std::ranges::none_of(product.regions(), &LiveAnalysisRegion::keypoints_available)) return;
+ if (semantic.data == 0U || !(display.skeletons || display.uncertainty) || std::ranges::none_of(product.regions(), &LiveAnalysisRegion::keypoints_available)) return;
  const auto stream = reinterpret_cast<cudaStream_t>(stream_value);
  Prepare(product, display, stream);
  if (words_.empty()) return;

@@ -22,65 +22,76 @@
 #include <string_view>
 #include <system_error>
 import mmltk.common.logging.mmltk_logging;
-
 namespace mmltk::backend::models::rfdetr::precision {
 namespace {
-namespace fs=std::filesystem;
+namespace fs = std::filesystem;
 using common::io::FileSnapshot;
 using common::math::checked_cast;
 using common::math::checked_multiply;
-
 std::string lower_extension(const fs::path& path) {
- auto ext=path.extension().string();
- for (auto& c:ext) if(c>='A' && c<='Z') c+=('a'-'A');
+ auto ext = path.extension().string();
+ for (auto& c : ext)
+  if (c >= 'A' && c <= 'Z') c += ('a' - 'A');
  return ext;
 }
 std::set<fs::path> directory_members(const DeploymentCalibration& request, std::stop_token stop) {
  std::set<fs::path> members;
- for (const auto& entry:fs::directory_iterator(request.path)) {
+ for (const auto& entry : fs::directory_iterator(request.path)) {
   check_calibration_stop(stop);
-  const auto& path=entry.path();
+  const auto& path = entry.path();
   if (path.filename().string().starts_with("._")) continue;
-  const auto suffix=lower_extension(path);
-  if ((suffix==".jpg" || suffix==".jpeg" || suffix==".webp" || suffix==".png" || suffix==".bmp") && entry.is_regular_file()) {
+  const auto suffix = lower_extension(path);
+  if ((suffix == ".jpg" || suffix == ".jpeg" || suffix == ".webp" || suffix == ".png" || suffix == ".bmp") && entry.is_regular_file()) {
    members.insert(path);
-   if (members.size()>static_cast<std::size_t>(request.image_limit)) members.erase(std::prev(members.end()));
+   if (members.size() > static_cast<std::size_t>(request.image_limit)) members.erase(std::prev(members.end()));
   }
  }
- if (members.empty()) throw std::invalid_argument("no calibration images in "+request.path.string());
+ if (members.empty()) throw std::invalid_argument("no calibration images in " + request.path.string());
  return members;
 }
 FileSnapshot regular_snapshot(const fs::path& path) {
- const auto snapshot=FileSnapshot::ReadIfRegular(path);
- if(!snapshot) throw std::invalid_argument("calibration source is not a regular file: "+path.string());
+ const auto snapshot = FileSnapshot::ReadIfRegular(path);
+ if (!snapshot) throw std::invalid_argument("calibration source is not a regular file: " + path.string());
  return *snapshot;
 }
-std::size_t product(std::size_t a,std::size_t b) { return checked_multiply(a,b,"calibration dimensions overflow"); }
+std::size_t product(std::size_t a, std::size_t b) { return checked_multiply(a, b, "calibration dimensions overflow"); }
 class NpyHeader {
 public:
- explicit NpyHeader(std::string_view text):text_(text){}
+ explicit NpyHeader(std::string_view text) : text_(text) {}
  bool token(std::string_view value) {
-  const auto pos=text_.find_first_not_of(" \t\r\n");
-  text_.remove_prefix(std::min(pos,text_.size()));
+  const auto pos = text_.find_first_not_of(" \t\r\n");
+  text_.remove_prefix(std::min(pos, text_.size()));
   if (!text_.starts_with(value)) return false;
-  text_.remove_prefix(value.size()); return true;
+  text_.remove_prefix(value.size());
+  return true;
  }
- void expect(std::string_view value) {if (!token(value)) throw std::invalid_argument("invalid NumPy calibration header");}
+ void expect(std::string_view value) {
+  if (!token(value)) throw std::invalid_argument("invalid NumPy calibration header");
+ }
  std::string_view quoted() {
   token("");
-  if (text_.empty() || (text_.front()!='\'' && text_.front()!='"')) throw std::invalid_argument("expected NumPy header string");
-  auto quote=text_.front(); text_.remove_prefix(1);
-  const auto n=text_.find(quote);
-  if (n==text_.npos) throw std::invalid_argument("unterminated NumPy header string");
-  auto result=text_.substr(0,n); text_.remove_prefix(n+1); return result;
+  if (text_.empty() || (text_.front() != '\'' && text_.front() != '"')) throw std::invalid_argument("expected NumPy header string");
+  auto quote = text_.front();
+  text_.remove_prefix(1);
+  const auto n = text_.find(quote);
+  if (n == text_.npos) throw std::invalid_argument("unterminated NumPy header string");
+  auto result = text_.substr(0, n);
+  text_.remove_prefix(n + 1);
+  return result;
  }
  std::size_t extent() {
-  token(""); std::size_t value;
-  const auto [end,error]=std::from_chars(text_.data(),text_.data()+text_.size(),value);
-  if (error!=std::errc{} || !value) throw std::invalid_argument("NumPy calibration dimensions must be positive");
-  text_.remove_prefix(end-text_.data()); return value;
+  token("");
+  std::size_t value;
+  const auto [end, error] = std::from_chars(text_.data(), text_.data() + text_.size(), value);
+  if (error != std::errc{} || !value) throw std::invalid_argument("NumPy calibration dimensions must be positive");
+  text_.remove_prefix(end - text_.data());
+  return value;
  }
- bool finished() {token("");return text_.empty();}
+ bool finished() {
+  token("");
+  return text_.empty();
+ }
+
 private:
  std::string_view text_;
 };
@@ -88,126 +99,139 @@ struct Array {
  const common::io::FileHandle& file;
  std::size_t file_size;
  std::vector<std::uint8_t> buffer;
- std::array<std::size_t,4> shape{};
+ std::array<std::size_t, 4> shape{};
  std::size_t offset{}, bytes{};
  bool fortran{}, swap{};
- Array(const common::io::FileHandle& source,std::size_t length_bytes):file(source),file_size(length_bytes) {
-  std::array<std::uint8_t,12> prefix{};
-  if(file_size<10) throw std::invalid_argument("short NumPy calibration file");
-  file.pread_all(prefix.data(),std::min(file_size,prefix.size()),0);
-  if (std::memcmp(prefix.data(),"\x93NUMPY",6) || prefix[6]<1 || prefix[6]>3 || prefix[7]!=0) throw std::invalid_argument("invalid NumPy calibration file");
-  const unsigned n=prefix[6]==1?2:4;
-  if (file_size<8+n) throw std::invalid_argument("short NumPy calibration header");
-  std::size_t length=0;
-  for (unsigned i=0;i<n;++i) length|=std::size_t(prefix[8+i])<<(8*i);
-  if (length>10000 || length>file_size-8-n) throw std::invalid_argument("invalid NumPy calibration header length");
-  offset=8+n+length;
-  std::string fields(length,'\0');
-  file.pread_all(fields.data(),length,8+n);
+ Array(const common::io::FileHandle& source, std::size_t length_bytes) : file(source), file_size(length_bytes) {
+  std::array<std::uint8_t, 12> prefix{};
+  if (file_size < 10) throw std::invalid_argument("short NumPy calibration file");
+  file.pread_all(prefix.data(), std::min(file_size, prefix.size()), 0);
+  if (std::memcmp(prefix.data(), "\x93NUMPY", 6) || prefix[6] < 1 || prefix[6] > 3 || prefix[7] != 0) throw std::invalid_argument("invalid NumPy calibration file");
+  const unsigned n = prefix[6] == 1 ? 2 : 4;
+  if (file_size < 8 + n) throw std::invalid_argument("short NumPy calibration header");
+  std::size_t length = 0;
+  for (unsigned i = 0; i < n; ++i) length |= std::size_t(prefix[8 + i]) << (8 * i);
+  if (length > 10000 || length > file_size - 8 - n) throw std::invalid_argument("invalid NumPy calibration header length");
+  offset = 8 + n + length;
+  std::string fields(length, '\0');
+  file.pread_all(fields.data(), length, 8 + n);
   NpyHeader header(fields);
-  header.expect("{"); std::set<std::string_view> keys;
+  header.expect("{");
+  std::set<std::string_view> keys;
   while (!header.token("}")) {
-   auto key=header.quoted();
+   auto key = header.quoted();
    if (!keys.insert(key).second) throw std::invalid_argument("duplicate NumPy header key");
    header.expect(":");
-   if (key=="descr") {
-    auto dtype=header.quoted();
-    if (dtype.size()<3 || (dtype[0]!='<' && dtype[0]!='>' && dtype[0]!='=') || dtype[1]!='f')
-     throw std::invalid_argument("NumPy calibration requires floating NCHW data");
-    swap=dtype[0]=='>';
-    const auto width=dtype.substr(2);
-    if (width=="2") bytes=2;
-    else if (width=="4") bytes=4;
-    else if (width=="8") bytes=8;
-    else if (width=="16" && sizeof(long double)==16) bytes=16;
-    else throw std::invalid_argument("unsupported NumPy floating dtype");
-   } else if (key=="shape") {
+   if (key == "descr") {
+    auto dtype = header.quoted();
+    if (dtype.size() < 3 || (dtype[0] != '<' && dtype[0] != '>' && dtype[0] != '=') || dtype[1] != 'f') throw std::invalid_argument("NumPy calibration requires floating NCHW data");
+    swap = dtype[0] == '>';
+    const auto width = dtype.substr(2);
+    if (width == "2")
+     bytes = 2;
+    else if (width == "4")
+     bytes = 4;
+    else if (width == "8")
+     bytes = 8;
+    else if (width == "16" && sizeof(long double) == 16)
+     bytes = 16;
+    else
+     throw std::invalid_argument("unsupported NumPy floating dtype");
+   } else if (key == "shape") {
     header.expect("(");
-    for (std::size_t i=0;i<4;++i) {if(i) header.expect(",");shape[i]=header.extent();}
-    header.token(",");header.expect(")");
-   } else if (key=="fortran_order") {
-    fortran=header.token("True");
+    for (std::size_t i = 0; i < 4; ++i) {
+     if (i) header.expect(",");
+     shape[i] = header.extent();
+    }
+    header.token(",");
+    header.expect(")");
+   } else if (key == "fortran_order") {
+    fortran = header.token("True");
     if (!fortran) header.expect("False");
-   } else throw std::invalid_argument("unknown NumPy header field");
-   if (!header.token(",")) {header.expect("}");break;}
+   } else
+    throw std::invalid_argument("unknown NumPy header field");
+   if (!header.token(",")) {
+    header.expect("}");
+    break;
+   }
   }
-  if (keys.size()!=3 || !header.finished()) throw std::invalid_argument("incomplete NumPy calibration header");
-  auto required=bytes;
-  for (auto extent:shape) required=product(required,extent);
-  if (required>file_size-offset) throw std::invalid_argument("truncated NumPy calibration array");
+  if (keys.size() != 3 || !header.finished()) throw std::invalid_argument("incomplete NumPy calibration header");
+  auto required = bytes;
+  for (auto extent : shape) required = product(required, extent);
+  if (required > file_size - offset) throw std::invalid_argument("truncated NumPy calibration array");
  }
- template<class T> float value(const std::uint8_t* p) const {
-  std::array<std::uint8_t,sizeof(T)> raw;
-  std::memcpy(raw.data(),p,sizeof(T));
+ template <class T>
+ float value(const std::uint8_t* p) const {
+  std::array<std::uint8_t, sizeof(T)> raw;
+  std::memcpy(raw.data(), p, sizeof(T));
   if (swap) std::ranges::reverse(raw);
   return static_cast<float>(std::bit_cast<T>(raw));
  }
  float decode(const std::uint8_t* p) const {
-  switch(bytes) {
+  switch (bytes) {
    case 2: return value<std::float16_t>(p);
    case 4: return value<float>(p);
    case 8: return value<double>(p);
    default: return value<long double>(p);
   }
  }
- void read(std::size_t first,std::size_t real,std::span<float> output,std::stop_token stop) {
-  static_assert(std::endian::native==std::endian::little);
-  const auto row=shape[1]*shape[2]*shape[3];
-  if(!fortran && bytes==4 && !swap) {
-   file.pread_all(output.data(),output.size_bytes(),offset+first*row*bytes);
+ void read(std::size_t first, std::size_t real, std::span<float> output, std::stop_token stop) {
+  static_assert(std::endian::native == std::endian::little);
+  const auto row = shape[1] * shape[2] * shape[3];
+  if (!fortran && bytes == 4 && !swap) {
+   file.pread_all(output.data(), output.size_bytes(), offset + first * row * bytes);
    return;
   }
-  constexpr std::size_t window=64U*1024;
+  constexpr std::size_t window = 64U * 1024;
   if (!fortran) {
-   const auto capacity=std::min(window/bytes,output.size());
-   buffer.resize(capacity*bytes);
-   for (std::size_t begin=0;begin<output.size();) {
+   const auto capacity = std::min(window / bytes, output.size());
+   buffer.resize(capacity * bytes);
+   for (std::size_t begin = 0; begin < output.size();) {
     check_calibration_stop(stop);
-    const auto count=std::min(capacity,output.size()-begin);
-    file.pread_all(buffer.data(),count*bytes,offset+(first*row+begin)*bytes);
-    for (std::size_t i=0;i<count;++i) output[begin+i]=decode(buffer.data()+i*bytes);
-    begin+=count;
+    const auto count = std::min(capacity, output.size() - begin);
+    file.pread_all(buffer.data(), count * bytes, offset + (first * row + begin) * bytes);
+    for (std::size_t i = 0; i < count; ++i) output[begin + i] = decode(buffer.data() + i * bytes);
+    begin += count;
    }
    return;
   }
   // A Fortran position contains one contiguous run of the selected samples.
   // Only combine runs when the intervening gap costs at most one useful run.
-  const auto run=real*bytes,stride=shape[0]*bytes;
-  const auto positions=stride-run<=run && run<window ? std::min(row,1+(window-run)/stride) : 1;
-  buffer.resize((positions-1)*stride+run);
-  for (std::size_t begin=0;begin<row;) {
+  const auto run = real * bytes, stride = shape[0] * bytes;
+  const auto positions = stride - run <= run && run < window ? std::min(row, 1 + (window - run) / stride) : 1;
+  buffer.resize((positions - 1) * stride + run);
+  for (std::size_t begin = 0; begin < row;) {
    check_calibration_stop(stop);
-   const auto count=std::min(positions,row-begin);
-   file.pread_all(buffer.data(),(count-1)*stride+run,offset+begin*stride+first*bytes);
-   for (std::size_t i=0;i<count;++i) {
-    const auto position=begin+i,c=position%shape[1],yx=position/shape[1];
-    const auto destination=(c*shape[2]+yx%shape[2])*shape[3]+yx/shape[2];
-    for (std::size_t n=0;n<real;++n) output[n*row+destination]=decode(buffer.data()+i*stride+n*bytes);
+   const auto count = std::min(positions, row - begin);
+   file.pread_all(buffer.data(), (count - 1) * stride + run, offset + begin * stride + first * bytes);
+   for (std::size_t i = 0; i < count; ++i) {
+    const auto position = begin + i, c = position % shape[1], yx = position / shape[1];
+    const auto destination = (c * shape[2] + yx % shape[2]) * shape[3] + yx / shape[2];
+    for (std::size_t n = 0; n < real; ++n) output[n * row + destination] = decode(buffer.data() + i * stride + n * bytes);
    }
-   begin+=count;
+   begin += count;
   }
  }
-
 };
-}
+}  // namespace
 namespace {
- struct CalibrationSelection {
-  DeploymentCalibration request;
-  std::int64_t channels, height, width;
-  std::map<fs::path,FileSnapshot> files;
-  bool operator==(const CalibrationSelection&) const = default;
- };
- struct CalibrationProof {
-  CalibrationSelection selection;
-  std::condition_variable_any changed;
-  std::optional<DeploymentArtifactFact> fact;
-  bool hashing = false;
-  explicit CalibrationProof(CalibrationSelection value) : selection(std::move(value)) {}
- };
-} // namespace
+struct CalibrationSelection {
+ DeploymentCalibration request;
+ std::int64_t channels, height, width;
+ std::map<fs::path, FileSnapshot> files;
+ bool operator==(const CalibrationSelection&) const = default;
+};
+struct CalibrationProof {
+ CalibrationSelection selection;
+ std::condition_variable_any changed;
+ std::optional<DeploymentArtifactFact> fact;
+ bool hashing = false;
+ explicit CalibrationProof(CalibrationSelection value) : selection(std::move(value)) {}
+};
+}  // namespace
 struct CalibrationReader::State {
  AdmittedDeploymentInput input;
- std::map<fs::path,FileSnapshot> files;
+ std::map<fs::path, FileSnapshot> files;
  std::vector<fs::path> images;
  std::vector<std::uint32_t> slots;
  std::vector<data::CompiledImageRead> reads;
@@ -216,91 +240,98 @@ struct CalibrationReader::State {
  std::optional<data::CompiledDataset> compiled;
  std::optional<CalibrationImageDecoder> decoder;
  std::vector<std::uint8_t> encoded;
- std::size_t rows{},elements{},batch_elements{},reported_rows{};
+ std::size_t rows{}, elements{}, batch_elements{}, reported_rows{};
  std::optional<DeploymentArtifactFact> fact;
  std::shared_ptr<const CalibrationProof> proof_generation;
- explicit State(const AdmittedDeploymentInput& selected, std::stop_token stop):input(selected) {
+ explicit State(const AdmittedDeploymentInput& selected, std::stop_token stop) : input(selected) {
   check_calibration_stop(stop);
-  if (!input.calibration || input.graph_batch<=0 || input.channels<=0 || input.height<=0 || input.width<=0) throw std::invalid_argument("calibration requires admitted static input");
-  auto& request=*input.calibration;
-  if (request.image_limit<=0) throw std::invalid_argument("calibration limit must be positive");
-  request.path=fs::absolute(request.path);
-  elements=product(input.channels,product(input.height,input.width));
-  batch_elements=product(input.graph_batch,elements);
-  product(batch_elements,sizeof(float));
-  if (request.source==CalibrationSource::ImageDirectory) {
-   if (input.channels!=1 && input.channels!=3) throw std::invalid_argument("unsupported calibration image channels");
-   checked_cast<std::uint32_t>(input.height,"image height overflow");
-   checked_cast<std::uint32_t>(input.width,"image width overflow");
-   auto paths=directory_members(request, stop);
-   images.assign(paths.begin(),paths.end());
-   for(auto& path:images) { check_calibration_stop(stop); files.emplace(path,regular_snapshot(path)); }
-   rows=images.size();
+  if (!input.calibration || input.graph_batch <= 0 || input.channels <= 0 || input.height <= 0 || input.width <= 0) throw std::invalid_argument("calibration requires admitted static input");
+  auto& request = *input.calibration;
+  if (request.image_limit <= 0) throw std::invalid_argument("calibration limit must be positive");
+  request.path = fs::absolute(request.path);
+  elements = product(input.channels, product(input.height, input.width));
+  batch_elements = product(input.graph_batch, elements);
+  product(batch_elements, sizeof(float));
+  if (request.source == CalibrationSource::ImageDirectory) {
+   if (input.channels != 1 && input.channels != 3) throw std::invalid_argument("unsupported calibration image channels");
+   static_cast<void>(checked_cast<std::uint32_t>(input.height, "image height overflow"));
+   static_cast<void>(checked_cast<std::uint32_t>(input.width, "image width overflow"));
+   auto paths = directory_members(request, stop);
+   images.assign(paths.begin(), paths.end());
+   for (auto& path : images) {
+    check_calibration_stop(stop);
+    files.emplace(path, regular_snapshot(path));
+   }
+   rows = images.size();
    decoder.emplace();
   } else {
-   const auto snapshot=regular_snapshot(request.path);
-   file=common::io::FileHandle::open_nonblocking(request.path);
-   snapshot.RequireUnchanged(file.get(),request.path);
-   files.emplace(request.path,snapshot);
-   if (request.source==CalibrationSource::NormalizedArray) {
-    if (lower_extension(request.path)!=".npy") throw std::invalid_argument("normalized calibration file must be .npy");
-    array.emplace(file,snapshot.bytes);
-    if (array->shape[1]!=std::size_t(input.channels) || array->shape[2]!=std::size_t(input.height) || array->shape[3]!=std::size_t(input.width))
+   const auto snapshot = regular_snapshot(request.path);
+   file = common::io::FileHandle::open_nonblocking(request.path);
+   snapshot.RequireUnchanged(file.get(), request.path);
+   files.emplace(request.path, snapshot);
+   if (request.source == CalibrationSource::NormalizedArray) {
+    if (lower_extension(request.path) != ".npy") throw std::invalid_argument("normalized calibration file must be .npy");
+    array.emplace(file, snapshot.bytes);
+    if (array->shape[1] != std::size_t(input.channels) || array->shape[2] != std::size_t(input.height) || array->shape[3] != std::size_t(input.width))
      throw std::invalid_argument("NumPy calibration shape or source disagrees with admission");
-    rows=array->shape[0];
-   } else if (request.source==CalibrationSource::CompiledDataset) {
-    struct Observation { std::stop_token token; bool cancelled() const noexcept { return token.stop_requested(); } } observation{stop};
+    rows = array->shape[0];
+   } else if (request.source == CalibrationSource::CompiledDataset) {
+    struct Observation {
+     std::stop_token token;
+     bool cancelled() const noexcept { return token.stop_requested(); }
+    } observation{stop};
     try {
-     compiled=data::CompiledDataset::open("/proc/self/fd/"+std::to_string(file.get()),data::CompiledDataset::AccessPattern::Random,
-        {.cancellation=common::concurrency::CancellationObservation::Borrow(observation)});
+     compiled = data::CompiledDataset::open(
+      "/proc/self/fd/" + std::to_string(file.get()), data::CompiledDataset::AccessPattern::Random, {.cancellation = common::concurrency::CancellationObservation::Borrow(observation)});
     } catch (const std::runtime_error& error) {
-     if (stop.stop_requested() && std::string_view(error.what())=="dataset compilation cancelled") throw CalibrationCancelled{};
+     if (stop.stop_requested() && std::string_view(error.what()) == "dataset compilation cancelled") throw CalibrationCancelled{};
      throw;
     }
     compiled->require_matching_path(request.path);
-    const auto& header=compiled->header();
-    if(input.height>std::numeric_limits<int>::max() || input.width>std::numeric_limits<int>::max()) throw std::invalid_argument("compiled calibration exceeds GPU kernel dimensions");
-    if (header.channels!=3 || input.channels!=3 || header.image_height!=input.height || header.image_width!=input.width)
+    const auto& header = compiled->header();
+    if (input.height > std::numeric_limits<int>::max() || input.width > std::numeric_limits<int>::max()) throw std::invalid_argument("compiled calibration exceeds GPU kernel dimensions");
+    if (header.channels != 3 || input.channels != 3 || header.image_height != input.height || header.image_width != input.width)
      throw std::invalid_argument("compiled calibration geometry disagrees with model");
-    for (std::uint32_t slot=0; slot<compiled->slot_count(); ++slot) {
+    for (std::uint32_t slot = 0; slot < compiled->slot_count(); ++slot) {
      check_calibration_stop(stop);
      if (!compiled->eligible(slot)) continue;
      slots.push_back(slot);
-     if (slots.size()==std::size_t(request.image_limit)) break;
+     if (slots.size() == std::size_t(request.image_limit)) break;
     }
-    if(header.image_stride!=elements*sizeof(float)) throw std::invalid_argument("compiled calibration stride disagrees with model");
-    reads.reserve(std::min(slots.size(),std::size_t(input.graph_batch)));
-    rows=slots.size();
-   } else throw std::invalid_argument("unresolved calibration source");
-   snapshot.RequireUnchanged(file.get(),request.path);
+    if (header.image_stride != elements * sizeof(float)) throw std::invalid_argument("compiled calibration stride disagrees with model");
+    reads.reserve(std::min(slots.size(), std::size_t(input.graph_batch)));
+    rows = slots.size();
+   } else
+    throw std::invalid_argument("unresolved calibration source");
+   snapshot.RequireUnchanged(file.get(), request.path);
   }
   if (!rows) throw std::invalid_argument("calibration source contains no eligible images");
-  if (rows<32) common::logging::warn([&](auto& log){log.warn("RF-DETR calibration has {} selected samples in {}",rows,request.path.string());});
+  if (rows < 32) common::logging::warn([&](auto& log) { log.warn("RF-DETR calibration has {} selected samples in {}", rows, request.path.string()); });
  }
 };
-CalibrationReader::CalibrationReader(const AdmittedDeploymentInput& input, std::stop_token stop):state_(std::make_unique<State>(input,stop)) { require_sources_unchanged(stop); }
-CalibrationReader::~CalibrationReader()=default;
-std::size_t CalibrationReader::size() const noexcept{return state_->rows;}
-std::size_t CalibrationReader::batch_elements() const noexcept{return state_->batch_elements;}
-const AdmittedDeploymentInput& CalibrationReader::input() const noexcept{return state_->input;}
-const std::map<fs::path,FileSnapshot>& CalibrationReader::source_files() const noexcept{return state_->files;}
+CalibrationReader::CalibrationReader(const AdmittedDeploymentInput& input, std::stop_token stop) : state_(std::make_unique<State>(input, stop)) { require_sources_unchanged(stop); }
+CalibrationReader::~CalibrationReader() = default;
+std::size_t CalibrationReader::size() const noexcept { return state_->rows; }
+std::size_t CalibrationReader::batch_elements() const noexcept { return state_->batch_elements; }
+const AdmittedDeploymentInput& CalibrationReader::input() const noexcept { return state_->input; }
+const std::map<fs::path, FileSnapshot>& CalibrationReader::source_files() const noexcept { return state_->files; }
 const data::CompiledDataset* CalibrationReader::compiled_source() const noexcept { return state_->compiled ? &*state_->compiled : nullptr; }
-std::span<const std::uint32_t> CalibrationReader::compiled_slots() const noexcept{return state_->slots;}
+std::span<const std::uint32_t> CalibrationReader::compiled_slots() const noexcept { return state_->slots; }
 namespace {
-void verify_selection(const DeploymentCalibration& request, const std::vector<fs::path>& images,
-                      const std::map<fs::path,FileSnapshot>& files, std::stop_token stop) {
+void verify_selection(const DeploymentCalibration& request, const std::vector<fs::path>& images, const std::map<fs::path, FileSnapshot>& files, std::stop_token stop) {
  check_calibration_stop(stop);
- if (!images.empty() && !std::ranges::equal(directory_members(request,stop),images)) throw std::runtime_error("calibration directory selection changed");
- for (const auto& [path,snapshot]:files) { check_calibration_stop(stop); snapshot.RequireUnchanged(path); }
+ if (!images.empty() && !std::ranges::equal(directory_members(request, stop), images)) throw std::runtime_error("calibration directory selection changed");
+ for (const auto& [path, snapshot] : files) {
+  check_calibration_stop(stop);
+  snapshot.RequireUnchanged(path);
+ }
 }
-}
-void CalibrationReader::require_sources_unchanged(std::stop_token stop) const {
- verify_selection(*state_->input.calibration,state_->images,state_->files,stop);
-}
+}  // namespace
+void CalibrationReader::require_sources_unchanged(std::stop_token stop) const { verify_selection(*state_->input.calibration, state_->images, state_->files, stop); }
 std::function<void(std::stop_token)> CalibrationReader::source_verifier() const {
- return [request=*state_->input.calibration,images=state_->images,files=state_->files, proof=state_->proof_generation](std::stop_token stop) {
-  static_cast<void>(proof); // retain the immutable selection digest for later preparation on this source.
-  verify_selection(request,images,files,stop);
+ return [request = *state_->input.calibration, images = state_->images, files = state_->files, proof = state_->proof_generation](std::stop_token stop) {
+  static_cast<void>(proof);  // retain the immutable selection digest for later preparation on this source.
+  verify_selection(request, images, files, stop);
  };
 }
 DeploymentArtifactFact CalibrationReader::deployment_fact(std::stop_token stop) {
@@ -310,56 +341,64 @@ DeploymentArtifactFact CalibrationReader::deployment_fact(std::stop_token stop) 
  common::io::Sha256Hasher hash;
  const auto number = [&](std::uint64_t value) {
   std::array<std::uint8_t, 8> bytes{};
-  for (auto& byte : bytes) { byte = static_cast<std::uint8_t>(value); value >>= 8; }
+  for (auto& byte : bytes) {
+   byte = static_cast<std::uint8_t>(value);
+   value >>= 8;
+  }
   hash.Update(bytes);
  };
  const auto text = [&](std::string_view value) {
   number(value.size());
-  hash.Update({reinterpret_cast<const std::uint8_t*>(value.data()),value.size()});
+  hash.Update({reinterpret_cast<const std::uint8_t*>(value.data()), value.size()});
  };
- const std::string preprocessing = state.compiled ? "compiled-unit-rgb-imagenet-v1" :
-                                  state.array ? "normalized-floating-nchw-v1" : "upright-half-pixel-imagenet-v1";
+ const std::string preprocessing = state.compiled ? "compiled-unit-rgb-imagenet-v1" : state.array ? "normalized-floating-nchw-v1" : "upright-half-pixel-imagenet-v1";
  text(preprocessing);
- number(state.input.width); number(state.input.height); number(state.input.channels); number(state.rows);
+ number(state.input.width);
+ number(state.input.height);
+ number(state.input.channels);
+ number(state.rows);
  // Retain the most recent immutable selection across independent Export and Live workers.
  // Directory membership has already been checked. New paths or any changed inode bypass reuse.
  static std::mutex proof_mutex;
  static std::vector<std::weak_ptr<CalibrationProof>> active;
  static std::shared_ptr<CalibrationProof> recent;
- CalibrationSelection selection{*state.input.calibration,state.input.channels,state.input.height,state.input.width,state.files};
+ CalibrationSelection selection{*state.input.calibration, state.input.channels, state.input.height, state.input.width, state.files};
  std::shared_ptr<CalibrationProof> generation;
  {
   std::unique_lock lock(proof_mutex);
-  std::erase_if(active,[](const auto& entry) {return entry.expired();});
+  std::erase_if(active, [](const auto& entry) { return entry.expired(); });
   for (const auto& entry : active) {
-   if (auto candidate=entry.lock(); candidate && candidate->selection==selection) {
-    generation=std::move(candidate);
+   if (auto candidate = entry.lock(); candidate && candidate->selection == selection) {
+    generation = std::move(candidate);
     break;
    }
   }
   if (!generation) {
-   generation=std::make_shared<CalibrationProof>(std::move(selection));
+   generation = std::make_shared<CalibrationProof>(std::move(selection));
    active.emplace_back(generation);
   }
-  if (!generation->changed.wait(lock,stop,[&]{return !generation->hashing;})) throw CalibrationCancelled{};
+  if (!generation->changed.wait(lock, stop, [&] { return !generation->hashing; })) throw CalibrationCancelled{};
   check_calibration_stop(stop);
-  state.proof_generation=generation;
+  state.proof_generation = generation;
   if (generation->fact) {
-   state.fact=generation->fact;
+   state.fact = generation->fact;
    lock.unlock();
    require_sources_unchanged(stop);
    return *state.fact;
   }
-  generation->hashing=true;
+  generation->hashing = true;
  }
  struct HashClaim {
   CalibrationProof& owner;
   std::mutex& mutex;
   ~HashClaim() {
-   { std::lock_guard lock(mutex); owner.hashing=false; }
+   {
+    std::lock_guard lock(mutex);
+    owner.hashing = false;
+   }
    owner.changed.notify_all();
   }
- } claim{*generation,proof_mutex};
+ } claim{*generation, proof_mutex};
  std::vector<std::uint8_t> buffer;
  const auto hash_span = [&](const common::io::FileHandle& file, std::uint64_t offset, std::uint64_t bytes) {
   number(bytes);
@@ -378,8 +417,12 @@ DeploymentArtifactFact CalibrationReader::deployment_fact(std::stop_token stop) 
   number(static_cast<std::uint64_t>(dataset.header().resize_mode));
   for (auto slot : state.slots) {
    const auto& entry = dataset.image_entry(slot);
-   number(slot); number(entry.has_source_image_id); number(entry.source_image_id);
-   number(static_cast<std::uint64_t>(entry.source)); number(entry.original_width); number(entry.original_height);
+   number(slot);
+   number(entry.has_source_image_id);
+   number(entry.source_image_id);
+   number(static_cast<std::uint64_t>(entry.source));
+   number(entry.original_width);
+   number(entry.original_height);
    hash_span(state.file, dataset.pixel_offset(slot), dataset.header().image_stride);
   }
  } else if (state.array) {
@@ -396,66 +439,70 @@ DeploymentArtifactFact CalibrationReader::deployment_fact(std::stop_token stop) 
   }
  }
  require_sources_unchanged(stop);
- state.fact = DeploymentArtifactFact{1, DeploymentPrecision::MixedInt8Float16, std::string(kDeploymentRecipe),
-                                    common::io::sha256_hex(hash.Finish()), preprocessing, state.rows};
- { std::lock_guard lock(proof_mutex); generation->fact=state.fact; recent=generation; }
+ state.fact = DeploymentArtifactFact{1, DeploymentPrecision::MixedInt8Float16, std::string(kDeploymentRecipe), common::io::sha256_hex(hash.Finish()), preprocessing, state.rows};
+ {
+  std::lock_guard lock(proof_mutex);
+  generation->fact = state.fact;
+  recent = generation;
+ }
  return *state.fact;
 }
-std::size_t CalibrationReader::read_batch(std::size_t first,std::span<float> output,std::stop_token stop) {
- auto& s=*state_;
- if (first>=s.rows || output.size()!=batch_elements()) throw std::invalid_argument("invalid calibration batch extent");
- const auto count=std::min(std::size_t(s.input.graph_batch),s.rows-first);
- if (!s.decoder) s.files.begin()->second.RequireUnchanged(s.file.get(),s.input.calibration->path);
+std::size_t CalibrationReader::read_batch(std::size_t first, std::span<float> output, std::stop_token stop) {
+ auto& s = *state_;
+ if (first >= s.rows || output.size() != batch_elements()) throw std::invalid_argument("invalid calibration batch extent");
+ const auto count = std::min(std::size_t(s.input.graph_batch), s.rows - first);
+ if (!s.decoder) s.files.begin()->second.RequireUnchanged(s.file.get(), s.input.calibration->path);
  check_calibration_stop(stop);
- if(s.array) s.array->read(first,count,output.first(count*s.elements),stop);
- if(s.compiled) {
+ if (s.array) s.array->read(first, count, output.first(count * s.elements), stop);
+ if (s.compiled) {
   s.reads.clear();
-  for(std::size_t n=0;n<count;++n) s.reads.push_back({s.slots[first+n],n*s.elements*sizeof(float)});
-  auto gather=s.compiled->used_ranges(s.reads);
-  auto bytes=std::as_writable_bytes(output.first(count*s.elements));
-  while(auto range=gather.next()) {
+  for (std::size_t n = 0; n < count; ++n) s.reads.push_back({s.slots[first + n], n * s.elements * sizeof(float)});
+  auto gather = s.compiled->used_ranges(s.reads);
+  auto bytes = std::as_writable_bytes(output.first(count * s.elements));
+  while (auto range = gather.next()) {
    check_calibration_stop(stop);
-   if(range->destination_offset>bytes.size() || range->bytes>bytes.size()-range->destination_offset)
-    throw std::out_of_range("compiled calibration gather exceeds batch storage");
-   s.file.pread_all(bytes.data()+range->destination_offset,range->bytes,range->source_offset);
+   if (range->destination_offset > bytes.size() || range->bytes > bytes.size() - range->destination_offset) throw std::out_of_range("compiled calibration gather exceeds batch storage");
+   s.file.pread_all(bytes.data() + range->destination_offset, range->bytes, range->source_offset);
   }
  }
- for (std::size_t i=0;i<count;++i) {
+ for (std::size_t i = 0; i < count; ++i) {
   check_calibration_stop(stop);
-  auto destination=output.subspan(i*s.elements,s.elements);
-  const auto ordinal=first+i;
-  if(s.decoder) {
-   const auto& path=s.images[ordinal];
-   const auto& snapshot=s.files.at(path);
-   const auto file=common::io::FileHandle::open_nonblocking(path);
-   snapshot.RequireUnchanged(file.get(),path);
-   s.encoded.resize(checked_cast<std::size_t>(snapshot.bytes,"calibration image too large"));
-   file.pread_all(s.encoded.data(),s.encoded.size(),0);
-   try { s.decoder->read(s.encoded,s.input.channels,s.input.width,s.input.height,destination); }
-   catch(const std::exception& e) {throw std::runtime_error("calibration image "+path.string()+": "+e.what());}
-   snapshot.RequireUnchanged(file.get(),path);
+  auto destination = output.subspan(i * s.elements, s.elements);
+  const auto ordinal = first + i;
+  if (s.decoder) {
+   const auto& path = s.images[ordinal];
+   const auto& snapshot = s.files.at(path);
+   const auto file = common::io::FileHandle::open_nonblocking(path);
+   snapshot.RequireUnchanged(file.get(), path);
+   s.encoded.resize(checked_cast<std::size_t>(snapshot.bytes, "calibration image too large"));
+   file.pread_all(s.encoded.data(), s.encoded.size(), 0);
+   try {
+    s.decoder->read(s.encoded, static_cast<int>(s.input.channels), static_cast<std::uint32_t>(s.input.width), static_cast<std::uint32_t>(s.input.height), destination);
+   } catch (const std::exception& e) { throw std::runtime_error("calibration image " + path.string() + ": " + e.what()); }
+   snapshot.RequireUnchanged(file.get(), path);
   }
-  if (!std::ranges::all_of(destination,[](float value){return std::isfinite(value);}))
-   throw std::invalid_argument("nonfinite calibration sample "+std::to_string(ordinal)+" in "+s.input.calibration->path.string());
-  if(s.array) common::logging::warn([&](auto& log) {
-   if(ordinal<s.reported_rows) return;
-   s.reported_rows=ordinal+1;
-   constexpr float slack=1.F/std::ranges::min(kModelRgbStd);
-   constexpr auto bounds=[]{
-    std::array<float,2> result{};
-    for(int c=0;c<3;++c) {
-     result[0]=std::min(result[0],-kModelRgbMean[c]/kModelRgbStd[c]);
-     result[1]=std::max(result[1],(1.F-kModelRgbMean[c])/kModelRgbStd[c]);
-    }
-    return result;
-   }();
-   const auto [minimum,maximum]=std::ranges::minmax(destination);
-   if(minimum<bounds[0]-slack || maximum>bounds[1]+slack)
-    log.warn("RF-DETR normalized calibration sample {} in {} spans [{}, {}]",ordinal,s.input.calibration->path.string(),minimum,maximum);
-  });
+  if (!std::ranges::all_of(destination, [](float value) { return std::isfinite(value); }))
+   throw std::invalid_argument("nonfinite calibration sample " + std::to_string(ordinal) + " in " + s.input.calibration->path.string());
+  if (s.array)
+   common::logging::warn([&](auto& log) {
+    if (ordinal < s.reported_rows) return;
+    s.reported_rows = ordinal + 1;
+    constexpr float slack = 1.F / std::ranges::min(kModelRgbStd);
+    constexpr auto bounds = [] {
+     std::array<float, 2> result{};
+     for (int c = 0; c < 3; ++c) {
+      result[0] = std::min(result[0], -kModelRgbMean[c] / kModelRgbStd[c]);
+      result[1] = std::max(result[1], (1.F - kModelRgbMean[c]) / kModelRgbStd[c]);
+     }
+     return result;
+    }();
+    const auto [minimum, maximum] = std::ranges::minmax(destination);
+    if (minimum < bounds[0] - slack || maximum > bounds[1] + slack)
+     log.warn("RF-DETR normalized calibration sample {} in {} spans [{}, {}]", ordinal, s.input.calibration->path.string(), minimum, maximum);
+   });
  }
- if(!s.decoder) s.files.begin()->second.RequireUnchanged(s.file.get(),s.input.calibration->path);
- for (auto i=count;i<std::size_t(s.input.graph_batch);++i) std::copy_n(output.data()+(count-1)*s.elements,s.elements,output.data()+i*s.elements);
+ if (!s.decoder) s.files.begin()->second.RequireUnchanged(s.file.get(), s.input.calibration->path);
+ for (auto i = count; i < std::size_t(s.input.graph_batch); ++i) std::copy_n(output.data() + (count - 1) * s.elements, s.elements, output.data() + i * s.elements);
  return count;
 }
-}
+}  // namespace mmltk::backend::models::rfdetr::precision

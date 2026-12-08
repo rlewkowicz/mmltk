@@ -261,7 +261,7 @@ void WorkflowWaylandInputs::Configure(contracts::GuiSettingsState& settings, con
   export_state.deployment.maximum_batch_size = 2;
   // Validate the same custom weights with an explicit FP32 deployment. Predict and Live
   // then open the ONNX selected in Export with as-supplied precision.
-  validate.request.deployment = rfdetr::DeploymentBuild{.precision=rfdetr::DeploymentPrecision::Float32, .batch_size=2};
+  validate.request.deployment = rfdetr::DeploymentBuild{.precision = rfdetr::DeploymentPrecision::Float32, .batch_size = 2};
   validate.request.deployment_backend = rfdetr::InferenceArtifactKind::Onnx;
   train.dataset_source_dir = data::testsupport::dataset_dir(fixture_);
   train.compiled_dataset_dir = data::testsupport::compiled_dir(fixture_);
@@ -356,7 +356,7 @@ void WorkflowScratchInputs::Configure(contracts::GuiSettingsState& settings) {
  train.request.weights_path.clear();
  train.request.encoder_weights_path.clear();
  train.request.from_scratch = false;
- train.request.deployment = rfdetr::DeploymentBuild{.precision=rfdetr::DeploymentPrecision::Float16};
+ train.request.deployment = rfdetr::DeploymentBuild{.precision = rfdetr::DeploymentPrecision::Float16};
  train.request.num_queries = 8;
  train.request.batch_size = train.request.val_batch_size = 2;
  train.request.epochs = 3;

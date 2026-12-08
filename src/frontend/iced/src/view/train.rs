@@ -290,8 +290,16 @@ impl Component {
                 };
                 Outcome::SettingsEdited(schedule)
             }
-            Message::Deployment(crate::view::shared::deployment::Message::Browse(id)) => Outcome::DialogRequested(id),
-            Message::Deployment(message) => Outcome::SettingsEdited(crate::view::shared::deployment::update(crate::generated::FeatureId::Train, model, message)?),
+            Message::Deployment(crate::view::shared::deployment::Message::Browse(id)) => {
+                Outcome::DialogRequested(id)
+            }
+            Message::Deployment(message) => {
+                Outcome::SettingsEdited(crate::view::shared::deployment::update(
+                    crate::generated::FeatureId::Train,
+                    model,
+                    message,
+                )?)
+            }
             Message::Model(message) => {
                 let Some(outcome) = self.model_card.update(message, file_dialog, model)? else {
                     return Ok(None);
@@ -434,8 +442,17 @@ impl Component {
             "train.card.advanced",
             iced::widget::keyed_column([(
                 settings.recipe_model,
-                column![advanced::view(installed_train, settings, editable, model).map(Message::Advanced),
-                    crate::view::shared::deployment::view(crate::generated::FeatureId::Train, settings, editable).map(Message::Deployment)].into(),
+                column![
+                    advanced::view(installed_train, settings, editable, model)
+                        .map(Message::Advanced),
+                    crate::view::shared::deployment::view(
+                        crate::generated::FeatureId::Train,
+                        settings,
+                        editable
+                    )
+                    .map(Message::Deployment)
+                ]
+                .into(),
             )]),
         );
         let diagnostics = Some(crate::view::shared::identified(

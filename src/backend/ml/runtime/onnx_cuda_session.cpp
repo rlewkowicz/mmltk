@@ -3,7 +3,6 @@
 #include <memory>
 #include <string>
 #include <utility>
-
 namespace mmltk::backend::ml::runtime {
 void configure_onnx_cuda(Ort::SessionOptions& session, Ort::RunOptions& run, int device, cudaStream_t stream, bool tf32) {
  session.SetGraphOptimizationLevel(GraphOptimizationLevel::ORT_ENABLE_ALL);
@@ -21,8 +20,7 @@ void configure_onnx_cuda(Ort::SessionOptions& session, Ort::RunOptions& run, int
  session.AppendExecutionProvider_CUDA_V2(*cuda_options);
  run.AddConfigEntry("disable_synchronize_execution_providers", "1");
 }
-OnnxCudaSession::OnnxCudaSession(Ort::Session session, int device, cudaStream_t stream) noexcept
-    : device_(device), stream_(stream), session_(std::move(session)) {}
+OnnxCudaSession::OnnxCudaSession(Ort::Session session, int device, cudaStream_t stream) noexcept : device_(device), stream_(stream), session_(std::move(session)) {}
 void OnnxCudaSession::retain_pinned_allocator() {
  if (!pinned_allocator_) {
   const Ort::MemoryInfo pinned("CudaPinned", OrtArenaAllocator, device_, OrtMemTypeCPUOutput);

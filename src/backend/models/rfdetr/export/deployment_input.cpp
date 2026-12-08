@@ -5,11 +5,11 @@
 #include <stdexcept>
 #include <utility>
 namespace mmltk::backend::models::rfdetr {
-void require_deployment_output_batch(const ModelInfo& model,int maximum_batch_size) {
- const auto batch=model.input.shape.front();
+void require_deployment_output_batch(const ModelInfo& model, int maximum_batch_size) {
+ const auto batch = model.input.shape.front();
  if (batch > 0 && std::ranges::any_of(model.outputs, [&](const TensorInfo& output) { return output.shape[0] > 0 && output.shape[0] != batch; }))
   throw std::invalid_argument("RF-DETR fixed output batch disagrees with the image input");
- if (batch<0 && std::ranges::any_of(model.outputs,[&](const TensorInfo& output){return output.shape[0]>0 && (maximum_batch_size!=1 || output.shape[0]!=1);}))
+ if (batch < 0 && std::ranges::any_of(model.outputs, [&](const TensorInfo& output) { return output.shape[0] > 0 && (maximum_batch_size != 1 || output.shape[0] != 1); }))
   throw std::invalid_argument("fixed output batch cannot span the imported dynamic input profile");
 }
 AdmittedDeploymentInput admit_deployment_input(ModelInfo& model, const DeploymentBuild& request, const std::filesystem::path& selected_training_split) {
@@ -18,10 +18,9 @@ AdmittedDeploymentInput admit_deployment_input(ModelInfo& model, const Deploymen
  const auto& shape = model.input.shape;
  if (shape.size() != 4 || shape[1] <= 0 || shape[2] <= 0 || shape[3] <= 0 || shape[0] == 0 || shape[0] < -1)
   throw std::invalid_argument("deployment requires an NCHW image input with fixed channels and spatial dimensions");
- if ((shape[0] < 0) != (request.maximum_batch_size > 0))
-  throw std::invalid_argument("dynamic batch requires an explicit profile and a dynamic source graph");
+ if ((shape[0] < 0) != (request.maximum_batch_size > 0)) throw std::invalid_argument("dynamic batch requires an explicit profile and a dynamic source graph");
  if (shape[0] > 0 && shape[0] != request.batch_size) throw std::invalid_argument("fixed graph batch disagrees with deployment request");
- require_deployment_output_batch(model,request.maximum_batch_size);
+ require_deployment_output_batch(model, request.maximum_batch_size);
  auto source = request.calibration;
  if (source) {
   if (shape[0] < 0 || model.input.dtype != "float32") throw std::invalid_argument("INT8 calibration requires a fixed-batch FP32 graph input");

@@ -406,11 +406,11 @@ std::optional<mmltk::backend::models::rfdetr::TrainingProgressDocument> TrainPro
  const auto validate = [&](const r::TrainingProgressDocument& value) {
   r::validate_training_progress_document(value, state_->source_catalog, state_->requested_precision);
   if (!matches_observation(value.record)) throw std::runtime_error("foreign training progress source");
-  if (state_->observed_selection && value.sources.selected != state_->observed_selection)
-   throw std::runtime_error("training progress differs from the observed selection");
+  if (state_->observed_selection && value.sources.selected != state_->observed_selection) throw std::runtime_error("training progress differs from the observed selection");
   if (value.sources.deployment) {
-   if (!published) published = mmltk::frameworks::serialization::decode_reflected_json<r::TrainingSelection>(
-    bounded_file(directory / "selected.json", r::kTrainingSelectionBytes), {.max_bytes = r::kTrainingSelectionBytes, .max_items = 65536, .max_depth = 32});
+   if (!published)
+    published = mmltk::frameworks::serialization::decode_reflected_json<r::TrainingSelection>(
+     bounded_file(directory / "selected.json", r::kTrainingSelectionBytes), {.max_bytes = r::kTrainingSelectionBytes, .max_items = 65536, .max_depth = 32});
    if (value.sources.selected != published) throw std::runtime_error("training deployment differs from the published selection");
   }
  };
@@ -434,14 +434,12 @@ std::optional<mmltk::backend::models::rfdetr::TrainingProgressDocument> TrainPro
    const auto text = bounded_file(directory / "run.json", r::kTrainingManifestBytes);
    if (text.empty()) return std::nullopt;
    auto run = r::decode_training_run_json(text);
-   if (admitted_mirror && !same_attempt(mirror->record, run))
-    reject_mirror(std::make_exception_ptr(std::runtime_error("foreign training progress source")));
+   if (admitted_mirror && !same_attempt(mirror->record, run)) reject_mirror(std::make_exception_ptr(std::runtime_error("foreign training progress source")));
    return run;
   };
   const bool first_mirror = admitted_mirror && state_->observed_run.empty();
   auto manifest = first_mirror ? read_manifest() : std::nullopt;
   if (admitted_mirror && !after_exit && !mirror_error) return mirror;
-
   auto result = r::decode_training_progress_document_json(bounded_file(directory / "results.json"));
   if (result && matches_observation(result->record)) {
    if (!first_mirror) manifest = read_manifest();
@@ -451,8 +449,7 @@ std::optional<mmltk::backend::models::rfdetr::TrainingProgressDocument> TrainPro
    if ((!manifest || same_attempt(result->record, *manifest)) && (!need_mirror_identity || (mirror && same_attempt(mirror->record, result->record)))) {
     validate(*result);
     if (!result->final) throw std::runtime_error("final training result lacks terminal facts");
-    if (admitted_mirror && mirror->sources.selected && mirror->sources.selected != result->sources.selected)
-     throw std::runtime_error("final training result differs from the observed selection");
+    if (admitted_mirror && mirror->sources.selected && mirror->sources.selected != result->sources.selected) throw std::runtime_error("final training result differs from the observed selection");
     return result;
    }
   }
@@ -585,9 +582,8 @@ std::optional<TrainProcessExit> TrainProcessClient::consume_exit(std::string* re
   if (result == 0) return std::nullopt;
   if (result != state_->pid) throw std::system_error(errno, std::generic_category(), "failed to reap train process");
   state_->reaped = true;
-  state_->stop_explains_exit = state_->stop_requested &&
-   ((WIFEXITED(status) && WEXITSTATUS(status) == 0) ||
-    (WIFSIGNALED(status) && ((state_->term_sent && WTERMSIG(status) == SIGTERM) || (state_->kill_sent && WTERMSIG(status) == SIGKILL))));
+  state_->stop_explains_exit = state_->stop_requested && ((WIFEXITED(status) && WEXITSTATUS(status) == 0) ||
+                                                          (WIFSIGNALED(status) && ((state_->term_sent && WTERMSIG(status) == SIGTERM) || (state_->kill_sent && WTERMSIG(status) == SIGKILL))));
   state_->wait_status = status;
   state_->pid = -1;
   state_->pidfd.reset();
@@ -631,8 +627,7 @@ std::optional<TrainProcessExit> TrainProcessClient::consume_exit(std::string* re
   exit.error = "local training " + (exit.signal_number != 0 ? "terminated by signal " + std::to_string(exit.signal_number) : "exited with status " + std::to_string(exit.exit_code));
   if (!state_->failure_cause.empty()) exit.error += ": " + failure_text(state_->failure_cause);
  }
- if (!final_read_error.empty() && exit.outcome == TrainProcessExitOutcome::Failed)
-  exit.error = bounded_error(exit.error + "; final training record: " + final_read_error);
+ if (!final_read_error.empty() && exit.outcome == TrainProcessExitOutcome::Failed) exit.error = bounded_error(exit.error + "; final training record: " + final_read_error);
  state_->terminal_consumed = true;
  state_->group = -1;
  state_->progress_fd.reset();

@@ -830,8 +830,7 @@ public:
   const auto selected = contracts::model_settings_projection(settings, contracts::FeatureId::Live).value_or(contracts::ModelSettingsProjection{});
   const auto phase = algorithm.ModelState().phase;
   const LiveModelSelection selection{selected, live.engine, live.request.deployment};
-  const bool same =
-   installed_ && (live.enable_model || phase == LiveModelPhase::Ready || phase == LiveModelPhase::Disabled) && selection == installed_->model;
+  const bool same = installed_ && (live.enable_model || phase == LiveModelPhase::Ready || phase == LiveModelPhase::Disabled) && selection == installed_->model;
   if (!same && (installed_ || live.enable_model)) {
    std::shared_ptr<LiveAnalysisConfiguration> next;
    if (live.enable_model) {
@@ -853,8 +852,11 @@ public:
       static_cast<void>(worker_.NotifyContinuation());
      };
      auto acquired = model_->Acquire(request.selection, device, stop, progress);
-     AdmittedModelArtifact input{.request=subsystems::system::ComputeIntentMaterializer::ModelArtifact(request.selection.key,acquired.artifact),
-                                 .installed=std::move(acquired.evidence), .deployment=std::move(acquired.deployment)};
+     AdmittedModelArtifact input{
+      .request = subsystems::system::ComputeIntentMaterializer::ModelArtifact(request.selection.key, acquired.artifact),
+      .installed = std::move(acquired.evidence),
+      .deployment = std::move(acquired.deployment)
+     };
      auto prepared = ExportSystem::Prepare(std::move(input), request.engine, device, stream, stop, [&](const contracts::ComputeProgress& value) {
       progress({.stage = contracts::ModelProgressStage::PreparingEngine, .activity = value.status, .completed = value.completed, .total = value.total, .total_known = value.total != 0});
      }, request.deployment);

@@ -95,7 +95,7 @@ TEST_CASE("loading Train models applies catalog hyperparameters while later edit
   }
   CHECK(request.train_compiled_path == configured.workflows.train.request.train_compiled_path);
   CHECK(loaded.workflows.train.output == configured.workflows.train.output);
-  CHECK(loaded.workflows.validate.request == configured.workflows.validate.request);
+  CHECK(nlohmann::json(loaded.workflows.validate) == nlohmann::json(configured.workflows.validate));
   // One atomic selection can include deliberate user values, in either order.
   select.updates.insert(select.updates.begin(), {"workflows.train.request.recipe.lr", Value{0.00023}});
   select.updates.push_back({"workflows.train.request.epochs", Value{std::int64_t{9}}});

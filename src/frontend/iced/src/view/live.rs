@@ -662,10 +662,17 @@ impl Component {
                     .spacing(8),
                 )
             ),
-            ready.map(|ready| crate::view::shared::status_text(crate::view::shared::deployment::provenance(ready.deployment.as_ref()))),
+            ready.map(|ready| crate::view::shared::status_text(
+                crate::view::shared::deployment::provenance(ready.deployment.as_ref())
+            )),
             self.model_card
                 .view_with(card, options.into(), Message::Model),
-            crate::view::shared::deployment::view(crate::generated::FeatureId::Live, settings, settings_edit_available).map(Message::Deployment),
+            crate::view::shared::deployment::view(
+                crate::generated::FeatureId::Live,
+                settings,
+                settings_edit_available
+            )
+            .map(Message::Deployment),
             crate::view::workflow::primary_action(
                 crate::generated::FeatureId::Live,
                 model.primary_action_active(crate::generated::FeatureId::Live),
@@ -1254,8 +1261,16 @@ impl Component {
 
             Message::Refine(frame) => Outcome::Refine(frame),
             Message::Product(action) => Outcome::Product(action),
-            Message::Deployment(crate::view::shared::deployment::Message::Browse(id)) => Outcome::Dialog(id),
-            Message::Deployment(message) => Outcome::SettingsEdited(crate::view::shared::deployment::update(crate::generated::FeatureId::Live, settings, message)?),
+            Message::Deployment(crate::view::shared::deployment::Message::Browse(id)) => {
+                Outcome::Dialog(id)
+            }
+            Message::Deployment(message) => {
+                Outcome::SettingsEdited(crate::view::shared::deployment::update(
+                    crate::generated::FeatureId::Live,
+                    settings,
+                    message,
+                )?)
+            }
             Message::Model(message) => {
                 let Some(outcome) =
                     self.model_card
@@ -1286,15 +1301,20 @@ impl Component {
                     ]
                 },
             )?),
-            Message::Engine(value) => Outcome::SettingsEdited(
-                settings.edit_group(crate::view::settings::EditCadence::Immediate, |draft| {
+            Message::Engine(value) => Outcome::SettingsEdited(settings.edit_group(
+                crate::view::settings::EditCadence::Immediate,
+                |draft| {
                     let mut edits = vec![crate::generated::edit_workflowsliveengine(draft, value)];
-                    if value == InferenceArtifactKind::Weights && draft.workflows.live.request.deployment.is_some() {
-                        edits.push(crate::generated::edit_workflowsliverequestdeployment(draft, false));
+                    if value == InferenceArtifactKind::Weights
+                        && draft.workflows.live.request.deployment.is_some()
+                    {
+                        edits.push(crate::generated::edit_workflowsliverequestdeployment(
+                            draft, false,
+                        ));
                     }
                     edits
-                })?,
-            ),
+                },
+            )?),
             Message::Confidence(value) => Outcome::SettingsEdited(
                 settings.edit(crate::view::settings::EditCadence::Debounced, |draft| {
                     crate::generated::edit_workflowslivedisplayconfidence(draft, value)

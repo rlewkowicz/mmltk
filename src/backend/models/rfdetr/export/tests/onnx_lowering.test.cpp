@@ -665,21 +665,21 @@ TEST_CASE("Math SDPA lowering preserves safe empty rows and exceptional operands
  }
 }
 TEST_CASE("One attention matrix retains excluded, partial, and NaN rows with explicit scaling", "[model][rfdetr][onnx_lowering]") {
- const auto input = torch::arange(12, torch::kFloat).reshape({1,1,3,4}) / 8.;
+ const auto input = torch::arange(12, torch::kFloat).reshape({1, 1, 3, 4}) / 8.;
  const auto key = input.flip({2});
  const auto value = input + 1.;
  const auto inf = -std::numeric_limits<float>::infinity();
  const auto nan = std::numeric_limits<float>::quiet_NaN();
- const auto mask = torch::tensor({inf,inf,inf,0.F,inf,0.F,0.F,nan,0.F}).reshape({1,1,3,3});
+ const auto mask = torch::tensor({inf, inf, inf, 0.F, inf, 0.F, 0.F, nan, 0.F}).reshape({1, 1, 3, 3});
  const auto operation = [&](const torch::Tensor& query) {
-  const auto [out, probability] = at::_scaled_dot_product_attention_math(query,key,value,mask,0.,false,std::nullopt,-.25);
-  return torch::cat({out.flatten(),probability.flatten()});
+  const auto [out, probability] = at::_scaled_dot_product_attention_math(query, key, value, mask, 0., false, std::nullopt, -.25);
+  return torch::cat({out.flatten(), probability.flatten()});
  };
- auto graph=trace_unary_graph(input,operation);
+ auto graph = trace_unary_graph(input, operation);
  lower_test_graph(graph);
- const auto expected=operation(input),actual=execute_unary_onnx(graph,input);
- mmltk::backend::ml::testsupport::require_nonfinite_pattern(actual,expected);
- CHECK(torch::allclose(actual,expected,1e-5,1e-6,true));
+ const auto expected = operation(input), actual = execute_unary_onnx(graph, input);
+ mmltk::backend::ml::testsupport::require_nonfinite_pattern(actual, expected);
+ CHECK(torch::allclose(actual, expected, 1e-5, 1e-6, true));
 }
 TEST_CASE("Math SDPA lowering refuses training dropout explicitly", "[model][rfdetr][onnx_lowering]") {
  const auto input = torch::rand({1, 2, 3, 4});

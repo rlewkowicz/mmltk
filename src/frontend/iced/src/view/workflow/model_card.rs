@@ -506,11 +506,17 @@ pub(crate) fn status_presentation(state: Option<&ModelUiState>) -> StatusPresent
                     "Raw output slots; class identity unresolved".to_owned()
                 }
             };
-            let precision = if state.selection.key.input == crate::generated::ModelArtifactInputKind::Weights {
-                String::new()
-            } else {
-                format!(" · {}", crate::view::shared::deployment::provenance(state.selection.deployment.as_ref()))
-            };
+            let precision =
+                if state.selection.key.input == crate::generated::ModelArtifactInputKind::Weights {
+                    String::new()
+                } else {
+                    format!(
+                        " · {}",
+                        crate::view::shared::deployment::provenance(
+                            state.selection.deployment.as_ref()
+                        )
+                    )
+                };
             format!(
                 "{meaning} · {} outputs · {} background · {} unused · {:?}{precision}",
                 layout.outputcount,

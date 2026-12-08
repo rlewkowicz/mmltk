@@ -78,11 +78,7 @@ struct RfdetrAnalysisProvider::Impl final {
    c10::cuda::CUDAGuard guard{static_cast<c10::DeviceIndex>(device)};
    c10::cuda::CUDAStreamGuard stream_guard{cuda_stream()};
    native->Initialize(artifact.path, request.artifacts,
-    {.maximum_detections = options.maximum_detections,
-     .batch_size = 1,
-     .compilation_mode = CompilationMode::kSelective,
-     .precision = options.native_precision},
-    options.stop);
+    {.maximum_detections = options.maximum_detections, .batch_size = 1, .compilation_mode = CompilationMode::kSelective, .precision = options.native_precision}, options.stop);
    native_selection.proof = native->class_artifact();
    resolution = static_cast<std::uint32_t>(native->artifacts().config.resolution);
    half = native->input_type() == at::kHalf;
@@ -121,8 +117,9 @@ struct RfdetrAnalysisProvider::Impl final {
   if (!model.input_profile) return 0;
   const auto& shape = model.input_profile->minimum;
   const auto batch = shape.extents[0];
-  if (shape != model.input_profile->maximum || shape != runtime::RuntimeShape{4, {batch, 3, resolution, resolution}} ||
-      batch <= 0 || batch > static_cast<std::int64_t>(runtime::kMaximumAnalysisRegions)) return 0;
+  if (shape != model.input_profile->maximum || shape != runtime::RuntimeShape{4, {batch, 3, resolution, resolution}} || batch <= 0 ||
+      batch > static_cast<std::int64_t>(runtime::kMaximumAnalysisRegions))
+   return 0;
   for (const auto& head : std::span(model.outputs).first(model.output_count)) {
    if (head.shape.extents[0] != -1 && head.shape.extents[0] != batch) return 0;
   }
@@ -181,8 +178,10 @@ struct RfdetrAnalysisProvider::Impl final {
 };
 RfdetrAnalysisProvider::RfdetrAnalysisProvider(const RfdetrRuntimeBackendOptions& options, float confidence_threshold) : impl_(std::make_shared<Impl>(options.lane, confidence_threshold)) {}
 void RfdetrAnalysisProvider::VerifyAdmission(std::stop_token stop) const {
- if (impl_->backend) impl_->backend->RequireSourcesUnchanged(stop);
- else impl_->native_selection.RequireUnchanged(stop);
+ if (impl_->backend)
+  impl_->backend->RequireSourcesUnchanged(stop);
+ else
+  impl_->native_selection.RequireUnchanged(stop);
 }
 bool RfdetrAnalysisProvider::primed() const noexcept { return impl_->primed; }
 void RfdetrAnalysisProvider::Initialize(const RfdetrRuntimeBackendOptions& options) {
@@ -239,8 +238,9 @@ RfdetrAnalysisProvider::ProviderWorkResult RfdetrAnalysisProvider::DoAnalyze(con
    const runtime::AnalysisRegion& region = request.regions[index];
    const auto* source = reinterpret_cast<const std::uint8_t*>(request.source.pixels.address) + static_cast<std::size_t>(region.y) * request.source.pitch_bytes +
                         static_cast<std::size_t>(region.x) * request.source.channels;
-   mmltk::frameworks::gpu::ensure_cuda_ok(static_cast<cudaError_t>(raster::launch_bgr_to_normalized_planar_rgb(source, request.source.pitch_bytes, region.width, region.height,
-                                           destination + index * image_bytes, impl_->resolution, impl_->resolution, type, {kModelRgbMean, kModelRgbStd}, reinterpret_cast<std::uintptr_t>(raster_stream))),
+   mmltk::frameworks::gpu::ensure_cuda_ok(
+    static_cast<cudaError_t>(raster::launch_bgr_to_normalized_planar_rgb(source, request.source.pitch_bytes, region.width, region.height, destination + index * image_bytes, impl_->resolution,
+     impl_->resolution, type, {kModelRgbMean, kModelRgbStd}, reinterpret_cast<std::uintptr_t>(raster_stream))),
     "RF-DETR analysis preprocessing");
   }
   auto event = reinterpret_cast<std::uintptr_t>(impl_->ready);

@@ -237,7 +237,10 @@ impl State {
         requested: Option<Surface>,
     ) -> Task<RootMessage> {
         let settled = !settings.has_local_edits();
-        let installed = model.settings_snapshot.as_ref().map(|snapshot| &snapshot.settingsstate);
+        let installed = model
+            .settings_snapshot
+            .as_ref()
+            .map(|snapshot| &snapshot.settingsstate);
         let primary = |page| {
             crate::view::workflow::Composition::new(page, 0.0)
                 .stable_id(crate::view::workflow::Region::PrimaryAction)
@@ -850,7 +853,13 @@ impl State {
                     driver.fail("Validation lost OKS");
                     return Task::none();
                 }
-                if model.workflow.validation.as_ref().and_then(|v| v.deployment.as_ref()).is_none_or(|d| d.precision != DeploymentPrecision::Float32) {
+                if model
+                    .workflow
+                    .validation
+                    .as_ref()
+                    .and_then(|v| v.deployment.as_ref())
+                    .is_none_or(|d| d.precision != DeploymentPrecision::Float32)
+                {
                     driver.fail("Explicit validation did not install the selected FP32 graph");
                     return Task::none();
                 }
@@ -879,20 +888,30 @@ impl State {
                 control(widgets, driver, "deployment.enabled")
             }
             Stage::DeploymentMixed(feature) if active == feature && settled => {
-                let Some(state) = installed else { return Task::none() };
-                if deployment_enabled_binding(feature, state).is_some_and(|binding| !binding.deployment.value) {
+                let Some(state) = installed else {
+                    return Task::none();
+                };
+                if deployment_enabled_binding(feature, state)
+                    .is_some_and(|binding| !binding.deployment.value)
+                {
                     return Task::none();
                 }
                 control(widgets, driver, "deployment.precision.MixedInt8Float16")
             }
             Stage::DeploymentSource(feature) if settled => {
-                let Some(state) = installed else { return Task::none() };
+                let Some(state) = installed else {
+                    return Task::none();
+                };
                 let build = deployment_build_binding(feature, state).unwrap();
-                if build.precision.value != DeploymentPrecision::MixedInt8Float16 || !build.calibration.value {
+                if build.precision.value != DeploymentPrecision::MixedInt8Float16
+                    || !build.calibration.value
+                {
                     return Task::none();
                 }
                 if build.maximumbatchsize.value != 0
-                    || (feature == FeatureId::Train && calibration_binding(feature, state).unwrap().source.value != CalibrationSource::TrainingSplit)
+                    || (feature == FeatureId::Train
+                        && calibration_binding(feature, state).unwrap().source.value
+                            != CalibrationSource::TrainingSplit)
                 {
                     driver.fail("Mixed deployment did not set the fixed profile and selected training split");
                     return Task::none();
@@ -900,8 +919,12 @@ impl State {
                 control(widgets, driver, "deployment.source.NormalizedArray")
             }
             Stage::DeploymentRestore(feature) if settled => {
-                let Some(state) = installed else { return Task::none() };
-                if calibration_binding(feature, state).unwrap().source.value != CalibrationSource::NormalizedArray {
+                let Some(state) = installed else {
+                    return Task::none();
+                };
+                if calibration_binding(feature, state).unwrap().source.value
+                    != CalibrationSource::NormalizedArray
+                {
                     return Task::none();
                 }
                 let id = if matches!(feature, FeatureId::Validate | FeatureId::Export) {
@@ -912,21 +935,34 @@ impl State {
                 control(widgets, driver, id)
             }
             Stage::DeploymentReady(feature) if settled => {
-                let Some(state) = installed else { return Task::none() };
+                let Some(state) = installed else {
+                    return Task::none();
+                };
                 if matches!(feature, FeatureId::Validate | FeatureId::Export) {
                     let build = deployment_build_binding(feature, state).unwrap();
-                    if build.precision.value != DeploymentPrecision::Float32 || build.calibration.value { return Task::none() }
-                } else if deployment_enabled_binding(feature, state).unwrap().deployment.value {
+                    if build.precision.value != DeploymentPrecision::Float32
+                        || build.calibration.value
+                    {
+                        return Task::none();
+                    }
+                } else if deployment_enabled_binding(feature, state)
+                    .unwrap()
+                    .deployment
+                    .value
+                {
                     return Task::none();
                 }
-                phase(driver, match feature {
-                    FeatureId::Train => Stage::PrepareTrain,
-                    FeatureId::Validate => Stage::PrepareValidate,
-                    FeatureId::Export => Stage::StartExport,
-                    FeatureId::Predict => Stage::PreparePredict,
-                    FeatureId::Live => Stage::VideoDevice(0),
-                    _ => unreachable!(),
-                })
+                phase(
+                    driver,
+                    match feature {
+                        FeatureId::Train => Stage::PrepareTrain,
+                        FeatureId::Validate => Stage::PrepareValidate,
+                        FeatureId::Export => Stage::StartExport,
+                        FeatureId::Predict => Stage::PreparePredict,
+                        FeatureId::Live => Stage::VideoDevice(0),
+                        _ => unreachable!(),
+                    },
+                )
             }
             Stage::StartExport => control(widgets, driver, primary(FeatureId::Export)),
             Stage::Exporting if model.workflow.export.as_ref().is_some_and(success) => {
@@ -953,7 +989,12 @@ impl State {
                     .as_ref()
                     .is_some_and(|value| success(&value.operation)) =>
             {
-                if model.predict_snapshot.as_ref().and_then(|v| v.deployment.as_ref()).is_none_or(|d| d.precision != DeploymentPrecision::Float32) {
+                if model
+                    .predict_snapshot
+                    .as_ref()
+                    .and_then(|v| v.deployment.as_ref())
+                    .is_none_or(|d| d.precision != DeploymentPrecision::Float32)
+                {
                     driver.fail("Prediction did not retain the exported ONNX precision");
                     return Task::none();
                 }
@@ -1188,11 +1229,15 @@ impl State {
                     return Task::none();
                 }
                 if index == 1
-                    && snapshot.admittedmodel.as_ref()
+                    && snapshot
+                        .admittedmodel
+                        .as_ref()
                         .and_then(|ready| ready.deployment.as_ref())
                         .is_none_or(|artifact| artifact.precision != DeploymentPrecision::Float32)
                 {
-                    driver.fail("Live did not retain the exported ONNX precision on its active provider");
+                    driver.fail(
+                        "Live did not retain the exported ONNX precision on its active provider",
+                    );
                     return Task::none();
                 }
                 if content.analyzed() != Some(index != 0)

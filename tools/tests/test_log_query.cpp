@@ -2435,7 +2435,8 @@ void test_help_documents_grammar_and_native_wrapper_is_executable() {
  includes(test_help.out, {"--with-upstream", "--with-upstream=encoder-pretraining", "--with-upstream=quantization", "Ordinary all/rfdetr runs never generate upstream references"});
  const auto oracle_help = wrapper.invoke({"--diagnose-rfdetr-upstream", "--help"});
  EQ(oracle_help.exit_code, 0);
- includes(oracle_help.out, {"--case ID", "selected references never certify the full matrix", "--encoder-pretraining-only", "MMLTK_RFDETR_ENCODER_PRETRAINING_DIR", "--quantization-only", "MMLTK_RFDETR_QUANTIZATION_DIR"});
+ includes(oracle_help.out,
+  {"--case ID", "selected references never certify the full matrix", "--encoder-pretraining-only", "MMLTK_RFDETR_ENCODER_PRETRAINING_DIR", "--quantization-only", "MMLTK_RFDETR_QUANTIZATION_DIR"});
  const auto gpu = wrapper.invoke({"--diagnose-gpu-program", "--help"});
  EQ(gpu.exit_code, 0);
  includes(gpu.out, {"--torch", "--onnx", "--input PATH", "/diagnostic/input/0", "/diagnostic/input/1", "PROGRAM_ARGS"});
@@ -2460,7 +2461,10 @@ void test_help_documents_grammar_and_native_wrapper_is_executable() {
   EQ(deployment.exit_code, 1);
   HAS(deployment.err, "--quantization-only excludes");
  }
- for (const auto& options : std::vector<Strings>{{"--with-upstream=unknown"}, {"--with-upstream", "--with-upstream=encoder-pretraining"}, {"--with-upstream=encoder-pretraining", "--with-upstream"}, {"--with-upstream=quantization", "--with-upstream=encoder-pretraining"}})
+ for (const auto& options : std::vector<Strings>{
+       {"--with-upstream=unknown"}, {"--with-upstream", "--with-upstream=encoder-pretraining"}, {"--with-upstream=encoder-pretraining", "--with-upstream"},
+       {"--with-upstream=quantization", "--with-upstream=encoder-pretraining"}
+      })
   NE(wrapper.invoke(plus({"--test", "rfdetr"}, options)).exit_code, 0);
 }
 void test_wrapper_retains_both_streams_and_queryable_terminal_status() {
@@ -2879,10 +2883,11 @@ int package_docker(const Strings& args) {
    if (support::env("TEST_ENCODER_ORACLE_SUCCESS") == "1" && (deployment || std::find(args.begin(), args.end(), "--encoder-pretraining-only") != args.end())) {
     const auto output = required_evidence_output(args);
     const std::string mode = deployment ? "quantization" : "encoder-pretraining";
-    support::write_json(fs::path(output) / "manifest.json",
-     {{"format", "mmltk.rfdetr." + mode + ".v1"}, {"mode", mode}, {"status", deployment ? "quantization_references_complete_native_comparison_pending" : "encoder_references_complete_native_comparison_pending"},
-      {"sources", support::read_json(root / "tools/oracle/rfdetr_sources.json")}, {"fingerprint", option_value(args, "--fingerprint")},
-      {"precision_capability", {{"fp32", true}, {"fp16", true}, {"bf16", true}}}});
+    support::write_json(
+     fs::path(output) / "manifest.json", {{"format", "mmltk.rfdetr." + mode + ".v1"}, {"mode", mode},
+                                          {"status", deployment ? "quantization_references_complete_native_comparison_pending" : "encoder_references_complete_native_comparison_pending"},
+                                          {"sources", support::read_json(root / "tools/oracle/rfdetr_sources.json")}, {"fingerprint", option_value(args, "--fingerprint")},
+                                          {"precision_capability", {{"fp32", true}, {"fp16", true}, {"bf16", true}}}});
    } else
     return 41;  // Stop before native numerical comparisons.
   }
@@ -3250,83 +3255,83 @@ void test_tools_tidy_and_oracle_mount_diagnostic_runtime_readonly() {
 }
 void test_encoder_preparation_and_explicit_evidence_routing() {
  for (bool deployment : {false, true}) {
- const std::string variable = deployment ? "MMLTK_RFDETR_QUANTIZATION_DIR" : "MMLTK_RFDETR_ENCODER_PRETRAINING_DIR";
- const std::string selector = deployment ? "--with-upstream=quantization" : "--with-upstream=encoder-pretraining";
- for (const std::string suite : {"all", "rfdetr", "workspace-wayland"}) {
-  PackageFixture f;
-  prepare_oracle_sources(f);
-  f.options.env["TEST_ENCODER_ORACLE_SUCCESS"] = "1";
-  const bool workspace = suite == "workspace-wayland";
-  const std::string executable = workspace ? "mmltk_workspace_wayland_integration" : "mmltk_backend_models_rfdetr_core_tests";
-  Strings selection{"--test", suite};
-  if (workspace)
-   selection.push_back("--headless-compositor");
-  else
-   selection.insert(selection.end(), {"--executable", executable});
-  const auto run = [&](const Strings& extra, std::optional<std::string> expected, bool prepare = false) {
-   fs::remove_all(f.root / "containers");
-   fs::create_directory(f.root / "containers");
-   const auto result = f.invoke(plus(selection, extra));
-   if (result.exit_code) throw Failure(suite + ": " + result.err);
-   std::size_t producers = 0, capability_calls = 0, native_calls = 0;
-   std::string produced;
-   std::optional<std::string> forwarded;
-   for (const auto& path : matching_files(f.root / "containers", "", ".json")) {
-    const auto arguments = support::read_json(path).get<Strings>();
-    FALSE(contains(path.filename().string(), "historical"));
-    if (path.stem().string().ends_with("-upstream-capability")) ++capability_calls;
-    for (const auto& argument : arguments) {
-     CHECK(argument != "--inventory-only" && argument != "[upstream_oracle]");
-     FALSE(argument.starts_with("MMLTK_RFDETR_UPSTREAM_ORACLE_DIR="));
-     FALSE(argument.starts_with("MMLTK_RFDETR_ORACLE_ATTEMPT="));
-     FALSE(argument.starts_with("MMLTK_RFDETR_BASELINE_SESSION="));
-    }
-    if (path.stem().string().ends_with("-upstream")) {
-     ++producers;
-     CHECK(std::find(arguments.begin(), arguments.end(), deployment ? "--quantization-only" : "--encoder-pretraining-only") != arguments.end());
-     if (deployment) {
-      CHECK(std::find(arguments.begin(), arguments.end(), "PYTHONPATH=/opt/rfdetr-oracle/deployment:/opt/rfdetr-oracle/python") != arguments.end());
-      CHECK(std::find(arguments.begin(), arguments.end(), (f.root / "deployment-upstream").string() + ":/upstream:ro") != arguments.end());
+  const std::string variable = deployment ? "MMLTK_RFDETR_QUANTIZATION_DIR" : "MMLTK_RFDETR_ENCODER_PRETRAINING_DIR";
+  const std::string selector = deployment ? "--with-upstream=quantization" : "--with-upstream=encoder-pretraining";
+  for (const std::string suite : {"all", "rfdetr", "workspace-wayland"}) {
+   PackageFixture f;
+   prepare_oracle_sources(f);
+   f.options.env["TEST_ENCODER_ORACLE_SUCCESS"] = "1";
+   const bool workspace = suite == "workspace-wayland";
+   const std::string executable = workspace ? "mmltk_workspace_wayland_integration" : "mmltk_backend_models_rfdetr_core_tests";
+   Strings selection{"--test", suite};
+   if (workspace)
+    selection.push_back("--headless-compositor");
+   else
+    selection.insert(selection.end(), {"--executable", executable});
+   const auto run = [&](const Strings& extra, std::optional<std::string> expected, bool prepare = false) {
+    fs::remove_all(f.root / "containers");
+    fs::create_directory(f.root / "containers");
+    const auto result = f.invoke(plus(selection, extra));
+    if (result.exit_code) throw Failure(suite + ": " + result.err);
+    std::size_t producers = 0, capability_calls = 0, native_calls = 0;
+    std::string produced;
+    std::optional<std::string> forwarded;
+    for (const auto& path : matching_files(f.root / "containers", "", ".json")) {
+     const auto arguments = support::read_json(path).get<Strings>();
+     FALSE(contains(path.filename().string(), "historical"));
+     if (path.stem().string().ends_with("-upstream-capability")) ++capability_calls;
+     for (const auto& argument : arguments) {
+      CHECK(argument != "--inventory-only" && argument != "[upstream_oracle]");
+      FALSE(argument.starts_with("MMLTK_RFDETR_UPSTREAM_ORACLE_DIR="));
+      FALSE(argument.starts_with("MMLTK_RFDETR_ORACLE_ATTEMPT="));
+      FALSE(argument.starts_with("MMLTK_RFDETR_BASELINE_SESSION="));
      }
-     produced = required_evidence_output(arguments);
-     CHECK(fs::is_regular_file(fs::path(produced) / "manifest.json"));
-     FALSE(fs::exists(fs::path(produced) / "inventory"));
-     FALSE(fs::exists(fs::path(produced) / "comparisons"));
+     if (path.stem().string().ends_with("-upstream")) {
+      ++producers;
+      CHECK(std::find(arguments.begin(), arguments.end(), deployment ? "--quantization-only" : "--encoder-pretraining-only") != arguments.end());
+      if (deployment) {
+       CHECK(std::find(arguments.begin(), arguments.end(), "PYTHONPATH=/opt/rfdetr-oracle/deployment:/opt/rfdetr-oracle/python") != arguments.end());
+       CHECK(std::find(arguments.begin(), arguments.end(), (f.root / "deployment-upstream").string() + ":/upstream:ro") != arguments.end());
+      }
+      produced = required_evidence_output(arguments);
+      CHECK(fs::is_regular_file(fs::path(produced) / "manifest.json"));
+      FALSE(fs::exists(fs::path(produced) / "inventory"));
+      FALSE(fs::exists(fs::path(produced) / "comparisons"));
+     }
+     if (!std::ranges::any_of(arguments, [&](const auto& argument) { return argument.ends_with('/' + executable); })) continue;
+     ++native_calls;
+     for (std::size_t index = 0; index + 1 < arguments.size(); ++index)
+      if (arguments[index] == "--env" && arguments[index + 1].starts_with(variable + '=')) forwarded = arguments[index + 1].substr(variable.size() + 1);
     }
-    if (!std::ranges::any_of(arguments, [&](const auto& argument) { return argument.ends_with('/' + executable); })) continue;
-    ++native_calls;
-    for (std::size_t index = 0; index + 1 < arguments.size(); ++index)
-     if (arguments[index] == "--env" && arguments[index + 1].starts_with(variable + '=')) forwarded = arguments[index + 1].substr(variable.size() + 1);
+    EQ(producers, prepare ? 1U : 0U);
+    EQ(capability_calls, prepare ? 1U : 0U);
+    EQ(native_calls, 1U);
+    if (prepare) expected = "/host" + produced;
+    EQ(forwarded, expected);
+    FALSE(fs::exists(f.root / ".cache/tests/rfdetr/baseline"));
+    for (const auto& entry : fs::recursive_directory_iterator(f.root / ".cache/tests/rfdetr")) CHECK(entry.path().filename() != "comparisons" && entry.path().filename() != "inventory");
+    return produced;
+   };
+   const auto explicit_path = "/host" + (f.root / "explicit-encoder-evidence").string();
+   if (!workspace) {
+    const auto prepared = run({selector}, std::nullopt, true);
+    run({selector, "--env", variable + "=/host" + prepared}, "/host" + prepared);
+    // Empty explicit values remain supplied: the native admission case rejects
+    // them; wrapper preparation must not silently replace them with references.
+    run({selector, "--env", variable + '='}, std::string{});
    }
-   EQ(producers, prepare ? 1U : 0U);
-   EQ(capability_calls, prepare ? 1U : 0U);
-   EQ(native_calls, 1U);
-   if (prepare) expected = "/host" + produced;
-   EQ(forwarded, expected);
-   FALSE(fs::exists(f.root / ".cache/tests/rfdetr/baseline"));
-   for (const auto& entry : fs::recursive_directory_iterator(f.root / ".cache/tests/rfdetr")) CHECK(entry.path().filename() != "comparisons" && entry.path().filename() != "inventory");
-   return produced;
-  };
-  const auto explicit_path = "/host" + (f.root / "explicit-encoder-evidence").string();
-  if (!workspace) {
-   const auto prepared = run({selector}, std::nullopt, true);
-   run({selector, "--env", variable + "=/host" + prepared}, "/host" + prepared);
-   // Empty explicit values remain supplied: the native admission case rejects
-   // them; wrapper preparation must not silently replace them with references.
-   run({selector, "--env", variable + '='}, std::string{});
+   run({}, std::nullopt);
+   run({"--env", variable + '=' + explicit_path}, explicit_path);
+   run({"--env", variable + '='}, std::string{});
+   const auto ambient_path = (f.root / "ambient-encoder-evidence").string();
+   f.options.env[variable] = ambient_path;
+   run({}, "/host" + ambient_path);
+   run({"--env", variable + '=' + explicit_path}, explicit_path);
+   run({"--env", variable + '='}, std::string{});
+   f.options.env[variable] = "";
+   run({}, std::string{});
+   if (!workspace) run({selector}, std::string{});
   }
-  run({}, std::nullopt);
-  run({"--env", variable + '=' + explicit_path}, explicit_path);
-  run({"--env", variable + '='}, std::string{});
-  const auto ambient_path = (f.root / "ambient-encoder-evidence").string();
-  f.options.env[variable] = ambient_path;
-  run({}, "/host" + ambient_path);
-  run({"--env", variable + '=' + explicit_path}, explicit_path);
-  run({"--env", variable + '='}, std::string{});
-  f.options.env[variable] = "";
-  run({}, std::string{});
-  if (!workspace) run({selector}, std::string{});
- }
  }
 }
 void test_gpu_program_compiles_with_selected_libraries_and_mounts_explicit_inputs() {
@@ -3334,8 +3339,7 @@ void test_gpu_program_compiles_with_selected_libraries_and_mounts_explicit_input
  const auto source = f.write("probes/inspect.cpp", "int main() {}");
  const auto first = f.write("inputs/selected model.onnx", "onnx");
  const auto second = f.write("inputs/selected weights.pt", "checkpoint");
- const auto result = f.invoke({"--diagnose-gpu-program", "--onnx", "--input", first.string(), "--torch", "--input", second.string(), source.string(),
-                               "/diagnostic/input/0", "/diagnostic/input/1"});
+ const auto result = f.invoke({"--diagnose-gpu-program", "--onnx", "--input", first.string(), "--torch", "--input", second.string(), source.string(), "/diagnostic/input/0", "/diagnostic/input/1"});
  if (result.exit_code) throw Failure(result.err);
  bool compiled = false, ran = false;
  for (const auto& file : matching_files(f.root / "containers", "", ".json")) {

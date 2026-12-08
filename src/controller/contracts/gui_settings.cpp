@@ -134,7 +134,8 @@ constexpr auto record_limits = [] {
  using Limits = frameworks::serialization::wire::Limits;
  if constexpr (std::same_as<T, LiveViewState>)
   return kLiveSettingsPersistenceLimits;
- else if constexpr (std::same_as<T, rfdetr::DeploymentBuild> || std::same_as<T, rfdetr::TrainRecipeSettings> || std::same_as<T, rfdetr::TrainLaneConfiguration> || std::same_as<T, rfdetr::TrainDataPolicy>)
+ else if constexpr (std::same_as<T, rfdetr::DeploymentBuild> || std::same_as<T, rfdetr::TrainRecipeSettings> || std::same_as<T, rfdetr::TrainLaneConfiguration> ||
+                    std::same_as<T, rfdetr::TrainDataPolicy>)
   return Limits{.max_bytes = rfdetr::kMaximumTrainRequestJsonBytes, .max_items = 4096, .max_depth = 32};
  else
   return Limits{.max_bytes = 0};
@@ -168,9 +169,7 @@ struct JsonFieldWriter {
    json[key] = value;
   }
  }
- void operator()(const char* key, const std::optional<rfdetr::DeploymentBuild>& value) const {
-  json[key] = value ? persisted_record(*value) : nlohmann::json(nullptr);
- }
+ void operator()(const char* key, const std::optional<rfdetr::DeploymentBuild>& value) const { json[key] = value ? persisted_record(*value) : nlohmann::json(nullptr); }
  void operator()(const char* key, const std::optional<rfdetr::InferenceArtifactKind>& backend) const { json[key] = rfdetr::inference_backend_spelling(backend); }
  void operator()(const char* key, const rfdetr::CompilationMode& value) const { json[key] = static_cast<int>(value); }
  void operator()(const char* key, const rfdetr::TrainLrSchedulerKind& value) const { json[key] = rfdetr::cli_enum_spelling(value); }
@@ -223,8 +222,10 @@ struct JsonFieldReader {
  void operator()(const char* key, std::optional<rfdetr::DeploymentBuild>& value) const {
   const auto found = json.find(key);
   if (found == json.end()) return;
-  if (found->is_null()) value.reset();
-  else value = frameworks::serialization::decode_reflected_json<rfdetr::DeploymentBuild>(found->dump(), record_limits<rfdetr::DeploymentBuild>);
+  if (found->is_null())
+   value.reset();
+  else
+   value = frameworks::serialization::decode_reflected_json<rfdetr::DeploymentBuild>(found->dump(), record_limits<rfdetr::DeploymentBuild>);
  }
  void operator()(const char* key, std::optional<rfdetr::InferenceArtifactKind>& backend) const {
   if (auto found = json.find(key); found != json.end()) backend = rfdetr::parse_inference_backend(found->get<std::string>());
@@ -865,7 +866,7 @@ nlohmann::json snapshot_workflows(const GuiSettingsState& settings) {
  }
  {
   const ExportViewState& s = settings.workflows.export_state;
-  nlohmann::json export_json = snapshot_workflow_artifacts_and_execution(s, ModelArtifactsShape{.tensorrt=false}, s, export_execution_fields);
+  nlohmann::json export_json = snapshot_workflow_artifacts_and_execution(s, ModelArtifactsShape{.tensorrt = false}, s, export_execution_fields);
   export_json[kExportKey] = snapshot_fields(s, export_fields);
   export_json["output"] = snapshot_fields(s.output, output_selection_fields);
   j["export"] = std::move(export_json);
@@ -912,7 +913,7 @@ void apply_workflows(const nlohmann::json& j, GuiSettingsState& settings) {
   [](const nlohmann::json& annotate, AnnotateViewState& s) { apply_source_workflow(annotate, s, ModelArtifactsShape{}, s, annotate_execution_fields, kAnnotateKey, annotate_fields); });
  apply_workflow(*workflows_json, &settings.workflows.export_state, "export", [](const nlohmann::json& export_json, ExportViewState& s) {
   apply_workflow_section(export_json, s.output, "output", output_selection_fields);
-  apply_section_workflow(export_json, s, ModelArtifactsShape{.tensorrt=false}, s, export_execution_fields, kExportKey, export_fields);
+  apply_section_workflow(export_json, s, ModelArtifactsShape{.tensorrt = false}, s, export_execution_fields, kExportKey, export_fields);
  });
  JsonFieldReader{*workflows_json}("live", settings.workflows.live);
  apply_workflow(*workflows_json, &settings.workflows.explore, kExploreKey, [](const nlohmann::json& explore, ExploreViewState& s) { explore.get_to(s); });

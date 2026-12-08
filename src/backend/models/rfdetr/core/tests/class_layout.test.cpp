@@ -189,7 +189,7 @@ TEST_CASE("Upstream output names retain order, role and joint contracts", "[mode
   });
   output.role = Role::Unspecified;
  }
- info.outputs[0].shape.back() = 4; // Four logit slots and four box coordinates.
+ info.outputs[0].shape.back() = 4;  // Four logit slots and four box coordinates.
  std::swap(info.outputs[0], info.outputs[1]);
  auto conflict = info;
  r::apply_rfdetr_output_roles(conflict, std::array{r::RfdetrNamedOutputRole{"labels", Role::Boxes}});
@@ -384,63 +384,61 @@ TEST_CASE("Keypoint artifact admission requires a typed task and exact physical 
  CHECK_NOTHROW(r::validate_rfdetr_output_layout(legacy));
  CHECK(legacy.output_contract->task == r::ModelTask::Segmentation);
 }
-
 TEST_CASE("Deployment provenance is independent of class layout and bound to the engine digest", "[rfdetr][layout][deployment]") {
  const mmltk::testsupport::ScopedTempDir temp("deployment-facts");
- const auto engine=temp.path()/"legacy.engine";
- mmltk::testsupport::write_text_file(engine,"serialized engine bytes");
- const auto sha=mmltk::common::io::sha256_hex(mmltk::common::io::sha256_file(engine));
- const auto classes=r::native_training_class_layout(catalog::ClassCatalog({"mark"}));
- const auto companion=r::class_companion_path(engine);
- const auto selected=temp.path()/"external.json";
- r::ModelClassDescriptor descriptor{1U,sha,classes};
+ const auto engine = temp.path() / "legacy.engine";
+ mmltk::testsupport::write_text_file(engine, "serialized engine bytes");
+ const auto sha = mmltk::common::io::sha256_hex(mmltk::common::io::sha256_file(engine));
+ const auto classes = r::native_training_class_layout(catalog::ClassCatalog({"mark"}));
+ const auto companion = r::class_companion_path(engine);
+ const auto selected = temp.path() / "external.json";
+ r::ModelClassDescriptor descriptor{1U, sha, classes};
  REQUIRE_FALSE(r::ClassArtifactAdmission(engine).deployment());
- mmltk::testsupport::write_text_file(companion,r::encode_class_descriptor(descriptor));
+ mmltk::testsupport::write_text_file(companion, r::encode_class_descriptor(descriptor));
  REQUIRE_FALSE(r::ClassArtifactAdmission(engine).deployment());
- const r::DeploymentArtifactFact fp16{1U,r::DeploymentPrecision::Float16,std::string(r::kDeploymentRecipe)};
- descriptor.version=2U;
- descriptor.deployment=fp16;
- mmltk::testsupport::write_text_file(selected,r::encode_class_descriptor(descriptor));
- r::ClassArtifactAdmission proof(engine,selected);
- CHECK(proof.deployment()==fp16);
- CHECK(proof.Resolve(classes.slots.size(),{})==classes);
- auto conflicting=fp16;
- conflicting.precision=r::DeploymentPrecision::Float32;
+ const r::DeploymentArtifactFact fp16{1U, r::DeploymentPrecision::Float16, std::string(r::kDeploymentRecipe)};
+ descriptor.version = 2U;
+ descriptor.deployment = fp16;
+ mmltk::testsupport::write_text_file(selected, r::encode_class_descriptor(descriptor));
+ r::ClassArtifactAdmission proof(engine, selected);
+ CHECK(proof.deployment() == fp16);
+ CHECK(proof.Resolve(classes.slots.size(), {}) == classes);
+ auto conflicting = fp16;
+ conflicting.precision = r::DeploymentPrecision::Float32;
  CHECK_THROWS(proof.deployment(conflicting));
- descriptor.version=1U;
+ descriptor.version = 1U;
  CHECK_THROWS(r::encode_class_descriptor(descriptor));
- descriptor.version=2U;
+ descriptor.version = 2U;
  descriptor.deployment.reset();
  CHECK_THROWS(r::encode_class_descriptor(descriptor));
 }
-
 TEST_CASE("Publication retains the selected parent and permanent bundle lock", "[rfdetr][layout][publication]") {
- namespace fs=std::filesystem;
- namespace test=mmltk::testsupport;
+ namespace fs = std::filesystem;
+ namespace test = mmltk::testsupport;
  const test::ScopedTempDir root("admitted-bundle-lock");
- const auto first=root.path()/"first",second=root.path()/"second",link=root.path()/"selected";
+ const auto first = root.path() / "first", second = root.path() / "second", link = root.path() / "selected";
  fs::create_directories(first);
  fs::create_directories(second);
- fs::create_directory_symlink(first,link);
- const auto requested=link/"artifact.engine";
+ fs::create_directory_symlink(first, link);
+ const auto requested = link / "artifact.engine";
  SECTION("an absent pair follows its observed parent") {
-  auto observed=r::ArtifactDestination::Observe(requested);
+  auto observed = r::ArtifactDestination::Observe(requested);
   fs::remove(link);
-  fs::create_directory_symlink(second,link);
-  CHECK_THROWS(r::ClassArtifactPublication(requested,{},std::move(observed)));
+  fs::create_directory_symlink(second, link);
+  CHECK_THROWS(r::ClassArtifactPublication(requested, {}, std::move(observed)));
   CHECK(fs::is_empty(first));
   CHECK(fs::is_empty(second));
  }
  SECTION("the final symbolic link is a replaceable entry") {
-  const auto target=first/"other.engine";
-  test::write_text_file(target,"original referent");
-  fs::create_symlink(target,requested);
+  const auto target = first / "other.engine";
+  test::write_text_file(target, "original referent");
+  fs::create_symlink(target, requested);
   r::ClassArtifactPublication publication(requested);
-  test::write_text_file(publication.staged_artifact(),"new entry");
+  test::write_text_file(publication.staged_artifact(), "new entry");
   publication.Publish({});
-  CHECK(test::read_text_file(target)=="original referent");
+  CHECK(test::read_text_file(target) == "original referent");
   CHECK_FALSE(fs::is_symlink(requested));
-  CHECK(test::read_text_file(requested)=="new entry");
+  CHECK(test::read_text_file(requested) == "new entry");
  }
  SECTION("an expressly selected descriptor cannot alias the destination lock") {
   const auto [artifact, companion, lock] = r::class_artifact_paths(requested);
@@ -454,20 +452,19 @@ TEST_CASE("Publication retains the selected parent and permanent bundle lock", "
   CHECK_FALSE(fs::exists(companion));
  }
  SECTION("a different lock cannot commit into the original bundle") {
-  test::write_text_file(requested,"original engine");
-  const auto lock=fs::path(requested.string()+".classes.lock");
-  test::write_text_file(lock,"");
-  auto observed=r::ArtifactDestination::Observe(requested);
-  r::ClassArtifactPublication publication(requested,{},std::move(observed));
-  test::write_text_file(publication.staged_artifact(),"new engine");
-  fs::rename(lock,first/"old.lock");
-  test::write_text_file(lock,"other lock");
+  test::write_text_file(requested, "original engine");
+  const auto lock = fs::path(requested.string() + ".classes.lock");
+  test::write_text_file(lock, "");
+  auto observed = r::ArtifactDestination::Observe(requested);
+  r::ClassArtifactPublication publication(requested, {}, std::move(observed));
+  test::write_text_file(publication.staged_artifact(), "new engine");
+  fs::rename(lock, first / "old.lock");
+  test::write_text_file(lock, "other lock");
   CHECK_THROWS(publication.Publish({}));
-  CHECK(test::read_text_file(requested)=="original engine");
+  CHECK(test::read_text_file(requested) == "original engine");
   CHECK_FALSE(fs::exists(r::class_companion_path(requested)));
  }
 }
-
 TEST_CASE("A stopped class bundle operation settles under a competing lease", "[rfdetr][layout][publication]") {
  namespace fs = std::filesystem;
  namespace test = mmltk::testsupport;
@@ -492,7 +489,10 @@ TEST_CASE("A stopped class bundle operation settles under a competing lease", "[
   REQUIRE(::flock(competitor.get(), mode | LOCK_NB) == 0);
   const test::FileOpenWatch opened(lock);
   auto worker = std::async(std::launch::async, [&] { operation(); });
-  const test::ScopedTestCleanup release([&] { cancel.request_stop(); competitor = {}; });
+  const test::ScopedTestCleanup release([&] {
+   cancel.request_stop();
+   competitor = {};
+  });
   opened.Await();
   cancel.request_stop();
   REQUIRE_THROWS_AS(test::await_test_future(worker, "cancelled class bundle lock", std::chrono::seconds{15}), r::ArtifactPublicationCancelled);
@@ -523,38 +523,37 @@ TEST_CASE("A stopped class bundle operation settles under a competing lease", "[
  CHECK(io::FileSnapshot::Read(lock) == permanent);
  CHECK(std::distance(fs::directory_iterator(root.path()), fs::directory_iterator{}) == 3);
 }
-
 TEST_CASE("Private bundle stages retire the former or refused generation", "[rfdetr][layout][publication]") {
- namespace fs=std::filesystem;
- namespace test=mmltk::testsupport;
- namespace io=mmltk::common::io;
+ namespace fs = std::filesystem;
+ namespace test = mmltk::testsupport;
+ namespace io = mmltk::common::io;
  const test::ScopedTempDir root("bundle-stage-retirement");
- const auto artifact=root.path()/"published.engine";
- const auto companion=r::class_companion_path(artifact);
- const auto layout=r::native_training_class_layout(catalog::ClassCatalog({"object"}));
- test::write_text_file(artifact,"first");
- test::write_text_file(companion,r::encode_class_descriptor({1,io::sha256_hex(io::sha256_file(artifact)),layout}));
- std::string expected="first";
+ const auto artifact = root.path() / "published.engine";
+ const auto companion = r::class_companion_path(artifact);
+ const auto layout = r::native_training_class_layout(catalog::ClassCatalog({"object"}));
+ test::write_text_file(artifact, "first");
+ test::write_text_file(companion, r::encode_class_descriptor({1, io::sha256_hex(io::sha256_file(artifact)), layout}));
+ std::string expected = "first";
  {
   r::ClassArtifactPublication output(artifact);
-  test::write_text_file(output.staged_artifact(),"candidate");
-  const r::ModelClassDescriptor meaning{1,{},layout};
+  test::write_text_file(output.staged_artifact(), "candidate");
+  const r::ModelClassDescriptor meaning{1, {}, layout};
   SECTION("replacement disposes of the former artifact and descriptor") {
    output.Publish(meaning);
-   expected="candidate";
+   expected = "candidate";
   }
   SECTION("refusal disposes of the candidate and staged descriptor") {
-   CHECK_THROWS_AS(output.Publish(meaning,[]{return false;},[]{throw std::runtime_error("source changed");}),std::runtime_error);
+   CHECK_THROWS_AS(output.Publish(meaning, [] { return false; }, [] { throw std::runtime_error("source changed"); }), std::runtime_error);
   }
   SECTION("abandonment disposes of a staged candidate") {}
  }
  REQUIRE(fs::is_regular_file(artifact));
  REQUIRE(fs::is_regular_file(companion));
- CHECK(fs::is_regular_file(artifact.string()+".classes.lock"));
- CHECK(std::distance(fs::directory_iterator(root.path()),fs::directory_iterator{})==3);
- CHECK(test::read_text_file(artifact)==expected);
+ CHECK(fs::is_regular_file(artifact.string() + ".classes.lock"));
+ CHECK(std::distance(fs::directory_iterator(root.path()), fs::directory_iterator{}) == 3);
+ CHECK(test::read_text_file(artifact) == expected);
  const r::ClassArtifactAdmission winner(artifact);
  REQUIRE(winner.companion_descriptor());
- CHECK(winner.companion_descriptor()->layout==layout);
- CHECK(winner.companion_descriptor()->artifact_sha256==io::sha256_hex(winner.file()->sha256));
+ CHECK(winner.companion_descriptor()->layout == layout);
+ CHECK(winner.companion_descriptor()->artifact_sha256 == io::sha256_hex(winner.file()->sha256));
 }

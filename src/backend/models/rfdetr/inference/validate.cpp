@@ -86,7 +86,7 @@ struct SemanticPredictions final {
  static_cast<InferenceExecutionConfig&>(predict) = request;
  predict.source_kind = PredictSourceKind::CompiledDataset;
  predict.backend = artifact.kind;
- predict.deployment=request.deployment;
+ predict.deployment = request.deployment;
  predict.batch_size = request.batch_size;
  predict.lanes = request.lanes;
  predict.max_dets_per_image = request.candidate_count;
@@ -247,7 +247,6 @@ struct SemanticPredictions final {
  result.model_info.num_classes = predictions.artifacts.config.num_classes;
  result.model_info.class_layout = predictions.artifacts.class_layout;
  result.model_info.deployment = predictions.artifacts.deployment;
-
  if (matches) {
   if (predictions.cancelled) dataset->limit_images(predictions.processed_images);
   result.summary = dataset->evaluate(evaluation_cap, workers, EvaluationDetailRetention::Detailed);
@@ -368,16 +367,16 @@ ValidationRunResult ValidationSession::State::Run(ValidateRequest& options, cons
  };
  std::vector<PreparedArtifact> artifacts;
  const auto deployment_target = options.deployment_backend;
- const auto order=parse_evaluation_order(options.eval_order);
- if (options.deployment && (options.deployment_backend==InferenceArtifactKind::Weights || !std::ranges::contains(order,deployment_target)))
+ const auto order = parse_evaluation_order(options.eval_order);
+ if (options.deployment && (options.deployment_backend == InferenceArtifactKind::Weights || !std::ranges::contains(order, deployment_target)))
   throw std::invalid_argument("requested deployment backend must be an ONNX or TensorRT member of eval order");
  delivery.selection.RequireNamedSourcesUnchanged(delivery.stop);
- for (const auto& requested : order) artifacts.push_back({resolve_inference_artifact(options, requested,requested == deployment_target ? options.deployment : std::nullopt)});
+ for (const auto& requested : order) artifacts.push_back({resolve_inference_artifact(options, requested, requested == deployment_target ? options.deployment : std::nullopt)});
  const bool materialize = options.tensorrt_path.empty() && !options.save_engine_path.empty();
  std::optional<ArtifactDestination> observation;
- if (materialize) observation=ArtifactDestination::Observe(options.save_engine_path, delivery.stop);
+ if (materialize) observation = ArtifactDestination::Observe(options.save_engine_path, delivery.stop);
  std::optional<PreparedArtifact> consumed_source;
- const bool deploy_engine=options.deployment && options.deployment_backend==InferenceArtifactKind::TensorRt;
+ const bool deploy_engine = options.deployment && options.deployment_backend == InferenceArtifactKind::TensorRt;
  if (materialize) {
   const auto engine = std::ranges::find_if(artifacts, [](const auto& entry) { return entry.artifact.kind == InferenceArtifactKind::TensorRt; });
   consumed_source = engine != artifacts.end() ? *engine : PreparedArtifact{resolve_inference_artifact(options, InferenceArtifactKind::TensorRt, deploy_engine ? options.deployment : std::nullopt)};
@@ -397,13 +396,14 @@ ValidationRunResult ValidationSession::State::Run(ValidateRequest& options, cons
   const auto path = mmltk::common::io::resolved_file_entry(prepared.artifact.path);
   if (delivery.selection.proof && mmltk::common::io::resolved_file_entry(delivery.selection.proof->artifact_path()) == path) {
    delivery.selection.RequireNamedSourcesUnchanged(delivery.stop);
-   return prepared.file=delivery.selection.proof->file();
+   return prepared.file = delivery.selection.proof->file();
   }
   for (const auto& other : artifacts)
    if (other.file && mmltk::common::io::resolved_file_entry(other.artifact.path) == path) return prepared.file = other.file;
   if (consumed_source && consumed_source->file && mmltk::common::io::resolved_file_entry(consumed_source->artifact.path) == path) return prepared.file = consumed_source->file;
   const auto snapshot = mmltk::common::io::FileSnapshot::Read(path);
-  const auto retained = std::ranges::find_if(previous_admissions, [&](const auto& item) { return item && mmltk::common::io::resolved_file_entry(item->artifact_path()) == path && item->file()->snapshot == snapshot; });
+  const auto retained =
+   std::ranges::find_if(previous_admissions, [&](const auto& item) { return item && mmltk::common::io::resolved_file_entry(item->artifact_path()) == path && item->file()->snapshot == snapshot; });
   if (retained != previous_admissions.end()) return prepared.file = (*retained)->file();
   auto digest = mmltk::common::io::try_file_digests(path, true, [&] { return delivery.stop.stop_requested(); });
   if (!digest) throw ArtifactPublicationCancelled{};
@@ -415,21 +415,21 @@ ValidationRunResult ValidationSession::State::Run(ValidateRequest& options, cons
   const auto descriptor_path = descriptor_matches(prepared) ? options.class_layout_path : std::filesystem::path{};
   auto& artifact = prepared.artifact;
   if (delivery.selection.proof && mmltk::common::io::resolved_file_entry(delivery.selection.proof->artifact_path()) == mmltk::common::io::resolved_file_entry(artifact.path)) {
-   artifact.selection=delivery.selection;
+   artifact.selection = delivery.selection;
    prepared.uses_selection = true;
   }
   for (const auto* candidates : {&admissions, &previous_admissions}) {
    if (artifact.selection.proof) break;
-   const auto found = std::ranges::find_if(*candidates, [&](const auto& item) {
-    return item && item->file() == proof && item->Matches(artifact.path, descriptor_path, delivery.stop);
-   });
+   const auto found = std::ranges::find_if(*candidates, [&](const auto& item) { return item && item->file() == proof && item->Matches(artifact.path, descriptor_path, delivery.stop); });
    if (found != candidates->end()) {
     artifact.selection.proof = *found;
     break;
    }
   }
-  if (!artifact.selection.proof) artifact.selection.proof = std::make_shared<const ClassArtifactAdmission>(artifact.path, descriptor_path, proof, delivery.stop);
-  else if (!artifact.selection.BindSelection(artifact.path, descriptor_path, delivery.stop)) throw std::runtime_error("validation source differs from selected model admission");
+  if (!artifact.selection.proof)
+   artifact.selection.proof = std::make_shared<const ClassArtifactAdmission>(artifact.path, descriptor_path, proof, delivery.stop);
+  else if (!artifact.selection.BindSelection(artifact.path, descriptor_path, delivery.stop))
+   throw std::runtime_error("validation source differs from selected model admission");
   artifact.selection.RequireUnchanged(delivery.stop);
   if (std::ranges::find(admissions, artifact.selection.proof) == admissions.end()) {
    const auto available = std::ranges::find_if(admissions, [](const auto& item) { return !item; });
@@ -459,36 +459,38 @@ ValidationRunResult ValidationSession::State::Run(ValidateRequest& options, cons
   if (build.preset_name.empty()) {
    if (const auto* preset = infer_model_preset_from_path(consumed_source->artifact.path)) build.preset_name = preset->preset_name;
   }
-  build.as_supplied=true;
+  build.as_supplied = true;
   std::unique_ptr<DeploymentGraph> graph;
   if (deploy_engine) {
    ExportOnnxRequest conversion;
-   static_cast<ModelArtifactRequest&>(conversion)=select_inference_artifact(options,consumed_source->artifact);
-   conversion.class_layout_path=build.class_layout_path;
-   conversion.device_id=build.device_id;
-   conversion.deployment=*options.deployment;
-   graph=DeploymentGraph::FromModel(conversion,consumed_source->artifact.selection,command_stream,delivery.stop);
+   static_cast<ModelArtifactRequest&>(conversion) = select_inference_artifact(options, consumed_source->artifact);
+   conversion.class_layout_path = build.class_layout_path;
+   conversion.device_id = build.device_id;
+   conversion.deployment = *options.deployment;
+   graph = DeploymentGraph::FromModel(conversion, consumed_source->artifact.selection, command_stream, delivery.stop);
   } else {
    validate_build_engine_request(build);
-   graph=std::make_unique<DeploymentGraph>(build.onnx_path,consumed_source->artifact.selection,std::nullopt,delivery.stop);
+   graph = std::make_unique<DeploymentGraph>(build.onnx_path, consumed_source->artifact.selection, std::nullopt, delivery.stop);
   }
-  auto& source=*graph;
+  auto& source = *graph;
   std::vector<std::filesystem::path> inputs{options.class_layout_path};
   for (const auto& artifact : artifacts) inputs.append_range(class_artifact_paths(artifact.artifact.path));
-  source.RequireDestinations(std::array{build.output_path},{},inputs);
+  source.RequireDestinations(std::array{build.output_path}, {}, inputs);
   std::shared_ptr<const ClassArtifactAdmission> installed;
   try {
-   auto compiled=source.Compile(build.output_path,build.device_id,command_stream,build.resolution,{},delivery.stop,{},{},[&]{
+   auto compiled = source.Compile(build.output_path, build.device_id, command_stream, build.resolution, {}, delivery.stop, {}, {}, [&] {
     if (!consumed_source->uses_selection) delivery.selection.RequireNamedSourcesUnchanged(delivery.stop);
     if (selected_snapshot) selected_snapshot->RequireUnchanged(options.class_layout_path);
-   },std::move(observation), &installed);
-   const auto status=compiled->Close();
-   if (status != runtime::kRuntimeSuccess) throw runtime::CudaOperationError(status,"RF-DETR validation engine close");
-  } catch (const ArtifactPublicationCancelled&) { if (!delivery.stop.stop_requested()) throw; }
+   }, std::move(observation), &installed);
+   const auto status = compiled->Close();
+   if (status != runtime::kRuntimeSuccess) throw runtime::CudaOperationError(status, "RF-DETR validation engine close");
+  } catch (const ArtifactPublicationCancelled&) {
+   if (!delivery.stop.stop_requested()) throw;
+  }
   if (delivery.stop.stop_requested()) return {.cancelled = true};
   options.tensorrt_path = std::filesystem::absolute(options.save_engine_path);
   for (auto& prepared : artifacts)
-   if (prepared.artifact.kind==InferenceArtifactKind::TensorRt && prepared.artifact.build_source) {
+   if (prepared.artifact.kind == InferenceArtifactKind::TensorRt && prepared.artifact.build_source) {
     prepared = PreparedArtifact{ResolvedInferenceArtifact{.kind = InferenceArtifactKind::TensorRt, .path = options.tensorrt_path, .selection = {installed}}};
     prepared.preset_name = build.preset_name;
     prepared.file = installed->file();
@@ -565,7 +567,7 @@ ValidationRunResult ValidationSession::State::Run(ValidateRequest& options, cons
   admit(prepared);
   const auto& artifact = prepared.artifact;
   auto backend_request = options;
-  const bool deploying=options.deployment && artifact.kind==options.deployment_backend;
+  const bool deploying = options.deployment && artifact.kind == options.deployment_backend;
   backend_request.deployment = artifact.deployment;
   if (!prepared.preset_name.empty()) backend_request.preset_name = prepared.preset_name;
   if (artifact.selection.proof->descriptor_path().empty()) backend_request.class_layout_path.clear();
@@ -653,7 +655,7 @@ void write_validation_report(const ValidateRequest& request, const ValidationRun
   backends[name] = metric_json(value.summary);
   backends[name]["artifact"] = value.model_info.model_path;
   backends[name]["requested_deployment"] = value.requested ? std::string(frameworks::reflection::enum_name(value.requested->precision)) : (name == "weights" ? "native" : "as-supplied");
-  backends[name]["deployment_request"] = value.requested ? frameworks::serialization::reflected_json(*value.requested, recipe_buffer, {.max_bytes=recipe_buffer.size()}) : nlohmann::json(nullptr);
+  backends[name]["deployment_request"] = value.requested ? frameworks::serialization::reflected_json(*value.requested, recipe_buffer, {.max_bytes = recipe_buffer.size()}) : nlohmann::json(nullptr);
   backends[name]["deployment"] = value.model_info.deployment ? nlohmann::json::parse(encode_deployment_fact(*value.model_info.deployment)) : nlohmann::json(nullptr);
   backends[name]["seconds"] = value.timing.seconds;
   backends[name]["images_per_second"] = value.timing.img_per_s;
@@ -673,8 +675,8 @@ void print_model_metadata(const ModelInfo& info, std::size_t images, std::size_t
  if (log_mode != ValidationLogMode::Interactive) return;
  std::cout << "model[" << info.backend << "]: path=" << info.model_path << " input=" << info.input.name << ' ' << format_shape(info.input.shape) << ' ' << info.input.dtype
            << " requested_deployment=as-supplied"
-           << " deployment=" << (info.deployment ? encode_deployment_fact(*info.deployment) : "unknown")
-           << " outputs=" << info.outputs.size() << " queries=" << info.num_queries << " classes=" << info.num_classes << " dataset_images=" << images << " dataset_classes=" << categories << '\n';
+           << " deployment=" << (info.deployment ? encode_deployment_fact(*info.deployment) : "unknown") << " outputs=" << info.outputs.size() << " queries=" << info.num_queries
+           << " classes=" << info.num_classes << " dataset_images=" << images << " dataset_classes=" << categories << '\n';
  for (const TensorInfo& output : info.outputs) { std::cout << "  output: " << output.name << ' ' << format_shape(output.shape) << ' ' << output.dtype << '\n'; }
 }
 void print_validation_run_summary(const ValidateRequest& request, const ValidationRunResult& result) {

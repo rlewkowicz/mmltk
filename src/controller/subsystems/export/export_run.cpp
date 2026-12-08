@@ -5,7 +5,7 @@
 namespace mmltk::controller {
 contracts::ComputeTerminal execute_export_run(const ExportRunRequest& request, const std::stop_token stop, const ComputeProgressSink& progress, const ComputeArtifactSink& published,
  std::function_ref<void(const mmltk::backend::models::rfdetr::ExportOnnxRequest&, const ComputeArtifactSink&)> export_onnx,
- std::function_ref<void(const mmltk::backend::models::rfdetr::BuildEngineRequest&, const ComputeArtifactSink&)> build_engine,std::function_ref<void()> admit) {
+ std::function_ref<void(const mmltk::backend::models::rfdetr::BuildEngineRequest&, const ComputeArtifactSink&)> build_engine, std::function_ref<void()> admit) {
  if (!request.export_onnx && !request.build_tensorrt) throw std::invalid_argument("Select ONNX or TensorRT for export");
  if (request.output_directory.empty()) throw std::invalid_argument("Export output directory is unavailable");
  const auto cancelled = [] { return contracts::make_compute_terminal(contracts::ComputeOperationOutcome::Cancelled); };

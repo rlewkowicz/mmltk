@@ -64,8 +64,7 @@ private:
 struct ArtifactEvidence final {
  std::shared_ptr<const ClassArtifactAdmission> proof;
  std::function<void(std::stop_token)> verify_sources;
- ArtifactEvidence(std::shared_ptr<const ClassArtifactAdmission> primary = {}, std::function<void(std::stop_token)> verify = {})
-     : proof(std::move(primary)), verify_sources(std::move(verify)) {}
+ ArtifactEvidence(std::shared_ptr<const ClassArtifactAdmission> primary = {}, std::function<void(std::stop_token)> verify = {}) : proof(std::move(primary)), verify_sources(std::move(verify)) {}
  // Preserve both pathname selections when they refer to the same admitted generation.
  [[nodiscard]] bool BindSelection(const std::filesystem::path& artifact, const std::filesystem::path& descriptor, std::stop_token);
  void RetainSource(ArtifactEvidence source);
@@ -75,6 +74,7 @@ struct ArtifactEvidence final {
  [[nodiscard]] std::size_t onnx_file_count() const noexcept { return onnx_ ? onnx_->size() : 0; }
  void RequireNamedSourcesUnchanged(std::stop_token stop) const;
  void RequireUnchanged(std::stop_token stop) const;
+
 private:
  struct OnnxFile {
   common::io::FileSnapshot snapshot;

@@ -79,8 +79,8 @@ void ImageDecoder::ensure_jpeg_handle() {
 ImageDecoder::~ImageDecoder() {
  if (handle_) (void)tjDestroy(handle_);
 }
-ImageHeader ImageDecoder::read_header(const std::span<const std::uint8_t> encoded, const ImageCodecSelection codec, const JpegCmykInterpretation cmyk,
- const std::uint32_t expected_width, const std::uint32_t expected_height) {
+ImageHeader ImageDecoder::read_header(
+ const std::span<const std::uint8_t> encoded, const ImageCodecSelection codec, const JpegCmykInterpretation cmyk, const std::uint32_t expected_width, const std::uint32_t expected_height) {
  if (encoded.empty()) { throw ImageDecodeError("benchmark image is empty"); }
  int width = 0;
  int height = 0;
@@ -107,8 +107,7 @@ ImageHeader ImageDecoder::read_header(const std::span<const std::uint8_t> encode
  // header whose decode plan cannot be represented is a resource failure.
  const auto decoder_bytes = encoding == ImageEncoding::Jpeg ? 0 : stbi_workspace_required(encoded.data(), static_cast<int>(encoded.size()), 3);
  if (encoding != ImageEncoding::Jpeg && !decoder_bytes) throw std::length_error("image decoder workspace size overflow");
- const bool inverted_cmyk = encoding == ImageEncoding::Jpeg &&
-  (colorspace == TJCS_YCCK || (colorspace == TJCS_CMYK && (cmyk == JpegCmykInterpretation::Inverted || has_adobe_app14(encoded))));
+ const bool inverted_cmyk = encoding == ImageEncoding::Jpeg && (colorspace == TJCS_YCCK || (colorspace == TJCS_CMYK && (cmyk == JpegCmykInterpretation::Inverted || has_adobe_app14(encoded))));
  return {actual_width, actual_height, colorspace, inverted_cmyk, encoding, decoder_bytes};
 }
 std::size_t ImageDecodePlan::bytes() const {

@@ -52,7 +52,6 @@ namespace {
 struct BoundTensor final {
  RuntimeTensorBuffer buffer{};
  Ort::Value value{nullptr};
-
  bool Update(const RuntimeTensorBuffer& next, const Ort::MemoryInfo& memory) {
   if (buffer == next) return false;
   const auto shape = shape_extents(next.shape);
@@ -79,15 +78,17 @@ public:
 
 private:
  explicit OnnxRuntimeBackend(RuntimeBackendOptions options)
-     : RuntimeBackend(options.device, options.command_stream), environment_(ORT_LOGGING_LEVEL_WARNING, "mmltk_runtime"), options_(std::move(options)),
+     : RuntimeBackend(options.device, options.command_stream),
+       environment_(ORT_LOGGING_LEVEL_WARNING, "mmltk_runtime"),
+       options_(std::move(options)),
        cuda_memory_("Cuda", OrtArenaAllocator, options_.device, OrtMemTypeDefault) {}
  void Admit() {
   if (options_.model_path.empty()) { throw std::invalid_argument("ONNX runtime model path is empty"); }
   const auto stream = reinterpret_cast<cudaStream_t>(cuda_lane().native_stream());
   configure_onnx_cuda(session_options_, run_options_, options_.device, stream, options_.allow_tf32);
-  auto session=options_.onnx_bytes ? Ort::Session(environment_.get(),options_.onnx_bytes->data(),options_.onnx_bytes->size(),session_options_)
-                                  : Ort::Session(environment_.get(),options_.model_path.c_str(),session_options_);
-  session_.emplace(std::move(session),options_.device,stream);
+  auto session = options_.onnx_bytes ? Ort::Session(environment_.get(), options_.onnx_bytes->data(), options_.onnx_bytes->size(), session_options_)
+                                     : Ort::Session(environment_.get(), options_.model_path.c_str(), session_options_);
+  session_.emplace(std::move(session), options_.device, stream);
   session_->retain_pinned_allocator();
   binding_.emplace(session_->get());
   ReadModelInfo();
@@ -96,8 +97,8 @@ private:
   const auto placement = session_->get().GetMemoryInfoForInputs();
   if (placement.size() == 1 && placement.front()) {
    const auto& input = placement.front();
-   input_on_device_ = input.GetDeviceType() == cuda_memory_.GetDeviceType() && input.GetVendorId() == cuda_memory_.GetVendorId() &&
-                      input.GetDeviceId() == options_.device && input.GetDeviceMemoryType() == cuda_memory_.GetDeviceMemoryType();
+   input_on_device_ = input.GetDeviceType() == cuda_memory_.GetDeviceType() && input.GetVendorId() == cuda_memory_.GetVendorId() && input.GetDeviceId() == options_.device &&
+                      input.GetDeviceMemoryType() == cuda_memory_.GetDeviceMemoryType();
   }
  }
  [[nodiscard]] const RuntimeModelInfo& model_info() const noexcept override { return info_; }
@@ -148,7 +149,6 @@ private:
   return Create(std::move(options));
  }
  void SaveCompiledModel(const std::filesystem::path&) const override { throw std::logic_error("ONNX Runtime does not produce a compiled model artifact"); }
-
  void ClearBindings() noexcept {
   binding_.reset();
   input_binding_ = {};

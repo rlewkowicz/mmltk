@@ -40,14 +40,14 @@ bool try_file_lock(int fd, int mode, std::string_view name) {
  throw std::system_error(errno, std::generic_category(), std::string(name));
 }
 void wait_for_file_lock(int fd, int mode, int cancel_fd, std::string_view name) {
- const auto parent=::getpid();
- auto waiter=run_captured_child_process(name,"file lock wait: ",[&](int,int) noexcept {
-  if (::prctl(PR_SET_PDEATHSIG,SIGKILL)<0 || ::dup2(fd,STDIN_FILENO)<0 || ::close_range(1U,~0U,0)<0) ::_exit(errno);
-  if (::getppid()!=parent) ::_exit(ECANCELED);
-  ::_exit(flock_retry(STDIN_FILENO,mode)==0 ? 0 : errno);
- },{},{},cancel_fd);
- if (!WIFEXITED(waiter.status)) throw std::runtime_error(std::string(name)+" lock waiter terminated with status "+std::to_string(waiter.status));
- if (const auto error=WEXITSTATUS(waiter.status)) throw std::system_error(error,std::generic_category(),std::string(name));
+ const auto parent = ::getpid();
+ auto waiter = run_captured_child_process(name, "file lock wait: ", [&](int, int) noexcept {
+  if (::prctl(PR_SET_PDEATHSIG, SIGKILL) < 0 || ::dup2(fd, STDIN_FILENO) < 0 || ::close_range(1U, ~0U, 0) < 0) ::_exit(errno);
+  if (::getppid() != parent) ::_exit(ECANCELED);
+  ::_exit(flock_retry(STDIN_FILENO, mode) == 0 ? 0 : errno);
+ }, {}, {}, cancel_fd);
+ if (!WIFEXITED(waiter.status)) throw std::runtime_error(std::string(name) + " lock waiter terminated with status " + std::to_string(waiter.status));
+ if (const auto error = WEXITSTATUS(waiter.status)) throw std::system_error(error, std::generic_category(), std::string(name));
 }
 }  // namespace
 void acquire_file_lock(int fd, int mode, int cancel_fd, std::string_view name) {

@@ -66,7 +66,7 @@ struct PredictionDemand final {
  bool preview_masks = false;
 };
 struct PredictionDelivery final {
- ArtifactEvidence selection;
+ ArtifactEvidence selection{};
  std::stop_token stop{};
  // Compact annotation planes accompany requested current pixels only. Without
  // raw preview demand, completed still receives every semantic record (including RLE),

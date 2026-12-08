@@ -203,15 +203,15 @@ extern "C" const OrtApiBase* __wrap_OrtGetApiBase() noexcept {
      if (watch && !status) {
       watch->allocator = *out;
       if (watch->pinned_bytes) {
-       try { Ort::ThrowOnError(real_ort_api().AllocatorAlloc(*out, watch->pinned_bytes, &watch->pinned)); }
-       catch (...) { watch->callback_failure = std::current_exception(); }
+       try {
+        Ort::ThrowOnError(real_ort_api().AllocatorAlloc(*out, watch->pinned_bytes, &watch->pinned));
+       } catch (...) { watch->callback_failure = std::current_exception(); }
       }
      }
      return status;
     };
     api.SessionGetMemoryInfoForInputs = [](const OrtSession* session, const OrtMemoryInfo** placements, std::size_t count) noexcept {
-     if (auto* watch = OrtAllocatorObservation::active; watch && watch->refuse_placement && watch->session == session)
-      return real_ort_api().CreateStatus(ORT_FAIL, "refused input placement");
+     if (auto* watch = OrtAllocatorObservation::active; watch && watch->refuse_placement && watch->session == session) return real_ort_api().CreateStatus(ORT_FAIL, "refused input placement");
      return real_ort_api().SessionGetMemoryInfoForInputs(session, placements, count);
     };
     api.ReleaseSession = [](OrtSession* session) noexcept {
@@ -219,7 +219,9 @@ extern "C" const OrtApiBase* __wrap_OrtGetApiBase() noexcept {
      if (auto* watch = OrtAllocatorObservation::active; session && watch && watch->session == session) {
       watch->session_released = true;
       if (watch->after_session) {
-       try { watch->after_session(); } catch (...) { watch->callback_failure = std::current_exception(); }
+       try {
+        watch->after_session();
+       } catch (...) { watch->callback_failure = std::current_exception(); }
       }
      }
     };
@@ -250,8 +252,7 @@ extern "C" void wrap_recorder_clear(EngineErrors*) noexcept asm("__wrap__ZN5mmlt
 extern "C" void wrap_recorder_clear(EngineErrors* recorder) noexcept {
  real_recorder_clear(recorder);
  auto* watch = TensorRtGraphObservation::active;
- if (watch && std::exchange(watch->report_after_clear, false))
-  static_cast<void>(recorder->reportError(nvinfer1::ErrorCode::kFAILED_ALLOCATION, "test ordinary enqueue allocation refusal"));
+ if (watch && std::exchange(watch->report_after_clear, false)) static_cast<void>(recorder->reportError(nvinfer1::ErrorCode::kFAILED_ALLOCATION, "test ordinary enqueue allocation refusal"));
 }
 extern "C" cudaError_t __real_cudaEventRecord(cudaEvent_t, cudaStream_t);
 extern "C" cudaError_t __wrap_cudaEventRecord(cudaEvent_t event, cudaStream_t stream) {
@@ -604,17 +605,21 @@ TEST_CASE("Image prediction applies selected RGB methods while retaining origina
 }
 TEST_CASE("A retained ONNX prediction session rebinds replaced external logits", "[model][rfdetr][prediction][gpu]") {
  const mmltk::testsupport::ScopedTempDir root("prediction-sidecars");
- const auto sidecar=root.path()/"logits.bin";
- auto request=rfdetr::test_support::prediction_image_fixture(root.path(),1,sidecar);
- request.include_masks=false;
- std::vector<float> logits(std::filesystem::file_size(sidecar)/sizeof(float));
+ const auto sidecar = root.path() / "logits.bin";
+ auto request = rfdetr::test_support::prediction_image_fixture(root.path(), 1, sidecar);
+ request.include_masks = false;
+ std::vector<float> logits(std::filesystem::file_size(sidecar) / sizeof(float));
  REQUIRE_FALSE(logits.empty());
- mmltk::testsupport::ScopedTestStream stream,second_stream;
- const auto command=mmltk::backend::ml::runtime::BorrowedCommandStream{reinterpret_cast<std::uintptr_t>(stream.get()),true};
- const auto second=mmltk::backend::ml::runtime::BorrowedCommandStream{reinterpret_cast<std::uintptr_t>(second_stream.get()),true};
- const bool compile=GENERATE(false,true);
- rfdetr::RfdetrRuntimeBackendOptions options{.artifacts=request,.backend=compile ? rfdetr::InferenceArtifactKind::TensorRt : rfdetr::InferenceArtifactKind::Onnx,.lane={.device=0,.command_stream=command,.static_resolution=8,.maximum_detections=2}};
- if (compile) options.deployment=rfdetr::DeploymentBuild{.precision=rfdetr::DeploymentPrecision::Float32};
+ mmltk::testsupport::ScopedTestStream stream, second_stream;
+ const auto command = mmltk::backend::ml::runtime::BorrowedCommandStream{reinterpret_cast<std::uintptr_t>(stream.get()), true};
+ const auto second = mmltk::backend::ml::runtime::BorrowedCommandStream{reinterpret_cast<std::uintptr_t>(second_stream.get()), true};
+ const bool compile = GENERATE(false, true);
+ rfdetr::RfdetrRuntimeBackendOptions options{
+  .artifacts = request,
+  .backend = compile ? rfdetr::InferenceArtifactKind::TensorRt : rfdetr::InferenceArtifactKind::Onnx,
+  .lane = {.device = 0, .command_stream = command, .static_resolution = 8, .maximum_detections = 2}
+ };
+ if (compile) options.deployment = rfdetr::DeploymentBuild{.precision = rfdetr::DeploymentPrecision::Float32};
  const auto alias = root.path() / "selected-directory";
  std::filesystem::create_directory_symlink(request.onnx_path.parent_path(), alias);
  options.artifacts.onnx_path = alias / request.onnx_path.filename();
@@ -624,18 +629,18 @@ TEST_CASE("A retained ONNX prediction session rebinds replaced external logits",
  options.selection.verify_sources = [&](std::stop_token stop) {
   if (stop == withdraw_clone.get_token() && ++clone_checks == 2) withdraw_clone.request_stop();
  };
- auto admitted=rfdetr::make_rfdetr_runtime_backend(options);
- CHECK_THROWS_AS(admitted->MakeLane(second,{},withdraw_clone.get_token()), rfdetr::ArtifactPublicationCancelled);
+ auto admitted = rfdetr::make_rfdetr_runtime_backend(options);
+ CHECK_THROWS_AS(admitted->MakeLane(second, {}, withdraw_clone.get_token()), rfdetr::ArtifactPublicationCancelled);
  CHECK(clone_checks == 2);
- auto healthy=admitted->MakeLane(second);
- CHECK(admitted->model_info().model_path==options.artifacts.onnx_path);
- CHECK(healthy->model_info().model_path==options.artifacts.onnx_path);
- CHECK(healthy->deployment()==admitted->deployment());
+ auto healthy = admitted->MakeLane(second);
+ CHECK(admitted->model_info().model_path == options.artifacts.onnx_path);
+ CHECK(healthy->model_info().model_path == options.artifacts.onnx_path);
+ CHECK(healthy->deployment() == admitted->deployment());
  if (compile) {
   REQUIRE(healthy->deployment());
-  CHECK(healthy->deployment()->precision==rfdetr::DeploymentPrecision::Float32);
+  CHECK(healthy->deployment()->precision == rfdetr::DeploymentPrecision::Float32);
  }
- REQUIRE(healthy->Close()==mmltk::backend::ml::runtime::kRuntimeSuccess);
+ REQUIRE(healthy->Close() == mmltk::backend::ml::runtime::kRuntimeSuccess);
  const auto diverted = root.path() / "diverted";
  std::filesystem::create_directory(diverted);
  std::filesystem::remove(alias);
@@ -646,7 +651,7 @@ TEST_CASE("A retained ONNX prediction session rebinds replaced external logits",
  std::filesystem::create_directory_symlink(request.onnx_path.parent_path(), alias);
  if (!compile) {
   auto deployment = options;
-  deployment.deployment = rfdetr::DeploymentBuild{.precision=rfdetr::DeploymentPrecision::Float32};
+  deployment.deployment = rfdetr::DeploymentBuild{.precision = rfdetr::DeploymentPrecision::Float32};
   auto first = rfdetr::make_rfdetr_runtime_backend(deployment);
   auto clone = first->MakeLane(second);
   const auto path = clone->class_artifact()->artifact_path();
@@ -673,127 +678,133 @@ TEST_CASE("A retained ONNX prediction session rebinds replaced external logits",
   clone.reset();
   CHECK_FALSE(std::filesystem::exists(path));
  }
-
  rfdetr::PredictionSession session;
- float previous=0;
- for (const float value:{2.F,5.F}) {
-  std::ranges::fill(logits,value);
-  auto stage=sidecar;stage+=".new";
-  { std::ofstream out(stage,std::ios::binary);out.write(reinterpret_cast<const char*>(logits.data()),logits.size()*sizeof(float)); }
-  std::filesystem::rename(stage,sidecar);
+ float previous = 0;
+ for (const float value : {2.F, 5.F}) {
+  std::ranges::fill(logits, value);
+  auto stage = sidecar;
+  stage += ".new";
+  {
+   std::ofstream out(stage, std::ios::binary);
+   out.write(reinterpret_cast<const char*>(logits.data()), logits.size() * sizeof(float));
+  }
+  std::filesystem::rename(stage, sidecar);
   CHECK_THROWS(admitted->MakeLane(second));
-  float observed=0;
-  const auto result=session.Run(request,{reinterpret_cast<std::uintptr_t>(stream.get()),true},{.completed=[&](const auto& record,auto,auto const&) {
+  float observed = 0;
+  const auto result = session.Run(request, {reinterpret_cast<std::uintptr_t>(stream.get()), true}, {.completed = [&](const auto& record, auto, auto const&) {
    REQUIRE_FALSE(record.detections.empty());
-   observed=record.detections.front().score;
+   observed = record.detections.front().score;
   }});
-  REQUIRE(result.processed_images==1);
-  CHECK(observed>previous);
-  previous=observed;
+  REQUIRE(result.processed_images == 1);
+  CHECK(observed > previous);
+  previous = observed;
  }
- REQUIRE(admitted->Close()==mmltk::backend::ml::runtime::kRuntimeSuccess);
+ REQUIRE(admitted->Close() == mmltk::backend::ml::runtime::kRuntimeSuccess);
 }
 TEST_CASE("RF-DETR builders merge a shared timing cache through its canonical lock", "[model][rfdetr][deployment][gpu]") {
  const mmltk::testsupport::ScopedTempDir root("rfdetr-timing-cache");
- const auto request=rfdetr::test_support::prediction_image_fixture(root.path(),1);
- const auto cache=root.path()/"timings"/"timing.cache", alias=root.path()/"timing-alias";
+ const auto request = rfdetr::test_support::prediction_image_fixture(root.path(), 1);
+ const auto cache = root.path() / "timings" / "timing.cache", alias = root.path() / "timing-alias";
  std::filesystem::create_directory(cache.parent_path());
- { std::ofstream empty(cache,std::ios::binary); REQUIRE(empty); }
- std::filesystem::create_symlink(cache,alias);
+ {
+  std::ofstream empty(cache, std::ios::binary);
+  REQUIRE(empty);
+ }
+ std::filesystem::create_symlink(cache, alias);
  rfdetr::BuildEngineRequest build;
- build.onnx_path=request.onnx_path;
- build.as_supplied=true;
- const auto compile=[&](const std::filesystem::path& timing,const std::filesystem::path& output) {
-  auto worker=build;
-  worker.output_path=output;
-  worker.timing_cache=timing;
+ build.onnx_path = request.onnx_path;
+ build.as_supplied = true;
+ const auto compile = [&](const std::filesystem::path& timing, const std::filesystem::path& output) {
+  auto worker = build;
+  worker.output_path = output;
+  worker.timing_cache = timing;
   rfdetr::build_tensorrt_engine(worker);
  };
- auto second=std::async(std::launch::async,[&]{compile(alias,root.path()/"second.engine");});
- compile(cache,root.path()/"first.engine");
+ auto second = std::async(std::launch::async, [&] { compile(alias, root.path() / "second.engine"); });
+ compile(cache, root.path() / "first.engine");
  second.get();
- REQUIRE(std::filesystem::file_size(cache)>0);
- REQUIRE(std::filesystem::is_regular_file(cache.string()+".lock"));
- CHECK_FALSE(std::filesystem::exists(alias.string()+".lock"));
- CHECK(std::distance(std::filesystem::directory_iterator(cache.parent_path()),std::filesystem::directory_iterator{})==2);
+ REQUIRE(std::filesystem::file_size(cache) > 0);
+ REQUIRE(std::filesystem::is_regular_file(cache.string() + ".lock"));
+ CHECK_FALSE(std::filesystem::exists(alias.string() + ".lock"));
+ CHECK(std::distance(std::filesystem::directory_iterator(cache.parent_path()), std::filesystem::directory_iterator{}) == 2);
  // A contended load must acknowledge withdrawal while the other writer
  // still holds its lease, preserving the prior generation and source.
- const auto output=root.path()/"withdraw.engine",lock_path=std::filesystem::path(cache.string()+".lock");
- mmltk::testsupport::write_text_file(output,"previous engine");
- const auto source=rfdetr::ClassArtifactSnapshot::Read(request.onnx_path);
- const auto prior=mmltk::common::io::FileSnapshot::Read(cache);
- auto owner=mmltk::testsupport::probe_file_lock(lock_path);
+ const auto output = root.path() / "withdraw.engine", lock_path = std::filesystem::path(cache.string() + ".lock");
+ mmltk::testsupport::write_text_file(output, "previous engine");
+ const auto source = rfdetr::ClassArtifactSnapshot::Read(request.onnx_path);
+ const auto prior = mmltk::common::io::FileSnapshot::Read(cache);
+ auto owner = mmltk::testsupport::probe_file_lock(lock_path);
  REQUIRE(owner.available);
  const mmltk::testsupport::FileOpenWatch opened(lock_path);
  std::stop_source cancel;
- auto waiting=std::async(std::launch::async,[&]{
+ auto waiting = std::async(std::launch::async, [&] {
   const mmltk::testsupport::ScopedTestStream stream;
-  auto worker=build;
-  worker.output_path=output;
-  worker.timing_cache=alias;
-  rfdetr::build_tensorrt_engine(worker,{reinterpret_cast<std::uintptr_t>(stream.get()),true},{},cancel.get_token());
+  auto worker = build;
+  worker.output_path = output;
+  worker.timing_cache = alias;
+  rfdetr::build_tensorrt_engine(worker, {reinterpret_cast<std::uintptr_t>(stream.get()), true}, {}, cancel.get_token());
  });
- const mmltk::testsupport::ScopedTestCleanup settle([&]{cancel.request_stop();owner.descriptor={};});
+ const mmltk::testsupport::ScopedTestCleanup settle([&] {
+  cancel.request_stop();
+  owner.descriptor = {};
+ });
  opened.Await();
  cancel.request_stop();
- REQUIRE(waiting.wait_for(std::chrono::seconds(15))==std::future_status::ready);
+ REQUIRE(waiting.wait_for(std::chrono::seconds(15)) == std::future_status::ready);
  waiting.get();
- CHECK(rfdetr::ClassArtifactSnapshot::Read(request.onnx_path)==source);
- CHECK(mmltk::testsupport::read_text_file(output)=="previous engine");
+ CHECK(rfdetr::ClassArtifactSnapshot::Read(request.onnx_path) == source);
+ CHECK(mmltk::testsupport::read_text_file(output) == "previous engine");
  prior.RequireUnchanged(cache);
- for (const auto name:{"first.engine","second.engine"}) {
-  const rfdetr::ClassArtifactAdmission proof(root.path()/name);
+ for (const auto name : {"first.engine", "second.engine"}) {
+  const rfdetr::ClassArtifactAdmission proof(root.path() / name);
   CHECK_FALSE(proof.deployment());
-  CHECK(proof.companion_descriptor()!=nullptr);
+  CHECK(proof.companion_descriptor() != nullptr);
  }
  // Both engines have identical RF bindings and class-only companions. The
  // actual deserializer must consume bytes belonging to the selected proof.
- namespace runtime=mmltk::backend::ml::runtime;
- namespace fs=std::filesystem;
- const auto selected=root.path()/"selected.engine";
- fs::create_symlink(root.path()/"first.engine",selected);
- const rfdetr::ClassArtifactAdmission original(root.path()/"first.engine");
+ namespace runtime = mmltk::backend::ml::runtime;
+ namespace fs = std::filesystem;
+ const auto selected = root.path() / "selected.engine";
+ fs::create_symlink(root.path() / "first.engine", selected);
+ const rfdetr::ClassArtifactAdmission original(root.path() / "first.engine");
  const mmltk::testsupport::ScopedTestStream stream;
  runtime::RuntimeBackendOptions load{
-  .kind=runtime::RuntimeBackendKind::TensorRt,.model_path=selected,
-  .command_stream={reinterpret_cast<std::uintptr_t>(stream.get()),true},
-  .serialized_engine_file=original.file()
+  .kind = runtime::RuntimeBackendKind::TensorRt, .model_path = selected, .command_stream = {reinterpret_cast<std::uintptr_t>(stream.get()), true}, .serialized_engine_file = original.file()
  };
- const auto accepted=runtime::make_runtime_backend(load);
- REQUIRE(accepted->model_info().output_count>0);
- CHECK(accepted->model_info().model_path==selected);
- REQUIRE(accepted->Close()==runtime::kRuntimeSuccess);
-
- auto wrong_digest=std::make_shared<mmltk::common::io::FileDigests>(*original.file());
- wrong_digest->sha256[0]^=1;
- load.serialized_engine_file=wrong_digest;
- CHECK_THROWS_WITH(runtime::make_runtime_backend(load),Catch::Matchers::ContainsSubstring("serialized engine bytes differ from the admitted SHA-256"));
+ const auto accepted = runtime::make_runtime_backend(load);
+ REQUIRE(accepted->model_info().output_count > 0);
+ CHECK(accepted->model_info().model_path == selected);
+ REQUIRE(accepted->Close() == runtime::kRuntimeSuccess);
+ auto wrong_digest = std::make_shared<mmltk::common::io::FileDigests>(*original.file());
+ wrong_digest->sha256[0] ^= 1;
+ load.serialized_engine_file = wrong_digest;
+ CHECK_THROWS_WITH(runtime::make_runtime_backend(load), Catch::Matchers::ContainsSubstring("serialized engine bytes differ from the admitted SHA-256"));
  rfdetr::ModelArtifactRequest supplied;
- supplied.tensorrt_path=selected;
+ supplied.tensorrt_path = selected;
  const rfdetr::RfdetrRuntimeBackendOptions inconsistent{
-  .artifacts=supplied,.selection={std::make_shared<const rfdetr::ClassArtifactAdmission>(selected,fs::path{},wrong_digest)},
-  .lane={.command_stream=load.command_stream,.static_resolution=8,.maximum_detections=2}
+  .artifacts = supplied,
+  .selection = {std::make_shared<const rfdetr::ClassArtifactAdmission>(selected, fs::path{}, wrong_digest)},
+  .lane = {.command_stream = load.command_stream, .static_resolution = 8, .maximum_detections = 2}
  };
- CHECK_THROWS_WITH(rfdetr::make_rfdetr_runtime_backend(inconsistent),Catch::Matchers::ContainsSubstring("serialized engine bytes differ from the admitted SHA-256"));
- load.serialized_engine_file=original.file();
+ CHECK_THROWS_WITH(rfdetr::make_rfdetr_runtime_backend(inconsistent), Catch::Matchers::ContainsSubstring("serialized engine bytes differ from the admitted SHA-256"));
+ load.serialized_engine_file = original.file();
  fs::remove(selected);
- fs::create_symlink(root.path()/"second.engine",selected);
- CHECK_THROWS_WITH(runtime::make_runtime_backend(load),Catch::Matchers::ContainsSubstring("differs from its admitted snapshot"));
-
+ fs::create_symlink(root.path() / "second.engine", selected);
+ CHECK_THROWS_WITH(runtime::make_runtime_backend(load), Catch::Matchers::ContainsSubstring("differs from its admitted snapshot"));
  fs::remove(selected);
- REQUIRE(::mkfifo(selected.c_str(),0600)==0);
- auto refused=std::async(std::launch::async,[&]{
-  auto lane=runtime::make_runtime_backend(load);
+ REQUIRE(::mkfifo(selected.c_str(), 0600) == 0);
+ auto refused = std::async(std::launch::async, [&] {
+  auto lane = runtime::make_runtime_backend(load);
   return lane->Close();
  });
- const auto completed=refused.wait_for(std::chrono::seconds(10));
- if (completed!=std::future_status::ready) {
+ const auto completed = refused.wait_for(std::chrono::seconds(10));
+ if (completed != std::future_status::ready) {
   // Release a defective blocking reader before the future's destructor waits.
-  const mmltk::common::io::ScopedFd release(::open(selected.c_str(),O_RDWR|O_NONBLOCK|O_CLOEXEC));
+  const mmltk::common::io::ScopedFd release(::open(selected.c_str(), O_RDWR | O_NONBLOCK | O_CLOEXEC));
   fs::remove(selected);
  }
- CHECK(completed==std::future_status::ready);
- CHECK_THROWS_WITH(refused.get(),Catch::Matchers::ContainsSubstring("cannot inspect digest input file"));
+ CHECK(completed == std::future_status::ready);
+ CHECK_THROWS_WITH(refused.get(), Catch::Matchers::ContainsSubstring("cannot inspect digest input file"));
 }
 TEST_CASE("Fixed artifact batches preserve tails ordered lane reuse and callback retirement", "[model][rfdetr][prediction][gpu]") {
  const mmltk::testsupport::ScopedTempDir root("artifact-inference-lanes");
@@ -1042,7 +1053,8 @@ TEST_CASE("Live preprocessing matches prediction RGB tensors for pitched cropped
   const auto expected = at::upsample_bilinear2d(rgb, {resolution, resolution}, false);
   auto planar = torch::empty({2, 3, resolution, resolution}, source.options().dtype(at::kFloat));
   REQUIRE(raster::launch_bgr_split_to_planar_float(source.data_ptr<std::uint8_t>() + offset, pitch, width, height, planar.data_ptr<float>(), resolution, resolution, command) == cudaSuccess);
-  REQUIRE(raster::launch_bgr_split_to_planar_float(source.data_ptr<std::uint8_t>() + offset + pitch - 3, pitch, width, height, planar[1].data_ptr<float>(), resolution, resolution, command) == cudaSuccess);
+  REQUIRE(
+   raster::launch_bgr_split_to_planar_float(source.data_ptr<std::uint8_t>() + offset + pitch - 3, pitch, width, height, planar[1].data_ptr<float>(), resolution, resolution, command) == cudaSuccess);
   const auto actual = planar.narrow(0, 0, 1).cpu();
   CHECK((actual - expected).abs().max().item<float>() < 8.e-5F);
   if (width == resolution && height == resolution) CHECK(torch::equal(actual.mul(255.F).round().to(at::kByte), rgb_bytes));
@@ -1053,8 +1065,8 @@ TEST_CASE("Live preprocessing matches prediction RGB tensors for pitched cropped
    auto fused = preprocessor.acquire_output(2, stream.get());
    const auto format = type == at::kHalf ? raster::PlanarRgbType::Float16 : raster::PlanarRgbType::Float32;
    const auto sample = [&](std::int64_t origin, void* destination) {
-    REQUIRE(raster::launch_bgr_to_normalized_planar_rgb(source.data_ptr<std::uint8_t>() + origin, pitch, width, height, destination, resolution, resolution, format,
-             {rfdetr::kModelRgbMean, rfdetr::kModelRgbStd}, command) == cudaSuccess);
+    REQUIRE(raster::launch_bgr_to_normalized_planar_rgb(
+             source.data_ptr<std::uint8_t>() + origin, pitch, width, height, destination, resolution, resolution, format, {rfdetr::kModelRgbMean, rfdetr::kModelRgbStd}, command) == cudaSuccess);
    };
    sample(offset, fused[0].data_ptr());
    sample(offset + pitch - 3, fused[1].data_ptr());
@@ -1797,7 +1809,10 @@ TEST_CASE("ONNX lane admission retires partial sessions and preserves the reject
   NativeInstallationFault wait{.stream = stream.get(), .injected = true};
   watch.after_session = [&] { NativeInstallationFault::active = &wait; };
   OrtAllocatorObservation::active = &watch;
-  const mmltk::testsupport::ScopedTestCleanup clear{[] { OrtAllocatorObservation::active = nullptr; NativeInstallationFault::active = nullptr; }};
+  const mmltk::testsupport::ScopedTestCleanup clear{[] {
+   OrtAllocatorObservation::active = nullptr;
+   NativeInstallationFault::active = nullptr;
+  }};
   CHECK_THROWS_WITH(open(), cause);
   REQUIRE(watch.session);
   REQUIRE(watch.allocator);
@@ -1814,12 +1829,11 @@ TEST_CASE("ONNX lane admission retires partial sessions and preserves the reject
  check_rejection("model output count exceeds the public runtime bound");
  write_model(Tensor::FLOAT, Tensor::FLOAT, 1);
  check_rejection("refused session allocator", 1);
-
  OrtAllocatorObservation watch{.refuse_allocations = std::numeric_limits<unsigned>::max()};
  OrtAllocatorObservation::active = &watch;
  const mmltk::testsupport::ScopedTestCleanup clear{[] { OrtAllocatorObservation::active = nullptr; }};
- check_cuda_operation([&] { static_cast<void>(runtime::make_runtime_backend({.model_path = path, .save_compiled_model_path = {}, .device = 0})); },
-                      cudaErrorUnknown, "ONNX lane admission cleanup after refused session allocator");
+ check_cuda_operation([&] { static_cast<void>(runtime::make_runtime_backend({.model_path = path, .save_compiled_model_path = {}, .device = 0})); }, cudaErrorUnknown,
+  "ONNX lane admission cleanup after refused session allocator");
  REQUIRE(watch.session);
  CHECK(watch.allocator_attempts >= 2);
  CHECK_FALSE(watch.session_released);
@@ -1897,10 +1911,12 @@ TEST_CASE("Runtime lanes bind the requested device tensors across changed addres
   std::vector<Code> codes;
   const auto visit = [&](this const auto& self, const std::exception_ptr& cause) -> void {
    if (!cause) return;
-   try { std::rethrow_exception(cause); }
-   catch (const runtime::TensorRtOperationError& reported) { codes.push_back(static_cast<Code>(reported.code())); }
-   catch (const gpu::ImageFailure& group) { self(group.primary()); self(group.secondary()); }
-   catch (...) {}
+   try {
+    std::rethrow_exception(cause);
+   } catch (const runtime::TensorRtOperationError& reported) { codes.push_back(static_cast<Code>(reported.code())); } catch (const gpu::ImageFailure& group) {
+    self(group.primary());
+    self(group.secondary());
+   } catch (...) {}
   };
   visit(failure);
   return codes;
@@ -1946,8 +1962,9 @@ TEST_CASE("Runtime lanes bind the requested device tensors across changed addres
       REQUIRE(recorder == &trial_errors);
       REQUIRE(recorder->getNbErrors() == 0);
       static_cast<void>(recorder->reportError(code, "test context creation failure"));
-      try { static_cast<void>(creation.CreateContext()); }
-      catch (...) { failure = std::current_exception(); }
+      try {
+       static_cast<void>(creation.CreateContext());
+      } catch (...) { failure = std::current_exception(); }
      }
      REQUIRE(failure);
      CHECK(Access(engine).inspect().getErrorRecorder() == original_recorder);
@@ -1955,7 +1972,7 @@ TEST_CASE("Runtime lanes bind the requested device tensors across changed addres
      CHECK(live->getErrorRecorder() == &live_errors);
      CHECK(live_errors.getNbErrors() == 0);
      CHECK(runtime::runtime_physical_failure(failure) == (code == Code::kINTERNAL_ERROR ? cudaErrorUnknown : cudaSuccess));
-     CHECK(vendor_codes(failure) == std::vector{code});
+     CHECK(std::ranges::equal(vendor_codes(failure), std::array{code}));
     }
     auto trial = Access(engine, &trial_errors).CreateContext();
     auto* recorder = trial->getErrorRecorder();
@@ -1976,13 +1993,15 @@ TEST_CASE("Runtime lanes bind the requested device tensors across changed addres
     CHECK(recorder->getErrorCode(capacity) == Code::kUNSPECIFIED_ERROR);
     for (const bool capture : {false, true}) {
      try {
-      if (capture) static_cast<void>(trial_errors.CheckCapture(true, cudaErrorStreamCaptureUnsupported, cudaErrorStreamCaptureInvalidated, cudaSuccess));
-      else trial_errors.Check(true, "test ordinary vendor return", true);
+      if (capture)
+       static_cast<void>(trial_errors.CheckCapture(true, cudaErrorStreamCaptureUnsupported, cudaErrorStreamCaptureInvalidated, cudaSuccess));
+      else
+       trial_errors.Check(true, "test ordinary vendor return", true);
       FAIL("overflow concealed a physical vendor failure");
      } catch (const gpu::ImageStreamExecutionFailure&) {
       const auto failure = std::current_exception();
       CHECK(runtime::runtime_physical_failure(failure) == cudaErrorUnknown);
-      CHECK(vendor_codes(failure) == expected);
+      CHECK(std::ranges::equal(vendor_codes(failure), expected));
      }
     }
     recorder->clear();
@@ -2003,9 +2022,10 @@ TEST_CASE("Runtime lanes bind the requested device tensors across changed addres
       CHECK(runtime::runtime_physical_failure(failure) == (internal ? cudaErrorUnknown : cudaSuccess));
       CHECK(gpu::is_image_execution_failure(failure) == internal);
       REQUIRE(evidence.primary());
-      try { std::rethrow_exception(evidence.primary()); }
-      catch (const gpu::CudaError& cuda) { CHECK(cuda.status() == cudaErrorMemoryAllocation); }
-      CHECK(vendor_codes(evidence.secondary()) == (internal ? std::vector{Code::kINTERNAL_ERROR} : std::vector<Code>{}));
+      try {
+       std::rethrow_exception(evidence.primary());
+      } catch (const gpu::CudaError& cuda) { CHECK(cuda.status() == cudaErrorMemoryAllocation); }
+      CHECK(std::ranges::equal(vendor_codes(evidence.secondary()), internal ? std::vector{Code::kINTERNAL_ERROR} : std::vector<Code>{}));
      }
      CHECK(watch.next_peek == cudaSuccess);
     }
@@ -2015,11 +2035,10 @@ TEST_CASE("Runtime lanes bind the requested device tensors across changed addres
     } catch (const gpu::ImageStreamExecutionFailure&) {
      const auto failure = std::current_exception();
      CHECK(runtime::runtime_physical_failure(failure) == cudaErrorLaunchFailure);
-     CHECK(vendor_codes(failure) == std::vector{Code::kINTERNAL_ERROR});
+     CHECK(std::ranges::equal(vendor_codes(failure), std::array{Code::kINTERNAL_ERROR}));
     }
     trial_errors.clear();
-    check_cuda_operation([&] { static_cast<void>(trial_errors.CheckCapture(false, cudaSuccess, cudaErrorInvalidValue, cudaSuccess)); },
-                         cudaErrorInvalidValue, "end TensorRT inference capture");
+    check_cuda_operation([&] { static_cast<void>(trial_errors.CheckCapture(false, cudaSuccess, cudaErrorInvalidValue, cudaSuccess)); }, cudaErrorInvalidValue, "end TensorRT inference capture");
     static_cast<void>(trial_errors.reportError(Code::kFAILED_ALLOCATION, "test captured enqueue allocation failure"));
     try {
      static_cast<void>(trial_errors.CheckCapture(false, cudaErrorStreamCaptureInvalidated, cudaSuccess, cudaErrorIllegalAddress));
@@ -2049,9 +2068,7 @@ TEST_CASE("Runtime lanes bind the requested device tensors across changed addres
    CHECK(lane->model_info().input_profile->minimum == lane->model_info().input_profile->maximum);
    const auto options = torch::TensorOptions().device(torch::kCUDA, device).dtype(at::kHalf);
    auto input = torch::zeros({2}, options), output = torch::empty_like(input);
-   const auto buffer = [](const torch::Tensor& tensor) {
-    return runtime::RuntimeTensorBuffer{tensor.data_ptr(), tensor.nbytes(), {1, {2}}, runtime::RuntimeElementType::Float16};
-   };
+   const auto buffer = [](const torch::Tensor& tensor) { return runtime::RuntimeTensorBuffer{tensor.data_ptr(), tensor.nbytes(), {1, {2}}, runtime::RuntimeElementType::Float16}; };
    struct Continuation {
     int calls{}, device{-1};
     std::uintptr_t stream{};
@@ -2062,12 +2079,15 @@ TEST_CASE("Runtime lanes bind the requested device tensors across changed addres
     REQUIRE(cudaStreamSynchronize(stream.get()) == cudaSuccess);
     REQUIRE(cudaSetDevice(other) == cudaSuccess);
     std::array outputs{buffer(output)};
-    auto submission = target.Run(buffer(input), outputs, {}, {&call, [](void* opaque, int device, std::uintptr_t stream) {
+    auto submission = target.Run(buffer(input), outputs, {},
+     {&call,
+      [](void* opaque, int issued_device, std::uintptr_t issued_stream) {
      auto& called = *static_cast<Continuation*>(opaque);
      ++called.calls;
-     called.device = device;
-     called.stream = stream;
-    }}, {}, runtime::runtime_physical_failure, purpose);
+     called.device = issued_device;
+     called.stream = issued_stream;
+    }},
+     {}, runtime::runtime_physical_failure, purpose);
     CHECK(submission.stream() == target.command_stream());
     CHECK(submission.device() == device);
     target.ReleaseAfterCompletion(std::move(submission));
@@ -2111,7 +2131,7 @@ TEST_CASE("Runtime lanes bind the requested device tensors across changed addres
       FAIL("ordinary enqueue published a receipt with a recorded vendor error");
      } catch (const gpu::ImageFailure&) {
       const auto failure = std::current_exception();
-      CHECK(vendor_codes(failure) == std::vector{Code::kFAILED_ALLOCATION});
+      CHECK(std::ranges::equal(vendor_codes(failure), std::array{Code::kFAILED_ALLOCATION}));
       CHECK(runtime::runtime_physical_failure(failure) == cudaSuccess);
      }
      CHECK_FALSE(watch.report_after_clear);
@@ -2293,8 +2313,9 @@ TEST_CASE("Runtime lanes bind the requested device tensors across changed addres
     if (!device) {
      // A real, pending stream access survives a refused settlement and removal of the caller's owners.
      mmltk::testsupport::CudaTestGate pending;
-     NativeInstallationFault fault{.stream = stream.get(), .settle = cudaErrorIllegalAddress, .injected = true, .event = completion,
-       .record = artifact == mixed_path ? cudaErrorLaunchFailure : cudaSuccess};
+     NativeInstallationFault fault{
+      .stream = stream.get(), .settle = cudaErrorIllegalAddress, .injected = true, .event = completion, .record = artifact == mixed_path ? cudaErrorLaunchFailure : cudaSuccess
+     };
      const mmltk::testsupport::ScopedTestCleanup disarm{[] { NativeInstallationFault::active = nullptr; }};
      struct RejectedRead {
       PendingRead access;
@@ -2309,8 +2330,8 @@ TEST_CASE("Runtime lanes bind the requested device tensors across changed addres
      auto custody = std::make_shared<std::array<torch::Tensor, 2>>(std::array{input, output});
      std::weak_ptr<void> retained = custody;
      const auto expected = fault.record == cudaSuccess ? fault.settle : fault.record;
-     check_cuda_operation([&] { static_cast<void>(lane->Run(source, outputs, {}, reject, std::move(custody))); }, expected,
-                          fault.record == cudaSuccess ? "unsettled runtime submission" : "cudaEventRecord");
+     check_cuda_operation(
+      [&] { static_cast<void>(lane->Run(source, outputs, {}, reject, std::move(custody))); }, expected, fault.record == cudaSuccess ? "unsettled runtime submission" : "cudaEventRecord");
      NativeInstallationFault::active = nullptr;
      CHECK(fault.synchronizations == 1);
      input.reset();
@@ -2363,9 +2384,7 @@ TEST_CASE("Runtime lanes bind the requested device tensors across changed addres
      const auto source = buffer((*storage)[0], 2);
      std::array destinations{buffer((*storage)[1], 2)};
      PendingRead read{pending, source.device_data, destinations[0].device_data, 2 * static_cast<std::size_t>(input.element_size())};
-     const runtime::RuntimeContinuation enqueue{.context = &read, .enqueue = [](void* opaque, int, std::uintptr_t value) {
-      static_cast<PendingRead*>(opaque)->Enqueue(value);
-     }};
+     const runtime::RuntimeContinuation enqueue{.context = &read, .enqueue = [](void* opaque, int, std::uintptr_t value) { static_cast<PendingRead*>(opaque)->Enqueue(value); }};
      auto receipt = trial->Run(source, destinations, {}, enqueue, std::move(storage));
      const auto event = reinterpret_cast<cudaEvent_t>(receipt.completion_event());
      auto* receiver = trial.get();
@@ -2377,8 +2396,10 @@ TEST_CASE("Runtime lanes bind the requested device tensors across changed addres
       const mmltk::testsupport::ScopedTestCleanup disarm{[] { NativeInstallationFault::active = nullptr; }};
       runtime::RuntimeStatus status{};
       try {
-       if (finish == Finish::AbandonLast) receipt.Abandon();
-       else receiver->ReleaseAfterCompletion(std::move(receipt));
+       if (finish == Finish::AbandonLast)
+        receipt.Abandon();
+       else
+        receiver->ReleaseAfterCompletion(std::move(receipt));
       } catch (const runtime::CudaOperationError& error) { status = error.status(); }
       return std::pair{status, refused.observations};
      });
@@ -2427,7 +2448,11 @@ TEST_CASE("Runtime lanes bind the requested device tensors across changed addres
          }
         };
         OrtAllocatorObservation::active = &watch;
-        const mmltk::testsupport::ScopedTestCleanup disarm{[&] { NativeInstallationFault::active = nullptr; OrtAllocatorObservation::active = nullptr; watch.after_session = {}; }};
+        const mmltk::testsupport::ScopedTestCleanup disarm{[&] {
+         NativeInstallationFault::active = nullptr;
+         OrtAllocatorObservation::active = nullptr;
+         watch.after_session = {};
+        }};
         auto closed = runtime::kRuntimeSuccess;
         try {
          auto trial = lane->MakeLane({reinterpret_cast<std::uintptr_t>(borrowed), true});
@@ -2446,10 +2471,12 @@ TEST_CASE("Runtime lanes bind the requested device tensors across changed addres
        CHECK(waits >= (refuse_wait ? 2U : 1U));
        if (reject_admission) {
         REQUIRE(rejection);
-        if (refuse_wait) check_cuda_operation([&] { std::rethrow_exception(rejection); }, cudaErrorIllegalAddress, "ONNX lane admission cleanup after refused input placement");
+        if (refuse_wait)
+         check_cuda_operation([&] { std::rethrow_exception(rejection); }, cudaErrorIllegalAddress, "ONNX lane admission cleanup after refused input placement");
         else {
-         try { std::rethrow_exception(rejection); }
-         catch (const Ort::Exception& error) {
+         try {
+          std::rethrow_exception(rejection);
+         } catch (const Ort::Exception& error) {
           CHECK(error.GetOrtErrorCode() == ORT_FAIL);
           CHECK(std::string_view(error.what()) == "refused input placement");
          }
@@ -2472,8 +2499,8 @@ TEST_CASE("Runtime lanes bind the requested device tensors across changed addres
       }
      }
      // Use Torch's actual binding exception and the same classification as RF-DETR's output hook.
-     for (const auto& [primary, settle] : {std::pair{cudaErrorMemoryAllocation, cudaSuccess}, std::pair{cudaErrorMemoryAllocation, cudaErrorIllegalAddress},
-                                         std::pair{cudaErrorLaunchFailure, cudaErrorIllegalAddress}}) {
+     for (const auto& [primary, settle] :
+      {std::pair{cudaErrorMemoryAllocation, cudaSuccess}, std::pair{cudaErrorMemoryAllocation, cudaErrorIllegalAddress}, std::pair{cudaErrorLaunchFailure, cudaErrorIllegalAddress}}) {
       CAPTURE(primary, settle);
       auto trial = lane->MakeLane(command);
       struct FailedBinding {
@@ -2537,7 +2564,10 @@ TEST_CASE("bbox-only runtime consumers do not turn mask capacity into demand", "
  rfdetr::ModelArtifactRequest artifacts;
  artifacts.onnx_path = root / "rf-detr-nano.onnx";
  const rfdetr::RfdetrRuntimeBackendOptions model_options{
-  .artifacts = artifacts, .backend = rfdetr::InferenceArtifactKind::Onnx, .lane = {.device = 0, .command_stream = {reinterpret_cast<std::uintptr_t>(stream), true}, .static_resolution = 8, .maximum_detections = 2}};
+  .artifacts = artifacts,
+  .backend = rfdetr::InferenceArtifactKind::Onnx,
+  .lane = {.device = 0, .command_stream = {reinterpret_cast<std::uintptr_t>(stream), true}, .static_resolution = 8, .maximum_detections = 2}
+ };
  auto backend = rfdetr::make_rfdetr_runtime_backend(model_options);
  const runtime::RuntimeTensorBuffer input_buffer{
   .device_data = input.data_ptr(), .capacity_bytes = 3U * 8U * 8U * sizeof(float), .shape = {.rank = 4, .extents = {1, 3, 8, 8}}, .element_type = runtime::RuntimeElementType::Float32
@@ -2932,7 +2962,9 @@ TEST_CASE("bbox-only runtime consumers do not turn mask capacity into demand", "
  write_prediction_model(root / "bbox.onnx", 2, false);
  artifacts.onnx_path = root / "bbox.onnx";
  auto bbox_backend = rfdetr::make_rfdetr_runtime_backend(
-  {.artifacts = artifacts, .backend = rfdetr::InferenceArtifactKind::Onnx, .lane = {.device = 0, .command_stream = {reinterpret_cast<std::uintptr_t>(stream), true}, .static_resolution = 8, .maximum_detections = 2}});
+  {.artifacts = artifacts,
+   .backend = rfdetr::InferenceArtifactKind::Onnx,
+   .lane = {.device = 0, .command_stream = {reinterpret_cast<std::uintptr_t>(stream), true}, .static_resolution = 8, .maximum_detections = 2}});
  annotations[0].masks_available = true;
  run(*bbox_backend, false);
  CHECK_FALSE(annotations[0].masks_available);
@@ -2951,7 +2983,9 @@ TEST_CASE("bbox-only runtime consumers do not turn mask capacity into demand", "
  artifacts.onnx_path = root / "empty.onnx";
  write_prediction_model(artifacts.onnx_path, 2, true, empty_layout);
  auto empty_backend = rfdetr::make_rfdetr_runtime_backend(
-  {.artifacts = artifacts, .backend = rfdetr::InferenceArtifactKind::Onnx, .lane = {.device = 0, .command_stream = {reinterpret_cast<std::uintptr_t>(stream), true}, .static_resolution = 8, .maximum_detections = 2}});
+  {.artifacts = artifacts,
+   .backend = rfdetr::InferenceArtifactKind::Onnx,
+   .lane = {.device = 0, .command_stream = {reinterpret_cast<std::uintptr_t>(stream), true}, .static_resolution = 8, .maximum_detections = 2}});
  // Caller storage may retain capacity even though this model has no eligible slots.
  const auto prior_boxes = boxes.clone();
  std::array<rfdetr::RfdetrOutputSelection, 1> selections;
@@ -3592,8 +3626,7 @@ TEST_CASE("Validation binds a consumed ONNX descriptor before TensorRT-only mate
   imported_engine.tensorrt_path = built.artifacts.input_path;
   imported_engine.save_engine_path.clear();
   unsigned completed_backends = 0;
-  CHECK_THROWS_WITH(session.Run(imported_engine, command, {.sample = [&](rfdetr::ValidationSampleView) { ++completed_backends; }}),
-                    Catch::Matchers::ContainsSubstring("cannot be reconverted"));
+  CHECK_THROWS_WITH(session.Run(imported_engine, command, {.sample = [&](rfdetr::ValidationSampleView) { ++completed_backends; }}), Catch::Matchers::ContainsSubstring("cannot be reconverted"));
   CHECK(completed_backends == 1);
   auto alternate = explicit_build;
   alternate.eval_order = "tensorrt";
@@ -3623,8 +3656,7 @@ TEST_CASE("Validation binds a consumed ONNX descriptor before TensorRT-only mate
   };
   CHECK_THROWS(session.Run(explicit_build, command, between));
   REQUIRE(installed_replacement);
-
-  rfdetr::RfdetrRuntimeBackendOptions direct{.backend=rfdetr::InferenceArtifactKind::TensorRt, .lane={.device=0, .command_stream=command, .static_resolution=8, .maximum_detections=2}};
+  rfdetr::RfdetrRuntimeBackendOptions direct{.backend = rfdetr::InferenceArtifactKind::TensorRt, .lane = {.device = 0, .command_stream = command, .static_resolution = 8, .maximum_detections = 2}};
   direct.artifacts.tensorrt_path = alternate.save_engine_path;
   const rfdetr::ClassArtifactAdmission original(alternate.onnx_path, alternate.class_layout_path);
   direct.selection.verify_sources = [&](std::stop_token token) { original.RequireNamedSourcesUnchanged(token); };
@@ -4965,9 +4997,7 @@ TEST_CASE("Native provider retains partial model custody until initialization wo
   rfdetr::RfdetrRuntimeBackendOptions options{
    .artifacts = artifact,
    .selection = {std::make_shared<const rfdetr::ClassArtifactAdmission>(artifact.weights_path)},
-   .lane = {.command_stream = {reinterpret_cast<std::uintptr_t>(stream.get()), true},
-   .maximum_detections = 1,
-   .native_precision = rfdetr::ComputePrecision::Float32}
+   .lane = {.command_stream = {reinterpret_cast<std::uintptr_t>(stream.get()), true}, .maximum_detections = 1, .native_precision = rfdetr::ComputePrecision::Float32}
   };
   const std::weak_ptr<const rfdetr::ClassArtifactAdmission> backing = options.selection.proof;
   NativeInstallationFault fault{stream.get(), event, settle};
@@ -4995,10 +5025,7 @@ TEST_CASE("Native provider retains partial model custody until initialization wo
   rfdetr::RfdetrRuntimeBackendOptions options{
    .artifacts = artifact,
    .selection = {std::make_shared<const rfdetr::ClassArtifactAdmission>(artifact.weights_path)},
-   .lane = {.device = device_count,
-   .command_stream = {reinterpret_cast<std::uintptr_t>(stream.get()), true},
-   .maximum_detections = 1,
-   .native_precision = rfdetr::ComputePrecision::Float32}
+   .lane = {.device = device_count, .command_stream = {reinterpret_cast<std::uintptr_t>(stream.get()), true}, .maximum_detections = 1, .native_precision = rfdetr::ComputePrecision::Float32}
   };
   const std::weak_ptr<const rfdetr::ClassArtifactAdmission> backing = options.selection.proof;
   auto provider = rfdetr::MakeRfdetrAnalysisProvider(options);
@@ -5165,10 +5192,7 @@ TEST_CASE("Native keypoint validation maps classes and named joints in both metr
   auto backend = rfdetr::make_rfdetr_runtime_backend(
    {.artifacts = artifact,
     .backend = rfdetr::InferenceArtifactKind::Onnx,
-    .lane = {.device = 0,
-    .command_stream = command,
-    .static_resolution = static_cast<std::uint32_t>(config.resolution),
-    .maximum_detections = candidates}});
+    .lane = {.device = 0, .command_stream = command, .static_resolution = static_cast<std::uint32_t>(config.resolution), .maximum_detections = candidates}});
   const runtime::RuntimeTensorBuffer input_buffer{input.data_ptr(), input.nbytes(), {4, {1, 3, config.resolution, config.resolution}}, runtime::RuntimeElementType::Float32};
   torch::Tensor original_scores;
   cudaEvent_t completion{};
@@ -5236,10 +5260,15 @@ TEST_CASE("Native keypoint validation maps classes and named joints in both metr
   const auto proof = std::make_shared<const rfdetr::ClassArtifactAdmission>(path, descriptor);
   selected.class_layout_path = descriptor_alias / descriptor.filename();
   const auto alias = primary_alias / path.filename();
-  if (kind == rfdetr::InferenceArtifactKind::Weights) selected.weights_path = alias;
-  else if (kind == rfdetr::InferenceArtifactKind::Onnx) selected.onnx_path = alias;
-  else selected.tensorrt_path = alias;
-  rfdetr::RfdetrRuntimeBackendOptions backend_options{.artifacts = selected, .selection = {proof}, .lane = {.command_stream = command, .maximum_detections = 12, .native_precision = rfdetr::ComputePrecision::Float32}};
+  if (kind == rfdetr::InferenceArtifactKind::Weights)
+   selected.weights_path = alias;
+  else if (kind == rfdetr::InferenceArtifactKind::Onnx)
+   selected.onnx_path = alias;
+  else
+   selected.tensorrt_path = alias;
+  rfdetr::RfdetrRuntimeBackendOptions backend_options{
+   .artifacts = selected, .selection = {proof}, .lane = {.command_stream = command, .maximum_detections = 12, .native_precision = rfdetr::ComputePrecision::Float32}
+  };
   bool selection_current = true;
   std::size_t checks = 0;
   backend_options.selection.verify_sources = [&](std::stop_token) {
@@ -5280,7 +5309,7 @@ TEST_CASE("Native keypoint validation maps classes and named joints in both metr
   }
   CHECK(checks == installed_checks);
   selection_current = false;
-  CHECK_THROWS_WITH(provider->VerifyAdmission({}),"changed analysis selection");
+  CHECK_THROWS_WITH(provider->VerifyAdmission({}), "changed analysis selection");
   selection_current = true;
   for (const auto& spelling : {descriptor_alias, primary_alias}) {
    std::filesystem::remove(spelling);

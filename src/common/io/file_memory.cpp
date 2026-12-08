@@ -42,83 +42,83 @@ void sync_parent_directory(const std::filesystem::path& path) {
 }
 std::filesystem::path resolved_file_entry(const std::filesystem::path& path) {
  if (path.empty()) return {};
- auto absolute=std::filesystem::absolute(path);
- return std::filesystem::weakly_canonical(absolute.parent_path())/absolute.filename();
+ auto absolute = std::filesystem::absolute(path);
+ return std::filesystem::weakly_canonical(absolute.parent_path()) / absolute.filename();
 }
 namespace {
-using FileIdentity=std::pair<dev_t,ino_t>;
-FileIdentity identity(const struct stat& info) { return {info.st_dev,info.st_ino}; }
+using FileIdentity = std::pair<dev_t, ino_t>;
+FileIdentity identity(const struct stat& info) { return {info.st_dev, info.st_ino}; }
 FileIdentity identity(int fd) {
  struct stat info{};
- if (::fstat(fd,&info)<0) throw errno_error("inspect publication descriptor");
+ if (::fstat(fd, &info) < 0) throw errno_error("inspect publication descriptor");
  return identity(info);
 }
-void require_directory(const std::filesystem::path& path,int fd) {
+void require_directory(const std::filesystem::path& path, int fd) {
  struct stat info{};
- if (::stat(path.c_str(),&info)<0 || identity(info)!=identity(fd)) throw std::runtime_error("publication directory changed: "+path.string());
+ if (::stat(path.c_str(), &info) < 0 || identity(info) != identity(fd)) throw std::runtime_error("publication directory changed: " + path.string());
 }
-}
+}  // namespace
 struct FilePublicationLock::State {
- std::filesystem::path request,name,ancestor;
- ScopedFd anchor,directory,pinned_lock,pinned_link;
+ std::filesystem::path request, name, ancestor;
+ ScopedFd anchor, directory, pinned_lock, pinned_link;
  Links links;
  mutable std::mutex mutex;
- State(const std::filesystem::path& path,Links mode):request(std::filesystem::absolute(path)),name(resolved_file_entry(request)),ancestor(name.parent_path()),links(mode) {
-  while (!std::filesystem::exists(ancestor)) ancestor=ancestor.parent_path();
-  anchor.reset(::open(ancestor.c_str(),O_PATH|O_DIRECTORY|O_CLOEXEC|O_NOFOLLOW));
-  if (anchor.get()<0) throw errno_error("open publication ancestor",ancestor.string());
+ State(const std::filesystem::path& path, Links mode) : request(std::filesystem::absolute(path)), name(resolved_file_entry(request)), ancestor(name.parent_path()), links(mode) {
+  while (!std::filesystem::exists(ancestor)) ancestor = ancestor.parent_path();
+  anchor.reset(::open(ancestor.c_str(), O_PATH | O_DIRECTORY | O_CLOEXEC | O_NOFOLLOW));
+  if (anchor.get() < 0) throw errno_error("open publication ancestor", ancestor.string());
   Check(true);
  }
  std::filesystem::path Directory() const {
-  const bool ready=directory.get()>=0;
+  const bool ready = directory.get() >= 0;
   // The final component is a directory entry for O_DIRECTORY | O_NOFOLLOW
   // users, including StagingDirectory retirement. The descriptor pins its parent.
-  const auto path=std::filesystem::path("/proc/self/fd")/std::to_string(ready?directory.get():anchor.get())/".";
-  return ready || ancestor==name.parent_path() ? path : path/name.parent_path().lexically_relative(ancestor);
+  const auto path = std::filesystem::path("/proc/self/fd") / std::to_string(ready ? directory.get() : anchor.get()) / ".";
+  return ready || ancestor == name.parent_path() ? path : path / name.parent_path().lexically_relative(ancestor);
  }
- void Check(bool observing=false) {
-  if (resolved_file_entry(request)!=name) throw std::runtime_error("publication lock selection changed: "+request.string());
-  require_directory(ancestor,anchor.get());
-  if (directory.get()>=0) require_directory(name.parent_path(),directory.get());
-  const auto entry=Directory()/name.filename();
+ void Check(bool observing = false) {
+  if (resolved_file_entry(request) != name) throw std::runtime_error("publication lock selection changed: " + request.string());
+  require_directory(ancestor, anchor.get());
+  if (directory.get() >= 0) require_directory(name.parent_path(), directory.get());
+  const auto entry = Directory() / name.filename();
   struct stat info{};
-  if (::lstat(entry.c_str(),&info)<0) {
-   if (errno!=ENOENT) throw errno_error("inspect publication lock",name.string());
-   if (pinned_lock.get()>=0) throw std::runtime_error("publication lock disappeared: "+name.string());
+  if (::lstat(entry.c_str(), &info) < 0) {
+   if (errno != ENOENT) throw errno_error("inspect publication lock", name.string());
+   if (pinned_lock.get() >= 0) throw std::runtime_error("publication lock disappeared: " + name.string());
    return;
   }
   if (S_ISLNK(info.st_mode)) {
-   if (links==Links::SingleEntry || (!observing && pinned_link.get()<0)) throw std::invalid_argument("unexpected publication lock symlink: "+name.string());
-   if (pinned_link.get()<0) {
-    pinned_link.reset(::open(entry.c_str(),O_PATH|O_CLOEXEC|O_NOFOLLOW));
-    if (pinned_link.get()<0) throw errno_error("pin publication lock symlink",name.string());
+   if (links == Links::SingleEntry || (!observing && pinned_link.get() < 0)) throw std::invalid_argument("unexpected publication lock symlink: " + name.string());
+   if (pinned_link.get() < 0) {
+    pinned_link.reset(::open(entry.c_str(), O_PATH | O_CLOEXEC | O_NOFOLLOW));
+    if (pinned_link.get() < 0) throw errno_error("pin publication lock symlink", name.string());
    }
-   if (identity(info)!=identity(pinned_link.get()) || ::stat(entry.c_str(),&info)<0)
-    throw std::runtime_error("publication lock symlink changed: "+name.string());
-  } else if (pinned_link.get()>=0) throw std::runtime_error("publication lock symlink replaced: "+name.string());
-  if (!S_ISREG(info.st_mode) || (links==Links::SingleEntry && info.st_nlink!=1)) throw std::invalid_argument("invalid regular publication lock: "+name.string());
-  if (pinned_lock.get()<0) {
-   pinned_lock.reset(::open(entry.c_str(),O_PATH|O_CLOEXEC|(pinned_link.get()<0?O_NOFOLLOW:0)));
-   if (pinned_lock.get()<0) throw errno_error("pin publication lock",name.string());
+   if (identity(info) != identity(pinned_link.get()) || ::stat(entry.c_str(), &info) < 0) throw std::runtime_error("publication lock symlink changed: " + name.string());
+  } else if (pinned_link.get() >= 0)
+   throw std::runtime_error("publication lock symlink replaced: " + name.string());
+  if (!S_ISREG(info.st_mode) || (links == Links::SingleEntry && info.st_nlink != 1)) throw std::invalid_argument("invalid regular publication lock: " + name.string());
+  if (pinned_lock.get() < 0) {
+   pinned_lock.reset(::open(entry.c_str(), O_PATH | O_CLOEXEC | (pinned_link.get() < 0 ? O_NOFOLLOW : 0)));
+   if (pinned_lock.get() < 0) throw errno_error("pin publication lock", name.string());
   }
-  if (identity(info)!=identity(pinned_lock.get())) throw std::runtime_error("publication lock changed: "+name.string());
+  if (identity(info) != identity(pinned_lock.get())) throw std::runtime_error("publication lock changed: " + name.string());
  }
  void OpenDirectory() {
-  if (directory.get()>=0) return;
-  ScopedFd current(::fcntl(anchor.get(),F_DUPFD_CLOEXEC,0));
-  if (current.get()<0) throw errno_error("retain publication ancestor",ancestor.string());
-  for (const auto& part:name.parent_path().lexically_relative(ancestor)) {
-   if (part==".") continue;
-   if (::mkdirat(current.get(),part.c_str(),0777)<0 && errno!=EEXIST) throw errno_error("create publication directory",part.string());
-   ScopedFd child(::openat(current.get(),part.c_str(),O_DIRECTORY|O_PATH|O_CLOEXEC|O_NOFOLLOW));
-   if (child.get()<0) throw errno_error("open publication directory",part.string());
-   current=std::move(child);
+  if (directory.get() >= 0) return;
+  ScopedFd current(::fcntl(anchor.get(), F_DUPFD_CLOEXEC, 0));
+  if (current.get() < 0) throw errno_error("retain publication ancestor", ancestor.string());
+  for (const auto& part : name.parent_path().lexically_relative(ancestor)) {
+   if (part == ".") continue;
+   if (::mkdirat(current.get(), part.c_str(), 0777) < 0 && errno != EEXIST) throw errno_error("create publication directory", part.string());
+   ScopedFd child(::openat(current.get(), part.c_str(), O_DIRECTORY | O_PATH | O_CLOEXEC | O_NOFOLLOW));
+   if (child.get() < 0) throw errno_error("open publication directory", part.string());
+   current = std::move(child);
   }
-  directory=std::move(current);
-  require_directory(name.parent_path(),directory.get());
+  directory = std::move(current);
+  require_directory(name.parent_path(), directory.get());
  }
 };
-FilePublicationLock::FilePublicationLock(const std::filesystem::path& path,Links links):state_(std::make_shared<State>(path,links)) {}
+FilePublicationLock::FilePublicationLock(const std::filesystem::path& path, Links links) : state_(std::make_shared<State>(path, links)) {}
 const std::filesystem::path& FilePublicationLock::path() const noexcept { return state_->name; }
 std::filesystem::path FilePublicationLock::anchored_directory() const {
  std::lock_guard guard(state_->mutex);
@@ -129,26 +129,26 @@ void FilePublicationLock::RequireUnchanged() const {
  state_->Check();
 }
 ScopedFd FilePublicationLock::Open(bool create) const {
- auto& state=*state_;
+ auto& state = *state_;
  std::lock_guard guard(state.mutex);
  state.Check();
  if (create) state.OpenDirectory();
- const auto path=state.Directory()/state.name.filename();
- int flags=O_NONBLOCK|O_CLOEXEC|(state.pinned_link.get()<0?O_NOFOLLOW:0)|(create?O_RDWR:O_RDONLY);
- if (create && state.pinned_lock.get()<0) flags|=O_CREAT;
- ScopedFd file(::open(path.c_str(),flags,0600));
- if (file.get()<0) {
-  if (!create && errno==ENOENT && state.pinned_lock.get()<0) return {};
-  throw errno_error("open publication lock",state.name.string());
+ const auto path = state.Directory() / state.name.filename();
+ int flags = O_NONBLOCK | O_CLOEXEC | (state.pinned_link.get() < 0 ? O_NOFOLLOW : 0) | (create ? O_RDWR : O_RDONLY);
+ if (create && state.pinned_lock.get() < 0) flags |= O_CREAT;
+ ScopedFd file(::open(path.c_str(), flags, 0600));
+ if (file.get() < 0) {
+  if (!create && errno == ENOENT && state.pinned_lock.get() < 0) return {};
+  throw errno_error("open publication lock", state.name.string());
  }
  state.Check();
- if (state.pinned_lock.get()<0 || identity(file.get())!=identity(state.pinned_lock.get())) throw std::runtime_error("opened publication lock changed: "+state.name.string());
+ if (state.pinned_lock.get() < 0 || identity(file.get()) != identity(state.pinned_lock.get())) throw std::runtime_error("opened publication lock changed: " + state.name.string());
  return file;
 }
 FileHandle::FileHandle(const int fd) noexcept : fd_(fd) {}
 FileHandle FileHandle::open_nonblocking(const std::filesystem::path& path) {
  FileHandle file(::open(path.c_str(), O_RDONLY | O_CLOEXEC | O_NONBLOCK));
- if (file.get() < 0) throw std::system_error(errno,std::generic_category(),"opening "+path.string());
+ if (file.get() < 0) throw std::system_error(errno, std::generic_category(), "opening " + path.string());
  return file;
 }
 FileHandle FileHandle::open_readonly(const std::string& path) {

@@ -81,13 +81,15 @@ namespace {
  result.allow_fp16 = options.allow_fp16;
  result.allow_tf32 = options.allow_tf32;
  result.save_engine_path = options.save_compiled_model_path;
- result.serialized_engine_file=options.serialized_engine_file;
+ result.serialized_engine_file = options.serialized_engine_file;
  return result;
 }
 class TensorRtSharedState final {
 public:
  explicit TensorRtSharedState(const RuntimeBackendOptions& options)
-     : engine_(options.prepared_engine ? options.prepared_engine : std::make_shared<TensorRtEngine>(options.model_path, make_engine_options(options))), model_info_(read_model_info(*engine_, options.model_path)), device_(options.device) {}
+     : engine_(options.prepared_engine ? options.prepared_engine : std::make_shared<TensorRtEngine>(options.model_path, make_engine_options(options))),
+       model_info_(read_model_info(*engine_, options.model_path)),
+       device_(options.device) {}
  [[nodiscard]] const TensorRtEngine& engine() const noexcept { return *engine_; }
  [[nodiscard]] const RuntimeModelInfo& model_info() const noexcept { return model_info_; }
  [[nodiscard]] std::int32_t device() const noexcept { return device_; }
@@ -104,8 +106,7 @@ private:
 };
 class TensorRtRuntimeBackend final : public RuntimeBackend {
 public:
- explicit TensorRtRuntimeBackend(std::shared_ptr<const TensorRtSharedState> shared, BorrowedCommandStream stream)
-     : RuntimeBackend(shared->device(), stream), shared_(std::move(shared)) {
+ explicit TensorRtRuntimeBackend(std::shared_ptr<const TensorRtSharedState> shared, BorrowedCommandStream stream) : RuntimeBackend(shared->device(), stream), shared_(std::move(shared)) {
   shape_input_ = detail::TensorRtEngineAccess(shared_->engine()).inspect().isShapeInferenceIO(model_info().input.name.c_str());
   const auto& profile = model_info().input_profile;
   const auto native_stream = Stream();
@@ -122,15 +123,12 @@ public:
 
 private:
  cudaStream_t Stream() const noexcept { return reinterpret_cast<cudaStream_t>(cuda_lane().native_stream()); }
- void CreateContext() {
-  context_ = detail::TensorRtEngineAccess(shared_->engine(), &errors_).CreateContext();
- }
+ void CreateContext() { context_ = detail::TensorRtEngineAccess(shared_->engine(), &errors_).CreateContext(); }
  void Bind(const RuntimeTensorBuffer& input, std::span<RuntimeTensorBuffer> outputs, bool reuse) {
   const RuntimeModelInfo& info = shared_->model_info();
   const bool changed_shape = !reuse || input.shape != input_shape_;
   if (changed_shape && !context_->setInputShape(info.input.name.c_str(), tensor_dimensions(input.shape))) errors_.Check(false, "TensorRT failed to bind the model input");
-  if ((!reuse || input_address_ != input.device_data) && !context_->setInputTensorAddress(info.input.name.c_str(), input.device_data))
-   errors_.Check(false, "TensorRT failed to bind the model input");
+  if ((!reuse || input_address_ != input.device_data) && !context_->setInputTensorAddress(info.input.name.c_str(), input.device_data)) errors_.Check(false, "TensorRT failed to bind the model input");
   input_address_ = input.device_data;
   input_shape_ = input.shape;
   // Shape-tensor values can change in place.
@@ -146,9 +144,7 @@ private:
    output_addresses_[i] = outputs[i].device_data;
   }
  }
- void Enqueue() {
-  errors_.Check(context_->enqueueV3(Stream()), "TensorRT enqueueV3 failed");
- }
+ void Enqueue() { errors_.Check(context_->enqueueV3(Stream()), "TensorRT enqueueV3 failed"); }
  cudaError_t ReleaseGraph() noexcept {
   if (executable_) {
    if (const auto status = cudaGraphExecDestroy(executable_); status != cudaSuccess) return status;
@@ -217,8 +213,10 @@ private:
    if (!Capture(input, outputs)) Enqueue();
   } else {
    if (capture_available_ && same) Capture(input, outputs);
-   if (executable_) CudaOperationError::Check(cudaGraphLaunch(executable_, Stream()), "launch TensorRT inference graph");
-   else Enqueue();
+   if (executable_)
+    CudaOperationError::Check(cudaGraphLaunch(executable_, Stream()), "launch TensorRT inference graph");
+   else
+    Enqueue();
   }
   cuda_lane().Record(continuation);
   bindings_valid_ = true;
@@ -244,12 +242,11 @@ private:
 };
 }  // namespace
 [[nodiscard]] std::shared_ptr<RuntimeBackend> make_runtime_backend(const RuntimeBackendOptions& options) {
- if (options.serialized_engine_file && (options.kind!=RuntimeBackendKind::TensorRt || options.prepared_engine))
+ if (options.serialized_engine_file && (options.kind != RuntimeBackendKind::TensorRt || options.prepared_engine))
   throw std::invalid_argument("serialized engine evidence requires a TensorRT file load");
- if (options.onnx_bytes && (options.kind!=RuntimeBackendKind::Onnx || options.onnx_bytes->empty()))
-  throw std::invalid_argument("admitted ONNX bytes require an ONNX runtime lane");
- if (options.prepared_engine && (options.kind != RuntimeBackendKind::TensorRt || options.prepared_engine->cancelled() ||
-     options.prepared_engine->device() != options.device || options.prepared_engine->model_path() != options.model_path))
+ if (options.onnx_bytes && (options.kind != RuntimeBackendKind::Onnx || options.onnx_bytes->empty())) throw std::invalid_argument("admitted ONNX bytes require an ONNX runtime lane");
+ if (options.prepared_engine && (options.kind != RuntimeBackendKind::TensorRt || options.prepared_engine->cancelled() || options.prepared_engine->device() != options.device ||
+                                 options.prepared_engine->model_path() != options.model_path))
   throw std::invalid_argument("prepared TensorRT engine differs from the requested runtime lane");
  switch (options.kind) {
   case RuntimeBackendKind::Onnx: return make_onnx_runtime_backend(options);

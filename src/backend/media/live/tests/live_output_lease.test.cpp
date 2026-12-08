@@ -841,7 +841,9 @@ public:
  std::function<void()> verify_selection;
  bool startup_primed{};
  bool primed() const noexcept override { return startup_primed; }
- void VerifyAdmission(std::stop_token) const override { if (verify_selection) verify_selection(); }
+ void VerifyAdmission(std::stop_token) const override {
+  if (verify_selection) verify_selection();
+ }
  std::function<void()> physical_completion;
  ml::runtime::RuntimeStatus ObserveCompletion(const ml::runtime::AnalysisCompletion&) noexcept override {
   const auto status = settlement_status(cudaEventSynchronize(event_));
@@ -2039,9 +2041,9 @@ TEST_CASE("Capture advances through provider preparation, slow submission, and r
  assisting->policy.layers.push_back(all);
  plane.configure_policy(assisting);
  testsupport::ScopedTempDir source_root("live-prepared-source");
- const auto source=source_root.path()/"prepared";
- testsupport::write_text_file(source,"admitted input");
- const auto snapshot=common::io::FileSnapshot::Read(source);
+ const auto source = source_root.path() / "prepared";
+ testsupport::write_text_file(source, "admitted input");
+ const auto snapshot = common::io::FileSnapshot::Read(source);
  std::atomic_uint verifications{};
  std::atomic_uint calls{}, installations{};
  std::atomic_uint64_t first{}, next{};
@@ -2061,7 +2063,7 @@ TEST_CASE("Capture advances through provider preparation, slow submission, and r
    }
    if (call == 3) third.receipt().ArriveAndWait();
   });
-  provider->verify_selection=[&] {
+  provider->verify_selection = [&] {
    snapshot.RequireUnchanged(source);
    ++verifications;
    testsupport::TestNotification::Notify(&changed);
@@ -2187,13 +2189,13 @@ TEST_CASE("Capture advances through provider preparation, slow submission, and r
  CHECK(installations == 1);
  CHECK_FALSE(plane.reject_model(generation, "stale display limit"));
  third.Release();
- REQUIRE(changed.Wait([&]{return verifications.load()==1;},std::chrono::seconds(10)));
+ REQUIRE(changed.Wait([&] { return verifications.load() == 1; }, std::chrono::seconds(10)));
  plane.configure_model(false, display);
- testsupport::write_text_file(source_root.path()/"replacement","replaced input");
- std::filesystem::rename(source_root.path()/"replacement",source);
- plane.configure_model(true,display);
- REQUIRE(changed.Wait([&]{return plane.model_state().phase==LiveModelPhase::Failed;},std::chrono::seconds(10)));
- CHECK(installations==1);
+ testsupport::write_text_file(source_root.path() / "replacement", "replaced input");
+ std::filesystem::rename(source_root.path() / "replacement", source);
+ plane.configure_model(true, display);
+ REQUIRE(changed.Wait([&] { return plane.model_state().phase == LiveModelPhase::Failed; }, std::chrono::seconds(10)));
+ CHECK(installations == 1);
  plane.replace_provider([](auto, std::stop_token) -> std::shared_ptr<ml::runtime::AnalysisProvider> { throw std::runtime_error("unavailable replacement"); });
  third.Release();
  REQUIRE(changed.Wait([&] { return plane.model_state().phase == LiveModelPhase::Failed; }, std::chrono::seconds(10)));
@@ -2660,8 +2662,10 @@ TEST_CASE("Model warm-up follows the installed provider across stationary input,
  analyzer.offer(single_pixel_input(stream, 8));
  replacing.Release();
  REQUIRE(warmed.WaitEntered(std::chrono::seconds(10)));
- if (replacement_primed) wait_result(7);
- else CHECK_FALSE(analyzer.latest_completed().source());
+ if (replacement_primed)
+  wait_result(7);
+ else
+  CHECK_FALSE(analyzer.latest_completed().source());
  warmed.Release();
  wait_result(8);
  CHECK(installations == 2U);

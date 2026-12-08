@@ -9,14 +9,14 @@
 #include <stdexcept>
 #include <stdfloat>
 #include <utility>
-
 namespace mmltk::backend::models::rfdetr::precision {
 namespace {
-template<class Map> auto pointer_at(const Map& values, const std::string& key) -> Map::mapped_type {
+template <class Map>
+auto pointer_at(const Map& values, const std::string& key) -> Map::mapped_type {
  const auto found = values.find(key);
  return found == values.end() ? nullptr : found->second;
 }
-}
+}  // namespace
 bool standard_domain(std::string_view domain) { return domain.empty() || domain == "ai.onnx"; }
 bool same_standard_schema(const std::string& operation, int from, int to) {
  auto* registry = mmltk_onnx::OpSchemaRegistry::Instance();
@@ -36,7 +36,8 @@ Index::Index(const Graph& graph) : graph_(graph) {
    auto [entry, inserted] = positions_.try_emplace(node.name(), position);
    if (!inserted) entry->second = -1;
   }
-  for (int i = 0; i < node.input_size(); ++i) if (!node.input(i).empty()) consumers_[node.input(i)].push_back({&node, i});
+  for (int i = 0; i < node.input_size(); ++i)
+   if (!node.input(i).empty()) consumers_[node.input(i)].push_back({&node, i});
   for (const auto& name : node.output()) {
    if (!name.empty() && !producers_.emplace(name, &node).second) throw std::invalid_argument("duplicate ONNX value definition: " + name);
   }
@@ -61,8 +62,7 @@ const Node& Index::require_operation(const std::string& operation) const {
 }
 const std::string& Index::require_input(const std::string& operation, int slot) const {
  const auto& node = require_operation(operation);
- if (slot < 0 || slot >= node.input_size() || node.input(slot).empty())
-  throw std::invalid_argument("missing ONNX input slot " + std::to_string(slot) + " on operation: " + operation);
+ if (slot < 0 || slot >= node.input_size() || node.input(slot).empty()) throw std::invalid_argument("missing ONNX input slot " + std::to_string(slot) + " on operation: " + operation);
  return node.input(slot);
 }
 const Value* Index::declaration(const std::string& key) const { return pointer_at(declarations_, key); }
@@ -80,7 +80,8 @@ std::vector<std::int64_t> Index::shape(const std::string& key) const {
  return dims;
 }
 const Attribute* attribute(const Node& node, std::string_view name) {
- for (const auto& item : node.attribute()) if (item.name() == name) return &item;
+ for (const auto& item : node.attribute())
+  if (item.name() == name) return &item;
  return nullptr;
 }
 std::int64_t integer(const Node& node, std::string_view name, std::int64_t fallback) {
@@ -91,7 +92,8 @@ bool one_of(std::string_view value, std::initializer_list<std::string_view> opti
 Names tensor_names(const Graph& graph) {
  Names taken;
  visit_graphs(graph, [&](const Graph& g) {
-  for (const auto* list : {&g.input(), &g.output(), &g.value_info()}) for (const auto& v : *list) taken.insert(v.name());
+  for (const auto* list : {&g.input(), &g.output(), &g.value_info()})
+   for (const auto& v : *list) taken.insert(v.name());
   for (const auto& t : g.initializer()) taken.insert(t.name());
   for (const auto& n : g.node()) {
    taken.insert(n.input().begin(), n.input().end());
@@ -134,19 +136,19 @@ std::vector<std::int64_t> integers(const Tensor& tensor) {
  if (!tensor.has_raw_data() && std::size_t(tensor.int64_data_size()) == count) return {tensor.int64_data().begin(), tensor.int64_data().end()};
  throw std::invalid_argument("invalid ONNX INT64 payload: " + tensor.name());
 }
-FloatingElements::FloatingElements(const Tensor& tensor)
-    : tensor_(tensor), count_(element_count(tensor)), width_(tensor.data_type() == Tensor::FLOAT ? sizeof(float) : sizeof(std::float16_t)) {
+FloatingElements::FloatingElements(const Tensor& tensor) : tensor_(tensor), count_(element_count(tensor)), width_(tensor.data_type() == Tensor::FLOAT ? sizeof(float) : sizeof(std::float16_t)) {
  static_assert(std::endian::native == std::endian::little);
- if (tensor.data_type() != Tensor::FLOAT && tensor.data_type() != Tensor::FLOAT16)
-  throw std::invalid_argument("expected FLOAT or FLOAT16 ONNX tensor: " + tensor.name());
+ if (tensor.data_type() != Tensor::FLOAT && tensor.data_type() != Tensor::FLOAT16) throw std::invalid_argument("expected FLOAT or FLOAT16 ONNX tensor: " + tensor.name());
  const auto stored = tensor.data_type() == Tensor::FLOAT ? tensor.float_data_size() : tensor.int32_data_size();
  if (count_ > SIZE_MAX / width_ || (tensor.has_raw_data() ? tensor.raw_data().size() != count_ * width_ : count_ != static_cast<std::size_t>(stored)))
   throw std::invalid_argument("invalid or unresolved external ONNX floating payload: " + tensor.name());
 }
 void FloatingElements::copy_element(std::size_t index, char* destination) const {
  if (index >= count_) throw std::out_of_range("ONNX floating element index");
- if (tensor_.has_raw_data()) std::memcpy(destination, tensor_.raw_data().data() + index * width_, width_);
- else if (tensor_.data_type() == Tensor::FLOAT) std::memcpy(destination, tensor_.float_data().data() + index, width_);
+ if (tensor_.has_raw_data())
+  std::memcpy(destination, tensor_.raw_data().data() + index * width_, width_);
+ else if (tensor_.data_type() == Tensor::FLOAT)
+  std::memcpy(destination, tensor_.float_data().data() + index, width_);
  else {
   const auto bits = static_cast<std::uint16_t>(tensor_.int32_data(static_cast<int>(index)));
   std::memcpy(destination, &bits, width_);

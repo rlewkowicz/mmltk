@@ -26,9 +26,7 @@ public:
      // Full snapshots and compact frame events carry the canonical VisualFrame.
      if constexpr (requires { typename System::visual_source; }) {
       using Projection = typename System::visual_source;
-      if constexpr (requires {
-                     requires std::same_as<std::remove_cvref_t<decltype(value.snapshot)>, typename Projection::snapshot_type>;
-                    } || requires {
+      if constexpr (requires { requires std::same_as<std::remove_cvref_t<decltype(value.snapshot)>, typename Projection::snapshot_type>; } || requires {
                      { value.snapshot.frame } -> std::same_as<const VisualFrame&>;
                     } || requires {
                      { value.frame } -> std::same_as<const VisualFrame&>;

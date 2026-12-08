@@ -23,9 +23,7 @@ bool ArtifactEvidence::BindSelection(const fs::path& artifact, const fs::path& d
  check_stop(stop);
  const auto primary_path = fs::absolute(artifact);
  const auto descriptor_path = descriptor.empty() ? fs::path{} : fs::absolute(descriptor);
- const auto same_names = [&](const auto& candidate) {
-  return candidate->artifact_path() == primary_path && candidate->descriptor_path() == descriptor_path;
- };
+ const auto same_names = [&](const auto& candidate) { return candidate->artifact_path() == primary_path && candidate->descriptor_path() == descriptor_path; };
  if (same_names(proof)) return true;
  if (const auto prior = std::ranges::find_if(upstream_, same_names); prior != upstream_.end()) {
   if (!proof->Matches((*prior)->snapshot_)) return false;
@@ -53,8 +51,7 @@ void ArtifactEvidence::MergeOnnx(std::shared_ptr<const OnnxFiles> incoming) {
   const auto old = onnx_->find(path);
   if (old != onnx_->end()) {
    if (old->second.snapshot != file.snapshot) throw std::runtime_error("ONNX inspections disagree about " + path.string());
-   if (old->second.inspected && file.inspected && *old->second.inspected != *file.inspected)
-    throw std::runtime_error("ONNX inspections disagree about deployment for " + path.string());
+   if (old->second.inspected && file.inspected && *old->second.inspected != *file.inspected) throw std::runtime_error("ONNX inspections disagree about deployment for " + path.string());
    if (old->second.inspected || !file.inspected) continue;
   }
   if (!merged) merged = std::make_shared<OnnxFiles>(*onnx_);
@@ -83,20 +80,23 @@ void ArtifactEvidence::RetainSource(ArtifactEvidence source) {
  retain(std::move(source.proof));
  for (auto& admitted : source.upstream_) retain(std::move(admitted));
  if (!source.verify_sources) return;
- if (!verify_sources) verify_sources = std::move(source.verify_sources);
- else verify_sources = [first = std::move(verify_sources), second = std::move(source.verify_sources)](std::stop_token stop) {
-  first(stop);
-  second(stop);
- };
+ if (!verify_sources)
+  verify_sources = std::move(source.verify_sources);
+ else
+  verify_sources = [first = std::move(verify_sources), second = std::move(source.verify_sources)](std::stop_token stop) {
+   first(stop);
+   second(stop);
+  };
 }
 void ArtifactEvidence::RequireExpandedSources(std::stop_token stop) const {
  for (const auto& admitted : upstream_) admitted->RequireNamedSourcesUnchanged(stop);
- if (onnx_) for (const auto& [path, file] : *onnx_) {
-  // Every inspected primary is checked by its retained class admission, including its lock and descriptors.
-  if (file.inspected) continue;
-  check_stop(stop);
-  file.snapshot.RequireUnchanged(path);
- }
+ if (onnx_)
+  for (const auto& [path, file] : *onnx_) {
+   // Every inspected primary is checked by its retained class admission, including its lock and descriptors.
+   if (file.inspected) continue;
+   check_stop(stop);
+   file.snapshot.RequireUnchanged(path);
+  }
  if (verify_sources) verify_sources(stop);
  check_stop(stop);
 }
@@ -108,17 +108,13 @@ void ArtifactEvidence::RequireUnchanged(std::stop_token stop) const {
  if (proof) proof->RequireUnchanged(stop);
  RequireExpandedSources(stop);
 }
-std::array<fs::path, 3> class_artifact_paths(const fs::path& artifact) {
- return {artifact, class_companion_path(artifact), class_lock_path(artifact)};
-}
+std::array<fs::path, 3> class_artifact_paths(const fs::path& artifact) { return {artifact, class_companion_path(artifact), class_lock_path(artifact)}; }
 std::array<fs::path, 4> class_artifact_paths(const fs::path& artifact, fs::path descriptor) {
  auto [primary, companion, lock] = class_artifact_paths(artifact);
  return {std::move(primary), std::move(companion), std::move(lock), std::move(descriptor)};
 }
 namespace detail {
-io::FilePublicationLock class_artifact_lock(const fs::path& artifact) {
- return io::FilePublicationLock(class_lock_path(artifact), io::FilePublicationLock::Links::ExistingRegularTarget);
-}
+io::FilePublicationLock class_artifact_lock(const fs::path& artifact) { return io::FilePublicationLock(class_lock_path(artifact), io::FilePublicationLock::Links::ExistingRegularTarget); }
 io::ScopedFd lock_class_artifact(const io::FilePublicationLock& selected, bool write, std::stop_token stop, bool create) {
  check_stop(stop);
  auto lock = selected.Open(create);
@@ -137,7 +133,12 @@ ModelClassDescriptor read_class_descriptor(const std::filesystem::path& path) { 
 }  // namespace detail
 namespace {
 ClassArtifactSnapshot capture(const fs::path& artifact, const fs::path& descriptor) {
- ClassArtifactSnapshot result{.artifact_path = fs::absolute(artifact), .descriptor_path = descriptor.empty() ? fs::path{} : fs::absolute(descriptor), .descriptor_entry = io::resolved_file_entry(descriptor), .artifact = io::FileSnapshot::Read(artifact)};
+ ClassArtifactSnapshot result{
+  .artifact_path = fs::absolute(artifact),
+  .descriptor_path = descriptor.empty() ? fs::path{} : fs::absolute(descriptor),
+  .descriptor_entry = io::resolved_file_entry(descriptor),
+  .artifact = io::FileSnapshot::Read(artifact)
+ };
  const auto companion = class_companion_path(artifact);
  if (std::filesystem::exists(companion)) result.companion = io::FileSnapshot::Read(companion);
  if (!descriptor.empty() && std::filesystem::exists(descriptor)) result.descriptor = io::FileSnapshot::Read(descriptor);
@@ -145,9 +146,9 @@ ClassArtifactSnapshot capture(const fs::path& artifact, const fs::path& descript
 }
 }  // namespace
 ClassArtifactSnapshot ClassArtifactSnapshot::Read(const fs::path& artifact, const fs::path& descriptor, std::stop_token stop) {
- const auto selected=detail::class_artifact_lock(artifact);
- const auto lock=detail::lock_class_artifact(selected, false, stop);
- auto snapshot=capture(artifact, descriptor);
+ const auto selected = detail::class_artifact_lock(artifact);
+ const auto lock = detail::lock_class_artifact(selected, false, stop);
+ auto snapshot = capture(artifact, descriptor);
  selected.RequireUnchanged();
  check_stop(stop);
  return snapshot;
@@ -171,7 +172,7 @@ ClassArtifactAdmission::ClassArtifactAdmission(io::FileDigests file, const std::
 void ClassArtifactAdmission::AdmitDescriptors(
  const std::filesystem::path& artifact, const std::filesystem::path& descriptor, const std::optional<io::DigestedFileContents>* verified_companion, std::stop_token stop) {
  check_stop(stop);
- lock_=detail::class_artifact_lock(artifact);
+ lock_ = detail::class_artifact_lock(artifact);
  const auto lock = detail::lock_class_artifact(*lock_, false, stop);
  snapshot_ = capture(artifact, descriptor);
  if (file_->snapshot != snapshot_.artifact) throw std::runtime_error("artifact digest proof is stale");
@@ -235,8 +236,7 @@ bool ClassArtifactAdmission::Matches(const fs::path& artifact, const fs::path& d
  return Matches(current);
 }
 bool ClassArtifactAdmission::Matches(const ClassArtifactSnapshot& current) const {
- if (io::resolved_file_entry(current.artifact_path)!=io::resolved_file_entry(snapshot_.artifact_path) ||
-     current.descriptor_entry != snapshot_.descriptor_entry) return false;
+ if (io::resolved_file_entry(current.artifact_path) != io::resolved_file_entry(snapshot_.artifact_path) || current.descriptor_entry != snapshot_.descriptor_entry) return false;
  return snapshot_.artifact == current.artifact && snapshot_.companion == current.companion && snapshot_.descriptor == current.descriptor;
 }
 ModelClassLayout ClassArtifactAdmission::Resolve(std::size_t width, const std::optional<ModelClassLayout>& embedded, std::stop_token stop) const {

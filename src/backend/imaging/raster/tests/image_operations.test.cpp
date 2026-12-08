@@ -373,7 +373,6 @@ TEST_CASE("Training RGB uses the whole pitched crop for identity, shrink, mixed-
   }
  }
 }
-
 TEST_CASE("Projected skeleton bounds preserve clipped joints, crossing edges and offscreen uncertainty", "[backend][raster][cuda]") {
  namespace raster = mmltk::backend::imaging::raster;
  if (!mmltk::testsupport::checked_cuda_device_count()) SKIP("CUDA unavailable");
@@ -397,8 +396,8 @@ TEST_CASE("Projected skeleton bounds preserve clipped joints, crossing edges and
  REQUIRE(projection.uncertainty_bounds.top < projection.joint_bounds.top);
  const auto draw = [&](auto projected, bool joints, bool uncertainty) {
   REQUIRE(cudaMemcpyAsync(device.get(), &host, sizeof(host), cudaMemcpyHostToDevice, stream.get()) == cudaSuccess);
-  REQUIRE(raster::raster_projected_skeleton({reinterpret_cast<std::uint8_t*>(device.get()), width * 4, width, height}, device->words, projected, {stream.get()}, joints, uncertainty, true,
-            {device->excluded, 1}) == cudaSuccess);
+  REQUIRE(raster::raster_projected_skeleton(
+           {reinterpret_cast<std::uint8_t*>(device.get()), width * 4, width, height}, device->words, projected, {stream.get()}, joints, uncertainty, true, {device->excluded, 1}) == cudaSuccess);
   decltype(host.pixels) pixels{};
   REQUIRE(cudaMemcpyAsync(pixels.data(), device.get(), pixels.size(), cudaMemcpyDeviceToHost, stream.get()) == cudaSuccess);
   REQUIRE(cudaStreamSynchronize(stream.get()) == cudaSuccess);

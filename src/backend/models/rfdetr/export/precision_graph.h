@@ -4,19 +4,19 @@
 #include "src/backend/models/rfdetr/contract/model_topology.h"
 #include <optional>
 #include <string_view>
-
 namespace mmltk_onnx {
 class GraphProto;
 class ModelProto;
 class NodeProto;
 class ValueInfoProto;
-}
-
+}  // namespace mmltk_onnx
 namespace mmltk::backend::models::rfdetr::precision {
 const mmltk_onnx::ValueInfoProto& image_input(const mmltk_onnx::GraphProto& graph);
 bool encoder_region(std::string_view scope, bool native);
 // A path is recognized only when all three serialized origin components agree.
-struct Origin { std::string_view module, operation; };
+struct Origin {
+ std::string_view module, operation;
+};
 std::optional<Origin> native_origin(const mmltk_onnx::NodeProto& node);
 inline constexpr auto native_format_key = "mmltk.rfdetr.trace";
 bool native_trace(const mmltk_onnx::ModelProto& model);

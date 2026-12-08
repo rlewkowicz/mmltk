@@ -423,8 +423,7 @@ public:
   EmitDefaults();
   Schema::VisitApplicationSettingsLeaves([&]<class Owner, class Declaration, class Member>(const auto&) {
    using Storage = typename Declaration::member_type;
-   if constexpr (mmltk::controller::contracts::settings_vocabulary::editable_optional_record_v<Storage>)
-    EmitAuthoringDefault<typename Storage::value_type>();
+   if constexpr (mmltk::controller::contracts::settings_vocabulary::editable_optional_record_v<Storage>) EmitAuthoringDefault<typename Storage::value_type>();
   });
   EmitSettingsHelpers();
   EmitSettingsRelations();
@@ -434,9 +433,9 @@ public:
   EmitWorkflowSettingsBinding<mmltk::backend::data::DataLoadingOptions>("DataLoadingBinding", "data_loading_binding", DraftAccess::Copy);
   EmitWorkflowSettingsBinding<mmltk::controller::contracts::WorkflowOutputSelection>("WorkflowOutputBinding", "workflow_output_binding", DraftAccess::BorrowOptional);
   namespace rf = mmltk::backend::models::rfdetr;
-  EmitWorkflowSettingsBinding<rf::OptionalDeploymentRequest>("DeploymentEnabledBinding","deployment_enabled_binding",DraftAccess::Copy);
-  EmitWorkflowSettingsBinding<rf::DeploymentBuild>("DeploymentBuildBinding","deployment_build_binding",DraftAccess::Copy);
-  EmitWorkflowSettingsBinding<rf::DeploymentCalibration>("CalibrationBinding","calibration_binding",DraftAccess::Copy);
+  EmitWorkflowSettingsBinding<rf::OptionalDeploymentRequest>("DeploymentEnabledBinding", "deployment_enabled_binding", DraftAccess::Copy);
+  EmitWorkflowSettingsBinding<rf::DeploymentBuild>("DeploymentBuildBinding", "deployment_build_binding", DraftAccess::Copy);
+  EmitWorkflowSettingsBinding<rf::DeploymentCalibration>("CalibrationBinding", "calibration_binding", DraftAccess::Copy);
   EmitCatalogs();
   EmitExactMemberProjection<mmltk::backend::models::rfdetr::TrainingMetricSourceRelation>("metric_source");
   EmitExactMemberProjection<mmltk::backend::media::live::LiveSpatialBindingRelation>("spatial_binding");
@@ -1027,14 +1026,14 @@ private:
  static std::string SettingsRecordDefault() {
   if constexpr (mmltk::controller::contracts::settings_vocabulary::editable_optional_record_v<Field>)
    return "default_" + rust_relation_identifier(rust_type<typename Field::value_type>()) + "().expect(\"native settings default\")";
-  else return {};
+  else
+   return {};
  }
  template <class Fact>
  static std::vector<SettingsAncestor> SettingsAncestors(const Fact& fact) {
   std::vector<SettingsAncestor> ancestors;
-  fact.VisitAncestors([&]<class Parent>() {
-   ancestors.push_back({rust_identifier(reflect::materialized_member_name<Parent::pointer>(), false), SettingsRecordDefault<typename Parent::member_type>()});
-  });
+  fact.VisitAncestors(
+   [&]<class Parent>() { ancestors.push_back({rust_identifier(reflect::materialized_member_name<Parent::pointer>(), false), SettingsRecordDefault<typename Parent::member_type>()}); });
   return ancestors;
  }
  enum class ParentAccess { Read, Write, Borrow };
@@ -1056,9 +1055,12 @@ private:
  }
  template <class Field>
  static std::string OwnedSetting(std::string expression) {
-  if constexpr (mmltk::controller::contracts::settings_vocabulary::editable_optional_record_v<Field>) return expression + ".is_some()";
-  else if constexpr (std::is_enum_v<reflect::OptionalValueT<Field>> || std::is_arithmetic_v<reflect::OptionalValueT<Field>>) return expression;
-  else return expression + ".clone()";
+  if constexpr (mmltk::controller::contracts::settings_vocabulary::editable_optional_record_v<Field>)
+   return expression + ".is_some()";
+  else if constexpr (std::is_enum_v<reflect::OptionalValueT<Field>> || std::is_arithmetic_v<reflect::OptionalValueT<Field>>)
+   return expression;
+  else
+   return expression + ".clone()";
  }
  enum class DraftAccess { Copy, BorrowOptional };
  template <class Group>
@@ -1102,8 +1104,10 @@ private:
    if (group.leaves.size() != field_count) throw std::logic_error("incomplete " + binding + " settings for " + name);
    output_ << "FeatureId::" << name << " => {\n";
    const auto parent = EmitSettingsParent(group.ancestors, borrowed ? ParentAccess::Borrow : ParentAccess::Read);
-   if (borrowed) output_ << "let group = state.and_then(|state| Some(&" << parent << "));\n";
-   else output_ << "let group = &" << parent << ";\n";
+   if (borrowed)
+    output_ << "let group = state.and_then(|state| Some(&" << parent << "));\n";
+   else
+    output_ << "let group = &" << parent << ";\n";
    output_ << "Some(" << binding << " {\n";
    VisitRustFields<Group>([&]<class Field, class>(const auto&, const std::string& member) {
     const auto leaf = rust_identifier(group.leaves.at(member), false);
@@ -1649,8 +1653,7 @@ private:
     return;
    }
    const auto& variant = settings_value_variants.at(rust_type<Member>());
-   output_ << "match value { SettingsFieldValue::" << variant << "(typed) => Ok(edit_" << rust_identifier(fact.path, false)
-           << "(state, typed)), _ => Err(SettingsFieldApplyError::TypeMismatch) },\n";
+   output_ << "match value { SettingsFieldValue::" << variant << "(typed) => Ok(edit_" << rust_identifier(fact.path, false) << "(state, typed)), _ => Err(SettingsFieldApplyError::TypeMismatch) },\n";
   });
   output_ << "_ => Err(SettingsFieldApplyError::UnknownField), } }\n";
   Schema::VisitApplicationSettingsLeaves([&]<class Owner, class Declaration, class Member>(const auto& fact) {
@@ -1671,7 +1674,8 @@ private:
    using Storage = typename Declaration::member_type;
    if constexpr (mmltk::controller::contracts::settings_vocabulary::editable_optional_record_v<Storage>)
     output_ << "let slot = &mut " << target << "; if value { slot.get_or_insert_with(|| " << SettingsRecordDefault<Storage>() << "); } else { *slot = None; } ";
-   else output_ << target << " = " << OwnedSetting<Storage>("value") << "; ";
+   else
+    output_ << target << " = " << OwnedSetting<Storage>("value") << "; ";
    output_ << function << "(value) }\n";
    const auto constraint_function = "constraint_" + rust_identifier(fact.path, false);
    symbols_.Reserve("module", constraint_function, "settings constraint " + std::string(fact.path));

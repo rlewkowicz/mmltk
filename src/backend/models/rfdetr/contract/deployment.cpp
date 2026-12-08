@@ -17,13 +17,12 @@ void DeploymentBuild::validate() const {
   return;
  }
  if (precision != DeploymentPrecision::MixedInt8Float16) throw std::invalid_argument("floating deployment does not use calibration data");
- if ((calibration->source == CalibrationSource::TrainingSplit) != calibration->path.empty())
-  throw std::invalid_argument("select either the admitted training split or an explicit calibration path");
+ if ((calibration->source == CalibrationSource::TrainingSplit) != calibration->path.empty()) throw std::invalid_argument("select either the admitted training split or an explicit calibration path");
 }
 void DeploymentArtifactFact::validate() const {
  const bool calibrated = precision == DeploymentPrecision::MixedInt8Float16;
- if (precision > DeploymentPrecision::MixedInt8Float16 || version != 1 || recipe != kDeploymentRecipe || calibrated != (calibration_rows > 0) ||
-     calibrated != !calibration_sha256.empty() || calibrated != !preprocessing.empty())
+ if (precision > DeploymentPrecision::MixedInt8Float16 || version != 1 || recipe != kDeploymentRecipe || calibrated != (calibration_rows > 0) || calibrated != !calibration_sha256.empty() ||
+     calibrated != !preprocessing.empty())
   throw std::invalid_argument("invalid RF-DETR deployment provenance");
  if (!source_sha256.empty()) static_cast<void>(common::io::parse_sha256_hex(source_sha256));
  if (calibrated) static_cast<void>(common::io::parse_sha256_hex(calibration_sha256));

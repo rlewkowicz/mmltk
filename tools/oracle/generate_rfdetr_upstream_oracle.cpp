@@ -1371,9 +1371,7 @@ Json deployment_samples(const fs::path& cache, const fs::path& root) {
  };
  auto annotations = open_zip("annotations"), images = open_zip("images");
  PythonContext close_annotations(annotations), close_images(images);
- const auto labels = [&](const std::string& kind) {
-  return Json::parse(annotations.attr("read")("annotations/" + kind + "_val2017.json").cast<std::string>());
- };
+ const auto labels = [&](const std::string& kind) { return Json::parse(annotations.attr("read")("annotations/" + kind + "_val2017.json").cast<std::string>()); };
  const auto joints = labels("person_keypoints"), instances = labels("instances");
  std::set<std::int64_t> eligible;
  for (const auto& annotation : joints.at("annotations"))
@@ -1408,8 +1406,7 @@ Json deployment_samples(const fs::path& cache, const fs::path& root) {
    fs::create_hard_link(staged, path, error);
    if (error && error != std::errc::file_exists) throw fs::filesystem_error("publish selected COCO image", path, error);
   }
-  if (fs::is_symlink(path) || !fs::is_regular_file(path) || digest(path) != expected)
-   throw std::runtime_error("existing image differs from selected COCO bytes: " + path.string());
+  if (fs::is_symlink(path) || !fs::is_regular_file(path) || digest(path) != expected) throw std::runtime_error("existing image differs from selected COCO bytes: " + path.string());
   result[split].push_back({{"image_id", id}, {"image", file_record(path)}});
  }
  for (const auto& [name, source] : std::array{std::pair{"instances", &instances}, std::pair{"person_keypoints", &joints}}) {
@@ -1460,185 +1457,199 @@ Json deployment_environment(const fs::path& deployment, const fs::path& plus) {
   }
   if (licenses != pin.at("license_sha256").get<std::set<std::string>>()) throw std::runtime_error("deployment distribution licenses differ: " + distribution);
  }
- if (string(module("tensorrt").attr("__version__")) != read_json(OracleRoot / "nvidia-payload.json").at("versions").at("tensorrt") ||
-     imports.at("timm").at("version") != source_pins().at("timm"))
+ if (string(module("tensorrt").attr("__version__")) != read_json(OracleRoot / "nvidia-payload.json").at("versions").at("tensorrt") || imports.at("timm").at("version") != source_pins().at("timm"))
   throw std::runtime_error("deployment TensorRT or PE component identity differs");
- return {{"donor",donor},{"imports",imports},{"requirements",file_record(OracleRoot / "deployment-requirements.txt")},
-         {"calibration_provider","CPUExecutionProvider"},{"calibration_execution_order","PRIORITY_BASED"}};
+ return {
+  {"donor", donor}, {"imports", imports}, {"requirements", file_record(OracleRoot / "deployment-requirements.txt")}, {"calibration_provider", "CPUExecutionProvider"},
+  {"calibration_execution_order", "PRIORITY_BASED"}
+ };
 }
-void append_image_word(std::string& bytes,std::uint32_t value,unsigned width,bool little) {
- for(unsigned i=0;i<width;++i) bytes.push_back(static_cast<char>(value>>(8*(little?i:width-1-i))));
+void append_image_word(std::string& bytes, std::uint32_t value, unsigned width, bool little) {
+ for (unsigned i = 0; i < width; ++i) bytes.push_back(static_cast<char>(value >> (8 * (little ? i : width - 1 - i))));
 }
 struct CalibrationBitmapExample {
  std::string name;
- unsigned header,width;
+ unsigned header, width;
  int height;
- unsigned depth,compression;
- std::vector<std::uint32_t> masks,palette;
+ unsigned depth, compression;
+ std::vector<std::uint32_t> masks, palette;
  std::vector<std::uint8_t> pixels;
- bool dib=false;
+ bool dib = false;
  std::string refusal{};
 };
 std::vector<CalibrationBitmapExample> calibration_bitmaps() {
  std::vector<std::uint32_t> palette;
- for(unsigned i=0;i<16;++i) palette.push_back(((i*17)<<16)|((255-i*12)<<8)|(i*8));
+ for (unsigned i = 0; i < 16; ++i) palette.push_back(((i * 17) << 16) | ((255 - i * 12) << 8) | (i * 8));
  // Stored scanlines and packet bytes are source inputs. All expected pixel
  // values and normalized tensors come from the pinned calibration_batches.
  std::vector<CalibrationBitmapExample> examples{
-  {"bmp-555",52,3,2,16,0,{},{},{0x84,0x10,0x84,0x10,0x3f,0x7c,0,0, 0,0,0x55,0x33,0x72,0x17,0,0}},
-  {"bmp-565",40,3,-2,16,3,{0xf800,0x7e0,0x1f},{},{0x04,0x22,0x04,0x22,0x04,0x22,0,0, 0xd4,0x81,0x87,0x95,0xc5,0x57,0,0}},
-  {"bmp-core-1",12,8,2,1,0,{},{0,0xffffff},{0xb4,0,0,0,0x3a,0,0,0}},
-  {"bmp-core-4",12,5,2,4,0,{},palette,{0x12,0x34,0x50,0,0x67,0x89,0xa0,0},true},
-  {"bmp-64",64,2,-2,24,0,{},{},{11,44,77,121,153,194,0,0, 23,58,83,164,187,227,0,0}},
-  {"bmp-bitfields24",52,2,2,24,3,{0xff0000,0xff00,0xff},{},{7,41,89,133,177,221,0,0, 29,58,87,116,145,174,0,0}},
-  {"bmp-rle4-absolute",40,5,2,4,2,{},palette,{0,5,0x12,0x34,0x50,0,0,0,5,0x67,0,1}},
-  {"bmp-rle8-delta",40,5,-3,8,1,{},palette,{0,3,1,2,3,0,0,2,2,1,1,1,9,8,0,0,5,7,0,1}}
+  {"bmp-555", 52, 3, 2, 16, 0, {}, {}, {0x84, 0x10, 0x84, 0x10, 0x3f, 0x7c, 0, 0, 0, 0, 0x55, 0x33, 0x72, 0x17, 0, 0}},
+  {"bmp-565", 40, 3, -2, 16, 3, {0xf800, 0x7e0, 0x1f}, {}, {0x04, 0x22, 0x04, 0x22, 0x04, 0x22, 0, 0, 0xd4, 0x81, 0x87, 0x95, 0xc5, 0x57, 0, 0}},
+  {"bmp-core-1", 12, 8, 2, 1, 0, {}, {0, 0xffffff}, {0xb4, 0, 0, 0, 0x3a, 0, 0, 0}}, {"bmp-core-4", 12, 5, 2, 4, 0, {}, palette, {0x12, 0x34, 0x50, 0, 0x67, 0x89, 0xa0, 0}, true},
+  {"bmp-64", 64, 2, -2, 24, 0, {}, {}, {11, 44, 77, 121, 153, 194, 0, 0, 23, 58, 83, 164, 187, 227, 0, 0}},
+  {"bmp-bitfields24", 52, 2, 2, 24, 3, {0xff0000, 0xff00, 0xff}, {}, {7, 41, 89, 133, 177, 221, 0, 0, 29, 58, 87, 116, 145, 174, 0, 0}},
+  {"bmp-rle4-absolute", 40, 5, 2, 4, 2, {}, palette, {0, 5, 0x12, 0x34, 0x50, 0, 0, 0, 5, 0x67, 0, 1}},
+  {"bmp-rle8-delta", 40, 5, -3, 8, 1, {}, palette, {0, 3, 1, 2, 3, 0, 0, 2, 2, 1, 1, 1, 9, 8, 0, 0, 5, 7, 0, 1}}
  };
  std::vector<std::uint32_t> linear;
- for(unsigned i=0;i<16;++i) linear.push_back(i*0x010101);
- examples.push_back({"bmp-linear4",40,9,2,4,0,{},linear,{0x12,0x34,0x56,0x78,0x90,0,0,0,0xfe,0xdc,0xba,0x98,0x70,0,0,0,0x4b}});
- examples.push_back({"bmp-invalid-layout",40,2,1,16,3,{0xf000,0xf00,0xf0},{},{4,16,7,32},false,"OSError"});
- examples.push_back({"bmp-short-delta",40,5,2,8,1,{},palette,{0,2,1,1,1},false,"ValueError"});
- for(unsigned depth:{4U,8U}) {
-  CalibrationBitmapExample example{depth==4?"rle4":"rle8",40,9,3,depth,depth==4?2U:1U,{},palette,{}};
-  for(unsigned row=0;row<3;++row) {
-   for(unsigned group=0;group<3;++group) {
-    const auto index=1+3*row+group;
+ for (unsigned i = 0; i < 16; ++i) linear.push_back(i * 0x010101);
+ examples.push_back({"bmp-linear4", 40, 9, 2, 4, 0, {}, linear, {0x12, 0x34, 0x56, 0x78, 0x90, 0, 0, 0, 0xfe, 0xdc, 0xba, 0x98, 0x70, 0, 0, 0, 0x4b}});
+ examples.push_back({"bmp-invalid-layout", 40, 2, 1, 16, 3, {0xf000, 0xf00, 0xf0}, {}, {4, 16, 7, 32}, false, "OSError"});
+ examples.push_back({"bmp-short-delta", 40, 5, 2, 8, 1, {}, palette, {0, 2, 1, 1, 1}, false, "ValueError"});
+ for (unsigned depth : {4U, 8U}) {
+  CalibrationBitmapExample example{depth == 4 ? "rle4" : "rle8", 40, 9, 3, depth, depth == 4 ? 2U : 1U, {}, palette, {}};
+  for (unsigned row = 0; row < 3; ++row) {
+   for (unsigned group = 0; group < 3; ++group) {
+    const auto index = 1 + 3 * row + group;
     example.pixels.push_back(3);
-    example.pixels.push_back(static_cast<std::uint8_t>(depth==4?(index<<4)|(index+1):index));
+    example.pixels.push_back(static_cast<std::uint8_t>(depth == 4 ? (index << 4) | (index + 1) : index));
    }
-   example.pixels.insert(example.pixels.end(),{0,0});
+   example.pixels.insert(example.pixels.end(), {0, 0});
   }
-  example.pixels.insert(example.pixels.end(),{0,1});
+  example.pixels.insert(example.pixels.end(), {0, 1});
   examples.push_back(std::move(example));
  }
- const std::vector<std::uint8_t> four_bytes{11,44,77,100, 121,153,194,225, 23,58,83,111, 164,187,227,246};
- for(const auto& [name,masks]:std::vector<std::pair<std::string,std::vector<std::uint32_t>>>{
-      {"bgrx",{0xff0000,0xff00,0xff,0}},{"xbgr",{0xff000000,0xff0000,0xff00,0}},
-      {"bgxr",{0xff000000,0xff00,0xff,0}},{"abgr",{0xff000000,0xff0000,0xff00,0xff}},
-      {"rgba",{0xff,0xff00,0xff0000,0xff000000}},{"bgra",{0xff0000,0xff00,0xff,0xff000000}},
-      {"bgar",{0xff000000,0xff00,0xff,0xff0000}},{"zero",{0,0,0,0}}})
-  examples.push_back({"bmp-32-"+name,name=="zero"?124U:name=="bgar"?108U:56U,2,2,32,3,masks,{},four_bytes});
+ const std::vector<std::uint8_t> four_bytes{11, 44, 77, 100, 121, 153, 194, 225, 23, 58, 83, 111, 164, 187, 227, 246};
+ for (const auto& [name, masks] : std::vector<std::pair<std::string, std::vector<std::uint32_t>>>{
+       {"bgrx", {0xff0000, 0xff00, 0xff, 0}}, {"xbgr", {0xff000000, 0xff0000, 0xff00, 0}}, {"bgxr", {0xff000000, 0xff00, 0xff, 0}}, {"abgr", {0xff000000, 0xff0000, 0xff00, 0xff}},
+       {"rgba", {0xff, 0xff00, 0xff0000, 0xff000000}}, {"bgra", {0xff0000, 0xff00, 0xff, 0xff000000}}, {"bgar", {0xff000000, 0xff00, 0xff, 0xff0000}}, {"zero", {0, 0, 0, 0}}
+      })
+  examples.push_back({"bmp-32-" + name, name == "zero" ? 124U : name == "bgar" ? 108U : 56U, 2, 2, 32, 3, masks, {}, four_bytes});
  return examples;
 }
-void write_bitmap_example(const fs::path& path,const CalibrationBitmapExample& example) {
+void write_bitmap_example(const fs::path& path, const CalibrationBitmapExample& example) {
  std::string dib;
- const auto field=[&](std::uint32_t value,unsigned bytes=4){append_image_word(dib,value,bytes,true);};
+ const auto field = [&](std::uint32_t value, unsigned bytes = 4) { append_image_word(dib, value, bytes, true); };
  field(example.header);
- const bool core=example.header==12;
- field(example.width,core?2:4);field(static_cast<std::uint32_t>(example.height),core?2:4);
- field(1,2);field(example.depth,2);
- if(!core) {
-  field(example.compression);field(example.pixels.size());field(0);field(0);field(example.palette.size());field(0);
-  for(auto mask:example.masks) field(mask);
+ const bool core = example.header == 12;
+ field(example.width, core ? 2 : 4);
+ field(static_cast<std::uint32_t>(example.height), core ? 2 : 4);
+ field(1, 2);
+ field(example.depth, 2);
+ if (!core) {
+  field(example.compression);
+  field(example.pixels.size());
+  field(0);
+  field(0);
+  field(example.palette.size());
+  field(0);
+  for (auto mask : example.masks) field(mask);
  }
- dib.resize(std::max<std::size_t>(dib.size(),example.header),0);
- for(auto color:example.palette) field(color,core?3:4);
+ dib.resize(std::max<std::size_t>(dib.size(), example.header), 0);
+ for (auto color : example.palette) field(color, core ? 3 : 4);
  std::string file;
- if(!example.dib) {
-  const auto offset=14+dib.size();
-  file="BM";
-  for(auto value:std::array<std::uint32_t,3>{static_cast<std::uint32_t>(offset+example.pixels.size()),0,static_cast<std::uint32_t>(offset)})
-   append_image_word(file,value,4,true);
+ if (!example.dib) {
+  const auto offset = 14 + dib.size();
+  file = "BM";
+  for (auto value : std::array<std::uint32_t, 3>{static_cast<std::uint32_t>(offset + example.pixels.size()), 0, static_cast<std::uint32_t>(offset)}) append_image_word(file, value, 4, true);
  }
- file+=dib;
- file.append(reinterpret_cast<const char*>(example.pixels.data()),example.pixels.size());
+ file += dib;
+ file.append(reinterpret_cast<const char*>(example.pixels.data()), example.pixels.size());
  module("pathlib").attr("Path")(path.string()).attr("write_bytes")(py::bytes(file));
 }
-std::string oracle_png_chunk(const std::string& type,const std::string& data) {
+std::string oracle_png_chunk(const std::string& type, const std::string& data) {
  std::string bytes;
- append_image_word(bytes,data.size(),4,false);
- bytes+=type+data;
- append_image_word(bytes,module("zlib").attr("crc32")(py::bytes(type+data)).cast<std::uint32_t>(),4,false);
+ append_image_word(bytes, data.size(), 4, false);
+ bytes += type + data;
+ append_image_word(bytes, module("zlib").attr("crc32")(py::bytes(type + data)).cast<std::uint32_t>(), 4, false);
  return bytes;
 }
-void write_conflicting_png(const py::object& image,const fs::path& path,std::string_view kind) {
- const auto buffer=module("io").attr("BytesIO")();
- image.attr("save")(buffer,"format"_a="PNG");
- auto bytes=buffer.attr("getvalue")().cast<std::string>();
- const auto exif=[](unsigned orientation) {
-  auto tags=module("PIL.Image").attr("Exif")();
-  tags[py::int_(274)]=orientation;
+void write_conflicting_png(const py::object& image, const fs::path& path, std::string_view kind) {
+ const auto buffer = module("io").attr("BytesIO")();
+ image.attr("save")(buffer, "format"_a = "PNG");
+ auto bytes = buffer.attr("getvalue")().cast<std::string>();
+ const auto exif = [](unsigned orientation) {
+  auto tags = module("PIL.Image").attr("Exif")();
+  tags[py::int_(274)] = orientation;
   return tags.attr("tobytes")().cast<std::string>().substr(6);
  };
- const auto text=[](std::string key,std::string value) {return oracle_png_chunk("tEXt",key+'\0'+value);};
- std::string opening=text("XML:com.adobe.xmp","<rdf tiff:Orientation=\"6\"/>");
- if(kind=="raw-after-xmp") {
-  auto raw=py::bytes(exif(8)).attr("hex")().cast<std::string>();
-  opening+=text("Raw profile type exif","\nexif\n"+std::to_string(raw.size()/2)+"\n"+raw);
- } else if(kind=="binary-before-xmp") opening=oracle_png_chunk("eXIf",exif(2))+opening;
- else if(kind=="xmp-element") opening=text("XML:com.adobe.xmp","<tiff:Orientation>7<x/>");
- else if(kind=="trailing-exif") opening.clear();
+ const auto text = [](std::string key, std::string value) { return oracle_png_chunk("tEXt", key + '\0' + value); };
+ std::string opening = text("XML:com.adobe.xmp", "<rdf tiff:Orientation=\"6\"/>");
+ if (kind == "raw-after-xmp") {
+  auto raw = py::bytes(exif(8)).attr("hex")().cast<std::string>();
+  opening += text("Raw profile type exif", "\nexif\n" + std::to_string(raw.size() / 2) + "\n" + raw);
+ } else if (kind == "binary-before-xmp")
+  opening = oracle_png_chunk("eXIf", exif(2)) + opening;
+ else if (kind == "xmp-element")
+  opening = text("XML:com.adobe.xmp", "<tiff:Orientation>7<x/>");
+ else if (kind == "trailing-exif")
+  opening.clear();
  // The encoder emitted an IHDR first and a zero-length IEND last.
- bytes.insert(bytes.size()-12,oracle_png_chunk("eXIf",exif(3)));
- bytes.insert(8+12+13,opening);
+ bytes.insert(bytes.size() - 12, oracle_png_chunk("eXIf", exif(3)));
+ bytes.insert(8 + 12 + 13, opening);
  module("pathlib").attr("Path")(path.string()).attr("write_bytes")(py::bytes(bytes));
 }
 Json deployment_preprocessing_examples(const fs::path& root) {
- const auto directory=root/"preprocessing";
+ const auto directory = root / "preprocessing";
  fs::create_directories(directory);
- const auto np=module("numpy"), pil=module("PIL.Image"), runtime=module("rfdetr.export._runtime.calibration");
- const auto rows=runtime.attr("calibration_batches");
- Json cases=Json::array();
+ const auto np = module("numpy"), pil = module("PIL.Image"), runtime = module("rfdetr.export._runtime.calibration");
+ const auto rows = runtime.attr("calibration_batches");
+ Json cases = Json::array();
  // Each case has its own source directory. A rerun never adds files to a COCO split.
- const auto capture=[&](std::string name,const fs::path& source,std::vector<fs::path> files,bool images,int channels=3) {
-  const auto normalized=np.attr("concatenate")(py::list(rows(source.string(),"height"_a=5,"width"_a=7,"channels"_a=channels,"max_images"_a=1)),"axis"_a=0);
-  const auto path=directory/(name+"-normalized.npy");
-  np.attr("save")(path.string(),normalized,"allow_pickle"_a=false);
-  Json sources=Json::array();
-  for(const auto& file:files) sources.push_back(file_record(file));
-  Json row_hashes=Json::array();
-  for(auto row:normalized) row_hashes.push_back(string(module("hashlib").attr("sha256")(object(row).attr("tobytes")()).attr("hexdigest")()));
-  cases.push_back({{"name",name},{"rows",row_hashes},{"channels",channels},{"directory",images},{"source",source.filename().string()},{"files",sources},{"expected",file_record(path)},
-                   {"shape",sequence_json(normalized.attr("shape"))},{"dtype",string(normalized.attr("dtype").attr("str"))},
-                   {"normalized_sha256",string(module("hashlib").attr("sha256")(normalized.attr("tobytes")()).attr("hexdigest")())}});
+ const auto capture = [&](std::string name, const fs::path& source, std::vector<fs::path> files, bool images, int channels = 3) {
+  const auto normalized = np.attr("concatenate")(py::list(rows(source.string(), "height"_a = 5, "width"_a = 7, "channels"_a = channels, "max_images"_a = 1)), "axis"_a = 0);
+  const auto path = directory / (name + "-normalized.npy");
+  np.attr("save")(path.string(), normalized, "allow_pickle"_a = false);
+  Json sources = Json::array();
+  for (const auto& file : files) sources.push_back(file_record(file));
+  Json row_hashes = Json::array();
+  for (auto row : normalized) row_hashes.push_back(string(module("hashlib").attr("sha256")(object(row).attr("tobytes")()).attr("hexdigest")()));
+  cases.push_back(
+   {{"name", name}, {"rows", row_hashes}, {"channels", channels}, {"directory", images}, {"source", source.filename().string()}, {"files", sources}, {"expected", file_record(path)},
+    {"shape", sequence_json(normalized.attr("shape"))}, {"dtype", string(normalized.attr("dtype").attr("str"))},
+    {"normalized_sha256", string(module("hashlib").attr("sha256")(normalized.attr("tobytes")()).attr("hexdigest")())}});
  };
- for(const auto& example:calibration_bitmaps()) {
-  const auto folder=directory/example.name;
+ for (const auto& example : calibration_bitmaps()) {
+  const auto folder = directory / example.name;
   fs::create_directories(folder);
-  const auto path=folder/"palette.bmp";
-  write_bitmap_example(path,example);
-  if(example.refusal.empty()) {
-   capture(example.name,folder,{path},true,example.name=="rle4"?1:3);
+  const auto path = folder / "palette.bmp";
+  write_bitmap_example(path, example);
+  if (example.refusal.empty()) {
+   capture(example.name, folder, {path}, true, example.name == "rle4" ? 1 : 3);
   } else {
    try {
-    (void)py::list(rows(folder.string(),"height"_a=5,"width"_a=7,"channels"_a=3,"max_images"_a=1));
-    throw std::runtime_error("upstream accepted malformed BMP: "+example.name);
-   } catch(const py::error_already_set& error) {
-    const auto reason=string(error.type().attr("__name__"));
-    if(reason!=example.refusal) throw;
-    cases.push_back({{"name",example.name},{"directory",true},{"source",folder.filename().string()},{"files",Json::array({file_record(path)})},{"refusal",reason}});
+    (void)py::list(rows(folder.string(), "height"_a = 5, "width"_a = 7, "channels"_a = 3, "max_images"_a = 1));
+    throw std::runtime_error("upstream accepted malformed BMP: " + example.name);
+   } catch (const py::error_already_set& error) {
+    const auto reason = string(error.type().attr("__name__"));
+    if (reason != example.refusal) throw;
+    cases.push_back({{"name", example.name}, {"directory", true}, {"source", folder.filename().string()}, {"files", Json::array({file_record(path)})}, {"refusal", reason}});
    }
   }
  }
- const auto samples=np.attr("arange")(3*9*3,"dtype"_a="uint8").attr("reshape")(3,9,3);
- const auto image=pil.attr("fromarray")(samples);
- for(const std::string kind:{"rotated-jpeg","webp","gray16","cmyk","xmp-before-trailing","raw-after-xmp","binary-before-xmp","xmp-element","trailing-exif"}) {
-  const auto folder=directory/kind;
+ const auto samples = np.attr("arange")(3 * 9 * 3, "dtype"_a = "uint8").attr("reshape")(3, 9, 3);
+ const auto image = pil.attr("fromarray")(samples);
+ for (const std::string kind : {"rotated-jpeg", "webp", "gray16", "cmyk", "xmp-before-trailing", "raw-after-xmp", "binary-before-xmp", "xmp-element", "trailing-exif"}) {
+  const auto folder = directory / kind;
   fs::create_directories(folder);
   fs::path path;
-  if(kind=="rotated-jpeg") {
-   const auto tags=pil.attr("Exif")();tags[py::int_(274)]=6;
-   path=folder/"asymmetric.JPG";image.attr("save")(path.string(),"quality"_a=92,"exif"_a=tags);
-  } else if(kind=="webp") {
-   path=folder/"asymmetric.WeBp";image.attr("save")(path.string(),"format"_a="WEBP","quality"_a=83);
-  } else if(kind=="cmyk") {
-   path=folder/"cmyk.jpg";image.attr("convert")("CMYK").attr("save")(path.string(),"quality"_a=92);
-  } else if(kind!="gray16") {
-   path=folder/"orientation.png";write_conflicting_png(image,path,kind);
+  if (kind == "rotated-jpeg") {
+   const auto tags = pil.attr("Exif")();
+   tags[py::int_(274)] = 6;
+   path = folder / "asymmetric.JPG";
+   image.attr("save")(path.string(), "quality"_a = 92, "exif"_a = tags);
+  } else if (kind == "webp") {
+   path = folder / "asymmetric.WeBp";
+   image.attr("save")(path.string(), "format"_a = "WEBP", "quality"_a = 83);
+  } else if (kind == "cmyk") {
+   path = folder / "cmyk.jpg";
+   image.attr("convert")("CMYK").attr("save")(path.string(), "quality"_a = 92);
+  } else if (kind != "gray16") {
+   path = folder / "orientation.png";
+   write_conflicting_png(image, path, kind);
   } else {
-   path=folder/"gray.png";
-   const auto gray=np.attr("multiply")(np.attr("arange")(27,"dtype"_a="uint16"),2411).attr("reshape")(3,9);
+   path = folder / "gray.png";
+   const auto gray = np.attr("multiply")(np.attr("arange")(27, "dtype"_a = "uint16"), 2411).attr("reshape")(3, 9);
    pil.attr("fromarray")(gray).attr("save")(path.string());
   }
-  capture(kind,folder,{path},true);
+  capture(kind, folder, {path}, true);
  }
- const auto values=np.attr("arange")(3*3*5*7,"dtype"_a="float64").attr("reshape")(3,3,5,7);
- for(const auto& [name,dtype,order]:std::array{std::tuple{"big-endian-c",">f8","C"},std::tuple{"fortran-half","<f2","F"},std::tuple{"fortran-big-endian",">f4","F"}}) {
-  const auto array=np.attr("array")(np.attr("divide")(values,73),"dtype"_a=dtype,"order"_a=order);
-  const auto path=directory/(std::string(name)+".npy");
-  np.attr("save")(path.string(),array,"allow_pickle"_a=false);
-  capture(name,path,{path},false);
+ const auto values = np.attr("arange")(3 * 3 * 5 * 7, "dtype"_a = "float64").attr("reshape")(3, 3, 5, 7);
+ for (const auto& [name, dtype, order] : std::array{std::tuple{"big-endian-c", ">f8", "C"}, std::tuple{"fortran-half", "<f2", "F"}, std::tuple{"fortran-big-endian", ">f4", "F"}}) {
+  const auto array = np.attr("array")(np.attr("divide")(values, 73), "dtype"_a = dtype, "order"_a = order);
+  const auto path = directory / (std::string(name) + ".npy");
+  np.attr("save")(path.string(), array, "allow_pickle"_a = false);
+  capture(name, path, {path}, false);
  }
  return cases;
 }
@@ -1646,44 +1657,45 @@ Json deployment_rounding_and_refusals(const fs::path& root) {
  const auto quant = module("rfdetr.export._tensorrt.quantize"), np = module("numpy"), onnx = module("onnx");
  const auto ops = onnx.attr("helper"), tensor = onnx.attr("TensorProto");
  const auto make_info = ops.attr("make_tensor_value_info"), make_node = ops.attr("make_node");
- const auto w = np.attr("array")(py::make_tuple(py::make_tuple(-127., 0., 2.), py::make_tuple(-.5, 0., 1.), py::make_tuple(1.5, 0., -.5)), "dtype"_a=np.attr("float32"));
- const auto weight = onnx.attr("numpy_helper").attr("from_array")(w,"weight");
- const auto shape = py::make_tuple(1,3,1,3);
- const auto input = make_info("pixels",tensor.attr("FLOAT"),shape);
+ const auto w = np.attr("array")(py::make_tuple(py::make_tuple(-127., 0., 2.), py::make_tuple(-.5, 0., 1.), py::make_tuple(1.5, 0., -.5)), "dtype"_a = np.attr("float32"));
+ const auto weight = onnx.attr("numpy_helper").attr("from_array")(w, "weight");
+ const auto shape = py::make_tuple(1, 3, 1, 3);
+ const auto input = make_info("pixels", tensor.attr("FLOAT"), shape);
  const auto make_graph = [&](const auto& inputs, const auto& outputs) {
-  const auto mm = make_node("MatMul",py::make_tuple("pixels","weight"),py::make_tuple("labels"),"name"_a="/transformer/decoder/linear/MatMul");
-  const auto boxes = make_node("Identity",py::make_tuple("labels"),py::make_tuple("dets"));
-  return ops.attr("make_model")(ops.attr("make_graph")(py::make_tuple(mm,boxes),"rounding",inputs,outputs,py::make_tuple(weight)),
-    "opset_imports"_a=py::make_tuple(ops.attr("make_opsetid")("",19)));
+  const auto mm = make_node("MatMul", py::make_tuple("pixels", "weight"), py::make_tuple("labels"), "name"_a = "/transformer/decoder/linear/MatMul");
+  const auto boxes = make_node("Identity", py::make_tuple("labels"), py::make_tuple("dets"));
+  return ops.attr("make_model")(
+   ops.attr("make_graph")(py::make_tuple(mm, boxes), "rounding", inputs, outputs, py::make_tuple(weight)), "opset_imports"_a = py::make_tuple(ops.attr("make_opsetid")("", 19)));
  };
  Json record;
- const auto logits = make_info("labels",tensor.attr("FLOAT"),shape), dets = make_info("dets",tensor.attr("FLOAT"),shape);
- const auto outputs = py::make_tuple(dets,logits);
- auto model = make_graph(py::make_tuple(input),outputs);
+ const auto logits = make_info("labels", tensor.attr("FLOAT"), shape), dets = make_info("dets", tensor.attr("FLOAT"), shape);
+ const auto outputs = py::make_tuple(dets, logits);
+ auto model = make_graph(py::make_tuple(input), outputs);
  const auto path = root / "rounding.onnx";
- onnx.attr("save")(model,path.string());
+ onnx.attr("save")(model, path.string());
  record["graph"] = file_record(path);
  const auto plan = quant.attr("plan_int8")(model);
  record["weighted"] = sequence_json(plan.attr("weighted"));
  record["activations"] = sequence_json(plan.attr("activations"));
- for (int axis : {0,1}) {
-  const auto pair = quant.attr("_quantized_weight")(w,axis);
-  record["axes"].push_back({{"axis",axis},{"integers",to_json(index(pair,0).attr("tolist")())},{"scales",to_json(index(pair,1).attr("tolist")())}});
+ for (int axis : {0, 1}) {
+  const auto pair = quant.attr("_quantized_weight")(w, axis);
+  record["axes"].push_back({{"axis", axis}, {"integers", to_json(index(pair, 0).attr("tolist")())}, {"scales", to_json(index(pair, 1).attr("tolist")())}});
  }
  const auto refuse = [&](const char* kind, const py::object& candidate) {
   const auto filename = root / (std::string(kind) + ".onnx");
-  onnx.attr("save")(candidate,filename.string());
-  try { quant.attr("_refuse_unquantizable_source")(candidate,filename.string()); }
-  catch (const py::error_already_set& e) {
+  onnx.attr("save")(candidate, filename.string());
+  try {
+   quant.attr("_refuse_unquantizable_source")(candidate, filename.string());
+  } catch (const py::error_already_set& e) {
    if (!e.matches(PyExc_ValueError) && !e.matches(PyExc_NotImplementedError)) throw;
-   record["refusals"].push_back({{"case",kind},{"graph",file_record(filename)},{"exception",string(e.type().attr("__name__"))},{"reason",string(e.value())}});
+   record["refusals"].push_back({{"case", kind}, {"graph", file_record(filename)}, {"exception", string(e.type().attr("__name__"))}, {"reason", string(e.value())}});
    return;
   }
   throw std::runtime_error("upstream accepted crafted refusal graph " + std::string(kind));
  };
- refuse("unsupported-outputs",make_graph(py::make_tuple(input),py::make_tuple(logits)));
- refuse("dynamic-batch",make_graph(py::make_tuple(make_info("pixels",tensor.attr("FLOAT"),py::make_tuple("batch",3,1,3))),outputs));
- refuse("overridable-weight",make_graph(py::make_tuple(input,make_info("weight",tensor.attr("FLOAT"),py::make_tuple(3,3))),outputs));
+ refuse("unsupported-outputs", make_graph(py::make_tuple(input), py::make_tuple(logits)));
+ refuse("dynamic-batch", make_graph(py::make_tuple(make_info("pixels", tensor.attr("FLOAT"), py::make_tuple("batch", 3, 1, 3))), outputs));
+ refuse("overridable-weight", make_graph(py::make_tuple(input, make_info("weight", tensor.attr("FLOAT"), py::make_tuple(3, 3))), outputs));
  return record;
 }
 Json encoder_metadata(const Json& topology);
@@ -1701,11 +1713,11 @@ Json deployment_case(const Json& row, const Arguments& args, const fs::path& roo
  if (asset.is_none() || string(asset.attr("md5_hash")) != row.at("canonical_weight_md5") || string(asset.attr("url")) != row.at("canonical_weight_url"))
   throw std::runtime_error("deployment checkpoint identity differs for " + preset);
  const auto cached = fs::path(args.weights) / filename;
- acquire_inventory_asset(cached,asset);
+ acquire_inventory_asset(cached, asset);
  const auto original = directory / filename;
- publish_file(original,[&](const auto& tmp) { fs::copy_file(cached,tmp); });
+ publish_file(original, [&](const auto& tmp) { fs::copy_file(cached, tmp); });
  const auto model_type = module(licensed ? "rfdetr_plus" : "rfdetr").attr(row.at("upstream_class").get<std::string>().c_str());
- const auto instance = model_type("pretrain_weights"_a=original.string(), "device"_a="cpu");
+ const auto instance = model_type("pretrain_weights"_a = original.string(), "device"_a = "cpu");
  const auto model = instance.attr("model").attr("model"), config = instance.attr("model_config");
  const auto side = integer(config.attr("resolution"));
  if (side != row.at("resolution") || to_json(config.attr("segmentation_head")) != (row.at("task") == "Segmentation") ||
@@ -1717,14 +1729,17 @@ Json deployment_case(const Json& row, const Arguments& args, const fs::path& roo
  const auto topology = to_json(config.attr("model_dump")("mode"_a = "json"));
  const auto component = fs::canonical(string(module("inspect").attr("getsourcefile")(model_type)));
  const auto mask = row.at("task") == "Keypoints" ? to_json(object(state["_kp_active_mask"]).attr("tolist")()) : Json(nullptr);
- const Json evidence{{"preset", preset}, {"configured_topology", topology}, {"encoder_metadata", encoder_metadata(topology)},
-                     {"classifier_width", state_inventory.at("class_embed.weight").at("shape").at(0)}, {"active_keypoint_mask", mask}};
- Json result{{"preset", preset}, {"task", row.at("task")}, {"license", row.at("license")}, {"checkpoint", file_record(original)},
-             {"upstream_class", row.at("upstream_class")}, {"component", file_record(component)}, {"component_path", component.string()},
-             {"component_source", source_pins().at(licensed ? "plus" : "deployment")}, {"encoder_metadata", evidence.at("encoder_metadata")},
-             {"backbone", row.at("backbone")}, {"model_config", topology},
-             {"native_configuration", checked_native_configuration(evidence, integer(config.attr("group_detr")), instance, state)}};
- json_write(directory / "mapped-state.json",state_inventory);
+ const Json evidence{
+  {"preset", preset}, {"configured_topology", topology}, {"encoder_metadata", encoder_metadata(topology)}, {"classifier_width", state_inventory.at("class_embed.weight").at("shape").at(0)},
+  {"active_keypoint_mask", mask}
+ };
+ Json result{
+  {"preset", preset}, {"task", row.at("task")}, {"license", row.at("license")}, {"checkpoint", file_record(original)}, {"upstream_class", row.at("upstream_class")},
+  {"component", file_record(component)}, {"component_path", component.string()}, {"component_source", source_pins().at(licensed ? "plus" : "deployment")},
+  {"encoder_metadata", evidence.at("encoder_metadata")}, {"backbone", row.at("backbone")}, {"model_config", topology},
+  {"native_configuration", checked_native_configuration(evidence, integer(config.attr("group_detr")), instance, state)}
+ };
+ json_write(directory / "mapped-state.json", state_inventory);
  result["mapped_state"] = file_record(directory / "mapped-state.json");
  const auto calibration_runtime = module("rfdetr.export._runtime.calibration");
  const auto normalized = [&](const char* split) {
@@ -1738,172 +1753,181 @@ Json deployment_case(const Json& row, const Arguments& args, const fs::path& roo
    for (std::size_t i = 0; i < selected.size(); ++i) {
     const auto& file = selected.at(i).at("image");
     const auto path = fs::path(string(paths[py::int_(i)]));
-    if (fs::is_symlink(path) || path.filename().string() != file.at("file") || file_record(path) != file)
-     throw std::runtime_error("deployment image order or content differs: " + path.string());
+    if (fs::is_symlink(path) || path.filename().string() != file.at("file") || file_record(path) != file) throw std::runtime_error("deployment image order or content differs: " + path.string());
    }
   };
   require_membership();
-  const auto rows = py::list(calibration_runtime.attr("calibration_batches")(source.string(), "height"_a=side, "width"_a=side, "channels"_a=3));
+  const auto rows = py::list(calibration_runtime.attr("calibration_batches")(source.string(), "height"_a = side, "width"_a = side, "channels"_a = 3));
   require_membership();
   if (py::len(rows) != selected.size()) throw std::runtime_error("upstream normalized split row count differs: " + source.string());
-  const auto array = np.attr("ascontiguousarray")(np.attr("concatenate")(rows, "axis"_a=0));
+  const auto array = np.attr("ascontiguousarray")(np.attr("concatenate")(rows, "axis"_a = 0));
   const auto shape = sequence_json(array.attr("shape"));
   if (shape != Json::array({selected.size(), 3, side, side}) || string(array.attr("dtype").attr("str")) != "<f4")
    throw std::runtime_error("upstream normalized split dtype or geometry differs: " + source.string());
   const auto path = directory / (std::string(split) + ".npy");
-  np.attr("save")(path.string(), array, "allow_pickle"_a=false);
+  np.attr("save")(path.string(), array, "allow_pickle"_a = false);
   auto& input = result["inputs"][split];
   input = file_record(path);
   input["shape"] = shape;
   input["dtype"] = "<f4";
   for (std::size_t i = 0; i < selected.size(); ++i) {
    const auto bytes = array[py::int_(i)].attr("tobytes")();
-   input["rows"].push_back({{"image_id", selected.at(i).at("image_id")}, {"image_sha256", selected.at(i).at("image").at("sha256")},
-                             {"sha256", string(module("hashlib").attr("sha256")(bytes).attr("hexdigest")())}});
+   input["rows"].push_back(
+    {{"image_id", selected.at(i).at("image_id")}, {"image_sha256", selected.at(i).at("image").at("sha256")}, {"sha256", string(module("hashlib").attr("sha256")(bytes).attr("hexdigest")())}});
   }
   return array;
  };
  const auto calibration = normalized("calibration"), held = normalized("held-out");
- const auto graph = module("rfdetr.export.prepare").attr("prepare_export_graph")(model,config,"device"_a="cpu","shape"_a=py::make_tuple(side,side),"batch_size"_a=1,"dynamic_batch"_a=false);
+ const auto graph =
+  module("rfdetr.export.prepare").attr("prepare_export_graph")(model, config, "device"_a = "cpu", "shape"_a = py::make_tuple(side, side), "batch_size"_a = 1, "dynamic_batch"_a = false);
  const auto writer = module("rfdetr.export._onnx.exporter");
- const auto baseline = string(writer.attr("OnnxExporter")(writer.attr("OnnxConfig")("output_dir"_a=directory.string(),"output_name"_a="fp32","opset_version"_a=17))(graph));
+ const auto baseline = string(writer.attr("OnnxExporter")(writer.attr("OnnxConfig")("output_dir"_a = directory.string(), "output_name"_a = "fp32", "opset_version"_a = 17))(graph));
  const auto names = sequence_json(graph.attr("output_names"));
- Json role_names = Json::array({"Boxes","Logits"});
+ Json role_names = Json::array({"Boxes", "Logits"});
  if (row.at("task") == "Segmentation") role_names.push_back("Masks");
  if (row.at("task") == "Keypoints") role_names.push_back("Keypoints");
- Json expected = Json::array({"dets","labels"});
+ Json expected = Json::array({"dets", "labels"});
  if (row.at("task") == "Segmentation") expected.push_back("masks");
  if (row.at("task") == "Keypoints") expected.push_back("keypoints");
  if (names != expected) throw std::runtime_error("upstream graph role inventory differs: " + preset);
  result["output_names"] = names;
  result["output_roles"] = role_names;
  result["input_names"] = sequence_json(graph.attr("input_names"));
- Archive observations(directory,"statistics"), outputs(directory,"outputs");
+ Archive observations(directory, "statistics"), outputs(directory, "outputs");
  AttributePatches patches;
  const py::object original_plan = quant.attr("plan_int8");
- patches.set(quant,"plan_int8",py::cpp_function([&](py::object source) {
+ patches.set(quant, "plan_int8", py::cpp_function([&](py::object source) {
   const auto plan = original_plan(source);
-  Json selection{{"weighted",sequence_json(plan.attr("weighted"))},{"activations",sequence_json(plan.attr("activations"))},
-                 {"nodes",Json::array()},{"selected_weights",Json::object()},{"excluded_weights",Json::array()}};
+  Json selection{
+   {"weighted", sequence_json(plan.attr("weighted"))}, {"activations", sequence_json(plan.attr("activations"))}, {"nodes", Json::array()}, {"selected_weights", Json::object()},
+   {"excluded_weights", Json::array()}
+  };
   const auto selected = selection.at("weighted").get<std::set<std::string>>();
   const auto constants = quant.attr("_constant_weights")(source.attr("graph")).cast<py::dict>();
   const auto numpy_helper = module("onnx.numpy_helper");
   for (py::handle node : source.attr("graph").attr("node")) {
    const auto n = object(node);
    const auto name = string(n.attr("name"));
-   selection["nodes"].push_back({{"name",name},{"op",string(n.attr("op_type"))},{"inputs",sequence_json(n.attr("input"))},{"outputs",sequence_json(n.attr("output"))}});
+   selection["nodes"].push_back({{"name", name}, {"op", string(n.attr("op_type"))}, {"inputs", sequence_json(n.attr("input"))}, {"outputs", sequence_json(n.attr("output"))}});
    if (selected.contains(name)) {
     const auto weight_name = index(n.attr("input"), 1);
     const auto array = numpy_helper.attr("to_array")(constants[weight_name]);
-    selection["selected_weights"][name] = {{"input", string(weight_name)}, {"axis", integer(quant.attr("_weight_axis")(n))},
-      {"dtype", string(array.attr("dtype"))}, {"shape", sequence_json(array.attr("shape"))},
-      {"sha256", string(module("hashlib").attr("sha256")(array.attr("tobytes")()).attr("hexdigest")())}};
+    selection["selected_weights"][name] = {
+     {"input", string(weight_name)}, {"axis", integer(quant.attr("_weight_axis")(n))}, {"dtype", string(array.attr("dtype"))}, {"shape", sequence_json(array.attr("shape"))},
+     {"sha256", string(module("hashlib").attr("sha256")(array.attr("tobytes")()).attr("hexdigest")())}
+    };
    } else if (truth(quant.attr("_holds_weight")(n, constants))) {
     selection["excluded_weights"].push_back(name);
    }
   }
   const auto path = directory / "plan.json";
-  json_write(path,selection);
+  json_write(path, selection);
   result["plan"] = file_record(path);
   return plan;
  }));
- for (const char* function : {"measure_smoothing_scales","calibrate_ranges","measure_mlp_bias_shifts"}) {
+ for (const char* function : {"measure_smoothing_scales", "calibrate_ranges", "measure_mlp_bias_shifts"}) {
   const py::object original_measure = quant.attr(function);
-  patches.set(quant,function,py::cpp_function([&,original_measure,function](py::args values,py::kwargs options) {
-   const auto measured = invoke(original_measure,values,options).cast<py::dict>();
-   for (const auto& pair : measured) observations.add(std::string(function)+"/"+string(pair.first),torch.attr("from_numpy")(np.attr("array")(pair.second,"copy"_a=true)));
+  patches.set(quant, function, py::cpp_function([&, original_measure, function](py::args values, py::kwargs options) {
+   const auto measured = invoke(original_measure, values, options).cast<py::dict>();
+   for (const auto& pair : measured) observations.add(std::string(function) + "/" + string(pair.first), torch.attr("from_numpy")(np.attr("array")(pair.second, "copy"_a = true)));
    return measured;
   }));
  }
- for (const std::string precision : {"fp32","fp16","mixed"}) {
+ for (const std::string precision : {"fp32", "fp16", "mixed"}) {
   const auto input_graph = directory / (precision + ".onnx");
   AttributePatches parser;
   const py::object parse = trt_export.attr("network_from_onnx_path");
-  parser.set(trt_export,"network_from_onnx_path",py::cpp_function([&](py::args values,py::kwargs options) {
+  parser.set(trt_export, "network_from_onnx_path", py::cpp_function([&](py::args values, py::kwargs options) {
    const auto actual = fs::path(string(values[0]));
-   if (fs::weakly_canonical(actual) != fs::weakly_canonical(input_graph)) fs::copy_file(actual,input_graph,fs::copy_options::overwrite_existing);
+   if (fs::weakly_canonical(actual) != fs::weakly_canonical(input_graph)) fs::copy_file(actual, input_graph, fs::copy_options::overwrite_existing);
    result["graphs"][precision] = file_record(input_graph);
-   return invoke(parse,values,options);
+   return invoke(parse, values, options);
   }));
-  py::dict options("output_dir"_a=directory.string(),"dynamic_batch"_a=false,"fp16"_a=precision!="fp32");
-  if (precision == "mixed") { options["quantization"]="int8"; options["calibration_data"]=calibration; }
+  py::dict options("output_dir"_a = directory.string(), "dynamic_batch"_a = false, "fp16"_a = precision != "fp32");
+  if (precision == "mixed") {
+   options["quantization"] = "int8";
+   options["calibration_data"] = calibration;
+  }
   const auto builder = trt_export.attr("TensorRTExporter")(trt_export.attr("TensorRTConfig")(**options));
-  const auto engine = fs::path(string(builder.attr("build_engine")(baseline,"output_name"_a=precision)));
+  const auto engine = fs::path(string(builder.attr("build_engine")(baseline, "output_name"_a = precision)));
   parser.restore();
   if (!result["graphs"].contains(precision)) throw std::runtime_error("upstream builder did not parse the selected ONNX graph");
   result["engines"][precision] = file_record(engine);
   const auto inference = module("rfdetr.export._tensorrt.inference");
-  const auto session = inference.attr("_load_tensorrt_session")(engine.string(),"device"_a="cuda:0","sync_mode"_a=true);
+  const auto session = inference.attr("_load_tensorrt_session")(engine.string(), "device"_a = "cuda:0", "sync_mode"_a = true);
   const auto inspector = session.attr("engine").attr("create_engine_inspector")();
   const auto inspection = Json::parse(string(inspector.attr("get_engine_information")(module("tensorrt").attr("LayerInformationFormat").attr("JSON"))));
-  const auto inspector_path = directory / (precision+"-inspector.json");
-  json_write(inspector_path,inspection);
-  result["inspectors"][precision]=file_record(inspector_path);
-  for (py::ssize_t i=0; i<static_cast<py::ssize_t>(py::len(held)); ++i) {
-   const auto pixels = torch.attr("from_numpy")(index(held,i)).attr("unsqueeze")(0).attr("cuda")();
+  const auto inspector_path = directory / (precision + "-inspector.json");
+  json_write(inspector_path, inspection);
+  result["inspectors"][precision] = file_record(inspector_path);
+  for (py::ssize_t i = 0; i < static_cast<py::ssize_t>(py::len(held)); ++i) {
+   const auto pixels = torch.attr("from_numpy")(index(held, i)).attr("unsqueeze")(0).attr("cuda")();
    py::dict feed;
    feed[graph.attr("input_names")[py::int_(0)]] = pixels;
-   const auto prediction = inference.attr("_run_tensorrt_session")(session,feed);
-   for (std::size_t role=0;role<names.size();++role)
-    outputs.add(precision+"/"+samples.at("held-out").at(static_cast<std::size_t>(i)).at("image_id").dump()+"/"+role_names[role].get<std::string>(),prediction[py::str(names[role].get<std::string>())]);
+   const auto prediction = inference.attr("_run_tensorrt_session")(session, feed);
+   for (std::size_t role = 0; role < names.size(); ++role)
+    outputs.add(
+     precision + "/" + samples.at("held-out").at(static_cast<std::size_t>(i)).at("image_id").dump() + "/" + role_names[role].get<std::string>(), prediction[py::str(names[role].get<std::string>())]);
   }
  }
  patches.restore();
  if (!result.contains("plan")) throw std::runtime_error("upstream mixed build did not run the INT8 planner");
- result["statistics"]=observations.write();
- result["outputs"]=outputs.write();
- result["engine_output_runner"]="rfdetr.export._tensorrt.inference._run_tensorrt_session";
+ result["statistics"] = observations.write();
+ result["outputs"] = outputs.write();
+ result["engine_output_runner"] = "rfdetr.export._tensorrt.inference._run_tensorrt_session";
  // Run the captured upstream mixed ModelProto through its own pinned ORT
  // reference session. Keep these CPU tensors separate from the engine shards.
- const auto mixed_path=directory/"mixed.onnx";
- const auto stack=module("contextlib").attr("ExitStack")();
+ const auto mixed_path = directory / "mixed.onnx";
+ const auto stack = module("contextlib").attr("ExitStack")();
  PythonContext close_stack(stack);
- const auto reference=stack.attr("enter_context")(quant.attr("_probe_session")(mixed_path.string(),module("onnx").attr("load")(mixed_path.string())));
- const auto settings=reference.attr("get_session_options")();
- result["mixed_onnx_runner"]={{"function","rfdetr.export._tensorrt.quantize._probe_session"},
-  {"providers",sequence_json(reference.attr("get_providers")())},{"execution_order",string(settings.attr("execution_order").attr("name"))},
-  {"graph_optimization",string(settings.attr("graph_optimization_level").attr("name"))},{"intra_threads",integer(settings.attr("intra_op_num_threads"))},
-  {"inter_threads",integer(settings.attr("inter_op_num_threads"))},{"graph_sha256",file_record(mixed_path).at("sha256")},
-  {"input_sha256",result.at("inputs").at("held-out").at("sha256")}};
- Archive onnx_outputs(directory,"mixed-onnx-outputs");
- for(std::size_t i=0;i<samples.at("held-out").size();++i) {
+ const auto reference = stack.attr("enter_context")(quant.attr("_probe_session")(mixed_path.string(), module("onnx").attr("load")(mixed_path.string())));
+ const auto settings = reference.attr("get_session_options")();
+ result["mixed_onnx_runner"] = {
+  {"function", "rfdetr.export._tensorrt.quantize._probe_session"}, {"providers", sequence_json(reference.attr("get_providers")())},
+  {"execution_order", string(settings.attr("execution_order").attr("name"))}, {"graph_optimization", string(settings.attr("graph_optimization_level").attr("name"))},
+  {"intra_threads", integer(settings.attr("intra_op_num_threads"))}, {"inter_threads", integer(settings.attr("inter_op_num_threads"))}, {"graph_sha256", file_record(mixed_path).at("sha256")},
+  {"input_sha256", result.at("inputs").at("held-out").at("sha256")}
+ };
+ Archive onnx_outputs(directory, "mixed-onnx-outputs");
+ for (std::size_t i = 0; i < samples.at("held-out").size(); ++i) {
   py::dict feed;
-  feed[index(graph.attr("input_names"),0)]=np.attr("expand_dims")(index(held,i),0);
-  const auto raw=reference.attr("run")(graph.attr("output_names"),feed);
-  if(py::len(raw)!=names.size()) throw std::runtime_error("upstream ORT output inventory differs for "+preset);
-  const auto sample=samples.at("held-out").at(i).at("image_id").dump();
-  for(std::size_t role=0;role<names.size();++role)
-   onnx_outputs.add("mixed/"+sample+"/"+role_names[role].get<std::string>(),torch.attr("from_numpy")(index(raw,role)));
+  feed[index(graph.attr("input_names"), 0)] = np.attr("expand_dims")(index(held, i), 0);
+  const auto raw = reference.attr("run")(graph.attr("output_names"), feed);
+  if (py::len(raw) != names.size()) throw std::runtime_error("upstream ORT output inventory differs for " + preset);
+  const auto sample = samples.at("held-out").at(i).at("image_id").dump();
+  for (std::size_t role = 0; role < names.size(); ++role) onnx_outputs.add("mixed/" + sample + "/" + role_names[role].get<std::string>(), torch.attr("from_numpy")(index(raw, role)));
  }
- result["mixed_onnx_outputs"]=onnx_outputs.write();
+ result["mixed_onnx_outputs"] = onnx_outputs.write();
  return result;
 }
 void generate_quantization(const Arguments& args) {
- const fs::path source=args.upstream, plus=args.plus_upstream, output=args.output, root=output/"references";
- Json source_hashes{{"deployment",verify_source(source,"deployment")},{"plus",verify_source(plus,"plus")}};
- install_source_paths(source,plus);
+ const fs::path source = args.upstream, plus = args.plus_upstream, output = args.output, root = output / "references";
+ Json source_hashes{{"deployment", verify_source(source, "deployment")}, {"plus", verify_source(plus, "plus")}};
+ install_source_paths(source, plus);
  fs::create_directories(root);
- Json manifest{{"mode","quantization"},{"format","mmltk.rfdetr.quantization.v1"},{"fingerprint",args.fingerprint},{"sources",source_pins()},
-  {"source_hashes",source_hashes},{"environment",deployment_environment(source,plus)},{"precision_capability",precision_capability()},
-  {"producer_sha256",digest(support::executable_path())},{"source_manifest_sha256",digest(OracleRoot / "sources.json")},{"samples",deployment_samples(args.weights,root)},{"preprocessing",deployment_preprocessing_examples(root)},{"crafted",deployment_rounding_and_refusals(root)}};
+ Json manifest{
+  {"mode", "quantization"}, {"format", "mmltk.rfdetr.quantization.v1"}, {"fingerprint", args.fingerprint}, {"sources", source_pins()}, {"source_hashes", source_hashes},
+  {"environment", deployment_environment(source, plus)}, {"precision_capability", precision_capability()}, {"producer_sha256", digest(support::executable_path())},
+  {"source_manifest_sha256", digest(OracleRoot / "sources.json")}, {"samples", deployment_samples(args.weights, root)}, {"preprocessing", deployment_preprocessing_examples(root)},
+  {"crafted", deployment_rounding_and_refusals(root)}
+ };
  const auto catalog = Json::parse(rfdetr_native_catalog_json());
- const std::set<std::string> selected{"rf-detr-nano","rf-detr-atto","rf-detr-seg-nano","rf-detr-seg-small","rf-detr-seg-medium","rf-detr-seg-large","rf-detr-keypoint-preview"};
+ const std::set<std::string> selected{"rf-detr-nano", "rf-detr-atto", "rf-detr-seg-nano", "rf-detr-seg-small", "rf-detr-seg-medium", "rf-detr-seg-large", "rf-detr-keypoint-preview"};
  PythonContext guard(module("torch").attr("no_grad")());
  for (const auto& row : catalog.at("presets")) {
   const auto name = row.at("preset_name").get<std::string>();
   if (!selected.contains(name)) continue;
   std::cout << "deployment reference: " << name << std::endl;
   auto record = deployment_case(row, args, root, manifest.at("samples"));
-  const auto path=root/name/"case.json";
-  json_write(path,record);
-  manifest["cases"][name]=file_record(path);
+  const auto path = root / name / "case.json";
+  json_write(path, record);
+  manifest["cases"][name] = file_record(path);
  }
- if (manifest["cases"].size()!=selected.size() || verify_source(source,"deployment")!=source_hashes.at("deployment") || verify_source(plus,"plus")!=source_hashes.at("plus"))
+ if (manifest["cases"].size() != selected.size() || verify_source(source, "deployment") != source_hashes.at("deployment") || verify_source(plus, "plus") != source_hashes.at("plus"))
   throw std::runtime_error("deployment coverage or source identity differs");
- manifest["status"]="quantization_references_complete_native_comparison_pending";
- json_write(output/"manifest.json",manifest);
+ manifest["status"] = "quantization_references_complete_native_comparison_pending";
+ json_write(output / "manifest.json", manifest);
 }
-
 void generate_encoder_pretraining(const Arguments& args) {
  if (support::env("TORCH_ALLOW_TF32_CUBLAS_OVERRIDE") != "0") throw std::runtime_error("encoder FP32 controls require TORCH_ALLOW_TF32_CUBLAS_OVERRIDE=0");
  const fs::path source = args.upstream, plus_source = args.plus_upstream, output = args.output;
@@ -2606,16 +2630,16 @@ Arguments parse_arguments(int argc, char** argv) {
    result.help = true;
    return result;
   }
-  if (option == "--quantization-only" || option == "--check-environment" || option == "--inventory-only" || option == "--encoder-pretraining-only" || option == "--capabilities" || option == "--backward-operators" ||
-      option == "--export-reference") {
+  if (option == "--quantization-only" || option == "--check-environment" || option == "--inventory-only" || option == "--encoder-pretraining-only" || option == "--capabilities" ||
+      option == "--backward-operators" || option == "--export-reference") {
    if (equals != std::string::npos) throw support::ToolError("argument " + option + ": ignored explicit argument", 2);
-   (option == "--inventory-only"             ? result.inventory_only
-    : option == "--quantization-only" ? result.quantization_only
-    : option == "--encoder-pretraining-only" ? result.encoder_pretraining_only
-     : option == "--capabilities"            ? result.capabilities
-      : option == "--backward-operators"     ? result.backward_operators
-       : option == "--export-reference"      ? result.export_reference
-                                             : result.check_environment) = true;
+   (option == "--inventory-only"              ? result.inventory_only
+    : option == "--quantization-only"         ? result.quantization_only
+     : option == "--encoder-pretraining-only" ? result.encoder_pretraining_only
+      : option == "--capabilities"            ? result.capabilities
+       : option == "--backward-operators"     ? result.backward_operators
+        : option == "--export-reference"      ? result.export_reference
+                                              : result.check_environment) = true;
    continue;
   }
   std::string value;

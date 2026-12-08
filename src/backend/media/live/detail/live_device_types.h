@@ -183,9 +183,9 @@ struct DeviceFrameView final : DeviceFrameMetadata {
   return allocation_bytes - static_cast<std::size_t>(pixels - allocation_base);
  }
  [[nodiscard]] bool valid() const noexcept {
-  if (!frame.valid() || !capture_identity.valid() || !allocation_base || !ready || !pitch_bytes || !width || !height ||
-      !capture.sampled.fits_within(capture.source_extent) || initialized_extent.width > allocation_extent.width || initialized_extent.height > allocation_extent.height ||
-      std::size_t{allocation_extent.width} * channels > pitch_bytes) return false;
+  if (!frame.valid() || !capture_identity.valid() || !allocation_base || !ready || !pitch_bytes || !width || !height || !capture.sampled.fits_within(capture.source_extent) ||
+      initialized_extent.width > allocation_extent.width || initialized_extent.height > allocation_extent.height || std::size_t{allocation_extent.width} * channels > pitch_bytes)
+   return false;
   const auto span = common::math::pitched_span_bytes(height, pitch_bytes, std::size_t{width} * channels);
   if (!span || span > remaining_bytes() || span - 1 > std::numeric_limits<CUdeviceptr>::max() - pixels) return false;
   const auto offset = pixels - allocation_base;
@@ -231,8 +231,8 @@ inline DeviceFrameMetadata DeviceFrameMetadata::Captured(const capture::FilledCa
  };
 }
 inline DeviceFrameMetadata DeviceFrameMetadata::From(const DeviceFrameView& view) noexcept { return static_cast<const DeviceFrameMetadata&>(view); }
-inline DeviceFrameView DeviceFrameMetadata::View(const std::uint32_t slot, const CUdeviceptr pixels, const std::size_t pitch_bytes, VisualExtent allocation, std::size_t bytes,
- const cudaEvent_t ready, const cudaStream_t stream) const noexcept {
+inline DeviceFrameView DeviceFrameMetadata::View(
+ const std::uint32_t slot, const CUdeviceptr pixels, const std::size_t pitch_bytes, VisualExtent allocation, std::size_t bytes, const cudaEvent_t ready, const cudaStream_t stream) const noexcept {
  DeviceFrameView view;
  static_cast<DeviceFrameMetadata&>(view) = *this;
  view.slot = slot;

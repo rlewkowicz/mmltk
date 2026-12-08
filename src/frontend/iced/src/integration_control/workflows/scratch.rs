@@ -184,7 +184,9 @@ impl State {
                 phase(driver, Stage::AwaitMutation)
             }
             Stage::SourceRemoved => phase(driver, Stage::BrowseOutput),
-            Stage::BrowseOutput | Stage::BrowseResults if settled && model.settings_edit_available() => {
+            Stage::BrowseOutput | Stage::BrowseResults
+                if settled && model.settings_edit_available() =>
+            {
                 control(widgets, driver, "train.output.browse")
             }
             Stage::Browse if settled && model.settings_edit_available() => control(
@@ -239,10 +241,15 @@ impl State {
                     driver.fail("Resume completed without session evidence");
                     return Task::none();
                 };
-                if snapshot.sources.deployment.as_ref().is_none_or(|result|
-                    result.status != TrainingDeploymentStatus::Deployed || result.precision != DeploymentPrecision::Float16 ||
-                    result.onnxpath.is_empty() || result.enginepath.is_empty()) {
-                    driver.fail("Resumed training did not publish both selected deployment artifacts");
+                if snapshot.sources.deployment.as_ref().is_none_or(|result| {
+                    result.status != TrainingDeploymentStatus::Deployed
+                        || result.precision != DeploymentPrecision::Float16
+                        || result.onnxpath.is_empty()
+                        || result.enginepath.is_empty()
+                }) {
+                    driver.fail(
+                        "Resumed training did not publish both selected deployment artifacts",
+                    );
                     return Task::none();
                 }
                 if train.request.fromscratch
@@ -270,16 +277,29 @@ impl State {
                     "scratch-resumed",
                     [snapshot.local.generationfrontier as f64, 0.0, 0.0, 0.0],
                 );
-                self.previous_open = model.workflow.output.run().map_or(0, |opened| opened.generation);
+                self.previous_open = model
+                    .workflow
+                    .output
+                    .run()
+                    .map_or(0, |opened| opened.generation);
                 phase(driver, Stage::BrowseResults)
             }
             Stage::SavedDeployment if settled => {
-                let Some(opened) = model.workflow.output.run().filter(|opened| opened.generation > self.previous_open) else {
+                let Some(opened) = model
+                    .workflow
+                    .output
+                    .run()
+                    .filter(|opened| opened.generation > self.previous_open)
+                else {
                     return Task::none();
                 };
                 let snapshot = model.workflow.training.as_ref().unwrap();
-                if opened.selected != snapshot.sources.selected || opened.deployment != snapshot.sources.deployment {
-                    driver.fail("Saved training output differs from the completed selection and deployment");
+                if opened.selected != snapshot.sources.selected
+                    || opened.deployment != snapshot.sources.deployment
+                {
+                    driver.fail(
+                        "Saved training output differs from the completed selection and deployment",
+                    );
                     return Task::none();
                 }
                 control(widgets, driver, "train.output.deployment")

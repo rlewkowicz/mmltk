@@ -51,8 +51,8 @@ TEST_CASE("training child carries the complete canonical request including topol
  using Relation = mmltk::frameworks::reflection::catalog_provider_relation<r::TrainRecipeCatalog>;
  Relation::set_override<mmltk::frameworks::reflection::member_path<&r::TrainRecipeSettings::lr>>(value.lane_configuration.models[1].recipe.overrides);
  value.data_policy.balancing = r::TrainBalancing::RareRepeatsStratified;
- value.deployment = r::DeploymentBuild{.precision=r::DeploymentPrecision::MixedInt8Float16,
-   .calibration=r::DeploymentCalibration{r::CalibrationSource::CompiledDataset,"/remote/calibration.bin",37}};
+ value.deployment =
+  r::DeploymentBuild{.precision = r::DeploymentPrecision::MixedInt8Float16, .calibration = r::DeploymentCalibration{r::CalibrationSource::CompiledDataset, "/remote/calibration.bin", 37}};
  value.validation_lanes = 3;
  value.unfreeze_encoder_last_epochs = 4;
  value.disable_augmentation_last_epochs = 7;

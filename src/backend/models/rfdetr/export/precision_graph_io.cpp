@@ -47,7 +47,7 @@ Model parse_model(int fd, const std::filesystem::path& path) {
   default: return "unknown";
  }
 }
-} // namespace
+}  // namespace
 void simplify_graph(ONNX_NAMESPACE::ModelProto& model) {
  try {
   mmltk::common::logging::info([](auto& logger) { logger.info("onnx: checking exported model..."); });
@@ -65,7 +65,7 @@ void simplify_graph(ONNX_NAMESPACE::ModelProto& model) {
                            error.what());
  } catch (const std::exception& error) { throw std::runtime_error(std::string("RF-DETR ONNX simplify failed: ") + error.what()); }
 }
-void set_native_metadata(Model& model,const ModelClassLayout& layout,const RfdetrOutputContract& contract) {
+void set_native_metadata(Model& model, const ModelClassLayout& layout, const RfdetrOutputContract& contract) {
  auto* metadata = model.add_metadata_props();
  metadata->set_key(kClassMetadata);
  metadata->set_value(encode_class_layout(layout));
@@ -85,9 +85,9 @@ void set_native_metadata(Model& model,const ModelClassLayout& layout,const Rfdet
 }
 Model read_model(const std::filesystem::path& model_path) {
  const auto file = common::io::FileHandle::open_nonblocking(model_path);
- const auto snapshot=common::io::FileSnapshot::Read(file.get(),model_path);
- auto model=parse_model(file.get(),model_path);
- snapshot.RequireUnchanged(file.get(),model_path);
+ const auto snapshot = common::io::FileSnapshot::Read(file.get(), model_path);
+ auto model = parse_model(file.get(), model_path);
+ snapshot.RequireUnchanged(file.get(), model_path);
  return model;
 }
 TensorInfo tensor_info(const Value& value_info) {
@@ -111,7 +111,7 @@ TensorInfo tensor_info(const Value& value_info) {
  return info;
 }
 namespace {
-ModelInfo persisted_info(const Model& model,const std::filesystem::path& model_path) {
+ModelInfo persisted_info(const Model& model, const std::filesystem::path& model_path) {
  const auto& graph = model.graph();
  if (graph.input_size() == 0) { throw std::runtime_error("ONNX model has no graph inputs: " + model_path.string()); }
  ModelInfo info;
@@ -133,7 +133,7 @@ ModelInfo persisted_info(const Model& model,const std::filesystem::path& model_p
  }
  return info;
 }
-ModelInfo resolve_info(ModelInfo info,std::span<const RfdetrNamedOutputRole> roles,std::optional<RfdetrOutputContract> contract) {
+ModelInfo resolve_info(ModelInfo info, std::span<const RfdetrNamedOutputRole> roles, std::optional<RfdetrOutputContract> contract) {
  if (contract) {
   if (info.output_contract && info.output_contract != contract) throw std::invalid_argument("ONNX task/schema metadata disagrees with descriptor");
   info.output_contract = std::move(contract);
@@ -143,16 +143,18 @@ ModelInfo resolve_info(ModelInfo info,std::span<const RfdetrNamedOutputRole> rol
  if (info.class_layout && info.class_layout->slots.size() != static_cast<std::size_t>(info.num_classes)) throw std::invalid_argument("ONNX class layout disagrees with logits width");
  return info;
 }
-ModelInfo effective_info(const Model& model,const std::filesystem::path& model_path,std::span<const RfdetrNamedOutputRole> roles,std::optional<RfdetrOutputContract> contract,std::optional<DeploymentArtifactFact> external) {
- auto info=persisted_info(model,model_path);
- if (external && info.deployment && external!=info.deployment) throw std::invalid_argument("authoritative deployment facts disagree");
- if (external) info.deployment=std::move(external);
- return resolve_info(std::move(info),roles,std::move(contract));
+ModelInfo effective_info(const Model& model, const std::filesystem::path& model_path, std::span<const RfdetrNamedOutputRole> roles, std::optional<RfdetrOutputContract> contract,
+ std::optional<DeploymentArtifactFact> external) {
+ auto info = persisted_info(model, model_path);
+ if (external && info.deployment && external != info.deployment) throw std::invalid_argument("authoritative deployment facts disagree");
+ if (external) info.deployment = std::move(external);
+ return resolve_info(std::move(info), roles, std::move(contract));
 }
-} // namespace
-ModelInfo inspect(const Model& model, const std::filesystem::path& model_path, std::span<const RfdetrNamedOutputRole> roles, std::optional<RfdetrOutputContract> contract,std::optional<DeploymentArtifactFact> external) {
- auto info=effective_info(model,model_path,roles,std::move(contract),std::move(external));
- verify_graph_precision(model,info.deployment);
+}  // namespace
+ModelInfo inspect(const Model& model, const std::filesystem::path& model_path, std::span<const RfdetrNamedOutputRole> roles, std::optional<RfdetrOutputContract> contract,
+ std::optional<DeploymentArtifactFact> external) {
+ auto info = effective_info(model, model_path, roles, std::move(contract), std::move(external));
+ verify_graph_precision(model, info.deployment);
  return info;
 }
 namespace {
@@ -160,12 +162,27 @@ std::size_t raw_tensor_size(const Tensor& tensor) {
  const auto count = element_count(tensor);
  std::size_t width;
  switch (tensor.data_type()) {
-  case Tensor::INT4: case Tensor::UINT4: case Tensor::FLOAT4E2M1: return count / 2 + count % 2;
-  case Tensor::INT8: case Tensor::UINT8: case Tensor::BOOL: case Tensor::FLOAT8E4M3FN: case Tensor::FLOAT8E4M3FNUZ:
-  case Tensor::FLOAT8E5M2: case Tensor::FLOAT8E5M2FNUZ: return count;
-  case Tensor::INT16: case Tensor::UINT16: case Tensor::FLOAT16: case Tensor::BFLOAT16: width = 2; break;
-  case Tensor::INT32: case Tensor::UINT32: case Tensor::FLOAT: width = 4; break;
-  case Tensor::INT64: case Tensor::UINT64: case Tensor::DOUBLE: case Tensor::COMPLEX64: width = 8; break;
+  case Tensor::INT4:
+  case Tensor::UINT4:
+  case Tensor::FLOAT4E2M1: return count / 2 + count % 2;
+  case Tensor::INT8:
+  case Tensor::UINT8:
+  case Tensor::BOOL:
+  case Tensor::FLOAT8E4M3FN:
+  case Tensor::FLOAT8E4M3FNUZ:
+  case Tensor::FLOAT8E5M2:
+  case Tensor::FLOAT8E5M2FNUZ: return count;
+  case Tensor::INT16:
+  case Tensor::UINT16:
+  case Tensor::FLOAT16:
+  case Tensor::BFLOAT16: width = 2; break;
+  case Tensor::INT32:
+  case Tensor::UINT32:
+  case Tensor::FLOAT: width = 4; break;
+  case Tensor::INT64:
+  case Tensor::UINT64:
+  case Tensor::DOUBLE:
+  case Tensor::COMPLEX64: width = 8; break;
   case Tensor::COMPLEX128: width = 16; break;
   default: throw std::invalid_argument("unsupported external ONNX tensor type: " + tensor.name());
  }
@@ -217,7 +234,7 @@ struct ExternalSpan {
  Tensor* tensor;
  std::size_t offset, bytes;
 };
-void materialize_sidecars(Model& model, const std::filesystem::path& directory, AdmittedGraph::SourceFiles& files,bool payload) {
+void materialize_sidecars(Model& model, const std::filesystem::path& directory, AdmittedGraph::SourceFiles& files, bool payload) {
  // Protobuf containers retain their structure while groups borrow the individual tensors.
  std::map<std::filesystem::path, std::vector<ExternalSpan>> groups;
  const auto base = directory.string();
@@ -226,9 +243,12 @@ void materialize_sidecars(Model& model, const std::filesystem::path& directory, 
   std::string location;
   std::size_t offset = 0, length = 0;
   for (const auto& field : tensor.external_data()) {
-   if (field.key() == "location") location = field.value();
-   else if (field.key() == "offset") offset = external_extent(field);
-   else if (field.key() == "length") length = external_extent(field);
+   if (field.key() == "location")
+    location = field.value();
+   else if (field.key() == "offset")
+    offset = external_extent(field);
+   else if (field.key() == "length")
+    length = external_extent(field);
   }
   // Use ONNX's own model-relative path admission before opening any span.
   const auto path = mmltk_onnx::checker::resolve_external_data_location(base, location, tensor.name());
@@ -240,10 +260,10 @@ void materialize_sidecars(Model& model, const std::filesystem::path& directory, 
   }
   // The checker can return a resolved path. Retain the model-relative selection
   // too so a later alias change cannot reuse the previous tensor admission.
-  const auto named=directory/location;
-  if (named!=std::filesystem::path(path)) {
-   auto [selected,fresh]=files.try_emplace(named,it->second);
-   if (selected->second!=it->second) throw std::runtime_error("external ONNX tensor selection changed: "+named.string());
+  const auto named = directory / location;
+  if (named != std::filesystem::path(path)) {
+   auto [selected, fresh] = files.try_emplace(named, it->second);
+   if (selected->second != it->second) throw std::runtime_error("external ONNX tensor selection changed: " + named.string());
    if (fresh) selected->second.RequireUnchanged(named);
   }
   const auto bytes = raw_tensor_size(tensor);
@@ -262,93 +282,88 @@ void materialize_sidecars(Model& model, const std::filesystem::path& directory, 
    raw->resize(bytes);
    try {
     file.pread_all(raw->data(), bytes, offset);
-   } catch (const std::runtime_error& error) {
-    throw std::runtime_error("failed to read external ONNX tensor " + tensor->name() + " from " + path.string() + ": " + error.what());
-   }
+   } catch (const std::runtime_error& error) { throw std::runtime_error("failed to read external ONNX tensor " + tensor->name() + " from " + path.string() + ": " + error.what()); }
    tensor->set_data_location(Tensor::DEFAULT);
    tensor->clear_external_data();
   }
   snapshot.RequireUnchanged(file.get(), path);
  }
 }
-} // namespace
+}  // namespace
 void AdmittedGraph::require_sources_unchanged() const {
  for (const auto& [path, snapshot] : source_files_) {
   if (common::io::FileSnapshot::ReadIfRegular(path) != snapshot) throw std::runtime_error("ONNX source changed since admission: " + path.string());
  }
 }
-ModelInfo verify_prepared_graph(const AdmittedGraph& source,const Model& model) {
- const auto& expected=source.model_info();
- const auto embedded=persisted_info(source.source(),expected.model_path);
- auto reopened=persisted_info(model,expected.model_path);
- if(reopened.output_contract!=embedded.output_contract || reopened.class_layout!=embedded.class_layout ||
-    !std::ranges::equal(reopened.outputs,embedded.outputs,std::ranges::equal_to{},&TensorInfo::role,&TensorInfo::role))
+ModelInfo verify_prepared_graph(const AdmittedGraph& source, const Model& model) {
+ const auto& expected = source.model_info();
+ const auto embedded = persisted_info(source.source(), expected.model_path);
+ auto reopened = persisted_info(model, expected.model_path);
+ if (reopened.output_contract != embedded.output_contract || reopened.class_layout != embedded.class_layout ||
+     !std::ranges::equal(reopened.outputs, embedded.outputs, std::ranges::equal_to{}, &TensorInfo::role, &TensorInfo::role))
   throw std::runtime_error("prepared graph changed embedded RF-DETR roles or schema");
- auto actual=resolve_info(std::move(reopened),source.descriptor_roles_,source.descriptor_contract_);
- require_matching_model_bindings(expected,actual);
+ auto actual = resolve_info(std::move(reopened), source.descriptor_roles_, source.descriptor_contract_);
+ require_matching_model_bindings(expected, actual);
  return actual;
 }
-std::filesystem::path onnx_parser_path(const common::io::FileHandle& file) {
- return std::filesystem::path("/proc/self/fd")/std::to_string(file.get());
-}
-StagedGraph stage_prepared_graph(const AdmittedGraph& source,const Model& model,const std::optional<std::filesystem::path>& fresh_path) {
+std::filesystem::path onnx_parser_path(const common::io::FileHandle& file) { return std::filesystem::path("/proc/self/fd") / std::to_string(file.get()); }
+StagedGraph stage_prepared_graph(const AdmittedGraph& source, const Model& model, const std::optional<std::filesystem::path>& fresh_path) {
  source.require_sources_unchanged();
- const auto target=fresh_path ? *fresh_path : std::filesystem::temp_directory_path();
+ const auto target = fresh_path ? *fresh_path : std::filesystem::temp_directory_path();
  common::io::FileHandle writer;
  if (fresh_path) {
-  writer=common::io::FileHandle(::open(target.c_str(),O_CREAT|O_EXCL|O_WRONLY|O_CLOEXEC,0600));
-  if (writer.get()<0) throw std::system_error(errno,std::generic_category(),"creating staged ONNX graph "+target.string());
+  writer = common::io::FileHandle(::open(target.c_str(), O_CREAT | O_EXCL | O_WRONLY | O_CLOEXEC, 0600));
+  if (writer.get() < 0) throw std::system_error(errno, std::generic_category(), "creating staged ONNX graph " + target.string());
  } else {
-  const common::io::FileHandle directory(::open(target.c_str(),O_PATH|O_DIRECTORY|O_CLOEXEC));
-  if (directory.get()<0) throw std::system_error(errno,std::generic_category(),"opening temporary ONNX directory "+target.string());
-  auto temporary=(onnx_parser_path(directory)/".mmltk-onnx-XXXXXX").string();
-  writer=common::io::FileHandle::create_unique_output(temporary,0,0600);
-  if (::unlink(temporary.c_str())!=0) throw std::system_error(errno,std::generic_category(),"unlinking private ONNX file in "+target.string());
+  const common::io::FileHandle directory(::open(target.c_str(), O_PATH | O_DIRECTORY | O_CLOEXEC));
+  if (directory.get() < 0) throw std::system_error(errno, std::generic_category(), "opening temporary ONNX directory " + target.string());
+  auto temporary = (onnx_parser_path(directory) / ".mmltk-onnx-XXXXXX").string();
+  writer = common::io::FileHandle::create_unique_output(temporary, 0, 0600);
+  if (::unlink(temporary.c_str()) != 0) throw std::system_error(errno, std::generic_category(), "unlinking private ONNX file in " + target.string());
  }
- if(!model.SerializeToFileDescriptor(writer.get())) throw std::runtime_error("writing staged ONNX graph "+target.string());
- if(::fsync(writer.get())!=0) throw std::system_error(errno,std::generic_category(),"syncing staged ONNX graph "+target.string());
- const auto name=fresh_path ? *fresh_path : onnx_parser_path(writer);
- const auto snapshot=common::io::FileSnapshot::Read(writer.get(),name);
- auto file=common::io::FileHandle::open_nonblocking(name);
- snapshot.RequireUnchanged(file.get(),name);
- auto reopened=parse_model(file.get(),name);
+ if (!model.SerializeToFileDescriptor(writer.get())) throw std::runtime_error("writing staged ONNX graph " + target.string());
+ if (::fsync(writer.get()) != 0) throw std::system_error(errno, std::generic_category(), "syncing staged ONNX graph " + target.string());
+ const auto name = fresh_path ? *fresh_path : onnx_parser_path(writer);
+ const auto snapshot = common::io::FileSnapshot::Read(writer.get(), name);
+ auto file = common::io::FileHandle::open_nonblocking(name);
+ snapshot.RequireUnchanged(file.get(), name);
+ auto reopened = parse_model(file.get(), name);
  mmltk_onnx::checker::check_model(reopened);
- auto info=verify_prepared_graph(source,reopened);
+ auto info = verify_prepared_graph(source, reopened);
  if (info.deployment != deployment_fact(model)) throw std::runtime_error("staged deployment provenance disagrees with prepared graph");
- verify_graph_precision(reopened,info.deployment);
- snapshot.RequireUnchanged(file.get(),name);
+ verify_graph_precision(reopened, info.deployment);
+ snapshot.RequireUnchanged(file.get(), name);
  source.require_sources_unchanged();
- return {std::move(file),snapshot,std::move(info)};
+ return {std::move(file), snapshot, std::move(info)};
 }
-AdmittedGraph open_source_graph(const std::filesystem::path& path,std::span<const RfdetrNamedOutputRole> roles,
-                                std::optional<RfdetrOutputContract> contract,std::optional<DeploymentArtifactFact> external,
-                                const DeploymentBuild* build,bool as_supplied,const std::filesystem::path& selected_training_split,bool materialize) {
+AdmittedGraph open_source_graph(const std::filesystem::path& path, std::span<const RfdetrNamedOutputRole> roles, std::optional<RfdetrOutputContract> contract,
+ std::optional<DeploymentArtifactFact> external, const DeploymentBuild* build, bool as_supplied, const std::filesystem::path& selected_training_split, bool materialize) {
  const auto source = std::filesystem::absolute(path);
  const auto file = common::io::FileHandle::open_nonblocking(source);
  const auto snapshot = common::io::FileSnapshot::Read(file.get(), source);
  AdmittedGraph admitted;
  admitted.source_ = parse_model(file.get(), source);
  admitted.source_files_.emplace(source, snapshot);
- admitted.descriptor_roles_.assign(roles.begin(),roles.end());
- admitted.descriptor_contract_=std::move(contract);
- admitted.model_info_=effective_info(admitted.source(),path,admitted.descriptor_roles_,admitted.descriptor_contract_,std::move(external));
+ admitted.descriptor_roles_.assign(roles.begin(), roles.end());
+ admitted.descriptor_contract_ = std::move(contract);
+ admitted.model_info_ = effective_info(admitted.source(), path, admitted.descriptor_roles_, admitted.descriptor_contract_, std::move(external));
  if (build) {
   auto effective = *build;
   if (as_supplied && !admitted.model_info_.input.shape.empty() && admitted.model_info_.input.shape.front() > 0)
-   effective.batch_size = common::math::checked_cast<int>(admitted.model_info_.input.shape.front(),"ONNX batch exceeds deployment capacity");
+   effective.batch_size = common::math::checked_cast<int>(admitted.model_info_.input.shape.front(), "ONNX batch exceeds deployment capacity");
   admitted.input_ = admit_deployment_input(admitted.model_info_, effective, selected_training_split);
   if (build->precision != DeploymentPrecision::Float32) check_graph_input(admitted.source(), admitted.input(), build->precision == DeploymentPrecision::MixedInt8Float16);
  }
- const auto& info=admitted.model_info_;
- const bool dynamic=build && admitted.input_.graph_batch<0;
- materialize_sidecars(admitted.source_, source.parent_path(), admitted.source_files_,materialize || info.deployment || dynamic);
- verify_graph_precision(admitted.source(),info.deployment,dynamic);
+ const auto& info = admitted.model_info_;
+ const bool dynamic = build && admitted.input_.graph_batch < 0;
+ materialize_sidecars(admitted.source_, source.parent_path(), admitted.source_files_, materialize || info.deployment || dynamic);
+ verify_graph_precision(admitted.source(), info.deployment, dynamic);
  snapshot.RequireUnchanged(file.get(), source);
  admitted.require_sources_unchanged();
  return admitted;
 }
-AdmittedGraph open_graph(const std::filesystem::path& path, const DeploymentBuild& request, std::span<const RfdetrNamedOutputRole> roles,
-                         std::optional<RfdetrOutputContract> contract, const std::filesystem::path& selected_training_split, bool as_supplied,std::optional<DeploymentArtifactFact> external) {
- return open_source_graph(path,roles,std::move(contract),std::move(external),&request,as_supplied,selected_training_split);
+AdmittedGraph open_graph(const std::filesystem::path& path, const DeploymentBuild& request, std::span<const RfdetrNamedOutputRole> roles, std::optional<RfdetrOutputContract> contract,
+ const std::filesystem::path& selected_training_split, bool as_supplied, std::optional<DeploymentArtifactFact> external) {
+ return open_source_graph(path, roles, std::move(contract), std::move(external), &request, as_supplied, selected_training_split);
 }
-} // namespace mmltk::backend::models::rfdetr::precision
+}  // namespace mmltk::backend::models::rfdetr::precision

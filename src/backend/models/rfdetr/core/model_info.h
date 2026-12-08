@@ -14,7 +14,9 @@
 #include <string_view>
 #include "src/backend/models/rfdetr/contract/deployment.h"
 #include <vector>
-namespace mmltk::backend::ml::runtime { struct RuntimeModelInfo; }
+namespace mmltk::backend::ml::runtime {
+struct RuntimeModelInfo;
+}
 namespace mmltk::backend::models::rfdetr {
 struct TensorInfo {
  std::string name;

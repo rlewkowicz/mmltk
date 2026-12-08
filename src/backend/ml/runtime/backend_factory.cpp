@@ -24,16 +24,15 @@ RuntimeStatus runtime_physical_failure(const RuntimeStatus status) noexcept { re
 RuntimeStatus runtime_physical_failure(const std::exception_ptr& failure) noexcept {
  if (!failure) return kRuntimeSuccess;
  RuntimeStatus status = kRuntimeSuccess;
- try { std::rethrow_exception(failure); }
- catch (const CudaOperationError& error) { status = error.status(); }
- catch (const frameworks::gpu::CudaError& error) { status = error.status(); }
- catch (const frameworks::gpu::CudaContextFailure&) { status = cudaErrorUnknown; }
- catch (const frameworks::gpu::ImageFailure& error) {
+ try {
+  std::rethrow_exception(failure);
+ } catch (const CudaOperationError& error) { status = error.status(); } catch (const frameworks::gpu::CudaError& error) {
+  status = error.status();
+ } catch (const frameworks::gpu::CudaContextFailure&) { status = cudaErrorUnknown; } catch (const frameworks::gpu::ImageFailure& error) {
   status = runtime_physical_failure(error.primary());
   if (status == kRuntimeSuccess) status = runtime_physical_failure(error.secondary());
   if (status == kRuntimeSuccess && frameworks::gpu::is_image_execution_failure(failure)) status = cudaErrorUnknown;
- }
- catch (...) {}
+ } catch (...) {}
  return runtime_physical_failure(status);
 }
 struct RuntimeBackend::TerminalCustody final {
@@ -41,8 +40,7 @@ struct RuntimeBackend::TerminalCustody final {
  frameworks::gpu::TerminalCudaRetirementLease lease = frameworks::gpu::ReserveTerminalCudaLease(owner);
  std::unique_ptr<RuntimeBackend> native;
 };
-RuntimeBackend::RuntimeBackend(const std::int32_t device, const BorrowedCommandStream command_stream)
-    : terminal_(std::make_shared<TerminalCustody>()), lane_(device, command_stream) {}
+RuntimeBackend::RuntimeBackend(const std::int32_t device, const BorrowedCommandStream command_stream) : terminal_(std::make_shared<TerminalCustody>()), lane_(device, command_stream) {}
 std::shared_ptr<RuntimeBackend> RuntimeBackend::Own(std::unique_ptr<RuntimeBackend> native) {
  auto* lane = native.get();
  return {lane, [owner = std::move(native)](RuntimeBackend*) mutable noexcept {
@@ -83,13 +81,13 @@ public:
  explicit operator bool() const noexcept { return acquired_; }
  LaneAccess(const LaneAccess&) = delete;
  LaneAccess& operator=(const LaneAccess&) = delete;
+
 private:
  std::atomic<std::thread::id>& thread_;
  bool acquired_ = false;
 };
-RuntimeSubmission RuntimeBackend::Run(
- const RuntimeTensorBuffer& input, std::span<RuntimeTensorBuffer> outputs, const RuntimeOutputBinding output_binding, const RuntimeContinuation continuation, std::shared_ptr<void> retained_storage,
- RuntimeFailureClassifier& classify_failure, RuntimeExecutionPurpose purpose) {
+RuntimeSubmission RuntimeBackend::Run(const RuntimeTensorBuffer& input, std::span<RuntimeTensorBuffer> outputs, const RuntimeOutputBinding output_binding, const RuntimeContinuation continuation,
+ std::shared_ptr<void> retained_storage, RuntimeFailureClassifier& classify_failure, RuntimeExecutionPurpose purpose) {
  auto owner = weak_from_this().lock();
  if (!owner) throw std::logic_error("runtime lane must have shared lifetime ownership");
  std::shared_ptr<void> released;
@@ -121,7 +119,8 @@ RuntimeSubmission RuntimeBackend::Run(
     state_ = LaneState::Terminal;
     first_failure_ = primary != kRuntimeSuccess ? primary : settled;
     if (primary == kRuntimeSuccess) retirement_failure = settled;
-   } else state_ = LaneState::Idle;
+   } else
+    state_ = LaneState::Idle;
   }
   if (output_binding.discard) output_binding.discard(output_binding.context);
   if (retirement_failure != kRuntimeSuccess) throw CudaOperationError{retirement_failure, "unsettled runtime submission"};
@@ -144,8 +143,7 @@ void RuntimeBackend::ReleaseAfterCompletion(RuntimeSubmission&& submission) {
 void RuntimeBackend::AbandonSubmission(const std::uint64_t generation) noexcept {
  std::shared_ptr<void> released;
  LaneAccess access(*this);
- if (access && state_ == LaneState::Active && generation == generation_ && active_submission_)
-  static_cast<void>(SettleActive(false, LaneState::Idle, released));
+ if (access && state_ == LaneState::Active && generation == generation_ && active_submission_) static_cast<void>(SettleActive(false, LaneState::Idle, released));
 }
 RuntimeStatus RuntimeBackend::Close() noexcept {
  std::shared_ptr<void> released;

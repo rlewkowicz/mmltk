@@ -95,14 +95,12 @@ bool has_low_precision_values(const torch::jit::Block& block) {
 }
 }  // namespace
 thread_local ExportTraceModules* ExportTraceModules::active_ = nullptr;
-ExportTraceModules::ExportTraceModules(const torch::nn::Module& root)
-    : graph_(nullptr), previous_(active_) {
+ExportTraceModules::ExportTraceModules(const torch::nn::Module& root) : graph_(nullptr), previous_(active_) {
  const auto& state = torch::jit::tracer::getTracingState();
  if (!state || !state->graph) throw std::logic_error("RF-DETR ONNX export forward requires an active trace");
  graph_ = state->graph.get();
  const auto base = graph_->current_scope()->getRoot();
- for (const auto& member : root.named_modules("", false))
-  origins_.emplace(member.value().get(), base->push(c10::Symbol::scope(member.key())));
+ for (const auto& member : root.named_modules("", false)) origins_.emplace(member.value().get(), base->push(c10::Symbol::scope(member.key())));
  active_ = this;
 }
 ExportTraceModules::~ExportTraceModules() { active_ = previous_; }

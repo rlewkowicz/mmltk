@@ -110,7 +110,7 @@ TrainingSelection read_training_selection(const std::filesystem::path& path, Art
  validate_training_selection(selected);
  TrainingArtifactAdmission admission(selected.artifact, stop);
  identity.RequireUnchanged(path);
- if (evidence) *evidence = {admission.evidence(), [path, identity](std::stop_token){ identity.RequireUnchanged(path); }};
+ if (evidence) *evidence = {admission.evidence(), [path, identity](std::stop_token) { identity.RequireUnchanged(path); }};
  return selected;
 }
 void write_training_manifest(const std::filesystem::path& path, const TrainingSessionManifest& value) {

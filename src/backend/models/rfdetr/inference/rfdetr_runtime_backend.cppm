@@ -49,16 +49,16 @@ struct ResolvedInferenceArtifact final {
  std::optional<InferenceArtifactKind> build_source{};
  [[nodiscard]] InferenceArtifactKind input_kind() const noexcept { return build_source.value_or(kind); }
  ArtifactEvidence selection;
- std::optional<DeploymentBuild> deployment;
+ std::optional<DeploymentBuild> deployment{};
 };
-[[nodiscard]] ResolvedInferenceArtifact resolve_inference_artifact(const ModelArtifactRequest& artifacts, std::optional<InferenceArtifactKind> backend,
-                                                                  std::optional<DeploymentBuild> deployment = {}, ArtifactEvidence selection = {});
+[[nodiscard]] ResolvedInferenceArtifact resolve_inference_artifact(
+ const ModelArtifactRequest& artifacts, std::optional<InferenceArtifactKind> backend, std::optional<DeploymentBuild> deployment = {}, ArtifactEvidence selection = {});
 struct RfdetrRuntimeBackendOptions final {
- ModelArtifactRequest artifacts;
- std::optional<InferenceArtifactKind> backend;
- std::optional<DeploymentBuild> deployment;
- ArtifactEvidence selection;
- RfdetrRuntimeLaneOptions lane;
+ ModelArtifactRequest artifacts{};
+ std::optional<InferenceArtifactKind> backend{};
+ std::optional<DeploymentBuild> deployment{};
+ ArtifactEvidence selection{};
+ RfdetrRuntimeLaneOptions lane{};
  [[nodiscard]] ResolvedInferenceArtifact Resolve() const;
 };
 [[nodiscard]] ModelArtifactRequest select_inference_artifact(const ModelArtifactRequest& artifacts, const ResolvedInferenceArtifact& resolved);
@@ -104,7 +104,7 @@ public:
  [[nodiscard]] mmltk::backend::ml::runtime::RuntimeStatus Close() noexcept;
  [[nodiscard]] std::span<const RfdetrNamedOutputRole> output_roles() const noexcept;
  [[nodiscard]] std::shared_ptr<RfdetrRuntimeBackend> MakeLane(
-  mmltk::backend::ml::runtime::BorrowedCommandStream command_stream, std::shared_ptr<mmltk::frameworks::gpu::TerminalCudaRetirementOwner> retirement = {},std::stop_token stop = {}) const;
+  mmltk::backend::ml::runtime::BorrowedCommandStream command_stream, std::shared_ptr<mmltk::frameworks::gpu::TerminalCudaRetirementOwner> retirement = {}, std::stop_token stop = {}) const;
 
 private:
  struct Installation;
@@ -112,8 +112,8 @@ private:
  [[nodiscard]] mmltk::backend::ml::runtime::RuntimeSubmission Submit(const mmltk::backend::ml::runtime::RuntimeTensorBuffer& input,
   std::span<mmltk::backend::ml::runtime::AnalysisAnnotationStorage> annotations, std::span<RfdetrOutputSelection> selections, bool include_masks, float confidence_threshold,
   mmltk::backend::ml::runtime::RuntimeExecutionPurpose purpose);
- explicit RfdetrRuntimeBackend(std::shared_ptr<mmltk::backend::ml::runtime::RuntimeBackend> lane, std::shared_ptr<const Installation> installation, std::uint32_t static_resolution, std::size_t maximum_detections,
-  std::shared_ptr<const ResolvedClassLayout> layout, RfdetrOutputContract output_contract, std::vector<RfdetrNamedOutputRole> output_roles,
+ explicit RfdetrRuntimeBackend(std::shared_ptr<mmltk::backend::ml::runtime::RuntimeBackend> lane, std::shared_ptr<const Installation> installation, std::uint32_t static_resolution,
+  std::size_t maximum_detections, std::shared_ptr<const ResolvedClassLayout> layout, RfdetrOutputContract output_contract, std::vector<RfdetrNamedOutputRole> output_roles,
   std::shared_ptr<mmltk::frameworks::gpu::TerminalCudaRetirementOwner> retirement, mmltk::frameworks::gpu::PinnedHostBuffer::Operations operations);
  std::shared_ptr<mmltk::backend::ml::runtime::RuntimeBackend> lane_;
  std::uint32_t static_resolution_ = 0U;

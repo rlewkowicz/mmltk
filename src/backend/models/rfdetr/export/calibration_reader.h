@@ -9,8 +9,9 @@
 #include <stop_token>
 #include <stdexcept>
 #include <vector>
-
-namespace mmltk::backend::data { class CompiledDataset; }
+namespace mmltk::backend::data {
+class CompiledDataset;
+}
 namespace mmltk::backend::models::rfdetr::precision {
 class CalibrationCancelled final : public std::runtime_error {
 public:
@@ -38,6 +39,7 @@ public:
  [[nodiscard]] DeploymentArtifactFact deployment_fact(std::stop_token stop = {});
  [[nodiscard]] std::function<void(std::stop_token)> source_verifier() const;
  void require_sources_unchanged(std::stop_token stop = {}) const;
+
 private:
  struct State;
  std::unique_ptr<State> state_;

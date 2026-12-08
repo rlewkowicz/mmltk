@@ -47,107 +47,105 @@ std::string tensorrt_engine_compatibility(int device) {
         std::to_string(driver) + "/" + std::to_string(runtime);
 }
 namespace detail {
- int32_t EngineErrors::getNbErrors() const noexcept {
+int32_t EngineErrors::getNbErrors() const noexcept {
+ std::scoped_lock lock(mutex_);
+ return std::min(reports_.count, kCapacity);
+}
+nvinfer1::ErrorCode EngineErrors::getErrorCode(int32_t index) const noexcept {
+ std::scoped_lock lock(mutex_);
+ return index >= 0 && index < std::min(reports_.count, kCapacity) ? reports_.codes[index] : nvinfer1::ErrorCode::kUNSPECIFIED_ERROR;
+}
+bool EngineErrors::hasOverflowed() const noexcept {
+ std::scoped_lock lock(mutex_);
+ return reports_.overflow;
+}
+void EngineErrors::clear() noexcept {
+ std::scoped_lock lock(mutex_);
+ reports_ = {};
+ cancellation_only_ = true;
+}
+bool EngineErrors::reportError(nvinfer1::ErrorCode code, ErrorDesc description) noexcept {
+ using Code = nvinfer1::ErrorCode;
+ const bool physical = code == Code::kINTERNAL_ERROR;
+ const bool allocation = code == Code::kFAILED_ALLOCATION;
+ {
   std::scoped_lock lock(mutex_);
-  return std::min(reports_.count, kCapacity);
+  const std::string_view message = description ? description : "";
+  const auto contains = [&](std::string_view word) { return std::ranges::search(message, word, [](unsigned char a, unsigned char b) { return std::tolower(a) == b; }).begin() != message.end(); };
+  cancellation_only_ = cancellation_only_ && code == Code::kFAILED_EXECUTION && (contains("cancel") || contains("abort") || contains("interrupted"));
+  const bool full = reports_.count >= kCapacity;
+  if (!full || (physical && !reports_.physical) || (allocation && !reports_.allocation)) reports_.codes[reports_.count++] = code;
+  reports_.overflow |= full;
+  reports_.physical |= physical;
+  reports_.allocation |= allocation;
  }
- nvinfer1::ErrorCode EngineErrors::getErrorCode(int32_t index) const noexcept {
-  std::scoped_lock lock(mutex_);
-  return index >= 0 && index < std::min(reports_.count, kCapacity) ? reports_.codes[index] : nvinfer1::ErrorCode::kUNSPECIFIED_ERROR;
+ logger_.log(nvinfer1::ILogger::Severity::kERROR, description);
+ return physical;
+}
+std::optional<EngineErrors::Reports> EngineErrors::Observe() const noexcept {
+ std::scoped_lock lock(mutex_);
+ if (!reports_.count) return {};
+ return reports_;
+}
+std::exception_ptr EngineErrors::Reports::Failure(cudaError_t cuda, std::string_view operation, bool cache) const {
+ using Code = nvinfer1::ErrorCode;
+ namespace gpu = frameworks::gpu;
+ bool integrity = cache && count != 0 && !overflow;
+ std::exception_ptr reported;
+ for (const auto code : recorded()) {
+  integrity = integrity && (code == Code::kINVALID_ARGUMENT || code == Code::kINVALID_CONFIG);
+  reported = gpu::combine_image_failures(reported, std::make_exception_ptr(TensorRtOperationError(static_cast<std::int32_t>(code), operation)));
  }
- bool EngineErrors::hasOverflowed() const noexcept {
-  std::scoped_lock lock(mutex_);
-  return reports_.overflow;
+ if (cuda == cudaSuccess && allocation && !physical) cuda = cudaErrorMemoryAllocation;
+ if (cuda != cudaSuccess) {
+  const auto primary = std::make_exception_ptr(gpu::CudaError(cuda, std::string(operation).c_str()));
+  if (physical || gpu::cuda_shared_failure(cuda)) return std::make_exception_ptr(gpu::ImageStreamExecutionFailure(primary, reported));
+  return std::make_exception_ptr(gpu::ImageFailure(primary, reported));
  }
- void EngineErrors::clear() noexcept {
-  std::scoped_lock lock(mutex_);
-  reports_ = {};
-  cancellation_only_ = true;
+ if (physical) return std::make_exception_ptr(gpu::ImageStreamExecutionFailure(reported));
+ if (integrity) return std::make_exception_ptr(TensorRtCacheIntegrityError(std::string(operation)));
+ return reported ? reported : std::make_exception_ptr(std::runtime_error(std::string(operation)));
+}
+void EngineErrors::Check(bool succeeded, std::string_view operation, bool cache) const {
+ const auto reports = Observe();
+ if (!succeeded || reports) std::rethrow_exception(reports.value_or(Reports{}).Failure(cudaPeekAtLastError(), operation, cache));
+}
+bool EngineErrors::cancellation_failure_only() const noexcept {
+ std::scoped_lock lock(mutex_);
+ return !reports_.overflow && cancellation_only_;
+}
+bool EngineErrors::CheckCapture(bool issued, cudaError_t submitted, cudaError_t ended, cudaError_t pending) const {
+ const std::array<std::pair<cudaError_t, const char*>, 3> statuses{
+  {{submitted, "enqueue TensorRT inference capture"}, {ended, "end TensorRT inference capture"}, {pending, "finish TensorRT inference capture"}}
+ };
+ const auto reports = Observe();
+ std::exception_ptr failure;
+ const auto append_cuda = [&](
+                           cudaError_t status, const char* operation) { failure = frameworks::gpu::combine_image_failures(failure, std::make_exception_ptr(CudaOperationError(status, operation))); };
+ bool refused = false;
+ bool unsupported = false;
+ for (const auto& [status, operation] : statuses) {
+  if (capture_refusal(status)) {
+   refused = true;
+   unsupported |= status == cudaErrorStreamCaptureUnsupported;
+  } else if (status != cudaSuccess)
+   append_cuda(status, operation);
  }
- bool EngineErrors::reportError(nvinfer1::ErrorCode code, ErrorDesc description) noexcept {
-  using Code = nvinfer1::ErrorCode;
-  const bool physical = code == Code::kINTERNAL_ERROR;
-  const bool allocation = code == Code::kFAILED_ALLOCATION;
-  {
-   std::scoped_lock lock(mutex_);
-   const std::string_view message = description ? description : "";
-   const auto contains = [&](std::string_view word) {
-    return std::ranges::search(message,word,[](unsigned char a,unsigned char b){return std::tolower(a)==b;}).begin()!=message.end();
-   };
-   cancellation_only_ = cancellation_only_ && code==Code::kFAILED_EXECUTION &&
-      (contains("cancel") || contains("abort") || contains("interrupted"));
-   const bool full = reports_.count >= kCapacity;
-   if (!full || (physical && !reports_.physical) || (allocation && !reports_.allocation)) reports_.codes[reports_.count++] = code;
-   reports_.overflow |= full;
-   reports_.physical |= physical;
-   reports_.allocation |= allocation;
-  }
-  logger_.log(nvinfer1::ILogger::Severity::kERROR, description);
-  return physical;
+ if (refused && !failure && (issued || unsupported || reports)) {
+  if (!reports || (!reports->overflow && std::ranges::all_of(reports->recorded(), [](auto code) { return code == nvinfer1::ErrorCode::kUNSUPPORTED_STATE; }))) return false;
  }
- std::optional<EngineErrors::Reports> EngineErrors::Observe() const noexcept {
-  std::scoped_lock lock(mutex_);
-  if (!reports_.count) return {};
-  return reports_;
+ constexpr auto enqueue_operation = "TensorRT captured enqueueV3 failed";
+ if (reports) failure = frameworks::gpu::combine_image_failures(failure, reports->Failure(cudaSuccess, enqueue_operation, false));
+ // An invalidated capture is expected after an independent failure and does
+ // not turn a recoverable allocation refusal into a lost CUDA lane.
+ if (refused && !failure) {
+  for (const auto& [status, operation] : statuses)
+   if (capture_refusal(status)) append_cuda(status, operation);
  }
- std::exception_ptr EngineErrors::Reports::Failure(cudaError_t cuda, std::string_view operation, bool cache) const {
-  using Code = nvinfer1::ErrorCode;
-  namespace gpu = frameworks::gpu;
-  bool integrity = cache && count != 0 && !overflow;
-  std::exception_ptr reported;
-  for (const auto code : recorded()) {
-   integrity = integrity && (code == Code::kINVALID_ARGUMENT || code == Code::kINVALID_CONFIG);
-   reported = gpu::combine_image_failures(reported, std::make_exception_ptr(TensorRtOperationError(static_cast<std::int32_t>(code), operation)));
-  }
-  if (cuda == cudaSuccess && allocation && !physical) cuda = cudaErrorMemoryAllocation;
-  if (cuda != cudaSuccess) {
-   const auto primary = std::make_exception_ptr(gpu::CudaError(cuda, std::string(operation).c_str()));
-   if (physical || gpu::cuda_shared_failure(cuda)) return std::make_exception_ptr(gpu::ImageStreamExecutionFailure(primary, reported));
-   return std::make_exception_ptr(gpu::ImageFailure(primary, reported));
-  }
-  if (physical) return std::make_exception_ptr(gpu::ImageStreamExecutionFailure(reported));
-  if (integrity) return std::make_exception_ptr(TensorRtCacheIntegrityError(std::string(operation)));
-  return reported ? reported : std::make_exception_ptr(std::runtime_error(std::string(operation)));
- }
- void EngineErrors::Check(bool succeeded, std::string_view operation, bool cache) const {
-  const auto reports = Observe();
-  if (!succeeded || reports) std::rethrow_exception(reports.value_or(Reports{}).Failure(cudaPeekAtLastError(), operation, cache));
- }
- bool EngineErrors::cancellation_failure_only() const noexcept {
-  std::scoped_lock lock(mutex_);
-  return !reports_.overflow && cancellation_only_;
- }
- bool EngineErrors::CheckCapture(bool issued, cudaError_t submitted, cudaError_t ended, cudaError_t pending) const {
-  const std::array<std::pair<cudaError_t, const char*>, 3> statuses{{
-   {submitted, "enqueue TensorRT inference capture"}, {ended, "end TensorRT inference capture"}, {pending, "finish TensorRT inference capture"}
-  }};
-  const auto reports = Observe();
-  std::exception_ptr failure;
-  const auto append_cuda = [&](cudaError_t status, const char* operation) {
-   failure = frameworks::gpu::combine_image_failures(failure, std::make_exception_ptr(CudaOperationError(status, operation)));
-  };
-  bool refused = false;
-  bool unsupported = false;
-  for (const auto& [status, operation] : statuses) {
-   if (capture_refusal(status)) {
-    refused = true;
-    unsupported |= status == cudaErrorStreamCaptureUnsupported;
-   } else if (status != cudaSuccess) append_cuda(status, operation);
-  }
-  if (refused && !failure && (issued || unsupported || reports)) {
-   if (!reports || (!reports->overflow && std::ranges::all_of(reports->recorded(), [](auto code) { return code == nvinfer1::ErrorCode::kUNSUPPORTED_STATE; }))) return false;
-  }
-  constexpr auto enqueue_operation = "TensorRT captured enqueueV3 failed";
-  if (reports) failure = frameworks::gpu::combine_image_failures(failure, reports->Failure(cudaSuccess, enqueue_operation, false));
-  // An invalidated capture is expected after an independent failure and does
-  // not turn a recoverable allocation refusal into a lost CUDA lane.
-  if (refused && !failure) {
-   for (const auto& [status, operation] : statuses) if (capture_refusal(status)) append_cuda(status, operation);
-  }
-  if (failure) std::rethrow_exception(failure);
-  if (!issued) throw std::runtime_error(enqueue_operation);
-  return true;
- }
+ if (failure) std::rethrow_exception(failure);
+ if (!issued) throw std::runtime_error(enqueue_operation);
+ return true;
+}
 }  // namespace detail
 using detail::EngineErrors;
 namespace {
@@ -265,58 +263,60 @@ void configure_optimization_profiles(nvinfer1::IBuilder& builder, nvinfer1::INet
 }
 class TimingCache final {
 public:
- TimingCache(TensorRtTimingCache files,std::stop_token stop):files_(std::move(files)),stop_(stop) {}
+ TimingCache(TensorRtTimingCache files, std::stop_token stop) : files_(std::move(files)), stop_(stop) {}
  std::unique_ptr<nvinfer1::ITimingCache> Load(nvinfer1::IBuilderConfig& config, EngineErrors& errors) const {
   std::unique_ptr<nvinfer1::ITimingCache> cache;
-  files_.WithLock(stop_,[&](const auto& path){
-   cache=Read(path,config,errors);
-   if (!cache || !config.setTimingCache(*cache,false)) {
+  files_.WithLock(stop_, [&](const auto& path) {
+   cache = Read(path, config, errors);
+   if (!cache || !config.setTimingCache(*cache, false)) {
     if (cache) DiscardIncompatible(errors);
-    cache.reset(config.createTimingCache(nullptr,0));
-    errors.Check(cache && config.setTimingCache(*cache,false),"install empty TensorRT timing cache");
+    cache.reset(config.createTimingCache(nullptr, 0));
+    errors.Check(cache && config.setTimingCache(*cache, false), "install empty TensorRT timing cache");
    }
   });
   return cache;
  }
- void Save(nvinfer1::IBuilderConfig& config,nvinfer1::ITimingCache& built,EngineErrors& errors) const {
+ void Save(nvinfer1::IBuilderConfig& config, nvinfer1::ITimingCache& built, EngineErrors& errors) const {
   if (files_.paths().empty()) return;
-  files_.WithLock(stop_,[&](const auto& path){
-   const auto observed=common::io::FileSnapshot::ReadIfRegular(path);
-   if (const auto previous=Read(path,config,errors); previous && !built.combine(*previous,true)) DiscardIncompatible(errors);
-   const auto serialized=std::unique_ptr<nvinfer1::IHostMemory>(built.serialize());
-   errors.Check(serialized!=nullptr,"serialize TensorRT timing cache");
-   common::io::StagingDirectory stage(path,".",".timing-XXXXXX","stage TensorRT timing cache");
-   const auto candidate=stage.path()/"cache";
-   const auto file=common::io::FileHandle::create_output(candidate.string(),serialized->size());
-   file.pwrite_all(serialized->data(),serialized->size(),0);
+  files_.WithLock(stop_, [&](const auto& path) {
+   const auto observed = common::io::FileSnapshot::ReadIfRegular(path);
+   if (const auto previous = Read(path, config, errors); previous && !built.combine(*previous, true)) DiscardIncompatible(errors);
+   const auto serialized = std::unique_ptr<nvinfer1::IHostMemory>(built.serialize());
+   errors.Check(serialized != nullptr, "serialize TensorRT timing cache");
+   common::io::StagingDirectory stage(path, ".", ".timing-XXXXXX", "stage TensorRT timing cache");
+   const auto candidate = stage.path() / "cache";
+   const auto file = common::io::FileHandle::create_output(candidate.string(), serialized->size());
+   file.pwrite_all(serialized->data(), serialized->size(), 0);
    file.sync_data();
    files_.RequireUnchanged();
-   if (observed!=common::io::FileSnapshot::ReadIfRegular(path)) throw std::runtime_error("TensorRT timing-cache generation changed under its lock");
-   std::filesystem::rename(candidate,path);
+   if (observed != common::io::FileSnapshot::ReadIfRegular(path)) throw std::runtime_error("TensorRT timing-cache generation changed under its lock");
+   std::filesystem::rename(candidate, path);
    common::io::sync_parent_directory(path);
   });
  }
+
 private:
  static void DiscardIncompatible(EngineErrors& errors) {
   if (!errors.getNbErrors() && !errors.hasOverflowed() && cudaPeekAtLastError() == cudaSuccess) return;
-  try { errors.Check(false, "read TensorRT timing cache", true); }
-  catch (const TensorRtCacheIntegrityError&) { errors.clear(); }
+  try {
+   errors.Check(false, "read TensorRT timing cache", true);
+  } catch (const TensorRtCacheIntegrityError&) { errors.clear(); }
  }
- static std::unique_ptr<nvinfer1::ITimingCache> Read(const std::filesystem::path& path,nvinfer1::IBuilderConfig& config, EngineErrors& errors) {
+ static std::unique_ptr<nvinfer1::ITimingCache> Read(const std::filesystem::path& path, nvinfer1::IBuilderConfig& config, EngineErrors& errors) {
   if (path.empty()) return {};
-  const common::io::FileHandle file(::open(path.c_str(),O_RDWR|O_NONBLOCK|O_CLOEXEC|O_NOFOLLOW));
-  if (file.get()<0) {
-   if (errno==ENOENT) return {};
-   throw common::io::errno_error("open TensorRT timing cache",path.string());
+  const common::io::FileHandle file(::open(path.c_str(), O_RDWR | O_NONBLOCK | O_CLOEXEC | O_NOFOLLOW));
+  if (file.get() < 0) {
+   if (errno == ENOENT) return {};
+   throw common::io::errno_error("open TensorRT timing cache", path.string());
   }
   struct stat info{};
-  if (::fstat(file.get(),&info)<0) throw common::io::errno_error("inspect TensorRT timing cache",path.string());
-  if (!S_ISREG(info.st_mode) || info.st_nlink!=1) throw std::invalid_argument("expected singly-linked regular TensorRT timing cache");
-  const auto snapshot=common::io::FileSnapshot::Read(file.get(),path);
+  if (::fstat(file.get(), &info) < 0) throw common::io::errno_error("inspect TensorRT timing cache", path.string());
+  if (!S_ISREG(info.st_mode) || info.st_nlink != 1) throw std::invalid_argument("expected singly-linked regular TensorRT timing cache");
+  const auto snapshot = common::io::FileSnapshot::Read(file.get(), path);
   if (!snapshot.bytes) return {};
   std::vector<char> bytes(snapshot.bytes);
   file.pread_all(bytes.data(), bytes.size(), 0);
-  snapshot.RequireUnchanged(file.get(),path);
+  snapshot.RequireUnchanged(file.get(), path);
   auto cache = std::unique_ptr<nvinfer1::ITimingCache>(config.createTimingCache(bytes.data(), bytes.size()));
   if (!cache) DiscardIncompatible(errors);
   return cache;
@@ -433,9 +433,8 @@ struct TensorRtEngine::Impl {
  explicit Impl(std::filesystem::path path, TensorRtEngineOptions engine_options)
      : model_path(std::move(path)), options(std::move(engine_options)), logger(options.context, options.log), errors(logger) {
   if (!admitted()) return;
-  const bool parse_onnx=!options.parser_input.empty();
-  if (parse_onnx && options.serialized_engine_file)
-   throw std::invalid_argument("ONNX parser input conflicts with serialized engine evidence");
+  const bool parse_onnx = !options.parser_input.empty();
+  if (parse_onnx && options.serialized_engine_file) throw std::invalid_argument("ONNX parser input conflicts with serialized engine evidence");
   const cudaError_t set_device = cudaSetDevice(options.device);
   mmltk::frameworks::gpu::ensure_cuda_ok(set_device, (options.context + " cudaSetDevice").c_str());
   if (!admitted()) return;
@@ -446,11 +445,12 @@ struct TensorRtEngine::Impl {
   } else if (parse_onnx || extension == ".onnx") {
    if (options.serialized_engine_file) throw std::invalid_argument("serialized engine evidence requires a TensorRT file load");
    built_from_onnx = true;
-   try { build_engine(); }
-   catch (const frameworks::process::CapturedChildAborted& abort) {
-    if (abort.reason()!=frameworks::process::CapturedChildAbortReason::Cancelled || !options.stop.stop_requested()) throw;
-    if (cudaPeekAtLastError()!=cudaSuccess || errors.getNbErrors()!=0 || errors.hasOverflowed()) errors.Check(false,options.context+" wait for TensorRT timing cache");
-    cancelled=true;
+   try {
+    build_engine();
+   } catch (const frameworks::process::CapturedChildAborted& abort) {
+    if (abort.reason() != frameworks::process::CapturedChildAbortReason::Cancelled || !options.stop.stop_requested()) throw;
+    if (cudaPeekAtLastError() != cudaSuccess || errors.getNbErrors() != 0 || errors.hasOverflowed()) errors.Check(false, options.context + " wait for TensorRT timing cache");
+    cancelled = true;
    }
   } else {
    throw std::invalid_argument(options.context + " expects a .engine or .onnx model");
@@ -469,11 +469,11 @@ struct TensorRtEngine::Impl {
   return admitted();
  }
  void load_engine() {
-  const auto& admitted_file=options.serialized_engine_file;
+  const auto& admitted_file = options.serialized_engine_file;
   std::string bytes;
-  static_cast<void>(common::io::FileSnapshot::ReadContents(model_path,bytes,bytes.max_size(),admitted_file ? &admitted_file->snapshot : nullptr));
-  if (admitted_file && common::io::sha256_bytes({reinterpret_cast<const std::uint8_t*>(bytes.data()),bytes.size()})!=admitted_file->sha256)
-   throw std::runtime_error(options.context+" serialized engine bytes differ from the admitted SHA-256: "+model_path.string());
+  static_cast<void>(common::io::FileSnapshot::ReadContents(model_path, bytes, bytes.max_size(), admitted_file ? &admitted_file->snapshot : nullptr));
+  if (admitted_file && common::io::sha256_bytes({reinterpret_cast<const std::uint8_t*>(bytes.data()), bytes.size()}) != admitted_file->sha256)
+   throw std::runtime_error(options.context + " serialized engine bytes differ from the admitted SHA-256: " + model_path.string());
   if (bytes.empty()) throw TensorRtCacheIntegrityError(options.context + " empty TensorRT engine");
   if (!create_runtime()) return;
   engine.reset(runtime->deserializeCudaEngine(bytes.data(), bytes.size()));
@@ -483,7 +483,7 @@ struct TensorRtEngine::Impl {
   if (!admitted()) return;
   const auto severity = options.log ? nvinfer1::ILogger::Severity::kVERBOSE : nvinfer1::ILogger::Severity::kERROR;
   logger.set_threshold(severity);
-  std::unique_ptr<nvinfer1::ITimingCache> cache; // Must outlive this builder and its configuration.
+  std::unique_ptr<nvinfer1::ITimingCache> cache;  // Must outlive this builder and its configuration.
   BuilderOwner builder(nvinfer1::createInferBuilder(logger), destroy_builder);
   if (builder == nullptr) { throw std::runtime_error(options.context + " failed to create TensorRT builder"); }
   builder->setErrorRecorder(&errors);
@@ -505,8 +505,9 @@ struct TensorRtEngine::Impl {
   if (options.log) {
    options.log("[trt:build] parsed layers=" + std::to_string(network->getNbLayers()) + " inputs=" + std::to_string(network->getNbInputs()) + " outputs=" + std::to_string(network->getNbOutputs()));
    const auto log_tensor = [&](const char* role, const nvinfer1::ITensor* tensor) {
-    if (tensor) options.log("[trt:build] " + std::string(role) + " " + (tensor->getName() ? tensor->getName() : "<unnamed>") + " dtype=" + tensor_rt_data_type_name(tensor->getType()) +
-                            " dims=" + format_dimensions(tensor->getDimensions()));
+    if (tensor)
+     options.log("[trt:build] " + std::string(role) + " " + (tensor->getName() ? tensor->getName() : "<unnamed>") + " dtype=" + tensor_rt_data_type_name(tensor->getType()) +
+                 " dims=" + format_dimensions(tensor->getDimensions()));
    };
    for (std::int32_t i = 0; i < network->getNbInputs(); ++i) log_tensor("input", network->getInput(i));
    for (std::int32_t i = 0; i < network->getNbOutputs(); ++i) log_tensor("output", network->getOutput(i));
@@ -516,7 +517,7 @@ struct TensorRtEngine::Impl {
   if (options.workspace_bytes) config->setMemoryPoolLimit(nvinfer1::MemoryPoolType::kWORKSPACE, *options.workspace_bytes);
   std::optional<TimingCache> timing;
   if (options.timing_cache) {
-   timing.emplace(*options.timing_cache,options.stop);
+   timing.emplace(*options.timing_cache, options.stop);
    cache = timing->Load(*config, errors);
   }
   config->setProfilingVerbosity(profiling_verbosity(options.profiling_verbosity));
@@ -525,7 +526,7 @@ struct TensorRtEngine::Impl {
   configure_tf32(*config, options.allow_tf32);
   if (options.log) {
    options.log("[trt:build] precision=model-defined automatic_fp16_lowering=not-applied fp16_permission=" + std::string(options.allow_fp16 ? "allowed" : "disabled") +
-        " tf32_permission=" + std::string(options.allow_tf32 ? "allowed" : "disabled"));
+               " tf32_permission=" + std::string(options.allow_tf32 ? "allowed" : "disabled"));
    options.log("[trt:build] building serialized engine");
   }
   if (!admitted()) return;
@@ -547,7 +548,7 @@ struct TensorRtEngine::Impl {
   if (!create_runtime()) return;
   engine.reset(runtime->deserializeCudaEngine(serialized->data(), serialized->size()));
   errors.Check(engine != nullptr, options.context + " deserialize built TensorRT engine");
-  if (cache) timing->Save(*config,*cache,errors);
+  if (cache) timing->Save(*config, *cache, errors);
   if (options.log) options.log("[trt:build] engine ready");
   logger.set_threshold(nvinfer1::ILogger::Severity::kWARNING);
  }
