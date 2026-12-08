@@ -44,7 +44,7 @@ stop and join; systems retain admission, state, failures and events.
 | [Validation](../src/controller/subsystems/validate/validation_system.cpp) | Evaluation, metrics, retained samples and captured saving |
 | [Prediction](../src/controller/subsystems/system/predict_system.cpp) | Incremental inference, playback, previews and source-specific output |
 | [Explore](../src/controller/subsystems/explore/explore_system.cpp) | Committed filtered order, gallery and detail products, and asynchronous Directory dataset export |
-| [Export](../src/controller/subsystems/export/export_system.cpp) | ONNX/TensorRT preparation shared with Live, and publication of requested export files |
+| [Export](../src/controller/subsystems/export/export_system.cpp) | Prepare verified ONNX/TensorRT bundles for Export and Live, and publish requested output files |
 | [Live](../src/controller/subsystems/live/live_system.cpp) | Capture, effective detection policy, held analysis and sample collection |
 | [Annotation](../src/controller/subsystems/annotation/annotation_system.cpp) | Ordered edits, document history and reviewed training samples. A separate GPU owner consumes immutable render descriptions. |
 
@@ -120,6 +120,13 @@ projects canonical descriptors. [Workflow source ownership](rfdetr-workflows.md#
 locates training lanes, metrics, snapshots, optimizer and checkpoints.
 [Training](rfdetr-training.md) owns equations/execution; [merging](model-merging.md)
 owns synchronization, selection and Resume.
+
+The reflected RF-DETR deployment contract defines graph choices, calibration
+sources and artifact provenance. Backend Export owns tracing, graph conversion,
+calibration and the model-aware TensorRT build shared by the workflows. The ML
+runtime owns the TensorRT builder, engine, execution contexts and submissions.
+Inference installs an admitted artifact and retains it through lane clones and
+outstanding readers. [Deployment contract](../src/backend/models/rfdetr/contract/deployment.h) · [Graph builder](../src/backend/models/rfdetr/export/engine_build.cpp) · [Inference installation](../src/backend/models/rfdetr/inference/rfdetr_runtime_backend.cpp)
 
 [Encoder asset declarations](../src/backend/models/rfdetr/contract/encoder_pretraining.h)
 own immutable source and provenance facts; the preset catalog selects the family.
@@ -197,7 +204,8 @@ separate configured destinations from admitted directories, committed artifacts,
 samples and partial-video facts. [Run reservation](../src/controller/services/training/run_output.h)
 is a shared filesystem utility; systems retain admission/failure policy.
 `TrainRunStore` additionally owns history/Resume. [ExportRunRequest](../src/controller/subsystems/export/export_run.h)
-retains independent format choices through one weights→ONNX→engine chain.
+retains independent format choices through ONNX preparation and engine build
+from a single admitted source.
 
 Rust's [PendingStart](../src/frontend/iced/src/app/workflows.rs) captures typed
 validation/prediction saving options before preparation; accepted runs retain

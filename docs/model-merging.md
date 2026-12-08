@@ -55,8 +55,9 @@ are experimental, without accuracy/performance guarantees.
 replaces `selected.json` only after save, validation, checksum and evaluation.
 It records method/artifact, model IDs, ingredient hashes/coefficients, validation
 and best-individual metric. Failure preserves prior descriptor/candidates.
-Optional final test uses frozen selection. Inference/export accepts its `.pt`,
-not the descriptor.
+Optional final test uses the frozen selection. Inference and Export can open
+the selected `.pt`. Train can also publish ONNX and TensorRT from it and
+record the outcome separately. [Deploying the selected model](rfdetr-training.md#deploying-the-selected-model)
 
 ## Artifact layout and formats
 

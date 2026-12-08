@@ -9,7 +9,10 @@ Use [commands](docs/commands.md), [validation](docs/validation.md), and
 uses [interaction and presentation](docs/gui-interaction.md).
 [Build reference](docs/build.md) owns native-tool bootstrap, standalone module
 ownership, generated-artifact paths, and cache rules;
-[GPU execution](docs/gpu-execution.md) owns capability-inspection commands.
+[GPU execution](docs/gpu-execution.md) owns model and capability inspection.
+Use [RF-DETR deployment](docs/rfdetr-workflows.md#deployment-precision) for
+export and calibration, and [validation](docs/validation.md#deployment-conformance)
+for the opt-in deployment oracle.
 Use [reflected declaration authoring](docs/reflection.md) for canonical schema
 syntax and [declaration tooling](docs/validation.md#raw-cpd-and-declaration-formatting)
 for raw CPD evidence and safe formatter operations.

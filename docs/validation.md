@@ -354,7 +354,7 @@ outside the permitted test set.
 | `browser-runtime` | Desktop entrypoint and Firefox process-owner fixtures |
 | `core` | Core acceptance, presentation, dataset, image resampling, model catalog, system/concurrency, CLI, and tool tests |
 | `rfdetr` | Native RF-DETR contract, core, augmentation, training, inference, export, ML CUDA/layers, raster, and video suites |
-| `rfdetr-profile` | Instrumented training profile runner; selects `dev` |
+| `rfdetr-profile` | Instrumented training runner in `dev` by default. Select `mmltk_rfdetr_profile_runner` for [inference profiles](#rf-detr-inference-profiles) in the Release graph. |
 | `data-profile` | Opt-in CPU Directory compile, benchmark pipeline/archive, pixels, retained-RGB resample, full Coconut or CUDA loader profile. Defaults to the Release graph. |
 | `browser-app` | Rust/Iced protocol, workflow state, plots, transport, image-custody, and integration-driver tests; vendored `iced_plot` and selected `iced_aw` library tests; direct JavaScript adapter tests |
 | `workspace-wayland` | Packaged Firefox/NVIDIA hardware acceptance |
@@ -418,6 +418,44 @@ The explicit `./mmltk --test log-query-tool --tools-ownership` selection runs
 the cold-bootstrap ownership/handoff fixture as container root with the
 required UID/GID and ownership capabilities. Ordinary fixture discovery and
 `all` omit that case and retain restricted container permissions.
+
+### RF-DETR inference profiles
+
+The [C++ runner](../src/backend/models/rfdetr/inference/tests/rfdetr_profile_runner.cpp)
+requires `--compiled-path` and exactly one model input, `--checkpoint-path`,
+`--onnx-path` or `--engine-path`. Use the same saved engine and companion
+for timing and accuracy. The example measures a fixed batch-one engine against
+a compiled validation split mounted inside the wrapper.
+
+```bash
+./mmltk --test rfdetr-profile --executable mmltk_rfdetr_profile_runner -- \
+  --compiled-path /workspace/compiled/val.bin --engine-path /workspace/output/model.engine \
+  --batch-size 1 --device-id 0 --warmup-runs 20 --repetitions 1 --model-frames 200 \
+  --report-path /workspace/build/validation/model-timing.json
+```
+
+| Scope | What the report measures |
+| --- | --- |
+| `--model-frames N` | Raw model forward through completion on a fixed, normalized GPU input. The first eligible compiled image is repeated across the batch. The batch and square image geometry must match the binding. Input preparation, semantic postprocessing and file I/O are outside the timed interval. |
+| `--analysis-frames N --source-size S` | The production Live provider on batch one. Up to 32 preloaded BGR images cycle through preprocessing, model, postprocessing and settled annotations. Capture, drawing and scanout lie outside this measurement. |
+| Omit both frame options | Full production validation, including loading, inference and evaluation. `--limit-images 0` uses the entire eligible split. `--report-path` writes the validation report with per-task metrics. |
+
+For frame timing, `--repetitions` multiplies the measured frame count.
+Preparation time and warmup count are separate. Reports include the GPU UUID,
+admitted artifact path and SHA-256, wall mean/median/p95, CUDA stream mean and
+throughput. Full validation runs one complete pass for each warmup and
+repetition. Use `--warmup-runs 0 --repetitions 1` for a single accuracy pass.
+
+Use `--native-precision Float32|Float16|BFloat16` with a checkpoint. Supply
+`--preset NAME` for artifacts needing a preset. To prepare and save an engine
+from weights or ONNX, use `--deployment-precision Float32|Float16|MixedInt8Float16`
+and `--save-engine PATH`. In this runner, mixed calibration takes a compiled
+split or a normalized `.npy` through `--calibration-path`. With a compiled
+training split, `--calibration-images N --calibration-sample-path NEW.npy`
+writes normalized midpoint-spaced eligible samples and a `.npy.json` manifest
+with the exact slots and class coverage. Preparation uses that new array. For
+an existing engine, select `--engine-path` and omit preparation options.
+[Production calibration sources](rfdetr-workflows.md#choosing-calibration-data)
 
 ### Data compilation and resampling profiles
 
@@ -863,6 +901,12 @@ also exercises dataset compilation, named-joint Explore/Annotate edits and saved
 imports, training/validation OKS, ONNX export, Predict, and Upscale. Its Explore
 export first requires masks and skeletons on the same object and checks the
 empty result. Clearing Masks produces a published Directory dataset.
+
+The same driver exercises optional deployment controls on Train, Validate,
+Predict and Live, including mixed calibration source edits and the precision
+reported for installed artifacts. The opt-in scratch/Resume case checks both
+FP16 deployment files on the resumed selection and recovers the same outcome
+when opening saved results. [Scratch/Resume driver](../src/frontend/iced/src/integration_control/workflows/scratch.rs)
 
 For Live, the driver selects **Video device**, clicks **Refresh devices**, waits
 for a newer completed inventory, selects the named fixture camera and checks
@@ -1313,6 +1357,7 @@ evidence fails admission.
 | `--case ID --export-reference` | Prepared CPU/CUDA controls and an actual pinned upstream ONNX artifact for one controlled FP32 batch-one case; disabled by default |
 | `--inventory-only` | Verify/download official assets; topology/class/joint/tensor metadata, no product build/forward/training/comparisons |
 | `--encoder-pretraining-only` | Original encoder acquisition, bounded references for all presets and independent CPU/CUDA controls; [separate native comparison](#encoder-pretraining-evidence) |
+| `--quantization-only` | Pinned deployment exporter, calibrated graph and physical engine references for seven presets. See [deployment conformance](#deployment-conformance). |
 | `--build-only` | Prepare isolated image/environment only, no weights/source checkout/numerical execution |
 
 Admission requires clean core/Plus sources (including untracked files) at
@@ -1391,6 +1436,55 @@ directories; use a fresh destination for missing cases.
 reference for upstream-to-upstream observation; normal diagnostics do not need
 it. [Comparison logging](logging.md#upstream-numerical-comparisons) owns fields,
 retries, and queries.
+
+### Deployment conformance
+
+The first command generates a fresh independent reference. The second consumes
+the completed reference in the focused native comparison.
+
+```bash
+./mmltk --diagnose-rfdetr-upstream --quantization-only \
+  --output build/validation/rfdetr-quantization
+./mmltk --test rfdetr --executable mmltk_backend_models_rfdetr_export_tests \
+  --env MMLTK_RFDETR_QUANTIZATION_DIR=/workspace/build/validation/rfdetr-quantization \
+  -- '[quantization_oracle]'
+```
+
+The combined route is `--test rfdetr --with-upstream=quantization`. Ordinary
+suites skip the external comparison unless given this mode or an explicit
+reference directory. The isolated producer uses the independently pinned
+deployment and Plus sources. It executes the upstream CPU calibration and
+exporter and saves actual ONNX graphs, TensorRT engines, engine inspector
+reports and distinct CPU ONNX and TensorRT output archives. The
+`mmltk.rfdetr.quantization.v1` manifest authenticates the references. The
+seven presets are Nano, Atto, Seg Nano/Small/Medium/Large and Keypoint Preview.
+Each uses five calibration images and three separate held-out images. Crafted
+preprocessing, rounding and refusal cases supplement these models.
+[Pins and image identities](../tools/oracle/rfdetr_sources.json) · [Reference producer](../tools/oracle/generate_rfdetr_upstream_oracle.cpp)
+
+| Comparison | What must agree |
+| --- | --- |
+| Identical serialized upstream engine on native TensorRT, or identical upstream mixed graph on the installed CPU provider | Every raw task output has the expected shape and finite values and satisfies the [existing forward tensor bounds](#numerical-gates-and-trajectory-observations). |
+| Native mixed emission with the same upstream statistics | Placement, axes, integer weights, scales and zero points agree. The emitted graph's CPU outputs satisfy the same reduced-precision bounds. |
+| Real patch rewrite | Compare the outputs of the replaced convolution operators directly using the pinned upstream relative tolerance `1e-5` and absolute tolerance `1e-4`. Continuous activations and calibration statistics before TopK retain their applicable FP32 or reduced-precision bounds. |
+| Different providers or independently calibrated full models | Check the finite, correctly shaped outputs. Match queries once using boxes and logits and apply the same one-to-one permutation to every role, including masks and joints. Record raw differences, counts exceeding the original tensor bounds and task AP. Ranges downstream of TopK record drift because a small score change can select different queries. |
+
+Under `native-engine-inspectors/<preset>/` the comparison writes calibration
+and numerical reports, detailed engine inspectors and `held-out-ap.json`.
+The latter records box and applicable mask/OKS metrics, differences from the
+upstream reference and from native FP32-engine results. Mixed arithmetic
+requires evidence of INT8 and FP16 compute layers or typed tactics in both
+engines. The three-image fixture establishes conformance on those samples.
+Independently calibrated engines can differ pointwise even when the controlled
+comparisons pass. [Native conformance case](../src/backend/models/rfdetr/export/tests/deployment_graph.test.cpp)
+
+For a deployment decision, run the [full validation profile](#rf-detr-inference-profiles)
+on a representative held-out split and compare each required metric against the
+same checkpoint at native FP32. Use absolute mAP percentage-point loss and
+measure the saved engine's speed on the target GPU. The deployment target
+accepts a 1–2 point loss for a useful speed gain, flags about 3 and rejects 4
+or more. These are acceptance criteria for the measured workload. Reference
+storage and retirement follow the [upstream evidence procedure](#independent-upstream-diagnostic).
 
 ### Encoder pretraining evidence
 

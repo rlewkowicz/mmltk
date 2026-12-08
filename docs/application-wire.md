@@ -64,6 +64,14 @@ is installed.
 Train, Validate, Predict, Export and Explore use the same Output component.
 [Generator](../src/controller/browser/application_binding_generator.cpp) · [Output component](../src/frontend/iced/src/view/workflow/output.rs)
 
+The generated deployment settings expose optional build and calibration
+presence separately from their descendant fields. Reading an absent parent
+projects native defaults. A descendant edit materializes missing parents from
+those defaults. Enabling an existing parent preserves its values. A calibration
+file-dialog result is accepted only while its workflow still has the selected
+source and parent. These bindings let the shared Iced card use the native
+choices and constraints. [Settings relationships](../src/controller/contracts/settings_vocabulary.h) · [Dialog admission](../src/controller/services/settings/settings_system.cpp) · [Deployment controls](gui-interaction.md#precision-selection)
+
 Schema validation checks endpoint signatures, projectable types, field
 constraints, defaults, catalog and settings relationships, visual projections,
 and identity collisions. An endpoint is an annotated public ordinary instance

@@ -38,6 +38,23 @@ admission without changing precision. Saved session manifests retain the resolve
 precision for Resume. Earlier persisted AMP booleans migrate to Float16/Float32;
 old session manifests restore their recorded resolved precision.
 
+### Deploying the selected model
+
+Optional deployment begins on rank zero after final selection, optional final
+test, durable publication of the native result, and retirement of the training
+resources. It reopens the frozen artifact identified by `selected.json` and
+sends it through the shared graph builder. Training AMP, scheduled validation
+and the optional final test retain their native execution precision.
+[Training finalization](../src/backend/models/rfdetr/training/train.cpp) · [Selection and Resume formats](model-merging.md#artifact-layout-and-formats)
+
+On success Train writes `selected.onnx` and `selected.engine` in the run
+directory. The deployment record in `results.json` tracks the requested
+precision, status (`Pending`, `Deployed`, `Failed` or `Cancelled`), each
+published path, available artifact provenance and failure detail. The live
+`progress.json` mirrors that result. A failed engine build can leave a usable
+ONNX and the successful native result. A saved pending record means that a
+terminal deployment outcome has yet to be recorded. [Result writer](../src/backend/models/rfdetr/training/telemetry_writer.cpp) · [Graph and calibration choices](rfdetr-workflows.md#deployment-precision)
+
 ## Stock objective and mask mathematics
 
 [Configuration](../src/backend/models/rfdetr/contract/model_config.h) and the

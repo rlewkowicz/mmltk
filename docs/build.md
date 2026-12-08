@@ -287,6 +287,12 @@ cache mount writable for publication/acquisition, with temporary storage inside
 the container. Completed reference payloads are made read-only. The selected
 [encoder mode](validation.md#encoder-pretraining-evidence) uses the same isolated
 producer and dependency closure, with a distinct evidence identity.
+The deployment reference uses its own exporter and Plus source pins and a
+private dependency overlay at `/opt/rfdetr-oracle/deployment`. The recipe
+records the converter, ONNX Runtime, TensorRT and Polygraphy identities used by
+the reference. Product graph preparation uses native ONNX, ONNX Runtime CUDA
+and TensorRT. The product image also supplies WebP demux for image calibration.
+[Source and dependency pins](../tools/oracle/rfdetr_sources.json) · [Deployment requirements](../tools/oracle/rfdetr_deployment_requirements.txt) · [Product image](../docker/Dockerfile.runtime-base)
 [Upstream validation](validation.md#independent-upstream-diagnostic)
 owns explicit opt-in, storage/retention, admission, retries, and verdicts.
 
@@ -466,13 +472,16 @@ the canonical asset. Encoder selection is typed by backbone and cannot substitut
 for detector-weight selection. Multiple presets sharing a backbone reuse one
 original source file.
 
-Live and Export reuse prepared bundles under
+Export and Live reuse prepared bundles under
 `.cache/mmltk/engines/{onnx,tensorrt}/<key>/`. Each directory contains
 `model.onnx` or `model.engine`, its class companion when present, and an
-`integrity` record covering both. The v1 key includes the input digest, preset,
-resolution and class descriptors. ONNX adds opset and simplification settings.
-TensorRT adds the device identity and capability, TensorRT/CUDA versions and
-precision policy. A compatible existing v1 entry can be reused directly.
+`integrity` record covering both. The directory name is a digest of the
+stage-specific key. Trace keys cover source weights and descriptors, preset,
+resolution, batch, opset and simplification. Prepared-graph keys cover the
+original source, ONNX external tensor files, class descriptors, recipe,
+precision, batch/profile, calibration identity when present, and target-device
+compatibility. The engine key binds the graph identity, builder policy, device
+and library compatibility, and an optional timing-cache path.
 [Preparation and cache keys](../src/controller/subsystems/export/export_system.cpp) · [TensorRT compatibility](../src/backend/ml/runtime/tensorrt_runtime.cpp)
 
 Model acquisition retains the verified file identity, digests and class
@@ -482,6 +491,9 @@ hashes a single opened directory generation. A per-key cross-process lock
 settles a hit or atomic replacement against the current named files. Costly
 hashing and conversion happen outside that lock. A cancelled or competing
 writer preserves the valid published bundle.
+Workers revalidate the selected primary, companion and applicable ONNX sidecars
+or calibration files on installation and reactivation. A running lane retains
+its installed generation through in-flight work.
 [Class artifact admission](../src/backend/models/rfdetr/core/class_artifact.cpp) · [Bundle verification and publication](../src/controller/services/artifact_store.cpp)
 
 The [CLI launch service](../src/controller/services/training/train_command.cpp)

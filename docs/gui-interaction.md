@@ -47,7 +47,7 @@ backend-kind/Class layout.
 | Train | Aspect-selected dashboard and separate live progress; Dataset inference/manual split fields with independent optional test; From scratch and Transfer/Resume; saved Output history; Advanced EMA, augmentation/perceptual, lanes/recipes |
 | Validate | Open Dataset override or inherited validation split; fixed metrics/preview workspace |
 | Predict | Compiled/image/video sources; image-only RGB resize; threshold/aspect; video Pause/Resume/Stop; batch one, no batch field; source-specific saving disclosures retain choices |
-| Export | Independent ONNX/TensorRT checkboxes; at least one required |
+| Export | Independent ONNX/TensorRT output checkboxes, a required Deployment card and a choice of weights or floating ONNX input |
 
 Train/Validate/Predict hide H2D/NUMA controls while retaining native/generated
 settings; Explore keeps loading controls. An explicit primary action retains
@@ -165,6 +165,26 @@ uses the training choice. Controls disable during active/pending starts and
 settings settlement. Native admission rejects unsupported device precision.
 For ONNX/TensorRT inputs the radios disable with an explanation that the artifact
 owns execution precision; the native-weight choice remains saved.
+
+The **Deployment** card controls the exported graph. Export always shows the
+precision choices. In Train, enable **Deploy selected model after training**.
+In Validate, Predict or Live, enable **Prepare deployment artifact** to request
+a build. Validate and Predict offer ONNX and TensorRT execution targets in
+the card. Live uses the engine in its **Pretrained model** card. Choosing
+Native in Live clears the optional deployment request.
+
+Choose **FP32**, **FP16** or **Mixed INT8/FP16**. Floating graphs show a fixed
+batch or profile optimum and a maximum dynamic batch. Mixed shows fixed batch
+and calibration controls. **Browse** opens the picker for the selected source.
+The image limit appears for directory and compiled inputs. Train initially
+selects **Selected training split** for mixed deployment and also accepts an
+explicit source. [Graph and calibration choices](rfdetr-workflows.md#deployment-precision) · [Shared controls](../src/frontend/iced/src/view/shared/deployment.rs)
+
+Validate results, Predict and Live show the admitted artifact's precision,
+recipe and calibration row count when available. An artifact with missing
+provenance displays **provenance unavailable**. Train's Output card shows the
+live or saved deployment outcome, published paths and any failure detail.
+[Training outcomes](rfdetr-training.md#deploying-the-selected-model)
 
 ### GPU selection
 

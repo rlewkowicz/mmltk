@@ -367,6 +367,22 @@ submissions. Physical completion protects borrowed streams and output storage
 through release and close, including partially admitted work.
 [Native lane](../src/backend/models/rfdetr/inference/native_inference_lane.cpp) · [Selected outputs](../src/backend/models/rfdetr/inference/analysis_delivery.cpp) · [Retained product](../src/backend/media/live/live_analysis_product.h)
 
+For a compatible fixed TensorRT profile, the provider warms the actual
+preprocessor input and retained output bindings during installation. It waits
+for that private submission to settle before reporting readiness. The first
+real frame remains eligible for delivery even if a newer input is waiting.
+A varying profile uses the caller's batch on ordinary submissions.
+[Provider priming](../src/backend/models/rfdetr/inference/rfdetr_analysis_provider.cpp) · [First frame delivery](../src/backend/media/live/live_analyzer_worker.cpp)
+
+Each TensorRT lane owns its execution context on its worker stream. A fixed
+profile on an explicit nonblocking stream can capture the model enqueue and
+replay it while input shape and buffer addresses stay stable. New pixels can
+use the same input allocation every frame. Preprocessing, postprocessing,
+copies and completion stay outside the graph. Rebinding retires the executable.
+A supported capture refusal returns to ordinary enqueue after the stream is
+settled. Physical CUDA, allocation and TensorRT failures propagate to the
+owner. [TensorRT lane](../src/backend/ml/runtime/backend_tensorrt.cpp)
+
 Following capture copies clean and semantic planes independently into the
 receiver and settles both before committing one immutable image. Sparse
 drawing uploads the changed visible candidate indices, and skeleton drawing
@@ -572,15 +588,18 @@ selected compute precision. CUDA admission requires compute capability 7 or
 later for FP16 and 8 or later for BF16. Default SDPA remains accelerated.
 [Precision admission](../src/backend/models/rfdetr/contract/precision.h) · [Execution precision](rfdetr-training.md#execution-precision) · [Selective compilation](rfdetr-training.md#native-selective-compilation)
 
-[RuntimeBackendOptions](../src/backend/ml/runtime/backend_factory.h)
-defaults `allow_fp16=true`, `allow_tf32=true`. [ONNX CUDA](../src/backend/ml/runtime/backend_onnx.cpp)
-enables graph optimization and explicitly forwards TF32 permission as provider
-`use_tf32`. [TensorRT](../src/backend/ml/runtime/tensorrt_runtime.cpp) forwards
-permission to its builder, clearing TF32 when disabled; TensorRT 11 uses
-model-defined precision, so FP16 permission alone does not lower FP32 graphs.
-Nominal FP32 output does not establish equal arithmetic. The
-[independent oracle](validation.md#independent-upstream-diagnostic) controls and
-reports comparison precision separately.
+TensorRT 11 derives precision from the graph. RF-DETR compiles the verified
+graph with TF32 disabled, detailed engine profiling verbosity and TensorRT's
+default workspace limit. A requested timing cache reuses compatible builder
+measurements under a file lock. The resulting bindings are checked against the
+prepared model before publication. The generic runtime defaults to permitting
+FP16 and TF32. ONNX CUDA enables graph optimization and passes its TF32
+permission to the provider as `use_tf32`. [RF-DETR builder](../src/backend/models/rfdetr/export/engine_build.cpp) · [Runtime defaults](../src/backend/ml/runtime/backend_factory.h) · [TensorRT controls](../src/backend/ml/runtime/tensorrt_runtime.cpp) · [ONNX runtime](../src/backend/ml/runtime/backend_onnx.cpp)
+
+See [deployment precision](rfdetr-workflows.md#deployment-precision) for graph
+types, [deployment conformance](validation.md#deployment-conformance) for actual
+engine arithmetic, and [inference profiles](validation.md#rf-detr-inference-profiles)
+for latency and held-out accuracy.
 
 ## ONNX capture and verification storage
 
@@ -590,8 +609,8 @@ executable graphs while retaining original cause. Replay remains enabled with
 independent domain ownership. [Build inputs](build.md#toolchain-and-image-inputs)
 own the pinned patch/fingerprint.
 
-The [runtime backend](../src/backend/ml/runtime/backend_onnx.cpp) retains the
-session's actual `CudaPinned` allocator. Close clears bindings and output values,
+Inference and RF-DETR calibration share the [ONNX CUDA session owner](../src/backend/ml/runtime/onnx_cuda_session.cpp).
+It retains the session's actual `CudaPinned` allocator. Close clears bindings and output values,
 destroys the session, then settles its canonical CUDA stream before releasing
 that allocator on the ordinary owner thread. Session destruction can enqueue
 deferred CPU frees; their callbacks must finish before final pinned-host release.
@@ -610,6 +629,11 @@ no external oracle and prove no full-oracle coverage. See [tooling](commands.md#
 and [evidence ownership](validation.md#gui-behavior-and-evidence-ownership).
 
 ## Model artifact inspection
+
+Use `./mmltk rfdetr info --onnx model.onnx --log-level info` for admitted ONNX
+bindings, class width and the deployment record. For an existing serialized
+engine, use `./mmltk rfdetr info --tensorrt model.engine --gpu 0`. Missing
+deployment provenance is reported as unknown. [ONNX inspection](../src/entrypoints/tools/onnx_model_info_main.cpp) · [Native CLI](commands.md#native-cli)
 
 The reusable [C++ model inspector](../tools/diagnostics/model_inspect.cpp) reads
 ONNX graphs and native LibTorch archives without running model forwards or a
@@ -634,10 +658,11 @@ quantization counts, stored tensor types, selected tensor statistics and bounded
 output-producer paths. External ONNX tensor payloads are reported but not loaded.
 Python pickle checkpoints are unsupported; use an admitted native checkpoint.
 
-These facts establish storage and graph types, not TensorRT's actual selected
-kernel precision or a quantized model's accuracy. Model cache lineage must use
-the admitted source and build identity; acceptance fixtures also populate caches,
-so the newest cached file is not necessarily the user's last Live model.
+To identify the actual model, use the admitted path and digest from the run.
+Other workflows and acceptance fixtures can populate the same cache. The
+inspector describes stored tensors and graph declarations. For TensorRT compute
+types, consult the detailed engine inspector from [deployment conformance](validation.md#deployment-conformance).
+Measure the saved engine's latency and task AP with the [inference profile runner](validation.md#rf-detr-inference-profiles).
 
 ## Read-only capability inspection
 

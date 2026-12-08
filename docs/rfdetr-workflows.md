@@ -56,10 +56,14 @@ Native [version-5 checkpoints](model-merging.md#artifact-layout-and-formats)
 embed complete canonical configuration and class layout; supported historical
 version 4 is also readable. External assets need supported embedded metadata,
 verified official metadata, or a digest-bound `--class-layout` descriptor.
-Version-1 `ModelClassDescriptor` JSON contains artifact SHA-256, layout and
-optional named output roles; [admission](../src/backend/models/rfdetr/core/class_layout.cpp)
-validates identity, width and role agreement before installation. A filename,
-tensor count or bare names list cannot establish mapping.
+The `<artifact>.classes.json` companion binds the layout and any declared
+output roles and task contract to the artifact's SHA-256. Version 1 carries model
+meaning. Version 2 also carries the deployment record. ONNX can embed both
+kinds of information. A serialized engine gets them from its adjacent
+companion or an explicitly selected digest-bound descriptor.
+Admission checks descriptor digests, output roles, physical dimensions and
+agreement among supplied records. An artifact with known class meaning can
+still have unknown deployment precision. [Class admission](../src/backend/models/rfdetr/core/class_artifact.cpp) · [Descriptor format](../src/backend/models/rfdetr/core/class_layout.cpp)
 
 Unresolved external output can remain visibly raw but cannot enter semantic
 evaluation. Products carry their reference domain/catalog. Mask buffers are
@@ -172,7 +176,7 @@ preparation and cancellation. Supported custom selections are:
 | --- | --- |
 | Train | `.pt`, `.pth`, `.ckpt`, `.safetensors`; `.json` session manifests for Resume |
 | Validate / Predict / Live | Weights, `.onnx`, `.engine`, `.trt` |
-| Export | `.pt` weights |
+| Export | `.pt` weights or a floating source `.onnx` |
 
 The [compatibility catalog](../src/controller/contracts/model_selection.h)
 classifies extensions; normal artifact/class admission still applies. These
@@ -192,6 +196,12 @@ TensorRT runs a supplied engine or builds one from ONNX, converting weights to
 ONNX first when needed. Live prepares the selection in the background using the
 same verified bundles as Export. Export publishes the requested files in its
 run directory. [Live controls](gui-interaction.md#live-capture-and-analysis) · [Model asset cache](build.md#model-asset-cache)
+
+Validate and Predict run a selected ONNX or engine as supplied by default.
+Native weights retain the chosen native execution precision. Requesting a
+deployment build prepares the chosen ONNX or TensorRT target from weights or
+a floating ONNX source. A validation report records the request and the
+admitted deployment facts separately for each backend. [CLI selection](commands.md#rf-detr-deployment-commands) · [Validate](../src/backend/models/rfdetr/inference/validate.cpp)
 
 ## Training initialization
 
@@ -229,7 +239,7 @@ starting at `run-0001` and expanding beyond four digits, without overwriting:
 
 | Workflow | Root | Products |
 | --- | --- | --- |
-| Train | `./output/train` | Checkpoints, history, epoch samples, training evaluation |
+| Train | `./output/train` | Checkpoints, history, epoch samples, training evaluation and [optional selected-model deployment](rfdetr-training.md#deploying-the-selected-model) |
 | Validate | `./output/validate` | `report.json`, up to six `samples/sample-<dataset-index>.png` |
 | Predict | `./output/predict` | Optional image/compiled `predictions.json`, source-specific media |
 | Export | `./output/export` | Requested `model.onnx`/`model.engine` and class companions |
@@ -253,20 +263,66 @@ remain explicit and independent of GUI reservation.
 
 ## Export formats
 
-ONNX/TensorRT checkboxes are independent and initially enabled. Neither selected
-disables Run Export; native admission rejects it before reservation/model work.
-The [export owner](../src/controller/subsystems/export/export_run.cpp) prepares
-ONNX once, then TensorRT consumes it. ONNX-only/both retain requested files;
-TensorRT-only removes the private ONNX/class companions after readers settle.
-Cancellation/failure preserves committed requested artifacts, including ONNX
-when engine building fails. CLI `export-onnx` and `build-engine` remain separate.
+Choose ONNX, TensorRT or both. Both formats start enabled. Export checks that
+at least one is selected before reserving output. It prepares the graph once
+and compiles those exact bytes when an engine is requested. An ONNX-only
+export ends after publication. TensorRT-only uses a private intermediate.
+If engine compilation fails or is cancelled after
+a requested ONNX was published, the ONNX remains available. [Export owner](../src/controller/subsystems/export/export_run.cpp) · [CLI examples](commands.md#rf-detr-deployment-commands)
 
-Export traces a private inference snapshot, preserving source mode, trainability,
-graphs and attention route on success/failure. Only the snapshot selects
-reference deformable attention/math SDPA. Lowering preserves depthwise precision,
-linear/ReLU and SiLU→Sigmoid/Mul. ONNX/TensorRT keep independent [precision policy](gpu-execution.md#model-backend-precision);
-export isolation does not imply identical arithmetic. Keypoint exports carry
-named output roles and class/joint configuration through artifact companions.
+### Deployment precision
+
+An explicit build accepts weights or an admitted FP32 ONNX source. Weights
+are traced from a private inference snapshot to an FP32 baseline. Their normal
+execution mode and training state survive the trace. Graph conversion and
+calibration run in C++. Historical weight formats can use the existing
+checkpoint import bridge before tracing. [Graph preparation](../src/backend/models/rfdetr/export/engine_build.cpp) · [Trace behavior](rfdetr-training.md#fulltrace-and-export)
+
+| Graph choice | Result |
+| --- | --- |
+| FP32 | A floating-point baseline with the admitted model inputs and outputs. |
+| FP16 (default) | Eligible weights, constants and operations use half precision. The converter retains the external floating I/O types, casts around operators requiring FP32 and preserves FP32 accumulation for native half-precision attention. |
+| Mixed INT8/FP16 | A calibrated graph with signed INT8 weights and explicit QuantizeLinear/DequantizeLinear operations at selected inputs. Other operators keep the floating path. ONNX and TensorRT use the same TensorRT deployment recipe. |
+
+The mixed planner identifies eligible backbone and decoder weights, their
+activation inputs, and compatible attention projections in graph order.
+Calibration uses bounded ONNX Runtime CUDA probes on replayable FP32 inputs.
+Detection measures channel scales for SmoothQuant, activation ranges and MLP
+bias corrections. Segmentation and keypoints use activation ranges. The
+emitter applies per-output-channel weight scales and per-tensor activation
+scales to a separate graph. The original weights and externally visible
+output roles retain their meaning. [Deployment recipe pin](../tools/oracle/rfdetr_sources.json) · [Placement](../src/backend/models/rfdetr/export/quantization_plan.cpp) · [Calibration and emission](../src/backend/models/rfdetr/export/quantization_calibration.cpp)
+
+Builds default to a fixed batch of one. Native weights trace at the requested
+fixed batch. A floating ONNX input with a dynamic batch dimension can specify
+a TensorRT profile with minimum one, the requested optimum and a positive
+maximum at least as large as the optimum. Mixed preparation requires a fixed
+batch and FP32 input. To use an existing reduced-precision graph, select it as
+supplied. A serialized engine runs as supplied. [Admission](../src/backend/models/rfdetr/export/deployment_input.cpp) · [Builder and runtime precision](gpu-execution.md#model-backend-precision)
+
+The version-1 deployment record contains the graph precision, recipe, source
+identity when available, and for mixed graphs the calibration digest,
+preprocessing identifier and real row count. Prepared ONNX stores the record
+under `mmltk.rfdetr.deployment`. A published engine carries it in its
+digest-bound companion. A filename or FP32 binding supplies no evidence of
+internal arithmetic. [Deployment contract](../src/backend/models/rfdetr/contract/deployment.h) · [Artifact inspection](gpu-execution.md#model-artifact-inspection)
+
+### Choosing calibration data
+
+Use images representative of the intended workload. Mixed preparation requires
+one calibration source. Only Train can select its admitted training split
+without an explicit path. Validation and test data enter calibration only by
+explicit selection. [Replayable calibration reader](../src/backend/models/rfdetr/export/calibration_reader.cpp)
+
+| Source | Rows and preprocessing |
+| --- | --- |
+| Image directory | The first 100 matching regular files by sorted path by default, directly under the directory. Accepted extensions are JPG, JPEG, PNG, BMP and WebP, case-insensitive. Resource forks beginning with `._` are skipped. The reader applies orientation, converts channels, stretches with half-pixel bilinear sampling without antialiasing, and normalizes once. |
+| Normalized array | Every row of a finite floating-point NCHW `.npy` with matching channel count and spatial dimensions. Rows convert to FP32 and already include model normalization. |
+| Compiled dataset or selected training split | The first 100 eligible slots in stored order by default. Planar RGB geometry must match the model. Calibration uses the stored pixels and applies ImageNet normalization once. |
+
+The directory and compiled limits are adjustable. A short final batch repeats
+its last real row to satisfy fixed bindings. Statistics that average rows count
+only real samples. [Image preprocessing](../src/backend/models/rfdetr/export/calibration_image.cpp)
 
 ## Training inputs and output destination
 

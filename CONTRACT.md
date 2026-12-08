@@ -21,10 +21,10 @@ mutation remains with the owner.
 | Application settings and their persistence | Settings system |
 | Native file-dialog requests | File-dialog system |
 | Dataset compilation and artifact inspection | Dataset system |
-| Model selection, weight acquisition, and preparation | Model system |
+| Model selection, weight acquisition, and admission | Model system |
 | Local and remote training runs, saved history, and continuation inspection | Training system |
 | Validation runs, metrics, and retained sample products | Validation system |
-| Model export and engine preparation | Export system |
+| Deployment graph preparation and model export | Export system |
 | Prediction runs, saved media, and latest image products | Prediction system |
 | Dataset exploration, preview products, and filtered dataset export | Exploration system |
 | Editable annotation documents, editing history and reviewed training samples | Annotation system |
@@ -80,8 +80,8 @@ these boundaries.
 
 ## Product interface
 
-Detection, segmentation, and keypoint models use Train, Validate, Predict, and
-Export with task-aware admission and outputs.
+Detection, segmentation, and keypoint models use Train, Validate, Predict, Live,
+and Export with task-aware admission and outputs.
 
 Train, Validate, Predict, and Export share model preparation, artifact selection,
 and output presentation while retaining independent admission and execution.
@@ -89,6 +89,14 @@ Explicit start actions capture validated settings, inputs, destinations, and
 compute-device choices; active operations expose cancellation. Completed artifacts
 and previews survive interruption or failure, and success settles required output
 writes.
+
+Export prepares floating-point or calibrated mixed-precision deployment graphs.
+The same prepared graph can be published as ONNX and compiled for TensorRT.
+Validate, Predict and Live can run a supplied artifact or request preparation.
+Training can deploy its frozen selection after the native run settles. The
+training result, published artifacts and deployment outcome remain independently
+available. Model and class meaning survive conversion, and verified precision
+and calibration provenance travel with the artifact.
 
 Validation and exploration share viewers while retaining their own results and
 display policies. Explore exports the committed filtered order as a Directory
@@ -194,6 +202,8 @@ from that run's latest complete session, with the continuation source visible.
 
 Inference workflows own bounded parallel lanes with ordered delivery. Immutable
 weights may be shared and each lane retains its mutable execution and storage.
+Compatible fixed-shape GPU lanes can warm their bindings before the first
+Live image and replay model execution on subsequent inputs.
 Evaluation overlaps forward execution, prediction transfers and per-image
 matching. The evaluator owns indexed ground truth and merges matches in source
 order. Each stage retains borrowed storage through its last physical use.

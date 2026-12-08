@@ -359,8 +359,10 @@ growth remain distinct. Complete labels stay in their sample slots.
 
 ## Persistent cache and publication
 
-The [decoder](../src/backend/data/compile_image_decoder.cpp) recognizes JPEG/PNG
-by content, including PNG under `.jpg`. JPEG uses TurboJPEG; PNG uses STB.
+The [benchmark image reader](../src/backend/data/benchmark/benchmark_image_decoder.cpp)
+selects the shared Data decoder by content, including PNG stored under `.jpg`.
+PNG uses STB. JPEG uses TurboJPEG, with CMYK interpretation taken from the JPEG
+header. [Shared decoder and working storage](compile-execution.md#owners-and-ready-work)
 Stable `.jpg` cache names retain original bytes without recompression.
 Cache survives failure/cancellation, output replacement, and recipe changes;
 [selection/precedence](commands.md#benchmark-cache-selection) has one home.

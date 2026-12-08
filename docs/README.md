@@ -8,7 +8,7 @@
 | --- | --- |
 | [Build](build.md) | Bootstrap, toolchains, packaging, generated files, and build/model caches |
 | [Commands](commands.md) | Wrapper, application CLI, process inspection, and model tooling |
-| [RF-DETR workflows](rfdetr-workflows.md) | Model selection, scratch/Transfer/Resume, [live pass counts and saved history](rfdetr-workflows.md#live-training-progress), evaluation metrics, prediction, and export |
+| [RF-DETR workflows](rfdetr-workflows.md) | Model selection, scratch/Transfer/Resume, [live pass counts and saved history](rfdetr-workflows.md#live-training-progress), evaluation, prediction and [deployment precision and calibration](rfdetr-workflows.md#deployment-precision) |
 | [Collect and review Live samples](live-samples.md) | Class confidence, background regions, image assists, holding a frame, automatic collection, and corrections in Annotation |
 | [Merging and continuation](model-merging.md) | Session formats, provenance, Resume, Transfer, averaging, and final selection |
 
@@ -25,7 +25,7 @@
 
 | Guide | Use it for |
 | --- | --- |
-| [RF-DETR training](rfdetr-training.md) | Encoder initialization, objectives, recipes, epoch schedules, [next-batch preparation](rfdetr-training.md#bounded-next-batch-preparation), precision, and native compilation |
+| [RF-DETR training](rfdetr-training.md) | Encoder initialization, objectives, recipes, epoch schedules, [next-batch preparation](rfdetr-training.md#bounded-next-batch-preparation), native precision, compilation and [deploying the selected model](rfdetr-training.md#deploying-the-selected-model) |
 | [Datasets](datasets.md) | Directory inputs, exported subsets and [Live training segments](datasets.md#live-training-segments), indexed compiled files, batch loading, keypoints, augmentation, and resampling |
 | [Compilation execution](compile-execution.md) | Scheduling, pinned storage, cancellation, and file settlement |
 | [Benchmark datasets](benchmark-datasets.md) | Recipe selection, mask recovery, progress, cache formats, repair, and compiler internals |
@@ -36,7 +36,7 @@
 
 | Guide | Use it for |
 | --- | --- |
-| [Validation](validation.md) | Focused tests, tidy, deduplication, upstream/encoder evidence, numerical gates, profiles and packaged acceptance including [continuous capture latency](validation.md#continuous-dma-buf-capture) |
+| [Validation](validation.md) | Focused tests, tidy, deduplication, upstream and encoder checks, [deployment conformance](validation.md#deployment-conformance), [inference profiles](validation.md#rf-detr-inference-profiles) and [continuous capture latency](validation.md#continuous-dma-buf-capture) |
 | [Headless Wayland](headless-wayland.md) | Private NVIDIA Weston setup, unattended screen capture, optional desktop consent, readiness, and shutdown |
 | [Logging](logging.md) | Transcripts, opt-in diagnostics, fatal reports, log queries, and artifact custody |
 

@@ -15,7 +15,7 @@ pool.
 | [CompileExecution](../src/backend/data/detail/compile_execution.h) | Session CPU admission, live classes, bounded ready/parked records, dependencies, completion, cancellation, join |
 | [CompileResources / CompileAllowance](../src/backend/data/detail/compile_resources.h) | Bytes, descriptors, dependent commitments, external CPU grants, shared physical custody |
 | [CompileWorkspacePlan / CompileArenaBank](../src/backend/data/detail/compile_workspace.h) | Checked preparation, fixed NUMA-local backing, aligned leases, protected windows, exceptional storage |
-| [CompileImageDecoder](../src/backend/data/detail/compile_image_decoder.h), [CompilePixelWorkspace](../src/backend/data/detail/compile_pixel_workspace.h), [CompiledLabelWorkspace](../src/backend/data/detail/compiled_label_workspace.h) | Checked codec/resizer plans, supplied scratch, direct pixels, complete label leases |
+| [ImageDecoder](../src/backend/data/image_decoder.h), [CompilePixelWorkspace](../src/backend/data/detail/compile_pixel_workspace.h), [CompiledLabelWorkspace](../src/backend/data/detail/compiled_label_workspace.h) | Checked codec/resizer plans, supplied scratch, direct pixels, complete label leases |
 | [FileWorkQueue](../src/backend/data/detail/file_work_queue.h) | Bounded borrowed operations, class-aware service admission, physical completion |
 | [CompiledSlotStorage](../src/backend/data/detail/compiled_slot_storage.h) | Stable pixel-run mappings, exact annotation extents, borrowed writes and final metadata |
 | [StagedArtifact](../src/backend/data/detail/staged_artifact.h), [StorageReservationPool](../src/backend/data/detail/storage_reservation.h) | Ordered inode mutations, cleanup, destination-filesystem growth promises, staged publication |
@@ -26,6 +26,11 @@ file preparation, parsing, conversion, and labels.
 [BenchmarkCompilePipeline](../src/backend/data/benchmark/detail/benchmark_pipeline.h)
 retains source/image joins, arrival-order slots, selected label claims, geometry
 agreement, and generation-safe withdrawal. Source owners submit work directly.
+
+The Data decoder reads image headers, plans scratch and decodes RGB into
+caller-owned storage. Directory compilation selects STB. Benchmark chooses
+the codec from the bytes. RF-DETR's calibration reader reuses this decoder
+with its own orientation, color and normalization rules. [Decoder](../src/backend/data/image_decoder.cpp) · [Benchmark codec selection](benchmark-datasets.md#persistent-cache-and-publication) · [Calibration inputs](rfdetr-workflows.md#choosing-calibration-data)
 
 | Shared work class | Work |
 | --- | --- |
@@ -156,8 +161,7 @@ Coalescing never crosses NUMA/protected boundaries. Aliases/subspans retain the
 original allocation. Supplied slices hold encoded input, STB decode, RGB/CMYK,
 AVIR/perceptual/Torch scratch, parsing/masks, Arrow, and labels. Completion and
 shared source windows retain their admission rules. Opaque TurboJPEG controls or
-ATen temporaries have separate checked charges. Directory uses STB; benchmark
-JPEG uses TurboJPEG and PNG uses STB. Torch's task-local CPU-thread limit restores
+ATen temporaries have separate checked charges. Torch's task-local CPU-thread limit restores
 on return and creates no nested image pool.
 
 Preload retains the admitted file generation. If pooled source bytes prevent

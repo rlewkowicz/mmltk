@@ -88,8 +88,13 @@ run. Validate computes metrics from final predictions and presents retained
 samples in the shared viewer. Predict accepts compiled data, an image, or
 local video. Video supports Pause/Resume/Stop, sample saving, full annotated
 H.264/MKV output, and partial media after interruption.
-Export writes ONNX, TensorRT, or both. Local failures report their cause and exit
-status; restarting is explicit. See the [workflow guide](docs/rfdetr-workflows.md),
+Export writes ONNX, TensorRT, or both. Choose FP32, FP16 (the default), or
+mixed INT8/FP16 with representative calibration data. Train can deploy the
+selected model when it finishes. Validate, Predict and Live can use a saved
+artifact directly. [Deployment choices and calibration](docs/rfdetr-workflows.md#deployment-precision)
+
+Local failures report their cause and exit status. Restarting is explicit.
+See the [workflow guide](docs/rfdetr-workflows.md),
 [training reference](docs/rfdetr-training.md), and
 [merging and Resume reference](docs/model-merging.md) for controls, recipes,
 class/joint meaning, artifact admission, and continuation.

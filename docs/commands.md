@@ -33,6 +33,8 @@ container-visible. Runtime containers are repository-labeled and stream app outp
 | `./mmltk --test all` | Run ordinary native, browser JavaScript/Rust, cleanup/declaration, log-query, and compositor fixtures |
 | `./mmltk --test rfdetr --with-upstream` | Explicitly prepare and run external upstream and historical-session validation; full reference tensors can exceed 1 TiB |
 | `./mmltk --test rfdetr --with-upstream=encoder-pretraining` | Prepare only original encoder/reference evidence and run the selected suite; no full detector or historical-session preparation |
+| `./mmltk --test rfdetr --with-upstream=quantization` | Prepare the independent deployment reference and run the selected suite. See [deployment conformance](validation.md#deployment-conformance). |
+| `./mmltk --test rfdetr-profile --executable mmltk_rfdetr_profile_runner -- --help` | Show options for [saved-engine latency and full validation](validation.md#rf-detr-inference-profiles). |
 | `./mmltk --test data-profile -- --help` | Prepare the opt-in target and show CPU compile/pipeline/archive/pixels/resample, full Coconut, and CUDA loader options |
 | `./mmltk --test cuda-vulkan -- --help` | Build/select the standalone CUDA/Vulkan diagnostic and show its positional options |
 | `./mmltk --logs --help` | Show log-query grammar and options |
@@ -43,6 +45,7 @@ container-visible. Runtime containers are repository-labeled and stream app outp
 | `./mmltk --diagnose-gpu-program [--torch] [--onnx] [--input PATH]... SOURCE.cpp ARGS...` | Compile and run a native diagnostic using pinned libraries and explicit read-only inputs; includes [model inspection](gpu-execution.md#model-artifact-inspection) |
 | `./mmltk --diagnose-rfdetr-upstream [--upstream PATH] [--plus-upstream PATH] [--output PATH] [--sdpa default\|math]` | Explicit pinned references plus core/training/inference/export comparisons; selected `--case ID` prepares one case without comparisons |
 | `./mmltk --diagnose-rfdetr-upstream --encoder-pretraining-only [--output PATH]` | Prepare three original encoder assets, bounded references for all 16 presets and independent controls; native comparisons run separately |
+| `./mmltk --diagnose-rfdetr-upstream --quantization-only [--output PATH]` | Prepare deployment references with the pinned upstream exporter for later native comparison. |
 | `./mmltk --diagnose-nvidia-payload donor\|development HEADER...` | Inspect public NVIDIA headers and payload selection |
 | `./mmltk --diagnose-native-symbols [OPTIONS] ARTIFACT...` | Inspect cached native `.a`/`.o` symbols or resolve `--address HEX` values in one ELF artifact with the existing development image |
 | `./mmltk --diagnose-native-link [OPTIONS] TARGET` | Repeat one generated Release link into separate diagnostic storage |
@@ -267,6 +270,34 @@ See [logging activation](logging.md#activation-and-quiet-execution), especially
 for ONNX metadata commands whose output requires explicit diagnostics.
 Fatal operation failures still produce a concise
 [stderr report](logging.md#fatal-stderr-reports) with diagnostics disabled.
+
+### RF-DETR deployment commands
+
+Export a prepared ONNX from weights, compile its declared types, then evaluate
+the saved engine against a separate validation split. These examples assume an
+existing output directory and compiled data at the model's resolution.
+
+```bash
+./mmltk rfdetr export-onnx --weights checkpoints/model.pt \
+  --precision MixedInt8Float16 --calibration-source CompiledDataset \
+  --calibration-path compiled/train.bin --output output/model.onnx
+./mmltk rfdetr build-engine --onnx output/model.onnx --as-supplied \
+  --output output/model.engine
+./mmltk rfdetr validate --compiled compiled/val.bin --tensorrt output/model.engine \
+  --eval-order tensorrt --batch-size 1 --report-json output/engine-validation.json
+```
+
+| Command | Graph and execution options |
+| --- | --- |
+| `export-onnx`, `build-engine` | `--precision Float32\|Float16\|MixedInt8Float16`, `--batch-size`, `--maximum-batch-size`. `export-onnx` accepts one of `--weights` or `--onnx`. `build-engine` takes `--onnx` and supports `--as-supplied` and `--timing-cache PATH`. |
+| `train`, `validate`, `predict` | `--deployment-precision`, `--deployment-batch-size` and `--deployment-maximum-batch-size` request a build. `--precision` controls native execution. Train deploys the selected model after training. |
+| Mixed calibration | `--calibration-source ImageDirectory\|NormalizedArray\|CompiledDataset\|TrainingSplit`, `--calibration-path PATH`, `--calibration-limit N`. `TrainingSplit` takes its path from Train. See [calibration inputs](rfdetr-workflows.md#choosing-calibration-data). |
+| `validate` | `--deployment-backend Onnx\|TensorRt` selects the single backend receiving a requested build. Include it in the comma-separated `--eval-order`, for example `weights,tensorrt`. Other backends retain their inputs. |
+| `predict` | `--backend auto\|weights\|onnx\|tensorrt`. Automatic selection follows the supplied input and defaults to TensorRT when a build is requested. |
+
+For a fixed FP16 export, supply weights and an output path. FP16 and batch one
+are the build defaults. For precision-specific source and profile constraints,
+see [deployment precision](rfdetr-workflows.md#deployment-precision).
 
 ### Training request selection
 
