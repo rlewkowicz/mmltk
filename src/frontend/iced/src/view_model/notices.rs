@@ -15,6 +15,14 @@ pub enum Severity {
     Warning,
     Error,
 }
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub enum CopyState {
+    #[default]
+    Idle,
+    Pending,
+    Copied,
+    Failed,
+}
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Origin {
     Compute(FeatureId),
@@ -64,17 +72,21 @@ pub struct Notice {
     pub error: UiError,
     pub content_version: u64,
     pub occurrences: u64,
+    pub copy_state: CopyState,
     copy_attempt: u64,
     presentation: Presentation,
 }
 impl Notice {
+    pub fn copy_text(&self) -> String {
+        format!("{}\n\n{}", self.title, self.detail)
+    }
     pub fn presentation(&self) -> &Presentation {
         &self.presentation
     }
     fn trace(&self, _event: &str) {
         #[cfg(target_arch = "wasm32")]
         if crate::presentation_surface::surface_trace_enabled() {
-            let message = format!("{}\n\n{}", self.title, self.detail);
+            let message = self.copy_text();
             if let Ok(message) = js_sys::JSON::stringify(&wasm_bindgen::JsValue::from_str(&message))
                 && let Some(message) = message.as_string()
             {
@@ -496,6 +508,7 @@ impl NoticeStore {
             error,
             content_version: 1,
             occurrences: 1,
+            copy_state: CopyState::Idle,
             copy_attempt: 0,
             presentation: self.presentation.clone(),
         };
@@ -512,6 +525,7 @@ impl NoticeStore {
                 return;
             };
             row.content_version = version;
+            row.copy_state = CopyState::Idle;
             row.severity = severity(&error);
             row.error = error;
             row.presentation = Presentation::default();
@@ -539,6 +553,7 @@ impl NoticeStore {
                 error,
                 content_version: 1,
                 occurrences: self.evicted,
+                copy_state: CopyState::Idle,
                 copy_attempt: 0,
                 presentation: self.presentation.clone(),
             });
@@ -586,28 +601,35 @@ impl NoticeStore {
             self.dismiss(id);
         }
     }
-    pub fn begin_copy(&mut self, id: NoticeId) -> Option<(CopyToken, String)> {
+    pub fn begin_copy(&mut self, id: NoticeId) -> Option<CopyToken> {
         let row = self.get_mut(id)?;
         row.copy_attempt = row.copy_attempt.checked_add(1)?;
-        Some((
-            CopyToken {
-                id,
-                content_version: row.content_version,
-                attempt: row.copy_attempt,
-            },
-            format!("{}\n\n{}", row.title, row.detail),
-        ))
+        row.copy_state = CopyState::Pending;
+        Some(CopyToken {
+            id,
+            content_version: row.content_version,
+            attempt: row.copy_attempt,
+        })
     }
     pub fn finish_copy(&mut self, token: CopyToken, success: bool) -> bool {
-        let Some(row) = self.get(token.id) else {
+        let Some(row) = self.get_mut(token.id) else {
             return false;
         };
-        if row.content_version != token.content_version || row.copy_attempt != token.attempt {
+        if row.content_version != token.content_version
+            || row.copy_attempt != token.attempt
+            || row.copy_state != CopyState::Pending
+        {
             return false;
         }
+        row.copy_state = if success {
+            CopyState::Copied
+        } else {
+            CopyState::Failed
+        };
+        let origin = row.origin;
         if success {
             self.clear_condition(Origin::Clipboard);
-        } else if row.origin != Origin::Clipboard {
+        } else if origin != Origin::Clipboard && self.can_report_copy_failure(token.id, origin) {
             self.local(
                 Origin::Clipboard,
                 UiError {
@@ -618,6 +640,21 @@ impl NoticeStore {
             );
         }
         true
+    }
+    fn can_report_copy_failure(&self, id: NoticeId, origin: Origin) -> bool {
+        match self
+            .frontiers
+            .iter()
+            .find(|slot| slot.origin == Origin::Clipboard)
+        {
+            // An active condition updates its own row or stays acknowledged.
+            Some(slot) if slot.owner == 0 && slot.observed => return true,
+            None if self.frontiers.len() == SOURCE_CAPACITY => return false,
+            _ => {}
+        }
+        // A new failure at capacity would evict the oldest row and revise overflow.
+        self.rows.len() < CAPACITY
+            || (origin != Origin::Overflow && self.rows.front().is_none_or(|row| row.id != id))
     }
 }
 fn severity(error: &UiError) -> Severity {

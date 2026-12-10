@@ -83,6 +83,8 @@ int main(const int argc, char* argv[]) {
  if (!valid_browser_runtime_fixture_args(argc, argv)) { return 64; }
  PageTarget target;
  if (!parse_page(argv[9], &target)) return 65;
+ const char* application_origin = std::getenv("MMLTK_APPLICATION_ORIGIN");
+ if (!application_origin || application_origin != std::string{kPagePrefix} + std::to_string(target.port)) return 66;
  const int fetch_result = fetch_page(target);
  if (fetch_result != 0) return fetch_result;
  const char* mode_text = std::getenv("MMLTK_ENTRY_FIXTURE_MODE");

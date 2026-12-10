@@ -21,6 +21,7 @@ pub(crate) fn interaction(
                 | Message::Outside
                 | Message::Focused(..)
                 | Message::FocusChecked { .. }
+                | Message::CopyResolved { .. }
                 | Message::Traverse(..)
         ) {
             sink.record(

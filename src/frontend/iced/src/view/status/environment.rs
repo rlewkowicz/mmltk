@@ -112,6 +112,11 @@ struct AccessibleControl {
 }
 #[cfg(target_arch = "wasm32")]
 impl AccessibleControl {
+    fn copy_feedback(&self, state: super::CopyState) {
+        let label = state.label();
+        let _ = self.element.set_attribute("aria-label", label);
+        self.element.set_text_content(Some(label));
+    }
     fn new(document: &web_sys::Document, control: super::Control) -> Option<Self> {
         use wasm_bindgen::JsCast;
         let element = document.create_element("button").ok()?;
@@ -231,9 +236,10 @@ impl AccessibleTree {
                     let node = self.controls.get_mut(&control).unwrap();
                     node.present = true;
                     if node.presentation.as_ref() != Some(notice.presentation()) {
-                        let description = description.get_or_insert_with(|| {
-                            format!("{}\n\n{}", notice.title, notice.detail)
-                        });
+                        if matches!(control, Control::Copy(_)) {
+                            node.copy_feedback(notice.copy_state);
+                        }
+                        let description = description.get_or_insert_with(|| notice.copy_text());
                         if node
                             .element
                             .set_attribute("aria-description", description)
@@ -287,4 +293,17 @@ impl AccessibleTree {
 #[cfg(target_arch = "wasm32")]
 pub fn sync(component: &super::Component, notices: &crate::view_model::notices::NoticeStore) {
     ACCESSIBLE_TREE.with(|tree| tree.borrow_mut().sync(component, notices));
+}
+
+pub fn copy_feedback(notices: &super::NoticeStore, id: super::NoticeId) {
+    #[cfg(target_arch = "wasm32")]
+    ACCESSIBLE_TREE.with(|tree| {
+        if let Some(control) = tree.borrow().controls.get(&super::Control::Copy(id))
+            && let Some(notice) = notices.get(id)
+        {
+            control.copy_feedback(notice.copy_state);
+        }
+    });
+    #[cfg(not(target_arch = "wasm32"))]
+    let _ = (notices, id);
 }

@@ -38,6 +38,7 @@ class Clipboard : public DOMEventTargetHelper {
                                       ErrorResult& aRv);
 
   static LogModule* GetClipboardLog();
+  static bool HasUnrestrictedAccess(nsIPrincipal& aPrincipal);
 
   static Span<const nsLiteralCString> MandatoryDataTypes();
 
@@ -49,9 +50,6 @@ class Clipboard : public DOMEventTargetHelper {
     eRead,
     eReadText,
   };
-
-  static bool IsTestingPrefEnabledOrHasReadPermission(
-      nsIPrincipal& aSubjectPrincipal);
 
   already_AddRefed<Promise> ReadHelper(nsIPrincipal& aSubjectPrincipal,
                                        ReadRequestType aType, ErrorResult& aRv);

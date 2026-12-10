@@ -105,24 +105,90 @@ fn clipboard_copies_exact_text_and_ignores_every_retired_completion() {
         warning("Long error", "first\n\nlast")
     });
     let id = store.latest().unwrap().id;
-    let (old, payload) = store.begin_copy(id).unwrap();
-    assert_eq!(payload, "Long error\n\nfirst\n\nlast");
-    let (new, _) = store.begin_copy(id).unwrap();
-    store.finish_copy(old, false);
+    let old = store.begin_copy(id).unwrap();
+    assert_eq!(
+        store.get(id).unwrap().copy_text(),
+        "Long error\n\nfirst\n\nlast"
+    );
+    let new = store.begin_copy(id).unwrap();
+    assert!(!store.finish_copy(old, false));
+    assert_eq!(store.get(id).unwrap().copy_state, CopyState::Pending);
     assert_eq!(store.len(), 1);
     store.condition(Origin::History, true, || warning("Long error", "updated"));
-    store.finish_copy(new, false);
+    assert!(!store.finish_copy(new, false));
+    assert_eq!(store.get(id).unwrap().copy_state, CopyState::Idle);
     assert_eq!(store.len(), 1);
-    let (current, _) = store.begin_copy(id).unwrap();
-    store.finish_copy(current, false);
+    let current = store.begin_copy(id).unwrap();
+    assert!(store.finish_copy(current, false));
+    assert_eq!(store.get(id).unwrap().copy_state, CopyState::Failed);
     assert_eq!(store.len(), 2);
     let failure_id = store.latest().unwrap().id;
-    let (recursive, _) = store.begin_copy(failure_id).unwrap();
+    let recursive = store.begin_copy(failure_id).unwrap();
     store.finish_copy(recursive, false);
     assert_eq!(store.len(), 2);
+    let retry = store.begin_copy(id).unwrap();
+    assert!(store.finish_copy(retry, true));
+    assert!(!store.finish_copy(retry, false));
+    assert_eq!(store.get(id).unwrap().copy_state, CopyState::Copied);
     store.dismiss(id);
     store.finish_copy(current, false);
     assert_eq!(store.len(), 1);
+}
+
+#[test]
+fn full_history_preserves_the_copied_content_through_failure_and_retry() {
+    let mut store = NoticeStore::default();
+    let publish = |store: &mut NoticeStore, generation| {
+        store.terminal(Origin::Provider, 0, generation, || {
+            Some(failure(format!("Query {generation} failed")))
+        });
+    };
+    let fail_and_retry = |store: &mut NoticeStore, id| {
+        let original = store.get(id).unwrap().clone();
+        for success in [false, true] {
+            let token = store.begin_copy(id).unwrap();
+            assert!(store.finish_copy(token, success));
+            let retained = store.get(id).unwrap();
+            assert_eq!(retained.content_version, original.content_version);
+            assert_eq!(retained.presentation(), original.presentation());
+            assert_eq!(retained.copy_text(), original.copy_text());
+            assert_eq!(retained.occurrences, original.occurrences);
+            assert_eq!(
+                retained.copy_state,
+                if success {
+                    CopyState::Copied
+                } else {
+                    CopyState::Failed
+                }
+            );
+        }
+    };
+    for generation in 1..=CAPACITY as u64 {
+        publish(&mut store, generation);
+    }
+    let oldest = store.rows.front().unwrap().id;
+    fail_and_retry(&mut store, oldest);
+    assert!(store.overflow.is_none());
+
+    publish(&mut store, CAPACITY as u64 + 1);
+    assert!(store.get(oldest).is_none());
+    let overflow = store.overflow.as_ref().unwrap().id;
+    fail_and_retry(&mut store, overflow);
+    assert_eq!(store.get(overflow).unwrap().occurrences, 1);
+
+    // Other rows can publish the ordinary clipboard condition through FIFO admission.
+    let next_oldest = store.rows.front().unwrap().id;
+    let current = store.latest().unwrap().id;
+    let attempt = store.begin_copy(current).unwrap();
+    assert!(store.finish_copy(attempt, false));
+    assert_eq!(store.get(current).unwrap().copy_state, CopyState::Failed);
+    assert!(store.get(next_oldest).is_none());
+    assert_eq!(store.get(overflow).unwrap().occurrences, 2);
+    let clipboard = store.latest().unwrap();
+    assert_eq!(clipboard.origin, Origin::Clipboard);
+    let clipboard = clipboard.id;
+    fail_and_retry(&mut store, clipboard);
+    assert_eq!(store.get(overflow).unwrap().occurrences, 2);
 }
 
 #[test]
@@ -132,7 +198,7 @@ fn eviction_retires_an_outstanding_clipboard_attempt() {
         failure("initial clipboard failure")
     });
     let id = store.latest().unwrap().id;
-    let (copy, _) = store.begin_copy(id).unwrap();
+    let copy = store.begin_copy(id).unwrap();
     for generation in 1..=CAPACITY as u64 {
         store.terminal(Origin::Provider, 0, generation, || {
             Some(failure("provider failure"))
@@ -941,8 +1007,11 @@ fn presentation_tracks_rows_independently_of_source_and_copy_state() {
     let inserted = store.presentation().clone();
     assert_ne!(inserted, empty);
     let row_content = store.get(id).unwrap().presentation().clone();
-    let (copy, payload) = store.begin_copy(id).unwrap();
-    assert_eq!(payload, "Operation failed\n\ncomplete\ntext");
+    let copy = store.begin_copy(id).unwrap();
+    assert_eq!(
+        store.get(id).unwrap().copy_text(),
+        "Operation failed\n\ncomplete\ntext"
+    );
     assert!(store.finish_copy(copy, true));
     store.terminal(Origin::Provider, 0, 2, || Some(failure("complete\ntext")));
     store.clear_condition(Origin::Provider);

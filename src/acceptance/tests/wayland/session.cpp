@@ -33,6 +33,7 @@
 #include <future>
 #include <exception>
 #include <iostream>
+#include <initializer_list>
 #include <iterator>
 #include <map>
 #include <memory>
@@ -205,7 +206,7 @@ public:
     *existing = std::move(entry);
   };
   if (!private_bus.empty()) configure("DBUS_SESSION_BUS_ADDRESS", private_bus.c_str());
-  if (viewer_scenario == "live-screen-masks") {
+  if (viewer_scenario == "live-screen-masks" || viewer_scenario == "status-clipboard") {
    ScopedFd reservation{::socket(AF_INET, SOCK_STREAM | SOCK_CLOEXEC, 0)};
    sockaddr_in address{.sin_family = AF_INET, .sin_port = 0, .sin_addr = {.s_addr = htonl(INADDR_LOOPBACK)}, .sin_zero = {}};
    socklen_t size = sizeof(address);
@@ -234,7 +235,8 @@ public:
                                : nullptr);
   configure("MOZ_LOG_FILE", logging ? artifact_sibling(diagnostics, "-mozilla%PID.log").c_str() : nullptr);
   configure("RUST_BACKTRACE", logging ? "full" : nullptr);
-  configure("MMLTK_RUN_WORKSPACE_WAYLAND_INTEGRATION", "1");
+  configure("MMLTK_RUN_WORKSPACE_WAYLAND_INTEGRATION", viewer_scenario == "status-clipboard" ? nullptr : "1");
+  if (viewer_scenario == "status-clipboard") configure("MMLTK_APPLICATION_ORIGIN", "http://127.0.0.1:1");
   configure("MMLTK_RUN_WORKSPACE_WAYLAND_DPI", high_dpi ? "1.5" : "1");
   configure("MMLTK_RUN_WORKSPACE_WAYLAND_VIEWER_SCENARIO", viewer_scenario.c_str());
   configure("MMLTK_GUI_PIXEL_TRACE", logging && pixel_probes ? "1" : "0");
@@ -289,6 +291,22 @@ public:
  [[nodiscard]] int pidfd() const noexcept { return pidfd_.get(); }
  [[nodiscard]] bool active() const noexcept { return child_ > 0 && pidfd_.get() >= 0; }
  [[nodiscard]] unsigned inspector_port() const noexcept { return inspector_port_; }
+ nlohmann::json Inspect(std::vector<std::string> arguments) const {
+  namespace child = mmltk::frameworks::process;
+  const auto tool = latest_wayland_artifact("unused").parent_path().parent_path() / "tools" / "mmltk";
+  arguments.insert(arguments.begin(), {tool.string(), "--tool", "gui-inspect", "--"});
+  arguments.insert(arguments.end(), {"--port", std::to_string(inspector_port_)});
+  const child::ArgvBuffer command{std::move(arguments)};
+  const auto result = child::run_captured_child_process("GUI inspector", "GUI inspector output: ", [&](int output, int setup) {
+   child::prepare_captured_output_child(output, setup);
+   ::execv(command.program(), command.data());
+   child::fail_child_setup(setup, child::ChildSetupStage::Exec);
+  }, {}, std::chrono::seconds{30}, -1, false, 4U << 20);
+  INFO(result.output);
+  REQUIRE_FALSE(result.setup_failure);
+  REQUIRE(result.status == 0);
+  return nlohmann::json::parse(result.output);
+ }
  [[nodiscard]] int status() const noexcept { return status_; }
  void interrupt() noexcept {
   control_write_.reset();
@@ -634,6 +652,12 @@ WaylandSession::WaylandSession(std::shared_ptr<PreparedWaylandInputs> inputs, co
  initial_settings.ui.ui_scale = 1.0F;
  initial_settings.workflows.explore.h2d_dataloader = h2d;
  initial_settings.workflows.train.request.h2d_dataloader = h2d;
+ if (profile_ == "status-clipboard") {
+  auto& explore = initial_settings.workflows.explore;
+  explore.dataset_source = controller::contracts::ExploreDatasetSource::Custom;
+  explore.custom_compiled_path = (working.path() / "truncated.bin").string();
+  mmltk::testsupport::write_text_file(explore.custom_compiled_path, "short");
+ }
  if (profile_ == "live-screen-host") initial_settings.workflows.live.capture_regions = {{0, 0, {640, 640}}};
  if (profile_ == "workflows" || profile_ == "workflows-oom" || profile_ == "keypoints") inputs_->workflows(profile_ == "keypoints").Configure(initial_settings, working.path());
  if (profile_ == "live-screen" || profile_ == "live-screen-masks" || profile_ == "live-screen-dma") {
@@ -1223,49 +1247,33 @@ void WaylandSession::RunWorkflows() {
  if (process.inspector_port()) {
   // Exercise the shipped diagnostic against the actual retained Iced layout
   // after the workflow settles; it owns no synthetic product-state route.
-  namespace child = mmltk::frameworks::process;
-  const auto tool = latest_wayland_artifact("unused").parent_path().parent_path() / "tools" / "mmltk";
-  const auto inspect = [&](std::vector<std::string> arguments) {
-   arguments.insert(arguments.begin(), {tool.string(), "--tool", "gui-inspect", "--"});
-   arguments.insert(arguments.end(), {"--port", std::to_string(process.inspector_port())});
-   const child::ArgvBuffer command{std::move(arguments)};
-   const auto result = child::run_captured_child_process("GUI inspector", "GUI inspector output: ", [&](int output, int setup) {
-    child::prepare_captured_output_child(output, setup);
-    ::execv(command.program(), command.data());
-    child::fail_child_setup(setup, child::ChildSetupStage::Exec);
-   }, {}, std::chrono::seconds{30}, -1, false, 4U << 20);
-   INFO(result.output);
-   REQUIRE_FALSE(result.setup_failure);
-   REQUIRE(result.status == 0);
-   return nlohmann::json::parse(result.output);
-  };
   const auto find = [](const nlohmann::json& layout, const std::string& id) {
    const auto& nodes = layout.at("nodes");
    const auto found = std::ranges::find_if(nodes, [&](const auto& node) { return node.at("id") == id; });
    REQUIRE(found != nodes.end());
    return *found;
   };
-  auto layout = inspect({"layout"});
+  auto layout = process.Inspect({"layout"});
   REQUIRE(layout.at("kind") == "iced-operation-tree");
   REQUIRE_FALSE(layout.at("truncated").get<bool>());
   CHECK_FALSE(find(layout, "navigation.status").at("visible").is_null());
-  layout = inspect({"click", "--id", "navigation.settings"});
+  layout = process.Inspect({"click", "--id", "navigation.settings"});
   CHECK_FALSE(find(layout, "settings.close").at("visible").is_null());
-  layout = inspect({"click", "--id", "settings.close"});
+  layout = process.Inspect({"click", "--id", "settings.close"});
   const auto name = find(layout, "live.profile.name");
   const auto dy = static_cast<int>(name.at("css")[1].get<double>() - layout.at("viewport")[1].get<double>() / 2);
-  layout = inspect({"scroll", "--x", "12", "--y", "250", "--dy", std::to_string(dy)});
+  layout = process.Inspect({"scroll", "--x", "12", "--y", "250", "--dy", std::to_string(dy)});
   CHECK_FALSE(find(layout, "live.profile.name").at("visible").is_null());
-  layout = inspect({"type", "--id", "live.profile.name", "--text", "Inspector fixture"});
+  layout = process.Inspect({"type", "--id", "live.profile.name", "--text", "Inspector fixture"});
   CHECK(std::ranges::any_of(layout.at("nodes"), [](const auto& node) { return node.at("kind") == "focusable" && node.at("focused") == true; }));
-  inspect({"highlight", "--id", "live.profile.name"});
+  process.Inspect({"highlight", "--id", "live.profile.name"});
   const auto prefix = latest_wayland_artifact("gui-inspector");
-  const auto snapshot = inspect({"snapshot", "--out", prefix.string()});
+  const auto snapshot = process.Inspect({"snapshot", "--out", prefix.string()});
   REQUIRE(std::filesystem::file_size(snapshot.at("png").get<std::string>()) > 100U);
   REQUIRE(std::filesystem::file_size(snapshot.at("layout").get<std::string>()) > 100U);
   REQUIRE(std::filesystem::file_size(snapshot.at("report").get<std::string>()) > 100U);
   CHECK(snapshot.at("stable").get<bool>());
-  inspect({"highlight", "--id", ""});
+  process.Inspect({"highlight", "--id", ""});
  }
  process.interrupt();
  arm_timerfd(deadline.get(), kWaylandShutdownDeadline, "workflow shutdown");
@@ -1289,7 +1297,114 @@ void WaylandSession::RunWorkflows() {
   screen_audit_.check(profile_, acceptance_log, surface_audit, monitor_, screen_ ? screen_->observations() : backend::media::capture::test_support::ScreenFixtureObservations{});
  }
 }
+void WaylandSession::RunStatusClipboard() {
+ auto& process = *process_;
+ const auto browser_event = [&](const std::string_view event) {
+  arm_timerfd(deadline.get(), kWaylandStartupDeadline, "packaged Status input");
+  for (;;) {
+   nlohmann::json found;
+   browser_cursor_->consume(browser, [&](const auto& record) {
+    if (found.is_null() && record.value("event", "") == event) found = record;
+   });
+   if (!found.is_null()) return found;
+   std::array<pollfd, 6U> waits;
+   REQUIRE(PollEvents(waits) > 0);
+   INFO("Waiting for " << event);
+   REQUIRE(waits[0].revents == 0);
+   REQUIRE(waits[3].revents == 0);
+   if (waits[1].revents) notifications_->consume();
+  }
+ };
+ const auto script = [&](const std::string& body) {
+  const auto file = working.path() / "status-input.js";
+  mmltk::testsupport::write_text_file(file, body);
+  return process.Inspect({"script", "--script", file.string()});
+ };
+ const auto press = [&](std::initializer_list<std::string> chord) {
+  auto keys = nlohmann::json::array();
+  for (const auto& key : chord) keys.push_back({{"type", "keyDown"}, {"value", key}});
+  for (const auto& key : chord | std::views::reverse) keys.push_back({{"type", "keyUp"}, {"value", key}});
+  const auto file = working.path() / "status-keys.json";
+  mmltk::testsupport::write_text_file(file, nlohmann::json{{"actions", {{{"type", "key"}, {"id", "keyboard"}, {"actions", keys}}}}}.dump());
+  return process.Inspect({"actions", "--actions", file.string()});
+ };
+ browser_event("iced.transport.delivered");
+ // Before the first input or same-origin write, exercise the parent read gate.
+ // Discard the previous selection and expose only this test's known text.
+ REQUIRE(script(R"JS(
+   if (navigator.userActivation.isActive || typeof document.mmltkStatusEnvironment !== 'undefined') return false;
+   return navigator.clipboard.readText().then(() => navigator.clipboard.writeText('Status mouse copy probe'))
+     .then(() => navigator.clipboard.readText()).then(t => t === 'Status mouse copy probe');
+ )JS") == true);
+ process.Inspect({"click", "--id", "navigation.explore"});
+ process.Inspect({"click", "--id", "explore.open"});
+ const auto added = browser_event("iced.notice.added");
+ const std::string expected = "Operation failed\n\ncompiled dataset is smaller than its header";
+ REQUIRE(added.at("message") == expected);
+ const auto prefix = "status." + std::to_string(added.at("notice_id").get<std::uint64_t>());
+ const auto notice = prefix + ".notice";
+ const auto copy = prefix + ".copy";
+ const auto click = [&](const std::string& id) { return process.Inspect({"click", "--id", id}); };
+ const auto visible_notice_text = [&](const nlohmann::json& nodes, const std::string& value) {
+  return std::ranges::any_of(nodes, [&](const nlohmann::json& node) {
+   if (node.at("text") != value || node.at("visible").is_null()) return false;
+   const auto* ancestor = &node;
+   while (!ancestor->at("parent").is_null()) {
+    ancestor = &nodes.at(ancestor->at("parent").get<std::size_t>());
+    if (ancestor->at("id") == notice) return true;
+   }
+   return false;
+  });
+ };
+ const auto label = [&](const std::string& expected_label) {
+  const auto node = "document.getElementById(" + nlohmann::json("accessible." + copy).dump() + ")";
+  REQUIRE(script("const button = " + node + "; if (!button) return false; const matches = () => button.getAttribute('aria-label') === " + nlohmann::json(expected_label).dump() +
+                 "; if (matches()) return true; return new Promise(resolve => { const observer = new MutationObserver(() => { if (matches()) { observer.disconnect(); resolve(true); } });"
+                 " observer.observe(button, {attributes:true, attributeFilter:['aria-label']}); });") == true);
+  const auto nodes = process.Inspect({"layout"}).at("nodes");
+  REQUIRE(visible_notice_text(nodes, expected_label));
+  REQUIRE(std::ranges::any_of(nodes, [&](const auto& n) { return n.at("id") == copy && n.at("focused") == true; }));
+ };
+ const auto layout = click("navigation.status");
+ REQUIRE(visible_notice_text(layout.at("nodes"), "Explore"));
+ const auto panel = std::ranges::find_if(layout.at("nodes"), [](const auto& node) { return node.at("id") == "status.panel"; });
+ REQUIRE(panel != layout.at("nodes").end());
+ const double height = panel->at("bounds")[3].get<double>();
+ CHECK(height > 0.0);
+ CHECK(height < 250.0);
+ click(copy);
+ label("Copied");
+ REQUIRE(script("return navigator.clipboard.readText();") == expected);
+ REQUIRE(script("return navigator.clipboard.writeText('Status keyboard copy probe').then(() => true);") == true);
+ press({"\uE007"});
+ label("Copied");
+ REQUIRE(script("return navigator.clipboard.readText();") == expected);
+ // Hold one write at the browser API boundary. Real input must keep the row
+ // focused and expose the outstanding write until its promise rejects.
+ script(R"JS(
+   const pending = window.Promise.withResolvers();
+   window.statusClipboardReject = pending.reject;
+   Object.defineProperty(navigator.clipboard, 'writeText', {configurable:true, value:window.Promise.resolve.bind(window.Promise, pending.promise)});
+ )JS");
+ press({"\uE007"});
+ label("Copying…");
+ script("delete navigator.clipboard.writeText; window.statusClipboardReject('fixture clipboard unavailable'); delete window.statusClipboardReject;");
+ label("Copy failed");
+ press({"\uE007"});
+ label("Copied");
+ // An ordinary paste into an independent consumer checks the OS selection.
+ script("const input = document.createElement('textarea'); input.id = 'status-paste-probe'; document.body.append(input); input.focus();");
+ press({"\uE009", "v"});
+ REQUIRE(script("const input = document.getElementById('status-paste-probe'); const value = input.value; input.remove(); return value;") == expected);
+ process.interrupt();
+ arm_timerfd(deadline.get(), kWaylandShutdownDeadline, "packaged Status shutdown");
+ REQUIRE(await_shutdown(process, deadline.get()) == 0);
+}
 void WaylandSession::RunScenario(const std::string& viewer_scenario, const bool last, const bool dark, const bool pending_reconstruction) {
+ if (profile_ == "status-clipboard") {
+  RunStatusClipboard();
+  return;
+ }
  if (viewer_scenario.starts_with("live-screen") || viewer_scenario == "workflows" || viewer_scenario == "keypoints" || viewer_scenario == "scratch") {
   RunWorkflows();
   return;

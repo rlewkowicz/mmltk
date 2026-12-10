@@ -2129,6 +2129,12 @@ export function mmltkIntegrationStatusExercise(stage, measured, focused, callbac
     const state=owner.statusExercise;
 
     if(stage <= 15 && stage !== 11) assert(run.every((value,index)=>Math.abs(value-state.run[index])<1) && tabs.every((value,index)=>Math.abs(value-state.tabs[index])<1), 'Status shifted Run or tabs');
+    if (stage === 0) assert(detail[3] > panel[3] && panel[3] <= 600 && panel[1]+panel[3] <= css.height/scale, 'long Status detail must scroll inside its viewport');
+    if (stage === 51) {
+      assert(firstCopy[1] < lastCopy[1] && firstDismiss[0] >= firstCopy[0]+firstCopy[2]+8, 'short Status rows need separate Copy details and Dismiss controls');
+      state.pairHeight = panel[3];
+    }
+    if (stage === 52) assert(panel[3] > 0 && panel[3] < state.pairHeight, 'one short Status row did not shrink to its content');
     switch(stage) {
       case 0: assert(typeof document.mmltkStatusEnvironment === 'function', 'native acceptance environment bridge missing'); owner.statusEnvironment = true; document.mmltkStatusEnvironment(1); assert(remote.every(control=>control[2]>0 && control[3]>0), 'remote controls missing'); header(); textPixels('first'); { const [x,y]=point(panel,.5,.8); mmltkIntegrationWheel(x,y,detail[3]*.45*scale,false,true); } break;
       case 1: semantics(state); textPixels('middle'); { const [x,y]=point(panel,.5,.8); mmltkIntegrationWheel(x,y,detail[3]*2*scale,false,true); } break;

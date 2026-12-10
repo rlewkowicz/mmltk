@@ -5,6 +5,7 @@
 #include "mozilla/dom/Clipboard.h"
 
 #include <algorithm>
+#include <cstdlib>
 
 #include "imgIContainer.h"
 #include "imgITools.h"
@@ -53,12 +54,14 @@ Clipboard::Clipboard(nsPIDOMWindowInner* aWindow)
 
 Clipboard::~Clipboard() = default;
 
-bool Clipboard::IsTestingPrefEnabledOrHasReadPermission(
-    nsIPrincipal& aSubjectPrincipal) {
-  // The opt-in workspace acceptance driver synthesizes DOM input, which
-  // does not grant transient user activation.
-  return IsMmltkWorkspaceWaylandIntegration() ||
-         aSubjectPrincipal.IsSystemPrincipal();
+bool Clipboard::HasUnrestrictedAccess(nsIPrincipal& aPrincipal) {
+  if (aPrincipal.IsSystemPrincipal()) {
+    return true;
+  }
+  const char* appOrigin = std::getenv("MMLTK_APPLICATION_ORIGIN");
+  nsAutoCString origin;
+  return appOrigin && *appOrigin && aPrincipal.GetIsContentPrincipal() &&
+         NS_SUCCEEDED(aPrincipal.GetOrigin(origin)) && origin.Equals(appOrigin);
 }
 
 static const nsLiteralCString kMandatoryDataTypes[] = {
@@ -336,9 +339,9 @@ already_AddRefed<Promise> Clipboard::ReadHelper(nsIPrincipal& aSubjectPrincipal,
     }
   }
 
-  if (IsTestingPrefEnabledOrHasReadPermission(aSubjectPrincipal)) {
+  if (HasUnrestrictedAccess(aSubjectPrincipal)) {
     MOZ_LOG(GetClipboardLog(), LogLevel::Debug,
-            ("%s: testing pref enabled or has read permission", __FUNCTION__));
+            ("%s: principal has clipboard access", __FUNCTION__));
   } else {
     WindowContext* windowContext = owner->GetWindowContext();
     if (!windowContext) {
@@ -841,7 +844,7 @@ already_AddRefed<Promise> Clipboard::Write(
     return p.forget();
   }
 
-  if (!IsMmltkWorkspaceWaylandIntegration() &&
+  if (!HasUnrestrictedAccess(aSubjectPrincipal) &&
       !nsContentUtils::IsCutCopyAllowed(doc, aSubjectPrincipal)) {
     MOZ_LOG(GetClipboardLog(), LogLevel::Debug,
             ("Clipboard, Write, Not allowed to write to clipboard\n"));

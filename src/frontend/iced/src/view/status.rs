@@ -4,7 +4,10 @@ mod overlay;
 #[cfg(test)]
 mod tests;
 use crate::fluent_theme::{Element, Theme};
-use crate::view_model::notices::{CopyToken, NoticeId, NoticeStore, Presentation};
+use crate::generated::{ApplicationSystem, FeatureId, application_intent_system};
+use crate::view_model::notices::{
+    CopyState, CopyToken, NoticeId, NoticeStore, Origin, Presentation, Severity,
+};
 use iced::widget::{column, container, keyed_column, row, scrollable, space, text};
 use iced::{Center, Fill, Length};
 use std::collections::HashMap;
@@ -17,6 +20,72 @@ pub const SCROLL_ID: &str = "status.scroll";
 pub const STATUS_WIDTH: f32 = 192.0;
 pub const SETTINGS_WIDTH: f32 = 96.0;
 pub const CONTROL_HEIGHT: f32 = 34.0;
+fn source_label(origin: Origin) -> Option<&'static str> {
+    use super::navigation::label;
+    use ApplicationSystem as System;
+    let system = match origin {
+        Origin::Compute(feature)
+        | Origin::InferenceCapacity(feature)
+        | Origin::Model(feature)
+        | Origin::Gpu(feature)
+        | Origin::Editor(feature) => return Some(label(feature)),
+        Origin::Request(endpoint, _) | Origin::Admission(endpoint) => {
+            application_intent_system(endpoint)
+        }
+        Origin::TrainingValidationCapacity
+        | Origin::TrainingLimitation
+        | Origin::TrainingSupport
+        | Origin::TrainingModel(_)
+        | Origin::Provider
+        | Origin::Remote
+        | Origin::Checkpoint
+        | Origin::History
+        | Origin::HistoryDropped
+        | Origin::HistoryDroppedSaved
+        | Origin::Chart
+        | Origin::ChartSaved => System::Training,
+        Origin::PredictionInspection | Origin::PredictionPreview | Origin::PredictionTotal => {
+            System::Predict
+        }
+        Origin::LivePreview | Origin::LiveAssist => System::Live,
+        Origin::Annotation | Origin::AnnotationSave => System::Annotation,
+        Origin::Explore | Origin::ExploreExport => System::Explore,
+        Origin::Dialog => System::FileDialog,
+        Origin::Dataset => System::Dataset,
+        Origin::Presentation => System::Presentation,
+        Origin::Upscale => System::Upscale,
+        Origin::Settings => System::Settings,
+        Origin::Transport => return Some("Connection"),
+        Origin::Protocol => return Some("Protocol"),
+        Origin::Clipboard => return Some("Clipboard"),
+        Origin::Interaction(_) | Origin::Overflow => return None,
+    };
+    Some(match system {
+        System::Training => label(FeatureId::Train),
+        System::Validation => label(FeatureId::Validate),
+        System::ExportSystem => label(FeatureId::Export),
+        System::Predict => label(FeatureId::Predict),
+        System::Explore => label(FeatureId::Explore),
+        System::Annotation => label(FeatureId::Annotate),
+        System::Live => label(FeatureId::Live),
+        System::FileDialog => "File picker",
+        System::Dataset => "Dataset",
+        System::Model => "Model",
+        System::Presentation => "Presentation",
+        System::Upscale => "Upscale",
+        System::Settings => "Settings",
+    })
+}
+impl CopyState {
+    fn label(self) -> &'static str {
+        match self {
+            Self::Idle => "Copy details",
+            Self::Pending => "Copying…",
+            Self::Copied => "Copied",
+            Self::Failed => "Copy failed",
+        }
+    }
+}
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub enum Control {
     Trigger,
@@ -34,10 +103,10 @@ impl Control {
         pulse: f32,
         alert: bool,
     ) -> iced::widget::button::Style {
-        if self == Self::Settings {
-            crate::fluent_theme::button_secondary(theme, status)
-        } else {
-            alert_style(theme, pulse, alert)
+        match self {
+            Self::Trigger => alert_style(theme, pulse, alert),
+            Self::Copy(_) => iced_fluent_theme::button::rounded::primary(theme, status),
+            _ => crate::fluent_theme::button_secondary(theme, status),
         }
     }
     pub fn id(self) -> String {
@@ -56,7 +125,7 @@ impl Control {
             Self::Trigger => "Status notifications".into(),
             Self::Settings => "Settings".into(),
             Self::Close => "Close Status notifications".into(),
-            Self::Copy(id) => format!("Copy notification {}", id.0),
+            Self::Copy(_) => CopyState::Idle.label().into(),
             Self::Detail(id) => format!("Notification {} detail", id.0),
             Self::Dismiss(id) => format!("Dismiss notification {}", id.0),
         }
@@ -311,25 +380,38 @@ impl Component {
     ) -> Element<'a, crate::message::Message> {
         overlay::host(content, self, notices, surface, fallback)
     }
-    fn panel<'a>(&'a self, notices: &'a NoticeStore, max_height: f32) -> Element<'a, Message> {
+    fn panel<'a>(&'a self, notices: &'a NoticeStore) -> Element<'a, Message> {
+        let button = |control, label: &'static str, width| {
+            overlay::control(
+                control,
+                container(text(label)).center(Fill).into(),
+                width,
+                false,
+                self.environment,
+            )
+        };
         let rows = keyed_column(notices.rows().map(|notice| {
-            let controls = row![
-                overlay::control(
-                    Control::Copy(notice.id),
-                    container(text("Copy")).center(Fill).into(),
-                    64.0,
-                    false,
-                    self.environment
-                ),
-                overlay::control(
-                    Control::Dismiss(notice.id),
-                    container(text("×")).center(Fill).into(),
-                    34.0,
-                    false,
-                    self.environment
-                ),
+            let severity = match notice.severity {
+                Severity::Warning => text("Warning").style(crate::fluent_theme::text_warning),
+                Severity::Error => text("Error").style(|theme: &Theme| iced::widget::text::Style {
+                    color: Some(theme.tokens().status_danger_foreground1),
+                }),
+            };
+            let source = source_label(notice.origin).map(|source| {
+                text(source)
+                    .size(14)
+                    .style(crate::fluent_theme::text_secondary)
+            });
+            let heading = row![text(notice.title).size(18), severity.size(14), source]
+                .align_y(Center)
+                .spacing(8)
+                .wrap();
+            let actions = row![
+                button(Control::Copy(notice.id), notice.copy_state.label(), 106.0),
+                button(Control::Dismiss(notice.id), "Dismiss", 78.0)
             ]
-            .spacing(8);
+            .spacing(16)
+            .wrap();
             let detail: Element<'a, Message> = if let Some(detail) = self.details.get(&notice.id) {
                 let id = notice.id;
                 iced::widget::text_editor(&detail.content)
@@ -369,42 +451,40 @@ impl Component {
             };
             let row = container(
                 column![
-                    text(notice.title).size(18),
-                    controls,
+                    row![heading, actions]
+                        .align_y(Center)
+                        .spacing(32)
+                        .wrap()
+                        .vertical_spacing(8),
                     overlay::detail_text(notice.id, notice.presentation().clone(), detail)
                 ]
                 .spacing(8),
             )
+            .id(format!("status.{}.notice", notice.id.0))
             .padding(12)
             .width(Fill)
-            .style(crate::fluent_theme::container_card);
+            .style(crate::fluent_theme::container_bordered_box);
             (notice.id.0, row.into())
         }))
         .spacing(8);
         container(
             column![
                 row![
-                    text("Status").size(20),
+                    text(format!("Status ({})", notices.len())).size(20),
                     space::horizontal(),
-                    overlay::control(
-                        Control::Close,
-                        container(text("×")).center(Fill).into(),
-                        34.0,
-                        false,
-                        self.environment
-                    )
+                    button(Control::Close, "Close", 64.0)
                 ]
                 .align_y(Center),
                 scrollable(rows)
                     .id(SCROLL_ID)
-                    .height(Length::Fill)
+                    .height(Length::Shrink)
+                    .spacing(4)
                     .style(crate::fluent_theme::scrollable_default),
             ]
             .spacing(10),
         )
         .id(PANEL_ID)
         .padding(12)
-        .height(max_height)
         .width(Fill)
         .style(crate::fluent_theme::container_modal)
         .into()

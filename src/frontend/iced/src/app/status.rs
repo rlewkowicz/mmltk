@@ -53,17 +53,18 @@ impl App {
                 }
             }
             StatusMessage::Activate(Control::Copy(id), _) | StatusMessage::CopyDetail(id) => {
-                let detail_only = matches!(message, StatusMessage::CopyDetail(_));
-                if let Some((token, mut payload)) = notices.begin_copy(id) {
-                    let control = if detail_only {
-                        let Some(detail) = self.status.copy_detail(id) else {
-                            return Task::none();
-                        };
-                        payload = detail;
-                        Control::Detail(id)
-                    } else {
-                        Control::Copy(id)
-                    };
+                let (control, payload) = if matches!(message, StatusMessage::CopyDetail(_)) {
+                    (Control::Detail(id), self.status.copy_detail(id))
+                } else {
+                    (
+                        Control::Copy(id),
+                        notices.get(id).map(|notice| notice.copy_text()),
+                    )
+                };
+                if let Some(payload) = payload
+                    && let Some(token) = notices.begin_copy(id)
+                {
+                    crate::view::status::environment::copy_feedback(notices, id);
                     self.status.focus = Some(control);
                     return Task::batch([
                         iced::widget::operation::focus(control.id()),
@@ -132,6 +133,7 @@ impl App {
                 if !notices.finish_copy(token, result.is_ok()) {
                     return Task::none();
                 }
+                crate::view::status::environment::copy_feedback(notices, token.id);
                 if let Some(integration) = self.integration.as_mut() {
                     return integration.status_copied(token, result.is_ok());
                 }

@@ -32,8 +32,8 @@ fn popup_dimensions_remain_inside_narrow_and_wide_viewports() {
             width: STATUS_WIDTH,
             height: CONTROL_HEIGHT,
         };
-        let rect = overlay::panel_bounds(iced::Size::new(width, 720.0), 600.0, trigger);
-        assert_eq!(rect.width, (0.6 * width).min(width - 24.0));
+        let rect = overlay::panel_bounds(iced::Size::new(width, 720.0), trigger);
+        assert_eq!(rect.width, (0.6 * width).min(720.0).min(width - 24.0));
         assert!(rect.x >= 12.0 && rect.x + rect.width <= width - 12.0);
         assert!(rect.y >= 12.0 && rect.y + rect.height <= 708.0);
     }
@@ -142,7 +142,7 @@ fn unrelated_interactions_copy_and_other_rows_preserve_the_retained_editor() {
     for opening in [Opening::Mouse, Opening::Keyboard, Opening::Touch] {
         component.activate(opening, true);
         component.environment.reduced_motion = !component.environment.reduced_motion;
-        let (copy, _) = notices.begin_copy(id).unwrap();
+        let copy = notices.begin_copy(id).unwrap();
         assert!(notices.finish_copy(copy, true));
         assert!(component.sync(&notices).is_none());
         assert_eq!(component.presentation, admission);

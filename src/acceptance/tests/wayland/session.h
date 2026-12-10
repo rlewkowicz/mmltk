@@ -72,6 +72,7 @@ private:
  void AdvanceScenario();
  void ConsumeRecords(bool final = false);
  void RunWorkflows();
+ void RunStatusClipboard();
  void VerifyLiveSamples() const;
  int PollEvents(std::array<pollfd, 6U>& events) const;
  void ArmSampleWriter();

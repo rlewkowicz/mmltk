@@ -120,7 +120,7 @@ impl Widget<Message, Theme, iced::Renderer> for Button<'_> {
         &mut self,
         tree: &mut widget::Tree,
         layout: Layout<'_>,
-        _: &iced::Renderer,
+        renderer: &iced::Renderer,
         operation: &mut dyn widget::Operation,
     ) {
         operation.container(Some(&self.id), layout.bounds());
@@ -129,6 +129,14 @@ impl Widget<Message, Theme, iced::Renderer> for Button<'_> {
             layout.bounds(),
             tree.state.downcast_mut::<ButtonState>(),
         );
+        operation.traverse(&mut |operation| {
+            self.content.as_widget_mut().operate(
+                &mut tree.children[0],
+                layout,
+                renderer,
+                operation,
+            );
+        });
     }
     fn update(
         &mut self,
@@ -159,7 +167,7 @@ impl Widget<Message, Theme, iced::Renderer> for Button<'_> {
                 shell.request_redraw();
             }
         }
-        if self.control == Control::Settings && state.hovered != over {
+        if self.control != Control::Trigger && state.hovered != over {
             state.hovered = over;
             shell.request_redraw();
         }
@@ -175,7 +183,7 @@ impl Widget<Message, Theme, iced::Renderer> for Button<'_> {
             Event::Mouse(mouse::Event::ButtonPressed(mouse::Button::Left)) => {
                 state.pressed = over;
                 if over {
-                    if self.control == Control::Settings {
+                    if self.control != Control::Trigger {
                         shell.request_redraw();
                     }
                     shell.capture_event();
@@ -183,7 +191,7 @@ impl Widget<Message, Theme, iced::Renderer> for Button<'_> {
             }
             Event::Mouse(mouse::Event::ButtonReleased(mouse::Button::Left)) if state.pressed => {
                 state.pressed = false;
-                if self.control == Control::Settings {
+                if self.control != Control::Trigger {
                     shell.request_redraw();
                 }
                 if over {
@@ -371,7 +379,7 @@ pub(super) fn host<'a>(
     Element::new(Host {
         content,
         panel: if component.open {
-            component.panel(notices, 600.0).map(AppMessage::Status)
+            component.panel(notices).map(AppMessage::Status)
         } else {
             iced::widget::space::horizontal().width(0).height(0).into()
         },
@@ -381,16 +389,18 @@ pub(super) fn host<'a>(
         fallback,
     })
 }
-pub(super) fn panel_bounds(bounds: Size, height: f32, trigger: Rectangle) -> Rectangle {
-    let width = (bounds.width * 0.6).min((bounds.width - 24.0).max(1.0));
-    let height = height.min((bounds.height - 24.0).max(1.0));
+pub(super) fn panel_bounds(bounds: Size, trigger: Rectangle) -> Rectangle {
+    let width = (bounds.width * 0.6)
+        .min(720.0)
+        .min((bounds.width - 24.0).max(1.0));
+    let y = (trigger.y + trigger.height + 8.0).clamp(12.0, (bounds.height - 13.0).max(12.0));
     Rectangle {
         x: trigger
             .x
             .clamp(12.0, (bounds.width - width - 12.0).max(12.0)),
-        y: (trigger.y + trigger.height + 8.0).min((bounds.height - height - 12.0).max(12.0)),
+        y,
         width,
-        height,
+        height: (bounds.height - y - 12.0).clamp(1.0, 600.0),
     }
 }
 fn pointer(event: &Event, cursor: mouse::Cursor) -> Option<Point> {
@@ -728,11 +738,7 @@ impl overlay::Overlay<AppMessage, Theme, iced::Renderer> for Popup<'_, '_> {
     }
     fn layout(&mut self, renderer: &iced::Renderer, bounds: Size) -> layout::Node {
         self.viewport = Rectangle::with_size(bounds);
-        let rect = panel_bounds(
-            bounds,
-            (bounds.height - 64.0).clamp(1.0, 600.0),
-            self.trigger,
-        );
+        let rect = panel_bounds(bounds, self.trigger);
         self.content
             .as_widget_mut()
             .layout(
