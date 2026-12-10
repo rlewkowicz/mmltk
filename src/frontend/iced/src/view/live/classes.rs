@@ -9,11 +9,13 @@ use crate::view_model::ApplicationModel;
 use iced::widget::{column, container, keyed_column, row, text};
 use std::collections::VecDeque;
 
-pub(super) use crate::generated::LiveClassEditOrLiveRegionEditOrLiveLayerEditOrLiveSeedEditOrLiveGainEditOrLivePolicyResetVariant as Mutation;
+pub(super) use crate::generated::LiveClassEditOrLiveRegionEditOrLiveLayerEditOrLiveSeedEditOrLiveGainEditOrLivePolicyResetOrLiveCropRuleEditVariant as Mutation;
 
 #[derive(Debug, Clone)]
 pub enum Edit {
     Class(LiveClassKey, Option<f32>, LiveEditDelivery),
+    Maximum(LiveClassKey, u32, f32),
+    MaskOrder(LiveClassKey, u32, f32),
     ReleaseClass(LiveClassKey),
     FirstRegionPreview(LiveRegionEdit),
     AbortRegion(u32),
@@ -33,8 +35,6 @@ struct AdmittedClick {
     correlation: u64,
     admission: Option<u64>,
     request: LiveAssistClick,
-    hold: u64,
-    binding: LiveSpatialBinding,
 }
 #[derive(Default)]
 pub(super) struct Draft {
@@ -81,6 +81,26 @@ fn list<T: Clone>(
 }
 fn reflect_edit(policy: &mut LiveDetectionPolicy, mutation: &Mutation) -> bool {
     match mutation {
+        Mutation::LiveCropRuleEdit(e) => {
+            let index = usize::from(e.index);
+            if index >= constraint_livedetectionpolicycrops().maximum_items as usize {
+                return false;
+            }
+            if policy.crops.len() <= index {
+                let Ok(default) = default_livecroprule() else {
+                    return false;
+                };
+                policy.crops.resize(index + 1, default);
+            }
+            policy.crops[index] = e.value.clone();
+            let Ok(default) = default_livecroprule() else {
+                return false;
+            };
+            while policy.crops.last() == Some(&default) {
+                policy.crops.pop();
+            }
+            true
+        }
         Mutation::LiveClassEdit(e) => list(
             &mut policy.classes,
             e.operation,
@@ -283,7 +303,36 @@ impl Draft {
             self.region_inherits_preview = self.has_open_preview();
         }
         let draft = self.authored.get_or_insert_with(|| installed.clone());
+        let mask_order = matches!(&edit, Edit::MaskOrder(..));
         let edit = match edit {
+            Edit::Maximum(key, value, global) | Edit::MaskOrder(key, value, global) => {
+                let index = draft.classes.iter().position(|row| row.key == key);
+                let mut override_value =
+                    index.map(|i| draft.classes[i].clone()).unwrap_or_else(|| {
+                        let mut value = default_liveclassoverride().expect("native class override");
+                        value.key = key;
+                        value.threshold = global;
+                        value
+                    });
+                if mask_order {
+                    override_value.maskorder = value;
+                } else {
+                    override_value.maximumdetections = value;
+                }
+                Edit::Mutation(
+                    Mutation::LiveClassEdit(LiveClassEdit {
+                        operation: if index.is_some() {
+                            LiveListOperation::Replace
+                        } else {
+                            LiveListOperation::Insert
+                        },
+                        index: index.unwrap_or(draft.classes.len()) as u16,
+                        destination: 0,
+                        value: Some(override_value),
+                    }),
+                    LiveEditDelivery::Commit,
+                )
+            }
             Edit::FirstRegionPreview(edit) => {
                 Edit::Mutation(Mutation::LiveRegionEdit(edit), LiveEditDelivery::Preview)
             }
@@ -291,7 +340,9 @@ impl Draft {
                 self.dragging_class = (delivery == LiveEditDelivery::Preview).then(|| key.clone());
                 let index = draft.classes.iter().position(|row| row.key == key);
                 let (operation, value) = if let Some(threshold) = threshold {
-                    let mut row = default_liveclassoverride().expect("native class override");
+                    let mut row = index.map(|i| draft.classes[i].clone()).unwrap_or_else(|| {
+                        default_liveclassoverride().expect("native class override")
+                    });
                     row.key = key;
                     row.threshold = threshold;
                     (
@@ -346,6 +397,8 @@ impl Draft {
             }
             Edit::Retry
             | Edit::Class(..)
+            | Edit::Maximum(..)
+            | Edit::MaskOrder(..)
             | Edit::ReleaseClass(_)
             | Edit::FirstRegionPreview(_)
             | Edit::AbortRegion(_) => unreachable!(),
@@ -420,19 +473,23 @@ impl Draft {
     pub(super) fn click_pending(&self) -> bool {
         self.click.is_some()
     }
-    pub(super) fn admit_click(
-        &mut self,
-        correlation: u64,
-        request: LiveAssistClick,
-        hold: u64,
-        binding: LiveSpatialBinding,
-    ) {
+    pub(super) fn click_current(&self, model: &ApplicationModel) -> bool {
+        self.click.as_ref().is_some_and(|click| {
+            model
+                .live_snapshot
+                .as_ref()
+                .is_some_and(|s| s.heldselection == click.request.heldselection)
+                && model
+                    .settings_snapshot
+                    .as_ref()
+                    .is_some_and(|s| s.livepolicyversion == click.request.policyversion)
+        })
+    }
+    pub(super) fn admit_click(&mut self, correlation: u64, request: LiveAssistClick) {
         debug_assert!(self.click.is_none());
         self.click = Some(AdmittedClick {
             correlation,
             request,
-            hold,
-            binding,
             admission: None,
         });
     }
@@ -447,7 +504,7 @@ impl Draft {
         }
     }
 
-    /// A confirmed Seed was already applied natively. Its matching receipt
+    /// A confirmed pick or seed was already applied natively. Its matching receipt
     /// updates the displayed draft once and never generates another mutation.
     pub(super) fn sync(&mut self, model: &ApplicationModel) -> Option<u32> {
         let Some(settings) = &model.settings_snapshot else {
@@ -482,32 +539,42 @@ impl Draft {
         }
         let click = self.click.as_ref()?;
         let live = model.live_snapshot.as_ref()?;
-        if live.heldselection != click.hold {
+        if live.heldselection != click.request.heldselection {
             self.click = None;
             return None;
         }
         let admission = click.admission?;
         let result = live.assistresult.as_ref().filter(|r| {
             r.request == click.request && live.revision > admission && !live.assistpending
-        })?;
-        let AdmittedClick {
-            request, binding, ..
-        } = self.click.take().unwrap();
-        if !result.eligible || self.disconnected {
+        });
+        let Some(result) = result else {
+            // Stop, restart and crop changes can retire the native pick without
+            // retaining its result. A newer idle snapshot is its settlement.
+            if live.revision > admission && !live.assistpending {
+                self.click = None;
+            }
+            return None;
+        };
+        let request = self.click.take().unwrap().request;
+        if (!result.eligible && result.swatch.is_none()) || self.disconnected {
             return None;
         }
-        let operation = request.seed?;
         let draft = self.authored.get_or_insert_with(|| installed.clone());
         let Some(layer) = draft.layers.iter_mut().find(|l| l.id == request.layer) else {
             return None;
         };
-        layer.binding = Some(binding);
-        layer.recipe.seeds.push(AssistSeed {
-            operation,
-            x: request.x,
-            y: request.y,
-            shape: request.shape,
-        });
+        if let Some(color) = &result.swatch {
+            layer.recipe.color.swatch = color.clone();
+            layer.recipe.color.enabled = true;
+        } else if let Some(operation) = request.seed {
+            layer.binding = Some(request.binding);
+            layer.recipe.seeds.push(AssistSeed {
+                operation,
+                x: request.x,
+                y: request.y,
+                shape: request.shape,
+            });
+        }
         Some(layer.id.value)
     }
     pub(super) fn recovery(&self) -> Element<'static, Message> {
@@ -521,15 +588,8 @@ impl Draft {
 
 pub(crate) fn decision(d: &LiveDecision) -> String {
     format!(
-        "Raw confidence {:.3} · Evidence {} · Adjusted score {:.3} · threshold {:.3}",
-        d.raw,
-        if d.evidenceavailable {
-            format!("{:+.3}", d.evidence)
-        } else {
-            "unavailable (raw fallback)".into()
-        },
-        d.adjusted,
-        d.threshold
+        "Model confidence {:.3} · threshold {:.3}",
+        d.raw, d.threshold
     )
 }
 
@@ -577,7 +637,7 @@ pub(super) fn view<'a>(
             if entry.is_some() {
                 field = field.push(choice(
                     format!("{prefix}.reset"),
-                    "Inherit global",
+                    "Reset class overrides",
                     false,
                     editable.then(|| {
                         Message::Policy(Edit::Class(key.clone(), None, LiveEditDelivery::Commit))
@@ -594,6 +654,74 @@ pub(super) fn view<'a>(
                         .then(|| change(global, LiveEditDelivery::Commit)),
                 ));
             }
+            let maximum = entry.map_or(0, |(_, c)| c.maximumdetections);
+            let order = entry.map_or(0, |(_, c)| c.maskorder);
+            let front = policy
+                .classes
+                .iter()
+                .map(|c| c.maskorder)
+                .max()
+                .unwrap_or(0);
+            let can_override = editable
+                && (entry.is_some()
+                    || policy.classes.len()
+                        < constraint_livedetectionpolicyclasses().maximum_items as usize);
+            field =
+                field.push(
+                    column![
+                        text(if order == 0 {
+                            "Mask stacking · Back".into()
+                        } else {
+                            format!("Mask stacking · Layer {order}")
+                        }),
+                        row![
+                            choice(
+                                format!("{prefix}.front"),
+                                "Bring to front",
+                                false,
+                                (can_override && (order == 0 || order < front) && front < u32::MAX)
+                                    .then(|| Message::Policy(Edit::MaskOrder(
+                                        key.clone(),
+                                        front + 1,
+                                        global
+                                    )))
+                            ),
+                            choice(
+                                format!("{prefix}.back"),
+                                "Send to back",
+                                false,
+                                (can_override && order != 0).then(|| Message::Policy(
+                                    Edit::MaskOrder(key.clone(), 0, global)
+                                ))
+                            ),
+                        ]
+                        .spacing(4)
+                        .wrap(),
+                    ]
+                    .spacing(4),
+                );
+            let change_maximum =
+                move |value| Message::Policy(Edit::Maximum(key.clone(), value, global));
+            field = field
+                .push(
+                    column![
+                        text("Maximum detections · 0 = unlimited"),
+                        iced_aw::number_input(&maximum, 0..=u32::MAX, change_maximum)
+                            .id(format!("{prefix}.maximum"))
+                            .ignore_scroll(true)
+                            .on_input_maybe(editable.then_some(change_maximum)),
+                    ]
+                    .spacing(4),
+                )
+                .push(choice(
+                    format!("{prefix}.assist"),
+                    "Add assist layer",
+                    false,
+                    (editable
+                        && policy.layers.len()
+                            < constraint_livedetectionpolicylayers().maximum_items as usize)
+                        .then(|| Message::Assist(super::assist::Action::AddFor(key.clone()))),
+                ));
         } else {
             field = field.push(text(format!("Raw output slot {reference}")));
         }
@@ -625,6 +753,41 @@ mod tests {
             .policy
             .clone();
         (model, installed)
+    }
+
+    #[test]
+    fn class_limit_and_confidence_edits_preserve_each_other() {
+        let (model, installed) = policy_model();
+        let mut draft = Draft::default();
+        let key = LiveClassKey {
+            catalog: 22,
+            name: ClassName {
+                value: "scope".into(),
+            },
+        };
+        draft.queue(Edit::Maximum(key.clone(), 1, 0.25), &installed);
+        draft.queue(
+            Edit::Class(key.clone(), Some(0.6), LiveEditDelivery::Commit),
+            &installed,
+        );
+        let row = &draft.authored.as_ref().unwrap().classes[0];
+        assert_eq!(row.maximumdetections, 1);
+        assert_eq!(row.threshold, 0.6);
+        draft.queue(Edit::MaskOrder(key.clone(), 2, 0.25), &installed);
+        let row = &draft.authored.as_ref().unwrap().classes[0];
+        assert_eq!(row.maskorder, 2);
+        assert_eq!(row.maximumdetections, 1);
+        assert_eq!(row.threshold, 0.6);
+        draft.queue(Edit::Maximum(key.clone(), 0, 0.25), &installed);
+        let row = &draft.authored.as_ref().unwrap().classes[0];
+        assert_eq!(row.maximumdetections, 0);
+        assert_eq!(row.threshold, 0.6);
+        assert_eq!(row.maskorder, 2);
+        draft.queue(Edit::MaskOrder(key, 0, 0.25), &installed);
+        let row = &draft.authored.as_ref().unwrap().classes[0];
+        assert_eq!(row.maskorder, 0);
+        assert_eq!(row.threshold, 0.6);
+        assert!(draft.next(&model).is_some());
     }
 
     #[test]

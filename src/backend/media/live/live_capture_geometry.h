@@ -1,7 +1,10 @@
 #pragma once
 #include <cstdint>
+#include <inplace_vector>
+#include <vector>
 #include "mmltk/frameworks/reflection/member_relation.h"
 #include "src/backend/imaging/visual_geometry.h"
+#include "src/backend/ml/runtime/analysis_storage.h"
 #include "src/frameworks/reflection/reflected_declarations.h"
 namespace mmltk::backend::media::live {
 enum class LiveSource : std::uint8_t { Screen, VideoDevice };
@@ -12,12 +15,22 @@ struct LiveGeometryIdentity final {
 };
 MMLTK_REFLECT_FIELDS(LiveGeometryIdentity)
 inline constexpr imaging::VisualExtent kDefaultLiveCrop{640, 640};
+// Offsets from the centered rectangle, in oriented source pixels.
+struct LiveCropPlacement final {
+ std::int32_t x{}, y{};
+ imaging::VisualExtent extent{432, 432};
+ bool operator==(const LiveCropPlacement&) const = default;
+};
+MMLTK_REFLECT_FIELDS(LiveCropPlacement)
+inline const std::vector<LiveCropPlacement> kDefaultLiveCropPlacements{{0, -50}, {-400, 0}, {400, 0}};
 struct LiveFrameGeometry final {
  LiveSource source = LiveSource::VideoDevice;
  LiveGeometryIdentity identity{};
  imaging::VisualExtent source_extent{};
  imaging::VisualRegion sampled{};
  bool preview = false;
+ // Source-space crop layout paired with these pixels, including retained frames.
+ std::inplace_vector<imaging::VisualRegion, ml::runtime::kMaximumAnalysisRegions> crop_regions{};
  bool operator==(const LiveFrameGeometry&) const = default;
 };
 MMLTK_REFLECT_FIELDS(LiveFrameGeometry)

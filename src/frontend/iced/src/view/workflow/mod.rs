@@ -311,6 +311,7 @@ pub fn view<'a, Message: 'a>(
         .into()
 }
 
+pub use primary_action::Activity as PrimaryActivity;
 pub use primary_action::view as primary_action;
 
 #[cfg(test)]

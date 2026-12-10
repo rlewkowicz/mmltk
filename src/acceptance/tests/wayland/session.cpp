@@ -619,11 +619,13 @@ WaylandSession::WaylandSession(std::shared_ptr<PreparedWaylandInputs> inputs, co
  initial_settings.ui.ui_scale = 1.0F;
  initial_settings.workflows.explore.h2d_dataloader = h2d;
  initial_settings.workflows.train.request.h2d_dataloader = h2d;
+ if (profile_ == "live-screen-host") initial_settings.workflows.live.capture_regions = {{0, 0, {640, 640}}};
  if (profile_ == "workflows" || profile_ == "workflows-oom" || profile_ == "keypoints") inputs_->workflows(profile_ == "keypoints").Configure(initial_settings, working.path());
  if (profile_ == "live-screen" || profile_ == "live-screen-masks" || profile_ == "live-screen-dma") {
   const auto& screen_inputs = inputs_->workflows(true);
   screen_inputs.Configure(initial_settings, working.path());
   auto& live = initial_settings.workflows.live;
+  if (profile_ != "live-screen") live.capture_regions = {{0, 0, {640, 640}}};
   testsupport::install_file_chooser(working.path());
   const bool masks = profile_ == "live-screen-masks";
   if (masks) {

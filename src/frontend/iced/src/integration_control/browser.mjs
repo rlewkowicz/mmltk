@@ -1502,7 +1502,7 @@ export function mmltkIntegrationCancelNumberEdit() {
 }
 
 export function mmltkIntegrationReplaceNumber(x, y, value, selectionLength, completed) {
-  if (typeof value !== 'string' || !Number.isInteger(selectionLength) || selectionLength <= 0) return 0;
+  if (typeof value !== 'string' || !Number.isInteger(selectionLength) || selectionLength < 0) return 0;
   const complete = typeof completed === 'function'
     ? integrationCompletion(success => completed(success === true)) : undefined;
   const finish = complete
@@ -1623,7 +1623,8 @@ function integrationNumberEdit(x, y, value, selectionLength, completed) {
               const code = character === '.' ? 'Period' :
                 character === '-' ? 'Minus' :
                 character === '+' ? 'Equal' :
-                character === 'e' || character === 'E' ? 'KeyE' : `Digit${character}`;
+                character === ' ' ? 'Space' :
+                /^[a-z]$/i.test(character) ? `Key${character.toUpperCase()}` : `Digit${character}`;
               keyResult += key('keydown', character, code, false);
               keyResult += key('keyup', character, code, false);
               // Iced rebuilds controlled input values between render frames.
@@ -2386,7 +2387,7 @@ export function mmltkIntegrationScreenPixels(receipt, key, stage, fields, facts,
   crop = Array.from(crop);
   boxes = Array.from(boxes);
   skeletonBounds = Array.from(skeletonBounds);
-  const [analyzed,sw,sh,ox,oy,w,h,scale,preview,bw,bh,markerSize] = facts;
+  const [analyzed,sw,sh,ox,oy,w,h,scale,preview,bw,bh,markerSize,...otherCrops] = facts;
   const current = () => probeCurrent(receipt) && receipt.drawn.key === key;
   if (!current()) { completed('invalidated'); return; }
   const sample = () => {
@@ -2405,6 +2406,10 @@ export function mmltkIntegrationScreenPixels(receipt, key, stage, fields, facts,
           if (ax < 0 || ay < 0 || ax >= canvas.width || ay >= canvas.height) throw new Error('screen probe is outside the canvas');
           const sx = ox + Math.min(w-1, Math.max(0,Math.floor((ax+0.5-x)/iw*w)));
           const sy = oy + Math.min(h-1, Math.max(0,Math.floor((ay+0.5-y)/ih*h)));
+          if (!preview && otherCrops.length && !otherCrops.some((_, i) => i % 4 === 0 &&
+            sx >= otherCrops[i] && sx < otherCrops[i] + otherCrops[i+2] &&
+            sy >= otherCrops[i+1] && sy < otherCrops[i+1] + otherCrops[i+3]))
+            kind = kind === 'edge' ? 'gap-edge' : 'gap';
           samples.push([sx,sy,kind,...context.getImageData(ax,ay,1,1).data]);
         };
         // Uniform cell interiors retain their exact source color after fitting.
@@ -2439,12 +2444,29 @@ export function mmltkIntegrationScreenPixels(receipt, key, stage, fields, facts,
           }
           if (preview && (Math.abs(px-cx)<8*scale || Math.abs(px-(cx+cw))<8*scale ||
             Math.abs(py-cy)<8*scale || Math.abs(py-(cy+ch))<8*scale)) continue;
-          read(px,py,preview && (px<cx || py<cy || px>cx+cw || py>cy+ch) ? 'shaded' : 'clean');
+          let tint = 0, cropBorder = false;
+          if (preview) for (let i=0;i<otherCrops.length;i+=4) {
+            const [rx,ry,rw,rh] = otherCrops.slice(i,i+4);
+            const left=x+rx/sw*iw, top=y+ry/sh*ih, right=left+rw/sw*iw, bottom=top+rh/sh*ih;
+            cropBorder ||= (py>=top-8*scale && py<=bottom+8*scale &&
+              (Math.abs(px-left)<8*scale || Math.abs(px-right)<8*scale)) ||
+              (px>=left-8*scale && px<=right+8*scale &&
+              (Math.abs(py-top)<8*scale || Math.abs(py-bottom)<8*scale));
+            if (px>left && px<right && py>top && py<bottom) ++tint;
+          }
+          if (cropBorder) continue;
+          read(px,py,tint ? `crop-tint-${tint}` : preview && !otherCrops.length &&
+            (px<cx || py<cy || px>cx+cw || py>cy+ch) ? 'shaded' : 'clean');
         }
         if (markerSize && ['Initial','Refreshed','Restarted','RestartedRefreshed'].includes(stage)) {
           const mx = Math.floor(sw / 2) + 2 + markerSize / 2;
           const my = Math.floor(sh / 2) + 2 + markerSize / 2;
-          read(x + (mx - ox + .5) / w * iw, y + (my - oy + .5) / h * ih, 'marker');
+          let tint = 0;
+          if (preview) for (let i=0;i<otherCrops.length;i+=4) {
+            const [rx,ry,rw,rh] = otherCrops.slice(i,i+4);
+            if (mx>rx && mx<rx+rw && my>ry && my<ry+rh) ++tint;
+          }
+          read(x + (mx - ox + .5) / w * iw, y + (my - oy + .5) / h * ih, tint ? `crop-tint-${tint}` : 'marker');
         }
         if (preview) {
           // A crop can touch the fractional image clip after a source resize.
@@ -2544,6 +2566,22 @@ export function mmltkIntegrationReviewPixels(receipt,key,stage,points,completed)
     try {
       const canvas=receipt.drawn.geometry.canvas;
       const reader=canvasSnapshot(canvas);
+      if (['Neon','NeonOpacity','BlackWhiteEdges'].includes(stage)) {
+        const [x,y,w,h]=coords.map(Math.floor);
+        const pixels=reader.getImageData(x,y,w,h).data;
+        let green=0,gray=0,black=0,white=0;
+        for(let i=0;i<pixels.length;i+=4) {
+          const [r,g,b]=pixels.subarray(i,i+3);
+          if(g>r+40 && g>b+40) ++green;
+          if(Math.max(r,g,b)-Math.min(r,g,b)<=3) ++gray;
+          if(Math.max(r,g,b)<10) ++black;
+          if(Math.min(r,g,b)>245) ++white;
+        }
+        const match=stage==='BlackWhiteEdges' ? gray>pixels.length/4*.98 && black>8 && white>8 : green>8;
+        report({event:'integration.live.review_pixels',control:receipt.control,detail:stage,green,gray,black,white});
+        done('observed',1,Number(match));
+        return;
+      }
       if (['CaptionGeometry','NoCaption','Caption','Crossed'].includes(stage)) {
         const [x,y,w,h]=coords.map(Math.floor);
         const pixels=reader.getImageData(x,y,w,h).data;
@@ -2621,8 +2659,8 @@ export function mmltkIntegrationReviewPixels(receipt,key,stage,points,completed)
           const selected=i<3;
           const close=Math.max(...rgb.map((v,c)=>Math.abs(v-clean[i][c])))<=9;
           switch(stage) {
-            case 'Subtract': case 'Redo': case 'AnnotationRestored': return close;
-            case 'Amplify': case 'Undo': return selected ? g>baseG+10 && r>180 && b<50 : close;
+            case 'HiddenLayer': case 'Subtract': case 'Redo': case 'AnnotationRestored': return close;
+            case 'ShownLayer': case 'Amplify': case 'Undo': return selected ? g>baseG+10 && r>180 && b<50 : close;
             case 'Annotation': case 'AnnotationAgain': return selected ? Math.abs(r-255)+Math.abs(g-80)+b < Math.abs(baseR-255)+Math.abs(baseG-80)+baseB-8 : close;
             case 'Suppress': return selected ? b>baseB+18 && r<baseR-12 : close;
             case 'Invert': return selected ? close : b>baseB+16;

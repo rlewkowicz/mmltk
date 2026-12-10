@@ -68,6 +68,27 @@ pub fn button_workflow_stop(
     style
 }
 
+pub fn button_workflow_preparing(
+    theme: &Theme,
+    status: iced::widget::button::Status,
+) -> iced::widget::button::Style {
+    let mut style = button_workflow_primary(theme, status);
+    let tokens = theme.tokens();
+    style.background = Some(
+        match status {
+            iced::widget::button::Status::Hovered => tokens.status_warning_background2,
+            iced::widget::button::Status::Pressed => tokens
+                .status_warning_background2
+                .mix(tokens.status_warning_foreground2, 0.1),
+            _ => tokens.status_warning_background1,
+        }
+        .into(),
+    );
+    style.text_color = tokens.status_warning_foreground2;
+    style.border.color = tokens.status_warning_border_active;
+    style
+}
+
 pub fn button_secondary(
     theme: &Theme,
     status: iced::widget::button::Status,
@@ -331,6 +352,15 @@ mod tests {
             ] {
                 let idle = button_workflow_primary(&theme, status);
                 let stop = button_workflow_stop(&theme, status);
+                let preparing = button_workflow_preparing(&theme, status);
+                assert_eq!(preparing.border.width, stop.border.width);
+                assert_eq!(preparing.border.radius, stop.border.radius);
+                assert_eq!(preparing.shadow, stop.shadow);
+                assert_eq!(
+                    preparing.text_color,
+                    theme.tokens().status_warning_foreground2
+                );
+                assert_ne!(preparing.background, stop.background);
                 assert_eq!(stop.border, idle.border);
                 assert_eq!(stop.shadow, idle.shadow);
                 assert_eq!(stop.text_color, Color::WHITE);

@@ -3,6 +3,7 @@
 #include <cstddef>
 #include <cstdint>
 #include <optional>
+#include <string>
 #include <variant>
 #include <vector>
 #include "live_capture_geometry.h"
@@ -29,6 +30,8 @@ struct LiveLayerId final {
 struct LiveClassOverride final {
  LiveClassKey key{};
  MMLTK_FINITE MMLTK_MINIMUM(float, 0) MMLTK_MAXIMUM(float, 1) float threshold = kDefaultLiveConfidence;
+ std::uint32_t maximum_detections = 0;  // Zero keeps all qualifying stitched detections.
+ std::uint32_t mask_order = 0;  // Equal orders overlap; higher orders cut masks behind them.
  bool operator==(const LiveClassOverride&) const = default;
 };
 enum class LiveRuleKind : std::uint8_t { Allowed, Background };
@@ -40,6 +43,7 @@ struct LivePolicyRegion final {
  std::optional<LiveClassKey> target{};
  LiveSpatialBinding binding{};
  imaging::VisualRegion area{};  // Source coordinates
+ bool allow_cutoff = false;  // Admit overlap; allowed regions clip the resulting box and mask.
  bool operator==(const LivePolicyRegion&) const = default;
 };
 struct LiveAssistLayer final {
@@ -51,17 +55,32 @@ struct LiveAssistLayer final {
  imaging::AssistPolarity polarity = imaging::AssistPolarity::Amplify;
  bool inverted = false;
  bool outside_domain = false;  // Select the complement of the rectangle within the capture crop.
+ bool allow_cutoff = false;
  MMLTK_FINITE MMLTK_MINIMUM(float, 0) MMLTK_MAXIMUM(float, 1) float strength = 1;
  imaging::ImageAssistRecipe recipe{};  // Seeds are local to the sampled crop.
+ MMLTK_MAX_BYTES(128) std::string name {};
+ bool detection_domain = false;
+ bool create_mask = false;
+ imaging::AssistMaskOperation mask_operation = imaging::AssistMaskOperation::None;
+ [[nodiscard]] static constexpr bool suppresses_color(imaging::AssistPolarity effect, bool color) noexcept { return color && effect == imaging::AssistPolarity::Suppress; }
+ [[nodiscard]] bool suppresses_color() const noexcept { return suppresses_color(polarity, recipe.color.enabled); }
+ [[nodiscard]] imaging::AssistMaskOperation mask_effect() const noexcept { return suppresses_color() ? imaging::AssistMaskOperation::Subtract : mask_operation; }
  bool operator==(const LiveAssistLayer&) const = default;
 };
 inline constexpr std::size_t kLiveRegionCapacity = 64, kLiveLayerCapacity = 16;
 inline constexpr float kDefaultLiveGain = 2;
+struct LiveCropRule final {
+ bool background = false;
+ bool save_false_positives = false;
+ bool operator==(const LiveCropRule&) const = default;
+};
 struct LiveDetectionPolicy final {
  MMLTK_FINITE MMLTK_MINIMUM(float, 0) MMLTK_MAXIMUM(float, 8) float gain = kDefaultLiveGain;
  MMLTK_MAX_ITEMS(data::catalog::kClassCatalogCapacity) std::vector<LiveClassOverride> classes {};
  MMLTK_MAX_ITEMS(kLiveRegionCapacity) std::vector<LivePolicyRegion> regions {};
  MMLTK_MAX_ITEMS(kLiveLayerCapacity) std::vector<LiveAssistLayer> layers {};
+ // Ordered like the capture crops. An empty list retains whole-sample collection.
+ MMLTK_MAX_ITEMS(ml::runtime::kMaximumAnalysisRegions) std::vector<LiveCropRule> crops {};
  bool operator==(const LiveDetectionPolicy&) const = default;
 };
 // Positions refer to the expected policy revision. Moves specify the final index.
@@ -95,7 +114,12 @@ struct LiveGainEdit final {
 struct LivePolicyReset final {
  bool operator==(const LivePolicyReset&) const = default;
 };
-using LivePolicyMutation = std::variant<LiveClassEdit, LiveRegionEdit, LiveLayerEdit, LiveSeedEdit, LiveGainEdit, LivePolicyReset>;
+struct LiveCropRuleEdit final {
+ MMLTK_MAXIMUM(std::uint16_t, ml::runtime::kMaximumAnalysisRegions - 1) std::uint16_t index{};
+ LiveCropRule value{};
+ bool operator==(const LiveCropRuleEdit&) const = default;
+};
+using LivePolicyMutation = std::variant<LiveClassEdit, LiveRegionEdit, LiveLayerEdit, LiveSeedEdit, LiveGainEdit, LivePolicyReset, LiveCropRuleEdit>;
 enum class LiveEditDelivery : std::uint8_t { Preview, Commit, Cancel, Apply };
 struct LivePolicyEdit final {
  std::uint64_t version{};
@@ -110,6 +134,8 @@ MMLTK_REFLECT_ENUM(LiveRuleKind)
 MMLTK_REFLECT_FIELDS(LivePolicyRegion)
 MMLTK_REFLECT_FIELDS(LiveAssistLayer)
 MMLTK_REFLECT_FIELDS(LiveDetectionPolicy)
+MMLTK_REFLECT_FIELDS(LiveCropRule)
+MMLTK_REFLECT_FIELDS(LiveCropRuleEdit)
 MMLTK_REFLECT_ENUM(LiveListOperation)
 MMLTK_REFLECT_FIELDS(LiveOrderedEdit)
 MMLTK_REFLECT_FIELDS(LiveClassEdit)

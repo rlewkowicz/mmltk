@@ -1,3 +1,6 @@
+// Synchronous pinned staging must not join another worker's legacy stream,
+// especially while TensorRT builds or captures a graph in the source context.
+#define CUDA_API_PER_THREAD_DEFAULT_STREAM
 #include "src/frameworks/gpu/image/image_buffer.h"
 #include "src/frameworks/gpu/memory/pinned_host_buffer.h"
 #include "src/frameworks/gpu/cuda/terminal_cuda_retirement_owner.h"

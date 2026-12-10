@@ -1,6 +1,7 @@
 #pragma once
 #include "live_display_settings.h"
 #include "src/backend/ml/runtime/analysis_catalog.h"
+#include "src/backend/ml/runtime/analysis_storage.h"
 #include "live_capture_geometry.h"
 #include "src/backend/media/capture/source_rate.h"
 #include "src/backend/imaging/visual_geometry.h"
@@ -8,8 +9,10 @@
 #include "src/frameworks/reflection/reflected_declarations.h"
 #include <cstdint>
 #include <optional>
+#include <span>
 #include <string>
 #include <variant>
+#include <vector>
 namespace mmltk::backend::media::live {
 using imaging::VisualExtent;
 using imaging::VisualRegion;
@@ -37,6 +40,7 @@ enum class LiveCaptureMode : std::uint8_t { Selecting, Editing, Processing, Wait
 struct LiveCrop final {
  LiveGeometryIdentity identity{};
  VisualRegion region{};
+ MMLTK_MAX_ITEMS(ml::runtime::kMaximumAnalysisRegions) std::vector<VisualRegion> regions{};
 };
 struct BeginLiveCrop {};
 struct CancelLiveCrop {};
@@ -52,10 +56,16 @@ struct LiveCaptureFacts final {
  VisualRegion committed{}, default_crop{};
  std::optional<VisualRegion> previous_crop{};
  capture::SourceCadence cadence{};
+ MMLTK_MAX_ITEMS(ml::runtime::kMaximumAnalysisRegions) std::vector<VisualRegion> regions{};
+ MMLTK_MAX_ITEMS(ml::runtime::kMaximumAnalysisRegions) std::vector<VisualRegion> default_regions{};
+ MMLTK_MAX_ITEMS(ml::runtime::kMaximumAnalysisRegions) std::vector<VisualRegion> previous_regions{};
+ std::uint32_t maximum_regions = ml::runtime::kMaximumAnalysisRegions;
  bool operator==(const LiveCaptureFacts&) const = default;
  static LiveCaptureFacts initial(LiveSource);
  [[nodiscard]] capture::Status check(const LiveCropCommand&) const;
 };
+[[nodiscard]] VisualRegion live_crop_bounds(std::span<const VisualRegion>);
+[[nodiscard]] std::vector<LiveCropPlacement> live_crop_placements(std::span<const VisualRegion>, VisualExtent);
 struct LiveOutputGeometry final {
  VisualExtent extent{};
  LiveFrameGeometry capture{};

@@ -808,6 +808,13 @@ private:
       throw contracts::InvalidIntentError("Training frame and capture provenance are invalid");
      auto raw = snapshot.meaning.candidates.begin();
      for (const auto& origin : snapshot.origins) {
+      if (origin.authored_layer) {
+       const auto& layers = snapshot.meaning.policy.layers;
+       if (origin.frame != snapshot.meaning.source.frame || origin.model != snapshot.meaning.source.model ||
+           !std::ranges::any_of(layers, [&](const auto& layer) { return layer.id.value == *origin.authored_layer && layer.create_mask && layer.target; }))
+        throw contracts::InvalidIntentError("Training mask lacks its authored layer");
+       continue;
+      }
       raw = std::find_if(raw, snapshot.meaning.candidates.end(), [&](const auto& fact) { return fact.decision.region == origin.index.region && fact.decision.candidate == origin.index.candidate; });
       if (origin.frame != snapshot.meaning.source.frame || origin.model != snapshot.meaning.source.model || raw == snapshot.meaning.candidates.end())
        throw contracts::InvalidIntentError("Training object lacks its original frame candidate");

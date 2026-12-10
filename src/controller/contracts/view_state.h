@@ -3,6 +3,7 @@
 #include "src/frameworks/reflection/reflected_declarations.h"
 #include "prediction_output.h"
 #include "src/backend/media/live/live_display_settings.h"
+#include "src/backend/ml/runtime/analysis_storage.h"
 #include "src/backend/media/live/live_detection_policy.h"
 #include "src/backend/media/live/live_sample_settings.h"
 #include "src/backend/media/capture/source_rate.h"
@@ -196,14 +197,17 @@ struct LiveViewState {
   request.resolution = kDefaultModelResolution;
  }
  LiveModelRequest request;
+ backend::media::live::LiveSource source = backend::media::live::LiveSource::Screen;
+ [[= reflection::PersistenceMetadata{}]] bool reuse_spatial_bindings = false;
  MMLTK_MAX_PATH_BYTES std::string video_device_path = "/dev/video0";
  ModelSelectionSource model_source = ModelSelectionSource::Canonical;
  ModelArtifactInputKind model_input = ModelArtifactInputKind::Weights;
- backend::models::rfdetr::InferenceArtifactKind engine = backend::models::rfdetr::InferenceArtifactKind::Weights;
+ backend::models::rfdetr::InferenceArtifactKind engine = backend::models::rfdetr::InferenceArtifactKind::TensorRt;
  backend::media::capture::SourceRate rate_cap{};
  bool enable_model = false;
  backend::media::live::LiveDisplaySettings display{};
  backend::imaging::VisualExtent capture_crop = backend::media::live::kDefaultLiveCrop;
+ MMLTK_MAX_ITEMS(backend::ml::runtime::kMaximumAnalysisRegions) std::vector<backend::media::live::LiveCropPlacement> capture_regions = backend::media::live::kDefaultLiveCropPlacements;
  backend::media::live::LiveSampleSettings samples{};
  backend::media::live::LiveDetectionPolicy policy{};
 };

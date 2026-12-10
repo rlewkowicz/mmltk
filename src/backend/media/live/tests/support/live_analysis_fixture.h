@@ -135,7 +135,7 @@ struct LiveAnalysisFixture final {
  }
  static std::shared_ptr<const LiveDetectionCompletion> WhitePixelCompletion(LiveFrameId frame, VisualExtent extent, cudaStream_t stream, const gpu::DeviceExecution& execution,
   std::shared_ptr<LivePolicyCompiler> compiler, std::shared_ptr<const LivePolicyRead> policy, std::uint64_t generation = 0, ml::runtime::AnalysisCatalog source_catalog = {},
-  std::span<const RuntimeAnnotation> annotations = {}, std::uint64_t produced_ns = 0, std::optional<std::uint64_t> capture_sequence = {}) {
+  std::span<const RuntimeAnnotation> annotations = {}, std::uint64_t produced_ns = 0, std::optional<std::uint64_t> capture_sequence = {}, bool decide = true) {
   struct Pixels {
    LiveRetainedCudaStorage storage;
    DeviceFrameView frame;
@@ -182,7 +182,7 @@ struct LiveAnalysisFixture final {
   auto origin = std::make_shared<LiveAnalysisOrigin>(execution.device, execution, release, std::move(compiler));
   auto completion = std::shared_ptr<LiveDetectionCompletion>(new LiveDetectionCompletion({storage, &view}, {}, origin, generation, std::move(source_catalog)));
   completion->candidates_ = std::move(candidates);
-  completion->initial_ = DisplayDecision(completion, std::move(policy));
+  if (decide) completion->initial_ = DisplayDecision(completion, std::move(policy));
   return completion;
  }
  static std::shared_ptr<const LiveDetectionCompletion> CopyCompletion(const LiveDetectionCompletion& original) {
@@ -192,6 +192,12 @@ struct LiveAnalysisFixture final {
   copy->candidates_ = std::move(product);
   copy->initial_ = DisplayDecision(copy, original.initial()->request);
   return copy;
+ }
+ static LiveAnalyzedInput RetainDecision(LiveAnalyzedInput input) {
+  auto completion = std::make_shared<LiveDetectionCompletion>(*input.completion);
+  completion->initial_ = input.decisions;
+  input.completion = std::move(completion);
+  return input;
  }
  static void Display(LiveAnalysisProduct& product, std::shared_ptr<const LiveDetectionCompletion> completion, std::shared_ptr<const LivePolicyRead> policy) {
   auto decision = completion->initial()->request == policy ? completion->initial() : DisplayDecision(completion, std::move(policy));

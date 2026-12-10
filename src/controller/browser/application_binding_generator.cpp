@@ -1539,7 +1539,7 @@ private:
     else
      return reflect::policy_of_member<Declaration::pointer>();
    }();
-   if constexpr ((std::is_arithmetic_v<Member> && !std::same_as<Member, bool>) || policy.maximum_items != 0) {
+   if constexpr ((std::is_arithmetic_v<Member> && !std::same_as<Member, bool>) || policy.maximum_items != 0 || policy.minimum_bytes != 0 || policy.maximum_bytes != 0) {
     const auto function = ValueConstraintFunction(owner, fact.member_name);
     symbols_.Reserve("module", function, "native value constraint " + owner + "." + std::string(fact.member_name));
     output_ << "pub const fn " << function << "() -> SettingsLeafConstraint { SettingsLeafConstraint { stable_field_id: " << mmltk::controller::browser::application_stable_id(owner, fact.member_name)
@@ -1692,17 +1692,27 @@ private:
   namespace imaging = mmltk::backend::imaging;
   EmitAuthoringDefault<live::LiveClassOverride>();
   EmitAuthoringDefault<live::LivePolicyRegion>();
+  EmitAuthoringDefault<live::LiveCropRule>();
   EmitAuthoringDefault<live::LiveAssistLayer>();
   EmitAuthoringDefault<imaging::ImageAssistRecipe>();
   EmitValueConstraints<live::LiveDetectionPolicy>();
   EmitValueConstraints<live::LiveClassOverride>();
   EmitValueConstraints<live::LiveAssistLayer>();
+  const auto polarity = rust_type<imaging::AssistPolarity>();
+  symbols_.Reserve("module", "live_assist_suppresses_color", "native color suppression semantics");
+  output_ << "pub const fn live_assist_suppresses_color(effect: " << polarity << ", color: bool) -> bool { match (effect, color) {\n";
+  for (const auto entry : reflect::enum_entries<imaging::AssistPolarity>())
+   for (const bool color : {false, true})
+    output_ << "(" << polarity << "::" << rust_identifier(entry.name, true) << ", " << (color ? "true" : "false") << ") => "
+            << (live::LiveAssistLayer::suppresses_color(entry.value, color) ? "true" : "false") << ",\n";
+  output_ << "} }\n";
   EmitValueConstraints<live::LiveAssistPreview>();
   EmitValueConstraints<mmltk::controller::AnnotationAssistRequest>();
   EmitValueConstraints<imaging::AnnotationColor>();
   EmitAuthoringSelector<imaging::AnnotationColor, float>("AnnotationColorChannel");
   EmitAuthoringSelector<imaging::AssistColorSelection, imaging::AnnotationColor>("AssistColorMember");
   EmitValueConstraints<imaging::AssistEdgeSelection>();
+  EmitValueConstraints<imaging::AssistHintFill>();
   EmitValueConstraints<imaging::ImageAssistRecipe>();
   const auto algorithm = rust_type<imaging::AssistEdgeAlgorithm>();
   symbols_.Reserve("module", "assist_edge_kernels", "native edge kernel admission");

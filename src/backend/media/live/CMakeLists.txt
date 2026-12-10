@@ -15,6 +15,7 @@ mmltk_register_ordinary_sources(
     live_held_renderer.cpp
     live_detection_policy.cpp
     live_capture.cpp
+    live_tracker.cpp
     live_types.cpp
     live_analysis_product.cpp
     live_state_signal.cpp
@@ -29,6 +30,7 @@ mmltk_register_private_headers(
     ../screen_egl.h
     detail/live_instance_drawing.h
     detail/live_decision_worker.h
+    detail/live_tracker.h
     detail/live_analyzer_worker.h
     detail/live_performance.h
     detail/analysis_frame.h
@@ -119,6 +121,8 @@ function(mmltk_add_backend_media_live_tests)
         "LINKER:--wrap=pw_stream_dequeue_buffer"
         "LINKER:--wrap=cuMemAllocPitch_v2" "LINKER:--wrap=cuMemcpy3DPeerAsync" "LINKER:--wrap=cuStreamSynchronize" "LINKER:--wrap=cuCtxSetCurrent"
         "LINKER:--wrap=cuMemcpy2D_v2" "LINKER:--wrap=cuMemcpy2DAsync_v2"
+        "LINKER:--wrap=cuMemcpy3DPeerAsync_ptsz" "LINKER:--wrap=cuStreamSynchronize_ptsz"
+        "LINKER:--wrap=cuMemcpy2D_v2_ptds" "LINKER:--wrap=cuMemcpy2DAsync_v2_ptsz"
         "LINKER:--wrap=cudaEventSynchronize" "LINKER:--wrap=cudaEventDestroy"
         "LINKER:--wrap=cudaStreamDestroy" "LINKER:--wrap=cudaFree"
         "LINKER:--wrap=cudaGraphicsGLRegisterImage" "LINKER:--wrap=cudaGraphicsUnregisterResource"

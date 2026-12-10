@@ -20,6 +20,42 @@ TEST_CASE("rectangular atlas containment preserves aspect and square containment
  CHECK(raster::contain_image(400U, 200U, 256U, 256U) == raster::ImageContainRect{0U, 64U, 256U, 128U});
  CHECK(raster::contain_image(0U, 200U, 256U, 192U) == raster::ImageContainRect{});
 }
+TEST_CASE("mask stacking follows projected pixels across model and authored overlays", "[raster][cuda][occlusion]") {
+ if (!mmltk::testsupport::checked_cuda_device_count()) SKIP("CUDA unavailable");
+ REQUIRE(cudaSetDevice(0) == cudaSuccess);
+ mmltk::testsupport::ScopedTestStream stream;
+ struct Input {
+  std::array<std::uint8_t, 12> output{};
+  float boxes[8]{};
+  std::uint8_t colors[6]{255, 0, 0, 0, 0, 255};
+  int labels[2]{0, 1};
+  bool masks[6]{true, false, false, true, true, true};
+  float transforms[8]{1, 1, -1, 0, 1, 1, 0, 0};
+  std::uint32_t orders[2]{1, 0}, owners[3]{};
+  std::uint8_t authored[3]{0, 255, 0};
+ } input;
+ auto storage = mmltk::testsupport::allocate_cuda_test_object<Input>();
+ auto* d = storage.get();
+ REQUIRE(cudaMemcpyAsync(d, &input, sizeof(input), cudaMemcpyHostToDevice, stream.get()) == cudaSuccess);
+ REQUIRE(raster::raster_instance_overlay_rgba({
+  .overlay = {reinterpret_cast<std::uint8_t*>(d), 12, 3, 1}, .instances = {d->boxes, d->colors, d->labels, 2}, .masks = d->masks,
+  .mask_alpha = 115, .box_thickness = 0, .stream = stream.get(), .labels = false, .blend = raster::OverlayBlend::MaximumAlpha,
+  .mask_projection = {d->transforms, 3, 1}, .mask_stack = {d->owners, 3, d->orders}}) == cudaSuccess);
+ const auto read = [&] {
+  std::array<std::uint8_t, 12> pixels;
+  REQUIRE(cudaMemcpyAsync(pixels.data(), d, pixels.size(), cudaMemcpyDeviceToHost, stream.get()) == cudaSuccess);
+  REQUIRE(cudaStreamSynchronize(stream.get()) == cudaSuccess);
+  return pixels;
+ };
+ const std::array<std::uint8_t, 12> expected{0, 0, 255, 115, 255, 0, 0, 115, 0, 0, 255, 115};
+ CHECK(read() == expected);
+ for (const auto order : {0U, 2U}) {
+  REQUIRE(raster::raster_mask_rgba({{reinterpret_cast<std::uint8_t*>(d), 12, 3, 1}, d->authored, {0, 255, 0, 115}, stream.get(), {d->owners, 3, nullptr, order}}) == cudaSuccess);
+  auto colored = expected;
+  if (order) { colored[4] = 0; colored[5] = 255; }
+  CHECK(read() == colored);
+ }
+}
 TEST_CASE("validation adds completed layers once with unchanged alpha and ordinary overlay defaults", "[raster][cuda][validation]") {
  if (!mmltk::testsupport::checked_cuda_device_count()) SKIP("no CUDA device available");
  REQUIRE(cudaSetDevice(0) == cudaSuccess);
@@ -51,7 +87,7 @@ TEST_CASE("validation adds completed layers once with unchanged alpha and ordina
             .box_thickness = 0,
             .stream = {stream.get()},
             .labels = false,
-            .add_rgb_to_existing = add,
+            .blend = add ? raster::OverlayBlend::AddRgb : raster::OverlayBlend::Replace,
             .confidences = threshold ? reinterpret_cast<const float*>(reinterpret_cast<std::uint8_t*>(device) + offsetof(Input, confidences)) : nullptr,
             .confidence_threshold = threshold ? *threshold : 0.0F,
             .indices = selected < 0 ? nullptr : device->selected,
@@ -220,6 +256,49 @@ TEST_CASE("validation adds completed layers once with unchanged alpha and ordina
    }
  }
 }
+TEST_CASE("Projected crop masks retain one opacity and follow fractional display geometry", "[raster][cuda][projection]") {
+ if (!mmltk::testsupport::checked_cuda_device_count()) SKIP("no CUDA device available");
+ REQUIRE(cudaSetDevice(0) == cudaSuccess);
+ mmltk::testsupport::ScopedTestStream stream;
+ struct Storage {
+  std::uint8_t pixels[10 * 4 * 4]{};
+  float boxes[8]{};
+  std::uint8_t colors[6]{20, 70, 110, 20, 70, 110};
+  int labels[2]{};
+  bool masks[2 * 4 * 4];
+  float logits[2 * 4 * 4];
+  __half half_logits[2 * 4 * 4];
+  float transforms[8]{1, 1, -2, 0, 1, 1, -4, 0};
+  std::uint32_t indices[2]{0, 1};
+ } source;
+ std::fill_n(source.masks, std::size(source.masks), true);
+ std::fill_n(source.logits, std::size(source.logits), 1.F);
+ std::fill_n(source.half_logits, std::size(source.half_logits), __float2half(1.F));
+ auto storage = mmltk::testsupport::allocate_cuda_test_object<Storage>();
+ auto* device = storage.get();
+ for (const auto format : {0, 1, 2}) {
+  REQUIRE(cudaMemcpyAsync(device, &source, sizeof(source), cudaMemcpyHostToDevice, stream.get()) == cudaSuccess);
+  for (std::size_t crop = 0; crop < 2; ++crop) {
+   REQUIRE(raster::raster_instance_overlay_rgba({
+    .overlay = {device->pixels, 40, 10, 4}, .instances = {device->boxes, device->colors, device->labels, 2},
+    .masks = format == 0 ? device->masks : nullptr, .mask_alpha = 115, .box_thickness = 0, .stream = stream.get(),
+    .labels = false, .blend = raster::OverlayBlend::MaximumAlpha,
+    .mask_logits = {format == 0 ? nullptr : format == 1 ? static_cast<void*>(device->logits) : static_cast<void*>(device->half_logits), 4, 4, format == 2},
+    .indices = device->indices + crop, .index_count = 1, .mask_projection = {device->transforms, 4, 4}, .region = {1, 0, 9, 4}}) == cudaSuccess);
+  }
+  std::array<std::uint8_t, sizeof(source.pixels)> pixels;
+  REQUIRE(cudaMemcpyAsync(pixels.data(), device->pixels, pixels.size(), cudaMemcpyDeviceToHost, stream.get()) == cudaSuccess);
+  REQUIRE(cudaStreamSynchronize(stream.get()) == cudaSuccess);
+  for (std::size_t y = 0; y < 4; ++y) for (std::size_t x = 0; x < 10; ++x) {
+   const std::array<std::uint8_t, 4> expected = x >= 2 && x < 8 ? std::array<std::uint8_t, 4>{20, 70, 110, 115} : std::array<std::uint8_t, 4>{};
+   CHECK(std::equal(expected.begin(), expected.end(), pixels.begin() + static_cast<std::ptrdiff_t>((y * 10 + x) * 4)));
+  }
+ }
+ const raster::MaskLogits logits{source.logits, 4, 4, false};
+ CHECK(logits.contains_at(0, -.25F, 1.25F, 4, 4));
+ CHECK_FALSE(logits.contains_at(0, -.75F, 1.25F, 4, 4));
+ CHECK_FALSE(logits.contains_at(0, 3.75F, 1.25F, 4, 4));
+}
 TEST_CASE("overwrite raster agrees with forward host painting for overlaps labels and hidden layers", "[raster][cuda][validation]") {
  if (!mmltk::testsupport::checked_cuda_device_count()) SKIP("no CUDA drawing_device available");
  REQUIRE(cudaSetDevice(0) == cudaSuccess);
@@ -299,7 +378,7 @@ TEST_CASE("overwrite raster agrees with forward host painting for overlaps label
                 .box_thickness = boxes ? 2 : 0,
                 .stream = {stream.get()},
                 .labels = labels,
-                .add_rgb_to_existing = add}) == cudaSuccess);
+                .blend = add ? raster::OverlayBlend::AddRgb : raster::OverlayBlend::Replace}) == cudaSuccess);
       decltype(input.pixels) actual{};
       REQUIRE(cudaMemcpyAsync(actual.data(), drawing_device, actual.size(), cudaMemcpyDeviceToHost, stream.get()) == cudaSuccess);
       REQUIRE(cudaStreamSynchronize(stream.get()) == cudaSuccess);

@@ -1,33 +1,97 @@
 #include "detail/live_instance_drawing.h"
 #include "src/frameworks/gpu/cuda/cuda_error.h"
+#include "src/backend/imaging/raster/class_palette.h"
 #include <algorithm>
 #include <stdexcept>
+#include <cmath>
+#include <spdlog/spdlog.h>
 import mmltk.backend.imaging.raster;
+import mmltk.common.logging.mmltk_logging;
 namespace mmltk::backend::media::live {
 namespace raster = imaging::raster;
 namespace {
 bool draws_instances(const LiveAnalyzedInput& input) noexcept {
- return input.completion && input.annotations() && (input.display.boxes || input.display.labels || (input.display.masks && input.annotations()->masks_available));
+ return input.completion && input.annotations() &&
+        (input.display.boxes || input.display.labels ||
+         (input.display.masks && ((input.decisions && input.decisions->refined) || std::ranges::any_of(*input.annotations(), &ml::runtime::AnalysisAnnotationStorage::masks_available))));
+}
+void observe_geometry(const LiveAnalyzedInput& input) {
+ common::logging::observe("live", spdlog::level::trace, [&](auto& log) {
+  const auto& source = *input.source();
+  const auto& decisions = *input.decisions;
+  log.trace(R"({{"event":"live.mask.frame","session":{},"frame":{},"model":{},"policy":{},"view":{},"visible":{},"authored":{},"assist_refused":{}}})", source.frame.session, source.frame.sequence,
+   input.generation(), decisions.policy->revision, decisions.view.revision, std::ranges::count(decisions.candidates, true, &LiveDecision::display), decisions.authored.size(),
+   !decisions.assist_failure.empty());
+  const auto emit = [&](const char* kind, std::int32_t category, std::size_t candidate, std::uint64_t track, std::uint32_t layer, const std::array<float, 4>& observed,
+                     const std::array<float, 4>& displayed, imaging::VisualRegion placement, std::uintptr_t storage, bool clipped) {
+   log.trace(
+    R"({{"event":"live.mask.geometry","session":{},"frame":{},"policy":{},"kind":"{}","class":{},"candidate":{},"track":{},"layer":{},"observed":[{},{},{},{}],"displayed":[{},{},{},{}],"placement":[{},{},{},{}],"storage":{},"clipped":{}}})",
+    source.frame.session, source.frame.sequence, decisions.policy->revision, kind, category, candidate, track, layer, observed[0], observed[1], observed[2], observed[3], displayed[0], displayed[1],
+    displayed[2], displayed[3], placement.x, placement.y, placement.width, placement.height, storage, clipped);
+  };
+  for (const auto& group : decisions.groups) {
+   const auto& shown = decisions.candidates[group.representative];
+   if (!shown.display) continue;
+   for (const auto member : decisions.Members(group)) {
+    const auto& d = decisions.candidates[member];
+    const auto instance = input.completion->candidates()->regions()[d.region].Instance(d.candidate);
+    const auto* refined = decisions.Refinement(member);
+    emit(refined ? "refined" : "model", d.class_reference, member, shown.track_id, 0, group.box, shown.display_box.value_or(group.box), refined ? refined->area : instance.placement,
+     reinterpret_cast<std::uintptr_t>(refined ? refined->mask : instance.mask), refined && refined->clipped);
+   }
+  }
+  for (const auto& authored : decisions.authored) {
+   if (!authored.mask.mask || !authored.mask.bounds.valid()) continue;
+   const auto box = authored.Instance().box;
+   emit("authored", authored.class_reference, 0, 0, authored.layer.value, box, box, authored.mask.area, reinterpret_cast<std::uintptr_t>(authored.mask.mask), authored.mask.clipped);
+  }
+ });
 }
 }  // namespace
 void LiveInstanceDrawing::Prepare(const LiveAnalyzedInput& input) {
- if (!draws_instances(input) || input.annotations()->count.pending() || !input.decisions) {
+ if (!draws_instances(input) || std::ranges::any_of(*input.annotations(), [](const auto& region) { return region.count.pending(); }) || !input.decisions) {
   visible_.reset();
   source_.reset();
   decisions_.reset();
+  stacked_ = false;
   return;
  }
  const bool same_source = !source_.owner_before(input.completion) && !input.completion.owner_before(source_);
  if (same_source && !decisions_.owner_before(input.decisions) && !input.decisions.owner_before(decisions_)) return;
+ // A new preview receipt can keep exactly the same geometry on a held frame.
+ // Immutable source geometry plus equal membership fixes the observed group
+ // bounds; candidate display boxes contain any subsequent tracking transform.
+ if (const auto previous = decisions_.lock(); same_source && previous && previous->policy == input.decisions->policy && previous->tracking == input.decisions->tracking &&
+                                              previous->refined == input.decisions->refined && previous->candidates == input.decisions->candidates &&
+                                              previous->group_members == input.decisions->group_members) {
+  decisions_ = input.decisions;
+  return;
+ }
  const auto& candidates = input.decisions->candidates;
- if (candidates.size() != input.annotations()->count.value()) throw std::invalid_argument("Live display decisions differ from their candidates");
+ std::size_t total{};
+ for (const auto& region : *input.annotations()) total += region.count.value();
+ if (candidates.size() != total) throw std::invalid_argument("Live display decisions differ from their candidates");
  const auto visible = static_cast<std::size_t>(std::ranges::count(candidates, true, &LiveDecision::display));
- if (visible && visible < candidates.size()) {
-  const auto bytes = visible * sizeof(std::uint32_t);
+ const auto& authored = input.decisions->authored;
+ stacked_ = input.decisions->policy->MasksStacked();
+ regions_.assign(input.annotations()->size(), {});
+ if (visible || stacked_ || !authored.empty()) {
+  mask_indices_offset_ = total * sizeof(std::uint32_t);
+  boxes_offset_ = 2 * mask_indices_offset_;
+  transforms_offset_ = boxes_offset_ + total * sizeof(std::array<float, 4>);
+  patches_offset_ = transforms_offset_ + total * sizeof(std::array<float, 4>);
+  clips_offset_ = patches_offset_ + total * sizeof(raster::MaskPatch);
+  clip_rectangles_offset_ = clips_offset_ + (total + authored.size()) * sizeof(raster::RegionClip);
+  std::size_t rectangle_count{};
+  for (const auto& candidate : candidates) rectangle_count += input.decisions->policy->Class(candidate.class_reference).allowed.size();
+  for (const auto& mask : authored) rectangle_count += input.decisions->policy->Class(mask.class_reference).allowed.size();
+  orders_offset_ = clip_rectangles_offset_ + rectangle_count * sizeof(raster::IntRect);
+  upload_bytes_ = orders_offset_ + (stacked_ ? total * sizeof(std::uint32_t) : 0);
+  const auto bytes = upload_bytes_ + (stacked_ ? std::size_t(input.source()->width) * input.source()->height * sizeof(std::uint32_t) : 0);
   if (!staging_) staging_ = gpu::PinnedHostBuffer::ForCurrentDevice();
-  const bool growing = bytes > staging_->capacity_bytes() || bytes > capacity_;
+  const bool growing = upload_bytes_ > staging_->capacity_bytes() || bytes > capacity_;
   if (growing) source_.reset();
-  if (!staging_->try_ensure_settled_bytes(bytes)) throw std::bad_alloc{};
+  if (!staging_->try_ensure_settled_bytes(std::max(upload_bytes_, std::size_t{1}))) throw std::bad_alloc{};
   if (bytes > capacity_) {
    const auto grown = indices_.AllocateCandidate([bytes](void*& ptr) { return cudaMalloc(&ptr, bytes); });
    gpu::ensure_cuda_ok(grown.failure, "allocate Live display indices");
@@ -35,19 +99,86 @@ void LiveInstanceDrawing::Prepare(const LiveAnalyzedInput& input) {
    capacity_ = bytes;
   }
   auto* indices = static_cast<std::uint32_t*>(staging_->data());
-  bool changed = growing || !same_source || visible_ != visible || upload_;
-  std::size_t next{};
-  for (std::size_t i = 0; i < candidates.size(); ++i) {
-   if (!candidates[i].display) continue;
-   changed = changed || indices[next] != i;
-   indices[next++] = static_cast<std::uint32_t>(i);
+  auto* masks = reinterpret_cast<std::uint32_t*>(static_cast<std::byte*>(staging_->data()) + mask_indices_offset_);
+  auto* boxes = reinterpret_cast<std::array<float, 4>*>(static_cast<std::byte*>(staging_->data()) + boxes_offset_);
+  auto* transforms = reinterpret_cast<std::array<float, 4>*>(static_cast<std::byte*>(staging_->data()) + transforms_offset_);
+  auto* patches = reinterpret_cast<raster::MaskPatch*>(static_cast<std::byte*>(staging_->data()) + patches_offset_);
+  auto* clips = reinterpret_cast<raster::RegionClip*>(static_cast<std::byte*>(staging_->data()) + clips_offset_);
+  auto* rectangles = reinterpret_cast<raster::IntRect*>(static_cast<std::byte*>(staging_->data()) + clip_rectangles_offset_);
+  const auto* device_rectangles = reinterpret_cast<const raster::IntRect*>(static_cast<const std::byte*>(indices_.active()) + clip_rectangles_offset_);
+  std::size_t next_rectangle{};
+  const auto clip = [&](std::size_t index, std::int32_t category, imaging::VisualRegion origin = {}) {
+   const auto& allowed = input.decisions->policy->Class(category).allowed;
+   clips[index] = {device_rectangles + next_rectangle, static_cast<std::uint32_t>(allowed.size()), static_cast<int>(origin.x), static_cast<int>(origin.y)};
+   const auto sampled = input.decisions->policy->binding.sampled;
+   for (const auto& rule : allowed) {
+    const auto area = rule.area;
+    const auto x = static_cast<int>(area.x) - static_cast<int>(sampled.x), y = static_cast<int>(area.y) - static_cast<int>(sampled.y);
+    rectangles[next_rectangle++] = {x, y, x + static_cast<int>(area.width), y + static_cast<int>(area.height)};
+   }
+  };
+  auto* orders = stacked_ ? reinterpret_cast<std::uint32_t*>(static_cast<std::byte*>(staging_->data()) + orders_offset_) : nullptr;
+  groups_.assign(total, nullptr);
+  for (const auto& group : input.decisions->groups)
+   for (const auto member : input.decisions->Members(group)) groups_[member] = &group;
+  std::size_t next{}, next_mask{};
+  std::size_t ordinal{};
+  for (std::size_t r = 0; r < regions_.size(); ++r) {
+   auto& draw = regions_[r];
+   draw.offset = next;
+   draw.masks = next_mask;
+   draw.boxes = ordinal;
+   for (std::size_t i = 0; i < (*input.annotations())[r].count.value(); ++i, ++ordinal) {
+    clip(ordinal, candidates[ordinal].class_reference);
+    if (orders) orders[ordinal] = input.decisions->policy->Class(candidates[ordinal].class_reference).mask_order;
+    const auto original = input.completion->candidates()->regions()[r].Instance(i).box;
+    const auto* group = groups_[ordinal];
+    const auto& shown = candidates[group ? group->representative : ordinal];
+    const auto observed = group ? group->box : original;
+    const auto display = shown.display_box.value_or(observed);
+    boxes[ordinal] = candidates[ordinal].display_box.value_or(original);
+    const auto& area = (*input.annotations())[r].source_region;
+    patches[ordinal] = {};
+    std::array<float, 4> support{0, 0, float(area.width), float(area.height)};
+    if (input.decisions->refined) {
+     const auto& target = input.decisions->refined->targets[ordinal];
+     if (target.mask) {
+      patches[ordinal] = {target.mask, target.area.x - area.x, target.area.y - area.y, target.area.width, target.area.height};
+      const auto& b = target.bounds;
+      support = {float(b.x) - float(area.x), float(b.y) - float(area.y), float(b.x + b.width) - float(area.x), float(b.y + b.height) - float(area.y)};
+     }
+    }
+    const auto sx = group ? (observed[2] - observed[0]) / std::max(display[2] - display[0], .001F) : 1.F;
+    const auto sy = group ? (observed[3] - observed[1]) / std::max(display[3] - display[1], .001F) : 1.F;
+    transforms[ordinal] = {sx, sy, (group ? observed[0] - display[0] * sx : 0.F) - static_cast<float>(area.x), (group ? observed[1] - display[1] * sy : 0.F) - static_cast<float>(area.y)};
+    if (shown.display && (!candidates[ordinal].duplicate || group)) {
+     const auto& transform = transforms[ordinal];
+     // The completed mask already supplies tight bounds. Project that support,
+     // with one pixel for sampling roundoff, instead of rasterizing the crop.
+     const std::array<float, 4> bounds{(support[0] - transform[2]) / sx - 1, (support[1] - transform[3]) / sy - 1, (support[2] - transform[2]) / sx + 1, (support[3] - transform[3]) / sy + 1};
+     if (!draw.mask_count)
+      draw.mask_bounds = bounds;
+     else
+      for (std::size_t axis = 0; axis < 2; ++axis) {
+       draw.mask_bounds[axis] = std::min(draw.mask_bounds[axis], bounds[axis]);
+       draw.mask_bounds[axis + 2] = std::max(draw.mask_bounds[axis + 2], bounds[axis + 2]);
+      }
+     masks[next_mask++] = static_cast<std::uint32_t>(i);
+     ++draw.mask_count;
+    }
+    if (!candidates[ordinal].display) continue;
+    indices[next++] = static_cast<std::uint32_t>(i);
+    ++draw.count;
+   }
   }
-  upload_ = changed;
+  for (std::size_t i = 0; i < authored.size(); ++i) clip(total + i, authored[i].class_reference, authored[i].mask.area);
+  upload_ = true;
  } else
   upload_ = false;
  source_ = input.completion;
  decisions_ = input.decisions;
  visible_ = visible;
+ observe_geometry(input);
 }
 cudaError_t LiveInstanceDrawing::Release() noexcept {
  const auto device = indices_.ReleaseAll(cudaFree).failure;
@@ -66,37 +197,94 @@ cudaError_t LiveInstanceDrawing::Enqueue(const LiveAnalyzedInput& input, CUdevic
   status = static_cast<cudaError_t>(raster::copy_bgr_to_rgba(copy));
  }
  if (status == cudaSuccess) status = cudaMemset2DAsync(reinterpret_cast<void*>(semantic), semantic_pitch, 0, static_cast<std::size_t>(source.width) * 4U, source.height, stream);
+ auto* owners = stacked_ ? reinterpret_cast<std::uint32_t*>(static_cast<std::byte*>(indices_.active()) + upload_bytes_) : nullptr;
+ if (status == cudaSuccess && owners) status = cudaMemsetAsync(owners, 0, std::size_t(source.width) * source.height * sizeof(std::uint32_t), stream);
  if (status == cudaSuccess && draws_instances(input)) {
-  const auto& annotation = *input.annotations();
-  const auto& display = input.display;
-  const auto instance_count = visible_ || !annotation.count.device_view() ? annotation.count.value() : annotation.value_capacity;
-  if (visible_.value_or(instance_count)) {
-   const bool sparse = visible_ && *visible_ < instance_count;
-   if (sparse && upload_) {
-    status = cudaMemcpyAsync(indices_.active(), staging_->data(), *visible_ * sizeof(std::uint32_t), cudaMemcpyHostToDevice, stream);
-    if (status != cudaSuccess) return status;
-    upload_ = false;
+  if (upload_) {
+   status = cudaMemcpyAsync(indices_.active(), staging_->data(), upload_bytes_, cudaMemcpyHostToDevice, stream);
+   if (status != cudaSuccess) return status;
+   upload_ = false;
+  }
+  // Merge all mask pieces before drawing representative boxes over them.
+  for (const bool mask_pass : {true, false})
+   for (std::size_t r = 0; r < input.annotations()->size() && status == cudaSuccess; ++r) {
+    const auto& annotation = (*input.annotations())[r];
+    const auto& display = input.display;
+    if (mask_pass ? !(display.masks && (annotation.masks_available || (input.decisions && input.decisions->refined))) : !(display.boxes || display.labels)) continue;
+    const auto instance_count = visible_ || !annotation.count.device_view() ? annotation.count.value() : annotation.value_capacity;
+    const auto count = visible_ ? (mask_pass ? regions_[r].mask_count : regions_[r].count) : instance_count;
+    if (count) {
+     const auto& area = annotation.source_region;
+     const auto* packed = static_cast<const std::byte*>(indices_.active());
+     raster::IntRect coverage{};
+     if (visible_ && mask_pass) {
+      const auto& bounds = regions_[r].mask_bounds;
+      coverage = {
+       static_cast<int>(std::clamp(std::floor(bounds[0]), 0.F, static_cast<float>(source.width))), static_cast<int>(std::clamp(std::floor(bounds[1]), 0.F, static_cast<float>(source.height))),
+       static_cast<int>(std::clamp(std::ceil(bounds[2]), 0.F, static_cast<float>(source.width))), static_cast<int>(std::clamp(std::ceil(bounds[3]), 0.F, static_cast<float>(source.height)))
+      };
+      if (coverage.x2 <= coverage.x1 || coverage.y2 <= coverage.y1) continue;
+     }
+     raster::InstanceOverlayRgbaWork inference_overlay{
+      .overlay =
+       visible_
+        ? raster::MutableBytes{reinterpret_cast<std::uint8_t*>(semantic), semantic_pitch, static_cast<int>(source.width), static_cast<int>(source.height)}
+        : raster::
+           MutableBytes{reinterpret_cast<std::uint8_t*>(semantic) + area.y * semantic_pitch + std::size_t{area.x} * 4, semantic_pitch, static_cast<int>(area.width), static_cast<int>(area.height)},
+      .instances =
+       {visible_ ? reinterpret_cast<const float*>(packed + boxes_offset_) + regions_[r].boxes * 4 : reinterpret_cast<const float*>(annotation.boxes_xyxy.address),
+        reinterpret_cast<const std::uint8_t*>(annotation.colors_rgb.address), reinterpret_cast<const int*>(annotation.class_references.address), static_cast<int>(instance_count),
+        visible_ ? nullptr : annotation.count.device_view()},
+      .masks = mask_pass && annotation.masks.element_type == ml::runtime::AnalysisElementType::Uint8 ? reinterpret_cast<const bool*>(annotation.masks.address) : nullptr,
+      .mask_alpha = display.neon_masks ? static_cast<std::uint8_t>(std::lround(display.mask_opacity * 255)) : std::uint8_t{115},
+      .box_thickness = !mask_pass && display.boxes ? 2 : 0,
+      .stream = stream,
+      .labels = !mask_pass && display.labels,
+      .blend = mask_pass ? raster::OverlayBlend::MaximumAlpha : raster::OverlayBlend::SourceOver,
+      .confidences = visible_ ? nullptr : reinterpret_cast<const float*>(annotation.confidences.address),
+      .confidence_threshold = display.confidence,
+      .mask_logits =
+       {mask_pass && annotation.masks.element_type != ml::runtime::AnalysisElementType::Uint8 ? reinterpret_cast<const void*>(annotation.masks.address) : nullptr, annotation.masks.shape.extents[2],
+        annotation.masks.shape.extents[1], annotation.masks.element_type == ml::runtime::AnalysisElementType::Float16},
+      .indices = visible_ ? reinterpret_cast<const std::uint32_t*>(packed + (mask_pass ? mask_indices_offset_ : 0)) + (mask_pass ? regions_[r].masks : regions_[r].offset) : nullptr,
+      .index_count = visible_ ? static_cast<int>(count) : 0,
+      .mask_projection =
+       visible_ && mask_pass ? raster::MaskProjection{reinterpret_cast<const float*>(packed + transforms_offset_) + regions_[r].boxes * 4, area.width, area.height,
+        reinterpret_cast<const raster::MaskPatch*>(packed + patches_offset_) + regions_[r].boxes} : raster::MaskProjection{},
+      .region = coverage,
+      .mask_stack = mask_pass && owners ? raster::MaskStack{owners, source.width, reinterpret_cast<const std::uint32_t*>(packed + orders_offset_) + regions_[r].boxes} : raster::MaskStack{},
+      .uniform_mask_color = display.neon_masks,
+      .mask_color = {0, 255, 0},
+      .allowed_regions = visible_ ? reinterpret_cast<const raster::RegionClip*>(packed + clips_offset_) + regions_[r].boxes : nullptr
+     };
+     status = static_cast<cudaError_t>(raster::raster_instance_overlay_rgba(inference_overlay));
+    }
    }
-   const raster::InstanceOverlayRgbaWork inference_overlay{
-    .overlay = {reinterpret_cast<std::uint8_t*>(semantic), semantic_pitch, static_cast<int>(source.width), static_cast<int>(source.height)},
-    .instances =
-     {reinterpret_cast<const float*>(annotation.boxes_xyxy.address), reinterpret_cast<const std::uint8_t*>(annotation.colors_rgb.address),
-      reinterpret_cast<const int*>(annotation.class_references.address), static_cast<int>(instance_count), visible_ ? nullptr : annotation.count.device_view()},
-    .masks =
-     display.masks && annotation.masks_available && annotation.masks.element_type == ml::runtime::AnalysisElementType::Uint8 ? reinterpret_cast<const bool*>(annotation.masks.address) : nullptr,
-    .mask_alpha = 115U,
-    .box_thickness = display.boxes ? 2 : 0,
-    .stream = stream,
-    .labels = display.labels,
-    .confidences = visible_ ? nullptr : reinterpret_cast<const float*>(annotation.confidences.address),
-    .confidence_threshold = display.confidence,
-    .mask_logits =
-     {display.masks && annotation.masks_available && annotation.masks.element_type != ml::runtime::AnalysisElementType::Uint8 ? reinterpret_cast<const void*>(annotation.masks.address) : nullptr,
-      annotation.masks.shape.extents[2], annotation.masks.shape.extents[1], annotation.masks.element_type == ml::runtime::AnalysisElementType::Float16},
-    .indices = sparse ? static_cast<const std::uint32_t*>(indices_.active()) : nullptr,
-    .index_count = sparse ? static_cast<int>(*visible_) : 0
-   };
-   status = static_cast<cudaError_t>(raster::raster_instance_overlay_rgba(inference_overlay));
+ }
+ if ((input.display.masks || input.display.boxes) && input.decisions && input.completion->catalog().catalog) {
+  for (std::size_t i = 0; i < input.decisions->authored.size(); ++i) {
+   const auto& authored = input.decisions->authored[i];
+   if (status != cudaSuccess) break;
+   const auto& mask = authored.mask;
+   if (!mask.mask || !mask.bounds.valid()) continue;
+   auto clip = reinterpret_cast<const raster::RegionClip*>(static_cast<const std::byte*>(staging_->data()) + clips_offset_)[input.decisions->candidates.size() + i];
+   raster::RgbColor color;
+   raster::color::class_color(authored.class_reference, static_cast<int>(input.completion->catalog().catalog->size()), color.r, color.g, color.b);
+   const auto mask_color = input.display.neon_masks ? raster::RgbColor{0, 255, 0} : color;
+   if (input.display.masks)
+    status = static_cast<cudaError_t>(raster::raster_mask_rgba(
+     {{reinterpret_cast<std::uint8_t*>(semantic) + mask.area.y * semantic_pitch + mask.area.x * 4ULL, semantic_pitch, static_cast<int>(mask.area.width), static_cast<int>(mask.area.height)}, mask.mask,
+      {mask_color.r, mask_color.g, mask_color.b, input.display.neon_masks ? static_cast<std::uint8_t>(std::lround(input.display.mask_opacity * 255)) : std::uint8_t{115}}, stream,
+      owners ? raster::MaskStack{owners + std::size_t(mask.area.y) * source.width + mask.area.x, source.width, nullptr, input.decisions->policy->Class(authored.class_reference).mask_order}
+             : raster::MaskStack{},
+      clip}));
+   if (status == cudaSuccess && input.display.boxes) {
+    const auto b = mask.bounds;
+    clip.origin_x = clip.origin_y = 0;
+    status = static_cast<cudaError_t>(raster::raster_box_outline_rgba(
+     {{reinterpret_cast<std::uint8_t*>(semantic), semantic_pitch, static_cast<int>(source.width), static_cast<int>(source.height)}, {int(b.x), int(b.y), int(b.x + b.width), int(b.y + b.height)},
+      color, 2, stream, {0, 0, static_cast<int>(source.width), static_cast<int>(source.height)}, clip}));
+   }
   }
  }
  if (status == cudaSuccess && input.preview) {
@@ -105,7 +293,7 @@ cudaError_t LiveInstanceDrawing::Enqueue(const LiveAnalyzedInput& input, CUdevic
     {input.preview->rgba, source.width * 4ULL, int(source.width), int(source.height)}, stream, true}));
  }
  if (input.decisions) {
-  for (const auto r : input.decisions->policy->Clip()) {
+  for (const auto r : input.decisions->Clip()) {
    if (status != cudaSuccess) break;
    status = cudaMemset2DAsync(reinterpret_cast<void*>(semantic + r.y * semantic_pitch + r.x * 4ULL), semantic_pitch, 0, r.width * 4ULL, r.height, stream);
   }

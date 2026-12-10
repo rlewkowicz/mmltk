@@ -29,7 +29,7 @@ void LiveTrainingSample::VisitCandidates(std::function_ref<void(Candidate)> visi
    if (d.region != r || d.candidate != i || d.class_reference != region.class_references[i] || d.raw != region.confidences[i] || !std::isfinite(d.raw) || d.raw < 0 || d.raw > 1)
     throw std::invalid_argument("Training candidate identity or class cannot be resolved");
    const auto& proposal = (region.proposals_xyxy.empty() ? region.boxes_xyxy : region.proposals_xyxy)[i];
-   visit({*source_, region, d, proposal});
+   visit({*source_, region, d, proposal, selection_->Refinement(ordinal)});
   }
  }
  if (ordinal != decisions.size()) throw std::invalid_argument("Training decisions differ from the source candidates");
@@ -59,14 +59,19 @@ LiveTrainingCandidateFacts LiveTrainingSample::Candidate::facts() const {
  return result;
 }
 bool LiveTrainingSample::Candidate::needs_projection() const noexcept {
- return source.catalog().catalog && source.catalog().domain == data::catalog::ClassReferenceDomain::Foreground &&
+ if (refinement && !refinement->bounds.valid()) return false;
+ return !decision.duplicate && source.catalog().catalog && source.catalog().domain == data::catalog::ClassReferenceDomain::Foreground &&
         (decision.training || (positive_proposal(proposal) && !decision.background && decision.adjusted >= decision.threshold && region.masks_available));
+}
+imaging::raster::AssistInstance LiveTrainingSample::Candidate::Instance() const {
+ if (!refinement) return region.Instance(decision.candidate);
+ return LiveAuthoredMask{.mask = *refinement}.Instance();
 }
 std::size_t LiveTrainingSample::Candidate::joint_slots() const { return RequireLabel().keypoints(decision.class_reference).names.size(); }
 std::optional<LiveTrainingSample::Object> LiveTrainingSample::Candidate::Project(const data::SampleGeometry& geometry, std::optional<std::span<const data::RLEPair>> runs) const {
  if (!needs_projection()) return {};
  const auto& crop = source.capture().sampled;
- if (geometry.source != imaging::VisualExtent{crop.width, crop.height} || runs.has_value() != region.masks_available)
+ if (geometry.source != imaging::VisualExtent{crop.width, crop.height} || runs.has_value() != (Instance().mask != nullptr))
   throw std::invalid_argument("Training geometry or mask differs from the source candidate");
  const auto i = decision.candidate;
  const auto slots = joint_slots();
@@ -82,7 +87,7 @@ std::optional<LiveTrainingSample::Object> LiveTrainingSample::Candidate::Project
     joints[j] = {point.x + static_cast<float>(region.source_region.x), point.y + static_cast<float>(region.source_region.y), data::catalog::KeypointVisibility::Visible};
   }
  }
- const auto box = region.Instance(i).box;
+ const auto box = Instance().box;
  auto shape = geometry.Project({box[0], box[1], box[2], box[3]}, runs, joints, slots);
  if (!decision.training && (!runs || runs->empty())) return {};
  if (!shape) throw std::invalid_argument("Positive training candidate has no representable intersecting geometry");

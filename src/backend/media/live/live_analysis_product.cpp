@@ -114,6 +114,11 @@ LiveMaskRead LiveRetainedMasks::Read(std::size_t instance, std::unique_ptr<frame
  const auto read = storage.read ? storage.read : read_device_mask;
  return {read(storage.device, source, bytes, scratch), w, h, plane.element_type};
 }
+LiveRetainedMasks LiveRetainedMasks::Binary(const imaging::raster::AssistRefinement& mask, std::shared_ptr<const void> custody, int device) {
+ return {{.address = reinterpret_cast<std::uintptr_t>(mask.mask), .capacity_bytes = mask.mask_bytes,
+          .shape = {.rank = 3, .extents = {1, mask.area.height, mask.area.width}}, .element_type = runtime::AnalysisElementType::Uint8},
+         {std::move(custody), device}, 1};
+}
 struct LiveCandidateProduct::Impl final {
  struct Transfer {
   const void* source;
@@ -180,12 +185,17 @@ void LiveCandidateProduct::Reset(LiveFrameId frame) noexcept {
  impl_->views.clear();
 }
 void LiveCandidateProduct::ReserveReadback(const runtime::AnalysisAnnotationStorage& output) {
+ ReserveReadback(std::span{&output, 1});
+}
+void LiveCandidateProduct::ReserveReadback(std::span<const runtime::AnalysisAnnotationStorage> outputs) {
  if (!*impl_->settled) throw std::logic_error("Live analysis readback still has physical custody");
  Reset();
+ for (const auto& output : outputs) {
  impl_->reserve(sizeof(std::int64_t));
  runtime::visit_analysis_planes(output, [&]<std::meta::info>(runtime::AnalysisPlaneRule rule, const runtime::AnalysisDeviceBuffer& plane) {
   if (rule.head != runtime::AnalysisPlaneHead::Masks && plane.capacity_bytes) impl_->reserve(plane.capacity_bytes);
  });
+ }
  impl_->ensure();
 }
 void LiveCandidateProduct::PrepareDevice(LiveFrameId frame, std::uint32_t width, std::uint32_t height, std::span<const runtime::AnalysisAnnotationStorage> source, LiveMaskStorage mask_storage) {

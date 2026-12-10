@@ -1,6 +1,7 @@
 use crate::fluent_theme::Element;
 use crate::generated::{
     self, CalibrationSource, DeploymentPrecision, FeatureId, InferenceArtifactKind,
+    ModelArtifactInputKind, ModelSelectionSource,
 };
 use crate::view::settings::{EditCadence, EditSchedule, SettingsModel};
 use crate::view::workflow::{FIELD_SPACING, fields};
@@ -76,8 +77,24 @@ pub fn view<'a>(
     let Some(draft) = settings.draft.as_ref() else {
         return column![].into();
     };
+    let live = (feature == FeatureId::Live).then_some(&draft.workflows.live);
+    if live.is_some_and(|live| live.engine == InferenceArtifactKind::Weights) {
+        return column![].into();
+    }
+    let supplied = live.is_some_and(|live| {
+        live.modelsource == ModelSelectionSource::Custom
+            && matches!(
+                live.modelinput,
+                ModelArtifactInputKind::Onnx | ModelArtifactInputKind::TensorRt
+            )
+    });
+    let as_supplied = supplied && live.is_some_and(|live| live.request.deployment.is_none());
+    let serialized =
+        supplied && live.is_some_and(|live| live.modelinput == ModelArtifactInputKind::TensorRt);
     let mut body = column![].spacing(FIELD_SPACING);
-    if let Some(binding) = generated::deployment_enabled_binding(feature, draft) {
+    if let Some(binding) =
+        generated::deployment_enabled_binding(feature, draft).filter(|_| live.is_none())
+    {
         let label = if feature == FeatureId::Train {
             "Deploy selected model after training"
         } else {
@@ -124,25 +141,44 @@ pub fn view<'a>(
         body = body.push(text("Execution backend")).push(targets);
     }
     let mut precisions = row![].spacing(FIELD_SPACING);
-    for &kind in generated::DEPLOYMENT_PRECISION_VALUES {
+    if supplied {
+        precisions = precisions.push(choice(
+            "deployment.supplied".into(),
+            "As supplied",
+            as_supplied,
+            editable,
+            Message::Enabled(false),
+        ));
+    }
+    for &kind in generated::DEPLOYMENT_PRECISION_VALUES
+        .iter()
+        .filter(|_| !serialized)
+    {
         precisions = precisions.push(choice(
             format!("deployment.precision.{kind:?}"),
             precision_label(kind),
-            build.precision.value == kind,
+            !as_supplied && build.precision.value == kind,
             editable,
             Message::Precision(kind),
         ));
     }
     body = body
-        .push(text("Graph precision"))
-        .push(precisions)
-        .push(fields::number_i32(
-            "Fixed batch / profile optimum",
-            build.batchsize.value,
-            build.batchsize.constraint,
-            editable,
-            Message::Batch,
-        ));
+        .push(text(if live.is_some() {
+            "Precision"
+        } else {
+            "Graph precision"
+        }))
+        .push(precisions.wrap());
+    if as_supplied || serialized {
+        return body.into();
+    }
+    body = body.push(fields::number_i32(
+        "Fixed batch / profile optimum",
+        build.batchsize.value,
+        build.batchsize.constraint,
+        editable,
+        Message::Batch,
+    ));
     if build.precision.value == DeploymentPrecision::MixedInt8Float16 {
         let calibration =
             generated::calibration_binding(feature, draft).expect("deployment calibration fields");
@@ -190,7 +226,11 @@ pub fn view<'a>(
             Message::Maximum,
         ));
     }
-    super::card("Deployment", "", body)
+    if live.is_some() {
+        body.into()
+    } else {
+        super::card("Deployment", "", body)
+    }
 }
 
 pub fn update(
@@ -209,15 +249,6 @@ pub fn update(
                 .ok_or("Deployment unavailable")?;
             settings.edit_group(EditCadence::Immediate, |draft| {
                 let mut edits = vec![(enabled.deployment.edit)(draft, value)];
-                if value
-                    && feature == FeatureId::Live
-                    && draft.workflows.live.engine == InferenceArtifactKind::Weights
-                {
-                    edits.push(generated::edit_workflowsliveengine(
-                        draft,
-                        InferenceArtifactKind::TensorRt,
-                    ));
-                }
                 if value
                     && feature == FeatureId::Predict
                     && draft.workflows.predict.request.backend
@@ -284,5 +315,90 @@ pub fn update(
             settings.edit(EditCadence::Debounced, |draft| edit(draft, value))
         }
         Message::Browse(_) => unreachable!("file dialog is routed by the workflow"),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn live_precision_edits_prepare_automatically_and_preserve_supplied_models() {
+        let mut settings = crate::view::settings::installed_settings_model();
+        assert_eq!(
+            settings.draft.as_ref().unwrap().workflows.live.engine,
+            InferenceArtifactKind::TensorRt
+        );
+        assert!(
+            settings
+                .draft
+                .as_ref()
+                .unwrap()
+                .workflows
+                .live
+                .request
+                .deployment
+                .is_none()
+        );
+        assert_eq!(
+            generated::deployment_build_binding(FeatureId::Live, settings.draft.as_ref().unwrap())
+                .unwrap()
+                .precision
+                .value,
+            DeploymentPrecision::Float16
+        );
+        for precision in [
+            DeploymentPrecision::Float32,
+            DeploymentPrecision::MixedInt8Float16,
+            DeploymentPrecision::Float16,
+        ] {
+            update(
+                FeatureId::Live,
+                &mut settings,
+                Message::Precision(precision),
+            )
+            .unwrap();
+            let build = settings
+                .draft
+                .as_ref()
+                .unwrap()
+                .workflows
+                .live
+                .request
+                .deployment
+                .as_ref()
+                .unwrap();
+            assert_eq!(build.precision, precision);
+            assert_eq!(
+                build.calibration.is_some(),
+                precision == DeploymentPrecision::MixedInt8Float16
+            );
+            assert_eq!(build.maximumbatchsize, 0);
+        }
+        for path in ["/model.onnx", "/model.engine"] {
+            update(
+                FeatureId::Live,
+                &mut settings,
+                Message::Precision(DeploymentPrecision::Float32),
+            )
+            .unwrap();
+            crate::view::workflow::model_card::select_artifact(
+                &mut settings,
+                FeatureId::Live,
+                path.into(),
+            )
+            .unwrap();
+            assert!(
+                settings
+                    .draft
+                    .as_ref()
+                    .unwrap()
+                    .workflows
+                    .live
+                    .request
+                    .deployment
+                    .is_none()
+            );
+        }
     }
 }

@@ -1,4 +1,5 @@
 #include "live_decision.h"
+#include "live_analysis_product.h"
 #include "src/common/types/generation.h"
 #include <stdexcept>
 #include <algorithm>
@@ -22,7 +23,6 @@ void hash_value(std::uint64_t& hash, const T& value) {
   frameworks::reflection::visit_materialized_members<T>([&]<class M>(const auto&) { hash_value(hash, value.*M::pointer); });
  }
 }
-bool contains(imaging::VisualRegion r, const std::array<float, 4>& b) { return b[0] >= double(r.x) && b[1] >= double(r.y) && b[2] <= double(r.x) + r.width && b[3] <= double(r.y) + r.height; }
 bool overlaps(imaging::VisualRegion r, const std::array<float, 4>& b) { return b[0] < double(r.x) + r.width && b[1] < double(r.y) + r.height && b[2] > double(r.x) && b[3] > double(r.y); }
 }  // namespace
 LiveClassKey LiveCompiledPolicy::Key(const data::catalog::ClassCatalog& catalog, std::size_t index) {
@@ -37,14 +37,24 @@ LiveCompiledPolicy::LiveCompiledPolicy(std::uint64_t id, std::shared_ptr<const L
  const auto compile = [&](LiveClassPolicy& row, const LiveClassKey* key) {
   row.threshold = meaning_->inherited_confidence;
   for (const auto& c : meaning_->policy.classes)
-   if (key && *key == c.key) row.threshold = c.threshold;
+   if (key && *key == c.key) {
+    row.threshold = c.threshold;
+    row.maximum_detections = c.maximum_detections;
+    row.mask_order = c.mask_order;
+    masks_stacked_ |= row.mask_order != 0;
+   }
   for (const auto& r : meaning_->policy.regions) {
    if (!r.enabled || !r.binding.matches(binding) || (r.target && (!key || *key != *r.target))) continue;
-   (r.kind == LiveRuleKind::Allowed ? row.allowed : row.background).push_back(r.area);
+   (r.kind == LiveRuleKind::Allowed ? row.allowed : row.background).push_back({r.area, r.allow_cutoff});
+   if (r.kind == LiveRuleKind::Allowed && r.allow_cutoff) row.cutoff.push_back({r.area.x - binding.sampled.x, r.area.y - binding.sampled.y, r.area.width, r.area.height});
   }
   for (std::size_t i = 0; i < meaning_->policy.layers.size(); ++i) {
    const auto& layer = meaning_->policy.layers[i];
-   if (layer.enabled && layer.recipe.has_criteria() && (!layer.binding || layer.binding->matches(binding)) && (!layer.target || (key && *key == *layer.target))) row.layers |= std::uint16_t{1} << i;
+   if (layer.enabled &&
+       (layer.recipe.has_criteria() || (layer.mask_effect() != imaging::AssistMaskOperation::None &&
+                                        (layer.recipe.morphology != imaging::AssistMorphology::None || layer.recipe.cleans_mask() || (layer.allow_cutoff && layer.domain && !layer.outside_domain)))) &&
+       (!layer.binding || layer.binding->matches(binding)) && (!layer.target || (key && *key == *layer.target)))
+    row.layers |= std::uint16_t{1} << i;
   }
  };
  static_assert(kLiveLayerCapacity <= std::numeric_limits<decltype(fallback_.layers)>::digits);
@@ -108,6 +118,58 @@ std::shared_ptr<const LiveCompiledPolicy> LivePolicyCompiler::Resolve(
  return remember(*replace);
 }
 const LiveClassPolicy& LiveCompiledPolicy::Class(std::int32_t reference) const { return reference >= 0 && static_cast<std::size_t>(reference) < classes_.size() ? classes_[reference] : fallback_; }
+std::span<const imaging::VisualRegion> LiveCompiledPolicy::Cutoff(std::int32_t reference, const std::array<float, 4>& proposal) const {
+ const auto& row = Class(reference);
+ if (row.cutoff.empty() || std::ranges::any_of(row.allowed, [&](const auto& r) { return !r.allow_cutoff && r.area.contains(proposal); })) return {};
+ return std::ranges::any_of(row.allowed, [&](const auto& r) { return r.allow_cutoff && overlaps(r.area, proposal); }) ? std::span{row.cutoff} : std::span<const imaging::VisualRegion>{};
+}
+imaging::raster::AssistInstance LiveCompiledPolicy::Instance(const LiveAnalysisRegion& region, std::size_t index) const {
+ auto instance = region.Instance(index);
+ auto proposal = (region.proposals_xyxy.empty() ? region.boxes_xyxy : region.proposals_xyxy)[index];
+ for (auto axis : {0, 2}) {
+  proposal[axis] += static_cast<float>(binding.sampled.x + region.source_region.x);
+  proposal[axis + 1] += static_cast<float>(binding.sampled.y + region.source_region.y);
+ }
+ instance.clip_regions = Cutoff(region.class_references[index], proposal);
+ if (instance.clip_regions.empty()) return instance;
+ // Refinement eligibility describes the admitted object, while inference facts
+ // keep the original proposal. A union preserves disjoint allowed regions.
+ std::optional<std::array<float, 4>> clipped;
+ for (const auto area : instance.clip_regions) {
+  const std::array part{
+   std::max(instance.box[0], float(area.x)), std::max(instance.box[1], float(area.y)), std::min(instance.box[2], float(area.x + area.width)), std::min(instance.box[3], float(area.y + area.height))
+  };
+  if (part[2] <= part[0] || part[3] <= part[1]) continue;
+  if (!clipped)
+   clipped = part;
+  else
+   for (std::size_t axis = 0; axis < 2; ++axis) {
+    (*clipped)[axis] = std::min((*clipped)[axis], part[axis]);
+    (*clipped)[axis + 2] = std::max((*clipped)[axis + 2], part[axis + 2]);
+   }
+ }
+ instance.box = clipped.value_or(std::array<float, 4>{});
+ return instance;
+}
+void LiveCompiledPolicy::DetectionDomain(LiveLayerId id, std::span<const LiveAnalysisRegion> regions, std::vector<imaging::raster::AssistInstance>& output) const {
+ output.clear();
+ const auto& layers = Policy().layers;
+ const auto found = std::ranges::find(layers, id, &LiveAssistLayer::id);
+ if (found == layers.end() || !found->detection_domain) return;
+ const auto bit = 1U << static_cast<unsigned>(found - layers.begin());
+ for (const auto& region : regions)
+  for (std::size_t i = 0; i < region.count; ++i) {
+   const auto& meaning = Class(region.class_references[i]);
+   const auto box = Instance(region, i).box;
+   auto source_box = box;
+   for (auto n : {0, 2}) {
+    source_box[n] += static_cast<float>(binding.sampled.x);
+    source_box[n + 1] += static_cast<float>(binding.sampled.y);
+   }
+   if ((meaning.layers & bit) && region.confidences[i] >= meaning.threshold && (!found->domain || found->outside_domain || found->allow_cutoff || found->domain->contains(source_box)))
+    output.push_back({.box = box});
+  }
+}
 LiveDecision LiveCompiledPolicy::Decide(std::int32_t reference, const std::array<float, 4>& box, float raw, std::optional<float> evidence) const {
  const auto& row = Class(reference);
  LiveDecision d{.class_reference = reference, .raw = raw, .adjusted = raw, .threshold = row.threshold};
@@ -115,12 +177,9 @@ LiveDecision LiveCompiledPolicy::Decide(std::int32_t reference, const std::array
  d.evidence_available = !row.layers || (evidence && std::isfinite(*evidence));
  if (row.layers && d.evidence_available) d.evidence = *evidence;
  if (!std::isfinite(raw) || raw < 0 || raw > 1 || !std::ranges::all_of(box, [](float x) { return std::isfinite(x); }) || box[2] <= box[0] || box[3] <= box[1]) return d;
- if (d.evidence && meaning_->policy.gain && raw > 0 && raw < 1) {
-  const auto ratio = std::exp(double(meaning_->policy.gain) * std::clamp(d.evidence, -1.F, 1.F));
-  d.adjusted = static_cast<float>(raw * ratio / ((1.0 - raw) + raw * ratio));
- }
- d.allowed = row.allowed.empty() || std::ranges::any_of(row.allowed, [&](auto r) { return contains(r, box); });
- d.background = std::ranges::any_of(row.background, [&](auto r) { return contains(r, box); });
+ const auto qualifies = [&](const LiveRegionPolicy& r) { return r.allow_cutoff ? overlaps(r.area, box) : r.area.contains(box); };
+ d.allowed = row.allowed.empty() || std::ranges::any_of(row.allowed, qualifies);
+ d.background = std::ranges::any_of(row.background, qualifies);
  d.overlap = !d.background && std::ranges::any_of(clip_, [&](auto r) {
   r.x += binding.sampled.x;
   r.y += binding.sampled.y;

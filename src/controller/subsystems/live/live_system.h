@@ -69,6 +69,7 @@ struct LiveStart {
 struct LiveCaptureStart final : LiveStart {
  std::string video_device_path;
  VisualExtent preferred_crop = backend::media::live::kDefaultLiveCrop;
+ std::vector<backend::media::live::LiveCropPlacement> crop_placements{};
 };
 struct LiveNativeConfiguration final {
  std::string screen_bus_address{};
@@ -106,7 +107,8 @@ public:
   throw std::invalid_argument("Selected Live source has no retained decision input");
  }
  [[nodiscard]] LiveAssistClickResult PickAssist(
-  const LiveAssistClick&, const backend::media::live::LiveAssistLayer&, const backend::media::live::LiveSpatialBinding&, frameworks::gpu::BorrowedImageProductReadView, std::stop_token);
+  const LiveAssistClick&, const backend::media::live::LiveAssistLayer&, const backend::media::live::LiveSpatialBinding&, frameworks::gpu::BorrowedImageProductReadView,
+  std::span<const backend::imaging::raster::AssistInstance>, std::stop_token);
  virtual void RefreshFollowing() = 0;
  virtual void ConfigurePolicy(std::shared_ptr<const backend::media::live::LivePolicyRead>, backend::media::live::LiveViewRequest = {}) {}
  virtual void ConfigureModel(bool, backend::media::live::LiveDisplaySettings) = 0;
@@ -210,6 +212,10 @@ struct LiveAssistClick final {
  std::uint32_t x{}, y{};
  std::optional<backend::imaging::AssistSeedOperation> seed;
  backend::imaging::AssistSeedShape shape = backend::imaging::AssistSeedShape::Connected;
+ // Live input addresses the current immutable image within this mapping.
+ // A nonzero selection retains the exact held source through preview redraws.
+ backend::media::live::LiveSpatialBinding binding{};
+ std::uint64_t held_selection{};
 };
 struct LiveAssistClickResult final {
  LiveAssistClick request{};
@@ -263,7 +269,7 @@ struct LiveImageMetadata final {
  bool preview_applied{};
  backend::media::live::LiveViewRequest view{};
  MMLTK_MAX_BYTES(kVisualFailureByteCapacity) std::string assist_failure {};
- MMLTK_MAX_ITEMS(backend::media::live::kLiveRegionCapacity) std::vector<VisualRegion> background {};
+ MMLTK_MAX_ITEMS(backend::media::live::kLiveRegionCapacity + backend::ml::runtime::kMaximumAnalysisRegions) std::vector<VisualRegion> background {};
  MMLTK_MAX_ITEMS(contracts::kAnnotationObjectCapacity) std::vector<backend::media::live::LiveDecision> decisions {};
  MMLTK_MAX_ITEMS(contracts::kAnnotationObjectCapacity) std::vector<VisualObjectLabel> labels {};
 };

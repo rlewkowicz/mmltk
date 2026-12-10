@@ -10,6 +10,18 @@ use iced::{Event, Fill, Font, Length, Rectangle, Size};
 
 const FRAME_INSET: f32 = 1.0;
 
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub enum Activity {
+    Idle,
+    Running,
+    Preparing,
+}
+impl From<bool> for Activity {
+    fn from(active: bool) -> Self {
+        if active { Self::Running } else { Self::Idle }
+    }
+}
+
 fn label(page: FeatureId, active: bool) -> &'static str {
     match (page, active) {
         (FeatureId::Train, false) => "Start Training",
@@ -58,10 +70,12 @@ impl<Message> Action<Message> {
 
 pub fn view<'a, Message: Clone + 'a>(
     page: FeatureId,
-    active: bool,
+    activity: impl Into<Activity>,
     start: Option<Message>,
     stop: Option<Message>,
 ) -> Element<'a, Message> {
+    let activity = activity.into();
+    let active = activity != Activity::Idle;
     let composition = Composition::new(page, 0.0);
     let presentation = Action::new(page, active, start, stop);
     let label = text(presentation.label)
@@ -73,7 +87,9 @@ pub fn view<'a, Message: Clone + 'a>(
         .align_y(iced::Center);
     let action = button(label)
         .on_press_maybe(presentation.on_press)
-        .style(if presentation.danger {
+        .style(if presentation.danger && activity == Activity::Preparing {
+            crate::fluent_theme::button_workflow_preparing
+        } else if presentation.danger {
             crate::fluent_theme::button_workflow_stop
         } else {
             crate::fluent_theme::button_workflow_primary

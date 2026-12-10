@@ -9,7 +9,7 @@ struct SourceRead {
  void Quarantine() noexcept { release->record(cudaErrorUnknown); }
 };
 }  // namespace
-LiveDetectionCompletion::LiveDetectionCompletion(DeviceFrameLease pixels, std::shared_ptr<const ml::runtime::AnalysisAnnotationStorage> annotations, std::shared_ptr<const LiveAnalysisOrigin> origin,
+LiveDetectionCompletion::LiveDetectionCompletion(DeviceFrameLease pixels, std::shared_ptr<const std::vector<ml::runtime::AnalysisAnnotationStorage>> annotations, std::shared_ptr<const LiveAnalysisOrigin> origin,
  std::uint64_t generation, ml::runtime::AnalysisCatalog catalog)
     : pixels_(std::move(pixels)), annotations_(std::move(annotations)), origin_(std::move(origin)), generation_(generation), catalog_(std::move(catalog)) {}
 LiveFrameId LiveDetectionCompletion::frame() const noexcept { return pixels_->frame; }

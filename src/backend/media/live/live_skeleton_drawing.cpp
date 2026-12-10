@@ -17,7 +17,7 @@ void LiveSkeletonDrawing::Prepare(const LiveAnalysisProduct& product, LiveDispla
  if (source && !source_.owner_before(source) && !source.owner_before(source_) && display_.skeletons == display.skeletons && display_.uncertainty == display.uncertainty) {
   if (decisions && !decisions_.owner_before(decisions) && !decisions.owner_before(decisions_)) return;
   if (decisions && std::ranges::equal(displayed_, decisions->candidates, {}, std::identity{}, &LiveDecision::display)) {
-   const auto clip = decisions->policy->Clip();
+   const auto clip = decisions->Clip();
    const auto packed = std::span{words_}.subspan(clip_offset_);
    if (words_.empty() || (packed.size() == clip.size() * 4 && std::ranges::equal(clip, packed | std::views::chunk(4),
                                                                [](const auto& r, auto xywh) { return r.x == xywh[0] && r.y == xywh[1] && r.width == xywh[2] && r.height == xywh[3]; }))) {
@@ -48,7 +48,8 @@ void LiveSkeletonDrawing::Prepare(const LiveAnalysisProduct& product, LiveDispla
    auto skeleton = raster::append_skeleton_projection(words_, schema, [&](std::size_t joint) {
     const auto& point = region.keypoints[instance * region.keypoint_capacity + joint];
     return raster::SkeletonSample{
-     point.x, point.y, point.confidence, display.uncertainty ? std::array<float, 3>{point.covariance_xx, point.covariance_xy, point.covariance_yy} : std::array<float, 3>{}
+     point.x + static_cast<float>(region.source_region.x), point.y + static_cast<float>(region.source_region.y), point.confidence,
+     display.uncertainty ? std::array<float, 3>{point.covariance_xx, point.covariance_xy, point.covariance_yy} : std::array<float, 3>{}
     };
    });
    skeleton.color = region.colors_rgb[instance];
@@ -58,7 +59,7 @@ void LiveSkeletonDrawing::Prepare(const LiveAnalysisProduct& product, LiveDispla
  clip_offset_ = words_.size();
  if (!words_.empty()) {
   if (product.decisions())
-   for (const auto r : product.decisions()->policy->Clip()) words_.insert(words_.end(), {r.x, r.y, r.width, r.height});
+   for (const auto r : product.decisions()->Clip()) words_.insert(words_.end(), {r.x, r.y, r.width, r.height});
   const auto bytes = words_.size() * sizeof(std::uint32_t);
   if (!geometry_host_) geometry_host_ = gpu::PinnedHostBuffer::ForCurrentDevice();
   if (!geometry_host_->try_ensure_settled_bytes(bytes)) throw std::length_error("Live skeletons exceed pinned display capacity");

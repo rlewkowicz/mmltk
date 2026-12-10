@@ -1,5 +1,6 @@
 #pragma once
 #include <concepts>
+#include <array>
 #include <cstdint>
 #include <limits>
 #include <meta>
@@ -19,6 +20,9 @@ struct VisualRegion final {
  std::uint32_t height = 0U;
  [[nodiscard]] constexpr bool valid() const noexcept { return width != 0U && height != 0U; }
  [[nodiscard]] constexpr bool fits_within(VisualExtent extent) const noexcept { return valid() && std::uint64_t{x} + width <= extent.width && std::uint64_t{y} + height <= extent.height; }
+ [[nodiscard]] constexpr bool contains(const std::array<float, 4>& box) const noexcept {
+  return box[0] >= double(x) && box[1] >= double(y) && box[2] <= double(x) + width && box[3] <= double(y) + height;
+ }
  bool operator==(const VisualRegion&) const = default;
 };
 MMLTK_REFLECT_FIELDS(VisualExtent)

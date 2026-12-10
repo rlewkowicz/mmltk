@@ -3,7 +3,7 @@
 #include <cstdint>
 #include <vector>
 #include <memory_resource>
-namespace mmltk::backend::models::rfdetr {
+namespace mmltk::common::math {
 enum class RectangularLsApStatus : std::uint8_t {
  kOk = 0,
  kInfeasible = 1,
@@ -36,4 +36,4 @@ struct RectangularLsApWorkspace {
 };
 RectangularLsApStatus solve_rectangular_linear_sum_assignment(
  int64_t num_rows, int64_t num_cols, const double* cost_matrix, bool maximize, int64_t* row_indices, int64_t* col_indices, RectangularLsApWorkspace& workspace);
-}  // namespace mmltk::backend::models::rfdetr
+}  // namespace mmltk::common::math

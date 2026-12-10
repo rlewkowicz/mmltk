@@ -231,6 +231,7 @@ impl App {
                 Some(
                     ApplicationIntentEndpoint::SettingsUpdate
                         | ApplicationIntentEndpoint::SettingsReset
+                        | ApplicationIntentEndpoint::SettingsLiveProfile
                         | ApplicationIntentEndpoint::ModelSelect
                 )
             )
@@ -242,6 +243,7 @@ impl App {
                 endpoint,
                 ApplicationIntentEndpoint::SettingsUpdate
                     | ApplicationIntentEndpoint::SettingsReset
+                    | ApplicationIntentEndpoint::SettingsLiveProfile
             )
         }) && decoded.is_ok();
         let (filter_admission_revision, filter_failed) =
@@ -282,6 +284,11 @@ impl App {
                 .click_reply(reply.correlation, admission);
         }
         let _ = self.model.reduce_reply(reply.correlation, decoded);
+        if context == Some(ApplicationIntentEndpoint::SettingsLiveProfile) {
+            self.workspace
+                .live_editor()
+                .profile_reply(settings_mutation_succeeded);
+        }
         self.workspace.live_editor().sync_policy(&self.model);
         self.drain_live_policy();
         self.drain_live_preview();

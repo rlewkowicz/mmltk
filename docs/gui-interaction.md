@@ -261,19 +261,25 @@ prompt. The preview shows the whole monitor with its cursor hidden.
 
 Both screen and video-device capture use the same crop editor:
 
-1. The initial crop is centered at the **Preferred capture crop** size in
-   **Samples**, initially 640 × 640 pixels. Each dimension clamps to the
-   source and capture capacity. Drag the interior to move the rectangle.
-   Drag an edge or corner to resize it.
-2. Enter whole pixels in **Width (px)** and **Height (px)** for an exact size.
-   The rectangle stays inside the image. **Apply** requires two valid
+1. Capture starts with the saved layout, initially three 432 × 432 regions.
+   Each dimension clamps to the source and capture capacity. Select a crop,
+   drag its interior to move it, or drag an edge or corner to resize it.
+2. Select a crop, then enter whole pixels in **Width (px)** and **Height (px)** for an exact size.
+   The rectangle stays inside the image. **Apply and save** requires valid
    dimensions. **Center** moves the rectangle to the source's center without
-   changing its size. **Reset to default** restores the centered default.
-3. **Apply** processes the selected region. **Cancel** processes the previously
-   committed region, initially the centered default. **Edit crop** shows the
+   changing its size. **Reset to saved layout** restores the layout admitted
+   when this capture session started.
+3. **Apply and save** processes the selected regions and saves their sizes and
+   offsets from the source center. **Add crop** and **Remove crop** change the
+   number of independent inference lanes. **Offset X (px)** and **Offset Y (px)**
+   position the selected rectangle precisely. The default layout has three
+   432×432 rectangles: the center moves up 50 px; the left and right remain
+   vertically centered, each overlapping the center by 32 px horizontally.
+   Bounds clamp to smaller sources. **Cancel** processes the previously
+   committed regions. **Edit crops** shows the
    full live source again and pauses analysis until Apply or Cancel.
-   **Undo crop** restores the previous region once after a changed crop is
-   applied. A source geometry change clears that saved region. These controls
+   **Undo crop** restores and saves the previous layout once after a changed
+   layout is applied. A source geometry change clears that undo history. These controls
    sit above the workspace and keep the same capture session. **Stop Live**
    ends sharing and can also withdraw a pending chooser.
 
@@ -282,7 +288,7 @@ letterboxing affect where the rectangle is drawn. The handles become active
 when the preview on screen matches the current source geometry. A geometry
 change clamps the committed region and starts a fresh draft. Leaving the
 picker for another page discards the draft. A new capture session starts
-with its own centered crop. Iced draws the shade, border and handles over
+with its saved layout. Iced draws borders and handles over
 the preview, keeping captured pixels and model input clean.
 [Live page](../src/frontend/iced/src/view/live.rs) · [Crop editor](../src/frontend/iced/src/view/live/crop_editor.rs)
 
@@ -295,21 +301,41 @@ With no advertised source rate, **Source controlled** and the custom cap
 remain available.
 
 In **Pretrained model**, choose a preset or **Custom artifact**, then select
-**Native** (the default), **ONNX** or **TensorRT** and turn on **Enable model**.
+**Native**, **ONNX** or **TensorRT** (the default) and turn on **Enable model**.
+ONNX and TensorRT show **Precision** below the engine selector; weights default
+to **FP16**. Changing precision prepares or reuses the corresponding cached
+model automatically. **Mixed INT8/FP16** requires calibration data. Selecting
+a custom ONNX model starts at **As supplied**, with explicit precision conversion
+available. A selected TensorRT engine uses **As supplied** because its precision
+is fixed at compilation. Native execution has no export-precision controls.
 Live has its own saved model, engine, confidence and overlay settings. It acquires
 the weights and prepares compatible artifacts automatically on the Live device.
 You can switch models or engines during capture. Raw capture stays visible
 during preparation. Model errors appear in **Status** while raw capture continues.
+While the model is preparing, **Stop Live** turns amber and the model card shows
+**Preparing model…** with the current activity in a reserved status area. Stop
+remains available; the button returns to red when preparation finishes.
 If a newer frame is waiting when a newly installed engine finishes its first
 successful inference, raw capture stays visible and the engine takes the newer
 input. A stationary scene can show that first result as soon as it completes.
 An analyzed preview always pairs detections with the exact crop used for inference.
 Capture continues at its own cadence and keeps only the newest waiting input
 while the engine is busy. Switching the model off restores raw capture.
-Re-enabling the same ready engine or finishing a crop edit reuses it.
+Re-enabling the same ready engine or moving/resizing crops reuses the engines.
+Each crop has a nonblocking CUDA stream and persistent model input. All crops
+submit before completion is observed. The workspace shows their bounding union.
+Areas outside every applied crop appear black. The raised center crop leaves a
+bar below it, while the lower side crops leave bars above them; overlapping areas
+remain visible. These bars follow zoom and retained frames and affect only the
+Live display, leaving inference inputs and saved images clean.
+Boxes, masks and joints keep their crop offsets. Overlapping observations merge
+before tracking as described below. Suppressed duplicates are excluded from
+saved labels; displayed merging and smoothing preserve the selected
+representative's training geometry, including explicit assist edits.
+The current analysis interface admits up to 16 regions within receiver capacity.
 [Supported model inputs](rfdetr-workflows.md#shared-weights-selection)
 
-**Confidence** sets the inherited class threshold. **Labels**, **Masks**,
+**Minimum model confidence** sets the inherited class threshold. **Labels**, **Masks**,
 **Boxes** and **Skeletons** remain visible below the workspace and independently
 control overlays during capture. Keypoint models also expose **Joint
 uncertainty**. Overlay changes preserve the original candidates and clean
@@ -324,15 +350,69 @@ always fits the full source. These are display transforms only: capture, model
 input and saved sample geometry remain unchanged.
 [Collect and review Live samples](live-samples.md)
 
+The **Tracking** card independently enables **Multi-object tracking** and
+**Smooth boxes and masks**. Tracking adds stable IDs to workspace labels. **Smoothing
+frames** defaults to five recent observations; **Keep lost tracks (frames)**
+defaults to 30 source frames. No forward extrapolation is displayed. Kalman
+prediction and two confidence association passes follow the
+[ByteTrack approach](https://github.com/FoundationVision/ByteTrack); the shared
+native linear-assignment solver associates compact metadata already read for
+Live policies. Association uses class and geometric overlap within each confidence
+pass, so a small movement near the confidence threshold does not independently
+reset smoothing. All crops join before tracking. Class-aware connected merging
+combines overlapping observations, with intersection-over-smaller-area matching
+for fragments touching an internal crop edge, following
+[sliced-inference non-maximum merging](https://github.com/obss/sahi/blob/main/sahi/postprocess/combine.py).
+When every crop sees only part of an object, matching compares the shared pixels
+at facing crop boundaries. Connected fragments join through intermediate crops
+into one box, combined mask and label, even if the outer crops do not overlap.
+Final consolidation compares these stitched groups using IoU above 0.5 or
+intersection-over-smaller-area above 0.8. The latter absorbs smaller detections
+nearly contained by a main detection, even when their IoU is low. Each connected
+group retains the strongest model confidence, union box and every contributing
+mask, including multiple pieces from the same crop. Matching uses fixed group
+bounds so growing unions do not create additional overlap connections during
+this pass. Distinct classes and incompatible spatial policies remain separate.
+This stitching also runs with tracking and smoothing turned off.
+
+Images, masks and model inputs stay on the GPU. Current mask pieces are combined
+at constant opacity and mapped to the same smoothed geometry as their shared
+box. This stabilizes mask position and size; it does not average mask contours
+across frames. Reusable pinned descriptors and bounded GPU drawing regions avoid
+image readback and extra image history. No future frame is awaited; increasing
+the history trades responsiveness for stability. Saved training geometry stays
+at its original detected positions. New sources, crop mappings and model
+generations reset temporal association. Repainting a held image does not add
+another observation. Track storage retains up to twice the highest observed
+candidate count, replacing the oldest unmatched identity if that capacity is
+needed for new objects.
+
 Selecting a region tool changes the local editing mode. A rectangle press
-uses the last drawn frame and its paired metadata, checking the allocation,
-viewer, crop and current capture before mapping its coordinates. The stroke
-can continue as later frames arrive on the same mapping. A clean-color pick
+uses the last drawn native image's admitted geometry and checks it against the
+current capture. Controls and active drags retain this mapping across incoming
+frames and graphics-buffer reuse, without retaining pixel storage. A different
+source, crop or derived image ends the stroke. A clean-color pick
 or selection operation acquires the exact drawn source on either a following or
 held image. Expired sources are refused without sampling a newer frame.
-The Assist panel groups workspace preview, effect/domain, color, edge,
-wand/paint and refinement controls. Preview requests are view state; scoring
-uses the same GPU decision worker on each completed inference frame.
+The Assist panel groups workspace preview, ordered layers, class/region scope,
+mask operation, color, edge and wand/paint controls. Detailed HSV controls use
+an expandable section. Each layer's Edit button opens its settings immediately,
+including while a pixel pick is pending. Close editor hides the settings without
+changing the layer or its overlay. Loading a profile clears the previous editor
+selection; select a restored layer to edit it. Saving or a failed load preserves
+the editor. Add layer also updates the editor immediately during a pending pick;
+native mutations wait for that pick to settle or cancel. Region buttons use
+retained geometry through graphics-buffer handoffs. Failed edit delivery retains
+the draft and presents Retry/Cancel before further editing. A disconnected draft
+requires Cancel to restore the installed policy.
+Selected-layer previews follow the layer's current class and scope; disabled or
+empty layers have no overlay. Deleting the previewed layer clears its preview.
+Preview requests are view state; mask edits use the same
+GPU decision worker on each completed inference frame. Confidence filters
+original model scores. **Build masks in region** requires a class and region;
+it starts from empty support when that region has no qualifying model object.
+The [Live sample guide](live-samples.md#live-assists-and-selections) defines layer
+ordering, pixel operations and saved-mask behavior.
 [Live input admission](../src/frontend/iced/src/view_model/presentation.rs)
 
 **Upscale** takes the selected Live input. **Open in Annotation** imports

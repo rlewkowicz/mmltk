@@ -56,6 +56,8 @@ struct Segment final {
  LiveSampleDestination destination;
  LiveFrameGeometry capture;
  ml::runtime::AnalysisCatalog catalog;
+ imaging::VisualRegion region;
+ std::optional<std::uint16_t> crop;
  data::SampleGeometry geometry;
  std::size_t fixed_encoding_bytes{};
  std::uint32_t assigned{}, confirmed{};
@@ -65,13 +67,19 @@ struct Segment final {
  std::once_flag opened;
  std::unique_ptr<data::directory::DirectoryWriter> writer;
  std::shared_ptr<const std::string> path;
- Segment(std::uint64_t identity, const LiveSampleDestination& target, const LiveDetectionCompletion& source, std::function<void()> verify)
+ Segment(std::uint64_t identity, const LiveSampleDestination& target, const LiveDetectionCompletion& source, std::function<void()> verify, std::optional<std::uint16_t> selected)
      : id(identity),
        model(source.generation()),
        destination(target),
        capture(source.capture()),
        catalog(source.catalog()),
-       geometry({capture.sampled.width, capture.sampled.height}, target.size == LiveSaveSize::Capture ? VisualExtent{capture.sampled.width, capture.sampled.height} : target.extent, target.resize),
+       region([&] {
+        if (!selected) return imaging::VisualRegion{0, 0, capture.sampled.width, capture.sampled.height};
+        const auto& r = source.candidates()->regions()[*selected].source_region;
+        return imaging::VisualRegion{r.x, r.y, r.width, r.height};
+       }()),
+       crop(selected),
+       geometry({region.width, region.height}, target.size == LiveSaveSize::Capture ? VisualExtent{region.width, region.height} : target.extent, target.resize),
        revalidate(std::move(verify)) {
   LiveSampleCollector::RequireCatalog(catalog);
   if (raster::TrainingSampleImage::WorkspaceBytes(geometry) > preparation_bytes) throw std::length_error("Training sample exceeds the CUDA and pinned preparation budget");
@@ -91,7 +99,7 @@ struct Segment final {
    const json meaning{
     {"segment", id}, {"model_generation", model}, {"capture", record(capture)}, {"save_size_mode", record(destination.size)}, {"save_size", record(geometry.target)}, {"resize", record(geometry.mode)},
     {"content_xywh", {g.offset_x, g.offset_y, g.resized_width, g.resized_height}}, {"bin", destination.bin}, {"artifact", artifact(catalog)}, {"class_domain", record(catalog.domain)},
-    {"output_slots", catalog.output_slots}
+    {"output_slots", catalog.output_slots}, {"crop", record(crop)}, {"sample_region", record(region)}
    };
    auto opened_writer = std::make_unique<data::directory::DirectoryWriter>(destination.directory, *catalog.catalog, meaning);
    path = std::make_shared<const std::string>(opened_writer->root().string());
@@ -157,20 +165,36 @@ void write_sample(Job& job, Lane& lane, std::size_t worker, const common::system
   std::vector<LiveTrainingSample::Candidate> positives;
   auto candidates = json::array();
   sample.VisitCandidates([&](LiveTrainingSample::Candidate candidate) {
+   if (segment.crop && candidate.decision.region != *segment.crop) return;
    (void)candidate.RequireLabel();
    candidates.push_back(record(candidate.facts()));
-   if (!candidate.needs_projection()) return;
+   if (segment.crop || !candidate.needs_projection()) return;
    charge(candidate.joint_slots() * 192);
-   if (candidate.region.masks_available) maximum_runs = std::min(raster::TrainingSampleImage::maximum_mask_runs, maximum_runs + std::min<std::size_t>(UINT16_MAX, (canvas + 1) / 2));
+   if (candidate.Instance().mask) maximum_runs = std::min(raster::TrainingSampleImage::maximum_mask_runs, maximum_runs + std::min<std::size_t>(UINT16_MAX, (canvas + 1) / 2));
    positives.push_back(candidate);
-   masks.push_back(candidate.region.Instance(candidate.decision.candidate));
+   masks.push_back(candidate.Instance());
   });
+  std::vector<const LiveAuthoredMask*> authored;
+  if (!segment.crop)
+   for (const auto& object : sample.selection().authored) {
+    if (!object.mask.mask || !object.mask.bounds.valid()) continue;
+    charge(16384);
+    maximum_runs = std::min(raster::TrainingSampleImage::maximum_mask_runs, maximum_runs + std::min<std::size_t>(UINT16_MAX, (canvas + 1) / 2));
+    authored.push_back(&object);
+    masks.push_back(object.Instance());
+   }
   // Packed pairs and the growing decimal "start:length" strings coexist per run.
   charge(maximum_runs * 96);
   auto source = sample.source()->image();
+  if (segment.crop) {
+   source.crop.x += segment.region.x;
+   source.crop.y += segment.region.y;
+   source.crop.width = segment.region.width;
+   source.crop.height = segment.region.height;
+  }
   if (!lane.image)
    lane.image = std::make_unique<raster::TrainingSampleImage>(gpu::DeviceContext(source.device, gpu::cuda_image_copy_backend(), gpu::DeviceContextMode::PrimaryInterop, -1, execution), worker);
-  const auto pixels = lane.image->Prepare(std::move(source), geometry, masks, raster::AssistLease::Allocation(sample.source()));
+  const auto pixels = lane.image->Prepare(std::move(source), geometry, masks, sample.custody());
   rgb = pixels.rgb;
   auto origins = json::array();
   for (std::size_t p = 0; p < positives.size(); ++p) {
@@ -186,11 +210,21 @@ void write_sample(Job& job, Lane& lane, std::size_t worker, const common::system
    origin["line"] = labels.size();
    origins.push_back(std::move(origin));
   }
+  for (std::size_t p = 0; p < authored.size(); ++p) {
+   const auto& object = *authored[p];
+   const auto runs = pixels.masks[positives.size() + p];
+   if (!runs || runs->empty()) continue;
+   const auto box = object.Instance().box;
+   const auto shape = geometry.Project({box[0], box[1], box[2], box[3]}, std::span<const data::RLEPair>{*runs}, {}, 0);
+   if (!shape) continue;
+   labels.push_back(data::directory::object({.name = segment.catalog.catalog->names()[object.class_reference], .box = shape->box, .area = shape->area, .mask = std::span<const data::RLEPair>{*runs}}));
+   origins.push_back({{"line", labels.size()}, {"authored_layer", object.layer.value}});
+  }
   const auto& id = job.outcome->identity;
   provenance = {
    {"session", id.frame.session}, {"frame", id.frame.sequence}, {"origin", record(id.origin)}, {"ordinal", id.ordinal}, {"model_generation", id.model}, {"policy_revision", revision},
    {"settings_version", policy_read->settings_version}, {"edit_revision", policy_read->edit_revision}, {"candidates", std::move(candidates)}, {"objects", std::move(origins)},
-   {"assist_failure", sample.selection().assist_failure}
+   {"assist_failure", sample.selection().assist_failure}, {"crop", record(segment.crop)}, {"sample_region", record(segment.region)}
   };
  }
  const auto policy = [&] { return live_sample_policy_json(revision, policy_read->inherited_confidence, record(policy_read->policy)); };
@@ -223,10 +257,11 @@ public:
  std::optional<LiveSampleDestination> config;
  std::function<void()> revalidate;
  std::shared_ptr<Segment> current;
+ std::array<std::shared_ptr<Segment>, ml::runtime::kMaximumAnalysisRegions> crop_segments;
  std::vector<std::shared_ptr<Segment>> retired;
  std::vector<Receipt> receipts;
  std::vector<Pending> pending;
- std::array<std::shared_ptr<Outcome>, kLiveSampleSlots + 1> failures{};
+ std::array<std::shared_ptr<Outcome>, kLiveSampleOutstanding> failures{};
  std::size_t failure_count{};
  std::shared_ptr<Outcome> last, refusal = std::make_shared<Outcome>();
  std::shared_ptr<const std::string> published_path;
@@ -243,6 +278,8 @@ public:
   credits.notify_all();
  }
  void Retire() {
+  for (auto& segment : crop_segments)
+   if (segment) retired.push_back(std::move(segment));
   if (current) {
    retired.push_back(std::move(current));
    Change();
@@ -280,7 +317,7 @@ public:
     try {
      lanes.resize(capacity);
      pool_placement = first->execution().placement;
-     opened = std::make_unique<common::concurrency::WorkerPool>(capacity, pool_placement.cpus, "live-sample", capacity + 1, &pool_placement);
+     opened = std::make_unique<common::concurrency::WorkerPool>(capacity, pool_placement.cpus, "live-sample", kLiveSampleOutstanding, &pool_placement);
     } catch (...) { failure = std::current_exception(); }
     lock.lock();
     workers = std::move(opened);
@@ -324,8 +361,8 @@ public:
    next = std::chrono::steady_clock::now() + std::chrono::milliseconds(retrying ? 250 : 75);
   }
  }
- auto Find(const Completion& c) {
-  return std::ranges::find_if(receipts, [&](const Receipt& r) { return !r.source.owner_before(c) && !c.owner_before(r.source); });
+ auto Find(const Completion& c, std::optional<std::uint16_t> crop = {}) {
+  return std::ranges::find_if(receipts, [&](const Receipt& r) { return r.outcome->identity.crop == crop && !r.source.owner_before(c) && !c.owner_before(r.source); });
  }
  void NewRun(LiveCollectionPhase phase) noexcept {
   state = {.phase = phase};
@@ -420,9 +457,10 @@ public:
    Finish(job, prefix, {}, {});
   });
  }
- LiveSampleIdentity Admit(Completion source, Decisions decisions, LiveSampleOrigin origin) {
+ LiveSampleIdentity Admit(Completion source, Decisions decisions, LiveSampleOrigin origin, std::optional<std::uint16_t> crop = {}) {
   LiveTrainingSample sample(source, std::move(decisions));
-  if (auto existing = Find(source); existing != receipts.end()) {
+  if (crop && *crop >= source->candidates()->regions().size()) throw std::invalid_argument("Live sample crop is unavailable");
+  if (auto existing = Find(source, crop); existing != receipts.end()) {
    last = existing->outcome;
    Change();
    return last->Read();
@@ -434,14 +472,16 @@ public:
   // Manual Keep can fill the ordinary slots while leaving room for all
   // decisions already admitted, including those issued before Start.
   if (origin == LiveSampleOrigin::Kept && (pending.size() >= capacity || (active && pending.size() + reserved >= capacity + 1))) throw LiveSampleBusy("Live sample writers are occupied");
-  if (!current || current->model != source->generation() || current->catalog != source->catalog() || current->capture != source->capture() || current->destination != *config) {
-   auto next = std::make_shared<Segment>(++serial, *config, *source, revalidate);
-   Retire();
-   current = std::move(next);
+  auto& selected = crop ? crop_segments[*crop] : current;
+  if (!selected || selected->model != source->generation() || selected->catalog != source->catalog() || selected->capture != source->capture() || selected->destination != *config) {
+   auto next = std::make_shared<Segment>(++serial, *config, *source, revalidate, crop);
+   if (selected) retired.push_back(std::move(selected));
+   selected = std::move(next);
   }
-  if (current->assigned == UINT32_MAX) throw std::overflow_error("Directory sample count exhausted");
-  auto segment = current;
+  if (selected->assigned == UINT32_MAX) throw std::overflow_error("Directory sample count exhausted");
+  auto segment = selected;
   LiveSampleIdentity id{source->frame(), source->generation(), segment->id, segment->assigned + 1, origin};
+  id.crop = crop;
   std::erase_if(receipts, [](const Receipt& r) { return r.source.expired(); });
   auto outcome = std::make_shared<Outcome>(id, nullptr);
   auto job = std::make_shared<Job>(outcome, segment, std::move(sample));
@@ -599,8 +639,11 @@ void LiveSampleCollector::Credit::Complete(const Completion& source) && {
    LiveSampleCollector::RequireCatalog(source->catalog());
    s.verified = source->catalog();
   }
-  if (!std::ranges::any_of(decisions->candidates, &LiveDecision::collect)) return;
-  (void)s.Admit(source, decisions, LiveSampleOrigin::Automatic);
+  if (!decisions->policy->Policy().crops.empty()) {
+   for (const auto crop : decisions->negative_crops) (void)s.Admit(source, decisions, LiveSampleOrigin::Automatic, crop);
+  } else if (std::ranges::any_of(decisions->candidates, &LiveDecision::collect)) {
+   (void)s.Admit(source, decisions, LiveSampleOrigin::Automatic);
+  }
  } catch (const std::exception& e) {
   LiveSampleIdentity id{source->frame(), source->generation(), s.current ? s.current->id : 0, 0, LiveSampleOrigin::Automatic, LiveSampleDisposition::Failed};
   s.refusal->identity = std::move(id);

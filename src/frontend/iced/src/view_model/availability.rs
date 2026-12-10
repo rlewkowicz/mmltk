@@ -11,6 +11,7 @@ impl ApplicationModel {
         self.has_pending(ApplicationIntentEndpoint::ExploreUpdateFilter)
             || self.has_pending(ApplicationIntentEndpoint::SettingsUpdate)
             || self.has_pending(ApplicationIntentEndpoint::SettingsReset)
+            || self.has_pending(ApplicationIntentEndpoint::SettingsLiveProfile)
             || self.dialog_context.is_some()
     }
 
@@ -19,6 +20,7 @@ impl ApplicationModel {
             && self.settings_snapshot.is_some()
             && self.dialog_context.is_none()
             && !self.has_pending(ApplicationIntentEndpoint::SettingsReset)
+            && !self.has_pending(ApplicationIntentEndpoint::SettingsLiveProfile)
     }
 
     pub fn workflow_settings_edit_available(&self, feature: FeatureId) -> bool {

@@ -2,6 +2,7 @@
 #include "detail/raster_math.cuh"
 #include "src/frameworks/gpu/cuda/cuda_launch.cuh"
 #include <cub/block/block_reduce.cuh>
+#include <cub/device/device_radix_sort.cuh>
 #include <algorithm>
 #include <cmath>
 namespace mmltk::backend::imaging::raster::detail::assist {
@@ -42,11 +43,11 @@ __device__ float color_membership(const Color& c, Hsv sample) {
  return fminf(hue, fminf(axis(sample.saturation - c.swatch.saturation, c.core_minus.saturation, c.core_plus.saturation, c.outer_minus.saturation, c.outer_plus.saturation),
                     axis(sample.value - c.swatch.value, c.core_minus.value, c.core_plus.value, c.outer_minus.value, c.outer_plus.value)));
 }
-__device__ float criteria(const Layer& layer, unsigned i, unsigned x, unsigned y) {
+__device__ float criteria(const Layer& layer, unsigned x, unsigned y) {
  const float color = layer.use_color ? color_membership(layer.color, hsv(rgb(layer.image, x, y))) : 1;
  if (!layer.edges) return color;
- const float edge = static_cast<float>(layer.edges[i]) / 255.F;
- return layer.connected ? (edge > 0 ? 0 : color) : fminf(color, edge);
+ const float edge = static_cast<float>(layer.edges.at(x, y)) / 255.F;
+ return layer.connected ? (layer.edges.barrier(x, y) ? 0 : color) : fminf(color, edge);
 }
 __global__ void pick_kernel(Image image, int x, int y, Hsv* out) { *out = hsv(rgb(image, x, y)); }
 __global__ void luma_kernel(Image image, std::uint8_t* out) {
@@ -91,7 +92,169 @@ __global__ void eligibility_kernel(Layer layer, std::uint8_t* out) {
  const unsigned i = pixel_index();
  if (i >= layer.image.width * layer.image.height) return;
  const unsigned x = i % layer.image.width, y = i / layer.image.width;
- out[i] = layer.contains(x, y) && criteria(layer, i, x, y) > 0 ? 255 : 0;
+ out[i] = layer.contains(x, y) && criteria(layer, x, y) > 0 ? 255 : 0;
+}
+__device__ bool domain_border(Layer layer, Rect area, unsigned x, unsigned y) {
+ return x == area.x || y == area.y || x + 1 == area.x + area.width || y + 1 == area.y + area.height || !layer.contains(x - 1, y) || !layer.contains(x + 1, y) || !layer.contains(x, y - 1) ||
+        !layer.contains(x, y + 1);
+}
+__device__ void count_warp_label(unsigned* counts, unsigned label) {
+ const unsigned peers = __match_any_sync(__activemask(), label);
+ if ((threadIdx.x & 31U) == static_cast<unsigned>(__ffs(static_cast<int>(peers)) - 1)) atomicAdd(counts + label, static_cast<unsigned>(__popc(peers)));
+}
+__global__ void component_stats_kernel(Layer layer, Rect area, const std::uint8_t* input, const unsigned* labels, unsigned* counts, bool holes) {
+ const unsigned i = pixel_index();
+ if (i >= area.width * area.height || (input[i] != 0) == holes) return;
+ const unsigned x = area.x + i % area.width, y = area.y + i / area.width;
+ if (holes) {
+  if (!layer.contains(x, y) || domain_border(layer, area, x, y)) atomicExch(counts + labels[i], 1U);
+ } else {
+  // Neighboring pixels usually belong to the same component. Aggregate by
+  // label within the active warp before touching its shared global counter.
+  count_warp_label(counts, labels[i]);
+ }
+}
+struct MaximumComponent {
+ __device__ unsigned long long operator()(unsigned long long a, unsigned long long b) const { return max(a, b); }
+};
+__global__ void largest_component_kernel(unsigned count, const unsigned* counts, unsigned long long* largest) {
+ const unsigned i = pixel_index();
+ const auto key = i <= count && counts[i] ? (static_cast<unsigned long long>(counts[i]) << 32) | (0xffffffffU - i) : 0ULL;
+ using Reduce = cub::BlockReduce<unsigned long long, threads>;
+ __shared__ typename Reduce::TempStorage scratch;
+ const auto best = Reduce(scratch).Reduce(key, MaximumComponent{});
+ if (!threadIdx.x && best) atomicMax(largest, best);
+}
+__global__ void component_keys_kernel(unsigned count, const unsigned* counts, unsigned long long* keys) {
+ const unsigned i = pixel_index();
+ if (i <= count) keys[i] = counts[i] ? (static_cast<unsigned long long>(counts[i]) << 32) | (0xffffffffU - i) : 0;
+}
+__global__ void component_apply_kernel(
+ unsigned count, std::uint8_t* mask, const unsigned* labels, const unsigned* counts, const unsigned long long* ranked, bool holes, unsigned maximum, unsigned minimum) {
+ const unsigned i = pixel_index();
+ if (i >= count) return;
+ if (holes) {
+  if (!mask[i] && !counts[labels[i]]) mask[i] = 255;
+ } else if (mask[i]) {
+  const auto label = labels[i];
+  const auto key = (static_cast<unsigned long long>(counts[label]) << 32) | (0xffffffffU - label);
+  if (counts[label] < minimum || key < ranked[min(maximum, count + 1) - 1]) mask[i] = 0;
+ }
+}
+__global__ void mark_open_kernel(Layer layer, const std::uint8_t* input, const unsigned* labels, unsigned* open) {
+ const unsigned i = pixel_index(), width = layer.image.width, height = layer.image.height;
+ if (i < width * height && input[i] && domain_border(layer, {0, 0, width, height}, i % width, i / width)) atomicExch(open + labels[i], 1U);
+}
+__global__ void exclude_open_kernel(unsigned count, std::uint8_t* input, const unsigned* labels, const unsigned* open) {
+ const unsigned i = pixel_index();
+ if (i < count && open[labels[i]]) input[i] = 0;
+}
+__global__ void cleanup_input_kernel(Layer layer, Rect area, const std::uint8_t* mask, const float* field, std::uint8_t* output, unsigned threshold) {
+ const unsigned i = pixel_index();
+ if (i >= area.width * area.height) return;
+ const unsigned x = area.x + i % area.width, y = area.y + i / area.width;
+ output[i] = layer.contains(x, y) && (mask ? mask[i] >= threshold : field[std::size_t(y) * layer.image.width + x] > 0) ? 255 : 0;
+}
+__global__ void cleanup_apply_kernel(Layer layer, Rect area, const std::uint8_t* input, std::uint8_t* mask, float* field, const std::uint8_t* limit) {
+ const unsigned i = pixel_index();
+ if (i >= area.width * area.height) return;
+ const unsigned x = area.x + i % area.width, y = area.y + i / area.width;
+ const auto value = limit && !limit[i] ? std::uint8_t{0} : input[i];
+ if (field) field[std::size_t(y) * layer.image.width + x] = layer.contains(x, y) && value ? 1.F : 0.F;
+ if (mask && layer.contains(x, y)) mask[i] = value;
+}
+__global__ void hint_histogram_kernel(Layer layer, Rect area, const std::uint8_t* hint, unsigned* histogram) {
+ __shared__ unsigned local[hint_histogram_size];
+ for (unsigned i = threadIdx.x; i < hint_histogram_size; i += blockDim.x) local[i] = 0;
+ __syncthreads();
+ for (unsigned i = pixel_index(); i < area.width * area.height; i += gridDim.x * blockDim.x) {
+  const auto x = area.x + i % area.width, y = area.y + i / area.width;
+  if (!hint[i] || !layer.contains(x, y)) continue;
+  const auto p = rgb(layer.image, x, y);
+  count_warp_label(local, p.x);
+  count_warp_label(local, 256U + p.y);
+  count_warp_label(local, 512U + p.z);
+ }
+ __syncthreads();
+ for (unsigned i = threadIdx.x; i < hint_histogram_size; i += blockDim.x)
+  if (local[i]) atomicAdd(histogram + i, local[i]);
+}
+__global__ void hint_color_kernel(const unsigned* histogram, HintColor* color) {
+ const unsigned channel = threadIdx.x;
+ if (channel >= 3) return;
+ histogram += std::size_t(channel) * 256;
+ unsigned count = 0;
+ for (unsigned i = 0; i < 256; ++i) count += histogram[i];
+ // A channel-wise 10% trimmed mean rejects small dark/bright mask fringes.
+ // Fixed-range matching uses this one reference, so color cannot drift as it grows.
+ const unsigned trim = count / 10, end = count - trim;
+ unsigned cumulative = 0;
+ float sum = 0;
+ for (unsigned i = 0; i < 256; ++i) {
+  const unsigned next = cumulative + histogram[i];
+  const unsigned first = max(cumulative, trim), last = min(next, end);
+  if (last > first) sum += static_cast<float>(last - first) * static_cast<float>(i);
+  cumulative = next;
+ }
+ color->rgb[channel] = count ? sum / static_cast<float>(count - 2 * trim) : 0.F;
+ if (!channel) color->count = count;
+}
+__device__ bool hint_color_matches(Layer layer, unsigned x, unsigned y, const HintColor* color, float tolerance) {
+ const auto p = rgb(layer.image, x, y);
+ return color->count && fabsf(float(p.x) - color->rgb[0]) <= tolerance && fabsf(float(p.y) - color->rgb[1]) <= tolerance && fabsf(float(p.z) - color->rgb[2]) <= tolerance;
+}
+__global__ void hint_eligibility_kernel(Layer layer, Rect area, const std::uint8_t* envelope, const HintColor* color, float tolerance, std::uint8_t* eligible) {
+ const unsigned i = pixel_index();
+ if (i >= area.width * area.height) return;
+ const auto x = area.x + i % area.width, y = area.y + i / area.width;
+ eligible[i] = envelope[i] && layer.contains(x, y) && !layer.edges.barrier(x, y) && hint_color_matches(layer, x, y, color, tolerance) ? 255 : 0;
+}
+__global__ void hint_overlap_kernel(Layer layer, Rect area, const std::uint8_t* hint, const std::uint8_t* eligible, const unsigned* labels, unsigned* counts, unsigned* open) {
+ const unsigned i = pixel_index();
+ if (i >= area.width * area.height || !eligible[i]) return;
+ if (open && domain_border(layer, area, area.x + i % area.width, area.y + i / area.width)) atomicExch(open + labels[i], 1U);
+ if (hint[i]) count_warp_label(counts, labels[i]);
+}
+__global__ void hint_close_kernel(unsigned count, const unsigned* open, unsigned* counts) {
+ const unsigned i = pixel_index();
+ if (i <= count && open[i]) counts[i] = 0;
+}
+__device__ bool hint_selected(unsigned i, const std::uint8_t* eligible, const unsigned* labels, const unsigned* counts, const unsigned long long* largest, bool dominant) {
+ if (!eligible[i]) return false;
+ const auto label = labels[i];
+ return counts[label] && (!dominant || static_cast<unsigned>(*largest) == 0xffffffffU - label);
+}
+__global__ void hint_apply_kernel(Layer layer, Rect area, const std::uint8_t* eligible, const unsigned* labels, const unsigned* counts, const unsigned long long* largest, bool dominant,
+ bool include_edges, const std::uint8_t* envelope, const HintColor* color, float tolerance, std::uint8_t* output, std::uint8_t* support) {
+ const unsigned i = pixel_index();
+ if (i >= area.width * area.height) return;
+ const auto x = area.x + i % area.width, y = area.y + i / area.width;
+ bool selected = hint_selected(i, eligible, labels, counts, largest, dominant);
+ if (!selected && include_edges && envelope[i] && layer.contains(x, y) && layer.edges.barrier(x, y) && hint_color_matches(layer, x, y, color, tolerance)) {
+  for (int dy = -1; dy <= 1; ++dy)
+   for (int dx = -1; dx <= 1; ++dx) {
+    const int xx = int(i % area.width) + dx, yy = int(i / area.width) + dy;
+    if (xx >= 0 && yy >= 0 && xx < int(area.width) && yy < int(area.height)) selected |= hint_selected(unsigned(yy) * area.width + unsigned(xx), eligible, labels, counts, largest, dominant);
+   }
+ }
+ output[i] = selected ? 255 : 0;
+ support[i] = output[i];
+}
+__global__ void mask_preview_kernel(Layer layer, Rect area, const std::uint8_t* mask, float weight, float* field, std::uint8_t* selection) {
+ const unsigned i = pixel_index();
+ if (i >= area.width * area.height || !mask[i]) return;
+ const auto x = area.x + i % area.width, y = area.y + i / area.width;
+ if (!layer.contains(x, y)) return;
+ const auto at = std::size_t(y) * layer.image.width + x;
+ if (field) field[at] = weight < 0 ? fminf(field[at], weight) : fmaxf(field[at], weight);
+ if (selection) selection[at] = 255;
+}
+__global__ void black_white_kernel(unsigned count, const std::uint8_t* selection, uchar4* output) {
+ const unsigned i = pixel_index();
+ if (i < count) {
+  const auto value = selection[i];
+  output[i] = make_uchar4(value, value, value, 255);
+ }
 }
 struct SeedPacket {
  Seed values[seed_packet_capacity];
@@ -112,7 +275,7 @@ __global__ void fold_kernel(
  const unsigned x = i % layer.image.width, y = i / layer.image.width;
  float member = first ? 0 : selected[i];
  if (eligible[i]) {
-  const float match = criteria(layer, i, x, y);
+  const float match = criteria(layer, x, y);
   const float fuzzy = spread >= 1 ? 1 : fminf(1.F, match / fmaxf(1e-6F, 1 - spread));
   for (int n = 0; n < count; ++n) {
    const auto seed = packet.values[n];
@@ -140,7 +303,7 @@ __global__ void include_edges_kernel(Layer layer, const float* input, float* out
  if (i >= layer.image.width * layer.image.height) return;
  const unsigned x = i % layer.image.width, y = i / layer.image.width;
  float value = input[i];
- if (layer.edges && layer.edges[i] && layer.contains(x, y)) {
+ if (layer.edges.barrier(x, y) && layer.contains(x, y)) {
   for (int dy = -1; dy <= 1; ++dy)
    for (int dx = -1; dx <= 1; ++dx) {
     const int nx = int(x) + dx, ny = int(y) + dy;
@@ -155,7 +318,7 @@ __global__ void accumulate_kernel(Layer layer, const float* selected, bool inver
  const unsigned x = i % layer.image.width, y = i / layer.image.width;
  float membership = 0;
  if (layer.contains(x, y)) {
-  membership = selected ? selected[i] : criteria(layer, i, x, y);
+  membership = selected ? selected[i] : criteria(layer, x, y);
   if (inverted) membership = 1 - membership;
  }
  const float signed_value = membership * weight;
@@ -202,7 +365,131 @@ __global__ void finish_kernel(const Partial* partials, unsigned stride, float* o
  const auto total = reduce(threadIdx.x < stride ? partials[blockIdx.x * stride + threadIdx.x] : Partial{});
  if (threadIdx.x == 0) out[blockIdx.x] = static_cast<float>(total.mask_count ? total.mask_sum / total.mask_count : total.box_count ? total.box_sum / total.box_count : 0);
 }
+__global__ void boxes_kernel(int width, const __grid_constant__ Candidates candidates, unsigned* output) {
+ const auto box = candidates.items[blockIdx.y].box;
+ const unsigned i = pixel_index();
+ if (i < box.width * box.height) atomicExch(output + std::size_t(box.y + i / box.width) * width + box.x + i % box.width, 1U);
+}
+__global__ void initialize_mask_kernel(Candidate input, Rect area, std::uint8_t* output) {
+ const unsigned i = pixel_index();
+ if (i >= area.width * area.height) return;
+ const auto x = area.x + i % area.width, y = area.y + i / area.width;
+ output[i] = (input.binary || input.logits.values ? input.mask_contains(x, y) : input.box.contains(x, y)) ? 255 : 0;
+}
+template <bool Claim>
+__global__ void occlude_masks_kernel(unsigned width, const __grid_constant__ MaskOcclusions masks, unsigned* owners) {
+ const auto m = masks.items[blockIdx.y];
+ const unsigned i = pixel_index();
+ if (!m.pixels || i >= m.area.width * m.area.height || !m.pixels[i]) return;
+ auto* owner = owners + std::size_t(m.area.y + i / m.area.width) * width + m.area.x + i % m.area.width;
+ if constexpr (Claim) {
+  if (m.occludes && m.order) atomicMax(owner, m.order);
+ } else if (*owner > m.order)
+  m.pixels[i] = 0;
+}
+__global__ void mask_membership_kernel(unsigned size, const std::uint8_t* input, float* output) {
+ const unsigned i = pixel_index();
+ if (i < size) output[i] = input[i] ? 1.F : 0.F;
+}
+__global__ void refine_mask_kernel(Layer layer, const float* selected, bool inverted, MaskOperation operation, Rect area, const float* local, std::uint8_t* output) {
+ const unsigned i = pixel_index();
+ if (i >= area.width * area.height) return;
+ const auto x = area.x + i % area.width, y = area.y + i / area.width;
+ if (layer.clip_to_domain && !layer.domain.contains(x, y)) {
+  output[i] = 0;
+  return;
+ }
+ if (!layer.contains(x, y)) return;
+ const auto at = y * layer.image.width + x;
+ float value = local ? local[i] : selected ? selected[at] : criteria(layer, x, y);
+ if (inverted) value = 1 - value;
+ const bool selection = value > 0, original = output[i] != 0;
+ bool result{};
+ switch (operation) {
+  case MaskOperation::Add: result = original || selection; break;
+  case MaskOperation::Subtract: result = original && !selection; break;
+  case MaskOperation::Intersect: result = original && selection; break;
+  case MaskOperation::Replace: result = selection; break;
+  case MaskOperation::None: result = original; break;
+ }
+ output[i] = result ? 255 : 0;
+}
+__global__ void clip_mask_kernel(Rect area, std::uint8_t* output, const __grid_constant__ ClipRegions regions) {
+ const unsigned i = pixel_index();
+ if (i >= area.width * area.height || !output[i]) return;
+ const auto x = area.x + i % area.width, y = area.y + i / area.width;
+ for (unsigned n = 0; n < regions.count; ++n)
+  if (regions.items[n].contains(x, y)) return;
+ output[i] = 0;
+}
+struct UnionBounds {
+ __device__ Rect operator()(Rect a, Rect b) const { return {min(a.x, b.x), min(a.y, b.y), max(a.width, b.width), max(a.height, b.height)}; }
+};
+__global__ void initialize_bounds_kernel(Rect* bounds) { *bounds = {~0U, ~0U, 0, 0}; }
+__global__ void mask_bounds_kernel(Rect area, const std::uint8_t* input, Rect* bounds) {
+ const unsigned i = pixel_index();
+ Rect point{~0U, ~0U, 0, 0};
+ if (i < area.width * area.height && input[i]) {
+  const auto x = area.x + i % area.width, y = area.y + i / area.width;
+  point = {x, y, x + 1, y + 1};
+ }
+ using Reduce = cub::BlockReduce<Rect, threads>;
+ __shared__ typename Reduce::TempStorage scratch;
+ const auto result = Reduce(scratch).Reduce(point, UnionBounds{});
+ if (!threadIdx.x && result.width) {
+  atomicMin(&bounds->x, result.x);
+  atomicMin(&bounds->y, result.y);
+  atomicMax(&bounds->width, result.width);
+  atomicMax(&bounds->height, result.height);
+ }
+}
 }  // namespace
+cudaError_t prepare_kernels() {
+ // First-use loading can synchronize unrelated streams. Load this workspace's
+ // entry points at initialization, leaving model libraries on their own policy.
+ cudaFuncAttributes attributes{};
+ cudaError_t status = cudaSuccess;
+ const auto prepare = [&](auto... kernel) {
+  ([&] {
+   if (status == cudaSuccess) status = cudaFuncGetAttributes(&attributes, kernel);
+  }(), ...);
+ };
+ prepare(pick_kernel, luma_kernel, magnitude_kernel, canny_maxima_kernel, canny_strong_kernel, canny_connected_kernel, eligibility_kernel, component_stats_kernel, largest_component_kernel,
+  component_keys_kernel, component_apply_kernel, mark_open_kernel, exclude_open_kernel, cleanup_input_kernel, cleanup_apply_kernel, black_white_kernel, fold_kernel, include_edges_kernel,
+  accumulate_kernel, heatmap_kernel, partial_kernel, finish_kernel, boxes_kernel, initialize_mask_kernel, occlude_masks_kernel<true>, occlude_masks_kernel<false>, mask_membership_kernel,
+  refine_mask_kernel, clip_mask_kernel, initialize_bounds_kernel, mask_bounds_kernel);
+ prepare(hint_histogram_kernel, hint_color_kernel, hint_eligibility_kernel, hint_overlap_kernel, hint_close_kernel, hint_apply_kernel, mask_preview_kernel);
+ return status;
+}
+cudaError_t detection_boxes(int width, Candidates boxes, int count, unsigned* output, cudaStream_t stream) {
+ unsigned maximum{};
+ for (int i = 0; i < count; ++i) maximum = std::max(maximum, boxes.items[i].box.width * boxes.items[i].box.height);
+ if (!maximum) return cudaSuccess;
+ boxes_kernel<<<dim3(blocks(static_cast<int>(maximum)), count), threads, 0, stream>>>(width, boxes, output);
+ return cudaGetLastError();
+}
+cudaError_t initialize_mask(Candidate input, Rect area, std::uint8_t* output, cudaStream_t stream) {
+ initialize_mask_kernel<<<blocks(static_cast<int>(area.width * area.height)), threads, 0, stream>>>(input, area, output);
+ return cudaGetLastError();
+}
+cudaError_t mask_membership(Rect area, const std::uint8_t* input, float* output, cudaStream_t stream) {
+ mask_membership_kernel<<<blocks(static_cast<int>(area.width * area.height)), threads, 0, stream>>>(area.width * area.height, input, output);
+ return cudaGetLastError();
+}
+cudaError_t refine_mask(Layer layer, const float* selected, bool inverted, MaskOperation operation, Rect area, const float* local, std::uint8_t* output, cudaStream_t stream) {
+ refine_mask_kernel<<<blocks(static_cast<int>(area.width * area.height)), threads, 0, stream>>>(layer, selected, inverted, operation, area, local, output);
+ return cudaGetLastError();
+}
+cudaError_t clip_mask(Rect area, std::uint8_t* output, ClipRegions regions, cudaStream_t stream) {
+ clip_mask_kernel<<<blocks(static_cast<int>(area.width * area.height)), threads, 0, stream>>>(area, output, regions);
+ return cudaGetLastError();
+}
+cudaError_t mask_bounds(Rect area, const std::uint8_t* input, Rect* bounds, cudaStream_t stream) {
+ initialize_bounds_kernel<<<1, 1, 0, stream>>>(bounds);
+ if (const auto status = cudaGetLastError(); status != cudaSuccess) return status;
+ mask_bounds_kernel<<<blocks(static_cast<int>(area.width * area.height)), threads, 0, stream>>>(area, input, bounds);
+ return cudaGetLastError();
+}
 int evidence_tiles(int support) { return std::min(max_partials, blocks(support)); }
 cudaError_t pick(Image image, int x, int y, Hsv* out, cudaStream_t stream) {
  pick_kernel<<<1, 1, 0, stream>>>(image, x, y, out);
@@ -229,6 +516,96 @@ cudaError_t canny_hysteresis(int n, const short* h, const short* v, float thresh
 }
 cudaError_t eligibility(Layer layer, std::uint8_t* out, cudaStream_t stream) {
  eligibility_kernel<<<blocks(layer.image.width * layer.image.height), threads, 0, stream>>>(layer, out);
+ return cudaGetLastError();
+}
+cudaError_t closed_components(Layer layer, std::uint8_t* eligible, const unsigned* labels, unsigned* open, cudaStream_t stream) {
+ const unsigned count = layer.image.width * layer.image.height;
+ if (const auto status = cudaMemsetAsync(open, 0, (std::size_t(count) + 1) * sizeof(unsigned), stream); status != cudaSuccess) return status;
+ mark_open_kernel<<<blocks(static_cast<int>(count)), threads, 0, stream>>>(layer, eligible, labels, open);
+ if (const auto status = cudaGetLastError(); status != cudaSuccess) return status;
+ exclude_open_kernel<<<blocks(static_cast<int>(count)), threads, 0, stream>>>(count, eligible, labels, open);
+ return cudaGetLastError();
+}
+cudaError_t cleanup_input(Layer layer, Rect area, const std::uint8_t* mask, const float* field, std::uint8_t* output, cudaStream_t stream) {
+ cleanup_input_kernel<<<blocks(static_cast<int>(area.width * area.height)), threads, 0, stream>>>(layer, area, mask, field, output, 1);
+ return cudaGetLastError();
+}
+cudaError_t cleanup_threshold(Layer layer, Rect area, const std::uint8_t* input, std::uint8_t* output, unsigned threshold, cudaStream_t stream) {
+ cleanup_input_kernel<<<blocks(static_cast<int>(area.width * area.height)), threads, 0, stream>>>(layer, area, input, nullptr, output, threshold);
+ return cudaGetLastError();
+}
+cudaError_t island_sort_storage(int count, std::size_t& bytes, cudaStream_t stream) {
+ return cub::DeviceRadixSort::SortKeysDescending(nullptr, bytes, static_cast<const unsigned long long*>(nullptr), static_cast<unsigned long long*>(nullptr), count, 0, 64, stream);
+}
+cudaError_t cleanup_components(Layer layer, Rect area, std::uint8_t* mask, const unsigned* labels, ComponentScratch scratch, bool holes, unsigned maximum, unsigned minimum, cudaStream_t stream) {
+ const unsigned count = area.width * area.height;
+ auto* counts = scratch.counts;
+ auto* ranked = scratch.keys;
+ if (const auto status = cudaMemsetAsync(counts, 0, (std::size_t(count) + 1) * sizeof(unsigned), stream); status != cudaSuccess) return status;
+ if (!holes && maximum == 1) {
+  if (const auto status = cudaMemsetAsync(ranked, 0, sizeof(*ranked), stream); status != cudaSuccess) return status;
+ }
+ component_stats_kernel<<<blocks(static_cast<int>(count)), threads, 0, stream>>>(layer, area, mask, labels, counts, holes);
+ if (const auto status = cudaGetLastError(); status != cudaSuccess) return status;
+ if (!holes) {
+  if (maximum == 1) {
+   largest_component_kernel<<<blocks(static_cast<int>(count + 1)), threads, 0, stream>>>(count, counts, ranked);
+  } else {
+   component_keys_kernel<<<blocks(static_cast<int>(count + 1)), threads, 0, stream>>>(count, counts, scratch.keys);
+   if (const auto status = cudaGetLastError(); status != cudaSuccess) return status;
+   if (const auto status = cub::DeviceRadixSort::SortKeysDescending(scratch.sort, scratch.sort_bytes, scratch.keys, scratch.ranked, static_cast<int>(count + 1), 0, 64, stream); status != cudaSuccess)
+    return status;
+   ranked = scratch.ranked;
+  }
+  if (const auto status = cudaGetLastError(); status != cudaSuccess) return status;
+ }
+ component_apply_kernel<<<blocks(static_cast<int>(count)), threads, 0, stream>>>(count, mask, labels, counts, ranked, holes, maximum, minimum);
+ return cudaGetLastError();
+}
+cudaError_t cleanup_apply(Layer layer, Rect area, const std::uint8_t* input, std::uint8_t* mask, float* field, const std::uint8_t* limit, cudaStream_t stream) {
+ cleanup_apply_kernel<<<blocks(static_cast<int>(area.width * area.height)), threads, 0, stream>>>(layer, area, input, mask, field, limit);
+ return cudaGetLastError();
+}
+cudaError_t hint_color(Layer layer, Rect area, const std::uint8_t* hint, unsigned* histogram, HintColor* color, cudaStream_t stream) {
+ if (const auto status = cudaMemsetAsync(histogram, 0, hint_histogram_size * sizeof(unsigned), stream); status != cudaSuccess) return status;
+ hint_histogram_kernel<<<std::min(blocks(int(area.width * area.height)), max_partials), threads, 0, stream>>>(layer, area, hint, histogram);
+ if (const auto status = cudaGetLastError(); status != cudaSuccess) return status;
+ hint_color_kernel<<<1, 32, 0, stream>>>(histogram, color);
+ return cudaGetLastError();
+}
+cudaError_t hint_eligibility(Layer layer, Rect area, const std::uint8_t* envelope, const HintColor* color, float tolerance, std::uint8_t* eligible, cudaStream_t stream) {
+ hint_eligibility_kernel<<<blocks(int(area.width * area.height)), threads, 0, stream>>>(layer, area, envelope, color, tolerance * 255.F, eligible);
+ return cudaGetLastError();
+}
+cudaError_t hint_components(Layer layer, Rect area, const std::uint8_t* hint, const std::uint8_t* eligible, const unsigned* labels, unsigned* counts, unsigned long long* largest, bool closed,
+ unsigned* open, cudaStream_t stream) {
+ const unsigned count = area.width * area.height;
+ const auto bytes = (std::size_t(count) + 1) * sizeof(unsigned);
+ if (const auto status = cudaMemsetAsync(counts, 0, bytes, stream); status != cudaSuccess) return status;
+ if (const auto status = cudaMemsetAsync(largest, 0, sizeof(*largest), stream); status != cudaSuccess) return status;
+ if (closed)
+  if (const auto status = cudaMemsetAsync(open, 0, bytes, stream); status != cudaSuccess) return status;
+ hint_overlap_kernel<<<blocks(int(count)), threads, 0, stream>>>(layer, area, hint, eligible, labels, counts, closed ? open : nullptr);
+ if (const auto status = cudaGetLastError(); status != cudaSuccess) return status;
+ if (closed) {
+  hint_close_kernel<<<blocks(int(count + 1)), threads, 0, stream>>>(count, open, counts);
+  if (const auto status = cudaGetLastError(); status != cudaSuccess) return status;
+ }
+ largest_component_kernel<<<blocks(int(count + 1)), threads, 0, stream>>>(count, counts, largest);
+ return cudaGetLastError();
+}
+cudaError_t hint_apply(Layer layer, Rect area, const std::uint8_t* eligible, const unsigned* labels, const unsigned* counts, const unsigned long long* largest, bool dominant, bool include_edges,
+ const std::uint8_t* envelope, const HintColor* color, float tolerance, std::uint8_t* output, std::uint8_t* support, cudaStream_t stream) {
+ hint_apply_kernel<<<blocks(int(area.width * area.height)), threads, 0, stream>>>(
+  layer, area, eligible, labels, counts, largest, dominant, include_edges, envelope, color, tolerance * 255.F, output, support);
+ return cudaGetLastError();
+}
+cudaError_t mask_preview(Layer layer, Rect area, const std::uint8_t* mask, float weight, float* field, std::uint8_t* selection, cudaStream_t stream) {
+ mask_preview_kernel<<<blocks(int(area.width * area.height)), threads, 0, stream>>>(layer, area, mask, weight, field, selection);
+ return cudaGetLastError();
+}
+cudaError_t black_white(int count, const std::uint8_t* selection, std::uint8_t* rgba, cudaStream_t stream) {
+ black_white_kernel<<<blocks(count), threads, 0, stream>>>(count, selection, reinterpret_cast<uchar4*>(rgba));
  return cudaGetLastError();
 }
 cudaError_t fold(Layer layer, const std::uint8_t* eligible, const unsigned* labels, Seeds seeds, float* out, cudaStream_t stream) {
@@ -265,6 +642,18 @@ cudaError_t evidence(Image image, const float* field, const Candidates& candidat
  partial_kernel<<<dim3(tiles, count), threads, 0, stream>>>(image, field, candidates, partials);
  if (const auto status = cudaGetLastError(); status != cudaSuccess) return status;
  finish_kernel<<<count, threads, 0, stream>>>(partials, tiles, out);
+ return cudaGetLastError();
+}
+cudaError_t occlude_masks(unsigned width, MaskOcclusions masks, int count, unsigned* owners, bool claim, cudaStream_t stream) {
+ unsigned largest{};
+ for (int i = 0; i < count; ++i)
+  if (masks.items[i].pixels) largest = std::max(largest, masks.items[i].area.width * masks.items[i].area.height);
+ if (!largest) return cudaSuccess;
+ const dim3 grid(blocks(static_cast<int>(largest)), count);
+ if (claim)
+  occlude_masks_kernel<true><<<grid, threads, 0, stream>>>(width, masks, owners);
+ else
+  occlude_masks_kernel<false><<<grid, threads, 0, stream>>>(width, masks, owners);
  return cudaGetLastError();
 }
 }  // namespace mmltk::backend::imaging::raster::detail::assist

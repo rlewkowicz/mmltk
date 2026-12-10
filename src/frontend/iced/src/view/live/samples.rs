@@ -12,16 +12,12 @@ pub enum Edit {
     Resize(LiveResizePreference),
     Width(u32),
     Height(u32),
-    CaptureWidth(u32),
-    CaptureHeight(u32),
     ResetBin,
 }
 
 pub(super) fn edit(settings: &mut SettingsModel, edit: Edit) -> Result<Outcome, String> {
     let cadence = match edit {
-        Edit::Width(_) | Edit::Height(_) | Edit::CaptureWidth(_) | Edit::CaptureHeight(_) => {
-            EditCadence::Debounced
-        }
+        Edit::Width(_) | Edit::Height(_) => EditCadence::Debounced,
         _ => EditCadence::Immediate,
     };
     settings
@@ -30,8 +26,6 @@ pub(super) fn edit(settings: &mut SettingsModel, edit: Edit) -> Result<Outcome, 
             Edit::Resize(v) => edit_workflowslivesamplesresize(draft, v),
             Edit::Width(v) => edit_workflowslivesamplescustomwidth(draft, v),
             Edit::Height(v) => edit_workflowslivesamplescustomheight(draft, v),
-            Edit::CaptureWidth(v) => edit_workflowslivecapturecropwidth(draft, v),
-            Edit::CaptureHeight(v) => edit_workflowslivecapturecropheight(draft, v),
             Edit::ResetBin => edit_workflowslivesamplesbinoverride(draft, String::new()),
         })
         .map(Outcome::SettingsEdited)
@@ -176,6 +170,81 @@ pub(super) fn retention<'a>(
     column![actions, status_text(status)].spacing(4).into()
 }
 
+fn collection_reason<'a>(model: &'a ApplicationModel, live: &'a LiveViewState) -> &'a str {
+    let Some(s) = &model.live_snapshot else {
+        return "Waiting for capture settings";
+    };
+    if !model.live_edit_dispatch_available() {
+        "Waiting for the current Live operation"
+    } else if live.samples.destination.is_empty() {
+        "Choose a destination for the samples"
+    } else if !s.running || s.capture.mode != LiveCaptureMode::Processing {
+        "Apply a capture crop to collect samples"
+    } else if s.admittedmodel.is_none() {
+        "Enable a model and wait for readiness"
+    } else if s.catalog.revision == 0 {
+        "Waiting for the active model catalog"
+    } else if !s.catalog.saveerror.is_empty() {
+        s.catalog.saveerror.as_str()
+    } else if s.savegeometry.phase != LiveSaveGeometryPhase::Ready {
+        if s.savegeometry.detail.is_empty() {
+            "Resolving saved image geometry"
+        } else {
+            &s.savegeometry.detail
+        }
+    } else if s.collection.phase == LiveCollectionPhase::Draining {
+        "Finishing previously admitted samples"
+    } else {
+        ""
+    }
+}
+
+pub(super) fn save_fps<'a>(
+    model: &'a ApplicationModel,
+    live: &'a LiveViewState,
+) -> Element<'a, Message> {
+    let active = model.live_snapshot.as_ref().is_some_and(|s| {
+        matches!(
+            s.collection.phase,
+            LiveCollectionPhase::Preparing | LiveCollectionPhase::Collecting
+        )
+    });
+    let control = crate::view::shared::identified(
+        "live.samples.save_fps",
+        crate::view::workflow::fields::toggle(
+            "Save FPs",
+            active,
+            model.live_edit_dispatch_available()
+                && (active || collection_reason(model, live).is_empty()),
+            |enabled| {
+                Message::Command(if enabled {
+                    super::Command::StartCollection
+                } else {
+                    super::Command::StopCollection
+                })
+            },
+        ),
+    );
+    let saved = model
+        .live_snapshot
+        .as_ref()
+        .map_or(0, |s| s.collection.saved);
+    row![
+        control,
+        container(
+            text(format!("{saved} images saved"))
+                .size(12)
+                .font(iced::Font::MONOSPACE)
+        )
+        .id("live.samples.saved")
+        .width(176)
+        .align_x(iced::alignment::Horizontal::Right),
+    ]
+    .spacing(10)
+    .align_y(iced::alignment::Vertical::Center)
+    .into()
+}
+
 pub(super) fn view<'a>(
     model: &'a ApplicationModel,
     live: &'a LiveViewState,
@@ -187,37 +256,7 @@ pub(super) fn view<'a>(
     let settings = &live.samples;
     let geometry = &s.savegeometry;
     let collection = &s.collection;
-    let mut fields = column![
-        text("Preferred capture crop (px)"),
-        row![
-            dimension(
-                "Width",
-                live.capturecrop.width,
-                constraint_workflowslivecapturecropwidth(),
-                enabled,
-                Edit::CaptureWidth
-            ),
-            dimension(
-                "Height",
-                live.capturecrop.height,
-                constraint_workflowslivecapturecropheight(),
-                enabled,
-                Edit::CaptureHeight
-            )
-        ]
-        .spacing(5),
-        status_text(format!(
-            "Negotiated source {} × {} · capture crop {} × {} at ({}, {})",
-            s.capture.sourceextent.width,
-            s.capture.sourceextent.height,
-            s.capture.committed.width,
-            s.capture.committed.height,
-            s.capture.committed.x,
-            s.capture.committed.y
-        )),
-        text("Saved image size")
-    ]
-    .spacing(7);
+    let mut fields = column![text("Saved image size")].spacing(7);
     fields = fields.push(
         LIVE_SAVE_SIZE_VALUES
             .iter()
@@ -326,29 +365,7 @@ pub(super) fn view<'a>(
         collection.phase,
         LiveCollectionPhase::Preparing | LiveCollectionPhase::Collecting
     );
-    let reason = if !available {
-        "Waiting for the current Live operation"
-    } else if settings.destination.is_empty() {
-        "Choose a destination for the samples"
-    } else if !s.running || s.capture.mode != LiveCaptureMode::Processing {
-        "Apply a capture crop to collect samples"
-    } else if s.admittedmodel.is_none() {
-        "Enable a model and wait for readiness"
-    } else if s.catalog.revision == 0 {
-        "Waiting for the active model catalog"
-    } else if !s.catalog.saveerror.is_empty() {
-        s.catalog.saveerror.as_str()
-    } else if geometry.phase != LiveSaveGeometryPhase::Ready {
-        if geometry.detail.is_empty() {
-            "Resolving saved image geometry"
-        } else {
-            &geometry.detail
-        }
-    } else if collection.phase == LiveCollectionPhase::Draining {
-        "Finishing previously admitted samples"
-    } else {
-        ""
-    };
+    let reason = collection_reason(model, live);
     fields = fields
         .push(status_text(
             if geometry.phase == LiveSaveGeometryPhase::Ready {

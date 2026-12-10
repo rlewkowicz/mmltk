@@ -28,7 +28,7 @@
 #include <vector>
 #include "detail/detection_geometry.h"
 #include "detail/detr_matcher_cuda.h"
-#include "detail/scipy_rectangular_lsap.h"
+#include "src/common/math/linear_assignment.h"
 #include "detail/lsap_scratch.h"
 #include "detail/matcher_workspace.h"
 #include "detail/keypoint_ops.h"
@@ -223,9 +223,9 @@ void solve_linear_assignment(const torch::Tensor& cost_matrix_cpu, LsapScratch& 
  scratch.row_indices.resize(static_cast<size_t>(assignment_size));
  scratch.col_indices.resize(static_cast<size_t>(assignment_size));
  const auto status =
-  mmltk::backend::models::rfdetr::solve_rectangular_linear_sum_assignment(rows, cols, matrix.data_ptr<double>(), false, scratch.row_indices.data(), scratch.col_indices.data(), scratch.solver);
- if (status == mmltk::backend::models::rfdetr::RectangularLsApStatus::kInvalid) { throw std::runtime_error("native RF-DETR matcher received invalid numeric entries in the cost matrix"); }
- if (status == mmltk::backend::models::rfdetr::RectangularLsApStatus::kInfeasible) { throw std::runtime_error("native RF-DETR matcher received an infeasible cost matrix"); }
+  common::math::solve_rectangular_linear_sum_assignment(rows, cols, matrix.data_ptr<double>(), false, scratch.row_indices.data(), scratch.col_indices.data(), scratch.solver);
+ if (status == common::math::RectangularLsApStatus::kInvalid) { throw std::runtime_error("native RF-DETR matcher received invalid numeric entries in the cost matrix"); }
+ if (status == common::math::RectangularLsApStatus::kInfeasible) { throw std::runtime_error("native RF-DETR matcher received an infeasible cost matrix"); }
 }
 MatchIndices empty_matcher_indices(const PreparedTargets& targets) {
  MatchIndices empty;

@@ -599,6 +599,25 @@ constexpr void visit_settings_relations(Visitor& visitor) {
   });
  }
 }
+// Materialize each path check once, independently of the number of relations.
+// Re-evaluating the entire settings tree inside one relation audit exhausts
+// the compiler's constexpr budget as ordinary workflow fields are added.
+template <class Root, auto Destination>
+inline constexpr bool kUniqueMutableSettingsLeaf = [] {
+ using namespace mmltk::frameworks::reflection;
+ constexpr auto identity = accessor_member_identity<Root, Destination>();
+ constexpr auto rendered = reflected_member_path<Root, Destination>();
+ std::size_t matches = 0U;
+ bool valid = true;
+ auto visitor = [&]<class Owner, class Declaration, class Member>(const ApplicationSettingsLeafFact& leaf) {
+  if (leaf.identity != identity) return;
+  ++matches;
+  valid = valid && std::same_as<Member, accessor_value_t<Root, Destination>> && leaf.mutable_leaf && leaf.path == rendered.view() &&
+          leaf.stable_id == application_settings_field_stable_id(rendered.view());
+ };
+ visit_settings_leaves<Root, Root>(visitor, {}, all_feature_workflows());
+ return valid && matches == 1U;
+}();
 template <class Root, class Relation, auto Selector>
 [[nodiscard]] consteval bool audit_settings_relation(std::vector<mmltk::frameworks::reflection::ReflectedMemberIdentity>& claims) {
  using namespace mmltk::frameworks::reflection;
@@ -631,18 +650,9 @@ template <class Root, class Relation, auto Selector>
   Relation::VisitMembers([&]<class Entry>() {
    constexpr auto destination = rebase_member_path<Root, typename Relation::destination_type>(Selector, Entry::destination);
    constexpr auto identity = accessor_member_identity<Root, destination>();
-   constexpr auto rendered = reflected_member_path<Root, destination>();
    for (const auto& prior : destinations) valid = valid && prior != identity;
    destinations.push_back(identity);
-   std::size_t matches = 0U;
-   auto leaf_visitor = [&]<class Owner, class Declaration, class Member>(const ApplicationSettingsLeafFact& leaf) {
-    if (leaf.identity != identity) return;
-    ++matches;
-    using Destination = accessor_value_t<Root, destination>;
-    valid = valid && std::same_as<Member, Destination> && leaf.mutable_leaf && leaf.path == rendered.view() && leaf.stable_id == application_settings_field_stable_id(rendered.view());
-   };
-   visit_settings_leaves<Root, Root>(leaf_visitor, {}, all_feature_workflows());
-   valid = valid && matches == 1U;
+   valid = valid && kUniqueMutableSettingsLeaf<Root, destination>;
   });
   return valid;
  }

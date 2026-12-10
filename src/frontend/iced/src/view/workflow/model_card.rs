@@ -351,6 +351,21 @@ pub(crate) fn select_artifact(
                 ),
             ],
         )
+    } else if workflow == FeatureId::Live && row.input != ModelArtifactInputKind::Weights {
+        let [source, input, artifact, class_layout] = fields;
+        settings.edit_fields(
+            crate::view::settings::EditCadence::Immediate,
+            [
+                source,
+                input,
+                artifact,
+                class_layout,
+                (
+                    crate::generated::constraint_workflowsliverequestdeployment().stable_field_id,
+                    Value::Bool(false),
+                ),
+            ],
+        )
     } else {
         settings.edit_fields(crate::view::settings::EditCadence::Immediate, fields)
     }

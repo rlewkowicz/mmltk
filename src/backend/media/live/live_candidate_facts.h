@@ -11,6 +11,9 @@ struct LiveDecision final {
  float raw{}, evidence{}, adjusted{}, threshold{};
  bool allowed{}, background{}, overlap{}, display{}, training{}, collect{};
  bool evidence_available{};
+ bool duplicate{};
+ std::uint64_t track_id{};
+ std::optional<std::array<float, 4>> display_box{};
  bool operator==(const LiveDecision&) const = default;
 };
 MMLTK_REFLECT_FIELDS(LiveDecision)
@@ -24,6 +27,7 @@ struct LiveCandidateOrigin final {
  LiveFrameId frame{};
  std::uint64_t model{};
  LiveCandidateIndex index{};
+ std::optional<std::uint32_t> authored_layer{};
  bool operator==(const LiveCandidateOrigin&) const = default;
 };
 MMLTK_REFLECT_FIELDS(LiveCandidateOrigin)

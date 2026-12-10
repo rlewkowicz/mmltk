@@ -198,13 +198,14 @@ impl ApplicationModel {
         })
     }
 
-    /// Rectangle editing consumes geometry, not pixels. Retain the exact drawn
-    /// publication checks without requiring an outstanding GPU sample read.
+    /// The renderer admits this geometry with its exact drawn publication.
+    /// Newer frames and physical slot reuse do not invalidate rectangle input;
+    /// capture changes and selection of a derived product still do.
     pub(crate) fn live_region_mapping(
         &self,
     ) -> Option<(crate::generated::LiveSpatialBinding, VisualFrame)> {
         let state = self.live_receiver_snapshot();
-        let drawn = presentation_surface::drawn_detail();
+        let drawn = presentation_surface::drawn_live_geometry();
         let drawable = self.presentation_model.drawable_live.as_ref();
         #[cfg(target_arch = "wasm32")]
         if presentation_surface::surface_trace_enabled() {
@@ -216,35 +217,19 @@ impl ApplicationModel {
             ));
         }
         let state = state?;
-        let (surface, crop) = drawn?;
+        let input = drawn?;
         let drawable = drawable?;
-        let input = &drawable.input;
-        let drawable = &drawable.surface;
-        let frame = surface.frame?;
+        let native = drawable.product == drawable.input.frame;
+        let capture =
+            matching_live_image(state, &input) && matching_live_image(state, &drawable.input);
         #[cfg(target_arch = "wasm32")]
         if presentation_surface::surface_trace_enabled() {
             presentation_surface::emit_surface_trace(&format!(
-                "{{\"event\":\"iced.live.mapping_admission\",\"frame\":{},\"allocation\":{},\"belongs\":{},\"product\":{},\"viewer\":{},\"crop\":{},\"capture\":{},\"drawn_revision\":{},\"drawable_revision\":{},\"input_revision\":{}}}",
-                surface.frame == drawable.frame,
-                presentation_surface::same_allocation(surface, *drawable),
-                frame.belongs_to(surface),
-                frame.matches_content(&input.frame),
-                surface.viewer_identity == drawable.viewer_identity,
-                crop == surface.content_region(),
-                matching_live_image(state, input),
-                frame.content_sequence,
-                drawable.frame.map_or(0, |frame| frame.content_sequence),
-                input.frame.revision
+                "{{\"event\":\"iced.live.mapping_admission\",\"native\":{},\"capture\":{},\"drawn_revision\":{},\"drawable_revision\":{}}}",
+                native, capture, input.frame.revision, drawable.input.frame.revision
             ));
         }
-        (surface.frame == drawable.frame
-            && presentation_surface::same_allocation(surface, *drawable)
-            && frame.belongs_to(surface)
-            && frame.matches_content(&input.frame)
-            && surface.viewer_identity == drawable.viewer_identity
-            && crop == surface.content_region()
-            && matching_live_image(state, input))
-        .then(|| (input.capture.spatial_binding(), input.frame.clone()))
+        (native && capture).then(|| (input.capture.spatial_binding(), input.frame.clone()))
     }
 
     pub(crate) fn live_draw(&self) -> Option<LiveDraw<'_>> {
@@ -1691,6 +1676,7 @@ mod tests {
             classreference: 0,
             classdomain: crate::generated::ClassReferenceDomain::Foreground,
             confidence: 0.75,
+            authored: false,
             color: crate::generated::AnnotationColor {
                 hue: 0.0,
                 saturation: 1.0,

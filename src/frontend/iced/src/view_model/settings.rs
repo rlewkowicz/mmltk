@@ -18,6 +18,7 @@ impl crate::generated::SettingsApplicationProjection<UiError> for ApplicationMod
     fn project_settings_reply(&mut self, _correlation: u64, reply: ApplicationReply) {
         let snapshot = match reply {
             ApplicationReply::SettingsUpdate(snapshot)
+            | ApplicationReply::SettingsLiveProfile(snapshot)
             | ApplicationReply::SettingsReset(snapshot) => snapshot,
             _ => unreachable!("generated Settings dispatch supplied another system reply"),
         };

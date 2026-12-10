@@ -8,7 +8,7 @@
 #include "src/backend/models/rfdetr/core/model.h"
 #include "src/backend/models/rfdetr/core/model_info.h"
 #include "src/backend/models/rfdetr/core/evaluator.h"
-#include "src/backend/models/rfdetr/core/detail/scipy_rectangular_lsap.h"
+#include "src/common/math/linear_assignment.h"
 #include "src/backend/models/rfdetr/core/postprocess.h"
 #include "src/backend/models/rfdetr/core/model_state.h"
 #include "src/backend/models/rfdetr/core/tests/checkpoint_fixture_support/oracle_archive.h"
@@ -810,9 +810,9 @@ Json compare_physical_outputs(const std::map<std::string, torch::Tensor>& actual
   torch::cdist(logits.to(torch::kFloat64), expected_logits.to(torch::kFloat64), 1) / static_cast<double>(logits.size(-1))).squeeze(0).contiguous();
  const auto count = boxes.size(1);
  auto rows = torch::empty({count}, torch::kInt64), columns = torch::empty({count}, torch::kInt64);
- rf::RectangularLsApWorkspace workspace;
- REQUIRE(rf::solve_rectangular_linear_sum_assignment(count, count, cost.const_data_ptr<double>(), false, rows.data_ptr<std::int64_t>(), columns.data_ptr<std::int64_t>(), workspace) ==
-  rf::RectangularLsApStatus::kOk);
+ mmltk::common::math::RectangularLsApWorkspace workspace;
+ REQUIRE(mmltk::common::math::solve_rectangular_linear_sum_assignment(count, count, cost.const_data_ptr<double>(), false, rows.data_ptr<std::int64_t>(), columns.data_ptr<std::int64_t>(), workspace) ==
+  mmltk::common::math::RectangularLsApStatus::kOk);
  REQUIRE(torch::equal(rows, torch::arange(count, torch::kInt64)));
  Json differences{{"provider", provider}, {"precision", precision}, {"image_id", image_id}, {"outputs", Json::object()}};
  for (const auto& entry : record.at("output_roles")) {

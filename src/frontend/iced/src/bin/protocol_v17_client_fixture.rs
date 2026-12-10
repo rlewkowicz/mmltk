@@ -1464,7 +1464,7 @@ fn validate_live_controls() -> io::Result<()> {
 }
 
 fn live_layer_fixture(hue: f32) -> Result<Vec<u8>, Box<dyn std::error::Error>> {
-    use LiveClassEditOrLiveRegionEditOrLiveLayerEditOrLiveSeedEditOrLiveGainEditOrLivePolicyResetVariant as Mutation;
+    use LiveClassEditOrLiveRegionEditOrLiveLayerEditOrLiveSeedEditOrLiveGainEditOrLivePolicyResetOrLiveCropRuleEditVariant as Mutation;
     use mmltk_browser_app::generated::*;
 
     let mut layer = default_liveassistlayer()?;
@@ -1476,6 +1476,7 @@ fn live_layer_fixture(hue: f32) -> Result<Vec<u8>, Box<dyn std::error::Error>> {
         },
     });
     let capture = LiveFrameGeometry {
+        cropregions: Vec::new(),
         preview: false,
         source: LiveSource::Screen,
         identity: LiveGeometryIdentity {

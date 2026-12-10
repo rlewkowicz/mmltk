@@ -34,6 +34,8 @@
 #include "src/backend/ml/cuda/torch_autocast_scope.h"
 #include "src/backend/ml/torch/tests/tensor_fixture.h"
 #include "detail/lsap_scratch.h"
+using mmltk::common::math::RectangularLsApStatus;
+using mmltk::common::math::solve_rectangular_linear_sum_assignment;
 #include "detail/keypoint_ops.h"
 #include "detail/detr_matcher_cuda.h"
 #include <catch2/catch_approx.hpp>

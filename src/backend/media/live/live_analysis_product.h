@@ -32,6 +32,7 @@ struct LiveMaskStorage final {
  Read read{};
 };
 struct LiveRetainedMasks final {
+ [[nodiscard]] static LiveRetainedMasks Binary(const imaging::raster::AssistRefinement&, std::shared_ptr<const void>, int device);
  ml::runtime::AnalysisDeviceBuffer plane{};
  LiveMaskStorage storage;
  std::size_t count{};
@@ -71,6 +72,7 @@ public:
  void Reset(LiveFrameId = {}) noexcept;
  // Size reusable host pages for one admitted device output before submission.
  void ReserveReadback(const ml::runtime::AnalysisAnnotationStorage&);
+ void ReserveReadback(std::span<const ml::runtime::AnalysisAnnotationStorage>);
  void PrepareDevice(LiveFrameId, std::uint32_t width, std::uint32_t height, std::span<const mmltk::backend::ml::runtime::AnalysisAnnotationStorage>, LiveMaskStorage masks = {});
  [[nodiscard]] CopySubmission EnqueueDeviceCopy(std::uintptr_t stream, DeviceCopy = nullptr) noexcept;
  // Publish initialized spans after the compact transfer has physically completed.

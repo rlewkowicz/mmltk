@@ -87,8 +87,8 @@ namespace launch = detail::draw_launch;
 [[nodiscard]] bool overlay_mask_fits(const InstanceOverlayRgbaWork& work) noexcept {
  const auto& logits = work.mask_logits;
  if (!logits.values && !work.masks) return true;
- const auto width = logits.values ? logits.width : static_cast<std::uint32_t>(work.overlay.width);
- const auto height = logits.values ? logits.height : static_cast<std::uint32_t>(work.overlay.height);
+ const auto width = logits.values ? logits.width : work.mask_projection.inverse_affines ? work.mask_projection.width : static_cast<std::uint32_t>(work.overlay.width);
+ const auto height = logits.values ? logits.height : work.mask_projection.inverse_affines ? work.mask_projection.height : static_cast<std::uint32_t>(work.overlay.height);
  if (!width || !height) return false;
  const auto scalar = logits.values ? (logits.half ? sizeof(__half) : sizeof(float)) : sizeof(bool);
  const auto base = reinterpret_cast<std::uintptr_t>(logits.values ? logits.values : work.masks);
@@ -152,14 +152,20 @@ std::int32_t raster_mask_boxes_bgr(const MaskBoxLabelBgrWork& work) noexcept {
  return detail::launch_draw_masks_boxes_labels_bgr_pitched({work.image, work.instances, work.mask_alpha, work.box_thickness, as_stream(work.stream)});
 }
 std::int32_t raster_instance_overlay_rgba(const InstanceOverlayRgbaWork& work) noexcept {
+ if (work.mask_stack.owners && work.mask_stack.stride < static_cast<std::size_t>(work.overlay.width)) return cudaErrorInvalidValue;
  if (work.instances.instance_count == 0) return cudaSuccess;
+ if (work.blend != OverlayBlend::Replace && work.blend != OverlayBlend::AddRgb && work.blend != OverlayBlend::SourceOver && work.blend != OverlayBlend::MaximumAlpha) return cudaErrorInvalidValue;
+ if (work.mask_projection.inverse_affines && (!work.mask_projection.width || !work.mask_projection.height)) return cudaErrorInvalidValue;
  if (work.index_count < 0 || work.index_count > work.instances.instance_count || (work.indices && work.instances.device_instance_count) || (!work.indices && work.index_count))
   return cudaErrorInvalidValue;
  if (!overlay_extent_fits(work.overlay) || !box_inputs_valid(work.instances) || work.box_thickness < 0 || !overlay_mask_fits(work) || !work.stream) { return cudaErrorInvalidValue; }
  const MaskBoxLabelInputs launch_instances{work.masks, work.instances.boxes, work.instances.colors, work.instances.labels, work.instances.instance_count, work.instances.device_instance_count};
+ auto region = work.region;
+ if (region.x1 == 0 && region.y1 == 0 && region.x2 == 0 && region.y2 == 0) region = {0, 0, work.overlay.width, work.overlay.height};
+ if (region.x1 < 0 || region.y1 < 0 || region.x2 <= region.x1 || region.y2 <= region.y1 || region.x2 > work.overlay.width || region.y2 > work.overlay.height) return cudaErrorInvalidValue;
  return detail::launch_draw_analysis_overlay_rgba_pitched(
-  {work.overlay, launch_instances, work.mask_alpha, work.box_thickness, as_stream(work.stream), work.labels, work.add_rgb_to_existing, work.confidences, work.confidence_threshold, work.mask_logits,
-   work.indices, work.index_count});
+  {work.overlay, launch_instances, work.mask_alpha, work.box_thickness, as_stream(work.stream), work.labels, work.blend, work.confidences, work.confidence_threshold, work.mask_logits, work.indices,
+   work.index_count, work.mask_projection, region, work.mask_stack, work.uniform_mask_color, work.mask_color, work.allowed_regions});
 }
 std::int32_t composite_rgba_over_bgr(const CompositeRgbaOverBgrWork& work) noexcept {
  if (!work.base_bgr.valid(3U) || !work.overlay_rgba.valid(4U) || !same_extent(work.base_bgr.width, work.base_bgr.height, work.overlay_rgba.width, work.overlay_rgba.height) || !work.stream) {
@@ -199,8 +205,9 @@ std::int32_t copy_bgr_to_rgba(const CopyBgrToRgbaWork& work) noexcept {
  return detail::launch_copy_bgr_to_rgba({work.source_bgr, as_launch_target(work.target_rgba), work.alpha, as_stream(work.stream)});
 }
 std::int32_t raster_mask_rgba(const MaskRgbaWork& work) noexcept {
+ if (work.mask_stack.owners && work.mask_stack.stride < static_cast<std::size_t>(work.overlay.width)) return cudaErrorInvalidValue;
  if (!writable_rgba(work.overlay, work.stream) || work.mask == nullptr || !indexed_instances_fit(1, work.overlay.width, work.overlay.height)) { return cudaErrorInvalidValue; }
- return detail::launch_draw_manual_mask_rgba_pitched({work.overlay, work.mask, work.color, as_stream(work.stream)});
+ return detail::launch_draw_manual_mask_rgba_pitched({work.overlay, work.mask, work.color, as_stream(work.stream), work.mask_stack, work.allowed_regions});
 }
 std::int32_t raster_mask_runs_rgba(const MaskRunsRgbaWork& work) noexcept {
  // CLEANUP-IGNORE: RLE-mask validation and launch semantics are independent from category-color generation.
@@ -218,7 +225,7 @@ std::int32_t raster_mask_runs_rgba(const MaskRunsRgbaWork& work) noexcept {
 }
 std::int32_t raster_box_outline_rgba(const BoxOutlineRgbaWork& work) noexcept {
  if (!drawable_box(work.overlay, work.box, work.thickness, work.stream)) { return cudaErrorInvalidValue; }
- return detail::launch_draw_box_outline_rgba_pitched({work.overlay, work.box, work.color, work.thickness, as_stream(work.stream), work.clip});
+ return detail::launch_draw_box_outline_rgba_pitched({work.overlay, work.box, work.color, work.thickness, as_stream(work.stream), work.clip, work.allowed_regions});
 }
 std::int32_t raster_selection_handles_rgba(const SelectionHandlesRgbaWork& work) noexcept {
  if (!drawable_box(work.overlay, work.box, work.handle_radius, work.stream)) { return cudaErrorInvalidValue; }

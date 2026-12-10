@@ -29,10 +29,10 @@ public:
  [[nodiscard]] const std::string& refusal() const noexcept { return refusal_; }
 
 private:
- LiveDetectionCompletion(std::shared_ptr<const DeviceFrameView>, std::shared_ptr<const ml::runtime::AnalysisAnnotationStorage>, std::shared_ptr<const LiveAnalysisOrigin>, std::uint64_t generation,
+ LiveDetectionCompletion(std::shared_ptr<const DeviceFrameView>, std::shared_ptr<const std::vector<ml::runtime::AnalysisAnnotationStorage>>, std::shared_ptr<const LiveAnalysisOrigin>, std::uint64_t generation,
   ml::runtime::AnalysisCatalog);
  std::shared_ptr<const DeviceFrameView> pixels_;
- std::shared_ptr<const ml::runtime::AnalysisAnnotationStorage> annotations_;
+ std::shared_ptr<const std::vector<ml::runtime::AnalysisAnnotationStorage>> annotations_;
  std::shared_ptr<const LiveAnalysisOrigin> origin_;
  std::uint64_t generation_;
  ml::runtime::AnalysisCatalog catalog_;

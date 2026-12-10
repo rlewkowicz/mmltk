@@ -839,6 +839,18 @@ test('rendered numeric paste focuses and selects before one ordinary paste short
   assert.equal(f.allocations.reads + f.allocations.copies, 0);
 });
 
+test('rendered keyboard entry fills an initially empty profile name', t => {
+  const f = canvasFixture(t, true), completed = [], entered = [];
+  f.canvas.dispatchEvent = event => { entered.push(event); return true; };
+  assert.equal(browser.mmltkIntegrationReplaceNumber(20, 30, 'Live 1', 0, result => completed.push(result)), 1);
+  f.flushMicrotasks();
+  f.flushFrames();
+  assert.deepEqual(completed, [true]);
+  assert.deepEqual(entered.filter(event => event.type === 'keydown' && !event.ctrlKey)
+    .map(event => [event.key, event.code]),
+    [['L', 'KeyL'], ['i', 'KeyI'], ['v', 'KeyV'], ['e', 'KeyE'], [' ', 'Space'], ['1', 'Digit1']]);
+});
+
 test('numeric keyboard entry allows a render frame between characters and stops on cancellation', t => {
   const f = canvasFixture(t, true);
   const completed = [];

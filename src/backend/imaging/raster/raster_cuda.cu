@@ -130,6 +130,19 @@ __device__ bool pixel_hits_box_edge(int x, int y, int x1, int y1, int x2, int y2
  if (x < x1 - box_thickness || x > x2 + box_thickness || y < y1 - box_thickness || y > y2 + box_thickness) { return false; }
  return x < x1 || x > x2 || y < y1 || y > y2;
 }
+__device__ bool pixel_allowed(int x, int y, const draw_launch::RegionClip& regions) {
+ if (!regions.count) return true;
+ x += regions.origin_x;
+ y += regions.origin_y;
+ for (unsigned i = 0; i < regions.count; ++i) {
+  const auto r = regions.rectangles[i];
+  if (x >= r.x1 && x < r.x2 && y >= r.y1 && y < r.y2) return true;
+ }
+ return false;
+}
+__device__ bool pixel_hits_inner_box_edge(int x, int y, int x1, int y1, int x2, int y2, int thickness) {
+ return x >= x1 && x < x2 && y >= y1 && y < y2 && (x < x1 + thickness || x >= x2 - thickness || y < y1 + thickness || y >= y2 - thickness);
+}
 __device__ bool pixel_hits_label_digit(int x, int y, int x1, int y1, int label) {
  if (label < 0) { return false; }
  const int tx = x - x1;
@@ -171,17 +184,19 @@ __device__ void apply_box_color<raster_math::RgbaPixelU8>(raster_math::RgbaPixel
 }
 template <typename PixelT>
 __device__ void apply_boxes_and_labels(int x, int y, const float* boxes, const uint8_t* colors, const int* labels, int num_instances, int box_thickness, PixelT& pixel, bool labels_enabled = true,
- const float* confidences = nullptr, float confidence_threshold = 0.0F, const std::uint32_t* indices = nullptr, unsigned capacity = 0) {
+ const float* confidences = nullptr, float confidence_threshold = 0.0F, const std::uint32_t* indices = nullptr, unsigned capacity = 0, const draw_launch::RegionClip* allowed_regions = nullptr) {
  if (box_thickness <= 0 && !labels_enabled) return;
  for (int order = num_instances; order-- > 0;) {
   if (indices && indices[order] >= capacity) continue;
   const int i = indices ? static_cast<int>(indices[order]) : order;
   if (confidences && !(confidences[i] >= confidence_threshold)) continue;
+  if (allowed_regions && !pixel_allowed(x, y, allowed_regions[i])) continue;
   const int x1 = static_cast<int>(boxes[i * 4 + 0]);
   const int y1 = static_cast<int>(boxes[i * 4 + 1]);
   const int x2 = static_cast<int>(boxes[i * 4 + 2]);
   const int y2 = static_cast<int>(boxes[i * 4 + 3]);
-  const bool is_edge = box_thickness > 0 && pixel_hits_box_edge(x, y, x1, y1, x2, y2, box_thickness);
+  const bool is_edge =
+   box_thickness > 0 && (allowed_regions && allowed_regions[i].count ? pixel_hits_inner_box_edge(x, y, x1, y1, x2, y2, box_thickness) : pixel_hits_box_edge(x, y, x1, y1, x2, y2, box_thickness));
   const bool is_label = labels_enabled && pixel_hits_label_digit(x, y, x1, y1, labels[i]);
   if (is_edge || is_label) {
    apply_box_color(pixel, colors, i * 3);
@@ -254,28 +269,61 @@ __global__ void draw_analysis_overlay_rgba_pitched_kernel(const draw_launch::Ana
  const auto& overlay = launch.overlay;
  const auto& instances = launch.instances;
  const int count = launch.indices ? launch.index_count : resolved_instance_count(instances);
- const int x = global_thread_x();
- const int y = global_thread_y();
- if (x >= overlay.width || y >= overlay.height) { return; }
+ const int x = global_thread_x() + launch.region.x1;
+ const int y = global_thread_y() + launch.region.y1;
+ if (x >= launch.region.x2 || y >= launch.region.y2) { return; }
  raster_math::RgbaPixelU8 pixel{};
- if (instances.masks || launch.mask_logits.values) {
+ unsigned mask_order{};
+ if (instances.masks || launch.mask_logits.values || launch.mask_projection.patches) {
   for (int order = count; order-- > 0;) {
    if (launch.indices && launch.indices[order] >= static_cast<unsigned>(instances.instance_count)) continue;
    const int i = launch.indices ? static_cast<int>(launch.indices[order]) : order;
    if (launch.confidences && !(launch.confidences[i] >= launch.confidence_threshold)) continue;
-   const bool covered =
-    launch.mask_logits.values ? launch.mask_logits.contains(i, x, y, overlay.width, overlay.height) : instances.masks[(static_cast<std::size_t>(i) * overlay.height + y) * overlay.width + x];
+   if (launch.allowed_regions && !pixel_allowed(x, y, launch.allowed_regions[i])) continue;
+   auto mx = static_cast<float>(x), my = static_cast<float>(y);
+   auto width = static_cast<unsigned>(overlay.width), height = static_cast<unsigned>(overlay.height);
+   if (const auto* transforms = launch.mask_projection.inverse_affines) {
+    const auto* transform = transforms + std::size_t(i) * 4;
+    mx = (mx + .5F) * transform[0] + transform[2] - .5F;
+    my = (my + .5F) * transform[1] + transform[3] - .5F;
+    width = launch.mask_projection.width;
+    height = launch.mask_projection.height;
+    if (!(mx >= -.5F && my >= -.5F && mx + .5F < static_cast<float>(width) && my + .5F < static_cast<float>(height))) continue;
+   }
+   const auto* patch = launch.mask_projection.patches ? launch.mask_projection.patches + i : nullptr;
+   const auto px = static_cast<unsigned>(floorf(mx + .5F)), py = static_cast<unsigned>(floorf(my + .5F));
+   const bool covered = patch && patch->pixels
+                         ? px >= patch->x && py >= patch->y && px - patch->x < patch->width && py - patch->y < patch->height && patch->pixels[(py - patch->y) * patch->width + px - patch->x]
+                        : launch.mask_logits.values ? launch.mask_logits.contains_at(i, mx, my, width, height)
+                                                    : instances.masks && instances.masks[(static_cast<std::size_t>(i) * height + py) * width + px];
    if (!covered) continue;
-   raster_math::apply_rgb(&pixel.r, &pixel.g, &pixel.b, instances.colors, i * 3);
+   const auto priority = launch.mask_stack.orders ? launch.mask_stack.orders[i] : 0;
+   if (pixel.a && priority <= mask_order) continue;
+   mask_order = priority;
+   if (launch.uniform_mask_color) {
+    pixel.r = launch.mask_color.r;
+    pixel.g = launch.mask_color.g;
+    pixel.b = launch.mask_color.b;
+   } else
+    raster_math::apply_rgb(&pixel.r, &pixel.g, &pixel.b, instances.colors, i * 3);
    pixel.a = launch.mask_alpha;
-   break;
+   if (!launch.mask_stack.orders) break;
   }
  }
  apply_boxes_and_labels(x, y, instances.boxes, instances.colors, instances.labels, count, launch.box_thickness, pixel, launch.labels, launch.confidences, launch.confidence_threshold, launch.indices,
-  static_cast<unsigned>(instances.instance_count));
- if (launch.add_rgb_to_existing) {
+  static_cast<unsigned>(instances.instance_count), launch.allowed_regions);
+ if (launch.mask_stack.owners || launch.blend != draw_launch::OverlayBlend::Replace) {
   const auto existing = raster_math::load_rgba_pixel(overlay.pixels, overlay.pitch_bytes, x, y);
-  pixel = raster_math::add_layer_rgb(existing, pixel);
+  if (launch.mask_stack.owners && pixel.a) {
+   auto& owner = launch.mask_stack.owners[std::size_t(y) * launch.mask_stack.stride + x];
+   if (existing.a && owner >= mask_order)
+    pixel = existing;
+   else
+    owner = mask_order;
+  } else if (launch.blend == draw_launch::OverlayBlend::MaximumAlpha) {
+   if (existing.a >= pixel.a) pixel = existing;
+  } else
+   pixel = launch.blend == draw_launch::OverlayBlend::AddRgb ? raster_math::add_layer_rgb(existing, pixel) : raster_math::composite_rgba_over_rgba(existing, pixel, true);
  }
  raster_math::store_rgba_pixel(overlay.pixels, overlay.pitch_bytes, x, y, pixel);
 }
@@ -366,7 +414,13 @@ __global__ void draw_manual_mask_rgba_pitched_kernel(const draw_launch::ManualMa
  const auto& overlay_region = launch.overlay_region;
  int x, y;
  if (!pixel_xy_in_bounds(overlay_region, x, y)) return;
+ if (!pixel_allowed(x, y, launch.allowed_regions)) return;
  if (launch.mask[y * overlay_region.width + x] == 0U) { return; }
+ if (launch.mask_stack.owners) {
+  auto& owner = launch.mask_stack.owners[std::size_t(y) * launch.mask_stack.stride + x];
+  if (owner > launch.mask_stack.order) return;
+  owner = launch.mask_stack.order;
+ }
  raster_math::store_rgba_pixel(overlay_region.pixels, overlay_region.pitch_bytes, x, y, raster_math::RgbaPixelU8{launch.color.r, launch.color.g, launch.color.b, launch.color.a});
 }
 __global__ void draw_manual_mask_runs_rgba_pitched_kernel(const draw_launch::ManualMaskRunsRgbaPitchedLaunch launch) {
@@ -436,7 +490,10 @@ __global__ void draw_box_outline_rgba_pitched_kernel(const draw_launch::BoxOutli
  int x = 0;
  int y = 0;
  if (!clipped_pixel_xy_in_bounds(overlay, launch.clip, x, y)) { return; }
- if (!pixel_hits_box_edge(x, y, box.x1, box.y1, box.x2 - 1, box.y2 - 1, launch.thickness)) { return; }
+ if (!pixel_allowed(x, y, launch.allowed_regions)) return;
+ if (!(launch.allowed_regions.count ? pixel_hits_inner_box_edge(x, y, box.x1, box.y1, box.x2, box.y2, launch.thickness)
+                                    : pixel_hits_box_edge(x, y, box.x1, box.y1, box.x2 - 1, box.y2 - 1, launch.thickness)))
+  return;
  raster_math::store_rgba_pixel(overlay.pixels, overlay.pitch_bytes, x, y, raster_math::RgbaPixelU8{launch.color.r, launch.color.g, launch.color.b, 255U});
 }
 __global__ void draw_selection_handles_rgba_pitched_kernel(const draw_launch::SelectionHandlesRgbaPitchedLaunch launch) {
@@ -537,7 +594,7 @@ MMLTK_DRAW_CUDA_DEFINE_NORMALIZED_SURFACE_LAUNCHER(launch_draw_masks_boxes_label
 MMLTK_DRAW_CUDA_DEFINE_LAUNCHER(launch_draw_analysis_overlay_rgba_pitched, draw_launch::AnalysisOverlayRgbaPitchedLaunch) {
  if (!draw_launch::is_valid(launch.overlay) || !has_valid_mask_box_label_inputs(launch.instances) || launch.box_thickness < 0) return cudaErrorInvalidValue;
  const dim3 block = draw_kernel_block();
- const dim3 grid = draw_kernel_grid(launch.overlay.width, launch.overlay.height);
+ const dim3 grid = draw_kernel_grid(launch.region.x2 - launch.region.x1, launch.region.y2 - launch.region.y1);
  draw_analysis_overlay_rgba_pitched_kernel<<<grid, block, 0, launch.stream>>>(launch);
  return cudaGetLastError();
 }

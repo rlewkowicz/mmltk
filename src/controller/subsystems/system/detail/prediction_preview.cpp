@@ -685,7 +685,7 @@ void PredictionPreviewFrame::DrawRegion(gpu::SystemImageRuntime& runtime, gpu::I
         .box_thickness = prediction_boxes ? 2 : 0,
         .stream = {reinterpret_cast<void*>(stream)},
         .labels = !state.composition,
-        .add_rgb_to_existing = complementary_layers && !state.ground_truth.empty() && (ground_truth_boxes || ground_truth_masks),
+        .blend = complementary_layers && !state.ground_truth.empty() && (ground_truth_boxes || ground_truth_masks) ? raster::OverlayBlend::AddRgb : raster::OverlayBlend::Replace,
         .confidences = confidence_threshold ? reinterpret_cast<const float*>(data + state.confidences_offset) : nullptr,
         .confidence_threshold = confidence_threshold.value_or(0.0F)})));
      }

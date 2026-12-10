@@ -78,7 +78,10 @@ using mmltk::frameworks::gpu::test_support::FakeImageBackend;
 using mmltk::frameworks::gpu::test_support::RuntimeFactory;
 using namespace std::chrono_literals;
 auto await_frame(LiveSystem& live, EventGate& events, std::uint64_t completed) {
- REQUIRE(events.Wait([&] { return live.snapshot().completed_frames == completed; }));
+ const bool ready = events.Wait([&] { return live.snapshot().completed_frames == completed; });
+ const auto actual = live.snapshot();
+ INFO("expected frames=" << completed << ", actual=" << actual.completed_frames << ", running=" << actual.running << ", cancelling=" << actual.cancellation_requested);
+ REQUIRE(ready);
  return live.snapshot();
 }
 auto await_document(LiveSystem& live, EventGate& events, std::uint64_t completed) {
@@ -294,8 +297,10 @@ struct ControlledLiveCapture final {
  }
 };
 void start_camera_frame(LiveSystem& live, ControlledLiveCapture& state, VisualExtent extent) {
- state.Offer();
  static_cast<void>(live.Start({.source = LiveSource::VideoDevice, .extent = extent, .rate_cap = {240, 1}}));
+ // A stopped synthetic source must not wake the prior receiver before Start
+ // admits the new device. Native capture starts its producer in OpenCapture.
+ state.Offer();
 }
 class ControlledLiveAlgorithm : public CameraTestAlgorithm {
 public:
@@ -1544,6 +1549,7 @@ TEST_CASE("Live joins a started replacement before reporting incumbent GPU retir
  const bool old_released = GENERATE(false, true);
  const bool replacement_released = GENERATE(false, true);
  const bool borrowed_incumbent = GENERATE(false, true);
+ CAPTURE(old_released, replacement_released, borrowed_incumbent);
  class RetiringCamera final : public ControlledLiveAlgorithm {
  public:
   RetiringCamera(std::shared_ptr<ControlledLiveCapture> state, bool safe)
@@ -1566,10 +1572,21 @@ TEST_CASE("Live joins a started replacement before reporting incumbent GPU retir
  auto next = fixture_live_factory(backend, [=] { return std::make_unique<ControlledLiveAlgorithm>(replacement); }, 2);
  EventGate events;
  std::promise<LiveFailed> failure;
+ std::mutex observations_mutex;
+ std::vector<int> runtime_devices;
+ std::vector<std::string> failures;
  LiveSystem live{kDevice, [&](auto device, const auto& config, auto revisions) {
+  {
+   std::lock_guard lock(observations_mutex);
+   runtime_devices.push_back(device.device);
+  }
   return (device.device == 0 ? incumbent : next)(device, config, std::move(revisions));
  }, [&](LiveSystem::event_type event) {
-  if (auto* failed = std::get_if<LiveFailed>(&event)) failure.set_value(std::move(*failed));
+  if (auto* failed = std::get_if<LiveFailed>(&event)) {
+   std::lock_guard lock(observations_mutex);
+   failures.push_back(failed->detail);
+   if (failures.size() == 1) failure.set_value(std::move(*failed));
+  }
   events.Advance();
  }, {}, &settings};
  start_camera_frame(live, *original, {7, 3});
@@ -1595,6 +1612,14 @@ TEST_CASE("Live joins a started replacement before reporting incumbent GPU retir
  CHECK(replacement->captures == 0);
  if (old_released && replacement_released) {
   start_camera_frame(live, *replacement, {7, 3});
+  const auto recovered = events.Wait([&] { return live.snapshot().completed_frames == 2 || !live.snapshot().running; });
+  {
+   std::lock_guard lock(observations_mutex);
+   CAPTURE(runtime_devices, failures);
+   REQUIRE(recovered);
+   REQUIRE(live.snapshot().running);
+   CHECK(runtime_devices == std::vector<int>{0, 1, 1});
+  }
   static_cast<void>(await_frame(live, events, 2));
   stop_and_wait(live, events);
  } else {
@@ -2340,7 +2365,8 @@ TEST_CASE("Held Live previews and connected clicks keep their exact source and o
  auto acknowledged = live.ReadAnalysis(first_frame.frame);
  REQUIRE(acknowledged.valid());
  CHECK(acknowledged.analysis().decisions()->request->inherited_confidence == .75F);
- REQUIRE(live.AssistClick({first_frame.frame, {1}, version, first_frame.policy_revision, 0, 0, {}}).assist_pending);
+ const auto first_binding = spatial_binding(live.ImageSnapshot(first_frame.frame)->capture);
+ REQUIRE(live.AssistClick({first_frame.frame, {1}, version, first_frame.policy_revision, 0, 0, {}, imaging::AssistSeedShape::Connected, first_binding}).assist_pending);
  REQUIRE(events.Wait([&] {
   const auto s = live.snapshot();
   return !s.assist_pending && s.assist_result.has_value();
@@ -2348,6 +2374,11 @@ TEST_CASE("Held Live previews and connected clicks keep their exact source and o
  REQUIRE(live.snapshot().assist_result->swatch);
  CHECK(live.snapshot().assist_result->swatch->value == 1.F);
  CHECK(live.snapshot().hold == LiveHoldPhase::Following);
+ CHECK(live.EffectivePolicy().policy.layers.front().recipe.color.swatch.value == 1.F);
+ // Restore black support for the connected-selection checks below.
+ auto black = live.EffectivePolicy().policy.layers.front();
+ black.recipe.color.swatch = {};
+ (void)live.EditPolicy({version, media::LiveEditDelivery::Preview, media::LiveLayerEdit{{media::LiveListOperation::Replace, 0, 0}, black}});
  notify_settings = true;
  live.SettingsChanged();
  REQUIRE(live.Hold({}).hold == LiveHoldPhase::Next);
@@ -2356,7 +2387,8 @@ TEST_CASE("Held Live previews and connected clicks keep their exact source and o
  REQUIRE(following.second.WaitEntered(5s));
  const auto revised = live.EditPolicy({version, media::LiveEditDelivery::Preview, media::LiveGainEdit{4}});
  following.second.Release();
- const auto selected = await_frame(live, events, 2);
+ REQUIRE(events.Wait([&] { return live.snapshot().hold == LiveHoldPhase::Held; }));
+ const auto selected = live.snapshot();
  REQUIRE(selected.hold == LiveHoldPhase::Held);
  // CLEANUP-IGNORE: This scenario must hold and verify its own exact analysis lifetime; ReadAnalysis already owns the shared acquisition behavior.
  auto next = live.ReadAnalysis(selected.frame);
@@ -2373,9 +2405,18 @@ TEST_CASE("Held Live previews and connected clicks keep their exact source and o
  acknowledged = {};
  auto borrowed = live.BorrowDocument(selected.frame);
  REQUIRE(borrowed.valid());
- const auto preview = [&](float opacity) { return live.PreviewAssist({selected.frame, live.snapshot().policy_revision, {media::LiveAssistView::Selection, {}, {1}, opacity}}); };
+ const auto preview = [&](float opacity) { return live.PreviewAssist({selected.frame, live.snapshot().policy_revision, {media::LiveAssistView::Selection, {1}, opacity}}); };
  (void)preview(.25F);
  REQUIRE(first_preview.WaitEntered(5s));
+ const auto original_layer = live.EffectivePolicy().policy.layers.front();
+ for (const auto algorithm : {imaging::AssistEdgeAlgorithm::Canny, imaging::AssistEdgeAlgorithm::Sobel, original_layer.recipe.edge.algorithm}) {
+  auto layer = original_layer;
+  layer.recipe.edge.algorithm = algorithm;
+  const auto edited = live.EditPolicy({version, media::LiveEditDelivery::Preview, media::LiveLayerEdit{{media::LiveListOperation::Replace, 0, 0}, layer}});
+  CHECK(live.EffectivePolicy().policy.layers.front().recipe.edge.algorithm == algorithm);
+  CHECK(live.snapshot().policy_revision == edited.policy_revision);
+  CHECK(live.snapshot().frame == selected.frame);
+ }
  auto newest = preview(.75F);
  first_preview.Release();
  REQUIRE(second_preview.WaitEntered(5s));
@@ -2408,7 +2449,7 @@ TEST_CASE("Held Live previews and connected clicks keep their exact source and o
   const auto displayed = preview_read.analysis().decisions();
   auto& pending = resume ? following.resumed : following.renewed;
   following.gate = &pending;
-  (void)live.PreviewAssist({current.frame, current.policy_revision, {media::LiveAssistView::Combined, {}, {}, .6F}});
+  (void)live.PreviewAssist({current.frame, current.policy_revision, {media::LiveAssistView::Combined, {}, .6F}});
   REQUIRE(pending.WaitEntered(5s));
   if (resume) REQUIRE(live.Resume().hold == LiveHoldPhase::Following);
   const auto previous_hold = current.held_selection;
@@ -2440,16 +2481,22 @@ TEST_CASE("Held Live previews and connected clicks keep their exact source and o
  next = {};
  const auto click = [&](std::uint32_t x, std::uint32_t y, std::optional<imaging::AssistSeedOperation> op) {
   auto s = drawn();
-  auto r = live.AssistClick({s.frame, {1}, version, s.policy_revision, x, y, op});
+  auto r = live.AssistClick({s.frame, {1}, version, s.policy_revision, x, y, op, imaging::AssistSeedShape::Connected, first_binding, s.held_selection});
   REQUIRE(r.assist_pending);
   REQUIRE(events.Wait([&] {
    auto v = live.snapshot();
    return v.assist_result && !v.assist_pending;
   }));
-  return *live.snapshot().assist_result;
+  const auto result = *live.snapshot().assist_result;
+  INFO(result.detail);
+  if (!op) REQUIRE(result.swatch);
+  return result;
  };
- CHECK_THROWS_AS(live.AssistClick({selected.frame, {1}, version, current.policy_revision, 1, 1, imaging::AssistSeedOperation::Add}), contracts::BusyError);
+ CHECK_THROWS_AS(
+  live.AssistClick({selected.frame, {1}, version, current.policy_revision, 1, 1, imaging::AssistSeedOperation::Add, imaging::AssistSeedShape::Connected, first_binding, selected.held_selection}),
+  contracts::BusyError);
  CHECK(click(0, 0, {}).swatch->value == 1.F);
+ CHECK(click(1, 1, {}).swatch->value == 0.F);
  CHECK_FALSE(click(0, 0, imaging::AssistSeedOperation::Add).eligible);
  CHECK(click(1, 1, imaging::AssistSeedOperation::Add).eligible);
  (void)live.EditPolicy({version, media::LiveEditDelivery::Preview, media::LiveGainEdit{3}});
@@ -2466,6 +2513,7 @@ TEST_CASE("Held Live previews and connected clicks keep their exact source and o
  undo.value = recipe.layers[0].recipe.seeds.back();
  (void)live.EditPolicy({version, media::LiveEditDelivery::Preview, undo});
  (void)live.EditPolicy({version, media::LiveEditDelivery::Apply});
+ version = live.EffectivePolicy().settings_version;
  CHECK(settings.live_policy_candidate().policy == recipe);
  SettingsSystem reloaded;
  REQUIRE(reloaded.Load(path).applied());
@@ -2475,7 +2523,7 @@ TEST_CASE("Held Live previews and connected clicks keep their exact source and o
  CHECK(reloaded.live_policy_candidate().policy == restored_recipe);
  CHECK(borrowed.valid());
  auto previous = drawn();
- auto failed = live.PreviewAssist({previous.frame, previous.policy_revision, {media::LiveAssistView::Layer, {}, {99}, .5F}});
+ auto failed = live.PreviewAssist({previous.frame, previous.policy_revision, {media::LiveAssistView::Layer, {99}, .5F}});
  previous = drawn();
  CHECK(previous.view == failed.view);
  CHECK_FALSE(previous.view_failure.empty());
@@ -2497,13 +2545,14 @@ TEST_CASE("Held Live previews and connected clicks keep their exact source and o
   CHECK(fallback->document == previous.document);
   CHECK(read.analysis().decisions()->assist_failure == fallback->assist_failure);
  }
- CHECK_THROWS_AS(live.AssistClick({previous.frame, {1}, version, previous.policy_revision, 0, 0, {}}), contracts::BusyError);
+ CHECK(click(0, 0, {}).swatch->value == 1.F);
+ previous = drawn();
  auto retry = live.PreviewAssist({previous.frame, previous.policy_revision, failed.view.preview});
  CHECK(retry.view.revision > failed.view.revision);
  (void)drawn();
  for (bool newer : {false, true}) {
   const auto before_preview = live.snapshot();
-  (void)live.PreviewAssist({before_preview.frame, before_preview.policy_revision, {media::LiveAssistView::Combined, {}, {}, .6F}});
+  (void)live.PreviewAssist({before_preview.frame, before_preview.policy_revision, {media::LiveAssistView::Combined, {}, .6F}});
   auto held = drawn();
   REQUIRE(live.ImageSnapshot(held.frame)->preview_applied);
   auto reader = live.ReadAnalysis(held.frame);
@@ -2531,6 +2580,18 @@ TEST_CASE("Held Live previews and connected clicks keep their exact source and o
   CHECK(reader.analysis().frame().sequence == 1);
   if (!newer) REQUIRE(live.Hold({active.frame()}).held_frame == active.frame());
  }
+ // Following clicks are spatial input, not a race with recycled display slots.
+ // Keep their original UI frame identity while admitting a current clean image.
+ auto live_binding = spatial_binding(live.ImageSnapshot(live.snapshot().frame)->capture);
+ LiveAssistClick streaming{.frame = first_frame.frame, .layer = {1}, .policy_version = version, .edit_revision = live.snapshot().policy_revision, .x = 0, .y = 0, .seed = {}, .binding = live_binding};
+ REQUIRE(live.AssistClick(streaming).assist_pending);
+ REQUIRE(events.Wait([&] { return !live.snapshot().assist_pending && live.snapshot().assist_result.has_value(); }));
+ REQUIRE(live.snapshot().assist_result->swatch);
+ CHECK(live.snapshot().assist_result->swatch->value == 1.F);
+ CHECK(live.snapshot().hold == LiveHoldPhase::Following);
+ streaming.edit_revision = live.snapshot().policy_revision;
+ ++streaming.binding.geometry.generation;
+ CHECK_THROWS_AS(live.AssistClick(streaming), contracts::BusyError);
  stop_and_wait(live, events);
  CHECK(borrowed.valid());
  const auto destination = devices.size() > 1 ? devices[1].ordinal : devices.front().ordinal;
@@ -2544,7 +2605,7 @@ TEST_CASE("Held Live previews and connected clicks keep their exact source and o
  CHECK(migrated.extent == VisualExtent{8, 4});
  REQUIRE(live.Hold({migrated}).held_frame == migrated);
  auto pinned = drawn();
- auto newer = live.PreviewAssist({pinned.frame, pinned.policy_revision, {media::LiveAssistView::Combined, {}, {}, .6F}});
+ auto newer = live.PreviewAssist({pinned.frame, pinned.policy_revision, {media::LiveAssistView::Combined, {}, .6F}});
  const auto redrawn = drawn();
  // CLEANUP-IGNORE: Preview continuity and cross-device held-frame migration independently verify a view revision before reading their retained image.
  CHECK(redrawn.view == newer.view);
@@ -2574,6 +2635,7 @@ TEST_CASE("Native Live follows distinct camera detections while a consumer retai
  auto& chosen = settings_state.workflows.live;
  chosen.video_device_path = camera.path();
  chosen.capture_crop = extent;
+ chosen.capture_regions = {{0, 0, extent}};
  chosen.rate_cap = {};
  chosen.enable_model = true;
  chosen.model_source = contracts::ModelSelectionSource::Custom;

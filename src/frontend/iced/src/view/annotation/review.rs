@@ -12,6 +12,7 @@ use std::collections::VecDeque;
 
 #[derive(Default)]
 pub(super) struct Editor {
+    advanced_color: bool,
     source: Option<(u64, u64, u64, u64, Option<u16>)>,
     queue: VecDeque<Command>,
     delivery: Delivery,
@@ -299,6 +300,10 @@ impl Editor {
             command.slider = None;
         }
         match m {
+            AdvancedColor(open) => {
+                self.advanced_color = open;
+                None
+            }
             ClickTool(tool) => {
                 self.tool = tool;
                 self.pressed = false;
@@ -502,6 +507,7 @@ impl Editor {
                 )));
         }
         let edit = image_assist::Editor {
+            advanced_color: self.advanced_color,
             id: "annotation.review.assist".into(),
             recipe: &state.recipe,
             inverted: state.inverted,

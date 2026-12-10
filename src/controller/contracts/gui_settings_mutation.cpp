@@ -258,6 +258,7 @@ namespace live = backend::media::live;
   if (layer.binding && !layer.binding->valid()) return false;
   if (layer.outside_domain && !layer.domain) return false;
   if (layer.domain && (!layer.binding || !within_sample(*layer.domain, *layer.binding))) return false;
+  if (layer.create_mask && (!layer.target || !layer.domain || layer.outside_domain || layer.detection_domain)) return false;
   for (const auto& seed : layer.recipe.seeds)
    if (!layer.binding || seed.x >= layer.binding->sampled.width || seed.y >= layer.binding->sampled.height) return false;
  }
@@ -302,7 +303,8 @@ bool apply_ordered_edit(Sequence& entries, const Edit& edit, std::size_t capacit
 [[nodiscard]] bool valid_live_settings(const LiveViewState& live_settings) noexcept {
  try {
   const auto& samples = live_settings.samples;
-  return live_settings.capture_crop.valid() && samples.custom.valid() && !samples.destination.empty() && samples.destination.find('\0') == std::string::npos &&
+  return live_settings.capture_crop.valid() && !live_settings.capture_regions.empty() &&
+         std::ranges::all_of(live_settings.capture_regions, [](const auto& crop) { return crop.extent.valid(); }) && samples.custom.valid() && !samples.destination.empty() && samples.destination.find('\0') == std::string::npos &&
          samples.bin_override.find('\0') == std::string::npos && valid_live_policy(live_settings.policy) && live_settings_fit_persistence(live_settings);
  } catch (...) { return false; }
 }
@@ -403,6 +405,12 @@ bool apply_live_policy_edit(live::LiveDetectionPolicy& installed, const live::Li
    return layer != candidate.layers.end() && apply_ordered_edit(layer->recipe.seeds, edit, backend::imaging::kAssistSeedCapacity);
   } else if constexpr (std::same_as<Edit, live::LiveGainEdit>) {
    candidate.gain = edit.gain;
+   return true;
+  } else if constexpr (std::same_as<Edit, live::LiveCropRuleEdit>) {
+   if (edit.index >= backend::ml::runtime::kMaximumAnalysisRegions) return false;
+   if (candidate.crops.size() <= edit.index) candidate.crops.resize(edit.index + 1);
+   candidate.crops[edit.index] = edit.value;
+   while (!candidate.crops.empty() && candidate.crops.back() == live::LiveCropRule{}) candidate.crops.pop_back();
    return true;
   } else {
    static_assert(std::same_as<Edit, live::LivePolicyReset>);

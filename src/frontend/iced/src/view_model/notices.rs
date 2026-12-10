@@ -37,6 +37,8 @@ pub enum Origin {
     Upscale,
     PredictionInspection,
     PredictionPreview,
+    LivePreview,
+    LiveAssist,
     Request(ApplicationIntentEndpoint, u64),
     Interaction(u64),
     History,

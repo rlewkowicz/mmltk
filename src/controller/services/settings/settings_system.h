@@ -7,6 +7,8 @@
 #include <string>
 #include <string_view>
 #include <variant>
+#include <vector>
+#include "src/backend/media/live/live_capture_geometry.h"
 #include "src/controller/contracts/application_boundary.h"
 #include "src/controller/contracts/compute.h"
 #include "src/controller/contracts/explore_filter.h"
@@ -57,6 +59,11 @@ struct ExploreSettingsEdit final {
  std::optional<bool> show_original_dimensions{};
  std::optional<ExploreClassCatalogIdentity> class_catalog_identity{};
 };
+struct LiveProfileRecord final {
+ MMLTK_MINIMUM(std::uint32_t, 1) MMLTK_MAXIMUM(std::uint32_t, 1) std::uint32_t version = 1;
+ contracts::LiveViewState live;
+};
+MMLTK_REFLECT_FIELDS(LiveProfileRecord)
 class SettingsSystem final {
 public:
  struct CalibrationSourcePrecondition {
@@ -70,6 +77,7 @@ public:
  [[= contracts::reflection::direct::IntentEndpoint{}]] [[nodiscard]] contracts::SettingsUiState Update(contracts::SettingsUpdateRequest);
  [[nodiscard]] contracts::SettingsUiState Update(contracts::SettingsUpdateRequest, std::optional<CalibrationSourcePrecondition>);
  [[= contracts::reflection::direct::IntentEndpoint{}]] [[nodiscard]] contracts::SettingsUiState Reset(contracts::SettingsResetRequest);
+ [[= contracts::reflection::direct::IntentEndpoint{}]] [[nodiscard]] contracts::SettingsUiState LiveProfile(contracts::LiveProfileRequest);
  [[nodiscard]] services::SettingsMutationResult Retry();
  [[= contracts::reflection::Snapshot{contracts::kSettingsUiStateByteBudget}]] [[nodiscard]] contracts::SettingsUiState snapshot() const;
  [[nodiscard]] contracts::ValidationDisplaySettings validation_display_settings() const;
@@ -90,8 +98,10 @@ private:
  [[nodiscard]] bool PublishForLiveSettings(std::uint64_t version, const backend::media::live::LiveDisplaySettings&, bool enabled, std::function_ref<void()> publish) const;
  [[nodiscard]] LivePolicyCandidate PublishLivePolicy(const LivePolicyCandidate&);
  [[nodiscard]] LivePolicyCandidate PersistLivePolicy(const LivePolicyCandidate&, bool valid);
+ void SaveLiveCrops(std::vector<backend::media::live::LiveCropPlacement>);
+ void BindLiveProfile(const backend::media::live::LiveSpatialBinding&);
  [[nodiscard]] contracts::GuiSettingsState mutation_candidate() const;
- [[nodiscard]] services::SettingsMutationResult persist(contracts::GuiSettingsState, bool preserve_retry_on_failure = false);
+ [[nodiscard]] services::SettingsMutationResult persist(contracts::GuiSettingsState, bool preserve_retry_on_failure = false, std::optional<std::vector<contracts::LiveProfileName>> profiles = {});
  void publish(const services::SettingsMutationResult&) noexcept;
  std::mutex mutation_mutex_;
  mutable std::mutex mutex_;

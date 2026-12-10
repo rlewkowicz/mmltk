@@ -11,6 +11,8 @@
 #include <stop_token>
 #include <memory>
 #include <string>
+#include <span>
+#include <vector>
 namespace mmltk::backend::media::live {
 class LivePerformanceTracker;
 class LiveAnalyzerWorker final {
@@ -23,6 +25,7 @@ public:
  void configure_policy(std::shared_ptr<const LivePolicyRead>, LiveViewRequest = {});
  void configure(bool enabled, LiveDisplaySettings);
  void reset_input();
+ void configure_regions(std::span<const VisualRegion>, VisualRegion bounds);
  void offer(DeviceFrameLease);
  void cancel();
  void stop();
@@ -55,6 +58,7 @@ private:
  std::unique_ptr<ResultStorage> results_;
  LiveAnalysisProviderFactory factory_;
  DeviceFrameLease latest_, pending_;
+ std::vector<ml::runtime::AnalysisRegion> regions_;
  LiveAnalyzedInput completed_;
  LiveModelState state_;
  std::jthread worker_;

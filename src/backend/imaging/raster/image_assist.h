@@ -84,12 +84,22 @@ struct AssistImage {
 // Supply the layers applicable to this class, in recipe order, with a null
 // recipe for a disabled layer when preserving preview indices. Domain, seeds,
 // mask placement and continuous boxes are in crop-local pixels.
+struct AssistInstance;
 struct AssistLayer {
  const ImageAssistRecipe* recipe{};
  std::optional<VisualRegion> domain{};
  float signed_weight = 1;
  bool inverted = false;
  bool outside_domain = false;
+ // Present, even when empty, limits this layer to the supplied detection boxes.
+ std::optional<std::span<const AssistInstance>> detections{};
+ AssistMaskOperation mask_operation = AssistMaskOperation::None;
+ bool visible = true;
+ // Pixel-only edits retain their signed diagnostic preview without changing a
+ // detection's confidence. They still participate in ordered mask refinement.
+ bool contributes_evidence = true;
+ bool require_containment = false;  // Restrict refinement to instances fully within the rectangular domain.
+ bool clip_to_domain = false;  // Remove the crossing instance's pixels outside this layer's domain.
 };
 enum class AssistMaskFormat { Binary8, Logits16, Logits32 };
 struct AssistInstance {
@@ -99,6 +109,21 @@ struct AssistInstance {
  AssistMaskFormat format{};
  VisualExtent mask_extent{};
  VisualRegion placement{};
+ // Hard crop-local region union: bounds the starting mask and final refinement.
+ std::span<const VisualRegion> clip_regions{};
+};
+// Caller-owned reusable device storage, retained by submission custody. Bounds
+// are delivered only after successful completion; an empty bound means no mask.
+struct AssistRefinement {
+ std::uint8_t* mask{};
+ std::size_t mask_bytes{};
+ VisualRegion area{}, bounds{};
+ bool clipped = false;
+};
+struct AssistMaskOcclusion {
+ AssistRefinement mask;
+ std::uint32_t order{};
+ bool occludes = true;
 };
 struct AssistPreview {
  std::optional<std::size_t> layer{};  // No layer requests the combined signed field.
@@ -107,6 +132,7 @@ struct AssistPreview {
  bool selection = false;   // One layer's post-inversion support (membership > 0).
  bool monochrome = false;  // White coverage preview retains fractional selection strength.
  bool edges = false;       // Show its edge barriers instead of the final selection.
+ bool black_white = false; // Opaque black background and white selected pixels.
 };
 struct AssistDeviceResult {
  VisualExtent extent{};
@@ -132,6 +158,8 @@ struct AssistSubmission {
  // Select the layer with AssistPreview::layer. Replace runs only on success,
  // after the exact post-inversion selection and any consumer work have settled.
  AssistCompactSelection* compact_selection{};
+ std::span<AssistRefinement> refinements{};  // Empty or parallel to instances; null targets bypass refinement.
+ bool fit_bounds = true;  // Defer compact bounds when a following device edit fits them.
 };
 class AssistFrame final {
  friend class ImageAssistWorkspace;
@@ -159,6 +187,9 @@ public:
  // Returns false on cancellation before delivery. Failed submissions settle any enqueued reads.
  [[nodiscard]] bool Evaluate(const AssistFrame&, std::span<const AssistLayer>, std::span<const AssistInstance>, std::span<float> evidence, AssistPreview = {}, AssistSubmission submission = {},
   const Consumer& consume = {}, std::stop_token = {});
+ // Cuts only covered pixels of lower-order masks. Equal orders keep overlap.
+ // Reuses device ownership storage and pinned compact bounds; pixels stay on GPU.
+ [[nodiscard]] bool Occlude(const AssistFrame&, std::span<AssistMaskOcclusion>, AssistLease, std::stop_token = {});
  void Wait();
  [[nodiscard]] std::size_t device_capacity_bytes() const noexcept;
 

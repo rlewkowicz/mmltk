@@ -124,7 +124,7 @@ private:
   void deactivate() noexcept;
   void collect_retired();
   void close_transfer() noexcept;
-  capture::Status activate(LiveOutputGeometry, const capture::ScreenFrame* = nullptr, bool permit_capacity_refusal = false, std::stop_token withdrawn = {});
+  capture::Status activate(LiveOutputGeometry, std::span<const VisualRegion>, const capture::ScreenFrame* = nullptr, bool permit_capacity_refusal = false, std::stop_token withdrawn = {});
   void capture_step();
   void drain();
   Impl& owner;

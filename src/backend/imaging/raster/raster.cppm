@@ -39,6 +39,11 @@ using PointBuffer = detail::draw_launch::PointBuffer;
 using EdgeBuffer = detail::draw_launch::EdgeBuffer;
 using BoxLabelInputs = detail::draw_launch::BoxLabelInputs;
 using MaskBoxLabelInputs = detail::draw_launch::MaskBoxLabelInputs;
+using OverlayBlend = detail::draw_launch::OverlayBlend;
+using MaskProjection = detail::draw_launch::MaskProjection;
+using MaskStack = detail::draw_launch::MaskStack;
+using MaskPatch = detail::draw_launch::MaskPatch;
+using RegionClip = detail::draw_launch::RegionClip;
 struct NativeStream {
  std::uintptr_t value = 0U;
  NativeStream() noexcept = default;
@@ -80,13 +85,19 @@ struct InstanceOverlayRgbaWork final {
  int box_thickness = 1;
  NativeStream stream{};
  bool labels = true;
- bool add_rgb_to_existing = false;
+ OverlayBlend blend = OverlayBlend::Replace;
  const float* confidences = nullptr;
  float confidence_threshold = 0.0F;
  MaskLogits mask_logits{};
  // Ordered indices into the original instance planes, or a dense identity prefix.
  const std::uint32_t* indices{};
  int index_count{};
+ MaskProjection mask_projection{};
+ IntRect region{};
+ MaskStack mask_stack{};
+ bool uniform_mask_color = false;
+ RgbColor mask_color{};
+ const RegionClip* allowed_regions{};
 };
 struct CompositeRgbaOverBgrWork final {
  MutableBytes base_bgr{};
@@ -119,6 +130,8 @@ struct MaskRgbaWork final {
  const std::uint8_t* mask = nullptr;
  RgbaColor color{};
  NativeStream stream{};
+ MaskStack mask_stack{};
+ RegionClip allowed_regions{};
 };
 struct MaskRunsRgbaWork final {
  MutableBytes overlay{};
@@ -136,6 +149,7 @@ struct BoxOutlineRgbaWork final {
  int thickness = 1;
  NativeStream stream{};
  IntRect clip{0, 0, 2147483647, 2147483647};
+ RegionClip allowed_regions{};
 };
 struct SelectionHandlesRgbaWork final {
  MutableBytes overlay{};

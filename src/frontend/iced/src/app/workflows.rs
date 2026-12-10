@@ -1335,6 +1335,19 @@ impl App {
         use crate::generated::*;
         use crate::view::live::Command;
         match outcome {
+            crate::view::live::Outcome::Profile(request) => {
+                if !self.submit_intent(ApplicationIntentEndpoint::SettingsLiveProfile, move |id| {
+                    encode_settings_LiveProfile(id, request)
+                }) {
+                    self.workspace.live_editor().profile_reply(false);
+                }
+            }
+            crate::view::live::Outcome::SourceEdited(schedule) => {
+                if self.workspace.live_source() == LiveSource::VideoDevice {
+                    self.refresh_live_devices();
+                }
+                return self.handle_settings_schedule(schedule);
+            }
             crate::view::live::Outcome::PolicyQueued => self.drain_live_policy(),
             crate::view::live::Outcome::PreviewQueued => self.drain_live_preview(),
             crate::view::live::Outcome::Dialog(id) => {
@@ -1360,7 +1373,7 @@ impl App {
                         .submit_intent(ApplicationIntentEndpoint::LiveKeep, move |id| {
                             encode_live_Keep(id, frame)
                         }),
-                    Command::AssistClick(click, hold, binding) => {
+                    Command::AssistClick(click) => {
                         let mut correlation = 0;
                         let ok =
                             self.submit_intent(ApplicationIntentEndpoint::LiveAssistClick, |id| {
@@ -1368,12 +1381,7 @@ impl App {
                                 encode_live_AssistClick(id, click.clone())
                             });
                         if ok {
-                            self.workspace.live_editor().admit_click(
-                                correlation,
-                                click,
-                                hold,
-                                binding,
-                            );
+                            self.workspace.live_editor().admit_click(correlation, click);
                         }
                         ok
                     }
@@ -1806,6 +1814,15 @@ mod tests {
                     )),
                 );
             }
+            let updated = next_intent(&mut capture, ApplicationIntentEndpoint::SettingsUpdate);
+            let mut saved = app.model.settings_snapshot.clone().unwrap();
+            saved.revision += 1;
+            saved.settingsstate = app.settings.draft().unwrap().clone();
+            app.model.reduce_reply(
+                updated.correlation,
+                Ok(crate::generated::ApplicationReply::SettingsUpdate(saved)),
+            );
+            app.settle_settings_reply(Some(ApplicationIntentEndpoint::SettingsUpdate), true, false);
             drop(app.on_workspace(handled(crate::view::live::Message::StartRequested)));
             let intent = next_intent(&mut capture, ApplicationIntentEndpoint::LiveStart);
             assert_eq!(
@@ -2132,7 +2149,7 @@ mod tests {
     #[test]
     fn leaving_live_finishes_the_pressed_region_after_its_preview_reply() {
         use crate::application_codec::IntoApplicationValue;
-        use crate::generated::LiveClassEditOrLiveRegionEditOrLiveLayerEditOrLiveSeedEditOrLiveGainEditOrLivePolicyResetVariant as Mutation;
+        use crate::generated::LiveClassEditOrLiveRegionEditOrLiveLayerEditOrLiveSeedEditOrLiveGainEditOrLivePolicyResetOrLiveCropRuleEditVariant as Mutation;
         use crate::generated::*;
         use crate::presentation_surface::{self as surface, Placement};
         use crate::view::live::{LiveTree, Message as LiveMessage, Panel};
@@ -2422,6 +2439,7 @@ mod tests {
                     let crop = LiveCrop {
                         identity: state.capture.identity.clone(),
                         region: state.capture.defaultcrop.clone(),
+                        regions: Vec::new(),
                     };
                     assert_eq!(
                         intent,
@@ -2533,6 +2551,7 @@ mod tests {
                 LiveCrop {
                     identity: identity.clone(),
                     region: draft,
+                    regions: Vec::new(),
                 }
             )
             .record
@@ -2605,6 +2624,7 @@ mod tests {
         let committed = LiveCrop {
             identity,
             region: state.capture.committed,
+            regions: Vec::new(),
         };
         assert_eq!(
             sent[0],

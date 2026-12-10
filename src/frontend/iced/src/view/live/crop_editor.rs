@@ -25,6 +25,11 @@ pub(crate) const PREVIEW_ID: &str = "live.crop.preview";
 pub enum Edit {
     Width(String),
     Height(String),
+    X(String),
+    Y(String),
+    Select(usize),
+    Add,
+    Remove,
     Drag(VisualRegion),
     Center,
     Reset,
@@ -35,6 +40,9 @@ pub(super) struct Editor {
     crop: LiveCrop,
     width: String,
     height: String,
+    x: String,
+    y: String,
+    selected: usize,
 }
 
 impl Editor {
@@ -49,13 +57,21 @@ impl Editor {
         {
             return;
         }
-        let region = capture.committed.clone();
+        let region = capture
+            .regions
+            .first()
+            .unwrap_or(&capture.committed)
+            .clone();
         *editor = Some(Self {
             width: region.width.to_string(),
             height: region.height.to_string(),
+            x: offset(region.x, region.width, capture.sourceextent.width).to_string(),
+            y: offset(region.y, region.height, capture.sourceextent.height).to_string(),
+            selected: 0,
             crop: LiveCrop {
                 identity: capture.identity.clone(),
                 region,
+                regions: capture.regions.clone(),
             },
         });
     }
@@ -76,6 +92,9 @@ impl Editor {
             && self.width.parse() == Ok(region.width)
             && self.height.parse() == Ok(region.height)
             && admitted(region, capture)
+            && self.x.parse() == Ok(offset(region.x, region.width, capture.sourceextent.width))
+            && self.y.parse() == Ok(offset(region.y, region.height, capture.sourceextent.height))
+            && self.crop.regions.iter().all(|r| admitted(r, capture))
     }
 
     pub(super) fn edit(
@@ -89,6 +108,43 @@ impl Editor {
         }
         let region = &mut self.crop.region;
         match edit {
+            Edit::Select(index) if index < self.crop.regions.len() => {
+                self.selected = index;
+                self.replace(self.crop.regions[index].clone());
+            }
+            Edit::Add if self.crop.regions.len() < capture.maximumregions as usize => {
+                if self.crop.regions.is_empty() {
+                    self.crop.regions.push(self.crop.region.clone());
+                }
+                let added = self.crop.region.clone();
+                self.selected = self.crop.regions.len();
+                self.crop.regions.push(added);
+            }
+            Edit::Remove if self.crop.regions.len() > 1 => {
+                self.crop.regions.remove(self.selected);
+                self.selected = self.selected.min(self.crop.regions.len() - 1);
+                self.replace(self.crop.regions[self.selected].clone());
+            }
+            Edit::X(value) => {
+                self.x = value;
+                if let Some(x) = position(&self.x, region.width, capture.sourceextent.width) {
+                    region.x = x;
+                }
+                if let Some(selected) = self.crop.regions.get_mut(self.selected) {
+                    *selected = self.crop.region.clone();
+                }
+                return None;
+            }
+            Edit::Y(value) => {
+                self.y = value;
+                if let Some(y) = position(&self.y, region.height, capture.sourceextent.height) {
+                    region.y = y;
+                }
+                if let Some(selected) = self.crop.regions.get_mut(self.selected) {
+                    *selected = self.crop.region.clone();
+                }
+                return None;
+            }
             Edit::Width(value) => {
                 self.width = value;
                 if let Some(width) = dimension(
@@ -118,10 +174,26 @@ impl Editor {
                 let centered = region.clone();
                 self.replace(centered);
             }
-            Edit::Reset => self.replace(capture.defaultcrop.clone()),
+            Edit::Reset => {
+                self.crop.regions = capture.defaultregions.clone();
+                self.selected = 0;
+                self.replace(
+                    self.crop
+                        .regions
+                        .first()
+                        .unwrap_or(&capture.defaultcrop)
+                        .clone(),
+                );
+            }
             Edit::Apply if self.valid(capture) => return Some(self.crop.clone()),
             _ => {}
         }
+        if let Some(selected) = self.crop.regions.get_mut(self.selected) {
+            *selected = self.crop.region.clone();
+        }
+        let r = &self.crop.region;
+        self.x = offset(r.x, r.width, capture.sourceextent.width).to_string();
+        self.y = offset(r.y, r.height, capture.sourceextent.height).to_string();
         None
     }
 
@@ -131,12 +203,53 @@ impl Editor {
         enabled: bool,
     ) -> Element<'a, Message> {
         let message = move |edit| Message::Crop(capture.identity.clone(), edit);
-        row![
+        let mut choices = row![].spacing(8);
+        for index in 0..self.crop.regions.len().max(1) {
+            choices = choices.push(
+                button(text(format!("Crop {}", index + 1)))
+                    .style(if index == self.selected {
+                        crate::fluent_theme::button_primary
+                    } else {
+                        crate::fluent_theme::button_secondary
+                    })
+                    .on_press_maybe(enabled.then(|| message(Edit::Select(index)))),
+            );
+        }
+        choices = choices.push(
+            container(
+                button("Add crop").on_press_maybe(
+                    (enabled && self.crop.regions.len() < capture.maximumregions as usize)
+                        .then(|| message(Edit::Add)),
+                ),
+            )
+            .id("live.crop.add"),
+        );
+        choices = choices.push(
+            container(button("Remove crop").on_press_maybe(
+                (enabled && self.crop.regions.len() > 1).then(|| message(Edit::Remove)),
+            ))
+            .id("live.crop.remove"),
+        );
+        let dimensions = row![
             column![
                 text("Width (px)"),
                 text_input("Width", &self.width)
                     .id("live.crop.width")
                     .on_input_maybe(enabled.then_some(move |value| message(Edit::Width(value))))
+                    .width(95)
+            ],
+            column![
+                text("Offset X (px)"),
+                text_input("0", &self.x)
+                    .id("live.crop.x")
+                    .on_input_maybe(enabled.then_some(move |v| message(Edit::X(v))))
+                    .width(95)
+            ],
+            column![
+                text("Offset Y (px)"),
+                text_input("0", &self.y)
+                    .id("live.crop.y")
+                    .on_input_maybe(enabled.then_some(move |v| message(Edit::Y(v))))
                     .width(95)
             ],
             column![
@@ -149,11 +262,12 @@ impl Editor {
             container(button("Center").on_press_maybe(enabled.then(|| message(Edit::Center))))
                 .id("live.crop.center"),
             container(
-                button("Reset to default").on_press_maybe(enabled.then(|| message(Edit::Reset)))
+                button("Reset to saved layout")
+                    .on_press_maybe(enabled.then(|| message(Edit::Reset)))
             )
             .id("live.crop.reset"),
             container(
-                button("Apply")
+                button("Apply and save")
                     .style(crate::fluent_theme::button_primary)
                     .on_press_maybe((enabled && self.valid(capture)).then(|| message(Edit::Apply)))
             )
@@ -161,8 +275,8 @@ impl Editor {
         ]
         .spacing(8)
         .align_y(iced::Bottom)
-        .wrap()
-        .into()
+        .wrap();
+        column![choices.wrap(), dimensions].spacing(8).into()
     }
 
     pub(super) fn overlay<'a>(
@@ -173,11 +287,25 @@ impl Editor {
     ) -> Element<'a, Message> {
         Element::new(Overlay {
             region: &self.crop.region,
+            regions: &self.crop.regions,
+            selected: self.selected,
             capture,
             surface,
             enabled,
         })
     }
+}
+fn offset(position: u32, size: u32, source: u32) -> i64 {
+    position as i64 - ((source - size) / 2) as i64
+}
+fn position(text: &str, size: u32, source: u32) -> Option<u32> {
+    let position = text
+        .parse::<i64>()
+        .ok()?
+        .checked_add(((source - size) / 2) as i64)?;
+    (0..=(source - size) as i64)
+        .contains(&position)
+        .then_some(position as u32)
 }
 
 fn admitted(region: &VisualRegion, capture: &LiveCaptureFacts) -> bool {
@@ -233,6 +361,8 @@ impl Drag {
 
 struct Overlay<'a> {
     region: &'a VisualRegion,
+    regions: &'a [VisualRegion],
+    selected: usize,
     capture: &'a LiveCaptureFacts,
     surface: Surface,
     enabled: bool,
@@ -299,6 +429,19 @@ impl Overlay<'_> {
                         origin: presentation_surface::source_boundary(image, point, extent),
                         region: self.region.clone(),
                     });
+                } else if let Some(point) = cursor.position() {
+                    let (x, y) = presentation_surface::source_boundary(image, point, extent);
+                    if let Some(index) = self.regions.iter().position(|r| {
+                        x >= r.x as f32
+                            && y >= r.y as f32
+                            && x < (r.x + r.width) as f32
+                            && y < (r.y + r.height) as f32
+                    }) {
+                        shell.publish(Message::Crop(
+                            self.capture.identity.clone(),
+                            Edit::Select(index),
+                        ));
+                    }
                 }
                 shell.capture_event();
             }
@@ -458,7 +601,7 @@ impl Widget<Message, Theme, iced::Renderer> for Overlay<'_> {
                     height: crop.height,
                 },
             ] {
-                if bounds.width > 0.0 && bounds.height > 0.0 {
+                if self.regions.len() <= 1 && bounds.width > 0.0 && bounds.height > 0.0 {
                     renderer.fill_quad(
                         renderer::Quad {
                             bounds,
@@ -467,6 +610,33 @@ impl Widget<Message, Theme, iced::Renderer> for Overlay<'_> {
                         Color::from_rgba(0.0, 0.0, 0.0, 0.56),
                     );
                 }
+            }
+            for (index, region) in self.regions.iter().enumerate() {
+                if index == self.selected {
+                    continue;
+                }
+                let bounds = Rectangle {
+                    x: image.x
+                        + region.x as f32 * image.width / self.capture.sourceextent.width as f32,
+                    y: image.y
+                        + region.y as f32 * image.height / self.capture.sourceextent.height as f32,
+                    width: region.width as f32 * image.width
+                        / self.capture.sourceextent.width as f32,
+                    height: region.height as f32 * image.height
+                        / self.capture.sourceextent.height as f32,
+                };
+                renderer.fill_quad(
+                    renderer::Quad {
+                        bounds,
+                        border: Border {
+                            width: 2.0,
+                            color: Color::from_rgb(0.3, 0.75, 1.0),
+                            ..Default::default()
+                        },
+                        ..Default::default()
+                    },
+                    Color::from_rgba(0.3, 0.75, 1.0, 0.08),
+                );
             }
             renderer.fill_quad(
                 renderer::Quad {
@@ -504,6 +674,61 @@ mod tests {
     use super::*;
     use crate::view_model::test_support::{physical_frame, physical_surface, screen_editing};
     use iced::Point;
+
+    #[test]
+    fn multiple_crops_edit_independently_with_exact_saved_offsets() {
+        let mut capture = screen_editing().capture;
+        capture.sourceextent = crate::generated::VisualExtent {
+            width: 1920,
+            height: 1080,
+        };
+        capture.maximumcrop = capture.sourceextent.clone();
+        capture.maximumregions = 16;
+        capture.regions = vec![
+            VisualRegion {
+                x: 744,
+                y: 274,
+                width: 432,
+                height: 432,
+            },
+            VisualRegion {
+                x: 344,
+                y: 324,
+                width: 432,
+                height: 432,
+            },
+            VisualRegion {
+                x: 1144,
+                y: 324,
+                width: 432,
+                height: 432,
+            },
+        ];
+        capture.defaultregions = capture.regions.clone();
+        capture.committed = VisualRegion {
+            x: 344,
+            y: 274,
+            width: 1232,
+            height: 482,
+        };
+        let mut draft = None;
+        Editor::sync(&mut draft, Some(&capture));
+        let editor = draft.as_mut().unwrap();
+        assert_eq!((&editor.x[..], &editor.y[..]), ("0", "-50"));
+        editor.edit(&capture.identity, Edit::Select(1), &capture);
+        editor.edit(&capture.identity, Edit::X("-410".into()), &capture);
+        let applied = editor
+            .edit(&capture.identity, Edit::Apply, &capture)
+            .unwrap();
+        assert_eq!(applied.regions[1].x, 334);
+        assert_eq!(applied.regions[0], capture.regions[0]);
+        editor.edit(&capture.identity, Edit::Add, &capture);
+        assert_eq!(editor.crop.regions.len(), 4);
+        editor.edit(&capture.identity, Edit::Remove, &capture);
+        assert_eq!(editor.crop.regions.len(), 3);
+        editor.edit(&capture.identity, Edit::Reset, &capture);
+        assert_eq!(editor.crop.regions, capture.defaultregions);
+    }
 
     #[test]
     fn exact_sizes_reset_and_identity_follow_native_geometry() {
@@ -588,6 +813,8 @@ mod tests {
         ] {
             let overlay = Overlay {
                 region: &region,
+                regions: &[],
+                selected: 0,
                 capture: &capture,
                 surface,
                 enabled: true,
@@ -617,6 +844,8 @@ mod tests {
         capture.identity.session += 1;
         let overlay = Overlay {
             region: &region,
+            regions: &[],
+            selected: 0,
             capture: &capture,
             surface,
             enabled: true,
@@ -638,6 +867,8 @@ mod tests {
         let surface = physical_surface(physical_frame(1, 10, 11, 931, 522));
         let overlay = Overlay {
             region: &capture.committed,
+            regions: &[],
+            selected: 0,
             capture: &capture,
             surface,
             enabled: true,

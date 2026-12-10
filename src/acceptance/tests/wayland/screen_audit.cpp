@@ -708,13 +708,17 @@ void ScreenAudit::check(std::string_view profile, const std::filesystem::path& a
     const auto marker_x = draw.at("extent")[0].get<unsigned>() / 2 + 2;
     const auto marker_y = draw.at("extent")[1].get<unsigned>() / 2 + 2;
     const bool marker = monitor.sequence_marker && x >= marker_x && x < marker_x + monitor.marker_size && y >= marker_y && y < marker_y + monitor.marker_size;
+    if (marker && kind != "marker") ++counts["marker"];
     const auto bgr = marker ? backend::media::capture::test_support::MonitorPattern::marker_color(scalar(delivered, "producer_sequence")) : monitor.pixel(x, y);
     REQUIRE(sample[6] == 255);
     for (unsigned channel = 0; channel < 3; ++channel) {
      const auto actual = sample[3 + channel].get<int>();
      const int expected = bgr[2 - channel];
      CAPTURE(x, y, kind, channel, expected, actual);
-     if (kind == "marker") {
+     if (kind == "gap" || kind == "gap-edge") {
+      REQUIRE_FALSE(preview);
+      REQUIRE(actual <= 1);
+     } else if (kind == "marker") {
       REQUIRE(marker);
       REQUIRE(std::abs(actual - expected) <= 1);
      } else if (kind == "handle")
@@ -725,6 +729,19 @@ void ScreenAudit::check(std::string_view profile, const std::filesystem::path& a
       const double shaded = linear * .44;
       const auto encoded = 255 * (shaded <= .0031308 ? 12.92 * shaded : 1.055 * std::pow(shaded, 1 / 2.4) - .055);
       REQUIRE(std::min(std::abs(actual - expected * .44), std::abs(actual - encoded)) <= 4);
+     } else if (kind.starts_with("crop-tint-")) {
+      REQUIRE(preview);
+      REQUIRE(full);
+      const auto layers = std::stoul(kind.substr(10));
+      REQUIRE(layers > 0);
+      REQUIRE(layers <= 2);
+      const double tint = std::array{.3, .75, 1.0}[channel];
+      const auto linear = [](double c) { return c <= .04045 ? c / 12.92 : std::pow((c + .055) / 1.055, 2.4); };
+      const auto retained = std::pow(.92, static_cast<double>(layers));
+      const auto blended = linear(expected / 255.) * retained + linear(tint) * (1 - retained);
+      const auto encoded = 255 * (blended <= .0031308 ? 12.92 * blended : 1.055 * std::pow(blended, 1 / 2.4) - .055);
+      const auto unencoded = expected * retained + 255 * tint * (1 - retained);
+      REQUIRE(std::min(std::abs(actual - encoded), std::abs(actual - unencoded)) <= 4);
      } else {
       REQUIRE((kind == "edge" || kind == "clean"));
       if (masks && !preview && stage != "MaskOff") {
@@ -741,9 +758,12 @@ void ScreenAudit::check(std::string_view profile, const std::filesystem::path& a
    if (full && (stage == "Initial" || stage == "Refreshed" || stage == "Restarted" || stage == "RestartedRefreshed")) REQUIRE(counts["marker"] == 1);
    if (preview) {
     REQUIRE(counts["handle"] == 2);
-    REQUIRE(counts["shaded"] > 0);
-   } else
-    REQUIRE(counts["edge"] == 2);
+    if (full) REQUIRE(counts["crop-tint-1"] > 0);
+    else REQUIRE(counts["shaded"] > 0);
+   } else {
+    REQUIRE(counts["edge"] + counts["gap-edge"] == 2);
+    if (full && (stage == "Native" || stage == "Onnx" || stage == "TensorRt")) REQUIRE(counts["gap"] > 0);
+   }
   } else
    REQUIRE(draw.at("samples").empty());
   const auto commit = committed_.find({physical.first, input});

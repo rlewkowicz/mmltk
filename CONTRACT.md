@@ -119,9 +119,12 @@ backpressure. Continuous monitor capture at a known cadence targets a usable GPU
 input within one source period. Raw preview gives way to an immutable analyzed
 image paired with its exact source, original confidence and decisions.
 
-Screen and camera start with the saved, centered crop bounded by the source and
-receiver. Editing previews the full source and pauses inference. Applying or
-cancelling resumes crop-local products on the same session and retained model.
+Screen and camera start with saved crop regions bounded by the source and
+receiver. Each region has independent retained inference execution and input
+storage. The regions share a captured frame; results join in common coordinates
+and overlapping duplicate detections are suppressed. Editing previews the full
+source and pauses inference. Applying or cancelling resumes the combined product
+on the same session, retaining engines for existing regions.
 Holding a result preserves it for inspection while capture continues. Stopping
 preserves the last processed image for editing and upscaling. Readers retain
 their images across capture GPU changes.
@@ -129,12 +132,28 @@ their images across capture GPU changes.
 Settings persists ordered class, region and assist preferences. Live owns
 effective decisions and previews. Class rules retain catalog meaning and
 spatial rules apply to their admitted capture mapping. Live and Annotation
-share color, edge and connected-selection semantics. Live collects qualifying
-background examples or a user-kept sample. Annotation owns reviewed edits,
+share color, edge and connected-selection semantics.
+Ordered assist layers refine current masks and fitted boxes independently of
+assist-overlay visibility, while retaining original model geometry and confidence
+for review. Class regions can build masks from current image selections where
+the model supplies no qualifying object. Each frame re-evaluates the region's
+recipe; model confidence remains an inference fact. Saved samples and Annotation
+receive the edited masks, including masks authored without a model detection.
+Class stacking removes front-mask coverage from lower classes consistently in
+the workspace and training samples, retaining transparent holes and equal-level
+overlap. All classes begin at the back until the user changes their order.
+Live collects qualifying background examples or a user-kept sample. Whole inference crops can be designated
+as background and independently included in automatic collection; each qualifying
+crop publishes its own clean resized image with empty labels. Annotation owns reviewed edits,
 history and explicit publication of a reviewed revision. Both publish clean
 whole-crop pixels and corresponding training labels using the same Directory
 format. Dataset supplies validated compiled geometry when requested. Capture,
 model input and saved image dimensions remain independent.
+
+Optional Live tracking retains object identity across frames and crop boundaries.
+Smoothing uses recent observations of stitched objects and aligns their displayed
+boxes and masks. Original model geometry and confidence remain available for
+training and review.
 
 Rust/Iced provides responsive themed workflows, retained interaction state, and
 operation-local progress. The Train dashboard shows the active training or

@@ -408,13 +408,47 @@ low-threshold pixels with eight-connectivity, then retains components that
 reach the high threshold. Connected selection labels eligible pixels inside the active
 domain (inside or outside its rectangle), applies wand and brush Add/Subtract
 operations in order, and can grow, shrink, close or feather the result. Color
-membership and solid coverage produce fractional evidence; brush radius and
+membership and solid coverage produce fractional selection coverage; brush radius and
 hardness control circular dabs. Optional boundary inclusion adds adjacent edge
 pixels. NPP handles component labeling, morphology and box-filter feathering;
-CUDA folds selection operations and reduces instance evidence. Live preview and
-decision scoring share the decision worker and reuse the same completed forward.
-Workspaces reuse device scratch and pinned readback capacity. Color
-picks, compact seed eligibility, candidate evidence and requested mask runs
+CUDA folds selection operations. Live preview and ordered mask refinement
+share the decision worker and reuse the same completed forward. Live disables
+confidence-evidence reductions and retains the model's original scores. Detection
+and authored-region masks occupy compact ROIs in retained high-water GPU storage.
+Preview and mask pools grow to the admitted readers' concurrency high water;
+each slot becomes reusable only after its last retained reader releases it.
+Optional class stacking resolves one device pixel-ownership map with two sweeps
+of compact mask support, rather than pairwise mask intersections. It removes
+covered pixels in place and reads back only fitted bounds through pinned storage.
+The display resolves mask order in projected coordinates after smoothing, using
+reusable device ownership storage shared across crop and authored-mask draws.
+Workspaces reuse device scratch and pinned readback capacity. Scratch growth and
+retirement use stream-ordered allocations on the owning worker, with completion
+proved before resource release. Within an evaluation, identical consecutive
+edge settings and processing areas reuse their edge map; an edge-only preview skips wand and cleanup
+work. Refinement skips membership-output kernels when no output is requested.
+Edge filters use the layer or target rectangle with a filter halo, retaining
+source coordinates in compact edge storage. Mask cleanup works on the target
+ROI; outside-region selections retain the full source scope. Smart fill builds
+three device histograms from the incoming mask, takes channel-wise trimmed means,
+and labels fixed-color-range support bounded by separable hint dilation and the
+edge map. Component selection uses overlap with the original hint. Optional
+edge-gap closing precedes this traversal. Closing and hint dilation use NPP's
+rectangular max/min filters, passing dimensions directly instead of a device
+structuring mask. The final support constrains later
+contour cleanup. Pixel processing and component choice stay on the GPU, with
+reused workspace storage and no image download for the hint.
+Component counting aggregates equal labels within each warp, and largest-island
+selection reduces each block before updating the shared maximum. Refined-mask
+drawing limits raster coverage to the transformed fitted bounds.
+Opening an assist workspace preloads its own CUDA kernels and prepares NPP's
+filter families on a private 32×32 tile before admitting frames. Initialization
+storage is released on the worker stream before binding the source; the configured
+byte budget bounds retained evaluation scratch. This moves first-use filter
+initialization out of recipe changes while preserving the loading policy of model
+runtimes such as TensorRT.
+See [NVIDIA's lazy-loading concurrency guidance](https://docs.nvidia.com/cuda/cuda-programming-guide/04-special-topics/lazy-loading.html).
+Color picks, compact seed eligibility, fitted bounds and requested mask runs
 are read from the exact source under the GPU owner's completion rules.
 [Shared recipes](../src/backend/imaging/image_assist_settings.h) · [Workspace and NPP operations](../src/backend/imaging/raster/image_assist.cpp) · [GPU kernels](../src/backend/imaging/raster/image_assist.cu)
 

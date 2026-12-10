@@ -216,6 +216,10 @@ struct JsonFieldReader {
    if (found != json.end()) {
     auto candidate = persisted_record(value);
     apply_known_json_fields<T>(candidate, *found);
+    if constexpr (std::same_as<T, LiveViewState>) {
+     std::vector<std::byte> scratch(record_limits<T>.max_bytes);
+     frameworks::serialization::complete_reflected_json(candidate, value, scratch, record_limits<T>);
+    }
     value = mmltk::frameworks::serialization::decode_reflected_json<T>(candidate.dump(), record_limits<T>);
    }
   } else if constexpr (std::is_same_v<T, mmltk::backend::data::BenchmarkDatasetVariant> || std::is_same_v<T, mmltk::backend::data::CoconutValidation>) {

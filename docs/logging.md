@@ -779,6 +779,22 @@ source offset. The gated Iced surface records `iced.live.region_controls`,
 gesture admission when investigating an editing issue.
 [Native decision records](../src/backend/media/live/live_analyzer_worker.cpp) · [Iced input](../src/frontend/iced/src/view/live.rs)
 
+At native trace level, `live.mask.frame` records visible model and authored counts,
+policy/view revisions and assist refusal for each newly prepared drawing.
+`live.mask.geometry` identifies each drawn mask as `model`, `refined` or
+`authored`, with its class, candidate, track or authoring layer, observed and
+displayed boxes, mask placement and storage address. Coordinates are relative to
+the combined captured image. Merged members share the observed group box and
+display transform; their placements identify their individual mask storage.
+Join these records to `live.composite.completed` by session/frame to distinguish
+prepared drawings from published ones. Collection adds no GPU readback and is
+disabled with native logging off.
+
+```bash
+./mmltk --logs '.mmltk-data/logs/live-native*' --last-lines 100000 \
+  -q '@event:live.mask' --tail --limit 100 --format jsonl
+```
+
 ## Live screen capture evidence
 
 Find the packaged session in the Wayland log families, then use its run ID to

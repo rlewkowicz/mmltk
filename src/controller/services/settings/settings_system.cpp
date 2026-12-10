@@ -6,6 +6,9 @@
 #include "src/controller/services/settings/settings_store.h"
 #include "src/controller/runtime/local_run.h"
 #include "src/frameworks/reflection/reflected_field_policy.h"
+#include "src/frameworks/serialization/reflected_json.h"
+#include "src/common/io/json_file.h"
+#include <fstream>
 namespace mmltk::controller {
 void SettingsSystem::RestoreTrainingCheckpoint(mmltk::backend::models::rfdetr::TrainRequest request, const std::filesystem::path& checkpoint) {
  services::SettingsMutationResult result;
@@ -36,6 +39,24 @@ void SettingsSystem::RestoreTrainingCheckpoint(mmltk::backend::models::rfdetr::T
  if (!result.applied()) throw contracts::FailedError(result.detail);
 }
 namespace {
+bool valid_profile_name(std::string_view name) {
+ return !name.empty() && name.size() <= contracts::kLiveProfileNameBytes && name.front() != '.' && name.front() != ' ' && name.back() != ' ' &&
+        std::ranges::none_of(name, [](unsigned char c) { return c < 32 || c == 127 || c == '/' || c == '\\'; });
+}
+std::filesystem::path live_profile_directory(const services::SettingsLocation& location) { return std::filesystem::path(location.value()).parent_path() / "live-profiles"; }
+std::vector<contracts::LiveProfileName> live_profile_names(const services::SettingsLocation& location) {
+ std::vector<contracts::LiveProfileName> names;
+ const auto directory = live_profile_directory(location);
+ if (!std::filesystem::exists(directory)) return names;
+ for (const auto& entry : std::filesystem::directory_iterator(directory)) {
+  const auto name = entry.path().stem().string();
+  if (!entry.is_regular_file() || entry.path().extension() != ".json" || !valid_profile_name(name)) continue;
+  if (names.size() == contracts::kLiveProfileCapacity) throw contracts::FailedError("Live profile directory exceeds profile capacity");
+  names.push_back({name});
+ }
+ std::ranges::sort(names, {}, &contracts::LiveProfileName::name);
+ return names;
+}
 [[nodiscard]] bool same_live_model(const contracts::GuiSettingsState& left, const contracts::GuiSettingsState& right) {
  return left.workflows.live.engine == right.workflows.live.engine &&
         contracts::model_settings_projection(left, contracts::FeatureId::Live) == contracts::model_settings_projection(right, contracts::FeatureId::Live);
@@ -172,6 +193,7 @@ services::SettingsMutationResult SettingsSystem::Load(services::SettingsLocation
    result = terminal_;
   } else {
    auto loaded = services::SettingsStore::load(location.value());
+   const auto profiles = live_profile_names(location);
    auto* value = loaded.settings.get();
    // A saved pixel mapping cannot authorize a new capture session after a settings reload.
    if (value) {
@@ -191,6 +213,7 @@ services::SettingsMutationResult SettingsSystem::Load(services::SettingsLocation
     terminal_ = {services::SettingsTerminal::PersistenceFailed, state_.revision, contracts::bounded_compute_error(loaded.detail)};
    } else {
     contracts::SettingsUiState candidate{};
+    candidate.live_profiles = profiles;
     candidate.cuda_devices = state_.cuda_devices;
     candidate.settings_state = std::move(*value);
     candidate.revision = std::max<std::uint64_t>(1U, std::max(state_.revision, loaded.revision_frontier));
@@ -297,6 +320,81 @@ contracts::SettingsUiState SettingsSystem::Reset(contracts::SettingsResetRequest
  if (!result.applied()) throw contracts::FailedError(result.detail);
  return snapshot();
 }
+contracts::SettingsUiState SettingsSystem::LiveProfile(contracts::LiveProfileRequest request) {
+ if (!valid_profile_name(request.profile.name) || !frameworks::reflection::enum_contains(request.operation)) throw contracts::InvalidIntentError("Invalid Live profile name");
+ services::SettingsMutationResult result;
+ {
+  std::scoped_lock mutation_lock(mutation_mutex_);
+  auto candidate = mutation_candidate();
+  const auto directory = live_profile_directory(location_);
+  const auto path = directory / (request.profile.name + ".json");
+  auto profiles = live_profile_names(location_);
+  const auto limits = contracts::kLiveSettingsPersistenceLimits;
+  if (request.operation == contracts::LiveProfileOperation::Save) {
+   if (std::ranges::find(profiles, request.profile) == profiles.end()) {
+    if (profiles.size() == contracts::kLiveProfileCapacity) throw contracts::InvalidIntentError("Live profile capacity reached");
+    profiles.push_back(request.profile);
+    std::ranges::sort(profiles, {}, &contracts::LiveProfileName::name);
+   }
+   auto proposed = snapshot();
+   proposed.live_profiles = profiles;
+   if (!snapshot_fits(proposed, {})) throw contracts::InvalidIntentError("Live profiles exceed the settings snapshot budget");
+   std::vector<std::byte> scratch(limits.max_bytes);
+   const auto encoded = frameworks::serialization::reflected_json(LiveProfileRecord{.live = candidate.workflows.live}, scratch, limits).dump();
+   if (encoded.size() > limits.max_bytes) throw contracts::InvalidIntentError("Live profile exceeds the persistence budget");
+   std::filesystem::create_directories(directory);
+   common::io::throw_on_json_write_failure(common::io::write_json_text_file_atomic(path, encoded), path, "Save Live profile");
+  } else {
+   std::ifstream input(path, std::ios::binary | std::ios::ate);
+   if (!input) throw contracts::FailedError("Cannot open Live profile");
+   const auto length = input.tellg();
+   if (length <= 0 || length > static_cast<std::streamoff>(limits.max_bytes)) throw contracts::InvalidIntentError("Invalid Live profile size");
+   std::string encoded(static_cast<std::size_t>(length), '\0');
+   input.seekg(0);
+   if (!input.read(encoded.data(), length)) throw contracts::FailedError("Cannot read Live profile");
+   auto document = frameworks::serialization::parse_bounded_json(encoded, limits);
+   std::vector<std::byte> scratch(limits.max_bytes);
+   frameworks::serialization::complete_reflected_json(document.at("live"), contracts::LiveViewState{}, scratch, limits);
+   auto record = frameworks::serialization::decode_reflected_json<LiveProfileRecord>(document.dump(), limits);
+   candidate.workflows.live = std::move(record.live);
+   candidate.workflows.live.reuse_spatial_bindings = true;
+   // A saved session identity never authorizes a different capture. Live binds
+   // these recipes after it admits the same source kind and pixel geometry.
+   for (auto& region : candidate.workflows.live.policy.regions) region.binding.geometry = {};
+   for (auto& layer : candidate.workflows.live.policy.layers)
+    if (layer.binding) layer.binding->geometry = {};
+   if (!contracts::gui_settings_valid(candidate)) throw contracts::InvalidIntentError("Invalid Live profile settings");
+  }
+  result = persist(std::move(candidate), false, std::move(profiles));
+ }
+ publish(result);
+ if (!result.applied()) throw contracts::FailedError(result.detail);
+ return snapshot();
+}
+void SettingsSystem::BindLiveProfile(const backend::media::live::LiveSpatialBinding& binding) {
+ if (!binding.valid() || !binding.geometry.session) return;
+ services::SettingsMutationResult result;
+ {
+  std::scoped_lock mutation_lock(mutation_mutex_);
+  auto candidate = mutation_candidate();
+  auto& live = candidate.workflows.live;
+  if (!live.reuse_spatial_bindings) return;
+  bool changed = false;
+  const auto bind = [&](auto& saved) {
+   if (saved.source == binding.source && saved.source_extent == binding.source_extent && saved.sampled == binding.sampled && saved.geometry != binding.geometry) {
+    saved = binding;
+    changed = true;
+   }
+  };
+  for (auto& region : live.policy.regions) bind(region.binding);
+  for (auto& layer : live.policy.layers)
+   if (layer.binding) bind(*layer.binding);
+  if (!changed) return;
+  result = persist(std::move(candidate));
+ }
+ publish(result);
+ if (!result.applied()) throw contracts::FailedError(result.detail);
+}
 services::SettingsMutationResult SettingsSystem::Retry() {
  services::SettingsMutationResult result;
  {
@@ -317,7 +415,7 @@ contracts::GuiSettingsState SettingsSystem::mutation_candidate() const {
  if (!loaded_) throw contracts::UnavailableError("settings are not loaded");
  return state_.settings_state;
 }
-services::SettingsMutationResult SettingsSystem::persist(contracts::GuiSettingsState candidate, const bool preserve_retry_on_failure) {
+services::SettingsMutationResult SettingsSystem::persist(contracts::GuiSettingsState candidate, const bool preserve_retry_on_failure, std::optional<std::vector<contracts::LiveProfileName>> profiles) {
  services::SettingsMutationResult result;
  services::SettingsLocation location{std::string_view{}};
  std::uint64_t revision = 0;
@@ -345,6 +443,7 @@ services::SettingsMutationResult SettingsSystem::persist(contracts::GuiSettingsS
    const bool live_changed = state_.settings_state.workflows.live.policy != candidate.workflows.live.policy || !same_live_model(state_.settings_state, candidate);
    live_version = live_changed ? candidate_version : state_.live_policy_version;
    proposed_snapshot.cuda_devices = state_.cuda_devices;
+   proposed_snapshot.live_profiles = profiles ? *profiles : state_.live_profiles;
    loading_override = h2d_dataloader_override_;
    proposed_snapshot.live_policy_version = live_version;
    proposed_snapshot.revision = revision;
@@ -366,6 +465,7 @@ services::SettingsMutationResult SettingsSystem::persist(contracts::GuiSettingsS
    terminal_ = {services::SettingsTerminal::PersistenceFailed, state_.revision, contracts::bounded_compute_error(saved.detail)};
   } else {
    state_.settings_state = std::move(candidate);
+   if (profiles) state_.live_profiles = std::move(*profiles);
    state_.revision = revision;
    state_.live_policy_version = live_version;
    retry_snapshot_ = {};
@@ -436,6 +536,19 @@ LivePolicyCandidate SettingsSystem::CommitLivePolicy(const std::uint64_t version
  return PersistLivePolicy(candidate, valid);
 }
 LivePolicyCandidate SettingsSystem::PublishLivePolicy(const LivePolicyCandidate& policy) { return PersistLivePolicy(policy, true); }
+void SettingsSystem::SaveLiveCrops(std::vector<backend::media::live::LiveCropPlacement> crops) {
+ services::SettingsMutationResult result;
+ {
+  std::scoped_lock lock(mutation_mutex_);
+  auto candidate = mutation_candidate();
+  if (candidate.workflows.live.capture_regions == crops) return;
+  candidate.workflows.live.capture_regions = std::move(crops);
+  if (!contracts::gui_settings_valid(candidate)) throw contracts::InvalidIntentError("Live crop layout is invalid");
+  result = persist(std::move(candidate));
+ }
+ publish(result);
+ if (!result.applied()) throw contracts::FailedError(result.detail);
+}
 LivePolicyCandidate SettingsSystem::PersistLivePolicy(const LivePolicyCandidate& next, bool valid) {
  constexpr auto pending_conflict = "a different Live policy or model is pending persistence";
  services::SettingsMutationResult result;

@@ -99,6 +99,8 @@ pub(crate) enum Stage {
     ArtifactSelected,
     ToggleMasks(bool),
     Enable,
+    Tracking,
+    Smoothing,
     Engine(Check),
     Rate(bool),
     Start,
@@ -124,6 +126,12 @@ pub(crate) enum Stage {
     Return,
     Stop,
     Stopped,
+    LoadProfile,
+    ProfileLoaded,
+    ProfileLayer,
+    ProfileClose,
+    ProfileReopen,
+    ProfileEditor,
     Receiver(Check),
     AfterRaw,
 }
@@ -149,6 +157,7 @@ pub(in crate::integration_control) struct State {
     after_measurement: Option<Stage>,
     retries: u8,
     expected_open: Option<AnnotationOpen>,
+    profile_layer: u32,
     pub(in crate::integration_control) annotation_open: Option<(AnnotationOpen, u64)>,
 }
 fn phase(stage: Stage) -> Phase {
@@ -205,7 +214,16 @@ impl State {
                             && !s.workflows.live.request.weightspath.is_empty()
                     }) =>
             {
-                next(driver, if dma { Stage::Start } else { Stage::Enable })
+                next(
+                    driver,
+                    if dma {
+                        Stage::Start
+                    } else if full {
+                        Stage::Tracking
+                    } else {
+                        Stage::Enable
+                    },
+                )
             }
             Stage::ToggleMasks(enabled)
                 if settled
@@ -262,6 +280,12 @@ impl State {
             ),
             Stage::Enable if active == FeatureId::Live && settled => {
                 control(widgets, driver, "live.analysis.enabled")
+            }
+            Stage::Tracking if active == FeatureId::Live && settled => {
+                control(widgets, driver, "live.tracking.enabled")
+            }
+            Stage::Smoothing if active == FeatureId::Live && settled => {
+                control(widgets, driver, "live.tracking.smooth")
             }
             Stage::Start
                 if active == FeatureId::Live
@@ -365,6 +389,7 @@ impl State {
                 let Some(requested) = requested else {
                     return Task::none();
                 };
+                let mut applied_crops = Vec::new();
                 let (input, product, analyzed) = if check.annotation() {
                     let Some((drawn, image)) = surface::drawable_annotation(requested) else {
                         return Task::none();
@@ -511,10 +536,44 @@ impl State {
                             }
                             self.skeleton_bounds.extend(bounds.map(f64::from));
                         }
-                        if check == Check::Center && capture.sampled != state.capture.defaultcrop
-                            || !matches!(check, Check::Center)
-                                && self.sampled.map(|v| v as f32) != self.expected
+                        applied_crops.extend(
+                            image
+                                .capture
+                                .cropregions
+                                .iter()
+                                .flat_map(|r| region(r).map(f64::from)),
+                        );
+                        let selected = state
+                            .capture
+                            .regions
+                            .first()
+                            .unwrap_or(&state.capture.committed);
+                        if matches!(check, Check::Applied | Check::RestartedApplied)
+                            && region(selected).map(|v| v as f32) != self.expected
                         {
+                            return Task::none();
+                        }
+                        self.expected = region(selected).map(|v| v as f32);
+                        if full
+                            && check.engine().is_some()
+                            && !image
+                                .decisions
+                                .iter()
+                                .any(|d| d.trackid != 0 && d.displaybox.is_some())
+                        {
+                            let tracking = &settings
+                                .draft
+                                .as_ref()
+                                .unwrap()
+                                .workflows
+                                .live
+                                .display
+                                .tracking;
+                            driver.fail(&format!(
+                                "Stitched Live tracking has no identified smoothed boxes: enabled={}, smoothing={}, candidates={}, qualifying={}",
+                                tracking.enabled, tracking.smoothboxes, image.decisions.len(),
+                                image.decisions.iter().filter(|d| d.display && d.adjusted >= 0.25).count()
+                            ));
                             return Task::none();
                         }
                         if check == Check::Upscale {
@@ -549,18 +608,47 @@ impl State {
                             driver.fail("Picker preview omits monitor pixels");
                             return Task::none();
                         }
-                        let default = region(&state.capture.defaultcrop);
+                        let default = region(
+                            state
+                                .capture
+                                .defaultregions
+                                .first()
+                                .unwrap_or(&state.capture.defaultcrop),
+                        );
                         if matches!(check, Check::Initial | Check::Restarted) {
                             let [w, h] = self.extent;
                             let width = w.min(640).min(state.capture.maximumcrop.width);
                             let height = h.min(640).min(state.capture.maximumcrop.height);
-                            if default != [(w - width) / 2, (h - height) / 2, width, height]
-                                || (!host && [width, height] != [640, 640])
+                            if !full
+                                && (default != [(w - width) / 2, (h - height) / 2, width, height]
+                                    || (!host && [width, height] != [640, 640]))
                             {
                                 driver.fail("Initial monitor crop is not the centered default");
                                 return Task::none();
                             }
-                            self.expected = default.map(|v| v as f32);
+                            if full && check == Check::Initial {
+                                let regions = &state.capture.regions;
+                                if regions.len() != 3
+                                    || regions.iter().any(|r| r.width != 432 || r.height != 432)
+                                    || regions[0].x != (w - 432) / 2
+                                    || regions[0].y + 50 != (h - 432) / 2
+                                    || regions[1].x != regions[0].x.saturating_sub(400)
+                                    || regions[2].x != (regions[0].x + 400).min(w - 432)
+                                    || regions[1].y != (h - 432) / 2
+                                    || regions[2].y != (h - 432) / 2
+                                {
+                                    driver.fail("Initial Live three-crop layout differs from its saved defaults");
+                                    return Task::none();
+                                }
+                            }
+                            self.expected = region(
+                                state
+                                    .capture
+                                    .regions
+                                    .first()
+                                    .unwrap_or(&state.capture.committed),
+                            )
+                            .map(|v| v as f32);
                         }
                         let expected = if matches!(check, Check::Reset | Check::ChangedDraft) {
                             default.map(|v| v as f32)
@@ -606,7 +694,7 @@ impl State {
                 } else {
                     self.sampled
                 };
-                let facts = [
+                let mut facts = vec![
                     analyzed as u8 as f64,
                     self.extent[0] as f64,
                     self.extent[1] as f64,
@@ -620,6 +708,13 @@ impl State {
                     receipt.bounds.height as f64,
                     if full { 8.0 } else { 0.0 },
                 ];
+                if check.preview() {
+                    for area in live.unwrap().capture.regions.iter().skip(1) {
+                        facts.extend(region(area).map(f64::from));
+                    }
+                } else {
+                    facts.extend(applied_crops);
+                }
                 let rect = surface::physical_bounds(self.rect, receipt.scale);
                 let image = receipt.image;
                 let measured = if check.preview() {
@@ -705,8 +800,14 @@ impl State {
             Stage::Reset(_) => control(widgets, driver, "live.crop.reset"),
             Stage::Center => control(widgets, driver, "live.crop.center"),
             Stage::Undo if model.live_undo_available() => {
-                self.expected =
-                    region(live.unwrap().capture.previouscrop.as_ref().unwrap()).map(|v| v as f32);
+                let capture = &live.unwrap().capture;
+                self.expected = region(
+                    capture
+                        .previousregions
+                        .first()
+                        .unwrap_or(capture.previouscrop.as_ref().unwrap()),
+                )
+                .map(|v| v as f32);
                 control(widgets, driver, "live.crop.undo")
             }
             Stage::Apply if model.live_crop_available(LiveCaptureMode::Editing) => {
@@ -736,7 +837,9 @@ impl State {
                     0,
                     0,
                 );
-                if full && !self.restarted {
+                if masks {
+                    next(driver, Stage::LoadProfile)
+                } else if full && !self.restarted {
                     self.restarted = true;
                     self.session = 0;
                     next(driver, Stage::Start)
@@ -746,6 +849,40 @@ impl State {
                     driver.advance_to(Phase::Complete)
                 }
             }
+            Stage::LoadProfile if settled && !model.native_settings_unsettled() => {
+                control(widgets, driver, "live.profile.load")
+            }
+            Stage::ProfileLoaded
+                if settled
+                    && !model.native_settings_unsettled()
+                    && settings.draft.as_ref().is_some_and(|state| {
+                        !state.workflows.live.policy.layers.is_empty()
+                            && state.workflows.live.reusespatialbindings
+                    }) =>
+            {
+                self.profile_layer = settings
+                    .draft
+                    .as_ref()
+                    .unwrap()
+                    .workflows
+                    .live
+                    .policy
+                    .layers[0]
+                    .id
+                    .value;
+                control(widgets, driver, "live.panel.Assist")
+            }
+            Stage::ProfileLayer | Stage::ProfileReopen => control(
+                widgets,
+                driver,
+                format!("live.assist.layer.{}", self.profile_layer),
+            ),
+            Stage::ProfileClose => control(widgets, driver, "live.assist.close"),
+            Stage::ProfileEditor => control(
+                widgets,
+                driver,
+                format!("live.assist.layer.{}.name", self.profile_layer),
+            ),
             Stage::Receiver(check) if active == FeatureId::Live => {
                 if check == Check::Upscale {
                     if model.viewer_base_source().map(|(f, _)| f) != self.live_frame.as_ref() {
@@ -797,6 +934,14 @@ impl State {
                 Stage::CustomArtifact
             }
             Stage::CustomArtifact => Stage::ArtifactSelected,
+            Stage::Tracking | Stage::Smoothing => {
+                input.width = input.width.min(input.height);
+                if stage == Stage::Tracking {
+                    Stage::Smoothing
+                } else {
+                    Stage::Enable
+                }
+            }
             Stage::ToggleMasks(enabled) => {
                 input.width = input.width.min(input.height);
                 if enabled {
@@ -927,6 +1072,15 @@ impl State {
             Stage::Return => Stage::Reveal(Check::Navigated),
             Stage::AfterRaw => Stage::Receiver(Check::Upscale),
             Stage::Stop => Stage::Stopped,
+            Stage::LoadProfile => Stage::ProfileLoaded,
+            Stage::ProfileLoaded => Stage::ProfileLayer,
+            Stage::ProfileLayer => Stage::ProfileClose,
+            Stage::ProfileClose => Stage::ProfileReopen,
+            Stage::ProfileReopen => Stage::ProfileEditor,
+            Stage::ProfileEditor => {
+                driver.phase = Phase::Complete;
+                return;
+            }
             _ => return,
         };
         driver.phase = phase(next);

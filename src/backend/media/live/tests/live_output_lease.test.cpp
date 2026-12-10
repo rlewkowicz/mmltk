@@ -237,28 +237,38 @@ extern "C" CUresult __wrap_cuMemAllocPitch_v2(CUdeviceptr* ptr, std::size_t* pit
  return __real_cuMemAllocPitch_v2(ptr, pitch, width, height, element);
 }
 extern "C" CUresult __real_cuMemcpy3DPeerAsync(const CUDA_MEMCPY3D_PEER*, CUstream);
-extern "C" CUresult __wrap_cuMemcpy3DPeerAsync(const CUDA_MEMCPY3D_PEER* copy, CUstream stream) {
+extern "C" CUresult __real_cuMemcpy3DPeerAsync_ptsz(const CUDA_MEMCPY3D_PEER*, CUstream);
+namespace {
+CUresult observe_peer_copy(const CUDA_MEMCPY3D_PEER* copy, CUstream stream, auto&& submit) {
  if (auto* trace = HeldDrawingCounts::active) {
   ++trace->direct_copies;
   if (trace->fail_second_copy && trace->direct_copies == 2) return CUDA_ERROR_OUT_OF_MEMORY;
-  const auto status = __real_cuMemcpy3DPeerAsync(copy, stream);
+  const auto status = submit(copy, stream);
   if (status == CUDA_SUCCESS && trace->fail_second_copy) {
    trace->receiver_stream = stream;
    trace->submitted_copy = *copy;
   }
   return status;
  }
- return __real_cuMemcpy3DPeerAsync(copy, stream);
+ return submit(copy, stream);
 }
+}  // namespace
+extern "C" CUresult __wrap_cuMemcpy3DPeerAsync(const CUDA_MEMCPY3D_PEER* copy, CUstream stream) { return observe_peer_copy(copy, stream, __real_cuMemcpy3DPeerAsync); }
+extern "C" CUresult __wrap_cuMemcpy3DPeerAsync_ptsz(const CUDA_MEMCPY3D_PEER* copy, CUstream stream) { return observe_peer_copy(copy, stream, __real_cuMemcpy3DPeerAsync_ptsz); }
 extern "C" CUresult __real_cuStreamSynchronize(CUstream);
-extern "C" CUresult __wrap_cuStreamSynchronize(CUstream stream) {
+extern "C" CUresult __real_cuStreamSynchronize_ptsz(CUstream);
+namespace {
+CUresult observe_held_settlement(CUstream stream, auto&& settle) {
  if (auto* trace = HeldDrawingCounts::active; trace && stream && trace->receiver_stream == stream) {
   ++trace->refused_settlements;
   HeldDrawingCounts::refused_restore_target = trace->restore_target;
   return CUDA_ERROR_INVALID_HANDLE;
  }
- return __real_cuStreamSynchronize(stream);
+ return settle(stream);
 }
+}  // namespace
+extern "C" CUresult __wrap_cuStreamSynchronize(CUstream stream) { return observe_held_settlement(stream, __real_cuStreamSynchronize); }
+extern "C" CUresult __wrap_cuStreamSynchronize_ptsz(CUstream stream) { return observe_held_settlement(stream, __real_cuStreamSynchronize_ptsz); }
 extern "C" CUresult __real_cuCtxSetCurrent(CUcontext);
 extern "C" CUresult __wrap_cuCtxSetCurrent(CUcontext context) {
  if (auto* trace = HeldDrawingCounts::active; trace && context && context == HeldDrawingCounts::refused_restore_target) {
@@ -269,15 +279,25 @@ extern "C" CUresult __wrap_cuCtxSetCurrent(CUcontext context) {
  return __real_cuCtxSetCurrent(context);
 }
 extern "C" CUresult __real_cuMemcpy2D_v2(const CUDA_MEMCPY2D*);
-extern "C" CUresult __wrap_cuMemcpy2D_v2(const CUDA_MEMCPY2D* copy) {
+extern "C" CUresult __real_cuMemcpy2D_v2_ptds(const CUDA_MEMCPY2D*);
+namespace {
+CUresult observe_download(const CUDA_MEMCPY2D* copy, auto&& submit) {
  if (HeldDrawingCounts::active && copy->dstMemoryType == CU_MEMORYTYPE_HOST) ++HeldDrawingCounts::active->downloads;
- return __real_cuMemcpy2D_v2(copy);
+ return submit(copy);
 }
+}  // namespace
+extern "C" CUresult __wrap_cuMemcpy2D_v2(const CUDA_MEMCPY2D* copy) { return observe_download(copy, __real_cuMemcpy2D_v2); }
+extern "C" CUresult __wrap_cuMemcpy2D_v2_ptds(const CUDA_MEMCPY2D* copy) { return observe_download(copy, __real_cuMemcpy2D_v2_ptds); }
 extern "C" CUresult __real_cuMemcpy2DAsync_v2(const CUDA_MEMCPY2D*, CUstream);
-extern "C" CUresult __wrap_cuMemcpy2DAsync_v2(const CUDA_MEMCPY2D* copy, CUstream stream) {
+extern "C" CUresult __real_cuMemcpy2DAsync_v2_ptsz(const CUDA_MEMCPY2D*, CUstream);
+namespace {
+CUresult observe_upload(const CUDA_MEMCPY2D* copy, CUstream stream, auto&& submit) {
  if (HeldDrawingCounts::active && copy->srcMemoryType == CU_MEMORYTYPE_HOST) ++HeldDrawingCounts::active->uploads;
- return __real_cuMemcpy2DAsync_v2(copy, stream);
+ return submit(copy, stream);
 }
+}  // namespace
+extern "C" CUresult __wrap_cuMemcpy2DAsync_v2(const CUDA_MEMCPY2D* copy, CUstream stream) { return observe_upload(copy, stream, __real_cuMemcpy2DAsync_v2); }
+extern "C" CUresult __wrap_cuMemcpy2DAsync_v2_ptsz(const CUDA_MEMCPY2D* copy, CUstream stream) { return observe_upload(copy, stream, __real_cuMemcpy2DAsync_v2_ptsz); }
 extern "C" cudaError_t __real_cudaMemcpyAsync(void*, const void*, std::size_t, cudaMemcpyKind, cudaStream_t);
 extern "C" cudaError_t __wrap_cudaMemcpyAsync(void* destination, const void* source, std::size_t bytes, cudaMemcpyKind kind, cudaStream_t stream) {
  if (kind == cudaMemcpyHostToDevice && HeldDrawingCounts::active) ++HeldDrawingCounts::active->geometry_uploads;
@@ -1999,8 +2019,8 @@ TEST_CASE("Live decides against full proposals, class meaning and signed evidenc
   CHECK(compiled.Decide(0, inside, .5F, unavailable) == fallback);
  }
  CHECK(compiled.Decide(0, inside, .5F, 1).evidence_available);
- CHECK(compiled.Decide(0, inside, .5F, -1).adjusted < .5F);
- CHECK(compiled.Decide(0, inside, .5F, 1).adjusted > .5F);
+ CHECK(compiled.Decide(0, inside, .5F, -1).adjusted == .5F);
+ CHECK(compiled.Decide(0, inside, .5F, 1).adjusted == .5F);
  CHECK(compiled.Decide(0, inside, 0, 1).adjusted == 0.F);
  CHECK(compiled.Decide(0, inside, 1, -1).adjusted == 1.F);
  CHECK(compiled.Decide(1, inside, .25F, 1).adjusted == .25F);
@@ -2010,6 +2030,12 @@ TEST_CASE("Live decides against full proposals, class meaning and signed evidenc
  CHECK(spanning.training);
  CHECK(spanning.overlap);
  CHECK_FALSE(spanning.collect);
+ auto cutoff = std::make_shared<LivePolicyRead>(*policy);
+ cutoff->policy.regions[0].allow_cutoff = true;
+ const LiveCompiledPolicy partial(2, cutoff, compiled.catalog, binding);
+ CHECK(partial.Decide(0, {9.75F, 12, 25, 18}, 1, 0).display);
+ CHECK(partial.Decide(0, {25, 12, 38, 18}, 1, 0).display);
+ CHECK_FALSE(partial.Decide(0, {0, 12, 10, 18}, 1, 0).display);  // Touching is not overlap.
  const auto negative = compiled.Decide(0, {35, 15, 43, 20}, .5F, -1);
  CHECK_FALSE(negative.display);
  CHECK_FALSE(negative.training);
@@ -2037,7 +2063,7 @@ TEST_CASE("Capture advances through provider preparation, slow submission, and r
  CameraDataPlaneFixture fixture("live-async-provider", 0, [&](auto frame) {
   ++observed;
   const auto& initial = frame->initial();
-  if (initial && initial->assist_failure.empty() && !initial->candidates.empty() && initial->candidates[0].evidence > 0) ++assisted;
+  if (initial && initial->assist_failure.empty() && initial->refined && !initial->candidates.empty()) ++assisted;
   completed.store(std::move(frame));
  });
  auto& plane = fixture.plane;
@@ -2048,6 +2074,7 @@ TEST_CASE("Capture advances through provider preparation, slow submission, and r
  std::atomic_uint physical{};
  auto assisting = std::make_shared<LivePolicyRead>();
  LiveAssistLayer all{.id = {1}};
+ all.mask_operation = imaging::AssistMaskOperation::Add;
  all.recipe.color.enabled = true;
  all.recipe.color.core_plus = all.recipe.color.outer_plus = {360, 1, 1};
  all.recipe.color.core_minus = all.recipe.color.outer_minus = {360, 1, 1};
@@ -2161,7 +2188,7 @@ TEST_CASE("Capture advances through provider preparation, slow submission, and r
  CHECK(metrics.total_ms > metrics.inference_ms);
  CHECK(assisted == 2);
  CHECK(observed == 2);
- CHECK(retained.decisions()->candidates.front().adjusted > .9F);
+ CHECK(retained.decisions()->candidates.front().adjusted == .9F);
  CHECK(metrics.model_dropped > 0);
  std::move(analyzed).Complete();
  const LiveDisplaySettings display{.confidence = 1.0F, .labels = false, .masks = false, .boxes = false, .skeletons = false};
@@ -2245,9 +2272,67 @@ TEST_CASE("Capture advances through provider preparation, slow submission, and r
  REQUIRE(cudaMemcpy(displayed_pixel.data(), reinterpret_cast<const void*>(clean.data), 4, cudaMemcpyDeviceToHost) == cudaSuccess);
  CHECK(displayed_pixel == std::array<std::uint8_t, 4>{original_pixel[2], original_pixel[1], original_pixel[0], 255});
  CHECK(held_read.decisions()->view.revision == 1);
- CHECK(held_read.decisions()->candidates.front().evidence > 0.F);
+ CHECK(held_read.decisions()->candidates.front().adjusted == held_read.decisions()->candidates.front().raw);
  CHECK(held_read.decisions()->policy->catalog == retained.decisions()->policy->catalog);
  CHECK(retained.frame().sequence == next.load());
+}
+TEST_CASE("Live refinement storage follows admitted confidence across crop proposals", "[live][cuda][policy]") {
+ if (!testsupport::checked_cuda_device_count()) SKIP("CUDA unavailable");
+ REQUIRE(cudaSetDevice(0) == cudaSuccess);
+ const auto execution = gpu::resolve_device_execution(0, common::system::NumaTopology::Capture());
+ testsupport::ScopedTestStream stream(0);
+ constexpr std::uint32_t count = 300, side = 500;
+ std::vector<std::array<float, 4>> boxes(count, {0, 0, side, side});
+ std::vector<std::int32_t> classes(count, 0);
+ std::vector<float> scores(count, .01F);
+ std::vector<std::array<std::uint8_t, 3>> colors(count, {255, 0, 0});
+ scores[0] = .9F;
+ scores[1] = .4F;
+ LiveAnalysisFixture fixture;
+ using Element = LiveAnalysisFixture::Element;
+ auto policy = std::make_shared<LivePolicyRead>();
+ policy->inherited_confidence = .5F;
+ LiveAssistLayer layer{.id = {1}};
+ layer.mask_operation = imaging::AssistMaskOperation::Add;
+ layer.recipe.color.enabled = true;
+ layer.recipe.color.core_minus = layer.recipe.color.outer_minus = {360, 1, 1};
+ layer.recipe.color.core_plus = layer.recipe.color.outer_plus = {360, 1, 1};
+ policy->policy.layers.push_back(layer);
+ std::array<ml::runtime::AnalysisAnnotationStorage, 3> annotations;
+ for (std::uint32_t i = 0; i < annotations.size(); ++i) {
+  auto& a = annotations[i];
+  a.source_region = {i * side, 0, side, side};
+  a.value_capacity = count;
+  a.boxes_xyxy = LiveAnalysisFixture::Buffer(boxes, {count, 4}, Element::Float32);
+  a.class_references = LiveAnalysisFixture::Buffer(classes, {count}, Element::Int32);
+  a.confidences = LiveAnalysisFixture::Buffer(scores, {count}, Element::Float32);
+  a.colors_rgb = LiveAnalysisFixture::Buffer(colors, {count, 3}, Element::Uint8);
+  a.class_domain = data::catalog::ClassReferenceDomain::Foreground;
+  a.class_catalog = fixture.catalog;
+  a.count.SetKnown(count, count);
+ }
+ const auto completion = LiveAnalysisFixture::WhitePixelCompletion(
+  {1, 1}, {3 * side, side}, stream.get(), execution, std::make_shared<LivePolicyCompiler>(), policy, 1, {fixture.catalog, data::catalog::ClassReferenceDomain::Foreground, count}, annotations);
+ const auto verify = [&](const auto& decisions, unsigned admitted) {
+  REQUIRE(decisions->assist_failure.empty());
+  REQUIRE(decisions->candidates.size() == 3 * count);
+  REQUIRE(decisions->refined);
+  std::size_t bytes{};
+  for (std::size_t i = 0; i < decisions->candidates.size(); ++i) {
+   CHECK(decisions->candidates[i].raw == scores[i % count]);
+   const auto* refined = decisions->Refinement(i);
+   CHECK(bool(refined) == (i % count < admitted));
+   if (refined) bytes += refined->mask_bytes;
+  }
+  CHECK(bytes == std::size_t(3 * admitted) * side * side);
+ };
+ verify(completion->initial(), 1);
+ auto lower = std::make_shared<LivePolicyRead>(*policy);
+ lower->inherited_confidence = .3F;
+ LiveAnalysisProduct refreshed;
+ LiveAnalysisFixture::Display(refreshed, completion, lower);
+ verify(refreshed.decisions(), 2);
+ verify(completion->initial(), 1);
 }
 TEST_CASE("A retained Live frame keeps class evidence through preview and recipe refusals", "[live][cuda][policy]") {
  if (!testsupport::checked_cuda_device_count()) SKIP("CUDA unavailable");
@@ -2283,6 +2368,7 @@ TEST_CASE("A retained Live frame keeps class evidence through preview and recipe
  const auto first = LiveCompiledPolicy::Key(*completion->catalog().catalog, 0);
  const auto second = LiveCompiledPolicy::Key(*completion->catalog().catalog, 1);
  LiveAssistLayer layer{.id = {1}, .target = first};
+ layer.mask_operation = imaging::AssistMaskOperation::Add;
  layer.recipe.color.enabled = true;
  layer.recipe.color.core_minus = layer.recipe.color.outer_minus = {360, 1, 1};
  layer.recipe.color.core_plus = layer.recipe.color.outer_plus = {360, 1, 1};
@@ -2291,7 +2377,7 @@ TEST_CASE("A retained Live frame keeps class evidence through preview and recipe
  layer.target = second;
  layer.polarity = imaging::AssistPolarity::Suppress;
  policy->policy.layers.push_back(layer);
- policy->policy.classes = {{first, .95F}, {second, .8F}};
+ policy->policy.classes = {{first, .8F}, {second, .8F}};
  policy->policy.regions.push_back({{1}, LiveRuleKind::Background, true, second, binding, geometry.sampled});
  HeldReceiverFixture renderer;
  LiveAnalysisProduct current;
@@ -2305,6 +2391,409 @@ TEST_CASE("A retained Live frame keeps class evidence through preview and recipe
   REQUIRE(result.decisions()->candidates.size() == categories.size());
   return result.decisions();
  };
+ bool focused_mask_case{};
+ SECTION("Allowed regions bound final mask and box pixels") {
+  focused_mask_case = true;
+  for (const bool cutoff : {false, true})
+   for (const bool boxes : {false, true}) {
+    CAPTURE(cutoff, boxes);
+    auto recipe = std::make_shared<LivePolicyRead>();
+    recipe->inherited_confidence = 1.F;
+    recipe->policy.classes = {{first, .5F}};
+    const imaging::VisualRegion area{geometry.sampled.x + 4, geometry.sampled.y + 4, 22, 22};
+    recipe->policy.regions.push_back({{1}, LiveRuleKind::Allowed, true, first, binding, area, cutoff});
+    const auto read = renderer.Render(selected, current, recipe, {++revision, {}}, {.labels = false, .masks = !boxes, .boxes = boxes, .skeletons = false}, {});
+    REQUIRE(read.valid());
+    REQUIRE(current.decisions()->assist_failure.empty());
+    REQUIRE(current.decisions()->candidates[0].display);
+    const auto pixels = renderer.Pixels(read.plane(1).plane());
+    std::size_t outside{}, inside{};
+    for (unsigned y = 0; y < 32; ++y)
+     for (unsigned x = 0; x < 32; ++x)
+      if (pixels[(y * 32 + x) * 4 + 3]) {
+       if (x >= 4 && x < 26 && y >= 4 && y < 26)
+        ++inside;
+       else
+        ++outside;
+      }
+    CHECK(outside == 0);
+    CHECK(inside > 0);
+   }
+ }
+ SECTION("Allowed region unions constrain authored masks without erasing other classes") {
+  focused_mask_case = true;
+  auto recipe = std::make_shared<LivePolicyRead>();
+  recipe->inherited_confidence = 1.F;
+  auto build = layer;
+  build.target = first;
+  build.polarity = imaging::AssistPolarity::Amplify;
+  build.create_mask = true;
+  build.binding = binding;
+  build.domain = geometry.sampled;
+  recipe->policy.layers = {build};
+  for (const auto offset : {4U, 20U}) recipe->policy.regions.push_back({{offset}, LiveRuleKind::Allowed, true, first, binding, {geometry.sampled.x + offset, geometry.sampled.y + offset, 6, 6}, true});
+  for (const bool other_class : {false, true}) {
+   CAPTURE(other_class);
+   recipe = std::make_shared<LivePolicyRead>(*recipe);
+   if (other_class) recipe->policy.classes = {{second, .5F}};
+   const auto read = renderer.Render(selected, current, recipe, {++revision, {}}, {.labels = false, .masks = true, .boxes = false, .skeletons = false}, {});
+   REQUIRE(read.valid());
+   REQUIRE(current.decisions()->assist_failure.empty());
+   REQUIRE(current.decisions()->authored.size() == 1);
+   const auto pixels = renderer.Pixels(read.plane(1).plane());
+   std::size_t wrong{};
+   for (unsigned y = 0; y < 32; ++y)
+    for (unsigned x = 0; x < 32; ++x) {
+     const bool expected = other_class || (x >= 4 && x < 10 && y >= 4 && y < 10) || (x >= 20 && x < 26 && y >= 20 && y < 26);
+     wrong += (pixels[(y * 32 + x) * 4 + 3] != 0) != expected;
+    }
+   CHECK(wrong == 0);
+  }
+ }
+ SECTION("Region builders keep their mask when an overlapping model proposal fails admission") {
+  focused_mask_case = true;
+  auto recipe = std::make_shared<LivePolicyRead>();
+  const imaging::VisualRegion area{geometry.sampled.x + 8, geometry.sampled.y + 8, 4, 4};
+  auto build = layer;
+  build.id = {15};
+  build.polarity = imaging::AssistPolarity::Amplify;
+  build.target = first;
+  build.binding = binding;
+  build.domain = area;
+  build.create_mask = true;
+  recipe->policy.layers = {build};
+  recipe->policy.regions.push_back({{1}, LiveRuleKind::Allowed, true, first, binding, area});
+  for (const bool cutoff : {false, true, false}) {
+   CAPTURE(cutoff);
+   recipe = std::make_shared<LivePolicyRead>(*recipe);
+   recipe->policy.regions.front().allow_cutoff = cutoff;
+   const auto decisions = render(recipe, {}, current);
+   REQUIRE(decisions->assist_failure.empty());
+   if (cutoff) {
+    CHECK(decisions->authored.empty());
+    REQUIRE(decisions->Refinement(0));
+    CHECK(decisions->Refinement(0)->bounds == imaging::VisualRegion{8, 8, 4, 4});
+    CHECK(decisions->candidates[0].display);
+   } else {
+    REQUIRE(decisions->authored.size() == 1);
+    CHECK(decisions->authored.front().mask.bounds == imaging::VisualRegion{8, 8, 4, 4});
+    CHECK_FALSE(decisions->candidates[0].display);
+   }
+  }
+ }
+ SECTION("Scoped layers refine the detection admitted by a class cutoff region") {
+  focused_mask_case = true;
+  auto recipe = std::make_shared<LivePolicyRead>();
+  const imaging::VisualRegion area{geometry.sampled.x + 8, geometry.sampled.y + 8, 8, 8};
+  recipe->policy.regions.push_back({{1}, LiveRuleKind::Allowed, true, first, binding, area, true});
+  LiveAssistLayer cleanup{.id = {14}, .target = first, .binding = binding, .domain = area};
+  cleanup.mask_operation = imaging::AssistMaskOperation::Add;
+  cleanup.recipe.remove_islands = true;
+  cleanup.recipe.minimum_island_area = 65;
+  recipe->policy.layers = {cleanup};
+  for (const auto scope : {0, 1, 2}) {
+   CAPTURE(scope);
+   recipe = std::make_shared<LivePolicyRead>(*recipe);
+   recipe->policy.layers.front().domain = scope ? std::optional{area} : std::nullopt;
+   recipe->policy.layers.front().detection_domain = scope == 2;
+   const auto decisions = render(recipe, {}, current);
+   REQUIRE(decisions->assist_failure.empty());
+   REQUIRE(decisions->Refinement(0));
+   CHECK_FALSE(decisions->Refinement(0)->bounds.valid());
+   CHECK_FALSE(decisions->candidates[0].display);
+   CHECK(decisions->candidates[0].raw == initial->candidates[0].raw);
+   CHECK(completion->candidates()->regions()[0].boxes_xyxy[0] == std::array<float, 4>{4, 4, 26, 26});
+  }
+  recipe = std::make_shared<LivePolicyRead>(*recipe);
+  recipe->policy.layers.clear();
+  const auto restored = render(recipe, {}, current);
+  REQUIRE(restored->Refinement(0));
+  CHECK(restored->Refinement(0)->bounds == imaging::VisualRegion{8, 8, 8, 8});
+  CHECK(restored->candidates[0].display);
+ }
+ SECTION("Hint fill expands the retained inference mask without changing model confidence") {
+  focused_mask_case = true;
+  auto recipe = std::make_shared<LivePolicyRead>();
+  LiveAssistLayer fill{.id = {11}, .target = first};
+  fill.mask_operation = imaging::AssistMaskOperation::Replace;
+  fill.recipe.hint = {.enabled = true, .color_tolerance = 1.F, .growth = 32};
+  recipe->policy.layers = {fill};
+  const auto decisions = render(recipe, {.view = LiveAssistView::Selection, .layer = fill.id}, current);
+  REQUIRE(decisions->assist_failure.empty());
+  REQUIRE(decisions->preview_applied);
+  const auto* target = decisions->Refinement(0);
+  REQUIRE(target);
+  CHECK(target->area == imaging::VisualRegion{0, 0, 32, 32});
+  CHECK(target->bounds == target->area);
+  CHECK(decisions->candidates[0].adjusted == initial->candidates[0].raw);
+  CHECK(decisions->candidates[0].evidence == 0.F);
+  LiveTrainingSample(completion, decisions).VisitCandidates([&](const auto& candidate) {
+   if (candidate.decision.class_reference == 0 && candidate.needs_projection()) {
+    REQUIRE(candidate.refinement);
+    CHECK(candidate.refinement->bounds == target->bounds);
+   }
+  });
+ }
+ SECTION("Class stacking removes covered masks and restores them without changing settings") {
+  focused_mask_case = true;
+  auto recipe = std::make_shared<LivePolicyRead>();
+  recipe->policy.classes = {{first, .25F, 0, 1}};
+  const auto decisions = render(recipe, {}, current);
+  REQUIRE(decisions->assist_failure.empty());
+  REQUIRE(decisions->refined);
+  for (std::size_t i = 0; i < categories.size(); ++i) {
+   const auto& d = decisions->candidates[i];
+   CHECK(d.raw == initial->candidates[i].raw);
+   CHECK(d.adjusted == d.raw);
+   const auto* target = decisions->Refinement(i);
+   REQUIRE(target);
+   CHECK(target->bounds.valid() == (categories[i] == 0));
+   if (categories[i] != 0) {
+    CHECK_FALSE(d.display);
+    CHECK_FALSE(d.training);
+   }
+  }
+  LiveTrainingSample(completion, decisions).VisitCandidates([&](const auto& c) {
+   if (c.needs_projection()) CHECK(c.decision.class_reference == 0);
+  });
+  recipe = std::make_shared<LivePolicyRead>(*recipe);
+  recipe->policy.classes.front().mask_order = 0;
+  LiveAnalysisProduct restored;
+  const auto reset = render(recipe, {}, restored);
+  CHECK_FALSE(reset->refined);
+  for (std::size_t i = 0; i < categories.size(); ++i) CHECK(reset->candidates[i].training == initial->candidates[i].training);
+  CHECK(decisions->policy->Class(0).mask_order == 1);
+  recipe = std::make_shared<LivePolicyRead>(*recipe);
+  recipe->policy.classes.front().mask_order = 1;
+  recipe->policy.classes.front().threshold = 1;
+  LiveAnalysisProduct filtered;
+  const auto rejected = render(recipe, {}, filtered);
+  REQUIRE(rejected->assist_failure.empty());
+  for (std::size_t i = 0; i < categories.size(); ++i) {
+   if (categories[i] == 0) {
+    CHECK_FALSE(rejected->Refinement(i));
+   } else {
+    REQUIRE(rejected->Refinement(i));
+    CHECK(rejected->Refinement(i)->bounds.valid());
+    CHECK(rejected->candidates[i].training == initial->candidates[i].training);
+   }
+  }
+ }
+ SECTION("Hint previews use the mask authored by an earlier region layer") {
+  focused_mask_case = true;
+  auto recipe = std::make_shared<LivePolicyRead>();
+  auto create = layer;
+  create.id = {12};
+  create.target = first;
+  create.polarity = imaging::AssistPolarity::Amplify;
+  create.create_mask = true;
+  create.binding = binding;
+  create.domain = imaging::VisualRegion{geometry.sampled.x, geometry.sampled.y, 4, 4};
+  LiveAssistLayer fill{.id = {13}, .target = first, .binding = binding, .domain = create.domain};
+  fill.mask_operation = imaging::AssistMaskOperation::Replace;
+  fill.recipe.hint = {.enabled = true, .color_tolerance = 1.F, .growth = 2};
+  recipe->policy.layers = {create, fill};
+  const LiveAssistPreview preview{.view = LiveAssistView::Selection, .layer = fill.id};
+  const auto read = renderer.Render(selected, current, recipe, {++revision, preview}, {.labels = false, .masks = false, .boxes = false, .skeletons = false}, {});
+  REQUIRE(read.valid());
+  const auto decisions = current.decisions();
+  REQUIRE(decisions);
+  REQUIRE(decisions->assist_failure.empty());
+  REQUIRE(decisions->authored.size() == 1);
+  CHECK(decisions->authored[0].mask.bounds == imaging::VisualRegion{0, 0, 4, 4});
+  const auto pixels = renderer.Pixels(read.plane(1).plane());
+  for (unsigned y = 0; y < 32; ++y)
+   for (unsigned x = 0; x < 32; ++x) CHECK((pixels[(y * 32 + x) * 4 + 3] != 0) == (x < 4 && y < 4));
+ }
+ SECTION("Retained mask revisions keep independent pixels and reuse released storage") {
+  focused_mask_case = true;
+  std::array<LiveAnalysisProduct, 6> retained;
+  std::array<const std::uint8_t*, 6> addresses{};
+  for (std::size_t i = 0; i < retained.size(); ++i) {
+   auto recipe = std::make_shared<LivePolicyRead>();
+   recipe->policy.classes = {{i % 2 ? second : first, .25F, 0, 1}};
+   const auto decisions = render(recipe, {.view = LiveAssistView::Combined}, retained[i]);
+   REQUIRE(decisions->assist_failure.empty());
+   REQUIRE(decisions->preview_applied);
+   REQUIRE(decisions->Refinement(0));
+   addresses[i] = decisions->Refinement(0)->mask;
+   for (std::size_t prior = 0; prior < i; ++prior) CHECK(addresses[prior] != addresses[i]);
+  }
+  for (std::size_t i = 0; i < retained.size(); ++i) {
+   const auto& mask = *retained[i].decisions()->Refinement(0);
+   std::vector<std::uint8_t> pixels(mask.mask_bytes);
+   REQUIRE(cudaMemcpy(pixels.data(), mask.mask, pixels.size(), cudaMemcpyDeviceToHost) == cudaSuccess);
+   for (const auto pixel : pixels) CHECK((pixel != 0) == (i % 2 == 0));
+  }
+  retained[0].Reset();
+  auto recipe = std::make_shared<LivePolicyRead>();
+  recipe->policy.classes = {{first, .25F, 0, 1}};
+  const auto reused = render(recipe, {.view = LiveAssistView::Combined}, current);
+  REQUIRE(reused->assist_failure.empty());
+  REQUIRE(reused->Refinement(0));
+  CHECK(reused->Refinement(0)->mask == addresses[0]);
+ }
+ SECTION("Region-authored foreground masks cut lower model classes") {
+  focused_mask_case = true;
+  auto recipe = std::make_shared<LivePolicyRead>();
+  recipe->policy.classes = {{second, 1.F, 0, 1}};
+  auto create = layer;
+  create.create_mask = true;
+  create.polarity = imaging::AssistPolarity::Amplify;
+  create.binding = binding;
+  create.domain = geometry.sampled;
+  recipe->policy.layers = {create};
+  const auto decisions = render(recipe, {}, current);
+  REQUIRE(decisions->assist_failure.empty());
+  REQUIRE(decisions->authored.size() == 1);
+  CHECK(decisions->authored[0].mask.bounds == imaging::VisualRegion{0, 0, 32, 32});
+  for (const auto& candidate : decisions->candidates) CHECK_FALSE(candidate.training);
+  LiveTrainingSample(completion, decisions).VisitCandidates([](const auto& c) { CHECK_FALSE(c.needs_projection()); });
+ }
+ SECTION("Color suppression subtracts mask pixels in layer order without changing confidence") {
+  focused_mask_case = true;
+  auto recipe = std::make_shared<LivePolicyRead>();
+  auto subtract = layer;
+  subtract.target = first;
+  subtract.binding = binding;
+  subtract.domain = imaging::VisualRegion{geometry.sampled.x + 4, geometry.sampled.y + 4, 11, 22};
+  recipe->policy.layers = {subtract};
+  const auto inspect = [&](bool removed) {
+   LiveAnalysisProduct result;
+   const auto decisions = render(recipe, {}, result);
+   REQUIRE(decisions->assist_failure.empty());
+   REQUIRE(decisions->refined);
+   const auto& d = decisions->candidates[0];
+   CHECK(d.adjusted == d.raw);
+   CHECK(d.evidence == 0.F);
+   const bool clipped = recipe->policy.layers.front().allow_cutoff;
+   CHECK(d.display == (!clipped || !removed));
+   const auto& target = decisions->refined->targets[0];
+   REQUIRE(target.mask);
+   std::vector<std::uint8_t> pixels(target.mask_bytes);
+   REQUIRE(cudaMemcpy(pixels.data(), target.mask, pixels.size(), cudaMemcpyDeviceToHost) == cudaSuccess);
+   for (unsigned y = 0; y < target.area.height; ++y)
+    for (unsigned x = 0; x < target.area.width; ++x) CHECK((pixels[y * target.area.width + x] != 0) == (!clipped || (!removed && x + target.area.x < 15)));
+   if (clipped && !removed) CHECK(target.bounds == imaging::VisualRegion{4, 4, 11, 22});
+  };
+  inspect(false);
+  recipe = std::make_shared<LivePolicyRead>(*recipe);
+  subtract.allow_cutoff = true;
+  recipe->policy.layers[0] = subtract;
+  inspect(true);
+  auto add = subtract;
+  add.id = {3};
+  add.polarity = imaging::AssistPolarity::Amplify;
+  add.mask_operation = imaging::AssistMaskOperation::Add;
+  add.strength = 0;
+  recipe = std::make_shared<LivePolicyRead>(*recipe);
+  recipe->policy.layers.push_back(add);
+  inspect(false);
+  recipe = std::make_shared<LivePolicyRead>(*recipe);
+  std::ranges::reverse(recipe->policy.layers);
+  inspect(true);
+ }
+ SECTION("Region layers create masks without a detection and keep the authored training pixels") {
+  focused_mask_case = true;
+  auto recipe = std::make_shared<LivePolicyRead>();
+  auto create = layer;
+  create.id = {7};
+  create.target = first;
+  create.polarity = imaging::AssistPolarity::Amplify;
+  create.mask_operation = imaging::AssistMaskOperation::Add;
+  create.create_mask = true;
+  create.binding = binding;
+  create.domain = imaging::VisualRegion{geometry.sampled.x, geometry.sampled.y, 4, 4};
+  recipe->policy.layers = {create};
+  const auto decisions = render(recipe, {}, current);
+  REQUIRE(decisions->assist_failure.empty());
+  REQUIRE(decisions->authored.size() == 1);
+  REQUIRE(decisions->authored[0].mask.bounds == imaging::VisualRegion{0, 0, 4, 4});
+  CHECK(decisions->authored[0].layer == create.id);
+  for (const auto& candidate : decisions->candidates) CHECK(candidate.adjusted == candidate.raw);
+  testsupport::ScopedTempDir output("live-authored-mask");
+  testsupport::TestNotification saved;
+  LiveSampleCollector writer([&](const auto&) { testsupport::TestNotification::Notify(&saved); });
+  writer.Configure(LiveSampleDestination{output.path().string(), {}, LiveSaveSize::Capture, {32, 32}, imaging::resample::ImageResizeMode::Letterbox});
+  static_cast<void>(writer.Keep(completion, decisions));
+  REQUIRE(saved.Wait([&] { return writer.state().saved == 1 || writer.state().failed; }, std::chrono::seconds(15)));
+  REQUIRE(writer.state().failed == 0);
+  const auto root = std::filesystem::path(writer.state().segment_path);
+  std::ifstream rows(root / "train/000001.jsonl");
+  bool found{};
+  while (rows.peek() != std::char_traits<char>::eof()) {
+   const auto record = testsupport::read_json_line(rows);
+   if (record.at("bbox_xyxy") != nlohmann::json{0, 0, 4, 4}) continue;
+   CHECK(record.at("class") == first.name.value);
+   CHECK(record.at("area") == 16);
+   CHECK_FALSE(record.at("mask_rle").get<std::string>().empty());
+   found = true;
+  }
+  CHECK(found);
+  auto remove = create;
+  remove.id = {8};
+  remove.create_mask = false;
+  remove.polarity = imaging::AssistPolarity::Suppress;
+  recipe = std::make_shared<LivePolicyRead>(*recipe);
+  recipe->policy.layers.push_back(remove);
+  LiveAnalysisProduct empty;
+  const auto erased = render(recipe, {}, empty);
+  REQUIRE(erased->authored.size() == 1);
+  CHECK_FALSE(erased->authored[0].mask.bounds.valid());
+  recipe = std::make_shared<LivePolicyRead>(*recipe);
+  recipe->policy.layers[0].domain = imaging::VisualRegion{geometry.sampled.x + 8, geometry.sampled.y + 8, 4, 4};
+  recipe->policy.layers.pop_back();
+  LiveAnalysisProduct detected;
+  // An overlapping model box is not a usable base for a strict smaller scope.
+  REQUIRE(render(recipe, {}, detected)->authored.size() == 1);
+  CHECK(detected.decisions()->authored.front().mask.bounds == imaging::VisualRegion{8, 8, 4, 4});
+  recipe = std::make_shared<LivePolicyRead>(*recipe);
+  recipe->policy.layers.front().allow_cutoff = true;
+  CHECK(render(recipe, {}, detected)->authored.empty());
+  REQUIRE(detected.decisions()->Refinement(0));
+  CHECK(detected.decisions()->Refinement(0)->bounds == imaging::VisualRegion{8, 8, 4, 4});
+ }
+ SECTION("Live layers refine rendered masks and boxes independently of overlay visibility") {
+  auto recipe = std::make_shared<LivePolicyRead>();
+  recipe->inherited_confidence = 1.F;
+  recipe->policy.classes = {{first, .5F}};
+  LiveAssistLayer refinement{.id = {9}, .target = first};
+  refinement.name = "Center refinement";
+  refinement.detection_domain = true;
+  refinement.mask_operation = imaging::AssistMaskOperation::Replace;
+  refinement.recipe.connected = true;
+  refinement.recipe.brush_radius = 3;
+  refinement.recipe.brush_hardness = 1;
+  refinement.recipe.seeds = {{imaging::AssistSeedOperation::Add, 12, 12, imaging::AssistSeedShape::Brush}};
+  recipe->policy.layers.push_back(refinement);
+  LiveAssistPreview preview{.view = LiveAssistView::Layer, .layer = {9}, .hidden = {{9}}};
+  auto read = renderer.Render(selected, current, recipe, {++revision, preview}, {}, {});
+  REQUIRE(read.valid());
+  const auto decisions = current.decisions();
+  REQUIRE(decisions);
+  REQUIRE(decisions->assist_failure.empty());
+  REQUIRE(decisions->refined);
+  REQUIRE(decisions->candidates[0].display_box);
+  CHECK(*decisions->candidates[0].display_box == std::array<float, 4>{9, 9, 16, 16});
+  CHECK(decisions->candidates[0].display);
+  CHECK(decisions->candidates[3].duplicate);
+  const auto& semantic = read.plane(1).plane();
+  std::array<std::uint8_t, 4> center{}, outside{};
+  read.plane(1).context().Bind();
+  REQUIRE(cudaMemcpy(center.data(), reinterpret_cast<const void*>(semantic.data + 12 * semantic.descriptor.pitch_bytes + 12 * 4), 4, cudaMemcpyDeviceToHost) == cudaSuccess);
+  REQUIRE(cudaMemcpy(outside.data(), reinterpret_cast<const void*>(semantic.data + 24 * semantic.descriptor.pitch_bytes + 24 * 4), 4, cudaMemcpyDeviceToHost) == cudaSuccess);
+  CHECK(center[3] != 0);
+  CHECK(outside[3] == 0);
+  const auto original = completion->candidates()->regions()[0].Instance(0);
+  std::uint8_t raw{};
+  REQUIRE(cudaMemcpy(&raw, static_cast<const std::uint8_t*>(original.mask) + 24 * original.placement.width + 24, 1, cudaMemcpyDeviceToHost) == cudaSuccess);
+  CHECK(raw != 0);
+  preview.hidden.clear();
+  LiveAnalysisProduct shown;
+  const auto next = render(recipe, preview, shown);
+  CHECK(next->candidates == decisions->candidates);
+  CHECK(initial->candidates[0].display_box == std::optional{original.box});
+ }
  SECTION("Direct and transferred held draws preserve exact pixels and reuse sparse selections") {
   auto simple = std::make_shared<LivePolicyRead>();
   simple->policy.classes = {{first, 1.F}, {second, 1.F}};
@@ -2449,16 +2938,17 @@ TEST_CASE("A retained Live frame keeps class evidence through preview and recipe
    CHECK(owner == partial.submitted_copy.dstContext);
   }
  }
- const auto off = render(policy, {}, current);
+ if (focused_mask_case) return;
+ auto off = render(policy, {}, current);
  REQUIRE(off->assist_failure.empty());
  CHECK_FALSE(off->preview_applied);
- const auto& baseline = off->candidates;
- CHECK(baseline[0].evidence > 0.F);
- CHECK(baseline[0].adjusted > baseline[0].raw);
+ const auto baseline = off->candidates;
+ CHECK(baseline[0].evidence == 0.F);
+ CHECK(baseline[0].adjusted == baseline[0].raw);
  CHECK(baseline[0].training);
  CHECK(baseline[0].display);
- CHECK(baseline[1].evidence < 0.F);
- CHECK(baseline[1].adjusted < baseline[1].threshold);
+ CHECK(baseline[1].evidence == 0.F);
+ CHECK(baseline[1].adjusted == baseline[1].raw);
  CHECK(baseline[1].background);
  CHECK(baseline[1].collect);
  CHECK_FALSE(baseline[1].training);
@@ -2475,34 +2965,65 @@ TEST_CASE("A retained Live frame keeps class evidence through preview and recipe
  for (std::size_t i = 3; i < categories.size(); ++i) {
   auto repeated = baseline[categories[i]];
   repeated.candidate = static_cast<std::uint32_t>(i);
+  if (categories[i] == 0) {
+   repeated.duplicate = true;
+   repeated.display = repeated.training = repeated.collect = false;
+  }
   CHECK(baseline[i] == repeated);
  }
- const LiveAssistPreview show{LiveAssistView::Layer, first, {1}};
+ const LiveAssistPreview show{LiveAssistView::Layer, {1}};
  const auto refused_preview = [&](LiveAssistPreview preview, std::string_view reason) {
   const auto rejected = render(policy, preview, current);
   CHECK_FALSE(rejected->preview_applied);
   CHECK(rejected->assist_failure == reason);
   CHECK(rejected->candidates == baseline);
  };
- refused_preview({LiveAssistView::Combined, LiveClassKey{99, {"absent"}}}, "Requested Live preview class is unavailable");
- refused_preview({LiveAssistView::Layer, first, {2}}, "Requested Live preview layer is unavailable");
+ auto retargeted = std::make_shared<LivePolicyRead>(*policy);
+ retargeted->policy.layers.front().target = second;
+ auto retargeted_preview = render(retargeted, show, current);
+ CHECK(retargeted_preview->preview_applied);
+ CHECK(retargeted_preview->assist_failure.empty());
+ retargeted = std::make_shared<LivePolicyRead>(*retargeted);
+ retargeted->policy.layers.front().target = LiveClassKey{99, {"absent"}};
+ CHECK(render(retargeted, show, current)->assist_failure == "Requested Live preview class is unavailable");
+ const auto combined = render(policy, {LiveAssistView::Combined}, current);
+ CHECK(combined->preview_applied);
+ CHECK(combined->assist_failure.empty());
+ CHECK(combined->candidates == baseline);
+ refused_preview({LiveAssistView::Layer, {99}}, "Requested Live preview layer is unavailable");
  // Refusal inside the combined workspace submission also retries evidence by itself.
- refused_preview({LiveAssistView::Layer, first, {1}, 2.F}, "invalid image assist preview");
+ refused_preview({LiveAssistView::Layer, {1}, 2.F}, "invalid image assist preview");
+ // Retained previews grow independently of mask storage, preserving the edited
+ // masks and every reader when display concurrency exceeds the former limit.
+ auto preview_only = std::make_shared<LivePolicyRead>(*policy);
+ for (auto& l : preview_only->policy.layers) {
+  l.mask_operation = imaging::AssistMaskOperation::None;
+  l.polarity = imaging::AssistPolarity::Amplify;
+ }
  std::array<LiveAnalysisProduct, 4> pins;
  for (auto& pin : pins) {
-  const auto displayed = render(policy, show, pin);
+  const auto displayed = render(preview_only, show, pin);
   REQUIRE(displayed->preview_applied);
-  CHECK(displayed->candidates == baseline);
+  for (const auto& d : displayed->candidates) CHECK(d.raw == d.adjusted);
  }
- refused_preview(show, "Live assist preview capacity is occupied");
+ const auto expanded = render(policy, show, current);
+ CHECK(expanded->preview_applied);
+ CHECK(expanded->assist_failure.empty());
+ CHECK(expanded->candidates == baseline);
+ for (const auto& pin : pins) {
+  REQUIRE(pin.decisions());
+  CHECK(pin.decisions()->preview_applied);
+  CHECK(pin.decisions()->assist_failure.empty());
+ }
  pins.front().Reset();
  REQUIRE(render(policy, show, current)->preview_applied);
  current.Reset();
+ for (auto& pin : pins) pin.Reset();
  for (std::size_t failed = 0; failed < 2; ++failed) {
   auto invalid = std::make_shared<LivePolicyRead>(*policy);
   invalid->policy.layers[failed].recipe.color.swatch.saturation = 2;
   const auto& healthy = policy->policy.layers[1 - failed];
-  const auto result = render(invalid, {LiveAssistView::Layer, healthy.target, healthy.id}, current);
+  const auto result = render(invalid, {LiveAssistView::Layer, healthy.id}, current);
   REQUIRE(result->preview_applied);
   CHECK_FALSE(result->assist_failure.empty());
   for (std::size_t i = 0; i < categories.size(); ++i) {
@@ -2511,8 +3032,16 @@ TEST_CASE("A retained Live frame keeps class evidence through preview and recipe
     expected.evidence_available = false;
     expected.evidence = 0;
     expected.adjusted = expected.raw;
-    expected.display = expected.training = false;
+    // Failed pixel edits fall back to the original model masks. Their original
+    // duplicates therefore join again, even when suppression erased that class.
+    expected.duplicate = i >= 3;
+    expected.collect = expected.background && !expected.duplicate;
+    if (expected.duplicate)
+     expected.display_box.reset();
+    else
+     expected.display_box = completion->candidates()->regions()[0].Instance(i).box;
    }
+   CAPTURE(failed, i, result->candidates[i].display_box, expected.display_box, result->candidates[i].duplicate, expected.duplicate);
    CHECK(result->candidates[i] == expected);
   }
   current.Reset();
@@ -2889,6 +3418,8 @@ TEST_CASE("Live collects a cold in-flight completion and accounts for writer pre
  CHECK(decisions[1].training);
  CHECK(decisions[1].overlap);
  CHECK_FALSE(decisions[1].display);
+ CHECK(decisions[2].duplicate);
+ CHECK_FALSE(decisions[2].training);
  CHECK_FALSE(decisions[3].training);
  CHECK(decisions[4].adjusted < decisions[4].threshold);
  const data::SampleGeometry native({1, 1}, {1, 1}, destination.resize);
@@ -2911,7 +3442,7 @@ TEST_CASE("Live collects a cold in-flight completion and accounts for writer pre
   } else
    CHECK_FALSE(empty);
  });
- const std::array<std::uint32_t, 4> kept_indices{1, 2, 3, 5};
+ const std::array<std::uint32_t, 3> kept_indices{1, 3, 5};
  REQUIRE(origins.size() == kept_indices.size());
  for (std::size_t i = 0; i < origins.size(); ++i) CHECK(origins[i] == LiveCandidateOrigin{first->frame(), first->generation(), {0, kept_indices[i]}});
  const auto original = samples->Keep(first, first->initial());
@@ -2958,7 +3489,6 @@ TEST_CASE("Live collects a cold in-flight completion and accounts for writer pre
    {"class", "other"}, {"bbox_xyxy", {0, 0, .5 * side, side}}, {"area", area}, {"iscrowd", false}, {"ignore", false}, {"mask_rle_encoding", "row_major_start_length"},
    {"mask_rle", std::format("0:{}", area)}
   };
-  CHECK(testsupport::read_json_line(rows) == expected);
   CHECK(testsupport::read_json_line(rows) == expected);
   expected["bbox_xyxy"] = {0, 0, side, side};
   CHECK(testsupport::read_json_line(rows) == expected);
@@ -4089,6 +4619,684 @@ TEST_CASE("Live centers the preferred crop within each source and receiver dimen
  REQUIRE(region.observe({9, 1}, {200, 70}));
  CHECK(region.facts().committed == VisualRegion{40, 0, 120, 70});
 }
+TEST_CASE("Live crop layouts retain centered offsets and atomically edit and undo every region", "[live][crop][multicrop]") {
+ LiveRegion region({1920, 1080}, LiveSource::VideoDevice, kDefaultLiveCrop, kDefaultLiveCropPlacements);
+ REQUIRE(region.observe({8, 1}, {1920, 1080}));
+ const auto initial = region.facts();
+ REQUIRE(initial.regions == std::vector<VisualRegion>{{744, 274, 432, 432}, {344, 324, 432, 432}, {1144, 324, 432, 432}});
+ CHECK(initial.committed == VisualRegion{344, 274, 1232, 482});
+ const auto retained_geometry = region.output().capture;
+ CHECK(std::ranges::equal(retained_geometry.crop_regions, initial.regions));
+ CHECK(live_crop_placements(initial.regions, initial.source_extent) == kDefaultLiveCropPlacements);
+ auto changed = initial.regions;
+ changed[0].x += 10;
+ changed.push_back({30, 20, 80, 90});
+ REQUIRE(region.edit(LiveCrop{initial.identity, {}, changed}));
+ CHECK(region.facts().regions == changed);
+ CHECK(std::ranges::equal(region.output().capture.crop_regions, changed));
+ CHECK(std::ranges::equal(retained_geometry.crop_regions, initial.regions));
+ CHECK(region.output().extent == VisualExtent{1546, 736});
+ LiveRegion restored({1920, 1080}, LiveSource::VideoDevice, kDefaultLiveCrop, live_crop_placements(changed, initial.source_extent));
+ REQUIRE(restored.observe({9, 1}, {1920, 1080}));
+ CHECK(restored.facts().regions == changed);
+ REQUIRE(region.edit(UndoLiveCrop{initial.identity}));
+ CHECK(region.facts().regions == initial.regions);
+ REQUIRE(region.edit(BeginLiveCrop{}));
+ changed[2].x = 1900;
+ CHECK_FALSE(region.edit(LiveCrop{initial.identity, {}, changed}));
+ CHECK(region.facts().regions == initial.regions);
+}
+TEST_CASE("Live tracking preserves identities through weak detections and loss while smoothing only display boxes", "[live][cuda][tracking]") {
+ if (!testsupport::checked_cuda_device_count()) SKIP("CUDA unavailable");
+ using Fixture = test_support::LiveAnalysisFixture;
+ Fixture values;
+ testsupport::ScopedTestStream stream{0};
+ auto execution = gpu::resolve_device_execution(0, common::system::NumaTopology::Capture());
+ auto release = std::make_shared<LiveCudaReleaseStatus>(gpu::CudaDeviceOwner{0});
+ auto compiler = std::make_shared<LivePolicyCompiler>();
+ auto policy = std::make_shared<LivePolicyRead>();
+ policy->inherited_confidence = .1F;
+ LiveDecisionWorker worker(0, execution, release);
+ std::uint64_t sequence{};
+ const auto process = [&](float x, float confidence = .9F, bool empty = false, std::uint64_t generation = 1) {
+  *values.count = empty ? 0 : 2;
+  values.boxes = {{{x, 10, x + 20, 30}, {60, 50, 80, 70}}};
+  values.classes = {0, 0};
+  values.scores = {confidence, .9F};
+  auto annotation = values.Annotation(false);
+  annotation.source_region = {0, 0, 100, 100};
+  annotation.masks_available = annotation.keypoints_available = false;
+  annotation.masks = {};
+  ++sequence;
+  auto completed = Fixture::WhitePixelCompletion({1, sequence}, {100, 100}, stream.get(), execution, compiler, policy, generation, {values.catalog, data::catalog::ClassReferenceDomain::Foreground, 2},
+   std::span{&annotation, 1}, 0, sequence, false);
+  LiveAnalyzedInput input{.completion = completed};
+  input.display.tracking = {.enabled = true, .smooth_boxes = true, .history_frames = 3, .lost_frames = 4};
+  worker.Evaluate(input, policy, {});
+  return input;
+ };
+ const auto first = process(10);
+ const auto id = first.decisions->candidates[0].track_id;
+ REQUIRE(id != 0);
+ CHECK(first.decisions->candidates[1].track_id != id);
+ auto second = process(12, .15F);
+ REQUIRE(second.decisions->candidates[0].track_id == id);
+ REQUIRE(second.decisions->candidates[0].display_box);
+ CHECK(second.decisions->candidates[0].display_box->at(0) == 11.F);
+ CHECK(second.completion->candidates()->regions()[0].boxes_xyxy[0][0] == 12.F);
+ worker.Evaluate(second, policy, {});
+ CHECK(second.decisions->candidates[0].display_box->at(0) == 11.F);
+ CHECK(process(14, .9F, true).decisions->candidates.empty());
+ auto recovered = process(16);
+ CHECK(recovered.decisions->candidates[0].track_id == id);
+ CHECK(std::abs(recovered.decisions->candidates[0].display_box->at(0) - 38.F / 3) < 1e-5F);
+ CHECK(process(18, .9F, false, 2).decisions->candidates[0].track_id != id);
+ const auto weak = process(10, .26F, false, 3);
+ auto moved = process(14, .26F, false, 3);
+ CHECK(moved.decisions->candidates[0].track_id == weak.decisions->candidates[0].track_id);
+ REQUIRE(moved.decisions->candidates[0].display_box);
+ CHECK(moved.decisions->candidates[0].display_box->at(0) == 12.F);
+ SECTION("Region building remains visible as tracked proposals cross strict admission") {
+  policy = std::make_shared<LivePolicyRead>(*policy);
+  const auto binding = spatial_binding(moved.completion->capture());
+  const auto key = LiveCompiledPolicy::Key(*values.catalog, 0);
+  const imaging::VisualRegion area{10, 10, 30, 20};
+  policy->policy.regions.push_back({{1}, LiveRuleKind::Allowed, true, key, binding, area});
+  LiveAssistLayer build{.id = {1}, .target = key, .binding = binding, .domain = area};
+  build.create_mask = true;
+  build.mask_operation = imaging::AssistMaskOperation::Add;
+  build.recipe.color.enabled = true;
+  build.recipe.color.core_minus = build.recipe.color.outer_minus = {360, 1, 1};
+  build.recipe.color.core_plus = build.recipe.color.outer_plus = {360, 1, 1};
+  policy->policy.layers.push_back(build);
+  for (const auto x : {8.F, 12.F, 16.F, 8.F, 12.F}) {
+   CAPTURE(x);
+   const auto next = process(x);
+   REQUIRE(next.decisions->assist_failure.empty());
+   if (x < 10) {
+    REQUIRE(next.decisions->authored.size() == 1);
+    CHECK(next.decisions->authored.front().mask.bounds == area);
+    CHECK_FALSE(next.decisions->candidates[0].display);
+   } else {
+    CHECK(next.decisions->authored.empty());
+    REQUIRE(next.decisions->Refinement(0));
+    CHECK(next.decisions->Refinement(0)->bounds == area);
+    CHECK(next.decisions->candidates[0].display);
+    CHECK(next.decisions->candidates[0].display_box == std::array<float, 4>{10, 10, 40, 30});
+   }
+  }
+  return;
+ }
+ bool clipped{};
+ SECTION("Recipe edits use the new refined bounds without old smoothing history") {}
+ SECTION("Held recipe edits retain identity without stretching the newly cleaned mask") { moved = Fixture::RetainDecision(std::move(moved)); }
+ SECTION("Class cutoff feeds scoped cleanup and stable tracking on subsequent frames") { clipped = true; }
+ const auto retained_id = moved.decisions->candidates[0].track_id;
+ policy = std::make_shared<LivePolicyRead>(*policy);
+ LiveAssistLayer cleanup;
+ cleanup.recipe.morphology = imaging::AssistMorphology::Shrink;
+ cleanup.recipe.radius = 2;
+ cleanup.mask_operation = imaging::AssistMaskOperation::Replace;
+ if (clipped) {
+  const auto binding = spatial_binding(moved.completion->capture());
+  const auto key = LiveCompiledPolicy::Key(*values.catalog, 0);
+  const imaging::VisualRegion area{16, 10, 8, 20};
+  policy->policy.regions.push_back({{1}, LiveRuleKind::Allowed, true, key, binding, area, true});
+  cleanup.target = key;
+  cleanup.binding = binding;
+  cleanup.domain = area;
+ }
+ policy->policy.layers.push_back(cleanup);
+ ++policy->edit_revision;
+ worker.Evaluate(moved, policy, {});
+ REQUIRE(moved.decisions->refined);
+ REQUIRE(moved.decisions->candidates[0].display_box);
+ CHECK(moved.decisions->candidates[0].track_id == retained_id);
+ CHECK(*moved.decisions->candidates[0].display_box == moved.decisions->groups[0].box);
+ if (clipped) {
+  REQUIRE(moved.decisions->Refinement(0));
+  const auto bounds = moved.decisions->Refinement(0)->bounds;
+  CHECK(bounds == imaging::VisualRegion{18, 12, 4, 16});
+  for (const auto x : {8.F, 12.F, 16.F}) {
+   const auto next = process(x);
+   REQUIRE(next.decisions->Refinement(0));
+   CHECK(next.decisions->Refinement(0)->bounds == bounds);
+   CHECK(next.decisions->candidates[0].display);
+   CHECK(*next.decisions->candidates[0].display_box == std::array<float, 4>{18, 12, 22, 28});
+  }
+ }
+}
+TEST_CASE("Live stitches crop-edge fragments into one stable tracked object", "[live][cuda][tracking][multicrop]") {
+ if (!testsupport::checked_cuda_device_count()) SKIP("CUDA unavailable");
+ using Fixture = test_support::LiveAnalysisFixture;
+ testsupport::ScopedTestStream stream{0};
+ auto execution = gpu::resolve_device_execution(0, common::system::NumaTopology::Capture());
+ auto release = std::make_shared<LiveCudaReleaseStatus>(gpu::CudaDeviceOwner{0});
+ auto compiler = std::make_shared<LivePolicyCompiler>();
+ auto policy = std::make_shared<LivePolicyRead>();
+ SECTION("Unedited observations") {}
+ SECTION("Refined fragments retain the stitched smoothing transform on a held frame") {
+  LiveAssistLayer cleanup;
+  cleanup.recipe.remove_islands = true;
+  cleanup.mask_operation = imaging::AssistMaskOperation::Replace;
+  policy->policy.layers.push_back(cleanup);
+ }
+ LiveDecisionWorker worker(0, execution, release);
+ std::array<Fixture, 3> values;
+ std::uint64_t sequence{};
+ bool vertical{};
+ float second_y{};
+ const auto process = [&](bool side_wins, float shift, int extra_class = -1, float start = 70, float end = 138, bool tracking = true) {
+  std::array<Fixture::RuntimeAnnotation, 3> annotations;
+  for (std::uint32_t r = 0; r < values.size(); ++r) {
+   auto& value = values[r];
+   *value.count = extra_class < 0 ? 1 : 2;
+   const auto x = static_cast<float>(r * 64);
+   value.boxes[0] = {std::max(0.F, start + shift - x), 10, std::min(80.F, end + shift - x), 50};
+   value.classes[0] = 0;
+   value.scores[0] = r == (side_wins ? 0U : 1U) ? .9F : .7F;
+   value.boxes[1] = value.boxes[0];
+   value.boxes[1][1] += second_y;
+   value.boxes[1][3] += second_y;
+   if (vertical)
+    for (auto& box : value.boxes) {
+     std::swap(box[0], box[1]);
+     std::swap(box[2], box[3]);
+    }
+   value.classes[1] = extra_class;
+   value.scores[1] = .6F;
+   annotations[r] = value.Annotation(false);
+   annotations[r].source_region = vertical ? ml::runtime::AnalysisRegion{0, r * 64, 100, 80} : ml::runtime::AnalysisRegion{r * 64, 0, 80, 100};
+   annotations[r].masks_available = annotations[r].keypoints_available = false;
+   annotations[r].masks = {};
+  }
+  ++sequence;
+  auto completed = Fixture::WhitePixelCompletion({1, sequence}, vertical ? VisualExtent{100, 208} : VisualExtent{208, 100}, stream.get(), execution, compiler, policy, 1,
+   {values[0].catalog, data::catalog::ClassReferenceDomain::Foreground, 2}, annotations, 0, sequence, false);
+  LiveAnalyzedInput input{.completion = completed};
+  input.display.tracking = {.enabled = tracking, .smooth_boxes = tracking, .history_frames = 3};
+  worker.Evaluate(input, policy, {});
+  return input;
+ };
+ std::uint64_t identity{};
+ for (const auto side_wins : {false, true, false, true}) {
+  auto input = process(side_wins, 0);
+  const auto& candidates = input.decisions->candidates;
+  REQUIRE(std::ranges::count(candidates, true, &LiveDecision::display) == 1);
+  CHECK(std::ranges::count(candidates, true, &LiveDecision::duplicate) == 2);
+  const auto& shown = *std::ranges::find(candidates, true, &LiveDecision::display);
+  REQUIRE(shown.display_box);
+  CHECK(*shown.display_box == std::array<float, 4>{70, 10, 138, 50});
+  if (!identity) identity = shown.track_id;
+  CHECK(shown.track_id == identity);
+  CHECK(input.completion->candidates()->regions()[0].boxes_xyxy[0][2] == 80.F);
+ }
+ const auto moved = process(false, 3);
+ const auto& shown = *std::ranges::find(moved.decisions->candidates, true, &LiveDecision::display);
+ CHECK(shown.track_id == identity);
+ REQUIRE(shown.display_box);
+ CHECK(*shown.display_box == std::array<float, 4>{71, 10, 139, 50});
+ auto held = Fixture::RetainDecision(moved);
+ worker.Evaluate(held, policy, {});
+ const auto& retained = *std::ranges::find(held.decisions->candidates, true, &LiveDecision::display);
+ CHECK(retained.track_id == shown.track_id);
+ CHECK(retained.display_box == shown.display_box);
+ const auto duplicate = process(false, 3, 0);
+ CHECK(std::ranges::count(duplicate.decisions->candidates, true, &LiveDecision::display) == 1);
+ CHECK(std::ranges::count(duplicate.decisions->candidates, true, &LiveDecision::duplicate) == 5);
+ const auto distinct = process(false, 3, 1);
+ CHECK(std::ranges::count(distinct.decisions->candidates, true, &LiveDecision::display) == 2);
+ CHECK(std::ranges::count(distinct.decisions->candidates, true, &LiveDecision::duplicate) == 4);
+ // No crop contains this object. Match its common pixels across each seam,
+ // including the third crop reached through the middle fragment.
+ for (const bool transpose : {false, true}) {
+  vertical = transpose;
+  for (const auto side_wins : {true, false}) {
+   const auto spanning = process(side_wins, 0, -1, 10, 198, false);
+   REQUIRE(std::ranges::count(spanning.decisions->candidates, true, &LiveDecision::display) == 1);
+   REQUIRE(spanning.decisions->groups.size() == 1);
+   CHECK(spanning.decisions->Members(spanning.decisions->groups.front()).size() == 3);
+   const auto& merged = *std::ranges::find(spanning.decisions->candidates, true, &LiveDecision::display);
+   REQUIRE(merged.display_box);
+   const std::array<float, 4> expected = vertical ? std::array<float, 4>{10, 10, 50, 198} : std::array<float, 4>{10, 10, 198, 50};
+   CHECK(*merged.display_box == expected);
+   CHECK(merged.track_id == 0);  // Stitching is independent of tracking and smoothing.
+  }
+  const auto classes = process(true, 0, 1, 10, 198, false);
+  CHECK(std::ranges::count(classes.decisions->candidates, true, &LiveDecision::display) == 2);
+  second_y = 45;
+  const auto neighbors = process(true, 0, 0, 10, 198, false);
+  CHECK(std::ranges::count(neighbors.decisions->candidates, true, &LiveDecision::display) == 2);
+  second_y = 0;
+ }
+}
+TEST_CASE("Live final merging absorbs nested boxes and retains every mask member", "[live][cuda][tracking][multicrop]") {
+ if (!testsupport::checked_cuda_device_count()) SKIP("CUDA unavailable");
+ const auto layout = GENERATE(std::string_view{"nested"}, std::string_view{"other class"}, std::string_view{"neighbor"}, std::string_view{"overlap"});
+ const bool combine = layout == "nested" || layout == "overlap";
+ using Fixture = test_support::LiveAnalysisFixture;
+ WhitePixelSourceFixture pixels;
+ std::array<Fixture, ml::runtime::kMaximumAnalysisRegions> values;
+ std::array<Fixture::RuntimeAnnotation, ml::runtime::kMaximumAnalysisRegions> annotations;
+ for (std::size_t r = 0; r < values.size(); ++r) {
+  auto& value = values[r];
+  value.boxes = {{{10, 10, 90, 90}, {30, 30, 40, 40}}};
+  if (layout == "neighbor") value.boxes[1] = {92, 30, 99, 40};
+  if (layout == "overlap") value.boxes[1] = {30, 10, 99, 90};
+  value.classes = {0, layout == "other class" ? 1 : 0};
+  value.scores = {.8F, .9F};  // The smaller duplicate may have higher confidence.
+  annotations[r] = value.Annotation(false);
+  annotations[r].source_region = {0, 0, 100, 100};
+  annotations[r].masks = {};
+  annotations[r].masks_available = annotations[r].keypoints_available = false;
+ }
+ const ml::runtime::AnalysisCatalog catalog{values[0].catalog, data::catalog::ClassReferenceDomain::Foreground, 2};
+ const auto completion = Fixture::WhitePixelCompletion({1, 1}, {100, 100}, pixels.stream.get(), pixels.execution, pixels.compiler, pixels.policy, 1, catalog, annotations);
+ const auto& decisions = *completion->initial();
+ REQUIRE(std::ranges::count(decisions.candidates, true, &LiveDecision::display) == (combine ? 1 : 2));
+ REQUIRE(decisions.groups.size() == (combine ? 1 : 2));
+ CHECK(decisions.Members(decisions.groups.front()).size() == values.size() * (combine ? 2 : 1));
+ // Membership remains owned after held-frame decisions are copied.
+ const auto copied = decisions;
+ CHECK(std::ranges::equal(copied.Members(copied.groups.front()), decisions.Members(decisions.groups.front())));
+ if (combine) {
+  const auto shown = std::ranges::find(decisions.candidates, true, &LiveDecision::display);
+  CHECK(shown->raw == .9F);
+  REQUIRE(shown->display_box);
+  CHECK(*shown->display_box == std::array<float, 4>{10, 10, layout == "overlap" ? 99.F : 90.F, 90});
+ }
+ LiveDecisionWorker capped_worker(0, pixels.execution, std::make_shared<LiveCudaReleaseStatus>(gpu::CudaDeviceOwner{0}));
+ for (const std::uint32_t maximum : {1U, 0U}) {
+  auto capped_policy = std::make_shared<LivePolicyRead>(*pixels.policy);
+  capped_policy->policy.classes.push_back({LiveCompiledPolicy::Key(*catalog.catalog, 0), .25F, maximum});
+  LiveAnalyzedInput capped{.completion = completion};
+  capped_worker.Evaluate(capped, capped_policy, {});
+  const auto& selected = *capped.decisions;
+  const auto expected = !maximum ? (combine ? 1 : 2) : (layout == "other class" ? 2 : 1);
+  CHECK(std::ranges::count(selected.candidates, true, &LiveDecision::display) == expected);
+  CHECK(selected.groups.size() == decisions.groups.size());
+  CHECK(selected.group_members == decisions.group_members);
+  for (std::size_t i = 0; i < selected.candidates.size(); ++i) {
+   CHECK(selected.candidates[i].training == decisions.candidates[i].training);
+   CHECK(selected.candidates[i].raw == decisions.candidates[i].raw);
+   if (maximum && selected.candidates[i].display && selected.candidates[i].class_reference == 0) CHECK(selected.candidates[i].adjusted == (layout == "other class" ? .8F : .9F));
+  }
+ }
+}
+TEST_CASE("Live class limits rank allowed objects after region filtering and stitching", "[live][cuda][policy][limits]") {
+ if (!testsupport::checked_cuda_device_count()) SKIP("CUDA unavailable");
+ using Fixture = test_support::LiveAnalysisFixture;
+ WhitePixelSourceFixture pixels;
+ Fixture values;
+ values.boxes = {{{9, 10, 31, 30}, {10, 10, 30, 30}}};
+ values.classes = {0, 0};
+ values.scores = {.99F, .7F};
+ auto annotation = values.Annotation(false);
+ annotation.source_region = {0, 0, 64, 64};
+ annotation.masks = {};
+ annotation.masks_available = annotation.keypoints_available = false;
+ const ml::runtime::AnalysisCatalog catalog{values.catalog, data::catalog::ClassReferenceDomain::Foreground, 2};
+ const auto completion = Fixture::WhitePixelCompletion({1, 1}, {64, 64}, pixels.stream.get(), pixels.execution, pixels.compiler, pixels.policy, 1, catalog, std::span{&annotation, 1});
+ const auto key = LiveCompiledPolicy::Key(*values.catalog, 0);
+ auto policy = std::make_shared<LivePolicyRead>();
+ policy->policy.classes = {{key, .25F, 1}};
+ policy->policy.regions = {{{1}, LiveRuleKind::Allowed, true, key, spatial_binding(completion->capture()), {10, 10, 20, 20}}};
+ LiveDecisionWorker worker(0, pixels.execution, std::make_shared<LiveCudaReleaseStatus>(gpu::CudaDeviceOwner{0}));
+ LiveAnalyzedInput input{.completion = completion};
+ worker.Evaluate(input, policy, {});
+ REQUIRE(input.decisions->candidates.size() == 2);
+ CHECK_FALSE(input.decisions->candidates[0].display);
+ CHECK(input.decisions->candidates[1].display);
+ CHECK_FALSE(input.decisions->candidates[1].duplicate);
+ CHECK(input.decisions->candidates[1].raw == .7F);
+ policy = std::make_shared<LivePolicyRead>(*policy);
+ policy->policy.regions[0].allow_cutoff = true;
+ worker.Evaluate(input, policy, {});
+ CHECK(input.decisions->candidates[0].display);
+ CHECK_FALSE(input.decisions->candidates[1].display);
+ CHECK(input.decisions->candidates[1].duplicate);
+ const std::array<float, 4> clipped_box{10, 10, 30, 30};
+ REQUIRE(input.decisions->candidates[0].display_box);
+ CHECK(*input.decisions->candidates[0].display_box == clipped_box);
+ REQUIRE(input.decisions->Refinement(0));
+ CHECK(input.decisions->Refinement(0)->bounds == imaging::VisualRegion{10, 10, 20, 20});
+ LiveTrainingSample(completion, input.decisions).VisitCandidates([&](const auto& candidate) { CHECK(candidate.Instance().box == clipped_box); });
+}
+TEST_CASE("Live collects only selected background crops as resized unlabeled Directory images", "[live][cuda][collection][multicrop]") {
+ if (!testsupport::checked_cuda_device_count()) SKIP("CUDA unavailable");
+ using Fixture = test_support::LiveAnalysisFixture;
+ testsupport::ScopedTempDir root("live-negative-crops");
+ WhitePixelSourceFixture pixels;
+ std::array<Fixture, 3> values;
+ std::array<Fixture::RuntimeAnnotation, 3> annotations;
+ for (std::size_t i = 0; i < values.size(); ++i) {
+  auto& value = values[i];
+  *value.count = 1;
+  value.boxes[0] = {0, 0, 4, 4};
+  value.classes[0] = 0;
+  value.scores[0] = .9F;
+  annotations[i] = value.Annotation(false);
+  annotations[i].source_region = {i == 0 ? 4U : i == 1 ? 0U : 8U, 0, 4, 4};
+  annotations[i].masks_available = annotations[i].keypoints_available = false;
+  annotations[i].masks = {};
+ }
+ auto policy = std::make_shared<LivePolicyRead>();
+ policy->policy.crops = {{false, false}, {true, true}, {true, true}};
+ const ml::runtime::AnalysisCatalog catalog{values[0].catalog, data::catalog::ClassReferenceDomain::Foreground, 2};
+ const auto frame = [&](
+                     std::uint64_t sequence) { return Fixture::WhitePixelCompletion({1, sequence}, {12, 4}, pixels.stream.get(), pixels.execution, pixels.compiler, policy, 1, catalog, annotations); };
+ testsupport::TestNotification changed;
+ LiveSampleCollector samples([&](auto) { testsupport::TestNotification::Notify(&changed); });
+ samples.Configure(LiveSampleDestination{.directory = root.path().string(), .size = LiveSaveSize::Custom, .extent = {2, 2}, .resize = imaging::resample::ImageResizeMode::Letterbox});
+ samples.Start(catalog);
+ const auto first = frame(1);
+ REQUIRE(first->initial()->negative_crops.size() == 2);
+ CHECK(first->initial()->negative_crops[0] == 1);
+ CHECK(first->initial()->negative_crops[1] == 2);
+ CHECK(first->initial()->candidates[0].display);
+ CHECK_FALSE(first->initial()->candidates[1].display);
+ CHECK(first->initial()->Clip().size() == 2);
+ samples.Reserve({}).Complete(first);
+ const auto await_saved = [&](std::uint64_t count) {
+  REQUIRE(changed.Wait([&] {
+   const auto s = samples.state();
+   return (s.saved == count && !s.pending) || s.failed;
+  }, std::chrono::seconds(10)));
+  CHECK(samples.state().failed == 0);
+  CHECK(samples.state().saved == count);
+ };
+ await_saved(2);
+ // Changing a crop's eligibility uses the next decision without restarting.
+ policy = std::make_shared<LivePolicyRead>(*policy);
+ policy->policy.crops[1].save_false_positives = false;
+ const auto second = frame(2);
+ REQUIRE(second->initial()->negative_crops.size() == 1);
+ CHECK(second->initial()->negative_crops[0] == 2);
+ samples.Reserve({}).Complete(second);
+ await_saved(3);
+ policy = std::make_shared<LivePolicyRead>(*policy);
+ policy->policy.crops[2].background = false;
+ const auto third = frame(3);
+ CHECK(third->initial()->negative_crops.empty());
+ CHECK(third->initial()->candidates[2].display);
+ samples.Reserve({}).Complete(third);
+ samples.Stop();
+ CHECK(samples.state().saved == 3);
+ CHECK(samples.state().pending == 0);
+ CHECK_FALSE(samples.Find(first));  // A cropped negative is not a kept whole frame.
+ std::size_t segments{};
+ for (const auto& entry : std::filesystem::directory_iterator(root.path())) {
+  // Writers retain hidden staging directories until their segment is released.
+  if (entry.path().filename().string().starts_with('.')) continue;
+  ++segments;
+  const auto segment = entry.path();
+  const auto provenance = nlohmann::json::parse(std::ifstream(segment / "train/000001.provenance.json"));
+  const auto crop = provenance.at("crop").get<unsigned>();
+  REQUIRE((crop == 1 || crop == 2));
+  CHECK(provenance.at("sample_region").at("x") == (crop == 1 ? 0 : 8));
+  const auto count = crop == 1 ? 1 : 2;
+  CHECK(nlohmann::json::parse(std::ifstream(segment / "categories.json")).at("splits").at("train").at("total") == count);
+  for (int n = 1; n <= count; ++n) {
+   const auto base = segment / "train" / std::format("{:06}", n);
+   CHECK(std::filesystem::file_size(base.string() + ".jsonl") == 0);
+   const auto image = testsupport::read_rgba_image(base.string() + ".png");
+   CHECK(image.width == 2);
+   CHECK(image.height == 2);
+   CHECK((image.pixels.get()[0] > 0) == (crop == 1));
+  }
+ }
+ CHECK(segments == 2);
+}
+TEST_CASE("Live crop engines submit together and stitch one retained frame", "[live][cuda][multicrop]") {
+ if (!testsupport::checked_cuda_device_count()) SKIP("CUDA unavailable");
+ const bool spanning = GENERATE(false, true);
+ bool moving{}, region_built{};
+ SECTION("Stitched crop boundaries") {}
+ SECTION("Moving masks stay paired while output buffers are reused") { moving = true; }
+ SECTION("Scoped masks keep their position across model and authored frames") { moving = region_built = true; }
+ testsupport::ScopedTempDir directory("live-multicrop");
+ test_support::LiveCaptureFixture camera(directory.path() / "capture.fifo");
+ StartupOwner owner;
+ auto config = owner.Configuration(&camera);
+ config.capture.width = 80;
+ config.capture.height = 64;
+ config.crop_placements = {{-24, -16, {32, 32}}, {-8, -16, {32, 32}}, {8, 0, {32, 32}}};
+ std::atomic_uint installed{}, submitted{};
+ std::atomic_bool concurrent{true}, verify_submission_order{true};
+ std::vector<std::uintptr_t> streams;
+ LiveMediaDataPlane plane(config);
+ plane.configure_model(true, {.labels = false, .boxes = !moving, .tracking = {.enabled = true, .smooth_boxes = true}});
+ if (moving && spanning && !region_built) {
+  auto policy = std::make_shared<LivePolicyRead>();
+  LiveAssistLayer layer;
+  layer.mask_operation = imaging::AssistMaskOperation::Replace;
+  layer.recipe.morphology = imaging::AssistMorphology::Shrink;
+  layer.recipe.radius = 1;
+  policy->policy.layers.push_back(layer);
+  plane.configure_policy(policy, {});
+ }
+ testsupport::TestNotification changed;
+ plane.set_revision_listener({&changed, &testsupport::TestNotification::Notify});
+ REQUIRE(plane
+   .start([&](auto stream, std::stop_token) {
+  const auto index = installed++;
+  streams.push_back(stream.native_handle);
+  const std::array<float, 4> box = spanning ? (index == 0   ? std::array<float, 4>{8, 20, 32, 30}
+                                               : index == 1 ? std::array<float, 4>{0, 20, 32, 30}
+                                                            : std::array<float, 4>{0, 4, 24, 14})
+                                            : (index == 0   ? std::array<float, 4>{20, 10, 28, 25}
+                                               : index == 1 ? std::array<float, 4>{4, 10, 12, 25}
+                                                            : std::array<float, 4>{4, 4, 20, 20});
+  std::vector boxes{box};
+  std::vector<std::int32_t> classes{0};
+  std::function<void(ml::runtime::AnalysisAnnotationStorage&)> masks;
+  if (!moving && spanning && index == 0) {
+   boxes.push_back({10, 22, 15, 28});
+   classes.push_back(0);
+   masks = [stream](auto& output) {
+    auto* main = reinterpret_cast<std::uint8_t*>(output.masks.address);
+    const auto pitch = output.source_region.width;
+    auto* small = main + pitch * output.source_region.height;
+    const auto work = reinterpret_cast<cudaStream_t>(stream.native_handle);
+    gpu::ensure_cuda_ok(cudaMemset2DAsync(main + 22 * pitch + 10, pitch, 0, 6, 7, work), "clear main mask patch");
+    gpu::ensure_cuda_ok(cudaMemsetAsync(small, 0, pitch * output.source_region.height, work), "clear nested mask");
+    gpu::ensure_cuda_ok(cudaMemset2DAsync(small + 22 * pitch + 10, pitch, 1, 6, 7, work), "fill nested mask patch");
+   };
+  }
+  auto position = std::make_shared<std::array<float, 4>>();
+  std::function<void(LiveFrameId)> advance;
+  if (moving) {
+   advance = [position, region_built](LiveFrameId frame) {
+    const auto x = 4.F + (region_built ? 4.F : 2.F) * static_cast<float>(frame.sequence % 3);
+    *position = {x, 8, x + 8, 16};
+   };
+   masks = [position, stream, region_built](auto& output) {
+    const auto work = reinterpret_cast<cudaStream_t>(stream.native_handle);
+    auto* mask = reinterpret_cast<std::uint8_t*>(output.masks.address);
+    const auto pitch = output.source_region.width;
+    gpu::ensure_cuda_ok(cudaMemcpyAsync(reinterpret_cast<void*>(output.boxes_xyxy.address), position->data(), sizeof(*position), cudaMemcpyHostToDevice, work), "move crop fixture box");
+    if (region_built) {
+     gpu::ensure_cuda_ok(cudaMemcpyAsync(reinterpret_cast<void*>(output.proposals_xyxy.address), position->data(), sizeof(*position), cudaMemcpyHostToDevice, work), "move crop fixture proposal");
+     output.count.SetKnown((*position)[0] == 12 ? 0 : 1, output.value_capacity);
+    }
+    gpu::ensure_cuda_ok(cudaMemsetAsync(mask, 0, pitch * output.source_region.height, work), "clear moving crop mask");
+    gpu::ensure_cuda_ok(cudaMemset2DAsync(mask + 8 * pitch + static_cast<unsigned>((*position)[0]), pitch, 1, 8, 8, work), "fill moving crop mask");
+   };
+  }
+  auto provider = std::make_shared<PlaneTestProvider>(
+   stream.native_handle, false, &submitted, false, std::move(advance), std::move(masks), 0, std::vector<std::string>{"object"}, std::move(classes), std::move(boxes));
+  provider->startup_primed = true;
+  provider->physical_completion = [&] {
+   if (verify_submission_order && submitted.load() % 3 != 0) concurrent = false;
+  };
+  return provider;
+ }).running());
+ const testsupport::ScopedTestCleanup stop([&] { static_cast<void>(plane.stop()); });
+ REQUIRE(changed.Wait([&] { return plane.capture_facts().mode == LiveCaptureMode::Editing && plane.model_state().phase == LiveModelPhase::Ready; }, std::chrono::seconds(10)));
+ REQUIRE(plane.edit(CancelLiveCrop{}));
+ LiveCompositeOutputLease frame;
+ REQUIRE(changed.Wait([&] {
+  const auto revision = plane.newest_revision();
+  if (!revision || !plane.try_acquire_output(*revision, &frame)) return false;
+  if (frame.view().analysis->analyzed()) return true;
+  std::move(frame).Complete();
+  return false;
+ }, std::chrono::seconds(10)));
+ CHECK(installed == 3);
+ CHECK(concurrent);
+ REQUIRE(streams.size() == 3);
+ CHECK(streams[0] != streams[1]);
+ CHECK(streams[0] != streams[2]);
+ CHECK(streams[1] != streams[2]);
+ if (moving) {
+  if (region_built) {
+   const auto& capture = frame.view().capture;
+   const auto binding = spatial_binding(capture);
+   const auto key = LiveCompiledPolicy::Key(*frame.view().analysis->completion()->catalog().catalog, 0);
+   const imaging::VisualRegion area{capture.sampled.x + 8, capture.sampled.y + 8, 8, 8};
+   auto policy = std::make_shared<LivePolicyRead>();
+   policy->policy.crops = {{}, {true, false}, {true, false}};
+   policy->policy.regions = {{{1}, LiveRuleKind::Allowed, true, key, binding, area}};
+   LiveAssistLayer layer{.id = {1}, .target = key, .binding = binding, .domain = area};
+   layer.allow_cutoff = layer.create_mask = true;
+   layer.mask_operation = imaging::AssistMaskOperation::Add;
+   layer.recipe.color.enabled = true;
+   layer.recipe.color.core_minus = layer.recipe.color.outer_minus = {360, 1, 1};
+   layer.recipe.color.core_plus = layer.recipe.color.outer_plus = {360, 1, 1};
+   layer.recipe.smooth_mask = true;
+   layer.recipe.density_threshold = .19F;
+   policy->policy.layers.push_back(layer);
+   plane.configure_policy(policy, {});
+   std::move(frame).Complete();
+   REQUIRE(changed.Wait([&] {
+    const auto revision = plane.newest_revision();
+    if (!revision || !plane.try_acquire_output(*revision, &frame)) return false;
+    if (frame.view().analysis->decisions() && frame.view().analysis->decisions()->request == policy) return true;
+    std::move(frame).Complete();
+    return false;
+   }, std::chrono::seconds(10)));
+  }
+  LiveCompositeOutputLease retained;
+  std::vector<std::uint8_t> previous;
+  bool saw_model{}, saw_authored{};
+  const auto pixels = [](const LiveCompositeOutputLease& lease) {
+   const auto& view = lease.view();
+   std::vector<std::uint8_t> result(std::size_t(view.width) * view.height * 4);
+   REQUIRE(cudaEventSynchronize(reinterpret_cast<cudaEvent_t>(view.ready_event)) == cudaSuccess);
+   REQUIRE(cudaMemcpy2D(result.data(), view.width * 4, reinterpret_cast<const void*>(view.semantic), view.semantic_pitch_bytes, view.width * 4, view.height, cudaMemcpyDeviceToHost) == cudaSuccess);
+   return result;
+  };
+  for (unsigned n = 0; n < 24; ++n) {
+   const auto& view = frame.view();
+   const auto& decisions = *view.analysis->decisions();
+   REQUIRE(decisions.assist_failure.empty());
+   if (region_built) {
+    saw_model |= std::ranges::any_of(decisions.candidates, &LiveDecision::display);
+    saw_authored |= !decisions.authored.empty();
+    CHECK(decisions.authored.size() + std::ranges::count(decisions.candidates, true, &LiveDecision::display) == 1);
+    for (const auto& d : decisions.candidates)
+     if (d.display) CHECK(d.display_box == std::array<float, 4>{8, 8, 16, 16});
+    for (const auto& a : decisions.authored) CHECK(a.mask.bounds == imaging::VisualRegion{8, 8, 8, 8});
+   } else
+    REQUIRE(decisions.groups.size() == 3);
+   const auto actual = pixels(frame);
+   bool paired = true;
+   for (unsigned y = 0; y < view.height; ++y)
+    for (unsigned x = 0; x < view.width; ++x) {
+     const bool covered = std::ranges::any_of(decisions.candidates, [&](const auto& d) {
+      if (!d.display) return false;
+      const auto& b = *d.display_box;
+      return float(x) + .5F >= b[0] && float(x) + .5F < b[2] && float(y) + .5F >= b[1] && float(y) + .5F < b[3];
+     }) || std::ranges::any_of(decisions.authored, [&](const auto& a) {
+      const auto b = a.mask.bounds;
+      return x >= b.x && y >= b.y && x < b.x + b.width && y < b.y + b.height;
+     });
+     paired &= actual[(std::size_t(y) * view.width + x) * 4 + 3] == (covered ? 115 : 0);
+    }
+   CAPTURE(n, view.analysis->frame().sequence);
+   CHECK(paired);
+   if (retained) {
+    CHECK(pixels(retained) == previous);
+    std::move(retained).Complete();
+   }
+   previous = actual;
+   const auto id = view.analysis->frame();
+   retained = std::move(frame);
+   REQUIRE(changed.Wait([&] {
+    const auto revision = plane.newest_revision();
+    if (!revision || revision->frame.sequence <= id.sequence || !plane.try_acquire_output(*revision, &frame)) return false;
+    return true;
+   }, std::chrono::seconds(10)));
+  }
+  std::move(retained).Complete();
+  std::move(frame).Complete();
+  if (region_built) {
+   CHECK(saw_model);
+   CHECK(saw_authored);
+  }
+  return;
+ }
+ const auto& product = *frame.view().analysis;
+ REQUIRE(product.regions().size() == 3);
+ CHECK(product.regions()[1].source_region == ml::runtime::AnalysisRegion{16, 0, 32, 32});
+ const auto right_box = spanning ? std::array<float, 4>{32, 20, 56, 30} : std::array<float, 4>{36, 20, 52, 36};
+ CHECK(product.regions()[2].Instance(0).box == right_box);
+ REQUIRE(product.decisions());
+ CHECK(std::ranges::count(product.decisions()->candidates, true, &LiveDecision::display) == (spanning ? 1 : 2));
+ CHECK(std::ranges::count(product.decisions()->candidates, true, &LiveDecision::duplicate) == (spanning ? 3 : 1));
+ REQUIRE(std::ranges::all_of(product.decisions()->candidates, [](const auto& d) { return !d.display || (d.track_id && d.display_box.has_value()); }));
+ if (spanning) {
+  const auto shown = std::ranges::find(product.decisions()->candidates, true, &LiveDecision::display);
+  REQUIRE(shown != product.decisions()->candidates.end());
+  CHECK(*shown->display_box == std::array<float, 4>{8, 20, 56, 30});
+ }
+ const auto& view = frame.view();
+ // The shared raster places its stroke outside the box, preserving mask pixels
+ // at the exact box boundary. Check both strokes and both retained interiors.
+ // A spanning object's interior has only mask alpha at both crop seams,
+ // with one outer box; internal crop boxes must never be rasterized.
+ // x=12 is outside the other crops, and only the nested mask fills that patch.
+ const auto points = spanning ? std::array{std::array{7U, 25U, 255U}, std::array{57U, 25U, 255U}, std::array{32U, 25U, 115U}, std::array{48U, 25U, 115U}, std::array{12U, 25U, 115U}}
+                              : std::array{std::array{19U, 10U, 255U}, std::array{35U, 20U, 255U}, std::array{24U, 18U, 115U}, std::array{44U, 28U, 115U}, std::array{24U, 20U, 115U}};
+ for (const auto point : points) {
+  CAPTURE(spanning, point);
+  std::array<std::uint8_t, 4> pixel{};
+  REQUIRE(cudaEventSynchronize(reinterpret_cast<cudaEvent_t>(view.ready_event)) == cudaSuccess);
+  REQUIRE(cudaMemcpy(pixel.data(), reinterpret_cast<const void*>(view.semantic + point[1] * view.semantic_pitch_bytes + point[0] * 4), pixel.size(), cudaMemcpyDeviceToHost) == cudaSuccess);
+  CHECK(pixel[3] == point[2]);
+ }
+ auto retained = product.completion();
+ std::move(frame).Complete();
+ REQUIRE(plane.edit(BeginLiveCrop{}));
+ auto facts = plane.capture_facts();
+ facts.regions[2].y += 1;
+ REQUIRE(plane.edit(LiveCrop{facts.identity, {}, facts.regions}));
+ CHECK(installed == 3);
+ verify_submission_order = false;
+ const auto await_regions = [&](std::size_t count) {
+  REQUIRE(changed.Wait([&] {
+   const auto revision = plane.newest_revision();
+   if (!revision || !plane.try_acquire_output(*revision, &frame)) return false;
+   const bool ready = frame.view().analysis && frame.view().analysis->analyzed() && frame.view().analysis->regions().size() == count;
+   std::move(frame).Complete();
+   return ready;
+  }, std::chrono::seconds(10)));
+ };
+ REQUIRE(plane.edit(BeginLiveCrop{}));
+ facts = plane.capture_facts();
+ facts.regions.push_back({48, 32, 32, 32});
+ REQUIRE(plane.edit(LiveCrop{facts.identity, {}, facts.regions}));
+ await_regions(4);
+ CHECK(installed == 4);
+ REQUIRE(plane.edit(BeginLiveCrop{}));
+ facts = plane.capture_facts();
+ facts.regions.resize(2);
+ REQUIRE(plane.edit(LiveCrop{facts.identity, {}, facts.regions}));
+ await_regions(2);
+ CHECK(installed == 4);
+ REQUIRE(plane.stop().ok());
+ CHECK(retained->candidates()->regions().size() == 3);
+}
 TEST_CASE("Live screen leases preserve one permission and exact preview and crop-local analysis", "[live][cuda][screen]") {
  if (!testsupport::checked_cuda_device_count()) SKIP("CUDA unavailable for Live screen processing");
  namespace fixture = capture::test_support;
@@ -4176,8 +5384,20 @@ TEST_CASE("Live screen leases preserve one permission and exact preview and crop
   REQUIRE(cudaEventSynchronize(reinterpret_cast<cudaEvent_t>(masked.view().ready_event)) == cudaSuccess);
   CHECK(read(masked.view().clean, masked.view().clean_pitch_bytes) == fixture::MonitorPattern::rgba(14, 15));
   CHECK(read(masked.view().semantic, masked.view().semantic_pitch_bytes) == std::array<std::uint8_t, 4>{255, 0, 0, 115});
-  plane.configure_model(true, {.masks = false});
+  plane.configure_model(true, {.neon_masks = true});
   std::move(masked).Complete();
+  auto neon = output();
+  REQUIRE(cudaEventSynchronize(reinterpret_cast<cudaEvent_t>(neon.view().ready_event)) == cudaSuccess);
+  CHECK(read(neon.view().semantic, neon.view().semantic_pitch_bytes) == std::array<std::uint8_t, 4>{0, 255, 0, 179});
+  CHECK(neon.frame_revision().frame == original);
+  CHECK(signals.analysis == calls);
+  plane.configure_model(true, {.neon_masks = true, .mask_opacity = .4F});
+  std::move(neon).Complete();
+  auto translucent = output();
+  REQUIRE(cudaEventSynchronize(reinterpret_cast<cudaEvent_t>(translucent.view().ready_event)) == cudaSuccess);
+  CHECK(read(translucent.view().semantic, translucent.view().semantic_pitch_bytes) == std::array<std::uint8_t, 4>{0, 255, 0, 102});
+  plane.configure_model(true, {.masks = false});
+  std::move(translucent).Complete();
   auto plain = output();
   REQUIRE(cudaEventSynchronize(reinterpret_cast<cudaEvent_t>(plain.view().ready_event)) == cudaSuccess);
   CHECK(plain.frame_revision().frame == original);
@@ -4353,6 +5573,7 @@ TEST_CASE("Live screen leases preserve one permission and exact preview and crop
 }
 TEST_CASE("Live media leases keep capture clean beside masks boxes and manual alpha", "[live][cuda][planes]") {
  const int mode = GENERATE(0, 1, 2);  // Capture only, completed zero, completed mask/box.
+ CAPTURE(mode);
  mmltk::testsupport::ScopedTempDir directory("live-media-planes");
  test_support::LiveCaptureFixture capture(directory.path() / "capture.fifo", 16);
  StartupOwner owner;
@@ -4395,7 +5616,8 @@ TEST_CASE("Live media leases keep capture clean beside masks boxes and manual al
  std::array<std::uint8_t, 32 * 32 * 4> clean{}, semantic{};
  std::uint64_t observed = 0;
  const auto deadline = std::chrono::steady_clock::now() + std::chrono::seconds{20};
- const auto acquire_next = [&](LiveCompositeOutputLease& output) {
+ const auto acquire_next = [&](LiveCompositeOutputLease& output, std::string_view stage) {
+  INFO(stage);
   for (;;) {
    {
     std::unique_lock lock(mutex);
@@ -4407,7 +5629,7 @@ TEST_CASE("Live media leases keep capture clean beside masks boxes and manual al
   }
  };
  for (;;) {
-  acquire_next(held);
+  acquire_next(held, "clean and annotated planes");
   const auto view = held.view();
   REQUIRE(cudaEventSynchronize(reinterpret_cast<cudaEvent_t>(view.ready_event)) == cudaSuccess);
   REQUIRE(cudaMemcpy2D(clean.data(), 128, reinterpret_cast<void*>(view.clean), view.clean_pitch_bytes, 128, 32, cudaMemcpyDeviceToHost) == cudaSuccess);
@@ -4443,17 +5665,20 @@ TEST_CASE("Live media leases keep capture clean beside masks boxes and manual al
   invalid.recipe.color.enabled = true;
   invalid.recipe.color.swatch.saturation = 2;
   policy->policy.layers.push_back(invalid);
-  plane.configure_policy(policy);
+  // A visualization-only layer does not affect model confidence. Request its
+  // preview to exercise the invalid recipe and retain the clean/model planes.
+  const LiveViewRequest requested{1, {LiveAssistView::Layer, {1}, .75F}};
+  plane.configure_policy(policy, requested);
   LiveCompositeOutputLease updated;
   for (;;) {
-   acquire_next(updated);
+   acquire_next(updated, "invalid preview fallback");
    const auto decision = updated.view().analysis->decisions();
    if (decision && !decision->assist_failure.empty()) break;
    std::move(updated).Complete();
   }
   const auto& clipped = *updated.view().analysis->decisions();
   REQUIRE(clipped.candidates.size() == 1);
-  CHECK_FALSE(clipped.candidates.front().evidence_available);
+  CHECK(clipped.candidates.front().evidence_available);
   CHECK(clipped.candidates.front().overlap);
   CHECK(clipped.candidates.front().training);
   CHECK(clipped.candidates.front().raw == clipped.candidates.front().adjusted);
@@ -4468,14 +5693,13 @@ TEST_CASE("Live media leases keep capture clean beside masks boxes and manual al
   std::move(updated).Complete();
   HeldReceiverFixture renderer;
   LiveAnalysisProduct projected;
-  const LiveViewRequest requested{1, {LiveAssistView::Layer, {}, {1}, .75F}};
   auto drawn = renderer.Render(*held.view().analysis, projected, policy, requested, held.view().display, {});
   REQUIRE(drawn.valid());
   REQUIRE(projected.decisions());
   CHECK(projected.decisions()->policy == active_policy);
   CHECK(projected.decisions()->view == requested);
   CHECK_FALSE(projected.decisions()->preview_applied);
-  CHECK_FALSE(projected.decisions()->candidates.front().evidence_available);
+  CHECK(projected.decisions()->candidates.front().evidence_available);
   CHECK_FALSE(projected.decisions()->assist_failure.empty());
   CHECK(projected.decisions()->candidates.front().adjusted == projected.decisions()->candidates.front().raw);
   CHECK(projected.decisions()->candidates.front().training);
@@ -4502,7 +5726,7 @@ TEST_CASE("Live media leases keep capture clean beside masks boxes and manual al
   CHECK(projected.decisions()->assist_failure.empty());
   plane.configure_policy(recovered, requested);
   for (;;) {
-   acquire_next(updated);
+   acquire_next(updated, "recovered preview");
    const auto decision = updated.view().analysis->decisions();
    std::move(updated).Complete();
    if (decision && decision->request == recovered && decision->assist_failure.empty()) {
@@ -4625,7 +5849,7 @@ constexpr PhysicalFrameRevision kRevision{
  .slot = 1U,
  .ready_event = 6U,
 };
-constexpr LiveOutputFrame kView{
+const LiveOutputFrame kView{
  .clean = 7U,
  .clean_pitch_bytes = 32U,
  .semantic = 8U,

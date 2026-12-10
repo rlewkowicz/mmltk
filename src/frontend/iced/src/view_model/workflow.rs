@@ -2134,6 +2134,27 @@ impl ApplicationModel {
             self.workflow.cancelling_live_crop &= state.croppending;
             self.notices
                 .terminal(Origin::Compute(FeatureId::Live), 0, state.revision, || None);
+            self.notices.terminal(
+                Origin::LivePreview,
+                state.capture.identity.session,
+                state.view.revision,
+                || {
+                    (!state.viewfailure.is_empty()).then(|| {
+                        super::notices::warning(
+                            "Live preview unavailable",
+                            state.viewfailure.clone(),
+                        )
+                    })
+                },
+            );
+            let detail = state
+                .assistresult
+                .as_ref()
+                .map_or("", |result| result.detail.as_str());
+            self.notices
+                .condition(Origin::LiveAssist, !detail.is_empty(), || {
+                    super::notices::warning("Live selection unavailable", detail)
+                });
         }
         Ok(observation)
     }

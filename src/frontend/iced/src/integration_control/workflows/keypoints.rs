@@ -898,14 +898,19 @@ impl State {
                 phase(driver, Stage::DeploymentMixed(FeatureId::Export))
             }
             Stage::DeploymentEnable(feature) if active == feature && settled => {
-                control(widgets, driver, "deployment.enabled")
+                if feature == FeatureId::Live {
+                    phase(driver, Stage::DeploymentMixed(feature))
+                } else {
+                    control(widgets, driver, "deployment.enabled")
+                }
             }
             Stage::DeploymentMixed(feature) if active == feature && settled => {
                 let Some(state) = installed else {
                     return Task::none();
                 };
-                if deployment_enabled_binding(feature, state)
-                    .is_some_and(|binding| !binding.deployment.value)
+                if feature != FeatureId::Live
+                    && deployment_enabled_binding(feature, state)
+                        .is_some_and(|binding| !binding.deployment.value)
                 {
                     return Task::none();
                 }
@@ -940,7 +945,9 @@ impl State {
                 {
                     return Task::none();
                 }
-                let id = if matches!(feature, FeatureId::Validate | FeatureId::Export) {
+                let id = if feature == FeatureId::Live {
+                    "deployment.supplied"
+                } else if matches!(feature, FeatureId::Validate | FeatureId::Export) {
                     "deployment.precision.Float32"
                 } else {
                     "deployment.enabled"

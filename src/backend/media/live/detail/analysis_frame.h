@@ -1,5 +1,6 @@
 #pragma once
 #include "src/backend/media/live/live_display_settings.h"
+#include "src/backend/imaging/raster/image_assist.h"
 #include "live_device_types.h"
 #include "../live_detection_completion.h"
 #include "../live_decision.h"
@@ -14,6 +15,12 @@ struct LiveAssistPlane final {
  LiveRetainedCudaStorage storage;
  std::size_t capacity{};
  std::uint8_t* rgba{};
+};
+struct LiveRefinedMasks final {
+ LiveRefinedMasks(int device, std::shared_ptr<LiveCudaReleaseStatus> release) : storage(device, std::move(release)) {}
+ LiveRetainedCudaStorage storage;
+ std::size_t capacity{};
+ std::vector<imaging::raster::AssistRefinement> targets;
 };
 struct LiveManualLayer final {
  LiveManualLayer(int device, std::shared_ptr<LiveCudaReleaseStatus> release) : storage(device, std::move(release)) {}

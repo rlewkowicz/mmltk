@@ -28,6 +28,7 @@ struct LiveDataPlaneConfig final {
  LiveSource source = LiveSource::Screen;
  VisualExtent output_capacity{};
  VisualExtent preferred_crop = kDefaultLiveCrop;
+ std::vector<LiveCropPlacement> crop_placements{};
  std::string screen_bus_address;
  mmltk::backend::media::capture::CaptureConfig capture{};
  mmltk::frameworks::gpu::ResourceOwnerWorkerCapability resource_worker{};

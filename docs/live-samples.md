@@ -7,12 +7,33 @@ Apply a capture crop and enable a model on the Live page. **Classes**,
 **Samples** controls where the whole crop and its training annotations are saved.
 The same controls work with a monitor or video device.
 
+## Live profiles
+
+Enter a name in **Live profiles** and choose **Save profile**. An existing name
+offers **Update profile**. Profiles include the Live source/device, crop sizes and
+offsets, model and display settings, class rules, regions, assist layers and sample
+settings. Apply crop and assist drafts before saving. Saving can run during capture;
+stop Live before selecting and loading another profile. Other workflows stay unchanged.
+
+Profiles are separate JSON files in `.mmltk-data/live-profiles/` beside the GUI
+settings file. Resetting application settings preserves them. Profiles
+retain saved values when new controls are added; absent fields use their declared
+defaults, including fields inside assist layers. Invalid values are rejected
+without applying the profile. Spatial recipes
+reactivate only for the same source kind, source dimensions and sampled rectangle;
+they bind to the new capture session after crop application. A differently sized
+or positioned capture leaves those recipes inactive. Screen capture still uses
+the desktop sharing dialog to select a monitor.
+
 ## Choose what to save
 
 In **Samples**, choose a destination outside any existing Directory dataset.
-The default is `./live-samples/`. **Preferred capture crop (px)** sets the
-centered starting crop for a capture session. **Saved image size** controls
-the dimensions written to disk.
+The default is `./live-samples/`. The [crop editor](gui-interaction.md#live-capture-and-analysis)
+saves capture sizes and offsets. With several inference crops, kept samples retain
+their bounding union and stitched training annotations; automatic per-crop negatives
+save only each selected crop. **Saved image size**
+controls the dimensions written to disk; display smoothing leaves training
+geometry unchanged.
 
 | Saved image size | Geometry used by the writer |
 | --- | --- |
@@ -32,11 +53,29 @@ remain inspectable. [Sample controls](../src/frontend/iced/src/view/live/samples
 ## Classes and regions
 
 **Classes** lists the admitted model catalog, including classes with no
-detections. Each named class inherits global **Confidence**, initially 0.25,
-until you set an override. **Inherit global** clears it. An override follows
+detections. Each named class inherits **Minimum model confidence**, initially 0.25,
+until you set an override. **Maximum detections** keeps the highest model-score
+eligible objects of that class after region filtering and stitching across all crops;
+**0** means unlimited. An out-of-region object cannot consume a valid object's slot.
+It affects displayed boxes, masks and skeletons, preserving training labels and
+background collection. **Reset class overrides** clears confidence, maximum
+detections and mask order. An override follows
 the class name and joint schema across compatible models. The panel contains
 class controls only; detections are drawn in the workspace. Use **Refine in
-Annotation** to inspect a held proposal's confidence, evidence and decision.
+Annotation** to inspect a held proposal's confidence and decision.
+**Add assist layer** opens a new named layer targeting that class, with its own
+color selection and mask refinement controls.
+
+**Mask stacking** starts every class at **Back**. **Bring to front** places that
+class above the current front class; **Send to back** restores level zero.
+Higher classes cut their actual mask pixels out of lower classes after assist
+refinement, across all capture crops. Holes in a front mask remain transparent.
+Classes at the same level keep their overlaps. Confidence filtering still applies
+to model detections, and stacking changes neither model scores nor thresholds.
+Cutouts and fitted bounds are retained by Keep and Annotation; fully covered masks
+produce no annotation. Stacking also applies to masks built by region layers.
+The workspace respects this order after display smoothing. Settings retain the
+order by class identity; adding this option leaves existing settings at Back.
 
 The **Labels**, **Masks**, **Boxes** and **Skeletons** checkboxes below the
 workspace independently control visible overlays while capture continues.
@@ -47,68 +86,200 @@ drag on the processed capture. Class rectangles require a named class.
 Background rectangles can apply to one class or all classes. A rectangle
 remains bound to its source, capture session, geometry generation and crop.
 Loading saved settings clears the old session binding. The page identifies
-rectangles belonging to another mapping.
+rectangles belonging to another mapping. Loaded profiles explicitly permit rebinding
+to their matching source geometry as described above.
+
+Each applied crop also has **Background** and **Include in saves** checkboxes.
+These take effect on subsequent decisions while capture continues. **Background**
+designates the entire crop as negative; **Include in saves** selects which of
+those crops can be collected. Turn on **Save FPs** to start the existing sample
+writer, and turn it off to finish admitted writes. Any model detection
+meeting its class threshold triggers one unlabeled image of that crop per
+qualifying frame. Multiple detections in one crop still save one image; qualifying
+left and right crops save independently, without including the center.
+The fixed-width **images saved** counter beside **Save FPs** counts completed
+image publications for the collection run. It remains visible after stopping;
+starting a new collection resets it.
+
+Crop choices follow their numbered positions in the saved capture layout. The
+writer crops clean GPU pixels, applies the selected saved size and resize mode,
+then publishes ordinary Directory segments under the Samples destination. Each
+negative PNG has an empty label file and provenance recording its crop and source
+frame. When crop choices are active, unchecked crops are excluded from automatic
+collection; manually keeping a frame remains independent.
 
 | Rule | Effect on a proposal |
 | --- | --- |
-| Class-allowed rectangles | An adjusted score at or above the class threshold can display if one enabled rectangle fully contains the original proposal. A class with no matching rectangles may display anywhere. |
-| Background rectangle | Full containment excludes the targeted candidate from display and training. If either its raw or adjusted score reaches the threshold, it triggers automatic collection while collection is active. |
+| Class-allowed rectangles | A model score at or above the class threshold can display if one enabled rectangle fully contains the original proposal. A class with no matching rectangles may display anywhere. |
+| Background rectangle | Full containment excludes the targeted candidate from display and training. If its model score reaches the threshold, it triggers automatic collection while collection is active. |
 | Partial background overlap | Semantic drawing is clipped inside background regions. A crossing object can retain its training label and carries an overlap flag for review. |
 
 Live checks containment on the full proposal before clipping to the image. An
 allowed-region display restriction still preserves qualifying training objects.
+The final GPU draw clips each class's masks and boxes to the union of its allowed
+rectangles, including authored masks and tracking transforms. Constrained box
+strokes sit inside the box. This display restriction does not erase other classes
+or alter original inference facts.
+Each rectangle has **Allow cutoff**, off by default. Enabling it accepts any
+positive-area overlap and cuts the object's mask and fitted box to the allowed
+region. Multiple cutoff regions retain their union, including empty gaps between
+them. The clipped result is used for display, Annotation and saved samples. For background
+rectangles, that also makes crossing detections qualify for negative collection.
 [Class controls](../src/frontend/iced/src/view/live/classes.rs) · [Region controls](../src/frontend/iced/src/view/live/regions.rs) · [Decision rules](../src/backend/media/live/live_detection_policy.cpp)
 
 ## Live assists and selections
+
+Under the workspace, **Neon green masks** draws the final displayed masks in
+RGB **0, 255, 0**. **Neon opacity (%)** starts at **70%** and updates live.
+These display settings are saved with Live profiles. They leave clean images,
+model scores and training mask pixels unchanged.
+
+Integer-valued assist controls pair a slider with a numeric input. Type an exact
+pixel count, island limit or percentage; both controls edit the same value.
 
 Assists run on the live feed. **Hold drawn frame** retains the analyzed image
 currently on screen; **Hold next analysis** waits for the next eligible result,
 including an empty result. Capture continues. **Resume** follows capture again.
 
-1. In **Assist**, add a layer and choose **Boost** or **Suppress**, strength,
-   and affected classes. Choose the whole image or **Pick region in image**,
-   then **Inside** or **Outside**. Inversion complements selection within that
-   chosen area; it does not swap the boost/suppress effect.
-2. **Pick color in image** samples clean pixels. Apply the swatch and adjust
-   **Color tolerance**. Lower/upper HSV core and falloff controls remain available
+1. In **Assist**, add and name a layer, choose its class and region, then choose
+   **Refine detections** or **Build masks in region**. Refinement starts from the
+   current detection mask (or box for a box-only model). Building requires a
+   class and region; without a qualifying same-class detection in that
+   region, an additive layer starts an empty class-labeled mask. A model
+   detection must pass class/crop admission and the layer's containment or
+   cutoff rule to replace that starting mask. Rejected overlapping proposals
+   leave mask-building active. A region alone
+   creates no annotation, and suppression alone cannot create one.
+   **Use drawn region** selects an existing region from the displayed image,
+   including during crop editing or while analysis is pending. Selecting a
+   rectangle uses its geometry; pixel picks still use a retained analyzed image. **Inside**
+   or **Outside** limits refinement; building operates inside its region.
+   Inversion complements the selected pixels within that scope.
+   A region-scoped assist refines only fully contained detections by default.
+   Its **Allow cutoff** option admits crossing detections and removes their mask
+   pixels outside the selected region, then refits the box. Layers still run in
+   order; a later additive layer can add pixels again. A disjoint region does not
+   erase an unrelated detection. Tracking retains identity, while clipped objects
+   keep their current fitted geometry so temporal smoothing cannot move pixels
+   across the boundary.
+   Class-region cutoff is applied to the starting detection before layer
+   containment, detected-box scopes and mask cleanup. Layers therefore operate
+   on the admitted object shown in that class region. The class-region union
+   also bounds the final mask, so refinement cannot grow outside it. Original
+   inference boxes and confidence remain available in the retained model facts.
+2. **Pick color in image** samples clean pixels and immediately updates the
+   selected layer's color match. Adjust
+   **Color tolerance**. Expand the advanced color controls for lower/upper HSV core and falloff
    for asymmetric matching. Hue wraps; white/gray samples use saturation/value.
-3. Choose Canny, Sobel or Scharr and adjust smoothing and thresholds. Enable
-   **Select connected regions** for **Wand add** and **Wand subtract**. Edges
+   While following capture, clicks sample a retained current image in the same
+   session and crop. Held images sample their exact selected frame. Overlay
+   refreshes do not invalidate a pick. **Save assist settings** persists the draft.
+3. Choose Canny, Sobel or Scharr and adjust smoothing and thresholds.
+   **Close edge gaps (px)** closes small breaks in the edge map before connected
+   selection or hint filling. Its default is zero; inspect the result with
+   **Black & white edge preview** as you adjust it. Enable
+   **Limit selection with wand or paint** for **Wand add** and **Wand subtract**. Edges
    bound traversal; **Include the edge boundary** also includes the adjacent
    barrier pixels. **Paint add/subtract** places soft circular brush dabs, with
    radius and hardness. Enabled color and edge criteria constrain each dab to
    its clicked component. With both criteria off, brush dabs are unrestricted.
 4. **Solid coverage** controls how much of a fuzzy match is fully selected.
-   **Grow**, **Shrink** and **Close** adjust the selection; **Feather / bleed**
+   **Grow**, **Shrink** and **Fill gaps** adjust the selection; **Feather / bleed**
    softens it spatially. Operations share ordered undo/redo. Recipes retain a
    bounded click history and re-evaluate its coordinates on later frames; this
    is not object tracking.
-5. **Workspace overlay** offers combined influence, layer influence, wand
-   selection, and edges. Orange boosts, blue suppresses, and white shows
+   **Closed boundaries only** rejects wand components that reach the image edge
+   or the active region boundary. Use **Selected pixels** to inspect the clicked
+   interior, and **Keep selected** to remove mask pixels outside that selection.
+   **Invert selection within the chosen area** selects its complement. A gap in
+   an edge can connect the interior to the exterior; adjust edge thresholds or
+   image smoothing while viewing the edge map.
+   Under **Shape and cleanup**, **Smooth mask contours** applies Gaussian
+   smoothing at full pixel resolution. **Contour smoothing (px)** controls its
+   radius; **Smoothed mask density (%)** sets how much coverage survives,
+   starting at 50%. **Filter islands** keeps the largest components up to
+   **Maximum islands to keep**, excluding components below **Minimum island size
+   (pixels)**. These start at one island and one pixel. **Fill enclosed holes**
+   fills background components that do not touch that scope's boundary.
+   Cleanup follows the layer's pixel operation: hint filling, smoothing, island removal,
+   then hole filling. Pixels outside its scope stay unchanged. These edits
+   affect the saved mask using the existing mask format. The same controls clean
+   Annotation selections.
+
+**Smart fill → Fill from current mask** uses the mask entering that layer as
+its hint. It works with a model mask or a mask built by an earlier color or paint
+layer. An empty hint stays empty. **Color tolerance (%)** allows per-channel RGB
+distance from the hint's sampled color; sampling discards the darkest and brightest
+10% of values in each channel. The reference stays fixed during growth, avoiding
+gradual color drift. **Maximum growth (px)** bounds the search around the hint.
+By default, black areas in the edge map are fillable and white edges act as
+barriers. **Fill white areas instead** reverses those roles for smart fill and
+wand/paint connectivity without inverting the displayed edge map. The chosen
+region and detection-box scope still apply. **Keep the shape best supported by
+the hint**, on by default, retains
+the connected component with the most original hint pixels. Turn it off to retain
+all matching components touched by the hint. **Closed boundaries only** rejects
+components reaching the processing area or active scope boundary;
+**Include the edge boundary** restores adjacent matching boundary pixels.
+Subsequent cleanup stays inside this fill's permitted support. These edits change
+mask pixels and fitted boxes, preserving model confidence. Annotation applies the
+same fill to its current color/wand selection.
+   **Inside detected boxes** limits the layer to original model boxes meeting
+   their class thresholds; no qualifying boxes means empty support. Class and
+   authored region restrictions still apply.
+   **Add pixels**, **Suppress pixels**, **Keep selected**, and **Replace mask**
+   combine the selected pixels with that mask from the top layer downward.
+   **Preview only** leaves masks unchanged. With color,
+   edge and wand selection off, morphology operates on the detection mask itself.
+   Refinement covers the detection box, with room for grow/close bounded by its
+   inference crop. An additive or replacement region may extend that support
+   through its explicit region within the crop. The resulting tight box and mask feed crop merging and
+   smoothing. Empty refined masks disappear from the workspace. Changing the
+   editing policy clears the coordinate average while retaining track identity;
+   a held-frame edit uses its newly fitted geometry without stretching it back
+   into the earlier smoothed box.
+5. **Workspace overlay** offers all layers, the selected layer, selected pixels,
+   and **Edge outlines**. The **Edges** button on each layer directly previews
+   that layer's configured edge detector. Orange selects, blue suppresses, and white shows
    selection/edges. Selection opacity shows fractional coverage. Threshold,
    effect and recipe edits update decisions without another forward pass.
    **Save assist settings** persists the draft; **Discard changes** restores
    the saved recipe.
+   Each layer has **Hide / Show** and **Delete**. Hiding affects only its workspace
+   overlay; disabling the layer stops its selection and mask
+   refinement. Preview and selection failures appear in **Status**, without
+   inserting rows into the control cards.
+   **All layers** includes class-targeted selections even when their classes
+   have no current detection. Edge previews follow the selected algorithm and
+   thresholds on each captured frame; selecting an edge preview reveals its layer.
+   The **Black & white edge preview** checkbox shows the selected layer's white
+   barriers on an opaque black background, independent of overlay opacity.
+   Clear the checkbox or choose
+   **Off** to return to the image. It visualizes the detector before wand,
+   inversion, morphology and mask cleanup; neon masks show the resulting mask.
 
-Live clicks acquire the exact displayed source if it is still available,
-without pinning a history of GPU frames. An expired frame is refused; retry
-or hold the image for precise work. The tolerance, solid-coverage, grow and
-feather controls follow the interaction concepts in
+Live refinement changes displayed and saved mask geometry. **Keep** and
+**Refine in Annotation** include refined and region-authored masks, with their
+fitted boxes, on clean resized image pixels. Authored masks have class labels
+without a fabricated confidence value. Their layer identity is saved in provenance.
+Each new frame starts from its own model results and evaluates the current
+region recipes; masks are not propagated as if their pixels tracked an object.
+
+The tolerance, solid-coverage, grow and feather controls follow the interaction concepts in
 [Krita's contiguous selection tool](https://docs.krita.org/en/reference_manual/tools/contiguous_select.html).
 
-Live sums the applicable layer contributions at each pixel, clamps the result
-to `[-1, 1]`, and averages it over the candidate's nonempty mask support
-or its clipped box when no mask pixels contribute. It adds gain times evidence
-to the raw log odds, preserving the raw confidence for inspection. A missing
-assist result leaves the raw score available with a failure detail. Held edits
-can evaluate the same candidates again using their original pixels.
+Layer operations never change model confidence. Thresholds filter the original
+model score; color selection is pixel evidence for editing a mask, not a new
+probability that an object exists. A failed refinement preserves the original
+candidate and reports the failure in Status. Held edits evaluate the same
+source pixels again without another model forward pass.
 [Assist controls](../src/frontend/iced/src/view/live/assist.rs) · [Shared selection controls](../src/frontend/iced/src/view/shared/image_assist.rs) · [GPU image assistance](gpu-execution.md#image-assistance)
 
 ## Collect, keep or review
 
 | Action | What gets saved |
 | --- | --- |
-| **Start collection** | Each admitted inference whose initial decision triggers a background rule supplies one full crop. The writer removes the designated background proposals and keeps other qualifying objects. With none left, it writes a valid background image with an empty label file. |
+| **Save FPs** / **Start collection** | Selected background crops each save an unlabeled crop when a detection qualifies. Without crop choices, a background rectangle triggers one full sample with its other qualifying objects retained. |
 | **Keep** | Save the held frame with the decisions paired to the drawn selection. Automatic collection can be idle. Repeating Keep on an already admitted completion shows its existing receipt. |
 | **Refine in Annotation** | Open an independent editable document from the held training selection. Use the normal object, mask, keypoint and history controls to correct it. **Save reviewed training sample** publishes the chosen document revision in a fresh segment. |
 

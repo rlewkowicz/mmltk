@@ -10,6 +10,7 @@
 #include "src/controller/contracts/explore_filter.h"
 #include "src/controller/contracts/gui_settings_states.h"
 #include "src/controller/contracts/view_state.h"
+#include "src/controller/contracts/settings_commands.h"
 #include "src/controller/contracts/workflows.h"
 namespace mmltk::controller::contracts {
 inline constexpr std::size_t kSettingsUiStateByteBudget = 64U * 1024U;
@@ -22,6 +23,7 @@ struct LiveSaveSelection final {
  bool operator==(const LiveSaveSelection&) const = default;
 };
 struct SettingsUiState final {
+ MMLTK_MAX_ITEMS(kLiveProfileCapacity) std::vector<LiveProfileName> live_profiles {};
  MMLTK_MAX_ITEMS(mmltk::frameworks::gpu::kCudaDeviceCapacity) std::vector<mmltk::frameworks::gpu::CudaDeviceFact> cuda_devices {};
  std::uint64_t revision = 0U;
  std::uint64_t live_policy_version = 0U;

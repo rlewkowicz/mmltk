@@ -7,7 +7,8 @@ use crate::fluent_theme::Element;
 use crate::generated::*;
 use crate::presentation_surface::{SurfaceGesture, SurfaceGestureKind, geometry::Handle};
 use crate::view::shared::{image_assist::choice, status_text};
-use iced::widget::{column, keyed_column, row, text};
+use crate::view::workflow::fields;
+use iced::widget::{column, container, keyed_column, row, text};
 
 pub(super) fn next_id(ids: impl Iterator<Item = u32>) -> Option<u32> {
     ids.max().unwrap_or(0).checked_add(1)
@@ -15,11 +16,13 @@ pub(super) fn next_id(ids: impl Iterator<Item = u32>) -> Option<u32> {
 
 #[derive(Debug, Clone)]
 pub enum Action {
+    Crop(u16, LiveCropRule),
     Select(u32),
     New(LiveRuleKind),
     Target(Option<LiveClassKey>),
     Kind(LiveRuleKind),
     Toggle,
+    AllowCutoff(bool),
     Delete,
 }
 struct Stroke {
@@ -74,6 +77,10 @@ impl Editor {
     }
     pub(super) fn update(&mut self, policy: &LiveDetectionPolicy, action: Action) -> Option<Edit> {
         match action {
+            Action::Crop(index, value) => Some(Edit::Mutation(
+                Mutation::LiveCropRuleEdit(LiveCropRuleEdit { index, value }),
+                LiveEditDelivery::Commit,
+            )),
             Action::Select(id) => {
                 self.selected = Some(id);
                 self.new = None;
@@ -95,6 +102,7 @@ impl Editor {
                     Action::Target(t) => region.target = t,
                     Action::Kind(k) => region.kind = k,
                     Action::Toggle => region.enabled = !region.enabled,
+                    Action::AllowCutoff(value) => region.allowcutoff = value,
                     Action::Delete => {
                         self.selected = None;
                         return Some(change(
@@ -123,6 +131,7 @@ impl Editor {
         rows: &'a [LiveCatalogPage],
         editable: bool,
         mapping: Option<&LiveSpatialBinding>,
+        crops: &'a [VisualRegion],
     ) -> Element<'a, Message> {
         let button = |key: String, label: String, selected: bool, action: Option<Action>| {
             choice(
@@ -167,10 +176,74 @@ impl Editor {
             .wrap()
         ]
         .spacing(5);
-        if mapping.is_none() {
-            fields = fields.push(status_text(
-                "Apply a crop and wait for its source image to be drawn",
-            ));
+        if !crops.is_empty() {
+            let left = crops.iter().map(|r| r.x).min();
+            let right = crops.iter().map(|r| r.x).max();
+            fields = fields.push(
+                keyed_column(crops.iter().enumerate().map(|(index, crop)| {
+                    let rule = policy.crops.get(index).cloned().unwrap_or_else(|| {
+                        default_livecroprule().expect("generated crop defaults")
+                    });
+                    let title = if crops.len() == 3 && left != right {
+                        if Some(crop.x) == left {
+                            "Left crop".to_owned()
+                        } else if Some(crop.x) == right {
+                            "Right crop".to_owned()
+                        } else {
+                            "Center crop".to_owned()
+                        }
+                    } else {
+                        format!("Crop {}", index + 1)
+                    };
+                    let background = rule.clone();
+                    let saving = rule.clone();
+                    (
+                        index,
+                        column![
+                            text(title),
+                            row![
+                                container(fields::toggle(
+                                    "Background",
+                                    rule.background,
+                                    editable,
+                                    move |v| {
+                                        Message::Region(Action::Crop(
+                                            index as u16,
+                                            LiveCropRule {
+                                                background: v,
+                                                ..background.clone()
+                                            },
+                                        ))
+                                    }
+                                ))
+                                .id(format!("live.crop.{index}.background"))
+                                .width(iced::Fill),
+                                container(fields::toggle(
+                                    "Include in saves",
+                                    rule.savefalsepositives,
+                                    editable && rule.background,
+                                    move |v| {
+                                        Message::Region(Action::Crop(
+                                            index as u16,
+                                            LiveCropRule {
+                                                savefalsepositives: v,
+                                                ..saving.clone()
+                                            },
+                                        ))
+                                    }
+                                ))
+                                .id(format!("live.crop.{index}.save"))
+                                .width(iced::Fill)
+                            ]
+                            .spacing(12)
+                            .wrap(),
+                        ]
+                        .spacing(5)
+                        .into(),
+                    )
+                }))
+                .spacing(10),
+            );
         }
         fields = fields.push(keyed_column(policy.regions.iter().map(|r| {
             (
@@ -195,6 +268,25 @@ impl Editor {
         })));
         let selected = self.selected(policy).map(|(_, r)| r);
         if let Some(r) = selected {
+            fields = fields
+                .push(
+                    container(fields::toggle(
+                        "Allow cutoff",
+                        r.allowcutoff,
+                        editable,
+                        |value| Message::Region(Action::AllowCutoff(value)),
+                    ))
+                    .id("live.region.allow-cutoff"),
+                )
+                .push(status_text(if r.allowcutoff {
+                    if r.kind == LiveRuleKind::Allowed {
+                        "Clip crossing boxes and masks to this region."
+                    } else {
+                        "Crossing detections qualify as background."
+                    }
+                } else {
+                    "The entire object box must fit inside this region."
+                }));
             fields = fields.push(
                 row![
                     button(

@@ -266,6 +266,9 @@ pub(super) const SAMPLE_CAPACITY: usize = ARENA_CAPACITY * MAILBOX_SLOTS as usiz
 #[derive(Default)]
 struct LastDraw {
     detail: Option<(Surface, [u32; 4])>,
+    // Rectangle editing needs the last drawn native mapping, independently of
+    // physical slot reuse. This reference owns metadata only, never GPU pixels.
+    live_geometry: Option<std::sync::Arc<crate::generated::LiveImageMetadata>>,
     // Fitted interaction can span many physical publications of one monitor.
     // The encoded geometry owns no pixels, read, or positional metadata.
     preview: Option<(
@@ -274,7 +277,7 @@ struct LastDraw {
     )>,
 }
 thread_local! {
-    static LAST_DRAW: std::cell::RefCell<LastDraw> = const { std::cell::RefCell::new(LastDraw { detail: None, preview: None }) };
+    static LAST_DRAW: std::cell::RefCell<LastDraw> = const { std::cell::RefCell::new(LastDraw { detail: None, live_geometry: None, preview: None }) };
     static RELEASED_FRAMES: std::cell::Cell<[Option<FrameReady>; SAMPLE_CAPACITY]> = const { std::cell::Cell::new([None; SAMPLE_CAPACITY]) };
     static BORROWS: std::cell::Cell<[Option<FrameReady>; SAMPLE_CAPACITY]> = const { std::cell::Cell::new([None; SAMPLE_CAPACITY]) };
 }
@@ -584,6 +587,10 @@ pub(crate) fn drawn_detail() -> Option<(Surface, [u32; 4])> {
     LAST_DRAW.with_borrow(|drawn| drawn.detail)
 }
 
+pub(crate) fn drawn_live_geometry() -> Option<std::sync::Arc<crate::generated::LiveImageMetadata>> {
+    LAST_DRAW.with_borrow(|drawn| drawn.live_geometry.clone())
+}
+
 pub(crate) fn clear_drawn_detail() {
     LAST_DRAW.with_borrow_mut(|drawn| *drawn = LastDraw::default());
 }
@@ -627,11 +634,22 @@ fn record_drawn_image(
                 && crop == [0, 0, frame.content_width, frame.content_height]
         })
         .map(|image| (image.capture.clone(), image.frame.extent.clone()));
+    let live_geometry = prediction.as_ref().and_then(|objects| {
+        let image = objects.live_metadata()?;
+        (!image.capture.preview
+            && objects.frame() == &image.frame
+            && frame.belongs_to(surface)
+            && frame.matches_content(&image.frame)
+            && surface.viewer_identity == Some(objects.identity())
+            && crop == surface.content_region())
+        .then(|| image.clone())
+    });
     let changed = LAST_DRAW.with_borrow_mut(|drawn| {
         let mut changed = drawn.preview != preview;
         drawn.preview = preview;
         if viewer_workspace || prediction.is_some() {
             changed |= drawn.detail.replace((surface, crop)) != Some((surface, crop));
+            drawn.live_geometry = live_geometry;
         }
         changed
     });

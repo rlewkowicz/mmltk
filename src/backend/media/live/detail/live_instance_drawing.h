@@ -3,7 +3,12 @@
 #include "src/frameworks/gpu/cuda/cuda_high_water_allocation.h"
 #include "src/frameworks/gpu/memory/pinned_host_buffer.h"
 #include <optional>
+#include <array>
+#include <cstddef>
+#include <memory>
+#include <vector>
 namespace mmltk::backend::media::live {
+struct LiveDetectionGroup;
 struct LiveInstanceDrawing final {
  [[nodiscard]] cudaError_t Release() noexcept;
  void Prepare(const LiveAnalyzedInput&);
@@ -14,9 +19,17 @@ private:
  gpu::CudaHighWaterAllocation<void*> indices_;
  std::unique_ptr<gpu::PinnedHostBuffer> staging_;
  std::size_t capacity_{};
+ std::size_t upload_bytes_{}, mask_indices_offset_{}, boxes_offset_{}, transforms_offset_{}, patches_offset_{}, clips_offset_{}, clip_rectangles_offset_{}, orders_offset_{};
  std::weak_ptr<const LiveDetectionCompletion> source_;
  std::weak_ptr<const LiveFrameDecisions> decisions_;
  std::optional<std::size_t> visible_;
+ struct RegionDraw {
+  std::size_t offset{}, count{}, masks{}, mask_count{}, boxes{};
+  std::array<float, 4> mask_bounds{};
+ };
+ std::vector<RegionDraw> regions_;
+ std::vector<const LiveDetectionGroup*> groups_;
  bool upload_{};
+ bool stacked_{};
 };
 }  // namespace mmltk::backend::media::live

@@ -42,6 +42,7 @@ struct VisualObjectLabel final {
  int class_reference = 0;
  mmltk::backend::data::catalog::ClassReferenceDomain class_domain = mmltk::backend::data::catalog::ClassReferenceDomain::Foreground;
  float confidence = 0.0F;
+ bool authored = false;
  contracts::AnnotationColor color{};
  MMLTK_MAX_BYTES(256U) std::string name {};
  VisualSkeleton skeleton{};

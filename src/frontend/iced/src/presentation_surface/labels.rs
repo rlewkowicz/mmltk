@@ -30,11 +30,20 @@ impl CaptionProjection {
     }
 
     fn bounds(self, [x, y, width, height]: [u32; 4]) -> Rectangle {
+        self.rectangle(Rectangle {
+            x: x as f32,
+            y: y as f32,
+            width: width as f32,
+            height: height as f32,
+        })
+    }
+
+    fn rectangle(self, area: Rectangle) -> Rectangle {
         Rectangle::new(
-            self.point(x as f32, y as f32),
+            self.point(area.x, area.y),
             Size::new(
-                width as f32 * self.input_scale[0] * self.geometry.width / self.region[2] as f32,
-                height as f32 * self.input_scale[1] * self.geometry.height / self.region[3] as f32,
+                area.width * self.input_scale[0] * self.geometry.width / self.region[2] as f32,
+                area.height * self.input_scale[1] * self.geometry.height / self.region[3] as f32,
             ),
         )
     }
@@ -223,16 +232,21 @@ impl PredictionContent {
             .enumerate()
             .filter(|(_, item)| {
                 preview.is_none_or(|policy| {
-                    policy.labels && item.confidence >= policy.confidencethreshold
+                    policy.labels
+                        && (item.authored || item.confidence >= policy.confidencethreshold)
                 })
             })
             .map(|(object_index, item)| {
-                let text = match item.classdomain {
-                    crate::generated::ClassReferenceDomain::Foreground => {
-                        format!("{} {}", item.name, item.confidence)
-                    }
-                    crate::generated::ClassReferenceDomain::RawOutputSlot => {
-                        format!("Raw slot {} {}", item.classreference, item.confidence)
+                let text = if item.authored {
+                    item.name.clone()
+                } else {
+                    match item.classdomain {
+                        crate::generated::ClassReferenceDomain::Foreground => {
+                            format!("{} {}", item.name, item.confidence)
+                        }
+                        crate::generated::ClassReferenceDomain::RawOutputSlot => {
+                            format!("Raw slot {} {}", item.classreference, item.confidence)
+                        }
                     }
                 };
                 PredictionLabel {
@@ -600,8 +614,80 @@ struct CaptionLayout {
     current: Option<(std::sync::Weak<PredictionContent>, CaptionView)>,
     exclusions: Vec<Rectangle>,
     visible: Vec<(usize, CaptionPlacement)>,
+    crop_mask: CropMask,
+    masked: Vec<Rectangle>,
     #[cfg(test)]
     preparations: usize,
+}
+
+// Layout changes rebuild the complement of the applied crops. Incoming frames
+// reuse these small rectangles; pixels and inference buffers remain untouched.
+#[derive(Default)]
+struct CropMask {
+    geometry: Option<crate::generated::LiveFrameGeometry>,
+    gaps: Vec<Rectangle>,
+    scratch: Vec<Rectangle>,
+}
+
+impl CropMask {
+    fn update(&mut self, capture: Option<&crate::generated::LiveFrameGeometry>) {
+        if self.geometry.as_ref() == capture {
+            return;
+        }
+        self.geometry = capture.cloned();
+        self.gaps.clear();
+        let Some(capture) = capture.filter(|c| !c.preview && !c.cropregions.is_empty()) else {
+            return;
+        };
+        let sampled = &capture.sampled;
+        self.gaps.push(Rectangle::new(
+            Point::ORIGIN,
+            Size::new(sampled.width as f32, sampled.height as f32),
+        ));
+        for crop in &capture.cropregions {
+            let area = Rectangle {
+                x: crop.x as f32 - sampled.x as f32,
+                y: crop.y as f32 - sampled.y as f32,
+                width: crop.width as f32,
+                height: crop.height as f32,
+            };
+            self.scratch.clear();
+            for gap in &self.gaps {
+                let Some(overlap) = gap.intersection(&area) else {
+                    self.scratch.push(*gap);
+                    continue;
+                };
+                self.scratch.extend(
+                    [
+                        Rectangle {
+                            height: overlap.y - gap.y,
+                            ..*gap
+                        },
+                        Rectangle {
+                            y: overlap.y + overlap.height,
+                            height: gap.y + gap.height - overlap.y - overlap.height,
+                            ..*gap
+                        },
+                        Rectangle {
+                            y: overlap.y,
+                            width: overlap.x - gap.x,
+                            height: overlap.height,
+                            ..*gap
+                        },
+                        Rectangle {
+                            x: overlap.x + overlap.width,
+                            y: overlap.y,
+                            width: gap.x + gap.width - overlap.x - overlap.width,
+                            height: overlap.height,
+                        },
+                    ]
+                    .into_iter()
+                    .filter(|r| r.width > 0.0 && r.height > 0.0),
+                );
+            }
+            std::mem::swap(&mut self.gaps, &mut self.scratch);
+        }
+    }
 }
 
 impl CaptionLayout {
@@ -617,14 +703,20 @@ impl CaptionLayout {
         self.current = Some((Arc::downgrade(content), view));
         self.exclusions.clear();
         self.visible.clear();
+        self.masked.clear();
         #[cfg(test)]
         {
             self.preparations += 1;
         }
+        let projection = content.projection(view.geometry, view.region);
+        self.crop_mask
+            .update(content.live_metadata().map(|image| &image.capture));
+        self.masked
+            .extend(self.crop_mask.gaps.iter().map(|r| projection.rectangle(*r)));
         if content.labels.is_empty() {
             return;
         }
-        let projection = content.projection(view.geometry, view.region);
+        self.exclusions.extend_from_slice(&self.masked);
         if let Some(live) = content.live_metadata() {
             self.exclusions.extend(
                 live.background
@@ -913,6 +1005,15 @@ impl<Message> Labelled<'_, Message> {
                 },
             );
             renderer.with_layer(clip, |renderer| {
+                for bounds in &captions.masked {
+                    renderer.fill_quad(
+                        renderer::Quad {
+                            bounds: *bounds,
+                            ..Default::default()
+                        },
+                        Color::BLACK,
+                    );
+                }
                 for (index, placement) in &captions.visible {
                     content.labels[*index].caption.draw(renderer, placement);
                 }
@@ -985,6 +1086,94 @@ pub(crate) fn class_color(color: &crate::generated::AnnotationColor) -> Color {
 mod tests {
     use super::*;
 
+    #[test]
+    fn applied_live_crops_mask_the_offset_gaps_and_keep_the_source_clean() {
+        use crate::generated::{VisualExtent, VisualRegion};
+        use crate::view_model::test_support::{live_image, screen_editing};
+        let mut metadata = live_image(&screen_editing(), 1, false);
+        metadata.capture.sourceextent = VisualExtent {
+            width: 1920,
+            height: 1080,
+        };
+        metadata.capture.sampled = VisualRegion {
+            x: 344,
+            y: 274,
+            width: 1232,
+            height: 482,
+        };
+        metadata.capture.cropregions = vec![
+            VisualRegion {
+                x: 744,
+                y: 274,
+                width: 432,
+                height: 432,
+            },
+            VisualRegion {
+                x: 344,
+                y: 324,
+                width: 432,
+                height: 432,
+            },
+            VisualRegion {
+                x: 1144,
+                y: 324,
+                width: 432,
+                height: 432,
+            },
+        ];
+        let content = Arc::new(PredictionContent::from_live(Arc::new(metadata)));
+        let mut layout = CaptionLayout::default();
+        let view = caption_view(
+            Rectangle {
+                x: 10.0,
+                y: 20.0,
+                width: 616.0,
+                height: 241.0,
+            },
+            [0, 0, 1232, 482],
+        );
+        layout.prepare(&content, view);
+        assert_eq!(layout.masked.len(), 3);
+        for expected in [
+            Rectangle {
+                x: 10.0,
+                y: 20.0,
+                width: 200.0,
+                height: 25.0,
+            },
+            Rectangle {
+                x: 426.0,
+                y: 20.0,
+                width: 200.0,
+                height: 25.0,
+            },
+            Rectangle {
+                x: 226.0,
+                y: 236.0,
+                width: 184.0,
+                height: 25.0,
+            },
+        ] {
+            assert!(layout.masked.contains(&expected), "missing {expected:?}");
+        }
+        let preparations = layout.preparations;
+        layout.prepare(&content, view);
+        assert_eq!(layout.preparations, preparations);
+        let mut preview = content.live_metadata().unwrap().as_ref().clone();
+        preview.capture.preview = true;
+        layout.prepare(
+            &Arc::new(PredictionContent::from_live(Arc::new(preview))),
+            view,
+        );
+        assert!(layout.masked.is_empty());
+        layout.prepare(&content, view);
+        assert_eq!(layout.masked.len(), 3);
+        assert_eq!(
+            content.live_metadata().unwrap().capture.cropregions.len(),
+            3
+        );
+    }
+
     fn caption_view(geometry: Rectangle, region: [u32; 4]) -> CaptionView {
         CaptionView {
             frame: None,
@@ -1011,6 +1200,7 @@ mod tests {
             classreference: index as i32,
             classdomain: ClassReferenceDomain::Foreground,
             confidence,
+            authored: false,
             color: AnnotationColor {
                 hue: 60.0 * index as f32,
                 saturation: 1.0,
@@ -1817,6 +2007,7 @@ mod tests {
                     crate::generated::ClassReferenceDomain::RawOutputSlot
                 },
                 confidence: 0.75,
+                authored: false,
                 color: crate::generated::AnnotationColor {
                     hue: 120.0,
                     saturation: 1.0,

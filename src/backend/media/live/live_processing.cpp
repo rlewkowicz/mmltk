@@ -90,7 +90,7 @@ LiveMediaDataPlane::Impl::PhysicalResources::PhysicalResources(Impl& run, const 
     : owner(run),
       commands(config.resource_worker),
       cuda(commands.binding(), {.device = config.capture.cuda_device_index, .context = &run, .record_failure = &Impl::RecordCudaFailure}, config.device_api),
-      region(config.output_capacity, config.source, config.preferred_crop) {
+      region(config.output_capacity, config.source, config.preferred_crop, config.crop_placements) {
  retired.reserve(config.composite_slots);
 }
 LiveMediaDataPlane::Impl::PhysicalResources::~PhysicalResources() {
@@ -157,7 +157,7 @@ void LiveMediaDataPlane::Impl::PhysicalResources::collect_retired() {
   return true;
  });
 }
-capture::Status LiveMediaDataPlane::Impl::PhysicalResources::activate(LiveOutputGeometry output, const capture::ScreenFrame* frame, bool permit_capacity_refusal, std::stop_token withdrawn) {
+capture::Status LiveMediaDataPlane::Impl::PhysicalResources::activate(LiveOutputGeometry output, std::span<const VisualRegion> regions, const capture::ScreenFrame* frame, bool permit_capacity_refusal, std::stop_token withdrawn) {
  auto& cached = output.capture.preview ? preview : cropped;
  std::unique_ptr<Processing> candidate;
  DeviceFrameLease retained;
@@ -200,6 +200,7 @@ capture::Status LiveMediaDataPlane::Impl::PhysicalResources::activate(LiveOutput
  }
  if (withdrawn.stop_requested()) return {capture::StatusCode::kNotReady, "Live crop change was superseded"};
  deactivate();
+ owner.analyzer_.configure_regions(regions, output.capture.preview ? live_crop_bounds(regions) : output.capture.sampled);
  if (candidate) {
   collect_retired();
   {
@@ -388,7 +389,7 @@ void LiveMediaDataPlane::Impl::PhysicalResources::capture_step() {
  auto status = command ? next.edit(*command) : capture::Status{};
  if (next.facts() != region.facts()) {
   if (screen && !lease) return;
-  auto prepared = activate(next.output(), lease ? &lease.frame() : nullptr, command && !geometry_changed && current, withdrawn);
+  auto prepared = activate(next.output(), next.facts().regions, lease ? &lease.frame() : nullptr, command && !geometry_changed && current, withdrawn);
   prepared_output = prepared.ok();
   if (!prepared.ok()) {
    next = region;

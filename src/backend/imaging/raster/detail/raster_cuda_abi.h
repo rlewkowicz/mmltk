@@ -124,6 +124,29 @@ struct MaskBoxLabelBgrPitchedLaunch {
  int box_thickness = 1;
  cudaStream_t stream = nullptr;
 };
+enum class OverlayBlend : std::uint8_t { Replace, AddRgb, SourceOver, MaximumAlpha };
+struct MaskPatch {
+ const std::uint8_t* pixels{};
+ std::uint32_t x{}, y{}, width{}, height{};
+};
+// Device-resident union in output coordinates. An empty union is unrestricted.
+struct RegionClip {
+ const IntRect* rectangles{};
+ std::uint32_t count{};
+ int origin_x{}, origin_y{};
+};
+struct MaskStack {
+ std::uint32_t* owners{};  // Output pixel ownership, shared by ordered launches.
+ std::size_t stride{};     // In pixels; supports an offset subregion.
+ const std::uint32_t* orders{};
+ std::uint32_t order{};  // Constant order for a single authored mask.
+};
+struct MaskProjection {
+ // Per-instance output-to-source affine: scale x/y, translation x/y.
+ const float* inverse_affines{};
+ std::uint32_t width{}, height{};
+ const MaskPatch* patches{};  // Optional per-instance binary replacement in source coordinates.
+};
 struct AnalysisOverlayRgbaPitchedLaunch {
  MutableSurfaceU8 overlay;
  MaskBoxLabelInputs instances;
@@ -131,13 +154,19 @@ struct AnalysisOverlayRgbaPitchedLaunch {
  int box_thickness = 1;
  cudaStream_t stream = nullptr;
  bool labels = true;
- bool add_rgb_to_existing = false;
+ OverlayBlend blend = OverlayBlend::Replace;
  const float* confidences = nullptr;
  float confidence_threshold = 0.0F;
  MaskLogits mask_logits{};
  // Ordered indices into the original instance planes, or a dense identity prefix.
  const std::uint32_t* indices{};
  int index_count{};
+ MaskProjection mask_projection{};
+ IntRect region{};
+ MaskStack mask_stack{};
+ bool uniform_mask_color = false;
+ RgbColorU8 mask_color{};
+ const RegionClip* allowed_regions{};
 };
 struct CompositeRgbaOverBgrPitchedLaunch {
  MutableSurfaceU8 base_bgr;
@@ -180,6 +209,8 @@ struct ManualMaskRgbaPitchedLaunch {
  const std::uint8_t* mask = nullptr;
  RgbaColorU8 color;
  cudaStream_t stream = nullptr;
+ MaskStack mask_stack{};
+ RegionClip allowed_regions{};
 };
 struct ManualMaskRunsRgbaPitchedLaunch {
  MutableSurfaceU8 overlay_region;
@@ -197,6 +228,7 @@ struct BoxOutlineRgbaPitchedLaunch {
  int thickness = 1;
  cudaStream_t stream = nullptr;
  IntRect clip{0, 0, 2147483647, 2147483647};
+ RegionClip allowed_regions{};
 };
 struct SelectionHandlesRgbaPitchedLaunch {
  MutableSurfaceU8 overlay;

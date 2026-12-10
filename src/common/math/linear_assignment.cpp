@@ -1,6 +1,8 @@
-#include "detail/scipy_rectangular_lsap.h"
-#include "src/pch_std.h"
-namespace mmltk::backend::models::rfdetr {
+#include "linear_assignment.h"
+#include <algorithm>
+#include <limits>
+#include <numeric>
+namespace mmltk::common::math {
 namespace {
 void argsort_iter(const std::pmr::vector<intptr_t>& values, std::pmr::vector<intptr_t>& index) {
  index.resize(values.size());
@@ -127,4 +129,4 @@ RectangularLsApStatus solve_rectangular_linear_sum_assignment(
  int64_t num_rows, int64_t num_cols, const double* cost_matrix, bool maximize, int64_t* row_indices, int64_t* col_indices, RectangularLsApWorkspace& workspace) {
  return solve_impl(static_cast<intptr_t>(num_rows), static_cast<intptr_t>(num_cols), const_cast<double*>(cost_matrix), maximize, row_indices, col_indices, workspace);
 }
-}  // namespace mmltk::backend::models::rfdetr
+}  // namespace mmltk::common::math

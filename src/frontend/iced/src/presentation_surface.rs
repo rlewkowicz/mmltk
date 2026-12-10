@@ -26,11 +26,12 @@ pub(crate) use renderer::{
     AnnotationContent, DetailContent, ExploreDisplay, Primitive, accept_publication,
     annotation_draw_matches, authorize_draw, begin_capacity_acceptance, capacity_acceptance_slots,
     clear_drawn_detail, clear_drawn_preview, complete_sample, discard_sample, drawable_annotation,
-    drawable_prediction, drawable_validation, drawn_detail, drawn_live, end_capacity_acceptance,
-    explore_display, has_live_read, initialize_diagnostics, invalidate_drawn_slot,
-    matches_drawn_preview, publication_admission_blocked, reconcile_completed, release,
-    release_capacity_sample, reset_reconstruction_probe, retained_surface, retire_publication,
-    retire_samples, same_allocation, trace_atlas_stage, trace_surface, viewer_annotation_request,
+    drawable_prediction, drawable_validation, drawn_detail, drawn_live, drawn_live_geometry,
+    end_capacity_acceptance, explore_display, has_live_read, initialize_diagnostics,
+    invalidate_drawn_slot, matches_drawn_preview, publication_admission_blocked,
+    reconcile_completed, release, release_capacity_sample, reset_reconstruction_probe,
+    retained_surface, retire_publication, retire_samples, same_allocation, trace_atlas_stage,
+    trace_surface, viewer_annotation_request,
 };
 pub use renderer::{FrameReady, Notification};
 use renderer::{PendingImage, SAMPLE_CAPACITY, SampleRead, copy_completed, trace_gallery_source};

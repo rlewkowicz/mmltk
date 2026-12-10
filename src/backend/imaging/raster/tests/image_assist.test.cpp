@@ -7,12 +7,16 @@
 #include "src/frameworks/gpu/tests/device_execution_fixture.h"
 #include "src/test_support/async_test_utils.hpp"
 #include "src/test_support/cuda_test_utils.hpp"
+#include "src/test_support/cuda_test_gate.h"
 #include <catch2/catch_approx.hpp>
 #include <catch2/catch_test_macros.hpp>
+#include <catch2/generators/catch_generators.hpp>
 #include <cuda_fp16.h>
 #include <algorithm>
 #include <array>
 #include <cstdint>
+#include <chrono>
+#include <future>
 #include <memory>
 #include <stdexcept>
 #include <vector>
@@ -79,7 +83,7 @@ struct Fixture {
   raster::AssistSeedQuery* click = nullptr, raster::AssistCompactSelection* compact = nullptr) {
   auto out = std::make_shared<Output>();
   const auto n = source.crop.width * source.crop.height;
-  if (preview.heatmap) out->rgba.resize(n * 4U);
+  if (preview.heatmap || preview.black_white) out->rgba.resize(n * 4U);
   if (preview.selection) out->mask.resize(n);
   out->evidence.resize(candidates.size(), 42);
   out->masks = std::move(masks);
@@ -105,6 +109,452 @@ img::ImageAssistRecipe red_recipe() {
 raster::AssistInstance pixel(unsigned x, unsigned y) { return {{float(x), float(y), float(x + 1), float(y + 1)}}; }
 constexpr raster::AssistPreview selected{.layer = 0, .selection = true};
 }  // namespace
+TEST_CASE("assist layer visibility and detection scopes preserve independent model influence", "[raster][assist][cuda]") {
+ if (!mmltk::testsupport::checked_cuda_device_count()) SKIP("CUDA unavailable");
+ Fixture f;
+ f.bind(8, 8, [](auto, auto) { return red; });
+ auto recipe = red_recipe();
+ std::array instances{raster::AssistInstance{{2, 2, 6, 6}}};
+ std::array layers{raster::AssistLayer{&recipe}};
+ layers[0].detections = instances;
+ auto visible = f.evaluate(layers, {.heatmap = true}, instances);
+ CHECK(visible.evidence[0] == 1.F);
+ CHECK(visible.rgba[(3 * 8 + 3) * 4 + 3] == 255);
+ CHECK(visible.rgba[3] == 0);
+ layers[0].visible = false;
+ const auto hidden = f.evaluate(layers, {.heatmap = true}, instances);
+ CHECK(hidden.evidence == visible.evidence);
+ for (std::size_t i = 3; i < hidden.rgba.size(); i += 4) CHECK(hidden.rgba[i] == 0);
+ layers[0].visible = true;
+ layers[0].inverted = true;
+ layers[0].detections = std::span<const raster::AssistInstance>{};
+ const auto empty = f.evaluate(layers, selected, instances);
+ CHECK(std::ranges::all_of(empty.mask, [](auto v) { return v == 0; }));
+ CHECK(empty.evidence[0] == 0.F);
+ layers[0].inverted = false;
+ layers[0].detections = instances;
+ recipe.connected = true;
+ recipe.seeds = {{img::AssistSeedOperation::Add, 3, 3}};
+ CHECK(f.evaluate(layers, selected).mask[3 * 8 + 3] == 255);
+ instances[0].box = {4, 4, 8, 8};
+ CHECK(f.evaluate(layers, selected).mask[3 * 8 + 3] == 0);
+ layers[0].detections.reset();
+ CHECK(f.evaluate(layers, selected).mask[3 * 8 + 3] == 255);
+}
+TEST_CASE("mask stacking cuts lower masks at covered pixels and retains equal-order overlap", "[raster][assist][cuda][occlusion]") {
+ if (!mmltk::testsupport::checked_cuda_device_count()) SKIP("CUDA unavailable");
+ Fixture f;
+ f.bind(8, 8, [](auto, auto) { return red; });
+ auto storage = std::make_shared<Upload>();
+ storage->bytes.assign(3 * 64, 255);
+ for (unsigned y = 0; y < 8; ++y)
+  for (unsigned x = 0; x < 8; ++x) {
+   storage->bytes[64 + y * 8 + x] = x >= 2 && x < 6 && y >= 2 && y < 6 && !(x == 3 && y == 3) ? 255 : 0;
+   storage->bytes[128 + y * 8 + x] = x >= 4 && y >= 4 ? 255 : 0;
+  }
+ REQUIRE(cudaMalloc(reinterpret_cast<void**>(&storage->pixels), storage->bytes.size()) == cudaSuccess);
+ REQUIRE(cudaMemcpy(storage->pixels, storage->bytes.data(), storage->bytes.size(), cudaMemcpyHostToDevice) == cudaSuccess);
+ std::array<raster::AssistMaskOcclusion, 3> masks;
+ for (unsigned i = 0; i < masks.size(); ++i) masks[i] = {{storage->pixels + i * 64, 64, {0, 0, 8, 8}}, i, true};
+ bool cancelled{};
+ SECTION("front shapes cut holes through every lower class") {}
+ SECTION("the back level preserves overlap") {
+  for (auto& m : masks) m.order = 0;
+ }
+ SECTION("equal front levels preserve each other") { masks[1].order = 2; }
+ SECTION("a rejected detection does not cut lower masks") { masks[1].occludes = false; }
+ SECTION("cancellation leaves every mask untouched") { cancelled = true; }
+ std::stop_source stop;
+ if (cancelled) stop.request_stop();
+ REQUIRE(f.workspace.Occlude(f.frame, masks, raster::AssistLease::Allocation(storage), stop.get_token()) == !cancelled);
+ std::array<std::uint8_t, 192> result;
+ REQUIRE(cudaMemcpy(result.data(), storage->pixels, result.size(), cudaMemcpyDeviceToHost) == cudaSuccess);
+ for (std::size_t m = 0; m < masks.size(); ++m)
+  for (unsigned p = 0; p < 64; ++p) {
+   bool expected = storage->bytes[m * 64 + p] != 0;
+   if (!cancelled)
+    for (std::size_t front = 0; front < masks.size(); ++front)
+     if (masks[front].occludes && masks[front].order > masks[m].order && storage->bytes[front * 64 + p]) expected = false;
+   CHECK((result[m * 64 + p] != 0) == expected);
+  }
+ if (!cancelled) {
+  CHECK(masks[2].mask.bounds == img::VisualRegion{4, 4, 4, 4});
+  const auto capacity = f.workspace.device_capacity_bytes();
+  REQUIRE(f.workspace.Occlude(f.frame, masks, raster::AssistLease::Allocation(storage)));
+  CHECK(f.workspace.device_capacity_bytes() == capacity);
+ }
+}
+TEST_CASE("ordered mask refinement starts from retained detection support and returns fitted bounds", "[raster][assist][cuda]") {
+ if (!mmltk::testsupport::checked_cuda_device_count()) SKIP("CUDA unavailable");
+ Fixture f;
+ f.bind(8, 8, [](auto x, auto) { return x < 4 ? red : blue; });
+ auto storage = std::make_shared<Upload>();
+ storage->bytes.assign(128, 0);
+ for (unsigned y = 2; y < 6; ++y)
+  for (unsigned x = 2; x < 6; ++x) storage->bytes[y * 8 + x] = 255;
+ storage->bytes[3 * 8 + 3] = 0;
+ REQUIRE(cudaMalloc(reinterpret_cast<void**>(&storage->pixels), storage->bytes.size()) == cudaSuccess);
+ REQUIRE(cudaMemcpy(storage->pixels, storage->bytes.data(), storage->bytes.size(), cudaMemcpyHostToDevice) == cudaSuccess);
+ std::array instances{raster::AssistInstance{{2, 2, 6, 6}, storage->pixels, 64, raster::AssistMaskFormat::Binary8, {8, 8}, {0, 0, 8, 8}}};
+ std::array targets{raster::AssistRefinement{storage->pixels + 64, 64, {0, 0, 8, 8}}};
+ img::ImageAssistRecipe close;
+ close.morphology = img::AssistMorphology::Close;
+ close.radius = 1;
+ auto color = red_recipe();
+ std::array layers{raster::AssistLayer{&close, {}, 0}, raster::AssistLayer{&color, {}, 1}};
+ layers[0].mask_operation = img::AssistMaskOperation::Replace;
+ layers[1].mask_operation = img::AssistMaskOperation::Intersect;
+ SECTION("gap fill then keep color fits the box") {}
+ SECTION("subtraction preserves the other half") { layers[1].mask_operation = img::AssistMaskOperation::Subtract; }
+ SECTION("hidden layers still refine") { layers[1].visible = false; }
+ SECTION("full subtraction removes the detection") {
+  color.color.outer_minus = color.color.core_minus = {360, 1, 1};
+  color.color.outer_plus = color.color.core_plus = {360, 1, 1};
+  layers[1].mask_operation = img::AssistMaskOperation::Subtract;
+ }
+ SECTION("addition extends a mask without changing the source") { layers[1].mask_operation = img::AssistMaskOperation::Add; }
+ std::array<float, 1> evidence;
+ REQUIRE(f.workspace.Evaluate(f.frame, layers, instances, evidence, {}, {.custody = raster::AssistLease::Allocation(storage), .refinements = targets}));
+ std::array<std::uint8_t, 128> result;
+ REQUIRE(cudaMemcpy(result.data(), storage->pixels, result.size(), cudaMemcpyDeviceToHost) == cudaSuccess);
+ CHECK(std::equal(result.begin(), result.begin() + 64, storage->bytes.begin()));
+ const bool subtract = layers[1].mask_operation == img::AssistMaskOperation::Subtract;
+ const bool add = layers[1].mask_operation == img::AssistMaskOperation::Add;
+ const bool all = color.color.core_minus.hue == 360;
+ for (unsigned y = 0; y < 8; ++y)
+  for (unsigned x = 0; x < 8; ++x) {
+   const bool original = x >= 2 && x < 6 && y >= 2 && y < 6;
+   const bool selection = all || x < 4;
+   const bool expected = add ? original || selection : subtract ? original && !selection : original && selection;
+   CHECK((result[64 + y * 8 + x] != 0) == expected);
+  }
+ CHECK(targets[0].bounds == (add ? img::VisualRegion{0, 0, 6, 8} : subtract ? all ? img::VisualRegion{} : img::VisualRegion{4, 2, 2, 4} : img::VisualRegion{2, 2, 2, 4}));
+}
+TEST_CASE("mask cutoff retains only region pixels and fits the surviving box", "[raster][assist][cuda]") {
+ if (!mmltk::testsupport::checked_cuda_device_count()) SKIP("CUDA unavailable");
+ Fixture f;
+ f.bind(8, 8, [](auto, auto) { return red; });
+ auto storage = std::make_shared<Upload>();
+ storage->bytes.assign(128, 0);
+ for (unsigned y = 2; y < 6; ++y)
+  for (unsigned x = 2; x < 6; ++x) storage->bytes[y * 8 + x] = 255;
+ storage->bytes[3 * 8 + 3] = 0;
+ REQUIRE(cudaMalloc(reinterpret_cast<void**>(&storage->pixels), storage->bytes.size()) == cudaSuccess);
+ REQUIRE(cudaMemcpy(storage->pixels, storage->bytes.data(), storage->bytes.size(), cudaMemcpyHostToDevice) == cudaSuccess);
+ std::array instances{raster::AssistInstance{{2, 2, 6, 6}, storage->pixels, 64, raster::AssistMaskFormat::Binary8, {8, 8}, {0, 0, 8, 8}}};
+ std::array targets{raster::AssistRefinement{storage->pixels + 64, 64, {0, 0, 8, 8}}};
+ img::ImageAssistRecipe recipe;
+ std::vector<img::VisualRegion> regions{{4, 1, 3, 6}};
+ std::vector<raster::AssistLayer> layers;
+ bool disjoint = false;
+ SECTION("layer cutoff alone clips without adding region pixels") {
+  layers.push_back({.recipe = &recipe, .domain = regions.front(), .mask_operation = img::AssistMaskOperation::Add, .clip_to_domain = true});
+ }
+ SECTION("disjoint layer preserves unrelated masks") {
+  disjoint = true;
+  layers.push_back({.recipe = &recipe, .domain = img::VisualRegion{0, 0, 1, 1}, .mask_operation = img::AssistMaskOperation::Add, .clip_to_domain = true});
+ }
+ SECTION("allowed region union retains gaps") { regions = {{2, 2, 1, 4}, {5, 2, 1, 4}}; }
+ SECTION("no remaining pixels has no fitted box") { regions = {{6, 6, 2, 2}}; }
+ if (layers.empty()) instances[0].clip_regions = regions;
+ std::array<float, 1> evidence;
+ REQUIRE(f.workspace.Evaluate(f.frame, layers, instances, evidence, {}, {.custody = raster::AssistLease::Allocation(storage), .refinements = targets}));
+ std::array<std::uint8_t, 128> result;
+ REQUIRE(cudaMemcpy(result.data(), storage->pixels, result.size(), cudaMemcpyDeviceToHost) == cudaSuccess);
+ CHECK(std::equal(result.begin(), result.begin() + 64, storage->bytes.begin()));
+ unsigned left = 8, top = 8, right = 0, bottom = 0;
+ for (unsigned y = 0; y < 8; ++y)
+  for (unsigned x = 0; x < 8; ++x) {
+   const bool inside = disjoint || std::ranges::any_of(regions, [&](auto r) { return x >= r.x && y >= r.y && x - r.x < r.width && y - r.y < r.height; });
+   const bool kept = storage->bytes[y * 8 + x] && inside;
+   CHECK((result[64 + y * 8 + x] != 0) == kept);
+   if (kept) {
+    left = std::min(left, x);
+    top = std::min(top, y);
+    right = std::max(right, x + 1);
+    bottom = std::max(bottom, y + 1);
+   }
+  }
+ CHECK(targets[0].bounds == (right ? img::VisualRegion{left, top, right - left, bottom - top} : img::VisualRegion{}));
+ CHECK(targets[0].clipped == !disjoint);
+}
+TEST_CASE("full resolution mask cleanup preserves source pixels and scoped geometry", "[raster][assist][cuda]") {
+ if (!mmltk::testsupport::checked_cuda_device_count()) SKIP("CUDA unavailable");
+ Fixture f;
+ constexpr unsigned side = 24, count = side * side;
+ const auto foreground = [](unsigned x, unsigned y) { return (x >= 5 && x <= 15 && y >= 5 && y <= 15 && !(x == 10 && y == 10)) || (x == 20 && y == 20); };
+ f.bind(side, side, [&](auto x, auto y) { return foreground(x, y) ? red : black; });
+ auto storage = std::make_shared<Upload>();
+ storage->bytes.assign(count * 2, 0);
+ for (unsigned y = 0; y < side; ++y)
+  for (unsigned x = 0; x < side; ++x) storage->bytes[y * side + x] = foreground(x, y) ? 255 : 0;
+ REQUIRE(cudaMalloc(reinterpret_cast<void**>(&storage->pixels), storage->bytes.size()) == cudaSuccess);
+ REQUIRE(cudaMemcpy(storage->pixels, storage->bytes.data(), storage->bytes.size(), cudaMemcpyHostToDevice) == cudaSuccess);
+ std::array instances{raster::AssistInstance{{5, 5, 21, 21}, storage->pixels, count, raster::AssistMaskFormat::Binary8, {side, side}, {0, 0, side, side}}};
+ std::array targets{raster::AssistRefinement{storage->pixels + count, count, {0, 0, side, side}}};
+ img::ImageAssistRecipe recipe;
+ raster::AssistLayer layer{.recipe = &recipe, .mask_operation = img::AssistMaskOperation::Add};
+ bool scoped = false;
+ SECTION("largest component removes isolated pixels") { recipe.remove_islands = true; }
+ SECTION("island count retains two components") {
+  recipe.remove_islands = true;
+  recipe.maximum_islands = 2;
+ }
+ SECTION("minimum island area rejects a small component below the count limit") {
+  recipe.remove_islands = true;
+  recipe.maximum_islands = 2;
+  recipe.minimum_island_area = 2;
+ }
+ SECTION("enclosed holes are filled without filling the exterior") { recipe.fill_holes = true; }
+ SECTION("Gaussian contour smoothing keeps the original resolution") {
+  recipe.smooth_mask = true;
+  recipe.contour_radius = 2;
+ }
+ SECTION("lower density retains more of the smoothed contour") {
+  recipe.smooth_mask = true;
+  recipe.contour_radius = 2;
+  recipe.density_threshold = .25F;
+ }
+ SECTION("cleanup outside the selected domain is preserved") {
+  recipe.remove_islands = true;
+  layer.domain = img::VisualRegion{3, 3, 14, 14};
+  scoped = true;
+ }
+ SECTION("combined cleanup leaves one solid component") { recipe.remove_islands = recipe.fill_holes = true; }
+ const auto run = [&] {
+  std::array<float, 1> evidence{};
+  REQUIRE(f.workspace.Evaluate(f.frame, std::span(&layer, 1), instances, evidence, {}, {.custody = raster::AssistLease::Allocation(storage), .refinements = targets}));
+  std::vector<std::uint8_t> pixels(count * 2);
+  REQUIRE(cudaMemcpy(pixels.data(), storage->pixels, pixels.size(), cudaMemcpyDeviceToHost) == cudaSuccess);
+  CHECK(std::equal(pixels.begin(), pixels.begin() + count, storage->bytes.begin()));
+  CHECK(pixels[count + 8 * side + 8] == 255);
+  CHECK(pixels[count] == 0);
+  const bool keep_island = !recipe.smooth_mask && (!recipe.remove_islands || (recipe.maximum_islands > 1 && recipe.minimum_island_area == 1));
+  CHECK((pixels[count + 20 * side + 20] != 0) == (scoped || keep_island));
+  CHECK((pixels[count + 10 * side + 10] != 0) == (recipe.fill_holes || recipe.smooth_mask));
+  if (recipe.smooth_mask) CHECK((pixels[count + 5 * side + 5] != 0) == (recipe.density_threshold < .5F));
+  return pixels;
+ };
+ const auto first = run();
+ const auto capacity = f.workspace.device_capacity_bytes();
+ CHECK(run() == first);
+ CHECK(f.workspace.device_capacity_bytes() == capacity);
+ recipe.color = red_recipe().color;
+ layer.mask_operation = img::AssistMaskOperation::None;
+ raster::AssistCompactSelection compact{count, {}};
+ const auto selection = f.evaluate(std::span(&layer, 1), selected, {}, {}, nullptr, &compact);
+ CHECK(selection.mask[8 * side + 8] == 255);
+ CHECK(selection.mask[0] == 0);
+ std::vector<std::uint8_t> restored(count);
+ for (const auto span : compact.runs) std::fill_n(restored.begin() + span.start, span.length, 255);
+ CHECK(restored == selection.mask);
+}
+TEST_CASE("closed wand boundaries and black white edges expose actual pixel support", "[raster][assist][cuda]") {
+ if (!mmltk::testsupport::checked_cuda_device_count()) SKIP("CUDA unavailable");
+ Fixture f;
+ f.bind(24, 24, [](unsigned x, unsigned y) { return ((x >= 6 && x < 18 && y >= 6 && y < 18) || x < 3) ? red : black; });
+ auto recipe = red_recipe();
+ recipe.connected = recipe.closed_only = true;
+ recipe.seeds = {{img::AssistSeedOperation::Add, 10, 10}, {img::AssistSeedOperation::Add, 1, 10}};
+ std::array layers{raster::AssistLayer{&recipe}};
+ CHECK(f.eligible(layers, 0, 10, 10));
+ CHECK_FALSE(f.eligible(layers, 0, 1, 10));
+ auto mask = f.evaluate(layers, selected).mask;
+ CHECK(mask[10 * 24 + 10] == 255);
+ CHECK(mask[10 * 24 + 1] == 0);
+ recipe.closed_only = false;
+ CHECK(f.eligible(layers, 0, 1, 10));
+ CHECK(f.evaluate(layers, selected).mask[10 * 24 + 1] == 255);
+ recipe.edge.algorithm = img::AssistEdgeAlgorithm::Canny;
+ const auto edges = f.evaluate(layers, {.layer = 0, .selection = true, .edges = true, .black_white = true});
+ REQUIRE(std::ranges::count(edges.mask, 255) > 0);
+ for (std::size_t i = 0; i < edges.mask.size(); ++i) {
+  CHECK(edges.rgba[i * 4] == edges.mask[i]);
+  CHECK(edges.rgba[i * 4 + 1] == edges.mask[i]);
+  CHECK(edges.rgba[i * 4 + 2] == edges.mask[i]);
+  CHECK(edges.rgba[i * 4 + 3] == 255);
+ }
+ const auto capacity = f.workspace.device_capacity_bytes();
+ recipe.remove_islands = recipe.fill_holes = recipe.smooth_mask = true;
+ recipe.maximum_islands = 17;
+ CHECK(f.evaluate(layers, {.layer = 0, .selection = true, .edges = true, .black_white = true}).rgba == edges.rgba);
+ CHECK(f.workspace.device_capacity_bytes() == capacity);
+}
+TEST_CASE("hint fill follows source color and earlier mask layers within its domain", "[raster][assist][hint][cuda]") {
+ if (!mmltk::testsupport::checked_cuda_device_count()) SKIP("CUDA unavailable");
+ Fixture f;
+ constexpr unsigned width = 64, height = 48, count = width * height;
+ const auto object = [](unsigned x, unsigned y) { return x >= 8 && x < 32 && y >= 8 && y < 32; };
+ const auto second = [](unsigned x, unsigned y) { return x >= 40 && x < 56 && y >= 8 && y < 32; };
+ f.bind(width, height, [&](auto x, auto y) { return object(x, y) || second(x, y) ? red : blue; });
+ auto storage = std::make_shared<Upload>();
+ storage->bytes.assign(count * 2, 0);
+ for (unsigned y = 16; y < 24; ++y)
+  for (unsigned x = 16; x < 24; ++x) storage->bytes[y * width + x] = 255;
+ storage->bytes[5 * width + 5] = 255;  // A small color outlier must not move the fill reference.
+ storage->bytes[18 * width + 44] = 255;
+ img::ImageAssistRecipe recipe;
+ recipe.hint.enabled = true;
+ recipe.hint.growth = 32;
+ raster::AssistLayer fill{.recipe = &recipe, .mask_operation = img::AssistMaskOperation::Add, .contributes_evidence = false};
+ bool earlier = false, empty = false, limited = false;
+ SECTION("dominant connected component rejects detached hints and color outliers") {}
+ SECTION("all hint-connected shapes can be kept") { recipe.hint.dominant_component = false; }
+ SECTION("a smaller domain bounds the fill") {
+  fill.domain = img::VisualRegion{12, 12, 16, 16};
+  fill.clip_to_domain = true;
+ }
+ SECTION("maximum growth remains a hard limit") {
+  recipe.hint.growth = 2;
+  limited = true;
+ }
+ SECTION("cleanup cannot cross the color boundary") {
+  recipe.smooth_mask = recipe.fill_holes = true;
+  recipe.density_threshold = .2F;
+ }
+ SECTION("no hint produces no invented mask") { empty = true; }
+ SECTION("a preceding color layer supplies the hint without a model") { earlier = true; }
+ if (empty || earlier) std::fill(storage->bytes.begin(), storage->bytes.end(), 0);
+ REQUIRE(cudaMalloc(reinterpret_cast<void**>(&storage->pixels), storage->bytes.size()) == cudaSuccess);
+ REQUIRE(cudaMemcpy(storage->pixels, storage->bytes.data(), storage->bytes.size(), cudaMemcpyHostToDevice) == cudaSuccess);
+ std::array instances{raster::AssistInstance{{0, 0, width, height}, storage->pixels, count, raster::AssistMaskFormat::Binary8, {width, height}, {0, 0, width, height}}};
+ if (earlier) instances[0] = {};
+ std::array targets{raster::AssistRefinement{storage->pixels + count, count, {0, 0, width, height}}};
+ auto base = red_recipe();
+ std::array layers{
+  raster::AssistLayer{.recipe = earlier ? &base : nullptr, .domain = img::VisualRegion{16, 16, 8, 8}, .mask_operation = img::AssistMaskOperation::Add, .contributes_evidence = false}, fill
+ };
+ std::array<float, 1> evidence{};
+ std::vector<std::uint8_t> preview(count), actual(count);
+ const auto run = [&] {
+  REQUIRE(f.workspace.Evaluate(
+   f.frame, layers, instances, evidence, {.layer = 1, .selection = true}, {.custody = raster::AssistLease::Allocation(storage), .refinements = targets}, [&](auto result, auto stream) {
+   mmltk::testsupport::require_condition(
+    cudaMemcpyAsync(preview.data(), result.selection, count, cudaMemcpyDeviceToHost, reinterpret_cast<cudaStream_t>(stream)) == cudaSuccess, "hint preview copy failed");
+  }));
+  f.workspace.Wait();
+  REQUIRE(cudaMemcpy(actual.data(), targets[0].mask, count, cudaMemcpyDeviceToHost) == cudaSuccess);
+ };
+ run();
+ CHECK(preview == actual);
+ CHECK(evidence[0] == 0.F);
+ for (unsigned y = 0; y < height; ++y)
+  for (unsigned x = 0; x < width; ++x) {
+   bool expected = !empty && (object(x, y) || (!recipe.hint.dominant_component && second(x, y)));
+   if (fill.domain) expected &= x >= 12 && x < 28 && y >= 12 && y < 28;
+   if (limited) expected &= x >= 14 && x < 26 && y >= 14 && y < 26;
+   CHECK((actual[y * width + x] != 0) == expected);
+  }
+ const auto capacity = f.workspace.device_capacity_bytes();
+ const auto first = actual;
+ run();
+ CHECK(actual == first);
+ CHECK(f.workspace.device_capacity_bytes() == capacity);
+}
+TEST_CASE("edge gaps close and region previews retain source coordinates with smaller scratch", "[raster][assist][edges][cuda]") {
+ if (!mmltk::testsupport::checked_cuda_device_count()) SKIP("CUDA unavailable");
+ const auto run = [](bool scoped, unsigned gap, bool fill_white = false) {
+  Fixture f;
+  f.bind(64, 64, [](unsigned x, unsigned y) { return y == 30 && (x < 28 || x > 32) ? red : black; });
+  img::ImageAssistRecipe recipe;
+  recipe.edge.algorithm = img::AssistEdgeAlgorithm::Sobel;
+  recipe.edge.high = .02F;
+  recipe.edge.gap_radius = static_cast<std::uint8_t>(gap);
+  recipe.edge.fill_white = fill_white;
+  raster::AssistLayer layer{&recipe};
+  if (scoped) layer.domain = img::VisualRegion{20, 24, 24, 16};
+  const auto result = f.evaluate(std::span{&layer, 1}, {.layer = 0, .selection = true, .edges = true, .black_white = true});
+  return std::pair{result.mask, f.workspace.device_capacity_bytes()};
+ };
+ const auto [raw, full_bytes] = run(false, 0);
+ const auto [scope, scope_bytes] = run(true, 0);
+ CHECK(run(true, 0, true).first == scope);
+ CHECK(scope_bytes < full_bytes);
+ for (unsigned y = 0; y < 64; ++y)
+  for (unsigned x = 0; x < 64; ++x) CHECK(scope[y * 64 + x] == (x >= 20 && x < 44 && y >= 24 && y < 40 ? raw[y * 64 + x] : 0));
+ const auto [closed, closed_bytes] = run(true, 3);
+ CHECK(raw[29 * 64 + 30] == 0);
+ CHECK(closed[29 * 64 + 30] == 255);
+ CHECK(closed_bytes >= scope_bytes);
+}
+TEST_CASE("hint growth stops at edges and can require a closed boundary", "[raster][assist][hint][cuda]") {
+ if (!mmltk::testsupport::checked_cuda_device_count()) SKIP("CUDA unavailable");
+ Fixture f;
+ constexpr unsigned width = 64, height = 48, count = width * height;
+ f.bind(width, height, [](unsigned x, unsigned) { return x < 32 ? red : blue; });
+ auto storage = std::make_shared<Upload>();
+ storage->bytes.assign(count * 2, 0);
+ for (unsigned y = 20; y < 28; ++y)
+  for (unsigned x = 16; x < 24; ++x) storage->bytes[y * width + x] = 255;
+ img::ImageAssistRecipe recipe;
+ recipe.hint = {.enabled = true, .color_tolerance = 1.F, .growth = 32};
+ recipe.edge.algorithm = img::AssistEdgeAlgorithm::Sobel;
+ recipe.edge.high = .02F;
+ SECTION("edge barriers stop a permissive color fill") {}
+ SECTION("the adjacent edge can be retained") { recipe.include_edges = true; }
+ SECTION("an open component is rejected") { recipe.closed_only = true; }
+ SECTION("white fill reverses the stopping boundary") {
+  recipe.edge.fill_white = true;
+  std::fill(storage->bytes.begin(), storage->bytes.end(), 0);
+  storage->bytes[24 * width + 31] = 255;
+ }
+ REQUIRE(cudaMalloc(reinterpret_cast<void**>(&storage->pixels), storage->bytes.size()) == cudaSuccess);
+ REQUIRE(cudaMemcpy(storage->pixels, storage->bytes.data(), storage->bytes.size(), cudaMemcpyHostToDevice) == cudaSuccess);
+ const std::array layers{raster::AssistLayer{.recipe = &recipe, .mask_operation = img::AssistMaskOperation::Replace, .contributes_evidence = false}};
+ const std::array instances{raster::AssistInstance{{0, 0, width, height}, storage->pixels, count, raster::AssistMaskFormat::Binary8, {width, height}, {0, 0, width, height}}};
+ std::array targets{raster::AssistRefinement{storage->pixels + count, count, {0, 0, width, height}}};
+ std::array<float, 1> evidence{};
+ REQUIRE(f.workspace.Evaluate(f.frame, layers, instances, evidence, {}, {.custody = raster::AssistLease::Allocation(storage), .refinements = targets}, {}));
+ f.workspace.Wait();
+ std::vector<std::uint8_t> actual(count);
+ REQUIRE(cudaMemcpy(actual.data(), targets[0].mask, count, cudaMemcpyDeviceToHost) == cudaSuccess);
+ for (unsigned y = 0; y < height; ++y)
+  for (unsigned x = 0; x < width; ++x) {
+   const bool expected = recipe.edge.fill_white ? (x == 31 || x == 32) : !recipe.closed_only && x < (recipe.include_edges ? 32U : 31U);
+   CHECK((actual[y * width + x] != 0) == expected);
+  }
+}
+TEST_CASE("Assist updates enqueue independently of busy graphics", "[raster][assist][cuda][resources]") {
+ if (!mmltk::testsupport::checked_cuda_device_count()) SKIP("CUDA unavailable");
+ Fixture f;
+ f.bind(432, 432, [](auto, auto) { return red; });
+ auto recipe = red_recipe();
+ const std::array layers{raster::AssistLayer{&recipe}};
+ (void)f.evaluate(layers, selected);
+ const auto capacity = f.workspace.device_capacity_bytes();
+ recipe.edge.algorithm = GENERATE(img::AssistEdgeAlgorithm::Bypass, img::AssistEdgeAlgorithm::Canny, img::AssistEdgeAlgorithm::Sobel, img::AssistEdgeAlgorithm::Scharr);
+ CAPTURE(recipe.edge.algorithm);
+ SECTION("edge algorithm changes") {}
+ SECTION("hint fill and edge gap closing") {
+  recipe.hint.enabled = true;
+  recipe.edge.gap_radius = 3;
+ }
+ SECTION("edges with contour cleanup and feathering") {
+  recipe.edge.smoothing = 2;
+  recipe.remove_islands = recipe.fill_holes = recipe.smooth_mask = true;
+  recipe.maximum_islands = 3;
+  recipe.feather = 2;
+  recipe.morphology = img::AssistMorphology::Close;
+  recipe.radius = 2;
+ }
+ mmltk::testsupport::ScopedTestStream graphics;
+ mmltk::testsupport::CudaTestGate gate;
+ gate.hold(graphics.get());
+ REQUIRE(cudaStreamQuery(graphics.get()) == cudaErrorNotReady);
+ auto pending = std::async(std::launch::async, [&] {
+  return f.workspace.Evaluate(f.frame, layers, {}, {}, {.layer = 0, .heatmap = true, .selection = true}, {.custody = f.source.custody},
+   [](auto result, auto) { mmltk::testsupport::require_condition(result.heatmap_rgba && result.selection, "assist outputs missing after scratch growth"); });
+ });
+ const mmltk::testsupport::ScopedTestCleanup release([&] { gate.release(); });
+ // Submission must not synchronize other streams. CUDA does not guarantee
+ // simultaneous kernel residency, so completion follows release of the gate.
+ CHECK(pending.wait_for(std::chrono::seconds(5)) == std::future_status::ready);
+ CHECK(cudaStreamQuery(graphics.get()) == cudaErrorNotReady);
+ gate.release();
+ REQUIRE(pending.get());
+ f.workspace.Wait();
+ CHECK(f.workspace.device_capacity_bytes() > capacity);
+}
 TEST_CASE("compact Apply and training preserve the displayed layer's linear support", "[raster][assist][collection][cuda]") {
  namespace data = mmltk::backend::data;
  const int devices = mmltk::testsupport::checked_cuda_device_count();

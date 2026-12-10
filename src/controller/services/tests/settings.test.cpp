@@ -903,7 +903,7 @@ TEST_CASE("Live selection and display settings persist independently of Predict 
  live.request.device_id = 3;
  live.video_device_path = "/dev/video72";
  CHECK_FALSE(live.enable_model);
- CHECK(live.engine == mmltk::backend::models::rfdetr::InferenceArtifactKind::Weights);
+ CHECK(live.engine == mmltk::backend::models::rfdetr::InferenceArtifactKind::TensorRt);
  live.rate_cap = {60000, 1001};
  live.enable_model = true;
  live.engine = mmltk::backend::models::rfdetr::InferenceArtifactKind::TensorRt;
@@ -2036,6 +2036,80 @@ TEST_CASE("Live authoring bounds admit the native limits and preserve recipe ord
  recipe.edge.high = recipe.edge.low;
  CHECK(recipe.valid());
 }
+TEST_CASE("Named Live profiles restore only Live settings and reject invalid records atomically", "[gui][settings][live][profiles]") {
+ namespace live = backend::media::live;
+ testsupport::ScopedTempDir root{"live-profiles"};
+ auto initial = contracts::default_gui_settings_state();
+ auto& setup = initial.workflows.live;
+ setup.source = live::LiveSource::VideoDevice;
+ setup.video_device_path = "/dev/video7";
+ setup.capture_regions[0].y = -80;
+ setup.policy.classes = {{{7, {"scope"}}, .35F, 1, 2}};
+ const live::LiveSpatialBinding binding{setup.source, {9, 3}, {640, 480}, {0, 0, 432, 432}};
+ setup.policy.regions = {{{1}, live::LiveRuleKind::Allowed, true, setup.policy.classes[0].key, binding, {10, 10, 300, 300}, true}};
+ live::LiveAssistLayer layer{.id = {1}, .target = setup.policy.classes[0].key, .binding = binding, .domain = setup.policy.regions[0].area, .allow_cutoff = true};
+ layer.recipe.color.enabled = true;
+ layer.name = "Scope color";
+ setup.policy.layers = {layer};
+ const auto location = test_support::install_settings(root.path(), initial);
+ test_support::LoadedSettingsFixture fixture{location};
+ auto& settings = fixture.settings;
+ const auto saved = settings.LiveProfile({contracts::LiveProfileOperation::Save, {"Scope"}});
+ REQUIRE(saved.live_profiles == std::vector<contracts::LiveProfileName>{{"Scope"}});
+ const auto file = root.path() / "live-profiles/Scope.json";
+ REQUIRE(std::filesystem::is_regular_file(file));
+ SECTION("current fields retain their saved values") {}
+ SECTION("missing display and nested assist fields use declaration defaults") {
+  std::ifstream input(file);
+  auto record = nlohmann::json::parse(input);
+  auto& live_record = record["live"];
+  live_record["display"].erase("neon_masks");
+  live_record["display"].erase("mask_opacity");
+  auto& recipe = live_record["policy"]["layers"][0]["recipe"];
+  for (const auto* key : {"closed_only", "smooth_mask", "contour_radius", "density_threshold", "remove_islands", "maximum_islands", "minimum_island_area", "fill_holes", "hint"}) recipe.erase(key);
+  recipe["edge"].erase("gap_radius");
+  recipe["edge"].erase("fill_white");
+  mmltk::testsupport::write_text_file(file, record.dump());
+  auto document = contracts::snapshot_gui_settings(saved.settings_state);
+  document["workflows"]["live"] = live_record;
+  auto restored = contracts::default_gui_settings_state();
+  contracts::apply_gui_settings(document, restored);
+  INFO(nlohmann::json::diff(contracts::snapshot_gui_settings(saved.settings_state), contracts::snapshot_gui_settings(restored)).dump());
+  CHECK(restored == saved.settings_state);
+ }
+ contracts::SettingsUpdateRequest edits;
+ edits.updates.push_back({"workflows.live.display.confidence", .9});
+ edits.updates.push_back({"workflows.train.request.batch_size", std::uint64_t{2}});
+ const auto changed = settings.Update(std::move(edits));
+ settings.LockTrainingConfiguration(changed.revision);
+ const auto loaded = settings.LiveProfile({contracts::LiveProfileOperation::Load, {"Scope"}});
+ settings.UnlockTrainingConfiguration();
+ auto expected = changed.settings_state;
+ expected.workflows.live = saved.settings_state.workflows.live;
+ expected.workflows.live.reuse_spatial_bindings = true;
+ CHECK(loaded.settings_state == expected);
+ CHECK(loaded.settings_state.workflows.live.policy.regions[0].allow_cutoff);
+ CHECK(loaded.settings_state.workflows.live.policy.layers[0].allow_cutoff);
+ CHECK(loaded.settings_state.workflows.live.policy.regions[0].binding.geometry.session == 0);
+ const auto stable = settings.snapshot();
+ std::ifstream input(file);
+ const auto valid_record = nlohmann::json::parse(input);
+ for (const auto invalid_patch : {R"({"version":99})", R"({"live":{"display":{"mask_opacity":1.5}}})", R"({"live":{"display":{"unknown":true}}})", R"({"live":{"policy":{"layers":false}}})"}) {
+  auto invalid_record = valid_record;
+  invalid_record.merge_patch(nlohmann::json::parse(invalid_patch));
+  const auto invalid_text = invalid_record.dump();
+  mmltk::testsupport::write_text_file(file, invalid_text);
+  CHECK_THROWS(settings.LiveProfile({contracts::LiveProfileOperation::Load, {"Scope"}}));
+  CHECK(settings.snapshot() == stable);
+  CHECK(mmltk::testsupport::read_text_file(file) == invalid_text);
+ }
+ CHECK_THROWS(settings.LiveProfile({contracts::LiveProfileOperation::Save, {"../escape"}}));
+ CHECK(settings.snapshot() == stable);
+ (void)settings.LiveProfile({contracts::LiveProfileOperation::Save, {"Scope"}});
+ test_support::LoadedSettingsFixture reopened{location};
+ CHECK(reopened.settings.snapshot().live_profiles == stable.live_profiles);
+ CHECK(reopened.settings.snapshot().settings_state == expected);
+}
 TEST_CASE("Live policy edits preserve independent settings and bind class and pixel meaning", "[gui][settings][live]") {
  namespace live = backend::media::live;
  testsupport::ScopedTempDir root{"live-policy-settings"};
@@ -2053,7 +2127,7 @@ TEST_CASE("Live policy edits preserve independent settings and bind class and pi
  CHECK(explicit_source.source.selection == contracts::ExploreDatasetSource::Custom);
  const auto original = settings.live_policy_candidate();
  CHECK(original.inherited_confidence == live::kDefaultLiveConfidence);
- const live::LiveClassOverride first{{7, {"red"}}, .42F};
+ const live::LiveClassOverride first{{7, {"red"}}, .42F, 1, 2};
  const live::LiveClassOverride second{{8, {"red"}}, .84F};
  live::LiveClassEdit insert;
  insert.value = first;
@@ -2110,6 +2184,11 @@ TEST_CASE("Live policy edits preserve independent settings and bind class and pi
  seed.operation = live::LiveListOperation::Move;
  accepted = settings.CommitLivePolicy(accepted.version, seed);
  CHECK(accepted.policy.layers.front().recipe.seeds.front().operation == backend::imaging::AssistSeedOperation::Subtract);
+ accepted = settings.CommitLivePolicy(accepted.version, live::LiveCropRuleEdit{2, {true, true}});
+ CHECK(accepted.policy.crops == std::vector<live::LiveCropRule>{{}, {}, {true, true}});
+ accepted = settings.CommitLivePolicy(accepted.version, live::LiveCropRuleEdit{1, {true, true}});
+ CHECK_FALSE(accepted.policy.crops.front().save_false_positives);
+ CHECK_THROWS_AS(settings.CommitLivePolicy(accepted.version, live::LiveCropRuleEdit{16, {true, true}}), contracts::InvalidIntentError);
  const auto saved = services::SettingsStore::load(fixture.location.value());
  REQUIRE(saved.succeeded());
  CHECK(saved.settings->workflows.live.policy == accepted.policy);
@@ -2119,6 +2198,7 @@ TEST_CASE("Live policy edits preserve independent settings and bind class and pi
  CHECK(restored.inherited_confidence == inherited.inherited_confidence);
  REQUIRE(restored.policy.regions.size() == 1);
  CHECK(restored.policy.classes == accepted.policy.classes);
+ CHECK(restored.policy.crops == accepted.policy.crops);
  CHECK_FALSE(restored.policy.regions.front().binding.matches(binding));
  CHECK_FALSE(restored.policy.layers.front().binding->matches(binding));
  CHECK(restored.policy.layers.front().recipe == accepted.policy.layers.front().recipe);

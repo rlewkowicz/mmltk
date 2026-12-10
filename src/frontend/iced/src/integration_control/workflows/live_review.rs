@@ -24,12 +24,17 @@ pub(crate) enum Pixel {
     AnnotationAgain,
     Clean,
     Amplify,
+    HiddenLayer,
+    ShownLayer,
     Subtract,
     Undo,
     Redo,
     Suppress,
     Invert,
     Annotation,
+    Neon,
+    NeonOpacity,
+    BlackWhiteEdges,
 }
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) enum WriterGate {
@@ -54,7 +59,19 @@ pub(crate) enum Stage {
     Classes,
     Boxes,
     BeforeThreshold,
+    Neon,
+    NeonPixels,
+    NeonOpacity,
+    NeonOpacityPixels,
+    NeonRestore,
+    NeonOff,
+    NeonRestored,
     Override,
+    Maximum,
+    MaximumSet,
+    MaskFront,
+    MaskBack,
+    MaskRestored,
     Threshold,
     Reset,
     ResetClick,
@@ -102,6 +119,9 @@ pub(crate) enum Stage {
     InspectEmpty,
     EmptyRow,
     RestoreBoxes,
+    EnableCutoff,
+    CheckCutoff,
+    RestoreContainment,
     RemoveOutside,
     DeleteOutside,
     Draw,
@@ -126,9 +146,16 @@ pub(crate) enum Stage {
     Assist,
     Layer,
     Pick,
+    ShapeInput,
+    ShapeRestored,
+    HintEnabled,
+    HintGrowth,
+    HintTolerance,
+    HintComponents,
+    HintRestored,
     PickPoint,
     UsePick,
-    OuterMinus,
+    ColorDetails,
     OuterPlus,
     Connected,
     AddSeed,
@@ -136,6 +163,10 @@ pub(crate) enum Stage {
     ShowLayer,
     EnableLayer,
     Amplified,
+    HideLayer,
+    LayerHidden,
+    ShowLayerAgain,
+    LayerShown,
     SubtractSeed,
     SubtractPoint,
     Undo,
@@ -159,12 +190,15 @@ pub(crate) enum Stage {
     Amplify,
     AmplifyClick,
     Normal,
-    GainZero,
-    GainRestore,
+    PreviewOnly,
+    RestorePixels,
     PreviewOff,
     DisableLayer,
     EnableAgain,
     ApplyLive,
+    ProfileName,
+    ProfileSave,
+    ProfileSaved,
     Refine,
     Inspect,
     ReviewClass,
@@ -172,6 +206,7 @@ pub(crate) enum Stage {
     ReviewPick,
     ReviewPickPoint,
     ReviewColor,
+    ReviewDetails,
     ReviewOuterMinus,
     ReviewOuterPlus,
     ReviewConnected,
@@ -187,8 +222,15 @@ pub(crate) enum Stage {
     Return,
     Resume,
     LiveEdges,
+    EdgeGap,
+    EdgeGapRestored,
+    WhiteFill,
+    BlackFill,
     LivePreview,
     LivePick,
+    BlackWhiteEdges,
+    RestoreEdgeOverlay,
+    LivePickReady,
     LivePickPoint,
     LivePicked,
     LivePreviewOff,
@@ -196,6 +238,18 @@ pub(crate) enum Stage {
     ZoomPersist,
     ZoomFit,
     ZoomFitted,
+    LiveCropPanel,
+    LiveCropBackground,
+    LiveCropSave,
+    LiveCropStart,
+    LiveCropCollect,
+    LiveCropStop,
+    LiveCropUnsave,
+    LiveCropReset,
+    LiveRegionDraw,
+    LiveRegionSaved,
+    LiveRegionRemoved,
+    LiveRegionReturn,
     CleanupApply,
     OriginalSamples,
     OriginalWidth,
@@ -226,9 +280,10 @@ pub(in crate::integration_control) struct State {
     layer_id: u32,
     boxes: bool,
     labels: bool,
+    neon_masks: bool,
+    mask_opacity: f32,
     label: Option<AnnotationBox>,
     cross: Option<[(f32, f32); 2]>,
-    gain: f32,
     filter_change: bool,
     objects: usize,
     save_generation: u64,
@@ -250,77 +305,8 @@ pub(in crate::integration_control) struct State {
     retry: Option<Stage>,
     zoom_receipt: Option<probe::ProbeReceipt>,
     zoom_capture: Option<LiveFrameGeometry>,
-    stale_picks: u8,
-    stale_notice: Option<crate::view_model::notices::NoticeId>,
 }
 impl State {
-    pub(in crate::integration_control) fn retry_stale_pick(
-        &mut self,
-        driver: &mut Driver,
-        model: &ApplicationModel,
-    ) -> Option<Task<RootMessage>> {
-        use crate::view::status::{Control, Message, Opening};
-        use crate::view_model::{
-            UiErrorKind,
-            notices::{Origin, Severity},
-        };
-        let notice = model.notices.latest()?;
-        if model.notices.len() != 1
-            || notice.origin != Origin::Admission(ApplicationIntentEndpoint::LiveAssistClick)
-            || notice.severity != Severity::Warning
-            || notice.kind != UiErrorKind::Busy
-            || !matches!(
-                notice.detail.as_str(),
-                "Live assist image or preview changed; click the current image"
-                    | "Live assist image has been replaced; click again or hold the image"
-            )
-        {
-            return None;
-        }
-        if self.stale_notice == Some(notice.id) {
-            return Some(Task::none());
-        }
-        let picking = driver.phase == phase(Stage::LivePicked)
-            || (matches!(
-                driver.phase,
-                Phase::Workflows(Step::Review(Stage::Input | Stage::Reveal))
-            ) && self.after == Some(Stage::LivePicked));
-        if !picking
-            || self.stale_picks == 3
-            || !model
-                .live_snapshot
-                .as_ref()
-                .is_some_and(|live| live.hold == LiveHoldPhase::Following)
-        {
-            return None;
-        }
-        // A real pointer event may arrive after its displayed source slot is
-        // reused. Exercise the public stale-image refusal, then click a fresh
-        // draw. Success still requires a completed pick while capture follows.
-        self.stale_picks += 1;
-        self.stale_notice = Some(notice.id);
-        super::reporting::emit(|sink| {
-            sink.record(
-                "integration.live.input_retry",
-                crate::view::workspace::STABLE_ID,
-                &notice.detail,
-                [
-                    u64::from(self.stale_picks),
-                    self.expected.as_ref().map_or(0, |frame| frame.revision),
-                    model.live_snapshot.as_ref().unwrap().frame.revision,
-                    0,
-                ],
-            )
-        });
-        self.after = None;
-        self.retry = None;
-        self.at = None;
-        driver.phase = phase(Stage::LivePickPoint);
-        Some(Task::done(RootMessage::Status(Message::Activate(
-            Control::Dismiss(notice.id),
-            Opening::Keyboard,
-        ))))
-    }
     fn field(&mut self, value: u32, old: u32) {
         self.field = Some((value.to_string(), old.to_string().len()));
     }
@@ -332,7 +318,41 @@ impl State {
         after: Stage,
     ) -> Task<RootMessage> {
         self.after = Some(after);
-        control(widgets, driver, id).then(widget_ops::after_presentation)
+        let id = id.into();
+        control(widgets, driver, id.clone())
+            .then(widget_ops::after_presentation)
+            .then(move |located| {
+                // Reflow can clamp a scroll offset when the preceding edit
+                // removes controls. Use the layout that was actually drawn.
+                let id = id.clone();
+                widget_ops::measure_control(id.clone()).map(move |bounds| {
+                    super::reporting::emit(|sink| {
+                        sink.record(
+                            "integration.live.input_location",
+                            &id,
+                            &format!("located={located:?}; settled={bounds:?}"),
+                            [0, 0, 0, 0],
+                        );
+                    });
+                    let mut result = located.clone();
+                    if let RootMessage::Integration(crate::integration_control::Message::Scoped {
+                        message,
+                        ..
+                    }) = &mut result
+                    {
+                        if let crate::integration_control::Message::Located {
+                            bounds: previous,
+                            ..
+                        } = message.as_mut()
+                        {
+                            if *previous != bounds.target {
+                                *previous = Rectangle::default();
+                            }
+                        }
+                    }
+                    result
+                })
+            })
     }
     fn text(
         &mut self,
@@ -484,12 +504,13 @@ impl State {
                 self.original_samples = Some(live.samples.clone());
                 self.boxes = live.display.boxes;
                 self.labels = live.display.labels;
+                self.neon_masks = live.display.neonmasks;
+                self.mask_opacity = live.display.maskopacity;
                 self.class_key = format!(
                     "live.region.class.{}.{}",
                     row.key.as_ref().unwrap().catalog,
                     row.key.as_ref().unwrap().name.value
                 );
-                self.gain = live.policy.gain;
                 ("live.panel.Classes".into(), Boxes)
             }
             Boxes if !live.display.boxes => ("live.boxes".into(), BeforeThreshold),
@@ -498,8 +519,96 @@ impl State {
             {
                 return self.pixels(widgets, driver, Pixel::Proposals);
             }
-            Override => (format!("{}.override", self.class_id), Threshold),
-            Threshold if !live.policy.classes.is_empty() && ready => {
+            Override => (format!("{}.override", self.class_id), Maximum),
+            Neon => ("live.neon-masks".into(), NeonPixels),
+            NeonPixels
+                if live.display.neonmasks && !settings.has_local_edits() && image.is_some() =>
+            {
+                return self.pixels(widgets, driver, Pixel::Neon);
+            }
+            NeonOpacity => {
+                self.fraction = Some(0.4);
+                ("live.mask-opacity".into(), NeonOpacityPixels)
+            }
+            NeonOpacityPixels
+                if (live.display.maskopacity - 0.4).abs() < 0.02
+                    && !settings.has_local_edits()
+                    && image.is_some() =>
+            {
+                return self.pixels(widgets, driver, Pixel::NeonOpacity);
+            }
+            NeonRestore => {
+                self.fraction = Some(self.mask_opacity);
+                ("live.mask-opacity".into(), NeonOff)
+            }
+            NeonOff
+                if (live.display.maskopacity - self.mask_opacity).abs() < 0.02
+                    && !settings.has_local_edits() =>
+            {
+                ("live.neon-masks".into(), NeonRestored)
+            }
+            NeonRestored
+                if live.display.neonmasks == self.neon_masks
+                    && !settings.has_local_edits()
+                    && image.is_some() =>
+            {
+                driver.phase = phase(Override);
+                return Task::none();
+            }
+            Maximum if !live.policy.classes.is_empty() && ready => {
+                self.field(1, 0);
+                (format!("{}.maximum", self.class_id), MaximumSet)
+            }
+            MaximumSet
+                if ready
+                    && live
+                        .policy
+                        .classes
+                        .first()
+                        .is_some_and(|c| c.maximumdetections == 1)
+                    && image.as_ref().is_some_and(|i| {
+                        i.decisions
+                            .iter()
+                            .filter(|d| d.display && d.classreference == self.reference)
+                            .count()
+                            <= 1
+                    }) =>
+            {
+                self.field(0, 1);
+                (format!("{}.maximum", self.class_id), MaskFront)
+            }
+            MaskFront
+                if ready
+                    && live
+                        .policy
+                        .classes
+                        .first()
+                        .is_some_and(|c| c.maximumdetections == 0) =>
+            {
+                (format!("{}.front", self.class_id), MaskBack)
+            }
+            MaskBack if ready && live.policy.classes.first().is_some_and(|c| c.maskorder > 0) => {
+                (format!("{}.back", self.class_id), MaskRestored)
+            }
+            MaskRestored
+                if ready
+                    && live
+                        .policy
+                        .classes
+                        .first()
+                        .is_some_and(|c| c.maskorder == 0) =>
+            {
+                driver.phase = phase(Threshold);
+                return Task::none();
+            }
+            Threshold
+                if live
+                    .policy
+                    .classes
+                    .first()
+                    .is_some_and(|c| c.maximumdetections == 0)
+                    && ready =>
+            {
                 self.fraction = Some(1.0);
                 (format!("{}.threshold", self.class_id), Reset)
             }
@@ -793,7 +902,35 @@ impl State {
             EmptyRow | RestoreBoxes
                 if live.display.boxes == self.boxes && !settings.has_local_edits() =>
             {
-                ("live.panel.Regions".into(), RemoveOutside)
+                ("live.panel.Regions".into(), EnableCutoff)
+            }
+            EnableCutoff if ready => ("live.region.allow-cutoff".into(), CheckCutoff),
+            CheckCutoff
+                if ready
+                    && live.policy.regions.first().is_some_and(|r| r.allowcutoff)
+                    && decision
+                        .is_some_and(|d| d.allowed && d.display && d.displaybox.is_some()) =>
+            {
+                let area = &live.policy.regions[0].area;
+                let crop = &s.capture.committed;
+                let [x, y, right, bottom] = decision.unwrap().displaybox.unwrap();
+                if x < (area.x - crop.x) as f32
+                    || y < (area.y - crop.y) as f32
+                    || right > (area.x - crop.x + area.width) as f32
+                    || bottom > (area.y - crop.y + area.height) as f32
+                {
+                    driver.fail("Cutoff detection extends beyond its allowed region");
+                    return Task::none();
+                }
+                ("live.region.allow-cutoff".into(), RestoreContainment)
+            }
+            RestoreContainment
+                if ready
+                    && live.policy.regions.first().is_some_and(|r| !r.allowcutoff)
+                    && decision.is_some_and(|d| !d.allowed && !d.display) =>
+            {
+                driver.phase = phase(RemoveOutside);
+                return Task::none();
             }
             RemoveOutside => ("live.region.delete".into(), DeleteOutside),
             DeleteOutside
@@ -938,10 +1075,43 @@ impl State {
                     return Task::none();
                 };
                 self.layer_id = layer.id.value;
+                self.field(12, u32::from(layer.recipe.maximumislands));
                 (
-                    format!("live.assist.layer.{}.pick", self.layer_id),
-                    PickPoint,
+                    format!("live.assist.layer.{}.maximum-islands.value", self.layer_id),
+                    ShapeInput,
                 )
+            }
+            ShapeInput if ready && current_layer.is_some_and(|l| l.recipe.maximumislands == 12) => {
+                self.fraction = Some(0.0);
+                (format!("{layer}.maximum-islands"), ShapeRestored)
+            }
+            ShapeRestored
+                if ready && current_layer.is_some_and(|l| l.recipe.maximumislands == 1) =>
+            {
+                (format!("{layer}.hint-fill"), HintEnabled)
+            }
+            HintEnabled if ready && current_layer.is_some_and(|l| l.recipe.hint.enabled) => {
+                self.field(24, u32::from(current_layer.unwrap().recipe.hint.growth));
+                (format!("{layer}.hint-growth.value"), HintGrowth)
+            }
+            HintGrowth if ready && current_layer.is_some_and(|l| l.recipe.hint.growth == 24) => {
+                self.fraction = Some(0.25);
+                (format!("{layer}.hint-tolerance"), HintTolerance)
+            }
+            HintTolerance
+                if ready
+                    && current_layer
+                        .is_some_and(|l| (l.recipe.hint.colortolerance - 0.25).abs() < 0.02) =>
+            {
+                (format!("{layer}.hint-dominant"), HintComponents)
+            }
+            HintComponents
+                if ready && current_layer.is_some_and(|l| !l.recipe.hint.dominantcomponent) =>
+            {
+                (format!("{layer}.hint-fill"), HintRestored)
+            }
+            HintRestored if ready && current_layer.is_some_and(|l| !l.recipe.hint.enabled) => {
+                (format!("{layer}.pick"), PickPoint)
             }
             PickPoint if image.is_some() => {
                 self.gesture = Some([principal; 2]);
@@ -950,12 +1120,17 @@ impl State {
             UsePick
                 if ready
                     && s.assistresult.as_ref().is_some_and(|r| {
-                        r.request.layer.value == self.layer_id && r.swatch.is_some()
+                        r.request.layer.value == self.layer_id
+                            && r.swatch.as_ref().is_some_and(|swatch| {
+                                current_layer.is_some_and(|l| {
+                                    l.recipe.color.enabled && l.recipe.color.swatch == *swatch
+                                })
+                            })
                     }) =>
             {
-                (format!("live.assist.{}.usepick", self.layer_id), OuterMinus)
+                (format!("{layer}.advanced-color"), ColorDetails)
             }
-            OuterMinus if ready && image.is_some() => {
+            ColorDetails if ready && image.is_some() => {
                 self.fraction = Some(0.12);
                 (format!("{layer}.outer.minus.Hue"), OuterPlus)
             }
@@ -984,6 +1159,35 @@ impl State {
                     && image.as_ref().is_some_and(|img| img.previewapplied) =>
             {
                 return self.pixels(widgets, driver, Pixel::Amplify);
+            }
+            HideLayer if ready => (
+                format!("live.assist.{}.visible", self.layer_id),
+                LayerHidden,
+            ),
+            LayerHidden
+                if ready
+                    && s.view
+                        .preview
+                        .hidden
+                        .iter()
+                        .any(|id| id.value == self.layer_id)
+                    && image
+                        .as_ref()
+                        .is_some_and(|img| img.previewapplied && img.view == s.view) =>
+            {
+                return self.pixels(widgets, driver, Pixel::HiddenLayer);
+            }
+            ShowLayerAgain if ready => {
+                (format!("live.assist.{}.visible", self.layer_id), LayerShown)
+            }
+            LayerShown
+                if ready
+                    && s.view.preview.hidden.is_empty()
+                    && image
+                        .as_ref()
+                        .is_some_and(|img| img.previewapplied && img.view == s.view) =>
+            {
+                return self.pixels(widgets, driver, Pixel::ShownLayer);
             }
             Pixels(p) => return self.sample(driver, p, s, model),
             WaitPixels(_) | Input => return Task::none(),
@@ -1018,54 +1222,59 @@ impl State {
             }
             Redo if ready && image.is_some() => (format!("{layer}.redo"), RedoPixels),
             Uniform if ready && image.is_some() => (format!("{layer}.inverted"), PositiveClasses),
-            PositiveClasses if ready && decision.is_some_and(|d| self.signed(d, true)) => {
+            PositiveClasses if ready && decision.is_some_and(|d| self.original_confidence(d)) => {
                 ("live.panel.Classes".into(), PositiveRow)
             }
-            PositiveRow if decision.is_some_and(|d| self.signed(d, true)) => {
+            PositiveRow if decision.is_some_and(|d| self.original_confidence(d)) => {
                 return self.text(widgets, driver, self.class_id.clone(), PositiveReturn);
             }
             PositiveReturn => ("live.panel.Assist".into(), NegativePolarity),
             NegativePolarity => (
-                format!("live.assist.{}.Suppress", self.layer_id),
+                format!("live.assist.{}.mask.Subtract", self.layer_id),
                 NegativeClasses,
             ),
-            NegativeClasses if ready && decision.is_some_and(|d| self.signed(d, false)) => {
+            NegativeClasses if ready && decision.is_some_and(|d| self.original_confidence(d)) => {
                 ("live.panel.Classes".into(), NegativeRow)
             }
-            NegativeRow if decision.is_some_and(|d| self.signed(d, false)) => {
+            NegativeRow if decision.is_some_and(|d| self.original_confidence(d)) => {
                 return self.text(widgets, driver, self.class_id.clone(), NegativeReturn);
             }
             NegativeReturn => ("live.panel.Assist".into(), RestoreNormal),
             RestoreNormal => (format!("{layer}.inverted"), Restore),
             Restore if ready && image.is_some() => (format!("{layer}.undo"), Suppress),
-            Suppress if ready && image.is_some() => {
-                (format!("live.assist.{}.Suppress", self.layer_id), Invert)
-            }
+            Suppress if ready && image.is_some() => (
+                format!("live.assist.{}.mask.Subtract", self.layer_id),
+                Invert,
+            ),
             Invert if ready && image.is_some() => {
                 return self.pixels(widgets, driver, Pixel::Suppress);
             }
             InvertClick if ready => (format!("{layer}.inverted"), Amplify),
-            AmplifyClick if ready => (format!("live.assist.{}.Amplify", self.layer_id), Normal),
+            AmplifyClick if ready => (format!("live.assist.{}.mask.Add", self.layer_id), Normal),
             Amplify if ready && image.is_some() => {
                 return self.pixels(widgets, driver, Pixel::Invert);
             }
-            Normal if ready && image.is_some() => (format!("{layer}.inverted"), GainZero),
-            GainZero if ready && image.is_some() => {
-                self.fraction = Some(0.0);
-                ("live.assist.gain".into(), GainRestore)
-            }
-            GainRestore
+            Normal if ready && image.is_some() => (format!("{layer}.inverted"), PreviewOnly),
+            PreviewOnly if ready && image.is_some() => (
+                format!("live.assist.{}.mask.None", self.layer_id),
+                RestorePixels,
+            ),
+            RestorePixels
                 if ready
-                    && draft.gain == 0.0
+                    && current_layer
+                        .is_some_and(|l| l.maskoperation == AssistMaskOperation::None)
                     && decision.is_some_and(|d| d.evidenceavailable && d.raw == d.adjusted) =>
             {
-                let constraint = constraint_livedetectionpolicygain();
-                let lo = constraint.minimum.unwrap() as f32;
-                let hi = constraint.maximum.unwrap() as f32;
-                self.fraction = Some((self.gain - lo) / (hi - lo));
-                ("live.assist.gain".into(), PreviewOff)
+                (
+                    format!("live.assist.{}.mask.Add", self.layer_id),
+                    PreviewOff,
+                )
             }
-            PreviewOff if ready && (draft.gain - self.gain).abs() < 0.051 => {
+            PreviewOff
+                if ready
+                    && current_layer
+                        .is_some_and(|l| l.maskoperation == AssistMaskOperation::Add) =>
+            {
                 ("live.assist.view.Off".into(), DisableLayer)
             }
             DisableLayer
@@ -1083,7 +1292,24 @@ impl State {
                 (format!("{layer}.enabled"), ApplyLive)
             }
             ApplyLive if ready && current_layer.is_some_and(|l| l.enabled) && image.is_some() => {
-                ("live.assist.apply".into(), Refine)
+                ("live.assist.apply".into(), ProfileName)
+            }
+            ProfileName if ready && !settings.has_local_edits() => {
+                self.field = Some(("Wayland Live".into(), 0));
+                ("live.profile.name".into(), ProfileSave)
+            }
+            ProfileSave if ready => ("live.profile.save".into(), ProfileSaved),
+            ProfileSaved
+                if ready
+                    && model.settings_snapshot.as_ref().is_some_and(|state| {
+                        state
+                            .liveprofiles
+                            .iter()
+                            .any(|profile| profile.name == "Wayland Live")
+                    }) =>
+            {
+                driver.phase = phase(Refine);
+                return Task::none();
             }
             Refine if ready && !live.policy.layers.is_empty() && image.is_some() => {
                 ("live.sample.refine".into(), Inspect)
@@ -1139,7 +1365,10 @@ impl State {
                 (workspace.into(), ReviewColor)
             }
             ReviewColor if annotation.is_some_and(|s| s.assist.swatch.is_some()) => {
-                (format!("{review}.color"), ReviewOuterMinus)
+                (format!("{review}.color"), ReviewDetails)
+            }
+            ReviewDetails if annotation.is_some_and(|s| s.assist.recipe.color.enabled) => {
+                (format!("{review}.advanced-color"), ReviewOuterMinus)
             }
             ReviewOuterMinus if annotation.is_some_and(|s| s.assist.recipe.color.enabled) => {
                 self.fraction = Some(0.12);
@@ -1199,6 +1428,7 @@ impl State {
                 a.ui.scene.objects.len() == self.objects + 1
                     && a.reviewtarget.object != 0
                     && !a.assist.preview
+                    && !a.busy
             }) =>
             {
                 self.save_generation = annotation.unwrap().trainingsave.generation;
@@ -1243,9 +1473,42 @@ impl State {
                     && current_layer
                         .is_some_and(|l| l.recipe.edge.algorithm == AssistEdgeAlgorithm::Canny) =>
             {
+                self.field(3, u32::from(current_layer.unwrap().recipe.edge.gapradius));
+                (format!("{layer}.edge-gap.value"), EdgeGap)
+            }
+            EdgeGap if ready && current_layer.is_some_and(|l| l.recipe.edge.gapradius == 3) => {
+                self.fraction = Some(0.0);
+                (format!("{layer}.edge-gap"), EdgeGapRestored)
+            }
+            EdgeGapRestored
+                if ready && current_layer.is_some_and(|l| l.recipe.edge.gapradius == 0) =>
+            {
+                (format!("{layer}.fill-white"), WhiteFill)
+            }
+            WhiteFill if ready && current_layer.is_some_and(|l| l.recipe.edge.fillwhite) => {
+                (format!("{layer}.fill-white"), BlackFill)
+            }
+            BlackFill if ready && current_layer.is_some_and(|l| !l.recipe.edge.fillwhite) => {
                 ("live.assist.view.Edges".into(), LivePick)
             }
             LivePick
+                if ready
+                    && image.as_ref().is_some_and(|i| {
+                        i.previewapplied && i.view.preview.view == LiveAssistView::Edges
+                    }) =>
+            {
+                ("live.assist.view.EdgesBlackWhite".into(), BlackWhiteEdges)
+            }
+            BlackWhiteEdges
+                if ready
+                    && image.as_ref().is_some_and(|i| {
+                        i.previewapplied && i.view.preview.view == LiveAssistView::EdgesBlackWhite
+                    }) =>
+            {
+                return self.pixels(widgets, driver, Pixel::BlackWhiteEdges);
+            }
+            RestoreEdgeOverlay => ("live.assist.view.Edges".into(), LivePickReady),
+            LivePickReady
                 if ready
                     && image.as_ref().is_some_and(|i| {
                         i.previewapplied && i.view.preview.view == LiveAssistView::Edges
@@ -1366,11 +1629,66 @@ impl State {
                     driver.phase = phase(ZoomFit);
                     return Task::none();
                 }
-                (
-                    format!("live.assist.{}.delete", self.layer_id),
-                    CleanupApply,
-                )
+                ("live.assist.apply".into(), LiveCropPanel)
             }
+            LiveCropPanel if ready => ("live.panel.Regions".into(), LiveCropBackground),
+            LiveCropBackground if ready => ("live.crop.0.background".into(), LiveCropSave),
+            LiveCropSave if ready && live.policy.crops.first().is_some_and(|r| r.background) => {
+                ("live.crop.0.save".into(), LiveCropStart)
+            }
+            LiveCropStart
+                if ready
+                    && live
+                        .policy
+                        .crops
+                        .first()
+                        .is_some_and(|r| r.savefalsepositives) =>
+            {
+                ("live.samples.save_fps".into(), LiveCropCollect)
+            }
+            LiveCropCollect
+                if ready
+                    && s.collection.phase == LiveCollectionPhase::Collecting
+                    && s.collection.saved > 0 =>
+            {
+                ("live.samples.save_fps".into(), LiveCropStop)
+            }
+            LiveCropStop if ready && s.collection.phase == LiveCollectionPhase::Idle => {
+                ("live.crop.0.save".into(), LiveCropUnsave)
+            }
+            LiveCropUnsave
+                if ready
+                    && live
+                        .policy
+                        .crops
+                        .first()
+                        .is_some_and(|r| !r.savefalsepositives) =>
+            {
+                ("live.crop.0.background".into(), LiveCropReset)
+            }
+            LiveCropReset if ready && live.policy.crops.is_empty() => {
+                ("live.region.new.background".into(), LiveRegionDraw)
+            }
+            LiveRegionDraw if ready && s.hold == LiveHoldPhase::Following && image.is_some() => {
+                self.gesture = Some([(0.35, 0.35), (0.50, 0.50)]);
+                (workspace.into(), LiveRegionSaved)
+            }
+            LiveRegionSaved
+                if ready
+                    && s.hold == LiveHoldPhase::Following
+                    && live.policy.regions.first().is_some_and(|r| {
+                        r.kind == LiveRuleKind::Background && r.area.width > 1 && r.area.height > 1
+                    }) =>
+            {
+                ("live.region.delete".into(), LiveRegionRemoved)
+            }
+            LiveRegionRemoved if ready && live.policy.regions.is_empty() => {
+                ("live.panel.Assist".into(), LiveRegionReturn)
+            }
+            LiveRegionReturn if ready => (
+                format!("live.assist.{}.delete", self.layer_id),
+                CleanupApply,
+            ),
             ZoomFit => {
                 let Some(receipt) = probe::current_receipt(workspace) else {
                     return Task::none();
@@ -1480,6 +1798,24 @@ impl State {
                         ),
                         [0, 0, 0, 0],
                     );
+                    if stage == Return {
+                        if let Some(a) = annotation {
+                            sink.record(
+                                "integration.live.review_save_wait",
+                                "annotation.review.save",
+                                &format!(
+                                    "busy={}; target={:?}; save={:?}; destination={:?}",
+                                    a.busy,
+                                    a.reviewtarget,
+                                    a.trainingsave,
+                                    a.trainingsource
+                                        .as_ref()
+                                        .map(|s| (&s.destination, &s.saveerror))
+                                ),
+                                [self.save_generation, 0, 0, 0],
+                            );
+                        }
+                    }
                 });
                 return Task::none();
             }
@@ -1537,26 +1873,9 @@ impl State {
         self.input(widgets, driver, id, after)
     }
 
-    fn signed(&self, d: &LiveDecision, positive: bool) -> bool {
+    fn original_confidence(&self, d: &LiveDecision) -> bool {
         let raw = self.candidate.as_ref().unwrap().raw;
-        if d.raw != raw
-            || !d.evidenceavailable
-            || !(if positive {
-                d.evidence > 0.0
-            } else {
-                d.evidence < 0.0
-            })
-        {
-            return false;
-        }
-        if raw == 0.0 || raw == 1.0 {
-            return d.adjusted == raw;
-        }
-        if positive {
-            d.adjusted > raw && d.adjusted <= 1.0
-        } else {
-            d.adjusted < raw && d.adjusted >= 0.0
-        }
+        d.raw == raw && d.evidenceavailable && d.evidence == 0.0 && d.adjusted == raw
     }
     pub(super) fn located(
         &mut self,
@@ -1682,9 +2001,20 @@ impl State {
         } else {
             let x = if let Some(fraction) = self.fraction {
                 input.x + fraction * (input.width - 1.0)
-            } else if matches!(id, "live.boxes" | "live.labels")
+            } else if matches!(
+                id,
+                "live.boxes"
+                    | "live.labels"
+                    | "live.samples.save_fps"
+                    | "live.region.allow-cutoff"
+                    | "live.neon-masks"
+                    | "live.assist.view.EdgesBlackWhite"
+            ) || id.starts_with("live.crop.")
                 || id.ends_with(".enabled")
                 || id.ends_with(".connected")
+                || id.ends_with(".hint-fill")
+                || id.ends_with(".hint-dominant")
+                || id.ends_with(".fill-white")
                 || id.ends_with(".inverted")
                 || id.ends_with(".color")
             {
@@ -1818,6 +2148,8 @@ impl State {
         } else if matches!(
             which,
             Pixel::Amplify
+                | Pixel::HiddenLayer
+                | Pixel::ShownLayer
                 | Pixel::Undo
                 | Pixel::Redo
                 | Pixel::Subtract
@@ -1875,6 +2207,9 @@ impl State {
                 | Pixel::Inherited
                 | Pixel::Contained
                 | Pixel::Excluded
+                | Pixel::Neon
+                | Pixel::NeonOpacity
+                | Pixel::BlackWhiteEdges
         ) {
             let Some(area) = receipt.image.intersection(&receipt.clip) else {
                 return Task::none();
@@ -1958,12 +2293,23 @@ impl State {
             Pixel::NoCaption => Stage::LabelOn,
             Pixel::Caption => Stage::CrossNew,
             Pixel::Crossed => Stage::CrossReturn,
-            Pixel::Proposals => Stage::Override,
+            Pixel::Proposals => {
+                if driver.viewer_scenario == "live-screen-masks" {
+                    Stage::Neon
+                } else {
+                    Stage::Override
+                }
+            }
+            Pixel::Neon => Stage::NeonOpacity,
+            Pixel::NeonOpacity => Stage::NeonRestore,
+            Pixel::BlackWhiteEdges => Stage::RestoreEdgeOverlay,
             Pixel::Filtered => Stage::ResetClick,
             Pixel::Inherited => Stage::OriginalBoxes,
             Pixel::AnnotationBase => Stage::ReviewPick,
             Pixel::Clean => Stage::EnableLayer,
-            Pixel::Amplify => Stage::SubtractSeed,
+            Pixel::Amplify => Stage::HideLayer,
+            Pixel::HiddenLayer => Stage::ShowLayerAgain,
+            Pixel::ShownLayer => Stage::SubtractSeed,
             Pixel::Subtract => Stage::UndoClick,
             Pixel::Undo => Stage::Redo,
             Pixel::Redo => Stage::Uniform,

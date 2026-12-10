@@ -10,33 +10,35 @@ use crate::view::shared::{
     status_text,
 };
 use crate::view_model::{ApplicationModel, LiveDraw};
-use iced::widget::{checkbox, column, container, keyed_column, row, text};
+use iced::widget::{checkbox, column, container, keyed_column, row, text, text_input};
 
 #[derive(Debug, Clone)]
 pub enum Action {
     Add,
+    AddFor(LiveClassKey),
     Select(u32),
+    Close,
     Delete,
     Move(i8),
     Reset,
     Enabled(bool),
+    Visible(bool),
+    Name(String),
+    DetectionDomain(bool),
+    CreateMask(bool),
+    MaskOperation(AssistMaskOperation),
     Target(Option<LiveClassKey>),
     Domain(Option<(LiveSpatialBinding, VisualRegion)>),
     Outside(bool),
+    AllowCutoff(bool),
     ChooseRegion,
-    Polarity(AssistPolarity),
-    Strength(f32),
-    Gain(f32),
     Editor(image_assist::Message),
     Preview(LiveAssistView),
     Apply,
     Cancel,
-    UseSwatch(AnnotationColor),
 }
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(super) enum Slider {
-    Gain,
-    Strength(u32),
     Field(u32, image_assist::Slider),
 }
 
@@ -44,32 +46,35 @@ impl Action {
     pub(super) fn reserves_policy(&self, owner: Option<u32>, policy: &LiveDetectionPolicy) -> bool {
         use image_assist::{Change, Message as Input};
         match self {
-            Self::Add | Self::Gain(_) | Self::Apply | Self::Cancel => true,
+            Self::Add | Self::AddFor(_) | Self::Apply | Self::Cancel => true,
             Self::Delete
             | Self::Move(_)
             | Self::Reset
             | Self::Enabled(_)
+            | Self::Name(_)
+            | Self::DetectionDomain(_)
+            | Self::CreateMask(_)
+            | Self::MaskOperation(_)
             | Self::Target(_)
             | Self::Domain(_)
             | Self::Outside(_)
-            | Self::Polarity(_)
-            | Self::Strength(_)
-            | Self::UseSwatch(_)
+            | Self::AllowCutoff(_)
             | Self::Editor(
                 Input::Undo | Input::Redo | Input::Edit(Change::Recipe(_) | Change::Invert(_)),
             ) => owner.is_some_and(|id| policy.layers.iter().any(|layer| layer.id.value == id)),
             Self::Select(_)
+            | Self::Close
+            | Self::Visible(_)
             | Self::ChooseRegion
             | Self::Preview(_)
             | Self::Editor(Input::ClickTool(_) | Input::Finish | Input::Edit(Change::Opacity(_))) => {
                 false
             }
+            Self::Editor(Input::AdvancedColor(_)) => false,
         }
     }
     pub(super) fn slider(&self, owner: Option<u32>) -> Option<Slider> {
         match self {
-            Self::Gain(_) => Some(Slider::Gain),
-            Self::Strength(_) => Some(Slider::Strength(owner?)),
             Self::Editor(image_assist::Message::Edit(change)) => {
                 Some(Slider::Field(owner?, change.slider()?))
             }
@@ -79,6 +84,7 @@ impl Action {
 }
 #[derive(Default)]
 pub(super) struct Editor {
+    advanced_color: bool,
     layer: Option<u32>,
     tool: ClickTool,
     pressed: bool,
@@ -86,7 +92,7 @@ pub(super) struct Editor {
     brush_point: Option<(u32, u32)>,
     history: std::collections::BTreeMap<u32, LiveAssistLayer>,
     held: Option<u64>,
-    click: Option<LiveAssistClick>,
+    binding: Option<LiveSpatialBinding>,
     preview: Option<LiveAssistPreview>,
     sent_preview: Option<LiveAssistPreview>,
     refused_preview: bool,
@@ -116,12 +122,43 @@ fn layer_edit(
         LiveEditDelivery::Preview,
     )
 }
-fn applied_view(image: &LiveImageMetadata, state: &LiveSnapshot) -> bool {
-    image.view == state.view
-        && (state.view.preview.view == LiveAssistView::Off || image.previewapplied)
-}
 
 impl Editor {
+    fn select_layer(&mut self, model: &ApplicationModel, id: u32) -> bool {
+        self.layer = Some(id);
+        self.tool = ClickTool::Navigate;
+        self.choosing_region = false;
+        self.end_pointer();
+        let Some(state) = model.live_snapshot.as_ref() else {
+            return false;
+        };
+        let mut preview = self
+            .preview
+            .clone()
+            .unwrap_or_else(|| state.view.preview.clone());
+        if preview.view == LiveAssistView::Off || preview.view == LiveAssistView::Combined {
+            return false;
+        }
+        preview.layer.value = id;
+        self.preview = Some(preview);
+        self.refused_preview = false;
+        true
+    }
+    fn close(&mut self) {
+        self.layer = None;
+        self.tool = ClickTool::Navigate;
+        self.choosing_region = false;
+        self.advanced_color = false;
+        self.end_pointer();
+    }
+    pub(super) fn reconcile(&mut self, policy: &LiveDetectionPolicy) {
+        if let Some(id) = self.layer
+            && self.selected(policy).is_none()
+        {
+            self.close();
+            self.history.remove(&id);
+        }
+    }
     fn selected<'a>(&self, p: &'a LiveDetectionPolicy) -> Option<(usize, &'a LiveAssistLayer)> {
         p.layers
             .iter()
@@ -131,7 +168,6 @@ impl Editor {
     pub(super) fn disconnect(&mut self) {
         self.sent_preview = None;
         self.refused_preview = self.preview.is_some();
-        self.click = None;
         self.history.clear();
         self.pressed = false;
     }
@@ -163,16 +199,13 @@ impl Editor {
             return;
         };
         if !success {
-            self.refused_preview = true;
+            self.refused_preview = self.preview.as_ref() == Some(&sent);
         } else if self.preview.as_ref() == Some(&sent) {
             self.preview = None;
         }
     }
     pub(super) fn accepted_seed(&mut self, layer: &LiveAssistLayer) {
         self.history.insert(layer.id.value, layer.clone());
-    }
-    pub(super) fn admitted_click(&mut self, request: LiveAssistClick) {
-        self.click = Some(request);
     }
     fn redo_seed<'a>(&'a self, l: &LiveAssistLayer) -> Option<&'a AssistSeed> {
         let confirmed = self.history.get(&l.id.value)?;
@@ -184,6 +217,7 @@ impl Editor {
             && a.edge == b.edge
             && a.connectivity == b.connectivity
             && a.connected == b.connected
+            && a.closedonly == b.closedonly
             && a.seeds.starts_with(&b.seeds))
         .then(|| a.seeds.get(b.seeds.len()))
         .flatten()
@@ -201,18 +235,28 @@ impl Editor {
     pub(super) fn captures(&self) -> bool {
         self.choosing_region || self.tool != ClickTool::Navigate
     }
+    pub(super) fn choosing_region(&self) -> bool {
+        self.choosing_region
+    }
     pub(super) fn continues_paint(&self) -> bool {
         self.pressed && matches!(self.tool, ClickTool::Brush(_))
     }
     pub(super) fn sync(&mut self, model: &ApplicationModel) {
         let hold = model.live_snapshot.as_ref().map(|s| s.heldselection);
-        if hold != self.held {
+        let binding = model
+            .live_controls()
+            .and_then(|draw| draw.native().map(|image| image.capture.spatial_binding()));
+        if hold != self.held
+            || binding
+                .as_ref()
+                .is_some_and(|binding| self.binding.as_ref() != Some(binding))
+        {
             self.held = hold;
+            self.binding = binding;
             self.choosing_region = false;
             self.preview = None;
             self.sent_preview = None;
             self.refused_preview = false;
-            self.click = None;
             self.tool = ClickTool::Navigate;
             self.pressed = false;
             self.history.clear();
@@ -236,11 +280,7 @@ impl Editor {
         {
             return None;
         }
-        let s = model.live_snapshot.as_ref()?;
-        let image = draw.native().filter(|image| image.analyzed)?;
-        if !model.live_edit_dispatch_available() || !applied_view(image, s) || s.assistpending {
-            return None;
-        }
+        let image = draw.native()?;
         if self.choosing_region {
             let binding = image.capture.spatial_binding();
             let x = g.sample.content_x + binding.sampled.x as f32;
@@ -260,6 +300,10 @@ impl Editor {
                 binding,
                 region.area.clone(),
             ));
+        }
+        let s = model.live_snapshot.as_ref()?;
+        if !image.analyzed || !model.live_edit_dispatch_available() || s.assistpending {
+            return None;
         }
         let seed = match self.tool {
             ClickTool::Pick => None,
@@ -304,12 +348,10 @@ impl Editor {
             } else {
                 AssistSeedShape::Connected
             },
+            binding: image.capture.spatial_binding(),
+            heldselection: s.heldselection,
         };
-        Some(ClickResult::Command(Command::AssistClick(
-            click,
-            s.heldselection,
-            image.capture.spatial_binding(),
-        )))
+        Some(ClickResult::Command(Command::AssistClick(click)))
     }
     pub(super) fn update(
         &mut self,
@@ -320,41 +362,42 @@ impl Editor {
     ) -> Option<Result> {
         use Action::*;
         use image_assist::Message as Input;
+        if let Editor(Input::AdvancedColor(open)) = a {
+            self.advanced_color = open;
+            return None;
+        }
+        if matches!(a, Close) {
+            self.close();
+            return None;
+        }
         if let Select(id) = a {
-            if let Some(layer) = p.layers.iter().find(|l| l.id.value == id) {
-                self.layer = Some(id);
-                self.tool = ClickTool::Navigate;
-                self.choosing_region = false;
-                let mut preview = self
-                    .preview
-                    .clone()
-                    .unwrap_or_else(|| model.live_snapshot.as_ref().unwrap().view.preview.clone());
-                if preview.view != LiveAssistView::Off {
-                    preview.layer = layer.id.clone();
-                    preview.target = layer.target.clone();
-                    self.preview = Some(preview);
-                    self.refused_preview = false;
-                    return Some(Result::Preview);
-                }
+            if p.layers.iter().any(|l| l.id.value == id) && self.select_layer(model, id) {
+                return Some(Result::Preview);
             }
             return None;
         }
-        if matches!(a, Add) {
+        if matches!(a, Add | AddFor(_)) {
+            self.tool = ClickTool::Navigate;
+            self.choosing_region = false;
+            self.end_pointer();
             let mut l = default_liveassistlayer().ok()?;
+            l.maskoperation = AssistMaskOperation::Add;
             l.id.value = regions::next_id(p.layers.iter().map(|l| l.id.value))?;
-            self.layer = Some(l.id.value);
+            l.name = format!("Layer {}", l.id.value);
+            if let AddFor(key) = a {
+                l.name = key.name.value.clone();
+                while l.name.len() > constraint_liveassistlayername().maximum_bytes {
+                    l.name.pop();
+                }
+                l.target = Some(key);
+            }
+            self.select_layer(model, l.id.value);
             self.history.remove(&l.id.value);
             return Some(Result::Edit(layer_edit(
                 LiveListOperation::Insert,
                 p.layers.len(),
                 0,
                 Some(l),
-            )));
-        }
-        if let Gain(gain) = a {
-            return Some(Result::Edit(Edit::Mutation(
-                Mutation::LiveGainEdit(LiveGainEdit { gain }),
-                LiveEditDelivery::Preview,
             )));
         }
         if matches!(a, Apply | Cancel) {
@@ -401,12 +444,40 @@ impl Editor {
         let mut l = layer.clone();
         let s = model.live_snapshot.as_ref()?;
         match a {
+            Visible(visible) => {
+                let mut preview = self
+                    .preview
+                    .clone()
+                    .unwrap_or_else(|| s.view.preview.clone());
+                preview.hidden.retain(|hidden| {
+                    hidden.value != id && p.layers.iter().any(|layer| layer.id == *hidden)
+                });
+                if !visible {
+                    preview.hidden.push(l.id.clone());
+                }
+                if visible && preview.view == LiveAssistView::Off {
+                    preview.view = LiveAssistView::Combined;
+                }
+                self.preview = Some(preview);
+                self.refused_preview = false;
+                return Some(Result::Preview);
+            }
             Delete => {
                 if self.layer == owner {
-                    self.layer = None;
-                    self.tool = ClickTool::Navigate;
+                    self.close();
                 }
                 self.history.remove(&l.id.value);
+                let mut preview = self
+                    .preview
+                    .clone()
+                    .unwrap_or_else(|| model.live_snapshot.as_ref().unwrap().view.preview.clone());
+                if preview.layer == l.id
+                    && !matches!(preview.view, LiveAssistView::Off | LiveAssistView::Combined)
+                {
+                    preview.view = LiveAssistView::Off;
+                    self.preview = Some(preview);
+                    self.refused_preview = false;
+                }
                 return Some(Result::Edit(layer_edit(
                     LiveListOperation::Remove,
                     i,
@@ -424,13 +495,41 @@ impl Editor {
             }
             Reset => {
                 l = default_liveassistlayer().ok()?;
+                l.maskoperation = AssistMaskOperation::Add;
                 l.id = layer.id.clone();
+                l.name = layer.name.clone();
                 self.history.remove(&l.id.value);
             }
             Enabled(v) => l.enabled = v,
-            Target(t) => l.target = t,
+            Name(v) => {
+                if v.len() > constraint_liveassistlayername().maximum_bytes {
+                    return None;
+                }
+                l.name = v;
+            }
+            DetectionDomain(v) => l.detectiondomain = v,
+            AllowCutoff(v) => l.allowcutoff = v,
+            MaskOperation(v) => {
+                l.maskoperation = v;
+                l.polarity = AssistPolarity::Amplify;
+            }
+            CreateMask(v) => {
+                l.createmask = v;
+                if v {
+                    l.detectiondomain = false;
+                    l.outsidedomain = false;
+                    l.maskoperation = AssistMaskOperation::Add;
+                    l.polarity = AssistPolarity::Amplify;
+                }
+            }
+            Target(t) => {
+                if t.is_none() {
+                    l.createmask = false;
+                }
+                l.target = t;
+            }
             Domain(Some((binding, area))) => {
-                let draw = model.live_draw()?;
+                let draw = model.live_controls()?;
                 if draw.native()?.capture.spatial_binding() != binding
                     || (!l.recipe.seeds.is_empty() && l.binding.as_ref() != Some(&binding))
                 {
@@ -438,8 +537,21 @@ impl Editor {
                 }
                 l.binding = Some(binding);
                 l.domain = Some(area);
+                if let Some(target) = p
+                    .regions
+                    .iter()
+                    .find(|r| {
+                        r.enabled
+                            && Some(&r.binding) == l.binding.as_ref()
+                            && Some(&r.area) == l.domain.as_ref()
+                    })
+                    .and_then(|r| r.target.as_ref())
+                {
+                    l.target = Some(target.clone());
+                }
             }
             Domain(None) => {
+                l.createmask = false;
                 l.domain = None;
                 l.outsidedomain = false;
                 if l.recipe.seeds.is_empty() {
@@ -447,12 +559,6 @@ impl Editor {
                 }
             }
             Outside(value) => l.outsidedomain = l.domain.is_some() && value,
-            Polarity(v) => l.polarity = v,
-            Strength(v) => l.strength = v,
-            UseSwatch(v) => {
-                l.recipe.color.swatch = v;
-                l.recipe.color.enabled = true;
-            }
             Editor(Input::Edit(image_assist::Change::Recipe(change))) => {
                 change.apply(&mut l.recipe)
             }
@@ -480,10 +586,14 @@ impl Editor {
                     .preview
                     .clone()
                     .unwrap_or_else(|| s.view.preview.clone());
-                preview.layer = l.id;
-                preview.target = l.target;
+                preview.layer = l.id.clone();
                 match a {
-                    Preview(mode) => preview.view = mode,
+                    Preview(mode) => {
+                        preview.view = mode;
+                        // Selecting a diagnostic must reveal its layer, even
+                        // when it was hidden in the combined overlay.
+                        preview.hidden.retain(|hidden| hidden != &l.id);
+                    }
                     Editor(Input::Edit(image_assist::Change::Opacity(v))) => preview.opacity = v,
                     _ => unreachable!(),
                 }
@@ -520,7 +630,7 @@ impl Editor {
                 _,
                 Action::Add
                 | Action::Select(_)
-                | Action::Gain(_)
+                | Action::Close
                 | Action::Apply
                 | Action::Cancel
                 | Action::Preview(LiveAssistView::Off),
@@ -542,10 +652,11 @@ impl Editor {
             .fold(row![].spacing(4), |row, &v| {
                 let label = match v {
                     LiveAssistView::Off => "Off",
-                    LiveAssistView::Combined => "Combined influence",
-                    LiveAssistView::Layer => "Layer influence",
-                    LiveAssistView::Selection => "Wand selection",
-                    LiveAssistView::Edges => "Edges",
+                    LiveAssistView::Combined => "All layers",
+                    LiveAssistView::Layer => "Selected layer",
+                    LiveAssistView::Selection => "Selected pixels",
+                    LiveAssistView::Edges => "Edge outlines",
+                    LiveAssistView::EdgesBlackWhite => return row,
                 };
                 row.push(select(
                     format!("view.{v:?}"),
@@ -553,7 +664,11 @@ impl Editor {
                     active_preview.view == v,
                     (image.is_some()
                         && !pending
-                        && (v == LiveAssistView::Off || self.selected(p).is_some()))
+                        && (v == LiveAssistView::Off || self.selected(p).is_some())
+                        && (v != LiveAssistView::Edges
+                            || self.selected(p).is_some_and(|(_, layer)| {
+                                layer.recipe.edge.algorithm != AssistEdgeAlgorithm::Bypass
+                            })))
                     .then_some(Action::Preview(v)),
                 ))
             });
@@ -562,14 +677,29 @@ impl Editor {
                 "Workspace overlay",
                 crate::view::shared::CardHeading::H3,
                 column![
+                    container(
+                        checkbox(active_preview.view == LiveAssistView::EdgesBlackWhite)
+                            .label("Black & white edge preview")
+                            .on_toggle_maybe((!pending && (active_preview.view == LiveAssistView::EdgesBlackWhite
+                                || (image.is_some() && self.selected(p).is_some_and(|(_, layer)|
+                                    layer.enabled && layer.recipe.edge.algorithm != AssistEdgeAlgorithm::Bypass))))
+                                .then_some(move |enabled| dispatch(Action::Preview(if enabled {
+                                    LiveAssistView::EdgesBlackWhite
+                                } else {
+                                    LiveAssistView::Off
+                                }))))
+                    ).id("live.assist.view.EdgesBlackWhite"),
+                    text("Shows the selected layer’s edge map. Choose Canny, Sobel or Scharr in Edge detection below.")
+                        .size(12).style(crate::fluent_theme::text_secondary),
                     previews.wrap(),
-                    text("Orange boosts · Blue suppresses · White shows edges or selection")
+                    text("Preview only · Orange selects · Blue suppresses")
                         .size(12)
                         .style(crate::fluent_theme::text_secondary)
                 ]
                 .spacing(6)
             ),
             crate::view::shared::card_section_divider(),
+            text("Layers · applied top to bottom").size(14),
             select(
                 "add".into(),
                 "Add layer".into(),
@@ -577,39 +707,63 @@ impl Editor {
                 (p.layers.len() < constraint_livedetectionpolicylayers().maximum_items)
                     .then_some(Action::Add)
             ),
-            keyed_column(p.layers.iter().enumerate().map(|(i, l)| (
-                l.id.value,
-                select(
-                    format!("layer.{}", l.id.value),
-                    format!(
-                        "{} · {}{}",
-                        i + 1,
-                        match l.polarity {
-                            AssistPolarity::Amplify => "Boost",
-                            AssistPolarity::Suppress => "Suppress",
-                        },
-                        if l.enabled { "" } else { " · disabled" }
-                    ),
-                    self.layer == Some(l.id.value),
-                    Some(Action::Select(l.id.value))
+            keyed_column(p.layers.iter().enumerate().map(|(index, l)| {
+                let visible = active_preview.view != LiveAssistView::Off
+                    && !active_preview
+                        .hidden
+                        .iter()
+                        .any(|id| id.value == l.id.value);
+                (
+                    l.id.value,
+                    row![
+                        select(
+                            format!("layer.{}", l.id.value),
+                            format!(
+                                "Edit · {}. {}{}",
+                                index + 1,
+                                if l.name.is_empty() {
+                                    format!("Layer {}", l.id.value)
+                                } else {
+                                    l.name.clone()
+                                },
+                                if l.enabled { "" } else { " · disabled" }
+                            ),
+                            self.layer == Some(l.id.value),
+                            Some(Action::Select(l.id.value))
+                        ),
+                        choice(
+                            format!("live.assist.{}.visible", l.id.value),
+                            if visible { "Hide" } else { "Show" },
+                            visible,
+                            Some(Message::AssistLayer(l.id.value, Action::Visible(!visible))),
+                        ),
+                        choice(
+                            format!("live.assist.{}.delete", l.id.value),
+                            "Delete",
+                            false,
+                            Some(Message::AssistLayer(l.id.value, Action::Delete)),
+                        ),
+                        choice(
+                            format!("live.assist.{}.edges", l.id.value),
+                            "Edges",
+                            active_preview.view == LiveAssistView::Edges && active_preview.layer == l.id,
+                            (image.is_some() && !pending && l.enabled && l.recipe.edge.algorithm != AssistEdgeAlgorithm::Bypass)
+                                .then_some(Message::AssistLayer(l.id.value, Action::Preview(LiveAssistView::Edges))),
+                        )
+                    ]
+                    .spacing(4)
+                    .wrap()
+                    .into(),
                 )
-            ))),
-            scalar(
-                "live.assist.gain".into(),
-                "Detection influence",
-                p.gain,
-                bounds(constraint_livedetectionpolicygain()),
-                0.05,
-                |g| Message::Assist(Action::Gain(g)),
-                Message::Assist(Action::Editor(image_assist::Message::Finish))
-            )
+            }))
         ]
         .spacing(6);
         if p.layers.is_empty() {
-            fields = fields.push(text("Add an assist layer, choose Boost or Suppress, then pick a color or enable an edge detector.")
+            fields = fields.push(text("Add a layer to select pixels, refine detections, or create a class-labeled mask.")
                 .size(12).style(crate::fluent_theme::text_secondary));
         }
         if let Some((i, l)) = self.selected(p) {
+            let suppress_color = live_assist_suppresses_color(l.polarity, l.recipe.color.enabled);
             let id = l.id.value;
             let prefix = format!("live.assist.layer.{id}");
             let mut scopes = row![select(
@@ -640,7 +794,11 @@ impl Editor {
             .spacing(4);
             if let Some(image) = draw.and_then(LiveDraw::native) {
                 let binding = image.capture.spatial_binding();
-                for region in p.regions.iter().filter(|region| region.binding == binding) {
+                for region in p
+                    .regions
+                    .iter()
+                    .filter(|region| region.enabled && region.binding == binding)
+                {
                     let same_binding = l.binding.as_ref() == Some(&region.binding);
                     let action = (l.recipe.seeds.is_empty() || same_binding).then(|| {
                         Action::Domain(Some((region.binding.clone(), region.area.clone())))
@@ -653,22 +811,26 @@ impl Editor {
                     ));
                 }
             }
-            let mut polarity = row![].spacing(4);
-            for &v in ASSIST_POLARITY_VALUES {
-                polarity = polarity.push(select(
-                    format!("{id}.{v:?}"),
-                    match v {
-                        AssistPolarity::Amplify => "Boost",
-                        AssistPolarity::Suppress => "Suppress",
-                    }
-                    .into(),
-                    l.polarity == v,
-                    Some(Action::Polarity(v)),
-                ));
-            }
-            fields = fields
-                .push(crate::view::shared::card_section_divider())
-                .push(text("Layer effect and region").size(16))
+            let layer_fields = column![]
+                .spacing(6)
+                .push(
+                    row![
+                        text("Layer settings").size(16).width(iced::Length::Fill),
+                        select(
+                            "close".into(),
+                            "Close editor".into(),
+                            false,
+                            Some(Action::Close)
+                        ),
+                    ]
+                    .spacing(6)
+                    .align_y(iced::Alignment::Center),
+                )
+                .push(
+                    text_input("Layer name", &l.name)
+                        .id(format!("{prefix}.name"))
+                        .on_input(move |name| Message::AssistLayer(id, Action::Name(name))),
+                )
                 .push(
                     container(
                         checkbox(l.enabled)
@@ -696,28 +858,94 @@ impl Editor {
                             "Reset layer".into(),
                             false,
                             Some(Action::Reset)
-                        ),
-                        select(
-                            format!("{id}.delete"),
-                            "Delete".into(),
-                            false,
-                            Some(Action::Delete)
                         )
                     ]
                     .spacing(4)
                     .wrap(),
                 )
-                .push(text("Affect classes").size(14))
+                .push(text("Target class").size(14))
                 .push(scopes.wrap())
                 .push(text("Limit to region").size(14))
                 .push(domain.wrap())
                 .push(
+                    container(
+                        checkbox(l.allowcutoff)
+                            .label("Allow cutoff")
+                            .on_toggle_maybe(l.domain.as_ref().filter(|_| !l.outsidedomain).map(
+                                |_| {
+                                    move |value| {
+                                        Message::AssistLayer(id, Action::AllowCutoff(value))
+                                    }
+                                },
+                            )),
+                    )
+                    .id(format!("{prefix}.allow-cutoff")),
+                )
+                .push(
+                    row![
+                        select(
+                            format!("{id}.refine"),
+                            "Refine detections".into(),
+                            !l.createmask,
+                            Some(Action::CreateMask(false))
+                        ),
+                        select(
+                            format!("{id}.create"),
+                            "Build masks in region".into(),
+                            l.createmask,
+                            (l.target.is_some() && l.domain.is_some())
+                                .then_some(Action::CreateMask(true))
+                        ),
+                    ]
+                    .spacing(4)
+                    .wrap(),
+                )
+                .push(
+                    container(
+                        checkbox(l.detectiondomain)
+                            .label("Inside detected boxes")
+                            .on_toggle_maybe((!l.createmask).then_some(move |value| {
+                                Message::AssistLayer(id, Action::DetectionDomain(value))
+                            })),
+                    )
+                    .id(format!("{prefix}.detections")),
+                )
+                .push(crate::view::shared::card_section_divider())
+                .push(text("Mask operation").size(14))
+                .push(
+                    ASSIST_MASK_OPERATION_VALUES
+                        .iter()
+                        .fold(row![].spacing(4), |row, &op| {
+                            row.push(select(
+                                format!("{id}.mask.{op:?}"),
+                                match op {
+                                    AssistMaskOperation::None => "Preview only",
+                                    AssistMaskOperation::Add => "Add pixels",
+                                    AssistMaskOperation::Subtract => "Suppress pixels",
+                                    AssistMaskOperation::Intersect => "Keep selected",
+                                    AssistMaskOperation::Replace => "Replace mask",
+                                }
+                                .into(),
+                                if suppress_color {
+                                    op == AssistMaskOperation::Subtract
+                                } else {
+                                    l.maskoperation == op
+                                },
+                                Some(Action::MaskOperation(op)),
+                            ))
+                        })
+                        .wrap(),
+                )
+                .push(
                     row![
                         select(
                             format!("{id}.choose-region"),
-                            "Pick region in image".into(),
+                            "Use drawn region".into(),
                             self.choosing_region,
-                            image.map(|_| Action::ChooseRegion)
+                            draw.and_then(LiveDraw::native)
+                                .filter(|image| p.regions.iter().any(|region| region.enabled
+                                    && region.binding == image.capture.spatial_binding()))
+                                .map(|_| Action::ChooseRegion)
                         ),
                         select(
                             format!("{id}.inside"),
@@ -729,29 +957,23 @@ impl Editor {
                             format!("{id}.outside"),
                             "Outside".into(),
                             l.outsidedomain,
-                            l.domain.as_ref().map(|_| Action::Outside(true))
+                            l.domain
+                                .as_ref()
+                                .filter(|_| !l.createmask)
+                                .map(|_| Action::Outside(true))
                         ),
                     ]
                     .spacing(4)
                     .wrap(),
-                )
-                .push(polarity.wrap())
-                .push(scalar(
-                    format!("{prefix}.strength"),
-                    "Layer strength",
-                    l.strength,
-                    bounds(constraint_liveassistlayerstrength()),
-                    0.01,
-                    move |v| Message::AssistLayer(id, Action::Strength(v)),
-                    Message::Assist(Action::Editor(image_assist::Message::Finish)),
-                ));
+                );
             let editor = image_assist::Editor {
+                advanced_color: self.advanced_color,
                 id: prefix,
                 recipe: &l.recipe,
                 inverted: l.inverted,
                 opacity: self.preview.as_ref().unwrap_or(&s.view.preview).opacity,
                 opacity_bounds: constraint_liveassistpreviewopacity(),
-                opacity_enabled: true,
+                opacity_enabled: false,
                 tool: self.tool,
                 can_click: image.is_some() && !s.assistpending,
                 can_redo: self.redo_seed(l).is_some(),
@@ -760,50 +982,29 @@ impl Editor {
                 .push(crate::view::shared::card_section_divider())
                 .push(keyed_column([(
                     id,
-                    editor
-                        .view()
-                        .map(move |m| Message::AssistLayer(id, Action::Editor(m))),
+                    layer_fields
+                        .push(crate::view::shared::card_section_divider())
+                        .push(
+                            editor
+                                .view()
+                                .map(move |m| Message::AssistLayer(id, Action::Editor(m))),
+                        )
+                        .into(),
                 )]));
-            if let Some(click) = s
-                .assistresult
-                .as_ref()
-                .filter(|c| c.request.layer == l.id && self.click.as_ref() == Some(&c.request))
-            {
-                if let Some(color) = &click.swatch {
-                    fields = fields.push(select(
-                        format!("{id}.usepick"),
-                        format!(
-                            "Use picked H {:.1}° · S {:.2} · V {:.2}",
-                            color.hue, color.saturation, color.value
-                        ),
-                        false,
-                        Some(Action::UseSwatch(color.clone())),
-                    ));
-                }
-            }
         }
-        if let Some(detail) = s
-            .assistresult
-            .as_ref()
-            .filter(|r| self.click.as_ref() == Some(&r.request) && !r.detail.is_empty())
-            .map(|r| r.detail.as_str())
-        {
-            fields = fields.push(status_text(detail));
-        }
-        if self.refused_preview {
-            fields = fields.push(status_text(
-                "The preview request was refused. Select a view to retry.",
-            ));
-        }
-        if let Some(img) = &image {
-            if !img.assistfailure.is_empty() {
-                fields = fields.push(status_text(img.assistfailure.clone()));
-            }
-        } else {
-            fields = fields.push(status_text(
-                "Enable a model to preview assists and select pixels in the workspace",
-            ));
-        }
+        fields = fields.push(scalar(
+            "live.assist.opacity".into(),
+            "Overlay opacity",
+            active_preview.opacity,
+            bounds(constraint_liveassistpreviewopacity()),
+            0.01,
+            move |v| {
+                dispatch(Action::Editor(image_assist::Message::Edit(
+                    image_assist::Change::Opacity(v),
+                )))
+            },
+            Message::Assist(Action::Editor(image_assist::Message::Finish)),
+        ));
         fields
             .push(crate::view::shared::card_section_divider())
             .push(
@@ -831,6 +1032,75 @@ impl Editor {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn preview_selection_settles_the_request_that_was_actually_sent() {
+        let model = crate::view_model::test_support::bootstrapped();
+        let mut editor = Editor::default();
+        let mut policy = model
+            .settings_snapshot
+            .as_ref()
+            .unwrap()
+            .settingsstate
+            .workflows
+            .live
+            .policy
+            .clone();
+        for id in [1, 2] {
+            let mut layer = default_liveassistlayer().unwrap();
+            layer.id.value = id;
+            policy.layers.push(layer);
+        }
+        editor.update(
+            &model,
+            &policy,
+            Some(1),
+            Action::Preview(LiveAssistView::Edges),
+        );
+        editor.sent_preview = editor.preview.clone();
+        editor.update(&model, &policy, None, Action::Select(2));
+        editor.settle_preview(false);
+        assert!(!editor.refused_preview);
+        assert_eq!(editor.preview.as_ref().unwrap().layer.value, 2);
+        editor.sent_preview = editor.preview.clone();
+        editor.settle_preview(false);
+        assert!(editor.refused_preview);
+        editor.update(&model, &policy, None, Action::Select(2));
+        assert!(!editor.refused_preview);
+        editor.update(&model, &policy, Some(2), Action::Delete);
+        assert_eq!(editor.preview.as_ref().unwrap().view, LiveAssistView::Off);
+    }
+
+    #[test]
+    fn class_shortcut_creates_an_independent_targeted_layer() {
+        let model = crate::view_model::test_support::bootstrapped();
+        let mut policy = model
+            .settings_snapshot
+            .as_ref()
+            .unwrap()
+            .settingsstate
+            .workflows
+            .live
+            .policy
+            .clone();
+        let mut editor = Editor::default();
+        for name in ["scope", "reticle", "center dot"] {
+            let key = LiveClassKey {
+                catalog: policy.layers.len() as u64 + 1,
+                name: ClassName { value: name.into() },
+            };
+            let Some(Result::Edit(Edit::Mutation(Mutation::LiveLayerEdit(edit), _))) =
+                editor.update(&model, &policy, None, Action::AddFor(key.clone()))
+            else {
+                panic!("expected targeted layer insertion");
+            };
+            let layer = edit.value.unwrap();
+            assert_eq!(layer.target, Some(key));
+            assert_eq!(layer.name, name);
+            assert!(!layer.recipe.color.enabled);
+            assert!(!policy.layers.iter().any(|old| old.id == layer.id));
+            policy.layers.push(layer);
+        }
+    }
     #[test]
     fn restored_seed_requires_the_original_eligibility_and_off_survives_removal() {
         let mut model = crate::view_model::test_support::bootstrapped();

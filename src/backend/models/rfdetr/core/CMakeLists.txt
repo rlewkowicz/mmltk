@@ -109,7 +109,6 @@ mmltk_register_ordinary_sources(
     detection_types.cpp
     nested_tensor.cpp
     detr_matcher_cuda.cu
-    scipy_rectangular_lsap.cpp
     training_mask_ops_cuda_wrapper.cpp
     training_mask_ops_cuda.cu)
 mmltk_register_private_headers(
@@ -137,7 +136,6 @@ mmltk_register_private_headers(
     detail/class_tensor_axes.h
     detail/modules_technical.h
     detail/segmentation_depthwise.h
-    detail/scipy_rectangular_lsap.h
     detail/training_mask_ops_cuda.h
     detail/training_mask_ops_cuda_launch.h
     detail/training_supervision.h
